@@ -30,7 +30,7 @@ fn calculated() -> App {
         .results
         .as_ref()
         .unwrap()
-        .panel_moments
+        .statics[0].1.panel_moments
         .is_empty());
     app
 }

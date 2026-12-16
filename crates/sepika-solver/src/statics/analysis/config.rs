@@ -8,6 +8,18 @@ pub enum SeismicDir {
 }
 
 impl SeismicDir {
+    /// 地震種別の標準 EX/EY に限り、対応する加力方向を返す。
+    pub fn from_standard_case(case: &sepika_core::model::LoadCase) -> Option<Self> {
+        if case.kind != sepika_core::model::LoadCaseKind::Seismic {
+            return None;
+        }
+        match sepika_core::model::standard_seismic_case_axis(&case.name)? {
+            0 => Some(Self::X),
+            1 => Some(Self::Y),
+            _ => None,
+        }
+    }
+
     pub(crate) fn horizontal_index(self) -> usize {
         match self {
             Self::X => 0,

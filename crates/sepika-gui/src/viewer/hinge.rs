@@ -2814,12 +2814,7 @@ mod tests {
         assert_eq!(fiber_view.model, AnalysisHingeModel::Fiber);
         assert_eq!(mn_display(&fiber_view), MnDisplay::Surface);
 
-        let other = key_test_elem(
-            ElementKind::Brace {
-                tension_only: false,
-            },
-            ForceRegime::Fiber,
-        );
+        let other = key_test_elem(ElementKind::Brace, ForceRegime::Fiber);
         let other_view = build_hinge_view(
             &other,
             &rc,

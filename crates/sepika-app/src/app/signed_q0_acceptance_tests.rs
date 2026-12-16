@@ -29,20 +29,22 @@ fn shear_demand(app: &App) -> f64 {
         .flat_map(|c| &c.components)
         .find(|c| c.kind == sepika_design_jp::CheckKind::Shear)
         .unwrap_or_else(|| panic!("せん断検定: {:?}", check.member_checks));
-    let capacity: f64 = component
-        .detail
-        .strip_prefix("QA=")
-        .unwrap()
-        .split(' ')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!(
-        component.ratio < 2.0,
-        "表示QAの丸めによる需要誤差が0.1N未満になる範囲"
-    );
-    component.ratio * capacity
+    let section = component.section.as_ref().unwrap();
+    let sepika_design_jp::SectionComparison::RcShear {
+        demand_n,
+        allowable_n,
+        method,
+        ..
+    } = &section.comparison
+    else {
+        panic!("RC梁せん断の採用値がありません")
+    };
+    if !app.core.analysis_cfg.rc_damage_control {
+        assert_eq!(method[0], Some(sepika_design_jp::QdMethod::Qd1));
+    }
+    let demand = demand_n[0].unwrap();
+    assert!((component.ratio * allowable_n[0].unwrap() - demand).abs() < 1e-6);
+    demand
 }
 
 #[test]
@@ -66,8 +68,18 @@ fn signed_q0_gui_selected_combination_observes_independent_end_reactions() {
             "{:?}",
             app.core.scoped.last_error
         );
-        // 表示QAは小数第1位までなので、復元需要にもその丸め幅を認める。
-        assert!((shear_demand(&app) - (1000.0 + mechanism_n)).abs() < 0.1);
+        let result = app.current_design_results().unwrap();
+        assert_eq!(
+            result.design_load_terms(&app.core.model, result.detail_index),
+            [(dead, 1.0), (LoadCaseId(1), 1.0), (LoadCaseId(2), 1.0)]
+        );
+        assert_eq!(result.statics.len(), 3);
+        let csv = crate::summary::build_report_csv(&app);
+        assert_eq!(csv.matches("0,\"任意名称\",Dead,1\n").count(), 1);
+        for &(id, _) in &result.design_load_terms(&app.core.model, result.detail_index) {
+            assert_eq!(app.design_case_response(id).unwrap().member_forces.len(), 1);
+        }
+        assert!((shear_demand(&app) - (1000.0 + mechanism_n)).abs() < 1e-6);
     }
 }
 
@@ -116,7 +128,7 @@ fn signed_q0_gui_invalid_direction_repaired_invalid_never_revives_saved_success(
 }
 
 #[test]
-fn damage_control_uses_the_saved_seismic_combination_without_a_separate_gravity_result() {
+fn damage_control_rebuilds_the_combination_from_saved_cases() {
     let mut app = app();
     app.core.model.nodes[1]
         .restraint
@@ -132,16 +144,10 @@ fn damage_control_uses_the_saved_seismic_combination_without_a_separate_gravity_
     // 左端の支点反力は固定・積載の部材荷重各1 kNと先端の地震荷重10 kNの和。
     assert!((shear_demand(&app) - 12_000.0).abs() < 0.1);
 
-    app.core.scoped.results.as_mut().unwrap().member_forces[0]
-        .1
-        .at[0]
-        .1[1] = 0.0;
+    let bundle = app.core.scoped.results.as_mut().unwrap();
+    bundle.combos[0].1.clear();
     app.run_design_check();
-    let positions = &app.current_design_results().unwrap().member_checks[0].positions;
-    assert!(!positions.is_empty());
-    assert!(positions.iter().all(|position| {
-        matches!(&position.outcome, sepika_design_jp::CheckOutcome::Skipped { reason } if reason.contains("保存応答が一致しません"))
-    }));
+    assert!((shear_demand(&app) - 12_000.0).abs() < 1e-6);
 
     app.run_linear_static(LoadCaseId(2));
     app.run_design_check();
@@ -415,5 +421,114 @@ fn eccentric_beam_static_check_uses_saved_rotated_column_face_for_both_response_
                 check.positions
             );
         }
+    }
+}
+
+#[test]
+fn individual_and_batch_checks_trace_cases_and_reject_missing_sources() {
+    for batch in [false, true] {
+        let mut app = app();
+        app.core.model.combinations[0].terms[2].1 = -1.0;
+        let mut extra = app.core.model.load_cases[0].clone();
+        extra.id = LoadCaseId(3);
+        app.core.model.load_cases.push(extra);
+        if batch {
+            app.run_static_all();
+            app.select_displayed_result(StaticKey::Combo(0));
+            app.run_design_check();
+        } else {
+            app.run_combination(0);
+        }
+        let bundle = app.current_design_results().unwrap();
+        assert_eq!(
+            bundle
+                .statics
+                .iter()
+                .any(|(key, _)| *key == StaticCaseKey::User(LoadCaseId(3))),
+            batch
+        );
+        if !batch {
+            assert_eq!(bundle.statics.len(), 3);
+        }
+        assert_eq!(
+            bundle.design_load_terms(&app.core.model, bundle.detail_index),
+            [
+                (LoadCaseId(0), 1.0),
+                (LoadCaseId(1), 1.0),
+                (LoadCaseId(2), -1.0)
+            ]
+        );
+        let (mut reopened, path) = super::result_contract_tests::restore(
+            &app,
+            bundle.analysis_contract_version,
+            bundle.design_contract_version,
+            &format!("traced-combo-{batch}"),
+        );
+        std::fs::remove_file(path).unwrap();
+        let saved = reopened.current_design_results().unwrap();
+        assert_eq!(
+            saved.design_load_terms(&reopened.core.model, saved.detail_index),
+            bundle.design_load_terms(&app.core.model, bundle.detail_index)
+        );
+        assert_eq!(shear_demand(&reopened), shear_demand(&app));
+        reopened.run_design_check();
+        assert_eq!(shear_demand(&reopened), shear_demand(&app));
+        reopened.core.scoped.results.as_mut().unwrap().combos[0]
+            .1
+            .terms[2]
+            .1 = 1.0;
+        assert!(reopened.current_design_results().is_none());
+        let stored = reopened.core.scoped.results.as_mut().unwrap();
+        stored.combos[0].1.terms[2].1 = -1.0;
+        stored
+            .statics_mut()
+            .retain(|(key, _)| *key != StaticCaseKey::User(LoadCaseId(2)));
+        assert!(reopened.current_design_results().is_none());
+        assert!(reopened.require_selected_static_input().is_err());
+        reopened.run_design_check();
+        if batch {
+            let saved = reopened.current_design_results().unwrap();
+            assert!(matches!(&saved.design_rows[0].status,
+                CheckStatus::Failed(reason) if reason.contains("荷重ケース 2")));
+            assert_eq!(saved.detail_index, Some(1));
+            assert_eq!(
+                saved.design_load_terms(&reopened.core.model, saved.detail_index),
+                [(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)]
+            );
+            let all = saved.envelope(CheckScope::All, sepika_design_jp::CheckRatioFilter::Max);
+            assert_eq!(all.failed, 1);
+            assert!(all.overall.incomplete);
+            reopened
+                .core
+                .scoped
+                .results
+                .as_mut()
+                .unwrap()
+                .statics_mut()
+                .clear();
+            reopened.run_all_design_checks();
+            let saved = reopened.current_design_results().unwrap();
+            assert!(saved.detail_index.is_none());
+            assert_eq!(saved.design_rows.len(), 2);
+            assert!(saved.design_rows.iter().all(|row| matches!(
+                &row.status, CheckStatus::Failed(reason) if reason.contains("荷重ケース 0")
+            )));
+            assert_eq!(
+                saved
+                    .envelope(CheckScope::All, sepika_design_jp::CheckRatioFilter::Max)
+                    .overall
+                    .verdict(),
+                "未検定"
+            );
+            continue;
+        }
+        assert!(reopened.current_design_results().is_none());
+        assert!(reopened
+            .core
+            .scoped
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains("荷重ケース 2"));
     }
 }

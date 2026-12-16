@@ -12,7 +12,7 @@ use super::{
     Projector,
 };
 #[cfg(test)]
-use sepika_core::{ids::ElemId, model::MemberLoadKind};
+use sepika_core::model::MemberLoadKind;
 use sepika_job::auto_loads::is_gravity_auto_case;
 use sepika_job::cmq::cmq_traces;
 
@@ -680,21 +680,12 @@ mod tests {
             .undo(&mut app.session.core.model);
         assert!(app.session.core.scoped.undo.can_undo());
         assert!(app.session.core.scoped.undo.can_redo());
-        let mut result = serde_json::to_value(crate::app::ResultsBundle::default()).unwrap();
-        result["input_records"] = serde_json::json!([["Modal", [5, 0, 0]]]);
-        app.session.core.scoped.results = Some(serde_json::from_value(result).unwrap());
-        app.session
-            .core
-            .scoped
-            .results
-            .as_mut()
-            .unwrap()
-            .member_forces = vec![(
-            ElemId(0),
-            sepika_element::frame::beam::MemberForces {
-                at: vec![(0.0, [1.0; 6]), (1.0, [2.0; 6])],
-            },
-        )];
+        let mut result = crate::app::ResultsBundle::default();
+        result
+            .input_records
+            .push((crate::app::ResultInputKey::Modal, vec![5, 0, 0].into()));
+        app.session.core.scoped.results = Some(result);
+
         let before_model = bincode::serialize(&app.session.core.model).unwrap();
         let before_results = bincode::serialize(&app.session.core.scoped.results).unwrap();
         let before_undo = (

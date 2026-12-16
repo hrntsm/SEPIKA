@@ -85,7 +85,7 @@ fn assert_unavailable(app: &App, stage: &str) {
     assert!(app.require_selected_static_input().is_err());
     assert!(app.current_static().is_none());
     if let Some(bundle) = &app.core.scoped.results {
-        assert!(bundle.member_forces.is_empty());
+        assert!(app.current_static().is_none());
         assert!(bundle.member_checks.is_empty());
         assert!(!bundle.combos.iter().any(|(name, _)| name == "独立選択"));
     }

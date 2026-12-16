@@ -378,7 +378,7 @@ pub fn steel_holding_material_issue(model: &crate::model::Model) -> Option<Strin
     use crate::structure_kind::{member_structure_kind, StructureKind};
 
     model.elements.iter().find_map(|elem| {
-        if !matches!(elem.kind, ElementKind::Beam | ElementKind::Brace { .. })
+        if !matches!(elem.kind, ElementKind::Beam | ElementKind::Brace)
             || member_structure_kind(model, elem) != StructureKind::S
         {
             return None;

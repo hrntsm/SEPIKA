@@ -18,7 +18,7 @@ pub(crate) use sepika_job::holding::confirmation::RcColumnHinges;
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ResultInputKey {
     Static(StaticCaseKey),
-    Combo(String),
+    Combo(sepika_core::ids::LoadCombinationId),
     Pushover(SeismicDir),
     Modal,
     Design,
@@ -39,6 +39,16 @@ pub(super) fn decode_recorded_input(
     bytes: &[u8],
     vibration_cfg: Option<AnalysisSettings>,
 ) -> Result<references::RecordedCalculationInput, String> {
+    decode_bundle_input(key, bytes, vibration_cfg, None, None)
+}
+
+pub(super) fn decode_bundle_input(
+    key: &ResultInputKey,
+    bytes: &[u8],
+    vibration_cfg: Option<AnalysisSettings>,
+    bundle: Option<&ResultsBundle>,
+    detail: Option<usize>,
+) -> Result<references::RecordedCalculationInput, String> {
     use references::{RecordedCalculationInput, RecordedSettings};
     let unavailable =
         |_| "保存された計算条件は取得不能です。現在の設定で補完しません。".to_string();
@@ -52,7 +62,7 @@ pub(super) fn decode_recorded_input(
                 sepika_design_jp::SteelCompressionMethod,
                 bool,
                 sepika_design_jp::wall_check::WallSafetySettings,
-                Option<(ResultInputKey, Option<Vec<u8>>)>,
+                Vec<Option<(ResultInputKey, Option<String>)>>,
             );
             let (
                 model,
@@ -62,11 +72,37 @@ pub(super) fn decode_recorded_input(
                 steel_compression_method,
                 steel_route_two,
                 wall_safety,
-                source,
+                sources,
             ): DesignInput = rmp_serde::from_slice(bytes).map_err(unavailable)?;
+            if bundle.is_some_and(|b| {
+                b.check_all_combinations && b.design_rows.iter().any(|row| row.checks().is_some())
+            }) && detail.is_none()
+            {
+                return Err("検定対象の選択がありません".into());
+            }
+            let source = sources.into_iter().nth(detail.unwrap_or(0)).flatten();
+            let short_term = if let Some(i) = detail {
+                let combo = model.combinations.get(i).ok_or("検定対象がありません")?;
+                if !matches!(&source, Some((ResultInputKey::Combo(id), _)) if id == &combo.id) {
+                    return Err("検定対象が一致しません".into());
+                }
+                sepika_job::member_design::DesignLoad::Combination(combo.id)
+                    .state(&model)
+                    .is_ok_and(|s| s.duration == sepika_core::load_combo::LoadDuration::Short)
+            } else {
+                short_term
+            };
             let source = source.map(|(key, input)| {
                 let input = input
-                    .and_then(|bytes| decode_recorded_input(&key, &bytes, None).ok())
+                    .and_then(|digest| {
+                        if !matches!(key, ResultInputKey::Static(_) | ResultInputKey::Combo(_)) {
+                            return None;
+                        }
+                        let (_, bytes) = bundle?.input_records.iter().find(|(k, _)| *k == key)?;
+                        (references::digest(bytes) == digest)
+                            .then(|| decode_recorded_input(&key, bytes, None).ok())
+                            .flatten()
+                    })
                     .map(Box::new);
                 (key, input)
             });
@@ -211,8 +247,6 @@ impl ResultsBundle {
         !self.statics.is_empty()
             || !self.combos.is_empty()
             || self.modal.is_some()
-            || !self.member_forces.is_empty()
-            || !self.panel_moments.is_empty()
             || self.pushover_x.is_some()
             || self.pushover_y.is_some()
             || !self.holding_evaluations.is_empty()
@@ -224,7 +258,8 @@ impl ResultsBundle {
     }
 
     pub(super) fn has_design_results(&self) -> bool {
-        !self.member_checks.is_empty()
+        !self.design_rows.is_empty()
+            || !self.member_checks.is_empty()
             || !self.rc_column_ductility_advisories.is_empty()
             || !self.joint_checks.is_empty()
             || !self.wall_checks.is_empty()
@@ -233,22 +268,34 @@ impl ResultsBundle {
     }
 
     pub(super) fn clear_design_results(&mut self) {
-        self.member_checks.clear();
-        self.rc_column_ductility_advisories.clear();
-        self.joint_checks.clear();
-        self.wall_checks.clear();
+        self.detail_index = None;
+        self.design_rows.clear();
+        self.unassigned = FrameChecks::default();
         self.beam_checks.clear();
         self.slab_checks.clear();
-        self.design_source = None;
         self.design_contract_version = None;
         self.input_records
             .retain(|(key, _)| *key != ResultInputKey::Design);
     }
 
+    pub(super) fn unique_input(
+        &self,
+        key: &ResultInputKey,
+    ) -> Result<&std::sync::Arc<Vec<u8>>, String> {
+        let mut matches = self.input_records.iter().filter(|(k, _)| k == key);
+        let (_, bytes) = matches
+            .next()
+            .ok_or("生成入力が欠落しています。再解析してください")?;
+        if matches.next().is_some() {
+            return Err("生成入力が重複しています。再解析してください".into());
+        }
+        Ok(bytes)
+    }
+
     pub(super) fn record_scoped_input(
         &mut self,
         key: ResultInputKey,
-        input: Vec<u8>,
+        input: impl Into<std::sync::Arc<Vec<u8>>>,
         source: references::InputReference,
     ) {
         self.reference_sources.retain(|(saved, _)| *saved != key);
@@ -256,12 +303,15 @@ impl ResultsBundle {
         self.record_input(key, input);
     }
 
-    pub(in crate::app) fn record_input(&mut self, key: ResultInputKey, input: Vec<u8>) {
+    pub(in crate::app) fn record_input(
+        &mut self,
+        key: ResultInputKey,
+        input: impl Into<std::sync::Arc<Vec<u8>>>,
+    ) {
         self.reference_runs.retain(|(k, _)| *k != key);
         self.reference_runs
             .push((key.clone(), uuid::Uuid::new_v4().to_string()));
-        self.input_records.retain(|(k, _)| *k != key);
-        self.input_records.push((key, input));
+        self.input_records.replace(key, input.into());
     }
 }
 
@@ -313,21 +363,19 @@ impl App {
                 match key {
                     StaticKey::Case(key) => self.invalidate_static_key(key),
                     StaticKey::Combo(index) => {
-                        let name = self
+                        let id = self
                             .core
                             .scoped
                             .results
                             .as_ref()
                             .and_then(|bundle| bundle.combos.get(index))
-                            .map(|(name, _)| name.clone());
-                        if let Some(name) = name {
-                            self.remove_excluded_static_results(&(Vec::new(), vec![name]));
+                            .map(|(_, c)| c.id);
+                        if let Some(id) = id {
+                            self.remove_excluded_static_results(&(Vec::new(), vec![id]));
                         }
                     }
                 }
                 if let Some(bundle) = self.core.scoped.results.as_mut() {
-                    bundle.member_forces.clear();
-                    bundle.panel_moments.clear();
                     bundle.clear_design_results();
                     bundle.joint_checks = diagnostics;
                 }
@@ -361,15 +409,38 @@ impl App {
                         .iter()
                         .any(|p| matches!(p.outcome, CheckOutcome::Checked(_)))
             };
-            if !self.core.scoped.staleness.design_stale
-                && self.core.scoped.last_static.is_some()
-                && bundle.design_source == self.selected_design_source()
-                && bundle.member_checks.iter().any(checked_steel_beam)
-            {
-                let verification = self.saved_steel_beam_input();
+            if self.core.scoped.staleness.design_stale {
+                return;
+            }
+            let targets: Vec<_> = bundle
+                .frames(CheckScope::All)
+                .filter_map(|(index, frame)| {
+                    if !frame.member_checks.iter().any(checked_steel_beam) {
+                        return None;
+                    }
+                    let key =
+                        &ResultInputKey::from(bundle.design_rows.get(index.unwrap_or(0))?.source);
+                    Some((index, key.clone()))
+                })
+                .collect();
+            let mut notices = Vec::new();
+            let mut recorded = std::collections::HashMap::new();
+            for (index, key) in targets {
+                let verification = self
+                    .verified_response(&key)
+                    .and_then(|r| self.saved_steel_beam_input(&key, &r, &mut recorded));
                 let bundle = self.core.scoped.results.as_mut().unwrap();
+                let frame = match index {
+                    Some(i) => {
+                        let CheckStatus::Checked(frame) = &mut bundle.design_rows[i].status else {
+                            continue;
+                        };
+                        frame
+                    }
+                    None => &mut **bundle,
+                };
                 let mut unavailable = None;
-                for check in bundle
+                for check in frame
                     .member_checks
                     .iter_mut()
                     .filter(|check| checked_steel_beam(check))
@@ -389,8 +460,11 @@ impl App {
                     }
                 }
                 if let Some(reason) = unavailable {
-                    self.report_notice(format!("保存された鋼梁の検定は未算定です。{reason}"));
+                    notices.push(format!("保存された鋼梁の検定は未算定です。{reason}"));
                 }
+            }
+            for notice in notices {
+                self.report_notice(notice);
             }
         }
     }
@@ -430,6 +504,7 @@ impl App {
                     .results
                     .take()
                     .unwrap_or_default()
+                    .unassigned
                     .joint_checks
             } else {
                 self.core
@@ -444,7 +519,10 @@ impl App {
                     .collect()
             };
             self.core.scoped.results = Some(ResultsBundle {
-                joint_checks: rejected,
+                unassigned: crate::app::FrameChecks {
+                    joint_checks: rejected,
+                    ..Default::default()
+                },
                 ..Default::default()
             });
             self.core.scoped.view_vibration_case = None;
@@ -493,23 +571,9 @@ impl App {
         bundle
     }
 
-    pub(super) fn reject_unsupported_panel_results(&mut self, allow_recorded_skips: bool) -> bool {
-        let Some(saved) = self.core.scoped.results.as_ref() else {
-            return false;
-        };
-        let has_analysis_results = saved.has_analysis_results();
-        let has_panel_success = saved
-            .joint_checks
-            .iter()
-            .any(|check| check.is_panel() && matches!(check.outcome, CheckOutcome::Checked(_)));
-        // 空の結果容器や床板だけの直接設計には、流用を拒否すべき架構解析応力がない。
-        if !has_analysis_results && !has_panel_success {
-            return false;
-        }
+    pub(super) fn panel_issues(&self) -> Vec<JointCheck> {
         let model = &self.core.model;
         let mut rejected = Vec::new();
-        // 同じ梁・同じエラー分類でも、断面寸法などの入力が異なる診断は再利用できない。
-        let same_input = std::cell::LazyCell::new(|| self.require_selected_static_input().is_ok());
         for node in &model.nodes {
             for plane in
                 sepika_core::panel_zone::panel_joint_planes(model, node.id, &model.elements)
@@ -525,12 +589,6 @@ impl App {
                 {
                     use sepika_design_jp::joint_wiring::{JointKind, PanelIssue};
                     let issue = PanelIssue::new(&plane, &reason);
-                    if allow_recorded_skips
-                        && saved.records_panel_issue(node.id, &issue)
-                        && *same_input
-                    {
-                        continue;
-                    }
                     rejected.push(JointCheck::new(
                         node.id,
                         JointKind::Panel {
@@ -545,6 +603,33 @@ impl App {
                 }
             }
         }
+
+        rejected
+    }
+
+    pub(super) fn reject_unsupported_panel_results(&mut self, allow_recorded_skips: bool) -> bool {
+        let Some(saved) = self.core.scoped.results.as_ref() else {
+            return false;
+        };
+        let has_analysis_results = saved.has_analysis_results();
+        let has_panel_success = saved
+            .joint_checks
+            .iter()
+            .any(|check| check.is_panel() && matches!(check.outcome, CheckOutcome::Checked(_)));
+        // 空の結果容器や床板だけの直接設計には、流用を拒否すべき架構解析応力がない。
+        if !has_analysis_results && !has_panel_success {
+            return false;
+        }
+        let mut rejected = self.panel_issues();
+        if allow_recorded_skips
+            && !rejected.is_empty()
+            && self.require_selected_static_input().is_ok()
+        {
+            rejected.retain(|j| {
+                !j.skipped_panel_issue()
+                    .is_some_and(|issue| saved.records_panel_issue(j.node, issue))
+            });
+        }
         if rejected.is_empty() {
             return false;
         }
@@ -558,7 +643,10 @@ impl App {
             .join(" / ");
         // 全体解析の応力は接合部の剛性と連成するため、旧成功成果の他面だけを再認証できない。
         self.core.scoped.results = Some(ResultsBundle {
-            joint_checks: rejected,
+            unassigned: crate::app::FrameChecks {
+                joint_checks: rejected,
+                ..Default::default()
+            },
             ..Default::default()
         });
         self.core.scoped.last_static = None;
@@ -723,16 +811,6 @@ impl App {
             threads: cfg.threads,
             ..Default::default()
         };
-        if let ResultInputKey::Combo(name) = key {
-            relevant.steel_route_two = cfg.steel_route_two
-                && self.core.model.combinations.iter().any(|combo| {
-                    combo.name == *name
-                        && sepika_design_jp::steel_route_two::is_standard_route_two_combination(
-                            &self.core.model,
-                            combo,
-                        )
-                });
-        }
         if let ResultInputKey::Pushover(dir) = key {
             relevant.push_dir = *dir;
             relevant.push_sign = cfg.push_sign;
@@ -745,6 +823,9 @@ impl App {
             relevant.ductility_method = cfg.ductility_method;
         }
         let mut model = self.calculation_model();
+        for combo in &mut model.combinations {
+            combo.display_only = false;
+        }
         let selected = if let ResultInputKey::Pushover(dir) = key {
             Some(sepika_solver::nonlinear::pushover::brittle_index(
                 *dir,
@@ -799,7 +880,11 @@ impl App {
         }
     }
 
-    fn result_generation_period(&self, key: &ResultInputKey, cfg: AnalysisSettings) -> Option<f64> {
+    pub(super) fn result_generation_period(
+        &self,
+        key: &ResultInputKey,
+        cfg: AnalysisSettings,
+    ) -> Option<f64> {
         if !matches!(cfg.ai_mode, AiMode::SemiPrecise) {
             return None;
         }
@@ -811,12 +896,12 @@ impl App {
                 .load_cases
                 .iter()
                 .any(|case| case.id == *id && is_standard_seismic_case(case)),
-            ResultInputKey::Combo(name) => self
+            ResultInputKey::Combo(id) => self
                 .core
                 .model
                 .combinations
                 .iter()
-                .find(|combo| combo.name == *name)
+                .find(|combo| combo.id == *id)
                 .is_some_and(|combo| {
                     combo.terms.iter().any(|(id, _)| {
                         self.core
@@ -853,51 +938,48 @@ impl App {
                 .results
                 .as_ref()
                 .and_then(|r| r.combos.get(index))
-                .map(|(name, _)| ResultInputKey::Combo(name.clone())),
+                .map(|(_, c)| ResultInputKey::Combo(c.id)),
             None => None,
         }
     }
 
-    fn design_input(&self, source: Option<ResultInputKey>) -> Vec<u8> {
-        let state = match &source {
-            Some(ResultInputKey::Static(key)) => {
-                let id = match key {
-                    StaticCaseKey::User(id) => Some(*id),
-                    StaticCaseKey::Seismic(dir) => self.seismic_case_id(*dir),
-                };
-                id.and_then(|id| self.core.model.load_cases.iter().find(|case| case.id == id))
-                    .and_then(|case| sepika_core::load_combo::case_design_state(case.kind).ok())
+    pub(super) fn source_load(
+        &self,
+        key: &ResultInputKey,
+    ) -> Result<sepika_job::member_design::DesignLoad, String> {
+        match key {
+            ResultInputKey::Static(key) => Ok(key.design_load()),
+            ResultInputKey::Combo(id) => {
+                Ok(sepika_job::member_design::DesignLoad::Combination(*id))
             }
-            Some(ResultInputKey::Combo(name)) => self
-                .core
-                .model
-                .combinations
-                .iter()
-                .find(|combo| combo.name == *name)
-                .and_then(|combo| {
-                    sepika_core::load_combo::combination_design_state(
-                        combo,
-                        &self.core.model.load_cases,
-                    )
-                    .ok()
-                }),
-            _ => None,
-        };
-        let term = state
-            .is_some_and(|state| state.duration == sepika_core::load_combo::LoadDuration::Short);
-        let seismic_combination = state.is_some_and(|state| {
-            state.combination && state.action == sepika_core::load_combo::LoadAction::Seismic
-        });
-        let source = source.map(|key| {
-            let input = self
-                .core
-                .scoped
-                .results
-                .as_ref()
-                .and_then(|r| r.input_records.iter().find(|(k, _)| *k == key))
-                .map(|(_, input)| input.clone());
-            (key, input)
-        });
+            _ => Err("架構の検定対象が不正です".into()),
+        }
+    }
+
+    fn design_input(&self, bundle: &ResultsBundle) -> Vec<u8> {
+        let term = !bundle.check_all_combinations
+            && bundle.design_rows.first().and_then(DesignCheck::term) == Some(LoadTerm::Short);
+        let mut seismic_combination = false;
+        let mut digests = std::collections::HashMap::new();
+        let sources: Vec<_> = bundle
+            .design_rows
+            .iter()
+            .map(|row| {
+                row.checks()?;
+                let key = ResultInputKey::from(row.source);
+                seismic_combination |= row.state.is_some_and(|state| {
+                    state.combination
+                        && state.action == sepika_core::load_combo::LoadAction::Seismic
+                });
+                let input = bundle.unique_input(&key).ok().map(|input| {
+                    digests
+                        .entry(std::sync::Arc::as_ptr(input))
+                        .or_insert_with(|| references::digest(input))
+                        .clone()
+                });
+                Some((key, input))
+            })
+            .collect();
         let mut model = self.calculation_model();
         if seismic_combination
             && !self.core.analysis_cfg.rc_damage_control
@@ -917,17 +999,18 @@ impl App {
             self.core.analysis_cfg.steel_compression_method,
             self.core.analysis_cfg.steel_route_two,
             self.core.analysis_cfg.rc_wall_safety,
-            source,
+            sources,
         ))
         .expect("検定入力の直列化")
     }
 
     pub(super) fn record_design_input(&mut self) {
-        let source = self.selected_design_source();
-        let input = self.design_input(source.clone());
+        let Some(bundle) = self.core.scoped.results.as_ref() else {
+            return;
+        };
+        let input = self.design_input(bundle);
         let reference_source = self.input_reference();
         if let Some(bundle) = self.core.scoped.results.as_mut() {
-            bundle.design_source = source;
             bundle.record_scoped_input(ResultInputKey::Design, input, reference_source);
         }
     }
@@ -957,15 +1040,53 @@ impl App {
         ) {
             return Err(reason);
         }
-        if let Some(key) = &bundle.design_source {
-            self.require_result_input(key.clone())?;
-        }
-        let input = bundle
-            .input_records
-            .iter()
-            .find(|(key, _)| *key == ResultInputKey::Design);
-        if input.is_some_and(|(_, input)| *input == self.design_input(bundle.design_source.clone()))
+        if bundle.check_all_combinations {
+            if bundle.design_rows.len() != self.core.model.combinations.len()
+                || bundle.detail_index.is_some_and(|i| {
+                    bundle
+                        .design_rows
+                        .get(i)
+                        .and_then(DesignCheck::checks)
+                        .is_none()
+                })
+                || bundle.detail_index.is_none()
+                    && bundle.design_rows.iter().any(|row| row.checks().is_some())
+            {
+                return Err("検定対象の一覧が一致しません".into());
+            }
+        } else if bundle.design_rows.len() > 1
+            || bundle.detail_index.is_some()
+            || bundle
+                .design_rows
+                .first()
+                .is_some_and(|row| row.checks().is_none())
         {
+            return Err("個別検定の対象が一致しません".into());
+        }
+        let mut checked = Vec::new();
+        for (i, row) in bundle.design_rows.iter().enumerate() {
+            let key = ResultInputKey::from(row.source);
+            if bundle.check_all_combinations {
+                let combo = &self.core.model.combinations[i];
+                if key != ResultInputKey::Combo(combo.id)
+                    || combo.display_only != matches!(row.status, CheckStatus::DisplayOnly)
+                {
+                    return Err("検定対象の組合せが一致しません".into());
+                }
+            }
+            let load = sepika_job::member_design::MemberDesignLoad::resolve(
+                &self.core.model,
+                Ok(row.source),
+                LoadTerm::Long,
+            );
+            if row.state != load.state.as_ref().ok().copied() {
+                return Err("検定対象の荷重状態が一致しません".into());
+            }
+            if row.checks().is_some() {
+                self.verified_design_cases(&key, &mut checked, load.terms())?;
+            }
+        }
+        if **bundle.unique_input(&ResultInputKey::Design)? == self.design_input(bundle) {
             Ok(())
         } else {
             Err("検定結果は利用不可です。生成入力が欠落または現在のモデル・実効設計条件と不一致です。検定を再実行してください。".into())
@@ -986,7 +1107,12 @@ impl App {
         .expect("時刻歴生成入力の直列化")
     }
 
-    fn vibration_result_input_is_valid(&self, key: &ResultInputKey, current_model: bool) -> bool {
+    fn vibration_result_input_is_valid(
+        &self,
+        bundle: &ResultsBundle,
+        key: &ResultInputKey,
+        current_model: bool,
+    ) -> bool {
         let identity = match key {
             ResultInputKey::TimeHistory(id) => self
                 .core
@@ -1007,9 +1133,6 @@ impl App {
         let Some(identity) = identity else {
             return false;
         };
-        let Some(bundle) = self.core.scoped.results.as_ref() else {
-            return false;
-        };
         if bundle.analysis_contract_version != Some(ANALYSIS_CONTRACT_VERSION) {
             return false;
         }
@@ -1020,7 +1143,7 @@ impl App {
         let Ok(input) = rmp_serde::from_slice::<VibrationResultInput>(input_bytes) else {
             return false;
         };
-        rmp_serde::to_vec_named(&input).unwrap() == *input_bytes
+        rmp_serde::to_vec_named(&input).unwrap() == **input_bytes
             && input.identity == *identity
             && input.identity
                 == crate::app::vibration::vibration_identity(&(
@@ -1032,39 +1155,68 @@ impl App {
                     == bincode::serialize(&self.calculation_model()).unwrap())
     }
 
-    pub(super) fn filter_vibration_results(&self, bundle: &mut ResultsBundle) -> bool {
-        let before = (bundle.time_histories.len(), bundle.lumped_results.len());
-        bundle.time_histories.retain(|(id, _)| {
-            self.vibration_result_input_is_valid(&ResultInputKey::TimeHistory(*id), false)
-        });
-        bundle.lumped_results.retain(|(id, _)| {
-            self.vibration_result_input_is_valid(&ResultInputKey::LumpedTimeHistory(*id), false)
-        });
-        let spatial_ids: Vec<_> = bundle.time_histories.iter().map(|(id, _)| *id).collect();
-        let lumped_ids: Vec<_> = bundle.lumped_results.iter().map(|(id, _)| *id).collect();
-        bundle.input_records.retain(|(key, _)| match key {
-            ResultInputKey::TimeHistory(id) => spatial_ids.contains(id),
-            ResultInputKey::LumpedTimeHistory(id) => lumped_ids.contains(id),
+    pub(super) fn filter_vibration_results(
+        &self,
+        bundle: &mut std::borrow::Cow<'_, ResultsBundle>,
+    ) -> bool {
+        let spatial: Vec<_> = bundle
+            .time_histories
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| {
+                self.vibration_result_input_is_valid(
+                    bundle,
+                    &ResultInputKey::TimeHistory(*id),
+                    false,
+                )
+            })
+            .collect();
+        let lumped: Vec<_> = bundle
+            .lumped_results
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| {
+                self.vibration_result_input_is_valid(
+                    bundle,
+                    &ResultInputKey::LumpedTimeHistory(*id),
+                    false,
+                )
+            })
+            .collect();
+        let rejected = spatial.len() != bundle.time_histories.len()
+            || lumped.len() != bundle.lumped_results.len();
+        let keep = |key: &ResultInputKey| match key {
+            ResultInputKey::TimeHistory(id) => spatial.contains(id),
+            ResultInputKey::LumpedTimeHistory(id) => lumped.contains(id),
             _ => true,
-        });
-        if self
-            .core
-            .scoped
-            .view_vibration_case
-            .is_none_or(|id| !spatial_ids.contains(&id))
+        };
+        if rejected {
+            let saved = bundle.to_mut();
+            saved.time_histories.retain(|(id, _)| spatial.contains(id));
+            saved.lumped_results.retain(|(id, _)| lumped.contains(id));
+        }
+        if bundle.input_records.iter().any(|(key, _)| !keep(key)) {
+            bundle.to_mut().input_records.retain(|(key, _)| keep(key));
+        }
+        if bundle.time_history.is_some()
+            && self
+                .core
+                .scoped
+                .view_vibration_case
+                .is_none_or(|id| !spatial.contains(&id))
         {
-            bundle.time_history = None;
+            bundle.to_mut().time_history = None;
         }
         if bundle.lumped.as_ref().is_some_and(|r| r.response.is_some())
             && self
                 .core
                 .scoped
                 .view_lumped_vibration_case
-                .is_none_or(|id| !lumped_ids.contains(&id))
+                .is_none_or(|id| !lumped.contains(&id))
         {
-            bundle.lumped = None;
+            bundle.to_mut().lumped = None;
         }
-        before != (bundle.time_histories.len(), bundle.lumped_results.len())
+        rejected
     }
 
     pub(in crate::app) fn job_input(&self) -> Vec<u8> {
@@ -1084,7 +1236,7 @@ impl App {
                 .results
                 .as_ref()
                 .and_then(|r| r.combos.get(index))
-                .map(|(name, _)| ResultInputKey::Combo(name.clone())),
+                .map(|(_, c)| ResultInputKey::Combo(c.id)),
             None => None,
         }
         .ok_or_else(|| "参照解析結果の選択がありません。解析を再実行してください。".to_string())?;
@@ -1092,6 +1244,20 @@ impl App {
     }
 
     pub fn require_result_input(&self, key: ResultInputKey) -> Result<(), String> {
+        if matches!(key, ResultInputKey::Combo(_)) {
+            let load = sepika_job::member_design::MemberDesignLoad::resolve(
+                &self.core.model,
+                self.source_load(&key),
+                self.core.design_term,
+            );
+            return self
+                .verified_design_cases(&key, &mut Vec::new(), load.terms())
+                .map(|_| ());
+        }
+        self.require_input_record(key)
+    }
+
+    pub(super) fn require_input_record(&self, key: ResultInputKey) -> Result<(), String> {
         if key == ResultInputKey::Design {
             return self.require_design_input();
         }
@@ -1114,22 +1280,18 @@ impl App {
             key,
             ResultInputKey::TimeHistory(_) | ResultInputKey::LumpedTimeHistory(_)
         ) {
-            return if self.vibration_result_input_is_valid(&key, true) {
+            return if self
+                .core
+                .scoped
+                .results
+                .as_ref()
+                .is_some_and(|bundle| self.vibration_result_input_is_valid(bundle, &key, true))
+            {
                 Ok(())
             } else {
                 Err("時刻歴結果の生成入力が欠落または入力識別・現在のモデルと不一致です。再実行してください。".into())
             };
         }
-        let label = match &key {
-            ResultInputKey::Static(StaticCaseKey::Seismic(dir)) => format!("地震静的 {dir:?}"),
-            ResultInputKey::Static(StaticCaseKey::User(id)) => format!("静的荷重ケース {id:?}"),
-            ResultInputKey::Combo(name) => format!("静的組合せ「{name}」"),
-            ResultInputKey::Pushover(dir) => format!("増分解析 {dir:?}"),
-            ResultInputKey::Modal => "固有値解析".into(),
-            ResultInputKey::Design => "検定".into(),
-            ResultInputKey::TimeHistory(id) => format!("時刻歴解析 {}", id.0),
-            ResultInputKey::LumpedTimeHistory(id) => format!("質点系時刻歴解析 {}", id.0),
-        };
         let input = self
             .core
             .scoped
@@ -1137,8 +1299,29 @@ impl App {
             .as_ref()
             .and_then(|r| r.input_records.iter().find(|(k, _)| *k == key))
             .map(|(_, input)| input);
+        if input.is_some_and(|input| **input == self.result_input(&key)) {
+            return Ok(());
+        }
+        let label = match &key {
+            ResultInputKey::Static(StaticCaseKey::Seismic(dir)) => format!("地震静的 {dir:?}"),
+            ResultInputKey::Static(StaticCaseKey::User(id)) => format!("静的荷重ケース {id:?}"),
+            ResultInputKey::Combo(id) => self
+                .core
+                .scoped
+                .results
+                .as_ref()
+                .and_then(|r| r.combos.iter().find(|(_, c)| c.id == *id))
+                .map_or_else(
+                    || format!("静的組合せ ID {}", id.0),
+                    |(name, _)| format!("静的組合せ「{name}」"),
+                ),
+            ResultInputKey::Pushover(dir) => format!("増分解析 {dir:?}"),
+            ResultInputKey::Modal => "固有値解析".into(),
+            ResultInputKey::Design => "検定".into(),
+            ResultInputKey::TimeHistory(id) => format!("時刻歴解析 {}", id.0),
+            ResultInputKey::LumpedTimeHistory(id) => format!("質点系時刻歴解析 {}", id.0),
+        };
         match input {
-            Some(input) if *input == self.result_input(&key) => Ok(()),
             Some(_) => Err(format!("解析結果の利用は無効です。{label}の生成入力が現在のモデル・計算設定と一致しません。{label}を再実行してください。")),
             None => Err(format!("解析結果の利用は無効です。{label}の入力識別情報がありません。{label}を再実行してください。")),
         }
@@ -1146,8 +1329,7 @@ impl App {
 }
 
 fn is_standard_seismic_case(case: &sepika_core::model::LoadCase) -> bool {
-    use sepika_core::model::{LoadCaseKind, EX_CASE_NAME, EY_CASE_NAME};
-    case.kind == LoadCaseKind::Seismic && matches!(case.name.as_str(), EX_CASE_NAME | EY_CASE_NAME)
+    SeismicDir::from_standard_case(case).is_some()
 }
 
 #[cfg(test)]
@@ -1233,6 +1415,8 @@ mod tests {
                     .model
                     .combinations
                     .push(sepika_core::model::LoadCombination {
+                        id: sepika_core::ids::LoadCombinationId(0),
+                        display_only: false,
                         name: "追加".into(),
                         terms: vec![(LoadCaseId(0), 1.0)],
                     })
@@ -1398,7 +1582,7 @@ mod tests {
         app.run_pushover();
         super::super::tests::select_holding_points(&mut app);
         assert!(app
-            .require_result_input(ResultInputKey::Combo("長期".into()))
+            .require_result_input(ResultInputKey::Combo(app.core.model.combinations[index].id))
             .is_err());
         let result = app.compute_unconfirmed_holding_capacity().unwrap().0;
         assert!(result.stories[0].qun > 0.0);

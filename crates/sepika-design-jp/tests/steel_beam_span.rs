@@ -140,6 +140,8 @@ fn confirmed_static_check_keeps_its_own_nodal_case_and_effective_combination() {
     let a = analysis.confirmed_linear_static(input::DEAD).unwrap();
     let b = analysis.confirmed_linear_static(input::UNLOADED).unwrap();
     let combo = sepika_core::model::LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "節点荷重の線形和".into(),
         terms: vec![
             (input::DEAD, 1e16),
@@ -153,7 +155,7 @@ fn confirmed_static_check_keeps_its_own_nodal_case_and_effective_combination() {
     assert_eq!(b.source(), &ConfirmedStaticSource::Case(input::UNLOADED));
     assert_eq!(
         combined.source(),
-        &ConfirmedStaticSource::Combination(combo.name)
+        &ConfirmedStaticSource::Combination(combo.id)
     );
     assert_eq!(
         combined.effective_terms(),

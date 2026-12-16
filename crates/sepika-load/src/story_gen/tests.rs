@@ -1062,7 +1062,7 @@ fn main_frame_matrix_mass_equiv(model: &Model) -> f64 {
         .elements
         .iter()
         .filter(|e| {
-            matches!(e.kind, ElementKind::Beam | ElementKind::Brace { .. })
+            matches!(e.kind, ElementKind::Beam | ElementKind::Brace)
                 && e.nodes.len() >= 2
                 && !load_cfg.dampers.iter().any(|d| d.elem == e.id)
                 && model.element_section(e).is_some()
@@ -3322,9 +3322,7 @@ fn fireproof_story_difference_and_exclusions() {
         0.0
     );
     model.sections[0].frame_use = Some(FrameSectionUse::Column);
-    model.elements[0].kind = ElementKind::Brace {
-        tension_only: false,
-    };
+    model.elements[0].kind = ElementKind::Brace;
     assert_eq!(
         crate::fireproof::primary_line_weight(&model, &model.elements[0]).unwrap(),
         0.0
@@ -3588,9 +3586,7 @@ fn 階共通柱仕上げはブレースとs柱に適用しない() {
             1 => {
                 model.sections[0].shape = None;
                 model.sections[0].frame_use = Some(FrameSectionUse::Brace);
-                model.elements[0].kind = ElementKind::Brace {
-                    tension_only: false,
-                }
+                model.elements[0].kind = ElementKind::Brace
             }
             _ => {
                 model.materials[0].category = MaterialCategory::Steel;
@@ -3746,14 +3742,7 @@ fn test_base_column_depth_addition_depends_on_lower_connection() {
             vec![
                 (ElementKind::Beam, vec![0, 1], 0, [1.0, 0.0, 0.0]),
                 (ElementKind::Beam, vec![0, 2], 1, [0.0, 0.0, 1.0]),
-                (
-                    ElementKind::Brace {
-                        tension_only: false,
-                    },
-                    vec![0, 3],
-                    2,
-                    [1.0, 0.0, 0.0],
-                ),
+                (ElementKind::Brace, vec![0, 3], 2, [1.0, 0.0, 0.0]),
             ],
             1,
             2,
@@ -4044,9 +4033,7 @@ fn k_brace_model(rule: KBraceWeightRule) -> Model {
     });
     model.elements.push(ElementData {
         id: ElemId(2),
-        kind: ElementKind::Brace {
-            tension_only: false,
-        },
+        kind: ElementKind::Brace,
         nodes: [NodeId(2), NodeId(4)].into_iter().collect(),
         section: Some(SectionId(1)),
         local_axis: axis,
@@ -4059,9 +4046,7 @@ fn k_brace_model(rule: KBraceWeightRule) -> Model {
     });
     model.elements.push(ElementData {
         id: ElemId(3),
-        kind: ElementKind::Brace {
-            tension_only: false,
-        },
+        kind: ElementKind::Brace,
         nodes: [NodeId(3), NodeId(4)].into_iter().collect(),
         section: Some(SectionId(2)),
         local_axis: axis,

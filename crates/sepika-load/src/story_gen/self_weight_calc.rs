@@ -18,8 +18,7 @@ use super::*;
 fn node_adjacency(model: &Model) -> HashMap<NodeId, Vec<usize>> {
     let mut adj: HashMap<NodeId, Vec<usize>> = HashMap::new();
     for (idx, e) in model.elements.iter().enumerate() {
-        if (e.kind.is_weight_frame() || matches!(e.kind, ElementKind::Brace { .. }))
-            && e.nodes.len() >= 2
+        if (e.kind.is_weight_frame() || matches!(e.kind, ElementKind::Brace)) && e.nodes.len() >= 2
         {
             for &n in &e.nodes {
                 adj.entry(n).or_default().push(idx);
@@ -158,7 +157,7 @@ pub(crate) fn enumerate_self_weight(
             });
             continue;
         }
-        if elem.kind.is_weight_frame() || matches!(elem.kind, ElementKind::Brace { .. }) {
+        if elem.kind.is_weight_frame() || matches!(elem.kind, ElementKind::Brace) {
             model
                 .validate_element_section_usage(elem)
                 .map_err(|e| e.to_string())?;
@@ -168,7 +167,7 @@ pub(crate) fn enumerate_self_weight(
 
         let (Some(sec), Some(mat)) = (model.element_section(elem), model.element_material(elem))
         else {
-            if elem.kind.is_weight_frame() || matches!(elem.kind, ElementKind::Brace { .. }) {
+            if elem.kind.is_weight_frame() || matches!(elem.kind, ElementKind::Brace) {
                 return Err(format!(
                     "線材 {}: 自重の断面または材料が未割当または参照切れです",
                     elem.id.0
@@ -179,7 +178,7 @@ pub(crate) fn enumerate_self_weight(
         let area_mm2 = sec.resolved_area()?;
 
         match elem.kind {
-            ElementKind::Beam | ElementKind::Brace { .. } if elem.nodes.len() >= 2 => {
+            ElementKind::Beam | ElementKind::Brace if elem.nodes.len() >= 2 => {
                 let ni = elem.nodes[0].index();
                 let nj = elem.nodes[1].index();
                 let [ci, cj] = model

@@ -482,6 +482,7 @@ fn in_plane_result(
                 return Err("面内せん断の検定比が有限値になりません".into());
             }
             Ok(CheckComponent {
+                section: None,
                 kind: CheckKind::Shear,
                 ratio,
                 detail: format!(
@@ -592,7 +593,7 @@ fn connected_wall_or_brace(model: &Model, nid: NodeId) -> bool {
                     .iter()
                     .find(|attr| attr.elem == elem.id)
                     .is_some_and(|attr| attr.slit.any()),
-                ElementKind::Brace { .. } => true,
+                ElementKind::Brace => true,
                 _ => false,
             }
     }) || model.wall_plates.iter().any(|wall| {

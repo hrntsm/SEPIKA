@@ -1470,11 +1470,23 @@ fn verified_saved_beam_section_only_requires_components_used_by_each_check() {
         .collect::<Vec<_>>()
     };
     let reference = run([0.0, 20_000.0, 0.0, 0.0, 0.0, 120e6]);
-    assert!(
-        matches!(reference.as_slice(), [CheckOutcome::Checked(_)]),
-        "{reference:?}"
-    );
-    assert_eq!(run([f64::NAN, 20_000.0, 0.0, 0.0, 0.0, 120e6]), reference);
+    let missing_axial = run([f64::NAN, 20_000.0, 0.0, 0.0, 0.0, 120e6]);
+    let [CheckOutcome::Checked(actual)] = missing_axial.as_slice() else {
+        panic!("{missing_axial:?}");
+    };
+    let [CheckOutcome::Checked(expected)] = reference.as_slice() else {
+        panic!("{reference:?}");
+    };
+    assert_eq!(actual.components.len(), expected.components.len());
+    for (a, b) in actual.components.iter().zip(&expected.components) {
+        assert_eq!((a.kind, a.ratio), (b.kind, b.ratio));
+        let a = a.section.as_ref().unwrap();
+        let b = b.section.as_ref().unwrap();
+        assert_eq!(a.forces[0], None);
+        assert_eq!(b.forces[0], Some(0.0));
+        assert_eq!(a.forces[1..], b.forces[1..]);
+        assert_eq!(a.comparison, b.comparison);
+    }
 
     let partial = run([0.0, f64::NAN, 0.0, 0.0, 0.0, 120e6]);
     let [CheckOutcome::Checked(result), CheckOutcome::Skipped { reason }] = partial.as_slice()

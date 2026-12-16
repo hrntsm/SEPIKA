@@ -72,8 +72,6 @@ fn read_entry_bytes_capped(
 pub const PREPARATION_ENTRY: &str = "preparation.msgpack";
 
 /// 解析結果を格納する zip エントリ名（任意エントリ）。
-pub const STUDIES_ENTRY: &str = "studies.msgpack";
-
 pub const RESULTS_ENTRY: &str = "results.msgpack";
 
 /// 解析タブの設定値（`AnalysisSettings`）を格納する zip エントリ名（任意エントリ）。
@@ -92,8 +90,6 @@ pub const ANALYSIS_SETTINGS_ENTRY: &str = "analysis_settings.msgpack";
 /// エントリを書かない。書く項目は manifest に列挙してハッシュ検証の対象にする。
 #[derive(Default, Clone, Copy)]
 pub struct OvikaExtras<'a> {
-    /// 検討と保持した計算根拠。
-    pub studies: Option<&'a [u8]>,
     /// 準備計算の結果。
     pub preparation: Option<&'a [u8]>,
     /// 解析結果。
@@ -104,7 +100,6 @@ pub struct OvikaExtras<'a> {
 
 /// [`load_ovika`] の返り値。モデルと、同梱されていれば付随データ。
 pub struct OvikaContents {
-    pub studies: Option<Vec<u8>>,
     pub model: Model,
     /// 準備計算の結果（同梱がなければ `None`）。
     pub preparation: Option<Vec<u8>>,
@@ -154,7 +149,6 @@ pub fn save_ovika(path: &Path, model: &Model, extras: OvikaExtras<'_>) -> Result
         (PREPARATION_ENTRY, extras.preparation),
         (RESULTS_ENTRY, extras.results),
         (ANALYSIS_SETTINGS_ENTRY, extras.analysis_settings),
-        (STUDIES_ENTRY, extras.studies),
     ];
     for (name, data) in extra_entries {
         if let Some(data) = data {
@@ -248,7 +242,6 @@ pub fn load_ovika(path: &Path) -> Result<OvikaContents, IoError> {
     let mut preparation = None;
     let mut results = None;
     let mut analysis_settings = None;
-    let mut studies = None;
     for entry in &manifest.entries {
         let data = read_entry_capped(&mut archive, &entry.name, MAX_ENTRY_UNCOMPRESSED)?;
         let actual_hash = sha256_of(&data);
@@ -260,7 +253,6 @@ pub fn load_ovika(path: &Path) -> Result<OvikaContents, IoError> {
             PREPARATION_ENTRY => preparation = Some(data),
             RESULTS_ENTRY => results = Some(data),
             ANALYSIS_SETTINGS_ENTRY => analysis_settings = Some(data),
-            STUDIES_ENTRY => studies = Some(data),
             _ => {}
         }
     }
@@ -296,7 +288,6 @@ pub fn load_ovika(path: &Path) -> Result<OvikaContents, IoError> {
         .map_err(IoError::Decode)?;
 
     Ok(OvikaContents {
-        studies,
         model,
         preparation,
         results,
@@ -1333,6 +1324,7 @@ mod tests {
             (json!("Beam"), Some(json!(null)), None),
             (json!("Beam"), Some(json!("Unknown")), None),
             (json!(1), None, None),
+            (json!({"Brace": {"tension_only": true}}), None, None),
         ] {
             let mut input = serde_json::to_value(&model).unwrap();
             let elem = input["elements"][0].as_object_mut().unwrap();
@@ -1372,14 +1364,9 @@ mod tests {
 
     #[test]
     fn frame_node_counts_reject_save_without_overwrite_and_correct_hash_load() {
-        for (kind_index, kind) in [
-            ElementKind::Beam,
-            ElementKind::Brace {
-                tension_only: false,
-            },
-        ]
-        .into_iter()
-        .enumerate()
+        for (kind_index, kind) in [ElementKind::Beam, ElementKind::Brace]
+            .into_iter()
+            .enumerate()
         {
             let mut model = make_3node_model();
             model.elements.push(ElementData {
@@ -1469,7 +1456,7 @@ mod tests {
     /// 個別の往復テストを 1 本へ統合するための fixture。
     ///
     /// - 断面 shape（`SectionShape::SteelH`）
-    /// - 一般ブレース要素（`ElementKind::Brace { tension_only: true }`）
+    /// - 一般ブレース要素（`ElementKind::Brace`）
     /// - スラブ厚・二次部材の次安定 ID・壁版・未割当二次部材
     fn make_rich_model() -> Model {
         let mut model = make_3node_model();
@@ -1517,7 +1504,7 @@ mod tests {
 
         model.elements.push(ElementData {
             id: ElemId(0),
-            kind: ElementKind::Brace { tension_only: true },
+            kind: ElementKind::Brace,
             nodes: smallvec::smallvec![NodeId(0), NodeId(2)],
             section: None,
             local_axis: LocalAxis {
@@ -1855,7 +1842,7 @@ mod tests {
         assert_eq!(back.elements.len(), 1);
         assert_eq!(
             back.elements[0].kind,
-            ElementKind::Brace { tension_only: true },
+            ElementKind::Brace,
             "一般ブレースの構造体バリアントが往復で保持される"
         );
         assert_eq!(back.wall_plates, model.wall_plates);
@@ -2206,7 +2193,6 @@ mod tests {
             &path,
             &model,
             OvikaExtras {
-                studies: None,
                 preparation: Some(&prep),
                 results: Some(&results),
                 analysis_settings: Some(&cfg),

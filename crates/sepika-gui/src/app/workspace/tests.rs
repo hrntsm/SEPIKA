@@ -83,8 +83,8 @@ fn requested_pairs_render_in_both_directions_without_changing_document_or_select
             h.app.ui.view.workspace.placement.contents = [Content::Drawing, content];
             h.app.ui.view.results_view = ResultsView::TimeHistory;
             let output = h.settled();
-            assert!(text_rect(&output, "▸ 領域1 · 本案").is_some());
-            assert!(text_rect(&output, "領域2 · 本案").is_some());
+            assert!(text_rect(&output, "▸ 領域1").is_some());
+            assert!(text_rect(&output, "領域2").is_some());
             assert_eq!(document_state(&h.app), before);
             assert_eq!(
                 h.app.ui.scoped.selection.active_member(),
@@ -221,7 +221,7 @@ fn narrow_switch_and_reset_keep_both_cameras_and_selection() {
     let output = h.settled();
     assert!(text_rect(&output, "推奨配置へ戻す").is_some());
     let output = h.click(&output, "領域2");
-    assert!(text_rect(&output, "▸ 領域2 · 本案").is_some());
+    assert!(text_rect(&output, "▸ 領域2").is_some());
     assert_eq!(h.app.ui.view.camera.zoom, 4.0);
     assert_eq!(h.app.ui.view.workspace.secondary.camera.zoom, 6.0);
     h.click(&output, "推奨配置へ戻す");
@@ -288,6 +288,7 @@ fn each_drawing_keeps_its_static_result_when_the_other_result_changes() {
         story_rigidity: Vec::new(),
         wall_shares: Vec::new(),
         parallel_seismic: None,
+        seismic_forces: None,
         disp: vec![[displacement; 6]; h.app.session.core.model.nodes.len()],
         member_forces: Vec::new(),
         panel_moments: Vec::new(),
@@ -307,7 +308,8 @@ fn each_drawing_keeps_its_static_result_when_the_other_result_changes() {
                 StaticCaseKey::User(sepika_core::ids::LoadCaseId(1)),
                 result(2.0),
             ),
-        ],
+        ]
+        .into(),
         ..Default::default()
     });
     h.app.ui.view.workspace.placement.arrangement = Arrangement::Horizontal;

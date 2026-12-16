@@ -121,7 +121,7 @@ impl EditCommand for EditManualLoad {
                         MemberLoadDirection::Saved,
                         LoadEditTarget::ExistingMember { snapshot, .. },
                     ) => snapshot.dir,
-                    _ if matches!(element.kind, ElementKind::Brace { .. }) => {
+                    _ if matches!(element.kind, ElementKind::Brace) => {
                         model.member_load_axis(element).unwrap_or(downward)
                     }
                     (MemberLoadDirection::Global(dir), _) => *dir,

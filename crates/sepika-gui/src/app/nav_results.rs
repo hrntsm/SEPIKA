@@ -95,7 +95,7 @@ pub(crate) fn build_result_tree(
     };
 
     let mut static_leaves = Vec::new();
-    for (key, _) in &r.statics {
+    for (key, _) in r.statics.iter() {
         let sk = StaticKey::Case(*key);
         let label = match key {
             StaticCaseKey::User(id) => user_static_label(&load_case_name(*id)),
@@ -485,6 +485,7 @@ mod workspace_navigation_tests {
                         story_rigidity: Vec::new(),
                         wall_shares: Vec::new(),
                         parallel_seismic: None,
+                        seismic_forces: None,
                         disp: vec![[1.0; 6]; 4],
                         member_forces: vec![],
                         panel_moments: vec![],
@@ -494,7 +495,8 @@ mod workspace_navigation_tests {
                         column_end_axial_forces: Vec::new(),
                         column_end_horizontal_forces: Vec::new(),
                     },
-                )],
+                )]
+                .into(),
                 time_histories: vec![(
                     VibrationCaseId(0),
                     crate::app::tests::dummy_th(vec![0.0, 1.0]),

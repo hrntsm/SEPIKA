@@ -449,9 +449,7 @@ mod tests {
     fn 上下辺を構成するのは辺に一致する大梁のみ() {
         let (mut model, data) = make_model(150.0);
         for e in model.elements.iter_mut().filter(|e| e.id == ElemId(1)) {
-            e.kind = ElementKind::Brace {
-                tension_only: false,
-            };
+            e.kind = ElementKind::Brace;
         }
         assert!(!wall_is_seismic(&data, &model), "ブレースは大梁ではない");
 

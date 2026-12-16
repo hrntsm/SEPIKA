@@ -350,7 +350,7 @@ impl RcBondAdoptions<'_> {
 }
 
 impl App {
-    /// 本案の別途照査・省略根拠を記録する。確定済みの不適合は上書きできない。
+    /// 別途照査・省略根拠を記録する。確定済みの不適合は上書きできない。
     pub fn save_bond_evidence(
         &mut self,
         id: ElemId,
@@ -358,8 +358,8 @@ impl App {
         sign: PushoverSign,
         evidence: Evidence,
     ) -> Result<(), &'static str> {
-        if !self.study_is_main() || !self.core.ultimate_include_bond {
-            return Err("本案で大地震時の付着照査を有効にしてください");
+        if !self.core.ultimate_include_bond {
+            return Err("大地震時の付着照査を有効にしてください");
         }
         if !self.bond_members().any(|(elem, _)| elem == id) {
             return Err("付着照査の対象部材を選択してください");

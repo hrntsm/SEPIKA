@@ -860,6 +860,8 @@ mod tests {
         m.combinations[0].terms = vec![(dead, 1.0), (lateral_case, 1.0)];
         let expected = run(&m);
         m.combinations.push(sepika_core::model::LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "鉛直端部反力の組合せ".into(),
             terms: vec![(dead, 1e307), (lateral_case, 1.0)],
         });

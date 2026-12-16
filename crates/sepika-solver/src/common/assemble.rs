@@ -79,7 +79,7 @@ fn validate_global_mass_inputs(model: &Model) -> Result<(), sepika_math::solver:
     for elem in model
         .elements
         .iter()
-        .filter(|elem| matches!(elem.kind, ElementKind::Brace { .. }))
+        .filter(|elem| matches!(elem.kind, ElementKind::Brace))
     {
         if let Some(reason) = sepika_element::factory::elastic_stiffness_input_issue(elem, model) {
             return Err(sepika_math::solver::SolveError::InvalidInput(reason));
@@ -122,7 +122,7 @@ fn validate_mass_inputs(
             }
             if matches!(
                 elem.kind,
-                ElementKind::Wall | ElementKind::Beam | ElementKind::Brace { .. }
+                ElementKind::Wall | ElementKind::Beam | ElementKind::Brace
             ) {
                 model.element_mass_properties(elem).map_err(|reason| {
                     sepika_math::solver::SolveError::InvalidInput(format!(
@@ -147,7 +147,7 @@ fn validate_mass_inputs(
     }
     for elem in model.elements.iter().filter(|elem| {
         elem.kind.is_primary_frame_support()
-            || matches!(elem.kind, ElementKind::Brace { .. })
+            || matches!(elem.kind, ElementKind::Brace)
                 && model.mass_method != sepika_core::model::MassMethod::LumpedOnly
                 && !model.uses_damper_total_weight(elem)
     }) {
@@ -301,14 +301,14 @@ pub fn assemble_global_f(model: &Model, dofmap: &DofMap, lc: LoadCaseId) -> Vec<
 /// 部材荷重（等価節点力・固定端内力）を扱える線材要素か。
 /// 対象は 2 節点の線材（梁・ファイバー梁・ブレース）。
 pub(crate) fn is_member_load_target(elem: &ElementData) -> bool {
-    matches!(elem.kind, ElementKind::Beam | ElementKind::Brace { .. }) && elem.nodes.len() == 2
+    matches!(elem.kind, ElementKind::Beam | ElementKind::Brace) && elem.nodes.len() == 2
 }
 
 /// 部材荷重を材端へ配る方式を要素種別から決める。
 /// ブレースは `StaticallyEquivalent`、他は `Consistent`。
 pub(crate) fn span_load_transfer(elem: &ElementData) -> SpanLoadTransfer {
     match elem.kind {
-        ElementKind::Brace { .. } => SpanLoadTransfer::StaticallyEquivalent,
+        ElementKind::Brace => SpanLoadTransfer::StaticallyEquivalent,
         _ => SpanLoadTransfer::Consistent,
     }
 }

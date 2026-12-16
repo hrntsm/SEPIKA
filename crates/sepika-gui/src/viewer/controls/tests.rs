@@ -507,15 +507,26 @@ fn fit_to_view_preserves_direction_selection_and_results_in_model_and_frame_view
         h.app.ui.view.overlay_deform = true;
         h.app.ui.view.show_sections = false;
         h.app.ui.view.show_floor_secondary = false;
-        let input_key = crate::app::ResultInputKey::Combo("長期".into());
+        let input_key = crate::app::ResultInputKey::Combo(sepika_core::ids::LoadCombinationId(0));
         h.app.session.core.scoped.results = Some(ResultsBundle {
             combos: vec![(
                 "長期".into(),
+                sepika_app::app::StoredCombination::new(
+                    sepika_core::ids::LoadCombinationId(0),
+                    vec![(
+                        sepika_app::app::StaticCaseKey::User(sepika_core::ids::LoadCaseId(0)),
+                        1.0,
+                    )],
+                ),
+            )],
+            statics: vec![(
+                sepika_app::app::StaticCaseKey::User(sepika_core::ids::LoadCaseId(0)),
                 sepika_solver::statics::linear::StaticOnce {
                     story_shears: None,
                     story_rigidity: Vec::new(),
                     wall_shares: Vec::new(),
                     parallel_seismic: None,
+                    seismic_forces: None,
                     disp: vec![
                         [0.0, 0.0, 10.0, 0.0, 0.0, 0.0];
                         h.app.session.core.model.nodes.len()
@@ -528,8 +539,9 @@ fn fit_to_view_preserves_direction_selection_and_results_in_model_and_frame_view
                     column_end_axial_forces: Vec::new(),
                     column_end_horizontal_forces: Vec::new(),
                 },
-            )],
-            input_records: vec![(input_key, vec![7, 4, 9])],
+            )]
+            .into(),
+            input_records: [(input_key, vec![7, 4, 9].into())].into_iter().collect(),
             ..Default::default()
         });
         h.app.ui.scoped.nav.focus_result = Some(crate::app::StaticKey::Combo(0));

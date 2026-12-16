@@ -85,6 +85,16 @@ impl App {
             self.core.scoped.staleness.mark_edited();
         } else {
             self.core.scoped.staleness.mark_non_calc_edited();
+            if self
+                .core
+                .scoped
+                .results
+                .as_ref()
+                .is_some_and(ResultsBundle::has_design_results)
+                && self.require_design_input().is_err()
+            {
+                self.core.scoped.staleness.design_stale = true;
+            }
         }
     }
 
@@ -288,10 +298,6 @@ impl App {
     ///
     /// 解析の入口は必ず本メソッドを通ること。
     fn begin_analysis(&mut self) -> bool {
-        if !self.study_is_main() || self.studies.running.is_some() {
-            self.report_error("検討の計算を使用してください。別の計算中は開始できません");
-            return false;
-        }
         self.core.analysis_cfg.apply_parallelism();
         self.core.scoped.last_error = None;
         self.core.scoped.last_notice = None;
@@ -303,7 +309,7 @@ impl App {
     /// バックグラウンドジョブ共通の入口ガード＋前処理。
     /// ジョブ実行中なら案内を出して `false` を返す（呼び出し側は即 return）。
     pub(crate) fn begin_analysis_job(&mut self) -> bool {
-        if self.core.scoped.job.is_some() || self.studies.running.is_some() {
+        if self.core.scoped.job.is_some() {
             self.report_error("解析実行中です");
             return false;
         }
@@ -520,13 +526,6 @@ impl App {
             }
         }
 
-        if let Some(recorded) = &mut self.core.scoped.recorded_diagnostics {
-            for diagnostic in &diags {
-                if !recorded.contains(diagnostic) {
-                    recorded.push(diagnostic.clone());
-                }
-            }
-        }
         self.core.scoped.diagnostics = diags;
         self.core.scoped.staleness.diagnostics_stale = false;
     }
@@ -554,10 +553,6 @@ impl App {
 impl App {
     /// 未設定の割当領域があれば確認待ちにし、承認後に解析を開始する。
     pub fn request_analysis(&mut self, pending: PendingAnalysis) {
-        if !self.study_is_main() || self.studies.running.is_some() {
-            self.report_error("検討の計算を使用してください。別の計算中は開始できません");
-            return;
-        }
         self.core.scoped.last_error = None;
         self.ensure_preparation();
         if self.core.scoped.last_error.is_some() {
@@ -694,8 +689,8 @@ impl App {
             JobResult::LumpedMassUnidentified(failure) => {
                 self.apply_lumped_identification_failure(*failure)
             }
-            JobResult::StaticCase { key, res } => self.apply_static_case_result(key, res),
-            JobResult::Combo { name, res } => self.apply_combo_result(name, res),
+            JobResult::StaticCase { key, res } => self.apply_static_case_result(key, *res),
+            JobResult::Combo { id, res } => self.apply_combo_result(id, res),
             JobResult::StaticAll(computed) => self.apply_static_all_result(computed),
         }
     }

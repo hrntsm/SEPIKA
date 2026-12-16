@@ -10,8 +10,10 @@ include!("../../../sepika-app/tests/support/steel_route_two_fixtures.rs");
 
 #[test]
 fn steel_route_two_scope_is_visible_in_seismic_design_and_csv() {
-    let mut model = portal_with_brace(false);
+    let mut model = portal_with_brace();
     model.combinations.push(LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "G+P+地震X".into(),
         terms: vec![
             (LoadCaseId(0), 1.0),

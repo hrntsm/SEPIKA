@@ -1,5 +1,11 @@
 mod check_positions;
+mod combination;
+pub mod design_batch;
+pub use design_batch::{CheckScope, CheckStatus, DesignCheck, FrameChecks};
+mod input_records;
 pub use check_positions::CheckPositionLabels;
+pub use combination::{combination_label, StaticCases, StoredCombination};
+pub use input_records::InputRecords;
 use std::time::SystemTime;
 
 use sepika_core::ids::{
@@ -177,50 +183,18 @@ pub struct Diagnostic {
 
 use sepika_design_jp::floor::{BeamCheck, SlabCheck};
 
-use sepika_design_jp::steel_route_two::PositionCheck;
-
-/// 1 部材分の断面検定結果（検定位置の列。`positions` は `xi` 昇順）。
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct MemberChecks {
-    pub elem: ElemId,
-    pub positions: Vec<PositionCheck>,
-}
-
+pub use sepika_design_jp::design_batch::{group_member_checks, MemberChecks};
 use sepika_design_jp::joint_wiring::JointCheck;
-
-/// フラットな `(部材, 位置別の検定結果)` の列を部材単位にグループ化し、部材内を
-/// `xi` 昇順に並べ替える（`run_design_check` での検定結果組み立てに使う）。
-/// 部材の出現順は入力列での初出順を保つ。
-pub fn group_member_checks(flat: Vec<(ElemId, PositionCheck)>) -> Vec<MemberChecks> {
-    let mut order: Vec<ElemId> = Vec::new();
-    let mut by_elem: std::collections::HashMap<ElemId, Vec<PositionCheck>> =
-        std::collections::HashMap::new();
-    for (elem, position) in flat {
-        by_elem
-            .entry(elem)
-            .or_insert_with(|| {
-                order.push(elem);
-                Vec::new()
-            })
-            .push(position);
-    }
-    order
-        .into_iter()
-        .map(|elem| {
-            let mut positions = by_elem.remove(&elem).unwrap_or_default();
-            positions.sort_by(|a, b| a.xi.partial_cmp(&b.xi).unwrap_or(std::cmp::Ordering::Equal));
-            MemberChecks { elem, positions }
-        })
-        .collect()
-}
+#[cfg(test)]
+use sepika_design_jp::steel_route_two::PositionCheck;
 
 /// プロジェクトファイル（.ovika）へ保存する解析結果一式。
 ///
 /// 結果本体（[`ResultsBundle`]）に加えて、復元後に結果タブ・設計タブが
 /// 保存時と同じ表示になるよう表示状態（`last_static`）と最終実行時刻も持つ。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct SavedResults {
-    pub bundle: ResultsBundle,
+pub struct SavedResults<B = ResultsBundle> {
+    pub bundle: B,
     /// 表示対象の静的解析結果。
     pub last_static: Option<StaticKey>,
     /// 表示中の増分解析方向。欠落時は保持方向と解析設定から選択する。
@@ -236,6 +210,55 @@ pub struct SavedResults {
     pub last_run: Option<SystemTime>,
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesignSettings {
+    #[serde(default)]
+    rc_bond_records: result_validity::RcBondRecords,
+    pub design_term: LoadTerm,
+    pub design_frame: sepika_design_jp::secondary::holding_capacity::FrameType,
+    pub design_rank: sepika_design_jp::secondary::holding_capacity::MemberRank,
+    pub design_rank_auto: bool,
+    pub wall_structure: bool,
+    pub ultimate_include_bond: bool,
+    pub ultimate_upper_factor: f64,
+    pub ultimate_biaxial_shear: bool,
+    pub ultimate_biaxial_bending: bool,
+    pub ultimate_use_pushover: bool,
+}
+impl DesignSettings {
+    pub fn capture(core: &AppCore) -> Self {
+        Self {
+            rc_bond_records: core.scoped.rc_bond_records.clone(),
+            design_term: core.design_term,
+            design_frame: core.design_frame,
+            design_rank: core.design_rank,
+            design_rank_auto: core.design_rank_auto,
+            wall_structure: core.wall_structure,
+            ultimate_include_bond: core.ultimate_include_bond,
+            ultimate_upper_factor: core.ultimate_upper_factor,
+            ultimate_biaxial_shear: core.ultimate_biaxial_shear,
+            ultimate_biaxial_bending: core.ultimate_biaxial_bending,
+            ultimate_use_pushover: core.ultimate_use_pushover,
+        }
+    }
+    pub(super) fn apply(&self, core: &mut AppCore) {
+        core.scoped
+            .rc_bond_records
+            .clone_from(&self.rc_bond_records);
+        core.design_term = self.design_term;
+        core.design_frame = self.design_frame;
+        core.design_rank = self.design_rank;
+        core.design_rank_auto = self.design_rank_auto;
+        core.wall_structure = self.wall_structure;
+        core.ultimate_include_bond = self.ultimate_include_bond;
+        core.ultimate_upper_factor = self.ultimate_upper_factor;
+        core.ultimate_biaxial_shear = self.ultimate_biaxial_shear;
+        core.ultimate_biaxial_bending = self.ultimate_biaxial_bending;
+        core.ultimate_use_pushover = self.ultimate_use_pushover;
+    }
+}
+
 /// プロジェクトファイル（.ovika）へ保存する解析タブの設定値一式。
 ///
 /// `AnalysisSettings` は `to_job_params`・`compute_job` 等へ値渡しされる箇所が
@@ -248,7 +271,7 @@ pub struct SavedAnalysisSettings {
     pub references: Option<references::ProjectReferences>,
     pub cfg: AnalysisSettings,
     #[serde(default)]
-    pub design_settings: Option<study::StudySettings>,
+    pub design_settings: Option<DesignSettings>,
     /// 波形ライブラリ（`sepika_io::wave_library`）で選択中の波形ファイル名。
     pub wave_name: Option<String>,
     /// `wave_name` を実行／保存した時点のライブラリ内ファイルの SHA-256。
@@ -271,21 +294,21 @@ pub struct ResultsBundle {
     pub reference_sources: Vec<(result_validity::ResultInputKey, references::InputReference)>,
     #[serde(default)]
     pub holding_evaluations: Vec<result_validity::HoldingEvaluationInput>,
-    pub statics: Vec<(StaticCaseKey, sepika_solver::statics::linear::StaticOnce)>,
-    /// 荷重組合せの解析結果（組合せ名で保持）
-    pub combos: Vec<(String, sepika_solver::statics::linear::StaticOnce)>,
+    pub statics: StaticCases,
+    /// 表示・検定対象の組合せ名と構成ケース。
+    pub combos: Vec<(String, StoredCombination)>,
     pub modal: Option<sepika_solver::dynamic::eigen::ModalResult>,
-    pub member_forces: Vec<(ElemId, sepika_element::frame::beam::MemberForces)>,
-    /// 仕口パネルのせん断モーメント `{MSX, MSY}` [N·mm]（接合部の節点ごと）。
-    /// `member_forces` と同じく、直近に表示している静的結果のものを保持する。
-    /// S 造パネルゾーン検定の設計用パネルモーメント `pM` に用いる。
+    /// 再検定の範囲。表示対象の変更や検定結果の破棄で変更しない。
     #[serde(default)]
-    pub panel_moments: Vec<(sepika_core::ids::NodeId, [f64; 2])>,
-    /// 部材単位の断面検定結果（部材ごとに検定位置をグループ化）。
-    pub member_checks: Vec<MemberChecks>,
-    /// 節点単位の検定結果（柱梁接合部・パネルゾーンなど）。
-    pub joint_checks: Vec<JointCheck>,
-    pub wall_checks: Vec<sepika_design_jp::wall_check::WallCheck>,
+    pub check_all_combinations: bool,
+    #[serde(default)]
+    pub unassigned: FrameChecks,
+    /// 個別検定は1行。一括検定は失敗・表示専用を含む登録順。
+    #[serde(default)]
+    pub design_rows: Vec<DesignCheck>,
+    /// 検定詳細に表示する組合せの登録位置。
+    #[serde(default)]
+    pub detail_index: Option<usize>,
     /// 床の中での小梁設計（単純梁・片持ち梁）。
     pub beam_checks: Vec<BeamCheck>,
     /// スラブ（床）の設計（一方向曲げ）。
@@ -316,19 +339,13 @@ pub struct ResultsBundle {
         sepika_solver::dynamic::lumped_mass::LumpedMassResult,
     )>,
     #[serde(default)]
-    pub input_records: Vec<(ResultInputKey, Vec<u8>)>,
-    /// 検定成功時に採用した架構応力源。直接床板・小梁検定では None。
-    #[serde(default)]
-    pub design_source: Option<ResultInputKey>,
+    pub input_records: InputRecords,
     /// 生成時の解析契約版。欠落は版不明であり、現行版へ補完しない。
     #[serde(default)]
     pub analysis_contract_version: Option<u32>,
     /// 生成時の検定契約版。解析とは独立して完全一致を要求する。
     #[serde(default)]
     pub design_contract_version: Option<u32>,
-    /// 通常の短期RC柱検定に付記する靱性推奨の比較結果。
-    #[serde(default)]
-    pub rc_column_ductility_advisories: Vec<sepika_design_jp::RcColumnDuctilityAdvisory>,
     #[serde(default)]
     pub rc_beam_confirmations:
         std::collections::BTreeMap<ElemId, result_validity::RcBeamConfirmation>,
@@ -382,12 +399,12 @@ pub enum JobResult {
     /// 線形静的・地震静的(Ai)（`StaticCaseKey` で結果格納先を区別）。
     StaticCase {
         key: StaticCaseKey,
-        res: Result<sepika_solver::statics::linear::StaticOnce, String>,
+        res: Box<Result<sepika_solver::statics::linear::StaticOnce, String>>,
     },
-    /// 単一の荷重組合せ解析（`bundle.combos` の名前一致検索で格納位置を決める）。
+    /// 単一の荷重組合せ解析。
     Combo {
-        name: String,
-        res: Result<sepika_solver::statics::linear::StaticOnce, String>,
+        id: sepika_core::ids::LoadCombinationId,
+        res: Result<StaticAllComputed, String>,
     },
     /// 一括解析。共通の準備に失敗した場合だけ全体がエラーになる。
     StaticAll(Result<StaticAllComputed, String>),
@@ -475,7 +492,6 @@ impl LogEntry {
 pub struct EventLog {
     started: std::time::Instant,
     pub entries: Vec<LogEntry>,
-    retained_entries: Option<Vec<LogEntry>>,
 }
 
 impl Default for EventLog {
@@ -483,7 +499,6 @@ impl Default for EventLog {
         Self {
             started: std::time::Instant::now(),
             entries: Vec::new(),
-            retained_entries: None,
         }
     }
 }
@@ -493,25 +508,12 @@ impl EventLog {
     /// 上限を超えたら古いものから捨てて直近の履歴のみ保持する。
     const MAX_ENTRIES: usize = 1000;
 
-    pub(crate) fn begin_recording(&mut self) {
-        if self.retained_entries.is_none() {
-            self.retained_entries = Some(self.entries.clone());
-        }
-    }
-    pub(crate) fn finish_recording(&mut self) -> Vec<LogEntry> {
-        self.retained_entries
-            .take()
-            .unwrap_or_else(|| self.entries.clone())
-    }
     pub fn push(&mut self, level: LogLevel, message: impl Into<String>) {
         let entry = LogEntry {
             elapsed: self.started.elapsed(),
             level,
             message: message.into(),
         };
-        if let Some(retained) = &mut self.retained_entries {
-            retained.push(entry.clone());
-        }
         self.entries.push(entry);
         if self.entries.len() > Self::MAX_ENTRIES {
             let overflow = self.entries.len() - Self::MAX_ENTRIES;
@@ -524,7 +526,6 @@ impl EventLog {
 #[derive(Default)]
 pub struct App {
     changes: Option<Vec<Change>>,
-    pub studies: study::Studies,
     /// モデルと解析・設計の状態。
     pub core: AppCore,
 }
@@ -650,7 +651,6 @@ pub struct ModelScoped {
     pub staleness: Staleness,
     /// モデル整合性チェック（診断）の結果一覧。`run_diagnostics` で再構築する。
     pub diagnostics: Vec<Diagnostic>,
-    pub(crate) recorded_diagnostics: Option<Vec<Diagnostic>>,
     /// 準備計算（解析前の前処理）の結果。解析前に階の分布・剛域・Ai 分布・
     /// 荷重集計を確認するために保持する。`run_preparation`／
     /// 各解析実行時の `ensure_preparation` で再構築する。
@@ -729,7 +729,6 @@ impl Default for ModelScoped {
             pending_plate_loss_edit: None,
             staleness: Staleness::default(),
             diagnostics: Vec::new(),
-            recorded_diagnostics: None,
             preparation: None,
             prepared_frame_analysis: None,
             ds_wall_details: Vec::new(),
@@ -755,10 +754,8 @@ impl Default for ModelScoped {
 #[cfg(test)]
 use sepika_core::model::{EX_CASE_NAME, EY_CASE_NAME};
 
-pub mod check_ratio;
 pub mod references;
 pub mod result_validity;
-pub mod study;
 pub use result_validity::{
     displayed_wall_checks, displayed_wall_summary, INVALID_CHECK_COMPONENTS,
 };

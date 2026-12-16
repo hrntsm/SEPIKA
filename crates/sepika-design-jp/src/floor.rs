@@ -399,6 +399,7 @@ mod tests {
         let mut beam = beam_unchecked(4000.0);
         assert!(beam.web_shear_check().is_none());
         beam.web_shear = Some(crate::CheckComponent {
+            section: None,
             kind: crate::CheckKind::Shear,
             ratio: 1.0,
             detail: String::new(),

@@ -276,7 +276,7 @@ fn narrow_search_reports_unavailable_views_and_read_only_source_without_navigati
     let output = h.settled();
     assert!(text_rect(
         &output,
-        "検索元: 過去入力（読み取り専用）・本案の候補は操作不可"
+        "検索元: 過去入力（読み取り専用）・現在のモデルの候補は操作不可"
     )
     .is_some());
     h.key(Key::Enter);

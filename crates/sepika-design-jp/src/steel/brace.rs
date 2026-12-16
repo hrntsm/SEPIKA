@@ -11,6 +11,7 @@ use super::{nonzero, safe_denom};
 ///
 /// 軸力のみ（曲げ・せん断は考慮しない）: 引張 `σt/ft`、圧縮 `σc/fc`（座屈考慮）。
 pub(crate) fn check_brace(
+    forces: &crate::MemberForcesAt,
     n: f64,
     sec: &Section,
     ctx: &DesignCtx,
@@ -45,6 +46,13 @@ pub(crate) fn check_brace(
             ),
             detail: String::new(),
             components: vec![CheckComponent {
+                section: crate::SectionCheck::at(
+                    forces,
+                    crate::SectionComparison::SteelStress {
+                        demand_mpa: sigma_c,
+                        allowable_mpa: fc_val,
+                    },
+                ),
                 kind: CheckKind::Axial,
                 ratio,
                 detail: format!(
@@ -64,6 +72,13 @@ pub(crate) fn check_brace(
             ),
             detail: String::new(),
             components: vec![CheckComponent {
+                section: crate::SectionCheck::at(
+                    forces,
+                    crate::SectionComparison::SteelStress {
+                        demand_mpa: sigma_t,
+                        allowable_mpa: ft_val,
+                    },
+                ),
                 kind: CheckKind::Axial,
                 ratio,
                 detail: format!("σt={:.4} N/mm², ft={:.4} N/mm²", sigma_t, ft_val),

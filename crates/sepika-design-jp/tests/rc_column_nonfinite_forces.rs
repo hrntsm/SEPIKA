@@ -376,6 +376,8 @@ fn confirmed_seismic_column_qd2_holds_without_gravity_reference() {
     let analysis = Analysis::prepare(&model).unwrap();
     let solved = analysis
         .confirmed_linear_combination(&LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "固定荷重とX方向地震".into(),
             terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
         })

@@ -1,9 +1,6 @@
 use super::*;
 use sepika_core::ids::{WallPlateId, WallRegionId};
-use sepika_core::model::{MaterialCategory, Model, PropertyBasis, WallPlate, WallRegion};
-use sepika_core::section_shape::{
-    BeamStirrup, RcBeamRebar, RcRectColumnRebar, RectColumnHoop, SectionShape,
-};
+use sepika_core::model::{PropertyBasis, WallPlate, WallRegion};
 
 include!("../../tests/support/wall_material_fixtures.rs");
 

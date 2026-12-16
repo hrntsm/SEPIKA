@@ -13,6 +13,8 @@ fn analyzed() -> App {
         member: vec![],
     });
     model.combinations = vec![LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "保存長期架構".into(),
         terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(2), 1.0)],
     }];
@@ -39,7 +41,7 @@ fn static_ultimate_requires_all_selected_current_case_results_without_fallback()
         .results
         .as_mut()
         .unwrap()
-        .statics
+        .statics_mut()
         .retain(|(key, _)| *key != StaticCaseKey::User(LoadCaseId(2)));
     assert!(app
         .ultimate_demand_by_elem()

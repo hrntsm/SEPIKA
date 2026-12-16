@@ -147,6 +147,8 @@ fn steel_column_span_short_combination_rechecks_old_saved_design_without_reanaly
         },
     ]);
     model.combinations = vec![LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "G+P+S".into(),
         terms: vec![(input::CASE, 1.0), (live, 1.0), (snow, 1.0)],
     }];
@@ -176,9 +178,25 @@ fn steel_column_span_short_combination_rechecks_old_saved_design_without_reanaly
             &format!("steel-column-span-{version}"),
         );
         std::fs::remove_file(path).unwrap();
-        let expected_analysis = &app.core.scoped.results.as_ref().unwrap().member_forces;
+        let expected_analysis = &app
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .unwrap()
+            .combo_response(0)
+            .unwrap()
+            .member_forces;
         assert_eq!(
-            &restored.core.scoped.results.as_ref().unwrap().member_forces,
+            &restored
+                .core
+                .scoped
+                .results
+                .as_ref()
+                .unwrap()
+                .combo_response(0)
+                .unwrap()
+                .member_forces,
             expected_analysis
         );
         if version != DESIGN_CONTRACT_VERSION {
@@ -192,7 +210,10 @@ fn steel_column_span_short_combination_rechecks_old_saved_design_without_reanaly
         }
         assert_designated_results(&restored);
         let bundle = restored.core.scoped.results.as_ref().unwrap();
-        assert_eq!(&bundle.member_forces, expected_analysis);
+        assert_eq!(
+            &bundle.combo_response(0).unwrap().member_forces,
+            expected_analysis
+        );
         assert_eq!(
             bundle.design_contract_version,
             Some(DESIGN_CONTRACT_VERSION)

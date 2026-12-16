@@ -1,8 +1,5 @@
-use crate::common::assemble::{
-    add_support_spring_diag, equivalent_nodal_load_or_zero, support_spring_terms,
-};
+use crate::common::assemble::{add_support_spring_diag, equivalent_nodal_load_or_zero};
 use crate::common::constraint::Reducer;
-use crate::common::csc_cache::CscCache;
 use crate::common::linear_load::{
     assemble_linear_rhs, element_error, loaded_response, PhysicalLoadLedger,
 };
@@ -11,15 +8,14 @@ use sepika_core::dof::DofMap;
 use sepika_core::face_distance::{girder_column_faces, GirderColumnFace};
 use sepika_core::ids::{ElemId, LoadCaseId, StoryId};
 use sepika_core::model::{
-    ElementData, ElementKind, FrameSectionUse, LoadCase, LoadCaseKind, MemberLoad, MemberLoadKind,
-    Model,
+    ElementData, ElementKind, FrameSectionUse, LoadCase, LoadCaseKind, MemberLoad, Model,
 };
 use sepika_element::behavior::{Ctx, ElementBehavior};
 use sepika_element::factory::build_behavior_with_axial_factor;
 use sepika_element::frame::beam::MemberForces;
 use sepika_element::frame::member_load::LoadedFrameSection;
 use sepika_math::solver::{make_solver, LinearSolver, SolveError, SolverBackend};
-use sepika_math::sparse::{assemble_csc, Triplet};
+use sepika_math::sparse::assemble_csc;
 use std::collections::HashMap;
 
 /// 長期軸力無効化（一貫構造計算プログラムの実務慣行）で断面積に乗じる縮小係数。
@@ -43,7 +39,7 @@ fn is_axial_disabled_target(
     cfg: &sepika_core::model::StressAnalysisCfg,
 ) -> bool {
     match elem.kind {
-        ElementKind::Brace { .. } => cfg.no_long_axial_brace,
+        ElementKind::Brace => cfg.no_long_axial_brace,
         ElementKind::Beam => cfg.no_long_axial_column && is_column(elem, model),
         _ => false,
     }
@@ -122,42 +118,13 @@ pub type StoryRigidityEvaluation = (StoryId, Result<Option<RigidFloorStoryRigidi
 
 pub type StoryElementForces = (StoryId, Result<Vec<(ElemId, [f64; 2])>, String>);
 
-/// 荷重成分別の断面力と、線材の接続節点における i/j 端の全体 Z 方向の端力 [N]。
-pub struct StaticLoadComponent {
-    pub response: StaticOnce,
+/// 標準地震ケースの層切断力と、二節点要素の i/j 端に作用する全体 Z 方向の端力 [N]。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SeismicForces {
+    pub story_cuts: Vec<StoryElementForces>,
     pub end_vertical_forces: Vec<(ElemId, [f64; 2])>,
 }
 
-/// 荷重組合せと、同じ剛性での成分応答。筋かいは合成荷重で無効と判定した要素。
-pub struct ShortTermComponentSolution {
-    pub total: StaticOnce,
-    pub components: Vec<StaticLoadComponent>,
-    pub inactive_braces: Vec<ElemId>,
-}
-
-/// 指定した符号の一次地震応答。筋かいはその荷重で無効と判定した要素。
-pub struct SignedAiStorySolution {
-    pub response: StaticOnce,
-    pub cuts: Vec<StoryElementForces>,
-    pub inactive_braces: Vec<ElemId>,
-}
-
-pub(crate) enum StaticSolveExtras<'a> {
-    None,
-    StoryCuts(
-        usize,
-        &'a mut Vec<StoryElementForces>,
-        &'a mut Vec<ElemId>,
-        bool,
-    ),
-    Components(
-        &'a [LoadCase],
-        &'a mut Vec<StaticLoadComponent>,
-        &'a mut Vec<ElemId>,
-    ),
-}
-
-/// 同じ EX/EY を剛床回転拘束で解き直した層の応答。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ParallelSeismicResponse {
     /// 上端階 ID と加力方向の層間変位 [mm]。上端変位から下端変位を引いた符号付きの値。
@@ -168,6 +135,9 @@ pub struct ParallelSeismicResponse {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct StaticOnce {
+    /// 標準 EX/EY 単独の応答で保持する。
+    #[serde(default)]
+    pub seismic_forces: Option<Box<SeismicForces>>,
     /// 性能曲線と同じ物理節点力・支持反力による全層せん断 `[N]`。要素種別によらず X/Y 順。
     pub story_shears: Option<[Vec<f64>; 2]>,
     /// 地震静的と同じ弾性系の層剛性。同定対象外の従来評価は Ok(None)、保留は Err。
@@ -204,12 +174,23 @@ pub struct StaticOnce {
 }
 
 impl StaticOnce {
+    /// ケース応答を持たない空の組合せに対する節点変位・層せん断力の零応答。
+    pub fn zero_for_model(model: &Model) -> Self {
+        let layer_count = model.layers().len();
+        Self {
+            story_shears: Some(std::array::from_fn(|_| vec![0.0; layer_count])),
+            disp: vec![[0.0; 6]; model.nodes.len()],
+            ..Self::empty()
+        }
+    }
+
     pub(super) fn empty() -> Self {
         Self {
             story_shears: None,
             story_rigidity: Vec::new(),
             wall_shares: Vec::new(),
             parallel_seismic: None,
+            seismic_forces: None,
             disp: Vec::new(),
             member_forces: Vec::new(),
             column_end_horizontal_forces: Vec::new(),
@@ -246,9 +227,34 @@ pub type ColumnEndAxialForces = Result<[f64; 2], String>;
 pub type GirderColumnFaceEnds = [Result<GirderColumnFaceForces, String>; 2];
 
 /// 同じモデルのケース応答を係数倍して足し合わせる。部材・評価断面の順序は一致していること。
-/// 引張専用反復を含む応答和は、合成荷重の active-set 解を保証しない。項が空なら空の結果を返す。
+/// 項が空なら空の結果を返す。
 /// 係数または合成結果が非有限の場合は入力エラーを返す。
 pub fn superpose_static(terms: &[(&StaticOnce, f64)]) -> Result<StaticOnce, SolveError> {
+    let result = superpose_recorded_responses(terms)?;
+    validate_combined_forces(&result)?;
+    Ok(result)
+}
+
+/// 表示用の組合せでは非有限の部材力・評価位置を許容しない。
+pub fn validate_combined_forces(result: &StaticOnce) -> Result<(), SolveError> {
+    if let Some((id, _)) = result.member_forces.iter().find(|(_, forces)| {
+        forces.at.iter().any(|(position, values)| {
+            !position.is_finite() || values.iter().any(|v| !v.is_finite())
+        })
+    }) {
+        return Err(SolveError::InvalidInput(format!(
+            "部材 {} の合成内力または評価位置が非有限です",
+            id.0
+        )));
+    }
+    Ok(())
+}
+
+/// 同じ順序の保存応答を合成する。欠落した部材断面力は非有限のまま残し、各検定で採否を決める。
+/// 異なる位置同士は加算せず、その位置を未算定にする。部材やパネルの並びが異なる場合はエラー。
+pub fn superpose_recorded_responses(
+    terms: &[(&StaticOnce, f64)],
+) -> Result<StaticOnce, SolveError> {
     let Some((first, _)) = terms.first() else {
         return Ok(StaticOnce::empty());
     };
@@ -298,9 +304,32 @@ pub fn superpose_static(terms: &[(&StaticOnce, f64)]) -> Result<StaticOnce, Solv
         for (dst, src) in disp.iter_mut().zip(res.disp.iter()) {
             add_scaled_components(dst, src, *factor);
         }
-        for ((_, dst), (_, src)) in member_forces.iter_mut().zip(res.member_forces.iter()) {
-            for ((_, d6), (_, s6)) in dst.at.iter_mut().zip(src.at.iter()) {
-                add_scaled_components(d6, s6, *factor);
+        if member_forces
+            .iter()
+            .map(|row| row.0)
+            .ne(res.member_forces.iter().map(|row| row.0))
+            || panel_moments
+                .iter()
+                .map(|row| row.0)
+                .ne(res.panel_moments.iter().map(|row| row.0))
+        {
+            return Err(SolveError::InvalidInput(
+                "構成ケース間で部材またはパネルが一致しません".into(),
+            ));
+        }
+        for ((_, dst), (_, src)) in member_forces.iter_mut().zip(&res.member_forces) {
+            if dst.at.len() != src.at.len() {
+                return Err(SolveError::InvalidInput(
+                    "構成ケース間で評価断面数が一致しません".into(),
+                ));
+            }
+            for ((xi, d6), (x, s6)) in dst.at.iter_mut().zip(&src.at) {
+                if *xi != *x {
+                    *xi = f64::NAN;
+                    *d6 = [f64::NAN; 6];
+                } else {
+                    add_scaled_components(d6, s6, *factor);
+                }
             }
         }
         for ((_, dst), (_, src)) in panel_moments.iter_mut().zip(res.panel_moments.iter()) {
@@ -312,6 +341,7 @@ pub fn superpose_static(terms: &[(&StaticOnce, f64)]) -> Result<StaticOnce, Solv
         story_rigidity: Vec::new(),
         wall_shares: Vec::new(),
         parallel_seismic: None,
+        seismic_forces: None,
         disp,
         member_forces,
         panel_moments,
@@ -331,16 +361,6 @@ pub fn superpose_static(terms: &[(&StaticOnce, f64)]) -> Result<StaticOnce, Solv
             "軸力",
         ),
     };
-    if let Some((id, _)) = result.member_forces.iter().find(|(_, forces)| {
-        forces.at.iter().any(|(position, values)| {
-            !position.is_finite() || values.iter().any(|v| !v.is_finite())
-        })
-    }) {
-        return Err(SolveError::InvalidInput(format!(
-            "部材 {} の合成内力または評価位置が非有限です",
-            id.0
-        )));
-    }
     if let Some((node, _)) = result
         .panel_moments
         .iter()
@@ -586,7 +606,7 @@ pub fn linear_static_once(model: &Model, lc: LoadCaseId) -> Result<StaticOnce, S
         .find(|c| c.id == lc)
         .ok_or_else(|| SolveError::InvalidInput(format!("荷重ケース {} が存在しません", lc.0)))?;
     for elem in model.elements.iter().filter(|elem| {
-        elem.kind.is_primary_frame_support() || matches!(elem.kind, ElementKind::Brace { .. })
+        elem.kind.is_primary_frame_support() || matches!(elem.kind, ElementKind::Brace)
     }) {
         model
             .validate_element_section_usage(elem)
@@ -598,15 +618,7 @@ pub fn linear_static_once(model: &Model, lc: LoadCaseId) -> Result<StaticOnce, S
     sepika_math::parallelism::apply_to_faer();
     let dofmap = DofMap::build(model);
     let reducer = Reducer::build(model, &dofmap);
-    solve_static_case(
-        model,
-        &dofmap,
-        &reducer,
-        load_case,
-        None,
-        TENSION_ONLY_MAX_ITER,
-        StaticSolveExtras::None,
-    )
+    solve_static_case(model, &dofmap, &reducer, load_case, None)
 }
 
 pub(crate) fn solve_static_case(
@@ -615,8 +627,6 @@ pub(crate) fn solve_static_case(
     reducer: &Reducer,
     load_case: &LoadCase,
     fixed: Option<&StaticStiffness>,
-    max_iter: usize,
-    extras: StaticSolveExtras<'_>,
 ) -> Result<StaticOnce, SolveError> {
     load_case
         .validate_standard_seismic_loads()
@@ -625,12 +635,6 @@ pub(crate) fn solve_static_case(
         crate::statics::analysis::validate_standard_seismic_diaphragms(model)?;
     }
     let physical = PhysicalLoadLedger::new(model, load_case)?;
-    if reducer.n_indep > 0
-        && model.stress_cfg.tension_only_iteration
-        && has_tension_only_brace(model)
-    {
-        return solve_tension_only_iterative(model, dofmap, reducer, &physical, max_iter, extras);
-    }
     let owned;
     let stiffness = match fixed {
         Some(fixed) => fixed,
@@ -655,380 +659,7 @@ pub(crate) fn solve_static_case(
     } else {
         reducer.expand_u(&stiffness.solver.solve(&reducer.reduce_f(&rhs))?)
     };
-    let cuts = match extras {
-        StaticSolveExtras::StoryCuts(axis, cuts, _, _) => Some((axis, cuts)),
-        StaticSolveExtras::Components(cases, results, _) => {
-            solve_static_components(
-                model,
-                dofmap,
-                reducer,
-                stiffness.solver.as_ref(),
-                &entries,
-                cases,
-                results,
-            )?;
-            None
-        }
-        StaticSolveExtras::None => None,
-    };
-    recover_static(model, dofmap, &u_free, &physical, &entries, cuts, None)
-        .map(|(result, _)| result)
-}
-
-fn solve_static_components(
-    model: &Model,
-    dofmap: &DofMap,
-    reducer: &Reducer,
-    solver: &dyn LinearSolver,
-    entries: &[(ElemId, &dyn ElementBehavior, &[usize])],
-    cases: &[LoadCase],
-    results: &mut Vec<StaticLoadComponent>,
-) -> Result<(), SolveError> {
-    for case in cases {
-        let physical = PhysicalLoadLedger::new(model, case)?;
-        let rhs = assemble_linear_rhs(model, dofmap, &physical, entries)?;
-        let u_free = if reducer.n_indep == 0 {
-            vec![0.0; dofmap.n_active()]
-        } else {
-            reducer.expand_u(&solver.solve(&reducer.reduce_f(&rhs))?)
-        };
-        let mut end_vertical_forces = Vec::new();
-        let (response, _) = recover_static(
-            model,
-            dofmap,
-            &u_free,
-            &physical,
-            entries,
-            None,
-            Some(&mut end_vertical_forces),
-        )?;
-        results.push(StaticLoadComponent {
-            response,
-            end_vertical_forces,
-        });
-    }
-    Ok(())
-}
-
-/// 引張専用ブレースの active-set 反復の最大回数。
-pub(crate) const TENSION_ONLY_MAX_ITER: usize = 50;
-
-/// モデルに引張専用ブレース（`ElementKind::Brace { tension_only: true }`）が
-/// 少なくとも1本存在するか。
-pub(crate) fn has_tension_only_brace(model: &Model) -> bool {
-    model
-        .elements
-        .iter()
-        .any(|e| matches!(e.kind, ElementKind::Brace { tension_only: true }))
-}
-
-/// active-set 反復で追跡する引張専用ブレース1本の情報。
-struct ToBrace {
-    /// `model.elements` 内の要素 index。
-    elem: usize,
-    /// i 端・j 端の節点 index。
-    ni: usize,
-    nj: usize,
-    /// 部材軸単位ベクトル（i→j）。軸伸び δ = t·(u_j − u_i) の判定に用いる。
-    t: [f64; 3],
-}
-
-/// ケースの長期係数を採用して引張専用反復を行う。
-/// active 集合が不変なら採用剛性で内力を回復し、上限到達は `NonConvergence` を返す。
-fn solve_tension_only_iterative(
-    model: &Model,
-    dofmap: &DofMap,
-    reducer: &Reducer,
-    physical: &PhysicalLoadLedger<'_>,
-    max_iter: usize,
-    extras: StaticSolveExtras<'_>,
-) -> Result<StaticOnce, SolveError> {
-    let load_case = physical.source;
-    let mut braces: Vec<ToBrace> = Vec::new();
-    for (i, e) in model.elements.iter().enumerate() {
-        if !matches!(e.kind, ElementKind::Brace { tension_only: true }) || e.nodes.len() < 2 {
-            continue;
-        }
-        let (ni, nj) = (e.nodes[0].index(), e.nodes[1].index());
-        let (Some(n0), Some(n1)) = (model.nodes.get(ni), model.nodes.get(nj)) else {
-            continue;
-        };
-        let [p_i, p_j] = model
-            .primary_frame_axis_ends(e)
-            .map_err(SolveError::InvalidInput)?
-            .unwrap_or([n0.coord, n1.coord]);
-        let d = sepika_core::geom::vec3::sub(p_j, p_i);
-        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        if l < 1e-12 {
-            continue;
-        }
-        braces.push(ToBrace {
-            elem: i,
-            ni,
-            nj,
-            t: [d[0] / l, d[1] / l, d[2] / l],
-        });
-    }
-
-    let n_active = dofmap.n_active();
-    let require_stable_without_inactive_braces = matches!(
-        extras,
-        StaticSolveExtras::StoryCuts(_, _, _, true) | StaticSolveExtras::Components(..)
-    );
-    let slack_stiffness_factor = if require_stable_without_inactive_braces {
-        0.0
-    } else {
-        AXIAL_DISABLE_FACTOR
-    };
-    let assembly = BraceIterAssembly::build(
-        model,
-        dofmap,
-        &braces,
-        load_case.kind,
-        slack_stiffness_factor,
-    );
-    let mut k_free_cache = CscCache::new();
-    let mut k_red_cache = CscCache::new();
-    let mut solver = make_solver(SolverBackend::DirectSparseCholesky);
-
-    let mut active = vec![true; braces.len()];
-
-    for _ in 0..max_iter {
-        let active_used = active.clone();
-        let entries: Vec<_> = assembly
-            .gdofs
-            .iter()
-            .enumerate()
-            .map(|(i, gdofs)| {
-                (
-                    model.elements[i].id,
-                    assembly.behavior_for(i, &active_used),
-                    gdofs.as_slice(),
-                )
-            })
-            .collect();
-        let f_red = reducer.reduce_f(&assemble_linear_rhs(model, dofmap, physical, &entries)?);
-        let triplets = assembly.triplets(&active_used);
-        let k_free = k_free_cache.assemble(n_active, &triplets);
-        let k_red = reducer.reduce_k_cached(&k_free, &mut k_red_cache);
-
-        solver.factorize(&k_red).map_err(|error| match error {
-            SolveError::NotPositiveDefinite => SolveError::InvalidInput(
-                crate::statics::analysis::precheck::singular_diagnosis(model),
-            ),
-            other => other,
-        })?;
-        let u_indep = solver.solve(&f_red)?;
-        let u_free = reducer.expand_u(&u_indep);
-
-        let new_active: Vec<bool> = braces
-            .iter()
-            .map(|b| {
-                let du = |ni: usize, d: usize| -> f64 {
-                    let g = ni * sepika_core::dof::DOF_PER_NODE + d;
-                    dofmap.active(g).map(|a| u_free[a as usize]).unwrap_or(0.0)
-                };
-                let physical = |node, side| {
-                    let translation = [du(node, 0), du(node, 1), du(node, 2)];
-                    let rotation = [du(node, 3), du(node, 4), du(node, 5)];
-                    sepika_core::geom::vec3::add(
-                        translation,
-                        sepika_core::geom::vec3::cross(
-                            rotation,
-                            model.elements[b.elem].end_offsets_mm[side],
-                        ),
-                    )
-                };
-                let delta = sepika_core::geom::vec3::sub(physical(b.nj, 1), physical(b.ni, 0));
-                sepika_core::geom::vec3::dot(b.t, delta) >= 0.0
-            })
-            .collect();
-
-        if new_active == active_used {
-            if require_stable_without_inactive_braces {
-                for (brace, &active) in braces.iter().zip(&active_used) {
-                    let elem = model.elements[brace.elem].id;
-                    let mut loads =
-                        physical
-                            .member_loads(elem)
-                            .iter()
-                            .filter(|load| match load.kind {
-                                MemberLoadKind::Point { p, .. } => p != 0.0,
-                                MemberLoadKind::Distributed { w1, w2, .. } => {
-                                    w1 != 0.0 || w2 != 0.0
-                                }
-                            });
-                    if !active {
-                        if loads.next().is_some() {
-                            return Err(element_error(
-                                elem,
-                                "無効な引張専用筋かいに作用する部材荷重の伝達は別途照査してください",
-                            ));
-                        }
-                    } else if loads.any(|load| {
-                        use sepika_core::geom::vec3::{dot, norm};
-                        dot(brace.t, load.dir).abs() > 1e-12 * norm(load.dir)
-                    }) {
-                        return Err(element_error(
-                            elem,
-                            "引張専用筋かいに軸方向の部材荷重があり、材内の圧縮の有無は別途照査してください",
-                        ));
-                    }
-                }
-            }
-            let inactive = |out: &mut Vec<ElemId>| {
-                out.extend(
-                    braces
-                        .iter()
-                        .zip(&active_used)
-                        .filter_map(|(brace, &active)| {
-                            (!active).then_some(model.elements[brace.elem].id)
-                        }),
-                );
-            };
-            let cuts = match extras {
-                StaticSolveExtras::StoryCuts(axis, cuts, inactive_braces, _) => {
-                    inactive(inactive_braces);
-                    Some((axis, cuts))
-                }
-                StaticSolveExtras::Components(cases, results, inactive_braces) => {
-                    inactive(inactive_braces);
-                    solve_static_components(
-                        model,
-                        dofmap,
-                        reducer,
-                        solver.as_ref(),
-                        &entries,
-                        cases,
-                        results,
-                    )?;
-                    None
-                }
-                StaticSolveExtras::None => None,
-            };
-            return recover_static(model, dofmap, &u_free, physical, &entries, cuts, None)
-                .map(|(result, _)| result);
-        }
-        active = new_active;
-    }
-    Err(SolveError::NonConvergence(format!(
-        "荷重ケース「{}」(ID {}) の引張専用反復が上限 {} 回で収束しません",
-        load_case.name, load_case.id.0, max_iter
-    )))
-}
-
-/// active-set 反復1回分の要素アセンブリ情報。反復間で不変な
-/// （global_dofs・局所剛性行列・内力回収用 behavior）を1回だけ計算して保持し、
-/// 各反復では「引張専用ブレースの active/disabled のどちらの局所剛性を使うか」を
-/// 選択して triplet 化するだけにする。
-struct BraceIterAssembly {
-    /// 要素ごとの global_dofs（active-set に依らず不変）。
-    gdofs: Vec<smallvec::SmallVec<[usize; 24]>>,
-    /// 要素ごとの「有効時」局所剛性行列（ケースの長期係数を採用）。
-    k_active: Vec<sepika_element::behavior::LocalMat>,
-    /// 引張専用ブレースだけが無効時の局所剛性行列を持つ。
-    k_disabled: Vec<Option<sepika_element::behavior::LocalMat>>,
-    /// 内力回収用の behavior（有効時）。
-    behavior_active: Vec<Box<dyn ElementBehavior>>,
-    /// 引張専用ブレース要素のみ Some：内力回収用の behavior（無効化時）。
-    behavior_disabled: Vec<Option<Box<dyn ElementBehavior>>>,
-    /// 要素 index → `braces` 配列上のインデックス（引張専用ブレースのみ）。
-    brace_of_elem: HashMap<usize, usize>,
-    /// 支点ばねの対角項（ブレースの有効/無効に依存せず不変）。
-    spring_terms: Vec<(usize, f64)>,
-}
-
-impl BraceIterAssembly {
-    /// `dofmap` は元モデル（`model`）から構築したもの。
-    fn build(
-        model: &Model,
-        dofmap: &DofMap,
-        braces: &[ToBrace],
-        kind: LoadCaseKind,
-        slack_stiffness_factor: f64,
-    ) -> Self {
-        let brace_of_elem: HashMap<usize, usize> = braces
-            .iter()
-            .enumerate()
-            .map(|(k, b)| (b.elem, k))
-            .collect();
-
-        let n_elem = model.elements.len();
-        let mut gdofs = Vec::with_capacity(n_elem);
-        let mut k_active = Vec::with_capacity(n_elem);
-        let mut k_disabled = Vec::with_capacity(n_elem);
-        let mut behavior_active = Vec::with_capacity(n_elem);
-        let mut behavior_disabled = Vec::with_capacity(n_elem);
-
-        for (i, elem) in model.elements.iter().enumerate() {
-            let factor = long_axial_factor(model, elem, kind.is_long_term());
-            let b_active = build_behavior_with_axial_factor(elem, model, factor);
-            let g = b_active.global_dofs(dofmap);
-            let k = b_active.tangent_stiffness(&Ctx { model });
-
-            if brace_of_elem.contains_key(&i) {
-                let b_disabled =
-                    build_behavior_with_axial_factor(elem, model, factor * slack_stiffness_factor);
-                let kd = b_disabled.tangent_stiffness(&Ctx { model });
-                k_disabled.push(Some(kd));
-                behavior_disabled.push(Some(b_disabled));
-            } else {
-                k_disabled.push(None);
-                behavior_disabled.push(None);
-            }
-            gdofs.push(g);
-            k_active.push(k);
-            behavior_active.push(b_active);
-        }
-
-        let spring_terms = support_spring_terms(model, dofmap);
-
-        Self {
-            gdofs,
-            k_active,
-            k_disabled,
-            behavior_active,
-            behavior_disabled,
-            brace_of_elem,
-            spring_terms,
-        }
-    }
-
-    /// 要素 index の、現在の `active` 集合における局所剛性行列を返す。
-    fn k_local_for(&self, i: usize, active: &[bool]) -> &sepika_element::behavior::LocalMat {
-        match self.brace_of_elem.get(&i) {
-            Some(&bidx) if !active[bidx] => self.k_disabled[i]
-                .as_ref()
-                .expect("引張専用ブレース要素は k_disabled を必ず持つ"),
-            _ => &self.k_active[i],
-        }
-    }
-
-    /// 要素 index の、現在の `active` 集合における内力回収用 behavior を返す。
-    fn behavior_for(&self, i: usize, active: &[bool]) -> &dyn ElementBehavior {
-        match self.brace_of_elem.get(&i) {
-            Some(&bidx) if !active[bidx] => self.behavior_disabled[i]
-                .as_deref()
-                .expect("引張専用ブレース要素は behavior_disabled を必ず持つ"),
-            _ => self.behavior_active[i].as_ref(),
-        }
-    }
-
-    /// 現在の `active` 集合に基づき全体剛性 K（縮約前）の triplet 列を組み立てる。
-    fn triplets(&self, active: &[bool]) -> Vec<Triplet> {
-        let mut triplets = Vec::new();
-        for i in 0..self.gdofs.len() {
-            triplets.extend(self.k_local_for(i, active).to_triplets(&self.gdofs[i]));
-        }
-        for &(a, k) in &self.spring_terms {
-            triplets.push(Triplet {
-                row: a,
-                col: a,
-                val: k,
-            });
-        }
-        triplets
-    }
+    recover_static(model, dofmap, &u_free, &physical, &entries).map(|(result, _)| result)
 }
 
 /// 荷重ベクトルの組み立て時に検証済みの要素と自由度対応を受け取る。
@@ -1038,8 +669,6 @@ fn recover_static(
     u_free: &[f64],
     physical: &PhysicalLoadLedger<'_>,
     entries: &[(ElemId, &dyn ElementBehavior, &[usize])],
-    story_element_forces: Option<(usize, &mut Vec<StoryElementForces>)>,
-    mut element_end_vertical_forces: Option<&mut Vec<(ElemId, [f64; 2])>>,
 ) -> Result<(StaticOnce, Vec<[f64; 6]>), SolveError> {
     let full = dofmap.including_restrained_node_dofs();
     let mut reactions: Vec<_> = physical
@@ -1056,10 +685,13 @@ fn recover_static(
     let mut rc_column_face_forces = Vec::new();
     let steel_panel_sections = steel_panel_faces::recovery_sections(model, &adjacency);
     let mut steel_panel_column_face_forces = Vec::new();
-    let seismic_axis = story_element_forces
-        .as_ref()
-        .map(|(axis, _)| *axis)
-        .or_else(|| sepika_core::model::standard_seismic_case_axis(&physical.source.name));
+    let seismic_axis = sepika_core::model::standard_seismic_case_axis(&physical.source.name);
+    let mut seismic_forces = seismic_axis.map(|_| {
+        Box::new(SeismicForces {
+            story_cuts: Vec::new(),
+            end_vertical_forces: Vec::new(),
+        })
+    });
     let mut element_nodal = Vec::new();
     for (index, (elem, &(_, behavior, gdofs))) in model.elements.iter().zip(entries).enumerate() {
         let u_elem = crate::common::elem_loop::gather_u_elem(gdofs, u_free);
@@ -1072,12 +704,12 @@ fn recover_static(
         let mut vertical = [0.0; 2];
         let mut add_nodal = |node: usize, d: usize, value: f64| {
             reactions[node][d] += value;
-            if seismic_axis == Some(d) || (story_element_forces.is_some() && d < 2) {
+            if seismic_axis.is_some() && d < 2 {
                 let mut force = [0.0; 6];
                 force[d] = value;
                 nodal.push((node, force));
             }
-            if element_end_vertical_forces.is_some() && d == 2 && elem.nodes.len() == 2 {
+            if seismic_axis.is_some() && d == 2 && elem.nodes.len() == 2 {
                 for (i, end) in elem.nodes.iter().enumerate() {
                     if end.index() == node {
                         vertical[i] += value;
@@ -1181,9 +813,9 @@ fn recover_static(
         if seismic_axis.is_some() {
             element_nodal.push(nodal);
         }
-        if let Some(forces) = &mut element_end_vertical_forces {
+        if let Some(forces) = &mut seismic_forces {
             if elem.nodes.len() == 2 {
-                forces.push((elem.id, vertical));
+                forces.end_vertical_forces.push((elem.id, vertical));
             }
         }
     }
@@ -1216,13 +848,11 @@ fn recover_static(
             physical.source.clone(),
         )
         .map_err(SolveError::InvalidInput)?;
-        if let Some((_, story_element_forces)) = story_element_forces {
-            *story_element_forces =
+        if let Some(forces) = &mut seismic_forces {
+            forces.story_cuts =
                 wall_shares::recover_element_forces(model, &cuts, physical.source, axis);
-            Vec::new()
-        } else {
-            wall_shares::recover(model, &cuts, physical.source, axis)
         }
+        wall_shares::recover(model, &cuts, physical.source, axis)
     } else {
         Vec::new()
     };
@@ -1242,6 +872,7 @@ fn recover_static(
             story_rigidity: Vec::new(),
             wall_shares,
             parallel_seismic: None,
+            seismic_forces,
             disp: dofmap.expand_to_nodes(u_free, model.nodes.len()),
             member_forces,
             panel_moments,
@@ -1273,7 +904,7 @@ pub(crate) fn ensure_line_member_forces(
     let missing: Vec<u32> = model
         .elements
         .iter()
-        .filter(|e| matches!(e.kind, ElementKind::Beam | ElementKind::Brace { .. }))
+        .filter(|e| matches!(e.kind, ElementKind::Beam | ElementKind::Brace))
         .filter(|e| !recovered.contains(&e.id))
         .map(|e| e.id.0)
         .collect();

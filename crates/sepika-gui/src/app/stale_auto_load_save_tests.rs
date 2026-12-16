@@ -83,9 +83,9 @@ fn saved_preparation_requires_current_generated_seismic_weights() {
 
     let last_static = app.session.core.scoped.last_static.unwrap();
     let mut bundle = app.session.core.scoped.results.clone().unwrap();
-    for (key, input) in &mut bundle.input_records {
+    for (key, input) in bundle.input_records.iter_mut() {
         if matches!(key, ResultInputKey::Static(_)) {
-            *input = b"old-static-input".to_vec();
+            *input = b"old-static-input".to_vec().into();
         }
     }
     let old_results = rmp_serde::to_vec_named(&SavedResults {
@@ -410,7 +410,7 @@ fn valid_generated_loads_keep_direct_design_input_identical_when_preparation_is_
     assert!(app.session.core.scoped.staleness.results_stale);
     assert!(app.require_design_input().is_ok());
     let before = app.current_design_results().unwrap();
-    assert!(before.design_source.is_none());
+    assert!(before.design_source().is_none());
     let input = before.input_records.clone();
     let loads = app.session.core.model.load_cases.clone();
     let path = path("direct-design");

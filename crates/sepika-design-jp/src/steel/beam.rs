@@ -129,8 +129,9 @@ pub(crate) fn check_beam(
 組合せ比={:.4}",
         sigma_ax, sigma_by, sigma_bz, fb_strong, ratio_comb
     );
-    let ratio = if let Some(effective) = effective {
-        let [compression, tension] = effective.bending_stresses_mpa(n, mz);
+    let effective_edges_mpa = effective.map(|e| e.bending_stresses_mpa(n, mz));
+    let ratio = if let Some([compression, tension]) = effective_edges_mpa {
+        let effective = effective.unwrap();
         let ratio = (compression / safe_denom(fb_strong)).max(tension / safe_denom(ft_val));
         bending_detail = format!(
             "{}。曲げ圧縮縁={compression:.4} N/mm², 曲げ引張縁={tension:.4} N/mm², {fb_label}={fb_strong:.4} N/mm², ft={ft_val:.4} N/mm², 曲げ検定比={ratio:.4}",
@@ -150,6 +151,19 @@ pub(crate) fn check_beam(
         bending_detail.push_str(&format!(", C={c:.4}, 塑性限界細長比={p_lambda_b:.4}"));
     }
     let mut components = vec![CheckComponent {
+        section: crate::SectionCheck::at(
+            forces,
+            crate::SectionComparison::SteelInteraction {
+                axial_mpa: sigma_ax,
+                strong_mpa: sigma_by,
+                weak_mpa: sigma_bz,
+                compression_limit_mpa: (n < 0.0).then_some(fc_val),
+                tension_limit_mpa: ft_val,
+                strong_limit_mpa: Some(fb_strong),
+                weak_limit_mpa: fb_weak,
+                effective_edges_mpa,
+            },
+        ),
         kind: CheckKind::Bending,
         ratio,
         detail: bending_detail,

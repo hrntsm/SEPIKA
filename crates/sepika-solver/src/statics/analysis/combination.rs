@@ -1,8 +1,7 @@
 //! 荷重組合せの解析（荷重ケース単体の結果の線形和）。
 //!
 //! 解析の最小単位は荷重ケース単体とし、荷重組合せは解き直さずに
-//! 単体結果の係数和として組み立てる（引張専用の合成荷重解とは異なる。
-//! [`crate::statics::linear::superpose_static`]）。
+//! 単体結果の係数和として組み立てる。
 
 use sepika_core::ids::LoadCaseId;
 use sepika_core::load_combo::effective_combination_terms;
@@ -11,15 +10,6 @@ use sepika_math::solver::SolveError;
 
 use super::{Analysis, ConfirmedStaticResult, ConfirmedStaticSource};
 use crate::statics::linear::{superpose_static, StaticOnce};
-
-/// 荷重ケース単体と荷重組合せの一括解析の結果
-/// （[`Analysis::linear_static_with_combinations`]）。
-pub struct StaticBatch {
-    /// 荷重ケース単体の結果。入力の荷重ケース列と同順。
-    pub cases: Vec<Result<StaticOnce, SolveError>>,
-    /// 荷重組合せの結果。入力の組合せ列と同順で、`cases` の線形和。
-    pub combos: Vec<Result<StaticOnce, SolveError>>,
-}
 
 /// 荷重組合せ群が参照する荷重ケースを、重複を除いて初出順に並べる。
 fn referenced_case_ids(combos: &[LoadCombination]) -> Vec<LoadCaseId> {
@@ -52,7 +42,7 @@ impl<'m> Analysis<'m> {
         let (result, terms) = self.solve_combination(combo)?;
         Ok(ConfirmedStaticResult {
             model: self.model,
-            source: ConfirmedStaticSource::Combination(combo.name.clone()),
+            source: ConfirmedStaticSource::Combination(combo.id),
             terms,
             result,
         })
@@ -77,29 +67,14 @@ impl<'m> Analysis<'m> {
         combos: &[LoadCombination],
     ) -> Vec<Result<StaticOnce, SolveError>> {
         let ids = referenced_case_ids(combos);
-        self.linear_static_with_combinations(&ids, combos).combos
-    }
-
-    /// 荷重ケース単体と荷重組合せをまとめて解く（一貫計算の一括解析の入口）。
-    ///
-    /// `lcs` の荷重ケースを単体で解き（[`Self::linear_static_batch`]）、`combos` の
-    /// 各組合せをその結果の線形和として組み立てる。組合せが `lcs` に含まれない
-    /// 荷重ケースを参照している場合、その組合せは `Err` になる（`lcs` には
-    /// 通常 `Model::load_cases` の全件を渡す）。
-    pub fn linear_static_with_combinations(
-        &self,
-        lcs: &[LoadCaseId],
-        combos: &[LoadCombination],
-    ) -> StaticBatch {
-        let cases = self.linear_static_batch(lcs);
-        let combos = combos
+        let cases = self.linear_static_batch(&ids);
+        combos
             .iter()
             .map(|combo| {
-                self.combine_case_results(combo, lcs, &cases)
+                self.combine_case_results(combo, &ids, &cases)
                     .map(|(result, _)| result)
             })
-            .collect();
-        StaticBatch { cases, combos }
+            .collect()
     }
 
     /// 荷重ケース単体の結果（`ids` と同順の `cases`）から、1 つの荷重組合せの
@@ -140,7 +115,7 @@ impl<'m> Analysis<'m> {
         }
         if terms.is_empty() {
             let Some(res) = cases.iter().find_map(|res| res.as_ref().ok()) else {
-                return Ok((self.zero_result(), effective));
+                return Ok((StaticOnce::zero_for_model(self.model), effective));
             };
             terms.push((res, 0.0));
         }

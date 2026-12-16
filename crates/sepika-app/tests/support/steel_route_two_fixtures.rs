@@ -1,4 +1,4 @@
-fn portal_with_brace(tension_only: bool) -> Model {
+fn portal_with_brace() -> Model {
     let mut model = crate::sample::portal_frame();
     let mut section = SectionShape::SteelFlatBar {
         width: 75.0,
@@ -11,7 +11,7 @@ fn portal_with_brace(tension_only: bool) -> Model {
     let mut brace = model.elements[2].clone();
     brace.id = ElemId(3);
     brace.section = Some(SectionId(2));
-    brace.kind = ElementKind::Brace { tension_only };
+    brace.kind = ElementKind::Brace;
     brace.nodes = [NodeId(0), NodeId(3)].into_iter().collect();
     brace.end_cond = [EndCondition::Pinned; 2];
     model.elements.push(brace);
@@ -23,6 +23,5 @@ fn portal_with_brace(tension_only: bool) -> Model {
         member: Vec::new(),
         nodal: Vec::new(),
     });
-    model.stress_cfg.tension_only_iteration = tension_only;
     model
 }

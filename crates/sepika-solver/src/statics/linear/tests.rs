@@ -244,9 +244,7 @@ fn short_brace_distribution_public_static_paths_preserve_force_and_first_moment(
                 },
             )],
         );
-        model.elements[0].kind = ElementKind::Brace {
-            tension_only: false,
-        };
+        model.elements[0].kind = ElementKind::Brace;
         model.sections[0].frame_use = Some(FrameSectionUse::Brace);
         for node in &mut model.nodes {
             node.restraint = Dof6Mask(0b111101);
@@ -320,8 +318,6 @@ fn linear_rhs_rejects_inconsistent_element_entries() {
         &reducer,
         &model.load_cases[0],
         Some(&stiffness),
-        TENSION_ONLY_MAX_ITER,
-        StaticSolveExtras::None,
     )
     .is_err());
 }
@@ -342,8 +338,7 @@ fn wall_normal_release_retains_loaded_support_balance_without_end_moments() {
     assert!(assemble_linear_rhs(&model, &map, &ledger, &entries)
         .unwrap()
         .is_empty());
-    let (result, reactions) =
-        recover_static(&model, &map, &[], &ledger, &entries, None, None).unwrap();
+    let (result, reactions) = recover_static(&model, &map, &[], &ledger, &entries).unwrap();
     for reaction in &reactions {
         assert!((reaction[1] + 1000.0).abs() < 1e-8);
         assert!(reaction[5].abs() < 1e-7);
@@ -383,7 +378,7 @@ fn ordinary_fixed_udl_reactions_balance_original_force_and_moment() {
         .map(|(id, b, g)| (*id, b.as_ref(), g.as_slice()))
         .collect();
     let ledger = PhysicalLoadLedger::new(&model, &model.load_cases[0]).unwrap();
-    let (_, reactions) = recover_static(&model, &map, &[], &ledger, &entries, None, None).unwrap();
+    let (_, reactions) = recover_static(&model, &map, &[], &ledger, &entries).unwrap();
     for reaction in &reactions {
         assert!((reaction[1] + 3000.0).abs() < 1e-8);
     }
@@ -444,8 +439,6 @@ fn wall_physical_balance_preserves_normalized_node_order() {
             &u,
             &ledger,
             &[(ElemId(0), &behavior, gdofs.as_slice())],
-            None,
-            None,
         )
         .unwrap();
         if let Some(expected) = &expected {
@@ -701,32 +694,9 @@ fn test_linear_static_once_zero_independent_dofs_load_case_validation() {
 }
 
 #[test]
-fn test_linear_static_once_tension_only_unknown_load_case_rejected_at_entry() {
-    let mut model = tension_only_portal(1.0e5, true);
-    model.stress_cfg.tension_only_iteration = true;
-    assert!(has_tension_only_brace(&model));
-    assert!(linear_static_once(&model, LoadCaseId(1)).is_ok());
-    let err = linear_static_once(&model, LoadCaseId(99)).unwrap_err();
-    assert!(
-        matches!(err, SolveError::InvalidInput(ref msg) if msg.contains("99")),
-        "{err:?}"
-    );
-
-    // 剛性が特異でも、反復の求解エラーより先に不存在ケースを拒否する。
-    for node in &mut model.nodes {
-        node.restraint = Dof6Mask::FREE;
-    }
-    let err = linear_static_once(&model, LoadCaseId(99)).unwrap_err();
-    assert!(
-        matches!(err, SolveError::InvalidInput(ref msg) if msg.contains("99")),
-        "{err:?}"
-    );
-}
-
-#[test]
 fn public_linear_and_self_weight_reject_missing_and_mismatched_assigned_uses() {
     use sepika_core::model::{FrameSectionUse, LoadCfg};
-    let mut model = tension_only_portal(1.0e5, false);
+    let mut model = braced_portal(1.0e5);
     assert!(linear_static_once(&model, LoadCaseId(1)).is_ok());
     assert!(
         sepika_load::self_weight::self_weight_case_content(&model, &LoadCfg::default()).is_ok()
@@ -991,9 +961,7 @@ fn braced_frame(kind: sepika_core::model::LoadCaseKind) -> Model {
             },
             ElementData {
                 id: ElemId(3),
-                kind: ElementKind::Brace {
-                    tension_only: false,
-                },
+                kind: ElementKind::Brace,
                 nodes: smallvec::smallvec![NodeId(0), NodeId(3)],
                 section: Some(SectionId(1)),
                 local_axis: LocalAxis {
@@ -1113,9 +1081,7 @@ fn column_with_parallel_vertical_brace() -> Model {
             },
             ElementData {
                 id: ElemId(1),
-                kind: ElementKind::Brace {
-                    tension_only: false,
-                },
+                kind: ElementKind::Brace,
                 nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
                 section: Some(SectionId(1)),
                 local_axis: LocalAxis {
@@ -1263,17 +1229,7 @@ fn test_axial_cut_not_applied_to_short_term_case() {
     );
 }
 
-/// 引張専用ブレース検証用の1スパン門型フレーム。
-///
-/// - N0[0,0,0]・N1[L,0,0]: 基部固定
-/// - N2[0,0,H]・N3[L,0,H]: 頂部自由
-/// - e0/e1: 柱（鉛直 Beam, Fixed-Fixed）… ブレース無効化時の水平抵抗（曲げ）経路
-/// - e2: 頂部大梁（Beam）
-/// - e3: 対角ブレース N0→N3（`tension_only` は引数指定）
-///
-/// 頂部2節点に水平力 `fx`（+x）を与える。ブレース軸 t=(L,0,H)/len に対し、
-/// +x のスウェイで N3 が N0 から離れる → 軸伸び δ>0（引張）。-x なら δ<0（圧縮）。
-fn tension_only_portal(fx: f64, tension_only: bool) -> Model {
+fn braced_portal(fx: f64) -> Model {
     let l = 4000.0_f64;
     let h = 3000.0_f64;
     let node = |id: u32, coord: [f64; 3], fixed: bool| Node {
@@ -1364,7 +1320,7 @@ fn tension_only_portal(fx: f64, tension_only: bool) -> Model {
             },
             ElementData {
                 id: ElemId(3),
-                kind: ElementKind::Brace { tension_only },
+                kind: ElementKind::Brace,
                 nodes: smallvec::smallvec![NodeId(0), NodeId(3)],
                 section: Some(SectionId(1)),
                 local_axis: LocalAxis {
@@ -1404,54 +1360,17 @@ fn tension_only_portal(fx: f64, tension_only: bool) -> Model {
     }
 }
 
-/// 引張側の荷重（+x スウェイ）では、反復 ON の引張専用ブレースが全剛性の
-/// 一般ブレース（`tension_only: false`）と厳密に一致する軸力を負担すること。
-/// active なブレースは E·A/L の一般ブレースそのものになる、という等価性の検証。
 #[test]
-fn test_tension_only_iteration_tension_side_matches_full_brace() {
-    let full = tension_only_portal(1.0e4, false);
-    let ref_res = linear_static_once(&full, LoadCaseId(1)).unwrap();
-    let ref_brace = axial_force(&ref_res, ElemId(3));
-    assert!(
-        ref_brace.abs() > 1.0,
-        "参照ブレース軸力が有意であること: {ref_brace}"
-    );
-
-    let mut model = tension_only_portal(1.0e4, true);
-    model.stress_cfg.tension_only_iteration = true;
-    let res = linear_static_once(&model, LoadCaseId(1)).unwrap();
-    let brace = axial_force(&res, ElemId(3));
-
-    assert!(
-        (brace - ref_brace).abs() / ref_brace.abs() < 1e-6,
-        "引張側では全剛性ブレースと一致するはず: full={ref_brace} to={brace}"
-    );
-}
-
-/// 圧縮側の荷重（−x スウェイ）では、反復 ON の引張専用ブレースが無効化され
-/// 軸力がほぼ0になること。一方、反復 OFF（一括解析）では全剛性 E·A/L のまま
-/// 圧縮の軸力を負担すること。
-#[test]
-fn test_tension_only_iteration_compression_side_is_slack() {
-    let base = tension_only_portal(-1.0e4, true);
-    assert!(!base.stress_cfg.tension_only_iteration);
-    let base_res = linear_static_once(&base, LoadCaseId(1)).unwrap();
-    let base_brace = axial_force(&base_res, ElemId(3));
-    assert!(
-        base_brace.abs() > 1.0,
-        "反復 OFF では圧縮軸力が有意であること: {base_brace}"
-    );
-    assert!(base_brace < 0.0, "圧縮（負）であること: {base_brace}");
-
-    let mut model = tension_only_portal(-1.0e4, true);
-    model.stress_cfg.tension_only_iteration = true;
-    let res = linear_static_once(&model, LoadCaseId(1)).unwrap();
-    let brace = axial_force(&res, ElemId(3));
-
-    assert!(
-        brace.abs() <= base_brace.abs() * 1e-3,
-        "圧縮側では軸力が0へ落ちるはず: base={base_brace} to={brace}"
-    );
+fn ordinary_brace_carries_tension_and_compression() {
+    let axial = |fx| {
+        axial_force(
+            &linear_static_once(&braced_portal(fx), LoadCaseId(1)).unwrap(),
+            ElemId(3),
+        )
+    };
+    let n = axial(1e4);
+    assert!(n > 0.0);
+    assert!((n + axial(-1e4)).abs() < 1e-6);
 }
 
 /// 剛床に載る梁を持つ 1 層門型ラーメン（柱 ElemId 0,1／梁 ElemId 2）。
@@ -1701,7 +1620,7 @@ fn scalar_axial_model(kind: ElementKind, column: bool) -> Model {
     });
     model.materials[0].young = 200000.0;
     model.load_cases[0].nodal[0].values[2] = -1000.0;
-    if matches!(kind, ElementKind::Brace { .. }) {
+    if matches!(kind, ElementKind::Brace) {
         model.sections[0].frame_use = Some(FrameSectionUse::Brace);
     } else if !column {
         model.nodes[1].coord = [1000.0, 0.0, 0.0];
@@ -1788,117 +1707,51 @@ fn brace_settings_product_order_and_case_response_superposition() {
     use crate::statics::analysis::Analysis;
     use sepika_core::model::{LoadCaseKind, LoadCombination};
     for long_disabled in [false, true] {
-        for tension_iteration in [false, true] {
-            for tension_only in [false, true] {
-                let mut model = scalar_axial_model(ElementKind::Brace { tension_only }, false);
-                model.stress_cfg.no_long_axial_brace = long_disabled;
-                model.stress_cfg.tension_only_iteration = tension_iteration;
-                for (id, kind, force) in [
-                    (1, LoadCaseKind::Dead, -1000.0),
-                    (2, LoadCaseKind::Dead, 1000.0),
-                    (3, LoadCaseKind::Seismic, -1000.0),
-                ] {
-                    let mut case = model.load_cases[0].clone();
-                    case.id = LoadCaseId(id);
-                    case.kind = kind;
-                    case.nodal[0].values[2] = force;
-                    if id == 1 {
-                        model.load_cases.clear();
-                    }
-                    model.load_cases.push(case);
-                }
-                let analysis = Analysis::prepare(&model).unwrap();
-                for id in [1, 2, 3, 1, 2, 1] {
-                    let force = if id == 2 { 1000.0 } else { -1000.0 };
-                    let beta = if long_disabled && id != 3 { 1e-6 } else { 1.0 };
-                    let active = if tension_iteration && tension_only && force < 0.0 {
-                        1e-6
-                    } else {
-                        1.0
-                    };
-                    for result in [
-                        linear_static_once(&model, LoadCaseId(id)).unwrap(),
-                        analysis.linear_static(LoadCaseId(id)).unwrap(),
-                    ] {
-                        assert_scalar_response(&result, force, beta * active);
-                    }
-                }
-                let combo = LoadCombination {
-                    name: "compression+tension".into(),
-                    terms: vec![(LoadCaseId(1), 1.0), (LoadCaseId(2), 1.0)],
-                };
-                let result = analysis.linear_combination(&combo).unwrap();
-                let beta = if long_disabled { 1e-6 } else { 1.0 };
-                let compression = if tension_iteration && tension_only {
-                    1e-6
-                } else {
-                    1.0
-                };
-                let expected_u = -1000.0 / (200000.0 + beta * compression * 200000.0)
-                    + 1000.0 / (200000.0 + beta * 200000.0);
-                let expected_n = beta
-                    * compression
-                    * 200000.0
-                    * (-1000.0 / (200000.0 + beta * compression * 200000.0))
-                    + beta * 200000.0 * (1000.0 / (200000.0 + beta * 200000.0));
-                if tension_iteration && tension_only {
-                    assert!((result.disp[1][2] / expected_u - 1.0).abs() < 1e-9);
-                    assert!((axial_force(&result, ElemId(0)) / expected_n - 1.0).abs() < 1e-9);
-                } else {
-                    assert_eq!(result.disp[1][2], 0.0);
-                    assert_eq!(axial_force(&result, ElemId(0)), 0.0);
-                }
+        let mut model = scalar_axial_model(ElementKind::Brace, false);
+        model.stress_cfg.no_long_axial_brace = long_disabled;
+        for (id, kind, force) in [
+            (1, LoadCaseKind::Dead, -1000.0),
+            (2, LoadCaseKind::Dead, 1000.0),
+            (3, LoadCaseKind::Seismic, -1000.0),
+        ] {
+            let mut case = model.load_cases[0].clone();
+            case.id = LoadCaseId(id);
+            case.kind = kind;
+            case.nodal[0].values[2] = force;
+            if id == 1 {
+                model.load_cases.clear();
+            }
+            model.load_cases.push(case);
+        }
+        let analysis = Analysis::prepare(&model).unwrap();
+        for id in [1, 2, 3, 1, 2, 1] {
+            let force = if id == 2 { 1000.0 } else { -1000.0 };
+            let beta = if long_disabled && id != 3 { 1e-6 } else { 1.0 };
+            for result in [
+                linear_static_once(&model, LoadCaseId(id)).unwrap(),
+                analysis.linear_static(LoadCaseId(id)).unwrap(),
+            ] {
+                assert_scalar_response(&result, force, beta);
             }
         }
-    }
-}
-
-#[test]
-fn active_set_requires_unchanged_set_and_reports_case_and_limit() {
-    for (force, limit, success) in [
-        (-1000.0, 1, false),
-        (-1000.0, 2, true),
-        (1000.0, 1, true),
-        (0.0, 1, true),
-    ] {
-        let mut model = scalar_axial_model(ElementKind::Brace { tension_only: true }, false);
-        model.stress_cfg.tension_only_iteration = true;
-        model.stress_cfg.no_long_axial_brace = true;
-        model.load_cases[0].name = "scalar-limit".into();
-        model.load_cases[0].nodal[0].values[2] = force;
-        let dofmap = DofMap::build(&model);
-        let reducer = Reducer::build(&model, &dofmap);
-        let result = solve_static_case(
-            &model,
-            &dofmap,
-            &reducer,
-            &model.load_cases[0],
-            None,
-            limit,
-            StaticSolveExtras::None,
-        );
-        if success {
-            let result = result.unwrap();
-            if force != 0.0 {
-                assert_scalar_response(&result, force, if force < 0.0 { 1e-12 } else { 1e-6 });
-            } else {
-                assert_eq!(result.disp[1][2], 0.0);
-            }
-        } else {
-            assert!(
-                matches!(result, Err(SolveError::NonConvergence(message)) if message.contains("scalar-limit") && message.contains("ID 1") && message.contains("上限 1"))
-            );
-        }
+        let combo = LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
+            name: "compression+tension".into(),
+            terms: vec![(LoadCaseId(1), 1.0), (LoadCaseId(2), 1.0)],
+        };
+        let result = analysis.linear_combination(&combo).unwrap();
+        assert_eq!(result.disp[1][2], 0.0);
+        assert_eq!(axial_force(&result, ElemId(0)), 0.0);
     }
 }
 
 #[test]
 fn static_adoption_does_not_change_baseline_eigenvalues() {
     use crate::statics::analysis::Analysis;
-    let mut model = scalar_axial_model(ElementKind::Brace { tension_only: true }, false);
+    let mut model = scalar_axial_model(ElementKind::Brace, false);
     let expected = Analysis::prepare(&model).unwrap().eigen(1).unwrap().omega2;
     model.stress_cfg.no_long_axial_brace = true;
-    model.stress_cfg.tension_only_iteration = true;
     let analysis = Analysis::prepare(&model).unwrap();
     analysis.linear_static(LoadCaseId(1)).unwrap();
     assert_eq!(analysis.eigen(1).unwrap().omega2, expected);
@@ -1982,9 +1835,7 @@ fn eccentric_member_load_reactions_keep_transfer_moment_after_end_releases_and_r
                     for reversed in [false, true] {
                         let mut model = owned_udl_model();
                         if brace {
-                            model.elements[0].kind = ElementKind::Brace {
-                                tension_only: false,
-                            };
+                            model.elements[0].kind = ElementKind::Brace;
                             model.sections[0].frame_use = Some(FrameSectionUse::Brace);
                         }
                         model.elements[0].end_offsets_mm = [[0.0, 0.0, e]; 2];
@@ -2026,8 +1877,7 @@ fn eccentric_member_load_reactions_keep_transfer_moment_after_end_releases_and_r
                             .collect();
                         let ledger = PhysicalLoadLedger::new(&model, &model.load_cases[0]).unwrap();
                         let (result, reactions) =
-                            recover_static(&model, &map, &[], &ledger, &entries, None, None)
-                                .unwrap();
+                            recover_static(&model, &map, &[], &ledger, &entries).unwrap();
                         for reaction in reactions {
                             assert!((reaction[0] + 1000.0).abs() < 1e-7, "{reaction:?}");
                             assert!((reaction[4] + 1000.0 * e).abs() < 1e-7, "{reaction:?}");
@@ -2285,18 +2135,16 @@ fn building_rigid_zone_switch_reaches_incremental_and_timehistory_member_load_st
 }
 
 #[test]
-fn xyz_brace_tension_iteration_uses_rigid_arm_rotation_and_physical_axis() {
+fn xyz_brace_uses_rigid_arm_rotation_and_physical_axis() {
     for moment in [-1000.0, 1000.0] {
-        let mut model = scalar_axial_model(ElementKind::Brace { tension_only: true }, false);
+        let mut model = scalar_axial_model(ElementKind::Brace, false);
         model.elements[0].end_offsets_mm = [[0.0; 3], [600.0, 0.0, -200.0]];
         model.elements[0].end_cond = [EndCondition::Pinned; 2];
         model.nodes[1].restraint = Dof6Mask(0b101111);
         model.nodes[1].support_spring = Some([0.0, 0.0, 0.0, 0.0, 2e8, 0.0]);
         model.load_cases[0].nodal[0].values = [0.0, 0.0, 0.0, 0.0, moment, 0.0];
-        model.stress_cfg.tension_only_iteration = true;
-        let factor = if moment > 0.0 { 1e-6 } else { 1.0 };
-        let theta = moment / (2e8 + factor * 200000.0 * 360000.0);
-        let expected_n = -factor * 200000.0 * 600.0 * theta;
+        let theta = moment / (2e8 + 200000.0 * 360000.0);
+        let expected_n = -200000.0 * 600.0 * theta;
         let result = linear_static_once(&model, model.load_cases[0].id).unwrap();
         approx::assert_relative_eq!(result.disp[1][4], theta, max_relative = 1e-10);
         approx::assert_relative_eq!(
@@ -2318,12 +2166,7 @@ fn xyz_brace_tension_iteration_uses_rigid_arm_rotation_and_physical_axis() {
 
 #[test]
 fn xyz_brace_unrestrained_rotation_is_rejected_without_artificial_stiffness() {
-    let mut model = scalar_axial_model(
-        ElementKind::Brace {
-            tension_only: false,
-        },
-        false,
-    );
+    let mut model = scalar_axial_model(ElementKind::Brace, false);
     model.elements[0].end_offsets_mm = [[100.0, 200.0, 300.0]; 2];
     model.nodes[1].restraint = Dof6Mask(0b100011);
     model.nodes[1].support_spring = None;
@@ -2339,12 +2182,7 @@ fn xyz_brace_unrestrained_rotation_is_rejected_without_artificial_stiffness() {
 #[test]
 fn xyz_brace_public_static_entries_return_reasons_for_invalid_geometry() {
     for case in 0..7 {
-        let mut model = scalar_axial_model(
-            ElementKind::Brace {
-                tension_only: false,
-            },
-            false,
-        );
+        let mut model = scalar_axial_model(ElementKind::Brace, false);
         match case {
             0 => model.elements[0].end_offsets_mm = [[0.0; 3], [0.0, 0.0, -1000.0]],
             1 => model.elements[0].end_offsets_mm[0][0] = f64::NAN,
@@ -2458,9 +2296,7 @@ fn timoshenko_point_load_matches_split_beam_reactions_and_support_rotations() {
                                 }
                             }
                         }
-                        recover_static(m, &map, &u, &ledger, &entries, None, None)
-                            .unwrap()
-                            .1
+                        recover_static(m, &map, &u, &ledger, &entries).unwrap().1
                     };
                     let actual_reactions = reactions(&one, &actual);
                     let expected = reactions(&split, &reference);

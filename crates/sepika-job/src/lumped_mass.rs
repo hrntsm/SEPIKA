@@ -633,6 +633,7 @@ mod tests {
             story_rigidity: Vec::new(),
             wall_shares: Vec::new(),
             parallel_seismic: None,
+            seismic_forces: None,
             disp: vec![[0.0; 6]; n_nodes],
             member_forces: qz
                 .iter()
@@ -669,6 +670,7 @@ mod tests {
             story_rigidity: Vec::new(),
             wall_shares: Vec::new(),
             parallel_seismic: None,
+            seismic_forces: None,
             disp: vec![[0.0; 6]; n_nodes],
             member_forces: qy
                 .iter()

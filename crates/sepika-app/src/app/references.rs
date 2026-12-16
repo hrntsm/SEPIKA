@@ -4,15 +4,14 @@ use sha2::{Digest, Sha256};
 
 pub use super::result_validity::ResultInputKey;
 
-fn digest(bytes: &[u8]) -> String {
+pub(super) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-/// 保存できる案の識別。接続・実行許可は含まない。
+/// 保存できるプロジェクトの識別。接続・実行許可は含まない。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProjectReferences {
     pub project: String,
-    pub proposal: String,
     pub generation: u64,
     pub fixed: Vec<TargetReference>,
     pub fixed_results: Vec<ResultReference>,
@@ -27,7 +26,6 @@ impl Default for ProjectReferences {
     fn default() -> Self {
         Self {
             project: uuid::Uuid::new_v4().to_string(),
-            proposal: uuid::Uuid::new_v4().to_string(),
             generation: 0,
             fixed: Vec::new(),
             fixed_results: Vec::new(),
@@ -44,11 +42,10 @@ impl ProjectReferences {
     }
 }
 
-/// 名前を用いず、案と入力版を完全一致で照合する。
+/// 名前を用いず、プロジェクトと入力版を完全一致で照合する。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputReference {
     pub project: String,
-    pub proposal: String,
     pub generation: u64,
     pub input: String,
 }
@@ -159,10 +156,20 @@ impl ResultsBundle {
             }
             Ok(result)
         }
+        let frame = match reference.display.combination_index {
+            Some(i) => self
+                .design_rows
+                .get(i)
+                .and_then(DesignCheck::checks)
+                .ok_or("検定組合せが欠落しています")?,
+            None if !self.check_all_combinations => self,
+            None => return Err("検定組合せが欠落しています".into()),
+        };
         match key {
             DesignCheckKey::Joint(node, kind) => {
                 let joint = unique(
-                    self.joint_checks
+                    frame
+                        .joint_checks
                         .iter()
                         .filter(|joint| joint.node == *node && &joint.kind == kind),
                 )?;
@@ -175,7 +182,8 @@ impl ResultsBundle {
             }
             DesignCheckKey::Wall { .. } => {
                 let wall = unique(
-                    self.wall_checks
+                    frame
+                        .wall_checks
                         .iter()
                         .filter(|wall| wall.seismic_target && &DesignCheckKey::wall(wall) == key),
                 )?;
@@ -193,6 +201,8 @@ impl ResultsBundle {
 /// 表示条件は計算入力と独立して保存できる。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DisplayConditions {
+    #[serde(default)]
+    pub combination_index: Option<usize>,
     pub diagram: Option<ReferenceDiagram>,
     pub force_components: Option<[bool; 6]>,
     pub frame: Option<ReferenceTarget>,
@@ -259,6 +269,7 @@ pub enum RecordedSettings {
 }
 
 pub(super) struct RecordedResultReferenceSource {
+    combination_index: Option<usize>,
     source: InputReference,
     model: sepika_core::model::Model,
     kind: ResultInputKey,
@@ -299,7 +310,10 @@ impl RecordedResultReferenceSource {
             run: self.run.clone(),
             calculation_input: self.calculation_input.clone(),
             contract: self.contract,
-            display,
+            display: DisplayConditions {
+                combination_index: self.combination_index,
+                ..display
+            },
         })
     }
 }
@@ -347,6 +361,11 @@ impl App {
         }
         .ok_or("計算契約は取得不能です。")?;
         Ok(RecordedResultReferenceSource {
+            combination_index: if kind == ResultInputKey::Design {
+                bundle.detail_index
+            } else {
+                None
+            },
             source,
             model,
             kind,
@@ -361,10 +380,6 @@ impl App {
         if bincode::serialize(&self.core.analysis_cfg).expect("解析設定の直列化")
             == bincode::serialize(&next).expect("解析設定の直列化")
         {
-            return false;
-        }
-        if !self.study_is_main() {
-            self.report_error("検討の計算条件は作成時に固定されています");
             return false;
         }
         let lumped_identity = self.lumped_model_input_identity();
@@ -411,7 +426,7 @@ impl App {
             return Err("接続セッションが異なります。保存参照から実行許可を再開しません。".into());
         }
         if reference.input != self.input_reference() {
-            return Err("接続先の案・入力版が異なります。".into());
+            return Err("接続先の入力版が異なります。".into());
         }
         Ok(())
     }
@@ -518,7 +533,6 @@ impl App {
     pub fn pin_result_reference(&mut self, reference: ResultReference) {
         self.core.scoped.references.fixed_results.push(reference);
         self.core.scoped.staleness.mark_non_calc_edited();
-        self.retain_study_view_references();
     }
 
     pub fn saved_references(&self) -> ProjectReferences {
@@ -555,7 +569,6 @@ impl App {
         let state = &self.core.scoped.references;
         InputReference {
             project: state.project.clone(),
-            proposal: state.proposal.clone(),
             generation: self.input_generation(),
             input: self.reference_input_identity(),
         }
@@ -670,9 +683,6 @@ impl App {
         if current.project != reference.source.project {
             return Err("別プロジェクトの参照です。".into());
         }
-        if current.proposal != reference.source.proposal {
-            return Err("別案の参照です。明示された対象対応が必要です。".into());
-        }
         if *current != reference.source {
             return Err("入力版が異なります。固定対象を現在の入力へ読み替えません。".into());
         }
@@ -717,7 +727,7 @@ impl App {
             .reference_sources
             .iter()
             .find(|(key, _)| *key == kind)
-            .ok_or("計算時の案識別がありません。")?
+            .ok_or("計算時の入力識別がありません。")?
             .1
             .clone();
         if target.source != source {
@@ -728,11 +738,18 @@ impl App {
         Ok(ResultReference {
             source,
             target,
+            display: DisplayConditions {
+                combination_index: if kind == ResultInputKey::Design {
+                    bundle.detail_index
+                } else {
+                    None
+                },
+                ..display
+            },
             kind,
             run: run.1.clone(),
             calculation_input: digest(&input.1),
             contract,
-            display,
         })
     }
 
@@ -749,9 +766,6 @@ impl App {
         &self,
         reference: &ResultReference,
     ) -> Result<ReferenceTarget, String> {
-        if let Some(result) = self.resolve_study_result(reference) {
-            return result;
-        }
         self.result_input_snapshot(reference)?;
         self.require_result_input(reference.kind.clone())?;
         self.resolve_target_reference(&reference.target)
@@ -779,13 +793,11 @@ impl App {
             .reference_sources
             .iter()
             .find(|(key, _)| key == kind)
-            .ok_or("計算時の案・入力版は取得不能です。")?
+            .ok_or("計算時の入力版は取得不能です。")?
             .1
             .clone();
-        if source.project != self.core.scoped.references.project
-            || source.proposal != self.core.scoped.references.proposal
-        {
-            return Err("別プロジェクトまたは別案の結果です。".into());
+        if source.project != self.core.scoped.references.project {
+            return Err("別プロジェクトの結果です。".into());
         }
         let (_, bytes) = bundle
             .input_records
@@ -799,7 +811,13 @@ impl App {
             .map(|(_, cfg)| *cfg);
         Ok((
             source,
-            super::result_validity::decode_recorded_input(kind, bytes, cfg)?,
+            super::result_validity::decode_bundle_input(
+                kind,
+                bytes,
+                cfg,
+                Some(bundle),
+                bundle.detail_index,
+            )?,
         ))
     }
 
@@ -807,9 +825,6 @@ impl App {
         &self,
         reference: &ResultReference,
     ) -> Result<RecordedCalculationInput, String> {
-        if let Some(app) = self.study_result_view(reference) {
-            return app.recorded_result_input(reference);
-        }
         if reference.target.source != reference.source {
             return Err("結果と対象の入力版が一致しません。".into());
         }
@@ -825,9 +840,8 @@ impl App {
             return Err("対象の存続識別が一致しません。".into());
         }
         let state = &self.core.scoped.references;
-        if state.project != reference.source.project || state.proposal != reference.source.proposal
-        {
-            return Err("別プロジェクトまたは別案の結果です。".into());
+        if state.project != reference.source.project {
+            return Err("別プロジェクトの結果です。".into());
         }
         let bundle = self
             .core
@@ -847,7 +861,7 @@ impl App {
             .iter()
             .any(|(key, source)| *key == reference.kind && *source == reference.source)
         {
-            return Err("計算時の案・入力版が一致しません。".into());
+            return Err("計算時の入力版が一致しません。".into());
         }
         let contract = if reference.kind == ResultInputKey::Design {
             bundle.design_contract_version
@@ -870,6 +884,12 @@ impl App {
             .iter()
             .find(|(key, _)| *key == reference.kind)
             .map(|(_, cfg)| *cfg);
-        super::result_validity::decode_recorded_input(&reference.kind, bytes, cfg)
+        super::result_validity::decode_bundle_input(
+            &reference.kind,
+            bytes,
+            cfg,
+            Some(bundle),
+            reference.display.combination_index,
+        )
     }
 }

@@ -11,7 +11,8 @@ fn short_compression_reference_survives_ovika_without_becoming_the_governing_str
     different_governing_positions(&mut app);
     let bundle = app.current_design_results().unwrap();
     let expected_checks = serde_json::to_value(&bundle.member_checks).unwrap();
-    let expected_forces = rmp_serde::to_vec_named(&bundle.member_forces).unwrap();
+    let expected_forces =
+        rmp_serde::to_vec_named(&bundle.combined(0).unwrap().member_forces).unwrap();
     let expected = bundle.rc_column_ductility_advisories.clone();
     let [column] = bundle.member_checks.as_slice() else {
         panic!("{bundle:?}")
@@ -84,6 +85,8 @@ fn short_compression_reference_survives_ovika_without_becoming_the_governing_str
                 .scoped
                 .results
                 .as_ref()
+                .unwrap()
+                .combined(0)
                 .unwrap()
                 .member_forces
         )

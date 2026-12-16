@@ -373,8 +373,7 @@ impl Model {
             let (ends, eccentricity, section, reference) = match member {
                 SupportMemberId::Primary(id) => {
                     let e = self.element(id).ok_or("部材がありません")?;
-                    if !(e.kind.is_primary_frame_support()
-                        || matches!(e.kind, ElementKind::Brace { .. }))
+                    if !(e.kind.is_primary_frame_support() || matches!(e.kind, ElementKind::Brace))
                         || e.nodes.len() != 2
                     {
                         return Err("大梁の二節点線材ではありません".to_string());
@@ -506,7 +505,7 @@ impl Model {
                 ["i端", "j端"][side]
             ));
         }
-        let brace = matches!(data.kind, ElementKind::Brace { .. });
+        let brace = matches!(data.kind, ElementKind::Brace);
         if !data.kind.is_primary_frame_support() && !brace {
             if data.end_offsets_mm != [[0.0; 3]; 2] {
                 return Err(format!(

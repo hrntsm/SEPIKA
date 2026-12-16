@@ -47,7 +47,7 @@ impl App {
             }
             let checks = self.rc_bond_adoptions(dir, sign);
             ui.label(checks.description(id));
-            let locked = matches!(checks.for_member(id), RcBondAdoption::Failed(_)) || !self.study_is_main();
+            let locked = matches!(checks.for_member(id), RcBondAdoption::Failed(_));
             let draft = key.with(checks.digest(id, &Evidence::default()));
             let model = &self.session.core.model;
             if matches!(model.element(id).and_then(|e| model.element_section(e)).and_then(|s| s.shape.as_ref()), Some(SectionShape::RcBeamRect { .. })) {
@@ -477,8 +477,8 @@ impl App {
         counts: [u32; 2],
     ) {
         let checks = self.rc_bond_adoptions(dir, sign);
-        if !self.study_is_main() || !self.session.core.ultimate_include_bond {
-            ui.label("本案で大地震時の付着照査を有効にしてください。");
+        if !self.session.core.ultimate_include_bond {
+            ui.label("大地震時の付着照査を有効にしてください。");
             return;
         }
         if matches!(checks.for_member(id), RcBondAdoption::Failed(_)) {

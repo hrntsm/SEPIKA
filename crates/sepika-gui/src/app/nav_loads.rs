@@ -405,6 +405,8 @@ mod tests {
             kind: LoadCaseKind::Other,
         }];
         app.session.core.model.combinations = vec![LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "C".into(),
             terms: vec![(LoadCaseId(0), 1.0)],
         }];

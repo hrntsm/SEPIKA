@@ -76,6 +76,7 @@ fn app() -> App {
         story_rigidity: Vec::new(),
         wall_shares: Vec::new(),
         parallel_seismic: None,
+        seismic_forces: None,
         // 自動倍率10・手動係数10でN1がN0の原位置に重なる。N0自身は別の位置へ移る。
         disp: vec![
             [0.0, 10.0 * sign, 0.0, 0.0, 0.0, 0.0],
@@ -92,11 +93,37 @@ fn app() -> App {
         column_end_horizontal_forces: Vec::new(),
     };
     app.session.core.scoped.results = Some(ResultsBundle {
-        combos: vec![("正".into(), result(1.0)), ("逆".into(), result(-1.0))],
+        statics: vec![(
+            sepika_app::app::StaticCaseKey::User(sepika_core::ids::LoadCaseId(0)),
+            result(1.0),
+        )]
+        .into(),
+        combos: vec![
+            (
+                "正".into(),
+                sepika_app::app::StoredCombination::new(
+                    sepika_core::ids::LoadCombinationId(0),
+                    vec![(
+                        sepika_app::app::StaticCaseKey::User(sepika_core::ids::LoadCaseId(0)),
+                        1.0,
+                    )],
+                ),
+            ),
+            (
+                "逆".into(),
+                sepika_app::app::StoredCombination::new(
+                    sepika_core::ids::LoadCombinationId(1),
+                    vec![(
+                        sepika_app::app::StaticCaseKey::User(sepika_core::ids::LoadCaseId(0)),
+                        -1.0,
+                    )],
+                ),
+            ),
+        ],
         ..Default::default()
     });
     app.session.core.scoped.last_static = Some(StaticKey::Combo(0));
-    let key = ResultInputKey::Combo("正".into());
+    let key = ResultInputKey::Combo(sepika_core::ids::LoadCombinationId(0));
     let generation = app.result_input(&key);
     app.session
         .core
@@ -158,7 +185,9 @@ fn persisted(app: &App) -> (Vec<u8>, u64, Vec<u8>, Vec<u8>) {
         rmp_serde::to_vec_named(&app.session.core.model).unwrap(),
         app.session.core.scoped.undo.revision(),
         rmp_serde::to_vec_named(&app.session.core.scoped.results).unwrap(),
-        app.result_input(&ResultInputKey::Combo("正".into())),
+        app.result_input(&ResultInputKey::Combo(sepika_core::ids::LoadCombinationId(
+            0,
+        ))),
     )
 }
 
@@ -224,7 +253,9 @@ fn completed_beam_keeps_model_coordinates_and_marks_existing_results_stale() {
     draw(&ctx, &mut app, vec![]);
     let rest = nodes(&draw(&ctx, &mut app, vec![]));
     let result = rmp_serde::to_vec_named(&app.session.core.scoped.results).unwrap();
-    let generation = app.result_input(&ResultInputKey::Combo("正".into()));
+    let generation = app.result_input(&ResultInputKey::Combo(sepika_core::ids::LoadCombinationId(
+        0,
+    )));
     app.ui.view.view_mode = ViewMode::Force;
     app.ui.view.overlay_deform = true;
     app.ui.view.deform_scale_factor = 100.0;
@@ -254,7 +285,9 @@ fn completed_beam_keeps_model_coordinates_and_marks_existing_results_stale() {
     assert_eq!(app.session.core.scoped.undo.revision(), 1);
     assert!(app.session.core.scoped.staleness.results_stale);
     assert_ne!(
-        app.result_input(&ResultInputKey::Combo("正".into())),
+        app.result_input(&ResultInputKey::Combo(sepika_core::ids::LoadCombinationId(
+            0
+        ))),
         generation
     );
     assert_eq!(

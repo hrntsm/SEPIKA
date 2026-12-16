@@ -82,8 +82,8 @@ fn bending_component(
 ) -> Result<CheckComponent, &'static str> {
     let mz = forces.mz.ok_or("曲げモーメントMzが欠落しています")?;
     let demand_nmm = mz.abs();
-    let (ratio, detail) = if demand_nmm == 0.0 {
-        (0.0, "強軸曲げ需要=0 N·mm".into())
+    let (ratio, detail, allowable_nmm, lever_arm) = if demand_nmm == 0.0 {
+        (0.0, "強軸曲げ需要=0 N·mm".into(), None, None)
     } else {
         let (section, note) = flexure_at(forces, ctx, shape, allow)?;
         let bm = section
@@ -108,9 +108,22 @@ fn bending_component(
             detail.push_str(", ");
             detail.push_str(note);
         }
-        (demand_nmm / bm.ma, detail)
+        (
+            demand_nmm / bm.ma,
+            detail,
+            Some(bm.ma),
+            Some(bm.uses_lever_arm),
+        )
     };
     Ok(CheckComponent {
+        section: crate::SectionCheck::at(
+            forces,
+            crate::SectionComparison::RcBeamBending {
+                demand_nmm,
+                allowable_nmm,
+                lever_arm,
+            },
+        ),
         kind: CheckKind::Bending,
         ratio,
         detail,
@@ -835,6 +848,13 @@ pub(crate) fn beam_check(
             format!(", pw={:.5}", props.pw)
         };
         components.push(CheckComponent {
+            section: crate::SectionCheck::rc_shear(
+                forces,
+                seismic_qd,
+                [Some(q_design), None],
+                [Some(qa), None],
+                [demand.and_then(|(_, method)| method), None],
+            ),
             kind: CheckKind::Shear,
             ratio: q_design / qa,
             detail: format!(

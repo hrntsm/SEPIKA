@@ -527,7 +527,7 @@ fn lumped_prerequisites_allow_current_attempts_and_reject_missing_or_stale_depen
                     })
                     .collect();
                     let mut bundle = all_results.clone();
-                    for (key, _) in &all_results.input_records {
+                    for (key, _) in all_results.input_records.iter() {
                         if matches!(key, ResultInputKey::Static(_) | ResultInputKey::Pushover(_))
                             && !required.contains(key)
                         {
@@ -598,7 +598,7 @@ fn lumped_prerequisites_allow_current_attempts_and_reject_missing_or_stale_depen
                                         .iter_mut()
                                         .find(|(k, _)| k == key)
                                         .unwrap()
-                                        .1 = vec![0]
+                                        .1 = vec![0].into()
                                 }
                             }
                             let before = bincode::serialize(&bad).unwrap();

@@ -104,6 +104,7 @@ pub fn s_panel_zone_check(inp: &SPanelInput) -> Result<CheckResult, String> {
         basis,
         detail: String::new(),
         components: vec![CheckComponent {
+            section: None,
             kind: CheckKind::Shear,
             ratio,
             detail: format!(

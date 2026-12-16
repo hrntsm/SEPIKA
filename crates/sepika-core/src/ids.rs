@@ -28,6 +28,7 @@ id_newtype!(FloorRegionId);
 id_newtype!(SectionId);
 id_newtype!(MaterialId);
 id_newtype!(LoadCaseId);
+id_newtype!(LoadCombinationId);
 id_newtype!(VibrationCaseId);
 id_newtype!(LumpedVibrationCaseId);
 id_newtype!(SlabId);

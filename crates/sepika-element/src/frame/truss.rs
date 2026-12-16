@@ -240,9 +240,7 @@ mod tests {
         };
         let data = ElementData {
             id: ElemId(0),
-            kind: ElementKind::Brace {
-                tension_only: false,
-            },
+            kind: ElementKind::Brace,
             nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {

@@ -75,7 +75,7 @@ fn eccentricity_requires_matching_parallel_cuts_and_keeps_holding_capacity_adopt
         .results
         .as_mut()
         .unwrap()
-        .statics
+        .statics_mut()
         .iter_mut()
         .find(|(key, _)| *key == sepika_gui::app::StaticCaseKey::Seismic(SeismicDir::Y))
         .unwrap();

@@ -17,11 +17,11 @@ impl serde::Serialize for ContractFixture<'_> {
                 map.serialize_entry("statics", &self.0.statics)?;
                 map.serialize_entry("combos", &self.0.combos)?;
                 map.serialize_entry("modal", &self.0.modal)?;
-                map.serialize_entry("member_forces", &self.0.member_forces)?;
-                map.serialize_entry("panel_moments", &self.0.panel_moments)?;
-                map.serialize_entry("member_checks", &self.0.member_checks)?;
-                map.serialize_entry("joint_checks", &self.0.joint_checks)?;
-                map.serialize_entry("wall_checks", &self.0.wall_checks)?;
+
+                map.serialize_entry("unassigned", &self.0.unassigned)?;
+                map.serialize_entry("check_all_combinations", &self.0.check_all_combinations)?;
+                map.serialize_entry("design_rows", &self.0.design_rows)?;
+                map.serialize_entry("detail_index", &self.0.detail_index)?;
                 map.serialize_entry("beam_checks", &self.0.beam_checks)?;
                 map.serialize_entry("slab_checks", &self.0.slab_checks)?;
 
@@ -32,7 +32,6 @@ impl serde::Serialize for ContractFixture<'_> {
                 map.serialize_entry("lumped", &self.0.lumped)?;
                 map.serialize_entry("lumped_results", &self.0.lumped_results)?;
                 map.serialize_entry("input_records", &self.0.input_records)?;
-                map.serialize_entry("design_source", &self.0.design_source)?;
                 if let Some(version) = self.0.analysis_contract_version {
                     map.serialize_entry("analysis_contract_version", &version)?;
                 }
@@ -76,13 +75,8 @@ fn gui_reports_old_contract_and_explicit_recheck_button_recovers_without_reanaly
         Some(0),
         "gui-recheck",
     );
-    let forces = loaded
-        .session
-        .core
-        .scoped
-        .results
-        .as_ref()
-        .unwrap()
+    let forces = loaded.session.core.scoped.results.as_ref().unwrap().statics[0]
+        .1
         .member_forces
         .clone();
     let context = egui::Context::default();
@@ -137,7 +131,7 @@ fn gui_reports_old_contract_and_explicit_recheck_button_recovers_without_reanaly
         Some(DESIGN_CONTRACT_VERSION)
     );
     assert!(!recovered.member_checks.is_empty());
-    assert_eq!(recovered.member_forces, forces);
+    assert_eq!(recovered.statics[0].1.member_forces, forces);
     std::fs::remove_file(path).unwrap();
 }
 
@@ -284,7 +278,10 @@ fn rc_joint_1377_skipped_survives_json_ovika_and_report_and_design51_expires() {
         sepika_design_jp::LoadTerm::Short,
     );
     app.session.core.scoped.results = Some(ResultsBundle {
-        joint_checks,
+        unassigned: crate::app::FrameChecks {
+            joint_checks,
+            ..Default::default()
+        },
         ..Default::default()
     });
     app.session.certify_design_fixture();
@@ -390,56 +387,61 @@ fn rc_joint_reference_ratio_stays_visible_without_a_pass_verdict() {
     let hoop = "接合部帯筋(RC)（算定値）";
     let hoop_basis = "接合部帯筋 D10、間隔 120 mm 以下";
     app.session.core.scoped.results = Some(ResultsBundle {
-        joint_checks: vec![
-            JointCheck {
-                node: NodeId(0),
-                label: label.into(),
-                kind: sepika_design_jp::joint_wiring::JointKind::RcShear {
-                    axis: 0,
-                    positive_side: None,
-                    role: sepika_design_jp::joint_wiring::RcJointRole::Reference,
+        unassigned: crate::app::FrameChecks {
+            joint_checks: vec![
+                JointCheck {
+                    node: NodeId(0),
+                    label: label.into(),
+                    kind: sepika_design_jp::joint_wiring::JointKind::RcShear {
+                        axis: 0,
+                        positive_side: None,
+                        role: sepika_design_jp::joint_wiring::RcJointRole::Reference,
+                    },
+                    seismic_scope: None,
+                    outcome: CheckOutcome::Checked(CheckResult {
+                        basis: reason.into(),
+                        detail: String::new(),
+                        components: vec![
+                            CheckComponent {
+                                section: None,
+                                kind: CheckKind::Shear,
+                                ratio: 0.4,
+                                detail: "正加力".into(),
+                            },
+                            CheckComponent {
+                                section: None,
+                                kind: CheckKind::Shear,
+                                ratio: 0.6,
+                                detail: "負加力".into(),
+                            },
+                        ],
+                    }),
                 },
-                seismic_scope: None,
-                outcome: CheckOutcome::Checked(CheckResult {
-                    basis: reason.into(),
-                    detail: String::new(),
-                    components: vec![
-                        CheckComponent {
-                            kind: CheckKind::Shear,
-                            ratio: 0.4,
-                            detail: "正加力".into(),
-                        },
-                        CheckComponent {
-                            kind: CheckKind::Shear,
-                            ratio: 0.6,
-                            detail: "負加力".into(),
-                        },
-                    ],
-                }),
-            },
-            JointCheck {
-                node: NodeId(0),
-                label: "接合部(RC) 別途照査".into(),
-                kind: sepika_design_jp::joint_wiring::JointKind::RcShear {
-                    axis: 0,
-                    positive_side: None,
-                    role: sepika_design_jp::joint_wiring::RcJointRole::SeparateReview,
+                JointCheck {
+                    node: NodeId(0),
+                    label: "接合部(RC) 別途照査".into(),
+                    kind: sepika_design_jp::joint_wiring::JointKind::RcShear {
+                        axis: 0,
+                        positive_side: None,
+                        role: sepika_design_jp::joint_wiring::RcJointRole::SeparateReview,
+                    },
+                    seismic_scope: None,
+                    outcome: CheckOutcome::Skipped {
+                        reason: reason.into(),
+                    },
                 },
-                seismic_scope: None,
-                outcome: CheckOutcome::Skipped {
-                    reason: reason.into(),
+                JointCheck {
+                    node: NodeId(0),
+                    label: hoop.into(),
+                    kind: sepika_design_jp::joint_wiring::JointKind::RcHoopRecommendation,
+                    seismic_scope: None,
+                    outcome: CheckOutcome::Skipped {
+                        reason: hoop_basis.into(),
+                    },
                 },
-            },
-            JointCheck {
-                node: NodeId(0),
-                label: hoop.into(),
-                kind: sepika_design_jp::joint_wiring::JointKind::RcHoopRecommendation,
-                seismic_scope: None,
-                outcome: CheckOutcome::Skipped {
-                    reason: hoop_basis.into(),
-                },
-            },
-        ],
+            ],
+            ..Default::default()
+        },
         ..Default::default()
     });
     app.session.certify_design_fixture();

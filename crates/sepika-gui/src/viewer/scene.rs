@@ -92,7 +92,7 @@ pub(super) fn element_draw_shape(kind: sepika_core::model::ElementKind) -> DrawS
     match kind {
         K::Wall => DrawShape::Polygon,
         K::PanelZone => DrawShape::None,
-        K::Beam | K::Brace { .. } | K::NodalSpring | K::Damper => DrawShape::Line,
+        K::Beam | K::Brace | K::NodalSpring | K::Damper => DrawShape::Line,
     }
 }
 
@@ -1716,9 +1716,7 @@ mod tests {
         assert!(!draws_as_line(ElementKind::Wall));
         for kind in [
             ElementKind::Beam,
-            ElementKind::Brace {
-                tension_only: false,
-            },
+            ElementKind::Brace,
             ElementKind::NodalSpring,
             ElementKind::Damper,
         ] {

@@ -23,16 +23,10 @@ impl App {
                     self.ui.view.active_tab = Tab::Results;
                 }
             });
-            ui.collapsing("検討", |ui| {
-                ui.label("本案を変えずに基準案・比較案を編集、計算、保存できます。");
-                if ui.button("検討・設計案を開く").clicked() {
-                    self.ui.study.window_open = true;
-                }
-                if ui.button("共通参照・固定対象を開く").clicked() {
-                    self.ui.view.right_dock_open = true;
-                    self.ui.view.right_panel = RightPanel::Inspector;
-                }
-            });
+            if ui.button("共通参照・固定対象を開く").clicked() {
+                self.ui.view.right_dock_open = true;
+                self.ui.view.right_panel = RightPanel::Inspector;
+            }
             ui.separator();
 
             let header = egui::CollapsingHeader::new("部材グループ")

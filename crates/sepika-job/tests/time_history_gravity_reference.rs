@@ -53,7 +53,7 @@ fn check_equilibrium(model: &Model, end_forces: &[EndForces; 4], load_n: f64) {
 
 fn analyze(model: &Model, load_n: f64) -> ([EndForces; 4], [EndForces; 4]) {
     let combo = &model.combinations[0];
-    assert!(is_gravity_combination(&combo.name, model));
+    assert!(is_gravity_combination(combo.id, model));
     assert_eq!(
         effective_combination_terms(combo, &model.load_cases).unwrap(),
         [(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)]

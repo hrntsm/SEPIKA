@@ -142,9 +142,7 @@ fn spatial_shear_without_columns_uses_story_qd_when_axes_are_independent() {
     }
     model.sections[0].frame_use = Some(FrameSectionUse::Brace);
     for element in &mut model.elements {
-        element.kind = ElementKind::Brace {
-            tension_only: false,
-        };
+        element.kind = ElementKind::Brace;
     }
     model.stories[TOP.index()].dynamic_mass = Some(StoryDynamicMass {
         mass_equiv_weight_n: GRAVITY_MM_S2,
@@ -210,9 +208,7 @@ fn spatial_shear_uses_story_qd_but_holds_column_ki_when_a_brace_contributes() {
     brace.id = ElemId(3);
     brace.nodes[0] = NodeId(6);
     brace.section = Some(SectionId(2));
-    brace.kind = ElementKind::Brace {
-        tension_only: false,
-    };
+    brace.kind = ElementKind::Brace;
     brace.end_cond = [EndCondition::Pinned; 2];
     model.elements.push(brace);
     model.stories[TOP.index()].dynamic_mass = Some(StoryDynamicMass {

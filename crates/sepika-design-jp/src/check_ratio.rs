@@ -23,18 +23,27 @@ impl CheckEvaluation {
     }
 }
 
+impl CheckRatioFilter {
+    pub fn includes(self, component: &CheckComponent) -> bool {
+        ratio_verdict(component.ratio).is_some_and(|ok| match self {
+            Self::Max => true,
+            Self::Kind(kind) => {
+                component.kind == kind || (component.kind == CheckKind::Provision && !ok)
+            }
+        })
+    }
+}
+
 fn evaluate(check: &CheckResult, filter: CheckRatioFilter) -> CheckEvaluation {
     let mut complete = !check.components.is_empty();
     let mut valid_max: Option<f64> = None;
     for component in &check.components {
-        let Some(ok) = ratio_verdict(component.ratio) else {
+        let Some(_) = ratio_verdict(component.ratio) else {
             complete = false;
             continue;
         };
-        if let CheckRatioFilter::Kind(kind) = filter {
-            if component.kind != kind && (component.kind != CheckKind::Provision || ok) {
-                continue;
-            }
+        if !filter.includes(component) {
+            continue;
         }
         valid_max = Some(valid_max.map_or(component.ratio, |r| r.max(component.ratio)));
     }
@@ -124,6 +133,7 @@ mod tests {
             components: ratios
                 .iter()
                 .map(|&(kind, ratio)| CheckComponent {
+                    section: None,
                     kind,
                     ratio,
                     detail: String::new(),

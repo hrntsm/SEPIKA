@@ -23,7 +23,7 @@ fn portal_app() -> App {
 
 fn remove_slot(bundle: &mut ResultsBundle, key: &ResultInputKey) {
     match key {
-        ResultInputKey::Static(key) => bundle.statics.retain(|(k, _)| k != key),
+        ResultInputKey::Static(key) => bundle.statics_mut().retain(|(k, _)| k != key),
         ResultInputKey::Pushover(SeismicDir::X) => bundle.pushover_x = None,
         ResultInputKey::Pushover(SeismicDir::Y) => bundle.pushover_y = None,
         _ => unreachable!(),

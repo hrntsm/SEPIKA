@@ -187,7 +187,7 @@ fn pure_torsion_remains_in_saved_analysis_but_not_in_member_check_results() {
         app.session.core.scoped.last_error
     );
     let original = app.current_design_results().unwrap();
-    let forces = &original.member_forces;
+    let forces = &original.statics[0].1.member_forces;
     assert_eq!(forces.len(), 1);
     assert_eq!(forces[0].1.at.len(), 3);
     for (_, section) in &forces[0].1.at {
@@ -205,7 +205,7 @@ fn pure_torsion_remains_in_saved_analysis_but_not_in_member_check_results() {
     assert!(reopened.current_design_results().is_none());
     reopened.run_design_check();
     let results = reopened.current_design_results().unwrap();
-    assert_eq!(&results.member_forces, forces);
+    assert_eq!(&results.statics[0].1.member_forces, forces);
     let [checks] = results.member_checks.as_slice() else {
         panic!("{:?}", results.member_checks);
     };

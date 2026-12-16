@@ -390,7 +390,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                         match elem.kind {
                             ElementKind::Beam => "Beam",
                             ElementKind::Wall => "Wall",
-                            ElementKind::Brace { .. } => "Brace",
+                            ElementKind::Brace => "Brace",
                             ElementKind::Damper => "Damper",
                             ElementKind::NodalSpring => "NodalSpring",
                             ElementKind::PanelZone => "PanelZone",

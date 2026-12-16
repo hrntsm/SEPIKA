@@ -490,6 +490,8 @@ fn 短期地震時の実面で同位置の重力せん断を使い別経路の�
         [80_000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     )];
     let combo = sepika_core::model::LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "DL+EX".into(),
         terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(3), 1.0)],
     };
@@ -593,6 +595,8 @@ fn 同じ位置の短期qd2は重力参照の側をそろえて大きい検定�
             [200_000.0, 0.0, 0.0, 0.0, -627_000_000.0, 0.0],
         )];
         let combo = sepika_core::model::LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "DL+EX".into(),
             terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(3), 1.0)],
         };

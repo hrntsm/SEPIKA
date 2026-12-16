@@ -12,6 +12,8 @@ fn short_column_app() -> App {
     live.nodal.clear();
     model.load_cases.extend([wind, live]);
     model.combinations.push(LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "G+P+W".into(),
         terms: vec![
             (LoadCaseId(0), 1.0),
@@ -36,12 +38,12 @@ fn short_column_app() -> App {
 
 fn different_governing_positions(app: &mut App) {
     let bundle = app.session_mut().core.scoped.results.as_mut().unwrap();
-    for forces in [
-        &mut bundle.member_forces,
-        &mut bundle.combos[0].1.member_forces,
-    ] {
+    for (key, case) in bundle.statics_mut() {
+        let forces = &mut case.member_forces;
         for (xi, station) in &mut forces[0].1.at {
-            *station = if *xi == 0.0 {
+            *station = if *key != StaticCaseKey::User(LoadCaseId(0)) {
+                [0.0; 6]
+            } else if *xi == 0.0 {
                 [-500_000.0, 0.0, 0.0, 0.0, 0.0, 600_000_000.0]
             } else if *xi == 1.0 {
                 [-3_000_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]

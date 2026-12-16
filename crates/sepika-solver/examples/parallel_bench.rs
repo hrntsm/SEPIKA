@@ -51,6 +51,8 @@ fn make_frame(nx: usize, ny: usize, nz: usize, n_cases: usize) -> Model {
 
     let combinations: Vec<LoadCombination> = (0..n_cases)
         .map(|i| LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(i as u32),
+            display_only: false,
             name: format!("combo{}", i + 1),
             terms: vec![
                 (LoadCaseId(i as u32 + 1), 1.0),

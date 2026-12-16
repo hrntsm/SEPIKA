@@ -49,14 +49,16 @@ fn design602_missing_or_mismatched_design_and_source_proof_stays_unavailable() {
         };
         match mismatch {
             0 | 1 => bundle.input_records.retain(|(saved, _)| *saved != key),
-            2 | 3 => bundle
-                .input_records
-                .iter_mut()
-                .find(|(saved, _)| *saved == key)
-                .unwrap()
-                .1
-                .push(0),
-            _ => bundle.design_source = None,
+            2 | 3 => std::sync::Arc::make_mut(
+                &mut bundle
+                    .input_records
+                    .iter_mut()
+                    .find(|(saved, _)| *saved == key)
+                    .unwrap()
+                    .1,
+            )
+            .push(0),
+            _ => bundle.design_rows.clear(),
         }
         app.core.scoped.staleness.mark_fresh();
         assert!(app.require_design_input().is_err(), "mismatch={mismatch}");

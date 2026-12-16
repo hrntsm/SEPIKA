@@ -216,9 +216,7 @@ pub(super) fn member_load_pickable(
 ) -> bool {
     use sepika_core::model::ElementKind;
     model.elements.iter().any(|e| {
-        e.id == id
-            && e.nodes.len() == 2
-            && matches!(e.kind, ElementKind::Beam | ElementKind::Brace { .. })
+        e.id == id && e.nodes.len() == 2 && matches!(e.kind, ElementKind::Beam | ElementKind::Brace)
     })
 }
 

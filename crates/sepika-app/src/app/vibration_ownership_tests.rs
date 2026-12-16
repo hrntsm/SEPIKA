@@ -630,7 +630,6 @@ fn removed_multi_spring_in_saved_inputs_keeps_the_main_model_and_unaffected_resu
     else {
         panic!("二つの時刻歴ケースが必要");
     };
-    app.create_study("旧要素指定の確認".into(), vec![]).unwrap();
     let path = test_tmp().join("removed-line-member-saved-inputs.ovika");
     app.save_project_to(path.clone());
 
@@ -642,7 +641,6 @@ fn removed_multi_spring_in_saved_inputs_keeps_the_main_model_and_unaffected_resu
     assert!(loaded
         .require_result_input(ResultInputKey::TimeHistory(kept))
         .is_ok());
-    assert_eq!(loaded.studies.items.len(), 1);
 
     let contents = load_ovika(&path).unwrap();
     let mut saved: SavedResults =
@@ -656,71 +654,45 @@ fn removed_multi_spring_in_saved_inputs_keeps_the_main_model_and_unaffected_resu
         .unwrap();
     let mut input: serde_json::Value = rmp_serde::from_slice(input_bytes).unwrap();
     input["model"]["elements"][0]["kind"] = serde_json::json!("MultiSpring");
-    *input_bytes = rmp_serde::to_vec_named(&input).unwrap();
+    *input_bytes = rmp_serde::to_vec_named(&input).unwrap().into();
     assert!(result_validity::decode_recorded_input(&key, input_bytes, None).is_err());
     let results = rmp_serde::to_vec_named(&saved).unwrap();
 
-    let mut studies: serde_json::Value =
-        rmp_serde::from_slice(contents.studies.as_deref().unwrap()).unwrap();
-    studies["items"][0]["baseline"]["model"]["elements"][0]["kind"] =
-        serde_json::json!("MultiSpring");
-    let studies = rmp_serde::to_vec_named(&studies).unwrap();
-    for (bad_result, bad_study) in [(true, false), (false, true)] {
-        save_ovika(
-            &path,
-            &contents.model,
-            OvikaExtras {
-                results: if bad_result {
-                    Some(&results)
-                } else {
-                    contents.results.as_deref()
-                },
-                studies: if bad_study {
-                    Some(&studies)
-                } else {
-                    contents.studies.as_deref()
-                },
-                preparation: contents.preparation.as_deref(),
-                analysis_settings: contents.analysis_settings.as_deref(),
-            },
-        )
-        .unwrap();
-        let mut reopened = App::default();
-        reopened.open_project_from(path.clone());
-        assert!(
-            reopened.core.scoped.last_error.is_none(),
-            "{:?}",
-            reopened.core.scoped.last_error
-        );
-        assert_eq!(
-            reopened.core.model.elements[0].kind,
-            sepika_core::model::ElementKind::Beam
-        );
-        assert!(reopened.require_result_input(static_key.clone()).is_ok());
-        assert!(reopened
-            .require_result_input(ResultInputKey::TimeHistory(kept))
-            .is_ok());
-        let notice = reopened.core.scoped.last_notice.as_deref().unwrap();
-        if bad_result {
-            assert!(notice.contains("該当結果を復元しません"), "{notice}");
-            assert!(reopened.require_result_input(key.clone()).is_err());
-            assert!(reopened
-                .core
-                .scoped
-                .results
-                .as_ref()
-                .unwrap()
-                .time_history_for(retired)
-                .is_none());
-            assert_eq!(reopened.studies.items.len(), 1);
-        } else {
-            assert!(
-                notice.contains("保存された検討") && notice.contains("MultiSpring"),
-                "{notice}"
-            );
-            assert!(reopened.require_result_input(key.clone()).is_ok());
-            assert!(reopened.studies.items.is_empty());
-        }
-    }
+    save_ovika(
+        &path,
+        &contents.model,
+        OvikaExtras {
+            results: Some(&results),
+            preparation: contents.preparation.as_deref(),
+            analysis_settings: contents.analysis_settings.as_deref(),
+        },
+    )
+    .unwrap();
+    let mut reopened = App::default();
+    reopened.open_project_from(path.clone());
+    assert!(
+        reopened.core.scoped.last_error.is_none(),
+        "{:?}",
+        reopened.core.scoped.last_error
+    );
+    assert_eq!(
+        reopened.core.model.elements[0].kind,
+        sepika_core::model::ElementKind::Beam
+    );
+    assert!(reopened.require_result_input(static_key.clone()).is_ok());
+    assert!(reopened
+        .require_result_input(ResultInputKey::TimeHistory(kept))
+        .is_ok());
+    let notice = reopened.core.scoped.last_notice.as_deref().unwrap();
+    assert!(notice.contains("該当結果を復元しません"), "{notice}");
+    assert!(reopened.require_result_input(key.clone()).is_err());
+    assert!(reopened
+        .core
+        .scoped
+        .results
+        .as_ref()
+        .unwrap()
+        .time_history_for(retired)
+        .is_none());
     std::fs::remove_file(path).unwrap();
 }

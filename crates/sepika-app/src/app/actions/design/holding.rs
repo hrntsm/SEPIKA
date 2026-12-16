@@ -2321,7 +2321,7 @@ mod tests {
             "{reason}"
         );
         // 局所せん断力の部材ランクだけを照合するため、層評価は成立済みの入力を与える。
-        for (key, response) in &mut app.core.scoped.results.as_mut().unwrap().statics {
+        for (key, response) in app.core.scoped.results.as_mut().unwrap().statics_mut() {
             if matches!(key, crate::app::StaticCaseKey::Seismic(_)) {
                 let [(_, Ok(Some(mut rigidity)))] = response.story_rigidity.as_slice() else {
                     panic!("剛床の層評価が記録されていません");

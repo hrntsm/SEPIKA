@@ -232,6 +232,9 @@ impl CheckKind {
 /// 1 検定式分の結果（検定比の内訳）。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CheckComponent {
+    /// 部材断面で採用した応力と比較値。部材共通の規定などには付かない。
+    #[serde(default)]
+    pub section: Option<Box<SectionCheck>>,
     pub kind: CheckKind,
     pub ratio: f64,
     /// この検定式に固有の数値根拠（許容値・作用値・中間係数など）。
@@ -248,7 +251,11 @@ pub const MEMBER_TORSION_CHECK_SCOPE: &str = "材軸ねじりとそれを含む�
 
 pub(crate) const RC_COLUMN_SLENDERNESS_REVIEW: &str = "細長さは別途照査";
 
+mod section_check;
+pub use section_check::{CutSide, SectionCheck, SectionComparison};
 mod check_ratio;
+pub mod design_batch;
+pub mod design_load;
 pub use check_ratio::{
     check_is_unrated, checked_ratio, dominant_kind, evaluate_check, ratio_for_filter,
     ratio_verdict, CheckEvaluation, CheckRatioFilter,
@@ -368,7 +375,7 @@ impl MemberKind {
             _ => return Err(format!("要素 {} と断面用途が不整合です", elem.id.0)),
         };
         match (elem.kind, kind) {
-            (sepika_core::model::ElementKind::Brace { .. }, MemberKind::Brace)
+            (sepika_core::model::ElementKind::Brace, MemberKind::Brace)
             | (sepika_core::model::ElementKind::Beam, MemberKind::Girder | MemberKind::Column) => {
                 Ok(kind)
             }

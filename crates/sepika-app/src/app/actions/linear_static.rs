@@ -1,31 +1,9 @@
 //! 線形静的解析（荷重ケース・組合せ・一括・地震静的）と結果の表示切替。
 
 use super::*;
-use sepika_job::static_analysis::{
-    compute_static_all, standard_seismic_direction, CombinationJob, StaticFailure,
-};
+use sepika_job::static_analysis::{compute_static_all, CombinationJob, StaticFailure};
 
 impl App {
-    pub fn rerun_after_steel_route_two_setting_changed(&mut self) {
-        let combo_index = self.selected_design_source().and_then(|key| {
-            let ResultInputKey::Combo(name) = key else {
-                return None;
-            };
-            self.core.model.combinations.iter().position(|combo| {
-                combo.name == name
-                    && sepika_design_jp::steel_route_two::is_standard_route_two_combination(
-                        &self.core.model,
-                        combo,
-                    )
-            })
-        });
-        if let Some(index) = combo_index {
-            self.start_combination_job(index);
-        } else {
-            self.run_design_check();
-        }
-    }
-
     /// 線形静的解析を実行し、結果を `self.core.scoped.results` に格納する。
     /// 指定した荷重ケースが存在しない場合はエラーメッセージをセット。
     ///
@@ -34,10 +12,6 @@ impl App {
     /// 地震荷重を「EX」「EY」ケースへ同期する（モデル・関連設定が前回同期時から
     /// 変わっていなければ荷重の再計算は丸ごとスキップする）。
     pub fn run_linear_static(&mut self, lc: LoadCaseId) {
-        if self.studies.running.is_some() {
-            self.report_error("解析実行中です");
-            return;
-        }
         let ready = self.begin_analysis();
         self.invalidate_missing_lateral_results(&[lc]);
         if !ready {
@@ -65,19 +39,17 @@ impl App {
         let input = self.result_input(&input_key);
         match res {
             Ok(res) => {
-                let member_forces = res.member_forces.clone();
-                let panel_moments = res.panel_moments.clone();
                 let mut bundle = self.take_results_for_analysis();
                 bundle.record_scoped_input(input_key, input, self.result_source_reference());
-                bundle.statics.retain(|(id, _)| *id != key);
-                bundle.statics.push((key, res));
-                bundle.member_forces = member_forces;
-                bundle.panel_moments = panel_moments;
+
+                let statics = bundle.statics_mut();
+                statics.retain(|(id, _)| *id != key);
+                statics.push((key, res));
                 self.core.scoped.results = Some(bundle);
                 self.core.scoped.last_static = Some(StaticKey::Case(key));
                 self.notify(Change::StaticSelected(StaticKey::Case(key)));
                 self.core.scoped.staleness.mark_fresh();
-                self.run_design_check();
+                self.run_design_check_using_single();
             }
             Err(e) => {
                 self.invalidate_static_key(key);
@@ -91,7 +63,7 @@ impl App {
     /// （[`StaticCaseKey::Seismic`]）を持つケースであり、
     /// 剛心の精算・保有水平耐力の判定などがその結果を参照する。
     pub(crate) fn standard_lateral_case(&self, lc: LoadCaseId) -> Option<StaticCaseKey> {
-        standard_seismic_direction(self.core.model.load_case(lc)?).map(StaticCaseKey::Seismic)
+        SeismicDir::from_standard_case(self.core.model.load_case(lc)?).map(StaticCaseKey::Seismic)
     }
 
     /// 荷重ケース 1 つの静的解析をバックグラウンドで実行する。
@@ -112,11 +84,11 @@ impl App {
     /// 既にジョブが実行中の場合は何もしない（last_error に案内文を設定）。
     pub fn start_linear_static_job(&mut self, lc: LoadCaseId) {
         let ready = self.begin_analysis_job();
-        if self.core.scoped.job.is_none() && self.studies.running.is_none() {
+        if self.core.scoped.job.is_none() {
             self.invalidate_missing_lateral_results(&[lc]);
         }
         if !ready {
-            if self.core.scoped.job.is_none() && self.studies.running.is_none() {
+            if self.core.scoped.job.is_none() {
                 self.invalidate_static_cases(&[lc]);
             }
             return;
@@ -128,9 +100,9 @@ impl App {
         self.spawn_analysis_job(AnalysisJobKind::LinearStatic, move || {
             JobResult::StaticCase {
                 key,
-                res: Self::run_compute(|| {
+                res: Box::new(Self::run_compute(|| {
                     sepika_job::compute::compute_linear_static(model, lc).map_err(|e| e.to_string())
-                }),
+                })),
             }
         });
     }
@@ -161,7 +133,7 @@ impl App {
         }
     }
 
-    /// 荷重組合せ解析を実行し、結果を `bundle.combos` に格納する。
+    /// 組合せに必要な荷重ケースを解析し、各応答と組合せの実効係数を記録する。
     /// 指定インデックスの荷重組合せが存在しない場合はエラーメッセージをセット。
     ///
     /// 求解は参照する荷重ケース単体で行い、組合せの結果はその線形和として
@@ -173,26 +145,18 @@ impl App {
     /// 組合せが空の地震荷重ケースを参照している場合は解かずにエラーで案内する
     /// （地震項が黙って 0 になるのを防ぐ）。
     pub fn run_combination(&mut self, index: usize) {
-        if self.studies.running.is_some() {
-            self.report_error("解析実行中です");
-            return;
-        }
         let ready = self.begin_analysis();
         if !ready {
             self.invalidate_static_combo(index);
             return;
         }
         if let Some(job) = self.combination_job(index) {
-            self.apply_combo_result(job.name().to_owned(), job.run());
+            self.apply_combo_result(job.id(), job.run());
         }
     }
 
     fn combination_job(&mut self, index: usize) -> Option<CombinationJob> {
-        match CombinationJob::new(
-            &self.core.model,
-            index,
-            self.core.analysis_cfg.steel_route_two,
-        ) {
+        match CombinationJob::new(&self.core.model, index) {
             Ok(job) => Some(job),
             Err(error) => {
                 self.invalidate_static_combo(index);
@@ -202,43 +166,16 @@ impl App {
         }
     }
 
-    /// 組合せ解析の結果を適用する（bundle.combos への格納・
-    /// last_static 設定・design_term 自動判定・design_check の実行）。
-    /// `name` は組合せ名（`bundle.combos` 内の名前一致検索・再実行時の位置差替に
-    /// 使う。`run_combination`/`start_combination_job` 双方から使う）。
+    /// 個別解析の成否を組合せIDで反映する。
     pub(in crate::app) fn apply_combo_result(
         &mut self,
-        name: String,
-        res: Result<sepika_solver::statics::linear::StaticOnce, String>,
+        id: sepika_core::ids::LoadCombinationId,
+        res: Result<StaticAllComputed, String>,
     ) {
-        let input_key = ResultInputKey::Combo(name.clone());
-        let input = self.result_input(&input_key);
         match res {
-            Ok(res) => {
-                let member_forces = res.member_forces.clone();
-                let panel_moments = res.panel_moments.clone();
-                let mut bundle = self.take_results_for_analysis();
-                bundle.record_scoped_input(input_key, input, self.result_source_reference());
-                let pos = match bundle.combos.iter().position(|(n, _)| *n == name) {
-                    Some(pos) => {
-                        bundle.combos[pos].1 = res;
-                        pos
-                    }
-                    None => {
-                        bundle.combos.push((name.clone(), res));
-                        bundle.combos.len() - 1
-                    }
-                };
-                bundle.member_forces = member_forces;
-                bundle.panel_moments = panel_moments;
-                self.core.scoped.results = Some(bundle);
-                self.core.scoped.last_static = Some(StaticKey::Combo(pos));
-                self.notify(Change::StaticSelected(StaticKey::Combo(pos)));
-                self.core.scoped.staleness.mark_fresh();
-                self.run_design_check();
-            }
+            Ok(items) => self.store_static_results(items, false),
             Err(e) => {
-                self.remove_excluded_static_results(&(Vec::new(), vec![name]));
+                self.remove_excluded_static_results(&(Vec::new(), vec![id]));
                 self.report_error(e);
             }
         }
@@ -250,7 +187,7 @@ impl App {
     pub fn start_combination_job(&mut self, index: usize) {
         let ready = self.begin_analysis_job();
         if !ready {
-            if self.core.scoped.job.is_none() && self.studies.running.is_none() {
+            if self.core.scoped.job.is_none() {
                 self.invalidate_static_combo(index);
             }
             return;
@@ -259,7 +196,7 @@ impl App {
             return;
         };
         self.spawn_analysis_job(AnalysisJobKind::Combination, move || JobResult::Combo {
-            name: job.name().to_owned(),
+            id: job.id(),
             res: Self::run_compute(|| job.run()),
         });
     }
@@ -270,10 +207,6 @@ impl App {
     /// 個別の解析エラーは処理を止めず、件数と最初のエラー内容を `last_error` に
     /// まとめる。失敗・除外対象の旧結果を削除し、対象外の結果は保持する。
     pub fn run_static_all(&mut self) {
-        if self.studies.running.is_some() {
-            self.report_error("解析実行中です");
-            return;
-        }
         if !self.begin_analysis() {
             self.invalidate_static_all_targets();
             return;
@@ -283,10 +216,7 @@ impl App {
             self.report_error("荷重ケースがありません。解析する荷重ケースを作成してください。");
             return;
         }
-        let computed = compute_static_all(
-            self.core.model.clone(),
-            self.core.analysis_cfg.steel_route_two,
-        );
+        let computed = compute_static_all(self.core.model.clone());
         self.apply_static_all_result(computed);
     }
 
@@ -331,7 +261,7 @@ impl App {
             .combinations
             .iter()
             .filter(|combo| combo.terms.iter().any(|(id, _)| affected.contains(id)))
-            .map(|combo| combo.name.clone())
+            .map(|combo| combo.id)
             .collect();
         self.remove_excluded_static_results(&(keys, combos));
     }
@@ -350,7 +280,7 @@ impl App {
 
     pub(super) fn invalidate_static_combo(&mut self, index: usize) {
         if let Some(combo) = self.core.model.combinations.get(index) {
-            self.remove_excluded_static_results(&(Vec::new(), vec![combo.name.clone()]));
+            self.remove_excluded_static_results(&(Vec::new(), vec![combo.id]));
         }
     }
 
@@ -363,14 +293,14 @@ impl App {
             .map(|case| case.id)
             .collect();
         self.invalidate_static_cases(&ids);
-        let names = self
+        let ids = self
             .core
             .model
             .combinations
             .iter()
-            .map(|combo| combo.name.clone())
+            .map(|combo| combo.id)
             .collect();
-        self.remove_excluded_static_results(&(Vec::new(), names));
+        self.remove_excluded_static_results(&(Vec::new(), ids));
     }
 
     /// 失敗・除外対象の旧結果を削除し、最後に成功した組合せまたはケースを表示する。
@@ -388,17 +318,23 @@ impl App {
             }
         };
 
+        self.store_static_results(items, true);
+    }
+
+    fn store_static_results(&mut self, items: StaticAllComputed, select_case: bool) {
         let mut errors = Vec::new();
         let mut failed_cases = Vec::new();
         let mut failed_combos = Vec::new();
+        let mut failure_reasons = std::collections::HashMap::new();
         for failure in items.failures {
             match failure {
                 StaticFailure::Case(id, reason) => {
                     failed_cases.push(id);
                     errors.push(reason);
                 }
-                StaticFailure::Combination(name, reason) => {
-                    failed_combos.push(name);
+                StaticFailure::Combination(id, reason) => {
+                    failure_reasons.insert(id, reason.clone());
+                    failed_combos.push(id);
                     errors.push(reason);
                 }
             }
@@ -406,6 +342,16 @@ impl App {
         self.invalidate_static_cases(&failed_cases);
         self.remove_excluded_static_results(&(Vec::new(), failed_combos));
         // 精算周期を使う入力の記録には、取り出す前の固有値解析結果が必要。
+        let mut inputs = std::collections::HashMap::new();
+        let mut input_for = |key: ResultInputKey| {
+            let period = self
+                .result_generation_period(&key, self.core.analysis_cfg)
+                .map(f64::to_bits);
+            inputs
+                .entry(period)
+                .or_insert_with(|| std::sync::Arc::new(self.result_input(&key)))
+                .clone()
+        };
         let cases: Vec<_> = items
             .cases
             .into_iter()
@@ -413,15 +359,30 @@ impl App {
                 let key = self
                     .standard_lateral_case(id)
                     .unwrap_or(StaticCaseKey::User(id));
-                (key, self.result_input(&ResultInputKey::Static(key)), res)
+                (key, input_for(ResultInputKey::Static(key)), res)
             })
             .collect();
         let combos: Vec<_> = items
             .combos
             .into_iter()
-            .map(|(name, res)| {
-                let input = self.result_input(&ResultInputKey::Combo(name.clone()));
-                (name, input, res)
+            .map(|(id, res)| {
+                let input = input_for(ResultInputKey::Combo(id));
+                (
+                    id,
+                    input,
+                    StoredCombination::new(
+                        id,
+                        res.into_iter()
+                            .map(|(id, factor)| {
+                                (
+                                    self.standard_lateral_case(id)
+                                        .unwrap_or(StaticCaseKey::User(id)),
+                                    factor,
+                                )
+                            })
+                            .collect(),
+                    ),
+                )
             })
             .collect();
         let had_results = self.core.scoped.results.is_some();
@@ -430,31 +391,34 @@ impl App {
         } else {
             self.take_results_for_analysis()
         };
-        let mut last_case = None;
-        for (key, input, res) in cases {
-            bundle.record_scoped_input(
-                ResultInputKey::Static(key),
-                input,
-                self.result_source_reference(),
-            );
-            bundle.statics.retain(|(k, _)| *k != key);
-            bundle.statics.push((key, res));
-            last_case = Some(key);
+        let reference = self.result_source_reference();
+        let last_case = cases.last().map(|(key, _, _)| *key);
+        if !cases.is_empty() {
+            for (key, input, _) in &cases {
+                bundle.record_scoped_input(
+                    ResultInputKey::Static(*key),
+                    input.clone(),
+                    reference.clone(),
+                );
+            }
+            let statics = bundle.statics_mut();
+            statics.retain(|(key, _)| !cases.iter().any(|(k, _, _)| k == key));
+            statics.extend(cases.into_iter().map(|(key, _, res)| (key, res)));
         }
         let mut last_combo = None;
-        for (name, input, res) in combos {
-            bundle.record_scoped_input(
-                ResultInputKey::Combo(name.clone()),
-                input,
-                self.result_source_reference(),
-            );
-            let pos = match bundle.combos.iter().position(|(n, _)| *n == name) {
+        for (id, input, res) in combos {
+            let Ok(combo) = sepika_core::load_combo::combination(&self.core.model, id) else {
+                continue;
+            };
+            bundle.record_scoped_input(ResultInputKey::Combo(id), input, reference.clone());
+            let label = crate::app::combination_label(&self.core.model, combo).into_owned();
+            let pos = match bundle.combos.iter().position(|(_, c)| c.id == id) {
                 Some(pos) => {
-                    bundle.combos[pos].1 = res;
+                    bundle.combos[pos] = (label, res);
                     pos
                 }
                 None => {
-                    bundle.combos.push((name, res));
+                    bundle.combos.push((label, res));
                     bundle.combos.len() - 1
                 }
             };
@@ -463,7 +427,14 @@ impl App {
 
         let display = match last_combo {
             Some(pos) => Some(StaticKey::Combo(pos)),
-            None => last_case.map(StaticKey::Case),
+            None if select_case => last_case.map(StaticKey::Case),
+            None => {
+                if had_results || last_case.is_some() {
+                    self.core.scoped.results = Some(bundle);
+                }
+                self.report_error(errors.join(" / "));
+                return;
+            }
         };
         let Some(display) = display else {
             if had_results {
@@ -476,26 +447,33 @@ impl App {
             ));
             return;
         };
-        let displayed = match display {
-            StaticKey::Combo(pos) => bundle
-                .combos
-                .get(pos)
-                .map(|(_, s)| (s.member_forces.clone(), s.panel_moments.clone())),
-            StaticKey::Case(key) => bundle
-                .statics
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, s)| (s.member_forces.clone(), s.panel_moments.clone())),
-        };
-        if let Some((member_forces, panel_moments)) = displayed {
-            bundle.member_forces = member_forces;
-            bundle.panel_moments = panel_moments;
+        if let StaticKey::Combo(index) = display {
+            if let Err(reason) = bundle.display_combination(index) {
+                errors.push(reason);
+            }
         }
         self.core.scoped.results = Some(bundle);
         self.core.scoped.last_static = Some(display);
         self.notify(Change::StaticSelected(display));
         self.core.scoped.staleness.mark_fresh();
-        self.run_design_check();
+        if select_case {
+            self.run_all_design_checks();
+            if let Some(bundle) = self.core.scoped.results.as_mut() {
+                for row in &mut bundle.design_rows {
+                    let sepika_design_jp::design_load::DesignLoad::Combination(id) = row.source
+                    else {
+                        continue;
+                    };
+                    if let (CheckStatus::Failed(reason), Some(error)) =
+                        (&mut row.status, failure_reasons.remove(&id))
+                    {
+                        *reason = error;
+                    }
+                }
+            }
+        } else {
+            self.run_design_check_using_single();
+        }
 
         if !errors.is_empty() {
             self.report_error(format!("{} 件でエラー: {}", errors.len(), errors[0]));
@@ -504,7 +482,7 @@ impl App {
 
     pub(in crate::app) fn remove_excluded_static_results(
         &mut self,
-        excluded: &(Vec<StaticCaseKey>, Vec<String>),
+        excluded: &(Vec<StaticCaseKey>, Vec<sepika_core::ids::LoadCombinationId>),
     ) {
         if excluded.0.is_empty() && excluded.1.is_empty() {
             return;
@@ -518,8 +496,8 @@ impl App {
             combos: bundle
                 .combos
                 .iter()
-                .map(|(name, _)| {
-                    (!excluded.1.contains(name)).then(|| {
+                .map(|(_, c)| {
+                    (!excluded.1.contains(&c.id)).then(|| {
                         kept += 1;
                         kept - 1
                     })
@@ -531,17 +509,19 @@ impl App {
         self.core.scoped.last_static = remap.resolve(self.core.scoped.last_static);
         let excluded_input = |key: &ResultInputKey| match key {
             ResultInputKey::Static(key) => excluded.0.contains(key),
-            ResultInputKey::Combo(name) => excluded.1.contains(name),
+            ResultInputKey::Combo(id) => excluded.1.contains(id),
             _ => false,
         };
-        let invalid_design = bundle.design_source.as_ref().is_some_and(excluded_input);
-        bundle.statics.retain(|(key, _)| !excluded.0.contains(key));
-        bundle.combos.retain(|(name, _)| !excluded.1.contains(name));
+        let invalid_design = bundle
+            .design_rows
+            .iter()
+            .any(|row| row.checks().is_some() && excluded_input(&row.source.into()));
+
+        bundle
+            .statics_mut()
+            .retain(|(key, _)| !excluded.0.contains(key));
+        bundle.combos.retain(|(_, c)| !excluded.1.contains(&c.id));
         bundle.input_records.retain(|(key, _)| !excluded_input(key));
-        if invalid_display {
-            bundle.member_forces.clear();
-            bundle.panel_moments.clear();
-        }
         if invalid_display || invalid_design {
             bundle.clear_design_results();
         }
@@ -556,7 +536,7 @@ impl App {
     /// 既にジョブが実行中の場合は何もしない（last_error に案内文を設定）。
     pub fn start_static_all_job(&mut self) {
         if !self.begin_analysis_job() {
-            if self.core.scoped.job.is_none() && self.studies.running.is_none() {
+            if self.core.scoped.job.is_none() {
                 self.invalidate_static_all_targets();
             }
             return;
@@ -567,11 +547,8 @@ impl App {
             return;
         }
         let model = self.core.model.clone();
-        let steel_route_two = self.core.analysis_cfg.steel_route_two;
         self.spawn_analysis_job(AnalysisJobKind::StaticAll, move || {
-            JobResult::StaticAll(Self::run_compute(|| {
-                compute_static_all(model, steel_route_two)
-            }))
+            JobResult::StaticAll(Self::run_compute(|| compute_static_all(model)))
         });
     }
 
@@ -591,44 +568,39 @@ impl App {
                 .iter()
                 .find(|(k, _)| *k == case_key)
                 .map(|(_, s)| s),
-            StaticKey::Combo(idx) => bundle.combos.get(idx).map(|(_, s)| s),
+            StaticKey::Combo(idx) => bundle.combo_response(idx),
         }
     }
 
     /// 結果表示の対象を切り替える（ナビゲータ・結果タブの選択ドロップダウン共通）。
     ///
-    /// 応力図と検定対象を選択結果へ差し替え、保存係数・種別で検定状態を再判定する。
+    /// 応力図を切り替え、対応する検定詳細が保存されていれば参照する。
     /// 該当キーの解析結果がない場合は対象を変えずに false を返す。
     pub fn select_displayed_result(&mut self, key: StaticKey) -> bool {
-        let resolved = self
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .and_then(|bundle| match key {
-                StaticKey::Case(case_key) => bundle
-                    .statics
-                    .iter()
-                    .find(|(k, _)| *k == case_key)
-                    .map(|(_, s)| (s.member_forces.clone(), s.panel_moments.clone())),
-                StaticKey::Combo(idx) => bundle
-                    .combos
-                    .get(idx)
-                    .map(|(_, s)| (s.member_forces.clone(), s.panel_moments.clone())),
-            });
-        let Some((member_forces, panel_moments)) = resolved else {
+        if let (StaticKey::Combo(index), Some(bundle)) = (key, &self.core.scoped.results) {
+            if let Err(reason) = bundle.display_combination(index) {
+                self.report_error(reason);
+                return false;
+            }
+        } else if self.static_result(key).is_none() {
             return false;
-        };
+        }
         self.core.scoped.last_static = Some(key);
         self.notify(Change::StaticSelected(key));
         if let Some(bundle) = self.core.scoped.results.as_mut() {
-            bundle.member_forces = member_forces;
-            bundle.panel_moments = panel_moments;
-        }
-        if self.core.scoped.results.as_ref().is_some_and(|r| {
-            r.design_contract_version == Some(sepika_core::result_contract::DESIGN_CONTRACT_VERSION)
-        }) {
-            self.run_design_check();
+            for (i, (_, combo)) in bundle.combos.iter_mut().enumerate() {
+                if key != StaticKey::Combo(i) {
+                    combo.clear();
+                }
+            }
+            if let (true, StaticKey::Combo(i)) = (bundle.check_all_combinations, key) {
+                let id = bundle.combos[i].1.id;
+                if let Some(index) = bundle.design_rows.iter().position(|r| {
+                    r.source == sepika_design_jp::design_load::DesignLoad::Combination(id)
+                }) {
+                    self.select_check_detail(index);
+                }
+            }
         }
         true
     }
@@ -638,10 +610,6 @@ impl App {
     /// および任意のユーザー荷重ケースの結果と衝突せず共存できる。
     /// 準備計算 `ensure_preparation` が Ai 荷重を同期する。
     pub fn run_seismic(&mut self, dir: SeismicDir) {
-        if self.studies.running.is_some() {
-            self.report_error("解析実行中です");
-            return;
-        }
         let ready = self.begin_analysis();
         if let Some(id) = self.seismic_case_id(dir) {
             self.invalidate_missing_lateral_results(&[id]);
@@ -670,13 +638,13 @@ impl App {
     /// 既にジョブが実行中の場合は何もしない（last_error に案内文を設定）。
     pub fn start_seismic_job(&mut self, dir: SeismicDir) {
         let ready = self.begin_analysis_job();
-        if self.core.scoped.job.is_none() && self.studies.running.is_none() {
+        if self.core.scoped.job.is_none() {
             if let Some(id) = self.seismic_case_id(dir) {
                 self.invalidate_missing_lateral_results(&[id]);
             }
         }
         if !ready {
-            if self.core.scoped.job.is_none() && self.studies.running.is_none() {
+            if self.core.scoped.job.is_none() {
                 self.invalidate_static_key(StaticCaseKey::Seismic(dir));
             }
             return;
@@ -694,9 +662,9 @@ impl App {
         let model = self.core.model.clone();
         self.spawn_analysis_job(AnalysisJobKind::Seismic, move || JobResult::StaticCase {
             key: StaticCaseKey::Seismic(dir),
-            res: Self::run_compute(|| {
+            res: Box::new(Self::run_compute(|| {
                 sepika_job::compute::compute_linear_static(model, lc).map_err(|e| e.to_string())
-            }),
+            })),
         });
     }
 
@@ -705,7 +673,7 @@ impl App {
             .model
             .load_cases
             .iter()
-            .find(|case| sepika_job::static_analysis::standard_seismic_direction(case) == Some(dir))
+            .find(|case| SeismicDir::from_standard_case(case) == Some(dir))
             .map(|case| case.id)
     }
 
@@ -730,6 +698,25 @@ impl App {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn empty_combination_has_zero_displacement_without_a_case_response() {
+        let mut app = App::default();
+        app.load_model(crate::sample::portal_frame());
+        app.core.model.combinations = vec![sepika_core::model::LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
+            name: "空".into(),
+            terms: Vec::new(),
+        }];
+        app.run_combination(0);
+        let bundle = app.core.scoped.results.as_ref().unwrap();
+        assert!(bundle.statics.is_empty());
+        assert_eq!(
+            bundle.combo_response(0).unwrap().disp,
+            vec![[0.0; 6]; app.core.model.nodes.len()]
+        );
+    }
 
     #[test]
     fn connected_beam_keeps_distinct_real_end_and_face_forces_after_reopening() {
@@ -807,7 +794,6 @@ mod tests {
             ["保持", "対象外"]
         );
         assert!(app.current_static().is_none());
-        assert!(bundle.member_forces.is_empty());
         assert!(bundle.member_checks.is_empty());
     }
 
@@ -824,18 +810,21 @@ mod tests {
                 .failures
                 .push(StaticFailure::Case(LoadCaseId(0), "単体失敗".into()));
             batch.failures.push(StaticFailure::Combination(
-                "依存".into(),
+                sepika_core::ids::LoadCombinationId(0),
                 "依存ケース失敗".into(),
             ));
             if partial {
                 batch.cases.push((LoadCaseId(1), success.clone()));
-                batch.combos.push(("保持".into(), success));
+                batch.combos.push((
+                    sepika_core::ids::LoadCombinationId(1),
+                    vec![(LoadCaseId(1), 1.0)],
+                ));
             } else {
                 batch
                     .failures
                     .push(StaticFailure::Case(LoadCaseId(1), "単体失敗".into()));
                 batch.failures.push(StaticFailure::Combination(
-                    "保持".into(),
+                    sepika_core::ids::LoadCombinationId(1),
                     "依存ケース失敗".into(),
                 ));
             }
@@ -886,7 +875,10 @@ mod tests {
             .any(|(key, _)| *key == StaticCaseKey::User(LoadCaseId(99))));
         assert!(bundle.combos.iter().any(|(name, _)| name == "対象外"));
         assert_eq!(app.core.scoped.last_static, Some(StaticKey::Combo(0)));
-        assert_eq!(app.current_static().unwrap().disp, bundle.combos[0].1.disp);
+        assert_eq!(
+            app.current_static().unwrap().disp,
+            bundle.combo_response(0).unwrap().disp
+        );
     }
 
     #[test]
@@ -915,7 +907,6 @@ mod static_analysis_settings_tests {
         let mut model = scalar_model(kind);
         model.stress_cfg.no_long_axial_column = true;
         model.stress_cfg.no_long_axial_brace = true;
-        model.stress_cfg.tension_only_iteration = true;
         let mut app = App::default();
         app.load_model(model);
         app
@@ -942,12 +933,8 @@ mod static_analysis_settings_tests {
     #[test]
     fn gui_sync_background_single_and_batch_adopt_static_settings() {
         use sepika_core::model::ElementKind;
-        for kind in [ElementKind::Beam, ElementKind::Brace { tension_only: true }] {
-            let factor = if matches!(kind, ElementKind::Brace { .. }) {
-                1e-12
-            } else {
-                1e-6
-            };
+        for kind in [ElementKind::Beam, ElementKind::Brace] {
+            let factor = 1e-6;
             for mode in 0..4 {
                 let mut app = settings_app(kind);
                 match mode {
@@ -969,146 +956,6 @@ mod static_analysis_settings_tests {
                 );
                 assert_response(&app, factor);
             }
-        }
-    }
-
-    #[test]
-    fn gui_tension_case_superposition_remains_unchecked() {
-        use sepika_core::model::{LoadCaseKind, LoadCombination};
-        let mut app = settings_app(sepika_core::model::ElementKind::Brace { tension_only: true });
-        let mut live = app.core.model.load_cases[0].clone();
-        live.id = LoadCaseId(1);
-        live.kind = LoadCaseKind::Live;
-        live.nodal[0].values[2] = 1000.0;
-        app.core.model.load_cases.push(live);
-        app.core.model.combinations.push(LoadCombination {
-            name: "G+P".into(),
-            terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
-        });
-        app.run_combination(0);
-        let bundle = app.core.scoped.results.as_ref().unwrap();
-        assert!(!bundle.member_checks.is_empty());
-        assert!(bundle.member_checks.iter().flat_map(|row| &row.positions).all(|row| matches!(&row.outcome, sepika_design_jp::CheckOutcome::Skipped { reason } if reason.contains("引張専用ブレースの別ケース合成"))));
-    }
-}
-
-#[cfg(test)]
-mod static_analysis_failure_tests {
-    use super::static_analysis_settings_tests::cycling_brace_model;
-    use super::*;
-
-    #[test]
-    fn gui_actual_nonconvergence_single_batch_background_and_save_do_not_revive_success() {
-        for mode in 0..4 {
-            let mut model = cycling_brace_model();
-            let mut zero = model.load_cases[0].clone();
-            zero.id = LoadCaseId(1);
-            zero.name = "zero".into();
-            zero.nodal.clear();
-            model.load_cases.push(zero);
-            model.stress_cfg.tension_only_iteration = false;
-            let mut app = App::default();
-            app.load_model(model);
-            app.run_linear_static(LoadCaseId(0));
-            assert!(app
-                .core
-                .scoped
-                .results
-                .as_ref()
-                .unwrap()
-                .statics
-                .iter()
-                .any(|(key, _)| *key == StaticCaseKey::User(LoadCaseId(0))));
-            app.run_linear_static(LoadCaseId(1));
-            app.select_displayed_result(StaticKey::Case(StaticCaseKey::User(LoadCaseId(0))));
-            let failed = StaticCaseKey::User(LoadCaseId(0));
-            let old_bundle = app.core.scoped.results.as_ref().unwrap();
-            assert_eq!(
-                old_bundle.design_source,
-                Some(ResultInputKey::Static(failed))
-            );
-            assert!(old_bundle.has_design_results());
-            let retained_input = app
-                .core
-                .scoped
-                .results
-                .as_ref()
-                .unwrap()
-                .input_records
-                .iter()
-                .find(|(key, _)| *key == ResultInputKey::Static(StaticCaseKey::User(LoadCaseId(1))))
-                .unwrap()
-                .clone();
-            app.core.model.stress_cfg.tension_only_iteration = true;
-            match mode {
-                0 => app.run_linear_static(LoadCaseId(0)),
-                1 => {
-                    app.start_linear_static_job(LoadCaseId(0));
-                    crate::app::tests::wait_for_job(&mut app);
-                }
-                2 => app.run_static_all(),
-                _ => {
-                    app.start_static_all_job();
-                    crate::app::tests::wait_for_job(&mut app);
-                }
-            }
-            let error = app.core.scoped.last_error.as_ref().unwrap();
-            assert!(
-                error.contains("cycling-braces") && error.contains("50"),
-                "{error}"
-            );
-            let bundle = app.core.scoped.results.as_ref().unwrap();
-            assert_ne!(bundle.design_source, Some(ResultInputKey::Static(failed)));
-            assert!(!bundle.statics.iter().any(|(key, _)| *key == failed));
-            assert!(!bundle
-                .input_records
-                .iter()
-                .any(|(key, _)| *key == ResultInputKey::Static(failed)));
-            assert!(bundle
-                .statics
-                .iter()
-                .any(|(key, _)| *key == StaticCaseKey::User(LoadCaseId(1))));
-            if mode < 2 {
-                assert!(bundle.input_records.contains(&retained_input));
-                assert!(!bundle.has_design_results());
-                assert!(bundle.design_contract_version.is_none());
-                assert!(!bundle
-                    .input_records
-                    .iter()
-                    .any(|(key, _)| *key == ResultInputKey::Design));
-            }
-            app.run_linear_static(LoadCaseId(1));
-            assert!(app.core.scoped.last_error.is_none());
-            assert!(!app
-                .core
-                .scoped
-                .results
-                .as_ref()
-                .unwrap()
-                .statics
-                .iter()
-                .any(|(key, _)| *key == failed));
-            let path = std::env::temp_dir().join(format!(
-                "sepika-595-cycle-{}-{mode}.ovika",
-                std::process::id()
-            ));
-            app.save_project_to(path.clone());
-            assert!(app.core.scoped.last_error.is_none());
-            let mut loaded = App::default();
-            loaded.open_project_from(path.clone());
-            assert!(loaded.core.scoped.last_error.is_none());
-            let bundle = loaded.core.scoped.results.as_ref().unwrap();
-            assert_ne!(bundle.design_source, Some(ResultInputKey::Static(failed)));
-            assert!(!bundle.statics.iter().any(|(key, _)| *key == failed));
-            assert!(!bundle
-                .input_records
-                .iter()
-                .any(|(key, _)| *key == ResultInputKey::Static(failed)));
-            assert_ne!(
-                loaded.core.scoped.last_static,
-                Some(StaticKey::Case(failed))
-            );
-            std::fs::remove_file(path).unwrap();
         }
     }
 }

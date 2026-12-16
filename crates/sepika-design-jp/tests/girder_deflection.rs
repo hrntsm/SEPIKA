@@ -173,6 +173,8 @@ fn floor_girder(mut model: Model) -> Model {
     live.member.clear();
     model.load_cases.push(live);
     model.combinations.push(LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "常時".into(),
         terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
     });
@@ -189,7 +191,7 @@ fn analyze_long_combination(model: &Model) -> MemberDesignCheckReport {
         &solved.panel_moments,
         &MemberDesignCheckOptions {
             term: LoadTerm::Long,
-            rc_deflection_combination: Some(&combination.name),
+            rc_deflection_combination: Some(combination.id),
             steel_beam_span_load_terms: Some(&combination.terms),
             saved_steel_beam_load_terms: Some(&combination.terms),
             ..Default::default()
@@ -512,7 +514,7 @@ fn rc_deflection_requires_a_saved_long_combination_and_retains_independent_stren
         &solved.member_forces,
         &solved.panel_moments,
         &MemberDesignCheckOptions {
-            rc_deflection_combination: Some("常時"),
+            rc_deflection_combination: Some(sepika_core::ids::LoadCombinationId(0)),
             steel_beam_span_load_terms: Some(&TERMS),
             saved_steel_beam_load_terms: Some(&TERMS),
             ..Default::default()

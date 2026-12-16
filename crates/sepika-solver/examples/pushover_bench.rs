@@ -119,6 +119,8 @@ fn make_frame(nx: usize, ny: usize, nz: usize) -> Model {
         materials: common::sn400_steel(),
         load_cases,
         combinations: vec![LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "G+P".into(),
             terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
         }],

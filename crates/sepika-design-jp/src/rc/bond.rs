@@ -267,6 +267,7 @@ pub(super) fn check(
     );
     if moment_nmm == 0.0 {
         return Ok(CheckComponent {
+            section: crate::SectionCheck::at(forces, crate::SectionComparison::RcBond { demand_mpa: 0.0, allowable_mpa: None, long_term }),
             kind: CheckKind::Bond,
             ratio: 0.0,
             detail: format!(
@@ -361,6 +362,14 @@ pub(super) fn check(
     }
     detail.push_str(&response_detail);
     Ok(CheckComponent {
+        section: crate::SectionCheck::at(
+            forces,
+            crate::SectionComparison::RcBond {
+                demand_mpa: bond_mpa,
+                allowable_mpa: Some(allowance_mpa),
+                long_term,
+            },
+        ),
         kind: CheckKind::Bond,
         ratio,
         detail,

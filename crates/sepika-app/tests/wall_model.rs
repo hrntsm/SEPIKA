@@ -1343,7 +1343,7 @@ fn snapshot_wall_response_and_ds_hold() {
     let face = sepika_element::wall::static_face::StaticWallFace::new(wall, &expanded).unwrap();
     let gravity_name =
         &app.core.model.combinations[app.core.model.ultimate_gravity_combination.unwrap()].name;
-    let (_, gravity_result) = app
+    let gravity_index = app
         .core
         .scoped
         .results
@@ -1351,7 +1351,15 @@ fn snapshot_wall_response_and_ds_hold() {
         .unwrap()
         .combos
         .iter()
-        .find(|(name, _)| name == gravity_name)
+        .position(|(name, _)| name == gravity_name)
+        .unwrap();
+    let gravity_result = app
+        .core
+        .scoped
+        .results
+        .as_ref()
+        .unwrap()
+        .combo_response(gravity_index)
         .unwrap();
     let batch: Vec<_> = gravity_result
         .member_forces
@@ -1721,7 +1729,7 @@ fn diagonal_wall_response_is_preserved_when_directional_coupling_holds_required_
     assert!(app.core.scoped.holding_capacity_source.is_none());
 
     // Dsの適用条件を独立に照合するため、層評価は成立済みの入力を与える。
-    for (key, response) in &mut app.core.scoped.results.as_mut().unwrap().statics {
+    for (key, response) in app.core.scoped.results.as_mut().unwrap().statics_mut() {
         if matches!(key, sepika_app::app::StaticCaseKey::Seismic(_)) {
             let [(story, Ok(Some(mut rigidity)))] = response.story_rigidity.as_slice() else {
                 panic!("剛床の層評価が記録されていません");

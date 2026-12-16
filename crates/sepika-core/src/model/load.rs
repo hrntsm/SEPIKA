@@ -443,6 +443,10 @@ pub fn default_load_cases() -> Vec<LoadCase> {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LoadCombination {
+    pub id: crate::ids::LoadCombinationId,
+    /// 真なら応力表示に使用し、主架構の断面検定から除外する。
+    #[serde(default)]
+    pub display_only: bool,
     pub name: String,
     pub terms: Vec<(LoadCaseId, f64)>,
 }
@@ -594,7 +598,7 @@ impl LoadCfg {
                 format!("ダンパー総重量の参照部材 {} がありません", damper.elem.0)
             })?;
             if !(elem.kind.is_weight_frame()
-                || matches!(elem.kind, ElementKind::Brace { .. } | ElementKind::Damper))
+                || matches!(elem.kind, ElementKind::Brace | ElementKind::Damper))
                 || elem.nodes.len() != 2
                 || elem.nodes.iter().any(|id| {
                     model

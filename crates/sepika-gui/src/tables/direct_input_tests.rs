@@ -431,43 +431,6 @@ fn issue998_name_and_numeric_drafts_commit_independently() {
 }
 
 #[test]
-fn issue998_name_draft_is_owned_by_the_active_study() {
-    use crate::app::study::Location;
-    let ctx = egui::Context::default();
-    let mut app = App::default();
-    assert!(app.load_model(crate::sample::portal_frame()));
-    let study = app.create_study("材料名入力".into(), vec![]).unwrap();
-    let comparison = app.session.create_comparison(study, "案A".into()).unwrap();
-    let main_name = app.session.core.model.materials[0].name.clone();
-    let main_id = material_name_id(&app, 0);
-    begin_material_text_edit(&ctx, &mut app, main_id, "本案の未確定名");
-    app.switch_study(Location::Proposal(study, comparison))
-        .unwrap();
-    let proposal_id = material_name_id(&app, 0);
-    assert_ne!(main_id, proposal_id);
-    assert_material_name_display(&ctx, &mut app, &main_name);
-    begin_material_text_edit(&ctx, &mut app, proposal_id, "比較案の未確定名");
-    app.switch_study(Location::Main).unwrap();
-    let before = snapshot(&app);
-    lose_focus(&ctx, &mut app);
-    assert_eq!(snapshot(&app), before);
-    assert_material_name_display(&ctx, &mut app, &main_name);
-    assert_eq!(app.session.core.model.materials[0].name, main_name);
-    app.switch_study(Location::Proposal(study, comparison))
-        .unwrap();
-    assert_eq!(app.session.core.model.materials[0].name, main_name);
-    assert_material_name_display(&ctx, &mut app, "比較案の未確定名");
-    app.switch_study(Location::Main).unwrap();
-    assert_eq!(app.session.core.model.materials[0].name, main_name);
-    begin_material_text_edit(&ctx, &mut app, main_id, "本案で確定");
-    lose_focus(&ctx, &mut app);
-    assert_eq!(app.session.core.model.materials[0].name, "本案で確定");
-    app.switch_study(Location::Proposal(study, comparison))
-        .unwrap();
-    assert_eq!(app.session.core.model.materials[0].name, main_name);
-}
-
-#[test]
 fn issue998_name_draft_survives_scrolling_out_of_visible_rows() {
     use sepika_core::ids::MaterialId;
     let ctx = egui::Context::default();

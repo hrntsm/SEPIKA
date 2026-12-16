@@ -222,7 +222,7 @@ pub fn elastic_member_issues(model: &Model) -> Vec<ModelIssue> {
 fn member_property_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
     use sepika_core::model::ElementKind;
     for elem in &model.elements {
-        if elem.kind.is_primary_frame_support() || matches!(elem.kind, ElementKind::Brace { .. }) {
+        if elem.kind.is_primary_frame_support() || matches!(elem.kind, ElementKind::Brace) {
             if let Some(reason) =
                 sepika_element::factory::elastic_stiffness_input_issue(elem, model)
             {

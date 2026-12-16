@@ -11,11 +11,12 @@ use std::collections::HashMap;
 include!("../../../../tests/support/steel_route_two_fixtures.rs");
 
 #[test]
-fn opting_in_saves_the_direct_signed_combination_with_its_own_input() {
+fn opting_in_reuses_the_same_signed_combination_and_saved_seismic_case() {
     use crate::app::references::ResultInputKey;
     use sepika_core::ids::StoryId;
     use sepika_core::model::NodalLoad;
-    let mut model = portal_with_brace(true);
+    let mut model = portal_with_brace();
+    model.stress_cfg.no_long_axial_brace = true;
     model.load_cases[1].name = "EX".into();
     model.load_cases[1].nodal = [NodeId(2), NodeId(3)]
         .into_iter()
@@ -23,6 +24,8 @@ fn opting_in_saves_the_direct_signed_combination_with_its_own_input() {
         .collect();
     let name = "G+P-EX 検証";
     model.combinations.push(LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: name.into(),
         terms: vec![
             (LoadCaseId(0), 1.0),
@@ -33,7 +36,7 @@ fn opting_in_saves_the_direct_signed_combination_with_its_own_input() {
     let mut app = App::default();
     assert!(app.load_model(model));
     app.run_combination(0);
-    let key = ResultInputKey::Combo(name.into());
+    let key = ResultInputKey::Combo(app.core.model.combinations[0].id);
     assert!(
         app.require_result_input(key.clone()).is_ok(),
         "{:?}",
@@ -51,17 +54,18 @@ fn opting_in_saves_the_direct_signed_combination_with_its_own_input() {
             .1[0]
     };
     assert!(brace_n(&app) < -1.0);
+    let before = app.current_static().unwrap().member_forces.clone();
     app.core.analysis_cfg.steel_route_two = true;
-    let stale = app.require_result_input(key.clone()).unwrap_err();
-    assert!(stale.contains(name) && stale.contains("再実行してください"));
-    app.run_combination(0);
-    assert!(
-        app.require_result_input(key).is_ok(),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-    assert_eq!(brace_n(&app), 0.0);
+    assert!(app.require_result_input(key).is_ok());
+    app.run_design_check();
     let report = app.current_design_results().unwrap();
+    assert_eq!(app.current_static().unwrap().member_forces, before);
+    let ordinary_n = brace_n(&app);
+    assert!(app
+        .design_case_response(LoadCaseId(1))
+        .unwrap()
+        .seismic_forces
+        .is_some());
     let bytes = rmp_serde::to_vec_named(&report.member_checks).unwrap();
     let saved: Vec<crate::app::MemberChecks> = rmp_serde::from_slice(&bytes).unwrap();
     let position = saved
@@ -76,6 +80,16 @@ fn opting_in_saves_the_direct_signed_combination_with_its_own_input() {
         position.seismic_scope.as_ref().unwrap().overview(),
         sepika_design_jp::steel_route_two::SCOPE
     );
+    let CheckOutcome::Checked(checked) = &position.outcome else {
+        panic!("筋かいの検定結果がありません")
+    };
+    let section = checked
+        .components
+        .iter()
+        .find_map(|part| part.section.as_deref())
+        .unwrap();
+    assert!((section.forces[0].unwrap() - ordinary_n).abs() < 1e-5);
+    assert!(section.amplified_forces.unwrap()[0].unwrap() < 0.0);
     assert!(position
         .scope_description()
         .unwrap()
@@ -97,6 +111,7 @@ fn held_direction_reports_incomplete_and_keeps_an_independent_geometry_failure()
             basis: basis.into(),
             detail: String::new(),
             components: vec![CheckComponent {
+                section: None,
                 kind,
                 ratio,
                 detail: String::new(),
@@ -126,6 +141,7 @@ fn held_direction_reports_incomplete_and_keeps_an_independent_geometry_failure()
         report,
         &model,
         &MemberDesignCheckOptions::default(),
+        &[],
         Ok(SteelRouteTwoDemand {
             member_forces: Vec::new(),
             column_transfer: Vec::new(),
@@ -142,7 +158,10 @@ fn held_direction_reports_incomplete_and_keeps_an_independent_geometry_failure()
     let mut app = App::default();
     assert!(app.load_model(model));
     app.core.scoped.results = Some(crate::app::ResultsBundle {
-        member_checks: crate::app::group_member_checks(report.member_checks),
+        unassigned: crate::app::FrameChecks {
+            member_checks: crate::app::group_member_checks(report.member_checks),
+            ..Default::default()
+        },
         ..Default::default()
     });
     app.certify_design_fixture();

@@ -222,7 +222,7 @@ fn validate_scope(inp: &LumpedMassBuildInput<'_>) -> JobResult<()> {
         if element.kind == ElementKind::PanelZone {
             continue;
         }
-        if matches!(element.kind, ElementKind::Beam | ElementKind::Brace { .. })
+        if matches!(element.kind, ElementKind::Beam | ElementKind::Brace)
             && element.nodes.len() == 2
         {
             continue;
@@ -276,8 +276,7 @@ fn layer_elements<'a>(
         if e.nodes.len() != 2
             || !matches!(
                 e.kind,
-                sepika_core::model::ElementKind::Beam
-                    | sepika_core::model::ElementKind::Brace { .. }
+                sepika_core::model::ElementKind::Beam | sepika_core::model::ElementKind::Brace
             )
         {
             continue;

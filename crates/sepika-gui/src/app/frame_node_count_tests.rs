@@ -9,12 +9,7 @@ fn test_tmp() -> std::path::PathBuf {
 }
 
 fn kinds() -> [ElementKind; 2] {
-    [
-        ElementKind::Beam,
-        ElementKind::Brace {
-            tension_only: false,
-        },
-    ]
+    [ElementKind::Beam, ElementKind::Brace]
 }
 
 #[test]

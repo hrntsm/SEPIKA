@@ -1345,9 +1345,7 @@ fn explicit_rc_basis_rejects_every_other_resolved_element_path() {
     for element_kind in [
         ElementKind::Wall,
         ElementKind::PanelZone,
-        ElementKind::Brace {
-            tension_only: false,
-        },
+        ElementKind::Brace,
         ElementKind::NodalSpring,
         ElementKind::Damper,
     ] {

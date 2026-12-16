@@ -15,9 +15,7 @@ use sepika_core::model::{
 };
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::analysis::seismic_layer_resultants;
-use sepika_solver::statics::linear::{
-    ShortTermComponentSolution, SignedAiStorySolution, StaticOnce, StoryElementForces,
-};
+use sepika_solver::statics::linear::{StaticOnce, StoryElementForces};
 
 /// 指定した標準地震組合せの層別割増しと、柱軸力伝達を考慮した検定用断面力。
 pub struct SteelRouteTwoDemand {
@@ -76,20 +74,10 @@ pub fn route_two_cases<'a>(
     })
 }
 
-/// 選択した組合せが、S造ルート2用の標準地震力と重力荷重の組合せであるか。
-pub fn is_standard_route_two_combination(model: &Model, combination: &LoadCombination) -> bool {
-    route_two_cases(model, combination).is_ok()
-}
-
 impl RouteTwoCases<'_> {
-    pub fn validate_analysis(&self, model: &Model, layers: &[Layer]) -> Result<(), String> {
+    pub fn validate_analysis(&self, layers: &[Layer]) -> Result<(), String> {
         if layers.is_empty() {
             return Err("S造ルート2の層を確認できません".into());
-        }
-        if !model.stress_cfg.tension_only_iteration && model.elements.iter().any(is_tension_only) {
-            return Err(
-                "S造ルート2で引張専用筋かいを照査するには、引張専用反復を有効にしてください".into(),
-            );
         }
         Ok(())
     }
@@ -98,17 +86,9 @@ impl RouteTwoCases<'_> {
         &self,
         model: &Model,
         layers: &[Layer],
-        response: SignedAiStorySolution,
+        cuts: &[StoryElementForces],
     ) -> Result<Vec<SteelRouteTwoStory>, String> {
-        story_factors(
-            model,
-            self.earthquake,
-            self.axis,
-            self.sign,
-            layers,
-            &response.inactive_braces,
-            response.cuts,
-        )
+        story_factors(model, self.earthquake, self.axis, self.sign, layers, cuts)
     }
 }
 
@@ -117,17 +97,16 @@ impl RouteTwoCases<'_> {
 pub fn amplified_demand(
     model: &Model,
     stories: Vec<SteelRouteTwoStory>,
-    combination: ShortTermComponentSolution,
+    total: &[(ElemId, MemberForces)],
+    gravity: &[(ElemId, MemberForces)],
+    earthquake: &StaticOnce,
+    sign: f64,
 ) -> Result<SteelRouteTwoDemand, String> {
     let layers = model.layers();
     validate_story_factors(&layers, &stories)?;
-    let [gravity, earthquake] = combination.components.as_slice() else {
-        return Err("長期・地震の応力分解を確認できません".into());
-    };
-    let inactive_braces: HashSet<_> = combination.inactive_braces.iter().copied().collect();
-    let total_index = force_index(&combination.total);
-    let gravity_index = force_index(&gravity.response);
-    let earthquake_index = force_index(&earthquake.response);
+    let total_index = force_index(total);
+    let gravity_index = force_index(gravity);
+    let earthquake_index = force_index(&earthquake.member_forces);
 
     let mut demand = SteelRouteTwoDemand {
         member_forces: Vec::new(),
@@ -139,8 +118,6 @@ pub fn amplified_demand(
     };
     let mut transfer_members = Vec::new();
     for elem in model.elements.iter().filter(|e| is_frame(e.kind)) {
-        let inactive = inactive_braces.contains(&elem.id);
-        let active_tension_brace = is_tension_only(elem) && !inactive;
         let result = (|| {
             let usage = model
                 .element_section(elem)
@@ -150,41 +127,18 @@ pub fn amplified_demand(
             let total = required_response(&total_index, elem.id)?;
             let gravity = required_response(&gravity_index, elem.id)?;
             let seismic = required_response(&earthquake_index, elem.id)?;
-            let amplified = amplified_member_forces(total, gravity, seismic, factor, inactive)?;
-            if active_tension_brace {
-                if let Some((_, f)) = amplified.at.iter().find(|(_, f)| f[0] < -1e-6) {
-                    let reason = format!(
-                        "引張専用筋かい {} の割増し後軸力が圧縮 {:.3} N です。伝達を別途照査してください",
-                        elem.id.0, f[0].abs(),
-                    );
-                    demand.unconfirmed.insert(elem.id, reason.clone());
-                    demand.direction_issue.get_or_insert(reason);
-                    return Ok((factor, None));
-                }
-            }
+            let amplified = amplified_member_forces(total, gravity, seismic, factor, sign)?;
             if usage == FrameSectionUse::Column {
                 transfer_members.push(elem.id);
             }
-            Ok((factor, Some(amplified)))
+            Ok((factor, amplified))
         })();
         match result {
             Ok((factor, amplified)) => {
                 demand.factor_by_member.insert(elem.id, factor);
-                if let Some(amplified) = amplified {
-                    demand.member_forces.push((elem.id, amplified));
-                }
+                demand.member_forces.push((elem.id, amplified));
             }
             Err(reason) => {
-                let reason = if active_tension_brace {
-                    let reason = format!(
-                        "引張専用筋かい {} の割増し後の軸力を確認できません（{reason}）",
-                        elem.id.0
-                    );
-                    demand.direction_issue.get_or_insert_with(|| reason.clone());
-                    reason
-                } else {
-                    reason
-                };
                 demand.unconfirmed.insert(elem.id, reason);
             }
         }
@@ -196,7 +150,12 @@ pub fn amplified_demand(
         model,
         &transfer_members,
         &demand.factor_by_member,
-        &earthquake.end_vertical_forces,
+        &earthquake
+            .seismic_forces
+            .as_ref()
+            .ok_or("地震時の鉛直端力がありません")?
+            .end_vertical_forces,
+        sign,
     );
     if let Some(reason) = transfers.direction_issue {
         demand.direction_issue.get_or_insert(reason);
@@ -235,11 +194,7 @@ pub fn amplified_demand(
 }
 
 fn is_frame(kind: ElementKind) -> bool {
-    matches!(kind, ElementKind::Beam | ElementKind::Brace { .. })
-}
-
-fn is_tension_only(elem: &ElementData) -> bool {
-    matches!(elem.kind, ElementKind::Brace { tension_only: true })
+    matches!(kind, ElementKind::Beam | ElementKind::Brace)
 }
 
 fn story_factors(
@@ -248,11 +203,9 @@ fn story_factors(
     axis: usize,
     sign: f64,
     layers: &[Layer],
-    inactive_braces: &[ElemId],
-    cuts: Vec<StoryElementForces>,
+    cuts: &[StoryElementForces],
 ) -> Result<Vec<SteelRouteTwoStory>, String> {
-    let inactive_braces: HashSet<_> = inactive_braces.iter().copied().collect();
-    let mut cuts: HashMap<_, _> = cuts.into_iter().collect();
+    let cuts: HashMap<_, _> = cuts.iter().map(|(id, cut)| (*id, cut)).collect();
     let mut resultants: HashMap<_, _> = seismic_layer_resultants(model, case)
         .into_iter()
         .map(|row| (row.story_id, row.resultant))
@@ -261,8 +214,10 @@ fn story_factors(
         .iter()
         .map(|layer| {
             let cut = cuts
-                .remove(&layer.top)
-                .ok_or("層切断力の結果がありません")??;
+                .get(&layer.top)
+                .ok_or("層切断力の結果がありません")?
+                .as_ref()
+                .map_err(Clone::clone)?;
             let total_n = resultants
                 .remove(&layer.top)
                 .ok_or("Ai 層せん断力がありません")??
@@ -271,10 +226,9 @@ fn story_factors(
                 * sign;
             let mut brace_n = 0.0;
             for (id, force) in cut {
-                let elem = model.element(id).ok_or("層切断力の要素がありません")?;
-                if matches!(elem.kind, ElementKind::Brace { .. }) && !inactive_braces.contains(&id)
-                {
-                    brace_n += force[axis];
+                let elem = model.element(*id).ok_or("層切断力の要素がありません")?;
+                if matches!(elem.kind, ElementKind::Brace) {
+                    brace_n += sign * force[axis];
                 }
             }
             let factor = story_factor(layer, brace_n, total_n).ok_or_else(|| {
@@ -372,12 +326,8 @@ fn member_factor(
     }
 }
 
-fn force_index(response: &StaticOnce) -> HashMap<ElemId, &MemberForces> {
-    response
-        .member_forces
-        .iter()
-        .map(|(id, force)| (*id, force))
-        .collect()
+fn force_index(response: &[(ElemId, MemberForces)]) -> HashMap<ElemId, &MemberForces> {
+    response.iter().map(|(id, force)| (*id, force)).collect()
 }
 
 fn required_response<'a>(
@@ -396,7 +346,7 @@ fn amplified_member_forces(
     gravity: &MemberForces,
     seismic: &MemberForces,
     factor: f64,
-    inactive: bool,
+    sign: f64,
 ) -> Result<MemberForces, String> {
     if total.at.len() != gravity.at.len() || total.at.len() != seismic.at.len() {
         return Err("組合せと成分の評価位置数が一致しません".into());
@@ -409,16 +359,13 @@ fn amplified_member_forces(
             || pos != e_pos
             || (0..6).any(|d| {
                 let scale = total[d].abs().max(g[d].abs()).max(e[d].abs()).max(1.0);
-                let residual = (total[d] - g[d] - e[d]).abs();
+                let residual = (total[d] - g[d] - sign * e[d]).abs();
                 !residual.is_finite() || residual > scale * 1e-7
             })
         {
-            return Err("組合せ応力と同剛性で解いた長期・地震応力の和が一致しません".into());
+            return Err("組合せ応力と保存した長期・地震応力の和が一致しません".into());
         }
-        let mut forces = std::array::from_fn(|d| g[d] + factor * e[d]);
-        if inactive {
-            forces[0] = 0.0;
-        }
+        let forces = std::array::from_fn(|d| g[d] + factor * sign * e[d]);
         if forces.iter().any(|value| !value.is_finite()) {
             return Err("割増し後の応力が非有限です".into());
         }
@@ -438,6 +385,7 @@ fn column_transfers(
     columns: &[ElemId],
     factors: &HashMap<ElemId, f64>,
     end_forces: &[(ElemId, [f64; 2])],
+    sign: f64,
 ) -> Transfers {
     let mut nodes: HashMap<NodeId, Vec<(&ElementData, usize)>> = HashMap::new();
     for elem in &model.elements {
@@ -518,7 +466,7 @@ fn column_transfers(
                     continue;
                 }
                 let factor = factors.get(&elem.id).ok_or_else(failed)?;
-                let force = end_forces.get(&elem.id).ok_or_else(failed)?[end];
+                let force = sign * end_forces.get(&elem.id).ok_or_else(failed)?[end];
                 residual += force;
                 scale += force.abs();
                 if elem.id == below.id {

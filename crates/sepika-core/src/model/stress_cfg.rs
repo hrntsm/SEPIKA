@@ -67,9 +67,6 @@ pub struct StressAnalysisCfg {
     pub no_long_axial_brace: bool,
     /// 長期応力解析で柱（鉛直な `ElementKind::Beam`）に軸力を負担させない。
     pub no_long_axial_column: bool,
-    /// 線形（弾性）応力解析で引張専用ブレースを active-set 反復で扱うか（既定 `false`）。
-    #[serde(default)]
-    pub tension_only_iteration: bool,
     /// 剛域の算定で、部材フェース・部材せいに取り付く壁を考慮するか（技術基準
     /// 「剛域の計算」。既定は考慮する）。
     ///
@@ -94,7 +91,6 @@ impl Default for StressAnalysisCfg {
             rc_wall_shear_method: RcWallShearMethod::default(),
             no_long_axial_brace: false,
             no_long_axial_column: false,
-            tension_only_iteration: false,
             rigid_zone_consider_walls: default_rigid_zone_consider_walls(),
             consider_rigid_zones: true,
         }

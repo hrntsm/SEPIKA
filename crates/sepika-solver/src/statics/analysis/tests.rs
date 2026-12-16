@@ -103,6 +103,8 @@ fn make_cantilever_model() -> Model {
             },
         ],
         combinations: vec![LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "combo1".into(),
             terms: vec![(LoadCaseId(1), 1.2), (LoadCaseId(2), 1.5)],
         }],
@@ -507,9 +509,7 @@ fn brace_unknown_box_radius_is_returned_as_prepare_error_before_factory_construc
     section.material = Some(MaterialId(0));
     section.frame_use = Some(FrameSectionUse::Brace);
     model.sections[0] = section;
-    model.elements[0].kind = ElementKind::Brace {
-        tension_only: false,
-    };
+    model.elements[0].kind = ElementKind::Brace;
     let error = Analysis::prepare(&model)
         .err()
         .expect("未知寸法は公開解析入口でエラーにする");
@@ -1221,6 +1221,8 @@ fn test_linear_combination_zero_dofs_load_case_validation() {
     model.nodes[1].restraint = Dof6Mask::FIXED;
     let analysis = Analysis::prepare(&model).unwrap();
     let invalid = LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "不存在ケースを含む組合せ".into(),
         terms: vec![(LoadCaseId(1), 1.0), (LoadCaseId(99), 1.0)],
     };
@@ -1237,20 +1239,12 @@ fn test_linear_combination_zero_dofs_load_case_validation() {
         matches!(err, SolveError::InvalidInput(msg) if msg.contains("99")),
         "{err:?}"
     );
-    let combined = analysis
-        .linear_static_with_combinations(&[LoadCaseId(1), LoadCaseId(99), LoadCaseId(2)], &combos);
-    assert!(combined.cases[0].is_ok());
-    assert!(combined.cases[2].is_ok());
-    assert!(combined.combos[0].is_ok());
-    for err in [
-        combined.cases[1].as_ref().unwrap_err(),
-        combined.combos[1].as_ref().unwrap_err(),
-    ] {
-        assert!(
-            matches!(err, SolveError::InvalidInput(msg) if msg.contains("99")),
-            "{err:?}"
-        );
-    }
+    let cases = analysis.linear_static_batch(&[LoadCaseId(1), LoadCaseId(99), LoadCaseId(2)]);
+    assert!(cases[0].is_ok());
+    assert!(cases[2].is_ok());
+    assert!(
+        matches!(cases[1].as_ref().unwrap_err(), SolveError::InvalidInput(msg) if msg.contains("99"))
+    );
 }
 
 #[test]
@@ -1657,6 +1651,8 @@ fn ss_beam_udl(l: f64, w: f64) -> Model {
             )],
         }],
         combinations: vec![LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "1.5UDL".into(),
             terms: vec![(LoadCaseId(1), 1.5)],
         }],
@@ -1735,6 +1731,8 @@ fn analysis_linear_combination_matches_assembled_load_case() {
         member: vec![udl(1.0)],
     });
     model.combinations = vec![LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "combo".into(),
         terms: vec![
             (LoadCaseId(1), c_axial),
@@ -3169,7 +3167,7 @@ fn generated_ai_uses_seismic_adoption_and_preserves_period_baseline() {
     model.sections.push(section);
     let mut brace = model.elements[0].clone();
     brace.id = ElemId(1);
-    brace.kind = ElementKind::Brace { tension_only: true };
+    brace.kind = ElementKind::Brace;
     brace.nodes = smallvec::smallvec![NodeId(2), NodeId(1)];
     brace.section = Some(SectionId(1));
     model.elements.push(brace);
@@ -3179,7 +3177,6 @@ fn generated_ai_uses_seismic_adoption_and_preserves_period_baseline() {
         .unwrap();
     model.stress_cfg.no_long_axial_column = true;
     model.stress_cfg.no_long_axial_brace = true;
-    model.stress_cfg.tension_only_iteration = true;
     for dir in [SeismicDir::X, SeismicDir::Y] {
         let cfg = SeismicCfg {
             dir,
@@ -3224,9 +3221,7 @@ fn public_static_entries_reject_unexcited_mechanism_and_zero_load() {
 
     for force in [1000.0, 0.0] {
         let mut model = make_cantilever_model();
-        model.elements[0].kind = ElementKind::Brace {
-            tension_only: false,
-        };
+        model.elements[0].kind = ElementKind::Brace;
         model.sections[0].frame_use = Some(FrameSectionUse::Brace);
         model.nodes[1].restraint = Dof6Mask(0b111100);
         model.load_cases.truncate(1);

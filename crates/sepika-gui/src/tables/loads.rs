@@ -517,6 +517,7 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
     }
 
     let mut pending_delete: Option<usize> = None;
+    let mut toggle = None;
     if app.session.core.model.combinations.is_empty() {
         ui.label("組合せがありません。下の「自動生成」で作成できます。");
     } else {
@@ -535,6 +536,17 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
                     })
                     .collect::<Vec<_>>()
                     .join(" + ");
+                let mut display_only = combo.display_only;
+                if ui
+                    .checkbox(&mut display_only, "表示専用")
+                    .on_hover_text("主架構の断面検定と最大検定比の集計から除外します")
+                    .changed()
+                {
+                    toggle = Some(sepika_edit::SetCombinationDisplayOnly {
+                        index: i,
+                        display_only,
+                    });
+                }
                 ui.label(format!("{}: {}", combo.name, terms_str));
                 if ui
                     .button("🗑")
@@ -545,6 +557,9 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
                 }
             });
         }
+    }
+    if let Some(command) = toggle {
+        app.apply_model_edit(Box::new(command));
     }
     if let Some(idx) = pending_delete {
         app.apply_model_edit(Box::new(DeleteCombination { index: idx }));

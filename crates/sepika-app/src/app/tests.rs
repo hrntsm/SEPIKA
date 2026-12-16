@@ -1437,6 +1437,8 @@ fn test_async_linear_static_job_flow() {
 #[test]
 fn test_async_combination_job_flow() {
     let combo = sepika_core::model::LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "G+Kx".into(),
         terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
     };
@@ -1478,10 +1480,14 @@ fn test_async_combination_job_flow() {
 fn test_async_static_all_job_flow() {
     let combos = vec![
         sepika_core::model::LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "G+Kx".into(),
             terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
         },
         sepika_core::model::LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(1),
+            display_only: false,
             name: "G-Kx".into(),
             terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), -1.0)],
         },
@@ -1534,8 +1540,14 @@ fn test_async_static_all_job_flow() {
     let bundle_sync = app_sync.core.scoped.results.as_ref().unwrap();
     let bundle = app.core.scoped.results.as_ref().unwrap();
     assert_eq!(bundle.combos.len(), bundle_sync.combos.len());
-    for ((name, res), (name_sync, res_sync)) in bundle.combos.iter().zip(bundle_sync.combos.iter())
+    for (i, ((name, _), (name_sync, _))) in bundle
+        .combos
+        .iter()
+        .zip(bundle_sync.combos.iter())
+        .enumerate()
     {
+        let res = bundle.combo_response(i).unwrap();
+        let res_sync = bundle_sync.combo_response(i).unwrap();
         assert_eq!(name, name_sync);
         assert_eq!(res.disp, res_sync.disp);
     }
@@ -1644,6 +1656,8 @@ fn test_combination_flow() {
     app.load_model(crate::sample::portal_frame());
 
     let combo = sepika_core::model::LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "G+Kx".into(),
         terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
     };
@@ -1713,6 +1727,8 @@ fn test_run_static_all_combo_is_linear_sum_of_cases() {
         &mut app.core.model,
         Box::new(sepika_edit::AddCombination {
             combo: sepika_core::model::LoadCombination {
+                id: sepika_core::ids::LoadCombinationId(0),
+                display_only: false,
                 name: "G+Kx".into(),
                 terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), -0.5)],
             },
@@ -1735,7 +1751,7 @@ fn test_run_static_all_combo_is_linear_sum_of_cases() {
             .expect("荷重ケース単体の結果があるはず")
     };
     let (c0, c1) = (case(LoadCaseId(0)), case(LoadCaseId(1)));
-    let combo = &bundle.combos[0].1;
+    let combo = &bundle.combo_response(0).unwrap();
     for (i, d) in combo.disp.iter().enumerate() {
         for (j, v) in d.iter().enumerate() {
             let expected = c0.disp[i][j] - 0.5 * c1.disp[i][j];
@@ -2407,9 +2423,7 @@ fn ダンパー総重量はgui共通同期経路の再実行でも増殖しな�
     for kind in [
         ElementKind::Damper,
         ElementKind::Beam,
-        ElementKind::Brace {
-            tension_only: false,
-        },
+        ElementKind::Brace,
         ElementKind::Beam,
     ] {
         for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
@@ -4452,14 +4466,20 @@ fn ai_failure_clears_old_auto_results_but_keeps_manual_in_independent_case() {
         app.core.model.load_cases[0].nodal.push(manual.clone());
         app.core.model.combinations = vec![
             LoadCombination {
+                id: sepika_core::ids::LoadCombinationId(0),
+                display_only: false,
                 name: "EX依存".into(),
                 terms: vec![(ex, 1.0)],
             },
             LoadCombination {
+                id: sepika_core::ids::LoadCombinationId(1),
+                display_only: false,
                 name: "EY依存".into(),
                 terms: vec![(ey, 1.0)],
             },
             LoadCombination {
+                id: sepika_core::ids::LoadCombinationId(2),
+                display_only: false,
                 name: "無関係".into(),
                 terms: vec![(LoadCaseId(0), 1.0)],
             },
@@ -4479,7 +4499,7 @@ fn ai_failure_clears_old_auto_results_but_keeps_manual_in_independent_case() {
         assert_eq!(bundle.combos.len(), 1);
         assert_eq!(bundle.combos[0].0, "無関係");
         assert!(app.current_static().is_none());
-        assert!(bundle.member_forces.is_empty());
+        assert!(app.current_static().is_none());
         assert!(app.core.model.load_cases[0].nodal.contains(&manual));
         assert!(app.core.model.load_cases[ex.index()].nodal.is_empty());
         app.run_linear_static(ex);
@@ -5002,6 +5022,8 @@ fn test_run_combination_errors_on_empty_seismic_case() {
         kind: LoadCaseKind::Seismic,
     });
     model.combinations.push(LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "G + P + Kx".into(),
         terms: vec![(LoadCaseId(0), 1.0), (ex_id, 1.0)],
     });
@@ -5779,7 +5801,8 @@ fn test_rigid_floor_beam_has_forces_and_checks() {
     );
 
     let results = app.core.scoped.results.as_ref().expect("解析結果");
-    let beam_forces = results
+    let beam_forces = results.statics[0]
+        .1
         .member_forces
         .iter()
         .find(|(id, _)| *id == ElemId(1))
@@ -7160,6 +7183,8 @@ fn preparation_seismic_invalid_coefficient_is_not_a_zero_result() {
     let manual = NodalLoad::manual(NodeId(2), [100.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     app.core.model.load_cases[0].nodal.push(manual.clone());
     app.core.model.combinations = vec![LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "EX依存".into(),
         terms: vec![(ex, 1.0)],
     }];
@@ -7385,6 +7410,8 @@ fn load_state_gui_contract_model() -> sepika_core::model::Model {
         let mut terms = vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)];
         terms.extend(extra.into_iter().map(|(id, f)| (LoadCaseId(id), f)));
         model.combinations.push(LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(model.combinations.len() as u32),
+            display_only: false,
             name: format!("任意名称{}", model.combinations.len()),
             terms,
         });
@@ -7421,7 +7448,7 @@ fn load_state_gui_actual_checks_selection_and_saved_terms_keep_n_q_m_and_duratio
         assert_eq!(app.core.design_term, term);
         assert!(app.selected_design_load_state().unwrap().combination);
         let bundle = app.core.scoped.results.as_ref().unwrap();
-        let (_, f) = bundle.member_forces[0]
+        let (_, f) = bundle.combo_response(index).unwrap().member_forces[0]
             .1
             .at
             .iter()
@@ -7916,6 +7943,7 @@ fn panel_505_ovika_old_checked_is_unavailable_but_current_gated_results_are_reta
             basis: "旧標準形式成功".into(),
             detail: String::new(),
             components: vec![CheckComponent {
+                section: None,
                 kind: CheckKind::Shear,
                 ratio: 0.5,
                 detail: String::new(),
@@ -7985,7 +8013,7 @@ fn panel_505_ovika_old_checked_is_unavailable_but_current_gated_results_are_reta
     let csv = crate::summary::build_report_csv(&reopened);
     assert!(!csv.contains("旧標準形式成功"));
     assert!(csv.contains("検定不能") && csv.contains("上位置差=50"));
-    assert!(!old.member_forces.is_empty());
+    assert!(!old.statics[0].1.member_forces.is_empty());
     let mut old_contract_checked = old.clone();
     old_contract_checked.design_contract_version = Some(1);
     save(&path, &staggered, old_contract_checked);
@@ -7998,18 +8026,21 @@ fn panel_505_ovika_old_checked_is_unavailable_but_current_gated_results_are_reta
     assert!(!csv.contains("旧標準形式成功"));
     for artifact in [
         ResultsBundle {
-            joint_checks: old.joint_checks.clone(),
+            unassigned: crate::app::FrameChecks {
+                joint_checks: old.joint_checks.clone(),
+                ..Default::default()
+            },
             ..Default::default()
         },
         ResultsBundle {
-            member_forces: old.member_forces.clone(),
+            statics: old.statics.clone(),
             ..Default::default()
         },
     ] {
         save(&path, &staggered, artifact);
         reopened.open_project_from(path.clone());
         let rejected = reopened.core.scoped.results.as_ref().unwrap();
-        assert!(rejected.member_forces.is_empty());
+        assert!(rejected.statics.is_empty());
         assert!(rejected
             .joint_checks
             .iter()
@@ -8288,7 +8319,7 @@ fn fes_718_success_then_unavailable_never_keeps_capacity_source_or_verdict() {
     assert!(normal.0.stories[0].qun > 0.0);
     assert!(app.core.scoped.holding_capacity_source.is_some());
 
-    for (_, result) in &mut app.core.scoped.results.as_mut().unwrap().statics {
+    for (_, result) in app.core.scoped.results.as_mut().unwrap().statics_mut() {
         if let Some(Ok(parallel)) = &mut result.parallel_seismic {
             for (_, drift) in &mut parallel.story_drifts {
                 *drift = 0.0;
@@ -8318,7 +8349,7 @@ fn fes_718_missing_direction_and_zero_radius_stop_required_capacity() {
         .results
         .as_mut()
         .unwrap()
-        .statics
+        .statics_mut()
         .iter_mut()
         .find(|(key, _)| *key == StaticCaseKey::Seismic(SeismicDir::Y))
         .unwrap();
@@ -8343,7 +8374,7 @@ fn fes_718_missing_direction_and_zero_radius_stop_required_capacity() {
         .results
         .as_mut()
         .unwrap()
-        .statics
+        .statics_mut()
         .retain(|(key, _)| *key != StaticCaseKey::Seismic(SeismicDir::Y));
     let reason = app.compute_holding_capacity().err().unwrap();
     assert!(
@@ -8358,7 +8389,7 @@ fn fes_718_ovika_preserves_current_versions_and_rejects_legacy_analysis_or_desig
     use sepika_core::result_contract::{ANALYSIS_CONTRACT_VERSION, DESIGN_CONTRACT_VERSION};
     let mut app = fes_718_ready_app();
     let normal_count = app.core.scoped.results.as_ref().unwrap().statics.len();
-    for (_, result) in &mut app.core.scoped.results.as_mut().unwrap().statics {
+    for (_, result) in app.core.scoped.results.as_mut().unwrap().statics_mut() {
         result.parallel_seismic = None;
     }
     let path = test_tmp().join("fes_718_unavailable.ovika");
@@ -8618,9 +8649,7 @@ fn steel601_holding_brace_rank_uses_listed_f_and_rejects_unlisted_grade_or_missi
     model.sections.push(section);
     let mut brace = model.elements[0].clone();
     brace.id = ElemId(model.elements.len() as u32);
-    brace.kind = ElementKind::Brace {
-        tension_only: false,
-    };
+    brace.kind = ElementKind::Brace;
     brace.nodes = smallvec::smallvec![NodeId(0), NodeId(3)];
     brace.section = Some(sid);
     let brace_id = brace.id;
@@ -9311,7 +9340,10 @@ fn ds871_old_design_is_invalidated_but_analysis_remains_and_ds_stays_on_hold() {
             .iter()
             .all(|c| matches!(c.outcome, sepika_design_jp::CheckOutcome::Skipped { .. })));
         assert!(loaded.current_design_results().is_none());
-        assert_eq!(stale.member_forces, original.member_forces);
+        assert_eq!(
+            stale.statics[0].1.member_forces,
+            original.statics[0].1.member_forces
+        );
         assert_eq!(stale.design_contract_version, None);
         assert!(loaded
             .core

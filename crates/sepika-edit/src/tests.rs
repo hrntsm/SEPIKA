@@ -9,7 +9,7 @@ use sepika_core::model::{FloorRegion, Slab, SlabPlate};
 use smallvec::smallvec;
 
 #[test]
-fn restricted_section_batch_is_atomic_and_one_undo_including_unchanged_assignments() {
+fn section_batch_is_atomic_and_one_undo_including_unchanged_assignments() {
     let mut model = seeded_model(4, 3);
     let mut setup = UndoStack::new();
     assert!(setup.run(
@@ -43,40 +43,7 @@ fn restricted_section_batch_is_atomic_and_one_undo_including_unchanged_assignmen
         member.section = Some(SectionId(0));
     }
     let mut stack = UndoStack::new();
-    stack.restrict_sections(vec![ElemId(0), ElemId(1)]);
     let baseline = model.clone();
-    for children in [
-        vec![
-            Box::new(SetElementSection {
-                elem: ElemId(0),
-                section: Some(SectionId(1)),
-            }) as Box<dyn EditCommand>,
-            Box::new(SetElementSection {
-                elem: ElemId(2),
-                section: Some(SectionId(1)),
-            }),
-        ],
-        vec![
-            Box::new(SetElementSection {
-                elem: ElemId(0),
-                section: Some(SectionId(1)),
-            }) as Box<dyn EditCommand>,
-            Box::new(SetNodeCoord {
-                node: NodeId(0),
-                coord: [0.0, 100.0, 0.0],
-            }),
-        ],
-    ] {
-        assert!(!stack.run(
-            &mut model,
-            Box::new(CompositeCommand {
-                label: "拒否する変更".into(),
-                children
-            })
-        ));
-        assert!(model.eq_ignoring_dofmap(&baseline));
-        assert_eq!(stack.revision(), 0);
-    }
     assert!(stack.run(
         &mut model,
         Box::new(CompositeCommand {
@@ -452,9 +419,7 @@ fn test_delete_node_in_use_is_noop() {
 fn member_load_edit_checks_the_original_row_and_uses_the_current_axis_and_length() {
     use sepika_core::model::{LoadCase, MemberLoad};
     let mut model = seeded_model(2, 1);
-    model.elements[0].kind = ElementKind::Brace {
-        tension_only: false,
-    };
+    model.elements[0].kind = ElementKind::Brace;
     model.nodes[1].coord = [3000., 4000., 0.];
     let snapshot = MemberLoad::full_length_uniform(ElemId(0), [0., 0., -1.], 5000., 2.);
     model.load_cases.push(LoadCase {
@@ -1976,6 +1941,8 @@ fn sparse_load_cases_keep_their_references_during_creation_edit_and_undo() {
         let mut model = Model {
             load_cases: default_load_cases().into_iter().take(2).collect(),
             combinations: vec![LoadCombination {
+                id: sepika_core::ids::LoadCombinationId(0),
+                display_only: false,
                 name: "既存の組合せ".into(),
                 terms: vec![(existing, 1.0)],
             }],
@@ -2049,6 +2016,8 @@ fn test_delete_load_case_referenced_by_combo_is_noop() {
     let mut stack = UndoStack::new();
     stack.run(&mut model, Box::new(AddLoadCase { name: "DL".into() }));
     model.combinations.push(LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "combo".into(),
         terms: vec![(LoadCaseId(0), 1.0)],
     });
@@ -2062,12 +2031,16 @@ fn test_add_delete_combination_roundtrip() {
     use sepika_core::model::LoadCombination;
     let mut model = Model::default();
     model.combinations.push(LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "既存".into(),
         terms: vec![(LoadCaseId(0), 1.0)],
     });
     let mut stack = UndoStack::new();
 
     let combo = LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(1),
+        display_only: false,
         name: "1.0DL+1.0LL".into(),
         terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
     };
@@ -2095,6 +2068,8 @@ fn test_delete_combination_roundtrip_restores_position() {
     let mut model = Model::default();
     for (name, coef) in [("A", 1.0), ("B", 2.0), ("C", 3.0)] {
         model.combinations.push(LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(model.combinations.len() as u32),
+            display_only: false,
             name: name.into(),
             terms: vec![(LoadCaseId(0), coef)],
         });
@@ -5358,9 +5333,7 @@ fn test_copy_story_distinguishes_brace_from_girder() {
         let id = sepika_core::ids::ElemId(model.elements.len() as u32);
         model.elements.push(ElementData {
             id,
-            kind: ElementKind::Brace {
-                tension_only: false,
-            },
+            kind: ElementKind::Brace,
             nodes: smallvec![node_at(&model, 0.0, z0), node_at(&model, 6000.0, z1)],
             section: None,
             local_axis: LocalAxis {
@@ -5380,9 +5353,7 @@ fn test_copy_story_distinguishes_brace_from_girder() {
     let brace_2f = model
         .elements
         .iter()
-        .find(|e| {
-            matches!(e.kind, ElementKind::Brace { .. }) && model.member_story(e) == Some(StoryId(1))
-        })
+        .find(|e| matches!(e.kind, ElementKind::Brace) && model.member_story(e) == Some(StoryId(1)))
         .map(|e| e.id)
         .expect("2F のブレース");
     let sec = SectionId(model.sections.len() as u32);
@@ -5408,9 +5379,7 @@ fn test_copy_story_distinguishes_brace_from_girder() {
     let brace_3f = model
         .elements
         .iter()
-        .find(|e| {
-            matches!(e.kind, ElementKind::Brace { .. }) && model.member_story(e) == Some(StoryId(2))
-        })
+        .find(|e| matches!(e.kind, ElementKind::Brace) && model.member_story(e) == Some(StoryId(2)))
         .expect("3F のブレース");
     let assigned = brace_3f.section.expect("ブレースへ断面が付く");
     assert_eq!(model.sections[assigned.index()].name, "BR1");
@@ -7794,7 +7763,7 @@ fn issue546_repairs_nonfinite_material_values_restore_bits() {
 
 #[test]
 fn add_member_rejects_frame_node_counts_without_changing_model_or_history() {
-    for kind in [ElementKind::Beam, ElementKind::Brace { tension_only: true }] {
+    for kind in [ElementKind::Beam, ElementKind::Brace] {
         let mut model = seeded_model(4, 1);
         let mut stack = UndoStack::new();
         assert!(stack.run(&mut model, Box::new(DeleteMember { id: ElemId(0) })));

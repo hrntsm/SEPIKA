@@ -723,14 +723,7 @@ fn test_default_combinations() {
 /// 断面・材料の割当が必須なのは剛性を断面諸元から作る線材・面材のみ。
 #[test]
 fn test_requires_section_and_material_covers_line_and_area_elements() {
-    for kind in [
-        ElementKind::Beam,
-        ElementKind::Brace {
-            tension_only: false,
-        },
-        ElementKind::Brace { tension_only: true },
-        ElementKind::Wall,
-    ] {
+    for kind in [ElementKind::Beam, ElementKind::Brace, ElementKind::Wall] {
         assert!(
             kind.requires_section_and_material(),
             "{kind:?} は断面・材料から剛性を作る"
@@ -1609,12 +1602,7 @@ fn seismic_generation_snapshot_id_visits_keep_keys_stale_and_drop_deleted_node_o
 
 #[test]
 fn frame_node_count_matrix_and_support_axes() {
-    for kind in [
-        ElementKind::Beam,
-        ElementKind::Brace {
-            tension_only: false,
-        },
-    ] {
+    for kind in [ElementKind::Beam, ElementKind::Brace] {
         let mut model = two_node_model(&[
             [0.0, 0.0, 0.0],
             [3000.0, 0.0, 0.0],
@@ -1917,14 +1905,9 @@ mod rc_section_reference_resolution {
     #[test]
     fn noncanonical_primary_rc_sections_reject_missing_use_or_brace_assignment() {
         for (shape, correct_use, _, reason) in purpose_shapes() {
-            for kind in [
-                ElementKind::Beam,
-                ElementKind::Brace {
-                    tension_only: false,
-                },
-            ] {
+            for kind in [ElementKind::Beam, ElementKind::Brace] {
                 let mut section = shape.to_section(SectionId(7), "RC".into());
-                if matches!(kind, ElementKind::Brace { .. }) {
+                if matches!(kind, ElementKind::Brace) {
                     section.frame_use = Some(correct_use);
                 }
                 let model = Model {

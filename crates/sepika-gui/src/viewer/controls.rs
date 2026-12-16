@@ -192,26 +192,57 @@ pub(super) fn view_controls_with_view(
                 sepika_design_jp::CheckOutcome::Skipped { .. } => None,
             }
         }
+        use crate::app::CheckScope;
         let available_kinds = app
             .current_design_results()
             .map(|r| {
-                check_ratio::available_check_kinds(
-                    r.member_checks
-                        .iter()
-                        .flat_map(|m| m.positions.iter())
-                        .filter_map(|p| checked_components(&p.outcome))
-                        .chain(
-                            r.joint_checks
-                                .iter()
-                                .filter(|j| j.is_assessment())
-                                .filter_map(|j| checked_components(&j.outcome)),
-                        )
-                        .chain(
-                            r.wall_checks
-                                .iter()
-                                .filter_map(|w| checked_components(&w.outcome)),
-                        ),
-                )
+                if r.check_all_combinations {
+                    let scope = &mut view.check_scope;
+                    let selected = match *scope {
+                        CheckScope::All => "全組合せ最大",
+                        CheckScope::Long => "長期最大",
+                        CheckScope::Short => "短期最大",
+                        CheckScope::Combination(i) => r.check_name(Some(i)),
+                    };
+                    egui::ComboBox::from_label("検定比の集約範囲")
+                        .selected_text(selected)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(scope, CheckScope::All, "全組合せ最大");
+                            ui.selectable_value(scope, CheckScope::Long, "長期最大");
+                            ui.selectable_value(scope, CheckScope::Short, "短期最大");
+                            for (i, row) in r.design_rows.iter().enumerate() {
+                                if row.checks().is_some() {
+                                    ui.selectable_value(
+                                        scope,
+                                        CheckScope::Combination(i),
+                                        r.check_name(Some(i)),
+                                    );
+                                }
+                            }
+                        });
+                }
+                check_ratio::available_check_kinds(r.frames(view.check_scope).flat_map(
+                    |(_, frame)| {
+                        frame
+                            .member_checks
+                            .iter()
+                            .flat_map(|m| &m.positions)
+                            .filter_map(|p| checked_components(&p.outcome))
+                            .chain(
+                                frame
+                                    .joint_checks
+                                    .iter()
+                                    .filter(|j| j.is_assessment())
+                                    .filter_map(|j| checked_components(&j.outcome)),
+                            )
+                            .chain(
+                                frame
+                                    .wall_checks
+                                    .iter()
+                                    .filter_map(|w| checked_components(&w.outcome)),
+                            )
+                    },
+                ))
             })
             .unwrap_or_default();
         ui.horizontal_wrapped(|ui| {

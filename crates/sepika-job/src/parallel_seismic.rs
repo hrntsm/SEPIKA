@@ -2,7 +2,7 @@
 
 use sepika_core::dof::Dof;
 use sepika_core::ids::NodeId;
-use sepika_core::model::{standard_seismic_case_axis, Constraint, ElementKind, LoadCase, Model};
+use sepika_core::model::{standard_seismic_case_axis, Constraint, LoadCase, Model};
 use sepika_design_jp::secondary::story_metrics::{self, StoryMetric, StoryMetricsCtx};
 use sepika_solver::statics::analysis::{rigid_floor_response, Analysis, SeismicDir};
 use sepika_solver::statics::linear::{ParallelSeismicResponse, StaticOnce};
@@ -86,14 +86,6 @@ struct ParallelFloors {
 fn parallel_floors(model: &Model) -> Result<ParallelFloors, String> {
     if model.layers().is_empty() {
         return Err("並進解析の対象となる層がありません".into());
-    }
-    if model.stress_cfg.tension_only_iteration
-        && model
-            .elements
-            .iter()
-            .any(|elem| matches!(elem.kind, ElementKind::Brace { tension_only: true }))
-    {
-        return Err("引張専用ブレースの活動状態を反復で求めるため、同一線形剛性での並進解析を算定できません".into());
     }
     let connected: HashSet<_> = model
         .elements

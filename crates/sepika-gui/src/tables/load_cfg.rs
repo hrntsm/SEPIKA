@@ -346,7 +346,7 @@ pub fn load_cfg_panel(ui: &mut egui::Ui, app: &mut App) {
                 e.kind.is_weight_frame()
                     || matches!(
                         e.kind,
-                        sepika_core::model::ElementKind::Brace { .. }
+                        sepika_core::model::ElementKind::Brace
                             | sepika_core::model::ElementKind::Damper
                     )
             })

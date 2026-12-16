@@ -18,15 +18,11 @@
 //! 未検定位置を含む部材は、他位置の適合値へ集約せずグレーで表示する。
 //! 確認済みのNGがある場合は、そのNGと未検定位置の存在を表示する。
 
-use crate::app::check_ratio::{
-    governing_column_assumption, has_unrated_positions, joint_ratios_for_filter,
-    member_ratios_for_filter, position_marker_ratios,
-};
-#[cfg(test)]
-use crate::app::check_ratio::{incomplete_joint_nodes, max_ratio_by_elem, max_ratio_by_node};
+use crate::app::design_batch::{CheckTarget, Envelope};
+use sepika_design_jp::design_batch::governing_column_assumption;
+use sepika_design_jp::ratio_for_filter;
 #[cfg(test)]
 use sepika_design_jp::CheckResult;
-use sepika_design_jp::{dominant_kind, ratio_for_filter};
 use std::collections::HashMap;
 
 use crate::app::{App, MemberChecks};
@@ -106,16 +102,18 @@ pub(super) fn pick_nearest_checked_node(
     pts: &[egui::Pos2],
     pos: egui::Pos2,
     frame_filter: super::FrameFilter,
+    scope: crate::app::CheckScope,
 ) -> Option<(usize, f32)> {
     let results = app.current_design_results()?;
-    if results.joint_checks.is_empty() && results.wall_checks.is_empty() {
-        return None;
-    }
     let checked: std::collections::HashSet<NodeId> = results
-        .joint_checks
-        .iter()
-        .map(|j| j.node)
-        .chain(results.wall_checks.iter().filter_map(|w| w.node))
+        .frames(scope)
+        .flat_map(|(_, frame)| {
+            frame
+                .joint_checks
+                .iter()
+                .map(|j| j.node)
+                .chain(frame.wall_checks.iter().filter_map(|w| w.node))
+        })
         .collect();
     let mut best: Option<(usize, f32)> = None;
     for (idx, node) in app.session.core.model.nodes.iter().enumerate() {
@@ -131,10 +129,19 @@ pub(super) fn pick_nearest_checked_node(
 }
 
 /// 節点 `node` の検定詳細（種別・検定比・判定・根拠）をポインタ位置に表示する。
-pub(super) fn show_node_check_tooltip(ui: &egui::Ui, app: &App, node: NodeId) {
-    let Some(results) = app.current_design_results() else {
+pub(super) fn show_node_check_tooltip(
+    ui: &egui::Ui,
+    app: &App,
+    node: NodeId,
+    envelope: &Envelope<'_>,
+) {
+    let Some(results) = app.session.core.scoped.results.as_ref() else {
         return;
     };
+    if results.check_all_combinations {
+        show_envelope_tooltip(ui, results, envelope, CheckTarget::Joint(node));
+        return;
+    }
     let rows: Vec<&JointCheck> = results
         .joint_checks
         .iter()
@@ -328,36 +335,75 @@ pub(super) fn build_tooltip_rows(positions: &[PositionCheck]) -> (Vec<CheckKind>
 
 /// 検定比図を描く。`pts` は `viewer_panel` で計算済みの節点スクリーン座標
 /// （`app.session.core.model.nodes` と同じ順序）。
-pub(super) fn draw_check_ratio_with_view(
+pub(super) fn draw_check_ratio_with_view<'a>(
     view: &crate::viewer::ViewportState,
     painter: &egui::Painter,
-    app: &App,
+    app: &'a App,
     model: &sepika_core::model::Model,
     pts: &[egui::Pos2],
     proj: &super::Projector<'_>,
     frame_filter: super::FrameFilter,
-) {
-    let Some(results) = app.current_design_results() else {
-        if let Err(reason) = app.require_design_input() {
-            painter.text(
-                painter.clip_rect().min + egui::vec2(10.0, 10.0),
-                egui::Align2::LEFT_TOP,
-                reason,
-                egui::FontId::proportional(14.0),
-                theme::WARN_TEXT,
-            );
-        }
-        return;
-    };
-    if results.member_checks.is_empty()
-        && results.joint_checks.is_empty()
-        && results.wall_checks.is_empty()
+) -> Option<Envelope<'a>> {
+    if let Err(reason) = app.require_design_input() {
+        painter.text(
+            painter.clip_rect().min + egui::vec2(10.0, 10.0),
+            egui::Align2::LEFT_TOP,
+            reason,
+            egui::FontId::proportional(14.0),
+            theme::WARN_TEXT,
+        );
+        return None;
+    }
+    let results = app.session.core.scoped.results.as_ref()?;
+    let filter = view.check_ratio_filter;
+    let envelope = results.envelope(view.check_scope, filter);
+    let batch = results.check_all_combinations;
+    if envelope.failed > 0 {
+        painter.text(
+            painter.clip_rect().left_bottom() + egui::vec2(10., -10.),
+            egui::Align2::LEFT_BOTTOM,
+            format!("{} 組合せが未算定・期間未判定", envelope.failed),
+            egui::FontId::proportional(14.),
+            theme::WARN_TEXT,
+        );
+    }
+    if (batch && envelope.targets.is_empty())
+        || !batch
+            && results.member_checks.is_empty()
+            && results.joint_checks.is_empty()
+            && results.wall_checks.is_empty()
     {
         draw_no_result_legend(painter);
-        return;
+        return None;
     }
 
-    for (offset, wall) in results.wall_checks.iter().enumerate() {
+    if batch {
+        let mut offsets = HashMap::new();
+        for (&target, max) in &envelope.targets {
+            let CheckTarget::Wall(_, _, Some(node), _) = target else {
+                continue;
+            };
+            let Some(idx) = model.nodes.iter().position(|n| n.id == node) else {
+                continue;
+            };
+            if idx >= pts.len() || !frame_filter.shows_node(idx) {
+                continue;
+            }
+            let offset = offsets.entry(node).or_insert(0);
+            let value = max
+                .displayed()
+                .map_or_else(String::new, |(r, _)| format!("{r:.2}"));
+            painter.text(
+                pts[idx] + egui::vec2(12., 14. * *offset as f32),
+                egui::Align2::LEFT_TOP,
+                format!("{} {value} {}", target.label(), max.verdict()),
+                egui::FontId::proportional(11.),
+                theme::GRAY_600,
+            );
+            *offset += 1;
+        }
+    }
+    for (offset, wall) in results.wall_checks.iter().filter(|_| !batch).enumerate() {
         let Some((idx, _)) = wall.node.and_then(|id| {
             app.session
                 .core
@@ -391,24 +437,39 @@ pub(super) fn draw_check_ratio_with_view(
             theme::GRAY_600,
         );
     }
-    let filter = view.check_ratio_filter;
     let markers = view.check_ratio_markers;
     let label_all = view.check_ratio_label_all;
 
     let labels = crate::app::CheckPositionLabels::new(&app.session.core.model);
-    let elem_ratios = member_ratios_for_filter(&results.member_checks, filter);
-    let (node_ratios, incomplete_nodes) = joint_ratios_for_filter(&results.joint_checks, filter);
-
-    let checks_by_elem: HashMap<ElemId, &MemberChecks> =
-        results.member_checks.iter().map(|m| (m.elem, m)).collect();
-
+    let mut elem_ratios = HashMap::new();
+    let mut node_ratios = HashMap::new();
+    let mut incomplete_nodes = std::collections::HashSet::new();
+    for (&target, max) in &envelope.targets {
+        match target {
+            CheckTarget::Member(id) => {
+                if let Some(pair) = max.displayed() {
+                    elem_ratios.insert(id, pair);
+                }
+            }
+            CheckTarget::Joint(id) => {
+                if max.incomplete {
+                    incomplete_nodes.insert(id);
+                }
+                if let Some(pair) = max.displayed() {
+                    node_ratios.insert(id, pair);
+                }
+            }
+            _ => {}
+        }
+    }
     for elem in &model.elements {
         if !frame_filter.shows(elem.id) {
             continue;
         }
-        let incomplete = checks_by_elem
-            .get(&elem.id)
-            .is_some_and(|m| has_unrated_positions(&m.positions));
+        let Some(maximum) = envelope.targets.get(&CheckTarget::Member(elem.id)) else {
+            continue;
+        };
+        let incomplete = maximum.incomplete;
         let Some(&(ratio, ok)) = elem_ratios.get(&elem.id) else {
             if incomplete && elem.nodes.len() == 2 {
                 if let Some([p0, p1]) = super::primary_screen_ends(model, elem, pts, proj) {
@@ -459,13 +520,8 @@ pub(super) fn draw_check_ratio_with_view(
         let width = if ok { 4.0_f32 } else { 5.0_f32 };
         painter.line_segment([p0, p1], egui::Stroke::new(width, color));
 
-        let positions: &[PositionCheck] = checks_by_elem
-            .get(&elem.id)
-            .map(|m| m.positions.as_slice())
-            .unwrap_or(&[]);
-
         if markers {
-            for (xi, r) in position_marker_ratios(positions, filter) {
+            for (xi, r) in envelope.markers(elem.id) {
                 let mx = p0.x + (p1.x - p0.x) * xi as f32;
                 let my = p0.y + (p1.y - p0.y) * xi as f32;
                 let mcolor = theme::check_ratio_color(r);
@@ -495,19 +551,19 @@ pub(super) fn draw_check_ratio_with_view(
             continue;
         }
 
-        let governing = positions
-            .iter()
-            .rev()
-            .find(|p| ratio_for_filter(&p.outcome, filter).is_some_and(|(r, _)| r == ratio));
-        let dominant = governing
-            .filter(|_| filter == CheckRatioFilter::Max)
-            .and_then(|p| match &p.outcome {
-                CheckOutcome::Checked(result) => dominant_kind(result),
-                CheckOutcome::Skipped { .. } => None,
-            });
+        let Some(winner) = maximum.governing else {
+            continue;
+        };
+        let governing = winner.position;
+        let dominant = (filter == CheckRatioFilter::Max).then_some(winner.component.kind);
         let ratio_label = mid_label_text(ratio, dominant);
         let ratio_label = if let Some(name) = governing.and_then(|p| labels.name(elem.id, p.xi)) {
             format!("{name} {ratio_label}")
+        } else {
+            ratio_label
+        };
+        let ratio_label = if let Some(index) = winner.index {
+            format!("{ratio_label} {}", results.check_name(Some(index)))
         } else {
             ratio_label
         };
@@ -601,22 +657,24 @@ pub(super) fn draw_check_ratio_with_view(
         }
     }
 
-    draw_legend(
-        painter,
-        app,
-        &elem_ratios,
-        &node_ratios,
-        filter,
-        markers,
-        label_all,
-    );
+    draw_legend(painter, app, &envelope, filter, markers, label_all);
+    Some(envelope)
 }
 
 /// B-3: 部材 `elem_id` の検定詳細（位置×式）をポインタ位置にツールチップ表示する。
-pub(super) fn show_check_tooltip(ui: &egui::Ui, app: &App, elem_id: ElemId) {
-    let Some(results) = app.current_design_results() else {
+pub(super) fn show_check_tooltip(
+    ui: &egui::Ui,
+    app: &App,
+    elem_id: ElemId,
+    envelope: &Envelope<'_>,
+) {
+    let Some(results) = app.session.core.scoped.results.as_ref() else {
         return;
     };
+    if results.check_all_combinations {
+        show_envelope_tooltip(ui, results, envelope, CheckTarget::Member(elem_id));
+        return;
+    }
     let positions = elem_check_positions(&results.member_checks, elem_id);
     let advisory = results
         .rc_column_ductility_advisories
@@ -707,6 +765,43 @@ pub(super) fn show_check_tooltip(ui: &egui::Ui, app: &App, elem_id: ElemId) {
 }
 
 /// 検定結果がない場合の案内表示。
+fn show_envelope_tooltip(
+    ui: &egui::Ui,
+    results: &crate::app::ResultsBundle,
+    envelope: &Envelope<'_>,
+    target: CheckTarget,
+) {
+    #[allow(deprecated)]
+    egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), egui::Id::new("envelope"), |ui| {
+        let mut show = |label: String, max: &crate::app::design_batch::Maximum| {
+            if let Some(g) = max.governing {
+                let case = results.check_name(g.index);
+                ui.label(format!(
+                    "{label}　{}　{:.4}　{}　{case}",
+                    g.component.kind.label(),
+                    g.component.ratio,
+                    max.verdict()
+                ));
+                ui.label(&g.component.detail);
+            } else {
+                ui.label(format!("{label}　{}", max.verdict()));
+            }
+        };
+        for (&key, max) in &envelope.targets {
+            if key == target
+                || matches!((key,target),(CheckTarget::Wall(_,_,Some(n),_),CheckTarget::Joint(id)) if n==id)
+            {
+                show(key.label(), max);
+            }
+        }
+        if let CheckTarget::Member(id) = target {
+            for (&bits, max) in envelope.positions.get(&id).into_iter().flatten() {
+                show(format!("ξ={:.4}", f64::from_bits(bits)), max);
+            }
+        }
+    });
+}
+
 fn draw_no_result_legend(painter: &egui::Painter) {
     painter.text(
         egui::pos2(
@@ -802,8 +897,7 @@ fn draw_ratio_color_bar(painter: &egui::Painter, x0: f32, y0: f32) -> f32 {
 fn draw_legend(
     painter: &egui::Painter,
     app: &App,
-    elem_ratios: &HashMap<ElemId, (f64, bool)>,
-    node_ratios: &HashMap<NodeId, (f64, bool)>,
+    envelope: &Envelope,
     filter: CheckRatioFilter,
     markers: bool,
     label_all: bool,
@@ -812,30 +906,23 @@ fn draw_legend(
     let x0 = rect.min.x + 10.0;
     let mut y = rect.min.y + 10.0;
 
-    let wall_ratios: Vec<_> = app
-        .session
-        .core
-        .scoped
-        .results
-        .as_ref()
-        .into_iter()
-        .flat_map(|r| &r.wall_checks)
-        .filter(|w| w.seismic_target)
-        .filter_map(|w| ratio_for_filter(&w.outcome, filter))
-        .collect();
-    let max_ratio = elem_ratios
-        .values()
-        .chain(node_ratios.values())
-        .map(|&(r, _)| r)
-        .chain(wall_ratios.iter().map(|&(r, _)| r))
+    let max_ratio = envelope
+        .targets
+        .iter()
+        .filter_map(|(target, max)| {
+            if matches!(target, CheckTarget::Wall(..)) {
+                max.governing
+                    .and_then(|g| ratio_for_filter(g.outcome, filter).map(|v| v.0))
+            } else {
+                max.displayed().map(|v| v.0)
+            }
+        })
         .reduce(f64::max);
-    let ng_count = elem_ratios
+    let ng_count = envelope
+        .targets
         .values()
-        .chain(node_ratios.values())
-        .chain(wall_ratios.iter())
-        .filter(|&&(_, ok)| !ok)
+        .filter(|m| m.displayed().is_some_and(|v| !v.1))
         .count();
-
     let title_rect = painter.text(
         egui::pos2(x0, y),
         egui::Align2::LEFT_TOP,
@@ -877,7 +964,7 @@ fn draw_legend(
                 y = scope.max.y + 4.0;
             }
         }
-        if !results.wall_checks.is_empty() {
+        if !results.check_all_combinations && !results.wall_checks.is_empty() {
             let s = crate::app::displayed_wall_summary(&results.wall_checks);
             let text = painter.text(
                 egui::pos2(x0, y),
@@ -912,27 +999,21 @@ fn draw_legend(
     );
     y = note_rect.max.y + 4.0;
 
-    if !node_ratios.is_empty() {
-        let node_note = painter.text(
+    let node_count = envelope
+        .targets
+        .iter()
+        .filter(|(t, m)| matches!(t, CheckTarget::Joint(_)) && m.displayed().is_some())
+        .count();
+    if node_count > 0 {
+        painter.text(
             egui::pos2(x0, y),
             egui::Align2::LEFT_TOP,
             format!(
                 "◆ 節点検定 {} 箇所（接合部・仕口パネル・耐震壁）　ホバーで種別と根拠を表示",
-                node_ratios.len()
+                node_count
             ),
             egui::FontId::proportional(11.0),
             theme::GRAY_600,
-        );
-        y = node_note.max.y + 4.0;
-    }
-
-    if app.require_design_input().is_err() {
-        painter.text(
-            egui::pos2(x0, y),
-            egui::Align2::LEFT_TOP,
-            "⚠ モデルが編集されています。解析を再実行してください。",
-            egui::FontId::proportional(12.0),
-            theme::WARN_TEXT,
         );
     }
 }
@@ -956,7 +1037,7 @@ pub(super) fn draw_check_ratio(
         pts,
         &proj,
         frame_filter,
-    )
+    );
 }
 
 #[cfg(test)]
@@ -1028,7 +1109,7 @@ mod tests {
                                 &[egui::pos2(100.0, 300.0), egui::pos2(100.0, 50.0)],
                                 Default::default(),
                             );
-                            show_check_tooltip(ui, &app, ElemId(0));
+                            show_check_tooltip(ui, &app, ElemId(0), &Default::default());
                         },
                     );
                     labels.extend(output.shapes.iter().filter_map(|shape| match &shape.shape {
@@ -1105,7 +1186,7 @@ mod tests {
                         &[egui::pos2(100.0, 300.0), egui::pos2(100.0, 50.0)],
                         Default::default(),
                     );
-                    show_check_tooltip(ui, &app, ElemId(0));
+                    show_check_tooltip(ui, &app, ElemId(0), &Default::default());
                 });
                 let labels: Vec<_> = output
                     .shapes
@@ -1236,7 +1317,7 @@ mod tests {
                         &[egui::pos2(100.0, 300.0), egui::pos2(350.0, 300.0)],
                         Default::default(),
                     );
-                    show_check_tooltip(ui, &app, ElemId(0));
+                    show_check_tooltip(ui, &app, ElemId(0), &Default::default());
                 },
             );
             labels.extend(output.shapes.iter().filter_map(|shape| match &shape.shape {
@@ -1312,7 +1393,12 @@ mod tests {
                 CheckRatioFilter::Kind(CheckKind::AxialBending),
             ] {
                 assert!(!member_ratios_for_filter(checks, filter).contains_key(&ElemId(0)));
-                assert!(position_marker_ratios(&checks[0].positions, filter)
+                let frame = crate::app::FrameChecks {
+                    member_checks: checks.to_vec(),
+                    ..Default::default()
+                };
+                assert!(Envelope::for_frame(&frame, filter)
+                    .markers(ElemId(0))
                     .next()
                     .is_none());
             }
@@ -1325,7 +1411,7 @@ mod tests {
                     &[egui::pos2(100.0, 300.0), egui::pos2(100.0, 50.0)],
                     Default::default(),
                 );
-                show_check_tooltip(ui, &app, ElemId(0));
+                show_check_tooltip(ui, &app, ElemId(0), &Default::default());
             });
             let labels: Vec<_> = output
                 .shapes
@@ -1407,7 +1493,7 @@ mod tests {
                         events: vec![egui::Event::PointerMoved(egui::pos2(30.0, 30.0))],
                         ..Default::default()
                     },
-                    |ui| show_check_tooltip(ui, &loaded, ElemId(0)),
+                    |ui| show_check_tooltip(ui, &loaded, ElemId(0), &Default::default()),
                 );
                 labels.extend(
                     output
@@ -1473,7 +1559,7 @@ mod tests {
                 &pts,
                 &proj,
                 Default::default(),
-            )
+            );
         });
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::LineSegment { points, stroke } if points == &expected && stroke.width >= 4.0)), "expected {expected:?}, shapes {:?}", output.shapes);
         let hinges = [false, true].map(|end_j| {
@@ -1500,11 +1586,13 @@ mod tests {
                 bending,
                 vec![
                     CheckComponent {
+                        section: None,
                         kind: CheckKind::Bending,
                         ratio: bending,
                         detail: String::new(),
                     },
                     CheckComponent {
+                        section: None,
                         kind: CheckKind::Shear,
                         ratio: shear,
                         detail: String::new(),
@@ -1651,8 +1739,8 @@ mod tests {
             .iter()
             .any(|text| text.contains("不一致") || text.contains("一致しません")));
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            show_check_tooltip(ui, &app, ElemId(0));
-            show_node_check_tooltip(ui, &app, NodeId(0));
+            show_check_tooltip(ui, &app, ElemId(0), &Default::default());
+            show_node_check_tooltip(ui, &app, NodeId(0), &Default::default());
         });
         assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Text(text) if text.galley.job.text.contains("0.80"))));
@@ -1660,6 +1748,7 @@ mod tests {
             &app,
             &[egui::Pos2::ZERO; 2],
             egui::Pos2::ZERO,
+            Default::default(),
             Default::default()
         )
         .is_none());
@@ -1671,6 +1760,7 @@ mod tests {
             detail: String::new(),
             components: if components.is_empty() {
                 vec![CheckComponent {
+                    section: None,
                     kind: CheckKind::Bending,
                     ratio,
                     detail: String::new(),
@@ -1695,6 +1785,7 @@ mod tests {
             outcome: checked(
                 0.0,
                 vec![CheckComponent {
+                    section: None,
                     kind: CheckKind::AxialBending,
                     ratio: 1.02,
                     detail: "fbX=192.3854 N/mm²。C=1.0（仮定）".into(),
@@ -1718,102 +1809,120 @@ mod tests {
         }
     }
 
-    /// 同一部材に複数の検定位置がある場合、最大の検定比が採用される。
-    #[test]
-    fn max_ratio_by_elem_picks_max_ratio() {
-        let id = ElemId(0);
-        let map = max_ratio_by_elem([
-            (id, Some((0.5, true))),
-            (id, Some((0.9, true))),
-            (id, Some((0.3, true))),
-        ]);
-        assert_eq!(map[&id].0, 0.9);
+    pub fn incomplete_joint_nodes<'a>(
+        items: impl IntoIterator<Item = (NodeId, &'a CheckOutcome)>,
+    ) -> std::collections::HashSet<NodeId> {
+        items
+            .into_iter()
+            .filter_map(|(node, outcome)| {
+                sepika_design_jp::check_is_unrated(outcome).then_some(node)
+            })
+            .collect()
     }
 
-    /// 1つでも NG（ok=false）の位置があれば、部材全体として NG（false）になる。
-    #[test]
-    fn max_ratio_by_elem_ng_propagates() {
-        let id = ElemId(1);
-        let map = max_ratio_by_elem([
-            (id, Some((0.5, true))),
-            (id, Some((1.2, false))),
-            (id, Some((0.3, true))),
-        ]);
-        assert_eq!(map[&id].0, 1.2);
-        assert!(!map[&id].1);
+    pub fn has_unrated_positions(positions: &[PositionCheck]) -> bool {
+        positions
+            .iter()
+            .any(|p| sepika_design_jp::check_is_unrated(&p.outcome))
     }
 
-    /// 全位置が OK なら OK フラグは true のまま。
-    #[test]
-    fn max_ratio_by_elem_all_ok_stays_ok() {
-        let id = ElemId(2);
-        let map = max_ratio_by_elem([(id, Some((0.4, true))), (id, Some((0.6, true)))]);
-        assert!(map[&id].1);
+    pub(super) fn member_ratios_for_filter(
+        checks: &[crate::app::MemberChecks],
+        filter: CheckRatioFilter,
+    ) -> HashMap<ElemId, (f64, bool)> {
+        let frame = crate::app::FrameChecks {
+            member_checks: checks.to_vec(),
+            ..Default::default()
+        };
+        Envelope::for_frame(&frame, filter)
+            .targets
+            .into_iter()
+            .filter_map(|(target, max)| {
+                let CheckTarget::Member(id) = target else {
+                    return None;
+                };
+                Some((id, max.displayed()?))
+            })
+            .collect()
+    }
+    pub(super) fn joint_ratios_for_filter(
+        checks: &[JointCheck],
+        filter: CheckRatioFilter,
+    ) -> (
+        HashMap<NodeId, (f64, bool)>,
+        std::collections::HashSet<NodeId>,
+    ) {
+        let frame = crate::app::FrameChecks {
+            joint_checks: checks.to_vec(),
+            ..Default::default()
+        };
+        let mut values = HashMap::new();
+        let mut incomplete = std::collections::HashSet::new();
+        for (target, max) in Envelope::for_frame(&frame, filter).targets {
+            if let CheckTarget::Joint(id) = target {
+                if let Some(v) = max.displayed() {
+                    values.insert(id, v);
+                }
+                if max.incomplete {
+                    incomplete.insert(id);
+                }
+            }
+        }
+        (values, incomplete)
     }
 
-    /// 複数部材のデータは部材ごとに分離して集計される。
     #[test]
-    fn max_ratio_by_elem_separates_by_id() {
-        let a = ElemId(0);
-        let b = ElemId(1);
-        let map = max_ratio_by_elem([
-            (a, Some((0.5, true))),
-            (b, Some((1.5, false))),
-            (a, Some((0.8, true))),
-        ]);
-        assert_eq!(map.len(), 2);
-        assert_eq!(map[&a].0, 0.8);
-        assert!(map[&a].1);
-        assert_eq!(map[&b].0, 1.5);
-        assert!(!map[&b].1);
-    }
-
-    /// 空入力は空の集計結果を返す。
-    #[test]
-    fn max_ratio_by_elem_empty_input() {
-        let map = max_ratio_by_elem(std::iter::empty::<(ElemId, Option<(f64, bool)>)>());
-        assert!(map.is_empty());
-    }
-
-    /// フィルタ対象外（None）の位置は集計から除外される。全位置が None なら
-    /// 部材自体が集計結果に含まれない（＝未検定として扱われ着色されない）。
-    #[test]
-    fn max_ratio_by_elem_none_is_excluded() {
-        let id = ElemId(3);
-        let map = max_ratio_by_elem([(id, None), (id, Some((0.6, true))), (id, None)]);
-        assert_eq!(map.len(), 1);
-        assert_eq!(map[&id].0, 0.6);
-
-        let id2 = ElemId(4);
-        let map2 = max_ratio_by_elem([(id2, None), (id2, None)]);
-        assert!(!map2.contains_key(&id2));
-    }
-
-    /// 節点単位の集計も同じ規則（最大値採用・NG 伝播）で動作する。
-    #[test]
-    fn max_ratio_by_node_picks_max_and_propagates_ng() {
-        let n = NodeId(0);
-        let map = max_ratio_by_node([(n, Some((0.7, true))), (n, Some((1.1, false)))]);
-        assert_eq!(map[&n].0, 1.1);
-        assert!(!map[&n].1);
-    }
-
-    /// 節点集計は複数節点を分離して保持する。
-    #[test]
-    fn max_ratio_by_node_separates_by_id() {
-        let a = NodeId(0);
-        let b = NodeId(1);
-        let map = max_ratio_by_node([(a, Some((0.2, true))), (b, Some((0.95, true)))]);
-        assert_eq!(map.len(), 2);
-        assert_eq!(map[&a].0, 0.2);
-        assert_eq!(map[&b].0, 0.95);
-    }
-
-    /// 節点集計の空入力は空の結果を返す。
-    #[test]
-    fn max_ratio_by_node_empty_input() {
-        let map = max_ratio_by_node(std::iter::empty::<(NodeId, Option<(f64, bool)>)>());
-        assert!(map.is_empty());
+    fn maxima_separate_members_and_joints_and_exclude_absent_kinds() {
+        let mut frame = crate::app::FrameChecks::default();
+        assert!(Envelope::for_frame(&frame, CheckRatioFilter::Max)
+            .targets
+            .is_empty());
+        for (i, ratios) in [[0.5, 0.9, 0.3], [0.5, 1.2, 0.3]].into_iter().enumerate() {
+            frame.member_checks.push(crate::app::MemberChecks {
+                elem: ElemId(i as u32),
+                positions: [0., 0.5, 1.]
+                    .into_iter()
+                    .zip(ratios)
+                    .map(|(xi, r)| PositionCheck {
+                        xi,
+                        seismic_scope: None,
+                        outcome: checked(r, vec![]),
+                    })
+                    .collect(),
+            });
+        }
+        for (id, r) in [(0, 0.7), (1, 0.95), (0, 1.1)] {
+            frame.joint_checks.push(JointCheck {
+                node: NodeId(id),
+                kind: sepika_design_jp::joint_wiring::JointKind::RcInput,
+                label: String::new(),
+                seismic_scope: None,
+                outcome: checked(r, vec![]),
+            });
+        }
+        let e = Envelope::for_frame(&frame, CheckRatioFilter::Max);
+        assert_eq!(
+            e.targets[&CheckTarget::Member(ElemId(0))].displayed(),
+            Some((0.9, true))
+        );
+        assert_eq!(
+            e.targets[&CheckTarget::Member(ElemId(1))].displayed(),
+            Some((1.2, false))
+        );
+        assert_eq!(
+            e.targets[&CheckTarget::Joint(NodeId(0))].displayed(),
+            Some((1.1, false))
+        );
+        assert_eq!(
+            e.targets[&CheckTarget::Joint(NodeId(1))].displayed(),
+            Some((0.95, true))
+        );
+        assert!(
+            Envelope::for_frame(&frame, CheckRatioFilter::Kind(CheckKind::Shear))
+                .overall
+                .displayed()
+                .is_none()
+        );
     }
 
     /// 出現した kind のみを CheckKind の定義順で返す。
@@ -1821,11 +1930,13 @@ mod tests {
     fn available_check_kinds_returns_present_kinds_in_definition_order() {
         let comps: Vec<Vec<CheckComponent>> = vec![
             vec![CheckComponent {
+                section: None,
                 kind: CheckKind::Shear,
                 ratio: 0.5,
                 detail: String::new(),
             }],
             vec![CheckComponent {
+                section: None,
                 kind: CheckKind::Bending,
                 ratio: 0.6,
                 detail: String::new(),
@@ -1839,6 +1950,7 @@ mod tests {
     #[test]
     fn available_check_kinds_excludes_absent_kinds() {
         let comps: Vec<Vec<CheckComponent>> = vec![vec![CheckComponent {
+            section: None,
             kind: CheckKind::Axial,
             ratio: 0.3,
             detail: String::new(),
@@ -1939,11 +2051,13 @@ mod tests {
                     0.5,
                     vec![
                         CheckComponent {
+                            section: None,
                             kind: CheckKind::Bending,
                             ratio: 0.5,
                             detail: String::new(),
                         },
                         CheckComponent {
+                            section: None,
                             kind: CheckKind::Shear,
                             ratio: 0.4,
                             detail: String::new(),
@@ -1957,6 +2071,7 @@ mod tests {
                 outcome: checked(
                     1.13,
                     vec![CheckComponent {
+                        section: None,
                         kind: CheckKind::Shear,
                         ratio: 1.13,
                         detail: String::new(),
@@ -2038,12 +2153,24 @@ mod tests {
             egui::pos2(100.0, 0.0),
         ];
 
-        let hit = pick_nearest_checked_node(&app, &pts, egui::pos2(11.0, 0.0), Default::default())
-            .expect("ヒット");
+        let hit = pick_nearest_checked_node(
+            &app,
+            &pts,
+            egui::pos2(11.0, 0.0),
+            Default::default(),
+            Default::default(),
+        )
+        .expect("ヒット");
         assert_eq!(hit.0, 0, "検定を持たない節点は候補にしない");
 
-        let hit = pick_nearest_checked_node(&app, &pts, egui::pos2(98.0, 0.0), Default::default())
-            .expect("ヒット");
+        let hit = pick_nearest_checked_node(
+            &app,
+            &pts,
+            egui::pos2(98.0, 0.0),
+            Default::default(),
+            Default::default(),
+        )
+        .expect("ヒット");
         assert_eq!(hit.0, 2);
         assert!(hit.1 <= NODE_HOVER_THRESHOLD);
     }
@@ -2194,6 +2321,7 @@ mod tests {
                                 &pts,
                                 ui.input(|i| i.pointer.hover_pos()).unwrap(),
                                 filter,
+                                Default::default(),
                             ) {
                                 if distance <= NODE_HOVER_THRESHOLD {
                                     hovered = Some(hit);
@@ -2201,6 +2329,7 @@ mod tests {
                                         ui,
                                         &app,
                                         app.session.core.model.nodes[hit].id,
+                                        &Default::default(),
                                     );
                                 }
                             }
@@ -2267,6 +2396,7 @@ mod tests {
             &app,
             &[egui::pos2(0.0, 0.0)],
             egui::pos2(0.0, 0.0),
+            Default::default(),
             Default::default()
         )
         .is_none());
@@ -2292,6 +2422,7 @@ mod tests {
             outcome: checked(
                 1.25,
                 vec![CheckComponent {
+                    section: None,
                     kind: CheckKind::Shear,
                     ratio: 1.25,
                     detail: String::new(),
@@ -2358,6 +2489,7 @@ mod tests {
             &[egui::pos2(10.0, 10.0); 4],
             egui::pos2(10.0, 10.0),
             Default::default(),
+            Default::default(),
         )
         .unwrap();
         assert_eq!(hit.0, 0);
@@ -2373,7 +2505,7 @@ mod tests {
                     events: vec![egui::Event::PointerMoved(egui::pos2(30.0, 30.0))],
                     ..Default::default()
                 },
-                |ui| show_node_check_tooltip(ui, &app, NodeId(0)),
+                |ui| show_node_check_tooltip(ui, &app, NodeId(0), &Default::default()),
             );
             text.push_str(
                 &output
@@ -2410,6 +2542,7 @@ mod tests {
             basis: String::new(),
             detail: String::new(),
             components: vec![CheckComponent {
+                section: None,
                 kind: CheckKind::Shear,
                 ratio: 0.5,
                 detail: String::new(),
@@ -2443,6 +2576,7 @@ mod tests {
                     basis: "偏心の影響は別途照査".into(),
                     detail: String::new(),
                     components: vec![CheckComponent {
+                        section: None,
                         kind: CheckKind::Shear,
                         ratio: 1.3,
                         detail: String::new(),
@@ -2471,7 +2605,10 @@ mod tests {
         }
         let mut app = App::default();
         app.session.core.scoped.results = Some(crate::app::ResultsBundle {
-            joint_checks: checks,
+            unassigned: crate::app::FrameChecks {
+                joint_checks: checks,
+                ..Default::default()
+            },
             ..Default::default()
         });
         app.session.certify_design_fixture();
@@ -2487,7 +2624,7 @@ mod tests {
                     events: vec![egui::Event::PointerMoved(egui::pos2(30.0, 30.0))],
                     ..Default::default()
                 },
-                |ui| show_node_check_tooltip(ui, &app, NodeId(0)),
+                |ui| show_node_check_tooltip(ui, &app, NodeId(0), &Default::default()),
             );
             for shape in output.shapes {
                 if let egui::Shape::Text(t) = shape.shape {
@@ -2512,6 +2649,7 @@ mod tests {
 
 #[cfg(test)]
 mod issue901_tests {
+    use super::tests::member_ratios_for_filter;
     use super::*;
     #[test]
     fn issue901_failed_provision_survives_all_filters_and_mixed_positions() {
@@ -2519,6 +2657,7 @@ mod issue901_tests {
             basis: "令65条".into(),
             detail: String::new(),
             components: vec![CheckComponent {
+                section: None,
                 kind: CheckKind::Provision,
                 ratio: 1.0000005,
                 detail: "λ=200.0001 > 法定上限200（応力度比ではありません）".into(),
@@ -2528,6 +2667,7 @@ mod issue901_tests {
             basis: String::new(),
             detail: String::new(),
             components: vec![CheckComponent {
+                section: None,
                 kind: CheckKind::Bending,
                 ratio: 0.2,
                 detail: String::new(),
@@ -2616,7 +2756,10 @@ mod issue901_tests {
         ];
         model.combinations = [1.0, -1.0]
             .into_iter()
-            .map(|factor| LoadCombination {
+            .enumerate()
+            .map(|(i, factor)| LoadCombination {
+                id: sepika_core::ids::LoadCombinationId(i as u32),
+                display_only: false,
                 name: format!("G+P+{factor}W"),
                 terms: vec![
                     (LoadCaseId(0), 1.0),
@@ -2766,6 +2909,10 @@ mod issue901_tests {
 
 #[cfg(test)]
 mod incomplete_evidence_tests {
+    use super::tests::{
+        has_unrated_positions, incomplete_joint_nodes, joint_ratios_for_filter,
+        member_ratios_for_filter,
+    };
     use super::*;
 
     fn rendered_wall_checks(
@@ -2783,8 +2930,13 @@ mod incomplete_evidence_tests {
                     draw_legend(
                         ui.painter(),
                         app,
-                        &HashMap::new(),
-                        &HashMap::new(),
+                        &app.session
+                            .core
+                            .scoped
+                            .results
+                            .as_ref()
+                            .unwrap()
+                            .envelope(Default::default(), CheckRatioFilter::Max),
                         CheckRatioFilter::Max,
                         true,
                         false,
@@ -2807,6 +2959,7 @@ mod incomplete_evidence_tests {
                 detail: String::new(),
                 components: ratio
                     .map(|ratio| CheckComponent {
+                        section: None,
                         kind: CheckKind::AxialBending,
                         ratio,
                         detail: String::new(),
@@ -2834,6 +2987,7 @@ mod incomplete_evidence_tests {
             detail: String::new(),
             components: ratio
                 .map(|ratio| CheckComponent {
+                    section: None,
                     kind: CheckKind::Bending,
                     ratio,
                     detail: String::new(),
@@ -3020,7 +3174,10 @@ mod incomplete_evidence_tests {
                 }
                 let mut app = App::default();
                 app.session.core.scoped.results = Some(crate::app::ResultsBundle {
-                    wall_checks: checks.clone(),
+                    unassigned: crate::app::FrameChecks {
+                        wall_checks: checks.clone(),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 });
                 for surface in 0..2 {
@@ -3067,12 +3224,14 @@ mod incomplete_evidence_tests {
         for invalid in [f64::NAN, f64::INFINITY, -0.5] {
             for valid in [Some(1.2), Some(0.6), None] {
                 let mut components = vec![CheckComponent {
+                    section: None,
                     kind: CheckKind::Shear,
                     ratio: invalid,
                     detail: String::new(),
                 }];
                 if let Some(ratio) = valid {
                     components.push(CheckComponent {
+                        section: None,
                         kind: CheckKind::Bending,
                         ratio,
                         detail: String::new(),
@@ -3195,7 +3354,10 @@ mod incomplete_evidence_tests {
                 assert_eq!(summary.max_ratio, valid.filter(|r| *r > 1.0));
                 let mut app = App::default();
                 app.session.core.scoped.results = Some(crate::app::ResultsBundle {
-                    wall_checks: checks.clone(),
+                    unassigned: crate::app::FrameChecks {
+                        wall_checks: checks.clone(),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 });
                 for surface in 0..2 {
@@ -3228,6 +3390,7 @@ mod incomplete_evidence_tests {
                     if partial_ng {
                         if let CheckOutcome::Checked(cr) = &mut result {
                             cr.components.push(CheckComponent {
+                                section: None,
                                 kind: CheckKind::Shear,
                                 ratio: f64::NAN,
                                 detail: String::new(),
@@ -3263,7 +3426,10 @@ mod incomplete_evidence_tests {
             assert_eq!(summary.n_walls, usize::from(count > 0));
             let mut app = App::default();
             app.session.core.scoped.results = Some(crate::app::ResultsBundle {
-                wall_checks: checks.clone(),
+                unassigned: crate::app::FrameChecks {
+                    wall_checks: checks.clone(),
+                    ..Default::default()
+                },
                 ..Default::default()
             });
             for surface in 0..2 {

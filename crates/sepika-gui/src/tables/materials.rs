@@ -523,8 +523,6 @@ pub(super) fn material_name_id(app: &App, id: sepika_core::ids::MaterialId) -> e
     egui::Id::new((
         "mat_name",
         &app.session.core.scoped.references.project,
-        &app.session.core.scoped.references.proposal,
-        format!("{:?}", app.session.studies.active),
         app.ui.scoped.material_id_revision,
         id.0,
     ))

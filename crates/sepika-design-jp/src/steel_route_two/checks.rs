@@ -41,7 +41,7 @@ impl SeismicScope {
 }
 
 /// 1 検定位置の結果と、地震組合せに該当する場合の照査範囲。
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct PositionCheck {
     /// 部材軸方向の無次元位置 (0.0=始端, 1.0=終端)。
     pub xi: f64,
@@ -107,7 +107,7 @@ fn label_joints_and_walls(report: &mut ScopedReport, scope: SeismicScope) {
 
 pub fn document_ordinary_seismic_scope(report: &mut ScopedReport, model: &Model) {
     if !model.elements.iter().any(|elem| {
-        matches!(elem.kind, ElementKind::Brace { .. })
+        matches!(elem.kind, ElementKind::Brace)
             && model.element_material(elem).is_some_and(|material| {
                 material.category == sepika_core::model::MaterialCategory::Steel
             })
@@ -125,6 +125,7 @@ pub fn apply_steel_route_two(
     mut report: MemberDesignCheckReport,
     model: &Model,
     options: &MemberDesignCheckOptions<'_>,
+    unamplified: &[(ElemId, MemberForces)],
     response: Result<SteelRouteTwoDemand, String>,
 ) -> ScopedReport {
     let checks = std::mem::take(&mut report.member_checks);
@@ -175,32 +176,47 @@ pub fn apply_steel_route_two(
             rc_beam_qd1_face_forces: &[],
             ..options.clone()
         };
-        let evaluate = |response: &[(ElemId, MemberForces)]| {
-            crate::run_member_design_checks_from_saved_response(
+        let evaluate = |forces: &[(ElemId, MemberForces)], targets| {
+            crate::member_design_check::check_route_two_members(
                 model,
-                response,
-                &[],
+                forces,
                 &route_options,
+                targets,
             )
             .map(|report| report.member_checks)
         };
-        let base = evaluate(&demand.member_forces)?;
-        let mut transferred = demand.member_forces;
-        for (id, forces) in &demand.column_transfer {
-            if let Some((_, row)) = transferred.iter_mut().find(|(elem, _)| *elem == *id) {
-                row.clone_from(forces);
+        let members = demand.factor_by_member.keys().copied().collect();
+        let base = evaluate(&demand.member_forces, &members)?;
+        let transferred = if demand.column_transfer.is_empty() {
+            Vec::new()
+        } else {
+            let columns = demand.column_transfer.iter().map(|(id, _)| *id).collect();
+            evaluate(&demand.column_transfer, &columns)?
+        };
+        let loads = sepika_solver::common::member_response::StaticMemberLoads::from_terms(
+            model,
+            options.load_terms,
+        );
+        let original: HashMap<_, _> = unamplified.iter().map(|(id, row)| (*id, row)).collect();
+        let before_amplification = |id, pos, side| {
+            let loads = loads.as_ref().ok()?;
+            let elem = model.element(id)?;
+            let left = loads
+                .recorded_section_components(elem, original.get(&id)?, pos)
+                .ok()?;
+            if side == crate::CutSide::J {
+                return Some(
+                    loads
+                        .point_load_right_forces(elem, pos, left)
+                        .ok()?
+                        .unwrap_or(left),
+                );
             }
-        }
-        let mut transferred = evaluate(&transferred)?;
-        transferred.retain(|(id, _, _)| {
-            demand
-                .column_transfer
-                .iter()
-                .any(|(column, _)| column == id)
-        });
+            Some(left)
+        };
         let mut accepted = Vec::new();
         for (rows, branch) in [(base, "階の倍率"), (transferred, "軸力伝達")] {
-            for (id, pos, outcome) in rows {
+            for (id, pos, mut outcome) in rows {
                 let Some(factor) = demand.factor_by_member.get(&id) else {
                     continue;
                 };
@@ -213,6 +229,17 @@ pub fn apply_steel_route_two(
                     "{SCOPE}。{branch}、地震成分の倍率 {factor:.4}"
                 ));
 
+                if let CheckOutcome::Checked(result) = &mut outcome {
+                    for section in result
+                        .components
+                        .iter_mut()
+                        .filter_map(|part| part.section.as_mut())
+                    {
+                        section.amplified_forces = Some(section.forces);
+                        section.forces =
+                            before_amplification(id, pos, section.side).unwrap_or([None; 6]);
+                    }
+                }
                 accepted.push((
                     id,
                     PositionCheck {

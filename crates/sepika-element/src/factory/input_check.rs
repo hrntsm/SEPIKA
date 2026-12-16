@@ -334,7 +334,7 @@ fn nonlinear_element_input_issue(
         return Some(issue);
     }
     match elem.kind {
-        ElementKind::Brace { .. } => elastic_stiffness_input_issue(elem, model).or_else(|| {
+        ElementKind::Brace => elastic_stiffness_input_issue(elem, model).or_else(|| {
             basis
                 .steel_yield_mpa(elem, model)
                 .err()
@@ -691,7 +691,7 @@ pub(crate) fn member_rebar_material_strength_issue(
 
 /// 鋼断面の線材の主材料が鉄筋またはコンクリートの場合に、部材・断面・材料を特定する。
 pub fn steel_section_primary_material_issue(data: &ElementData, model: &Model) -> Option<String> {
-    if !data.kind.is_primary_frame_support() && !matches!(data.kind, ElementKind::Brace { .. }) {
+    if !data.kind.is_primary_frame_support() && !matches!(data.kind, ElementKind::Brace) {
         return None;
     }
     let section = model.element_section(data)?;
@@ -1037,7 +1037,7 @@ pub fn elastic_stiffness_input_issue(data: &ElementData, model: &Model) -> Optio
     if let Some(reason) = steel_section_primary_material_issue(data, model) {
         return Some(reason);
     }
-    if matches!(data.kind, ElementKind::Brace { .. }) {
+    if matches!(data.kind, ElementKind::Brace) {
         return match crate::frame::truss::TrussElement::try_new(data, model) {
             Ok(member) => elastic_young_issue(data, member.e),
             Err(reason) => Some(reason),

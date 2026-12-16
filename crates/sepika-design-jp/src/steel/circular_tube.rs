@@ -97,7 +97,13 @@ pub(crate) fn diameter_thickness(sec: &Section, mat: Option<&Material>) -> Optio
             let actual = tube.diameter_thickness();
             let limit = tube.limit();
             let basis = format!("{DIAMETER_THICKNESS_BASIS}、D/t={actual:.4}、限度={limit:.4}");
-            checked(basis, CheckKind::Provision, actual / limit, String::new())
+            checked(
+                basis,
+                CheckKind::Provision,
+                actual / limit,
+                String::new(),
+                None,
+            )
         }
         Err(reason) => skipped(format!("{DIAMETER_THICKNESS_BASIS} 未算定（{reason}）")),
     })
@@ -164,12 +170,12 @@ pub(crate) fn local_buckling_checks(
         let compression = if term == LoadTerm::Short && !short_wind_or_seismic {
             skipped("円形鋼管の短期局部座屈の圧縮・曲げ照査は未算定（同じ荷重状態の風・地震荷重を確認できません）")
         } else {
-            compression_check(tube, term, compression_mpa)
+            compression_check(forces, tube, term, compression_mpa)
         };
         outcomes.push(compression);
         match shear_mpa {
             Some(tau) if tau > 0.0 => {
-                outcomes.push(shear_check(tube, term, tau, shear_buckling_length));
+                outcomes.push(shear_check(forces, tube, term, tau, shear_buckling_length));
             }
             None => outcomes.push(skipped(
                 "円形鋼管の局部座屈のせん断照査は未算定（横せん断力の成分を確認できません）",
@@ -187,7 +193,12 @@ pub(crate) fn local_buckling_checks(
     outcomes
 }
 
-fn compression_check(tube: Tube, term: LoadTerm, compression_mpa: Option<f64>) -> CheckOutcome {
+fn compression_check(
+    forces: &MemberForcesAt,
+    tube: Tube,
+    term: LoadTerm,
+    compression_mpa: Option<f64>,
+) -> CheckOutcome {
     let Some(stress_mpa) = compression_mpa else {
         return skipped("円形鋼管の局部座屈の圧縮・曲げ照査は未算定（軸力・曲げを確認できません）");
     };
@@ -201,10 +212,18 @@ fn compression_check(tube: Tube, term: LoadTerm, compression_mpa: Option<f64>) -
         CheckKind::AxialBending,
         stress_mpa.max(0.0) / allowable_mpa,
         format!("圧縮縁応力度={stress_mpa:.4}、許容値={allowable_mpa:.4} N/mm²"),
+        crate::SectionCheck::at(
+            forces,
+            crate::SectionComparison::SteelStress {
+                demand_mpa: stress_mpa.max(0.0),
+                allowable_mpa,
+            },
+        ),
     )
 }
 
 fn shear_check(
+    forces: &MemberForcesAt,
     tube: Tube,
     term: LoadTerm,
     shear_mpa: f64,
@@ -240,6 +259,7 @@ fn shear_check(
             CheckKind::Shear,
             ratio,
             detail,
+            crate::SectionCheck::at(forces,crate::SectionComparison::SteelStress { demand_mpa: shear_mpa, allowable_mpa }),
         ),
         LoadTerm::Short => skipped(format!(
             "円形鋼管の短期せん断の参考比={ratio:.4}（{basis}、{detail}）。短期のせん断局部座屈は別途照査"
@@ -247,7 +267,13 @@ fn shear_check(
     }
 }
 
-fn checked(basis: String, kind: CheckKind, ratio: f64, detail: String) -> CheckOutcome {
+fn checked(
+    basis: String,
+    kind: CheckKind,
+    ratio: f64,
+    detail: String,
+    section: Option<Box<crate::SectionCheck>>,
+) -> CheckOutcome {
     if !ratio.is_finite() {
         return skipped(format!(
             "{basis} 未算定（検定比を有限値として算定できません）"
@@ -257,6 +283,7 @@ fn checked(basis: String, kind: CheckKind, ratio: f64, detail: String) -> CheckO
         basis,
         detail: String::new(),
         components: vec![CheckComponent {
+            section,
             kind,
             ratio,
             detail,

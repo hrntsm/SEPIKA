@@ -34,19 +34,6 @@ impl App {
 
     /// 右ドック「静的解析」パネル。
     pub(crate) fn static_panel(&mut self, ui: &mut egui::Ui) {
-        if let study::Location::Proposal(s, p) = self.session.studies.active {
-            ui.label("検討作成時の条件・全荷重ケース・全組合せで計算します");
-            if ui.button("検討の計算").clicked() {
-                if let Err(reason) = self.session.start_study_calculation(s, p) {
-                    self.report_error(reason);
-                }
-            }
-            return;
-        }
-        if self.study_read_only() {
-            ui.label("計算時入力・結果は読取専用です");
-            return;
-        }
         crate::theme::panel_heading(ui, "静的解析", "条件・実行結果");
         ui.separator();
         self.analysis_status_header(ui);
@@ -123,9 +110,12 @@ impl App {
                         ui.label(egui::RichText::new("荷重組合せ").color(crate::theme::UI_MUTED));
                     }
                     for (i, combo) in self.session.core.model.combinations.iter().enumerate() {
-                        let name = &combo.name;
+                        let name = crate::app::combination_label(&self.session.core.model, combo);
                         let t = StaticTarget::Combo(i);
-                        if ui.selectable_label(target == Some(t), name).clicked() {
+                        if ui
+                            .selectable_label(target == Some(t), name.as_ref())
+                            .clicked()
+                        {
                             self.ui.scoped.analysis_target = Some(t);
                         }
                     }
@@ -243,13 +233,11 @@ impl App {
                 .iter()
                 .find(|c| c.id == id)
                 .map(|c| format!("[{}] {}", c.id.0, c.name)),
-            StaticTarget::Combo(i) => self
-                .session
-                .core
-                .model
-                .combinations
-                .get(i)
-                .map(|c| c.name.clone()),
+            StaticTarget::Combo(i) => {
+                self.session.core.model.combinations.get(i).map(|c| {
+                    crate::app::combination_label(&self.session.core.model, c).into_owned()
+                })
+            }
         }
     }
 
@@ -910,9 +898,7 @@ impl App {
                     }
                 }
             });
-            if intervals != self.session.core.model.lumped_skeleton_intervals
-                && self.study_is_main()
-            {
+            if intervals != self.session.core.model.lumped_skeleton_intervals {
                 self.apply_model_edit(Box::new(sepika_edit::SetLumpedSkeletonIntervals {
                     intervals,
                 }));

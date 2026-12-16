@@ -28,9 +28,7 @@ enum LoopKind {
 
 fn loop_kind_of(kind: &ElementKind) -> LoopKind {
     match kind {
-        ElementKind::Brace { .. } | ElementKind::Damper | ElementKind::NodalSpring => {
-            LoopKind::Axial
-        }
+        ElementKind::Brace | ElementKind::Damper | ElementKind::NodalSpring => LoopKind::Axial,
         ElementKind::Beam | ElementKind::Wall => LoopKind::Flexural,
         ElementKind::PanelZone => LoopKind::Unsupported,
     }
@@ -42,7 +40,7 @@ fn kind_label(kind: &ElementKind) -> &'static str {
         ElementKind::Beam => "梁・柱",
         ElementKind::Wall => "耐震壁",
         ElementKind::PanelZone => "パネルゾーン",
-        ElementKind::Brace { .. } => "ブレース",
+        ElementKind::Brace => "ブレース",
         ElementKind::NodalSpring => "節点ばね",
         ElementKind::Damper => "ダンパー",
     }
@@ -342,12 +340,7 @@ mod tests {
     use super::*;
     #[test]
     fn loop_kind_of_classifies_axial_and_flexural() {
-        assert!(matches!(
-            loop_kind_of(&ElementKind::Brace {
-                tension_only: false
-            }),
-            LoopKind::Axial
-        ));
+        assert!(matches!(loop_kind_of(&ElementKind::Brace), LoopKind::Axial));
         assert!(matches!(
             loop_kind_of(&ElementKind::Damper),
             LoopKind::Axial

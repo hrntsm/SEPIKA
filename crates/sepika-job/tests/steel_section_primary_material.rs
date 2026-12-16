@@ -88,6 +88,8 @@ fn cantilever(material: Material, damper_weight: bool) -> Model {
         })
         .collect(),
         combinations: vec![LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "G+P".into(),
             terms: vec![(DL, 1.0), (LoadCaseId(1), 1.0)],
         }],

@@ -297,15 +297,12 @@ impl std::ops::Deref for App {
     }
 }
 /// 画面の状態。
-///
-/// 画面の配置はモデルをまたいで引き継ぎ、選択と入力途中の値は案ごとに保持する。
 #[derive(Default)]
 pub struct UiState {
     /// 現在のモデルに紐づく画面状態。モデルを差し替えると丸ごと破棄される。
     pub scoped: UiModelScoped,
     /// モデルをまたいで持ち越す画面状態。
     pub view: UiViewState,
-    pub(crate) study: study::StudyView,
 }
 
 /// 現在のモデルに紐づく画面状態（モデル従属状態）。
@@ -623,7 +620,6 @@ pub(crate) mod panels;
 pub mod references;
 pub mod result_evidence;
 mod search;
-pub mod study;
 mod workspace;
 
 /// 保存（Windows/Linux: Ctrl+S、macOS: ⌘S）。
@@ -696,11 +692,6 @@ impl eframe::App for App {
 
 impl App {
     fn app_ui(&mut self, ui: &mut egui::Ui) {
-        if self.session.studies.running.is_some() {
-            self.poll_study_calculation();
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(100));
-        }
         if std::mem::take(&mut self.ui.scoped.search.resume_input) {
             if let Some(focus) = self.ui.scoped.search.previous_focus.take() {
                 ui.ctx().memory_mut(|memory| memory.request_focus(focus));
@@ -748,8 +739,6 @@ impl App {
         crate::story_copy_view::story_copy_window(ui.ctx(), self);
         self.region_assign_window(ui.ctx());
         self.reference_snapshot_window(ui.ctx());
-        self.study_window(ui.ctx());
-        self.study_comparison_window(ui.ctx());
         self.result_evidence_window(ui.ctx());
 
         if self.session.core.scoped.pending_save_recording.is_some() {
@@ -1039,30 +1028,14 @@ impl App {
                         .auto_shrink([false, false])
                         .show(ui, |ui| match self.ui.view.right_panel {
                             RightPanel::Inspector => self.inspector_panel(ui),
-                            RightPanel::Preparation => {
-                                ui.add_enabled_ui(self.study_is_main(), |ui| {
-                                    self.preparation_panel(ui)
-                                });
-                            }
+                            RightPanel::Preparation => self.preparation_panel(ui),
                             RightPanel::Static => self.static_panel(ui),
                             RightPanel::Eigen => {
-                                ui.add_enabled_ui(self.study_is_main(), |ui| self.eigen_panel(ui));
+                                self.eigen_panel(ui);
                             }
-                            RightPanel::Pushover => {
-                                ui.add_enabled_ui(self.study_is_main(), |ui| {
-                                    self.pushover_panel(ui)
-                                });
-                            }
-                            RightPanel::TimeHistory => {
-                                ui.add_enabled_ui(self.study_is_main(), |ui| {
-                                    self.time_history_panel(ui)
-                                });
-                            }
-                            RightPanel::LumpedMass => {
-                                ui.add_enabled_ui(self.study_is_main(), |ui| {
-                                    self.lumped_mass_analysis_panel(ui)
-                                });
-                            }
+                            RightPanel::Pushover => self.pushover_panel(ui),
+                            RightPanel::TimeHistory => self.time_history_panel(ui),
+                            RightPanel::LumpedMass => self.lumped_mass_analysis_panel(ui),
                         });
                 })
                 .response
@@ -1390,9 +1363,6 @@ pub(crate) mod linear_tests;
 
 #[cfg(test)]
 pub(crate) mod holding_adoption_tests;
-
-#[cfg(test)]
-pub(crate) mod study_input_tests;
 
 #[cfg(test)]
 pub(crate) mod steel_route_tests;
