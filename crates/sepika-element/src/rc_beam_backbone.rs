@@ -59,7 +59,7 @@ pub fn rc_beam_alpha_evaluation(
             CoreError::InvalidInput("上端引張T形にはコンクリート幾何ITが必要です".into())
         })?;
         positive("IT", it)?;
-        let i0 = b_mm * depth_mm.powi(3) / 12.0;
+        let i0 = sepika_core::section_shape::rectangle_inertia_mm4(b_mm, depth_mm);
         if !i0.is_finite() || it < i0 {
             return Err(CoreError::InvalidInput(
                 "ITは矩形梁I0以上の有限値が必要です".into(),

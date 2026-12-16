@@ -605,51 +605,31 @@ fn generate_stories_impl(
                         / node_ids.len() as f64,
                 )
             };
+            let mut horizontal_inertia = [0.0; 3];
+            let mut add_mass = |weight_n: f64, [x, y]: [f64; 2], [jx, jy, jxy]: [f64; 3]| {
+                let mi = sepika_core::units::to_internal::weight_n_to_mass(weight_n);
+                let dx = x - gx;
+                let dy = y - gy;
+                horizontal_inertia[0] += jx + mi * dy * dy;
+                horizontal_inertia[1] += jy + mi * dx * dx;
+                horizontal_inertia[2] += jxy + mi * dx * dy;
+            };
+            for n in &node_ids {
+                let [x, y, _] = model.nodes[n.index()].coord;
+                add_mass(node_mass_equiv[n.index()], [x, y], [0.0; 3]);
+            }
+            for w in wall {
+                add_mass(
+                    w.band.physical_n,
+                    w.center_xy_mm,
+                    w.horizontal_inertia_t_mm2,
+                );
+            }
             let inertia = if w_sum > 0.0 {
-                node_ids
-                    .iter()
-                    .map(|n| {
-                        let idx = n.index();
-                        let mi =
-                            sepika_core::units::to_internal::weight_n_to_mass(node_mass_equiv[idx]);
-                        let dx = model.nodes[idx].coord[0] - gx;
-                        let dy = model.nodes[idx].coord[1] - gy;
-                        mi * (dx * dx + dy * dy)
-                    })
-                    .sum::<f64>()
-                    + wall
-                        .iter()
-                        .map(|w| {
-                            w.inertia_t_mm2
-                                + w.band.physical_n / GRAVITY_MM_S2
-                                    * ((w.center_xy_mm[0] - gx).powi(2)
-                                        + (w.center_xy_mm[1] - gy).powi(2))
-                        })
-                        .sum::<f64>()
+                horizontal_inertia[0] + horizontal_inertia[1]
             } else {
                 0.0
             };
-            let mut horizontal_inertia = [0.0; 3];
-            for n in &node_ids {
-                let mi = node_mass_equiv[n.index()] / GRAVITY_MM_S2;
-                let dx = model.nodes[n.index()].coord[0] - gx;
-                let dy = model.nodes[n.index()].coord[1] - gy;
-                horizontal_inertia[0] += mi * dy * dy;
-                horizontal_inertia[1] += mi * dx * dx;
-                horizontal_inertia[2] += mi * dx * dy;
-            }
-            for w in wall {
-                let mi = w.band.physical_n / GRAVITY_MM_S2;
-                let dx = w.center_xy_mm[0] - gx;
-                let dy = w.center_xy_mm[1] - gy;
-                for (target, value) in horizontal_inertia.iter_mut().zip([
-                    w.horizontal_inertia_t_mm2[0] + mi * dy * dy,
-                    w.horizontal_inertia_t_mm2[1] + mi * dx * dx,
-                    w.horizontal_inertia_t_mm2[2] + mi * dx * dy,
-                ]) {
-                    *target += value;
-                }
-            }
             StoryDynamicMass {
                 mass_equiv_weight_n: w_sum,
                 center_xy_mm: [gx, gy],
@@ -837,7 +817,7 @@ fn generate_stories_impl(
                                 0.0
                             };
                             ratio * w.inertia_t_mm2
-                                + net / GRAVITY_MM_S2
+                                + sepika_core::units::to_internal::weight_n_to_mass(net)
                                     * ((w.center_xy_mm[0] - gx).powi(2)
                                         + (w.center_xy_mm[1] - gy).powi(2))
                         })

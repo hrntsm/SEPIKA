@@ -41,7 +41,10 @@ fn flanged_inertia(b_mm: f64, d_mm: f64, sides: &[Option<SlabFlange>; 2]) -> Res
     let centroid: f64 = rectangles.iter().map(|(w, t, z)| w * t * z).sum::<f64>() / area;
     let inertia: f64 = rectangles
         .iter()
-        .map(|(w, t, z)| w * t.powi(3) / 12.0 + w * t * (z - centroid).powi(2))
+        .map(|(w, t, z)| {
+            sepika_core::section_shape::rectangle_inertia_mm4(*w, *t)
+                + w * t * (z - centroid).powi(2)
+        })
         .sum();
     if !inertia.is_finite() || inertia <= 0.0 {
         return Err("合成断面二次モーメントが正の有限値ではありません".into());
@@ -467,7 +470,7 @@ fn slab_stiffness_factor(
     flanges: &[Option<SlabFlange>; 2],
 ) -> Result<f64, String> {
     let inertia = flanged_inertia(b_mm, d_mm, flanges)?;
-    let factor = inertia / (b_mm * d_mm.powi(3) / 12.0);
+    let factor = inertia / (sepika_core::section_shape::rectangle_inertia_mm4(b_mm, d_mm));
     if !factor.is_finite() || factor <= 0.0 {
         return Err("曲げ剛性増大率が正の有限値ではありません".into());
     }

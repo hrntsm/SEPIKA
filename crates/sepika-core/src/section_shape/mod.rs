@@ -17,6 +17,7 @@ mod geometry;
 mod label;
 mod material;
 mod properties;
+pub use properties::rectangle_inertia_mm4;
 mod rebar_size;
 mod rounded;
 mod shear;

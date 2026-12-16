@@ -201,7 +201,7 @@ impl BeamElement {
                         let aw = wall.t * lww;
                         let sign_s = if s == 0 { 1.0 } else { -1.0 };
                         let arm = d_col / 2.0 + lww / 2.0;
-                        let self_i = wall.t * lww.powi(3) / 12.0;
+                        let self_i = sepika_core::section_shape::rectangle_inertia_mm4(wall.t, lww);
                         a_add += aw;
                         if dot_ey >= dot_ez {
                             contrib_y.push((aw, sign_s * arm * dot_ey_signed, self_i));
@@ -246,7 +246,7 @@ impl BeamElement {
                     require_wall_support(wall.plate.0, "腰壁・垂れ壁", FrameSectionUse::Girder)?;
                     let aw = wall.t * hw;
                     let e_i = sign * (d_beam / 2.0 + hw / 2.0);
-                    let self_i = wall.t * hw.powi(3) / 12.0;
+                    let self_i = sepika_core::section_shape::rectangle_inertia_mm4(wall.t, hw);
                     a_add += aw;
                     contrib.push((aw, e_i, self_i));
                 }

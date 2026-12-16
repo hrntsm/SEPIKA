@@ -2,8 +2,9 @@
 use crate::state_serde::impl_material_serde;
 use crate::uniaxial::UniaxialMaterial;
 
-/// N/mm² → kgf/cm² の換算係数。
-const NMM2_TO_KGFCM2: f64 = 1.0 / 0.0980665;
+/// 1 kgf/cm² に相当する応力度 [N/mm²]。
+pub const N_PER_MM2_PER_KGF_PER_CM2: f64 = 0.0980665;
+const NMM2_TO_KGFCM2: f64 = 1.0 / N_PER_MM2_PER_KGF_PER_CM2;
 
 /// NewRC 式の圧縮包絡線（有理式）。単位: fc [N/mm²]。圧縮を正の大きさで評価する。
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -34,7 +35,7 @@ impl NewRcEnvelope {
         let sigma_cb = sigma_b;
         let a = ec_kgf * eps_c0 / sigma_cb;
         let d_coef = 1.50 - 1.71e-2 * fc;
-        let ec = ec_kgf * 0.0980665;
+        let ec = ec_kgf * N_PER_MM2_PER_KGF_PER_CM2;
         Self {
             fc,
             ec,

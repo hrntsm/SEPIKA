@@ -101,14 +101,19 @@ pub mod to_internal {
     pub fn weight_n_to_mass(w_n: f64) -> f64 {
         w_n / super::GRAVITY_MM_S2
     }
+    /// 質量 [t] を重量 [N] に換算する。
+    pub fn mass_to_weight_n(mass_t: f64) -> f64 {
+        mass_t * super::GRAVITY_MM_S2
+    }
+
     /// 単位体積重量 [kN/m³] → 質量密度 [ton/mm³]（内部単位系 N-mm-s）。
     /// 例: γRC=24.0 kN/m³ → 2.4473e-9 ton/mm³。
     pub fn mass_density_from_unit_weight_kn_m3(v: f64) -> f64 {
-        unit_weight_kn_per_m3(v) / super::GRAVITY_MM_S2
+        weight_n_to_mass(unit_weight_kn_per_m3(v))
     }
     /// 質量密度 [ton/mm³] → 単位体積重量 [kN/m³]。
     pub fn unit_weight_kn_m3_from_mass_density(v: f64) -> f64 {
-        v * super::GRAVITY_MM_S2 * 1.0e6
+        mass_to_weight_n(v) * 1.0e6
     }
 }
 

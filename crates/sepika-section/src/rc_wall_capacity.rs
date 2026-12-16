@@ -1,8 +1,7 @@
 //! RC壁の終局せん断耐力と開口低減率。
 
 use sepika_core::model::{wall_opening_ratio_r0, RcWallShearMethod};
-
-const N_PER_MM2_PER_KGF_PER_CM2: f64 = 0.0980665;
+use sepika_material::newrc::N_PER_MM2_PER_KGF_PER_CM2;
 
 /// 無開口壁のせん断ひび割れ強度 `[N]`。Fc [N/mm²]、実壁厚・柱心距離 `[mm]`。
 pub fn wall_shear_crack(fc: f64, thickness_mm: f64, wall_length_mm: f64) -> Result<f64, String> {

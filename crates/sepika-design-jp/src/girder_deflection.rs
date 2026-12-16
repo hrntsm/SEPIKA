@@ -99,7 +99,9 @@ pub(crate) fn maximum(
     let w_n_per_mm = uniform_load(model, elem, terms, span_mm)?;
     let beam = BeamElement::try_new(elem, model)?;
     let inertia_mm4 = match sec.shape.as_ref() {
-        Some(SectionShape::RcBeamRect { b, d, .. }) => b * d.powi(3) / 12.0,
+        Some(SectionShape::RcBeamRect { b, d, .. }) => {
+            sepika_core::section_shape::rectangle_inertia_mm4(*b, *d)
+        }
         _ => sec.iy,
     };
     let ei_n_mm2 = mat.young * inertia_mm4;

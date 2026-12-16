@@ -82,12 +82,8 @@ impl SectionMassProperties {
             SectionShape::SteelH { .. } | SectionShape::SteelBox { .. }
         ) {
             shape.validate_surface_radius()?;
-            let geometry = match shape.rounded_steel_properties() {
-                Ok(Some(p)) => GeometryMass {
-                    area: p.area,
-                    iy: p.iy,
-                    iz: p.iz,
-                },
+            let (area, iy, iz) = match shape.rounded_steel_properties() {
+                Ok(Some(p)) => (p.area, p.iy, p.iz),
                 Err(error)
                     if matches!(shape, SectionShape::SteelBox { corner_r: None, .. })
                         && [
@@ -104,21 +100,12 @@ impl SectionMassProperties {
                     {
                         return Err(error);
                     }
-                    GeometryMass {
-                        area: section.area,
-                        iy: section.iy,
-                        iz: section.iz,
-                    }
+                    (section.area, section.iy, section.iz)
                 }
                 Err(error) => return Err(error),
                 Ok(None) => return Err("鋼材の材料領域を解決できません".into()),
             };
-            return Ok(Self::uniform(
-                main.map_or(0.0, |m| m.density),
-                geometry.area,
-                geometry.iy,
-                geometry.iz,
-            ));
+            return Ok(Self::uniform(main.map_or(0.0, |m| m.density), area, iy, iz));
         }
 
         let properties = shaped_mass(shape, main);
@@ -809,95 +796,23 @@ impl Model {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct GeometryMass {
-    area: f64,
-    iy: f64,
-    iz: f64,
-}
-
-#[derive(Default)]
-struct WeightedMass {
-    mass_per_length: f64,
-    rotary_inertia_y_per_length: f64,
-    rotary_inertia_z_per_length: f64,
-}
-
-impl WeightedMass {
-    fn add(&mut self, density: f64, geometry: GeometryMass) {
-        self.mass_per_length += density * geometry.area.max(0.0);
-        self.rotary_inertia_y_per_length += density * geometry.iy.max(0.0);
-        self.rotary_inertia_z_per_length += density * geometry.iz.max(0.0);
-    }
-
-    fn finish(self) -> SectionMassProperties {
-        SectionMassProperties {
-            mass_per_length: self.mass_per_length,
-            rotary_inertia_y_per_length: self.rotary_inertia_y_per_length,
-            rotary_inertia_z_per_length: self.rotary_inertia_z_per_length,
-        }
-    }
-}
-
 fn shaped_mass(shape: &SectionShape, main: Option<&Material>) -> SectionMassProperties {
-    let main_density = main.map_or(0.0, |m| m.density);
-    let rc_density = concrete_density(main, ConcreteComposition::Rc);
-    let mut result = WeightedMass::default();
-
-    match shape {
-        SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
-            let gross = rectangle_geometry(*b, *d);
-            result.add(rc_density, gross);
-        }
-        SectionShape::RcColumnCircle { d, .. } => {
-            let gross = circle_geometry(*d);
-            result.add(rc_density, gross);
-        }
+    let density = match shape {
+        SectionShape::RcBeamRect { .. }
+        | SectionShape::RcColumnRect { .. }
+        | SectionShape::RcColumnCircle { .. }
+        | SectionShape::RcWall { .. }
+        | SectionShape::RcSlab { .. } => concrete_density(main, ConcreteComposition::Rc),
+        _ => main.map_or(0.0, |m| m.density),
+    };
+    let iz = match shape {
+        // 壁の質量は面外曲げ用の断面値を流用せず、幅 1 m の帯を面内方向にも評価する。
         SectionShape::RcWall { thickness, .. } => {
-            let gross = rectangle_geometry(1000.0, *thickness);
-            result.add(rc_density, gross);
+            crate::section_shape::rectangle_inertia_mm4(*thickness, 1000.0)
         }
-        SectionShape::RcSlab { .. } => {
-            result.add(
-                concrete_density(main, ConcreteComposition::Rc),
-                GeometryMass {
-                    area: shape.calc_area(),
-                    iy: shape.calc_iy(),
-                    iz: shape.calc_iz(),
-                },
-            );
-        }
-        _ => {
-            result.add(
-                main_density,
-                GeometryMass {
-                    area: shape.calc_area(),
-                    iy: shape.calc_iy(),
-                    iz: shape.calc_iz(),
-                },
-            );
-        }
-    }
-
-    result.finish()
-}
-
-fn rectangle_geometry(width: f64, depth: f64) -> GeometryMass {
-    GeometryMass {
-        area: (width * depth).max(0.0),
-        iy: (width * depth.powi(3) / 12.0).max(0.0),
-        iz: (depth * width.powi(3) / 12.0).max(0.0),
-    }
-}
-
-fn circle_geometry(dia: f64) -> GeometryMass {
-    let area = std::f64::consts::PI * dia * dia / 4.0;
-    let inertia = std::f64::consts::PI * dia.powi(4) / 64.0;
-    GeometryMass {
-        area: area.max(0.0),
-        iy: inertia.max(0.0),
-        iz: inertia.max(0.0),
-    }
+        _ => shape.calc_iz(),
+    };
+    SectionMassProperties::uniform(density, shape.calc_area(), shape.calc_iy(), iz)
 }
 
 fn concrete_density(material: Option<&Material>, composition: ConcreteComposition) -> f64 {

@@ -333,11 +333,13 @@ impl Model {
                     s.shape,
                     Some(crate::section_shape::SectionShape::RcWall { .. })
                 ) {
-                    SectionMassProperties::try_from_section(s, Some(m), None, None)?.mass_per_length
-                        / 1000.0
-                        * crate::units::GRAVITY_MM_S2
+                    crate::units::to_internal::mass_to_weight_n(
+                        SectionMassProperties::try_from_section(s, Some(m), None, None)?
+                            .mass_per_length
+                            / 1000.0,
+                    )
                 } else {
-                    t * m.density * crate::units::GRAVITY_MM_S2
+                    crate::units::to_internal::mass_to_weight_n(t * m.density)
                 };
                 (t * gamma, physical)
             }
@@ -537,7 +539,7 @@ impl WallWeight {
             ));
         }
         let mean = if m[0] > 0.0 { m[1] / m[0] } else { 0.0 };
-        let inertia = self.intensity.physical_n / crate::units::GRAVITY_MM_S2
+        let inertia = crate::units::to_internal::weight_n_to_mass(self.intensity.physical_n)
             * (m[2] - m[0] * mean * mean).max(0.0);
         let result = WallStoryWeight {
             plate: self.plate,
