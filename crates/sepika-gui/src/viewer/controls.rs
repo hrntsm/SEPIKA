@@ -20,7 +20,7 @@ pub(super) fn view_controls_with_view(
     view: &mut crate::viewer::ViewportState,
     ui: &mut egui::Ui,
     app: &mut App,
-) {
+) -> Option<Result<(), String>> {
     view.capture_result_sources(app);
     primary::primary_controls_with_view(view, ui, app);
     let sources = view.clone();
@@ -183,7 +183,8 @@ pub(super) fn view_controls_with_view(
                 );
         });
     }
-    if mode == ViewMode::CheckRatio {
+    let design = (mode == ViewMode::CheckRatio).then(|| app.require_design_input());
+    if let Some(state) = &design {
         fn checked_components(
             outcome: &sepika_design_jp::CheckOutcome,
         ) -> Option<&[sepika_design_jp::CheckComponent]> {
@@ -194,7 +195,12 @@ pub(super) fn view_controls_with_view(
         }
         use crate::app::CheckScope;
         let available_kinds = app
-            .current_design_results()
+            .session
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .filter(|_| state.is_ok())
             .map(|r| {
                 if r.check_all_combinations {
                     let scope = &mut view.check_scope;
@@ -494,6 +500,7 @@ pub(super) fn view_controls_with_view(
     view.cmq_axes = cmq_axes;
     view.check_ratio_filter = check_ratio_filter;
     app.ui.scoped.modeling_analysis = modeling_analysis;
+    design
 }
 
 #[cfg(test)]
