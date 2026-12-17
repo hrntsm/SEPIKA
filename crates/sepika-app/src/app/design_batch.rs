@@ -110,14 +110,7 @@ impl ResultsBundle {
         model: &sepika_core::model::Model,
         index: Option<usize>,
     ) -> Vec<(LoadCaseId, f64)> {
-        let id_for = |key| match key {
-            StaticCaseKey::User(id) => Some(id),
-            StaticCaseKey::Seismic(dir) => model
-                .load_cases
-                .iter()
-                .find(|case| SeismicDir::from_standard_case(case) == Some(dir))
-                .map(|case| case.id),
-        };
+        let id_for = |key: StaticCaseKey| key.recorded_id(model);
         let Some(row) = self
             .design_rows
             .get(index.unwrap_or(0))
@@ -461,6 +454,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let runs = saved_runs(&app);
+        let original = app.current_design_results().unwrap().reference_runs.clone();
         let mut combo = app.core.model.combinations[1].clone();
         combo.name = "手入力".into();
         assert!(app.apply_model_edit(Box::new(sepika_edit::AddCombination { combo })));
@@ -468,6 +462,15 @@ mod tests {
         app.run_all_design_checks();
         assert_eq!(app.current_design_results().unwrap().design_rows.len(), 5);
         let mut changed = app.core.model.combinations[4].clone();
+        let changed_key = ResultInputKey::Combo(changed.id);
+        let added_run = app
+            .current_design_results()
+            .unwrap()
+            .reference_runs
+            .iter()
+            .find(|(key, _)| key == &changed_key)
+            .unwrap()
+            .clone();
         changed.terms[2].1 = -1.;
         assert!(
             app.apply_model_edit(Box::new(sepika_edit::SetCombinationTerms {
@@ -478,6 +481,27 @@ mod tests {
         );
         app.run_design_check();
         let b = app.current_design_results().unwrap();
+        for run in original
+            .iter()
+            .filter(|(k, _)| matches!(k, ResultInputKey::Combo(_)))
+        {
+            assert!(b.reference_runs.contains(run));
+        }
+        assert!(!b.reference_runs.contains(&added_run));
+        let shared = b.unique_input(&changed_key).unwrap();
+        for (key, input) in b
+            .input_records
+            .iter()
+            .filter(|(key, _)| matches!(key, ResultInputKey::Static(_) | ResultInputKey::Combo(_)))
+        {
+            assert!(std::sync::Arc::ptr_eq(shared, input), "{key:?}");
+        }
+        let snapshot = app.calculation_snapshot(&changed_key).unwrap().1;
+        assert_eq!(snapshot.combinations.len(), 1);
+        assert_eq!(
+            snapshot.combinations[0].terms,
+            app.core.model.combinations[4].terms
+        );
         assert_eq!(
             b.design_load_terms(&app.core.model, Some(4))[2],
             (LoadCaseId(1), -1.)

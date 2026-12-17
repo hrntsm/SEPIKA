@@ -368,9 +368,9 @@ impl App {
             },
             source,
             model,
+            calculation_input: bundle.reference_digest(&kind, bytes)?,
             kind,
             run,
-            calculation_input: digest(bytes),
             contract,
         })
     }
@@ -746,9 +746,9 @@ impl App {
                 },
                 ..display
             },
+            calculation_input: bundle.reference_digest(&kind, &input.1)?,
             kind,
             run: run.1.clone(),
-            calculation_input: digest(&input.1),
             contract,
         })
     }
@@ -876,7 +876,7 @@ impl App {
             .iter()
             .find(|(key, _)| *key == reference.kind)
             .ok_or("計算時入力は取得不能です。")?;
-        if digest(bytes) != reference.calculation_input {
+        if bundle.reference_digest(&reference.kind, bytes)? != reference.calculation_input {
             return Err("計算時入力の識別が一致しません。".into());
         }
         let cfg = bundle
@@ -895,5 +895,19 @@ impl App {
                 .map(|id| bundle.check_index(id))
                 .transpose()?,
         )
+    }
+}
+
+impl super::ResultsBundle {
+    fn reference_digest(&self, key: &ResultInputKey, bytes: &[u8]) -> Result<String, String> {
+        if let ResultInputKey::Combo(id) = key {
+            let (_, combo) = self.recorded_combination(*id)?;
+            Ok(digest(
+                &bincode::serialize(&(digest(bytes), id, &combo.terms))
+                    .map_err(|e| e.to_string())?,
+            ))
+        } else {
+            Ok(digest(bytes))
+        }
     }
 }
