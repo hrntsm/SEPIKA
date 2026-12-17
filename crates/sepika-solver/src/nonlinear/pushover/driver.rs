@@ -98,7 +98,7 @@ impl SolverState {
     }
 }
 
-/// 長期荷重を先行載荷して増分解析を行う。`max_disp` は目標変位 [mm]。0 以下なら終了目標なし。
+/// 指定した長期荷重項（空ならなし）を先行載荷して増分解析を行う。`max_disp` は目標変位 [mm]。0 以下なら終了目標なし。
 pub fn pushover_analysis(
     model: &Model,
     dofmap: &DofMap,
@@ -106,6 +106,7 @@ pub fn pushover_analysis(
     dir: SeismicDir,
     max_steps: usize,
     max_disp: f64,
+    gravity_terms: &[(sepika_core::ids::LoadCaseId, f64)],
 ) -> Result<PushoverResult, String> {
     pushover_analysis_recording(
         model,
@@ -114,13 +115,13 @@ pub fn pushover_analysis(
         dir,
         max_steps,
         PushoverTarget::from_max_disp(max_disp),
-        true,
+        gravity_terms,
         DuctilityMethod::default(),
     )
 }
 
 /// `max_steps` は荷重係数 1 までの基準分割数。終了目標は [`PushoverTarget`] で指定する。
-/// `apply_long_term` が真の場合、長期荷重を水平荷重増分の前に載荷する。
+/// 検証済みの長期荷重項を先行載荷する。空なら先行載荷しない。
 #[allow(clippy::too_many_arguments)]
 pub fn pushover_analysis_recording(
     model: &Model,
@@ -129,7 +130,7 @@ pub fn pushover_analysis_recording(
     dir: SeismicDir,
     max_steps: usize,
     target: PushoverTarget,
-    apply_long_term: bool,
+    gravity_terms: &[(sepika_core::ids::LoadCaseId, f64)],
     ductility_method: DuctilityMethod,
 ) -> Result<PushoverResult, String> {
     pushover_analysis_recording_signed(
@@ -140,7 +141,7 @@ pub fn pushover_analysis_recording(
         PushoverSign::Positive,
         max_steps,
         target,
-        apply_long_term,
+        gravity_terms,
         ductility_method,
     )
     .map_err(|error| error.to_string())
@@ -156,7 +157,7 @@ pub fn pushover_analysis_recording_signed(
     sign: PushoverSign,
     max_steps: usize,
     target: PushoverTarget,
-    apply_long_term: bool,
+    gravity_terms: &[(sepika_core::ids::LoadCaseId, f64)],
     ductility_method: DuctilityMethod,
 ) -> Result<PushoverResult, PushoverError> {
     pushover_with_brittle_check(
@@ -167,7 +168,7 @@ pub fn pushover_analysis_recording_signed(
         sign,
         max_steps,
         target,
-        apply_long_term,
+        gravity_terms,
         ductility_method,
         None,
     )
@@ -195,7 +196,7 @@ pub fn pushover_with_brittle_check(
     sign: PushoverSign,
     max_steps: usize,
     target: PushoverTarget,
-    apply_long_term: bool,
+    gravity_terms: &[(sepika_core::ids::LoadCaseId, f64)],
     ductility_method: DuctilityMethod,
     check: Option<BrittleCheck>,
 ) -> Result<PushoverResult, PushoverError> {
@@ -249,12 +250,6 @@ pub fn pushover_with_brittle_check(
         sepika_element::factory::StrengthBasis::MaterialStrength,
     )
     .map_err(PushoverError::InvalidInput)?;
-    let gravity_terms = if apply_long_term {
-        sepika_core::load_combo::ultimate_gravity_terms(model)
-            .map_err(PushoverError::InvalidInput)?
-    } else {
-        Vec::new()
-    };
     let active_cases: Vec<_> = gravity_terms.iter().map(|(id, _)| *id).collect();
     sepika_element::factory::ensure_rc_beam_reference_loads(model, &active_cases)
         .map_err(PushoverError::InvalidInput)?;
@@ -268,7 +263,7 @@ pub fn pushover_with_brittle_check(
     let [ex, ey] = super::super::seismic_cases(model).map_err(PushoverError::InvalidInput)?;
     let wall_capacities = crate::nonlinear::wall_reference::resolve_with_gravity_terms(
         model,
-        &gravity_terms,
+        gravity_terms,
         StrengthBasis::MaterialStrength,
         [&ex, &ey],
     )
@@ -280,7 +275,7 @@ pub fn pushover_with_brittle_check(
     for load in &mut load_case.nodal {
         load.scale(sign.factor());
     }
-    let physical_loads = PhysicalPushoverLoads::new(model, &gravity_terms, load_case)
+    let physical_loads = PhysicalPushoverLoads::new(model, gravity_terms, load_case)
         .map_err(PushoverError::InvalidInput)?;
     let gravity_case = &physical_loads.gravity;
     let zero_axial_shear_beams = super::rc_beam_shear::zero_axial_shear_beams(
@@ -692,8 +687,8 @@ pub fn pushover_with_brittle_check(
     });
     st.rc_wall.history.selection = brittle.map(|(selection, _)| Box::new(selection.clone()));
     let mut run = recorded.run;
-    run.gravity_terms = gravity_terms;
-    run.gravity_applied = apply_long_term;
+    run.gravity_terms = gravity_terms.to_vec();
+    run.gravity_applied = !gravity_terms.is_empty();
     Ok(PushoverResult {
         target: Some(target),
         wall_capacities,

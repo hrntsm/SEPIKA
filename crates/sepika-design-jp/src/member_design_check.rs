@@ -92,6 +92,8 @@ fn saved_girder_cut(
 /// 部材断面検定オーケストレーションの実行オプション。
 #[derive(Clone, Debug, Default)]
 pub struct MemberDesignCheckOptions<'a> {
+    /// 保存応答と照合した荷重状態。部分入力では未指定。
+    pub verified_state: Option<crate::design_load::DesignLoadState>,
     /// 検定条件（長期/短期）。
     pub term: LoadTerm,
     /// 同じ保存応答の実柱面内力。RC梁の実材端検定とS仕口パネルの短期検定に使う。
@@ -676,6 +678,7 @@ pub fn run_confirmed_static_member_design_checks(
             sepika_solver::statics::analysis::ConfirmedStaticSource::Case(_) => None,
         },
         steel_beam_span_load_terms: Some(solved.effective_terms()),
+        verified_state: None,
         saved_steel_beam_load_terms: None,
         steel_beam_span_source_error: None,
         ..options.clone()
@@ -802,27 +805,36 @@ fn run_member_design_checks_impl(
 
     let steel_column_loads =
         StaticMemberLoads::from_terms(model, options.steel_beam_span_load_terms);
+    use crate::design_load::LoadAction;
+    let action = options.verified_state.map(|s| s.action);
     let short_wind_or_seismic = options.term == LoadTerm::Short
         && steel_column_loads.is_ok()
-        && options.steel_beam_span_load_terms.is_some_and(|terms| {
-            let mut factors = HashMap::<_, f64>::new();
-            for &(id, factor) in terms {
-                if model.load_case(id).is_some_and(|case| {
-                    matches!(case.kind, LoadCaseKind::Wind | LoadCaseKind::Seismic)
-                }) {
-                    *factors.entry(id).or_default() += factor;
-                }
-            }
-            factors
-                .values()
-                .any(|&factor| factor.is_finite() && factor != 0.0)
-        });
+        && action.map_or_else(
+            || {
+                options.steel_beam_span_load_terms.is_some_and(|terms| {
+                    let mut factors = HashMap::<_, f64>::new();
+                    for &(id, factor) in terms {
+                        if model.load_case(id).is_some_and(|case| {
+                            matches!(case.kind, LoadCaseKind::Wind | LoadCaseKind::Seismic)
+                        }) {
+                            *factors.entry(id).or_default() += factor;
+                        }
+                    }
+                    factors
+                        .values()
+                        .any(|&factor| factor.is_finite() && factor != 0.0)
+                })
+            },
+            |a| matches!(a, LoadAction::Seismic | LoadAction::Wind),
+        );
     // 鋼梁用の部材別照合だけでは、表示中のRC梁断面力と保存応答の一致を確認できない。
     let verified_saved_terms = options
         .steel_beam_span_load_terms
         .and(options.saved_steel_beam_load_terms);
     let rc_beam_seismic_bending = if options.term == LoadTerm::Long {
         Some(false)
+    } else if let Some(action) = action {
+        Some(action == LoadAction::Seismic)
     } else {
         solved
             .map(ConfirmedStaticResult::effective_terms)
@@ -845,17 +857,22 @@ fn run_member_design_checks_impl(
     };
     let seismic_safety_state = options.term == LoadTerm::Short
         && !options.rc_damage_control
-        && options
-            .steel_beam_span_load_terms
-            .or(options.load_terms)
-            .is_some_and(|terms| {
-                terms.iter().any(|&(id, factor)| {
-                    factor != 0.0
-                        && model
-                            .load_case(id)
-                            .is_some_and(|case| case.kind == LoadCaseKind::Seismic)
-                })
-            });
+        && action.map_or_else(
+            || {
+                options
+                    .steel_beam_span_load_terms
+                    .or(options.load_terms)
+                    .is_some_and(|terms| {
+                        terms.iter().any(|&(id, factor)| {
+                            factor != 0.0
+                                && model
+                                    .load_case(id)
+                                    .is_some_and(|case| case.kind == LoadCaseKind::Seismic)
+                        })
+                    })
+            },
+            |a| a == LoadAction::Seismic,
+        );
     let gravity_loads = StaticMemberLoads::from_terms(model, options.gravity_load_terms);
     let confirmed_without_gravity = solved.is_some_and(|response| {
         response.effective_terms().iter().all(|&(id, factor)| {
@@ -882,7 +899,9 @@ fn run_member_design_checks_impl(
         .map(|terms| StaticMemberLoads::from_terms(model, Some(terms)));
     let beam_span_loads = saved_beam_loads.as_ref().unwrap_or(&steel_column_loads);
     let confirmed_responses = solved.map(ConfirmedStaticResult::member_responses);
-    let prepared_sections = solved.is_some() || options.steel_beam_span_source_error.is_some();
+    let prepared_sections = options.verified_state.is_some()
+        || solved.is_some()
+        || options.steel_beam_span_source_error.is_some();
     let mut column_mechanism_topology = None;
     let mut member_checks: Vec<(ElemId, f64, CheckOutcome)> = Vec::new();
     let mut lateral_bracing_references = Vec::new();
@@ -2741,4 +2760,20 @@ fn run_member_design_checks_impl(
         joint_checks,
         wall_checks,
     })
+}
+
+impl<'a> MemberDesignCheckOptions<'a> {
+    /// 全構成ケースの保存応答と係数を照合した検定に用いる。
+    pub fn verified(load: &'a crate::design_load::MemberDesignLoad) -> Self {
+        let terms = load.terms.as_deref();
+        Self {
+            term: load.term,
+            verified_state: load.state.as_ref().ok().copied(),
+            load_terms: terms,
+            rc_deflection_combination: load.selected_combo_id,
+            steel_beam_span_load_terms: terms,
+            saved_steel_beam_load_terms: terms,
+            ..Self::default()
+        }
+    }
 }

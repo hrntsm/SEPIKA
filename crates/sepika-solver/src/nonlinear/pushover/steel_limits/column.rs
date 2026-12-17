@@ -761,7 +761,7 @@ mod tests {
                 SeismicDir::X,
                 20,
                 PushoverTarget::from_max_disp(1.0),
-                true,
+                &model.combinations[0].terms,
                 DuctilityMethod::default(),
             )
             .unwrap();

@@ -144,8 +144,9 @@ fn direct_input_main_rebar_invalid_strength_stops_pushover_and_hinge_view() {
         ] {
             model.materials[1].strength_factor = Some(factor);
             model.materials[1].fy = Some(fy);
-            let diagnostic = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 40, 60.0)
-                .expect_err("直接入力した主筋の不正値を診断する");
+            let diagnostic =
+                pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 40, 60.0, &[])
+                    .expect_err("直接入力した主筋の不正値を診断する");
             assert!(
                 diagnostic.contains("部材 ID 0 の主筋の材料 ID 1「直接入力主筋」"),
                 "{diagnostic}"

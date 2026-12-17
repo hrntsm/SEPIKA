@@ -104,7 +104,9 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
             index: selection,
         }));
     }
-    if let Ok(terms) = sepika_core::load_combo::ultimate_gravity_terms(&app.session.core.model) {
+    if let Ok(terms) =
+        sepika_design_jp::design_load::ultimate_gravity_terms(&app.session.core.model)
+    {
         let sources = terms
             .iter()
             .map(|(id, factor)| {

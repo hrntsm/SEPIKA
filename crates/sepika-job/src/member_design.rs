@@ -3,7 +3,7 @@
 use crate::AnalysisSettings;
 use sepika_core::ids::LoadCaseId;
 use sepika_core::model::Model;
-pub use sepika_design_jp::design_load::{DesignLoad, MemberDesignLoad, SavedSteelBeamInput};
+pub use sepika_design_jp::design_load::{DesignLoad, MemberDesignLoad};
 use sepika_design_jp::steel_route_two::{
     apply_steel_route_two, document_ordinary_seismic_scope, ScopedReport,
 };
@@ -22,7 +22,6 @@ use std::collections::HashMap;
 pub struct VerifiedFrame<'a> {
     pub selected: std::borrow::Cow<'a, StaticOnce>,
     pub cases: Vec<(LoadCaseId, &'a StaticOnce)>,
-    pub steel_beam_input: Result<SavedSteelBeamInput, String>,
 }
 
 pub enum DesignTargets {
@@ -145,28 +144,23 @@ impl DesignRun<'_> {
         let VerifiedFrame {
             selected: selected_response,
             cases,
-            steel_beam_input,
         } = frame;
         let case_response = |id| cases.iter().find(|(case, _)| *case == id).map(|(_, r)| *r);
         let member_forces = &selected_response.member_forces;
         let panel_moments = &selected_response.panel_moments;
+        let requirements = self.requirements.for_load(model, &load);
+        let load_error = &requirements.load_error;
         let sepika_design_jp::design_load::DesignRequirements {
-            load_error,
             is_seismic_combo,
             needs_frame_gravity,
-            wall_standard_seismic,
             needs_gravity,
             capture_qd1_faces,
             capture_rc_column_faces,
-        } = self.requirements.for_load(model, &load);
-        let wall_safety_settings = settings.rc_wall_safety;
-        let MemberDesignLoad {
-            term,
-            terms,
-            selected_combo_id,
             ..
-        } = load;
-        let load_terms = terms.as_deref();
+        } = requirements;
+        let wall_safety_settings = settings.rc_wall_safety;
+        let selected_combo_id = load.selected_combo_id;
+        let load_terms = load.terms.as_deref();
         let gravity_terms = load_terms
             .filter(|_| needs_gravity)
             .map_or_else(Vec::new, |terms| {
@@ -229,27 +223,12 @@ impl DesignRun<'_> {
             .as_deref()
             .filter(|_| needs_frame_gravity && load_error.is_none());
         let verified_member_load_terms = load_terms.filter(|_| load_error.is_none());
-        let steel_beam_source = load_error.is_none().then_some(steel_beam_input);
-        let saved_beam_input = steel_beam_source
-            .as_ref()
-            .and_then(|source| source.as_ref().ok());
-        let beam_source_error = steel_beam_source.as_ref().map(|source| match source {
-            Ok((_, errors)) => Ok(errors),
-            Err(reason) => Err(reason.as_str()),
-        });
         let frame_options = sepika_design_jp::MemberDesignCheckOptions {
-            term,
             rc_beam_qd1_face_forces: &selected_response.girder_column_face_forces,
             rc_beam_qd1_gravity_faces: gravity.map_or(&[], |g| g.beam.as_slice()),
             steel_panel_column_face_forces: &selected_response.steel_panel_column_face_forces,
             wall_index,
             wall_case,
-            load_terms,
-            rc_deflection_combination: selected_combo_id,
-            steel_beam_span_load_terms: verified_member_load_terms,
-            saved_steel_beam_load_terms: saved_beam_input.map(|(terms, _)| terms.as_slice()),
-            steel_beam_span_source_error: beam_source_error,
-            rc_long_term_source_error: None,
             rc_column_face_forces: &selected_response.rc_column_face_forces,
             rc_column_gravity_face_forces: gravity.map_or(&[], |g| g.column.as_slice()),
             rc_column_gravity_error,
@@ -260,38 +239,17 @@ impl DesignRun<'_> {
             gravity_load_terms: long_member_forces.map(|_| gravity_terms.as_slice()),
             q_simple_by_elem: None,
             rc_column_ductility_applicability: None,
+            ..sepika_design_jp::MemberDesignCheckOptions::verified(&load)
         };
         let prepared = self.prepared.as_ref().map_err(Clone::clone)?;
         let mut report = prepared.check_saved(member_forces, panel_moments, &frame_options)?;
-        if let Some(reason) = &load_error {
+        if let Some(reason) = load_error {
             report.skip_for_load_state(reason);
         } else if let Some(reason) = gravity_error.as_ref().filter(|_| needs_frame_gravity) {
             report.skip_missing_frame_gravity(model, reason);
         }
         if is_seismic_combo {
-            use sepika_design_jp::wall_check::WallSkipKind;
-            let wall_gravity = if let Some(reason) = load_error.as_deref() {
-                Err((WallSkipKind::InvalidInput, reason))
-            } else if verified_member_load_terms.is_none() {
-                Err((
-                    WallSkipKind::InvalidInput,
-                    "選択した地震組合せと検定断面力が一致せず、壁の地震応答を確認できません",
-                ))
-            } else if !wall_standard_seismic {
-                Err((
-                    WallSkipKind::InvalidInput,
-                    "短期安全性には自動生成した Ai 地震力 EX・EY の保存組合せが必要です",
-                ))
-            } else {
-                gravity_forces.ok_or_else(|| {
-                    (
-                        WallSkipKind::MissingResponse,
-                        gravity_error
-                            .as_deref()
-                            .unwrap_or("壁の対応する長期応答不足"),
-                    )
-                })
-            };
+            let wall_gravity = requirements.wall_gravity(gravity_forces, gravity_error.as_deref());
             report
                 .wall_checks
                 .extend(sepika_design_jp::joint_wiring::collect_wall_safety_checks(

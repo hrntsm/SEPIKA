@@ -544,7 +544,7 @@ fn analyzed() -> App {
 
 fn analyze_ultimate_gravity(app: &mut App) {
     select_frame_gravity(&mut app.core.model);
-    let terms = sepika_core::load_combo::ultimate_gravity_terms(&app.core.model)
+    let terms = sepika_design_jp::design_load::ultimate_gravity_terms(&app.core.model)
         .expect("架構用長期重力の入力契約");
     for (case, _) in terms {
         app.run_linear_static(case);
@@ -2470,7 +2470,7 @@ fn assert_steel_portal_gravity_and_panel_loads(
     panel_model.panel_zone = sepika_core::model::PanelZoneMode::Model;
     sepika_element::springs::panel_gen::apply_auto_panel_zones(&mut panel_model).unwrap();
     let initial = push.confirmed_history.as_ref().unwrap().first().unwrap();
-    let terms = sepika_core::load_combo::ultimate_gravity_terms(model).unwrap();
+    let terms = sepika_design_jp::design_load::ultimate_gravity_terms(model).unwrap();
     for id in [2, 5, 8, 11] {
         let element = panel_model.element(sepika_core::ids::ElemId(id)).unwrap();
         let beam = sepika_element::frame::beam::BeamElement::new(element, &panel_model);
@@ -4503,4 +4503,83 @@ fn required_story_shear(app: &App) -> Vec<f64> {
     )
     .unwrap()
     .qi
+}
+
+#[test]
+#[ignore = "実架構で保存応答の合成と再検定の時間を比較する"]
+fn measure_frame_composition() {
+    use sepika_solver::statics::linear::superpose_recorded_responses;
+    use std::hint::black_box;
+    use std::time::Instant;
+    let mut app = prepared();
+    app.run_static_all();
+    let results = app.current_design_results().unwrap();
+    let terms = app
+        .core
+        .model
+        .combinations
+        .iter()
+        .max_by_key(|c| c.terms.len())
+        .unwrap()
+        .terms
+        .clone();
+    let cases: Vec<_> = terms
+        .iter()
+        .map(|&(id, k)| (static_of(&app, static_case_key(&app, id)), k))
+        .collect();
+    let mut trimmed: Vec<_> = cases
+        .iter()
+        .map(|&(r, k)| {
+            let mut r = r.clone();
+            r.column_end_horizontal_forces.clear();
+            r.column_end_axial_forces.clear();
+            (r, k)
+        })
+        .collect();
+    let repeat = 100;
+    let measure = |terms: &[(&sepika_solver::statics::linear::StaticOnce, f64)]| {
+        let start = Instant::now();
+        for _ in 0..repeat {
+            black_box(superpose_recorded_responses(terms).unwrap());
+        }
+        start.elapsed() / repeat
+    };
+    let expected = superpose_recorded_responses(&cases).unwrap();
+    println!(
+        "members={} nodes={} combos={} cases={}",
+        expected.member_forces.len(),
+        expected.disp.len(),
+        results.combos.len(),
+        cases.len()
+    );
+    for i in 0..2 {
+        if i == 1 {
+            for (r, _) in &mut trimmed {
+                r.disp.clear();
+                r.story_shears = None;
+            }
+        }
+        let partial: Vec<_> = trimmed.iter().map(|(r, k)| (r, *k)).collect();
+        let actual = superpose_recorded_responses(&partial).unwrap();
+        assert_eq!(expected.member_forces, actual.member_forces);
+        assert_eq!(expected.panel_moments, actual.panel_moments);
+        for _ in 0..3 {
+            println!(
+                "full={:?} trimmed[{i}]={:?}",
+                measure(&cases),
+                measure(&partial)
+            );
+        }
+    }
+    let start = Instant::now();
+    for _ in 0..10 {
+        app.require_design_input().unwrap();
+    }
+    println!("verify={:?}", start.elapsed() / 10);
+    let start = Instant::now();
+    for _ in 0..5 {
+        app.run_all_design_checks();
+    }
+    println!("recheck={:?}", start.elapsed() / 5);
+    app.require_design_input().unwrap();
 }

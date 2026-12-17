@@ -344,7 +344,7 @@ mod tests {
                 SeismicDir::X,
                 1,
                 PushoverTarget::default(),
-                false,
+                &[],
                 DuctilityMethod::default(),
             )
             .unwrap();
@@ -384,7 +384,7 @@ mod tests {
             SeismicDir::X,
             1,
             PushoverTarget::default(),
-            false,
+            &[],
             DuctilityMethod::default(),
         )
         .unwrap_err();

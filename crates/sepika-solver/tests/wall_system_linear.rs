@@ -1616,7 +1616,7 @@ fn steel_walls_are_rejected_before_static_modal_and_incremental_analysis() {
         let reducer = Reducer::build(&model, &dofmap);
         let error = solve_eigen(&model, &dofmap, &reducer, 1).unwrap_err();
         assert!(error.to_string().contains(&reason), "{error}");
-        let error = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 1, 1.0)
+        let error = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 1, 1.0, &[])
             .err()
             .unwrap();
         assert!(error.contains(&reason), "{error}");

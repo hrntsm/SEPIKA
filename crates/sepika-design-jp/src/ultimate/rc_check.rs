@@ -1544,7 +1544,7 @@ pub fn collect_rc_ultimate_checks_with_cutoffs(
             continue;
         }
         let gravity = gravity_resolution
-            .get_or_init(|| sepika_core::load_combo::ultimate_gravity_terms(model))
+            .get_or_init(|| crate::design_load::ultimate_gravity_terms(model))
             .as_deref()
             .map_err(String::as_str);
         let diagnose =

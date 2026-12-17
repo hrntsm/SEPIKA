@@ -218,7 +218,7 @@ fn complete_static_demand<F>(
 where
     F: FnMut(sepika_core::ids::LoadCaseId) -> Result<Vec<(ElemId, MemberForces)>, String>,
 {
-    let terms = sepika_core::load_combo::ultimate_gravity_terms(model)
+    let terms = sepika_design_jp::design_load::ultimate_gravity_terms(model)
         .map_err(DemandError::configuration)?;
     let required: Vec<_> = model
         .elements

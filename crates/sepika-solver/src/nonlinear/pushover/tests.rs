@@ -20,8 +20,16 @@ fn test_pushover_single_column_forms_hinge() {
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
 
-    let result = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 20, 0.0)
-        .expect("pushover should run end-to-end");
+    let result = pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        20,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .expect("pushover should run end-to-end");
 
     assert!(
         !result.capacity_curve.is_empty(),
@@ -113,7 +121,16 @@ fn public_pushover_keeps_transverse_gravity_in_final_physical_member_response() 
     ));
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
-    let result = pushover_analysis(&model, &map, &reducer, SeismicDir::X, 2, 0.0).unwrap();
+    let result = pushover_analysis(
+        &model,
+        &map,
+        &reducer,
+        SeismicDir::X,
+        2,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .unwrap();
     assert_eq!(result.steps[0].load_factor, 0.0);
     let response = &result.member_response[0];
     assert!(
@@ -151,7 +168,16 @@ fn rc_column_records_signed_gravity_shear_and_variable_axial_force_for_the_same_
     let run = |model: &Model| {
         let map = DofMap::build(model);
         let reducer = Reducer::build(model, &map);
-        pushover_analysis(model, &map, &reducer, SeismicDir::X, 4, 0.0).unwrap()
+        pushover_analysis(
+            model,
+            &map,
+            &reducer,
+            SeismicDir::X,
+            4,
+            0.0,
+            &model.combinations[0].terms,
+        )
+        .unwrap()
     };
     let column_actions = |response: &story_response::ConfirmedStepResponse| {
         response.members[0].rc_column_actions.unwrap()
@@ -300,8 +326,16 @@ fn test_pushover_load_control_endpoint_is_mesh_independent() {
         let model = single_column_model(235.0, 80_000.0);
         let dofmap = DofMap::build(&model);
         let reducer = Reducer::build(&model, &dofmap);
-        let result = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, steps, 0.0)
-            .expect("pushover should run end-to-end");
+        let result = pushover_analysis(
+            &model,
+            &dofmap,
+            &reducer,
+            SeismicDir::X,
+            steps,
+            0.0,
+            &model.combinations[0].terms,
+        )
+        .expect("pushover should run end-to-end");
         let last = result.capacity_curve.last().unwrap();
         (last.roof_disp, last.base_shear)
     };
@@ -370,13 +404,30 @@ fn test_pushover_stops_when_concrete_strength_unset() {
 
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let err = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 10, 0.0)
-        .expect_err("Fc 未設定の RC 部材があれば解析を停止すべき");
+    let err = pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        10,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .expect_err("Fc 未設定の RC 部材があれば解析を停止すべき");
     assert!(err.contains("Fc"), "{}", err);
 
     model.materials[0].fc = Some(24.0);
     assert!(
-        pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 10, 0.0,).is_ok(),
+        pushover_analysis(
+            &model,
+            &dofmap,
+            &reducer,
+            SeismicDir::X,
+            10,
+            0.0,
+            &model.combinations[0].terms,
+        )
+        .is_ok(),
         "Fc を設定すれば解析できるべき"
     );
 }
@@ -386,7 +437,15 @@ fn test_pushover_requires_seismic_weight() {
     let model = single_column_model(235.0, 0.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 10, 0.0);
+    let result = pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        10,
+        0.0,
+        &model.combinations[0].terms,
+    );
     assert!(
         result.is_err(),
         "should error when no seismic weight defined"
@@ -409,7 +468,7 @@ fn target_qu_uses_last_permitted_lateral_step_for_each_sign() {
                 sign,
                 4,
                 target,
-                false,
+                &[],
                 DuctilityMethod::default(),
             )
             .unwrap()
@@ -544,7 +603,16 @@ fn pushover_accepts_short_nodal_spring_without_using_its_reference_direction() {
     let run = |model: &Model| {
         let dofmap = DofMap::build(model);
         let reducer = Reducer::build(model, &dofmap);
-        pushover_analysis(model, &dofmap, &reducer, SeismicDir::X, 4, 0.0).unwrap()
+        pushover_analysis(
+            model,
+            &dofmap,
+            &reducer,
+            SeismicDir::X,
+            4,
+            0.0,
+            &model.combinations[0].terms,
+        )
+        .unwrap()
     };
     let expected = run(&baseline);
     let actual = run(&short);
@@ -567,8 +635,16 @@ fn test_pushover_support_spring_affects_k_and_f_int() {
         let model = spring_column_model(kx, support_kx, weight);
         let dofmap = DofMap::build(&model);
         let reducer = Reducer::build(&model, &dofmap);
-        let result = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 4, 0.0)
-            .expect("linear spring pushover should converge every step");
+        let result = pushover_analysis(
+            &model,
+            &dofmap,
+            &reducer,
+            SeismicDir::X,
+            4,
+            0.0,
+            &model.combinations[0].terms,
+        )
+        .expect("linear spring pushover should converge every step");
         let last = result.capacity_curve.last().expect("at least one step");
         (last.roof_disp, last.base_shear)
     };
@@ -619,7 +695,7 @@ fn test_pushover_computes_member_ductility() {
         SeismicDir::X,
         20,
         PushoverTarget::from_max_disp(300.0),
-        true,
+        &model.combinations[0].terms,
         DuctilityMethod::FirstYield,
     )
     .expect("pushover should run");
@@ -647,7 +723,7 @@ fn test_pushover_ductility_method_selection_changes_reference() {
             SeismicDir::X,
             20,
             PushoverTarget::from_max_disp(0.0),
-            true,
+            &model.combinations[0].terms,
             method,
         )
         .expect("pushover should run");
@@ -1350,8 +1426,16 @@ fn test_portal_frame_column_bases_yield_before_roof_ends() {
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
 
-    let result = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 80, 0.0)
-        .expect("pushover should run end-to-end");
+    let result = pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        80,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .expect("pushover should run end-to-end");
 
     let first_steps = first_bending_yield_steps(&result.hinges);
     let left_base = first_steps[&(ElemId(0), 0)];
@@ -1387,8 +1471,16 @@ fn test_portal_frame_collapse_load() {
     model.materials[0].shear = Some(78_846.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 80, 100.0)
-        .expect("pushover should run end-to-end");
+    let result = pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        80,
+        100.0,
+        &model.combinations[0].terms,
+    )
+    .expect("pushover should run end-to-end");
     let point = column_sway_mechanism_point(&result);
     let mp_nmm = 50.0 * 100.0 * 100.0_f64.powi(2) / 4.0;
     let theory_n = 4.0 * mp_nmm / 3000.0;
@@ -1798,8 +1890,16 @@ fn ordinary_steel_pushover_does_not_use_elastic_areas_as_shear_yield_strengths()
     model.sections[0].as_z = 50.0;
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 20, 0.0)
-        .expect("pushover should run end-to-end");
+    let result = pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        20,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .expect("pushover should run end-to-end");
     assert!(result.qu > 50.0 * 235.0 / 3.0_f64.sqrt());
     assert!(result.shear_yields.is_empty());
     assert!(result.steel_design_issue.unwrap().contains("対応リスト"));
@@ -1821,8 +1921,16 @@ fn coupled_steel_cantilever_returns_confirmed_points_below_perfect_plastic_capac
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
 
-    let result = pushover_analysis(&model, &map, &reducer, SeismicDir::X, 20, 0.0)
-        .expect("耐力に達する前の釣合い点が得られる");
+    let result = pushover_analysis(
+        &model,
+        &map,
+        &reducer,
+        SeismicDir::X,
+        20,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .expect("耐力に達する前の釣合い点が得られる");
     let capacity_n =
         fy * (outer_dia.powi(3) - (outer_dia - 2.0 * thick).powi(3)) / (6.0 * length_mm);
     assert!(
@@ -1899,8 +2007,16 @@ fn coupled_steel_portal_continues_after_beam_yield_under_changing_axial_force() 
     let reducer = Reducer::build(&model, &map);
 
     for divisions in [20, 50] {
-        let result = pushover_analysis(&model, &map, &reducer, SeismicDir::X, divisions, 42.0)
-            .expect("梁が降伏した後も柱の抵抗が残る");
+        let result = pushover_analysis(
+            &model,
+            &map,
+            &reducer,
+            SeismicDir::X,
+            divisions,
+            42.0,
+            &model.combinations[0].terms,
+        )
+        .expect("梁が降伏した後も柱の抵抗が残る");
         assert_eq!(result.termination, PushoverTermination::TargetReached);
         let first_hinge = result
             .hinges
@@ -1955,7 +2071,7 @@ fn steel_h_web_shear_limit_and_out_of_scope_weak_shear_are_both_recorded() {
         SeismicDir::X,
         20,
         PushoverTarget::from_max_disp(0.0),
-        false,
+        &[],
         DuctilityMethod::default(),
     )
     .unwrap();
@@ -2010,7 +2126,16 @@ fn concrete_compression_limit_retains_confirmed_pushover_steps() {
 
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
-    let result = pushover_analysis(&model, &map, &reducer, SeismicDir::X, 20, 0.0).unwrap();
+    let result = pushover_analysis(
+        &model,
+        &map,
+        &reducer,
+        SeismicDir::X,
+        20,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .unwrap();
     let PushoverTermination::ConcreteCompressionLimit {
         load_factor,
         reason,
@@ -2053,7 +2178,7 @@ fn rc_column_shear_limit_keeps_later_pushover_response_as_reference() {
         SeismicDir::X,
         40,
         PushoverTarget::from_max_disp(0.0),
-        false,
+        &[],
         DuctilityMethod::default(),
     )
     .unwrap();
@@ -2635,7 +2760,17 @@ fn rc_rebar_strength_in_pushover_capacity_and_yield_thresholds() {
     let (mut model, rebar, b, d) = rc_hinge_model();
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let run = |model: &Model| pushover_analysis(model, &dofmap, &reducer, SeismicDir::X, 40, 60.0);
+    let run = |model: &Model| {
+        pushover_analysis(
+            model,
+            &dofmap,
+            &reducer,
+            SeismicDir::X,
+            40,
+            60.0,
+            &model.combinations[0].terms,
+        )
+    };
     let edge = rebar.edge_steel(sepika_core::rc_rebar_geom::RectEdge::Top, b, d);
 
     for (name, fy, factor, expected_fy) in [
@@ -2739,7 +2874,17 @@ fn pushover_uses_input_factor_or_one_for_custom_main_rebar() {
 
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let run = |model: &Model| pushover_analysis(model, &dofmap, &reducer, SeismicDir::X, 40, 60.0);
+    let run = |model: &Model| {
+        pushover_analysis(
+            model,
+            &dofmap,
+            &reducer,
+            SeismicDir::X,
+            40,
+            60.0,
+            &model.combinations[0].terms,
+        )
+    };
     let hinge = |model: &Model, basis, kind| {
         build_hinge_view(&model.elements[0], model, basis, kind, 0.0, 8, 8).unwrap()
     };
@@ -2899,7 +3044,17 @@ fn pushover_withholds_reference_backbone_for_concentrated_rc_beam_with_usd685() 
 
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let run = |model: &Model| pushover_analysis(model, &dofmap, &reducer, SeismicDir::X, 40, 5.0);
+    let run = |model: &Model| {
+        pushover_analysis(
+            model,
+            &dofmap,
+            &reducer,
+            SeismicDir::X,
+            40,
+            5.0,
+            &model.combinations[0].terms,
+        )
+    };
     for factor in [None, Some(1.05)] {
         model.materials[3].strength_factor = factor;
         let diagnostic = run(&model).expect_err("指定骨格の降伏モーメントを確認できません");
@@ -2918,7 +3073,17 @@ fn pushover_uses_sd345_main_rebar_strength_only_within_jis_limits() {
     let (mut model, rebar, _, _) = rc_hinge_model();
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let run = |model: &Model| pushover_analysis(model, &dofmap, &reducer, SeismicDir::X, 40, 60.0);
+    let run = |model: &Model| {
+        pushover_analysis(
+            model,
+            &dofmap,
+            &reducer,
+            SeismicDir::X,
+            40,
+            60.0,
+            &model.combinations[0].terms,
+        )
+    };
     model.materials[0].strength_factor = Some(1.2);
     model.materials[1].strength_factor = Some(1.2);
 
@@ -3001,8 +3166,16 @@ fn pushover_and_hinge_view_reject_inconsistent_sd490_main_rebar_input() {
     ] {
         model.materials[1].fy = fy;
         model.materials[1].strength_factor = factor;
-        let diagnostic = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 40, 0.0)
-            .expect_err("SD490の材料入力不備を診断する");
+        let diagnostic = pushover_analysis(
+            &model,
+            &dofmap,
+            &reducer,
+            SeismicDir::X,
+            40,
+            0.0,
+            &model.combinations[0].terms,
+        )
+        .expect_err("SD490の材料入力不備を診断する");
         assert!(diagnostic.contains("部材 ID 0 の主筋"), "{diagnostic}");
         assert!(diagnostic.contains("SD490"), "{diagnostic}");
         assert!(diagnostic.contains("490 N/mm²"), "{diagnostic}");
@@ -3066,7 +3239,16 @@ fn ai_increments_preserve_two_story_force_ratios_and_constant_gravity() {
     ];
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 4, 0.0).unwrap();
+    let result = pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        4,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .unwrap();
     assert_eq!(
         result.termination,
         PushoverTermination::LambdaCap { lambda: 1.0 }
@@ -3128,7 +3310,7 @@ fn pushover_retries_near_the_horizontal_force_limit_and_records_only_equilibrium
         SeismicDir::X,
         10,
         PushoverTarget::from_max_disp(1000.0),
-        false,
+        &[],
         DuctilityMethod::default(),
     )
     .unwrap();
@@ -3161,7 +3343,7 @@ fn pushover_extends_beyond_design_level_to_first_displacement_target() {
         SeismicDir::X,
         50,
         PushoverTarget::from_max_disp(200.0),
-        true,
+        &model.combinations[0].terms,
         DuctilityMethod::default(),
     )
     .expect("pushover should run");
@@ -3221,7 +3403,7 @@ fn test_pushover_long_term_preload_sets_initial_axial_state() {
         SeismicDir::X,
         20,
         PushoverTarget::from_max_disp(50.0),
-        true,
+        &model.combinations[0].terms,
         DuctilityMethod::default(),
     )
     .expect("pushover should run");
@@ -3267,7 +3449,7 @@ fn test_pushover_long_term_preload_sets_initial_axial_state() {
         SeismicDir::X,
         20,
         PushoverTarget::from_max_disp(50.0),
-        false,
+        &[],
         DuctilityMethod::default(),
     )
     .expect("pushover should run");
@@ -3289,7 +3471,7 @@ fn pushover_without_target_stops_at_lambda_1() {
         SeismicDir::X,
         20,
         PushoverTarget::from_max_disp(0.0),
-        true,
+        &model.combinations[0].terms,
         DuctilityMethod::default(),
     )
     .expect("pushover should run");
@@ -3405,8 +3587,16 @@ fn run_rigid_zone_pushover(rigid: f64) -> PushoverResult {
     let model = portal_frame_rigid_zone_model(235.0, 600_000.0, rigid);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 100, 0.0)
-        .expect("pushover should run end-to-end")
+    pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        100,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .expect("pushover should run end-to-end")
 }
 
 /// 系レベル V&V: 剛域つき門形フレームの 3 保証を、剛域なし・ありの 2 解析（1 fixture）
@@ -3494,7 +3684,7 @@ fn test_pushover_drift_angle_target_forms_hinge_with_stiffness_reduction() {
         SeismicDir::X,
         80,
         target,
-        true,
+        &model.combinations[0].terms,
         DuctilityMethod::default(),
     )
     .expect("pushover should run");
@@ -3562,7 +3752,7 @@ fn test_pushover_both_targets_stop_at_earlier_one() {
             max_disp: Some(100.0),
             max_drift_angle: Some(1.0 / 150.0),
         },
-        true,
+        &model.combinations[0].terms,
         DuctilityMethod::default(),
     )
     .expect("pushover should run");
@@ -3819,7 +4009,7 @@ fn rc_beam_faces_preserve_gravity_before_horizontal_steps_and_roundtrip() {
         SeismicDir::X,
         2,
         PushoverTarget::from_max_disp(0.),
-        true,
+        &model.combinations[0].terms,
         DuctilityMethod::default(),
     )
     .unwrap();
@@ -3860,7 +4050,7 @@ fn wall_pushover_reports_lambda_cap_without_claiming_drift_target() {
         SeismicDir::X,
         20,
         PushoverTarget::default(),
-        true,
+        &model.combinations[0].terms,
         DuctilityMethod::default(),
     )
     .unwrap();
@@ -3887,7 +4077,7 @@ fn test_pushover_fiber_hinge_softens_at_drift_target() {
         SeismicDir::X,
         40,
         PushoverTarget::default(),
-        true,
+        &model.combinations[0].terms,
         DuctilityMethod::default(),
     )
     .expect("fiber pushover should run");
@@ -3945,7 +4135,7 @@ fn test_pushover_wall_flexural_yield_softens() {
             max_disp: None,
             max_drift_angle: Some(1.0 / 360.0),
         },
-        true,
+        &model.combinations[0].terms,
         DuctilityMethod::default(),
     )
     .expect("細長壁の増分解析が完走すること");
@@ -3995,7 +4185,7 @@ fn test_pushover_singular_tangent_reports_dof_diagnosis() {
         PushoverSign::Positive,
         10,
         PushoverTarget::from_max_disp(50.0),
-        false,
+        &[],
         DuctilityMethod::default(),
     )
     .expect_err("特異なモデルは診断付きで停止する");
@@ -4024,7 +4214,7 @@ fn low_yield_strength_with_positive_hardening_reaches_target_in_equilibrium() {
         SeismicDir::X,
         20,
         PushoverTarget::from_max_disp(200.0),
-        false,
+        &[],
         DuctilityMethod::default(),
     )
     .expect("正の降伏後剛性を持つ低降伏応力柱は目標まで釣り合う");
@@ -4070,15 +4260,32 @@ fn pushover_standard_load_rejects_invalid_weight_and_unverified_penthouse() {
         let model = spring_column_model(1000.0, None, weight);
         let dofmap = DofMap::build(&model);
         let reducer = Reducer::build(&model, &dofmap);
-        let error =
-            pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 4, 0.0).unwrap_err();
+        let error = pushover_analysis(
+            &model,
+            &dofmap,
+            &reducer,
+            SeismicDir::X,
+            4,
+            0.0,
+            &model.combinations[0].terms,
+        )
+        .unwrap_err();
         assert!(error.contains("重量"), "{error}");
     }
     let mut model = spring_column_model(1000.0, None, 100_000.0);
     model.stories[1].level_kind = sepika_core::model::StoryLevelKind::Penthouse { k: 1.0 };
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let error = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 4, 0.0).unwrap_err();
+    let error = pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        4,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .unwrap_err();
     assert!(error.contains("未検証"), "{error}");
 }
 
@@ -4102,7 +4309,16 @@ fn pushover_standard_basement_load_preserves_hand_resultant() {
     model.elements.push(element);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 4, 0.0).unwrap();
+    let result = pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        4,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .unwrap();
     let last = result.capacity_curve.last().unwrap();
     assert!(
         (last.base_shear - 30_000.0).abs() < 1e-6,
@@ -4135,7 +4351,16 @@ fn pushover_standard_basement_load_preserves_hand_resultant() {
     }
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 4, 0.0).unwrap();
+    let result = pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        4,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .unwrap();
     // 主系統14kN＋指定Ci副系統9kN＋地下10kN。
     assert!((result.capacity_curve.last().unwrap().base_shear - 33_000.0).abs() < 1e-6);
 }
@@ -4176,19 +4401,43 @@ fn pushover_rejects_inconsistent_common_ground_from_basement_depths() {
     }
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 4, 0.0).unwrap();
+    let result = pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        4,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .unwrap();
     assert!((result.capacity_curve.last().unwrap().base_shear - 57_750.0).abs() < 1e-6);
     model.stories[1].level_kind = sepika_core::model::StoryLevelKind::Basement { depth_mm: 9000.0 };
-    assert!(
-        pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 4, 0.0,)
-            .unwrap_err()
-            .contains("GL")
-    );
+    assert!(pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        4,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .unwrap_err()
+    .contains("GL"));
     model.stories[1].level_kind = sepika_core::model::StoryLevelKind::Basement { depth_mm: 6000.0 };
     model.stories[3].elevation = Some(15_000.0);
     model.stories[4].elevation = Some(30_000.0);
     model.stories[3].structure = sepika_core::model::StoryStructure::S;
-    let result = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 4, 0.0).unwrap();
+    let result = pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        4,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .unwrap();
     assert!((result.capacity_curve.last().unwrap().base_shear - 57_250.0).abs() < 1e-6);
 }
 
@@ -4234,7 +4483,16 @@ fn checked_fiber_trial_failures_reach_public_pushover_with_element_and_phase() {
     model.elements[0].kind = kind;
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let error = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 2, 0.0).unwrap_err();
+    let error = pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        2,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .unwrap_err();
     assert!(error.contains("増分解析・荷重制御"), "{kind:?}: {error}");
     assert!(
         error.contains("ElemId(0)") && error.contains("構成則"),
@@ -4254,7 +4512,16 @@ fn public_pushover_rejects_finite_f64_responses_that_overflow_member_history() {
     model.elements[0].kind = kind;
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let error = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 2, 0.0).unwrap_err();
+    let error = pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        2,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .unwrap_err();
     println!("kind={kind:?} weight={weight:e} status=Err {error}");
     for expected in [
         "増分解析・部材履歴",
@@ -4291,7 +4558,16 @@ fn public_pushover_preserves_finite_member_history_and_step_alignment() {
     model.elements[0].kind = kind;
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 2, 0.0).unwrap();
+    let result = pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        2,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .unwrap();
     println!(
         "kind={kind:?} weight=80000 status=Ok termination={:?} history={:?}",
         result.termination, result.member_history
@@ -4349,8 +4625,16 @@ fn invalid_shear_modulus_is_a_public_pushover_input_error_before_factory_constru
                 Ok(_) => panic!("不正Gが受理された"),
                 Err(error) => error,
             };
-        let error =
-            pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 2, 0.0).unwrap_err();
+        let error = pushover_analysis(
+            &model,
+            &dofmap,
+            &reducer,
+            SeismicDir::X,
+            2,
+            0.0,
+            &model.combinations[0].terms,
+        )
+        .unwrap_err();
         assert!(error.contains(&expected), "{error}");
     }
 }
@@ -4390,7 +4674,7 @@ fn xyz_brace_public_pushover_rejects_invalid_geometry_without_panicking() {
             SeismicDir::X,
             1,
             PushoverTarget::from_max_disp(1.0),
-            false,
+            &[],
             DuctilityMethod::FirstYield,
         );
         let error = result.unwrap_err();

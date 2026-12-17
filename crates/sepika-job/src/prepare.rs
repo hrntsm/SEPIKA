@@ -110,7 +110,7 @@ fn prepared_frame_analysis(
         issues
     };
     let increment_issues = if settings.push_apply_long_term {
-        sepika_core::load_combo::ultimate_gravity_terms(&model)
+        sepika_design_jp::design_load::ultimate_gravity_terms(&model)
             .map(|terms| issues_for(&terms.into_iter().map(|(id, _)| id).collect::<Vec<_>>()))
     } else {
         Ok(Default::default())
@@ -879,7 +879,7 @@ mod tests {
             sepika_solver::statics::analysis::SeismicDir::X,
             0,
             Default::default(),
-            false,
+            &[],
             Default::default(),
         )
         .unwrap_err();

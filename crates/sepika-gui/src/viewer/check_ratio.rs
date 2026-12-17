@@ -90,6 +90,18 @@ pub(super) const NODE_MARKER_RADIUS_NG: f32 = 9.0;
 /// 節点検定のホバー判定しきい値 [px]（マーカーより少し広く取る）。
 pub(super) const NODE_HOVER_THRESHOLD: f32 = 10.0;
 
+pub(super) struct CheckView<'a> {
+    pub app: &'a App,
+    pub state: Result<(), String>,
+}
+#[cfg(test)]
+fn checked_view(app: &App) -> CheckView<'_> {
+    CheckView {
+        app,
+        state: app.require_design_input(),
+    }
+}
+
 /// ホバー位置に最も近い「検定結果を持つ節点」を返す（`(節点 index, 距離)`）。
 ///
 /// 部材のホバー判定（`pick_nearest_member`）と同じ方針で、しきい値の判定は
@@ -98,13 +110,15 @@ pub(super) const NODE_HOVER_THRESHOLD: f32 = 10.0;
 /// ホバー判定は毎フレーム走るため、検定を持つ節点は先に集合へ集めてから走査する
 /// （節点ごとに検定リストを線形探索すると O(節点数 × 検定数) になる）。
 pub(super) fn pick_nearest_checked_node(
-    app: &App,
+    view: &CheckView<'_>,
     pts: &[egui::Pos2],
     pos: egui::Pos2,
     frame_filter: super::FrameFilter,
     scope: crate::app::CheckScope,
 ) -> Option<(usize, f32)> {
-    let results = app.current_design_results()?;
+    view.state.as_ref().ok()?;
+    let app = view.app;
+    let results = app.session.core.scoped.results.as_ref()?;
     let checked: std::collections::HashSet<NodeId> = results
         .frames(scope)
         .flat_map(|(_, frame)| {
@@ -338,13 +352,14 @@ pub(super) fn build_tooltip_rows(positions: &[PositionCheck]) -> (Vec<CheckKind>
 pub(super) fn draw_check_ratio_with_view<'a>(
     view: &crate::viewer::ViewportState,
     painter: &egui::Painter,
-    app: &'a App,
+    checks: CheckView<'a>,
     model: &sepika_core::model::Model,
     pts: &[egui::Pos2],
     proj: &super::Projector<'_>,
     frame_filter: super::FrameFilter,
 ) -> Option<Envelope<'a>> {
-    if let Err(reason) = app.require_design_input() {
+    let app = checks.app;
+    if let Err(reason) = checks.state {
         painter.text(
             painter.clip_rect().min + egui::vec2(10.0, 10.0),
             egui::Align2::LEFT_TOP,
@@ -1032,7 +1047,7 @@ pub(super) fn draw_check_ratio(
     draw_check_ratio_with_view(
         &app.ui.view.viewport,
         painter,
-        app,
+        checked_view(app),
         model,
         pts,
         &proj,
@@ -1554,7 +1569,7 @@ mod tests {
             draw_check_ratio_with_view(
                 &app.ui.view.viewport,
                 ui.painter(),
-                &app,
+                checked_view(&app),
                 &app.session.core.model,
                 &pts,
                 &proj,
@@ -1654,7 +1669,7 @@ mod tests {
                     draw_check_ratio_with_view(
                         &view,
                         ui.painter(),
-                        &app,
+                        checked_view(&app),
                         &app.session.core.model,
                         &pts,
                         &proj,
@@ -1745,7 +1760,7 @@ mod tests {
         assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Text(text) if text.galley.job.text.contains("0.80"))));
         assert!(pick_nearest_checked_node(
-            &app,
+            &checked_view(&app),
             &[egui::Pos2::ZERO; 2],
             egui::Pos2::ZERO,
             Default::default(),
@@ -2154,7 +2169,7 @@ mod tests {
         ];
 
         let hit = pick_nearest_checked_node(
-            &app,
+            &checked_view(&app),
             &pts,
             egui::pos2(11.0, 0.0),
             Default::default(),
@@ -2164,7 +2179,7 @@ mod tests {
         assert_eq!(hit.0, 0, "検定を持たない節点は候補にしない");
 
         let hit = pick_nearest_checked_node(
-            &app,
+            &checked_view(&app),
             &pts,
             egui::pos2(98.0, 0.0),
             Default::default(),
@@ -2265,7 +2280,7 @@ mod tests {
                 draw_check_ratio_with_view(
                     &app.ui.view.viewport,
                     ui.painter(),
-                    &app,
+                    checked_view(&app),
                     &app.session.core.model,
                     &pts,
                     &super::super::Projector::new(
@@ -2317,7 +2332,7 @@ mod tests {
                         },
                         |ui| {
                             if let Some((hit, distance)) = pick_nearest_checked_node(
-                                &app,
+                                &checked_view(&app),
                                 &pts,
                                 ui.input(|i| i.pointer.hover_pos()).unwrap(),
                                 filter,
@@ -2393,7 +2408,7 @@ mod tests {
     fn pick_nearest_checked_node_without_results() {
         let app = App::default();
         assert!(pick_nearest_checked_node(
-            &app,
+            &checked_view(&app),
             &[egui::pos2(0.0, 0.0)],
             egui::pos2(0.0, 0.0),
             Default::default(),
@@ -2485,7 +2500,7 @@ mod tests {
         app.session.core.scoped.results = Some(results);
         app.session.certify_design_fixture();
         let hit = pick_nearest_checked_node(
-            &app,
+            &checked_view(&app),
             &[egui::pos2(10.0, 10.0); 4],
             egui::pos2(10.0, 10.0),
             Default::default(),

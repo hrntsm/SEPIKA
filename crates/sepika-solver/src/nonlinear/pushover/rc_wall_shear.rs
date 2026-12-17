@@ -909,7 +909,7 @@ mod tests {
                     sign,
                     5,
                     PushoverTarget::from_max_disp(limit),
-                    false,
+                    &[],
                     DuctilityMethod::default(),
                 )
                 .expect("壁の終局まで増分解析できる")
@@ -1027,7 +1027,7 @@ mod tests {
             sign,
             5,
             PushoverTarget::from_max_disp(500.0),
-            true,
+            &model.combinations[0].terms,
             DuctilityMethod::default(),
         )
         .unwrap();

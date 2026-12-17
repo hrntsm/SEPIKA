@@ -646,7 +646,7 @@ pub fn viewer_panel_with_view(
     }
     view.capture_result_sources(app);
     view.prepare_coordinate_edit(app);
-    controls::view_controls_with_view(view, ui, app);
+    let design = controls::view_controls_with_view(view, ui, app);
     view.prepare_coordinate_edit(app);
     let mode = view.view_mode;
     let mode_idx = view.view_mode_idx;
@@ -1174,15 +1174,23 @@ pub fn viewer_panel_with_view(
         sepika_core::model::SupportMemberId::Secondary(id) => Some(id),
         _ => None,
     });
-    let checked_node_hover =
-        if cube_hover.is_none() && mode == ViewMode::CheckRatio && design_source_matches {
-            response.hover_pos().and_then(|pos| {
-                check_ratio::pick_nearest_checked_node(app, &pts, pos, filter, view.check_scope)
-                    .filter(|&(_, d)| d <= check_ratio::NODE_HOVER_THRESHOLD)
-            })
-        } else {
-            None
-        };
+    let checks = design
+        .filter(|_| design_source_matches)
+        .map(|state| check_ratio::CheckView { app, state });
+    let checked_node_hover = if cube_hover.is_none() {
+        response.hover_pos().and_then(|pos| {
+            check_ratio::pick_nearest_checked_node(
+                checks.as_ref()?,
+                &pts,
+                pos,
+                filter,
+                view.check_scope,
+            )
+            .filter(|&(_, d)| d <= check_ratio::NODE_HOVER_THRESHOLD)
+        })
+    } else {
+        None
+    };
 
     let hovered_member = member_candidate.filter(|_| checked_node_hover.is_none());
 
@@ -1319,11 +1327,11 @@ pub fn viewer_panel_with_view(
             theme::WARN_TEXT,
         );
     }
-    if mode == ViewMode::CheckRatio && design_source_matches {
+    if let Some(checks) = checks {
         let envelope = check_ratio::draw_check_ratio_with_view(
             view,
             &painter,
-            app,
+            checks,
             &display_model,
             &pts,
             &proj,

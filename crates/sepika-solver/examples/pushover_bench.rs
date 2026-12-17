@@ -148,7 +148,7 @@ fn run_case() -> (f64, PushoverResult) {
         SeismicDir::X,
         50,
         target,
-        true,
+        &model.combinations[0].terms,
         DuctilityMethod::default(),
     )
     .expect("pushover should converge");

@@ -1,7 +1,8 @@
 use sepika_core::ids::LoadCaseId;
-use sepika_core::load_combo::{effective_combination_terms, is_gravity_combination};
+use sepika_core::load_combo::effective_combination_terms;
 use sepika_core::model::{AnalysisKind, Model};
 use sepika_core::section_shape::StandardRebar;
+use sepika_design_jp::design_load::is_gravity_combination;
 use sepika_element::factory::{build_hinge_view, StrengthBasis};
 use sepika_element::frame::beam::MemberForces;
 use sepika_job::{compute::compute_time_history, AnalysisSettings};

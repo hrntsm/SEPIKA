@@ -659,7 +659,11 @@ fn public_pushover_accepts_two_sided_panels_and_rejects_one_sided_panels() {
             sepika_solver::statics::analysis::SeismicDir::X,
             1,
             sepika_solver::nonlinear::pushover::PushoverTarget::from_max_disp(10.0),
-            gravity,
+            if gravity {
+                &model.combinations[0].terms
+            } else {
+                &[]
+            },
             Default::default(),
         );
         if upper_column {
@@ -1065,6 +1069,7 @@ fn panel_585_public_linear_and_nonlinear_reject_invalid_lower_with_joint_reason(
         sepika_solver::statics::analysis::SeismicDir::X,
         1,
         10.0,
+        &[],
     )
     .err()
     .unwrap();
@@ -1106,6 +1111,7 @@ fn panel_585_public_inputs_reject_invalid_adopted_column_area_and_axial_stiffnes
             sepika_solver::statics::analysis::SeismicDir::X,
             1,
             10.0,
+            &[],
         )
         .err()
         .unwrap();
@@ -1148,6 +1154,7 @@ fn panel_585_explicit_panel_without_column_is_not_a_successful_rigid_panel() {
         sepika_solver::statics::analysis::SeismicDir::X,
         1,
         10.0,
+        &[],
     )
     .err()
     .unwrap();
@@ -1238,7 +1245,7 @@ fn panel_728_public_entry_matrix() {
             sepika_solver::statics::analysis::SeismicDir::X,
             1,
             sepika_solver::nonlinear::pushover::PushoverTarget::from_max_disp(10.0),
-            false,
+            &[],
             Default::default(),
         );
         let data = model
@@ -1528,7 +1535,7 @@ fn beam_736_preparation_and_nonlinear_entries_return_stiffness_diagnostics() {
             sepika_solver::statics::analysis::SeismicDir::X,
             1,
             sepika_solver::nonlinear::pushover::PushoverTarget::from_max_disp(10.0),
-            false,
+            &[],
             Default::default(),
         )
         .map(|_| ());

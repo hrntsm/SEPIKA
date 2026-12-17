@@ -216,6 +216,12 @@ pub fn compute_pushover_signed(
             .push_use_drift_angle
             .then_some(1.0 / cfg.push_drift_denom.max(1.0)),
     };
+    let gravity_terms = if cfg.push_apply_long_term {
+        sepika_design_jp::design_load::ultimate_gravity_terms(&work)
+            .map_err(JobError::InvalidInput)?
+    } else {
+        Vec::new()
+    };
     let mut result = pushover_with_brittle_check(
         &work,
         &dofmap,
@@ -224,7 +230,7 @@ pub fn compute_pushover_signed(
         sign,
         cfg.push_steps,
         target,
-        cfg.push_apply_long_term,
+        &gravity_terms,
         cfg.ductility_method,
         Some(sepika_design_jp::ultimate::brittle_shear_ratios),
     )

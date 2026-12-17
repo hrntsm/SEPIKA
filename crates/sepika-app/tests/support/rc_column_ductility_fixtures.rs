@@ -26,7 +26,7 @@ fn short_column_app() -> App {
     app.run_combination(0);
     assert_eq!(
         app.selected_design_load_state().unwrap().duration,
-        sepika_core::load_combo::LoadDuration::Short
+        sepika_design_jp::design_load::LoadDuration::Short
     );
     assert!(
         app.current_design_results().is_some(),

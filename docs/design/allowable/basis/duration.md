@@ -13,6 +13,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_core::load_combo::{combination_design_state, case_design_state}`、`crates/sepika-core/src/load_combo.rs`、`sepika_job::member_design::check_members`（`crates/sepika-job/src/member_design.rs`）。
+**実装参照**：`sepika_design_jp::design_load::{combination_design_state, case_design_state}`、`crates/sepika-design-jp/src/design_load/combination.rs`、`sepika_job::member_design::check_frames`（`crates/sepika-job/src/member_design.rs`）。
 
 </div>

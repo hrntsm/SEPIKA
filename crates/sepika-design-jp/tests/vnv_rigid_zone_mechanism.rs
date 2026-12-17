@@ -157,8 +157,16 @@ fn run_pushover(rigid: f64, seismic_weight: f64, steps: usize) -> PushoverResult
     let model = portal_frame(rigid, seismic_weight);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, steps, 0.0)
-        .expect("pushover should run end-to-end")
+    pushover_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        steps,
+        0.0,
+        &sepika_design_jp::design_load::ultimate_gravity_terms(&model).unwrap(),
+    )
+    .expect("pushover should run end-to-end")
 }
 
 #[test]

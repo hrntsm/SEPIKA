@@ -544,7 +544,7 @@ pub fn build_report_csv(app: &App) -> String {
     let current = app.current_design_results();
     let design_available = current.is_some();
     {
-        use sepika_core::load_combo::{LoadAction, LoadDuration};
+        use sepika_design_jp::design_load::{LoadAction, LoadDuration};
         let detail = results.detail_key();
         let (target, key, name) = match detail {
             Some(StaticKey::Combo(index)) => {
@@ -1984,7 +1984,7 @@ mod tests {
             assert!(expected.re.is_ok());
             let results = app.core.scoped.results.as_mut().unwrap();
             let id = results.combos[0].1.id;
-            assert!(sepika_core::load_combo::is_gravity_combination(
+            assert!(sepika_design_jp::design_load::is_gravity_combination(
                 id,
                 &app.core.model
             ));

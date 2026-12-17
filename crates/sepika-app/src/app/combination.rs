@@ -130,3 +130,35 @@ impl ResultsBundle {
         &mut self.statics.0
     }
 }
+
+impl StaticCaseKey {
+    pub(super) fn recorded_id(
+        self,
+        model: &sepika_core::model::Model,
+    ) -> Option<sepika_core::ids::LoadCaseId> {
+        match self {
+            Self::User(id) => model.load_case(id).map(|c| c.id),
+            Self::Seismic(dir) => {
+                let mut rows = model.load_cases.iter().filter(|case| {
+                    sepika_solver::statics::analysis::SeismicDir::from_standard_case(case)
+                        == Some(dir)
+                });
+                let case = rows.next()?;
+                rows.next().is_none().then_some(case.id)
+            }
+        }
+    }
+}
+impl ResultsBundle {
+    pub(super) fn recorded_combination(
+        &self,
+        id: sepika_core::ids::LoadCombinationId,
+    ) -> Result<&(String, StoredCombination), String> {
+        let mut rows = self.combos.iter().filter(|(_, c)| c.id == id);
+        let row = rows.next().ok_or("選択組合せの解析結果がありません")?;
+        if rows.next().is_some() {
+            return Err("選択した荷重状態の保存解析結果が重複しています".into());
+        }
+        Ok(row)
+    }
+}

@@ -65,7 +65,7 @@ impl App {
         if self.core.scoped.staleness.results_stale || bundle.statics.is_empty() {
             return false;
         }
-        let mut checked = Vec::new();
+        let mut checked = Default::default();
         let mut available = Vec::new();
         for (key, _) in bundle.statics.iter() {
             if self
@@ -78,7 +78,11 @@ impl App {
             available.push(*key);
         }
         let model = &self.core.model;
-        let mut inputs = std::collections::HashMap::new();
+        let mut inputs: std::collections::HashMap<_, _> = checked
+            .records
+            .iter()
+            .map(|(period, bytes)| (*period, (*bytes).clone()))
+            .collect();
         let mut rows = Vec::new();
         for combo in &model.combinations {
             let id = combo.id;
@@ -109,6 +113,23 @@ impl App {
         let reference = self.input_reference();
         let bundle = self.core.scoped.results.as_mut().unwrap();
         for (row, input) in rows {
+            let key = ResultInputKey::Combo(row.id);
+            if bundle
+                .unique_input(&key)
+                .is_ok_and(|previous| **previous == *input)
+                && bundle
+                    .recorded_combination(row.id)
+                    .is_ok_and(|(_, old)| old.terms == row.terms)
+            {
+                let combo = sepika_core::load_combo::combination(&self.core.model, row.id).unwrap();
+                let (name, _) = bundle
+                    .combos
+                    .iter_mut()
+                    .find(|(_, old)| old.id == row.id)
+                    .unwrap();
+                *name = crate::app::combination_label(&self.core.model, combo).into_owned();
+                continue;
+            }
             store_combination(bundle, &self.core.model, row, input, reference.clone());
         }
         true

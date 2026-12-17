@@ -1,8 +1,8 @@
+use crate::design_load::ultimate_gravity_terms;
 use crate::design_position::nominal_design_positions;
 use crate::rc::{rc_beam_bar_stresses, rc_member_clear_span};
 use crate::MemberForcesAt;
 use sepika_core::ids::ElemId;
-use sepika_core::load_combo::ultimate_gravity_terms;
 use sepika_core::model::{ElementKind, LoadCaseKind};
 use sepika_core::section_shape::{RebarPoint, RebarSize, SectionShape};
 use sepika_solver::common::member_response::StaticMemberLoads;

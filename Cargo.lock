@@ -4569,6 +4569,7 @@ dependencies = [
  "libm",
  "num-rational",
  "num-traits",
+ "rmp-serde",
  "sepika-core",
  "sepika-element",
  "sepika-load",

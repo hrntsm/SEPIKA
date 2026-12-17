@@ -110,14 +110,7 @@ impl ResultsBundle {
         model: &sepika_core::model::Model,
         index: Option<usize>,
     ) -> Vec<(LoadCaseId, f64)> {
-        let id_for = |key| match key {
-            StaticCaseKey::User(id) => Some(id),
-            StaticCaseKey::Seismic(dir) => model
-                .load_cases
-                .iter()
-                .find(|case| SeismicDir::from_standard_case(case) == Some(dir))
-                .map(|case| case.id),
-        };
+        let id_for = |key: StaticCaseKey| key.recorded_id(model);
         let Some(row) = self
             .design_rows
             .get(index.unwrap_or(0))
@@ -200,13 +193,13 @@ mod tests {
             .collect();
         DesignCheck {
             source: DesignLoad::Combination(sepika_core::ids::LoadCombinationId(0)),
-            state: Some(sepika_core::load_combo::DesignLoadState {
+            state: Some(sepika_design_jp::design_load::DesignLoadState {
                 duration: if term == LoadTerm::Long {
-                    sepika_core::load_combo::LoadDuration::Long
+                    sepika_design_jp::design_load::LoadDuration::Long
                 } else {
-                    sepika_core::load_combo::LoadDuration::Short
+                    sepika_design_jp::design_load::LoadDuration::Short
                 },
-                action: sepika_core::load_combo::LoadAction::Gravity,
+                action: sepika_design_jp::design_load::LoadAction::Gravity,
                 combination: true,
             }),
             status: CheckStatus::Checked(FrameChecks {
@@ -253,9 +246,9 @@ mod tests {
         );
         bundle.design_rows.push(DesignCheck {
             source: DesignLoad::Combination(sepika_core::ids::LoadCombinationId(3)),
-            state: Some(sepika_core::load_combo::DesignLoadState {
-                duration: sepika_core::load_combo::LoadDuration::Long,
-                action: sepika_core::load_combo::LoadAction::Gravity,
+            state: Some(sepika_design_jp::design_load::DesignLoadState {
+                duration: sepika_design_jp::design_load::LoadDuration::Long,
+                action: sepika_design_jp::design_load::LoadAction::Gravity,
                 combination: true,
             }),
             status: CheckStatus::Failed("解析失敗".into()),
@@ -287,6 +280,21 @@ mod tests {
                 .verdict(),
             "NG"
         );
+    }
+
+    #[test]
+    fn comparisons_propagate_failed_combinations_and_known_ng() {
+        let mut missing = row("欠落", LoadTerm::Short, [0.; 3]);
+        missing.status = CheckStatus::Failed("応答不足".into());
+        let rows = [row("風", LoadTerm::Short, [0.88, 1.13, 0.74]), missing];
+        let comparisons = compare_positions(&rows, ElemId(1));
+        for (xi, expected) in [(0.0_f64, None), (0.5, Some((1.13, false)))] {
+            let pos = &comparisons[&xi.to_bits()];
+            let maximum = pos.components[&CheckKind::Bending].maximum;
+            assert_eq!(maximum.displayed(), expected);
+            assert!(maximum.incomplete);
+            assert_eq!(pos.missing, [(Some(1), Some("応答不足"))]);
+        }
     }
 
     fn portal() -> App {
@@ -446,6 +454,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let runs = saved_runs(&app);
+        let original = app.current_design_results().unwrap().reference_runs.clone();
         let mut combo = app.core.model.combinations[1].clone();
         combo.name = "手入力".into();
         assert!(app.apply_model_edit(Box::new(sepika_edit::AddCombination { combo })));
@@ -453,6 +462,15 @@ mod tests {
         app.run_all_design_checks();
         assert_eq!(app.current_design_results().unwrap().design_rows.len(), 5);
         let mut changed = app.core.model.combinations[4].clone();
+        let changed_key = ResultInputKey::Combo(changed.id);
+        let added_run = app
+            .current_design_results()
+            .unwrap()
+            .reference_runs
+            .iter()
+            .find(|(key, _)| key == &changed_key)
+            .unwrap()
+            .clone();
         changed.terms[2].1 = -1.;
         assert!(
             app.apply_model_edit(Box::new(sepika_edit::SetCombinationTerms {
@@ -463,6 +481,27 @@ mod tests {
         );
         app.run_design_check();
         let b = app.current_design_results().unwrap();
+        for run in original
+            .iter()
+            .filter(|(k, _)| matches!(k, ResultInputKey::Combo(_)))
+        {
+            assert!(b.reference_runs.contains(run));
+        }
+        assert!(!b.reference_runs.contains(&added_run));
+        let shared = b.unique_input(&changed_key).unwrap();
+        for (key, input) in b
+            .input_records
+            .iter()
+            .filter(|(key, _)| matches!(key, ResultInputKey::Static(_) | ResultInputKey::Combo(_)))
+        {
+            assert!(std::sync::Arc::ptr_eq(shared, input), "{key:?}");
+        }
+        let snapshot = app.calculation_snapshot(&changed_key).unwrap().1;
+        assert_eq!(snapshot.combinations.len(), 1);
+        assert_eq!(
+            snapshot.combinations[0].terms,
+            app.core.model.combinations[4].terms
+        );
         assert_eq!(
             b.design_load_terms(&app.core.model, Some(4))[2],
             (LoadCaseId(1), -1.)

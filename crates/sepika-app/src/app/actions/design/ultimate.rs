@@ -154,7 +154,7 @@ impl App {
             );
         }
         if run.gravity_terms
-            != sepika_core::load_combo::ultimate_gravity_terms(&self.core.model)
+            != sepika_design_jp::design_load::ultimate_gravity_terms(&self.core.model)
                 .map_err(DemandError::configuration)?
         {
             return Err(
