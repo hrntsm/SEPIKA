@@ -1,17 +1,14 @@
 //! 断面検定の対象と荷重状態。
 use crate::LoadTerm;
 use sepika_core::ids::{ElemId, LoadCaseId};
-use sepika_core::load_combo::{
-    case_design_state, effective_combination_terms, effective_design_state, DesignLoadState,
-};
+mod combination;
+pub use combination::*;
+use sepika_core::load_combo::effective_combination_terms;
 use sepika_core::model::Model;
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::analysis::SeismicDir;
 use sepika_solver::statics::linear::StaticOnce;
 use std::collections::HashMap;
-
-/// 保存時の有効荷重項と、断面力の出所を確認できなかった鋼梁ごとの理由。
-pub type SavedSteelBeamInput = (Vec<(LoadCaseId, f64)>, HashMap<ElemId, &'static str>);
 
 /// 選択した荷重ケース、地震方向または組合せID。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -26,45 +23,25 @@ impl DesignLoad {
     pub fn state(self, model: &Model) -> Result<DesignLoadState, String> {
         MemberDesignLoad::resolve(model, Ok(self), LoadTerm::Long).state
     }
+}
 
-    /// 保存応答の生成入力から荷重項を復元する。対応する地震ケースや組合せが一意でない場合はエラー。
-    pub fn saved_steel_beam_input(
-        self,
-        model: &Model,
-        recorded: &Model,
-        response: &StaticOnce,
-    ) -> Result<SavedSteelBeamInput, String> {
-        let terms = match self {
-            Self::Case(id) => vec![(id, 1.0)],
-            Self::Seismic(dir) => {
-                let mut cases = standard_cases(recorded, dir);
-                let case = cases.next().ok_or("生成入力に地震荷重ケースがありません")?;
-                if cases.next().is_some() {
-                    return Err("生成入力の地震荷重ケースが重複しています".into());
-                }
-                vec![(case.id, 1.0)]
-            }
-            Self::Combination(id) => {
-                let combo = sepika_core::load_combo::combination(recorded, id)
-                    .map_err(|e| format!("生成入力の{e}"))?;
-                effective_combination_terms(combo, &recorded.load_cases)?
-            }
-        };
-        let saved = index_member_rows(&response.member_forces);
-        let row_error = |id| match saved.get(&id) {
-            None => Some("保存結果に鋼梁の解析断面力がありません"),
-            Some(None) => Some("鋼梁の解析断面力が重複し、一意の解析応答を確認できません"),
-            Some(Some(_)) => None,
-        };
-        let errors = model
-            .elements
-            .iter()
-            .map(|elem| elem.id)
-            .filter(|&id| crate::steel::is_saved_steel_beam_target(model, id))
-            .filter_map(|id| row_error(id).map(|reason| (id, reason)))
-            .collect();
-        Ok((terms, errors))
-    }
+pub fn saved_steel_beam_errors(
+    model: &Model,
+    response: &StaticOnce,
+) -> HashMap<ElemId, &'static str> {
+    let saved = index_member_rows(&response.member_forces);
+    let row_error = |id| match saved.get(&id) {
+        None => Some("保存結果に鋼梁の解析断面力がありません"),
+        Some(None) => Some("鋼梁の解析断面力が重複し、一意の解析応答を確認できません"),
+        Some(Some(_)) => None,
+    };
+    model
+        .elements
+        .iter()
+        .map(|elem| elem.id)
+        .filter(|&id| crate::steel::is_saved_steel_beam_target(model, id))
+        .filter_map(|id| row_error(id).map(|reason| (id, reason)))
+        .collect()
 }
 
 fn standard_cases(
@@ -132,8 +109,8 @@ impl MemberDesignLoad {
             case_design_state(model.load_case(id).ok_or("荷重ケースがありません")?.kind)
         });
         let term = match state.as_ref().map(|s| s.duration) {
-            Ok(sepika_core::load_combo::LoadDuration::Long) => LoadTerm::Long,
-            Ok(sepika_core::load_combo::LoadDuration::Short) => LoadTerm::Short,
+            Ok(crate::design_load::LoadDuration::Long) => LoadTerm::Long,
+            Ok(crate::design_load::LoadDuration::Short) => LoadTerm::Short,
             Err(_) => fallback,
         };
         Self {
@@ -177,7 +154,7 @@ pub struct GravityRequirements {
 pub struct DesignRequirements {
     pub load_error: Option<String>,
     pub is_seismic_combo: bool,
-    pub wall_standard_seismic: bool,
+    wall_standard_seismic: bool,
     pub needs_frame_gravity: bool,
     pub needs_gravity: bool,
     pub capture_qd1_faces: bool,
@@ -231,16 +208,17 @@ impl GravityRequirements {
         let state = &load.state;
         let load_terms = load.terms.as_deref();
         let mut load_error = state.as_ref().err().cloned();
-        if state.as_ref().is_ok_and(|s| {
-            !s.combination && s.duration == sepika_core::load_combo::LoadDuration::Short
-        }) {
+        if state
+            .as_ref()
+            .is_ok_and(|s| !s.combination && s.duration == crate::design_load::LoadDuration::Short)
+        {
             load_error =
                 Some("単独の雪・風・地震応力です。G+Pを含む保存組合せを選択してください".into());
         }
 
-        let is_seismic_combo = state.as_ref().is_ok_and(|s| {
-            s.combination && s.action == sepika_core::load_combo::LoadAction::Seismic
-        });
+        let is_seismic_combo = state
+            .as_ref()
+            .is_ok_and(|s| s.combination && s.action == crate::design_load::LoadAction::Seismic);
         let wall_standard_seismic = is_seismic_combo
             && load_terms.is_some_and(|terms| {
                 terms.iter().any(|(id, factor)| {
@@ -268,6 +246,31 @@ impl GravityRequirements {
                 || is_seismic_combo && self.steel,
             capture_qd1_faces: needs_frame_gravity && self.beam_faces,
             capture_rc_column_faces: needs_frame_gravity && self.column_faces,
+        }
+    }
+}
+
+impl DesignRequirements {
+    pub fn wall_gravity<'a>(
+        &'a self,
+        gravity_forces: Option<&'a [(ElemId, MemberForces)]>,
+        gravity_error: Option<&'a str>,
+    ) -> Result<&'a [(ElemId, MemberForces)], (crate::wall_check::WallSkipKind, &'a str)> {
+        use crate::wall_check::WallSkipKind;
+        if let Some(reason) = self.load_error.as_deref() {
+            Err((WallSkipKind::InvalidInput, reason))
+        } else if !self.wall_standard_seismic {
+            Err((
+                WallSkipKind::InvalidInput,
+                "短期安全性には自動生成した Ai 地震力 EX・EY の保存組合せが必要です",
+            ))
+        } else {
+            gravity_forces.ok_or_else(|| {
+                (
+                    WallSkipKind::MissingResponse,
+                    gravity_error.unwrap_or("壁の対応する長期応答不足"),
+                )
+            })
         }
     }
 }

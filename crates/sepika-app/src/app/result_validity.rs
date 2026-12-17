@@ -128,7 +128,7 @@ pub(super) fn decode_bundle_input(
                 }
                 sepika_job::member_design::DesignLoad::Combination(combo.id)
                     .state(&model)
-                    .is_ok_and(|s| s.duration == sepika_core::load_combo::LoadDuration::Short)
+                    .is_ok_and(|s| s.duration == sepika_design_jp::design_load::LoadDuration::Short)
             } else {
                 short_term
             };
@@ -469,11 +469,10 @@ impl App {
                 })
                 .collect();
             let mut notices = Vec::new();
-            let mut recorded = std::collections::HashMap::new();
             for (index, key) in targets {
                 let verification = self
                     .verified_response(&key)
-                    .and_then(|r| self.saved_steel_beam_input(&key, &r, &mut recorded));
+                    .map(|r| sepika_design_jp::design_load::saved_steel_beam_errors(model, &r));
                 let bundle = self.core.scoped.results.as_mut().unwrap();
                 let frame = match index {
                     Some(i) => {
@@ -491,7 +490,7 @@ impl App {
                     .filter(|check| checked_steel_beam(check))
                 {
                     let reason = match &verification {
-                        Ok((_, errors)) => errors.get(&check.elem).copied(),
+                        Ok(errors) => errors.get(&check.elem).copied(),
                         Err(reason) => Some(reason.as_str()),
                     };
                     let Some(reason) = reason else { continue };
@@ -1019,7 +1018,7 @@ impl App {
                 let key = ResultInputKey::from(row.source);
                 seismic_combination |= row.state.is_some_and(|state| {
                     state.combination
-                        && state.action == sepika_core::load_combo::LoadAction::Seismic
+                        && state.action == sepika_design_jp::design_load::LoadAction::Seismic
                 });
                 let input = bundle.unique_input(&key).ok().map(|input| {
                     digests

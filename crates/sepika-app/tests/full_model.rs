@@ -544,7 +544,7 @@ fn analyzed() -> App {
 
 fn analyze_ultimate_gravity(app: &mut App) {
     select_frame_gravity(&mut app.core.model);
-    let terms = sepika_core::load_combo::ultimate_gravity_terms(&app.core.model)
+    let terms = sepika_design_jp::design_load::ultimate_gravity_terms(&app.core.model)
         .expect("架構用長期重力の入力契約");
     for (case, _) in terms {
         app.run_linear_static(case);
@@ -2470,7 +2470,7 @@ fn assert_steel_portal_gravity_and_panel_loads(
     panel_model.panel_zone = sepika_core::model::PanelZoneMode::Model;
     sepika_element::springs::panel_gen::apply_auto_panel_zones(&mut panel_model).unwrap();
     let initial = push.confirmed_history.as_ref().unwrap().first().unwrap();
-    let terms = sepika_core::load_combo::ultimate_gravity_terms(model).unwrap();
+    let terms = sepika_design_jp::design_load::ultimate_gravity_terms(model).unwrap();
     for id in [2, 5, 8, 11] {
         let element = panel_model.element(sepika_core::ids::ElemId(id)).unwrap();
         let beam = sepika_element::frame::beam::BeamElement::new(element, &panel_model);

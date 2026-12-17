@@ -273,7 +273,6 @@ fn design_distinguishes_current_conditions_from_ambiguous_recorded_loads() {
         name: "長期".into(),
         terms: vec![(DEAD, 1.0), (LIVE, 1.0)],
     }];
-    let response = compute_linear_static(model.clone(), DEAD).unwrap();
     let load = DesignLoad::Combination(model.combinations[0].id);
     assert_eq!(
         MemberDesignLoad::resolve(&model, Ok(load), LoadTerm::Short).term,
@@ -281,9 +280,6 @@ fn design_distinguishes_current_conditions_from_ambiguous_recorded_loads() {
     );
     let mut recorded = model.clone();
     recorded.combinations.push(recorded.combinations[0].clone());
-    assert!(load
-        .saved_steel_beam_input(&model, &recorded, &response)
-        .is_err_and(|e| e.contains("生成入力の荷重組合せ ID 0 が重複")));
     assert!(load
         .state(&recorded)
         .is_err_and(|e| e.contains("ID 0 が重複")));

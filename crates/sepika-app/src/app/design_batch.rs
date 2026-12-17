@@ -200,13 +200,13 @@ mod tests {
             .collect();
         DesignCheck {
             source: DesignLoad::Combination(sepika_core::ids::LoadCombinationId(0)),
-            state: Some(sepika_core::load_combo::DesignLoadState {
+            state: Some(sepika_design_jp::design_load::DesignLoadState {
                 duration: if term == LoadTerm::Long {
-                    sepika_core::load_combo::LoadDuration::Long
+                    sepika_design_jp::design_load::LoadDuration::Long
                 } else {
-                    sepika_core::load_combo::LoadDuration::Short
+                    sepika_design_jp::design_load::LoadDuration::Short
                 },
-                action: sepika_core::load_combo::LoadAction::Gravity,
+                action: sepika_design_jp::design_load::LoadAction::Gravity,
                 combination: true,
             }),
             status: CheckStatus::Checked(FrameChecks {
@@ -253,9 +253,9 @@ mod tests {
         );
         bundle.design_rows.push(DesignCheck {
             source: DesignLoad::Combination(sepika_core::ids::LoadCombinationId(3)),
-            state: Some(sepika_core::load_combo::DesignLoadState {
-                duration: sepika_core::load_combo::LoadDuration::Long,
-                action: sepika_core::load_combo::LoadAction::Gravity,
+            state: Some(sepika_design_jp::design_load::DesignLoadState {
+                duration: sepika_design_jp::design_load::LoadDuration::Long,
+                action: sepika_design_jp::design_load::LoadAction::Gravity,
                 combination: true,
             }),
             status: CheckStatus::Failed("解析失敗".into()),

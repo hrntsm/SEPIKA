@@ -6,9 +6,9 @@ pub use checks::{
 
 use std::collections::{HashMap, HashSet};
 
+use crate::design_load::{effective_design_state, LoadAction};
 use sepika_core::dof::Dof;
 use sepika_core::ids::{ElemId, LoadCaseId, NodeId, StoryId};
-use sepika_core::load_combo::{effective_design_state, LoadAction};
 use sepika_core::model::{
     standard_seismic_case_axis, ElementData, ElementKind, FrameSectionUse, Layer, LoadCase,
     LoadCaseKind, Model, StoryLevelKind,

@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 
+use crate::design_load::LoadDuration;
 use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::dof::Dof;
 use sepika_core::face_distance::girder_column_faces;
 use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
-use sepika_core::load_combo::{self, LoadDuration};
+use sepika_core::load_combo;
 use sepika_core::model::{
     Constraint, ElementData, ElementKind, EndCondition, FrameSectionUse, Model, PlateAssignment,
 };
@@ -158,7 +159,8 @@ fn confirmed_combination_loads<'a>(
 ) -> Result<StaticMemberLoads<'a>, String> {
     let combination = load_combo::combination(model, combination_id)?;
     let terms = load_combo::effective_combination_terms(combination, &model.load_cases)?;
-    if load_combo::effective_design_state(&terms, &model.load_cases)?.duration != LoadDuration::Long
+    if crate::design_load::effective_design_state(&terms, &model.load_cases)?.duration
+        != LoadDuration::Long
     {
         return Err("選択した荷重組合せは長期ではありません".into());
     }

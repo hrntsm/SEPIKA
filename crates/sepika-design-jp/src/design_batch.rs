@@ -49,7 +49,7 @@ pub struct FrameChecks {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DesignCheck {
     pub source: DesignLoad,
-    pub state: Option<sepika_core::load_combo::DesignLoadState>,
+    pub state: Option<crate::design_load::DesignLoadState>,
     pub status: CheckStatus,
 }
 
@@ -76,7 +76,7 @@ impl DesignCheck {
     }
 
     pub fn term(&self) -> Option<LoadTerm> {
-        use sepika_core::load_combo::LoadDuration;
+        use crate::design_load::LoadDuration;
         Some(match self.state?.duration {
             LoadDuration::Long => LoadTerm::Long,
             LoadDuration::Short => LoadTerm::Short,

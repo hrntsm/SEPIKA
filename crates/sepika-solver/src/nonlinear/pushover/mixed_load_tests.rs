@@ -213,7 +213,16 @@ fn mixed_gravity_and_confirmed_pushover_keep_all_member_load_paths_consistent() 
     close(recorded.member_history_steps[0][3].mz_i.abs() as f64, 0.);
     close(recorded.member_history_steps[0][3].mz_j.abs() as f64, 0.);
     close(recorded.member_history_steps[0][6].n as f64, -2000.);
-    let error = pushover_analysis(&model, &map, &reducer, SeismicDir::X, 1, 0.).unwrap_err();
+    let error = pushover_analysis(
+        &model,
+        &map,
+        &reducer,
+        SeismicDir::X,
+        1,
+        0.,
+        &model.combinations[0].terms,
+    )
+    .unwrap_err();
     assert!(
         error.contains("壁 ID 0")
             && error.contains("部材 ID 3")
@@ -240,6 +249,7 @@ fn mixed_gravity_and_confirmed_pushover_keep_all_member_load_paths_consistent() 
         SeismicDir::X,
         1,
         0.,
+        &axial_model.combinations[0].terms,
     )
     .unwrap();
     assert_eq!(result.steps[0].load_factor, 0.);

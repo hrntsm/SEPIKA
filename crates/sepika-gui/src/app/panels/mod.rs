@@ -209,8 +209,8 @@ impl App {
                 match self.selected_design_load_state() {
                     Ok(state) => {
                         let term = match state.duration {
-                            sepika_core::load_combo::LoadDuration::Long => "長期",
-                            sepika_core::load_combo::LoadDuration::Short => "短期",
+                            sepika_design_jp::design_load::LoadDuration::Long => "長期",
+                            sepika_design_jp::design_load::LoadDuration::Short => "短期",
                         };
                         let scope = if state.combination {
                             "組合せ"

@@ -50,5 +50,5 @@ pub fn select_frame_gravity(model: &mut Model) {
             model.combinations.len() - 1
         });
     model.ultimate_gravity_combination = Some(index);
-    sepika_core::load_combo::ultimate_gravity_terms(model).expect("架構用長期重力の入力契約");
+    sepika_design_jp::design_load::ultimate_gravity_terms(model).expect("架構用長期重力の入力契約");
 }

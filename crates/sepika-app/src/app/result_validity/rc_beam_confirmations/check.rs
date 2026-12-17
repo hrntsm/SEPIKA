@@ -126,7 +126,7 @@ impl App {
             return Err("解析の入力・方向・符号を現在のモデルと照合できません".into());
         }
         let model = &self.core.model;
-        let terms = sepika_core::load_combo::ultimate_gravity_terms(model)?;
+        let terms = sepika_design_jp::design_load::ultimate_gravity_terms(model)?;
         if !identity.gravity_applied || identity.gravity_terms != terms || terms.is_empty() {
             return Err("初期重力と選択中の長期架構用組合せが一致しません".into());
         }
