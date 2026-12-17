@@ -1069,7 +1069,7 @@ fn panel_585_public_linear_and_nonlinear_reject_invalid_lower_with_joint_reason(
         sepika_solver::statics::analysis::SeismicDir::X,
         1,
         10.0,
-        &model.combinations[0].terms,
+        &[],
     )
     .err()
     .unwrap();
@@ -1111,7 +1111,7 @@ fn panel_585_public_inputs_reject_invalid_adopted_column_area_and_axial_stiffnes
             sepika_solver::statics::analysis::SeismicDir::X,
             1,
             10.0,
-            &model.combinations[0].terms,
+            &[],
         )
         .err()
         .unwrap();
@@ -1154,7 +1154,7 @@ fn panel_585_explicit_panel_without_column_is_not_a_successful_rigid_panel() {
         sepika_solver::statics::analysis::SeismicDir::X,
         1,
         10.0,
-        &model.combinations[0].terms,
+        &[],
     )
     .err()
     .unwrap();

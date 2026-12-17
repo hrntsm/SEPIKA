@@ -422,7 +422,7 @@ fn public_dynamic_and_pushover_entries_reject_direction_before_early_returns() {
                         SeismicDir::X,
                         1,
                         1.0,
-                        &model.combinations[0].terms,
+                        &[],
                     ) else {
                         panic!("増分解析は長期載荷前に拒否する");
                     };

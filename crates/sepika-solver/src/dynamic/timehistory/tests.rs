@@ -1369,7 +1369,7 @@ fn rc_reference_actual_entries_use_material_strength_for_pushover_and_nominal_fo
             crate::statics::analysis::SeismicDir::X,
             2,
             0.0,
-            &model.combinations[0].terms,
+            &[],
         )
         .unwrap_err();
         assert!(

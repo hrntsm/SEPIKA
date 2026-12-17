@@ -267,16 +267,8 @@ fn 鋼断面と主材料の区分不一致は自重方式とfyによらず診断
             let dofmap = DofMap::build(&model);
             let reducer = Reducer::build(&model, &dofmap);
             assert_material_mismatch(
-                &pushover_analysis(
-                    &model,
-                    &dofmap,
-                    &reducer,
-                    SeismicDir::X,
-                    24,
-                    5.0,
-                    &sepika_design_jp::design_load::ultimate_gravity_terms(&model).unwrap(),
-                )
-                .unwrap_err(),
+                &pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 24, 5.0, &[])
+                    .unwrap_err(),
                 &material,
             );
 
