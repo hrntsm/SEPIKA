@@ -325,6 +325,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0260](0260-single-project-model.md) | accepted | 設計案比較を廃止し、プロジェクトごとに一つの編集モデルを扱う |
 | [0261](0261-design-execution.md) | accepted | 荷重組合せIDで保存応答と架構検定を対応付ける |
 | [0262](0262-section-selection-and-reuse.md) | accepted | 検定項目ごとに切断側を採用し、組合せの編集とケースの再解析を分ける |
+| [0263](0263-verified-loads.md) | accepted | 検定用の荷重状態を一度判定し、静的解析入力を組合せ間で共有する |
 
 ## 規約
 

@@ -43,14 +43,14 @@ GUI がファイルを選び、`sepika-app` が[波形の取り込み](../crates
 [レポートの保存](../crates/sepika-app/src/app/actions/io.rs)を管理します。
 [波形ファイルの読み込み](../crates/sepika-io/src/wave_library.rs)では、立体と質点系のいずれも同じ読み込みで得た本文と SHA-256 を使います。
 
-静的解析から最大検定比までの責務は [ADR 0261](adr/0261-design-execution.md) に従います。
+静的解析から最大検定比までの責務は [ADR 0261](adr/0261-design-execution.md) と [ADR 0263](adr/0263-verified-loads.md) に従います。
 
 | 担当 | 入力と出力 |
 | --- | --- |
 | [core](../crates/sepika-core/src/load_combo.rs) | モデルに荷重組合せIDと入力した項を保持し、同じ荷重ケースを参照する係数をまとめる |
 | [solver](../crates/sepika-solver/src/statics/linear/mod.rs) | 荷重ケースごとの応答を求め、指定された係数で応答を重ね合わせる |
 | [job](../crates/sepika-job/src/member_design.rs) | 個別・全組合せの実行順序を管理し、壁展開、検定用の部材情報と共通の重力応答を一回の実行内で再利用する |
-| [design-jp](../crates/sepika-design-jp/src/design_batch.rs) | [荷重状態](../crates/sepika-design-jp/src/design_load.rs)に応じて各位置を検定し、対象・位置・項目ごとに最大検定比と出所を求める |
+| [design-jp](../crates/sepika-design-jp/src/design_batch.rs) | [標準組合せ](../crates/sepika-design-jp/src/design_load/standard.rs)を生成し、[荷重状態](../crates/sepika-design-jp/src/design_load.rs)と増分解析の長期重力条件を判定する。各位置を検定し、対象・位置・項目ごとに最大検定比と出所を求める |
 | [app](../crates/sepika-app/src/app/actions/design/check.rs) | 保存応答、生成入力、実効係数を照合し、検定対象と応力図の表示対象を管理する。CSV は検定比図と同じ集約結果を使う |
 | gui・io | GUI は範囲の選択と結果の表示、IO はプロジェクトの読み書きを担う |
 
