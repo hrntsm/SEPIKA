@@ -357,55 +357,13 @@ impl App {
         self.sync_prepared_model(true);
     }
 
-    /// 荷重ケースから標準組合せを生成し、undo 可能に一括追加する
-    /// （`sepika_core::load_combo::standard_combinations`・`AddCombination` を使用）。
-    ///
-    /// 固定（Dead）・積載（Live）・積雪（Snow）は種別の先頭 1 件を用いる。
-    /// 地震は、準備計算が自動生成する標準ケース名（`EX`/`EY`）で方向を判別する
-    /// （種別だけでは X・Y を区別できない）。標準名のケースがなければ割り当てない
-    /// （方向不明の地震ケースを機械的に EX とみなさない）。
-    ///
-    /// 風荷重は算定・生成の対象外のため、暴風の組合せは生成しない。
-    ///
-    /// Dead/Live のいずれかが見つからない場合は組合せを生成せず `last_error` を設定する。
+    /// 各荷重種別の先頭と標準名の地震ケースで標準組合せを追加する。
     pub fn auto_generate_combinations_action(&mut self) {
-        use sepika_core::model::{LoadCaseKind, EX_CASE_NAME, EY_CASE_NAME};
-
         self.core.scoped.last_error = None;
-        self.core.scoped.combo_error = None;
-        let find_first = |kind: LoadCaseKind| {
-            self.core
-                .model
-                .load_cases
-                .iter()
-                .find(|lc| lc.kind == kind)
-                .map(|lc| lc.id)
-        };
-        let find_named = |name: &str, kind: LoadCaseKind| {
-            self.core
-                .model
-                .load_cases
-                .iter()
-                .find(|lc| lc.name == name && lc.kind == kind)
-                .map(|lc| lc.id)
-        };
-        let Some(dl) = find_first(LoadCaseKind::Dead) else {
-            self.report_combo_error("種別「固定荷重」の荷重ケースが見つかりません");
-            return;
-        };
-        let Some(ll) = find_first(LoadCaseKind::Live) else {
-            self.report_combo_error("種別「積載荷重(架構用)」の荷重ケースが見つかりません");
-            return;
-        };
-        let snow = find_first(LoadCaseKind::Snow);
-
-        self.generate_combinations(
-            dl,
-            ll,
-            find_named(EX_CASE_NAME, LoadCaseKind::Seismic),
-            find_named(EY_CASE_NAME, LoadCaseKind::Seismic),
-            snow,
-        );
+        match sepika_design_jp::design_load::ComboInput::from_cases(&self.core.model.load_cases) {
+            Ok(input) => self.add_standard_combinations(input),
+            Err(reason) => self.report_combo_error(reason),
+        }
     }
 
     /// 選択した荷重ケースと現在の積雪条件から標準組合せを追加する。
@@ -417,20 +375,27 @@ impl App {
         seismic_y: Option<LoadCaseId>,
         snow: Option<LoadCaseId>,
     ) {
-        self.core.scoped.combo_error = None;
-        let input = sepika_core::load_combo::ComboInput {
+        let input = sepika_design_jp::design_load::ComboInput {
             dl,
             ll,
             seismic_x,
             seismic_y,
             snow,
-            heavy_snow_zone: self.core.analysis_cfg.heavy_snow_zone,
-            snow_factors: Some(sepika_core::load_combo::SnowFactors {
-                delta1: self.core.analysis_cfg.snow_delta1,
-                delta3: self.core.analysis_cfg.snow_delta3,
-            }),
+            heavy_snow: None,
         };
-        for combo in sepika_core::load_combo::standard_combinations(&input) {
+        self.add_standard_combinations(input);
+    }
+
+    fn add_standard_combinations(&mut self, mut input: sepika_design_jp::design_load::ComboInput) {
+        self.core.scoped.combo_error = None;
+        let cfg = &self.core.analysis_cfg;
+        input.heavy_snow =
+            cfg.heavy_snow_zone
+                .then_some(sepika_design_jp::design_load::SnowFactors {
+                    delta1: cfg.snow_delta1,
+                    delta3: cfg.snow_delta3,
+                });
+        for combo in sepika_design_jp::design_load::standard_combinations(&input) {
             self.apply_model_edit(Box::new(sepika_edit::AddCombination { combo }));
         }
     }

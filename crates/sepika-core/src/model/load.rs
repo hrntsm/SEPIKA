@@ -451,28 +451,36 @@ pub struct LoadCombination {
     pub terms: Vec<(LoadCaseId, f64)>,
 }
 
-/// 新規モデルにデフォルトで用意する標準荷重組合せ一式
-/// （長期 1 + 短期地震 4 の計 5 組合せ）。
-///
-/// [`default_load_cases`] が生成する標準ケースの並び
-/// （0:DL、1:LL(架構用)、2:LL(地震用)、3:EX、4:EY）を前提に、
-/// [`crate::load_combo::standard_combinations`] を積雪なし・非多雪区域で呼ぶ。
-///
-/// - 長期: `DL + LL`
-/// - 短期地震: `DL + LL + EX`／`DL + LL - EX`／`DL + LL + EY`／`DL + LL - EY`
-///
-/// 長期には架構用の積載（令85条1項の長期骨組解析用）を用いる。
-/// 生成規則は令82条の一般実装と同一の関数である。
+impl LoadCombination {
+    /// 架構用の固定・積載を係数1で合わせた初期組合せ。
+    pub fn frame_gravity(dl: LoadCaseId, ll: LoadCaseId) -> Self {
+        Self {
+            id: crate::ids::LoadCombinationId(0),
+            display_only: false,
+            name: "DL + LL".into(),
+            terms: vec![(dl, 1.0), (ll, 1.0)],
+        }
+    }
+
+    /// 連番で生成中の組合せ一覧に、指定ケースを正負の順に加えた2件を追加する。
+    pub fn append_signed_pair(&self, rows: &mut Vec<Self>, case: LoadCaseId, label: &str) {
+        for (sign, k) in [("+", 1.0), ("-", -1.0)] {
+            let mut row = self.clone();
+            row.id = crate::ids::LoadCombinationId(rows.len() as u32);
+            row.name.push_str(&format!(" {sign} {label}"));
+            row.terms.push((case, k));
+            rows.push(row);
+        }
+    }
+}
+
+/// 新規モデルの標準5組合せ。[`default_load_cases`] のケースIDに対応する。
 pub fn default_combinations() -> Vec<LoadCombination> {
-    crate::load_combo::standard_combinations(&crate::load_combo::ComboInput {
-        dl: LoadCaseId(0),
-        ll: LoadCaseId(1),
-        seismic_x: Some(LoadCaseId(3)),
-        seismic_y: Some(LoadCaseId(4)),
-        snow: None,
-        heavy_snow_zone: false,
-        snow_factors: None,
-    })
+    let base = LoadCombination::frame_gravity(LoadCaseId(0), LoadCaseId(1));
+    let mut rows = vec![base.clone()];
+    base.append_signed_pair(&mut rows, LoadCaseId(3), "EX");
+    base.append_signed_pair(&mut rows, LoadCaseId(4), "EY");
+    rows
 }
 
 /// ダンパーとしてモデル化した範囲の総重量。両端節点へ半分ずつ伝達する。

@@ -117,11 +117,12 @@ pub fn effective_design_state(
     if snow_cases > 1 {
         return Err("複数の積雪ケースの適用条件が未判定です".into());
     }
+    let factors = super::SnowFactors::default();
     let (duration, action) = match lateral {
-        Some(action) if snow == 0.0 || snow == 0.35 => (LoadDuration::Short, action),
+        Some(action) if snow == 0.0 || snow == factors.delta3 => (LoadDuration::Short, action),
         Some(_) => return Err("水平作用時の積雪係数が標準0.35と異なり適用条件が未判定です".into()),
         None if snow == 0.0 => (LoadDuration::Long, LoadAction::Gravity),
-        None if snow == 0.7 => (LoadDuration::Long, LoadAction::Snow),
+        None if snow == factors.delta1 => (LoadDuration::Long, LoadAction::Snow),
         None if snow == 1.0 => (LoadDuration::Short, LoadAction::Snow),
         None => return Err("積雪係数が標準0.7/1.0と異なり継続時間が未判定です".into()),
     };
