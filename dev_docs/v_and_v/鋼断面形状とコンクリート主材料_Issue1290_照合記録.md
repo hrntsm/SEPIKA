@@ -18,11 +18,11 @@
 
 - [構造種別の分類](../../crates/sepika-core/src/structure_kind.rs) では、複合断面を除き主材料がコンクリートならRCになる。[共通My算定](../../crates/sepika-section/src/flexural_strength.rs) はRC専用の配筋形状、塑性断面係数を持つ形状、弾性断面係数を使う残りの順に選ぶ。鋼形状なら材料区分によらず、主材料のfy（なければ235 N/mm²）に鋼材用の強度係数を乗じ、強軸側Zpと掛ける。SRC・CFT専用形状にはこのZpがなく、主材料のfyまたは同じ代表値と、保存断面の弾性断面係数Zeの積を簡易値に使う。鋼管・内蔵鉄骨の強度や断面内の軸力分担は、この簡易値に入らない。
 - [増分のヒンジ記録](../../crates/sepika-solver/src/nonlinear/pushover/hinge.rs) はSの形状付き断面でMc=Myとし、配筋形状等ではFcがある場合に Mc = min(My, 0.56√Fc Ze) を用いる。ここでのZeは max(Iy, Iz) を max(幅, せい)/2 で除した値。MyとMcは確定ステップの軸力で更新せず、各材端の二方向曲げの絶対値の大きい方を比較する。同じモデルを下位算定へ直接渡した場合、鋼形状とコンクリート主材料では、S以外の分岐でこのMcとZpを使うMyが併存する。
-- [非線形要素の骨格](../../crates/sepika-element/src/factory/springs.rs) では、材端集中ばねの一部も共通Myを使う。材端集中ばねの応答は履歴則と初期剛性に基づき、履歴則によってはN–M相関を適用する。骨格上の降伏点と表示閾値が一致するかは、採用した骨格と解析条件に依存する。ファイバーとマルチスプリングでは断面を分割した材料応答から曲げ応答を求める。[ヒンジ詳細](../../crates/sepika-app/src/viewer/hinge.rs) の骨格・曲面の背景描画は、増分結果・当該部材のヒンジ記録・応答履歴を持つ場合に下位の [骨格取得](../../crates/sepika-element/src/factory/hinge_view.rs) を呼ぶ。
+- [非線形要素の骨格](../../crates/sepika-element/src/factory/springs.rs) では、材端集中ばねの一部も共通Myを使う。材端集中ばねの応答は履歴則と初期剛性に基づき、履歴則によってはN–M相関を適用する。骨格上の降伏点と表示閾値が一致するかは、採用した骨格と解析条件に依存する。ファイバーとマルチスプリングでは断面を分割した材料応答から曲げ応答を求める。[ヒンジ詳細](https://github.com/hrntsm/SEPIKA/blob/3f1751d996110392875305de53feb6413c146f56/crates/sepika-app/src/viewer/hinge.rs) の骨格・曲面の背景描画は、増分結果・当該部材のヒンジ記録・応答履歴を持つ場合に下位の [骨格取得](../../crates/sepika-element/src/factory/hinge_view.rs) を呼ぶ。
 
 | 入口 | 確認した受理・拒否 |
 | --- | --- |
-| GUIの編集 | [断面表](../../crates/sepika-app/src/tables/sections.rs) は主材料の選択肢にコンクリートも出し、[材料表](../../crates/sepika-app/src/tables/materials.rs) の直接入力はコンクリート区分で正のFyも入力できる。[編集コマンド](../../crates/sepika-edit/src/section_material/element_assign.rs) の主材料変更はこの組合せを拒否しない。GUIコードで確認した。 |
+| GUIの編集 | [断面表](https://github.com/hrntsm/SEPIKA/blob/3f1751d996110392875305de53feb6413c146f56/crates/sepika-app/src/tables/sections.rs) は主材料の選択肢にコンクリートも出し、[材料表](https://github.com/hrntsm/SEPIKA/blob/3f1751d996110392875305de53feb6413c146f56/crates/sepika-app/src/tables/materials.rs) の直接入力はコンクリート区分で正のFyも入力できる。[編集コマンド](../../crates/sepika-edit/src/section_material/element_assign.rs) の主材料変更はこの組合せを拒否しない。GUIコードで確認した。 |
 | MCP編集、モデル検証、OVIKA | [MCPモデル編集](https://github.com/hrntsm/SEPIKA/blob/8ae832fa7b87dc61dfd03198a1a4bdbbb2eca0cf/crates/sepika-mcp/src/edit.rs) の `EditSectionShape` でコンクリート割当済みの断面をH形に変更すると、その主材料を継承する。MCPの公開コマンド一覧では断面の主材料を直接変更する操作は提供されていない。公開MCP編集の適用、`Model::validate`、[OVIKA保存読込](../../crates/sepika-io/src/ovika.rs) を実行し、H形・主材料・Fyを保持した。 |
 | GUI・MCPの解析準備（断面自重） | [GUIの解析入口](../../crates/sepika-app/src/app/actions/mod.rs) は準備エラーでジョブ開始を止める。[MCP増分ジョブ](https://github.com/hrntsm/SEPIKA/blob/8ae832fa7b87dc61dfd03198a1a4bdbbb2eca0cf/crates/sepika-mcp/src/job/pushover.rs) が呼ぶものと同じ [準備処理](../../crates/sepika-job/src/prepare.rs) は、自動DLの自重算定で [断面の材料条件](../../crates/sepika-core/src/model/mass.rs) を確認する。H形はFyの有無を問わず「鋼材断面RC0の主材料が鋼材ではありません」。MCPの線形静的・増分・終局検定ジョブと準備APIで確認した。角形鋼管・円形鋼管のFyありもMCP増分で同じエラー。 |
 | 許容応力度検定 | [鋼材の前段検証](../../crates/sepika-design-jp/src/member_design_check.rs) は鋼断面形状から対象を選び、コンクリート主材料のH形を、重量の置換やFyの有無を問わず「部材 0: 断面『RC0』: 材料『Fc24』は鋼材ではありません」と拒否する。MCPの検定ジョブと共通検定APIで確認した。 |
@@ -34,7 +34,7 @@
 
 ## ダンパー総重量で置き換えた場合の増分解析と検定
 
-[GUIの荷重設定](../../crates/sepika-app/src/tables/load_cfg.rs) では柱・梁にも「ダンパー総重量（断面・付加重量を置換）」を指定できる。この指定がある部材は、[自重の列挙](../../crates/sepika-load/src/story_gen/self_weight_calc.rs) が入力総重量を採用して次の部材に進む。このため、通常は断面自重・要素質量の算定で行う主材料区分の検査を通らない。荷重設定を含むモデルをOVIKAに保存・読込し、MCPの公開ジョブ入口で確認した。
+[GUIの荷重設定](https://github.com/hrntsm/SEPIKA/blob/3f1751d996110392875305de53feb6413c146f56/crates/sepika-app/src/tables/load_cfg.rs) では柱・梁にも「ダンパー総重量（断面・付加重量を置換）」を指定できる。この指定がある部材は、[自重の列挙](../../crates/sepika-load/src/story_gen/self_weight_calc.rs) が入力総重量を採用して次の部材に進む。このため、通常は断面自重・要素質量の算定で行う主材料区分の検査を通らない。荷重設定を含むモデルをOVIKAに保存・読込し、MCPの公開ジョブ入口で確認した。
 
 同じ材端集中ばねのH 400×200（ウェブ8、フランジ12、フィレット半径0 mm）とFc24を用いて、高さ3,000 mmの鉛直片持ち柱を作った。柱脚固定・柱頭自由、全体X方向への加力で局所z軸まわりに強軸曲げが生じる。B階FL=0、R階FL=3,000 mm、両階ともΔSL=0とし、固定荷重DLと内容が空の架構用積載ケースを係数1で足す重力組合せを保存した。ダンパー総重量20 kNで置き換えた結果、DLには柱の両端に10 kNずつ載る。総重量指定だけを外した対照では、Fy=100 N/mm²でも準備で鋼材区分の不一致を返した。
 

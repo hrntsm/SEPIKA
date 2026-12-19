@@ -2,7 +2,7 @@
 
 Status: accepted
 
-関連 [#1894](https://github.com/hrntsm/SEPIKA/issues/1894) ・ [方向別の確認入力](0150-rc-beam-directional-bond-stress.md) ・ [一次設計の指定断面](0222-rc-primary-design-section-and-slab-assumptions.md)
+関連 [#1894](https://github.com/hrntsm/SEPIKA/issues/1894) ・ [方向別の確認入力](0252-rc-beam-signed-bond-stress.md) ・ [一次設計の指定断面](0222-rc-primary-design-section-and-slab-assumptions.md)
 
 ## 原典と適用範囲
 

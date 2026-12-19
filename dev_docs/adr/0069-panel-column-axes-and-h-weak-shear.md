@@ -1,6 +1,6 @@
 # 仕口パネルを柱2主軸へ接続し、H形弱軸はフランジ2枚の純せん断モデルとする
 
-Status: accepted
+Status: partially superseded by ADR-0183（CFT接合部検定）
 
 ## 判断
 

@@ -37,14 +37,14 @@ H-400×200×8×13、隅角半径0 mm、無欠損、F = 235 N/mm²、E = 205000 N
 
 ## 通常検定と時刻歴詳細での観測
 
-通常検定では公開API `run_member_design_checks` に部材内力を渡した。時刻歴では同じ部材内力を2つの記録フレームと内力包絡に入れ、GUIの `draw_th_detail_content_at` から描画した。両経路で3位置の結果はそれぞれ同じだった。時刻歴表示の「採用座屈長さ」には両ケースとも強軸・弱軸の圧縮座屈用直接指定3500 mmが表示された。 [通常検定の実装](../../crates/sepika-design-jp/src/member_design_check.rs)・[時刻歴詳細の実装](../../crates/sepika-app/src/viewer/th_detail.rs)
+通常検定では公開API `run_member_design_checks` に部材内力を渡した。時刻歴では同じ部材内力を2つの記録フレームと内力包絡に入れ、GUIの `draw_th_detail_content_at` から描画した。両経路で3位置の結果はそれぞれ同じだった。時刻歴表示の「採用座屈長さ」には両ケースとも強軸・弱軸の圧縮座屈用直接指定3500 mmが表示された。 [通常検定の実装](../../crates/sepika-design-jp/src/member_design_check.rs)・[時刻歴詳細の実装](https://github.com/hrntsm/SEPIKA/blob/b175dabd239ee80c1e84f42b611271b29d5057e2/crates/sepika-app/src/viewer/th_detail.rs)
 
 | j端偏心 [mm] | 通常の lb [mm] | 通常の短期 fb [N/mm²] | 通常の軸曲げ比・適否 | 時刻歴の lb [mm] | 時刻歴の短期 fb の独立期待値 [N/mm²] | 時刻歴の表示 |
 | ---: | ---: | ---: | --- | ---: | ---: | --- |
 | 0 | 3000 | 192.3377 | 0.973509006066・OK | 3000 | 192.33775 | 0.974 (OK) |
 | +500 | 3500 | 180.1512 | 1.039363326692・NG | 3000 | 192.33775 | 0.974 (OK) |
 
-通常検定の `fb` は結果詳細から得た小数4桁。時刻歴の検定比は描画ラベルから得た小数3桁で、時刻歴の `fb` 欄は採用長さの独立期待値を示す。通常検定は `model.member_length` が返す実材軸長を、時刻歴詳細は `member_axis_endpoints` が基準節点座標から求める `axis.length` を柱の `DesignCtx.length` に渡す。今回のH形鋼柱の強軸 `fb` はこの長さを使う。偏心ありで時刻歴詳細が使った3000 mmは、仮定した支持点間隔を500 mm過小に評価し、NGとなる部材をOKと判定した。 [基準節点を使う処理](../../crates/sepika-app/src/viewer/mod.rs)・[鋼柱の許容応力度](../../crates/sepika-design-jp/src/steel/column.rs)
+通常検定の `fb` は結果詳細から得た小数4桁。時刻歴の検定比は描画ラベルから得た小数3桁で、時刻歴の `fb` 欄は採用長さの独立期待値を示す。通常検定は `model.member_length` が返す実材軸長を、時刻歴詳細は `member_axis_endpoints` が基準節点座標から求める `axis.length` を柱の `DesignCtx.length` に渡す。今回のH形鋼柱の強軸 `fb` はこの長さを使う。偏心ありで時刻歴詳細が使った3000 mmは、仮定した支持点間隔を500 mm過小に評価し、NGとなる部材をOKと判定した。 [基準節点を使う処理](https://github.com/hrntsm/SEPIKA/blob/b175dabd239ee80c1e84f42b611271b29d5057e2/crates/sepika-app/src/viewer/mod.rs)・[鋼柱の許容応力度](../../crates/sepika-design-jp/src/steel/column.rs)
 
 ## 製品文書との整合と後続対応
 

@@ -22,7 +22,7 @@
 
 現行のWall serializerは、変位・塑性slip・内包Fiber・Fiber端変位・せん断ばねの全状態structを生成する。24成分の変位2tupleだけをWallが生成する経路はなく、そのfallbackを除去した。同じサイズのShell bytesをWallへ渡す正規callerもない。
 
-全callerのソース照合では、非線形解析中の復元は[`StateSnapshot`](../../crates/sepika-solver/src/common/transaction.rs)によるAny snapshot/restoreである。公開線形再開は[`TimeStepState`](../../crates/sepika-solver/src/dynamic/timehistory/result.rs)のu/v/a/stepを使い、modelから要素を作り直す。非線形checkpoint再開の公開入口はない。solver本番にelement checkpointのdeserialize callerはなく、直接roundtripは試験と内包要素の委譲で使われる。
+全callerのソース照合では、非線形解析中の復元は[`StateSnapshot`](../../crates/sepika-solver/src/common/transaction.rs)によるAny snapshot/restoreである。当時の立体線形時刻歴の再開では[`TimeStepState`](https://github.com/hrntsm/SEPIKA/blob/cc8a4c56e8619a670088e654d08188380876db06/crates/sepika-solver/src/dynamic/timehistory/result.rs)のu/v/a/stepを使い、modelから要素を作り直していた。この再開機能は [ADR 0190](../adr/0190-remove-linear-timehistory-restart.md) で廃止した。非線形checkpoint再開の公開入口はない。solver本番にelement checkpointのdeserialize callerはなく、直接roundtripは試験と内包要素の委譲で使われる。
 
 OVIKAのresults.msgpackはAppのSavedResults/ResultsBundleであり、要素checkpoint bytesを保持・復元しない。PushoverResultのfiber_statesは表示用の断面状態で、decoderへの入力ではない。スキーマ版1、解析契約版65・検定契約版44とその完全一致判定を変更しない。
 

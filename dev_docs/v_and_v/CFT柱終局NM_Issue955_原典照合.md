@@ -1,6 +1,6 @@
 # CFT柱の終局N–Mと柱長分岐の原典照合（#955）
 
-対象は [#955](https://github.com/hrntsm/SEPIKA/issues/955)、基点は 9b02db9a。照合日は2026-11-18。現行の計算・利用条件は [CFT柱の終局耐力](../../docs/calc_basis/08_部材終局耐力/06_CFT_柱_終局耐力.md) を参照。
+対象は [#955](https://github.com/hrntsm/SEPIKA/issues/955)、基点は 9b02db9a。照合日は2026-11-18。現行の計算・利用条件は [CFT柱の終局耐力](https://github.com/hrntsm/SEPIKA/blob/e84af14821201ede6b972f2817d6b7f008ff1208/docs/calc_basis/08_部材終局耐力/06_CFT_柱_終局耐力.md) を参照。
 
 ## 調査基点の利用判断
 
@@ -84,7 +84,7 @@ Remove-Item -LiteralPath crates/sepika-design-jp/examples/issue955_probe.rs
 
 ## #1421 の再検証
 
-[円形CFTの製品上の軸力範囲](../../docs/calc_basis/08_部材終局耐力/06_CFT_柱_終局耐力.md#円形cftの軸力範囲と純軸端点)を公開N–M入口で検査する。原典の版差と採用式の接続条件の確認は [#1495](https://github.com/hrntsm/SEPIKA/issues/1495) で追跡する。
+[円形CFTの製品上の軸力範囲](https://github.com/hrntsm/SEPIKA/blob/dd3fa7428b2918533c13b45ba7316f8a01aa5a50/docs/calc_basis/08_部材終局耐力/06_CFT_柱_終局耐力.md#円形cftの軸力範囲と純軸端点)を公開N–M入口で検査する。原典の版差と採用式の接続条件の確認は [#1495](https://github.com/hrntsm/SEPIKA/issues/1495) で追跡する。
 
 - 短柱圧縮のD/t=25・40・50、中柱・長柱で、円環面積と柱分類の採用式から求めた軸耐力の独立値を照合する。圧縮・引張とも表現可能な直近1浮動小数点刻みの内点・端点・外点を公開曲げ入口と一括終局検定へ入力する。円600×12の短柱と円400×16の長柱の圧縮限界1 N内側、および円400×16の短柱の引張限界1 N内側では、正の曲げ耐力を照合する。中柱Case1が軸圧縮上限に当たることを確認するため、通常の板厚条件外の数値例（円400×0.001）も使用する。
 - 円形長柱の軸圧縮端点では、採用式の角度に入る鋼管分はsNcrとなる。sNcrが全断面降伏力AsFyを下回る代表例で曲げが残る。sNcr=AsFyなら数式上の角度はπとなるが、純軸接続として用いる条件の原典照合は未確認。短柱引張側の1.0と1.08の差、中柱Case1の適用条件、円形長柱高圧縮枝の接続・近傍の妥当性も残る。

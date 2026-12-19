@@ -4,7 +4,7 @@
 
 [国土交通省公開の平成14年告示第464号](https://www.mlit.go.jp/notice/noticedata/pdf/201703/00006524.pdf)第三2の充填コンクリートの設計基準強度24 N/mm²以上を境界の独立根拠とする。第十・第十一の適用範囲は第三2の下限を除外しない。#887時点の公開入口での未判定は[原典照合記録](CFT適用材料許容耐力_Issue887_原典照合.md)を参照。
 
-現行製品仕様の正本は[SRC/CFT断面検定](../../docs/calc_basis/06_一次設計/04_SRC_CFT_断面検定.md#cft-の適用条件と別途確認)。Fcの補完、別認定の例外、終局式・施工条件・他の適用資格の判定は追加していない。本検証はFc下限のVerificationであり、CFT全体の規準適合、耐力式の物理Validation、専門家サインオフや手動ネイティブGUIの証拠ではない。
+現行製品仕様の正本は[SRC/CFT断面検定](https://github.com/hrntsm/SEPIKA/blob/e256e3908ca22ff4228d1699a43f71d4a8be90e8/docs/calc_basis/06_一次設計/04_SRC_CFT_断面検定.md#cft-の適用条件と別途確認)。Fcの補完、別認定の例外、終局式・施工条件・他の適用資格の判定は追加していない。本検証はFc下限のVerificationであり、CFT全体の規準適合、耐力式の物理Validation、専門家サインオフや手動ネイティブGUIの証拠ではない。
 
 ## 独立境界と製品入口
 

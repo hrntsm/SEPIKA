@@ -24,7 +24,7 @@ S造・SRC造の累加式だけを根拠にCFTへ正当化せず、CFT固有資�
 
 ## 原典・実装・製品文書の対応
 
-製品仕様の正本は[CFT柱終局耐力](../../docs/calc_basis/08_部材終局耐力/06_CFT_柱_終局耐力.md)。
+製品仕様の正本は[CFT柱終局耐力](https://github.com/hrntsm/SEPIKA/blob/f6a8c576fb33b7b3c52d9dbb06d546e047a17ac4/docs/calc_basis/08_部材終局耐力/06_CFT_柱_終局耐力.md)。
 実装は`ultimate/cft.rs`（軸）、`cft_nm.rs`（曲げ）、`cft_check.rs`（形状・材料・需要の接続）。
 単位は長さmm、面積mm²、Iはmm⁴、Zpはmm³、応力度・E・Fc・FyはN/mm²、NはN、MuはN·mm、比・係数は無次元。低水準の設計Nは圧縮正。
 

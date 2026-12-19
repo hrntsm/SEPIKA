@@ -4,9 +4,9 @@
 
 ## 調査結論
 
-コンクリート総断面のEA=Ec・A、EI=Ec・Iを無開口の矩形壁板で比較した。RC規準8条3項・9条5項(2)と2025年版解説書はモデルの役割と目的・応力に応じた剛性評価を示す。側柱と外部架構を含む比較例では、総断面を用いると壁板の曲げモーメントとせん断力が減り、変位と側柱・外部架構の負担が増えた。[Q59の比較](#q59-有限剛性の上下梁を用いた無開口壁の比較)とQ60の適用範囲の合意により、無開口RC耐震壁と成立条件を満たす開口壁の線形弾性解析では[コンクリート総断面を採用した](../adr/0217-rc-wall-gross-elastic-section.md)。2026-10-25の公開資料確認と文書訂正は[PR #822](https://github.com/hrntsm/SEPIKA/pull/822)の成果として区別する。
+コンクリート総断面のEA=Ec・A、EI=Ec・Iを無開口の矩形壁板で比較した。RC規準8条3項・9条5項(2)と2025年版解説書はモデルの役割と目的・応力に応じた剛性評価を示す。側柱と外部架構を含む比較例では、総断面を用いると壁板の曲げモーメントとせん断力が減り、変位と側柱・外部架構の負担が増えた。[Q59の比較](#q59-有限剛性の上下梁を用いた無開口壁の比較)とQ60の適用範囲の合意により、無開口RC耐震壁と成立条件を満たす開口壁の線形弾性解析では[コンクリート総断面を採用した](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/0217-rc-wall-gross-elastic-section.md)。2026-10-25の公開資料確認と文書訂正は[PR #822](https://github.com/hrntsm/SEPIKA/pull/822)の成果として区別する。
 
-[ADR0013](../adr/0013-adopt-wall-element-model.md)は壁エレメント置換モデルの選択であり、個別の鉄筋換算式を承認する根拠ではない。[ADR0044](../adr/0044-wall-horizontal-ratio-and-component-validation.md)の出力別入力不足の判断は参照できるが、線形総断面の採用決定へ読み替えない。未決定の候補をaccepted ADRにしない。
+[ADR0013](../adr/0013-adopt-wall-element-model.md)は壁エレメント置換モデルの選択であり、個別の鉄筋換算式を承認する根拠ではない。[旧 ADR 0044](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/0044-wall-horizontal-ratio-and-component-validation.md)の出力別入力不足の判断は参照できるが、線形総断面の採用決定へ読み替えない。未決定の候補をaccepted ADRにしない。
 
 ## 公開原典と確認範囲
 
@@ -161,7 +161,7 @@ P = Qw + kf u
 
 Q59では、無開口RC壁の線形弾性解析でコンクリート総断面を標準とする方針に進み、変更の影響を既存の壁エレメントで確認した。基点は `7335f6232`。製品の計算式の変更はなく、比較用モデルの軸・面内曲げの鉄筋換算に使う `ps` のみをケース間でゼロに切り替えた。方向別の壁筋比は各組で同じ値を保持した。[壁上下梁の一体断面](../adr/0065-elastic-wall-top-bottom-girders.md#基礎梁を含む壁上下梁の面内曲げ剛性)・[線形静解析の入口](../../crates/sepika-solver/src/statics/linear/mod.rs)
 
-2026-12-04に利用者が比較結果を確認し、無開口RC耐震壁の線形弾性解析では壁板のコンクリート総断面を採用すると決めた。採用範囲と理由は [ADR 0217](../adr/0217-rc-wall-gross-elastic-section.md) を参照。この比較は既存コードの設定変更で行った。
+2026-12-04に利用者が比較結果を確認し、無開口RC耐震壁の線形弾性解析では壁板のコンクリート総断面を採用すると決めた。採用範囲と理由は [旧 ADR 0217](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/0217-rc-wall-gross-elastic-section.md) を参照。この比較は既存コードの設定変更で行った。
 
 ### 比較条件
 

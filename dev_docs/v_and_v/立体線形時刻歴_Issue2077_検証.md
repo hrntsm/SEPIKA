@@ -1,6 +1,6 @@
 # 立体線形時刻歴の全区間応答と保存の検証（#2077）
 
-[Issue #2077](https://github.com/hrntsm/SEPIKA/issues/2077)・[ADR 0190](../adr/0190-remove-linear-timehistory-restart.md)
+[Issue #2077](https://github.com/hrntsm/SEPIKA/issues/2077)・[ADR 0190](../adr/0190-remove-linear-timehistory-restart.md)・[全区間の実行と完了結果の保存](../../docs/theory/analysis/time-history/completion.md)
 
 ## 条件
 
@@ -14,10 +14,14 @@ S造ポータル架構（`sepika_app::sample::portal_frame`、仕口パネルな
 
 ## 回帰試験
 
-恒久試験は [GUI・プロジェクト読込](../../crates/sepika-app/src/app/time_history_tests.rs)、[初期釣合い・全区間の独立値](../../crates/sepika-solver/src/dynamic/timehistory/tests/timeline.rs)、[間引き前の正負軸力極値](../../crates/sepika-solver/src/dynamic/timehistory/recording.rs) に配置した。
+- ソルバーでは[初期釣合い・全区間の独立値](../../crates/sepika-solver/src/dynamic/timehistory/tests/timeline.rs)と[間引き前の正負軸力極値](../../crates/sepika-solver/src/dynamic/timehistory/recording.rs)を照合する。
+- [GUI の保存・表示試験](../../crates/sepika-gui/src/app/time_history_tests.rs)では時刻0から0.10 sまでの代表応答6点、詳細記録3点（0、0.06、0.10 s）、節点変位の最大値、軸力極値の記録、完了結果の `.ovika` 保存・再読込後の応答と部材履歴を照合する。
+  本番の時刻歴パネルを egui で描画し、通常実行が表示され、途中保存・読込・再開の操作がないことを確認する。
+- [アプリの読込試験](../../crates/sepika-app/src/app/time_history_tests.rs)では、旧途中状態を `.sepika-th` のまま開いても `.ovika` に改名して開いても、通常の ZIP 形式エラーで拒否し、保持していた完了結果が変わらないことを確認する。
 
-- 回帰例は時刻0から0.10 sまでの代表応答6点、詳細記録3点（0、0.06、0.10 s）、節点変位の最大値、軸力極値の記録、完了結果の `.ovika` 保存・再読込後の応答と部材履歴を照合する。
-- 本番の時刻歴パネルを egui で描画し、通常実行が表示され、途中保存・読込・再開の操作がないことを確認する。旧途中状態は元の名前と `.ovika` に改名した名前の双方で通常の ZIP 形式エラーになり、表示中の完了結果を置き換えないことを確認する。
+## #2077 当時の実行結果
+
+以下のコマンドと件数は GUI を `sepika-app` の機能としていた時点の記録。現在は GUI の試験を `sepika-gui` に分離している。
 
 Windows の stable Rust 1.100.1 で `cargo test -p sepika-solver -p sepika-job -p sepika-app --features sepika-app/gui --locked -- --test-threads=1` を実行し、1,957件成功、0件失敗、5件無視だった。旧途中状態の拒否は `cargo test -p sepika-app --lib --locked app::time_history_tests` でも通過した。同じ3クレートの `cargo clippy` は、`sepika-app/gui` と `--all-targets --locked -- -D warnings` で警告なく通過した。製品文書は `check-docs` と `mdbook build docs` を通過した。
 

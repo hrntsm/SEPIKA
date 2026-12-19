@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: 2026-11-25
-- Related: [#1582](https://github.com/hrntsm/SEPIKA/issues/1582)、[ADR 0120](0120-rc-beam-static-hinge-applicability.md)、[ADR 0139](0139-rc-beam-ultimate-shear-demand.md)、[ADR 0150](0150-rc-beam-directional-bond-stress.md)
+- Related: [#1582](https://github.com/hrntsm/SEPIKA/issues/1582)、[ADR 0120](0120-rc-beam-static-hinge-applicability.md)、[ADR 0252](0252-rc-beam-signed-bond-stress.md)
 
 ## Context
 

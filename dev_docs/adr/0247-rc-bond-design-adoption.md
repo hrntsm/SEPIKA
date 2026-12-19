@@ -2,7 +2,7 @@
 
 Status: accepted
 
-関連 [#1502](https://github.com/hrntsm/SEPIKA/issues/1502) ・ [両端の降伏確認](0236-rc-beam-end-yield-evidence.md) ・ [付着割裂面](0238-rc-bond-common-splitting-plane.md) ・ [Quの評価時点](0244-pushover-qu-evaluation.md)
+関連 [#1502](https://github.com/hrntsm/SEPIKA/issues/1502) ・ [両端の降伏確認](0236-rc-beam-end-yield-evidence.md) ・ [付着割裂面](0248-rc-beam-through-bond-layers.md) ・ [Quの評価時点](0244-pushover-qu-evaluation.md)
 
 ## 原典の適用条件
 

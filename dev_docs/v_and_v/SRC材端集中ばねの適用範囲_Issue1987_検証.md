@@ -1,6 +1,6 @@
 # SRC材端集中ばねの適用範囲（#1987）
 
-矩形SRC梁・柱の材端集中ばねは、曲げ降伏点とひび割れ後から最大点までの復元力を一貫して定められないため、理由付き適用外とした。対象部材の識別、解析入口からの拒否、別方式を巻き込まない境界を検証する。新しい曲げ降伏点や骨格の数値Verification・実験Validationではない。 [Issue #1987](https://github.com/hrntsm/SEPIKA/issues/1987)・[ADR 0170](../adr/0170-src-concentrated-spring-flexural-backbone-hold.md)
+矩形SRC梁・柱の材端集中ばねは、曲げ降伏点とひび割れ後から最大点までの復元力を一貫して定められないため、理由付き適用外とした。対象部材の識別、解析入口からの拒否、別方式を巻き込まない境界を検証する。新しい曲げ降伏点や骨格の数値Verification・実験Validationではない。 [Issue #1987](https://github.com/hrntsm/SEPIKA/issues/1987)・[旧 ADR 0170](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/0170-src-concentrated-spring-flexural-backbone-hold.md)
 
 ## 原典から読み取れる候補と未確認範囲
 
@@ -24,7 +24,7 @@
 | 直接の非線形要素生成・ヒンジビュー | 同じ部材の入力診断と同じ理由を返す。直接生成はpanic、ヒンジビューは材端集中ばねの種別を保持し、骨格・N–M相関・N–M曲面なし。 |
 | 線形静解析 | 一軸曲げせん断を明示した矩形SRC柱でも、横荷重に対する弾性変位と断面力を得る。 |
 
-公開入口の回帰は [solverの統合試験](../../crates/sepika-solver/tests/src_pushover_shear.rs) と [要素生成とヒンジビューの試験](../../crates/sepika-element/src/factory/input_check/tests.rs) で再現できる。以前の解析成果を再使用しないよう解析契約版を115に更新した。検定契約版126、一次検定の計算経路、壁上下の弾性剛梁、壁側柱の診断は変更していない。
+公開入口の回帰は [solverの統合試験](https://github.com/hrntsm/SEPIKA/blob/1954060193ab376e907934e443dd808bd06d15cd/crates/sepika-solver/tests/src_pushover_shear.rs) と [要素生成とヒンジビューの試験](../../crates/sepika-element/src/factory/input_check/tests.rs) で再現できる。以前の解析成果を再使用しないよう解析契約版を115に更新した。検定契約版126、一次検定の計算経路、壁上下の弾性剛梁、壁側柱の診断は変更していない。
 
 ## 検証結果
 

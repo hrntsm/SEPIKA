@@ -1,0 +1,16 @@
+# 開発・単位・保存・画面
+
+| ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
+| --- | --- | --- |
+| [0260](../0260-single-project-model.md) | 設計案比較を廃止し、プロジェクトごとに一つの編集モデルを扱う | — |
+| [0257](../0257-crate-dependencies.md) | クレートの依存方向、GUI の編集・画面状態の所有、単一書き手とヘッドレス API | — |
+| [0187](../0187-remove-quantity-takeoff.md) | 概算数量積算を廃止し、構造計算用の重量を維持する | — |
+| [0178](../0178-member-analysis-method-from-preparation.md) | 部材表と解析モデルの3D表示は準備計算の方式判定を共有する | — |
+| [0088](../0088-version-scoped-references.md) | 入力版内の対象照合と計算時入力による固定結果の参照。交換用識別・数量根拠・設計案比較は廃止 | [0141](../0141-remove-st-bridge.md)、[0187](../0187-remove-quantity-takeoff.md)、[0260](../0260-single-project-model.md) |
+| [0081](../0081-load-responsibility-and-cmq.md) | 壁解析モデル生成をモデル層へ、梁CMQを実荷重応答へ集約する | — |
+| [0059](../0059-incomplete-model-reference-integrity.md) | 入力完成度と保存可能な参照ID整合性の分離。分割大梁の要素参照を除く | [0184](../0184-single-element-frame-members.md) |
+| [0014](../0014-schema-compatibility.md) | スキーマ互換は初回リリースまで維持しない | — |
+| [0011](../0011-no-gpu-reserved-crates.md) | GPU は恒久的に実装せず、予約クレートを置かない | — |
+| [0009](../0009-fail-loud-unassigned-inputs.md) | 未設定の材料・断面を既定値で埋めない | — |
+| [0002](../0002-determinism.md) | 決定性は単一スレッドのビット一致を保証する | — |
+| [0001](../0001-internal-units.md) | 内部単位系は N・mm・s。製品文書の式では規準の単位を使う | — |

@@ -1,14 +1,20 @@
-# dev_docs — 開発者向けドキュメント
+# SEPIKA の開発資料
+
+| 調べたいこと | 最初に開く場所 |
+| --- | --- |
+| 今の仕様・計算根拠 | [使い方](../docs/guide/SUMMARY.md)・[解析理論](../docs/theory/SUMMARY.md)・[設計](../docs/design/SUMMARY.md) |
+| 現在の設計判断と理由 | [分野別の ADR](adr/README.md#一覧) で該当する判断と有効範囲を確認する |
+| 試験・検証結果・未確認範囲 | [分野別の V&V](v_and_v/README.md) から必要な列を選ぶ |
+| 当時の判断・試験結果 | [整理前の ADR 一覧（過去の判断を含む）](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/README.md)・[検証レポート目録](v_and_v/レポート目録.md) |
 
 ## ドキュメント配置ルール（正本）
 
-どの情報をどこへ書くかは、本書を唯一の索引・配置ルールとする。
-1 つのルールは 1 か所だけを正本とし、詳細はリンク先で管理する。
+情報は次の正本に一度だけ書く。
 
 | 置き場 | 正本とする内容 |
 | --- | --- |
 | [README.md](../README.md) | 初見の読者向けのプロジェクト紹介と各正本への入口 |
-| [AGENTS.md](../AGENTS.md) | エージェントの実装・判断原則。コード・テスト・コメントの原則、安全性判断、語彙・ADR、Goal / Scope の扱い |
+| [AGENTS.md](../AGENTS.md) | 実装・テスト・安全性の判断原則 |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | 開発参加の基本フロー。言語、コミット形式、ローカル検証の考え方、Issue / PR の手順 |
 | [testing.md](testing.md) | テスト入力・補助コードの配置、共有先と検証範囲の調べ方 |
 | [issue_management.md](issue_management.md) | Issue の種類・分野ごとのラベルの選び方 |
@@ -16,32 +22,21 @@
 | [.github/ISSUE_TEMPLATE/](../.github/ISSUE_TEMPLATE/) | Issue 起票時の入力項目 |
 | [.github/pull_request_template.md](../.github/pull_request_template.md) | PR で記録する内容。実際にローカルで実行した検証と結果 |
 | [.github/workflows/ci.yml](../.github/workflows/ci.yml) | CI で実行する網羅的検証のコマンド・構成 |
-| [CONTEXT.md](../CONTEXT.md) | ドメイン語彙 |
+| [GLOSSARY.md](../GLOSSARY.md)・[glossary/](glossary/) | 共通の禁止語と分野別の定義 |
 | [docs/](../docs/) | 製品の現在仕様・理論・計算根拠・保存形式と、分離した実装参照 |
 | [docs_authoring.md](docs_authoring.md) | 製品ドキュメントの執筆・検証・プレビュー手順 |
-| [adr/](adr/README.md) | 設計判断と理由。現在有効かどうかは Status で管理 |
-| [v_and_v/](v_and_v/README.md) | V&V の証拠・未検証項目。目録・要素→テスト索引と更新手順はリンク先で管理 |
+| [adr/](adr/README.md#規約) | 設計判断・承認の記録と有効範囲 |
+| [v_and_v/](v_and_v/README.md#更新手順) | 検証結果・再現条件・未確認範囲 |
 | [architecture.md](architecture.md) | クレート構成・依存方向等のアーキテクチャ |
 | [theme.rs](../crates/sepika-gui/src/theme.rs)・[table_util.rs](../crates/sepika-gui/src/table_util.rs) | UI のテーマ・frame helper・表の規約と実装 |
 | [full_model.rs](../crates/sepika-app/tests/full_model.rs)・[wall_model.rs](../crates/sepika-app/tests/wall_model.rs) | 実モデル統合テスト固有の情報・実行方法 |
 | [トップ](../docs/index.html)・[使い方](../docs/guide/book.toml)・[解析理論](../docs/theory/book.toml)・[設計](../docs/design/book.toml)・[theme/](../docs/theme/)・[docs workflow](../.github/workflows/docs.yml) | 製品ドキュメントの入口、mdBook 設定、共通ナビゲーション、公開と API リファレンス生成 |
 
-`docs/` は **GUIから利用する構造設計者向け**の製品ドキュメントとする。
-本文は、理論・計算根拠・利用者から見える現在仕様・制約を中心とする。
-保存形式の契約は専用の節で説明する。
-実装上の注意事項も「関数 A が X を Y として扱う」ではなく「この機能では X は Y として扱われる」
-という利用者向け仕様として説明する。
-OSS としてコードまで追えるよう、既存の `実装参照` を本文と分離して維持する。
-これは実装位置への導線であり、API ドキュメントや実装詳細の解説、本文の代わりではない。
-具体的な執筆規約は [docs_authoring.md](docs_authoring.md) を正とする。
-
-現在の製品仕様・既定値・制約・計算根拠は `docs/` を唯一の正本とし、`dev_docs/` に複製しない。
-`dev_docs/` は判断・検証・アーキテクチャを扱い、製品ドキュメントサイトには含めない。
+通常の変更理由は PR・コミットに残す。実装手順や製品仕様を開発文書に複製しない。
 
 ## GUIの共通表示
 
-配色・枠・見出しは `sepika-gui/src/theme.rs`、表の幅・行高・罫線は
-`table_util.rs` と既存の `grid` を正本とする。画面ごとに独自の装飾を追加しない。
+画面ごとに独自の装飾を追加せず、既存のテーマと `grid` を使う。
 UI用パレットと、モデル・結果の意味を表す配色を分け、UI調整で結果系列やモデル選択色を変えない。
 
 主要グループは淡色の見出しと白い内容面を使い、外周と見出し境界だけに枠の質感を加える。
@@ -73,18 +68,8 @@ UI用パレットと、モデル・結果の意味を表す配色を分け、UI�
 - 整理対象の資料だけに依存した計算根拠・検証結果を、独立した根拠なしに確認済みとしない。
   公開原典・コード・独立したテスト等で裏付けられる範囲と、未確認の範囲を明記する。
 
-## 開発作業と検証状態への入口
-
-- [未完了の開発作業（GitHub Issues）](https://github.com/hrntsm/SEPIKA/issues)
-- [未検証一覧](v_and_v/未検証一覧.md)
-
 ## 直下の文書と情報の振り分け
 
-直下には本索引・配置ルール、執筆規約、全体アーキテクチャを置く。
-分野別の現在仕様やコードの処理説明を、別の開発者向け仕様書として増やさない。
-
-- 重要な設計判断と承認の経緯は `adr/`、検証結果・再現条件・未確認範囲は `v_and_v/` に置く。通常の変更理由や経緯は該当するPR・コミットログに記録する。
-- API利用者が必要とする契約はRustdocへ記載し、コードから読める実装手順を別文書へ複製しない。
 - GUI未接続の計算は機能不足としてGitHub Issuesで管理する。必要な計算資料・適用条件・未確認事項をIssueへ集約し、GUI実装時に確定した根拠を `docs/` へ反映する。
 - 一時的な作業資料を `issue-*` 等の作業名のままGitで追跡しない。残す必要のある証跡は用途に対応する管理場所と内容を示す名前で保存する。
 

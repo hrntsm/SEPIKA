@@ -25,7 +25,7 @@ G 3106の改正原案表1は、SM400A・B、SM490A・Bの鋼板・鋼帯・形�
 - App の `src_h_steel_product_results_survive_project_save_and_old_contract_requires_recheck` と独立MCPの `mcp_src_h_steel_product_uses_saved_long_combination` は、単部材の長期組合せを実際に解析して検定する。SN400Bの比と不適合、STK400の理由付き未算定の伝達を確認する。OVIKAは旧検定版の算定済み検定を失効させ、保存した内力で再検定する。独立MCPは理由を要素IDと位置とともに返す。
 - 時刻歴の簡易検定については、梁が部材検定の共通入口、柱が `SrcDesign::check_outcomes` を通ることをコードで確認した。時刻歴の個別ケース、手動GUI操作、MCP外部通信および認定製品の実験Validationは未確認。
 
-適用条件と結果の読み方は[内蔵H形鋼の材種と実板厚](../../docs/calc_basis/06_一次設計/04_01_SRCの部材検定.md#内蔵h形鋼の材種と実板厚)を参照する。
+適用条件と結果の読み方は[内蔵H形鋼の材種と実板厚](https://github.com/hrntsm/SEPIKA/blob/daaac8ef8986d83554ca4c5c17557fc84d40cf95/docs/calc_basis/06_一次設計/04_01_SRCの部材検定.md#内蔵h形鋼の材種と実板厚)を参照する。
 
 ## ローカル検証
 

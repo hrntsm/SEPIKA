@@ -9,7 +9,7 @@
 - 解析契約120、検定契約137の保存成果を現行扱いにしないこと。旧成果の失効は、現行モデルで契約番号のみを前版にした既存の回帰試験を用いる。
 - Sの角形・円形鋼管が空洞を保ち、通常の断面性能・質量・仕口パネルの生成と検定に使えること。RCの壁・柱梁接合部への既存の適用も確認する。
 
-Appの混在モデル・読込失敗は [OVIKAのApp回帰試験](../../crates/sepika-app/src/app/frame_node_count_tests.rs)、保存成果の失効は [計算契約の試験](../../crates/sepika-app/src/app/result_contract_tests.rs) で検証する。S鋼管の [仕口パネル生成](../../crates/sepika-element/src/springs/panel_gen.rs) と [断面性能](../../crates/sepika-core/tests/built_box.rs) には既存の回帰試験を用いる。
+Appの混在モデル・読込失敗は [OVIKAのApp回帰試験](https://github.com/hrntsm/SEPIKA/blob/963272f93099e141e44eba5521a94f90f4aa7862/crates/sepika-app/src/app/frame_node_count_tests.rs)、保存成果の失効は [計算契約の試験](../../crates/sepika-app/src/app/result_contract_tests.rs) で検証する。S鋼管の [仕口パネル生成](../../crates/sepika-element/src/springs/panel_gen.rs) と [断面性能](../../crates/sepika-core/tests/built_box.rs) には既存の回帰試験を用いる。
 
 ## 実行結果
 

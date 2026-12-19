@@ -3,7 +3,7 @@
 ## 対象と記録時点
 
 対象は SRC 梁の地震時短期せん断で消費する QL、分担、評価位置、QD 選択と不足ゲートの Verification。
-現在仕様の正本は[SRC/CFT断面検定](../../docs/calc_basis/06_一次設計/04_SRC_CFT_断面検定.md#src-梁の地震時設計用せん断と重力参照)、保存資格は[OVIKA](../../docs/guide/files/formats/project/results.md)と[MCP](https://github.com/hrntsm/SEPIKA/blob/8ae832fa7b87dc61dfd03198a1a4bdbbb2eca0cf/docs/mcp_server/06_通信仕様と独立サーバ.md#保存成果の生成元と利用可否)に置く。
+現在仕様の正本は[SRC/CFT断面検定](https://github.com/hrntsm/SEPIKA/blob/de3a376c6222fc2cca0ea4189bb1df036da86807/docs/calc_basis/06_一次設計/04_SRC_CFT_断面検定.md#src-梁の地震時設計用せん断と重力参照)、保存資格は[OVIKA](../../docs/guide/files/formats/project/results.md)と[MCP](https://github.com/hrntsm/SEPIKA/blob/8ae832fa7b87dc61dfd03198a1a4bdbbb2eca0cf/docs/mcp_server/06_通信仕様と独立サーバ.md#保存成果の生成元と利用可否)に置く。
 
 2026-10-16 の変更前 Source 観測は `e91060d208adaf7ac4c7c0c6abc06f397a3c769d` に対するもの。
 恒久修正は #687/PR #688 後の `a1098c55f9ec82e9bed4cee8ab0c4f6bab4984c7` を基点とする。
@@ -193,7 +193,7 @@ summaryはrun14まで、最終fmt run15はfinal reportで確認した。初回ru
 - 直接ctx.seismic_qd=Noneの通常短期契約は維持する。時刻歴の要求QDとlong=Noneの静的候補は未実測の別境界であり、今回の静的入口成功へ包含しない。
 - 内法・係数・材料等の全一般validatorやSRC柱/CFTの仕様変更は行わない。既存CFTのF235記述矛盾は #601 の追跡を維持し、本件へ混ぜない。
 
-未確認は[未検証一覧](未検証一覧.md#src梁のql参照完全性671)で追跡し、開発完了の現在状態は元Issueと後続PRを正とする。
+当時の未確認事項は[対応終了時の未検証記録](対応終了時の未検証記録.md#src梁のql参照完全性671)に残し、開発完了の現在状態は元Issueと後続PRを正とする。
 
 ## 先行依存是正との統合検証
 

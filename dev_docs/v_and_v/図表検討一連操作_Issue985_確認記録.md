@@ -20,7 +20,7 @@ GUIを通る基準案の最初の計算要求は `awaiting_gui_confirmation` で
 
 ## 取込の不具合と局所確認
 
-原本の候補B `b6` は `kind_beam="GIRDER"` を明示しているが、使用部材からだけ用途を得る取込経路により、未使用時は用途不明となり、検討への割当で拒否された。代表候補試験で実測し、取込が原本の明示用途を保持するよう修正した。候補の置換や取込後の用途書換えは行わない。名前・形状から大梁用途を補わない。製品の現在仕様は [ST-Bridge形式](https://github.com/hrntsm/SEPIKA/blob/92355319350152b75e39ea1a8cd88cb779301fef/docs/model_io/02_ST-Bridge_%E5%BD%A2%E5%BC%8F.md#gui-からの操作)を正とする。
+原本の候補B `b6` は `kind_beam="GIRDER"` を明示しているが、使用部材からだけ用途を得る取込経路により、未使用時は用途不明となり、検討への割当で拒否された。代表候補試験で実測し、取込が原本の明示用途を保持するよう修正した。候補の置換や取込後の用途書換えは行わない。名前・形状から大梁用途を補わない。当時の製品仕様は [ST-Bridge形式](https://github.com/hrntsm/SEPIKA/blob/161fc1fe996f51fb1bae64140d3dd5d7bce16a61/docs/model_io/02_ST-Bridge_%E5%BD%A2%E5%BC%8F.md#gui-からの操作)を正とする。
 
 | 実行・観測 | 結果 |
 | --- | --- |
@@ -35,7 +35,7 @@ GUIを通る基準案の最初の計算要求は `awaiting_gui_confirmation` で
 | 固定鋼材専用経路を接続した代表試験 | `cargo test -p sepika-app --features gui --test full_model issue985 --locked --target-dir target/issue-985 -- --nocapture`: 3成功、41.22秒。LLMサービスは呼ばない |
 | fresh1の対象外不正値回帰 | 正常S部材を固定して別のS部材端点をNaNにすると、全体数量の新しい明細生成でpanicする問題を独立レビューで検出。共有明細生成に新たな失敗分岐を入れず、既存の二次部材の検証に続いて全明細の有限性を検証しErrとして返すよう修正。対象外S/CFTのNaN・非有限材長、既存小梁のID付き診断を含め、数量74件成功。固定鋼材の算定可能性と全体未算定理由を保持する |
 
-全体数量は既存の基礎梁型枠の理由で未算定のまま保持する。固定S鋼材だけを、全体と共通の鋼材明細生成で集計し、面積算定元・節点間材長・体積と全体未算定理由を比較GUI・MCP・共通根拠に併記した。[ADR0095](../adr/0095-fixed-steel-quantity-evidence.md)に分離理由を記録する。
+全体数量は既存の基礎梁型枠の理由で未算定のまま保持する。固定S鋼材だけを、全体と共通の鋼材明細生成で集計し、面積算定元・節点間材長・体積と全体未算定理由を比較GUI・MCP・共通根拠に併記した。[旧 ADR0095](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/0095-fixed-steel-quantity-evidence.md)に分離理由を記録する。
 
 | 案 | 内部断面ID（照合用） | node14 Z [mm] | G43鋼材体積 [m³] | G+P主架構検定部材数 |
 | --- | --- | ---: | ---: | ---: |
