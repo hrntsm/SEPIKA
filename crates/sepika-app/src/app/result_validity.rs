@@ -1522,6 +1522,10 @@ mod tests {
             |a| a.core.analysis_cfg.z = 0.8,
             |a| a.core.analysis_cfg.push_steps += 1,
             |a| {
+                a.core.model.stress_cfg.wall_shear_area_method =
+                    sepika_core::model::WallShearAreaMethod::RectangularPlate
+            },
+            |a| {
                 a.core.model.stress_cfg.consider_rigid_zones =
                     !a.core.model.stress_cfg.consider_rigid_zones
             },

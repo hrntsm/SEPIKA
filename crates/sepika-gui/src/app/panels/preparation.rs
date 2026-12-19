@@ -181,6 +181,25 @@ impl App {
                 );
 
                 ui.add_space(6.0);
+                use sepika_app::model::WallShearAreaMethod;
+                let current = self.session.state().model.stress_cfg.wall_shear_area_method;
+                let mut method = current;
+                ui.label("耐震壁の面内有効せん断断面積");
+                egui::ComboBox::from_id_salt("wall_shear_area_method")
+                    .selected_text(method.label())
+                    .show_ui(ui, |ui| {
+                        for value in [WallShearAreaMethod::StrainEnergy, WallShearAreaMethod::RectangularPlate] {
+                            ui.selectable_value(&mut method, value, value.label());
+                        }
+                    });
+                if method != current {
+                    self.apply_model_edit(Box::new(sepika_app::edit::SetWallShearAreaMethod { method }));
+                }
+                ui.colored_label(crate::theme::UI_MUTED, match method {
+                    WallShearAreaMethod::StrainEnergy => "既定。壁板と側柱の重なりを除いた断面で計算します。",
+                    WallShearAreaMethod::RectangularPlate => "壁厚 × 壁長 ÷ 1.2 に開口低減率を乗じます。壁の負担せん断力が小さくなる場合があります。",
+                });
+                ui.add_space(6.0);
                 use sepika_app::model::PanelZoneMode;
                 let mut panel = self.session.state().model.panel_zone.is_enabled();
                 let resp = ui

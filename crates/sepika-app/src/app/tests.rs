@@ -1551,6 +1551,8 @@ fn test_save_and_open_project_roundtrip() {
     let mut app = App::default();
     app.load_model(crate::sample::portal_frame());
     app.core.model.stress_cfg.consider_rigid_zones = false;
+    app.core.model.stress_cfg.wall_shear_area_method =
+        sepika_core::model::WallShearAreaMethod::RectangularPlate;
     app.core.scoped.staleness.mark_edited();
     app.save_project_to(path.clone());
     assert!(

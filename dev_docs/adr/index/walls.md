@@ -2,6 +2,7 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0264](../0264-wall-shear-area.md) | 耐震壁の面内有効せん断断面積を建物共通で選択する | — |
 | [0253](../0253-continuous-rc-wall-openings.md) | 開口を含む連続RC耐震壁の許容せん断力を一体算定する範囲 | — |
 | [0234](../0234-continuous-rc-wall-allowable-shear.md) | スパン方向に連続するRC耐震壁の許容せん断力を一体算定する | — |
 | [0212](../0212-rc-wall-overall-depth-and-fallback.md) | RC耐震壁の全せい・許容せん断力の代用範囲、短期安全性と両端曲げ降伏方式の保留 | — |
@@ -14,6 +15,6 @@
 | [0055](../0055-rc-wall-static-face-and-initial-capacity.md) | RC壁の壁脚内力と初期耐力。横筋比・荒川式・標準 EX/EY の静的一次参照。Ds 算定の応力は後続へ | [0232](../0232-rc-wall-ds-shear-adopted-step.md) |
 | [0045](../0045-wall-committed-response.md) | 壁単体の確定応答と GUI の照合。MCP の識別を除く | [0140](../0140-remove-mcp-and-local-ai.md) |
 | [0024](../0024-separate-panel-element-and-joint-check.md) | 仕口パネル要素と接合部検定の分離。CFT を除く | [0183](../0183-remove-src-cft.md) |
-| [0019](../0019-material-wall-section-and-directional-strength.md) | 壁の実断面と正負別せん断耐力のうち、SRC・CFT 固有の扱いを除く範囲 | [0183](../0183-remove-src-cft.md) |
+| [0019](../0019-material-wall-section-and-directional-strength.md) | 壁の実断面と正負別せん断耐力のうち、SRC・CFT 固有の扱いを除く範囲 | [0183](../0183-remove-src-cft.md)、[0264](../0264-wall-shear-area.md) |
 | [0013](../0013-adopt-wall-element-model.md) | 耐震壁は壁エレメント置換モデルを採用し、TVLEM は採用しない | — |
 | [0006](../0006-wall-elements-generated-from-wall-plates.md) | 壁エレメントは壁版から都度生成する派生物とする | — |

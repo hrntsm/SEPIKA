@@ -37,6 +37,22 @@ impl EditCommand for SetMemberRigidZone {
     }
 }
 
+pub struct SetWallShearAreaMethod {
+    pub method: sepika_core::model::WallShearAreaMethod,
+}
+
+impl EditCommand for SetWallShearAreaMethod {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        Box::new(Self {
+            method: std::mem::replace(&mut model.stress_cfg.wall_shear_area_method, self.method),
+        })
+    }
+
+    fn label(&self) -> &str {
+        "耐震壁の面内有効せん断断面積の算定方式変更"
+    }
+}
+
 /// 部材の剛域と、その算定に壁を含めるかを設定する。
 pub struct SetRigidZones {
     pub enabled: bool,

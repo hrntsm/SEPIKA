@@ -852,6 +852,28 @@ fn width_thickness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
 
 /// 部材単位の剛性割増し。
 fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
+    if !prep.wall_shear_areas_mm2.is_empty() {
+        ui.label(format!(
+            "耐震壁の面内有効せん断断面積 ／ {}",
+            prep.wall_shear_area_method.label()
+        ));
+        crate::table_util::standard_table(
+            ui,
+            "prep_wall_shear_area",
+            &[Col::id_named("壁要素"), Col::num("開口低減後 As [cm²]")],
+            prep.wall_shear_areas_mm2.len(),
+            |row| {
+                let (elem, area_mm2) = prep.wall_shear_areas_mm2[row.index()];
+                row.col(|ui| {
+                    ui.label(format!("#{}", elem.0));
+                });
+                row.col(|ui| {
+                    ui.label(format!("{:.2}", area_cm2(area_mm2)));
+                });
+            },
+        );
+        ui.separator();
+    }
     ui.label(format!(
         "部材剛性の表示対象 {} / 梁要素 {}",
         prep.member_stiffness.len(),
@@ -860,7 +882,7 @@ fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
     ui.add_space(6.0);
 
     if prep.member_stiffness.is_empty() {
-        ui.colored_label(crate::theme::UI_MUTED, "表示対象の部材がありません");
+        ui.colored_label(crate::theme::UI_MUTED, "表示対象の梁要素がありません");
         return;
     }
 

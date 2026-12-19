@@ -262,7 +262,7 @@ fn compare(model: Model, expected: &[[f64; 4]], count: usize) {
     }
 }
 
-fn check_preparation(mut model: Model, expected: &[[f64; 4]], count: usize) {
+fn prepare_example(model: &mut Model) -> sepika_job::preparation_result::PreparationResult {
     model.rebuild_assignment_regions().unwrap();
     for region in &mut model.floor_assignment_regions.regions {
         region.assignment = PlateAssignment::NoPlate;
@@ -273,9 +273,12 @@ fn check_preparation(mut model: Model, expected: &[[f64; 4]], count: usize) {
         }
     }
     let settings = AnalysisSettings::default();
-    let report = prepare_model_for_analysis(&mut model, &settings, None).unwrap();
-    let result =
-        build_preparation_result(&model, &settings, &report.panels, Ok(0.2), (0, 0)).unwrap();
+    let report = prepare_model_for_analysis(model, &settings, None).unwrap();
+    build_preparation_result(model, &settings, &report.panels, Ok(0.2), (0, 0)).unwrap()
+}
+
+fn check_preparation(mut model: Model, expected: &[[f64; 4]], count: usize) {
+    let result = prepare_example(&mut model);
     assert_eq!(result.rigid_zone_candidates, expected.len());
     let mut checked = 0;
     for (i, values) in expected.iter().enumerate() {
@@ -302,6 +305,42 @@ fn check_preparation(mut model: Model, expected: &[[f64; 4]], count: usize) {
 
 #[test]
 fn rc例題の二層架構で壁と梁天端を含めた剛域を準備計算する() {
+    let (m, expected) = rc_example();
+    compare(m, &expected, 198);
+}
+
+#[test]
+fn rc例題の耐震壁の有効せん断断面積を準備計算で照合する() {
+    let (mut model, _) = rc_example();
+    let areas = |m: &mut Model| {
+        let prep = prepare_example(m);
+        assert_eq!(
+            prep.wall_shear_area_method,
+            m.stress_cfg.wall_shear_area_method
+        );
+        let mut values: Vec<_> = prep
+            .wall_shear_areas_mm2
+            .into_iter()
+            .map(|(_, area)| area)
+            .collect();
+        values.sort_by(|a, b| b.total_cmp(a));
+        assert_eq!(values.len(), 2, "{values:?}");
+        values
+    };
+    // 建築研究資料197の評価式Ⅰ、次いで例題のフレーム出力値 [mm²]。
+    for (actual, expected) in areas(&mut model.clone())
+        .into_iter()
+        .zip([944_085.015_132, 796_683.381_092])
+    {
+        assert!((actual - expected).abs() < 1e-6, "{actual}");
+    }
+    model.stress_cfg.wall_shear_area_method = WallShearAreaMethod::RectangularPlate;
+    for (actual, expected) in areas(&mut model).into_iter().zip([750_000.0, 625_000.0]) {
+        assert!((actual - expected).abs() < 1e-6, "{actual}");
+    }
+}
+
+fn rc_example() -> (Model, Vec<[f64; 4]>) {
     let mut m = grid(
         &[0., 5000., 10000., 15000.],
         &[0., 7000., 14000.],
@@ -495,7 +534,7 @@ fn rc例題の二層架構で壁と梁天端を含めた剛域を準備計算す
             },
         );
     }
-    compare(m, &expected, 198);
+    (m, expected)
 }
 
 #[test]

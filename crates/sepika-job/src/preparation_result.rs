@@ -35,6 +35,11 @@ pub struct PreparationResult {
     pub member_stiffness: Vec<PrepMemberStiffnessRow>,
     /// 剛性割増しの算定対象となった梁要素の総数。
     pub member_stiffness_candidates: usize,
+    /// 耐震壁の面内有効せん断断面積の算定方式と、壁要素ごとの開口低減後の値。
+    #[serde(default)]
+    pub wall_shear_area_method: sepika_core::model::WallShearAreaMethod,
+    #[serde(default)]
+    pub wall_shear_areas_mm2: Vec<(ElemId, f64)>,
     /// ねじり解放（i 端ねじれピン）の対象外となり、ねじり剛性が残る部材。
     /// 部材 ID 昇順。設定が OFF（全部材で保持）のときは空。
     pub torsion_skipped: Vec<PrepTorsionSkipRow>,
@@ -402,7 +407,24 @@ pub fn build_preparation_result(
         Err(reason) => (None, Some(reason)),
     };
     let (rigid_zones, rigid_zone_candidates) = build_prep_rigid_zones(model);
-    let (member_stiffness, member_stiffness_candidates) = build_prep_member_stiffness(model)?;
+    let expanded = sepika_core::wall_expand::with_wall_elements(model);
+    let (member_stiffness, member_stiffness_candidates) = build_prep_member_stiffness(&expanded)?;
+    let mut wall_shear_areas_mm2 = Vec::new();
+    for wall in &expanded.elements {
+        if wall.kind == sepika_core::model::ElementKind::Wall
+            && sepika_core::model::wall_is_seismic(wall, &expanded)
+        {
+            let [area_mm2, _] =
+                sepika_element::wall::shear_section::wall_shear_areas_mm2(wall, &expanded, true)
+                    .map_err(|reason| {
+                        format!(
+                            "耐震壁 ID {} の面内有効せん断断面積を算定できません。{reason}",
+                            wall.id.0
+                        )
+                    })?;
+            wall_shear_areas_mm2.push((wall.id, area_mm2));
+        }
+    }
     let torsion_skipped = build_prep_torsion_skipped(model);
     Ok(PreparationResult {
         beam_upstands: sepika_load::self_weight::all_beam_upstand_segments(model)?,
@@ -426,6 +448,8 @@ pub fn build_preparation_result(
         width_thickness: build_prep_width_thickness(model),
         member_stiffness,
         member_stiffness_candidates,
+        wall_shear_area_method: model.stress_cfg.wall_shear_area_method,
+        wall_shear_areas_mm2,
         torsion_skipped,
         torsion_release_enabled: model.girder_torsion
             == sepika_core::model::GirderTorsionMode::ReleaseIEnd,
@@ -791,8 +815,6 @@ fn build_prep_member_stiffness(
     model: &Model,
 ) -> Result<(Vec<PrepMemberStiffnessRow>, usize), String> {
     use sepika_core::model::ElementKind;
-    let expanded = sepika_core::wall_expand::with_wall_elements(model);
-    let model = expanded.as_ref();
     let candidates = model
         .elements
         .iter()

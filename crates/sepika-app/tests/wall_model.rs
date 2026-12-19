@@ -373,6 +373,45 @@ fn unperforated_wall_bay_app() -> App {
 }
 
 #[test]
+fn wall_shear_area_edit_updates_preparation_csv_and_undo_restores_default() {
+    use sepika_core::model::WallShearAreaMethod;
+    let mut app = unperforated_wall_bay_app();
+    app.run_preparation();
+    let prep = app.core.scoped.preparation.as_ref().unwrap();
+    assert_eq!(
+        prep.wall_shear_area_method,
+        WallShearAreaMethod::StrainEnergy
+    );
+    let original = prep.wall_shear_areas_mm2.clone();
+    assert_eq!(original.len(), 1);
+    app.core.scoped.staleness.mark_fresh();
+    assert!(
+        app.apply_model_edit(Box::new(sepika_app::edit::SetWallShearAreaMethod {
+            method: WallShearAreaMethod::RectangularPlate,
+        }))
+    );
+    assert!(app.core.scoped.staleness.preparation_stale);
+    assert!(app.core.scoped.staleness.results_stale);
+    app.undo_action();
+    assert_eq!(
+        app.core.model.stress_cfg.wall_shear_area_method,
+        WallShearAreaMethod::StrainEnergy
+    );
+    app.redo_action();
+    app.run_preparation();
+    let prep = app.core.scoped.preparation.as_ref().unwrap();
+    assert_eq!(
+        prep.wall_shear_area_method,
+        WallShearAreaMethod::RectangularPlate
+    );
+    assert_eq!(prep.wall_shear_areas_mm2.len(), 1);
+    assert!((prep.wall_shear_areas_mm2[0].1 - 500_000.0).abs() < 1e-6);
+    assert!(sepika_app::summary::build_preparation_csv(&app)
+        .contains("壁板のみ（矩形・κ＝1.2）,500000.000"));
+    assert!(original[0].1 > prep.wall_shear_areas_mm2[0].1);
+}
+
+#[test]
 fn nonlinear_opening_wall_refuses_job_without_publishing_partial_results() {
     for time_history in [false, true] {
         let mut app = wall_bay_app();

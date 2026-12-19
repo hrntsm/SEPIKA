@@ -1139,6 +1139,16 @@ pub fn build_preparation_csv(app: &App) -> String {
         }
     }
 
+    if !p.wall_shear_areas_mm2.is_empty() {
+        out.push_str("\n[耐震壁の面内有効せん断断面積]\n壁要素ID,算定方式,開口低減後As[mm2]\n");
+        for (elem, area_mm2) in &p.wall_shear_areas_mm2 {
+            out.push_str(&format!(
+                "{},{},{area_mm2:.3}\n",
+                elem.0,
+                p.wall_shear_area_method.label()
+            ));
+        }
+    }
     if !p.member_stiffness.is_empty() {
         out.push_str(&format!(
             "\n[部材剛性の割増し]\n該当部材数,{}\n梁要素数,{}\n",
