@@ -128,8 +128,8 @@ pub struct FlexibleSpan {
     pub length_mm: f64,
     /// 各端の剛域長の材長に対する比。
     pub rigid_ratios: [f64; 2],
-    /// 片端の塑性化域長の可撓長に対する比。
-    pub plastic_zone_ratio: Option<f64>,
+    /// i・j 端それぞれの塑性化域長の可撓長に対する比。
+    pub plastic_zone_ratio: Option<[f64; 2]>,
 }
 
 /// 準備済みの剛域を優先し、方式判定の対象外なら入力の剛域長から可撓部を返す。
@@ -155,9 +155,9 @@ pub fn flexible_span(
             },
             plastic_zone_ratio: prepared.and_then(|p| p.plastic_zone_mm).map(|lp| {
                 if flexible_mm > 1e-9 {
-                    lp[axis] / flexible_mm
+                    lp[axis].map(|zone| zone / flexible_mm)
                 } else {
-                    0.
+                    [0.; 2]
                 }
             }),
         }

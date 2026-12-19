@@ -366,7 +366,7 @@ impl App {
                         .push("主架構の応力源・比較ケース集合・支配ケースは取得不能です。".into()),
                 }
             }
-            append_member_input(&mut lines, &input.model, elem);
+            append_member_input(&mut lines, &input.model, elem, position);
         }
 
         lines
@@ -526,10 +526,19 @@ fn append_check_scope(lines: &mut Vec<String>, scope: Option<&str>) {
     }
 }
 
-fn append_member_input(lines: &mut Vec<String>, model: &sepika_app::model::Model, elem: ElemId) {
+fn append_member_input(
+    lines: &mut Vec<String>,
+    model: &sepika_app::model::Model,
+    elem: ElemId,
+    position: f64,
+) {
     if let Some(member) = model.element(elem) {
         lines.push(format!("計算時部材 #{} / 節点 {:?}", elem.0, member.nodes));
-        if let Some(section) = member.section.and_then(|id| model.section(id)) {
+        let mut adopted = member.clone();
+        adopted.section = crate::app::CheckPositionLabels::new(model)
+            .section_at(elem, position)
+            .map(|s| s.id);
+        if let Some(section) = model.element_section(&adopted) {
             lines.push(format!(
                 "計算時断面 #{} {} / A={} mm² / Iy={} mm⁴ / Iz={} mm⁴",
                 section.id.0, section.name, section.area, section.iy, section.iz
@@ -537,7 +546,7 @@ fn append_member_input(lines: &mut Vec<String>, model: &sepika_app::model::Model
         } else {
             lines.push("計算時断面は取得不能です。".into());
         }
-        lines.extend(references::recorded_member_material_lines(model, member));
+        lines.extend(references::recorded_member_material_lines(model, &adopted));
     } else {
         lines.push("計算時部材は取得不能です。".into());
     }
@@ -988,10 +997,193 @@ mod tests {
     }
 
     #[test]
+    fn member_end_sections_柱梁4種の編集履歴と断面表示と検定根拠() {
+        use crate::tables::members::{
+            assigned_sections, end_section_label, show_section_positions,
+        };
+        use sepika_edit::{DeleteSection, SetElementSection, SetMemberEndSections};
+        let mut column = role_material_model();
+        column.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Column);
+        column.elements.truncate(1);
+        column.load_cases.clear();
+        let beam = serde_json::from_str(include_str!(
+            "../../../sepika-app/tests/fixtures/member_load_direction_rc.json"
+        ))
+        .unwrap();
+        for (mut model, elem) in [
+            (crate::sample::portal_frame(), ElemId(0)),
+            (crate::sample::portal_frame(), ElemId(2)),
+            (column, ElemId(0)),
+            (beam, ElemId(0)),
+        ] {
+            let center = model.element(elem).unwrap().section.unwrap();
+            let [i, j] = ["下端側", "上端側"].map(|name| {
+                let mut section = model.section(center).unwrap().clone();
+                let id = SectionId(model.sections.len() as u32);
+                section.id = id;
+                section.name = name.into();
+                model.sections.push(section);
+                id
+            });
+            let mut app = App::default();
+            assert!(app.load_model(model));
+            let edit = |sections| Box::new(SetMemberEndSections { elem, sections });
+            assert!(app.apply_model_edit(edit([Some(i); 2])));
+            let model = &app.session.core.model;
+            let member = model.element(elem).unwrap();
+            assert_eq!(
+                assigned_sections(model, member).collect::<Vec<_>>(),
+                [center, i]
+            );
+            assert_eq!(
+                end_section_label(model, member),
+                format!("両端共通 S{}", i.0)
+            );
+            assert!(app.apply_model_edit(edit([Some(i), Some(j)])));
+            assert!(!app.apply_model_edit(Box::new(DeleteSection { id: j })));
+            assert!(!app.apply_model_edit(Box::new(SetElementSection {
+                elem,
+                section: None
+            })));
+            app.undo_action();
+            assert_eq!(
+                app.session.core.model.member_end_sections(elem),
+                [Some(i); 2]
+            );
+            app.redo_action();
+            let model = &app.session.core.model;
+            let member = model.element(elem).unwrap();
+            let text = rendered_text(
+                egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+                    show_section_positions(ui, model, member)
+                }),
+            );
+            for (xi, position, id) in [(0.0, "i端", i), (0.5, "中央", center), (1.0, "j端", j)]
+            {
+                assert!(text.contains(&format!("{position} S{}", id.0)), "{text}");
+                let mut lines = Vec::new();
+                append_member_input(&mut lines, model, elem, xi);
+                assert!(
+                    lines
+                        .iter()
+                        .any(|line| line.starts_with(&format!("計算時断面 #{} ", id.0))),
+                    "{lines:?}"
+                );
+            }
+            assert!(app.apply_model_edit(edit([None, Some(j)])));
+            assert_eq!(
+                crate::app::CheckPositionLabels::new(&app.session.core.model)
+                    .section_at(elem, 0.0)
+                    .unwrap()
+                    .id,
+                center
+            );
+            assert!(app.apply_model_edit(edit([None; 2])));
+            let model = &app.session.core.model;
+            assert_eq!(
+                end_section_label(model, model.element(elem).unwrap()),
+                "全長共通"
+            );
+            assert!(app.apply_model_edit(Box::new(DeleteSection { id: j })));
+        }
+    }
+
+    #[test]
+    fn member_end_sections_打切り実長の変更と解除と不正値の拒否() {
+        use sepika_app::{
+            edit::SetRcMemberCutoff,
+            model::{FrameSectionUse, RcCutoffLengths},
+        };
+        let mut column = role_material_model();
+        column.sections[0].frame_use = Some(FrameSectionUse::Column);
+        let beam = serde_json::from_str(include_str!(
+            "../../../sepika-app/tests/fixtures/member_load_direction_rc.json"
+        ))
+        .unwrap();
+        for (model, values) in [
+            (column, RcCutoffLengths::Column([Some(1650.0), None])),
+            (
+                beam,
+                RcCutoffLengths::Girder([
+                    [Some(1800.0), None],
+                    [None, Some(1900.0)],
+                    [Some(2200.0), Some(2300.0)],
+                ]),
+            ),
+        ] {
+            let mut app = App::default();
+            assert!(app.load_model(model));
+            let elem = ElemId(0);
+            let edit = |lengths_mm| Box::new(SetRcMemberCutoff { elem, lengths_mm });
+            assert!(app.apply_model_edit(edit(Some(values))));
+            assert!(!app.apply_model_edit(edit(Some(RcCutoffLengths::Column([Some(-1.0), None])))));
+            assert_eq!(app.session.core.model.rc_member_cutoff(elem), Some(values));
+            app.undo_action();
+            assert_eq!(app.session.core.model.rc_member_cutoff(elem), None);
+            app.redo_action();
+            assert_eq!(app.session.core.model.rc_member_cutoff(elem), Some(values));
+            assert!(app.apply_model_edit(edit(None)));
+            assert_eq!(app.session.core.model.rc_member_cutoff(elem), None);
+        }
+    }
+
+    #[test]
+    fn member_end_sections_断面用途と材料変更の不整合を拒否する() {
+        use sepika_edit::{
+            SectionField, SectionMaterialRole, SetMemberEndSections, SetSectionField,
+            SetSectionMaterial,
+        };
+        let mut app = App::default();
+        assert!(app.load_model(crate::sample::portal_frame()));
+        assert!(!app.apply_model_edit(Box::new(SetMemberEndSections {
+            elem: ElemId(0),
+            sections: [Some(SectionId(1)); 2]
+        })));
+        let mut model: sepika_core::model::Model = serde_json::from_str(include_str!(
+            "../../../sepika-app/tests/fixtures/member_load_direction_rc.json"
+        ))
+        .unwrap();
+        let mut end = model.sections[0].clone();
+        end.id = SectionId(1);
+        end.name = "端部".into();
+        model.sections.push(end);
+        assert!(app.load_model(model));
+        assert!(app.apply_model_edit(Box::new(SetMemberEndSections {
+            elem: ElemId(0),
+            sections: [Some(SectionId(1)), None]
+        })));
+        for section in [SectionId(0), SectionId(1)] {
+            assert!(!app.apply_model_edit(Box::new(SetSectionField {
+                id: section,
+                field: SectionField::Depth,
+                value: 850.0
+            })));
+            assert_eq!(
+                app.session.core.model.section(section).unwrap().depth,
+                700.0
+            );
+            assert!(!app.apply_model_edit(Box::new(SetSectionMaterial {
+                section,
+                role: SectionMaterialRole::Rebar,
+                material: None
+            })));
+            assert_eq!(
+                app.session
+                    .core
+                    .model
+                    .section(section)
+                    .unwrap()
+                    .rebar_material,
+                Some(MaterialId(1))
+            );
+        }
+    }
+
+    #[test]
     fn issue978_固定入力の役割別材料と未割当を根拠と読み取り専用入力で区別する() {
         let model = role_material_model();
         let mut lines = Vec::new();
-        append_member_input(&mut lines, &model, ElemId(0));
+        append_member_input(&mut lines, &model, ElemId(0), 0.5);
         for expected in [
             "主材料: #1 割当コンクリート",
             "主筋: #2 割当主筋",
@@ -1061,7 +1253,7 @@ mod tests {
         missing.sections[0].shear_rebar_material = None;
 
         let mut lines = Vec::new();
-        append_member_input(&mut lines, &missing, ElemId(0));
+        append_member_input(&mut lines, &missing, ElemId(0), 0.5);
         for role in ["主筋", "せん断補強筋"] {
             assert!(
                 lines

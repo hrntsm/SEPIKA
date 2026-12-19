@@ -487,16 +487,18 @@ impl Ctx {
         }
     }
 
+    fn point_key(&self, model: &Model, story: StoryId, node: NodeId) -> Option<PointKey> {
+        let (bottom, top) = *self.spans.get(story.index())?;
+        let plan = self.coords.plan(node)?;
+        let z = model.nodes.get(node.index())?.coord[2];
+        Some((plan.0, plan.1, level_tag(z, bottom, top)))
+    }
+
     /// 材端・頂点の並びから対応付けキーを作る（順序の違いを吸収するため整列）。
     fn key(&self, model: &Model, story: StoryId, nodes: &[NodeId]) -> Option<PlanKey> {
-        let (bottom, top) = *self.spans.get(story.index())?;
         let mut keys: Vec<PointKey> = nodes
             .iter()
-            .map(|n| {
-                let plan = self.coords.plan(*n)?;
-                let z = model.nodes.get(n.index())?.coord[2];
-                Some((plan.0, plan.1, level_tag(z, bottom, top)))
-            })
+            .map(|&n| self.point_key(model, story, n))
             .collect::<Option<Vec<_>>>()?;
         keys.sort_unstable();
         Some(keys)
@@ -747,27 +749,50 @@ fn copy_sections(
     let mut mapped: HashMap<SectionId, SectionId> = HashMap::new();
 
     let dst = members_by_plan(model, ctx, to);
-    let src: Vec<(PlanKey, Option<SectionId>)> = model
+    let src: Vec<_> = model
         .elements
         .iter()
         .filter(|e| model.member_story(e) == Some(cmd.from))
-        .filter_map(|e| Some((ctx.key(model, cmd.from, &e.nodes)?, e.section)))
+        .filter_map(|e| {
+            Some((
+                ctx.key(model, cmd.from, &e.nodes)?,
+                e.id,
+                e.section,
+                e.nodes.first().copied(),
+            ))
+        })
         .collect();
-    for (key, src_sec) in src {
+    'members: for (key, src_elem, src_sec, src_i) in src {
         let Some(&elem) = dst.get(&key) else {
             report.skipped += 1;
             continue;
         };
-        let current = model.elements.get(elem.index()).and_then(|e| e.section);
-        if cmd.overwrite || current.is_none() {
-            if let Some(reason) = model
-                .elements
-                .get(elem.index())
-                .and_then(|target| crate::refs::rc_element_section_error(model, target, src_sec))
-            {
-                report.reject_section(reason);
+        let Some(target) = model.elements.get(elem.index()) else {
+            report.skipped += 1;
+            continue;
+        };
+        let current = target.section;
+        if !cmd.overwrite && current.is_some() {
+            continue;
+        }
+        let mut ends = model.member_end_sections(src_elem);
+        let mut cutoff = model.rc_member_cutoff(src_elem);
+        if ends[0] != ends[1] || cutoff.is_some_and(|lengths| lengths.is_asymmetric()) {
+            if key.len() != 2 || key[0] == key[1] {
+                report.reject_section(format!("部材 {} の両端を区別できません", src_elem.0));
                 continue;
             }
+            let source = src_i.and_then(|node| ctx.point_key(model, cmd.from, node));
+            if source != ctx.point_key(model, to, target.nodes[0]) {
+                ends.reverse();
+                if let Some(lengths) = &mut cutoff {
+                    lengths.reverse();
+                }
+            }
+        }
+        if let Some(reason) = crate::refs::rc_element_section_error(model, target, src_sec) {
+            report.reject_section(reason);
+            continue;
         }
         let Some(next) = resolve_section(
             model,
@@ -788,11 +813,23 @@ fn copy_sections(
             report.reject_section(reason);
             continue;
         }
-        if let Some(e) = model.elements.get_mut(elem.index()) {
-            if e.section != next {
-                count_section_change(e.section, next, report);
-                e.section = next;
+        for id in ends.iter_mut().flatten() {
+            match section_for_story(model, &mut mapped, *id, dst_story_name, None, report) {
+                Ok(mapped_id) => *id = mapped_id,
+                Err(reason) => {
+                    report.reject_section(reason);
+                    continue 'members;
+                }
             }
+        }
+        if current != next
+            || model.member_end_sections(elem) != ends
+            || model.rc_member_cutoff(elem) != cutoff
+        {
+            count_section_change(current, next, report);
+            model.elements[elem.index()].section = next;
+            model.set_member_end_sections(elem, ends);
+            model.set_rc_member_cutoff(elem, cutoff);
         }
     }
 

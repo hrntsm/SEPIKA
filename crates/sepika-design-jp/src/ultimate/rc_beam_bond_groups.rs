@@ -1,10 +1,9 @@
 use super::rc_props::{rc_bar_props, RcDirection};
 use super::*;
-use crate::rc::bond::{beam_cast_down, casting_depth_mm};
-use crate::rc::rc_member_clear_span;
+use crate::rc::bond::{beam_cast_down, casting_depth_mm, BeamBondStations};
 use sepika_core::ids::ElemId;
 use sepika_core::material_grade::rc_standard_deformed_rebar_fy;
-use sepika_core::model::MaterialCategory;
+use sepika_core::model::{MaterialCategory, MemberPosition};
 use sepika_core::rc_rebar_geom::RectEdge;
 use sepika_core::section_shape::SectionShape;
 use sepika_solver::statics::analysis::ConfirmedStaticResult;
@@ -19,8 +18,10 @@ pub enum RcBeamBondLayout {
     Mixed {
         cutoff: Vec<u32>,
         toward_j: bool,
-        unnecessary_mm: f64,
-        development_mm: f64,
+        /// 検定断面から i・j 側の不要断面までの距離 [mm]。省略した側は面積比式。
+        unnecessary_mm: [Option<f64>; 2],
+        /// 検定断面からの実長 [mm]。省略時は部材指定、次いで一般RC大梁の標準図。
+        development_mm: Option<f64>,
         common_plane: bool,
         lengths_confirmed: bool,
     },
@@ -90,33 +91,14 @@ pub fn check_rc_beam_bond_groups(
     let stations = rc_beam_bond_stresses(long_term, lateral, id, conditions.lateral_factor)?;
     let model = long_term.model();
     let elem = model.element(id).ok_or("対象梁がありません")?;
-    let shape = model
-        .element_section(elem)
-        .and_then(|s| s.shape.as_ref())
-        .ok_or("断面がありません")?;
-    let SectionShape::RcBeamRect { b, d, rebar } = shape else {
-        return Err("矩形梁が対象です".into());
-    };
     let mat = model
         .element_material(elem)
         .filter(|m| m.category == MaterialCategory::Concrete)
         .ok_or("梁のコンクリート区分を確認できません")?;
-    let nominal = model
-        .element_rebar_material(elem)
-        .filter(|m| crate::material_strength::main_rebar_category_issue(Some(m)).is_none())
-        .and_then(|m| rc_standard_deformed_rebar_fy(m, rebar.main_dia));
-    let fy = nominal
-        .filter(|&fy| conditions.yield_mpa.is_finite() && conditions.yield_mpa >= fy)
-        .map(|_| conditions.yield_mpa);
-    let span = rc_member_clear_span(elem, model).map_err(|e| e.to_string())?;
-    let length = model.member_length(elem);
-    let faces = elem.rigid_zone.face_stations(length);
-    let (i, face_i) = faces[0].ok_or("i端フェース未確認")?;
-    let (j, _) = faces[1].ok_or("j端フェース未確認")?;
+    let geometry = BeamBondStations::read(model, elem)?;
+    let span = geometry.span_mm;
+    let through_counts = crate::rc::bond::through_counts(model, elem);
     let down = beam_cast_down(model, elem);
-    let points = rebar
-        .bar_positions(*b, *d)
-        .map_err(|_| "主筋位置を確認できません")?;
     let mut summary = RcBeamBondSummary {
         id,
         stress: None,
@@ -131,18 +113,40 @@ pub fn check_rc_beam_bond_groups(
     };
     let mut details = Vec::new();
     let mut length_unknown = false;
-    for (k, (pos, x, label)) in [
-        (i, 0., "i端"),
-        (0.5, length / 2. - face_i, "材中央"),
-        (j, span, "j端"),
+    for (k, (section, x, label)) in [
+        (MemberPosition::I, 0., "i端"),
+        (
+            MemberPosition::Center,
+            geometry.center_mm,
+            if geometry.general_girder {
+                "内法中央"
+            } else {
+                "材中央"
+            },
+        ),
+        (MemberPosition::J, span, "j端"),
     ]
     .into_iter()
     .enumerate()
     {
-        let station = stations
-            .iter()
-            .find(|s| s.position == pos)
-            .ok_or("検定位置を確認できません")?;
+        let station = &stations[k];
+        let shape = model
+            .member_section_at(elem, section)
+            .and_then(|s| s.shape.as_ref())
+            .ok_or("断面がありません")?;
+        let SectionShape::RcBeamRect { b, d, rebar } = shape else {
+            return Err("矩形梁が対象です".into());
+        };
+        let nominal = model
+            .element_rebar_material(elem)
+            .filter(|m| crate::material_strength::main_rebar_category_issue(Some(m)).is_none())
+            .and_then(|m| rc_standard_deformed_rebar_fy(m, rebar.main_dia));
+        let fy = nominal
+            .filter(|&fy| conditions.yield_mpa.is_finite() && conditions.yield_mpa >= fy)
+            .map(|_| conditions.yield_mpa);
+        let points = rebar
+            .bar_positions(*b, *d)
+            .map_err(|_| "主筋位置を確認できません")?;
         for (side, top) in [true, false].into_iter().enumerate() {
             let name = format!("{label} {}端筋", if top { "上" } else { "下" });
             let props =
@@ -205,7 +209,7 @@ pub fn check_rc_beam_bond_groups(
                 }
             };
             let layout = &conditions.layouts[k][side];
-            let (cutoff, toward_j, unnecessary, development, common) = match layout {
+            let (cutoff, toward_j, specified_mm, development, common) = match layout {
                 RcBeamBondLayout::Unconfirmed
                 | RcBeamBondLayout::Mixed {
                     lengths_confirmed: false,
@@ -232,14 +236,23 @@ pub fn check_rc_beam_bond_groups(
                     cutoff.clone(),
                     *toward_j,
                     Some(*unnecessary_mm),
-                    Some(*development_mm),
+                    *development_mm,
                     *common_plane,
                 ),
             };
             let through: Vec<_> = (1..=props.n_tension)
                 .filter(|n| !cutoff.contains(n))
                 .collect();
-            let detail = RcUltimateBondRow::from_detail(
+            if !through_counts.as_ref().is_ok_and(|counts| {
+                through.len() <= counts[side].first().copied().unwrap_or_default() as usize
+            }) {
+                summary.incomplete = true;
+                length_unknown = true;
+                details.push(format!(
+                    "{name}　通し筋の径または本数がほかの断面の配筋と整合しません"
+                ));
+            }
+            let mut detail = RcUltimateBondRow::from_detail(
                 if top { RectEdge::Top } else { RectEdge::Bottom },
                 x,
                 toward_j,
@@ -247,7 +260,7 @@ pub fn check_rc_beam_bond_groups(
                 &cutoff,
                 common,
             );
-            if development.is_some() {
+            if specified_mm.is_some() {
                 summary.cutoff_absent = false;
                 if let Err(reason) = detail.check_groups(props.n_tension) {
                     summary.incomplete = true;
@@ -257,10 +270,68 @@ pub fn check_rc_beam_bond_groups(
                 }
             }
             let plane = detail.check_plane(conditions.planes[k][side], props);
-            for (is_cut, numbers) in [(false, &through), (true, &cutoff)] {
-                if numbers.is_empty() {
+            let both = geometry.central_bottom(x, top);
+            let lengths = geometry.cutoff_mm(x, top, rebar.main_dia);
+            let area_ratio_mm = specified_mm.map(|_| {
+                super::rc_beam_cutoff::unnecessary_distance_mm(
+                    span,
+                    conditions.distribution == RcUltimateBondMomentDistribution::NearAntisymmetric,
+                    cutoff.len(),
+                    f64::from(props.n_tension),
+                )
+            });
+            for (is_cut, numbers, direction) in [
+                (false, &through, toward_j),
+                (true, &cutoff, toward_j),
+                (false, &through, !toward_j),
+                (true, &cutoff, !toward_j),
+            ] {
+                if numbers.is_empty()
+                    || ((!both || specified_mm.is_none()) && direction != toward_j)
+                {
                     continue;
                 }
+                let explicit_mm = specified_mm.and_then(|values| values[usize::from(direction)]);
+                let unnecessary = explicit_mm.or(area_ratio_mm);
+                let name = if both && specified_mm.is_some() {
+                    format!("{name} {}端側", if direction { "j" } else { "i" })
+                } else {
+                    name.clone()
+                };
+                detail.cutoff_toward_j = direction;
+                let development = if is_cut {
+                    let explicit = development.filter(|_| direction == toward_j);
+                    let Some(mm) = explicit.or(lengths[usize::from(direction)]) else {
+                        summary.incomplete = true;
+                        length_unknown = true;
+                        details.push(format!(
+                            "{name}　打切り位置を確認できません。実長を入力してください"
+                        ));
+                        continue;
+                    };
+                    let reach_mm = if direction { span - x } else { x };
+                    if explicit.is_none() && mm <= 0. {
+                        summary.incomplete = true;
+                        summary.length_ok = Some(false);
+                        details.push(format!(
+                            "{name}　鉄筋端まで {mm} mm、必要延長不足、付着応力度未算定"
+                        ));
+                        continue;
+                    }
+                    if explicit_mm.is_none()
+                        && unnecessary.is_some_and(|required| required > reach_mm)
+                        && mm > 0.
+                        && mm <= reach_mm
+                    {
+                        summary.length_ok = Some(false);
+                        details.push(format!(
+                            "{name}　面積比式による不要断面が内法区間を超え、必要延長不足"
+                        ));
+                    }
+                    Some(mm)
+                } else {
+                    None
+                };
                 let bar = stresses.as_ref().and_then(|bars| {
                     numbers
                         .iter()
@@ -334,6 +405,11 @@ pub fn check_rc_beam_bond_groups(
             }
         }
     }
+    if summary.cutoff_absent && super::rc_check::position_dependent_reinforcement(model, elem) {
+        summary.incomplete = true;
+        summary.cutoff_absent = false;
+        details.push(super::rc_check::REPRESENTATION_ISSUE.into());
+    }
     if length_unknown {
         summary.cutoff_absent = false;
         if summary.length_ok != Some(false) {
@@ -393,8 +469,9 @@ impl RcBeamBondSummary {
                 *length_unknown = true;
             }
             line.push_str(&format!(
-                "実長 {} mm、必要延長 {} mm {}　",
+                "実長 {} mm、不要断面まで {} mm、必要延長 {} mm {}　",
                 development_length_mm,
+                unnecessary_distance_mm,
                 unnecessary_distance_mm + input.effective_depth_mm,
                 match ok {
                     Some(true) => "適合",

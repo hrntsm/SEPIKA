@@ -252,11 +252,9 @@ fn removing_the_restraint_of_a_direct_rigid_link_partner_requires_reconfirmation
     }
 }
 
-#[test]
-fn changing_the_stiffness_of_a_directly_connected_girder_requires_reconfirmation() {
+fn column_with_connected_girder() -> Model {
     use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
     use sepika_core::model::{FrameSectionUse, PropertyBasis};
-    use sepika_design_jp::steel::column_lateral_buckling_length;
 
     let mut model = input::column(500.0, false);
     let mut other_node = model.nodes[1].clone();
@@ -280,6 +278,84 @@ fn changing_the_stiffness_of_a_directly_connected_girder_requires_reconfirmation
     model.materials.push(material);
     model.steel_design_attrs[0].column_lateral_buckling_end_supports =
         Some(model.column_end_supports(&model.elements[0]).unwrap());
+    model
+}
+
+#[test]
+fn only_the_column_and_the_joined_girder_end_affect_support_confirmation() {
+    use sepika_core::ids::{ElemId, MaterialId, SectionId};
+    use sepika_core::section_shape::SectionShape;
+    use sepika_design_jp::steel::column_lateral_buckling_length;
+
+    let confirm = |model: &mut Model| {
+        model.steel_design_attrs[0].column_lateral_buckling_end_supports =
+            model.column_end_supports(&model.elements[0]);
+    };
+    let length = |model: &Model| {
+        column_lateral_buckling_length(model, &model.elements[0], model.steel_design_attrs.first())
+    };
+    for (id, end, reversed, joined) in [
+        (0, 0, false, true),
+        (0, 1, false, true),
+        (1, 0, false, true),
+        (1, 1, false, false),
+        (1, 0, true, false),
+        (1, 1, true, true),
+    ] {
+        let mut model = column_with_connected_girder();
+        if reversed {
+            model.elements[1].nodes.reverse();
+        }
+        let mut small = SectionShape::SteelH {
+            height: 300.,
+            width: 150.,
+            web_thick: 6.5,
+            flange_thick: 9.,
+            root_r: Some(0.),
+        }
+        .to_section(SectionId(2), "H-300x150x6.5x9".into());
+        small.frame_use = model.sections[id as usize].frame_use;
+        let mut material = model.materials[0].clone();
+        material.id = MaterialId(2);
+        model.materials.push(material);
+        small.material = Some(MaterialId(2));
+        model.sections.push(small);
+        confirm(&mut model);
+        let assert_support = |model: &Model| {
+            if joined {
+                assert!(length(model)
+                    .unwrap_err()
+                    .contains("確認時から変わりました"));
+            } else {
+                assert_eq!(length(model), Ok(3500.));
+            }
+        };
+        let mut ends = [None; 2];
+        ends[end] = Some(SectionId(2));
+        model.set_member_end_sections(ElemId(id), ends);
+        model.validate_section_uses().unwrap();
+        assert_support(&model);
+        confirm(&mut model);
+        assert_eq!(length(&model), Ok(3500.));
+        for edit in [
+            (|m: &mut Model| m.sections[2].shape = m.sections[0].shape.clone()) as fn(&mut Model),
+            |m| m.sections[2].depth -= 50.,
+            |m| m.sections[2].iy /= 2.,
+            |m| m.sections[2].material = Some(MaterialId(0)),
+            |m| m.materials[2].young /= 2.,
+            |m| m.materials[2].shear = Some(30000.),
+        ] {
+            let mut changed = model.clone();
+            edit(&mut changed);
+            assert_support(&changed);
+        }
+    }
+}
+
+#[test]
+fn changing_the_stiffness_of_a_directly_connected_girder_requires_reconfirmation() {
+    use sepika_design_jp::steel::column_lateral_buckling_length;
+    let model = column_with_connected_girder();
     let length = |model: &Model| {
         column_lateral_buckling_length(model, &model.elements[0], model.steel_design_attrs.first())
     };

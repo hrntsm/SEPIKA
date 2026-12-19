@@ -405,6 +405,26 @@ fn test_mn_interaction_reduces_spring_yield() {
 }
 
 #[test]
+fn equal_axial_force_reduces_asymmetric_end_springs_by_distinct_ratios() {
+    let mut beam = make_yield_element();
+    beam.mn = [
+        Some(MnInteraction::new(1.0e7, 6_000.0)),
+        Some(MnInteraction::new(2.0e7, 12_000.0)),
+    ];
+    let ctx = Ctx {
+        model: &Default::default(),
+    };
+    let mut increment = LocalVec {
+        data: smallvec::smallvec![0.0; 12],
+    };
+    // 軸圧縮力 3 kN。
+    increment.data[6] = -3000.0 * 3000.0 / (205000.0 * 80000.0);
+    beam.update_state(&increment, true, &ctx).unwrap();
+    assert_relative_eq!(spring_fy(&*beam.spring_i), 5.0e6, max_relative = 1e-9);
+    assert_relative_eq!(spring_fy(&*beam.spring_j), 1.5e7, max_relative = 1e-9);
+}
+
+#[test]
 fn test_mn_interaction_disabled_keeps_yield() {
     let my0 = 1.0e7;
     let elastic = make_test_beam();
@@ -832,6 +852,45 @@ fn member_load_failed_trial_and_checkpoint_restore_every_material_and_load_state
     assert_eq!(elem.serialize_checkpoint(), trial);
     elem.revert_state();
     assert_eq!(elem.serialize_checkpoint(), committed);
+}
+
+#[test]
+fn axial_point_in_strong_axis_rigid_arm_reduces_mn_limit_even_when_node_force_is_zero() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
+    let ctx = Ctx {
+        model: &Default::default(),
+    };
+    for (end, a_mm, du_factor_mm) in [
+        (0, 200., -2800.),
+        (1, 2800., 2800.),
+        (0, 400., -2600.),
+        (1, 2600., 2600.),
+    ] {
+        let mut elem = make_yield_element().with_mn_interaction(1e7, 10000.);
+        elem.elastic.rigid.length_i = 400.;
+        elem.elastic.rigid.length_j = 400.;
+        elem.elastic.rigid.local_z_mm = Some([0.; 2]);
+        let mut du = LocalVec {
+            data: smallvec::smallvec![0.;12],
+        };
+        du.data[6] = 8000. * du_factor_mm / (205000. * 80000.);
+        let load = MemberLoad::manual(
+            sepika_core::ids::ElemId(0),
+            [1., 0., 0.],
+            MemberLoadKind::Point { a: a_mm, p: 8000. },
+        );
+        elem.update_state_with_member_loads(&du, &[load], true, &ctx)
+            .unwrap();
+        let response = elem.state_frame_load_response().unwrap().unwrap();
+        close_loaded(response.flex_face_force_local[6 * end], 0.);
+        close_loaded(response.section.bending_face_nm(end, false).unwrap()[0], 0.);
+        close_loaded(
+            response.section.bending_face_nm(end, true).unwrap()[0].abs(),
+            8000.,
+        );
+        close_loaded(spring_fy(elem.spring_i.as_ref()), 2e6);
+        close_loaded(spring_fy(elem.spring_j.as_ref()), 2e6);
+    }
 }
 
 #[test]

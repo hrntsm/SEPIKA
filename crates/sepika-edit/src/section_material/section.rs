@@ -60,6 +60,12 @@ impl EditCommand for SetSectionField {
             SectionField::AsZ => basis.as_z = PropertyBasis::Supplied,
             SectionField::PanelThickness => {}
         }
+        if matches!(self.field, SectionField::Width | SectionField::Depth) {
+            if let Err(reason) = model.validate_section_update(&model.sections[idx]) {
+                model.sections[idx] = old;
+                return Box::new(RejectedEdit(reason));
+            }
+        }
         Box::new(RestoreSection { old })
     }
 
@@ -509,6 +515,10 @@ impl DeleteSection {
     /// 断面 ID の実在は検証しない。
     pub fn blocked_reason(&self, model: &Model) -> Option<&'static str> {
         let member = model.elements.iter().any(|e| e.section == Some(self.id))
+            || model
+                .member_end_sections
+                .iter()
+                .any(|row| row.sections.contains(&Some(self.id)))
             || model.slabs.iter().any(|s| s.section() == Some(self.id))
             || model.wall_plates.iter().any(|p| p.section == Some(self.id))
             || model

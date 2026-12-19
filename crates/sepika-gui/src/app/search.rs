@@ -73,7 +73,15 @@ impl App {
         for member in &model.elements {
             let section = member.section.and_then(|id| model.section(id));
             candidates.push(Candidate {
-                name: section.map_or_else(|| "断面未指定".into(), |section| section.name.clone()),
+                name: if model.has_member_end_sections(member) {
+                    crate::tables::members::assigned_sections(model, member)
+                        .filter_map(|id| model.section(id))
+                        .map(|s| s.display_name())
+                        .collect::<Vec<_>>()
+                        .join(" / ")
+                } else {
+                    section.map_or_else(|| "断面未指定".into(), |section| section.name.clone())
+                },
                 context: format!(
                     "部材 #{} / 階 {} / 節点 {:?}",
                     member.id.0,

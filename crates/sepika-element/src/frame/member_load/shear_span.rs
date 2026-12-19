@@ -81,11 +81,18 @@ impl LoadedFrameSection {
         })
     }
 
-    pub(in crate::frame) fn flex_shear_spans(&self) -> Result<Vec<ShearSpan>, String> {
+    /// 荷重端・方向別の可撓端・配筋切替位置で分割した各区間の中点 [mm] と断面力。
+    pub(in crate::frame) fn flex_shear_spans(
+        &self,
+        boundaries_mm: Option<[f64; 2]>,
+    ) -> Result<Vec<(f64, ShearSpan)>, String> {
         let ranges = self.map.arms_mm.map(|[i, j]| [i, self.map.length_mm - j]);
         let left = ranges[0][0].min(ranges[1][0]);
         let right = ranges[0][1].max(ranges[1][1]);
         let mut breaks: Vec<_> = ranges.into_iter().flatten().collect();
+        if let Some(boundaries) = boundaries_mm {
+            breaks.extend(boundaries.into_iter().filter(|&x| left < x && x < right));
+        }
         for load in &self.map.loads {
             let edges = match load.kind {
                 MemberLoadKind::Point { a, .. } => [a, a],
@@ -144,7 +151,7 @@ impl LoadedFrameSection {
                 if !control.iter().flatten().all(|v| v.is_finite()) {
                     return Err("可撓区間のせん断応答を有限値として確認できません".into());
                 }
-                Ok(ShearSpan(control))
+                Ok((mid, ShearSpan(control)))
             })
             .collect()
     }

@@ -100,7 +100,7 @@ fn resolve_column<'a>(
         return Err("非0XYZ偏心柱の柱梁接合部式は未対応です".into());
     }
     let shape = model
-        .element_section(elem)
+        .member_section_at_node(elem, nid)
         .and_then(|section| section.shape.as_ref());
     let (b, d, rebar) = match shape {
         Some(SectionShape::RcColumnRect { b, d, rebar }) => (*b, *d, rebar),
@@ -167,7 +167,10 @@ fn joint_concrete(model: &Model, columns: &[Column<'_>]) -> Result<JointConcrete
     let concrete_at = |column: &Column<'_>| {
         let id = column.elem.id.0;
         let material = model
-            .element_material(column.elem)
+            .element_material(&model.member_at_position(
+                column.elem,
+                sepika_core::model::MemberPosition::end(column.end),
+            ))
             .filter(|material| material.category == MaterialCategory::Concrete)
             .ok_or_else(|| format!("柱 ID {id} のコンクリート材料を確認できません"))?;
         let fc_n_mm2 = material
@@ -197,7 +200,7 @@ fn resolve_beam<'a>(
     column: &Column<'_>,
 ) -> Result<Beam<'a>, String> {
     let Some(SectionShape::RcBeamRect { b, d, rebar }) = model
-        .element_section(elem)
+        .member_section_at_node(elem, nid)
         .and_then(|section| section.shape.as_ref())
     else {
         return Err("接続大梁が矩形RC梁であることを確認できません".into());
@@ -271,7 +274,9 @@ impl<'a> BeamDemand<'a> {
             .validate(beam.width_mm, beam.depth_mm)
             .map_err(|err| format!("梁の実配筋の幾何が不整合です（{err}）"))?;
         let material = model
-            .element_rebar_material(elem)
+            .element_rebar_material(
+                &model.member_at_position(elem, sepika_core::model::MemberPosition::end(beam.end)),
+            )
             .filter(|material| material.category == MaterialCategory::Rebar);
         let strength_n_mm2 = rebar_yield_strength(material)
             .filter(|strength| strength.is_finite())
@@ -570,7 +575,10 @@ fn hoop_layout(model: &Model, columns: &[Column<'_>]) -> Result<String, String> 
                 std::mem::swap(&mut hoop.legs_x, &mut hoop.legs_y);
             }
             let material = model
-                .element_shear_rebar_material(column.elem)
+                .element_shear_rebar_material(&model.member_at_position(
+                    column.elem,
+                    sepika_core::model::MemberPosition::end(column.end),
+                ))
                 .map(|mat| mat.name.as_str());
             (hoop, material)
         })

@@ -38,6 +38,7 @@ pub fn member_demand_from_pushover(
                     r.shear_weak,
                     r.rp,
                 );
+                d.member_section_forces = r.member_section_forces;
                 d.rc_ultimate_shear = r.rc_ultimate_shear;
                 d.rc_column_axial_range_n = r.rc_column_actions.and_then(|actions| {
                     let [start_mm, end_mm] = actions.face_positions_mm;
@@ -74,6 +75,7 @@ mod tests {
             rp: 0.01,
             horizontal_force: 0.0,
             wall_shear_signed: None,
+            member_section_forces: None,
             rc_ultimate_shear: None,
             rc_beam_ultimate_shear: None,
             rc_column_actions: Some(RcColumnConfirmedActions {
@@ -141,6 +143,7 @@ mod tests {
             rp: 0.0,
             horizontal_force: 0.0,
             wall_shear_signed: None,
+            member_section_forces: None,
             rc_ultimate_shear: None,
             rc_beam_ultimate_shear: None,
             rc_column_actions: None,

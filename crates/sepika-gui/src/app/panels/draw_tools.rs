@@ -277,8 +277,8 @@ impl App {
 
         if let Some((elem_id, current_section)) = elem_info {
             ui.horizontal(|ui| {
-                ui.label(format!("選択中の梁 #{}", elem_id.0));
-                ui.label("断面:");
+                ui.label(format!("選択中の部材 #{}", elem_id.0));
+                ui.label("断面（中央）");
                 let selected_text = current_section
                     .map(|sid| format!("S{}", sid.0))
                     .unwrap_or_else(|| "―".to_string());
@@ -328,9 +328,20 @@ impl App {
                         self.ui.scoped.draw_section_assignment = None;
                     }
                 });
+            } else {
+                let model = &self.session.state().model;
+                if let Some(elem) = model.element(elem_id).filter(|e| {
+                    e.kind == sepika_app::model::ElementKind::Beam && e.section.is_some()
+                }) {
+                    ui.label("端部断面（選択時に適用）");
+                    if let Some(edit) = crate::tables::members::end_section_editor(ui, model, elem)
+                    {
+                        self.apply_model_edit(Box::new(edit));
+                    }
+                }
             }
         } else {
-            ui.label("ビューアで梁をクリックすると選択できます");
+            ui.label("ビューアで柱・大梁をクリックすると選択できます");
         }
     }
 

@@ -4,7 +4,7 @@ use sepika_math::dense_lu::CheckedDenseLu;
 
 impl HingeState {
     pub(super) fn new(
-        lp_mm: [f64; 2],
+        lp_mm: [[f64; 2]; 2],
         k_el: LocalMat,
         points: &[GaussPoint],
         stations: Vec<Station>,

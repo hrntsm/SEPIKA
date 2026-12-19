@@ -1,9 +1,9 @@
 use crate::design_load::ultimate_gravity_terms;
-use crate::design_position::nominal_design_positions;
-use crate::rc::{rc_beam_bar_stresses, rc_member_clear_span};
+use crate::rc::bond::BeamBondStations;
+use crate::rc::rc_beam_bar_stresses;
 use crate::MemberForcesAt;
 use sepika_core::ids::ElemId;
-use sepika_core::model::{ElementKind, LoadCaseKind};
+use sepika_core::model::{ElementKind, LoadCaseKind, MemberPosition};
 use sepika_core::section_shape::{RebarPoint, RebarSize, SectionShape};
 use sepika_solver::common::member_response::StaticMemberLoads;
 use sepika_solver::statics::analysis::ConfirmedStaticResult;
@@ -80,32 +80,12 @@ pub fn rc_beam_bond_stresses(
         .element(id)
         .filter(|e| e.kind == ElementKind::Beam)
         .ok_or("付着照査の梁を確認できません")?;
-    let shape = model
-        .element_section(elem)
-        .and_then(|s| s.shape.as_ref())
-        .ok_or("付着照査の断面を確認できません")?;
-    let SectionShape::RcBeamRect { rebar, .. } = shape else {
-        return Err("矩形RC梁の断面形状を確認できません".into());
-    };
-    if !matches!(rebar.top.as_slice(), [n] if *n >= 2)
-        || !matches!(rebar.bottom.as_slice(), [n] if *n >= 2)
-        || !matches!(rebar.main_dia, RebarSize::Standard(_))
-    {
-        return Err("上下各一段の異形鉄筋を配置したRC梁が対象です".into());
-    }
     let fc = model
         .element_material(elem)
         .and_then(|m| m.fc)
         .ok_or("梁のコンクリート強度を確認できません")?;
-    rc_member_clear_span(elem, model).map_err(|e| e.to_string())?;
-    let (mut positions, issue) = nominal_design_positions(elem, model.member_length(elem), true);
-    if positions.is_empty() {
-        return Err(issue.unwrap_or("検定位置を確認できません").into());
-    }
-    if issue.is_some() {
-        positions.push(0.5);
-        positions.sort_by(f64::total_cmp);
-    }
+    let stations = BeamBondStations::read(model, elem)?;
+    let positions = stations.positions;
     let gravity_response = long_term.member_responses()?;
     let seismic_response = lateral.member_responses()?;
     let g = gravity_response.member(id)?;
@@ -125,9 +105,9 @@ pub fn rc_beam_bond_stresses(
         }
         MemberForcesAt::from_components(pos, left)
     };
-    let at = |pos| -> Result<Vec<RcBeamBondBarStress>, String> {
-        if let Some(reason) = issue.filter(|_| pos == 0.5) {
-            return Err(reason.into());
+    let at = |pos, shape: &SectionShape| -> Result<Vec<RcBeamBondBarStress>, String> {
+        if pos < positions[0] || pos > positions[2] {
+            return Err("材中央が内法区間に含まれません".into());
         }
         let l = forces(pos, g.recorded_section_components(pos)?, &gravity_loads)?;
         let h = forces(pos, e.recorded_section_components(pos)?, &lateral_loads)?;
@@ -149,11 +129,29 @@ pub fn rc_beam_bond_stresses(
             })
             .collect()
     };
-    Ok(positions
-        .into_iter()
-        .map(|position| RcBeamBondStation {
+    let mut result = Vec::with_capacity(3);
+    for (position, section) in
+        positions
+            .into_iter()
+            .zip([MemberPosition::I, MemberPosition::Center, MemberPosition::J])
+    {
+        let shape = model
+            .member_section_at(elem, section)
+            .and_then(|s| s.shape.as_ref())
+            .ok_or("付着照査の断面を確認できません")?;
+        let SectionShape::RcBeamRect { rebar, .. } = shape else {
+            return Err("矩形RC梁の断面形状を確認できません".into());
+        };
+        if !matches!(rebar.top.as_slice(), [n] if *n >= 2)
+            || !matches!(rebar.bottom.as_slice(), [n] if *n >= 2)
+            || !matches!(rebar.main_dia, RebarSize::Standard(_))
+        {
+            return Err("上下各一段の異形鉄筋を配置したRC梁が対象です".into());
+        }
+        result.push(RcBeamBondStation {
             position,
-            bars: at(position),
-        })
-        .collect())
+            bars: at(position, shape),
+        });
+    }
+    Ok(result)
 }

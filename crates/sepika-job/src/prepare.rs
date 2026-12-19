@@ -45,8 +45,8 @@ pub struct PreparedFrameMethod {
     pub elastic_wall_girder: bool,
     pub rigid_lengths_mm: [f64; 2],
     pub rigid_z_mm: [f64; 2],
-    /// 局所 y・z 方向の片端の塑性化域長 [mm]。
-    pub plastic_zone_mm: Option<[f64; 2]>,
+    /// 塑性化域長 [局所 y・z][i・j 端] [mm]。
+    pub plastic_zone_mm: Option<[[f64; 2]; 2]>,
     pub torsion_released: bool,
 }
 
@@ -200,14 +200,12 @@ fn prepared_frame_analysis(
                         rigid_z_mm: arms[1],
                         torsion_released,
                         plastic_zone_mm: (method == FrameAnalysisMethod::Fiber).then(|| {
-                            let lp = sepika_element::factory::plastic_zone_length(data, &model);
-                            arms.map(|[i, j]| {
-                                if l <= 1e-9 {
-                                    0.
-                                } else {
-                                    fiber::clamp_plastic_zone(lp, l - i - j)
-                                }
-                            })
+                            fiber::plastic_zone_lengths_mm(
+                                data,
+                                &model,
+                                arms.map(|[i, j]| l - i - j),
+                                data.plastic_zone,
+                            )
                         }),
                     })
                 }),
@@ -1123,15 +1121,15 @@ mod tests {
             elastic_wall_girder: false,
             rigid_lengths_mm: [300.0, 600.0],
             rigid_z_mm: [0., 0.],
-            plastic_zone_mm: Some([420.0, 420.0]),
+            plastic_zone_mm: Some([[420.0, 210.0]; 2]),
             torsion_released: false,
         };
         let [span, z] = flexible_span(&elem, 3000.0, Some(&prepared));
         assert_eq!(z.length_mm, 3000.);
-        assert_eq!(z.plastic_zone_ratio, Some(0.14));
+        assert_eq!(z.plastic_zone_ratio, Some([0.14, 0.07]));
         assert_eq!(span.rigid_ratios, [0.1, 0.2]);
         assert_eq!(span.length_mm, 2100.0);
-        assert_eq!(span.plastic_zone_ratio, Some(0.2));
+        assert_eq!(span.plastic_zone_ratio, Some([0.2, 0.1]));
     }
 
     #[test]

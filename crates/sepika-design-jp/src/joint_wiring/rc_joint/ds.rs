@@ -157,7 +157,9 @@ fn beam_action(
     if demand.slab || crate::rc::beam_slab_unassigned(model, beam.elem) {
         return Err("スラブ筋の寄与があるか、寄与なしを確認できません".into());
     }
-    let capacity = beam_face_capacity(model, beam.elem, top == beam.top_is_local_top)?;
+    let assigned =
+        model.member_at_position(beam.elem, sepika_core::model::MemberPosition::end(beam.end));
+    let capacity = beam_face_capacity(model, &assigned, top == beam.top_is_local_top)?;
     let [i, j] = sepika_core::face_distance::girder_column_faces(model, beam.elem, adjacency)
         .ok_or("大梁の実柱面が不明です")?;
     let positions_mm = [i?.position_mm, j?.position_mm];
@@ -459,7 +461,7 @@ fn check_plane(
     let min_depth = beams[0].depth_mm.min(beams[1].depth_mm);
     for col in columns {
         let Some(SectionShape::RcColumnRect { rebar, .. }) = model
-            .element_section(col.elem)
+            .member_section_at(col.elem, sepika_core::model::MemberPosition::end(col.end))
             .and_then(|s| s.shape.as_ref())
         else {
             return Err("柱主筋を確認できません".into());
@@ -472,7 +474,11 @@ fn check_plane(
         {
             return Err("上下柱の主筋または接合端の剛接を確認できません".into());
         }
-        let (fy_mpa, _) = main_bar_strength(model, col.elem, rebar.main_dia)?;
+        let (fy_mpa, _) = main_bar_strength(
+            model,
+            &model.member_at_position(col.elem, sepika_core::model::MemberPosition::end(col.end)),
+            rebar.main_dia,
+        )?;
         through_bar_limit(
             fy_mpa,
             col.elem,

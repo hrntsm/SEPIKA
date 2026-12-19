@@ -102,7 +102,7 @@ fn second_layer_cutoff_uses_the_longer_verified_distance_and_keeps_both_sources(
     assert_abs_diff_eq!(result.bond_margin, 1.157842, epsilon = 5e-7);
     assert!(result.qsu.is_nan() && !result.bond_cutoff_absent);
     assert!(result.detail.contains("外周側"));
-    input.second_layer.intersection = Some(RcBondIntersection {
+    input.second_layer.intersections[1] = Some(RcBondIntersection {
         position_mm: 600.,
         allowable_kn_m: 60.,
         moment_kn_m: 60.,
@@ -140,9 +140,8 @@ fn second_layer_cutoff_uses_the_longer_verified_distance_and_keeps_both_sources(
     );
     input.section.distance_from_i_face_mm = 2400.;
     input.second_layer.toward_j = Some(false);
-    input
-        .second_layer
-        .intersection
+    input.second_layer.intersections.swap(0, 1);
+    input.second_layer.intersections[0]
         .as_mut()
         .unwrap()
         .position_mm = 2200.;
@@ -168,7 +167,7 @@ fn cutoff_case() -> (Model, RcBeamCutoffBond) {
                 single_stage_confirmed: true,
                 toward_j: Some(true),
                 common_plane_confirmed: true,
-                intersection: None,
+                intersections: [None, None],
             },
         },
     )
@@ -200,7 +199,7 @@ fn second_layer_cutoff_at_the_center_uses_all_tension_bars_and_the_top_moment_si
     bond.section.effective_depth_mm = 262.;
     bond.section.layers[1] = layer(3, 107., 151.4);
     bond.second_layer.bars = vec![Through, Cutoff { length_mm: 1200. }, Through];
-    bond.second_layer.intersection = Some(RcBondIntersection {
+    bond.second_layer.intersections[1] = Some(RcBondIntersection {
         position_mm: 240.,
         allowable_kn_m: 60.,
         moment_kn_m: -60.,
@@ -320,7 +319,7 @@ fn second_layer_cutoff_rejects_mismatched_lengths_or_evidence() {
         (true, "M", -60., 600.),
         (true, "M", 60., 2401.),
     ] {
-        layout.intersection = Some(RcBondIntersection {
+        layout.intersections[1] = Some(RcBondIntersection {
             same_conditions,
             reference: reference.into(),
             moment_kn_m,

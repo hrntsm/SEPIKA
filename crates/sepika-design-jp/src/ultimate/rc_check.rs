@@ -13,11 +13,12 @@ use crate::material_strength::shear_rebar_category_issue;
 use crate::member_design_check::combine_incomplete_reasons;
 use crate::rc::{beam_supports_slab, rc_member_clear_span, RcClearSpanError};
 use crate::MemberKind;
+use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::dof::{Dof, Dof6Mask};
-use sepika_core::ids::{ElemId, NodeId};
+use sepika_core::ids::{ElemId, NodeId, SectionId};
 use sepika_core::material_grade::standard_deformed_rebar_strength;
 use sepika_core::model::{
-    Constraint, ElementData, ElementKind, EndCondition, Material, Model, Section,
+    Constraint, ElementData, ElementKind, EndCondition, Material, MemberPosition, Model, Section,
 };
 use sepika_core::rc_rebar_geom::RectEdge;
 use sepika_core::section_shape::{RebarSize, SectionShape};
@@ -43,17 +44,38 @@ use super::rc_strength::{biaxial_margin, column_mu, member_shear_strength};
 const BEAM_SHEAR_UPPER_BOUND_UNVERIFIED: &str =
     "ultimate_beam_hinge_shear_upper_bound_unverified: 保証設計の要求せん断力を過小評価しない曲げ耐力側の強度・係数を確認できません";
 
+/// 一つの検定位置の曲げ・せん断・軸耐力。梁の Mu は引張側を選んだ参考値。
+#[derive(Clone, Debug)]
+pub struct RcUltimateSectionCheck {
+    pub position: MemberPosition,
+    pub section: SectionId,
+    /// 引張正の [N, Qy, Qz, Mx, My, Mz] [N, N·mm]。
+    pub forces: [f64; 6],
+    /// 強軸の曲げ終局耐力 [N·mm]。
+    pub mu_nmm: f64,
+    /// 内法区間の確定総応答による強軸の終局せん断耐力 [N]。
+    pub qsu_n: f64,
+    /// 配筋が一様でなく、強軸・弱軸の断面耐力を部材の適否に使えない場合に true。
+    pub shear_reference_only: bool,
+    /// 同じ内法区間による弱軸の終局せん断耐力 [N]。
+    pub weak_qsu_n: Option<f64>,
+    pub biaxial_bending_margin: Option<f64>,
+    pub axial: Option<RcAxialUltimate>,
+}
+
 /// 1 部材分の終局検定結果。材軸ねじりとそれを含む組合せは対象外。
 /// 未検定で算定条件を確認できない値は NaN とする。
 #[derive(Clone, Debug)]
 pub struct UltimateCheck {
+    /// 端部断面指定時のi端・中央・j端の順の結果。指定なし・位置未確認では空。
+    pub sections: Vec<RcUltimateSectionCheck>,
     /// 部材 ID。
     pub elem: ElemId,
     /// 部材種別（梁/柱）。
     pub kind: MemberKind,
     /// 曲げ終局強度 Mu [N·mm]。RC梁は適用未確認の参考値で、方向と理由は `detail` に示す。
     pub mu: f64,
-    /// 比較用せん断需要 [N]。静的RC柱は Qmu（上限強度倍率·2·Mu/内法）、確定総応答は |Qtotal|。
+    /// 比較用せん断需要 [N]。静的RC柱は Qmu（上限強度倍率·(Mu_i+Mu_j)/内法）、確定総応答は |Qtotal|。
     /// 静的RC梁および数値の表現範囲を超える静的RC柱の需要は未算定のため NaN。
     pub qmu: f64,
     /// 終局せん断強度 Qsu [N]。算定条件を確認できない場合は、他項目の不適合にかかわらず NaN。
@@ -183,33 +205,25 @@ fn strong_tension_is_top(shape: &SectionShape, mz: f64) -> bool {
     }
 }
 
-fn static_hinge_shear(mu_n_mm: f64, factor: f64, span_mm: f64, axis: &str) -> Result<f64, String> {
-    if mu_n_mm == 0.0 {
+fn static_hinge_shear(
+    [i_nmm, j_nmm]: [f64; 2],
+    factor: f64,
+    span_mm: f64,
+    axis: &str,
+) -> Result<f64, String> {
+    if i_nmm == 0.0 && j_nmm == 0.0 {
         return Ok(0.0);
     }
-    if !mu_n_mm.is_finite() {
+    if !i_nmm.is_finite() || !j_nmm.is_finite() {
         return Err(format!(
             "ultimate_hinge_shear_mu_nonfinite: {axis}の曲げ終局耐力 Mu が非有限のためヒンジせん断需要を算定できません"
         ));
     }
-    // 積と除算の順を変えるだけでは、最終値が有限でも中間値が桁あふれや丸めで失われる。
-    let (mu_fraction, mu_exponent) = libm::frexp(mu_n_mm);
-    let (factor_fraction, factor_exponent) = libm::frexp(factor);
-    let (span_fraction, span_exponent) = libm::frexp(span_mm);
-    let estimate_n = libm::scalbn(
-        mu_fraction * factor_fraction / span_fraction,
-        1 + mu_exponent + factor_exponent - span_exponent,
-    );
-    let shear_n = if (2.0 * f64::MIN_POSITIVE..f64::MAX / 2.0).contains(&estimate_n) {
-        estimate_n
-    } else {
-        // 仮数の丸めが最終の丸めに重なると 0 や inf を誤判定しうる。正規数の上下端に接する
-        // 指数帯も含め、有理数のまま求めて最後に丸める。
-        let mu = BigRational::from_float(mu_n_mm).unwrap();
-        let factor = BigRational::from_float(factor).unwrap();
-        let span = BigRational::from_float(span_mm).unwrap();
-        ((&mu + &mu) * factor / span).to_f64().unwrap()
-    };
+    // 端別の耐力和や倍率との積だけが表現範囲を超える場合も、除算後に一度だけ丸める。
+    let exact = |v| BigRational::from_float(v).unwrap();
+    let shear_n = ((exact(i_nmm) + exact(j_nmm)) * exact(factor) / exact(span_mm))
+        .to_f64()
+        .unwrap();
     if !shear_n.is_finite() {
         Err(format!(
             "ultimate_hinge_shear_overflow: {axis}のヒンジせん断需要が数値の表現上限を超えます"
@@ -225,6 +239,7 @@ fn static_hinge_shear(mu_n_mm: f64, factor: f64, span_mm: f64, axis: &str) -> Re
 
 fn unchecked_member(elem: ElemId, kind: MemberKind, reason: &str) -> UltimateCheck {
     UltimateCheck {
+        sections: Vec::new(),
         elem,
         kind,
         mu: f64::NAN,
@@ -449,17 +464,66 @@ fn beam_mu_applicability_reason(
     )
 }
 
+fn clear_span_mm(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &OnceCell<NodeAdjacency>,
+) -> Result<f64, String> {
+    if model.has_member_end_sections(elem) && model.is_general_rc_girder(elem) {
+        let adjacency = adjacency.get_or_init(|| NodeAdjacency::primary_frame(model));
+        return sepika_core::face_distance::rc_girder_faces_mm(model, elem, adjacency)
+            .map(|[i, j]| j - i)
+            .ok_or_else(|| {
+                "ultimate_clear_span_uncomputed: RC大梁の実柱面間の内法を確認できません".into()
+            });
+    }
+    rc_member_clear_span(elem, model).map_err(|error| {
+        let code = match error {
+            RcClearSpanError::Uncomputed(_) => "ultimate_clear_span_uncomputed",
+            RcClearSpanError::Invalid(_) => "ultimate_clear_span_invalid",
+        };
+        format!("{code}: {error}")
+    })
+}
+
+struct SectionInput<'a> {
+    sec: &'a Section,
+    mat: &'a Material,
+    section_check: Option<&'a mut RcUltimateSectionCheck>,
+    position_dependent: bool,
+    clear_span_mm: Result<f64, String>,
+}
+
+fn direct_shear_actions(
+    demand: &MemberDemand,
+) -> Option<sepika_section::rc_capacity::RcUltimateShearActions> {
+    Some(sepika_section::rc_capacity::RcUltimateShearActions {
+        axial_range_n: [demand.min_axial_for_shear_n?, demand.n_axial],
+        max_mq: [
+            (demand.mz.abs(), demand.shear?.abs()),
+            (demand.my.abs(), demand.shear_weak?.abs()),
+        ],
+    })
+}
+
 /// 非対象断面は `Ok(None)`。検定結果を確定できない断面・材料の不備は部材 ID 付きで `Err`。
 /// せん断補強筋の不備はせん断を未算定とし、確認済みの独立した照査結果を保持する。
 fn check_member(
     elem: &ElementData,
-    (sec, mat): (&Section, &Material),
+    SectionInput {
+        sec,
+        mat,
+        section_check,
+        position_dependent,
+        clear_span_mm: l_clear,
+    }: SectionInput<'_>,
     model: &Model,
     connection_counts: &HashMap<NodeId, usize>,
     demand: MemberDemand,
     cutoff: Option<&super::RcBeamCutoffBond>,
     opts: &UltimateShearOptions,
 ) -> Result<Option<UltimateCheck>, String> {
+    let position = section_check.as_ref().map(|s| s.position);
     let Some(shape) = sec.shape.as_ref() else {
         return Ok(None);
     };
@@ -580,18 +644,12 @@ fn check_member(
         (SectionShape::RcBeamRect { rebar, .. }, UltimateDemandMode::StaticHinge) => Some(rebar),
         _ => None,
     };
-    let l_clear = rc_member_clear_span(elem, model).map_err(|error| {
-        let code = match error {
-            RcClearSpanError::Uncomputed(_) => "ultimate_clear_span_uncomputed",
-            RcClearSpanError::Invalid(_) => "ultimate_clear_span_invalid",
-        };
-        format!("{code}: {error}")
-    });
     let is_beam = matches!(shape, SectionShape::RcBeamRect { .. });
     let whole_beam_shear = (is_beam && demand.mode == UltimateDemandMode::ConfirmedTotal)
         .then_some(demand.rc_beam_ultimate_shear)
         .flatten();
     let supports_slab = || beam_supports_slab(model, elem);
+    let representation_issue = REPRESENTATION_ISSUE;
     let check_bond_input = |mut input: RcUltimateBondInput,
                             section: Option<RcUltimateBeamBondSection>,
                             shared_side: bool,
@@ -599,6 +657,22 @@ fn check_member(
         let l_clear = *l_clear
             .as_ref()
             .map_err(|_| "付着照査の内法長さを確認できません")?;
+        if position_dependent
+            && !is_beam
+            && row.is_none()
+            && matches!(input.bar, super::RcUltimateBondBar::Through { .. })
+        {
+            return Err(representation_issue);
+        }
+        let shape = if is_beam && model.has_member_end_sections(elem) {
+            let x_mm = section
+                .map(|s| s.distance_from_i_face_mm)
+                .or_else(|| row.map(|r| r.distance_from_i_face_mm))
+                .ok_or("端部配筋を指定したRC梁の付着照査には検定断面の位置が必要です")?;
+            crate::rc::bond::bond_beam_shape(model, elem, l_clear, x_mm)?
+        } else {
+            shape
+        };
         let one_layer = match shape {
             SectionShape::RcBeamRect { rebar, .. } => {
                 if matches!(input.axis, RcUltimateBondAxis::Weak) {
@@ -669,8 +743,26 @@ fn check_member(
         if input.bar_designation_mm != props.main_dia.designation_or_diameter_mm() {
             return Err("付着照査の鉄筋呼び名がモデルと一致しません");
         }
+        let through_compatible = || {
+            if !is_beam || !model.has_member_end_sections(elem) {
+                return Ok(());
+            }
+            let counts = crate::rc::bond::through_counts(model, elem)?;
+            let common = counts[usize::from(!props.top_bar)]
+                .first()
+                .copied()
+                .unwrap_or_default();
+            if row.map_or(props.n_tension as usize, |r| r.through_count) > common as usize {
+                return Err("通し筋の径または本数がほかの断面の配筋と整合しません");
+            }
+            Ok(())
+        };
+        if row.is_none() && matches!(input.bar, super::RcUltimateBondBar::Through { .. }) {
+            through_compatible()?;
+        }
         let groups = row.map_or(Ok(()), |row| {
             row.check_groups(props.n_tension)?;
+            through_compatible()?;
             if zero_moment.is_some() && opposite_at_zero_moment.is_none_or(|other| other.n_tension < 2) {
                 return Err("曲げがともにゼロのため、両側の主筋が各2本以上で有効せいが一致することを確認してください");
             }
@@ -766,10 +858,25 @@ fn check_member(
         }
         Ok(check)
     };
+    let require_representative = |result: &mut RcUltimateBeamBondDirectionCheck| {
+        if position_dependent {
+            result.unchecked_reason.get_or_insert(representation_issue);
+            result
+                .length_unchecked_reason
+                .get_or_insert(representation_issue);
+            result.cutoff_absent = false;
+            result.development_length_ok = result.development_length_ok.filter(|ok| !ok);
+        }
+    };
     let check_legacy_bond = |bond| {
-        RcUltimateBeamBondDirectionCheck::from_bars(bond, None, None, |bar, shared_side, row| {
-            check_bond_input(bar, None, shared_side, row)
-        })
+        let mut result = RcUltimateBeamBondDirectionCheck::from_bars(
+            bond,
+            None,
+            None,
+            |bar, shared_side, row| check_bond_input(bar, None, shared_side, row),
+        );
+        require_representative(&mut result);
+        result
     };
     let mut beam_bond = None;
     let mut beam_through_bond = None;
@@ -815,6 +922,7 @@ fn check_member(
                 conflict,
                 |bar, shared_side, row| check_bond_input(bar, section, shared_side, row),
             );
+            require_representative(&mut result);
             if !input.represents_all_bond_checks {
                 result.unchecked_reason.get_or_insert(
                     "指定断面・主筋でこの方向に必要な付着照査を代表できるか確認できません",
@@ -892,8 +1000,11 @@ fn check_member(
             Ok(check) => {
                 let stress = check.controlling_layer().map(|(_, s)| s);
                 let issue = check.unchecked_reason;
-                bond_cutoff_absent = check.cutoff.is_none();
-                let length = check.cutoff.as_ref().map(|c| c.length_ok());
+                bond_cutoff_absent = check.cutoff_absent;
+                let length = check
+                    .cutoff
+                    .as_ref()
+                    .and_then(|c| c.development_length_ok());
                 beam_through_bond = Some(check);
                 (stress, issue, length)
             }
@@ -913,6 +1024,12 @@ fn check_member(
         (None, Some("終局付着を未算定とします。正負地震荷重ごとの梁端の曲げ降伏状態、検定断面の採用主筋・鉄筋応力度、必要な付着長さと補強条件を確認できません"), None)
     } else {
         (None, Some("終局付着を未算定とします。検討軸、通し筋・カットオフ筋の区分、必要な付着長さと補強条件を確認できません"), None)
+    };
+    let bond_issue = if position_dependent && bond_cutoff_absent {
+        bond_cutoff_absent = false;
+        bond_issue.or(Some(representation_issue))
+    } else {
+        bond_issue
     };
     let directional_detail = beam_bond.map(|checks| {
         format!(
@@ -995,7 +1112,7 @@ fn check_member(
         static_beam_support_reason(elem, model, connection_counts).or_else(|| {
             if demand.static_beam_hinge_mechanism.is_none() {
                 Some("ultimate_beam_hinge_mechanism_unverified: 想定する載荷方向で両端の強軸曲げ降伏を確認できません".into())
-            } else if rebar.top != rebar.bottom {
+            } else if position.is_none() && rebar.top != rebar.bottom {
                 Some("ultimate_beam_hinge_bending_unverified: 上下の主筋配置が異なり、単一の引張側を両端に用いる略算の適用を確認できません".into())
             } else {
                 None
@@ -1012,7 +1129,10 @@ fn check_member(
         static_beam_reasons.push(BEAM_SHEAR_UPPER_BOUND_UNVERIFIED.into());
         if let Some(mechanism) = demand.static_beam_hinge_mechanism {
             let i_top = mechanism == StaticBeamHingeMechanism::ITopJBottom;
-            for (end, top) in [("i端", i_top), ("j端", !i_top)] {
+            for (side, (end, top)) in [("i端", i_top), ("j端", !i_top)].into_iter().enumerate() {
+                if position.is_some_and(|p| p != MemberPosition::end(side)) {
+                    continue;
+                }
                 let props =
                     rc_bar_props(shape, RcDirection::Strong, top).ok_or_else(invalid_rebar)?;
                 static_beam_reasons.push(beam_mu_direction_detail(&props, end));
@@ -1042,12 +1162,17 @@ fn check_member(
     }
 
     let beam_mechanism = match (static_beam_rebar, &beam_support_reason) {
-        (Some(_), None) => demand.static_beam_hinge_mechanism,
+        (Some(_), None) if position != Some(MemberPosition::Center) => {
+            demand.static_beam_hinge_mechanism
+        }
         _ => None,
     };
     let tension_is_top = beam_mechanism.map_or_else(
         || strong_tension_is_top(shape, demand.mz),
-        |mechanism| mechanism == StaticBeamHingeMechanism::ITopJBottom,
+        |mechanism| {
+            (mechanism == StaticBeamHingeMechanism::ITopJBottom)
+                != (position == Some(MemberPosition::J))
+        },
     );
     let p = rc_bar_props(shape, RcDirection::Strong, tension_is_top).ok_or_else(invalid_rebar)?;
     let (legacy_span_mm, legacy_span_issue) = match &l_clear {
@@ -1135,12 +1260,9 @@ fn check_member(
         .map(|(qz, qy)| [(demand.mz.abs(), qz.abs()), (demand.my.abs(), qy.abs())]);
     let shear_actions = match whole_beam_shear {
         Some(result) => result.ok(),
-        None => demand.rc_ultimate_shear.or_else(|| {
-            Some(sepika_section::rc_capacity::RcUltimateShearActions {
-                axial_range_n: [demand.min_axial_for_shear_n?, n_axial],
-                max_mq: direct_mq?,
-            })
-        }),
+        None => demand
+            .rc_ultimate_shear
+            .or_else(|| direct_shear_actions(&demand)),
     };
     let valid_shear_actions = shear_actions.filter(|actions| {
         actions
@@ -1163,6 +1285,7 @@ fn check_member(
                     .flatten()
                     .any(|input| input.bars.has_cutoff())
             }));
+    let nonuniform = has_cutoff || position_dependent;
     let shear_applicability = if demand.mode == UltimateDemandMode::StaticHinge {
         Err("せん断スパン比の算定には確定総応答のMとQが必要です")
     } else if matches!(shape, SectionShape::RcColumnCircle { .. }) {
@@ -1171,8 +1294,6 @@ fn check_member(
         Err(reason.reason())
     } else if kind == MemberKind::Girder && supports_slab() {
         Err("スラブ付きRC梁の終局せん断の適用条件を確認できません")
-    } else if has_cutoff {
-        Err("カットオフ筋があるため内法区間で一様な配筋を確認できません")
     } else if !mat.is_standard_concrete() || !(18.0..=60.0).contains(&fc) {
         Err("荒川mean式には普通コンクリートでFcが18〜60 N/mm²の範囲を用います")
     } else if !main_rebar.is_some_and(sepika_core::material_grade::has_jis_rebar_strength_limit) {
@@ -1213,12 +1334,14 @@ fn check_member(
         Ok(qsu.min(capacity(&other)?))
     });
     let weak_only_column = kind == MemberKind::Column && weak_action && !strong_action;
+    let uniformity_issue = (nonuniform && demand.mode == UltimateDemandMode::ConfirmedTotal)
+        .then_some("カットオフ筋または断面ごとの配筋差により内法区間で一様な配筋を確認できません");
     let shear_issue = if weak_only_column && shear_applicability.is_ok() {
         None
     } else {
         shear_result.as_ref().err().copied()
     };
-    let shear_strength = shear_result.ok();
+    let shear_strength = shear_result.ok().filter(|_| !nonuniform);
     let qsu = shear_strength.unwrap_or(f64::NAN);
 
     if static_beam_rebar.is_some() {
@@ -1253,7 +1376,11 @@ fn check_member(
     let qmu = match (demand.shear, legacy_span_mm) {
         (Some(_), _) => Ok(qz.abs()),
         (None, Some(span_mm)) if sigma_y.is_some() => {
-            static_hinge_shear(mu, opts.upper_strength_factor, span_mm, "強軸")
+            if position.is_none() {
+                static_hinge_shear([mu; 2], opts.upper_strength_factor, span_mm, "強軸")
+            } else {
+                Ok(f64::NAN)
+            }
         }
         _ => Ok(f64::NAN),
     };
@@ -1276,7 +1403,12 @@ fn check_member(
                 .ok_or("弱軸の配筋形状または有効せいが不正です")?;
             member_shear_strength(&p_y, fc, axial, my, qy, confirmed_shear_rebar)
         });
-    let weak_shear_capacity = weak_shear.and_then(Result::ok);
+    if let Some(section) = section_check {
+        section.shear_reference_only = nonuniform;
+        section.qsu_n = shear_result.unwrap_or(f64::NAN);
+        section.weak_qsu_n = weak_shear.and_then(Result::ok);
+    }
+    let weak_shear_capacity = weak_shear.and_then(Result::ok).filter(|_| !nonuniform);
     let weak_shear_n = weak_shear_capacity.map(|capacity| (qy, capacity));
     let weak_shear_margin = weak_shear_capacity.map(|capacity| capacity / qy);
     let weak_shear_ng = weak_shear_margin.is_some_and(|margin| margin < 1.0);
@@ -1327,6 +1459,9 @@ fn check_member(
 
     let demand_symbol = demand.mode.strong_shear_demand_symbol();
     let demand_detail = match demand.mode {
+        UltimateDemandMode::StaticHinge if position.is_some() => {
+            format!("QL={ql:.0} N（強軸）")
+        }
         UltimateDemandMode::StaticHinge if qmu.is_nan() => {
             format!("Qmu=未算定, QL={ql:.0} N（強軸）")
         }
@@ -1377,6 +1512,7 @@ fn check_member(
             combine_incomplete_reasons(Some(reason), shear_rebar_issue.as_deref()).unwrap();
         let reason =
             combine_incomplete_reasons(Some(reason), shear_pitch_issue.as_deref()).unwrap();
+        let reason = combine_incomplete_reasons(Some(reason), uniformity_issue).unwrap();
         let reason = combine_incomplete_reasons(Some(reason), shear_issue).unwrap();
         let reason = combine_incomplete_reasons(Some(reason), weak_shear_issue.as_deref()).unwrap();
         let reason = combine_incomplete_reasons(Some(reason), legacy_span_issue).unwrap();
@@ -1417,6 +1553,7 @@ fn check_member(
         let reason = combine_incomplete_reasons(weak_shear_issue.clone(), bond_issue);
         let reason = combine_incomplete_reasons(reason, shear_rebar_issue.as_deref());
         let reason = combine_incomplete_reasons(reason, shear_pitch_issue.as_deref());
+        let reason = combine_incomplete_reasons(reason, uniformity_issue);
         let reason = combine_incomplete_reasons(reason, shear_issue);
         let reason = combine_incomplete_reasons(reason, combined_shear_issue);
         let reason = combine_incomplete_reasons(reason, legacy_span_issue);
@@ -1462,6 +1599,7 @@ fn check_member(
     for reason in [
         bond_issue,
         bond_length_issue,
+        uniformity_issue,
         shear_issue,
         weak_shear_issue.as_deref(),
         combined_shear_issue,
@@ -1478,6 +1616,7 @@ fn check_member(
     }
 
     Ok(Some(UltimateCheck {
+        sections: Vec::new(),
         elem: elem.id,
         kind,
         mu,
@@ -1502,6 +1641,229 @@ fn check_member(
         basis,
         detail,
     }))
+}
+
+pub(super) const REPRESENTATION_ISSUE: &str =
+    "端部と中央の配筋または打切り位置が異なるため、指定断面だけで部材全体の付着照査を代表できません";
+
+pub(super) fn position_dependent_reinforcement(model: &Model, elem: &ElementData) -> bool {
+    model.rc_member_cutoff(elem.id).is_some()
+        || (model.has_member_end_sections(elem) && !uniform_reinforcement(model, elem))
+}
+
+fn uniform_reinforcement(model: &Model, elem: &ElementData) -> bool {
+    let Some(center) = model.element_section(elem) else {
+        return false;
+    };
+    [MemberPosition::I, MemberPosition::J]
+        .into_iter()
+        .all(|position| {
+            model.member_section_at(elem, position).is_some_and(|end| {
+                end.rebar_material == center.rebar_material
+                    && end.shear_rebar_material == center.shear_rebar_material
+                    && match (&center.shape, &end.shape) {
+                        (
+                            Some(SectionShape::RcBeamRect { rebar: a, .. }),
+                            Some(SectionShape::RcBeamRect { rebar: b, .. }),
+                        ) => a == b,
+                        (
+                            Some(SectionShape::RcColumnRect { rebar: a, .. }),
+                            Some(SectionShape::RcColumnRect { rebar: b, .. }),
+                        ) => a == b,
+                        (
+                            Some(SectionShape::RcColumnCircle { rebar: a, .. }),
+                            Some(SectionShape::RcColumnCircle { rebar: b, .. }),
+                        ) => a == b,
+                        _ => false,
+                    }
+            })
+        })
+}
+
+fn positioned_check(
+    elem: &ElementData,
+    model: &Model,
+    connection_counts: &HashMap<NodeId, usize>,
+    mut demand: MemberDemand,
+    cutoff: Option<&super::RcBeamCutoffBond>,
+    opts: &UltimateShearOptions,
+    (kind, span_mm): (MemberKind, Result<f64, String>),
+) -> Result<UltimateCheck, String> {
+    let Some(forces) = demand.member_section_forces else {
+        let reason = "端部断面に対応するi端・中央・j端の符号付き断面力を確認できません";
+        let mut check = unchecked_member(elem.id, kind, reason);
+        check.bond_unchecked_reason = opts.include_bond.then(|| reason.into());
+        return Ok(check);
+    };
+    // 直接入力の区間最大値も位置別の曲げ需要で上書きしない。
+    if demand.mode == UltimateDemandMode::ConfirmedTotal && demand.rc_ultimate_shear.is_none() {
+        demand.rc_ultimate_shear = direct_shear_actions(&demand);
+    }
+    let end_opts = UltimateShearOptions {
+        include_bond: false,
+        ..opts.clone()
+    };
+    let position_dependent = position_dependent_reinforcement(model, elem);
+    let mut sections = Vec::with_capacity(3);
+    let mut checks = Vec::with_capacity(3);
+    let mut detail = Vec::with_capacity(3);
+    let mut pending = Vec::new();
+    let mut ng = false;
+    for ((position, label), force) in [
+        (MemberPosition::I, "i端"),
+        (MemberPosition::Center, "中央"),
+        (MemberPosition::J, "j端"),
+    ]
+    .into_iter()
+    .zip(forces)
+    {
+        let member = model.member_at_position(elem, position);
+        let missing = || {
+            format!(
+                "部材 ID {} の{label}のRC断面または材料を確認できません",
+                elem.id.0
+            )
+        };
+        let sec = model.element_section(&member).ok_or_else(missing)?;
+        let mat = model.element_material(&member).ok_or_else(missing)?;
+        let shape = sec
+            .shape
+            .as_ref()
+            .filter(|s| rc_ultimate_kind(s) == Some(kind))
+            .ok_or_else(missing)?;
+        let local = MemberDemand {
+            n_axial: -force[0],
+            my: force[4],
+            mz: force[5],
+            static_beam_bending: StaticBeamBending::Signed,
+            ..demand
+        };
+        // 付着入力は位置・鉄筋組を含む部材単位の照査なので一度だけ評価する。
+        let options = if position == MemberPosition::Center {
+            opts
+        } else {
+            &end_opts
+        };
+        let mut section = RcUltimateSectionCheck {
+            position,
+            section: sec.id,
+            forces: force,
+            mu_nmm: f64::NAN,
+            qsu_n: f64::NAN,
+            weak_qsu_n: None,
+            shear_reference_only: position_dependent,
+            biaxial_bending_margin: None,
+            axial: None,
+        };
+        let mut check = check_member(
+            &member,
+            SectionInput {
+                sec,
+                mat,
+                section_check: Some(&mut section),
+                position_dependent,
+                clear_span_mm: span_mm.clone(),
+            },
+            model,
+            connection_counts,
+            local,
+            cutoff,
+            options,
+        )?
+        .ok_or_else(missing)?;
+        if kind == MemberKind::Column && demand.mode == UltimateDemandMode::ConfirmedTotal {
+            let capacity =
+                confirmed_column_axial_capacity(shape, mat, model.element_rebar_material(&member));
+            apply_column_axial_check(&mut check, capacity, demand.rc_column_axial_range_n);
+        }
+        section.mu_nmm = check.mu;
+        section.biaxial_bending_margin = check.biaxial_bending_margin;
+        section.axial = check.axial;
+        if section.shear_reference_only {
+            if section.qsu_n.is_finite() {
+                check.detail.push_str(&format!(
+                    "。強軸 参考Qsu={:.0} N（適否判定外）",
+                    section.qsu_n
+                ));
+            }
+            if let Some(qsu_n) = section.weak_qsu_n {
+                check
+                    .detail
+                    .push_str(&format!("。弱軸 参考Qsu={qsu_n:.0} N（適否判定外）"));
+            }
+        }
+        sections.push(section);
+        if let Some(reason) = &check.unchecked_reason {
+            pending.push(format!("{label}（{}）{reason}", sec.name));
+        } else if !check.ok {
+            ng = true;
+        }
+        detail.push(format!("{label}（{}） {}", sec.name, check.detail));
+        checks.push(check);
+    }
+    let mut result = checks[1].clone();
+    let minimum = |value: fn(&UltimateCheck) -> f64| {
+        checks
+            .iter()
+            .map(value)
+            .try_fold(f64::INFINITY, |min, v| (!v.is_nan()).then(|| min.min(v)))
+            .unwrap_or(f64::NAN)
+    };
+    result.mu = minimum(|c| c.mu);
+    let bending = minimum(|c| c.biaxial_bending_margin.unwrap_or(f64::NAN));
+    result.biaxial_bending_margin = (!bending.is_nan()).then_some(bending);
+    if kind == MemberKind::Column && demand.mode == UltimateDemandMode::StaticHinge {
+        let nuc = minimum(|c| c.axial.map_or(f64::NAN, |a| a.nuc));
+        let nut = -minimum(|c| c.axial.map_or(f64::NAN, |a| -a.nut));
+        result.axial = (nuc.is_finite() && nut.is_finite()).then_some(RcAxialUltimate { nuc, nut });
+        let shear = span_mm.and_then(|span_mm| {
+            static_hinge_shear(
+                [checks[0].mu, checks[2].mu],
+                opts.upper_strength_factor,
+                span_mm,
+                "強軸",
+            )
+        });
+        match shear {
+            Ok(qmu) => {
+                result.qmu = qmu;
+                detail.push(format!("両端Muの和によるQmu={qmu:.0} N"));
+            }
+            Err(reason) => {
+                pending.push(reason.clone());
+                detail.push(reason);
+            }
+        }
+    }
+    if demand.mode == UltimateDemandMode::ConfirmedTotal {
+        // 同一区間の需要を使うため、各軸で最小の耐力が支配する。未算定を他の断面の値で補わない。
+        result.qsu = minimum(|c| c.qsu);
+        result.shear_margin = minimum(|c| c.shear_margin);
+        let weak_n = minimum(|c| c.weak_shear_n.map_or(f64::NAN, |(_, q)| q));
+        result.weak_shear_n = result
+            .weak_shear_n
+            .and_then(|(q, _)| (!weak_n.is_nan()).then_some((q, weak_n)));
+        result.weak_shear_margin = result.weak_shear_n.map(|(q, capacity)| capacity / q);
+        let axial_margin = |c: &UltimateCheck| match &c.axial_check {
+            Some(Ok(a)) => {
+                let [compression, tension] = a.margins();
+                compression.min(tension)
+            }
+            _ => f64::NEG_INFINITY,
+        };
+        if let Some(c) = checks
+            .iter()
+            .min_by(|a, b| axial_margin(a).total_cmp(&axial_margin(b)))
+        {
+            result.axial = c.axial;
+            result.axial_check = c.axial_check.clone();
+        }
+    }
+    result.sections = sections;
+    result.detail = detail.join("。");
+    result.ok = !ng && pending.is_empty();
+    result.unchecked_reason = (!ng && !pending.is_empty()).then(|| pending.join("。"));
+    Ok(result)
 }
 
 /// RC梁・柱の終局検定。必須需要・材料・配筋・寸法の不足は部材ID付きのエラーを返す。
@@ -1553,19 +1915,19 @@ pub fn collect_rc_ultimate_checks_with_cutoffs(
     }
     let mut out = Vec::new();
     for elem in &model.elements {
-        let Some(sec) = elem.section.and_then(|sid| model.sections.get(sid.index())) else {
+        let Some(sec) = model.element_section(elem) else {
             continue;
         };
-        let is_rc = sec.shape.as_ref().and_then(rc_ultimate_kind).is_some();
+        let kind = sec.shape.as_ref().and_then(rc_ultimate_kind);
         let Some(mat) = model.element_material(elem) else {
-            if is_rc {
+            if kind.is_some() {
                 return Err(format!("部材 ID {} の材料が未設定です", elem.id.0));
             }
             continue;
         };
-        if !is_rc {
+        let Some(kind) = kind else {
             continue;
-        }
+        };
         let gravity = gravity_resolution
             .get_or_init(|| crate::design_load::ultimate_gravity_terms(model))
             .as_deref()
@@ -1589,9 +1951,12 @@ pub fn collect_rc_ultimate_checks_with_cutoffs(
                 )));
             }
         };
-        if [demand.n_axial, demand.mz, demand.my]
-            .iter()
-            .any(|v| !v.is_finite())
+        if demand
+            .member_section_forces
+            .is_some_and(|f| f.iter().flatten().any(|v| !v.is_finite()))
+            || [demand.n_axial, demand.mz, demand.my]
+                .iter()
+                .any(|v| !v.is_finite())
             || [
                 demand.shear,
                 demand.shear_weak,
@@ -1645,15 +2010,37 @@ pub fn collect_rc_ultimate_checks_with_cutoffs(
                 elem.id.0
             )));
         }
-        if let Some(mut check) = check_member(
-            elem,
-            (sec, mat),
-            model,
-            &connection_counts,
-            demand,
-            cutoff,
-            opts,
-        )? {
+        let span_mm = clear_span_mm(model, elem, &hinge_adjacency);
+        let mut check = if model.has_member_end_sections(elem) {
+            positioned_check(
+                elem,
+                model,
+                &connection_counts,
+                demand,
+                cutoff,
+                opts,
+                (kind, span_mm),
+            )
+            .map_err(diagnose)?
+        } else {
+            let Some(mut check) = check_member(
+                elem,
+                SectionInput {
+                    sec,
+                    mat,
+                    section_check: None,
+                    position_dependent: position_dependent_reinforcement(model, elem),
+                    clear_span_mm: span_mm,
+                },
+                model,
+                &connection_counts,
+                demand,
+                cutoff,
+                opts,
+            )?
+            else {
+                continue;
+            };
             if let Some(shape) = sec.shape.as_ref().filter(|_| {
                 check.kind == MemberKind::Column
                     && demand.mode == UltimateDemandMode::ConfirmedTotal
@@ -1662,20 +2049,21 @@ pub fn collect_rc_ultimate_checks_with_cutoffs(
                     confirmed_column_axial_capacity(shape, mat, model.element_rebar_material(elem));
                 apply_column_axial_check(&mut check, capacity, demand.rc_column_axial_range_n);
             }
-            check.unchecked_reason = check.unchecked_reason.map(diagnose);
-            check.detail = format!(
-                "mode={:?}, gravity_terms={:?}; {}",
-                demand.mode, gravity_terms, check.detail
-            );
-            check.beam_hinge_shear =
-                rc_beam_hinge_shear::check(model, elem, check.kind, demand, &hinge_adjacency);
-            if let Some(by_direction) = &check.beam_hinge_shear {
-                by_direction.append_detail(&mut check.detail);
-            }
-            check.detail.push('。');
-            check.detail.push_str(crate::MEMBER_TORSION_CHECK_SCOPE);
-            out.push(check);
+            check
+        };
+        check.unchecked_reason = check.unchecked_reason.map(diagnose);
+        check.detail = format!(
+            "mode={:?}, gravity_terms={:?}; {}",
+            demand.mode, gravity_terms, check.detail
+        );
+        check.beam_hinge_shear =
+            rc_beam_hinge_shear::check(model, elem, check.kind, demand, &hinge_adjacency);
+        if let Some(by_direction) = &check.beam_hinge_shear {
+            by_direction.append_detail(&mut check.detail);
         }
+        check.detail.push('。');
+        check.detail.push_str(crate::MEMBER_TORSION_CHECK_SCOPE);
+        out.push(check);
     }
     Ok(out)
 }

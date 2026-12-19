@@ -100,6 +100,7 @@ pub struct RcUltimateBondRow {
     pub common_plane_confirmed: bool,
     count: Result<u32, &'static str>,
     first_cutoff: Option<u32>,
+    pub(super) through_count: usize,
 }
 
 impl RcUltimateBondRow {
@@ -145,6 +146,7 @@ impl RcUltimateBondRow {
             common_plane_confirmed,
             count,
             first_cutoff,
+            through_count: through.len(),
         }
     }
 

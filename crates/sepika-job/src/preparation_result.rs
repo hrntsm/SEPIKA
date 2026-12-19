@@ -695,6 +695,20 @@ fn build_prep_torsion_skipped(model: &Model) -> Vec<PrepTorsionSkipRow> {
     rows
 }
 
+fn used_sections(
+    model: &Model,
+    elem: &sepika_core::model::ElementData,
+) -> impl Iterator<Item = SectionId> {
+    let [i, j] = model.member_end_sections(elem.id);
+    [
+        elem.section,
+        i.filter(|_| i != elem.section),
+        j.filter(|_| j != elem.section && j != i),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 /// 断面性能を一覧化する。断面ごとに使用部材数と、断面が持つ主材料を添える。
 fn build_prep_sections(model: &Model) -> Vec<PrepSectionRow> {
     let mut usage: Vec<usize> = vec![0; model.sections.len()];
@@ -704,7 +718,9 @@ fn build_prep_sections(model: &Model) -> Vec<PrepSectionRow> {
         }
     };
     for e in &model.elements {
-        count(e.section);
+        for sid in used_sections(model, e) {
+            count(Some(sid));
+        }
     }
     for s in &model.slabs {
         count(s.section());
@@ -768,14 +784,18 @@ fn build_prep_width_thickness(model: &Model) -> Vec<PrepWidthThicknessRow> {
     let mut index: std::collections::HashMap<(SectionId, SteelMemberUse, MaterialId), usize> =
         std::collections::HashMap::new();
 
-    for e in &model.elements {
-        let Some(sid) = e.section else {
+    for (e, sid) in model
+        .elements
+        .iter()
+        .flat_map(|e| used_sections(model, e).map(move |sid| (e, sid)))
+    {
+        let Some(sec) = model.section(sid) else {
             continue;
         };
-        let Some(sec) = model.sections.get(sid.index()) else {
+        let Some(mid) = sec.material else {
             continue;
         };
-        let (Some(mid), Some(mat)) = (sec.material, model.element_material(e)) else {
+        let Some(mat) = model.materials.get(mid.index()) else {
             continue;
         };
         if !sepika_core::structure_kind::member_structure_kind(model, e).is_steel_like() {

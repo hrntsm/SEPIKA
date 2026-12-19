@@ -3,7 +3,9 @@ use sepika_core::face_distance::girder_column_faces;
 use sepika_core::geom::vec3::dist;
 use sepika_core::ids::ElemId;
 use sepika_core::material_grade::resolve_incremental_steel_strength;
-use sepika_core::model::{ElementData, EndCondition, FrameSectionUse, Model, RigidZone};
+use sepika_core::model::{
+    ElementData, EndCondition, FrameSectionUse, MemberPosition, Model, RigidZone,
+};
 use sepika_core::section_shape::SectionShape;
 use sepika_core::steel_beam_bracing::{bracing_positions, pushover_bracing_boundaries_mm};
 use sepika_element::behavior::LoadedFrameResponse;
@@ -79,13 +81,18 @@ pub(super) struct SteelLimits(Vec<Member>);
 struct Member {
     index: usize,
     id: ElemId,
-    geometry: Result<(Section, MemberGeometry), String>,
+    geometry: Result<(Sections, MemberGeometry), String>,
     role: Option<FrameSectionUse>,
 }
 
 enum MemberGeometry {
     Beam(beam::BeamGeometry),
     Column(column::ColumnGeometry),
+}
+
+struct Sections {
+    center: Section,
+    ends: Option<Box<[Section; 2]>>,
 }
 
 struct Section {
@@ -97,6 +104,25 @@ struct Section {
     iy_mm4: f64,
     iz_mm4: f64,
     j_mm4: f64,
+}
+
+impl Section {
+    fn from_member(model: &Model, elem: &ElementData) -> Result<Self, String> {
+        let section = model.element_section(elem).ok_or("鋼断面が未割当です")?;
+        let material = model.element_material(elem).ok_or("鋼材が未割当です")?;
+        let shape = section.shape.as_ref().ok_or("鋼断面形状が未指定です")?;
+        let fy_mpa = resolve_incremental_steel_strength(section, material)?;
+        Ok(Self {
+            shape: shape.clone(),
+            yield_surface: SteelYieldSurface::new(shape, fy_mpa)?,
+            fy_mpa,
+            e_mpa: material.young,
+            g_mpa: material.shear_modulus(),
+            iy_mm4: section.iy,
+            iz_mm4: section.iz,
+            j_mm4: section.resolved_j()?,
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -166,6 +192,30 @@ impl HSection {
     }
 }
 
+fn plate_width_thickness(section: &Section, h: Option<HSection>, n: f64) -> (f64, &'static str) {
+    if let Some(h) = h {
+        return h.individual_width_thickness(section, n);
+    }
+    let fy_over_e = section.fy_mpa / section.e_mpa;
+    match section.shape {
+        SectionShape::SteelBox {
+            height,
+            width,
+            thick,
+            horizontal_thick,
+            ..
+        } => (
+            (height / thick).max(width / horizontal_thick) * fy_over_e.sqrt(),
+            "式(4.2.7)、矩形中空断面の各板要素",
+        ),
+        SectionShape::SteelPipe { outer_dia, thick } => (
+            outer_dia / thick * fy_over_e / 0.057,
+            "式(4.2.8)、円形中空断面",
+        ),
+        _ => unreachable!("鋼材の対象断面を確認済み"),
+    }
+}
+
 impl SteelLimits {
     pub(super) fn new(model: &Model) -> Self {
         let adjacent = NodeAdjacency::primary_frame(model);
@@ -179,7 +229,6 @@ impl SteelLimits {
                     return None;
                 }
                 let section = model.element_section(elem)?;
-                let material = model.element_material(elem)?;
                 let shape = section.shape.as_ref()?;
                 let Some(role) = section.frame_use else {
                     return Some(Member {
@@ -214,16 +263,34 @@ impl SteelLimits {
                         })
                         .ok_or("実材軸の両端を確認できません")?;
                     let length_mm = dist(ends[0], ends[1]);
-                    let fy_mpa = resolve_incremental_steel_strength(section, material)?;
-                    let props = Section {
-                        shape: shape.clone(),
-                        yield_surface: SteelYieldSurface::new(shape, fy_mpa)?,
-                        fy_mpa,
-                        e_mpa: material.young,
-                        g_mpa: material.shear_modulus(),
-                        iy_mm4: section.iy,
-                        iz_mm4: section.iz,
-                        j_mm4: section.resolved_j()?,
+                    let props = Section::from_member(model, elem)?;
+                    let end_sections = if model.has_member_end_sections(elem) {
+                        let at = |position| {
+                            let local = model.member_at_position(elem, position);
+                            let end = Section::from_member(model, &local)?;
+                            if role != FrameSectionUse::Column
+                                && HSection::from_shape(&end.shape).is_none()
+                            {
+                                return Err("鋼梁の座屈照査は両端ともH形断面が必要です".to_owned());
+                            }
+                            if !end.e_mpa.is_finite() || end.e_mpa <= 0.0 {
+                                return Err("材端断面のヤング係数を確認できません".into());
+                            }
+                            Ok(end)
+                        };
+                        let ends = [
+                            at(MemberPosition::I).map_err(|e| format!("i端、{e}"))?,
+                            at(MemberPosition::J).map_err(|e| format!("j端、{e}"))?,
+                        ];
+                        ends.iter()
+                            .any(|s| {
+                                s.shape != props.shape
+                                    || s.fy_mpa != props.fy_mpa
+                                    || s.e_mpa != props.e_mpa
+                            })
+                            .then(|| Box::new(ends))
+                    } else {
+                        None
                     };
                     if ![
                         length_mm,
@@ -262,7 +329,13 @@ impl SteelLimits {
                             })
                         }
                     };
-                    Ok((props, data))
+                    Ok((
+                        Sections {
+                            center: props,
+                            ends: end_sections,
+                        },
+                        data,
+                    ))
                 })();
                 Some(Member {
                     index,
@@ -283,11 +356,27 @@ impl SteelLimits {
         for member in &self.0 {
             let response = responses.get(member.index).and_then(Option::as_ref);
             match (&member.geometry, response) {
-                (Ok((section, MemberGeometry::Beam(geometry))), Some(response)) => {
-                    geometry.check(member, section, &response.section, &mut checks);
-                }
-                (Ok((section, MemberGeometry::Column(geometry))), Some(response)) => {
-                    geometry.check(member, section, &response.section, &mut checks);
+                (Ok((sections, geometry)), Some(response)) => {
+                    let first = checks.len();
+                    match geometry {
+                        MemberGeometry::Beam(beam) => {
+                            beam.check(member, &sections.center, &response.section, &mut checks)
+                        }
+                        MemberGeometry::Column(column) => {
+                            column.check(member, &sections.center, &response.section, &mut checks)
+                        }
+                    }
+                    if sections.ends.is_some() {
+                        for check in &mut checks[first..] {
+                            if !matches!(
+                                check.kind,
+                                SteelLimitKind::BeamWidthThickness
+                                    | SteelLimitKind::ColumnWidthThickness
+                            ) {
+                                check.detail.push_str("。座屈は中央断面が全長に続くと仮定");
+                            }
+                        }
+                    }
                 }
                 (Err(reason), _) => member.unavailable(reason, &mut checks),
                 (_, None) => member.unavailable(
@@ -301,6 +390,63 @@ impl SteelLimits {
 }
 
 impl Member {
+    fn end_sections(&self) -> Option<&[Section; 2]> {
+        self.geometry.as_ref().ok()?.0.ends.as_deref()
+    }
+
+    fn variable_width(
+        &self,
+        response: &LoadedFrameSection,
+        bounds: [f64; 2],
+        length_mm: f64,
+        checks: &mut Vec<SteelLimitCheck>,
+    ) -> Option<bool> {
+        let sections = &self.geometry.as_ref().ok()?.0;
+        let [i, j] = sections.ends.as_deref()?;
+        let column = self.role == Some(FrameSectionUse::Column);
+        let kind = if column {
+            SteelLimitKind::ColumnWidthThickness
+        } else {
+            SteelLimitKind::BeamWidthThickness
+        };
+        let mut passed = true;
+        for (name, section, position_mm) in [
+            ("i端", i, bounds[0]),
+            ("中央", &sections.center, 0.5 * (bounds[0] + bounds[1])),
+            ("j端", j, bounds[1]),
+        ] {
+            let side = |right| {
+                let [n, ..] = response.at_section_face_mm(position_mm, length_mm, right)?;
+                n
+            };
+            let axial_n = if position_mm == bounds[0] {
+                side(true)
+            } else if position_mm == bounds[1] {
+                side(false)
+            } else {
+                side(true).and_then(|r| side(false).map(|l| l.min(r)))
+            };
+            let (ratio, detail) = match axial_n {
+                Ok(n) => {
+                    let compression_ratio = (-n / section.yield_surface.capacities()[0]).max(0.0);
+                    let (ratio, formula) = plate_width_thickness(
+                        section,
+                        HSection::from_shape(&section.shape),
+                        compression_ratio,
+                    );
+                    (
+                        Some(ratio),
+                        format!("{name}、断面が異なるため板要素を個別照査、{formula}"),
+                    )
+                }
+                Err(reason) => (None, format!("{name}、{reason}")),
+            };
+            passed &= ratio.is_some_and(|r| r <= 1.0);
+            checks.push(self.entry(kind, Some([position_mm; 2]), ratio, detail));
+        }
+        Some(passed)
+    }
+
     fn entry(
         &self,
         kind: SteelLimitKind,
@@ -441,6 +587,78 @@ mod tests {
     }
 
     #[test]
+    fn 鋼管柱の幅厚比は三断面で照査し曲げ座屈は中央断面で照査する() {
+        let mut model = super::super::tests::single_column_model(235.0, 80_000.);
+        let pipe = |id, thick| {
+            let mut section = SectionShape::SteelPipe {
+                outer_dia: 200.,
+                thick,
+            }
+            .to_section(SectionId(id), format!("鋼管{thick}"));
+            section.frame_use = Some(FrameSectionUse::Column);
+            section.material = Some(MaterialId(0));
+            section
+        };
+        model.sections = vec![pipe(0, 8.), pipe(1, 6.), pipe(2, 10.)];
+        model.materials[0].young = 205_000.;
+        model.materials[0].fy = Some(235.);
+        model.materials[0].name = "試験鋼".into();
+        model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
+        model.nodes[0].restraint = Dof6Mask::FIXED;
+        model.nodes[1].restraint = Dof6Mask::FIXED;
+        let length_mm = 4000.;
+        model.nodes[1].coord = [0., 0., length_mm];
+        use sepika_element::behavior::Ctx;
+        use sepika_element::factory::{build_nonlinear_behavior, AnalysisKind, StrengthBasis};
+        let mut beam = build_nonlinear_behavior(
+            &model.elements[0],
+            &model,
+            StrengthBasis::Nominal,
+            AnalysisKind::Incremental,
+            None,
+        );
+        let mut displacement = LocalVec {
+            data: smallvec::smallvec![0.;12],
+        };
+        displacement.data[8] = -0.4;
+        beam.update_state(&displacement, true, &Ctx { model: &model })
+            .unwrap();
+        let response = [beam.state_frame_load_response().unwrap()];
+        let strength = |checks: &[SteelLimitCheck]| {
+            checks
+                .iter()
+                .find(|c| c.kind == SteelLimitKind::ColumnStrength)
+                .unwrap()
+                .clone()
+        };
+        let uniform = strength(&SteelLimits::new(&model).evaluate(&response));
+        assert!(uniform.ratio.unwrap() > 0.);
+        model.set_member_end_sections(ElemId(0), [Some(SectionId(1)), Some(SectionId(2))]);
+        let checks = SteelLimits::new(&model).evaluate(&response);
+        let buckling = strength(&checks);
+        assert_eq!(buckling.ratio, uniform.ratio);
+        assert!(buckling.detail.contains("中央断面が全長に続く"));
+        let widths: Vec<_> = checks
+            .iter()
+            .filter(|c| c.kind == SteelLimitKind::ColumnWidthThickness)
+            .collect();
+        assert_eq!(widths.len(), 3);
+        for (index, ratio) in [0.670_375_125, 0.502_781_344, 0.402_225_075]
+            .into_iter()
+            .enumerate()
+        {
+            assert!((widths[index].ratio.unwrap() - ratio).abs() < 1e-8);
+            assert_eq!(widths[index].interval_mm, Some([2000. * index as f64; 2]));
+        }
+        model.sections[2] = pipe(2, 3.);
+        let failed = SteelLimits::new(&model).evaluate(&response);
+        assert!(failed
+            .iter()
+            .any(|c| c.detail.contains("j端") && c.prevents_design_adoption()));
+        assert_eq!(strength(&failed).ratio, None);
+    }
+
+    #[test]
     fn only_restrained_connections_supply_pushover_lateral_buckling_support() {
         let length_mm = 6000.0;
         let mut model = super::super::tests::single_column_model(235.0, 80_000.0);
@@ -516,7 +734,30 @@ mod tests {
 
         model.nodes[0].restraint = Dof6Mask::FIXED;
         model.nodes[1].restraint = Dof6Mask::FIXED;
-        assert_eq!(lateral(&model).ratio, Some(0.0));
+        let uniform = lateral(&model);
+        assert_eq!(uniform.ratio, Some(0.0));
+        let mut end = SectionShape::SteelH {
+            height: 300.,
+            width: 200.,
+            web_thick: 10.,
+            flange_thick: 8.,
+            root_r: Some(0.),
+        }
+        .to_section(SectionId(2), "H-300×200×10×8".into());
+        end.frame_use = Some(FrameSectionUse::Girder);
+        end.material = Some(MaterialId(0));
+        model.sections.push(end);
+        model.set_member_end_sections(ElemId(0), [None, Some(SectionId(2))]);
+        let variable = lateral(&model);
+        assert!(variable.detail.starts_with(&uniform.detail));
+        assert!(variable.detail.contains("中央断面が全長に続く"));
+        assert!(SteelLimits::new(&model)
+            .evaluate(&response)
+            .iter()
+            .any(|check| check.kind == SteelLimitKind::BeamWidthThickness
+                && check.detail.contains("j端")
+                && check.prevents_design_adoption()));
+        model.set_member_end_sections(ElemId(0), [None; 2]);
 
         model.nodes[1].restraint = Dof6Mask::FREE;
         model.nodes[3].coord = [length_mm + 3000.0, 0.0, 0.0];

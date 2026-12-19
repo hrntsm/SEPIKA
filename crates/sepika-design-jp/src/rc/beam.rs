@@ -442,17 +442,45 @@ pub(crate) fn frame_end_positions(model: &Model, elem: &ElementData) -> Option<[
     }
 }
 
+pub(crate) fn beam_end_yield_nmm(
+    model: &Model,
+    elem: &ElementData,
+) -> Result<[[f64; 2]; 2], String> {
+    let end = |side| {
+        let sec = model
+            .member_section_at(elem, sepika_core::model::MemberPosition::end(side))
+            .ok_or("梁端の断面を確認できません")?;
+        let shape = sec.shape.as_ref().ok_or("梁端の配筋を確認できません")?;
+        let main = sec
+            .rebar_material
+            .and_then(|id| model.materials.get(id.index()));
+        let shear = sec
+            .shear_rebar_material
+            .and_then(|id| model.materials.get(id.index()));
+        let valid = crate::material_strength::main_rebar_category_issue(main).is_none()
+            && crate::material_strength::main_rebar_grade_requiring_approval(
+                super::main_rebar_grade(main),
+            )
+            .is_none()
+            && shape.validate_rebar_size_materials(main, shear).is_ok();
+        beam_qd1_end_moments(shape, main, valid)
+    };
+    Ok([end(0)?, end(1)?])
+}
+
 fn beam_qd1_end_pairs(
     shape: &SectionShape,
     ctx: &DesignCtx,
     main_rebar_valid: bool,
 ) -> Result<[[f64; 2]; 2], String> {
-    let [top_nmm, bottom_nmm] =
-        beam_qd1_end_moments(shape, ctx.rebar_material.as_ref(), main_rebar_valid)?;
+    let [[top_i_nmm, bottom_i_nmm], [top_j_nmm, bottom_j_nmm]] = match &ctx.rc_beam_end_yield_nmm {
+        Some(ends) => ends.clone()?,
+        None => [beam_qd1_end_moments(shape, ctx.rebar_material.as_ref(), main_rebar_valid)?; 2],
+    };
     let [slab_i_nmm, slab_j_nmm] = ctx.rc_beam_qd1_slab_end_moments_nmm.unwrap_or([0.0; 2]);
     Ok([
-        [-(top_nmm + slab_i_nmm), bottom_nmm],
-        [bottom_nmm, -(top_nmm + slab_j_nmm)],
+        [-(top_i_nmm + slab_i_nmm), bottom_j_nmm],
+        [bottom_i_nmm, -(top_j_nmm + slab_j_nmm)],
     ])
 }
 
@@ -893,7 +921,7 @@ pub(crate) fn beam_check(
         }
     }
     let basis = "RC 規準13条・15条・16条（梁の曲げ・せん断・付着）".to_string();
-    if super::provisions::is_member_level_station(forces.pos) {
+    if ctx.has_member_end_sections || super::provisions::is_member_level_station(forces.pos) {
         if let Some(provisions) =
             super::provisions::beam_provisions(shape, ctx.kind == crate::MemberKind::Girder)
         {

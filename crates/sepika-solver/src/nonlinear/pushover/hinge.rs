@@ -23,6 +23,7 @@ const ULTIMATE_DUCTILITY: f64 = 4.0;
 
 /// ヒンジ表示判定のモーメント閾値 [N·mm]。
 /// RC はひび割れ Mc=κ·√Fc·Ze・降伏 My、鉄骨は全塑性 Mp（Mc=My）。
+#[derive(Clone, Copy)]
 pub(crate) struct HingeThreshold {
     /// 曲げひび割れモーメント Mc [N·mm]（RC のみ有意。鉄骨は My と同値）。
     pub(crate) mc: f64,
@@ -85,11 +86,18 @@ fn member_moment_thresholds(elem: &ElementData, model: &Model) -> HingeThreshold
     }
 }
 
-pub(crate) fn compute_hinge_thresholds(model: &Model) -> Vec<HingeThreshold> {
+pub(crate) fn compute_hinge_thresholds(model: &Model) -> Vec<[HingeThreshold; 2]> {
     model
         .elements
         .iter()
-        .map(|elem| member_moment_thresholds(elem, model))
+        .map(|elem| {
+            if !model.has_member_end_sections(elem) {
+                return [member_moment_thresholds(elem, model); 2];
+            }
+            sepika_element::factory::hinge_section_positions(elem, model).map(|position| {
+                member_moment_thresholds(&model.member_at_position(elem, position), model)
+            })
+        })
         .collect()
 }
 
@@ -97,8 +105,8 @@ pub(crate) fn track_hinges(
     model: &Model,
     behaviors: &[Box<dyn ElementBehavior>],
     responses: &[Option<LoadedFrameResponse>],
-    thresholds: &[HingeThreshold],
-    ductility: &[f64],
+    thresholds: &[[HingeThreshold; 2]],
+    ductility: &[[f64; 2]],
     step: u32,
     hinges: &mut Vec<HingeEvent>,
 ) {
@@ -121,7 +129,7 @@ pub(crate) fn track_hinges(
                         elem: elem.id,
                         pos: end_idx as f64,
                         level: HingeLevel::Yield,
-                        ductility: ductility.get(i).copied().unwrap_or(0.0).max(1.0),
+                        ductility: ductility[i][end_idx].max(1.0),
                     });
                 }
             }
@@ -133,22 +141,18 @@ pub(crate) fn track_hinges(
         };
         let m_i = fl[4].abs().max(fl[5].abs());
         let m_j = fl[10].abs().max(fl[11].abs());
-        let m_max = m_i.max(m_j);
-        let th = &thresholds[i];
-        if th.mc <= 0.0 || m_max < th.mc {
-            continue;
-        }
-        let mu = if ductility.get(i).copied().unwrap_or(0.0) > 0.0 {
-            ductility[i]
-        } else if th.my > 0.0 {
-            m_max / th.my
-        } else {
-            0.0
-        };
-        for (end_idx, m_end) in [(0usize, m_i), (1usize, m_j)] {
-            if m_end < th.mc {
+        for (end_idx, m_end) in [m_i, m_j].into_iter().enumerate() {
+            let th = thresholds[i][end_idx];
+            if th.mc <= 0.0 || m_end < th.mc {
                 continue;
             }
+            let mu = if ductility[i][end_idx] > 0.0 {
+                ductility[i][end_idx]
+            } else if th.my > 0.0 {
+                m_end / th.my
+            } else {
+                0.0
+            };
             let level = if m_end >= th.my {
                 if mu >= ULTIMATE_DUCTILITY {
                     HingeLevel::Ultimate

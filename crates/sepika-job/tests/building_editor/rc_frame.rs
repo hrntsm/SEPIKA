@@ -1,0 +1,600 @@
+use super::*;
+use sepika_design_jp::{
+    rc::RcDesign, CheckKind, CheckOutcome, DesignCheck, DesignCtx, LoadTerm, MemberForcesAt,
+    MemberKind,
+};
+use sepika_element::frame::beam::{BeamElement, MemberForces};
+use sepika_solver::statics::linear::linear_static_once;
+type Forces = [(ElemId, MemberForces)];
+
+include!("rc_data.rs");
+
+fn is_wall_girder(i: u32, j: u32) -> bool {
+    matches!((i, j), (7, 10) | (20, 23) | (33, 36))
+}
+
+fn member_at(m: &Model, i: u32, j: u32) -> &ElementData {
+    m.elements
+        .iter()
+        .find(|e| e.nodes.as_slice() == [NodeId(i), NodeId(j)])
+        .unwrap()
+}
+
+fn ends(result: &Forces, e: &ElementData) -> [[f64; 6]; 2] {
+    let at = &result.iter().find(|(id, _)| *id == e.id).unwrap().1.at;
+    let (i, j) = (at.first().unwrap(), at.last().unwrap());
+    assert_eq!((i.0, j.0), (0., 1.));
+    [i.1, j.1]
+}
+
+fn apply_frame_data(m: &mut Model) {
+    // 雑壁の寄与は XML の有効 I と準備計算の剛域に含まれる。独立した壁要素は無開口の2枚。
+    m.wall_plates.retain(|p| p.openings.is_empty());
+    for r in &mut m.wall_regions {
+        r.wall_plate_ids
+            .retain(|id| m.wall_plates.iter().any(|p| p.id == *id));
+    }
+    for e in &mut m.elements {
+        // 梁天端の差は剛域に反映済み。フレームの応力出力位置は節点。
+        e.end_offsets_mm = [[0.; 3]; 2];
+        let s = &mut m.sections[e.section.unwrap().index()];
+        s.j = 0.;
+        s.property_basis.j = PropertyBasis::Supplied;
+        s.property_basis.iy = PropertyBasis::Supplied;
+        s.property_basis.as_z = PropertyBasis::Supplied;
+    }
+    for (i, iy, iz) in COLUMNS {
+        let sid = member_at(m, i, i + 13).section.unwrap();
+        let s = &mut m.sections[sid.index()];
+        s.iy = iy;
+        s.iz = iz;
+        s.as_z = 240000.;
+        s.as_y = 240000.;
+        s.property_basis.iz = PropertyBasis::Supplied;
+        s.property_basis.as_y = PropertyBasis::Supplied;
+    }
+    let mut nodal = (13..25)
+        .chain(26..38)
+        .map(|n| {
+            NodalLoad::manual(
+                NodeId(n),
+                [0., 0., if n < 25 { -37400. } else { -18200. }, 0., 0., 0.],
+            )
+        })
+        .collect::<Vec<_>>();
+    for (i, j, iy, [ci, cj, qi, qj, _]) in BEAMS {
+        let sid = member_at(m, i, j).section.unwrap();
+        let s = &mut m.sections[sid.index()];
+        s.as_z = match s.depth {
+            1000. => 233330.,
+            750. => 175000.,
+            700. => 163330.,
+            650. => 151670.,
+            600. => 140000.,
+            _ => unreachable!(),
+        };
+        s.iy = if is_wall_girder(i, j) {
+            // XML の値は既に100倍。周辺梁の剛性増大を重ねない。
+            assert!((iy / s.iy - 100.).abs() < 0.001);
+            s.iy
+        } else {
+            iy
+        };
+        let [p, q] = [i, j].map(|n| m.nodes[n as usize].coord);
+        let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+        let l_mm = dx.hypot(dy);
+        let correction_n = (ci + cj) * 1e6 / l_mm;
+        for (n, c, q, adj) in [(i, ci, qi, correction_n), (j, cj, qj, -correction_n)] {
+            nodal.push(NodalLoad::manual(
+                NodeId(n),
+                [
+                    0.,
+                    0.,
+                    -q * 1e3 + adj,
+                    dy * c * 1e6 / l_mm,
+                    -dx * c * 1e6 / l_mm,
+                    0.,
+                ],
+            ));
+        }
+    }
+    m.load_cases.clear();
+    for axis in 0..3 {
+        let loads = if axis == 2 {
+            std::mem::take(&mut nodal)
+        } else {
+            [(12, 461420.), (25, 643490.)]
+                .map(|(n, p)| {
+                    let mut v = [0.; 6];
+                    v[axis] = p;
+                    NodalLoad::manual(NodeId(n), v)
+                })
+                .to_vec()
+        };
+        m.load_cases.push(LoadCase {
+            id: LoadCaseId(axis as u32),
+            name: ["X", "Y", "常時"][axis].into(),
+            nodal: loads,
+            member: vec![],
+            origin: Default::default(),
+            kind: Default::default(),
+        });
+    }
+}
+
+fn check_ratios(
+    m: &Model,
+    e: &ElementData,
+    length_mm: f64,
+    [mi, mc, mj, qi, qj]: [f64; 5],
+    reference: [f64; 5],
+) -> [f64; 5] {
+    let mut diff = [0.; 5];
+    for (k, position) in POSITIONS.into_iter().enumerate() {
+        let section = m.member_section_at(e, position).unwrap();
+        let ctx = DesignCtx {
+            term: LoadTerm::Long,
+            kind: MemberKind::Girder,
+            length: length_mm,
+            clear_length: Some(length_mm - 600.),
+            rebar_material: Some(m.materials[section.rebar_material.unwrap().index()].clone()),
+            shear_rebar_material: Some(
+                m.materials[section.shear_rebar_material.unwrap().index()].clone(),
+            ),
+            shear_span: Some((
+                mi.abs().max(mc.abs()).max(mj.abs()) * 1e6,
+                qi.abs().max(qj.abs()) * 1e3,
+            )),
+            rc_beam_allows_long_shear_cracking: true,
+            ..Default::default()
+        };
+        // 中央は曲げ単独の照合。中央せん断力は出力にない。
+        let force = MemberForcesAt::from_local(
+            k as f64 / 2.,
+            [0., [qi, 0., qj][k] * 1e3, 0., 0., 0., [mi, mc, mj][k] * 1e6],
+        )
+        .unwrap();
+        let outcome = RcDesign.check(&force, section, &m.materials[0], &ctx);
+        let CheckOutcome::Checked(check) = outcome else {
+            panic!("{:?} {outcome:?}", e.nodes)
+        };
+        let ratio = |kind| {
+            check
+                .components
+                .iter()
+                .find(|c| c.kind == kind)
+                .unwrap()
+                .ratio
+        };
+        diff[k] = (ratio(CheckKind::Bending) - reference[k]).abs();
+        if k != 1 {
+            let index = 3 + k / 2;
+            diff[index] = (ratio(CheckKind::Shear) - reference[index]).abs();
+        }
+    }
+    diff
+}
+
+fn record<const N: usize>(max: &mut [f64; N], actual: [f64; N], expected: [f64; N]) {
+    for ((d, a), b) in max.iter_mut().zip(actual).zip(expected) {
+        assert!(a.is_finite());
+        *d = d.max((a.abs() - b).abs());
+    }
+}
+
+#[test]
+fn rc例題の二階梁の表示応力から曲げとせん断の検定比を照合する() {
+    let (model, _) = rc_example();
+    // 2G4A、C通り 2–3。検定式の差だけを確認するため表示応力を使う。
+    let e = member_at(&model, 20, 21);
+    let (_, _, _, [mi, mc, mj, qi, qj], ratios, _) = BEAM_CHECKS
+        .into_iter()
+        .find(|&(i, j, ..)| (i, j) == (20, 21))
+        .unwrap();
+    let diff = check_ratios(&model, e, 7000., [-mi, mc, -mj, qi, -qj], ratios);
+    assert!(diff[..3].iter().all(|d| *d < 0.04), "{diff:?}");
+    assert!(diff[3..].iter().all(|d| *d < 0.015), "{diff:?}");
+}
+
+#[test]
+fn rc例題の左右非対称梁を地震応答から実柱面と内法中央で部材検定する() {
+    use sepika_design_jp::{
+        design_load::MemberLoadSource, run_member_design_checks_from_saved_response,
+        MemberDesignCheckOptions, SectionComparison,
+    };
+    let (mut input, _) = rc_example();
+    input.stress_cfg.wall_shear_area_method = WallShearAreaMethod::RectangularPlate;
+    prepare_example(&mut input);
+    apply_frame_data(&mut input);
+    let m = sepika_core::wall_expand::with_wall_elements(&input);
+    let y = linear_static_once(&m, LoadCaseId(1)).unwrap();
+    let target = member_at(&m, 29, 30);
+    let options = MemberDesignCheckOptions {
+        term: LoadTerm::Short,
+        rc_damage_control: true,
+        load: MemberLoadSource::Saved(&[(LoadCaseId(1), 1.)]),
+        rc_beam_qd1_face_forces: &y.girder_column_face_forces,
+        rc_column_face_forces: &y.rc_column_face_forces,
+        ..Default::default()
+    };
+    let check = |forces: &Forces| {
+        run_member_design_checks_from_saved_response(&m, forces, &[], &options)
+            .unwrap()
+            .member_checks
+            .into_iter()
+            .filter(|(id, _, _)| *id == target.id)
+            .collect::<Vec<_>>()
+    };
+    let rows = check(&y.member_forces);
+    let mut forces = y.member_forces;
+    let response = &mut forces
+        .iter_mut()
+        .find(|(id, _)| *id == target.id)
+        .unwrap()
+        .1
+        .at;
+    // B通り RF 1–2 RG4。柱幅600。引張筋は順に下2、下3、上5本、D22、j=556.5 mm。
+    let positions = [300. / 7000., 0.5, 6700. / 7000.];
+    for (index, pos) in positions.into_iter().enumerate() {
+        let section = m.member_section_at(target, POSITIONS[index]).unwrap();
+        let Some(SectionShape::RcBeamRect { rebar, .. }) = &section.shape else {
+            unreachable!()
+        };
+        assert_eq!(rebar.main_dia, RebarSize::Standard(D22));
+        assert_eq!(rebar.top, [[4], [2], [5]][index]);
+        assert_eq!(rebar.bottom, [[2], [3], [4]][index]);
+        let local = response.iter().find(|(xi, _)| *xi == pos).unwrap().1;
+        let mut accepted = [0; 2];
+        for (_, _, outcome) in rows.iter().filter(|(_, xi, _)| *xi == pos) {
+            let CheckOutcome::Checked(result) = outcome else {
+                panic!("{pos} {outcome:?}")
+            };
+            for c in &result.components {
+                if !matches!(c.kind, CheckKind::Bending | CheckKind::Shear) {
+                    continue;
+                }
+                let details = c.section.as_ref().unwrap();
+                assert_eq!(details.forces, local.map(Some));
+                match (&c.kind, &details.comparison) {
+                    (
+                        CheckKind::Bending,
+                        SectionComparison::RcBeamBending {
+                            allowable_nmm: Some(ma),
+                            ..
+                        },
+                    ) => {
+                        assert!((ma / 1e6 - [148.641, 222.961, 371.601][index]).abs() < 0.001);
+                        accepted[0] += 1;
+                    }
+                    (
+                        CheckKind::Shear,
+                        SectionComparison::RcShear {
+                            demand_n: [Some(q), _],
+                            ..
+                        },
+                    ) => {
+                        assert_eq!(*q, local[1].abs());
+                        assert!((c.ratio - 0.1173).abs() < 0.0001);
+                        accepted[1] += 1;
+                    }
+                    _ => panic!("{pos} {details:?}"),
+                }
+            }
+        }
+        assert_eq!(accepted, [1, 1], "{pos} {rows:?}");
+    }
+
+    // 中央Qの欠落を模擬する。0で補うと検定できたように見える。
+    response.iter_mut().find(|(xi, _)| *xi == 0.5).unwrap().1[1] = f64::NAN;
+    let missing = check(&forces);
+    for pos in positions {
+        let expected = if pos == 0.5 {
+            "Qyが欠落"
+        } else {
+            "部材荷重の釣合い"
+        };
+        assert!(
+            missing.iter().any(|(_, xi, row)| *xi == pos
+                && matches!(row, CheckOutcome::Skipped{reason} if reason.contains(expected))),
+            "{missing:?}"
+        );
+    }
+}
+
+pub(super) fn check_frame(mut input: Model) {
+    apply_frame_data(&mut input);
+    let m = sepika_core::wall_expand::with_wall_elements(&input);
+    assert_eq!(m.elements.len(), 77);
+    let [x, y, gravity] = [0, 1, 2].map(|id| linear_static_once(&m, LoadCaseId(id)).unwrap());
+    let [matched, matched_shear] = gravity_with_frame_properties(&m, &gravity.disp);
+    let mut beam_matched = [0.; 5];
+    let mut column_matched = [0.; 7];
+    let mut beam_shear_matched = [0.; 5];
+    let mut column_shear_matched = [0.; 7];
+    let mut ratios_matched = [0.; 5];
+    let mut asymmetric = 0;
+    let mut beam_l = [0.; 5];
+    let mut beam_e = [[0.; 3]; 2];
+    let mut ratios = [0.; 5];
+    for (i, j, bars, reference, checks, earthquake) in BEAM_CHECKS {
+        let e = member_at(&m, i, j);
+        let actual = POSITIONS.map(|position| {
+            let section = m.member_section_at(e, position).unwrap();
+            let Some(SectionShape::RcBeamRect { rebar, .. }) = &section.shape else {
+                unreachable!()
+            };
+            [
+                rebar.top[0],
+                rebar.top.get(1).copied().unwrap_or(0),
+                rebar.bottom[0],
+            ]
+        });
+        assert_eq!(actual, bars, "{i}-{j}");
+        assert_ne!(actual[0], actual[1]);
+        assert_ne!(actual[1], actual[2]);
+        if actual[0] != actual[2] {
+            assert!(i >= 26);
+            asymmetric += 1;
+        }
+        let axis = usize::from(j == i + 1);
+        let l_mm = m.nodes[j as usize].coord[axis] - m.nodes[i as usize].coord[axis];
+        let [ci, cj, qi, qj, m0] = BEAMS
+            .iter()
+            .find(|(a, b, ..)| (*a, *b) == (i, j))
+            .unwrap()
+            .3;
+        let recover = |result: &Forces| {
+            let [u, v] = ends(result, e);
+            let adj = (ci + cj) * 1e3 / l_mm;
+            let mi = u[5] / 1e6 + ci;
+            let mj = v[5] / 1e6 - cj;
+            [
+                mi,
+                m0 + (mi + mj) / 2.,
+                mj,
+                u[1] / 1e3 + qi - adj,
+                v[1] / 1e3 - qj - adj,
+            ]
+        };
+        let forces = recover(&gravity.member_forces);
+        let aligned = recover(&matched);
+        let aligned_shear = recover(&matched_shear);
+        record(&mut beam_shear_matched, aligned_shear, reference);
+        record(
+            &mut ratios_matched,
+            check_ratios(&m, e, l_mm, aligned_shear, checks),
+            [0.; 5],
+        );
+        let [mi, _, mj, _, _] = forces;
+        record(&mut beam_matched, aligned, reference);
+        let adjacent = matches!((i, j), (4, 7) | (17, 20) | (30, 33));
+        if adjacent {
+            eprintln!("常時梁 {i}-{j} 合成I {forces:?} 例題I {aligned:?} 例題IとAs {aligned_shear:?} 出力 {reference:?}");
+        }
+        record(&mut beam_l, forces, reference);
+        // 耐震壁に隣接する2通り B–C には壁周辺梁の曲げ剛性差が残る。
+        let limit_knm = if adjacent { 3.1 } else { 1.1 };
+        assert!(
+            (mi.abs() - reference[0]).abs() < limit_knm
+                && (mj.abs() - reference[2]).abs() < limit_knm,
+            "常時梁 {i}-{j} 解析値 {forces:?} 詳細表示 {reference:?}"
+        );
+        record(
+            &mut ratios,
+            check_ratios(&m, e, l_mm, forces, checks),
+            [0.; 5],
+        );
+        let [u, v] = ends(&[&x, &y][axis].member_forces, e);
+        record(
+            &mut beam_e[axis],
+            [u[5] / 1e6, v[5] / 1e6, u[1] / 1e3],
+            earthquake,
+        );
+    }
+    assert_eq!(asymmetric, 8);
+    let mut column_l = [0.; 7];
+    let mut column_e = [[0.; 4]; 2];
+    let mut unscaled_x = [0.; 4];
+    for (i, count, reference, earthquake) in COLUMN_CHECKS {
+        let e = member_at(&m, i, i + 13);
+        for position in POSITIONS {
+            let section = m.member_section_at(e, position).unwrap();
+            let Some(SectionShape::RcColumnRect { rebar, .. }) = &section.shape else {
+                unreachable!()
+            };
+            assert_eq!(rebar.x, [3]);
+            assert_eq!(rebar.y, [count]);
+        }
+        for (result, max) in [
+            (&gravity.member_forces, &mut column_l),
+            (&matched, &mut column_matched),
+            (&matched_shear, &mut column_shear_matched),
+        ] {
+            let [u, v] = ends(result, e);
+            record(
+                max,
+                [
+                    u[0] / 1e3,
+                    u[5] / 1e6,
+                    v[5] / 1e6,
+                    u[1] / 1e3,
+                    u[4] / 1e6,
+                    v[4] / 1e6,
+                    u[2] / 1e3,
+                ],
+                reference,
+            );
+        }
+        for (axis, result) in [&x, &y].into_iter().enumerate() {
+            let [u, v] = ends(&result.member_forces, e);
+            // 柱の断面算定詳細は2通りの3本が地震時応力割増後の表示。
+            let factor = match (axis, i) {
+                (0, 1) => 1.53,
+                (0, 14) => 1.14,
+                (0, 4) => 1.28,
+                _ => 1.,
+            };
+            let frame = [
+                u[0] / 1e3,
+                u[5 - axis] / 1e6,
+                v[5 - axis] / 1e6,
+                u[1 + axis] / 1e3,
+            ];
+            if axis == 0 {
+                record(&mut unscaled_x, frame, earthquake[axis]);
+                if factor != 1. {
+                    eprintln!(
+                        "2通り柱 {:?} X 解析値 {frame:?} 詳細表示 {:?} 割増率 {factor}",
+                        e.nodes, earthquake[axis]
+                    );
+                }
+            }
+            record(
+                &mut column_e[axis],
+                frame.map(|f| f * factor),
+                earthquake[axis],
+            );
+        }
+    }
+    eprintln!("最大絶対差 梁 常時{beam_l:?} 地震{beam_e:?} 検定比{ratios:?} 柱 常時{column_l:?} 地震X割増前{unscaled_x:?} 地震割増後{column_e:?}");
+    eprintln!("例題Iによる最大絶対差 梁 常時{beam_matched:?} 柱 常時{column_matched:?}");
+    assert!(beam_matched[2] < 1.7);
+    assert!(beam_matched
+        .into_iter()
+        .enumerate()
+        .all(|(i, d)| i == 2 || d < 1.));
+    assert!(column_matched.into_iter().all(|d| d < 0.9));
+    eprintln!("例題I・Asによる最大絶対差 梁 常時{beam_shear_matched:?} 柱 常時{column_shear_matched:?} 検定比{ratios_matched:?}");
+    assert!(beam_shear_matched
+        .into_iter()
+        .chain(column_shear_matched)
+        .all(|d| d < 0.55));
+    assert!(ratios_matched[..3].iter().all(|d| *d < 0.04));
+    assert!(ratios_matched[3..].iter().all(|d| *d < 0.015));
+    assert!(beam_l[1] < 1.1);
+    assert!(beam_l[3..].iter().all(|d| *d < 1.1));
+    assert!(column_l[0] < 1.3);
+    assert!(column_l[1..].iter().all(|d| *d < 0.7));
+    assert!(beam_e[0][0] < 1.1 && beam_e[0][1] < 2.5 && beam_e[0][2] < 0.9);
+    assert!(beam_e[1].iter().all(|d| *d < 0.7));
+    assert!(column_e[0].iter().all(|d| *d < 1.1));
+    assert!(column_e[1].iter().all(|d| *d < 0.7));
+    assert!(ratios[..3].iter().all(|d| *d < 0.04));
+    assert!(ratios[3..].iter().all(|d| *d < 0.015));
+    check_rank(&m);
+}
+
+fn check_rank(m: &Model) {
+    use sepika_design_jp::secondary::{ds_group::rc_column_type, holding_capacity::MemberRank};
+    // 1通り D 軸と3通り D 軸の1階。内法高さ、応力度比と脆性判定は部材種別表による。
+    for (i, h0_mm, axial, shear, brittle, reference) in [
+        (9, 2550., 0.102, 0.049, false, MemberRank::FA),
+        (11, 1200., 0.189, 0.066, true, MemberRank::FD),
+    ] {
+        let e = member_at(m, i, i + 13);
+        for position in POSITIONS {
+            let section = m.member_section_at(e, position).unwrap();
+            let Some(SectionShape::RcColumnRect { rebar, b, d }) = &section.shape else {
+                unreachable!()
+            };
+            let pt = 100. * rebar.x[0] as f64 * rebar.main_dia.area_mm2() / (b * d);
+            assert!((pt - 0.322).abs() < 0.001);
+            assert_eq!(
+                rc_column_type(h0_mm / d, axial, pt, shear, brittle),
+                reference
+            );
+        }
+    }
+}
+
+// 合成後の面内 I、次にせん断断面積も置換する感度確認。2階は壁の寄与だけで目標値を超え、素断面 I の調整では一致しない。
+fn gravity_with_frame_properties(
+    m: &Model,
+    baseline: &[[f64; 6]],
+) -> [Vec<(ElemId, MemberForces)>; 2] {
+    use sepika_core::dof::DofMap;
+    use sepika_element::{
+        behavior::{Ctx, ElementBehavior},
+        factory::build_behavior,
+    };
+    use sepika_math::{
+        solver::{make_solver, SolverBackend},
+        sparse::assemble_csc,
+    };
+    use sepika_solver::common::{
+        assemble::{add_support_spring_diag, assemble_global_f},
+        constraint::Reducer,
+    };
+
+    let dofs = DofMap::build(m);
+    let reducer = Reducer::build(m, &dofs);
+    let rhs = reducer.reduce_f(&assemble_global_f(m, &dofs, LoadCaseId(2)));
+    let x_rhs = reducer.reduce_f(&assemble_global_f(m, &dofs, LoadCaseId(0)));
+    let mut forces = [vec![], vec![]];
+    for (replace, reset_shear) in [(false, false), (true, false), (true, true)] {
+        let mut beams = vec![];
+        let mut triplets = vec![];
+        let mut changed = 0;
+        for e in &m.elements {
+            let (i, j) = (e.nodes[0].0, e.nodes[1].0);
+            let element: Box<dyn ElementBehavior> =
+                if replace && e.kind == ElementKind::Beam && is_wall_girder(i, j) {
+                    let mut beam = BeamElement::new(e, m);
+                    assert!(beam.local_stiffness_cache.get().is_none());
+                    beam.iz = BEAMS
+                        .iter()
+                        .find(|(a, b, ..)| (*a, *b) == (i, j))
+                        .unwrap()
+                        .2;
+                    let area_mm2 = m.element_section(e).unwrap().as_z;
+                    assert!((beam.as_y / area_mm2 - 100.).abs() < 1e-9);
+                    if reset_shear {
+                        beam.as_y = area_mm2;
+                    }
+                    changed += 1;
+                    Box::new(beam)
+                } else {
+                    build_behavior(e, m)
+                };
+            let ids = element.global_dofs(&dofs);
+            triplets.extend(
+                element
+                    .tangent_stiffness(&Ctx { model: m })
+                    .to_triplets(&ids),
+            );
+            if e.kind == ElementKind::Beam {
+                beams.push((e, element));
+            }
+        }
+        assert_eq!(changed, if replace { 3 } else { 0 });
+        add_support_spring_diag(m, &dofs, &mut triplets);
+        let k = assemble_csc(dofs.n_active(), triplets);
+        let mut solver = make_solver(SolverBackend::DirectSparseCholesky);
+        solver.factorize(&reducer.reduce_k(&k)).unwrap();
+        let ux = reducer.expand_u(&solver.solve(&x_rhs).unwrap());
+        let x_disp = dofs.expand_to_nodes(&ux, m.nodes.len());
+        let column = member_at(m, 0, 13);
+        let x_column = beams.iter().find(|(e, _)| e.id == column.id).unwrap();
+        let x_local: [f64; 12] =
+            std::array::from_fn(|i| x_disp[column.nodes[i / 6].index()][i % 6]);
+        let moment_knm = x_column.1.recover_forces(&x_local).unwrap().at[0].1[5] / 1e6;
+        eprintln!("1階1通りA柱脚 地震X I置換{replace} As置換{reset_shear} {moment_knm} kN·m");
+        assert!((moment_knm - 63.).abs() < 1.1);
+        let u = reducer.expand_u(&solver.solve(&rhs).unwrap());
+        let disp = dofs.expand_to_nodes(&u, m.nodes.len());
+        if !replace {
+            // 比較用の組立経路を通常の線形解析と全節点で照合する。
+            assert!(disp
+                .iter()
+                .flatten()
+                .zip(baseline.iter().flatten())
+                .all(|(a, b)| (a - b).abs() < 1e-8));
+            continue;
+        }
+        for (e, element) in beams {
+            let u: [f64; 12] = std::array::from_fn(|i| disp[e.nodes[i / 6].index()][i % 6]);
+            forces[usize::from(reset_shear)].push((e.id, element.recover_forces(&u).unwrap()));
+        }
+    }
+    forces
+}

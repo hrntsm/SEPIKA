@@ -17,23 +17,31 @@ impl BeamGeometry {
         checks: &mut Vec<SteelLimitCheck>,
     ) {
         let h = HSection::from_shape(&section.shape).expect("鋼梁の幅厚比はH形断面を対象とする");
-        let width = self.width_thickness(section, h, response);
-        let (width_ratio, width_detail) = match width {
-            Ok((ratio, detail)) => (Some(ratio), detail),
-            Err(reason) => (None, reason),
-        };
-        let width_passed = width_ratio.is_some_and(|r| r <= 1.0);
-        checks.push(
-            member.entry(
-                SteelLimitKind::BeamWidthThickness,
-                self.column_faces_mm
-                    .as_ref()
-                    .and_then(|f| f.as_ref().ok())
-                    .copied(),
-                width_ratio,
-                width_detail,
-            ),
-        );
+        let bounds = self
+            .column_faces_mm
+            .as_ref()
+            .and_then(|f| f.as_ref().ok())
+            .copied();
+        let width_passed = member
+            .variable_width(
+                response,
+                bounds.unwrap_or([0.0, self.length_mm]),
+                self.length_mm,
+                checks,
+            )
+            .unwrap_or_else(|| {
+                let (width_ratio, width_detail) = match self.width_thickness(section, h, response) {
+                    Ok((ratio, detail)) => (Some(ratio), detail),
+                    Err(reason) => (None, reason),
+                };
+                checks.push(member.entry(
+                    SteelLimitKind::BeamWidthThickness,
+                    bounds,
+                    width_ratio,
+                    width_detail,
+                ));
+                width_ratio.is_some_and(|r| r <= 1.0)
+            });
         let boundaries = match &self.boundaries_mm {
             Ok(boundaries) => boundaries,
             Err(reason) => {

@@ -203,6 +203,9 @@ pub fn compute_pushover_signed(
         .validate_load_case_ids()
         .map_err(JobError::InvalidInput)?;
     model
+        .validate_member_end_section_refs()
+        .map_err(|e| JobError::InvalidInput(e.to_string()))?;
+    model
         .validate_member_hysteresis_attr_refs()
         .map_err(|e| JobError::InvalidInput(e.to_string()))?;
     sync_standard_seismic_cases(&mut model, &cfg)?;
@@ -267,6 +270,9 @@ pub fn compute_time_history(
         .validate_load_case_ids()
         .map_err(JobError::InvalidInput)?;
     if cfg.th_nonlinear {
+        model
+            .validate_member_end_section_refs()
+            .map_err(|e| JobError::InvalidInput(e.to_string()))?;
         model
             .validate_member_hysteresis_attr_refs()
             .map_err(|e| JobError::InvalidInput(e.to_string()))?;

@@ -18,8 +18,7 @@ pub mod joint;
 mod provisions;
 pub(crate) use column::{column_slenderness_issue, ColumnSupportSpan};
 pub(crate) use provisions::{
-    beam_minimum_tension_area, beam_provisions, column_member_provisions, is_member_level_station,
-    ProvisionCheck,
+    beam_minimum_tension_area, beam_provisions, column_member_provisions, ProvisionCheck,
 };
 pub mod wall;
 /// 鉄筋コンクリート造耐震壁のせん断非線形特性（トリリニア Qc/βu/Qu）。
@@ -36,7 +35,7 @@ pub use beam_short_shear::RcBeamShortShear;
 pub use beam_short_shear::ShearExtrema as RcBeamShearExtrema;
 pub(crate) mod beam_short_shear;
 pub(crate) use beam::{
-    beam_column_bending_connections, beam_slab_unassigned, beam_supports_slab,
+    beam_column_bending_connections, beam_end_yield_nmm, beam_slab_unassigned, beam_supports_slab,
     column_transmits_bending, frame_end_positions, restrains_direction, transmits_bending,
 };
 pub use beam_bending_slab::RcBeamBending;

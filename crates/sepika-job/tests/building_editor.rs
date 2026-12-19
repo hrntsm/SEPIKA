@@ -1,4 +1,4 @@
-//! Building Editor 5.15 の例題。剛域の準備計算用に架構の幾何を取り出す。節点番号は 0 始まり。剛域の期待値はフレーム XML の表示方向順。
+//! Building Editor 5.15 の例題。準備計算と弾性応力・断面算定を照合する。節点番号は 0 始まり。剛域の期待値はフレーム XML の表示方向順。
 use sepika_core::{dof::Dof6Mask, ids::*, model::*};
 use sepika_job::{
     preparation_result::build_preparation_result, prepare_model_for_analysis, AnalysisSettings,
@@ -82,6 +82,15 @@ fn grid(xs: &[f64], ys: &[f64], levels: &[f64]) -> Model {
         fy: Some(235.),
         ..m.materials[1].clone()
     });
+    for (id, name, fy) in [(3, "SD345", 345.), (4, "SD295", 295.)] {
+        m.materials.push(Material {
+            id: MaterialId(id),
+            category: MaterialCategory::Rebar,
+            name: name.into(),
+            fy: Some(fy),
+            ..m.materials[2].clone()
+        });
+    }
     m
 }
 fn push_node(m: &mut Model, coord: [f64; 3], fixed: bool) {
@@ -100,7 +109,13 @@ use sepika_core::section_shape::{
     StandardRebar::{D13, D22, D25},
 };
 
-fn rc_beam_shape(model: &Model, i: u32, j: u32, depth: f64, station: usize) -> SectionShape {
+fn rc_beam_shape(
+    model: &Model,
+    i: u32,
+    j: u32,
+    depth: f64,
+    station: MemberPosition,
+) -> SectionShape {
     let [x, y, z] = model.nodes[i as usize].coord;
     let y_span = model.nodes[j as usize].coord[1] != y;
     let steel_example = model.stories.len() == 3;
@@ -112,19 +127,19 @@ fn rc_beam_shape(model: &Model, i: u32, j: u32, depth: f64, station: usize) -> S
         D22
     };
     let (top, bottom) = if steel_example {
-        if station == 1 {
+        if station == MemberPosition::Center {
             (vec![3], 2)
         } else {
             (vec![2], 3)
         }
-    } else if station == 1 {
+    } else if station == MemberPosition::Center {
         (vec![if two_layers { 3 } else { 2 }], 3)
     } else if two_layers {
         (vec![4, 2], 4)
     } else if y_span && z == 4150. {
         (if outside { vec![3, 2] } else { vec![4] }, 2)
     } else if y_span && z == 7975. {
-        let inner = (station == 2) == (y == 0.);
+        let inner = (station == MemberPosition::J) == (y == 0.);
         match (outside, inner) {
             (true, false) => (vec![3], 2),
             (true, true) => (vec![4], 3),
@@ -177,7 +192,7 @@ fn member(m: &mut Model, i: u32, j: u32, depth: f64, steel: bool) {
             root_r: Some(if depth == 250. { 8. } else { 13. }),
         }
     } else if !col {
-        rc_beam_shape(m, i, j, depth, 0)
+        rc_beam_shape(m, i, j, depth, MemberPosition::Center)
     } else if steel {
         SectionShape::SteelBox {
             height: depth,
@@ -215,7 +230,31 @@ fn member(m: &mut Model, i: u32, j: u32, depth: f64, steel: bool) {
         FrameSectionUse::Girder
     });
     section.material = Some(MaterialId(if steel && !col { 2 } else { steel as u32 }));
+    if !steel {
+        section.rebar_material = Some(MaterialId(3));
+        section.shear_rebar_material = Some(MaterialId(4));
+    }
     m.sections.push(section);
+    if !col && !steel {
+        let ends = [MemberPosition::I, MemberPosition::J].map(|position| {
+            let shape = rc_beam_shape(m, i, j, depth, position);
+            if let Some(s) = m.sections[sid.index()..]
+                .iter()
+                .find(|s| s.shape.as_ref() == Some(&shape))
+            {
+                return Some(s.id);
+            }
+            let end = SectionId(m.sections.len() as u32);
+            m.sections.push(Section {
+                id: end,
+                name: format!("断面{id}{position:?}"),
+                shape: Some(shape),
+                ..m.sections[sid.index()].clone()
+            });
+            Some(end)
+        });
+        m.set_member_end_sections(ElemId(id), ends);
+    }
     m.elements.push(ElementData {
         id: ElemId(id),
         kind: ElementKind::Beam,
@@ -240,27 +279,8 @@ fn member(m: &mut Model, i: u32, j: u32, depth: f64, steel: bool) {
     });
 }
 
-fn compare(model: Model, expected: &[[f64; 4]], count: usize) {
-    // 一つの部材に配筋を三つ割り当てられないため、剛域算定の対象を各位置の外形で個別に検証する。
-    for station in 0..3 {
-        let mut variant = model.clone();
-        for e in &model.elements {
-            let Some(s) = model.element_section(e) else {
-                continue;
-            };
-            if matches!(s.shape, Some(SectionShape::RcBeamRect { .. })) {
-                variant.sections[s.id.index()].shape = Some(rc_beam_shape(
-                    &model,
-                    e.nodes[0].0,
-                    e.nodes[1].0,
-                    s.depth,
-                    station,
-                ));
-            }
-        }
-        check_preparation(variant, expected, count);
-    }
-}
+const POSITIONS: [MemberPosition; 3] =
+    [MemberPosition::I, MemberPosition::Center, MemberPosition::J];
 
 fn prepare_example(model: &mut Model) -> sepika_job::preparation_result::PreparationResult {
     model.rebuild_assignment_regions().unwrap();
@@ -277,8 +297,8 @@ fn prepare_example(model: &mut Model) -> sepika_job::preparation_result::Prepara
     build_preparation_result(model, &settings, &report.panels, Ok(0.2), (0, 0)).unwrap()
 }
 
-fn check_preparation(mut model: Model, expected: &[[f64; 4]], count: usize) {
-    let result = prepare_example(&mut model);
+fn check_preparation(model: &mut Model, expected: &[[f64; 4]], count: usize) {
+    let result = prepare_example(model);
     assert_eq!(result.rigid_zone_candidates, expected.len());
     let mut checked = 0;
     for (i, values) in expected.iter().enumerate() {
@@ -304,9 +324,11 @@ fn check_preparation(mut model: Model, expected: &[[f64; 4]], count: usize) {
 }
 
 #[test]
-fn rc例題の二層架構で壁と梁天端を含めた剛域を準備計算する() {
-    let (m, expected) = rc_example();
-    compare(m, &expected, 198);
+fn rc例題の二層架構で壁と梁天端を含めた剛域と応力と位置別の検定比を照合する() {
+    let (mut m, expected) = rc_example();
+    m.stress_cfg.wall_shear_area_method = WallShearAreaMethod::RectangularPlate;
+    check_preparation(&mut m, &expected, 198);
+    rc_frame::check_frame(m);
 }
 
 #[test]
@@ -537,8 +559,12 @@ fn rc_example() -> (Model, Vec<[f64; 4]>) {
     (m, expected)
 }
 
-#[test]
-fn s例題の三層架構の剛域と地震時の柱梁応力と層間変形角を照合する() {
+#[path = "building_editor/s_beam.rs"]
+mod s_beam;
+#[path = "building_editor/s_column.rs"]
+mod s_column;
+
+fn steel_example() -> (Model, Vec<[f64; 4]>) {
     let mut m = grid(
         &[1400., 6300., 9200., 14100.],
         &[0., 4900.],
@@ -571,12 +597,20 @@ fn s例題の三層架構の剛域と地震時の柱梁応力と層間変形角�
             }
         }
     }
+    (m, expected)
+}
+
+#[test]
+fn s例題の三層架構の剛域と地震時の柱梁応力と層間変形角を照合する() {
+    let (mut m, expected) = steel_example();
     use sepika_design_jp::secondary::{
         holding_capacity::MemberRank,
         width_thickness::{s_member_rank_by_kihon, SteelMemberUse},
     };
+    check_preparation(&mut m, &expected, 176);
     let mut counts = [0; 2];
-    for s in &m.sections {
+    for e in &m.elements {
+        let s = m.element_section(e).unwrap();
         if !matches!(s.material, Some(MaterialId(1 | 2))) {
             continue;
         }
@@ -586,15 +620,17 @@ fn s例題の三層架構の剛域と地震時の柱梁応力と層間変形角�
         } else {
             (SteelMemberUse::Beam, "SS400")
         };
-        assert_eq!(
-            s_member_rank_by_kihon(s.shape.as_ref().unwrap(), member_use, grade),
-            Some(MemberRank::FA)
-        );
+        for position in POSITIONS {
+            let section = m.member_section_at(e, position).unwrap();
+            assert_eq!(
+                s_member_rank_by_kihon(section.shape.as_ref().unwrap(), member_use, grade),
+                Some(MemberRank::FA)
+            );
+        }
         counts[usize::from(!column)] += 1;
     }
     assert_eq!(counts, [24, 30]);
-    check_steel_elastic_frame(m.clone());
-    compare(m, &expected, 176);
+    check_steel_elastic_frame(m);
 }
 
 fn check_steel_elastic_frame(mut m: Model) {
@@ -624,7 +660,7 @@ fn check_steel_elastic_frame(mut m: Model) {
         s.j = 0.;
         s.property_basis.j = PropertyBasis::Supplied;
     }
-    sepika_job::apply_rigid_zones_and_panels(&mut m).unwrap();
+    m.load_cases.clear();
     for (direction, denominators) in [[332., 307., 381.], [243., 200., 236.]]
         .into_iter()
         .enumerate()
@@ -699,67 +735,36 @@ fn check_steel_elastic_frame(mut m: Model) {
     }
 }
 
-#[test]
-fn rc例題の部材種別表の数値を与えると脆性判定の有無を区別する() {
-    use sepika_design_jp::secondary::{ds_group::rc_column_type, holding_capacity::MemberRank};
-    // 1通り D 軸 1階と 3通り D 軸 1階。後者の Qu/Qm は 0.953。
-    assert_eq!(
-        rc_column_type(4.25, 0.102, 0.322, 0.049, false),
-        MemberRank::FA
-    );
-    assert_eq!(
-        rc_column_type(2., 0.189, 0.322, 0.066, true),
-        MemberRank::FD
-    );
-}
+#[path = "building_editor/rc_frame.rs"]
+mod rc_frame;
 
 #[test]
-fn rc例題の二階梁の右端で長期の曲げと補強筋項を含むせん断を照合する() {
-    use sepika_design_jp::{
-        rc::RcDesign, CheckKind, CheckOutcome, DesignCheck, DesignCtx, LoadTerm, MemberForcesAt,
-        MemberKind,
-    };
-    let model = grid(
-        &[0., 5000., 10000., 15000.],
-        &[0., 7000., 14000.],
-        &[0., 4150., 7975.],
-    );
-    // 2G4A、C 通り 2–3。節点の長期曲げは左 -261、中央 154、右 -236 kN·m。
-    let shape = rc_beam_shape(&model, 20, 21, 750., 2);
-    let section = shape.to_section(SectionId(0), "2G4A".into());
-    let steel = |id, name: &str, fy| Material {
-        id: MaterialId(id),
-        name: name.into(),
-        category: MaterialCategory::Rebar,
-        fy: Some(fy),
-        ..model.materials[2].clone()
-    };
-    let ctx = DesignCtx {
-        term: LoadTerm::Long,
-        kind: MemberKind::Girder,
-        length: 7000.,
-        clear_length: Some(6400.),
-        rebar_material: Some(steel(3, "SD345", 345.)),
-        shear_rebar_material: Some(steel(4, "SD295", 295.)),
-        shear_span: Some((261e6, 191e3)),
-        rc_beam_allows_long_shear_cracking: true,
-        ..Default::default()
-    };
-    let force = MemberForcesAt::from_local(1., [0., -191e3, 0., 0., 0., -236e6]).unwrap();
-    let outcome = RcDesign.check(&force, &section, &model.materials[0], &ctx);
-    let CheckOutcome::Checked(check) = outcome else {
-        panic!("{outcome:?}")
-    };
-    for (kind, reference, tolerance) in [
-        (CheckKind::Bending, 0.88, 0.04),
-        (CheckKind::Shear, 0.73, 0.015),
+fn 例題の階別耐力内訳から群種別と構造特性係数の差を区別する() {
+    use sepika_design_jp::secondary::ds_group::{ds_rc, ds_steel, member_group, GroupType};
+    // X正・X負・Y正・Y負、各方向の上階から下階の順。壁・筋かい負担率は全て0。
+    for fa_kn in [
+        463., 749., 956., 462., 747., 954., 364., 588., 751., 364., 588., 751.,
     ] {
-        let value = check
-            .components
-            .iter()
-            .find(|c| c.kind == kind)
-            .unwrap()
-            .ratio;
-        assert!((value - reference).abs() < tolerance, "{kind:?} {value}");
+        let group = member_group(&[(0, fa_kn * 1e3)]).unwrap();
+        assert_eq!(group, GroupType::A);
+        assert_eq!(ds_steel(GroupType::A, 0., group), 0.25);
+    }
+    for (fa_kn, fd_kn) in [
+        (863., 592.),
+        (2146., 1002.),
+        (925., 593.),
+        (2240., 952.),
+        (576., 1659.),
+        (1623., 2214.),
+        (1166., 1011.),
+        (1805., 1934.),
+    ] {
+        let group = member_group(&[(0, fa_kn * 1e3), (3, fd_kn * 1e3)]).unwrap();
+        assert_eq!(group, GroupType::D);
+        assert_eq!(ds_rc(GroupType::A, 0., group), 0.45);
+        // 比較元の既定は FD の耐力を除外する。
+        let reference = member_group(&[(0, fa_kn * 1e3)]).unwrap();
+        assert_eq!(reference, GroupType::A);
+        assert_eq!(ds_rc(GroupType::A, 0., reference), 0.30);
     }
 }

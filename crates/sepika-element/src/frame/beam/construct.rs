@@ -42,6 +42,25 @@ pub fn eval_sections_of(data: &sepika_core::model::ElementData, length: f64) -> 
     xs
 }
 
+pub(crate) fn member_eval_sections(
+    data: &sepika_core::model::ElementData,
+    model: &Model,
+    length_mm: f64,
+) -> Vec<f64> {
+    let mut positions = eval_sections_of(data, length_mm);
+    if model.has_member_end_sections(data) {
+        let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(model);
+        if let Some(stations_mm) = sepika_core::face_distance::rc_member_check_positions_mm(
+            model, data, &adjacency, length_mm,
+        ) {
+            positions.extend(stations_mm.map(|x_mm| x_mm / length_mm));
+            positions.sort_by(f64::total_cmp);
+            positions.dedup();
+        }
+    }
+    positions
+}
+
 impl BeamElement {
     pub fn new(data: &sepika_core::model::ElementData, model: &Model) -> Self {
         Self::try_new(data, model).unwrap_or_else(|error| panic!("弾性梁を構築できません: {error}"))
@@ -82,7 +101,7 @@ impl BeamElement {
         sec.ensure_properties_resolved().map_err(section_error)?;
         let mat = get_material(model, sec_material(model, data));
 
-        let eval_sections = eval_sections_of(data, len);
+        let eval_sections = member_eval_sections(data, model, len);
 
         let as_y = if sec.as_y != 0.0 {
             sec.as_y

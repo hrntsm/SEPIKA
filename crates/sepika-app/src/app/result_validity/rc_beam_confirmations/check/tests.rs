@@ -42,7 +42,8 @@ fn beam_faces_and_first_rc_shear_diagnostics_use_the_selected_member_and_step() 
     let faces = beam_faces(&app.core.model, BEAM).unwrap();
     assert_eq!(faces.positions_mm, [150., 4150.]);
     assert_eq!(faces.clear_span_mm, 4000.);
-    let [top, bottom] = faces.capacities_nmm.unwrap();
+    assert_eq!(faces.capacities_nmm[0], faces.capacities_nmm[1]);
+    let [top, bottom] = faces.capacities_nmm[0].unwrap();
     assert!(top > bottom && bottom > 0.);
     let run = positive_run(&mut app);
     let issue = |step, at_i| MemberShearDiagnostic {

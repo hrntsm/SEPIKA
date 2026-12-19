@@ -7,12 +7,13 @@ use sepika_core::model::{ElementData, MaterialCategory, Model};
 use sepika_core::section_shape::{RebarPoint, RebarSize, SectionShape};
 
 use super::rc_props::{rc_bar_props, RcBarProps, RcDirection};
+use super::RcSecondLayerBar;
 use super::{
     RcUltimateBeamBondTensionSide, RcUltimateBondAxis, RcUltimateBondBar,
     RcUltimateBondConfinement, RcUltimateBondInput, RcUltimateBondPlacement, RcUltimateBondStress,
     RcUltimateThroughBarYield, StaticBeamHingeMechanism,
 };
-use crate::rc::bond::{beam_cast_down, casting_depth_mm};
+use crate::rc::bond::{beam_cast_down, bond_beam_shape, casting_depth_mm, BeamBondStations};
 
 /// 配筋図で確認した一段の全本数、引張縁から主筋中心までの距離 [mm] と最不利な割裂面。
 #[derive(Clone, Copy, Debug)]
@@ -60,6 +61,7 @@ pub struct RcUltimateBeamBondLayerCheck {
 pub struct RcUltimateBeamThroughBondCheck {
     /// 二段目を打ち切る場合の各組の内訳。各段の stress には算定できた最小余裕度の組を示す。
     pub cutoff: Option<RcBeamCutoffCheck>,
+    pub(super) cutoff_absent: bool,
     /// i端内法面からの距離 [mm]。
     pub distance_from_i_face_mm: f64,
     pub tension_side: RcUltimateBeamBondTensionSide,
@@ -84,8 +86,10 @@ impl RcUltimateBeamThroughBondCheck {
         super::RcBondAdoption::from_checks(
             margin,
             self.unchecked_reason,
-            self.cutoff.is_none(),
-            self.cutoff.as_ref().map(RcBeamCutoffCheck::length_ok),
+            self.cutoff_absent,
+            self.cutoff
+                .as_ref()
+                .and_then(RcBeamCutoffCheck::development_length_ok),
         )
     }
 
@@ -139,8 +143,8 @@ impl RcUltimateBeamThroughBond {
         layout: Option<&RcSecondLayerCutoff>,
     ) -> Result<RcUltimateBeamThroughBondCheck, &'static str> {
         let elem = model.element(id).ok_or("付着照査の部材を確認できません")?;
-        let span = crate::rc::rc_member_clear_span(elem, model).ok();
-        self.check(model, elem, span, None, layout)
+        let span = BeamBondStations::read(model, elem)?.span_mm;
+        self.check(model, elem, Some(span), None, layout)
     }
 
     pub(super) fn check(
@@ -151,10 +155,12 @@ impl RcUltimateBeamThroughBond {
         mechanism: Option<StaticBeamHingeMechanism>,
         layout: Option<&RcSecondLayerCutoff>,
     ) -> Result<RcUltimateBeamThroughBondCheck, &'static str> {
-        let shape = model
-            .element_section(elem)
-            .and_then(|s| s.shape.as_ref())
-            .ok_or("付着照査の断面を確認できません")?;
+        // 終局強度の検定用に断面を差し替えた部材では、中央や未指定端の配筋を復元できない。
+        let elem = model
+            .element(elem.id)
+            .ok_or("付着照査の部材を確認できません")?;
+        let span = clear_span.ok_or("付着照査の内法長さを確認できません")?;
+        let shape = bond_beam_shape(model, elem, span, self.distance_from_i_face_mm)?;
         let mat = model
             .element_material(elem)
             .ok_or("付着照査の材料を確認できません")?;
@@ -176,10 +182,6 @@ impl RcUltimateBeamThroughBond {
         let top = self.tension_side == RcUltimateBeamBondTensionSide::Top;
         if !self.mz_nmm.is_finite() || self.mz_nmm == 0.0 || (self.mz_nmm < 0.0) != top {
             return Err("付着検定断面の強軸曲げと引張側の一致を確認できません");
-        }
-        let span = clear_span.ok_or("付着照査の内法長さを確認できません")?;
-        if !(0.0..=span).contains(&self.distance_from_i_face_mm) {
-            return Err("付着検定断面の位置が部材の内法区間にありません");
         }
         if let Some(mechanism) = mechanism {
             if matches!(
@@ -221,7 +223,18 @@ impl RcUltimateBeamThroughBond {
             .map_err(|_| "主筋位置を確認できません")?;
         let counts = if top { &rebar.top } else { &rebar.bottom };
         let mut cutoff = layout
-            .map(|layout| RcBeamCutoffCheck::prepare(layout, self, counts, span, props.d_eff))
+            .map(|layout| {
+                let geometry = BeamBondStations::read(model, elem)?;
+                RcBeamCutoffCheck::prepare(
+                    layout,
+                    self,
+                    counts,
+                    span,
+                    props.d_eff,
+                    geometry.cutoff_mm(self.distance_from_i_face_mm, top, rebar.main_dia),
+                    geometry.central_bottom(self.distance_from_i_face_mm, top),
+                )
+            })
             .transpose()?;
         let mut layers = Vec::new();
         for row in bars
@@ -252,7 +265,9 @@ impl RcUltimateBeamThroughBond {
             let input = RcUltimateBondInput {
                 bar: RcUltimateBondBar::Through {
                     clear_span_mm: span,
-                    cutoff_unnecessary_distance_mm: cutoff.as_ref().map(|c| c.adopted_mm),
+                    cutoff_unnecessary_distance_mm: cutoff
+                        .as_ref()
+                        .map(RcBeamCutoffCheck::through_distance_mm),
                     yielding: self.yielding,
                 },
                 axis: RcUltimateBondAxis::Strong,
@@ -295,13 +310,37 @@ impl RcUltimateBeamThroughBond {
         {
             return Err("指定した付着照査の段と引張側の配筋段が一致しません");
         }
+        let compatible = crate::rc::bond::through_counts(model, elem).is_ok_and(|through| {
+            counts.iter().enumerate().all(|(index, &count)| {
+                let n = if index == 1 {
+                    layout.map_or(count as usize, |layout| {
+                        layout
+                            .bars
+                            .iter()
+                            .filter(|&&bar| bar == RcSecondLayerBar::Through)
+                            .count()
+                    })
+                } else {
+                    count as usize
+                };
+                n <= through[usize::from(!top)]
+                    .get(index)
+                    .copied()
+                    .unwrap_or_default() as usize
+            })
+        });
+        let position_dependent = super::rc_check::position_dependent_reinforcement(model, elem);
         let unchecked_reason = layers
             .iter()
             .find_map(|layer| layer.stress.err())
             .or_else(|| cutoff.as_ref().and_then(RcBeamCutoffCheck::issue))
+            .or((position_dependent && cutoff.is_none())
+                .then_some(super::rc_check::REPRESENTATION_ISSUE))
+            .or((!compatible).then_some("通し筋の径または本数がほかの断面の配筋と整合しません"))
             .or((!self.represents_all_bond_checks)
                 .then_some("指定断面・引張側で必要な段別付着照査を代表できるか確認できません"));
         Ok(RcUltimateBeamThroughBondCheck {
+            cutoff_absent: cutoff.is_none() && !position_dependent,
             cutoff,
             distance_from_i_face_mm: self.distance_from_i_face_mm,
             tension_side: self.tension_side,

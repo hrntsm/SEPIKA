@@ -615,7 +615,7 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
                         .state().model
                         .elements
                         .iter()
-                        .filter(|e| e.section == Some(sid))
+                        .filter(|e| crate::tables::members::assigned_sections(&app.session.state().model,e).any(|id| id == sid))
                         .count();
                     let apply_resp = if needs_kind_selection {
                         apply_resp.on_disabled_hover_text("形状を適用するには「種別」を選び直してください")

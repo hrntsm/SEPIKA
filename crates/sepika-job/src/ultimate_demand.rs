@@ -316,24 +316,56 @@ where
             "gravity_sum_nonfinite: 重力応力の合成値が非有限です",
         ));
     }
+    let adjacency = std::cell::OnceCell::new();
     Ok(forces
         .iter()
         .filter_map(|(id, mf)| {
             let mut demand = static_member_demand(mf)?;
+            let is_beam = required.contains(&(*id, true));
+            let roundoff_nmm = 1e-15 * demand.mz;
+            let signed_mz = |xi: f64, moment_nmm: f64| {
+                if is_beam
+                    && moment_nmm != 0.0
+                    && moment_nmm.abs() <= roundoff_nmm
+                    && (xi == 0.0 || xi == 1.0)
+                    && has_moment_free_end(model, *id, usize::from(xi == 1.0), &terms)
+                {
+                    0.0
+                } else {
+                    moment_nmm
+                }
+            };
+            demand.member_section_forces = model.element(*id).and_then(|elem| {
+                if !model.has_member_end_sections(elem) {
+                    return None;
+                }
+                let length_mm = model.member_length(elem);
+                let positions = sepika_core::face_distance::rc_member_check_positions_mm(
+                    model,
+                    elem,
+                    adjacency.get_or_init(|| {
+                        sepika_core::adjacency::NodeAdjacency::primary_frame(model)
+                    }),
+                    length_mm,
+                )?;
+                let [i, mid, j] = positions.map(|x_mm| {
+                    let xi = x_mm / length_mm;
+                    mf.at.iter().find(|(s, _)| *s == xi).map(|(_, f)| {
+                        let mut components = *f;
+                        components[5] = signed_mz(xi, f[5]);
+                        components
+                    })
+                });
+                Some([i?, mid?, j?])
+            });
             demand.q_long = Some(max_abs_force(mf, 1));
             demand.q_long_weak = Some(max_abs_force(mf, 2));
-            if required.contains(&(*id, true)) {
-                let roundoff_nmm = 1e-15 * max_abs_force(mf, 5);
+            if is_beam {
                 let (min, max) = mf
                     .at
                     .iter()
                     .fold((0.0_f64, 0.0_f64), |(min, max), (xi, f)| {
-                        let moment_nmm = f[5];
-                        let zero_end = moment_nmm != 0.0
-                            && moment_nmm.abs() <= roundoff_nmm
-                            && (*xi == 0.0 || *xi == 1.0)
-                            && has_moment_free_end(model, *id, usize::from(*xi == 1.0), &terms);
-                        let moment_nmm = if zero_end { 0.0 } else { moment_nmm };
+                        let moment_nmm = signed_mz(*xi, f[5]);
                         (min.min(moment_nmm), max.max(moment_nmm))
                     });
                 demand.mz = if -min > max { min } else { max };

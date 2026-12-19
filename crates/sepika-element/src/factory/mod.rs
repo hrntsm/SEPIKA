@@ -23,8 +23,9 @@ mod springs;
 mod wall_opening;
 
 pub use hinge_view::{
-    build_hinge_view, hinge_history_label, hinge_view_dependencies,
-    resolves_to_concentrated_spring, AnalysisHingeModel, HingeView, HingeViewDependencies,
+    build_hinge_view, build_hinge_view_at_end, hinge_history_label, hinge_section_positions,
+    hinge_view_dependencies, resolves_to_concentrated_spring, AnalysisHingeModel, HingeView,
+    HingeViewDependencies,
 };
 pub(crate) use input_check::member_rebar_material_strength_issue;
 pub use input_check::{
@@ -45,7 +46,7 @@ pub use springs::{
 };
 pub(crate) use wall_opening::wall_opening_reduction;
 
-use springs::{build_fiber, build_flexural_springs, yield_moment_and_axial};
+use springs::{build_fiber, build_flexural_springs};
 
 #[cfg(test)]
 use sepika_core::model::ForceRegime;
@@ -365,28 +366,15 @@ fn build_nonlinear_element(
                 FrameAnalysisMethod::ConcentratedSpring => {
                     let elem = crate::frame::beam::BeamElement::new(data, model);
                     let rule = resolve_member_hysteresis(data, model, kind);
-                    let (spring_i, spring_j, backbone) =
+                    let [(spring_i, i), (spring_j, j)] =
                         build_flexural_springs(data, model, rule, basis);
-                    let beam = crate::frame::concentrated::ConcentratedSpringBeam::new(
+                    let mut beam = crate::frame::concentrated::ConcentratedSpringBeam::new(
                         elem, spring_i, spring_j,
                     );
-                    let beam = if springs::uses_rc_alpha_reference(data, model)
-                        && matches!(
-                            rule,
-                            sepika_core::model::HysteresisModel::Takeda
-                                | sepika_core::model::HysteresisModel::Retrograde
-                                | sepika_core::model::HysteresisModel::MaxPointOriented
-                        ) {
-                        beam.with_total_rotation_reference(backbone.k_rot)
-                    } else {
-                        beam
-                    };
-                    let beam = if backbone.use_mn {
-                        let (my0, n_allow) = yield_moment_and_axial(data, model, basis);
-                        beam.with_mn_interaction(my0, n_allow)
-                    } else {
-                        beam
-                    };
+                    beam.mn = [i.mn, j.mn];
+                    if springs::uses_total_rotation_reference(data, model, rule) {
+                        beam = beam.with_total_rotation_reference(i.k_rot);
+                    }
                     with_member_shear(
                         Box::new(beam),
                         data,

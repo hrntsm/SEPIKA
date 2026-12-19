@@ -38,17 +38,20 @@ fn element_face_positions(
 pub struct BeamFaces {
     pub positions_mm: [f64; 2],
     pub clear_span_mm: f64,
-    /// 降伏照合用の略算耐力 [N·mm]。局所上・下の順で、片側でも未算定ならなし。
-    pub capacities_nmm: Option<[f64; 2]>,
+    /// 降伏照合用の略算耐力 [N·mm]。i端・j端ごとに局所上・下の順。
+    pub capacities_nmm: [Option<[f64; 2]>; 2],
 }
 
 pub fn beam_faces(model: &Model, id: ElemId) -> Result<BeamFaces, String> {
     let elem = model.element(id).ok_or("対象の大梁がありません")?;
     let positions_mm = element_face_positions(model, elem)?;
-    let capacities_nmm = match [true, false].map(|side| rc_beam_face_capacity(model, elem, side)) {
-        [Ok(top), Ok(bottom)] => Some([top, bottom]),
-        _ => None,
-    };
+    let capacities_nmm = [0, 1].map(|end| {
+        let assigned = model.member_at_position(elem, sepika_core::model::MemberPosition::end(end));
+        match [true, false].map(|side| rc_beam_face_capacity(model, &assigned, side)) {
+            [Ok(top), Ok(bottom)] => Some([top, bottom]),
+            _ => None,
+        }
+    });
     Ok(BeamFaces {
         positions_mm,
         clear_span_mm: positions_mm[1] - positions_mm[0],
@@ -250,7 +253,9 @@ impl Evidence<'_> {
         let bounds = values(&direction.bounds_kn_m, 1e6, "曲げ耐力上限")?;
         for (end, top) in [i_top, !i_top].into_iter().enumerate() {
             let label = ["i端", "j端"][end];
-            let capacity = rc_beam_face_capacity(model, elem, top)?;
+            let assigned =
+                model.member_at_position(elem, sepika_core::model::MemberPosition::end(end));
+            let capacity = rc_beam_face_capacity(model, &assigned, top)?;
             if !rc_beam_face_yield(
                 self.history,
                 end,

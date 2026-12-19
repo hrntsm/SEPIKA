@@ -146,6 +146,91 @@ fn elastic_shear_reports_loaded_face_forces_for_each_restoring_law() {
 }
 
 #[test]
+fn thinner_end_web_yields_alone_with_half_the_center_shear_compliance_increment() {
+    let mut model = member_model(h_shape(), ForceRegime::Fiber);
+    model.sections[0].frame_use = Some(FrameSectionUse::Girder);
+    for (id, web_mm) in [(1, 4.0), (2, 6.0)] {
+        let mut shape = h_shape();
+        let SectionShape::SteelH { web_thick, .. } = &mut shape else {
+            unreachable!()
+        };
+        *web_thick = web_mm;
+        let mut section = shape.to_section(SectionId(id), format!("H-{web_mm}"));
+        section.material = Some(MaterialId(0));
+        section.frame_use = Some(FrameSectionUse::Girder);
+        model.sections.push(section);
+    }
+    let elastic = BeamElement::new(&model.elements[0], &model);
+    let initial = build(&model, AnalysisKind::Incremental)
+        .tangent_stiffness(&Ctx { model: &model })
+        .get(7, 7);
+    // ウェブ内法268 mm、板厚4・6・8 mm、F=235 N/mm²。
+    let weak_n = 145_446.079_814;
+    for (ids, limits_n, reached) in [
+        (
+            [Some(SectionId(1)), Some(SectionId(2))],
+            [weak_n, 218_169.119_721],
+            [true, false],
+        ),
+        (
+            [None, Some(SectionId(1))],
+            [290_892.159_629, weak_n],
+            [false, true],
+        ),
+    ] {
+        model.set_member_end_sections(ElemId(0), ids);
+        let ctx = Ctx { model: &model };
+        let mut behavior = build(&model, AnalysisKind::Incremental);
+        assert!((behavior.tangent_stiffness(&ctx).get(7, 7) / initial - 1.0).abs() < 1e-8);
+        behavior
+            .update_state(&transverse_mm(1.2 * weak_n / initial, 0.0), false, &ctx)
+            .unwrap();
+        let status = behavior.member_shear_status().unwrap();
+        assert!(status.span_issue.is_none(), "{:?}", status.span_issue);
+        for (i, end) in status.ends.iter().enumerate() {
+            let end = end.as_ref().unwrap().as_ref().unwrap();
+            assert_eq!(end.reached, reached[i]);
+            assert!((end.limit_n - limits_n[i]).abs() < 1e-5);
+        }
+        let compliance = 1.0 / behavior.tangent_stiffness(&ctx).get(7, 7) - 1.0 / initial;
+        let expected = 99.0 * elastic.length / (2.0 * elastic.g * elastic.as_y);
+        assert!((compliance / expected - 1.0).abs() < 2e-5);
+    }
+}
+
+#[test]
+fn stronger_steel_column_ends_do_not_hide_an_unloaded_span_reaching_the_center_limit() {
+    let mut model = member_model(h_shape(), ForceRegime::Fiber);
+    model.sections[0].frame_use = Some(FrameSectionUse::Column);
+    let mut shape = h_shape();
+    let SectionShape::SteelH { web_thick, .. } = &mut shape else {
+        unreachable!()
+    };
+    *web_thick = 12.0;
+    let mut section = shape.to_section(SectionId(1), "H-12".into());
+    section.material = Some(MaterialId(0));
+    section.frame_use = Some(FrameSectionUse::Column);
+    model.sections.push(section);
+    model.set_member_end_sections(ElemId(0), [Some(SectionId(1)); 2]);
+    let ctx = Ctx { model: &model };
+    let mut behavior = build(&model, AnalysisKind::Incremental);
+    let initial = behavior.tangent_stiffness(&ctx).get(7, 7);
+    behavior
+        .update_state(&transverse_mm(320_000.0 / initial, 0.0), false, &ctx)
+        .unwrap();
+    let status = behavior.member_shear_status().unwrap();
+    for end in &status.ends {
+        let end = end.as_ref().unwrap().as_ref().unwrap();
+        assert!(!end.reached);
+        assert!((end.limit_n - 436_338.239_443).abs() < 1e-5);
+    }
+    assert!(status
+        .span_issue
+        .as_ref()
+        .is_some_and(|reason| reason.contains("中央断面") && reason.contains("先行到達")));
+}
+
+#[test]
 fn uniform_web_shear_post_yield_adds_ninety_nine_times_its_elastic_compliance() {
     for method in [ForceRegime::ConcentratedSpring, ForceRegime::Fiber] {
         let model = member_model(h_shape(), method);
@@ -312,7 +397,7 @@ fn concentrated_member_loads_between_flexible_ends_can_govern_with_zero_end_shea
     use crate::frame::member_load::{FrameDeadLoadMap, LoadedFrameSection};
     let model = member_model(h_shape(), ForceRegime::Fiber);
     let beam = BeamElement::new(&model.elements[0], &model);
-    let capacity = ShearCapacity::from_model(&model, &model.elements[0])
+    let capacity = MemberCapacity::new(&model, &model.elements[0], StrengthBasis::Nominal)
         .unwrap()
         .unwrap();
     let mechanics = Mechanics {
@@ -392,8 +477,7 @@ fn box_associated_slip_preserves_the_elastic_direction_tangent_to_initial_yield(
     assert!((neutral - 1.0).abs() < 1e-3, "{neutral}");
 }
 
-#[test]
-fn rc_column_uses_each_trial_compression_at_the_same_face() {
+fn rc_column_model() -> Model {
     use sepika_core::section_shape::{RcRectColumnRebar, RebarSize, RectColumnHoop};
     let shape = SectionShape::RcColumnRect {
         b: 400.0,
@@ -434,6 +518,131 @@ fn rc_column_uses_each_trial_compression_at_the_same_face() {
     }
     model.sections[0].rebar_material = Some(MaterialId(1));
     model.sections[0].shear_rebar_material = Some(MaterialId(2));
+    model
+}
+
+#[test]
+fn rc_girder_checks_shear_on_each_side_of_the_clear_span_quarter() {
+    use crate::frame::member_load::{FrameDeadLoadMap, LoadedFrameSection};
+    use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RebarSize};
+    let mut model = rc_column_model();
+    model.sections[0].frame_use = Some(FrameSectionUse::Column);
+    for index in [0, 1] {
+        let mut base = model.nodes[index].clone();
+        base.id = NodeId(index as u32 + 2);
+        base.coord = [index as f64 * 2000.0, 0.0, 0.0];
+        model.nodes[index].coord = [base.coord[0], 0.0, 3000.0];
+        let mut col = model.elements[0].clone();
+        col.id = ElemId(index as u32 + 1);
+        col.nodes = smallvec![base.id, model.nodes[index].id];
+        model.nodes.push(base);
+        model.elements.push(col);
+    }
+    for (id, pitch) in [(1, 200.0), (2, 100.0)] {
+        let mut section = SectionShape::RcBeamRect {
+            b: 400.0,
+            d: 400.0,
+            rebar: RcBeamRebar {
+                main_dia: RebarSize::DiameterMm(25.0),
+                top: vec![4],
+                bottom: vec![4],
+                cover: 40.0,
+                stirrup: BeamStirrup {
+                    dia: RebarSize::DiameterMm(10.0),
+                    pitch,
+                    legs: 2,
+                },
+            },
+        }
+        .to_section(SectionId(id), format!("G-{pitch}"));
+        section.frame_use = Some(FrameSectionUse::Girder);
+        section.material = Some(MaterialId(0));
+        section.rebar_material = Some(MaterialId(1));
+        section.shear_rebar_material = Some(MaterialId(2));
+        model.sections.push(section);
+    }
+    model.elements[0].section = Some(SectionId(1));
+    model.set_member_end_sections(ElemId(0), [Some(SectionId(2)); 2]);
+    let elem = &model.elements[0];
+    let capacity = MemberCapacity::new(&model, elem, StrengthBasis::Nominal)
+        .unwrap()
+        .unwrap();
+    assert_eq!(capacity.girder_faces_mm, Some([200.0, 1800.0]));
+    let beam = BeamElement::new(elem, &model);
+    let mechanics = Mechanics {
+        capacity,
+        axis: beam.axis,
+        length_mm: 2000.0,
+        rigid_mm: [[0.0; 2]; 2],
+        hardening: [100.0, 100.0],
+        zero_axial_for_shear: false,
+    };
+    // せん断耐力は端部483.3 kN、中央451.6 kN。荷重区間の外は断面力ゼロ。
+    for (start_mm, governs) in [
+        (400.0, false),
+        (600.0, true),
+        (1300.0, true),
+        (1400.0, false),
+    ] {
+        let loads =
+            [(0.0, 470_000.0), (100.0, -940_000.0), (200.0, 470_000.0)].map(|(offset_mm, p)| {
+                MemberLoad {
+                    elem: elem.id,
+                    dir: [0.0, 1.0, 0.0],
+                    kind: MemberLoadKind::Point {
+                        a: start_mm + offset_mm,
+                        p,
+                    },
+                    extent: Default::default(),
+                    name: String::new(),
+                    source: Default::default(),
+                }
+            });
+        let map = FrameDeadLoadMap::new(&loads, &beam.axis, 2000.0, 0.0, 0.0).unwrap();
+        let response = LoadedFrameResponse {
+            nodal_residual: transverse_mm(0.0, 0.0),
+            physical_frame_end_force_global: [0.0; 12],
+            flex_face_force_local: [0.0; 12],
+            section: LoadedFrameSection::new(map, [0.0; 12]),
+        };
+        let issue = mechanics.span_issue(&response, &State::new(true).status);
+        assert_eq!(issue.is_some(), governs, "{start_mm}: {issue:?}");
+    }
+}
+
+#[test]
+fn rc_column_end_hoop_spacing_sets_both_directional_shear_limits() {
+    let mut model = rc_column_model();
+    model.sections[0].frame_use = Some(FrameSectionUse::Column);
+    for (id, pitch_mm) in [(1, 200.0), (2, 75.0)] {
+        let mut section = model.sections[0].clone();
+        section.id = SectionId(id);
+        let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut section.shape else {
+            unreachable!()
+        };
+        rebar.hoop.pitch = pitch_mm;
+        model.sections.push(section);
+    }
+    model.set_member_end_sections(ElemId(0), [Some(SectionId(1)), Some(SectionId(2))]);
+    let capacities = MemberCapacity::new(&model, &model.elements[0], StrengthBasis::Nominal)
+        .unwrap()
+        .unwrap();
+    // 400角、Fc30、有効せい337.5 mm、4-φ25、2-φ10、せん断スパン比1。
+    for (capacity, expected_n) in [
+        (capacities.end(0), 451_643.401_260),
+        (&capacities.center, 483_296.119_722),
+        (capacities.end(1), 500_014.473_964),
+    ] {
+        for shear_n in [[expected_n, 0.0], [0.0, expected_n]] {
+            let result = capacity.limit(shear_n, 0.0, [0.0; 2]).unwrap();
+            assert!((result.utilization - 1.0).abs() < 1e-9, "{result:?}");
+        }
+    }
+}
+
+#[test]
+fn rc_column_uses_each_trial_compression_at_the_same_face() {
+    let model = rc_column_model();
     let ctx = Ctx { model: &model };
     let mut behavior = build(&model, AnalysisKind::Incremental);
     let mut first = transverse_mm(0.012, 0.008);

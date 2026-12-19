@@ -261,15 +261,16 @@ pub(super) fn add_provisions(
     checks: &mut Vec<(ElemId, f64, CheckOutcome)>,
     first: usize,
     id: ElemId,
+    station: f64,
     provisions: crate::rc::ProvisionCheck,
 ) {
     let warning = provisions.warning_suffix();
     let component = provisions.provision_component();
     let rows = &mut checks[first..];
-    let center = rows
+    let checked = rows
         .iter()
-        .position(|(_, xi, outcome)| *xi == 0.5 && matches!(outcome, CheckOutcome::Checked(_)));
-    if let Some(index) = center {
+        .position(|(_, xi, outcome)| *xi == station && matches!(outcome, CheckOutcome::Checked(_)));
+    if let Some(index) = checked {
         if let CheckOutcome::Checked(result) = &mut rows[index].2 {
             result.components.extend(component);
             result.detail.push_str(&warning);
@@ -277,7 +278,7 @@ pub(super) fn add_provisions(
     } else if let Some(component) = component {
         checks.push((
             id,
-            0.5,
+            station,
             CheckOutcome::Checked(CheckResult {
                 basis: "RC柱の構造規定".into(),
                 detail: warning,

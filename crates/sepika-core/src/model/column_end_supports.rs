@@ -28,15 +28,43 @@ struct EndSupportMember {
     end_offsets_mm: [[f64; 3]; 2],
     end_cond: [EndCondition; 2],
     local_axis: LocalAxis,
-    section: Option<SectionId>,
-    shape: Option<SectionShape>,
-    section_dimensions_mm: Option<(f64, f64, Option<f64>)>,
-    section_stiffness: Option<EndSupportSectionStiffness>,
-    material_moduli_mpa: Option<(f64, f64)>,
+    center: EndSupportSection,
+    connected_ends: [Option<Box<EndSupportSection>>; 2],
     manual_rigid_lengths_mm: [Option<f64>; 2],
     local_z_mm: [Option<f64>; 2],
     spring: Option<[f64; 6]>,
     damper: Option<DamperProps>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct EndSupportSection {
+    section: Option<SectionId>,
+    shape: Option<SectionShape>,
+    section_dimensions_mm: Option<(f64, f64, Option<f64>)>,
+    section_stiffness: Option<EndSupportSectionStiffness>,
+    material: Option<MaterialId>,
+    material_moduli_mpa: Option<(f64, f64)>,
+}
+
+impl EndSupportSection {
+    fn of(model: &Model, elem: &ElementData) -> Self {
+        let section = model.element_section(elem);
+        Self {
+            section: elem.section,
+            shape: section.and_then(|sec| sec.shape.clone()),
+            section_dimensions_mm: section.map(|sec| (sec.depth, sec.width, sec.thickness)),
+            section_stiffness: section.map(|sec| EndSupportSectionStiffness {
+                area_mm2: sec.area,
+                shear_areas_mm2: [sec.as_y, sec.as_z],
+                inertias_mm4: [sec.iy, sec.iz],
+                torsion_constant_mm4: sec.resolved_j().ok(),
+            }),
+            material: section.and_then(|sec| sec.material),
+            material_moduli_mpa: model
+                .element_material(elem)
+                .map(|mat| (mat.young, mat.shear_modulus())),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -105,13 +133,20 @@ impl EndSupportConstraint {
 }
 
 impl EndSupportMember {
-    fn of(model: &Model, elem: &ElementData) -> Option<Self> {
+    fn of(model: &Model, elem: &ElementData, column_ends: [NodeId; 2]) -> Option<Self> {
         let nodes = elem
             .nodes
             .iter()
             .map(|id| model.node(*id).map(EndSupportNode::from))
             .collect::<Option<Vec<_>>>()?;
-        let section = model.element_section(elem);
+        let connected_ends = std::array::from_fn(|end| {
+            if !column_ends.contains(elem.nodes.get(end)?) {
+                return None;
+            }
+            let selected = model.member_at_position(elem, MemberPosition::end(end));
+            (selected.section != elem.section)
+                .then(|| Box::new(EndSupportSection::of(model, &selected)))
+        });
         let zone = elem.rigid_zone;
         Some(Self {
             id: elem.id,
@@ -120,18 +155,8 @@ impl EndSupportMember {
             end_offsets_mm: elem.end_offsets_mm,
             end_cond: elem.end_cond,
             local_axis: elem.local_axis,
-            section: elem.section,
-            shape: section.and_then(|sec| sec.shape.clone()),
-            section_dimensions_mm: section.map(|sec| (sec.depth, sec.width, sec.thickness)),
-            section_stiffness: section.map(|sec| EndSupportSectionStiffness {
-                area_mm2: sec.area,
-                shear_areas_mm2: [sec.as_y, sec.as_z],
-                inertias_mm4: [sec.iy, sec.iz],
-                torsion_constant_mm4: sec.resolved_j().ok(),
-            }),
-            material_moduli_mpa: model
-                .element_material(elem)
-                .map(|mat| (mat.young, mat.shear_modulus())),
+            center: EndSupportSection::of(model, elem),
+            connected_ends,
             local_z_mm: [
                 (zone.source_i == ZoneSource::Manual).then_some(zone.local_z_lengths_mm()[0]),
                 (zone.source_j == ZoneSource::Manual).then_some(zone.local_z_lengths_mm()[1]),
@@ -150,15 +175,12 @@ impl EndSupportMember {
 impl Model {
     /// 柱の現行の端条件を取得する。実材端を解決できない場合は `None`。
     pub fn column_end_supports(&self, elem: &ElementData) -> Option<ColumnEndSupports> {
-        let column = EndSupportMember::of(self, elem)?;
-        let [i_node, j_node] = column.nodes.as_slice() else {
-            return None;
-        };
-        let node_ids = [i_node.id, j_node.id];
+        let node_ids = elem.nodes.as_slice().try_into().ok()?;
+        let column = EndSupportMember::of(self, elem, node_ids)?;
         let actual_end_positions_mm = self
             .primary_frame_axis_ends(elem)
             .ok()?
-            .unwrap_or([i_node.coord, j_node.coord]);
+            .unwrap_or([column.nodes[0].coord, column.nodes[1].coord]);
         let [i, j] = actual_end_positions_mm;
         let length_mm = dist(i, j);
         if !length_mm.is_finite() || length_mm <= 0.0 {
@@ -174,7 +196,7 @@ impl Model {
                     && other.nodes.len() >= 2
                     && node_ids.iter().any(|node| other.nodes.contains(node))
             })
-            .map(|other| EndSupportMember::of(self, other))
+            .map(|other| EndSupportMember::of(self, other, node_ids))
             .collect::<Option<Vec<_>>>()?;
         connected_members.sort_by_key(|member| member.id.0);
         let constraints = self

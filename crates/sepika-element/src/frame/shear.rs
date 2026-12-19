@@ -7,7 +7,10 @@ use crate::{
     },
     transform::LocalFrame,
 };
-use sepika_core::model::{ElementData, MemberLoad, Model};
+use sepika_core::face_distance::{
+    rc_girder_faces_mm, rc_girder_position, rc_girder_rebar_boundaries_mm,
+};
+use sepika_core::model::{ElementData, MemberLoad, MemberPosition, Model};
 use sepika_math::dense_lu::CheckedDenseLu;
 use smallvec::SmallVec;
 use std::any::Any;
@@ -25,7 +28,7 @@ pub(crate) fn connect(
     basis: crate::factory::StrengthBasis,
     zero_axial_for_shear: bool,
 ) -> Box<dyn ElementBehavior> {
-    let capacity = match ShearCapacity::with_basis(model, data, basis) {
+    let capacity = match MemberCapacity::new(model, data, basis) {
         Ok(Some(capacity)) => capacity,
         Ok(None) => return inner,
         Err(reason) => {
@@ -45,7 +48,7 @@ pub(crate) fn connect(
         let ga = beam.g * [beam.as_y, beam.as_z][axis];
         2.0 * ga / lengths_mm[axis] * POST_YIELD_RATIO / (1.0 - POST_YIELD_RATIO)
     });
-    let is_rc = capacity.is_rc();
+    let is_rc = capacity.center.is_rc();
     if !hardening.iter().all(|h| h.is_finite() && *h > 0.0) {
         return Box::new(ShearMember {
             inner,
@@ -55,7 +58,7 @@ pub(crate) fn connect(
         });
     }
     let state = State::new(is_rc);
-    let zero_axial_for_shear = zero_axial_for_shear && is_rc && !capacity.uses_axial_force();
+    let zero_axial_for_shear = zero_axial_for_shear && is_rc && !capacity.center.uses_axial_force();
     Box::new(ShearMember {
         inner,
         mechanics: Ok(Mechanics {
@@ -71,8 +74,54 @@ pub(crate) fn connect(
     })
 }
 
+struct MemberCapacity {
+    center: ShearCapacity,
+    ends: [Option<ShearCapacity>; 2],
+    girder_faces_mm: Option<[f64; 2]>,
+}
+
+impl MemberCapacity {
+    fn new(
+        model: &Model,
+        data: &ElementData,
+        basis: crate::factory::StrengthBasis,
+    ) -> Result<Option<Self>, String> {
+        let Some(center) = ShearCapacity::with_basis(model, data, basis)? else {
+            return Ok(None);
+        };
+        let mut ends = [None, None];
+        for (end, slot) in ends.iter_mut().enumerate() {
+            let local = model.member_at_position(data, MemberPosition::end(end));
+            if local.section != data.section {
+                let side = ["i", "j"][end];
+                *slot = Some(
+                    ShearCapacity::with_basis(model, &local, basis)
+                        .map_err(|reason| format!("{side}端の断面: {reason}"))?
+                        .ok_or_else(|| format!("{side}端のせん断耐力を算定できません"))?,
+                );
+            }
+        }
+        let girder_faces_mm =
+            if ends.iter().any(Option::is_some) && model.is_general_rc_girder(data) {
+                let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(model);
+                rc_girder_faces_mm(model, data, &adjacency)
+            } else {
+                None
+            };
+        Ok(Some(Self {
+            center,
+            ends,
+            girder_faces_mm,
+        }))
+    }
+
+    fn end(&self, index: usize) -> &ShearCapacity {
+        self.ends[index].as_ref().unwrap_or(&self.center)
+    }
+}
+
 struct Mechanics {
-    capacity: ShearCapacity,
+    capacity: MemberCapacity,
     axis: LocalFrame,
     length_mm: f64,
     rigid_mm: [[f64; 2]; 2],
@@ -163,11 +212,11 @@ fn has_shear(shear: [f64; 2], axial_scale: f64) -> bool {
 
 impl Mechanics {
     fn assessed_face(&self, face: Face) -> (Face, Option<String>) {
-        if !self.capacity.is_web() {
+        let capacity = self.capacity.end(face.1);
+        if !capacity.is_web() {
             return (face, None);
         }
-        let issue = self
-            .capacity
+        let issue = capacity
             .validate_response(
                 face.shear_n(),
                 face.axial_compression_n(),
@@ -184,7 +233,8 @@ impl Mechanics {
         let shear_n = face.shear_n();
         let axial_n = face.axial_compression_n();
         let moments = face.moments_nmm();
-        self.capacity
+        let capacity = self.capacity.end(face.1);
+        capacity
             .validate_response(shear_n, axial_n, moments)
             .map_err(|reason| {
                 format!(
@@ -192,7 +242,7 @@ impl Mechanics {
                     shear_n[0], shear_n[1],
                 )
             })?;
-        let limit = self.capacity.limit(shear_n, axial_n, moments)?;
+        let limit = capacity.limit(shear_n, axial_n, moments)?;
         let force_n = shear_n[0].hypot(shear_n[1]);
         let limit_n = if limit.utilization > 0.0 {
             force_n / limit.utilization
@@ -222,8 +272,9 @@ impl Mechanics {
         let shear_n = face.shear_n();
         let axial_n = face.axial_compression_n();
         let moment = face.moments_nmm();
+        let capacity = self.capacity.end(face.1);
         if old_slip == [0.0; 2]
-            && self.capacity.limit(shear_n, axial_n, moment)?.utilization <= 1.0 + 1e-12
+            && capacity.limit(shear_n, axial_n, moment)?.utilization <= 1.0 + 1e-12
         {
             return Ok(old_slip);
         }
@@ -236,9 +287,7 @@ impl Mechanics {
         } else {
             shear_n
         };
-        let surface = self
-            .capacity
-            .prepare_projection(projection_direction, axial_n, moment)?;
+        let surface = capacity.prepare_projection(projection_direction, axial_n, moment)?;
         let mut point = target;
         let mut planes = SmallVec::<[[f64; 3]; 8]>::new();
         for _ in 0..48 {
@@ -272,8 +321,9 @@ impl Mechanics {
             return Ok((target, derivative));
         }
         let force_scale_n = face.0[1].hypot(face.0[2]).max(1.0);
+        let capacity = self.capacity.end(face.1);
         for i in [0, 1, 2, 4, 5] {
-            if (i == 0 && !self.capacity.uses_axial_force()) || (i >= 4 && !self.capacity.is_rc()) {
+            if (i == 0 && !capacity.uses_axial_force()) || (i >= 4 && !capacity.is_rc()) {
                 continue;
             }
             let scale = if i >= 4 {
@@ -459,24 +509,57 @@ impl Mechanics {
             .filter_map(|end| end.as_ref()?.as_ref().ok())
             .map(|end| end.utilization)
             .fold(0.0, f64::max);
-        if (self.capacity.is_rc() && max_end > 1.0)
-            || (!self.capacity.is_rc() && response.section.is_unloaded())
-        {
+        let sections = &self.capacity;
+        let is_rc = sections.center.is_rc();
+        let uniform = sections.ends.iter().all(Option::is_none);
+        if uniform && ((is_rc && max_end > 1.0) || (!is_rc && response.section.is_unloaded())) {
             return None;
         }
-        let spans = match response.section.flex_shear_spans() {
+        let boundaries_mm = sections.girder_faces_mm.map(rc_girder_rebar_boundaries_mm);
+        let spans = match response.section.flex_shear_spans(boundaries_mm) {
             Ok(spans) => spans,
             Err(reason) => return Some(reason),
         };
-        let end_weak_issue =
-            self.capacity.is_web() && status.end_issues.iter().any(Option::is_some);
-        spans
-            .iter()
-            .find_map(|span| self.span_is_bounded(span, max_end, end_weak_issue, 8).err())
+        spans.iter().find_map(|(mid_mm, span)| {
+            let check = |position: MemberPosition| {
+                let (capacity, label) = match position {
+                    MemberPosition::I => (sections.end(0), "i端"),
+                    MemberPosition::Center => (&sections.center, "中央"),
+                    MemberPosition::J => (sections.end(1), "j端"),
+                };
+                let end_weak_issue =
+                    capacity.is_web() && status.end_issues.iter().any(Option::is_some);
+                self.span_is_bounded(capacity, span, max_end, end_weak_issue, 8)
+                    .err()
+                    .map(|reason| {
+                        if uniform {
+                            reason
+                        } else {
+                            format!("{label}断面: {reason}")
+                        }
+                    })
+            };
+            if let Some(faces_mm) = sections.girder_faces_mm {
+                return check(rc_girder_position(faces_mm, *mid_mm));
+            }
+            if uniform {
+                return check(MemberPosition::Center);
+            }
+            // 切替位置が定まらない場合は、全候補で先行到達を除外できる区間だけを採用する。
+            std::iter::once(MemberPosition::Center)
+                .chain(
+                    (0..2)
+                        .filter(|&end| sections.ends[end].is_some())
+                        .map(MemberPosition::end),
+                )
+                .find_map(check)
+                .map(|reason| format!("断面の切替位置が未確定のため各候補を照査しました。{reason}"))
+        })
     }
 
     fn span_is_bounded(
         &self,
+        capacity: &ShearCapacity,
         span: &ShearSpan,
         max_end: f64,
         end_weak_issue: bool,
@@ -497,9 +580,9 @@ impl Mechanics {
                 if end_weak_issue {
                     q[1] = 0.0;
                 }
-                self.capacity
+                capacity
                     .validate_response(q, max_axial, moments.map(|[lo, _]| lo))?;
-                let ratio = self.capacity.bound_utilization(q, min_axial, moments)?;
+                let ratio = capacity.bound_utilization(q, min_axial, moments)?;
                 if ratio > max_end.max(1.0) || (max_end < 1.0 && ratio == 1.0) {
                     return Err(format!(
                         "せん断利用率の上界 {ratio:.6} と端部の最大値 {max_end:.6} から先行到達を除外できません"
@@ -516,7 +599,7 @@ impl Mechanics {
             (Err(_), _) => span
                 .bisect()
                 .iter()
-                .try_for_each(|child| self.span_is_bounded(child, max_end, end_weak_issue, depth - 1)),
+                .try_for_each(|child| self.span_is_bounded(capacity, child, max_end, end_weak_issue, depth - 1)),
         }
     }
 }
@@ -624,8 +707,8 @@ crate::behavior::forward_element_behavior!(ShearMember, inner, {
                         };
                     }
                     trial.status.span_issue = if trial.status.ends.iter().all(Option::is_none) && !response.section.is_unloaded() {
-                        match response.section.flex_shear_spans() {
-                            Ok(spans) => spans.iter().any(|span| {
+                        match response.section.flex_shear_spans(None) {
+                            Ok(spans) => spans.iter().any(|(_,span)| {
                                 let (shear, axial, _) = span.bounds();
                                 has_shear(shear, axial[0].abs().max(axial[1].abs()))
                             }).then(|| reason.clone()),

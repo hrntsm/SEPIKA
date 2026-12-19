@@ -55,14 +55,11 @@ pub(super) fn check(
     {
         return false;
     }
-    let (Some(sec), Some(mat)) = (model.element_section(elem), model.element_material(elem)) else {
-        return false;
+    let check_positions = crate::design_position::CheckPositions::new(model);
+    let properties = |xi| {
+        let sec = check_positions.section_at(elem.id, xi)?;
+        Some((sec, model.materials.get(sec.material?.index())?))
     };
-    let section_issue = section_issue.or_else(|| {
-        crate::steel::symmetric_h_web(sec)
-            .is_none()
-            .then_some("局部座屈の幅厚比条件は未確認です。上下対称H形鋼の実断面形状を確認できないため、強軸曲げ・横座屈は未算定です")
-    });
     let recovered = recover(model, elem, loads, forces);
     let partial_recovery = recovered.is_ok()
         && forces
@@ -164,6 +161,12 @@ pub(super) fn check(
                          scope: StaticColumnSectionCheck,
                          local_issue: Option<&str>|
      -> Vec<CheckOutcome> {
+        let Some((sec, mat)) = properties(xi) else {
+            return vec![CheckOutcome::Skipped {
+                reason: "検定位置の断面または材料を確認できません".into(),
+            }];
+        };
+        let section_issue=section_issue.or_else(||crate::steel::symmetric_h_web(sec).is_none().then_some("局部座屈の幅厚比条件は未確認です。上下対称H形鋼の実断面形状を確認できないため、強軸曲げ・横座屈は未算定です"));
         let section_issue =
             combine_incomplete_reasons(section_issue.map(str::to_owned), local_issue);
         let f = MemberForcesAt::from_available(xi, force);
@@ -279,8 +282,10 @@ pub(super) fn check(
                     }
                 }
             }
-            let disagreement = saved
-                .and_then(|saved| section_applicability_difference(sec, mat, saved, recovered));
+            let disagreement = saved.and_then(|saved| {
+                let (sec, mat) = properties(xi)?;
+                section_applicability_difference(sec, mat, saved, recovered)
+            });
             let issue = disagreement.as_deref().or_else(|| {
                 (saved.is_none() && recovered[3].is_none())
                     .then_some("未保存の切断側で材軸ねじりがないことを確認できません")

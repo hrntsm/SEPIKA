@@ -58,8 +58,10 @@ impl App {
             "実柱面（i端から） i / j = {i} / {j} mm、内法 {} mm",
             faces.clear_span_mm
         ));
-        if let Some([top, bottom]) = faces.capacities_nmm {
-            ui.label(format!("降伏照合用の略算耐力（局所上 / 下） {:.3} / {:.3} kN·m（参考、上限には使えません）",moment_kn_m(top),moment_kn_m(bottom)));
+        for (label, capacity) in ["i端", "j端"].into_iter().zip(faces.capacities_nmm) {
+            if let Some([top, bottom]) = capacity {
+                ui.label(format!("{label} 降伏照合用の略算耐力（局所上 / 下） {:.3} / {:.3} kN·m（参考、上限には使えません）",moment_kn_m(top),moment_kn_m(bottom)));
+            }
         }
         if self.session.state().scoped.results.is_none() {
             ui.label(format!(

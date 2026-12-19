@@ -31,7 +31,7 @@ pub struct BeamPlacement {
 impl Model {
     /// 大梁・柱・ブレース・小梁・間柱の実配置を導出する。未指定・不正な偏心、位置、断面は対象と理由付きで失敗する。
     pub fn beam_placement(&self, member: SupportMemberId) -> Result<BeamPlacement, String> {
-        self.resolve_beam_placement(member, false)
+        self.resolve_beam_placement(member, false, None)
     }
 
     /// 力学計算用の配置。小梁・間柱の表示偏心は適用せず、基準端と断面を用いる。
@@ -39,7 +39,16 @@ impl Model {
         &self,
         member: SupportMemberId,
     ) -> Result<BeamPlacement, String> {
-        self.resolve_beam_placement(member, true)
+        self.resolve_beam_placement(member, true, None)
+    }
+
+    /// 主架構部材の接合位置で指定した端部断面と実材軸を使う。接続しない節点はエラー。
+    pub fn calculation_beam_placement_at_node(
+        &self,
+        elem: &ElementData,
+        node: NodeId,
+    ) -> Result<BeamPlacement, String> {
+        self.resolve_beam_placement(SupportMemberId::Primary(elem.id), true, Some(node))
     }
 
     /// 節点間に置いた主架構線材と指定点から単位方向へ延ばした直線の交点範囲 [mm]。
@@ -101,6 +110,7 @@ impl Model {
     pub(crate) fn girder_exit_at_column_face_mm(
         &self,
         column: &ElementData,
+        node: NodeId,
         origin_mm: [f64; 3],
         inward: [f64; 3],
         girder_length_mm: f64,
@@ -136,7 +146,7 @@ impl Model {
             return Ok(None);
         }
         let section = self
-            .element_section(column)
+            .member_section_at_node(column, node)
             .ok_or_else(|| fail("断面がありません"))?;
         let shape = section
             .shape
@@ -368,6 +378,7 @@ impl Model {
         &self,
         member: SupportMemberId,
         calculation: bool,
+        at_node: Option<NodeId>,
     ) -> Result<BeamPlacement, String> {
         let resolve = || {
             let (ends, eccentricity, section, reference) = match member {
@@ -378,9 +389,14 @@ impl Model {
                     {
                         return Err("大梁の二節点線材ではありません".to_string());
                     }
-                    let section = self
-                        .section(e.section.ok_or("断面が未指定です")?)
-                        .ok_or("断面がありません")?;
+                    let section = match at_node {
+                        Some(node) => self
+                            .member_section_at_node(e, node)
+                            .ok_or("接合節点での断面がありません")?,
+                        None => self
+                            .section(e.section.ok_or("断面が未指定です")?)
+                            .ok_or("断面がありません")?,
+                    };
                     if !matches!(
                         section.frame_use,
                         Some(

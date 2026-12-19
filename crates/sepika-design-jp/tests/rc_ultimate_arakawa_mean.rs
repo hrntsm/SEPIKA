@@ -3,7 +3,7 @@ mod beam;
 #[path = "fixtures/rc_column_axial_boundary_model.rs"]
 mod column;
 
-use sepika_core::ids::ElemId;
+use sepika_core::ids::{ElemId, SectionId};
 use sepika_core::model::{default_combinations, default_load_cases, Model};
 use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
 use sepika_design_jp::ultimate::{
@@ -208,4 +208,183 @@ fn direct_confirmed_demand_distinguishes_missing_shear_from_zero_shear() {
             .unwrap_err();
         assert!(error.contains("ultimate_total_unsupported"), "{error}");
     }
+}
+
+fn with_sections(is_beam: bool) -> Model {
+    let mut model = model(is_beam);
+    for (index, count) in [(1, 4), (2, 2)] {
+        let mut section = model.sections[0].clone();
+        section.name = format!("端断面{index}");
+        section.id = SectionId(index);
+        match section.shape.as_mut().unwrap() {
+            SectionShape::RcBeamRect { rebar, .. } => {
+                if index == 1 {
+                    rebar.top = vec![3, 2];
+                } else {
+                    rebar.bottom = vec![count];
+                }
+            }
+            SectionShape::RcColumnRect { rebar, .. } => {
+                rebar.x = vec![count];
+                rebar.y = vec![count];
+            }
+            _ => unreachable!(),
+        }
+        model.sections.push(section);
+    }
+    model.set_member_end_sections(ElemId(0), [Some(SectionId(1)), Some(SectionId(2))]);
+    model
+}
+
+#[test]
+fn different_beam_end_rebar_uses_signed_local_moments_and_reference_shear() {
+    let model = with_sections(true);
+    let mut input = demand([0.; 2], [(58_100_000., 100_000.), (0., 0.)]);
+    let missing = check(&model, input, false);
+    assert!(missing.qsu.is_nan() && missing.unchecked_reason.unwrap().contains("符号付き断面力"));
+    input.member_section_forces =
+        Some([-58.1e6, 10e6, 54e6].map(|m| [0., 100_000., 0., 0., 0., m]));
+    let result = check(&model, input, false);
+    let rows = &result.sections;
+    assert_eq!(
+        rows.iter().map(|r| r.section.0).collect::<Vec<_>>(),
+        [1, 0, 2]
+    );
+    // i端上端は3+2-D19。二段目のため有効せいは271.5 mm。
+    assert!((rows[0].mu_nmm - 120_760_824.375).abs() < 1e-5);
+    assert!((rows[2].mu_nmm / rows[1].mu_nmm - 2. / 3.).abs() < 1e-12);
+    assert!((rows[1].qsu_n - 164_779.006_020).abs() < 1e-5);
+    assert!(rows[2].qsu_n < rows[1].qsu_n, "{result:?}");
+    assert!(rows.iter().all(|s| s.shear_reference_only));
+    assert!(result.qsu.is_nan() && result.shear_margin.is_nan());
+    assert!(
+        !result.ok
+            && result
+                .unchecked_reason
+                .as_deref()
+                .unwrap()
+                .contains("一様な配筋")
+    );
+    assert!(result.detail.contains("参考Qsu"));
+    input.member_section_forces =
+        Some([58.1e6, -10e6, -54e6].map(|m| [0., -100_000., 0., 0., 0., m]));
+    let reversed = check(&model, input, false);
+    assert!(reversed.sections.iter().all(|s| s.mu_nmm == rows[1].mu_nmm));
+}
+
+#[test]
+fn static_column_hinge_shear_uses_both_ends_and_their_own_axial_forces() {
+    let mut model = with_sections(false);
+    model.set_member_end_sections(ElemId(0), [Some(SectionId(1)), None]);
+    let input = MemberDemand {
+        q_long: Some(0.),
+        member_section_forces: Some([0., -576_000., -1_152_000.].map(|n| [n, 0., 0., 0., 0., 0.])),
+        ..Default::default()
+    };
+    let result = check(&model, input, false);
+    let rows = &result.sections;
+    assert_eq!(
+        rows.iter().map(|r| r.section.0).collect::<Vec<_>>(),
+        [1, 0, 0]
+    );
+    assert!((rows[0].mu_nmm - 189_777_600.).abs() < 1e-5, "{result:?}");
+    assert!((rows[1].mu_nmm - 297_853_200.).abs() < 1e-5);
+    assert!((rows[2].mu_nmm - 418_813_200.).abs() < 1e-5);
+    assert!((result.qmu - 221_305.745_454_545_45).abs() < 1e-6);
+}
+
+#[test]
+fn weaker_column_end_governs_axial_check_but_shear_is_reference_only() {
+    let model = with_sections(false);
+    let mut input = demand([480_000., 600_000.], [(108_100_000., 100_000.), (0., 0.)]);
+    input.member_section_forces = Some([[-480_000., 100_000., 0., 0., 0., 108_100_000.]; 3]);
+    let result = check(&model, input, false);
+    let rows = &result.sections;
+    assert!((rows[1].qsu_n - 422_333.711_731).abs() < 1e-5);
+    assert!(rows[2].qsu_n < rows[1].qsu_n);
+    assert!(rows.iter().all(|s| s.shear_reference_only));
+    assert!(result.qsu.is_nan() && result.shear_margin.is_nan());
+    assert!(
+        !result.ok
+            && result
+                .unchecked_reason
+                .as_deref()
+                .unwrap()
+                .contains("一様な配筋")
+    );
+    assert!(result.detail.contains("参考Qsu"));
+    assert!(rows[2].axial.unwrap().nuc < rows[1].axial.unwrap().nuc);
+    assert_eq!(result.axial.unwrap().nuc, rows[2].axial.unwrap().nuc);
+}
+
+#[test]
+fn recording_a_cutoff_does_not_change_reference_shear_or_make_it_a_failure() {
+    use sepika_design_jp::ultimate::{
+        RcUltimateBondAxis, RcUltimateBondBar, RcUltimateBondDemand, RcUltimateBondInput,
+        RcUltimateBondPlacement, RcUltimateCutoffBarStress,
+    };
+    let mut model = with_sections(true);
+    let mut input = demand([0.; 2], [(58_100_000., 1_000_000.), (0., 0.)]);
+    input.member_section_forces =
+        Some([-58.1e6, 10e6, 54e6].map(|m| [0., 1_000_000., 0., 0., 0., m]));
+    let without = check(&model, input, false);
+    input.bond = Some(RcUltimateBondDemand::Single(RcUltimateBondInput {
+        bar: RcUltimateBondBar::Cutoff {
+            clear_span_mm: 2750.,
+            development_length_mm: 1100.,
+            unnecessary_distance_mm: 700.,
+            stress: RcUltimateCutoffBarStress::FlexuralYield,
+        },
+        axis: RcUltimateBondAxis::Strong,
+        effective_depth_mm: 290.5,
+        bar_designation_mm: 19.,
+        design_yield_stress_mpa: Some(380.),
+        placement: RcUltimateBondPlacement::Other,
+        confinement: None,
+    }));
+    let with = check(&model, input, false);
+    let with_bond_check = collect_rc_ultimate_checks(
+        &model,
+        &[(ElemId(0), input)],
+        &UltimateShearOptions::default(),
+    )
+    .unwrap()
+    .remove(0);
+    for result in [&without, &with, &with_bond_check] {
+        assert!(
+            !result.ok && result.unchecked_reason.is_some(),
+            "{result:?}"
+        );
+        assert!(result.qsu.is_nan() && result.shear_margin.is_nan());
+        for (section, original) in result.sections.iter().zip(&without.sections) {
+            assert!(section.shear_reference_only && section.qsu_n < result.qmu);
+            assert_eq!(section.qsu_n, original.qsu_n);
+        }
+    }
+    input.bond = None;
+    model.sections[1].shape = model.sections[0].shape.clone();
+    model.set_member_end_sections(ElemId(0), [Some(SectionId(1)), None]);
+    let uniform = check(&model, input, false);
+    assert!(uniform.sections.iter().all(|s| !s.shear_reference_only));
+    assert!(uniform.qsu.is_finite() && uniform.shear_margin < 1.);
+    assert!(!uniform.ok && uniform.unchecked_reason.is_none());
+    model.set_rc_girder_cutoff_lengths(ElemId(0), [[Some(1100.), None], [None; 2], [None; 2]]);
+    let specified = check(&model, input, false);
+    assert!(specified.qsu.is_nan() && specified.unchecked_reason.is_some());
+    assert_eq!(specified.sections[1].qsu_n, uniform.qsu);
+}
+
+#[test]
+fn nonuniform_column_rebar_keeps_weak_shear_reference_separate_from_axial_failure() {
+    let model = with_sections(false);
+    let mut input = demand([480_000., 10_000_000.], [(0., 0.), (68_100_000., 100_000.)]);
+    input.member_section_forces = Some([[-480_000., 0., 100_000., 0., 68_100_000., 0.]; 3]);
+    let result = check(&model, input, true);
+    assert!(result.weak_shear_n.is_none() && result.weak_shear_margin.is_none());
+    assert!(result
+        .sections
+        .iter()
+        .all(|s| s.weak_qsu_n.is_some() && s.shear_reference_only));
+    assert!(!result.ok && result.unchecked_reason.is_none());
+    assert!(!result.axial_check.unwrap().unwrap().is_ok());
 }

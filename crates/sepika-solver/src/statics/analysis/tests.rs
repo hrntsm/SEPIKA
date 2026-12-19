@@ -616,6 +616,62 @@ fn test_model_issues_errors_on_invalid_rebar_geometry() {
 }
 
 #[test]
+fn 準備診断は柱頭だけにある未割当材料と不正な配筋を特定する() {
+    use super::precheck::elastic_member_issues;
+    use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop, SectionShape};
+
+    let mut model = make_cantilever_model();
+    model.nodes[1].coord = [0.0, 0.0, 3000.0];
+    let sec = SectionShape::RcColumnRect {
+        b: 600.0,
+        d: 600.0,
+        rebar: RcRectColumnRebar {
+            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
+            x: vec![4],
+            y: vec![4],
+            cover: 40.0,
+            hoop: RectColumnHoop {
+                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
+                pitch: 100.0,
+                legs_x: 2,
+                legs_y: 2,
+            },
+        },
+    }
+    .to_section(SectionId(0), "RCC".into());
+    let mut sec = sec;
+    sec.frame_use = Some(FrameSectionUse::Column);
+    model.sections[0] = sec;
+
+    let mut head = model.sections[0].clone();
+    head.id = SectionId(1);
+    head.name = "柱頭".into();
+    model.sections[0].material = Some(MaterialId(0));
+    model.sections[0].rebar_material = Some(MaterialId(0));
+    model.sections[0].shear_rebar_material = Some(MaterialId(0));
+    if let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut head.shape {
+        rebar.cover = 400.;
+    }
+    model.sections.push(head);
+    model.set_member_end_sections(model.elements[0].id, [None, Some(SectionId(1))]);
+    let issues = elastic_member_issues(&model);
+    for needle in [
+        "断面に材料が未割当",
+        "主筋の材料が未割当",
+        "せん断補強筋の材料が未割当",
+        "実配筋の幾何が不整合",
+    ] {
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.message.contains("j端") && i.message.contains(needle)),
+            "{needle} {:?}",
+            issues.iter().map(|i| &i.message).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
 fn test_model_issues_detects_new_rc_column_material_missing() {
     use super::precheck::{model_issues, IssueSeverity};
     use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop, SectionShape};

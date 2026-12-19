@@ -304,6 +304,85 @@ mod tests {
     use sepika_core::section_shape::*;
 
     #[test]
+    fn member_end_sections_roundtrip_rc_cutoff_lengths() {
+        let path = crate::test_util::test_tmp().join("rc-member-cutoffs.ovika");
+        for (shape, usage, ..) in rc_purpose_shapes() {
+            let mut model = make_rich_model();
+            model.elements[0].kind = ElementKind::Beam;
+            model.elements[0].section = Some(SectionId(0));
+            model.sections[0] = shape.to_section(SectionId(0), "中央".into());
+            model.sections[0].frame_use = Some(usage);
+            let mut end = shape.to_section(SectionId(1), "端部".into());
+            end.frame_use = Some(usage);
+            model.sections.push(end);
+            model.set_member_end_sections(ElemId(0), [Some(SectionId(1)), None]);
+            if usage == FrameSectionUse::Girder {
+                model.set_rc_girder_cutoff_lengths(
+                    ElemId(0),
+                    [
+                        [Some(1800.), None],
+                        [Some(1750.), Some(1700.)],
+                        [None, Some(2150.)],
+                    ],
+                );
+            } else {
+                model.set_rc_column_cutoff_lengths(ElemId(0), [Some(1100.), Some(800.)]);
+            }
+            save_ovika(&path, &model, OvikaExtras::default()).unwrap();
+            let loaded = load_ovika(&path).unwrap().model;
+            assert_eq!(
+                loaded.rc_member_cutoff(ElemId(0)),
+                model.rc_member_cutoff(ElemId(0))
+            );
+            assert!(loaded.eq_ignoring_dofmap(&model));
+        }
+    }
+
+    #[test]
+    fn member_end_sections_roundtrip_and_reject_dangling_references() {
+        let mut model = make_rich_model();
+        model.elements[0].kind = ElementKind::Beam;
+        model.elements[0].section = Some(SectionId(0));
+        model.sections[0].frame_use = Some(FrameSectionUse::Girder);
+        for (id, height) in [(1, 450.), (2, 500.)] {
+            let mut section = SectionShape::SteelH {
+                root_r: Some(13.),
+                height,
+                width: 200.,
+                web_thick: 9.,
+                flange_thick: 12.,
+            }
+            .to_section(SectionId(id), format!("G{id}"));
+            section.frame_use = Some(FrameSectionUse::Girder);
+            model.sections.push(section);
+        }
+        let path = crate::test_util::test_tmp().join("member-end-sections.ovika");
+        for ends in [
+            [Some(SectionId(1)), None],
+            [Some(SectionId(1)), Some(SectionId(2))],
+        ] {
+            model.set_member_end_sections(ElemId(0), ends);
+            save_ovika(&path, &model, OvikaExtras::default()).unwrap();
+            let loaded = load_ovika(&path).unwrap().model;
+            assert_eq!(loaded.member_end_sections(ElemId(0)), ends);
+            assert!(loaded.eq_ignoring_dofmap(&model));
+        }
+        let before = std::fs::read(&path).unwrap();
+        model.set_member_end_sections(ElemId(0), [None, Some(SectionId(94))]);
+        assert!(
+            matches!(save_ovika(&path,&model,OvikaExtras::default()),Err(IoError::Decode(reason)) if reason.contains("SectionId(94)"))
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let bytes = rmp_serde::to_vec_named(&model).unwrap();
+        let mut manifest = read_manifest(&path);
+        manifest.entries[0].sha256 = sha256_of(&bytes);
+        write_zip_with_manifest(&path, &manifest, &bytes);
+        assert!(
+            matches!(load_ovika(&path),Err(IoError::Decode(reason)) if reason.contains("SectionId(94)"))
+        );
+    }
+
+    #[test]
     fn ovika_rejects_duplicate_load_case_numbers_without_overwriting() {
         let mut model = make_3node_model();
         model.load_cases = default_load_cases().into_iter().take(2).collect();

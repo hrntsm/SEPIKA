@@ -4,6 +4,7 @@ use super::{
     RcUltimateBeamThroughBond, RcUltimateBeamThroughBondCheck, RcUltimateBondConfinement,
     RcUltimateBondTransverseRebar, RcUltimateThroughBarYield,
 };
+use crate::rc::bond::{bond_beam_shape, BeamBondStations};
 use sepika_core::model::Model;
 use sepika_core::{ids::ElemId, section_shape::SectionShape};
 use serde::{Deserialize, Serialize};
@@ -46,13 +47,49 @@ pub struct BeamSection {
     pub depth_mm: f64,
     pub diameter_mm: f64,
     pub rows: Vec<(u32, f64)>,
+    pub clear_midpoint: bool,
+    pub central_bottom: bool,
+    /// i・j 側の打切り位置までの符号付き距離 [mm]。検定断面に未到達なら負。
+    pub cutoff_mm: [Option<f64>; 2],
 }
 
 impl BeamSection {
-    pub fn read(model: &Model, id: ElemId, top: bool) -> Result<Self, &'static str> {
+    pub fn stations(model: &Model, id: ElemId) -> Result<[[Self; 2]; 3], &'static str> {
         let elem = model.element(id).ok_or("梁を確認できません")?;
-        let Some(SectionShape::RcBeamRect { b, d, rebar }) =
-            model.element_section(elem).and_then(|s| s.shape.as_ref())
+        let stations = BeamBondStations::read(model, elem)?;
+        let pair = |x_mm| -> Result<_, &'static str> {
+            Ok([
+                Self::at(model, elem, &stations, true, x_mm)?,
+                Self::at(model, elem, &stations, false, x_mm)?,
+            ])
+        };
+        Ok([
+            pair(0.)?,
+            pair(stations.center_mm)?,
+            pair(stations.span_mm)?,
+        ])
+    }
+
+    pub fn read(
+        model: &Model,
+        id: ElemId,
+        top: bool,
+        distance_mm: f64,
+    ) -> Result<Self, &'static str> {
+        let elem = model.element(id).ok_or("梁を確認できません")?;
+        let stations = BeamBondStations::read(model, elem)?;
+        Self::at(model, elem, &stations, top, distance_mm)
+    }
+    fn at(
+        model: &Model,
+        elem: &sepika_core::model::ElementData,
+        stations: &BeamBondStations,
+        top: bool,
+        distance_mm: f64,
+    ) -> Result<Self, &'static str> {
+        let span_mm = stations.span_mm;
+        let SectionShape::RcBeamRect { b, d, rebar } =
+            bond_beam_shape(model, elem, span_mm, distance_mm)?
         else {
             return Err("矩形RC梁を選択してください");
         };
@@ -62,8 +99,6 @@ impl BeamSection {
         {
             return Err("上下各一段又は二段の配筋を指定してください");
         }
-        let span_mm = crate::rc::rc_member_clear_span(elem, model)
-            .map_err(|_| "両端のフェースと内法長さを確認してください")?;
         let bars = rebar
             .bar_positions(*b, *d)
             .map_err(|_| "主筋配置を確認できません")?;
@@ -81,6 +116,9 @@ impl BeamSection {
             },
             diameter_mm: rebar.main_dia.designation_or_diameter_mm(),
             rows,
+            cutoff_mm: stations.cutoff_mm(distance_mm, top, rebar.main_dia),
+            clear_midpoint: stations.general_girder,
+            central_bottom: stations.central_bottom(distance_mm, top),
         })
     }
 }
@@ -116,7 +154,7 @@ impl BeamInput {
             return Err("全数通し筋又は二段目の打切りを選択してください");
         }
         let top = self.top.ok_or("引張側を選択してください")?;
-        let section = BeamSection::read(model, id, top)?;
+        let section = BeamSection::read(model, id, top, self.distance_mm)?;
         let mut layers = [None; 2];
         for (i, &(bar_count, center_from_edge_mm)) in section.rows.iter().enumerate() {
             layers[i] = self.layers[i]
@@ -165,8 +203,11 @@ impl BeamInput {
             "。一段目全数通し・二段目1段階、検定断面の曲げ {} kN·m、設計用降伏応力度 {} N/mm²",
             self.mz_kn_m, self.fy_mpa
         );
-        if let Some(point) = &layout.intersection {
-            text.push_str(&format!("。通し筋だけの許容曲げ {} kN·m、交点 i端内法面から {} mm、曲げ {} kN·m、参照資料 {}",
+        for (side, point) in ["i", "j"].into_iter().zip(&layout.intersections) {
+            let Some(point) = point else {
+                continue;
+            };
+            text.push_str(&format!("。{side}端側 通し筋だけの許容曲げ {} kN·m、交点 i端内法面から {} mm、曲げ {} kN·m、参照資料 {}",
                 point.allowable_kn_m,point.position_mm,point.moment_kn_m,point.reference));
         }
         text

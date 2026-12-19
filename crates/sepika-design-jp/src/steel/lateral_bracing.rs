@@ -442,6 +442,56 @@ mod tests {
         unavailable(&m, "Fixed");
     }
     #[test]
+    fn 鋼梁と柱の軸応力度は各指定断面の面積を用いる() {
+        for usage in [FrameSectionUse::Girder, FrameSectionUse::Column] {
+            let mut m = model();
+            m.elements.truncate(1);
+            m.sections.truncate(1);
+            m.sections[0].frame_use = Some(usage);
+            if usage == FrameSectionUse::Column {
+                m.nodes[1].coord = [0., 0., 3000.];
+                m.elements[0].local_axis.ref_vector = [1., 0., 0.];
+            }
+            for (id, area) in [(1, 20000.), (2, 12500.)] {
+                let mut sec = m.sections[0].clone();
+                sec.id = SectionId(id);
+                sec.area = area;
+                m.sections.push(sec);
+            }
+            m.set_member_end_sections(ElemId(0), [Some(SectionId(1)), Some(SectionId(2))]);
+            let forces = MemberForces {
+                at: [0., 0.5, 1.]
+                    .map(|xi| (xi, [100000., 0., 0., 0., 0., 0.]))
+                    .into(),
+            };
+            let report =
+                run_member_design_checks(&m, &[(ElemId(0), forces)], &[], &Default::default())
+                    .unwrap();
+            let mut stresses = Vec::new();
+            for (_, xi, outcome) in &report.member_checks {
+                if let CheckOutcome::Checked(result) = outcome {
+                    for comparison in result
+                        .components
+                        .iter()
+                        .filter_map(|component| component.section.as_ref())
+                    {
+                        if let crate::SectionComparison::SteelInteraction { axial_mpa, .. } =
+                            &comparison.comparison
+                        {
+                            stresses.push((*xi, *axial_mpa));
+                        }
+                    }
+                }
+            }
+            assert_eq!(
+                stresses,
+                [(0., 5.), (0.5, 10.), (1., 8.)],
+                "{usage:?} {:?}",
+                report.member_checks
+            );
+        }
+    }
+    #[test]
     fn reference_shared_check_entry_preserves_bending_shear_and_lb() {
         let mut m = model();
         let case = sepika_core::ids::LoadCaseId(0);

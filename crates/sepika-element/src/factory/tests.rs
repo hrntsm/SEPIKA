@@ -1208,13 +1208,13 @@ fn test_resolve_member_hysteresis_and_flexural_springs() {
         resolve_member_hysteresis(&beam, &model, AnalysisKind::Incremental),
         HysteresisModel::Standard
     );
-    let (_i, _j, backbone) = build_flexural_springs(
+    let [(_i, backbone), (_j, _)] = build_flexural_springs(
         &beam,
         &model,
         HysteresisModel::Standard,
         StrengthBasis::Nominal,
     );
-    assert!(backbone.use_mn);
+    assert!(backbone.mn.is_some());
 
     model.sections[0].shape = Some(SectionShape::RcBeamRect {
         b: 400.0,
@@ -1236,14 +1236,14 @@ fn test_resolve_member_hysteresis_and_flexural_springs() {
         resolve_member_hysteresis(&beam, &model, AnalysisKind::Incremental),
         HysteresisModel::Takeda
     );
-    let (_i, _j, backbone) = build_flexural_springs(
+    let [(_i, backbone), (_j, _)] = build_flexural_springs(
         &beam,
         &model,
         HysteresisModel::Takeda,
         StrengthBasis::Nominal,
     );
     assert!(
-        !backbone.use_mn,
+        backbone.mn.is_none(),
         "武田型(履歴材料)は N-M 相関(set_yield)対象外"
     );
 
@@ -1265,13 +1265,13 @@ fn test_resolve_member_hysteresis_and_flexural_springs() {
         resolve_member_hysteresis(&beam, &model, AnalysisKind::Incremental),
         HysteresisModel::MaxPointOriented
     );
-    let (_i, _j, backbone) = build_flexural_springs(
+    let [(_i, backbone), (_j, _)] = build_flexural_springs(
         &beam,
         &model,
         HysteresisModel::MaxPointOriented,
         StrengthBasis::Nominal,
     );
-    assert!(!backbone.use_mn);
+    assert!(backbone.mn.is_none());
 }
 
 #[test]
@@ -1572,9 +1572,9 @@ fn test_rc_beam_flexural_spring_exhibits_takeda_degradation() {
 
     let rule = resolve_member_hysteresis(&beam, &model, AnalysisKind::Incremental);
     assert_eq!(rule, HysteresisModel::Takeda);
-    let (mut si, _sj, backbone) =
+    let [(mut si, backbone), (_sj, _)] =
         build_flexural_springs(&beam, &model, rule, StrengthBasis::Nominal);
-    assert!(!backbone.use_mn);
+    assert!(backbone.mn.is_none());
 
     let (_m0, k0) = si.trial(1e-8);
     si.commit();
@@ -1632,10 +1632,10 @@ fn test_steel_beam_flexural_spring_buckling_degrades() {
 
     let rule = resolve_member_hysteresis(&beam, &model, AnalysisKind::Incremental);
     assert_eq!(rule, HysteresisModel::SteelBuckling);
-    let (mut si, _sj, backbone) =
+    let [(mut si, backbone), (_sj, _)] =
         build_flexural_springs(&beam, &model, rule, StrengthBasis::Nominal);
     assert!(
-        backbone.use_mn,
+        backbone.mn.is_some(),
         "座屈考慮型は set_yield 対応で N-M 相関適用可"
     );
 

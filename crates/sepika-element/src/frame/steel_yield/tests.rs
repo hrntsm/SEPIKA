@@ -152,18 +152,21 @@ fn project_normalized(
     reductions: [[f64; 2]; 2],
 ) -> SteelProjection {
     let s = scales(surface);
-    let projected = surface
-        .project(
-            std::array::from_fn(|i| trial[i] * s[i]),
-            std::array::from_fn(|i| std::array::from_fn(|j| stiffness[i][j] * s[i] * s[j])),
-            &[0, 1].map(|end| super::SteelCut::face(end, offsets[end] * s[0])),
-            reductions,
-        )
-        .unwrap_or_else(|error| panic!("{error}: {trial:?}, {offsets:?}"));
+    let projected = SteelYieldSurface::project(
+        &[*surface; 2],
+        std::array::from_fn(|i| trial[i] * s[i]),
+        std::array::from_fn(|i| std::array::from_fn(|j| stiffness[i][j] * s[i] * s[j])),
+        &[0, 1].map(|end| super::SteelCut::face(end, offsets[end] * s[0])),
+        reductions,
+    )
+    .unwrap_or_else(|error| panic!("{error}: {trial:?}, {offsets:?}"));
     SteelProjection {
         force: std::array::from_fn(|i| projected.force[i] / s[i]),
         tangent: std::array::from_fn(|i| {
             std::array::from_fn(|j| projected.tangent[i][j] / s[i] / s[j])
+        }),
+        flex_rotation_increment: std::array::from_fn(|end| {
+            std::array::from_fn(|i| projected.flex_rotation_increment[end][i] * s[1 + i])
         }),
         plastic_increment: std::array::from_fn(|end| {
             std::array::from_fn(|i| projected.plastic_increment[end][i] * s[i])
@@ -457,4 +460,44 @@ fn changing_axial_force_with_unloading_and_reloading_tracks_the_surface_at_two_s
     for (a, b) in coarse.iter().zip(&fine) {
         assert_relative_eq!(&a[..], &b[..], epsilon = 0.02);
     }
+}
+
+#[test]
+fn 降伏軸力の大きい側で曲げ降伏するときも共通軸力の連成接線を再現する() {
+    let weak = pipe();
+    let strong = SteelYieldSurface::new(
+        &SectionShape::SteelPipe {
+            outer_dia: 300.,
+            thick: 10.,
+        },
+        470.,
+    )
+    .unwrap();
+    let [ny, mp, _] = weak.capacities();
+    let scales = [ny, mp, mp, 2. * mp, 2. * mp];
+    // 正規化した j 端の降伏直線は 5N + 8M = 10。法線方向に (0.125, 0.2) 進めた点から戻す。
+    let result = SteelYieldSurface::project(
+        &[weak, strong],
+        [0.725 * ny, 0.25 * mp, 0., 1.075 * 2. * mp, 0.],
+        diagonal(scales.map(|v| v * v)),
+        &[SteelCut::face(0, 0.), SteelCut::face(1, 0.)],
+        UNREDUCED,
+    )
+    .unwrap();
+    assert_relative_eq!(result.force[0] / ny, 0.6, epsilon = 1e-8);
+    assert_relative_eq!(result.force[1] / mp, 0.25, epsilon = 1e-8);
+    assert_relative_eq!(result.force[3] / (2. * mp), 0.875, epsilon = 1e-8);
+    assert_relative_eq!(result.plastic_increment[0][0] * ny, 0., epsilon = 1e-8);
+    assert_relative_eq!(result.plastic_increment[1][0] * ny, 0.125, epsilon = 1e-8);
+    assert_relative_eq!(result.tangent[0][0] / ny.powi(2), 64. / 89., epsilon = 1e-8);
+    assert_relative_eq!(
+        result.tangent[0][3] / (2. * ny * mp),
+        -40. / 89.,
+        epsilon = 1e-8
+    );
+    assert_relative_eq!(
+        result.tangent[3][3] / (2. * mp).powi(2),
+        25. / 89.,
+        epsilon = 1e-8
+    );
 }

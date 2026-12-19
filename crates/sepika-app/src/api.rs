@@ -32,15 +32,16 @@ pub mod model {
         FrameSectionUse, GirderTorsionMode, HighStrengthBolt, HysteresisModel, KBraceWeightRule,
         LoadCase, LoadCaseKind, LoadCfg, LoadPurpose, LocalAxis, LumpedSkeletonInterval,
         LumpedVibrationDim, LumpedVibrationDir, MassMethod, Material, MaterialCategory, MemberLoad,
-        MemberLoadExtent, MemberLoadKind, Model, MultiOpeningMode, NodalLoad, OneWayDir,
-        OpeningBar, OpeningReinforcement, PanelZoneMode, PerimeterSlab, PlateAssignment,
+        MemberLoadExtent, MemberLoadKind, MemberPosition, Model, MultiOpeningMode, NodalLoad,
+        OneWayDir, OpeningBar, OpeningReinforcement, PanelZoneMode, PerimeterSlab, PlateAssignment,
         PostDesignInput, PostLateralLoad, PropertyBasis, RcBeamReference, RcBrittleMember,
-        RcBrittleSelection, RcWallShearMethod, SecondaryBeamBoltConnection, SecondaryMember,
-        SecondaryMemberAnchor, SecondaryMemberEnds, SecondaryMemberKind, SecondaryParent, Section,
-        Slab, SlabPlate, SlabStraightBar, SlabTopReinforcement, SlabUsage, StandardFloorLoad,
-        SteelDesignAttr, Story, StoryLevelKind, StoryStructure, SupportMemberId, VibrationThDir,
-        WallDlSupport, WallOpening, WallPlate, WallShearAreaMethod, WallSideColumnIndex, WallSlit,
-        ZoneSource, EX_CASE_NAME, EY_CASE_NAME, STEEL_NM_END_SPRING_LABEL,
+        RcBrittleSelection, RcCutoffLengths, RcWallShearMethod, SecondaryBeamBoltConnection,
+        SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds, SecondaryMemberKind,
+        SecondaryParent, Section, Slab, SlabPlate, SlabStraightBar, SlabTopReinforcement,
+        SlabUsage, StandardFloorLoad, SteelDesignAttr, Story, StoryLevelKind, StoryStructure,
+        SupportMemberId, VibrationThDir, WallDlSupport, WallOpening, WallPlate,
+        WallShearAreaMethod, WallSideColumnIndex, WallSlit, ZoneSource, EX_CASE_NAME, EY_CASE_NAME,
+        STEEL_NM_END_SPRING_LABEL,
     };
     pub use sepika_core::section_shape::face_geometry::SectionGeometry;
     pub use sepika_core::section_shape::{
@@ -76,6 +77,7 @@ pub mod design {
     pub use sepika_design_jp::floor::BeamCheckTarget;
     pub use sepika_design_jp::joint_wiring::{JointCheck, RC_JOINT_MIN_ALPHA};
     pub use sepika_design_jp::secondary::holding_capacity::{FrameType, MemberRank};
+    pub use sepika_design_jp::secondary::rc_column_cutoff::RcColumnCutoffLayout;
     pub use sepika_design_jp::steel::{is_steel_girder, is_symmetric_h_column};
     pub use sepika_design_jp::steel_route_two::PositionCheck;
     pub use sepika_design_jp::ultimate::{
@@ -110,18 +112,19 @@ pub mod edit {
         SetCombinationTerms, SetDamperProps, SetElementSection, SetFloorPlateRegionNoPlate,
         SetFloorRegionName, SetGirderTorsion, SetLoadCaseKind, SetLoadCaseName, SetLoadCfg,
         SetLumpedSkeletonIntervals, SetMaterialCategory, SetMaterialField, SetMaterialName,
-        SetMemberEndOffsets, SetMemberForceRegime, SetMemberHysteresis, SetMemberHysteresisTh,
-        SetMemberRcBeamLongShearCracking, SetMemberRcBeamReference, SetMemberRigidZone,
-        SetMultiOpeningMode, SetNodalLoad, SetNodeCoord, SetNodeRestraint, SetNodeSupportSpring,
-        SetPanelZoneMode, SetPostDesignInput, SetPostGravityEndShares, SetRigidZones,
-        SetSecondaryBeamBolts, SetSecondaryBeamLateralBracingExclusions,
-        SetSecondaryMemberEndSupport, SetSecondaryMemberSection, SetSectionField,
-        SetSectionMaterial, SetSectionName, SetSectionSurfaceRadius, SetSlabOneWay,
-        SetSlabPlacement, SetSlabSection, SetSlabTopReinforcement, SetSlabUsage,
-        SetStandardFloorLoad, SetSteelDesignAttr, SetStoryFireproof, SetStoryLevel,
-        SetStoryLevelKind, SetStoryWeight, SetUltimateGravityCombination, SetWallPlateAttrs,
-        SetWallPlateRegionNoPlate, SetWallPlateSection, SetWallShearAreaMethod,
-        UnsetFloorPlateRegion, UnsetWallPlateRegion, UpdateDamperDef,
+        SetMemberEndOffsets, SetMemberEndSections, SetMemberForceRegime, SetMemberHysteresis,
+        SetMemberHysteresisTh, SetMemberRcBeamLongShearCracking, SetMemberRcBeamReference,
+        SetMemberRigidZone, SetMultiOpeningMode, SetNodalLoad, SetNodeCoord, SetNodeRestraint,
+        SetNodeSupportSpring, SetPanelZoneMode, SetPostDesignInput, SetPostGravityEndShares,
+        SetRcMemberCutoff, SetRigidZones, SetSecondaryBeamBolts,
+        SetSecondaryBeamLateralBracingExclusions, SetSecondaryMemberEndSupport,
+        SetSecondaryMemberSection, SetSectionField, SetSectionMaterial, SetSectionName,
+        SetSectionSurfaceRadius, SetSlabOneWay, SetSlabPlacement, SetSlabSection,
+        SetSlabTopReinforcement, SetSlabUsage, SetStandardFloorLoad, SetSteelDesignAttr,
+        SetStoryFireproof, SetStoryLevel, SetStoryLevelKind, SetStoryWeight,
+        SetUltimateGravityCombination, SetWallPlateAttrs, SetWallPlateRegionNoPlate,
+        SetWallPlateSection, SetWallShearAreaMethod, UnsetFloorPlateRegion, UnsetWallPlateRegion,
+        UpdateDamperDef,
     };
 }
 pub mod analysis {

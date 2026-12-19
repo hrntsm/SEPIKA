@@ -1,4 +1,6 @@
-use super::{MemberHistory, MemberStepState};
+use super::MemberHistory;
+#[cfg(test)]
+use super::MemberStepState;
 use sepika_element::factory::AnalysisHingeModel;
 
 impl MemberHistory {
@@ -18,21 +20,17 @@ impl MemberHistory {
             .unzip()
     }
 
-    /// 原点と各確定ステップの [指定軸の支配モーメント (N·mm), 軸力 (N、圧縮正)]。
-    pub fn n_m_response_path(&self, axis_z: bool) -> Vec<[f64; 2]> {
+    /// 原点と各確定ステップの [指定軸のモーメント (N·mm), 軸力 (N、圧縮正)]。
+    pub fn n_m_response_path(&self, axis_z: bool, end: Option<usize>) -> Vec<[f64; 2]> {
         let mut path = vec![[0.0, 0.0]];
-        path.extend(
-            self.records
-                .iter()
-                .map(|r| [r.governing_moment_nmm(axis_z), f64::from(r.n)]),
-        );
+        path.extend(self.records.iter().map(|r| r.n_m_point(axis_z, end)));
         path
     }
 
-    /// 原点と各確定ステップの合成曲げが大きい端の [My, Mz (N·mm), N (N、引張正)]。
-    pub fn mn_surface_path(&self) -> Vec<[f64; 3]> {
+    /// 原点と各確定ステップの選択端（未指定は合成曲げが大きい端）の [My, Mz (N·mm), N (N、引張正)]。
+    pub fn mn_surface_path(&self, axis_z: bool, end: Option<usize>) -> Vec<[f64; 3]> {
         let mut path = vec![[0.0, 0.0, 0.0]];
-        path.extend(self.records.iter().map(MemberStepState::mn_surface_point));
+        path.extend(self.records.iter().map(|r| r.mn_surface_point(axis_z, end)));
         path
     }
 }
@@ -51,7 +49,7 @@ mod tests {
 
     fn step(mz_i: f32, mz_j: f32, my_i: f32, my_j: f32, n: f32) -> MemberStepState {
         MemberStepState {
-            n,
+            n_ends: [n; 2],
             my_i,
             mz_i,
             my_j,
@@ -135,25 +133,40 @@ mod tests {
     }
 
     #[test]
+    fn axial_member_load_pairs_each_end_moment_with_its_own_signed_force() {
+        let records = history(vec![MemberStepState {
+            n_ends: [6000., -2000.],
+            ..step(80., -30., -40., 120., 0.)
+        }]);
+        assert_eq!(records.n_m_response_path(true, None)[1], [-80., 6000.]);
+        assert_eq!(records.n_m_response_path(true, Some(1))[1], [-30., -2000.]);
+        assert_eq!(records.mn_surface_path(true, None)[1], [120., -30., 2000.]);
+        assert_eq!(
+            records.mn_surface_path(true, Some(0))[1],
+            [40., -80., -6000.]
+        );
+    }
+
+    #[test]
     fn n_m_response_path_picks_larger_end_signed() {
         let records = vec![step(-80.0, 30.0, 0.0, 0.0, 1000.0)];
-        let path = history(records).n_m_response_path(true);
+        let path = history(records).n_m_response_path(true, None);
         assert_eq!(path.len(), 2);
         assert_eq!(path[0], [0.0, 0.0]);
-        assert!((path[1][0] - (-80.0)).abs() < 1e-12);
+        assert!((path[1][0] - 80.0).abs() < 1e-12);
         assert!((path[1][1] - 1000.0).abs() < 1e-9);
     }
 
     #[test]
     fn n_m_response_path_uses_weak_axis_when_selected() {
         let records = vec![step(0.0, 0.0, 40.0, -90.0, 0.0)];
-        let path = history(records).n_m_response_path(false);
+        let path = history(records).n_m_response_path(false, None);
         assert!((path[1][0] - (-90.0)).abs() < 1e-12);
     }
 
     #[test]
     fn n_m_response_path_empty_input_returns_origin_only() {
-        let path = history(vec![]).n_m_response_path(true);
+        let path = history(vec![]).n_m_response_path(true, None);
         assert_eq!(path, vec![[0.0, 0.0]]);
     }
 
@@ -161,16 +174,16 @@ mod tests {
     fn n_m_response_path_keeps_tension_signed() {
         let records = vec![step(-80.0, 30.0, 0.0, 0.0, -1000.0)];
         let steps = history(records);
-        let path = steps.n_m_response_path(true);
+        let path = steps.n_m_response_path(true, None);
         assert!(path[1][1] < 0.0, "2D は引張を負の N として描く");
-        let path_3d = steps.mn_surface_path();
+        let path_3d = steps.mn_surface_path(true, None);
         assert!(path_3d[1][2] > 0.0, "3D は引張正へ符号反転する");
     }
 
     #[test]
     fn mn_surface_path_prepends_origin_and_picks_larger_end() {
         let records = vec![step(0.0, 0.0, 50.0, 80.0, 1000.0)];
-        let path = history(records).mn_surface_path();
+        let path = history(records).mn_surface_path(true, None);
         assert_eq!(path.len(), 2);
         assert_eq!(path[0], [0.0, 0.0, 0.0]);
         assert!((path[1][0] - 80.0).abs() < 1e-9);

@@ -49,6 +49,52 @@ impl App {
 include!("../../../../tests/support/rc_bond_fixtures.rs");
 
 #[test]
+fn column_end_reinforcement_and_cutoff_length_invalidate_external_bond_evidence() {
+    use sepika_core::ids::SectionId;
+    let mut app = wall_app(input_model());
+    let id = ElemId(0);
+    let model = &mut app.core.model;
+    let mut end = model
+        .element_section(model.element(id).unwrap())
+        .unwrap()
+        .clone();
+    let end_id = SectionId(model.sections.len() as u32);
+    end.id = end_id;
+    end.name = "柱脚増筋".into();
+    let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut end.shape else {
+        unreachable!()
+    };
+    rebar.x[0] += 1;
+    model.sections.push(end);
+    model.set_member_end_sections(id, [Some(end_id), None]);
+    model.set_rc_column_cutoff_lengths(id, [Some(1600.), None]);
+    app.confirm_test_rc_bonds();
+    let mut app = reopen(app);
+    assert_eq!(app.rc_bond_adoptions(X, Positive).for_member(id), Confirmed);
+    app.core
+        .model
+        .set_rc_column_cutoff_lengths(id, [Some(1599.), None]);
+    assert!(matches!(
+        app.rc_bond_adoptions(X, Positive).for_member(id),
+        Pending(_)
+    ));
+    app.core
+        .model
+        .set_rc_column_cutoff_lengths(id, [Some(1600.), None]);
+    assert_eq!(app.rc_bond_adoptions(X, Positive).for_member(id), Confirmed);
+    let Some(SectionShape::RcColumnRect { rebar, .. }) =
+        &mut app.core.model.sections[end_id.index()].shape
+    else {
+        unreachable!()
+    };
+    rebar.x[0] += 1;
+    assert!(matches!(
+        app.rc_bond_adoptions(X, Positive).for_member(id),
+        Pending(_)
+    ));
+}
+
+#[test]
 fn external_pass_is_limited_to_confirmed_member_direction_and_conditions_after_reopening() {
     let mut app = wall_app(input_model());
     app.run_seismic(X);
@@ -228,6 +274,130 @@ fn changing_the_adopted_step_or_local_column_conditions_requires_reconfirmation(
 }
 
 const BEAM: ElemId = ElemId(2);
+
+#[test]
+fn girder_cutoff_and_end_sections_invalidate_saved_bond_after_reopening() {
+    use sepika_core::ids::SectionId;
+    let mut app = beam_app();
+    app.save_beam_bond(BEAM, X, Positive, through()).unwrap();
+    let mut app = reopen(app);
+    assert!(app
+        .rc_bond_adoptions(X, Positive)
+        .beam_input(BEAM)
+        .is_some());
+    app.core
+        .model
+        .set_rc_girder_cutoff_lengths(BEAM, [[None; 2], [Some(850.), None], [None; 2]]);
+    assert!(app
+        .rc_bond_adoptions(X, Positive)
+        .beam_input(BEAM)
+        .is_none());
+    app.core
+        .model
+        .set_rc_girder_cutoff_lengths(BEAM, [[None; 2]; 3]);
+    let mut end = app.core.model.sections[1].clone();
+    end.id = SectionId(app.core.model.sections.len() as u32);
+    let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut end.shape else {
+        unreachable!()
+    };
+    rebar.top = vec![3, 2];
+    let id = end.id;
+    app.core.model.sections.push(end);
+    app.core
+        .model
+        .set_member_end_sections(BEAM, [None, Some(id)]);
+    let app = reopen(app);
+    assert!(app
+        .rc_bond_adoptions(X, Positive)
+        .beam_input(BEAM)
+        .is_none());
+}
+
+#[test]
+fn through_checks_cannot_cover_unchecked_extra_girder_bars_after_reopening() {
+    let mut app = beam_app();
+    let model = &mut app.core.model;
+    let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut model.sections[1].shape else {
+        unreachable!()
+    };
+    rebar.top = vec![4];
+    rebar.bottom = vec![2];
+    let mut end = model.sections[1].clone();
+    end.id = sepika_core::ids::SectionId(model.sections.len() as u32);
+    let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut end.shape else {
+        unreachable!()
+    };
+    rebar.top = vec![4, 2];
+    let id = end.id;
+    model.sections.push(end);
+    model.set_member_end_sections(BEAM, [Some(id), None]);
+    let mut input = through();
+    input.distance_mm = BeamSection::read(model, BEAM, true, 0.).unwrap().span_mm / 2.;
+    input.top = Some(true);
+    input.mz_kn_m = -49.5;
+    input.both_ends = Some(false);
+    input.layers[0].count = 4;
+    input.layers[0].clear_mm = 90.;
+    input.layers[1] = Layer::default();
+    let check = input.check(model, BEAM).unwrap();
+    assert!(check.controlling_layer().is_some(), "{check:?}");
+    assert!(matches!(check.bond_adoption(), Pending(_)), "{check:?}");
+    app.save_beam_bond(BEAM, X, Positive, input).unwrap();
+    let app = reopen(app);
+    let checks = app.rc_bond_adoptions(X, Positive);
+    assert!(checks.beam_input(BEAM).is_some());
+    assert!(matches!(checks.for_member(BEAM), Pending(_)));
+}
+
+#[test]
+fn elastic_through_checks_remain_pending_after_reopening_a_girder_with_a_cutoff() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
+    use sepika_design_jp::ultimate::{RcBeamBondLayout, RcUltimateBondMomentDistribution};
+    let mut app = beam_app();
+    let model = &mut app.core.model;
+    let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut model.sections[1].shape else {
+        unreachable!()
+    };
+    rebar.top = vec![2];
+    rebar.bottom = vec![2];
+    model.set_rc_girder_cutoff_lengths(BEAM, [[Some(850.), None], [None; 2], [None; 2]]);
+    model.load_cases[0].nodal.clear();
+    model.load_cases[0].member.push(MemberLoad::manual(
+        BEAM,
+        [0., 0., -1.],
+        MemberLoadKind::Distributed {
+            a: 0.,
+            b: 2400.,
+            w1: 10.,
+            w2: 10.,
+        },
+    ));
+    let input = ElasticInput {
+        nonyielding: true,
+        basis: "主筋別付着、端部の打切りは未照査".into(),
+        representative: true,
+        yield_mpa: 380.,
+        factor: 1.5,
+        distribution: Some(RcUltimateBondMomentDistribution::NearAntisymmetric),
+        layouts: std::array::from_fn(|_| [RcBeamBondLayout::Through, RcBeamBondLayout::Through]),
+        layers: [through().layers; 3],
+    };
+    let preview = app.preview_elastic_bond(BEAM, X, Positive, input).unwrap();
+    assert!(
+        preview
+            .details
+            .iter()
+            .any(|line| line.contains("部材全体の付着照査を代表できません")),
+        "{:?}",
+        preview.details
+    );
+    assert!(matches!(preview.summary.bond_adoption(), Pending(_)));
+    app.save_elastic_bond(BEAM, X, Positive, preview).unwrap();
+    let app = reopen(app);
+    let checks = app.rc_bond_adoptions(X, Positive);
+    assert!(checks.elastic_record(BEAM).is_some());
+    assert!(matches!(checks.for_member(BEAM), Pending(_)));
+}
 
 #[test]
 fn second_layer_cutoff_controls_design_rank_and_qu_in_both_rank_modes() {
@@ -583,7 +753,7 @@ fn slab_frame_preserves_second_layer_cutoff_adoption_without_slab_reinforcement(
             single_stage_confirmed: true,
             toward_j: Some(true),
             common_plane_confirmed: true,
-            intersection: None,
+            intersections: [None, None],
         }),
         ..through()
     };

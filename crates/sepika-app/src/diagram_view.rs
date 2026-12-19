@@ -5,13 +5,13 @@ use sepika_core::geom::vec3::{self, dist as member_len3};
 use sepika_core::ids::{ElemId, MaterialId};
 use sepika_core::model::{
     wall_element_geometry, AnalysisKind, ElementData, ElementKind, LoadCase, Material,
-    MaterialCategory, Model, Section,
+    MaterialCategory, MemberPosition, Model, Section,
 };
 use sepika_core::section_shape::SectionShape;
 use sepika_core::units::ConcreteClass;
 use sepika_element::factory::{
-    build_hinge_view, hinge_history_label, hinge_view_dependencies, AnalysisHingeModel, HingeView,
-    HingeViewDependencies, StrengthBasis,
+    build_hinge_view_at_end, hinge_history_label, hinge_view_dependencies, AnalysisHingeModel,
+    HingeView, HingeViewDependencies, StrengthBasis,
 };
 use sepika_element::frame::{beam::MemberForces, moment_curve::moment_curve_samples};
 use sepika_job::{
@@ -280,9 +280,28 @@ pub struct HingeViewKey {
     /// 要素幾何（両端節点座標と局所軸基準ベクトル）。
     geometry: Option<ElementGeometry>,
     dependencies: HingeViewDependencies,
+    end: usize,
+    center: HingeSectionFingerprint,
+    ends: [Option<HingeSectionFingerprint>; 2],
+}
+
+#[derive(Clone, PartialEq, Debug)]
+struct HingeSectionFingerprint {
     section: Option<SectionFingerprint>,
     material: Option<MaterialFingerprint>,
     rebar_material: Option<MaterialFingerprint>,
+}
+
+impl HingeSectionFingerprint {
+    fn new(model: &Model, elem: &ElementData) -> Self {
+        Self {
+            section: model.element_section(elem).map(SectionFingerprint::from),
+            material: model.element_material(elem).map(MaterialFingerprint::from),
+            rebar_material: model
+                .element_rebar_material(elem)
+                .map(MaterialFingerprint::from),
+        }
+    }
 }
 
 /// 要素の両端節点座標と局所軸の基準ベクトル。
@@ -380,7 +399,6 @@ impl From<&Material> for MaterialFingerprint {
 /// （[`AnalysisKind::Incremental`]）は固定のため含めない。
 fn view_key(model: &Model, elem: &ElementData, step: usize, staleness: &Staleness) -> HingeViewKey {
     let dependencies = hinge_view_dependencies(elem, model, StrengthBasis::MaterialStrength);
-    let section = elem.section.and_then(|sid| model.sections.get(sid.index()));
     HingeViewKey {
         elem: elem.id,
         step: if dependencies.uses_step_response() {
@@ -393,11 +411,12 @@ fn view_key(model: &Model, elem: &ElementData, step: usize, staleness: &Stalenes
         kind: elem.kind,
         geometry: element_geometry(model, elem),
         dependencies,
-        section: section.map(SectionFingerprint::from),
-        material: model.element_material(elem).map(MaterialFingerprint::from),
-        rebar_material: model
-            .element_rebar_material(elem)
-            .map(MaterialFingerprint::from),
+        end: 0,
+        center: HingeSectionFingerprint::new(model, elem),
+        ends: [0, 1].map(|end| {
+            let member = model.member_at_position(elem, MemberPosition::end(end));
+            (member.section != elem.section).then(|| HingeSectionFingerprint::new(model, &member))
+        }),
     }
 }
 
@@ -410,7 +429,21 @@ pub fn ensure_hinge_view(
     staleness: &Staleness,
     axial_force_n: f64,
 ) {
+    ensure_hinge_view_at_end(model, cache, elem, step, staleness, axial_force_n, 0)
+}
+
+/// i 端 (0) または j 端 (1) の断面を使ってヒンジの骨格・曲面を更新する。
+pub fn ensure_hinge_view_at_end(
+    model: &Model,
+    cache: &mut Option<HingeViewCache>,
+    elem: &ElementData,
+    step: usize,
+    staleness: &Staleness,
+    axial_force_n: f64,
+    end: usize,
+) {
     let mut key = view_key(model, elem, step, staleness);
+    key.end = end;
     key.axial_force_n = key
         .dependencies
         .uses_step_response()
@@ -418,14 +451,14 @@ pub fn ensure_hinge_view(
     if cache.as_ref().is_some_and(|c| c.key == key) {
         return;
     }
-    let view = build_hinge_view(
+    let view = build_hinge_view_at_end(
         elem,
         model,
         StrengthBasis::MaterialStrength,
         AnalysisKind::Incremental,
         axial_force_n,
-        N_ALPHA,
-        N_BETA,
+        [N_ALPHA, N_BETA],
+        end,
     );
     *cache = Some(HingeViewCache { key, view });
 }
@@ -484,7 +517,38 @@ impl<'a> HingeResponse<'a> {
         view: &'a HingeView,
         history: &MemberHistory,
     ) -> Option<Self> {
-        let bend_dir_z = history.records.last()?.bend_axis_z(view.model);
+        Self::from_history_at_end(model, elem, view, history, None)
+    }
+
+    /// 端指定時はその端の応答に限る。未指定なら従来通り両端の支配値で表示する。
+    pub fn from_history_at_end(
+        model: &Model,
+        elem: &ElementData,
+        view: &'a HingeView,
+        history: &MemberHistory,
+        end: Option<usize>,
+    ) -> Option<Self> {
+        Self::from_history_at_face(model, elem, view, history, end, None)
+    }
+
+    /// 表示する端と可撓端の軸を指定する。独立した集中ばねは強軸に限る。
+    pub fn from_history_at_face(
+        model: &Model,
+        elem: &ElementData,
+        view: &'a HingeView,
+        history: &MemberHistory,
+        end: Option<usize>,
+        axis_z: Option<bool>,
+    ) -> Option<Self> {
+        let last = history.records.last()?;
+        let moment = |r: &crate::analysis::MemberStepState, axis_z, end: usize| {
+            r.moment_rotation(axis_z, false)[end][1]
+        };
+        let bend_dir_z = view.model.uses_spring_rotation()
+            || axis_z.unwrap_or_else(|| match end {
+                Some(end) => moment(last, true, end).abs() >= moment(last, false, end).abs(),
+                None => last.bend_axis_z(view.model),
+            });
         let (m_theta_i, m_theta_j) = history.m_theta_series(bend_dir_z, view.model);
         Some(Self {
             interaction: match mn_display(view) {
@@ -494,15 +558,15 @@ impl<'a> HingeResponse<'a> {
                         .as_ref()
                         .expect("線形相関を確認済み")
                         .interaction_curves(41),
-                    path: history.n_m_response_path(bend_dir_z),
+                    path: history.n_m_response_path(bend_dir_z, end),
                 },
                 MnDisplay::Surface => {
                     let surface = view.mn_surface.as_ref().expect("曲面を確認済み");
                     HingeInteraction::Surface {
                         surface,
                         curves: surface.meridians(bend_dir_z),
-                        path: history.n_m_response_path(bend_dir_z),
-                        surface_path: history.mn_surface_path(),
+                        path: history.n_m_response_path(bend_dir_z, end),
+                        surface_path: history.mn_surface_path(bend_dir_z, end),
                     }
                 }
                 MnDisplay::None => HingeInteraction::None,

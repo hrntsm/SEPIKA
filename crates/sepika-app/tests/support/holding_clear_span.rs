@@ -6,7 +6,16 @@ use sepika_solver::statics::analysis::SeismicDir;
 #[path = "frame_gravity.rs"]
 mod frame_gravity;
 
-pub fn rc_rank_portal(mut model: Model, circular_column: bool, story_height_mm: f64) -> App {
+pub fn rc_rank_portal(model: Model, circular_column: bool, story_height_mm: f64) -> App {
+    rc_rank_portal_with_sections(model, circular_column, story_height_mm, |_| {})
+}
+
+pub fn rc_rank_portal_with_sections(
+    mut model: Model,
+    circular_column: bool,
+    story_height_mm: f64,
+    set_sections: impl FnOnce(&mut Model),
+) -> App {
     use sepika_core::dof::{Dof, Dof6Mask};
     use sepika_core::ids::{ElemId, NodeId, SectionId};
     use sepika_core::model::{Constraint, EndCondition, GirderTorsionMode, Node};
@@ -85,6 +94,7 @@ pub fn rc_rank_portal(mut model: Model, circular_column: bool, story_height_mm: 
         });
     }
 
+    set_sections(&mut model);
     let mut app = App::default();
     frame_gravity::select_frame_gravity(&mut model);
     app.load_model(model);

@@ -464,9 +464,9 @@ fn draw_line_member(
         let fb = lerp(p0, p1, s_j);
 
         if let Some(lp) = span.plastic_zone_ratio {
-            let lp = lp as f32;
-            let a = lerp(fa, fb, lp);
-            let b = lerp(fa, fb, 1.0 - lp);
+            let [lp_i, lp_j] = lp.map(|value| value as f32);
+            let a = lerp(fa, fb, lp_i);
+            let b = lerp(fa, fb, 1.0 - lp_j);
             painter.line_segment(
                 [a, b],
                 egui::Stroke::new(3.0_f32, ModelClass::Elastic.color()),
@@ -1027,6 +1027,9 @@ pub(super) fn show_modeling_tooltip_with_view(
         egui::Id::new("modeling_tooltip"),
         |ui| {
             ui.label(format!("部材 #{}", elem_id.0));
+            if model.has_member_end_sections(elem) {
+                crate::tables::members::show_section_positions(ui, model, elem);
+            }
             ui.colored_label(class.color(), class.label());
             if class == ModelClass::Unconfirmed {
                 let reason = match prepared {
@@ -1080,10 +1083,11 @@ pub(super) fn show_modeling_tooltip_with_view(
                 };
                 for (axis, span) in spans.iter().enumerate() {
                     ui.label(format!(
-                        "局所{}　可撓長 {:.0} mm　塑性化域 Lp={:.0} mm（{}）",
+                        "局所{}　可撓長 {:.0} mm　塑性化域 Lp　i={:.0} / j={:.0} mm（{}）",
                         ["y", "z"][axis],
                         span.length_mm,
-                        lp[axis],
+                        lp[axis][0],
+                        lp[axis][1],
                         src
                     ));
                 }
@@ -1712,7 +1716,9 @@ mod tests {
                 .unwrap()
                 .as_ref()
                 .unwrap();
-            let [actual, z] = data.plastic_zone_mm.unwrap();
+            let [[actual, other], [z, other_z]] = data.plastic_zone_mm.unwrap();
+            assert_eq!(actual, other);
+            assert_eq!(z, other_z);
             assert_eq!(
                 z,
                 if input == Some(3000.) {

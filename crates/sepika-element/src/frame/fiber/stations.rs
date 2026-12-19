@@ -24,17 +24,17 @@ impl Station {
     pub fn partition(
         length_mm: f64,
         arms: [[f64; 2]; 2],
-        lp: [f64; 2],
+        lp: [[f64; 2]; 2],
         points: &mut Vec<GaussPoint>,
     ) -> Result<Vec<Self>, String> {
-        let mut stations: Vec<_> = (0..2).map(|end| Self::end(end, lp[0])).collect();
+        let mut stations: Vec<_> = (0..2).map(|end| Self::end(end, lp[0][end])).collect();
         if arms[0] == arms[1] {
             return Ok(stations);
         }
         let zones = [0, 1].map(|axis| {
             let [i, j] = arms[axis];
             let right = length_mm - j;
-            [[i, i + lp[axis]], [right - lp[axis], right]]
+            [[i, i + lp[axis][0]], [right - lp[axis][1], right]]
         });
         let mut cuts: Vec<_> = zones.into_iter().flatten().flatten().collect();
         cuts.sort_by(f64::total_cmp);

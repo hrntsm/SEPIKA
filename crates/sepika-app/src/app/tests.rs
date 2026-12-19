@@ -1992,6 +1992,64 @@ fn test_holding_capacity_rank_auto_from_width_thickness() {
 }
 
 #[test]
+fn steel_end_section_ranks_count_each_member_once() {
+    use sepika_core::section_shape::SectionShape;
+    use sepika_design_jp::secondary::holding_capacity::MemberRank::{FA, FB, FC};
+
+    let mut model = with_explicit_pushover_gravity(crate::sample::portal_frame());
+    // SN400B、柱フランジ 13.0 は FC、梁フランジ 10.0 は FB。
+    for (base, width) in [(0, 260.0), (1, 200.0)] {
+        let mut section = SectionShape::SteelH {
+            root_r: Some(13.0),
+            height: 300.0,
+            width,
+            web_thick: 10.0,
+            flange_thick: 10.0,
+        }
+        .to_section(
+            SectionId(model.sections.len() as u32),
+            format!("端部 {base}"),
+        );
+        section.frame_use = model.sections[base].frame_use;
+        section.material = model.sections[base].material;
+        model.sections.push(section);
+    }
+    model.set_member_end_sections(ElemId(0), [Some(SectionId(2)); 2]);
+    model.set_member_end_sections(ElemId(2), [None, Some(SectionId(3))]);
+    let mut app = App::default();
+    app.load_model(model);
+    app.generate_stories_action();
+    app.run_preparation();
+    let prep = app.core.scoped.preparation.as_ref().unwrap();
+    assert_eq!(prep.width_thickness.len(), 4);
+    for (sid, n, rank) in [(0, 2, FB), (1, 1, FA), (2, 1, FC), (3, 1, FB)] {
+        let row = prep
+            .width_thickness
+            .iter()
+            .find(|r| r.section == SectionId(sid))
+            .unwrap();
+        assert_eq!((row.n_elements, row.rank), (n, Some(rank)));
+        assert_eq!(prep.sections[sid as usize].n_elements, n);
+    }
+    app.run_seismic(SeismicDir::X);
+    app.run_seismic(SeismicDir::Y);
+    app.core.analysis_cfg.push_steps = 10;
+    app.run_pushover();
+    select_holding_points(&mut app);
+    app.core.design_rank_auto = true;
+    let (result, story_ranks) = app.compute_unconfirmed_holding_capacity().unwrap();
+    assert_eq!(result.member_ranks.len(), 3);
+    for pair in [(ElemId(0), FC), (ElemId(1), FB), (ElemId(2), FB)] {
+        assert!(
+            result.member_ranks.contains(&pair),
+            "{:?}",
+            result.member_ranks
+        );
+    }
+    assert_eq!(story_ranks, [FC]);
+}
+
+#[test]
 fn test_holding_capacity_rank_auto_rejects_missing_rank() {
     use sepika_design_jp::secondary::holding_capacity::MemberRank;
 

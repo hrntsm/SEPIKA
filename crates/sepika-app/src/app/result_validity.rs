@@ -1497,6 +1497,12 @@ mod tests {
             |a| a.core.model.sections[0].area *= 1.1,
             |a| a.core.model.sections[0].shape = None,
             |a| {
+                a.core.model.set_member_end_sections(
+                    ElemId(0),
+                    [Some(sepika_core::ids::SectionId(0)), None],
+                )
+            },
+            |a| {
                 a.core.model.wall_attrs.push(sepika_core::model::WallAttr {
                     elem: ElemId(0),
                     opening_area: 1.0,

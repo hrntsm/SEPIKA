@@ -178,7 +178,7 @@ impl Joint<'_> {
             {
                 continue;
             }
-            let Some(sec) = self.model.element_section(e) else {
+            let Some(sec) = self.model.member_section_at_node(e, node) else {
                 continue;
             };
             if steel_base
@@ -302,26 +302,32 @@ fn rigid_zone_with_adjacency(
         if integral[plane] {
             continue;
         }
-        let depth = model
-            .element_section(elem)
-            .map_or(0., |s| section_depth_mm(s, plane));
-        let mut d_mm = depth;
-        for sign in [-1., 1.] {
-            let shift_mm = dot(elem.end_offsets_mm[0], axes[plane + 1]) * sign;
-            d_mm += wall_extent(model, elem, depth + 2. * shift_mm, walls, |direction| {
-                projected_plane(&axes, direction) == Some(plane)
-                    && dot(direction, axes[plane + 1]) * sign > 0.
-            });
-        }
-        *pair = faces.map(|f| {
+        let depths_mm = [node_i, node_j].map(|node| {
+            model
+                .member_section_at_node(elem, node)
+                .map_or(0., |s| section_depth_mm(s, plane))
+        });
+        let effective_mm = [0, 1].map(|end| {
+            let depth = depths_mm[end];
+            let mut d_mm = depth;
+            for sign in [-1., 1.] {
+                let shift_mm = dot(elem.end_offsets_mm[end], axes[plane + 1]) * sign;
+                d_mm += wall_extent(model, elem, depth + 2. * shift_mm, walls, |direction| {
+                    projected_plane(&axes, direction) == Some(plane)
+                        && dot(direction, axes[plane + 1]) * sign > 0.
+                });
+            }
+            d_mm
+        });
+        *pair = [0, 1].map(|end| {
             if steel_column {
-                f[plane]
+                faces[end][plane]
             } else {
-                (f[plane] - d_mm / 4.).max(0.)
+                (faces[end][plane] - effective_mm[end] / 4.).max(0.)
             }
         });
         if geom.length > 0. && pair[0] + pair[1] >= geom.length {
-            *pair = [(geom.length / 2. - d_mm / 4.).max(0.); 2];
+            *pair = effective_mm.map(|d_mm| (geom.length / 2. - d_mm / 4.).max(0.));
         }
     }
     let [y, z] = lengths;
@@ -451,6 +457,39 @@ mod tests {
             spring: None,
         };
         (model, column)
+    }
+
+    #[test]
+    fn 接合する柱脚と梁のj端の外形を方向別に使う() {
+        use sepika_core::model::Section;
+        let (mut m, col) = column_with_wall();
+        let mut beam = col.clone();
+        beam.id = ElemId(1);
+        beam.nodes = smallvec::smallvec![NodeId(1), NodeId(0)];
+        beam.local_axis.ref_vector = [0., 0., 1.];
+        beam.section = Some(SectionId(1));
+        m.elements = vec![col, beam];
+        for (id, (depth, width)) in [(600., 400.), (1000., 350.), (800., 500.), (1200., 350.)]
+            .into_iter()
+            .enumerate()
+        {
+            m.sections.push(Section {
+                depth,
+                width,
+                ..Section::zero(SectionId(id as u32), format!("断面{id}"))
+            });
+        }
+        m.set_member_end_sections(ElemId(0), [Some(SectionId(2)), None]);
+        m.set_member_end_sections(ElemId(1), [None, Some(SectionId(3))]);
+        apply_auto_rigid_zones(&mut m, &RigidZoneRule::default());
+        assert_eq!(
+            m.elements[0].rigid_zone.bending_arms_mm(),
+            [[400., 0.], [0., 0.]]
+        );
+        assert_eq!(
+            m.elements[1].rigid_zone.bending_arms_mm(),
+            [[0., 100.], [0., 0.]]
+        );
     }
 
     #[test]

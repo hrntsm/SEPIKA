@@ -181,7 +181,9 @@ pub fn sections_table(ui: &mut egui::Ui, app: &mut App) {
         }
     };
     for e in &app.session.state().model.elements {
-        count(e.section, &mut n_elements);
+        for id in super::members::assigned_sections(&app.session.state().model, e) {
+            count(Some(id), &mut n_elements);
+        }
     }
     for s in &app.session.state().model.slabs {
         count(s.section(), &mut n_elements);

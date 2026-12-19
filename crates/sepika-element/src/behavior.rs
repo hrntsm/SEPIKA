@@ -611,6 +611,10 @@ pub trait ElementBehavior: Send + Sync {
     fn ductility_probe(&self) -> Option<DuctilityProbe> {
         None
     }
+    /// i 端・j 端の順に塑性率の評価断面を返す。端の区別がない要素では共通の評価断面。
+    fn end_ductility_probes(&self) -> [Option<DuctilityProbe>; 2] {
+        [self.ductility_probe(); 2]
+    }
     /// 各ガウス点断面のファイバー状態を現在の要素状態から返す（ファイバー要素のみ実装）。
     fn fiber_section_states(&self) -> Option<Vec<FiberSectionState>> {
         None
@@ -869,6 +873,11 @@ macro_rules! forward_element_behavior {
                     #[allow(unused_imports)]
                     use $crate::behavior::ElementBehavior as _;
                     self.$inner.ductility_probe()
+                }
+                fn end_ductility_probes(&self) -> [Option<$crate::behavior::DuctilityProbe>; 2] {
+                    #[allow(unused_imports)]
+                    use $crate::behavior::ElementBehavior as _;
+                    self.$inner.end_ductility_probes()
                 }
             );
             $crate::forward_element_behavior!(@opt $m_fiber_section_states

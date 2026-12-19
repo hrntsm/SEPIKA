@@ -46,11 +46,11 @@ pub use rc_wall_shear::{
 pub use response::{story_drifts_by, story_reference_node};
 pub use steel_limits::{SteelLimitCheck, SteelLimitKind};
 pub use types::{
-    CapacityPoint, DuctilityMethod, HingeEvent, HingeLevel, MechanismType, MemberHistory,
-    MemberShearDiagnostic, MemberShearYield, MemberStepState, PushoverMemberResponse,
-    PushoverResult, PushoverSign, PushoverStep, PushoverTarget, PushoverTermination,
-    RcBeamFaceIssue, RcBeamFaceState, RcColumnConfirmedActions, RcColumnForceIssue,
-    ShearYieldEvent, SteelLimitRecord,
+    CapacityPoint, DistinctFaceForces, DuctilityMethod, HingeEvent, HingeLevel, MechanismType,
+    MemberHistory, MemberShearDiagnostic, MemberShearYield, MemberStepState,
+    PushoverMemberResponse, PushoverResult, PushoverSign, PushoverStep, PushoverTarget,
+    PushoverTermination, RcBeamFaceIssue, RcBeamFaceState, RcColumnConfirmedActions,
+    RcColumnForceIssue, ShearYieldEvent, SteelLimitRecord,
 };
 
 #[cfg(test)]

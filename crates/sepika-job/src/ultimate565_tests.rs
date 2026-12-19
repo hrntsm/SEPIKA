@@ -80,6 +80,25 @@ fn fixture() -> (Model, Vec<Vec<(ElemId, MemberForces)>>) {
 }
 
 #[test]
+fn static_section_demands_keep_signed_terms_at_all_three_positions() {
+    let (mut model, mut forces) = fixture();
+    model.materials[0].category = sepika_core::model::MaterialCategory::Concrete;
+    model.materials[0].fc = Some(24.);
+    model.set_member_end_sections(ElemId(0), [model.elements[0].section, None]);
+    for case in &mut forces {
+        case[0]
+            .1
+            .at
+            .insert(1, (0.5, [-1000., 0., 0., 0., 0., 500.]));
+    }
+    let demand =
+        complete_ultimate_static_demand(&model, |id| Ok(forces[id.index()].clone())).unwrap()[0].1;
+    let [i, mid, j] = demand.member_section_forces.unwrap();
+    assert_eq!([i[5], mid[5], j[5]], [7_000_000., 1500., -7_000_000.]);
+    assert_eq!([i[0], mid[0], j[0]], [-150_000., -3000., -150_000.]);
+}
+
+#[test]
 fn saved_frame_terms_combine_signed_components_before_demand_conversion() {
     let (mut model, forces) = fixture();
     let resolve =

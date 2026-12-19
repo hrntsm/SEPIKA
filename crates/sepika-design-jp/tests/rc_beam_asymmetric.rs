@@ -515,6 +515,76 @@ fn equal_centroids_with_bars_crossing_the_neutral_axis_use_layer_stress() {
 }
 
 #[test]
+fn 柱幅が異なる大梁の両実柱面と内法中央で床板条件に応じて曲げと付着を検定する() {
+    use sepika_core::ids::SectionId;
+    use sepika_core::model::PlateAssignment;
+    let mut model = slab_input::beam_with_recorded_continuous_slab_rebar();
+    let mut column = model.sections[1].shape.clone().unwrap();
+    let SectionShape::RcColumnRect { b, d, .. } = &mut column else {
+        unreachable!()
+    };
+    *b = 800.;
+    *d = 800.;
+    let id = SectionId(model.sections.len() as u32);
+    let mut wide = column.to_section(id, "幅800".into());
+    wide.frame_use = model.sections[1].frame_use;
+    wide.material = model.sections[1].material;
+    model.sections.push(wide);
+    model.elements[2].section = Some(id);
+    let mut end = model.sections[0].clone();
+    end.id = SectionId(model.sections.len() as u32);
+    model.set_member_end_sections(ElemId(0), [Some(end.id), None]);
+    model.sections.push(end);
+    let positions = [250. / 6500., 3175. / 6500., 6100. / 6500.];
+    let forces = [(
+        ElemId(0),
+        MemberForces {
+            at: positions
+                .map(|xi| (xi, [0., 10000., 0., 0., 0., 20e6]))
+                .to_vec(),
+        },
+    )];
+    for slab in [true, false] {
+        if !slab {
+            for region in &mut model.floor_assignment_regions.regions {
+                region.assignment = PlateAssignment::NoPlate;
+            }
+        }
+        let report = run_member_design_checks(&model, &forces, &[], &Default::default()).unwrap();
+        for position in positions {
+            let components: Vec<_> = report
+                .member_checks
+                .iter()
+                .filter(|(id, xi, _)| *id == ElemId(0) && *xi == position)
+                .filter_map(|(_, _, row)| {
+                    if let CheckOutcome::Checked(result) = row {
+                        Some(&result.components)
+                    } else {
+                        None
+                    }
+                })
+                .flatten()
+                .collect();
+            assert!(
+                components.iter().any(|c| c.kind == CheckKind::Bond),
+                "{position} {:?}",
+                report.member_checks
+            );
+            let bending = components
+                .iter()
+                .find(|c| c.kind == CheckKind::Bending)
+                .unwrap();
+            assert_eq!(
+                bending.detail.contains("T形断面"),
+                slab,
+                "{}",
+                bending.detail
+            );
+        }
+    }
+}
+
+#[test]
 fn verified_slab_uses_the_effective_width_for_its_support_conditions() {
     use sepika_core::model::EndCondition;
 

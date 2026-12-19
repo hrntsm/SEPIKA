@@ -60,6 +60,34 @@ pub fn rc_column_girder_faces(
     elem: &ElementData,
     adjacency: &NodeAdjacency,
 ) -> Option<RcColumnGirderFaces> {
+    girder_faces(model, elem, adjacency, None)
+}
+
+/// 柱の実材軸 i 端から測った両端の大梁面の位置範囲 [mm]。各端とも昇順。
+/// 配筋の起点と最大内法用。大梁のない端、未確定な接触、内法の逆転はエラー。
+pub fn rc_column_girder_face_ranges_mm(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+) -> Result<[[f64; 2]; 2], String> {
+    let mut minimum_mm = [f64::INFINITY; 2];
+    let faces = girder_faces(model, elem, adjacency, Some(&mut minimum_mm))
+        .ok_or("RC柱の断面を確認できません")?;
+    let [i, j] = faces.ends;
+    let i = i.ok_or("柱のi端に接続する大梁がありません")??;
+    let j = j.ok_or("柱のj端に接続する大梁がありません")??;
+    Ok([
+        [minimum_mm[0], i.position_mm],
+        [j.position_mm, j.length_mm - minimum_mm[1]],
+    ])
+}
+
+fn girder_faces(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+    mut minimum_mm: Option<&mut [f64; 2]>,
+) -> Option<RcColumnGirderFaces> {
     let sec = model.element_section(elem)?;
     let mat = model.element_material(elem)?;
     let shape = sec.shape.as_ref()?;
@@ -128,7 +156,7 @@ pub fn rc_column_girder_faces(
                 let (axes, _, column_axis, zero_normal_components, declared_direction) =
                     axes_at_ends.as_ref().map_err(Clone::clone)?;
                 if model
-                    .element_section(other)
+                    .member_section_at_node(other, nodes[side])
                     .and_then(|section| section.frame_use)
                     != Some(FrameSectionUse::Girder)
                 {
@@ -137,6 +165,10 @@ pub fn rc_column_girder_faces(
                         other.id.0
                     ));
                 }
+                let column_shape = model
+                    .member_section_at_node(elem, nodes[side])
+                    .and_then(|section| section.shape.as_ref())
+                    .ok_or("柱の接合端の断面形状がありません")?;
                 if [
                     elem.rigid_zone.panel_offset_i,
                     elem.rigid_zone.panel_offset_j,
@@ -148,7 +180,7 @@ pub fn rc_column_girder_faces(
                 let inward = scale(axes[0], if side == 0 { 1.0 } else { -1.0 });
                 let offset_mm = elem.end_offsets_mm[side];
                 check_continuation(model, elem, adjacency, nodes[side], offset_mm, inward)?;
-                let beam = model.calculation_beam_placement(SupportMemberId::Primary(other.id))?;
+                let beam = model.calculation_beam_placement_at_node(other, nodes[side])?;
                 if column_axis.is_some_and(|axis| {
                     !same_axis_coordinate(beam.reference_ends, beam.end_offsets_mm, axis)
                 }) {
@@ -207,7 +239,7 @@ pub fn rc_column_girder_faces(
                     beam_axes[0] = scale(beam_axes[0], -1.0);
                 }
                 let face = contact_distance(
-                    shape,
+                    column_shape,
                     *axes,
                     inward,
                     offset_mm,
@@ -226,13 +258,22 @@ pub fn rc_column_girder_faces(
                         }),
                     },
                 )?;
-                if let Some(other) = face_at_joint {
-                    other.confirm_same_plane(face)?;
-                }
                 Ok(face)
             };
             match resolve() {
-                Ok(face) => face_at_joint = Some(face),
+                Ok(face) => {
+                    if let Some(distances) = minimum_mm.as_deref_mut() {
+                        distances[side] = distances[side].min(face.distance_mm);
+                        if face_at_joint.is_some_and(|old| old.distance_mm >= face.distance_mm) {
+                            continue;
+                        }
+                    } else if let Some(other) = face_at_joint {
+                        if let Err(reason) = other.confirm_same_plane(face) {
+                            return Some(Err(reason));
+                        }
+                    }
+                    face_at_joint = Some(face);
+                }
                 Err(reason) => return Some(Err(reason)),
             }
         }
@@ -405,7 +446,7 @@ fn contact_distance(
                 },
             )
         }
-        _ => unreachable!(),
+        _ => return Err("柱の接合端は矩形・円形RC柱を指定してください".into()),
     };
     let SupportMemberId::Primary(id) = girder.beam.member else {
         unreachable!()

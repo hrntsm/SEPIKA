@@ -56,8 +56,8 @@ pub struct ConcentratedSpringBeam {
     initial_spring_stiffness_i: f64,
     initial_spring_stiffness_j: f64,
     total_rotation_reference: Option<f64>,
-    /// N-M 相関。
-    pub mn: Option<MnInteraction>,
+    /// i 端・j 端の N-M 線形相関。
+    pub mn: [Option<MnInteraction>; 2],
     /// ばね変形の確定値。
     rot_i: f64,
     rot_j: f64,
@@ -86,7 +86,7 @@ impl ConcentratedSpringBeam {
             spring_i,
             spring_j,
             total_rotation_reference: None,
-            mn: None,
+            mn: [None; 2],
             rot_i: 0.0,
             rot_j: 0.0,
             trial_rot_i: 0.0,
@@ -127,17 +127,23 @@ impl ConcentratedSpringBeam {
     }
 
     pub fn with_mn_interaction(mut self, my0: f64, n_allow: f64) -> Self {
-        self.mn = Some(MnInteraction::new(my0, n_allow));
+        self.mn = [Some(MnInteraction::new(my0, n_allow)); 2];
         self
     }
 
     fn apply_mn_interaction(&mut self) -> Result<(), String> {
-        let Some(mn) = self.mn else { return Ok(()) };
+        if self.mn.iter().all(Option::is_none) {
+            return Ok(());
+        }
         let response = self.response_at_flex(&self.u_flex_local())?;
-        self.spring_i
-            .set_yield(mn.moment_limit(-response.flex_face_force_local[0]));
-        self.spring_j
-            .set_yield(mn.moment_limit(response.flex_face_force_local[6]));
+        if let Some(mn) = self.mn[0] {
+            self.spring_i
+                .set_yield(mn.moment_limit(response.section.bending_face_nm(0, true)?[0]));
+        }
+        if let Some(mn) = self.mn[1] {
+            self.spring_j
+                .set_yield(mn.moment_limit(response.section.bending_face_nm(1, true)?[0]));
+        }
         Ok(())
     }
 

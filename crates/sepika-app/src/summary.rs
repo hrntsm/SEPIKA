@@ -688,6 +688,34 @@ pub fn build_report_csv(app: &App) -> String {
         }
     }
 
+    if design_available
+        && !results.member_checks.is_empty()
+        && !model.member_end_sections.is_empty()
+    {
+        use std::fmt::Write;
+        let labels = crate::app::CheckPositionLabels::new(model);
+        out.push_str("\n[部材検定の採用断面]\n部材,位置,検定断面,断面ID,断面符号,階\n");
+        for m in &results.member_checks {
+            for p in &m.positions {
+                let position = labels.name(m.elem, p.xi).unwrap_or("");
+                if let Some(section) = labels.section_at(m.elem, p.xi) {
+                    writeln!(
+                        out,
+                        "{},{:.3},{position},{},{},{}",
+                        m.elem.0,
+                        p.xi,
+                        section.id.0,
+                        csv_cell(&section.name),
+                        csv_cell(section.floor.as_deref().unwrap_or(""))
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(out, "{},{:.3},{position},,未解決,", m.elem.0, p.xi).unwrap();
+                }
+            }
+        }
+    }
+
     if design_available && !results.wall_checks.is_empty() {
         out.push_str("\n[耐震壁結果状態]\n計算済み\n");
         use sepika_design_jp::wall_check::WallCheckSummary;
@@ -2612,6 +2640,44 @@ mod tests {
             "{csv}"
         );
         assert!(!csv.contains("[数量積算"));
+    }
+
+    #[test]
+    fn 採用断面のcsvは柱脚と中央と柱頭を分けて断面符号を引用する() {
+        use sepika_core::ids::SectionId;
+        let mut app = App::default();
+        let mut model = crate::sample::portal_frame();
+        let elem = &model.elements[0];
+        let id = elem.id;
+        let mut end = model.element_section(elem).unwrap().clone();
+        let sid = SectionId(model.sections.len() as u32);
+        end.id = sid;
+        end.name = "端,共通".into();
+        model.sections.push(end);
+        model.set_member_end_sections(id, [Some(sid); 2]);
+        app.load_model(model);
+        app.generate_stories_action();
+        app.run_seismic(SeismicDir::X);
+        let csv = build_report_csv(&app);
+        let rows = csv.split_once("[部材検定の採用断面]").unwrap().1;
+        let rows: Vec<_> = rows
+            .lines()
+            .skip(2)
+            .take_while(|l| !l.is_empty())
+            .filter(|l| l.starts_with(&format!("{},", id.0)))
+            .collect();
+        assert!(
+            rows.iter()
+                .any(|r| r.contains(",中央,") && !r.contains("端,共通")),
+            "{rows:?}"
+        );
+        for label in ["i端", "j端"] {
+            assert!(
+                rows.iter()
+                    .any(|r| r.contains(&format!(",{label},{},\"端,共通\"", sid.0))),
+                "{rows:?}"
+            );
+        }
     }
 
     #[test]

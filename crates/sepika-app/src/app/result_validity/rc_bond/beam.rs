@@ -12,9 +12,9 @@ pub(super) struct BeamRecord {
 
 impl RcBondAdoptions<'_> {
     fn beam_digest(&self, id: ElemId, input: &BeamInput) -> String {
-        let section = input
-            .top
-            .and_then(|top| BeamSection::read(&self.app.core.model, id, top).ok());
+        let section = input.top.and_then(|top| {
+            BeamSection::read(&self.app.core.model, id, top, input.distance_mm).ok()
+        });
         self.digest(id, &(input, section))
     }
 

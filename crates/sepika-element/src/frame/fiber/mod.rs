@@ -22,6 +22,31 @@ pub fn clamp_plastic_zone(lp: f64, l: f64) -> f64 {
     lp.clamp(1.0e-6 * l, 0.45 * l)
 }
 
+/// 方向別可撓長 [mm] に対する塑性化域長 [局所 y・z][i・j 端] [mm]。明示値を優先する。
+pub fn plastic_zone_lengths_mm(
+    data: &sepika_core::model::ElementData,
+    model: &sepika_core::model::Model,
+    lengths_mm: [f64; 2],
+    specified_mm: Option<f64>,
+) -> [[f64; 2]; 2] {
+    let ends = [0, 1].map(|end| {
+        specified_mm.unwrap_or_else(|| {
+            let member =
+                model.member_at_position(data, sepika_core::model::MemberPosition::end(end));
+            crate::factory::plastic_zone_length(&member, model)
+        })
+    });
+    lengths_mm.map(|length_mm| {
+        ends.map(|lp_mm| {
+            if length_mm > 1e-9 {
+                clamp_plastic_zone(lp_mm, length_mm)
+            } else {
+                0.
+            }
+        })
+    })
+}
+
 /// ファイバー梁の端部断面分割（幅方向・せい方向）。表示 API も同じ格子を使う。
 pub(crate) const FIBER_NW: usize = 12;
 pub(crate) const FIBER_ND: usize = 20;
@@ -198,11 +223,9 @@ fn fiber_strength_params_from_yield(
     }
 }
 
-/// 同じ諸元のファイバー断面をガウス点 2 点分つくる。
-/// 各ガウス点は独立した断面と材料インスタンスを持つ。
-/// 断面・材料が未割当のときはゼロ剛性。
+/// 指定位置の断面・材料から独立した履歴を持つファイバー群を作る。
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(crate) fn build_gauss_fiber_pair(
+pub(crate) fn build_section_fibers(
     data: &sepika_core::model::ElementData,
     model: &sepika_core::model::Model,
     basis: crate::factory::StrengthBasis,
@@ -212,7 +235,7 @@ pub(crate) fn build_gauss_fiber_pair(
     depth: f64,
     nw: usize,
     nd: usize,
-) -> Result<[(FiberSection, Vec<Box<dyn UniaxialMaterial>>); 2], RebarGeometryError> {
+) -> Result<(FiberSection, Vec<Box<dyn UniaxialMaterial>>), RebarGeometryError> {
     let mat_ref = model.element_material(data);
     let shape = model.element_section(data).and_then(|s| s.shape.as_ref());
     let fc = mat_ref.and_then(|m| m.fc);
@@ -220,23 +243,20 @@ pub(crate) fn build_gauss_fiber_pair(
     let rebar_factor = basis.main_rebar_factor(model.element_rebar_material(data));
     let strength = fiber_strength_params_from_yield(data, model, yield_, rebar_factor);
     let concrete_rule = crate::factory::resolve_fiber_concrete_hysteresis(data, model, kind);
-    let build = || {
-        build_gauss_fibers(
-            width,
-            depth,
-            nw,
-            nd,
-            shape,
-            fc,
-            concrete_e,
-            steel_e,
-            yield_,
-            rebar_factor,
-            strength,
-            concrete_rule,
-        )
-    };
-    Ok([build()?, build()?])
+    build_gauss_fibers(
+        width,
+        depth,
+        nw,
+        nd,
+        shape,
+        fc,
+        concrete_e,
+        steel_e,
+        yield_,
+        rebar_factor,
+        strength,
+        concrete_rule,
+    )
 }
 
 /// ガウス点のファイバー断面と材料を構築する。
@@ -458,8 +478,8 @@ struct FiberBeamCheckpoint {
 /// 塑性増分ヒンジの定義と状態。
 #[derive(Clone)]
 pub struct HingeState {
-    /// 局所 y、z 各方向の塑性化域長 Lp [mm]。
-    pub lp_mm: [f64; 2],
+    /// 塑性化域長 Lp [局所 y・z][i・j 端] [mm]。
+    pub lp_mm: [[f64; 2]; 2],
     pub k_el: LocalMat,
     /// 初期断面剛性 [端][行][列]。成分順は ε, κy, κz。
     d0: Vec<[[f64; 3]; 3]>,
@@ -802,7 +822,7 @@ impl FiberBeam {
             [e * area, e * iy_elem, e * iz_elem],
         );
         let hinge = HingeState::new(
-            [lp; 2],
+            [[lp; 2]; 2],
             k_el.clone(),
             &gauss_points,
             vec![Station::end(0, lp), Station::end(1, lp)],
@@ -859,7 +879,7 @@ impl FiberBeam {
         basis: crate::factory::StrengthBasis,
         kind: AnalysisKind,
     ) -> Self {
-        Self::try_build_plastic_zone(data, model, lp, nw, nd, basis, kind)
+        Self::try_build_plastic_zone(data, model, Some(lp), nw, nd, basis, kind)
             .unwrap_or_else(|error| panic!("ファイバー梁要素を生成できません: {error}"))
     }
 
@@ -872,14 +892,32 @@ impl FiberBeam {
         basis: crate::factory::StrengthBasis,
         kind: AnalysisKind,
     ) -> Result<Self, String> {
-        Self::try_build_plastic_zone(data, model, lp, FIBER_NW, FIBER_ND, basis, kind)
+        Self::try_build_plastic_zone(data, model, Some(lp), FIBER_NW, FIBER_ND, basis, kind)
+    }
+
+    /// モデルの明示値、未指定なら各端の断面せいから塑性化域を定める。
+    pub fn try_for_member(
+        data: &sepika_core::model::ElementData,
+        model: &sepika_core::model::Model,
+        basis: crate::factory::StrengthBasis,
+        kind: AnalysisKind,
+    ) -> Result<Self, String> {
+        Self::try_build_plastic_zone(
+            data,
+            model,
+            data.plastic_zone,
+            FIBER_NW,
+            FIBER_ND,
+            basis,
+            kind,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
     fn try_build_plastic_zone(
         data: &sepika_core::model::ElementData,
         model: &sepika_core::model::Model,
-        lp: f64,
+        lp: Option<f64>,
         nw: usize,
         nd: usize,
         basis: crate::factory::StrengthBasis,
@@ -892,16 +930,6 @@ impl FiberBeam {
         }
         let geometry = crate::transform::EndGeometry::try_of_element(data, model)?;
         let length = geometry.length;
-        let sec = data.section.and_then(|sid| model.sections.get(sid.index()));
-        if let Some(material) = model.element_material(data) {
-            let shape = sec.and_then(|section| gauss_section_shape(section.shape.as_ref()));
-            let uses_newrc = shape.map_or(material.fc.is_some(), SectionShape::is_concrete_like);
-            if uses_newrc {
-                validate_newrc_material(material)?;
-            }
-        }
-        let width = sec.map(|s| s.width).unwrap_or(0.0);
-        let depth = sec.map(|s| s.depth).unwrap_or(0.0);
         let beam_props = crate::frame::beam::BeamElement::try_new(data, model)?;
         let arms = beam_props.bending_arms_mm();
         let [rigid_i, rigid_j] = arms[0];
@@ -919,15 +947,43 @@ impl FiberBeam {
             Self::compute_shear_stiffness(length - i - j, phi_y, phi_z, g * sec_as_z, g * sec_as_y)
         });
 
-        let yield_ = resolve_fiber_yield(model, data, basis)?;
-        let [(sec_a, mats_a), (sec_b, mats_b)] =
-            build_gauss_fiber_pair(data, model, basis, yield_, kind, width, depth, nw, nd)
-                .map_err(|error| format!("ファイバー断面を生成できません: {error}"))?;
-        let lp_mm = [flex_length, length_z_mm].map(|l| clamp_plastic_zone(lp, l));
-        let mut gauss_points = vec![
-            GaussPoint::new(-1.0, sec_a, mats_a),
-            GaussPoint::new(1.0, sec_b, mats_b),
-        ];
+        let build = |end: usize| -> Result<GaussPoint, String> {
+            let member =
+                model.member_at_position(data, sepika_core::model::MemberPosition::end(end));
+            let sec = model.element_section(&member);
+            if let Some(reason) =
+                crate::factory::member_rebar_material_strength_issue(&member, model, basis, false)
+            {
+                return Err(reason);
+            }
+            if let Some(material) = model.element_material(&member) {
+                let shape = sec.and_then(|section| gauss_section_shape(section.shape.as_ref()));
+                if shape.map_or(material.fc.is_some(), SectionShape::is_concrete_like) {
+                    validate_newrc_material(material)?;
+                }
+            }
+            let yield_ = resolve_fiber_yield(model, &member, basis)?;
+            let (section, mats) = build_section_fibers(
+                &member,
+                model,
+                basis,
+                yield_,
+                kind,
+                sec.map_or(0., |s| s.width),
+                sec.map_or(0., |s| s.depth),
+                nw,
+                nd,
+            )
+            .map_err(|error| {
+                format!(
+                    "{}端のファイバー断面を生成できません: {error}",
+                    ["i", "j"][end]
+                )
+            })?;
+            Ok(GaussPoint::new([-1., 1.][end], section, mats))
+        };
+        let mut gauss_points = vec![build(0)?, build(1)?];
+        let lp_mm = plastic_zone_lengths_mm(data, model, [flex_length, length_z_mm], lp);
         let d_nom = [
             beam_props.e * beam_props.a,
             beam_props.e * beam_props.iy,
@@ -997,7 +1053,7 @@ impl FiberBeam {
             k_shear,
             axis,
             hinge,
-            eval_sections: crate::frame::beam::eval_sections_of(data, length),
+            eval_sections: crate::frame::beam::member_eval_sections(data, model, length),
             committed_disp: [0.0; 12],
             trial_disp: [0.0; 12],
         })
@@ -1317,6 +1373,55 @@ impl FiberBeam {
             self.commit_state();
         }
         Ok(())
+    }
+}
+
+impl FiberBeam {
+    fn probe_for_end(&self, end: Option<usize>) -> Option<DuctilityProbe> {
+        let l = self.flex_length;
+        if l <= 0.0 || self.gauss_points.is_empty() {
+            return None;
+        }
+        let mut best: Option<(f64, usize, f64, f64, f64)> = None;
+        for gi in 0..self.gauss_points.len() {
+            if end.is_some_and(|e| self.hinge.stations[gi].end != e) {
+                continue;
+            }
+            let [eps0, ky, kz] = std::array::from_fn(|a| self.hinge.trial_eta[gi * 3 + a]);
+            let kappa = (ky * ky + kz * kz).sqrt();
+            if best.is_none_or(|(bk, ..)| kappa > bk) {
+                best = Some((kappa, gi, eps0, ky, kz));
+            }
+        }
+        let (kappa, gi, eps0, ky, kz) = best?;
+        let gp = &self.gauss_points[gi];
+        let mut max_t = 0.0_f64;
+        let mut max_c = 0.0_f64;
+        let mut max_yr = 0.0_f64;
+        let mut jm_num = 0.0_f64;
+        let mut jm_den = 0.0_f64;
+        for (i, fiber) in gp.section.fibers.iter().enumerate() {
+            let eps = eps0 - kz * fiber.y + ky * fiber.z;
+            max_t = max_t.max(eps);
+            max_c = max_c.max(-eps);
+            let sref = gp.mats[i].reference_stress();
+            let eref = gp.mats[i].reference_strain();
+            if sref > 0.0 && eref > 0.0 {
+                let mu_i = eps.abs() / eref;
+                max_yr = max_yr.max(mu_i);
+                let w = sref * fiber.area * eps.abs();
+                jm_num += w * mu_i;
+                jm_den += w;
+            }
+        }
+        let jm = if jm_den > 0.0 { jm_num / jm_den } else { 0.0 };
+        Some(DuctilityProbe {
+            curvature: kappa,
+            max_tension_strain: max_t,
+            max_compression_strain: max_c,
+            max_yield_ratio: max_yr,
+            jm,
+        })
     }
 }
 
@@ -1722,47 +1827,11 @@ impl ElementBehavior for FiberBeam {
     }
 
     fn ductility_probe(&self) -> Option<DuctilityProbe> {
-        let l = self.flex_length;
-        if l <= 0.0 || self.gauss_points.is_empty() {
-            return None;
-        }
-        let mut best: Option<(f64, usize, f64, f64, f64)> = None;
-        for gi in 0..self.gauss_points.len() {
-            let [eps0, ky, kz] = std::array::from_fn(|a| self.hinge.trial_eta[gi * 3 + a]);
-            let kappa = (ky * ky + kz * kz).sqrt();
-            if best.is_none_or(|(bk, ..)| kappa > bk) {
-                best = Some((kappa, gi, eps0, ky, kz));
-            }
-        }
-        let (kappa, gi, eps0, ky, kz) = best?;
-        let gp = &self.gauss_points[gi];
-        let mut max_t = 0.0_f64;
-        let mut max_c = 0.0_f64;
-        let mut max_yr = 0.0_f64;
-        let mut jm_num = 0.0_f64;
-        let mut jm_den = 0.0_f64;
-        for (i, fiber) in gp.section.fibers.iter().enumerate() {
-            let eps = eps0 - kz * fiber.y + ky * fiber.z;
-            max_t = max_t.max(eps);
-            max_c = max_c.max(-eps);
-            let sref = gp.mats[i].reference_stress();
-            let eref = gp.mats[i].reference_strain();
-            if sref > 0.0 && eref > 0.0 {
-                let mu_i = eps.abs() / eref;
-                max_yr = max_yr.max(mu_i);
-                let w = sref * fiber.area * eps.abs();
-                jm_num += w * mu_i;
-                jm_den += w;
-            }
-        }
-        let jm = if jm_den > 0.0 { jm_num / jm_den } else { 0.0 };
-        Some(DuctilityProbe {
-            curvature: kappa,
-            max_tension_strain: max_t,
-            max_compression_strain: max_c,
-            max_yield_ratio: max_yr,
-            jm,
-        })
+        self.probe_for_end(None)
+    }
+
+    fn end_ductility_probes(&self) -> [Option<DuctilityProbe>; 2] {
+        [0, 1].map(|end| self.probe_for_end(Some(end)))
     }
 
     fn rc_beam_end_states(&self, width_mm: f64, depth_mm: f64) -> [RcBeamEndState; 2] {

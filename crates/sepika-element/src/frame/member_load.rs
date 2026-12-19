@@ -586,6 +586,21 @@ impl LoadedFrameSection {
         Ok(result)
     }
 
+    /// 指定端（i=0、j=1）の強軸と弱軸で可撓端位置が異なるか。
+    pub fn has_distinct_bending_faces(&self, end: usize) -> bool {
+        self.map.arms_mm[0][end] != self.map.arms_mm[1][end]
+    }
+
+    /// 指定端（i=0、j=1）の強軸（真）または弱軸の可撓端から部材内側の
+    /// 同一断面の [N（引張正、N）, My, Mz（N·mm）] を返す。
+    pub fn bending_face_nm(&self, end: usize, axis_z: bool) -> Result<[f64; 3], String> {
+        let arm_mm = self.map.arms_mm[usize::from(!axis_z)][end];
+        let length_mm = self.map.length_mm;
+        let x_mm = if end == 0 { arm_mm } else { length_mm - arm_mm };
+        let [n, _, _, _, my, mz] = self.at_section_face_mm(x_mm, length_mm, end == 0)?;
+        Ok([n?, my?, mz?])
+    }
+
     /// 実材軸i端からの距離・全長 [mm] を指定して `[N,Qy,Qz,Mx,My,Mz]` を返す。
     /// `right` が真ならj端側。材軸長が不一致または位置が範囲外なら全体が失敗。
     pub fn at_section_face_mm(

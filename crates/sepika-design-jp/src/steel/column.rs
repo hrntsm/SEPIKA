@@ -748,13 +748,16 @@ pub(crate) fn column_allowables(
     let z_strong = nonzero(section_modulus(sec.iy, h / 2.0));
     let z_weak = nonzero(section_modulus(sec.iz, b / 2.0));
 
-    let (shape, tf, _) = shape_of(sec);
+    let (shape, _, _) = shape_of(super::buckling_section(ctx, sec));
 
     let ft_val = steel_ft(f, term);
     let fs_val = steel_fs(f, term);
 
     let fb_strong = match (shape, lateral) {
         (ShapeCategory::H, Some((lb_mm, span_parameters))) if lb_mm > 1e-9 => {
+            let (sec, mat, f) = super::buckling_inputs(ctx, sec, mat, f)?;
+            let (_, tf, _) = shape_of(sec);
+            let z_strong = nonzero(section_modulus(sec.iy, sec.depth / 2.0));
             let iz = sec.iz;
             let iw = steel_warping_constant(sec, tf);
             let j = resolved_lateral_buckling_j(sec, require_shape_agreement)?;
@@ -768,7 +771,7 @@ pub(crate) fn column_allowables(
             {
                 return Err("横座屈に必要な断面性能・材料定数・補剛区間長を確定できません".into());
             }
-            steel_fb_h_asd2019(f, term, lb_mm, iz, iw, j, e, g, z_strong, c, p_lambda_b)
+            steel_fb_h_asd2019(f, term, lb_mm, iz, iw, j, e, g, z_strong, c, p_lambda_b).min(ft_val)
         }
         _ => ft_val,
     };

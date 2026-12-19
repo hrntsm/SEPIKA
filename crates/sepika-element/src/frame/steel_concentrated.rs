@@ -24,6 +24,7 @@ struct State {
     displacement: [f64; 12],
     loads: Vec<MemberLoad>,
     plastic: [SteelEndPlasticState; 2],
+    flex_rotation_rad: [[f64; 2]; 2],
     tangent: Option<[[f64; 5]; 5]>,
 }
 
@@ -35,8 +36,8 @@ struct History {
 
 pub(crate) struct SteelConcentratedBeam {
     elastic: BeamElement,
-    surface: SteelYieldSurface,
-    shear: SteelShear,
+    surfaces: [SteelYieldSurface; 2],
+    shear: [SteelShear; 2],
     elastic_flex: LocalMat,
     elastic_basic: [[f64; 5]; 5],
     lengths_mm: [f64; 2],
@@ -81,11 +82,20 @@ impl SteelConcentratedBeam {
                 }
             })
         });
+        let at = |end| -> Result<_, String> {
+            let local =
+                model.member_at_position(data, sepika_core::model::MemberPosition::end(end));
+            let surface = yield_surface(&local, model, basis)?;
+            let shear = SteelShear::from_model(model, &local, basis)?
+                .ok_or("鋼材端のせん断照査を構成できません")?;
+            Ok((surface, shear))
+        };
+        let (i, si) = at(0).map_err(|e| format!("i端: {e}"))?;
+        let (j, sj) = at(1).map_err(|e| format!("j端: {e}"))?;
         Ok(Self {
             elastic,
-            surface: yield_surface(data, model, basis)?,
-            shear: SteelShear::from_model(model, data, basis)?
-                .ok_or("鋼材端のせん断照査を構成できません")?,
+            surfaces: [i, j],
+            shear: [si, sj],
             elastic_flex,
             elastic_basic,
             lengths_mm,
@@ -98,12 +108,13 @@ impl SteelConcentratedBeam {
         displacement: &[f64; 12],
         loads: &[MemberLoad],
         plastic: &[SteelEndPlasticState; 2],
+        flex_rotation_rad: &[[f64; 2]; 2],
     ) -> Result<LoadedFrameResponse, String> {
         let mut plastic_flex = [0.0; 12];
         plastic_flex[6] = plastic[0].deformation[0] + plastic[1].deformation[0];
         for end in 0..2 {
-            plastic_flex[6 * end + 5] = plastic[end].deformation[1];
-            plastic_flex[6 * end + 4] = plastic[end].deformation[2];
+            plastic_flex[6 * end + 5] = flex_rotation_rad[end][0];
+            plastic_flex[6 * end + 4] = flex_rotation_rad[end][1];
         }
         let plastic_node = rigid_arm::to_flex_disp_by_axis(
             &plastic_flex,
@@ -117,7 +128,12 @@ impl SteelConcentratedBeam {
 
     fn current_response(&self) -> Result<LoadedFrameResponse, String> {
         let state = &self.history.trial;
-        self.response(&state.displacement, &state.loads, &state.plastic)
+        self.response(
+            &state.displacement,
+            &state.loads,
+            &state.plastic,
+            &state.flex_rotation_rad,
+        )
     }
 
     fn has_constant_shear(&self, loads: &[MemberLoad]) -> bool {
@@ -202,25 +218,31 @@ impl SteelConcentratedBeam {
         trial_force: [f64; 5],
         demand: &SteelShearDemand,
     ) -> Result<(SteelProjection, [[f64; 2]; 2]), ElementUpdateError> {
-        let shear = self
-            .shear
-            .assess(self.demand_at_force(demand, trial_force, trial_force))?;
+        let shear = SteelShear::assess_ends(
+            self.shear.each_ref(),
+            self.demand_at_force(demand, trial_force, trial_force),
+        )?;
         let mut factors = shear_factors(shear.map(|end| end.bending));
         let mut restarted = [false; 2];
         for _ in 0..64 {
-            let projection = self
-                .surface
-                .project(trial_force, self.elastic_basic, cuts, factors)
-                .map_err(|error| {
-                    if matches!(error, SteelProjectionError::Convergence) {
-                        ElementUpdateError::SteelPlasticConvergence(error.to_string())
-                    } else {
-                        ElementUpdateError::Other(error.to_string())
-                    }
-                })?;
-            let shear =
-                self.shear
-                    .assess(self.demand_at_force(demand, trial_force, projection.force))?;
+            let projection = SteelYieldSurface::project(
+                &self.surfaces,
+                trial_force,
+                self.elastic_basic,
+                cuts,
+                factors,
+            )
+            .map_err(|error| {
+                if matches!(error, SteelProjectionError::Convergence) {
+                    ElementUpdateError::SteelPlasticConvergence(error.to_string())
+                } else {
+                    ElementUpdateError::Other(error.to_string())
+                }
+            })?;
+            let shear = SteelShear::assess_ends(
+                self.shear.each_ref(),
+                self.demand_at_force(demand, trial_force, projection.force),
+            )?;
             let target = shear_factors(shear.map(|end| end.bending));
             if factors
                 .iter()
@@ -299,8 +321,7 @@ impl SteelConcentratedBeam {
         if factors == [[1.0; 2]; 2] || !has_plastic_increment(projection) {
             return tangent;
         }
-        let [ny, mz, my] = self.surface.capacities();
-        let capacities = [ny, mz, my, mz, my];
+        let capacities = SteelYieldSurface::scales(&self.surfaces);
         for j in 0..5 {
             let k = self.elastic_basic[j][j];
             if k <= 0.0 {
@@ -374,7 +395,8 @@ impl SteelConcentratedBeam {
     ) -> Result<State, ElementUpdateError> {
         let displacement = std::array::from_fn(|i| self.history.trial.displacement[i] + du.data[i]);
         let mut plastic = self.history.committed.plastic;
-        let predictor = self.response(&displacement, loads, &plastic)?;
+        let mut flex_rotation_rad = self.history.committed.flex_rotation_rad;
+        let predictor = self.response(&displacement, loads, &plastic, &flex_rotation_rad)?;
         let demand = self.demand(&predictor, loads)?;
         let mut trial_force = std::array::from_fn(|i| {
             if self.elastic_basic[i][i] > 0.0 {
@@ -396,15 +418,22 @@ impl SteelConcentratedBeam {
             }
             end.has_plastic_rotation |= end.has_plastic_rotation_increment();
         }
+        for (rotation, increment) in flex_rotation_rad
+            .iter_mut()
+            .flatten()
+            .zip(projection.flex_rotation_increment.into_iter().flatten())
+        {
+            *rotation += increment;
+        }
         let response = if is_plastic {
-            let response = self.response(&displacement, loads, &plastic)?;
+            let response = self.response(&displacement, loads, &plastic, &flex_rotation_rad)?;
             let mut recovered = BASIC_DOFS.map(|dof| response.flex_face_force_local[dof]);
             recovered[0] -= demand.axial_compression_n[1] + predictor.flex_face_force_local[6];
-            let [ny, mz, my] = self.surface.capacities();
+
             if let Some((component, ((actual, expected), _))) = recovered
                 .iter()
                 .zip(projection.force)
-                .zip([ny, mz, my, mz, my])
+                .zip(SteelYieldSurface::scales(&self.surfaces))
                 .enumerate()
                 .find(|(_, ((actual, expected), capacity))| {
                     (*actual - expected).abs() > 1e-8 * capacity
@@ -424,6 +453,7 @@ impl SteelConcentratedBeam {
             displacement,
             loads: loads.to_vec(),
             plastic,
+            flex_rotation_rad,
             tangent,
         })
     }
@@ -501,14 +531,19 @@ impl ElementBehavior for SteelConcentratedBeam {
         let assessment = self.current_response().and_then(|response| {
             let demand = self.demand(&response, &self.history.trial.loads)?;
             let shear = demand.shear_n;
-            Ok((self.shear.assess(demand)?, shear))
+            Ok((
+                SteelShear::assess_ends(self.shear.each_ref(), demand)?,
+                shear,
+            ))
         });
         Some(match assessment {
             Ok((status, shear)) => {
                 let reduction = shear_factors(status.map(|end| end.bending));
-                let threshold_n = 64.0 * f64::EPSILON * self.surface.capacities()[0];
+
                 std::array::from_fn(|end| SteelEndShearBendingStatus {
-                    guideline_ratio: if shear[end][0].hypot(shear[end][1]) <= threshold_n {
+                    guideline_ratio: if shear[end][0].hypot(shear[end][1])
+                        <= 64.0 * f64::EPSILON * self.surfaces[end].capacities()[0]
+                    {
                         [None; 2]
                     } else {
                         status[end].guideline_ratio
@@ -592,6 +627,7 @@ impl ElementBehavior for SteelConcentratedBeam {
                 .plastic
                 .iter()
                 .flat_map(|end| end.deformation.iter().chain(&end.increment))
+                .chain(state.flex_rotation_rad.iter().flatten())
                 .chain(state.tangent.iter().flatten().flatten())
                 .any(|v| !v.is_finite())
             {
@@ -599,9 +635,14 @@ impl ElementBehavior for SteelConcentratedBeam {
                     "鋼材端集中ばねの状態が非有限です".into(),
                 ));
             }
-            self.response(&state.displacement, &state.loads, &state.plastic)
-                .and_then(|response| response.section.recover(&self.elastic.eval_sections))
-                .map_err(CheckpointError::Decode)?;
+            self.response(
+                &state.displacement,
+                &state.loads,
+                &state.plastic,
+                &state.flex_rotation_rad,
+            )
+            .and_then(|response| response.section.recover(&self.elastic.eval_sections))
+            .map_err(CheckpointError::Decode)?;
         }
         self.history = history;
         Ok(())

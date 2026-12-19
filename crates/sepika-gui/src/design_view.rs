@@ -466,10 +466,11 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
     app.result_origin_ui(ui, crate::app::references::ResultInputKey::Design, state);
     ui.collapsing("保持された検定結果の位置・根拠（履歴を含む）", |ui| {
         let recorded_model = app.calculation_snapshot(&crate::app::references::ResultInputKey::Design).ok().map(|(_, model)| model);
+        let recorded_labels = recorded_model.as_ref().map(crate::app::CheckPositionLabels::new);
         let positions = app.member_check_positions(None);
         if positions.is_empty() { ui.label("主架構検定: 未検定・結果なし。計算失敗・入力不備の理由はログで確認してください。"); }
         for (elem, position) in positions {
-            let section = recorded_model.as_ref().and_then(|model| model.element(elem).and_then(|member| member.section).and_then(|id| model.section(id))).map_or("取得不能", |section| section.name.as_str());
+            let section = recorded_labels.as_ref().and_then(|labels| labels.section_at(elem, position)).map_or_else(|| "取得不能".to_string(), |section| format!("{} (S{})", section.display_name(), section.id.0));
             if ui.button(format!("部材 #{} / ξ={position:.3} / 計算時断面 {section} / 検定比・支配条件・既存詳細", elem.0)).clicked() {
                 app.open_member_check_evidence(elem, position);
             }
@@ -646,13 +647,13 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
         .map(|r| check_view::member_rows(&r.member_checks))
         .unwrap_or_default();
     let model = &app.session.state().model;
+    let labels = crate::app::CheckPositionLabels::new(model);
     let section_of: Vec<Option<(sepika_app::ids::SectionId, String)>> = checks
         .iter()
         .map(|row| {
-            model
-                .element(row.elem)
-                .and_then(|e| e.section)
-                .and_then(|sid| model.section(sid).map(|s| (sid, s.name.clone())))
+            labels
+                .section_at(row.elem, row.pos)
+                .map(|s| (s.id, s.display_name()))
         })
         .collect();
 
@@ -691,7 +692,6 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
 
     let advisory_focus = current.and_then(|r| rc_column_ductility_section(ui, r));
 
-    let labels = crate::app::CheckPositionLabels::new(model);
     let n = checks.len();
     let mut focus = advisory_focus;
     let mut evidence = None;

@@ -61,14 +61,22 @@ impl ColumnGeometry {
             return;
         }
 
-        let h = HSection::from_shape(&section.shape);
-        let (width_ratio, width_formula) = column_width_thickness(section, h, compression_n / ny_n);
-        checks.push(member.entry(
-            ColumnWidthThickness,
-            Some(bounds),
-            Some(width_ratio),
-            width_formula,
-        ));
+        let width_passed = member
+            .variable_width(response, bounds, self.length_mm, checks)
+            .unwrap_or_else(|| {
+                let (width_ratio, width_formula) = plate_width_thickness(
+                    section,
+                    HSection::from_shape(&section.shape),
+                    compression_n / ny_n,
+                );
+                checks.push(member.entry(
+                    ColumnWidthThickness,
+                    Some(bounds),
+                    Some(width_ratio),
+                    width_formula,
+                ));
+                width_ratio <= 1.0
+            });
         let mut strength = member.entry(ColumnStrength, Some(bounds), None, "");
         let mut rotation = member.entry(ColumnPlasticRotation, Some(bounds), None, "");
         let mut add_unverified = |reason: String| {
@@ -77,7 +85,7 @@ impl ColumnGeometry {
             rotation.ends = [true; 2];
             checks.extend([strength.clone(), rotation.clone()]);
         };
-        if width_ratio > 1.0 {
+        if !width_passed {
             add_unverified("第4章の幅厚比限度を超えるため、6章の適用条件を満たしません".into());
             return;
         }
@@ -123,7 +131,12 @@ impl ColumnGeometry {
                 return;
             }
         };
-        let check = self.column_conditions(section, h, actions);
+        let surfaces = member
+            .end_sections()
+            .map_or([section.yield_surface; 2], |ends| {
+                ends.each_ref().map(|s| s.yield_surface)
+            });
+        let check = self.column_conditions(section, surfaces, actions);
         rotation.ratio = check.rotation_ratio;
         rotation.detail = check.rotation_detail.into();
         rotation.ends = [check.rotation_ratio.is_none_or(|r| r > 1.0); 2];
@@ -162,7 +175,7 @@ impl ColumnGeometry {
     fn column_conditions(
         &self,
         section: &Section,
-        h: Option<HSection>,
+        surfaces: [SteelYieldSurface; 2],
         actions: Actions,
     ) -> ColumnConditions {
         let [ny_n, mp_strong_nmm, mp_weak_nmm] = section.yield_surface.capacities();
@@ -180,7 +193,8 @@ impl ColumnGeometry {
             .zip(actions.moments_nmm)
             .filter_map(|(r, m)| (m != 0.0).then_some(r))
             .fold(0.0, f64::max);
-        let section_utilization = section_utilization(section.yield_surface, actions, 1.0);
+        let h = HSection::from_shape(&section.shape);
+        let section_utilization = section_utilization(surfaces, actions, 1.0);
         if strong_nmm == 0.0 && weak_nmm == 0.0 {
             return ColumnConditions {
                 rotation_ratio: Some(0.0),
@@ -220,7 +234,7 @@ impl ColumnGeometry {
                                 + 0.85 * phi_weak * ratio(weak_nmm, mp_weak_nmm))
                             .min(f64::MAX),
                             [ratio(strong_nmm, mcr_nmm), ratio(weak_nmm, mpc_weak_nmm)],
-                            section.yield_surface,
+                            surfaces,
                             actions,
                             "式(6.2.12.a)〜(6.2.12.c)、H形二軸曲げ",
                         )
@@ -329,7 +343,7 @@ impl ColumnGeometry {
                         ratio(strong_nmm, mpc_strong_nmm),
                         ratio(weak_nmm, mpc_weak_nmm),
                     ],
-                    section.yield_surface,
+                    surfaces,
                     actions,
                     "式(6.2.4.a)〜(6.2.4.d)、中空断面",
                 );
@@ -443,30 +457,6 @@ fn ideal_buckling_conditions(model: &Model, elem: &ElementData) -> Option<(f64, 
     None
 }
 
-fn column_width_thickness(section: &Section, h: Option<HSection>, n: f64) -> (f64, &'static str) {
-    if let Some(h) = h {
-        return h.individual_width_thickness(section, n);
-    }
-    let fy_over_e = section.fy_mpa / section.e_mpa;
-    match section.shape {
-        SectionShape::SteelBox {
-            height,
-            width,
-            thick,
-            horizontal_thick,
-            ..
-        } => (
-            (height / thick).max(width / horizontal_thick) * fy_over_e.sqrt(),
-            "式(4.2.7)、矩形中空断面の各板要素",
-        ),
-        SectionShape::SteelPipe { outer_dia, thick } => (
-            outer_dia / thick * fy_over_e / 0.057,
-            "式(4.2.8)、円形中空断面",
-        ),
-        _ => unreachable!("鋼柱の対象断面を確認済み"),
-    }
-}
-
 fn amplification(eta: f64, kappa: f64) -> f64 {
     if eta <= 0.25 * (1.0 + kappa) {
         1.0
@@ -492,7 +482,7 @@ fn linear_interaction(
     axial_term: f64,
     bending_term: f64,
     individual_bending: [f64; 2],
-    surface: SteelYieldSurface,
+    surfaces: [SteelYieldSurface; 2],
     actions: Actions,
     formula: &'static str,
 ) -> (f64, bool, &'static str) {
@@ -507,22 +497,23 @@ fn linear_interaction(
     ]
     .into_iter()
     .fold(0.0, f64::max);
-    let strength_precedes = axial_term >= 1.0 || at_member_limit(surface, actions, relative);
+    let strength_precedes = axial_term >= 1.0 || at_member_limit(surfaces, actions, relative);
     (utilization, !strength_precedes, formula)
 }
 
-fn at_member_limit(surface: SteelYieldSurface, actions: Actions, relative: f64) -> bool {
+fn at_member_limit(surfaces: [SteelYieldSurface; 2], actions: Actions, relative: f64) -> bool {
     if relative == 0.0 {
         return false;
     }
-    section_utilization(surface, actions, relative) < 1.0 - 1e-12
+    section_utilization(surfaces, actions, relative) < 1.0 - 1e-12
 }
 
-fn section_utilization(surface: SteelYieldSurface, actions: Actions, divisor: f64) -> f64 {
+fn section_utilization(surfaces: [SteelYieldSurface; 2], actions: Actions, divisor: f64) -> f64 {
     actions
         .end_moments_nmm
         .into_iter()
-        .map(|[strong, weak]| {
+        .zip(surfaces)
+        .map(|([strong, weak], surface)| {
             surface.utilization(
                 [-actions.compression_n, strong / divisor, weak / divisor],
                 [1.0; 2],
@@ -583,6 +574,37 @@ mod tests {
     }
 
     #[test]
+    fn 柱の座屈細長比を変えずに各端の軸力曲げ相関を評価する() {
+        let center = section(
+            SectionShape::SteelPipe {
+                outer_dia: 200.,
+                thick: 8.,
+            },
+            235.,
+        );
+        let weak = section(
+            SectionShape::SteelPipe {
+                outer_dia: 160.,
+                thick: 6.,
+            },
+            325.,
+        )
+        .yield_surface;
+        let column = example_column(2500.);
+        let actions = Actions {
+            compression_n: 50_000.,
+            moments_nmm: [37_015_680., 0.],
+            end_moments_nmm: [[37_015_680., 0.], [-18_507_840., 0.]],
+            kappa: [0.5, 0.],
+        };
+        let i = column.column_conditions(&center, [weak, center.yield_surface], actions);
+        let j = column.column_conditions(&center, [center.yield_surface, weak], actions);
+        assert_eq!(i.rotation_ratio, j.rotation_ratio);
+        assert!((i.strength.unwrap().0 - 0.8).abs() < 1e-8);
+        assert!((j.strength.unwrap().0 - 37_015_680. / 69_344_426.666_667).abs() < 1e-8);
+    }
+
+    #[test]
     fn chapter_6_h_example_accepts_strong_axis_plastic_rotation() {
         let section = h_example();
         let [ny_n, mp_nmm, _] = section.yield_surface.capacities();
@@ -593,8 +615,7 @@ mod tests {
             end_moments_nmm: [[0.5 * mp_nmm, 0.0], [-mp_nmm / 3.0, 0.0]],
             kappa: [2.0 / 3.0, 0.0],
         };
-        let check =
-            column.column_conditions(&section, HSection::from_shape(&section.shape), actions);
+        let check = column.column_conditions(&section, [section.yield_surface; 2], actions);
         let (_, plastic_precedes, formula) = check.strength.unwrap();
         assert!(plastic_precedes);
         assert!(formula.contains("(6.2.5.a)"));
@@ -624,7 +645,7 @@ mod tests {
             end_moments_nmm: [[0.5 * mp_nmm, 0.0], [-mp_nmm / 3.0, 0.0]],
             kappa: [2.0 / 3.0, 0.0],
         };
-        let check = column.column_conditions(&section, None, actions);
+        let check = column.column_conditions(&section, [section.yield_surface; 2], actions);
         assert!(check.strength.unwrap().1);
         assert!((check.rotation_ratio.unwrap() - 0.3576).abs() < 0.005);
         assert!((column.global_buckling_n(&section).unwrap() / ny_n - 0.77).abs() < 0.005);
@@ -651,7 +672,7 @@ mod tests {
             end_moments_nmm: [[0.5 * mp_nmm, 0.0], [0.0; 2]],
             kappa: [0.0; 2],
         };
-        let check = column.column_conditions(&section, None, actions);
+        let check = column.column_conditions(&section, [section.yield_surface; 2], actions);
         let (utilization, plastic_precedes, formula) = check.strength.unwrap();
         assert!(!plastic_precedes);
         assert!(formula.contains("(6.2.4.a)"));
@@ -673,8 +694,7 @@ mod tests {
             ],
             kappa: [2.0 / 3.0, 0.0],
         };
-        let check =
-            column.column_conditions(&section, HSection::from_shape(&section.shape), actions);
+        let check = column.column_conditions(&section, [section.yield_surface; 2], actions);
         let (utilization, _, formula) = check.strength.unwrap();
         assert!(formula.contains("(6.2.12.a)"));
         assert!((utilization - 0.9944).abs() < 0.001);
@@ -692,8 +712,7 @@ mod tests {
             end_moments_nmm: [[0.0, 0.5 * mp_nmm], [0.0; 2]],
             kappa: [0.0; 2],
         };
-        let check =
-            column.column_conditions(&section, HSection::from_shape(&section.shape), actions);
+        let check = column.column_conditions(&section, [section.yield_surface; 2], actions);
         assert!(check.strength.unwrap().2.contains("(6.2.11.a)"));
         assert!((check.rotation_ratio.unwrap() - 2.094_816_435_103_546).abs() < 1e-10);
     }
@@ -709,8 +728,7 @@ mod tests {
             end_moments_nmm: [[0.5 * mp_nmm, 0.0], [0.0; 2]],
             kappa: [0.0; 2],
         };
-        let check =
-            column.column_conditions(&section, HSection::from_shape(&section.shape), actions);
+        let check = column.column_conditions(&section, [section.yield_surface; 2], actions);
         let (utilization, plastic_precedes, formula) = check.strength.unwrap();
         assert!(!plastic_precedes);
         assert!(formula.contains("(6.2.9)"));
