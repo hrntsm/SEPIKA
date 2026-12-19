@@ -493,7 +493,7 @@ impl App {
             let mut notices = Vec::new();
             for (index, key) in targets {
                 let verification = self
-                    .verified_response(&key, &[])
+                    .restored_response(&key)
                     .map(|r| sepika_design_jp::design_load::saved_steel_beam_errors(model, &r));
                 let bundle = self.core.scoped.results.as_mut().unwrap();
                 let frame = match index {

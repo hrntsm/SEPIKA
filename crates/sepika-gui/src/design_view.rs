@@ -428,10 +428,13 @@ fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
 }
 
 pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
+    design_table_with_input(ui, app, app.require_design_input());
+}
+
+pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: Result<(), String>) {
     use crate::table_util::Col;
 
     live_load_reduction_section(ui, app);
-    let state = app.require_design_input();
     let valid = state.is_ok();
     if valid {
         combination_summary(ui, app);

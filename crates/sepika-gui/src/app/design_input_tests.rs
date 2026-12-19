@@ -255,7 +255,7 @@ fn design602_actual_table_hides_old_ratios_after_th() {
                 )),
                 ..Default::default()
             },
-            |ui| crate::design_view::design_table(ui, app),
+            |ui| app.design_tab_panel(ui),
         )
         .shapes
         .iter()
@@ -266,6 +266,7 @@ fn design602_actual_table_hides_old_ratios_after_th() {
         .collect::<Vec<_>>()
     };
     let text = labels(&mut app);
+    assert!(text.iter().any(|cell| cell.starts_with("許容応力度: 長期")));
     assert!(text.iter().any(|cell| cell == "0.8000"), "{text:?}");
     for name in ["i端 (ξ=0.000)", "中央 (ξ=0.500)", "j端 (ξ=1.000)"] {
         assert!(text.iter().any(|cell| cell == name), "{text:?}");
@@ -278,6 +279,11 @@ fn design602_actual_table_hides_old_ratios_after_th() {
         .iter()
         .any(|text| text.split_whitespace().any(|part| part == "0.8000")));
     assert!(text.iter().any(|text| text.contains("要再計算")));
+    assert!(text.iter().any(|cell| cell == "許容応力度: 未判定"));
+    app.run_linear_static(LoadCaseId(0));
+    let text = labels(&mut app);
+    assert!(text.iter().any(|cell| cell.starts_with("許容応力度: 長期")));
+    assert!(text.iter().any(|cell| cell == "1.2085"), "{text:?}");
 }
 
 #[test]

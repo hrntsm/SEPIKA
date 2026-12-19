@@ -154,7 +154,7 @@ impl App {
             .state()
             .scoped
             .last_static);
-        let mut selected_result: Option<StaticKey> = None;
+        let mut design_input = None;
         ui.horizontal(|ui| {
             let sel_table = self.ui.view.design_view == DesignView::Table;
             let sel_ult = self.ui.view.design_view == DesignView::Ultimate;
@@ -189,7 +189,7 @@ impl App {
                                 .selectable_label(current_key == Some(*opt_key), label)
                                 .clicked()
                             {
-                                selected_result = Some(*opt_key);
+                                self.select_displayed_result(*opt_key);
                             }
                         }
                     });
@@ -205,8 +205,9 @@ impl App {
                     .find(|(k, _)| Some(*k) == checked)
                     .map_or("未選択", |(_, s)| s.as_str());
                 ui.label(format!("検定詳細: {label}"));
-                match self.selected_design_load_state() {
-                    Ok(state) => {
+                let input = self.design_input_with_load_state();
+                match &input {
+                    Ok(Some(state)) => {
                         let term = match state.duration {
                             sepika_app::design::LoadDuration::Long => "長期",
                             sepika_app::design::LoadDuration::Short => "短期",
@@ -218,18 +219,20 @@ impl App {
                         };
                         ui.label(format!("許容応力度: {term} / {scope}"));
                     }
-                    Err(reason) => {
-                        ui.label("許容応力度: 未判定").on_hover_text(reason);
+                    _ => {
+                        ui.label("許容応力度: 未判定")
+                            .on_hover_text("検定の荷重状態が未判定です");
                     }
                 }
+                design_input = Some(input.map(|_| ()));
             }
         });
-        if let Some(key) = selected_result {
-            self.select_displayed_result(key);
-        }
         ui.separator();
         match self.ui.view.design_view {
-            DesignView::Table => crate::design_view::design_table(ui, self),
+            DesignView::Table => {
+                let state = design_input.unwrap_or_else(|| self.require_design_input());
+                crate::design_view::design_table_with_input(ui, self, state);
+            }
             DesignView::Ultimate => crate::ultimate_view::ultimate_table(ui, self),
             DesignView::MnSurface => crate::mn_view::mn_surface_panel(ui, self),
         }
