@@ -1,7 +1,7 @@
 use super::beam::{BeamElement, MemberForces};
 use super::rigid_arm;
 use super::steel_shear::{SteelShear, SteelShearBending, SteelShearDemand};
-use super::steel_yield::{SteelProjection, SteelProjectionError, SteelYieldSurface};
+use super::steel_yield::{SteelCut, SteelProjection, SteelProjectionError, SteelYieldSurface};
 use crate::behavior::{
     downcast_snapshot, node_global_dofs, validate_trial_increment, CheckpointError, Ctx,
     ElementBehavior, ElementUpdateError, LoadedFrameResponse, LocalMat, LocalVec, MassOption,
@@ -39,7 +39,7 @@ pub(crate) struct SteelConcentratedBeam {
     shear: SteelShear,
     elastic_flex: LocalMat,
     elastic_basic: [[f64; 5]; 5],
-    length_mm: f64,
+    lengths_mm: [f64; 2],
     history: History,
 }
 
@@ -64,8 +64,7 @@ impl SteelConcentratedBeam {
     ) -> Result<Self, String> {
         let elastic = BeamElement::try_new(data, model)?;
         elastic.validate_stiffness()?;
-        let (li_mm, lj_mm) = elastic.rigid_lengths();
-        let length_mm = elastic.length - li_mm - lj_mm;
+        let lengths_mm = elastic.flex_lengths_mm();
         let elastic_flex = elastic.local_stiffness_flex();
         let [i, j] = elastic.end_cond.map(|end| match end {
             EndCondition::Fixed => true,
@@ -89,7 +88,7 @@ impl SteelConcentratedBeam {
                 .ok_or("鋼材端のせん断照査を構成できません")?,
             elastic_flex,
             elastic_basic,
-            length_mm,
+            lengths_mm,
             history: History::default(),
         })
     }
@@ -100,14 +99,16 @@ impl SteelConcentratedBeam {
         loads: &[MemberLoad],
         plastic: &[SteelEndPlasticState; 2],
     ) -> Result<LoadedFrameResponse, String> {
-        let (li_mm, lj_mm) = self.elastic.rigid_lengths();
         let mut plastic_flex = [0.0; 12];
         plastic_flex[6] = plastic[0].deformation[0] + plastic[1].deformation[0];
         for end in 0..2 {
             plastic_flex[6 * end + 5] = plastic[end].deformation[1];
             plastic_flex[6 * end + 4] = plastic[end].deformation[2];
         }
-        let plastic_node = rigid_arm::to_flex_disp(&plastic_flex, -li_mm, -lj_mm);
+        let plastic_node = rigid_arm::to_flex_disp_by_axis(
+            &plastic_flex,
+            rigid_arm::inverse(self.elastic.bending_arms_mm()),
+        );
         let plastic_global = self.elastic.axis.rotate_to_global(&plastic_node);
         let elastic_global: [f64; 12] =
             std::array::from_fn(|i| displacement[i] - plastic_global[i]);
@@ -120,8 +121,9 @@ impl SteelConcentratedBeam {
     }
 
     fn has_constant_shear(&self, loads: &[MemberLoad]) -> bool {
-        let (i_mm, lj_mm) = self.elastic.rigid_lengths();
-        let j_mm = self.elastic.length - lj_mm;
+        let [y, z] = self.elastic.bending_arms_mm();
+        let i_mm = y[0].min(z[0]);
+        let j_mm = self.elastic.length - y[1].min(z[1]);
         loads.iter().all(|load| match load.kind {
             MemberLoadKind::Point { a, p } => p == 0.0 || a <= i_mm || a >= j_mm,
             MemberLoadKind::Distributed { a, b, w1, w2 } => {
@@ -142,13 +144,61 @@ impl SteelConcentratedBeam {
             axial_compression_n: [f[0] + i[0], -f[6] - j[0]],
             moments_nmm: [[-f[5], -f[4]], [f[11], f[10]]],
             shear_n: [[f[1] + i[1], f[2] + i[2]], [-f[7] - j[1], -f[8] - j[2]]],
-            flexible_length_mm: self.length_mm,
+            flexible_length_mm: self.lengths_mm,
             constant_shear: self.has_constant_shear(loads),
         })
     }
 
+    fn yield_sections(
+        &self,
+        response: &LoadedFrameResponse,
+        trial: [f64; 5],
+        demand: &SteelShearDemand,
+    ) -> Result<SmallVec<[SteelCut; 4]>, String> {
+        let arms = self.elastic.bending_arms_mm();
+        let mut cuts = SmallVec::new();
+        for end in 0..2 {
+            let [y, z] = arms.map(|a| a[end]);
+            if arms[0] == arms[1] {
+                cuts.push(SteelCut::face(
+                    end,
+                    -demand.axial_compression_n[end] - trial[0],
+                ));
+                continue;
+            }
+            let sign = if end == 0 { -1. } else { 1. };
+            for arm in [y, z].into_iter().take(if y == z { 1 } else { 2 }) {
+                let x_mm = if end == 0 {
+                    arm
+                } else {
+                    self.elastic.length - arm
+                };
+                let [n, _, _, _, my, mz] =
+                    response
+                        .section
+                        .at_section_face_mm(x_mm, self.elastic.length, end == 0)?;
+                let mut cut = SteelCut::face(end, n? - trial[0]);
+                for (axis, moment) in [mz?, my?].into_iter().enumerate() {
+                    let distance = arm - arms[axis][end];
+                    let row = &mut cut.map[1 + axis];
+                    if distance < 0. || distance > self.lengths_mm[axis] {
+                        *row = [0.; 5];
+                    } else if distance > 0. {
+                        let t = distance / self.lengths_mm[axis];
+                        row[1 + axis + 2 * end] = 1. - t;
+                        row[1 + axis + 2 * (1 - end)] = -t;
+                        cut.offset[1 + axis] = sign * moment - cut.at(trial)[1 + axis];
+                    }
+                }
+                cuts.push(cut);
+            }
+        }
+        Ok(cuts)
+    }
+
     fn project(
         &self,
+        cuts: &[SteelCut],
         trial_force: [f64; 5],
         demand: &SteelShearDemand,
     ) -> Result<(SteelProjection, [[f64; 2]; 2]), ElementUpdateError> {
@@ -157,14 +207,10 @@ impl SteelConcentratedBeam {
             .assess(self.demand_at_force(demand, trial_force, trial_force))?;
         let mut factors = shear_factors(shear.map(|end| end.bending));
         let mut restarted = [false; 2];
-        let axial_offsets_n = [
-            demand.axial_compression_n[1] - demand.axial_compression_n[0],
-            0.0,
-        ];
         for _ in 0..64 {
             let projection = self
                 .surface
-                .project(trial_force, self.elastic_basic, axial_offsets_n, factors)
+                .project(trial_force, self.elastic_basic, cuts, factors)
                 .map_err(|error| {
                     if matches!(error, SteelProjectionError::Convergence) {
                         ElementUpdateError::SteelPlasticConvergence(error.to_string())
@@ -227,8 +273,8 @@ impl SteelConcentratedBeam {
     ) -> SteelShearDemand {
         let delta: [f64; 5] = std::array::from_fn(|i| force[i] - trial_force[i]);
         let dq_n = [
-            (delta[1] + delta[3]) / self.length_mm,
-            -(delta[2] + delta[4]) / self.length_mm,
+            (delta[1] + delta[3]) / self.lengths_mm[0],
+            -(delta[2] + delta[4]) / self.lengths_mm[1],
         ];
         SteelShearDemand {
             axial_compression_n: demand.axial_compression_n.map(|n| n - delta[0]),
@@ -243,6 +289,7 @@ impl SteelConcentratedBeam {
 
     fn shear_coupled_tangent(
         &self,
+        cuts: &[SteelCut],
         trial_force: [f64; 5],
         demand: &SteelShearDemand,
         projection: &SteelProjection,
@@ -264,7 +311,7 @@ impl SteelConcentratedBeam {
                 let force =
                     std::array::from_fn(|i| trial_force[i] + side * self.elastic_basic[i][j]);
                 let perturbed = self.demand_at_force(demand, trial_force, force);
-                self.project(force, &perturbed)
+                self.project(cuts, force, &perturbed)
             });
             // 適用条件の境界をまたぐ差分を接線にすると不連続量を剛性に含めてしまう。
             if let [Ok((plus, plus_factors)), Ok((minus, minus_factors))] = difference {
@@ -290,11 +337,12 @@ impl SteelConcentratedBeam {
         for (row, &dof) in BASIC_DOFS.iter().enumerate() {
             b[row][dof] = 1.0;
         }
-        let inv_l = 1.0 / self.length_mm;
+        let inv_l = 1.0 / self.lengths_mm[0];
         for row in [1, 3] {
             b[row][1] = inv_l;
             b[row][7] = -inv_l;
         }
+        let inv_l = 1.0 / self.lengths_mm[1];
         for row in [2, 4] {
             b[row][2] = -inv_l;
             b[row][8] = inv_l;
@@ -313,10 +361,10 @@ impl SteelConcentratedBeam {
                 flex.set(i, j, self.elastic_flex.get(i, j));
             }
         }
-        let (li_mm, lj_mm) = self.elastic.rigid_lengths();
+
         self.elastic
             .axis
-            .to_global(&rigid_arm::transform_stiffness(&flex, li_mm, lj_mm))
+            .to_global(&self.elastic.transform_flex_stiffness(&flex))
     }
 
     fn update_trial(
@@ -336,10 +384,11 @@ impl SteelConcentratedBeam {
             }
         });
         trial_force[0] = -demand.axial_compression_n[1];
-        let (projection, factors) = self.project(trial_force, &demand)?;
+        let cuts = self.yield_sections(&predictor, trial_force, &demand)?;
+        let (projection, factors) = self.project(&cuts, trial_force, &demand)?;
         let is_plastic = has_plastic_increment(&projection);
         let tangent = is_plastic
-            .then(|| self.shear_coupled_tangent(trial_force, &demand, &projection, factors));
+            .then(|| self.shear_coupled_tangent(&cuts, trial_force, &demand, &projection, factors));
         for (end, increment) in plastic.iter_mut().zip(projection.plastic_increment) {
             end.increment = increment;
             for (total, delta) in end.deformation.iter_mut().zip(increment) {

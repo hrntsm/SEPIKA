@@ -267,12 +267,13 @@ pub(crate) fn build_shear_yield_thresholds(model: &Model) -> Vec<ShearThreshold>
             };
             let (as_y, as_z) = sec.map(|s| (s.as_y, s.as_z)).unwrap_or((0.0, 0.0));
             let raw_length = elem_length(model, elem).unwrap_or(0.0);
-            let clear_span = model
-                .analysis_rigid_zone(elem)
-                .flexible_length_from(raw_length);
+            let [ly, lz] = sepika_element::frame::rigid_arm::flexible_lengths_mm(
+                &model.analysis_rigid_zone(elem),
+                raw_length,
+            );
             ShearThreshold {
-                y: build_dir_threshold(as_z, mats, sec, ShearDir::Y, clear_span),
-                z: build_dir_threshold(as_y, mats, sec, ShearDir::Z, clear_span),
+                y: build_dir_threshold(as_z, mats, sec, ShearDir::Y, ly),
+                z: build_dir_threshold(as_y, mats, sec, ShearDir::Z, lz),
             }
         })
         .collect()

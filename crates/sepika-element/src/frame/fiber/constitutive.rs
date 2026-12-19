@@ -1,29 +1,36 @@
-use super::{FiberBeam, GaussPoint, HingeState, HINGE_SIGN, HINGE_SLOTS};
+use super::{FiberBeam, GaussPoint, HingeState, Station, HINGE_SLOTS};
 use crate::behavior::{ElementUpdateError, LocalMat};
 use sepika_math::dense_lu::CheckedDenseLu;
 
 impl HingeState {
-    pub(super) fn new(lp: f64, k_el: LocalMat, points: &[GaussPoint]) -> Self {
+    pub(super) fn new(
+        lp_mm: [f64; 2],
+        k_el: LocalMat,
+        points: &[GaussPoint],
+        stations: Vec<Station>,
+    ) -> Self {
+        let n = points.len() * 3;
         Self {
-            lp,
+            lp_mm,
             k_el,
-            d0: std::array::from_fn(|end| points[end].cached_stiff),
-            trial_eta: [0.0; 6],
-            committed_eta: [0.0; 6],
-            trial_plastic: [0.0; 6],
-            committed_plastic: [0.0; 6],
+            stations,
+            d0: points.iter().map(|p| p.cached_stiff).collect(),
+            trial_eta: vec![0.; n],
+            committed_eta: vec![0.; n],
+            trial_plastic: vec![0.; n],
+            committed_plastic: vec![0.; n],
         }
     }
 }
 
 struct SectionTrial {
-    force: [f64; 6],
-    plastic: [f64; 6],
-    plastic_derivative: [f64; 36],
-    jacobian: [f64; 36],
-    residual: [f64; 6],
+    force: Vec<f64>,
+    plastic: Vec<f64>,
+    plastic_derivative: Vec<f64>,
+    jacobian: Vec<f64>,
+    residual: Vec<f64>,
     normalized_residual: f64,
-    scales: [f64; 6],
+    scales: Vec<f64>,
 }
 
 impl GaussPoint {
@@ -101,20 +108,16 @@ impl FiberBeam {
         Ok(())
     }
 
-    fn update_hinge_trial_sections(&mut self, eta: &[f64; 6]) -> Result<(), ElementUpdateError> {
+    fn update_hinge_trial_sections(&mut self, eta: &[f64]) -> Result<(), ElementUpdateError> {
         for (end, gp) in self.gauss_points.iter_mut().enumerate() {
             let eta = &eta[end * 3..end * 3 + 3];
-            gp.update_trial(eta, end)?;
+            gp.update_trial(eta, self.hinge.stations[end].end)?;
         }
         Ok(())
     }
 
     pub(super) fn hinge_uhat(h: &HingeState, u: &[f64; 12]) -> [f64; 12] {
-        let mut uhat = *u;
-        for a in 0..6 {
-            uhat[HINGE_SLOTS[a]] -= HINGE_SIGN[a] * h.trial_plastic[a];
-        }
-        uhat
+        h.elastic_displacement(u, &h.trial_plastic)
     }
 
     pub(super) fn hinge_internal_force(h: &HingeState, u: &[f64; 12]) -> [f64; 12] {
@@ -122,86 +125,81 @@ impl FiberBeam {
         std::array::from_fn(|i| (0..12).map(|j| h.k_el.get(i, j) * uhat[j]).sum())
     }
 
-    fn hinge_section_system(&self, eta: &[f64; 6], u: &[f64; 12]) -> Result<SectionTrial, String> {
+    fn hinge_section_system(&self, eta: &[f64], u: &[f64; 12]) -> Result<SectionTrial, String> {
         let h = &self.hinge;
+        let n = eta.len();
         let mut result = SectionTrial {
-            force: [0.0; 6],
-            plastic: [0.0; 6],
-            plastic_derivative: [0.0; 36],
-            jacobian: [0.0; 36],
-            residual: [0.0; 6],
+            force: vec![0.; n],
+            plastic: vec![0.; n],
+            plastic_derivative: vec![0.; n * n],
+            jacobian: vec![0.; n * n],
+            residual: vec![0.; n],
             normalized_residual: 0.0,
-            scales: [1.0; 6],
+            scales: vec![1.; n],
         };
-        for end in 0..2 {
+        for (end, station) in h.stations.iter().enumerate() {
             let gp = &self.gauss_points[end];
-            let (scales, lu) = Self::section_lu(&h.d0[end])
-                .map_err(|error| format!("内側端{end}の初期断面剛性: {error}"))?;
+            let d0 = station.restrict(h.d0[end], h.d0[end]);
+            let d = station.restrict(gp.cached_stiff, d0);
+            let (scales, lu) = Self::section_lu(&d0)
+                .map_err(|error| format!("積分点{end}の初期断面剛性: {error}"))?;
             let force: [f64; 3] = std::array::from_fn(|a| gp.cached_force[a] / scales[a]);
             let elastic = lu
                 .solve(&force, 1)
                 .map_err(|error| format!("内側端{end}の弾性変形控除: {error}"))?;
             let tangent: Vec<f64> = (0..9)
-                .map(|i| gp.cached_stiff[i / 3][i % 3] / scales[i / 3] / scales[i % 3])
+                .map(|i| d[i / 3][i % 3] / scales[i / 3] / scales[i % 3])
                 .collect();
             let elastic_derivative = lu
                 .solve(&tangent, 3)
                 .map_err(|error| format!("内側端{end}の断面接線: {error}"))?;
             for a in 0..3 {
                 let row = end * 3 + a;
+                if !station.active[a] {
+                    result.force[row] = eta[row] * d0[a][a];
+                    result.jacobian[row * n + row] = d0[a][a];
+                    continue;
+                }
                 result.force[row] = gp.cached_force[a];
-                result.plastic[row] = h.lp * (eta[row] - elastic[a] / scales[a]);
+                result.plastic[row] = station.weight_mm * (eta[row] - elastic[a] / scales[a]);
                 for b in 0..3 {
                     let col = end * 3 + b;
-                    result.plastic_derivative[row * 6 + col] = h.lp
+                    result.plastic_derivative[row * n + col] = station.weight_mm
                         * (f64::from(a == b)
                             - elastic_derivative[a * 3 + b] * scales[b] / scales[a]);
-                    result.jacobian[row * 6 + col] = gp.cached_stiff[a][b];
+                    result.jacobian[row * n + col] = d[a][b];
                 }
             }
         }
-        let mut uhat = *u;
-        for a in 0..6 {
-            uhat[HINGE_SLOTS[a]] -= HINGE_SIGN[a] * result.plastic[a];
-        }
-        let qf = self
-            .member_load_state
-            .trial_load_map
-            .as_ref()
-            .map(|map| *map.flex_load())
-            .unwrap_or([0.0; 12]);
-        for a in 0..6 {
-            let demand: f64 = (0..12)
-                .map(|j| HINGE_SIGN[a] * h.k_el.get(HINGE_SLOTS[a], j) * uhat[j])
-                .sum::<f64>()
-                - HINGE_SIGN[a] * qf[HINGE_SLOTS[a]];
+        let uhat = h.elastic_displacement(u, &result.plastic);
+        let loads = self.station_loads()?;
+        let pk = h.projected_stiffness();
+        for a in 0..n {
+            let demand = pk[a].iter().zip(uhat).map(|(k, u)| k * u).sum::<f64>() + loads[a];
             result.residual[a] = result.force[a] - demand;
-            let gp = &self.gauss_points[a / 3];
-            let section_scale = gp.force_scale(a % 3);
-            let demand_scale: f64 = (0..12)
-                .map(|j| (h.k_el.get(HINGE_SLOTS[a], j) * uhat[j]).abs())
-                .sum();
+            let section_scale = self.gauss_points[a / 3].force_scale(a % 3);
+            let demand_scale: f64 = pk[a].iter().zip(uhat).map(|(k, u)| (k * u).abs()).sum();
             if !section_scale.is_finite() || !demand_scale.is_finite() {
                 return Err("内側断面釣合いの残差尺度が非有限です".into());
             }
-            let scale = result.force[a]
+            result.scales[a] = result.force[a]
                 .abs()
                 .max(demand.abs())
                 .max(section_scale)
                 .max(demand_scale)
-                .max(qf[HINGE_SLOTS[a]].abs());
-            result.scales[a] = scale;
-            for b in 0..6 {
-                for c in 0..6 {
-                    result.jacobian[a * 6 + b] += HINGE_SIGN[a]
-                        * HINGE_SIGN[c]
-                        * h.k_el.get(HINGE_SLOTS[a], HINGE_SLOTS[c])
-                        * result.plastic_derivative[c * 6 + b];
+                .max(loads[a].abs());
+            for (point, station) in h.stations.iter().enumerate() {
+                for c in 0..3 {
+                    let kc = station.project(c, &pk[a]);
+                    let row = point * 3 + c;
+                    for b in point * 3..point * 3 + 3 {
+                        result.jacobian[a * n + b] += kc * result.plastic_derivative[row * n + b];
+                    }
                 }
             }
         }
         let stiffness_scales = self.hinge_scales();
-        let force_scale = (0..6)
+        let force_scale = (0..n)
             .map(|a| result.scales[a] / stiffness_scales[a])
             .fold(0.0, f64::max);
         for (a, stiffness_scale) in stiffness_scales.into_iter().enumerate() {
@@ -214,7 +212,7 @@ impl FiberBeam {
             let scale = if self
                 .releases
                 .iter()
-                .any(|release| release.dof == HINGE_SLOTS[a])
+                .any(|release| release.dof == HINGE_SLOTS[3 * h.stations[a / 3].end + a % 3])
             {
                 scale.min(result.scales[a].max(1.0))
             } else {
@@ -243,22 +241,26 @@ impl FiberBeam {
         Ok(result)
     }
 
-    fn hinge_scales(&self) -> [f64; 6] {
-        let h = &self.hinge;
-        std::array::from_fn(|a| h.d0[a / 3][a % 3][a % 3].abs().sqrt())
+    fn hinge_scales(&self) -> Vec<f64> {
+        self.hinge
+            .d0
+            .iter()
+            .flat_map(|d| (0..3).map(|a| d[a][a].abs().sqrt()))
+            .collect()
     }
 
     pub(super) fn solve_hinges(&mut self, u: &[f64; 12]) -> Result<(), ElementUpdateError> {
-        let mut eta = self.hinge.trial_eta;
+        let mut eta = self.hinge.trial_eta.clone();
+        let n = eta.len();
         let mut compression_limit = None;
         for iteration in 0..80 {
             self.update_hinge_trial_sections(&eta)?;
             let response = self.hinge_section_system(&eta, u)?;
             let scales = self.hinge_scales();
-            let normalized_jacobian: Vec<f64> = (0..36)
-                .map(|i| response.jacobian[i] / scales[i / 6] / scales[i % 6])
+            let normalized_jacobian: Vec<f64> = (0..n * n)
+                .map(|i| response.jacobian[i] / scales[i / n] / scales[i % n])
                 .collect();
-            let lu = CheckedDenseLu::factorize(&normalized_jacobian, 6).map_err(|error| {
+            let lu = CheckedDenseLu::factorize(&normalized_jacobian, n).map_err(|error| {
                 format!(
                     "内側断面釣合いのJacobian: {error}; iteration={iteration}, residual={:?}",
                     response.residual
@@ -272,20 +274,22 @@ impl FiberBeam {
             }
             let correction = lu
                 .solve(
-                    &(0..6)
+                    &(0..n)
                         .map(|i| response.residual[i] / scales[i])
                         .collect::<Vec<_>>(),
                     1,
                 )
                 .map_err(|error| format!("内側断面釣合いの増分: {error}"))?;
-            let merit: f64 = (0..6)
+            let merit: f64 = (0..n)
                 .map(|a| (response.residual[a] / response.scales[a]).powi(2))
                 .sum();
             let mut accepted = false;
             let mut full_step_limit = false;
             let mut step = 1.0;
             for _ in 0..30 {
-                let candidate = std::array::from_fn(|a| eta[a] - step * correction[a] / scales[a]);
+                let candidate: Vec<_> = (0..n)
+                    .map(|a| eta[a] - step * correction[a] / scales[a])
+                    .collect();
                 match self.update_hinge_trial_sections(&candidate) {
                     Ok(()) => {}
                     Err(error @ ElementUpdateError::ConcreteCompressionLimit(_)) => {
@@ -297,7 +301,7 @@ impl FiberBeam {
                     Err(error) => return Err(error),
                 }
                 if let Ok(trial) = self.hinge_section_system(&candidate, u) {
-                    let trial_merit: f64 = (0..6)
+                    let trial_merit: f64 = (0..n)
                         .map(|a| (trial.residual[a] / response.scales[a]).powi(2))
                         .sum();
                     if trial_merit < merit {
@@ -313,7 +317,9 @@ impl FiberBeam {
                     return Err(compression_limit.expect("圧縮ひずみの適用範囲超過"));
                 }
                 // 応力が不連続に変わるひび割れ境界では、残差単調減少だけを要求すると別の材料分岐へ進めない。
-                eta = std::array::from_fn(|a| eta[a] - correction[a] / scales[a]);
+                for a in 0..n {
+                    eta[a] -= correction[a] / scales[a];
+                }
             }
             if iteration == 79 {
                 if let Some(error) = compression_limit {
@@ -332,18 +338,17 @@ impl FiberBeam {
     pub(super) fn hinge_tangent(&self, h: &HingeState) -> Result<LocalMat, String> {
         let u = self.elem_disp(&self.flex_disp());
         let response = self.hinge_section_system(&h.trial_eta, &u)?;
+        let n = h.trial_eta.len();
         let scales = self.hinge_scales();
-        let normalized_jacobian: Vec<f64> = (0..36)
-            .map(|i| response.jacobian[i] / scales[i / 6] / scales[i % 6])
+        let normalized_jacobian: Vec<f64> = (0..n * n)
+            .map(|i| response.jacobian[i] / scales[i / n] / scales[i % n])
             .collect();
-        let lu = CheckedDenseLu::factorize(&normalized_jacobian, 6)
+        let lu = CheckedDenseLu::factorize(&normalized_jacobian, n)
             .map_err(|error| format!("内側断面接線のJacobian: {error}"))?;
-        let mut rhs = [0.0; 72];
-        for a in 0..6 {
-            for j in 0..12 {
-                rhs[a * 12 + j] = HINGE_SIGN[a] * h.k_el.get(HINGE_SLOTS[a], j) / scales[a];
-            }
-        }
+        let pk = h.projected_stiffness();
+        let rhs: Vec<_> = (0..n * 12)
+            .map(|i| pk[i / 12][i % 12] / scales[i / 12])
+            .collect();
         let derivative = lu
             .solve(&rhs, 12)
             .map_err(|error| format!("内側断面の整合接線: {error}"))?;
@@ -351,11 +356,11 @@ impl FiberBeam {
         for i in 0..12 {
             for j in 0..12 {
                 let mut correction = 0.0;
-                for a in 0..6 {
-                    for b in 0..6 {
-                        correction += h.k_el.get(i, HINGE_SLOTS[a])
-                            * HINGE_SIGN[a]
-                            * response.plastic_derivative[a * 6 + b]
+                for (a, row) in pk.iter().enumerate() {
+                    let start = (a / 3) * 3;
+                    for b in start..start + 3 {
+                        correction += row[i]
+                            * response.plastic_derivative[a * n + b]
                             * derivative[b * 12 + j]
                             / scales[b];
                     }
@@ -399,7 +404,7 @@ impl FiberBeam {
         let e = self.elem_disp(&self.flex_disp());
         let raw = self.elem_internal_force(&e);
         let gf = std::array::from_fn(|i| raw[i] - map.flex_load()[i]);
-        let node = crate::frame::rigid_arm::to_node_force(&gf, self.rigid_i, self.rigid_j);
+        let node = crate::frame::rigid_arm::to_node_force_by_axis(&gf, self.arms_mm());
         let physical = std::array::from_fn(|i| node[i] - map.rigid_node_load()[i]);
         let global = self.axis.rotate_to_global(&physical);
         if gf
@@ -445,16 +450,15 @@ impl FiberBeam {
             for release in &self.releases {
                 force[release.dof] = release.spring * (u_flex[release.dof] - u_elem[release.dof]);
             }
-            let d = crate::frame::rigid_arm::to_flex_force(
+            let d = crate::frame::rigid_arm::to_flex_force_by_axis(
                 &self.rigid_member_load(),
-                self.rigid_i,
-                self.rigid_j,
+                self.arms_mm(),
             );
             for i in 0..12 {
                 force[i] -= d[i];
             }
         }
-        let node_force = crate::frame::rigid_arm::to_node_force(&force, self.rigid_i, self.rigid_j);
+        let node_force = crate::frame::rigid_arm::to_node_force_by_axis(&force, self.arms_mm());
         let global_force = self.axis.rotate_to_global(&node_force);
         if force
             .iter()

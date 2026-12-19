@@ -319,7 +319,7 @@ fn concentrated_member_loads_between_flexible_ends_can_govern_with_zero_end_shea
         capacity,
         axis: beam.axis,
         length_mm: 400.0,
-        rigid_mm: [0.0, 0.0],
+        rigid_mm: [[0.0; 2]; 2],
         hardening: [100.0, 100.0],
         zero_axial_for_shear: false,
     };

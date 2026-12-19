@@ -45,7 +45,8 @@ pub struct PreparedFrameMethod {
     pub elastic_wall_girder: bool,
     pub rigid_lengths_mm: [f64; 2],
     pub rigid_z_mm: [f64; 2],
-    pub plastic_zone_mm: Option<f64>,
+    /// 局所 y・z 方向の片端の塑性化域長 [mm]。
+    pub plastic_zone_mm: Option<[f64; 2]>,
     pub torsion_released: bool,
 }
 
@@ -132,7 +133,7 @@ fn prepared_frame_analysis(
             let torsion_released = beam::i_end_torsion_release(data, &model);
             let l = model.member_length(data);
             let rz = model.analysis_rigid_zone(data);
-            let (li, lj) = rigid_arm::resolve_lengths(rz.rigid_length_i(), rz.rigid_length_j(), l);
+            let arms = rigid_arm::resolved_arms_mm(&rz, l);
             let kinds = [
                 (None, StrengthBasis::Nominal),
                 (
@@ -195,17 +196,18 @@ fn prepared_frame_analysis(
                         method,
                         wall_side_release,
                         elastic_wall_girder,
-                        rigid_lengths_mm: [li, lj],
-                        rigid_z_mm: rz.bending_arms_mm()[1],
+                        rigid_lengths_mm: arms[0],
+                        rigid_z_mm: arms[1],
                         torsion_released,
                         plastic_zone_mm: (method == FrameAnalysisMethod::Fiber).then(|| {
-                            if l <= 1e-9 {
-                                return 0.0;
-                            }
-                            fiber::clamp_plastic_zone(
-                                sepika_element::factory::plastic_zone_length(data, &model),
-                                l - li - lj,
-                            )
+                            let lp = sepika_element::factory::plastic_zone_length(data, &model);
+                            arms.map(|[i, j]| {
+                                if l <= 1e-9 {
+                                    0.
+                                } else {
+                                    fiber::clamp_plastic_zone(lp, l - i - j)
+                                }
+                            })
                         }),
                     })
                 }),
@@ -1103,7 +1105,7 @@ mod tests {
         let mut elem = beam(0, 0, 1);
         elem.rigid_zone.length_i = 400.0;
         elem.rigid_zone.length_j = 200.0;
-        let span = flexible_span(&elem, 3000.0, None);
+        let [span, _] = flexible_span(&elem, 3000.0, None);
         assert_eq!(
             span.rigid_ratios,
             [0.13333333333333333, 0.06666666666666667]
@@ -1111,7 +1113,7 @@ mod tests {
         assert_eq!(span.length_mm, 2400.0);
         elem.rigid_zone.length_i = 2000.0;
         elem.rigid_zone.length_j = 1500.0;
-        let span = flexible_span(&elem, 3000.0, None);
+        let [span, _] = flexible_span(&elem, 3000.0, None);
         assert_eq!(span.rigid_ratios, [0.0; 2]);
         assert_eq!(span.length_mm, 3000.0);
 
@@ -1120,11 +1122,13 @@ mod tests {
             wall_side_release: false,
             elastic_wall_girder: false,
             rigid_lengths_mm: [300.0, 600.0],
-            rigid_z_mm: [300., 600.],
-            plastic_zone_mm: Some(420.0),
+            rigid_z_mm: [0., 0.],
+            plastic_zone_mm: Some([420.0, 420.0]),
             torsion_released: false,
         };
-        let span = flexible_span(&elem, 3000.0, Some(&prepared));
+        let [span, z] = flexible_span(&elem, 3000.0, Some(&prepared));
+        assert_eq!(z.length_mm, 3000.);
+        assert_eq!(z.plastic_zone_ratio, Some(0.14));
         assert_eq!(span.rigid_ratios, [0.1, 0.2]);
         assert_eq!(span.length_mm, 2100.0);
         assert_eq!(span.plastic_zone_ratio, Some(0.2));

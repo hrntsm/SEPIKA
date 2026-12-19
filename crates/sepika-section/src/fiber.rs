@@ -2,6 +2,7 @@ use sepika_material::UniaxialMaterial;
 
 /// ファイバ（断面小片）。単位: `y`,`z` `[mm]`, `area` `[mm²]`。
 /// `material` は材料種別の参照タグ。状態は `mats[fiber_index]` が持つ。
+#[derive(Clone)]
 pub struct Fiber {
     pub y: f64,
     pub z: f64,
@@ -10,6 +11,7 @@ pub struct Fiber {
 }
 
 /// ファイバ断面：多数のファイバで構成される。
+#[derive(Clone)]
 pub struct FiberSection {
     pub fibers: Vec<Fiber>,
 }

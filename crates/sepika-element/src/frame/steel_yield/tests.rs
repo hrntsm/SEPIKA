@@ -156,7 +156,7 @@ fn project_normalized(
         .project(
             std::array::from_fn(|i| trial[i] * s[i]),
             std::array::from_fn(|i| std::array::from_fn(|j| stiffness[i][j] * s[i] * s[j])),
-            offsets.map(|offset| offset * s[0]),
+            &[0, 1].map(|end| super::SteelCut::face(end, offsets[end] * s[0])),
             reductions,
         )
         .unwrap_or_else(|error| panic!("{error}: {trial:?}, {offsets:?}"));

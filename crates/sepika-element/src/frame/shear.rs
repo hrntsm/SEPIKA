@@ -40,10 +40,11 @@ pub(crate) fn connect(
         }
     };
     let beam = BeamElement::new(data, model);
-    let (li, lj) = beam.rigid_lengths();
-    let length_mm = beam.length - li - lj;
-    let hardening = [beam.g * beam.as_y, beam.g * beam.as_z]
-        .map(|ga| 2.0 * ga / length_mm * POST_YIELD_RATIO / (1.0 - POST_YIELD_RATIO));
+    let lengths_mm = beam.flex_lengths_mm();
+    let hardening = std::array::from_fn(|axis| {
+        let ga = beam.g * [beam.as_y, beam.as_z][axis];
+        2.0 * ga / lengths_mm[axis] * POST_YIELD_RATIO / (1.0 - POST_YIELD_RATIO)
+    });
     let is_rc = capacity.is_rc();
     if !hardening.iter().all(|h| h.is_finite() && *h > 0.0) {
         return Box::new(ShearMember {
@@ -61,7 +62,7 @@ pub(crate) fn connect(
             capacity,
             axis: beam.axis,
             length_mm: beam.length,
-            rigid_mm: [li, lj],
+            rigid_mm: beam.bending_arms_mm(),
             hardening,
             zero_axial_for_shear,
         }),
@@ -74,7 +75,7 @@ struct Mechanics {
     capacity: ShearCapacity,
     axis: LocalFrame,
     length_mm: f64,
-    rigid_mm: [f64; 2],
+    rigid_mm: [[f64; 2]; 2],
     hardening: [f64; 2],
     zero_axial_for_shear: bool,
 }
@@ -405,11 +406,11 @@ impl Mechanics {
                 return Ok(());
             }
             let stiffness = self.axis.to_local(&inner.tangent_stiffness(ctx));
-            let [li, lj] = self.rigid_mm;
+
             let mut mapped = [[0.0; 12]; 4];
             for j in 0..12 {
                 let nodal = std::array::from_fn(|i| stiffness.get(i, j));
-                let flex = super::rigid_arm::to_flex_force(&nodal, li, lj);
+                let flex = super::rigid_arm::to_flex_force_by_axis(&nodal, self.rigid_mm);
                 for (row, d) in mapped.iter_mut().zip(&compliance) {
                     row[j] = d.iter().zip(flex).map(|(d, f)| d * f).sum();
                 }

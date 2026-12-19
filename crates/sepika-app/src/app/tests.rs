@@ -8838,28 +8838,26 @@ fn rc_cantilever_keep_torsion_matches_independent_displacements_and_support_bala
         );
         let col = &app.core.model.elements[0];
         let beam = &app.core.model.elements[1];
+        assert_eq!(col.rigid_zone.bending_arms_mm(), [[0.0, 200.0], [0.0, 0.0]]);
         assert_eq!(
-            [col.rigid_zone.length_i, col.rigid_zone.length_j],
-            [0.0, 200.0]
-        );
-        assert_eq!(
-            [beam.rigid_zone.length_i, beam.rigid_zone.length_j],
-            [125.0, 0.0]
+            beam.rigid_zone.bending_arms_mm(),
+            [[125.0, 0.0], [0.0, 0.0]]
         );
         let e = 23000.0;
         let g = e / 2.4;
         let col_i_mm4 = 10_800_000_000.0;
         let col_j_mm4 = 18_252_000_000.0;
         let beam_i_mm4 = 11_433_333_333.333_334;
-        let uy_col_mm = 500.0 * (3000_f64.powi(3) - 200_f64.powi(3)) / (3.0 * e * col_i_mm4)
-            + 500.0 * 2800.0 / (g * 300_000.0);
+        // X方向の片持ち梁しか接続しない柱のY方向曲げは柱全長で変形する。
+        let uy_col_mm =
+            500.0 * 3000_f64.powi(3) / (3.0 * e * col_i_mm4) + 500.0 * 3000.0 / (g * 300_000.0);
         let ry_col_rad = 1000.0 * 6000.0 * 2800.0 / (e * col_i_mm4);
         let rz_col_rad = 500.0 * 6000.0 * 3000.0 / (g * col_j_mm4);
         let expected_top = [
             1000.0 * 6000.0 * (3000_f64.powi(2) - 200_f64.powi(2)) / (2.0 * e * col_i_mm4),
             uy_col_mm,
             -1000.0 * 3000.0 / (e * 360_000.0),
-            -500.0 * (3000_f64.powi(2) - 200_f64.powi(2)) / (2.0 * e * col_i_mm4),
+            -500.0 * 3000_f64.powi(2) / (2.0 * e * col_i_mm4),
             ry_col_rad,
             rz_col_rad,
         ];

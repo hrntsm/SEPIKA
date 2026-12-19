@@ -329,14 +329,6 @@ fn nonlinear_element_input_issue(
     if method == Some(Elastic) {
         return member_strength_issue(elem, model, Elastic, basis);
     }
-    if matches!(method, Some(Fiber | ConcentratedSpring))
-        && model.analysis_rigid_zone(elem).has_distinct_arms()
-    {
-        return Some(format!(
-            "部材 ID {} の局所 y・z の剛域端が異なります。非線形梁は方向別の断面連成に未対応です",
-            elem.id.0
-        ));
-    }
     let concentrated = method == Some(ConcentratedSpring);
     if let Some(issue) = rc_reference_target_diagnostic(elem, model, concentrated) {
         return Some(issue);

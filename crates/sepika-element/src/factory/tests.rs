@@ -156,21 +156,16 @@ fn elastic_wall_girder_model() -> Model {
 }
 
 #[test]
-fn 非線形梁で異なる剛域端を一つの断面に置き換えない() {
+fn 方向別剛域を持つ梁は非線形解析の入力検証を通る() {
     let mut model = elastic_wall_girder_model();
     model.elements.truncate(1);
     model.elements[0].rigid_zone.local_z_mm = Some([120., 0.]);
     for regime in [ForceRegime::Fiber, ForceRegime::ConcentratedSpring] {
         model.elements[0].force_regime = regime;
-        for enabled in [true, false] {
-            model.stress_cfg.consider_rigid_zones = enabled;
-            assert_eq!(
-                nonlinear_input_issues(&model)
-                    .iter()
-                    .any(|issue| issue.contains("方向別の断面連成")),
-                enabled
-            );
-        }
+        model.stress_cfg.consider_rigid_zones = false;
+        let base = nonlinear_input_issues(&model);
+        model.stress_cfg.consider_rigid_zones = true;
+        assert_eq!(nonlinear_input_issues(&model), base);
     }
 }
 

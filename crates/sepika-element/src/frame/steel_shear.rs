@@ -49,7 +49,7 @@ pub(crate) struct SteelShearDemand {
     pub axial_compression_n: [f64; 2],
     pub moments_nmm: [[f64; 2]; 2],
     pub shear_n: [[f64; 2]; 2],
-    pub flexible_length_mm: f64,
+    pub flexible_length_mm: [f64; 2],
     pub constant_shear: bool,
 }
 
@@ -209,7 +209,7 @@ impl SteelShear {
         &self,
         demand: SteelShearDemand,
     ) -> Result<[SteelShearAssessment; 2], String> {
-        positive([demand.flexible_length_mm])?;
+        positive(demand.flexible_length_mm)?;
         if demand
             .axial_compression_n
             .into_iter()
@@ -375,7 +375,7 @@ impl HSection {
                 > axial_tolerance_n
             || (other_moment.abs() > tolerance_nmm
                 && end_moment.is_sign_positive() == other_moment.is_sign_positive())
-            || span_mm[axis] > demand.flexible_length_mm + tolerance_nmm / shear[axis]
+            || span_mm[axis] > demand.flexible_length_mm[axis] + tolerance_nmm / shear[axis]
         {
             return Unsupported("可撓区間で片持梁型の一軸曲げ分布を確認できません");
         }

@@ -41,22 +41,35 @@ impl ShearSpan {
 impl LoadedFrameSection {
     /// 可撓面と同じ計算用座標の集中荷重 [N]。局所軸、i/j端の順。合計を有限値で表せなければ理由を返す。
     pub(in crate::frame) fn flex_face_point_loads(&self) -> [Result<[f64; 3], String>; 2] {
-        let [left, right] = [
-            self.map.arms_mm[0][0],
-            self.map.length_mm - self.map.arms_mm[0][1],
-        ];
-        [left, right].map(|face| {
+        [0, 1].map(|end| {
+            let [y, z] = self.map.arms_mm.map(|arm| {
+                if end == 0 {
+                    arm[0]
+                } else {
+                    self.map.length_mm - arm[1]
+                }
+            });
+            let axial = if self.map.arms_mm[0] == self.map.arms_mm[1] {
+                y
+            } else if end == 0 {
+                0.
+            } else {
+                self.map.length_mm
+            };
+            let faces = [axial, y, z];
             let mut force = [0.0; 3];
             for load in &self.map.loads {
                 let MemberLoadKind::Point { a, p } = load.kind else {
                     continue;
                 };
-                if p == 0.0 || a != face {
+                if p == 0.0 {
                     continue;
                 }
                 for (i, comp) in resolve(load, &self.map.frame).into_iter().enumerate() {
                     if let Some(Comp::Point { p, .. }) = comp {
-                        force[i] += p;
+                        if a == faces[i] {
+                            force[i] += p;
+                        }
                     }
                 }
             }
@@ -69,11 +82,10 @@ impl LoadedFrameSection {
     }
 
     pub(in crate::frame) fn flex_shear_spans(&self) -> Result<Vec<ShearSpan>, String> {
-        let [left, right] = [
-            self.map.arms_mm[0][0],
-            self.map.length_mm - self.map.arms_mm[0][1],
-        ];
-        let mut breaks = vec![left, right];
+        let ranges = self.map.arms_mm.map(|[i, j]| [i, self.map.length_mm - j]);
+        let left = ranges[0][0].min(ranges[1][0]);
+        let right = ranges[0][1].max(ranges[1][1]);
+        let mut breaks: Vec<_> = ranges.into_iter().flatten().collect();
         for load in &self.map.loads {
             let edges = match load.kind {
                 MemberLoadKind::Point { a, .. } => [a, a],
@@ -85,6 +97,7 @@ impl LoadedFrameSection {
         breaks.dedup();
         breaks
             .windows(2)
+            .filter(|ab| ranges.iter().any(|[i, j]| ab[0] >= *i && ab[1] <= *j))
             .map(|range| {
                 let a = range[0];
                 let b = range[1];
@@ -106,7 +119,7 @@ impl LoadedFrameSection {
                 let end = self.at_mm(b)?;
                 let half = self.at_mm(mid)?;
                 let length_mm = b - a;
-                let control = [
+                let mut control = [
                     start,
                     std::array::from_fn(|i| match i {
                         4 => start[4] - length_mm * start[2] / 3.0,
@@ -120,6 +133,14 @@ impl LoadedFrameSection {
                     }),
                     end,
                 ];
+                for (axis, [i, j]) in ranges.into_iter().enumerate() {
+                    if a < i || b > j {
+                        for point in &mut control {
+                            point[1 + axis] = 0.;
+                            point[5 - axis] = 0.;
+                        }
+                    }
+                }
                 if !control.iter().flatten().all(|v| v.is_finite()) {
                     return Err("可撓区間のせん断応答を有限値として確認できません".into());
                 }

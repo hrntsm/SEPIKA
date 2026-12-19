@@ -72,10 +72,9 @@ impl FiberBeam {
 
     fn wall_connection_loads(&self, connection: &ReleaseConnection) -> ([f64; 12], Vec<f64>) {
         let qf = self.flex_member_load();
-        let d = crate::frame::rigid_arm::to_flex_force(
+        let d = crate::frame::rigid_arm::to_flex_force_by_axis(
             &self.rigid_member_load(),
-            self.rigid_i,
-            self.rigid_j,
+            self.arms_mm(),
         );
         let pa = std::array::from_fn(|i| {
             d[i] + (0..12).map(|j| connection.a()[j][i] * qf[j]).sum::<f64>()
@@ -176,8 +175,8 @@ impl FiberBeam {
             self.trial_int = SmallVec::from_slice(b);
             {
                 let h = &mut self.hinge;
-                h.trial_eta = h.committed_eta;
-                h.trial_plastic = h.committed_plastic;
+                h.trial_eta.clone_from(&h.committed_eta);
+                h.trial_plastic.clone_from(&h.committed_plastic);
             }
             let e = connection
                 .flexible_displacement(&u, b)

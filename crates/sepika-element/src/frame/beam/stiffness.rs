@@ -105,15 +105,6 @@ impl BeamElement {
         k
     }
 
-    pub(crate) fn apply_rigid_zone_transform(
-        &self,
-        k_flex: &LocalMat,
-        li: f64,
-        lj: f64,
-    ) -> LocalMat {
-        crate::frame::rigid_arm::transform_stiffness(k_flex, li, lj)
-    }
-
     /// 端部条件を要素剛性へ反映し、12×12（節点自由度のみ）を返す。
     ///
     /// ピン・半剛の端のみ、要素端回転を内部自由度へ分離し、節点回転との間に
@@ -256,33 +247,20 @@ impl BeamElement {
     }
 
     pub(crate) fn local_stiffness_flex_rc_reference_raw(&self) -> LocalMat {
-        let (li, lj) = self.rigid_lengths();
-        let l = self.length - li - lj;
-        assert!(
-            l.is_finite() && l > 0.0,
-            "RC基準の柔部材長は正の有限値が必要です"
-        );
-        let mut beam = self.clone();
-        beam.length = l;
-
-        beam.a = self.a * (l / self.length);
-        beam.j = self.j * (l / self.length);
-        let [_, phi_y] = beam.bending_shear_factors(l);
-        beam.local_stiffness_with_shear_factors(0.0, phi_y, [l, l])
+        let [_, phi_y] = self.flex_shear_factors();
+        self.local_stiffness_with_shear_factors(0.0, phi_y, self.flex_lengths_mm())
     }
 
     pub(crate) fn bending_arms_mm(&self) -> [[f64; 2]; 2] {
-        self.rigid
-            .bending_arms_mm()
-            .map(|[i, j]| crate::frame::rigid_arm::resolve_lengths(i, j, self.length).into())
+        crate::frame::rigid_arm::resolved_arms_mm(&self.rigid, self.length)
     }
 
     pub(crate) fn transform_flex_stiffness(&self, k: &LocalMat) -> LocalMat {
         crate::frame::rigid_arm::transform_by_axis(k, self.bending_arms_mm())
     }
 
-    fn flex_lengths_mm(&self) -> [f64; 2] {
-        self.bending_arms_mm().map(|[i, j]| self.length - i - j)
+    pub(crate) fn flex_lengths_mm(&self) -> [f64; 2] {
+        crate::frame::rigid_arm::flexible_lengths_mm(&self.rigid, self.length)
     }
 
     pub(super) fn flex_shear_factors(&self) -> [f64; 2] {

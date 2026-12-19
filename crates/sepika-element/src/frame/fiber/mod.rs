@@ -449,7 +449,8 @@ struct FiberBeamCheckpoint {
     /// 材端解放の内部自由度（要素端回転）。
     trial_int: Vec<f64>,
     committed_int: Vec<f64>,
-    /// 塑性増分ヒンジ状態（η6 + 塑性増分6）。
+    /// 積分点順の断面変形と塑性増分。
+    stations: Vec<Station>,
     trial_hinge: Vec<f64>,
     committed_hinge: Vec<f64>,
 }
@@ -457,23 +458,23 @@ struct FiberBeamCheckpoint {
 /// 塑性増分ヒンジの定義と状態。
 #[derive(Clone)]
 pub struct HingeState {
-    /// 塑性化域長 Lp `[mm]`。
-    pub lp: f64,
+    /// 局所 y、z 各方向の塑性化域長 Lp [mm]。
+    pub lp_mm: [f64; 2],
     pub k_el: LocalMat,
     /// 初期断面剛性 [端][行][列]。成分順は ε, κy, κz。
-    d0: [[[f64; 3]; 3]; 2],
-    /// 端部断面のひずみ・曲率 [i_ε, i_κy, i_κz, j_ε, j_κy, j_κz]。
-    pub trial_eta: [f64; 6],
-    pub committed_eta: [f64; 6],
-    /// 塑性増分変形 [mm, rad, rad]（i 端、j 端の順）。
-    trial_plastic: [f64; 6],
-    committed_plastic: [f64; 6],
+    d0: Vec<[[f64; 3]; 3]>,
+    stations: Vec<Station>,
+    /// 積分点順のひずみ・曲率 [ε, κy, κz]。
+    pub trial_eta: Vec<f64>,
+    pub committed_eta: Vec<f64>,
+    /// 積分点順の塑性増分変形 [mm, rad, rad]。
+    trial_plastic: Vec<f64>,
+    committed_plastic: Vec<f64>,
 }
 
 impl HingeState {
     fn saved_deformations(&self) -> (Vec<f64>, Vec<f64>) {
-        let pack =
-            |eta: &[f64; 6], plastic: &[f64; 6]| eta.iter().chain(plastic).copied().collect();
+        let pack = |eta: &[f64], plastic: &[f64]| eta.iter().chain(plastic).copied().collect();
         (
             pack(&self.trial_eta, &self.trial_plastic),
             pack(&self.committed_eta, &self.committed_plastic),
@@ -490,11 +491,14 @@ impl HingeState {
     }
 }
 
+mod stations;
+use stations::Station;
 mod constitutive;
 mod face_section;
 pub use face_section::RcBeamFaceSection;
 
 const HINGE_SLOTS: [usize; 6] = [0, 4, 5, 6, 10, 11];
+#[cfg(test)]
 const HINGE_SIGN: [f64; 6] = [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
 
 /// 積分点の保存応答。材料の再trialを行わず復元する。
@@ -596,6 +600,14 @@ impl GaussPoint {
         gp
     }
 
+    fn fresh(&self, xi: f64) -> Self {
+        Self::new(
+            xi,
+            self.section.clone(),
+            self.mats.iter().map(|m| m.clone_box()).collect(),
+        )
+    }
+
     fn response(&self) -> GaussResponse {
         GaussResponse {
             stress: self.trial_stress.clone(),
@@ -629,7 +641,9 @@ pub struct FiberBeam {
     element_id: Option<sepika_core::ids::ElemId>,
     /// 節点間長 L `[mm]`。
     pub length: f64,
-    /// 材端の剛域長 λi, λj `[mm]`。
+    /// 局所 z 方向の剛域長 [mm]。未指定なら局所 y と同じ。
+    pub local_z_mm: Option<[f64; 2]>,
+    /// 局所 y 方向の剛域長 λi, λj `[mm]`。
     pub rigid_i: f64,
     pub rigid_j: f64,
     /// 可撓長 L' = `length` − λi − λj `[mm]`。
@@ -787,10 +801,16 @@ impl FiberBeam {
             (torsion_j > 0.0 && length > 0.0).then(|| g * torsion_j / length),
             [e * area, e * iy_elem, e * iz_elem],
         );
-        let hinge = HingeState::new(lp, k_el.clone(), &gauss_points);
+        let hinge = HingeState::new(
+            [lp; 2],
+            k_el.clone(),
+            &gauss_points,
+            vec![Station::end(0, lp), Station::end(1, lp)],
+        );
         FiberBeam {
             element_id: None,
             length,
+            local_z_mm: None,
             rigid_i: 0.0,
             rigid_j: 0.0,
             flex_length,
@@ -872,13 +892,6 @@ impl FiberBeam {
         }
         let geometry = crate::transform::EndGeometry::try_of_element(data, model)?;
         let length = geometry.length;
-        let (rigid_i, rigid_j) = crate::frame::rigid_arm::resolve_lengths(
-            model.analysis_rigid_zone(data).rigid_length_i(),
-            model.analysis_rigid_zone(data).rigid_length_j(),
-            length,
-        );
-        let flex_length = length - rigid_i - rigid_j;
-
         let sec = data.section.and_then(|sid| model.sections.get(sid.index()));
         if let Some(material) = model.element_material(data) {
             let shape = sec.and_then(|section| gauss_section_shape(section.shape.as_ref()));
@@ -890,6 +903,9 @@ impl FiberBeam {
         let width = sec.map(|s| s.width).unwrap_or(0.0);
         let depth = sec.map(|s| s.depth).unwrap_or(0.0);
         let beam_props = crate::frame::beam::BeamElement::try_new(data, model)?;
+        let arms = beam_props.bending_arms_mm();
+        let [rigid_i, rigid_j] = arms[0];
+        let [flex_length, length_z_mm] = beam_props.flex_lengths_mm();
         let torsion_j = beam_props.j;
         let e = beam_props.e;
         let g = beam_props.g;
@@ -898,16 +914,17 @@ impl FiberBeam {
         let sec_as_y = beam_props.as_z;
         let sec_as_z = beam_props.as_y;
         let phi_y = fiber_shear_factor(e * sec_iy, g * sec_as_z, flex_length);
-        let phi_z = fiber_shear_factor(e * sec_iz, g * sec_as_y, flex_length);
-        let k_shear =
-            Self::compute_shear_stiffness(flex_length, phi_y, phi_z, g * sec_as_z, g * sec_as_y);
+        let phi_z = fiber_shear_factor(e * sec_iz, g * sec_as_y, length_z_mm);
+        let k_shear = crate::frame::prismatic::by_plane(arms, |[i, j]| {
+            Self::compute_shear_stiffness(length - i - j, phi_y, phi_z, g * sec_as_z, g * sec_as_y)
+        });
 
         let yield_ = resolve_fiber_yield(model, data, basis)?;
         let [(sec_a, mats_a), (sec_b, mats_b)] =
             build_gauss_fiber_pair(data, model, basis, yield_, kind, width, depth, nw, nd)
                 .map_err(|error| format!("ファイバー断面を生成できません: {error}"))?;
-        let lp = clamp_plastic_zone(lp, flex_length);
-        let gauss_points = vec![
+        let lp_mm = [flex_length, length_z_mm].map(|l| clamp_plastic_zone(lp, l));
+        let mut gauss_points = vec![
             GaussPoint::new(-1.0, sec_a, mats_a),
             GaussPoint::new(1.0, sec_b, mats_b),
         ];
@@ -916,14 +933,16 @@ impl FiberBeam {
             beam_props.e * beam_props.iy,
             beam_props.e * beam_props.iz,
         ];
-        let mut initial_elastic_stiffness = Self::nominal_elastic_stiffness(
-            flex_length,
-            phi_y,
-            phi_z,
-            &k_shear,
-            (torsion_j > 0.0 && length > 0.0).then(|| g * torsion_j / length),
-            d_nom,
-        );
+        let mut initial_elastic_stiffness = crate::frame::prismatic::by_plane(arms, |[i, j]| {
+            Self::nominal_elastic_stiffness(
+                length - i - j,
+                phi_y,
+                phi_z,
+                &k_shear,
+                (torsion_j > 0.0 && length > 0.0).then(|| g * torsion_j / length),
+                d_nom,
+            )
+        });
         let axial_stiffness = d_nom[0] / length;
         for (i, j, sign) in [(0, 0, 1.0), (0, 6, -1.0), (6, 0, -1.0), (6, 6, 1.0)] {
             initial_elastic_stiffness.set(i, j, sign * axial_stiffness);
@@ -946,10 +965,17 @@ impl FiberBeam {
         );
         let trial_int = SmallVec::from_elem(0.0, releases.len());
 
-        let hinge = HingeState::new(lp, initial_elastic_stiffness.clone(), &gauss_points);
+        let stations = Station::partition(length, arms, lp_mm, &mut gauss_points)?;
+        let hinge = HingeState::new(
+            lp_mm,
+            initial_elastic_stiffness.clone(),
+            &gauss_points,
+            stations,
+        );
         Ok(FiberBeam {
             element_id: Some(data.id),
             length,
+            local_z_mm: (arms[0] != arms[1]).then_some(arms[1]),
             rigid_i,
             rigid_j,
             flex_length,
@@ -977,8 +1003,13 @@ impl FiberBeam {
         })
     }
 
+    fn arms_mm(&self) -> [[f64; 2]; 2] {
+        let y = [self.rigid_i, self.rigid_j];
+        [y, self.local_z_mm.unwrap_or(y)]
+    }
+
     pub fn flex_disp(&self) -> [f64; 12] {
-        crate::frame::rigid_arm::to_flex_disp(&self.trial_disp, self.rigid_i, self.rigid_j)
+        crate::frame::rigid_arm::to_flex_disp_by_axis(&self.trial_disp, self.arms_mm())
     }
 
     fn elem_disp(&self, u_flex: &[f64; 12]) -> [f64; 12] {
@@ -1129,8 +1160,8 @@ impl FiberBeam {
                 return Err("外側端部接続の残差評価が非有限です".into());
             }
             let initial_int = self.trial_int.clone();
-            let initial_eta = self.hinge.trial_eta;
-            let initial_plastic = self.hinge.trial_plastic;
+            let initial_eta = self.hinge.trial_eta.clone();
+            let initial_plastic = self.hinge.trial_plastic.clone();
             let mut accepted = false;
             let mut step = 1.0;
             for _ in 0..30 {
@@ -1138,8 +1169,8 @@ impl FiberBeam {
                     self.trial_int[index] = initial_int[index] - step * du[k];
                 }
                 // 棄却した候補の局所解を次の初期値にすると、線探索の比較条件が変わる。
-                self.hinge.trial_eta = initial_eta;
-                self.hinge.trial_plastic = initial_plastic;
+                self.hinge.trial_eta.clone_from(&initial_eta);
+                self.hinge.trial_plastic.clone_from(&initial_plastic);
                 let candidate_u = self.elem_disp(&u_flex);
                 if self.update_trial_state(&candidate_u).is_ok() {
                     let candidate_force = self.elem_internal_force(&candidate_u);
@@ -1166,8 +1197,8 @@ impl FiberBeam {
                 for (k, &index) in indices.iter().enumerate() {
                     self.trial_int[index] = initial_int[index] - du[k];
                 }
-                self.hinge.trial_eta = initial_eta;
-                self.hinge.trial_plastic = initial_plastic;
+                self.hinge.trial_eta.clone_from(&initial_eta);
+                self.hinge.trial_plastic.clone_from(&initial_plastic);
             }
         }
         Err("端部接続の外側釣合いが20反復で収束しません".into())
@@ -1214,7 +1245,14 @@ impl FiberBeam {
         if loads.iter().any(|load| load.elem != id) {
             return Err("荷重の部材IDが要素と一致しません".into());
         }
-        FrameDeadLoadMap::new(loads, &self.axis, self.length, self.rigid_i, self.rigid_j).map(Some)
+        FrameDeadLoadMap::with_shear_factors(
+            loads,
+            &self.axis,
+            self.length,
+            self.arms_mm(),
+            [0.; 2],
+        )
+        .map(Some)
     }
 
     fn try_update_state_with_member_loads(
@@ -1297,8 +1335,7 @@ impl ElementBehavior for FiberBeam {
         }
         let k_elem = self.elem_tangent();
         let k_end = self.condense_releases(&k_elem);
-        let k_node =
-            crate::frame::rigid_arm::transform_stiffness(&k_end, self.rigid_i, self.rigid_j);
+        let k_node = crate::frame::rigid_arm::transform_by_axis(&k_end, self.arms_mm());
         self.axis.to_global(&k_node)
     }
 
@@ -1365,12 +1402,12 @@ impl ElementBehavior for FiberBeam {
     fn state_frame_load_response(
         &self,
     ) -> Result<Option<crate::behavior::LoadedFrameResponse>, String> {
-        let map = FrameDeadLoadMap::new(
+        let map = FrameDeadLoadMap::with_shear_factors(
             &self.member_load_state.trial_member_loads,
             &self.axis,
             self.length,
-            self.rigid_i,
-            self.rigid_j,
+            self.arms_mm(),
+            [0.; 2],
         )
         .map_err(|error| format!("Fiber 要素 {:?}の部材荷重応答: {error}", self.element_id))?;
         self.current_response_from_map(&map)
@@ -1421,12 +1458,14 @@ impl ElementBehavior for FiberBeam {
                 crate::frame::prismatic::lumped_mass(mass_properties.total_mass(self.length))
             }
             MassOption::Consistent => {
-                let flex = crate::frame::prismatic::consistent_mass_timoshenko(
-                    mass_properties,
-                    self.flex_length,
-                    self.phi_y,
-                    self.phi_z,
-                );
+                let flex = crate::frame::prismatic::by_plane(self.arms_mm(), |[i, j]| {
+                    crate::frame::prismatic::consistent_mass_timoshenko(
+                        mass_properties,
+                        self.length - i - j,
+                        self.phi_y,
+                        self.phi_z,
+                    )
+                });
                 if let Some(connection) = &self.wall_connection {
                     let mass = connection
                         .initial_consistent_mass(&self.initial_elastic_stiffness, &flex)
@@ -1436,7 +1475,7 @@ impl ElementBehavior for FiberBeam {
                     let mass = crate::frame::prismatic::mass_without_end_releases(
                         &mass,
                         mass_properties,
-                        [[self.rigid_i, self.rigid_j]; 2],
+                        self.arms_mm(),
                     );
                     return self.axis.to_global(&mass);
                 }
@@ -1446,7 +1485,7 @@ impl ElementBehavior for FiberBeam {
                     &self.initial_elastic_stiffness,
                     &flex,
                     mass_properties,
-                    [[self.rigid_i,self.rigid_j];2],
+                    self.arms_mm(),
                     &releases,
                 )
                 .unwrap_or_else(|| {
@@ -1534,8 +1573,8 @@ impl ElementBehavior for FiberBeam {
         self.committed_int = self.trial_int.clone();
         {
             let h = &mut self.hinge;
-            h.committed_eta = h.trial_eta;
-            h.committed_plastic = h.trial_plastic;
+            h.committed_eta.clone_from(&h.trial_eta);
+            h.committed_plastic.clone_from(&h.trial_plastic);
         }
     }
 
@@ -1554,8 +1593,8 @@ impl ElementBehavior for FiberBeam {
         self.trial_int = self.committed_int.clone();
         {
             let h = &mut self.hinge;
-            h.trial_eta = h.committed_eta;
-            h.trial_plastic = h.committed_plastic;
+            h.trial_eta.clone_from(&h.committed_eta);
+            h.trial_plastic.clone_from(&h.committed_plastic);
         }
     }
 
@@ -1572,6 +1611,7 @@ impl ElementBehavior for FiberBeam {
             .collect();
         let (trial_hinge, committed_hinge) = self.hinge.saved_deformations();
         let cp = FiberBeamCheckpoint {
+            stations: self.hinge.stations.clone(),
             trial_member_loads: self.member_load_state.trial_member_loads.clone(),
             committed_member_loads: self.member_load_state.committed_member_loads.clone(),
             releases: self.releases.to_vec(),
@@ -1627,8 +1667,9 @@ impl ElementBehavior for FiberBeam {
                         .iter()
                         .zip(&self.gauss_points)
                         .any(|(m, gp)| m.len() != gp.mats.len())
-                    || cp.trial_hinge.len() != 12
-                    || cp.committed_hinge.len() != 12
+                    || cp.stations != self.hinge.stations
+                    || cp.trial_hinge.len() != self.gauss_points.len() * 6
+                    || cp.committed_hinge.len() != self.gauss_points.len() * 6
                     || cp
                         .trial_disp
                         .iter()
@@ -1686,7 +1727,7 @@ impl ElementBehavior for FiberBeam {
             return None;
         }
         let mut best: Option<(f64, usize, f64, f64, f64)> = None;
-        for gi in 0..self.gauss_points.len().min(2) {
+        for gi in 0..self.gauss_points.len() {
             let [eps0, ky, kz] = std::array::from_fn(|a| self.hinge.trial_eta[gi * 3 + a]);
             let kappa = (ky * ky + kz * kz).sqrt();
             if best.is_none_or(|(bk, ..)| kappa > bk) {
@@ -1729,7 +1770,7 @@ impl ElementBehavior for FiberBeam {
             let Some(gp) = self
                 .gauss_points
                 .get(end)
-                .filter(|gp| gp.xi == [-1.0, 1.0][end])
+                .filter(|_| self.hinge.stations[end].end == end)
             else {
                 return RcBeamEndState::Unavailable;
             };
@@ -1743,7 +1784,7 @@ impl ElementBehavior for FiberBeam {
             return None;
         }
         let gp = self.gauss_points.get(end)?;
-        (gp.xi == *[-1.0, 1.0].get(end)?).then(|| RcBeamFaceSection::new(gp))
+        (end < 2 && self.hinge.stations[end].end == end).then(|| RcBeamFaceSection::new(gp, end))
     }
 
     fn fiber_section_states(&self) -> Option<Vec<crate::behavior::FiberSectionState>> {
@@ -1752,7 +1793,7 @@ impl ElementBehavior for FiberBeam {
         if l <= 0.0 || self.gauss_points.is_empty() {
             return None;
         }
-        let n_sections = self.gauss_points.len().min(2);
+        let n_sections = self.gauss_points.len();
         let mut out = Vec::with_capacity(n_sections);
         for (gi, gp) in self.gauss_points.iter().take(n_sections).enumerate() {
             let (eps0, ky, kz) = (

@@ -4,7 +4,7 @@ use sepika_core::section_shape::SectionShape;
 use std::f64::consts::PI;
 
 mod projection;
-pub(crate) use projection::{SteelProjection, SteelProjectionError};
+pub(crate) use projection::{SteelCut, SteelProjection, SteelProjectionError};
 
 #[derive(Clone, Copy, Debug)]
 enum Interaction {

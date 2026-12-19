@@ -76,10 +76,13 @@ impl RcSection {
             return Err(issue);
         }
         let shear_rebar = model.element_shear_rebar_material(elem);
-        let clear_span = model
-            .analysis_rigid_zone(elem)
-            .flexible_length_from(model.member_length(elem));
-        let direction = |width_mm: f64,
+        let length_mm = model.member_length(elem);
+        let clear_spans_mm = crate::frame::rigid_arm::flexible_lengths_mm(
+            &model.analysis_rigid_zone(elem),
+            length_mm,
+        );
+        let direction = |clear_span: f64,
+                         width_mm: f64,
                          depth_mm: f64,
                          sides: [SteelSide; 2],
                          reinforcement_area_mm2,
@@ -123,6 +126,7 @@ impl RcSection {
                 }
                 rebar.validate(*b, *d).map_err(|e| e.to_string())?;
                 let strong = direction(
+                    clear_spans_mm[0],
                     *b,
                     *d,
                     [true, false].map(|top| rebar.bending_steel(*d, top).tension),
@@ -135,6 +139,7 @@ impl RcSection {
                 rebar.validate(*b, *d).map_err(|e| e.to_string())?;
                 let steel = |sides: [RectEdge; 2]| sides.map(|edge| rebar.edge_steel(edge, *b, *d));
                 let strong = direction(
+                    clear_spans_mm[0],
                     *b,
                     *d,
                     steel([RectEdge::Top, RectEdge::Bottom]),
@@ -142,6 +147,7 @@ impl RcSection {
                     rebar.hoop.pitch,
                 )?;
                 let weak = direction(
+                    clear_spans_mm[1],
                     *d,
                     *b,
                     // ファイバー配置では配筋の左側が局所 z 正側に写り、正の My で引張となる。

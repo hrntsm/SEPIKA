@@ -62,13 +62,12 @@ pub(crate) fn member_end_forces_at_face(
     let g = sepika_element::frame::eccentric::end_forces(f_global.first_chunk()?, axis.offsets);
     let local = frame.rotate_to_local(&g);
     let length = axis.length_mm;
-    let (li, lj) = sepika_element::frame::rigid_arm::resolve_lengths(
-        model.analysis_rigid_zone(elem).rigid_length_i(),
-        model.analysis_rigid_zone(elem).rigid_length_j(),
+    let arms_mm = sepika_element::frame::rigid_arm::resolved_arms_mm(
+        &model.analysis_rigid_zone(elem),
         length,
     );
-    Some(sepika_element::frame::rigid_arm::to_flex_force(
-        &local, li, lj,
+    Some(sepika_element::frame::rigid_arm::to_flex_force_by_axis(
+        &local, arms_mm,
     ))
 }
 

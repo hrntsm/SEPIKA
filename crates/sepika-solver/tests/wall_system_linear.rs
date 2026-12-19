@@ -1071,6 +1071,7 @@ fn fixture(kind: ElementKind, dof: Dof, total_force_n: f64) -> Model {
             element.kind = kind;
         }
         element.rigid_zone = RigidZone {
+            local_z_mm: None,
             length_i: 0.0,
             length_j: 0.0,
             source_i: ZoneSource::Manual,

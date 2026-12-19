@@ -11,12 +11,7 @@
 //! - **剛域**: 部材端の剛域長 `length_i/j` を、ハッチング入りのブロック（矩形の輪郭
 //!   ＋斜めハッチ）で示す。線材とは図形の種類が違うため弾性材の細い線と紛れない。
 //! - **材端集中塑性**: 材端（剛域フェイス）の塑性ヒンジ位置に塗り円（●）を置く。
-//! - **ファイバー**: 解析上は可撓部の材端（積分点 ξ=∓1、剛域があればその
-//!   フェイス）にファイバー断面を置き、その積分重み＝塑性化域長 Lp の区間だけが
-//!   塑性化する。中央 \[Lp, L'−Lp\] は弾性。よって端部 Lp 区間を太線で強調し、
-//!   中央を弾性色の細線とし、ファイバー断面の位置に断面記号を描く。Lp は要素生成と
-//!   同じ既定（[`sepika_app::analysis::plastic_zone_length`]）・同じクランプで
-//!   解決するため、表示は解析のモデル化と一致する。
+//! - **ファイバー**: 各方向の可撓端から塑性化域長 Lp を太線で示す。剛域が異なる場合は二列で描く。
 //! - **端部接合条件**: ピン（○）・半剛（□）を材端（剛域がある場合は剛域フェイス）に描く。
 //! - **壁エレメント**: 耐震壁は壁エレメント置換モデル（壁柱＋両端ピンの上下剛梁）の
 //!   「エ」状で描く。剛梁は実要素ではなく四隅の並進を壁柱端へ写す拘束のため、実部材と
@@ -440,67 +435,89 @@ fn draw_line_member(
         return;
     }
 
-    let span = flexible_span(elem, l, prepared);
-    let [s_i, j_ratio] = span.rigid_ratios.map(|v| v as f32);
-    let s_j = 1.0 - j_ratio;
-
-    let fa = lerp(p0, p1, s_i);
-    let fb = lerp(p0, p1, s_j);
-
-    if let Some(lp) = span.plastic_zone_ratio {
-        let lp = lp as f32;
-        let a = lerp(fa, fb, lp);
-        let b = lerp(fa, fb, 1.0 - lp);
-        painter.line_segment(
-            [a, b],
-            egui::Stroke::new(3.0_f32, ModelClass::Elastic.color()),
-        );
-        let zone_stroke = egui::Stroke::new(5.0_f32, color);
-        painter.line_segment([fa, a], zone_stroke);
-        painter.line_segment([b, fb], zone_stroke);
-    } else {
-        painter.line_segment([fa, fb], egui::Stroke::new(3.0_f32, color));
-    }
-
-    if prepared.is_some_and(|p| p.elastic_wall_girder) {
-        draw_wall_girder_mark(painter, p0, p1);
-        sym.wall_girder = true;
-    }
-
-    if s_i > 0.0 {
-        draw_rigid_zone(painter, p0, fa);
-        sym.rigid = true;
-    }
-    if s_j < 1.0 {
-        draw_rigid_zone(painter, fb, p1);
-        sym.rigid = true;
-    }
-
-    if span.plastic_zone_ratio.is_some() {
-        draw_fiber_section_marker(painter, fa, fb, color);
-        draw_fiber_section_marker(painter, fb, fa, color);
-        sym.fiber_section = true;
-    }
-
-    if prepared.is_some_and(|p| p.wall_side_release) {
-        draw_pin_marker(painter, fa, fb, color);
-        draw_pin_marker(painter, fb, fa, color);
-        sym.pin = true;
-    }
-    for (end_idx, near, far) in [(0usize, fa, fb), (1usize, fb, fa)] {
-        match elem.end_cond[end_idx] {
-            EndCondition::Pinned => {
-                draw_pin_marker(painter, near, far, color);
-                sym.pin = true;
+    let spans = flexible_span(elem, l, prepared);
+    let distinct = spans[0].rigid_ratios != spans[1].rigid_ratios;
+    for (axis, span) in spans
+        .into_iter()
+        .take(if distinct { 2 } else { 1 })
+        .enumerate()
+    {
+        let (p0, p1) = if distinct {
+            let offset = (p1 - p0).normalized().rot90() * if axis == 0 { -6. } else { 6. };
+            if p0.distance(p1) > 64. {
+                painter.text(
+                    lerp(p0, p1, 0.5) + offset * 2.,
+                    egui::Align2::CENTER_CENTER,
+                    ["y", "z"][axis],
+                    egui::FontId::proportional(11.),
+                    color,
+                );
             }
-            EndCondition::SemiRigid { .. } => {
-                draw_semi_rigid_marker(painter, near, far, color);
-                sym.semi = true;
-            }
-            EndCondition::Fixed => {
-                if class == ModelClass::ConcentratedPlastic {
-                    draw_hinge_marker(painter, near, far, color);
-                    sym.hinge = true;
+            (p0 + offset, p1 + offset)
+        } else {
+            (p0, p1)
+        };
+        let [s_i, j_ratio] = span.rigid_ratios.map(|v| v as f32);
+        let s_j = 1.0 - j_ratio;
+
+        let fa = lerp(p0, p1, s_i);
+        let fb = lerp(p0, p1, s_j);
+
+        if let Some(lp) = span.plastic_zone_ratio {
+            let lp = lp as f32;
+            let a = lerp(fa, fb, lp);
+            let b = lerp(fa, fb, 1.0 - lp);
+            painter.line_segment(
+                [a, b],
+                egui::Stroke::new(3.0_f32, ModelClass::Elastic.color()),
+            );
+            let zone_stroke = egui::Stroke::new(5.0_f32, color);
+            painter.line_segment([fa, a], zone_stroke);
+            painter.line_segment([b, fb], zone_stroke);
+        } else {
+            painter.line_segment([fa, fb], egui::Stroke::new(3.0_f32, color));
+        }
+
+        if prepared.is_some_and(|p| p.elastic_wall_girder) {
+            draw_wall_girder_mark(painter, p0, p1);
+            sym.wall_girder = true;
+        }
+
+        if s_i > 0.0 {
+            draw_rigid_zone(painter, p0, fa);
+            sym.rigid = true;
+        }
+        if s_j < 1.0 {
+            draw_rigid_zone(painter, fb, p1);
+            sym.rigid = true;
+        }
+
+        if span.plastic_zone_ratio.is_some() {
+            draw_fiber_section_marker(painter, fa, fb, color);
+            draw_fiber_section_marker(painter, fb, fa, color);
+            sym.fiber_section = true;
+        }
+
+        if prepared.is_some_and(|p| p.wall_side_release) {
+            draw_pin_marker(painter, fa, fb, color);
+            draw_pin_marker(painter, fb, fa, color);
+            sym.pin = true;
+        }
+        for (end_idx, near, far) in [(0usize, fa, fb), (1usize, fb, fa)] {
+            match elem.end_cond[end_idx] {
+                EndCondition::Pinned => {
+                    draw_pin_marker(painter, near, far, color);
+                    sym.pin = true;
+                }
+                EndCondition::SemiRigid { .. } => {
+                    draw_semi_rigid_marker(painter, near, far, color);
+                    sym.semi = true;
+                }
+                EndCondition::Fixed => {
+                    if class == ModelClass::ConcentratedPlastic {
+                        draw_hinge_marker(painter, near, far, color);
+                        sym.hinge = true;
+                    }
                 }
             }
         }
@@ -1054,19 +1071,24 @@ pub(super) fn show_modeling_tooltip_with_view(
                     }
                 }
             }
-            if let Some((lp, [li, lj])) =
-                data.and_then(|p| p.plastic_zone_mm.map(|lp| (lp, p.rigid_lengths_mm)))
-            {
-                let l_flex = flexible_span(elem, model.member_length(elem), data).length_mm;
+            if let Some(lp) = data.and_then(|p| p.plastic_zone_mm) {
+                let spans = flexible_span(elem, model.member_length(elem), data);
                 let src = if elem.plastic_zone.is_some() {
                     "指定値"
                 } else {
                     "既定 0.5D"
                 };
-                ui.label("ファイバー断面: 可撓部の材端 2 箇所（積分点 ξ=∓1）");
-                ui.label(format!("塑性化域 Lp={:.0} mm（{}）／中央弾性", lp, src));
-                if li + lj > 1e-9 {
-                    ui.label(format!("可撓長 L'={:.0} mm（Lp は L' 基準）", l_flex));
+                for (axis, span) in spans.iter().enumerate() {
+                    ui.label(format!(
+                        "局所{}　可撓長 {:.0} mm　塑性化域 Lp={:.0} mm（{}）",
+                        ["y", "z"][axis],
+                        span.length_mm,
+                        lp[axis],
+                        src
+                    ));
+                }
+                if spans[0].rigid_ratios != spans[1].rigid_ratios {
+                    ui.label("各方向の可撓端から Lp を取り、重なる区間で二軸曲げを連成");
                 }
             }
         },
@@ -1115,6 +1137,7 @@ mod tests {
         let member = model.elements[2].id;
         let zone = &mut model.elements[2].rigid_zone;
         zone.length_i = 300.0;
+        zone.local_z_mm = Some([150., 0.]);
         zone.source_i = sepika_core::model::ZoneSource::Manual;
         assert!(app.load_model(model));
         let render = |app: &App| {
@@ -1155,9 +1178,13 @@ mod tests {
         };
         app.session.core.model.stress_cfg.consider_rigid_zones = true;
         app.run_preparation();
-        assert!(render(&app)
-            .iter()
-            .any(|line| line == "剛域長: i=300 / j=0 mm"));
+        let labels = render(&app);
+        for expected in [
+            "局所 y の剛体アーム i=300.0 / j=0.0 mm",
+            "局所 z の剛体アーム i=150.0 / j=0.0 mm",
+        ] {
+            assert!(labels.iter().any(|line| line == expected), "{labels:?}");
+        }
         app.session.core.model.stress_cfg.consider_rigid_zones = false;
         app.session.core.scoped.staleness.mark_edited();
         app.run_preparation();
@@ -1171,7 +1198,7 @@ mod tests {
                 .length_i,
             300.0
         );
-        assert!(!render(&app).iter().any(|line| line.starts_with("剛域長:")));
+        assert!(!render(&app).iter().any(|line| line.contains("剛体アーム")));
     }
 
     #[test]
@@ -1676,6 +1703,7 @@ mod tests {
         zone.source_j = ZoneSource::Manual;
         zone.length_i = 300.0;
         zone.length_j = 300.0;
+        zone.local_z_mm = Some([200., 200.]);
         for (input, expected) in [(None, 200.0), (Some(600.0), 600.0), (Some(3000.0), 2430.0)] {
             model.elements[2].plastic_zone = input;
             let report = prepare_frame_report(&model);
@@ -1684,7 +1712,15 @@ mod tests {
                 .unwrap()
                 .as_ref()
                 .unwrap();
-            let actual = data.plastic_zone_mm.unwrap();
+            let [actual, z] = data.plastic_zone_mm.unwrap();
+            assert_eq!(
+                z,
+                if input == Some(3000.) {
+                    2520.
+                } else {
+                    expected
+                }
+            );
             assert!(
                 (actual - expected).abs() < 1e-6,
                 "{input:?}: {actual} != {expected}"

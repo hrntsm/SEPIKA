@@ -137,35 +137,31 @@ pub fn flexible_span(
     data: &ElementData,
     length_mm: f64,
     prepared: Option<&PreparedFrameMethod>,
-) -> FlexibleSpan {
-    let (rigid_ratios, flexible_mm) = if length_mm <= 1e-9 {
-        ([0.0; 2], length_mm)
-    } else {
-        let [i_mm, j_mm] = prepared.map(|p| p.rigid_lengths_mm).unwrap_or_else(|| {
-            let zone = data.rigid_zone;
-            sepika_element::frame::rigid_arm::resolve_lengths(
-                zone.rigid_length_i(),
-                zone.rigid_length_j(),
-                length_mm,
-            )
-            .into()
+) -> [FlexibleSpan; 2] {
+    let arms = prepared
+        .map(|p| [p.rigid_lengths_mm, p.rigid_z_mm])
+        .unwrap_or_else(|| {
+            sepika_element::frame::rigid_arm::resolved_arms_mm(&data.rigid_zone, length_mm)
         });
-        (
-            [i_mm / length_mm, j_mm / length_mm],
-            length_mm - i_mm - j_mm,
-        )
-    };
-    FlexibleSpan {
-        length_mm: flexible_mm,
-        rigid_ratios,
-        plastic_zone_ratio: prepared.and_then(|p| p.plastic_zone_mm).map(|lp_mm| {
-            if flexible_mm > 1e-9 {
-                lp_mm / flexible_mm
+    std::array::from_fn(|axis| {
+        let [i, j] = arms[axis];
+        let flexible_mm = length_mm - i - j;
+        FlexibleSpan {
+            length_mm: flexible_mm,
+            rigid_ratios: if length_mm > 1e-9 {
+                [i / length_mm, j / length_mm]
             } else {
-                0.0
-            }
-        }),
-    }
+                [0.; 2]
+            },
+            plastic_zone_ratio: prepared.and_then(|p| p.plastic_zone_mm).map(|lp| {
+                if flexible_mm > 1e-9 {
+                    lp[axis] / flexible_mm
+                } else {
+                    0.
+                }
+            }),
+        }
+    })
 }
 
 pub enum AdoptedHysteresis {

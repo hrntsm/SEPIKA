@@ -22,7 +22,7 @@ fn cantilever_demand(axis: usize, shear_n: f64, span_mm: f64, axial_n: f64) -> S
         axial_compression_n: [axial_n; 2],
         moments_nmm: [[0.0; 2]; 2],
         shear_n: [[0.0; 2]; 2],
-        flexible_length_mm: span_mm,
+        flexible_length_mm: [span_mm; 2],
         constant_shear: true,
     };
     demand.moments_nmm[0][axis] = -shear_n * span_mm;
@@ -118,7 +118,7 @@ fn box_shear_can_be_ignored_only_within_one_principal_bending_plane() {
                 axial_compression_n: [n_n; 2],
                 moments_nmm: [[mz[0], my[0]], [mz[1], my[1]]],
                 shear_n: [shear; 2],
-                flexible_length_mm: 200.0,
+                flexible_length_mm: [200.0; 2],
                 constant_shear: true,
             })
             .unwrap();
@@ -143,7 +143,7 @@ fn box_shear_can_be_ignored_only_within_one_principal_bending_plane() {
             axial_compression_n: [n_n; 2],
             moments_nmm: [[moments[0]; 2]; 2],
             shear_n: [[0.0; 2]; 2],
-            flexible_length_mm: 200.0,
+            flexible_length_mm: [200.0; 2],
             constant_shear: true,
         })
         .unwrap();

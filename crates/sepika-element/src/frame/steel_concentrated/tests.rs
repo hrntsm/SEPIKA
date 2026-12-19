@@ -540,3 +540,22 @@ fn fixed_ended_beam_forms_three_hinges_at_the_c2_1_4_loads() {
         close(load.unwrap(), reference, 0.035);
     }
 }
+
+#[test]
+fn 方向別の鋼管可撓端は同じ位置の曲げで降伏する() {
+    let mut model = pipe_model();
+    model.elements[0].rigid_zone.local_z_mm = Some([400., 400.]);
+    let ctx = Ctx { model: &model };
+    let mut beam = incremental(&model);
+    let mp = YIELD_MPA * (OUTER_MM.powi(3) - INNER_MM.powi(3)) / 6.;
+    beam.update_state(&displacement(&[(7, 65.), (8, 55.)]), false, &ctx)
+        .unwrap();
+    let response = beam.state_frame_load_response().unwrap().unwrap();
+    let f = response.flex_face_force_local;
+    for end in [0, 1] {
+        let [_, _, _, _, my, mz] = response.section.at([0.1, 0.9][end]).unwrap();
+        close(my.hypot(mz), mp, 0.1);
+        assert!(f[5 + 6 * end].abs() <= mp + 0.1);
+        assert!(f[5 + 6 * end].hypot(f[4 + 6 * end]) > mp * 1.01);
+    }
+}

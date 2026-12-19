@@ -204,7 +204,23 @@ fn add_rigid_pair(
 
 /// 節点自由度の材端力を可撓端（剛域フェイス）の材端力へ戻す。
 pub fn to_flex_force(f_node: &[f64; 12], li: f64, lj: f64) -> [f64; 12] {
-    to_node_force_by_axis(f_node, [[-li, -lj]; 2])
+    to_flex_force_by_axis(f_node, [[li, lj]; 2])
+}
+
+/// 節点力を局所 y・z 方向ごとの可撓端力に戻す。剛域長は [方向][端] [mm]。
+pub fn to_flex_force_by_axis(f_node: &[f64; 12], arms_mm: [[f64; 2]; 2]) -> [f64; 12] {
+    to_node_force_by_axis(f_node, inverse(arms_mm))
+}
+
+/// 局所 y、z 方向ごとに有効な剛域長 [方向][端] [mm] を返す。
+pub fn resolved_arms_mm(zone: &sepika_core::model::RigidZone, length_mm: f64) -> [[f64; 2]; 2] {
+    zone.bending_arms_mm()
+        .map(|[i, j]| resolve_lengths(i, j, length_mm).into())
+}
+
+/// 局所 y、z 方向の可撓長 [mm]。
+pub fn flexible_lengths_mm(zone: &sepika_core::model::RigidZone, length_mm: f64) -> [f64; 2] {
+    resolved_arms_mm(zone, length_mm).map(|[i, j]| length_mm - i - j)
 }
 
 /// 剛域長 `li`・`lj` を可撓長が正になる範囲へ解決する。

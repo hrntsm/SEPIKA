@@ -1,27 +1,17 @@
-use super::{Fiber, FiberBeam, FiberSection, GaussPoint, RcBeamEndState};
+use super::{FiberBeam, GaussPoint, RcBeamEndState};
 
 /// 架構と独立にRC矩形梁の実柱面を追跡する検定用断面。端ごとに初期荷重から履歴を与える。
 pub struct RcBeamFaceSection {
     point: GaussPoint,
+    end: usize,
     strain: Option<[f64; 3]>,
 }
 
 impl RcBeamFaceSection {
-    pub(super) fn new(source: &GaussPoint) -> Self {
-        let fibers = source
-            .section
-            .fibers
-            .iter()
-            .map(|f| Fiber {
-                y: f.y,
-                z: f.z,
-                area: f.area,
-                material: f.material,
-            })
-            .collect();
-        let mats = source.mats.iter().map(|m| m.clone_box()).collect();
+    pub(super) fn new(source: &GaussPoint, end: usize) -> Self {
         Self {
-            point: GaussPoint::new(source.xi, FiberSection { fibers }, mats),
+            end,
+            point: source.fresh(source.xi),
             strain: Some([0.0; 3]),
         }
     }
@@ -39,7 +29,7 @@ impl RcBeamFaceSection {
             return None;
         }
         let gp = &mut self.point;
-        let end = usize::from(gp.xi > 0.0);
+        let end = self.end;
         gp.update_trial(&eta, end).ok()?;
         for _ in 0..80 {
             let (scales, lu) = FiberBeam::section_lu(&gp.cached_stiff).ok()?;
