@@ -1,0 +1,479 @@
+//! 検定結果を表と図で共有する表示行にまとめる。
+use crate::app::{MemberChecks, INVALID_CHECK_COMPONENTS};
+use sepika_core::ids::{ElemId, NodeId};
+pub use sepika_design_jp::CheckCounts;
+use sepika_design_jp::{
+    assess_positions, checked_ratio,
+    design_batch::Envelope,
+    joint_wiring::JointCheck,
+    ratio_verdict,
+    steel_route_two::{PositionCheck, SeismicScope},
+    CheckAssessment, CheckComponent, CheckKind, CheckOutcome, CheckResult,
+};
+use sepika_design_jp::{
+    floor::BeamDesignResult,
+    floor_bolt::BeamBoltResult,
+    post::{PostCombinationResult, PostDesignResult},
+};
+
+impl crate::app::App {
+    pub fn ultimate_gravity_sources(
+        &self,
+    ) -> Result<impl Iterator<Item = (sepika_core::ids::LoadCaseId, &str, f64)>, String> {
+        let model = &self.state().model;
+        let terms = sepika_design_jp::design_load::ultimate_gravity_terms(model)?;
+        Ok(terms.into_iter().map(|(id, factor)| {
+            let name = model
+                .load_cases
+                .iter()
+                .find(|case| case.id == id)
+                .map(|case| case.name.as_str())
+                .unwrap_or("不明");
+            (id, name, factor)
+        }))
+    }
+
+    /// 柱 ID、支持床数、積載荷重の低減率をモデルの登録順に返す。
+    pub fn column_live_load_factors(&self) -> Vec<(ElemId, usize, f64)> {
+        sepika_job::preparation_result::column_live_load_factors(&self.state().model)
+    }
+}
+
+/// 検定比の文字と図に共通の表示区分。検定の成否は各結果の判定を使う。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RatioBand {
+    Good,
+    Caution,
+    Exceeded,
+}
+
+impl RatioBand {
+    pub fn for_ratio(ratio: f64) -> Self {
+        if ratio <= 0.8 {
+            Self::Good
+        } else if ratio_verdict(ratio) == Some(true) {
+            Self::Caution
+        } else {
+            Self::Exceeded
+        }
+    }
+
+    pub fn for_margin(margin: f64) -> Self {
+        if !margin.is_finite() {
+            Self::Good
+        } else if margin > 1e-9 {
+            Self::for_ratio(1.0 / margin)
+        } else {
+            Self::Exceeded
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct AssessmentView {
+    source: CheckAssessment,
+    verdict: Option<bool>,
+}
+impl AssessmentView {
+    fn new(assessment: CheckAssessment) -> Self {
+        Self {
+            source: assessment,
+            verdict: assessment.verdict(),
+        }
+    }
+
+    pub fn joint(check: &JointCheck) -> Self {
+        Self::new(check.assessment())
+    }
+    pub fn ratio(self) -> Option<f64> {
+        self.source.ratio()
+    }
+    pub fn verdict(self) -> Option<bool> {
+        self.verdict
+    }
+    pub fn known_ng(self) -> bool {
+        matches!(self.source, CheckAssessment::KnownNg(_))
+    }
+    pub fn reference(self) -> bool {
+        matches!(self.source, CheckAssessment::Reference(_))
+    }
+    pub fn recommendation(self) -> bool {
+        matches!(self.source, CheckAssessment::Recommendation)
+    }
+}
+
+pub struct MemberRow<'a> {
+    pub elem: ElemId,
+    pub pos: f64,
+    pub assessment: AssessmentView,
+    pub basis: String,
+    pub detail: String,
+    pub components: Vec<&'a CheckComponent>,
+}
+
+pub fn member_rows(members: &[MemberChecks]) -> (Vec<MemberRow<'_>>, CheckCounts) {
+    let rows: Vec<_> = members
+        .iter()
+        .flat_map(|m| {
+            assess_positions(&m.positions).map(move |(p, assessment, slenderness_reason)| match &p
+                .outcome
+            {
+                CheckOutcome::Checked(cr) => MemberRow {
+                    elem: m.elem,
+                    pos: p.xi,
+                    assessment: AssessmentView::new(assessment),
+                    basis: if let Some(reason) = slenderness_reason {
+                        reason.into()
+                    } else if matches!(assessment, CheckAssessment::Checked(_)) {
+                        cr.basis.clone()
+                    } else {
+                        INVALID_CHECK_COMPONENTS.into()
+                    },
+                    detail: scoped_detail(p.seismic_scope.as_ref(), &cr.detail),
+                    components: if assessment.ratio().is_some() || slenderness_reason.is_some() {
+                        cr.valid_components().collect()
+                    } else {
+                        Vec::new()
+                    },
+                },
+                CheckOutcome::Skipped { reason } => MemberRow {
+                    elem: m.elem,
+                    pos: p.xi,
+                    assessment: AssessmentView::new(assessment),
+                    basis: scoped_detail(p.seismic_scope.as_ref(), reason),
+                    detail: String::new(),
+                    components: Vec::new(),
+                },
+            })
+        })
+        .collect();
+    let counts = rows.iter().map(|row| row.assessment.source).collect();
+    (rows, counts)
+}
+
+pub struct JointRow {
+    pub node: NodeId,
+    pub label: String,
+    pub assessment: AssessmentView,
+    pub basis: String,
+    pub detail: String,
+}
+
+pub fn joint_rows(joints: &[JointCheck]) -> (Vec<JointRow>, CheckCounts) {
+    let rows: Vec<_> = joints
+        .iter()
+        .map(|j| match &j.outcome {
+            CheckOutcome::Checked(cr) => {
+                let assessment = j.assessment();
+                let mut detail = scoped_detail(j.seismic_scope.as_ref(), &cr.detail);
+                for component in &cr.components {
+                    if component.detail.is_empty() {
+                        continue;
+                    }
+                    if !detail.is_empty() {
+                        detail.push('\n');
+                    }
+                    detail.push_str(&component.detail);
+                }
+                JointRow {
+                    node: j.node,
+                    label: j.label.clone(),
+                    assessment: AssessmentView::new(assessment),
+                    basis: if matches!(
+                        assessment,
+                        CheckAssessment::Checked(_) | CheckAssessment::Reference(_)
+                    ) {
+                        cr.basis.clone()
+                    } else {
+                        INVALID_CHECK_COMPONENTS.into()
+                    },
+                    detail,
+                }
+            }
+            CheckOutcome::Skipped { reason } => JointRow {
+                node: j.node,
+                label: j.label.clone(),
+                assessment: AssessmentView::joint(j),
+                basis: scoped_detail(j.seismic_scope.as_ref(), reason),
+                detail: String::new(),
+            },
+        })
+        .collect();
+    let counts = rows.iter().map(|row| row.assessment.source).collect();
+    (rows, counts)
+}
+fn scoped_detail(scope: Option<&SeismicScope>, detail: &str) -> String {
+    match scope {
+        Some(SeismicScope::Unavailable) | None => detail.to_owned(),
+        Some(scope) => format!("{}\n{detail}", scope.description()),
+    }
+}
+
+/// 検定式の表示順。
+pub const ALL_KINDS: [CheckKind; 7] = [
+    CheckKind::Bending,
+    CheckKind::Shear,
+    CheckKind::Bond,
+    CheckKind::AxialBending,
+    CheckKind::Axial,
+    CheckKind::Deflection,
+    CheckKind::Provision,
+];
+
+/// 検定成分に現れる式を定義順に重複なく返す。
+pub fn available_check_kinds<'a, I>(components_iter: I) -> Vec<CheckKind>
+where
+    I: IntoIterator<Item = &'a [CheckComponent]>,
+{
+    let mut present = [false; ALL_KINDS.len()];
+    for comps in components_iter {
+        for c in comps {
+            if let Some(idx) = ALL_KINDS.iter().position(|k| *k == c.kind) {
+                present[idx] = true;
+            }
+        }
+    }
+    ALL_KINDS
+        .iter()
+        .copied()
+        .zip(present)
+        .filter_map(|(k, p)| p.then_some(k))
+        .collect()
+}
+
+/// ホバー詳細ツールチップの1行分（1検定位置）の判定表示。
+pub enum RowVerdict {
+    Ok,
+    Ng,
+    NgUnrated,
+    /// 検定不能（理由）。
+    Skipped(String),
+}
+
+/// ホバー詳細ツールチップの1行分（1検定位置）のデータ。
+pub struct TooltipRow {
+    /// 検定位置 xi ∈ [0,1]
+    pub xi: f64,
+    /// 列（`kinds`）に対応する検定比。該当式がない列・検定不能の行は `None`。
+    pub values: Vec<Option<f64>>,
+    pub verdict: RowVerdict,
+}
+
+/// 検定位置の順に、評価できた検定式別の値と未評価の理由を返す。
+pub fn build_tooltip_rows(positions: &[PositionCheck]) -> (Vec<CheckKind>, Vec<TooltipRow>) {
+    let kinds = available_check_kinds(positions.iter().filter_map(|p| match &p.outcome {
+        CheckOutcome::Checked(cr) if checked_ratio(cr).is_some() => Some(cr.components.as_slice()),
+        CheckOutcome::Checked(_) => None,
+        CheckOutcome::Skipped { .. } => None,
+    }));
+    let rows = assess_positions(positions)
+        .map(|(p, assessment, slenderness_reason)| match &p.outcome {
+            CheckOutcome::Checked(cr) if checked_ratio(cr).is_none() => TooltipRow {
+                xi: p.xi,
+                values: vec![None; kinds.len()],
+                verdict: RowVerdict::Skipped(INVALID_CHECK_COMPONENTS.into()),
+            },
+            CheckOutcome::Checked(cr) => {
+                let values = kinds.iter().map(|k| cr.max_ratio_for_kind(*k)).collect();
+                TooltipRow {
+                    xi: p.xi,
+                    values,
+                    verdict: match (assessment, assessment.verdict()) {
+                        (CheckAssessment::KnownNg(_), _) => RowVerdict::NgUnrated,
+                        (_, Some(true)) => RowVerdict::Ok,
+                        (_, Some(false)) => RowVerdict::Ng,
+                        (_, None) => RowVerdict::Skipped(
+                            slenderness_reason
+                                .unwrap_or(INVALID_CHECK_COMPONENTS)
+                                .into(),
+                        ),
+                    },
+                }
+            }
+            CheckOutcome::Skipped { reason } => TooltipRow {
+                xi: p.xi,
+                values: vec![None; kinds.len()],
+                verdict: RowVerdict::Skipped(reason.clone()),
+            },
+        })
+        .collect();
+    (kinds, rows)
+}
+
+/// 判定を伴う表示値。参考値など、比があっても合否を確定できない場合がある。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RatioView {
+    value: f64,
+    verdict: Option<bool>,
+}
+
+impl RatioView {
+    fn new(value: f64) -> Self {
+        Self {
+            value,
+            verdict: ratio_verdict(value),
+        }
+    }
+
+    pub fn value(self) -> f64 {
+        self.value
+    }
+    pub fn verdict(self) -> Option<bool> {
+        self.verdict
+    }
+
+    pub fn bolt_end(bolts: &BeamBoltResult, end: usize) -> Option<Self> {
+        Some(Self {
+            value: bolts.ratios.get(end).copied().flatten()?,
+            verdict: bolts.end_verdict(end),
+        })
+    }
+
+    pub fn component(component: &CheckComponent) -> Self {
+        Self::new(component.ratio)
+    }
+
+    pub fn post(post: &PostDesignResult) -> Option<Self> {
+        Some(Self {
+            value: post.evaluated_ratio()?,
+            verdict: post.verdict(),
+        })
+    }
+}
+
+pub fn web_shear(row: &BeamDesignResult) -> Option<(&str, RatioView)> {
+    row.web_shear_check().map(|(component, verdict)| {
+        (
+            component.detail.as_str(),
+            RatioView {
+                value: component.ratio,
+                verdict,
+            },
+        )
+    })
+}
+
+pub struct BeamSummary {
+    pub forces_available: bool,
+    pub deflection_denominator: Option<f64>,
+    pub overall: Option<RatioView>,
+}
+
+impl From<&BeamDesignResult> for BeamSummary {
+    fn from(row: &BeamDesignResult) -> Self {
+        Self {
+            forces_available: row.forces_available(),
+            deflection_denominator: row.deflection_denominator(),
+            overall: (!row.unchecked).then_some(RatioView {
+                value: row.ratio,
+                verdict: Some(row.ok),
+            }),
+        }
+    }
+}
+
+pub struct PostDeflection {
+    pub axes_mm: [Option<f64>; 2],
+    pub resultant_mm: Option<f64>,
+    pub relative: Option<f64>,
+    pub ratio: Option<RatioView>,
+    pub exceeded_without_ratio: bool,
+}
+
+impl PostDeflection {
+    pub fn from_combination(combination: &PostCombinationResult, span_mm: f64) -> Option<Self> {
+        let displacement = combination.displacement.as_ref()?;
+        Some(Self {
+            axes_mm: displacement.axes_mm,
+            resultant_mm: displacement.resultant_mm,
+            relative: displacement.relative(span_mm),
+            ratio: combination.deflection_ratio.map(RatioView::new),
+            exceeded_without_ratio: combination.deflection_limit_exceeded_without_ratio,
+        })
+    }
+}
+
+pub fn wall_ratio(check: &CheckResult) -> Option<RatioView> {
+    checked_ratio(check).map(RatioView::new)
+}
+
+pub fn markers<'a>(
+    envelope: &'a Envelope<'a>,
+    elem: ElemId,
+) -> impl Iterator<Item = (f64, RatioView)> + 'a {
+    envelope
+        .markers(elem)
+        .map(|(xi, ratio)| (xi, RatioView::new(ratio)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 余裕度の表示は合否境界と注意域を検定比と共有する() {
+        assert_eq!(RatioBand::for_margin(1.25), RatioBand::Good);
+        assert_eq!(RatioBand::for_margin(1.), RatioBand::Caution);
+        assert_eq!(RatioBand::for_margin(0.999), RatioBand::Exceeded);
+        assert_eq!(RatioBand::for_margin(0.), RatioBand::Exceeded);
+    }
+
+    #[test]
+    fn 検定表と位置別の表示は未評価を含む場合に確認済みの超過だけを残す() {
+        let positions =
+            [[1., 0.5], [0.5, f64::NAN], [f64::NAN, 1.01]].map(|ratios| PositionCheck {
+                xi: 0.5,
+                seismic_scope: None,
+                outcome: CheckOutcome::Checked(CheckResult {
+                    basis: String::new(),
+                    detail: String::new(),
+                    components: ratios
+                        .into_iter()
+                        .map(|ratio| CheckComponent {
+                            section: None,
+                            kind: CheckKind::Shear,
+                            ratio,
+                            detail: String::new(),
+                        })
+                        .collect(),
+                }),
+            });
+        let members = [MemberChecks {
+            elem: ElemId(0),
+            positions: positions.into(),
+        }];
+        let (rows, counts) = member_rows(&members);
+        let (_, tooltip) = build_tooltip_rows(&members[0].positions);
+        assert_eq!(counts.checked, 1);
+        assert_eq!(counts.unchecked, 2);
+        assert_eq!(counts.ng, 1);
+        assert_eq!(rows[0].assessment.ratio(), Some(1.));
+        assert_eq!(rows[0].assessment.verdict(), Some(true));
+        assert!(matches!(tooltip[0].verdict, RowVerdict::Ok));
+        assert_eq!(rows[1].assessment.ratio(), None);
+        assert_eq!(rows[1].assessment.verdict(), None);
+        assert!(matches!(tooltip[1].verdict, RowVerdict::Skipped(_)));
+        assert_eq!(rows[2].assessment.ratio(), Some(1.01));
+        assert_eq!(rows[2].assessment.verdict(), Some(false));
+        assert!(rows[2].assessment.known_ng());
+        assert!(matches!(tooltip[2].verdict, RowVerdict::NgUnrated));
+    }
+
+    #[test]
+    fn ボルトの片端の比があっても未検定理由があれば合否を返さない() {
+        let bolts = BeamBoltResult {
+            symbol: String::new(),
+            input: None,
+            q_n: [0.; 2],
+            supported: [true; 2],
+            qa_per_bolt_n: None,
+            qa_n: None,
+            ratios: [Some(0.8), None],
+            reasons: vec!["終端が未設定".into()],
+        };
+        let ratio = RatioView::bolt_end(&bolts, 0).unwrap();
+        assert_eq!(ratio.value(), 0.8);
+        assert_eq!(ratio.verdict(), None);
+        assert_eq!(RatioView::bolt_end(&bolts, 1), None);
+    }
+}

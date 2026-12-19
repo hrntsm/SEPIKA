@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::*;
-use sepika_core::ids::{MaterialId, SectionId};
-use sepika_core::model::{Material, MaterialCategory, SecondaryMember, Section, Slab, Story};
+use sepika_app::ids::{MaterialId, SectionId};
+use sepika_app::model::{Material, MaterialCategory, SecondaryMember, Section, Slab, Story};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SectionGroupKey {
@@ -130,14 +130,14 @@ impl App {
     /// 断面一覧ツリー（階ごとにグループ化）。
     pub(crate) fn nav_sections(&mut self, ui: &mut egui::Ui) {
         let groups = section_floor_groups(
-            &self.session.core.model.stories,
-            &self.session.core.model.sections,
+            &self.session.state().model.stories,
+            &self.session.state().model.sections,
             self.session
-                .core
+                .state()
                 .model
                 .beams()
-                .chain(self.session.core.model.posts()),
-            &self.session.core.model.slabs,
+                .chain(self.session.state().model.posts()),
+            &self.session.state().model.slabs,
         );
         let mut jump: Option<SectionId> = None;
 
@@ -145,7 +145,7 @@ impl App {
             .default_open(false)
             .id_salt("nav_sections");
         let _ = header.show(ui, |ui| {
-            if self.session.core.model.sections.is_empty() {
+            if self.session.state().model.sections.is_empty() {
                 ui.colored_label(crate::theme::UI_MUTED, "断面がありません");
                 return;
             }
@@ -161,7 +161,7 @@ impl App {
                     .id_salt(("nav_sections_group", title.clone()));
                 group_header.show(ui, |ui| {
                     for sid in ids {
-                        let sec = &self.session.core.model.sections[sid.index()];
+                        let sec = &self.session.state().model.sections[sid.index()];
                         let is_focus = self.ui.scoped.nav.focus_section == Some(*sid);
                         let resp = crate::theme::selectable_name(
                             ui,
@@ -188,14 +188,14 @@ impl App {
 
     /// 材料一覧ツリー（材料区分ごとにグループ化）。
     pub(crate) fn nav_materials(&mut self, ui: &mut egui::Ui) {
-        let groups = material_category_groups(&self.session.core.model.materials);
+        let groups = material_category_groups(&self.session.state().model.materials);
         let mut jump: Option<MaterialId> = None;
 
         let header = egui::CollapsingHeader::new("材料一覧")
             .default_open(false)
             .id_salt("nav_materials");
         let _ = header.show(ui, |ui| {
-            if self.session.core.model.materials.is_empty() {
+            if self.session.state().model.materials.is_empty() {
                 ui.colored_label(crate::theme::UI_MUTED, "材料がありません");
                 return;
             }
@@ -206,7 +206,7 @@ impl App {
                     .id_salt(("nav_material_group", category.label()));
                 group_header.show(ui, |ui| {
                     for mid in ids {
-                        let mat = &self.session.core.model.materials[mid.index()];
+                        let mat = &self.session.state().model.materials[mid.index()];
                         let is_focus = self.ui.scoped.nav.focus_material == Some(*mid);
                         let resp = crate::theme::selectable_name(
                             ui,

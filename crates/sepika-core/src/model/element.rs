@@ -402,6 +402,11 @@ pub struct ElementData {
 }
 
 impl ElementData {
+    /// 部材荷重の対象種別・節点数を満たすか。節点参照と材長は別途検証する。
+    pub fn is_member_load_target(&self) -> bool {
+        matches!(self.kind, ElementKind::Beam | ElementKind::Brace) && self.nodes.len() == 2
+    }
+
     /// 主架構線材は異なる2節点を必要とし、不正時は入力列を含む診断を返す。
     pub fn validate_frame_node_count(&self) -> Result<(), crate::error::CoreError> {
         if matches!(self.kind, ElementKind::Beam | ElementKind::Brace)
@@ -413,5 +418,28 @@ impl ElementData {
             )));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame_gen::{frame_model, FrameSpec};
+
+    #[test]
+    fn 部材荷重の対象は二節点の梁とブレースに限る() {
+        let mut member = frame_model(&FrameSpec::default())
+            .unwrap()
+            .elements
+            .remove(0);
+        member.kind = ElementKind::Beam;
+        assert!(member.is_member_load_target());
+        member.kind = ElementKind::Brace;
+        assert!(member.is_member_load_target());
+        member.kind = ElementKind::Wall;
+        assert!(!member.is_member_load_target());
+        member.kind = ElementKind::Beam;
+        member.nodes.pop();
+        assert!(!member.is_member_load_target());
     }
 }

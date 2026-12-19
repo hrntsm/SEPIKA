@@ -18,6 +18,8 @@ use crate::auto_loads::{
 use crate::error::JobError;
 use crate::settings::AnalysisSettings;
 
+pub mod modeling;
+
 type FrameDecision = Result<PreparedFrameMethod, PreparedFrameIssue>;
 
 /// 部材固有の適用外と、解析条件未確定による確認不能を区別する。
@@ -1081,6 +1083,68 @@ mod tests {
             plastic_zone: None,
             spring: None,
         }
+    }
+
+    #[test]
+    fn flexible_span_uses_prepared_lengths_and_ignores_excessive_input_zones() {
+        use modeling::flexible_span;
+        let mut elem = beam(0, 0, 1);
+        elem.rigid_zone.length_i = 400.0;
+        elem.rigid_zone.length_j = 200.0;
+        let span = flexible_span(&elem, 3000.0, None);
+        assert_eq!(
+            span.rigid_ratios,
+            [0.13333333333333333, 0.06666666666666667]
+        );
+        assert_eq!(span.length_mm, 2400.0);
+        elem.rigid_zone.length_i = 2000.0;
+        elem.rigid_zone.length_j = 1500.0;
+        let span = flexible_span(&elem, 3000.0, None);
+        assert_eq!(span.rigid_ratios, [0.0; 2]);
+        assert_eq!(span.length_mm, 3000.0);
+
+        let prepared = PreparedFrameMethod {
+            method: sepika_element::factory::FrameAnalysisMethod::Fiber,
+            wall_side_release: false,
+            elastic_wall_girder: false,
+            rigid_lengths_mm: [300.0, 600.0],
+            plastic_zone_mm: Some(420.0),
+            torsion_released: false,
+        };
+        let span = flexible_span(&elem, 3000.0, Some(&prepared));
+        assert_eq!(span.rigid_ratios, [0.1, 0.2]);
+        assert_eq!(span.length_mm, 2100.0);
+        assert_eq!(span.plastic_zone_ratio, Some(0.2));
+    }
+
+    #[test]
+    fn steel_end_springs_use_coupled_rule_only_for_incremental_analysis() {
+        use modeling::{adopted_hysteresis, AdoptedHysteresis};
+        use sepika_core::model::{AnalysisKind, HysteresisModel, STEEL_NM_END_SPRING_LABEL};
+        let mut model = steel_panel_model();
+        model.stories.clear();
+        model.panel_zone = sepika_core::model::PanelZoneMode::None;
+        model.elements[2].force_regime = ForceRegime::ConcentratedSpring;
+        model.set_member_hysteresis_th(ElemId(2), Some(HysteresisModel::OriginOriented));
+        let settings = AnalysisSettings::default();
+        let prepared = prepare_model_for_analysis(&mut model, &settings, None)
+            .unwrap()
+            .frame_preparation
+            .analysis(&model, &settings)
+            .unwrap();
+        let spring = &model.elements[2];
+        let adopted = |kind| adopted_hysteresis(spring, &model, kind, Some(&prepared));
+        assert!(matches!(
+            adopted(AnalysisKind::Incremental),
+            Some(AdoptedHysteresis::SteelNmEndSpring)
+        ));
+        assert!(matches!(
+            adopted(AnalysisKind::TimeHistory),
+            Some(AdoptedHysteresis::Rule(HysteresisModel::OriginOriented))
+        ));
+        let summary = prepared.incremental_end_springs(&model);
+        assert_eq!(summary.counts.get(STEEL_NM_END_SPRING_LABEL), Some(&1));
+        assert!(summary.overrides.is_empty());
     }
 
     #[test]

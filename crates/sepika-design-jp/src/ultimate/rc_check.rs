@@ -113,6 +113,19 @@ pub enum RcBondAdoption {
 }
 
 impl UltimateCheck {
+    /// 未検定と NG の部材数。未検定の部材を NG に含めない。
+    pub fn counts(checks: &[Self]) -> (usize, usize) {
+        let unchecked = checks
+            .iter()
+            .filter(|c| c.unchecked_reason.is_some())
+            .count();
+        let ng = checks
+            .iter()
+            .filter(|c| !c.ok && c.unchecked_reason.is_none())
+            .count();
+        (unchecked, ng)
+    }
+
     /// 入力した照査範囲の付着の適否を返す。他の未算定や不適合から独立して判定する。
     pub fn bond_adoption(&self) -> RcBondAdoption {
         RcBondAdoption::from_checks(
@@ -240,6 +253,16 @@ fn unchecked_member(elem: ElemId, kind: MemberKind, reason: &str) -> UltimateChe
         .into(),
         detail: reason.into(),
     }
+}
+
+#[test]
+fn counts_distinguish_unchecked_members_from_failed_checks() {
+    let unchecked = unchecked_member(ElemId(0), MemberKind::Column, "未検定");
+    let mut failed = unchecked.clone();
+    failed.unchecked_reason = None;
+    let mut checked = failed.clone();
+    checked.ok = true;
+    assert_eq!(UltimateCheck::counts(&[unchecked, failed, checked]), (1, 1));
 }
 
 fn apply_column_axial_check(

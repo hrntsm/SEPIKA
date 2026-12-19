@@ -31,6 +31,14 @@ pub struct PostDisplacement {
     pub resultant_mm: Option<f64>,
 }
 
+impl PostDisplacement {
+    /// スパン [mm] に対する合成最大変位の比。非有限値は返さない。
+    pub fn relative(&self, span_mm: f64) -> Option<f64> {
+        let ratio = crate::floor::deflection_span_ratio(self.resultant_mm?, span_mm);
+        ratio.is_finite().then_some(ratio)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PostCombinationResult {
     pub name: String,
@@ -437,7 +445,7 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                 });
             }
             if let Some(delta) = resultant_mm {
-                let relative_displacement = delta / l;
+                let relative_displacement = crate::floor::deflection_span_ratio(delta, l);
                 match input
                     .deflection_limit_denom
                     .filter(|d| d.is_finite() && *d > 0.0)
@@ -713,6 +721,9 @@ mod tests {
             (c.displacement.as_ref().unwrap().resultant_mm.unwrap() - 0.4462086848252602).abs()
                 < 1e-5
         );
+        let displacement = c.displacement.as_ref().unwrap();
+        assert!((displacement.relative(3000.0).unwrap() - 0.0001487362283).abs() < 1e-8);
+        assert_eq!(displacement.relative(0.0), None);
         for factors in [[f64::MAX, -f64::MAX, 1.0], [f64::MAX, 1.0, -f64::MAX]] {
             m.combinations[0].terms = factors.into_iter().map(|f| (dead, f)).collect();
             assert_eq!(run(&m), r);

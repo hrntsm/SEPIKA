@@ -56,7 +56,7 @@ impl HoldingEvaluationInput {
         confirmation(self.column_inputs()?, elem, direction)
     }
 
-    pub fn column_inputs(&self) -> Option<&ColumnInputs> {
+    pub(crate) fn column_inputs(&self) -> Option<&ColumnInputs> {
         self.rc_column_confirmations.0.get(&self.column_step())
     }
 
@@ -113,7 +113,7 @@ use sepika_design_jp::MemberKind;
 use sepika_solver::nonlinear::pushover::story_response::{EvaluationPoint, EvaluationPurpose};
 
 impl App {
-    pub fn rc_column_points(
+    pub(crate) fn rc_column_points(
         &self,
         dir: sepika_solver::statics::analysis::SeismicDir,
     ) -> Vec<(usize, EvaluationPoint)> {
@@ -143,7 +143,7 @@ impl App {
 }
 
 impl HoldingEvaluationInput {
-    pub fn rc_columns<'a>(
+    pub(crate) fn rc_columns<'a>(
         &self,
         model: &'a Model,
         point: &EvaluationPoint,
@@ -162,7 +162,7 @@ impl HoldingEvaluationInput {
     }
 
     /// 同一評価点の確定済み付着不適合を保護し、変更した場合に true を返す。
-    pub fn update_rc_column(
+    pub(crate) fn update_rc_column(
         &mut self,
         step: u32,
         elem: ElemId,

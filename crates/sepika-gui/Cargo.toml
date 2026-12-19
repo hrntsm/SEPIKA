@@ -10,6 +10,14 @@ path = "src/main.rs"
 
 [dependencies]
 sepika-app = { path = "../sepika-app" }
+egui = { workspace = true }
+eframe = { workspace = true }
+egui_extras = { workspace = true, features = ["svg"] }
+egui_plot = { workspace = true }
+rfd = { version = "0.17" }
+serde = { workspace = true }
+
+[dev-dependencies]
 sepika-core = { path = "../sepika-core" }
 sepika-element = { path = "../sepika-element" }
 sepika-solver = { path = "../sepika-solver" }
@@ -17,15 +25,7 @@ sepika-design-jp = { path = "../sepika-design-jp" }
 sepika-edit = { path = "../sepika-edit" }
 sepika-section = { path = "../sepika-section" }
 sepika-job = { path = "../sepika-job" }
-egui = { workspace = true }
-eframe = { workspace = true }
-egui_extras = { workspace = true, features = ["svg"] }
-egui_plot = { workspace = true }
-rfd = { version = "0.17" }
-serde = { workspace = true }
 rmp-serde = { workspace = true }
-
-[dev-dependencies]
 sepika-load = { path = "../sepika-load" }
 sepika-io = { path = "../sepika-io" }
 smallvec = { workspace = true }

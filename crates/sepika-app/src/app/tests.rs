@@ -765,9 +765,8 @@ fn time_history_sample_and_csv_entries_preserve_instantaneous_sample_times() {
         .unwrap();
     assert_eq!(th.time, vec![0.0, 0.02, 0.04, 0.06]);
     assert_eq!(th.recording.as_ref().unwrap().frame_time, th.time);
-    let wave =
-        sepika_job::wave_csv::ground_motion_from_wave_content(&app.core.analysis_cfg, "10\n0\n")
-            .unwrap();
+    let cfg = app.core.analysis_cfg;
+    let wave = app.ground_motion_or_report(&cfg, "10\n0\n").unwrap();
     app.run_time_history(wave);
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -5717,6 +5716,15 @@ fn test_run_preparation_populates_result() {
     assert!((sm.rows[0].pi - sm.rows[0].qi).abs() < 1e-9);
     assert!((sm.base_shear - sm.rows[0].qi).abs() < 1e-9);
     assert!(!sm.clamped_negative_pi);
+    let mut snapshot = prep.clone();
+    snapshot.summary.total_seismic_weight = 100_000.0;
+    snapshot.seismic.as_mut().unwrap().base_shear = 25_000.0;
+    assert_eq!(snapshot.base_shear_coefficient(), Some(0.25));
+    snapshot.summary.total_seismic_weight = 0.0;
+    assert_eq!(snapshot.base_shear_coefficient(), None);
+    snapshot.summary.total_seismic_weight = 100_000.0;
+    snapshot.seismic = None;
+    assert_eq!(snapshot.base_shear_coefficient(), None);
 
     let dl = prep
         .load_cases

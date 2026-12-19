@@ -5,19 +5,21 @@ use sepika_core::dof::structural_nodes;
 use sepika_core::model::{Layer, Model};
 #[cfg(test)]
 use sepika_core::units::GRAVITY_MM_S2;
-use sepika_design_jp::secondary::eccentricity::{center_of_rigidity, eccentricity};
+use sepika_design_jp::secondary::eccentricity::column_rigidity;
 use sepika_design_jp::secondary::eccentricity_analysis::{
     column_stiffnesses_from_analysis, validate_rigidity_column_sections,
 };
 use sepika_design_jp::secondary::story_rigidity::{
     coupling_reason, story_rigidity_requiring_coupled_analysis, RigidFloorStoryRigidity,
 };
-use sepika_element::transform::LocalFrame;
+use sepika_solver::dynamic::lumped_mass::reduction::{
+    story_drift_at, story_drifts, story_stiffness_n_per_mm,
+};
 use sepika_solver::dynamic::lumped_mass::{
     LumpedMassModel, LumpedMassType, LumpedStiffnessSource, StickDim, StorySpatial, StoryStick,
     StoryTrilinear,
 };
-use sepika_solver::nonlinear::pushover::{story_reference_node, PushoverResult};
+use sepika_solver::nonlinear::pushover::PushoverResult;
 use sepika_solver::statics::analysis::SeismicDir;
 use sepika_solver::statics::linear::StaticOnce;
 
@@ -328,13 +330,13 @@ fn build_spatial(
             let cols = column_stiffnesses_from_analysis(inp.model, layer.top, res_x, res_y)
                 .map_err(JobError::InvalidInput)?;
 
-            let cor = center_of_rigidity(&cols).map_err(invalid)?;
-            let kr = eccentricity(&cols, com, cor).map_err(invalid)?.kr;
+            let rigidity = column_rigidity(&cols, com).map_err(invalid)?;
+            let [kx, ky] = rigidity.translational_stiffness_n_per_mm;
             (
-                cor,
-                kr,
-                cols.iter().map(|c| c.dx).sum(),
-                cols.iter().map(|c| c.dy).sum(),
+                rigidity.center_xy_mm,
+                rigidity.torsional_stiffness_nmm,
+                kx,
+                ky,
             )
         };
         let (kxi, kyi) = match inp.source {
@@ -477,23 +479,6 @@ fn layer_inertia(layer: &Layer) -> JobResult<f64> {
     Ok(j)
 }
 
-#[test]
-fn story_stiffness_checks_drift_magnitude_and_finiteness() {
-    assert_eq!(story_stiffness_n_per_mm(-300.0, 2.0), Some(150.0));
-    assert_eq!(story_stiffness_n_per_mm(1e-9, -1e-9), Some(1.0));
-    for drift in [0.0, 0.999e-9, f64::NAN, f64::INFINITY] {
-        assert_eq!(story_stiffness_n_per_mm(1.0, drift), None);
-    }
-}
-
-fn story_stiffness_n_per_mm(q_n: f64, drift_mm: f64) -> Option<f64> {
-    if !drift_mm.is_finite() || drift_mm.abs() < 1e-9 {
-        return None;
-    }
-    let stiffness = q_n.abs() / drift_mm.abs();
-    stiffness.is_finite().then_some(stiffness)
-}
-
 fn planar_story_stiffness(model: &Model, res: &StaticOnce, dir: SeismicDir) -> JobResult<Vec<f64>> {
     story_shears(model, res, dir)?
         .into_iter()
@@ -506,12 +491,6 @@ fn planar_story_stiffness(model: &Model, res: &StaticOnce, dir: SeismicDir) -> J
             })
         })
         .collect()
-}
-
-fn story_drifts(model: &Model, res: &StaticOnce, dir: SeismicDir) -> Vec<f64> {
-    sepika_solver::nonlinear::pushover::story_drifts_by(model, dir, |nid, axis| {
-        res.disp.get(nid.index()).map(|d| d[axis])
-    })
 }
 
 fn story_shears(model: &Model, res: &StaticOnce, dir: SeismicDir) -> JobResult<Vec<f64>> {
@@ -530,39 +509,6 @@ fn story_shears(model: &Model, res: &StaticOnce, dir: SeismicDir) -> JobResult<V
         ));
     }
     Ok(values.clone())
-}
-
-/// 剛床の代表節点変位を平面点 `xy` へ写した層間。
-fn story_drift_at(
-    model: &Model,
-    res: &StaticOnce,
-    dir: SeismicDir,
-    layer: &Layer,
-    xy: [f64; 2],
-) -> f64 {
-    let dir_idx = match dir {
-        SeismicDir::X => 0,
-        SeismicDir::Y => 1,
-    };
-    rigid_floor_disp(model, res, layer.top, xy)[dir_idx]
-        - rigid_floor_disp(model, res, layer.bottom, xy)[dir_idx]
-}
-
-fn rigid_floor_disp(
-    model: &Model,
-    res: &StaticOnce,
-    story: sepika_core::ids::StoryId,
-    xy: [f64; 2],
-) -> [f64; 2] {
-    let Some((n, u)) = model
-        .stories
-        .get(story.index())
-        .and_then(|st| story_reference_node(model, st))
-        .and_then(|nid| model.nodes.get(nid.index()).zip(res.disp.get(nid.index())))
-    else {
-        return [0.0; 2];
-    };
-    sepika_core::geom::rigid_floor_translation([n.coord[0], n.coord[1]], xy, [u[0], u[1], u[5]])
 }
 
 #[cfg(test)]

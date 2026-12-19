@@ -54,6 +54,11 @@ fn test_center_of_rigidity_and_eccentricity_known_values() {
     let cr = center_of_rigidity(&cols).unwrap();
     assert!((cr[0] - 4500.0).abs() < 1e-9, "Xs got {}", cr[0]);
 
+    let rigidity = column_rigidity(&cols, [3000.0, 0.0]).unwrap();
+    assert_eq!(rigidity.center_xy_mm, [4500.0, 0.0]);
+    assert_eq!(rigidity.translational_stiffness_n_per_mm, [2.0, 400.0]);
+    assert_eq!(rigidity.torsional_stiffness_nmm, 2.7e9);
+
     // 上の剛心に重心 Xg=3000 → ex = 1500
     let ecc = eccentricity(&cols, [3000.0, 0.0], cr).unwrap();
     assert!((ecc.ex - 1500.0).abs() < 1e-9, "ex got {}", ecc.ex);

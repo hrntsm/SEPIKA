@@ -1,5 +1,5 @@
 use super::*;
-use sepika_job::settings::AnalysisSettings;
+use sepika_app::analysis::AnalysisSettings;
 mod view;
 impl App {
     /// 下ドックを開き、ログタブを前面にする。
@@ -14,10 +14,10 @@ impl App {
     /// 編集中でない（フォーカス外）セルのみ model 値で更新する。
     pub fn sync_node_edit(&mut self) {
         self.ui.scoped.node_edit.resize(
-            self.session.core.model.nodes.len(),
+            self.session.state().model.nodes.len(),
             ["0".to_string(), "0".to_string(), "0".to_string()],
         );
-        for (i, node) in self.session.core.model.nodes.iter().enumerate() {
+        for (i, node) in self.session.state().model.nodes.iter().enumerate() {
             for (k, slot) in self.ui.scoped.node_edit[i].iter_mut().enumerate().take(3) {
                 *slot = format!("{:.3}", node.coord[k]);
             }
@@ -83,20 +83,20 @@ impl App {
     /// 選択中の荷重ケース（`nav.focus_load_case`）をそのまま参照する。未選択時は
     /// 静解析の対象決定（`resolved_analysis_target`）と同じ規約で先頭ケースへ
     /// フォールバックする。
-    pub(crate) fn cmq_display_load_case(&self) -> Option<&sepika_core::model::LoadCase> {
+    pub(crate) fn cmq_display_load_case(&self) -> Option<&sepika_app::model::LoadCase> {
         self.ui
             .scoped
             .nav
             .focus_load_case
             .and_then(|id| {
                 self.session
-                    .core
+                    .state()
                     .model
                     .load_cases
                     .iter()
                     .find(|lc| lc.id == id)
             })
-            .or_else(|| self.session.core.model.load_cases.first())
+            .or_else(|| self.session.state().model.load_cases.first())
     }
     pub(crate) fn handle_prepared_node_renumbering(&mut self, renumbered: bool) {
         if renumbered {
@@ -169,13 +169,13 @@ impl App {
         }
     }
     /// 表示用の静的解析結果。ナビゲータの選択が無効なら最後に採用した結果を返す。
-    pub fn current_static(&self) -> Option<&sepika_solver::statics::linear::StaticOnce> {
+    pub fn current_static(&self) -> Option<&sepika_app::analysis::StaticOnce> {
         self.ui
             .scoped
             .nav
             .focus_result
             .and_then(|key| self.static_result(key))
-            .or_else(|| self.static_result(self.session.core.scoped.last_static?))
+            .or_else(|| self.static_result(self.session.state().scoped.last_static?))
     }
     #[cfg(test)]
     pub(crate) fn adopted_wall_capacity(
@@ -247,7 +247,7 @@ impl App {
         }
     }
     pub fn set_pushover_view_dir(&mut self, dir: SeismicDir) {
-        if self.session.core.scoped.pushover_view_dir != dir {
+        if self.session.state().scoped.pushover_view_dir != dir {
             self.session.set_pushover_view_dir(dir);
             self.ui.scoped.hinge_view_cache = None;
         }
@@ -265,7 +265,7 @@ impl App {
     pub(crate) fn run_eigen(&mut self, n_modes: usize) {
         self.update_session(|session| session.run_eigen(n_modes))
     }
-    pub fn load_model(&mut self, model: sepika_core::model::Model) -> bool {
+    pub fn load_model(&mut self, model: sepika_app::model::Model) -> bool {
         self.update_session(|session| session.load_model(model))
     }
     pub fn save_project_to(&mut self, path: std::path::PathBuf) {
@@ -323,12 +323,12 @@ impl App {
     pub fn redo_action(&mut self) {
         self.update_session(Session::redo_action)
     }
-    pub fn apply_model_edit(&mut self, command: Box<dyn sepika_edit::EditCommand>) -> bool {
+    pub fn apply_model_edit(&mut self, command: Box<dyn sepika_app::edit::EditCommand>) -> bool {
         self.update_session(|session| session.apply_model_edit(command))
     }
     pub(crate) fn try_apply_model_edit(
         &mut self,
-        command: Box<dyn sepika_edit::EditCommand>,
+        command: Box<dyn sepika_app::edit::EditCommand>,
     ) -> Result<bool, String> {
         self.update_session(|session| session.try_apply_model_edit(command))
     }

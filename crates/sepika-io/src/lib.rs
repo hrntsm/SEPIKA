@@ -1,7 +1,9 @@
 pub mod manifest;
 pub mod ovika;
+pub mod preferences;
 #[cfg(feature = "parquet")]
 pub mod results;
+pub mod wave_csv;
 pub mod wave_library;
 
 /// テスト用の共有ユーティリティ。

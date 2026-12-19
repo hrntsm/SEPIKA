@@ -1,7 +1,7 @@
 //! 層指標（二次設計チェック）とレポート文字列の生成。GUI 非依存。
 
 use sepika_core::model::Model;
-use sepika_core::units::to_display::{force_kn, length_m};
+use sepika_core::units::to_display::{self, force_kn, length_m};
 #[cfg(test)]
 use sepika_design_jp::secondary::stiffness_ratio::DriftTarget;
 use sepika_design_jp::secondary::story_metrics::{
@@ -20,7 +20,7 @@ pub(crate) fn noncollapsed_description(story: &NoncollapsedStoryDs) -> String {
     let value = match &story.design {
         Ok(demand) => {
             let qun = match &demand.qun_n {
-                Ok(n) => format!("Qun={:.3} kN", n / 1000.0),
+                Ok(n) => format!("Qun={:.3} kN", force_kn(*n)),
                 Err(reason) => format!("Qun未算定（{reason}）"),
             };
             format!("βu={:.6}、設計用Ds={:.3}、{qun}", demand.beta_u, demand.ds)
@@ -490,7 +490,7 @@ pub fn build_report_csv(app: &App) -> String {
                                 "{case},{name},{sl:.3},{:.3},{:.3},{:.3},\n",
                                 force_kn(share.total_n),
                                 force_kn(share.wall_n),
-                                100.0 * share.ratio
+                                to_display::percent(share.ratio)
                             )),
                             Err(reason) => out.push_str(&format!(
                                 "{case},{name},{sl:.3},,,,{}\n",
@@ -523,11 +523,7 @@ pub fn build_report_csv(app: &App) -> String {
             StaticCaseKey::Seismic(SeismicDir::X) => "地震静的 X".to_string(),
             StaticCaseKey::Seismic(SeismicDir::Y) => "地震静的 Y".to_string(),
         };
-        let max_d = st
-            .disp
-            .iter()
-            .flat_map(|u| u[..3].iter())
-            .fold(0.0f64, |m, v| m.max(v.abs()));
+        let max_d = crate::deformation::max_translation_mm(&st.disp);
         out.push_str(&format!(
             "\n[静的解析: {}]\n最大変位[mm],{:.4}\n",
             label, max_d
@@ -861,11 +857,9 @@ pub fn build_report_csv(app: &App) -> String {
     }
 
     if let Some(th) = &results.time_history {
-        let peak = th
+        let (_, peak) = th
             .history
-            .node_disp
-            .iter()
-            .fold(0.0f64, |m, v| m.max(v.abs()));
+            .series(sepika_solver::dynamic::timehistory::HistoryChannel::NodeDisp);
         out.push_str(&format!(
             "\n[時刻歴応答]\nステップ数,{}\n記録節点最大変位[mm],{:.4}\n",
             th.time.len(),
@@ -950,39 +944,23 @@ fn push_story_response_table(
     dir_label: &str,
     story: &sepika_solver::dynamic::timehistory::StoryResponse,
 ) {
-    use crate::story_response::{mm_s2_to_gal, mm_s_to_m_s, n_to_kn};
+    use crate::story_response::{story_display_names, StoryResponseKind::*};
 
-    let n = story.stories.len();
-    if n == 0 {
+    if story.stories.is_empty() {
         return;
     }
-    let shear = &story.peak_story_shear;
-    let accel = &story.peak_floor_accel;
-    let vel = &story.peak_floor_vel;
-    let disp = &story.peak_floor_disp;
-
-    let model_story_names: Vec<(sepika_core::ids::StoryId, String)> = model
-        .stories
-        .iter()
-        .map(|s| (s.id, s.name.clone()))
-        .collect();
-    let names = crate::story_response::story_display_names(&model_story_names, &story.stories);
+    let names = story_display_names(model, &story.stories);
+    let mut peaks = [Shear, ShearCoeff, Accel, Vel, Disp].map(|kind| kind.peaks(story));
 
     out.push_str(&format!(
         "\n[時刻歴応答 層応答分布({}方向)]\n階,層せん断力[kN],層せん断力係数,階加速度[gal],階速度[m/s],階変位[mm]\n",
         dir_label
     ));
-    for i in 0..n {
-        let name = names.get(i).cloned().unwrap_or_default();
-        let coeff = story.peak_shear_coeff.get(i).copied().unwrap_or(0.0);
+    for name in names {
+        let [shear_kn, coeff, accel_gal, vel_m_s, disp_mm] =
+            peaks.each_mut().map(|series| series.next().unwrap_or(0.0));
         out.push_str(&format!(
-            "{},{:.2},{:.4},{:.1},{:.4},{:.2}\n",
-            name,
-            n_to_kn(shear.get(i).copied().unwrap_or(0.0)),
-            coeff,
-            mm_s2_to_gal(accel.get(i).copied().unwrap_or(0.0)),
-            mm_s_to_m_s(vel.get(i).copied().unwrap_or(0.0)),
-            disp.get(i).copied().unwrap_or(0.0)
+            "{name},{shear_kn:.2},{coeff:.4},{accel_gal:.1},{vel_m_s:.4},{disp_mm:.2}\n"
         ));
     }
 }
@@ -1195,9 +1173,8 @@ pub fn build_preparation_csv(app: &App) -> String {
                 r.effective_inertia
                     .map(|v| format!("{v:.4e}"))
                     .unwrap_or_else(|| "未算定".into()),
-                r.effective_inertia
-                    .filter(|_| r.section_inertia > 0.0)
-                    .map(|v| format!("{:.4}", v / r.section_inertia))
+                r.inertia_ratio()
+                    .map(|v| format!("{v:.4}"))
                     .unwrap_or_default(),
             ));
         }
@@ -1221,31 +1198,22 @@ pub fn build_preparation_csv(app: &App) -> String {
                 s.width_mm,
                 s.gap_mm[0],
                 s.gap_mm[1],
-                s.volume_mm3 / 1e9,
+                to_display::volume_m3(s.volume_mm3),
                 kn(s.design_weight_n),
                 s.physical_mass_t,
                 kn(s.mass_equivalent_weight_n),
-                s.design_unit_weight_n_per_mm3 / 1e-6,
-                s.physical_density_t_per_mm3 / 1e-9
+                to_display::unit_weight_kn_per_m3(s.design_unit_weight_n_per_mm3),
+                to_display::mass_density_t_per_m3(s.physical_density_t_per_mm3)
             ));
         }
     }
     if !p.girder_self_weights.is_empty() {
         out.push_str("\n[矩形RC大梁自重（仕上げ・付加重量を除く）]\n部材ID,梁本体[kN],床板重複控除[kN],嵩上げ加算[kN],合計[kN]\n");
         for w in &p.girder_self_weights {
-            let upstand: f64 = p
-                .beam_upstands
-                .iter()
-                .filter(|s| s.beam == sepika_core::model::SupportMemberId::Primary(w.element))
-                .map(|s| s.design_weight_n)
-                .sum();
+            let [body_kn, overlap_kn, upstand_kn, total_kn] = p.girder_weights_n(w).map(kn);
             out.push_str(&format!(
-                "{},{:.2},{:.2},{:.2},{:.2}\n",
-                w.element.0,
-                kn(w.body_weight_n),
-                kn(w.slab_overlap_weight_n),
-                kn(upstand),
-                kn(w.body_weight_n - w.slab_overlap_weight_n + upstand)
+                "{},{body_kn:.2},{overlap_kn:.2},{upstand_kn:.2},{total_kn:.2}\n",
+                w.element.0
             ));
         }
     }

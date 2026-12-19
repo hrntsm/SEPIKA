@@ -8,6 +8,7 @@ license = "MIT"
 test-support = []
 
 [dependencies]
+sepika-section = { path = "../sepika-section" }
 sepika-core = { path = "../sepika-core" }
 sepika-element = { path = "../sepika-element" }
 sepika-solver = { path = "../sepika-solver" }
@@ -22,6 +23,7 @@ uuid = { version = "1.23.3", features = ["v4"] }
 rmp-serde = { workspace = true }
 
 [dev-dependencies]
+sepika-app = { path = ".", features = ["test-support"] }
 sepika-load = { path = "../sepika-load" }
 smallvec = { workspace = true }
 serde_json = { workspace = true }

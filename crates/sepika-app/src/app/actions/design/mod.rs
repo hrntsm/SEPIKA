@@ -2,7 +2,7 @@
 
 mod check;
 mod holding;
-pub use holding::HoldingReview;
+pub use holding::{ColumnConfirmationView, HoldingInputs, HoldingPointDraft, HoldingReview};
 mod holding_adoption;
 mod period;
 #[cfg(test)]

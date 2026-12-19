@@ -5,7 +5,7 @@ pub use design_batch::{CheckScope, CheckStatus, DesignCheck, FrameChecks};
 mod input_records;
 pub use check_positions::CheckPositionLabels;
 pub use combination::{combination_label, StaticCases, StoredCombination};
-pub use input_records::InputRecords;
+pub use input_records::{same_loaded_shape, InputRecords};
 use std::time::SystemTime;
 
 use sepika_core::ids::{
@@ -522,12 +522,79 @@ impl EventLog {
     }
 }
 
-/// アプリケーション全体の状態。
+/// 画面はモデルや確定結果を参照し、変更は操作 API に渡す。
+///
+/// ```compile_fail,E0596
+/// let mut app = sepika_app::app::App::default();
+/// app.state().model.nodes.clear();
+/// ```
+///
+/// ```compile_fail,E0594
+/// let mut app = sepika_app::app::App::default();
+/// app.state().scoped.results = None;
+/// ```
+///
+/// ```compile_fail,E0432
+/// use sepika_app::solver;
+/// ```
 #[derive(Default)]
 pub struct App {
     changes: Option<Vec<Change>>,
-    /// モデルと解析・設計の状態。
+    #[cfg(not(feature = "test-support"))]
+    pub(crate) core: AppCore,
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
     pub core: AppCore,
+}
+
+impl App {
+    pub fn state(&self) -> &AppCore {
+        &self.core
+    }
+
+    pub fn log_message(&mut self, level: LogLevel, message: String) {
+        self.core.log.push(level, message);
+    }
+    pub fn clear_log(&mut self) {
+        self.core.log.entries.clear();
+    }
+    pub fn set_last_error(&mut self, message: String) {
+        self.core.scoped.last_error = Some(message);
+    }
+    pub fn set_last_notice(&mut self, notice: String) {
+        self.core.scoped.last_notice = Some(notice);
+    }
+    pub fn design_frame_mut(
+        &mut self,
+    ) -> &mut sepika_design_jp::secondary::holding_capacity::FrameType {
+        &mut self.core.design_frame
+    }
+    pub fn design_rank_mut(
+        &mut self,
+    ) -> &mut sepika_design_jp::secondary::holding_capacity::MemberRank {
+        &mut self.core.design_rank
+    }
+    pub fn design_rank_auto_mut(&mut self) -> &mut bool {
+        &mut self.core.design_rank_auto
+    }
+    pub fn wall_structure_mut(&mut self) -> &mut bool {
+        &mut self.core.wall_structure
+    }
+    pub fn ultimate_include_bond_mut(&mut self) -> &mut bool {
+        &mut self.core.ultimate_include_bond
+    }
+    pub fn ultimate_upper_factor_mut(&mut self) -> &mut f64 {
+        &mut self.core.ultimate_upper_factor
+    }
+    pub fn ultimate_biaxial_shear_mut(&mut self) -> &mut bool {
+        &mut self.core.ultimate_biaxial_shear
+    }
+    pub fn ultimate_biaxial_bending_mut(&mut self) -> &mut bool {
+        &mut self.core.ultimate_biaxial_bending
+    }
+    pub fn ultimate_use_pushover_mut(&mut self) -> &mut bool {
+        &mut self.core.ultimate_use_pushover
+    }
 }
 
 /// モデルと、解析・設計の状態。
@@ -762,10 +829,16 @@ pub use result_validity::{
 pub use result_validity::{rc_beam_confirmations, rc_bond, HoldingEvaluationInput, ResultInputKey};
 use sepika_job::holding::points::HoldingCapacitySource;
 mod actions;
-pub use actions::design::HoldingReview;
+pub use actions::design::{
+    ColumnConfirmationView, HoldingInputs, HoldingPointDraft, HoldingReview,
+};
 mod preparation;
 
-pub use preparation::*;
+pub use preparation::{
+    ai_mode_label, load_case_kind_label, member_kind_label, member_rank_label, soil_class_label,
+    steel_member_use_label, story_level_kind_label, story_structure_label, zone_source_label,
+    RIGID_ZONE_RATIO_WARN,
+};
 
 #[cfg(test)]
 mod tests;

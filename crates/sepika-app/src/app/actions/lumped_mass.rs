@@ -407,23 +407,16 @@ impl App {
         let Some(file) = self.read_wave_file(&dir.join(&name)) else {
             return;
         };
-        let mut cfg = self.core.analysis_cfg;
-        cfg.th_dt = cfg.lumped_th_dt;
-        cfg.th_dir = match cfg.lumped_dir {
-            SeismicDir::X => ThDir::X,
-            SeismicDir::Y => ThDir::Y,
-        };
-        let Some(wave) = self.ground_motion_or_report(&cfg, &file.content) else {
-            return;
+        let accel = match sepika_io::wave_csv::parse_single(&file.content) {
+            Ok(accel) => accel,
+            Err(error) => {
+                self.report_error(error);
+                return;
+            }
         };
         self.core.scoped.lumped_wave_library_selected_sha256 = Some(file.sha256);
-        match sepika_job::lumped_accel_from_wave(&wave, self.core.analysis_cfg.lumped_dir) {
-            Ok(accel) => {
-                let input = self.lumped_time_history_input(accel, name);
-                self.request_analysis(PendingAnalysis::LumpedMassTimeHistory(Box::new(input)));
-            }
-            Err(e) => self.report_error(e),
-        }
+        let input = self.lumped_time_history_input(accel, name);
+        self.request_analysis(PendingAnalysis::LumpedMassTimeHistory(Box::new(input)));
     }
 
     pub fn set_lumped_wave_library_selection(&mut self, name: Option<String>) {

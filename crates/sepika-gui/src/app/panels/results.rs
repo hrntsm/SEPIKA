@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::table_util::Col;
-use sepika_core::units::to_display::{force_kn, stiffness_kn_per_mm};
+use sepika_app::units::to_display::{force_kn, stiffness_kn_per_mm};
 
 impl App {
     /// 結果タブ：3Dビューア と 時刻歴グラフを切替。
@@ -19,7 +19,7 @@ impl App {
         } else {
             view.static_key.or(self.ui.scoped.nav.focus_result).or(self
                 .session
-                .core
+                .state()
                 .scoped
                 .last_static)
         };
@@ -42,15 +42,15 @@ impl App {
                 self.ui.view.results_view = ResultsView::LumpedMass;
             }
             ui.separator();
-            if let Some(r) = &self.session.core.scoped.results {
+            if let Some(r) = &self.session.state().scoped.results {
                 ui.label(format!("静的ケース数: {}", r.statics.len()));
                 if let Some(m) = &r.modal {
                     let t1 = m.period.first().copied().unwrap_or(0.0);
                     ui.label(format!("固有周期 T1: {:.3} s", t1));
                 }
-                let n_checks: usize = self.current_design_results().map_or(0, |r| {
-                    r.member_checks.iter().map(|m| m.positions.len()).sum()
-                });
+                let n_checks = self
+                    .current_design_results()
+                    .map_or(0, |r| r.member_check_position_count());
                 ui.label(format!("検定結果数: {}", n_checks));
             } else {
                 ui.colored_label(crate::theme::UI_MUTED, "▷ 未実行");
@@ -103,7 +103,7 @@ impl App {
         }
     }
 
-    fn wall_share_ui(&self, ui: &mut egui::Ui, dir: sepika_solver::statics::analysis::SeismicDir) {
+    fn wall_share_ui(&self, ui: &mut egui::Ui, dir: sepika_app::analysis::SeismicDir) {
         egui::CollapsingHeader::new("耐力壁負担割合（一次設計）")
             .id_salt("static_wall_share")
             .show(ui, |ui| {
@@ -135,7 +135,10 @@ impl App {
                                         Ok(share) => {
                                             ui.label(format!("{:.3}", force_kn(share.total_n)));
                                             ui.label(format!("{:.3}", force_kn(share.wall_n)));
-                                            ui.label(format!("{:.3}", 100.0 * share.ratio));
+                                            ui.label(format!(
+                                                "{:.3}",
+                                                sepika_app::units::to_display::percent(share.ratio)
+                                            ));
                                         }
                                         Err(reason) => {
                                             ui.label("未算定").on_hover_text(reason);
@@ -152,7 +155,7 @@ impl App {
     /// 未設定の割当領域がある間、件数と対象 ID を結果画面へ常時表示する。
     /// 未設定は荷重・剛性の過小評価につながるため、結果を見る前に気づけるようにする。
     fn unset_regions_banner(&self, ui: &mut egui::Ui) {
-        let (floors, walls) = self.session.core.model.unset_plate_assignment_regions();
+        let (floors, walls) = self.session.state().model.unset_plate_assignment_regions();
         if floors.is_empty() && walls.is_empty() {
             return;
         }
@@ -194,7 +197,7 @@ impl App {
                 .add_enabled(
                     has_x,
                     egui::Button::selectable(
-                        self.session.core.scoped.pushover_view_dir == SeismicDir::X,
+                        self.session.state().scoped.pushover_view_dir == SeismicDir::X,
                         "X",
                     ),
                 )
@@ -206,7 +209,7 @@ impl App {
                 .add_enabled(
                     has_y,
                     egui::Button::selectable(
-                        self.session.core.scoped.pushover_view_dir == SeismicDir::Y,
+                        self.session.state().scoped.pushover_view_dir == SeismicDir::Y,
                         "Y",
                     ),
                 )
@@ -261,10 +264,7 @@ impl App {
                 ),
             );
         }
-        if matches!(
-            po.mechanism,
-            sepika_solver::nonlinear::pushover::MechanismType::Partial
-        ) {
+        if matches!(po.mechanism, sepika_app::analysis::MechanismType::Partial) {
             ui.colored_label(
                 crate::theme::SECONDARY_AMBER,
                 "⚠ 部分崩壊形（分類条件未達・機構成立未確認）です。確定点の変形・部材性能・\
@@ -283,13 +283,11 @@ impl App {
             ));
             ui.separator();
             let mech = match &po.mechanism {
-                sepika_solver::nonlinear::pushover::MechanismType::Overall => {
-                    "全体崩壊形".to_string()
-                }
-                sepika_solver::nonlinear::pushover::MechanismType::StoryCollapse { layer } => {
+                sepika_app::analysis::MechanismType::Overall => "全体崩壊形".to_string(),
+                sepika_app::analysis::MechanismType::StoryCollapse { layer } => {
                     let name = self
                         .session
-                        .core
+                        .state()
                         .model
                         .layers()
                         .get(*layer)
@@ -297,9 +295,7 @@ impl App {
                         .unwrap_or_else(|| format!("{}", layer + 1));
                     format!("層崩壊形 ({name})")
                 }
-                sepika_solver::nonlinear::pushover::MechanismType::Partial => {
-                    "部分崩壊形".to_string()
-                }
+                sepika_app::analysis::MechanismType::Partial => "部分崩壊形".to_string(),
             };
             ui.label(format!("崩壊機構: {}", mech));
             ui.separator();
@@ -308,8 +304,8 @@ impl App {
             ui.label(format!("終了理由: {}", po.termination.describe()));
         });
         ui.horizontal(|ui| {
-            use sepika_solver::nonlinear::pushover::DuctilityMethod;
-            let method = match self.session.core.analysis_cfg.ductility_method {
+            use sepika_app::analysis::DuctilityMethod;
+            let method = match self.session.state().analysis_cfg.ductility_method {
                 DuctilityMethod::ReferenceStrain => "基点歪み",
                 DuctilityMethod::WeightedAverageJm => "重み付け平均Jm",
                 DuctilityMethod::FirstYield => "降伏時",
@@ -320,13 +316,13 @@ impl App {
             ui.label(format!("最大部材塑性率 μmax = {:.2}", max_mu));
         });
 
-        let layers = self.session.core.model.layers();
+        let layers = self.session.state().model.layers();
         let n_stories = layers.len();
         let story_name = |i: usize| -> String {
             layers
                 .get(i)
                 .map(|l| l.name.clone())
-                .unwrap_or_else(|| sepika_core::model::default_story_name(i))
+                .unwrap_or_else(|| sepika_app::model::default_story_name(i))
         };
         let story_max_shear_kn: Vec<f64> = (0..n_stories)
             .map(|i| force_kn(po.max_abs_story_shear_n(i)))
@@ -361,14 +357,8 @@ impl App {
             .show(ui, |plot_ui| {
                 for i in 0..n_stories {
                     let points: Vec<[f64; 2]> = po
-                        .capacity_curve
-                        .iter()
-                        .map(|p| {
-                            let drift = p.story_drift.get(i).copied().unwrap_or(0.0).abs();
-                            let shear =
-                                force_kn(p.story_shear.get(i).copied().unwrap_or(0.0).abs());
-                            [drift, shear]
-                        })
+                        .absolute_story_curve(i)
+                        .map(|[drift_mm, shear_n]| [drift_mm, force_kn(shear_n)])
                         .collect();
                     let color = STORY_COLORS[i % STORY_COLORS.len()];
                     plot_ui.line(
@@ -415,16 +405,16 @@ impl App {
                 .current_latest_holding_run()
                 .and_then(|run| self.earlier_other_collapse_for_run(run));
             for (label, value) in
-                crate::summary::wall_response_rows(&self.session.core.model, po, holding)
+                crate::summary::wall_response_rows(&self.session.state().model, po, holding)
             {
                 ui.label(format!("{label}: {value}"));
             }
         });
         ui.strong("ヒンジ発生履歴");
-        if self.session.core.model.sections.iter().any(|s| {
+        if self.session.state().model.sections.iter().any(|s| {
             matches!(
                 s.shape,
-                Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. })
+                Some(sepika_app::model::SectionShape::RcBeamRect { .. })
             )
         }) {
             ui.label("RC梁の降伏・終局は略算による目安です。引張主筋の降伏先行は断面応答で別途照合します。");
@@ -432,9 +422,9 @@ impl App {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for h in po.hinges.iter().take(20) {
                 let level = match h.level {
-                    sepika_solver::nonlinear::pushover::HingeLevel::Crack => "ひび割れ",
-                    sepika_solver::nonlinear::pushover::HingeLevel::Yield => "降伏",
-                    sepika_solver::nonlinear::pushover::HingeLevel::Ultimate => "終局",
+                    sepika_app::analysis::HingeLevel::Crack => "ひび割れ",
+                    sepika_app::analysis::HingeLevel::Yield => "降伏",
+                    sepika_app::analysis::HingeLevel::Ultimate => "終局",
                 };
                 ui.label(format!(
                     "step {}: 部材 {} pos={:.2} {} (μ={:.2})",
@@ -451,7 +441,7 @@ impl App {
     pub(crate) fn lumped_mass_panel(&mut self, ui: &mut egui::Ui) {
         if self
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
@@ -464,7 +454,7 @@ impl App {
 
         if let Some(failure) = self
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
@@ -505,7 +495,7 @@ impl App {
 
         let Some(lm_res) = self
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
@@ -520,7 +510,7 @@ impl App {
         let lm = &lm_res.model;
         let modal = &lm_res.modal;
         let spatial = lm.is_spatial();
-        let layers = self.session.core.model.layers();
+        let layers = self.session.state().model.layers();
 
         let total_mass = lm.total_mass_t();
         ui.horizontal(|ui| {
@@ -733,7 +723,7 @@ impl App {
             lm_res
                 .response
                 .as_ref()
-                .or(self.session.core.scoped.stick_response.as_ref())
+                .or(self.session.state().scoped.stick_response.as_ref())
         {
             let names: Vec<String> = (0..res.story_peak_drift.len())
                 .map(|i| {

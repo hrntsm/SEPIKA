@@ -1,5 +1,5 @@
 use super::*;
-use sepika_job::holding::points::OtherCollapseScope;
+use sepika_app::design::OtherCollapseScope;
 
 #[derive(Clone)]
 struct CollapseInput {
@@ -15,7 +15,7 @@ impl App {
         };
         let mut action = None;
         ui.collapsing("別途確認した他の崩壊形", |ui| {
-            let options = match saved.other_collapse_options(&self.session.core.model) {
+            let options = match saved.other_collapse_options(&self.session.state().model) {
                 Ok(options) => options,
                 Err(reason) => {
                     ui.label(reason);

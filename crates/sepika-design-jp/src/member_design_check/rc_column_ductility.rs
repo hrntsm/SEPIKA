@@ -36,6 +36,23 @@ pub struct RcColumnDuctilityAdvisory {
 }
 
 impl RcColumnDuctilityAdvisory {
+    pub fn unavailable_count(&self) -> usize {
+        self.positions
+            .iter()
+            .filter(|(_, result)| *result == RcColumnDuctilityComparison::Unavailable)
+            .count()
+    }
+
+    /// 標準値超過と比較不能箇所を含む柱の本数。同じ柱が両方に含まれる場合がある。
+    pub fn counts(advisories: &[Self]) -> (usize, usize) {
+        let exceeds = advisories.iter().filter(|a| a.exceeds_standard()).count();
+        let unavailable = advisories
+            .iter()
+            .filter(|a| a.unavailable_count() != 0)
+            .count();
+        (exceeds, unavailable)
+    }
+
     /// 比較できた最大圧縮位置 ξ、応力度と標準値 [N/mm²]、標準値超過の有無。
     pub fn maximum_compression(&self) -> Option<(f64, f64, f64, bool)> {
         use RcColumnDuctilityComparison::Compared;

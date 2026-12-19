@@ -1,11 +1,12 @@
 //! 右ドック インスペクタ。
 
 use super::*;
+use crate::app::references::CheckEvidence;
 use crate::table_util::fmt_section_prop;
-use sepika_core::units::to_display::{area_cm2, inertia_cm4};
+use sepika_app::units::to_display::{area_cm2, inertia_cm4};
 
 pub(crate) fn section_member_ids(
-    model: &sepika_core::model::Model,
+    model: &sepika_app::model::Model,
     sec_id: SectionId,
 ) -> Vec<ElemId> {
     model
@@ -25,9 +26,9 @@ impl App {
         let display_model = if self.ui.scoped.selection.active_member().is_some()
             || self.ui.scoped.nav.focus_section.is_some()
         {
-            crate::viewer::wall_expanded_view_model(&self.session.core.model)
+            crate::viewer::wall_expanded_view_model(&self.session.state().model)
         } else {
-            std::borrow::Cow::Borrowed(&self.session.core.model)
+            std::borrow::Cow::Borrowed(&self.session.state().model)
         };
         ui.scope(|ui| {
             crate::theme::panel_heading(ui, "インスペクタ", "属性・結果を参照");
@@ -35,7 +36,7 @@ impl App {
             if let Some(id) = self.ui.scoped.nav.focus_vibration_case {
                 if let Some(case) = self
                     .session
-                    .core
+                    .state()
                     .model
                     .vibration_cases
                     .iter()
@@ -47,9 +48,9 @@ impl App {
                     ui.label(format!(
                         "方向: {}",
                         match case.dir {
-                            sepika_core::model::VibrationThDir::X => "X",
-                            sepika_core::model::VibrationThDir::Y => "Y",
-                            sepika_core::model::VibrationThDir::Xy => "X+Y",
+                            sepika_app::model::VibrationThDir::X => "X",
+                            sepika_app::model::VibrationThDir::Y => "Y",
+                            sepika_app::model::VibrationThDir::Xy => "X+Y",
                         }
                     ));
                     ui.label(format!(
@@ -65,7 +66,7 @@ impl App {
             } else if let Some(id) = self.ui.scoped.nav.focus_lumped_vibration_case {
                 if let Some(case) = self
                     .session
-                    .core
+                    .state()
                     .model
                     .lumped_vibration_cases
                     .iter()
@@ -77,8 +78,8 @@ impl App {
                     ui.label(format!(
                         "方向: {}",
                         match case.dir {
-                            sepika_core::model::LumpedVibrationDir::X => "X",
-                            sepika_core::model::LumpedVibrationDir::Y => "Y",
+                            sepika_app::model::LumpedVibrationDir::X => "X",
+                            sepika_app::model::LumpedVibrationDir::Y => "Y",
                         }
                     ));
                     ui.label(format!(
@@ -89,8 +90,8 @@ impl App {
                             "線形"
                         },
                         match case.dim {
-                            sepika_core::model::LumpedVibrationDim::Planar => "2次元",
-                            sepika_core::model::LumpedVibrationDim::Spatial => "3次元",
+                            sepika_app::model::LumpedVibrationDim::Planar => "2次元",
+                            sepika_app::model::LumpedVibrationDim::Spatial => "3次元",
                         }
                     ));
                     ui.separator();
@@ -117,10 +118,10 @@ impl App {
                 ui.label("複数選択中（個別の注目対象なし）");
             }
             if let Some(id) = self.ui.scoped.selection.active_secondary_member() {
-                if let Some(member) = self.session.core.model.secondary_member(id) {
+                if let Some(member) = self.session.state().model.secondary_member(id) {
                     ui.strong(format!(
                         "{} ID: {}",
-                        if member.kind == sepika_core::model::SecondaryMemberKind::Post {
+                        if member.kind == sepika_app::model::SecondaryMemberKind::Post {
                             "間柱"
                         } else {
                             "小梁"
@@ -130,7 +131,7 @@ impl App {
                     crate::theme::name_label(ui, &format!("符号: {}", member.name));
                     if let Some(section) = member
                         .section
-                        .and_then(|id| self.session.core.model.section(id))
+                        .and_then(|id| self.session.state().model.section(id))
                     {
                         crate::theme::name_label(ui, &format!("断面: {}", section.name));
                     }
@@ -146,9 +147,9 @@ impl App {
                     }
                     if let Ok(placement) = self
                         .session
-                        .core
+                        .state()
                         .model
-                        .beam_placement(sepika_core::model::SupportMemberId::Secondary(id))
+                        .beam_placement(sepika_app::model::SupportMemberId::Secondary(id))
                     {
                         for (side, p) in placement.actual_ends.iter().enumerate() {
                             ui.label(format!(
@@ -187,7 +188,7 @@ impl App {
                     if let Some(sec_id) = e.section {
                         if let Some(sec) = self
                             .session
-                            .core
+                            .state()
                             .model
                             .sections
                             .get(sec_id.index())
@@ -213,7 +214,7 @@ impl App {
                                 format!("この断面を使う {} 部材に影響", n_used),
                             );
                             ui.label("編集操作: 断面を複製して割当");
-                            if self.session.core.model.element(elem_id).is_some()
+                            if self.session.state().model.element(elem_id).is_some()
                                 && ui.button("📋 複製してこの部材だけ別断面に").clicked()
                             {
                                 duplicate_member = Some(elem_id);
@@ -222,7 +223,7 @@ impl App {
                     } else {
                         ui.label("断面: 未割当");
                     }
-                    if let Some(mat) = self.session.core.model.element_material(e) {
+                    if let Some(mat) = self.session.state().model.element_material(e) {
                         crate::theme::name_label(ui, &format!("材料: {}", mat.name));
                         ui.label(format!("材料 ID: {}", mat.id.0));
                         ui.label(format!("  E = {:.1} N/mm²", mat.young));
@@ -244,38 +245,39 @@ impl App {
                         }) {
                             ui.add(egui::Label::new(scope).wrap());
                         }
-                        let labels = crate::app::CheckPositionLabels::new(&self.session.core.model);
+                        let labels =
+                            crate::app::CheckPositionLabels::new(&self.session.state().model);
                         for p in positions.iter().take(8) {
                             let location = labels.display(elem_id, p.xi);
-                            match &p.outcome {
-                                sepika_design_jp::CheckOutcome::Checked(cr) => {
-                                    let evaluation = sepika_design_jp::evaluate_check(cr);
-                                    if let Some(ratio) = if evaluation.complete {
-                                        evaluation.valid_max
+                            match CheckEvidence::from(&p.outcome) {
+                                CheckEvidence::Complete { ratio, ok, .. } => {
+                                    let (color, state) = crate::theme::ratio_status(ratio);
+                                    let line = if ok {
+                                        format!("{location} 検定比={ratio:.3}")
                                     } else {
-                                        evaluation.known_ng
-                                    } {
-                                        let (color, state) = crate::theme::ratio_status(ratio);
-                                        let line = if !evaluation.complete {
-                                            format!("{location} 検定比={ratio:.3} NG（未評価あり）")
-                                        } else if evaluation.known_ng.is_some() {
-                                            format!("{location} 検定比={ratio:.3} {state}")
-                                        } else {
-                                            format!("{location} 検定比={ratio:.3}")
-                                        };
-                                        ui.colored_label(color, line);
-                                    }
-                                    if !evaluation.complete {
+                                        format!("{location} 検定比={ratio:.3} {state}")
+                                    };
+                                    ui.colored_label(color, line);
+                                }
+                                CheckEvidence::Incomplete { known_ng, .. } => {
+                                    if let Some(ratio) = known_ng {
+                                        let (color, _) = crate::theme::ratio_status(ratio);
                                         ui.colored_label(
-                                            crate::theme::UI_MUTED,
+                                            color,
                                             format!(
-                                                "{location} {}",
-                                                crate::app::INVALID_CHECK_COMPONENTS
+                                                "{location} 検定比={ratio:.3} NG（未評価あり）"
                                             ),
                                         );
                                     }
+                                    ui.colored_label(
+                                        crate::theme::UI_MUTED,
+                                        format!(
+                                            "{location} {}",
+                                            crate::app::INVALID_CHECK_COMPONENTS
+                                        ),
+                                    );
                                 }
-                                sepika_design_jp::CheckOutcome::Skipped { reason } => {
+                                CheckEvidence::Skipped(reason) => {
                                     ui.colored_label(
                                         crate::theme::UI_MUTED,
                                         format!("{location} 検定不能（{reason}）"),
@@ -295,7 +297,7 @@ impl App {
             }
 
             if let Some(sec_id) = self.ui.scoped.nav.focus_section {
-                if let Some(sec) = self.session.core.model.section(sec_id) {
+                if let Some(sec) = self.session.state().model.section(sec_id) {
                     ui.separator();
                     ui.strong("表示中の断面");
                     crate::theme::name_label(ui, &format!("名前: {}", sec.name));
@@ -322,7 +324,7 @@ impl App {
 
             ui.separator();
             if let Some(node_id) = self.ui.scoped.selection.active_node() {
-                if let Some(node) = self.session.core.model.node(node_id) {
+                if let Some(node) = self.session.state().model.node(node_id) {
                     ui.label(format!("節点 ID: {}", node.id.0));
                     ui.label(format!(
                         "座標: ({:.3}, {:.3}, {:.3})",
@@ -339,7 +341,9 @@ impl App {
         });
 
         if let Some(member) = duplicate_member {
-            self.apply_model_edit(Box::new(sepika_edit::DuplicateSectionForMember { member }));
+            self.apply_model_edit(Box::new(sepika_app::edit::DuplicateSectionForMember {
+                member,
+            }));
         }
         if let Some(members) = highlight_section_members {
             self.select_members(members, None);

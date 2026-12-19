@@ -1,9 +1,9 @@
 use super::*;
-pub use sepika_app::app::references::*;
-use sepika_job::settings::AnalysisSettings;
+use sepika_app::analysis::AnalysisSettings;
+pub(crate) use sepika_app::app::references::*;
 pub(crate) fn recorded_member_material_lines(
-    model: &sepika_core::model::Model,
-    member: &sepika_core::model::ElementData,
+    model: &sepika_app::model::Model,
+    member: &sepika_app::model::ElementData,
 ) -> Vec<String> {
     [
         ("主材料", model.element_material(member)),
@@ -48,8 +48,8 @@ impl App {
             _ => return Err("この表示種別の結果参照固定には未対応です。形状・変形・応力・モード・ヒンジ・時刻歴の図で固定してください。".into()),
         };
         let frame = view.frame_target.map(|target| match target {
-            sepika_core::frame::FrameTarget::Story(id) => ReferenceTarget::Story(id),
-            sepika_core::frame::FrameTarget::Axis { group, axis } => {
+            sepika_app::geometry::FrameTarget::Story(id) => ReferenceTarget::Story(id),
+            sepika_app::geometry::FrameTarget::Axis { group, axis } => {
                 ReferenceTarget::Axis { group, axis }
             }
         });
@@ -80,7 +80,7 @@ impl App {
                 format!(
                     "{:?}",
                     view.pushover_dir
-                        .unwrap_or(self.session.core.scoped.pushover_view_dir)
+                        .unwrap_or(self.session.state().scoped.pushover_view_dir)
                 )
             }),
             mode: matches!(
@@ -117,9 +117,9 @@ impl App {
             }
         }
         let frame = reference.display.frame.map(|frame| match frame {
-            ReferenceTarget::Story(id) => sepika_core::frame::FrameTarget::Story(id),
+            ReferenceTarget::Story(id) => sepika_app::geometry::FrameTarget::Story(id),
             ReferenceTarget::Axis { group, axis } => {
-                sepika_core::frame::FrameTarget::Axis { group, axis }
+                sepika_app::geometry::FrameTarget::Axis { group, axis }
             }
             _ => unreachable!(),
         });
@@ -132,7 +132,7 @@ impl App {
             ResultInputKey::Static(key) => Some(StaticKey::Case(*key)),
             ResultInputKey::Combo(id) => Some(StaticKey::Combo(
                 self.session
-                    .core
+                    .state()
                     .scoped
                     .results
                     .as_ref()
@@ -144,7 +144,7 @@ impl App {
         let playback = match (&reference.kind, reference.display.step) {
             (ResultInputKey::TimeHistory(id), Some(step)) => self
                 .session
-                .core
+                .state()
                 .scoped
                 .results
                 .as_ref()
@@ -154,7 +154,7 @@ impl App {
                 .map(|time| (step as usize, *time)),
             (ResultInputKey::LumpedTimeHistory(id), Some(step)) => self
                 .session
-                .core
+                .state()
                 .scoped
                 .results
                 .as_ref()
@@ -172,9 +172,9 @@ impl App {
             None
         } else {
             reference.display.frame.map(|frame| match frame {
-                ReferenceTarget::Story(id) => sepika_core::frame::FrameTarget::Story(id),
+                ReferenceTarget::Story(id) => sepika_app::geometry::FrameTarget::Story(id),
                 ReferenceTarget::Axis { group, axis } => {
-                    sepika_core::frame::FrameTarget::Axis { group, axis }
+                    sepika_app::geometry::FrameTarget::Axis { group, axis }
                 }
                 _ => unreachable!(),
             })
@@ -219,7 +219,7 @@ impl App {
         if let Some(id) = reference.display.combination_id {
             let i = self
                 .session
-                .core
+                .state()
                 .scoped
                 .results
                 .as_ref()
@@ -311,7 +311,7 @@ impl App {
         }
         let bundle = self
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
@@ -390,8 +390,8 @@ impl App {
             }
             if let Some(frame) = self.active_viewport().frame_target {
                 selected.push(match frame {
-                    sepika_core::frame::FrameTarget::Story(id) => ReferenceTarget::Story(id),
-                    sepika_core::frame::FrameTarget::Axis { group, axis } => {
+                    sepika_app::geometry::FrameTarget::Story(id) => ReferenceTarget::Story(id),
+                    sepika_app::geometry::FrameTarget::Axis { group, axis } => {
                         ReferenceTarget::Axis { group, axis }
                     }
                 });
@@ -460,7 +460,7 @@ impl App {
             (ReferenceTarget::Section(id), ReferenceView::Diagram)
                 if !self
                     .session
-                    .core
+                    .state()
                     .model
                     .elements
                     .iter()
@@ -511,7 +511,7 @@ impl App {
                 if matches!(view, ReferenceView::Diagram) {
                     let members = self
                         .session
-                        .core
+                        .state()
                         .model
                         .elements
                         .iter()
@@ -523,18 +523,18 @@ impl App {
             }
             ReferenceTarget::Material(id) => self.ui.scoped.nav.focus_material = Some(id),
             ReferenceTarget::Story(id) => {
-                self.ui.view.frame_target = Some(sepika_core::frame::FrameTarget::Story(id))
+                self.ui.view.frame_target = Some(sepika_app::geometry::FrameTarget::Story(id))
             }
             ReferenceTarget::Axis { group, axis } => {
                 self.ui.view.frame_target =
-                    Some(sepika_core::frame::FrameTarget::Axis { group, axis })
+                    Some(sepika_app::geometry::FrameTarget::Axis { group, axis })
             }
             ReferenceTarget::LoadCase(id) => self.ui.scoped.nav.focus_load_case = Some(id),
             ReferenceTarget::Combination(index) => {
-                let id = &self.session.core.model.combinations[index].id;
+                let id = &self.session.state().model.combinations[index].id;
                 let result = self
                     .session
-                    .core
+                    .state()
                     .scoped
                     .results
                     .as_ref()
@@ -604,10 +604,11 @@ impl App {
     fn reference_hidden_in(
         &self,
         target: ReferenceTarget,
-        frame: Option<sepika_core::frame::FrameTarget>,
+        frame: Option<sepika_app::geometry::FrameTarget>,
     ) -> bool {
-        let frame = frame
-            .and_then(|target| sepika_core::frame::build_frame(&self.session.core.model, target));
+        let frame = frame.and_then(|target| {
+            sepika_app::geometry::build_frame(&self.session.state().model, target)
+        });
         match (frame, target) {
             (Some(frame), ReferenceTarget::Node(id)) => {
                 !frame.node_on.get(id.index()).copied().unwrap_or(false)
@@ -637,19 +638,19 @@ impl App {
             ui.label(format!("プロジェクト: {}", input.project));
             ui.label(format!(
                 "読込セッション（保存しない）: {}",
-                self.session.core.scoped.reference_session
+                self.session.state().scoped.reference_session
             ));
             ui.label(format!(
                 "画面選択: {}件 / 固定対象: {}件",
                 self.ui.scoped.selection.nodes().len() + self.ui.scoped.selection.members().len(),
-                self.session.core.scoped.references.fixed.len()
+                self.session.state().scoped.references.fixed.len()
             ));
             if ui.button("画面選択を固定対象にする").clicked() {
                 if let Err(reason) = self.freeze_selected_references() {
                     self.session.report_notice(reason);
                 }
             }
-            for reference in self.session.core.scoped.references.fixed.clone() {
+            for reference in self.session.state().scoped.references.fixed.clone() {
                 ui.label(format!(
                     "固定: {:?} / 世代 {}",
                     reference.target, reference.source.generation
@@ -691,7 +692,7 @@ impl App {
             ui.strong("結果の計算時入力（読み取り専用）");
             let keys: Vec<_> = self
                 .session
-                .core
+                .state()
                 .scoped
                 .results
                 .as_ref()
@@ -708,7 +709,7 @@ impl App {
                     .button(format!("{:?} の固定対象・結果参照を保存", key))
                     .clicked()
                 {
-                    let fixed = self.session.core.scoped.references.fixed.clone();
+                    let fixed = self.session.state().scoped.references.fixed.clone();
                     for target in fixed {
                         let display = match self.current_display_conditions() {
                             Ok(display) => display,
@@ -743,7 +744,7 @@ impl App {
                     }
                 }
             }
-            for reference in self.session.core.scoped.references.fixed_results.clone() {
+            for reference in self.session.state().scoped.references.fixed_results.clone() {
                 ui.label(format!(
                     "固定結果: {:?} / run {} / 世代 {}",
                     reference.kind, reference.run, reference.source.generation
@@ -779,7 +780,7 @@ impl App {
     }
 
     pub(crate) fn reference_target_description(&self, target: ReferenceTarget) -> String {
-        let model = &self.session.core.model;
+        let model = &self.session.state().model;
         match target {
             ReferenceTarget::Node(id) => model
                 .node(id)

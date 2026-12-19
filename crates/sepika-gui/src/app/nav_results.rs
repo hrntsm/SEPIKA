@@ -5,9 +5,9 @@
 //! 画面切替は [`apply_result_tree_action`] に集約する。
 
 use super::*;
-use sepika_core::ids::{LumpedVibrationCaseId, VibrationCaseId};
-use sepika_core::model::{Model, EX_CASE_NAME, EY_CASE_NAME};
-use sepika_solver::statics::analysis::SeismicDir;
+use sepika_app::analysis::SeismicDir;
+use sepika_app::ids::{LumpedVibrationCaseId, VibrationCaseId};
+use sepika_app::model::{Model, EX_CASE_NAME, EY_CASE_NAME};
 
 /// ナビゲータに並べる解析結果ツリー（純データ）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -183,12 +183,12 @@ fn is_eigen_mode_selected(app: &App, mode_idx: usize) -> bool {
 
 fn is_pushover_selected(app: &App, dir: SeismicDir) -> bool {
     app.ui.view.results_view == ResultsView::Pushover
-        && app.session.core.scoped.pushover_view_dir == dir
+        && app.session.state().scoped.pushover_view_dir == dir
 }
 
 fn is_time_history_case_selected(app: &App, id: VibrationCaseId) -> bool {
     app.ui.view.results_view == ResultsView::TimeHistory
-        && app.session.core.scoped.view_vibration_case == Some(id)
+        && app.session.state().scoped.view_vibration_case == Some(id)
 }
 
 fn is_lumped_eigen_mode_selected(app: &App, mode_idx: usize) -> bool {
@@ -199,7 +199,7 @@ fn is_lumped_eigen_mode_selected(app: &App, mode_idx: usize) -> bool {
 
 fn is_lumped_th_case_selected(app: &App, id: LumpedVibrationCaseId) -> bool {
     app.ui.view.results_view == ResultsView::LumpedMass
-        && app.session.core.scoped.view_lumped_vibration_case == Some(id)
+        && app.session.state().scoped.view_lumped_vibration_case == Some(id)
 }
 
 fn draw_header_underline(ui: &egui::Ui, rect: egui::Rect) {
@@ -212,11 +212,11 @@ fn draw_header_underline(ui: &egui::Ui, rect: egui::Rect) {
 impl App {
     pub(crate) fn nav_result_cases(&mut self, ui: &mut egui::Ui) {
         let tree = build_result_tree(
-            self.session.core.scoped.results.as_ref(),
-            &self.session.core.model,
+            self.session.state().scoped.results.as_ref(),
+            &self.session.state().model,
             |id| {
                 self.session
-                    .core
+                    .state()
                     .model
                     .load_cases
                     .iter()

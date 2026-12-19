@@ -1,6 +1,7 @@
 use super::*;
 use references::{
-    DisplayConditions, InputReference, RecordedCalculationInput, ReferenceTarget, ResultReference,
+    CheckEvidence, DisplayConditions, InputReference, RecordedCalculationInput, ReferenceTarget,
+    ResultReference,
 };
 
 pub(crate) struct ResultEvidence {
@@ -13,21 +14,6 @@ pub(crate) struct ResultEvidence {
 }
 
 impl App {
-    pub(crate) fn static_evidence_key(&self, key: StaticKey) -> Option<ResultInputKey> {
-        match key {
-            StaticKey::Case(key) => Some(ResultInputKey::Static(key)),
-            StaticKey::Combo(index) => self
-                .session
-                .core
-                .scoped
-                .results
-                .as_ref()?
-                .combos
-                .get(index)
-                .map(|(_, c)| ResultInputKey::Combo(c.id)),
-        }
-    }
-
     pub(crate) fn result_origin_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -36,7 +22,7 @@ impl App {
     ) {
         let source = self
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
@@ -101,7 +87,7 @@ impl App {
                         .combination_id
                         .map(|id| {
                             self.session
-                                .core
+                                .state()
                                 .scoped
                                 .results
                                 .as_ref()
@@ -131,18 +117,19 @@ impl App {
     fn other_design_reference_lines(
         &self,
         reference: &ResultReference,
-        model: &sepika_core::model::Model,
+        model: &sepika_app::model::Model,
     ) -> Result<Vec<String>, String> {
         self.require_design_input()?;
         let bundle = self
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
             .ok_or("検定結果なし")?;
         let references::DesignCheckEvidence {
             label: component,
+            source,
             outcome,
             recommendation,
             scope,
@@ -152,17 +139,7 @@ impl App {
             ReferenceTarget::Node(id) => format!("節点{}", id.0),
             _ => "保存された対象".into(),
         };
-        let source = bundle
-            .design_rows
-            .get(
-                reference
-                    .display
-                    .combination_id
-                    .map(|id| bundle.check_index(id))
-                    .transpose()?
-                    .unwrap_or(0),
-            )
-            .map(|row| ResultInputKey::from(row.source))
+        let source = source
             .as_ref()
             .map_or_else(|| "取得不能".into(), |key| load_label(key, Some(model)));
         let mut lines = vec![format!(
@@ -170,42 +147,22 @@ impl App {
         )];
         append_check_scope(&mut lines, scope);
         match outcome {
-            sepika_design_jp::CheckOutcome::Checked(check) => {
-                let evaluation = sepika_design_jp::evaluate_check(check);
-                if !evaluation.complete {
-                    lines.push(
-                        "未評価: 検定成分が欠落・非有限・負のため、検定比と合否を確定しません。"
-                            .into(),
-                    );
-                    if let Some(ratio) = evaluation.known_ng {
-                        lines.push(format!("確認済みNG: 検定比 {ratio:.4}（未評価あり）"));
-                        for component in check
-                            .components
-                            .iter()
-                            .filter(|c| sepika_design_jp::ratio_verdict(c.ratio) == Some(false))
-                        {
-                            lines.push(format!(
-                                "{} / 確認済みNG {:.4} / {}",
-                                component.kind.label(),
-                                component.ratio,
-                                component.detail
-                            ));
-                        }
-                    }
-                } else {
-                    lines.push(check.basis.clone());
-                    lines.push(check.detail.clone());
-                    for c in &check.components {
-                        lines.push(format!(
-                            "{} / 比 {} / {}",
-                            c.kind.label(),
-                            c.ratio,
-                            c.detail
-                        ));
-                    }
+            CheckEvidence::Complete { check, .. } => {
+                lines.push(check.basis.clone());
+                lines.push(check.detail.clone());
+                for c in &check.components {
+                    lines.push(format!(
+                        "{} / 比 {} / {}",
+                        c.kind.label(),
+                        c.ratio,
+                        c.detail
+                    ));
                 }
             }
-            sepika_design_jp::CheckOutcome::Skipped { reason } => {
+            CheckEvidence::Incomplete { known_ng, exceeded } => {
+                append_incomplete_check(&mut lines, known_ng, &exceeded)
+            }
+            CheckEvidence::Skipped(reason) => {
                 if recommendation {
                     lines.push(format!("算定値 {reason}"));
                 } else {
@@ -219,77 +176,21 @@ impl App {
     fn static_reference_lines(
         &self,
         reference: &ResultReference,
-        model: &sepika_core::model::Model,
+        model: &sepika_app::model::Model,
     ) -> Result<Vec<String>, String> {
         let ReferenceTarget::Node(id) = reference.target.target else {
             return Ok(vec![format!("対象: {:?}", reference.target.target)]);
         };
-        let component = match reference.display.direction.as_deref() {
-            Some("X") => 0,
-            Some("Y") => 1,
-            Some("Z") => 2,
-            _ => return Err("変位の全体座標方向は未対応・取得不能です。".into()),
-        };
-        if reference.display.component.as_deref() != Some("節点変位")
-            || reference.display.unit.as_deref() != Some("mm")
-        {
-            return Err("変位の成分・単位は未対応です。".into());
-        }
-        let index = model
-            .nodes
-            .iter()
-            .position(|node| node.id == id)
-            .ok_or("計算時節点は取得不能です。")?;
-        let bundle = self
-            .session
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .ok_or("結果がありません。")?;
-        let result = match &reference.kind {
-            ResultInputKey::Static(key) => bundle
-                .statics
-                .iter()
-                .find(|(saved, _)| saved == key)
-                .map(|(_, result)| result),
-            ResultInputKey::Combo(id) => bundle
-                .combos
-                .iter()
-                .position(|(_, c)| &c.id == id)
-                .and_then(|i| bundle.combo_response(i)),
-            _ => return Err("この参照の静的変位表示は未対応です。".into()),
-        }
-        .ok_or("参照した静的結果は取得不能です。")?;
-        let value = result
-            .disp
-            .get(index)
-            .map(|values| values[component])
-            .filter(|value| value.is_finite())
-            .ok_or("指定節点の変位は欠落・取得不能です。")?;
+        let (coord_mm, value) = self.static_displacement_evidence(reference, model)?;
         Ok(vec![
             format!(
                 "計算時節点 #{} / 座標 {:?} mm / 全体座標 {} / {value:.6} mm",
                 id.0,
-                model.nodes[index].coord,
+                coord_mm,
                 reference.display.direction.as_deref().unwrap()
             ),
             format!("荷重状態: {}", load_label(&reference.kind, Some(model))),
         ])
-    }
-
-    pub(crate) fn member_check_positions(&self, elem: Option<ElemId>) -> Vec<(ElemId, f64)> {
-        let mut seen = std::collections::HashSet::new();
-        self.session
-            .core
-            .scoped
-            .results
-            .iter()
-            .flat_map(|bundle| &bundle.member_checks)
-            .filter(|member| elem.is_none_or(|id| member.elem == id))
-            .flat_map(|member| member.positions.iter().map(|p| (member.elem, p.xi)))
-            .filter(|&(id, xi)| seen.insert((id, xi.to_bits())))
-            .collect()
     }
 
     pub(crate) fn open_member_check_evidence(&mut self, elem: ElemId, position: f64) {
@@ -297,7 +198,7 @@ impl App {
         let recorded = self.recorded_calculation_input(&key);
         let index = self
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
@@ -340,77 +241,46 @@ impl App {
         index: Option<usize>,
         recorded: Option<&RecordedCalculationInput>,
     ) -> Vec<String> {
-        let mut n_checks = 0;
-        let mut complete = true;
-        let model = recorded.map_or(&self.session.core.model, |input| &input.model);
+        let evidence = self
+            .session
+            .state()
+            .scoped
+            .results
+            .as_ref()
+            .map(|bundle| bundle.member_evidence(elem, position, index))
+            .unwrap_or_default();
+        let complete = evidence.complete();
+        let n_checks = evidence.checks.len();
+        let model = recorded.map_or(&self.session.state().model, |input| &input.model);
         let location = crate::app::CheckPositionLabels::new(model).detail(elem, position);
         let mut lines = vec![format!("部材 #{} / {location} / 検定比 [無次元]", elem.0)];
-        if let Some(bundle) = &self.session.core.scoped.results {
-            let frame = match index {
-                Some(i) => bundle.design_rows.get(i).and_then(|r| r.checks()),
-                None if !bundle.check_all_combinations => Some(&**bundle),
-                None => None,
-            };
-            for check in frame
-                .into_iter()
-                .flat_map(|frame| &frame.member_checks)
-                .filter(|m| m.elem == elem)
-                .flat_map(|m| &m.positions)
-                .filter(|p| p.xi == position)
-            {
-                n_checks += 1;
-                if !matches!(
-                    check.seismic_scope,
-                    Some(sepika_design_jp::steel_route_two::SeismicScope::Unavailable)
-                ) {
-                    append_check_scope(&mut lines, check.scope_description());
-                }
-                match &check.outcome {
-                    sepika_design_jp::CheckOutcome::Checked(check) => {
-                        let evaluation = sepika_design_jp::evaluate_check(check);
-                        if !evaluation.complete {
-                            complete = false;
-                            lines.push(result_validity::INVALID_CHECK_COMPONENTS.into());
-                            if let Some(ratio) = evaluation.known_ng {
-                                lines.push(format!("確認済みNG: 検定比 {ratio:.4}（未評価あり）"));
-                                for component in check.components.iter().filter(|c| {
-                                    sepika_design_jp::ratio_verdict(c.ratio) == Some(false)
-                                }) {
-                                    lines.push(format!(
-                                        "{} / 確認済みNG {:.4} / {}",
-                                        component.kind.label(),
-                                        component.ratio,
-                                        component.detail
-                                    ));
-                                }
-                            }
-                        } else {
-                            lines.push(format!(
-                                "検定比 {:.4} / {} / 式名・根拠: {}",
-                                check.ratio(),
-                                if check.ok() { "OK" } else { "NG" },
-                                check.basis
-                            ));
-                            lines.push(if check.detail.is_empty() {
-                                "既存詳細は記録がなく取得不能です。".into()
-                            } else {
-                                check.detail.clone()
-                            });
-                            for component in &check.components {
-                                lines.push(format!(
-                                    "{} / 比 {:.4} / {}",
-                                    component.kind.label(),
-                                    component.ratio,
-                                    component.detail
-                                ));
-                            }
-                        }
-                    }
-                    sepika_design_jp::CheckOutcome::Skipped { reason } => {
-                        complete = false;
-                        lines.push(format!("未検定・検定不能: {reason}"));
+        for (scope, outcome) in evidence.checks {
+            append_check_scope(&mut lines, scope);
+            match outcome {
+                CheckEvidence::Complete { check, ratio, ok } => {
+                    lines.push(format!(
+                        "検定比 {ratio:.4} / {} / 式名・根拠: {}",
+                        if ok { "OK" } else { "NG" },
+                        check.basis
+                    ));
+                    lines.push(if check.detail.is_empty() {
+                        "既存詳細は記録がなく取得不能です。".into()
+                    } else {
+                        check.detail.clone()
+                    });
+                    for component in &check.components {
+                        lines.push(format!(
+                            "{} / 比 {:.4} / {}",
+                            component.kind.label(),
+                            component.ratio,
+                            component.detail
+                        ));
                     }
                 }
+                CheckEvidence::Incomplete { known_ng, exceeded } => {
+                    append_incomplete_check(&mut lines, known_ng, &exceeded)
+                }
+                CheckEvidence::Skipped(reason) => lines.push(format!("未検定・検定不能: {reason}")),
             }
         }
         if n_checks == 0 {
@@ -422,7 +292,7 @@ impl App {
             if let references::RecordedSettings::Design { source, .. } = &input.settings {
                 let batch = self
                     .session
-                    .core
+                    .state()
                     .scoped
                     .results
                     .as_ref()
@@ -432,18 +302,14 @@ impl App {
                         let bundle = batch.unwrap();
                         let env = bundle.envelope(
                             crate::app::CheckScope::All,
-                            sepika_design_jp::CheckRatioFilter::Max,
+                            sepika_app::design::CheckRatioFilter::Max,
                         );
                         lines.push(format!(
                             "比較ケース集合: {}件 / 詳細表示: {}",
                             env.included,
                             load_label(source_key, source_input.as_deref().map(|s| &s.model))
                         ));
-                        if let Some(max) = env
-                            .positions
-                            .get(&elem)
-                            .and_then(|p| p.get(&position.abs().to_bits()))
-                        {
+                        if let Some(max) = env.position_maximum(elem, position) {
                             if let Some(g) = max.governing {
                                 let label = if max.incomplete {
                                     "算定済み最大（支配未確定）"
@@ -467,7 +333,7 @@ impl App {
                             "比較ケース集合: 1件 / {}",
                             load_label(source_key, source_input.as_deref().map(|s| &s.model))
                         ));
-                        if n_checks > 0 && complete {
+                        if complete {
                             lines.push(format!("支配ケース: {}（この1件の応力による検定。複数ケースの包絡比較は行っていません）", load_label(source_key, source_input.as_deref().map(|s| &s.model))));
                         } else {
                             lines.push(format!(
@@ -518,7 +384,7 @@ impl App {
                     });
                 }
             }
-            let design_matches = self.session.core.scoped.results.as_ref().and_then(|bundle| bundle.reference_sources.iter().find(|(key, _)| *key == ResultInputKey::Design)).is_some_and(|(_, source)| recorded.as_ref().is_ok_and(|(static_source, _)| source == static_source));
+            let design_matches = self.session.state().scoped.results.as_ref().and_then(|bundle| bundle.reference_sources.iter().find(|(key, _)| *key == ResultInputKey::Design)).is_some_and(|(_, source)| recorded.as_ref().is_ok_and(|(static_source, _)| source == static_source));
             if !design_matches { ui.label("検定の入力版はこの静的結果と異なるか取得不能です。検定表の履歴から計算時の部材・位置を選択してください。"); }
             if let Some(elem) = member.filter(|_| design_matches) {
                 let positions = self.member_check_positions(Some(elem));
@@ -531,10 +397,7 @@ impl App {
             let Some(model) = model else { ui.label("計算時節点が取得不能のため変位と現行節点を対応付けません。"); return; };
             let Some(index) = model.nodes.iter().position(|node| node.id == id) else { ui.label("選択番号の計算時節点は取得不能です。"); return; };
             ui.label(format!("計算時節点 #{} / 座標 {:?} mm", id.0, model.nodes[index].coord));
-            let values = self.session.core.scoped.results.as_ref().and_then(|bundle| match key {
-                StaticKey::Case(key) => bundle.statics.iter().find(|(k, _)| *k == key).map(|(_, r)| r),
-                StaticKey::Combo(index) => bundle.combo_response(index),
-            }).and_then(|result| result.disp.get(index)).copied();
+            let values = self.static_result(key).and_then(|result| result.disp.get(index)).copied();
             if let Some(values) = values {
                 for (component, value) in ["X", "Y", "Z"].into_iter().zip(values) {
                     if !value.is_finite() { ui.label(format!("{component}: 取得不能")); continue; }
@@ -553,7 +416,7 @@ impl App {
         match &evidence.reference {
             Some(reference) => {
                 if let Err(reason) = self.result_input_snapshot(reference) { return format!("状態: 参照した実行は現在保持する結果と異なるか取得不能です。表示値は開いた時点の記録です / {reason}"); }
-                if !self.session.core.scoped.results.as_ref().is_some_and(|bundle| bundle.reference_runs.iter().any(|(kind, run)| *kind == reference.kind && *run == reference.run)) {
+                if !self.session.state().scoped.results.as_ref().is_some_and(|bundle| bundle.reference_runs.iter().any(|(kind, run)| *kind == reference.kind && *run == reference.run)) {
                     return "状態: 保持した計算履歴。現在表示の結果・入力とは独立した根拠です。".into();
                 }
                 let state = if reference.kind == ResultInputKey::Design { self.require_design_input() } else { self.require_result_input(reference.kind.clone()) };
@@ -617,13 +480,32 @@ impl App {
     }
 }
 
+fn append_incomplete_check(
+    lines: &mut Vec<String>,
+    known_ng: Option<f64>,
+    exceeded: &[&sepika_app::design::CheckComponent],
+) {
+    lines.push(result_validity::INVALID_CHECK_COMPONENTS.into());
+    if let Some(ratio) = known_ng {
+        lines.push(format!("確認済みNG: 検定比 {ratio:.4}（未評価あり）"));
+        for component in exceeded {
+            lines.push(format!(
+                "{} / 確認済みNG {:.4} / {}",
+                component.kind.label(),
+                component.ratio,
+                component.detail
+            ));
+        }
+    }
+}
+
 fn append_check_scope(lines: &mut Vec<String>, scope: Option<&str>) {
     if let Some(scope) = scope.filter(|&scope| !lines.iter().any(|line| line.as_str() == scope)) {
         lines.push(scope.into());
     }
 }
 
-fn append_member_input(lines: &mut Vec<String>, model: &sepika_core::model::Model, elem: ElemId) {
+fn append_member_input(lines: &mut Vec<String>, model: &sepika_app::model::Model, elem: ElemId) {
     if let Some(member) = model.element(elem) {
         lines.push(format!("計算時部材 #{} / 節点 {:?}", elem.0, member.nodes));
         if let Some(section) = member.section.and_then(|id| model.section(id)) {
@@ -640,7 +522,7 @@ fn append_member_input(lines: &mut Vec<String>, model: &sepika_core::model::Mode
     }
 }
 
-fn load_label(kind: &ResultInputKey, model: Option<&sepika_core::model::Model>) -> String {
+fn load_label(kind: &ResultInputKey, model: Option<&sepika_app::model::Model>) -> String {
     match kind {
         ResultInputKey::Static(StaticCaseKey::User(id)) => model
             .and_then(|model| model.load_cases.iter().find(|c| c.id == *id))

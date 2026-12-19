@@ -1,14 +1,14 @@
 //! S 造部材の断面検定用属性を編集する UI。
 //! 対象は柱・大梁・ブレース。
-//! 編集は `sepika_edit::{SetSteelDesignAttr, RemoveSteelDesignAttr}` 経由
+//! 編集は `sepika_app::edit::{SetSteelDesignAttr, RemoveSteelDesignAttr}` 経由
 //! （undo 対応）。空（すべて既定値）を適用した場合は削除として扱う
 //! （[`SteelDesignAttr::is_empty`]）。
 
 use crate::app::App;
-use sepika_core::ids::ElemId;
-use sepika_core::model::{ColumnEndSupports, ElementKind, SteelDesignAttr};
-use sepika_design_jp::steel::{is_steel_girder, is_symmetric_h_column};
-use sepika_edit::{RemoveSteelDesignAttr, SetSteelDesignAttr};
+use sepika_app::design::{is_steel_girder, is_symmetric_h_column};
+use sepika_app::edit::{RemoveSteelDesignAttr, SetSteelDesignAttr};
+use sepika_app::ids::ElemId;
+use sepika_app::model::{ColumnEndSupports, ElementKind, SteelDesignAttr};
 
 /// S造検定属性フォームのドラフト状態（GUI 専用）。
 /// 対象部材を選択すると `synced_for` の部材の現在値でバッファを初期化し、
@@ -152,7 +152,7 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
     ui.label(STEEL_BUCKLING_GUIDANCE);
     ui.separator();
 
-    let model = &app.session.core.model;
+    let model = &app.session.state().model;
     let target_elems: Vec<ElemId> = model
         .elements
         .iter()
@@ -167,10 +167,10 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
 
     let mut pending_remove: Option<ElemId> = None;
     let mut pending_edit: Option<SteelDesignAttr> = None;
-    if app.session.core.model.steel_design_attrs.is_empty() {
+    if app.session.state().model.steel_design_attrs.is_empty() {
         ui.label("設定済みのS造検定属性はありません。");
     } else {
-        for attr in &app.session.core.model.steel_design_attrs {
+        for attr in &app.session.state().model.steel_design_attrs {
             ui.horizontal(|ui| {
                 ui.label(format!(
                     "部材#{}: lk_y={} lk_z={}",
@@ -180,10 +180,10 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
                 ));
                 if app
                     .session
-                    .core
+                    .state()
                     .model
                     .element(attr.elem)
-                    .is_some_and(|elem| !is_steel_girder(&app.session.core.model, elem))
+                    .is_some_and(|elem| !is_steel_girder(&app.session.state().model, elem))
                 {
                     ui.label(format!(
                         "lb={} / 横補剛n={}",
@@ -250,7 +250,7 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
         if let Some(eid) = app.ui.scoped.steel_attr_draft.elem {
             let existing = app
                 .session
-                .core
+                .state()
                 .model
                 .steel_design_attrs
                 .iter()
@@ -273,8 +273,8 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
         .scoped
         .steel_attr_draft
         .elem
-        .and_then(|id| app.session.core.model.element(id))
-        .is_some_and(|elem| is_steel_girder(&app.session.core.model, elem));
+        .and_then(|id| app.session.state().model.element(id))
+        .is_some_and(|elem| is_steel_girder(&app.session.state().model, elem));
     if !uses_geometry_bracing {
         ui.horizontal(|ui| {
             ui.label("横座屈長さ lb 直接入力[mm] 始端:");
@@ -306,7 +306,7 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
         });
     }
 
-    let model = &app.session.core.model;
+    let model = &app.session.state().model;
     if let Some(elem) = app
         .ui
         .scoped

@@ -1,13 +1,13 @@
 use crate::app::App;
-use sepika_core::model::{SecondaryMemberKind, SupportMemberId};
-use sepika_edit::SetMemberEndOffsets;
+use sepika_app::edit::SetMemberEndOffsets;
+use sepika_app::model::{SecondaryMemberKind, SupportMemberId};
 
 pub(super) fn beam_eccentricities(
     ui: &mut egui::Ui,
     app: &mut App,
     secondary: Option<SecondaryMemberKind>,
 ) {
-    let model = &app.session.core.model;
+    let model = &app.session.state().model;
     let members: Vec<_> = if let Some(kind) = secondary {
         model
             .beams()
@@ -55,7 +55,7 @@ pub(super) fn beam_eccentricities(
                 if changed { pending.push((member, next)); }
                 match model.beam_placement(member) {
                     Ok(placement) => {
-                        let mid = sepika_core::geom::vec3::midpoint(placement.actual_ends[0], placement.actual_ends[1]);
+                        let mid = sepika_app::geometry::vec3::midpoint(placement.actual_ends[0], placement.actual_ends[1]);
                         match placement.vertical_range([mid[0], mid[1]]) {
                             Ok(Some([bottom, top])) => { ui.label(format!("実材軸Z: {:.1} → {:.1} / 中央上端Z: {top:.1} / 下端Z: {bottom:.1} mm", placement.actual_ends[0][2], placement.actual_ends[1][2])); }
                             Ok(None) => { ui.label("中央の鉛直線は実形状と交差しません"); }

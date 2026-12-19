@@ -1,9 +1,9 @@
 use super::finite_input::{parse_finite, EmptyInput};
 use crate::app::node_grid::NodeGridAdapter;
 use crate::app::{App, LogLevel};
-use sepika_core::dof::Dof6Mask;
-use sepika_core::ids::NodeId;
-use sepika_edit::{AddNode, SetNodeRestraint, SetNodeSupportSpring};
+use sepika_app::edit::{AddNode, SetNodeRestraint, SetNodeSupportSpring};
+use sepika_app::ids::NodeId;
+use sepika_app::model::Dof6Mask;
 
 pub fn nodes_table(ui: &mut egui::Ui, app: &mut App) {
     ui.group(|ui| {
@@ -45,21 +45,14 @@ pub fn nodes_table(ui: &mut egui::Ui, app: &mut App) {
                         Ok(None) => unreachable!(),
                     }
                 }
-                const COORD_TOL: f64 = 1e-9;
-                let dup = app.session.core.model.nodes.iter().any(|n| {
-                    (n.coord[0] - coord[0]).abs() < COORD_TOL
-                        && (n.coord[1] - coord[1]).abs() < COORD_TOL
-                        && (n.coord[2] - coord[2]).abs() < COORD_TOL
-                });
-                if dup {
+                let command = AddNode {
+                    coord,
+                    restraint: Dof6Mask::FREE,
+                };
+                if command.duplicates_position(&app.session.state().model) {
                     app.ui.scoped.pending_duplicate_node_coord = Some(coord);
-                } else {
-                    if app.apply_model_edit(Box::new(AddNode {
-                        coord,
-                        restraint: Dof6Mask::FREE,
-                    })) {
-                        app.sync_node_edit();
-                    }
+                } else if app.apply_model_edit(Box::new(command)) {
+                    app.sync_node_edit();
                 }
             }
         });
@@ -78,7 +71,7 @@ pub fn nodes_table(ui: &mut egui::Ui, app: &mut App) {
     });
     app.apply_changes(changes);
     for (msg, is_err) in app.ui.scoped.node_grid.take_log() {
-        app.session.core.log.push(
+        app.session.log_message(
             if is_err {
                 LogLevel::Error
             } else {
@@ -148,7 +141,7 @@ pub fn nodes_table(ui: &mut egui::Ui, app: &mut App) {
 }
 
 fn row_geometry_selection(
-    model: &sepika_core::model::Model,
+    model: &sepika_app::model::Model,
     anchor: usize,
     cursor: usize,
 ) -> (Vec<NodeId>, Option<NodeId>) {
@@ -160,13 +153,13 @@ fn row_geometry_selection(
 }
 
 fn select_node_rows(app: &mut App, anchor: usize, cursor: usize) {
-    let (ids, active) = row_geometry_selection(&app.session.core.model, anchor, cursor);
+    let (ids, active) = row_geometry_selection(&app.session.state().model, anchor, cursor);
     app.ui.scoped.boundary_node = None;
     app.select_nodes(ids, active);
 }
 
 fn boundary_edit_node(
-    model: &sepika_core::model::Model,
+    model: &sepika_app::model::Model,
     boundary_node: Option<NodeId>,
     active_node: Option<NodeId>,
 ) -> Option<NodeId> {
@@ -184,14 +177,21 @@ fn clear_deleted_node_selection(app: &mut App) {
 /// 境界条件（拘束）タブ：節点一覧・追加フォームとは別の独立したサブタブ。
 /// 節点を選んでから 自由／ピン／固定 やチェックボックスで拘束成分を設定する。
 pub fn boundary_condition_panel(ui: &mut egui::Ui, app: &mut App) {
-    if app.session.core.model.nodes.is_empty() {
+    if app.session.state().model.nodes.is_empty() {
         ui.label("節点がありません（先に「節点」タブで節点を追加してください）");
         return;
     }
 
-    let node_ids: Vec<NodeId> = app.session.core.model.nodes.iter().map(|n| n.id).collect();
+    let node_ids: Vec<NodeId> = app
+        .session
+        .state()
+        .model
+        .nodes
+        .iter()
+        .map(|n| n.id)
+        .collect();
     let mut selected = boundary_edit_node(
-        &app.session.core.model,
+        &app.session.state().model,
         app.ui.scoped.boundary_node,
         app.ui.scoped.selection.active_node(),
     )
@@ -200,7 +200,7 @@ pub fn boundary_condition_panel(ui: &mut egui::Ui, app: &mut App) {
     let node_label = |id: NodeId| -> String {
         let has_spring = app
             .session
-            .core
+            .state()
             .model
             .node(id)
             .is_some_and(|n| n.support_spring.is_some());
@@ -234,7 +234,7 @@ pub fn boundary_condition_panel(ui: &mut egui::Ui, app: &mut App) {
     }
     ui.separator();
 
-    let Some(node) = app.session.core.model.node(selected) else {
+    let Some(node) = app.session.state().model.node(selected) else {
         return;
     };
     let r = node.restraint;
@@ -252,7 +252,7 @@ pub fn boundary_condition_panel(ui: &mut egui::Ui, app: &mut App) {
         }
     });
     ui.horizontal_wrapped(|ui| {
-        use sepika_core::dof::Dof;
+        use sepika_app::model::Dof;
         for (d, lbl) in [
             (Dof::Ux, "X"),
             (Dof::Uy, "Y"),
@@ -289,7 +289,7 @@ fn support_spring_section(ui: &mut egui::Ui, app: &mut App, node_id: NodeId) {
         .default_open(false)
         .id_salt("bc_spring_section")
         .show(ui, |ui| {
-            let Some(node) = app.session.core.model.node(node_id) else {
+            let Some(node) = app.session.state().model.node(node_id) else {
                 return;
             };
             let restraint = node.restraint;
@@ -309,7 +309,7 @@ fn support_spring_section(ui: &mut egui::Ui, app: &mut App, node_id: NodeId) {
                 return;
             }
 
-            use sepika_core::dof::Dof;
+            use sepika_app::model::Dof;
             let mut commit = false;
             ui.horizontal_wrapped(|ui| {
                 for (i, (d, label)) in [

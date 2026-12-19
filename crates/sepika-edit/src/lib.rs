@@ -442,6 +442,7 @@ macro_rules! id_indexed_delete_insert {
 
 mod axis;
 mod beam_placement;
+pub mod grid_member;
 mod load_case;
 mod node_member;
 mod refs;

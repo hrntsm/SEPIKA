@@ -1,8 +1,9 @@
+use sepika_app::app::StaticKey;
 use sepika_core::ids::{LoadCaseId, MaterialId, NodeId, SectionId, WallPlateId, WallRegionId};
 use sepika_core::model::{MaterialCategory, WallPlate, WallRegion};
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::wall_check::{WallCheckKind, WallCheckSummary, WallSkipKind};
-use sepika_gui::app::{App, StaticKey};
+use sepika_gui::app::App;
 
 fn fixture() -> App {
     wall_pair(false)
@@ -11,7 +12,7 @@ fn fixture() -> App {
 fn wall_pair(continuous: bool) -> App {
     let mut app = App::default();
     let model = &mut app.session.core.model;
-    *model = sepika_gui::sample::portal_frame();
+    *model = sepika_app::sample::portal_frame();
     model.panel_zone = sepika_core::model::PanelZoneMode::None;
     let mut concrete = model.materials[0].clone();
     concrete.id = MaterialId(1);
@@ -268,7 +269,7 @@ fn continuous_wall_reports_one_ratio_and_both_span_forces_in_csv() {
     assert!(results[0].ratio() > 0.0);
     assert_eq!(results[0].ratio(), results[1].ratio());
     assert_eq!(results[0].detail.matches(" Q=").count(), 2);
-    let csv = sepika_gui::summary::build_report_csv(&app);
+    let csv = sepika_app::summary::build_report_csv(&app);
     assert_eq!(csv.matches("連続2スパン全体の一体検定").count(), 2, "{csv}");
 }
 
@@ -288,7 +289,7 @@ fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
     let s = WallCheckSummary::for_kind(checks, WallCheckKind::AllowableShear);
     assert_eq!((s.n_walls, s.n_ok, s.n_skipped), (2, 1, 1), "{checks:?}");
     assert_eq!(s.max_ratio, Some(0.0));
-    let csv = sepika_gui::summary::build_report_csv(&app);
+    let csv = sepika_app::summary::build_report_csv(&app);
     assert!(
         csv.contains("[耐震壁種別集計]\n種別,壁枚数,合格,NG,未検定,対象外\n許容せん断,2,1,0,1,0"),
         "{csv}"
@@ -306,7 +307,7 @@ fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
         app.session.core.scoped.last_error
     );
     let saved = sepika_io::ovika::load_ovika(&path).unwrap();
-    let restored: sepika_gui::app::SavedResults =
+    let restored: sepika_app::app::SavedResults =
         rmp_serde::from_slice(saved.results.as_ref().unwrap()).unwrap();
     assert_eq!(restored.bundle.wall_checks.len(), 4);
     assert_eq!(
@@ -358,7 +359,7 @@ fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
         .wall_checks
         .iter()
         .all(|w| w.case == "combo:1:DL+E,独立"));
-    let csv = sepika_gui::summary::build_report_csv(&app);
+    let csv = sepika_app::summary::build_report_csv(&app);
     assert!(csv.contains("\"combo:1:DL+E,独立\""));
     let identity: Vec<_> = app
         .session
@@ -429,7 +430,7 @@ fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
         .unwrap()
         .wall_checks
         .is_empty());
-    assert!(!sepika_gui::summary::build_report_csv(&app).contains("許容せん断,2,1,0,1,0"));
+    assert!(!sepika_app::summary::build_report_csv(&app).contains("許容せん断,2,1,0,1,0"));
     app.run_combination(2);
     assert!(
         app.session.core.scoped.last_error.is_none(),
@@ -474,12 +475,12 @@ fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
         .iter()
         .filter(|w| w.plate == Some(WallPlateId(0)))
         .all(|w| w.skip_kind == Some(WallSkipKind::MissingResponse)));
-    let csv = sepika_gui::summary::build_report_csv(&app);
+    let csv = sepika_app::summary::build_report_csv(&app);
     assert!(csv.contains("2,4,0,0,4,0,\n"));
     app.session.core.model.nodes[0].coord[0] += 1.0;
     app.session.core.scoped.staleness.mark_edited();
     assert!(app.session.core.scoped.staleness.design_stale);
-    let csv = sepika_gui::summary::build_report_csv(&app);
+    let csv = sepika_app::summary::build_report_csv(&app);
     assert!(csv.contains("[検定結果状態]\n利用不可"));
     assert!(!csv.contains("[耐震壁検定集計]"));
     app.session.core.model.nodes[0].coord[0] -= 1.0;
@@ -612,7 +613,7 @@ fn seismic_combination_reports_wall_damage_control_and_safety_with_recorded_rout
         && matches!(&row.outcome, CheckOutcome::Checked(result) if result.basis.contains("損傷制御"))));
     assert!(valid_wall.iter().any(|row| row.kind == WallCheckKind::SafetyShear
         && matches!(&row.outcome, CheckOutcome::Checked(result) if result.detail.contains("n=2.250"))), "{valid_wall:?}");
-    let csv = sepika_gui::summary::build_report_csv(&app);
+    let csv = sepika_app::summary::build_report_csv(&app);
     assert!(csv.contains("QL=") && csv.contains("n=2.250"), "{csv}");
 }
 

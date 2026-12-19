@@ -1,10 +1,10 @@
 use crate::app::App;
-use sepika_core::ids::LoadCaseId;
-use sepika_core::model::{LoadCaseKind, MemberLoad, MemberLoadKind};
-use sepika_edit::{
+use sepika_app::edit::{
     DeleteCombination, DeleteMemberLoad, DeleteNodalLoad, SetLoadCaseKind, SetLoadCaseName,
     SetNodalLoad,
 };
+use sepika_app::ids::LoadCaseId;
+use sepika_app::model::{LoadCaseKind, MemberLoad, MemberLoadKind};
 
 /// `LoadCaseKind` の全種別（UI の選択肢一覧・順序を1箇所に集約する）。
 const LOAD_CASE_KINDS: [LoadCaseKind; 7] = [
@@ -35,7 +35,7 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
 
     ui.label(format!(
         "スラブ: {} 枚（モデルタブの「スラブ」で床荷重を追加できます。分配結果は結果タブ/モデルタブの3Dビューで表示モード「CMQ図」を選ぶと確認できます）",
-        app.session.core.model.floor_regions.len()
+        app.session.state().model.floor_regions.len()
     ));
     ui.add_space(4.0);
 
@@ -49,13 +49,13 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
             app.add_load_case_action();
         }
     });
-    let n_lc = app.session.core.model.load_cases.len();
+    let n_lc = app.session.state().model.load_cases.len();
     let mut pending_name: Vec<(usize, String)> = Vec::new();
     let mut pending_kind: Vec<(LoadCaseId, LoadCaseKind)> = Vec::new();
     let mut pending_delete: Option<LoadCaseId> = None;
     let name_draft = app.ui.scoped.load_case_name_draft.take().filter(|draft| {
         app.session
-            .core
+            .state()
             .model
             .load_cases
             .iter()
@@ -76,9 +76,9 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
         n_lc,
         |row| {
             let i = row.index();
-            let lc = &app.session.core.model.load_cases[i];
+            let lc = &app.session.state().model.load_cases[i];
             let is_sel = app.ui.scoped.nav.focus_load_case == Some(lc.id);
-            let automatic = sepika_core::model::standard_seismic_case_axis(&lc.name).is_some();
+            let automatic = sepika_app::model::standard_seismic_case_axis(&lc.name).is_some();
             row.col(|ui| {
                 if table_util::id_cell(ui, is_sel, lc.id.0, "クリックで下の荷重編集の対象にする")
                 {
@@ -150,11 +150,9 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
             row.col(|ui| {
                 let referenced = app
                     .session
-                    .core
+                    .state()
                     .model
-                    .combinations
-                    .iter()
-                    .any(|c| c.terms.iter().any(|(id, _)| *id == lc.id));
+                    .load_case_referenced_by_combination(lc.id);
                 let blocked = referenced.then_some("荷重組合せから参照中のため削除できません");
                 if table_util::delete_cell(ui, "ケースと中身の荷重をまとめて削除", blocked)
                 {
@@ -170,7 +168,7 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
             if !name.is_empty() && name != draft.original {
                 if let Some(index) = app
                     .session
-                    .core
+                    .state()
                     .model
                     .load_cases
                     .iter()
@@ -184,7 +182,7 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
     }
     app.ui.scoped.load_case_name_draft = next_name_draft;
     for (i, name) in pending_name {
-        let lc_id = LoadCaseId(app.session.core.model.load_cases[i].id.0);
+        let lc_id = LoadCaseId(app.session.state().model.load_cases[i].id.0);
         app.apply_model_edit(Box::new(SetLoadCaseName { id: lc_id, name }));
     }
     for (id, kind) in pending_kind {
@@ -208,7 +206,7 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
     ui.add_space(8.0);
 
     ui.strong("節点荷重");
-    if app.session.core.model.load_cases.is_empty() {
+    if app.session.state().model.load_cases.is_empty() {
         ui.label("荷重ケースがありません。「+ ケース追加」で作成してください。");
         return;
     }
@@ -219,7 +217,7 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
         .focus_load_case
         .and_then(|id| {
             app.session
-                .core
+                .state()
                 .model
                 .load_cases
                 .iter()
@@ -227,13 +225,13 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
         })
         .or_else(|| {
             app.session
-                .core
+                .state()
                 .scoped
                 .last_static
                 .and_then(|key| match key {
                     crate::app::StaticKey::Case(crate::app::StaticCaseKey::User(id)) => app
                         .session
-                        .core
+                        .state()
                         .model
                         .load_cases
                         .iter()
@@ -243,22 +241,23 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
                 })
         })
         .unwrap_or(0);
-    let lc_id = app.session.core.model.load_cases[lc_idx].id;
+    let lc_id = app.session.state().model.load_cases[lc_idx].id;
     ui.label(format!(
         "ケース: {} ({})",
-        lc_id.0, app.session.core.model.load_cases[lc_idx].name
+        lc_id.0,
+        app.session.state().model.load_cases[lc_idx].name
     ));
 
-    let nodal_count = app.session.core.model.load_cases[lc_idx].nodal.len();
+    let nodal_count = app.session.state().model.load_cases[lc_idx].nodal.len();
     let mut pending_load: Vec<(usize, [f64; 6])> = Vec::new();
     let mut pending_name_edit: Vec<(usize, String)> = Vec::new();
     let mut pending_nodal_delete: Option<usize> = None;
-    let mut value_bufs: Vec<[String; 6]> = app.session.core.model.load_cases[lc_idx]
+    let mut value_bufs: Vec<[String; 6]> = app.session.state().model.load_cases[lc_idx]
         .nodal
         .iter()
         .map(|n| n.values.map(|v| format!("{:.2}", v)))
         .collect();
-    let mut nodal_name_bufs: Vec<String> = app.session.core.model.load_cases[lc_idx]
+    let mut nodal_name_bufs: Vec<String> = app.session.state().model.load_cases[lc_idx]
         .nodal
         .iter()
         .map(|n| n.name.clone())
@@ -281,7 +280,7 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
         nodal_count,
         |row| {
             let i = row.index();
-            let nodal = &app.session.core.model.load_cases[lc_idx].nodal[i];
+            let nodal = &app.session.state().model.load_cases[lc_idx].nodal[i];
             let is_auto = nodal.source.is_auto();
             row.col(|ui| {
                 if is_auto {
@@ -332,7 +331,7 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
     );
 
     for (index, values) in pending_load {
-        let mut load = app.session.core.model.load_cases[lc_idx].nodal[index].clone();
+        let mut load = app.session.state().model.load_cases[lc_idx].nodal[index].clone();
         load.values = values;
         app.apply_model_edit(Box::new(SetNodalLoad {
             lc: lc_id,
@@ -341,7 +340,7 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
         }));
     }
     for (index, name) in pending_name_edit {
-        let mut load = app.session.core.model.load_cases[lc_idx].nodal[index].clone();
+        let mut load = app.session.state().model.load_cases[lc_idx].nodal[index].clone();
         if load.name == name {
             continue;
         }
@@ -361,7 +360,7 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
 
     let mut pending_delete: Option<usize> = None;
     {
-        let member_loads = &app.session.core.model.load_cases[lc_idx].member;
+        let member_loads = &app.session.state().model.load_cases[lc_idx].member;
         if member_loads.is_empty() {
             ui.label("部材荷重なし");
         } else {
@@ -377,8 +376,8 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
                         },
                         ml.elem.0,
                         match ml.extent {
-                            sepika_core::model::MemberLoadExtent::FullLengthUniform => "全長追従",
-                            sepika_core::model::MemberLoadExtent::FixedDistance => "固定距離",
+                            sepika_app::model::MemberLoadExtent::FullLengthUniform => "全長追従",
+                            sepika_app::model::MemberLoadExtent::FixedDistance => "固定距離",
                         },
                         member_load_kind_text(&ml.kind),
                         format_args!("dir=({:.1},{:.1},{:.1})", ml.dir[0], ml.dir[1], ml.dir[2]),
@@ -438,7 +437,7 @@ pub(crate) fn member_load_display_name(ml: &MemberLoad) -> String {
 }
 
 /// 節点荷重の表示名。名称が未入力なら零でない成分から自動ラベルを作る。
-pub(crate) fn nodal_load_display_name(nl: &sepika_core::model::NodalLoad) -> String {
+pub(crate) fn nodal_load_display_name(nl: &sepika_app::model::NodalLoad) -> String {
     if !nl.name.trim().is_empty() {
         return nl.name.clone();
     }
@@ -458,7 +457,7 @@ pub(crate) fn nodal_load_display_name(nl: &sepika_core::model::NodalLoad) -> Str
 }
 
 /// 荷重ケース名を引く（見つからなければ空文字）。
-fn load_case_name(model: &sepika_core::model::Model, id: LoadCaseId) -> String {
+fn load_case_name(model: &sepika_app::model::Model, id: LoadCaseId) -> String {
     model
         .load_cases
         .iter()
@@ -472,7 +471,7 @@ fn combo_case_selector(
     ui: &mut egui::Ui,
     id_salt: &str,
     label: &str,
-    model: &sepika_core::model::Model,
+    model: &sepika_app::model::Model,
     selected: &mut Option<LoadCaseId>,
     allow_none: bool,
 ) {
@@ -511,7 +510,7 @@ fn combo_case_selector(
 fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
     ui.strong("荷重組合せ");
 
-    if app.session.core.model.load_cases.is_empty() {
+    if app.session.state().model.load_cases.is_empty() {
         ui.label("荷重ケースがありません。組合せを作成するにはまず荷重ケースを追加してください。");
         return;
     }
@@ -519,10 +518,10 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
     let mut pending_delete: Option<usize> = None;
     let mut toggle = None;
     let mut terms_edit = None;
-    if app.session.core.model.combinations.is_empty() {
+    if app.session.state().model.combinations.is_empty() {
         ui.label("組合せがありません。下の「自動生成」で作成できます。");
     } else {
-        for (i, combo) in app.session.core.model.combinations.iter().enumerate() {
+        for (i, combo) in app.session.state().model.combinations.iter().enumerate() {
             ui.horizontal(|ui| {
                 let terms_str = combo
                     .terms
@@ -532,7 +531,7 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
                             "{:.2}×[{}]{}",
                             factor,
                             id.0,
-                            load_case_name(&app.session.core.model, *id)
+                            load_case_name(&app.session.state().model, *id)
                         )
                     })
                     .collect::<Vec<_>>()
@@ -543,20 +542,20 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
                     .on_hover_text("主架構の断面検定と最大検定比の集計から除外します")
                     .changed()
                 {
-                    toggle = Some(sepika_edit::SetCombinationDisplayOnly {
+                    toggle = Some(sepika_app::edit::SetCombinationDisplayOnly {
                         index: i,
                         display_only,
                     });
                 }
                 ui.label(format!(
                     "{}: {}",
-                    crate::app::combination_label(&app.session.core.model, combo),
+                    crate::app::combination_label(&app.session.state().model, combo),
                     terms_str
                 ));
                 ui.menu_button("係数", |ui| {
                     for (j, &(id, k)) in combo.terms.iter().enumerate() {
                         ui.horizontal(|ui| {
-                            ui.label(load_case_name(&app.session.core.model, id));
+                            ui.label(load_case_name(&app.session.state().model, id));
                             let mut value = k;
                             if ui
                                 .add(egui::DragValue::new(&mut value).speed(0.01))
@@ -565,7 +564,7 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
                             {
                                 let mut terms = combo.terms.clone();
                                 terms[j].1 = value;
-                                terms_edit = Some(sepika_edit::SetCombinationTerms {
+                                terms_edit = Some(sepika_app::edit::SetCombinationTerms {
                                     id: combo.id,
                                     name: combo.name.clone(),
                                     terms,
@@ -600,7 +599,7 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
         ui,
         "combo_draft_dl",
         "DL用:",
-        &app.session.core.model,
+        &app.session.state().model,
         &mut app.ui.scoped.combo_draft.dl,
         false,
     );
@@ -608,7 +607,7 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
         ui,
         "combo_draft_ll",
         "LL用:",
-        &app.session.core.model,
+        &app.session.state().model,
         &mut app.ui.scoped.combo_draft.ll,
         false,
     );
@@ -616,7 +615,7 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
         ui,
         "combo_draft_seismic_x",
         "地震X用:",
-        &app.session.core.model,
+        &app.session.state().model,
         &mut app.ui.scoped.combo_draft.seismic_x,
         true,
     );
@@ -624,7 +623,7 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
         ui,
         "combo_draft_seismic_y",
         "地震Y用:",
-        &app.session.core.model,
+        &app.session.state().model,
         &mut app.ui.scoped.combo_draft.seismic_y,
         true,
     );
@@ -632,12 +631,12 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
         ui,
         "combo_draft_snow",
         "積雪用:",
-        &app.session.core.model,
+        &app.session.state().model,
         &mut app.ui.scoped.combo_draft.snow,
         true,
     );
 
-    let mut cfg = app.session.core.analysis_cfg;
+    let mut cfg = app.session.state().analysis_cfg;
     ui.checkbox(&mut cfg.heavy_snow_zone, "多雪区域")
         .on_hover_text(
         "有効にすると長期 G+P+δ1・S、短期地震 G+P+δ3・S±K の組合せも生成します（施行令86条・82条）",
@@ -690,7 +689,7 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
             app.auto_generate_combinations_action();
         }
     });
-    if let Some(err) = &app.session.core.scoped.combo_error {
+    if let Some(err) = &app.session.state().scoped.combo_error {
         ui.colored_label(crate::theme::ERROR_RED, err);
     }
 }

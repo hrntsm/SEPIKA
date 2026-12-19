@@ -226,12 +226,53 @@ pub struct SecondaryBeamAxis {
     pub detached: bool,
 }
 
-/// 片持ち以外は両端支持として扱う（片持ちの自由端は常に端番号 1）。
-fn ends_end_support(ends: &SecondaryMemberEnds) -> [EndSupport; 2] {
-    match ends {
-        SecondaryMemberEnds::Cantilever { .. } => [EndSupport::Supported, EndSupport::Free],
-        _ => [EndSupport::Supported, EndSupport::Supported],
+impl SecondaryMemberEnds {
+    /// 実際の端部支持条件。片持ちは終端が自由端、支持未解決なら None。
+    pub fn resolved_support(&self) -> Option<[EndSupport; 2]> {
+        use EndSupport::{Free, Supported};
+        match self {
+            Self::Supported(_) => Some([Supported, Supported]),
+            Self::Cantilever { .. } => Some([Supported, Free]),
+            Self::Detached(_) => None,
+        }
     }
+
+    /// 片持ちの支持条件は端の入れ替えを許し、支持未解決なら一致しない。
+    pub fn matches_support(&self, candidate: [EndSupport; 2]) -> bool {
+        self.resolved_support()
+            .is_some_and(|ends| candidate == ends || candidate == [ends[1], ends[0]])
+    }
+
+    /// 未解決の端も含め、端点の数値と取付き位置だけを検証する。支持部材の存在は問わない。
+    pub fn validate_geometry(&self) -> Result<(), &'static str> {
+        if self
+            .anchors()
+            .iter()
+            .any(|a| !(0.0..=1.0).contains(&a.position))
+        {
+            return Err("取付き位置が範囲外");
+        }
+        match self {
+            Self::Supported([a, b]) if a == b => Err("両端が同じ取付き位置"),
+            Self::Cantilever {
+                free_end_vector, ..
+            } if !free_end_vector.iter().all(|v| v.is_finite())
+                || *free_end_vector == [0.0, 0.0] =>
+            {
+                Err("自由端ベクトルが不正")
+            }
+            Self::Detached(coords) if !coords.iter().flatten().all(|v| v.is_finite()) => {
+                Err("端点座標が不正")
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// 未解決の端は荷重伝達用の既定値として両端支持にする。
+fn ends_end_support(ends: &SecondaryMemberEnds) -> [EndSupport; 2] {
+    ends.resolved_support()
+        .unwrap_or([EndSupport::Supported; 2])
 }
 
 impl Model {
@@ -810,38 +851,9 @@ pub fn validate_secondary_members(
                 id.0
             )));
         }
-        match *ends {
-            SecondaryMemberEnds::Supported(anchors) => {
-                validate_anchor(anchors[0], *id)?;
-                validate_anchor(anchors[1], *id)?;
-                if anchors[0] == anchors[1] {
-                    return Err(CoreError::DanglingRef(format!(
-                        "SecondaryMember {} の両端が同じ取付き位置",
-                        id.0
-                    )));
-                }
-            }
-            SecondaryMemberEnds::Cantilever {
-                support,
-                free_end_vector,
-            } => {
-                validate_anchor(support, *id)?;
-                if !free_end_vector.iter().all(|v| v.is_finite()) || free_end_vector == [0.0, 0.0] {
-                    return Err(CoreError::DanglingRef(format!(
-                        "SecondaryMember {} の自由端ベクトルが不正",
-                        id.0
-                    )));
-                }
-            }
-            SecondaryMemberEnds::Detached(coords) => {
-                if !coords.iter().flatten().all(|v| v.is_finite()) {
-                    return Err(CoreError::DanglingRef(format!(
-                        "SecondaryMember {} の端点座標が不正",
-                        id.0
-                    )));
-                }
-            }
-        }
+        ends.validate_geometry().map_err(|reason| {
+            CoreError::DanglingRef(format!("SecondaryMember {} の{reason}", id.0))
+        })?;
     }
     for (id, ends) in &attest {
         for anchor in ends.anchors() {
@@ -904,19 +916,6 @@ fn reject_support_cycles(
     Ok(())
 }
 
-fn validate_anchor(
-    anchor: SecondaryMemberAnchor,
-    member: SecondaryMemberId,
-) -> Result<(), crate::error::CoreError> {
-    if !anchor.position.is_finite() || !(0.0..=1.0).contains(&anchor.position) {
-        return Err(crate::error::CoreError::DanglingRef(format!(
-            "SecondaryMember {} の取付き位置が範囲外",
-            member.0
-        )));
-    }
-    Ok(())
-}
-
 impl SecondaryMember {
     /// 鉛直間柱の下端の添字（始端 0、終端 1）。端点未確定または傾斜している場合は None。
     pub fn vertical_post_lower_end(&self, model: &Model) -> Option<usize> {
@@ -947,6 +946,77 @@ mod tests {
     use crate::model::{
         ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Node, SecondaryMemberKind,
     };
+
+    #[test]
+    fn 局部横荷重の正の方向角は全体_xから_yへ向く() {
+        let mut load = PostLateralLoad {
+            case: LoadCaseId(0),
+            direction: [0.0, -1.0],
+            load: MemberLoadKind::Point { a: 100.0, p: 20.0 },
+        };
+        assert_eq!(load.direction_deg(), -90.0);
+        load.set_direction_deg(90.0);
+        assert!(load.direction[0].abs() < 1e-12);
+        assert_eq!(load.direction[1], 1.0);
+    }
+
+    fn anchor() -> SecondaryMemberAnchor {
+        SecondaryMemberAnchor {
+            support: SupportMemberId::Primary(ElemId(0)),
+            position: 0.5,
+        }
+    }
+
+    #[test]
+    fn 支持未解決はどの端部候補にも一致しない() {
+        let ends = SecondaryMemberEnds::Detached([[0.0, 0.0, 0.0], [1000.0, 0.0, 0.0]]);
+        for candidate in [
+            [EndSupport::Supported, EndSupport::Supported],
+            [EndSupport::Supported, EndSupport::Free],
+            [EndSupport::Free, EndSupport::Supported],
+        ] {
+            assert!(!ends.matches_support(candidate), "{candidate:?}");
+        }
+    }
+
+    #[test]
+    fn 片持ちは正規化後の組合せの両方に一致する() {
+        let ends = SecondaryMemberEnds::Cantilever {
+            support: anchor(),
+            free_end_vector: [0.0, 1000.0],
+        };
+        assert!(ends.matches_support([EndSupport::Supported, EndSupport::Free]));
+        assert!(ends.matches_support([EndSupport::Free, EndSupport::Supported]));
+        assert!(!ends.matches_support([EndSupport::Supported, EndSupport::Supported]));
+    }
+
+    #[test]
+    fn 両端支持は支持支持にのみ一致する() {
+        let ends = SecondaryMemberEnds::Supported([anchor(), anchor()]);
+        assert!(ends.matches_support([EndSupport::Supported, EndSupport::Supported]));
+        assert!(!ends.matches_support([EndSupport::Supported, EndSupport::Free]));
+        assert!(!ends.matches_support([EndSupport::Free, EndSupport::Supported]));
+    }
+
+    #[test]
+    fn 取付き位置は両端を含み範囲外と非有限値を拒否する() {
+        let ends = |position| {
+            SecondaryMemberEnds::Supported([
+                SecondaryMemberAnchor {
+                    position: 0.0,
+                    ..anchor()
+                },
+                SecondaryMemberAnchor {
+                    position,
+                    ..anchor()
+                },
+            ])
+        };
+        assert!(ends(1.0).validate_geometry().is_ok());
+        for position in [0.0, -0.01, 1.01, f64::NAN, f64::INFINITY] {
+            assert!(ends(position).validate_geometry().is_err());
+        }
+    }
 
     #[test]
     fn anchorizing_a_free_start_preserves_physical_offsets_shares_and_asymmetric_section() {
@@ -1262,6 +1332,19 @@ pub struct PostLateralLoad {
     pub direction: [f64; 2],
     /// 材軸始端からの位置 `[mm]`、集中荷重 `[N]`、分布荷重 `[N/mm]`。
     pub load: MemberLoadKind,
+}
+
+impl PostLateralLoad {
+    /// 全体 X 軸から反時計回りの方向角 [度]。
+    pub fn direction_deg(&self) -> f64 {
+        self.direction[1].atan2(self.direction[0]).to_degrees()
+    }
+
+    /// 全体 X 軸から反時計回りの方向角 [度] を指定する。
+    pub fn set_direction_deg(&mut self, angle_deg: f64) {
+        let rad = angle_deg.to_radians();
+        self.direction = [rad.cos(), rad.sin()];
+    }
 }
 
 /// 間柱の独立検定条件。未指定の設計長さ・向き・限界は未検定。

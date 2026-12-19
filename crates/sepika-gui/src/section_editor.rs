@@ -2,17 +2,17 @@
 //! 鋼 H / 箱 / L / C / T / 丸、RC 矩形 / 丸の寸法を指定してモデルに断面を追加する。
 
 use crate::app::App;
-use sepika_core::ids::SectionId;
-use sepika_core::model::{FrameSectionUse, Section};
-use sepika_core::section_shape::{
-    BeamStirrup, CircleColumnHoop, CircleColumnHoopKind, RcBeamRebar, RcCircleColumnRebar,
-    RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape, StandardRebar,
-};
-use sepika_edit::{
+use sepika_app::catalog::CatalogShape;
+use sepika_app::edit::{
     AddCatalogSection, AddSectionShape, EditSectionShape, SectionField, SetSectionField,
     SetSectionName, SetSectionSurfaceRadius,
 };
-use sepika_section::catalog::CatalogShape;
+use sepika_app::ids::SectionId;
+use sepika_app::model::{
+    BeamStirrup, CircleColumnHoop, CircleColumnHoopKind, RcBeamRebar, RcCircleColumnRebar,
+    RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape, StandardRebar,
+};
+use sepika_app::model::{FrameSectionUse, Section};
 
 /// 断面作成UIのドラフト状態。App に保持して UI を跨いで維持。
 #[derive(Debug, Clone)]
@@ -203,7 +203,7 @@ pub fn catalog_section_panel(ui: &mut egui::Ui, app: &mut App) {
             }
         });
 
-        let families = sepika_section::catalog::families(app.ui.scoped.catalog_draft.shape);
+        let families = sepika_app::catalog::families(app.ui.scoped.catalog_draft.shape);
         if families.is_empty() {
             ui.label("該当する断面がありません");
             return;
@@ -235,8 +235,7 @@ pub fn catalog_section_panel(ui: &mut egui::Ui, app: &mut App) {
                 });
         });
 
-        let entries =
-            sepika_section::catalog::entries_in(app.ui.scoped.catalog_draft.shape, &family);
+        let entries = sepika_app::catalog::entries_in(app.ui.scoped.catalog_draft.shape, &family);
         if entries.is_empty() {
             return;
         }
@@ -274,8 +273,8 @@ pub fn catalog_section_panel(ui: &mut egui::Ui, app: &mut App) {
             entry.area, entry.iy, entry.iz, entry.j
         ));
 
-        let new_id = SectionId(app.session.core.model.sections.len() as u32);
-        let mut sec = sepika_section::catalog::to_section(entry, new_id);
+        let new_id = SectionId(app.session.state().model.sections.len() as u32);
+        let mut sec = sepika_app::catalog::to_section(entry, new_id);
         section_use_picker(
             ui,
             "カタログの断面用途",
@@ -283,8 +282,8 @@ pub fn catalog_section_panel(ui: &mut egui::Ui, app: &mut App) {
             |_| true,
         );
         sec.frame_use = app.ui.scoped.section_draft.frame_use;
-        let taken = sepika_core::model::section_key_taken(
-            &app.session.core.model.sections,
+        let taken = sepika_app::model::section_key_taken(
+            &app.session.state().model.sections,
             sec.key(),
             None,
         );
@@ -331,9 +330,9 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
 
     let focused = focused_section_index(
         app.ui.scoped.nav.focus_section,
-        &app.session.core.model.sections,
+        &app.session.state().model.sections,
     )
-    .map(|idx| &app.session.core.model.sections[idx]);
+    .map(|idx| &app.session.state().model.sections[idx]);
     sync_selected_section(&mut app.ui.scoped.section_draft, focused);
 
     let focused_radius = focused.and_then(|sec| {
@@ -353,7 +352,9 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
                 "選択断面の角R [mm]（0＝直角）"
             });
             if radius_field(ui, &mut radius, if is_h { "0で算定" } else { "未知" }) {
-                match app.session.core.model.sections[section.index()].with_surface_radius(radius) {
+                match app.session.state().model.sections[section.index()]
+                    .with_surface_radius(radius)
+                {
                     Ok(_) => {
                         app.apply_model_edit(Box::new(SetSectionSurfaceRadius {
                             section,
@@ -375,7 +376,7 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
                 num_field(ui, &mut t2);
             });
             if (t1, t2) != original {
-                let current = &app.session.core.model.sections[section.index()];
+                let current = &app.session.state().model.sections[section.index()];
                 let mut new_shape = current.shape.clone().unwrap();
                 if let SectionShape::SteelBox {
                     thick,
@@ -437,7 +438,7 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
         });
         ui.separator();
 
-        let predicted_id = SectionId(app.session.core.model.sections.len() as u32);
+        let predicted_id = SectionId(app.session.state().model.sections.len() as u32);
 
         match draft.kind {
             ShapeKind::SteelH => {
@@ -517,12 +518,12 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
             shape.try_to_section(predicted_id, draft.name.clone())
         };
         let preview = shape.input_section(
-            SectionId(app.session.core.model.sections.len() as u32),
+            SectionId(app.session.state().model.sections.len() as u32),
             draft.name.clone(),
         );
         if let Ok(preview) = &preview {
             let format_property = |value: f64, basis| {
-                if basis == sepika_core::model::PropertyBasis::PendingShape {
+                if basis == sepika_app::model::PropertyBasis::PendingShape {
                     "未算定".into()
                 } else {
                     format!("{value:.3e}")
@@ -544,14 +545,14 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
         ui.separator();
 
         let draft_floor = non_empty(&draft.floor);
-        let focus = focused_section_index(app.ui.scoped.nav.focus_section, &app.session.core.model.sections);
-        let key_free_for_add = !sepika_core::model::section_key_taken(
-            &app.session.core.model.sections,
+        let focus = focused_section_index(app.ui.scoped.nav.focus_section, &app.session.state().model.sections);
+        let key_free_for_add = !sepika_app::model::section_key_taken(
+            &app.session.state().model.sections,
             (draft.name.as_str(), draft_floor.as_deref()),
             None,
         );
-        let key_free_for_rename = !sepika_core::model::section_key_taken(
-            &app.session.core.model.sections,
+        let key_free_for_rename = !sepika_app::model::section_key_taken(
+            &app.session.state().model.sections,
             (draft.name.as_str(), draft_floor.as_deref()),
             focus,
         );
@@ -608,10 +609,10 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
             let apply_resp = ui.add_enabled(!needs_kind_selection && purpose_validation.is_ok() && focus.is_some() && rebar_validation.is_ok() && sec.is_ok(), egui::Button::new("✏ 選択断面へ適用"));
             match focus {
                 Some(idx) => {
-                    let sid = app.session.core.model.sections[idx].id;
-                    let name = app.session.core.model.sections[idx].display_name();
+                    let sid = app.session.state().model.sections[idx].id;
+                    let name = app.session.state().model.sections[idx].display_name();
                     let used = app.session
-                        .core.model
+                        .state().model
                         .elements
                         .iter()
                         .filter(|e| e.section == Some(sid))
@@ -652,7 +653,7 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
                             floor: draft_floor.clone(),
                         });
                     }
-                    let section = &app.session.core.model.sections[idx];
+                    let section = &app.session.state().model.sections[idx];
                     panel_thickness_field(ui, sid, section, &mut pending_tp);
                 }
                 None => {
@@ -661,14 +662,14 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
             }
 
             ui.separator();
-            ui.label(format!("現在: {}/セクション", app.session.core.model.sections.len()));
+            ui.label(format!("現在: {}/セクション", app.session.state().model.sections.len()));
         });
     });
 
     if let Some(command) = pending_add {
         if app.apply_model_edit(Box::new(command)) {
             app.ui.scoped.section_draft.name =
-                format!("断面{}", app.session.core.model.sections.len() + 1);
+                format!("断面{}", app.session.state().model.sections.len() + 1);
         }
     }
     if let Some(command) = pending_rename {
@@ -689,14 +690,14 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
 pub(crate) fn secondary_beam_bolt_panel(ui: &mut egui::Ui, app: &mut App) {
     let Some(index) = focused_section_index(
         app.ui.scoped.nav.focus_section,
-        &app.session.core.model.sections,
+        &app.session.state().model.sections,
     ) else {
         return;
     };
-    let symbol = app.session.core.model.sections[index].name.clone();
+    let symbol = app.session.state().model.sections[index].name.clone();
     let old = app
         .session
-        .core
+        .state()
         .model
         .secondary_beam_bolts
         .get(&symbol)
@@ -717,7 +718,7 @@ pub(crate) fn secondary_beam_bolt_panel(ui: &mut egui::Ui, app: &mut App) {
             }
         });
     if input != old {
-        app.apply_model_edit(Box::new(sepika_edit::SetSecondaryBeamBolts {
+        app.apply_model_edit(Box::new(sepika_app::edit::SetSecondaryBeamBolts {
             symbol,
             input,
         }));
@@ -725,9 +726,9 @@ pub(crate) fn secondary_beam_bolt_panel(ui: &mut egui::Ui, app: &mut App) {
 }
 pub(crate) fn beam_bolt_fields(
     ui: &mut egui::Ui,
-    i: &mut sepika_core::model::SecondaryBeamBoltConnection,
+    i: &mut sepika_app::model::SecondaryBeamBoltConnection,
 ) {
-    use sepika_core::model::HighStrengthBolt;
+    use sepika_app::model::HighStrengthBolt;
     let previous_bolt = i.bolt;
     egui::ComboBox::from_id_salt("bolt_grade")
         .selected_text(i.bolt.label())
@@ -779,7 +780,7 @@ pub(crate) fn beam_bolt_fields(
 /// 選択断面が存在すればインデックスを返し、失われた参照は `None`。
 fn focused_section_index(
     focus_section: Option<SectionId>,
-    sections: &[sepika_core::model::Section],
+    sections: &[sepika_app::model::Section],
 ) -> Option<usize> {
     let sid = focus_section?;
     let idx = sid.index();
@@ -1059,8 +1060,8 @@ fn sync_selected_section(draft: &mut SectionEditorDraft, section: Option<&Sectio
         draft.floor = section.floor.clone().unwrap_or_default();
         draft.synced_focus = Some(section.id);
     }
-    let shape_changed =
-        focus_changed || !same_loaded_shape(draft.synced_shape.as_ref(), section.shape.as_ref());
+    let shape_changed = focus_changed
+        || !sepika_app::app::same_loaded_shape(draft.synced_shape.as_ref(), section.shape.as_ref());
     if shape_changed {
         if section
             .shape
@@ -1077,20 +1078,6 @@ fn sync_selected_section(draft: &mut SectionEditorDraft, section: Option<&Sectio
         draft.frame_use = section.frame_use;
         draft.synced_frame_use = section.frame_use;
     }
-}
-
-fn same_loaded_shape(previous: Option<&SectionShape>, current: Option<&SectionShape>) -> bool {
-    if previous == current {
-        return true;
-    }
-    let (Some(previous), Some(current)) = (previous, current) else {
-        return false;
-    };
-    // 配筋修復中に同一の保存入力で上書きしないよう、NaN を含む形状も比較する。
-    matches!(
-        (rmp_serde::to_vec_named(previous), rmp_serde::to_vec_named(current)),
-        (Ok(previous), Ok(current)) if previous == current
-    )
 }
 
 fn sync_concrete_shape(draft: &mut SectionEditorDraft, shape: &SectionShape) -> bool {

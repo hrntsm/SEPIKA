@@ -639,6 +639,12 @@ impl LoadCfg {
 }
 
 impl Model {
+    pub fn load_case_referenced_by_combination(&self, id: LoadCaseId) -> bool {
+        self.combinations
+            .iter()
+            .any(|c| c.terms.iter().any(|(lc, _)| *lc == id))
+    }
+
     /// 材軸方向の部材荷重に使う i→j の単位ベクトル。節点不足・参照切れ・材長 1e-9 mm 未満は None。
     pub fn member_load_axis(&self, element: &ElementData) -> Option<[f64; 3]> {
         use crate::geom::vec3::{norm, sub, ZERO_TOL};

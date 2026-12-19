@@ -5,14 +5,14 @@
 //! 確定させる必要があり、クリック処理（[`handle_click`]）は投影後の点列が要る。
 //! ホバー時の強調表示は描画と一体のため、[`super::viewer_panel`] 側に残している。
 
-use sepika_core::frame::Frame;
+use sepika_app::geometry::Frame;
 
 use crate::app::App;
 
 use super::camera::CameraState;
 use super::pick::{
-    member_load_pickable, pick_assignment_region, pick_nearest_member, pick_nearest_node,
-    pick_parent_region, pick_support_anchor, ParentRegionPick, RegionPick,
+    pick_assignment_region, pick_nearest_member, pick_nearest_node, pick_parent_region,
+    pick_support_anchor, ParentRegionPick, RegionPick,
 };
 
 use super::{frame_view, space_grid, viewcube, FrameFilter, Projector, ViewMode};
@@ -119,8 +119,8 @@ pub(super) struct ClickContext<'a> {
     pub proj: &'a Projector<'a>,
     pub frame: Option<&'a Frame>,
     pub mode: ViewMode,
-    pub member_candidate: Option<sepika_core::ids::ElemId>,
-    pub secondary_candidate: Option<sepika_core::ids::SecondaryMemberId>,
+    pub member_candidate: Option<sepika_app::ids::ElemId>,
+    pub secondary_candidate: Option<sepika_app::ids::SecondaryMemberId>,
 }
 
 /// 描画領域のクリックを処理する（荷重の対象ピック・作成モードの節点選び・
@@ -155,7 +155,7 @@ pub(super) fn handle_click_with_view(
                 const NODE_PICK_THRESHOLD: f32 = 10.0;
                 if let Some((i, d)) = pick_nearest_node(pts, node_visible, click_pos) {
                     if d <= NODE_PICK_THRESHOLD {
-                        let node_id = app.session.core.model.nodes[i].id;
+                        let node_id = app.session.state().model.nodes[i].id;
                         if let Some(editor) = app.ui.scoped.load_editor.as_mut() {
                             editor.set_picked_node(node_id);
                         }
@@ -165,16 +165,21 @@ pub(super) fn handle_click_with_view(
             } else {
                 const PICK_THRESHOLD: f32 = 8.0;
                 if let Some((id, d)) = pick_nearest_member(
-                    &app.session.core.model,
+                    &app.session.state().model,
                     pts,
                     click_pos,
                     filter,
                     (mode == ViewMode::Shape).then_some(proj),
                 ) {
-                    if d <= PICK_THRESHOLD && member_load_pickable(&app.session.core.model, id) {
-                        let is_brace = crate::load_editor::is_brace(&app.session.core.model, id);
+                    if let Some(element) = app
+                        .session
+                        .state()
+                        .model
+                        .element(id)
+                        .filter(|e| d <= PICK_THRESHOLD && e.is_member_load_target())
+                    {
                         if let Some(editor) = app.ui.scoped.load_editor.as_mut() {
-                            editor.set_picked_member(id, is_brace);
+                            editor.set_picked_member(element);
                         }
                         app.select_member(id);
                     }
@@ -182,12 +187,20 @@ pub(super) fn handle_click_with_view(
             }
         } else if app.ui.scoped.beam_draw_mode {
             let picked = if view.show_space_grid && frame.is_none() {
-                space_grid::pick(&app.session.core.model, proj, pts, node_visible, click_pos)
+                space_grid::pick(
+                    &app.session.state().model,
+                    proj,
+                    pts,
+                    node_visible,
+                    click_pos,
+                )
             } else {
                 const NODE_PICK_THRESHOLD: f32 = 10.0;
                 pick_nearest_node(pts, node_visible, click_pos)
                     .filter(|(_, d)| *d <= NODE_PICK_THRESHOLD)
-                    .map(|(i, _)| space_grid::SnapPoint::Node(app.session.core.model.nodes[i].id))
+                    .map(|(i, _)| {
+                        space_grid::SnapPoint::Node(app.session.state().model.nodes[i].id)
+                    })
             };
             if let Some(point) = picked {
                 match app.ui.scoped.beam_draw_first {
@@ -196,7 +209,7 @@ pub(super) fn handle_click_with_view(
                     }
                     Some(first) => {
                         if let Some((cmd, new_id)) =
-                            space_grid::beam_command(&app.session.core.model, first, point)
+                            sepika_app::edit::beam_command(&app.session.state().model, first, point)
                         {
                             if app.apply_model_edit(Box::new(cmd)) {
                                 app.select_member(new_id);
@@ -208,22 +221,22 @@ pub(super) fn handle_click_with_view(
             }
         } else if app.ui.scoped.wall_draw_mode {
             if let Some(RegionPick::Wall(id)) =
-                pick_assignment_region(&app.session.core.model, proj, click_pos, false, true)
+                pick_assignment_region(&app.session.state().model, proj, click_pos, false, true)
             {
                 app.ui.scoped.region_assign_dialog = Some(crate::app::RegionAssignTarget::Wall(id));
             }
         } else if app.ui.scoped.slab_draw_mode {
             if let Some(RegionPick::Floor(id)) =
-                pick_assignment_region(&app.session.core.model, proj, click_pos, true, false)
+                pick_assignment_region(&app.session.state().model, proj, click_pos, true, false)
             {
                 app.ui.scoped.region_assign_dialog =
                     Some(crate::app::RegionAssignTarget::Floor(id));
             }
         } else if app.ui.scoped.beam_place_mode || app.ui.scoped.post_place_mode {
             use crate::app::WorkScope;
-            use sepika_core::model::SecondaryParent;
-            use sepika_core::model::{SecondaryMemberEnds, SecondaryMemberKind};
-            use sepika_edit::PlaceSecondaryMember;
+            use sepika_app::edit::PlaceSecondaryMember;
+            use sepika_app::model::SecondaryParent;
+            use sepika_app::model::{SecondaryMemberEnds, SecondaryMemberKind};
             let kind = if app.ui.scoped.beam_place_mode {
                 SecondaryMemberKind::Beam
             } else {
@@ -233,7 +246,7 @@ pub(super) fn handle_click_with_view(
                 let include_floor = kind == SecondaryMemberKind::Beam;
                 let include_wall = kind == SecondaryMemberKind::Post;
                 if let Some(pick) = pick_parent_region(
-                    &app.session.core.model,
+                    &app.session.state().model,
                     proj,
                     click_pos,
                     include_floor,
@@ -246,7 +259,7 @@ pub(super) fn handle_click_with_view(
                     app.ui.scoped.member_place_first = None;
                 }
             } else if let Some(anchor) = pick_support_anchor(
-                &app.session.core.model,
+                &app.session.state().model,
                 proj,
                 click_pos,
                 kind,
@@ -265,11 +278,11 @@ pub(super) fn handle_click_with_view(
                             if let Some(parent) = parent {
                                 let inside = match (
                                     app.ui.scoped.work_scope,
-                                    app.session.core.model.anchor_point(first),
-                                    app.session.core.model.anchor_point(anchor),
+                                    app.session.state().model.anchor_point(first),
+                                    app.session.state().model.anchor_point(anchor),
                                 ) {
                                     (Some(WorkScope::Floor(id)), Some(a), Some(b)) => {
-                                        app.session.core.model.floor_region_contains_point(
+                                        app.session.state().model.floor_region_contains_point(
                                             id,
                                             [
                                                 (a[0] + b[0]) * 0.5,
@@ -279,7 +292,7 @@ pub(super) fn handle_click_with_view(
                                         )
                                     }
                                     (Some(WorkScope::Wall(id)), Some(a), Some(b)) => {
-                                        app.session.core.model.wall_region_contains_point(
+                                        app.session.state().model.wall_region_contains_point(
                                             id,
                                             [
                                                 (a[0] + b[0]) * 0.5,
@@ -300,10 +313,15 @@ pub(super) fn handle_click_with_view(
                                     }));
                                 if applied {
                                     app.clear_generated_member_selection();
-                                } else if app.session.core.scoped.pending_plate_loss_edit.is_none()
-                                    && app.session.core.scoped.last_error.is_none()
+                                } else if app
+                                    .session
+                                    .state()
+                                    .scoped
+                                    .pending_plate_loss_edit
+                                    .is_none()
+                                    && app.session.state().scoped.last_error.is_none()
                                 {
-                                    app.session.core.scoped.last_notice = Some(
+                                    app.session.set_last_notice(
                                         "両端が作業範囲の外側をつなぐため配置しませんでした。\
                                          作業範囲（親領域）の内側で支持部材を選んでください。"
                                             .to_string(),
@@ -331,7 +349,7 @@ pub(super) fn handle_click_with_view(
                         app.ui.scoped.hinge_detail_elem = Some(id);
                     }
                     if mode == ViewMode::TimeHistory
-                        && !app.session.core.scoped.staleness.results_stale
+                        && !app.session.state().scoped.staleness.results_stale
                     {
                         app.ui.scoped.th_detail_elem = Some(id);
                     }

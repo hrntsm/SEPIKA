@@ -6,14 +6,14 @@
 //! （`app/panels.rs` の Sections 表示箇所から呼ぶ）。
 //!
 //! 定義は `ElemId` を持たない名前付きプリセットであり、部材への割当は
-//! `DamperProps` の値コピーで行うため（`sepika_core::model::DamperDef` の docs参照）、
+//! `DamperProps` の値コピーで行うため（`sepika_app::model::DamperDef` の docs参照）、
 //! ここでの追加・編集・削除は既に割当済みの部材には影響しない。
 
 use crate::app::App;
-use sepika_core::model::{DamperDef, DamperKind, DamperProps};
-use sepika_core::units::to_display::{force_kn, stiffness_kn_per_mm, viscous_c0_kn};
-use sepika_core::units::to_internal;
-use sepika_edit::{AddDamperDef, RemoveDamperDef, UpdateDamperDef};
+use sepika_app::edit::{AddDamperDef, RemoveDamperDef, UpdateDamperDef};
+use sepika_app::model::{DamperDef, DamperKind, DamperProps};
+use sepika_app::units::to_display::{force_kn, stiffness_kn_per_mm, viscous_c0_kn};
+use sepika_app::units::to_internal;
 
 /// 制振要素定義フォームのドラフト状態。
 #[derive(Clone, Debug)]
@@ -114,7 +114,7 @@ pub fn damper_def_panel(ui: &mut egui::Ui, app: &mut App) {
         if app
             .ui.scoped.damper_def_draft
             .edit_index
-            .is_some_and(|i| i >= app.session.core.model.damper_defs.len())
+            .is_some_and(|i| i >= app.session.state().model.damper_defs.len())
         {
             app.ui.scoped.damper_def_draft.edit_index = None;
             app.ui.scoped.damper_def_draft.edit_target_name = None;
@@ -122,10 +122,10 @@ pub fn damper_def_panel(ui: &mut egui::Ui, app: &mut App) {
 
         let mut pending_edit: Option<usize> = None;
         let mut pending_delete: Option<usize> = None;
-        if app.session.core.model.damper_defs.is_empty() {
+        if app.session.state().model.damper_defs.is_empty() {
             ui.label("登録済みの制振要素定義はありません。");
         } else {
-            for (i, def) in app.session.core.model.damper_defs.iter().enumerate() {
+            for (i, def) in app.session.state().model.damper_defs.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(format!("[{}] {}", i, def.name));
                     ui.label(damper_kind_label(def.props.kind));
@@ -154,7 +154,7 @@ pub fn damper_def_panel(ui: &mut egui::Ui, app: &mut App) {
             }
         }
         if let Some(i) = pending_edit {
-            if let Some(def) = app.session.core.model.damper_defs.get(i) {
+            if let Some(def) = app.session.state().model.damper_defs.get(i) {
                 app.ui.scoped.damper_def_draft.name = def.name.clone();
                 app.ui.scoped.damper_def_draft.props = def.props;
                 app.ui.scoped.damper_def_draft.edit_index = Some(i);
@@ -217,7 +217,7 @@ pub fn damper_def_panel(ui: &mut egui::Ui, app: &mut App) {
             let can_update = app
                 .ui.scoped.damper_def_draft
                 .edit_index
-                .is_some_and(|i| i < app.session.core.model.damper_defs.len());
+                .is_some_and(|i| i < app.session.state().model.damper_defs.len());
             let mut apply_error: Option<&'static str> = None;
             if ui
                 .add_enabled(can_update, egui::Button::new("✏ 選択定義へ適用"))
@@ -225,7 +225,7 @@ pub fn damper_def_panel(ui: &mut egui::Ui, app: &mut App) {
                 .clicked()
             {
                 if let Some(i) = app.ui.scoped.damper_def_draft.edit_index {
-                    let current_name = app.session.core.model.damper_defs.get(i).map(|d| d.name.as_str());
+                    let current_name = app.session.state().model.damper_defs.get(i).map(|d| d.name.as_str());
                     if edit_target_still_matches(
                         current_name,
                         app.ui.scoped.damper_def_draft.edit_target_name.as_deref(),

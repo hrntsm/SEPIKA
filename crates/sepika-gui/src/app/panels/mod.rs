@@ -57,7 +57,7 @@ impl App {
         let path = if force_ask {
             None
         } else {
-            self.session.core.scoped.project_path.clone()
+            self.session.state().scoped.project_path.clone()
         };
         let path = path.or_else(|| {
             rfd::FileDialog::new()
@@ -119,13 +119,13 @@ impl App {
     /// ラベルはナビゲータの葉ノードと揃える（[`super::nav_results`]）。
     pub(crate) fn result_display_options(&self) -> Vec<(StaticKey, String)> {
         let mut opts = Vec::new();
-        if let Some(r) = &self.session.core.scoped.results {
+        if let Some(r) = &self.session.state().scoped.results {
             for (key, _) in r.statics.iter() {
                 let label = match key {
                     StaticCaseKey::User(id) => {
                         let nm = self
                             .session
-                            .core
+                            .state()
                             .model
                             .load_cases
                             .iter()
@@ -149,12 +149,11 @@ impl App {
     /// 設計タブ：検定表（許容応力度・保有水平耐力）と MN 相関曲面ビューを切り替える。
     pub(crate) fn design_tab_panel(&mut self, ui: &mut egui::Ui) {
         let result_options = self.result_display_options();
-        let current_key = self
-            .ui
+        let current_key = self.ui.scoped.nav.focus_result.or(self
+            .session
+            .state()
             .scoped
-            .nav
-            .focus_result
-            .or(self.session.core.scoped.last_static);
+            .last_static);
         let mut selected_result: Option<StaticKey> = None;
         ui.horizontal(|ui| {
             let sel_table = self.ui.view.design_view == DesignView::Table;
@@ -196,7 +195,7 @@ impl App {
                     });
                 let checked = self
                     .session
-                    .core
+                    .state()
                     .scoped
                     .results
                     .as_ref()
@@ -209,8 +208,8 @@ impl App {
                 match self.selected_design_load_state() {
                     Ok(state) => {
                         let term = match state.duration {
-                            sepika_design_jp::design_load::LoadDuration::Long => "長期",
-                            sepika_design_jp::design_load::LoadDuration::Short => "短期",
+                            sepika_app::design::LoadDuration::Long => "長期",
+                            sepika_app::design::LoadDuration::Short => "短期",
                         };
                         let scope = if state.combination {
                             "組合せ"
@@ -238,7 +237,7 @@ impl App {
     /// レポートタブ：CSV レポートのプレビューとエクスポート。
     pub(crate) fn report_tab_panel(&mut self, ui: &mut egui::Ui) {
         crate::theme::panel_heading(ui, "レポート", "条件・実行結果");
-        if !crate::summary::has_report_content(&self.session.core.scoped.results) {
+        if !crate::summary::has_report_content(&self.session.state().scoped.results) {
             ui.colored_label(
                 crate::theme::UI_MUTED,
                 "解析結果がありません。解析タブから実行するとレポートを生成できます。",

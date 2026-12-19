@@ -69,6 +69,18 @@ pub const STEEL_MASS_DENSITY_T_M3: f64 = 7.85;
 pub const STEEL_MASS_DENSITY_TON_MM3: f64 = STEEL_MASS_DENSITY_T_M3 * 1.0e-9;
 
 pub mod to_internal {
+    /// 加速度 gal → mm/s²。
+    pub fn acceleration_gal(gal: f64) -> f64 {
+        gal * 10.0
+    }
+    /// 面荷重 N/m² → N/mm²。
+    pub fn area_load_n_per_m2(n_per_m2: f64) -> f64 {
+        n_per_m2 / 1.0e6
+    }
+    pub fn percent(percent: f64) -> f64 {
+        percent / 100.0
+    }
+
     pub fn length_m(m: f64) -> f64 {
         m * 1_000.0
     }
@@ -154,6 +166,33 @@ pub mod to_display {
     /// 粘性係数 C0 の表示単位ラベル（マクスウェルダンパー）。
     pub const LABEL_VISCOUS_C0: &str = "kN·(s/mm)^α";
 
+    /// 加速度 mm/s² → gal。
+    pub fn acceleration_gal(mm_per_s2: f64) -> f64 {
+        mm_per_s2 / 10.0
+    }
+    /// 回転角 rad → mrad。
+    pub fn rotation_mrad(rad: f64) -> f64 {
+        rad * 1.0e3
+    }
+    pub fn percent(ratio: f64) -> f64 {
+        ratio * 100.0
+    }
+    pub fn area_m2(mm2: f64) -> f64 {
+        mm2 / 1.0e6
+    }
+    pub fn area_load_n_per_m2(n_per_mm2: f64) -> f64 {
+        n_per_mm2 * 1.0e6
+    }
+    pub fn volume_m3(mm3: f64) -> f64 {
+        mm3 / 1.0e9
+    }
+    pub fn unit_weight_kn_per_m3(n_per_mm3: f64) -> f64 {
+        n_per_mm3 / 1.0e-6
+    }
+    pub fn mass_density_t_per_m3(t_per_mm3: f64) -> f64 {
+        t_per_mm3 / 1.0e-9
+    }
+
     /// 力 N → kN。重量・せん断力・軸力に用いる。
     pub fn force_kn(n: f64) -> f64 {
         n / 1_000.0
@@ -217,6 +256,18 @@ mod tests {
 
     #[test]
     fn test_unit_scales_and_roundtrips() {
+        assert_eq!(to_internal::acceleration_gal(-2.5), -25.0);
+        assert_eq!(to_display::acceleration_gal(35.0), 3.5);
+        assert_eq!(to_display::rotation_mrad(0.002), 2.0);
+        assert_eq!(to_display::area_m2(500_000.0), 0.5);
+        assert_eq!(to_display::volume_m3(750_000_000.0), 0.75);
+        assert_eq!(to_display::percent(0.125), 12.5);
+        assert_eq!(to_internal::percent(75.0), 0.75);
+        assert_eq!(to_display::area_load_n_per_m2(0.003), 3000.0);
+        assert_eq!(to_internal::area_load_n_per_m2(1800.0), 0.0018);
+        assert_relative_eq!(to_display::unit_weight_kn_per_m3(24e-6), 24.0);
+        assert_relative_eq!(to_display::mass_density_t_per_m3(2.4e-9), 2.4);
+
         assert_relative_eq!(to_display::force_kn(1000.0), 1.0, max_relative = 1e-12);
         assert_relative_eq!(to_display::length_m(1000.0), 1.0, max_relative = 1e-12);
         assert_relative_eq!(to_display::moment_kn_m(1.0e6), 1.0, max_relative = 1e-12);

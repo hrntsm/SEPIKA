@@ -1,16 +1,16 @@
-use sepika_core::ids::{LumpedVibrationCaseId, VibrationCaseId};
+use sepika_app::ids::{LumpedVibrationCaseId, VibrationCaseId};
 use std::sync::Arc;
 
 #[derive(Clone)]
 pub(crate) enum SpatialResultSource {
     Case(VibrationCaseId, String),
-    Legacy(Arc<sepika_solver::dynamic::timehistory::ResponseResult>),
+    Legacy(Arc<sepika_app::analysis::ResponseResult>),
 }
 
 #[derive(Clone)]
 pub(crate) enum LumpedResultSource {
     Case(LumpedVibrationCaseId, String),
-    Legacy(Arc<sepika_solver::dynamic::lumped_mass::LumpedMassResult>),
+    Legacy(Arc<sepika_app::analysis::LumpedMassResult>),
 }
 
 /// 一つの図の視点・表示条件・再生位置を保持する。モデルと画面選択は共有する。
@@ -40,10 +40,10 @@ pub struct ViewportState {
     pub show_beam_interpolation: bool,
     pub th_speed: f32,
     pub lumped_show_frame: bool,
-    pub pushover_dir: Option<sepika_solver::statics::analysis::SeismicDir>,
+    pub pushover_dir: Option<sepika_app::analysis::SeismicDir>,
     pub hinge_step: Option<usize>,
     pub view_mode_idx: usize,
-    pub frame_target: Option<sepika_core::frame::FrameTarget>,
+    pub frame_target: Option<sepika_app::geometry::FrameTarget>,
     pub th_frame: usize,
     pub th_playing: bool,
     pub th_play_time: f64,
@@ -53,7 +53,7 @@ pub struct ViewportState {
     pub(crate) static_unavailable: bool,
     pub(crate) static_key: Option<crate::app::StaticKey>,
     pub(crate) static_case_locked: bool,
-    pub(crate) load_case: Option<sepika_core::ids::LoadCaseId>,
+    pub(crate) load_case: Option<sepika_app::ids::LoadCaseId>,
     pub(crate) pane_index: usize,
     pub(crate) allow_creation: bool,
     pub(crate) fit_scale: Option<f32>,
@@ -157,7 +157,7 @@ impl ViewportState {
     pub(crate) fn current_static<'a>(
         &self,
         app: &'a crate::app::App,
-    ) -> Option<&'a sepika_solver::statics::linear::StaticOnce> {
+    ) -> Option<&'a sepika_app::analysis::StaticOnce> {
         if self.static_unavailable {
             return None;
         }
@@ -170,10 +170,7 @@ impl ViewportState {
     pub(crate) fn member_forces<'a>(
         &self,
         app: &'a crate::app::App,
-    ) -> &'a [(
-        sepika_core::ids::ElemId,
-        sepika_element::frame::beam::MemberForces,
-    )] {
+    ) -> &'a [(sepika_app::ids::ElemId, sepika_app::analysis::MemberForces)] {
         self.current_static(app)
             .map_or(&[], |result| &result.member_forces)
     }
@@ -181,10 +178,10 @@ impl ViewportState {
     pub(crate) fn cmq_load_case<'a>(
         &self,
         app: &'a crate::app::App,
-    ) -> Option<&'a sepika_core::model::LoadCase> {
+    ) -> Option<&'a sepika_app::model::LoadCase> {
         if let Some(id) = self.load_case {
             app.session
-                .core
+                .state()
                 .model
                 .load_cases
                 .iter()
@@ -198,16 +195,16 @@ impl ViewportState {
 impl ViewportState {
     pub(crate) fn capture_result_sources(&mut self, app: &crate::app::App) {
         if self.pushover_dir.is_none() && app.displayed_pushover().is_some() {
-            self.pushover_dir = Some(app.session.core.scoped.pushover_view_dir);
+            self.pushover_dir = Some(app.session.state().scoped.pushover_view_dir);
         }
         if self.spatial_source.is_none() {
-            if let Some(id) = app.session.core.scoped.view_vibration_case {
+            if let Some(id) = app.session.state().scoped.view_vibration_case {
                 self.select_spatial_case(app, id);
             }
             if self.spatial_source.is_none() {
                 self.spatial_source = app
                     .session
-                    .core
+                    .state()
                     .scoped
                     .results
                     .as_ref()
@@ -216,13 +213,13 @@ impl ViewportState {
             }
         }
         if self.lumped_source.is_none() {
-            if let Some(id) = app.session.core.scoped.view_lumped_vibration_case {
+            if let Some(id) = app.session.state().scoped.view_lumped_vibration_case {
                 self.select_lumped_case(app, id);
             }
             if self.lumped_source.is_none() {
                 self.lumped_source = app
                     .session
-                    .core
+                    .state()
                     .scoped
                     .results
                     .as_ref()
@@ -235,7 +232,7 @@ impl ViewportState {
     pub(crate) fn select_spatial_case(&mut self, app: &crate::app::App, id: VibrationCaseId) {
         if let Some(case) = app
             .session
-            .core
+            .state()
             .model
             .vibration_cases
             .iter()
@@ -252,7 +249,7 @@ impl ViewportState {
     pub(crate) fn select_lumped_case(&mut self, app: &crate::app::App, id: LumpedVibrationCaseId) {
         if let Some(case) = app
             .session
-            .core
+            .state()
             .model
             .lumped_vibration_cases
             .iter()
@@ -268,12 +265,12 @@ impl ViewportState {
     pub(crate) fn spatial_result<'a>(
         &'a self,
         app: &'a crate::app::App,
-    ) -> Option<&'a sepika_solver::dynamic::timehistory::ResponseResult> {
+    ) -> Option<&'a sepika_app::analysis::ResponseResult> {
         match self.spatial_source.as_ref() {
             Some(SpatialResultSource::Case(id, identity)) => {
                 let case = app
                     .session
-                    .core
+                    .state()
                     .model
                     .vibration_cases
                     .iter()
@@ -282,7 +279,7 @@ impl ViewportState {
                     return None;
                 }
                 app.session
-                    .core
+                    .state()
                     .scoped
                     .results
                     .as_ref()?
@@ -291,7 +288,7 @@ impl ViewportState {
             Some(SpatialResultSource::Legacy(result)) => Some(result),
             None => app
                 .session
-                .core
+                .state()
                 .scoped
                 .results
                 .as_ref()?
@@ -303,12 +300,12 @@ impl ViewportState {
     pub(crate) fn lumped_result<'a>(
         &'a self,
         app: &'a crate::app::App,
-    ) -> Option<&'a sepika_solver::dynamic::lumped_mass::LumpedMassResult> {
+    ) -> Option<&'a sepika_app::analysis::LumpedMassResult> {
         match self.lumped_source.as_ref() {
             Some(LumpedResultSource::Case(id, identity)) => {
                 let case = app
                     .session
-                    .core
+                    .state()
                     .model
                     .lumped_vibration_cases
                     .iter()
@@ -317,14 +314,14 @@ impl ViewportState {
                     return None;
                 }
                 app.session
-                    .core
+                    .state()
                     .scoped
                     .results
                     .as_ref()?
                     .lumped_result_for(*id)
             }
             Some(LumpedResultSource::Legacy(result)) => Some(result),
-            None => app.session.core.scoped.results.as_ref()?.lumped.as_ref(),
+            None => app.session.state().scoped.results.as_ref()?.lumped.as_ref(),
         }
     }
 }
@@ -333,15 +330,15 @@ impl ViewportState {
     pub(crate) fn displayed_pushover_dir(
         &self,
         app: &crate::app::App,
-    ) -> sepika_solver::statics::analysis::SeismicDir {
+    ) -> sepika_app::analysis::SeismicDir {
         self.pushover_dir
-            .unwrap_or(app.session.core.scoped.pushover_view_dir)
+            .unwrap_or(app.session.state().scoped.pushover_view_dir)
     }
 
     pub(crate) fn pushover_result<'a>(
         &self,
         app: &'a crate::app::App,
-    ) -> Option<&'a sepika_solver::nonlinear::pushover::PushoverResult> {
+    ) -> Option<&'a sepika_app::analysis::PushoverResult> {
         app.pushover_for(self.displayed_pushover_dir(app))
     }
 }
@@ -352,7 +349,7 @@ impl ViewportState {
         match self.spatial_source.as_ref() {
             Some(SpatialResultSource::Case(id, _)) => Some(*id),
             Some(SpatialResultSource::Legacy(_)) => None,
-            None => app.session.core.scoped.view_vibration_case,
+            None => app.session.state().scoped.view_vibration_case,
         }
     }
 }

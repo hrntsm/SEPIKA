@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 
 use crate::grid::GridAdapter;
-use sepika_core::dof::Dof6Mask;
-use sepika_core::ids::NodeId;
-use sepika_edit::{AddNode, DeleteNode, EditCommand, SetNodeCoord};
+use sepika_app::edit::{AddNode, DeleteNode, EditCommand, SetNodeCoord};
+use sepika_app::ids::NodeId;
+use sepika_app::model::Dof6Mask;
 
 pub struct NodeGridAdapter<'a> {
     pub session: &'a mut sepika_app::app::App,
@@ -32,7 +32,7 @@ impl NodeGridAdapter<'_> {
     fn coord_updates(&self, cells: &[(usize, usize, f64)]) -> BTreeMap<usize, [f64; 3]> {
         let mut updates: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
         for (r, c, v) in cells {
-            if let Some(node) = self.session.core.model.nodes.get(*r) {
+            if let Some(node) = self.session.state().model.nodes.get(*r) {
                 updates.entry(*r).or_insert(node.coord)[*c] = *v;
             }
         }
@@ -42,7 +42,7 @@ impl NodeGridAdapter<'_> {
 
 impl GridAdapter for NodeGridAdapter<'_> {
     fn rows(&self) -> usize {
-        self.session.core.model.nodes.len()
+        self.session.state().model.nodes.len()
     }
 
     fn cols(&self) -> usize {
@@ -55,7 +55,7 @@ impl GridAdapter for NodeGridAdapter<'_> {
 
     fn cell_text(&self, row: usize, col: usize) -> String {
         self.session
-            .core
+            .state()
             .model
             .nodes
             .get(row)
@@ -76,7 +76,7 @@ impl GridAdapter for NodeGridAdapter<'_> {
         cells: &[(usize, usize, String)],
         append_rows: usize,
     ) -> Result<bool, String> {
-        let n0 = self.session.core.model.nodes.len();
+        let n0 = self.session.state().model.nodes.len();
         let end = n0.checked_add(append_rows).ok_or("追加行数の上限超過")?;
         let required = cells
             .iter()
@@ -131,7 +131,7 @@ impl GridAdapter for NodeGridAdapter<'_> {
     fn clear_cells(&mut self, cells: &[(usize, usize)]) -> usize {
         let zeros: Vec<(usize, usize, f64)> = cells
             .iter()
-            .filter(|(r, _)| *r < self.session.core.model.nodes.len())
+            .filter(|(r, _)| *r < self.session.state().model.nodes.len())
             .map(|(r, c)| (*r, *c, 0.0))
             .collect();
         let updates = self.coord_updates(&zeros);
@@ -161,7 +161,7 @@ impl GridAdapter for NodeGridAdapter<'_> {
 
     fn validate_row_deletion(&self, row: usize) -> Result<(), String> {
         let id = NodeId(row as u32);
-        if self.session.core.model.node_in_use(id) {
+        if self.session.state().model.node_in_use(id) {
             Err(
                 "部材・荷重などから参照されているため削除できません（先に参照を解消してください）"
                     .to_string(),
@@ -175,7 +175,7 @@ impl GridAdapter for NodeGridAdapter<'_> {
         let mut sorted: Vec<usize> = rows
             .iter()
             .copied()
-            .filter(|r| *r < self.session.core.model.nodes.len())
+            .filter(|r| *r < self.session.state().model.nodes.len())
             .collect();
         sorted.sort_unstable_by(|a, b| b.cmp(a));
         sorted.dedup();

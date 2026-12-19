@@ -207,7 +207,36 @@ pub struct Envelope<'a> {
     pub included: usize,
 }
 
+#[derive(Default)]
+pub struct EnvelopeSummary {
+    pub max_ratio: Option<f64>,
+    pub ng_count: usize,
+    pub node_count: usize,
+}
+
 impl<'a> Envelope<'a> {
+    /// 集計に用いた検定式の範囲で、壁は支配項目の算定済み検定比を最大値に含める。
+    pub fn summary(&self, filter: CheckRatioFilter) -> EnvelopeSummary {
+        let mut summary = EnvelopeSummary::default();
+        for (target, max) in &self.targets {
+            let displayed = max.displayed();
+            let ratio = if matches!(target, CheckTarget::Wall(..)) {
+                max.governing
+                    .and_then(|g| crate::ratio_for_filter(g.outcome, filter).map(|v| v.0))
+            } else {
+                displayed.map(|v| v.0)
+            };
+            if let Some(r) = ratio {
+                summary.max_ratio = Some(summary.max_ratio.map_or(r, |previous| previous.max(r)));
+            }
+            if let Some((_, ok)) = displayed {
+                summary.ng_count += usize::from(!ok);
+                summary.node_count += usize::from(matches!(target, CheckTarget::Joint(_)));
+            }
+        }
+        summary
+    }
+
     fn add(
         &mut self,
         index: Option<usize>,
@@ -326,6 +355,11 @@ fn aggregate<'a>(
 }
 
 impl<'a> Envelope<'a> {
+    /// 部材内の材軸位置に対応する包絡値。正負のゼロは同じ位置とする。
+    pub fn position_maximum(&self, elem: ElemId, xi: f64) -> Option<&Maximum<'a>> {
+        self.positions.get(&elem)?.get(&xi.abs().to_bits())
+    }
+
     pub fn for_frame(frame: &'a FrameChecks, filter: CheckRatioFilter) -> Self {
         let mut result = Self::default();
         result.include_frame(None, frame, filter);

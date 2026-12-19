@@ -17,9 +17,9 @@ impl App {
     pub(crate) fn status_bar(&mut self, ui: &mut egui::Ui) {
         let summary = format!(
             "部材 {}. 節点 {}. 断面 {}.",
-            self.session.core.model.elements.len(),
-            self.session.core.model.nodes.len(),
-            self.session.core.model.sections.len()
+            self.session.state().model.elements.len(),
+            self.session.state().model.nodes.len(),
+            self.session.state().model.sections.len()
         );
         let body_font = egui::TextStyle::Body.resolve(ui.style());
         let summary_width = ui
@@ -99,17 +99,17 @@ impl App {
                 ui.separator();
                 let file_label = self
                     .session
-                    .core
+                    .state()
                     .scoped
                     .project_path
                     .as_ref()
                     .and_then(|p| p.file_name())
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_else(|| "(未保存プロジェクト)".to_string());
-                let marker = if self.session.core.scoped.staleness.unsaved_changes { " ●" } else { "" };
+                let marker = if self.session.state().scoped.staleness.unsaved_changes { " ●" } else { "" };
                 ui.label(format!("{}{}", file_label, marker));
                 ui.separator();
-                if let Some(job) = &self.session.core.scoped.job {
+                if let Some(job) = &self.session.state().scoped.job {
                     let elapsed = job.started.elapsed().unwrap_or_default().as_secs_f64();
                     ui.colored_label(
                         crate::theme::UI_TEXT,
@@ -117,14 +117,14 @@ impl App {
                     );
                     ui.separator();
                 }
-                if self.session.core.scoped.staleness.results_stale {
+                if self.session.state().scoped.staleness.results_stale {
                     ui.colored_label(crate::theme::UI_TEXT, "⚠ stale");
-                } else if self.session.core.scoped.results.is_some() {
+                } else if self.session.state().scoped.results.is_some() {
                     ui.colored_label(crate::theme::UI_TEXT, "✓ 最新");
                 } else {
                     ui.colored_label(crate::theme::UI_TEXT, "▷ 未実行");
                 }
-                if let Some(err) = &self.session.core.scoped.last_error {
+                if let Some(err) = &self.session.state().scoped.last_error {
                     ui.separator();
                     let one_line = err.replace('\n', " ");
                     let clicked = ui
@@ -142,7 +142,7 @@ impl App {
                         self.open_log_dock();
                     }
                 }
-                if let Some(error) = self.session.core.scoped.undo.last_error() {
+                if let Some(error) = self.session.state().scoped.undo.last_error() {
                     ui.separator();
                     ui.add(
                         egui::Label::new(egui::RichText::new(error).color(crate::theme::UI_TEXT))
@@ -150,7 +150,7 @@ impl App {
                     )
                     .on_hover_text(error);
                 }
-                if let Some(notice) = &self.session.core.scoped.last_notice {
+                if let Some(notice) = &self.session.state().scoped.last_notice {
                     ui.separator();
                     let one_line = notice.replace('\n', " ");
                     ui.add(

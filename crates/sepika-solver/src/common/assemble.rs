@@ -298,12 +298,6 @@ pub fn assemble_global_f(model: &Model, dofmap: &DofMap, lc: LoadCaseId) -> Vec<
     f
 }
 
-/// 部材荷重（等価節点力・固定端内力）を扱える線材要素か。
-/// 対象は 2 節点の線材（梁・ファイバー梁・ブレース）。
-pub(crate) fn is_member_load_target(elem: &ElementData) -> bool {
-    matches!(elem.kind, ElementKind::Beam | ElementKind::Brace) && elem.nodes.len() == 2
-}
-
 /// 部材荷重を材端へ配る方式を要素種別から決める。
 /// ブレースは `StaticallyEquivalent`、他は `Consistent`。
 pub(crate) fn span_load_transfer(elem: &ElementData) -> SpanLoadTransfer {
@@ -314,10 +308,10 @@ pub(crate) fn span_load_transfer(elem: &ElementData) -> SpanLoadTransfer {
 }
 
 /// 線材の局所座標系と部材長を返す（部材荷重の等価節点力・固定端内力の共通前処理）。
-/// 非対象要素（[`is_member_load_target`] 参照）・節点参照の欠落・退化長さ（<1e-9mm）
+/// 非対象要素（[`ElementData::is_member_load_target`] 参照）・節点参照の欠落・退化長さ（<1e-9mm）
 /// は `None`。
 pub(crate) fn member_load_frame(model: &Model, elem: &ElementData) -> Option<(LocalFrame, f64)> {
-    if !is_member_load_target(elem) {
+    if !elem.is_member_load_target() {
         return None;
     }
     let [p_i, p_j] = model
@@ -375,7 +369,7 @@ fn add_member_loads(model: &Model, dofmap: &DofMap, member_loads: &[MemberLoad],
         let Some(loads) = by_elem.get(&elem.id) else {
             continue;
         };
-        if !is_member_load_target(elem) {
+        if !elem.is_member_load_target() {
             continue;
         }
         let behavior = build_behavior(elem, model);

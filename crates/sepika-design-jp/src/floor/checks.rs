@@ -178,7 +178,7 @@ fn design_secondary_beam_checks(
                 row.q_max = row.q_max.max(p.forces.qy.abs().max(p.forces.qz.abs()));
             }
         }
-        let span_ratio = row.deflection / span;
+        let span_ratio = super::deflection_span_ratio(row.deflection, span);
         if span_ratio.is_finite() {
             row.deflection_span_ratio = span_ratio;
         }

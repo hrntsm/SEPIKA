@@ -360,6 +360,15 @@ fn test_concentrated_spring_checkpoint_roundtrip() {
     );
 }
 #[test]
+fn interaction_curves_include_both_axial_limits_and_zero_axial_force() {
+    let mn = MnInteraction::new(500.0, 80.0);
+    let [positive, negative] = mn.interaction_curves(2);
+    assert_eq!(positive, [[10.0, -80.0], [500.0, 0.0], [10.0, 80.0]]);
+    assert_eq!(negative, [[-10.0, -80.0], [-500.0, 0.0], [-10.0, 80.0]]);
+    assert!(mn.interaction_curves(0).iter().all(Vec::is_empty));
+}
+
+#[test]
 fn test_mn_interaction_reduces_spring_yield() {
     let my0 = 1.0e7;
     let elastic = make_test_beam();

@@ -5,10 +5,11 @@
 //! 全ての編集は undo 対応の編集コマンド経由で行う。
 
 use crate::app::App;
-use sepika_core::ids::ElemId;
-use sepika_core::model::{DamperSpec, FireproofKind, KBraceWeightRule, LoadCfg};
-use sepika_edit::SetLoadCfg;
-use sepika_edit::{SetColumnFinishAreaWeight, SetStoryFireproof};
+use sepika_app::edit::SetLoadCfg;
+use sepika_app::edit::{SetColumnFinishAreaWeight, SetStoryFireproof};
+use sepika_app::ids::ElemId;
+use sepika_app::model::{DamperSpec, FireproofKind, KBraceWeightRule, LoadCfg};
+use sepika_app::units::{to_display, to_internal};
 
 /// 荷重計算条件フォームのドラフト状態（GUI 専用）。
 ///
@@ -55,7 +56,7 @@ fn commit(app: &mut App, cfg: LoadCfg) {
     app.apply_model_edit(Box::new(SetLoadCfg { cfg: Some(cfg) }));
 }
 
-fn selectable_elem(model: &sepika_core::model::Model, id_salt: &str, id: ElemId) -> bool {
+fn selectable_elem(model: &sepika_app::model::Model, id_salt: &str, id: ElemId) -> bool {
     model
         .elements
         .get(id.index())
@@ -66,7 +67,7 @@ fn selectable_elem(model: &sepika_core::model::Model, id_salt: &str, id: ElemId)
 /// 変更後のリストを返す（None = 変更なし）。
 fn elem_value_table(
     ui: &mut egui::Ui,
-    app_model: &sepika_core::model::Model,
+    app_model: &sepika_app::model::Model,
     id_salt: &str,
     rows: &[(ElemId, f64)],
     value_label: &str,
@@ -112,7 +113,7 @@ fn elem_value_table(
 /// 部材選択 ComboBox。部材別仕上げは RC 柱を除く。
 fn elem_selector(
     ui: &mut egui::Ui,
-    model: &sepika_core::model::Model,
+    model: &sepika_app::model::Model,
     id_salt: &str,
     selected: &mut Option<ElemId>,
 ) {
@@ -141,7 +142,13 @@ fn elem_selector(
 
 /// 荷重計算条件パネル本体。
 pub fn load_cfg_panel(ui: &mut egui::Ui, app: &mut App) {
-    let cfg = app.session.core.model.load_cfg.clone().unwrap_or_default();
+    let cfg = app
+        .session
+        .state()
+        .model
+        .load_cfg
+        .clone()
+        .unwrap_or_default();
 
     if !app.ui.scoped.load_cfg_draft.steel_factor_active {
         app.ui.scoped.load_cfg_draft.steel_factor = cfg.steel_weight_factor;
@@ -216,7 +223,7 @@ pub fn load_cfg_panel(ui: &mut egui::Ui, app: &mut App) {
     ui.label(egui::RichText::new("付加線重量（部材固有の例外追加重量）").strong());
     if let Some(new_rows) = elem_value_table(
         ui,
-        &app.session.core.model,
+        &app.session.state().model,
         "load_cfg_extra",
         &cfg.extra_line_weight,
         "[N/mm]",
@@ -236,7 +243,7 @@ pub fn load_cfg_panel(ui: &mut egui::Ui, app: &mut App) {
         "S柱・S梁（小梁を含む）の面重量を指定します。既定は被覆なし。最上端の所属階を適用します。",
     );
     let mut fireproof_edit = None;
-    for story in &app.session.core.model.stories {
+    for story in &app.session.state().model.stories {
         let mut conditions = story.fireproof;
         let mut changed = false;
         ui.horizontal(|ui| {
@@ -262,7 +269,7 @@ pub fn load_cfg_panel(ui: &mut egui::Ui, app: &mut App) {
     ui.label(egui::RichText::new("RC柱の階共通仕上げ面重量 [N/mm²]").strong());
     ui.label("最上端節点の所属階の値を柱全体へ適用します。未設定は0。個別例外は追加荷重を入力してください。");
     let mut column_edit = None;
-    for story in &app.session.core.model.stories {
+    for story in &app.session.state().model.stories {
         ui.horizontal(|ui| {
             ui.label(&story.name);
             let mut value = story.column_finish_area_weight;
@@ -288,7 +295,7 @@ pub fn load_cfg_panel(ui: &mut egui::Ui, app: &mut App) {
     ui.label(egui::RichText::new("部材別仕上げ面重量（RC柱は対象外）").strong());
     if let Some(new_rows) = elem_value_table(
         ui,
-        &app.session.core.model,
+        &app.session.state().model,
         "load_cfg_finish",
         &cfg.finish_area_weight,
         "[N/mm²]",
@@ -323,7 +330,7 @@ pub fn load_cfg_panel(ui: &mut egui::Ui, app: &mut App) {
     ui.horizontal(|ui| {
         elem_selector(
             ui,
-            &app.session.core.model,
+            &app.session.state().model,
             "load_cfg_damper_elem",
             &mut app.ui.scoped.load_cfg_draft.sel_elem,
         );
@@ -342,12 +349,12 @@ pub fn load_cfg_panel(ui: &mut egui::Ui, app: &mut App) {
                 .parse::<f64>(),
         );
         let can_add = parsed.0.is_some_and(|id| {
-            app.session.core.model.element(id).is_some_and(|e| {
+            app.session.state().model.element(id).is_some_and(|e| {
                 e.kind.is_weight_frame()
                     || matches!(
                         e.kind,
-                        sepika_core::model::ElementKind::Brace
-                            | sepika_core::model::ElementKind::Damper
+                        sepika_app::model::ElementKind::Brace
+                            | sepika_app::model::ElementKind::Damper
                     )
             })
         }) && parsed.1.as_ref().is_ok_and(|w| w.is_finite() && *w >= 0.0);
@@ -398,7 +405,7 @@ fn fireproof_kind(ui: &mut egui::Ui, id: (u32, &str), kind: &mut FireproofKind) 
 }
 
 fn fireproof_area_weight(ui: &mut egui::Ui, value_n_per_mm2: &mut f64) -> bool {
-    let mut value_n_per_m2 = *value_n_per_mm2 * 1.0e6;
+    let mut value_n_per_m2 = to_display::area_load_n_per_m2(*value_n_per_mm2);
     let changed = ui
         .add(
             egui::DragValue::new(&mut value_n_per_m2)
@@ -407,7 +414,7 @@ fn fireproof_area_weight(ui: &mut egui::Ui, value_n_per_mm2: &mut f64) -> bool {
         )
         .changed();
     if changed {
-        *value_n_per_mm2 = value_n_per_m2 / 1.0e6;
+        *value_n_per_mm2 = to_internal::area_load_n_per_m2(value_n_per_m2);
     }
     changed
 }

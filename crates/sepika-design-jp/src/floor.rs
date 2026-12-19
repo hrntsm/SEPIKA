@@ -57,7 +57,32 @@ pub struct BeamDesignResult {
     pub unchecked: bool,
 }
 
+pub(super) fn deflection_span_ratio(deflection_mm: f64, span_mm: f64) -> f64 {
+    deflection_mm / span_mm
+}
+
 impl BeamDesignResult {
+    pub fn forces_available(&self) -> bool {
+        self.post
+            .as_ref()
+            .is_none_or(|post| post.combinations.iter().any(|c| !c.positions.is_empty()))
+    }
+
+    /// たわみ比の逆数 L/δ。間柱の合成変位が全組合せで未算定なら None。
+    pub fn deflection_denominator(&self) -> Option<f64> {
+        if let Some(post) = &self.post {
+            post.combinations
+                .iter()
+                .find_map(|c| c.displacement.as_ref()?.resultant_mm)?;
+            return Some(self.deflection_span_ratio.recip());
+        }
+        Some(if self.deflection_span_ratio > 0.0 {
+            self.deflection_span_ratio.recip()
+        } else {
+            f64::INFINITY
+        })
+    }
+
     /// 小梁ウェブの検定成分と合否。未検定理由があっても確認できた超過は不適合とする。
     pub fn web_shear_check(&self) -> Option<(&crate::CheckComponent, Option<bool>)> {
         let shear = self.web_shear.as_ref()?;
@@ -154,7 +179,7 @@ fn check_bending_and_deflection(
     }
     let sigma = m_max / section_modulus;
     let bending_ratio = sigma / sigma_allow;
-    let deflection_span_ratio = deflection / span;
+    let deflection_span_ratio = deflection_span_ratio(deflection, span);
     let deflection_limit = span / defl_limit_denom;
     let deflection_ratio = if deflection_limit.is_finite() && deflection_limit > 0.0 {
         deflection / deflection_limit
@@ -384,6 +409,7 @@ mod tests {
         assert_eq!(positive.sigma, 20.0);
         assert_eq!(positive.bending_ratio, 0.125);
         assert_eq!(positive.deflection_span_ratio, 0.002);
+        assert_eq!(positive.deflection_denominator(), Some(500.0));
         assert_eq!(positive.deflection_ratio, 0.5);
         assert_eq!(positive.ratio, 0.5);
         assert!(positive.ok);

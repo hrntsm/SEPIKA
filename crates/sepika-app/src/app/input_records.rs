@@ -1,6 +1,22 @@
 use super::ResultInputKey;
+use sepika_core::section_shape::SectionShape;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::Arc;
+
+/// 読込時の断面形状を比較する。NaN を含むときは保存表現の一致も認める。
+pub fn same_loaded_shape(previous: Option<&SectionShape>, current: Option<&SectionShape>) -> bool {
+    if previous == current {
+        return true;
+    }
+    let (Some(previous), Some(current)) = (previous, current) else {
+        return false;
+    };
+    // 配筋修復中に同一の保存入力で上書きしないよう、NaN を含む形状も比較する。
+    matches!(
+        (rmp_serde::to_vec_named(previous), rmp_serde::to_vec_named(current)),
+        (Ok(previous), Ok(current)) if previous == current
+    )
+}
 
 type Record = (ResultInputKey, Arc<Vec<u8>>);
 

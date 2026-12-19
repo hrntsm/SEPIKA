@@ -82,6 +82,19 @@ impl MnComparison {
         (scale > 0.0).then_some([self.simple.mp_y * scale, self.simple.mp_z * scale])
     }
 
+    /// 単純降伏バネの一定軸力 [N] に対する [My, Mz] 点列 [N·mm]。軸耐力以上は空。
+    pub fn simple_slice(&self, n_target: f64, n_pts: usize) -> Vec<[f64; 2]> {
+        let Some([my_nmm, mz_nmm]) = self.simple_limits(n_target) else {
+            return Vec::new();
+        };
+        (0..n_pts)
+            .map(|k| {
+                let angle = std::f64::consts::TAU * k as f64 / n_pts as f64;
+                [my_nmm * angle.cos(), mz_nmm * angle.sin()]
+            })
+            .collect()
+    }
+
     /// 軸力 [N] 一定のマルチファイバーの [My, Mz] 点列 [N·mm]。
     pub fn fiber_slice(&self, n_target: f64, n_pts: usize) -> Vec<[f64; 2]> {
         slice_at_n(&self.fibers, n_target, n_pts)

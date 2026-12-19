@@ -15,7 +15,7 @@ fn main() -> eframe::Result<()> {
             sepika_gui::app::install_japanese_fonts(&cc.egui_ctx);
             sepika_gui::theme::apply_theme(&cc.egui_ctx);
             let mut app = sepika_gui::app::App::default();
-            app.load_model(sepika_core::model::Model::with_default_load_cases());
+            app.load_model(sepika_app::model::Model::with_default_load_cases());
             app.restore_workspace_preferences();
             Ok(Box::new(app))
         }),

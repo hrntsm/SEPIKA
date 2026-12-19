@@ -1,9 +1,17 @@
 use super::super::*;
 use sepika_design_jp::secondary::holding_members::holding_rank_members;
-use sepika_job::holding::points::{holding_analysis_model, holding_run_sign};
+use sepika_job::holding::confirmation::{ColumnInputs, RcColumnConfirmation};
+use sepika_job::holding::points::{
+    holding_analysis_model, holding_run_sign, rc_wall_shear_limit_reason,
+};
 use sepika_job::holding::NoncollapsedStoryDs;
 use sepika_job::holding::{
     HoldingCalculation, HoldingInput, HoldingModel, HoldingOutput, HoldingRun,
+};
+
+use sepika_solver::nonlinear::pushover::{
+    story_response::{EvaluationPoint, EvaluationPurpose},
+    PushoverResult, PushoverSign,
 };
 
 mod rc_column;
@@ -25,7 +33,195 @@ pub struct HoldingReview {
     pub needs_analysis: bool,
 }
 
+pub struct ColumnConfirmationView<'a> {
+    pub point: &'a EvaluationPoint,
+    pub sign: PushoverSign,
+    pub columns: &'a [(
+        ElemId,
+        &'a str,
+        &'a sepika_core::section_shape::SectionShape,
+    )],
+    pub confirmations: Option<&'a ColumnInputs>,
+}
+
+pub enum HoldingInputs<'a> {
+    OtherSign,
+    Unavailable(String),
+    Available(HoldingPointDraft<'a>),
+}
+
+/// 表示中の解析の評価点に限り、選定ステップ・理由と手入力の部材耐力を編集する。
+pub struct HoldingPointDraft<'a> {
+    run: &'a mut PushoverResult,
+    model: &'a sepika_core::model::Model,
+    direction: SeismicDir,
+    wall_failure_step: Option<u32>,
+    target_step: Result<Option<u32>, String>,
+}
+
+impl HoldingPointDraft<'_> {
+    pub fn member_design_warning(&self) -> Option<String> {
+        self.run
+            .capacity_curve
+            .last()
+            .and_then(|last| self.run.member_design_unavailable_at(last.step))
+    }
+
+    pub fn has_brittle_break(&self) -> bool {
+        self.run.has_brittle_break()
+    }
+
+    pub fn wall_failure_step(&self) -> Option<u32> {
+        self.wall_failure_step
+    }
+
+    pub fn target_step(&self) -> Result<Option<u32>, &str> {
+        self.target_step.as_ref().copied().map_err(String::as_str)
+    }
+
+    pub fn target_reason(&self) -> Option<&str> {
+        let step = self.target_step().ok()??;
+        let point = self
+            .run
+            .capacity_evaluation
+            .as_ref()
+            .filter(|point| point.step == step)?;
+        Some(&point.selection_reason)
+    }
+
+    pub fn last_step(&self) -> u32 {
+        self.run.steps.len().saturating_sub(1) as u32
+    }
+
+    fn editable(&self, purpose: EvaluationPurpose) -> bool {
+        purpose == EvaluationPurpose::Ds || matches!(self.target_step, Ok(None))
+    }
+
+    /// 自動採用対象の保有耐力比較では、手動入力を返さない。
+    pub fn selection(
+        &mut self,
+        purpose: EvaluationPurpose,
+    ) -> Option<(&str, SeismicDir, &mut u32, &mut String)> {
+        if !self.editable(purpose) {
+            return None;
+        }
+        let point = match purpose {
+            EvaluationPurpose::Ds => self.run.ds_evaluation.as_mut()?,
+            EvaluationPurpose::HoldingCapacity => self.run.capacity_evaluation.as_mut()?,
+        };
+        Some((
+            &point.run_id,
+            point.direction,
+            &mut point.step,
+            &mut point.selection_reason,
+        ))
+    }
+
+    pub fn start(&mut self, purpose: EvaluationPurpose) {
+        if self.editable(purpose) && self.selection(purpose).is_none() {
+            App::start_holding_evaluation(
+                self.run,
+                purpose,
+                self.direction,
+                self.wall_failure_step,
+            );
+        }
+    }
+
+    pub fn ds_capacities_n(&mut self) -> impl Iterator<Item = (ElemId, &mut f64)> {
+        App::holding_ds_capacities_mut(self.model, self.run)
+    }
+}
+
 impl App {
+    /// 現在の採用点ごとに一つの柱の確認内容を受け取り、対象外の部材と確定済みの付着不適合を保護する。
+    pub fn edit_column_confirmations(
+        &mut self,
+        mut edit: impl FnMut(ColumnConfirmationView<'_>) -> Option<(ElemId, [RcColumnConfirmation; 2])>,
+    ) {
+        use sepika_core::section_shape::SectionShape;
+        let model = &self.core.model;
+        if !model.sections.iter().any(|section| {
+            matches!(
+                section.shape,
+                Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. })
+            )
+        }) {
+            return;
+        }
+        let points = self.rc_column_points(self.core.scoped.pushover_view_dir);
+        let Some(bundle) = self.core.scoped.results.as_mut() else {
+            return;
+        };
+        for (index, point) in points {
+            let input = &mut bundle.holding_evaluations[index];
+            let columns = input.rc_columns(model, &point);
+            if columns.is_empty() {
+                continue;
+            }
+            let view = ColumnConfirmationView {
+                point: &point,
+                sign: holding_run_sign(&input.run),
+                columns: &columns,
+                confirmations: input.column_inputs(),
+            };
+            if let Some((elem, directions)) = edit(view) {
+                if columns.iter().any(|(id, _, _)| *id == elem) {
+                    self.core.scoped.staleness.unsaved_changes |=
+                        input.update_rc_column(point.step, elem, directions);
+                }
+            }
+        }
+    }
+
+    pub fn saved_holding_points(
+        &self,
+    ) -> impl Iterator<Item = (&EvaluationPoint, &AnalysisSettings, Option<String>)> {
+        let dir = self.core.scoped.pushover_view_dir;
+        let sign = self.core.analysis_cfg.push_sign;
+        self.core
+            .scoped
+            .results
+            .iter()
+            .flat_map(|bundle| &bundle.holding_evaluations)
+            .filter(move |input| {
+                input.point.direction == dir && holding_run_sign(&input.run) == sign
+            })
+            .map(|input| {
+                (
+                    &input.point,
+                    &input.conditions,
+                    rc_wall_shear_limit_reason(&input.run),
+                )
+            })
+    }
+
+    /// 表示方向の増分解析がなければ None。加力符号や適用条件が合わない解析の編集は許さない。
+    pub fn holding_inputs(&mut self) -> Option<HoldingInputs<'_>> {
+        let direction = self.core.scoped.pushover_view_dir;
+        let bundle = self.core.scoped.results.as_mut()?;
+        let run = match direction {
+            SeismicDir::X => bundle.pushover_x.as_mut()?,
+            SeismicDir::Y => bundle.pushover_y.as_mut()?,
+        };
+        if holding_run_sign(run) != self.core.analysis_cfg.push_sign {
+            return Some(HoldingInputs::OtherSign);
+        }
+        if let Some(reason) =
+            rc_wall_shear_limit_reason(run).or_else(|| run.steel_design_issue.clone())
+        {
+            return Some(HoldingInputs::Unavailable(reason));
+        }
+        let model = &self.core.model;
+        Some(HoldingInputs::Available(HoldingPointDraft {
+            wall_failure_step: Self::holding_wall_failure_step(model, run),
+            target_step: run.target_qu_step(model),
+            run,
+            model,
+            direction,
+        }))
+    }
+
     pub(crate) fn rc_column_holding_report(&self) -> Vec<String> {
         use sepika_solver::statics::analysis::SeismicDir;
         let model = holding_analysis_model(&self.core.model);
@@ -41,7 +237,7 @@ impl App {
             .collect()
     }
 
-    pub fn holding_rank_member_ids(
+    pub(crate) fn holding_rank_member_ids(
         model: &sepika_core::model::Model,
     ) -> std::collections::HashSet<ElemId> {
         let expanded = holding_analysis_model(model);
@@ -49,6 +245,68 @@ impl App {
         holding_rank_members(&expanded, &layers)
             .map(|(elem, _)| elem.id)
             .collect()
+    }
+
+    /// Ds 判定に用いる部材群の耐力 [N]。既存入力を保持し、確定履歴の未入力部材を ID 順で末尾に追加する。
+    fn holding_ds_capacities_mut<'a>(
+        model: &sepika_core::model::Model,
+        run: &'a mut PushoverResult,
+    ) -> impl Iterator<Item = (ElemId, &'a mut f64)> {
+        let rank_member_ids = Self::holding_rank_member_ids(model);
+        let history = run.confirmed_history.as_deref().unwrap_or_default();
+        if let Some(point) = &mut run.ds_evaluation {
+            if let Some(record) = history.iter().find(|r| r.step == point.step) {
+                let elements: std::collections::BTreeSet<_> = record
+                    .members
+                    .iter()
+                    .map(|r| r.elem)
+                    .chain(record.cuts.iter().flat_map(|c| &c.forces).map(|f| f.elem))
+                    .filter(|elem| rank_member_ids.contains(elem))
+                    .collect();
+                for elem in elements {
+                    if !point.member_capacities_n.iter().any(|(e, _)| *e == elem) {
+                        point.member_capacities_n.push((elem, 0.0));
+                    }
+                }
+            }
+        }
+        run.ds_evaluation
+            .iter_mut()
+            .flat_map(|point| &mut point.member_capacities_n)
+            .filter_map(move |(elem, capacity)| {
+                rank_member_ids.contains(elem).then_some((*elem, capacity))
+            })
+    }
+
+    fn holding_wall_failure_step(
+        model: &sepika_core::model::Model,
+        run: &PushoverResult,
+    ) -> Option<u32> {
+        run.rc_wall_shear_break()?;
+        let evaluation_model = holding_analysis_model(model);
+        Some(
+            run.validated_rc_wall_shear_break(&evaluation_model)
+                .ok()??
+                .step,
+        )
+    }
+
+    /// 確認した破壊時点または曲線の先頭から評価点の指定を始める。確定履歴がなければ更新しない。
+    fn start_holding_evaluation(
+        run: &mut PushoverResult,
+        purpose: EvaluationPurpose,
+        dir: SeismicDir,
+        wall_failure_step: Option<u32>,
+    ) {
+        let step =
+            wall_failure_step.unwrap_or_else(|| run.capacity_curve.first().map_or(0, |p| p.step));
+        if let Ok(point) = run.evaluation_point(purpose, dir, step, "利用者指定step".into()) {
+            let slot = match purpose {
+                EvaluationPurpose::Ds => &mut run.ds_evaluation,
+                EvaluationPurpose::HoldingCapacity => &mut run.capacity_evaluation,
+            };
+            *slot = Some(point);
+        }
     }
 
     /// 保有水平耐力の層別判定と採用ランクを返す。条件未確認時は対象と不足理由を返す。
@@ -156,7 +414,7 @@ impl App {
                             "層{} {collapse} step {}: Qu={:.3} kN、βu={:.6}、Ds候補={:.3}",
                             force.layer + 1,
                             source.ds_point.step,
-                            force.qu_n.abs() / 1000.0,
+                            sepika_core::units::to_display::force_kn(force.qu_n.abs()),
                             force.beta_u,
                             story.ds,
                         )
@@ -336,6 +594,45 @@ mod tests {
     };
     use sepika_design_jp::ultimate::RcBondAdoption;
     use sepika_solver::nonlinear::pushover::story_response::ForceGroup;
+
+    #[test]
+    fn holding_inputs_restrict_edits_to_the_displayed_sign_and_confirmed_columns() {
+        use crate::app::rc_wall_side_column_tests::fixture::expanded_model;
+        let mut app = holding_clear_span::rc_rank_portal(expanded_model(), false, 3000.0);
+        app.core.analysis_cfg.push_sign = PushoverSign::Negative;
+        assert!(matches!(
+            app.holding_inputs(),
+            Some(HoldingInputs::OtherSign)
+        ));
+        app.core.analysis_cfg.push_sign = PushoverSign::Positive;
+        let Some(HoldingInputs::Available(mut draft)) = app.holding_inputs() else {
+            panic!("正加力の評価点を選べません");
+        };
+        let (_, direction, _, reason) = draft.selection(EvaluationPurpose::Ds).unwrap();
+        assert_eq!(direction, SeismicDir::X);
+        *reason = "確認済みの採用理由".into();
+        draft.start(EvaluationPurpose::Ds);
+        app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+        let (point, _, restriction) = app.saved_holding_points().next().unwrap();
+        assert_eq!(point.selection_reason, "確認済みの採用理由");
+        assert!(restriction.is_none());
+        app.core.scoped.staleness.unsaved_changes = false;
+        let mut directions = <[RcColumnConfirmation; 2]>::default();
+        directions[0].through_main_bars = true;
+        app.edit_column_confirmations(|_| Some((ElemId(2), directions.clone())));
+        assert!(!app.core.scoped.staleness.unsaved_changes);
+        app.edit_column_confirmations(|view| {
+            assert!(view.columns.iter().any(|(elem, _, _)| *elem == ElemId(0)));
+            Some((ElemId(0), directions.clone()))
+        });
+        assert!(app.core.scoped.staleness.unsaved_changes);
+        app.core.scoped.staleness.unsaved_changes = false;
+        app.edit_column_confirmations(|view| {
+            assert_eq!(view.confirmations.unwrap()[&ElemId(0)], directions);
+            Some((ElemId(0), directions.clone()))
+        });
+        assert!(!app.core.scoped.staleness.unsaved_changes);
+    }
 
     #[test]
     fn orthogonal_rc_wall_rank_does_not_change_the_column_and_beam_group() {
@@ -1178,6 +1475,40 @@ mod tests {
         assert!(
             reasons.contains("接合部 節点 ID 3・部材 ID [1、5]"),
             "{reasons}"
+        );
+    }
+
+    #[test]
+    fn ds_capacity_input_keeps_existing_values_and_only_adds_rank_members_once() {
+        let mut app = wall_with_parallel_frame_holding_app(wall_with_parallel_frame_model());
+        let run = app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .pushover_x
+            .as_mut()
+            .unwrap();
+        let model = &app.core.model;
+        run.ds_evaluation.as_mut().unwrap().member_capacities_n = vec![(ElemId(2), 800.0)];
+        let mut added = false;
+        for (id, value_n) in App::holding_ds_capacities_mut(model, run) {
+            assert_ne!(id, ElemId(2));
+            if id == ElemId(4) {
+                assert_eq!(*value_n, 0.0);
+                *value_n = 1200.0;
+                added = true;
+            }
+        }
+        assert!(added);
+        let capacities: Vec<_> = App::holding_ds_capacities_mut(model, run)
+            .filter_map(|(id, value_n)| (id == ElemId(4)).then_some(*value_n))
+            .collect();
+        assert_eq!(capacities, [1200.0]);
+        assert_eq!(
+            run.ds_evaluation.as_ref().unwrap().member_capacities_n[0],
+            (ElemId(2), 800.0)
         );
     }
 

@@ -23,6 +23,105 @@ impl CheckEvaluation {
     }
 }
 
+/// 1 位置または接合部 1 項目の判定。未評価が残る場合でも確認できた超過を区別する。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CheckAssessment {
+    Checked(f64),
+    KnownNg(f64),
+    Unchecked,
+    Reference(f64),
+    Recommendation,
+}
+
+impl CheckAssessment {
+    fn from_outcome(outcome: &CheckOutcome, separate_review: bool) -> Self {
+        let CheckOutcome::Checked(check) = outcome else {
+            return Self::Unchecked;
+        };
+        let evaluation = evaluate_check(check);
+        if evaluation.complete && !separate_review {
+            if let Some(ratio) = evaluation.valid_max {
+                return Self::Checked(ratio);
+            }
+        }
+        evaluation.known_ng.map_or(Self::Unchecked, Self::KnownNg)
+    }
+
+    pub fn ratio(self) -> Option<f64> {
+        match self {
+            Self::Checked(ratio) | Self::KnownNg(ratio) | Self::Reference(ratio) => Some(ratio),
+            Self::Unchecked | Self::Recommendation => None,
+        }
+    }
+
+    pub fn verdict(self) -> Option<bool> {
+        match self {
+            Self::Checked(ratio) => ratio_verdict(ratio),
+            Self::KnownNg(_) => Some(false),
+            _ => None,
+        }
+    }
+}
+
+impl crate::joint_wiring::JointCheck {
+    /// 参考値は全成分を評価できた場合に限り、合否の判定から除く。
+    pub fn assessment(&self) -> CheckAssessment {
+        match CheckAssessment::from_outcome(&self.outcome, false) {
+            CheckAssessment::Checked(r) if self.is_reference() => CheckAssessment::Reference(r),
+            CheckAssessment::Unchecked if self.is_hoop_recommendation() => {
+                CheckAssessment::Recommendation
+            }
+            status => status,
+        }
+    }
+}
+
+use crate::steel_route_two::PositionCheck;
+
+/// 1 部材の検定位置ごとの判定と、全位置に適用する細長さの別途照査理由。
+pub fn assess_positions(
+    positions: &[PositionCheck],
+) -> impl Iterator<Item = (&PositionCheck, CheckAssessment, Option<&str>)> {
+    let reason = positions
+        .iter()
+        .find_map(|p| p.outcome.rc_column_slenderness_reason());
+    positions.iter().map(move |p| {
+        (
+            p,
+            CheckAssessment::from_outcome(&p.outcome, reason.is_some()),
+            reason,
+        )
+    })
+}
+
+/// 未評価を残して超過が判明した場合は未検定と NG の両方に数える。
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct CheckCounts {
+    pub checked: usize,
+    pub unchecked: usize,
+    pub ng: usize,
+    pub references: usize,
+    pub recommendations: usize,
+}
+
+impl FromIterator<CheckAssessment> for CheckCounts {
+    fn from_iter<T: IntoIterator<Item = CheckAssessment>>(rows: T) -> Self {
+        let mut counts = Self::default();
+        for row in rows {
+            match row {
+                CheckAssessment::Checked(_) => counts.checked += 1,
+                CheckAssessment::KnownNg(_) | CheckAssessment::Unchecked => counts.unchecked += 1,
+                CheckAssessment::Reference(_) => counts.references += 1,
+                CheckAssessment::Recommendation => counts.recommendations += 1,
+            }
+            if row.verdict() == Some(false) {
+                counts.ng += 1;
+            }
+        }
+        counts
+    }
+}
+
 impl CheckRatioFilter {
     pub fn includes(self, component: &CheckComponent) -> bool {
         ratio_verdict(component.ratio).is_some_and(|ok| match self {
@@ -151,6 +250,85 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn slenderness_review_withholds_passes_and_keeps_exceedances() {
+        use CheckAssessment::*;
+        let positions = [
+            CheckOutcome::Checked(check(&[(Bending, 1.0)])),
+            CheckOutcome::Checked(check(&[(Shear, 1.01)])),
+            CheckOutcome::Skipped {
+                reason: "細長さは別途照査".into(),
+            },
+        ]
+        .map(|outcome| PositionCheck {
+            xi: 0.5,
+            outcome,
+            seismic_scope: None,
+        });
+        let assessments = |positions: &[PositionCheck]| {
+            assess_positions(positions)
+                .map(|(_, status, _)| status)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(assessments(&positions[..2]), [Checked(1.0), Checked(1.01)]);
+        let rows = assessments(&positions);
+        assert_eq!(rows, [Unchecked, KnownNg(1.01), Unchecked]);
+        assert_eq!(
+            rows.into_iter().collect::<CheckCounts>(),
+            CheckCounts {
+                unchecked: 3,
+                ng: 1,
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn joint_references_require_all_components_and_do_not_count_as_assessments() {
+        use crate::joint_wiring::{JointCheck, JointKind, RcJointRole};
+        use sepika_core::ids::NodeId;
+        let reference = |outcome| {
+            JointCheck::new(
+                NodeId(0),
+                JointKind::RcShear {
+                    axis: 0,
+                    positive_side: None,
+                    role: RcJointRole::Reference,
+                },
+                "",
+                outcome,
+            )
+        };
+        let complete = reference(CheckOutcome::Checked(check(&[(Shear, 1.2)])));
+        let partial = reference(CheckOutcome::Checked(check(&[
+            (Shear, 1.2),
+            (Bending, f64::NAN),
+        ])));
+        let recommendation = JointCheck::new(
+            NodeId(0),
+            JointKind::RcHoopRecommendation,
+            "",
+            CheckOutcome::Skipped {
+                reason: String::new(),
+            },
+        );
+        assert_eq!(complete.assessment().verdict(), None);
+        assert_eq!(partial.assessment().verdict(), Some(false));
+        let rows = [complete, partial, recommendation];
+        assert_eq!(
+            rows.iter()
+                .map(JointCheck::assessment)
+                .collect::<CheckCounts>(),
+            CheckCounts {
+                checked: 0,
+                unchecked: 1,
+                references: 1,
+                recommendations: 1,
+                ng: 1
+            }
+        );
     }
 
     #[test]

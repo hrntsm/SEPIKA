@@ -78,14 +78,7 @@ fn sample_xis(loads: &[MemberLoad], l: f64) -> Vec<f64> {
     xis
 }
 
-/// 応力図の張り出し面（部材局所座標のどちらの軸へ図を出すか）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DiagramPlane {
-    /// 局所 ey 面（せい方向。強軸曲げ Mz・強軸せん断 Qy・N・Mx）
-    Ey,
-    /// 局所 ez 面（幅方向。弱軸曲げ My・弱軸せん断 Qz）
-    Ez,
-}
+pub use sepika_element::frame::moment_curve::DiagramPlane;
 
 /// 大梁の実材軸両端 [mm] と局所軸ごとの節点変位ゼロの応答。
 pub struct CmqTrace {
@@ -138,10 +131,7 @@ pub fn cmq_traces(
                 elem,
                 ends,
                 plane,
-                axis: match plane {
-                    DiagramPlane::Ey => axes[1],
-                    DiagramPlane::Ez => axes[2],
-                },
+                axis: plane.axis(axes),
                 c: (0.0, 0.0),
                 moments: Vec::with_capacity(xis.len()),
                 shears: Vec::with_capacity(xis.len()),
@@ -152,10 +142,7 @@ pub fn cmq_traces(
         for xi in xis {
             let f = section.at(xi)?;
             for trace in &mut traces[start..] {
-                let (m, q) = match trace.plane {
-                    DiagramPlane::Ey => (f[5], f[1]),
-                    DiagramPlane::Ez => (-f[4], f[2]),
-                };
+                let (m, q) = trace.plane.moment_shear(&f);
                 if xi == 0.0 {
                     trace.c.0 = -m;
                 } else if xi == 1.0 {

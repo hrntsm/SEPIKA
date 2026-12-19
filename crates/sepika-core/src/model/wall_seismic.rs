@@ -17,6 +17,13 @@ pub fn wall_opening_ratio_r0(h0: f64, l0: f64, h: f64, l: f64) -> f64 {
 }
 
 impl Model {
+    /// 壁版に新たに割り当てる断面の候補。主材料が未指定の断面も含む。
+    pub fn wall_section_selectable(&self, section: &Section) -> bool {
+        section.frame_use == Some(FrameSectionUse::Wall)
+            && section.has_positive_thickness()
+            && !self.wall_section_uses_steel(section)
+    }
+
     /// 壁断面の主材料が鋼材区分かを返す。内蔵鋼材の割当は含めない。
     pub fn wall_section_uses_steel(&self, section: &Section) -> bool {
         section

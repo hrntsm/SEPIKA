@@ -1628,6 +1628,7 @@ mod ds_joint {
         assert!((result.strength_n - 1_785_000.0).abs() < 1e-6);
         assert!((result.column_shear_n - 219_034.534_95).abs() < 1e-6);
         assert!((result.demand_n - 890_226.276_555).abs() < 1e-6);
+        assert!((result.shear_ratio() - 0.498_726_205_353).abs() < 1e-12);
         assert!(result.hoop.contains("D10"));
         assert!(!check(&model, 1.0, 2.3).unwrap().passed());
         for alpha in [1.099, f64::NAN, f64::INFINITY] {

@@ -1,9 +1,8 @@
 use super::*;
 use rc_beam_confirmations::*;
-use sepika_core::units::to_display::{force_kn, moment_kn_m};
-use sepika_design_jp::joint_wiring::rc_beam_face_capacity;
-use sepika_design_jp::ultimate::RcUltimateBeamHingeShear;
-use sepika_solver::nonlinear::pushover::PushoverSign;
+use sepika_app::analysis::PushoverSign;
+use sepika_app::design::RcUltimateBeamHingeShear;
+use sepika_app::units::to_display::{force_kn, moment_kn_m};
 
 impl App {
     pub(crate) fn rc_beam_hinge_shear_ui(&mut self, ui: &mut egui::Ui) {
@@ -17,7 +16,7 @@ impl App {
 
     pub(crate) fn beam_inputs(&mut self, ui: &mut egui::Ui) {
         ui.label("各加力方向の直近の増分解析から確定stepを指定します。保有耐力比較・終局判定・余裕度には反映しません。");
-        let model = &self.session.core.model;
+        let model = &self.session.state().model;
         let beams = self.rc_beam_hinge_targets();
         let Some(&(first, _)) = beams.first() else {
             ui.label("未算定：矩形RC大梁がありません");
@@ -26,7 +25,7 @@ impl App {
         let key = ui.id().with("beam_qd2_selection");
         let (mut id, mut axis) = ui
             .data(|d| d.get_temp(key))
-            .unwrap_or((first, self.session.core.scoped.pushover_view_dir));
+            .unwrap_or((first, self.session.state().scoped.pushover_view_dir));
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt(key)
                 .selected_text(
@@ -44,40 +43,31 @@ impl App {
             ui.selectable_value(&mut axis, SeismicDir::Y, "Y軸");
         });
         ui.data_mut(|d| d.insert_temp(key, (id, axis)));
-        let Some(elem) = model
-            .element(id)
-            .filter(|_| beams.iter().any(|b| b.0 == id))
-        else {
+        if !beams.iter().any(|b| b.0 == id) {
             return;
-        };
-        match face_positions(model, id) {
-            Ok([i, j]) => {
-                ui.label(format!(
-                    "実柱面（i端から） i / j = {i} / {j} mm、内法 {} mm",
-                    j - i
-                ));
-            }
+        }
+        let faces = match beam_faces(model, id) {
+            Ok(faces) => faces,
             Err(reason) => {
                 ui.label(format!("{axis:?}軸 正・負とも未算定：{reason}"));
                 return;
             }
-        }
-        if let [Ok(top), Ok(bottom)] =
-            [true, false].map(|side| rc_beam_face_capacity(model, elem, side))
-        {
+        };
+        let [i, j] = faces.positions_mm;
+        ui.label(format!(
+            "実柱面（i端から） i / j = {i} / {j} mm、内法 {} mm",
+            faces.clear_span_mm
+        ));
+        if let Some([top, bottom]) = faces.capacities_nmm {
             ui.label(format!("降伏照合用の略算耐力（局所上 / 下） {:.3} / {:.3} kN·m（参考、上限には使えません）",moment_kn_m(top),moment_kn_m(bottom)));
         }
-        let Some(bundle) = &self.session.core.scoped.results else {
+        if self.session.state().scoped.results.is_none() {
             ui.label(format!(
                 "{axis:?}軸 正・負とも未算定：初期重力を含む増分解析が必要です"
             ));
             return;
-        };
-        let original = bundle
-            .rc_beam_confirmations
-            .get(&id)
-            .cloned()
-            .unwrap_or_default();
+        }
+        let original = self.rc_beam_confirmation(id).cloned().unwrap_or_default();
         let mut beam = original.clone();
         let axis_index = usize::from(axis == SeismicDir::Y);
         ui.push_id(id, |ui| {
@@ -125,29 +115,17 @@ impl App {
                             format!("保有耐力比較への採用不可：{issue}"),
                         );
                     }
-                    for location in [Some(true), Some(false), None] {
-                        if let Some(issue) = run
-                            .shear_diagnostics
-                            .iter()
-                            .filter(|issue| {
-                                issue.is_rc
-                                    && issue.elem == id
-                                    && issue.step <= step
-                                    && issue.at_i == location
-                            })
-                            .min_by_key(|issue| issue.step)
-                        {
-                            ui.colored_label(
-                                crate::theme::SECONDARY_AMBER,
-                                format!(
-                                    "選択梁 ID {} {} のせん断照査（step {}）：{}",
-                                    id.0,
-                                    issue.location(),
-                                    issue.step,
-                                    issue.reason
-                                ),
-                            );
-                        }
+                    for issue in beam_shear_diagnostics(run, id, step) {
+                        ui.colored_label(
+                            crate::theme::SECONDARY_AMBER,
+                            format!(
+                                "選択梁 ID {} {} のせん断照査（step {}）：{}",
+                                id.0,
+                                issue.location(),
+                                issue.step,
+                                issue.reason
+                            ),
+                        );
                     }
                     let evidence = self.beam_evidence(id, axis, sign, step);
                     if let Ok(current) = &evidence {

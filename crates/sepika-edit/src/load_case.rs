@@ -153,12 +153,8 @@ impl EditCommand for InsertLoadCase {
     }
 }
 
-/// 指定荷重ケースを参照している荷重組合せが存在するか（削除ガード用）。
 fn load_case_in_use(model: &Model, id: LoadCaseId) -> bool {
-    model
-        .combinations
-        .iter()
-        .any(|c| c.terms.iter().any(|(lc, _)| *lc == id))
+    model.load_case_referenced_by_combination(id)
         || model
             .post_design_inputs
             .iter()

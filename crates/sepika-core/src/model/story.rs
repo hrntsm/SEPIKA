@@ -325,9 +325,27 @@ impl Story {
         self.elevation.filter(|v| v.is_finite())
     }
 
+    /// FL と ΔSL から SL [mm] を求める。入力途中の非有限値もそのまま返す。
+    pub fn structural_level_mm(fl_mm: f64, offset_mm: f64) -> f64 {
+        fl_mm + offset_mm
+    }
+
+    /// 下階からの FL 間高さと SL 間高さ [mm]。未設定の高さだけを None とする。
+    pub fn heights_from_mm(&self, lower: &Self) -> [Option<f64>; 2] {
+        [
+            self.fl_mm()
+                .zip(lower.fl_mm())
+                .map(|(top, bottom)| top - bottom),
+            self.sl_mm()
+                .zip(lower.sl_mm())
+                .map(|(top, bottom)| top - bottom),
+        ]
+    }
+
     /// SL `[mm]` を返す。FL・ΔSL の不足または非有限な導出値は `None`。
     pub fn sl_mm(&self) -> Option<f64> {
-        let sl = self.fl_mm()? + self.sl_offset_mm.filter(|v| v.is_finite())?;
+        let sl =
+            Self::structural_level_mm(self.fl_mm()?, self.sl_offset_mm.filter(|v| v.is_finite())?);
         sl.is_finite().then_some(sl)
     }
 }
@@ -507,13 +525,14 @@ impl Model {
             .enumerate()
             .map(|(i, w)| {
                 let (bottom, top) = (&w[0], &w[1]);
+                let [height_mm, structural_height_mm] = top.heights_from_mm(bottom);
                 Layer {
                     index: i,
                     name: bottom.name.clone(),
                     bottom: bottom.id,
                     top: top.id,
-                    height: top.fl_mm().unwrap() - bottom.fl_mm().unwrap(),
-                    structural_height_mm: top.sl_mm().unwrap() - bottom.sl_mm().unwrap(),
+                    height: height_mm.unwrap(),
+                    structural_height_mm: structural_height_mm.unwrap(),
                     bottom_elevation: bottom.fl_mm().unwrap(),
                     bottom_sl_mm: bottom.sl_mm().unwrap(),
                     top_elevation: top.fl_mm().unwrap(),
@@ -744,6 +763,17 @@ mod level_tests {
             assert!(m.layers().is_empty());
             assert!(m.story_spans().is_empty());
         }
+    }
+
+    #[test]
+    fn missing_sl_does_not_hide_fl_height() {
+        let mut m = model();
+        m.stories[1].sl_offset_mm = None;
+        assert_eq!(
+            m.stories[1].heights_from_mm(&m.stories[0]),
+            [Some(3500.0), None]
+        );
+        assert!(m.layers().is_empty());
     }
 
     #[test]

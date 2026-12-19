@@ -229,6 +229,17 @@ impl FiberStateSample {
 }
 
 impl FiberSectionState {
+    /// i 端（end_j が真なら j 端）に最も近い積分点断面。断面がなければ None。
+    pub fn nearest_end(sections: &[Self], end_j: bool) -> Option<&Self> {
+        let by_xi =
+            |a: &&Self, b: &&Self| a.xi.partial_cmp(&b.xi).unwrap_or(std::cmp::Ordering::Equal);
+        if end_j {
+            sections.iter().max_by(by_xi)
+        } else {
+            sections.iter().min_by(by_xi)
+        }
+    }
+
     /// 基準ひずみ比が 1 以上のファイバー数。
     pub fn yielded_count(&self) -> usize {
         self.fibers
@@ -919,6 +930,25 @@ mod tests {
     use sepika_core::model::{
         ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Model, Node,
     };
+
+    fn fiber_section(xi: f64) -> FiberSectionState {
+        FiberSectionState { xi, fibers: vec![] }
+    }
+
+    #[test]
+    fn nearest_end_picks_min_and_max_xi() {
+        let sections = vec![fiber_section(0.2), fiber_section(-0.9), fiber_section(0.9)];
+        let picked = FiberSectionState::nearest_end(&sections, false).unwrap();
+        assert!((picked.xi - (-0.9)).abs() < 1e-9);
+        let picked = FiberSectionState::nearest_end(&sections, true).unwrap();
+        assert!((picked.xi - 0.9).abs() < 1e-9);
+    }
+
+    #[test]
+    fn nearest_end_empty_input() {
+        assert!(FiberSectionState::nearest_end(&[], false).is_none());
+        assert!(FiberSectionState::nearest_end(&[], true).is_none());
+    }
 
     /// 2 節点 1 部材。節点 1 は全自由度を拘束する。
     fn two_node_model() -> Model {

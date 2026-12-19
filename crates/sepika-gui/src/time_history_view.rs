@@ -4,7 +4,7 @@ use crate::story_response::{
     StoryResponseKind,
 };
 
-use sepika_solver::dynamic::timehistory::HistoryChannel;
+use sepika_app::analysis::HistoryChannel;
 
 /// 結果タブ「時刻歴」の表示モード（波形／層応答分布を排他切替）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -31,7 +31,7 @@ pub fn time_history_panel(ui: &mut egui::Ui, app: &mut App) {
 
     let non_converged = app
         .session
-        .core
+        .state()
         .scoped
         .results
         .as_ref()
@@ -58,7 +58,7 @@ pub fn time_history_panel(ui: &mut egui::Ui, app: &mut App) {
 fn waveform_panel(ui: &mut egui::Ui, app: &mut App) {
     let Some(data) = app
         .session
-        .core
+        .state()
         .scoped
         .results
         .as_ref()
@@ -149,12 +149,12 @@ fn waveform_panel(ui: &mut egui::Ui, app: &mut App) {
 }
 
 /// 層応答分布（縦軸=階、横軸=層せん断力／層せん断力係数／階加速度／階速度／階変位）。
-/// データは `App.core.scoped.results.time_history.recording`（`ThRecording`）から直接参照する
+/// データは `App.state().scoped.results.time_history.recording`（`ThRecording`）から直接参照する
 /// （コピー保持しない）。`recording` がない場合は再解析を案内する。
 fn story_response_panel(ui: &mut egui::Ui, app: &mut App) {
     let Some(recording) = app
         .session
-        .core
+        .state()
         .scoped
         .results
         .as_ref()
@@ -200,63 +200,18 @@ fn story_response_panel(ui: &mut egui::Ui, app: &mut App) {
         return;
     }
 
-    let model_story_names: Vec<(sepika_core::ids::StoryId, String)> = app
-        .session
-        .core
-        .model
-        .stories
-        .iter()
-        .map(|s| (s.id, s.name.clone()))
-        .collect();
     let story_names =
-        crate::story_response::story_display_names(&model_story_names, &story.stories);
-
-    /// 層応答分布の1系列分の表示仕様（値列・軸ラベル・単位・値の書式）。
-    ///
-    /// いずれも `StoryResponse::peak_*`（全ステップ更新・間引きなしのピーク）を使う
-    /// （中-4）。フレーム記録（`story_shear`等、`record_every` で間引き）から
-    /// 最大値を求めると、間引きの合間に生じたピークを取りこぼすため。
-    type SeriesSpec<'a> = (Vec<f64>, &'a str, &'a str, fn(f64) -> String);
-    let (values, xlabel, unit_suffix, value_fmt): SeriesSpec<'_> = match kind {
-        StoryResponseKind::Shear => (
-            story
-                .peak_story_shear
-                .iter()
-                .map(|&v| crate::story_response::n_to_kn(v))
-                .collect(),
-            "層せん断力 [kN]",
-            "kN",
-            |v| format!("{:.2}", v),
-        ),
-        StoryResponseKind::ShearCoeff => (
-            story.peak_shear_coeff.clone(),
-            "層せん断力係数 Ci [-]",
-            "",
-            |v| format!("{:.4}", v),
-        ),
-        StoryResponseKind::Accel => (
-            story
-                .peak_floor_accel
-                .iter()
-                .map(|&v| crate::story_response::mm_s2_to_gal(v))
-                .collect(),
-            "階加速度 [gal]",
-            "gal",
-            |v| format!("{:.1}", v),
-        ),
-        StoryResponseKind::Vel => (
-            story
-                .peak_floor_vel
-                .iter()
-                .map(|&v| crate::story_response::mm_s_to_m_s(v))
-                .collect(),
-            "階速度 [m/s]",
-            "m/s",
-            |v| format!("{:.4}", v),
-        ),
-        StoryResponseKind::Disp => (story.peak_floor_disp.clone(), "階変位 [mm]", "mm", |v| {
-            format!("{:.2}", v)
-        }),
+        sepika_app::story_response::story_display_names(&app.session.state().model, &story.stories);
+    let values: Vec<_> = kind.peaks(story).collect();
+    type SeriesSpec = (&'static str, &'static str, fn(f64) -> String);
+    let (xlabel, unit_suffix, value_fmt): SeriesSpec = match kind {
+        StoryResponseKind::Shear => ("層せん断力 [kN]", "kN", |v| format!("{v:.2}")),
+        StoryResponseKind::ShearCoeff => {
+            ("層せん断力係数 Ci [-]", "", |v| format!("{v:.4}"))
+        }
+        StoryResponseKind::Accel => ("階加速度 [gal]", "gal", |v| format!("{v:.1}")),
+        StoryResponseKind::Vel => ("階速度 [m/s]", "m/s", |v| format!("{v:.4}")),
+        StoryResponseKind::Disp => ("階変位 [mm]", "mm", |v| format!("{v:.2}")),
     };
 
     let is_story_quantity = kind.is_story_quantity();

@@ -1,4 +1,4 @@
-use sepika_core::frame::FrameTarget;
+use sepika_app::geometry::FrameTarget;
 
 use crate::app::App;
 
@@ -34,7 +34,7 @@ struct FrameChoices {
 impl FrameChoices {
     fn new(app: &App) -> Self {
         let mut items = Vec::new();
-        for (group, axes) in app.session.core.model.axes.iter().enumerate() {
+        for (group, axes) in app.session.state().model.axes.iter().enumerate() {
             for (axis, entry) in axes.axes.iter().enumerate() {
                 items.push((
                     FrameTarget::Axis { group, axis },
@@ -45,7 +45,7 @@ impl FrameChoices {
         let axis_count = items.len();
         items.extend(
             app.session
-                .core
+                .state()
                 .model
                 .stories
                 .iter()
@@ -266,12 +266,12 @@ pub(super) fn primary_controls_with_view(
                         ui.checkbox(&mut view.show_supports, "支点")
                             .on_hover_text("拘束された節点の矢印・円弧、支点ばね");
                     }
-                    if app.session.core.model.constraints.iter().any(|constraint| matches!(
-                        constraint, sepika_core::model::Constraint::RigidDiaphragm { .. }
+                    if app.session.state().model.constraints.iter().any(|constraint| matches!(
+                        constraint, sepika_app::model::Constraint::RigidDiaphragm { .. }
                     )) {
                         ui.checkbox(&mut view.show_diaphragm_master, "剛床代表点");
                     }
-                    if space_grid::has_grid(&app.session.core.model) {
+                    if space_grid::has_grid(&app.session.state().model) {
                         ui.checkbox(&mut view.show_space_grid, "通り芯グリッド")
                             .on_hover_text(
                                 "各階レベルに通り芯の平面格子を描きます。\

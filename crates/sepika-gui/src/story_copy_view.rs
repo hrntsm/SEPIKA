@@ -4,7 +4,7 @@
 //! 実務では下の階で決めてから上の階へ配り、階ごとに差分を直すという進め方をとるため、
 //! その「配る」操作をひとまとめにしたものである。
 //!
-//! 複製の規則は [`sepika_edit::CopyStory`] が持つ。ここは複製元・複製先・対象の
+//! 複製の規則は [`sepika_app::edit::CopyStory`] が持つ。ここは複製元・複製先・対象の
 //! 選択と、実行前の見込み表示だけを受け持つ。
 //!
 //! # 実行前に見せるもの
@@ -14,10 +14,10 @@
 //! 新しく作る断面の符号＋階も列挙し、断面表がどう増えるかを実行前に確かめられる。
 
 use crate::app::App;
-use sepika_core::ids::StoryId;
-use sepika_edit::{CopyStory, CopyStoryReport, CopyTargets};
+use sepika_app::edit::{CopyStory, CopyStoryReport, CopyTargets};
+use sepika_app::ids::StoryId;
 
-/// 事前表示が依存するもの。モデルの版（[`sepika_edit::UndoStack::revision`]）を
+/// 事前表示が依存するもの。モデルの版（[`sepika_app::edit::UndoStack::revision`]）を
 /// 含めるため、複製元・複製先・対象が同じでもモデルを編集すれば計算し直される。
 type PreviewKey = (StoryId, Vec<StoryId>, CopyTargets, bool, u64);
 
@@ -84,7 +84,7 @@ pub fn open(app: &mut App, from: StoryId) {
     app.ui.scoped.story_copy.from = Some(from);
     app.ui.scoped.story_copy.report = None;
     app.ui.scoped.story_copy.preview = None;
-    app.ui.scoped.story_copy.to = vec![false; app.session.core.model.stories.len()];
+    app.ui.scoped.story_copy.to = vec![false; app.session.state().model.stories.len()];
     app.ui.scoped.story_copy.targets = CopyTargets::default();
     app.ui.scoped.story_copy.overwrite = true;
 }
@@ -94,7 +94,7 @@ pub fn story_copy_window(ctx: &egui::Context, app: &mut App) {
     if !app.ui.scoped.story_copy.open {
         return;
     }
-    let n = app.session.core.model.stories.len();
+    let n = app.session.state().model.stories.len();
     app.ui.scoped.story_copy.to.resize(n, false);
     if app
         .ui
@@ -121,7 +121,7 @@ pub fn story_copy_window(ctx: &egui::Context, app: &mut App) {
             }
             if !app
                 .session
-                .core
+                .state()
                 .model
                 .nodes
                 .iter()
@@ -180,7 +180,7 @@ pub fn story_copy_window(ctx: &egui::Context, app: &mut App) {
 fn from_section(ui: &mut egui::Ui, app: &mut App) {
     let names: Vec<(StoryId, String)> = app
         .session
-        .core
+        .state()
         .model
         .stories
         .iter()
@@ -215,7 +215,7 @@ fn from_section(ui: &mut egui::Ui, app: &mut App) {
 fn to_section(ui: &mut egui::Ui, app: &mut App) {
     let names: Vec<String> = app
         .session
-        .core
+        .state()
         .model
         .stories
         .iter()
@@ -277,7 +277,7 @@ fn refresh_preview(app: &mut App, from: StoryId, to: Vec<StoryId>) -> &PreviewCa
         to.clone(),
         app.ui.scoped.story_copy.targets,
         app.ui.scoped.story_copy.overwrite,
-        app.session.core.scoped.undo.revision(),
+        app.session.state().scoped.undo.revision(),
     );
     if app
         .ui
@@ -295,7 +295,7 @@ fn refresh_preview(app: &mut App, from: StoryId, to: Vec<StoryId>) -> &PreviewCa
         };
         app.ui.scoped.story_copy.preview = Some(PreviewCache {
             key,
-            report: cmd.preview(&app.session.core.model),
+            report: cmd.preview(&app.session.state().model),
         });
     }
     app.ui

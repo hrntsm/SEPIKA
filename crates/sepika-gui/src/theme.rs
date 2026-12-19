@@ -296,12 +296,11 @@ pub(crate) fn panel_outline(ui: &egui::Ui, salt: &str) {
 
 /// 検定比の表示用文字色と状態名。コンターの色には使用しない。
 pub(crate) fn ratio_status(ratio: f64) -> (Color32, &'static str) {
-    if ratio <= 0.8 {
-        (GOOD_TEXT, "良好")
-    } else if ratio <= 1.0 {
-        (WARN_TEXT, "注意")
-    } else {
-        (ERROR_TEXT, "超過")
+    use sepika_app::check_view::RatioBand;
+    match RatioBand::for_ratio(ratio) {
+        RatioBand::Good => (GOOD_TEXT, "良好"),
+        RatioBand::Caution => (WARN_TEXT, "注意"),
+        RatioBand::Exceeded => (ERROR_TEXT, "超過"),
     }
 }
 
@@ -350,12 +349,15 @@ pub fn table_row_height(ui: &egui::Ui) -> f32 {
 /// 検定比などの「状態」をセマンティック 3 色へ写像する。
 /// 良好(≤0.8)=緑／注意(≤1.0)=黄／超過(>1.0)=赤。
 pub fn status_color(ratio: f64) -> Color32 {
-    if ratio <= 0.8 {
-        GOOD_GREEN
-    } else if ratio <= 1.0 {
-        BEST_YELLOW
-    } else {
-        PARETO_RED
+    band_color(sepika_app::check_view::RatioBand::for_ratio(ratio))
+}
+
+pub(crate) fn band_color(band: sepika_app::check_view::RatioBand) -> Color32 {
+    use sepika_app::check_view::RatioBand;
+    match band {
+        RatioBand::Good => GOOD_GREEN,
+        RatioBand::Caution => BEST_YELLOW,
+        RatioBand::Exceeded => PARETO_RED,
     }
 }
 
@@ -383,7 +385,8 @@ const CHECK_RATIO_LUT: [(f32, Color32); 4] = [
 /// - ≤1.0: 黄→アンバー（注意域。0.8 の境界で緑から明確に色相が変わる）
 /// - >1.0: 赤（NG。連続値ではなく単色）
 pub fn check_ratio_color(ratio: f64) -> Color32 {
-    if ratio > 1.0 {
+    use sepika_app::check_view::RatioBand;
+    if !ratio.is_nan() && RatioBand::for_ratio(ratio) == RatioBand::Exceeded {
         PARETO_RED
     } else {
         lut_sample(&CHECK_RATIO_LUT, ratio as f32)

@@ -2,14 +2,14 @@
 
 use crate::app::App;
 use crate::table_util::{self, Col};
-use sepika_core::ids::*;
-use sepika_core::model::{
+use sepika_app::edit::{
+    DeleteSecondaryMember, PlaceSecondaryMember, SetPostDesignInput,
+    SetSecondaryBeamLateralBracingExclusions, SetSecondaryMemberEndSupport,
+};
+use sepika_app::ids::*;
+use sepika_app::model::{
     ElementKind, EndSupport, Model, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds,
     SecondaryMemberKind, SecondaryParent, SupportMemberId,
-};
-use sepika_edit::{
-    DeleteSecondaryMember, PlaceSecondaryMember, SetSecondaryBeamLateralBracingExclusions,
-    SetSecondaryMemberEndSupport,
 };
 
 /// 二次部材の配置フォームのドラフト（GUI 専用）。
@@ -48,25 +48,6 @@ impl Default for SecondaryMemberDraft {
             section: None,
             name: String::new(),
         }
-    }
-}
-
-/// 端部支持条件の表示・選択で、実際の `ends` と候補が同じ状態を表すか。
-///
-/// モデルは片持ちを支持端アンカーと自由端ベクトルで表すため、`[Supported, Free]` と
-/// `[Free, Supported]` はどちらも `Cantilever` へ正規化される。両者を同じものとして
-/// 一致判定する。支持未解決の `Detached` はいずれの組合せにも一致させない。
-fn ends_matches(ends: &SecondaryMemberEnds, candidate: [EndSupport; 2]) -> bool {
-    let supported = [
-        candidate[0] == EndSupport::Supported,
-        candidate[1] == EndSupport::Supported,
-    ];
-    match ends {
-        SecondaryMemberEnds::Supported(_) => supported == [true, true],
-        SecondaryMemberEnds::Cantilever { .. } => {
-            supported == [true, false] || supported == [false, true]
-        }
-        SecondaryMemberEnds::Detached(_) => false,
     }
 }
 
@@ -115,36 +96,29 @@ pub(crate) fn support_label(model: &Model, support: SupportMemberId) -> String {
     }
 }
 
-fn parse_position(text: &str) -> Option<f64> {
-    let value = text.trim().parse::<f64>().ok()?;
-    (value.is_finite() && (0.0..=1.0).contains(&value)).then_some(value)
-}
-
-/// フォームの入力から取付き位置表現を組み立てる。入力不足は `None`。
+/// フォームの入力から取付き位置表現を組み立てる。入力不足・不正値は None。
 fn build_ends(draft: &SecondaryMemberDraft) -> Option<SecondaryMemberEnds> {
     let a = SecondaryMemberAnchor {
         support: draft.support_a?,
-        position: parse_position(&draft.pos_a)?,
+        position: draft.pos_a.trim().parse().ok()?,
     };
-    if draft.free_end {
-        let vector = [
-            draft.free_vector[0].trim().parse::<f64>().ok()?,
-            draft.free_vector[1].trim().parse::<f64>().ok()?,
-        ];
-        if !vector.iter().all(|v| v.is_finite()) || vector == [0.0, 0.0] {
-            return None;
-        }
-        Some(SecondaryMemberEnds::Cantilever {
+    let ends = if draft.free_end {
+        SecondaryMemberEnds::Cantilever {
             support: a,
-            free_end_vector: vector,
-        })
+            free_end_vector: [
+                draft.free_vector[0].trim().parse().ok()?,
+                draft.free_vector[1].trim().parse().ok()?,
+            ],
+        }
     } else {
         let b = SecondaryMemberAnchor {
             support: draft.support_b?,
-            position: parse_position(&draft.pos_b)?,
+            position: draft.pos_b.trim().parse().ok()?,
         };
-        (a != b).then_some(SecondaryMemberEnds::Supported([a, b]))
-    }
+        SecondaryMemberEnds::Supported([a, b])
+    };
+    ends.validate_geometry().ok()?;
+    Some(ends)
 }
 
 fn parent_exists(model: &Model, kind: SecondaryMemberKind, raw: u32) -> bool {
@@ -164,7 +138,7 @@ fn parent_options(app: &App, kind: SecondaryMemberKind) -> Vec<(u32, String)> {
     match kind {
         SecondaryMemberKind::Beam => app
             .session
-            .core
+            .state()
             .model
             .floor_regions
             .iter()
@@ -179,7 +153,7 @@ fn parent_options(app: &App, kind: SecondaryMemberKind) -> Vec<(u32, String)> {
             .collect(),
         SecondaryMemberKind::Post => app
             .session
-            .core
+            .state()
             .model
             .wall_regions
             .iter()
@@ -240,7 +214,7 @@ pub(crate) fn secondary_member_placement_form(
     );
 
     if ui.button("配置領域の候補を追加").clicked() {
-        app.apply_model_edit(Box::new(sepika_edit::DetectPlacementRegions { kind }));
+        app.apply_model_edit(Box::new(sepika_app::edit::DetectPlacementRegions { kind }));
     }
     let parents = parent_options(app, kind);
     {
@@ -265,7 +239,7 @@ pub(crate) fn secondary_member_placement_form(
             }
         }
     };
-    let candidates = parent.support_candidates(&app.session.core.model, kind);
+    let candidates = parent.support_candidates(&app.session.state().model, kind);
     {
         let draft = &mut app.ui.scoped.secondary_draft;
         if !draft.support_a.is_some_and(|s| candidates.contains(&s)) {
@@ -324,7 +298,7 @@ pub(crate) fn secondary_member_placement_form(
             ("secondary_support_a", kind as u8),
             &mut app.ui.scoped.secondary_draft.support_a,
             &candidates,
-            &app.session.core.model,
+            &app.session.state().model,
         );
         ui.label("材軸位置:");
         ui.add(
@@ -352,7 +326,7 @@ pub(crate) fn secondary_member_placement_form(
                 ("secondary_support_b", kind as u8),
                 &mut app.ui.scoped.secondary_draft.support_b,
                 &candidates,
-                &app.session.core.model,
+                &app.session.state().model,
             );
             ui.label("材軸位置:");
             ui.add(
@@ -382,7 +356,7 @@ pub(crate) fn secondary_member_placement_form(
             .scoped
             .secondary_draft
             .section
-            .and_then(|sid| app.session.core.model.sections.get(sid.index()))
+            .and_then(|sid| app.session.state().model.sections.get(sid.index()))
             .map(|sec| sec.display_name())
             .unwrap_or_else(|| "―".to_string());
         egui::ComboBox::from_id_salt(("secondary_section", kind as u8))
@@ -391,7 +365,7 @@ pub(crate) fn secondary_member_placement_form(
                 ui.selectable_value(&mut app.ui.scoped.secondary_draft.section, None, "―");
                 for sec in app
                     .session
-                    .core
+                    .state()
                     .model
                     .sections
                     .iter()
@@ -411,17 +385,18 @@ pub(crate) fn secondary_member_placement_form(
     });
 
     let draft = app.ui.scoped.secondary_draft.clone();
-    let can_place = build_ends(&draft).is_some()
+    let ends = build_ends(&draft);
+    let can_place = ends.is_some()
         && (draft.unassigned
             || draft
                 .parent
-                .is_some_and(|id| parent_exists(&app.session.core.model, kind, id)));
+                .is_some_and(|id| parent_exists(&app.session.state().model, kind, id)));
     if ui
         .add_enabled(can_place, egui::Button::new("配置"))
         .on_hover_text("両端の支持部材と材軸位置が解決できるときだけ配置できます")
         .clicked()
     {
-        let ends = build_ends(&draft).expect("can_place で確認済み");
+        let ends = ends.expect("can_place で確認済み");
         let parent = if draft.unassigned {
             SecondaryParent::Unassigned
         } else {
@@ -443,10 +418,10 @@ pub(crate) fn secondary_member_placement_form(
         }));
         if applied {
             app.clear_generated_member_selection();
-        } else if app.session.core.scoped.pending_plate_loss_edit.is_none()
-            && app.session.core.scoped.last_error.is_none()
+        } else if app.session.state().scoped.pending_plate_loss_edit.is_none()
+            && app.session.state().scoped.last_error.is_none()
         {
-            app.session.core.scoped.last_notice = Some(
+            app.session.set_last_notice(
                 "支持端が親領域の内側・境界上にないため配置しませんでした。\
                  親領域の内側で支持部材を選んでください。"
                     .to_string(),
@@ -459,8 +434,8 @@ pub(crate) fn secondary_member_placement_form(
 pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: SecondaryMemberKind) {
     super::beam_placement::beam_eccentricities(ui, app, Some(kind));
     let members: Vec<SecondaryMember> = match kind {
-        SecondaryMemberKind::Beam => app.session.core.model.beams().cloned().collect(),
-        SecondaryMemberKind::Post => app.session.core.model.posts().cloned().collect(),
+        SecondaryMemberKind::Beam => app.session.state().model.beams().cloned().collect(),
+        SecondaryMemberKind::Post => app.session.state().model.posts().cloned().collect(),
     };
     if kind == SecondaryMemberKind::Post {
         post_design_inputs(app, ui, &members);
@@ -473,7 +448,7 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
         match kind {
             SecondaryMemberKind::Beam => app
                 .session
-                .core
+                .state()
                 .model
                 .floor_regions
                 .iter()
@@ -487,7 +462,7 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
                 }),
             SecondaryMemberKind::Post => app
                 .session
-                .core
+                .state()
                 .model
                 .wall_regions
                 .iter()
@@ -528,7 +503,7 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
         row.col(|ui| {
             let label = sm
                 .section
-                .and_then(|sid| app.session.core.model.sections.get(sid.index()))
+                .and_then(|sid| app.session.state().model.sections.get(sid.index()))
                 .map(|sec| sec.display_name())
                 .unwrap_or_else(|| "―".to_string());
             table_util::cell_combo(ui, (table_id, sm.id.0, "section"), &label, |ui| {
@@ -540,7 +515,7 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
                 }
                 for section in app
                     .session
-                    .core
+                    .state()
                     .model
                     .sections
                     .iter()
@@ -566,13 +541,11 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
                         [EndSupport::Supported, EndSupport::Free],
                         [EndSupport::Free, EndSupport::Supported],
                     ] {
+                        let selected = sm.ends.matches_support(candidate);
                         if ui
-                            .selectable_label(
-                                ends_matches(&sm.ends, candidate),
-                                end_support_label(&candidate),
-                            )
+                            .selectable_label(selected, end_support_label(&candidate))
                             .clicked()
-                            && !ends_matches(&sm.ends, candidate)
+                            && !selected
                         {
                             pending_end_support.push((sm.id, candidate));
                         }
@@ -583,15 +556,15 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
         if kind == SecondaryMemberKind::Beam {
             row.col(|ui| {
                 let mut excluded = sm.lateral_bracing_exclusions.unwrap_or_default();
-                let model = &app.session.core.model;
+                let model = &app.session.state().model;
                 ui.horizontal(|ui| {
                     for (side, anchor) in sm.ends.anchors().iter().enumerate() {
                         let SupportMemberId::Primary(target) = anchor.support else {
                             continue;
                         };
-                        let is_steel_girder = model.element(target).is_some_and(|elem| {
-                            sepika_design_jp::steel::is_steel_girder(model, elem)
-                        });
+                        let is_steel_girder = model
+                            .element(target)
+                            .is_some_and(|elem| sepika_app::design::is_steel_girder(model, elem));
                         if !is_steel_girder {
                             continue;
                         }
@@ -621,7 +594,7 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
     });
     let mut edited = false;
     for (member, section) in pending_section {
-        app.apply_model_edit(Box::new(sepika_edit::SetSecondaryMemberSection {
+        app.apply_model_edit(Box::new(sepika_app::edit::SetSecondaryMemberSection {
             member,
             section,
         }));
@@ -659,12 +632,12 @@ fn optional_number(ui: &mut egui::Ui, label: &str, value: &mut Option<f64>, init
 }
 
 fn post_design_inputs(app: &mut App, ui: &mut egui::Ui, members: &[SecondaryMember]) {
-    use sepika_core::model::{BeamSupport, MemberLoadKind, PostDesignInput, PostLateralLoad};
+    use sepika_app::model::{BeamSupport, MemberLoadKind, PostDesignInput, PostLateralLoad};
     ui.label("間柱の独立検定条件（局部横荷重は主架構へ自動転送しません。端部反力を別途主架構へ考慮してください）");
     for sm in members {
         let mut input = app
             .session
-            .core
+            .state()
             .model
             .post_design_inputs
             .iter()
@@ -743,7 +716,7 @@ fn post_design_inputs(app: &mut App, ui: &mut egui::Ui, members: &[SecondaryMemb
                     250.0,
                 );
                 ui.label("検定対象組合せと許容応力度の期間を明示してください。");
-                for (idx, combo) in app.session.core.model.combinations.iter().enumerate() {
+                for (idx, combo) in app.session.state().model.combinations.iter().enumerate() {
                     ui.horizontal(|ui| {
                         let mut selected = input.combinations.iter().any(|(i, _)| *i == idx);
                         if ui.checkbox(&mut selected, &combo.name).changed() {
@@ -760,13 +733,6 @@ fn post_design_inputs(app: &mut App, ui: &mut egui::Ui, members: &[SecondaryMemb
                     });
                 }
                 ui.label("局部横荷重：入力は N・mm・N/mm。方向は全体XY水平面内の角度です。");
-                let span = app
-                    .session
-                    .core
-                    .model
-                    .secondary_member_axis(sm)
-                    .map(|(_, _, l)| l)
-                    .unwrap_or(3000.0);
                 let mut remove = None;
                 for (idx, load) in input.lateral_loads.iter_mut().enumerate() {
                     ui.push_id(idx, |ui| {
@@ -774,7 +740,7 @@ fn post_design_inputs(app: &mut App, ui: &mut egui::Ui, members: &[SecondaryMemb
                             egui::ComboBox::from_id_salt("case")
                                 .selected_text(
                                     app.session
-                                        .core
+                                        .state()
                                         .model
                                         .load_cases
                                         .iter()
@@ -783,15 +749,14 @@ fn post_design_inputs(app: &mut App, ui: &mut egui::Ui, members: &[SecondaryMemb
                                         .unwrap_or("ケース未解決"),
                                 )
                                 .show_ui(ui, |ui| {
-                                    for c in &app.session.core.model.load_cases {
+                                    for c in &app.session.state().model.load_cases {
                                         ui.selectable_value(&mut load.case, c.id, &c.name);
                                     }
                                 });
-                            let mut angle = load.direction[1].atan2(load.direction[0]).to_degrees();
+                            let mut angle = load.direction_deg();
                             ui.label("方向角[度]");
                             if ui.add(egui::DragValue::new(&mut angle)).changed() {
-                                load.direction =
-                                    [angle.to_radians().cos(), angle.to_radians().sin()];
+                                load.set_direction_deg(angle);
                             }
                             if ui.button("荷重削除").clicked() {
                                 remove = Some(idx);
@@ -801,19 +766,11 @@ fn post_design_inputs(app: &mut App, ui: &mut egui::Ui, members: &[SecondaryMemb
                             let mut point = matches!(load.load, MemberLoadKind::Point { .. });
                             if ui.checkbox(&mut point, "集中荷重（解除=等分布）").changed()
                             {
-                                load.load = if point {
-                                    MemberLoadKind::Point {
-                                        a: span / 2.0,
-                                        p: 0.0,
-                                    }
-                                } else {
-                                    MemberLoadKind::Distributed {
-                                        a: 0.0,
-                                        b: span,
-                                        w1: 0.0,
-                                        w2: 0.0,
-                                    }
-                                };
+                                load.load = SetPostDesignInput::initial_lateral_load(
+                                    &app.session.state().model,
+                                    sm,
+                                    point,
+                                );
                             }
                             match &mut load.load {
                                 MemberLoadKind::Point { a, p } => {
@@ -840,29 +797,28 @@ fn post_design_inputs(app: &mut App, ui: &mut egui::Ui, members: &[SecondaryMemb
                     input.lateral_loads.remove(idx);
                 }
                 if ui.button("局部横荷重を追加").clicked() {
-                    if let Some(c) = app.session.core.model.load_cases.first() {
+                    if let Some(c) = app.session.state().model.load_cases.first() {
                         input.lateral_loads.push(PostLateralLoad {
                             case: c.id,
                             direction: [1.0, 0.0],
-                            load: MemberLoadKind::Distributed {
-                                a: 0.0,
-                                b: span,
-                                w1: 0.0,
-                                w2: 0.0,
-                            },
+                            load: SetPostDesignInput::initial_lateral_load(
+                                &app.session.state().model,
+                                sm,
+                                false,
+                            ),
                         });
                     }
                 }
                 save = ui.button("間柱検定条件を保存").clicked();
             });
         if input != old || save {
-            app.apply_model_edit(Box::new(sepika_edit::SetPostDesignInput {
+            app.apply_model_edit(Box::new(SetPostDesignInput {
                 member: sm.id,
                 input: Some(input),
             }));
         }
         if shares != sm.gravity_end_shares {
-            app.apply_model_edit(Box::new(sepika_edit::SetPostGravityEndShares {
+            app.apply_model_edit(Box::new(sepika_app::edit::SetPostGravityEndShares {
                 member: sm.id,
                 shares,
             }));
@@ -893,62 +849,6 @@ mod tests {
             plastic_zone: None,
             spring: None,
         }
-    }
-
-    fn anchor() -> SecondaryMemberAnchor {
-        SecondaryMemberAnchor {
-            support: SupportMemberId::Primary(ElemId(0)),
-            position: 0.5,
-        }
-    }
-
-    #[test]
-    fn 支持未解決はどの端部候補にも一致しない() {
-        let ends = SecondaryMemberEnds::Detached([[0.0, 0.0, 0.0], [1000.0, 0.0, 0.0]]);
-        for candidate in [
-            [EndSupport::Supported, EndSupport::Supported],
-            [EndSupport::Supported, EndSupport::Free],
-            [EndSupport::Free, EndSupport::Supported],
-        ] {
-            assert!(!ends_matches(&ends, candidate), "{candidate:?}");
-        }
-    }
-
-    #[test]
-    fn 片持ちは正規化後の組合せの両方に一致する() {
-        let ends = SecondaryMemberEnds::Cantilever {
-            support: anchor(),
-            free_end_vector: [0.0, 1000.0],
-        };
-        assert!(ends_matches(
-            &ends,
-            [EndSupport::Supported, EndSupport::Free]
-        ));
-        assert!(ends_matches(
-            &ends,
-            [EndSupport::Free, EndSupport::Supported]
-        ));
-        assert!(!ends_matches(
-            &ends,
-            [EndSupport::Supported, EndSupport::Supported]
-        ));
-    }
-
-    #[test]
-    fn 両端支持は支持支持にのみ一致する() {
-        let ends = SecondaryMemberEnds::Supported([anchor(), anchor()]);
-        assert!(ends_matches(
-            &ends,
-            [EndSupport::Supported, EndSupport::Supported]
-        ));
-        assert!(!ends_matches(
-            &ends,
-            [EndSupport::Supported, EndSupport::Free]
-        ));
-        assert!(!ends_matches(
-            &ends,
-            [EndSupport::Free, EndSupport::Supported]
-        ));
     }
 
     fn support_model(kind: ElementKind) -> Model {

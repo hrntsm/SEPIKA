@@ -17,7 +17,7 @@
 
 <div class="impl-ref">
 
-**実装参照**：3D ビューのクリックによる候補の選択は `sepika_gui::viewer::pick::{pick_nearest_node, pick_nearest_member, member_load_pickable}`（`crates/sepika-gui/src/viewer/pick.rs`）が画面距離から行い、仮選択の保持と Enter／Esc の確定・取消は `sepika_gui::load_editor::LoadEditor`（`crates/sepika-gui/src/load_editor.rs`）が行います。
+**実装参照**：部材荷重の対象判定は `sepika_core::model::ElementData::is_member_load_target`（`crates/sepika-core/src/model/element.rs`）、3D ビューのクリックによる候補の選択は `sepika_gui::viewer::pick::{pick_nearest_node, pick_nearest_member}`（`crates/sepika-gui/src/viewer/pick.rs`）が画面距離から行い、仮選択の保持と Enter／Esc の確定・取消は `sepika_gui::load_editor::LoadEditor`（`crates/sepika-gui/src/load_editor.rs`）が行います。
 
 </div>
 

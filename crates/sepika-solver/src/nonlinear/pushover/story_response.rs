@@ -264,6 +264,16 @@ impl BalancedStoryCut<'_> {
 }
 
 impl PushoverResult {
+    /// 層間変位 [mm] と層せん断力 [N] の絶対値を確定順で返す。記録のない成分は 0。
+    pub fn absolute_story_curve(&self, index: usize) -> impl Iterator<Item = [f64; 2]> + '_ {
+        self.capacity_curve.iter().map(move |point| {
+            [
+                point.story_drift.get(index).copied().unwrap_or(0.0).abs(),
+                point.story_shear.get(index).copied().unwrap_or(0.0).abs(),
+            ]
+        })
+    }
+
     /// 全ヒンジの最大塑性率。ヒンジがない場合は 0。
     pub fn max_member_ductility(&self) -> f64 {
         self.hinges.iter().map(|h| h.ductility).fold(0.0, f64::max)
@@ -1010,6 +1020,19 @@ mod tests {
     ) -> EvaluationPoint {
         po.evaluation_point(purpose, dir, step, "独立指定".into())
             .unwrap()
+    }
+
+    #[test]
+    fn absolute_story_curve_keeps_step_order_and_zero_fills_missing_components() {
+        let mut po = result("A", SeismicDir::X, vec![vec![cut(0, 150.0, 90.0)]; 2]);
+        po.capacity_curve[0].story_drift[0] = -3.5;
+        po.capacity_curve[0].story_shear[0] = -125.0;
+        po.capacity_curve[1].story_drift.clear();
+        assert_eq!(
+            po.absolute_story_curve(0).collect::<Vec<_>>(),
+            [[3.5, 125.0], [0.0, 150.0]]
+        );
+        assert_eq!(po.absolute_story_curve(1).next(), Some([0.0, 0.0]));
     }
 
     #[test]

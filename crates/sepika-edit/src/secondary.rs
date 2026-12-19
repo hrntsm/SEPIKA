@@ -3,7 +3,7 @@
 use super::*;
 use sepika_core::ids::*;
 use sepika_core::model::{
-    EndSupport, FloorPlateAssignmentRegions, FloorRegion, SecondaryMember, SecondaryMemberAnchor,
+    EndSupport, FloorPlateAssignmentRegions, FloorRegion, MemberLoadKind, SecondaryMember,
     SecondaryMemberEnds, SecondaryMemberKind, SecondaryParent, WallPlateAssignmentRegions,
     WallRegion,
 };
@@ -637,6 +637,23 @@ pub struct SetPostGravityEndShares {
     pub shares: Option<[f64; 2]>,
 }
 
+impl SetPostGravityEndShares {
+    /// 鉛直間柱の下端負担率から、部材の始端・終端順に割り当てる。
+    pub fn from_lower_share(
+        model: &Model,
+        post: &SecondaryMember,
+        lower_share: f64,
+    ) -> Option<Self> {
+        let lower = post.vertical_post_lower_end(model)?;
+        let mut shares = [1.0 - lower_share; 2];
+        shares[lower] = lower_share;
+        Some(Self {
+            member: post.id,
+            shares: Some(shares),
+        })
+    }
+}
+
 impl EditCommand for SetPostGravityEndShares {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         let Some(post) = find_secondary_mut(model, self.member) else {
@@ -721,16 +738,6 @@ pub(crate) fn find_secondary_mut(
     None
 }
 
-/// `ends` が表す端部支持条件（片持ちの自由端は端番号 1）。支持未解決の `Detached` は
-/// 支持条件が確定していないため `None` とし、「同条件」として扱わない。
-fn ends_supported(ends: &SecondaryMemberEnds) -> Option<[bool; 2]> {
-    match ends {
-        SecondaryMemberEnds::Cantilever { .. } => Some([true, false]),
-        SecondaryMemberEnds::Supported(_) => Some([true, true]),
-        SecondaryMemberEnds::Detached(_) => None,
-    }
-}
-
 impl EditCommand for SetSecondaryMemberEndSupport {
     fn changes_assignment_boundaries(&self) -> bool {
         true
@@ -745,7 +752,7 @@ impl EditCommand for SetSecondaryMemberEndSupport {
         };
         let old_ends = sm.ends;
         let kind = sm.kind;
-        if ends_supported(&old_ends) == Some(new_supported) {
+        if old_ends.resolved_support() == Some(self.end_support) {
             return Box::new(Noop);
         }
         let Some((a, b)) = model.secondary_member_end_points(sm) else {
@@ -784,12 +791,6 @@ impl EditCommand for SetSecondaryMemberEndSupport {
     fn label(&self) -> &str {
         "二次部材の端部支持条件変更"
     }
-}
-
-fn anchor_ok(model: &Model, anchor: &SecondaryMemberAnchor) -> bool {
-    anchor.position.is_finite()
-        && (0.0..=1.0).contains(&anchor.position)
-        && model.support_member_axis(anchor.support).is_some()
 }
 
 /// 支持端が親領域（作業範囲）の内部または境界上にあるか。
@@ -838,7 +839,12 @@ fn secondary_ends_ok(model: &Model, candidate: &SecondaryMember) -> bool {
     if matches!(candidate.ends, SecondaryMemberEnds::Detached(_)) {
         return false;
     }
-    if !candidate.ends.anchors().iter().all(|a| anchor_ok(model, a)) {
+    if !candidate
+        .ends
+        .anchors()
+        .iter()
+        .all(|a| model.support_member_axis(a.support).is_some())
+    {
         return false;
     }
     let mut all: Vec<&SecondaryMember> = model
@@ -1213,7 +1219,7 @@ mod tests {
     use sepika_core::ids::{ElemId, FloorRegionId, NodeId, WallRegionId};
     use sepika_core::model::{
         ElementData, ElementKind, EndCondition, FloorRegion, ForceRegime, LocalAxis, Node,
-        SlabPlate, SupportMemberId, WallRegion,
+        SecondaryMemberAnchor, SlabPlate, SupportMemberId, WallRegion,
     };
 
     /// 4 辺を柱・梁で囲んだ 1 壁領域のモデル（XY ではなく XZ 面内）。
@@ -1653,6 +1659,34 @@ pub struct SetPostDesignInput {
     pub member: SecondaryMemberId,
     pub input: Option<sepika_core::model::PostDesignInput>,
 }
+
+impl SetPostDesignInput {
+    /// 集中荷重は中央、等分布荷重は全長で初期化する。材軸未解決時の仮の長さは 3000 mm。
+    pub fn initial_lateral_load(
+        model: &Model,
+        post: &SecondaryMember,
+        point: bool,
+    ) -> MemberLoadKind {
+        let span_mm = model
+            .secondary_member_axis(post)
+            .map(|(_, _, l)| l)
+            .unwrap_or(3000.0);
+        if point {
+            MemberLoadKind::Point {
+                a: span_mm / 2.0,
+                p: 0.0,
+            }
+        } else {
+            MemberLoadKind::Distributed {
+                a: 0.0,
+                b: span_mm,
+                w1: 0.0,
+                w2: 0.0,
+            }
+        }
+    }
+}
+
 impl EditCommand for SetPostDesignInput {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         if !model.posts().any(|p| p.id == self.member)
@@ -1687,6 +1721,29 @@ mod post_design_tests {
     use super::*;
     use crate::{AddCombination, AddLoadCase, DeleteCombination, DeleteLoadCase};
     use sepika_core::model::{LoadCombination, MemberLoadKind, PostDesignInput, PostLateralLoad};
+    #[test]
+    fn 間柱の局部横荷重は実長で初期化し未解決時のみ仮の長さを使う() {
+        let model = Model::default();
+        let mut post = SecondaryMember {
+            kind: SecondaryMemberKind::Post,
+            ..Default::default()
+        };
+        assert!(matches!(
+            SetPostDesignInput::initial_lateral_load(&model, &post, false),
+            MemberLoadKind::Distributed {
+                a: 0.0,
+                b: 3000.0,
+                w1: 0.0,
+                w2: 0.0
+            }
+        ));
+        post.ends = SecondaryMemberEnds::Detached([[0.0; 3], [0.0, 0.0, 4200.0]]);
+        assert!(matches!(
+            SetPostDesignInput::initial_lateral_load(&model, &post, true),
+            MemberLoadKind::Point { a: 2100.0, p: 0.0 }
+        ));
+    }
+
     #[test]
     fn selected_combination_and_term_survive_deletion_and_undo() {
         let mut m = Model::default();

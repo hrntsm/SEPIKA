@@ -23,6 +23,23 @@ impl MnInteraction {
         }
     }
 
+    /// 許容軸力の負側から正側までの正負曲げの点列 [M (N·mm), N (N、圧縮正)]。
+    /// 0 分割なら両側とも空。
+    pub fn interaction_curves(&self, divisions: usize) -> [Vec<[f64; 2]>; 2] {
+        if divisions == 0 {
+            return Default::default();
+        }
+        let mut positive = Vec::with_capacity(divisions + 1);
+        let mut negative = Vec::with_capacity(divisions + 1);
+        for k in 0..=divisions {
+            let n = -self.n_allow + 2.0 * self.n_allow * k as f64 / divisions as f64;
+            let m_nmm = self.moment_limit(-n);
+            positive.push([m_nmm, n]);
+            negative.push([-m_nmm, n]);
+        }
+        [positive, negative]
+    }
+
     /// 軸力 `axial_force` `[N]`（引張正）に対する曲げ許容モーメント [N·mm]。
     /// `my0·(1 − |N|/N許容)`、下限は `0.02·my0`。
     pub fn moment_limit(&self, axial_force: f64) -> f64 {

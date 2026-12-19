@@ -37,6 +37,45 @@ fn reopen(mut app: App) -> App {
 }
 
 #[test]
+fn beam_faces_and_first_rc_shear_diagnostics_use_the_selected_member_and_step() {
+    let mut app = frame();
+    let faces = beam_faces(&app.core.model, BEAM).unwrap();
+    assert_eq!(faces.positions_mm, [150., 4150.]);
+    assert_eq!(faces.clear_span_mm, 4000.);
+    let [top, bottom] = faces.capacities_nmm.unwrap();
+    assert!(top > bottom && bottom > 0.);
+    let run = positive_run(&mut app);
+    let issue = |step, at_i| MemberShearDiagnostic {
+        step,
+        elem: BEAM,
+        at_i,
+        is_rc: true,
+        reason: String::new(),
+    };
+    run.shear_diagnostics = vec![
+        issue(3, None),
+        issue(2, Some(false)),
+        MemberShearDiagnostic {
+            is_rc: false,
+            ..issue(0, Some(true))
+        },
+        MemberShearDiagnostic {
+            elem: ElemId(1),
+            ..issue(0, Some(true))
+        },
+        issue(2, Some(true)),
+        issue(1, Some(true)),
+    ];
+    let first = |step| {
+        beam_shear_diagnostics(run, BEAM, step)
+            .map(|issue| (issue.at_i, issue.step))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(first(2), [(Some(true), 1), (Some(false), 2)]);
+    assert_eq!(first(3), [(Some(true), 1), (Some(false), 2), (None, 3)]);
+}
+
+#[test]
 fn directional_beam_confirmation_rechecks_each_referenced_run_after_two_saves() {
     use PushoverSign::*;
     let mut app = reopen(reopen(confirmed()));

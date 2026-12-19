@@ -14,11 +14,8 @@ pub(super) fn diagram_offset_dir(
     ref_vector: [f64; 3],
     plane: DiagramPlane,
 ) -> Option<[f64; 3]> {
-    let frame = sepika_element::transform::LocalFrame::from_nodes(p_i, p_j, ref_vector).ok()?;
-    Some(match plane {
-        DiagramPlane::Ey => frame.rot[1],
-        DiagramPlane::Ez => frame.rot[2],
-    })
+    let frame = sepika_app::analysis::LocalFrame::from_nodes(p_i, p_j, ref_vector).ok()?;
+    Some(plane.axis(frame.rot))
 }
 
 /// 応力図の張り出し方向を構面内へ倒す（2D 構面表示）。
@@ -59,7 +56,7 @@ pub(super) fn in_plane_offset_dir(
 /// 「接合部の節点 ＋ 取り付く部材の他端」を節点列に持つ接合部要素であり、先頭
 /// 2 節点は取り付く柱・梁そのものと同じ節点対になる（`pick_nearest_member` が
 /// ピック対象から外しているのと同じ理由）。
-pub(super) fn draws_as_line(kind: sepika_core::model::ElementKind) -> bool {
+pub(super) fn draws_as_line(kind: sepika_app::model::ElementKind) -> bool {
     element_draw_shape(kind) == DrawShape::Line
 }
 
@@ -85,8 +82,8 @@ pub(super) enum DrawShape {
 /// 選択されているように見えてしまう。
 ///
 /// 要素種別を追加したときに描き方を決め忘れないよう、網羅 `match` で書く。
-pub(super) fn element_draw_shape(kind: sepika_core::model::ElementKind) -> DrawShape {
-    use sepika_core::model::ElementKind as K;
+pub(super) fn element_draw_shape(kind: sepika_app::model::ElementKind) -> DrawShape {
+    use sepika_app::model::ElementKind as K;
     match kind {
         K::Wall => DrawShape::Polygon,
         K::PanelZone => DrawShape::None,
@@ -94,7 +91,7 @@ pub(super) fn element_draw_shape(kind: sepika_core::model::ElementKind) -> DrawS
     }
 }
 
-use sepika_core::geom::vec3::cross as cross3;
+use sepika_app::geometry::vec3::cross as cross3;
 
 /// 荷重分配オブジェクト（床板・要素にならない壁版）の破線パターン（描画長 / 間隔, px）。
 const PLATE_DASH: f32 = 6.0;
@@ -137,10 +134,10 @@ fn draw_load_plate_polygon(
 }
 
 fn slab_fill_triangles(
-    model: &sepika_core::Model,
-    slab: &sepika_core::model::Slab,
+    model: &sepika_app::model::Model,
+    slab: &sepika_app::model::Slab,
 ) -> Option<Vec<[usize; 3]>> {
-    use sepika_core::geom::polygon;
+    use sepika_app::geometry::polygon;
     let boundary = slab.surface_coords(model)?;
     if !boundary.iter().flatten().all(|v| v.is_finite()) {
         return None;
@@ -243,25 +240,25 @@ pub(super) fn draw_slabs(
     proj: &Projector,
     coords3: &[[f64; 3]],
 ) {
-    for slab in &app.session.core.model.slabs {
-        if !slab_visible_on_frame(&app.session.core.model, slab, filter) {
+    for slab in &app.session.state().model.slabs {
+        if !slab_visible_on_frame(&app.session.state().model, slab, filter) {
             continue;
         }
-        let Some(coords) =
-            slab.surface_coords_with(&app.session.core.model, |n| coords3.get(n.index()).copied())
-        else {
+        let Some(coords) = slab.surface_coords_with(&app.session.state().model, |n| {
+            coords3.get(n.index()).copied()
+        }) else {
             continue;
         };
-        let triangles = slab_fill_triangles(&app.session.core.model, slab);
+        let triangles = slab_fill_triangles(&app.session.state().model, slab);
         draw_slab_polygon(painter, &coords, proj, triangles.as_deref());
     }
-    if let Ok(perimeters) = sepika_core::model::perimeter_slabs(&app.session.core.model) {
+    if let Ok(perimeters) = sepika_app::model::perimeter_slabs(&app.session.state().model) {
         for perimeter in perimeters {
             if !perimeter_visible_on_frame(&perimeter, filter) {
                 continue;
             }
             let Some(boundary) =
-                perimeter_boundary_with_coords(&app.session.core.model, &perimeter, coords3)
+                perimeter_boundary_with_coords(&app.session.state().model, &perimeter, coords3)
             else {
                 continue;
             };
@@ -288,15 +285,15 @@ pub(super) fn draw_slabs(
 }
 
 fn perimeter_visible_on_frame(
-    perimeter: &sepika_core::model::PerimeterSlab,
+    perimeter: &sepika_app::model::PerimeterSlab,
     filter: FrameFilter,
 ) -> bool {
     filter.shows(perimeter.beam)
 }
 
 fn perimeter_boundary_with_coords(
-    model: &sepika_core::Model,
-    perimeter: &sepika_core::model::PerimeterSlab,
+    model: &sepika_app::model::Model,
+    perimeter: &sepika_app::model::PerimeterSlab,
     coords3: &[[f64; 3]],
 ) -> Option<[[f64; 3]; 4]> {
     let beam = model.element(perimeter.beam)?;
@@ -334,7 +331,7 @@ fn perimeter_boundary_with_coords(
 /// 要素にならない壁版の輪郭・塗り。
 ///
 /// 壁版は入力なので、解析要素になるか否かにかかわらず図に出す。要素になる壁版
-/// （[`sepika_core::model::Model::wall_plate_becomes_element`]）は壁エレメントとして
+/// （[`sepika_app::model::Model::wall_plate_becomes_element`]）は壁エレメントとして
 /// 実線で描かれるため、ここでは描かない（同じ多角形の二重描画を避ける）。
 ///
 /// 対象は要素にならない壁版すべてで、間柱で分割された壁版・5 節点以上の壁領域内の
@@ -347,16 +344,16 @@ pub(super) fn draw_wall_plates(
     proj: &Projector,
     coords3: &[[f64; 3]],
 ) {
-    for plate in &app.session.core.model.wall_plates {
-        if app.session.core.model.wall_plate_becomes_element(plate) {
+    for plate in &app.session.state().model.wall_plates {
+        if app.session.state().model.wall_plate_becomes_element(plate) {
             continue;
         }
-        if !wall_plate_visible_on_frame(&app.session.core.model, plate, filter) {
+        if !wall_plate_visible_on_frame(&app.session.state().model, plate, filter) {
             continue;
         }
-        let Some(coords) = plate
-            .boundary_coords_with(&app.session.core.model, |n| coords3.get(n.index()).copied())
-        else {
+        let Some(coords) = plate.boundary_coords_with(&app.session.state().model, |n| {
+            coords3.get(n.index()).copied()
+        }) else {
             continue;
         };
         draw_load_plate_polygon(painter, &coords, proj, theme::DATA_BLUE, true);
@@ -367,7 +364,7 @@ pub(super) fn draw_wall_plates(
 ///
 /// 未設定＝警告色（版が無く荷重・剛性を過小評価し得る）、版なし＝灰色（明示的な
 /// 選択）、版あり＝緑（割当済み）。
-fn assignment_color<Id: Copy>(state: sepika_core::model::PlateAssignment<Id>) -> egui::Color32 {
+fn assignment_color<Id: Copy>(state: sepika_app::model::PlateAssignment<Id>) -> egui::Color32 {
     if state.is_unset() {
         theme::ERROR_RED
     } else if state.is_no_plate() {
@@ -413,7 +410,7 @@ pub(super) fn draw_assignment_regions(
     wall: bool,
     hover: Option<RegionPick>,
 ) {
-    let model = &app.session.core.model;
+    let model = &app.session.state().model;
     if floor {
         for region in &model.floor_assignment_regions.regions {
             let Some(coords) = model.floor_assignment_region_coords(region.id) else {
@@ -453,7 +450,7 @@ pub(super) fn draw_work_scope(
     include_wall: bool,
 ) {
     use crate::app::WorkScope;
-    let model = &app.session.core.model;
+    let model = &app.session.state().model;
     let scope = app.ui.scoped.work_scope;
     if include_floor {
         for region in &model.floor_regions {
@@ -505,10 +502,10 @@ pub(super) fn draw_anchor_marker_with_view(
     painter: &egui::Painter,
     app: &App,
     proj: &Projector,
-    anchor: sepika_core::model::SecondaryMemberAnchor,
+    anchor: sepika_app::model::SecondaryMemberAnchor,
 ) {
     if let Some(p) = super::displayed_anchor_point(
-        &app.session.core.model,
+        &app.session.state().model,
         anchor,
         view.view_mode == super::ViewMode::Shape,
     ) {
@@ -520,8 +517,8 @@ pub(super) fn draw_anchor_marker_with_view(
 
 /// 壁版が現在の構面表示に含まれるか（[`slab_visible_on_frame`] の壁版版）。
 pub(super) fn wall_plate_visible_on_frame(
-    model: &sepika_core::Model,
-    plate: &sepika_core::model::WallPlate,
+    model: &sepika_app::model::Model,
+    plate: &sepika_app::model::WallPlate,
     filter: FrameFilter,
 ) -> bool {
     filter.node_on.is_none()
@@ -531,8 +528,8 @@ pub(super) fn wall_plate_visible_on_frame(
 }
 
 fn slab_visible_on_frame(
-    model: &sepika_core::model::Model,
-    slab: &sepika_core::model::Slab,
+    model: &sepika_app::model::Model,
+    slab: &sepika_app::model::Slab,
     filter: FrameFilter,
 ) -> bool {
     filter.node_on.is_none()
@@ -547,7 +544,7 @@ fn slab_visible_on_frame(
 pub(super) fn draw_mode_rest_ghost(
     painter: &egui::Painter,
     app: &App,
-    model: &sepika_core::model::Model,
+    model: &sepika_app::model::Model,
     proj: &Projector,
     deform_scale: f64,
     pts_rest: &[egui::Pos2],
@@ -616,14 +613,14 @@ pub(super) fn draw_mode_rest_ghost(
     }
 
     if show_secondary {
-        for slab in &app.session.core.model.slabs {
-            if !slab_visible_on_frame(&app.session.core.model, slab, filter) {
+        for slab in &app.session.state().model.slabs {
+            if !slab_visible_on_frame(&app.session.state().model, slab, filter) {
                 continue;
             }
-            let Some(coords) = slab.surface_coords(&app.session.core.model) else {
+            let Some(coords) = slab.surface_coords(&app.session.state().model) else {
                 continue;
             };
-            let triangles = slab_fill_triangles(&app.session.core.model, slab);
+            let triangles = slab_fill_triangles(&app.session.state().model, slab);
             draw_triangulated_plate_polygon(
                 painter,
                 &coords,
@@ -633,13 +630,13 @@ pub(super) fn draw_mode_rest_ghost(
                 egui::Stroke::new(stroke_w, theme::translucent(theme::BEST_YELLOW, LINE_A)),
             );
         }
-        for plate in &app.session.core.model.wall_plates {
-            if app.session.core.model.wall_plate_becomes_element(plate)
-                || !wall_plate_visible_on_frame(&app.session.core.model, plate, filter)
+        for plate in &app.session.state().model.wall_plates {
+            if app.session.state().model.wall_plate_becomes_element(plate)
+                || !wall_plate_visible_on_frame(&app.session.state().model, plate, filter)
             {
                 continue;
             }
-            let Some(coords) = plate.boundary_coords(&app.session.core.model) else {
+            let Some(coords) = plate.boundary_coords(&app.session.state().model) else {
                 continue;
             };
             let poly: Option<Vec<_>> = coords
@@ -668,12 +665,12 @@ pub(super) fn draw_mode_rest_ghost(
         );
         for sm in app
             .session
-            .core
+            .state()
             .model
             .beams()
-            .chain(app.session.core.model.posts())
+            .chain(app.session.state().model.posts())
         {
-            let Some([n0, n1]) = super::secondary_end_node_indices(&app.session.core.model, sm)
+            let Some([n0, n1]) = super::secondary_end_node_indices(&app.session.state().model, sm)
             else {
                 continue;
             };

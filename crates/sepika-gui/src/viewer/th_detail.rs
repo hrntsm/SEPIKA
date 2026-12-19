@@ -8,12 +8,10 @@
 
 use crate::app::App;
 use crate::theme;
-use sepika_core::ids::ElemId;
-use sepika_core::model::ElementKind;
-use sepika_core::units::to_display::{force_kn, moment_kn_m};
-use sepika_solver::dynamic::timehistory::{
-    member_axis_endpoints, MemberAxisEndpoints, ThRecording,
-};
+use sepika_app::analysis::{member_axis_endpoints, MemberAxisEndpoints, ThRecording};
+use sepika_app::ids::ElemId;
+use sepika_app::model::ElementKind;
+use sepika_app::units::to_display::{force_kn, moment_kn_m};
 
 /// ループ表示の分類（要素種別による）。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -114,9 +112,9 @@ pub(crate) fn show_th_detail_window_at(ui: &egui::Ui, app: &mut App, view: &supe
 }
 
 /// `app.ui.view.th_detail_axis_z` は一時的にローカル変数へ取り出し、`ThRecording` の
-/// 借用（`app.session.core.scoped.results` 由来。フレーム数×要素数の内力を持つため複製すると重い）と
+/// 借用（`app.session.state().scoped.results` 由来。フレーム数×要素数の内力を持つため複製すると重い）と
 /// `app: &mut App` の同時使用を避け、最後にまとめて書き戻す
-/// （§実装内容2 のループ本体は `app.session.core.model`／`app.session.core.scoped.results` の共有参照のみで完結する）。
+/// （§実装内容2 のループ本体は `app.session.state().model`／`app.session.state().scoped.results` の共有参照のみで完結する）。
 fn draw_th_detail_content_at(
     ui: &mut egui::Ui,
     app: &mut App,
@@ -124,7 +122,7 @@ fn draw_th_detail_content_at(
     frame: usize,
     view: &super::ViewportState,
 ) {
-    if app.session.core.scoped.staleness.results_stale {
+    if app.session.state().scoped.staleness.results_stale {
         ui.colored_label(
             theme::WARN_TEXT,
             "⚠ モデルが編集されています。解析を再実行してください\
@@ -146,7 +144,7 @@ fn draw_th_detail_content_at(
         );
         return;
     }
-    let display = super::wall_expanded_view_model(&app.session.core.model);
+    let display = super::wall_expanded_view_model(&app.session.state().model);
     let Some(elem_idx) = display.elements.iter().position(|e| e.id == elem_id) else {
         ui.colored_label(theme::GRAY_600, "この部材はモデルから削除されています。");
         return;
@@ -270,7 +268,7 @@ fn draw_axial_loop(
 /// 梁・柱の M-θ ループ（i端・j端、強軸/弱軸切替可能）。
 ///
 /// `axis_z`（表示中の曲げ軸）は呼び出し側（`App::th_detail_axis_z`）が保持する
-/// 状態をローカル変数として受け渡す。`ThRecording` の借用（`app.session.core.scoped.results` 由来）と
+/// 状態をローカル変数として受け渡す。`ThRecording` の借用（`app.session.state().scoped.results` 由来）と
 /// `app: &mut App` の同時使用を避けるため、`App` そのものは受け取らない。
 fn draw_flexural_loop(
     ui: &mut egui::Ui,

@@ -289,7 +289,7 @@ impl FrameSpec {
         for (i, (&fl, offset)) in fls.iter().zip(&self.sl_offsets_mm).enumerate() {
             let sl = offset
                 .filter(|v| v.is_finite())
-                .map(|v| fl + v)
+                .map(|v| Story::structural_level_mm(fl, v))
                 .filter(|v| v.is_finite());
             let Some(sl) = sl else {
                 return Err(format!("階 {i}: FL・ΔSL・SL は有限な入力が必要です"));

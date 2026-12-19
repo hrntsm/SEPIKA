@@ -1,42 +1,34 @@
-//! 正弦減衰のサンプル地震波（外部波形ファイルなしで機能を試せる導線）。
+//! 地動加速度の方向割当と正弦減衰のサンプル地震波。
 
 use crate::settings::{AnalysisSettings, ThDir};
+use sepika_solver::dynamic::timehistory::GroundMotion;
 use sepika_solver::statics::analysis::SeismicDir;
 
-/// 方向 `dir` に加速度列 `accel` を割り当てた `GroundMotion` を組み立てる。
-/// Xy は同一波形を両方向へそのまま入れる。
-pub fn build_ground_motion(
-    dt: f64,
-    dir: ThDir,
-    accel: Vec<f64>,
-) -> sepika_solver::dynamic::timehistory::GroundMotion {
+/// 時間刻み [s] と加速度列 [mm/s²] を指定方向へ割り当てる。Xy は両方向へ同一波形を入れる。
+pub fn build_ground_motion(dt: f64, dir: ThDir, accel: Vec<f64>) -> GroundMotion {
     match dir {
-        ThDir::X => sepika_solver::dynamic::timehistory::GroundMotion {
+        ThDir::X => GroundMotion {
             dt,
             accel_x: accel,
             accel_y: None,
         },
-        ThDir::Y => {
-            let n = accel.len();
-            sepika_solver::dynamic::timehistory::GroundMotion {
-                dt,
-                accel_x: vec![0.0; n],
-                accel_y: Some(accel),
-            }
-        }
-        ThDir::Xy => sepika_solver::dynamic::timehistory::GroundMotion {
-            dt,
-            accel_x: accel.clone(),
-            accel_y: Some(accel),
-        },
+        ThDir::Y => build_xy_ground_motion(dt, [vec![0.0; accel.len()], accel]),
+        ThDir::Xy => build_xy_ground_motion(dt, [accel.clone(), accel]),
+    }
+}
+
+/// 時間刻み [s] が共通で点数が等しい X・Y の加速度列 [mm/s²] を順に受け取る。
+pub fn build_xy_ground_motion(dt: f64, [accel_x, accel_y]: [Vec<f64>; 2]) -> GroundMotion {
+    GroundMotion {
+        dt,
+        accel_x,
+        accel_y: Some(accel_y),
     }
 }
 
 /// 正弦減衰のサンプル地震波を `cfg` から組み立てる。
 /// 正の有限な継続時間・刻み `[s]` を要求し、ceil(duration/dt)+1 点を返す。
-pub fn sample_ground_motion(
-    cfg: &AnalysisSettings,
-) -> crate::JobResult<sepika_solver::dynamic::timehistory::GroundMotion> {
+pub fn sample_ground_motion(cfg: &AnalysisSettings) -> crate::JobResult<GroundMotion> {
     damped_sine_wave(
         cfg.th_duration,
         cfg.th_dt,
@@ -52,7 +44,7 @@ fn damped_sine_wave(
     period_s: f64,
     amplitude: f64,
     dir: ThDir,
-) -> crate::JobResult<sepika_solver::dynamic::timehistory::GroundMotion> {
+) -> crate::JobResult<GroundMotion> {
     let n = sample_point_count(duration_s, dt_s)?;
     let omega = std::f64::consts::TAU / period_s.max(1e-6);
     let accel = (0..n)
@@ -66,9 +58,7 @@ fn damped_sine_wave(
 
 /// 質点系時刻歴用の正弦減衰サンプル波。
 /// 正の有限な継続時間・刻み `[s]` を要求し、ceil(duration/dt)+1 点を返す。
-pub fn sample_lumped_ground_motion(
-    cfg: &AnalysisSettings,
-) -> crate::JobResult<sepika_solver::dynamic::timehistory::GroundMotion> {
+pub fn sample_lumped_ground_motion(cfg: &AnalysisSettings) -> crate::JobResult<GroundMotion> {
     let dir = match cfg.lumped_dir {
         SeismicDir::X => ThDir::X,
         SeismicDir::Y => ThDir::Y,
@@ -99,10 +89,7 @@ fn sample_point_count(duration_s: f64, dt_s: f64) -> crate::JobResult<usize> {
 
 /// 質点系時刻歴に渡す地動加速度列（加振方向の成分）。
 /// Y 加振で `accel_y` が無い波形はエラーにする。
-pub fn lumped_accel_from_wave(
-    wave: &sepika_solver::dynamic::timehistory::GroundMotion,
-    dir: SeismicDir,
-) -> Result<Vec<f64>, String> {
+pub fn lumped_accel_from_wave(wave: &GroundMotion, dir: SeismicDir) -> Result<Vec<f64>, String> {
     match dir {
         SeismicDir::X => Ok(wave.accel_x.clone()),
         SeismicDir::Y => wave.accel_y.clone().ok_or_else(|| {

@@ -9,8 +9,8 @@
 
 use super::{CameraState, Projector};
 use crate::theme;
-use sepika_core::frame::{Frame, FrameTarget};
-use sepika_core::model::{AxisGroupKind, Model};
+use sepika_app::geometry::{Frame, FrameTarget};
+use sepika_app::model::{AxisGroupKind, Model};
 
 /// 基準線の色（部材より沈めた細線）。
 fn grid_stroke() -> egui::Stroke {

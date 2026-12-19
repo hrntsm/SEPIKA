@@ -30,6 +30,11 @@ pub struct RcJointDsCheck {
 }
 
 impl RcJointDsCheck {
+    /// 接合部の面内せん断検定比。通し筋径の判定は含まない。
+    pub fn shear_ratio(&self) -> f64 {
+        self.demand_n / self.strength_n
+    }
+
     /// 接合部の面内せん断と通し筋径の両方を満たすか。
     pub fn passed(&self) -> bool {
         self.demand_n <= self.strength_n && self.diameter_failures.is_empty()

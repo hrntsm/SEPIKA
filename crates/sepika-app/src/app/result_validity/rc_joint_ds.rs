@@ -1,5 +1,6 @@
 use super::HoldingEvaluationInput;
 use crate::app::App;
+use sepika_core::units::to_display::force_kn;
 use sepika_design_jp::joint_wiring::{rc_joint_ds_checks, RcJointDsHistory, RC_JOINT_MIN_ALPHA};
 use sepika_job::holding::points::{holding_analysis_model, holding_point_at_wall_failure};
 use sepika_solver::nonlinear::pushover::{story_response::EvaluationPurpose, PushoverSign};
@@ -116,7 +117,7 @@ fn joint_result(check: &sepika_design_jp::joint_wiring::RcJointDsCheck) -> Strin
     let status = if check.passed() { "OK" } else { "NG" };
     let [top, bottom] = check.beams;
     let [top_step, bottom_step] = check.beam_yield_steps;
-    let [t, u] = check.tension_n.map(|n| n / 1000.0);
+    let [t, u] = check.tension_n.map(force_kn);
     let bars = if check.diameter_failures.is_empty() {
         "通し筋径 OK".into()
     } else {
@@ -129,11 +130,11 @@ fn joint_result(check: &sepika_design_jp::joint_wiring::RcJointDsCheck) -> Strin
          bj={:.1} mm、せん断耐力={:.3} kN、せん断検定比={:.4}。{}。{bars}",
         top.0,
         bottom.0,
-        check.column_shear_n / 1000.0,
-        check.demand_n / 1000.0,
+        force_kn(check.column_shear_n),
+        force_kn(check.demand_n),
         check.width_mm,
-        check.strength_n / 1000.0,
-        check.demand_n / check.strength_n,
+        force_kn(check.strength_n),
+        check.shear_ratio(),
         check.hoop,
     )
 }

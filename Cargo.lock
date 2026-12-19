@@ -4530,6 +4530,7 @@ dependencies = [
  "bincode",
  "insta",
  "rmp-serde",
+ "sepika-app",
  "sepika-core",
  "sepika-design-jp",
  "sepika-edit",
@@ -4537,6 +4538,7 @@ dependencies = [
  "sepika-io",
  "sepika-job",
  "sepika-load",
+ "sepika-section",
  "sepika-solver",
  "serde",
  "serde_json",
@@ -6501,6 +6503,7 @@ dependencies = [
  "anyhow",
  "serde",
  "serde_json",
+ "syn 2.0.118",
 ]
 
 [[package]]

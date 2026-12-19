@@ -1,47 +1,16 @@
 use super::*;
 use sepika_design_jp::secondary::story_columns::checked_story_columns;
 use sepika_design_jp::secondary::story_rigidity::validate_rigidity_node_ids;
-use sepika_solver::dynamic::lumped_mass::{bending_drifts, StoryBending, StoryIdentification};
+use sepika_solver::dynamic::lumped_mass::{
+    reduction::{
+        column_vertical_force_n, linear_bending_skeletons, story_bending_rigidity_n_mm2,
+        ColumnAxialResponse,
+    },
+    StoryBending, StoryIdentification,
+};
 
 fn bad(layer: &Layer, reason: impl std::fmt::Display) -> JobError {
     JobError::InvalidInput(format!("階 {}: {reason}", layer.name))
-}
-
-fn axial_at(
-    model: &Model,
-    res: &StaticOnce,
-    id: sepika_core::ids::ElemId,
-    upper: bool,
-) -> JobResult<f64> {
-    let elem = model
-        .element(id)
-        .ok_or_else(|| JobError::InvalidInput(format!("柱 {} がありません", id.0)))?;
-    let p0 = model.nodes[elem.nodes[0].index()].coord;
-    let p1 = model.nodes[elem.nodes[1].index()].coord;
-    let frame = LocalFrame::from_nodes(p0, p1, elem.local_axis.ref_vector)
-        .map_err(|e| JobError::InvalidInput(e.into()))?;
-    let forward = p1[2] > p0[2];
-    let force = res
-        .member_forces
-        .iter()
-        .find(|(key, _)| *key == id)
-        .and_then(|(_, f)| {
-            if upper == forward {
-                f.at.last()
-            } else {
-                f.at.first()
-            }
-        })
-        .ok_or_else(|| JobError::InvalidInput(format!("柱 {} の軸力がありません", id.0)))?
-        .1[0];
-    let n = force * frame.rot[0][2].abs();
-    if !n.is_finite() {
-        return Err(JobError::InvalidInput(format!(
-            "柱 {} の鉛直軸力が不正です: {}",
-            id.0, n
-        )));
-    }
-    Ok(n)
 }
 
 fn ei_values(model: &Model, res: &StaticOnce, dir: SeismicDir) -> JobResult<Vec<f64>> {
@@ -52,7 +21,7 @@ fn ei_values(model: &Model, res: &StaticOnce, dir: SeismicDir) -> JobResult<Vec<
             .iter()
             .flat_map(|c| c.segments.iter().copied())
             .collect();
-        for element in layer_elements(model, &layer)? {
+        for element in layer_elements(model, &layer) {
             if !model
                 .element_section(element)
                 .is_some_and(|s| s.frame_use == Some(sepika_core::model::FrameSectionUse::Column))
@@ -74,19 +43,7 @@ fn ei_values(model: &Model, res: &StaticOnce, dir: SeismicDir) -> JobResult<Vec<
                 return Err(bad(&layer,format!("柱 {} は上下階SLを結ぶ非分岐の柱として追跡できません（下端階未到達・中間分岐・複数階横断を確認してください）",element.id.0)));
             }
         }
-        if cols.is_empty() {
-            return Err(bad(&layer, "曲げ剛性を算定する柱がありません"));
-        }
-        let axis = if dir == SeismicDir::X { 0 } else { 1 };
-        let sign = if dir == SeismicDir::X { -1.0 } else { 1.0 };
-        let origin = cols
-            .iter()
-            .map(|c| model.nodes[c.top.index()].coord[axis])
-            .sum::<f64>()
-            / cols.len() as f64;
-        let mut mb = 0.0;
-        let mut mt = 0.0;
-        let mut work = 0.0;
+        let mut responses = Vec::with_capacity(cols.len());
         for c in cols {
             for id in &c.segments {
                 let e = model.element(*id).unwrap();
@@ -104,40 +61,33 @@ fn ei_values(model: &Model, res: &StaticOnce, dir: SeismicDir) -> JobResult<Vec<
                 .disp
                 .get(c.top.index())
                 .ok_or_else(|| bad(&layer, format!("柱 {} 上端変位がありません", c.top_elem.0)))?;
-            let nt = axial_at(model, res, c.segments[0], true).map_err(|e| bad(&layer, e))?;
-            let nb = axial_at(model, res, *c.segments.last().unwrap(), false)
-                .map_err(|e| bad(&layer, e))?;
-            let dz = ut[2] - ub[2];
-            if !dz.is_finite() {
+            let vertical_force_n = |id, upper| {
+                column_vertical_force_n(model, res, id, upper)
+                    .map_err(|e| bad(&layer, JobError::InvalidInput(e.to_string())))
+            };
+            let top_force_n = vertical_force_n(c.segments[0], true)?;
+            let bottom_force_n = vertical_force_n(*c.segments.last().unwrap(), false)?;
+            let elongation_mm = ut[2] - ub[2];
+            if !elongation_mm.is_finite() {
                 return Err(bad(
                     &layer,
                     format!("柱 {} の鉛直軸変形が不正です", c.top_elem.0),
                 ));
             }
-            mt += sign * nt * (model.nodes[c.top.index()].coord[axis] - origin);
-            mb += sign * nb * (model.nodes[c.bottom.index()].coord[axis] - origin);
-            work += 0.5 * (nb + nt) * dz;
+            let [xt, yt, _] = model.nodes[c.top.index()].coord;
+            let [xb, yb, _] = model.nodes[c.bottom.index()].coord;
+            responses.push(ColumnAxialResponse {
+                top_xy_mm: [xt, yt],
+                bottom_xy_mm: [xb, yb],
+                top_force_n,
+                bottom_force_n,
+                elongation_mm,
+            });
         }
-        let moment = 0.5 * (mb + mt);
-        let theta = work / moment;
-        let h = model.stories[layer.top.index()]
-            .sl_mm()
-            .zip(model.stories[layer.bottom.index()].sl_mm())
-            .map(|(t, b)| t - b)
-            .ok_or_else(|| bad(&layer, "構造階高が未設定です"))?;
-        let ei = h * moment / theta;
-        if !h.is_finite()
-            || h <= 0.0
-            || !moment.is_finite()
-            || moment == 0.0
-            || !work.is_finite()
-            || work <= 0.0
-            || !ei.is_finite()
-            || ei <= 0.0
-        {
-            return Err(bad(&layer,format!("{:?}方向の曲げ剛性を算定できません: h={} mm, Mb={} Nmm, Mt={} Nmm, ΣNΔuz={} Nmm, Δθ={} rad, EI={} Nmm²",dir,h,mb,mt,work,theta,ei)));
-        }
-        result.push(ei);
+        result.push(
+            story_bending_rigidity_n_mm2(&responses, layer.structural_height_mm, dir)
+                .map_err(|e| bad(&layer, e))?,
+        );
     }
     Ok(result)
 }
@@ -247,17 +197,8 @@ fn validate_scope(inp: &LumpedMassBuildInput<'_>) -> JobResult<()> {
     Ok(())
 }
 
-fn layer_elements<'a>(
-    model: &'a Model,
-    layer: &Layer,
-) -> JobResult<Vec<&'a sepika_core::model::ElementData>> {
-    let bottom = model.stories[layer.bottom.index()]
-        .sl_mm()
-        .ok_or_else(|| bad(layer, "下端SLが未設定です"))?;
-    let top = model.stories[layer.top.index()]
-        .sl_mm()
-        .ok_or_else(|| bad(layer, "上端SLが未設定です"))?;
-    let cut = 0.5 * (bottom + top);
+fn layer_elements<'a>(model: &'a Model, layer: &Layer) -> Vec<&'a sepika_core::model::ElementData> {
+    let cut = 0.5 * (layer.bottom_sl_mm + layer.top_sl_mm);
     let mut elements = Vec::new();
     for e in &model.elements {
         if e.kind == sepika_core::model::ElementKind::PanelZone {
@@ -283,61 +224,7 @@ fn layer_elements<'a>(
         }
         elements.push(e);
     }
-    Ok(elements)
-}
-
-pub(super) fn signed_shears(
-    model: &Model,
-    res: &StaticOnce,
-    dir: SeismicDir,
-) -> JobResult<Vec<f64>> {
-    super::story_shears(model, res, dir)
-}
-
-pub(super) fn step_drifts(
-    inp: &LumpedMassBuildInput<'_>,
-    dir: SeismicDir,
-    step: &sepika_solver::nonlinear::pushover::PushoverStep,
-    point: &sepika_solver::nonlinear::pushover::CapacityPoint,
-    base: &LumpedMassModel,
-) -> JobResult<Vec<f64>> {
-    if inp.dim == StickDim::Planar {
-        return Ok(point.story_drift.clone());
-    }
-    if step.floor_disp.len() != inp.model.stories.len() {
-        return Err(JobError::InvalidInput("3次元曲げせん断型に必要な増分解析の各階変位・ねじれ回転が不足しています。増分解析を再実行してください".into()));
-    }
-    let axis = usize::from(dir == SeismicDir::Y);
-    inp.model
-        .layers()
-        .iter()
-        .enumerate()
-        .map(|(i, layer)| {
-            let xy = base.spatial[i].rigidity_xy;
-            let displacement = |sid: sepika_core::ids::StoryId| -> JobResult<f64> {
-                let story = &inp.model.stories[sid.index()];
-                let nid = story_reference_node(inp.model, story).ok_or_else(|| {
-                    bad(
-                        layer,
-                        format!("階 {} の増分応答の代表節点がありません", story.name),
-                    )
-                })?;
-                let p = inp.model.nodes[nid.index()].coord;
-                let u = step.floor_disp[sid.index()];
-                if u.iter().any(|v| !v.is_finite()) {
-                    return Err(bad(
-                        layer,
-                        format!(
-                            "階 {} の増分変位・ねじれ回転が非有限です: {:?}",
-                            story.name, u
-                        ),
-                    ));
-                }
-                Ok(sepika_core::geom::rigid_floor_translation([p[0], p[1]], xy, u)[axis])
-            };
-            Ok(displacement(layer.top)? - displacement(layer.bottom)?)
-        })
-        .collect()
+    elements
 }
 
 fn skeletons(
@@ -347,26 +234,11 @@ fn skeletons(
     height: &[f64],
     base: &LumpedMassModel,
 ) -> JobResult<(Vec<StoryTrilinear>, Vec<StoryIdentification>)> {
-    let layers = inp.model.layers();
     let res = static_of(inp, dir)?;
     if !inp.nonlinear {
-        let q = signed_shears(inp.model, res, dir)?;
-        let db =
-            bending_drifts(height, ei, &q).map_err(|e| JobError::InvalidInput(e.to_string()))?;
-        let mut sk = Vec::new();
-        for (i, layer) in layers.iter().enumerate() {
-            let d = if inp.dim == StickDim::Spatial {
-                story_drift_at(inp.model, res, dir, layer, base.spatial[i].rigidity_xy)
-            } else {
-                story_drifts(inp.model, res, dir)[i]
-            };
-            let ds = d - db[i];
-            let k = q[i] / ds;
-            if !k.is_finite() || k <= 0.0 || q[i] * ds <= 0.0 {
-                return Err(bad(layer,format!("正のせん断剛性を算定できません: Q={} N, δ={} mm, δb={} mm, δs={} mm, Ks={} N/mm",q[i],d,db[i],ds,k)));
-            }
-            sk.push(StoryTrilinear::elastic(k));
-        }
+        let q = story_shears(inp.model, res, dir)?;
+        let sk = linear_bending_skeletons(inp.model, res, dir, base, height, ei, &q)
+            .map_err(|e| JobError::InvalidInput(e.to_string()))?;
         return Ok((sk, Vec::new()));
     }
     let fits = super::identification::fit(inp, dir, base, Some((ei, height)))?;
@@ -449,10 +321,8 @@ pub(super) fn build(inp: LumpedMassBuildInput<'_>) -> JobResult<LumpedMassModel>
     let layers = inp.model.layers();
     let mut heights = Vec::new();
     for (i, layer) in layers.iter().enumerate() {
-        let h = inp.model.stories[layer.top.index()].sl_mm().unwrap()
-            - inp.model.stories[layer.bottom.index()].sl_mm().unwrap();
-        lm.stories[i].height = h;
-        heights.push(h);
+        lm.stories[i].height = layer.structural_height_mm;
+        heights.push(layer.structural_height_mm);
         let dm = layer
             .dynamic_mass
             .ok_or_else(|| bad(layer, "動的物理質量がありません"))?;
@@ -510,6 +380,8 @@ mod tests {
     use super::*;
     use sepika_core::ids::{ElemId, NodeId, StoryId};
     use sepika_core::model::Constraint;
+    use sepika_solver::dynamic::lumped_mass::bending_drifts;
+    use sepika_solver::nonlinear::pushover::story_reference_node;
 
     fn input<'a>(m: &'a Model, r: &'a StaticOnce, dir: SeismicDir) -> LumpedMassBuildInput<'a> {
         LumpedMassBuildInput {
@@ -630,7 +502,7 @@ mod tests {
         let bending_model = build(inp).unwrap();
         inp.model_type = LumpedMassType::EquivalentShear;
         let shear_model = super::super::build_lumped_mass(inp).unwrap();
-        let q = signed_shears(&model, &res, SeismicDir::X).unwrap();
+        let q = story_shears(&model, &res, SeismicDir::X).unwrap();
         let d = story_drifts(&model, &res, SeismicDir::X);
         let mut matrix = vec![0.0; 16];
         for (i, story) in bending_model.stories.iter().enumerate() {
@@ -748,8 +620,8 @@ mod tests {
             spatial_input.res_y = Some(&eccentric_ey);
             spatial_input.dim = StickDim::Spatial;
             let spatial = build(spatial_input).unwrap();
-            let qref = signed_shears(&weakly_eccentric, reference, dir).unwrap();
-            let original_shears = signed_shears(&model, original, dir).unwrap();
+            let qref = story_shears(&weakly_eccentric, reference, dir).unwrap();
+            let original_shears = story_shears(&model, original, dir).unwrap();
             let ei = ei_values(&weakly_eccentric, reference, dir).unwrap();
             let db = bending_drifts(&[3000.0; 2], &ei, &qref).unwrap();
             for (i, layer) in weakly_eccentric.layers().iter().enumerate() {
@@ -894,7 +766,7 @@ mod tests {
                         near(ei, expected);
                     }
                     assert_eq!(
-                        signed_shears(&model, &res, dir).unwrap(),
+                        story_shears(&model, &res, dir).unwrap(),
                         vec![2000.0, 1000.0]
                     );
                     let lm = build(input(&model, &res, dir)).unwrap();
@@ -933,7 +805,7 @@ mod tests {
         spatial: bool,
     ) -> (PushoverResult, f64) {
         use sepika_solver::nonlinear::pushover::{CapacityPoint, PushoverStep, PushoverTarget};
-        let qel = signed_shears(model, res, dir).unwrap();
+        let qel = story_shears(model, res, dir).unwrap();
         let ei = ei_values(model, res, dir).unwrap();
         let db = bending_drifts(&[3000.0; 2], &ei, &qel).unwrap();
         let del = story_drifts(model, res, dir);
@@ -1190,7 +1062,7 @@ mod tests {
         panel.nodes = [NodeId(4), NodeId(0), NodeId(5)].into_iter().collect();
         model.elements.push(panel);
         assert_eq!(
-            signed_shears(&model, &res, SeismicDir::X).unwrap(),
+            story_shears(&model, &res, SeismicDir::X).unwrap(),
             vec![2000.0, 1000.0]
         );
         let lm = build(input(&model, &res, SeismicDir::X)).unwrap();

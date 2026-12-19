@@ -3,7 +3,7 @@
 //! 固定済みの成分にはばね記号を描かず、並進固定を矢印、回転固定を円弧で表す。
 
 use crate::theme;
-use sepika_core::dof::{Dof, Dof6Mask};
+use sepika_app::model::{Dof, Dof6Mask};
 
 use super::Projector;
 

@@ -54,6 +54,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_gui::viewer::modeling`（`crates/sepika-gui/src/viewer/modeling.rs`）、`sepika_gui::viewer::controls::view_controls`（`crates/sepika-gui/src/viewer/controls.rs`）。
+**実装参照**：`sepika_core::panel_zone::panel_face_distances_at`（`crates/sepika-core/src/panel_zone.rs`）、`sepika_gui::viewer::modeling`（`crates/sepika-gui/src/viewer/modeling.rs`）、`sepika_gui::viewer::controls::view_controls`（`crates/sepika-gui/src/viewer/controls.rs`）。
 
 </div>

@@ -10,18 +10,13 @@
 //!
 use crate::app::App;
 use crate::theme;
+use crate::viewer::mn_draw;
 use crate::viewer::CameraState;
-use sepika_core::error::RebarGeometryError;
-use sepika_core::section_shape::SectionShape;
-use sepika_core::units::to_display::{force_kn, moment_kn_m};
-use sepika_section::mn_surface::{
-    initial_lp_mm, MThetaCurves, MnComparison, StrengthParams, YieldModelKind,
-};
-
-/// 曲面の格子解像度（経線方向・周方向）。
-use crate::viewer::mn_draw::{self, N_ALPHA, N_BETA};
-/// スライス曲線の分割数。
-const SLICE_PTS: usize = 64;
+use sepika_app::analysis::{MThetaCurves, MnSurface, StrengthParams, YieldModelKind};
+use sepika_app::diagram_view::{MnCache, MnCurves, MnPlotMode};
+use sepika_app::model::RebarGeometryError;
+use sepika_app::model::SectionShape;
+use sepika_app::units::to_display::{force_kn, moment_kn_m, rotation_mrad};
 
 /// モデル化手法ごとの表示色。
 fn model_color(kind: YieldModelKind) -> egui::Color32 {
@@ -29,15 +24,6 @@ fn model_color(kind: YieldModelKind) -> egui::Color32 {
         YieldModelKind::SimpleSpring | YieldModelKind::SteelCoupledSpring => theme::PARETO_RED,
         YieldModelKind::MultiFiber => theme::DATA_BLUE,
     }
-}
-
-// 同じ添字の断面が編集・置換されるため、形状も照合する。
-struct MnCache {
-    section_idx: usize,
-    shape: SectionShape,
-    strength: StrengthParams,
-    comparison: MnComparison,
-    m_theta: Option<(MThetaKey, MThetaCurves)>,
 }
 
 /// 下段2Dプロットの表示モード。
@@ -50,20 +36,12 @@ pub enum SlicePlotMode {
     MTheta,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct MThetaKey {
-    n_target: f64,
-    lp: f64,
-    span: f64,
-    bend_dir_z: bool,
-}
-
 /// M-N 相関曲面ビューの状態。
 ///
 /// 断面の添字とその断面の曲面キャッシュを持つため、`App` では
 /// `ui.scoped`（`UiModelScoped`）が保持する。モデルを差し替えると捨てられる。
 pub struct MnViewState {
-    /// `app.session.core.model.sections` のインデックス
+    /// `app.session.state().model.sections` のインデックス
     pub section_idx: usize,
     pub strength: StrengthParams,
     pub show_simple: bool,
@@ -106,14 +84,14 @@ impl Default for MnViewState {
 
 /// エントリポイント: 左に操作パネル、右に可視化領域（3D + 2Dスライス）。
 pub fn mn_surface_panel(ui: &mut egui::Ui, app: &mut App) {
-    if app.session.core.model.sections.is_empty() {
+    if app.session.state().model.sections.is_empty() {
         ui.colored_label(
             theme::UI_MUTED,
             "断面が定義されていません。モデルタブの「断面」で断面を追加してください。",
         );
         return;
     }
-    if app.ui.scoped.mn_view.section_idx >= app.session.core.model.sections.len() {
+    if app.ui.scoped.mn_view.section_idx >= app.session.state().model.sections.len() {
         app.ui.scoped.mn_view.section_idx = 0;
     }
 
@@ -141,7 +119,7 @@ fn control_panel(ui: &mut egui::Ui, app: &mut App) {
     ui.strong("断面");
     let selected_text = app
         .session
-        .core
+        .state()
         .model
         .sections
         .get(app.ui.scoped.mn_view.section_idx)
@@ -150,14 +128,14 @@ fn control_panel(ui: &mut egui::Ui, app: &mut App) {
     egui::ComboBox::from_id_salt("mn_view_section")
         .selected_text(selected_text)
         .show_ui(ui, |ui| {
-            for (i, sec) in app.session.core.model.sections.iter().enumerate() {
+            for (i, sec) in app.session.state().model.sections.iter().enumerate() {
                 ui.selectable_value(&mut app.ui.scoped.mn_view.section_idx, i, &sec.name);
             }
         });
 
     let shape = app
         .session
-        .core
+        .state()
         .model
         .sections
         .get(app.ui.scoped.mn_view.section_idx)
@@ -284,7 +262,7 @@ fn control_panel(ui: &mut egui::Ui, app: &mut App) {
             return;
         }
         if let Some(cache) = &app.ui.scoped.mn_view.cache {
-            summary_table(ui, &cache.comparison);
+            summary_table(ui, cache.surfaces());
         }
         if app.ui.scoped.mn_view.slice_mode == SlicePlotMode::MTheta {
             ui.add_space(4.0);
@@ -302,7 +280,7 @@ fn control_panel(ui: &mut egui::Ui, app: &mut App) {
 }
 
 /// 各モデルの Nc/Nt/Mpy/Mpz を並べた数値サマリ表。
-fn summary_table(ui: &mut egui::Ui, cache: &MnComparison) {
+fn summary_table(ui: &mut egui::Ui, surfaces: [&MnSurface; 2]) {
     egui::Grid::new("mn_view_summary")
         .num_columns(5)
         .striped(true)
@@ -314,7 +292,7 @@ fn summary_table(ui: &mut egui::Ui, cache: &MnComparison) {
             ui.strong("Mpz[kN·m]");
             ui.end_row();
 
-            for surf in [&cache.simple, &cache.fiber] {
+            for surf in surfaces {
                 ui.colored_label(model_color(surf.kind), surf.kind.label());
                 ui.label(format!("{:.1}", force_kn(surf.n_comp)));
                 ui.label(format!("{:.1}", force_kn(surf.n_tens)));
@@ -330,36 +308,20 @@ fn ensure_cache(
     section_idx: usize,
     shape: &SectionShape,
 ) -> Result<(), RebarGeometryError> {
-    let same_section = state
-        .cache
-        .as_ref()
-        .is_some_and(|c| c.section_idx == section_idx && &c.shape == shape);
-    if !same_section {
-        state.lp = initial_lp_mm(shape);
-    } else if state
-        .cache
-        .as_ref()
-        .is_some_and(|c| c.strength == state.strength)
-    {
-        return Ok(());
-    }
-    state.cache = None;
-    let comparison = MnComparison::new(shape, &state.strength, N_ALPHA, N_BETA)?;
-    state.cache = Some(MnCache {
+    MnCache::prepare(
+        &mut state.cache,
         section_idx,
-        shape: shape.clone(),
-        strength: state.strength,
-        comparison,
-        m_theta: None,
-    });
-    Ok(())
+        shape,
+        state.strength,
+        &mut state.lp,
+    )
 }
 
 /// 右ペイン: 断面が未選択・形状未定義の場合は案内、それ以外は 3D + 2D を描画する。
 fn visualization(ui: &mut egui::Ui, app: &mut App) {
     let Some(sec) = app
         .session
-        .core
+        .state()
         .model
         .sections
         .get(app.ui.scoped.mn_view.section_idx)
@@ -391,7 +353,15 @@ fn visualization(ui: &mut egui::Ui, app: &mut App) {
         app.ui.scoped.mn_view.show_simple,
         app.ui.scoped.mn_view.show_fiber,
     ];
-    let n_target = cache.comparison.axial_force_n(n_ratio);
+    let mode = match app.ui.scoped.mn_view.slice_mode {
+        SlicePlotMode::MyMz => MnPlotMode::Slice { show },
+        SlicePlotMode::MTheta => MnPlotMode::Backbone {
+            lp_mm: app.ui.scoped.mn_view.lp,
+            span_mm: app.ui.scoped.mn_view.span,
+            bend_dir_z: app.ui.scoped.mn_view.bend_dir_z,
+        },
+    };
+    let plot = cache.plot(n_ratio, mode);
 
     let total_h = ui.available_height();
     let (rect, response) = ui.allocate_exact_size(
@@ -402,36 +372,14 @@ fn visualization(ui: &mut egui::Ui, app: &mut App) {
     let mut cam = app.ui.scoped.mn_view.camera.clone();
     cam.apply_pointer_input(ui, &response, true, true);
 
-    draw_3d(ui, &rect, &cam, &cache.comparison, show, n_target);
+    draw_3d(ui, &rect, &cam, plot.surfaces, show, plot.axial_force_n);
     app.ui.scoped.mn_view.camera = cam;
 
     ui.separator();
 
-    match app.ui.scoped.mn_view.slice_mode {
-        SlicePlotMode::MyMz => draw_slice_plot(ui, &cache.comparison, show, n_target),
-        SlicePlotMode::MTheta => {
-            let key = MThetaKey {
-                n_target,
-                lp: app.ui.scoped.mn_view.lp,
-                span: app.ui.scoped.mn_view.span,
-                bend_dir_z: app.ui.scoped.mn_view.bend_dir_z,
-            };
-            if cache
-                .m_theta
-                .as_ref()
-                .is_none_or(|(saved, _)| *saved != key)
-            {
-                cache.m_theta = Some((
-                    key,
-                    cache
-                        .comparison
-                        .m_theta(n_target, key.span, key.lp, key.bend_dir_z),
-                ));
-            }
-            if let Some((_, data)) = &cache.m_theta {
-                draw_m_theta_plot(ui, data, show);
-            }
-        }
+    match plot.curves {
+        MnCurves::Slice(curves) => draw_slice_plot(ui, curves),
+        MnCurves::Backbone(data) => draw_m_theta_plot(ui, data, show),
     }
 }
 
@@ -440,21 +388,21 @@ fn draw_3d(
     ui: &mut egui::Ui,
     rect: &egui::Rect,
     cam: &CameraState,
-    cache: &MnComparison,
+    [simple, fiber]: [&MnSurface; 2],
     show: [bool; 2],
     n_target: f64,
 ) {
     let painter = ui.painter_at(*rect);
     painter.rect_filled(*rect, 0.0, theme::VIEW_BG);
 
-    let refs = mn_draw::surface_refs(&cache.fiber);
+    let refs = mn_draw::surface_refs(fiber);
     let view = mn_draw::MnView::new(rect, cam);
 
     mn_draw::draw_axes(&painter, &view);
 
     for (visible, surf, kind) in [
-        (show[0], &cache.simple, YieldModelKind::SimpleSpring),
-        (show[1], &cache.fiber, YieldModelKind::MultiFiber),
+        (show[0], simple, YieldModelKind::SimpleSpring),
+        (show[1], fiber, YieldModelKind::MultiFiber),
     ] {
         if visible {
             mn_draw::draw_wireframe(&painter, surf, refs, &view, model_color(kind), 180);
@@ -493,7 +441,7 @@ fn draw_slice_plane(
 }
 
 /// 2D スライスプロット（My–Mz 相関曲線、egui_plot）を描く。
-fn draw_slice_plot(ui: &mut egui::Ui, cache: &MnComparison, show: [bool; 2], n_target: f64) {
+fn draw_slice_plot(ui: &mut egui::Ui, [simple, fiber]: [Vec<[f64; 2]>; 2]) {
     let height = ui.available_height();
     egui_plot::Plot::new("mn_slice")
         .data_aspect(1.0)
@@ -502,36 +450,12 @@ fn draw_slice_plot(ui: &mut egui::Ui, cache: &MnComparison, show: [bool; 2], n_t
         .legend(egui_plot::Legend::default())
         .height(height)
         .show(ui, |plot_ui| {
-            if show[0] {
-                if let Some([my, mz]) = cache.simple_limits(n_target) {
-                    let [my, mz] = [my, mz].map(moment_kn_m);
-                    let pts: Vec<[f64; 2]> = (0..=SLICE_PTS)
-                        .map(|k| {
-                            let th = 2.0 * std::f64::consts::PI * k as f64 / SLICE_PTS as f64;
-                            [my * th.cos(), mz * th.sin()]
-                        })
-                        .collect();
-                    plot_ui.line(
-                        egui_plot::Line::new(
-                            YieldModelKind::SimpleSpring.label(),
-                            egui_plot::PlotPoints::from(pts),
-                        )
-                        .color(model_color(YieldModelKind::SimpleSpring))
-                        .width(2.0_f32),
-                    );
-                }
-            }
-            if show[1] {
-                plot_slice_curve(
-                    plot_ui,
-                    cache.fiber_slice(n_target, SLICE_PTS),
-                    YieldModelKind::MultiFiber,
-                );
-            }
+            plot_slice_curve(plot_ui, simple, YieldModelKind::SimpleSpring);
+            plot_slice_curve(plot_ui, fiber, YieldModelKind::MultiFiber);
         });
 }
 
-/// 軸力一定でのファイバ集合の My-Mz 相関曲線を Line として描く。
+/// 軸力一定での My-Mz 相関曲線を Line として描く。
 fn plot_slice_curve(plot_ui: &mut egui_plot::PlotUi<'_>, pts: Vec<[f64; 2]>, kind: YieldModelKind) {
     if pts.is_empty() {
         return;
@@ -580,7 +504,7 @@ fn plot_m_theta_line(plot_ui: &mut egui_plot::PlotUi<'_>, pts: &[[f64; 2]], kind
     }
     let xy: Vec<[f64; 2]> = pts
         .iter()
-        .map(|p| [p[0] * 1e3, moment_kn_m(p[1])])
+        .map(|p| [rotation_mrad(p[0]), moment_kn_m(p[1])])
         .collect();
     plot_ui.line(
         egui_plot::Line::new(kind.label(), egui_plot::PlotPoints::from(xy))
@@ -669,12 +593,7 @@ mod tests {
         ensure_cache(&mut state, 0, &rc_rect(400.0, 600.0)).expect("配筋は妥当");
         // 軸圧縮耐力はコンクリート断面積で決まるので、せいを増やせば必ず増える
         // （軸引張耐力は主筋量だけで決まるため、この検証には使えない）。
-        let n_comp_before = state
-            .cache
-            .as_ref()
-            .expect("初回で作られる")
-            .comparison
-            .fiber
+        let n_comp_before = state.cache.as_ref().expect("初回で作られる").surfaces()[1]
             .n_comp
             .abs();
         assert!(
@@ -684,9 +603,13 @@ mod tests {
 
         ensure_cache(&mut state, 0, &rc_rect(400.0, 900.0)).expect("配筋は妥当");
         let cache = state.cache.as_ref().expect("作り直される");
-        assert_eq!(cache.shape, rc_rect(400.0, 900.0), "新しい形状で持ち直す");
+        assert_eq!(
+            cache.shape(),
+            &rc_rect(400.0, 900.0),
+            "新しい形状で持ち直す"
+        );
         assert!(
-            cache.comparison.fiber.n_comp.abs() > n_comp_before,
+            cache.surfaces()[1].n_comp.abs() > n_comp_before,
             "断面せいを増やせばコンクリート断面積が増え、軸圧縮耐力も増える\
              （前の断面の曲面が残っていない）"
         );

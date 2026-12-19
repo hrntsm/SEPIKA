@@ -2,16 +2,12 @@
 
 use crate::app::{member_kind_label, App};
 use crate::table_util::Col;
-use sepika_core::units::to_display::{force_kn, moment_kn_m};
-use sepika_design_jp::ultimate::UltimateDemandMode;
+use sepika_app::design::UltimateDemandMode;
+use sepika_app::units::to_display::{force_kn, moment_kn_m};
 
 /// 余裕度セルの色（1.0 未満＝せん断先行で NG を赤系に）。
 fn margin_color(margin: f64) -> egui::Color32 {
-    if margin.is_finite() {
-        crate::theme::status_color(if margin > 1e-9 { 1.0 / margin } else { 9.9 })
-    } else {
-        crate::theme::GOOD_GREEN
-    }
+    crate::theme::band_color(sepika_app::check_view::RatioBand::for_margin(margin))
 }
 
 fn bond_margin_cell(margin: f64, partial: bool, enabled: bool) -> (String, egui::Color32) {
@@ -66,10 +62,10 @@ fn bond_length_cell(
 
 fn demand_source_note(app: &App) -> Result<String, String> {
     app.ultimate_demand_by_elem()?;
-    if !app.session.core.ultimate_use_pushover {
+    if !app.session.state().ultimate_use_pushover {
         return Ok("静的重力参照: N/M/QL は保存長期組合せの応力。両端ヒンジ略算は全体の保有水平耐力判定を完了しません".into());
     }
-    let direction = app.session.core.scoped.pushover_view_dir;
+    let direction = app.session.state().scoped.pushover_view_dir;
     let point = app
         .pushover_for(direction)
         .and_then(|run| run.capacity_evaluation.as_ref())
@@ -85,42 +81,28 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
          確定総応答による軸終局照査は矩形柱・充実円形柱が対象です。大地震時の付着はRC規準16条の独立照査です。",
     );
     ui.add_space(4.0);
-    let mut selection = app.session.core.model.ultimate_gravity_combination;
+    let mut selection = app.session.state().model.ultimate_gravity_combination;
     egui::ComboBox::from_id_salt("ultimate_gravity_combination")
         .selected_text(
             selection
-                .and_then(|i| app.session.core.model.combinations.get(i))
+                .and_then(|i| app.session.state().model.combinations.get(i))
                 .map(|c| c.name.as_str())
                 .unwrap_or("長期架構用組合せを選択"),
         )
         .show_ui(ui, |ui| {
             ui.selectable_value(&mut selection, None, "未指定（未検定）");
-            for (index, combo) in app.session.core.model.combinations.iter().enumerate() {
+            for (index, combo) in app.session.state().model.combinations.iter().enumerate() {
                 ui.selectable_value(&mut selection, Some(index), &combo.name);
             }
         });
-    if selection != app.session.core.model.ultimate_gravity_combination {
-        app.apply_model_edit(Box::new(sepika_edit::SetUltimateGravityCombination {
+    if selection != app.session.state().model.ultimate_gravity_combination {
+        app.apply_model_edit(Box::new(sepika_app::edit::SetUltimateGravityCombination {
             index: selection,
         }));
     }
-    if let Ok(terms) =
-        sepika_design_jp::design_load::ultimate_gravity_terms(&app.session.core.model)
-    {
+    if let Ok(terms) = app.session.ultimate_gravity_sources() {
         let sources = terms
-            .iter()
-            .map(|(id, factor)| {
-                let name = app
-                    .session
-                    .core
-                    .model
-                    .load_cases
-                    .iter()
-                    .find(|case| case.id == *id)
-                    .map(|case| case.name.as_str())
-                    .unwrap_or("不明");
-                format!("{factor} × {name} (case {})", id.0)
-            })
+            .map(|(id, name, factor)| format!("{factor} × {name} (case {})", id.0))
             .collect::<Vec<_>>()
             .join(" + ");
         ui.label(format!("長期架構用: {sources}"));
@@ -128,7 +110,7 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
     ui.horizontal(|ui| {
         ui.label("上限強度倍率:");
         ui.add(
-            egui::DragValue::new(&mut app.session.core.ultimate_upper_factor)
+            egui::DragValue::new(app.session.ultimate_upper_factor_mut())
                 .speed(0.05)
                 .range(0.1..=2.0)
                 .fixed_decimals(2),
@@ -137,17 +119,17 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
     });
     ui.horizontal(|ui| {
         ui.checkbox(
-            &mut app.session.core.ultimate_include_bond,
+            app.session.ultimate_include_bond_mut(),
             "大地震時の付着を照査",
         )
         .on_hover_text("付着長さや補強条件などを通常の解析結果からは決定できません。");
     });
     ui.horizontal(|ui| {
-            ui.checkbox(&mut app.session.core.ultimate_biaxial_shear, "柱の弱軸単独せん断も検定")
+            ui.checkbox(app.session.ultimate_biaxial_shear_mut(), "柱の弱軸単独せん断も検定")
                 .on_hover_text(
                     "増分解析の確定総応答で、柱の弱軸単独のせん断余裕度も算定します。二軸同時作用は未算定です。",
                 );
-            ui.checkbox(&mut app.session.core.ultimate_biaxial_bending, "柱を2軸曲げで検定")
+            ui.checkbox(app.session.ultimate_biaxial_bending_mut(), "柱を2軸曲げで検定")
                 .on_hover_text(
                     "RC 柱の曲げ余裕度を 2 軸曲げ 1/((Mmx/Mux)²+(Mmy/Muy)²)^(1/2) として検定します\
                  （採用応力）。需要曲げは応答（増分解析／静的）の値を用います。",
@@ -155,14 +137,14 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
         });
     ui.horizontal(|ui| {
         ui.checkbox(
-            &mut app.session.core.ultimate_use_pushover,
+            app.session.ultimate_use_pushover_mut(),
             "設計用応力を増分解析応答から反映",
         )
         .on_hover_text(
             "総せん断力・需要曲げ・軸力を、明示した採用stepの\
              確定総応答から直接反映します。不足時は未検定です。",
         );
-        if app.session.core.ultimate_use_pushover {
+        if app.session.state().ultimate_use_pushover {
             let has_po = app.ultimate_demand_by_elem().is_ok();
             if has_po {
                 ui.colored_label(crate::theme::GOOD_GREEN, "● 応答反映中");
@@ -175,8 +157,8 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
     ui.label(
         demand_source_note(app).unwrap_or_else(|reason| format!("需要由来は未検定: {reason}")),
     );
-    ui.label(sepika_design_jp::MEMBER_TORSION_CHECK_SCOPE);
-    ui.label(if app.session.core.ultimate_use_pushover {
+    ui.label(sepika_app::design::MEMBER_TORSION_CHECK_SCOPE);
+    ui.label(if app.session.state().ultimate_use_pushover {
         "終局せん断には、採用ステップの危険断面フェース間の確定内力が必要です。保存応答に記録がなければ増分解析を再実行して採用ステップを指定してください。"
     } else {
         "静的・両端ヒンジ略算では終局せん断は未算定です。算定には増分解析の確定総応答を指定してください。"
@@ -195,14 +177,7 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
             }
         }
         Ok(checks) => {
-            let unchecked = checks
-                .iter()
-                .filter(|c| c.unchecked_reason.is_some())
-                .count();
-            let ng = checks
-                .iter()
-                .filter(|c| !c.ok && c.unchecked_reason.is_none())
-                .count();
+            let (unchecked, ng) = sepika_app::design::UltimateCheck::counts(&checks);
             ui.horizontal(|ui| {
                 ui.label(format!("対象部材 {} 本", checks.len()));
                 if ng > 0 {
@@ -223,15 +198,15 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
             });
             ui.add_space(4.0);
 
-            let include_bond = app.session.core.ultimate_include_bond;
-            let dir = app.session.core.scoped.pushover_view_dir;
-            let sign = app.session.core.analysis_cfg.push_sign;
+            let include_bond = app.session.state().ultimate_include_bond;
+            let dir = app.session.state().scoped.pushover_view_dir;
+            let sign = app.session.state().analysis_cfg.push_sign;
             let bonds = app.rc_bond_adoptions(dir, sign);
             ui.label(format!(
                 "付着による設計採用の制約は {dir:?}軸 {} の結果です。",
                 sign.label()
             ));
-            let mode = if app.session.core.ultimate_use_pushover {
+            let mode = if app.session.state().ultimate_use_pushover {
                 UltimateDemandMode::ConfirmedTotal
             } else {
                 UltimateDemandMode::StaticHinge
@@ -292,7 +267,7 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
                     };
                     row.col(|ui| {
                         let value = format_capacity(moment_kn_m(c.mu));
-                        if c.kind == sepika_design_jp::MemberKind::Girder {
+                        if c.kind == sepika_app::design::MemberKind::Girder {
                             let value = if c.mu.is_finite() {
                                 format!("{value}（参考）")
                             } else {

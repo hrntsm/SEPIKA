@@ -483,7 +483,7 @@ mod tests {
             "effective_area": 28_000_000.0
         });
         let packed = rmp_serde::to_vec_named(&stored).unwrap();
-        let row: sepika_job::preparation_result::PrepMemberStiffnessRow =
+        let mut row: sepika_job::preparation_result::PrepMemberStiffnessRow =
             rmp_serde::from_slice(&packed).unwrap();
         assert_eq!(row.elem, ElemId(7));
         assert_eq!(row.wall_girder_axial_factor, 100.0);
@@ -491,6 +491,12 @@ mod tests {
         assert_eq!(row.effective_inertia, Some(1_140_000_000_000.0));
         assert_eq!(row.inertia_label(), "Iy");
         assert!(!row.wall_composite);
+        assert_eq!(row.inertia_ratio(), Some(100.0));
+        row.effective_inertia = None;
+        assert_eq!(row.inertia_ratio(), None);
+        row.effective_inertia = Some(10.0);
+        row.section_inertia = 0.0;
+        assert_eq!(row.inertia_ratio(), None);
     }
 
     #[test]

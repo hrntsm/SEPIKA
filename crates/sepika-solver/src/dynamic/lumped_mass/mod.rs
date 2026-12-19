@@ -6,6 +6,7 @@ mod bending;
 mod eigen;
 mod identification;
 mod model;
+pub mod reduction;
 mod spatial;
 mod time_history;
 
