@@ -8,7 +8,7 @@ use sepika_job::static_analysis::{
 fn store_combination(
     bundle: &mut ResultsBundle,
     model: &sepika_core::model::Model,
-    res: StoredCombination,
+    mut res: StoredCombination,
     input: std::sync::Arc<Vec<u8>>,
     reference: crate::app::references::InputReference,
 ) -> Option<usize> {
@@ -17,7 +17,8 @@ fn store_combination(
         return None;
     };
     bundle.record_scoped_input(ResultInputKey::Combo(id), input, reference);
-    let label = crate::app::combination_label(model, combo).into_owned();
+    let mut label = combo.name.clone();
+    res.update_label(&mut label, crate::app::combination_label(model, combo));
     let pos = match bundle.combos.iter().position(|(_, c)| c.id == id) {
         Some(pos) => {
             bundle.combos[pos] = (label, res);
@@ -109,20 +110,15 @@ impl App {
         let bundle = self.core.scoped.results.as_mut().unwrap();
         for (row, input) in rows {
             let key = ResultInputKey::Combo(row.id);
-            if bundle
-                .unique_input(&key)
-                .is_ok_and(|previous| **previous == *input)
-                && bundle
-                    .recorded_combination(row.id)
-                    .is_ok_and(|(_, old)| old.terms == row.terms)
-            {
+            if let Some(index) = bundle.recorded_combination_index(row.id).ok().filter(|&i| {
+                bundle.combos[i].1.terms == row.terms
+                    && bundle
+                        .unique_input(&key)
+                        .is_ok_and(|previous| **previous == *input)
+            }) {
                 let combo = sepika_core::load_combo::combination(&self.core.model, row.id).unwrap();
-                let (name, _) = bundle
-                    .combos
-                    .iter_mut()
-                    .find(|(_, old)| old.id == row.id)
-                    .unwrap();
-                *name = crate::app::combination_label(&self.core.model, combo).into_owned();
+                let (name, stored) = &mut bundle.combos[index];
+                stored.update_label(name, crate::app::combination_label(&self.core.model, combo));
                 continue;
             }
             store_combination(bundle, &self.core.model, row, input, reference.clone());

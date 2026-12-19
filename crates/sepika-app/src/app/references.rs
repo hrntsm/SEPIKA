@@ -1081,9 +1081,9 @@ impl App {
 impl super::ResultsBundle {
     fn reference_digest(&self, key: &ResultInputKey, bytes: &[u8]) -> Result<String, String> {
         if let ResultInputKey::Combo(id) = key {
-            let (_, combo) = self.recorded_combination(*id)?;
+            let (name, combo) = self.recorded_combination(*id)?;
             Ok(digest(
-                &bincode::serialize(&(digest(bytes), id, &combo.terms))
+                &bincode::serialize(&(digest(bytes), id, name, &combo.terms))
                     .map_err(|e| e.to_string())?,
             ))
         } else {

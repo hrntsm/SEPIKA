@@ -237,7 +237,7 @@ pub(super) fn decode_bundle_input(
                     .combinations
                     .push(sepika_core::model::LoadCombination {
                         id: *id,
-                        name: name.clone(),
+                        name: name.to_owned(),
                         terms,
                         display_only: false,
                     });

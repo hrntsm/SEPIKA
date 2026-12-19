@@ -384,6 +384,9 @@ mod tests {
         assert_eq!(b.combos.len(), 4);
         assert_eq!(b.check_name(Some(1)), "地震（ID 1）");
         assert_eq!(b.check_name(Some(3)), "地震（ID 3）");
+        let key = ResultInputKey::Combo(app.core.model.combinations[1].id);
+        let (_, recorded) = app.calculation_snapshot(&key).unwrap();
+        assert_eq!(recorded.combinations[0].name, "地震");
         assert_eq!(
             b.design_load_terms(&app.core.model, Some(1))[2],
             (LoadCaseId(1), 1.0)
@@ -407,6 +410,56 @@ mod tests {
             app.current_design_results().unwrap().detail_key(),
             Some(StaticKey::Combo(0))
         );
+    }
+
+    #[test]
+    fn recorded_static_name_survives_display_renames_and_reopening() {
+        use references::ReferenceTarget;
+
+        let mut app = portal();
+        app.run_static_all();
+        let id = app.core.model.combinations[1].id;
+        let key = ResultInputKey::Combo(id);
+        let reference = app
+            .recorded_target_result_reference(
+                key.clone(),
+                ReferenceTarget::Node(app.core.model.nodes[0].id),
+                Default::default(),
+            )
+            .unwrap();
+        app.pin_result_reference(reference);
+        let check = |app: &App, label: &str| {
+            let bundle = app.core.scoped.results.as_ref().unwrap();
+            assert_eq!(bundle.combos[1].0, label);
+            let fixed = &app.core.scoped.references.fixed_results[0];
+            let input = app.recorded_result_input(fixed).unwrap();
+            assert_eq!(input.model.combinations[0].name, "正");
+            let (_, snapshot) = app.calculation_snapshot(&key).unwrap();
+            assert_eq!(snapshot.combinations[0].name, "正");
+        };
+        check(&app, "正");
+        for (name, label) in [("負", "負（ID 1）"), ("再変更", "再変更")] {
+            assert!(
+                app.apply_model_edit(Box::new(sepika_edit::SetCombinationTerms {
+                    id,
+                    name: name.into(),
+                    terms: app.core.model.combinations[1].terms.clone(),
+                }))
+            );
+            check(&app, label);
+        }
+        app.run_all_design_checks();
+        assert_eq!(
+            app.current_design_results().unwrap().check_name(Some(1)),
+            "再変更"
+        );
+        let path = std::env::temp_dir().join(format!("sepika-name-{}.ovika", uuid::Uuid::new_v4()));
+        app.save_project_to(path.clone());
+        let mut loaded = App::default();
+        loaded.open_project_from(path.clone());
+        std::fs::remove_file(path).unwrap();
+        check(&loaded, "再変更");
+        assert!(loaded.current_design_results().is_some());
     }
 
     #[test]

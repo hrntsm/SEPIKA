@@ -7,6 +7,38 @@ use sepika_core::model::{
 };
 
 #[test]
+fn combined_displacements_require_the_same_node_count_for_nonzero_terms() {
+    let first = StaticOnce {
+        disp: vec![[0.0; 6], [3.0; 6]],
+        ..StaticOnce::empty()
+    };
+    let mut second = StaticOnce {
+        disp: vec![[0.0; 6], [7.0; 6]],
+        ..StaticOnce::empty()
+    };
+    let sum = superpose_recorded_responses(&[(&first, 1.0), (&second, 1.0)]).unwrap();
+    assert_eq!(sum.disp, [[0.0; 6], [10.0; 6]]);
+
+    second.disp.pop();
+    for (a, b) in [(&first, &second), (&second, &first)] {
+        assert!(matches!(
+            superpose_recorded_responses(&[(a, 1.0), (b, -1.0)]),
+            Err(SolveError::InvalidInput(reason)) if reason.contains("節点変位")
+        ));
+    }
+    for terms in [
+        [(&first, 1.0), (&second, 0.0)],
+        [(&second, 0.0), (&first, 1.0)],
+    ] {
+        assert_eq!(superpose_static(&terms).unwrap().disp, first.disp);
+    }
+    assert_eq!(
+        superpose_static(&[(&first, 0.0)]).unwrap().disp,
+        [[0.0; 6]; 2]
+    );
+}
+
+#[test]
 fn combined_story_shears_use_every_case_for_availability_and_only_nonzero_values_for_the_sum() {
     let first = StaticOnce {
         story_shears: Some([vec![8.0, 5.0], vec![-4.0, 10.0]]),
