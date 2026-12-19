@@ -2,6 +2,7 @@
 
 use super::*;
 use sepika_core::ids::*;
+use sepika_core::model::RcCutoffLengths;
 
 /// 部材の断面割当変更。
 ///
@@ -23,6 +24,15 @@ impl EditCommand for SetElementSection {
             return Box::new(RejectedEdit(reason));
         }
         let old = model.elements[idx].section;
+        if model.has_member_end_sections(&model.elements[idx])
+            || model.rc_member_cutoff(self.elem).is_some()
+        {
+            let mut candidate = model.elements[idx].clone();
+            candidate.section = self.section;
+            if let Err(reason) = model.validate_element_section_usage(&candidate) {
+                return Box::new(RejectedEdit(reason.to_string()));
+            }
+        }
         model.elements[idx].section = self.section;
         Box::new(SetElementSection {
             elem: self.elem,
@@ -32,6 +42,69 @@ impl EditCommand for SetElementSection {
 
     fn label(&self) -> &str {
         "部材断面割当変更"
+    }
+}
+
+/// i 端・j 端の順に断面を指定する。省略した端では中央断面を使う。
+pub struct SetMemberEndSections {
+    pub elem: ElemId,
+    pub sections: [Option<SectionId>; 2],
+}
+
+impl EditCommand for SetMemberEndSections {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let sections = model.member_end_sections(self.elem);
+        if sections == self.sections || model.element(self.elem).is_none() {
+            return Box::new(Noop);
+        }
+        if let Err(reason) = model.validate_member_end_sections(self.elem, self.sections) {
+            return Box::new(RejectedEdit(reason.to_string()));
+        }
+        model.set_member_end_sections(self.elem, self.sections);
+        Box::new(Self {
+            elem: self.elem,
+            sections,
+        })
+    }
+
+    fn label(&self) -> &str {
+        "端部断面割当変更"
+    }
+}
+
+/// 柱・大梁の打切り実長 [mm] の変更。未指定に戻すと明示入力を解除する。
+pub struct SetRcMemberCutoff {
+    pub elem: ElemId,
+    pub lengths_mm: Option<RcCutoffLengths>,
+}
+
+impl EditCommand for SetRcMemberCutoff {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let old = model.rc_member_cutoff(self.elem);
+        let validation = match self.lengths_mm {
+            Some(RcCutoffLengths::Girder(values)) => {
+                model.validate_rc_girder_cutoff_lengths(self.elem, values)
+            }
+            Some(RcCutoffLengths::Column(values)) => {
+                model.validate_rc_column_cutoff_lengths(self.elem, values)
+            }
+            None => Ok(()),
+        };
+        if let Err(reason) = validation {
+            return Box::new(RejectedEdit(reason.to_string()));
+        }
+        model.set_rc_member_cutoff(self.elem, self.lengths_mm);
+        if model.rc_member_cutoff(self.elem) == old {
+            return Box::new(Noop);
+        }
+        Box::new(Self {
+            elem: self.elem,
+            lengths_mm: old,
+        })
+    }
+
+    fn label(&self) -> &str {
+        "RC主筋の打切り実長変更"
     }
 }
 
@@ -87,6 +160,11 @@ impl EditCommand for SetSectionMaterial {
             if let Err(reason) = shape.validate_rebar_size_materials(main_rebar, shear_rebar) {
                 return Box::new(crate::RejectedEdit(reason));
             }
+        }
+        let mut candidate = model.sections[idx].clone();
+        *self.role.slot(&mut candidate) = self.material;
+        if let Err(reason) = model.validate_section_update(&candidate) {
+            return Box::new(RejectedEdit(reason));
         }
         let slot = self.role.slot(&mut model.sections[idx]);
         let old = std::mem::replace(slot, self.material);

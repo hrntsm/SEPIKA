@@ -132,7 +132,7 @@ pub(super) fn check_s_panel(
     };
     let axes = panel_column_moment_axes(model, column);
     let geometry = model
-        .element_section(column)
+        .member_section_at_node(column, nid)
         .and_then(PanelGeometry::from_column_axes);
     let circular = geometry.is_some_and(|directions| directions[0].kind == PanelShapeKind::Pipe);
     let square = geometry.is_some_and(|directions| directions[0].kind == PanelShapeKind::SquareBox);
@@ -276,7 +276,7 @@ pub(super) fn check_s_panel(
                         .filter_map(|beam| {
                             model
                                 .element(beam.element)
-                                .and_then(|e| model.element_section(e))
+                                .and_then(|e| model.member_section_at_node(e, nid))
                         })
                         .filter_map(|section| {
                             sepika_core::panel_zone::beam_panel_depth(section).ok()
@@ -992,7 +992,7 @@ pub(crate) fn validate_steel_panel_inputs(model: &Model) -> Result<(), String> {
         else {
             continue;
         };
-        let Some(sec) = model.element_section(column) else {
+        let Some(sec) = model.member_section_at_node(column, node.id) else {
             continue;
         };
         let thicknesses = match sec.shape.as_ref() {
@@ -1017,7 +1017,7 @@ pub(crate) fn validate_steel_panel_inputs(model: &Model) -> Result<(), String> {
             }
             Some(_) => continue,
         };
-        let material = { model.element_material(column) };
+        let material = sec.material.and_then(|id| model.materials.get(id.index()));
         if material
             .and_then(|mat| sepika_core::material_grade::steel_design_scope_issue(sec, mat))
             .is_some()

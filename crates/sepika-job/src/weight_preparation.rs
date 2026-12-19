@@ -25,12 +25,10 @@ pub fn weight_input_key(model: &Model, mass_method: sepika_core::model::MassMeth
     for element in &mut input.elements {
         element.rigid_zone.face_i = None;
         element.rigid_zone.face_j = None;
-        if element.rigid_zone.source_i == sepika_core::model::ZoneSource::Auto {
-            element.rigid_zone.length_i = 0.0;
-        }
-        if element.rigid_zone.source_j == sepika_core::model::ZoneSource::Auto {
-            element.rigid_zone.length_j = 0.0;
-        }
+        sepika_element::frame::beam::recompute_auto_zones(
+            &mut element.rigid_zone,
+            &Default::default(),
+        );
     }
     for story in &mut input.stories {
         story.name.clear();

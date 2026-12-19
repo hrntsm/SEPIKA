@@ -44,7 +44,9 @@ pub struct PreparedFrameMethod {
     pub wall_side_release: bool,
     pub elastic_wall_girder: bool,
     pub rigid_lengths_mm: [f64; 2],
-    pub plastic_zone_mm: Option<f64>,
+    pub rigid_z_mm: [f64; 2],
+    /// 塑性化域長 [局所 y・z][i・j 端] [mm]。
+    pub plastic_zone_mm: Option<[[f64; 2]; 2]>,
     pub torsion_released: bool,
 }
 
@@ -131,7 +133,7 @@ fn prepared_frame_analysis(
             let torsion_released = beam::i_end_torsion_release(data, &model);
             let l = model.member_length(data);
             let rz = model.analysis_rigid_zone(data);
-            let (li, lj) = rigid_arm::resolve_lengths(rz.rigid_length_i(), rz.rigid_length_j(), l);
+            let arms = rigid_arm::resolved_arms_mm(&rz, l);
             let kinds = [
                 (None, StrengthBasis::Nominal),
                 (
@@ -194,15 +196,15 @@ fn prepared_frame_analysis(
                         method,
                         wall_side_release,
                         elastic_wall_girder,
-                        rigid_lengths_mm: [li, lj],
+                        rigid_lengths_mm: arms[0],
+                        rigid_z_mm: arms[1],
                         torsion_released,
                         plastic_zone_mm: (method == FrameAnalysisMethod::Fiber).then(|| {
-                            if l <= 1e-9 {
-                                return 0.0;
-                            }
-                            fiber::clamp_plastic_zone(
-                                sepika_element::factory::plastic_zone_length(data, &model),
-                                l - li - lj,
+                            fiber::plastic_zone_lengths_mm(
+                                data,
+                                &model,
+                                arms.map(|[i, j]| l - i - j),
+                                data.plastic_zone,
                             )
                         }),
                     })
@@ -285,6 +287,16 @@ pub fn apply_rigid_zones_and_panels(
     } else {
         sepika_core::face_distance::try_face_distances(model)?;
         sepika_element::frame::beam::apply_auto_rigid_zones(model, &rule);
+    }
+    if model.stress_cfg.consider_rigid_zones {
+        for e in &model.elements {
+            let rz = e.rigid_zone;
+            for (end, source) in [("i", rz.source_i), ("j", rz.source_j)] {
+                if source == sepika_core::model::ZoneSource::RequiresManual {
+                    return Err(format!("要素 {} の {end} 端で剛域の方向を決定できません。局所 y・z の剛域長を明示してください。",e.id.0));
+                }
+            }
+        }
     }
     apply_auto_panel_zones(model)
 }
@@ -1091,7 +1103,7 @@ mod tests {
         let mut elem = beam(0, 0, 1);
         elem.rigid_zone.length_i = 400.0;
         elem.rigid_zone.length_j = 200.0;
-        let span = flexible_span(&elem, 3000.0, None);
+        let [span, _] = flexible_span(&elem, 3000.0, None);
         assert_eq!(
             span.rigid_ratios,
             [0.13333333333333333, 0.06666666666666667]
@@ -1099,7 +1111,7 @@ mod tests {
         assert_eq!(span.length_mm, 2400.0);
         elem.rigid_zone.length_i = 2000.0;
         elem.rigid_zone.length_j = 1500.0;
-        let span = flexible_span(&elem, 3000.0, None);
+        let [span, _] = flexible_span(&elem, 3000.0, None);
         assert_eq!(span.rigid_ratios, [0.0; 2]);
         assert_eq!(span.length_mm, 3000.0);
 
@@ -1108,13 +1120,16 @@ mod tests {
             wall_side_release: false,
             elastic_wall_girder: false,
             rigid_lengths_mm: [300.0, 600.0],
-            plastic_zone_mm: Some(420.0),
+            rigid_z_mm: [0., 0.],
+            plastic_zone_mm: Some([[420.0, 210.0]; 2]),
             torsion_released: false,
         };
-        let span = flexible_span(&elem, 3000.0, Some(&prepared));
+        let [span, z] = flexible_span(&elem, 3000.0, Some(&prepared));
+        assert_eq!(z.length_mm, 3000.);
+        assert_eq!(z.plastic_zone_ratio, Some([0.14, 0.07]));
         assert_eq!(span.rigid_ratios, [0.1, 0.2]);
         assert_eq!(span.length_mm, 2100.0);
-        assert_eq!(span.plastic_zone_ratio, Some(0.2));
+        assert_eq!(span.plastic_zone_ratio, Some([0.2, 0.1]));
     }
 
     #[test]
@@ -1533,7 +1548,9 @@ mod tests {
                 e
             };
             for i in 0..4u32 {
-                model.elements.push(member(i, i, 4 + i, 0));
+                let mut column = member(i, i, 4 + i, 0);
+                column.local_axis.ref_vector = [1., 0., 0.];
+                model.elements.push(column);
             }
             let top_pairs = [(4u32, 5u32), (5, 6), (6, 7), (7, 4)];
             for (k, (i, j)) in top_pairs.iter().enumerate() {
@@ -1588,35 +1605,26 @@ mod tests {
         apply_rigid_zones_and_panels(&mut with_wall).unwrap();
         apply_rigid_zones_and_panels(&mut without_wall).unwrap();
 
-        let with_wall_col0 = with_wall.elements[0].rigid_zone;
-        let without_wall_col0 = without_wall.elements[0].rigid_zone;
-        assert_ne!(
-            with_wall_col0.length_i, without_wall_col0.length_i,
-            "壁の有無で側柱の剛域長 length_i が変わらない\
-             （壁展開モデルを見ずに算定している疑いがある）: with={:?} without={:?}",
-            with_wall_col0, without_wall_col0
-        );
-        assert_ne!(
-            with_wall_col0.length_j, without_wall_col0.length_j,
-            "壁の有無で側柱の剛域長 length_j が変わらない: with={:?} without={:?}",
-            with_wall_col0, without_wall_col0
-        );
-        assert!(
-            with_wall_col0.length_j > without_wall_col0.length_j,
-            "壁を考慮すると剛域長は伸びるはず: with={:?} without={:?}",
-            with_wall_col0,
-            without_wall_col0
-        );
-
-        let with_wall_beam4 = with_wall.elements[4].rigid_zone;
-        let without_wall_beam4 = without_wall.elements[4].rigid_zone;
-        assert!(
-            with_wall_beam4.length_i > without_wall_beam4.length_i
-                && with_wall_beam4.length_j > without_wall_beam4.length_j,
-            "壁の頂部大梁は壁を考慮すると両端とも剛域長が伸びるはず: with={:?} without={:?}",
-            with_wall_beam4,
-            without_wall_beam4
-        );
+        for i in [0, 1] {
+            assert_eq!(
+                with_wall.elements[i].rigid_zone.bending_arms_mm(),
+                [[0., 0.], [125., 125.]]
+            );
+            assert_eq!(
+                without_wall.elements[i].rigid_zone.bending_arms_mm(),
+                [[125., 125.]; 2]
+            );
+        }
+        for i in [4, 8] {
+            assert_eq!(
+                with_wall.elements[i].rigid_zone.bending_arms_mm()[0],
+                [0., 0.]
+            );
+            assert_eq!(
+                without_wall.elements[i].rigid_zone.bending_arms_mm()[0],
+                [50., 50.]
+            );
+        }
 
         assert!(
             with_wall

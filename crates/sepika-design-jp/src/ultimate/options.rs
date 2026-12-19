@@ -55,6 +55,8 @@ pub enum StaticBeamHingeMechanism {
 /// 静的ヒンジ需要は強軸の QL を要する。荒川mean式には確定総応答が必要。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MemberDemand {
+    /// 端部断面指定のあるRC柱・梁のi端・中央・j端における [N, Qy, Qz, Mx, My, Mz] [N, N·mm]。引張正。
+    pub member_section_forces: Option<[[f64; 6]; 3]>,
     pub mode: UltimateDemandMode,
     /// 設計軸力 `[N]`（**圧縮正**）。柱の Mu 等に用いる。
     pub n_axial: f64,

@@ -537,7 +537,7 @@ fn rc_ratio_factory_fixture_and_invalid_geometry_are_diagnosed() {
         (super::super::springs::flexural_alpha_y(&model.elements[0], &model) - 0.281_547_36).abs()
             < 1e-12
     );
-    let (_, _, backbone) = super::super::springs::build_flexural_springs(
+    let [(_, backbone), (_, _)] = super::super::springs::build_flexural_springs(
         &model.elements[0],
         &model,
         sepika_core::model::HysteresisModel::Takeda,
@@ -761,6 +761,54 @@ fn explicit_rc_reference_fixture() -> Model {
 }
 
 #[test]
+fn antisymmetric_rc_springs_use_matching_end_rebar_or_assume_a_uniform_center() {
+    use crate::factory::build_hinge_view_at_end;
+    let mut model = explicit_rc_reference_fixture();
+    model.nodes[1].coord[0] = 3600.;
+    let view = |model: &Model, end| {
+        build_hinge_view_at_end(
+            &model.elements[0],
+            model,
+            StrengthBasis::Nominal,
+            AnalysisKind::Incremental,
+            0.,
+            [8, 24],
+            end,
+        )
+        .unwrap()
+    };
+    model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
+    let center = view(&model, 0).total_backbone.unwrap();
+    for (id, top) in [(1, 2), (2, 3)] {
+        let mut section = model.sections[0].clone();
+        section.id = SectionId(id);
+        let Some(SectionShape::RcBeamRect { rebar, .. }) = section.shape.as_mut() else {
+            unreachable!()
+        };
+        rebar.top = vec![top];
+        rebar.bottom = vec![2];
+        model.sections.push(section);
+    }
+    model.set_member_end_sections(ElemId(0), [Some(SectionId(1)); 2]);
+    let matching = view(&model, 1);
+    assert!(!matching.assumed_center_section);
+    let matching = matching.total_backbone.unwrap();
+    assert!((matching[2][1] / center[2][1] - 2. / 3.).abs() < 1e-12);
+    for sections in [[Some(SectionId(1)), None], [Some(SectionId(2)); 2]] {
+        model.set_member_end_sections(ElemId(0), sections);
+        for end in 0..2 {
+            let adopted = view(&model, end);
+            assert!(adopted.assumed_center_section);
+            assert_eq!(adopted.total_backbone.unwrap(), center);
+        }
+    }
+    model.elements[0].section = Some(SectionId(2));
+    assert!(ensure_nonlinear_input(&model)
+        .unwrap_err()
+        .contains("上下引張側"));
+}
+
+#[test]
 fn rc_reference_requires_explicit_zero_axial_force_and_applies_both_documented_spans() {
     use crate::factory::{build_hinge_view, StrengthBasis};
     use sepika_core::model::{AnalysisKind, RcBeamReference};
@@ -978,7 +1026,7 @@ fn actual_rc_factory_connects_additional_angle_and_publishes_both_backbones() {
     let initial = behavior.tangent_stiffness(&ctx);
     assert!((quadratic(&initial, &unit_global, &equal_rotations) / 108e9 - 1.0).abs() < 1e-12);
     let rule = crate::factory::resolve_member_hysteresis(data, &model, AnalysisKind::Incremental);
-    let (spring_i, spring_j, backbone) = crate::factory::springs::build_flexural_springs(
+    let [(spring_i, backbone), (spring_j, _)] = crate::factory::springs::build_flexural_springs(
         data,
         &model,
         rule,
@@ -1062,7 +1110,7 @@ fn rc_total_rotation_beam_adds_shear_deformation_at_the_same_force_after_qu() {
     let elastic = crate::frame::beam::BeamElement::new(data, &model);
     let axis = elastic.axis;
     let rule = crate::factory::resolve_member_hysteresis(data, &model, AnalysisKind::Incremental);
-    let (si, sj, backbone) =
+    let [(si, backbone), (sj, _)] =
         crate::factory::springs::build_flexural_springs(data, &model, rule, basis);
     let mut original = crate::frame::concentrated::ConcentratedSpringBeam::new(elastic, si, sj)
         .with_total_rotation_reference(backbone.k_rot);

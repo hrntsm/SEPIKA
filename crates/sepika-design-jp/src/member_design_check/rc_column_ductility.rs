@@ -177,18 +177,22 @@ pub(super) fn collect(
                         }
                         demands.sort_by(|(a, _), (b, _)| a.total_cmp(b));
                     }
-                    let area_mm2 = model
-                        .element_section(elem)
-                        .and_then(|section| section.shape.as_ref())
-                        .and_then(gross_concrete_area_mm2);
-                    let standard_n_per_mm2 = model
-                        .element_material(elem)
-                        .and_then(|mat| mat.fc)
-                        .map(|fc| fc / 3.0)
-                        .filter(|&standard| positive_finite(standard));
+                    let check_positions = crate::design_position::CheckPositions::new(model);
                     demands
                         .into_iter()
-                        .map(|(xi, axial_n)| (xi, compare(axial_n, area_mm2, standard_n_per_mm2)))
+                        .map(|(xi, axial_n)| {
+                            let section = check_positions.section_at(elem.id, xi);
+                            let area_mm2 = section
+                                .and_then(|s| s.shape.as_ref())
+                                .and_then(gross_concrete_area_mm2);
+                            let standard_n_per_mm2 = section
+                                .and_then(|s| s.material)
+                                .and_then(|id| model.materials.get(id.index()))
+                                .and_then(|mat| mat.fc)
+                                .map(|fc| fc / 3.0)
+                                .filter(|&standard| positive_finite(standard));
+                            (xi, compare(axial_n, area_mm2, standard_n_per_mm2))
+                        })
                         .collect()
                 }
             };

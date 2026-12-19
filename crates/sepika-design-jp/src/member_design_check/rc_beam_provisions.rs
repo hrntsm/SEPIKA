@@ -9,19 +9,20 @@ pub(super) fn include_member_provisions(
     first: usize,
     elem: ElemId,
     shape: &SectionShape,
+    station: f64,
 ) {
     let Some(provisions) = crate::rc::beam_provisions(shape, true) else {
         return;
     };
-    let checked_center = rows[first..].iter().any(|(_, pos, outcome)| {
-        crate::rc::is_member_level_station(*pos) && matches!(outcome, CheckOutcome::Checked(_))
-    });
+    let checked_center = rows[first..]
+        .iter()
+        .any(|(_, pos, outcome)| *pos == station && matches!(outcome, CheckOutcome::Checked(_)));
     if !checked_center {
         let detail = provisions.determined.warning_suffix();
         if let Some(component) = provisions.determined.provision_component() {
             rows.push((
                 elem,
-                0.5,
+                station,
                 CheckOutcome::Checked(CheckResult {
                     basis: "RC梁の構造規定".into(),
                     detail,
@@ -38,7 +39,7 @@ pub(super) fn include_member_provisions(
         }
     }
     if let Some(reason) = provisions.unverified_detail() {
-        rows.push((elem, 0.5, CheckOutcome::Skipped { reason }));
+        rows.push((elem, station, CheckOutcome::Skipped { reason }));
     }
 }
 
@@ -102,7 +103,7 @@ pub(super) fn include_minimum_tension(
     rows: &mut Vec<(ElemId, f64, CheckOutcome)>,
     first: usize,
     elem: ElemId,
-    shape: &SectionShape,
+    check_positions: &crate::design_position::CheckPositions<'_>,
     mat: &Material,
     ctx: &DesignCtx,
     stations: Result<Vec<MemberForcesAt>, &str>,
@@ -116,6 +117,13 @@ pub(super) fn include_minimum_tension(
     };
     for force in stations {
         let pos = force.pos;
+        let Some(shape) = check_positions
+            .section_at(elem, pos)
+            .and_then(|sec| sec.shape.as_ref())
+        else {
+            skip_minimum_tension(rows, elem, pos, "検定位置の配筋を確認できません");
+            continue;
+        };
         let (actual_mm2, required_mm2, geometry_only) =
             match crate::rc::beam_minimum_tension_area(shape, mat, ctx, &force) {
                 Ok(areas) => areas,

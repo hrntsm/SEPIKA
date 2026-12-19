@@ -6,10 +6,13 @@ use sepika_core::material_grade::{
     rebar_material_strength_issue,
 };
 use sepika_core::rc_rebar_geom::RectEdge;
+use sepika_core::section_shape::RcRectColumnRebar;
+use sepika_design_jp::secondary::rc_column_cutoff::RcColumnCutoffCheck;
 use sepika_design_jp::secondary::rc_column_ds_bond::{RcColumnDsBondLayer, RcColumnDsBondSection};
 use sepika_design_jp::ultimate::{
     RcUltimateBondAxis, RcUltimateBondBar, RcUltimateBondConfinement, RcUltimateBondInput,
-    RcUltimateBondPlacement, RcUltimateBondTransverseRebar, RcUltimateThroughBarYield,
+    RcUltimateBondPlacement, RcUltimateBondTransverseRebar, RcUltimateCutoffBarStress,
+    RcUltimateThroughBarYield,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -106,18 +109,25 @@ pub struct RcColumnConfirmation {
     pub compression: ConfirmedCheck,
     pub detailed_bond: ConfirmedCheck,
     pub bond_layer_inputs: [Vec<BondLayerInput>; 2],
+    /// i端・j端の順。中央から増やした主筋のある端に指定する。
+    #[serde(default)]
+    pub cutoffs: [RcColumnCutoffCheck; 2],
 }
 
 impl RcColumnConfirmation {
     pub fn bond_conditions(&self) -> Option<impl serde::Serialize + '_> {
         let hinges = self.confirmed_hinges();
-        let layers = self
-            .detailed_bond_yielding()
-            .map(|_| &self.bond_layer_inputs);
-        (self.through_main_bars || hinges != RcColumnHinges::Unconfirmed).then_some((
+        let explicit = self.cutoffs != <[RcColumnCutoffCheck; 2]>::default()
+            || self
+                .bond_layer_inputs
+                .iter()
+                .flatten()
+                .any(|layer| layer.confirmed);
+        (explicit || self.through_main_bars || hinges != RcColumnHinges::Unconfirmed).then_some((
             self.through_main_bars,
             hinges,
-            layers,
+            &self.bond_layer_inputs,
+            &self.cutoffs,
         ))
     }
 
@@ -185,15 +195,49 @@ impl RcColumnConfirmation {
         let Some(yielding) = self.detailed_bond_yielding() else {
             return Vec::new();
         };
+        self.build_bond_layers(section, section.rebar, yielding, None)
+    }
+
+    pub(super) fn cutoff_bond_layers(
+        &self,
+        section: RcColumnDsBondSection<'_>,
+        center: &RcRectColumnRebar,
+        cutoff_mm: Option<(f64, f64)>,
+    ) -> Vec<RcColumnDsBondLayer> {
+        let yielding = match self.confirmed_hinges() {
+            RcColumnHinges::BothEnds => RcUltimateThroughBarYield::BothEnds,
+            RcColumnHinges::OneEndWithOtherElastic => {
+                RcUltimateThroughBarYield::OneEndWithOtherElastic
+            }
+            _ => RcUltimateThroughBarYield::Unverified,
+        };
+        self.build_bond_layers(section, center, yielding, cutoff_mm)
+    }
+
+    fn build_bond_layers(
+        &self,
+        section: RcColumnDsBondSection<'_>,
+        center: &RcRectColumnRebar,
+        yielding: RcUltimateThroughBarYield,
+        cutoff_mm: Option<(f64, f64)>,
+    ) -> Vec<RcColumnDsBondLayer> {
         let design_yield_stress_mpa = section.main_rebar_material.and_then(|material| {
             let fy = rc_standard_deformed_rebar_fy(material, section.rebar.main_dia)?;
             rebar_material_strength_issue(material)
                 .is_none()
                 .then(|| fy * material_strength_factor_main_rebar(material))
         });
-        let (edges, counts) = match section.axis {
-            RcUltimateBondAxis::Strong => ([RectEdge::Top, RectEdge::Bottom], &section.rebar.x),
-            RcUltimateBondAxis::Weak => ([RectEdge::Left, RectEdge::Right], &section.rebar.y),
+        let (edges, counts, through) = match section.axis {
+            RcUltimateBondAxis::Strong => (
+                [RectEdge::Top, RectEdge::Bottom],
+                &section.rebar.x,
+                &center.x,
+            ),
+            RcUltimateBondAxis::Weak => (
+                [RectEdge::Left, RectEdge::Right],
+                &section.rebar.y,
+                &center.y,
+            ),
         };
         let mut layers = Vec::new();
         for (edge, layer_inputs) in edges.into_iter().zip(&self.bond_layer_inputs) {
@@ -201,14 +245,17 @@ impl RcColumnConfirmation {
                 .rebar
                 .edge_steel_all_layers(edge, section.width_mm, section.depth_mm)
                 .effective_depth_mm;
-            for (layer_index, (layer, &bar_count)) in layer_inputs.iter().zip(counts).enumerate() {
-                let Some(confinement) = layer.checked_confinement() else {
+            for (layer_index, &bar_count) in counts.iter().enumerate() {
+                let confinement = layer_inputs
+                    .get(layer_index)
+                    .and_then(BondLayerInput::checked_confinement);
+                if confinement.is_none() && cutoff_mm.is_none() {
                     continue;
-                };
+                }
                 let input = RcUltimateBondInput {
                     bar: RcUltimateBondBar::Through {
                         clear_span_mm: section.clear_span_mm,
-                        cutoff_unnecessary_distance_mm: None,
+                        cutoff_unnecessary_distance_mm: cutoff_mm.map(|(_, distance)| distance),
                         yielding,
                     },
                     axis: section.axis,
@@ -216,14 +263,37 @@ impl RcColumnConfirmation {
                     effective_depth_mm,
                     design_yield_stress_mpa,
                     placement: RcUltimateBondPlacement::Other,
-                    confinement: Some(confinement),
+                    confinement,
                 };
-                layers.push(RcColumnDsBondLayer {
+                let common = through.get(layer_index).copied().unwrap_or(0);
+                let layer = RcColumnDsBondLayer {
                     edge,
                     layer_index,
-                    bar_count,
+                    bar_count: common,
                     input,
-                });
+                };
+                if common > 0 {
+                    layers.push(layer);
+                }
+                if let Some((development_length_mm, unnecessary_distance_mm)) =
+                    cutoff_mm.filter(|_| bar_count > common)
+                {
+                    let bar = RcUltimateBondBar::Cutoff {
+                        clear_span_mm: section.clear_span_mm,
+                        development_length_mm,
+                        unnecessary_distance_mm,
+                        stress: if self.confirmed_hinges() == RcColumnHinges::BothEnds {
+                            RcUltimateCutoffBarStress::FlexuralYield
+                        } else {
+                            RcUltimateCutoffBarStress::Unverified
+                        },
+                    };
+                    layers.push(RcColumnDsBondLayer {
+                        bar_count: bar_count - common,
+                        input: RcUltimateBondInput { bar, ..input },
+                        ..layer
+                    });
+                }
             }
         }
         layers
@@ -332,5 +402,117 @@ mod tests {
         assert!(layers.iter().all(|layer| {
             layer.layer_index == 0 && (layer.input.effective_depth_mm - 440.5).abs() < 1e-9
         }));
+
+        use sepika_design_jp::secondary::rc_column_ds_bond::{
+            check_rc_column_ds_bond, RcColumnDsBondStatus,
+        };
+        let common = RcRectColumnRebar {
+            x: vec![2],
+            y: vec![2],
+            ..rebar.clone()
+        };
+        let end = RcRectColumnRebar {
+            x: vec![4],
+            ..common.clone()
+        };
+        let end_section = RcColumnDsBondSection {
+            rebar: &end,
+            clear_span_mm: 4000.,
+            ..section
+        };
+        confirmation.hinges = RcColumnHinges::BothEnds;
+        confirmation.hinge_basis = "両端の降伏を確認".into();
+        confirmation.through_main_bars = false;
+        let mut layers =
+            confirmation.cutoff_bond_layers(end_section, &common, Some((1785., 1000.)));
+        let result = check_rc_column_ds_bond(end_section, &layers);
+        assert_eq!(result.status, RcColumnDsBondStatus::DetailedSatisfied);
+        // D19、σy = 379.5 N/mm²。通し筋有効長 2459.5 mm、打切り筋 1244.5 mm。
+        assert!(
+            (result.controlling_layer.unwrap().stress.demand_mpa - 1.4658467168123603).abs()
+                < 1e-10
+        );
+        layers.push(layers[0]);
+        assert_eq!(
+            check_rc_column_ds_bond(end_section, &layers).status,
+            RcColumnDsBondStatus::RequiresSeparateCheck
+        );
+    }
+
+    #[test]
+    fn column_cutoff_checks_extension_before_hinge_and_confinement_are_confirmed() {
+        use sepika_core::section_shape::{RebarSize, RectColumnHoop, StandardRebar};
+        use sepika_core::units::ConcreteClass;
+        use sepika_design_jp::secondary::rc_column_ds_bond::{
+            check_rc_column_ds_bond, RcColumnDsBondStatus,
+        };
+        let common = RcRectColumnRebar {
+            main_dia: RebarSize::Standard(StandardRebar::D19),
+            x: vec![2],
+            y: vec![2],
+            cover: 40.,
+            hoop: RectColumnHoop {
+                dia: RebarSize::Standard(StandardRebar::D10),
+                pitch: 100.,
+                legs_x: 2,
+                legs_y: 2,
+            },
+        };
+        let end = RcRectColumnRebar {
+            x: vec![4],
+            ..common.clone()
+        };
+        let section = RcColumnDsBondSection {
+            clear_span_mm: 3000.,
+            rebar: &end,
+            width_mm: 500.,
+            depth_mm: 600.,
+            axis: RcUltimateBondAxis::Strong,
+            fc_mpa: 24.,
+            concrete_class: ConcreteClass::Normal,
+            main_rebar_material: None,
+        };
+        let confirmation = RcColumnConfirmation::default();
+        let check = |length| {
+            let layers = confirmation.cutoff_bond_layers(section, &common, Some((length, 1000.)));
+            assert_eq!(layers.len(), 4);
+            assert!(layers.iter().all(|layer| layer.bar_count == 2));
+            assert!(matches!(
+                layers[0].input.bar,
+                RcUltimateBondBar::Through {
+                    cutoff_unnecessary_distance_mm: Some(1000.),
+                    ..
+                }
+            ));
+            check_rc_column_ds_bond(section, &layers)
+        };
+        // 追加筋の検定面から不要断面まで 1000 mm、有効せい 540.5 mm。
+        assert_eq!(check(1540.49).status, RcColumnDsBondStatus::Unsatisfied);
+        assert_eq!(
+            check(1540.5).status,
+            RcColumnDsBondStatus::RequiresSeparateCheck
+        );
+        // 数値径の実長指定でも有効せい 540.45 mm から必要延長を確認する。
+        let numeric_common = RcRectColumnRebar {
+            main_dia: RebarSize::DiameterMm(19.1),
+            ..common
+        };
+        let numeric_end = RcRectColumnRebar {
+            x: vec![4],
+            ..numeric_common.clone()
+        };
+        let numeric_section = RcColumnDsBondSection {
+            rebar: &numeric_end,
+            ..section
+        };
+        let layers = confirmation.cutoff_bond_layers(
+            numeric_section,
+            &numeric_common,
+            Some((1540.4, 1000.)),
+        );
+        assert_eq!(
+            check_rc_column_ds_bond(numeric_section, &layers).status,
+            RcColumnDsBondStatus::Unsatisfied
+        );
     }
 }

@@ -463,6 +463,7 @@ fn torsion_section(ui: &mut egui::Ui, prep: &PreparationResult) {
             row.col(|ui| {
                 ui.label(format!("#{}", r.elem.0));
             });
+
             row.col(|ui| {
                 ui.label(member_kind_label(r.kind));
             });
@@ -561,7 +562,7 @@ fn rigid_zone_section(ui: &mut egui::Ui, prep: &PreparationResult) {
     ui.horizontal_wrapped(|ui| {
         ui.label(format!(
             "剛域・危険断面位置を持つ部材: {} / 梁要素 {}",
-            prep.rigid_zones.len(),
+            prep.rigid_zone_member_count(),
             prep.rigid_zone_candidates
         ));
         ui.separator();
@@ -592,6 +593,7 @@ fn rigid_zone_section(ui: &mut egui::Ui, prep: &PreparationResult) {
         "prep_rigid_zones",
         &[
             Col::id_named("部材"),
+            Col::label("局所変位方向"),
             Col::label("種別"),
             Col::wide_num("節点 i–j"),
             Col::num("材長 L [mm]"),
@@ -609,40 +611,43 @@ fn rigid_zone_section(ui: &mut egui::Ui, prep: &PreparationResult) {
                 ui.label(format!("#{}", r.elem.0));
             });
             row.col(|ui| {
+                ui.label(r.direction.to_string());
+            });
+            row.col(|ui| {
                 ui.label(member_kind_label(r.kind));
             });
             row.col(|ui| {
                 ui.label(format!("{}–{}", r.node_i.0, r.node_j.0));
             });
             row.col(|ui| {
-                ui.label(format!("{:.0}", r.length));
+                ui.label(format!("{:.1}", r.length));
             });
             row.col(|ui| {
                 ui.label(format!(
-                    "{:.0} ({})",
+                    "{:.1} ({})",
                     r.zone_i,
                     zone_source_label(r.source_i)
                 ));
             });
             row.col(|ui| {
                 ui.label(format!(
-                    "{:.0} ({})",
+                    "{:.1} ({})",
                     r.zone_j,
                     zone_source_label(r.source_j)
                 ));
             });
             row.col(|ui| {
-                ui.label(format!("{:.0} / {:.0}", r.panel_offset_i, r.panel_offset_j));
+                ui.label(format!("{:.1} / {:.1}", r.panel_offset_i, r.panel_offset_j));
             });
             row.col(|ui| {
                 if r.clear_length <= 0.0 {
-                    ui.colored_label(crate::theme::ERROR_RED, format!("{:.0}", r.clear_length));
+                    ui.colored_label(crate::theme::ERROR_RED, format!("{:.1}", r.clear_length));
                 } else {
-                    ui.label(format!("{:.0}", r.clear_length));
+                    ui.label(format!("{:.1}", r.clear_length));
                 }
             });
             row.col(|ui| {
-                ui.label(format!("{:.0} / {:.0}", r.face_i, r.face_j));
+                ui.label(format!("{:.1} / {:.1}", r.face_i, r.face_j));
             });
             row.col(|ui| {
                 if r.ratio > RIGID_ZONE_RATIO_WARN {
@@ -847,6 +852,28 @@ fn width_thickness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
 
 /// 部材単位の剛性割増し。
 fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
+    if !prep.wall_shear_areas_mm2.is_empty() {
+        ui.label(format!(
+            "耐震壁の面内有効せん断断面積 ／ {}",
+            prep.wall_shear_area_method.label()
+        ));
+        crate::table_util::standard_table(
+            ui,
+            "prep_wall_shear_area",
+            &[Col::id_named("壁要素"), Col::num("開口低減後 As [cm²]")],
+            prep.wall_shear_areas_mm2.len(),
+            |row| {
+                let (elem, area_mm2) = prep.wall_shear_areas_mm2[row.index()];
+                row.col(|ui| {
+                    ui.label(format!("#{}", elem.0));
+                });
+                row.col(|ui| {
+                    ui.label(format!("{:.2}", area_cm2(area_mm2)));
+                });
+            },
+        );
+        ui.separator();
+    }
     ui.label(format!(
         "部材剛性の表示対象 {} / 梁要素 {}",
         prep.member_stiffness.len(),
@@ -855,7 +882,7 @@ fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
     ui.add_space(6.0);
 
     if prep.member_stiffness.is_empty() {
-        ui.colored_label(crate::theme::UI_MUTED, "表示対象の部材がありません");
+        ui.colored_label(crate::theme::UI_MUTED, "表示対象の梁要素がありません");
         return;
     }
 
@@ -881,6 +908,7 @@ fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
             row.col(|ui| {
                 ui.label(format!("#{}", r.elem.0));
             });
+
             row.col(|ui| {
                 ui.label(member_kind_label(r.kind));
             });

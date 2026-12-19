@@ -469,6 +469,12 @@ pub struct DesignCtx {
     pub rc_beam_qd1_slab_unverified: bool,
     /// i端・j端それぞれで上端引張時に算入する床板筋の寄与 [N·mm]。
     pub rc_beam_qd1_slab_end_moments_nmm: Option<[f64; 2]>,
+    /// 端部断面を指定した梁のi・j端の上端・下端引張時の降伏曲げ [N mm]。床板分は含まない。
+    pub rc_beam_end_yield_nmm: Option<Result<[[f64; 2]; 2], String>>,
+    /// 端部断面がある部材は構造規定も各検定断面で評価する。
+    pub has_member_end_sections: bool,
+    /// 鋼材の曲げ座屈・横座屈に用いる中央断面と材料。未指定時は検定位置の断面を用いる。
+    pub steel_buckling_section: Option<Box<(Section, Material)>>,
     /// S 造部材の断面検定属性（座屈長さ・横補剛）。
     /// `Model::steel_design_attrs` 由来。None の場合、一般H形鋼柱の横座屈支点は未確認。
     pub steel_attr: Option<SteelDesignAttr>,
@@ -507,6 +513,9 @@ impl Default for DesignCtx {
             rc_beam_qd1_issue: None,
             rc_beam_qd1_slab_unverified: false,
             rc_beam_qd1_slab_end_moments_nmm: None,
+            rc_beam_end_yield_nmm: None,
+            has_member_end_sections: false,
+            steel_buckling_section: None,
             steel_attr: None,
         }
     }

@@ -727,14 +727,9 @@ fn height_reduction(
                 .issue("最下階のSLが未確定のため、下枠梁の高さ基準を確認できません")
         })?;
     use sepika_core::dof::Dof;
-    use sepika_core::model::FrameSectionUse;
     let has_support = |id, dof: Dof| {
         let node = model.node(id).expect("解決済みの壁下端");
-        node.restraint.is_fixed(dof)
-            || node.support_spring.is_some_and(|spring| {
-                let stiffness = spring[dof as usize];
-                stiffness.is_finite() && stiffness > 0.0
-            })
+        node.has_support(dof)
     };
     let vertical_support = g.bottom.map(|id| has_support(id, Dof::Uz));
     let horizontal_support = g.bottom.map(|id| {
@@ -742,29 +737,9 @@ fn height_reduction(
             || (g.ex_bottom[1].abs() > 1e-8 && has_support(id, Dof::Uy))
     });
     let column_continues_below = g.bottom.map(|id| {
-        model.elements.iter().any(|element| {
-            if !element.kind.is_primary_frame_support()
-                || model
-                    .element_section(element)
-                    .and_then(|section| section.frame_use)
-                    != Some(FrameSectionUse::Column)
-            {
-                return false;
-            }
-            let [a, b] = element.nodes.as_slice() else {
-                return false;
-            };
-            let other = if *a == id {
-                *b
-            } else if *b == id {
-                *a
-            } else {
-                return false;
-            };
-            model
-                .node(other)
-                .is_some_and(|node| node.coord[2] < g.bottom_center[2] - tol)
-        })
+        model
+            .connected_column_other_nodes(id)
+            .any(|node| node.coord[2] < g.bottom_center[2] - tol)
     });
     let at_structure_base =
         (g.bottom_center[2] - base).abs() <= tol && (model.base_elevation() - base).abs() <= tol;

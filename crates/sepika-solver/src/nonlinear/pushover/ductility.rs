@@ -15,6 +15,7 @@ use sepika_element::behavior::{DuctilityProbe, ElementBehavior};
 pub(crate) struct DuctilityRef {
     tens: f64,
     comp: f64,
+    independent_ends: bool,
 }
 
 pub(crate) fn compute_ductility_refs(model: &Model) -> Vec<DuctilityRef> {
@@ -23,16 +24,13 @@ pub(crate) fn compute_ductility_refs(model: &Model) -> Vec<DuctilityRef> {
         .iter()
         .map(|elem| {
             let is_rc = model.element_material(elem).and_then(|m| m.fc).is_some();
-            if is_rc {
-                DuctilityRef {
-                    tens: 0.01,
-                    comp: 0.005,
-                }
-            } else {
-                DuctilityRef {
-                    tens: 0.01,
-                    comp: 0.01,
-                }
+            let [i, j] = model
+                .member_end_sections(elem.id)
+                .map(|id| id.or(elem.section));
+            DuctilityRef {
+                tens: 0.01,
+                comp: if is_rc { 0.005 } else { 0.01 },
+                independent_ends: i != j,
             }
         })
         .collect()
@@ -73,18 +71,60 @@ fn reference_reached(method: DuctilityMethod, probe: &DuctilityProbe, r: &Ductil
     }
 }
 
-/// 全部材の塑性率トラッカーを更新し、部材塑性率 μ の配列を返す。
+/// 確定ステップで基点と履歴最大値を更新し、各部材の i 端・j 端の μ を返す。
 pub(crate) fn update_ductility(
     behaviors: &[Box<dyn ElementBehavior>],
-    trackers: &mut [DuctilityTracker],
+    trackers: &mut [[DuctilityTracker; 2]],
     refs: &[DuctilityRef],
     method: DuctilityMethod,
-) -> Vec<f64> {
-    for ((b, tr), r) in behaviors.iter().zip(trackers.iter_mut()).zip(refs.iter()) {
-        if let Some(probe) = b.ductility_probe() {
-            let reached = reference_reached(method, &probe, r);
-            tr.update(&probe, reached);
+) -> Vec<[f64; 2]> {
+    behaviors
+        .iter()
+        .zip(trackers)
+        .zip(refs)
+        .map(|((b, tr), r)| {
+            let probes = if r.independent_ends {
+                b.end_ductility_probes()
+            } else {
+                [b.ductility_probe(); 2]
+            };
+            update_end_trackers(tr, probes, r, method)
+        })
+        .collect()
+}
+
+fn update_end_trackers(
+    trackers: &mut [DuctilityTracker; 2],
+    probes: [Option<DuctilityProbe>; 2],
+    r: &DuctilityRef,
+    method: DuctilityMethod,
+) -> [f64; 2] {
+    for (tracker, probe) in trackers.iter_mut().zip(probes) {
+        if let Some(probe) = probe {
+            tracker.update(&probe, reference_reached(method, &probe, r));
         }
     }
-    trackers.iter().map(|t| t.mu()).collect()
+    trackers.each_ref().map(DuctilityTracker::mu)
+}
+
+#[test]
+fn smaller_curvature_at_a_weaker_end_starts_its_own_ductility_history() {
+    let r = DuctilityRef {
+        tens: 0.01,
+        comp: 0.005,
+        independent_ends: true,
+    };
+    let mut trackers = [DuctilityTracker::default(); 2];
+    let probe = |curvature, max_yield_ratio| {
+        Some(DuctilityProbe {
+            curvature,
+            max_yield_ratio,
+            ..Default::default()
+        })
+    };
+    let mut record =
+        |probes| update_end_trackers(&mut trackers, probes, &r, DuctilityMethod::FirstYield);
+    assert_eq!(record([probe(4e-6, 0.8), probe(1e-6, 1.0)]), [0., 1.]);
+    assert_eq!(record([probe(5e-6, 1.0), probe(4e-6, 2.0)]), [1., 4.]);
+    assert_eq!(record([probe(1e-5, 1.5), probe(2e-6, 1.0)]), [2., 4.]);
 }

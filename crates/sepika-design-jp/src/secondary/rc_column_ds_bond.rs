@@ -65,13 +65,10 @@ pub fn check_rc_column_ds_bond(
         reason,
         controlling_layer: None,
     };
-    if ![section.clear_span_mm, section.fc_mpa]
-        .into_iter()
-        .all(|value| value.is_finite() && value > 0.0)
-    {
+    if !(section.clear_span_mm.is_finite() && section.clear_span_mm > 0.0) {
         return result(
             RequiresSeparateCheck,
-            Some("付着照査に必要な内法長さとFcを確認できません"),
+            Some("付着照査に必要な内法長さを確認できません"),
         );
     }
     let bars = match section
@@ -86,15 +83,9 @@ pub fn check_rc_column_ds_bond(
             )
         }
     };
-    let Some(nominal_yield_mpa) = section
+    let nominal_yield_mpa = section
         .main_rebar_material
-        .and_then(|material| rc_standard_deformed_rebar_fy(material, section.rebar.main_dia))
-    else {
-        return result(
-            RequiresSeparateCheck,
-            Some("付着照査に必要な標準異形鉄筋と材料の組合せを確認できません"),
-        );
-    };
+        .and_then(|material| rc_standard_deformed_rebar_fy(material, section.rebar.main_dia));
     let (edges, counts) = match section.axis {
         RcUltimateBondAxis::Strong => ([RectEdge::Top, RectEdge::Bottom], &section.rebar.x),
         RcUltimateBondAxis::Weak => ([RectEdge::Left, RectEdge::Right], &section.rebar.y),
@@ -127,48 +118,62 @@ pub fn check_rc_column_ds_bond(
             })
             .reduce(f64::max);
         for (layer_index, &bar_count) in counts.iter().enumerate() {
-            let mut inputs = layer_inputs().filter(|layer| layer.layer_index == layer_index);
-            let Some(layer) = inputs.next().filter(|_| inputs.next().is_none()) else {
-                unverified.get_or_insert("一回ずつの付着照査を両面の全段で確認できません");
+            let inputs = || layer_inputs().filter(|layer| layer.layer_index == layer_index);
+            let mut through = None;
+            let mut cutoff = None;
+            let mut complete = true;
+            for layer in inputs() {
+                let group = match layer.input.bar {
+                    RcUltimateBondBar::Through { .. } => &mut through,
+                    RcUltimateBondBar::Cutoff { .. } => &mut cutoff,
+                };
+                if layer.bar_count == 0 || group.replace(layer.bar_count).is_some() {
+                    complete = false;
+                }
+            }
+            if !complete || through.unwrap_or(0).checked_add(cutoff.unwrap_or(0)) != Some(bar_count)
+            {
+                unverified.get_or_insert("通し筋と打切り筋を両面の全段で重複なく確認できません");
                 continue;
-            };
-            let check = check_layer(
-                section,
-                layer,
-                bar_count,
-                cutoff_distance_mm,
-                nominal_yield_mpa,
-                depth_mm,
-            );
-            let (stress, development_length_ok) = match check {
-                Ok(check) => check,
-                Err(reason) => {
-                    unverified.get_or_insert(reason);
-                    continue;
-                }
-            };
-            if development_length_ok == Some(false) {
-                failure_reason = Some("カットオフ筋の必要な付着長さが不足しています");
             }
-            let stress = match stress {
-                Ok(stress) => stress,
-                Err(reason) => {
-                    unverified.get_or_insert(reason);
-                    continue;
+            for layer in inputs() {
+                let check = check_layer(
+                    section,
+                    layer,
+                    cutoff_distance_mm,
+                    nominal_yield_mpa,
+                    depth_mm,
+                );
+                let (stress, development_length_ok) = match check {
+                    Ok(check) => check,
+                    Err(reason) => {
+                        unverified.get_or_insert(reason);
+                        continue;
+                    }
+                };
+                if development_length_ok == Some(false) {
+                    failure_reason = Some("カットオフ筋の必要な付着長さが不足しています");
                 }
-            };
-            if stress.demand_mpa > stress.capacity_mpa {
-                failure_reason.get_or_insert("付着応力度が付着割裂強度を超えています");
-            }
-            if controlling_layer.is_none_or(|previous| {
-                stress.demand_mpa / stress.capacity_mpa
-                    > previous.stress.demand_mpa / previous.stress.capacity_mpa
-            }) {
-                controlling_layer = Some(RcColumnDsBondLayerResult {
-                    edge,
-                    layer_index,
-                    stress,
-                });
+                let stress = match stress {
+                    Ok(stress) => stress,
+                    Err(reason) => {
+                        unverified.get_or_insert(reason);
+                        continue;
+                    }
+                };
+                if stress.demand_mpa > stress.capacity_mpa {
+                    failure_reason.get_or_insert("付着応力度が付着割裂強度を超えています");
+                }
+                if controlling_layer.is_none_or(|previous| {
+                    stress.demand_mpa / stress.capacity_mpa
+                        > previous.stress.demand_mpa / previous.stress.capacity_mpa
+                }) {
+                    controlling_layer = Some(RcColumnDsBondLayerResult {
+                        edge,
+                        layer_index,
+                        stress,
+                    });
+                }
             }
         }
     }
@@ -189,24 +194,14 @@ pub fn check_rc_column_ds_bond(
 fn check_layer(
     section: RcColumnDsBondSection<'_>,
     layer: &RcColumnDsBondLayer,
-    bar_count: u32,
     cutoff_distance_mm: Option<f64>,
-    nominal_yield_mpa: f64,
+    nominal_yield_mpa: Option<f64>,
     depth_mm: f64,
 ) -> Result<(Result<RcUltimateBondStress, &'static str>, Option<bool>), &'static str> {
     let input = layer.input;
     let diameter_mm = section.rebar.main_dia.designation_or_diameter_mm();
-    if input.axis != section.axis
-        || layer.bar_count != bar_count
-        || input.bar_designation_mm != diameter_mm
-    {
+    if input.axis != section.axis || input.bar_designation_mm != diameter_mm {
         return Err("付着照査の曲げ軸・主筋本数または径がモデルと一致しません");
-    }
-    if !input
-        .design_yield_stress_mpa
-        .is_some_and(|value| value.is_finite() && value >= nominal_yield_mpa)
-    {
-        return Err("付着照査の設計用降伏応力度が主筋の規格降伏強度以上と確認できません");
     }
     let close = |value: f64, model: f64| (value - model).abs() <= 1e-9 * model;
     if !close(input.effective_depth_mm, depth_mm) {
@@ -228,12 +223,18 @@ fn check_layer(
     if !close(clear_span_mm, section.clear_span_mm) {
         return Err("付着照査の内法長さがモデルと一致しません");
     }
-    input.check_column_layer(
+    let (stress, length_ok) = input.check_column_layer(
         section.fc_mpa,
         section.concrete_class,
         depth_mm,
         layer.layer_index == 0,
-    )
+    )?;
+    let stress = match (nominal_yield_mpa, input.design_yield_stress_mpa) {
+        (None, _) => Err("付着照査に必要な標準異形鉄筋と材料の組合せを確認できません"),
+        (Some(fy), Some(value)) if value.is_finite() && value >= fy => stress,
+        _ => Err("付着照査の設計用降伏応力度が主筋の規格降伏強度以上と確認できません"),
+    };
+    Ok((stress, length_ok))
 }
 
 #[cfg(test)]

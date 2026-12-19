@@ -37,30 +37,57 @@ impl App {
                     let default = <[RcColumnConfirmation; 2]>::default();
                     let original = existing.unwrap_or(&default);
                     let mut directions = original.clone();
+                    let layout = input.cutoff_layout(elem);
+                    let ends = input.end_shapes(elem);
                     let rectangular_rebar = match shape {
                         SectionShape::RcColumnRect { rebar, .. } => Some(rebar),
                         _ => None,
                     };
                     ui.push_id(elem, |ui| {
+                        match &layout {
+                            Ok(Some(layout)) => show_cutoff_lengths(ui, layout),
+                            Err(reason) => { ui.label(format!("主筋の連続性は別途照査（{reason}）")); }
+                            Ok(None) => {}
+                        }
                         for (direction, axis_label) in [
                             (RcColumnLocalDirection::Y, "局所 y 方向せん断"),
                             (RcColumnLocalDirection::Z, "局所 z 方向せん断"),
                         ] {
                             ui.collapsing(axis_label, |ui| {
                                 let confirmation = &mut directions[direction.index()];
-                                edit_confirmation(ui, confirmation, spiral);
+                                edit_confirmation(ui, confirmation, spiral, matches!(layout, Ok(None)));
+                                let cutoffs = layout.as_ref().ok().and_then(|layout| layout.as_ref());
                                 if let Some(rebar) = rectangular_rebar
-                                    .filter(|_| confirmation.detailed_bond_yielding().is_some())
+                                    .filter(|_| cutoffs.is_some() || confirmation.detailed_bond_yielding().is_some())
                                 {
                                     let (edges, counts) = match direction {
                                         RcColumnLocalDirection::Y => (["上側", "下側"], &rebar.x),
                                         RcColumnLocalDirection::Z => (["左側", "右側"], &rebar.y),
                                     };
+                                    let mut envelope = counts.clone();
+                                    for (side,end) in ends.into_iter().enumerate() {
+                                        if let Some(SectionShape::RcColumnRect { rebar, .. }) = end {
+                                            let local = match direction {
+                                                RcColumnLocalDirection::Y => &rebar.x,
+                                                RcColumnLocalDirection::Z => &rebar.y,
+                                            };
+                                            if let Some(layout) = cutoffs.filter(|_| local != counts) {
+                                                edit_intersection(ui, confirmation, layout,side);
+                                            }
+                                            envelope.resize(envelope.len().max(local.len()), 0);
+                                            for (max, &count) in envelope.iter_mut().zip(local) {
+                                                *max = (*max).max(count);
+                                            }
+                                        }
+                                    }
+                                    if cutoffs.is_some() {
+                                        ui.label("各段の最大本数を表示します。両端、通し筋、打切り筋と重なり区間に共通する最不利条件を指定してください。");
+                                    }
                                     edit_bond_layers(
                                         ui,
                                         &mut confirmation.bond_layer_inputs,
                                         edges,
-                                        counts,
+                                        &envelope,
                                     );
                                 }
                             });
@@ -104,13 +131,117 @@ fn select_column<'a>(
         .map(|&(elem, _, shape)| (elem, shape))
 }
 
-fn edit_confirmation(ui: &mut egui::Ui, confirmation: &mut RcColumnConfirmation, spiral: bool) {
-    if ui
-        .checkbox(
-            &mut confirmation.through_main_bars,
-            "照査対象の主筋はすべて通し筋",
-        )
-        .changed()
+fn show_cutoff_lengths(ui: &mut egui::Ui, layout: &sepika_app::design::RcColumnCutoffLayout) {
+    ui.label(format!(
+        "最大内法 H₀ = {:.1} mm、通し筋 {} 本。位置は実材軸 i 端からの距離です。",
+        layout.maximum_height_mm, layout.through_count
+    ));
+    for (side, name) in ["i", "j"].into_iter().enumerate() {
+        if layout.extra_count[side] == 0 {
+            continue;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "{name}端 追加 {} 本、起点 {:.1} mm",
+                layout.extra_count[side], layout.origins_mm[side]
+            ));
+            if let Some(standard) = layout.standard_length_mm[side] {
+                ui.label(format!("標準長 {standard:.1} mm"));
+            }
+            if let Some(length) = layout.specified_length_mm[side] {
+                ui.label(format!("指定実長 {length:.1} mm"));
+            }
+        });
+    }
+    let positions = layout.positions_mm();
+    for (name, pos) in ["i", "j"].into_iter().zip(positions) {
+        match pos {
+            Ok(Some(x)) => {
+                ui.label(format!("{name}端筋の打切り位置 {x:.1} mm"));
+            }
+            Err(reason) => {
+                ui.label(format!("{name}端 {reason}"));
+            }
+            Ok(None) => {}
+        }
+    }
+    if let [Ok(Some(i)), Ok(Some(j))] = positions {
+        if i > j {
+            let Some(count) = layout.bar_count_at_mm(j.midpoint(i)) else {
+                return;
+            };
+            ui.label(format!(
+                        "両端筋の重なり {:.1} mm、通し筋を含め {count} 本。重なり部のあきと拘束条件を確認してください。",
+                        i - j
+                    ));
+        }
+    }
+}
+
+fn edit_intersection(
+    ui: &mut egui::Ui,
+    confirmation: &mut RcColumnConfirmation,
+    layout: &sepika_app::design::RcColumnCutoffLayout,
+    side: usize,
+) {
+    let name = ["i", "j"][side];
+    ui.collapsing(format!("{name} 端の打切り筋の不要断面"), |ui| {
+        let input = &mut confirmation.cutoffs[side];
+        ui.add(
+            egui::DragValue::new(&mut input.check_from_face_mm)
+                .prefix(format!("{name} 端内法面から検定断面まで "))
+                .suffix(" mm"),
+        );
+        ui.add(
+            egui::DragValue::new(&mut input.check_moment_kn_m)
+                .prefix("検定断面曲げ（符号付き） ")
+                .suffix(" kN·m"),
+        );
+        let point = &mut input.intersection;
+        ui.label("通し筋だけの許容曲げと、軸力を考慮した当該方向の曲げ分布との交点を指定します。");
+        ui.add(
+            egui::DragValue::new(&mut point.position_mm)
+                .prefix("i 端内法面から ")
+                .suffix(" mm"),
+        );
+        ui.add(
+            egui::DragValue::new(&mut point.allowable_kn_m)
+                .prefix("許容曲げ（絶対値） ")
+                .suffix(" kN·m"),
+        );
+        ui.add(
+            egui::DragValue::new(&mut point.moment_kn_m)
+                .prefix("交点曲げ（符号付き） ")
+                .suffix(" kN·m"),
+        );
+        ui.add(egui::TextEdit::singleline(&mut point.reference).hint_text("計算根拠・参照資料"));
+        ui.checkbox(
+            &mut point.same_conditions,
+            "当該採用点・検定面・配筋・降伏条件に対応する最不利な交点を確認",
+        );
+        if let Some((length, distance)) = layout.distances_mm(side, input) {
+            ui.label(format!(
+                "検定面から打切りまで {length:.1} mm、不要断面まで {distance:.1} mm"
+            ));
+        } else {
+            ui.label("不要断面は未確認です。");
+        }
+    });
+}
+
+fn edit_confirmation(
+    ui: &mut egui::Ui,
+    confirmation: &mut RcColumnConfirmation,
+    spiral: bool,
+    through_possible: bool,
+) {
+    if through_possible
+        && ui
+            .checkbox(
+                &mut confirmation.through_main_bars,
+                "照査対象の主筋はすべて通し筋",
+            )
+            .changed()
         && !confirmation.through_main_bars
     {
         confirmation.bond_layer_inputs = Default::default();

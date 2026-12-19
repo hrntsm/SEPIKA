@@ -4,7 +4,7 @@
 
 use sepika_core::model::{
     default_fiber_concrete_hysteresis, default_member_hysteresis, AnalysisKind, ElementData,
-    HysteresisModel, Model,
+    HysteresisModel, MemberPosition, Model,
 };
 use sepika_material::uniaxial::{Bilinear, UniaxialMaterial};
 use sepika_material::{HysteresisMaterial, HysteresisRule, SteelBuckling};
@@ -31,40 +31,29 @@ pub(super) fn build_fiber(
     basis: StrengthBasis,
     kind: AnalysisKind,
 ) -> crate::frame::fiber::FiberBeam {
-    let lp = plastic_zone_length(data, model);
-    crate::frame::fiber::FiberBeam::with_plastic_zone(data, model, lp, basis, kind)
+    crate::frame::fiber::FiberBeam::try_for_member(data, model, basis, kind)
+        .unwrap_or_else(|error| panic!("ファイバー梁要素を生成できません: {error}"))
 }
 
-/// 部材の曲げ終局（降伏）モーメント My [N·mm]。
-/// RC=0.9·at·σy·j、鉄骨=Zp·σy（全塑性 Mp）、
-/// それ以外（複合断面・形状不明）は σy·Z弾性でフォールバックする。
-fn flexural_yield_moment(data: &ElementData, model: &Model, basis: StrengthBasis) -> f64 {
-    let rebar_mat = model.element_rebar_material(data);
-    sepika_section::flexural_strength::member_flexural_yield_moment(
-        data,
-        model,
-        sepika_section::flexural_strength::FlexuralStrengthFactors {
-            steel_yield_mpa: basis
-                .steel_yield_mpa(data, model)
-                .unwrap_or_else(|reason| panic!("{reason}")),
-            rebar: basis.main_rebar_factor(rebar_mat),
-        },
-    )
-}
-
-/// 集中バネの降伏モーメント My0 と軸許容耐力 N許容 = σy·A（MN 相関用）。
+/// 集中ばねの降伏モーメント My0 [N·mm] と軸許容耐力 [N]。
 pub(super) fn yield_moment_and_axial(
     data: &ElementData,
     model: &Model,
     basis: StrengthBasis,
 ) -> (f64, f64) {
-    let sec = data.section.and_then(|sid| model.sections.get(sid.index()));
-    let fy_sigma = basis
+    let steel_yield_mpa = basis
         .steel_yield_mpa(data, model)
-        .unwrap_or_else(|reason| panic!("{reason}"))
-        .unwrap_or(235.0);
-    let area = sec.map(|s| s.area).unwrap_or(1.0e4);
-    (flexural_yield_moment(data, model, basis), fy_sigma * area)
+        .unwrap_or_else(|reason| panic!("{reason}"));
+    let my_nmm = sepika_section::flexural_strength::member_flexural_yield_moment(
+        data,
+        model,
+        sepika_section::flexural_strength::FlexuralStrengthFactors {
+            steel_yield_mpa,
+            rebar: basis.main_rebar_factor(model.element_rebar_material(data)),
+        },
+    );
+    let area_mm2 = model.element_section(data).map_or(1.0e4, |s| s.area);
+    (my_nmm, steel_yield_mpa.unwrap_or(235.0) * area_mm2)
 }
 
 /// 部材の可撓長さ [mm]（= 節点間長 − 両端剛域長。剛域控除後が非正なら全長）。
@@ -74,22 +63,19 @@ fn flexible_length(data: &ElementData, model: &Model) -> f64 {
         .flexible_length_from(model.member_length(data))
 }
 
-/// 材端曲げバネの初期回転剛性 k_rot [N·mm/rad] と降伏モーメント My [N·mm]。
-/// k_rot は可とう長 L'（= L − 剛域長）基準で評価する。
-fn rotational_spring_params(data: &ElementData, model: &Model, basis: StrengthBasis) -> (f64, f64) {
+/// 中央断面と強軸曲げの可撓長による材端ばねの初期回転剛性 [N·mm/rad]。
+fn rotational_spring_stiffness(data: &ElementData, model: &Model) -> f64 {
     let sec = data.section.and_then(|sid| model.sections.get(sid.index()));
     let mat = model.element_material(data);
     let e = mat.map(|m| m.young).unwrap_or(205000.0);
     let iz = sec.map(|s| s.iz.max(s.iy)).unwrap_or(1.0e6);
-    let my = flexural_yield_moment(data, model, basis);
 
     let l_eff = flexible_length(data, model);
-    let k_rot = if l_eff > 0.0 {
+    if l_eff > 0.0 {
         6.0 * e * iz / l_eff
     } else {
         1.0e12
-    };
-    (k_rot, my)
+    }
 }
 
 /// 断面形状がコンクリート系か否か。
@@ -289,6 +275,42 @@ pub(super) fn uses_rc_alpha_reference(data: &ElementData, model: &Model) -> bool
         )
 }
 
+pub(super) fn uses_total_rotation_reference(
+    data: &ElementData,
+    model: &Model,
+    rule: HysteresisModel,
+) -> bool {
+    uses_rc_alpha_reference(data, model)
+        && matches!(
+            rule,
+            HysteresisModel::Takeda
+                | HysteresisModel::Retrograde
+                | HysteresisModel::MaxPointOriented
+        )
+}
+
+/// 逆対称基準で両半部材の配筋が対称にならず、中央断面を全長に仮定する場合。
+pub(super) fn rc_reference_uses_center(data: &ElementData, model: &Model) -> bool {
+    use sepika_core::section_shape::SectionShape;
+    let [i, j] = [MemberPosition::I, MemberPosition::J].map(|position| {
+        model
+            .member_section_at(data, position)
+            .and_then(|s| s.shape.as_ref())
+    });
+    i != j || matches!(i, Some(SectionShape::RcBeamRect { rebar, .. }) if rebar.top != rebar.bottom)
+}
+
+fn rc_reference_member<'a>(
+    data: &'a ElementData,
+    model: &Model,
+) -> std::borrow::Cow<'a, ElementData> {
+    if rc_reference_uses_center(data, model) {
+        std::borrow::Cow::Borrowed(data)
+    } else {
+        model.member_at_position(data, MemberPosition::I)
+    }
+}
+
 pub(super) fn rc_reference_stiffness(data: &ElementData, model: &Model) -> Result<f64, String> {
     use sepika_core::model::{EndCondition, RcBeamReference};
     use sepika_core::section_shape::SectionShape;
@@ -301,8 +323,9 @@ pub(super) fn rc_reference_stiffness(data: &ElementData, model: &Model) -> Resul
         }
         Some(RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce) => {}
     }
-    let Some(SectionShape::RcBeamRect { b, d, rebar }) =
-        model.element_section(data).and_then(|s| s.shape.as_ref())
+    let Some(SectionShape::RcBeamRect { b, d, rebar }) = model
+        .element_section(&rc_reference_member(data, model))
+        .and_then(|s| s.shape.as_ref())
     else {
         return Err("矩形RC梁の一様断面が必要です".into());
     };
@@ -466,6 +489,7 @@ pub(super) fn rc_reference_issue(
         Ok(s) => s,
         Err(error) => return Some(error),
     };
+    let data = &*rc_reference_member(data, model);
     let my = match rc_reference_yield_moment(data, model, basis) {
         Ok(my) => my,
         Err(error) => return Some(error),
@@ -513,8 +537,8 @@ pub struct FlexuralSpringBackbone {
     pub post_yield_stiffness: f64,
     /// N-M 相関なしの折れ点 [theta(rad), moment(N·mm)]。
     pub points: Vec<[f64; 2]>,
-    /// N-M 相関（`set_yield`）を適用可能か。
-    pub use_mn: bool,
+    /// 当該端の N-M 線形相関。非対応の履歴則では None。
+    pub mn: Option<MnInteraction>,
     kind: FlexuralBackboneKind,
 }
 
@@ -522,12 +546,8 @@ impl FlexuralSpringBackbone {
     /// 軸力に対する N-M 線形相関後の折れ点 [theta(rad), moment(N·mm)]。
     /// `mn` が None、または N-M 相関非対応の履歴則では素の折れ点を返す。
     /// `axial_force` [N] は絶対値のみを用いるため符号は問わない。
-    pub(crate) fn points_with_mn(
-        &self,
-        mn: Option<&MnInteraction>,
-        axial_force: f64,
-    ) -> Vec<[f64; 2]> {
-        let Some(mn) = mn.filter(|_| self.use_mn) else {
+    pub(crate) fn points_with_mn(&self, axial_force: f64) -> Vec<[f64; 2]> {
+        let Some(mn) = self.mn else {
             return self.points.clone();
         };
         let m = mn.moment_limit(axial_force);
@@ -564,64 +584,69 @@ fn bilinear_backbone_points(k_rot: f64, my: f64, k2: f64) -> Vec<[f64; 2]> {
     ]
 }
 
-/// 材端曲げバネの復元力材料を履歴則に応じて構築する。
-/// 戻り値の [`FlexuralSpringBackbone::use_mn`] は N-M 相関（`set_yield`）を
-/// 適用可能か。
+/// i 端・j 端の順に材端ばね材料と骨格を返す。
 pub(super) fn build_flexural_springs(
     data: &ElementData,
     model: &Model,
     rule: HysteresisModel,
     basis: StrengthBasis,
-) -> (
-    Box<dyn UniaxialMaterial>,
-    Box<dyn UniaxialMaterial>,
-    FlexuralSpringBackbone,
-) {
-    let (mut k_rot, mut my) = rotational_spring_params(data, model, basis);
-    let rc_reference = uses_rc_alpha_reference(data, model)
-        && matches!(
-            rule,
-            HysteresisModel::Takeda
-                | HysteresisModel::Retrograde
-                | HysteresisModel::MaxPointOriented
-        );
-    if rc_reference {
+) -> [(Box<dyn UniaxialMaterial>, FlexuralSpringBackbone); 2] {
+    let rc_reference = uses_total_rotation_reference(data, model, rule);
+    let k_rot = if rc_reference {
         if let Some(issue) = rc_reference_issue(data, model, rule, basis) {
             panic!("{issue}");
         }
-        k_rot = rc_reference_stiffness(data, model).expect("RC基準剛性の入力診断が必要です");
-        my = rc_reference_yield_moment(data, model, basis)
+        rc_reference_stiffness(data, model).expect("RC基準剛性の入力診断が必要です")
+    } else {
+        rotational_spring_stiffness(data, model)
+    };
+    [MemberPosition::I, MemberPosition::J].map(|position| {
+        let end = if rc_reference {
+            rc_reference_member(data, model)
+        } else {
+            model.member_at_position(data, position)
+        };
+        build_end_spring(&end, model, rule, basis, k_rot, rc_reference)
+    })
+}
+
+fn build_end_spring(
+    data: &ElementData,
+    model: &Model,
+    rule: HysteresisModel,
+    basis: StrengthBasis,
+    k_rot: f64,
+    rc_reference: bool,
+) -> (Box<dyn UniaxialMaterial>, FlexuralSpringBackbone) {
+    let (my, n_allow) = if rc_reference {
+        let my = rc_reference_yield_moment(data, model, basis)
             .expect("RC降伏モーメントの入力診断が必要です");
-    }
+        (my, 0.0)
+    } else {
+        yield_moment_and_axial(data, model, basis)
+    };
     if my <= 0.0 || k_rot <= 0.0 || rule == HysteresisModel::Standard {
         let my = my.max(1.0);
         let backbone = FlexuralSpringBackbone {
             k_rot,
             post_yield_stiffness: 0.01 * k_rot,
             points: bilinear_backbone_points(k_rot, my, 0.01 * k_rot),
-            use_mn: true,
+            mn: Some(MnInteraction::new(my, n_allow)),
             kind: FlexuralBackboneKind::Bilinear,
         };
-        return (
-            Box::new(Bilinear::new(k_rot, my, 0.01)),
-            Box::new(Bilinear::new(k_rot, my, 0.01)),
-            backbone,
-        );
+        return (Box::new(Bilinear::new(k_rot, my, 0.01)), backbone);
     }
     if rule == HysteresisModel::SteelBuckling {
         let template = SteelBuckling::with_defaults(k_rot, my, 1.1);
-        let mk = {
-            let template = template.clone();
-            move || Box::new(template.clone()) as Box<dyn UniaxialMaterial>
-        };
+        let spring = Box::new(template.clone());
         let backbone = FlexuralSpringBackbone {
             k_rot,
             post_yield_stiffness: 0.0,
             points: template.skeleton_points(),
-            use_mn: true,
+            mn: Some(MnInteraction::new(my, n_allow)),
             kind: FlexuralBackboneKind::SteelBuckling(template),
         };
-        return (mk(), mk(), backbone);
+        return (spring, backbone);
     }
     let mc = if rc_reference {
         rc_reference_crack_moment(data, model).expect("RC換算断面Mcの入力診断が必要です")
@@ -651,47 +676,46 @@ pub(super) fn build_flexural_springs(
     let alpha = 0.4;
     let mk =
         |r: HysteresisRule| -> Box<dyn UniaxialMaterial> { Box::new(HysteresisMaterial::new(r)) };
-    let make_pair = |r: HysteresisRule| (mk(r.clone()), mk(r));
-    let (a, b, points) = match rule {
+    let (spring, points) = match rule {
         HysteresisModel::Retrograde => {
-            let (a, b) = make_pair(HysteresisRule::Retrograde {
+            let spring = mk(HysteresisRule::Retrograde {
                 crack: (mc, tc),
                 yield_point: (my, ty),
                 ultimate: (mu, tu),
             });
-            (a, b, vec![[0.0, 0.0], [tc, mc], [ty, my], [tu, mu]])
+            (spring, vec![[0.0, 0.0], [tc, mc], [ty, my], [tu, mu]])
         }
         HysteresisModel::OriginOriented => {
-            let (a, b) = make_pair(HysteresisRule::OriginOriented {
+            let spring = mk(HysteresisRule::OriginOriented {
                 yield_point: (my, ty),
                 ultimate: (mu, tu),
             });
-            (a, b, vec![[0.0, 0.0], [ty, my], [tu, mu]])
+            (spring, vec![[0.0, 0.0], [ty, my], [tu, mu]])
         }
         HysteresisModel::MaxPointOriented => {
-            let (a, b) = make_pair(HysteresisRule::MaxPointOriented {
+            let spring = mk(HysteresisRule::MaxPointOriented {
                 crack: (mc, tc),
                 yield_point: (my, ty),
                 ultimate: (mu, tu),
             });
-            (a, b, vec![[0.0, 0.0], [tc, mc], [ty, my], [tu, mu]])
+            (spring, vec![[0.0, 0.0], [tc, mc], [ty, my], [tu, mu]])
         }
         _ => {
-            let (a, b) = make_pair(HysteresisRule::Takeda {
+            let spring = mk(HysteresisRule::Takeda {
                 crack: (mc, tc),
                 yield_point: (my, ty),
                 ultimate: (mu, tu),
                 alpha,
             });
-            (a, b, vec![[0.0, 0.0], [tc, mc], [ty, my], [tu, mu]])
+            (spring, vec![[0.0, 0.0], [tc, mc], [ty, my], [tu, mu]])
         }
     };
     let backbone = FlexuralSpringBackbone {
         k_rot,
         post_yield_stiffness: 0.0,
         points,
-        use_mn: false,
+        mn: None,
         kind: FlexuralBackboneKind::Explicit,
     };
-    (a, b, backbone)
+    (spring, backbone)
 }

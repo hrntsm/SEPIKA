@@ -11,8 +11,8 @@ use super::geom::{
     recording_force,
 };
 use super::types::{
-    MemberStepState, PushoverMemberResponse, RcColumnConfirmedActions, RcColumnForceIssue,
-    RcColumnResponseDirections,
+    DistinctFaceForces, MemberStepState, PushoverMemberResponse, RcColumnConfirmedActions,
+    RcColumnForceIssue, RcColumnResponseDirections,
 };
 use crate::common::member_recording::MemberAxis;
 use sepika_core::adjacency::NodeAdjacency;
@@ -87,18 +87,23 @@ pub(crate) fn record_member_step(
             let ez = frame.rot[2];
 
             let f = recording_force(b.as_ref(), response.as_ref(), &ctx);
-            let (my_i, mz_i, my_j, mz_j) =
-                match recording_face_force(model, elem, &f.data, response.as_ref()) {
-                    Some(fl) => (fl[4], fl[5], fl[10], fl[11]),
-                    None => {
-                        let m_i = [f.data[3], f.data[4], f.data[5]];
-                        let m_j = [f.data[9], f.data[10], f.data[11]];
-                        (dot3(m_i, ey), dot3(m_i, ez), dot3(m_j, ey), dot3(m_j, ez))
-                    }
-                };
-            let f_i = [f.data[0], f.data[1], f.data[2]];
-            let f_j = [f.data[6], f.data[7], f.data[8]];
-            let n = axial_force_signed(f_i, f_j, ex);
+            let face_force = recording_face_force(model, elem, &f.data, response.as_ref());
+            let (mut n_ends, my_i, mz_i, my_j, mz_j) = match face_force {
+                Some(fl) => ([fl[0], -fl[6]], fl[4], fl[5], fl[10], fl[11]),
+                None => {
+                    let m_i = [f.data[3], f.data[4], f.data[5]];
+                    let m_j = [f.data[9], f.data[10], f.data[11]];
+                    let f_i = [f.data[0], f.data[1], f.data[2]];
+                    let f_j = [f.data[6], f.data[7], f.data[8]];
+                    (
+                        axial_force_signed(f_i, f_j, ex),
+                        dot3(m_i, ey),
+                        dot3(m_i, ez),
+                        dot3(m_j, ey),
+                        dot3(m_j, ez),
+                    )
+                }
+            };
 
             let [di, dj] = axis.displacements(elem, dofmap, total_disp);
             let (ry_i, rz_i, ry_j, rz_j) =
@@ -110,6 +115,40 @@ pub(crate) fn record_member_step(
                 })
             };
 
+            let mut distinct_faces = [None; 2];
+            if let Some(response) = response {
+                let section = &response.section;
+                for end in 0..2 {
+                    let [n, my, _] = section.bending_face_nm(end, true)?;
+                    n_ends[end] = -n;
+                    if section.has_distinct_bending_faces(end) {
+                        let [weak_n, _, mz] = section.bending_face_nm(end, false)?;
+                        // 切断面の曲げを既存の局所材端力の符号にそろえる。
+                        let sign = if end == 0 { -1. } else { 1. };
+                        distinct_faces[end] = Some(DistinctFaceForces {
+                            weak_axial_n: record(-weak_n, "weak_axial_n")?,
+                            my_at_strong_nmm: record(sign * my, "my_at_strong_nmm")?,
+                            mz_at_weak_nmm: record(sign * mz, "mz_at_weak_nmm")?,
+                        });
+                    }
+                }
+            } else if let Some(fl) = face_force {
+                use sepika_element::frame::rigid_arm::{resolved_arms_mm, to_flex_force_by_axis};
+                let [strong, weak] = resolved_arms_mm(&model.analysis_rigid_zone(elem), length);
+                if strong != weak {
+                    let delta = [weak[0] - strong[0], weak[1] - strong[1]];
+                    let other = to_flex_force_by_axis(&fl, [delta, delta.map(|x| -x)]);
+                    for end in 0..2 {
+                        if delta[end] != 0. {
+                            distinct_faces[end] = Some(DistinctFaceForces {
+                                weak_axial_n: record(n_ends[end], "weak_axial_n")?,
+                                my_at_strong_nmm: record(other[6 * end + 4], "my_at_strong_nmm")?,
+                                mz_at_weak_nmm: record(other[6 * end + 5], "mz_at_weak_nmm")?,
+                            });
+                        }
+                    }
+                }
+            }
             Ok(MemberStepState {
                 rc_beam_ends: match model.element_section(elem).and_then(|s| s.shape.as_ref()) {
                     Some(SectionShape::RcBeamRect { b: width, d, .. }) => {
@@ -117,7 +156,8 @@ pub(crate) fn record_member_step(
                     }
                     _ => Default::default(),
                 },
-                n: record(n, "n")?,
+                distinct_faces,
+                n_ends: [record(n_ends[0], "n_i")?, record(n_ends[1], "n_j")?],
                 my_i: record(my_i, "my_i")?,
                 mz_i: record(mz_i, "mz_i")?,
                 my_j: record(my_j, "my_j")?,
@@ -289,7 +329,26 @@ pub(crate) fn compute_member_response(
         let rp = member_rp_angle(&axis, axis.displacements(elem, dofmap, total_disp));
         let horizontal_force = horizontal_force_in_dir(&f, elem.nodes.len(), dir_idx);
 
+        let member_section_forces = response.as_ref().and_then(|response| {
+            if !model.has_member_end_sections(elem) {
+                return None;
+            }
+            let section = &response.section;
+            let length_mm = section.length_mm();
+            let adjacency = &shear_face_geometry
+                .get_or_insert_with(|| RcShearFaceGeometry::new(model))
+                .frame;
+            let [i, mid, j] = sepika_core::face_distance::rc_member_check_positions_mm(
+                model, elem, adjacency, length_mm,
+            )?;
+            Some([
+                section.at_girder_check_end_mm(i, length_mm, true).ok()?,
+                section.at_continuous_section_mm(mid, length_mm).ok()?,
+                section.at_girder_check_end_mm(j, length_mm, false).ok()?,
+            ])
+        });
         out.push(PushoverMemberResponse {
+            member_section_forces,
             elem: elem.id,
             m_strong,
             m_weak,
@@ -738,6 +797,22 @@ mod tests {
     }
 
     #[test]
+    fn section_forces_preserve_axial_jump_and_use_the_actual_girder_face() {
+        let mut model = column_at_girder([0., 3000.], 1, 600., 0.);
+        model.set_member_end_sections(ElemId(0), [Some(SectionId(0)), None]);
+        let record = |position_mm| {
+            record_column_point_load(&model, position_mm, [0., 0., -1.]).0[0].member_section_forces
+        };
+        let [i, mid, j] = record(1000.).unwrap();
+        assert!(i[0] < 0. && mid[0] > 0.);
+        assert!((mid[0] - i[0] - 8000.).abs() < 1e-7);
+        assert_eq!(mid[0], j[0]);
+        let [_, mid, j] = record(2800.).unwrap();
+        assert_eq!(mid[0], j[0]);
+        assert!(record(1500.).is_none());
+    }
+
+    #[test]
     fn shifted_beam_face_holds_ambiguous_cut_but_records_constant_column_shear_by_direction() {
         let model = column_at_girder([300_000.1, 303_000.4], 1, 600.2, 0.0);
         let record =
@@ -1104,7 +1179,7 @@ mod tests {
         }
     }
 
-    fn record(values: [f64; 11]) -> Result<MemberStepState, String> {
+    fn record(values: [f64; 12]) -> Result<MemberStepState, String> {
         let mut model = super::super::tests::single_column_model(235.0, 80_000.0);
         model.nodes[1].coord = [3000.0, 0.0, 0.0];
         for node in &mut model.nodes {
@@ -1123,8 +1198,18 @@ mod tests {
         }
         let behaviors: Vec<Box<dyn ElementBehavior>> = vec![Box::new(Response {
             forces: [
-                values[0], 0.0, 0.0, 0.0, values[1], values[2], -values[0], 0.0, 0.0, 0.0,
-                values[3], values[4],
+                values[0],
+                0.0,
+                0.0,
+                0.0,
+                values[1],
+                values[2],
+                -values[11],
+                0.0,
+                0.0,
+                0.0,
+                values[3],
+                values[4],
             ],
             spring: [values[9], values[10]],
         })];
@@ -1132,14 +1217,90 @@ mod tests {
     }
 
     #[test]
+    fn member_record_uses_colocated_axial_and_biaxial_moments_at_each_directional_face() {
+        let mut model = super::super::tests::single_column_model(235.0, 80_000.0);
+        model.stress_cfg.consider_rigid_zones = true;
+        let rigid = &mut model.elements[0].rigid_zone;
+        rigid.length_i = 400.;
+        rigid.length_j = 300.;
+        rigid.local_z_mm = Some([0.; 2]);
+        let map = DofMap::build(&model);
+        let mut beam = BeamElement::new(&model.elements[0], &model);
+        let loads = [
+            ([0., 0., -1.], 200., 8000.),
+            ([0., 0., -1.], 2850., 3000.),
+            ([1., 0., 0.], 1500., 4000.),
+            ([0., 1., 0.], 1500., 5000.),
+        ]
+        .map(|(dir, a, p)| MemberLoad::manual(ElemId(0), dir, MemberLoadKind::Point { a, p }));
+        let du = LocalVec {
+            data: smallvec::smallvec![0.; 12],
+        };
+        beam.update_state_with_member_loads(&du, &loads, true, &Ctx { model: &model })
+            .unwrap();
+        let responses = [beam.state_frame_load_response().unwrap()];
+        let record = record_member_step(
+            &model,
+            &map,
+            &[Box::new(beam)],
+            &vec![0.; map.n_active()],
+            &responses,
+        )
+        .unwrap()[0];
+        let section = &responses[0].as_ref().unwrap().section;
+        for (end, x_mm, x_weak_mm, change_n) in [(0, 400., 0., 8000.), (1, 2700., 3000., -3000.)] {
+            let strong = section.at(x_mm / 3000.).unwrap();
+            let weak = section.at(x_weak_mm / 3000.).unwrap();
+            assert_eq!(strong[0] - weak[0], change_n);
+            assert_ne!(strong[4], weak[4]);
+            assert_ne!(strong[5], weak[5]);
+            for (axis_z, forces) in [(true, strong), (false, weak)] {
+                let [my, mz, n] = [forces[4], forces[5], forces[0]].map(|v| f64::from(v as f32));
+                assert_eq!(record.mn_surface_point(axis_z, Some(end)), [my, mz, n]);
+                assert_eq!(
+                    record.n_m_point(axis_z, Some(end)),
+                    [if axis_z { mz } else { my }, -n]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn axial_point_load_at_quarter_span_records_opposite_end_force_signs() {
+        let model = super::super::tests::single_column_model(235.0, 80_000.0);
+        let map = DofMap::build(&model);
+        let mut beam = BeamElement::new(&model.elements[0], &model);
+        let load = MemberLoad::manual(
+            ElemId(0),
+            [0., 0., -1.],
+            MemberLoadKind::Point { a: 750., p: 8000. },
+        );
+        let du = LocalVec {
+            data: smallvec::smallvec![0.; 12],
+        };
+        beam.update_state_with_member_loads(&du, &[load], true, &Ctx { model: &model })
+            .unwrap();
+        let response = beam.state_frame_load_response().unwrap().unwrap();
+        let records = record_member_step(
+            &model,
+            &map,
+            &[Box::new(beam)],
+            &vec![0.; map.n_active()],
+            &[Some(response)],
+        )
+        .unwrap();
+        assert_eq!(records[0].n_ends, [6000., -2000.]);
+    }
+
+    #[test]
     fn member_record_retains_all_signed_force_and_rotation_components() {
         let r = record([
-            1.25, -2.5, 3.75, -4.5, 5.25, -0.125, 0.25, -0.375, 0.5, -0.625, 0.75,
+            1.25, -2.5, 3.75, -4.5, 5.25, -0.125, 0.25, -0.375, 0.5, -0.625, 0.75, -8.,
         ])
         .unwrap();
         assert_eq!(
             [
-                r.n,
+                r.n_ends[0],
                 r.my_i,
                 r.mz_i,
                 r.my_j,
@@ -1149,16 +1310,17 @@ mod tests {
                 r.ry_j,
                 r.rz_j,
                 r.spring_rz_i,
-                r.spring_rz_j
+                r.spring_rz_j,
+                r.n_ends[1],
             ],
-            [1.25, -2.5, 3.75, -4.5, 5.25, -0.125, 0.25, -0.375, 0.5, -0.625, 0.75]
+            [1.25, -2.5, 3.75, -4.5, 5.25, -0.125, 0.25, -0.375, 0.5, -0.625, 0.75, -8.]
         );
     }
 
     #[test]
     fn member_record_rejects_each_overflowing_component_with_element_and_reason() {
         for (index, name) in [
-            "n",
+            "n_i",
             "my_i",
             "mz_i",
             "my_j",
@@ -1169,12 +1331,13 @@ mod tests {
             "rz_j",
             "spring_rz_i",
             "spring_rz_j",
+            "n_j",
         ]
         .into_iter()
         .enumerate()
         {
             for value in [1e40, -1e40] {
-                let mut values = [0.0; 11];
+                let mut values = [0.0; 12];
                 values[index] = value;
                 let error = record(values).unwrap_err();
                 assert!(error.contains("ElemId(0)"), "{error}");
@@ -1183,7 +1346,7 @@ mod tests {
             }
         }
         for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let mut values = [0.0; 11];
+            let mut values = [0.0; 12];
             values[10] = value;
             let error = record(values).unwrap_err();
             assert!(error.contains("ElemId(0) の spring_rz_j="), "{error}");

@@ -301,37 +301,59 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
             "断面にせん断補強筋の材料を割り当ててください。",
         ));
     }
+    use sepika_core::model::MemberPosition;
+    for elem in model
+        .elements
+        .iter()
+        .filter(|e| e.kind.requires_section_and_material())
     {
-        let mut invalid_rebar: Vec<(ElemId, u32, String, String)> = Vec::new();
-        for e in model
-            .elements
-            .iter()
-            .filter(|e| e.kind.requires_section_and_material())
-        {
-            let Some(sec) = model.element_section(e) else {
+        for (position, label) in [
+            (MemberPosition::Center, ""),
+            (MemberPosition::I, " i端"),
+            (MemberPosition::J, " j端"),
+        ] {
+            let member = model.member_at_position(elem, position);
+            if position != MemberPosition::Center {
+                if member.section == elem.section {
+                    continue;
+                }
+                for assignment in [
+                    MissingMemberAssignment::Material,
+                    MissingMemberAssignment::MainRebar,
+                    MissingMemberAssignment::ShearRebar,
+                ] {
+                    if assignment.applies_to(&member, model) {
+                        issues.push(ModelIssue::members(
+                            &format!("{label}の{}", assignment.reason()),
+                            "ID ",
+                            vec![elem.id],
+                            &format!("{label}の{}", assignment.reason()),
+                            "端部断面の材料を確認してください。",
+                        ));
+                    }
+                }
+            }
+            let Some(sec) = model.element_section(&member) else {
                 continue;
             };
             let Some(shape) = sec.shape.as_ref() else {
                 continue;
             };
-            if let Err(err) = shape.validate_rebar() {
-                invalid_rebar.push((e.id, sec.id.0, sec.name.clone(), err.to_string()));
+            if let Err(reason) = shape.validate_rebar() {
+                let section_id = sec.id.0;
+                let section_name = &sec.name;
+                issues.push(ModelIssue {
+                    severity: IssueSeverity::Error,
+                    message: format!(
+                        "実配筋の幾何が不整合な断面を使う部材 ID {}{label} があります（断面 ID {section_id}({section_name}) の配筋: {reason}）。段別本数・かぶり・断面寸法を見直してください。",
+                        elem.id.0
+                    ),
+                    short: format!(
+                        "{label}断面の実配筋の幾何が不整合です（断面 ID {section_id}({section_name}) の配筋: {reason}）"
+                    ),
+                    targets: IssueTargets::Members(vec![elem.id]),
+                });
             }
-        }
-        for (id, section_id, section_name, reason) in invalid_rebar {
-            issues.push(ModelIssue {
-                severity: IssueSeverity::Error,
-                message: format!(
-                    "実配筋の幾何が不整合な断面を使う部材 ID {} があります\
-                     （断面 ID {section_id}({section_name}) の配筋: {reason}）。\
-                     段別本数・かぶり・断面寸法を見直してください。",
-                    id.0
-                ),
-                short: format!(
-                    "断面の実配筋の幾何が不整合です（断面 ID {section_id}({section_name}) の配筋: {reason}）"
-                ),
-                targets: IssueTargets::Members(vec![id]),
-            });
         }
     }
 

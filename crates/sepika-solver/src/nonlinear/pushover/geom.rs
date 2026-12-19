@@ -28,22 +28,13 @@ pub(crate) fn member_local_frame(
 ///
 /// 引張は 0 とし、両端のうち大きい方を部材の代表値とする。
 pub(crate) fn axial_compression(f_i: [f64; 3], f_j: [f64; 3], ex: [f64; 3]) -> f64 {
-    let from_i = dot3(f_i, ex).max(0.0);
-    let from_j = (-dot3(f_j, ex)).max(0.0);
-    from_i.max(from_j)
+    let [i, j] = axial_force_signed(f_i, f_j, ex);
+    i.max(j).max(0.0)
 }
 
-/// 部材の軸方向力 N [N]を**圧縮正・引張負**の符号付きで算定する。
-///
-/// 両端のうち絶対値が大きい方を部材の代表値とする。
-pub(crate) fn axial_force_signed(f_i: [f64; 3], f_j: [f64; 3], ex: [f64; 3]) -> f64 {
-    let from_i = dot3(f_i, ex);
-    let from_j = -dot3(f_j, ex);
-    if from_i.abs() >= from_j.abs() {
-        from_i
-    } else {
-        from_j
-    }
+/// i端・j端の順に材端軸力 [N] を圧縮正・引張負で返す。
+pub(crate) fn axial_force_signed(f_i: [f64; 3], f_j: [f64; 3], ex: [f64; 3]) -> [f64; 2] {
+    [dot3(f_i, ex), -dot3(f_j, ex)]
 }
 
 /// 部材の材端力を局所座標・剛域フェイス位置の 12 成分へ変換する.
@@ -62,13 +53,12 @@ pub(crate) fn member_end_forces_at_face(
     let g = sepika_element::frame::eccentric::end_forces(f_global.first_chunk()?, axis.offsets);
     let local = frame.rotate_to_local(&g);
     let length = axis.length_mm;
-    let (li, lj) = sepika_element::frame::rigid_arm::resolve_lengths(
-        model.analysis_rigid_zone(elem).rigid_length_i(),
-        model.analysis_rigid_zone(elem).rigid_length_j(),
+    let arms_mm = sepika_element::frame::rigid_arm::resolved_arms_mm(
+        &model.analysis_rigid_zone(elem),
         length,
     );
-    Some(sepika_element::frame::rigid_arm::to_flex_force(
-        &local, li, lj,
+    Some(sepika_element::frame::rigid_arm::to_flex_force_by_axis(
+        &local, arms_mm,
     ))
 }
 

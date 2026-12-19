@@ -39,7 +39,7 @@ pub(super) struct StepRecorder<'a> {
     /// 各層の階高 [mm]（層間変形角の分母）。
     heights: &'a [f64],
     /// 部材ごとの曲げヒンジ発生モーメント閾値。
-    hinge_thresholds: Vec<HingeThreshold>,
+    hinge_thresholds: Vec<[HingeThreshold; 2]>,
     /// 部材ごとのせん断降伏耐力 Qy。
     shear_thresholds: Vec<ShearThreshold>,
     /// 部材ごとの塑性率基点。
@@ -47,7 +47,7 @@ pub(super) struct StepRecorder<'a> {
     /// 塑性率の定義（基点曲率の取り方）。
     ductility_method: DuctilityMethod,
     /// 部材ごとの塑性率トラッカー（最大応答曲率を保持する）。
-    ductility_trackers: Vec<DuctilityTracker>,
+    ductility_trackers: Vec<[DuctilityTracker; 2]>,
     capacity_curve: Vec<CapacityPoint>,
     steps: Vec<PushoverStep>,
     hinges: Vec<HingeEvent>,
@@ -100,7 +100,7 @@ impl<'a> StepRecorder<'a> {
             shear_thresholds,
             ductility_refs: compute_ductility_refs(model),
             ductility_method,
-            ductility_trackers: vec![DuctilityTracker::default(); model.elements.len()],
+            ductility_trackers: vec![[DuctilityTracker::default(); 2]; model.elements.len()],
             capacity_curve: Vec::new(),
             steps: Vec::new(),
             hinges: Vec::new(),
@@ -920,7 +920,7 @@ mod tests {
                 super::super::geom::member_recording_responses(&model, &behaviors).unwrap();
             let thresholds = super::super::hinge::compute_hinge_thresholds(&model);
             let shear = super::super::shear_yield::build_shear_yield_thresholds(&model);
-            assert_eq!(thresholds[index].my == 0.0, with_wall);
+            assert_eq!(thresholds[index].iter().all(|th| th.my == 0.0), with_wall);
             assert_eq!(shear[index].y.qy(0.0).is_infinite(), with_wall);
             let mut hinges = vec![];
             let mut shear_events = vec![];
@@ -929,7 +929,7 @@ mod tests {
                 &behaviors,
                 &responses,
                 &thresholds,
-                &vec![20.0; behaviors.len()],
+                &vec![[20.0; 2]; behaviors.len()],
                 0,
                 &mut hinges,
             );

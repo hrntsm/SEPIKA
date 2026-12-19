@@ -1497,6 +1497,12 @@ mod tests {
             |a| a.core.model.sections[0].area *= 1.1,
             |a| a.core.model.sections[0].shape = None,
             |a| {
+                a.core.model.set_member_end_sections(
+                    ElemId(0),
+                    [Some(sepika_core::ids::SectionId(0)), None],
+                )
+            },
+            |a| {
                 a.core.model.wall_attrs.push(sepika_core::model::WallAttr {
                     elem: ElemId(0),
                     opening_area: 1.0,
@@ -1521,6 +1527,10 @@ mod tests {
             |a| a.core.model.stories[0].seismic_weight = Some(1.0),
             |a| a.core.analysis_cfg.z = 0.8,
             |a| a.core.analysis_cfg.push_steps += 1,
+            |a| {
+                a.core.model.stress_cfg.wall_shear_area_method =
+                    sepika_core::model::WallShearAreaMethod::RectangularPlate
+            },
             |a| {
                 a.core.model.stress_cfg.consider_rigid_zones =
                     !a.core.model.stress_cfg.consider_rigid_zones

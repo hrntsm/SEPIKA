@@ -1551,6 +1551,8 @@ fn test_save_and_open_project_roundtrip() {
     let mut app = App::default();
     app.load_model(crate::sample::portal_frame());
     app.core.model.stress_cfg.consider_rigid_zones = false;
+    app.core.model.stress_cfg.wall_shear_area_method =
+        sepika_core::model::WallShearAreaMethod::RectangularPlate;
     app.core.scoped.staleness.mark_edited();
     app.save_project_to(path.clone());
     assert!(
@@ -1987,6 +1989,64 @@ fn test_holding_capacity_rank_auto_from_width_thickness() {
     }
     assert_eq!(story_ranks.len(), 1);
     assert_eq!(story_ranks[0], worst_rank(&[col_rank, beam_rank]).unwrap());
+}
+
+#[test]
+fn steel_end_section_ranks_count_each_member_once() {
+    use sepika_core::section_shape::SectionShape;
+    use sepika_design_jp::secondary::holding_capacity::MemberRank::{FA, FB, FC};
+
+    let mut model = with_explicit_pushover_gravity(crate::sample::portal_frame());
+    // SN400B、柱フランジ 13.0 は FC、梁フランジ 10.0 は FB。
+    for (base, width) in [(0, 260.0), (1, 200.0)] {
+        let mut section = SectionShape::SteelH {
+            root_r: Some(13.0),
+            height: 300.0,
+            width,
+            web_thick: 10.0,
+            flange_thick: 10.0,
+        }
+        .to_section(
+            SectionId(model.sections.len() as u32),
+            format!("端部 {base}"),
+        );
+        section.frame_use = model.sections[base].frame_use;
+        section.material = model.sections[base].material;
+        model.sections.push(section);
+    }
+    model.set_member_end_sections(ElemId(0), [Some(SectionId(2)); 2]);
+    model.set_member_end_sections(ElemId(2), [None, Some(SectionId(3))]);
+    let mut app = App::default();
+    app.load_model(model);
+    app.generate_stories_action();
+    app.run_preparation();
+    let prep = app.core.scoped.preparation.as_ref().unwrap();
+    assert_eq!(prep.width_thickness.len(), 4);
+    for (sid, n, rank) in [(0, 2, FB), (1, 1, FA), (2, 1, FC), (3, 1, FB)] {
+        let row = prep
+            .width_thickness
+            .iter()
+            .find(|r| r.section == SectionId(sid))
+            .unwrap();
+        assert_eq!((row.n_elements, row.rank), (n, Some(rank)));
+        assert_eq!(prep.sections[sid as usize].n_elements, n);
+    }
+    app.run_seismic(SeismicDir::X);
+    app.run_seismic(SeismicDir::Y);
+    app.core.analysis_cfg.push_steps = 10;
+    app.run_pushover();
+    select_holding_points(&mut app);
+    app.core.design_rank_auto = true;
+    let (result, story_ranks) = app.compute_unconfirmed_holding_capacity().unwrap();
+    assert_eq!(result.member_ranks.len(), 3);
+    for pair in [(ElemId(0), FC), (ElemId(1), FB), (ElemId(2), FB)] {
+        assert!(
+            result.member_ranks.contains(&pair),
+            "{:?}",
+            result.member_ranks
+        );
+    }
+    assert_eq!(story_ranks, [FC]);
 }
 
 #[test]
@@ -8836,28 +8896,26 @@ fn rc_cantilever_keep_torsion_matches_independent_displacements_and_support_bala
         );
         let col = &app.core.model.elements[0];
         let beam = &app.core.model.elements[1];
+        assert_eq!(col.rigid_zone.bending_arms_mm(), [[0.0, 200.0], [0.0, 0.0]]);
         assert_eq!(
-            [col.rigid_zone.length_i, col.rigid_zone.length_j],
-            [0.0, 200.0]
-        );
-        assert_eq!(
-            [beam.rigid_zone.length_i, beam.rigid_zone.length_j],
-            [125.0, 0.0]
+            beam.rigid_zone.bending_arms_mm(),
+            [[125.0, 0.0], [0.0, 0.0]]
         );
         let e = 23000.0;
         let g = e / 2.4;
         let col_i_mm4 = 10_800_000_000.0;
         let col_j_mm4 = 18_252_000_000.0;
         let beam_i_mm4 = 11_433_333_333.333_334;
-        let uy_col_mm = 500.0 * (3000_f64.powi(3) - 200_f64.powi(3)) / (3.0 * e * col_i_mm4)
-            + 500.0 * 2800.0 / (g * 300_000.0);
+        // X方向の片持ち梁しか接続しない柱のY方向曲げは柱全長で変形する。
+        let uy_col_mm =
+            500.0 * 3000_f64.powi(3) / (3.0 * e * col_i_mm4) + 500.0 * 3000.0 / (g * 300_000.0);
         let ry_col_rad = 1000.0 * 6000.0 * 2800.0 / (e * col_i_mm4);
         let rz_col_rad = 500.0 * 6000.0 * 3000.0 / (g * col_j_mm4);
         let expected_top = [
             1000.0 * 6000.0 * (3000_f64.powi(2) - 200_f64.powi(2)) / (2.0 * e * col_i_mm4),
             uy_col_mm,
             -1000.0 * 3000.0 / (e * 360_000.0),
-            -500.0 * (3000_f64.powi(2) - 200_f64.powi(2)) / (2.0 * e * col_i_mm4),
+            -500.0 * 3000_f64.powi(2) / (2.0 * e * col_i_mm4),
             ry_col_rad,
             rz_col_rad,
         ];

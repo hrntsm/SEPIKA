@@ -2,6 +2,238 @@ use super::*;
 use crate::dof::Dof6Mask;
 use crate::model::MaterialCategory;
 
+fn member_end_section_model() -> Model {
+    use crate::section_shape::*;
+    let mut model = two_node_model(&[
+        [0.; 3],
+        [6000., 0., 0.],
+        [0., 0., 3500.],
+        [6000., 0., 3500.],
+    ]);
+    for id in 0..3 {
+        let mut section = SectionShape::RcBeamRect {
+            b: 400.,
+            d: 650.,
+            rebar: RcBeamRebar {
+                main_dia: RebarSize::DiameterMm(22.),
+                top: vec![3 + id],
+                bottom: vec![3],
+                cover: 40.,
+                stirrup: BeamStirrup {
+                    dia: RebarSize::DiameterMm(10.),
+                    pitch: 150.,
+                    legs: 2,
+                },
+            },
+        }
+        .to_section(SectionId(id), format!("G{id}"));
+        section.frame_use = Some(FrameSectionUse::Girder);
+        model.sections.push(section);
+    }
+    let mut column = SectionShape::SteelPipe {
+        outer_dia: 400.,
+        thick: 12.,
+    }
+    .to_section(SectionId(3), "C1".into());
+    column.frame_use = Some(FrameSectionUse::Column);
+    model.sections.push(column);
+    for (id, i, j, section) in [(0, 2, 3, 0), (1, 0, 1, 0), (2, 0, 2, 3), (3, 1, 3, 3)] {
+        push_element_beam(&mut model, id, i, j);
+        model.elements[id as usize].section = Some(SectionId(section));
+    }
+    model
+}
+
+#[test]
+fn member_end_sections_exclude_stepped_foundation_girders_even_above_the_lowest_node() {
+    use crate::dof::Dof;
+    let mut model = member_end_section_model();
+    let mut lower_node = model.nodes[0].clone();
+    lower_node.id = NodeId(4);
+    lower_node.coord[2] = -1000.;
+    model.nodes.push(lower_node);
+    model.elements[2].nodes.reverse();
+    model.set_member_end_sections(ElemId(1), [Some(SectionId(1)), Some(SectionId(2))]);
+    let foundation = model.elements[1].clone();
+    let mut spring = [0.; 6];
+    spring[Dof::Uz as usize] = 25_000.;
+    for condition in 0..4 {
+        let mut stepped = model.clone();
+        match condition {
+            0 => stepped.nodes[0].restraint.set_fixed(Dof::Uz),
+            1 => stepped.nodes[1].support_spring = Some(spring),
+            2 => {
+                stepped.stories.push(Story::new(
+                    StoryId(0),
+                    "基部".into(),
+                    Some(-1000.),
+                    Some(0.),
+                ));
+                for node in &mut stepped.nodes[..2] {
+                    node.story = Some(StoryId(0));
+                }
+            }
+            _ => stepped
+                .stories
+                .push(Story::new(StoryId(0), "基部".into(), Some(0.), Some(0.))),
+        }
+        assert!(
+            !stepped.is_general_rc_girder(&foundation),
+            "条件 {condition}"
+        );
+        let adjacency = crate::adjacency::NodeAdjacency::primary_frame(&stepped);
+        assert_eq!(
+            crate::face_distance::rc_girder_faces_mm(&stepped, &foundation, &adjacency),
+            None
+        );
+    }
+}
+
+#[test]
+fn member_end_sections_allow_first_registered_floor_when_foundations_have_no_story() {
+    let mut model = member_end_section_model();
+    model
+        .stories
+        .push(Story::new(StoryId(0), "1F".into(), Some(3500.), Some(0.)));
+    model.elements[3].nodes.reverse();
+    for node in &mut model.nodes[2..] {
+        node.story = Some(StoryId(0));
+    }
+    assert!(model.is_general_rc_girder(&model.elements[0]));
+    assert!(!model.is_general_rc_girder(&model.elements[1]));
+}
+
+#[test]
+fn member_end_sections_preserve_positions_and_model_identity() {
+    use MemberPosition::*;
+    let mut model = member_end_section_model();
+    let before = model.clone();
+    let elem = &before.elements[0];
+    assert!(model.is_general_rc_girder(elem));
+    assert!(!model.is_general_rc_girder(&before.elements[1]));
+    model.set_member_end_sections(elem.id, [Some(SectionId(1)), None]);
+    assert!(!model.eq_ignoring_dofmap(&before));
+    assert!(model.has_member_end_sections(elem));
+    assert_eq!(
+        model.member_section_at_node(elem, NodeId(2)).unwrap().id,
+        SectionId(1)
+    );
+    assert_eq!(
+        model.member_section_at_node(elem, NodeId(3)).unwrap().id,
+        SectionId(0)
+    );
+    assert!(model.member_section_at_node(elem, NodeId(1)).is_none());
+    assert_eq!(
+        model.member_at_position(elem, J).section,
+        Some(SectionId(0))
+    );
+    model.set_member_end_sections(elem.id, [Some(SectionId(1)), Some(SectionId(2))]);
+    model.validate_section_uses().unwrap();
+    for (position, expected) in [
+        (MemberPosition::end(0), 1),
+        (Center, 0),
+        (MemberPosition::end(1), 2),
+    ] {
+        assert_eq!(
+            model.member_section_at(elem, position).unwrap().id,
+            SectionId(expected)
+        );
+        assert_eq!(
+            model.member_at_position(elem, position).section,
+            Some(SectionId(expected))
+        );
+    }
+    model.set_member_end_sections(elem.id, [None; 2]);
+    assert!(model.eq_ignoring_dofmap(&before));
+    model.elements.pop();
+    assert!(
+        !model.is_general_rc_girder(elem),
+        "片持ちには自動仮定を適用しない"
+    );
+}
+
+#[test]
+fn member_end_sections_validate_cutoff_lengths_and_restore_side_order() {
+    let mut model = member_end_section_model();
+    let id = ElemId(0);
+    let before = model.clone();
+    let lengths = [
+        [Some(1800.), None],
+        [Some(1650.), Some(1700.)],
+        [None, Some(2200.)],
+    ];
+    model.set_rc_girder_cutoff_lengths(id, lengths);
+    assert!(!model.eq_ignoring_dofmap(&before));
+    model.validate_section_uses().unwrap();
+    let attrs = model.take_elem_attrs(id);
+    assert!(model.eq_ignoring_dofmap(&before));
+    model.restore_elem_attrs(id, attrs);
+    assert_eq!(model.rc_girder_cutoff_lengths(id), lengths);
+    for value in [0., -30., f64::NAN, f64::INFINITY] {
+        let mut invalid = lengths;
+        invalid[2][0] = Some(value);
+        assert!(model
+            .validate_rc_girder_cutoff_lengths(id, invalid)
+            .is_err());
+    }
+    assert!(model
+        .validate_rc_column_cutoff_lengths(id, [Some(800.), None])
+        .is_err());
+    model.set_rc_girder_cutoff_lengths(id, [[None; 2]; 3]);
+    assert!(model.eq_ignoring_dofmap(&before));
+}
+
+#[test]
+fn member_end_sections_validate_references_and_section_updates() {
+    use crate::section_shape::SectionShape;
+    let mut model = member_end_section_model();
+    let elem = ElemId(0);
+    model.set_member_end_sections(elem, [Some(SectionId(1)), None]);
+    assert!(model
+        .validate_member_end_sections(elem, [Some(SectionId(3)), None])
+        .is_err());
+    let mut steel = model.sections[3].clone();
+    steel.frame_use = Some(FrameSectionUse::Girder);
+    steel.id = SectionId(1);
+    assert!(model.validate_section_update(&steel).is_err());
+    let mut wider = model.sections[1].clone();
+    if let Some(SectionShape::RcBeamRect { b, .. }) = &mut wider.shape {
+        *b = 450.;
+    }
+    assert!(model.validate_section_update(&wider).is_err());
+    let mut supplied = model.sections[1].clone();
+    supplied.depth = 680.;
+    assert!(model.validate_section_update(&supplied).is_err());
+    let mut center = model.sections[0].clone();
+    center.rebar_material = Some(MaterialId(0));
+    assert!(model.validate_section_update(&center).is_err());
+    model.member_end_sections.push(model.member_end_sections[0]);
+    assert!(model.validate_section_uses().is_err());
+    model.member_end_sections.pop();
+    model.set_member_end_sections(elem, [None, Some(SectionId(50))]);
+    assert!(model
+        .member_section_at(&model.elements[0], MemberPosition::J)
+        .is_none());
+    assert!(model.validate_reference_ids().is_err());
+    model.set_member_end_sections(elem, [None; 2]);
+    model.set_member_end_sections(ElemId(33), [None, Some(SectionId(1))]);
+    assert!(model.validate_member_end_section_refs().is_err());
+}
+
+#[test]
+fn member_end_sections_follow_element_and_section_id_changes() {
+    let mut model = member_end_section_model();
+    model.set_member_end_sections(ElemId(0), [Some(SectionId(1)), Some(SectionId(2))]);
+    model.visit_elem_ids(|id| id.0 += 10);
+    model.visit_section_ids(|id| id.0 += 20);
+    assert_eq!(
+        model.member_end_sections(ElemId(10)),
+        [Some(SectionId(21)), Some(SectionId(22))]
+    );
+    assert_eq!(model.elements[0].section, Some(SectionId(20)));
+    model.validate_section_uses().unwrap();
+}
+
 #[test]
 fn element_section_uses_canonical_id_then_first_matching_id() {
     let mut model = two_node_model(&[[0.; 3], [1000., 0., 0.]]);

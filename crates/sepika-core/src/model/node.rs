@@ -17,3 +17,14 @@ pub struct Node {
     #[serde(default)]
     pub support_spring: Option<[f64; 6]>,
 }
+
+impl Node {
+    /// 指定自由度に拘束または有限で正の支点ばね剛性があるか。
+    pub fn has_support(&self, dof: crate::dof::Dof) -> bool {
+        self.restraint.is_fixed(dof)
+            || self.support_spring.is_some_and(|spring| {
+                let stiffness = spring[dof as usize];
+                stiffness.is_finite() && stiffness > 0.0
+            })
+    }
+}

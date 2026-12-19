@@ -688,6 +688,34 @@ pub fn build_report_csv(app: &App) -> String {
         }
     }
 
+    if design_available
+        && !results.member_checks.is_empty()
+        && !model.member_end_sections.is_empty()
+    {
+        use std::fmt::Write;
+        let labels = crate::app::CheckPositionLabels::new(model);
+        out.push_str("\n[部材検定の採用断面]\n部材,位置,検定断面,断面ID,断面符号,階\n");
+        for m in &results.member_checks {
+            for p in &m.positions {
+                let position = labels.name(m.elem, p.xi).unwrap_or("");
+                if let Some(section) = labels.section_at(m.elem, p.xi) {
+                    writeln!(
+                        out,
+                        "{},{:.3},{position},{},{},{}",
+                        m.elem.0,
+                        p.xi,
+                        section.id.0,
+                        csv_cell(&section.name),
+                        csv_cell(section.floor.as_deref().unwrap_or(""))
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(out, "{},{:.3},{position},,未解決,", m.elem.0, p.xi).unwrap();
+                }
+            }
+        }
+    }
+
     if design_available && !results.wall_checks.is_empty() {
         out.push_str("\n[耐震壁結果状態]\n計算済み\n");
         use sepika_design_jp::wall_check::WallCheckSummary;
@@ -1057,18 +1085,19 @@ pub fn build_preparation_csv(app: &App) -> String {
 
     out.push_str(&format!(
         "\n[剛域]\n剛域・危険断面位置を持つ部材数,{}\n梁要素数,{}\n",
-        p.rigid_zones.len(),
+        p.rigid_zone_member_count(),
         p.rigid_zone_candidates
     ));
     if !p.rigid_zones.is_empty() {
         out.push_str(
-            "部材ID,種別,節点i,節点j,材長L[mm],λi[mm],λi出所,λj[mm],λj出所,可とう長L'[mm],フェースi[mm],フェースj[mm],剛域比\n",
+            "部材ID,種別,局所変位方向,節点i,節点j,材長L[mm],λi[mm],λi出所,λj[mm],λj出所,可とう長L'[mm],フェースi[mm],フェースj[mm],剛域比\n",
         );
         for r in &p.rigid_zones {
             out.push_str(&format!(
-                "{},{},{},{},{:.1},{:.1},{},{:.1},{},{:.1},{:.1},{:.1},{:.4}\n",
+                "{},{},{},{},{},{:.1},{:.1},{},{:.1},{},{:.1},{:.1},{:.1},{:.4}\n",
                 r.elem.0,
                 member_kind_label(r.kind),
+                r.direction,
                 r.node_i.0,
                 r.node_j.0,
                 r.length,
@@ -1138,6 +1167,16 @@ pub fn build_preparation_csv(app: &App) -> String {
         }
     }
 
+    if !p.wall_shear_areas_mm2.is_empty() {
+        out.push_str("\n[耐震壁の面内有効せん断断面積]\n壁要素ID,算定方式,開口低減後As[mm2]\n");
+        for (elem, area_mm2) in &p.wall_shear_areas_mm2 {
+            out.push_str(&format!(
+                "{},{},{area_mm2:.3}\n",
+                elem.0,
+                p.wall_shear_area_method.label()
+            ));
+        }
+    }
     if !p.member_stiffness.is_empty() {
         out.push_str(&format!(
             "\n[部材剛性の割増し]\n該当部材数,{}\n梁要素数,{}\n",
@@ -2601,6 +2640,44 @@ mod tests {
             "{csv}"
         );
         assert!(!csv.contains("[数量積算"));
+    }
+
+    #[test]
+    fn 採用断面のcsvは柱脚と中央と柱頭を分けて断面符号を引用する() {
+        use sepika_core::ids::SectionId;
+        let mut app = App::default();
+        let mut model = crate::sample::portal_frame();
+        let elem = &model.elements[0];
+        let id = elem.id;
+        let mut end = model.element_section(elem).unwrap().clone();
+        let sid = SectionId(model.sections.len() as u32);
+        end.id = sid;
+        end.name = "端,共通".into();
+        model.sections.push(end);
+        model.set_member_end_sections(id, [Some(sid); 2]);
+        app.load_model(model);
+        app.generate_stories_action();
+        app.run_seismic(SeismicDir::X);
+        let csv = build_report_csv(&app);
+        let rows = csv.split_once("[部材検定の採用断面]").unwrap().1;
+        let rows: Vec<_> = rows
+            .lines()
+            .skip(2)
+            .take_while(|l| !l.is_empty())
+            .filter(|l| l.starts_with(&format!("{},", id.0)))
+            .collect();
+        assert!(
+            rows.iter()
+                .any(|r| r.contains(",中央,") && !r.contains("端,共通")),
+            "{rows:?}"
+        );
+        for label in ["i端", "j端"] {
+            assert!(
+                rows.iter()
+                    .any(|r| r.contains(&format!(",{label},{},\"端,共通\"", sid.0))),
+                "{rows:?}"
+            );
+        }
     }
 
     #[test]

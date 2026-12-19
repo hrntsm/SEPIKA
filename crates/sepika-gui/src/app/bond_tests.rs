@@ -116,7 +116,7 @@ fn second_layer_cutoff_preserves_evidence_and_failure_across_reopening() {
             single_stage_confirmed: true,
             toward_j: Some(true),
             common_plane_confirmed: false,
-            intersection: None,
+            intersections: [None, None],
         }),
         ..through()
     };
@@ -159,7 +159,7 @@ fn second_layer_cutoff_preserves_evidence_and_failure_across_reopening() {
     let beam = checks.iter().find(|c| c.elem == BEAM).unwrap();
     assert_eq!(beam.bond_adoption(), Confirmed);
     assert!(!beam.bond_cutoff_absent && beam.bond_development_length_ok == Some(true));
-    input.cutoff.as_mut().unwrap().intersection = Some(RcBondIntersection {
+    input.cutoff.as_mut().unwrap().intersections[1] = Some(RcBondIntersection {
         position_mm: 600.,
         allowable_kn_m: 60.,
         moment_kn_m: 60.,
@@ -314,8 +314,8 @@ fn signed_bond_preview_requires_current_evidence_and_keeps_length_failure_after_
             *layout = RcBeamBondLayout::Mixed {
                 cutoff: vec![2],
                 toward_j: true,
-                unnecessary_mm: 20.,
-                development_mm: 100.,
+                unnecessary_mm: [None, Some(20.)],
+                development_mm: Some(100.),
                 common_plane: false,
                 lengths_confirmed: false,
             };

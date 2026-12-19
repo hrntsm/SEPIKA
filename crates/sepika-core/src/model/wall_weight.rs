@@ -66,11 +66,11 @@ fn scalar(v: f64, positive: bool, name: &str) -> Result<(), String> {
     }
 }
 
-fn clip_half_plane(poly: &[[f64; 2]], a: [f64; 2], b: [f64; 2], inset: f64) -> Vec<[f64; 2]> {
+fn clip_half_plane(poly: &[[f64; 2]], a: [f64; 2], b: [f64; 2]) -> Vec<[f64; 2]> {
     let dx = b[0] - a[0];
     let dz = b[1] - a[1];
     let len = dx.hypot(dz);
-    let d = |p: [f64; 2]| (dx * (p[1] - a[1]) - dz * (p[0] - a[0])) / len - inset;
+    let d = |p: [f64; 2]| (dx * (p[1] - a[1]) - dz * (p[0] - a[0])) / len;
     let mut out = Vec::new();
     for i in 0..poly.len() {
         let p = poly[i];
@@ -265,9 +265,18 @@ impl Model {
             let length = dx.hypot(dz);
             let inside = [-dz * sign / length, dx * sign / length];
             let direction = [axis[0] * inside[0], axis[1] * inside[0], inside[1]];
-            let inset = crate::face_distance::wall_support_face(self, e.support, direction)?;
-            scalar(inset, false, "周辺支持材フェース距離")?;
-            if inset > 0.0 {
+            let [i_mm, j_mm] = crate::face_distance::wall_support_faces_mm(
+                self, e.support, direction,
+            )
+            .map_err(|reason| match e.support {
+                SupportMemberId::Primary(id) => format!("壁支持部材 ID {}: {reason}", id.0),
+                SupportMemberId::Secondary(id) => format!("壁支持二次部材 ID {}: {reason}", id.0),
+            })?;
+            let [start_mm, end_mm] = e.span.map(|t| i_mm + t * (j_mm - i_mm));
+            if !start_mm.is_finite() || !end_mm.is_finite() {
+                return Err("周辺支持材フェース距離が不正です".into());
+            }
+            if start_mm > 0.0 || end_mm > 0.0 {
                 if (0..poly.len()).any(|j| {
                     let a = poly[j];
                     let b = poly[(j + 1) % poly.len()];
@@ -276,10 +285,14 @@ impl Model {
                 }) {
                     return Err("凹壁領域の周辺材内法が未解決です".into());
                 }
+                let face =
+                    |p: [f64; 2], d_mm: f64| [p[0] + inside[0] * d_mm, p[1] + inside[1] * d_mm];
+                let a = face(a, start_mm);
+                let b = face(b, end_mm);
                 clear = if sign > 0.0 {
-                    clip_half_plane(&clear, a, b, inset)
+                    clip_half_plane(&clear, a, b)
                 } else {
-                    clip_half_plane(&clear, b, a, inset)
+                    clip_half_plane(&clear, b, a)
                 };
             }
         }

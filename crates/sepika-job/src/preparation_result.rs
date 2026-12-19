@@ -35,6 +35,11 @@ pub struct PreparationResult {
     pub member_stiffness: Vec<PrepMemberStiffnessRow>,
     /// 剛性割増しの算定対象となった梁要素の総数。
     pub member_stiffness_candidates: usize,
+    /// 耐震壁の面内有効せん断断面積の算定方式と、壁要素ごとの開口低減後の値。
+    #[serde(default)]
+    pub wall_shear_area_method: sepika_core::model::WallShearAreaMethod,
+    #[serde(default)]
+    pub wall_shear_areas_mm2: Vec<(ElemId, f64)>,
     /// ねじり解放（i 端ねじれピン）の対象外となり、ねじり剛性が残る部材。
     /// 部材 ID 昇順。設定が OFF（全部材で保持）のときは空。
     pub torsion_skipped: Vec<PrepTorsionSkipRow>,
@@ -69,6 +74,11 @@ pub struct PreparationResult {
 }
 
 impl PreparationResult {
+    /// 局所 y・z の2行を1部材として数える。
+    pub fn rigid_zone_member_count(&self) -> usize {
+        self.rigid_zones.len() / 2
+    }
+
     /// 基部せん断力 Q1 / 地震用重量の総和。地震力が未算定または総和が正でなければ未算定。
     pub fn base_shear_coefficient(&self) -> Option<f64> {
         let weight_n = self.summary.total_seismic_weight;
@@ -240,6 +250,8 @@ pub struct PrepPanelRow {
 /// 剛域の算定結果 1 部材分。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PrepRigidZoneRow {
+    /// 剛域を評価した局所変位方向。
+    pub direction: char,
     pub elem: ElemId,
     /// 部材種別（柱／梁／ブレース。断面用途に基づく設計上の分類）。
     pub kind: sepika_design_jp::MemberKind,
@@ -395,7 +407,24 @@ pub fn build_preparation_result(
         Err(reason) => (None, Some(reason)),
     };
     let (rigid_zones, rigid_zone_candidates) = build_prep_rigid_zones(model);
-    let (member_stiffness, member_stiffness_candidates) = build_prep_member_stiffness(model)?;
+    let expanded = sepika_core::wall_expand::with_wall_elements(model);
+    let (member_stiffness, member_stiffness_candidates) = build_prep_member_stiffness(&expanded)?;
+    let mut wall_shear_areas_mm2 = Vec::new();
+    for wall in &expanded.elements {
+        if wall.kind == sepika_core::model::ElementKind::Wall
+            && sepika_core::model::wall_is_seismic(wall, &expanded)
+        {
+            let [area_mm2, _] =
+                sepika_element::wall::shear_section::wall_shear_areas_mm2(wall, &expanded, true)
+                    .map_err(|reason| {
+                        format!(
+                            "耐震壁 ID {} の面内有効せん断断面積を算定できません。{reason}",
+                            wall.id.0
+                        )
+                    })?;
+            wall_shear_areas_mm2.push((wall.id, area_mm2));
+        }
+    }
     let torsion_skipped = build_prep_torsion_skipped(model);
     Ok(PreparationResult {
         beam_upstands: sepika_load::self_weight::all_beam_upstand_segments(model)?,
@@ -419,6 +448,8 @@ pub fn build_preparation_result(
         width_thickness: build_prep_width_thickness(model),
         member_stiffness,
         member_stiffness_candidates,
+        wall_shear_area_method: model.stress_cfg.wall_shear_area_method,
+        wall_shear_areas_mm2,
         torsion_skipped,
         torsion_release_enabled: model.girder_torsion
             == sepika_core::model::GirderTorsionMode::ReleaseIEnd,
@@ -581,6 +612,10 @@ fn build_prep_rigid_zones(model: &Model) -> (Vec<PrepRigidZoneRow>, usize) {
         let rz = e.rigid_zone;
         if rz.length_i <= 0.0
             && rz.length_j <= 0.0
+            && rz.local_z_lengths_mm().iter().all(|&length| length <= 0.)
+            && ![rz.source_i, rz.source_j].contains(&ZoneSource::RequiresManual)
+            && rz.panel_offset_i <= 0.
+            && rz.panel_offset_j <= 0.
             && rz.face_i_or_zero() <= 0.0
             && rz.face_j_or_zero() <= 0.0
         {
@@ -594,29 +629,37 @@ fn build_prep_rigid_zones(model: &Model) -> (Vec<PrepRigidZoneRow>, usize) {
         };
         let length = sepika_core::geom::vec3::dist(nj.coord, ni.coord);
         let adopted = model.analysis_rigid_zone(e);
-        let (arm_i, arm_j) = (adopted.rigid_length_i(), adopted.rigid_length_j());
-        let clear_length = length - arm_i - arm_j;
-        rows.push(PrepRigidZoneRow {
-            elem: e.id,
-            kind: sepika_design_jp::MemberKind::of_element(e, model),
-            node_i: e.nodes[0],
-            node_j: e.nodes[1],
-            length,
-            zone_i: rz.length_i,
-            zone_j: rz.length_j,
-            source_i: rz.source_i,
-            source_j: rz.source_j,
-            face_i: rz.face_i_or_zero(),
-            face_j: rz.face_j_or_zero(),
-            panel_offset_i: rz.panel_offset_i,
-            panel_offset_j: rz.panel_offset_j,
-            clear_length,
-            ratio: if length > 0.0 {
-                (arm_i + arm_j) / length
-            } else {
-                0.0
-            },
-        });
+        for ((direction, [zone_i, zone_j]), [arm_i, arm_j]) in [
+            ('y', [rz.length_i, rz.length_j]),
+            ('z', rz.local_z_lengths_mm()),
+        ]
+        .into_iter()
+        .zip(adopted.bending_arms_mm())
+        {
+            let clear_length = length - arm_i - arm_j;
+            rows.push(PrepRigidZoneRow {
+                direction,
+                elem: e.id,
+                kind: sepika_design_jp::MemberKind::of_element(e, model),
+                node_i: e.nodes[0],
+                node_j: e.nodes[1],
+                length,
+                zone_i,
+                zone_j,
+                source_i: rz.source_i,
+                source_j: rz.source_j,
+                face_i: rz.face_i_or_zero(),
+                face_j: rz.face_j_or_zero(),
+                panel_offset_i: rz.panel_offset_i,
+                panel_offset_j: rz.panel_offset_j,
+                clear_length,
+                ratio: if length > 0.0 {
+                    (arm_i + arm_j) / length
+                } else {
+                    0.0
+                },
+            });
+        }
     }
     (rows, candidates)
 }
@@ -652,6 +695,20 @@ fn build_prep_torsion_skipped(model: &Model) -> Vec<PrepTorsionSkipRow> {
     rows
 }
 
+fn used_sections(
+    model: &Model,
+    elem: &sepika_core::model::ElementData,
+) -> impl Iterator<Item = SectionId> {
+    let [i, j] = model.member_end_sections(elem.id);
+    [
+        elem.section,
+        i.filter(|_| i != elem.section),
+        j.filter(|_| j != elem.section && j != i),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 /// 断面性能を一覧化する。断面ごとに使用部材数と、断面が持つ主材料を添える。
 fn build_prep_sections(model: &Model) -> Vec<PrepSectionRow> {
     let mut usage: Vec<usize> = vec![0; model.sections.len()];
@@ -661,7 +718,9 @@ fn build_prep_sections(model: &Model) -> Vec<PrepSectionRow> {
         }
     };
     for e in &model.elements {
-        count(e.section);
+        for sid in used_sections(model, e) {
+            count(Some(sid));
+        }
     }
     for s in &model.slabs {
         count(s.section());
@@ -725,14 +784,18 @@ fn build_prep_width_thickness(model: &Model) -> Vec<PrepWidthThicknessRow> {
     let mut index: std::collections::HashMap<(SectionId, SteelMemberUse, MaterialId), usize> =
         std::collections::HashMap::new();
 
-    for e in &model.elements {
-        let Some(sid) = e.section else {
+    for (e, sid) in model
+        .elements
+        .iter()
+        .flat_map(|e| used_sections(model, e).map(move |sid| (e, sid)))
+    {
+        let Some(sec) = model.section(sid) else {
             continue;
         };
-        let Some(sec) = model.sections.get(sid.index()) else {
+        let Some(mid) = sec.material else {
             continue;
         };
-        let (Some(mid), Some(mat)) = (sec.material, model.element_material(e)) else {
+        let Some(mat) = model.materials.get(mid.index()) else {
             continue;
         };
         if !sepika_core::structure_kind::member_structure_kind(model, e).is_steel_like() {
@@ -772,8 +835,6 @@ fn build_prep_member_stiffness(
     model: &Model,
 ) -> Result<(Vec<PrepMemberStiffnessRow>, usize), String> {
     use sepika_core::model::ElementKind;
-    let expanded = sepika_core::wall_expand::with_wall_elements(model);
-    let model = expanded.as_ref();
     let candidates = model
         .elements
         .iter()

@@ -38,6 +38,19 @@ pub fn ensure_wall_side_column_analysis(
     for data in &model.elements {
         let normal = wall_side_column_normal_with_index(data, model, kind, &index)
             .map_err(|issue| issue.replace(&format!("{label}:"), &format!("{analysis}:")))?;
+        if data.kind == ElementKind::Wall {
+            if let Some(&id) = model.generated_wall_origins.get(&data.id) {
+                let plate = model.wall_plate(id).ok_or_else(|| {
+                    format!(
+                        "{analysis}: 壁 ID {} の生成元の壁版 {} がありません",
+                        data.id.0, id.0
+                    )
+                })?;
+                model.wall_weight(plate).map_err(|reason| {
+                    format!("{analysis}: 壁 ID {} の壁自重: {reason}", data.id.0)
+                })?;
+            }
+        }
         if let Some(normal) =
             normal.filter(|_| check_consistent_mass && !model.uses_damper_total_weight(data))
         {
@@ -275,6 +288,9 @@ fn inspect_nonlinear_inputs(
     if let Err(issue) = model.validate_wall_primary_materials() {
         issues.push(issue);
     }
+    if let Err(error) = model.validate_member_end_section_refs() {
+        issues.push(error.to_string());
+    }
     if let Err(error) = model.validate_member_hysteresis_attr_refs() {
         issues.push(error.to_string());
     }
@@ -371,16 +387,10 @@ fn nonlinear_element_input_issue(
                 if method != Some(Fiber) {
                     return None;
                 }
-                crate::frame::fiber::FiberBeam::try_with_plastic_zone(
-                    elem,
-                    model,
-                    super::springs::plastic_zone_length(elem, model),
-                    basis,
-                    kind,
-                )
-                .and_then(|beam| beam.validate_initial_section_stiffness())
-                .err()
-                .map(|reason| format!("部材 ID {} のファイバー初期断面: {reason}", elem.id.0))
+                crate::frame::fiber::FiberBeam::try_for_member(elem, model, basis, kind)
+                    .and_then(|beam| beam.validate_initial_section_stiffness())
+                    .err()
+                    .map(|reason| format!("部材 ID {} のファイバー初期断面: {reason}", elem.id.0))
             }),
         _ => None,
     }
@@ -437,6 +447,36 @@ pub(super) fn frame_decision(
             return Err(issue);
         }
         let wall_normal = wall_side_column_normal(data, model, Some(kind), index, || Some(method))?;
+        if model.has_member_end_sections(data) {
+            model
+                .validate_member_end_sections(data.id, model.member_end_sections(data.id))
+                .map_err(|error| error.to_string())?;
+            for end in 0..2 {
+                let member =
+                    model.member_at_position(data, sepika_core::model::MemberPosition::end(end));
+                if member.section == data.section {
+                    continue;
+                }
+                let issue = steel_section_primary_material_issue(&member, model)
+                    .or_else(|| {
+                        if method == FrameAnalysisMethod::Elastic {
+                            None
+                        } else {
+                            nonlinear_rebar_input_issue(
+                                &member,
+                                model,
+                                kind,
+                                basis,
+                                method == FrameAnalysisMethod::ConcentratedSpring,
+                            )
+                        }
+                    })
+                    .or_else(|| member_strength_issue(&member, model, method, basis));
+                if let Some(reason) = issue {
+                    return Err(format!("{}端の断面: {reason}", ["i", "j"][end]));
+                }
+            }
+        }
         if let Some(issue) = nonlinear_element_input_issue(data, model, kind, basis, Some(method)) {
             return Err(issue);
         }

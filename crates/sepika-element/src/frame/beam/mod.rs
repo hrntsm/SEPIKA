@@ -27,6 +27,7 @@ pub use wall_girder::{WallGirderBending, WallGirderMomentAxis};
 pub use torsion::{i_end_torsion_release, i_end_torsion_release_skip, TorsionReleaseSkip};
 
 pub use construct::eval_sections_of;
+pub(crate) use construct::member_eval_sections;
 pub(crate) use forces::member_forces_from_end_forces;
 
 #[cfg(test)]

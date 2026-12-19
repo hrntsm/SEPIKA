@@ -143,11 +143,15 @@ fn beam_my_simple(shape: &SectionShape, material: Option<&Material>) -> Option<[
     Some([mu_of(top)?, mu_of(bottom)?])
 }
 
-fn column_my_at_n(model: &Model, elem: &ElementData, n_axial: f64, strong: bool) -> Option<f64> {
-    let sec = elem
-        .section
-        .and_then(|sid| model.sections.get(sid.index()))?;
-    let mat = model.element_material(elem)?;
+fn column_my_at_n(
+    model: &Model,
+    elem: &ElementData,
+    end: usize,
+    n_axial: f64,
+    strong: bool,
+) -> Option<f64> {
+    let sec = model.member_section_at(elem, sepika_core::model::MemberPosition::end(end))?;
+    let mat = model.materials.get(sec.material?.index())?;
     let fc = mat.fc.filter(|&v| v > 0.0)?;
     let shape = sec.shape.as_ref()?;
     let (props, b, d_full, as_total) = match shape {
@@ -163,7 +167,13 @@ fn column_my_at_n(model: &Model, elem: &ElementData, n_axial: f64, strong: bool)
         }
         _ => return None,
     };
-    let sigma_y = rebar_sigma_y_of(model.element_rebar_material(elem));
+    let rebar = sec
+        .rebar_material
+        .and_then(|id| model.materials.get(id.index()));
+    if main_rebar_category_issue(rebar).is_some() {
+        return None;
+    }
+    let sigma_y = rebar_sigma_y_of(rebar);
     if sigma_y <= 0.0 {
         return None;
     }
@@ -417,7 +427,9 @@ fn sum_beam_my_at_node<'a>(
         ) {
             continue;
         }
-        let Some(sec) = model.element_section(other) else {
+        let Some(sec) =
+            model.member_section_at(other, sepika_core::model::MemberPosition::end(end))
+        else {
             sum = None;
             continue;
         };
@@ -425,7 +437,9 @@ fn sum_beam_my_at_node<'a>(
             sum = None;
             continue;
         };
-        let material = model.element_rebar_material(other);
+        let material = sec
+            .rebar_material
+            .and_then(|id| model.materials.get(id.index()));
         if let Some(reason) = main_rebar_category_issue(material) {
             material_issue.get_or_insert_with(|| {
                 format!("大梁 ID {} の断面「{}」の{reason}", other.id.0, sec.name)
@@ -879,8 +893,8 @@ pub(crate) fn compute_column_mechanism(
                 return Err("柱の内法高さを正の有限な値として確認できないため、設計用せん断力を算定できません".into());
             }
             let (Some(col_i), Some(col_j)) = (
-                column_my_at_n(model, column, design_n[0], strong),
-                column_my_at_n(model, column, design_n[1], strong),
+                column_my_at_n(model, column, 0, design_n[0], strong),
+                column_my_at_n(model, column, 1, design_n[1], strong),
             ) else {
                 return if hold.is_some() {
                     Err("両柱端の降伏曲げを確認できないため、設計用せん断力を算定できません".into())

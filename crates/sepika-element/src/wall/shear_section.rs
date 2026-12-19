@@ -1,7 +1,8 @@
 use crate::transform::LocalFrame;
 use sepika_core::geom::vec3::dot;
 use sepika_core::model::{
-    wall_element_geometry, wall_steel_input_issue, ElementData, Model, WallSideColumnIndex,
+    wall_element_geometry, wall_steel_input_issue, ElementData, Model, WallShearAreaMethod,
+    WallSideColumnIndex,
 };
 use sepika_core::section_shape::face_geometry::{Primitive, SectionGeometry};
 use sepika_core::section_shape::{
@@ -32,8 +33,21 @@ pub(super) struct WallSection {
 }
 
 impl WallSection {
-    pub(super) fn shear_modulus_mpa(&self) -> f64 {
-        self.material.shear
+    fn plate_area_mm2(&self) -> f64 {
+        self.thickness * self.length / sepika_core::section_shape::KAPPA_RC
+    }
+
+    fn shear_rigidity_n(&self, method: WallShearAreaMethod) -> Result<f64, String> {
+        match method {
+            WallShearAreaMethod::StrainEnergy => Ok(self.properties()?.shear_rigidity_n),
+            WallShearAreaMethod::RectangularPlate => {
+                let rigidity_n = self.material.shear * self.plate_area_mm2();
+                if !rigidity_n.is_finite() || rigidity_n <= 0.0 {
+                    return Err("壁板の面内せん断剛性は正の有限値が必要です".into());
+                }
+                Ok(rigidity_n)
+            }
+        }
     }
 
     /// モデルへ登録された壁の断面を返す。壁 ID・節点・断面の所有が一致しなければ失敗する。
@@ -74,9 +88,13 @@ impl WallSection {
             },
         };
         let index = WallSideColumnIndex::build(model);
-        let bindings = index
-            .wall_replacement_bindings(data.id)
-            .map_err(|issues| format!("壁側柱の物理分類が不正です: {issues:?}"))?;
+        let bindings = index.wall_replacement_bindings(data.id).map_err(|issues| {
+            issues
+                .iter()
+                .map(|issue| crate::factory::wall_side_column_issue_message(issue, None))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
         for binding in bindings {
             let element_index = model
                 .elements
@@ -290,11 +308,34 @@ fn wall_intersections(p: Primitive, [a, b]: [f64; 2], thickness: f64) -> Vec<f64
     result
 }
 
-/// 壁と側柱の重複を控除した面内せん断剛性 `[N]`。入力不備・積分未収束は理由を返す。
+/// 選択した方式による開口低減前の面内せん断剛性 `[N]`。雑壁の微小剛性には既定方式を使う。
 pub fn wall_shear_rigidity(data: &ElementData, model: &Model) -> Result<f64, String> {
-    WallSection::new(data, model)?
-        .properties()
-        .map(|p| p.shear_rigidity_n)
+    let seismic = sepika_core::model::wall_is_seismic(data, model);
+    WallSection::new(data, model)?.shear_rigidity_n(area_method(model, seismic))
+}
+
+fn area_method(model: &Model, seismic: bool) -> WallShearAreaMethod {
+    if seismic {
+        model.stress_cfg.wall_shear_area_method
+    } else {
+        WallShearAreaMethod::StrainEnergy
+    }
+}
+
+/// 仮想壁柱の開口低減後の有効せん断断面積 [mm²] を面内、面外の順で返す。
+/// `seismic` は当該壁の耐震壁成立判定。
+pub fn wall_shear_areas_mm2(
+    data: &ElementData,
+    model: &Model,
+    seismic: bool,
+) -> Result<[f64; 2], String> {
+    let section = WallSection::new(data, model)?;
+    let rigidity_n = section.shear_rigidity_n(area_method(model, seismic))?;
+    let r = crate::factory::wall_opening_reduction(data, model).max(1e-6);
+    Ok([
+        r * rigidity_n / section.material.shear,
+        r * section.plate_area_mm2(),
+    ])
 }
 
 #[cfg(test)]

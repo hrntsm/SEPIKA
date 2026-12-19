@@ -2016,7 +2016,9 @@ fn 剛域ありの塑性化域は可撓長基準になる() {
     );
 
     assert_relative_eq!(fb.flex_length, l_flex, max_relative = 1e-12);
-    assert_relative_eq!(fb.hinge.lp, lp, max_relative = 1e-12);
+    for value in fb.hinge.lp_mm.into_iter().flatten() {
+        assert_relative_eq!(value, lp, max_relative = 1e-12);
+    }
     assert_eq!(fb.gauss_points.len(), 2);
     for gp in &fb.gauss_points {
         assert_relative_eq!(gp.xi.abs(), 1.0, max_relative = 1e-12);
@@ -2271,7 +2273,7 @@ fn ピン端の500角断面は降伏後の釣合いと接線と履歴を保持�
     model.materials[0].fy = Some(235.0);
     let ctx = Ctx { model: &model };
     let mut member = postyield_pinned_member(&model);
-    assert_eq!(member.hinge.lp, 250.0);
+    assert_eq!(member.hinge.lp_mm, [[250.; 2]; 2]);
     let mut previous = [0.0; 12];
     previous[7] = 80.0;
     for target_mm in [78.0, 60.0, 0.0, -40.0, -80.0, -60.0, 0.0, 80.0] {
@@ -2615,4 +2617,290 @@ fn test_rc_circle_fibers_match_circle_area() {
 
     let n_rebar = sec.fibers.iter().filter(|f| f.material == 1).count();
     assert_eq!(n_rebar, 8);
+}
+
+#[test]
+fn 方向別の塑性化域は重複を一度だけ数え実位置で釣り合う() {
+    use sepika_core::model::MemberLoadKind;
+    let mut model = build_rigid_zone_model(100., 50.);
+    model.elements[0].rigid_zone.local_z_mm = Some([200., 50.]);
+    model.materials[0].fy = Some(235.);
+    let ctx = Ctx { model: &model };
+    let mut beam = elastic_fiber(&model);
+    let mut partitions: Vec<_> = beam
+        .hinge
+        .stations
+        .iter()
+        .map(|s| (s.x_mm as i32, s.weight_mm as i32, s.active))
+        .collect();
+    partitions.sort();
+    assert_eq!(
+        partitions,
+        vec![
+            (100, 100, [true, false, true]),
+            (200, 200, [true, true, true]),
+            (400, 100, [true, true, false]),
+            (2950, 300, [true, true, true])
+        ]
+    );
+    let loads = [MemberLoad::manual(
+        ElemId(0),
+        [0., 0., -1.],
+        MemberLoadKind::Distributed {
+            a: 0.,
+            b: 3000.,
+            w1: 10.,
+            w2: 20.,
+        },
+    )];
+    let mut du = LocalVec {
+        data: SmallVec::from_elem(0., 12),
+    };
+    du.data[6] = -0.15;
+    du.data[7] = 16.;
+    du.data[8] = 10.;
+    beam.update_state_with_member_loads(&du, &loads, true, &ctx)
+        .unwrap();
+    let response = beam.state_frame_load_response().unwrap().unwrap();
+    for (i, (station, gp)) in beam
+        .hinge
+        .stations
+        .iter()
+        .zip(&beam.gauss_points)
+        .enumerate()
+    {
+        let [n, _, _, _, my, mz] = response.section.at(station.x_mm / 3000.).unwrap();
+        for (c, expected) in [n, my, mz].into_iter().enumerate() {
+            if station.active[c] {
+                assert_relative_eq!(
+                    gp.cached_force[c],
+                    expected,
+                    max_relative = 1e-7,
+                    epsilon = 0.01
+                );
+            } else {
+                assert_eq!(beam.hinge.trial_eta[3 * i + c], 0.);
+            }
+        }
+    }
+    assert!(beam.hinge.trial_plastic.iter().any(|p| p.abs() > 1e-6));
+    assert_eq!(beam.fiber_section_states().unwrap().len(), 4);
+    let saved = beam.serialize_checkpoint();
+    let mut other = elastic_fiber(&model);
+    other.deserialize_checkpoint(&saved).unwrap();
+    assert_eq!(
+        beam.internal_force(&ctx).data,
+        other.internal_force(&ctx).data
+    );
+    du.data.fill(0.);
+    du.data[7] = -0.05;
+    other
+        .update_state_with_member_loads(&du, &loads, false, &ctx)
+        .unwrap();
+    other.revert_state();
+    assert_eq!(
+        beam.internal_force(&ctx).data,
+        other.internal_force(&ctx).data
+    );
+}
+
+#[test]
+fn 異なる可撓端の初期剛性と降伏後接線が各方向で整合する() {
+    let mut model = build_rigid_zone_model(100., 50.);
+    model.elements[0].rigid_zone.local_z_mm = Some([200., 450.]);
+    model.materials[0].fy = Some(235.);
+    let ctx = Ctx { model: &model };
+    let mut beam = elastic_fiber(&model);
+    let reference = crate::frame::beam::BeamElement::new(&model.elements[0], &model);
+    let initial = beam.tangent_stiffness(&ctx);
+    let expected = reference.tangent_stiffness(&ctx);
+    for i in 0..12 {
+        for j in 0..12 {
+            assert_relative_eq!(
+                initial.get(i, j),
+                expected.get(i, j),
+                epsilon = 1e-4,
+                max_relative = 1e-9
+            );
+        }
+    }
+    let mut du = LocalVec {
+        data: SmallVec::from_elem(0., 12),
+    };
+    du.data[7] = 12.;
+    du.data[8] = 16.;
+    du.data[6] = 0.1;
+    beam.update_state(&du, false, &ctx).unwrap();
+    let k = beam.tangent_stiffness(&ctx);
+    assert!(k.get(7, 7) < 0.9 * initial.get(7, 7));
+    for j in [6, 7, 8] {
+        let [plus, minus] = [1e-5, -1e-5].map(|delta| {
+            let mut inc = LocalVec {
+                data: du.data.clone(),
+            };
+            inc.data[j] += delta;
+            beam.revert_state();
+            beam.update_state(&inc, false, &ctx).unwrap();
+            beam.internal_force(&ctx)
+        });
+        for i in [6, 7, 8, 10, 11] {
+            let numerical = (plus.data[i] - minus.data[i]) / 2e-5;
+            assert_relative_eq!(k.get(i, j), numerical, max_relative = 1e-4, epsilon = 0.1);
+        }
+    }
+}
+
+#[test]
+fn 一方の柱脚と他方の柱頭の塑性化域が重なっても軸伸縮を二重計上しない() {
+    let mut model = build_rigid_zone_model(1200., 0.);
+    model.elements[0].rigid_zone.local_z_mm = Some([0., 1400.]);
+    let beam = elastic_fiber(&model);
+    // 1200〜1500 と 1300〜1600 が重なる。離れた両端には各300 mm。
+    let weights: [f64; 3] = std::array::from_fn(|axis| {
+        beam.hinge
+            .stations
+            .iter()
+            .filter(|s| s.active[axis])
+            .map(|s| s.weight_mm)
+            .sum()
+    });
+    assert_eq!(weights, [1000., 600., 600.]);
+    let coupled: Vec<_> = beam
+        .hinge
+        .stations
+        .iter()
+        .filter(|s| s.active == [true; 3])
+        .map(|s| (s.x_mm, s.weight_mm))
+        .collect();
+    assert_eq!(coupled, vec![(1300., 100.), (1500., 100.)]);
+}
+
+fn member_fiber(model: &Model) -> FiberBeam {
+    FiberBeam::try_for_member(
+        &model.elements[0],
+        model,
+        StrengthBasis::Nominal,
+        AnalysisKind::Incremental,
+    )
+    .unwrap()
+}
+
+#[test]
+fn 両端のせいが違っても中央の弾性剛性と質量を保ち小さい断面から降伏する() {
+    let mut model = build_rigid_zone_model(100., 50.);
+    model.elements[0].rigid_zone.local_z_mm = Some([200., 150.]);
+    model.materials[0].fy = Some(235.);
+    model.materials[0].density = 7.85e-9;
+    model.sections = [500., 400., 600.]
+        .into_iter()
+        .enumerate()
+        .map(|(i, height)| {
+            let mut sec = SectionShape::SteelBox {
+                height,
+                width: 300.,
+                thick: 10.,
+                horizontal_thick: 10.,
+                corner_r: Some(0.),
+            }
+            .to_section(SectionId(i as u32), format!("角形{i}"));
+            sec.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
+            sec.material = Some(MaterialId(0));
+            sec
+        })
+        .collect();
+    let base = member_fiber(&model);
+    let initial = base.tangent_stiffness(&Ctx { model: &model });
+    let mass = base.mass_matrix(MassOption::Consistent);
+    for ends in [[1, 2], [2, 1]] {
+        model.set_member_end_sections(ElemId(0), ends.map(|id| Some(SectionId(id))));
+        let mut beam = member_fiber(&model);
+        let ctx = Ctx { model: &model };
+        let lp = ends.map(|id| if id == 1 { 200. } else { 300. });
+        assert_eq!(beam.hinge.lp_mm, [lp; 2]);
+        let actual = beam.tangent_stiffness(&ctx);
+        let actual_mass = beam.mass_matrix(MassOption::Consistent);
+        for i in 0..12 {
+            for j in 0..12 {
+                assert_relative_eq!(
+                    actual.get(i, j),
+                    initial.get(i, j),
+                    max_relative = 1e-10,
+                    epsilon = 1e-5
+                );
+                assert_relative_eq!(actual_mass.get(i, j), mass.get(i, j), epsilon = 1e-10);
+            }
+        }
+        assert_eq!(beam.hinge.stations.len(), 6);
+        for (gp, st) in beam.gauss_points.iter().zip(&beam.hinge.stations) {
+            let area = gp.section.fibers.iter().map(|f| f.area).sum::<f64>();
+            assert_relative_eq!(
+                area,
+                if ends[st.end] == 1 { 13600. } else { 17600. },
+                epsilon = 1e-6
+            );
+        }
+        // 軸力を未知量に、中央の弾性伸びと両端の単調載荷曲線による追加伸び（300・400 mm）を足して求めた。
+        let mut u = LocalVec {
+            data: SmallVec::from_elem(0., 12),
+        };
+        u.data[6] = 2.9;
+        beam.update_state(&u, false, &ctx).unwrap();
+        assert_relative_eq!(
+            beam.internal_force(&ctx).data[6],
+            3_079_933.765_58,
+            max_relative = 1e-6
+        );
+        beam.revert_state();
+        u.data[6] = 3.2;
+        beam.update_state(&u, false, &ctx).unwrap();
+        assert_relative_eq!(
+            beam.internal_force(&ctx).data[6],
+            3_213_382.458_97,
+            max_relative = 1e-6
+        );
+        assert_relative_eq!(
+            beam.tangent_stiffness(&ctx).get(6, 6),
+            87_126.161_56,
+            max_relative = 1e-5
+        );
+        let probes = beam.end_ductility_probes();
+        for (end, probe) in probes.into_iter().enumerate() {
+            assert_eq!(probe.unwrap().max_yield_ratio > 1., ends[end] == 1);
+        }
+        for (k, st) in beam.hinge.stations.iter().enumerate() {
+            assert_eq!(
+                beam.hinge.trial_eta[3 * k] > 235. / 205000.,
+                ends[st.end] == 1
+            );
+        }
+    }
+    model.elements[0].plastic_zone = Some(350.);
+    assert_eq!(member_fiber(&model).hinge.lp_mm, [[350.; 2]; 2]);
+    assert_eq!(
+        plastic_zone_lengths_mm(&model.elements[0], &model, [600., 400.], None),
+        [[270.; 2], [180.; 2]]
+    );
+}
+
+#[test]
+fn 柱頭のみ主筋を増やした場合に各方向の全積分区間で配筋を選ぶ() {
+    let mut model = rc_fiber_model();
+    model.elements[0].rigid_zone.length_i = 50.;
+    model.elements[0].rigid_zone.local_z_mm = Some([130., 90.]);
+    let mut head = model.sections[0].clone();
+    head.id = SectionId(1);
+    let Some(SectionShape::RcColumnRect { rebar, .. }) = head.shape.as_mut() else {
+        unreachable!()
+    };
+    rebar.x = vec![6];
+    model.sections.push(head);
+    model.set_member_end_sections(ElemId(0), [None, Some(SectionId(1))]);
+    let beam = member_fiber(&model);
+    assert_eq!(beam.hinge.stations.len(), 6);
+    for (gp, st) in beam.gauss_points.iter().zip(&beam.hinge.stations) {
+        assert_eq!(
+            gp.section.fibers.iter().filter(|f| f.material == 1).count(),
+            [12, 16][st.end]
+        );
+    }
 }

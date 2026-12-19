@@ -216,6 +216,10 @@ impl RcBondAdoptions<'_> {
     }
 
     pub fn digest(&self, id: ElemId, evidence: &impl Serialize) -> String {
+        let model = &self.app.core.model;
+        let ends = model
+            .member_end_sections(id)
+            .map(|end| end.and_then(|id| model.section(id)));
         let confirmations = self.saved.map(|saved| {
             [RcColumnLocalDirection::Y, RcColumnLocalDirection::Z]
                 .map(|axis| saved?.rc_column_confirmation(id, axis)?.bond_conditions())
@@ -224,6 +228,9 @@ impl RcBondAdoptions<'_> {
             &rmp_serde::to_vec_named(&(
                 self.generation(),
                 id,
+                ends,
+                model.rc_column_cutoff_lengths(id),
+                model.rc_girder_cutoff_lengths(id),
                 self.dir,
                 self.sign,
                 confirmations,

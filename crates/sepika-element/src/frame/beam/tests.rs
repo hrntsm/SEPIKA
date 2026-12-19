@@ -738,6 +738,64 @@ fn test_phi_zero_converges_to_bernoulli() {
 }
 
 #[test]
+fn 方向別の可撓長で二方向の剛性と剛域内の集中荷重を評価する() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
+    let mut beam = make_test_beam();
+    beam.e = 200000.;
+    beam.g = 80000.;
+    beam.iz = 100000000.;
+    beam.iy = 100000000.;
+    beam.as_y = 10000.;
+    beam.as_z = 10000.;
+    beam.rigid.length_i = 500.;
+    beam.rigid.length_j = 500.;
+    beam.rigid.local_z_mm = Some([1500., 500.]);
+    let k = beam.local_stiffness();
+    assert!((k.get(1, 1) - 27906.97674418605).abs() < 1e-7);
+    assert!((k.get(2, 2) - 184615.3846153846).abs() < 1e-7);
+    assert!((k.get(0, 0) - 5333333.333333333).abs() < 1e-7);
+    let load = MemberLoad::manual(
+        beam.id,
+        [0., 0., 1.],
+        MemberLoadKind::Point { a: 1000., p: 100. },
+    );
+    let force = beam.loaded_response(&[0.; 12], &[load], None).unwrap();
+    assert_eq!(
+        force.physical_frame_end_force_global,
+        [0., 0., -100., 0., 100000., 0., 0., 0., 0., 0., 0., 0.]
+    );
+    assert_eq!(force.flex_face_force_local, [0.; 12]);
+    beam.rigid.local_z_mm = Some([2500., 500.]);
+    assert!(beam.validate_stiffness().unwrap_err().contains("可撓部"));
+}
+
+#[test]
+fn 方向別剛域の整合質量が並進と剛体回転の運動エネルギーを保存する() {
+    use crate::behavior::{ElementBehavior, MassOption};
+    let mut beam = make_test_beam();
+    beam.rigid.length_i = 500.;
+    beam.rigid.local_z_mm = Some([1500., 300.]);
+    beam.mass_properties.mass_per_length = 0.001;
+    let mass = beam.try_mass_matrix(MassOption::Consistent).unwrap();
+    for (translation, rotation, sign) in [(1, 5, 1.), (2, 4, -1.)] {
+        let mut u = [0.; 12];
+        let quadratic = |u: [f64; 12]| {
+            (0..12)
+                .map(|i| u[i] * (0..12).map(|j| mass.get(i, j) * u[j]).sum::<f64>())
+                .sum::<f64>()
+        };
+        u[translation] = 1.;
+        u[translation + 6] = 1.;
+        assert!((quadratic(u) - 3.).abs() < 1e-10);
+        u[translation] = 0.;
+        u[translation + 6] = 3000. * sign;
+        u[rotation] = 1.;
+        u[rotation + 6] = 1.;
+        assert!((quadratic(u) - 9_000_000.).abs() < 1e-6);
+    }
+}
+
+#[test]
 fn test_rigid_zone_preserves_rigid_body_rotation() {
     let mut beam = make_test_beam();
     beam.j = 5.0e8;

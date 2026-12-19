@@ -6,8 +6,9 @@
 
 use crate::MemberKind;
 use sepika_core::adjacency::NodeAdjacency;
+use sepika_core::face_distance::{rc_girder_faces_mm, rc_girder_position, rc_girder_positions};
 use sepika_core::ids::ElemId;
-use sepika_core::model::{ElementData, Model};
+use sepika_core::model::{ElementData, MemberPosition, Model, Section};
 use sepika_core::section_shape::SectionShape;
 use sepika_core::structure_kind::{member_structure_kind, StructureKind};
 use std::cell::OnceCell;
@@ -18,6 +19,16 @@ pub enum CheckPosition {
     IEnd,
     Center,
     JEnd,
+}
+
+impl From<CheckPosition> for MemberPosition {
+    fn from(position: CheckPosition) -> Self {
+        match position {
+            CheckPosition::IEnd => Self::I,
+            CheckPosition::Center => Self::Center,
+            CheckPosition::JEnd => Self::J,
+        }
+    }
 }
 
 /// 同じモデルの検定位置を繰り返し照合するための参照。
@@ -37,6 +48,30 @@ impl<'a> CheckPositions<'a> {
     fn adjacency(&self) -> &NodeAdjacency {
         self.adjacency
             .get_or_init(|| NodeAdjacency::primary_frame(self.model))
+    }
+
+    pub(crate) fn rc_stations(&self, elem: &ElementData) -> Option<[f64; 3]> {
+        if !self.model.has_member_end_sections(elem) || !self.model.is_general_rc_girder(elem) {
+            return None;
+        }
+        let ends_mm = rc_girder_faces_mm(self.model, elem, self.adjacency())?;
+        Some(rc_girder_positions(ends_mm, self.model.member_length(elem)))
+    }
+
+    /// 検定位置 ξ に有効な断面。一般RC大梁の中間点は内法の四分点で区分し、他の中間点は中央断面とする。
+    pub fn section_at(&self, id: ElemId, xi: f64) -> Option<&'a Section> {
+        let elem = self.model.element(id)?;
+        if !self.model.has_member_end_sections(elem) {
+            return self.model.element_section(elem);
+        }
+        let position = if self.model.is_general_rc_girder(elem) {
+            let ends_mm = rc_girder_faces_mm(self.model, elem, self.adjacency())?;
+            rc_girder_position(ends_mm, xi * self.model.member_length(elem))
+        } else {
+            self.classify(id, xi)
+                .map_or(MemberPosition::Center, MemberPosition::from)
+        };
+        self.model.member_section_at(elem, position)
     }
 
     /// 中央と材端が一致する場合は有効な材端を優先する。ξ は材軸全長比。
@@ -62,6 +97,10 @@ impl<'a> CheckPositions<'a> {
                     matches.then_some(label)
                 })
         };
+        if let Some([i, center, j]) = self.rc_stations(elem) {
+            return at_end([i, j])
+                .or_else(|| same_qd1_station(center, xi).then_some(CheckPosition::Center));
+        }
         let ends = match (kind, structure, shape) {
             (MemberKind::Girder, StructureKind::S, _) => [0.0, 1.0],
             (
@@ -109,10 +148,14 @@ pub fn design_positions(elem: &ElementData, geom_len: f64) -> Vec<f64> {
 }
 
 pub(crate) fn normal_design_positions(
+    model: &Model,
     elem: &ElementData,
     length_mm: f64,
     steel_girder: bool,
 ) -> Vec<f64> {
+    if let Some(stations) = CheckPositions::new(model).rc_stations(elem) {
+        return stations.to_vec();
+    }
     if !steel_girder {
         return design_positions(elem, length_mm);
     }

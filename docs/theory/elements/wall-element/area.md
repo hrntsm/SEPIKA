@@ -4,7 +4,7 @@
 
 4節点壁の面積算定は、剛性算定と同じ上下辺の対応付けを使います。上辺のa・bは下辺a→b軸への符号付き射影の昇順で対応付けます。下辺a・下辺b・上辺b・上辺aの周回順で面積と周辺柱梁の内法控除を求め、入力節点の列挙順によって自重・質量が変わらないようにします。
 
-壁側のせん断断面への側柱算入は、RC置換壁の採用可能な接続に限ります。
+壁側のせん断断面への側柱算入は、[側柱込みのひずみエネルギー法](elastic.md#面内有効せん断断面積)を選んだときのRC置換壁の採用可能な接続に限ります。壁板のみを選んでも側柱の形状・材料と接続の入力チェックは行います。以下は側柱を含む断面を積分する場合の扱いです。
 
 側柱のせん断断面は実形状と向きを別々に反映し、壁厚方向に並ぶ材料のE・Gを幅に沿って積分します。RC矩形・円形の幾何を扱います。形状を認識できることと、壁接続・耐力の適用性は別に確認します。
 
@@ -14,6 +14,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：せん断剛性は `sepika_element::wall::shear_section::wall_shear_rigidity`（`crates/sepika-element/src/wall/shear_section.rs`）、開口の成立判定値は `sepika_core::model::rc_wall_opening_assessment`（`crates/sepika-core/src/model/wall_seismic.rs`）です。
+**実装参照**：開口低減前の剛性と低減後の面内・面外断面積は `wall_shear_rigidity` と `wall_shear_areas_mm2`（`crates/sepika-element/src/wall/shear_section.rs`）、開口の成立判定値は `sepika_core::model::rc_wall_opening_assessment`（`crates/sepika-core/src/model/wall_seismic.rs`）です。
 
 </div>

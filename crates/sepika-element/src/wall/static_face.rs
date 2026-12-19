@@ -126,7 +126,7 @@ impl StaticWallFace {
         let mut signs = [0.0; 2];
         let mut axes = [[[0.0; 3]; 3]; 2];
         let mut dimensions = [None; 2];
-        let mut first_shape = None;
+        let mut first_width_mm = None;
         let index = sepika_core::model::WallSideColumnIndex::build(model);
         let bindings = index.wall_replacement_bindings(wall.id).map_err(|issues| {
             issues
@@ -202,23 +202,27 @@ impl StaticWallFace {
             if shared != 1 {
                 return Err(WallFaceError::Unsupported(col_fail("共有側柱は未対応です")));
             }
-            let shape = model
-                .element_section(col)
-                .and_then(|s| s.shape.as_ref())
+            let section = model
+                .member_section_at_node(col, edge[0])
+                .ok_or_else(|| WallFaceError::MissingInput(col_fail("柱脚断面が不足しています")))?;
+            let shape = section
+                .shape
+                .as_ref()
                 .ok_or_else(|| WallFaceError::MissingInput(col_fail("断面形状が不足しています")))?;
             let SectionShape::RcColumnRect { b, d, .. } = shape else {
                 return Err(WallFaceError::Unsupported(col_fail(
                     "正方形RC側柱以外は未対応です",
                 )));
             };
-            if b != d || first_shape.is_some_and(|s| s != shape) {
+            if b != d || first_width_mm.is_some_and(|width| width != *b) {
                 return Err(WallFaceError::Unsupported(col_fail(
-                    "対称な同質正方形RC側柱以外は未対応です",
+                    "左右同寸法の同質正方形RC側柱以外は未対応です",
                 )));
             }
-            first_shape = Some(shape);
-            let mat = model
-                .element_material(col)
+            first_width_mm = Some(*b);
+            let mat = section
+                .material
+                .and_then(|id| model.materials.get(id.index()))
                 .ok_or_else(|| WallFaceError::MissingInput(col_fail("材料が不足しています")))?;
             let wall_mat = model
                 .element_material(wall)
@@ -479,6 +483,67 @@ mod tests {
     }
 
     #[test]
+    fn 左右の配筋が違っても同寸法の側柱で同じ壁脚断面を回収する() {
+        let mut model = fixture::expanded_model();
+        let mut right = model.sections[0].clone();
+        right.id = sepika_core::ids::SectionId(model.sections.len() as u32);
+        let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut right.shape else {
+            unreachable!()
+        };
+        rebar.x = vec![3];
+        rebar.y = vec![6];
+        assert_ne!(right.shape, model.sections[0].shape);
+        model.elements[1].section = Some(right.id);
+        model.sections.push(right);
+        let state = recover(&model, &rows()).unwrap();
+        assert_eq!(state.moment_nmm, -1.29e9);
+        assert_eq!(state.physical_area_mm2, 1_332_000.);
+        let Some(SectionShape::RcColumnRect { b, d, .. }) =
+            &mut model.sections.last_mut().unwrap().shape
+        else {
+            unreachable!()
+        };
+        *b += 100.;
+        *d += 100.;
+        assert!(recover(&model, &rows()).is_err());
+    }
+
+    #[test]
+    fn 逆向きの左右側柱はそれぞれの柱脚断面で面積と材料を判定する() {
+        let mut model = fixture::expanded_model();
+        model.elements[1].nodes.reverse();
+        let mut input = rows();
+        input[2].1[0].0 = 0.9;
+        let mut foot = model.sections[0].clone();
+        foot.id = sepika_core::ids::SectionId(model.sections.len() as u32);
+        let Some(SectionShape::RcColumnRect { b, d, .. }) = &mut foot.shape else {
+            unreachable!()
+        };
+        *b = 500.;
+        *d = 500.;
+        foot.width = 500.;
+        foot.depth = 500.;
+        let id = foot.id;
+        model.sections.push(foot);
+        model.set_member_end_sections(ElemId(0), [Some(id), None]);
+        model.set_member_end_sections(ElemId(1), [None, Some(id)]);
+        let state = recover(&model, &input).unwrap();
+        assert_eq!(state.physical_area_mm2, 1_130_000.);
+        assert_eq!(state.depth_mm, 4500.);
+        model.set_member_end_sections(ElemId(1), [Some(id), None]);
+        let error = recover(&model, &input).unwrap_err();
+        assert!(error.contains("左右同寸法"), "{error}");
+        model.set_member_end_sections(ElemId(1), [None, Some(id)]);
+        let mut concrete = model.materials[0].clone();
+        concrete.id = sepika_core::ids::MaterialId(model.materials.len() as u32);
+        concrete.fc = Some(30.);
+        model.sections[id.index()].material = Some(concrete.id);
+        model.materials.push(concrete);
+        let error = recover(&model, &input).unwrap_err();
+        assert!(error.contains("同質の材料"), "{error}");
+    }
+
+    #[test]
     fn frame_representations_preserve_common_face_and_reject_invalid_bindings() {
         let kind = ElementKind::Beam;
         let mut model = fixture::expanded_model();
@@ -492,6 +557,18 @@ mod tests {
         assert_eq!(state.physical_area_mm2, 1_332_000.0);
         assert_eq!(state.depth_mm, 4600.0);
         if kind == ElementKind::Beam {
+            // 柱脚の主筋を左右で減増しても、せん断ばねの正負の耐力は中央断面で決まる。
+            for (column, bar_count) in [(ElemId(0), 3), (ElemId(1), 6)] {
+                let mut foot = model.sections[0].clone();
+                let id = sepika_core::ids::SectionId(model.sections.len() as u32);
+                foot.id = id;
+                let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut foot.shape else {
+                    unreachable!()
+                };
+                rebar.x = vec![bar_count];
+                model.sections.push(foot);
+                model.set_member_end_sections(column, [Some(id), None]);
+            }
             let original_method = model.stress_cfg.rc_wall_shear_method;
             for (method, expected) in [
                 (

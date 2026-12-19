@@ -113,7 +113,7 @@ pub fn steel_panel_column_sections<'a>(
     let center = model.node(node).ok_or("接合節点がありません")?;
     let adopted = model.element(adopted).ok_or("採用柱がありません")?;
     let adopted_section = model
-        .element_section(adopted)
+        .member_section_at_node(adopted, node)
         .ok_or("採用柱断面がありません")?;
     let geometry =
         PanelGeometry::from_column_axes(adopted_section).ok_or("採用柱のパネル断面がありません")?;
@@ -131,8 +131,12 @@ pub fn steel_panel_column_sections<'a>(
     let area = adopted_section.resolved_area()?;
     let adopted_axes = panel_column_moment_axes(model, adopted).ok_or("採用柱の主軸が不正です")?;
     let fy_for = |column: &ElementData| -> Result<f64, String> {
-        let section = model.element_section(column).ok_or("柱断面がありません")?;
-        let material = model.element_material(column);
+        let section = model
+            .member_section_at_node(column, node)
+            .ok_or("柱断面がありません")?;
+        let material = section
+            .material
+            .and_then(|id| model.materials.get(id.index()));
         if strength_basis == PanelStrengthBasis::Design {
             if let Some(reason) = material.and_then(|mat| {
                 crate::material_grade::steel_product_shape_issue(&mat.name, section.shape.as_ref())
@@ -169,7 +173,9 @@ pub fn steel_panel_column_sections<'a>(
     };
     let fy = fy_for(adopted)?;
     let resolve = |column: &ElementData| -> Result<(bool, PanelColumnSection), String> {
-        let section = model.element_section(column).ok_or("柱断面がありません")?;
+        let section = model
+            .member_section_at_node(column, node)
+            .ok_or("柱断面がありません")?;
         let column_fy = fy_for(column)?;
         if member_structure_kind(model, column) != StructureKind::S
             || section.shape != adopted_section.shape
@@ -353,7 +359,7 @@ pub fn panel_beam_half_extent(model: &Model, node: NodeId) -> f64 {
                 && is_horizontal_or_vertical_member(model, element)
                 && member_orientation(model, element) == Some(MemberOrientation::Beam)
         })
-        .filter_map(|element| model.element_section(element))
+        .filter_map(|element| model.member_section_at_node(element, node))
         .map(|section| section.depth / 2.0)
         .fold(0.0, f64::max)
 }
@@ -422,7 +428,7 @@ pub fn panel_connection_offset(
     let depth = geom::vec3::dot(direction, axes[1]).abs();
     let width = geom::vec3::dot(direction, axes[0]).abs();
     let shape = model
-        .element_section(column)
+        .member_section_at_node(column, node)
         .and_then(|section| section.shape.as_ref())
         .ok_or_else(|| invalid("柱断面形状が未設定です"))?;
     let distance = match *shape {
@@ -944,7 +950,9 @@ fn model_beam_flanges(
     beam: &ElementData,
     node: NodeId,
 ) -> Result<BeamFlangePositions, String> {
-    let sec = model.element_section(beam).ok_or("断面未設定")?;
+    let sec = model
+        .member_section_at_node(beam, node)
+        .ok_or("断面未設定")?;
     beam_panel_depth(sec)?;
     let actual = model
         .primary_frame_axis_ends(beam)?
@@ -1045,10 +1053,13 @@ pub fn panel_joint_planes<'a>(
         }
         axis = axis.map(|v| if v.abs() < 1e-12 { 0.0 } else { v });
         let flanges = model_beam_flanges(model, beam, node);
-        let outer_depth = model.element_section(beam).and_then(|sec| match sec.shape {
-            Some(SectionShape::SteelH { height, .. }) => Some(height),
-            _ => None,
-        });
+        let outer_depth =
+            model
+                .member_section_at_node(beam, node)
+                .and_then(|sec| match sec.shape {
+                    Some(SectionShape::SteelH { height, .. }) => Some(height),
+                    _ => None,
+                });
         let entry = PanelPlaneBeam {
             element: beam.id,
             outward_axis,
@@ -1170,8 +1181,11 @@ fn panel_analysis_joint(
     let column = model
         .element(joint.column)
         .ok_or_else(|| invalid("採用柱がありません".into()))?;
-    let section = model.element_section(column).unwrap();
-    let material = model.element_material(column).unwrap();
+    let section = model.member_section_at_node(column, node).unwrap();
+    let material = section
+        .material
+        .and_then(|id| model.materials.get(id.index()))
+        .unwrap();
     let geometries = PanelGeometry::from_column_axes(section)
         .ok_or_else(|| invalid("強軸・弱軸のパネル諸元に未対応です".into()))?;
     let shape = section.shape.as_ref().unwrap();
@@ -1388,9 +1402,8 @@ fn resolve_panel_joint_impl<'a>(
         if !e.kind.is_primary_frame_support() || !e.nodes.iter().take(2).any(|n| *n == node) {
             continue;
         }
-        match e
-            .section
-            .and_then(|sid| model.sections.get(sid.index()))
+        match model
+            .member_section_at_node(e, node)
             .and_then(|s| s.frame_use)
         {
             Some(FrameSectionUse::Column) => columns.push(e),
@@ -1435,12 +1448,17 @@ fn resolve_panel_joint_impl<'a>(
         return Ok(None);
     }
     let selected = select_panel_column(model, node, &columns)?;
-    let selected_section = model.element_section(selected).ok_or_else(|| {
-        invalid_column(format!("柱 ID {}: 断面未設定または参照不明", selected.id.0))
-    })?;
-    let selected_material = model.element_material(selected).ok_or_else(|| {
-        invalid_column(format!("柱 ID {}: 材料未設定または参照不明", selected.id.0))
-    })?;
+    let selected_section = model
+        .member_section_at_node(selected, node)
+        .ok_or_else(|| {
+            invalid_column(format!("柱 ID {}: 断面未設定または参照不明", selected.id.0))
+        })?;
+    selected_section
+        .material
+        .and_then(|id| model.materials.get(id.index()))
+        .ok_or_else(|| {
+            invalid_column(format!("柱 ID {}: 材料未設定または参照不明", selected.id.0))
+        })?;
     if columns
         .iter()
         .chain(beams.iter())
@@ -1479,8 +1497,11 @@ fn resolve_panel_joint_impl<'a>(
         )));
     }
 
-    let axial_stiffness =
-        selected_material.young * selected_section.area / model.member_length(selected);
+    let axial_stiffness = model
+        .element_material(selected)
+        .zip(model.element_section(selected))
+        .map(|(material, section)| material.young * section.area / model.member_length(selected))
+        .ok_or_else(|| invalid_column("採用柱の中央断面または材料がありません".into()))?;
     if !selected_section.area.is_finite()
         || selected_section.area <= 0.0
         || !axial_stiffness.is_finite()
@@ -1492,7 +1513,7 @@ fn resolve_panel_joint_impl<'a>(
         )));
     }
 
-    let section_of = |e: &ElementData| e.section.and_then(|sid| model.sections.get(sid.index()));
+    let section_of = |e: &ElementData| model.member_section_at_node(e, node);
     beams.sort_by_key(|e| e.id);
     let mut db = 0.0_f64;
     let mut reasons = Vec::new();
@@ -2675,6 +2696,40 @@ mod tests {
         assert_eq!(after.ve, before.ve);
         assert_eq!(after.db, before.db);
         assert_eq!(m.elements[0].nodes.as_slice(), &[NodeId(3), NodeId(1)]);
+    }
+
+    #[test]
+    fn 仕口パネルの梁せいと柱面は接続する梁のi端と柱のj端を使う() {
+        let mut m = joint_model(h_beam(), 600., h_col());
+        for (index, height) in [(0, 700.), (1, 500.)] {
+            let mut sec = m.sections[index].clone();
+            sec.id = SectionId(index as u32 + 2);
+            sec.depth = height;
+            if let Some(SectionShape::SteelH {
+                height: h,
+                flange_thick,
+                ..
+            }) = sec.shape.as_mut()
+            {
+                *h = height;
+                *flange_thick = 20.;
+            } else {
+                unreachable!()
+            }
+            m.sections.push(sec);
+        }
+        m.set_member_end_sections(ElemId(0), [Some(SectionId(2)), None]);
+        m.set_member_end_sections(ElemId(1), [None, Some(SectionId(3))]);
+        assert_eq!(panel_beam_half_extent(&m, NodeId(0)), 350.);
+        assert_eq!(panel_beam_half_extent(&m, NodeId(1)), 300.);
+        assert_eq!(
+            panel_connection_offset(&m, NodeId(0), &m.elements[1], &m.elements[0]).unwrap(),
+            250.
+        );
+        let joint = resolve_panel_joint(&m, NodeId(0), &m.elements)
+            .unwrap()
+            .unwrap();
+        assert_eq!(joint.db, 680.);
     }
 
     #[test]

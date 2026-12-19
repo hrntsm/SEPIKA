@@ -1826,7 +1826,7 @@ fn test_section_rebar_materials_are_reflected_in_capacities() {
                 ..sd295.clone()
             },
         ];
-        compute_hinge_thresholds(&model)[0].my
+        compute_hinge_thresholds(&model)[0][0].my
     };
     let my_sd345 = my_of(sd345.clone());
     let my_sd295 = my_of(Material {
@@ -1999,7 +1999,11 @@ fn coupled_steel_portal_continues_after_beam_yield_under_changing_axial_force() 
             "梁端降伏={} Qu={qu_step}",
             first_hinge.step
         );
-        assert!((last.n - first.n).abs() > 100.0);
+        assert!(last
+            .n_ends
+            .into_iter()
+            .zip(first.n_ends)
+            .any(|(last, first)| (last - first).abs() > 100.0));
         assert!(
             last.spring_rz_i.abs() > first.spring_rz_i.abs()
                 || last.spring_rz_j.abs() > first.spring_rz_j.abs()
@@ -2427,26 +2431,17 @@ fn test_axial_compression_sign_convention_handcalc() {
 }
 
 #[test]
-fn test_axial_force_signed_sign_and_representative_value() {
+fn test_axial_force_signed_preserves_both_end_signs_and_magnitudes() {
     let ex = [0.0, 0.0, 1.0];
-    let mag = 1000.0;
-
-    assert!(
-        (axial_force_signed([0.0, 0.0, mag], [0.0, 0.0, -mag], ex) - mag).abs() < 1e-9,
-        "pure compression must be positive"
-    );
-    assert!(
-        (axial_force_signed([0.0, 0.0, -mag], [0.0, 0.0, mag], ex) + mag).abs() < 1e-9,
-        "pure tension must stay negative"
-    );
-    assert!(
-        (axial_force_signed([0.0, 0.0, 300.0], [0.0, 0.0, -1000.0], ex) - 1000.0).abs() < 1e-9,
-        "should take the larger compression magnitude"
-    );
-    assert!(
-        (axial_force_signed([0.0, 0.0, -300.0], [0.0, 0.0, 500.0], ex) + 500.0).abs() < 1e-9,
-        "should take the larger tension magnitude with negative sign"
-    );
+    for [i, j] in [
+        [1000.0, 1000.0],
+        [-1000.0, -1000.0],
+        [300.0, 1000.0],
+        [-300.0, -500.0],
+        [600., -200.],
+    ] {
+        assert_eq!(axial_force_signed([0., 0., i], [0., 0., -j], ex), [i, j]);
+    }
 }
 
 #[test]
@@ -2460,7 +2455,7 @@ fn test_member_step_state_requires_spring_rotation_fields_and_rc_beam_faces() {
     let state: MemberStepState = serde_json::from_value(json.clone()).unwrap();
     assert_eq!([state.spring_rz_i, state.spring_rz_j], [0.01, 0.02]);
 
-    for field in ["spring_rz_i", "spring_rz_j", "rc_beam_faces"] {
+    for field in ["n_ends", "spring_rz_i", "spring_rz_j", "rc_beam_faces"] {
         let mut incomplete = json.clone();
         incomplete.as_object_mut().unwrap().remove(field).unwrap();
         assert!(
@@ -2496,6 +2491,58 @@ impl ElementBehavior for FixedForceBehavior {
         _opt: sepika_element::behavior::MassOption,
     ) -> sepika_element::behavior::LocalMat {
         sepika_element::behavior::LocalMat::zeros(12)
+    }
+}
+
+#[test]
+fn shear_recording_matches_each_column_end_with_its_own_force_and_hoops() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
+    let (mut model, _, _, _) = rc_column_model_with_rigid_zone(RigidZone::default());
+    let mut end = model.sections[0].clone();
+    end.id = SectionId(1);
+    let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut end.shape else {
+        unreachable!()
+    };
+    rebar.hoop.pitch = 200.0;
+    model.sections.push(end);
+    let events = |model: &Model, a_mm: f64| {
+        let behavior = sepika_element::factory::build_behavior(&model.elements[0], model);
+        let load = MemberLoad {
+            elem: ElemId(0),
+            dir: [1.0, 0.0, 0.0],
+            kind: MemberLoadKind::Point {
+                a: a_mm,
+                p: 330_000.0,
+            },
+            extent: Default::default(),
+            name: String::new(),
+            source: Default::default(),
+        };
+        let response = behavior
+            .frame_load_response(&[0.0; 12], &[load])
+            .unwrap()
+            .unwrap();
+        let mut events = Vec::new();
+        track_shear_yield(
+            model,
+            &[behavior],
+            &[Some(response)],
+            &build_shear_yield_thresholds(model),
+            1,
+            &mut events,
+        )
+        .unwrap();
+        events
+    };
+    // 中央の帯筋間隔100 mmで362.4 kN、片端の200 mmで312.0 kN。
+    assert!(events(&model, 100.0).is_empty());
+    for (ends, left, right) in [
+        ([Some(SectionId(1)), None], 1, 0),
+        ([None, Some(SectionId(1))], 0, 1),
+    ] {
+        model.set_member_end_sections(ElemId(0), ends);
+        assert_eq!(events(&model, 100.0).len(), left);
+        assert_eq!(events(&model, 2900.0).len(), right);
     }
 }
 
@@ -2653,6 +2700,21 @@ fn steel_hinge_model(name: &str, fy: f64, strength_factor: Option<f64>) -> Model
 }
 
 #[test]
+fn hinge_thresholds_follow_the_section_at_each_end() {
+    let mut model = steel_hinge_model("未知鋼材", 200.0, None);
+    model.sections[0].iy = 5_000_000.0;
+    model.sections[0].iz = 5_000_000.0;
+    let mut end = model.sections[0].clone();
+    end.id = SectionId(1);
+    end.iz = 10_000_000.0;
+    model.sections.push(end);
+    model.set_member_end_sections(ElemId(0), [None, Some(SectionId(1))]);
+    let [i, j] = compute_hinge_thresholds(&model)[0];
+    assert_eq!(i.my, 20_000_000.0);
+    assert_eq!(j.my, 40_000_000.0);
+}
+
+#[test]
 fn steel_material_strength_agrees_in_spring_and_hinge_consumers() {
     use sepika_element::factory::{build_hinge_view, StrengthBasis};
     for (name, design_strength_mpa) in [
@@ -2672,7 +2734,7 @@ fn steel_material_strength_agrees_in_spring_and_hinge_consumers() {
             model.sections[0].iy = 5_000_000.0;
             model.sections[0].iz = 5_000_000.0;
             let expected_moment = design_strength_mpa * 100_000.0;
-            let hinge = &compute_hinge_thresholds(&model)[0];
+            let hinge = &compute_hinge_thresholds(&model)[0][0];
             assert!(
                 (hinge.my - expected_moment).abs() < 1e-7,
                 "{name:?} {factor:?}"
@@ -2790,7 +2852,7 @@ fn rc_rebar_strength_in_pushover_capacity_and_yield_thresholds() {
             );
         }
 
-        let my = compute_hinge_thresholds(&model)[0].my;
+        let my = compute_hinge_thresholds(&model)[0][0].my;
         assert!((my - expected_my).abs() < 1e-6, "{name} {factor:?}");
         let shear = &build_shear_yield_thresholds(&model)[0];
         let DirThreshold::RcArakawa { input, .. } = &shear.y else {
@@ -4160,7 +4222,7 @@ fn low_yield_strength_with_positive_hardening_reaches_target_in_equilibrium() {
         let tip_moment = f64::from(member.my_j).hypot(f64::from(member.mz_j));
         assert!((base_moment - applied_shear.abs() * 3000.0).abs() < 1.0);
         assert!(tip_moment < 1.0);
-        assert!(member.n.abs() < 0.01);
+        assert!(member.n_ends.into_iter().all(|n| n.abs() < 0.01));
     }
     assert!(result
         .fiber_states
@@ -4457,7 +4519,8 @@ fn public_pushover_rejects_finite_f64_responses_that_overflow_member_history() {
     }
     assert!(
         [
-            "n",
+            "n_i",
+            "n_j",
             "my_i",
             "mz_i",
             "my_j",
@@ -4507,7 +4570,8 @@ fn public_pushover_preserves_finite_member_history_and_step_alignment() {
     assert_eq!(history.records.len(), result.steps.len());
     for (record, step) in history.records.iter().zip(&result.steps) {
         assert!([
-            record.n,
+            record.n_ends[0],
+            record.n_ends[1],
             record.my_i,
             record.mz_i,
             record.my_j,

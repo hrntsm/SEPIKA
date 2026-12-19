@@ -156,6 +156,20 @@ fn elastic_wall_girder_model() -> Model {
 }
 
 #[test]
+fn 方向別剛域を持つ梁は非線形解析の入力検証を通る() {
+    let mut model = elastic_wall_girder_model();
+    model.elements.truncate(1);
+    model.elements[0].rigid_zone.local_z_mm = Some([120., 0.]);
+    for regime in [ForceRegime::Fiber, ForceRegime::ConcentratedSpring] {
+        model.elements[0].force_regime = regime;
+        model.stress_cfg.consider_rigid_zones = false;
+        let base = nonlinear_input_issues(&model);
+        model.stress_cfg.consider_rigid_zones = true;
+        assert_eq!(nonlinear_input_issues(&model), base);
+    }
+}
+
+#[test]
 fn wall_girder_role_keeps_elastic_stiffness_force_mass_and_hinge_contract() {
     use crate::behavior::{Ctx, LocalVec, MassOption};
     use crate::frame::beam::{is_elastic_wall_girder, BeamElement};
@@ -1194,13 +1208,13 @@ fn test_resolve_member_hysteresis_and_flexural_springs() {
         resolve_member_hysteresis(&beam, &model, AnalysisKind::Incremental),
         HysteresisModel::Standard
     );
-    let (_i, _j, backbone) = build_flexural_springs(
+    let [(_i, backbone), (_j, _)] = build_flexural_springs(
         &beam,
         &model,
         HysteresisModel::Standard,
         StrengthBasis::Nominal,
     );
-    assert!(backbone.use_mn);
+    assert!(backbone.mn.is_some());
 
     model.sections[0].shape = Some(SectionShape::RcBeamRect {
         b: 400.0,
@@ -1222,14 +1236,14 @@ fn test_resolve_member_hysteresis_and_flexural_springs() {
         resolve_member_hysteresis(&beam, &model, AnalysisKind::Incremental),
         HysteresisModel::Takeda
     );
-    let (_i, _j, backbone) = build_flexural_springs(
+    let [(_i, backbone), (_j, _)] = build_flexural_springs(
         &beam,
         &model,
         HysteresisModel::Takeda,
         StrengthBasis::Nominal,
     );
     assert!(
-        !backbone.use_mn,
+        backbone.mn.is_none(),
         "武田型(履歴材料)は N-M 相関(set_yield)対象外"
     );
 
@@ -1251,13 +1265,13 @@ fn test_resolve_member_hysteresis_and_flexural_springs() {
         resolve_member_hysteresis(&beam, &model, AnalysisKind::Incremental),
         HysteresisModel::MaxPointOriented
     );
-    let (_i, _j, backbone) = build_flexural_springs(
+    let [(_i, backbone), (_j, _)] = build_flexural_springs(
         &beam,
         &model,
         HysteresisModel::MaxPointOriented,
         StrengthBasis::Nominal,
     );
-    assert!(!backbone.use_mn);
+    assert!(backbone.mn.is_none());
 }
 
 #[test]
@@ -1558,9 +1572,9 @@ fn test_rc_beam_flexural_spring_exhibits_takeda_degradation() {
 
     let rule = resolve_member_hysteresis(&beam, &model, AnalysisKind::Incremental);
     assert_eq!(rule, HysteresisModel::Takeda);
-    let (mut si, _sj, backbone) =
+    let [(mut si, backbone), (_sj, _)] =
         build_flexural_springs(&beam, &model, rule, StrengthBasis::Nominal);
-    assert!(!backbone.use_mn);
+    assert!(backbone.mn.is_none());
 
     let (_m0, k0) = si.trial(1e-8);
     si.commit();
@@ -1618,10 +1632,10 @@ fn test_steel_beam_flexural_spring_buckling_degrades() {
 
     let rule = resolve_member_hysteresis(&beam, &model, AnalysisKind::Incremental);
     assert_eq!(rule, HysteresisModel::SteelBuckling);
-    let (mut si, _sj, backbone) =
+    let [(mut si, backbone), (_sj, _)] =
         build_flexural_springs(&beam, &model, rule, StrengthBasis::Nominal);
     assert!(
-        backbone.use_mn,
+        backbone.mn.is_some(),
         "座屈考慮型は set_yield 対応で N-M 相関適用可"
     );
 

@@ -62,8 +62,7 @@ impl InPlaneReleasedColumn {
             .unwrap_or_else(|error| panic!("{error}"))
             .initial_linear_mapping(&self.inner.local_stiffness_flex_raw())
             .unwrap_or_else(|error| panic!("壁柱の端部解放剛性を縮約できません: {error}"));
-        let (li, lj) = self.inner.rigid_lengths();
-        crate::frame::rigid_arm::transform_stiffness(&stiffness, li, lj)
+        self.inner.transform_flex_stiffness(&stiffness)
     }
 
     fn released_local_mass(&self) -> Result<LocalMat, String> {
@@ -71,17 +70,15 @@ impl InPlaneReleasedColumn {
             return Err(format!("質量特性を解決できません: {error}"));
         }
         let properties = self.inner.mass_properties;
-        let (li, lj) = self.inner.rigid_lengths();
-        let length = self.inner.length - li - lj;
-        let [phi_z, phi_y] = self.inner.mass_shear_factors(length);
-        let raw_mass =
-            crate::frame::prismatic::consistent_mass_timoshenko(properties, length, phi_z, phi_y);
+        let raw_mass = self.inner.flexible_mass(false);
         let mass = self
             .try_release_connection()?
             .initial_consistent_mass(&self.inner.local_stiffness_flex_raw(), &raw_mass)
             .map_err(|error| format!("壁柱の端部解放質量を縮約できません: {error}"))?;
         Ok(crate::frame::prismatic::mass_without_end_releases(
-            &mass, properties, li, lj,
+            &mass,
+            properties,
+            self.inner.bending_arms_mm(),
         ))
     }
 

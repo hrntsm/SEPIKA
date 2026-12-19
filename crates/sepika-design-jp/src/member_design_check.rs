@@ -559,21 +559,34 @@ pub fn validate_model_steel_inputs(model: &Model) -> Result<(), String> {
         .iter()
         .filter(|elem| frame_check_target(elem))
     {
-        let sec = model.element_section(elem);
-        let mat = model.element_material(elem);
-        if !is_steel_input_target(sec, mat) {
-            continue;
-        }
-        let sec =
-            sec.ok_or_else(|| format!("部材 {}: 断面が未割当または参照先が不明です", elem.id.0))?;
-        if mat
-            .and_then(|mat| sepika_core::material_grade::steel_design_scope_issue(sec, mat))
-            .is_some()
+        use sepika_core::model::MemberPosition;
+        let locations = [MemberPosition::Center, MemberPosition::I, MemberPosition::J];
+        for position in locations
+            .into_iter()
+            .take(if model.has_member_end_sections(elem) {
+                3
+            } else {
+                1
+            })
         {
-            continue;
+            let selected = model.member_at_position(elem, position);
+            let elem = selected.as_ref();
+            let sec = model.element_section(elem);
+            let mat = model.element_material(elem);
+            if !is_steel_input_target(sec, mat) {
+                continue;
+            }
+            let sec = sec
+                .ok_or_else(|| format!("部材 {}: 断面が未割当または参照先が不明です", elem.id.0))?;
+            if mat
+                .and_then(|mat| sepika_core::material_grade::steel_design_scope_issue(sec, mat))
+                .is_some()
+            {
+                continue;
+            }
+            crate::material_strength::section_steel_f(sec, mat)
+                .map_err(|reason| format!("部材 {}: {reason}", elem.id.0))?;
         }
-        crate::material_strength::section_steel_f(sec, mat)
-            .map_err(|reason| format!("部材 {}: {reason}", elem.id.0))?;
     }
     for beam in model.beams() {
         crate::floor::secondary_beam_steel_e_and_ft(model, beam)?;
@@ -798,6 +811,7 @@ fn run_member_design_checks_impl(
     }
     let elem_by_id = &prepared.elem_by_id;
     let frame_adjacency = &prepared.frame_adjacency;
+    let check_positions = crate::design_position::CheckPositions::new(model);
     let girder_bracing = &prepared.girder_bracing;
     let rc_column_geometry = &prepared.rc_column_geometry;
     let mut duplicate_long_ids = HashSet::new();
@@ -992,6 +1006,31 @@ fn run_member_design_checks_impl(
         {
             circular_tube_checks.push((elem.id, 0.5, outcome));
         }
+        if structure == StructureKind::S && kind.is_ok() && model.has_member_end_sections(elem) {
+            let ends = if kind == Ok(MemberKind::Girder) {
+                [0., 1.]
+            } else {
+                crate::design_position::prepared_end_positions(elem, model.member_length(elem))
+            };
+            for (side, pos) in ends.into_iter().enumerate() {
+                let selected =
+                    model.member_at_position(elem, sepika_core::model::MemberPosition::end(side));
+                let Some(end_section) = model.element_section(&selected) else {
+                    continue;
+                };
+                let material = model.element_material(&selected);
+                if let Some(reason) = material.and_then(|m| {
+                    sepika_core::material_grade::steel_design_scope_issue(end_section, m)
+                }) {
+                    unavailable_frame_ids.insert(elem.id);
+                    member_checks.push((elem.id, pos, CheckOutcome::Skipped { reason }));
+                } else if let Some(outcome) =
+                    circular_tube::diameter_thickness(end_section, material)
+                {
+                    circular_tube_checks.push((elem.id, pos, outcome));
+                }
+            }
+        }
         let row_count = force_rows.get(&elem.id).copied().unwrap_or_default();
         let beam_source_error = options
             .steel_beam_span_source_error
@@ -1024,6 +1063,7 @@ fn run_member_design_checks_impl(
                 };
                 let first_row = member_checks.len();
                 for pos in normal_design_positions(
+                    model,
                     elem,
                     model.member_length(elem),
                     structure == StructureKind::S && kind == Ok(MemberKind::Girder),
@@ -1042,6 +1082,7 @@ fn run_member_design_checks_impl(
                         first_row,
                         elem.id,
                         shape,
+                        0.5,
                     );
                     if term == LoadTerm::Long {
                         rc_beam_provisions::skip_minimum_tension(
@@ -1142,7 +1183,7 @@ fn run_member_design_checks_impl(
         let kind = MemberKind::try_of_element(elem, model);
         let normal_frame = matches!(kind, Ok(MemberKind::Girder | MemberKind::Column));
         let steel_girder = structure == StructureKind::S && kind == Ok(MemberKind::Girder);
-        let default_positions = || normal_design_positions(elem, length, steel_girder);
+        let default_positions = || normal_design_positions(model, elem, length, steel_girder);
         if let Err(reason) = sec.ensure_properties_resolved() {
             if structure == StructureKind::S
                 && kind == Ok(MemberKind::Column)
@@ -1202,6 +1243,7 @@ fn run_member_design_checks_impl(
                         member_first_row,
                         *elem_id,
                         shape,
+                        0.5,
                     );
                     if term == LoadTerm::Long {
                         rc_beam_provisions::skip_minimum_tension(
@@ -1269,7 +1311,9 @@ fn run_member_design_checks_impl(
                 .map(|attr| (attr.lk_y_direct, attr.lk_z_direct))
                 .unwrap_or_default(),
         };
-        let mid_moment_z = m_at(0.5);
+        let rc_stations = check_positions.rc_stations(elem);
+        let center_xi = rc_stations.map_or(0.5, |stations| stations[1]);
+        let mid_moment_z = m_at(center_xi);
         let face_sum = elem.rigid_zone.face_i_or_zero() + elem.rigid_zone.face_j_or_zero();
         let clear_span = if length - face_sum > 0.0 {
             length - face_sum
@@ -1494,16 +1538,19 @@ fn run_member_design_checks_impl(
             beam_has_slab: kind == MemberKind::Girder && beam_has_slab(model, elem),
             rc_beam_bending: if is_rc_beam {
                 sec.shape.as_ref().and_then(|shape| {
-                    let ends = verified_geometry.map_or_else(
-                        || crate::design_position::prepared_end_positions(elem, length),
-                        |geometry| geometry.end_positions,
-                    );
+                    let stations = rc_stations.unwrap_or_else(|| {
+                        let [i, j] = verified_geometry.map_or_else(
+                            || crate::design_position::prepared_end_positions(elem, length),
+                            |geometry| geometry.end_positions,
+                        );
+                        [i, 0.5, j]
+                    });
                     crate::rc::beam_bending_slab::resolve(
                         model,
                         frame_adjacency,
                         elem,
                         (shape, mat),
-                        ends,
+                        stations,
                         if term == LoadTerm::Short
                             && solved.is_none()
                             && options.steel_beam_span_source_error.is_some_and(|issues| {
@@ -1523,6 +1570,12 @@ fn run_member_design_checks_impl(
                 None
             },
             rc_beam_qd1_slab_end_moments_nmm: slab_moments_nmm,
+            rc_beam_end_yield_nmm: (is_rc_beam && model.has_member_end_sections(elem))
+                .then(|| crate::rc::beam_end_yield_nmm(model, elem)),
+            has_member_end_sections: model.has_member_end_sections(elem),
+            steel_buckling_section: (structure == StructureKind::S
+                && model.has_member_end_sections(elem))
+            .then(|| Box::new((sec.clone(), mat.clone()))),
             rc_beam_qd1_slab_unverified: slab_moments_nmm.is_none()
                 && matches!(rc_beam_qd1, Some(Ok(_))),
             rc_beam_qd1_issue: rc_beam_qd1.and_then(Result::err),
@@ -1543,8 +1596,20 @@ fn run_member_design_checks_impl(
         }
 
         let steel_beam = steel_beam_span::requires_bending_span(sec, structure, kind);
-        let tube_local_buckling =
-            structure == StructureKind::S && circular_tube::is_candidate(sec, mat);
+        let tube_local_buckling = structure == StructureKind::S
+            && (circular_tube::is_candidate(sec, mat)
+                || model
+                    .member_end_sections(elem.id)
+                    .into_iter()
+                    .flatten()
+                    .any(|id| {
+                        model.section(id).is_some_and(|section| {
+                            section
+                                .material
+                                .and_then(|id| model.materials.get(id.index()))
+                                .is_some_and(|mat| circular_tube::is_candidate(section, mat))
+                        })
+                    }));
         let tube_spans = tube_local_buckling.then(|| {
             let loads = steel_column_loads.as_ref().map_err(|&reason| reason)?;
             let terms =
@@ -1595,7 +1660,8 @@ fn run_member_design_checks_impl(
         let require_prepared_faces = prepared_sections
             && kind == MemberKind::Girder
             && !steel_girder
-            && qd1_positions.is_none();
+            && qd1_positions.is_none()
+            && rc_stations.is_none();
         let nominal_faces = elem.rigid_zone.face_stations(length_mm);
         let unconfirmed_beam_face = nominal_faces
             .iter()
@@ -1606,24 +1672,41 @@ fn run_member_design_checks_impl(
         let special_column_faces = column_geometry.filter(|geometry| {
             !geometry.has_positive_span || geometry.ends.iter().any(Option::is_some)
         });
-        let positions = match (special_column_faces, &qd1_positions) {
-            (Some(geometry), _) => rc_column_faces::regular_positions(geometry, elem, length_mm),
-            (None, Some(positions)) => positions.clone(),
-            _ if normal_frame && !steel_girder => {
-                let (positions, issue) =
-                    nominal_design_positions(elem, length_mm, require_prepared_faces);
-                if let Some(reason) = issue {
+        let positions = if let Some(stations) = rc_stations {
+            stations.to_vec()
+        } else {
+            match (special_column_faces, &qd1_positions) {
+                _ if ctx.has_member_end_sections && model.is_general_rc_girder(elem) => {
                     member_checks.push((
                         *elem_id,
                         0.5,
                         CheckOutcome::Skipped {
-                            reason: reason.into(),
+                            reason: "一般RC大梁の実柱面間の内法と配筋切替位置を確認できません"
+                                .into(),
                         },
                     ));
+                    continue;
                 }
-                positions
+                (Some(geometry), _) => {
+                    rc_column_faces::regular_positions(geometry, elem, length_mm)
+                }
+                (None, Some(positions)) => positions.clone(),
+                _ if normal_frame && !steel_girder => {
+                    let (positions, issue) =
+                        nominal_design_positions(elem, length_mm, require_prepared_faces);
+                    if let Some(reason) = issue {
+                        member_checks.push((
+                            *elem_id,
+                            0.5,
+                            CheckOutcome::Skipped {
+                                reason: reason.into(),
+                            },
+                        ));
+                    }
+                    positions
+                }
+                _ => default_positions(),
             }
-            _ => default_positions(),
         };
         if require_prepared_faces {
             for (side, face) in nominal_faces.into_iter().enumerate() {
@@ -2165,6 +2248,41 @@ fn run_member_design_checks_impl(
         let member_qd = ctx.seismic_qd.take();
         for section in selected_sections {
             let pos = section.forces.pos;
+            let Some((sec, mat)) = check_positions
+                .section_at(*elem_id, pos)
+                .and_then(|sec| Some((sec, model.materials.get(sec.material?.index())?)))
+            else {
+                member_checks.push((
+                    *elem_id,
+                    pos,
+                    CheckOutcome::Skipped {
+                        reason: "検定位置の断面または材料を確認できません".into(),
+                    },
+                ));
+                continue;
+            };
+            if ctx.has_member_end_sections {
+                if let Err(reason) = sec.ensure_properties_resolved() {
+                    member_checks.push((*elem_id, pos, CheckOutcome::Skipped { reason }));
+                    continue;
+                }
+                ctx.rebar_material = sec
+                    .rebar_material
+                    .and_then(|id| model.materials.get(id.index()))
+                    .cloned();
+                ctx.shear_rebar_material = sec
+                    .shear_rebar_material
+                    .and_then(|id| model.materials.get(id.index()))
+                    .cloned();
+            }
+            let wrong_main_rebar =
+                crate::material_strength::main_rebar_category_issue(ctx.rebar_material.as_ref())
+                    .is_some();
+            let wrong_shear_rebar = crate::material_strength::shear_rebar_category_issue(
+                sec,
+                ctx.shear_rebar_material.as_ref(),
+            )
+            .is_some();
             let cut_side = section.cut_side;
             let uses_right = section.uses_right;
             let interval = section.interval;
@@ -2487,29 +2605,92 @@ fn run_member_design_checks_impl(
             );
         }
         ctx.seismic_qd = member_qd;
+        if ctx.has_member_end_sections {
+            ctx.rebar_material = rebar_material.cloned();
+            ctx.shear_rebar_material = shear_rebar_material.cloned();
+        }
 
         retain_governing_section_checks(&mut member_checks, first_row, &paired_positions);
         if is_rc_column {
-            if let Some(reason) = sec.shape.as_ref().and_then(|shape| {
-                crate::rc::column_slenderness_issue(shape, mat, column_support_span)
-            }) {
-                member_checks.push((*elem_id, 0.5, CheckOutcome::Skipped { reason }));
+            // 接続大梁の実材端面は専用の断面力から検定するため、通常の記録位置には含まれない。
+            let face_positions = column_geometry
+                .into_iter()
+                .flat_map(|geometry| geometry.ends.iter())
+                .flatten()
+                .filter_map(|end| end.as_ref().ok())
+                .map(|face| face.position_mm / face.length_mm);
+            let stations = if ctx.has_member_end_sections {
+                positions
+                    .iter()
+                    .copied()
+                    .chain(face_positions)
+                    .collect::<Vec<_>>()
+            } else {
+                vec![0.5]
+            };
+            for pos in stations {
+                let Some((shape, material)) =
+                    check_positions.section_at(*elem_id, pos).and_then(|sec| {
+                        Some((
+                            sec.shape.as_ref()?,
+                            model.materials.get(sec.material?.index())?,
+                        ))
+                    })
+                else {
+                    continue;
+                };
+                if let Some(reason) =
+                    crate::rc::column_slenderness_issue(shape, material, column_support_span)
+                {
+                    member_checks.push((*elem_id, pos, CheckOutcome::Skipped { reason }));
+                }
+                if column_geometry.is_some() {
+                    if let Some(provisions) =
+                        crate::rc::column_member_provisions(shape, material, &ctx)
+                    {
+                        rc_column_faces::add_provisions(
+                            &mut member_checks,
+                            member_first_row,
+                            *elem_id,
+                            pos,
+                            provisions,
+                        );
+                    }
+                }
             }
         }
         if is_rc_beam && kind == MemberKind::Girder {
             if let Some(shape) = &sec.shape {
-                rc_beam_provisions::include_member_provisions(
-                    &mut member_checks,
-                    member_first_row,
-                    *elem_id,
-                    shape,
-                );
+                if ctx.has_member_end_sections {
+                    for &pos in &positions {
+                        if let Some(shape) = check_positions
+                            .section_at(*elem_id, pos)
+                            .and_then(|sec| sec.shape.as_ref())
+                        {
+                            rc_beam_provisions::include_member_provisions(
+                                &mut member_checks,
+                                member_first_row,
+                                *elem_id,
+                                shape,
+                                pos,
+                            );
+                        }
+                    }
+                } else {
+                    rc_beam_provisions::include_member_provisions(
+                        &mut member_checks,
+                        member_first_row,
+                        *elem_id,
+                        shape,
+                        center_xi,
+                    );
+                }
                 if let Some(stations) = beam_tension_stations {
                     rc_beam_provisions::include_minimum_tension(
                         &mut member_checks,
                         member_first_row,
                         *elem_id,
-                        shape,
+                        &check_positions,
                         mat,
                         &ctx,
                         stations,
@@ -2569,19 +2750,6 @@ fn run_member_design_checks_impl(
                         reason: reason.into(),
                     },
                 ));
-            }
-            if let Some(provisions) = sec
-                .shape
-                .as_ref()
-                .filter(|_| column_geometry.is_some())
-                .and_then(|shape| crate::rc::column_member_provisions(shape, mat, &ctx))
-            {
-                rc_column_faces::add_provisions(
-                    &mut member_checks,
-                    member_first_row,
-                    *elem_id,
-                    provisions,
-                );
             }
             member_checks[member_first_row..].sort_by(|(_, a, _), (_, b, _)| a.total_cmp(b));
         }
@@ -2644,12 +2812,12 @@ fn run_member_design_checks_impl(
                 Err(error) => Err(error),
             };
             let unchecked_center = center_rows.iter().position(|(_, pos, outcome)| {
-                *pos == 0.5 && matches!(outcome, CheckOutcome::Skipped { .. })
+                *pos == center_xi && matches!(outcome, CheckOutcome::Skipped { .. })
             });
             let center = if let Some(index) = unchecked_center.filter(|_| component.is_err()) {
                 Some(&mut center_rows[index])
             } else {
-                center_rows.iter_mut().find(|(_, pos, _)| *pos == 0.5)
+                center_rows.iter_mut().find(|(_, pos, _)| *pos == center_xi)
             }
             .map(|(_, _, outcome)| outcome);
             match (component, center) {

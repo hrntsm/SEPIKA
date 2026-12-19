@@ -12,7 +12,7 @@ pub(crate) fn section_member_ids(
     model
         .elements
         .iter()
-        .filter(|e| e.section == Some(sec_id))
+        .filter(|e| crate::tables::members::assigned_sections(model, e).any(|id| id == sec_id))
         .map(|e| e.id)
         .collect()
 }
@@ -185,6 +185,10 @@ impl App {
                         }
                     }
 
+                    if display_model.has_member_end_sections(e) {
+                        crate::tables::members::show_section_positions(ui, &display_model, e);
+                        ui.strong("中央断面（弾性剛性・自重）");
+                    }
                     if let Some(sec_id) = e.section {
                         if let Some(sec) = self
                             .session

@@ -6,7 +6,7 @@
 
 use sepika_core::error::RebarGeometryError;
 use sepika_core::model::{
-    AnalysisKind, ElementData, HysteresisModel, Model, RcBeamReference, RigidZone,
+    AnalysisKind, ElementData, HysteresisModel, MemberPosition, Model, RcBeamReference, RigidZone,
     WallSideColumnIndex, STEEL_NM_END_SPRING_LABEL,
 };
 use sepika_section::fiber::Fiber;
@@ -15,11 +15,15 @@ use sepika_section::mn_surface::{
 };
 
 use super::regime::{frame_analysis_method, FrameAnalysisMethod};
-use super::springs::{build_flexural_springs, yield_moment_and_axial};
+#[cfg(test)]
+use super::springs::yield_moment_and_axial;
+use super::springs::{
+    build_flexural_springs, rc_reference_uses_center, uses_total_rotation_reference,
+};
 use super::{resolve_member_hysteresis, StrengthBasis};
 use crate::frame::concentrated::MnInteraction;
 use crate::frame::fiber::{
-    build_gauss_fiber_pair, fiber_strength_params, fiber_yield_covers_shape, resolve_fiber_yield,
+    build_section_fibers, fiber_strength_params, fiber_yield_covers_shape, resolve_fiber_yield,
     FIBER_ND, FIBER_NW,
 };
 
@@ -43,6 +47,24 @@ impl AnalysisHingeModel {
     }
 }
 
+/// 増分解析のヒンジ表示の耐力評価位置（i端・j端の順）。
+pub fn hinge_section_positions(data: &ElementData, model: &Model) -> [MemberPosition; 2] {
+    if model.has_member_end_sections(data)
+        && model.member_rc_beam_reference(data.id).is_some()
+        && uses_total_rotation_reference(
+            data,
+            model,
+            resolve_member_hysteresis(data, model, AnalysisKind::Incremental),
+        )
+        && rc_reference_uses_center(data, model)
+        && resolves_to_concentrated_spring(data, model)
+    {
+        [MemberPosition::Center; 2]
+    } else {
+        [MemberPosition::I, MemberPosition::J]
+    }
+}
+
 /// 解析で使用した非線形特性のビュー。
 pub struct HingeView {
     /// 解析モデル種別。
@@ -51,6 +73,8 @@ pub struct HingeView {
     pub backbone: Option<Vec<[f64; 2]>>,
     /// RC明示基準の総部材角骨格。backboneは弾性M/S控除後の追加角を表示する。
     pub total_backbone: Option<Vec<[f64; 2]>>,
+    /// 逆対称基準で両端の配筋に代えて中央断面を全長に仮定する場合。
+    pub assumed_center_section: bool,
     /// 非線形特性を算定できない場合の解析診断・対象外理由。
     pub unavailability_reason: Option<String>,
     /// N-M 線形相関（材端集中ばね）。持たないモデル・非対応の履歴則は `None`。
@@ -65,6 +89,7 @@ impl HingeView {
             model,
             backbone: None,
             total_backbone: None,
+            assumed_center_section: false,
             unavailability_reason: None,
             mn_linear: None,
             mn_surface: None,
@@ -135,7 +160,7 @@ pub fn hinge_history_label(
     }
 }
 
-/// 解析で実際に使用した非線形特性を返す。
+/// i 端の解析で実際に使用した非線形特性を返す。
 /// 部材の適用条件を満たさない場合は、非線形特性に代えて解析診断を返す。
 ///
 /// `axial_force_compression_positive` `[N]` は材端集中ばねの N-M 線形相関に用いる
@@ -150,6 +175,28 @@ pub fn build_hinge_view(
     n_alpha: usize,
     n_beta: usize,
 ) -> Result<HingeView, RebarGeometryError> {
+    build_hinge_view_at_end(
+        data,
+        model,
+        basis,
+        kind,
+        axial_force_compression_positive,
+        [n_alpha, n_beta],
+        0,
+    )
+}
+
+/// i 端 (0) または j 端 (1) の骨格・曲面。軸力 [N] と曲面分割数 [経線, 周方向] を指定する。
+pub fn build_hinge_view_at_end(
+    data: &ElementData,
+    model: &Model,
+    basis: StrengthBasis,
+    kind: AnalysisKind,
+    axial_force_compression_positive: f64,
+    [n_alpha, n_beta]: [usize; 2],
+    end: usize,
+) -> Result<HingeView, RebarGeometryError> {
+    let position = MemberPosition::end(end);
     let index = WallSideColumnIndex::build(model);
     let steel_coupled = kind == AnalysisKind::Incremental && model.uses_steel_nm_end_springs(data);
     if let Some(reason) =
@@ -182,7 +229,13 @@ pub fn build_hinge_view(
             Ok(view)
         }
         Some(Ok(FrameAnalysisMethod::ConcentratedSpring)) if steel_coupled => {
-            Ok(steel_spring_view(data, model, basis, n_alpha, n_beta))
+            Ok(steel_spring_view(
+                &model.member_at_position(data, position),
+                model,
+                basis,
+                n_alpha,
+                n_beta,
+            ))
         }
         Some(Ok(FrameAnalysisMethod::ConcentratedSpring)) => Ok(spring_view(
             data,
@@ -190,10 +243,16 @@ pub fn build_hinge_view(
             basis,
             kind,
             axial_force_compression_positive,
+            end,
         )),
-        Some(Ok(FrameAnalysisMethod::Fiber)) => {
-            fiber_view(data, model, basis, kind, n_alpha, n_beta)
-        }
+        Some(Ok(FrameAnalysisMethod::Fiber)) => fiber_view(
+            &model.member_at_position(data, position),
+            model,
+            basis,
+            kind,
+            n_alpha,
+            n_beta,
+        ),
         None => {
             let mut view = HingeView::none(AnalysisHingeModel::Other);
             view.unavailability_reason = super::steel_section_primary_material_issue(data, model)
@@ -218,19 +277,14 @@ fn spring_view(
     basis: StrengthBasis,
     kind: AnalysisKind,
     axial_force_compression_positive: f64,
+    end: usize,
 ) -> HingeView {
     let rule = resolve_member_hysteresis(data, model, kind);
-    let (_i, _j, backbone) = build_flexural_springs(data, model, rule, basis);
-    let (my0, n_allow) = yield_moment_and_axial(data, model, basis);
-    let mn = backbone.use_mn.then(|| MnInteraction::new(my0, n_allow));
-    let points = backbone.points_with_mn(mn.as_ref(), axial_force_compression_positive);
-    let total_reference = super::springs::uses_rc_alpha_reference(data, model)
-        && matches!(
-            rule,
-            sepika_core::model::HysteresisModel::Takeda
-                | sepika_core::model::HysteresisModel::Retrograde
-                | sepika_core::model::HysteresisModel::MaxPointOriented
-        );
+    let springs = build_flexural_springs(data, model, rule, basis);
+    let backbone = &springs[end].1;
+    let mn = backbone.mn;
+    let points = backbone.points_with_mn(axial_force_compression_positive);
+    let total_reference = uses_total_rotation_reference(data, model, rule);
     let total_backbone = total_reference.then(|| points.clone());
     let points = if total_reference {
         points
@@ -244,6 +298,7 @@ fn spring_view(
         model: AnalysisHingeModel::ConcentratedSpring,
         backbone: Some(points),
         total_backbone,
+        assumed_center_section: total_reference && rc_reference_uses_center(data, model),
         unavailability_reason: (kind == AnalysisKind::Incremental
             && model.element_material(data).is_some_and(|material| {
                 material.category == sepika_core::model::MaterialCategory::Steel
@@ -323,6 +378,7 @@ fn fiber_view(
             model: AnalysisHingeModel::Fiber,
             backbone: None,
             total_backbone: None,
+            assumed_center_section: false,
             unavailability_reason: None,
             mn_linear: None,
             mn_surface: Some(build_surface(
@@ -360,7 +416,7 @@ pub(crate) fn analysis_plastic_fibers(
         return Ok(None);
     }
     let strength = fiber_strength_params(data, model, basis, yield_);
-    let [(section, mats), _] = build_gauss_fiber_pair(
+    let (section, mats) = build_section_fibers(
         data, model, basis, yield_, kind, sec.width, sec.depth, FIBER_NW, FIBER_ND,
     )?;
     Ok(Some(
@@ -555,6 +611,96 @@ mod tests {
     }
 
     #[test]
+    fn asymmetric_steel_end_springs_use_center_stiffness_and_individual_yield_limits() {
+        let mut model = make_model(None, None);
+        for (id, area, iz) in [(1, 10_000.0, 2e8), (2, 12_000.0, 3e8)] {
+            let mut end = model.sections[0].clone();
+            end.id = SectionId(id);
+            end.area = area;
+            end.iz = iz;
+            model.sections.push(end);
+        }
+        for (node, k_rot) in [(NodeId(1), 24_600_000_000.), (NodeId(2), 41_000_000_000.)] {
+            let beam = elem(ForceRegime::ConcentratedSpring, [NodeId(0), node]);
+            model.elements = vec![beam.clone()];
+            for section in &mut model.sections {
+                section.frame_use = Some(if node == NodeId(1) {
+                    sepika_core::model::FrameSectionUse::Girder
+                } else {
+                    sepika_core::model::FrameSectionUse::Column
+                });
+            }
+            model.set_member_end_sections(beam.id, [Some(SectionId(1)), Some(SectionId(2))]);
+            let springs = build_flexural_springs(
+                &beam,
+                &model,
+                HysteresisModel::Standard,
+                StrengthBasis::Nominal,
+            );
+            for (end, (my_nmm, n_allow_n)) in [(235e6, 2_350_000.), (352.5e6, 2_820_000.)]
+                .into_iter()
+                .enumerate()
+            {
+                let (spring, backbone) = &springs[end];
+                assert_eq!(spring.probe(0.0).1, k_rot);
+                assert_eq!(backbone.mn.unwrap().n_allow, n_allow_n);
+                assert_eq!(backbone.points[1][1], my_nmm);
+                assert!((spring.probe(my_nmm / k_rot).0 - my_nmm).abs() < 1e-6);
+                let view = build_hinge_view_at_end(
+                    &beam,
+                    &model,
+                    StrengthBasis::Nominal,
+                    AnalysisKind::TimeHistory,
+                    n_allow_n / 2.,
+                    [8, 24],
+                    end,
+                )
+                .unwrap();
+                assert_eq!(view.backbone.unwrap()[1][1], my_nmm / 2.);
+            }
+        }
+    }
+
+    #[test]
+    fn rc_beam_and_column_springs_use_end_rebar_and_default_the_other_end_to_center() {
+        for (shape, node) in [(rc_shape(), NodeId(1)), (rc_column_shape(), NodeId(2))] {
+            let mut model = make_model(Some(shape), Some(24.));
+            model.materials[0].category = MaterialCategory::Concrete;
+            model.materials[0].fy = None;
+            model.materials.push(Material {
+                id: MaterialId(1),
+                name: "SD345".into(),
+                category: MaterialCategory::Rebar,
+                fy: Some(345.),
+                fc: None,
+                ..model.materials[0].clone()
+            });
+            model.sections[0].rebar_material = Some(MaterialId(1));
+            let mut end = model.sections[0].clone();
+            end.id = SectionId(1);
+            match end.shape.as_mut().unwrap() {
+                SectionShape::RcBeamRect { rebar, .. } => rebar.bottom = vec![3],
+                SectionShape::RcColumnRect { rebar, .. } => {
+                    rebar.x = vec![3];
+                    rebar.y = vec![3];
+                }
+                _ => unreachable!(),
+            }
+            model.sections.push(end);
+            let beam = elem(ForceRegime::ConcentratedSpring, [NodeId(0), node]);
+            model.set_member_end_sections(beam.id, [None, Some(SectionId(1))]);
+            let [(_, i), (_, j)] = build_flexural_springs(
+                &beam,
+                &model,
+                HysteresisModel::Standard,
+                StrengthBasis::Nominal,
+            );
+            assert_eq!(i.k_rot, j.k_rot);
+            assert!((j.points[1][1] / i.points[1][1] - 0.75).abs() < 1e-12);
+        }
+    }
+
+    #[test]
     fn concentrated_spring_backbone_matches_material() {
         let model = make_model(None, None);
         let beam = elem(ForceRegime::ConcentratedSpring, [NodeId(0), NodeId(1)]);
@@ -572,7 +718,7 @@ mod tests {
         assert_eq!(points.len(), 3, "標準型は原点・降伏点・降伏後端点");
         assert_eq!(points[0], [0.0, 0.0]);
 
-        let (si, _sj, backbone) =
+        let [(si, backbone), (_sj, _)] =
             build_flexural_springs(&beam, &model, HysteresisModel::Standard, basis);
         let theta_y = yield_moment / backbone.k_rot;
         assert!((points[1][0] - theta_y).abs() < 1e-12);
@@ -684,7 +830,7 @@ mod tests {
 
         model.set_member_hysteresis(ElemId(0), HysteresisModel::Retrograde);
         let retro = build_hinge_view(&beam, &model, basis, kind, 0.0, 8, 24).expect("配筋は妥当");
-        let (_ri, _rj, retro_backbone) =
+        let [(_ri, retro_backbone), (_rj, _)] =
             build_flexural_springs(&beam, &model, HysteresisModel::Retrograde, basis);
         assert!(retro.mn_linear.is_none());
         assert_eq!(retro.backbone.unwrap(), retro_backbone.points);
@@ -692,7 +838,7 @@ mod tests {
 
         model.set_member_hysteresis(ElemId(0), HysteresisModel::SteelBuckling);
         let buckle = build_hinge_view(&beam, &model, basis, kind, 0.0, 8, 24).expect("配筋は妥当");
-        let (_bi, _bj, buckle_backbone) =
+        let [(_bi, buckle_backbone), (_bj, _)] =
             build_flexural_springs(&beam, &model, HysteresisModel::SteelBuckling, basis);
         assert!(buckle.mn_linear.is_some());
         assert_eq!(buckle.backbone.unwrap(), buckle_backbone.points);
@@ -711,7 +857,7 @@ mod tests {
         let mn = view.mn_linear.expect("N-M 線形相関");
         let points = view.backbone.expect("骨格");
         let expected = mn.moment_limit(axial);
-        let (_i, mut sj, backbone) =
+        let [(_i, backbone), (mut sj, _)] =
             build_flexural_springs(&beam, &model, HysteresisModel::Standard, basis);
         let theta_y = expected / backbone.k_rot;
         assert!((points[1][1] - expected).abs() < 1e-9 * expected.abs());
@@ -751,7 +897,7 @@ mod tests {
         assert_eq!(points.len(), 3);
         let expected = mn.moment_limit(axial);
 
-        let (_i, mut sj, backbone) = build_flexural_springs(&beam, &model, rule, basis);
+        let [(_i, backbone), (mut sj, _)] = build_flexural_springs(&beam, &model, rule, basis);
         sj.set_yield(expected);
         for p in &points {
             let (m, _) = sj.probe(p[0]);
@@ -785,7 +931,7 @@ mod tests {
         let expected = mn.moment_limit(axial);
         assert_eq!(points.len(), 5);
 
-        let (_i, mut sj, backbone) =
+        let [(_i, backbone), (mut sj, _)] =
             build_flexural_springs(&beam, &model, HysteresisModel::SteelBuckling, basis);
         sj.set_yield(expected);
         for p in &points {
@@ -798,7 +944,7 @@ mod tests {
                 p[1]
             );
         }
-        assert!(backbone.use_mn);
+        assert!(backbone.mn.is_some());
     }
 
     #[test]

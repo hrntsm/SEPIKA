@@ -1372,6 +1372,7 @@ mod tests {
             rp: 0.0,
             horizontal_force: 0.0,
             wall_shear_signed: None,
+            member_section_forces: None,
             rc_ultimate_shear: None,
             rc_beam_ultimate_shear: None,
             rc_column_actions: None,

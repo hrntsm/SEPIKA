@@ -7,7 +7,7 @@ use sepika_core::dof::DofMap;
 use sepika_core::geom::vec3::{sub, unit};
 use sepika_core::ids::NodeId;
 use sepika_core::model::{ElementData, HysteresisModel, Model};
-use sepika_core::section_shape::{SectionShape, E_STEEL, KAPPA_RC};
+use sepika_core::section_shape::{SectionShape, E_STEEL};
 use sepika_material::{HysteresisMaterial, HysteresisRule, UniaxialMaterial};
 use smallvec::SmallVec;
 
@@ -323,10 +323,8 @@ impl WallElement {
             return None;
         }
         let young = mat.young;
-        let r = crate::factory::wall_opening_reduction(data, model).max(1e-6);
-
-        let section = super::shear_section::WallSection::new(data, model).ok()?;
-        let shear_rigidity = section.properties().ok()?.shear_rigidity_n;
+        let [as_y, as_z] =
+            super::shear_section::wall_shear_areas_mm2(data, model, is_seismic).ok()?;
         let area = t * lw;
         let iy = sepika_core::section_shape::rectangle_inertia_mm4(lw, t);
         let iz = sepika_core::section_shape::rectangle_inertia_mm4(t, lw);
@@ -352,7 +350,6 @@ impl WallElement {
         };
         let section_mass_properties =
             sepika_core::model::SectionMassProperties::uniform(mass_density, area, iy, iz);
-        let concrete_g = section.shear_modulus_mpa();
         let (stiffness_scale, axial_flexure_factor) = if is_seismic {
             (1.0, 1.0)
         } else {
@@ -369,16 +366,15 @@ impl WallElement {
             (NON_SEISMIC_WALL_STIFFNESS_SCALE, factor)
         };
         let j = lw * t.powi(3) / 3.0;
-        let as_z = r * area / KAPPA_RC;
         let column = BeamElement {
             id: data.id,
             e: young * stiffness_scale,
-            g: concrete_g * stiffness_scale,
+            g: mat.shear_modulus() * stiffness_scale,
             a: area * axial_flexure_factor,
             iy,
             iz: iz * axial_flexure_factor,
             j,
-            as_y: r * shear_rigidity / concrete_g,
+            as_y,
             as_z,
             length: h,
             mass_properties: section_mass_properties,
@@ -1479,8 +1475,7 @@ impl ElementBehavior for WallElement {
                     .axis
                     .to_local(&self.column.mass_matrix(MassOption::Consistent)),
                 column_mass_properties,
-                0.0,
-                0.0,
+                [[0.; 2]; 2],
                 &[(4, 0.0), (10, 0.0)],
             )
             .unwrap_or_else(|| {
@@ -2158,6 +2153,31 @@ mod tests {
     }
 
     #[test]
+    fn wall_shear_area_uses_the_plate_only_when_selected_for_a_seismic_wall() {
+        use sepika_core::model::WallShearAreaMethod;
+        let mut model = crate::factory::wall_side_column_factory_model();
+        let data = &model.elements[2];
+        let original = WallElement::try_new(data, &model).unwrap();
+        // 柱心間5000、壁厚150、両側600角。建築研究資料197の評価式Ⅰ。
+        assert!((original.column.as_y - 796_683.381_092).abs() < 1e-6);
+        let minor = WallElement::try_new_classified(data, &model, false).unwrap();
+        model.stress_cfg.wall_shear_area_method = WallShearAreaMethod::RectangularPlate;
+        let plate = WallElement::try_new(data, &model).unwrap();
+        assert!((plate.column.as_y - 625_000.0).abs() < 1e-6);
+        assert_eq!(original.column.a, plate.column.a);
+        assert_eq!(original.column.iz, plate.column.iz);
+        assert_eq!(original.column.as_z, plate.column.as_z);
+        assert_eq!(original.mass_total, plate.mass_total);
+        assert_eq!(
+            minor.column.as_y,
+            WallElement::try_new_classified(data, &model, false)
+                .unwrap()
+                .column
+                .as_y
+        );
+    }
+
+    #[test]
     fn test_wall_element_opening_reduces_inplane_shear() {
         use sepika_core::ids::StoryId;
         use sepika_core::model::{wall_is_seismic, Story};
@@ -2200,6 +2220,16 @@ mod tests {
         );
         assert_eq!(wall_o.column.a, wall.column.a);
         assert_eq!(wall_o.column.iz, wall.column.iz);
+        model.stress_cfg.wall_shear_area_method =
+            sepika_core::model::WallShearAreaMethod::RectangularPlate;
+        let reduced = WallElement::try_new(&data, &model).unwrap();
+        // 5000×3000の壁に1000×900の開口。開口低減は1回だけ。
+        assert!(
+            (reduced.column.as_y - 433_633.613_845).abs() < 1e-5,
+            "{}",
+            reduced.column.as_y
+        );
+        assert_eq!(reduced.column.as_z, wall_o.column.as_z);
     }
 
     #[test]
@@ -3302,6 +3332,39 @@ mod capacity_issue_tests {
         assert!(fixture_directional_capacity(&wall, &model, basis)
             .unwrap_err()
             .contains("横筋比"));
+    }
+
+    #[test]
+    fn wall_shear_area_changes_initial_spring_stiffness_without_changing_capacity_section() {
+        let (mut model, wall) = directional_fixture();
+        let basis = crate::factory::StrengthBasis::Nominal;
+        let qu = fixture_directional_capacity(&wall, &model, basis).unwrap();
+        model.stress_cfg.wall_shear_area_method =
+            sepika_core::model::WallShearAreaMethod::RectangularPlate;
+        assert_eq!(
+            qu,
+            fixture_directional_capacity(&wall, &model, basis).unwrap()
+        );
+        let mut element = WallElement::try_new(&wall, &model)
+            .unwrap()
+            .with_fiber_flexure(
+                &wall,
+                &model,
+                basis,
+                sepika_core::model::AnalysisKind::Incremental,
+            )
+            .unwrap()
+            .with_shear_capacity(qu)
+            .with_shear_hysteresis(HysteresisModel::MaxPointOriented);
+        element
+            .enable_coupled_rc_wall_shear(100_000.0, 0.3)
+            .unwrap();
+        // 壁厚200、柱心間4000、壁高3000、E=23000、ν=0.2。
+        assert!(
+            (element.shear_k0 - 2_129_629.629_630).abs() < 1e-5,
+            "{}",
+            element.shear_k0
+        );
     }
 
     #[test]

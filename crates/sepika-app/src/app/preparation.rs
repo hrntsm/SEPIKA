@@ -86,7 +86,7 @@ impl App {
             Some(p) => format!(
                 "準備計算を実行しました（階 {} ・剛域 {} 部材・整合性チェック警告 {} 件）",
                 p.stories.len(),
-                p.rigid_zones.len(),
+                p.rigid_zone_member_count(),
                 p.diag_warnings
             ),
             None => "準備計算を実行しました".to_string(),
@@ -209,6 +209,7 @@ pub fn load_case_kind_label(k: LoadCaseKind) -> &'static str {
 pub fn zone_source_label(s: ZoneSource) -> &'static str {
     match s {
         ZoneSource::Auto => "自動",
+        ZoneSource::RequiresManual => "要手動",
         ZoneSource::Manual => "手動",
     }
 }

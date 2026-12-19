@@ -69,6 +69,9 @@ pub fn validate_panel_generation_references(model: &Model) -> Result<(), String>
         .validate_member_weight_refs()
         .map_err(|error| error.to_string())?;
     model
+        .validate_member_end_section_refs()
+        .map_err(|error| error.to_string())?;
+    model
         .validate_member_hysteresis_attr_refs()
         .map_err(|error| error.to_string())?;
     model

@@ -1,4 +1,7 @@
-use sepika_core::{ids::ElemId, model::Model};
+use sepika_core::{
+    ids::ElemId,
+    model::{Model, Section},
+};
 use sepika_design_jp::design_position::{CheckPosition, CheckPositions};
 
 pub struct CheckPositionLabels<'a>(CheckPositions<'a>);
@@ -6,6 +9,11 @@ pub struct CheckPositionLabels<'a>(CheckPositions<'a>);
 impl<'a> CheckPositionLabels<'a> {
     pub fn new(model: &'a Model) -> Self {
         Self(CheckPositions::new(model))
+    }
+
+    /// 検定位置 ξ に対応する断面を返す。一般RC大梁は内法の四分点で区分する。
+    pub fn section_at(&self, id: ElemId, xi: f64) -> Option<&'a Section> {
+        self.0.section_at(id, xi)
     }
 
     pub fn name(&self, id: ElemId, xi: f64) -> Option<&'static str> {

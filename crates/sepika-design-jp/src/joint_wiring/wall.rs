@@ -362,14 +362,18 @@ fn check_walls_selected(
                     );
                 }
                 for column in columns {
-                    let Some(section) = model.element_section(column) else {
+                    let Some(section) = model.member_section_at_node(column, geometry.bottom[side])
+                    else {
                         nonlinear_issue = Some(WallSkipKind::MissingInput.issue(format!(
                             "側柱 ID {} の断面が未割当または解決不能です",
                             column.id.0
                         )));
                         continue;
                     };
-                    let Some(column_mat) = model.element_material(column) else {
+                    let Some(column_mat) = section
+                        .material
+                        .and_then(|id| model.materials.get(id.index()))
+                    else {
                         nonlinear_issue = Some(WallSkipKind::MissingInput.issue(format!(
                             "側柱 ID {} のコンクリート主材が未割当または解決不能です",
                             column.id.0

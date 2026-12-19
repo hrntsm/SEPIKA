@@ -35,7 +35,7 @@ pub(crate) fn check_beam(
     let h = sec.depth;
     let b = sec.width;
     let area = nonzero(sec.area);
-    let (shape, tf, _) = shape_of(sec);
+    let (shape, _, _) = shape_of(sec);
 
     let z_strong = nonzero(section_modulus(sec.iy, h / 2.0));
     let z_weak = nonzero(section_modulus(sec.iz, b / 2.0));
@@ -54,7 +54,7 @@ pub(crate) fn check_beam(
     let fb_weak = ft_val;
     let mut fb_label = "fb";
     let mut moment_parameters = None;
-    let (fb_strong, lateral_length_mm) = match shape {
+    let (fb_strong, lateral_length_mm) = match shape_of(super::buckling_section(ctx, sec)).0 {
         ShapeCategory::H => {
             let lb = ctx.lb.unwrap_or(ctx.length);
             if !lb.is_finite() || lb < 0.0 {
@@ -66,12 +66,16 @@ pub(crate) fn check_beam(
             }
             let stress = if let Some((c, p_lambda_b)) = parameters {
                 moment_parameters = Some((c, p_lambda_b));
+                let (sec, mat, f) = super::buckling_inputs(ctx, sec, mat, f)?;
+                let (_, tf, _) = shape_of(sec);
+                let z_strong = nonzero(section_modulus(sec.iy, sec.depth / 2.0));
                 let iz = sec.iz;
                 let iw = steel_warping_constant(sec, tf);
                 let j = resolved_lateral_buckling_j(sec, effective.is_some() && mz != 0.0)?;
                 let e = mat.young;
                 let g = mat.shear_modulus();
                 steel_fb_h_asd2019(f, term, lb, iz, iw, j, e, g, z_strong, c, p_lambda_b)
+                    .min(ft_val)
             } else {
                 if mz != 0.0 {
                     let reason =
@@ -486,6 +490,47 @@ mod tests {
             r1.ratio(),
             r2.ratio()
         );
+    }
+
+    #[test]
+    fn 梁端の応力度には端部を使い曲げ座屈と横座屈には中央断面を使う() {
+        let material = mat("SN400B");
+        let ctx = DesignCtx {
+            kind: MemberKind::Girder,
+            length: 6000.,
+            term: LoadTerm::Long,
+            steel_compression_method: crate::SteelCompressionMethod::Aij,
+            steel_beam_moment_diagram: SteelBeamMomentDiagram::InteriorMaximum,
+            steel_buckling_section: Some(Box::new((
+                h_section(400., 200., 8., 13.),
+                material.clone(),
+            ))),
+            ..Default::default()
+        };
+        let forces = MemberForcesAt::from_local(0., [-100000., 0., 0., 0., 0., 50e6]).unwrap();
+        let limits = [
+            h_section(500., 250., 10., 16.),
+            h_section(600., 300., 12., 19.),
+        ]
+        .map(|end| {
+            let result = SteelDesign
+                .check(&forces, &end, &material, &ctx)
+                .unwrap_checked();
+            let crate::SectionComparison::SteelInteraction {
+                compression_limit_mpa: Some(fc),
+                strong_limit_mpa: Some(fb),
+                strong_mpa,
+                ..
+            } = &result.components[0].section.as_ref().unwrap().comparison
+            else {
+                panic!("{result:?}")
+            };
+            // 中央の弱軸細長比130.3783、弾性域。
+            assert!((*fc - 54.95047).abs() < 1e-4, "{result:?}");
+            (*fb, *strong_mpa)
+        });
+        assert_eq!(limits[0].0, limits[1].0);
+        assert!(limits[0].1 > limits[1].1);
     }
 
     #[test]

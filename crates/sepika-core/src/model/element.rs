@@ -217,6 +217,7 @@ impl PanelZoneMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ZoneSource {
     Auto,
+    RequiresManual,
     Manual,
 }
 
@@ -235,6 +236,8 @@ pub enum ZoneSource {
 /// [`Self::rigid_length_j`] で取る。剛域長とパネルオフセットの大きい方になる。
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RigidZone {
+    /// 局所 z 方向変位の剛域長 [mm]（i, j）。未指定なら局所 y 方向と共通。
+    pub local_z_mm: Option<[f64; 2]>,
     pub length_i: f64,
     pub length_j: f64,
     pub source_i: ZoneSource,
@@ -270,6 +273,7 @@ pub struct RigidZone {
 impl Default for RigidZone {
     fn default() -> Self {
         Self {
+            local_z_mm: None,
             length_i: 0.0,
             length_j: 0.0,
             source_i: ZoneSource::Auto,
@@ -283,6 +287,24 @@ impl Default for RigidZone {
 }
 
 impl RigidZone {
+    pub fn local_z_lengths_mm(&self) -> [f64; 2] {
+        self.local_z_mm.unwrap_or([self.length_i, self.length_j])
+    }
+
+    /// 局所 y, z 方向変位の順に、仕口偏心を含めた両端のアーム長 [mm] を返す。
+    pub fn bending_arms_mm(&self) -> [[f64; 2]; 2] {
+        let y = [self.rigid_length_i(), self.rigid_length_j()];
+        let z = self.local_z_mm.map_or(y, |[i, j]| {
+            [i.max(self.panel_offset_i), j.max(self.panel_offset_j)]
+        });
+        [y, z]
+    }
+
+    pub fn has_distinct_arms(&self) -> bool {
+        let [y, z] = self.bending_arms_mm();
+        y != z
+    }
+
     /// i 端の柱フェース距離 `[mm]`。**未算定は 0 として扱う**。
     ///
     /// 一覧表示・図など、未算定でも破綻しない用途にだけ使うこと。計算には

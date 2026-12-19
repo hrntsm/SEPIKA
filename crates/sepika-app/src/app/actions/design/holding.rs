@@ -34,6 +34,7 @@ pub struct HoldingReview {
 }
 
 pub struct ColumnConfirmationView<'a> {
+    model: &'a sepika_core::model::Model,
     pub point: &'a EvaluationPoint,
     pub sign: PushoverSign,
     pub columns: &'a [(
@@ -42,6 +43,42 @@ pub struct ColumnConfirmationView<'a> {
         &'a sepika_core::section_shape::SectionShape,
     )],
     pub confirmations: Option<&'a ColumnInputs>,
+}
+
+impl<'a> ColumnConfirmationView<'a> {
+    pub fn cutoff_layout(
+        &self,
+        id: ElemId,
+    ) -> Result<Option<sepika_design_jp::secondary::rc_column_cutoff::RcColumnCutoffLayout>, String>
+    {
+        use sepika_core::adjacency::NodeAdjacency;
+        let elem = self.model.element(id).ok_or("柱を確認できません")?;
+        if !self.model.has_member_end_sections(elem)
+            && self.model.rc_column_cutoff_lengths(elem.id) == [None; 2]
+        {
+            return Ok(None);
+        }
+        sepika_design_jp::secondary::rc_column_cutoff::rc_column_cutoff_layout(
+            self.model,
+            elem,
+            &NodeAdjacency::primary_frame(self.model),
+        )
+    }
+
+    pub fn end_shapes(
+        &self,
+        id: ElemId,
+    ) -> [Option<&'a sepika_core::section_shape::SectionShape>; 2] {
+        [0, 1].map(|side| {
+            self.model
+                .member_section_at(
+                    self.model.element(id)?,
+                    sepika_core::model::MemberPosition::end(side),
+                )?
+                .shape
+                .as_ref()
+        })
+    }
 }
 
 pub enum HoldingInputs<'a> {
@@ -160,6 +197,7 @@ impl App {
                 continue;
             }
             let view = ColumnConfirmationView {
+                model,
                 point: &point,
                 sign: holding_run_sign(&input.run),
                 columns: &columns,
@@ -950,6 +988,82 @@ mod tests {
     }
 
     #[test]
+    fn rc_end_section_ranks_use_column_rebar_and_local_beam_shear() {
+        use crate::app::rc_wall_side_column_tests::fixture::expanded_model;
+        use sepika_core::{ids::SectionId, section_shape::SectionShape};
+        use sepika_design_jp::secondary::holding_members::rank_new_rc_beam;
+        use sepika_job::holding::rc_column::evaluate_columns;
+
+        let app = holding_clear_span::rc_rank_portal_with_sections(
+            expanded_model(),
+            false,
+            3000.,
+            |model| {
+                let mut column = model.sections[0].clone();
+                column.id = SectionId(2);
+                column.name = "柱頭".into();
+                let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut column.shape else {
+                    unreachable!()
+                };
+                rebar.x = vec![9];
+                model.sections.push(column);
+                model.set_member_end_sections(ElemId(0), [None, Some(SectionId(2))]);
+                let mut beam = model.sections[1].clone();
+                beam.id = SectionId(3);
+                beam.name = "梁左端".into();
+                let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut beam.shape else {
+                    unreachable!()
+                };
+                rebar.top = vec![5];
+                model.sections.push(beam);
+                model.set_member_end_sections(ElemId(2), [Some(SectionId(3)), None]);
+            },
+        );
+        let model = &app.core.model;
+        let run = app
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .unwrap()
+            .pushover_x
+            .as_ref()
+            .unwrap();
+        let point = run.ds_evaluation.as_ref().unwrap();
+        let columns = evaluate_columns(model, run, point, None, true, &|_| {
+            RcBondAdoption::Confirmed
+        })
+        .unwrap();
+        // 600 角、柱頭の一辺 9-D22 だけが引張鉄筋比 0.95 % で FB。
+        assert_eq!(
+            columns.candidates.get(&ElemId(0)),
+            Some(&MemberRank::FB),
+            "{:?}",
+            columns.details
+        );
+        assert_eq!(columns.candidates.get(&ElemId(1)), Some(&MemberRank::FA));
+        assert!(columns
+            .details
+            .iter()
+            .any(|line| line.contains("j端・断面 柱頭")));
+        let record = run.confirmed_response(point, point.purpose).unwrap();
+        let mut response = *record.members.iter().find(|r| r.elem == ElemId(2)).unwrap();
+        let beam = &model.elements[2];
+        assert_eq!(
+            rank_new_rc_beam(model, beam, &response, 3400.),
+            Ok(MemberRank::FA)
+        );
+        // 中央だけ 1500 kN。600×600、Fc24 の平均せん断応力度比は 0.174。
+        response.member_section_forces.as_mut().unwrap()[1][1] = -1_500_000.0;
+        assert_eq!(
+            rank_new_rc_beam(model, beam, &response, 3400.),
+            Ok(MemberRank::FB)
+        );
+        response.member_section_forces = None;
+        assert!(rank_new_rc_beam(model, beam, &response, 3400.).is_err());
+    }
+
+    #[test]
     fn rc_rank_ignores_a_foundation_beam() {
         use super::holding_clear_span::rc_rank_portal;
         use crate::app::rc_wall_side_column_tests::fixture::expanded_model;
@@ -1279,6 +1393,23 @@ mod tests {
         let (expanded, index, _) = sepika_core::wall_expand::expand_wall_elements(model);
         let id = index.generated_elem_ids().next().unwrap();
         rc_wall_ds_geometry(expanded.element(id).unwrap(), &expanded, index.plate_of(id))
+    }
+
+    #[test]
+    fn wall_rank_requires_constant_side_column_dimensions() {
+        use sepika_core::{ids::SectionId, section_shape::SectionShape};
+        let mut model = single_wall_619_model(1500.);
+        let mut end = model.sections[0].clone();
+        end.id = SectionId(model.sections.len() as u32);
+        model.set_member_end_sections(ElemId(0), [Some(end.id), None]);
+        let index = end.id.index();
+        model.sections.push(end);
+        assert!(wall_619_geometry(&model).is_ok());
+        let Some(SectionShape::RcColumnRect { d, .. }) = &mut model.sections[index].shape else {
+            unreachable!()
+        };
+        *d = 300.;
+        assert!(wall_619_geometry(&model).unwrap_err().contains("側柱寸法"));
     }
 
     #[test]

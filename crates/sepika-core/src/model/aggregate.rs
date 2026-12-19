@@ -9,6 +9,8 @@ const WALL_ATTR_LABEL: &str = "壁属性（開口・耐震スリット・仕上�
 const STEEL_DESIGN_ATTR_LABEL: &str = "鉄骨部材の検定属性";
 const RC_BEAM_LONG_SHEAR_CRACKING_LABEL: &str = "RC梁の長期せん断ひび割れ許容";
 const MEMBER_HYSTERESIS_ATTR_LABEL: &str = "部材の履歴則指定";
+const MEMBER_END_SECTION_LABEL: &str = "部材の端部断面";
+const RC_MEMBER_CUTOFF_LABEL: &str = "RC部材の打切り長さ";
 const DAMPER_ATTR_LABEL: &str = "制振ダンパー属性";
 
 macro_rules! for_each_elem_attr_collection {
@@ -21,6 +23,8 @@ macro_rules! for_each_elem_attr_collection {
             RC_BEAM_LONG_SHEAR_CRACKING_LABEL
         );
         $visit!(member_hysteresis_attrs, elem, MEMBER_HYSTERESIS_ATTR_LABEL);
+        $visit!(member_end_sections, elem, MEMBER_END_SECTION_LABEL);
+        $visit!(rc_member_cutoffs, elem, RC_MEMBER_CUTOFF_LABEL);
         $visit!(damper_attrs, elem, DAMPER_ATTR_LABEL);
         $visit!(load_cfg);
     };
@@ -46,6 +50,9 @@ pub struct ElemAttrs {
     pub rc_beam_long_shear_cracking: Vec<(usize, RcBeamLongShearCracking)>,
     /// 元の配列位置と部材の履歴則指定。
     pub hysteresis: Vec<(usize, MemberHysteresisAttr)>,
+    /// 元の配列位置と両端の断面指定。
+    pub end_sections: Vec<(usize, MemberEndSections)>,
+    pub rc_member_cutoffs: Vec<(usize, RcMemberCutoff)>,
     /// 元の配列位置と制振ダンパー属性。
     pub damper: Vec<(usize, DamperAttr)>,
     /// 削除前の配列位置と付加線重量 [N/mm]。
@@ -126,6 +133,12 @@ pub struct Model {
     /// 採用する履歴則は解析種別と部材に対して解決する。
     #[serde(default)]
     pub member_hysteresis_attrs: Vec<MemberHysteresisAttr>,
+    /// 柱・大梁の i 端・j 端断面。未指定端は中央断面を使う。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_end_sections: Vec<MemberEndSections>,
+    /// RC柱・大梁の主筋打切り長さの明示指定 [mm]。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rc_member_cutoffs: Vec<RcMemberCutoff>,
     /// 制振ダンパー要素（`ElementKind::Damper`）の特性（各制振部材の力学モデル）。
     #[serde(default)]
     pub damper_attrs: Vec<DamperAttr>,
@@ -333,6 +346,7 @@ impl Model {
         self.validate_rc_beam_long_shear_cracking_refs()?;
         self.validate_member_weight_refs()?;
         self.validate_member_hysteresis_attr_refs()?;
+        self.validate_member_end_section_ids()?;
         self.validate_damper_attr_refs()?;
 
         for sec in &self.sections {
@@ -1116,6 +1130,8 @@ impl Model {
             && self.unassigned_posts == other.unassigned_posts
             && self.axes == other.axes
             && self.member_hysteresis_attrs == other.member_hysteresis_attrs
+            && self.member_end_sections == other.member_end_sections
+            && self.rc_member_cutoffs == other.rc_member_cutoffs
             && self.damper_attrs == other.damper_attrs
             && self.damper_defs == other.damper_defs
             && self.girder_torsion == other.girder_torsion
@@ -1279,6 +1295,11 @@ impl Model {
         for elem in &mut self.elements {
             if let Some(sid) = &mut elem.section {
                 f(sid);
+            }
+        }
+        for attr in &mut self.member_end_sections {
+            for id in attr.sections.iter_mut().flatten() {
+                f(id);
             }
         }
         for region in &mut self.floor_regions {
@@ -1575,6 +1596,12 @@ impl Model {
             hysteresis: take_ordered(&mut self.member_hysteresis_attrs, |attr| {
                 (attr.elem == elem).then_some(*attr)
             }),
+            end_sections: take_ordered(&mut self.member_end_sections, |attr| {
+                (attr.elem == elem).then_some(*attr)
+            }),
+            rc_member_cutoffs: take_ordered(&mut self.rc_member_cutoffs, |attr| {
+                (attr.elem == elem).then_some(*attr)
+            }),
             damper: take_ordered(&mut self.damper_attrs, |attr| {
                 (attr.elem == elem).then_some(*attr)
             }),
@@ -1606,6 +1633,16 @@ impl Model {
             attr.elem = elem;
             self.member_hysteresis_attrs
                 .insert(index.min(self.member_hysteresis_attrs.len()), attr);
+        }
+        for (index, mut attr) in attrs.end_sections {
+            attr.elem = elem;
+            let entries = &mut self.member_end_sections;
+            entries.insert(index.min(entries.len()), attr);
+        }
+        for (index, mut attr) in attrs.rc_member_cutoffs {
+            attr.elem = elem;
+            let entries = &mut self.rc_member_cutoffs;
+            entries.insert(index.min(entries.len()), attr);
         }
         for (index, mut attr) in attrs.damper {
             attr.elem = elem;
@@ -1824,6 +1861,7 @@ impl Model {
     /// 登録断面の用途と、各割当先の参照・用途一致を検証する。断面の未割当は許容する。
     pub fn validate_section_uses(&self) -> Result<(), crate::error::CoreError> {
         use crate::error::CoreError;
+        self.validate_member_end_section_ids()?;
         let assigned = |id| {
             self.section(id).ok_or_else(|| {
                 CoreError::DanglingRef(format!("SectionId({}): 断面がありません", id.0))
@@ -1863,6 +1901,10 @@ impl Model {
         element: &ElementData,
     ) -> Result<(), crate::error::CoreError> {
         use crate::error::CoreError;
+        self.check_member_end_sections(element, self.member_end_sections(element.id), None)?;
+        if let Some(lengths) = self.rc_member_cutoff(element.id) {
+            Self::check_rc_cutoff(element, self.element_section(element), lengths)?;
+        }
         let Some(id) = element.section else {
             return Ok(());
         };
@@ -1881,6 +1923,23 @@ impl Model {
 
     /// 登録断面の更新候補を検証する。割当中の断面の用途は変更できない。
     pub fn validate_section_update(&self, section: &Section) -> Result<(), String> {
+        for attr in &self.rc_member_cutoffs {
+            if let Some(elem) = self
+                .element(attr.elem)
+                .filter(|e| e.section == Some(section.id))
+            {
+                Self::check_rc_cutoff(elem, Some(section), attr.lengths_mm)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        for attr in &self.member_end_sections {
+            if let Some(elem) = self.element(attr.elem) {
+                if elem.section == Some(section.id) || attr.sections.contains(&Some(section.id)) {
+                    self.check_member_end_sections(elem, attr.sections, Some(section))
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+        }
         if section.frame_use.is_none() {
             return section.registered_use().map(|_| ());
         }
@@ -2272,6 +2331,9 @@ impl Model {
     pub fn analysis_rigid_zone(&self, element: &ElementData) -> RigidZone {
         let mut zone = element.rigid_zone;
         if !self.stress_cfg.consider_rigid_zones {
+            zone.local_z_mm = None;
+            zone.source_i = ZoneSource::Auto;
+            zone.source_j = ZoneSource::Auto;
             zone.length_i = 0.0;
             zone.length_j = 0.0;
         }

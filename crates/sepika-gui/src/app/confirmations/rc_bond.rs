@@ -36,11 +36,11 @@ impl App {
             if !self.bond_members().any(|(member, _)| member == id) {
                 return;
             }
-            if let [Ok(top),Ok(bottom)] = [true,false].map(|top| BeamSection::read(&self.session.state().model,id,top)) {
-                if let ([(nt,_)],[(nb,_)])=(top.rows.as_slice(),bottom.rows.as_slice()) {
+            if let Ok(sections) = BeamSection::stations(&self.session.state().model,id) {
+                if sections.iter().flatten().all(|s|s.rows.len()==1) {
                     ui.collapsing("非降伏梁の主筋別付着照査",|ui| {
                         egui::ScrollArea::vertical().id_salt("elastic_bond").max_height((ui.available_height()*0.7).clamp(280.,720.)).show(ui,|ui|{
-                            self.elastic_editor(ui,id,dir,sign,[*nt,*nb]);
+                            self.elastic_editor(ui,id,dir,sign,&sections);
                         });
                     });
                 }
@@ -191,14 +191,15 @@ fn beam_editor(
                     number(ui, "設計用降伏応力度", &mut input.fy_mpa, " N/mm²");
                 });
                 if let Some(top) = input.top {
-                    match BeamSection::read(model, id, top) {
+                    match BeamSection::read(model, id, top,input.distance_mm) {
                         Err(reason) => { ui.label(reason); }
                         Ok(section) => {
                             ui.label(format!("内法 {:.3} mm　有効せい {:.3} mm　主筋 D{}", section.span_mm, section.depth_mm, section.diameter_mm));
                             if let Some(layout) = &mut input.cutoff {
+                                show_central_cutoff(ui, &section);
                                 if let [_,(count,_)] = section.rows.as_slice() {
                                     let changed = previous != (input.both_ends,input.distance_mm,input.mz_kn_m,input.fy_mpa);
-                                    if edit_cutoff(ui, layout, *count as usize, changed) {
+                                    if edit_cutoff(ui, layout, *count as usize, changed,&section) {
                                         input.representative = false;
                                     }
                                 } else {
@@ -283,13 +284,21 @@ fn number(ui: &mut egui::Ui, label: &str, value: &mut f64, unit: &str) {
     );
 }
 
+fn show_central_cutoff(ui: &mut egui::Ui, section: &BeamSection) {
+    if let [Some(i), Some(j)] = section.cutoff_mm {
+        ui.label(format!("中央下端筋は両側を照査します。部材設定・標準図の実長は i端側 {i:.1} mm、j端側 {j:.1} mm です。"));
+    }
+}
+
 fn edit_cutoff(
     ui: &mut egui::Ui,
     layout: &mut sepika_app::design::RcSecondLayerCutoff,
     count: usize,
     mut changed: bool,
+    section: &BeamSection,
 ) -> bool {
-    use sepika_app::design::RcSecondLayerBar::{Cutoff, Through, Unconfirmed};
+    let cutoff_mm = section.cutoff_mm;
+    use sepika_app::design::RcSecondLayerBar::{Cutoff, MemberCutoff, Through, Unconfirmed};
     ui.strong("二段目の配筋詳細（左から順に指定）");
     ui.label("実長は検定断面から鉄筋端（標準フックは折曲げ開始点）までです。");
     let previous = layout.toward_j;
@@ -307,7 +316,19 @@ fn edit_cutoff(
                 ui.label(format!("{}番", i + 1));
                 ui.radio_value(bar, Unconfirmed, "未確認");
                 ui.radio_value(bar, Through, "通し筋");
-                if ui.radio(matches!(bar, Cutoff { .. }), "打切り筋").clicked()
+                if let Some(length_mm) = layout
+                    .toward_j
+                    .and_then(|to_j| cutoff_mm[usize::from(to_j)])
+                {
+                    ui.radio_value(
+                        bar,
+                        MemberCutoff,
+                        format!("部材設定・標準図で打切り {length_mm:.1} mm"),
+                    );
+                }
+                if ui
+                    .radio(matches!(bar, Cutoff { .. }), "打切り筋（実長指定）")
+                    .clicked()
                     && !matches!(bar, Cutoff { .. })
                 {
                     *bar = Cutoff { length_mm: 0. };
@@ -322,7 +343,7 @@ fn edit_cutoff(
     if changed {
         layout.single_stage_confirmed = false;
         layout.common_plane_confirmed = false;
-        if let Some(p) = &mut layout.intersection {
+        for p in layout.intersections.iter_mut().flatten() {
             p.same_conditions = false;
         }
     }
@@ -336,46 +357,56 @@ fn edit_cutoff(
             "二段目の通し筋・打切り筋に共通の最不利面を確認",
         );
     }
-    let mut use_distribution = layout.intersection.is_some();
-    if ui
-        .checkbox(
-            &mut use_distribution,
-            "面積比式に加えて曲げ分布からも ℓ′ を確認",
-        )
-        .changed()
-    {
-        layout.intersection = use_distribution.then(Default::default);
-        changed = true;
-    }
-    if let Some(point) = &mut layout.intersection {
-        let old = point.clone();
-        ui.horizontal_wrapped(|ui| {
-            number(
-                ui,
-                "通し筋だけの許容曲げ（絶対値）",
-                &mut point.allowable_kn_m,
-                " kN·m",
-            );
-            number(
-                ui,
-                "交点のi端内法面からの位置",
-                &mut point.position_mm,
-                " mm",
-            );
-            number(ui, "交点の符号付き曲げ", &mut point.moment_kn_m, " kN·m");
-        });
-        ui.add(
-            egui::TextEdit::singleline(&mut point.reference)
-                .hint_text("曲げ分布の参照資料・該当箇所"),
-        );
-        if old != *point {
-            point.same_conditions = false;
-            changed = true;
+    for (side, point_input) in layout.intersections.iter_mut().enumerate() {
+        if !section.central_bottom && layout.toward_j != Some(side == 1) {
+            continue;
         }
-        ui.checkbox(
-            &mut point.same_conditions,
-            "同じ検定断面・主筋・降伏条件の交点と確認",
-        );
+        ui.push_id(("intersection", side), |ui| {
+            if section.central_bottom {
+                ui.label(if side == 0 { "i端側" } else { "j端側" });
+            }
+            let mut use_distribution = point_input.is_some();
+            if ui
+                .checkbox(
+                    &mut use_distribution,
+                    "面積比式に加えて曲げ分布からも ℓ′ を確認",
+                )
+                .changed()
+            {
+                *point_input = use_distribution.then(Default::default);
+                changed = true;
+            }
+            if let Some(point) = point_input {
+                let old = point.clone();
+                ui.horizontal_wrapped(|ui| {
+                    number(
+                        ui,
+                        "通し筋だけの許容曲げ（絶対値）",
+                        &mut point.allowable_kn_m,
+                        " kN·m",
+                    );
+                    number(
+                        ui,
+                        "交点のi端内法面からの位置",
+                        &mut point.position_mm,
+                        " mm",
+                    );
+                    number(ui, "交点の符号付き曲げ", &mut point.moment_kn_m, " kN·m");
+                });
+                ui.add(
+                    egui::TextEdit::singleline(&mut point.reference)
+                        .hint_text("曲げ分布の参照資料・該当箇所"),
+                );
+                if old != *point {
+                    point.same_conditions = false;
+                    changed = true;
+                }
+                ui.checkbox(
+                    &mut point.same_conditions,
+                    "同じ検定断面・主筋・降伏条件の交点と確認",
+                );
+            }
+        });
     }
     changed
 }
@@ -474,7 +505,7 @@ impl App {
         id: ElemId,
         dir: SeismicDir,
         sign: PushoverSign,
-        counts: [u32; 2],
+        sections: &[[BeamSection; 2]; 3],
     ) {
         let checks = self.rc_bond_adoptions(dir, sign);
         if !self.session.state().ultimate_include_bond {
@@ -518,8 +549,14 @@ impl App {
             );
         });
         ui.label("引張となる列ごとに配筋と一段全体の最不利な割裂面を確認してください。主筋番号は断面の左から順に1始まりです。");
-        for (k, label) in ["i端フェース", "材中央", "j端フェース"].iter().enumerate() {
-            for (side, count) in counts.into_iter().enumerate() {
+        let center = if sections[0][0].clear_midpoint {
+            "内法中央"
+        } else {
+            "材中央"
+        };
+        for (k, label) in ["i端フェース", center, "j端フェース"].iter().enumerate() {
+            for (side, section) in sections[k].iter().enumerate() {
+                let count = section.rows[0].0;
                 let layout = &mut input.layouts[k][side];
                 let layer = &mut input.layers[k][side];
                 ui.push_id((id.0, k, side), |ui| {
@@ -540,9 +577,12 @@ impl App {
                         {
                             *layout = RcBeamBondLayout::Mixed {
                                 cutoff: vec![],
-                                toward_j: k != 2,
-                                unnecessary_mm: 0.,
-                                development_mm: 0.,
+                                toward_j: match section.cutoff_mm {
+                                    [Some(i), Some(j)] => j <= i,
+                                    _ => k != 2,
+                                },
+                                unnecessary_mm: [None; 2],
+                                development_mm: None,
                                 common_plane: false,
                                 lengths_confirmed: false,
                             };
@@ -557,6 +597,9 @@ impl App {
                         lengths_confirmed,
                     } = layout
                     {
+                        show_central_cutoff(ui, section);
+                        let previous =
+                            (cutoff.clone(), *toward_j, *unnecessary_mm, *development_mm);
                         ui.horizontal_wrapped(|ui| {
                             ui.label("カットオフ筋を選択（残りは通し筋）");
                             for n in 1..=count {
@@ -575,9 +618,44 @@ impl App {
                             ui.label("検定断面から");
                             ui.radio_value(toward_j, false, "i端へ");
                             ui.radio_value(toward_j, true, "j端へ");
-                            number(ui, "不要断面まで l′", unnecessary_mm, " mm");
-                            number(ui, "打切りまでの実長", development_mm, " mm");
+                            for (side, distance) in unnecessary_mm.iter_mut().enumerate() {
+                                if !section.central_bottom && *toward_j != (side == 1) {
+                                    continue;
+                                }
+                                ui.push_id(side, |ui| {
+                                    if section.central_bottom {
+                                        ui.label(if side == 0 { "i端側" } else { "j端側" });
+                                    }
+                                    let mut explicit = distance.is_some();
+                                    if ui.checkbox(&mut explicit, "不要断面を指定").changed()
+                                    {
+                                        *distance = explicit.then_some(0.);
+                                    }
+                                    if let Some(mm) = distance {
+                                        number(ui, "不要断面まで l′", mm, " mm");
+                                    } else {
+                                        ui.label("不要断面は面積比式");
+                                    }
+                                });
+                            }
+                            let standard = section.cutoff_mm[usize::from(*toward_j)];
+                            let mut explicit = development_mm.is_some();
+                            if ui.checkbox(&mut explicit, "実長を指定").changed() {
+                                *development_mm = explicit.then_some(standard.unwrap_or_default());
+                            }
+                            if let Some(mm) = development_mm {
+                                number(ui, "打切りまでの実長", mm, " mm");
+                            } else if let Some(mm) = standard {
+                                ui.label(format!("部材設定・標準図で打切り {mm:.1} mm"));
+                            } else {
+                                ui.label("実長を指定してください");
+                            }
                         });
+                        if previous != (cutoff.clone(), *toward_j, *unnecessary_mm, *development_mm)
+                        {
+                            *lengths_confirmed = false;
+                            input.representative = false;
+                        }
                         ui.checkbox(lengths_confirmed, "主筋番号・計測方向・両距離を確認済み");
                         ui.checkbox(common_plane, "両組が同じ割裂面・補強に対応");
                     }

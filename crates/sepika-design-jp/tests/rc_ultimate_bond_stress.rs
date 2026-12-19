@@ -90,6 +90,9 @@ fn check(model: &Model, bond: RcUltimateBondInput) -> UltimateCheck {
 
 fn check_bond_demand(model: &Model, bond: RcUltimateBondDemand) -> UltimateCheck {
     let demand = MemberDemand {
+        member_section_forces: model
+            .has_member_end_sections(&model.elements[0])
+            .then_some([[0., 1000., 0., 0., 0., 10e6]; 3]),
         mode: UltimateDemandMode::ConfirmedTotal,
         mz: 10e6,
         shear: Some(1000.0),
@@ -532,4 +535,47 @@ fn details_identify_the_stress_failure_when_the_rounded_margin_is_one() {
         "{}",
         result.detail
     );
+}
+
+#[test]
+fn through_only_column_input_cannot_represent_an_added_top_end_bar() {
+    let mut column = member(false);
+    let id = column.elements[0].id;
+    let mut head = column.sections[0].clone();
+    head.id = sepika_core::ids::SectionId(1);
+    column.set_member_end_sections(id, [None, Some(head.id)]);
+    column.sections.push(head);
+    let bond = input(
+        false,
+        through(RcUltimateThroughBarYield::WithoutFlexuralYield {
+            moment_distribution: RcUltimateBondMomentDistribution::NearPinnedEnd,
+            stress: RcUltimateBondElasticStress {
+                long_term_tensile_stress_mpa: 0.,
+                lateral_tensile_stress_mpa: 0.,
+                lateral_factor: 1.5,
+            },
+        }),
+    );
+    let uniform = check(&column, bond);
+    assert_eq!(uniform.bond_adoption(), RcBondAdoption::Confirmed);
+    assert!(uniform.bond_cutoff_absent);
+    let Some(SectionShape::RcColumnRect { rebar, .. }) = column.sections[1].shape.as_mut() else {
+        unreachable!()
+    };
+    rebar.x[0] += 1;
+    let added = check(&column, bond);
+    assert!(!added.bond_cutoff_absent && added.bond_stress.is_none());
+    assert!(matches!(added.bond_adoption(), RcBondAdoption::Pending(_)));
+    assert!(added
+        .bond_unchecked_reason
+        .unwrap()
+        .contains("代表できません"));
+    column.sections[1].shape = column.sections[0].shape.clone();
+    column.set_rc_column_cutoff_lengths(id, [None, Some(1150.)]);
+    let specified = check(&column, bond);
+    assert!(!specified.bond_cutoff_absent);
+    assert!(matches!(
+        specified.bond_adoption(),
+        RcBondAdoption::Pending(_)
+    ));
 }

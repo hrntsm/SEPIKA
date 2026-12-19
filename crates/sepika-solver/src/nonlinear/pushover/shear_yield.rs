@@ -11,7 +11,7 @@ use sepika_core::ids::ElemId;
 use sepika_core::material_grade::{
     material_strength_factor_main_rebar, material_strength_factor_steel,
 };
-use sepika_core::model::{ElementData, Material, MaterialCategory, Model, Section};
+use sepika_core::model::{ElementData, Material, MaterialCategory, MemberPosition, Model, Section};
 use sepika_core::section_shape::SectionShape;
 use sepika_element::behavior::{Ctx, ElementBehavior, LoadedFrameResponse};
 use sepika_section::rc_capacity::{rc_qsu_simple, RcCapacityInput};
@@ -20,6 +20,7 @@ use sepika_section::rc_capacity::{rc_qsu_simple, RcCapacityInput};
 pub(crate) struct ShearThreshold {
     pub(crate) y: DirThreshold,
     pub(crate) z: DirThreshold,
+    ends: [Option<Box<[DirThreshold; 2]>>; 2],
 }
 
 /// せん断降伏耐力 Qy の算定方式（方向別）。
@@ -36,6 +37,11 @@ pub(crate) enum DirThreshold {
 }
 
 impl DirThreshold {
+    fn reached(&self, shear_n: f64, compression_n: f64) -> bool {
+        let limit_n = self.qy(compression_n.max(0.0));
+        limit_n.is_finite() && shear_n.abs() >= limit_n
+    }
+
     /// 圧縮軸力 `n_compress` [N]（0 以上。引張は呼び出し側で 0 として渡す）から Qy [N] を求める。
     pub(crate) fn qy(&self, n_compress: f64) -> f64 {
         match self {
@@ -257,23 +263,33 @@ pub(crate) fn build_shear_yield_thresholds(model: &Model) -> Vec<ShearThreshold>
                 return ShearThreshold {
                     y: DirThreshold::Static(f64::INFINITY),
                     z: DirThreshold::Static(f64::INFINITY),
+                    ends: [None, None],
                 };
             }
-            let sec = model.element_section(elem);
-            let mats = SecMaterials {
-                material: model.element_material(elem),
-                rebar_mat: model.element_rebar_material(elem),
-                shear_mat: model.element_shear_rebar_material(elem),
-            };
-            let (as_y, as_z) = sec.map(|s| (s.as_y, s.as_z)).unwrap_or((0.0, 0.0));
             let raw_length = elem_length(model, elem).unwrap_or(0.0);
-            let clear_span = model
-                .analysis_rigid_zone(elem)
-                .flexible_length_from(raw_length);
-            ShearThreshold {
-                y: build_dir_threshold(as_z, mats, sec, ShearDir::Y, clear_span),
-                z: build_dir_threshold(as_y, mats, sec, ShearDir::Z, clear_span),
-            }
+            let [ly, lz] = sepika_element::frame::rigid_arm::flexible_lengths_mm(
+                &model.analysis_rigid_zone(elem),
+                raw_length,
+            );
+            let section_threshold = |local: &ElementData| {
+                let sec = model.element_section(local);
+                let mats = SecMaterials {
+                    material: model.element_material(local),
+                    rebar_mat: model.element_rebar_material(local),
+                    shear_mat: model.element_shear_rebar_material(local),
+                };
+                let (as_y, as_z) = sec.map(|s| (s.as_y, s.as_z)).unwrap_or((0.0, 0.0));
+                [
+                    build_dir_threshold(as_z, mats, sec, ShearDir::Y, ly),
+                    build_dir_threshold(as_y, mats, sec, ShearDir::Z, lz),
+                ]
+            };
+            let [y, z] = section_threshold(elem);
+            let ends = [0, 1].map(|end| {
+                let local = model.member_at_position(elem, MemberPosition::end(end));
+                (local.section != elem.section).then(|| Box::new(section_threshold(&local)))
+            });
+            ShearThreshold { y, z, ends }
         })
         .collect()
 }
@@ -314,14 +330,67 @@ pub(crate) fn track_shear_yield(
         let f = recording_force(b.as_ref(), response.as_ref(), &ctx);
         let f_i = [f.data[0], f.data[1], f.data[2]];
         let f_j = [f.data[6], f.data[7], f.data[8]];
-        let vy = dot3(f_i, ey).abs().max(dot3(f_j, ey).abs());
-        let vz = dot3(f_i, ez).abs().max(dot3(f_j, ez).abs());
-        let n_compress = axial_compression(f_i, f_j, ex);
-
         let th = &thresholds[i];
-        let qy_y = th.y.qy(n_compress);
-        let qy_z = th.z.qy(n_compress);
-        if qy_y.is_finite() && vy >= qy_y || qy_z.is_finite() && vz >= qy_z {
+        let reached = if th.ends.iter().any(Option::is_some) {
+            let length_mm = model.member_length(elem);
+            let center_mm = if response.is_some() && model.is_general_rc_girder(elem) {
+                let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(model);
+                let [i_mm, j_mm] =
+                    sepika_core::face_distance::rc_girder_faces_mm(model, elem, &adjacency)
+                        .ok_or_else(|| {
+                            format!(
+                                "部材 ID {} のせん断降伏判定で内法中央を確定できません",
+                                elem.id.0
+                            )
+                        })?;
+                i_mm.midpoint(j_mm)
+            } else {
+                0.5 * length_mm
+            };
+            let arms_mm = sepika_element::frame::rigid_arm::resolved_arms_mm(
+                &model.analysis_rigid_zone(elem),
+                length_mm,
+            );
+            let mut reached = false;
+            for (axis, (direction, center)) in [(ey, &th.y), (ez, &th.z)].into_iter().enumerate() {
+                let [left_mm, right_mm] = arms_mm[axis];
+                for (end, (force, x_mm)) in [(f_i, left_mm), (f_j, length_mm - right_mm)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let limit = th.ends[end].as_ref().map_or(center, |pair| &pair[axis]);
+                    if let Some(response) = response {
+                        let cut = |x_mm| {
+                            response
+                                .section
+                                .at_girder_check_end_mm(x_mm, length_mm, end == 0)
+                        };
+                        let face = cut(x_mm)?;
+                        reached |= limit.reached(face[1 + axis], -face[0]);
+                        // 集中荷重位置では中央断面の両側を調べる。
+                        let middle = cut(center_mm)?;
+                        reached |= center.reached(middle[1 + axis], -middle[0]);
+                    } else {
+                        let q_n = dot3(force, direction);
+                        let compression_n = if end == 0 {
+                            dot3(force, ex)
+                        } else {
+                            -dot3(force, ex)
+                        };
+                        // 部材荷重なしでは、同じせん断力と軸力が中央にも作用する。
+                        reached |=
+                            limit.reached(q_n, compression_n) || center.reached(q_n, compression_n);
+                    }
+                }
+            }
+            reached
+        } else {
+            let vy = dot3(f_i, ey).abs().max(dot3(f_j, ey).abs());
+            let vz = dot3(f_i, ez).abs().max(dot3(f_j, ez).abs());
+            let n_compress = axial_compression(f_i, f_j, ex);
+            th.y.reached(vy, n_compress) || th.z.reached(vz, n_compress)
+        };
+        if reached {
             events.push(ShearYieldEvent {
                 step,
                 elem: elem.id,

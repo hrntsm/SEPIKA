@@ -1176,6 +1176,35 @@ fn bare_section(id: SectionId, material: Option<MaterialId>) -> sepika_core::mod
 }
 
 #[test]
+fn member_end_sections_follow_deletion_and_undo() {
+    use sepika_core::model::FrameSectionUse;
+    use sepika_core::section_shape::SectionShape;
+    let mut model = seeded_model(3, 2);
+    for id in 0..2 {
+        let mut section = SectionShape::SteelPipe {
+            outer_dia: 400.,
+            thick: 12.,
+        }
+        .to_section(SectionId(id), format!("C{id}"));
+        section.frame_use = Some(FrameSectionUse::Column);
+        model.sections.push(section);
+        model.elements[id as usize].section = Some(SectionId(0));
+    }
+    model.set_member_end_sections(ElemId(0), [Some(SectionId(1)), None]);
+    model.set_member_end_sections(ElemId(1), [None, Some(SectionId(1))]);
+    let before = model.clone();
+    let mut stack = UndoStack::new();
+    assert!(stack.run(&mut model, Box::new(DeleteMember { id: ElemId(0) })));
+    assert_eq!(model.member_end_sections.len(), 1);
+    assert_eq!(
+        model.member_end_sections(ElemId(0)),
+        [None, Some(SectionId(1))]
+    );
+    stack.undo(&mut model);
+    assert!(model.eq_ignoring_dofmap(&before));
+}
+
+#[test]
 fn test_delete_member_middle_renumbers_and_roundtrips() {
     use sepika_core::ids::LoadCaseId;
     use sepika_core::model::{LoadCase, MemberLoad, MemberLoadKind};
@@ -4441,6 +4470,100 @@ fn assign_node_stories(model: &mut Model) {
             .collect();
         s.node_ids = ids;
     }
+}
+
+#[test]
+fn member_end_sections_follow_reversed_story_copy_and_clear_on_overwrite() {
+    use sepika_core::frame_gen::{frame_model, FrameSpec};
+    use sepika_core::model::FrameSectionUse;
+    use sepika_core::section_shape::{RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape};
+    let mut model = frame_model(&FrameSpec {
+        with_slabs: false,
+        ..Default::default()
+    })
+    .unwrap();
+    assign_node_stories(&mut model);
+    for id in 0..2 {
+        let mut section = SectionShape::RcColumnRect {
+            b: 600.,
+            d: 600.,
+            rebar: RcRectColumnRebar {
+                main_dia: RebarSize::DiameterMm(22.),
+                x: vec![4 + id],
+                y: vec![4],
+                cover: 40.,
+                hoop: RectColumnHoop {
+                    dia: RebarSize::DiameterMm(10.),
+                    pitch: 100.,
+                    legs_x: 2,
+                    legs_y: 2,
+                },
+            },
+        }
+        .to_section(SectionId(id), format!("C{id}"));
+        section.frame_use = Some(FrameSectionUse::Column);
+        section.floor = Some("2F".into());
+        model.sections.push(section);
+    }
+    let columns: Vec<_> = model
+        .elements
+        .iter()
+        .filter_map(|e| {
+            let [i, j] = e.nodes.as_slice() else {
+                return None;
+            };
+            let a = model.node(*i)?.coord;
+            let b = model.node(*j)?.coord;
+            (a[0] == b[0] && a[1] == b[1] && model.member_story(e) == Some(StoryId(1)))
+                .then_some(e.id)
+        })
+        .collect();
+    let src = columns[0];
+    let xy = model.nodes[model.elements[src.index()].nodes[0].index()].coord;
+    let dst = model
+        .elements
+        .iter()
+        .find(|e| {
+            model.member_story(e) == Some(StoryId(2))
+                && e.nodes
+                    .iter()
+                    .all(|n| model.nodes[n.index()].coord[..2] == xy[..2])
+        })
+        .unwrap()
+        .id;
+    model.elements[dst.index()].nodes.reverse();
+    model.elements[src.index()].section = Some(SectionId(0));
+    model.set_member_end_sections(src, [Some(SectionId(1)), None]);
+    model.set_rc_column_cutoff_lengths(src, [Some(1100.), Some(800.)]);
+    let copy = || {
+        Box::new(CopyStory {
+            from: StoryId(1),
+            to: vec![StoryId(2)],
+            targets: CopyTargets {
+                sections: true,
+                ..Default::default()
+            },
+            overwrite: true,
+        })
+    };
+    let mut stack = UndoStack::new();
+    let report = copy().preview(&model);
+    assert!(report.changed(), "{}", report.summary());
+    assert!(stack.run(&mut model, copy()));
+    let [i, j] = model.member_end_sections(dst);
+    assert_eq!(i, None);
+    assert_eq!(model.section(j.unwrap()).unwrap().key(), ("C1", Some("3F")));
+    assert_eq!(
+        model.rc_column_cutoff_lengths(dst),
+        [Some(800.), Some(1100.)]
+    );
+    model.set_member_end_sections(src, [None; 2]);
+    model.set_rc_column_cutoff_lengths(src, [None; 2]);
+    assert!(stack.run(&mut model, copy()));
+    assert_eq!(model.member_end_sections(dst), [None; 2]);
+    assert_eq!(model.rc_column_cutoff_lengths(dst), [None; 2]);
+    stack.undo(&mut model);
+    assert_eq!(model.member_end_sections(dst), [i, j]);
 }
 
 #[test]

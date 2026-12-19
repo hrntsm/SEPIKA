@@ -664,6 +664,38 @@ fn axial_limit_failure(
     })
 }
 
+fn buckling_section<'a>(ctx: &'a DesignCtx, sec: &'a Section) -> &'a Section {
+    ctx.steel_buckling_section
+        .as_deref()
+        .map_or(sec, |(center, _)| center)
+}
+
+fn buckling_inputs<'a>(
+    ctx: &'a DesignCtx,
+    sec: &'a Section,
+    mat: &'a Material,
+    f: f64,
+) -> Result<(&'a Section, &'a Material, f64), String> {
+    match ctx.steel_buckling_section.as_deref() {
+        Some((center, material)) => Ok((
+            center,
+            material,
+            crate::material_strength::section_steel_f(center, Some(material))?,
+        )),
+        None => Ok((sec, mat, f)),
+    }
+}
+
+fn member_compression_curve(
+    ctx: &DesignCtx,
+    f: f64,
+    mat: &Material,
+    sec: &Section,
+) -> Result<crate::material_strength::SteelCompressionCurve, String> {
+    let (sec, mat, f) = buckling_inputs(ctx, sec, mat, f)?;
+    steel_compression_curve(ctx.steel_compression_method, f, mat, sec)
+}
+
 fn independent_h_column_compression_failure(
     forces: &MemberForcesAt,
     section: (&Section, f64),
@@ -673,7 +705,7 @@ fn independent_h_column_compression_failure(
     slenderness: &column::HColumnCompressionSlenderness,
 ) -> Option<CheckComponent> {
     let (sec, area_mm2) = section;
-    let curve = steel_compression_curve(ctx.steel_compression_method, f_mpa, mat, sec);
+    let curve = member_compression_curve(ctx, f_mpa, mat, sec);
     let Some((fc_mpa, label)) = curve
         .as_ref()
         .ok()
@@ -972,7 +1004,11 @@ impl SteelDesign {
                     .other_cut_on_disagreement
                     .is_none_or(|other| compressive(other[0])))
             .then(|| {
-                column::HColumnCompressionSlenderness::resolve(sec, ctx, require_shape_agreement())
+                column::HColumnCompressionSlenderness::resolve(
+                    buckling_section(ctx, sec),
+                    ctx,
+                    require_shape_agreement(),
+                )
             })
         };
         let supplied_h_section = sec.shape.is_none() && requires_h_section_verification(sec);
@@ -984,7 +1020,7 @@ impl SteelDesign {
                 );
             }
             let material_reason = crate::material_strength::section_steel_f(sec, Some(mat))
-                .and_then(|f| steel_compression_curve(ctx.steel_compression_method, f, mat, sec))
+                .and_then(|f| member_compression_curve(ctx, f, mat, sec))
                 .err();
             incomplete = crate::member_design_check::combine_incomplete_reasons(
                 incomplete,
@@ -998,8 +1034,7 @@ impl SteelDesign {
             let area_mm2 = column::full_section_area(sec, require_shape_agreement()).ok()?;
             let f = crate::material_strength::section_steel_f(sec, Some(mat)).ok()?;
             if !supplied_h_section {
-                let curve =
-                    steel_compression_curve(ctx.steel_compression_method, f, mat, sec).ok()?;
+                let curve = member_compression_curve(ctx, f, mat, sec).ok()?;
                 verified.allowable_compression_limit(&curve, ctx.term)?;
             }
             independent_h_column_compression_failure(forces, (sec, area_mm2), mat, ctx, f, verified)
@@ -1189,7 +1224,7 @@ impl SteelDesign {
         {
             column::ColumnLateralBuckling::Unconfirmed("単一補剛区間の強軸曲げ・横座屈は未算定です")
         } else {
-            column::ColumnLateralBuckling::resolve(ctx, sec, forces)
+            column::ColumnLateralBuckling::resolve(ctx, buckling_section(ctx, sec), forces)
         };
         if let column::ColumnLateralBuckling::Unconfirmed(reason) = lateral_buckling {
             *incomplete = Some(reason.to_owned());
@@ -1262,7 +1297,11 @@ impl SteelDesign {
         let h_slenderness = ((ordinary_weak_h_column || invalid_effective_section)
             && forces.n.is_some_and(|n| n < 0.0))
         .then(|| {
-            column::HColumnCompressionSlenderness::resolve(sec, ctx, invalid_effective_section)
+            column::HColumnCompressionSlenderness::resolve(
+                buckling_section(ctx, sec),
+                ctx,
+                invalid_effective_section,
+            )
         });
         let h_slenderness_reason = h_slenderness
             .as_ref()
@@ -1301,14 +1340,14 @@ impl SteelDesign {
                 Ok(lower_bound)
             }
         } else {
-            check_compression_slenderness(forces, sec, ctx, secondary_post)
+            check_compression_slenderness(forces, buckling_section(ctx, sec), ctx, secondary_post)
         };
         let lambda = match slenderness {
             Ok(Some(lambda)) if !secondary_post => lambda,
             Ok(_) => crate::effective_slenderness(
-                sec.iy,
-                sec.iz,
-                nonzero(sec.area),
+                buckling_section(ctx, sec).iy,
+                buckling_section(ctx, sec).iz,
+                nonzero(buckling_section(ctx, sec).area),
                 ctx.length,
                 ctx.lk_y,
                 ctx.lk_z,
@@ -1470,8 +1509,8 @@ impl SteelDesign {
         };
         let term = ctx.term;
         let fc_mpa = if forces.n.is_some_and(|n| n < 0.0) {
-            match steel_compression_curve(ctx.steel_compression_method, f, mat, sec) {
-                Ok(curve) => curve.allowable(lambda, term),
+            match member_compression_curve(ctx, f, mat, sec) {
+                Ok(curve) => curve.allowable(lambda, term).min(steel_ft(f, term)),
                 Err(mut reason) => {
                     let mut shear = (ctx.kind != MemberKind::Brace
                         && !invalid_shear

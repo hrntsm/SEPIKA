@@ -490,7 +490,8 @@ pub(super) fn column_check(
             separate_provisions: true,
             ..
         }
-    ) && crate::rc::provisions::is_member_level_station(forces.pos);
+    ) && (ctx.has_member_end_sections
+        || crate::rc::provisions::is_member_level_station(forces.pos));
     let long_shear_ends = match column_gravity {
         ColumnGravityMode::Ordinary {
             long_shear_ends, ..

@@ -540,3 +540,169 @@ fn fixed_ended_beam_forms_three_hinges_at_the_c2_1_4_loads() {
         close(load.unwrap(), reference, 0.035);
     }
 }
+
+#[test]
+fn 方向別の鋼管可撓端は同じ位置の曲げで降伏する() {
+    let mut model = pipe_model();
+    model.elements[0].rigid_zone.local_z_mm = Some([400., 400.]);
+    let ctx = Ctx { model: &model };
+    let mut beam = incremental(&model);
+    let mp = YIELD_MPA * (OUTER_MM.powi(3) - INNER_MM.powi(3)) / 6.;
+    beam.update_state(&displacement(&[(7, 65.), (8, 55.)]), false, &ctx)
+        .unwrap();
+    let response = beam.state_frame_load_response().unwrap().unwrap();
+    let f = response.flex_face_force_local;
+    for end in [0, 1] {
+        let [_, _, _, _, my, mz] = response.section.at([0.1, 0.9][end]).unwrap();
+        close(my.hypot(mz), mp, 0.1);
+        assert!(f[5 + 6 * end].abs() <= mp + 0.1);
+        assert!(f[5 + 6 * end].hypot(f[4 + 6 * end]) > mp * 1.01);
+    }
+}
+
+fn asymmetric_pipe(weak: usize) -> Model {
+    let mut model = pipe_model();
+    model.sections[0].frame_use = Some(FrameSectionUse::Column);
+    let mut steel = model.materials[0].clone();
+    steel.id = MaterialId(1);
+    steel.fy = Some(325.);
+    steel.name = "試験鋼325".into();
+    model.materials.push(steel);
+    let mut section = SectionShape::SteelPipe {
+        outer_dia: 160.,
+        thick: 6.,
+    }
+    .to_section(SectionId(1), "160×6".into());
+    section.frame_use = Some(FrameSectionUse::Column);
+    section.material = Some(MaterialId(1));
+    model.sections.push(section);
+    let mut ends = [None; 2];
+    ends[weak] = Some(SectionId(1));
+    model.set_member_end_sections(ElemId(0), ends);
+    model
+}
+
+#[test]
+fn 鋼管柱の軸剛性は中央断面で降伏と塑性変形は弱い端だけに生じる() {
+    for weak in 0..2 {
+        let model = asymmetric_pipe(weak);
+        let ctx = Ctx { model: &model };
+        let mut beam = incremental(&model);
+        let area_mm2 = std::f64::consts::PI * 192. * 8.;
+        let elastic_n_per_mm = YOUNG_MPA * area_mm2 / LENGTH_MM;
+        close(
+            beam.tangent_stiffness(&ctx).get(6, 6),
+            elastic_n_per_mm,
+            1e-5,
+        );
+        beam.update_state(&displacement(&[(6, 9.)]), true, &ctx)
+            .unwrap();
+        let yield_n = 943_420.273_873;
+        close(face_forces(beam.as_ref())[6], yield_n, 1e-4);
+        let ends = beam.steel_end_plasticity().unwrap();
+        close(
+            ends[weak].deformation[0],
+            9. - yield_n / elastic_n_per_mm,
+            1e-8,
+        );
+        assert_eq!(ends[1 - weak], Default::default());
+        close(beam.tangent_stiffness(&ctx).get(6, 6), 0., 1e-5);
+    }
+}
+
+#[test]
+fn 鋼管柱の方向別可撓端で左右固有の全塑性モーメントとせん断上限を使う() {
+    for weak in 0..2 {
+        let mut model = asymmetric_pipe(weak);
+        model.elements[0].rigid_zone.local_z_mm = Some([400., 400.]);
+        let ctx = Ctx { model: &model };
+        let mut beam = incremental(&model);
+        beam.update_state(&displacement(&[(7, 80.), (8, 85.)]), false, &ctx)
+            .unwrap();
+        let response = beam.state_frame_load_response().unwrap().unwrap();
+        let shear = beam.steel_end_shear_bending().unwrap();
+        for (end, station) in [0.1, 0.9].into_iter().enumerate() {
+            let [_, qy, qz, _, my, mz] = response.section.at(station).unwrap();
+            let (mp_nmm, q_n) = if end == weak {
+                (46_269_600., 192_790.)
+            } else {
+                (69_344_426.666_667, 231_148.088_889)
+            };
+            close(mz.hypot(my), mp_nmm, 0.1);
+            close(
+                shear[end].guideline_ratio[0].unwrap(),
+                qy.hypot(qz) / q_n,
+                1e-9,
+            );
+        }
+    }
+}
+
+#[test]
+fn h形大梁は中央の曲げ剛性で左右の断面と鋼種に応じて塑性化する() {
+    let mut model = h_model();
+    model.sections[0].frame_use = Some(FrameSectionUse::Girder);
+    let mut steel = model.materials[0].clone();
+    steel.id = MaterialId(1);
+    steel.fy = Some(325.);
+    steel.name = "試験鋼325".into();
+    model.materials.push(steel);
+    for (id, height, width, web_thick, flange_thick) in
+        [(1, 300., 150., 6.5, 9.), (2, 500., 200., 10., 16.)]
+    {
+        let mut section = SectionShape::SteelH {
+            height,
+            width,
+            web_thick,
+            flange_thick,
+            root_r: Some(0.),
+        }
+        .to_section(SectionId(id), format!("H{height}"));
+        section.material = Some(MaterialId(id - 1));
+        section.frame_use = Some(FrameSectionUse::Girder);
+        model.sections.push(section);
+    }
+    model.set_member_end_sections(ElemId(0), [Some(SectionId(1)), Some(SectionId(2))]);
+    let ctx = Ctx { model: &model };
+    let mut beam = incremental(&model);
+    let k = beam.tangent_stiffness(&ctx);
+    close(
+        k.get(5, 5) - k.get(5, 11),
+        2. * YOUNG_MPA * model.sections[0].iy / LENGTH_MM,
+        1e-4,
+    );
+    beam.update_state(&displacement(&[(5, -0.1), (11, 0.1)]), true, &ctx)
+        .unwrap();
+    let f = face_forces(beam.as_ref());
+    close(f[5], -122_687_977.5, 0.1);
+    close(f[11], 681_317_000., 0.1);
+    let kt = beam.tangent_stiffness(&ctx);
+    close(kt.get(5, 5), 0., 1e-3);
+    close(kt.get(11, 11), 0., 1e-3);
+}
+
+#[test]
+fn 方向別可撓端の補間で反対端に見かけのヒンジを作らない() {
+    let mut model = asymmetric_pipe(0);
+    model.elements[0].rigid_zone.local_z_mm = Some([400., 400.]);
+    let ctx = Ctx { model: &model };
+    let mut beam = incremental(&model);
+    let trial = |theta| displacement(&[(4, theta), (5, theta)]);
+    beam.update_state(&trial(1e-5), false, &ctx).unwrap();
+    let response = beam.state_frame_load_response().unwrap().unwrap();
+    let [_, _, _, _, my, mz] = response.section.at(0.1).unwrap();
+    let theta = 1e-5 * 1.05 * 46_269_600. / my.hypot(mz);
+    beam.revert_state();
+    beam.update_state(&trial(theta), true, &ctx).unwrap();
+    let [i, j] = beam.steel_end_plasticity().unwrap();
+    assert!(i.has_plastic_rotation && i.increment[1].abs() > 1e-8 && i.increment[2].abs() > 1e-8);
+    assert_eq!(j, Default::default());
+    let response = beam.state_frame_load_response().unwrap().unwrap();
+    let [_, _, _, _, my, mz] = response.section.at(0.1).unwrap();
+    close(my.hypot(mz), 46_269_600., 0.1);
+    let mut restored = incremental(&model);
+    restored
+        .deserialize_checkpoint(&beam.serialize_checkpoint())
+        .unwrap();
+    assert_eq!(face_forces(restored.as_ref()), face_forces(beam.as_ref()));
+}

@@ -1,4 +1,5 @@
 use super::*;
+use crate::tables::members::{assigned_sections, end_section_label};
 use sepika_app::analysis::AnalysisSettings;
 pub(crate) use sepika_app::app::references::*;
 pub(crate) fn recorded_member_material_lines(
@@ -458,13 +459,9 @@ impl App {
                 self.require_result_input(ResultInputKey::LumpedTimeHistory(id))?
             }
             (ReferenceTarget::Section(id), ReferenceView::Diagram)
-                if !self
-                    .session
-                    .state()
-                    .model
-                    .elements
-                    .iter()
-                    .any(|member| member.section == Some(id)) =>
+                if !self.session.state().model.elements.iter().any(|member| {
+                    assigned_sections(&self.session.state().model, member).any(|s| s == id)
+                }) =>
             {
                 return Err("この断面を使う表示対象部材がありません。".into())
             }
@@ -515,7 +512,9 @@ impl App {
                         .model
                         .elements
                         .iter()
-                        .filter(|member| member.section == Some(id))
+                        .filter(|member| {
+                            assigned_sections(&self.session.state().model, member).any(|s| s == id)
+                        })
                         .map(|member| member.id)
                         .collect();
                     self.select_members(members, None);
@@ -787,8 +786,8 @@ impl App {
                 .map(|node| format!("節点 #{} / 座標 {:?} mm", id.0, node.coord)),
             ReferenceTarget::Member(id) => model.element(id).map(|member| {
                 format!(
-                    "部材 #{} / 節点 {:?} / 断面 {:?}",
-                    id.0, member.nodes, member.section
+                    "部材 #{} / 節点 {:?} / 断面 {:?} / {}",
+                    id.0, member.nodes, member.section, end_section_label(model, member)
                 )
             }),
             ReferenceTarget::Section(id) => model.section(id).map(|section| {
@@ -800,7 +799,7 @@ impl App {
                     model
                         .elements
                         .iter()
-                        .filter(|member| member.section == Some(id))
+                        .filter(|member| assigned_sections(model,member).any(|s|s==id))
                         .count()
                 )
             }),
@@ -922,8 +921,8 @@ impl App {
         ui.collapsing("部材・断面", |ui| {
             for member in &model.elements {
                 ui.label(format!(
-                    "{:?}: 節点 {:?} / 断面 {:?}",
-                    member.id, member.nodes, member.section
+                    "{:?}: 節点 {:?} / 断面 {:?} / {}",
+                    member.id, member.nodes, member.section, end_section_label(model, member)
                 ));
                 for line in recorded_member_material_lines(model, member) { ui.label(line); }
                 ui.label(format!("種別 {:?} / フェース距離 i={:?} mm・j={:?} mm（Noneは未算定） / 端別XYZ偏心 {:?} mm / 局所軸参照方向 {:?}", member.kind, member.rigid_zone.face_i, member.rigid_zone.face_j, member.end_offsets_mm, member.local_axis.ref_vector));

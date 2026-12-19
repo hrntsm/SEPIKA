@@ -49,7 +49,7 @@ pub(crate) struct SteelShearDemand {
     pub axial_compression_n: [f64; 2],
     pub moments_nmm: [[f64; 2]; 2],
     pub shear_n: [[f64; 2]; 2],
-    pub flexible_length_mm: f64,
+    pub flexible_length_mm: [f64; 2],
     pub constant_shear: bool,
 }
 
@@ -204,12 +204,17 @@ impl SteelShear {
         Some(h.bending.map(|cantilever| cantilever.shear_yield_n))
     }
 
+    #[cfg(test)]
+    fn assess(&self, demand: SteelShearDemand) -> Result<[SteelShearAssessment; 2], String> {
+        Self::assess_ends([self; 2], demand)
+    }
+
     /// 両可撓面で同じ試行状態のせん断力の影響を評価する。
-    pub(crate) fn assess(
-        &self,
+    pub(crate) fn assess_ends(
+        ends: [&Self; 2],
         demand: SteelShearDemand,
     ) -> Result<[SteelShearAssessment; 2], String> {
-        positive([demand.flexible_length_mm])?;
+        positive(demand.flexible_length_mm)?;
         if demand
             .axial_compression_n
             .into_iter()
@@ -221,7 +226,7 @@ impl SteelShear {
         }
         let result = [0, 1].map(|end| {
             let [qy, qz] = demand.shear_n[end];
-            match &self.0 {
+            match &ends[end].0 {
                 Section::H(h) => h.assess_end(&demand, end),
                 Section::Box {
                     shear_limit_n,
@@ -375,7 +380,7 @@ impl HSection {
                 > axial_tolerance_n
             || (other_moment.abs() > tolerance_nmm
                 && end_moment.is_sign_positive() == other_moment.is_sign_positive())
-            || span_mm[axis] > demand.flexible_length_mm + tolerance_nmm / shear[axis]
+            || span_mm[axis] > demand.flexible_length_mm[axis] + tolerance_nmm / shear[axis]
         {
             return Unsupported("可撓区間で片持梁型の一軸曲げ分布を確認できません");
         }

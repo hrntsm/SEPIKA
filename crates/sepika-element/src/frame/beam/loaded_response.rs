@@ -13,8 +13,7 @@ impl BeamElement {
         loads: &[MemberLoad],
         connection: Option<ReleaseConnection>,
     ) -> Result<LoadedFrameResponse, String> {
-        let (li, lj) = self.rigid_lengths();
-        let phi = self.bending_shear_factors(self.length - li - lj);
+        let phi = self.flex_shear_factors();
         self.try_loaded_response(
             u_elem,
             loads,
@@ -52,9 +51,8 @@ impl BeamElement {
         if loads.iter().any(|load| load.elem != self.id) {
             return Err("異なる部材IDの荷重が含まれています".into());
         }
-        let (li, lj) = self.rigid_lengths();
-        let map =
-            FrameDeadLoadMap::with_shear_factors(loads, &self.axis, self.length, li, lj, phi)?;
+        let arms = self.bending_arms_mm();
+        let map = FrameDeadLoadMap::with_shear_factors(loads, &self.axis, self.length, arms, phi)?;
         let tangent = std::array::from_fn(|i| std::array::from_fn(|j| raw.get(i, j)));
         let mut connection = match connection {
             Some(connection) => connection,
@@ -68,9 +66,9 @@ impl BeamElement {
         connection
             .fix_isolated_torsion_gauge(&tangent)
             .map_err(|e| e.to_string())?;
-        let u = rigid_arm::to_flex_disp(&self.axis.rotate_to_local(u_global), li, lj);
+        let u = rigid_arm::to_flex_disp_by_axis(&self.axis.rotate_to_local(u_global), arms);
         let qf = map.flex_load();
-        let d = rigid_arm::to_flex_force(map.rigid_node_load(), li, lj);
+        let d = rigid_arm::to_node_force_by_axis(map.rigid_node_load(), rigid_arm::inverse(arms));
         let pa = std::array::from_fn(|i| {
             d[i] + (0..12).map(|j| connection.a()[j][i] * qf[j]).sum::<f64>()
         });
@@ -103,12 +101,15 @@ impl BeamElement {
             .trial_response(&u, &b, &fel, &tangent, &pa, &pb)
             .map_err(|e| e.to_string())?;
         let gf = std::array::from_fn(|i| fel[i] - qf[i]);
-        let node_elastic = rigid_arm::to_node_force(&gf, li, lj);
+        let node_elastic = rigid_arm::to_node_force_by_axis(&gf, arms);
         let node_force = std::array::from_fn(|i| node_elastic[i] - map.rigid_node_load()[i]);
         let physical_frame_end_force_global = self.axis.rotate_to_global(&node_force);
-        let residual =
-            self.axis
-                .rotate_to_global(&rigid_arm::to_node_force(&response.retained_force, li, lj));
+        let residual = self
+            .axis
+            .rotate_to_global(&rigid_arm::to_node_force_by_axis(
+                &response.retained_force,
+                arms,
+            ));
         if residual
             .iter()
             .chain(&physical_frame_end_force_global)

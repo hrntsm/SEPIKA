@@ -951,8 +951,7 @@ mod rc_gravity_contract_tests {
     use sepika_element::frame::beam::MemberForces;
     use std::collections::HashMap;
 
-    #[test]
-    fn public_runner_rc_requested_gravity_never_falls_back_to_ordinary_check() {
+    fn rc_girder_fixture() -> (Model, Vec<(ElemId, MemberForces)>) {
         use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
 
         let mut model = Model {
@@ -1014,6 +1013,185 @@ mod rc_gravity_contract_tests {
                     .collect(),
             },
         )];
+        (model, forces)
+    }
+
+    #[test]
+    fn 柱端外形の異なる一般大梁は実柱面と内法中央で検定する() {
+        use crate::design_position::{CheckPosition, CheckPositions};
+        use sepika_core::section_shape::SectionShape;
+        let (mut model, mut forces) = rc_girder_fixture();
+        for id in [0, 1] {
+            let mut base = model.nodes[id].clone();
+            base.id = NodeId(id as u32 + 2);
+            model.nodes.push(base);
+            model.nodes[id].coord[2] = 3000.;
+            let mut column = model.elements[0].clone();
+            column.id = ElemId(id as u32 + 1);
+            column.nodes = [NodeId(id as u32 + 2), NodeId(id as u32)]
+                .into_iter()
+                .collect();
+            column.local_axis.ref_vector = [1., 0., 0.];
+            column.section = Some(SectionId(1));
+            model.elements.push(column);
+            let mut shape = super::rc_column_rect_shape();
+            if let SectionShape::RcColumnRect { b, d, .. } = &mut shape {
+                *b = [400., 1000.][id];
+                *d = *b;
+            }
+            let mut sec = shape.to_section(SectionId(id as u32 + 1), format!("C{id}"));
+            sec.frame_use = Some(FrameSectionUse::Column);
+            sec.material = Some(MaterialId(0));
+            sec.rebar_material = Some(MaterialId(1));
+            sec.shear_rebar_material = Some(MaterialId(1));
+            model.sections.push(sec);
+        }
+        model.set_member_end_sections(ElemId(2), [None, Some(SectionId(2))]);
+        let mut end = model.sections[0].clone();
+        end.id = SectionId(3);
+        model.sections.push(end);
+        model.set_member_end_sections(ElemId(0), [Some(SectionId(3)), None]);
+        let positions = CheckPositions::new(&model);
+        let stations = [200. / 6000., 2850. / 6000., 5500. / 6000.];
+        assert_eq!(
+            stations.map(|xi| positions.classify(ElemId(0), xi)),
+            [
+                Some(CheckPosition::IEnd),
+                Some(CheckPosition::Center),
+                Some(CheckPosition::JEnd)
+            ]
+        );
+        assert_eq!(positions.classify(ElemId(0), 0.5), None);
+        assert_eq!(
+            stations.map(|xi| positions.section_at(ElemId(0), xi).unwrap().id),
+            [SectionId(3), SectionId(0), SectionId(0)]
+        );
+        for ((xi, _), station) in forces[0].1.at.iter_mut().zip(stations) {
+            *xi = station;
+        }
+        let report = run_member_design_checks(&model, &forces, &[], &Default::default()).unwrap();
+        let checked:Vec<_>=report.member_checks.iter().filter_map(|(id,xi,outcome)|{
+            (*id==ElemId(0) && matches!(outcome,CheckOutcome::Checked(r) if r.components.iter().any(|c| c.kind==crate::CheckKind::Bending))).then_some(*xi)
+        }).collect();
+        assert_eq!(checked, stations, "{:?}", report.member_checks);
+    }
+
+    #[test]
+    fn 柱の純引張許容軸力は各断面の主筋全本数に対応する() {
+        use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
+        let (mut model, mut forces) = rc_girder_fixture();
+        model.nodes[1].coord = [0., 0., 3000.];
+        model.elements[0].local_axis.ref_vector = [1., 0., 0.];
+        model.sections.clear();
+        for (id, count) in [(0, 4), (1, 3), (2, 5)] {
+            let mut shape = super::rc_column_rect_shape();
+            let SectionShape::RcColumnRect { rebar, .. } = &mut shape else {
+                unreachable!()
+            };
+            rebar.x = vec![count];
+            rebar.y = vec![count];
+            rebar.main_dia = RebarSize::Standard(StandardRebar::D19);
+            rebar.hoop.dia = RebarSize::Standard(StandardRebar::D10);
+            let mut sec = shape.to_section(SectionId(id), format!("C{id}"));
+            sec.frame_use = Some(FrameSectionUse::Column);
+            sec.material = Some(MaterialId(0));
+            sec.rebar_material = Some(MaterialId(1));
+            sec.shear_rebar_material = Some(MaterialId(1));
+            model.sections.push(sec);
+        }
+        model.set_member_end_sections(ElemId(0), [Some(SectionId(1)), Some(SectionId(2))]);
+        for (_, force) in &mut forces[0].1.at {
+            *force = [100000., 0., 0., 0., 0., 0.];
+        }
+        let report = run_member_design_checks(&model, &forces, &[], &Default::default()).unwrap();
+        let mut limits = Vec::new();
+        for (_, xi, outcome) in &report.member_checks {
+            if let CheckOutcome::Checked(result) = outcome {
+                for section in result.components.iter().filter_map(|c| c.section.as_ref()) {
+                    if let crate::SectionComparison::RcAxial { allowable_n, .. } =
+                        &section.comparison
+                    {
+                        limits.push((*xi, *allowable_n));
+                    }
+                }
+            }
+        }
+        // D19の断面積286.5 mm²、長期215 N/mm²。隅筋を一度だけ含む8・12・16本。
+        assert_eq!(
+            limits,
+            [(0., 492780.), (0.5, 739170.), (1., 985560.)],
+            "{:?}",
+            report.member_checks
+        );
+    }
+
+    #[test]
+    fn 梁の両端を別配筋にしたとき同一作用曲げの許容耐力が三断面で異なる() {
+        let (mut model, forces) = rc_girder_fixture();
+        for (id, count) in [(1, 2), (2, 3)] {
+            let mut section = model.sections[0].clone();
+            section.id = SectionId(id);
+            let Some(sepika_core::section_shape::SectionShape::RcBeamRect { rebar, .. }) =
+                section.shape.as_mut()
+            else {
+                unreachable!()
+            };
+            rebar.bottom = vec![count];
+            model.sections.push(section);
+        }
+        model.set_member_end_sections(ElemId(0), [Some(SectionId(1)), Some(SectionId(2))]);
+        let unavailable =
+            run_member_design_checks(&model, &forces, &[], &Default::default()).unwrap();
+        assert!(unavailable.member_checks.iter().any(|(_,xi,row)|*xi==0.5 && matches!(row,CheckOutcome::Skipped{reason} if reason.contains("打切り筋の実長"))));
+        model.set_rc_girder_cutoff_lengths(
+            ElemId(0),
+            [[None; 2], [None, Some(1600.)], [Some(1600.); 2]],
+        );
+        let report = run_member_design_checks(&model, &forces, &[], &Default::default()).unwrap();
+        let limits: Vec<_> = report
+            .member_checks
+            .iter()
+            .flat_map(|(_, xi, outcome)| {
+                let CheckOutcome::Checked(result) = outcome else {
+                    return vec![];
+                };
+                result
+                    .components
+                    .iter()
+                    .filter_map(|component| {
+                        if let crate::SectionComparison::RcBeamBending {
+                            demand_nmm,
+                            allowable_nmm: Some(limit),
+                            ..
+                        } = &component.section.as_ref()?.comparison
+                        {
+                            assert_eq!(*demand_nmm, 30_000_000.);
+                            return Some((*xi, *limit));
+                        }
+                        None
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            limits.iter().map(|p| p.0).collect::<Vec<_>>(),
+            [0., 0.5, 1.],
+            "{:?}",
+            report.member_checks
+        );
+        assert!(
+            limits[0].1 < limits[2].1 && limits[2].1 < limits[1].1,
+            "{limits:?}"
+        );
+        let [[top_i, bottom_i], [top_j, bottom_j]] =
+            crate::rc::beam_end_yield_nmm(&model, &model.elements[0]).unwrap();
+        assert_eq!(top_i, top_j);
+        assert!((bottom_i / bottom_j - 2. / 3.).abs() < 1e-12);
+    }
+
+    #[test]
+    fn public_runner_rc_requested_gravity_never_falls_back_to_ordinary_check() {
+        let (model, forces) = rc_girder_fixture();
         let complete = forces.clone();
         let absent = vec![(ElemId(99), complete[0].1.clone())];
         let empty = vec![];

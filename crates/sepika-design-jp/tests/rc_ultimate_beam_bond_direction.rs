@@ -1923,3 +1923,54 @@ fn directional_hinge_input_conflicts_only_with_bond_on_the_same_axis_and_directi
         }
     }
 }
+
+#[test]
+fn a_directional_through_row_cannot_exceed_the_opposite_end_bar_count() {
+    let mut beam = model();
+    let mut j = beam.sections[0].clone();
+    j.id = sepika_core::ids::SectionId(1);
+    beam.set_member_end_sections(beam.elements[0].id, [None, Some(j.id)]);
+    beam.sections.push(j);
+    let mut directions = demand();
+    directions
+        .negative
+        .as_mut()
+        .unwrap()
+        .section
+        .distance_from_i_face_mm = 0.;
+    let run = |beam: &Model| {
+        check(
+            beam,
+            MemberDemand {
+                member_section_forces: Some([[0., 10000., 0., 0., 0., 49.5e6]; 3]),
+                beam_bond: Some(directions),
+                ..total()
+            },
+        )
+    };
+    let uniform = run(&beam);
+    assert!(uniform.bond_cutoff_absent, "{uniform:?}");
+    let Some(SectionShape::RcBeamRect { rebar, .. }) = beam.sections[1].shape.as_mut() else {
+        unreachable!()
+    };
+    rebar.top[0] = 3;
+    let changed = run(&beam);
+    let directions = changed.beam_bond.unwrap();
+    assert!(directions
+        .positive
+        .unchecked_reason
+        .unwrap()
+        .contains("通し筋"));
+    assert!(directions.positive.stress.is_none());
+    assert!(directions
+        .negative
+        .unchecked_reason
+        .unwrap()
+        .contains("代表できません"));
+    assert!(!changed.bond_cutoff_absent);
+    assert!(changed.bond_development_length_ok.is_none());
+    assert!(matches!(
+        changed.bond_adoption(),
+        sepika_design_jp::ultimate::RcBondAdoption::Pending(_)
+    ));
+}

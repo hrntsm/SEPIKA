@@ -2525,6 +2525,34 @@ fn actual_side_column_missing_inputs_are_not_removed_from_reference_section() {
 }
 
 #[test]
+fn 壁脚の参考骨格は側柱の柱頭だけにある配筋差を含めない() {
+    for column in [ElemId(3), ElemId(4)] {
+        let mut model = wall_with_columns_model();
+        let mut section = model.sections[1].clone();
+        let id = SectionId(model.sections.len() as u32);
+        section.id = id;
+        let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut section.shape else {
+            unreachable!()
+        };
+        rebar.main_dia = sepika_core::section_shape::RebarSize::DiameterMm(10.);
+        model.sections.push(section);
+        let reference = |model: &Model| {
+            all_wall_outcomes(model)
+                .into_iter()
+                .find(|(_, label, _)| label.ends_with("せん断非線形"))
+                .unwrap()
+                .2
+        };
+        model.set_member_end_sections(column, [None, Some(id)]);
+        assert!(matches!(reference(&model), CheckOutcome::Checked(_)));
+        model.set_member_end_sections(column, [Some(id), None]);
+        assert!(
+            matches!(reference(&model), CheckOutcome::Skipped { reason } if reason.contains("非対称"))
+        );
+    }
+}
+
+#[test]
 fn mixed_side_column_concrete_and_asymmetric_sections_are_outside_reference_scope() {
     for column_id in [ElemId(3), ElemId(4)] {
         let mut single_column = wall_with_columns_model();

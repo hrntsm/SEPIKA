@@ -319,6 +319,10 @@ fn eccentric_beam_static_check_uses_saved_rotated_column_face_for_both_response_
     rc_beam_qd1_model::add_columns_at_outer_nodes(&mut model, [0.0, 1.0, 0.0]);
     model.elements[0].end_offsets_mm = [[0.0, 0.0, 1000.0], [0.0, 0.0, -500.0]];
     model.elements[2].local_axis.ref_vector = [1.0, 1.0, 0.0];
+    // 45度回転柱は梁が両軸に等しく投影される。柱頭剛域を両方向とも明示し、梁のフェイス位置は自動で求める。
+    model.elements[2].rigid_zone.source_j = sepika_core::model::ZoneSource::Manual;
+    model.elements[2].rigid_zone.length_j = 675.0;
+    model.elements[2].rigid_zone.local_z_mm = Some([0.0, 675.0]);
     model.sections[1].rebar_material = model.sections[0].rebar_material;
     model.sections[1].shear_rebar_material = model.sections[0].shear_rebar_material;
     for node in &mut model.nodes {
@@ -585,8 +589,8 @@ fn slab_beam_seismic_end_uses_rectangular_section_without_steel_girders() {
     model.combinations[0].terms.push((LoadCaseId(2), 1.));
 
     for (kind, expected, ok) in [
-        (LoadCaseKind::Seismic, 1.071065, false),
-        (LoadCaseKind::Wind, 0.884136, true),
+        (LoadCaseKind::Seismic, 1.050772, false),
+        (LoadCaseKind::Wind, 0.867384, true),
     ] {
         model.load_cases[2].kind = kind;
         for all in [false, true] {
@@ -604,7 +608,13 @@ fn slab_beam_seismic_end_uses_rectangular_section_without_steel_girders() {
                     results.envelope(CheckScope::All, CheckRatioFilter::Kind(CheckKind::Bending));
                 let end = env.positions[&ElemId(0)].first_key_value().unwrap().1;
                 let (ratio, verdict) = end.displayed().unwrap();
-                assert!((ratio - expected).abs() < 1e-5, "{kind:?} {ratio}");
+                let zone = app.core.model.elements[0].rigid_zone;
+                assert_eq!(zone.bending_arms_mm(), [[100.0, 100.0], [87.5, 87.5]]);
+                assert!(
+                    (ratio - expected).abs() < 1e-5,
+                    "{kind:?} {ratio} {:?}",
+                    end.governing.unwrap().component
+                );
                 assert_eq!(verdict, ok);
                 let adopted = end.governing.unwrap();
                 assert!(matches!(adopted.outcome, CheckOutcome::Checked(_)));

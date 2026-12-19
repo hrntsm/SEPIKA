@@ -47,6 +47,213 @@ fn uniform_column_faces(model: &Model, forces: [f64; 6]) -> [(ElemId, RcColumnFa
     )]
 }
 
+fn section_with_new_shape(
+    mut section: sepika_core::model::Section,
+    name: &str,
+) -> sepika_core::model::Section {
+    let rebuilt = section
+        .shape
+        .take()
+        .unwrap()
+        .to_section(section.id, name.into());
+    sepika_core::model::Section {
+        frame_use: section.frame_use,
+        material: section.material,
+        rebar_material: section.rebar_material,
+        shear_rebar_material: section.shear_rebar_material,
+        ..rebuilt
+    }
+}
+
+fn column_with_staggered_beams(diameter: sepika_core::section_shape::RebarSize) -> Model {
+    let mut model = fixture::column_with_yielding_head_girders(column::column_model(false, 0.0));
+    let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut model.sections[0].shape else {
+        unreachable!()
+    };
+    rebar.main_dia = diameter;
+    for node in &mut model.nodes[1..] {
+        node.coord[2] = 3600.0;
+    }
+    model.stories[1].elevation = Some(3600.0);
+    for index in 1..=2 {
+        let mut node = model.nodes[index + 1].clone();
+        node.coord[2] = 0.0;
+        node.id = NodeId((index + 3) as u32);
+        let mut beam = model.elements[index].clone();
+        beam.nodes = [NodeId(0), node.id].into_iter().collect();
+        beam.id = ElemId((index + 2) as u32);
+        model.nodes.push(node);
+        model.elements.push(beam);
+    }
+    model.elements[2].end_offsets_mm = [[0., 0., -50.]; 2];
+    model.elements[4].end_offsets_mm = [[0., 0., 25.]; 2];
+    for side in 0..2 {
+        let mut end = model.sections[0].clone();
+        end.id = SectionId(side + 2);
+        let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut end.shape else {
+            unreachable!()
+        };
+        if side == 0 {
+            rebar.x = vec![5];
+        } else {
+            rebar.y = vec![5];
+        }
+        end.name = format!("端部増筋{side}");
+        model.sections.push(end);
+    }
+    model.set_member_end_sections(COLUMN, [Some(SectionId(2)), Some(SectionId(3))]);
+    let mut deep = model.sections[GIRDER_SECTION.index()].clone();
+    deep.id = SectionId(4);
+    let Some(SectionShape::RcBeamRect { d, .. }) = &mut deep.shape else {
+        unreachable!()
+    };
+    *d = 750.;
+    model
+        .sections
+        .push(section_with_new_shape(deep, "接続大梁750"));
+    for id in [ElemId(2), ElemId(4)] {
+        model.elements[id.index()].section = Some(SectionId(4));
+    }
+    model.validate().unwrap();
+    model
+}
+
+#[test]
+fn numeric_column_diameter_requires_an_explicit_length_at_each_cutoff() {
+    use sepika_core::adjacency::NodeAdjacency;
+    use sepika_core::section_shape::RebarSize;
+    use sepika_design_jp::secondary::rc_column_cutoff::{
+        rc_column_cutoff_layout, RcColumnCutoffCheck,
+    };
+    use sepika_design_jp::ultimate::RcBondIntersection;
+    let mut model = column_with_staggered_beams(RebarSize::DiameterMm(19.1));
+    let adjacency = NodeAdjacency::primary_frame(&model);
+    let layout = |model: &Model| {
+        rc_column_cutoff_layout(model, &model.elements[0], &adjacency)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(layout(&model).standard_length_mm, [None; 2]);
+    assert!(layout(&model).positions_mm().iter().all(Result::is_err));
+    model.set_rc_column_cutoff_lengths(COLUMN, [None, Some(1630.)]);
+    let partial = layout(&model);
+    assert!(partial.positions_mm()[0].is_err());
+    assert_eq!(partial.positions_mm()[1], Ok(Some(1545.)));
+    assert_eq!(partial.bar_count_at_mm(1800.), None);
+    let input = RcColumnCutoffCheck {
+        check_from_face_mm: 125.,
+        check_moment_kn_m: -280.,
+        intersection: RcBondIntersection {
+            position_mm: 2400.,
+            allowable_kn_m: 210.,
+            moment_kn_m: -210.,
+            reference: "曲げ図".into(),
+            same_conditions: true,
+        },
+    };
+    assert_eq!(partial.distances_mm(0, &input), None);
+    assert_eq!(partial.distances_mm(1, &input), Some((1505., 250.)));
+    model.set_rc_column_cutoff_lengths(COLUMN, [Some(1540.), Some(1630.)]);
+    assert_eq!(
+        layout(&model).positions_mm(),
+        [Ok(Some(1940.)), Ok(Some(1545.))]
+    );
+}
+
+#[test]
+fn column_cutoff_uses_maximum_height_and_distinct_origins_for_staggered_beams() {
+    use sepika_core::adjacency::NodeAdjacency;
+    use sepika_core::section_shape::{RebarSize, StandardRebar};
+    use sepika_design_jp::secondary::rc_column_cutoff::{
+        rc_column_cutoff_layout, RcColumnCutoffCheck,
+    };
+    use sepika_design_jp::ultimate::RcBondIntersection;
+    let mut model = column_with_staggered_beams(RebarSize::Standard(StandardRebar::D19));
+    let adjacency = NodeAdjacency::primary_frame(&model);
+    let layout = rc_column_cutoff_layout(&model, &model.elements[0], &adjacency)
+        .unwrap()
+        .unwrap();
+    // 梁天端 300, 400、梁下端 3175, 3300。D19 の追加筋は 1785 mm。
+    assert_eq!(layout.maximum_height_mm, 3000.);
+    assert_eq!(layout.origins_mm, [400., 3175.]);
+    assert_eq!(layout.through_count, 8);
+    assert_eq!(layout.extra_count, [4, 4]);
+    assert_eq!(layout.positions_mm(), [Ok(Some(2185.)), Ok(Some(1390.))]);
+    assert_eq!(layout.bar_count_at_mm(1389.), Some(12));
+    assert_eq!(layout.bar_count_at_mm(1800.), Some(16));
+    assert_eq!(layout.bar_count_at_mm(2186.), Some(12));
+    model.set_rc_column_cutoff_lengths(COLUMN, [Some(1510.), None]);
+    let specified = rc_column_cutoff_layout(&model, &model.elements[0], &adjacency)
+        .unwrap()
+        .unwrap();
+    assert_eq!(specified.positions_mm(), [Ok(Some(1910.)), Ok(Some(1390.))]);
+    model.set_rc_column_cutoff_lengths(COLUMN, [None, Some(2776.)]);
+    assert!(
+        rc_column_cutoff_layout(&model, &model.elements[0], &adjacency)
+            .unwrap()
+            .unwrap()
+            .positions_mm()[1]
+            .is_err()
+    );
+    let mut input = RcColumnCutoffCheck {
+        check_from_face_mm: 125.,
+        check_moment_kn_m: -280.,
+        intersection: RcBondIntersection {
+            position_mm: 2400.,
+            allowable_kn_m: 210.,
+            moment_kn_m: -210.,
+            reference: "曲げ図".into(),
+            same_conditions: true,
+        },
+    };
+    assert_eq!(layout.distances_mm(1, &input), Some((1660., 250.)));
+    input.intersection.moment_kn_m = -215.;
+    assert_eq!(layout.distances_mm(1, &input), None);
+    let strict =
+        sepika_core::face_distance::rc_column_girder_faces(&model, &model.elements[0], &adjacency)
+            .unwrap();
+    assert!(strict.ends.into_iter().all(|face| face.unwrap().is_err()));
+    model.elements[0].nodes.reverse();
+    let reversed = rc_column_cutoff_layout(&model, &model.elements[0], &adjacency)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reversed.origins_mm, [425., 3200.]);
+    assert_eq!(reversed.maximum_height_mm, 3000.);
+}
+
+#[test]
+fn column_girder_contact_uses_only_the_connected_column_end_outline() {
+    use sepika_core::adjacency::NodeAdjacency;
+    let mut model = fixture::column_with_girder(column::column_model(false, 0.0));
+    model.elements[1].end_offsets_mm = [[0., 475., 0.]; 2];
+    let mut head = model.sections[0].clone();
+    head.id = SectionId(2);
+    let Some(SectionShape::RcColumnRect { b, d, .. }) = &mut head.shape else {
+        unreachable!()
+    };
+    *b = 800.;
+    *d = 800.;
+    model
+        .sections
+        .push(section_with_new_shape(head, "柱頭800角"));
+    let adjacency = NodeAdjacency::primary_frame(&model);
+    let contact = |model: &Model| {
+        let [_, j] = sepika_core::face_distance::rc_column_girder_faces(
+            model,
+            &model.elements[0],
+            &adjacency,
+        )
+        .unwrap()
+        .ends;
+        j.unwrap()
+    };
+    model.set_member_end_sections(COLUMN, [Some(SectionId(2)), None]);
+    assert!(contact(&model).is_err());
+    model.set_member_end_sections(COLUMN, [None, Some(SectionId(2))]);
+    model.validate().unwrap();
+    assert_eq!(contact(&model).unwrap().position_mm, 1200.);
+}
+
 fn check(
     model: &Model,
     method: QdMethod,
@@ -1133,6 +1340,86 @@ fn inconsistent_girder_faces_hold_qd1_but_do_not_prevent_the_independent_qd2() {
         150_000.0 / reference::COLUMN_ALLOWABLE_SHEAR_N,
         1e-12,
     );
+}
+
+#[test]
+fn 上下に大梁のある柱で実材端だけが小径の下限を外れた場合も未算定を残す() {
+    let mut model = yielding_head_model();
+    for node in &mut model.nodes[1..] {
+        node.coord[2] = 8600.;
+    }
+    for index in 1..=2 {
+        let mut node = model.nodes[index + 1].clone();
+        node.coord[2] = 0.;
+        node.id = NodeId(model.nodes.len() as u32);
+        let mut beam = model.elements[index].clone();
+        beam.nodes = [NodeId(0), node.id].into_iter().collect();
+        beam.id = ElemId(model.elements.len() as u32);
+        model.nodes.push(node);
+        model.elements.push(beam);
+    }
+    for node in &mut model.nodes[2..] {
+        node.restraint = Dof6Mask::PINNED;
+    }
+    for (id, width_mm) in [(0, 600.), (model.sections.len(), 300.)] {
+        let mut shape = model.sections[0].shape.clone().unwrap();
+        let SectionShape::RcColumnRect { b, .. } = &mut shape else {
+            unreachable!()
+        };
+        *b = width_mm;
+        let mut section = shape.to_section(SectionId(id as u32), format!("C{id}"));
+        let original = &model.sections[0];
+        section.frame_use = original.frame_use;
+        section.material = original.material;
+        section.rebar_material = original.rebar_material;
+        section.shear_rebar_material = original.shear_rebar_material;
+        if id == 0 {
+            model.sections[0] = section;
+        } else {
+            model.sections.push(section);
+        }
+    }
+    let narrow = model.sections.last().unwrap().id;
+    for side in [0, 1] {
+        let mut ends = [None, None];
+        ends[side] = Some(narrow);
+        model.set_member_end_sections(COLUMN, ends);
+        let force = [-100000., 1000., 0., 0., 0., 0.];
+        let face_forces = uniform_column_faces(&model, force);
+        let face = face_forces[0].1[side]
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .face;
+        let position = face.position_mm / face.length_mm;
+        let response = [(
+            COLUMN,
+            MemberForces {
+                at: vec![(0.5, force)],
+            },
+        )];
+        let report = run_member_design_checks(
+            &model,
+            &response,
+            &[],
+            &MemberDesignCheckOptions {
+                rc_column_face_forces: &face_forces,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let skipped: Vec<_> = report
+            .member_checks
+            .iter()
+            .filter_map(|(id, xi, row)| {
+                (*id == COLUMN
+                    && matches!(row,CheckOutcome::Skipped{reason} if reason.contains("1/25未満")))
+                .then_some(*xi)
+            })
+            .collect();
+        assert_eq!(skipped, [position], "{:?}", report.member_checks);
+    }
 }
 
 #[test]

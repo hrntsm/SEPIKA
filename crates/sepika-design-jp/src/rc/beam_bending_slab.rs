@@ -375,7 +375,7 @@ pub(crate) fn resolve(
     adjacency: &NodeAdjacency,
     elem: &ElementData,
     section: (&SectionShape, &Material),
-    ends: [f64; 2],
+    [i, center, j]: [f64; 3],
     seismic: Option<bool>,
 ) -> Option<RcBeamBending> {
     let (SectionShape::RcBeamRect { b, d, .. }, beam_material) = section else {
@@ -477,9 +477,9 @@ pub(crate) fn resolve(
     };
     Some(RcBeamBending {
         stations: [
-            station(ends[0], seismic),
-            station(ends[1], seismic),
-            station(0.5, Some(false)),
+            station(i, seismic),
+            station(j, seismic),
+            station(center, Some(false)),
         ],
     })
 }

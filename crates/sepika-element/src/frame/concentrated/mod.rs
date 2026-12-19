@@ -1,4 +1,5 @@
 use crate::behavior::{Ctx, ElementBehavior, LocalMat, LocalVec, MassOption};
+use crate::frame::rigid_arm;
 use sepika_core::dof::DofMap;
 
 use sepika_material::uniaxial::UniaxialMaterial;
@@ -55,8 +56,8 @@ pub struct ConcentratedSpringBeam {
     initial_spring_stiffness_i: f64,
     initial_spring_stiffness_j: f64,
     total_rotation_reference: Option<f64>,
-    /// N-M 相関。
-    pub mn: Option<MnInteraction>,
+    /// i 端・j 端の N-M 線形相関。
+    pub mn: [Option<MnInteraction>; 2],
     /// ばね変形の確定値。
     rot_i: f64,
     rot_j: f64,
@@ -85,7 +86,7 @@ impl ConcentratedSpringBeam {
             spring_i,
             spring_j,
             total_rotation_reference: None,
-            mn: None,
+            mn: [None; 2],
             rot_i: 0.0,
             rot_j: 0.0,
             trial_rot_i: 0.0,
@@ -126,17 +127,23 @@ impl ConcentratedSpringBeam {
     }
 
     pub fn with_mn_interaction(mut self, my0: f64, n_allow: f64) -> Self {
-        self.mn = Some(MnInteraction::new(my0, n_allow));
+        self.mn = [Some(MnInteraction::new(my0, n_allow)); 2];
         self
     }
 
     fn apply_mn_interaction(&mut self) -> Result<(), String> {
-        let Some(mn) = self.mn else { return Ok(()) };
+        if self.mn.iter().all(Option::is_none) {
+            return Ok(());
+        }
         let response = self.response_at_flex(&self.u_flex_local())?;
-        self.spring_i
-            .set_yield(mn.moment_limit(-response.flex_face_force_local[0]));
-        self.spring_j
-            .set_yield(mn.moment_limit(response.flex_face_force_local[6]));
+        if let Some(mn) = self.mn[0] {
+            self.spring_i
+                .set_yield(mn.moment_limit(response.section.bending_face_nm(0, true)?[0]));
+        }
+        if let Some(mn) = self.mn[1] {
+            self.spring_j
+                .set_yield(mn.moment_limit(response.section.bending_face_nm(1, true)?[0]));
+        }
         Ok(())
     }
 
@@ -152,8 +159,8 @@ impl ConcentratedSpringBeam {
         &self,
         u: &[f64; 12],
     ) -> Result<crate::behavior::LoadedFrameResponse, String> {
-        let (li, lj) = self.elastic.rigid_lengths();
-        let node = crate::frame::rigid_arm::to_flex_disp(u, -li, -lj);
+        let arms = self.elastic.bending_arms_mm();
+        let node = rigid_arm::to_flex_disp_by_axis(u, rigid_arm::inverse(arms));
         self.elastic.loaded_response_with_stiffness(
             &self.elastic.axis.rotate_to_global(&node),
             &self.elastic.trial_member_loads,
@@ -175,16 +182,16 @@ impl ConcentratedSpringBeam {
             .elastic
             .axis
             .rotate_to_local(&std::array::from_fn(|i| response.nodal_residual.data[i]));
-        let (li, lj) = self.elastic.rigid_lengths();
-        let map = crate::frame::member_load::FrameDeadLoadMap::new(
+        let arms = self.elastic.bending_arms_mm();
+        let map = crate::frame::member_load::FrameDeadLoadMap::with_shear_factors(
             &self.elastic.trial_member_loads,
             &self.elastic.axis,
             self.elastic.length,
-            li,
-            lj,
+            arms,
+            [0.; 2],
         )?;
         let node = std::array::from_fn(|i| local[i] + map.rigid_node_load()[i]);
-        Ok(crate::frame::rigid_arm::to_flex_force(&node, li, lj).map(|f| -f))
+        Ok(rigid_arm::to_flex_force_by_axis(&node, arms).map(|f| -f))
     }
 
     fn k_flex(&self) -> &LocalMat {
@@ -199,8 +206,8 @@ impl ConcentratedSpringBeam {
 
     fn u_flex_local(&self) -> [f64; 12] {
         let u_local = self.elastic.axis.rotate_to_local(&self.elastic.trial_disp);
-        let (li, lj) = self.elastic.rigid_lengths();
-        crate::frame::rigid_arm::to_flex_disp(&u_local, li, lj)
+        let arms = self.elastic.bending_arms_mm();
+        rigid_arm::to_flex_disp_by_axis(&u_local, arms)
     }
 
     fn solve_internal_equilibrium(&mut self, load: &[f64; 12]) -> Result<(), String> {
@@ -396,8 +403,7 @@ fn compute_kstar(
     ktj: f64,
 ) -> LocalMat {
     let k_end = condense_springs(k_flex, kti, ktj);
-    let (li, lj) = elastic.rigid_lengths();
-    elastic.apply_rigid_zone_transform(&k_end, li, lj)
+    elastic.transform_flex_stiffness(&k_end)
 }
 
 impl ElementBehavior for ConcentratedSpringBeam {
@@ -416,11 +422,10 @@ impl ElementBehavior for ConcentratedSpringBeam {
                 self.total_material_probe(1, self.trial_rot_j).1,
             ];
             let local = condense_total_rotation(self.k_flex(), kt, s);
-            let (li, lj) = self.elastic.rigid_lengths();
             return self
                 .elastic
                 .axis
-                .to_global(&self.elastic.apply_rigid_zone_transform(&local, li, lj));
+                .to_global(&self.elastic.transform_flex_stiffness(&local));
         }
         let kti = self.spring_i.probe(self.trial_rot_i).1;
         let ktj = self.spring_j.probe(self.trial_rot_j).1;
@@ -529,24 +534,14 @@ impl ElementBehavior for ConcentratedSpringBeam {
                     .map_or(self.elastic.mass_properties, |error| {
                         panic!("質量特性を解決できません: {error}")
                     });
-                let (li, lj) = self.elastic.rigid_lengths();
-                let flex_length = self.elastic.length - li - lj;
-                let [mut phi_z, phi_y] = self.elastic.mass_shear_factors(flex_length);
-                if self.total_rotation_reference.is_some() {
-                    phi_z = 0.0;
-                }
-                let flex = crate::frame::prismatic::consistent_mass_timoshenko(
-                    mass_properties,
-                    flex_length,
-                    phi_z,
-                    phi_y,
-                );
+                let flex = self
+                    .elastic
+                    .flexible_mass(self.total_rotation_reference.is_some());
                 if self.total_rotation_reference.is_some() {
                     let mass = crate::frame::prismatic::mass_without_end_releases(
                         &flex,
                         mass_properties,
-                        li,
-                        lj,
+                        self.elastic.bending_arms_mm(),
                     );
                     return self.elastic.axis.to_global(&mass);
                 }
@@ -558,8 +553,7 @@ impl ElementBehavior for ConcentratedSpringBeam {
                     self.k_flex(),
                     &flex,
                     mass_properties,
-                    li,
-                    lj,
+                    self.elastic.bending_arms_mm(),
                     &releases,
                 )
                 .unwrap_or_else(|| {

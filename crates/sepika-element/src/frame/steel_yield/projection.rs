@@ -16,6 +16,8 @@ pub(crate) struct SteelProjection {
     pub(crate) tangent: Stiffness,
     /// i端、j端ごとの伸縮 [mm]、強軸回転、弱軸回転 [rad]。
     pub(crate) plastic_increment: [[f64; 3]; 2],
+    /// 基本力に仕事共役な可撓端の等価塑性回転増分 [rad]。各端の強軸・弱軸の順。
+    pub(crate) flex_rotation_increment: [[f64; 2]; 2],
 }
 
 #[derive(Clone, Debug, thiserror::Error)]
@@ -30,19 +32,53 @@ pub(crate) enum SteelProjectionError {
     Convergence,
 }
 
+/// 可撓端力を同じ実位置の N, Mz, My に写す。曲げ符号は各端の節点力に合わせる。
+#[derive(Clone, Copy)]
+pub(crate) struct SteelCut {
+    pub end: usize,
+    pub map: [[f64; N]; 3],
+    pub offset: [f64; 3],
+}
+
+impl SteelCut {
+    pub fn face(end: usize, axial_offset_n: f64) -> Self {
+        Self {
+            end,
+            map: END_COMPONENTS[end].map(|slot| std::array::from_fn(|i| f64::from(i == slot))),
+            offset: [axial_offset_n, 0., 0.],
+        }
+    }
+
+    pub fn at(&self, x: Force) -> [f64; 3] {
+        std::array::from_fn(|i| self.offset[i] + dot(self.map[i], x))
+    }
+}
+
 impl SteelYieldSurface {
+    pub(crate) fn scales(ends: &[Self; 2]) -> Force {
+        let [[ni, mzi, myi], [nj, mzj, myj]] = ends.each_ref().map(|end| end.capacities());
+        [ni.min(nj), mzi, myi, mzj, myj]
+    }
+
     /// 前回確定までの塑性変形を控除した弾性予測を補正する。
     /// 要素の共通軸力に端別の軸力オフセット [N] を加えて各端を評価する。
     pub(crate) fn project(
-        &self,
+        ends: &[Self; 2],
         trial_force: Force,
         elastic_stiffness: Stiffness,
-        axial_offsets_n: [f64; 2],
+        sections: &[SteelCut],
         bending_factors: [[f64; 2]; 2],
     ) -> Result<SteelProjection, SteelProjectionError> {
+        if sections.is_empty() {
+            return Err(SteelProjectionError::InvalidInput);
+        }
         if trial_force
             .iter()
-            .chain(axial_offsets_n.iter())
+            .chain(
+                sections
+                    .iter()
+                    .flat_map(|cut| cut.offset.iter().chain(cut.map.iter().flatten())),
+            )
             .any(|v| !v.is_finite())
             || elastic_stiffness.iter().flatten().any(|v| !v.is_finite())
             || bending_factors
@@ -52,32 +88,31 @@ impl SteelYieldSurface {
         {
             return Err(SteelProjectionError::InvalidInput);
         }
-        let capacities = self.capacities();
-        let offsets = axial_offsets_n.map(|n| n / capacities[0]);
-        let lower = -1.0 - offsets[0].min(offsets[1]);
-        let upper = 1.0 - offsets[0].max(offsets[1]);
+        let scales = Self::scales(ends);
+        let lower = sections
+            .iter()
+            .map(|s| (-ends[s.end].capacities[0] - s.offset[0]) / scales[0])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let upper = sections
+            .iter()
+            .map(|s| (ends[s.end].capacities[0] - s.offset[0]) / scales[0])
+            .fold(f64::INFINITY, f64::min);
         if lower > upper {
             return Err(SteelProjectionError::InfeasibleAxialForces);
         }
-        if END_COMPONENTS.iter().enumerate().all(|(end, indices)| {
-            let mut force = indices.map(|index| trial_force[index]);
-            force[0] += axial_offsets_n[end];
-            force[0].abs() <= capacities[0]
-                && self.utilization(force, bending_factors[end]) <= 1.0 + TOL
+        if sections.iter().all(|cut| {
+            let end = cut.end;
+            let force = cut.at(trial_force);
+            force[0].abs() <= ends[end].capacities[0]
+                && ends[end].utilization(force, bending_factors[end]) <= 1.0 + TOL
         }) {
             return Ok(SteelProjection {
                 force: trial_force,
                 tangent: elastic_stiffness,
                 plastic_increment: [[0.0; 3]; 2],
+                flex_rotation_increment: [[0.0; 2]; 2],
             });
         }
-        let scales = [
-            capacities[0],
-            capacities[1],
-            capacities[2],
-            capacities[1],
-            capacities[2],
-        ];
         let trial = std::array::from_fn(|i| trial_force[i] / scales[i]);
         let mut stiffness = std::array::from_fn(|i| {
             std::array::from_fn(|j| elastic_stiffness[i][j] / scales[i] / scales[j])
@@ -98,9 +133,22 @@ impl SteelYieldSurface {
         let metric =
             positive_inverse(stiffness, free).ok_or(SteelProjectionError::InvalidStiffness)?;
         let problem = ProjectionProblem {
-            surface: *self,
+            ends: *ends,
             trial,
-            offsets,
+            // 共通軸力と両端の曲げは尺度が違う。断面位置への補間も正規化前と同じ実単位で行う。
+            sections: sections
+                .iter()
+                .map(|cut| {
+                    let capacities = ends[cut.end].capacities;
+                    SteelCut {
+                        map: std::array::from_fn(|i| {
+                            std::array::from_fn(|j| cut.map[i][j] * (scales[j] / capacities[i]))
+                        }),
+                        offset: std::array::from_fn(|i| cut.offset[i] / capacities[i]),
+                        end: cut.end,
+                    }
+                })
+                .collect(),
             bending_factors,
             metric,
             free,
@@ -127,6 +175,13 @@ impl SteelYieldSurface {
                     result.tangent[i][j] * stiffness_scale * scales[i] * scales[j]
                 })
             }),
+            flex_rotation_increment: std::array::from_fn(|end| {
+                std::array::from_fn(|axis| {
+                    result.flex_rotation_increment[end][axis]
+                        / stiffness_scale
+                        / scales[END_COMPONENTS[end][axis + 1]]
+                })
+            }),
             plastic_increment: std::array::from_fn(|end| {
                 std::array::from_fn(|i| {
                     result.plastic_increment[end][i]
@@ -139,9 +194,9 @@ impl SteelYieldSurface {
 }
 
 struct ProjectionProblem {
-    surface: SteelYieldSurface,
+    ends: [SteelYieldSurface; 2],
     trial: Force,
-    offsets: [f64; 2],
+    sections: SmallVec<[SteelCut; 4]>,
     bending_factors: [[f64; 2]; 2],
     metric: Stiffness,
     free: [bool; N],
@@ -152,7 +207,7 @@ struct Constraint {
     end: usize,
     value: f64,
     normal: Force,
-    axial_normal: f64,
+    section_normal: [f64; 3],
     curvature: Stiffness,
     scale: f64,
 }
@@ -161,32 +216,50 @@ type Constraints = SmallVec<[Constraint; 6]>;
 type Multipliers = SmallVec<[f64; 6]>;
 
 impl Constraint {
-    fn new(end: usize, jet: Jet, free: [bool; N]) -> Self {
+    fn new(cut: &SteelCut, jet: Jet, free: [bool; N]) -> Self {
+        let end = cut.end;
         let mut result = Self {
             end,
             value: jet.value,
             normal: [0.0; N],
-            axial_normal: jet.gradient[0],
+            section_normal: std::array::from_fn(|i| {
+                if i == 0 {
+                    jet.gradient[0] * cut.map[0][0]
+                } else if cut.map[i]
+                    .iter()
+                    .zip(free)
+                    .any(|(weight, active)| active && *weight != 0.)
+                {
+                    jet.gradient[i]
+                } else {
+                    0.
+                }
+            }),
             curvature: [[0.0; N]; N],
             scale: 1.0,
         };
-        for (i, &row) in END_COMPONENTS[end]
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| free[**row])
-        {
-            result.normal[row] = jet.gradient[i];
-            for (j, &col) in END_COMPONENTS[end]
-                .iter()
-                .enumerate()
-                .filter(|(_, col)| free[**col])
-            {
-                result.curvature[row][col] = jet.hessian[i][j];
+        for row in 0..N {
+            if !free[row] {
+                continue;
+            }
+            for i in 0..3 {
+                let a = cut.map[i][row];
+                if a == 0. {
+                    continue;
+                }
+                result.normal[row] += a * jet.gradient[i];
+                for (col, enabled) in free.iter().enumerate() {
+                    if *enabled {
+                        for j in 0..3 {
+                            result.curvature[row][col] += a * jet.hessian[i][j] * cut.map[j][col];
+                        }
+                    }
+                }
             }
         }
         let scale = max_abs(result.normal).max(1.0).recip();
         result.scale = scale;
-        result.axial_normal *= scale;
+        result.section_normal = result.section_normal.map(|value| value * scale);
         result.value *= scale;
         for (normal, curvature) in result.normal.iter_mut().zip(&mut result.curvature) {
             *normal *= scale;
@@ -239,10 +312,13 @@ impl ProjectionProblem {
     fn at_tip(&self, axial: f64) -> Option<SteelProjection> {
         let mut fixed = self.fixed();
         fixed[0] = Some(axial);
-        let tips = self.offsets.map(|offset| {
-            let n = axial + offset;
-            ((n.abs() - 1.0).abs() <= 8.0 * f64::EPSILON).then_some(n.signum())
-        });
+        let mut tips = [None; 2];
+        for cut in &self.sections {
+            let n = axial * cut.map[0][0] + cut.offset[0];
+            if (n.abs() - 1.).abs() <= 8. * f64::EPSILON {
+                tips[cut.end] = Some(n.signum());
+            }
+        }
         for (tip, indices) in tips.iter().zip(END_COMPONENTS) {
             if tip.is_some() {
                 fixed[indices[1]] = Some(0.0);
@@ -254,16 +330,16 @@ impl ProjectionProblem {
 
     fn constraints(&self, x: Force, free: [bool; N], tips: [Option<f64>; 2]) -> Constraints {
         let mut constraints = Constraints::new();
-        for (end, indices) in END_COMPONENTS.iter().enumerate() {
-            if tips[end].is_none() {
-                let mut q = indices.map(|index| x[index]);
-                q[0] += self.offsets[end];
+        for cut in &self.sections {
+            let end = cut.end;
+            let q = cut.at(x);
+            if tips[end].is_none() || (q[0].abs() - 1.).abs() > 8. * f64::EPSILON {
                 constraints.extend(
-                    self.surface
+                    self.ends[end]
                         .interaction
                         .normalized_constraints(q, self.bending_factors[end])
                         .into_iter()
-                        .map(|jet| Constraint::new(end, jet, free)),
+                        .map(|jet| Constraint::new(cut, jet, free)),
                 );
             }
         }
@@ -324,9 +400,9 @@ impl ProjectionProblem {
                     // 純軸降伏点では法線が一意でないため、内側からの反復で降伏軸力を越えない。
                     if fixed[0].is_none()
                         && self
-                            .offsets
+                            .sections
                             .iter()
-                            .any(|offset| (candidate[0] + offset).abs() >= 1.0)
+                            .any(|s| (candidate[0] * s.map[0][0] + s.offset[0]).abs() >= 1.0)
                     {
                         step *= 0.5;
                         continue;
@@ -364,18 +440,28 @@ impl ProjectionProblem {
         let free = std::array::from_fn(|i| self.free[i] && fixed[i].is_none());
         let residual = mat_vec(&self.metric, difference(self.trial, x));
         let mut plastic_increment = [[0.0; 3]; 2];
+        let mut flex_rotation_increment = [[0.0; 2]; 2];
         for (end, indices) in END_COMPONENTS.iter().enumerate() {
             for i in 1..3 {
                 if fixed[indices[i]].is_some() {
                     plastic_increment[end][i] = residual[indices[i]];
+                    flex_rotation_increment[end][i - 1] = residual[indices[i]];
                 }
             }
         }
         for (constraint, multiplier) in constraints.iter().zip(&multipliers) {
-            plastic_increment[constraint.end][0] += multiplier * constraint.axial_normal;
+            // 補間の転置で生じる反対端の等価回転は、その端のヒンジ形成を意味しない。
+            for (increment, normal) in plastic_increment[constraint.end]
+                .iter_mut()
+                .zip(constraint.section_normal)
+            {
+                *increment += multiplier * normal;
+            }
             for i in 1..3 {
-                let index = END_COMPONENTS[constraint.end][i];
-                plastic_increment[constraint.end][i] += multiplier * constraint.normal[index];
+                for end in 0..2 {
+                    let index = END_COMPONENTS[end][i];
+                    flex_rotation_increment[end][i - 1] += multiplier * constraint.normal[index];
+                }
             }
         }
         let axial_remainder = residual[0] - plastic_increment.iter().map(|p| p[0]).sum::<f64>();
@@ -389,8 +475,8 @@ impl ProjectionProblem {
             {
                 let [_, strong, weak] = plastic_increment[end];
                 let minimum = sign
-                    * self
-                        .surface
+                    * (SteelYieldSurface::scales(&self.ends)[0] / self.ends[end].capacities[0])
+                    * self.ends[end]
                         .interaction
                         .tip_normal_cost([strong, weak], self.bending_factors[end]);
                 plastic_increment[end][0] = minimum;
@@ -418,6 +504,13 @@ impl ProjectionProblem {
                 .0;
             plastic_increment[end][0] += axial_remainder;
         }
+        // 純軸降伏点では他端から補間した曲げが残る場合がある。
+        if self.sections.iter().any(|cut| {
+            let q = cut.at(x);
+            (q[0].abs() - 1.).abs() <= 8. * f64::EPSILON && (q[1].abs() > TOL || q[2].abs() > TOL)
+        }) {
+            return None;
+        }
         let tangent = consistent_tangent(
             lagrangian(self.metric, &constraints, &multipliers),
             free,
@@ -428,6 +521,7 @@ impl ProjectionProblem {
             force: x,
             tangent,
             plastic_increment,
+            flex_rotation_increment,
         })
     }
 }

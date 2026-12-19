@@ -343,6 +343,9 @@ impl RcColumnResponseDirections {
 /// 終局時の部材別応答（設計用応力・部材変形角 Rp）。
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PushoverMemberResponse {
+    /// 端部断面指定のあるRC柱・梁のi端・中央・j端における [N, Qy, Qz, Mx, My, Mz] [N, N·mm]。引張正。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_section_forces: Option<[[f64; 6]; 3]>,
     pub elem: ElemId,
     /// 強軸（局所 z 軸まわり Mz）の設計用曲げモーメント [N·mm]（両端の最大絶対値）。
     pub m_strong: f64,
@@ -426,6 +429,14 @@ pub enum RcBeamFaceIssue {
     Equilibrium,
 }
 
+/// 強軸・弱軸で可撓端位置が異なるときの軸力（圧縮正）と直交方向の材端曲げ。
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct DistinctFaceForces {
+    pub weak_axial_n: f32,
+    pub my_at_strong_nmm: f32,
+    pub mz_at_weak_nmm: f32,
+}
+
 /// 1確定ステップの部材端応答。実柱面の照合用断面力と剛域端の描画用局所曲げを区別する。
 /// 描画用成分はf32変換後に非有限となる場合、解析エラーとする。
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -435,8 +446,10 @@ pub struct MemberStepState {
     /// RC矩形梁の可撓端の断面応答（i・j順）。
     #[serde(default)]
     pub rc_beam_ends: [sepika_element::behavior::RcBeamEndState; 2],
-    /// 軸力 `[N]`（圧縮正、引張は負値）。
-    pub n: f32,
+    /// 強軸可撓端の軸力 [N]。i端・j端の順、圧縮正・引張負。
+    pub n_ends: [f32; 2],
+    /// 方向別可撓端の同位置で相関図を描くための追加成分（i・j順）。位置が共通なら None。
+    pub distinct_faces: [Option<DistinctFaceForces>; 2],
     /// i 端の局所曲げモーメント My（弱軸まわり）[N·mm]。
     pub my_i: f32,
     /// i 端の局所曲げモーメント Mz（強軸まわり）[N·mm]。
@@ -478,23 +491,55 @@ impl MemberStepState {
         ends.map(|pair| pair.map(f64::from))
     }
 
-    /// 指定軸で絶対値が大きい端の符号付きモーメント [N·mm]。同値は i 端。
-    pub fn governing_moment_nmm(&self, axis_z: bool) -> f64 {
-        let [i, j] = if axis_z {
+    /// 指定端（i=0、j=1）の強軸（真）または弱軸可撓端の軸力 [N]（圧縮正）。
+    pub fn end_axial_n(&self, axis_z: bool, end: usize) -> f64 {
+        match (axis_z, self.distinct_faces[end]) {
+            (false, Some(face)) => f64::from(face.weak_axial_n),
+            _ => f64::from(self.n_ends[end]),
+        }
+    }
+
+    fn section_moment_nmm(end: usize, local_moment_nmm: f32) -> f64 {
+        let moment_nmm = f64::from(local_moment_nmm);
+        if end == 0 {
+            -moment_nmm
+        } else {
+            moment_nmm
+        }
+    }
+
+    /// 選択端の [切断面の曲げ (N·mm), 軸力 (N、圧縮正)]。未指定は指定軸の絶対曲げが大きい端、同値はi端。
+    pub fn n_m_point(&self, axis_z: bool, end: Option<usize>) -> [f64; 2] {
+        let moments = if axis_z {
             [self.mz_i, self.mz_j]
         } else {
             [self.my_i, self.my_j]
         };
-        f64::from(if i.abs() >= j.abs() { i } else { j })
+        let end = end.unwrap_or_else(|| usize::from(moments[1].abs() > moments[0].abs()));
+        [
+            Self::section_moment_nmm(end, moments[end]),
+            self.end_axial_n(axis_z, end),
+        ]
     }
 
-    /// 合成曲げが大きい端の [My, Mz (N·mm), N (N)]。同値は i 端。降伏曲面に合わせて引張正。
-    pub fn mn_surface_point(&self) -> [f64; 3] {
-        let i = [self.my_i as f64, self.mz_i as f64];
-        let j = [self.my_j as f64, self.mz_j as f64];
-        let mag = |[my, mz]: [f64; 2]| (my.powi(2) + mz.powi(2)).sqrt();
-        let [my, mz] = if mag(i) >= mag(j) { i } else { j };
-        [my, mz, -(self.n as f64)]
+    /// 選択端の [切断面のMy, Mz (N·mm), 軸力 (N、引張正)]。未指定は合成曲げが大きい端、同値はi端。
+    pub fn mn_surface_point(&self, axis_z: bool, end: Option<usize>) -> [f64; 3] {
+        let mut moments = [[self.my_i, self.mz_i], [self.my_j, self.mz_j]];
+        for (pair, face) in moments.iter_mut().zip(self.distinct_faces) {
+            if let Some(face) = face {
+                if axis_z {
+                    pair[0] = face.my_at_strong_nmm;
+                } else {
+                    pair[1] = face.mz_at_weak_nmm;
+                }
+            }
+        }
+        let end = end.unwrap_or_else(|| {
+            let [i, j] = moments.map(|[my, mz]| f64::from(my).hypot(f64::from(mz)));
+            usize::from(j > i)
+        });
+        let [my, mz] = moments[end].map(|m| Self::section_moment_nmm(end, m));
+        [my, mz, -self.end_axial_n(axis_z, end)]
     }
 }
 
@@ -503,7 +548,8 @@ impl Default for MemberStepState {
         Self {
             rc_beam_faces: [Err(RcBeamFaceIssue::Unavailable); 2],
             rc_beam_ends: Default::default(),
-            n: 0.0,
+            n_ends: [0.0; 2],
+            distinct_faces: [None; 2],
             my_i: 0.0,
             mz_i: 0.0,
             my_j: 0.0,

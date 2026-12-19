@@ -12,7 +12,8 @@ use crate::section_shape::face_geometry::SectionGeometry;
 
 mod rc_column;
 pub use rc_column::{
-    aligned_girder, rc_column_girder_faces, RcColumnGirderFace, RcColumnGirderFaces,
+    aligned_girder, rc_column_girder_face_ranges_mm, rc_column_girder_faces, RcColumnGirderFace,
+    RcColumnGirderFaces,
 };
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -45,6 +46,85 @@ pub fn girder_column_faces(
         }
     }
     Some(faces)
+}
+
+/// 一般RC大梁の実材軸i端から両端の実柱面までの距離 [mm]。内法を確認できない場合は None。
+pub fn rc_girder_faces_mm(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+) -> Option<[f64; 2]> {
+    if !model.is_general_rc_girder(elem) {
+        return None;
+    }
+    let [i, j] = girder_column_faces(model, elem, adjacency)?;
+    Some([i.ok()?.position_mm, j.ok()?.position_mm])
+}
+
+/// 実柱面 [mm] と実材軸長 [mm] から、i端・内法中央・j端の全長比 ξ を返す。
+pub fn rc_girder_positions(ends_mm: [f64; 2], length_mm: f64) -> [f64; 3] {
+    rc_girder_positions_mm(ends_mm).map(|x_mm| x_mm / length_mm)
+}
+
+fn rc_girder_positions_mm([i_mm, j_mm]: [f64; 2]) -> [f64; 3] {
+    [i_mm, (i_mm + j_mm) * 0.5, j_mm]
+}
+
+/// 端部断面指定のあるRC柱・梁の検定位置 [mm]。実材軸i端から測り、i端・中央・j端の順。
+/// 対象外や3位置を区別できない場合、必要な実フェースを確認できない場合は None。
+pub fn rc_member_check_positions_mm(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+    length_mm: f64,
+) -> Option<[f64; 3]> {
+    use crate::section_shape::SectionShape;
+    if !model.has_member_end_sections(elem) || !length_mm.is_finite() || length_mm <= 0.0 {
+        return None;
+    }
+    let nominal = elem.rigid_zone.face_stations(length_mm);
+    let end = |side: usize| {
+        nominal[side].map(|(_, mm)| mm).or_else(|| {
+            [elem.rigid_zone.face_i, elem.rigid_zone.face_j][side]
+                .is_none()
+                .then_some(side as f64 * length_mm)
+        })
+    };
+    let [i, mid, j] = match model.element_section(elem)?.shape.as_ref()? {
+        SectionShape::RcBeamRect { .. } if model.is_general_rc_girder(elem) => {
+            rc_girder_positions_mm(rc_girder_faces_mm(model, elem, adjacency)?)
+        }
+        SectionShape::RcBeamRect { .. } => [end(0)?, length_mm * 0.5, end(1)?],
+        SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. } => {
+            let faces = rc_column_girder_faces(model, elem, adjacency)?;
+            let column_end = |side: usize| match &faces.ends[side] {
+                None => end(side),
+                Some(face) => Some(face.as_ref().ok()?.position_mm),
+            };
+            [column_end(0)?, length_mm * 0.5, column_end(1)?]
+        }
+        _ => return None,
+    };
+    (0.0 <= i && i < mid && mid < j && j <= length_mm).then_some([i, mid, j])
+}
+
+/// 一般RC大梁の配筋切替位置 [mm]。実柱面と同じく実材軸i端が原点。
+pub fn rc_girder_rebar_boundaries_mm([i_mm, j_mm]: [f64; 2]) -> [f64; 2] {
+    let quarter_mm = (j_mm - i_mm) * 0.25;
+    [i_mm + quarter_mm, j_mm - quarter_mm]
+}
+
+/// 一般RC大梁の配筋区間。入力はいずれも実材軸i端からの距離 [mm]。切替位置は中央区間に含む。
+pub fn rc_girder_position(ends_mm: [f64; 2], x_mm: f64) -> crate::model::MemberPosition {
+    use crate::model::MemberPosition;
+    let [first_mm, last_mm] = rc_girder_rebar_boundaries_mm(ends_mm);
+    if x_mm < first_mm {
+        MemberPosition::I
+    } else if x_mm > last_mm {
+        MemberPosition::J
+    } else {
+        MemberPosition::Center
+    }
 }
 
 fn girder_face_error(id: ElemId, side: usize, reason: &str) -> String {
@@ -93,7 +173,13 @@ pub fn girder_column_face_candidates(
             }
             let mut candidates = connected.filter_map(|col| {
                 model
-                    .girder_exit_at_column_face_mm(col, ends[side], direction, length_mm)
+                    .girder_exit_at_column_face_mm(
+                        col,
+                        elem.nodes[side],
+                        ends[side],
+                        direction,
+                        length_mm,
+                    )
                     .map(|distance_mm| distance_mm.map(|distance_mm| (col.id, distance_mm)))
                     .transpose()
             });
@@ -173,7 +259,13 @@ pub fn girder_column_face_misses_due_to_offset(
             && columns.iter().all(|col| {
                 reference.columns.contains(&col.id)
                     && matches!(
-                        model.girder_exit_at_column_face_mm(col, ends[side], inward, length_mm),
+                        model.girder_exit_at_column_face_mm(
+                            col,
+                            elem.nodes[side],
+                            ends[side],
+                            inward,
+                            length_mm
+                        ),
                         Ok(None)
                     )
             })
@@ -521,11 +613,12 @@ fn face_at(
         if vec3::dot(axis, target_axis).abs() >= ORTHOGONAL_DOT_MAX {
             continue;
         }
-        if let Some(sec) = e.section.and_then(|sid| model.sections.get(sid.index())) {
-            d_max = d_max.max(sec.depth);
+        if let Some(sec) = model.member_section_at_node(e, node) {
+            let end = usize::from(e.nodes[0] != node);
+            d_max = d_max.max(sec.depth / 2. + vec3::dot(e.end_offsets_mm[end], target_axis));
         }
     }
-    d_max / 2.0
+    d_max
 }
 
 /// 偏心柱を含む接合の実外形から、対象実部材端のフェース距離 `[mm]` を求める。
@@ -551,7 +644,7 @@ pub fn eccentric_column_face_distance(
     let side = usize::from(target.nodes[0] != node);
     let inward = axis_direction(ends[side], ends[1 - side])?;
     model
-        .calculation_beam_placement(SupportMemberId::Primary(other.id))?
+        .calculation_beam_placement_at_node(other, node)?
         .connection_face_distance_mm(ends[side], inward)
         .map(Some)
         .map_err(|reason| {
@@ -589,7 +682,7 @@ pub fn try_face_distances(model: &Model) -> Result<Vec<[f64; 2]>, String> {
             let nj = e.nodes[e.nodes.len() - 1];
             let mut faces = [
                 face_at(model, ni, axis, i, &adjacency),
-                face_at(model, nj, axis, i, &adjacency),
+                face_at(model, nj, axis.map(|v| -v), i, &adjacency),
             ];
             for (side, node) in [ni, nj].into_iter().enumerate() {
                 let mut exact = 0.0_f64;
@@ -605,7 +698,7 @@ pub fn try_face_distances(model: &Model) -> Result<Vec<[f64; 2]>, String> {
                     if let Some(distance) = eccentric_column_face_distance(model, e, other, node)? {
                         exact = exact.max(distance);
                         participated = true;
-                    } else if let Some(sec) = model.element_section(other) {
+                    } else if let Some(sec) = model.member_section_at_node(other, node) {
                         exact = exact.max(sec.depth / 2.0);
                     }
                 }
@@ -624,10 +717,28 @@ pub fn wall_support_face(
     support: SupportMemberId,
     direction: [f64; 3],
 ) -> Result<f64, String> {
+    let [i_mm, j_mm] = wall_support_faces_mm(model, support, direction)?;
+    if let SupportMemberId::Primary(id) = support {
+        if (i_mm - j_mm).abs() > 1e-6 {
+            return Err(format!(
+                "壁支持材 ID {} の両端で壁内の偏心量が異なり、単一の接合面を定められません",
+                id.0
+            ));
+        }
+    }
+    Ok(i_mm)
+}
+
+/// 壁の境界軸から見た支持材i端・j端のフェース位置 [mm]。壁内向きが正。
+pub(crate) fn wall_support_faces_mm(
+    model: &Model,
+    support: SupportMemberId,
+    direction: [f64; 3],
+) -> Result<[f64; 2], String> {
     let (a, b) = model
         .support_member_axis(support)
         .ok_or("壁支持材の材軸が未設定です")?;
-    let (section, reference) = match support {
+    let (section, reference, offsets_mm) = match support {
         SupportMemberId::Primary(id) => {
             let e = model.element(id).ok_or("壁支持材が存在しません")?;
             if e.end_offsets_mm != [[0.0; 3]; 2]
@@ -645,6 +756,7 @@ pub fn wall_support_face(
                     .element_section(e)
                     .ok_or("壁支持材の断面が未設定です")?,
                 e.local_axis.ref_vector,
+                e.end_offsets_mm,
             )
         }
         SupportMemberId::Secondary(id) => {
@@ -676,13 +788,18 @@ pub fn wall_support_face(
             } else {
                 [1.0, 0.0, 0.0]
             };
-            (section, reference)
+            (section, reference, [[0.; 3]; 2])
         }
     };
     if section.width == 0.0 && section.depth == 0.0 {
-        return Ok(0.0);
+        return Ok([0.; 2]);
     }
-    section_face(section, axis_direction(a, b)?, reference, direction)
+    let face_mm = section_face(section, axis_direction(a, b)?, reference, direction)?;
+    let faces_mm = offsets_mm.map(|offset| face_mm + vec3::dot(offset, direction));
+    if !faces_mm.iter().all(|x| x.is_finite()) {
+        return Err("壁支持材のフェース位置が非有限です".into());
+    }
+    Ok(faces_mm)
 }
 
 #[cfg(test)]
@@ -921,6 +1038,82 @@ mod tests {
         let rolled =
             beam_projected_face(&s, [1.0, 0.0, 0.0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0]).unwrap();
         assert!((rolled - 450.0 / 2.0_f64.sqrt()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn 両側の接合面は取り付く梁端の断面と偏心を使う() {
+        let mut model = Model {
+            nodes: vec![
+                node(0, [0.; 3]),
+                node(1, [4000., 0., 0.]),
+                node(2, [0., 0., 3000.]),
+                node(3, [4000., 0., 3000.]),
+            ],
+            elements: vec![
+                elem(0, ElementKind::Beam, 0, 1, 0),
+                elem(1, ElementKind::Beam, 0, 2, 1),
+                elem(2, ElementKind::Beam, 1, 3, 1),
+            ],
+            sections: vec![
+                section(0, 600.),
+                section(1, 500.),
+                section(2, 700.),
+                section(3, 900.),
+            ],
+            ..Default::default()
+        };
+        model.set_member_end_sections(ElemId(0), [Some(SectionId(2)), Some(SectionId(3))]);
+        model.elements[0].end_offsets_mm = [[0., 0., 25.]; 2];
+        let faces = try_face_distances(&model).unwrap();
+        assert_eq!([faces[1][0], faces[2][0]], [375., 475.]);
+        assert_eq!(faces[0], [250., 250.]);
+    }
+
+    #[test]
+    fn 内法の非対称な両端から配筋切替位置と中央を求める() {
+        use crate::model::MemberPosition::{Center, I, J};
+        let ends_mm = [200., 5800.];
+        assert_eq!(rc_girder_rebar_boundaries_mm(ends_mm), [1600., 4400.]);
+        assert_eq!(
+            rc_girder_positions(ends_mm, 6400.),
+            [0.03125, 0.46875, 0.90625]
+        );
+        assert_eq!(
+            [1599., 1600., 4400., 4401.].map(|x| rc_girder_position(ends_mm, x)),
+            [I, Center, Center, J]
+        );
+    }
+
+    #[test]
+    fn 梁上端と下端の偏心を柱端と壁の接合面に同じ向きで反映する() {
+        let mut model = Model {
+            nodes: vec![
+                node(0, [0.; 3]),
+                node(1, [4000., 0., 0.]),
+                node(2, [0., 0., 3000.]),
+                node(3, [0., 0., -3000.]),
+            ],
+            elements: vec![
+                elem(0, ElementKind::Beam, 0, 1, 0),
+                elem(1, ElementKind::Beam, 0, 2, 1),
+                elem(2, ElementKind::Beam, 3, 0, 1),
+            ],
+            sections: vec![section(0, 650.), section(1, 600.)],
+            ..Default::default()
+        };
+        model.elements[0].local_axis.ref_vector = [0., 0., 1.];
+        model.elements[0].end_offsets_mm = [[0., 0., 25.]; 2];
+        model.sections[0].width = 350.;
+        model.sections[0].shape = Some(crate::section_shape::SectionShape::SteelFlatBar {
+            width: 350.,
+            thick: 650.,
+        });
+        let faces = try_face_distances(&model).unwrap();
+        assert_eq!(faces[1][0], 350.);
+        assert_eq!(faces[2][1], 300.);
+        let support = SupportMemberId::Primary(ElemId(0));
+        assert_eq!(wall_support_face(&model, support, [0., 0., 1.]), Ok(350.));
+        assert_eq!(wall_support_face(&model, support, [0., 0., -1.]), Ok(300.));
     }
 
     #[test]

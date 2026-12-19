@@ -11,7 +11,7 @@ use super::width_thickness::{s_member_rank_by_kihon, steel_member_use_of};
 use crate::ultimate::RcBondAdoption;
 use sepika_core::{
     ids::ElemId,
-    model::{Layer, Model},
+    model::{ElementData, Layer, MemberPosition, Model},
     section_shape::SectionShape,
     structure_kind::member_structure_kind,
     wall_expand::WallExpansionIndex,
@@ -176,13 +176,46 @@ impl DsInput<'_> {
 
     fn member_rank(
         &self,
-        elem: &sepika_core::model::ElementData,
+        elem: &ElementData,
+        adjacency: &sepika_core::adjacency::NodeAdjacency,
+        bond_failed: bool,
+        response: Option<&PushoverMemberResponse>,
+        wall_details: &mut Vec<String>,
+    ) -> Result<Option<MemberRank>, String> {
+        if !self.model.has_member_end_sections(elem)
+            || !member_structure_kind(self.model, elem).is_steel_like()
+        {
+            return self.section_rank(elem, adjacency, bond_failed, response, wall_details);
+        }
+        let mut ranks = [MemberRank::FA; 3];
+        for (rank, (position, label)) in ranks.iter_mut().zip([
+            (MemberPosition::I, "i端"),
+            (MemberPosition::Center, "中央"),
+            (MemberPosition::J, "j端"),
+        ]) {
+            let local = self.model.member_at_position(elem, position);
+            *rank = self
+                .section_rank(&local, adjacency, bond_failed, response, wall_details)?
+                .ok_or_else(|| {
+                    format!(
+                        "部材 ID {} {label}: 自動部材種別を算定できません",
+                        elem.id.0
+                    )
+                })?;
+        }
+        Ok(super::member_rank::worst_rank(&ranks))
+    }
+
+    fn section_rank(
+        &self,
+        elem: &ElementData,
+        adjacency: &sepika_core::adjacency::NodeAdjacency,
         bond_failed: bool,
         response: Option<&PushoverMemberResponse>,
         wall_details: &mut Vec<String>,
     ) -> Result<Option<MemberRank>, String> {
         let model = self.model;
-        let Some(sec) = elem.section.and_then(|sid| model.sections.get(sid.index())) else {
+        let Some(sec) = model.element_section(elem) else {
             if matches!(elem.kind, sepika_core::model::ElementKind::Wall) {
                 return Err(format!("壁要素 {:?}: 断面が未設定です", elem.id));
             }
@@ -205,8 +238,6 @@ impl DsInput<'_> {
             }
             return Ok(None);
         };
-        let rebar_mat = model.element_rebar_material(elem);
-        let shear_mat = model.element_shear_rebar_material(elem);
         let is_brace_elem = matches!(elem.kind, sepika_core::model::ElementKind::Brace)
             || (!matches!(elem.kind, sepika_core::model::ElementKind::Wall)
                 && crate::MemberKind::of_element(elem, model) == crate::MemberKind::Brace);
@@ -256,7 +287,7 @@ impl DsInput<'_> {
             let (rank, detail) = self.rc_wall_rank(elem, mat, *thickness, brittle)?;
             wall_details.push(detail);
             rank
-        } else if let Some(SectionShape::RcBeamRect { b, d, rebar }) = sec.shape.as_ref() {
+        } else if let Some(SectionShape::RcBeamRect { .. }) = sec.shape.as_ref() {
             if crate::MemberKind::of_element(elem, model) != crate::MemberKind::Girder {
                 return Err(format!(
                     "部材 {:?}・断面 {:?}: 新型RC梁断面の用途が梁ではありません",
@@ -269,10 +300,21 @@ impl DsInput<'_> {
                     elem.id, sec.id
                 ));
             };
-            let clear_span = rc_rank_clear_span(model, elem, sec)?;
-            rank_new_rc_beam(
-                elem.id, sec.id, *b, *d, rebar, mat, rebar_mat, shear_mat, resp, clear_span,
-            )?
+            let clear_span_mm = if model.has_member_end_sections(elem)
+                && model.is_general_rc_girder(elem)
+            {
+                let [i, j] = sepika_core::face_distance::rc_girder_faces_mm(model, elem, adjacency)
+                    .ok_or_else(|| {
+                        format!(
+                            "部材 ID {}: RC大梁の実柱面間の内法を確認できません",
+                            elem.id.0
+                        )
+                    })?;
+                j - i
+            } else {
+                rc_rank_clear_span(model, elem, sec)?
+            };
+            rank_new_rc_beam(model, elem, resp, clear_span_mm)?
         } else if matches!(
             sec.shape,
             Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. })
@@ -347,6 +389,7 @@ impl DsInput<'_> {
         }
         if self.manual_rank.is_none() {
             let model = evaluation_model;
+            let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(model);
             let resp_by_elem: std::collections::HashMap<_, _> =
                 ds_response.members.iter().map(|r| (r.elem, r)).collect();
             let rank_members = holding_rank_members(model, layers)
@@ -383,6 +426,7 @@ impl DsInput<'_> {
 
                 let Some(rank) = self.member_rank(
                     elem,
+                    &adjacency,
                     bond_failures.contains(&elem.id),
                     resp_by_elem.get(&elem.id).copied(),
                     &mut wall_details,

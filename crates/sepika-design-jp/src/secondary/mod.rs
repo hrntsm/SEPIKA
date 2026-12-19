@@ -7,6 +7,7 @@ pub mod holding_ds;
 pub mod holding_members;
 pub mod member_rank;
 pub mod principal_axis;
+pub mod rc_column_cutoff;
 pub mod rc_column_ds;
 pub mod rc_column_ds_bond;
 pub mod stiffness_ratio;

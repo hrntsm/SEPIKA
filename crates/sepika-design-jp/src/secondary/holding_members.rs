@@ -109,6 +109,42 @@ pub fn rc_wall_ds_geometry(
         let section = model
             .element_section(column)
             .ok_or("側柱の断面が未設定です")?;
+        for side in 0..2 {
+            let end =
+                model.member_at_position(column, sepika_core::model::MemberPosition::end(side));
+            if end.section == column.section {
+                continue;
+            }
+            let local = model
+                .element_section(&end)
+                .ok_or("側柱の端部断面が未設定です")?;
+            let same_dimensions = match (&section.shape, &local.shape) {
+                (
+                    Some(SectionShape::RcColumnRect { b, d, .. }),
+                    Some(SectionShape::RcColumnRect { b: be, d: de, .. }),
+                ) => (b, d) == (be, de),
+                (
+                    Some(SectionShape::RcColumnCircle { d, .. }),
+                    Some(SectionShape::RcColumnCircle { d: de, .. }),
+                ) => d == de,
+                _ => false,
+            };
+            if !same_dimensions {
+                return Err(format!(
+                    "側柱 ID {}: 端部と中央で側柱寸法が変わる壁は別途照査してください",
+                    column.id.0
+                ));
+            }
+            if !model.element_material(&end).is_some_and(|m| {
+                m.category == MaterialCategory::Concrete
+                    && m.fc.is_some_and(|v| v.is_finite() && v > 0.)
+            }) {
+                return Err(format!(
+                    "側柱 ID {}: 端部のRC材料またはFcが不正です",
+                    column.id.0
+                ));
+            }
+        }
         let material = model
             .element_material(column)
             .ok_or("側柱の材料が未設定です")?;
@@ -265,9 +301,99 @@ pub fn rc_rank_clear_span(
     })
 }
 
-/// 矩形 RC 梁の幅・せい・内法長さ [mm] と確定応答から上下引張側の厳しい種別を返す。
-#[allow(clippy::too_many_arguments)]
+#[derive(Debug, Clone, Copy)]
+struct BeamRankSide {
+    tau_over_fc: f64,
+    mu_nmm: f64,
+    qsu_n: f64,
+}
+
+impl BeamRankSide {
+    fn rank(self, qmu_n: f64) -> MemberRank {
+        super::ds_group::rc_beam_type(self.tau_over_fc, self.qsu_n < qmu_n)
+    }
+}
+
+fn rank_beam_sections([i, center, j]: [[BeamRankSide; 2]; 3], clear_span_mm: f64) -> MemberRank {
+    let rank = |i_side: usize| {
+        let (left, right) = (i[i_side], j[1 - i_side]);
+        let qmu_n = (left.mu_nmm + right.mu_nmm) / clear_span_mm;
+        let ranks = [left, center[0], center[1], right].map(|side| side.rank(qmu_n));
+        super::member_rank::worst_rank(&ranks).expect("両端と中央を評価済み")
+    };
+    worst_rc_beam_rank(rank(0), rank(1))
+}
+
+/// 矩形 RC 大梁の内法長さ [mm] と確定応答から、両載荷方向の厳しい種別を返す。
 pub fn rank_new_rc_beam(
+    model: &sepika_core::model::Model,
+    elem: &sepika_core::model::ElementData,
+    response: &sepika_solver::nonlinear::pushover::PushoverMemberResponse,
+    clear_span_mm: f64,
+) -> Result<MemberRank, String> {
+    use sepika_core::model::MemberPosition;
+    let section = |position, axial_n, shear_n| {
+        let local = model.member_at_position(elem, position);
+        let error = || {
+            format!(
+                "部材 ID {}: RC梁の断面形状または材料が未設定です",
+                elem.id.0
+            )
+        };
+        let sec = model.element_section(&local).ok_or_else(error)?;
+        let Some(sepika_core::section_shape::SectionShape::RcBeamRect { b, d, rebar }) = &sec.shape
+        else {
+            return Err(error());
+        };
+        beam_rank_sides(
+            elem.id,
+            sec.id,
+            *b,
+            *d,
+            rebar,
+            model.element_material(&local).ok_or_else(error)?,
+            model.element_rebar_material(&local),
+            model.element_shear_rebar_material(&local),
+            axial_n,
+            shear_n,
+            clear_span_mm,
+        )
+    };
+    if !model.has_member_end_sections(elem) {
+        let [top, bottom] = section(
+            MemberPosition::Center,
+            response.axial,
+            response.shear_strong.abs(),
+        )?;
+        let rank = |side: BeamRankSide| side.rank(2.0 * side.mu_nmm / clear_span_mm);
+        return Ok(worst_rc_beam_rank(rank(top), rank(bottom)));
+    }
+    let missing = || {
+        format!(
+            "部材 ID {}: RC梁のi端・中央・j端の断面力を確認できません",
+            elem.id.0
+        )
+    };
+    let forces = response.member_section_forces.ok_or_else(missing)?;
+    let at = |position, index: usize| {
+        let [n, vy, ..] = forces[index];
+        if !n.is_finite() || !vy.is_finite() {
+            return Err(missing());
+        }
+        section(position, (-n).max(0.0), vy.abs())
+    };
+    Ok(rank_beam_sections(
+        [
+            at(MemberPosition::I, 0)?,
+            at(MemberPosition::Center, 1)?,
+            at(MemberPosition::J, 2)?,
+        ],
+        clear_span_mm,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn beam_rank_sides(
     elem_id: ElemId,
     section_id: sepika_core::ids::SectionId,
     b: f64,
@@ -276,9 +402,10 @@ pub fn rank_new_rc_beam(
     mat: &sepika_core::model::Material,
     rebar_mat: Option<&sepika_core::model::Material>,
     shear_mat: Option<&sepika_core::model::Material>,
-    response: &sepika_solver::nonlinear::pushover::PushoverMemberResponse,
+    axial_n: f64,
+    shear_n: f64,
     clear_span: f64,
-) -> Result<MemberRank, String> {
+) -> Result<[BeamRankSide; 2], String> {
     let error = |message: &str| format!("部材 {:?}・断面 {:?}: {}", elem_id, section_id, message);
     rebar
         .validate(b, d)
@@ -287,7 +414,7 @@ pub fn rank_new_rc_beam(
         .fc
         .filter(|fc| *fc > 0.0)
         .ok_or_else(|| error("Fc が未設定または 0 以下です"))?;
-    if clear_span <= 0.0 {
+    if !clear_span.is_finite() || clear_span <= 0.0 {
         return Err(error("内法スパンが 0 以下です"));
     }
     let sigma_y = sepika_core::material_grade::rebar_yield_strength(rebar_mat)
@@ -301,21 +428,10 @@ pub fn rank_new_rc_beam(
     let pw = rebar.pw(b);
     let rank = |top| {
         rank_new_rc_beam_side(
-            b,
-            d,
-            rebar,
-            top,
-            sigma_y,
-            fc,
-            pw,
-            sigma_wy,
-            clear_span,
-            response.axial,
-            response.shear_strong.abs(),
+            b, d, rebar, top, sigma_y, fc, pw, sigma_wy, clear_span, axial_n, shear_n,
         )
-        .0
     };
-    Ok(worst_rc_beam_rank(rank(true), rank(false)))
+    Ok([rank(true), rank(false)])
 }
 
 fn worst_rc_beam_rank(top: MemberRank, bottom: MemberRank) -> MemberRank {
@@ -336,9 +452,8 @@ fn rank_new_rc_beam_side(
     clear_span: f64,
     axial: f64,
     shear: f64,
-) -> (MemberRank, f64, f64) {
-    use crate::secondary::ds_group::rc_beam_type;
-    use sepika_section::rc_capacity::{rc_qmu_simple, rc_qsu_simple, RcCapacityInput};
+) -> BeamRankSide {
+    use sepika_section::rc_capacity::{rc_mu_simple, rc_qsu_simple, RcCapacityInput};
 
     let bending = rebar.bending_steel(d, tension_is_top);
     let input = RcCapacityInput {
@@ -353,11 +468,11 @@ fn rank_new_rc_beam_side(
         clear_span,
         sigma_0: axial / (b * d),
     };
-    let qmu = rc_qmu_simple(&input);
-    let qsu = rc_qsu_simple(&input);
-    let tau_over_fc = (shear / (b * d)) / fc;
-    let brittle = qmu > 0.0 && qsu < qmu;
-    (rc_beam_type(tau_over_fc, brittle), qmu, qsu)
+    BeamRankSide {
+        mu_nmm: rc_mu_simple(&input),
+        qsu_n: rc_qsu_simple(&input),
+        tau_over_fc: (shear / (b * d)) / fc,
+    }
 }
 
 #[cfg(test)]
@@ -383,7 +498,7 @@ mod tests {
     fn side(top: bool, shear: f64) -> (MemberRank, f64, f64, f64, f64) {
         let rebar = rebar();
         let bending = rebar.bending_steel(600.0, top);
-        let (rank, qmu, qsu) = rank_new_rc_beam_side(
+        let side = rank_new_rc_beam_side(
             300.0,
             600.0,
             &rebar,
@@ -396,10 +511,11 @@ mod tests {
             0.0,
             shear,
         );
+        let qmu_n = 2. * side.mu_nmm / 3000.;
         (
-            rank,
-            qmu,
-            qsu,
+            side.rank(qmu_n),
+            qmu_n,
+            side.qsu_n,
             bending.tension.area_mm2,
             bending.tension.effective_depth_mm,
         )
@@ -441,12 +557,7 @@ mod tests {
         );
     }
 
-    fn rank_input() -> (
-        Material,
-        Material,
-        Material,
-        sepika_solver::nonlinear::pushover::PushoverMemberResponse,
-    ) {
+    fn rank_input() -> (Material, Material, Material) {
         let steel = |id, name: &str, fy| Material {
             id: sepika_core::ids::MaterialId(id),
             name: name.into(),
@@ -476,30 +587,31 @@ mod tests {
             },
             steel(2, "SD345", 345.0),
             steel(3, "SD295", 295.0),
-            sepika_solver::nonlinear::pushover::PushoverMemberResponse {
-                elem: ElemId(3),
-                m_strong: 0.0,
-                m_weak: 0.0,
-                shear_strong: 0.0,
-                shear_weak: 0.0,
-                axial: 0.0,
-                rp: 0.0,
-                horizontal_force: 0.0,
-                wall_shear_signed: None,
-                rc_ultimate_shear: None,
-                rc_beam_ultimate_shear: None,
-                rc_column_actions: None,
-                rc_column_table_compression_n: None,
-                rc_column_table_shear_n: None,
-                rc_column_force_issue: None,
-            },
         )
+    }
+
+    #[test]
+    fn 端部指定梁は逆符号の材端曲げ降伏と中央の上下引張を照合する() {
+        let side = |mu_nmm, qsu_n| BeamRankSide {
+            tau_over_fc: 0.0,
+            mu_nmm,
+            qsu_n,
+        };
+        // 内法 4 m、i 上 + j 下で 150 kN、i 下 + j 上で 100 kN。
+        let i = [side(400e6, 150e3), side(100e6, 100e3)];
+        let j = [side(300e6, 100e3), side(200e6, 150e3)];
+        let mut center = [side(100e6, 150e3); 2];
+        assert_eq!(rank_beam_sections([i, center, j], 4000.), MemberRank::FA);
+        center[1].qsu_n -= 1.0;
+        assert_eq!(rank_beam_sections([i, center, j], 4000.), MemberRank::FD);
+        center.reverse();
+        assert_eq!(rank_beam_sections([j, center, i], 4000.), MemberRank::FD);
     }
 
     #[test]
     fn 新型_rc梁の不正入力は識別情報付きで失敗する() {
         let rebar = rebar();
-        let (mat, main_steel, shear_steel, response) = rank_input();
+        let (mat, main_steel, shear_steel) = rank_input();
         let elem = ElemId(3);
         let section = sepika_core::ids::SectionId(4);
         let unset = RcBeamRebar {
@@ -514,13 +626,13 @@ mod tests {
             },
         };
         let rank = |rebar: &RcBeamRebar, mat: &Material, rebar_mat, shear_mat, span| {
-            rank_new_rc_beam(
-                elem, section, 300.0, 600.0, rebar, mat, rebar_mat, shear_mat, &response, span,
+            beam_rank_sides(
+                elem, section, 300.0, 600.0, rebar, mat, rebar_mat, shear_mat, 0., 0., span,
             )
         };
         let valid = rank(&rebar, &mat, Some(&main_steel), Some(&shear_steel), 3000.0);
         assert!(valid.is_ok(), "正常入力で失敗: {valid:?}");
-        let assert_error = |result: Result<MemberRank, String>, reason: &str| {
+        let assert_error = |result: Result<[BeamRankSide; 2], String>, reason: &str| {
             let error = result.unwrap_err();
             assert!(error.contains("部材 ElemId(3)"), "{error}");
             assert!(error.contains("断面 SectionId(4)"), "{error}");

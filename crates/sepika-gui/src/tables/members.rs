@@ -3,7 +3,7 @@ use sepika_app::analysis::FrameAnalysisMethod;
 use sepika_app::analysis::PreparedFrameAnalysis;
 use sepika_app::edit::{
     AddDamper, AddMember, DeleteMember, DeleteWallPlate, SetDamperProps, SetElementSection,
-    SetMemberForceRegime, SetMemberHysteresis, SetMemberHysteresisTh,
+    SetMemberEndSections, SetMemberForceRegime, SetMemberHysteresis, SetMemberHysteresisTh,
     SetMemberRcBeamLongShearCracking, SetMemberRcBeamReference,
 };
 use sepika_app::geometry::with_wall_index;
@@ -14,6 +14,88 @@ use sepika_app::model::{
 };
 use sepika_app::units::to_display::{force_kn, stiffness_kn_per_mm, viscous_c0_kn};
 use sepika_app::units::to_internal;
+
+pub(crate) fn assigned_sections(
+    model: &Model,
+    elem: &ElementData,
+) -> impl Iterator<Item = SectionId> {
+    let [i, j] = model.member_end_sections(elem.id);
+    [
+        elem.section,
+        i.filter(|_| i != elem.section),
+        j.filter(|_| j != elem.section && j != i),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+pub(crate) fn end_section_label(model: &Model, elem: &ElementData) -> String {
+    let name = |id: Option<SectionId>| id.map_or_else(|| "中央".into(), |id| format!("S{}", id.0));
+    match model.member_end_sections(elem.id) {
+        [None, None] => "全長共通".into(),
+        [Some(i), Some(j)] if i == j => format!("両端共通 S{}", i.0),
+        [i, j] => format!("i {} / j {}", name(i), name(j)),
+    }
+}
+
+pub(crate) fn show_section_positions(ui: &mut egui::Ui, model: &Model, elem: &ElementData) {
+    use sepika_app::model::MemberPosition::{Center, I, J};
+    for (label, position) in [("i端", I), ("中央", Center), ("j端", J)] {
+        if let Some(section) = model.member_section_at(elem, position) {
+            crate::theme::name_label(
+                ui,
+                &format!("{label} S{} {}", section.id.0, section.display_name()),
+            );
+        }
+    }
+}
+
+pub(crate) fn end_section_editor(
+    ui: &mut egui::Ui,
+    model: &Model,
+    elem: &ElementData,
+) -> Option<SetMemberEndSections> {
+    let Some(center) = elem.section.filter(|_| elem.kind == ElementKind::Beam) else {
+        ui.label("―");
+        return None;
+    };
+    let current = model.member_end_sections(elem.id);
+    let mut choice = current;
+    crate::table_util::cell_combo(
+        ui,
+        ("end_sections", elem.id),
+        end_section_label(model, elem),
+        |ui| {
+            ui.label(format!("中央 S{}（弾性剛性・自重）", center.0));
+            ui.selectable_value(&mut choice, [None; 2], "全長共通");
+            ui.separator();
+            ui.label("両端共通 または 両端個別（i端・j端）");
+            ui.horizontal(|ui| {
+                ui.label("中央に従う");
+                ui.selectable_value(&mut choice, [None, current[1]], "i端");
+                ui.selectable_value(&mut choice, [current[0], None], "j端");
+            });
+            for section in &model.sections {
+                let s = Some(section.id);
+                if model.validate_member_end_sections(elem.id, [s; 2]).is_err() {
+                    continue;
+                }
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut choice, [s; 2], "両端");
+                    ui.selectable_value(&mut choice, [s, current[1]], "i端");
+                    ui.selectable_value(&mut choice, [current[0], s], "j端");
+                    ui.label(format!("S{} {}", section.id.0, section.display_name()));
+                });
+            }
+        },
+    )
+    .response
+    .on_hover_text("中央と同じ用途・構造種別から選択します。RC大梁は幅・せい・材料も同一です。");
+    (current != choice).then_some(SetMemberEndSections {
+        elem: elem.id,
+        sections: choice,
+    })
+}
 
 /// 要素の節点 ID をカンマ区切りで並べたセル文字列。
 /// 要素が見つからない場合は空文字列。
@@ -75,10 +157,111 @@ fn force_regime_label(method: ForceRegime) -> &'static str {
     }
 }
 
+fn cutoff_pair(ui: &mut egui::Ui, label: &str, lengths_mm: &mut [Option<f64>; 2]) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        for (side, length_mm) in ["i側", "j側"].into_iter().zip(lengths_mm) {
+            ui.label(side);
+            let id = ui.id().with((label, side));
+            let mut text = ui
+                .data(|d| d.get_temp::<(Option<f64>, String)>(id))
+                .filter(|(saved, _)| saved == length_mm)
+                .map_or_else(
+                    || length_mm.map_or_else(String::new, |v| v.to_string()),
+                    |(_, text)| text,
+                );
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .id(id)
+                    .desired_width(80.0)
+                    .hint_text("未指定"),
+            );
+            let parsed = if text.trim().is_empty() {
+                Some(None)
+            } else {
+                text.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .map(Some)
+            };
+            if parsed.is_none() {
+                ui.colored_label(crate::theme::ERROR_RED, "正の実長を入力してください");
+            }
+            if response.lost_focus() {
+                if let Some(value) = parsed {
+                    *length_mm = value;
+                }
+                ui.data_mut(|d| d.remove::<(Option<f64>, String)>(id));
+            } else if response.has_focus() {
+                ui.data_mut(|d| d.insert_temp(id, (*length_mm, text)));
+            }
+        }
+    });
+}
+
+fn rc_member_cutoff_editor(ui: &mut egui::Ui, app: &mut App) {
+    use sepika_app::model::{RcCutoffLengths, SectionShape};
+    let model = &app.session.state().model;
+    let Some(elem) = app
+        .ui
+        .scoped
+        .selection
+        .active_member()
+        .and_then(|id| model.element(id))
+        .filter(|e| e.kind == ElementKind::Beam)
+    else {
+        return;
+    };
+    let id = elem.id;
+    let original = match model.element_section(elem).and_then(|s| s.shape.as_ref()) {
+        Some(SectionShape::RcBeamRect { .. }) => {
+            RcCutoffLengths::Girder(model.rc_girder_cutoff_lengths(id))
+        }
+        Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. }) => {
+            RcCutoffLengths::Column(model.rc_column_cutoff_lengths(id))
+        }
+        _ => return,
+    };
+    let mut values = original;
+    egui::CollapsingHeader::new(format!("部材 #{}　RC主筋の打切り実長 [mm]", id.0))
+        .id_salt(("rc_member_cutoff", id))
+        .show(ui, |ui| {
+            ui.label("正の値を入力し、欄から離れて確定します。空欄で明示入力を解除します。");
+            match &mut values {
+                RcCutoffLengths::Girder(rows) => {
+                    ui.label("端部筋は柱内法面から中央へ、中央筋は内法中央から各端へ測ります。");
+                    ui.label(if model.is_general_rc_girder(elem) {
+                        "空欄は一般RC大梁の標準図から仮定します。"
+                    } else {
+                        "この梁には一般RC大梁の標準図の仮定を適用しません。"
+                    });
+                    for (label, pair) in ["端部上端筋", "端部下端筋", "中央下端筋"]
+                        .into_iter()
+                        .zip(rows)
+                    {
+                        cutoff_pair(ui, label, pair);
+                    }
+                }
+                RcCutoffLengths::Column(pair) => {
+                    ui.label("柱中央に最も近い大梁面から中央へ測ります。空欄は自動算定です。");
+                    cutoff_pair(ui, "柱追加筋", pair);
+                }
+            }
+        });
+    if original != values {
+        app.apply_model_edit(Box::new(sepika_app::edit::SetRcMemberCutoff {
+            elem: id,
+            lengths_mm: Some(values),
+        }));
+    }
+}
+
 pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
     use crate::table_util::{self, Col};
 
     super::beam_placement::beam_eccentricities(ui, app, None);
+    rc_member_cutoff_editor(ui, app);
 
     if app.session.state().model.nodes.len() < 2 {
         ui.label("梁を追加するには節点が2つ以上必要です");
@@ -270,6 +453,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         ui.label(reason);
     }
 
+    let mut pending_ends = None;
     let (
         wall_index,
         pending_section,
@@ -332,8 +516,9 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                 Col::text("非線形解析方式"),
                 Col::text("準備計算の方式判定"),
                 Col::wide_num("節点"),
-                Col::name("断面"),
-                Col::name("材料"),
+                Col::name("断面（中央）"),
+                Col::text("端部断面"),
+                Col::name("材料（中央）"),
                 Col::text("履歴則(増分)"),
                 Col::text("履歴則(時刻歴)"),
                 Col::text("RC梁基準"),
@@ -482,6 +667,11 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     )
                     .response
                     .on_hover_text(hover);
+                });
+                row.col(|ui| {
+                    if let Some(edit) = end_section_editor(ui, &view, elem) {
+                        pending_ends = Some(edit);
+                    }
                 });
                 row.col(|ui| match view.element_material(elem) {
                     Some(m) => {
@@ -648,6 +838,9 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         app.select_member(id);
     }
     if let Some(edit) = pending_force_regime {
+        app.apply_model_edit(Box::new(edit));
+    }
+    if let Some(edit) = pending_ends {
         app.apply_model_edit(Box::new(edit));
     }
 
@@ -978,6 +1171,35 @@ mod tests {
                         modifiers: egui::Modifiers::NONE,
                     },
                 ],
+            );
+        }
+    }
+
+    #[test]
+    fn member_end_sections_部材表のメニューから両端と片端を変更し解除する() {
+        let ctx = egui::Context::default();
+        let mut model = crate::sample::portal_frame();
+        let mut end = model.sections[0].clone();
+        end.id = SectionId(2);
+        end.name = "柱端部".into();
+        model.sections.push(end);
+        let mut app = App::default();
+        assert!(app.load_model(model));
+        for (current, action, expected) in [
+            ("全長共通", "両端", [Some(SectionId(2)); 2]),
+            ("両端共通 S2", "i端", [None, Some(SectionId(2))]),
+            ("i 中央 / j S2", "全長共通", [None; 2]),
+        ] {
+            click_table_label(&ctx, &mut app, current, false);
+            click_table_label(
+                &ctx,
+                &mut app,
+                action,
+                action == "両端" || action == "全長共通",
+            );
+            assert_eq!(
+                app.session.core.model.member_end_sections(ElemId(0)),
+                expected
             );
         }
     }
