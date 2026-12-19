@@ -1379,3 +1379,33 @@ impl Default for PostDesignInput {
         }
     }
 }
+
+/// 小梁の支持点間で i 端から測る下向きの付加線重量。終点省略時は j 端まで。
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecondaryLineWeight {
+    pub member: SecondaryMemberId,
+    pub name: String,
+    pub start_mm: f64,
+    pub end_mm: Option<f64>,
+    pub weight_n_per_mm: f64,
+}
+impl SecondaryLineWeight {
+    pub fn distributed(&self, span_mm: f64) -> Result<super::MemberLoadKind, String> {
+        let a = self.start_mm;
+        let b = self.end_mm.unwrap_or(span_mm);
+        let w = self.weight_n_per_mm;
+        if ![a, b, w, span_mm].into_iter().all(f64::is_finite)
+            || a < 0.
+            || b <= a
+            || b > span_mm
+            || w < 0.
+        {
+            return Err(format!(
+                "小梁 {} の付加線重量「{}」の区間 [mm] または線重量 [N/mm] が不正です",
+                self.member.0, self.name
+            ));
+        }
+        Ok(super::MemberLoadKind::Distributed { a, b, w1: w, w2: w })
+    }
+}

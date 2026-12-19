@@ -4,7 +4,6 @@ use super::wall_girder::{composite_bending, matching_walls, WallGirderBending};
 use super::BeamPropertyError;
 use crate::transform::EndGeometry;
 use sepika_core::model::{is_rc_wall, ElementKind, Model};
-use sepika_core::section_shape::SectionShape;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SlabFlange {
@@ -114,7 +113,6 @@ pub struct RcBeamSlabStrip {
 
 #[derive(Debug)]
 struct SlabSide {
-    slabs: Vec<sepika_core::ids::SlabId>,
     flange: SlabFlange,
 }
 
@@ -164,7 +162,6 @@ fn average_slab_side(mut strips: Vec<RcBeamSlabStrip>) -> Result<Option<SlabSide
     }
     let thickness_mm = thickness_mm.clamp(min_thickness_mm, max_thickness_mm);
     Ok(Some(SlabSide {
-        slabs: strips.iter().map(|s| s.slab).collect(),
         flange: SlabFlange {
             slab: first.slab,
             width_mm: first.flange_width_mm,
@@ -439,44 +436,6 @@ fn rc_beam_slab_strips_in(
     Ok(strips)
 }
 
-fn rc_slab_sides(
-    model: &Model,
-    data: &sepika_core::model::ElementData,
-    b_mm: f64,
-    d_mm: f64,
-) -> Result<[Option<SlabSide>; 2], String> {
-    let [left, right] = rc_beam_slab_strips(model, data, b_mm, d_mm)?;
-    Ok([average_slab_side(left)?, average_slab_side(right)?])
-}
-
-fn slab_flanges(
-    model: &Model,
-    data: &sepika_core::model::ElementData,
-    b_mm: f64,
-    d_mm: f64,
-) -> Result<[Option<SlabFlange>; 2], String> {
-    let sides = rc_slab_sides(model, data, b_mm, d_mm)?;
-    Ok(sides.each_ref().map(|s| {
-        s.as_ref().map(|s| {
-            debug_assert!(!s.slabs.is_empty());
-            s.flange
-        })
-    }))
-}
-
-fn slab_stiffness_factor(
-    b_mm: f64,
-    d_mm: f64,
-    flanges: &[Option<SlabFlange>; 2],
-) -> Result<f64, String> {
-    let inertia = flanged_inertia(b_mm, d_mm, flanges)?;
-    let factor = inertia / (sepika_core::section_shape::rectangle_inertia_mm4(b_mm, d_mm));
-    if !factor.is_finite() || factor <= 0.0 {
-        return Err("曲げ剛性増大率が正の有限値ではありません".into());
-    }
-    Ok(factor)
-}
-
 /// 壁エレメントモデルの上下大梁の剛性倍率。
 pub const WALL_GIRDER_STIFF_FACTOR: f64 = 100.0;
 
@@ -508,18 +467,7 @@ pub(super) fn breakdown_with(
     sec: &sepika_core::model::Section,
     geom: EndGeometry,
 ) -> Result<StiffnessBreakdown, BeamPropertyError> {
-    let slab_error = |reason| format!("部材 ID {} の床板協力剛性: {reason}", data.id.0);
-    let flanges = match &sec.shape {
-        Some(SectionShape::RcBeamRect { .. }) => {
-            slab_flanges(model, data, sec.width, sec.depth).map_err(slab_error)?
-        }
-        _ => [None; 2],
-    };
-    let slab = if matches!(&sec.shape, Some(SectionShape::RcBeamRect { .. })) {
-        slab_stiffness_factor(sec.width, sec.depth, &flanges).map_err(slab_error)?
-    } else {
-        1.0
-    };
+    let slab = model.slab_attachment(data.id).map_or(1.0, |s| s.factor());
     let mut walls = matching_walls(model, geom.nodes)
         .filter(|_| data.kind == ElementKind::Beam)
         .peekable();
@@ -529,8 +477,8 @@ pub(super) fn breakdown_with(
         } else {
             1.0
         };
-    let wall_composite = composite_bending(data, model, sec, &flanges, walls)
-        .map_err(BeamPropertyError::WallSupport)?;
+    let wall_composite =
+        composite_bending(data, model, sec, slab, walls).map_err(BeamPropertyError::WallSupport)?;
     Ok(StiffnessBreakdown {
         slab,
         wall_girder,
@@ -539,7 +487,6 @@ pub(super) fn breakdown_with(
 }
 
 /// 部材の剛性算定で適用される割増し率を、モデルと要素データから求める。
-/// 床板の協力剛性が未確定のときは理由付きエラー。
 pub fn stiffness_breakdown(
     model: &Model,
     data: &sepika_core::model::ElementData,
@@ -658,7 +605,7 @@ mod averaged_thickness_safety_tests {
     use sepika_core::ids::SlabId;
 
     #[test]
-    fn side_mean_uses_support_length_and_retains_every_slab_id() {
+    fn side_mean_uses_support_length() {
         let strip = |id, span, t| RcBeamSlabStrip {
             slab: SlabId(id),
             span,
@@ -675,7 +622,7 @@ mod averaged_thickness_safety_tests {
         .unwrap()
         .unwrap();
         assert_eq!(side.flange.thickness_mm, 150.0);
-        assert_eq!(side.slabs, vec![SlabId(0), SlabId(1)]);
+
         assert_eq!(side.flange.width_mm, 440.0);
     }
 

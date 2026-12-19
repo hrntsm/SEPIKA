@@ -26,7 +26,7 @@ pub(super) fn beam_eccentricities(
     let mut pending = Vec::new();
     egui::CollapsingHeader::new("部材の端別XYZ偏心 [mm]（全体座標）")
         .id_salt(("member_eccentricities", format!("{secondary:?}"))).show(ui, |ui| {
-        ui.label(if secondary.is_some() { "小梁・間柱の偏心は表示専用です。支持先の曲げ・ねじりへの偏心効果は計算しません。" } else { "基準節点から実部材端までの移動量を入力します。0は偏心なしです。" });
+        ui.label(if secondary.is_some() { "小梁のZは床板との重複控除・嵩上げに反映します。小梁のXYと間柱のXYZは表示専用です。支持先の曲げ・ねじりへの偏心効果は計算しません。" } else { "基準節点から実部材端までの移動量を入力します。0は偏心なしです。" });
         for (member, value) in members {
             ui.push_id(member, |ui| {
                 ui.label(match member { SupportMemberId::Primary(id) => format!("主架構 ID {}", id.0), SupportMemberId::Secondary(id) => format!("二次部材 ID {}", id.0) });

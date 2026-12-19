@@ -365,3 +365,45 @@ impl EditCommand for SetMemberRcBeamLongShearCracking {
         "RC梁の長期せん断ひび割れ許容を変更"
     }
 }
+
+pub struct SetSlabAttachment {
+    setting: sepika_core::model::GirderSlabSetting,
+    index: Option<usize>,
+}
+impl SetSlabAttachment {
+    pub fn new(setting: sepika_core::model::GirderSlabSetting) -> Self {
+        Self {
+            setting,
+            index: None,
+        }
+    }
+}
+impl EditCommand for SetSlabAttachment {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let elem = self.setting.elem;
+        let setting = model.girder_slab(elem);
+        if self.setting == setting
+            || !model.is_girder(elem)
+            || self.setting.sides.is_some() && !model.is_rc_rect_girder(elem)
+        {
+            return Box::new(Noop);
+        }
+        let attrs = &mut model.girder_slabs;
+        let index = attrs.iter().position(|a| a.elem == elem);
+        if let Some(i) = index {
+            attrs.remove(i);
+        }
+        if self.setting.sides.is_some()
+            || self.setting.perimeter != sepika_core::model::PerimeterMode::Auto
+        {
+            attrs.insert(
+                self.index.or(index).unwrap_or(attrs.len()).min(attrs.len()),
+                self.setting,
+            );
+        }
+        Box::new(Self { setting, index })
+    }
+    fn label(&self) -> &str {
+        "大梁のスラブ取付きを変更"
+    }
+}

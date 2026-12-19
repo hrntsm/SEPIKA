@@ -599,6 +599,13 @@ fn slab_cooperating_rc_concentrated_spring_stops_without_tension_slab_rebar() {
     use sepika_core::ids::{FloorRegionId, SlabId};
     use sepika_core::model::{FloorRegion, Slab, SlabPlate};
     let mut model = beam_model(rc_section(), concrete_material());
+    model
+        .girder_slabs
+        .push(sepika_core::model::GirderSlabSetting {
+            elem: model.elements[0].id,
+            sides: Some(sepika_core::model::SlabAttachment::OneSide),
+            perimeter: Default::default(),
+        });
     model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
     model
         .sections
@@ -682,6 +689,7 @@ fn slab_cooperating_rc_concentrated_spring_stops_without_tension_slab_rebar() {
     model.elements.truncate(1);
     model.floor_assignment_regions.regions.clear();
     model.slabs.clear();
+    model.girder_slabs.clear();
     model.floor_regions.clear();
     assert!(ensure_nonlinear_input(&model).is_ok());
     let _behavior = crate::factory::build_nonlinear_behavior(

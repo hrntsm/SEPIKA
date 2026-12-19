@@ -1,4 +1,3 @@
-use super::stiffness_factors::SlabFlange;
 use crate::transform::LocalFrame;
 use sepika_core::geom::vec3::{add, cross, dot, scale, sub, unit};
 use sepika_core::ids::NodeId;
@@ -69,7 +68,7 @@ pub(super) fn composite_bending<'a>(
     data: &ElementData,
     model: &Model,
     beam_section: &Section,
-    flanges: &[Option<SlabFlange>; 2],
+    slab_factor: f64,
     walls: impl Iterator<Item = (&'a ElementData, WallElementGeometry, bool)>,
 ) -> Result<Option<WallGirderBending>, String> {
     let mut walls = walls
@@ -192,7 +191,7 @@ pub(super) fn composite_bending<'a>(
     }
     let axis = used_axis.expect("少なくとも一枚のRC耐震壁");
     let beam_inertia = match axis {
-        WallGirderMomentAxis::SectionY => beam_section.iy,
+        WallGirderMomentAxis::SectionY => beam_section.iy * slab_factor,
         WallGirderMomentAxis::SectionZ => beam_section.iz,
     };
     parts.push(SectionPart {
@@ -200,17 +199,6 @@ pub(super) fn composite_bending<'a>(
         centroid_mm: 0.0,
         inertia_mm4: beam_inertia,
     });
-    if axis == WallGirderMomentAxis::SectionY {
-        let direction = beam_axes.rot[1][2].signum();
-        for flange in flanges.iter().flatten() {
-            parts.push(SectionPart::rectangular(
-                flange.width_mm,
-                flange.thickness_mm,
-                direction * (beam_section.depth - flange.thickness_mm) / 2.0,
-                1.0,
-            ));
-        }
-    }
     let area_mm2: f64 = parts.iter().map(|p| p.area_mm2).sum();
     let centroid_mm = parts
         .iter()

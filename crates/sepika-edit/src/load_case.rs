@@ -245,7 +245,7 @@ impl EditCommand for SetCombinationDisplayOnly {
         })
     }
 
-    fn affects_calculation(&self) -> bool {
+    fn affects_calculation(&self, _model: &sepika_core::model::Model) -> bool {
         false
     }
 

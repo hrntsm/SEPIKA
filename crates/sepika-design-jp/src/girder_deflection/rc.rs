@@ -127,19 +127,21 @@ impl<'a> RcDeflectionLoads<'a> {
             )));
         }
         let inertia_mm4 = rc_girder_gross_inertia(model, member, b, d).map_err(Calculation)?;
-        if (beam.iz / inertia_mm4 - 1.0).abs() > 1e-12 {
+        let analysis_inertia_mm4 = sepika_core::section_shape::rectangle_inertia_mm4(b, d)
+            * model.slab_attachment(member.id).map_or(1., |s| s.factor());
+        if !beam.iz.is_finite() || (beam.iz / analysis_inertia_mm4 - 1.0).abs() > 1e-12 {
             return Err(Calculation(
-                "解析の強軸曲げ剛性と梁・床板の全断面曲げ剛性が一致しません".into(),
+                "解析の強軸曲げ剛性が梁単体とスラブ取付きの指定から求めた値と一致しません".into(),
             ));
         }
-        let ei_n_mm2 = beam.e * beam.iz;
+        let ei_n_mm2 = beam.e * inertia_mm4;
         let ga_n = beam.g * beam.as_y;
         if ![ei_n_mm2, ga_n]
             .into_iter()
             .all(|value| value.is_finite() && value > 0.0)
         {
             return Err(Calculation(
-                "解析の曲げ剛性EIと有効せん断剛性GAを確認できません".into(),
+                "全断面の曲げ剛性EIと有効せん断剛性GAを確認できません".into(),
             ));
         }
         let loads = self

@@ -1644,6 +1644,7 @@ mod tests {
                 [0.0, 500.0, 0.0],
             ],
             extent_mm: 500.0,
+            span: [0., 1.],
         };
         let all = FrameFilter::default();
         assert!(perimeter_visible_on_frame(&perimeter, all));

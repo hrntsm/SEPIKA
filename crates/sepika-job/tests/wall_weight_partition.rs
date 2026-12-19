@@ -1371,8 +1371,23 @@ fn enclosed_partial_beam_spans_and_midspan_posts_support_all_dl_modes() {
             let LoadTarget::Span { t, .. } = load.target else {
                 panic!("支持梁の部分区間")
             };
-            close(t[0], 1.0 / 6.0);
-            close(t[1], 5.0 / 6.0);
+            if mode == WallDlSupport::HeightMidpoint && load.elem == ElemId(2) {
+                assert!(t[0] >= 1. / 6. - 1e-8 && t[1] <= 5. / 6. + 1e-8);
+                let LoadShape::Uniform { w } = load.shape else {
+                    panic!("梁区間DL")
+                };
+                close(
+                    w,
+                    if (t[0] - 1. / 3.).abs() < 1e-8 {
+                        2.4
+                    } else {
+                        7.2
+                    },
+                );
+            } else {
+                close(t[0], 1. / 6.);
+                close(t[1], 5. / 6.);
+            }
             let LoadShape::Uniform { w } = load.shape else {
                 panic!("梁区間DL")
             };
@@ -1381,7 +1396,7 @@ fn enclosed_partial_beam_spans_and_midspan_posts_support_all_dl_modes() {
             } else {
                 assert_eq!(load.elem, ElemId(2));
                 1
-            }] += w * 4000.0;
+            }] += w * (t[1] - t[0]) * 6000.0;
         }
         close(actual[0], lower);
         close(actual[1], upper);
@@ -1506,7 +1521,12 @@ fn nonrectangular_slits_require_every_specified_role_but_preserve_resolved_beams
         let mut selected = model.clone();
         selected.wall_plates[0].self_weight_shares.clear();
         selected.wall_plates[0].dl_support = Some(mode);
-        assert!(compute_gravity_auto_load_cases(&selected).is_ok());
+        let result = compute_gravity_auto_load_cases(&selected);
+        if mode == WallDlSupport::HeightMidpoint {
+            assert!(result.err().unwrap().to_string().contains("鉛直投影"));
+        } else {
+            assert!(result.is_ok());
+        }
         bands(&selected, &[0.0, 27000.0, 23400.0, 0.0]);
     }
     let mut one_vertical = model.clone();

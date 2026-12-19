@@ -768,3 +768,6 @@ fn 例題の階別耐力内訳から群種別と構造特性係数の差を区�
         assert_eq!(ds_rc(GroupType::A, 0., reference), 0.30);
     }
 }
+
+#[path = "building_editor/cmq.rs"]
+mod cmq;

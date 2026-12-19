@@ -954,7 +954,7 @@ fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
     ui.add_space(4.0);
     ui.colored_label(
         crate::theme::UI_MUTED,
-        "「スラブ単独」は RC 矩形梁のスラブ協力幅だけを考慮した強軸曲げの倍率です。\
+        "「スラブ単独」は 矩形RC大梁のスラブ取付き指定による強軸曲げの倍率です。\
          「実効 I」は表示した曲げ軸について解析に用いる値です。\
          壁上下梁の一体断面では、壁面内の曲げ軸を表示します。",
     );

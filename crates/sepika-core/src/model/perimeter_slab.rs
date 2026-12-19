@@ -7,10 +7,13 @@ pub struct PerimeterSlab {
     pub story: StoryId,
     pub boundary: [[f64; 3]; 4],
     pub extent_mm: f64,
+    /// 大梁 i 端からの材軸区間（全長比、昇順）。
+    pub span: [f64; 2],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PerimeterSlabError {
+    InvalidBoundary(ElemId),
     MissingBeamSection(ElemId),
     MissingColumn { beam: ElemId, node: NodeId },
     MissingColumnUse { beam: ElemId, node: NodeId },
@@ -21,6 +24,11 @@ pub enum PerimeterSlabError {
 impl std::fmt::Display for PerimeterSlabError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::InvalidBoundary(id) => write!(
+                f,
+                "外周スラブの大梁 {} の床板割当が未設定または不正です",
+                id.0
+            ),
             Self::MissingBeamSection(id) => {
                 write!(f, "外周スラブの大梁 {} の断面が未解決です", id.0)
             }
@@ -29,7 +37,7 @@ impl std::fmt::Display for PerimeterSlabError {
             }
             Self::MissingColumnUse { beam, node } => write!(
                 f,
-                "外周スラブの支持部材 {}: 下向きの線材（節点 {}）の柱用途を確認できません",
+                "外周スラブの支持部材 {}: 鉛直の線材（節点 {}）の柱用途を確認できません",
                 beam.0, node.0
             ),
             Self::EccentricColumn { beam, column } => write!(
@@ -54,11 +62,17 @@ fn column_dimension(
     node: NodeId,
     story: StoryId,
 ) -> Result<f64, PerimeterSlabError> {
-    let bottom = model
-        .layers()
-        .into_iter()
+    let layers = model.layers();
+    let (target, direction) = layers
+        .iter()
         .find(|layer| layer.top == story)
-        .map(|layer| layer.bottom_sl_mm)
+        .map(|l| (l.bottom_sl_mm, -1.))
+        .or_else(|| {
+            layers
+                .first()
+                .filter(|l| l.bottom == story)
+                .map(|l| (l.top_sl_mm, 1.))
+        })
         .ok_or(PerimeterSlabError::MissingColumn {
             beam: beam.id,
             node,
@@ -75,10 +89,10 @@ fn column_dimension(
                 node,
             })?
             .coord[2];
-        if current != node && (current_z - bottom).abs() <= crate::model::DIAPHRAGM_LEVEL_TOL_MM {
+        if current != node && (current_z - target).abs() <= crate::model::DIAPHRAGM_LEVEL_TOL_MM {
             break;
         }
-        let mut lower: Vec<_> = model
+        let mut adjacent: Vec<_> = model
             .elements
             .iter()
             .enumerate()
@@ -97,33 +111,34 @@ fn column_dimension(
                     model.nodes.get(current.index())?,
                     model.nodes.get(other.index())?,
                 );
-                (crate::geom::is_vertical_axis(a.coord, b.coord) && b.coord[2] < current_z - 1e-9)
+                (crate::geom::is_vertical_axis(a.coord, b.coord)
+                    && (b.coord[2] - current_z) * direction > 1e-9)
                     .then_some((index, other))
             })
             .collect();
-        if !lower.is_empty() {
-            lower.retain(|(i, _)| {
+        if !adjacent.is_empty() {
+            adjacent.retain(|(i, _)| {
                 model
                     .element_section(&model.elements[*i])
                     .is_some_and(|s| s.require_use(FrameSectionUse::Column).is_ok())
             });
-            if lower.is_empty() {
+            if adjacent.is_empty() {
                 return Err(PerimeterSlabError::MissingColumnUse {
                     beam: beam.id,
                     node: current,
                 });
             }
         }
-        if lower.len() != 1 || !visited.insert(lower[0].1) {
+        if adjacent.len() != 1 || !visited.insert(adjacent[0].1) {
             return Err(PerimeterSlabError::MissingColumn {
                 beam: beam.id,
                 node,
             });
         }
         if column_index.is_none() {
-            column_index = Some(lower[0].0);
+            column_index = Some(adjacent[0].0);
         }
-        current = lower[0].1;
+        current = adjacent[0].1;
     }
     let column = &model.elements[column_index.ok_or(PerimeterSlabError::MissingColumn {
         beam: beam.id,
@@ -135,7 +150,13 @@ fn column_dimension(
             column: column.id,
         });
     }
-    let section = model.element_section(column).expect("検証済みの柱断面");
+    let section =
+        model
+            .member_section_at_node(column, node)
+            .ok_or(PerimeterSlabError::MissingColumnUse {
+                beam: beam.id,
+                node,
+            })?;
     let ref_vec = [
         column.local_axis.ref_vector[0],
         column.local_axis.ref_vector[1],
@@ -203,6 +224,68 @@ pub fn perimeter_slabs_for_load(
     perimeter_slabs_matching(model, |load| load.intensity(purpose) != 0.0)
 }
 
+fn exterior_intervals(
+    model: &Model,
+    beam: &ElementData,
+) -> Result<Vec<([f64; 2], usize)>, PerimeterSlabError> {
+    let support = SupportMemberId::Primary(beam.id);
+    let invalid = || PerimeterSlabError::InvalidBoundary(beam.id);
+    let mut intervals = Vec::new();
+    let mut cuts = Vec::new();
+    for region in &model.floor_assignment_regions.regions {
+        for edge in region.boundary.iter().filter(|e| e.support == support) {
+            match region.assignment {
+                PlateAssignment::NoPlate => continue,
+                PlateAssignment::Unset => return Err(invalid()),
+                PlateAssignment::Plate(id) => {
+                    model.slab(id).ok_or_else(invalid)?;
+                }
+            }
+            let pts = model
+                .assignment_region_boundary_coords(&region.boundary)
+                .ok_or_else(invalid)?;
+            let area = pts
+                .iter()
+                .zip(pts.iter().cycle().skip(1))
+                .map(|(p, q)| p[0] * q[1] - q[0] * p[1])
+                .sum::<f64>();
+            let [u, v] = edge.span;
+            if !area.is_finite()
+                || area == 0.
+                || u == v
+                || ![u, v].iter().all(|t| (0.0..=1.0).contains(t))
+            {
+                return Err(invalid());
+            }
+            intervals.push((u.min(v), u.max(v), usize::from((v - u) * area < 0.)));
+            cuts.extend([u, v]);
+        }
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let mut exterior: Vec<([f64; 2], usize)> = Vec::new();
+    for part in cuts.windows(2) {
+        let [lo, hi] = [part[0], part[1]];
+        let mut present = [false; 2];
+        for &(x, y, side) in &intervals {
+            if x < hi && y > lo && std::mem::replace(&mut present[side], true) {
+                return Err(invalid());
+            }
+        }
+        if present[0] == present[1] {
+            continue;
+        }
+        let side = usize::from(present[1]);
+        if let Some((prev, k)) = exterior.last_mut() {
+            if *k == side && prev[1] == lo {
+                prev[1] = hi;
+                continue;
+            }
+        }
+        exterior.push(([lo, hi], side));
+    }
+    Ok(exterior)
+}
 fn perimeter_slabs_matching(
     model: &Model,
     includes: impl Fn(&StandardFloorLoad) -> bool,
@@ -230,82 +313,55 @@ fn perimeter_slabs_matching(
         if !story.standard_floor_load.as_ref().is_some_and(&includes) {
             continue;
         }
-        let edges: Vec<_> = model
-            .floor_regions
-            .iter()
-            .filter_map(|r| {
-                if r.slab_ids.is_empty() && r.secondary_beams.is_empty() {
-                    return None;
-                }
-                let pos = r
-                    .boundary
-                    .iter()
-                    .enumerate()
-                    .find(|(_, n)| **n == beam.nodes[0]);
-                if let Some((i, _)) = pos {
-                    let next = r.boundary[(i + 1) % r.boundary.len()];
-                    if next == beam.nodes[1] {
-                        return Some((r, [beam.nodes[0], beam.nodes[1]]));
-                    }
-                }
-                let pos = r
-                    .boundary
-                    .iter()
-                    .enumerate()
-                    .find(|(_, n)| **n == beam.nodes[1]);
-                if let Some((i, _)) = pos {
-                    let next = r.boundary[(i + 1) % r.boundary.len()];
-                    if next == beam.nodes[0] {
-                        return Some((r, [beam.nodes[1], beam.nodes[0]]));
-                    }
-                }
-                None
-            })
-            .collect();
-        if edges.len() != 1 {
+        let exterior = match model.girder_slab(beam.id).perimeter {
+            PerimeterMode::Off => continue,
+            PerimeterMode::FullRight => vec![([0., 1.], 0)],
+            PerimeterMode::FullLeft => vec![([0., 1.], 1)],
+            PerimeterMode::Auto => exterior_intervals(model, beam)?,
+        };
+        let invalid = || PerimeterSlabError::InvalidBoundary(beam.id);
+        if exterior.is_empty() {
             continue;
         }
         if model.element_section(beam).is_none() {
             return Err(PerimeterSlabError::MissingBeamSection(beam.id));
         }
-        let extent = (column_dimension(model, beam, beam.nodes[0], story.id)?
-            + column_dimension(model, beam, beam.nodes[1], story.id)?)
-            / 4.0;
-        let edge = edges[0].1;
-        let p0 = model
-            .nodes
-            .get(edge[0].index())
-            .ok_or(PerimeterSlabError::MissingColumn {
+        let dimension = |node| column_dimension(model, beam, node, story.id);
+        let free = |node| {
+            !model.elements.iter().any(|other| {
+                other.id != beam.id
+                    && other.kind == ElementKind::Beam
+                    && other.nodes.contains(&node)
+            })
+        };
+        let extent = match (dimension(beam.nodes[0]), dimension(beam.nodes[1])) {
+            (Ok(a), Ok(b)) => (a + b) / 4.,
+            (Ok(a), Err(PerimeterSlabError::MissingColumn { node, .. }))
+            | (Err(PerimeterSlabError::MissingColumn { node, .. }), Ok(a))
+                if free(node) =>
+            {
+                a / 2.
+            }
+            (Err(err), _) | (_, Err(err)) => return Err(err),
+        };
+        for (span, side) in exterior {
+            let [p0, p1] = [span[side], span[1 - side]].map(|t| crate::geom::vec3::lerp(a, b, t));
+            let dx = p1[0] - p0[0];
+            let dy = p1[1] - p0[1];
+            let len = dx.hypot(dy);
+            if len <= f64::EPSILON {
+                return Err(invalid());
+            }
+            let n = [dy / len, -dx / len];
+            let outside = |p: [f64; 3]| [p[0] + n[0] * extent, p[1] + n[1] * extent, p[2]];
+            result.push(PerimeterSlab {
                 beam: beam.id,
-                node: edge[0],
-            })?
-            .coord;
-        let p1 = model
-            .nodes
-            .get(edge[1].index())
-            .ok_or(PerimeterSlabError::MissingColumn {
-                beam: beam.id,
-                node: edge[1],
-            })?
-            .coord;
-        let dx = p1[0] - p0[0];
-        let dy = p1[1] - p0[1];
-        let len = (dx * dx + dy * dy).sqrt();
-        if len <= f64::EPSILON {
-            continue;
+                story: story.id,
+                boundary: [p0, p1, outside(p1), outside(p0)],
+                extent_mm: extent,
+                span,
+            });
         }
-        let n = [dy / len, -dx / len];
-        result.push(PerimeterSlab {
-            beam: beam.id,
-            story: story.id,
-            boundary: [
-                p0,
-                p1,
-                [p1[0] + n[0] * extent, p1[1] + n[1] * extent, p1[2]],
-                [p0[0] + n[0] * extent, p0[1] + n[1] * extent, p0[2]],
-            ],
-            extent_mm: extent,
-        });
     }
     Ok(result)
 }
@@ -384,12 +440,22 @@ mod tests {
             element(1, [0, 4], SectionId(1), [1.0, 0.0, 0.0]),
             element(2, [1, 5], SectionId(2), [1.0, 0.0, 0.0]),
         ];
-        let mut region = FloorRegion::new(
-            FloorRegionId(0),
-            vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-        );
-        region.slab_ids.push(SlabId(0));
-        model.floor_regions.push(region);
+        for (i, ends) in [[1, 2], [2, 3], [3, 0]].into_iter().enumerate() {
+            let mut e = model.elements[0].clone();
+            e.id = ElemId((3 + i) as u32);
+            e.nodes = ends.map(NodeId).into_iter().collect();
+            model.elements.push(e);
+        }
+        model.add_enclosed_slab_from_nodes(&[0, 1, 2, 3].map(NodeId), Default::default());
+        model.nodes.push(node(6, [6000., 4000., 0.]));
+        model.nodes.push(node(7, [0., 4000., 0.]));
+        model
+            .elements
+            .push(element(6, [2, 6], SectionId(1), [1., 0., 0.]));
+        model
+            .elements
+            .push(element(7, [3, 7], SectionId(1), [1., 0., 0.]));
+
         model.stories.insert(
             0,
             Story::new(StoryId(0), "基部".into(), Some(0.0), Some(0.0)),
@@ -405,7 +471,7 @@ mod tests {
             ..Story::new(StoryId(1), "1F".into(), Some(3000.0), Some(0.0))
         });
         let slabs = perimeter_slabs(&model).unwrap();
-        assert_eq!(slabs.len(), 1);
+        assert_eq!(slabs.len(), 4);
         assert_eq!(slabs[0].extent_mm, 300.0);
         let standard = model.stories[1].standard_floor_load.unwrap();
         assert_eq!(standard.intensity(None), 0.005);

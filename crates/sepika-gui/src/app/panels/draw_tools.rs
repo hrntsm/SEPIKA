@@ -476,6 +476,11 @@ impl App {
             );
             ui.selectable_value(
                 &mut self.ui.scoped.slab_draft.method,
+                DistributionMethod::TwoWayGrid,
+                "二方向（100 mm分割）",
+            );
+            ui.selectable_value(
+                &mut self.ui.scoped.slab_draft.method,
                 DistributionMethod::OneWay,
                 "一方向",
             );

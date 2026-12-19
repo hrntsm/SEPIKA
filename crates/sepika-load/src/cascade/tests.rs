@@ -1623,3 +1623,24 @@ fn secondary_high_density_design_guard_does_not_block_physical_cascade() {
         assert!(solve_with_basis(&model, |_| 0.0, true, SelfWeightBasis::MassEquiv).is_ok());
     }
 }
+
+#[test]
+fn 小梁上の部分線重量を指定区間の重心に応じて両端に渡す() {
+    let mut model = face_model(4000., [400.; 2]);
+    let id = SecondaryMemberId(10);
+    let before = solve(&model, |_| 0., true).unwrap().members[&id].reactions;
+    model
+        .secondary_line_weights
+        .push(sepika_core::model::SecondaryLineWeight {
+            member: id,
+            name: "壁".into(),
+            start_mm: 1000.,
+            end_mm: Some(2000.),
+            weight_n_per_mm: 4.,
+        });
+    let after = solve(&model, |_| 0., true).unwrap().members[&id].reactions;
+    assert!((after[0] - before[0] - 2500.).abs() < 1e-8);
+    assert!((after[1] - before[1] - 1500.).abs() < 1e-8);
+    model.secondary_line_weights[0].end_mm = Some(4001.);
+    assert!(solve(&model, |_| 0., true).is_err());
+}

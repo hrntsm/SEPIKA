@@ -711,7 +711,7 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
             None => "任意辺負担率",
             Some(WallDlSupport::LowerBeam) => "下梁全量",
             Some(WallDlSupport::UpperBeam) => "上梁全量",
-            Some(WallDlSupport::HeightMidpoint) => "高さ中央の実体積切断",
+            Some(WallDlSupport::HeightMidpoint) => "階高中央・開口位置反映",
         })
         .show_ui(ui, |ui| {
             let mode = &mut app.ui.scoped.wall_plate_draft.dl_support;
@@ -721,7 +721,7 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
             ui.selectable_value(
                 mode,
                 Some(WallDlSupport::HeightMidpoint),
-                "高さ中央の実体積切断",
+                "階高中央・開口位置反映",
             );
         });
     if app.ui.scoped.wall_plate_draft.dl_support.is_some() {

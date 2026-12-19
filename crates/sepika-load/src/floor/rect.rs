@@ -42,6 +42,7 @@ pub(crate) fn distribute_rect(
     loads: &mut Vec<BeamLoad>,
 ) -> Result<(), FloorDistributionError> {
     match slab.method() {
+        DistributionMethod::TwoWayGrid => distribute_grid(lx, ly, w, loads)?,
         DistributionMethod::TriTrapezoid => {
             let is_square = (lx - ly).abs() < 1e-6;
             if is_square {
@@ -152,4 +153,99 @@ pub(crate) fn distribute_one_way_dir(
         );
     }
     Ok(())
+}
+
+// 同じ辺の同じ位置へ落ちる格子点は合算してから支持部材へ渡す。
+fn distribute_grid(
+    lx: f64,
+    ly: f64,
+    w: f64,
+    loads: &mut Vec<BeamLoad>,
+) -> Result<(), FloorDistributionError> {
+    use sepika_core::model::MemberLoadKind;
+    let nx = (lx / 100.).ceil() as usize;
+    let ny = (ly / 100.).ceil() as usize;
+    let dx = lx / nx as f64;
+    let dy = ly / ny as f64;
+    let tol = 64. * f64::EPSILON * lx.max(ly);
+    for (edge, (n, m, step, depth, len)) in [
+        (nx, ny, dx, dy, lx),
+        (ny, nx, dy, dx, ly),
+        (nx, ny, dx, dy, lx),
+        (ny, nx, dy, dx, ly),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        loads.try_reserve(n).map_err(|_| {
+            FloorDistributionError::InvalidBoundary("矩形床の分割数が過大です".into())
+        })?;
+        for i in 0..n {
+            let x = (i as f64 + 0.5) * step;
+            let limit = x.min(len - x);
+            // 正対辺より近い行のうち隣辺よりも近い行数と、等距離の境界行を分ける。
+            let full = (((limit - tol) / depth - 0.5).ceil() as usize).min(m / 2);
+            let mut count = full as f64;
+            if full < m.div_ceil(2) {
+                let dist = (full as f64 + 0.5) * depth;
+                if dist <= limit + tol {
+                    let ties = 1
+                        + usize::from(full == m - 1 - full)
+                        + usize::from((dist - x).abs() <= tol)
+                        + usize::from((dist - (len - x)).abs() <= tol);
+                    count += 1. / ties as f64;
+                }
+            }
+            if count == 0. {
+                continue;
+            }
+            let p = w * dx * dy * count;
+            let (c_i, c_j) = super::fixed_end_moments(&MemberLoadKind::Point { a: x, p }, len);
+            let q_i = (p * (len - x) + c_i + c_j) / len;
+            push_edge(
+                loads,
+                edge,
+                LoadShape::Point { p, x },
+                super::Cmq {
+                    c_i,
+                    c_j,
+                    q_i,
+                    q_j: p - q_i,
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::*;
+    #[test]
+    fn 正方形一マスは四辺に等分し各辺の中央に載せる() {
+        let mut loads = Vec::new();
+        distribute_grid(100., 100., 0.004, &mut loads).unwrap();
+        assert_eq!(loads.len(), 4);
+        for load in loads {
+            assert!(matches!(load.shape, LoadShape::Point { p: 10., x: 50. }));
+        }
+    }
+    #[test]
+    fn 長辺の三等分で両隅を三等分し中央を二辺に配る() {
+        let mut loads = Vec::new();
+        distribute_grid(300., 100., 0.004, &mut loads).unwrap();
+        let mut points: Vec<_> = loads
+            .iter()
+            .map(|l| match l.shape {
+                LoadShape::Point { p, x } => (x, p),
+                _ => panic!(),
+            })
+            .collect();
+        points.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        assert_eq!(points.len(), 8);
+        for (i, (_, p)) in points.iter().enumerate() {
+            let expected = if i == 4 || i == 5 { 20. } else { 40. / 3. };
+            assert!((p - expected).abs() < 1e-10);
+        }
+    }
 }
