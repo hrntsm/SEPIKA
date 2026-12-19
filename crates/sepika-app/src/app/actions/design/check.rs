@@ -141,9 +141,7 @@ impl App {
         &self,
         id: sepika_core::ids::LoadCaseId,
     ) -> Result<&StaticOnce, String> {
-        let key = self
-            .standard_lateral_case(id)
-            .unwrap_or(StaticCaseKey::User(id));
+        let key = self.static_case_key(id);
         self.require_result_input(ResultInputKey::Static(key))?;
         self.core
             .scoped
@@ -229,9 +227,7 @@ impl App {
                 cases.push((id, response));
                 continue;
             }
-            let case = self
-                .standard_lateral_case(id)
-                .unwrap_or(StaticCaseKey::User(id));
+            let case = self.static_case_key(id);
             let input_key = ResultInputKey::Static(case);
             verify(&input_key).map_err(|reason| format!("荷重ケース {}: {reason}", id.0))?;
             let response = self

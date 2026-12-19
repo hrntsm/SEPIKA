@@ -1,7 +1,9 @@
 //! 線形静的解析（荷重ケース・組合せ・一括・地震静的）と結果の表示切替。
 
 use super::*;
-use sepika_job::static_analysis::{compute_static_all, CombinationJob, StaticFailure};
+use sepika_job::static_analysis::{
+    available_combination_terms, compute_static_all, CombinationJob, StaticFailure,
+};
 
 fn store_combination(
     bundle: &mut ResultsBundle,
@@ -31,17 +33,16 @@ fn store_combination(
 }
 
 impl App {
+    pub(super) fn static_case_key(&self, id: LoadCaseId) -> StaticCaseKey {
+        self.standard_lateral_case(id)
+            .unwrap_or(StaticCaseKey::User(id))
+    }
+
     pub(in crate::app) fn static_terms<'a>(
         &'a self,
         terms: &'a [(LoadCaseId, f64)],
     ) -> impl Iterator<Item = (StaticCaseKey, f64)> + 'a {
-        terms.iter().map(|&(id, k)| {
-            (
-                self.standard_lateral_case(id)
-                    .unwrap_or(StaticCaseKey::User(id)),
-                k,
-            )
-        })
+        terms.iter().map(|&(id, k)| (self.static_case_key(id), k))
     }
 
     fn static_input(
@@ -86,22 +87,16 @@ impl App {
         let mut rows = Vec::new();
         for combo in &model.combinations {
             let id = combo.id;
-            if sepika_core::load_combo::combination(model, id).is_err()
-                || sepika_job::static_analysis::empty_lateral_case_in_combo(model, combo).is_some()
-            {
-                continue;
-            }
-            let Ok(terms) =
-                sepika_core::load_combo::effective_combination_terms(combo, &model.load_cases)
-            else {
+            let Ok(terms) = available_combination_terms(model, id, |case| {
+                available.contains(&self.static_case_key(case))
+            }) else {
                 continue;
             };
-            let terms: Vec<_> = self.static_terms(&terms).collect();
-            if !terms.iter().all(|(key, _)| available.contains(key)) {
-                continue;
-            }
             let input = self.static_input(ResultInputKey::Combo(id), &mut inputs);
-            rows.push((StoredCombination::new(id, terms), input));
+            rows.push((
+                StoredCombination::new(id, self.static_terms(&terms).collect()),
+                input,
+            ));
         }
         let excluded = bundle
             .combos
@@ -149,9 +144,7 @@ impl App {
             self.invalidate_static_cases(&[lc]);
             return;
         }
-        let key = self
-            .standard_lateral_case(lc)
-            .unwrap_or(StaticCaseKey::User(lc));
+        let key = self.static_case_key(lc);
         let res = sepika_job::compute::compute_linear_static(self.core.model.clone(), lc)
             .map_err(|e| e.to_string());
         self.apply_static_case_result(key, res);
@@ -225,9 +218,7 @@ impl App {
             return;
         }
         let model = self.core.model.clone();
-        let key = self
-            .standard_lateral_case(lc)
-            .unwrap_or(StaticCaseKey::User(lc));
+        let key = self.static_case_key(lc);
         self.spawn_analysis_job(AnalysisJobKind::LinearStatic, move || {
             JobResult::StaticCase {
                 key,
@@ -478,9 +469,7 @@ impl App {
             .cases
             .into_iter()
             .map(|(id, res)| {
-                let key = self
-                    .standard_lateral_case(id)
-                    .unwrap_or(StaticCaseKey::User(id));
+                let key = self.static_case_key(id);
                 (
                     key,
                     self.static_input(ResultInputKey::Static(key), &mut inputs),
@@ -802,6 +791,38 @@ impl App {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn edited_combination_requires_each_case_even_when_its_factors_cancel() {
+        let mut app = App::default();
+        app.load_model(crate::sample::portal_frame());
+        let first = LoadCaseId(0);
+        let second = LoadCaseId(1);
+        app.core.model.load_cases[1].kind = sepika_core::model::LoadCaseKind::Other;
+        let id = sepika_core::ids::LoadCombinationId(0);
+        app.core.model.combinations = vec![sepika_core::model::LoadCombination {
+            id,
+            display_only: false,
+            name: "荷重項の追加".into(),
+            terms: vec![(first, 1.0)],
+        }];
+        app.run_combination(0);
+        assert_eq!(app.core.scoped.results.as_ref().unwrap().statics.len(), 1);
+        app.core.model.combinations[0]
+            .terms
+            .extend([(second, 1.0), (second, -1.0)]);
+        assert!(app.refresh_edited_combinations());
+        assert!(app.core.scoped.results.as_ref().unwrap().combos.is_empty());
+        app.run_static_all();
+        let bundle = app.core.scoped.results.as_ref().unwrap();
+        assert_eq!(
+            bundle.recorded_combination(id).unwrap().1.terms,
+            [
+                (StaticCaseKey::User(first), 1.0),
+                (StaticCaseKey::User(second), 0.0),
+            ]
+        );
+    }
 
     #[test]
     fn empty_combination_has_zero_displacement_without_a_case_response() {
