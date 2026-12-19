@@ -126,7 +126,7 @@ fn precheck_reports_unresolved_independent_beam_endpoints() {
 }
 
 #[test]
-fn multistage_secondary_display_offsets_leave_transfer_weight_and_design_unchanged() {
+fn 多段小梁の水平偏心では伝達と検定を変えず鉛直偏心は重量入力に残す() {
     let mut model = fixture::model();
     model.unassigned_beams.push(SecondaryMember {
         id: SecondaryMemberId(1),
@@ -184,27 +184,36 @@ fn multistage_secondary_display_offsets_leave_transfer_weight_and_design_unchang
         let baseline_input = model.calculation_model();
         let baseline_weight_input =
             sepika_job::weight_preparation::weight_input_key(&model, model.mass_method);
-        for sm in &mut model.unassigned_beams {
-            sm.end_offsets_mm = [[100.0, 200.0, 300.0], [-400.0, 500.0, -600.0]];
+        for [zi, zj] in [[0., 0.], [300., -600.]] {
+            for sm in &mut model.unassigned_beams {
+                sm.end_offsets_mm = [[100., 200., zi], [-400., 500., zj]];
+            }
+            let input = model.calculation_model();
+            let weight_input =
+                sepika_job::weight_preparation::weight_input_key(&model, model.mass_method);
+            assert_eq!(
+                input.unassigned_beams[0].end_offsets_mm,
+                [[0., 0., zi], [0., 0., zj]]
+            );
+            if zi == 0. {
+                assert!(input.eq_ignoring_dofmap(&baseline_input));
+                assert_eq!(weight_input, baseline_weight_input);
+            } else {
+                assert_ne!(weight_input, baseline_weight_input);
+            }
+            // 床板のないモデルではZ偏心を変えても嵩上げ・重複控除は発生しない。
+            let transfer = sepika_load::cascade::solve(&model, |_| 0.003, true).unwrap();
+            assert_eq!(baseline_transfer.members.len(), transfer.members.len());
+            for (id, expected) in &baseline_transfer.members {
+                let actual = &transfer.members[id];
+                assert_eq!(actual.end_points, expected.end_points);
+                assert_eq!(actual.span, expected.span);
+                assert_eq!(actual.reactions, expected.reactions);
+                assert_eq!(actual.supports, expected.supports);
+                assert_eq!(actual.member_loads, expected.member_loads);
+            }
+            assert_eq!(baseline_design, design(&model, &transfer));
         }
-        let transfer = sepika_load::cascade::solve(&model, |_| 0.003, true).unwrap();
-        assert_eq!(baseline_transfer.members.len(), transfer.members.len());
-        for (id, expected) in &baseline_transfer.members {
-            let actual = &transfer.members[id];
-            assert_eq!(actual.end_points, expected.end_points);
-            assert_eq!(actual.span, expected.span);
-            assert_eq!(actual.reactions, expected.reactions);
-            assert_eq!(actual.supports, expected.supports);
-            assert_eq!(actual.member_loads, expected.member_loads);
-        }
-        assert_eq!(baseline_design, design(&model, &transfer));
-        assert!(model
-            .calculation_model()
-            .eq_ignoring_dofmap(&baseline_input));
-        assert_eq!(
-            sepika_job::weight_preparation::weight_input_key(&model, model.mass_method),
-            baseline_weight_input
-        );
         for sm in &mut model.unassigned_beams {
             sm.end_offsets_mm = [[0.0; 3]; 2];
         }

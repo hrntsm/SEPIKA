@@ -609,6 +609,10 @@ fn 上端の揃ったrc小梁は床板厚だけ控除し下げた場合は控除
         transfer.members[&id].reactions
     };
     // 300×500、内法4650、床厚150。梁上端と床板下面を揃えた場合との比較。
+    use sepika_job::{prepare::prepare_model, weight_preparation::weights_are_current};
+    let settings = AnalysisSettings::default();
+    prepare_model(&mut model, &settings, None, true).unwrap();
+    assert!(weights_are_current(&model, settings.mass_method));
     let aligned = reactions(&model);
     assert!((aligned[0] - 5859.).abs() < 1e-6);
     assert!((aligned[1] - 5859.).abs() < 1e-6);
@@ -619,7 +623,10 @@ fn 上端の揃ったrc小梁は床板厚だけ控除し下げた場合は控除
         .chain(&mut model.unassigned_beams)
         .find(|m| m.id == id)
         .unwrap();
-    member.end_offsets_mm = [[200., -300., -50.]; 2];
+    member.end_offsets_mm = [[0., 0., -50.]; 2];
+    assert!(!weights_are_current(&model, settings.mass_method));
+    prepare_model(&mut model, &settings, None, false).unwrap();
+    assert!(weights_are_current(&model, settings.mass_method));
     let lowered = reactions(&model);
     assert!((lowered[0] - 8370.).abs() < 1e-6);
     assert!((lowered[1] - 8370.).abs() < 1e-6);
