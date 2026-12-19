@@ -53,7 +53,6 @@ fn stored_run(app: &mut App) -> &mut PushoverResult {
 }
 
 fn pushed(mut model: Model) -> App {
-    // 梁は、増分載荷方向の変位を独立した柱だけで制御する。
     model.nodes[1].restraint.set_fixed(Dof::Ux);
     let mut app = solve_beam_model(model);
     app.generate_stories_action();

@@ -440,12 +440,6 @@ mod tests {
         assert_eq!(attr.slit.beam_face, [false, true]);
     }
 
-    /// `Model::wall_plate_becomes_element` の答えと、実際に要素が生成されたかが
-    /// 一致することを固定する。
-    ///
-    /// 3D ビューの壁版描画とモデルタブ「壁版」の「解析要素」列は、展開を走らせずに
-    /// このメソッドだけで「要素になるか」を決める。判定が実際の生成と乖離すると、
-    /// 要素としても壁版としても描かれない壁版が生まれる（＝入力したのに図に出ない）。
     #[test]
     fn test_becomes_element_agrees_with_generated_elements() {
         let mut m = base_model();
@@ -530,9 +524,6 @@ mod tests {
         assert!(expanded.wall_attrs.is_empty());
     }
 
-    /// 壁展開モデルへ再度 `expand_wall_elements` を適用しようとすると、
-    /// 壁の自重・剛性が二重計上されるため `debug_assert!` で止める
-    /// （モジュール doc「二重展開しないこと」参照）。
     #[test]
     #[should_panic(expected = "壁展開モデルを再度展開しようとしていないか")]
     #[cfg(debug_assertions)]
@@ -572,9 +563,6 @@ mod tests {
         assert!(index.is_empty());
     }
 
-    /// 壁領域の境界が 5 節点（大梁が中間節点で分割された等）なら、壁版が同じ
-    /// 輪郭でも壁エレメントは作れない。剛梁が四隅しか結ばず、中間節点が壁に
-    /// めり込む向きへ動けてしまうため、定式化の前提が崩れる。
     #[test]
     fn test_skips_non_quad_boundary() {
         let mut m = base_model();
@@ -601,7 +589,6 @@ mod tests {
             .all(|e| e.kind != ElementKind::Wall));
     }
 
-    /// 生成した `ElemId` は既存要素の最大 ID より後ろへ付与し、衝突しない。
     #[test]
     fn test_generated_elem_id_does_not_collide_with_existing_elements() {
         use crate::model::{ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis};

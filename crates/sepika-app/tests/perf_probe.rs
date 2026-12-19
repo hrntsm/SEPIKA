@@ -416,9 +416,6 @@ fn run_case(label: &str, nx: usize, ny: usize, n_stories: usize, with_slabs: boo
     std::io::stdout().flush().ok();
 }
 
-/// Not a correctness test -- an ad-hoc timing harness. `#[ignore]` so it does
-/// not run as part of the normal `cargo test` suite; invoke explicitly with
-/// `--ignored` (see module docs for the exact command).
 #[test]
 #[ignore = "perf probe, not a correctness test -- run explicitly with --release --ignored"]
 fn perf_probe_generate_stories_action() {

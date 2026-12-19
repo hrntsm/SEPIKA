@@ -1011,8 +1011,9 @@ mod tests {
         let n_ratio = super::super::young_ratio_n(24.0).unwrap();
         let bm = beam_moment_capacity(&props, ft, fc, n_ratio).unwrap();
 
-        let expected_ma_t = props.at * ft * props.j;
-        assert!((bm.ma_t - expected_ma_t).abs() < 1e-6);
+        // 直径19 mmの主筋4本、長期許容引張応力度215 N/mm²、応力中心間距離472.9375 mm。
+        let expected_ma_t_n_mm = 115_318_579.961_746_83;
+        assert!((bm.ma_t - expected_ma_t_n_mm).abs() < 1e-6);
         assert!(bm.ma_t <= bm.ma_c, "軽配筋では MA_t が支配するはず");
         assert!((bm.ma - bm.ma_t).abs() < 1e-6);
     }
@@ -1129,8 +1130,6 @@ mod tests {
         assert!(result.detail.contains("at="));
     }
 
-    /// 軽量1種の RcDesign 検定は、普通コンクリートより検定比が大きくなる
-    /// （許容せん断応力度 fs の 0.9 倍低減が `mat.concrete_class` 経由で効いている）。
     #[test]
     fn test_beam_check_lightweight_reduces_capacity() {
         let shape = rc_beam_shape(300.0, 600.0, 4, 19.0, 1, 40.0, 10.0, 100.0, 2);

@@ -1029,7 +1029,6 @@ fn test_build_behavior_brace_uses_full_truss_stiffness() {
     );
 }
 
-/// 壁の開口寸法に応じて、告示第594号による面内せん断剛性の低減が反映されること。
 #[test]
 fn test_build_behavior_wall_opening_reduces_shear_stiffness() {
     use sepika_core::ids::StoryId;
@@ -1261,9 +1260,6 @@ fn test_resolve_member_hysteresis_and_flexural_springs() {
     assert!(!backbone.use_mn);
 }
 
-/// 履歴則の 2 スロット（増分用／時刻歴用）の解決を検証する。
-/// - 時刻歴用スロット未指定は増分用の指定に従う
-/// - 時刻歴用スロット指定は時刻歴解決のみに効く
 #[test]
 fn test_resolve_member_hysteresis_two_slots() {
     use sepika_core::model::HysteresisModel;
@@ -1310,9 +1306,6 @@ fn test_resolve_member_hysteresis_two_slots() {
     );
 }
 
-/// ファイバーのコンクリート除荷則の解決を検証する。
-/// - 既定: 増分=逆行型、時刻歴=原点指向型（壁は増分=原点指向型）
-/// - コンクリート履歴として解釈できない指定（武田型等）は既定へフォールバック
 #[test]
 fn test_resolve_fiber_concrete_hysteresis_defaults_and_overrides() {
     use sepika_core::model::HysteresisModel;
@@ -1391,9 +1384,6 @@ fn test_resolve_fiber_concrete_hysteresis_defaults_and_overrides() {
     }
 }
 
-/// 耐震壁の面内せん断ばねの履歴則解決を検証する。
-/// - 既定（Auto・コンクリート用指定）: 最大点指向型（増分・時刻歴共通）
-/// - Q–δ 系の個別指定（標準型・武田型等）は尊重される
 #[test]
 fn test_resolve_wall_shear_hysteresis_defaults_and_overrides() {
     use sepika_core::model::HysteresisModel;
@@ -1440,10 +1430,6 @@ fn test_resolve_wall_shear_hysteresis_defaults_and_overrides() {
     );
 }
 
-/// 材端曲げバネの降伏時剛性低下率 αy。
-/// - 形状未設定・非 RC 矩形・鉛直材（柱）は既定 0.3。
-/// - RC 矩形の梁は菅野式。b=400・D=700・上下各3-D22（1 段）・かぶり 50・帯筋 D10・
-///   可撓長 5000・Ec=20000 のときの独立値 αy≈0.21400。
 #[test]
 fn test_flexural_alpha_y_sugano_for_rc_beam() {
     use sepika_core::section_shape::{RcBeamRebar, SectionShape};

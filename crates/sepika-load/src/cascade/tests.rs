@@ -791,7 +791,6 @@ fn 片持ち自重は支持端だけ控除し不正長と未解決参照はエ�
         .contains("断面を解決できません"));
 }
 
-/// 両端が大梁に載る小梁は、自重の半分ずつを主架構へ渡して終端する。
 #[test]
 fn beam_on_girders_terminates_at_primary() {
     let mut m = base_model();
@@ -825,8 +824,6 @@ fn beam_on_girders_terminates_at_primary() {
     assert!(super::secondary_crossings(&m).is_empty());
 }
 
-/// 物理質量基準（[`SelfWeightBasis::MassEquiv`]）でも、二次部材（鋼）の自重に
-/// 設計重量と同じ鉄骨重量割増が掛かる（主架構線材と同じ規則）。
 #[test]
 fn beam_mass_equiv_applies_steel_weight_factor() {
     let mut m = base_model();
@@ -986,8 +983,6 @@ fn rounded_secondary_supplied_area_mass_reaches_stories_and_unknown_is_error() {
     }
 }
 
-/// 小梁 B の端点が小梁 A の内部に載るとき、B の反力は A の集中荷重として渡り、
-/// 主架構へ渡る総和は 2 本の自重の合計に一致する（荷重が消えない）。
 #[test]
 fn beam_on_beam_cascades_to_primary() {
     let mut m = base_model();
@@ -1049,8 +1044,6 @@ fn beam_on_beam_cascades_to_primary() {
     assert!(t.unresolved.is_empty(), "{:?}", t.unresolved);
 }
 
-/// 大梁の材軸中間（座標が一致するモデル節点が無い位置）へ載る小梁の反力は、
-/// その大梁の中間集中荷重として渡る（節点が無いことを理由に荷重を捨てない）。
 #[test]
 fn beam_anchored_to_girder_midspan_becomes_point_load() {
     let mut m = base_model();
@@ -1121,10 +1114,6 @@ fn beam_anchored_to_girder_midspan_becomes_point_load() {
     }
 }
 
-/// 鉛直な間柱は、利用者が明示した端部負担率で自重を両端へ配る。
-///
-/// 水平投影が 0 だと鉛直反力のモーメントのつり合いが退化するため、幾何から等分は
-/// せず、未指定・不正値は逐次伝達の対象から外して解析前チェックがエラーにする（ADR 0018）。
 #[test]
 fn vertical_post_splits_load_by_explicit_shares() {
     let mut m = base_model();
@@ -1201,17 +1190,9 @@ fn vertical_post_splits_load_by_explicit_shares() {
     }
 }
 
-/// 傾斜した二次部材の鉛直反力は、材軸上の按分（単純梁の反力）と一致する。
-///
-/// 鉛直反力は水平てこでのモーメントつり合いで決まり、荷重の材軸上の位置は水平投影へ
-/// 線形に写るため、水平投影が 0 でなければ成分へ分ける必要はない。「材軸方向成分を
-/// 1/2 ずつ、直交成分を単純梁反力」として `|u_z|` で混ぜると、総和は保存するが配分が
-/// 誤り、載荷側の反力を過小評価する（受け側にとって危険側）。実フィクスチャの小梁は
-/// すべて水平なのでこの誤りを検出できない。ここで固定する。
 #[test]
 fn inclined_beam_reactions_match_simple_beam() {
     let mut m = base_model();
-    // 水平投影 4000・鉛直 3000（L=5000）の傾斜小梁。両端は大梁に載せて終端させる。
     for (i, c) in [
         [0.0, -1000.0, 0.0],
         [0.0, 1000.0, 0.0],
@@ -1234,33 +1215,31 @@ fn inclined_beam_reactions_match_simple_beam() {
     let sm = t.members.get(&key).expect("傾斜小梁");
     assert_eq!(sm.supports, [SupportAt::Primary, SupportAt::Primary]);
 
-    // 自重は等分布なので、鉛直反力は両端等分（総量は ρAgL）。
-    let total = w_self() * (5000.0 - 2.0 * 100.0 / 0.8);
+    // 水平投影で各100 mmの支持面までの距離は、勾配3/4の材軸上では各125 mm。
+    let total = w_self() * 4750.0;
     for r in sm.reactions {
         assert!(
             (r - total / 2.0).abs() / total < 1e-9,
             "等分布の鉛直反力は両端等分: {r}"
         );
     }
-
-    // 材軸上 1/5 の位置に集中荷重を足すと、鉛直反力は 4:1 に分かれる
-    // （水平てこでのモーメントつり合い。混ぜると 0.62:0.38 になってしまう）。
-    let p = 1000.0_f64;
-    let (ri, rj) =
-        super::reactions_of(&MemberLoadKind::Point { a: 1000.0, p }, 5000.0, None).unwrap();
-    assert!((ri - 0.8 * p).abs() < 1e-9, "R_i={ri}");
-    assert!((rj - 0.2 * p).abs() < 1e-9, "R_j={rj}");
-
-    let (ri, rj) = super::reactions_of(
-        &MemberLoadKind::Point { a: 1000.0, p },
-        5000.0,
-        Some([0.5, 0.5]),
-    )
-    .unwrap();
-    assert!((ri - 0.5 * p).abs() < 1e-9 && (rj - 0.5 * p).abs() < 1e-9);
 }
 
-/// 端部がどの主架構にも二次部材にも載らない二次部材は `unresolved` に入る。
+#[test]
+fn point_load_reactions_follow_lever_arms_unless_shares_are_specified() {
+    let load = MemberLoadKind::Point {
+        a: 1000.0,
+        p: 1000.0,
+    };
+    let (ri, rj) = super::reactions_of(&load, 5000.0, None).unwrap();
+    assert!((ri - 800.0).abs() < 1e-9, "R_i={ri}");
+    assert!((rj - 200.0).abs() < 1e-9, "R_j={rj}");
+
+    let (ri, rj) = super::reactions_of(&load, 5000.0, Some([0.5, 0.5])).unwrap();
+    assert!((ri - 500.0).abs() < 1e-9, "R_i={ri}");
+    assert!((rj - 500.0).abs() < 1e-9, "R_j={rj}");
+}
+
 #[test]
 fn floating_beam_is_unresolved() {
     let mut m = base_model();
@@ -1272,11 +1251,6 @@ fn floating_beam_is_unresolved() {
     assert_eq!(t.unresolved, vec![sepika_core::ids::SecondaryMemberId(0)]);
 }
 
-/// 支持関係が一巡する二次部材は荷重を流せないので `cyclic` に入り、逐次伝達の対象から
-/// 外れる（モデルの誤りであり、診断のエラーで知らせる）。
-///
-/// 直線 2 本では相互支持は幾何的に成立しない（互いの端点が相手の内部にある配置が
-/// 作れない）ため、3 本で一巡させる。
 #[test]
 fn cyclic_support_is_reported() {
     let mut m = base_model();
@@ -1317,7 +1291,6 @@ fn cyclic_support_is_reported() {
     }
 }
 
-/// 節点を共有せず交差する 2 本は、受け側・架け側を決められないので `crossings` に入る。
 #[test]
 fn crossing_without_shared_node_is_reported() {
     let mut m = base_model();
@@ -1339,10 +1312,6 @@ fn crossing_without_shared_node_is_reported() {
     assert_eq!(crossings.len(), 1, "交差 1 組: {crossings:?}");
 }
 
-/// 荷重を持たない二次部材は、端部の行き先が決まらなくても報告しない。
-///
-/// 断面が未割当なら自重も床分配も載らず、失う荷重がない。形だけ置かれた支持点で
-/// 解析前チェックのエラーを出さないための扱いである（`solve` 末尾の判定）。
 #[test]
 fn floating_beam_without_load_is_not_reported() {
     let mut m = base_model();
@@ -1425,8 +1394,6 @@ fn cantilever_beam_transfers_self_weight_to_base_at_either_input_end() {
     }
 }
 
-/// 先端リブは片持ち小梁の自由端に載れる。リブの反力は自由端を通り、
-/// 片持ち小梁の基端へまとめて渡る（荷重は消えない）。
 #[test]
 fn tip_rib_on_cantilever_free_ends_cascades_to_bases() {
     let mut m = base_model();
@@ -1489,13 +1456,6 @@ fn tip_rib_on_cantilever_free_ends_cascades_to_bases() {
     assert!(t.cyclic.is_empty());
 }
 
-/// 小梁端が大梁材軸中間（モデル節点なし）にある床板で、`distribute_slab_resolved`
-/// からカスケードを経て主架構へ渡る荷重の総和が `w × 全床面積` と一致する。
-///
-/// 床板の小梁境界の辺荷重は `LoadTarget::Secondary` で小梁を指し、小梁の両端反力は
-/// 節点の無い大梁材軸中間へ中間集中荷重として渡る。分配（`distribute_slab_resolved`）
-/// の総和と、カスケード後の主架構への総和の両方を確かめ、取り落とし・二重計上が
-/// 無いことを固定する。
 #[test]
 fn midspan_beam_floor_conserves_total_through_cascade() {
     use crate::floor::{distribute_slab_resolved, LoadTarget};

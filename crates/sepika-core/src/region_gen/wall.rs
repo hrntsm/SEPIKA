@@ -526,8 +526,6 @@ mod tests {
         }
     }
 
-    /// X・Y・斜め（見出し角 0°, 90°, 30°）の壁面。床の格子と同じ形の骨組が
-    /// 壁でも同様に検出でき、90° は `canonical_direction` の dx=0 境界を含む。
     #[test]
     fn test_plane_detection_covers_axis_aligned_and_oblique_headings() {
         for heading_deg in [0.0, 90.0, 30.0] {
@@ -565,9 +563,8 @@ mod tests {
         }
     }
 
-    /// 面の頂点列は正しく閉じ、境界の梁が辺と同数になる。
     #[test]
-    fn test_single_boundary_shape() {
+    fn test_rectangular_wall_boundary_has_four_vertices_and_four_edges() {
         let mut model = Model::default();
         let mut next_id = 0u32;
         add_plane_frame(
@@ -588,8 +585,6 @@ mod tests {
         assert_eq!(boundaries[0].edges.len(), 4);
     }
 
-    /// 同一直線とみなす判定は角度ではなく実距離で行う。50m の直線に対し、
-    /// 遠端で 9mm ずれた点は同一直線、11mm ずれた点は別の直線とみなす。
     #[test]
     fn test_is_same_line_uses_absolute_distance_not_angle() {
         let origin = [0.0, 0.0];
@@ -600,8 +595,6 @@ mod tests {
         assert!(!is_same_line(origin, direction, &[far]), "11mm は別の直線");
     }
 
-    /// 180°付近の見出し角も、点の与え方（順序）によらず同じ正規化方向になる
-    /// （0°/180°の境界で不連続にならないことの確認）。
     #[test]
     fn test_canonical_direction_is_order_independent_near_seam() {
         let p = [0.0, 0.0];
@@ -611,8 +604,6 @@ mod tests {
         assert!((d1[0] - d2[0]).abs() < 1e-9 && (d1[1] - d2[1]).abs() < 1e-9);
     }
 
-    /// 構面にほぼ垂直に取り付く部材があっても、面の数は変わらない
-    /// （両端が構面から離れるため対象部材の絞り込みで除外される）。
     #[test]
     fn test_perpendicular_beam_does_not_change_face_count() {
         let mut model = Model::default();
@@ -636,14 +627,7 @@ mod tests {
         assert_eq!(boundaries.len(), 1, "構面に垂直な部材は面の数を変えない");
     }
 
-    /// 平面図形の面積は、ニューエルの公式による 3 次元面積で求まり、投影面積とは異なる
-    /// （境界上の 1 節点が理想平面から外れている場合。§3.2 E3 の確認）。
-    ///
-    /// 2 スパン・1 層の骨組で、中央の柱（ix=1）の柱頭だけを Y 方向へ 5mm ずらして
-    /// 非平面な境界を作る。**柱自身をそろってずらすと（柱脚・柱頭とも同じだけ動かすと）、
-    /// 2 本の鉛直線が張る面は常に平面になり非平面を作れない**（鉛直な 2 直線は
-    /// オフセットの大小によらず必ず 1 つの平面を張るため）。柱頭・柱脚のどちらか
-    /// 片方だけをずらして初めて非平面になる。
+    // 柱脚も同じ量だけずらすと、鉛直な二直線が張る平面上に全頂点が残る。
     #[test]
     fn test_area_uses_3d_newell_not_projected_area() {
         let mut model = Model::default();
@@ -670,10 +654,8 @@ mod tests {
             );
         }
 
-        // 中央柱（ix=1）の柱頭ノードだけを Y+5mm ずらす（柱自身の鉛直判定
-        // `VERTICAL_TOL_MM`=1mm は超えるため footprint の抽出元からは外れるが、
-        // 構面の許容差 `MEMBER_AXIS_TOL_MM`=10mm には収まるため部材としては引き続き拾われる）。
-        let mid_top = 4; // idx(1, 1) = 1*(n_bay+1)+1 = 1*3+1
+        // 柱頭だけの5 mmのずれは、柱の鉛直判定の許容差1 mmを超え、構面の許容差10 mmに収まる。
+        let mid_top = 4;
         model.nodes[mid_top].coord[1] += 5.0;
         let boundaries = generate_wall_region_boundaries(&model);
         assert_eq!(boundaries.len(), 2, "5mm のずれは面走査の結果を左右しない");
@@ -686,30 +668,11 @@ mod tests {
         );
     }
 
-    /// 孤立した柱（この構面上で他のどの部材とも接続しない、複数階に分割された柱）が
-    /// 面走査を往復するだけの退化した閉路を作っても、境界を検出しない
-    /// （`MIN_FACE_AREA_MM2` による回帰テスト）。
-    ///
-    /// 建物の柱は複数階にわたって節点が分割されるため、同一の柱に属する節点は
-    /// XY が完全に一致する（Z のみ異なる）。この柱が構面上で孤立している
-    /// （他のどの部材とも接続しない）場合、面走査は柱を往復する退化した閉路を
-    /// たどる。射影後の座標 `(s, z)` は全節点で `s` が完全に一致するため理論上の
-    /// 符号付き面積は厳密に 0 だが、`s`（`v・direction`）の計算に使う実座標の値が
-    /// 大きく、かつ方向ベクトルが軸方向（見出し角 0°・90°）でない場合、シューレース
-    /// 公式の丸め誤差により厳密な `> 0.0` 判定を通過しうる。
-    ///
-    /// 座標は実建物データ（`crates/sepika-app/tests/fixtures/full_model.ovika`）で
-    /// 実際に発生したケースをそのまま再現する（もう一方の柱脚位置 (1000,1000) との
-    /// 差分 (12800, 6400) が 2:1 の勾配となり、実測で観測された方向ベクトル
-    /// `[0.8944271909999159, 0.4472135954999579]` と一致する）。軸方向の見出し角
-    /// （0°・90°）では `s` の計算が単純な代入（掛け算の一方が 0 か 1）になり、
-    /// 丸め誤差なしに厳密に 0.0 となってこのテストでは何も検出できない
-    /// （`region_gen_finds_wall_bounded_regions` の面積正値チェックで検出した実バグ）。
+    // 軸に沿う構面では射影の丸めが起きず、面積ゼロの往復経路に微小な正の面積が出る条件を再現できない。
     #[test]
     fn test_isolated_dangling_column_does_not_create_spurious_boundary() {
         let mut model = Model::default();
-        // 直線の方向を定める、もう一方の柱脚位置（1 節点だけの孤立した柱。
-        // これ単体は境界長 2 で `scan_faces` が捨てるため、退化閉路を作らない）。
+        // 方向を定めるもう一方の柱に中間節点があると、そちらにも退化閉路ができる。
         model.nodes.push(node(0, 1000.0, 1000.0, 0.0));
         model.nodes.push(node(1, 1000.0, 1000.0, 3000.0));
         model.elements.push(beam(0, 0, 1));

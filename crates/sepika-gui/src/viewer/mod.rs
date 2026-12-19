@@ -1562,9 +1562,6 @@ mod frame_filter_tests {
     use sepika_core::frame::Frame;
     use sepika_core::ids::ElemId;
 
-    /// 全体表示（構面なし）では、すべての部材・節点を描く。
-    /// 既定値がこの意味を持つことは、テストや将来の描画経路が
-    /// `FrameFilter::default()` を使ったときの安全側の挙動として重要。
     #[test]
     fn no_frame_shows_everything() {
         let f = FrameFilter::default();
@@ -1574,8 +1571,6 @@ mod frame_filter_tests {
         assert!(f.shows_node(9999));
     }
 
-    /// 構面表示では、その構面に属する部材・節点だけを描く。範囲外の添字は
-    /// 「描かない」に倒す（陳腐化した参照で誤って描かないため）。
     #[test]
     fn frame_limits_to_members_on_it() {
         let frame = Frame {
@@ -1594,8 +1589,6 @@ mod frame_filter_tests {
         assert!(!f.shows_node(3), "範囲外は描かない");
     }
 
-    /// 応力図の張り出しを構面内へ倒す: 面外へ向いた張り出し方向が、材軸に直交する
-    /// 面内の向きへ回り、符号は元の向きに従う。
     #[test]
     fn in_plane_offset_flattens_out_of_plane_direction() {
         let (p_i, p_j) = ([0.0, 0.0, 4000.0], [0.0, 6000.0, 4000.0]);
@@ -1613,8 +1606,6 @@ mod frame_filter_tests {
         assert!((flip[2] + 1.0).abs() < 1e-9, "{flip:?}");
     }
 
-    /// 材軸が構面の法線と平行な部材（伏図の柱）は、面内に張り出し方向を採れないため
-    /// 元の向きのままにする（0 除算で向きを失わせない）。
     #[test]
     fn in_plane_offset_keeps_direction_for_members_piercing_the_frame() {
         let (p_i, p_j) = ([0.0, 0.0, 0.0], [0.0, 0.0, 4000.0]);
@@ -1840,8 +1831,6 @@ mod wall_expanded_view_model_tests {
         }
     }
 
-    /// 壁版を1つも持たないモデルでは、`expand_wall_elements` の複製を経ずに
-    /// 元のモデルをそのまま借用する（毎フレーム描画のガード）。
     #[test]
     fn no_wall_plates_borrows_without_cloning() {
         let model = Model::default();
@@ -1850,8 +1839,6 @@ mod wall_expanded_view_model_tests {
         assert!(view.elements.is_empty());
     }
 
-    /// 壁版を持つモデルでは展開済みモデルを複製して返し、
-    /// `ElementKind::Wall` が要素として現れる（ビューアが壁を描ける状態）。
     #[test]
     fn wall_plates_expand_into_wall_elements() {
         let mut model = Model::default();

@@ -1,9 +1,4 @@
-//! 並列モード（`sepika_math::parallelism`）の統合テスト。
-//!
-//! 並列度設定はプロセスグローバルのため、単一スレッド前提の決定性テスト
-//! （unit テスト群）と干渉しないよう統合テスト（別プロセス）に分離している。
-//! このファイル内のテストは同一プロセスで並行実行されるので、
-//! すべて並列モードを前提とし、途中で `Deterministic` へ戻さない。
+// 並列度はプロセス全体で共有されるため、並行実行中に Deterministic へ戻せない。
 
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId};
@@ -15,8 +10,7 @@ use sepika_core::model::{
 use sepika_math::parallelism::{set_parallelism, Parallelism};
 use sepika_solver::statics::analysis::Analysis;
 
-/// 複数の荷重ケースを持つ片持ち梁モデル（unit テストの
-/// `make_cantilever_model` と同等。先端に方向違いの集中荷重を n ケース）。
+/// 片持ち梁の先端に X、Y、Z 方向の集中荷重を順に繰り返す。第 n ケースは 100n N。
 fn make_model(n_cases: usize) -> Model {
     let load_cases: Vec<LoadCase> = (0..n_cases)
         .map(|i| {
@@ -111,8 +105,6 @@ fn make_model(n_cases: usize) -> Model {
     }
 }
 
-/// 並列バッチの結果が、同じ並列設定での個別呼び出しと一致すること
-/// （ケース間に共有可変状態がなく、実行順が結果に影響しないことの検証）。
 #[test]
 fn test_parallel_batch_matches_individual() {
     set_parallelism(Parallelism::Threads(2));
@@ -135,27 +127,18 @@ fn test_parallel_batch_matches_individual() {
     }
 }
 
-/// 並列モードでも解析値が物理的に正しいこと（軸引張の理論解と比較）。
 #[test]
-fn test_parallel_solve_value_correct() {
+fn test_parallel_axial_tension_extends_cantilever_by_0_05_mm() {
     set_parallelism(Parallelism::Auto);
     let model = make_model(3);
     let analysis = Analysis::prepare(&model).unwrap();
     let res = analysis.linear_static(LoadCaseId(1)).unwrap();
-    // case1 は x 方向 100 の軸引張: u = PL/EA
-    let expected = 100.0 * 1000.0 / (20000.0 * 100.0);
-    let ux = res.disp[1][0];
-    assert!(
-        (ux - expected).abs() < 1e-9,
-        "ux={} expected={}",
-        ux,
-        expected
-    );
+    let ux_mm = res.disp[1][0];
+    assert!((ux_mm - 0.05).abs() < 1e-9, "ux={ux_mm} mm");
 }
 
-/// 並列組合せバッチが逐次の組合せ解と（値として）一致すること。
 #[test]
-fn test_parallel_combination_batch() {
+fn test_parallel_combination_batch_matches_individual_displacements() {
     set_parallelism(Parallelism::Threads(2));
     let model = make_model(4);
     let analysis = Analysis::prepare(&model).unwrap();
@@ -169,6 +152,7 @@ fn test_parallel_combination_batch() {
         },
     ];
     let batch = analysis.linear_combination_batch(&combos);
+    assert_eq!(batch.len(), combos.len());
     for (i, combo) in combos.iter().enumerate() {
         let individual = analysis.linear_combination(combo).unwrap();
         assert_eq!(

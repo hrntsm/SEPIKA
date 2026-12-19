@@ -1,8 +1,5 @@
 //! ナビゲータ（左パネル）の断面・材料一覧ツリー。
-//!
-//! 断面は階を親ノードとしたグループ構造で表示し、材料は区分ごとのグループ構造で
-//! 表示する。描画には UI の状態を持ち込まず、グループの組み立てを純関数に切り出して
-//! いるため、テスト可能なままナビゲータへ反映できる。
+//! 断面は階ごと、材料は区分ごとに表示する。
 
 use std::collections::{HashMap, HashSet};
 
@@ -399,8 +396,6 @@ mod tests {
         assert_eq!(groups[0].1, vec![SectionId(0)]);
     }
 
-    /// 二次部材（Beam/Post）・床板が参照する階なし断面は、参照元の種別によらず
-    /// 同一の「Secondary」グループへまとまる。
     #[test]
     fn secondary_referenced_sections_go_to_secondary_group() {
         let stories = vec![];
@@ -481,7 +476,6 @@ mod tests {
 
     #[test]
     fn material_category_groups_uses_fixed_ui_order() {
-        // 入力順は列挙順（鋼材→鉄筋→コンクリート）と食い違わせ、UI 順を固定する。
         let materials = vec![
             material(0, "R1", MaterialCategory::Rebar),
             material(1, "S1", MaterialCategory::Steel),

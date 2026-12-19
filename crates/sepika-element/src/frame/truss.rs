@@ -450,8 +450,6 @@ mod tests {
         assert_total_mass(&truss, 0.0471);
     }
 
-    /// 斜め配置でも全体系剛性が軸方向ベクトル t による t·tᵀ 展開に一致すること
-    /// （K_global = k·(t·tᵀ) をブロックごとに検証。t = 部材軸方向単位ベクトル）。
     #[test]
     fn test_global_stiffness_matches_t_tt_projection() {
         let (model, data) = make_model([0.0, 0.0, 0.0], [3000.0, 0.0, 4000.0]);
@@ -484,7 +482,6 @@ mod tests {
         }
     }
 
-    /// 剛体移動（両節点を同一量だけ並進）を与えると内力がゼロになること。
     #[test]
     fn test_rigid_body_translation_gives_zero_force() {
         let (model, data) = make_model([0.0, 0.0, 0.0], [3000.0, 4000.0, 0.0]);
@@ -502,7 +499,6 @@ mod tests {
         }
     }
 
-    /// j端の軸方向変位を与えると軸力が EA/L×変位 となること（trial_disp 経路）。
     #[test]
     fn test_axial_force_matches_ea_over_l() {
         let (model, data) = make_model([0.0, 0.0, 0.0], [4000.0, 0.0, 0.0]);

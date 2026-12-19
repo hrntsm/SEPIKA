@@ -267,8 +267,6 @@ mod tests {
         assert!(model.validate().is_ok(), "{:?}", model.validate());
     }
 
-    /// 再構成しても、同じ構面・同じ重心・同じ面積の壁領域には旧壁領域の名前を
-    /// 引き継ぐ（D10）。間柱は再走査で帰属し、旧領域からは引き継がない（D7）。
     #[test]
     fn test_rebuild_inherits_name_without_post_ids() {
         let mut model = one_bay_wall_model();

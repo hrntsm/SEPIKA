@@ -167,7 +167,6 @@ fn beam_model_inner(section: Section, materials: Vec<Material>) -> Model {
     }
 }
 
-/// 有効な入力（耐力算定に必要な強度が揃っている）は不備なしと判定される。
 #[test]
 fn test_valid_inputs_produce_no_issues() {
     let mut sec = rc_section();
@@ -190,9 +189,6 @@ fn test_valid_inputs_produce_no_issues() {
     assert!(nonlinear_input_issues(&model).is_empty());
 }
 
-/// 主筋の材料が未割当、または材料はあっても fy が無い RC 部材はエラーとする
-/// （材料名 "SD345" からは推定しない）。既定 345 N/mm² で埋めると SD295 の
-/// 部材で曲げ降伏耐力を過大評価する（危険側）。
 #[test]
 fn test_issue_when_rebar_yield_strength_unresolvable() {
     let model = beam_model(rc_section_without_rebar_material(), concrete_material());
@@ -214,8 +210,6 @@ fn test_issue_when_rebar_yield_strength_unresolvable() {
     assert!(issues[0].contains("主筋の材料"), "{}", issues[0]);
 }
 
-/// RC 断面なのに Fc が未設定または 0 以下の部材はエラーとする。
-/// Fc=0 相当で解析を通すと Mc=0 となりヒンジが一切検出されない（危険側）。
 #[test]
 fn test_issue_when_rc_member_fc_missing_or_not_positive() {
     for fc in [None, Some(0.0)] {
@@ -229,8 +223,6 @@ fn test_issue_when_rc_member_fc_missing_or_not_positive() {
     }
 }
 
-/// せん断補強筋に未対応グレード（KH785）を割り当てた部材はエラーとする。
-/// 未対応グレードを普通強度式で代替すると耐力を過大評価する（危険側）。
 #[test]
 fn test_issue_when_shear_rebar_grade_unsupported() {
     let mut mats = vec![
@@ -249,8 +241,6 @@ fn test_issue_when_shear_rebar_grade_unsupported() {
     assert!(ensure_nonlinear_input(&model).is_err());
 }
 
-/// 対応グレード（SD295）でも fy が未設定なら入力不備として停止する。
-/// 既定 295 で代替すると σwy が 235→295 に増え、耐力を過大評価する（危険側）。
 #[test]
 fn test_issue_when_supported_shear_rebar_fy_missing() {
     let make = |fy: Option<f64>| {
@@ -287,12 +277,6 @@ fn test_issue_when_supported_shear_rebar_fy_missing() {
     );
 }
 
-/// 断面形状未設定の部材で正の耐力を算定できない材料はエラーとする。
-/// - fy なし: せん断降伏耐力が ∞ となり降伏しない。
-/// - fy=0（非正値）: 「設定済み」と素通しすると要素生成（`steel_fiber_material`）が
-///   解析スレッド内で panic し、UI には「解析スレッドが異常終了しました」としか
-///   表示されず原因が利用者に伝わらない（時刻歴解析スレッドの panic 不具合の回帰）。
-/// - Fc=0（非正値）: コンクリートのファイバが剛性 0 となり剛性行列が特異化する。
 #[test]
 fn test_issue_when_shapeless_member_lacks_positive_strength() {
     let shapeless = || {
@@ -408,9 +392,6 @@ fn adopted_shear_modulus_is_checked_for_regular_rc_and_steel_beams() {
     assert!(failures.is_empty(), "{}", failures.join("; "));
 }
 
-/// 鋼材断面形状なのに fy 未設定の部材はエラーとする。
-/// ファイバー断面は降伏進展を追うことが目的のため、弾性で代替すると
-/// 鋼材がいくら応力が上がっても降伏せず耐力を過大評価する（危険側）。
 #[test]
 fn test_issue_when_steel_shape_has_no_fy() {
     let mut mat = steel_material();
@@ -423,7 +404,6 @@ fn test_issue_when_steel_shape_has_no_fy() {
     assert!(ensure_nonlinear_input(&model).is_err());
 }
 
-/// 断面に材料が割り当てられていない部材はエラーとする。
 #[test]
 fn test_issue_when_member_has_no_material() {
     let mut sec = rc_section();
@@ -439,7 +419,6 @@ fn test_issue_when_member_has_no_material() {
     );
 }
 
-/// 弾性でモデル化することが仕様の要素（節点バネ）は検査対象外。
 #[test]
 fn test_elastic_only_element_kinds_are_not_checked() {
     let mut sec = rc_section();
@@ -451,8 +430,6 @@ fn test_elastic_only_element_kinds_are_not_checked() {
     assert!(nonlinear_input_issues(&model).is_empty());
 }
 
-/// 配筋を持つ RC 断面に鋼材区分の材料が付いた部材はエラーとする。
-/// 鋼材として検定・ヒンジ算定すると耐力を大きく過大評価する（危険側）。
 #[test]
 fn test_issue_when_rc_section_has_steel_material() {
     let model = beam_model(rc_section(), steel_material());
@@ -461,8 +438,6 @@ fn test_issue_when_rc_section_has_steel_material() {
     assert!(issues[0].contains("区分が鋼材"), "{}", issues[0]);
 }
 
-/// 線材の主材料に鉄筋を割り当てるのは入力の誤りとする。
-/// RC 断面の主筋・せん断補強筋は断面の専用の欄で持つ。
 #[test]
 fn test_issue_when_member_material_is_rebar() {
     let mut mat = concrete_material();
@@ -474,8 +449,6 @@ fn test_issue_when_member_material_is_rebar() {
     assert!(issues[0].contains("区分が鉄筋"), "{}", issues[0]);
 }
 
-/// 実配筋の幾何が不整合な部材は非線形解析の冒頭で止める。
-/// 不整合を鋼材相当の My・せん断耐力へフォールバックさせない。
 #[test]
 fn test_issue_when_rebar_geometry_is_invalid() {
     use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop};
@@ -510,7 +483,6 @@ fn test_issue_when_rebar_geometry_is_invalid() {
     assert!(ensure_nonlinear_input(&model).is_err());
 }
 
-/// 複数件の不備はメッセージへ 5 件まで列挙し、残りは件数で示す。
 #[test]
 fn test_error_message_lists_head_and_remaining_count() {
     let mut mat = concrete_material();
@@ -983,7 +955,6 @@ fn actual_rc_factory_connects_additional_angle_and_publishes_both_backbones() {
     let reference_mass = behavior.mass_matrix(MassOption::Consistent);
     assert!(reference_mass.data.iter().all(|value| value.is_finite()));
     assert!(reference_mass.data.iter().any(|value| value.abs() > 0.0));
-    // Euler-Bernoulliの非零回転質量係数を、局所強軸の単位回転で直接照合する。
     let mut unit = [0.0; 12];
     unit[5] = 1.0;
     let unit_global = elastic.axis.rotate_to_global(&unit);

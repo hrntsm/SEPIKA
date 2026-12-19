@@ -66,8 +66,6 @@ fn distances(groups: &[AxisGroup], group_name: &str) -> Vec<f64> {
         .unwrap_or_default()
 }
 
-/// 柱グリッドから X / Y 通りが座標昇順で生成される。
-/// 負の座標を含んでも番号は座標昇順で単調に増える。
 #[test]
 fn generates_x_y_axes_in_coordinate_order() {
     let mut m = Model::default();
@@ -95,7 +93,6 @@ fn generates_x_y_axes_in_coordinate_order() {
     assert!(x.axes.iter().all(|a| a.source == AxisSource::Auto));
 }
 
-/// 許容差 1mm 以内の柱位置は同じ通りにまとまる。
 #[test]
 fn clusters_within_tolerance() {
     let mut m = Model::default();
@@ -107,7 +104,6 @@ fn clusters_within_tolerance() {
     assert_eq!(distances(&groups, "X"), vec![0.0, 6000.0]);
 }
 
-/// 柱でない部材（梁・斜材）は通り芯を作らない。
 #[test]
 fn ignores_non_vertical_members() {
     let mut m = Model::default();
@@ -120,8 +116,6 @@ fn ignores_non_vertical_members() {
     assert!(groups.is_empty(), "柱がなければグループを作らない");
 }
 
-/// 手動の既存の通りは保護され、同じ位置には新しい通りを作らない。
-/// 名前も既存と衝突せず、未使用の最小番号が使われる。
 #[test]
 fn keeps_manual_axes_and_avoids_name_collision() {
     let mut m = Model::default();
@@ -163,7 +157,6 @@ fn keeps_manual_axes_and_avoids_name_collision() {
     assert_eq!(x.axes[2].source, AxisSource::Auto);
 }
 
-/// 既存の自動生成分は毎回作り直される（再実行しても増殖しない）。
 #[test]
 fn regenerates_auto_axes_idempotently() {
     let mut m = Model::default();
@@ -174,8 +167,6 @@ fn regenerates_auto_axes_idempotently() {
     assert_eq!(m.axes, again);
 }
 
-/// 既存グループが別名・別角度でも、幾何で突き合わせてそこへ追加する。
-/// 方向角 90° のグループでは離れの符号が反転する。
 #[test]
 fn adds_into_existing_group_matched_by_geometry() {
     let mut m = Model::default();
@@ -201,7 +192,6 @@ fn adds_into_existing_group_matched_by_geometry() {
     assert_eq!(g.axes[0].distance, Some(-6000.0));
 }
 
-/// 円弧芯などの `Other` グループはそのまま保持され、自動生成の対象にならない。
 #[test]
 fn preserves_other_groups() {
     let mut m = Model::default();
@@ -223,7 +213,6 @@ fn preserves_other_groups() {
     assert_eq!(names(&groups, "X"), vec!["X1"]);
 }
 
-/// 既存グループと名前が衝突する場合、新設グループの名前をずらす。
 #[test]
 fn new_group_name_avoids_collision() {
     let mut m = Model::default();
@@ -243,7 +232,6 @@ fn new_group_name_avoids_collision() {
     assert_eq!(distances(&groups, "X2"), vec![0.0]);
 }
 
-/// 所属要素は「すべての材端節点がその通りに属する要素」として算出される。
 #[test]
 fn axis_elements_collects_members_on_the_axis() {
     let mut m = Model::default();

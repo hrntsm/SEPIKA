@@ -1850,9 +1850,8 @@ mod tests {
         }
     }
 
-    /// H 形柱: dc = せい − フランジ厚、tp = ウェブ厚、Ve = dc・db・tp。
     #[test]
-    fn test_h_column_geometry() {
+    fn test_h_column_panel_uses_flange_spacing_and_web_thickness() {
         let s = sec(
             SectionShape::SteelH {
                 root_r: Some(0.0),
@@ -1871,7 +1870,6 @@ mod tests {
         assert!((g.effective_volume(db) - 2_956_200.0).abs() < 1e-6);
     }
 
-    /// 角形・円形はウェブ 2 枚相当で Ve が 2 倍になる。
     #[test]
     fn test_box_and_pipe_double_volume() {
         let b = sec(
@@ -1903,8 +1901,6 @@ mod tests {
         assert!((gp.kappa() - 4.0 / std::f64::consts::PI).abs() < 1e-12);
     }
 
-    /// `panel_thickness` の明示入力は断面形状から算出した板厚より優先される
-    /// （ダイアフラム補強・ダブラープレートによる増厚）。
     #[test]
     fn test_panel_thickness_overrides_shape() {
         for (panel_thickness, expected_mm) in [(Some(25.0), 25.0), (Some(0.0), 13.0)] {
@@ -1945,7 +1941,6 @@ mod tests {
         }
     }
 
-    /// RC 柱はパネルの対象外（剛域と RC 柱梁接合部検定で扱う）。
     #[test]
     fn test_rc_column_is_not_panel_target() {
         let s = sec(rc_rect_shape(700.0, 700.0), 700.0, None);
@@ -2324,7 +2319,6 @@ mod tests {
         );
     }
 
-    /// 柱・はりがすべて S なら対象になる。
     #[test]
     fn test_all_steel_joint_is_target() {
         let m = joint_model(h_beam(), 600.0, h_col());
@@ -2335,8 +2329,6 @@ mod tests {
         assert_eq!(joint.column, ElemId(1));
     }
 
-    /// RC 梁が 1 本でもあれば対象外（柱が S でも接合部は RC になる）。
-    /// 判定は材料の区分によるため、断面形状ではなく材料で RC にする。
     #[test]
     fn test_rc_beam_disqualifies_joint() {
         let m = joint_model_with_mats(rc_rect_shape(400.0, 700.0), 700.0, h_col(), 1, 0);
@@ -2345,7 +2337,6 @@ mod tests {
             .is_none());
     }
 
-    /// RC 柱が 1 本でもあれば対象外。
     #[test]
     fn test_rc_column_disqualifies_joint() {
         let m = joint_model_with_mats(h_beam(), 600.0, rc_rect_shape(400.0, 700.0), 0, 1);
@@ -2354,8 +2345,6 @@ mod tests {
             .is_none());
     }
 
-    /// H 形の断面でも材料がコンクリートなら対象外になる。
-    /// 断面形状ではなく材料の区分で判定していることの裏付け。
     #[test]
     fn test_steel_shape_with_concrete_material_is_excluded() {
         let m = joint_model_with_mats(h_beam(), 600.0, h_col(), 1, 0);
@@ -2367,7 +2356,6 @@ mod tests {
         );
     }
 
-    /// 柱だけ・はりだけの節点は対象外。
     #[test]
     fn test_column_or_beam_only_node_is_not_target() {
         let mut m = joint_model(h_beam(), 600.0, h_col());
@@ -2650,7 +2638,6 @@ mod tests {
         assert_eq!(m.elements[0].nodes.as_slice(), &[NodeId(3), NodeId(1)]);
     }
 
-    /// 半寸法は柱せい・梁せいの 1/2。危険断面位置（face）は参照しない。
     #[test]
     fn test_panel_half_extent_uses_member_depths() {
         let mut m = joint_model(h_beam(), 600.0, h_col());
@@ -2828,7 +2815,6 @@ mod tests {
         assert_eq!(panel_beam_half_extent(&m, NodeId(0)), 300.0);
     }
 
-    /// 用途が梁の傾斜部材は梁として扱い、幾何による再分類を行わない。
     #[test]
     fn test_diagonal_beam_uses_section_use() {
         let mut m = joint_model(h_beam(), 600.0, h_col());
@@ -2859,9 +2845,8 @@ mod tests {
             .is_none());
     }
 
-    /// H 梁の中心間距離を解決し、箱形の未定義フランジ対は拒否する。
     #[test]
-    fn test_beam_panel_depth() {
+    fn test_beam_panel_depth_uses_h_flange_spacing_and_rejects_box() {
         let h = sec(
             SectionShape::SteelH {
                 root_r: Some(0.0),

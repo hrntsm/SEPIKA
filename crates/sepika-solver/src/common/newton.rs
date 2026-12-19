@@ -66,7 +66,6 @@ pub fn dynamic_reference_norm(scale: f64, peak_scale: f64) -> f64 {
 mod tests {
     use super::*;
 
-    /// 3 項のうち最大のものを採る。
     #[test]
     fn 動的釣り合いの各項の最大を採る() {
         assert_eq!(
@@ -78,10 +77,6 @@ mod tests {
         assert_eq!(dynamic_force_scale(&[3.0], &[5.0], &[7.0]), 7.0);
     }
 
-    /// 応答が減衰しきっても、基準は解析中の最大値の 1% までしか下がらない。
-    ///
-    /// これがないと、長い波形の末尾で基準が床の 1.0 まで落ち、判定が到達不能な
-    /// 絶対値判定に化ける。
     #[test]
     fn 減衰しきった時刻は最大値に対する下限で止まる() {
         let peak = 6.0e7;
@@ -90,7 +85,6 @@ mod tests {
         assert_eq!(dynamic_reference_norm(1.5e7, peak), 1.5e7);
     }
 
-    /// 解析を通して一度も動いていないときは床の 1.0 を返す（0 除算の回避）。
     #[test]
     fn 一度も動いていなければ床の一を返す() {
         assert_eq!(dynamic_reference_norm(0.0, 0.0), 1.0);

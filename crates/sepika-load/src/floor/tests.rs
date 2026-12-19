@@ -111,7 +111,7 @@ fn test_fixed_end_moments_matches_fem_uniform() {
         w2: w,
     }];
     assert_fem_matches(&loads, l, fem_uniform(w, l), "uniform");
-    // 左右のせん断配分も直接照合する（総和だけでは左右の取り違えを見逃す）。
+    // 総和だけでは左右のせん断力の取り違えを見逃す。
     assert_eq!(fem_uniform(w, l).q_i, w * l / 2.0);
 }
 
@@ -679,8 +679,6 @@ fn test_polygon_pentagon_conservation() {
     );
 }
 
-/// 床領域が複数の床板を持つとき、`distribute_region` は各床板を独立に分配し、
-/// 総和（面荷重 × 全床板面積）を保存する。
 #[test]
 fn test_distribute_region_conserves_total_over_multiple_slabs() {
     use sepika_core::ids::{FloorRegionId, NodeId};

@@ -258,7 +258,6 @@ fn test_set_node_support_spring_roundtrip() {
     assert_eq!(model.nodes[0].support_spring, Some(spring));
 }
 
-/// 負のばね剛性は物理的に無意味なため 0 にクランプされること。
 #[test]
 fn test_set_node_support_spring_clamps_negative_to_zero() {
     let mut model = seeded_model(1, 0);
@@ -1254,8 +1253,6 @@ fn test_delete_section_in_use_is_noop_and_renumbers() {
     }
 }
 
-/// 二次部材小梁（`SecondaryMember::section`）が参照する断面は削除ガードで守られ、
-/// 別断面の削除では参照が繰り上がって追随する（断面参照が陳腐化しない）。
 #[test]
 fn test_delete_section_referenced_by_beam() {
     use sepika_core::ids::WallPlateId;
@@ -1402,8 +1399,6 @@ fn test_delete_material_middle_renumbers() {
     assert!(model.eq_ignoring_dofmap(&before));
 }
 
-/// 断面の材料割当は 4 つの役割それぞれで往復し、undo で元へ戻る。
-/// 材料は断面が持つため、この経路が材料割当の唯一の入口になる。
 #[test]
 fn test_set_section_material_roundtrip_for_every_role() {
     use crate::{SectionMaterialRole, SetSectionMaterial};
@@ -1454,7 +1449,6 @@ fn test_set_section_material_roundtrip_for_every_role() {
     }
 }
 
-/// 存在しない断面を指す割当は Noop（モデルを壊さない）。
 #[test]
 fn test_set_section_material_on_missing_section_is_noop() {
     use crate::{SectionMaterialRole, SetSectionMaterial};
@@ -1478,7 +1472,6 @@ fn test_set_section_material_on_missing_section_is_noop() {
     );
 }
 
-/// 床への断面割当は往復し、実在しない断面の指定は Noop になる。
 #[test]
 fn test_set_slab_section_roundtrip() {
     use crate::{AssignSlabToFloorPlateRegion, SetSlabSection};
@@ -1519,10 +1512,6 @@ fn test_set_slab_section_roundtrip() {
     assert!(model.validate().is_ok(), "{:?}", model.validate());
 }
 
-/// 床が参照する断面は削除できず、断面の削除で床の参照が繰り上がる。
-///
-/// 床は断面から板厚と自重を解決するため、断面が消えると床の重量が算定できなくなる。
-/// 部材・小梁と同じく削除ガードと ID 繰り上げの対象にする。
 #[test]
 fn test_slab_section_reference_is_guarded_and_shifted() {
     use crate::{AssignSlabToFloorPlateRegion, DeleteSection};
@@ -1560,8 +1549,6 @@ fn test_slab_section_reference_is_guarded_and_shifted() {
     assert!(model.validate().is_ok(), "{:?}", model.validate());
 }
 
-/// 実在しない ID を指す割当は Noop（`Model::validate` が落ちるモデルを作らない）。
-/// 参照の存在は書き込む側で確かめる（`crate::refs` の規約）。
 #[test]
 fn test_commands_reject_dangling_references() {
     use crate::{
@@ -1675,7 +1662,6 @@ fn test_commands_reject_dangling_references() {
     assert!(!stack.can_undo(), "Noop は undo 履歴へ積まない");
 }
 
-/// 割当領域が無い・断面が実在しない指定は Noop（モデルを壊さない）。
 #[test]
 fn test_assign_slab_rejects_dangling_refs() {
     use crate::{AssignSlabToFloorPlateRegion, SetFloorPlateRegionNoPlate, UnsetFloorPlateRegion};
@@ -2144,8 +2130,6 @@ fn test_assign_and_unset_slab_roundtrip() {
         .is_unset());
 }
 
-/// 「版なし」／未設定への変更の undo で、取り除いた床板の `FloorRegion.slab_ids`
-/// の所属も復元する（直後の状態で床領域と割当領域が食い違わない）。
 #[test]
 fn test_unset_floor_region_restores_floor_region_membership() {
     use crate::{AssignSlabToFloorPlateRegion, UnsetFloorPlateRegion};
@@ -2317,8 +2301,6 @@ fn test_set_story_weight_roundtrip() {
     assert_eq!(model.stories[0].seismic_weight, Some(1234.5));
 }
 
-/// 手入力の解除（`weight: None`）では実効値の自動算定値は据え置き、
-/// 手入力フラグのみ落ちる（次の準備計算で再算定される）。
 #[test]
 fn test_clear_story_weight_override_keeps_auto_value() {
     let mut model = Model::default();
@@ -2432,9 +2414,6 @@ fn test_apply_prepared_model_roundtrip_with_generated_masters_and_records() {
     assert!(model.eq_ignoring_dofmap(&applied));
 }
 
-/// 階数が減って不活性化された剛床代表節点（`generated_masters` には残るが
-/// `restraint=FIXED`/`story=None`）の `DeleteNode` → undo(`InsertNode`) で
-/// `generated_masters` が（ID 繰り上げ込みで）正しく維持されること。
 #[test]
 fn test_delete_leftover_generated_master_roundtrip() {
     let mut model = Model::default();
@@ -2538,8 +2517,6 @@ fn test_set_load_case_kind_invalid_id_is_noop() {
     assert!(model.load_cases.is_empty());
 }
 
-/// 1 つの節点に複数の節点荷重を定義でき、追加・変更・削除が添字で行える。
-/// undo は追加した順序ごと元へ戻す。
 #[test]
 fn test_nodal_loads_are_indexed_and_allow_duplicates_per_node() {
     use sepika_core::model::{LoadCaseKind, NodalLoad};
@@ -2591,8 +2568,6 @@ fn test_nodal_loads_are_indexed_and_allow_duplicates_per_node() {
     assert_eq!(model.load_cases[0].kind, LoadCaseKind::Other);
 }
 
-/// 準備計算が生成した荷重は編集・削除できない（コマンドが Noop を返す）。
-/// UI 側でメニューを出さないだけでなく、コマンド層でも守る。
 #[test]
 fn test_auto_loads_reject_edit_and_delete() {
     use sepika_core::model::NodalLoad;
@@ -2629,8 +2604,7 @@ fn test_auto_loads_reject_edit_and_delete() {
         "削除できない"
     );
 
-    // 追加も拒む。ここで受け付けると、逆操作の削除が拒む側の規則と食い違い、
-    // undo が無言で効かなくなる。
+    // 自動生成の節点荷重は削除できないため、追加を許すと逆操作で元に戻せなくなる。
     let added = stack.run(
         &mut model,
         Box::new(AddNodalLoad {
@@ -2785,8 +2759,6 @@ fn test_sync_slab_loads_to_case_keeps_manual_and_replaces_auto() {
     assert!(model.eq_ignoring_dofmap(&before));
 }
 
-/// 手入力扱いの荷重を同期内容として渡しても、自動生成分として積まれる
-/// （手入力のまま積むと次の同期で消えず、実行のたびに荷重が増え続ける）。
 #[test]
 fn test_sync_slab_loads_marks_content_as_auto() {
     use sepika_core::ids::ElemId;
@@ -2911,7 +2883,6 @@ fn model_with_enclosed_wall_plate() -> Model {
     model
 }
 
-/// 壁版の属性編集（開口・耐震スリット）が往復すること。
 #[test]
 fn test_set_wall_plate_attrs_roundtrip() {
     use sepika_core::model::WallOpening;
@@ -2961,7 +2932,6 @@ fn test_set_wall_plate_attrs_roundtrip() {
     assert!(!model.wall_plates[0].slit.any());
 }
 
-/// 存在しない壁版への属性編集は Noop（undo 履歴に積まれない）。
 #[test]
 fn test_set_wall_plate_attrs_missing_id_is_noop() {
     let mut model = Model::default();
@@ -3684,8 +3654,6 @@ fn test_delete_member_shifts_and_restores_side_table_attrs() {
     model.validate_reference_ids().unwrap();
 }
 
-/// `CompositeCommand`: ペースト相当（既存セルの `SetNodeCoord` ×2 ＋行追加の
-/// `AddNode` ＋追加行への `SetNodeCoord`）を 1 undo で丸ごと復元すること。
 #[test]
 fn test_composite_paste_roundtrip() {
     let mut model = seeded_model(2, 0);
@@ -3730,8 +3698,6 @@ fn test_composite_paste_roundtrip() {
     assert_eq!(model.nodes[2].coord, [70.0, 80.0, 90.0]);
 }
 
-/// `CompositeCommand`: 行削除相当（`DeleteNode` を行番号の降順に並べた複合）の
-/// undo 1 回で、ID の繰り上げ・部材参照の付け替えごと復元すること（§4.6 の前提）。
 #[test]
 fn test_composite_delete_nodes_descending_roundtrip() {
     let mut model = seeded_model(5, 0);
@@ -3753,7 +3719,7 @@ fn test_composite_delete_nodes_descending_roundtrip() {
     let before = model.clone();
     let mut stack = UndoStack::new();
 
-    // 節点 1・3 の行削除。降順に並べ、先行する削除で後続の ID がずれないようにする。
+    // 先に小さいIDを削除すると、後続の削除対象のIDがずれる。
     stack.run(
         &mut model,
         Box::new(CompositeCommand {
@@ -3778,10 +3744,6 @@ fn test_composite_delete_nodes_descending_roundtrip() {
     assert_eq!(model.elements[0].nodes[1], NodeId(2));
 }
 
-/// 壁領域の境界だけが参照する節点（部材からは参照されない）は削除できない
-/// （敵対的レビューで発覚: `node_referenced_outside_elements` が `wall_regions` を
-/// 見ていなかった。実運用では壁領域の境界節点は必ず柱・梁からも参照されるため
-/// 顕在化しにくいが、防御的にここでも保護する）。
 #[test]
 fn test_delete_node_used_by_wall_region_boundary_is_noop() {
     use sepika_core::ids::WallRegionId;
@@ -3796,8 +3758,6 @@ fn test_delete_node_used_by_wall_region_boundary_is_noop() {
     assert_eq!(model.nodes.len(), 2, "壁領域が参照する節点は削除できない");
 }
 
-/// 断面・材料削除の ID 繰り上げが二次部材の参照にも波及し、
-/// 二次部材が参照中の断面・材料は削除ガードで Noop になること。
 #[test]
 fn test_delete_section_material_shift_and_guard_secondary_refs() {
     use sepika_core::model::Material;
@@ -3851,8 +3811,6 @@ fn test_delete_section_material_shift_and_guard_secondary_refs() {
     assert_eq!(model.materials.len(), 1, "断面が参照する材料は削除できない");
 }
 
-/// 失敗したコマンドが redo 履歴を消さないこと。従来は失敗（Noop）でも
-/// `undone.clear()` が走り、undo 直後に無効な操作をすると redo が失われていた。
 #[test]
 fn test_failed_command_keeps_redo_history() {
     let mut model = Model::default();
@@ -3890,8 +3848,6 @@ fn h_shape() -> sepika_core::section_shape::SectionShape {
     }
 }
 
-/// 符号＋階が同じ断面は追加できない。符号か階のどちらかが違えば追加できる。
-/// GUI の事前検証を経ない呼び出しでも不変条件を守るため、コマンド側で拒否する。
 #[test]
 fn test_add_section_shape_rejects_duplicate_key() {
     let mut model = Model::default();
@@ -3920,7 +3876,6 @@ fn test_add_section_shape_rejects_duplicate_key() {
     assert_eq!(model.sections.len(), 3, "階なしどうしの符号重複も拒否する");
 }
 
-/// 符号・階の変更は他断面との衝突を拒否し、空いているキーへの変更を取り消せる。
 #[test]
 fn test_set_section_name_rejects_duplicate_key() {
     let mut model = Model::default();
@@ -3963,7 +3918,6 @@ fn test_set_section_name_rejects_duplicate_key() {
     assert_eq!(model.sections[1].floor.as_deref(), Some("2"));
 }
 
-/// 断面形状を変更しても符号と階は維持する（同一性キーが形状変更で消えない）。
 #[test]
 fn test_edit_section_shape_keeps_name_and_floor() {
     let mut model = Model::default();
@@ -4000,7 +3954,6 @@ fn test_edit_section_shape_keeps_name_and_floor() {
     ));
 }
 
-/// カタログ断面の追加も符号の重複を拒否する（同じカタログ断面を 2 回追加できない）。
 #[test]
 fn test_add_catalog_section_rejects_duplicate_key() {
     let mut model = Model::default();
@@ -4108,7 +4061,6 @@ fn editing_stories_renumbers_ai_floor_ids_and_undo_restores_loads() {
     assert_eq!(model.load_cases[0].nodal.len(), 1);
 }
 
-/// 階の追加は標高昇順の位置へ入り、以降の階の ID が繰り上がる。undo で元に戻る。
 #[test]
 fn 階共通柱仕上げの編集と階操作は設定を保持してundoできる() {
     let mut model = story_edit_model(
@@ -4279,8 +4231,6 @@ fn test_add_story_inserts_in_elevation_order_and_renumbers() {
     assert_eq!(model.diaphragms_of(StoryId(1)).count(), 1);
 }
 
-/// 階の削除は階定義だけを消し、節点・部材は残す。削除した階の剛床は取り除かれ、
-/// その階に属していた節点は所属階を失う。上位階の ID は繰り下がる。
 #[test]
 fn test_delete_story_keeps_nodes_and_drops_its_diaphragm() {
     let mut model = story_edit_model(
@@ -4422,11 +4372,6 @@ fn nonfinite_or_reversed_sl_edits_are_atomic_and_missing_levels_can_be_repaired(
     assert!(model.stories[2].sl_mm().is_none());
 }
 
-/// 適用待ちコマンドがモデルの変更（階の削除など）の後に残っても、index が
-/// 範囲外なら Noop になり、誤った階へ適用されない。
-/// 注意: `StoryId ＝配列位置`が不変条件のため、範囲内の古い index は常に
-/// 「その位置に居る階」へ適用されてしまう。範囲外 Noop と UI 側の適用順序
-/// （削除は最後、1 フレーム 1 コマンド）が実際の防御線である。
 #[test]
 fn test_stale_story_commands_are_noop() {
     let mut model = story_edit_model(
@@ -4486,10 +4431,6 @@ fn assign_node_stories(model: &mut Model) {
     }
 }
 
-/// 階への複製: 断面を複製先の階名で作り直して割り当て、undo で丸ごと戻す。
-///
-/// 階に属するかどうかは `Model::member_story`（材端節点のうちもっとも高い節点の
-/// 所属階）で判定するため、階 `2F` には 1FL→2FL の柱と 2FL の大梁が属する。
 #[test]
 fn test_copy_story_assigns_sections_with_target_floor_name() {
     use crate::{CopyStory, CopyTargets};
@@ -4649,11 +4590,6 @@ fn copied_steel_section_uses_a_separate_time_history_setting_on_the_target_story
     );
 }
 
-/// 階への複製を 2 回実行しても、荷重が二重にならない（足すのではなく載せ替える）。
-///
-/// 足すだけにすると同じ部材へ同じ荷重が積み上がり、見た目では気づけないまま
-/// 重い設計になる。複製先の手入力荷重を取り除いてから載せるため、2 回目は
-/// 件数が変わらず `loads_replaced` に計上される。
 #[test]
 fn test_copy_story_replaces_loads_instead_of_stacking() {
     use crate::{CopyStory, CopyTargets};
@@ -4722,7 +4658,6 @@ fn remove_third_floor_slabs(model: &mut Model) {
     model.floor_regions.clear();
 }
 
-/// 床の複製で、同じ床を「新規」と「更新」に二重計上しない。
 #[test]
 fn test_copy_story_counts_new_slabs_once() {
     use crate::{CopyStory, CopyTargets};
@@ -4774,8 +4709,6 @@ fn test_copy_story_counts_new_slabs_once() {
     assert!(model.validate().is_ok(), "{:?}", model.validate());
 }
 
-/// コピー先に同じ境界の「版なし」割当領域があるとき、階コピーはその領域を
-/// 再利用する（境界が重複する領域を増やさず `validate` が通る）。
 #[test]
 fn test_copy_story_reuses_no_plate_region() {
     use crate::{CopyStory, CopyTargets};
@@ -4845,10 +4778,6 @@ fn test_copy_story_reuses_no_plate_region() {
     }
 }
 
-/// 上書きが真なら、複製元の「無い」状態も写す（複製先の余分を削除・解除する）。
-///
-/// 複製は複製元の状態をそのまま写す操作なので、複製元に床が無い位置の床、
-/// 複製元が断面を持たない相手の断面は、複製先から取り除く。
 #[test]
 fn test_copy_story_overwrite_mirrors_absence() {
     use crate::{CopyStory, CopyTargets};
@@ -4927,7 +4856,6 @@ fn test_copy_story_overwrite_mirrors_absence() {
         .all(|id| model.elements[id.index()].section == Some(sec_id)));
 }
 
-/// 上書きが偽なら、複製先の既存には触れない（削除も置換もしない）。
 #[test]
 fn test_copy_story_without_overwrite_keeps_existing() {
     use crate::{CopyStory, CopyTargets};
@@ -5062,9 +4990,6 @@ fn copying_a_story_slab_rejects_dangling_attributes_before_generating_boundary_b
     }
 }
 
-/// 上書きが真でも、複製元の平面の外にある複製先の床には手を触れない。
-///
-/// セットバックや張り出しのある建物で、複製元と関係のない場所が消えるのを防ぐ。
 #[test]
 fn test_copy_story_overwrite_keeps_slabs_outside_source_plan() {
     use crate::{CopyStory, CopyTargets};
@@ -5133,7 +5058,6 @@ fn test_copy_story_overwrite_keeps_slabs_outside_source_plan() {
     );
 }
 
-/// 同じ符号＋階の断面が既にあれば使い回し、寸法が違えば名指しする。
 #[test]
 fn test_copy_story_reports_mismatched_existing_section() {
     use crate::{CopyStory, CopyTargets};
@@ -5183,11 +5107,6 @@ fn test_copy_story_reports_mismatched_existing_section() {
     assert_eq!(model.sections[id_3f.index()].area, 500.0);
 }
 
-/// 材長の違う相手（階高の違う柱）へ部材荷重を配るとき、載荷区間を材長へ合わせる。
-///
-/// 全長載荷は複製先の材長へ合わせ、部分載荷は位置をそのまま写す。収まらないものは
-/// 配らずに数える。そのまま写すと `gauss_dist` が形状関数を材外へ外挿し、等価節点力が
-/// 黙って誤る。
 #[test]
 fn test_copy_story_fits_member_load_to_target_length() {
     use crate::{CopyStory, CopyTargets};
@@ -5308,10 +5227,6 @@ fn test_copy_story_fits_member_load_to_target_length() {
     assert!(model.eq_ignoring_dofmap(&after));
 }
 
-/// 同じ構面のブレースと大梁を、材端の XY だけでは区別できない。
-///
-/// 階内の相対高さで区別するため、1FL→2FL のブレースは 2FL の大梁と別のキーになり、
-/// 断面が誤って入れ替わらない。
 #[test]
 fn test_copy_story_distinguishes_brace_from_girder() {
     use crate::{CopyStory, CopyTargets};
@@ -5404,7 +5319,6 @@ fn test_copy_story_distinguishes_brace_from_girder() {
     );
 }
 
-/// 床の断面参照が複製先の階の断面へ読み替わる（符号＋階の識別に合わせる）。
 #[test]
 fn test_copy_story_remaps_slab_section_to_target_floor() {
     use crate::{CopyStory, CopyTargets};
@@ -5445,9 +5359,6 @@ fn test_copy_story_remaps_slab_section_to_target_floor() {
     }
 }
 
-/// 床の削除を伴う回でも、新しく作った床を「新規」と「更新」で二重に数えない。
-///
-/// 床の削除は `FloorRegionId` を繰り上げるため、添字の閾値では新旧を見分けられない。
 #[test]
 fn test_copy_story_counts_new_slabs_once_with_deletion() {
     use crate::{CopyStory, CopyTargets};
@@ -5503,7 +5414,6 @@ fn test_copy_story_counts_new_slabs_once_with_deletion() {
     );
 }
 
-/// 座標が丸めの境目にあっても、許容差 1 mm 以内なら対応が取れる。
 #[test]
 fn test_copy_story_matches_across_rounding_boundary() {
     use crate::{CopyStory, CopyTargets};
@@ -5633,7 +5543,6 @@ fn 未割当小梁と間柱を削除してundo_redoできる() {
     assert!(model.unassigned_posts.is_empty());
 }
 
-/// 床領域小梁リストの全置換と undo。
 #[test]
 fn set_floor_region_secondary_beams_roundtrip() {
     use sepika_core::model::SecondaryMemberKind;
@@ -5656,7 +5565,6 @@ fn set_floor_region_secondary_beams_roundtrip() {
     assert!(model.floor_regions[0].secondary_beams.is_empty());
 }
 
-/// 領域リストを空にすると実体は未割当へ移る（削除しない）。
 #[test]
 fn set_floor_region_secondary_beams_empty_moves_to_unassigned() {
     use sepika_core::model::SecondaryMemberKind;
@@ -5682,7 +5590,6 @@ fn set_floor_region_secondary_beams_empty_moves_to_unassigned() {
     assert!(model.unassigned_beams.is_empty());
 }
 
-/// 同じ端点の小梁を未割当へ重ねると Noop。
 #[test]
 fn add_unassigned_beam_rejects_duplicate_endpoints() {
     use sepika_core::model::SecondaryMemberKind;
@@ -5694,7 +5601,6 @@ fn add_unassigned_beam_rejects_duplicate_endpoints() {
     assert_eq!(model.unassigned_beams.len(), 1);
 }
 
-/// 壁領域間柱リストの全置換と undo。
 #[test]
 fn set_wall_region_posts_roundtrip() {
     use sepika_core::model::SecondaryMemberKind;
@@ -5716,7 +5622,6 @@ fn set_wall_region_posts_roundtrip() {
     assert!(model.wall_regions[0].posts.is_empty());
 }
 
-/// 端部支持条件の変更を適用し、取り消せる。
 #[test]
 fn set_secondary_member_end_support_applies_and_undoes() {
     use sepika_core::model::SecondaryMemberKind;
@@ -5745,8 +5650,6 @@ fn set_secondary_member_end_support_applies_and_undoes() {
     assert!(!model.unassigned_beams[0].is_cantilever());
 }
 
-/// 支持未解決（`Detached`）の二次部材でも「支持-支持」を指定するとアンカーを
-/// 再解決して復旧し、同条件扱いの Noop にならない。
 #[test]
 fn set_secondary_member_end_support_recovers_detached() {
     use sepika_core::model::{EndSupport, SecondaryMemberEnds, SecondaryMemberKind};
@@ -5785,7 +5688,6 @@ fn set_secondary_member_end_support_recovers_detached() {
     );
 }
 
-/// 存在しない二次部材 ID の端部支持条件変更は Noop。
 #[test]
 fn set_secondary_member_end_support_is_noop_for_unknown_member() {
     use sepika_core::model::EndSupport;
@@ -5801,7 +5703,6 @@ fn set_secondary_member_end_support_is_noop_for_unknown_member() {
     assert!(!applied, "存在しない部材には適用しない");
 }
 
-/// Post を床領域小梁リストへ入れると Noop。
 #[test]
 fn set_floor_region_secondary_beams_rejects_post() {
     use sepika_core::model::SecondaryMemberKind;
@@ -5821,7 +5722,6 @@ fn set_floor_region_secondary_beams_rejects_post() {
     assert!(model.floor_regions[0].secondary_beams.is_empty());
 }
 
-/// 床領域内小梁の断面変更。
 #[test]
 fn set_floor_region_beam_section() {
     use sepika_core::model::SecondaryMemberKind;
@@ -5977,7 +5877,6 @@ fn set_wall_region_post_section_accepts_steel_and_reports_missing_section() {
     assert_eq!(model.wall_regions[0].posts[0].section, Some(SectionId(0)));
 }
 
-/// 鋼材断面の未割当小梁は従来どおり追加できる。
 #[test]
 fn add_unassigned_beam_accepts_steel_section() {
     use sepika_core::model::SecondaryMemberKind;
@@ -5991,7 +5890,6 @@ fn add_unassigned_beam_accepts_steel_section() {
     assert_eq!(model.unassigned_beams.len(), 1);
 }
 
-/// 鋼材断面の二次部材は従来どおり配置できる。
 #[test]
 fn place_secondary_member_accepts_steel_section() {
     use sepika_core::model::{
@@ -6024,7 +5922,6 @@ fn place_secondary_member_accepts_steel_section() {
     assert_eq!(model.beams().count(), 1);
 }
 
-/// 階への複製で未割当小梁が増えること（D6）。
 #[test]
 fn test_copy_story_secondary_creates_unassigned_beam() {
     use crate::{CopyStory, CopyTargets};
@@ -6176,8 +6073,6 @@ fn test_copy_story_overwrite_incompatible_slab_keeps_existing_section() {
     );
 }
 
-/// 大梁の材軸中間へアンカーした（端に節点を持たない）二次部材は複製できない。
-/// 黙って消さず、見送り件数へ計上して理由を見せる。
 #[test]
 fn test_copy_story_counts_midspan_secondary_as_skipped() {
     use crate::{CopyStory, CopyTargets};
@@ -6264,9 +6159,6 @@ fn test_copy_story_counts_midspan_secondary_as_skipped() {
     );
 }
 
-/// 床領域は大梁の区画（`rebuild_floor_regions` が結び直す）であり、床板の
-/// 複製操作の対象外。もし複製が床領域へ誤って波及すると、2F の小梁登録が
-/// 3F の床領域にも紛れ込み、床荷重を二重に拾う。
 #[test]
 fn test_copy_story_slab_copy_does_not_touch_floor_regions() {
     use crate::{CopyStory, CopyTargets};
@@ -6342,7 +6234,6 @@ fn test_copy_story_slab_copy_does_not_touch_floor_regions() {
     assert!(model.validate().is_ok(), "{:?}", model.validate());
 }
 
-/// SetSlabSection は断面未割当の床板に断面を付け、None で断面を外す。
 #[test]
 fn test_set_slab_section_sets_and_clears_section() {
     use sepika_core::ids::{SectionId, SlabId};
@@ -6383,7 +6274,6 @@ fn test_set_slab_section_sets_and_clears_section() {
     );
 }
 
-/// 床領域の名前を変更し、undo で戻る。同じ名前・存在しない ID は Noop。
 #[test]
 fn test_set_floor_region_name_roundtrip() {
     use sepika_core::ids::FloorRegionId;
@@ -6422,7 +6312,6 @@ fn test_set_floor_region_name_roundtrip() {
     ));
 }
 
-/// 断面未割当の enclosed 床板は複製先でも断面未割当のまま。
 #[test]
 fn test_copy_story_keeps_sectionless_enclosed_slab() {
     use crate::{CopyStory, CopyTargets};
@@ -6487,7 +6376,6 @@ fn test_copy_story_keeps_sectionless_enclosed_slab() {
     );
 }
 
-/// 壁版割当領域への割当・版なし・未設定を undo で往復する。
 #[test]
 fn test_wall_plate_region_assignment_roundtrip() {
     use sepika_core::ids::{NodeId, WallPlateAssignmentRegionId};
@@ -6574,8 +6462,6 @@ fn test_wall_plate_region_assignment_roundtrip() {
     assert!(model.validate().is_ok(), "{:?}", model.validate());
 }
 
-/// 壁版割当領域を「版なし」／未設定に戻す undo で、取り除いた壁版の
-/// `WallRegion.wall_plate_ids` の所属も復元する。
 #[test]
 fn test_unset_wall_plate_region_restores_wall_region_membership() {
     use sepika_core::ids::{NodeId, WallPlateId, WallRegionId};
@@ -6624,8 +6510,6 @@ fn test_unset_wall_plate_region_restores_wall_region_membership() {
     );
 }
 
-/// 壁領域に帰属した壁版を削除すると `WallRegion.wall_plate_ids` からも除去され、
-/// undo で元の位置へ戻る（`DeleteSlab`/`InsertSlab` の壁版版）。
 #[test]
 fn test_delete_wall_plate_cascades_region_ids_and_undoes() {
     use sepika_core::ids::{NodeId, WallPlateId, WallRegionId};
@@ -6671,7 +6555,6 @@ fn test_delete_wall_plate_cascades_region_ids_and_undoes() {
     assert!(model.validate().is_ok(), "{:?}", model.validate());
 }
 
-/// 間柱の端部負担率を安定 ID で設定し、取り消せる。
 #[test]
 fn 間柱端部負担率を設定し取り消せる() {
     let mut model = Model::default();

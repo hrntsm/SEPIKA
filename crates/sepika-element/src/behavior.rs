@@ -954,8 +954,6 @@ mod tests {
         }
     }
 
-    /// 節点の並び順どおりに [`DOF_PER_NODE`] 成分ずつ並び、拘束された自由度には
-    /// 番兵 `usize::MAX` が入る。
     #[test]
     fn node_global_dofs_orders_by_node_and_marks_restrained() {
         let model = two_node_model();
@@ -972,8 +970,6 @@ mod tests {
         assert_eq!(g[DOF_PER_NODE..], reversed[..DOF_PER_NODE]);
     }
 
-    /// `push_*` は末尾へ足す。パネル自由度を持たない節点は番兵になる
-    /// （パネルのないモデルではパネル自由度が払い出されないため）。
     #[test]
     fn push_helpers_append_to_existing_sequence() {
         let model = two_node_model();

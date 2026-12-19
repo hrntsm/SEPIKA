@@ -535,7 +535,6 @@ mod tests {
         assert_eq!(app.ui.scoped.selection, crate::app::GeometrySelection::None);
     }
 
-    /// `SetNodeSupportSpring`: 固定されていない自由度にばね値を設定し、undo で解除できる。
     #[test]
     fn test_set_node_support_spring_via_undo() {
         let mut model = Model::default();

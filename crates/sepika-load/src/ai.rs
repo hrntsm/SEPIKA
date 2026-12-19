@@ -427,11 +427,6 @@ mod tests {
         assert!(!r.clamped_negative_pi);
     }
 
-    /// 重量 0 の最上階（利用者が定義しただけでまだ部材のない階）があっても、
-    /// Ai・Qi・Pi が NaN にならず、その階の層せん断力が 0 になること。
-    ///
-    /// αi = 0 で 1/√αi が発散し、Qi = Ci・αi・ΣW が ∞×0 = NaN になると、
-    /// 載荷側が非有限値を捨てるため地震力が無言で消える。
     #[test]
     fn test_ai_distribution_with_zero_weight_top_story_is_finite() {
         let r = ai_distribution(&[1000.0, 800.0, 0.0], 1.0, 1.0, 0.2, 0.4);
@@ -459,8 +454,6 @@ mod tests {
         }
     }
 
-    /// 地震用重量が全階 0 のモデル（入力不備。解析前チェックが弾く）でも
-    /// 0/0 の NaN を作らない。
     #[test]
     fn test_ai_distribution_with_zero_total_weight_is_finite() {
         let r = ai_distribution(&[0.0, 0.0], 1.0, 1.0, 0.2, 0.4);
@@ -469,8 +462,6 @@ mod tests {
         assert!(r.pi.iter().all(|v| *v == 0.0), "pi={:?}", r.pi);
     }
 
-    /// PH 階を含む混在モデルでも、重量 0 の一般階で Ai・Qi が発散しないこと
-    /// （`ai_distribution` と同じクランプが `seismic_shear_distribution` 側にも効く）。
     #[test]
     fn test_seismic_shear_distribution_zero_weight_normal_story_is_finite() {
         let stories = vec![

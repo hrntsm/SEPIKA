@@ -76,7 +76,6 @@ pub fn is_seismic_wall(input: &WallJudgeInput) -> bool {
 mod tests {
     use super::*;
 
-    /// core への委譲の配線を確認する（値そのものの所有テストは core 側）。
     #[test]
     fn r0_and_r_representative_value() {
         // h0*l0/(h*l) = 200*200/(1000*1000) = 0.04 → r0=0.2, r=1-1.25*0.2=0.75

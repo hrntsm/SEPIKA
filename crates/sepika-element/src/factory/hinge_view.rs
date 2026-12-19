@@ -547,8 +547,6 @@ mod tests {
         }
     }
 
-    /// 集中ばねの表示骨格の折れ点が、材料へ渡した k_rot・降伏モーメント・
-    /// 降伏後勾配と一致する。
     #[test]
     fn concentrated_spring_backbone_matches_material() {
         let model = make_model(None, None);
@@ -583,7 +581,6 @@ mod tests {
         assert!((m_end - points[2][1]).abs() < 1e-6 * yield_moment);
     }
 
-    /// 履歴材料は骨格を返し、N-M 線形相関を返さない。
     #[test]
     fn concentrated_spring_history_returns_backbone_without_mn_linear() {
         let basis = StrengthBasis::Nominal;
@@ -644,7 +641,6 @@ mod tests {
         );
     }
 
-    /// 断面または強度未定義の集中ばねは骨格・N-M 線形相関を返さない。
     #[test]
     fn concentrated_spring_missing_section_or_strength_returns_no_backbone() {
         for missing_section in [true, false] {
@@ -671,7 +667,6 @@ mod tests {
         }
     }
 
-    /// 履歴則を変えると use_nm と折れ点が対応して変わる。
     #[test]
     fn backbone_changes_with_hysteresis_rule() {
         let basis = StrengthBasis::Nominal;
@@ -697,7 +692,6 @@ mod tests {
         assert_eq!(buckle_backbone.points.len(), 5, "座屈考慮型は 5 折れ点");
     }
 
-    /// N-M 線形相関時は降伏点・降伏後端点が `moment_limit` で置換される。
     #[test]
     fn mn_limit_replaces_yield_points() {
         let model = make_model(None, None);
@@ -768,7 +762,6 @@ mod tests {
         assert!((points[2][1] - expected_end).abs() < 1e-9 * expected.abs());
     }
 
-    /// 座屈考慮型は `set_yield` 後の材料応答（θ 節点は元の θy 基準）と一致する。
     #[test]
     fn steel_buckling_mn_points_match_set_yield_material() {
         let mut model = make_model(None, None);
@@ -801,7 +794,6 @@ mod tests {
         assert!(backbone.use_mn);
     }
 
-    /// ファイバーの N-M 曲面は解析用 `FiberSection` のファイバを単一情報源とする。
     #[test]
     fn fiber_surface_uses_analysis_fiber_section() {
         let model = make_model(None, None);
@@ -888,7 +880,6 @@ mod tests {
         assert_eq!(p.young, mat.probe(0.0).1);
     }
 
-    /// 断面未定義では曲面を生成せず `None` を返す。
     #[test]
     fn undefined_section_returns_no_surface() {
         let model = make_model(None, None);
@@ -909,8 +900,6 @@ mod tests {
         assert!(view.backbone.is_none());
     }
 
-    /// コンクリート系断面で Fc が未設定のとき、ファイバ材料の生成で panic せず
-    /// 曲面を返さない（表示 API の「近似は返さない」契約）。
     #[test]
     fn concrete_shape_without_fc_returns_analysis_diagnostic_instead_of_surface() {
         let mut model = make_model(Some(rc_column_shape()), None);
@@ -943,20 +932,13 @@ mod tests {
         assert_eq!(view.unavailability_reason.as_deref(), Some(issue.as_str()));
     }
 
-    /// 耐震壁とその側柱（鉛直な `Beam`）を持つ壁展開モデル相当。返り値は側柱要素。
-    ///
-    /// 壁の解析要素は入力の正である `Model` には保存されず解析時にのみ生成される
-    /// （`sepika-load` の `expand_wall_elements`）。`sepika-element` は
-    /// `sepika-load` に依存できないため、ここでは展開後相当のモデルを直接組み立てる。
-    /// 生モデル（壁要素なし）との分類差は `sepika-app` の回帰テストで固定する。
+    // 入力モデルには壁解析要素がないため、壁側柱の判定には壁展開後のモデルが必要になる。
     fn wall_side_column_model() -> (Model, ElementData) {
         let model = crate::factory::tests::wall_side_column_factory_model();
         let column = model.elements[3].clone();
         (model, column)
     }
 
-    /// [`resolves_to_concentrated_spring`] の判定が [`build_hinge_view`] の分岐
-    /// （`Beam` に材端集中ばねビューを返すか）と一致する。
     #[test]
     fn resolves_to_concentrated_spring_matches_build_hinge_view() {
         let basis = StrengthBasis::Nominal;
@@ -986,8 +968,6 @@ mod tests {
         );
     }
 
-    /// 鋼材断面で fy が未設定のとき、ファイバ材料の生成で panic せず曲面を
-    /// 返さない。
     #[test]
     fn steel_shape_without_fy_returns_no_surface() {
         let shape = SectionShape::SteelBox {

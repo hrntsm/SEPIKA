@@ -17,9 +17,8 @@ pub fn worst_rank(ranks: &[MemberRank]) -> Option<MemberRank> {
 mod tests {
     use super::*;
 
-    /// 最も不利（FD 寄り）なランクの選択。空は `None`。
     #[test]
-    fn test_worst_rank_cases() {
+    fn test_worst_rank_selects_least_favorable_or_none_for_empty_input() {
         for (ranks, expected) in [
             (
                 vec![MemberRank::FA, MemberRank::FC, MemberRank::FB],

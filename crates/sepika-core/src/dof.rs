@@ -338,7 +338,6 @@ mod tests {
         assert!(!p.is_fixed(Dof::Rx) && !p.is_fixed(Dof::Ry));
     }
 
-    /// 拘束マスクごとの独立自由度数。FREE=6/節点、FIXED=0、PINNED=並進 3 のみ。
     #[test]
     fn test_active_dof_count_follows_restraints() {
         let cases: &[(&[Dof6Mask], usize)] = &[
@@ -355,8 +354,6 @@ mod tests {
         }
     }
 
-    /// 仕口パネルが 1 つもないモデルでは追加自由度が払い出されず、独立自由度数・
-    /// 写像とも従来（節点 × 6）と完全に一致する（既存モデルの回帰防止）。
     #[test]
     fn test_no_panel_keeps_dof_map_identical() {
         let model = make_model_with_restraints(&[Dof6Mask::FREE; 3]);
@@ -371,8 +368,6 @@ mod tests {
         }
     }
 
-    /// 仕口パネル要素がある節点には γX・γY の 2 自由度が追加され、標準自由度の
-    /// 後ろへ連続して並ぶ。標準自由度側の番号は従来と変わらない。
     #[test]
     fn test_panel_node_gets_two_extra_dofs() {
         let mut model = make_model_with_restraints(&[Dof6Mask::FREE; 3]);
@@ -426,8 +421,6 @@ mod tests {
         assert!(constrained.active(0).is_none());
     }
 
-    /// 要素が接続しない節点（二次部材の支持点など）は解析自由度から除外される。
-    /// 拘束（剛床）のマスター節点は要素非接続でも自由度を持つ。
     #[test]
     fn test_unreferenced_node_is_inactive() {
         let mut model = make_model_with_restraints(&[Dof6Mask::FREE, Dof6Mask::FREE]);

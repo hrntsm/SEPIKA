@@ -409,7 +409,6 @@ mod tests {
         assert_eq!(intersection_area(&a, &far), 0.0);
     }
 
-    /// 座標が同じで頂点番号だけが違う（別節点の）境界でも交差面積は変わらない。
     #[test]
     fn intersection_area_is_independent_of_vertex_identity() {
         let a = [[0.0, 0.0], [4000.0, 0.0], [4000.0, 3000.0], [0.0, 3000.0]];
@@ -417,7 +416,6 @@ mod tests {
         assert!((intersection_area(&a, &b) - 12_000_000.0).abs() < 1e-6);
     }
 
-    /// 凹多角形（L 形）と矩形の交差は、はみ出した部分を除いた面積になる。
     #[test]
     fn intersection_area_clips_concave_subject() {
         let l = [
@@ -445,7 +443,6 @@ mod tests {
         assert!((c[1] - 400.0).abs() < 1e-9);
     }
 
-    /// 面積重心は凹多角形でも頂点の単純平均とは一致しない（L 形で確認する）。
     #[test]
     fn centroid_of_l_shape_differs_from_vertex_mean() {
         let l = [
@@ -464,9 +461,7 @@ mod tests {
         assert!((c[0] - mean_x).abs() > 1.0, "単純平均と一致してはならない");
     }
 
-    /// 建物座標の尺度で一直線に並んだ頂点は、丸め誤差で符号付き面積が厳密な 0 に
-    /// ならないことがある。絶対値のしきい値ではこれをすり抜けて重心が発散するため、
-    /// 境界ボックス相対で縮退と判定できることを確かめる。
+    // 一直線上の頂点でも、座標が大きいと丸めで符号付き面積が非零になり得る。
     #[test]
     fn centroid_of_collinear_points_falls_back_to_vertex_mean() {
         let collinear = [
@@ -500,7 +495,6 @@ mod tests {
         assert!((point_segment_dist([3.0, 4.0], a, a) - 5.0).abs() < 1e-12);
     }
 
-    /// 辺上の点を落とすか拾うかが、3 つの内包判定を分ける唯一の違いである。
     #[test]
     fn the_three_containment_rules_differ_only_on_the_boundary_band() {
         let sq = ccw_square(1000.0);

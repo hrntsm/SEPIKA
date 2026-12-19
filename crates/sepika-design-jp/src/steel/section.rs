@@ -278,8 +278,6 @@ mod tests {
         assert!((fb_cap_short - 235.0).abs() < 1e-9);
     }
 
-    /// 複曲率（端部モーメント異符号＝反曲点あり）・等モーメント逆向き相当
-    /// （M2/M1=+1）で C=1.75+1.05+0.3=3.1 → 上限 2.3 にクランプされる。
     #[test]
     fn test_c_factor_double_curvature_equal_clamps_to_2_3() {
         let ctx = DesignCtx {
@@ -290,8 +288,6 @@ mod tests {
         assert!((c - 2.3).abs() < 1e-9, "c={}", c);
     }
 
-    /// 単曲率（端部モーメント同符号＝反曲点なし）・一様分布相当（M2/M1=-1）で
-    /// C=1.75-1.05+0.3=1.0。
     #[test]
     fn test_c_factor_single_curvature_uniform_is_1_0() {
         let ctx = DesignCtx {
@@ -302,7 +298,6 @@ mod tests {
         assert!((c - 1.0).abs() < 1e-9, "c={}", c);
     }
 
-    /// 片端モーメントが 0（M2=0）の場合は M2/M1=0 なので C=1.75。
     #[test]
     fn test_c_factor_m2_zero_is_1_75() {
         let ctx = DesignCtx {
@@ -313,7 +308,6 @@ mod tests {
         assert!((c - 1.75).abs() < 1e-9, "c={}", c);
     }
 
-    /// 座屈区間中央の曲げが両端部より大きい場合は安全側 C=1.0。
     #[test]
     fn test_c_factor_mid_moment_dominant_is_1_0() {
         let ctx = DesignCtx {
@@ -325,7 +319,6 @@ mod tests {
         assert!((c - 1.0).abs() < 1e-9, "c={}", c);
     }
 
-    /// end_moments_z が None の場合は C=1.0。
     #[test]
     fn test_c_factor_none_end_moments_is_1_0() {
         let ctx = DesignCtx {
@@ -336,10 +329,6 @@ mod tests {
         assert!((c - 1.0).abs() < 1e-9, "c={}", c);
     }
 
-    /// 符号判定の検証: SEPIKA の内力（断面力）符号規約では mz(0)/mz(1) が
-    /// 異符号なら複曲率扱い（C が大きくなる）、同符号なら単曲率扱い
-    /// （C が小さくなる）。|M2/M1| が同じでも符号が異なれば C の値が変わる
-    /// ことを確認する。
     #[test]
     fn test_c_factor_diff_sign_gt_same_sign_for_same_ratio() {
         let ctx_diff = DesignCtx {

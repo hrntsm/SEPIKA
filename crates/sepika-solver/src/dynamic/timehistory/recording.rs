@@ -845,7 +845,6 @@ mod tests {
         }
     }
 
-    /// 2 層・一貫質量モデルの層せん断力と階変位は、並進応答だけを集計する。
     #[test]
     fn test_story_shear_sum_matches_base_shear_with_consistent_mass() {
         let model = two_story_density_mass_model(7.85e-9);

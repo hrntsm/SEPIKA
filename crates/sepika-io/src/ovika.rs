@@ -1719,8 +1719,6 @@ mod tests {
         }
     }
 
-    /// 断面 shape・一般ブレース・部材付帯情報・スラブ厚・二次部材などを含む
-    /// rich なモデルが、保存→読込で各フィールドとも完全一致すること。
     #[test]
     fn test_roundtrip_preserves_rich_model() {
         let mut model = make_rich_model();
@@ -2006,8 +2004,6 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// 未リリースのため後方互換なし: 現行版以外（旧版 2 や未来版 999 を名乗る
-    /// ファイル）は version 検証で `UnsupportedVersion` として拒否されること。
     #[test]
     fn test_rejects_unsupported_versions() {
         let dir = crate::test_util::test_tmp();
@@ -2030,8 +2026,6 @@ mod tests {
         }
     }
 
-    /// manifest.entries から model.msgpack を落としたファイルが、ハッシュ未検証のまま
-    /// 読めてしまわないこと（MissingEntry で拒否される）。
     #[test]
     fn test_manifest_missing_required_entry_rejected() {
         let model = make_3node_model();
@@ -2177,10 +2171,6 @@ mod tests {
         std::fs::rename(&tmp_path, path).unwrap();
     }
 
-    /// 準備計算の結果と解析タブの設定値（いずれもアプリ層が直列化した任意バイト列）が
-    /// 保存→読込で往復し、それぞれ manifest のハッシュ検証対象になること。解析タブの
-    /// 設定値は `results` を生成した条件（波形パラメータ・減衰モデル等）を保持しないと
-    /// 再現性が保てないため同梱する。
     #[test]
     fn test_roundtrip_preserves_optional_entries() {
         let model = make_3node_model();
@@ -2224,8 +2214,6 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// 任意エントリ（準備計算の結果・解析タブの設定値）を同梱しないで保存した
-    /// ファイルは、いずれも `None` として読める（旧プロジェクトファイル相当）。
     #[test]
     fn test_load_without_optional_entries() {
         let model = make_3node_model();

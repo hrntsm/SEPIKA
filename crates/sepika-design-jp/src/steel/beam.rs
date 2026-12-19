@@ -184,7 +184,6 @@ pub(crate) fn check_beam(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material_strength::steel_fc;
     use crate::steel::section::end_and_mid_parameters;
     use crate::steel::test_support::{h_section, mat, rect_section};
     use crate::steel::{SteelBeamMomentDiagram, SteelDesign};
@@ -231,8 +230,6 @@ mod tests {
         assert!(!pure_bending.ok(), "{pure_bending:?}");
     }
 
-    /// Bending の detail に "組合せ比=" が含まれ、Shear の detail には
-    /// 含まれない。逆に Shear 固有の "せん断比=" は Bending に含まれない。
     #[test]
     fn test_check_beam_detail_fragments_assigned_to_intended_components() {
         let sec = h_section(400.0, 200.0, 8.0, 13.0);
@@ -269,10 +266,7 @@ mod tests {
         assert!(!bending.detail.contains("せん断比="));
     }
 
-    /// 矩形断面の検算例（手計算照合）。
-    /// 矩形 B=200, D=400 ⇒ Z=B·D²/6=5.3333e6 mm³, M=1e8 N·mm
-    /// σ=18.75 N/mm², fb=F/1.5=156.6667 N/mm²（矩形は横座屈対象外＝fb=ft）,
-    /// 検定比=0.1197（相対 1e-9）。
+    // 矩形断面の断面係数は約5.3333×10⁶ mm³、曲げ応力度は18.75 N/mm²。
     #[test]
     fn test_beam_check_bending_rect_section_hand_calc() {
         let mut sec = rect_section(200.0, 400.0, "矩形200x400");
@@ -297,9 +291,7 @@ mod tests {
             .check(&forces, &sec, &mat_v, &ctx)
             .unwrap_checked();
 
-        let expected_sigma = 18.75;
-        let expected_fb = 235.0 / 1.5;
-        let expected_ratio = expected_sigma / expected_fb;
+        let expected_ratio = 0.119_680_851_063_829_8;
         assert!(
             (result.ratio() - expected_ratio).abs() < 1e-9,
             "ratio {} != {}",
@@ -315,8 +307,6 @@ mod tests {
             .any(|c| c.kind == crate::CheckKind::Bending));
     }
 
-    /// `Section.shape` がある場合は実寸の tw でウェブせん断面積を計算する
-    /// （名前推定＋単一板厚近似ではなく、tw=10 が使われること）。
     #[test]
     fn test_beam_check_uses_shape_tw_for_web_shear() {
         let sec = h_section(400.0, 200.0, 10.0, 15.0);
@@ -339,10 +329,8 @@ mod tests {
         let result = SteelDesign
             .check(&forces, &sec, &mat_v, &ctx)
             .unwrap_checked();
-        let ay = 10.0 * 400.0;
-        let tau = 100_000.0 / ay;
-        let fs = 235.0 / (1.5 * 3.0_f64.sqrt());
-        let expected = tau / fs;
+        // ウェブのせん断面積4000 mm²に対するせん断応力度は25 N/mm²。
+        let expected = 0.276_391_086_314_182_6;
         assert!(
             (result.ratio() - expected).abs() < 1e-9,
             "ratio={} expected={}",
@@ -351,7 +339,6 @@ mod tests {
         );
     }
 
-    /// F 値の板厚区分は shape の最大板厚で判定する（tf=45 → 40mm 超区分）。
     #[test]
     fn test_f_value_bucket_uses_shape_max_thickness() {
         let sec = h_section(900.0, 400.0, 20.0, 45.0);
@@ -383,7 +370,6 @@ mod tests {
         );
     }
 
-    /// 圧縮軸力+二軸曲げ（H形）: σc/fc+σby/fb+σbz/ft を手計算照合する。
     #[test]
     fn test_beam_check_compression_biaxial_bending_hand_calc() {
         let mut sec = h_section(400.0, 200.0, 8.0, 13.0);
@@ -412,21 +398,8 @@ mod tests {
             .check(&forces, &sec, &mat_v, &ctx)
             .unwrap_checked();
 
-        let f = 235.0;
-        let area = sec.area;
-        let z_strong = sec.iy / (sec.depth / 2.0);
-        let z_weak = sec.iz / (sec.width / 2.0);
-        let sigma_c = 200_000.0 / area;
-        let sigma_by = 8e7_f64 / z_strong;
-        let sigma_bz = 5e6_f64 / z_weak;
-
-        let i_min = (sec.iy.min(sec.iz) / area).sqrt();
-        let lambda = 4000.0 / i_min;
-        let fc = steel_fc(f, mat_v.young, lambda, LoadTerm::Long);
-        let ft = steel_ft(f, LoadTerm::Long);
-        // この圧縮・二軸曲げ入力では、座屈を反映したfc・fbにより組合せ式が支配する。
-        let fb_strong = 112.370_663_594_579_03;
-        let expected_comb = sigma_c / fc + sigma_by / fb_strong + sigma_bz / ft;
+        // 弱軸細長比86.9189でfc=100.2215、強軸のfb=112.3707 N/mm²。
+        let expected_comb = 1.047_572_456_370_678_3;
         assert!(
             (result.ratio() - expected_comb).abs() < 1e-9,
             "ratio={} expected_comb={}",
@@ -435,7 +408,6 @@ mod tests {
         );
     }
 
-    /// 引張軸力+二軸曲げ: (σt+σby+σbz)/ft を手計算照合する。
     #[test]
     fn test_beam_check_tension_biaxial_bending_hand_calc() {
         let sec = h_section(400.0, 200.0, 8.0, 13.0);
@@ -460,15 +432,8 @@ mod tests {
             .check(&forces, &sec, &mat_v, &ctx)
             .unwrap_checked();
 
-        let f = 235.0;
-        let area = sec.area;
-        let z_strong = sec.iy / (sec.depth / 2.0);
-        let z_weak = sec.iz / (sec.width / 2.0);
-        let sigma_t = 200_000.0 / area;
-        let sigma_by = 8e7_f64 / z_strong;
-        let sigma_bz = 5e6_f64 / z_weak;
-        let ft = steel_ft(f, LoadTerm::Long);
-        let expected_comb = (sigma_t + sigma_by + sigma_bz) / ft;
+        // 引張と二軸曲げの合計応力度は122.9053 N/mm²。
+        let expected_comb = 0.784_502_062_055_923;
         assert!(
             (result.ratio() - expected_comb).abs() < 1e-9,
             "ratio={} expected_comb={}",
@@ -477,9 +442,6 @@ mod tests {
         );
     }
 
-    /// 円形鋼管の合成曲げ: mz 単独と mz/my 分配で検定比がほぼ一致する
-    /// （σb=√(mz²+my²)/Z強軸に一本化されるため、合成モーメントの大きさが
-    /// 同じであれば分配方法によらず一致するはず）。
     #[test]
     fn test_beam_check_pipe_combines_biaxial_bending() {
         let mut sec = rect_section(300.0, 300.0, "PIPE-300x12");
@@ -574,7 +536,6 @@ mod tests {
         );
     }
 
-    /// AIJ-ASD19 fb: λb ≤ pλb（横座屈長さが短い）では fb=F/ν（全塑性域）。
     #[test]
     fn test_beam_check_fb_basis_asd2019_plastic_region() {
         let sec = h_section(400.0, 200.0, 8.0, 13.0);
@@ -698,7 +659,6 @@ mod tests {
         );
     }
 
-    /// AIJ-ASD19 fb: eλb < λb（横座屈長さが長い）では弾性域式 fb=F/(2.17λb²)。
     #[test]
     fn test_beam_check_fb_basis_asd2019_elastic_region() {
         let f = 235.0;
@@ -757,7 +717,6 @@ mod tests {
         assert_eq!(steel_beam_lateral_parameters(&ctx), Some((1.0, 0.3)));
     }
 
-    /// 単曲率・等曲げ（M2/M1=−1）→ pλb=0.6−0.3=0.3。
     #[test]
     fn test_p_lambda_b_single_curvature_uniform_is_0_3() {
         let ctx = DesignCtx {
@@ -768,7 +727,6 @@ mod tests {
         assert!((p - 0.3).abs() < 1e-9, "p={}", p);
     }
 
-    /// 複曲率・等曲げ（M2/M1=+1）→ pλb=0.6+0.3=0.9。
     #[test]
     fn test_p_lambda_b_double_curvature_uniform_is_0_9() {
         let ctx = DesignCtx {
@@ -789,7 +747,6 @@ mod tests {
         assert_eq!(steel_beam_lateral_parameters(&ctx), None);
     }
 
-    /// 梁検定 detail 末尾に必要横補剛数が出力されることを確認する。
     #[test]
     fn test_beam_check_without_model_reports_unconfirmed_reference() {
         let sec = h_section(400.0, 200.0, 10.0, 15.0);

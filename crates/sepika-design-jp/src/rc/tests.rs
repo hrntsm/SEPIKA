@@ -235,10 +235,9 @@ fn test_pw_ratio_capped_long_term() {
     let qa_capped =
         shear_capacity(&props, &allow, Some(alpha), LoadTerm::Long, true, false).unwrap();
 
-    // 手計算: pw を 0.6% に制限した式と一致すること。
-    let pw_term = 0.5 * allow.w_ft.unwrap() * (0.006 - 0.002);
-    let expected = props.b * props.j * (alpha * allow.fs + pw_term);
-    assert!((qa_capped - expected).abs() / expected < 1e-6);
+    // 有効せい537.5 mm、長期の上限pw=0.6%。
+    let expected_n = 209_524.218_75;
+    assert!((qa_capped - expected_n).abs() / expected_n < 1e-6);
 }
 
 #[test]
@@ -254,16 +253,11 @@ fn test_beam_shear_damage_control_vs_safety() {
     let qa_safety =
         shear_capacity(&props, &allow, Some(alpha), LoadTerm::Short, false, false).unwrap();
 
-    let pw_term = if props.pw < 0.002 {
-        0.0
-    } else {
-        0.5 * allow.w_ft.unwrap() * (props.pw.min(0.012) - 0.002)
-    };
-    let expected_damage = props.b * props.j * ((2.0 / 3.0) * alpha * allow.fs + pw_term);
-    let expected_safety = props.b * props.j * (alpha * allow.fs + pw_term);
-
-    assert!((qa_damage - expected_damage).abs() / expected_damage < 1e-9);
-    assert!((qa_safety - expected_safety).abs() / expected_safety < 1e-9);
+    // 有効せい540.5 mm、pw≈0.5236%、短期の許容せん断応力度1.095 N/mm²。
+    let expected_damage_n = 224_201.870_396_114_3;
+    let expected_safety_n = 296_703.189_146_114_34;
+    assert!((qa_damage - expected_damage_n).abs() / expected_damage_n < 1e-9);
+    assert!((qa_safety - expected_safety_n).abs() / expected_safety_n < 1e-9);
     assert!(
         qa_damage < qa_safety,
         "損傷制御式は安全確保式より小さいはず"
@@ -286,15 +280,11 @@ fn test_beam_shear_damage_control_wft_cap_sd490() {
     let qa_safety =
         shear_capacity(&props, &allow, Some(alpha), LoadTerm::Short, false, false).unwrap();
 
-    // 損傷制御の短期のみ w_ft を 390 にクランプして手計算と照合する。
-    let pw_term_damage = 0.5 * 390.0 * (props.pw.min(0.012) - 0.002);
-    let expected_damage = props.b * props.j * ((2.0 / 3.0) * alpha * allow.fs + pw_term_damage);
-    assert!((qa_damage - expected_damage).abs() / expected_damage < 1e-9);
-
-    // 安全確保の短期は材料表の 490 をそのまま用いる。
-    let pw_term_safety = 0.5 * 490.0 * (props.pw.min(0.012) - 0.002);
-    let expected_safety = props.b * props.j * (alpha * allow.fs + pw_term_safety);
-    assert!((qa_safety - expected_safety).abs() / expected_safety < 1e-9);
+    // 補強筋の許容応力度は損傷制御で390、安全確保で490 N/mm²。
+    let expected_damage_n = 234_532.205_121_694_45;
+    let expected_safety_n = 329_989.823_261_872_6;
+    assert!((qa_damage - expected_damage_n).abs() / expected_damage_n < 1e-9);
+    assert!((qa_safety - expected_safety_n).abs() / expected_safety_n < 1e-9);
 
     assert!(
         qa_damage < qa_safety,
@@ -308,30 +298,24 @@ fn test_column_safety_check_excludes_alpha() {
     let props = axis_props_from_shape(&shape, crate::ultimate::rc_props::RcDirection::Strong, true)
         .unwrap();
 
-    // 柱の「安全確保のための検討」式は α を含まない。普通強度せん断補強筋で、
-    // 手計算の期待値 b・j・(fs + 0.5・w_ft・(pw − 0.002)) と照合する。
-    let fs = 1.095;
     let pw = props.pw;
     assert!(pw > 0.002, "テストの前提として pw > 0.002 が必要: pw={pw}");
-    let b_j = props.b * props.j;
-    let mut allow = rc_allow(24.0, ConcreteClass::Normal, Some("SD345"), false);
-    let w_ft = allow.w_ft.unwrap();
-    let pw_term = 0.5 * w_ft * (pw.min(0.012) - 0.002);
-    let expected = b_j * (fs + pw_term);
+    let allow = rc_allow(24.0, ConcreteClass::Normal, Some("SD345"), false);
+    // 最外段の主筋による有効せい339 mm、pw≈0.3927%。
+    let expected_n = 169_361.711_925_13;
     let qa_alpha_1 =
         shear_capacity(&props, &allow, Some(1.0), LoadTerm::Short, false, true).unwrap();
     let qa_alpha_1_5 =
         shear_capacity(&props, &allow, Some(1.5), LoadTerm::Short, false, true).unwrap();
     assert!(
-        (qa_alpha_1 - expected).abs() / expected < 1e-9,
-        "QA={qa_alpha_1}, expected={expected}"
+        (qa_alpha_1 - expected_n).abs() / expected_n < 1e-9,
+        "QA={qa_alpha_1}, expected={expected_n}"
     );
     assert!(
         (qa_alpha_1 - qa_alpha_1_5).abs() < 1e-6,
         "α を変えても安全確保式は変化しない"
     );
 
-    allow.w_ft = Some(w_ft);
     let qa_damage_1 =
         shear_capacity(&props, &allow, Some(1.0), LoadTerm::Short, true, true).unwrap();
     let qa_damage_1_5 =
@@ -347,8 +331,9 @@ fn test_column_long_term_shear_has_no_rebar_term() {
     let allow = rc_allow(24.0, ConcreteClass::Normal, Some("SD345"), true);
     let alpha = 1.3;
     let qal = shear_capacity(&props, &allow, Some(alpha), LoadTerm::Long, true, true).unwrap();
-    let expected = props.b * props.j * alpha * allow.fs;
-    assert!((qal - expected).abs() / expected < 1e-9);
+    // 有効せい339 mm、長期の許容せん断応力度0.73 N/mm²。
+    let expected_n = 112_598.85;
+    assert!((qal - expected_n).abs() / expected_n < 1e-9);
 }
 
 #[test]
@@ -428,8 +413,6 @@ fn test_shape_missing_fallback() {
     }
 }
 
-/// せん断補強筋に未対応グレード（KH785）を割り当てた RC 部材は、普通強度として
-/// 検定せずに理由付きで検定不能とする。
 #[test]
 fn test_rc_unsupported_shear_rebar_grade_skip() {
     let sec = make_section(rc_rect_shape(
@@ -460,8 +443,6 @@ fn test_rc_unsupported_shear_rebar_grade_skip() {
     }
 }
 
-/// 対応グレード（SD295）でもせん断補強筋の fy が未設定なら検定不能とする。
-/// fy を設定すれば検定する。
 #[test]
 fn test_rc_supported_shear_rebar_fy_missing_skip() {
     let sec = make_section(rc_beam_shape(
@@ -598,8 +579,6 @@ fn rc_column_circle_shape() -> SectionShape {
     }
 }
 
-/// 新型 `RcColumnRect` の柱検定は `Checked` を返し、軸力+二軸曲げとせん断の
-/// 内訳を持つ。
 #[test]
 fn test_rc_column_rect_check_components_axial_bending_and_shear() {
     let sec = make_section(rc_column_rect_shape());
@@ -626,7 +605,6 @@ fn test_rc_column_rect_check_components_axial_bending_and_shear() {
     assert!(result.basis.contains("柱"), "basis={}", result.basis);
 }
 
-/// 新型 `RcColumnCircle` の柱検定は `Checked` を返す。
 #[test]
 fn test_rc_column_circle_check_checked() {
     let sec = make_section(rc_column_circle_shape());
@@ -649,7 +627,6 @@ fn test_rc_column_circle_check_checked() {
     assert!(result.basis.contains("円形柱"), "basis={}", result.basis);
 }
 
-/// 円形柱の帯筋（1 組 2 本）は構造規定の pw 警告を常時出さない。
 #[test]
 fn test_rc_column_circle_hoop_pw_provision_ok() {
     use crate::ultimate::rc_props::RcDirection;
@@ -720,7 +697,6 @@ fn test_rc_beam_rect_bending_depends_on_tension_side() {
     );
 }
 
-/// 新型 `RcColumnCircle` の柱検定は円形断面の曲げ耐力（N-M 相関）を用いる。
 #[test]
 fn circular_column_stress_ratio_scales_with_moment() {
     let shape = SectionShape::RcColumnCircle {
@@ -768,8 +744,6 @@ fn circular_column_stress_ratio_scales_with_moment() {
     );
 }
 
-/// 新型 `RcBeamRect` の配筋が未入力なら、諸元算定の expect で panic せず
-/// Skipped（配筋が未入力）を返す。
 #[test]
 fn test_rc_beam_rect_unset_rebar_skipped() {
     let shape = SectionShape::RcBeamRect {
@@ -805,8 +779,6 @@ fn test_rc_beam_rect_unset_rebar_skipped() {
     }
 }
 
-/// 実配筋が幾何的に成立しない新モデル断面は、諸元算定の expect で panic せず
-/// Skipped（配筋が不整合）を返す。
 #[test]
 fn test_rc_inconsistent_column_rebar_skipped() {
     let shape = SectionShape::RcColumnRect {
@@ -842,7 +814,6 @@ fn test_rc_inconsistent_column_rebar_skipped() {
     }
 }
 
-/// 梁用断面を柱部材へ割り当てた場合は用途不一致として検定不能。
 #[test]
 fn test_rc_beam_shape_on_column_skipped() {
     let sec = make_section(rc_beam_rect_shape());
@@ -865,7 +836,6 @@ fn test_rc_beam_shape_on_column_skipped() {
     }
 }
 
-/// 柱用断面を梁部材へ割り当てた場合は用途不一致として検定不能。
 #[test]
 fn test_rc_column_shape_on_beam_skipped() {
     let sec = make_section(rc_column_rect_shape());

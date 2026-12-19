@@ -213,9 +213,8 @@ mod tests {
         inp.long_term = true;
         let res = checked(&inp);
 
-        let fs = crate::rc::concrete_allowable_shear(inp.fc, true);
-        let q1 = inp.t * inp.l * fs;
-        let expected_ratio = inp.q_design.abs() / q1;
+        // 長期のQ1は525.6 kN。
+        let expected_ratio = 0.951_293_759_512_937_6;
         assert!((res.ratio() - expected_ratio).abs() < 1e-6);
     }
 
@@ -224,22 +223,8 @@ mod tests {
         let inp = base_wall_input();
         let res = checked(&inp);
 
-        let fs = crate::rc::concrete_allowable_shear(inp.fc, false);
-        let q1 = inp.t * inp.l * fs;
-        let le = inp.l_clear;
-        let qw = inp.ps * inp.t * le * inp.w_ft;
-        let sum_qc: f64 = inp
-            .side_columns
-            .iter()
-            .map(|c| {
-                let j = 7.0 / 8.0 * c.d_eff;
-                let pw_term = (c.pw - 0.002).max(0.0);
-                c.b * j * (1.5 * fs + 0.5 * c.w_ft * pw_term)
-            })
-            .sum();
-        let q2 = qw + sum_qc;
-        let qa = q1.max(q2);
-        let expected_ratio = inp.q_design.abs() / qa;
+        // 短期のQ1は788.4 kN、側柱2本を含むQ2は1562.06625 kN。
+        let expected_ratio = 0.320_088_856_666_610_6;
         assert!((res.ratio() - expected_ratio).abs() < 1e-6);
     }
 
@@ -265,9 +250,6 @@ mod tests {
         ));
     }
 
-    /// 軽量コンクリート1種では壁の許容せん断応力度が普通コンクリートの
-    /// 0.9 倍になり、長期（`Qa = Q1` で `fs` に比例）の検定比は 1/0.9 倍に
-    /// なることを確認する。
     #[test]
     fn rc_wall_lightweight_reduces_shear_capacity() {
         let fs_n = crate::rc::concrete_allowable_shear_class(24.0, ConcreteClass::Normal, true);

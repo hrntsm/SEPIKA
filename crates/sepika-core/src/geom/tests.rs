@@ -18,10 +18,6 @@ fn assert_parallel(got: [f64; 3], want: [f64; 3], label: &str) {
     );
 }
 
-/// 鉛直面（X = 一定）の点群から、X 方向の法線が求まる。
-///
-/// 通常の線形回帰（z = ax + by + c）では表せない配置であり、主成分分析でしか
-/// 解けないことを確認する（同じ (x,y) に z 違いの点が複数ある）。
 #[test]
 fn fits_vertical_plane() {
     let pts = vec![
@@ -35,7 +31,6 @@ fn fits_vertical_plane() {
     assert_parallel(n, [1.0, 0.0, 0.0], "X=一定の鉛直面");
 }
 
-/// 水平面（Z = 一定）の点群からは Z 方向の法線が求まる。
 #[test]
 fn fits_horizontal_plane() {
     let pts = vec![
@@ -48,7 +43,6 @@ fn fits_horizontal_plane() {
     assert_parallel(n, [0.0, 0.0, 1.0], "Z=一定の水平面");
 }
 
-/// 斜めの鉛直面（X-Y 平面内で 45° 振れた構面）でも法線が求まる。
 #[test]
 fn fits_skewed_vertical_plane() {
     // x = y の鉛直面 → 法線は (1,-1,0)/√2。
@@ -64,8 +58,6 @@ fn fits_skewed_vertical_plane() {
     assert_parallel(n, [s, -s, 0.0], "x=y の鉛直面");
 }
 
-/// 点が一直線（水平）に並ぶ場合は平面が定まらないため、その直線と鉛直軸を
-/// 含む平面の法線を返す。
 #[test]
 fn collinear_horizontal_points_give_vertical_plane() {
     let pts = vec![
@@ -79,8 +71,6 @@ fn collinear_horizontal_points_give_vertical_plane() {
     assert!(n[2].abs() < 1e-9, "法線は水平: {n:?}");
 }
 
-/// 点が鉛直な一直線（1 本の柱に積まれた節点）に並ぶ場合は、直線と鉛直軸が
-/// 一致して平面がまったく定まらないため、X 方向を法線とする。
 #[test]
 fn collinear_vertical_points_fall_back_to_x_normal() {
     let pts = vec![
@@ -92,7 +82,6 @@ fn collinear_vertical_points_fall_back_to_x_normal() {
     assert_parallel(n, [1.0, 0.0, 0.0], "鉛直に並ぶ点");
 }
 
-/// 点が 3 個未満、または全点が同一の場合は法線を決められない。
 #[test]
 fn degenerate_inputs_return_none() {
     assert!(best_fit_plane_normal(&[]).is_none());
@@ -101,7 +90,6 @@ fn degenerate_inputs_return_none() {
     assert!(best_fit_plane_normal(&same).is_none(), "全点が同一");
 }
 
-/// 平面から少しばらついた点群でも、最も当てはまる平面の法線が求まる。
 #[test]
 fn tolerates_scatter_around_plane() {
     let pts = vec![
@@ -123,8 +111,6 @@ fn vertical_pair_uses_horizontal_distance() {
     assert!(!is_vertical_pair([0.0, 0.0, 0.0], [10.0, 0.0, 3000.0]));
 }
 
-/// 45° 余弦基準の鉛直判定: 45° 超で鉛直、45° 以下・長さ 0 は非鉛直。
-/// 方向（i→j の向き）と平面内の斜め配置に依存しない。
 #[test]
 fn vertical_axis_uses_45deg_cosine() {
     assert!(is_vertical_axis([0.0, 0.0, 0.0], [0.0, 0.0, 3000.0]));
@@ -144,7 +130,6 @@ fn vertical_axis_uses_45deg_cosine() {
     assert!(!is_vertical_axis([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]));
 }
 
-/// 柱は X・梁は Z を ref_vector の既定とする。
 #[test]
 fn default_local_ref_vector_follows_vertical_rule() {
     use super::{default_local_ref_vector, default_local_ref_vector_for_pair};

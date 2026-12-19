@@ -789,14 +789,10 @@ pub(crate) fn column_allowables(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material_strength::steel_fc;
     use crate::steel::test_support::{h_section, mat, rect_section};
     use crate::steel::SteelDesign;
     use crate::{DesignCheck, MemberKind};
 
-    /// 断片が意図した component に配置されていることの確認
-    /// （AxialBending の detail に "軸曲げ比" が含まれ、Shear の detail には
-    /// 含まれない。逆に Shear 固有の "せん断比" は AxialBending に含まれない）。
     #[test]
     fn test_column_check_detail_fragments_assigned_to_intended_components() {
         let sec = h_section(300.0, 300.0, 10.0, 15.0);
@@ -910,15 +906,10 @@ mod tests {
             .check(&forces, &sec, &mat_v, &ctx)
             .unwrap_checked();
         assert!(result.basis.contains("座屈無視"));
-        // λ=0 なので fc=ft、単純圧縮比 = σc/ft と一致するはず。
-        let ft = steel_ft(235.0, LoadTerm::Long);
-        let expected = (100_000.0 / sec.area) / ft;
+        let expected = 0.007_092_198_581_560_284;
         assert!((result.ratio() - expected).abs() < 1e-6);
     }
 
-    /// 両軸に同じ座屈長さを入力した場合、λ=max(lk_y/i_y, lk_z/i_z) が
-    /// λ=length/i_min（i_min=√(min(Iy,Iz)/A)）と一致することを、
-    /// fc（λ に応じて単調減少）を介して確認する。
     #[test]
     fn test_column_equal_buckling_lengths_use_the_smaller_radius() {
         let mut sec = rect_section(300.0, 200.0, "一般断面");
@@ -945,11 +936,8 @@ mod tests {
             .check(&forces, &sec, &mat_v, &ctx)
             .unwrap_checked();
 
-        let area = sec.area;
-        let i_min = (sec.iy.min(sec.iz) / area).sqrt();
-        let lambda = 4000.0 / i_min;
-        let fc = steel_fc(235.0, mat_v.young, lambda, LoadTerm::Long);
-        let expected = (100_000.0 / area) / fc;
+        // 弱軸細長比69.2820に対する長期許容圧縮応力度は118.1402 N/mm²。
+        let expected = 0.014_107_530_595_197_284;
         assert!(
             (result.ratio() - expected).abs() < 1e-9,
             "ratio={} expected(i_min)={}",
@@ -958,9 +946,6 @@ mod tests {
         );
     }
 
-    /// lk_z（弱軸）のみを長くすると弱軸細長比が支配し fc が下がる（検定比が
-    /// 上がる）ことを確認する。矩形断面 B=300 > D=100 とし、iz（弱軸=B方向）
-    /// を十分小さくして弱軸が支配しやすい断面とする。
     #[test]
     fn test_column_lk_z_only_governs_weak_axis_slenderness() {
         let mut sec = rect_section(100.0, 300.0, "一般断面");
@@ -1007,8 +992,6 @@ mod tests {
         );
     }
 
-    /// AIJ-ASD19 fb: H形柱の fbX がその式の
-    /// 手計算と一致することを確認する。
     #[test]
     fn test_column_check_fb_basis_asd2019_matches_hand_calc() {
         let sec = h_section(400.0, 200.0, 8.0, 13.0);

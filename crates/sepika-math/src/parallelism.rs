@@ -131,7 +131,6 @@ mod tests {
         set_parallelism(Parallelism::Threads(1));
         assert_eq!(parallelism(), Parallelism::Deterministic);
 
-        // 後続テストの決定性を壊さないよう既定へ戻す
         set_parallelism(Parallelism::Deterministic);
         assert!(!is_parallel());
     }

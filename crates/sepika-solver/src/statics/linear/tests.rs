@@ -65,8 +65,6 @@ fn no_long_axial_column_targets_fiber_by_section_use() {
     assert!(is_axial_disabled_target(&elem, &model, &model.stress_cfg));
 }
 
-/// 単純梁（i:ピン, j:ローラ）に等分布荷重 → 中央曲げ wL²/8、端部 0 を検証。
-/// 曲げは静定なので EI に依らず厳密。組立（等価節点力）＋回復（重ね合わせ）の総合検証。
 #[test]
 fn simply_supported_udl_midspan_moment() {
     let l = 1000.0_f64;
@@ -463,13 +461,7 @@ fn mid_value(mf: &sepika_element::frame::beam::MemberForces, comp: usize) -> f64
     value_at(mf, 0.5, comp)
 }
 
-/// 単純梁・材長 1/4 点の集中荷重 P の内力回復を、荷重より先の断面 x=3L/8 で
-/// 検証する。x>a なので `fixed_internal_local` の Point 回復項（合力・
-/// モーメント）が非ゼロで効く。
-///
-/// 静定梁の手計算: 支点反力 R_i = P·b/L（b = L−a）、M(x) = R_i·x − P·(x−a)、
-/// Qy(x) = R_i − P。評価断面 x=3L/8 は既定の評価断面（0, L/2, L）に含まれない
-/// ため、i端フェースに指定する。
+// 荷重点より先の x=3L/8 は既定の評価断面に含まれないため、i端フェースに指定する。
 #[test]
 fn simply_supported_off_center_point_load_internal_force() {
     let l = 1000.0_f64;
@@ -512,7 +504,6 @@ fn simply_supported_off_center_point_load_internal_force() {
     );
 }
 
-/// 単純梁・全体 Y 方向 UDL（ローカル z 面）→ 中央 My = wL²/8。z 面の符号検証。
 #[test]
 fn simply_supported_udl_zplane_moment() {
     let l = 1000.0_f64;
@@ -642,7 +633,6 @@ fn test_linear_static_axial_cantilever() {
     );
     assert!(result.member_forces.len() == 1);
     let forces = &result.member_forces[0].1;
-    // 軸力 N は部材内力（引張正）。先端 +1000N の引張で全断面 N=+1000。
     for (xi, vals) in &forces.at {
         assert!((vals[0] - 1000.0).abs() < 1e-6, "N(ξ={})={}", xi, vals[0]);
     }
@@ -755,11 +745,7 @@ fn axial_distributed_gravity_recovers_full_base_compression() {
     }
 }
 
-/// X 軸上の片持ち梁に「グローバル Y 方向」の先端荷重をかける。
-/// 参照ベクトル [0,0,1] では local y = global Z（鉛直上）、local z = global −Y と
-/// なるので、水平（Y 方向）たわみは弱軸＝断面 **iz** で決まる（iy=強軸ではない）。
-/// クロス変換（construct.rs）または to_global を欠くと iy を使ってしまい誤る。
-/// よって iy≠iz の断面で、δ = PL³/(3E·iz) に一致することを確認する。
+// 断面二次モーメントが両軸で等しいと、全体Y方向に対応する弱軸の取り違えを検出できない。
 #[test]
 fn test_beam_to_global_transverse_uses_correct_inertia() {
     let e = 205000.0_f64;
@@ -788,9 +774,6 @@ fn test_beam_to_global_transverse_uses_correct_inertia() {
     );
 }
 
-/// 剛域がモデル→解析へ接続され、結果に効くことのエンドツーエンド確認。
-/// 同一片持ち梁で、基部に大きな剛域（可とう長を短縮）を入れると、
-/// 先端たわみが明確に小さく（剛く）なる。
 #[test]
 fn test_rigid_zone_affects_analysis() {
     let mut base = make_axial_cantilever();
@@ -824,14 +807,13 @@ fn test_rigid_zone_affects_analysis() {
 
 #[test]
 fn test_linear_static_vertical_cantilever_bending() {
-    // 座標変換が正しく適用されれば曲げ片持ち応答 δx ≈ PL³/3E·Iz + せん断 ≈ 333,364。
+    // 片持ち梁の曲げたわみ約333,333 mmにせん断たわみ約31 mmが加わる。
     let mut model = make_axial_cantilever();
     model.nodes[1].coord = [0.0, 0.0, 1000.0];
     model.elements[0].local_axis.ref_vector = [1.0, 0.0, 0.0];
     model.load_cases[0].name = "h".into();
     let result = linear_static_once(&model, LoadCaseId(1)).unwrap();
     let ux = result.disp[1][0];
-    // 曲げ主成分 333,333 + せん断 ~31。軸剛性誤用(=10)を確実に弾く帯域で判定。
     assert!(
             (333_000.0..=334_000.0).contains(&ux),
             "vertical cantilever tip ux={ux} (expected ~333,364 bending; got axial ~10 means rotation missing)"
@@ -1130,10 +1112,6 @@ fn axial_force(res: &StaticOnce, elem: ElemId) -> f64 {
     mf.at[0].1[0]
 }
 
-/// 検証1: `no_long_axial_brace=true` の長期ケースでは、ブレース軸力がほぼ0
-/// （元の1e-3倍以下）になり、周囲の柱（柱A。ブレースが基部で直接取り付く側の
-/// 柱で、荷重も直接負担する主経路）の軸力の絶対値が増えること
-/// （一貫構造計算プログラムの実務慣行）。
 #[test]
 fn test_no_long_axial_brace_zeros_brace_force_and_increases_column() {
     let mut model = braced_frame(sepika_core::model::LoadCaseKind::Dead);
@@ -1160,11 +1138,6 @@ fn test_no_long_axial_brace_zeros_brace_force_and_increases_column() {
         );
 }
 
-/// 検証2: `no_long_axial_column=true` の長期ケースでは、柱の長期軸力が
-/// ほぼ0（元の1e-3倍以下）になること。同一2節点間で柱と並列に鉛直
-/// ブレースを置いたモデル（`column_with_parallel_vertical_brace`）を使い、
-/// 柱が負担しなくなった軸力がブレース側で健全に負担される
-/// （機構化せず数値的に安定に解ける）ことも合わせて確認する。
 #[test]
 fn test_no_long_axial_column_zeros_column_force() {
     let mut model = column_with_parallel_vertical_brace();
@@ -1195,8 +1168,6 @@ fn test_no_long_axial_column_zeros_column_force() {
     );
 }
 
-/// 検証3: 短期（Seismic）荷重ケースでは、`no_long_axial_brace=true` でも
-/// 適用されない（ブレース軸力が長期無効化なしの基準値と同程度に残ること）。
 #[test]
 fn test_axial_cut_not_applied_to_short_term_case() {
     let mut model = braced_frame(sepika_core::model::LoadCaseKind::Dead);
@@ -1539,8 +1510,6 @@ fn test_rigid_floor_linear_results_and_missing_force_diagnostics() {
         );
     }
 
-    // 梁の曲げは両端固定に近い分布（中央 sagging・端部 hogging）で、
-    // 単純梁の中央曲げ wL²/8 を超えない有意な値になる。
     let beam = res
         .member_forces
         .iter()

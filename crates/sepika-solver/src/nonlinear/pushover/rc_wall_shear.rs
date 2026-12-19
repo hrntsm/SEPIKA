@@ -1192,7 +1192,6 @@ mod tests {
         let mut result = run(&model, PushoverSign::Positive);
         let step = result.rc_wall_shear_break().unwrap().step as usize;
         let history = result.rc_wall_shear.as_mut().unwrap();
-        // 壁の元応答を残し、直交方向の力を並列架構が負担する釣合い履歴を作る。
         let perpendicular_cut = |cut: &mut StoryCut| {
             for force in &mut cut.forces {
                 force.group = ForceGroup::Frame;

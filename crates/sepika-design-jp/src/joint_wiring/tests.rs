@@ -698,8 +698,6 @@ fn set_wall_openings(model: &mut Model, openings: Vec<WallOpening>) {
     }];
 }
 
-/// 対応グレード（SD295）でも壁横筋の fy が未設定なら検定不能（Skipped）とし、
-/// fy を設定すれば検定する。
 #[test]
 fn wall_shear_rebar_fy_missing_is_skipped() {
     let forces: [(f64, [f64; 6]); 1] = [(0.0, [0.0, 2_000_000.0, 0.0, 0.0, 0.0, 0.0])];
@@ -724,8 +722,6 @@ fn wall_shear_rebar_fy_missing_is_skipped() {
     }
 }
 
-/// 柱際スリットが指定された壁は耐震壁として扱われず、耐震壁検定自体が
-/// 出力されない。
 #[test]
 fn wall_with_column_face_slit_is_not_checked() {
     let forces: [(f64, [f64; 6]); 1] = [(0.0, [0.0, 500_000.0, 0.0, 0.0, 0.0, 0.0])];
@@ -743,9 +739,6 @@ fn wall_with_column_face_slit_is_not_checked() {
     assert!(wall_check_result(&model, &forces).is_none());
 }
 
-/// 壁横筋に未対応グレード（KH785）を割り当てた壁は、普通強度式で代替せず
-/// 検定不能（`Skipped`）とし、壁要素 ID と理由を返す（検定比 0 の偽の安全側
-/// 結果を出さない）。
 #[test]
 fn wall_with_unsupported_shear_rebar_grade_is_skipped_with_reason() {
     let forces: [(f64, [f64; 6]); 1] = [(0.0, [0.0, 2_000_000.0, 0.0, 0.0, 0.0, 0.0])];
@@ -979,7 +972,6 @@ fn wall_reference_entry_limits_zero_face_moment_before_skeleton_validation() {
     }
 }
 
-/// RC 十字形接合部でも終局自動算定の成立未確認は理由付き未算定になる。
 #[test]
 fn rc_cross_joint_ultimate_is_skipped() {
     use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RcRectColumnRebar, RectColumnHoop};
@@ -2130,8 +2122,6 @@ fn rc_joint_uses_the_column_axes_when_the_whole_frame_is_rotated() {
             )));
 }
 
-/// 実配筋の幾何が不整合な梁が取り付く接合部は、RC 接合部検定を実施せず
-/// 検定不能として理由を示す。不整合な集約値で検定比を作らない。
 #[test]
 fn rc_joint_with_invalid_beam_rebar_is_skipped() {
     use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RcRectColumnRebar, RectColumnHoop};
@@ -3875,7 +3865,7 @@ fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state
         .collect::<Vec<_>>()
     };
 
-    // 下柱i側と上柱j側の組が支配する。需要の最大値843.5 kN·mを与える組とは異なる。
+    // 最大曲げモーメント843.5 kN·mを与える組と、検定比が最大になる組が異なる。
     let governing = checks(&model, &columns, &girders, &[]);
     panel_758_assert_demands(&governing, [785.5e6]);
     let ratio = governing[0].clone().unwrap_checked().ratio();

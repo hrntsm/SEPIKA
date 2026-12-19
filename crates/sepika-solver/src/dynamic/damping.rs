@@ -250,7 +250,6 @@ mod tests {
         assert!((h2_actual - 0.05).abs() < 1e-9, "h2={h2_actual}");
     }
 
-    /// 重根・近接固有値では単一振動数フォールバックで有限な係数を返し、ω1 で目標減衰比 h1 を満たすこと。
     #[test]
     fn test_damping_rayleigh_coeffs_degenerate_frequencies_finite() {
         let (a0, a1) = Damping::rayleigh_coeffs(10.0, 10.0, 0.05, 0.05);
@@ -367,7 +366,6 @@ mod tests {
 
     #[test]
     fn test_tangent_stiffness_constant_alpha1() {
-        // α1 一定（StiffnessProportional Tangent）: C = 2h/ω·K_t。
         let m = diag_csc(2, &[1.0, 1.0]);
         let ke = diag_csc(2, &[1000.0, 2000.0]);
         let kt = diag_csc(2, &[500.0, 1000.0]);
@@ -385,7 +383,6 @@ mod tests {
 
     #[test]
     fn test_tangent_stiffness_constant_h1() {
-        // h1 一定: ω1 = ω1e·√(uᵀKt u / uᵀKe u)、C = 2h1/ω1·Kt。
         let m = diag_csc(2, &[1.0, 1.0]);
         let ke = diag_csc(2, &[1000.0, 2000.0]);
         let kt = diag_csc(2, &[250.0, 500.0]);

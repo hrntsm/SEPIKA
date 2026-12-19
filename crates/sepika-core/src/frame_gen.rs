@@ -742,7 +742,6 @@ pub fn frame_model(spec: &FrameSpec) -> Result<Model, String> {
 mod tests {
     use super::*;
 
-    /// 2×1 スパン・3 階の架構が、格子どおりの節点・柱・大梁と柱脚支点を持つ。
     #[test]
     fn test_generate_frame_counts_and_supports() {
         let spec = FrameSpec {
@@ -781,7 +780,6 @@ mod tests {
         assert!(model.validate().is_ok(), "{:?}", model.validate());
     }
 
-    /// 柱脚の既定はピンで、並進 3 自由度だけが拘束される。
     #[test]
     fn test_pinned_base_is_default() {
         let spec = FrameSpec::default();
@@ -793,7 +791,6 @@ mod tests {
         assert!(!base.restraint.is_fixed(Dof::Rx));
     }
 
-    /// 通り芯と階を入力どおりに作り、通り名は座標の昇順に1から振り、部材断面は未割当にする。
     #[test]
     fn test_generated_axes_stories_and_unassigned_members() {
         let model = frame_model(&FrameSpec::default()).unwrap();
@@ -834,8 +831,6 @@ mod tests {
         );
     }
 
-    /// 階名を入力すればそれを使い、空欄は既定名で補う。
-    /// 階名は床ごとなので、階高より 1 つ多く入力できる（先頭が基部の床）。
     #[test]
     fn test_story_names_from_spec() {
         let spec = FrameSpec {
@@ -847,7 +842,6 @@ mod tests {
         assert_eq!(names, vec!["GL", "2FL", "3F", "RFL"]);
     }
 
-    /// スパン・階高が 0 以下の入力は、長さ 0 の部材を作らずエラーにする。
     #[test]
     fn test_invalid_spec_is_rejected() {
         let zero_span = FrameSpec {
@@ -1058,10 +1052,6 @@ mod tests {
         assert_eq!(model.slabs.len(), 4);
     }
 
-    /// 床は各レベルの各格子区画に 1 枚ずつ作り、板厚 150 mm の断面 `S15` を共有する。
-    ///
-    /// 床の板厚と自重は断面と材料からしか解決できないため、床を作るなら断面と
-    /// コンクリートもあわせて作る。
     #[test]
     fn test_generated_slabs_share_one_section() {
         let spec = FrameSpec::default();
@@ -1103,10 +1093,6 @@ mod tests {
         assert!(model.validate().is_ok(), "{:?}", model.validate());
     }
 
-    /// 床のコンクリートは既定で Fc21 の 1 つだけを作り、標準材料の規格値を持つ。
-    ///
-    /// 床は解析対象外の二次部材で、材料は自重を決める入力である。既定のまま生成しても
-    /// 自重が入り、解析前チェックの「断面に材料が未割当」で止まらない。
     #[test]
     fn test_slab_concrete_is_created() {
         let model = frame_model(&FrameSpec::default()).unwrap();
@@ -1127,9 +1113,8 @@ mod tests {
         assert_eq!(model.materials[0].fc, Some(30.0));
     }
 
-    /// 床を作らない設定では断面もコンクリートも作らない。
     #[test]
-    fn test_frame_without_slabs() {
+    fn test_disabling_slabs_omits_floor_regions_sections_and_materials() {
         let spec = FrameSpec {
             with_slabs: false,
             ..FrameSpec::default()
@@ -1141,10 +1126,6 @@ mod tests {
         assert_eq!(spec.counts().slabs, 0);
     }
 
-    /// 基礎梁は常に生成する（オプションを設けない）。大梁を作らない設定でも残る。
-    ///
-    /// 日本の RC・S 造では基礎梁は必ず設けるため、基礎梁のない架構は出発点の
-    /// モデルとして不正である。
     #[test]
     fn test_foundation_girders_are_always_generated() {
         let spec = FrameSpec {
@@ -1171,10 +1152,6 @@ mod tests {
         assert_eq!(upper.count(), 0, "大梁 OFF なら基部より上に梁はない");
     }
 
-    /// 伏図（階の切り出し）が、準備計算を通していない生成直後のモデルでも成立する。
-    ///
-    /// 帰属は幾何（[`Model::node_stories`]）から引くため、`Node::story` が
-    /// 未設定でも階を指定すれば部材が出る。基部の階には柱脚と基礎梁が属する。
     #[test]
     fn test_generated_frame_is_visible_in_story_frames() {
         let model = frame_model(&FrameSpec::default()).unwrap();
@@ -1212,7 +1189,6 @@ mod tests {
         assert_eq!(base_beams, 2 * 2 + 3, "基礎伏図に基礎梁が出る");
     }
 
-    /// 片方向の通りが 1 本だけなら格子区画ができないため、床は作らない。
     #[test]
     fn test_no_slabs_without_grid_region() {
         let spec = FrameSpec {
@@ -1225,8 +1201,6 @@ mod tests {
         assert!(model.materials.is_empty());
     }
 
-    /// 生成した架構の通り芯と階から、元の格子が復元できる。
-    /// 3D ビューのグリッド描画・スナップはこの復元結果を使う。
     #[test]
     fn test_space_grid_round_trips_generated_frame() {
         let model = frame_model(&FrameSpec::default()).unwrap();
@@ -1253,15 +1227,12 @@ mod tests {
         assert!(!grid.is_empty());
     }
 
-    /// 通り芯を持たないモデルの格子は空（描く格子がない）。
     #[test]
     fn test_space_grid_without_axes_is_empty() {
         let model = Model::default();
         assert!(super::space_grid(&model).is_empty());
     }
 
-    /// 方向角 90°（離れを -X 向きに測る）のグループでも、グローバル座標へ
-    /// 正しく直してから昇順に並べる。
     #[test]
     fn test_space_grid_handles_reversed_offset_direction() {
         let mut model = frame_model(&FrameSpec::default()).unwrap();
@@ -1310,7 +1281,6 @@ mod tests {
         assert_eq!(xs, vec![("X1", 0.0), ("X3", 12000.0)]);
     }
 
-    /// 同じ位置の通りが重複しているモデルでは、格子線を 1 本にまとめる。
     #[test]
     fn test_space_grid_merges_duplicate_lines() {
         let mut model = frame_model(&FrameSpec::default()).unwrap();

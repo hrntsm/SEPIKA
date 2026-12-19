@@ -1,29 +1,6 @@
-//! 間柱で分割された壁版を持つモデルの統合テスト。
-//!
-//! # 目的
-//!
-//! 実フィクスチャ（`tests/fixtures/full_model.ovika`）は壁 0 枚・間柱 0 本、壁フィクスチャ
-//! （`wall_model.rs`）も間柱 0 本で、**壁版から間柱への荷重の分配を通すモデルが
-//! 存在しなかった**。本ファイルはその経路を `App` の入口から固定する。
-//!
-//! `wall_model.rs` は「型の作り替えで計算結果が変わっていないか」を判定する基準と
-//! いう役割を持つため、そこへ間柱を足すとその役割自体を壊す。分割壁版・間柱は
-//! 独立したフィクスチャとして本ファイルに置く。
-//!
-//! # モデル
-//!
-//! 4m(X)×3m(Y)×3m(Z) の 1 スパン・1 層。柱 4 本・頂部大梁 4 本・基礎大梁 4 本
-//! （すべて鋼）。柱脚 4 節点は固定支点。Y=0 面の壁領域を x=2000 の間柱 1 本で
-//! 2 枚の壁版（RC t=150）へ分割している。
-//!
-//! # 何を固定するか
-//!
-//! - 分割された壁版は**壁エレメントにならない**（壁領域全体を覆っていないため）。
-//! - 壁版の自重が失われない。間柱は左右の壁版から半分ずつ受け、逐次伝達で
-//!   上下端の大梁へ渡す。柱側の鉛直辺は柱が受ける。
-//! - 間柱が壁領域へ帰属し、解析前チェックのエラーにならない。
-//! - 間柱は断面検定の対象外（軸力・面外曲げが未対応）だが、表から消えず
-//!   「未」の行として残る。
+//! 壁版から間柱への荷重分配を扱う統合テスト。
+//! 柱脚固定の1スパン・1層の鋼架構（4 m × 3 m × 高さ3 m）を用いる。
+//! Y = 0 の壁領域を中央の間柱で厚さ150 mmのRC壁版2枚に分ける。
 
 use sepika_app::app::App;
 use sepika_core::dof::Dof6Mask;
@@ -180,7 +157,7 @@ fn wall_post_model() -> Model {
     for i in 0..4u32 {
         model.elements.push(beam(i, i, 4 + i, 0, [1.0, 0.0, 0.0]));
     }
-    // **間柱の位置では大梁を分割しない。** 分割すると壁領域の境界が 5 節点になる。
+    // 間柱位置で大梁を分割すると、壁領域の境界が5節点になる。
     for (k, (i, j)) in [(4u32, 5u32), (5, 6), (6, 7), (7, 4)].iter().enumerate() {
         model
             .elements
@@ -263,8 +240,6 @@ fn wall_post_app() -> App {
     app
 }
 
-/// 間柱で分割された壁版は壁エレメントにならない。壁柱が枚数分に割れることを
-/// 避けるため、壁エレメントは壁領域全体を覆う 4 節点の壁版のときだけ作る。
 #[test]
 fn test_split_wall_plates_do_not_become_elements() {
     let model = wall_post_model();
@@ -284,12 +259,6 @@ fn test_split_wall_plates_do_not_become_elements() {
         .all(|e| e.kind != ElementKind::Wall));
 }
 
-/// 間柱で分割された壁版は、すべて 3D ビューの描画対象になる。
-///
-/// 壁エレメントの生成条件を「壁領域全体を覆う 4 節点」へ絞ったとき、これらの壁版が
-/// 要素としても壁版としても描かれず 3D ビューから消えた。描画対象の判定
-/// （`Model::wall_plate_becomes_element` の否定）が、実際に要素が作られないことと
-/// 一致していることを、実フィクスチャで固定する。
 #[test]
 fn test_split_wall_plates_are_drawn_as_wall_plates() {
     let model = wall_post_model();
@@ -308,7 +277,6 @@ fn test_split_wall_plates_are_drawn_as_wall_plates() {
     }
 }
 
-/// 壁版の自重が、左右の鉛直辺（柱・間柱）へ半分ずつ配られる。
 #[test]
 fn test_wall_weight_is_split_between_columns_and_post() {
     let model = wall_post_model();
@@ -336,7 +304,6 @@ fn test_wall_weight_is_split_between_columns_and_post() {
     assert_eq!(out.primary.len(), 2, "柱側の鉛直辺 2 本が残りを受ける");
 }
 
-/// 壁版の自重が地震用重量へ算入される（要素にならなくても失われない）。
 #[test]
 fn test_wall_weight_reaches_story_seismic_weight() {
     let mut app = wall_post_app();
@@ -360,7 +327,6 @@ fn test_wall_weight_reaches_story_seismic_weight() {
     );
 }
 
-/// 間柱は検定対象外だが、表から消さず「未」の行として残す。
 #[test]
 fn test_post_appears_as_unchecked_row() {
     let mut app = wall_post_app();
@@ -382,10 +348,6 @@ fn test_post_appears_as_unchecked_row() {
     assert!(post_rows[0].2.unchecked, "判定は「未」");
 }
 
-/// 壁版の自重が固定荷重ケース「DL」へ届く。間柱が受けたぶんは逐次伝達が
-/// 上下端の大梁の中間集中荷重へ変え、柱側の鉛直辺は柱が受ける。
-///
-/// 壁版を外したモデルとの差分で測る（躯体自重の算定式に依存しない）。
 #[test]
 fn test_wall_weight_reaches_dl_load_case() {
     let dl_total = |plates: bool| -> f64 {
@@ -461,15 +423,7 @@ fn base_column_axial_sum(app: &App, res: &sepika_solver::statics::linear::Static
     sum
 }
 
-/// 壁版の自重が**解析まで**届く。荷重ケースの総和ではなく、柱の軸力で確かめる。
-///
-/// 総和との厳密な照合はできない。柱が受け持つぶんは材軸方向の分布荷重として載るが、
-/// 断面力として報告される軸力は両端反力の線形内挿（`fixed_internal_local` に明記の
-/// 近似）であり、材中間での増加が現れないためである。間柱の下端反力も、両端が固定
-/// 支点の基礎大梁へ載るので柱を通らない。
-///
-/// ここで見たいのは経路が生きていることなので、壁版を外したモデルとの差が実荷重の
-/// オーダーで出ることを固定する。経路が切れれば差は 0 になる。
+// 間柱の下端反力は基礎大梁へ直接伝わるため、柱の軸力差だけでは壁版の全重量と照合できない。
 #[test]
 fn test_wall_weight_reaches_column_axial_force() {
     let fixture = wall_post_model();

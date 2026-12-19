@@ -663,8 +663,6 @@ fn make_steel_fiber_with_fy(fy: Option<f64>) -> FiberBeam {
     )
 }
 
-/// ねじり剛性テスト用の FiberBeam を生成する。
-/// 既知の G, J, L で Saint-Venant ねじり剛性を検証するため。
 fn make_torsion_fiber_beam(g: f64, j: f64) -> FiberBeam {
     let mut model = build_test_model(Some(g));
     model.sections[0].j = j;
@@ -678,9 +676,6 @@ fn make_torsion_fiber_beam(g: f64, j: f64) -> FiberBeam {
     )
 }
 
-/// 座標変換の検証: 軸方向（X 整列）と鉛直柱（Z 整列）でグローバル接線剛性を比較し、
-/// 軸剛性・曲げ剛性が正しいグローバル DOF へ写像されることを確認する。
-/// 回転変換が欠落していると鉛直柱の水平 DOF に軸剛性が誤って現れる。
 #[test]
 fn test_global_rotation_vertical_column() {
     let l = 3000.0;
@@ -915,7 +910,6 @@ fn test_snapshot_restore() {
     assert_relative_eq!(fiber.committed_disp[4], 0.001, epsilon = 1e-12);
 }
 
-/// ねじり剛性が G·J/L、ねじり内力が Mx = (G·J/L)·(θi − θj) となること（手計算照合）。
 #[test]
 fn test_torsional_stiffness_and_internal_force() {
     let g = 78846.0;
@@ -1056,8 +1050,6 @@ fn fiberの純ねじり行列は質量極二次モーメントを使う() {
     assert_relative_eq!(actual, expected, max_relative = 1e-10);
 }
 
-/// 鉛直柱（Z整列）でねじり剛性 GJ 追加後、グローバル rz DOF (index 5, 11) が
-/// 特異でない（非ゼロの対角成分を持つ）ことを確認する回帰テスト。
 #[test]
 fn test_vertical_column_rz_nonsingular() {
     let g = 78846.0;
@@ -1207,11 +1199,7 @@ fn 剛体回転で内力が生じない() {
     }
 }
 
-/// 回帰テスト: 弾性状態の初期横剛性が Timoshenko 理論値と一致すること。
-/// 本テストは i 端固定の片持ち縮約剛性
-/// k = 1/(L³/3EI + L/GAs)（先端モーメントフリー、曲げ＋せん断の直列）を
-/// 照合し、GAs/L オーダーの過大剛性の再混入と、せん断柔性の欠落
-/// （Euler 化 = 理論比 1+φ/... の過大）の両方を検出する。
+// 片持ち梁の先端柔性は曲げ L³/(3EI) とせん断 L/(GA_s) の和。
 #[test]
 fn test_fiber_initial_lateral_stiffness_matches_timoshenko_theory() {
     let mut model = build_test_model(Some(78846.15));
@@ -1245,16 +1233,7 @@ fn test_fiber_initial_lateral_stiffness_matches_timoshenko_theory() {
     approx::assert_relative_eq!(k_tip, k_timo, max_relative = 0.01);
 }
 
-/// 受け入れテスト（Timoshenko 適合内挿）: 弾性状態の 12×12 接線剛性が
-/// 弾性 Timoshenko 梁 `BeamElement` と厳密一致すること。
-/// **非対称断面**（幅 300×せい 600、as_y≠as_z）を用い、断面レイヤ→要素座標系の
-/// クロス変換（強軸 (uy,rz) ← 断面 iy・as_z / 弱軸 (uz,ry) ← 断面 iz・as_y）の
-/// 取り違えも検出する。
-/// ファイバー格子は面積を図心集中させるため EI が僅かに目減りする
-/// （格子回転後の要素座標系で、強軸 1−1/nd²、弱軸 1−1/nw²）。比較対象の
-/// BeamElement には格子の離散 EI と同じ値（要素座標系）を与え、離散化誤差と
-/// 定式化誤差を分離して定式化の厳密一致を検証する。許容値は max|K| を基準と
-/// した絶対許容 1e-9·max|K|（実測差は ~1e-16·max|K| で機械精度一致）。
+// ファイバーの図心に面積を集中させるとEIが減るため、連続断面との比較では離散化誤差が混ざる。
 #[test]
 fn test_fiber_elastic_stiffness_matches_timoshenko_beam_element() {
     let g = 78846.15;
@@ -1330,13 +1309,7 @@ fn set_square500_shear_section(model: &mut Model) {
     model.sections[0].as_z = 208333.0;
 }
 
-/// 塑性化域考慮モデルでも φ>0 の Timoshenko 適合内挿が機能すること:
-/// (1) 剛体回転で内力ゼロ（客観性）、(2) 接線と内力の FD 整合、
-/// (3) 片持ち先端剛性が Timoshenko 理論値の近傍にあること。
-/// 端部を 1 点端点則で積分するため厳密一致はせず（曲げ剛性が数%過大）、
-/// (3) は「理論値の 0.95〜1.15 倍」の帯で判定する（GAs/L 混入時は ~47 倍、
-/// せん断柔性欠落（Euler 化）時は 1+φ/4 ≈ 1.09 倍＋端点則の過大が乗るため
-/// 帯の上限は端点則ぶんを含む値とする）。
+// 端部の一点積分で曲げ剛性が数％大きくなるため、片持ち梁の理論値との厳密な一致は求められない。
 #[test]
 fn test_plastic_zone_phi_positive_timoshenko_behavior() {
     let mut model = build_test_model(Some(78846.15));
@@ -1460,7 +1433,6 @@ fn 接線剛性は内力の変位勾配と一致する() {
 
     for (case, model) in cases {
         let ctx = Ctx { model: &model };
-        // 摂動ごとに未載荷状態から評価し、履歴の影響を除く。
         let at_displacement = |u: &[f64; 12]| {
             let mut beam = FiberBeam::with_plastic_zone(
                 &model.elements[0],
@@ -1843,15 +1815,6 @@ fn concrete_fiber_material_rejects_missing_fc() {
     concrete_fiber_material(None, 30000.0, HysteresisModel::Retrograde);
 }
 
-/// 塑性化域考慮ファイバー梁（RC 断面）は、**弾性域では接線剛性が正定値**である。
-///
-/// ヒンジ回転 γ は「断面の弾性線を超える塑性超過分」
-/// \( \gamma = s L_p (\kappa - m_{sec}/EI_{sec}) \) として定義され、\( EI_{sec} \)
-/// （`sec_ei`）は要素生成時の断面接線をそのまま基準にする。したがって
-/// **ひずみ 0 の断面接線が実際の弾性接線と一致していなければならない**。
-/// コンクリート材料がひずみ 0 で接線 0 を返すと \( EI_{sec} \) が主筋分だけになり、
-/// 弾性状態でも \( \kappa - m_{sec}/EI_{sec} \neq 0 \) となって静縮約が破綻し、
-/// 接線剛性の対角が負になる（増分解析が長期載荷の時点で解けなくなる）。
 #[test]
 fn test_rc_plastic_zone_fiber_tangent_stays_positive_in_elastic_range() {
     let model = rc_fiber_model();
@@ -1921,14 +1884,7 @@ fn build_rigid_zone_model(li: f64, lj: f64) -> Model {
     model
 }
 
-/// 受け入れテスト: 剛域を与えた弾性状態の 12×12 接線剛性が、同じ剛域を与えた
-/// 弾性 Timoshenko 梁 `BeamElement` と、**軸自由度を除いて厳密一致**すること。
-///
-/// 曲げ・せん断は可撓長で組んでから剛体アームで節点自由度へ写す扱いが両者で
-/// 共通なので厳密に一致する。ねじりも節点間長基準 GJ/L で一致する。
-/// 軸のみ、弾性梁が A·(L'/L) 補正で EA/L（節点間長基準）とするのに対し、
-/// ファイバー要素は断面積分が軸力-曲げを連成させるため補正できず EA/L'
-/// （剛域を軸方向にも剛とする扱い）になる。その比 L/L' も明示的に検証する。
+// 軸力と曲げが連成するファイバー要素では、弾性梁のように軸剛性だけを節点間長で補正できない。
 #[test]
 fn 剛域ありの弾性剛性は軸以外が弾性梁と厳密一致する() {
     let (li, lj) = (400.0, 250.0);
@@ -2005,8 +1961,6 @@ fn 剛域ありの弾性剛性は軸以外が弾性梁と厳密一致する() {
     assert_relative_eq!(k_be.get(3, 3), g * j / l, max_relative = 1e-9);
 }
 
-/// 剛域は曲げ剛性を増大させる（可撓長が短くなり、剛体アームが加わるため）。
-/// 片持ち（i 端固定）の先端並進剛性で比較する。
 #[test]
 fn 剛域は片持ち先端の曲げ剛性を増大させる() {
     let ctx_model_none = {
@@ -2069,8 +2023,6 @@ fn 剛域ありの塑性化域は可撓長基準になる() {
     }
 }
 
-/// 剛域長の合計が節点間長以上になる病的な入力は、剛域なしとして扱う
-/// （可撓長ゼロで要素が退化するのを防ぐ）。
 #[test]
 fn 可撓長が残らない剛域は無視される() {
     let model = build_rigid_zone_model(2000.0, 1500.0);
@@ -2115,9 +2067,6 @@ fn elastic_fiber(model: &Model) -> FiberBeam {
     fb
 }
 
-/// 受け入れテスト: 材端ピンの弾性剛性が、同じ端条件の弾性 Timoshenko 梁
-/// `BeamElement` と（軸自由度を除いて）厳密一致すること。
-/// 材端解放の静縮約が弾性梁と同じ定式化で入っていることを担保する。
 #[test]
 fn 材端ピンの弾性剛性が弾性梁と一致する() {
     let (b_w, d_h): (f64, f64) = (500.0, 500.0);
@@ -2183,8 +2132,6 @@ fn 材端ピンの弾性剛性が弾性梁と一致する() {
     assert!(k_fb.get(11, 11) > 0.0);
 }
 
-/// ピン端では、その端に曲げモーメント内力が生じないこと（厳密なモーメント解放）。
-/// 剛接端との比較で、解放が実際に効いていることを確認する。
 #[test]
 fn 材端ピンでは当該端の曲げモーメントがゼロになる() {
     let mut pinned = build_test_model(None);
@@ -2233,8 +2180,6 @@ fn 材端ピンでは当該端の曲げモーメントがゼロになる() {
     );
 }
 
-/// 半剛（回転ばね）は、剛接とピンの中間の剛性になること。
-/// ばね剛性 →∞ で剛接、→0 でピンに漸近する。
 #[test]
 fn 半剛端は剛接とピンの中間になる() {
     let rot_stiffness = |end_cond: [EndCondition; 2]| -> f64 {
@@ -2273,9 +2218,6 @@ fn 半剛端は剛接とピンの中間になる() {
     assert_relative_eq!(k_soft, k_pin, max_relative = 1e-6);
 }
 
-/// 降伏後（非線形域）でもピン端のモーメント解放が保たれること。
-/// 内部自由度の内部釣合いを Newton で解いているため、材料が降伏しても
-/// 「ピン端の要素モーメント = 0」が維持される。
 #[test]
 fn 降伏後もピン端のモーメント解放が保たれる() {
     let mut model = build_test_model(None);
@@ -2415,8 +2357,6 @@ fn ピン端の500角断面は降伏後の釣合いと接線と履歴を保持�
     }
 }
 
-/// ねじり剛性を持たない部材（J=0）ではピン端でも rx を解放しない
-/// （解放しても縮約行列が特異化するだけで意味がないため）。
 #[test]
 fn ねじり剛性がない部材はrxを解放しない() {
     let mut model = build_release_model([EndCondition::Pinned, EndCondition::Pinned]);
@@ -2447,7 +2387,6 @@ fn ねじり剛性がない部材はrxを解放しない() {
     assert_eq!(fb.releases.len(), 6);
 }
 
-/// 材端解放の内部自由度がチェックポイント／スナップショットで往復すること。
 #[test]
 fn 材端解放の内部自由度がチェックポイントで往復する() {
     let model = build_release_model([EndCondition::Pinned, EndCondition::Fixed]);
@@ -2490,12 +2429,6 @@ fn 材端解放の内部自由度がチェックポイントで往復する() {
         assert_relative_eq!(a, b, epsilon = 1e-12);
     }
 }
-/// 降伏後の部材内力が「接線剛性 × 全変位」ではなく**ファイバー状態**から
-/// 取り出されること（`state_member_forces`）。
-///
-/// 降伏させた要素で、(a) 端部の断面内力が復元力（`internal_force`）と一致する
-/// （釣合いによる分配）、(b) 接線剛性 × 全変位で組んだ内力とは明確に異なる、
-/// ことを確認する。(a) が成り立たないと、非線形解析の応力が降伏後に誤る。
 #[test]
 fn test_state_member_forces_uses_fiber_state_not_tangent() {
     let ctx = Ctx {
@@ -2538,11 +2471,6 @@ fn test_state_member_forces_uses_fiber_state_not_tangent() {
     );
 }
 
-/// `state_member_forces` の内力場が連続・整合であること
-/// （`BeamElement::recover_forces` と同じ規約: N/Qy/Qz/Mx は一定、
-/// Mz/My は dMz/dx = Qy・dMy/dx = −Qz の線形場）。
-///
-/// 端部内力を釣合いでスパン内へ分配しているため、降伏後もこの関係が成り立つ。
 #[test]
 fn test_state_member_forces_field_is_continuous() {
     let ctx = Ctx {
@@ -2588,8 +2516,6 @@ fn test_state_member_forces_field_is_continuous() {
     }
 }
 
-/// 角形鋼管（SteelBox、中空断面）のファイバ配置が管壁のみで、断面積・断面二次
-/// モーメントが理論値と一致することを検証する回帰テスト。
 #[test]
 fn test_steel_box_fibers_are_hollow() {
     let shape = sepika_core::section_shape::SectionShape::SteelBox {
@@ -2640,8 +2566,6 @@ fn test_steel_box_fibers_are_hollow() {
         .all(|f| f.y.abs() > 376.0 / 2.0 - 1e-9 || f.z.abs() > 376.0 / 2.0 - 1e-9));
 }
 
-/// RC 円形断面のファイバ配置が円形（極座標リング）で、コンクリート断面積が
-/// π·d²/4 と一致し、主筋が材料区分 1 で分離配置されることを検証する。
 #[test]
 fn test_rc_circle_fibers_match_circle_area() {
     let rebar = sepika_core::section_shape::RcCircleColumnRebar {

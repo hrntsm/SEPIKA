@@ -1,5 +1,5 @@
 //! サンプルモデル生成（導線の自己検証と新規ユーザーの出発点）。
-//! GUI 依存なし（テストからも呼べる）。
+//! GUIを使わずに生成できる。
 
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId};

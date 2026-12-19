@@ -92,7 +92,6 @@ fn design_gravity_unit_terms(model: &Model) -> Vec<(LoadCaseId, f64)> {
 mod tests {
     use super::*;
 
-    /// 骨組用積載ケースは除外する。
     #[test]
     fn test_gravity_case_ids_for_seismic_weight_selection() {
         use sepika_core::model::LoadCase;

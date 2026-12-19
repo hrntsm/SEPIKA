@@ -426,8 +426,6 @@ mod tests {
         }
     }
 
-    /// `wall_plate_becomes_element` は断面の有無まで見る。壁領域を覆っていても
-    /// 断面が無ければ要素にならないため、3D ビューは壁版として描く必要がある。
     #[test]
     fn test_becomes_element_requires_section() {
         let mut m = model_with_nodes(&[
@@ -453,11 +451,8 @@ mod tests {
         assert!(m.wall_plate_becomes_element(&m.wall_plates[0]));
     }
 
-    /// `has_quad_boundary` は境界がちょうど4節点の `Enclosed` 壁版のみ `true`。
-    /// 5節点以上（T字取り付き等）・3節点以下 は `false`
-    /// （Q6=C。壁エレメントの定式化を崩す一般化は行わない）。
     #[test]
-    fn test_has_quad_boundary() {
+    fn test_quad_boundary_requires_exactly_four_enclosing_nodes() {
         let mut m = model_with_nodes(&[
             [0.0, 0.0, 0.0],
             [4000.0, 0.0, 0.0],
@@ -490,9 +485,6 @@ mod tests {
         );
     }
 
-    /// 断面が無い壁版の躯体自重は 0 になる（既定厚では補わない）。仕上げ・増打ちは
-    /// 断面に依らないので、断面が無くてもそのまま計上する。ここで丸ごと `None` を
-    /// 返すと、入力された仕上げの重さが黙って落ちる。
     #[test]
     fn test_self_weight_without_section_counts_only_finish() {
         let mut m = model_with_nodes(&[
@@ -518,7 +510,6 @@ mod tests {
         assert!((w - 1.0e-3 * 4000.0 * 3000.0).abs() < 1e-6, "{w}");
     }
 
-    /// 仕上げ・増打ちも躯体と同じ正味面積（開口控除後）に乗る。
     #[test]
     fn test_finish_load_deducts_opening_area() {
         let mut m = model_with_nodes(&[
@@ -617,7 +608,6 @@ mod tests {
         m
     }
 
-    /// 開口部（サッシ等）の重量は、開口面積控除後の自重に加算する。
     #[test]
     fn test_self_weight_adds_opening_weight() {
         let mut m = model_with_wall_section();

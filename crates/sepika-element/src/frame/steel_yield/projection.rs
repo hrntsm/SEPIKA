@@ -219,7 +219,6 @@ impl ProjectionProblem {
         self.solve(seed, self.fixed(), [None; 2])
             .or_else(|| {
                 // 純軸降伏点に近いほど曲げ方向を誤った初期値の曲率が大きくなる。
-                // 軸力固定の曲げ解を初期値にし、軸力を自由に戻して連成条件を解く。
                 let margin = 1e-4 * (upper - lower);
                 let mut fixed = self.fixed();
                 fixed[0] = Some(self.trial[0].clamp(lower + margin, upper - margin));

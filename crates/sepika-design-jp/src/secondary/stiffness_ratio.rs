@@ -717,7 +717,6 @@ mod tests {
         (model, top_story)
     }
 
-    /// 分割柱の層間変位は上下端床節点間 |u(上端)−u(下端)| であること。
     #[test]
     fn test_column_drift_uses_full_story_height_for_split_column() {
         let (model, top) = build_split_column_model();
@@ -792,7 +791,6 @@ mod tests {
         assert!(reason.contains("上階SLの柱2"), "{reason}");
     }
 
-    /// 重心変位は中間節点（床レベル外）の変位を混ぜないこと。
     #[test]
     fn test_cog_disp_excludes_mid_height_nodes() {
         let (model, top) = build_split_column_model();

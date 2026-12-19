@@ -788,8 +788,6 @@ mod tests {
         );
     }
 
-    /// 単調増加（同符号）の区間は、各細分区間が台形（材軸2点＋張り出し2点）になり、
-    /// 符号は常に非負（片側符号のみ）であることを確認する。
     #[test]
     fn diagram_fill_polygons_same_sign_is_trapezoids() {
         let samples = [(0.0, 1.0), (1.0, 3.0)];
@@ -801,7 +799,6 @@ mod tests {
         assert!(poly.iter().all(|&(_, v)| v >= 0.0));
     }
 
-    /// 符号反転区間は、ゼロ交差で2つの片側符号のみの三角形に分割される。
     #[test]
     fn diagram_fill_polygons_sign_change_splits_at_zero_crossing() {
         let samples = [(0.0, 1.0), (1.0, -1.0)];
@@ -823,8 +820,6 @@ mod tests {
         assert!(xc_in_first && xc_in_second);
     }
 
-    /// 全体が単一符号内で常に正しい向き（片側符号のみ）を保つことを、
-    /// 複数区間・複数符号反転を含む折れ線でまとめて確認する。
     #[test]
     fn diagram_fill_polygons_multi_segment_each_poly_single_sign() {
         let samples = [(0.0, -2.0), (0.5, 1.0), (1.0, -2.0)];
@@ -837,7 +832,6 @@ mod tests {
         }
     }
 
-    /// サンプル列が xi 降順で渡されても、関数内で昇順ソートされ結果が変わらない。
     #[test]
     fn diagram_fill_polygons_sorts_unsorted_input() {
         let sorted = diagram_fill_polygons(&[(0.0, 1.0), (1.0, 3.0)], 1);
@@ -845,17 +839,12 @@ mod tests {
         assert_eq!(sorted, unsorted);
     }
 
-    /// サンプルが2点未満なら空を返す。
     #[test]
     fn diagram_fill_polygons_needs_at_least_two_samples() {
         assert!(diagram_fill_polygons(&[], 1).is_empty());
         assert!(diagram_fill_polygons(&[(0.0, 1.0)], 1).is_empty());
     }
 
-    /// 両端固定梁の等分布荷重（M は 2 次）で、評価断面 3 点（ξ=0, 0.5, 1）からの
-    /// 補間が理論解 M(ξ)=wL²(6ξ−6ξ²−1)/12 に厳密一致すること。
-    /// 直線補間では中央 +wL²/24 と端部 −wL²/12 を結ぶ折れ線になり、たとえば
-    /// ξ=0.25 では理論値 +wL²/96（正＝sagging）に対し −wL²/48 と符号まで逆になる。
     #[test]
     fn moment_curve_samples_reproduces_udl_parabola() {
         let (l, w) = (1000.0_f64, 2.0_f64);
@@ -886,7 +875,6 @@ mod tests {
         assert!(at_quarter > 0.0 && straight < 0.0, "直線補間と符号が同じ");
     }
 
-    /// 部材中間荷重がない部材（M は 1 次・Q は一定）では、補間しても直線のまま。
     #[test]
     fn moment_curve_samples_keeps_linear_field_straight() {
         let l = 1000.0_f64;
@@ -900,9 +888,6 @@ mod tests {
         }
     }
 
-    /// 部材中央の集中荷重（小梁反力など）では M は折れ線になる。中央断面の Qy は
-    /// 左側極限のため、そのまま右側区間の左端勾配に使うと架空のふくらみが出る。
-    /// 勾配の不連続を検出して 2 次へ縮退させ、折れ線を保つこと。
     #[test]
     fn moment_curve_samples_midspan_point_load_stays_piecewise_linear() {
         let (l, p) = (1000.0_f64, 40.0_f64);
@@ -928,8 +913,6 @@ mod tests {
         }
     }
 
-    /// 補間しても評価断面（危険断面）の値そのものは変わらない
-    /// ——応力図が断面検定の値を通ることを保証する。
     #[test]
     fn moment_curve_samples_preserves_sample_values() {
         let l = 1000.0_f64;
@@ -946,7 +929,6 @@ mod tests {
         assert!(curve.windows(2).all(|w| w[0].0 <= w[1].0));
     }
 
-    /// サンプルが 2 点未満なら補間せずそのまま返す（値のみ取り出す）。
     #[test]
     fn moment_curve_samples_passes_through_short_input() {
         assert!(moment_curve_samples(&[], 1000.0, 8).is_empty());
@@ -1041,8 +1023,6 @@ mod component_tests {
     use super::super::{DiagramPlane, ForceComponent, ForceComponents};
     use super::{display_scales_for_selection, is_significant};
 
-    /// 列挙順が部材内力ベクトル `[N, Qy, Qz, Mx, My, Mz]` の添字と一致する。
-    /// 添字がずれると別成分の値で図を描いてしまう（無言の誤表示）。
     #[test]
     fn force_component_index_matches_declaration_order() {
         for (i, c) in ForceComponent::ALL.into_iter().enumerate() {
@@ -1050,7 +1030,6 @@ mod component_tests {
         }
     }
 
-    /// 単位・換算係数は力＝kN（÷1e3）、モーメント＝kN·m（÷1e6）。
     #[test]
     fn force_component_units_are_kn_based() {
         for c in ForceComponent::ALL {
@@ -1064,8 +1043,6 @@ mod component_tests {
         }
     }
 
-    /// 張り出し面は強軸側（N・Qy・Mx・Mz）が ey、弱軸側（Qz・My）が ez。
-    /// 曲げとせん断の対（Qy–Mz、Qz–My）が同じ面に出ることが読み取りの前提。
     #[test]
     fn force_component_planes_pair_bending_and_shear() {
         assert_eq!(ForceComponent::Qy.plane(), DiagramPlane::Ey);
@@ -1076,9 +1053,6 @@ mod component_tests {
         assert_eq!(ForceComponent::My.plane(), DiagramPlane::Ez);
     }
 
-    /// 断面力の符号規約は `Qy = dMz/dx`・`Qz = −dMy/dx` で My だけ反転しているため、
-    /// 「正のモーメントを引張側へ張り出す」規約を保つには My の張り出しだけ符号を
-    /// 反転する。あわせて、エルミート補間の勾配源が対になっていることを確認する。
     #[test]
     fn my_is_plotted_with_flipped_sign_and_qz_gradient() {
         assert_eq!(ForceComponent::My.plot_sign(), -1.0);
@@ -1101,7 +1075,6 @@ mod component_tests {
         assert_eq!(ForceComponent::Mx.moment_gradient_source(), None);
     }
 
-    /// プリセットの内容と既定（M 図＝My・Mz）。
     #[test]
     fn presets_select_expected_components() {
         let sel =
@@ -1116,12 +1089,6 @@ mod component_tests {
         );
     }
 
-    /// 理論上ゼロの成分に残った丸め誤差を「描くに値する」と判定しない。
-    ///
-    /// 実質ゼロの成分は共有 max の候補からも除外する。全部材ゼロの成分を描いて
-    /// しまうと**丸め誤差が画面いっぱいの図になる**。
-    /// i 端ねじれ解放時の Mx が実測でこの状態になる（静縮約の桁落ちで
-    /// 10⁻¹²N·mm 程度が残り、他成分は 10⁸N·mm 級）。
     #[test]
     fn negligible_component_is_not_drawn() {
         // [N, Qy, Qz, Mx, My, Mz]。Mx は丸め誤差、My/Mz は実応力。
@@ -1133,8 +1100,6 @@ mod component_tests {
         assert!(is_significant(&maxes, ForceComponent::Qz));
     }
 
-    /// 小さくても「同次元の最大値に対して意味のある比」を持つ成分は描く
-    /// （平面フレームの面外成分のように、絶対値が小さいだけの実応力を消さない）。
     #[test]
     fn small_but_real_component_is_still_drawn() {
         // Mx は Mz の 10⁻⁵。丸め誤差（10⁻¹²以下）とは桁が違う。
@@ -1142,7 +1107,6 @@ mod component_tests {
         assert!(is_significant(&maxes, ForceComponent::Mx));
     }
 
-    /// 同次元の成分がすべてゼロなら何も描かない（無載荷ケースなど）。
     #[test]
     fn all_zero_group_is_not_drawn() {
         let maxes = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
@@ -1151,7 +1115,6 @@ mod component_tests {
         }
     }
 
-    /// チェックボックスの ON/OFF が `selected` の列挙に反映される（表示順は添字順）。
     #[test]
     fn toggling_flags_changes_selection_in_index_order() {
         let mut s = ForceComponents::PRESET_M;
@@ -1162,7 +1125,6 @@ mod component_tests {
         assert!(s.is_on(ForceComponent::N) && !s.is_on(ForceComponent::My));
     }
 
-    /// My=100, Mz=20 が両方 ON → 両方 100（モーメントグループで共有）。
     #[test]
     fn shared_scale_moment_group_uses_max_of_selected() {
         let maxes = [0.0, 0.0, 0.0, 0.0, 100.0, 20.0];
@@ -1171,7 +1133,6 @@ mod component_tests {
         assert_eq!(scales[ForceComponent::Mz.force_index()], 100.0);
     }
 
-    /// Qy=80, Qz=30 が両方 ON → 両方 80（力グループで共有）。
     #[test]
     fn shared_scale_force_group_uses_max_of_selected() {
         let maxes = [10.0, 80.0, 30.0, 0.0, 0.0, 0.0];
@@ -1181,7 +1142,6 @@ mod component_tests {
         assert_eq!(scales[ForceComponent::N.force_index()], 0.0);
     }
 
-    /// Mz のみ ON → 20（単独成分は自身の max）。
     #[test]
     fn shared_scale_single_component_uses_own_max() {
         let maxes = [0.0, 0.0, 0.0, 0.0, 100.0, 20.0];
@@ -1192,7 +1152,6 @@ mod component_tests {
         assert_eq!(scales[ForceComponent::My.force_index()], 0.0);
     }
 
-    /// N=50, Mz=20 が ON（My もプリセットで ON だがピーク 0）→ 単位違いで非共有。
     #[test]
     fn shared_scale_different_unit_groups_are_independent() {
         let maxes = [50.0, 0.0, 0.0, 0.0, 0.0, 20.0];
@@ -1204,7 +1163,6 @@ mod component_tests {
         assert_eq!(scales[ForceComponent::Mz.force_index()], 20.0);
     }
 
-    /// Qy が insignificant（丸め誤差）で My/Mz が ON → モーメント側のみ共有、Qy は 0。
     #[test]
     fn shared_scale_insignificant_force_component_gets_zero() {
         let maxes = [1.3e5, 1e-12, 2.5e3, 0.0, 5.4e6, 2.3e8];

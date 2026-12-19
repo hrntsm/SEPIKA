@@ -468,8 +468,6 @@ mod tests {
     use sepika_core::panel_zone::{panel_column_moment_axes, resolve_panel_joint};
     use sepika_core::section_shape::SectionShape;
 
-    /// 資料ケース1 の数値例照合。単位系は資料に合わせ kN, m, kN·m。
-    /// 確定値: pQc = 851.135 kN, pQb = 1702.273 kN, τc = τb（整合）。
     #[test]
     fn test_face_moments_reference_case1() {
         let (dc, db, tp) = (0.2_f64, 0.4_f64, 0.02_f64);
@@ -496,8 +494,6 @@ mod tests {
         assert!((res.tau - tau_b).abs() / res.tau.abs() < 1e-4);
     }
 
-    /// 資料ケース2（ト型＝梁が片側のみ）。欠落部材の項を 0 として同一式で計算できる。
-    /// 確定値: pQc=854.168 kN, pQb=1708.334 kN。
     #[test]
     fn test_face_moments_reference_case2_t_joint() {
         let (dc, db, tp) = (0.2_f64, 0.4_f64, 1.0_f64);

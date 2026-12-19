@@ -74,7 +74,6 @@ mod tests {
         }
     }
 
-    /// 非対称行列も解ける（Cholesky では対象外のケース）。
     #[test]
     fn test_lu_unsymmetric() {
         faer::set_global_parallelism(faer::Par::Seq);

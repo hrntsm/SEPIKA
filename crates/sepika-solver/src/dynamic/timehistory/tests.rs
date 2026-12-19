@@ -124,9 +124,6 @@ fn sdof_analytical(t: f64, omega: f64, zeta: f64) -> f64 {
     decay * ((omega_d * t).cos() + (zeta * omega / omega_d) * (omega_d * t).sin())
 }
 
-/// SDOF 自由振動（u0=1, v0=0, ζ=0.02）の変位時刻歴が解析解
-/// u(t)=e^{−ζωt}(cos ωd t + (ζω/ωd) sin ωd t) に一致すること。
-/// 剛性比例減衰の減衰比と応答波形の両方を、解析解との全フレーム照合で確認する。
 #[test]
 fn test_sdof_free_vibration_matches_analytical() {
     let model = sdof_model();
@@ -142,7 +139,6 @@ fn test_sdof_free_vibration_matches_analytical() {
     };
 
     let dt = 0.0002;
-    // 自由振動 1 周期（T≈0.1987 s）ぶんを照合する。
     let total_time = 0.2;
     let n_steps = (total_time / dt) as usize;
     let wave = zero_wave(dt, n_steps);
@@ -170,8 +166,7 @@ fn test_sdof_free_vibration_matches_analytical() {
     assert_eq!(result.time.len(), n_steps + 1);
     assert!((result.time.last().copied().unwrap_or(0.0) - total_time).abs() < 1e-9);
 
-    // 許容値は Newmark-β（平均加速度法）の 1 周期ぶんの積分誤差（オーダー 1e-3）を
-    // 吸収しつつ、減衰比・周期の誤り（数 % 以上の差）を検出できる大きさとする。
+    // 平均加速度法の1周期の積分誤差は10⁻³程度あり、丸め誤差だけでは許容幅が足りない。
     let recording = result.recording.expect("recording");
     assert_eq!(recording.frame_time.len(), n_steps + 1);
     for (frame, &t) in recording.frame_time.iter().enumerate() {
@@ -185,7 +180,6 @@ fn test_sdof_free_vibration_matches_analytical() {
     assert!((result.peak_disp[1][0] - 1.0).abs() < 1e-9);
 }
 
-/// 2DOFせん断モデルの1次モード純励振がモード重ね合わせと一致すること。
 #[test]
 fn test_2dof_mode_superposition_consistency() {
     let k = 1000.0_f64;
@@ -290,10 +284,6 @@ fn test_newmark_schemes_in_stable_ranges() {
     }
 }
 
-/// Y 方向のみの加振（accel_x 全ゼロ、accel_y 正弦波）で記録方向が自動的に
-/// Y へ切り替わり（`record_dir_y == true`）、代表応答（`node_disp`）が
-/// 非ゼロになることを検証する。Y 方向にのみ自由度を持つ SDOF モデル
-/// （`sdof_model_y`）を使用。
 #[test]
 fn test_y_direction_wave_selects_y_record_dir() {
     let model = sdof_model_y();
@@ -474,7 +464,6 @@ fn fiber_column_model(fy: f64) -> Model {
     }
 }
 
-/// 弾性 SDOF（降伏しないファイバ柱）の非線形時刻歴が線形解と一致。
 #[test]
 fn test_nonlinear_time_history_sdof_elastic() {
     let model = fiber_column_model(1e10);
@@ -556,8 +545,6 @@ fn test_nonlinear_time_history_sdof_elastic() {
     }
 }
 
-/// 接線剛性比例(α1一定・h1一定)・モード別の減衰が非線形時刻歴で収束し有限応答を返す
-/// ことを確認する（剛性変更に伴う減衰項の変更、構造動力学）。
 #[test]
 fn test_nonlinear_time_history_extended_damping_models_run() {
     let base = fiber_column_model(100.0);
@@ -616,8 +603,6 @@ fn test_nonlinear_time_history_extended_damping_models_run() {
     }
 }
 
-/// 累積型/非累積型（減衰力の評価方式、構造動力学）: C 一定なら両者は一致し、接線比例（C 変化）でも
-/// 累積型が収束して有限応答を返す。
 #[test]
 fn test_nonlinear_time_history_cumulative_vs_noncumulative() {
     let base = fiber_column_model(100.0);
@@ -694,7 +679,6 @@ fn test_nonlinear_time_history_cumulative_vs_noncumulative() {
         .all(|value| value.is_finite()));
 }
 
-/// 有限な試行応答でも未収束時は停止する。
 #[test]
 fn test_nonlinear_time_history_convergence() {
     let model = fiber_column_model(100.0);
@@ -747,7 +731,6 @@ fn test_nonlinear_time_history_convergence() {
     assert!(!error.contains("非有限"), "{error}");
 }
 
-/// 制振（マクスウェル）ダンパーが自由振動の応答を低減する（制振要素、Maxwell モデル）。
 #[test]
 fn test_maxwell_damper_reduces_free_vibration() {
     use sepika_core::model::{DamperAttr, DamperKind, DamperProps};
@@ -835,10 +818,6 @@ fn test_maxwell_damper_reduces_free_vibration() {
     );
 }
 
-/// (a) 線形時刻歴で詳細記録（`ThRecording`）が生成され、フレーム数・節点数・階数が
-/// 期待どおりであること。`n_steps=50` では自動決定される `record_every` が
-/// `(50/1000).max(1)=1` となり、全ステップが記録される。
-/// 明示した間引き係数5/7、端部フレーム・全断面包絡・全step層ピークも検証する。
 #[test]
 fn test_linear_recording_frames_and_stories() {
     let model = fiber_column_model(1e10);
@@ -1002,9 +981,6 @@ fn test_linear_recording_frames_and_stories() {
     }
 }
 
-/// (c) 非線形時刻歴 + `apply_long_term` で、長期荷重（Dead）載荷後の初期変位が
-/// 独立に求めた静的線形解と一致すること（fy=1e10 の弾性モデルなので線形解に近い）。
-/// 動的加振・初期変位ともにゼロのため、応答は長期解のまま静止するはず。
 #[test]
 fn test_nonlinear_apply_long_term_matches_static_solution() {
     let mut model = fiber_column_model(1e10);
@@ -1022,7 +998,6 @@ fn test_nonlinear_apply_long_term_matches_static_solution() {
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
 
-    // 独立に静的線形解を求める（弾性なので長期荷重の非線形解とほぼ一致するはず）。
     let k_free = assemble_global_k(&model, &dofmap);
     let k_red = reducer.reduce_k(&k_free);
     let f_free = crate::common::assemble::assemble_global_f(
@@ -1075,7 +1050,6 @@ fn test_nonlinear_apply_long_term_matches_static_solution() {
         "無地動の長期釣合いで初期慣性力が生じないこと: {}",
         result.history.base_shear[0]
     );
-    // 動的加振も初期変位もゼロなので、時刻歴を通じて長期解のまま静止する。
     let recording = result.recording.expect("recording");
     for frame in &recording.node_disp {
         assert!(
@@ -1127,7 +1101,6 @@ fn support_spring_sdof_model(k: f64, m: f64) -> Model {
     }
 }
 
-/// 支点ばねのみで支持される SDOF で、非線形時刻歴の長期荷重初期化が収束し、静的解析解 `u=F/k` と一致すること。
 #[test]
 fn test_support_spring_long_term_static_matches_analytical() {
     let k = 500.0_f64;
@@ -1187,7 +1160,6 @@ fn test_support_spring_long_term_static_matches_analytical() {
     );
 }
 
-/// 支点ばねのみで支持される SDOF の自由振動応答が、同一モデルの線形時刻歴と一致すること。
 #[test]
 fn test_support_spring_free_vibration_matches_linear() {
     let k = 800.0_f64;
@@ -1259,8 +1231,6 @@ fn test_support_spring_free_vibration_matches_linear() {
     }
 }
 
-/// (d) `NonlinearThCfg::record_every` による明示的な間引きが機能すること。
-/// `n_steps=50, record_every=5` なら、ステップ 0,5,...,50 の 11 フレームが記録される。
 #[test]
 fn test_nonlinear_record_every_thinning() {
     let model = fiber_column_model(1e10);

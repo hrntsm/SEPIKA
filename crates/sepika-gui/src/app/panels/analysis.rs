@@ -1,6 +1,4 @@
 //! 右ドックの解析パネル群（静的・固有値・増分・時刻歴）。
-//!
-//! `panels` からの構造分割。アルゴリズム変更は行わない。
 
 use super::*;
 use sepika_job::settings::{ThDampingModel, ThDir};

@@ -1,51 +1,6 @@
-//! 実建物モデルの対応解析と入力診断、および鋼構造サンプルの非線形解析の統合テスト。
-//!
-//! # 目的
-//!
-//! 既存のテストはいずれも手組みの小規模モデル（門型ラーメン・1 層立体フレーム）を
-//! 対象としており、実建物特有の構成（剛床・二次部材・混構造・多数のスラブ）が
-//! 揃って初めて現れる不具合を検出できない。本テストは実際の設計モデルを 1 つ
-//! フィクスチャとして固定し、GUI のボタンが呼ぶのと同じ入口（`App` の
-//! `run_*` / `compute_*`）を通して実行する。スラブ協力付きRC梁の非線形解析は
-//! 必要情報不足を診断し、完走・収束は独立した既存の鋼構造サンプルで検証する。
-//!
-//! # モデル（`tests/fixtures/full_model.ovika`）
-//!
-//! 4 層＋PH の S 造（一部 RC）。節点 166・解析要素 115（柱 40・大梁 75）・
-//! 二次部材 56（小梁）・床領域 26（大梁1床領域単位）・階 5（Z=200/4700/8700/12700/16500）。
-//! FL と SL を一致させた階入力を解析用 fixture として明示する。実建物の ΔSL を推測した検証とはしない。
-//! 解析用fixtureの矩形RC梁は床上面へ梁上端を揃え、節点材軸から-D/2 mmと明示する。
-//! その他の梁は節点材軸から0 mmと明示する。
-//! 解析用の鋼小梁は片端2本とし、実建物の摩擦面処理・偏心等は未確認とする。
-//! 標準荷重ケースを持ち、最下レベルの柱脚12箇所をピン支点とする。
-//!
-//! # 検証の三層構造
-//!
-//! 1. **煙テスト** — エラーなく完走し、結果が空でない
-//! 2. **構造的不変量** — 「エラーは出ないが結果が静かに劣化する」退行を捕まえる
-//!    （全部材に断面力がある／柱脚が圧縮／固有周期が正で降順／層せん断が上階ほど
-//!    小さい 等）。過去に発生した「剛床上の梁の応力欠落」「サイレントにゼロ変位」
-//!    の類はここで落ちる
-//! 3. **代表スカラのスナップショット**（[`snapshot_key_scalars`]） — 値そのものの
-//!    変化を可視化する。CI（Linux）と手元（Windows）の浮動小数差で偽陽性に
-//!    ならないよう、有効数字 4 桁の指数表記に丸めてから記録する
-//!
-//! # 解析の再現性
-//!
-//! `analysis_cfg.threads = 1`（単一スレッド）を全テストで指定する。既定の 0
-//! （全コア）では並列リダクションの加算順が実行ごとに変わりうるため、
-//! スナップショットの比較が安定しない。
-//!
-//! # 新しい解析を追加したとき
-//!
-//! `App` に解析エントリを追加したら、本ファイルにもテストを追加すること
-//! 追加を怠ると、その機能だけが回帰検出の対象外になる。
-//!
-//! # 実行
-//!
-//! `cargo test -p sepika-app --test full_model` で実行する。
-//! `#[ignore]` のテストは末尾に `-- --ignored` を付けて実行する。
-//! スナップショットの差分は `cargo insta review` で確認・承認する。
+//! 実建物モデルでは剛床・小梁・混構造を含む架構を扱う。
+//! スラブ協力付きRC梁は入力不足の診断までとし、非線形解析の収束は鋼構造サンプルで検証する。
+//! 実建物の階の段差や鋼小梁の摩擦面処理、偏心は未確認。
 
 use sepika_app::app::{App, StaticCaseKey};
 use sepika_core::dof::Dof6Mask;
@@ -415,7 +370,7 @@ fn declare_analysis_beam_placements(model: &mut sepika_core::model::Model) {
 
 fn imported() -> App {
     let mut app = App::default();
-    // 解析結果の完全再現性を確保する（スナップショット比較の前提）。
+    // 並列集計の加算順が変わるとスナップショットの比較が安定しない。
     app.core.analysis_cfg.threads = 1;
     app.open_project_from(fixture_path());
     assert_no_error(&app, "OVIKA読込");
@@ -944,11 +899,6 @@ fn sig4(v: f64) -> String {
     format!("{v:.3e}")
 }
 
-/// OVIKA 読込後に、モデル構成（部材・二次部材・床・階・
-/// 荷重ケース・支点）を保持する。
-///
-/// 取り込み側の分類が変わると（例: 小梁を解析要素として取り込むようになる）、
-/// 以降のすべての解析の前提が変わるため、まず構成を固定する。
 #[test]
 fn import_builds_expected_model() {
     let app = imported();
@@ -1063,11 +1013,6 @@ fn native_floor_plates_preserve_independent_area_and_volume() {
     );
 }
 
-/// 準備計算が階・地震重量・Ai 分布・剛域・仕口パネルを算定する。
-///
-/// 地震力については「ΣW から Q1 が令 88 条どおり求まる」ことを式で検算する
-/// （`Q1 = Z·Rt·C0·ΣW`。Ai は最下層で 1.0）。準備計算の内部でどう組み立てても、
-/// この恒等式は成り立たなければならない。
 #[test]
 fn preparation_computes_stories_and_seismic_forces() {
     let app = prepared();
@@ -1143,16 +1088,7 @@ fn preparation_computes_stories_and_seismic_forces() {
     );
 }
 
-/// 準備計算は 1 回目から冪等である（何度実行しても階・地震用重量・固定荷重が同じ）。
-///
-/// RC 梁の自重は柱面間の内法長（節点間長 − 両端の柱フェース距離
-/// `RigidZone::face_i/face_j`）で算定するため、自重の同期は
-/// フェース距離の算定より後に行わなければならない。かつては
-/// `generate_stories_action` が同期を先に行っており、1 回目の準備計算だけ
-/// フェース距離が未算定（0）のまま節点間距離で算定した過大な自重が DL に入り、
-/// 2 回目の実行で初めて正しい値へ変わっていた。準備計算は各解析の実行前にも
-/// 自動で走るため、「準備計算を実行した回数」で柱脚軸力・断面検定が変わる
-/// 状態だった。
+// RC梁の自重は柱面間の内法長で決まるため、初回からフェース距離が必要になる。
 #[test]
 fn preparation_is_idempotent() {
     let mut app = prepared();
@@ -1197,10 +1133,6 @@ fn preparation_is_idempotent() {
     }
 }
 
-/// 実建物モデルの整合性チェックがエラー・警告ともに 0 件である。
-///
-/// 診断が誤検知を出すようになると、利用者は解析前に赤い表示を見ることになる。
-/// 逆に検出漏れが起きると解析が謎のエラーで落ちる。実モデルで 0 件を固定しておく。
 #[test]
 fn diagnostics_are_clean() {
     let mut app = prepared();
@@ -1213,10 +1145,6 @@ fn diagnostics_are_clean() {
     );
 }
 
-/// 全荷重ケース・全荷重組合せが解け、すべての解析対象部材に断面力が入る。
-///
-/// 「解析は成功したのに一部の部材だけ断面力が空」という静かな劣化
-/// （剛床上の梁・二次部材が絡む経路で過去に発生）を検出する。
 #[test]
 fn static_all_solves_every_case_and_combination() {
     let input = imported();
@@ -1280,13 +1208,6 @@ fn static_all_solves_every_case_and_combination() {
     }
 }
 
-/// 固定荷重（DL）の応答が鉛直荷重の伝達経路として妥当である。
-///
-/// - すべての節点が下向き（または不動）に変位する
-/// - すべての柱脚が圧縮（軸力が負）
-///
-/// スラブ分配・小梁の CMQ 変換・剛床のいずれかが荷重を落とすと、柱脚軸力の合計が
-/// 変わる。合計値そのものは [`snapshot_key_scalars`] で固定する。
 #[test]
 fn dead_load_transfers_to_column_bases() {
     let app = analyzed();
@@ -1311,12 +1232,6 @@ fn dead_load_transfers_to_column_bases() {
     }
 }
 
-/// 荷重組合せの結果が、参照する荷重ケース単体の線形和と一致する（重ね合わせの原理）。
-///
-/// 組合せの求解は荷重ケース単体の線形和として組み立てられるため
-/// （`Analysis::linear_combination`）、実モデルでもこの関係が保たれる。
-/// **全組合せ**を対象に検算する（1 件だけだと、組合せの構成が変わったときに
-/// 検証していない組合せが増えても気づけない）。
 #[test]
 fn combination_is_linear_sum_of_load_cases() {
     let app = analyzed();
@@ -1356,7 +1271,6 @@ fn combination_is_linear_sum_of_load_cases() {
     }
 }
 
-/// 固有値解析が指定モード数の正の固有周期を降順で返し、モード形状が全節点分ある。
 #[test]
 fn eigen_returns_descending_positive_periods() {
     let app = analyzed();
@@ -1399,10 +1313,6 @@ fn eigen_returns_descending_positive_periods() {
     }
 }
 
-/// 地震静的解析が X・Y 両方向で解け、上階ほど水平変位が大きくなる。
-///
-/// 剛床が効いていない・水平力が一部の階に載っていないといった配線の破壊は、
-/// 「階の水平変位が上階へ向かって単調増加しない」形で現れる。
 #[test]
 fn seismic_static_produces_monotonic_story_displacement() {
     for dir in [SeismicDir::X, SeismicDir::Y] {
@@ -2144,7 +2054,6 @@ fn story_metrics_eccentricity_matches_load_moments_in_an_orthogonal_frame() {
                     sums
                 })
         });
-        // 各方向の原点まわり二次モーメントを平行軸の定理で剛心まわりに移す。
         let torsion_nmm: f64 = moments
             .iter()
             .map(|[k, first, second]| second - first.powi(2) / k)
@@ -2201,7 +2110,6 @@ fn select_holding_points(app: &mut App) -> u32 {
     selected_step
 }
 
-/// 鋼構造の採用保留と確定応答・Qud・Fes、および実建物モデルのRC梁の静的終局検定の未検定理由。
 #[test]
 fn steel_portal_holding_adoption_limits_preserve_response_and_imported_rc_checks() {
     let mut app = prepared_steel_portal(true);
@@ -2350,7 +2258,6 @@ fn steel_portal_holding_adoption_limits_preserve_response_and_imported_rc_checks
     );
 }
 
-/// 鋼構造サンプルの増分解析で性能曲線・層せん断が力学的に整合する。
 #[test]
 fn pushover_reaches_target_and_matches_public_job() {
     let input = steel_portal_input(true);
@@ -2548,7 +2455,6 @@ fn assert_steel_portal_gravity_and_panel_loads(
     }
 }
 
-/// 線形時刻歴応答解析（サンプル波）が完走し、応答が有限で層応答が記録される。
 #[test]
 fn time_history_linear_runs() {
     let mut app = prepared();
@@ -2594,10 +2500,6 @@ fn time_history_linear_runs() {
     );
 }
 
-/// 鋼構造サンプルの非線形時刻歴応答解析が120秒まで収束する。
-///
-/// 実建物モデルで同定された収束不具合の条件はT形骨格未対応のため現在は完走検証できない。
-/// 有効な別モデルでも長期荷重初期化なし・dt=.05の長時間検証を維持する。
 #[test]
 fn time_history_nonlinear_long_duration_has_no_false_non_convergence() {
     let mut app = prepared_steel_portal(false);
@@ -2630,10 +2532,8 @@ fn time_history_nonlinear_long_duration_has_no_false_non_convergence() {
     );
 }
 
-/// RC矩形架構の非線形時刻歴応答解析が、入力加速度の振幅が小さくなった時間帯も収束する。
 #[test]
 fn rectangular_rc_time_history_converges_as_ground_motion_decays() {
-    // 標準D25では、かぶり50 mmで元の検証断面に近い梁の降伏モーメントとなる。
     let mut app = prepared_rectangular_rc_portal_with_beam_cover(50.0);
     app.core.analysis_cfg.th_dir = ThDir::X;
     app.core.analysis_cfg.th_nonlinear = true;
@@ -2663,7 +2563,6 @@ fn rectangular_rc_time_history_converges_as_ground_motion_decays() {
     assert!(th.peak_disp.iter().flatten().any(|v| v.abs() > 0.0));
 }
 
-/// 既存1層鋼サンプルの非線形時刻歴が長期荷重初期化を含め完走する。
 #[test]
 fn time_history_nonlinear_runs() {
     let mut input = steel_portal_input(false);
@@ -2723,14 +2622,12 @@ fn time_history_nonlinear_runs() {
     );
 }
 
-/// OVIKA へ保存し、読み直してもモデル・準備計算・結果・解析条件が保たれる。
 #[test]
 fn ovika_roundtrip_preserves_model_and_results() {
     let mut app = analyzed();
     assert!(app.prepared_frame_analysis().is_ok());
     app.run_design_check();
     clear_error(&mut app);
-    // 既定値から変えておき、往復で「既定値に戻ってしまう」誤りを検出できるようにする。
     app.core.analysis_cfg.th_damping = 0.037;
     app.core.analysis_cfg.th_damping_model = ThDampingModel::Rayleigh;
     app.core.analysis_cfg.n_modes = 5;
@@ -3043,11 +2940,6 @@ fn native_roundtrip_preserves_placements_and_is_reanalyzable() {
     std::fs::remove_file(&path).ok();
 }
 
-/// 床の小梁設計でフィクスチャの小梁を検定する。
-///
-/// あわせて、各小梁が**自分と同じレベルのスラブ**で検定されていることを確認する。
-/// スラブの内包判定は XY 平面へ投影して行うため、レベルを見ないと上下階のスラブが
-/// すべて該当し、別階の板厚・室用途・境界寸法で検定されてしまう（エラーは出ない）。
 #[test]
 fn beam_design_checks_cover_imported_secondary_members() {
     let mut app = analyzed();
@@ -3107,13 +2999,6 @@ fn beam_design_checks_cover_imported_secondary_members() {
     );
 }
 
-/// 主架構の面走査（`region_gen`）が大梁の囲む区画をレベルごとに検出し、
-/// 取り込んだ床板がその区画へ過不足なく収まる（D1）。
-///
-/// 床領域は「大梁で囲まれた領域ごとに 1 つ」と定めるため（D1）、その検出が実建物で
-/// 期待どおりの数になることを固定する。期待値は Euler の公式（内部面数 `F = E − V + C`）
-/// で独立に検算した値である。床板（小梁でさらに細分された打設単位）は重複・欠落なく、
-/// ちょうど 1 つの床領域へ割り当たる。
 #[test]
 fn floor_regions_and_slabs_are_consistent() {
     use sepika_core::region_gen::scan_region_boundaries;
@@ -3147,8 +3032,6 @@ fn floor_regions_and_slabs_are_consistent() {
         "取り込み後の床領域数は床領域数 26"
     );
 
-    // 大梁の区画の面積の合計は、そのレベルの床板面積の合計と一致する
-    // （床板は小梁で細分されているが、覆う範囲は大梁の区画と同じ）。
     let mut slab_area: BTreeMap<i64, f64> = BTreeMap::new();
     for s in &app.core.model.slabs {
         let Some(coords) = s.boundary_coords(&app.core.model) else {
@@ -3203,7 +3086,6 @@ fn floor_regions_and_slabs_are_consistent() {
     );
 }
 
-/// 実建物の柱・梁から壁側鉛直構面を検出し、境界の数・軸方向・面積・非重複を確認する。
 #[test]
 fn region_gen_finds_wall_bounded_regions() {
     use sepika_core::region_gen::scan_wall_region_boundaries;
@@ -3272,13 +3154,6 @@ fn rebuilding_wall_regions_matches_detected_boundaries() {
     );
 }
 
-/// 壁領域は「保存 → 読込 → 再度準備計算」を経ても ID・境界が変わらない。
-///
-/// `WallRegion` の ID は `scan_wall_region_boundaries` の走査順（`model.elements`
-/// の並びに依存。D10）で割り当たる。保存・再読込を経て `model.elements` の並びが
-/// 保たれなければ、再準備計算のたびに壁領域 ID が振り直され、UI・保存済み結果の
-/// 対応付けが壊れる。1 回の準備計算だけでは検出できない回帰のため、
-/// 「読込直後の状態」ではなく「再準備計算後の状態」を比較する。
 #[test]
 fn wall_regions_survive_save_reopen_reprepare() {
     let app = prepared();
@@ -3532,14 +3407,6 @@ fn panel_758_real_fixture_recovers_column_faces_and_distinguishes_scope_diagnost
     assert_panel_505_fixture_geometry_and_states(&app);
 }
 
-/// 全解析の代表スカラをスナップショットで固定する。
-///
-/// 不変量のアサートは「壊れ方」を捕まえるが、「値が静かに変わったこと」自体は
-/// 捕まえない。ソルバー・断面性能・荷重分配のいずれかに手を入れて結果が動いた
-/// 場合、ここが差分として現れる。意図した変更なら `cargo insta review` で承認する。
-///
-/// 値は有効数字 4 桁の指数表記へ丸めてある（[`sig4`]。手元と CI の浮動小数差で
-/// 偽陽性にならないようにするため）。
 #[test]
 fn snapshot_key_scalars() {
     let mut app = analyzed();
@@ -3848,12 +3715,6 @@ fn snapshot_key_scalars() {
     insta::assert_snapshot!(out);
 }
 
-/// 床板の面荷重（固定荷重）が、二次部材を経由しても失われずに主架構へ届く。
-///
-/// 二次部材は解析要素ではないため、その反力は節点荷重として出され
-/// `resolve_nodal_to_primary` が主架構の梁へ変換する。変換できない節点への荷重は
-/// `DofMap::build` が非構造節点として無視するため、**荷重が黙って消える**。
-/// 小梁の途中に別の小梁が取り付くモデルでこれが起こりうる。
 #[test]
 fn slab_floor_load_reaches_primary_frame() {
     use sepika_load::secondary::{node_connected_flags, resolve_nodal_to_primary, SPAN_TOL_MM};
@@ -3861,7 +3722,6 @@ fn slab_floor_load_reaches_primary_frame() {
     let app = prepared();
     let model = &app.core.model;
 
-    // 期待値: 全床板の固定荷重 × XY 投影面積（`compute_dl_beam_loads` と同じ強度）。
     let extra = std::collections::HashMap::<sepika_core::ids::SlabId, f64>::new();
     let w_of = |slab: &sepika_core::model::Slab| {
         model.slab_dead_intensity(slab) + extra.get(&slab.id).copied().unwrap_or(0.0)
@@ -3881,8 +3741,7 @@ fn slab_floor_load_reaches_primary_frame() {
     }
     assert!(expected > 0.0, "床板の固定荷重が 0");
 
-    // 二次部材の自重も DL へ逐次伝達で載る（`self_weight_case_content` は扱わない）。
-    // 期待値は `enumerate_self_weight` と同じ ρ·A·L·g·鉄骨割増を独立に組み立てる。
+    // 二次部材の自重は主架構の自重集計に含まれず、逐次伝達で固定荷重に加わる。
     let steel_factor = model
         .load_cfg
         .as_ref()

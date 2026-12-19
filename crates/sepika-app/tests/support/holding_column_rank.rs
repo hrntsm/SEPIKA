@@ -17,7 +17,6 @@ pub fn give_wall_candidate_fixture_independent_column_ranks(app: &mut App) {
         .iter_mut()
         .find(|record| record.step == step)
         .unwrap();
-    // 壁側柱のせん断力一定を仮定せず、壁の数値条件を独立に照合する。
     for member in &mut record.members {
         if let Some(compression_n) = &mut member.rc_column_table_compression_n {
             *compression_n = 20_000_000.0;

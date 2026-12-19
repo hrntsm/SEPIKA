@@ -13,7 +13,6 @@ fn screen_axes(dir: [f32; 3]) -> [(f32, f32); 3] {
     })
 }
 
-/// X 通りの軸組図: 画面右が +Y、画面上が +Z になる。
 #[test]
 fn x_axis_frame_faces_with_y_right_and_z_up() {
     let dir = view_direction([1.0, 0.0, 0.0]);
@@ -23,10 +22,6 @@ fn x_axis_frame_faces_with_y_right_and_z_up() {
     assert!(z.1 > 0.99, "画面上が +Z: {z:?}");
 }
 
-/// Y 通りの軸組図: 画面右が +X、画面上が +Z になる。
-///
-/// 法線 +Y のまま見ると X が画面左になり図が左右反転するため、−Y 側から見る向きが
-/// 選ばれることを確かめる。
 #[test]
 fn y_axis_frame_faces_with_x_right_and_z_up() {
     let dir = view_direction([0.0, 1.0, 0.0]);
@@ -37,7 +32,6 @@ fn y_axis_frame_faces_with_x_right_and_z_up() {
     assert!(z.1 > 0.99, "画面上が +Z: {z:?}");
 }
 
-/// 伏図: 画面右が +X、画面上が +Y になる（真上から見下ろす）。
 #[test]
 fn story_frame_faces_from_above() {
     let dir = view_direction([0.0, 0.0, 1.0]);
@@ -47,7 +41,6 @@ fn story_frame_faces_from_above() {
     assert!(y.1 > 0.99, "画面上が +Y: {y:?}");
 }
 
-/// 斜めの構面（x = y の鉛直面）でも、画面上は +Z のままになる。
 #[test]
 fn skewed_frame_keeps_z_up() {
     let s = 1.0 / 2.0_f64.sqrt();

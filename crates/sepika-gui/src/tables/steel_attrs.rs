@@ -626,14 +626,12 @@ mod tests {
         assert_eq!(adopted_length(&app), Ok(original - 500.0));
     }
 
-    /// 3欄すべて空欄なら None（自動）になること。
     #[test]
     fn test_parse_lb_direct_all_empty_is_none() {
         assert_eq!(parse_lb_direct("", "", "").unwrap(), None);
         assert_eq!(parse_lb_direct("  ", " ", "").unwrap(), None);
     }
 
-    /// 3欄すべて入力されていれば Some のタプルになること。
     #[test]
     fn test_parse_lb_direct_all_filled() {
         assert_eq!(
@@ -642,14 +640,12 @@ mod tests {
         );
     }
 
-    /// 一部だけ入力されている場合はエラーになること。
     #[test]
     fn test_parse_lb_direct_partial_is_error() {
         assert!(parse_lb_direct("1000", "", "").is_err());
         assert!(parse_lb_direct("", "2000", "3000").is_err());
     }
 
-    /// 数値でない入力はエラーになること。
     #[test]
     fn test_parse_lb_direct_rejects_non_numeric() {
         assert!(parse_lb_direct("abc", "2000", "3000").is_err());
@@ -696,20 +692,17 @@ mod tests {
         }
     }
 
-    /// 空欄は None（補剛なし）として扱われること。
     #[test]
     fn test_parse_brace_count_empty_is_none() {
         assert_eq!(parse_brace_count("").unwrap(), None);
     }
 
-    /// 正の整数はそのままパースされること。
     #[test]
     fn test_parse_brace_count_valid() {
         assert_eq!(parse_brace_count("3").unwrap(), Some(3));
         assert_eq!(parse_brace_count("0").unwrap(), Some(0));
     }
 
-    /// 整数でない入力はエラーになること。
     #[test]
     fn test_parse_brace_count_rejects_non_integer() {
         assert!(parse_brace_count("abc").is_err());
@@ -717,19 +710,16 @@ mod tests {
         assert!(parse_brace_count("1.5").is_err());
     }
 
-    /// 空欄は None（自動算定）として扱われること。
     #[test]
     fn test_parse_lk_direct_empty_is_none() {
         assert_eq!(parse_lk_direct("", "lk_y").unwrap(), None);
     }
 
-    /// 正の値はそのままパースされること。
     #[test]
     fn test_parse_lk_direct_valid() {
         assert_eq!(parse_lk_direct("3500", "lk_y").unwrap(), Some(3500.0));
     }
 
-    /// 0 以下・非有限・数値でない入力はエラーになること。
     #[test]
     fn test_parse_lk_direct_rejects_non_positive_or_invalid() {
         assert!(parse_lk_direct("0", "lk_y").is_err());
@@ -739,10 +729,8 @@ mod tests {
         assert!(parse_lk_direct("inf", "lk_z").is_err());
     }
 
-    /// 表示用整形（lb 直接入力・座屈長さ・横補剛本数）が None/Some で
-    /// 期待通りの文字列になること。
     #[test]
-    fn test_desc_helpers() {
+    fn test_bracing_and_buckling_labels_distinguish_missing_and_explicit_values() {
         assert_eq!(lb_direct_desc(None), "自動");
         assert_eq!(
             lb_direct_desc(Some((1000.0, 2000.0, 3000.0))),

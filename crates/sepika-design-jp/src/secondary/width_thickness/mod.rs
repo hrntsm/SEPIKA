@@ -69,7 +69,6 @@ mod tests {
         }
     }
 
-    /// H-300x200x10x16: flange=200/(2*16)=6.25, web=(300-32)/10=26.8 → max=26.8
     #[test]
     fn test_max_width_thickness_steel_h() {
         let shape = SectionShape::SteelH {
@@ -83,7 +82,6 @@ mod tests {
         assert!((wt - 26.8).abs() < 1e-9, "expected 26.8, got {}", wt);
     }
 
-    /// BOX-200x150x9: hi=(200-18)/9=20.2222, wi=(150-18)/9=14.6667 → max=20.2222
     #[test]
     fn test_max_width_thickness_steel_box() {
         let shape = SectionShape::SteelBox {
@@ -102,7 +100,6 @@ mod tests {
         );
     }
 
-    /// C-200x90x8x12: flange=90/12=7.5, web=(200-24)/8=22.0 → max=22.0
     #[test]
     fn test_max_width_thickness_steel_channel() {
         let shape = SectionShape::SteelChannel {
@@ -115,7 +112,6 @@ mod tests {
         assert!((wt - 22.0).abs() < 1e-9, "expected 22.0, got {}", wt);
     }
 
-    /// T-200x200x10x15: flange=200/15=13.333, web=(200-15)/10=18.5 → max=18.5
     #[test]
     fn test_max_width_thickness_steel_tee() {
         let shape = SectionShape::SteelTee {
@@ -128,7 +124,6 @@ mod tests {
         assert!((wt - 18.5).abs() < 1e-9, "expected 18.5, got {}", wt);
     }
 
-    /// L-150x100x12: max(150,100)/12=12.5
     #[test]
     fn test_max_width_thickness_steel_angle() {
         let shape = SectionShape::SteelAngle {
@@ -140,7 +135,6 @@ mod tests {
         assert!((wt - 12.5).abs() < 1e-9, "expected 12.5, got {}", wt);
     }
 
-    /// 円形鋼管: 径厚比は規準体系が異なるため対象外 → None
     #[test]
     fn test_max_width_thickness_steel_pipe_is_none() {
         let shape = SectionShape::SteelPipe {
@@ -150,7 +144,6 @@ mod tests {
         assert!(max_width_thickness(&shape).is_none());
     }
 
-    /// RC 断面は幅厚比の概念がないため None
     #[test]
     fn test_max_width_thickness_rc_is_none() {
         let rect = SectionShape::RcColumnRect {
@@ -166,7 +159,6 @@ mod tests {
         assert!(max_width_thickness(&circle).is_none());
     }
 
-    /// 板厚 0 は不正 → None
     #[test]
     fn test_max_width_thickness_zero_thickness_is_none() {
         let shape = SectionShape::SteelH {
@@ -179,7 +171,6 @@ mod tests {
         assert!(max_width_thickness(&shape).is_none());
     }
 
-    /// 板厚が負は不正 → None
     #[test]
     fn test_max_width_thickness_negative_thickness_is_none() {
         let shape = SectionShape::SteelBox {
@@ -205,7 +196,6 @@ mod tests {
         }
     }
 
-    /// 柱 H形 400級 フランジ: b/t の FA/FB/FC/FD 境界（9.5・15.5 が各区分上限）。
     #[test]
     fn test_s_member_rank_by_kihon_column_h_flange_boundaries() {
         for (width, expected) in [
@@ -221,14 +211,7 @@ mod tests {
         }
     }
 
-    /// フランジは FA だがウェブが FC → 悪い方の FC が採用される（worst 合成）。
-    /// かつ、構造規定表の取り方（フランジ b/(2*t2)、ウェブ (H-2*t2)/t1）を
-    /// 内部で使っていることの検証も兼ねる:
-    /// SteelH { height:400, width:200, web_thick:8, flange_thick:13 } では
-    /// flange_wt = (200/2)/13 ≈ 7.69（柱400級 FA=9.5 以下 → FA）、
-    /// web_wt = (400-2*13)/8 = 46.75（柱400級 FB=45 < 46.75 <= FC=48 → FC）。
-    /// もし誤って d=H（全せい、内法を取らない）を使うと web_wt=400/8=50 となり
-    /// FD になってしまうため、この境界値は式の取り方を検証できる。
+    // ウェブの幅厚比は内法で46.75（FC）、全せいで50（FD）となり、ランクの境界をまたぐ。
     #[test]
     fn test_s_member_rank_by_kihon_h_worst_of_flange_and_web() {
         let shape = SectionShape::SteelH {
@@ -242,7 +225,6 @@ mod tests {
         assert_eq!(rank, MemberRank::FC);
     }
 
-    /// BCR295 角形鋼管（d=H, 全せい）: 幅厚比 30（FA境界）/43（FC境界）/43.1（FD）。
     #[test]
     fn test_s_member_rank_by_kihon_bcr295_box_boundaries() {
         for (height, expected) in [
@@ -263,10 +245,7 @@ mod tests {
         }
     }
 
-    /// 角形鋼管は d=H（全せい）を使う。内法（H-2t）ではないことを確認する。
-    /// H=400, t=12, STKR400（FA=33, FB=37, FC=48） → wt=400/12≈33.33 → FB。
-    /// もし誤って内法 (H-2t)/t=(400-24)/12≈31.33 を使うと FA になってしまうため、
-    /// この境界値は d=H（全せい）を使っていることを検証できる。
+    // 全せいでの幅厚比33.33と内法での31.33がFAの上限33を挟む。
     #[test]
     fn test_s_member_rank_by_kihon_box_uses_full_height_not_clear() {
         let shape = SectionShape::SteelBox {
@@ -280,7 +259,6 @@ mod tests {
         assert_eq!(rank, MemberRank::FB);
     }
 
-    /// 円形鋼管 490級（SM490A: F=325）: 径厚比 36（FA境界）/73（FC境界）。
     #[test]
     fn test_s_member_rank_by_kihon_pipe_490_boundaries() {
         for (outer_dia, expected) in [(360.0, MemberRank::FA), (730.0, MemberRank::FC)] {
@@ -294,7 +272,6 @@ mod tests {
         }
     }
 
-    /// 梁の円形鋼管・角形鋼管は柱の行を準用する（構造規定表に梁の行がないため）。
     #[test]
     fn test_s_member_rank_by_kihon_beam_pipe_and_box_use_column_row() {
         let pipe = SectionShape::SteelPipe {
@@ -335,9 +312,6 @@ mod tests {
         assert_eq!(rank_490, MemberRank::FB);
     }
 
-    /// 高強度鋼（F>325）は幅厚比限界が √(235/F) 側へ厳しくなる（技術基準解説書 表 備考2）。
-    /// 柱H形フランジ (W/2)/tf = 79/10 = 7.9 は、F=325（SM490A）で FA限界 8.0 以下 → FA だが、
-    /// F=355（SM520）では FA限界 8.0×√(325/355)=7.65 を超えるため FB になる。
     #[test]
     fn test_s_member_rank_by_kihon_high_strength_over_325_tightens_limit() {
         let shape = SectionShape::SteelH {
@@ -359,7 +333,6 @@ mod tests {
         );
     }
 
-    /// RC・角形以外の対象外形状は None。
     #[test]
     fn test_s_member_rank_by_kihon_unsupported_shape_is_none() {
         let rc = SectionShape::RcColumnRect {

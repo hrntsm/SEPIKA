@@ -459,8 +459,6 @@ mod damping_tests {
         );
     }
 
-    /// 有効接線の減衰項は初期剛性 k_init から組む（接線 kt ではない）。
-    /// 降伏後（kt ≪ k_init）で両者は大きく異なるため、分離を検証する。
     #[test]
     fn test_effective_tridiagonal_damping_uses_initial_stiffness() {
         let mass = [2.0];
@@ -473,10 +471,8 @@ mod damping_tests {
         assert!((diag[0] - 29.0).abs() < 1e-12, "diag={}", diag[0]);
     }
 
-    /// 減衰力 C·v も初期剛性から評価される（tridiag_stiffness_matvec の直接検証）。
     #[test]
     fn test_damping_force_matvec_scales_stiffness() {
-        // 2 質点 K=[1,1] の三重対角 [[2,-1],[-1,1]]·v をスケール a1 倍。
         let k = [1.0, 1.0];
         let v = [1.0, 0.0];
         let a1 = 0.5;

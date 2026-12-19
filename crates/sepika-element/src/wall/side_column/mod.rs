@@ -69,9 +69,6 @@ mod tests {
         InPlaneReleasedColumn::new(inner, release_axis)
     }
 
-    /// 面内曲げ面（解放対象）は縮約後にせん断・モーメントとも負担しない
-    /// （壁面内方向は両端ピン＝機構）ことを、局所=グローバルとなる恒等軸で確認する。
-    ///
     #[test]
     fn test_release_zeroes_inplane_bending_plane() {
         let model = Model::default();
@@ -158,10 +155,6 @@ mod tests {
         }
     }
 
-    /// 剛体移動（両端同一変位・回転0）では解放柱も内力ゼロ。
-    /// internal_force はトライアル追従（trial_disp 参照）のため trial 側へ変位を
-    /// 与える。片端のみの変位（非剛体）では内力が生じることも併せて確認し、
-    /// 「trial が空のまま常にゼロ」という無意味な合格を防ぐ。
     #[test]
     fn test_rigid_translation_zero_internal_force() {
         let model = Model::default();
@@ -297,7 +290,6 @@ mod tests {
         }
     }
 
-    /// 壁と無関係な柱（節点が壁の節点と一致しない）→ None
     #[test]
     fn test_wall_side_column_release_unrelated_column_is_none() {
         let mut model = make_wall_model();
@@ -309,8 +301,6 @@ mod tests {
         assert!(wall_side_column_release(&data, &model).is_none());
     }
 
-    /// 壁の対角節点（下辺a-上辺b）を結ぶ斜材 → None
-    /// （鉛直材の判定は通過するが、同一鉛直辺の対にならないため側柱ではない）
     #[test]
     fn test_wall_side_column_release_diagonal_brace_is_none() {
         let model = make_wall_model();
@@ -366,9 +356,6 @@ mod tests {
         assert!(classified.bindings.is_empty());
     }
 
-    /// recover_forces（縮約剛性版）の内力場が i/j 分岐（ξ=0.5）をまたいで
-    /// 連続・整合であること（`BeamElement::recover_forces` と同じ規約）。
-    /// N/Qy/Qz/Mx は一定、Mz/My は dMz/dx = Qy・dMy/dx = −Qz の線形場になる。
     #[test]
     fn test_released_recover_forces_field_continuous() {
         for axis in [ReleaseAxis::LocalY, ReleaseAxis::LocalZ] {

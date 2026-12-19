@@ -71,7 +71,6 @@ mod isection_kappa_tests {
         }
     }
 
-    /// 一様矩形（側柱なし、または側柱幅＝壁厚）では厳密に 1.2。
     #[test]
     fn test_kappa_uniform_rectangle_is_12() {
         assert!((wall_shear_shape_factor_isection(4000.0, 0.0, 150.0, 150.0) - 1.2).abs() < 1e-9);
@@ -81,8 +80,6 @@ mod isection_kappa_tests {
         );
     }
 
-    /// 代表的な3断面では κ > 1.2 となり、選んだ側柱寸法の範囲では増大する。
-    /// 従来の閉形式は逆に 1.2 から減少していた（非物理）。
     #[test]
     fn test_kappa_increases_with_flange_size() {
         let t = 150.0;
@@ -94,8 +91,6 @@ mod isection_kappa_tests {
         assert!(k900 > k600, "k900={} k600={}", k900, k600);
     }
 
-    /// せん断断面積 A/κ は総断面積を超えず、ウェブ断面積を下回らない
-    /// （I 形断面のせん断はウェブがほぼ全負担する）。従来式は A/κ > A となり破綻していた。
     #[test]
     fn test_shear_area_is_between_web_and_gross() {
         let (d, dc, bc, t) = (4000.0, 600.0, 600.0, 150.0_f64);
@@ -107,7 +102,6 @@ mod isection_kappa_tests {
         assert!(as_shear >= web * 0.8, "As={} << Aweb={}", as_shear, web);
     }
 
-    /// 退化入力は 1.2 へフォールバック。
     #[test]
     fn test_kappa_degenerate_inputs() {
         assert!((wall_shear_shape_factor_isection(0.0, 100.0, 300.0, 150.0) - 1.2).abs() < 1e-12);

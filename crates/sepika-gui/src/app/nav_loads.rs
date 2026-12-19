@@ -356,11 +356,6 @@ mod tests {
     use super::*;
     use crate::load_editor::LoadEditor;
 
-    /// 荷重ケースを削除すると、開いたままの荷重モーダルを閉じる。
-    ///
-    /// 削除は後続の `LoadCaseId` を繰り上げるため、閉じずに残すとモーダルが持つ
-    /// ケース ID が別のケースを指す。存在チェックは通ってしまうので、確定操作が
-    /// 意図しない荷重ケースへ書き込む。
     #[test]
     fn deleting_a_load_case_closes_the_open_load_editor() {
         use sepika_core::model::{LoadCase, LoadCaseKind};
@@ -390,7 +385,6 @@ mod tests {
         assert_eq!(app.session.core.model.load_cases[1].id, LoadCaseId(1));
     }
 
-    /// 荷重組合せから参照中のケースは削除できず、モーダルも閉じない。
     #[test]
     fn blocked_deletion_keeps_the_open_load_editor() {
         use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination};

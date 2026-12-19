@@ -296,7 +296,6 @@ mod tests {
         }
     }
 
-    /// `lumped_mass_eigen` の1次モードと逆反復法 `fundamental_omega` が同じ入力で近い値を返すこと。
     #[test]
     fn test_lumped_mass_eigen_matches_power_iteration_omega1() {
         let lm = LumpedMassModel {
@@ -351,7 +350,6 @@ mod tests {
         }
     }
 
-    /// 層剛性 K1 が 0 の層があっても ω1 を 0 に潰さないこと。
     #[test]
     fn test_stick_omega1_survives_zero_stiffness_story_without_blowing_up() {
         let healthy = LumpedMassModel {
@@ -388,8 +386,6 @@ mod tests {
         );
     }
 
-    /// n_modes が層数を超える場合、返るモード数は層数まで切り詰められる
-    /// （立体モデルの `solve_eigen` と同じ規約）。
     #[test]
     fn test_lumped_mass_eigen_truncates_to_story_count() {
         let lm = LumpedMassModel {

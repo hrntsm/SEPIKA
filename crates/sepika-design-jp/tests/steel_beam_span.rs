@@ -701,7 +701,6 @@ fn interior_plateau_equal_to_an_endpoint_uses_the_interior_maximum_coefficients(
         .unwrap()
         .linear_static(input::DEAD)
         .unwrap();
-    // 釣合いから得た厳密な切片力で、せん断0の区間を確認する。
     solved.member_forces[0].1.at = vec![
         (0.0, [0.0, 10_000.0, 0.0, 0.0, 0.0, 55e6]),
         (0.5, [0.0, 0.0, 0.0, 0.0, 0.0, 75e6]),

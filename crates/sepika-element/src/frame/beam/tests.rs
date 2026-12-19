@@ -55,11 +55,6 @@ fn mass_shear_factors_keep_the_bending_axes_and_skip_missing_shear_area() {
     assert!(beam.bending_shear_factors(1000.0)[0].is_infinite());
 }
 
-/// 変位増分の長さが自由度数と食い違ったら、要素名を名指しして落とす。
-///
-/// 短い方へ黙って合わせると、変位の一部が欠けたまま解析が続行して誤った内力を返す。
-/// 節点数が可変の要素（壁要素等）が入ると長さが変わりうるため、
-/// 走査範囲は `n_dof` に追従させたうえで不一致は落とす規約にしている。
 #[test]
 fn update_state_rejects_mismatched_du_length() {
     use crate::behavior::{Ctx, ElementBehavior, LocalVec};
@@ -858,8 +853,6 @@ fn test_pinned_end_rotation_stiffness_exactly_zero() {
     }
 }
 
-/// apply_auto_rigid_zones が ElementData::rigid_zone に反映され、
-/// Manual 端が保護されることを確認する（剛域がモデル→解析へ接続されたこと）。
 #[test]
 fn test_apply_auto_rigid_zones_and_manual_protection() {
     use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
@@ -958,8 +951,6 @@ fn test_apply_auto_rigid_zones_and_manual_protection() {
     );
 }
 
-/// 危険断面位置: face_i/face_j から評価断面リストを算定する。
-/// face=0 の端では [0.0, 0.5, 1.0] と完全一致する。
 #[test]
 fn test_eval_sections_from_face_distance() {
     use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
@@ -1069,9 +1060,6 @@ fn test_eval_sections_from_face_distance() {
     );
 }
 
-/// 耐震壁要素（ElementKind::Wall）が節点に接続していても、直交せい探索の対象は
-/// Beam 要素のみなので結果に影響しない（耐震壁周辺の柱・梁の剛域は
-/// 考慮しない扱い）。壁を追加しても標準ケース（柱600・梁700 → λ=125）と同じ結果。
 #[test]
 fn test_auto_rigid_zone_wall_does_not_affect_orthogonal_search() {
     use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
@@ -1252,8 +1240,6 @@ fn test_auto_rigid_zone_wall_does_not_affect_orthogonal_search() {
     );
 }
 
-/// 壁エレメントモデルの上下大梁の剛性倍率（壁エレメント置換モデルの上下大梁の断面性能）。
-/// 4節点 Wall 要素の下辺2節点を結ぶ水平梁は iy/a が既定倍率（100倍）になる。
 #[test]
 fn test_beam_new_wall_girder_bottom_edge_scales_stiffness() {
     use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
@@ -1395,10 +1381,6 @@ fn test_beam_new_wall_girder_bottom_edge_scales_stiffness() {
     );
 }
 
-/// 壁エレメントモデルの上下大梁100倍は、壁の上辺・下辺を成す水平材にだけ掛かる。
-///
-/// 壁節点を1つしか共有しない梁と、壁節点を両端に持つ鉛直材（柱）には掛からない。
-/// 壁に取り付いていない材へ掛かると剛性を過大評価し、応力の分配を誤る。
 #[test]
 fn test_beam_new_wall_girder_factor_not_applied_to_partial_shared_or_vertical() {
     use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
@@ -1521,8 +1503,6 @@ fn test_beam_new_wall_girder_factor_not_applied_to_partial_shared_or_vertical() 
     );
 }
 
-/// フレーム内雑壁の柱への袖壁算入。大開口の壁は耐震壁不成立となり、
-/// 面内（iz・as_y）は平行軸の定理による合成値と一致し、面外（iy・as_z）は不変。
 #[test]
 fn test_beam_new_misc_wall_wing_augments_column_inplane_stiffness() {
     use sepika_core::ids::{ElemId, MaterialId, SectionId};
@@ -1694,8 +1674,6 @@ fn test_beam_new_misc_wall_wing_augments_column_inplane_stiffness() {
     assert!(reason.contains("大梁") && reason.contains("柱"), "{reason}");
 }
 
-/// 柱際スリットは、切れている側の柱への袖壁算入だけを落とし、梁への腰壁・垂れ壁
-/// 算入は残す。
 #[test]
 fn test_column_face_slit_drops_wing_wall_but_keeps_girder_strip() {
     use sepika_core::ids::{ElemId, MaterialId, SectionId};
@@ -1927,8 +1905,6 @@ fn test_column_face_slit_drops_wing_wall_but_keeps_girder_strip() {
     );
 }
 
-/// 耐震壁が成立する壁の周辺部材: 柱・梁とも雑壁算入されず、
-/// 上下大梁は100倍のままとなる。
 #[test]
 fn test_beam_new_seismic_wall_no_misc_wall_augmentation() {
     use sepika_core::ids::{ElemId, MaterialId, SectionId};
@@ -2122,12 +2098,6 @@ fn test_beam_new_seismic_wall_no_misc_wall_augmentation() {
     );
 }
 
-/// 断面レイヤ→要素座標系のクロス変換の回帰テスト（軸名の取り違え防止）。
-///
-/// 断面レイヤは「iy=強軸（せい方向 D³ 系）・as_z=ウェブ」の規約だが、要素座標系は
-/// せい方向＝ローカル y のため、梁の鉛直たわみ（uy、Mz 面）の剛性は断面の強軸値
-/// iy・as_z で、水平たわみ（uz、My 面）は弱軸値 iz・as_y で組み立てられなければ
-/// ならない。クロス変換（construct.rs）を外すと本テストが失敗する。
 #[test]
 fn test_vertical_bending_stiffness_uses_section_strong_axis() {
     use sepika_core::ids::{MaterialId, SectionId};
@@ -2228,9 +2198,6 @@ fn test_vertical_bending_stiffness_uses_section_strong_axis() {
     assert!(k.get(1, 1) > k.get(2, 2) * 5.0);
 }
 
-/// トライアル追従の回帰テスト: update_state(du, commit=false) が internal_force に
-/// 反映され、commit_state で確定、revert_state / restore_state でロールバック
-/// できること。
 #[test]
 fn test_beam_trial_displacement_tracking() {
     use crate::behavior::{Ctx, ElementBehavior, LocalVec};
@@ -2278,9 +2245,6 @@ fn test_beam_trial_displacement_tracking() {
     assert!(beam.trial_disp.iter().all(|v| *v == 0.0));
 }
 
-/// recover_forces の内力場が i/j 分岐（ξ=0.5）をまたいで連続・整合であること。
-/// スパン荷重なしでは N/Qy/Qz/Mx は全断面で一定、Mz/My は
-/// dMz/dx = Qy・dMy/dx = −Qz を満たす単一の線形場になる。
 #[test]
 fn test_recover_forces_moment_field_continuous_across_half() {
     let mut beam = make_test_beam();
@@ -2319,9 +2283,6 @@ fn test_recover_forces_moment_field_continuous_across_half() {
     }
 }
 
-/// 純曲げ（両端逆向き回転 θ, −θ・並進ゼロ）では Qy=0 で Mz が全断面一定になる。
-/// たわみ形 v=θx(1−x/L) は v''=−2θ/L（上に凸＝上端引張）で、下端引張正の
-/// 断面力規約では Mz = EI·v'' = −2EIθ/L（負）となる符号まで検証する。
 #[test]
 fn test_recover_forces_pure_bending_constant_negative_moment() {
     let mut beam = make_test_beam();
@@ -2342,7 +2303,6 @@ fn test_recover_forces_pure_bending_constant_negative_moment() {
     }
 }
 
-/// 袖壁の偏心 e は壁の節点入力順に依存しないこと。
 #[test]
 fn test_misc_wall_wing_eccentricity_is_independent_of_wall_node_order() {
     use sepika_core::ids::{ElemId, MaterialId, SectionId};
@@ -2579,7 +2539,6 @@ fn torsion_test_model(split_x: bool) -> Model {
     }
 }
 
-/// 水平材（梁）は i 端ねじれが解放され、局所剛性のねじり行・列が 0 になる。
 #[test]
 fn test_beam_i_end_torsion_released_by_default() {
     let model = torsion_test_model(false);
@@ -2614,8 +2573,6 @@ fn test_beam_i_end_torsion_released_by_default() {
     );
 }
 
-/// 柱を中間節点で分割し、その節点に梁が取り付かない場合は、材軸（鉛直）まわりの
-/// 回転を拘束するものがないため解放しない（梁の中間分割点と同じ規則）。
 #[test]
 fn test_column_torsion_release_skipped_at_collinear_column_node() {
     use sepika_core::ids::SectionId;
@@ -2655,8 +2612,6 @@ fn test_column_torsion_release_skipped_at_collinear_column_node() {
     );
 }
 
-/// 柱がなく一直線の梁だけが集まる節点（大梁の中間分割点）では、ねじれを解放すると
-/// 材軸まわり回転が浮いて剛性行列が特異になるため、解放しない。
 #[test]
 fn test_i_end_torsion_release_skipped_at_collinear_beam_node() {
     let model = torsion_test_model(true);
@@ -2674,8 +2629,6 @@ fn test_i_end_torsion_release_skipped_at_collinear_beam_node() {
     );
 }
 
-/// `GirderTorsionMode::Keep` ではねじり剛性を保持する（ねじりで釣り合わせる
-/// モデル化のための切替）。
 #[test]
 fn test_girder_torsion_mode_keep_retains_torsion() {
     let mut model = torsion_test_model(false);
@@ -2690,8 +2643,6 @@ fn test_girder_torsion_mode_keep_retains_torsion() {
     );
 }
 
-/// ねじり剛性がない部材（J≤0）の rx は端条件がピンでも解放しない。解放しても
-/// 静縮約の `Kbb` が特異になり縮約の意味がないため、ねじり解放を行わない。
 #[test]
 fn test_pinned_ends_without_torsion_keep_finite_stiffness() {
     let mut beam = make_test_beam();
@@ -2812,8 +2763,6 @@ fn t_joint_model(
     }
 }
 
-/// 剛域を設けるのは、節点に集合する柱・大梁がすべて RC のときだけ。
-/// 1 本でも S 系があればその端の剛域は 0 になる。
 #[test]
 fn test_auto_rigid_zone_only_when_all_members_are_rc() {
     use sepika_core::ids::ElemId;
@@ -2840,8 +2789,6 @@ fn test_auto_rigid_zone_only_when_all_members_are_rc() {
     assert_eq!(zone.length_i, 0.0);
 }
 
-/// 両端の剛域長の合計が材長以上になる短い部材は、材長の中点から部材せいの
-/// 1/4 の距離までを剛域とする。
 #[test]
 fn test_auto_rigid_zone_clamps_when_zones_overlap() {
     use sepika_core::ids::ElemId;
@@ -2982,8 +2929,6 @@ fn portal_with_wing_wall(col_depth: f64, beam_depth: f64, wall_thickness: f64) -
     model
 }
 
-/// 剛域長は、取り付く壁の分だけ長くなる。
-/// Lf = 300 + 200 = 500、λ = 500 − 700/4 = 325 となる。
 #[test]
 fn test_auto_rigid_zone_considers_attached_wall() {
     for (thickness, consider_walls, expected_i) in [

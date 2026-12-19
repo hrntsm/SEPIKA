@@ -358,10 +358,6 @@ fn test_pushover_load_control_endpoint_is_mesh_independent() {
     );
 }
 
-/// コンクリート強度 Fc が未設定の RC 部材があるモデルは、弾性のまま解析せず
-/// エラーで停止する。Fc がないと曲げひび割れ Mc=0 でヒンジが一切検出されず、
-/// ファイバー断面も Fc を勝手に仮定するため、崩壊機構が形成されないまま
-/// 保有水平耐力を過大評価する（危険側）。
 #[test]
 fn test_pushover_stops_when_concrete_strength_unset() {
     use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop, SectionShape};
@@ -622,9 +618,6 @@ fn pushover_accepts_short_nodal_spring_without_using_its_reference_direction() {
     assert_eq!(actual_last.roof_disp, expected_last.roof_disp);
 }
 
-/// 支点ばね（`Node::support_spring`）が非線形経路（プッシュオーバー）の
-/// 全体剛性 K・内力 f_int の両方に反映され、静的 Newton 法が正しい
-/// 合成剛性 `kx+ks` の変位へ収束することを検証する。
 #[test]
 fn test_pushover_support_spring_affects_k_and_f_int() {
     let kx = 1000.0;
@@ -655,16 +648,13 @@ fn test_pushover_support_spring_affects_k_and_f_int() {
     assert!((kx * roof_spring - 8000.).abs() < 1e-6);
     assert!((ks * roof_spring - 8000.).abs() < 1e-6);
 
-    // 前提: 両ケースで到達する外力（λ=1 時点の base_shear）は等しい
-    // （q・λ 刻みはモデル剛性に依存しないため）。
     assert!(
         (base_baseline - base_spring).abs() < 1e-6 * base_baseline.abs().max(1.0),
         "base_shear should be identical regardless of support spring: \
          baseline={base_baseline}, spring={base_spring}"
     );
 
-    // 本題: 支点ばね有りの終点変位は、要素ばねと支点ばねの合成剛性
-    // kx+ks に対応する理論比 kx/(kx+ks) だけ小さくなること。
+    // 同じ外力に対し、並列ばねを加えた変位の比は kx/(kx+ks)。
     let expected_ratio = kx / (kx + ks);
     let actual_ratio = roof_spring / roof_baseline;
     assert!(
@@ -956,8 +946,6 @@ fn test_determine_mechanism_partial_when_insufficient() {
     ));
 }
 
-/// two_story_model は部材2・節点3・基礎FIXED(平面3DOF) → r=0（静定）。
-/// したがって降伏ヒンジ1個で運動学的機構成立（r+1=1）。単一階集中→層崩壊。
 #[test]
 fn test_determine_mechanism_single_yield_establishes_mechanism() {
     let model = two_story_model();
@@ -972,7 +960,6 @@ fn test_determine_mechanism_single_yield_establishes_mechanism() {
 
 #[test]
 fn test_compute_static_indeterminacy_indeterminate_portal() {
-    // 1層1スパン両端固定ラーメン: 柱2+梁1=部材3、節点4（基礎2点FIXED+上部2点FREE）
     // r = 3*3 - 3*4 + (3+3) = 9 - 12 + 6 = 3（3次不静定）
     let nodes = vec![
         Node {
@@ -1115,10 +1102,7 @@ fn test_compute_static_indeterminacy_indeterminate_portal() {
     };
     assert_eq!(compute_static_indeterminacy(&portal, SeismicDir::X), 3);
 
-    // 直交フレーム込みの 3D モデル: 同じ門型を Y=5000 にもう 1 構面複製し、
-    // 柱頭同士を Y 方向大梁 2 本でつなぐ。X 加力の静的不静定次数は
-    // 「X-Z 構面 2 面ぶん」の 3+3=6 であるべきで、Y 方向大梁を部材数へ
-    // 算入してはならない。
+    // 各方向とも門形の2構面が抵抗し、各構面の不静定次数は3。
     let mut model3d = portal.clone();
     let n_nodes = model3d.nodes.len() as u32;
     for i in 0..n_nodes {
@@ -1145,9 +1129,6 @@ fn test_compute_static_indeterminacy_indeterminate_portal() {
         6,
         "X加力の不静定次数はX-Z構面2面ぶん(3+3)であり、直交Y大梁で水増しされない"
     );
-    // Y 加力では逆に、Y 方向大梁 2 本と柱 4 本が Y-Z 構面を構成する。
-    // 構面あたり 柱2+梁1=3部材・節点4（基部2固定）→ r=3、2 構面で 6。
-    // X 方向梁は算入しない。
     assert_eq!(
         compute_static_indeterminacy(&model3d, SeismicDir::Y),
         6,
@@ -1171,11 +1152,6 @@ fn test_determine_mechanism_story_collapse() {
     }
 }
 
-/// 基礎梁（基部の階に収まる部材）の降伏ヒンジは、層崩壊の判定を妨げない。
-///
-/// 基礎梁はどの層にも属さないため層の分布には数えないが、「所属階が分からない」
-/// 扱いにして判定を保留すると、基礎梁が 1 本降伏しただけで層崩壊が全体崩壊と
-/// 判定され、Ds の崩壊機構補正（1 段階不利側）が外れてしまう。
 #[test]
 fn test_foundation_girder_hinge_does_not_veto_story_collapse() {
     let mut model = two_story_model();
@@ -1522,7 +1498,6 @@ fn test_compute_shear_yield_qy_static_formulas_and_guards() {
     );
     assert_eq!(qy, f64::INFINITY);
 
-    // RC系（fy 無し・fc 設定あり）かつ断面形状情報がない場合:
     // Qy = as・0.7√fc（慣用値へフォールバック）。
     let rc = Material {
         strength_factor: None,
@@ -1645,11 +1620,6 @@ fn test_compute_shear_yield_qy_real_rebar_beam_uses_unfavorable_top_or_bottom() 
     assert!(qy_asymmetric < qy_symmetric);
 }
 
-/// RC 矩形柱（`SectionShape::RcColumnRect`）+ 配筋情報がある場合、Qy は荒川式
-/// （`rc_qsu_simple`）による方向別算定値に一致すること。
-/// 要素座標系はせい方向＝ローカル y のため、y 方向（強軸・X 方向最外段）、
-/// z 方向（弱軸・Y 方向最外段、b/d 入れ替え）の双方を検証する。
-/// 帯筋材料を割り当てた強軸と、未割当の弱軸で σwy = 295 N/mm² を確認する。
 #[test]
 fn test_compute_shear_yield_qy_rc_rect_matches_arakawa_handcalc() {
     use sepika_core::rc_rebar_geom::RectEdge;
@@ -1709,9 +1679,7 @@ fn test_compute_shear_yield_qy_rc_rect_matches_arakawa_handcalc() {
 
     // y 方向（強軸曲げのせん断）: b=幅, d=せい, 引張鉄筋は X 方向最外段。
     // しきい値のせん断有効断面積は断面 as_z（ウェブ）由来（クロス変換）。
-    // 本モジュール（shear_yield.rs）は保有水平耐力計算専用のため、主筋 σy には
-    // 主筋SD345の割増が空欄の場合は1.1。
-    // （`material_strength_factor_main_rebar`）。せん断補強筋 σwy=295 は割増対象外。
+    // 既定の強度割増1.1は主筋SD345だけに適用され、せん断補強筋は295 N/mm²のまま。
     let edge_y = rebar.edge_steel(RectEdge::Top, b, d);
     let qsu_y_handcalc = rc_qsu_simple(&RcCapacityInput {
         b,
@@ -1774,12 +1742,6 @@ fn test_compute_shear_yield_qy_rc_rect_matches_arakawa_handcalc() {
     assert!((qy_y - qy_z).abs() > 1.0, "qy_y={qy_y} qy_z={qy_z}");
 }
 
-/// 断面に割り当てた鉄筋の材料が耐力へ反映されること。
-///
-/// - せん断補強筋の材料は荒川式の σwy を通じて Qy を変える（材料の `fy` が大きいほど大きい）。
-/// - 主筋の材料は曲げ降伏 My = 0.9·at·σy·d を通じて曲げヒンジ閾値を変える
-///   （SD295A は SD345 より小さい）。荒川式のせん断終局強度は主筋量 pt に
-///   依存し σy には依らないため、主筋の材料は Qy を変えない。
 #[test]
 fn test_section_rebar_materials_are_reflected_in_capacities() {
     let section = || {
@@ -2330,8 +2292,6 @@ fn test_build_shear_yield_thresholds_rc_rect_uses_rigid_zone_reduced_clear_span(
 
     let expected_clear_span = 2400.0;
 
-    // y方向（強軸・X 方向最外段。クロス変換で局所 y が強軸側）: RcArakawa を採用し、
-    // h0=2400、SD345 の σy=345×1.1 とした計算と照合する。
     let edge_y = rebar.edge_steel(sepika_core::rc_rebar_geom::RectEdge::Top, b, d);
     let qsu_y_handcalc = rc_qsu_simple(&RcCapacityInput {
         b,
@@ -2438,12 +2398,6 @@ fn test_dir_threshold_qy_axial_term_matches_handcalc() {
     assert!((th.qy(0.0) - qy_base).abs() < 1e-9);
 }
 
-/// 軸力符号規約の検算（単純片持ち柱、節点 i=(0,0,0)・j=(0,0,3000)、
-/// `ref_vector=[1,0,0]` → `LocalFrame::from_nodes` により ex=[0,0,1]）。
-///
-/// 柱頭（j端）を Δ=-1mm（ex と逆向き、圧縮方向）変位させたときの内力を
-/// 手計算（f_local_x(i)=-N>0, f_local_x(j)=N<0、doc `axial_compression` 参照）
-/// で再現し、`axial_compression` がこの圧縮を正しく検出することを確認する。
 #[test]
 fn test_axial_compression_sign_convention_handcalc() {
     let ex = [0.0, 0.0, 1.0];
@@ -2472,8 +2426,6 @@ fn test_axial_compression_sign_convention_handcalc() {
     );
 }
 
-/// 符号付き軸力（圧縮正・引張負）の検算。両端のうち絶対値が大きい方を
-/// 符号付きで採用し、引張は負値のまま返すことを確認する。
 #[test]
 fn test_axial_force_signed_sign_and_representative_value() {
     let ex = [0.0, 0.0, 1.0];
@@ -2547,8 +2499,6 @@ impl ElementBehavior for FixedForceBehavior {
     }
 }
 
-/// 軸力反映のエンドツーエンド確認: 同一のせん断力 Vz デマンドに対し、
-/// 軸圧縮が作用する場合は σ0 反映で Qy が増え判定を免れることを確認する。
 #[test]
 fn test_track_shear_yield_axial_compression_raises_qy_end_to_end() {
     let (model, _rebar, b, d) = rc_column_model_with_rigid_zone(RigidZone::default());
@@ -2569,10 +2519,7 @@ fn test_track_shear_yield_axial_compression_raises_qy_end_to_end() {
     let qy_boosted = rc_qsu_simple(&inp_axial);
     assert!(qy_boosted > qy_base, "axial term should raise Qy");
 
-    // モデルは node i=(0,0,0)・j=(0,0,3000)、ref_vector=[1,0,0] のため
-    // ex=[0,0,1], ey=[1,0,0], ez=[0,1,0]（既存テストの局所座標系規約と同じ）。
-    // よって Vz は global y 成分（f.data[1]/f.data[7]）、N は global z 成分
-    // （f.data[2]/f.data[8]）に対応する。
+    // この鉛直材では局所zが全体Y、材軸が全体Zに対応する。
     let vz_demand = (qy_base + qy_boosted) / 2.0;
 
     let f_comp = LocalVec {
@@ -3383,10 +3330,6 @@ fn pushover_extends_beyond_design_level_to_first_displacement_target() {
     );
 }
 
-/// 長期荷重の初期載荷（apply_long_term）で、水平力増分の前に長期系荷重ケースが
-/// 載荷されることを検証する。(1) 最初の記録ステップが λ=0 の長期載荷時点になる、
-/// (2) その時点のベースシア（水平）はほぼ 0、(3) 柱軸力に長期軸力が保持された
-/// まま水平増分が進む（N-M 応答経路が長期点から始まる）、の 3 点。
 #[test]
 fn test_pushover_long_term_preload_sets_initial_axial_state() {
     use sepika_core::model::NodalLoad;
@@ -3483,7 +3426,6 @@ fn pushover_without_target_stops_at_lambda_1() {
     );
 }
 
-/// 加力方向の水平力が「下辺 2 節点の**合計**」になること。
 #[test]
 fn test_horizontal_force_sums_wall_bottom_nodes() {
     use sepika_element::behavior::LocalVec;
@@ -3599,15 +3541,6 @@ fn run_rigid_zone_pushover(rigid: f64) -> PushoverResult {
     .expect("pushover should run end-to-end")
 }
 
-/// 系レベル V&V: 剛域つき門形フレームの 3 保証を、剛域なし・ありの 2 解析（1 fixture）
-/// で確認する。
-///
-/// (1) **柱4材端が降伏したステップのせん断力比**が可撓長の比 H/L' に一致すること。
-/// (2) **両柱の上下端で曲げ降伏し、全体機構と判定される**こと。
-/// (3) **層の弾性剛性が可撓長の三乗で増大する**こと。両端固定柱の層せん断剛性は
-///     12EI/L'³（節点変位基準。剛体アームは変形しない）で、剛域を与えると (H/L')³ 倍
-///     になる。剛性率 Rs・層間変形角の検定
-///     （`sepika_design_jp::secondary::holding_capacity`）は層剛性に直接依存する。
 #[test]
 fn vnv_剛域つき門形フレームの系レベル保証() {
     let h: f64 = 3000.0;
@@ -3631,7 +3564,7 @@ fn vnv_剛域つき門形フレームの系レベル保証() {
         "剛域を与えたときの柱4材端降伏時のベースシアの増加が不足している（比 {ratio:.4}）"
     );
 
-    // (3) 層の弾性剛性比が (H/L')³ になる。
+    // 両端固定柱の曲げ剛性から求めた層剛性の比は (H/L′)³。
     let elastic_k = |r: &PushoverResult| -> f64 {
         let p = &r.capacity_curve[0];
         p.base_shear / p.roof_disp
@@ -3734,9 +3667,6 @@ fn test_pushover_drift_angle_target_forms_hinge_with_stiffness_reduction() {
     );
 }
 
-/// 目標変位と目標層間変形角を両方有効にした場合、早く成立する方（本設定では
-/// 層間変形角）で打ち切られること。単一層柱では頂部変位 = 層間変位のため、
-/// 変形角 1/150（=20mm）は目標変位 100mm より先に到達する。
 #[test]
 fn test_pushover_both_targets_stop_at_earlier_one() {
     let model = single_column_model(30.0, 10_000.0);
@@ -4107,7 +4037,6 @@ fn test_pushover_fiber_hinge_softens_at_drift_target() {
         kt < 0.5 * k0,
         "ファイバー柱でも降伏後の接線剛性が初期剛性の 1/2 未満へ低下すること: k0={k0:.2}, kt={kt:.2}"
     );
-    // 耐力は全塑性崩壊荷重 Vp = 1.1·σy·Zp/L 近傍で頭打ちになる（過大評価しない）。
     let vp = 1.1 * 30.0 * (100.0 * 100.0 * 100.0 / 4.0) / 3000.0;
     assert!(
         result.qu < vp * 1.3,
@@ -4117,9 +4046,6 @@ fn test_pushover_fiber_hinge_softens_at_drift_target() {
     );
 }
 
-/// 耐震壁の**曲げ降伏**の検証: 細長壁（lw=1000・h=3000、曲げ支配。せん断終局
-/// Qu は曲げ耐力より十分大きい）では、既定でファイバー化された壁柱の端部断面が
-/// 曲げ降伏し、目標層間変形角 1/360 到達までに接線剛性が実際に低下すること。
 #[test]
 fn test_pushover_wall_flexural_yield_softens() {
     let model = prepared_wall_story_model_with(1000.0, 300_000.0);
@@ -4168,8 +4094,6 @@ fn test_pushover_wall_flexural_yield_softens() {
     );
 }
 
-/// 接線剛性が初めから特異なモデルは、ソルバの内部表現（`factor: NotPositiveDefinite`）
-/// ではなく**どの節点のどの自由度に剛性がないか**を示す日本語診断で停止する。
 #[test]
 fn test_pushover_singular_tangent_reports_dof_diagnosis() {
     let mut model = single_column_model(235.0, 100_000.0);

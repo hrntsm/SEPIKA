@@ -728,9 +728,6 @@ mod tests {
         );
     }
 
-    /// `selected_axis_label` は選択中の軸の組をそのまま表す（凡例・空表示メッセージ
-    /// 双方が「今まさに選択している軸」を指すこと。片方だけ選択中に「その軸を
-    /// 追加してください」という矛盾した案内を出さないための前提となる）。
     #[test]
     fn selected_axis_label_reflects_current_selection() {
         assert_eq!(
@@ -753,8 +750,6 @@ mod tests {
         );
     }
 
-    /// 弱軸(ez)は強軸(ey)より不透明度が低い（2D構面表示で強軸・弱軸のトレースが
-    /// 同一直線上に重なっても判別できるようにするため。`plane_alpha_scale`）。
     #[test]
     fn plane_alpha_scale_dims_weak_axis_relative_to_strong_axis() {
         let ey_alpha = plane_alpha_scale(DiagramPlane::Ey);

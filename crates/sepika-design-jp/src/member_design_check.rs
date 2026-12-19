@@ -2694,7 +2694,6 @@ fn run_member_design_checks_impl(
         }
     }
 
-    // 同じ位置の既存行を先に置き、たわみ算定可否で比較時の順序を変えない。
     member_checks.extend(standalone_deflection_checks);
     member_checks.extend(circular_tube_checks);
     for (elem, _, outcome) in &mut member_checks {

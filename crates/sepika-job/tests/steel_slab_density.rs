@@ -14,7 +14,6 @@ fn steel_slab_one_cubic_metre_design_and_independent_physical_distribution() {
     assert_eq!(model.slab_plate_thickness(slab), Some(100.0));
     assert!((model.slab_self_weight_intensity(slab).unwrap() - 0.00785).abs() < 1e-12);
     assert!((total(&auto_loads::compute_dl_beam_loads(&model).unwrap()) - 78500.0).abs() < 1e-8);
-    // 材料から質量を生成するAPIではなく、独立に与えた物理面荷重の分配を検証する。
     let physical = sepika_load::floor::distribute_slab_w(&model, slab, 0.00769822025).unwrap();
     assert!((total(&physical) - 76982.2025).abs() < 1e-8);
     model.materials[1].density = 85e-6 / 9806.65;

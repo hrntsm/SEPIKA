@@ -373,9 +373,6 @@ fn hysteretic_fields(ui: &mut egui::Ui, props: &mut DamperProps) {
 mod tests {
     use super::*;
 
-    /// 削除に伴う編集中インデックスの補正: 削除位置そのものは None（新規扱い）、
-    /// 削除位置より後ろは 1 減算、前方はそのまま、未編集は None のまま。
-    /// ケースは (編集中インデックス, 削除位置, 期待値)。
     #[test]
     fn test_remap_edit_index_after_delete() {
         let cases = [
@@ -393,8 +390,6 @@ mod tests {
         }
     }
 
-    /// 編集元の定義の同一性確認: 名前が一致すれば true、undo/redo 等で別の定義を
-    /// 指している・現在の定義がない場合は false。ケースは (現在の名前, 記録した名前, 期待値)。
     #[test]
     fn test_edit_target_still_matches() {
         let cases = [

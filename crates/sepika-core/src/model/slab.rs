@@ -608,7 +608,6 @@ mod tests {
 
     #[test]
     fn test_usage_table_values_n_per_mm2() {
-        // 令85条1項の表: 事務室 = 床用 2900 / 大梁用 1800 / 地震用 800 [N/m²]。
         // 令85条1項の (い) 欄は「床の構造計算をする場合」で床版と小梁を分けないため、小梁用は床用と同じ値。
         let o = SlabUsage::Office;
         for (purpose, expected_n_per_mm2) in [
@@ -631,7 +630,6 @@ mod tests {
         );
         assert!((r.live_load(LoadPurpose::Frame) - 1300e-6).abs() < 1e-12);
         assert!((r.live_load(LoadPurpose::Seismic) - 600e-6).abs() < 1e-12);
-        // 令85条1項の表および官庁営繕資料の値 [N/m²]。
         let cases: &[(SlabUsage, f64, f64, f64)] = &[
             (SlabUsage::ResearchRoom, 2900.0, 1800.0, 800.0),
             (SlabUsage::RegistryArchive, 5900.0, 4900.0, 3900.0),
@@ -707,8 +705,6 @@ mod tests {
         assert_eq!(c.live_load(LoadPurpose::Seismic), 1.0e-3);
     }
 
-    /// 任意入力の 4 値が、合成面荷重（固定 DL ＋ 積載 LL）として用途別に使い分けられる。
-    /// 固定 DL は仕上げ荷重 5.0 kN/m² のみ（断面未割当なので自重は 0）。
     #[test]
     fn test_slab_intensity_uses_purpose_specific_live_load() {
         let model = Model::default();

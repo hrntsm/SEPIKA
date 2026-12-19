@@ -103,9 +103,6 @@ fn test_internal_force_no_double_count() {
     );
 }
 
-/// 材端ばねは強軸曲げ（局所 rz。DOF 5・11）にのみ作用し、軸・ねじり・弱軸曲げ
-/// （rx・ry）には現れないこと。要素局所系は「y 軸＝断面のせい方向」規約のため、
-/// 梁の鉛直曲げ（強軸）は rz まわりであり、塑性ヒンジもこの面に生じる。
 #[test]
 fn test_dof_only_rz() {
     let mut elem = make_test_element();
@@ -434,13 +431,6 @@ fn test_mn_interaction_floor_at_high_axial() {
     assert_relative_eq!(spring_fy(&*elem.spring_i), 0.02 * my0, max_relative = 1e-9);
 }
 
-/// 材端ばねは**強軸**（要素局所 rz。断面のせい方向の曲げ）に作用すること。
-///
-/// 要素局所系は「y 軸＝断面のせい方向」規約のため、強軸曲げは (uy, rz) ブロック
-/// （`beam/construct.rs` のクロス変換で断面 iy＝強軸が要素 iz に入る）。
-/// 骨格の降伏モーメント（強軸 Zp·σy）と初期剛性（6EI/l、I は強軸）も強軸で与える
-/// ため、ばねを弱軸（ry）に入れると強軸曲げが永久に降伏せず保有水平耐力を
-/// 過大評価する（危険側）。強軸/弱軸で剛性が大きく異なる断面で確認する。
 #[test]
 fn test_spring_acts_on_strong_axis_rz() {
     let mut beam = make_test_beam();
@@ -463,9 +453,6 @@ fn test_spring_acts_on_strong_axis_rz() {
     }
 }
 
-/// 材端ばねが十分に剛なら、`compute_kstar` は弾性梁の `local_stiffness()` と一致する。
-/// 剛域・端部条件（ピン）を持つ部材でも一致すること＝可撓長と端部条件が
-/// 弾性梁と同じ土台で組まれていることの検証。
 #[test]
 fn test_compute_kstar_matches_elastic_beam_with_rigid_zone_and_pin() {
     use sepika_core::model::EndCondition;

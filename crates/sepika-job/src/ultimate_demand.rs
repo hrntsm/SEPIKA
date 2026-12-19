@@ -435,7 +435,6 @@ mod tests {
     }
 
     fn mf(rows: &[(f64, f64, f64, f64)]) -> MemberForces {
-        // (pos, N, Qy, Mz)
         MemberForces {
             at: rows
                 .iter()

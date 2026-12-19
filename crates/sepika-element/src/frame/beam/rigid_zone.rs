@@ -375,11 +375,6 @@ mod tests {
         }
     }
 
-    /// 梁際が切れている辺の梁には、腰壁・垂れ壁による剛域の張り出しを与えない。
-    ///
-    /// 切れた辺の高さは 0 になるので（`InFrameMiscWallGeometry::strip_height`）、
-    /// 剛域も伸びない。反対側の梁は全高を負担するため、折半（h/2）ではなく h から
-    /// 部材せいの半分を引いた値まで伸びる。
     #[test]
     fn 梁際スリットのある側は剛域の腰壁張り出しを持たない() {
         let (model, _column) = column_with_wall();
@@ -411,7 +406,6 @@ mod tests {
         assert!((with_slit([false, true]) - 2700.0).abs() < 1e-9);
     }
 
-    /// 柱際が切れている側の柱には、袖壁による剛域の張り出しを与えない。
     #[test]
     fn 柱際スリットのある側は剛域の袖壁張り出しを持たない() {
         let (model, column) = column_with_wall();

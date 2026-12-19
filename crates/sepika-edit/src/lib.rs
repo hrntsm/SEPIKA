@@ -175,12 +175,7 @@ impl UndoStack {
         self.revision
     }
 
-    /// コマンドを適用し、モデルが変更されたか（適用に成功したか）を返す。
-    ///
-    /// 適用に失敗したコマンド（逆コマンドが `Noop`）は undo 履歴へ積まず、
-    /// redo 履歴も消さない。かつては失敗時も `Noop` を積んでいたため、
-    /// undo ラベルに「Noop」が表示される・undo が 1 段を無駄に消費する・
-    /// 失敗した操作で redo 履歴が失われる、という不整合が生じていた。
+    /// モデルを変更した場合にtrueを返す。適用に失敗した場合はundo・redoの履歴を保つ。
     pub fn run(&mut self, model: &mut Model, cmd: Box<dyn EditCommand>) -> bool {
         self.last_error = None;
         self.id_changes.clear();
@@ -354,21 +349,9 @@ impl Default for UndoStack {
     }
 }
 
-/// ID＝配列添字エンティティの「削除／再挿入」コマンド対を生成するマクロ。
-///
-/// 材料・断面・荷重ケース・床で同一の定型（存在・同一性チェック → 使用中ガード →
-/// remove → 後続 ID の繰り上げ → 逆操作の生成、およびその逆）が 4 通りに手書き
-/// コピーされ、ID 繰り上げ漏れ（本クレートの過去の不具合の温床）になっていた
-/// ため、機構部分を単一情報源化する。エンティティ固有の退避データを持つ
-/// 節点・部材（`node_member.rs`）は対象外（個別実装のまま）。
-///
-/// - Delete 側: `pub struct $delete { pub id: $id }`。存在しない・ID 不一致・
-///   `guard`（使用中）のときは `Noop` を返す。
-/// - Insert 側: `pub struct $insert { pub index: usize, pub old: $entity }`。
-///   挿入位置以降の ID を繰り下げてから、`old` の ID を振り直して挿入する。
-/// - `shift`: モデル内の全 ID 参照へ `f` を適用する関数
-///   （`fn(&mut Model, impl FnMut(&mut Id))`。走査本体は core の `visit_*_ids`）。
-/// - `guard`: `fn(&Model, Id) -> bool`。真なら削除を拒否して `Noop`。
+/// IDが配列添字と一致する要素の削除・再挿入コマンドを生成する。
+/// `guard` が真のときやIDが一致しないときは削除せず `Noop` を返す。
+/// `shift` は対象のIDを参照するすべての箇所に添字の変更を反映すること。
 macro_rules! id_indexed_delete_insert {
     (
         $(#[$del_meta:meta])*

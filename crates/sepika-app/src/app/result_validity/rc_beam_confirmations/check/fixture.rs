@@ -69,7 +69,6 @@ pub fn frame() -> App {
             .pushover_x
             .as_mut()
             .unwrap();
-        // 実解析の評価点に照合用の仮想断面応答を与え、両端の採否を検証する。
         let history = run
             .member_history
             .iter_mut()

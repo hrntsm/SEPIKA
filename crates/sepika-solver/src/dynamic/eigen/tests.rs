@@ -280,7 +280,6 @@ fn make_portal_frame_like_model(top_mass: f64) -> Model {
     }
 }
 
-/// 質量ランク(=2)が要求モード数(2)ちょうどでも2つの有限な固有値が得られること。
 #[test]
 fn test_eigen_portal_frame_like_mass_rank_equals_n_modes() {
     let model = make_portal_frame_like_model(1.0e-3);
@@ -314,8 +313,6 @@ fn test_eigen_portal_frame_like_mass_rank_equals_n_modes() {
     );
 }
 
-/// 質量ランク不足(ランク1)で2モードを要求した場合は、f64::MAX を混ぜて返さず、
-/// 日本語の明示エラーを返すことを確認する。
 #[test]
 fn test_eigen_mass_rank_deficient_returns_explicit_error() {
     let mut model = make_portal_frame_like_model(1.0e-3);
@@ -363,7 +360,6 @@ fn eigen_entries_report_nonpositive_mass_trace_before_negative_diagonal() {
     }
 }
 
-/// `gevd_jacobi` は M=I（単位行列）を渡すと標準固有値問題 K z = θ z に一致する。
 #[test]
 fn test_gevd_jacobi_2x2_identity_mass() {
     let k = vec![2.0, 1.0, 1.0, 3.0];
@@ -409,7 +405,6 @@ fn test_1dof_period() {
     );
 }
 
-/// 固定端−自由端の軸振動で、整合質量の自由端側質量 `m/3` と理論固有値を照合する。
 #[test]
 fn test_1dof_beam_consistent_axial_mass_matches_theory() {
     let mut model = make_1dof_spring_model();
@@ -426,8 +421,6 @@ fn test_1dof_beam_consistent_axial_mass_matches_theory() {
     assert!((result.omega2[0] - expected_omega2).abs() / expected_omega2 < 1e-8);
 }
 
-/// H形鋼相当の開断面で、ねじり剛性 GJ と質量極二次モーメント ρ(Iy+Iz)
-/// を分離して固有値へ反映することを、Beam 要素から固有値解析まで確認する。
 #[test]
 fn test_eigen_pure_torsion_uses_mass_polar_inertia_not_j() {
     let mut model = make_1dof_spring_model();
@@ -462,7 +455,6 @@ fn test_eigen_pure_torsion_uses_mass_polar_inertia_not_j() {
     );
 }
 
-/// 2層せん断モデル: T1=0.32150、T2=0.12280 へ収束し、2モードで有効質量比合計が約100%になること。
 #[test]
 fn test_2dof_shear_period_and_mass() {
     let model = make_shear_2dof_model();
@@ -525,7 +517,6 @@ fn test_2dof_shear_period_and_mass() {
     }
 }
 
-/// 質量方式 LumpedOnly では部材密度による要素質量を質量行列に算入しないこと。
 #[test]
 fn test_eigen_mass_method_lumped_only_skips_element_mass() {
     let mut model = make_1dof_spring_model();
@@ -674,8 +665,6 @@ fn make_diaphragm_columns_model(top_mass: f64, rot_mass: f64) -> Model {
     }
 }
 
-/// `ModalResult::node_shapes` が剛床の剛体変位の運動学を満たすこと。
-/// 固定節点の成分が0であること、モード数・節点数が整合すること。
 #[test]
 fn test_eigen_node_shapes_rigid_diaphragm_kinematics() {
     let top_mass = 1.0e-3;
@@ -859,7 +848,6 @@ fn make_four_column_diaphragm_model(top_mass: f64, rot_mass: f64) -> Model {
     }
 }
 
-/// 並進質量と回転慣性のスケール差があっても質量ランク判定が過少検出されないこと。
 #[test]
 fn test_eigen_mass_rank_translation_rotation_scale_mix() {
     let top_mass = 1.0e-3;
@@ -880,9 +868,7 @@ fn test_eigen_mass_rank_translation_rotation_scale_mix() {
         );
     }
 
-    // 正方形対称配置なので X/Y 並進は同一周期の縮退モード、回転(Rz)モードが
-    // 別周期で現れる。有効質量は X・Y 各方向とも全質量（top_mass）が
-    // 並進モードに現れるはず（合計で相対誤差1e-6以内）。
+    // 正方形の対称配置ではX・Yの並進モードが縮退し、各モードの向きは一意に定まらない。
     for dir in 0..2 {
         let sum: f64 = result.effective_mass.iter().map(|em| em[dir]).sum();
         assert!(
@@ -895,7 +881,6 @@ fn test_eigen_mass_rank_translation_rotation_scale_mix() {
     }
 }
 
-/// 質量が非対称な2層軸ばねモデルの解析解と比較して質量重み付けが正しく効いていること。
 #[test]
 fn test_2dof_shear_unequal_mass_matches_analytic() {
     let mut model = make_shear_2dof_model();
@@ -1004,10 +989,8 @@ fn make_mass_chain_model(n_masses: usize) -> Model {
     }
 }
 
-/// `subspace_size` が q = min(n, max(2p, p+8)) を
-/// （p = min(p_req, n)）満たすこと。
 #[test]
-fn test_subspace_size_table() {
+fn test_subspace_size_caps_oversampling_at_problem_dimension() {
     let cases: [(usize, usize, usize); 10] = [
         (100, 1, 9),
         (100, 2, 10),
@@ -1029,8 +1012,6 @@ fn test_subspace_size_table() {
     }
 }
 
-/// 部分空間サイズ q < n のとき、部分空間反復の結果が同じ K_red/M_red の
-/// dense 厳密解と一致することの回帰テスト。
 #[test]
 fn test_eigen_subspace_matches_dense_ground_truth_q_lt_n() {
     // n=12・n_modes=1では部分空間次元q=9<nとなり、全空間での自明な解決を避けられる。
@@ -1069,7 +1050,6 @@ fn test_eigen_subspace_matches_dense_ground_truth_q_lt_n() {
     );
 }
 
-/// 要求モード数が縮約後自由度数を超える場合は、自由度数まで切り詰めて正常終了すること。
 #[test]
 fn test_eigen_requested_modes_above_n_is_truncated() {
     let n_masses = 12usize;
@@ -1094,7 +1074,6 @@ fn test_eigen_requested_modes_above_n_is_truncated() {
     }
 }
 
-/// 同一断面・同一長さの片持ち梁をX方向とZ方向に置いたとき、固有周期が一致すること。
 #[test]
 fn test_eigen_consistent_mass_orientation_invariant() {
     let make_cantilever = |dir: [f64; 3], ref_vector: [f64; 3]| -> Model {

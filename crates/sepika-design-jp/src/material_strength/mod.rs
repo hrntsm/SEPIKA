@@ -132,10 +132,8 @@ mod tests {
         }
     }
 
-    /// σy は断面の主筋材料の `fy` だけから決まる。材料名からの推定は行わない
-    /// （材料名は許容応力度表の引き当てにのみ用いる）。
     #[test]
-    fn test_rebar_sigma_y_sources() {
+    fn test_rebar_yield_strength_uses_fy_without_inferring_from_name() {
         let mut m = Material {
             strength_factor: None,
             concrete_class: Default::default(),

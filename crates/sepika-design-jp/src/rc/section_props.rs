@@ -509,7 +509,6 @@ mod tests {
         assert!(rebar_info_from_shape(&unset_circle, true).is_none());
     }
 
-    /// 実配筋が幾何的に成立しない矩形柱は、諸元・鉄筋情報とも `None`。
     #[test]
     fn test_inconsistent_column_rebar_none() {
         let shape = SectionShape::RcColumnRect {

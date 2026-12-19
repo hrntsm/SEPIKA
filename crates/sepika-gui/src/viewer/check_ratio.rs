@@ -1940,7 +1940,6 @@ mod tests {
         );
     }
 
-    /// 出現した kind のみを CheckKind の定義順で返す。
     #[test]
     fn available_check_kinds_returns_present_kinds_in_definition_order() {
         let comps: Vec<Vec<CheckComponent>> = vec![
@@ -1961,7 +1960,6 @@ mod tests {
         assert_eq!(kinds, vec![CheckKind::Bending, CheckKind::Shear]);
     }
 
-    /// 無関係な式（例: 軸力のみのモデルに存在しない「たわみ」）は含まれない。
     #[test]
     fn available_check_kinds_excludes_absent_kinds() {
         let comps: Vec<Vec<CheckComponent>> = vec![vec![CheckComponent {
@@ -1974,14 +1972,12 @@ mod tests {
         assert_eq!(kinds, vec![CheckKind::Axial]);
     }
 
-    /// 空入力は空の結果を返す。
     #[test]
     fn available_check_kinds_empty_input() {
         let kinds = available_check_kinds(std::iter::empty::<&[CheckComponent]>());
         assert!(kinds.is_empty());
     }
 
-    /// 既定では注意域の境界（0.8）以上の部材にのみ数値ラベルを描く。
     #[test]
     fn should_label_only_at_or_above_threshold_by_default() {
         assert!(!should_label(0.0, false));
@@ -1991,7 +1987,6 @@ mod tests {
         assert!(should_label(1.5, false));
     }
 
-    /// 全表示（label_all）では検定比によらず常に描く。
     #[test]
     fn should_label_all_shows_every_ratio() {
         assert!(should_label(0.0, true));
@@ -1999,19 +1994,16 @@ mod tests {
         assert!(should_label(1.5, true));
     }
 
-    /// 支配式が分かる場合は数値と式名を併記する。
     #[test]
     fn mid_label_text_with_dominant() {
         assert_eq!(mid_label_text(1.13, Some(CheckKind::Shear)), "1.13 せん断");
     }
 
-    /// 支配式がない場合（フィルタ=特定式、または内訳なし）は数値のみ。
     #[test]
     fn mid_label_text_without_dominant() {
         assert_eq!(mid_label_text(0.82, None), "0.82");
     }
 
-    /// 指定した部材の検定位置のみを xi 順そのままに抽出する。
     #[test]
     fn elem_check_positions_filters_by_elem_id() {
         let a = ElemId(0);
@@ -2047,7 +2039,6 @@ mod tests {
         assert_eq!(positions[1].xi, 1.0);
     }
 
-    /// 検定位置のない部材は空スライスを返す。
     #[test]
     fn elem_check_positions_unknown_elem_returns_empty() {
         let member_checks: Vec<MemberChecks> = vec![];
@@ -2055,7 +2046,6 @@ mod tests {
         assert!(positions.is_empty());
     }
 
-    /// 位置×式の表データが、出現した式を列に、位置ごとの値・判定を行に持つ。
     #[test]
     fn build_tooltip_rows_builds_table() {
         let positions = vec![
@@ -2103,7 +2093,6 @@ mod tests {
         assert!(matches!(rows[1].verdict, RowVerdict::Ng));
     }
 
-    /// 検定不能の位置は列の判定には寄与せず、行の判定は Skipped(理由) になる。
     #[test]
     fn build_tooltip_rows_skipped_position() {
         let positions = vec![PositionCheck {
@@ -2121,7 +2110,6 @@ mod tests {
         }
     }
 
-    /// 検定位置がなければ表も空。
     #[test]
     fn build_tooltip_rows_empty_positions() {
         let (kinds, rows) = build_tooltip_rows(&[]);
@@ -2129,8 +2117,6 @@ mod tests {
         assert!(rows.is_empty());
     }
 
-    /// 節点検定を持つ節点だけがホバー候補になり、最も近い節点が返る。
-    /// 検定結果を持たない節点は、より近くても候補にならない。
     #[test]
     fn pick_nearest_checked_node_ignores_unchecked_nodes() {
         use sepika_core::model::Node;
@@ -2403,7 +2389,6 @@ mod tests {
         );
     }
 
-    /// 検定結果がまったくなければホバー候補もない。
     #[test]
     fn pick_nearest_checked_node_without_results() {
         let app = App::default();

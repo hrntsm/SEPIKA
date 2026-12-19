@@ -153,9 +153,6 @@ mod tests {
         }
     }
 
-    /// `design_moment` を与えると、梁端モーメント・柱せん断からの組み立てに代えて
-    /// その値が設計用パネルモーメント pM に用いられる（仕口パネルをモデル化した
-    /// 接合部で、解析出力のせん断モーメントを使う経路）。
     #[test]
     fn s_panel_uses_design_moment_when_given() {
         let assembled = s_panel_zone_check(&base_panel_h_input(0.0)).unwrap();

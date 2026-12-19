@@ -28,10 +28,7 @@ use sepika_job::static_analysis::{empty_lateral_case_in_combo, is_empty_lateral_
 
 const PENDING_PLATE_LOSS: &str = "版・入力荷重の変更について確認を待っています";
 
-/// 解析スレッドの panic（`catch_unwind` の戻り値）を利用者向けエラーメッセージへ
-/// 変換する。`panic!`・`assert` 系のメッセージ（`String`／`&str` ペイロード）が
-/// 取れる場合は本文へ含める。定型文だけでは利用者が原因（入力不備か
-/// プログラム不具合か）にたどり着けず、不具合報告からの診断もできないため。
+/// 解析スレッドのパニックを利用者向けに表示する。文字列のペイロードは詳細として添える。
 fn analysis_panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     let detail = payload
         .downcast_ref::<String>()
