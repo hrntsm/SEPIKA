@@ -216,6 +216,8 @@ pub fn cantilever_extremes(
 pub struct SecondaryBeamLoads {
     /// 分配 `Span` を単純梁荷重へ変換した重ね合わせ。
     pub member_loads: Vec<MemberLoadKind>,
+    /// 分割床の点荷重群に対応する支持区間 [mm]。
+    grid_intervals_mm: Vec<(f64, f64)>,
     /// 代表床板（所属床領域の `slab_ids` 先頭。無いときは `None`）。
     pub rep_slab_id: Option<SlabId>,
     /// この材軸へ分配がその辺へ `Span` を出すと期待される床板。
@@ -276,6 +278,9 @@ pub fn covered_length_of_loads(loads: &[MemberLoadKind], span: f64) -> f64 {
     if span <= 1e-9 {
         return 0.0;
     }
+    covered_length(loads, span, &[])
+}
+fn covered_length(loads: &[MemberLoadKind], span: f64, grid: &[(f64, f64)]) -> f64 {
     let mut ivs: Vec<(f64, f64)> = loads
         .iter()
         .filter_map(|l| match l {
@@ -287,6 +292,7 @@ pub fn covered_length_of_loads(loads: &[MemberLoadKind], span: f64) -> f64 {
             }
         })
         .collect();
+    ivs.extend_from_slice(grid);
     if ivs.is_empty() {
         return 0.0;
     }
@@ -327,7 +333,9 @@ pub fn beam_expected_slabs_covered(
 pub fn beam_distribution_is_ready(entry: &SecondaryBeamLoads, span: f64) -> bool {
     !entry.expected_slab_ids.is_empty()
         && beam_expected_slabs_covered(&entry.expected_slab_ids, &entry.contributed_slab_ids)
-        && beam_distribution_is_sufficient(&entry.member_loads, span)
+        && span > 1e-9
+        && covered_length(&entry.member_loads, span, &entry.grid_intervals_mm) / span + 1e-9
+            >= JOIST_COVER_MIN_RATIO
 }
 
 fn nearest_beam_dist(model: &Model, p0: [f64; 3], p1: [f64; 3]) -> f64 {
@@ -548,6 +556,7 @@ pub(crate) fn secondary_beam_distribution(
             key,
             SecondaryBeamLoads {
                 member_loads: Vec::new(),
+                grid_intervals_mm: Vec::new(),
                 rep_slab_id,
                 expected_slab_ids,
                 contributed_slab_ids: HashSet::new(),
@@ -594,6 +603,13 @@ pub(crate) fn secondary_beam_distribution(
             entry
                 .member_loads
                 .extend(map_loads_onto_axis(&piece, len, s0, s1));
+            if model
+                .slab(slab)
+                .is_some_and(|s| s.method() == sepika_core::model::DistributionMethod::TwoWayGrid)
+                && entry.grid_intervals_mm.last() != Some(&(s0, s1))
+            {
+                entry.grid_intervals_mm.push((s0, s1));
+            }
             entry.contributed_slab_ids.insert(slab);
         }
     }
@@ -807,7 +823,7 @@ pub fn secondary_beam_distribution_gaps(
             {
                 gaps.missing_expected_slabs += 1;
             }
-            Some(e) if beam_distribution_is_sufficient(&e.member_loads, span) => {}
+            Some(e) if beam_distribution_is_ready(e, span) => {}
             Some(e) if !e.member_loads.is_empty() => {
                 gaps.short_cover += 1;
             }
@@ -1539,6 +1555,7 @@ mod tests {
         }];
         let entry = SecondaryBeamLoads {
             member_loads: loads,
+            grid_intervals_mm: Vec::new(),
             rep_slab_id: Some(SlabId(0)),
             expected_slab_ids: expected,
             contributed_slab_ids: contributed,

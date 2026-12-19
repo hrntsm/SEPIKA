@@ -335,28 +335,34 @@ fn split_rc_slab_side(model: &mut Model, side: usize, cuts: &[f64], thicknesses:
 }
 
 #[test]
-fn rc_slab_length_weighted_thickness_and_different_side_breaks_match_independent_values() {
+fn rc_slab_subdivision_does_not_automatically_increase_stiffness() {
     let (mut m, data) = rc_slab_fixture();
     split_rc_slab_side(&mut m, 1, &[0.0, 0.7, 1.0], &[140.0, 340.0]);
     split_rc_slab_side(&mut m, 0, &[0.0, 0.25, 1.0], &[75.0, 175.0]);
-    assert!((BeamElement::try_new(&data, &m).unwrap().iz - 10307037269.681742).abs() < 1e-5);
+    assert!((BeamElement::try_new(&data, &m).unwrap().iz - 5400000000.0).abs() < 1e-5);
     for cuts in [vec![0.0, 0.2, 1.0], vec![0.0, 0.17, 0.51, 0.93, 1.0]] {
         let (mut m, data) = rc_slab_fixture();
         split_rc_slab_side(&mut m, 0, &cuts, &vec![150.0; cuts.len() - 1]);
-        assert!((BeamElement::try_new(&data, &m).unwrap().iz - 10307037269.681742).abs() < 1e-5);
+        assert!((BeamElement::try_new(&data, &m).unwrap().iz - 5400000000.0).abs() < 1e-5);
     }
 }
 
 #[test]
-fn length_weighted_rc_slab_and_eccentric_connection_keep_independent_stiffness_and_mass_couplings()
-{
+fn specified_rc_slab_and_eccentric_connection_keep_independent_stiffness_and_mass_couplings() {
     use crate::behavior::{Ctx, MassOption};
 
     let (mut baseline, data) = rc_slab_fixture();
     split_rc_slab_side(&mut baseline, 1, &[0.0, 0.7, 1.0], &[140.0, 340.0]);
     split_rc_slab_side(&mut baseline, 0, &[0.0, 0.25, 1.0], &[75.0, 175.0]);
+    baseline
+        .girder_slabs
+        .push(sepika_core::model::GirderSlabSetting {
+            elem: data.id,
+            sides: Some(sepika_core::model::SlabAttachment::BothSides),
+            perimeter: Default::default(),
+        });
     let raw = BeamElement::try_new(&data, &baseline).unwrap();
-    assert!((raw.iz - 10307037269.681742).abs() < 1e-5);
+    assert!((raw.iz - 10800000000.0).abs() < 1e-5);
     let reference = crate::factory::build_behavior(&data, &baseline);
     let reference_k = reference.tangent_stiffness(&Ctx { model: &baseline });
     let reference_m = reference.mass_matrix(MassOption::Consistent);
@@ -375,7 +381,7 @@ fn length_weighted_rc_slab_and_eccentric_connection_keep_independent_stiffness_a
         shifted.kind = kind;
         model.validate_local_frames().unwrap();
         let beam = BeamElement::try_new(&shifted, &model).unwrap();
-        assert!((beam.iz - 10307037269.681742).abs() < 1e-5);
+        assert!((beam.iz - 10800000000.0).abs() < 1e-5);
         let behavior = crate::factory::build_behavior(&shifted, &model);
         let k = behavior.tangent_stiffness(&Ctx { model: &model });
         let m = behavior.mass_matrix(MassOption::Consistent);
@@ -398,103 +404,35 @@ fn length_weighted_rc_slab_and_eccentric_connection_keep_independent_stiffness_a
 }
 
 #[test]
-fn rc_slab_heterogeneous_depth_boundary_accepts_valid_means_and_rejects_excess_individual_thickness(
-) {
-    let cuts = [
-        0.0,
-        0.03594368436477102,
-        0.12801457150946305,
-        0.1641040381680997,
-        0.4990074320535617,
-        0.7196274623713395,
-        0.7253355430923399,
-        0.8950370003028528,
-        0.9377616430020911,
-        0.9949256330202171,
-        1.0,
-    ];
-    let (mut valid, data) = rc_slab_fixture();
-    let mut thicknesses = [600.0; 10];
-    thicknesses[0] = 600.0_f64.next_down();
-    split_rc_slab_side(&mut valid, 0, &cuts, &thicknesses);
-    assert!(stiffness_breakdown(&valid, &data).is_ok());
-    assert!(BeamElement::try_new(&data, &valid).is_ok());
-    let mut invalid = valid;
-    let section = invalid.slabs[0].plate.section.unwrap();
-    invalid.sections[section.index()].thickness = Some(600.0_f64.next_up());
-    let error = stiffness_breakdown(&invalid, &data).unwrap_err();
-    assert!(
-        error.contains("部材 ID 0") && error.contains("床板 0") && error.contains("梁せい以下"),
-        "{error}"
-    );
-    assert!(BeamElement::try_new(&data, &invalid).is_err());
-}
-
-#[test]
-fn rc_slab_groups_reject_missing_overlapping_no_plate_variable_width_and_invalid_individual_inputs()
-{
-    use sepika_core::model::PlateAssignment;
-    let (mut base, data) = rc_slab_fixture();
-    split_rc_slab_side(&mut base, 0, &[0.0, 0.25, 1.0], &[75.0, 175.0]);
-    let check = |m: &Model, text: &str| {
-        let e = stiffness_breakdown(m, &data).unwrap_err();
-        assert!(
-            e.contains("部材 ID 0") && e.contains("床板") && e.contains(text),
-            "{e}"
-        );
-    };
-    let (mut gap, _) = rc_slab_fixture();
-    split_rc_slab_side(&mut gap, 0, &[0.1, 0.25, 1.0], &[75.0, 175.0]);
-    check(&gap, "隙間");
-    let mut m = base.clone();
-    m.floor_assignment_regions.regions.remove(1);
-    m.floor_regions.clear();
-    check(&m, "全長");
-    let mut m = base.clone();
-    let mut region = m.floor_assignment_regions.regions[1].clone();
-    region.id.0 = 200;
-    let mut slab = m.slabs[2].clone();
-    slab.id.0 = 3;
-    m.slabs.push(slab);
-    region.assignment = PlateAssignment::Plate(sepika_core::ids::SlabId(3));
-    m.floor_assignment_regions.regions.push(region);
-    check(&m, "重複");
-    let mut m = base.clone();
-    m.floor_assignment_regions.regions[1].assignment = PlateAssignment::NoPlate;
-    m.floor_regions.clear();
-    check(&m, "NoPlate");
-    let mut m = base.clone();
-    m.floor_assignment_regions.regions[1].assignment = PlateAssignment::Unset;
-    check(&m, "未設定");
-    for t in [0.0, 601.0, f64::NAN] {
-        let mut m = base.clone();
-        let id = m.slabs[2].plate.section.unwrap();
-        m.sections[id.index()].thickness = Some(t);
-        check(&m, "床板 2");
-    }
-    let mut m = base.clone();
-    m.slabs[2].vertical_eccentricity_mm = Some(1.0);
-    check(&m, "上端");
-    let mut m = base.clone();
-    let mut far_section = m.sections[0].clone();
-    far_section.id.0 = m.sections.len() as u32;
-    far_section.width = 400.0;
-    let sid = far_section.id;
-    m.sections.push(far_section);
-    let mut far = m.elements[2].clone();
-    far.id.0 = m.elements.len() as u32;
-    far.section = Some(sid);
-    let eid = far.id;
-    m.elements.push(far);
-    m.floor_assignment_regions.regions[1].boundary[2].support =
-        sepika_core::model::SupportMemberId::Primary(eid);
-    check(&m, "内法距離");
+fn rc_slab_geometry_is_checked_separately_from_frame_stiffness() {
+    let (mut model, data) = rc_slab_fixture();
+    model
+        .girder_slabs
+        .push(sepika_core::model::GirderSlabSetting {
+            elem: data.id,
+            sides: Some(sepika_core::model::SlabAttachment::OneSide),
+            perimeter: Default::default(),
+        });
+    split_rc_slab_side(&mut model, 0, &[0., 0.25, 1.], &[75., 175.]);
+    assert_eq!(BeamElement::try_new(&data, &model).unwrap().iz, 8100000000.);
+    assert!(rc_girder_gross_inertia(&model, &data, 300., 600.).is_err());
+    let section = model.slabs[0].plate.section.unwrap();
+    model.sections[section.index()].thickness = Some(601.);
+    assert!(stiffness_factors::rc_beam_slab_strips(&model, &data, 300., 600.).is_err());
+    assert_eq!(stiffness_breakdown(&model, &data).unwrap().slab, 1.5);
 }
 
 #[test]
 fn rc_slab_unequal_thickness_public_geometry_and_unchanged_properties() {
     use sepika_core::model::PlateAssignment;
     let (mut model, beam_data) = rc_slab_fixture();
+    model
+        .girder_slabs
+        .push(sepika_core::model::GirderSlabSetting {
+            elem: beam_data.id,
+            sides: Some(sepika_core::model::SlabAttachment::BothSides),
+            perimeter: Default::default(),
+        });
     let before = model.clone();
     let left = model
         .resolved_slab_placement(sepika_core::ids::SlabId(0))
@@ -512,10 +450,8 @@ fn rc_slab_unequal_thickness_public_geometry_and_unchanged_properties() {
         (0.0, -150.0, 0.0, -200.0)
     );
     let beam = BeamElement::try_new(&beam_data, &model).unwrap();
-    assert!((beam.iz - 10307037269.681742).abs() < 1e-5);
-    assert!(
-        (stiffness_breakdown(&model, &beam_data).unwrap().slab - 1.9087106054966188).abs() < 1e-12
-    );
+    assert!((beam.iz - 10800000000.0).abs() < 1e-5);
+    assert!((stiffness_breakdown(&model, &beam_data).unwrap().slab - 2.0).abs() < 1e-12);
     model
         .floor_assignment_regions
         .regions
@@ -523,6 +459,7 @@ fn rc_slab_unequal_thickness_public_geometry_and_unchanged_properties() {
         .for_each(|r| r.assignment = PlateAssignment::NoPlate);
     model.slabs.clear();
     model.floor_regions[0].slab_ids.clear();
+    model.girder_slabs.clear();
     let bare = BeamElement::try_new(&beam_data, &model).unwrap();
     assert_eq!(bare.iz, 5400000000.0);
     assert_eq!(
@@ -537,7 +474,7 @@ fn rc_slab_unequal_thickness_public_geometry_and_unchanged_properties() {
     let mut supplied = before;
     supplied.sections[0].iy = 2.0 * 5400000000.0;
     assert!(
-        (BeamElement::try_new(&beam_data, &supplied).unwrap().iz - 2.0 * 10307037269.681742).abs()
+        (BeamElement::try_new(&beam_data, &supplied).unwrap().iz - 2.0 * 10800000000.0).abs()
             < 2e-5
     );
 }
@@ -550,16 +487,23 @@ fn rc_slab_equal_single_absent_and_exchange_match_independent_inertia() {
     for node in &mut swapped.nodes {
         node.coord[1] = -node.coord[1];
     }
-    assert!((BeamElement::try_new(&data, &swapped).unwrap().iz - 10307037269.681742).abs() < 1e-5);
+    assert!(
+        (rc_girder_gross_inertia(&swapped, &data, 300., 600.).unwrap() - 10307037269.681742).abs()
+            < 1e-5
+    );
     let mut equal = model.clone();
     equal.sections[2].thickness = Some(150.0);
-    assert!((BeamElement::try_new(&data, &equal).unwrap().iz - 10293750000.0).abs() < 1e-5);
+    assert!(
+        (rc_girder_gross_inertia(&equal, &data, 300., 600.).unwrap() - 10293750000.0).abs() < 1e-5
+    );
     for (absent, expected) in [(1, 7968567073.170732), (0, 9203052208.83534)] {
         let mut one = model.clone();
         one.floor_assignment_regions.regions[absent].assignment = PlateAssignment::NoPlate;
         one.slabs.retain(|s| s.id.0 != absent as u32);
         one.floor_regions.clear();
-        assert!((BeamElement::try_new(&data, &one).unwrap().iz - expected).abs() < 1e-5);
+        assert!(
+            (rc_girder_gross_inertia(&one, &data, 300., 600.).unwrap() - expected).abs() < 1e-5
+        );
     }
 }
 

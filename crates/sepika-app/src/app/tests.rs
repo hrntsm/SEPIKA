@@ -5423,7 +5423,7 @@ fn test_secondary_beam_subdivided_slab_dl_cmq_and_solve() {
         &sepika_core::model::LoadCfg::default(),
     )
     .unwrap();
-    let mut sw_total: f64 = sw_member
+    let sw_total: f64 = sw_member
         .iter()
         .map(|m| match m.kind {
             MemberLoadKind::Distributed { a, b, w1, w2 } => (w1 + w2) / 2.0 * (b - a),
@@ -5431,16 +5431,8 @@ fn test_secondary_beam_subdivided_slab_dl_cmq_and_solve() {
         })
         .sum::<f64>()
         + sw_nodal.iter().map(|nl| -nl.values[2]).sum::<f64>();
-    // 二次部材の自重は主架構の自重集計に含まれず、逐次伝達分にだけ現れる。
-    for sm in app.core.model.beams().chain(app.core.model.posts()) {
-        if let Some(w) = sepika_load::floor::beam_self_weight_udl(&app.core.model, sm).unwrap() {
-            let [a, b] =
-                sepika_core::face_distance::secondary_self_weight_interval(&app.core.model, sm)
-                    .unwrap();
-            let len = b - a;
-            sw_total += w * len;
-        }
-    }
+    // 内法 5.6 m の小梁。床板と重なる 150 mm を除くと 400×450 mm。
+    let sw_total = sw_total + 400. * 450. * 5600. * 2.4e-9 * 9806.65;
     let slab_area = 8000.0 * 6000.0;
     let slab_w: f64 = app
         .core
@@ -9233,7 +9225,7 @@ fn ds871_old_design_is_invalidated_but_analysis_remains_and_ds_stays_on_hold() {
 }
 
 #[test]
-fn secondary_xyz_display_offsets_preserve_floor_design_demand_results_and_physical_mass_transfer() {
+fn secondary_xy_display_offsets_preserve_floor_design_demand_results_and_physical_mass_transfer() {
     let mut app = App::default();
     app.core.model = make_floor_secondary_beam_test_model();
     let baseline = sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
@@ -9259,7 +9251,7 @@ fn secondary_xyz_display_offsets_preserve_floor_design_demand_results_and_physic
         .iter_mut()
         .flat_map(|r| &mut r.secondary_beams)
     {
-        member.end_offsets_mm = [[100.0, 200.0, 300.0], [-400.0, 500.0, -600.0]];
+        member.end_offsets_mm = [[100.0, 200.0, 0.0], [-400.0, 500.0, 0.0]];
     }
     let actual = sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert_eq!(

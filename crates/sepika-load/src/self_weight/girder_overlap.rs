@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use sepika_core::ids::{ElemId, SlabId};
 use sepika_core::model::{
-    BeamPlacement, ElementData, FrameSectionUse, MaterialCategory, Model, PlateAssignment,
-    SupportMemberId,
+    BeamPlacement, ElementData, FrameSectionUse, MaterialCategory, MemberLoadKind, Model,
+    PlateAssignment, SecondaryMember, SecondaryMemberKind, SupportMemberId,
 };
 use sepika_core::section_shape::SectionShape;
 
@@ -49,6 +49,57 @@ pub fn girder_self_weight_breakdown(
     let beam = model.calculation_beam_placement(SupportMemberId::Primary(elem.id))?;
     let len = sepika_core::geom::vec3::dist(beam.actual_ends[0], beam.actual_ends[1]);
     let interval = sepika_core::face_distance::girder_self_weight_interval(model, elem)?;
+    let overlap_volume_mm3 = overlaps(model, &beam, b, d, len, interval)?
+        .iter()
+        .map(|part| (part.area[0] + part.area[1]) * 0.5 * (part.range[1] - part.range[0]))
+        .sum::<f64>();
+    let body_volume_mm3 = b * d * (interval[1] - interval[0]);
+    if ![body_volume_mm3, overlap_volume_mm3]
+        .iter()
+        .all(|v| v.is_finite())
+        || body_volume_mm3 <= 0.0
+        || overlap_volume_mm3 < 0.0
+        || overlap_volume_mm3 > body_volume_mm3
+    {
+        return Err(fail(
+            "体積が非有限、非正、または控除体積が梁本体を超えています",
+        ));
+    }
+    let unit_weight = mat.design_unit_weight_n_per_mm3();
+    if !unit_weight.is_finite() || unit_weight < 0.0 {
+        return Err(fail("設計単位重量が非有限または負です"));
+    }
+    let result = GirderSelfWeightBreakdown {
+        element: elem.id,
+        body_weight_n: body_volume_mm3 * unit_weight,
+        slab_overlap_weight_n: overlap_volume_mm3 * unit_weight,
+    };
+    if ![result.body_weight_n, result.slab_overlap_weight_n]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return Err(fail("重量が非有限です"));
+    }
+    Ok(Some(result))
+}
+
+struct Overlap {
+    range: [f64; 2],
+    area: [f64; 2],
+}
+
+fn overlaps(
+    model: &Model,
+    beam: &BeamPlacement,
+    b: f64,
+    d: f64,
+    len: f64,
+    interval: [f64; 2],
+) -> Result<Vec<Overlap>, String> {
+    let fail = |reason: &str| match beam.member {
+        SupportMemberId::Primary(id) => format!("大梁 {} の床板重複控除: {reason}", id.0),
+        SupportMemberId::Secondary(id) => format!("小梁 {} の床板重複控除: {reason}", id.0),
+    };
     let plan_ratio = beam.axes[0][0].hypot(beam.axes[0][1]);
     if !plan_ratio.is_finite() || plan_ratio <= 0.0 {
         return Err(fail("水平投影材軸を解決できません"));
@@ -134,26 +185,8 @@ pub fn girder_self_weight_breakdown(
     }
     cuts.sort_by(f64::total_cmp);
     cuts.dedup();
-    let occupied = sides.iter().filter(|s| !s.is_empty()).count();
     let tilted = beam.axes[2][2].abs() > 1e-12;
-    let mut has_overlap = false;
-    for side in &sides {
-        for (id, spans) in side {
-            let slab = model.resolved_slab_placement(*id)?;
-            if tilted {
-                if !disjoint_vertical_bounds(&beam, [slab.bottom_z_mm, slab.top_z_mm])? {
-                    return Err(fail("幅方向が水平でない矩形断面の実重複控除は未対応です"));
-                }
-                continue;
-            }
-            for span in spans {
-                has_overlap |=
-                    overlap_integral(&beam, b, d, len, *span, [slab.bottom_z_mm, slab.top_z_mm])?
-                        > 0.0;
-            }
-        }
-    }
-    let mut overlap_volume_mm3 = 0.0;
+    let mut segments = Vec::new();
     for span in cuts.windows(2) {
         let mut active = [None, None];
         for (side_index, side) in sides.iter().enumerate() {
@@ -164,13 +197,7 @@ pub fn girder_self_weight_breakdown(
                 .collect();
             ids.sort_unstable_by_key(|id| id.0);
             match ids.as_slice() {
-                [] if side.is_empty() || !has_overlap => {}
-                [] => {
-                    return Err(fail(&format!(
-                    "側 {side_index} の床板群の支持区間が自重算定区間全長を覆いません（{}〜{} mm）",
-                    span[0], span[1]
-                )))
-                }
+                [] => {}
                 [id] => active[side_index] = Some(*id),
                 _ => {
                     return Err(fail(&format!(
@@ -180,51 +207,101 @@ pub fn girder_self_weight_breakdown(
                 }
             }
         }
-        if !has_overlap {
-            continue;
-        }
+        let occupied = active.iter().flatten().count();
         for id in active.into_iter().flatten() {
             let slab = model.resolved_slab_placement(id)?;
-            overlap_volume_mm3 += b / occupied as f64
-                * plan_ratio
-                * overlap_integral(
-                    &beam,
-                    b,
-                    d,
-                    len,
-                    [span[0], span[1]],
-                    [slab.bottom_z_mm, slab.top_z_mm],
-                )?;
+            let bounds = [slab.bottom_z_mm, slab.top_z_mm];
+            if tilted {
+                if !disjoint_vertical_bounds(beam, bounds)? {
+                    return Err(fail("幅方向が水平でない矩形断面の実重複控除は未対応です"));
+                }
+                continue;
+            }
+            let width = b * plan_ratio / occupied as f64;
+            for HeightSegment { range, heights } in
+                overlap_heights(beam, b, d, len, [span[0], span[1]], bounds)?
+            {
+                segments.push(Overlap {
+                    range,
+                    area: heights.map(|h| width * h),
+                });
+            }
         }
     }
-    let body_volume_mm3 = b * d * (interval[1] - interval[0]);
-    if ![body_volume_mm3, overlap_volume_mm3]
-        .iter()
-        .all(|v| v.is_finite())
-        || body_volume_mm3 <= 0.0
-        || overlap_volume_mm3 < 0.0
-        || overlap_volume_mm3 > body_volume_mm3
-    {
-        return Err(fail(
-            "体積が非有限、非正、または控除体積が梁本体を超えています",
-        ));
-    }
-    let unit_weight = mat.design_unit_weight_n_per_mm3();
-    if !unit_weight.is_finite() || unit_weight < 0.0 {
-        return Err(fail("設計単位重量が非有限または負です"));
-    }
-    let result = GirderSelfWeightBreakdown {
-        element: elem.id,
-        body_weight_n: body_volume_mm3 * unit_weight,
-        slab_overlap_weight_n: overlap_volume_mm3 * unit_weight,
+    Ok(segments)
+}
+
+pub(crate) fn secondary_design_loads(
+    model: &Model,
+    sm: &SecondaryMember,
+    interval: [f64; 2],
+    gross: f64,
+) -> Result<Vec<MemberLoadKind>, String> {
+    let [a, b] = interval;
+    let uniform = || {
+        vec![MemberLoadKind::Distributed {
+            a,
+            b,
+            w1: gross,
+            w2: gross,
+        }]
     };
-    if ![result.body_weight_n, result.slab_overlap_weight_n]
-        .iter()
-        .all(|v| v.is_finite())
+    let Some(sec) = sm.section.and_then(|id| model.section(id)) else {
+        return Ok(uniform());
+    };
+    let Some(SectionShape::RcBeamRect { b: width, d, .. }) = sec.shape else {
+        return Ok(uniform());
+    };
+    let member = SupportMemberId::Secondary(sm.id);
+    if sm.kind != SecondaryMemberKind::Beam
+        || !model
+            .floor_assignment_regions
+            .regions
+            .iter()
+            .any(|r| r.boundary.iter().any(|e| e.support == member))
     {
-        return Err(fail("重量が非有限です"));
+        return Ok(uniform());
     }
-    Ok(Some(result))
+    let material = model
+        .secondary_material(sm)
+        .filter(|m| m.category == MaterialCategory::Concrete)
+        .ok_or_else(|| format!("小梁 {} のRC材料が未解決です", sm.id.0))?;
+    let (beam, scale) = model.slab_contact_placement(member)?;
+    let len = sepika_core::geom::vec3::dist(beam.actual_ends[0], beam.actual_ends[1]);
+    let mut parts = overlaps(model, &beam, width, d, len, interval.map(|x| x * scale))?;
+    for part in &mut parts {
+        part.range = part.range.map(|x| (x / scale).clamp(a, b));
+        part.area = part.area.map(|v| v * scale);
+    }
+    let mut cuts = interval.to_vec();
+    for part in &parts {
+        cuts.extend(part.range)
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let mut result = Vec::new();
+    for pair in cuts.windows(2) {
+        let [a, b] = [pair[0], pair[1]];
+        let mut w = [gross; 2];
+        for part in &parts {
+            let [lo, hi] = part.range;
+            if hi <= a || b <= lo {
+                continue;
+            }
+            for (v, x) in w.iter_mut().zip([a, b]) {
+                let area = part.area[0] + (part.area[1] - part.area[0]) * (x - lo) / (hi - lo);
+                *v -= area * material.design_unit_weight_n_per_mm3();
+            }
+        }
+        if w.iter().any(|v| !v.is_finite() || *v < -1e-10) {
+            return Err(format!("小梁 {} の床板控除後の自重が不正です", sm.id.0));
+        }
+        let [w1, w2] = w.map(|v| v.max(0.));
+        if w1 > 0. || w2 > 0. {
+            result.push(MemberLoadKind::Distributed { a, b, w1, w2 });
+        }
+    }
+    Ok(result)
 }
 
 fn disjoint_vertical_bounds(beam: &BeamPlacement, slab: [f64; 2]) -> Result<bool, String> {
@@ -239,14 +316,19 @@ fn disjoint_vertical_bounds(beam: &BeamPlacement, slab: [f64; 2]) -> Result<bool
     Ok(slab[0] >= top || slab[1] <= bottom)
 }
 
-fn overlap_integral(
+struct HeightSegment {
+    range: [f64; 2],
+    heights: [f64; 2],
+}
+
+fn overlap_heights(
     beam: &BeamPlacement,
     b: f64,
     d: f64,
     len: f64,
     interval: [f64; 2],
     slab: [f64; 2],
-) -> Result<f64, String> {
+) -> Result<Vec<HeightSegment>, String> {
     let mut lines = vec![[slab[0], 0.0], [slab[1], 0.0]];
     for (axis, bounds) in
         beam.axes
@@ -262,10 +344,7 @@ fn overlap_integral(
         }
     }
     if !lines.iter().flatten().all(|v| v.is_finite()) {
-        return Err(format!(
-            "大梁 {:?}: 実形状の交差式が非有限です",
-            beam.member
-        ));
+        return Err(format!("梁 {:?}: 実形状の交差式が非有限です", beam.member));
     }
     let mut cuts = interval.to_vec();
     for (i, a) in lines.iter().enumerate() {
@@ -287,9 +366,15 @@ fn overlap_integral(
         };
         Ok((z[1].min(slab[1]) - z[0].max(slab[0])).max(0.0))
     };
-    let mut integral_mm2 = 0.0;
+    let mut parts = Vec::new();
     for pair in cuts.windows(2) {
-        integral_mm2 += (height(pair[0])? + height(pair[1])?) * (pair[1] - pair[0]) / 2.0;
+        let h = [height(pair[0])?, height(pair[1])?];
+        if h[0] > 0. || h[1] > 0. {
+            parts.push(HeightSegment {
+                range: [pair[0], pair[1]],
+                heights: h,
+            })
+        }
     }
-    Ok(integral_mm2)
+    Ok(parts)
 }

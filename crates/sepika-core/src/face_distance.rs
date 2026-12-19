@@ -369,9 +369,16 @@ pub fn girder_self_weight_interval(model: &Model, elem: &ElementData) -> Result<
         .ok_or_else(|| format!("{label} の終端を解決できません"))?
         .coord;
     let direction = axis_direction(a, b)?;
+    let rc = model.element_section(elem).is_some_and(|s| {
+        matches!(
+            s.shape,
+            Some(crate::section_shape::SectionShape::RcBeamRect { .. })
+        )
+    });
     let mut deductions = [0.0; 2];
     for (end, node) in [*i, *j].into_iter().enumerate() {
         let mut minimum = f64::INFINITY;
+        let mut only_steel_bases = rc;
         for column in &model.elements {
             if column.id == elem.id
                 || !column.kind.is_weight_frame()
@@ -396,6 +403,11 @@ pub fn girder_self_weight_interval(model: &Model, elem: &ElementData) -> Result<
                 .node(*cj)
                 .ok_or_else(|| format!("柱 {} の節点を解決できません", column.id.0))?
                 .coord;
+            let other_z = if node == *ci { cb[2] } else { ca[2] };
+            only_steel_bases &= other_z > [a, b][end][2]
+                && model
+                    .element_material(column)
+                    .is_some_and(|m| m.category == crate::model::MaterialCategory::Steel);
             let distance = if column.end_offsets_mm != [[0.0; 3]; 2] {
                 let beam_ends = model
                     .primary_frame_axis_ends(elem)?
@@ -415,7 +427,7 @@ pub fn girder_self_weight_interval(model: &Model, elem: &ElementData) -> Result<
             .map_err(|error| format!("{label} の端 {}・柱 {}: {error}", end, column.id.0))?;
             minimum = minimum.min(distance);
         }
-        if minimum.is_finite() {
+        if minimum.is_finite() && !only_steel_bases {
             deductions[end] = minimum;
         }
     }

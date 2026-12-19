@@ -9,6 +9,7 @@ const WALL_ATTR_LABEL: &str = "壁属性（開口・耐震スリット・仕上�
 const STEEL_DESIGN_ATTR_LABEL: &str = "鉄骨部材の検定属性";
 const RC_BEAM_LONG_SHEAR_CRACKING_LABEL: &str = "RC梁の長期せん断ひび割れ許容";
 const MEMBER_HYSTERESIS_ATTR_LABEL: &str = "部材の履歴則指定";
+const GIRDER_SLAB_LABEL: &str = "大梁のスラブ取付き";
 const MEMBER_END_SECTION_LABEL: &str = "部材の端部断面";
 const RC_MEMBER_CUTOFF_LABEL: &str = "RC部材の打切り長さ";
 const DAMPER_ATTR_LABEL: &str = "制振ダンパー属性";
@@ -23,11 +24,46 @@ macro_rules! for_each_elem_attr_collection {
             RC_BEAM_LONG_SHEAR_CRACKING_LABEL
         );
         $visit!(member_hysteresis_attrs, elem, MEMBER_HYSTERESIS_ATTR_LABEL);
+        $visit!(girder_slabs, elem, GIRDER_SLAB_LABEL);
         $visit!(member_end_sections, elem, MEMBER_END_SECTION_LABEL);
         $visit!(rc_member_cutoffs, elem, RC_MEMBER_CUTOFF_LABEL);
         $visit!(damper_attrs, elem, DAMPER_ATTR_LABEL);
         $visit!(load_cfg);
     };
+}
+
+/// 強軸曲げ剛性に考慮するスラブの取付き。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SlabAttachment {
+    OneSide,
+    BothSides,
+}
+
+impl SlabAttachment {
+    pub fn factor(self) -> f64 {
+        match self {
+            Self::OneSide => 1.5,
+            Self::BothSides => 2.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GirderSlabSetting {
+    pub elem: ElemId,
+    pub sides: Option<SlabAttachment>,
+    pub perimeter: PerimeterMode,
+}
+
+/// 外周スラブの出。左右は平面図で大梁の i 端から j 端を見る向き。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PerimeterMode {
+    #[default]
+    Auto,
+    Off,
+    FullLeft,
+    FullRight,
 }
 
 /// 長期せん断ひび割れを許容するRC梁の指定。
@@ -50,6 +86,7 @@ pub struct ElemAttrs {
     pub rc_beam_long_shear_cracking: Vec<(usize, RcBeamLongShearCracking)>,
     /// 元の配列位置と部材の履歴則指定。
     pub hysteresis: Vec<(usize, MemberHysteresisAttr)>,
+    pub girder_slabs: Vec<(usize, GirderSlabSetting)>,
     /// 元の配列位置と両端の断面指定。
     pub end_sections: Vec<(usize, MemberEndSections)>,
     pub rc_member_cutoffs: Vec<(usize, RcMemberCutoff)>,
@@ -74,6 +111,9 @@ pub struct Model {
     pub lumped_skeleton_intervals: Vec<LumpedSkeletonInterval>,
     #[serde(default)]
     pub post_design_inputs: Vec<PostDesignInput>,
+    /// 小梁に直接載る壁・手すり等の付加固定荷重。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary_line_weights: Vec<SecondaryLineWeight>,
     pub nodes: Vec<Node>,
     pub elements: Vec<ElementData>,
     pub sections: Vec<Section>,
@@ -129,6 +169,9 @@ pub struct Model {
     /// 長期せん断ひび割れを許容するRC梁。未指定の梁では許容しない。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rc_beam_long_shear_cracking: Vec<RcBeamLongShearCracking>,
+    /// 大梁のスラブ取付き。未指定の強軸曲げ剛性倍率は 1.0。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub girder_slabs: Vec<GirderSlabSetting>,
     /// 部材の履歴則の個別指定（各履歴則の原典）。
     /// 採用する履歴則は解析種別と部材に対して解決する。
     #[serde(default)]
@@ -343,6 +386,23 @@ impl Model {
 
         self.validate_wall_attr_refs()?;
         self.validate_steel_design_attr_refs()?;
+        let mut seen_slabs = std::collections::HashSet::new();
+        for attr in &self.girder_slabs {
+            if !self.is_girder(attr.elem)
+                || (attr.sides.is_some() && !self.is_rc_rect_girder(attr.elem))
+            {
+                return Err(crate::error::CoreError::DanglingRef(format!(
+                    "{GIRDER_SLAB_LABEL} -> 部材 {}",
+                    attr.elem.0
+                )));
+            }
+            if !seen_slabs.insert(attr.elem) {
+                return Err(crate::error::CoreError::DuplicateId(format!(
+                    "{GIRDER_SLAB_LABEL} -> 部材 {}",
+                    attr.elem.0
+                )));
+            }
+        }
         self.validate_rc_beam_long_shear_cracking_refs()?;
         self.validate_member_weight_refs()?;
         self.validate_member_hysteresis_attr_refs()?;
@@ -599,6 +659,14 @@ impl Model {
             |m| m.id.0,
         )?;
 
+        for w in &self.secondary_line_weights {
+            if !self.beams().any(|b| b.id == w.member) {
+                return Err(CoreError::DanglingRef(format!(
+                    "付加線重量 -> 小梁 {}",
+                    w.member.0
+                )));
+            }
+        }
         for sm in self.beams().chain(self.posts()) {
             if let Some(sid) = sm.section {
                 if self
@@ -1084,7 +1152,11 @@ impl Model {
                     .flat_map(|r| r.posts.iter_mut()),
             )
         {
-            sm.end_offsets_mm = [[0.0; 3]; 2];
+            sm.end_offsets_mm = if sm.kind == SecondaryMemberKind::Beam {
+                sm.end_offsets_mm.map(|p| [0., 0., p[2]])
+            } else {
+                [[0.; 3]; 2]
+            };
             sm.display_local_axis = None;
         }
         model.axes.clear();
@@ -1099,6 +1171,7 @@ impl Model {
     pub fn eq_ignoring_dofmap(&self, other: &Self) -> bool {
         self.lumped_skeleton_intervals == other.lumped_skeleton_intervals
             && self.post_design_inputs == other.post_design_inputs
+            && self.secondary_line_weights == other.secondary_line_weights
             && self.secondary_beam_bolts == other.secondary_beam_bolts
             && self.nodes == other.nodes
             && self.elements == other.elements
@@ -1125,6 +1198,7 @@ impl Model {
             && self.wall_plates == other.wall_plates
             && self.stress_cfg == other.stress_cfg
             && self.steel_design_attrs == other.steel_design_attrs
+            && self.girder_slabs == other.girder_slabs
             && self.rc_beam_long_shear_cracking == other.rc_beam_long_shear_cracking
             && self.unassigned_beams == other.unassigned_beams
             && self.unassigned_posts == other.unassigned_posts
@@ -1436,8 +1510,33 @@ impl Model {
         Ok(())
     }
 
-    /// 指定が普通のRC矩形大梁に適用できるかを返す。
+    pub fn is_girder(&self, elem: ElemId) -> bool {
+        self.element(elem)
+            .filter(|e| e.kind == ElementKind::Beam)
+            .and_then(|e| self.element_section(e))
+            .is_some_and(|s| s.frame_use == Some(FrameSectionUse::Girder))
+    }
+    pub fn girder_slab(&self, elem: ElemId) -> GirderSlabSetting {
+        self.girder_slabs
+            .iter()
+            .find(|a| a.elem == elem)
+            .copied()
+            .unwrap_or(GirderSlabSetting {
+                elem,
+                sides: None,
+                perimeter: PerimeterMode::Auto,
+            })
+    }
+    pub fn slab_attachment(&self, elem: ElemId) -> Option<SlabAttachment> {
+        self.girder_slab(elem).sides
+    }
+
     pub fn can_set_rc_beam_long_shear_cracking(&self, elem: ElemId) -> bool {
+        self.is_rc_rect_girder(elem)
+    }
+
+    /// 指定が普通のRC矩形大梁に適用できるかを返す。
+    pub fn is_rc_rect_girder(&self, elem: ElemId) -> bool {
         self.element(elem)
             .filter(|element| element.kind == ElementKind::Beam)
             .and_then(|element| self.element_section(element))
@@ -1589,6 +1688,9 @@ impl Model {
             steel_design: take_ordered(&mut self.steel_design_attrs, |attr| {
                 (attr.elem == elem).then(|| attr.clone())
             }),
+            girder_slabs: take_ordered(&mut self.girder_slabs, |attr| {
+                (attr.elem == elem).then_some(*attr)
+            }),
             rc_beam_long_shear_cracking: take_ordered(
                 &mut self.rc_beam_long_shear_cracking,
                 |attr| (attr.elem == elem).then_some(*attr),
@@ -1623,6 +1725,11 @@ impl Model {
             attr.elem = elem;
             self.steel_design_attrs
                 .insert(index.min(self.steel_design_attrs.len()), attr);
+        }
+        for (index, mut attr) in attrs.girder_slabs {
+            attr.elem = elem;
+            let entries = &mut self.girder_slabs;
+            entries.insert(index.min(entries.len()), attr);
         }
         for (index, mut attr) in attrs.rc_beam_long_shear_cracking {
             attr.elem = elem;

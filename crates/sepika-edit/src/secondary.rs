@@ -1027,6 +1027,7 @@ enum SecondaryAction {
 /// 割当領域の再構築と孤児版の除去で変化するモデル部分（undo 用）。
 #[derive(Clone)]
 struct SecondarySnapshot {
+    secondary_line_weights: Vec<sepika_core::model::SecondaryLineWeight>,
     post_design_inputs: Vec<sepika_core::model::PostDesignInput>,
     floor_regions: Vec<sepika_core::model::FloorRegion>,
     wall_regions: Vec<sepika_core::model::WallRegion>,
@@ -1041,6 +1042,7 @@ struct SecondarySnapshot {
 
 fn snapshot_secondary(model: &Model) -> SecondarySnapshot {
     SecondarySnapshot {
+        secondary_line_weights: model.secondary_line_weights.clone(),
         post_design_inputs: model.post_design_inputs.clone(),
         floor_regions: model.floor_regions.clone(),
         wall_regions: model.wall_regions.clone(),
@@ -1055,6 +1057,7 @@ fn snapshot_secondary(model: &Model) -> SecondarySnapshot {
 }
 
 fn restore_secondary(model: &mut Model, snapshot: SecondarySnapshot) {
+    model.secondary_line_weights = snapshot.secondary_line_weights;
     model.post_design_inputs = snapshot.post_design_inputs;
     model.floor_regions = snapshot.floor_regions;
     model.wall_regions = snapshot.wall_regions;
@@ -1068,6 +1071,7 @@ fn restore_secondary(model: &mut Model, snapshot: SecondarySnapshot) {
 }
 
 fn remove_secondary(model: &mut Model, id: SecondaryMemberId) -> bool {
+    model.secondary_line_weights.retain(|i| i.member != id);
     model.post_design_inputs.retain(|i| i.member != id);
     if let Some(pos) = model.unassigned_beams.iter().position(|sm| sm.id == id) {
         model.unassigned_beams.remove(pos);
@@ -1837,5 +1841,18 @@ mod post_design_tests {
             history.redo(&mut m);
             assert_eq!(m.load_cases[0].name, "LL(架構用)");
         }
+    }
+}
+
+pub struct SetSecondaryLineWeights(pub Vec<sepika_core::model::SecondaryLineWeight>);
+impl EditCommand for SetSecondaryLineWeights {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        Box::new(Self(std::mem::replace(
+            &mut model.secondary_line_weights,
+            self.0.clone(),
+        )))
+    }
+    fn label(&self) -> &str {
+        "小梁の付加線重量を変更"
     }
 }

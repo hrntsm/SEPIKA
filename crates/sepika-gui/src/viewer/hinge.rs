@@ -2205,7 +2205,8 @@ mod tests {
     }
 
     #[test]
-    fn rc_reference_cache_tracks_property_basis_and_slab_diagnostics_while_stale() {
+    fn rc_reference_cache_tracks_property_basis_and_accepts_slab_without_automatic_width_while_stale(
+    ) {
         use sepika_core::ids::NodeId;
         use sepika_core::model::{PropertyBasis, SlabPlate};
         for edit in 0..2 {
@@ -2225,7 +2226,7 @@ mod tests {
                 .clone();
             let expected = if edit == 0 {
                 app.session.core.model.sections[0].property_basis.iy = PropertyBasis::PendingShape;
-                "未算定"
+                Some("未算定")
             } else {
                 app.session.core.model.sections.push(
                     SectionShape::RcSlab { thickness: 150.0 }
@@ -2267,11 +2268,14 @@ mod tests {
                 ));
                 app.session.core.model.slabs[0].reference_story = Some(StoryId(0));
                 app.session.core.model.slabs[0].vertical_eccentricity_mm = Some(0.0);
-                "スラブ"
+                None
             };
             app.session.core.scoped.staleness.mark_edited();
-            let reason = refresh_reference_cache(&mut app).0.unwrap();
-            assert!(reason.contains(expected), "{reason}");
+            let reason = refresh_reference_cache(&mut app).0;
+            match expected {
+                Some(message) => assert!(reason.unwrap().contains(message)),
+                None => assert_eq!(reason, None),
+            }
             assert_ne!(
                 old_key,
                 *app.ui.scoped.hinge_view_cache.as_ref().unwrap().key()

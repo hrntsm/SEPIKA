@@ -106,9 +106,9 @@ pub fn beam_upstand_segments(
     {
         return Ok(Vec::new());
     }
-    let beam = model.calculation_beam_placement(member)?;
-    let len = sepika_core::geom::vec3::dist(beam.actual_ends[0], beam.actual_ends[1]);
-    let plan_ratio = beam.axes[0][0].hypot(beam.axes[0][1]);
+    let (beam, scale) = model.slab_contact_placement(member)?;
+    let len = sepika_core::geom::vec3::dist(beam.actual_ends[0], beam.actual_ends[1]) / scale;
+    let plan_ratio = beam.axes[0][0].hypot(beam.axes[0][1]) * scale;
     let width = beam.plan_width_mm()?;
     if ![len, plan_ratio, width]
         .iter()
@@ -123,6 +123,7 @@ pub fn beam_upstand_segments(
     cuts.extend(
         beam.top_surface_breaks_mm()?
             .into_iter()
+            .map(|s| s / scale)
             .filter(|s| *s > interval[0] && *s < interval[1]),
     );
     for (region, edge) in relevant {
@@ -227,13 +228,15 @@ pub fn beam_upstand_segments(
         if occupied == 0 {
             continue;
         }
-        let z = beam.top_surface_on_interval_mm(span).map_err(|reason| {
-            let slabs: Vec<_> = active.iter().flatten().map(|c| c.slab.0).collect();
-            fail(&format!(
-                "床板 {slabs:?}、区間 {}〜{} mm: {reason}",
-                span[0], span[1]
-            ))
-        })?;
+        let z = beam
+            .top_surface_on_interval_mm(span.map(|s| s * scale))
+            .map_err(|reason| {
+                let slabs: Vec<_> = active.iter().flatten().map(|c| c.slab.0).collect();
+                fail(&format!(
+                    "床板 {slabs:?}、区間 {}〜{} mm: {reason}",
+                    span[0], span[1]
+                ))
+            })?;
         for c in active.into_iter().flatten() {
             let gaps = z.map(|v| c.bottom - v);
             if !gaps.iter().all(|v| v.is_finite()) {

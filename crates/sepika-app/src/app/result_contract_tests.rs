@@ -785,7 +785,7 @@ fn ovika_old_direct_secondary_beam_design_requires_explicit_recheck() {
         beam.end_offsets_mm = [[0.0, 0.0, -500.]; 2];
     }
     assert!(
-        !sepika_load::self_weight::all_beam_upstand_segments(&app.core.model)
+        sepika_load::self_weight::all_beam_upstand_segments(&app.core.model)
             .unwrap()
             .iter()
             .any(|segment| matches!(

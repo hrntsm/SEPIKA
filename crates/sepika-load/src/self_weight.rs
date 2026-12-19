@@ -12,6 +12,7 @@ use crate::story_gen::{enumerate_self_weight, SelfWeightItem};
 mod beam_upstand;
 mod girder_overlap;
 pub use beam_upstand::{all_beam_upstand_segments, beam_upstand_segments, BeamUpstandSegment};
+pub(crate) use girder_overlap::secondary_design_loads;
 pub use girder_overlap::{girder_self_weight_breakdown, GirderSelfWeightBreakdown};
 
 /// 重力方向（全体座標系 −Z）。

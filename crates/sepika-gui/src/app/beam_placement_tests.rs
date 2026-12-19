@@ -295,7 +295,7 @@ fn node_and_section_edits_invalidate_results_and_update_placement() {
 }
 
 #[test]
-fn secondary_xyz_display_edits_preserve_calculation_evidence_and_freshness() {
+fn secondary_xy_display_edits_preserve_calculation_evidence_and_freshness() {
     let mut app = app();
     app.session.core.scoped.staleness.mark_fresh();
     app.session.core.scoped.staleness.preparation_stale = false;
@@ -312,7 +312,7 @@ fn secondary_xyz_display_edits_preserve_calculation_evidence_and_freshness() {
         .actual_ends;
     assert!(app.apply_model_edit(Box::new(SetMemberEndOffsets {
         member,
-        value: [[100.0, 200.0, 300.0], [-200.0, 50.0, -100.0]]
+        value: [[100.0, 200.0, 0.0], [-200.0, 50.0, 0.0]]
     })));
     assert_ne!(
         app.session
@@ -367,6 +367,17 @@ fn secondary_xyz_display_edits_preserve_calculation_evidence_and_freshness() {
         before
     );
     assert!(!app.session.core.scoped.staleness.results_stale);
+    assert!(app.apply_model_edit(Box::new(SetMemberEndOffsets {
+        member,
+        value: [[0., 0., 100.]; 2]
+    })));
+    assert!(!app
+        .session
+        .core
+        .model
+        .calculation_model()
+        .eq_ignoring_dofmap(&baseline));
+    assert!(app.session.core.scoped.undo.affects_calculation());
 }
 
 #[test]

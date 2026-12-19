@@ -14,10 +14,10 @@ pub struct CompositeCommand {
 }
 
 impl EditCommand for CompositeCommand {
-    fn affects_calculation(&self) -> bool {
+    fn affects_calculation(&self, _model: &sepika_core::model::Model) -> bool {
         self.children
             .iter()
-            .any(|child| child.affects_calculation())
+            .any(|child| child.affects_calculation(_model))
     }
     fn changes_assignment_boundaries(&self) -> bool {
         self.children

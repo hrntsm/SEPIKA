@@ -5,7 +5,7 @@ use sepika_core::model::{
     MemberLoadKind, Model, SupportMemberId,
 };
 
-/// 大梁・柱・ブレースの解析偏心、小梁・間柱の表示偏心を全体XYZ `[mm]`、i端・j端の順で設定する。
+/// 大梁・柱・ブレースの解析偏心、小梁・間柱の端別偏心を全体XYZ `[mm]`、i端・j端の順で設定する。
 pub struct SetMemberEndOffsets {
     pub member: SupportMemberId,
     pub value: [[f64; 3]; 2],
@@ -27,8 +27,14 @@ impl SetMemberEndOffsets {
 }
 
 impl EditCommand for SetMemberEndOffsets {
-    fn affects_calculation(&self) -> bool {
-        matches!(self.member, SupportMemberId::Primary(_))
+    fn affects_calculation(&self, _model: &sepika_core::model::Model) -> bool {
+        match self.member {
+            SupportMemberId::Primary(_) => true,
+            SupportMemberId::Secondary(id) => _model.secondary_member(id).is_some_and(|sm| {
+                sm.kind == sepika_core::model::SecondaryMemberKind::Beam
+                    && sm.end_offsets_mm.map(|p| p[2]) != self.value.map(|p| p[2])
+            }),
+        }
     }
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         let reject = |reason: String| -> Box<dyn EditCommand> {
@@ -143,8 +149,8 @@ struct RestoreMemberEndOffsets {
 }
 
 impl EditCommand for RestoreMemberEndOffsets {
-    fn affects_calculation(&self) -> bool {
-        self.command.affects_calculation()
+    fn affects_calculation(&self, _model: &sepika_core::model::Model) -> bool {
+        self.command.affects_calculation(_model)
     }
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         let inverse = self.command.apply(model);

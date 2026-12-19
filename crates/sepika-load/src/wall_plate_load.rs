@@ -25,9 +25,15 @@ pub struct WallEdgeShare {
     pub span: [f64; 2],
     /// この辺が受け持つ重量 `[N]`（下向きを正）。
     pub total: f64,
+    gradient: f64,
 }
 
 impl WallEdgeShare {
+    fn intensities(&self, length_mm: f64) -> [f64; 2] {
+        let w = self.total / length_mm;
+        [w * (1. - self.gradient), w * (1. + self.gradient)]
+    }
+
     /// 受け手が間柱ならその安定 ID。主架構（柱・梁）なら `None`。
     pub fn post(&self) -> Option<SecondaryMemberId> {
         match self.support {
@@ -192,7 +198,7 @@ fn edge_shares(
                 .report(&reason)
                 .map_err(|_| FloorDistributionError::SelfWeight(reason.clone()))?;
             // 重量が未算定なら中央高さで分担する両辺が影響を受けうる。
-            let ratios = wall_support_ratios(model, plate, issues, || Ok([1.0; 2])).ok();
+            let ratios = wall_support_ratios(model, plate, issues, |_| Ok([1.0; 2])).ok();
             block_wall_secondary_edges(model, plate, issues, ratios.as_deref(), &reason);
             return Ok(Vec::new());
         }
@@ -205,7 +211,12 @@ fn edge_shares(
     if total <= 0.0 {
         return Ok(Vec::new());
     }
-    let ratios = match wall_support_ratios(model, plate, issues, || midpoint_ratios(&weight)) {
+    let mut projection = None;
+    let ratios = match wall_support_ratios(model, plate, issues, |indices| {
+        let cut = story_midpoint_mm(model, plate, indices)?;
+        projection = Some((indices, cut));
+        midpoint_ratios(&weight, cut)
+    }) {
         Ok(ratios) => ratios,
         Err(FloorDistributionError::Support(reason)) => {
             issues.report(&reason)?;
@@ -230,11 +241,47 @@ fn edge_shares(
             }
             continue;
         }
-        shares.push(WallEdgeShare {
-            support: edge.support,
-            span: edge.span,
-            total: total * ratio,
-        });
+        if let Some(([lower, _], cut)) = projection {
+            let (a, b) = model.support_member_axis(edge.support).ok_or_else(|| {
+                FloorDistributionError::SelfWeight("壁の支持梁の材軸を解決できません".into())
+            })?;
+            let band = if i == lower {
+                [weight.z_range_mm[0] - 1., cut]
+            } else {
+                [cut, weight.z_range_mm[1] + 1.]
+            };
+            let length_mm = sepika_core::geom::vec3::dist(a, b);
+            let intensity = total / weight.net_area_mm2;
+            let strips = weight
+                .projected_strips(band, [a, b], edge.span)
+                .map_err(FloorDistributionError::SelfWeight)?;
+            let mut sum_n = 0.;
+            for strip in strips {
+                let [left, right] = strip.heights_mm;
+                let span = strip.span;
+                let weight_n = (left + right) * 0.5 * intensity * (span[1] - span[0]) * length_mm;
+                sum_n += weight_n;
+                shares.push(WallEdgeShare {
+                    support: edge.support,
+                    span,
+                    total: weight_n,
+                    gradient: (right - left) / (left + right),
+                });
+            }
+            if !sum_n.is_finite() || (sum_n - total * ratio).abs() > 1e-6 * total.max(1.) {
+                return Err(FloorDistributionError::SelfWeight(format!(
+                    "壁版 {}: 鉛直投影の重量が一致しません",
+                    plate.id.0
+                )));
+            }
+        } else {
+            shares.push(WallEdgeShare {
+                support: edge.support,
+                span: edge.span,
+                total: total * ratio,
+                gradient: 0.,
+            });
+        }
     }
     Ok(shares)
 }
@@ -259,11 +306,11 @@ fn block_wall_secondary_edges(
 
 /// DL支持比の入力を検査する。実際に非零荷重を受ける部材の用途は分配時に検査する。
 pub fn dl_ratios(model: &Model, plate: &WallPlate) -> Result<Vec<f64>, String> {
-    wall_support_ratios(model, plate, &mut SupportIssues::default(), || {
+    wall_support_ratios(model, plate, &mut SupportIssues::default(), |indices| {
         let weight = model
             .wall_weight(plate)
             .map_err(FloorDistributionError::SelfWeight)?;
-        midpoint_ratios(&weight)
+        midpoint_ratios(&weight, story_midpoint_mm(model, plate, indices)?)
     })
     .map_err(|e| e.to_string())
 }
@@ -316,7 +363,7 @@ fn wall_support_ratios(
     model: &Model,
     plate: &WallPlate,
     issues: &mut SupportIssues,
-    midpoint: impl FnOnce() -> Result<[f64; 2], FloorDistributionError>,
+    midpoint: impl FnOnce([usize; 2]) -> Result<[f64; 2], FloorDistributionError>,
 ) -> Result<Vec<f64>, FloorDistributionError> {
     use sepika_core::model::WallDlSupport;
     let err = |s: &str| FloorDistributionError::Support(format!("壁版 {}: {s}", plate.id.0));
@@ -385,15 +432,52 @@ fn wall_support_ratios(
             WallDlSupport::LowerBeam => ratios[lower] = 1.0,
             WallDlSupport::UpperBeam => ratios[upper] = 1.0,
             WallDlSupport::HeightMidpoint => {
-                [ratios[lower], ratios[upper]] = midpoint()?;
+                [ratios[lower], ratios[upper]] = midpoint([lower, upper])?;
             }
         }
     }
     checked(ratios)
 }
 
-fn midpoint_ratios(w: &WallWeight) -> Result<[f64; 2], FloorDistributionError> {
-    let cut = (w.z_range_mm[0] + w.z_range_mm[1]) / 2.0;
+fn story_midpoint_mm(
+    model: &Model,
+    plate: &WallPlate,
+    indices: [usize; 2],
+) -> Result<f64, FloorDistributionError> {
+    let coords = plate
+        .boundary_coords(model)
+        .ok_or_else(|| FloorDistributionError::SelfWeight("壁版の境界が未設定です".into()))?;
+    let [low, high] = indices.map(|i| {
+        let z = coords[i][2];
+        model
+            .stories
+            .iter()
+            .find(|story| {
+                story
+                    .sl_mm()
+                    .is_some_and(|sl| (sl - z).abs() <= sepika_core::model::DIAPHRAGM_LEVEL_TOL_MM)
+            })
+            .and_then(|story| story.fl_mm())
+            .unwrap_or(z)
+    });
+    if !low.is_finite() || !high.is_finite() || low >= high {
+        return Err(FloorDistributionError::SelfWeight(format!(
+            "壁版 {}: 階高中央を決められません",
+            plate.id.0
+        )));
+    }
+    Ok((low + high) * 0.5)
+}
+
+fn midpoint_ratios(w: &WallWeight, cut: f64) -> Result<[f64; 2], FloorDistributionError> {
+    if w.partition_issue.is_none() {
+        if cut <= w.z_range_mm[0] {
+            return Ok([0., 1.]);
+        }
+        if cut >= w.z_range_mm[1] {
+            return Ok([1., 0.]);
+        }
+    }
     let a = w
         .band(w.z_range_mm[0] - 1.0, cut)
         .map_err(FloorDistributionError::SelfWeight)?
@@ -470,15 +554,15 @@ fn push_post_share(
     if hi - lo <= 1e-9 {
         return;
     }
-    let w = share.total / (hi - lo);
+    let [w1, w2] = share.intensities(hi - lo);
     let entry = out.posts.entry(key).or_insert_with(|| PostWallLoad {
         member_loads: Vec::new(),
     });
     entry.member_loads.push(MemberLoadKind::Distributed {
         a: lo,
         b: hi,
-        w1: w,
-        w2: w,
+        w1,
+        w2,
     });
 }
 
@@ -505,15 +589,36 @@ fn push_primary_share(model: &Model, loads: &mut Vec<BeamLoad>, share: &WallEdge
     if loaded_len <= 1e-9 || share.total.abs() <= 1e-9 {
         return;
     }
-    let w = share.total / loaded_len;
+    let [w_i, w_j] = share.intensities(loaded_len);
+    let (shape, cmq) = if w_i == w_j {
+        (LoadShape::Uniform { w: w_i }, fem_uniform(w_i, loaded_len))
+    } else {
+        let load = MemberLoadKind::Distributed {
+            a: 0.,
+            b: loaded_len,
+            w1: w_i,
+            w2: w_j,
+        };
+        let (c_i, c_j) = crate::floor::fixed_end_moments(&load, loaded_len);
+        let q_i = (2. * w_i + w_j) * loaded_len / 6. + (c_i + c_j) / loaded_len;
+        (
+            LoadShape::Linear { w_i, w_j },
+            crate::floor::Cmq {
+                c_i,
+                c_j,
+                q_i,
+                q_j: share.total - q_i,
+            },
+        )
+    };
     loads.push(BeamLoad {
         elem,
         target: LoadTarget::Span {
             nodes: [element.nodes[0], element.nodes[1]],
             t: share.span,
         },
-        shape: LoadShape::Uniform { w },
-        cmq: fem_uniform(w, loaded_len),
+        shape,
+        cmq,
     });
 }
 
@@ -613,12 +718,12 @@ fn accumulate_wall_and_secondary_with_basis(
             if hi - lo <= 1e-9 {
                 continue;
             }
-            let w = share.total / (hi - lo);
+            let [w1, w2] = share.intensities(hi - lo);
             let load = MemberLoadKind::Distributed {
                 a: lo,
                 b: hi,
-                w1: w,
-                w2: w,
+                w1,
+                w2,
             };
             let (ri, rj) = crate::floor::simple_reactions(&load, len)?;
             node_weight[element.nodes[0].index()] += ri;

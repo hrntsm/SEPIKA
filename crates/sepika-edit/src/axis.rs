@@ -21,7 +21,7 @@ pub struct ReplaceAxes {
 }
 
 impl EditCommand for ReplaceAxes {
-    fn affects_calculation(&self) -> bool {
+    fn affects_calculation(&self, _model: &sepika_core::model::Model) -> bool {
         false
     }
 
@@ -56,7 +56,7 @@ pub struct RenameAxis {
 }
 
 impl EditCommand for RenameAxis {
-    fn affects_calculation(&self) -> bool {
+    fn affects_calculation(&self, _model: &sepika_core::model::Model) -> bool {
         false
     }
 
@@ -92,7 +92,7 @@ pub struct RestoreAxisName {
 }
 
 impl EditCommand for RestoreAxisName {
-    fn affects_calculation(&self) -> bool {
+    fn affects_calculation(&self, _model: &sepika_core::model::Model) -> bool {
         false
     }
 

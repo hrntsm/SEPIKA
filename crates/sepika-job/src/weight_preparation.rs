@@ -5,14 +5,11 @@ use sepika_load::story_gen::StoryGenResult;
 
 /// 派生重量・自動荷重・表示名を除いた重量依存入力を返す。
 pub fn weight_input_key(model: &Model, mass_method: sepika_core::model::MassMethod) -> Vec<u8> {
-    let mut input = model.clone();
+    let mut input = model.calculation_model();
     input.seismic_weight_generation = None;
     input.damper_mass_generation = None;
     input.wall_weight_generation = None;
     input.generated_wall_origins.clear();
-    input.axes.clear();
-    input.vibration_cases.clear();
-    input.lumped_vibration_cases.clear();
     input.lumped_skeleton_intervals.clear();
     input.combinations.clear();
     input.mass_method = mass_method;
@@ -68,26 +65,14 @@ pub fn weight_input_key(model: &Model, mass_method: sepika_core::model::MassMeth
     for region in &mut input.floor_regions {
         region.name.clear();
         for member in &mut region.secondary_beams {
-            member.end_offsets_mm = [[0.0; 3]; 2];
-            member.display_local_axis = None;
             member.name.clear();
         }
     }
     for region in &mut input.wall_regions {
         region.name.clear();
         for member in &mut region.posts {
-            member.end_offsets_mm = [[0.0; 3]; 2];
-            member.display_local_axis = None;
             member.name.clear();
         }
-    }
-    for member in input
-        .unassigned_beams
-        .iter_mut()
-        .chain(&mut input.unassigned_posts)
-    {
-        member.end_offsets_mm = [[0.0; 3]; 2];
-        member.display_local_axis = None;
     }
     for member in input
         .unassigned_beams

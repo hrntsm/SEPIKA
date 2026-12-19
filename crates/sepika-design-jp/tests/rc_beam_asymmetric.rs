@@ -901,10 +901,17 @@ fn an_opposing_beam_separated_from_the_slab_cannot_define_t_section_width() {
                 .eq([[0.0, 2000.0, 0.0], [6500.0, 2000.0, 0.0]])
         })
         .unwrap();
-    let nominal_factor = stiffness_breakdown(&model, &model.elements[0])
-        .unwrap()
-        .slab;
-    assert!(nominal_factor > 1.0);
+    let slab_factor =
+        |m: &sepika_core::model::Model| stiffness_breakdown(m, &m.elements[0]).unwrap().slab;
+    assert_eq!(slab_factor(&model), 1.0);
+    model
+        .girder_slabs
+        .push(sepika_core::model::GirderSlabSetting {
+            elem: ElemId(0),
+            sides: Some(sepika_core::model::SlabAttachment::OneSide),
+            perimeter: Default::default(),
+        });
+    assert_eq!(slab_factor(&model), 1.5);
     assert!(rc_girder_gross_inertia(&model, &model.elements[0], 350.0, 600.0).is_ok());
     for (offset_mm, expected_reason) in [
         ([0.0, 0.0, -500.0], "対向梁と床板の天端"),
@@ -934,12 +941,7 @@ fn an_opposing_beam_separated_from_the_slab_cannot_define_t_section_width() {
                 Err(reason) if reason.contains("対向大梁の幅を確認できません")
             ));
         }
-        assert_eq!(
-            stiffness_breakdown(&model, &model.elements[0])
-                .unwrap()
-                .slab,
-            nominal_factor
-        );
+        assert_eq!(slab_factor(&model), 1.5);
     }
 }
 
