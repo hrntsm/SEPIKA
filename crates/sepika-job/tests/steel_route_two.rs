@@ -222,13 +222,47 @@ fn single_and_batch_route_two_keep_the_unamplified_negative_brace_response() {
 }
 
 #[test]
-fn opposite_seismic_directions_reverse_the_ordinary_brace_force() {
+fn negative_earthquake_reverses_the_brace_and_column_forces_but_keeps_gravity() {
     let model = braced_upper_story();
-    for sign in [-1.0, 1.0] {
-        let demand = steel_route_two_demand(&model, &combination(&model, sign)).unwrap();
-        assert_eq!(demand.stories[1].factor, 1.5);
-        assert!((axial(&demand.member_forces, 6) - sign * 1875.0).abs() < 1e-5);
+    let demand = steel_route_two_demand(&model, &combination(&model, -1.0)).unwrap();
+    assert_eq!(demand.stories[1].factor, 1.5);
+    assert!((axial(&demand.member_forces, 6) + 1875.0).abs() < 1e-5);
+    assert!((axial(&demand.member_forces, 1) - 650.0).abs() < 1e-5);
+    assert!((axial(&demand.column_transfer, 1) - 1025.0).abs() < 1e-5);
+}
+
+#[test]
+fn negative_earthquake_governs_the_left_column_base_by_axial_transfer() {
+    use sepika_design_jp::design_batch::batch_summary;
+    use sepika_job::member_design::{check_frames, DesignTargets, VerifiedFrame};
+    let mut model = braced_upper_story();
+    for column in &mut model.elements[..4] {
+        column.local_axis.ref_vector = [1.0, 0.0, 0.0];
     }
+    model.combinations = vec![combination(&model, -1.0)];
+    let batch = sepika_job::static_analysis::compute_static_all(model.clone()).unwrap();
+    let settings = sepika_job::AnalysisSettings {
+        steel_route_two: true,
+        ..Default::default()
+    };
+    let rows = check_frames(&model, &settings, DesignTargets::All, |_, _| {
+        Ok(VerifiedFrame {
+            selected: std::borrow::Cow::Owned(combined(&batch)),
+            cases: batch.cases.iter().map(|(id, case)| (*id, case)).collect(),
+        })
+    });
+    let (envelope, _) = batch_summary(&rows);
+    let maximum = envelope.position_maximum(ElemId(0), 0.0).unwrap();
+    let governing = maximum.governing.unwrap();
+    assert!(governing
+        .position
+        .unwrap()
+        .scope_description()
+        .unwrap()
+        .contains("軸力伝達"));
+    let section = governing.component.section.as_ref().unwrap();
+    assert!((section.forces[0].unwrap() + 750.0).abs() < 1e-5);
+    assert!((section.amplified_forces.unwrap()[0].unwrap() + 1125.0).abs() < 1e-5);
 }
 
 #[test]

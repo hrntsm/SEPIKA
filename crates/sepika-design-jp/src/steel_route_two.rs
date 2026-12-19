@@ -156,7 +156,7 @@ pub fn amplified_demand(
     if let Some(reason) = transfers.direction_issue {
         demand.direction_issue.get_or_insert(reason);
     }
-    for id in transfer_members {
+    for &(id, ref amplified) in &demand.member_forces {
         let Some(delta) = transfers.by_column.get(&id) else {
             continue;
         };
@@ -167,16 +167,10 @@ pub fn amplified_demand(
                 continue;
             }
         };
-        let Some(short) = demand.member_forces.iter().find(|(elem, _)| *elem == id) else {
-            continue;
-        };
-        let gravity = required_response(&gravity_index, id)?;
-        let seismic = required_response(&earthquake_index, id)?;
-        let mut force = short.1.clone();
-        for (((_, value), (_, gravity)), (_, seismic)) in
-            force.at.iter_mut().zip(&gravity.at).zip(&seismic.at)
-        {
-            value[0] = gravity[0] + seismic[0] + delta;
+        let total = required_response(&total_index, id)?;
+        let mut force = amplified.clone();
+        for ((_, value), (_, combined)) in force.at.iter_mut().zip(&total.at) {
+            value[0] = combined[0] + delta;
         }
         if force.at.iter().any(|(_, value)| !value[0].is_finite()) {
             demand
