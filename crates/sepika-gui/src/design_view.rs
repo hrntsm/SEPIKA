@@ -249,15 +249,18 @@ fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
     else {
         return;
     };
-    let (all, maxima) = sepika_app::app::design_batch::batch_summary(&bundle.design_rows);
+    let mut maxima = Vec::with_capacity(bundle.design_rows.len());
+    let (included, overall) =
+        sepika_app::app::design_batch::Envelope::batch_overview(&bundle.design_rows, |max| {
+            maxima.push(max)
+        });
     let mut select = None;
     let mut evidence = None;
     ui.strong(format!(
-        "全組合せの断面検定　対象 {} 組合せ　{}",
-        all.included,
-        all.overall.verdict()
+        "全組合せの断面検定　対象 {included} 組合せ　{}",
+        overall.verdict()
     ));
-    if let Some(g) = all.overall.governing {
+    if let Some(g) = overall.governing {
         ui.label(format!(
             "算定済み最大 {:.4}　{}　{}　{}",
             g.component.ratio,
@@ -318,6 +321,10 @@ fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
     ui.collapsing(
         "部材・位置別の最大検定比と支配組合せ",
         |ui| {
+            let all = bundle.envelope(
+                crate::app::CheckScope::All,
+                sepika_app::design::CheckRatioFilter::Max,
+            );
             let labels = crate::app::CheckPositionLabels::new(&app.session.state().model);
             for (target, max) in &all.targets {
                 let value = max

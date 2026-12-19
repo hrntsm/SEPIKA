@@ -389,9 +389,11 @@ impl App {
         self.record_design_input();
         if batch {
             let bundle = self.core.scoped.results.as_ref().unwrap();
-            let env = bundle.envelope(CheckScope::All, sepika_design_jp::CheckRatioFilter::Max);
-            let value = env
-                .overall
+            let (included, overall) = sepika_design_jp::design_batch::Envelope::batch_overview(
+                &bundle.design_rows,
+                |_| {},
+            );
+            let value = overall
                 .governing
                 .map(|g| {
                     format!(
@@ -404,9 +406,8 @@ impl App {
                 })
                 .unwrap_or_default();
             self.report_info(format!(
-                "主架構の断面検定　対象 {} 組合せ　{}{value}",
-                env.included,
-                env.overall.verdict()
+                "主架構の断面検定　対象 {included} 組合せ　{}{value}",
+                overall.verdict()
             ));
         }
         if !support_errors.is_empty() {

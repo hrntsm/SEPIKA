@@ -237,7 +237,7 @@ impl<'a> Envelope<'a> {
         summary
     }
 
-    fn add(
+    fn add<const DETAILS: bool>(
         &mut self,
         index: Option<usize>,
         target: CheckTarget,
@@ -262,21 +262,23 @@ impl<'a> Envelope<'a> {
             }),
         };
         if let (CheckTarget::Member(id), Some(p)) = (target, position) {
-            if (0.0..=1.0).contains(&p.xi) {
+            if !(0.0..=1.0).contains(&p.xi) {
+                row = Maximum {
+                    incomplete: true,
+                    governing: None,
+                };
+            } else if DETAILS {
                 self.positions
                     .entry(id)
                     .or_default()
                     .entry(p.xi.abs().to_bits())
                     .or_default()
                     .include(row);
-            } else {
-                row = Maximum {
-                    incomplete: true,
-                    governing: None,
-                };
             }
         }
-        self.targets.entry(target).or_default().include(row);
+        if DETAILS {
+            self.targets.entry(target).or_default().include(row);
+        }
         self.overall.include(row);
     }
 }
@@ -301,19 +303,19 @@ pub fn envelope(
     scope: CheckScope,
     filter: CheckRatioFilter,
 ) -> Envelope<'_> {
-    aggregate(rows, batch, scope, filter, |_| {})
+    aggregate::<true>(rows, batch, scope, filter, |_| {})
 }
 
 /// 登録順に各組合せの最大と全体の包絡を同時に求める。表示専用の行は空欄。
 pub fn batch_summary(rows: &[DesignCheck]) -> (Envelope<'_>, Vec<Maximum<'_>>) {
     let mut maxima = Vec::with_capacity(rows.len());
-    let all = aggregate(rows, true, CheckScope::All, CheckRatioFilter::Max, |max| {
+    let all = aggregate::<true>(rows, true, CheckScope::All, CheckRatioFilter::Max, |max| {
         maxima.push(max)
     });
     (all, maxima)
 }
 
-fn aggregate<'a>(
+fn aggregate<'a, const DETAILS: bool>(
     rows: &'a [DesignCheck],
     batch: bool,
     scope: CheckScope,
@@ -335,7 +337,7 @@ fn aggregate<'a>(
             }
         }
         if let Some(frame) = row.checks() {
-            result.include_frame(batch.then_some(i), frame, filter);
+            result.include_frame::<DETAILS>(batch.then_some(i), frame, filter);
         }
         let maximum = std::mem::replace(&mut result.overall, previous);
         visit(maximum);
@@ -355,6 +357,15 @@ fn aggregate<'a>(
 }
 
 impl<'a> Envelope<'a> {
+    /// 全組合せの対象件数と最大を求め、登録順に行の最大を渡す。表示専用の行は空欄。
+    pub fn batch_overview(
+        rows: &'a [DesignCheck],
+        visit: impl FnMut(Maximum<'a>),
+    ) -> (usize, Maximum<'a>) {
+        let all = aggregate::<false>(rows, true, CheckScope::All, CheckRatioFilter::Max, visit);
+        (all.included, all.overall)
+    }
+
     /// 部材内の材軸位置に対応する包絡値。正負のゼロは同じ位置とする。
     pub fn position_maximum(&self, elem: ElemId, xi: f64) -> Option<&Maximum<'a>> {
         self.positions.get(&elem)?.get(&xi.abs().to_bits())
@@ -362,11 +373,11 @@ impl<'a> Envelope<'a> {
 
     pub fn for_frame(frame: &'a FrameChecks, filter: CheckRatioFilter) -> Self {
         let mut result = Self::default();
-        result.include_frame(None, frame, filter);
+        result.include_frame::<true>(None, frame, filter);
         result
     }
 
-    fn include_frame(
+    fn include_frame<const DETAILS: bool>(
         &mut self,
         index: Option<usize>,
         frame: &'a FrameChecks,
@@ -375,22 +386,26 @@ impl<'a> Envelope<'a> {
         for m in &frame.member_checks {
             let target = CheckTarget::Member(m.elem);
             if m.positions.is_empty() {
-                self.targets.entry(target).or_default().incomplete = true;
+                if DETAILS {
+                    self.targets.entry(target).or_default().incomplete = true;
+                }
                 self.overall.incomplete = true;
             }
             for p in &m.positions {
-                if p.outcome.rc_column_slenderness_reason().is_some() {
+                if DETAILS && p.outcome.rc_column_slenderness_reason().is_some() {
                     self.slenderness_unchecked.insert(m.elem);
                 }
-                self.add(index, target, Some(p), &p.outcome, filter);
+                self.add::<DETAILS>(index, target, Some(p), &p.outcome, filter);
             }
         }
         for j in &frame.joint_checks {
             let target = CheckTarget::Joint(j.node);
             if j.is_assessment() {
-                self.add(index, target, None, &j.outcome, filter);
+                self.add::<DETAILS>(index, target, None, &j.outcome, filter);
             } else if j.is_reference() {
-                self.targets.entry(target).or_default().incomplete = true;
+                if DETAILS {
+                    self.targets.entry(target).or_default().incomplete = true;
+                }
                 self.overall.incomplete = true;
             }
         }
@@ -399,7 +414,7 @@ impl<'a> Envelope<'a> {
                 && wall.skip_kind != Some(WallSkipKind::NotApplicable)
                 && wall.kind != WallCheckKind::ReferenceSkeleton
             {
-                self.add(
+                self.add::<DETAILS>(
                     index,
                     CheckTarget::Wall(wall.plate, wall.elem, wall.node, wall.kind),
                     None,
@@ -426,7 +441,7 @@ impl<'a> Envelope<'a> {
 pub fn governing_column_assumption(positions: &[PositionCheck]) -> Option<&'static str> {
     let mut result = Envelope::default();
     for p in positions {
-        result.add(
+        result.add::<false>(
             None,
             CheckTarget::Member(ElemId(0)),
             Some(p),

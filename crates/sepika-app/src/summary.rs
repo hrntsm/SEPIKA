@@ -230,6 +230,11 @@ fn batch_report(out: &mut String, results: &ResultsBundle, model: &sepika_core::
         "\n[断面検定対象組合せ]\n登録順,名称,期間,判定,算定済み最大,荷重ケースID×実効係数,理由\n",
     );
     let (all, maxima) = sepika_design_jp::design_batch::batch_summary(&results.design_rows);
+    let names: Vec<_> = model
+        .combinations
+        .iter()
+        .map(|combo| crate::app::combination_label(model, combo))
+        .collect();
     for (i, row) in results.design_rows.iter().enumerate() {
         let (verdict, reason) = match &row.status {
             CheckStatus::DisplayOnly => ("表示専用", ""),
@@ -252,10 +257,7 @@ fn batch_report(out: &mut String, results: &ResultsBundle, model: &sepika_core::
             out,
             "{},{},{},{},{},{},{}",
             i + 1,
-            csv_cell(&crate::app::combination_label(
-                model,
-                &model.combinations[i]
-            )),
+            csv_cell(&names[i]),
             term,
             if verdict.is_empty() {
                 max.verdict()
@@ -270,17 +272,10 @@ fn batch_report(out: &mut String, results: &ResultsBundle, model: &sepika_core::
         .unwrap();
     }
     out.push_str("\n[全組合せの最大検定比]\n集約範囲,対象,位置ξ,検定項目,算定済み最大,判定,採用組合せ,計算根拠\n");
-    for (env, name) in [
-        (all, "全組合せ"),
-        (
-            results.envelope(CheckScope::Long, CheckRatioFilter::Max),
-            "長期",
-        ),
-        (
-            results.envelope(CheckScope::Short, CheckRatioFilter::Max),
-            "短期",
-        ),
-    ] {
+    let periods = [(CheckScope::Long, "長期"), (CheckScope::Short, "短期")]
+        .into_iter()
+        .map(|(scope, name)| (results.envelope(scope, CheckRatioFilter::Max), name));
+    for (env, name) in std::iter::once((all, "全組合せ")).chain(periods) {
         let mut write = |label: &str, max: &crate::app::design_batch::Maximum| {
             if let Some(g) = max.governing {
                 writeln!(
@@ -291,7 +286,7 @@ fn batch_report(out: &mut String, results: &ResultsBundle, model: &sepika_core::
                     g.component.kind.label(),
                     g.component.ratio,
                     max.verdict(),
-                    csv_cell(results.check_name(g.index)),
+                    csv_cell(g.index.map_or("", |i| names[i].as_ref())),
                     csv_cell(&g.component.detail)
                 )
                 .unwrap();
@@ -570,17 +565,15 @@ pub fn build_report_csv(app: &App) -> String {
             }
             None => ("未選択", String::new(), ""),
         };
-        let state = match detail {
-            Some(StaticKey::Combo(index)) => results
-                .combos
-                .get(index)
-                .ok_or_else(|| "組合せがありません".to_string())
-                .and_then(|(_, c)| {
-                    sepika_job::member_design::DesignLoad::Combination(c.id).state(model)
-                }),
-            Some(StaticKey::Case(case)) => case.design_load().state(model),
-            None => Err("未選択".into()),
-        };
+        let state = results
+            .row_index()
+            .and_then(|i| results.design_rows.get(i))
+            .filter(|_| detail.is_some())
+            .ok_or_else(|| "未選択".to_string())
+            .and_then(|row| match row.state {
+                Some(state) if design_available => Ok(state),
+                _ => row.source.state(model),
+            });
         let (duration, action, diagnostic) = match &state {
             Ok(state) => (
                 match state.duration {

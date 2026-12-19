@@ -351,27 +351,6 @@ pub(super) fn draw_check_ratio_with_view<'a>(
     let label_all = view.check_ratio_label_all;
 
     let labels = crate::app::CheckPositionLabels::new(&app.session.state().model);
-    let mut elem_ratios = HashMap::new();
-    let mut node_ratios = HashMap::new();
-    let mut incomplete_nodes = std::collections::HashSet::new();
-    for (&target, max) in &envelope.targets {
-        match target {
-            CheckTarget::Member(id) => {
-                if let Some(pair) = max.displayed() {
-                    elem_ratios.insert(id, pair);
-                }
-            }
-            CheckTarget::Joint(id) => {
-                if max.incomplete {
-                    incomplete_nodes.insert(id);
-                }
-                if let Some(pair) = max.displayed() {
-                    node_ratios.insert(id, pair);
-                }
-            }
-            _ => {}
-        }
-    }
     for elem in &model.elements {
         if !frame_filter.shows(elem.id) {
             continue;
@@ -380,7 +359,7 @@ pub(super) fn draw_check_ratio_with_view<'a>(
             continue;
         };
         let incomplete = maximum.incomplete;
-        let Some(&(ratio, ok)) = elem_ratios.get(&elem.id) else {
+        let Some((ratio, ok)) = maximum.displayed() else {
             if incomplete && elem.nodes.len() == 2 {
                 if let Some([p0, p1]) = super::primary_screen_ends(model, elem, pts, proj) {
                     painter.line_segment([p0, p1], egui::Stroke::new(4.0_f32, theme::GRAY_600));
@@ -501,7 +480,11 @@ pub(super) fn draw_check_ratio_with_view<'a>(
         if idx >= pts.len() || !frame_filter.shows_node(idx) {
             continue;
         }
-        if incomplete_nodes.contains(&node.id) {
+        let Some(maximum) = envelope.targets.get(&CheckTarget::Joint(node.id)) else {
+            continue;
+        };
+        let displayed = maximum.displayed();
+        if maximum.incomplete {
             let p = pts[idx];
             let r = NODE_MARKER_RADIUS;
             let diamond = vec![
@@ -510,10 +493,7 @@ pub(super) fn draw_check_ratio_with_view<'a>(
                 egui::pos2(p.x, p.y + r),
                 egui::pos2(p.x - r, p.y),
             ];
-            let known_ng = node_ratios
-                .get(&node.id)
-                .filter(|(_, ok)| !ok)
-                .map(|(ratio, _)| *ratio);
+            let known_ng = displayed.map(|(ratio, _)| ratio);
             painter.add(egui::Shape::convex_polygon(
                 diamond,
                 known_ng.map_or(theme::GRAY_600, theme::check_ratio_color),
@@ -531,7 +511,7 @@ pub(super) fn draw_check_ratio_with_view<'a>(
             );
             continue;
         }
-        let Some(&(ratio, ok)) = node_ratios.get(&node.id) else {
+        let Some((ratio, ok)) = displayed else {
             continue;
         };
         let p = pts[idx];
@@ -3003,10 +2983,12 @@ mod incomplete_evidence_tests {
                     })
                     .collect();
                 assert!(labels.iter().any(|l| l.contains("未検定")), "{labels:?}");
-                assert!(labels.iter().any(|l| l.contains("未算定")), "{labels:?}");
-                if first == Some(1.2) {
-                    assert!(labels.iter().any(|l| l.contains("1.20 NG")), "{labels:?}");
-                }
+                let joint_label = if first == Some(1.2) {
+                    "1.20 NG（未算定あり）"
+                } else {
+                    "未算定"
+                };
+                assert!(labels.contains(&joint_label), "{labels:?}");
                 assert!(!labels.iter().any(|l| l.contains("0.60")), "{labels:?}");
                 assert_eq!(
                     before,

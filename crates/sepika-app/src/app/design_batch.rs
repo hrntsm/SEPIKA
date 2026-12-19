@@ -311,6 +311,20 @@ mod tests {
                 .verdict(),
             "NG"
         );
+        bundle.design_rows.push(DesignCheck {
+            source: DesignLoad::Combination(sepika_core::ids::LoadCombinationId(4)),
+            state: None,
+            status: CheckStatus::DisplayOnly,
+        });
+        let mut verdicts = Vec::new();
+        let (included, overall) = Envelope::batch_overview(&bundle.design_rows, |max| {
+            verdicts.push(max.verdict());
+        });
+        assert_eq!(included, 4);
+        assert_eq!(verdicts, ["OK", "OK", "NG", "未検定", "対象外"]);
+        assert_eq!(overall.displayed(), Some((1.02, false)));
+        assert_eq!(overall.verdict(), "NG（未検定あり）");
+        assert_eq!(overall.governing.unwrap().index, Some(2));
     }
 
     #[test]
@@ -540,8 +554,15 @@ mod tests {
         for _ in 0..200 {
             std::hint::black_box(batch_summary(&b.design_rows));
         }
+        let batch = start.elapsed();
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            let mut maxima = Vec::with_capacity(b.design_rows.len());
+            let overview = Envelope::batch_overview(&b.design_rows, |max| maxima.push(max));
+            std::hint::black_box((overview, maxima));
+        }
         eprintln!(
-            "separate={separate:?} batch={:?} design={} source={}",
+            "separate={separate:?} batch={batch:?} overview={:?} design={} source={}",
             start.elapsed(),
             b.unique_input(&ResultInputKey::Design).unwrap().len(),
             b.unique_input(&ResultInputKey::Combo(app.core.model.combinations[0].id))
@@ -669,6 +690,16 @@ mod tests {
         assert!(app.select_displayed_result(StaticKey::Combo(2)));
         let csv = crate::summary::build_report_csv(&app);
         assert!(csv.contains("[全組合せの最大検定比]") && csv.contains("表示専用"));
+        let overall: Vec<_> = csv
+            .lines()
+            .filter_map(|line| line.split_once(",\"主架構全体\","))
+            .collect();
+        assert_eq!(
+            overall.iter().map(|(scope, _)| *scope).collect::<Vec<_>>(),
+            ["全組合せ", "長期", "短期"]
+        );
+        assert!(overall[1].1.contains(",\"長期\","));
+        assert!(overall[2].1.contains(",\"正\",") || overall[2].1.contains(",\"負\","));
         let path =
             std::env::temp_dir().join(format!("sepika-batch-{}.ovika", uuid::Uuid::new_v4()));
         app.save_project_to(path.clone());
