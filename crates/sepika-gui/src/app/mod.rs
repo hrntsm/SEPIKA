@@ -1,12 +1,12 @@
-use sepika_core::ids::{
+use sepika_app::analysis::{AiMode, SeismicDir};
+use sepika_app::ids::{
     ElemId, LoadCaseId, LumpedVibrationCaseId, MaterialId, NodeId, SectionId, VibrationCaseId,
 };
 #[cfg(test)]
 use sepika_design_jp::LoadTerm;
-use sepika_solver::statics::analysis::{AiMode, SeismicDir};
 
 use sepika_app::app::App as Session;
-pub use sepika_app::app::*;
+pub(crate) use sepika_app::app::*;
 
 /// 工程タブ。進行ロックしない。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -128,17 +128,17 @@ pub struct Navigator {
 /// 3D ビューでクリックした割当領域（床板・壁版の割当ダイアログの対象）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegionAssignTarget {
-    Floor(sepika_core::ids::FloorPlateAssignmentRegionId),
-    Wall(sepika_core::ids::WallPlateAssignmentRegionId),
+    Floor(sepika_app::ids::FloorPlateAssignmentRegionId),
+    Wall(sepika_app::ids::WallPlateAssignmentRegionId),
 }
 
 /// 3D で二次部材の配置作業範囲として選んだ親領域。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkScope {
     /// 床領域（小梁の作業範囲）。
-    Floor(sepika_core::ids::FloorRegionId),
+    Floor(sepika_app::ids::FloorRegionId),
     /// 壁領域（間柱の作業範囲）。
-    Wall(sepika_core::ids::WallRegionId),
+    Wall(sepika_app::ids::WallRegionId),
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -154,7 +154,7 @@ pub enum GeometrySelection {
         active: Option<ElemId>,
     },
     SecondaryMember {
-        id: sepika_core::ids::SecondaryMemberId,
+        id: sepika_app::ids::SecondaryMemberId,
     },
 }
 
@@ -187,7 +187,7 @@ impl GeometrySelection {
         }
     }
 
-    pub fn active_secondary_member(&self) -> Option<sepika_core::ids::SecondaryMemberId> {
+    pub fn active_secondary_member(&self) -> Option<sepika_app::ids::SecondaryMemberId> {
         match self {
             Self::SecondaryMember { id } => Some(*id),
             _ => None,
@@ -340,7 +340,7 @@ pub struct UiModelScoped {
     pub mn_view: crate::mn_view::MnViewState,
     /// ヒンジ図でクリック選択された部材（ヒンジ詳細ウィンドウの表示対象。
     /// `None` はウィンドウ非表示）。
-    pub hinge_detail_elem: Option<sepika_core::ids::ElemId>,
+    pub hinge_detail_elem: Option<sepika_app::ids::ElemId>,
     /// ヒンジ詳細ウィンドウの表示ビューキャッシュ（断面のファイバー分割・曲面構築は
     /// 数十msかかりうるため、選択部材・表示ステップ・モデル編集のフィンガープリントが
     /// 一致する限り `HingeView` を再生成しない）。
@@ -348,12 +348,12 @@ pub struct UiModelScoped {
     pub hinge_detail_source: Option<(usize, SeismicDir)>,
     /// 時刻歴モードでクリック選択された部材（履歴・検定ウィンドウの表示対象。
     /// `None` はウィンドウ非表示）。
-    pub th_detail_elem: Option<sepika_core::ids::ElemId>,
+    pub th_detail_elem: Option<sepika_app::ids::ElemId>,
     /// 時刻歴詳細ウィンドウの零長の節点ばねN-δ ループで選択中の成分
     /// （中-2）。`(部材, 成分)` を保持し、`th_detail_elem` と部材が一致しない場合は
     /// 既定の軸方向へ戻す。`None` は未選択。
     pub th_detail_axial_component: Option<(
-        sepika_core::ids::ElemId,
+        sepika_app::ids::ElemId,
         crate::viewer::th_detail::AxialComponent,
     )>,
     /// 断面作成画面の編集中の入力。
@@ -394,7 +394,7 @@ pub struct UiModelScoped {
     /// ビューアの間柱配置モード（ON 中は壁領域を選び、支持部材を 2 点クリック）
     pub post_place_mode: bool,
     /// 配置モードで 1 点目に選んだ支持部材アンカー（2 点目で配置してリセット）
-    pub member_place_first: Option<sepika_core::model::SecondaryMemberAnchor>,
+    pub member_place_first: Option<sepika_app::model::SecondaryMemberAnchor>,
     /// 階の追加フォームの入力 `(階名, 階レベル [mm])`。
     pub new_story_draft: (String, f64, f64),
     /// 階への複製ダイアログ（`① 準備計算 > 階の定義 > ⧉`）の入力状態。
@@ -408,7 +408,7 @@ pub struct UiModelScoped {
     /// 限定する。同一フレームで複数セルの編集が確定した場合も、このキューへ
     /// 残し、以降のフレームで 1 コマンドずつ確実に適用する（破棄しない）。
     /// 新規作成・読込時は `reset_gui_state` で空にする（永続化しない）。
-    pub pending_story_cmds: std::collections::VecDeque<Box<dyn sepika_edit::EditCommand>>,
+    pub pending_story_cmds: std::collections::VecDeque<Box<dyn sepika_app::edit::EditCommand>>,
     /// モデルタブ「壁版」フォームのドラフト状態
     pub wall_plate_draft: crate::tables::wall_plates::WallPlateDraft,
     /// モデルタブ「通り芯」の通り名編集のドラフト状態
@@ -508,7 +508,7 @@ pub struct UiViewState {
     /// 時刻歴詳細ウィンドウの梁・柱ループで表示する曲げ軸（true=強軸Mz／false=弱軸My）。
     pub th_detail_axis_z: bool,
     /// 時刻歴グラフの表示項目選択
-    pub time_history_source: sepika_solver::dynamic::timehistory::HistoryChannel,
+    pub time_history_source: sepika_app::analysis::HistoryChannel,
     /// 時刻歴結果タブの表示モード（時刻歴波形／層応答分布）
     pub time_history_view_mode: crate::time_history_view::TimeHistoryViewMode,
     /// 層応答分布グラフの表示項目選択
@@ -541,7 +541,7 @@ impl Default for UiViewState {
             design_view: DesignView::default(),
             hinge_mn_camera: crate::viewer::CameraState::default(),
             th_detail_axis_z: true,
-            time_history_source: sepika_solver::dynamic::timehistory::HistoryChannel::NodeDisp,
+            time_history_source: sepika_app::analysis::HistoryChannel::NodeDisp,
             time_history_view_mode: crate::time_history_view::TimeHistoryViewMode::default(),
             story_response_kind: crate::story_response::StoryResponseKind::default(),
             story_response_dir: crate::story_response::StoryRespDir::default(),
@@ -636,7 +636,7 @@ impl App {
     fn file_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("ファイル", |ui| {
             if ui.button("📄 新規").clicked() {
-                self.load_model(sepika_core::model::Model::with_default_load_cases());
+                self.load_model(sepika_app::model::Model::with_default_load_cases());
                 ui.close();
             }
             if ui.button("📐 新規（架構ウィザード）…").clicked() {
@@ -706,7 +706,7 @@ impl App {
             self.open_search(ui);
         }
         if self.ui.scoped.search.open {
-            if self.session.core.scoped.job.is_some() {
+            if self.session.state().scoped.job.is_some() {
                 self.poll_job();
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(100));
@@ -716,7 +716,7 @@ impl App {
         }
         self.ui.view.workspace.compact = ui.max_rect().width() < 1100.0;
         self.apply_pending_story_command();
-        if self.session.core.scoped.job.is_some() {
+        if self.session.state().scoped.job.is_some() {
             self.poll_job();
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
@@ -741,7 +741,7 @@ impl App {
         self.reference_snapshot_window(ui.ctx());
         self.result_evidence_window(ui.ctx());
 
-        if self.session.core.scoped.pending_save_recording.is_some() {
+        if self.session.state().scoped.pending_save_recording.is_some() {
             let mut choice: Option<bool> = None;
             let mut do_cancel = false;
             let mut open = true;
@@ -752,7 +752,7 @@ impl App {
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .open(&mut open)
                 .show(ui.ctx(), |ui| {
-                    if let Some((_, size_mb)) = &self.session.core.scoped.pending_save_recording {
+                    if let Some((_, size_mb)) = &self.session.state().scoped.pending_save_recording {
                         ui.label(format!(
                             "解析結果のサイズが約 {} MB あります（時刻歴の詳細記録を含む）。",
                             size_mb
@@ -823,11 +823,17 @@ impl App {
             }
         }
 
-        if self.session.core.scoped.pending_plate_loss_edit.is_some() {
+        if self
+            .session
+            .state()
+            .scoped
+            .pending_plate_loss_edit
+            .is_some()
+        {
             let mut choice = None;
             let window = egui::Window::new("境界変更で旧版を取り除きます")
                 .collapsible(false).resizable(true).show(ui.ctx(), |ui| {
-                    if let Some((_, message, _)) = &self.session.core.scoped.pending_plate_loss_edit {
+                    if let Some((_, message, _)) = &self.session.state().scoped.pending_plate_loss_edit {
                         ui.label(message);
                     }
                     ui.label("旧版を除去して新領域を未設定にします。1 Undo で全 ID・割当・版・入力荷重を復元できます。確認待ちの間はモデル・履歴を更新しません。");
@@ -844,8 +850,8 @@ impl App {
             }
         }
 
-        if self.session.core.scoped.pending_unset_analysis.is_some() {
-            let (floors, walls) = self.session.core.model.unset_plate_assignment_regions();
+        if self.session.state().scoped.pending_unset_analysis.is_some() {
+            let (floors, walls) = self.session.state().model.unset_plate_assignment_regions();
             let mut do_confirm = false;
             let mut do_cancel = false;
             let mut open = true;
@@ -926,7 +932,7 @@ impl App {
                         let selected = self.ui.view.active_tab == *tab;
                         let stale_marker = match *tab {
                             Tab::Results | Tab::Design
-                                if self.session.core.scoped.staleness.results_stale =>
+                                if self.session.state().scoped.staleness.results_stale =>
                             {
                                 "⚠"
                             }
@@ -938,8 +944,8 @@ impl App {
                         }
                     }
                     ui.separator();
-                    let can_undo = self.session.core.scoped.undo.can_undo();
-                    let can_redo = self.session.core.scoped.undo.can_redo();
+                    let can_undo = self.session.state().scoped.undo.can_undo();
+                    let can_redo = self.session.state().scoped.undo.can_redo();
                     if ui
                         .add_enabled(can_undo, egui::Button::new("↶ Undo"))
                         .clicked()
@@ -1053,7 +1059,7 @@ impl App {
                 .show_inside(ui, |ui| {
                     ui.set_min_height(ui.available_height());
                     ui.horizontal(|ui| {
-                        let log_label = format!("ログ ({})", self.session.core.log.entries.len());
+                        let log_label = format!("ログ ({})", self.session.state().log.entries.len());
                         if ui
                             .selectable_label(self.ui.view.bottom_tab == BottomTab::Log, log_label)
                             .clicked()
@@ -1072,7 +1078,7 @@ impl App {
                         {
                             self.ui.view.bottom_tab = BottomTab::Loads;
                         }
-                        let prep_label = if self.session.core.scoped.staleness.preparation_stale {
+                        let prep_label = if self.session.state().scoped.staleness.preparation_stale {
                             "準備計算 *"
                         } else {
                             "準備計算"
@@ -1087,7 +1093,7 @@ impl App {
                             self.ui.view.bottom_tab = BottomTab::Preparation;
                         }
                         let (diag_errors, diag_warnings) = self.diagnostics_counts();
-                        let diag_label = if !self.session.core.scoped.staleness.diagnostics_stale
+                        let diag_label = if !self.session.state().scoped.staleness.diagnostics_stale
                             && (diag_errors > 0 || diag_warnings > 0)
                         {
                             format!("診断 (E{}/W{})", diag_errors, diag_warnings)
@@ -1121,13 +1127,13 @@ impl App {
                     });
                     ui.separator();
                     if self.ui.view.bottom_tab == BottomTab::Diagnostics
-                        && self.session.core.scoped.staleness.diagnostics_stale
+                        && self.session.state().scoped.staleness.diagnostics_stale
                     {
                         self.session.run_diagnostics();
                     }
                     match self.ui.view.bottom_tab {
                         BottomTab::Log => {
-                            show_log(&self.session.core.log, ui);
+                            show_log(&self.session.state().log, ui);
                         }
                         BottomTab::Model => {
                             if self.table_in_workspace(workspace::Content::Model) {
@@ -1167,7 +1173,7 @@ impl App {
                                 ui.label("「断面」で断面形状・材料の割当・配筋を、「材料」で材料区分・Fc・Fy を変更します。");
                                 ui.label("荷重ケースは下部の「荷重」で作成します。階の生成と地震力の再計算は、右側の「① 準備計算」で「準備計算 実行」を選びます。");
                             });
-                            if self.session.core.scoped.diagnostics.is_empty() {
+                            if self.session.state().scoped.diagnostics.is_empty() {
                                 ui.colored_label(
                                     crate::theme::GOOD_GREEN,
                                     "問題は見つかりませんでした",
@@ -1177,9 +1183,9 @@ impl App {
                                     .id_salt("bottom_diag")
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
-                                        for i in 0..self.core.scoped.diagnostics.len() {
+                                        for i in 0..self.state().scoped.diagnostics.len() {
                                             let (color, icon, message, target) = {
-                                                let d = &self.session.core.scoped.diagnostics[i];
+                                                let d = &self.session.state().scoped.diagnostics[i];
                                                 let color = match d.severity {
                                                     DiagSeverity::Error => crate::theme::ERROR_RED,
                                                     DiagSeverity::Warning => {
@@ -1235,21 +1241,18 @@ impl App {
 ///
 /// 判定は断面と材料から `sepika_core::structure_kind` が行う。断面形状は
 /// 見た目であって力学的な性質ではないため、材料の区分を主体に判定する。
-fn elem_is_steel(
-    elem: &sepika_core::model::ElementData,
-    model: &sepika_core::model::Model,
-) -> bool {
-    sepika_core::structure_kind::member_structure_kind(model, elem).is_steel_like()
+fn elem_is_steel(elem: &sepika_app::model::ElementData, model: &sepika_app::model::Model) -> bool {
+    sepika_app::geometry::member_structure_kind(model, elem).is_steel_like()
 }
 
 /// ナビゲータの部材グループ（鋼材部材, RC部材）へ振り分けた要素 ID。
 ///
-/// 対象は材料を持つ要素（[`sepika_core::model::ElementKind::requires_section_and_material`]）
+/// 対象は材料を持つ要素（[`sepika_app::model::ElementKind::requires_section_and_material`]）
 /// に限る。仕口パネル・節点バネ・制振ダンパーは材料を持たないのが正常で、
 /// 材種で分けようがない。特に仕口パネルは準備計算が接合部ごとに自動生成するため、
 /// 除外しないと「鋼系でないもの」＝RC 部材へ生成数だけ流れ込み、純 S 造の建物でも
 /// RC 部材が多数あるように見えてしまう。
-fn member_material_groups(model: &sepika_core::model::Model) -> (Vec<ElemId>, Vec<ElemId>) {
+fn member_material_groups(model: &sepika_app::model::Model) -> (Vec<ElemId>, Vec<ElemId>) {
     let mut steel = Vec::new();
     let mut rc = Vec::new();
     for e in model

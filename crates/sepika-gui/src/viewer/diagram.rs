@@ -42,7 +42,7 @@
 //! 断面力のサンプル位置は危険断面（節点芯・柱フェース・部材中央 ほか）の数点
 //! しかないため、そのまま直線で結ぶと等分布荷重の放物線が失われる。M 図だけは
 //! せん断を勾配とする 3 次エルミート補間で区間内を稠密化する（Mz は `dMz/dx = Qy`、
-//! My は張り出し値 `−My` に対して `d(−My)/dx = Qz`。[`moment_curve_samples`]）。
+//! My は張り出し値 `−My` に対して `d(−My)/dx = Qz`。[`ForceComponent::trace`]）。
 
 use crate::app::App;
 use crate::theme;
@@ -52,10 +52,11 @@ use super::{
     scene::{diagram_offset_dir, in_plane_offset_dir},
     ForceComponent, ForceComponents, Projector,
 };
-use sepika_core::geom::vec3::{self, dist as member_len3};
-use sepika_core::model::{ElementData, ElementKind, Model};
-use sepika_element::frame::moment_curve::moment_curve_samples;
-use sepika_element::wall::wall_element::wall_element_geometry;
+use sepika_app::diagram_view::{force_peaks, wall_force_axis, ForceTrace};
+use sepika_app::geometry::vec3::dist as member_len3;
+use sepika_app::model::{ElementKind, Model};
+#[cfg(test)]
+use sepika_core::geom::vec3;
 
 /// 張り出しピークがこの px 未満の図形は描かない。60px 正規化に対して値が
 /// 相対的に極小の部材（ほぼ潰れた図形）は、輪郭の折り返し点で epaint のマイター
@@ -70,9 +71,6 @@ pub(super) const MIN_SEGMENT_PX: f32 = 0.25;
 
 /// コンター表示時、各サンプル区間を細分する分割数（滑らかな色階調のため）。
 const CONTOUR_SUBDIV: usize = 8;
-
-/// M 図の曲線補間で 1 サンプル区間を分割する点数（[`moment_curve_samples`]）。
-const MOMENT_CURVE_DIV: usize = 8;
 
 /// `(xi, val)` を xi 昇順に並べ、隣接線形区間を `subdiv.max(1)` 等分した片側符号の凸領域を返す。
 /// 符号反転は線形ゼロ交差で分け、全ゼロ・ゼロ長区間は除く。
@@ -224,50 +222,6 @@ fn display_scales_for_selection(maxes: &[f64; 6], components: ForceComponents) -
     scales
 }
 
-/// 壁エレメントの応力図用材軸（壁柱）。
-struct WallForceAxis {
-    bottom_center: [f64; 3],
-    top_center: [f64; 3],
-    ex_bottom: [f64; 3],
-    /// 未変形の壁高（ξ 正規化の材長）。
-    model_height: f64,
-}
-
-/// 壁エレメントの応力図用材軸（壁柱）。上下辺中点を結び、局所 x は下辺方向。
-///
-/// 変形重ね時は四隅節点の変形後座標から中点・下辺方向を再算定する。内力の
-/// 材長（ξ 正規化の分母）は未変形の [`wall_element_geometry`] の h を使う。
-fn wall_force_axis(
-    elem: &ElementData,
-    model: &Model,
-    coords3: &[[f64; 3]],
-) -> Option<WallForceAxis> {
-    let geom = wall_element_geometry(elem, model)?;
-    let b0 = geom.bottom[0].index();
-    let b1 = geom.bottom[1].index();
-    let t0 = geom.top[0].index();
-    let t1 = geom.top[1].index();
-    if [b0, b1, t0, t1].iter().any(|&i| i >= coords3.len()) {
-        return None;
-    }
-    let pa = coords3[b0];
-    let pb = coords3[b1];
-    let pta = coords3[t0];
-    let ptb = coords3[t1];
-    let bc = vec3::midpoint(pa, pb);
-    let tc = vec3::midpoint(pta, ptb);
-    if member_len3(bc, tc) < 1e-9 {
-        return None;
-    }
-    let ex = vec3::unit_from(pa, pb).unwrap_or(geom.ex_bottom);
-    Some(WallForceAxis {
-        bottom_center: bc,
-        top_center: tc,
-        ex_bottom: ex,
-        model_height: geom.h,
-    })
-}
-
 /// 部材ローカルに沿って応力図を描く。
 ///
 /// `components` が ON にした成分をすべて重ねて描き、**同単位の成分は共有 max で
@@ -290,18 +244,10 @@ pub(super) fn draw_force_diagram_with_view(
     frame_filter: super::FrameFilter,
     frame_normal: Option<[f64; 3]>,
 ) {
-    let Some(_) = &app.session.core.scoped.results else {
+    let Some(_) = &app.session.state().scoped.results else {
         return;
     };
-    let mut maxes = [0.0_f64; 6];
-    for (_, mf) in view.member_forces(app) {
-        for (_, f) in &mf.at {
-            for (m, v) in maxes.iter_mut().zip(f.iter()) {
-                *m = m.max(v.abs());
-            }
-        }
-    }
-
+    let maxes = force_peaks(view.member_forces(app));
     let display_scales = display_scales_for_selection(&maxes, components);
     let mut legend_rows: Vec<(ForceComponent, f64)> = Vec::new();
     for c in components.selected() {
@@ -349,14 +295,13 @@ fn draw_component_with_view(
     frame_normal: Option<[f64; 3]>,
 ) {
     let scale = proj.scale();
-    let force_idx = component.force_index();
     let plot_sign = component.plot_sign();
     let amp_world = 60.0 / max_abs / scale as f64;
 
     let contour = view.diagram_contour;
     let colormap = view.contour_colormap;
     let fill_alpha: u8 = if contour { 160 } else { 60 };
-    let outline_color = component.color();
+    let outline_color = super::force_color(component);
     let outline_width: f32 = if contour { 1.0 } else { 1.5 };
 
     for (elem_id, mf) in view.member_forces(app) {
@@ -386,7 +331,7 @@ fn draw_component_with_view(
                 continue;
             }
             let Some([p_i, p_j]) =
-                super::primary_display_ends(&app.session.core.model, elem, disp, deform_scale)
+                super::primary_display_ends(&app.session.state().model, elem, disp, deform_scale)
             else {
                 continue;
             };
@@ -397,7 +342,7 @@ fn draw_component_with_view(
                 p_i,
                 p_j,
                 elem.local_axis.ref_vector,
-                super::primary_display_ends(&app.session.core.model, elem, None, 0.0)
+                super::primary_display_ends(&app.session.state().model, elem, None, 0.0)
                     .map(|[a, b]| member_len3(a, b))
                     .unwrap_or(0.0),
             )
@@ -411,7 +356,8 @@ fn draw_component_with_view(
         };
         let deflection = if view.show_beam_interpolation && elem.kind == ElementKind::Beam {
             disp.and_then(|d| {
-                let ends = super::primary_display_ends(&app.session.core.model, elem, None, 0.0)?;
+                let ends =
+                    super::primary_display_ends(&app.session.state().model, elem, None, 0.0)?;
                 beam_display_curve(elem, ends, d)
             })
         } else {
@@ -420,29 +366,20 @@ fn draw_component_with_view(
         let p0 = proj.project(p_i);
         let p1 = proj.project(p_j);
 
-        let interpolate = elem.kind == ElementKind::Beam
-            && matches!(component, ForceComponent::My | ForceComponent::Mz);
-        let samples = if interpolate {
-            moment_curve_samples(mf, component.plane(), model_len, MOMENT_CURVE_DIV)
-        } else {
-            let mut s: Vec<(f64, f64)> = mf
-                .at
-                .iter()
-                .map(|(xi, f)| (*xi, plot_sign * f[force_idx]))
-                .collect();
-            s.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-            s
-        };
+        let ForceTrace {
+            samples,
+            interpolated,
+            peak,
+        } = component.trace(mf, elem.kind, model_len);
         if samples.len() < 2 {
             continue;
         }
-        let subdiv = if contour && !interpolate {
+        let subdiv = if contour && !interpolated {
             CONTOUR_SUBDIV
         } else {
             1
         };
-        let val_max = samples.iter().map(|(_, v)| v.abs()).fold(0.0_f64, f64::max);
-        let peak_px = (60.0 * val_max / max_abs) as f32;
+        let peak_px = (60.0 * peak / max_abs) as f32;
         if peak_px < MIN_DIAGRAM_PX {
             continue;
         }
@@ -509,7 +446,7 @@ fn draw_component_with_view(
 /// 描かない（張り出しピークが極小の部材を端から描かない扱いと同じ方針）。
 fn draw_value_labels(
     painter: &egui::Painter,
-    mf: &sepika_element::frame::beam::MemberForces,
+    mf: &sepika_app::analysis::MemberForces,
     component: ForceComponent,
     max_abs: f64,
     plot_sign: f64,
@@ -538,7 +475,7 @@ fn draw_value_labels(
             egui::Align2::CENTER_BOTTOM,
             format!("{:.1}", value * component.display_scale()),
             font.clone(),
-            component.color(),
+            super::force_color(component),
         );
     }
 }
@@ -569,7 +506,7 @@ fn draw_force_legend(
         painter.rect_filled(
             egui::Rect::from_min_size(egui::pos2(x0, y + 2.0), egui::vec2(SWATCH, SWATCH)),
             2.0,
-            c.color(),
+            super::force_color(c),
         );
         let text = if max_abs > 0.0 {
             format!(

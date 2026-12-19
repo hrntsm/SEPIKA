@@ -18,15 +18,18 @@ gui → app ┬→ edit → core
 
 | クレート | 担当する処理 |
 | --- | --- |
-| `sepika-app` | 解析の実行と確認待ち、保存結果と入力の照合、結果の採用・破棄、保存と出力 |
+| `sepika-app` | 解析の実行と確認待ち、保存結果と入力の照合、結果の採用・破棄、保存と出力、検定表や図の表示データの作成 |
 | [`sepika-gui`](../crates/sepika-gui/src/app/mod.rs) | 入力、画面選択、描画、ダイアログ |
-| `sepika-job` | 解析条件の適用、波形 CSV の数値変換、準備計算の集計、解析対象の選別、求解と検定の組み立て |
+| `sepika-io` | プロジェクトと画面配置の読み書き、波形 CSV の列と単位の解釈 |
+| `sepika-job` | 解析条件の適用、入力波の方向と時間刻みの設定、準備計算の集計、解析対象の選別、求解と検定の組み立て |
 | `sepika-design-jp` | 検定比の合否と未評価の判定、床の支持条件と検定、層指標・主軸角、部材種別、検定位置の判定 |
 | `sepika-solver` | 標準地震力の層別分布と採用係数、時刻歴と増分解析の部材応答、代表波形の最大絶対値、材端別のヒンジ履歴の集計 |
 | `sepika-element` | 要素の応答、梁の変形補間、仕口パネルの生成と除去、断面内のファイバーの降伏判定と集計 |
 | `sepika-section` | 断面の降伏曲面と比較用の材端骨格曲線の算定 |
 | `sepika-core` | 入力モデルの材軸方向、間柱の下端、壁版の自重負担率の判定 |
 
+GUI が通常依存する製品クレートは `sepika-app` だけです。モデルや結果は `App::state()` で参照します。
+[検定表の行](../crates/sepika-app/src/check_view.rs)や[応力図の系列](../crates/sepika-app/src/diagram_view.rs)もアプリケーションから受け取ります。
 [アプリケーションの公開 API](../crates/sepika-app/src/app/mod.rs) は GUI に依存しません。
 別のフロントエンドからは `App::request_analysis` で解析を要求し、未設定の割当領域がある場合は
 `resume_pending_analysis` または `cancel_pending_analysis` で応答します。

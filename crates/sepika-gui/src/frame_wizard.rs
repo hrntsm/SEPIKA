@@ -13,9 +13,9 @@
 
 use crate::app::App;
 use crate::tables::slabs::usage_label;
-use sepika_core::frame_gen::{BaseSupport, FrameSpec};
-use sepika_core::material_grade::material_presets;
-use sepika_core::model::{MaterialCategory, SlabUsage, Story};
+use sepika_app::geometry::{BaseSupport, FrameSpec};
+use sepika_app::model::material_presets;
+use sepika_app::model::{MaterialCategory, SlabUsage, Story};
 
 /// ウィザードの入力状態。`App` が保持し、ウィンドウを閉じても内容を保つ。
 #[derive(Debug, Clone)]
@@ -122,7 +122,7 @@ pub fn frame_wizard_window(ctx: &egui::Context, app: &mut App) {
     }
 
     if generate {
-        match sepika_core::frame_gen::frame_model(&app.ui.view.frame_wizard.spec) {
+        match sepika_app::geometry::frame_model(&app.ui.view.frame_wizard.spec) {
             Ok(model) => {
                 if !app.load_model(model) {
                     return;
@@ -263,7 +263,7 @@ fn stories_section(ui: &mut egui::Ui, w: &mut FrameWizardState) {
                                     );
                                 }
                             }
-                            let hint = sepika_core::model::default_story_name(fi);
+                            let hint = sepika_app::model::default_story_name(fi);
                             ui.add(
                                 egui::TextEdit::singleline(&mut w.spec.story_names[fi])
                                     .hint_text(hint)

@@ -1,19 +1,19 @@
 use crate::app::App;
-use sepika_core::ids::{ElemId, NodeId, SectionId};
-use sepika_core::model::{
-    AnalysisKind, DamperDef, DamperKind, DamperProps, ElementData, ElementKind, EndCondition,
-    ForceRegime, HysteresisModel, LocalAxis, Model, STEEL_NM_END_SPRING_LABEL,
-};
-use sepika_core::units::to_display::{force_kn, stiffness_kn_per_mm, viscous_c0_kn};
-use sepika_core::units::to_internal;
-use sepika_core::wall_expand::with_wall_index;
-use sepika_edit::{
+use sepika_app::analysis::FrameAnalysisMethod;
+use sepika_app::analysis::PreparedFrameAnalysis;
+use sepika_app::edit::{
     AddDamper, AddMember, DeleteMember, DeleteWallPlate, SetDamperProps, SetElementSection,
     SetMemberForceRegime, SetMemberHysteresis, SetMemberHysteresisTh,
     SetMemberRcBeamLongShearCracking, SetMemberRcBeamReference,
 };
-use sepika_element::factory::FrameAnalysisMethod;
-use sepika_job::prepare::PreparedFrameAnalysis;
+use sepika_app::geometry::with_wall_index;
+use sepika_app::ids::{ElemId, NodeId, SectionId};
+use sepika_app::model::{
+    AnalysisKind, DamperDef, DamperKind, DamperProps, ElementData, ElementKind, EndCondition,
+    ForceRegime, HysteresisModel, LocalAxis, Model, STEEL_NM_END_SPRING_LABEL,
+};
+use sepika_app::units::to_display::{force_kn, stiffness_kn_per_mm, viscous_c0_kn};
+use sepika_app::units::to_internal;
 
 /// 要素の節点 ID をカンマ区切りで並べたセル文字列。
 /// 要素が見つからない場合は空文字列。
@@ -60,7 +60,7 @@ fn auto_hysteresis_label(
     kind: AnalysisKind,
     prepared: Option<&PreparedFrameAnalysis>,
 ) -> String {
-    use sepika_job::prepare::modeling::{adopted_hysteresis, AdoptedHysteresis};
+    use sepika_app::analysis::{adopted_hysteresis, AdoptedHysteresis};
     match adopted_hysteresis(elem, model, kind, prepared) {
         Some(AdoptedHysteresis::Rule(rule)) => format!("自動（{}）", rule.label()),
         Some(AdoptedHysteresis::SteelNmEndSpring) => STEEL_NM_END_SPRING_LABEL.into(),
@@ -80,7 +80,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
 
     super::beam_placement::beam_eccentricities(ui, app, None);
 
-    if app.session.core.model.nodes.len() < 2 {
+    if app.session.state().model.nodes.len() < 2 {
         ui.label("梁を追加するには節点が2つ以上必要です");
     } else {
         let id_i = egui::Id::new("add_member_sel_i");
@@ -89,17 +89,17 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         let mut sel_i: Option<NodeId> = ui
             .data(|d| d.get_temp::<Option<NodeId>>(id_i))
             .flatten()
-            .or_else(|| app.session.core.model.nodes.first().map(|n| n.id));
+            .or_else(|| app.session.state().model.nodes.first().map(|n| n.id));
         let mut sel_j: Option<NodeId> = ui
             .data(|d| d.get_temp::<Option<NodeId>>(id_j))
             .flatten()
-            .or_else(|| app.session.core.model.nodes.get(1).map(|n| n.id));
+            .or_else(|| app.session.state().model.nodes.get(1).map(|n| n.id));
 
         let id_damper_def_sel = egui::Id::new("add_member_damper_def_sel");
         let stored_damper_def_sel =
             ui.data(|d| d.get_temp::<Option<(usize, String)>>(id_damper_def_sel));
         let mut damper_def_sel: Option<usize> = resolve_damper_def_selection(
-            &app.session.core.model.damper_defs,
+            &app.session.state().model.damper_defs,
             stored_damper_def_sel.flatten(),
         )
         .map(|(i, _)| i);
@@ -116,7 +116,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
             egui::ComboBox::from_id_salt("add_member_i")
                 .selected_text(i_text)
                 .show_ui(ui, |ui| {
-                    for node in &app.session.core.model.nodes {
+                    for node in &app.session.state().model.nodes {
                         let label = format!("N{}", node.id.0);
                         if ui
                             .selectable_label(sel_i == Some(node.id), &label)
@@ -133,7 +133,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
             egui::ComboBox::from_id_salt("add_member_j")
                 .selected_text(j_text)
                 .show_ui(ui, |ui| {
-                    for node in &app.session.core.model.nodes {
+                    for node in &app.session.state().model.nodes {
                         let label = format!("N{}", node.id.0);
                         if ui
                             .selectable_label(sel_j == Some(node.id), &label)
@@ -170,7 +170,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         ui.horizontal(|ui| {
             ui.label("制振ダンパーの定義:");
             let text = damper_def_sel
-                .and_then(|i| app.session.core.model.damper_defs.get(i))
+                .and_then(|i| app.session.state().model.damper_defs.get(i))
                 .map(|d| d.name.clone())
                 .unwrap_or_else(|| "（既定諸元）".to_string());
             egui::ComboBox::from_id_salt("add_member_damper_def")
@@ -182,7 +182,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     {
                         damper_def_sel = None;
                     }
-                    for (i, def) in app.session.core.model.damper_defs.iter().enumerate() {
+                    for (i, def) in app.session.state().model.damper_defs.iter().enumerate() {
                         if ui
                             .selectable_label(damper_def_sel == Some(i), &def.name)
                             .clicked()
@@ -191,7 +191,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                         }
                     }
                 });
-            if app.session.core.model.damper_defs.is_empty() {
+            if app.session.state().model.damper_defs.is_empty() {
                 ui.colored_label(
                     crate::theme::UI_MUTED,
                     "（定義がありません。「断面」タブの「制振要素」パネルで作成できます）",
@@ -200,7 +200,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         });
         let to_store = damper_def_sel.and_then(|i| {
             app.session
-                .core
+                .state()
                 .model
                 .damper_defs
                 .get(i)
@@ -210,7 +210,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
 
         if do_add {
             if let (Some(i_node), Some(j_node)) = (sel_i, sel_j) {
-                let new_id = ElemId(app.session.core.model.elements.len() as u32);
+                let new_id = ElemId(app.session.state().model.elements.len() as u32);
                 let elem = ElementData {
                     id: new_id,
                     kind: ElementKind::Beam,
@@ -234,7 +234,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
 
         if do_add_damper {
             if let (Some(i_node), Some(j_node)) = (sel_i, sel_j) {
-                let new_id = ElemId(app.session.core.model.elements.len() as u32);
+                let new_id = ElemId(app.session.state().model.elements.len() as u32);
                 let elem = ElementData {
                     id: new_id,
                     kind: ElementKind::Damper,
@@ -251,7 +251,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     spring: None,
                 };
                 let props = damper_def_sel
-                    .and_then(|i| app.session.core.model.damper_defs.get(i))
+                    .and_then(|i| app.session.state().model.damper_defs.get(i))
                     .map(|d| d.props)
                     .unwrap_or_default();
                 if app.apply_model_edit(Box::new(AddDamper { elem, props })) {
@@ -281,7 +281,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         pending_delete,
         selected_member,
     ) = {
-        let (view, wall_index) = with_wall_index(&app.session.core.model);
+        let (view, wall_index) = with_wall_index(&app.session.state().model);
         if wall_index.as_ref().is_some_and(|index| !index.is_empty()) {
             ui.label(
                 egui::RichText::new(
@@ -296,11 +296,11 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
 
         if app
             .session
-            .core
+            .state()
             .model
             .wall_plates
             .iter()
-            .any(|p| !app.session.core.model.wall_plate_becomes_element(p))
+            .any(|p| !app.session.state().model.wall_plate_becomes_element(p))
         {
             ui.label(
                 egui::RichText::new(
@@ -424,10 +424,10 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                         }),
                         Some(Err(issue)) => ui
                             .label(match issue {
-                                sepika_job::prepare::PreparedFrameIssue::Inapplicable(_) => {
+                                sepika_app::analysis::PreparedFrameIssue::Inapplicable(_) => {
                                     "適用外"
                                 }
-                                sepika_job::prepare::PreparedFrameIssue::Unconfirmed(_) => {
+                                sepika_app::analysis::PreparedFrameIssue::Unconfirmed(_) => {
                                     "確認不可"
                                 }
                             })
@@ -456,7 +456,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                             if ui.selectable_label(selected == u32::MAX, "―").clicked() {
                                 pending_section.push((elem.id, u32::MAX));
                             }
-                            for sec in &app.session.core.model.sections {
+                            for sec in &app.session.state().model.sections {
                                 if !sec
                                     .frame_use
                                     .is_some_and(|usage| usage.accepts_element(elem.kind))
@@ -464,7 +464,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                                     continue;
                                 }
                                 if elem.kind == ElementKind::Wall
-                                    && app.session.core.model.wall_section_uses_steel(sec)
+                                    && app.session.state().model.wall_section_uses_steel(sec)
                                 {
                                     continue;
                                 }
@@ -505,7 +505,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                         table_util::text_cell(ui, STEEL_NM_END_SPRING_LABEL);
                         return;
                     }
-                    let current = app.session.core.model.member_hysteresis(elem.id);
+                    let current = app.session.state().model.member_hysteresis(elem.id);
                     let selected_text = match current {
                         None | Some(HysteresisModel::Auto) => auto_hysteresis_label(elem, view.as_ref(), AnalysisKind::Incremental, prepared.ok()),
                         Some(r) => r.label().to_string(),
@@ -544,7 +544,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                         table_util::muted_cell(ui, "―", "耐震壁の上下梁は弾性部材です。");
                         return;
                     }
-                    let current_th_raw = app.session.core.model.member_hysteresis_th_raw(elem.id);
+                    let current_th_raw = app.session.state().model.member_hysteresis_th_raw(elem.id);
                     let selected_text = match current_th_raw {
                         None if !steel_nm_end_spring => "増分と同じ".to_string(),
                         None | Some(HysteresisModel::Auto) => auto_hysteresis_label(elem, view.as_ref(), AnalysisKind::TimeHistory, prepared.ok()),
@@ -587,9 +587,9 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     });
                 });
                 row.col(|ui| {
-                    let enabled = generated_wall.is_none() && elem.kind == ElementKind::Beam && matches!(view.element_section(elem).and_then(|section| section.shape.as_ref()), Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. }));
-                    use sepika_core::model::RcBeamReference;
-                    let current = app.session.core.model.member_rc_beam_reference(elem.id);
+                    let enabled = generated_wall.is_none() && elem.kind == ElementKind::Beam && matches!(view.element_section(elem).and_then(|section| section.shape.as_ref()), Some(sepika_app::model::SectionShape::RcBeamRect { .. }));
+                    use sepika_app::model::RcBeamReference;
+                    let current = app.session.state().model.member_rc_beam_reference(elem.id);
                     let reference = RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce;
                     let label = "逆対称・同一半部材（軸力なし）";
                     let current_label = match current {
@@ -605,11 +605,11 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     });
                 });
                 row.col(|ui| {
-                    if !app.session.core.model.can_set_rc_beam_long_shear_cracking(elem.id) {
+                    if !app.session.state().model.can_set_rc_beam_long_shear_cracking(elem.id) {
                         table_util::text_cell(ui, "―");
                         return;
                     }
-                    let mut allow = app.session.core.model.rc_beam_allows_long_shear_cracking(elem.id);
+                    let mut allow = app.session.state().model.rc_beam_allows_long_shear_cracking(elem.id);
                     if ui
                         .checkbox(&mut allow, "許容")
                         .on_hover_text("このRC大梁の長期せん断検定に式(15.2)を用います。指定しない場合は式(15.1)です。")
@@ -712,7 +712,7 @@ fn dampers_table(ui: &mut egui::Ui, app: &mut App) {
 
     let dampers: Vec<(ElemId, DamperProps)> = app
         .session
-        .core
+        .state()
         .model
         .elements
         .iter()
@@ -721,7 +721,7 @@ fn dampers_table(ui: &mut egui::Ui, app: &mut App) {
             (
                 e.id,
                 app.session
-                    .core
+                    .state()
                     .model
                     .damper_props(e.id)
                     .unwrap_or_default(),
@@ -746,22 +746,22 @@ fn dampers_table(ui: &mut egui::Ui, app: &mut App) {
     let mut pending_props: Vec<(ElemId, DamperProps)> = Vec::new();
     let mut pending_del: Option<ElemId> = None;
 
-    if !app.session.core.model.damper_defs.is_empty() {
+    if !app.session.state().model.damper_defs.is_empty() {
         let id_bulk_sel = egui::Id::new("dampers_table_bulk_def_sel");
         let mut bulk_sel: Option<usize> = ui
             .data(|d| d.get_temp::<Option<usize>>(id_bulk_sel))
             .flatten()
-            .filter(|i| *i < app.session.core.model.damper_defs.len());
+            .filter(|i| *i < app.session.state().model.damper_defs.len());
         ui.horizontal(|ui| {
             ui.label("一覧の全ダンパーへ一括適用:");
             let text = bulk_sel
-                .and_then(|i| app.session.core.model.damper_defs.get(i))
+                .and_then(|i| app.session.state().model.damper_defs.get(i))
                 .map(|d| d.name.clone())
                 .unwrap_or_else(|| "（定義を選択）".to_string());
             egui::ComboBox::from_id_salt("dampers_table_bulk_def")
                 .selected_text(text)
                 .show_ui(ui, |ui| {
-                    for (i, def) in app.session.core.model.damper_defs.iter().enumerate() {
+                    for (i, def) in app.session.state().model.damper_defs.iter().enumerate() {
                         if ui
                             .selectable_label(bulk_sel == Some(i), &def.name)
                             .clicked()
@@ -781,7 +781,7 @@ fn dampers_table(ui: &mut egui::Ui, app: &mut App) {
                 .clicked()
             {
                 if let Some(props) = bulk_sel
-                    .and_then(|i| app.session.core.model.damper_defs.get(i))
+                    .and_then(|i| app.session.state().model.damper_defs.get(i))
                     .map(|d| d.props)
                 {
                     for (elem_id, _) in &dampers {
@@ -816,7 +816,7 @@ fn dampers_table(ui: &mut egui::Ui, app: &mut App) {
                 table_util::id_label(ui, elem_id.0);
             });
             row.col(|ui| {
-                table_util::text_cell(ui, &elem_nodes_label(&app.session.core.model, elem_id));
+                table_util::text_cell(ui, &elem_nodes_label(&app.session.state().model, elem_id));
             });
             row.col(|ui| {
                 let label = match props.kind {

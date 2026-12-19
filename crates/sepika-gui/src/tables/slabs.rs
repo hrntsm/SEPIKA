@@ -1,12 +1,12 @@
 use crate::app::App;
-use sepika_core::ids::{FloorPlateAssignmentRegionId, FloorRegionId, NodeId, SlabId};
-use sepika_core::model::{AreaLoad, DistributionMethod, LoadPurpose, OneWayDir, SlabUsage};
-use sepika_core::units::to_display::area_load_kn_per_m2;
-use sepika_core::units::to_internal;
-use sepika_edit::{
+use sepika_app::edit::{
     AssignSlabToFloorPlateRegion, DeleteSlab, SetFloorPlateRegionNoPlate, SetFloorRegionName,
     SetSlabOneWay, SetSlabUsage, UnsetFloorPlateRegion,
 };
+use sepika_app::ids::{FloorPlateAssignmentRegionId, FloorRegionId, NodeId, SlabId};
+use sepika_app::model::{AreaLoad, DistributionMethod, LoadPurpose, OneWayDir, SlabUsage};
+use sepika_app::units::to_display::area_load_kn_per_m2;
+use sepika_app::units::to_internal;
 
 /// スラブ追加フォームのドラフト状態（GUI 専用）。
 /// `nodes` は境界4節点（頂点0→1→2→3→0 の順で外周を辿る）の選択状態。
@@ -26,7 +26,7 @@ pub struct SlabDraft {
     /// 任意入力の積載荷重 [kN/m²]（床用・小梁用・大梁用・地震用の順）。
     pub custom_live_kn_m2: [String; 4],
     /// スラブ断面（板厚・コンクリート材料を持つ断面。`None` は未割当）。
-    pub section: Option<sepika_core::ids::SectionId>,
+    pub section: Option<sepika_app::ids::SectionId>,
 }
 
 impl Default for SlabDraft {
@@ -45,7 +45,7 @@ impl Default for SlabDraft {
 }
 
 impl SlabDraft {
-    pub(crate) fn plate(&self) -> Result<sepika_core::model::SlabPlate, String> {
+    pub(crate) fn plate(&self) -> Result<sepika_app::model::SlabPlate, String> {
         let area_value = |text: &str, field: &str| {
             let value = to_internal::area_load_kn_per_m2(crate::load_editor::parse_load_number(
                 text, field,
@@ -68,7 +68,7 @@ impl SlabDraft {
             self.usage
         };
         let kind = self.load_kind.trim();
-        Ok(sepika_core::model::SlabPlate {
+        Ok(sepika_app::model::SlabPlate {
             top_reinforcement: None,
             section: self.section,
             loads: vec![AreaLoad {
@@ -210,7 +210,7 @@ fn one_way_label(o: Option<OneWayDir>) -> &'static str {
 pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
     slab_placements(ui, app);
     slab_top_reinforcement(ui, app);
-    if let Some(reason) = app.session.core.scoped.undo.last_error() {
+    if let Some(reason) = app.session.state().scoped.undo.last_error() {
         ui.colored_label(crate::theme::ERROR_RED, reason);
     }
     use crate::table_util::{self, Col};
@@ -236,10 +236,10 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
             Col::label("床板"),
             Col::label("小梁"),
         ],
-        app.session.core.model.floor_regions.len(),
+        app.session.state().model.floor_regions.len(),
         |row| {
             let i = row.index();
-            let region = &app.session.core.model.floor_regions[i];
+            let region = &app.session.state().model.floor_regions[i];
             row.col(|ui| {
                 table_util::id_label(ui, region.id.0);
             });
@@ -284,14 +284,14 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
     ui.add_space(8.0);
     ui.strong("床板（スラブ）");
 
-    let n = app.session.core.model.slabs.len();
+    let n = app.session.state().model.slabs.len();
     let mut pending_delete: Option<SlabId> = None;
     let mut pending_one_way: Vec<(SlabId, Option<OneWayDir>)> = Vec::new();
     let mut pending_usage: Vec<(SlabId, Option<SlabUsage>)> = Vec::new();
-    let mut pending_section: Vec<(SlabId, Option<sepika_core::ids::SectionId>)> = Vec::new();
-    let slab_sections: Vec<(sepika_core::ids::SectionId, String)> = app
+    let mut pending_section: Vec<(SlabId, Option<sepika_app::ids::SectionId>)> = Vec::new();
+    let slab_sections: Vec<(sepika_app::ids::SectionId, String)> = app
         .session
-        .core
+        .state()
         .model
         .sections
         .iter()
@@ -316,14 +316,14 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
         n,
         |row| {
             let i = row.index();
-            let slab = &app.session.core.model.slabs[i];
+            let slab = &app.session.state().model.slabs[i];
             row.col(|ui| {
                 table_util::id_label(ui, slab.id.0);
             });
             row.col(|ui| {
                 let owner = app
                     .session
-                    .core
+                    .state()
                     .model
                     .floor_regions
                     .iter()
@@ -335,7 +335,7 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
                 }
             });
             row.col(
-                |ui| match app.session.core.model.slab_assignment_region(slab.id) {
+                |ui| match app.session.state().model.slab_assignment_region(slab.id) {
                     Some(region) => table_util::text_cell(
                         ui,
                         &format!("R{}（{}辺）", region.id.0, region.boundary.len()),
@@ -450,7 +450,7 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
             row.col(|ui| {
                 let label = app
                     .session
-                    .core
+                    .state()
                     .model
                     .slab_section(slab)
                     .map(|sec| sec.display_name())
@@ -487,7 +487,7 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
         app.apply_model_edit(Box::new(SetSlabUsage { id, usage }));
     }
     for (id, section) in pending_section {
-        app.apply_model_edit(Box::new(sepika_edit::SetSlabSection { id, section }));
+        app.apply_model_edit(Box::new(sepika_app::edit::SetSlabSection { id, section }));
     }
     if let Some(id) = pending_delete {
         app.apply_model_edit(Box::new(DeleteSlab { id }));
@@ -502,13 +502,13 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
     crate::tables::secondary::secondary_member_placement_form(
         app,
         ui,
-        sepika_core::model::SecondaryMemberKind::Beam,
+        sepika_app::model::SecondaryMemberKind::Beam,
     );
     ui.add_space(4.0);
     crate::tables::secondary::secondary_member_list(
         app,
         ui,
-        sepika_core::model::SecondaryMemberKind::Beam,
+        sepika_app::model::SecondaryMemberKind::Beam,
     );
 
     ui.separator();
@@ -520,7 +520,7 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
 
     let region_ids: Vec<FloorPlateAssignmentRegionId> = app
         .session
-        .core
+        .state()
         .model
         .floor_assignment_regions
         .regions
@@ -548,7 +548,7 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
             let id = region_ids[row.index()];
             let region = app
                 .session
-                .core
+                .state()
                 .model
                 .floor_assignment_region(id)
                 .expect("region_ids は同じモデルから取得");
@@ -558,7 +558,7 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
             row.col(|ui| {
                 let owner = region.assignment.plate().and_then(|sid| {
                     app.session
-                        .core
+                        .state()
                         .model
                         .floor_regions
                         .iter()
@@ -572,9 +572,9 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
             });
             row.col(|ui| {
                 let text = match region.assignment {
-                    sepika_core::model::PlateAssignment::Unset => "未設定",
-                    sepika_core::model::PlateAssignment::NoPlate => "版なし",
-                    sepika_core::model::PlateAssignment::Plate(_) => "版あり",
+                    sepika_app::model::PlateAssignment::Unset => "未設定",
+                    sepika_app::model::PlateAssignment::NoPlate => "版なし",
+                    sepika_app::model::PlateAssignment::Plate(_) => "版あり",
                 };
                 table_util::text_cell(ui, text);
             });
@@ -613,7 +613,7 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
                 .scoped
                 .slab_draft
                 .section
-                .and_then(|sid| app.session.core.model.sections.get(sid.index()))
+                .and_then(|sid| app.session.state().model.sections.get(sid.index()))
                 .filter(|sec| sec.slab_section_selectable());
             if resolved.is_none() {
                 app.ui.scoped.slab_draft.section = None;
@@ -625,7 +625,7 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
                 .selected_text(label)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut app.ui.scoped.slab_draft.section, None, "―");
-                    for sec in &app.session.core.model.sections {
+                    for sec in &app.session.state().model.sections {
                         if sec.slab_section_selectable() {
                             ui.selectable_value(
                                 &mut app.ui.scoped.slab_draft.section,
@@ -725,7 +725,7 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
         for &region_id in &region_ids {
             let Some(state) = app
                 .session
-                .core
+                .state()
                 .model
                 .floor_assignment_region(region_id)
                 .map(|r| r.assignment)
@@ -734,7 +734,7 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
             };
             ui.group(|ui| {
                 ui.label(format!("領域 R{}", region_id.0));
-                if let sepika_core::model::PlateAssignment::Plate(sid) = state {
+                if let sepika_app::model::PlateAssignment::Plate(sid) = state {
                     ui.label(format!("床板 #{}", sid.0));
                 } else if ui
                     .add_enabled(plate.is_ok(), egui::Button::new("この仕様で割当"))
@@ -770,21 +770,28 @@ fn slab_placements(ui: &mut egui::Ui, app: &mut App) {
         ui.label(
             "基準階のFLから床上面までをmmで入力します。上向き＋、0はFL一致です。空欄は未入力です。",
         );
-        for slab in &app.session.core.model.slabs {
+        for slab in &app.session.state().model.slabs {
             ui.push_id(("slab_placement", slab.id), |ui| {
                 let mut reference_story = slab.reference_story;
                 let mut eccentricity = slab.vertical_eccentricity_mm;
                 ui.horizontal(|ui| {
                     ui.label(format!("床板 ID {}", slab.id.0));
                     let label = reference_story
-                        .and_then(|id| app.session.core.model.stories.iter().find(|s| s.id == id))
+                        .and_then(|id| {
+                            app.session
+                                .state()
+                                .model
+                                .stories
+                                .iter()
+                                .find(|s| s.id == id)
+                        })
                         .map(|s| s.name.as_str())
                         .unwrap_or("未設定・参照切れ");
                     egui::ComboBox::from_id_salt("story")
                         .selected_text(label)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut reference_story, None, "未設定");
-                            for story in &app.session.core.model.stories {
+                            for story in &app.session.state().model.stories {
                                 ui.selectable_value(
                                     &mut reference_story,
                                     Some(story.id),
@@ -839,13 +846,13 @@ fn slab_placements(ui: &mut egui::Ui, app: &mut App) {
                 if reference_story != slab.reference_story
                     || eccentricity != slab.vertical_eccentricity_mm
                 {
-                    pending.push(sepika_edit::SetSlabPlacement {
+                    pending.push(sepika_app::edit::SetSlabPlacement {
                         id: slab.id,
                         reference_story,
                         vertical_eccentricity_mm: eccentricity,
                     });
                 }
-                match app.session.core.model.resolved_slab_placement(slab.id) {
+                match app.session.state().model.resolved_slab_placement(slab.id) {
                     Ok(p) => {
                         ui.label(format!(
                             "上面Z {:.1} / 下面Z {:.1} / 実厚 {:.1} mm",
@@ -865,13 +872,13 @@ fn slab_placements(ui: &mut egui::Ui, app: &mut App) {
 }
 
 fn slab_top_reinforcement(ui: &mut egui::Ui, app: &mut App) {
-    use sepika_core::model::{SlabStraightBar, SlabTopReinforcement};
-    use sepika_core::section_shape::StandardRebar;
+    use sepika_app::model::StandardRebar;
+    use sepika_app::model::{SlabStraightBar, SlabTopReinforcement};
     let mut pending = Vec::new();
     egui::CollapsingHeader::new("床板の上端実配筋（RC梁QD1）").show(ui, |ui| {
         ui.label("梁と一体打ちの床板には同じ打設区分を入力します。継手のない直線筋を、始点の床板に1本ずつ全長で登録します。");
         ui.label("配筋・開口・定着が未確認の場合や未対応の配筋詳細がある場合は、この入力を確定しないでください。");
-        for slab in &app.session.core.model.slabs {
+        for slab in &app.session.state().model.slabs {
             egui::CollapsingHeader::new(format!("床板 ID {}", slab.id.0))
                 .id_salt(("slab_top_reinforcement", slab.id))
                 .show(ui, |ui| {
@@ -945,13 +952,13 @@ fn slab_top_reinforcement(ui: &mut egui::Ui, app: &mut App) {
                             });
                         }
                         if ui.button("配筋一覧を確定").clicked() {
-                            pending.push(sepika_edit::SetSlabTopReinforcement {
+                            pending.push(sepika_app::edit::SetSlabTopReinforcement {
                                 id: slab.id,
                                 layout: Some(layout.clone()),
                             });
                         }
                         if ui.button("未確認に戻す").clicked() {
-                            pending.push(sepika_edit::SetSlabTopReinforcement {
+                            pending.push(sepika_app::edit::SetSlabTopReinforcement {
                                 id: slab.id,
                                 layout: None,
                             });

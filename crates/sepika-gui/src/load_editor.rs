@@ -9,11 +9,11 @@
 //! ピック待ちの間はアプリ全体を操作できるため、確定時に対象の存在と、
 //! 編集の場合は開いた時点の内容との一致を検証する。
 
-use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
-use sepika_core::model::{ElementKind, MemberLoad, MemberLoadKind, Model, NodalLoad};
+use sepika_app::ids::{ElemId, LoadCaseId, NodeId};
+use sepika_app::model::{ElementKind, MemberLoad, MemberLoadKind, Model, NodalLoad};
 
 use crate::app::App;
-use sepika_edit::{
+use sepika_app::edit::{
     EditManualLoad, LoadEditTarget, ManualLoadInput, MemberLoadDirection, MemberLoading,
 };
 
@@ -166,8 +166,7 @@ impl LoadEditor {
                 format!("{}", p),
             ),
             MemberLoadKind::Distributed { a, b, w1, w2 } => {
-                let uniform =
-                    load.extent == sepika_core::model::MemberLoadExtent::FullLengthUniform;
+                let uniform = load.extent == sepika_app::model::MemberLoadExtent::FullLengthUniform;
                 (
                     if uniform { 1 } else { 2 },
                     format!("{}", a),
@@ -240,7 +239,7 @@ impl LoadEditor {
     /// 3D でピックした部材を仮選択として反映する（部材荷重のときのみ）。
     /// ブレースを選んだ場合、材軸直交方向の入力は意味を持たないため
     /// 方向を材軸方向へ切り替える（`Model::member_load_axis` を参照）。
-    pub fn set_picked_member(&mut self, elem: &sepika_core::model::ElementData) {
+    pub fn set_picked_member(&mut self, elem: &sepika_app::model::ElementData) {
         if let LoadDraft::Member(d) = &mut self.draft {
             d.elem = Some(elem.id);
             if d.dir == DIR_SAVED {
@@ -380,7 +379,7 @@ impl App {
         };
         let case_label = self
             .session
-            .core
+            .state()
             .model
             .load_cases
             .iter()
@@ -414,7 +413,7 @@ impl App {
                             Some(n) => {
                                 let coord = self
                                     .session
-                                    .core
+                                    .state()
                                     .model
                                     .nodes
                                     .get(n.index())
@@ -467,7 +466,7 @@ impl App {
                                 .desired_width(260.0),
                         );
                     });
-                    let target = d.elem.and_then(|id| self.session.core.model.element(id));
+                    let target = d.elem.and_then(|id| self.session.state().model.element(id));
                     let brace = target.is_some_and(|e| e.kind == ElementKind::Brace);
                     ui.horizontal(|ui| {
                         ui.label("対象部材:");

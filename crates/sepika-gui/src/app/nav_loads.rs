@@ -36,10 +36,10 @@ impl App {
             .default_open(true)
             .id_salt("nav_load_cases");
         let resp = header.show(ui, |ui| {
-            if self.session.core.model.load_cases.is_empty() {
+            if self.session.state().model.load_cases.is_empty() {
                 ui.colored_label(crate::theme::UI_MUTED, "荷重ケースがありません");
             }
-            for i in 0..self.core.model.load_cases.len() {
+            for i in 0..self.state().model.load_cases.len() {
                 self.nav_load_case_node(ui, i, &mut action);
             }
         });
@@ -62,19 +62,20 @@ impl App {
         case_index: usize,
         action: &mut Option<LoadTreeAction>,
     ) {
-        let lc_id = self.session.core.model.load_cases[case_index].id;
-        let automatic = sepika_core::model::standard_seismic_case_axis(
-            &self.session.core.model.load_cases[case_index].name,
+        let lc_id = self.session.state().model.load_cases[case_index].id;
+        let automatic = sepika_app::model::standard_seismic_case_axis(
+            &self.session.state().model.load_cases[case_index].name,
         )
         .is_some();
         let label = format!(
             "[{}] {}",
-            case_index, self.session.core.model.load_cases[case_index].name
+            case_index,
+            self.session.state().model.load_cases[case_index].name
         );
         let is_sel = self.ui.scoped.nav.focus_load_case == Some(lc_id);
         let referenced = self
             .session
-            .core
+            .state()
             .model
             .load_case_referenced_by_combination(lc_id);
 
@@ -128,9 +129,9 @@ impl App {
         group: LoadGroup,
         action: &mut Option<LoadTreeAction>,
     ) {
-        let lc_id = self.session.core.model.load_cases[case_index].id;
+        let lc_id = self.session.state().model.load_cases[case_index].id;
         let entries: Vec<(usize, String)> = match group {
-            LoadGroup::Nodal => self.session.core.model.load_cases[case_index]
+            LoadGroup::Nodal => self.session.state().model.load_cases[case_index]
                 .manual_nodal()
                 .map(|(i, nl)| {
                     (
@@ -139,7 +140,7 @@ impl App {
                     )
                 })
                 .collect(),
-            LoadGroup::Member => self.session.core.model.load_cases[case_index]
+            LoadGroup::Member => self.session.state().model.load_cases[case_index]
                 .manual_member()
                 .map(|(i, ml)| {
                     (
@@ -196,7 +197,7 @@ impl App {
     fn focus_load_target(&mut self, case_index: usize, group: LoadGroup, index: usize) {
         match group {
             LoadGroup::Nodal => {
-                if let Some(nl) = self.session.core.model.load_cases[case_index]
+                if let Some(nl) = self.session.state().model.load_cases[case_index]
                     .nodal
                     .get(index)
                 {
@@ -204,7 +205,7 @@ impl App {
                 }
             }
             LoadGroup::Member => {
-                if let Some(ml) = self.session.core.model.load_cases[case_index]
+                if let Some(ml) = self.session.state().model.load_cases[case_index]
                     .member
                     .get(index)
                 {
@@ -235,7 +236,7 @@ impl App {
             LoadTreeAction::EditNodal(lc, index) => {
                 let Some(load) = self
                     .session
-                    .core
+                    .state()
                     .model
                     .load_cases
                     .iter()
@@ -250,7 +251,7 @@ impl App {
             LoadTreeAction::EditMember(lc, index) => {
                 let Some(load) = self
                     .session
-                    .core
+                    .state()
                     .model
                     .load_cases
                     .iter()
@@ -260,14 +261,14 @@ impl App {
                 else {
                     return;
                 };
-                let editor = LoadEditor::edit_member(lc, index, &load, &self.session.core.model);
+                let editor = LoadEditor::edit_member(lc, index, &load, &self.session.state().model);
                 self.open_load_editor(editor);
             }
             LoadTreeAction::DeleteNodal(lc, index) => {
-                self.apply_model_edit(Box::new(sepika_edit::DeleteNodalLoad { lc, index }));
+                self.apply_model_edit(Box::new(sepika_app::edit::DeleteNodalLoad { lc, index }));
             }
             LoadTreeAction::DeleteMember(lc, index) => {
-                self.apply_model_edit(Box::new(sepika_edit::DeleteMemberLoad { lc, index }));
+                self.apply_model_edit(Box::new(sepika_app::edit::DeleteMemberLoad { lc, index }));
             }
             LoadTreeAction::DeleteCase(lc) => self.delete_load_case_action(lc),
         }

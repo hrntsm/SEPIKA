@@ -14,15 +14,16 @@ impl App {
             .scoped
             .selection
             .active_secondary_member()
-            .is_some_and(|id| self.session.core.model.secondary_member(id).is_none())
+            .is_some_and(|id| self.session.state().model.secondary_member(id).is_none())
         {
             self.clear_geometry_selection();
         }
 
-        for change in self.session.core.scoped.undo.id_changes() {
+        for change in self.session.state().scoped.undo.id_changes() {
             match *change {
-                sepika_edit::IdChange::MaterialRemoved(id) => {
-                    self.ui.scoped.material_id_revision = self.session.core.scoped.undo.revision();
+                sepika_app::edit::IdChange::MaterialRemoved(id) => {
+                    self.ui.scoped.material_id_revision =
+                        self.session.state().scoped.undo.revision();
                     self.ui.scoped.nav.focus_material = self
                         .ui
                         .scoped
@@ -31,8 +32,9 @@ impl App {
                         .filter(|focus| *focus != id)
                         .map(|focus| MaterialId(focus.0 - u32::from(focus.0 > id.0)));
                 }
-                sepika_edit::IdChange::MaterialInserted(id) => {
-                    self.ui.scoped.material_id_revision = self.session.core.scoped.undo.revision();
+                sepika_app::edit::IdChange::MaterialInserted(id) => {
+                    self.ui.scoped.material_id_revision =
+                        self.session.state().scoped.undo.revision();
                     self.ui.scoped.nav.focus_material = self
                         .ui
                         .scoped
@@ -40,7 +42,7 @@ impl App {
                         .focus_material
                         .map(|focus| MaterialId(focus.0 + u32::from(focus.0 >= id.0)));
                 }
-                sepika_edit::IdChange::SectionRemoved(id) => {
+                sepika_app::edit::IdChange::SectionRemoved(id) => {
                     self.ui.scoped.nav.focus_section = self
                         .ui
                         .scoped
@@ -49,7 +51,7 @@ impl App {
                         .filter(|focus| *focus != id)
                         .map(|focus| SectionId(focus.0 - u32::from(focus.0 > id.0)));
                 }
-                sepika_edit::IdChange::SectionInserted(id) => {
+                sepika_app::edit::IdChange::SectionInserted(id) => {
                     self.ui.scoped.nav.focus_section = self
                         .ui
                         .scoped
@@ -62,7 +64,7 @@ impl App {
     }
 
     pub(crate) fn clear_log_action(&mut self) {
-        self.session.core.log.entries.clear();
+        self.session.clear_log();
     }
 
     pub(crate) fn select_diagnostic_target(&mut self, target: DiagTarget) {
@@ -80,8 +82,8 @@ impl App {
         self.select_members(vec![id], Some(id));
     }
 
-    pub(crate) fn select_secondary_member(&mut self, id: sepika_core::ids::SecondaryMemberId) {
-        if self.session.core.model.secondary_member(id).is_some() {
+    pub(crate) fn select_secondary_member(&mut self, id: sepika_app::ids::SecondaryMemberId) {
+        if self.session.state().model.secondary_member(id).is_some() {
             self.ui.scoped.selection = GeometrySelection::SecondaryMember { id };
         }
     }
@@ -105,7 +107,7 @@ impl App {
             .selection
             .members()
             .iter()
-            .any(|id| self.session.core.model.element(*id).is_none())
+            .any(|id| self.session.state().model.element(*id).is_none())
         {
             self.clear_geometry_selection();
         }

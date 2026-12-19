@@ -1,7 +1,7 @@
 //! 左ドック ナビゲータ。
 
 use super::*;
-use sepika_core::units::to_display::force_kn;
+use sepika_app::units::to_display::force_kn;
 
 impl App {
     /// 左ペイン：ナビゲータ（階/部材群/断面・材料/荷重ケース/結果ケースのツリー）。
@@ -31,7 +31,7 @@ impl App {
                 .default_open(true)
                 .id_salt("nav_groups");
             header.show(ui, |ui| {
-                let (steel_ids, rc_ids) = member_material_groups(&self.session.core.model);
+                let (steel_ids, rc_ids) = member_material_groups(&self.session.state().model);
                 let is_steel_sel = member_group_selected(&self.ui.scoped.selection, &steel_ids);
                 if crate::theme::selectable_name(
                     ui,
@@ -65,7 +65,7 @@ impl App {
                 .id_salt("nav_members");
             header.show(ui, |ui| {
                 use crate::table_util::{self, Col};
-                let n = self.session.core.model.elements.len();
+                let n = self.session.state().model.elements.len();
                 table_util::standard_table(
                     ui,
                     "nav_members_tbl",
@@ -73,7 +73,7 @@ impl App {
                     n,
                     |row| {
                         let idx = row.index();
-                        let elem = &self.session.core.model.elements[idx];
+                        let elem = &self.session.state().model.elements[idx];
                         let (id, kind) = (elem.id, elem.kind);
                         let is_focus = self.ui.scoped.selection.active_member() == Some(id);
                         row.col(|ui| {
@@ -95,13 +95,13 @@ impl App {
             self.nav_result_cases(ui);
 
             let _ = ui.collapsing("階/レベル", |ui| {
-                if self.session.core.model.stories.is_empty() {
+                if self.session.state().model.stories.is_empty() {
                     ui.colored_label(crate::theme::UI_MUTED, "未定義");
                     if ui.small_button("🏢 解析タブで自動生成").clicked() {
                         self.ui.view.active_tab = Tab::Analysis;
                     }
                 } else {
-                    for s in self.session.core.model.stories.iter().rev() {
+                    for s in self.session.state().model.stories.iter().rev() {
                         crate::theme::name_label(ui, &s.name);
                         ui.label(format!(
                             "SL={} mm  W={:.1} kN",

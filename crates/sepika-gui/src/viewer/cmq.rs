@@ -11,10 +11,9 @@ use super::{
     diagram, scene::in_plane_offset_dir, CmqAxes, CmqComponent, DiagramPlane, FrameFilter,
     Projector,
 };
+use sepika_app::diagram_view::{cmq_diagram, CmqDiagram};
 #[cfg(test)]
 use sepika_core::model::MemberLoadKind;
-use sepika_job::auto_loads::is_gravity_auto_case;
-use sepika_job::cmq::cmq_traces;
 
 /// 選択中の軸（`app.ui.view.cmq_axes`）を表す表示ラベル。凡例と空表示メッセージの
 /// 双方で使う（`axes.is_empty()` は呼び出し前に早期 return 済みの前提。
@@ -109,17 +108,23 @@ pub(super) fn draw_cmq_diagram_with_view(
         return;
     }
 
-    let traces = match cmq_traces(&app.session.core.model, case, &axes, |elem| {
+    let CmqDiagram {
+        traces,
+        max_c_nmm: max_c,
+        max_q_n: max_q,
+        max_m_nmm: max_m,
+        show_preparation_hint,
+    } = match cmq_diagram(&app.session.state().model, case, &axes, |elem| {
         filter.shows(elem)
     }) {
-        Ok(traces) => traces,
+        Ok(diagram) => diagram,
         Err(reason) => {
             info_text(painter, &format!("CMQを計算できません: {reason}"));
             return;
         }
     };
     if traces.is_empty() {
-        let sync_hint = if is_gravity_auto_case(&app.session.core.model, case.id) {
+        let sync_hint = if show_preparation_hint {
             "。モデル読込直後やスラブ編集直後で「準備計算」タブをまだ実行していない場合、\
              実行すると内容が更新されます"
         } else {
@@ -136,15 +141,6 @@ pub(super) fn draw_cmq_diagram_with_view(
         return;
     }
 
-    let max_c = traces
-        .iter()
-        .map(|t| {
-            let (c_i, c_j) = t.c;
-            c_i.abs().max(c_j.abs())
-        })
-        .fold(0.0_f64, f64::max);
-    let max_q = traces.iter().map(|t| t.max_q).fold(0.0_f64, f64::max);
-    let max_m = traces.iter().map(|t| t.max_m).fold(0.0_f64, f64::max);
     if max_c < 1e-12 && max_q < 1e-12 && max_m < 1e-12 {
         info_text(
             painter,

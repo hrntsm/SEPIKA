@@ -6,7 +6,7 @@
 
 use crate::table_util::Col;
 
-use sepika_core::units::to_display::{
+use sepika_app::units::to_display::{
     area_cm2, force_kn, inertia_cm4, length_m, moment_kn_m, volume_m3,
 };
 
@@ -15,7 +15,7 @@ use crate::app::{
     steel_member_use_label, story_level_kind_label, story_structure_label, zone_source_label, App,
     RIGID_ZONE_RATIO_WARN,
 };
-use sepika_job::preparation_result::PreparationResult;
+use sepika_app::analysis::PreparationResult;
 
 /// 準備計算ビュー内の表示切替。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -60,14 +60,14 @@ pub fn preparation_panel(ui: &mut egui::Ui, app: &mut App) {
         {
             app.run_preparation();
         }
-        if app.session.core.scoped.staleness.preparation_stale {
+        if app.session.state().scoped.staleness.preparation_stale {
             ui.colored_label(
                 crate::theme::WARN_TEXT,
                 "⚠ モデルが編集されました。準備計算は再実行が必要です。",
             );
         } else if let Some(elapsed) = app
             .session
-            .core
+            .state()
             .scoped
             .preparation
             .as_ref()
@@ -79,7 +79,7 @@ pub fn preparation_panel(ui: &mut egui::Ui, app: &mut App) {
             );
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if app.session.core.scoped.preparation.is_some()
+            if app.session.state().scoped.preparation.is_some()
                 && ui.button("📋 CSV をコピー").clicked()
             {
                 ui.ctx()
@@ -89,7 +89,7 @@ pub fn preparation_panel(ui: &mut egui::Ui, app: &mut App) {
     });
     ui.separator();
 
-    let Some(prep) = app.session.core.scoped.preparation.as_ref() else {
+    let Some(prep) = app.session.state().scoped.preparation.as_ref() else {
         ui.colored_label(
             crate::theme::UI_MUTED,
             "準備計算が未実行です。「▶ 準備計算 実行」を押すと、\
@@ -199,8 +199,8 @@ fn stories_section(ui: &mut egui::Ui, prep: &PreparationResult) {
             ui.label(format!("{:.1}", force_kn(s.total_seismic_weight)));
             ui.label("質量モデル");
             ui.label(match s.mass_method {
-                sepika_core::model::MassMethod::CorrectedLumped => "補正質点",
-                sepika_core::model::MassMethod::LumpedOnly => "質点のみ",
+                sepika_app::model::MassMethod::CorrectedLumped => "補正質点",
+                sepika_app::model::MassMethod::LumpedOnly => "質点のみ",
             });
             ui.end_row();
         });
@@ -368,7 +368,7 @@ fn seismic_section(ui: &mut egui::Ui, prep: &PreparationResult) {
         rows.len(),
         |row| {
             let r = rows[row.index()];
-            let normal = matches!(r.level_kind, sepika_core::model::StoryLevelKind::Normal);
+            let normal = matches!(r.level_kind, sepika_app::model::StoryLevelKind::Normal);
             row.col(|ui| {
                 crate::table_util::text_cell(ui, &r.name);
             });
@@ -815,7 +815,7 @@ fn width_thickness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
                 };
             });
             row.col(|ui| {
-                use sepika_design_jp::secondary::holding_capacity::MemberRank;
+                use sepika_app::design::MemberRank;
                 match r.rank {
                     Some(rank @ MemberRank::FD) => {
                         ui.colored_label(crate::theme::ERROR_RED, member_rank_label(rank))
@@ -965,8 +965,8 @@ fn loads_section(ui: &mut egui::Ui, prep: &PreparationResult) {
             |row| {
                 let s = &prep.beam_upstands[row.index()];
                 let beam = match s.beam {
-                    sepika_core::model::SupportMemberId::Primary(id) => format!("大梁 {}", id.0),
-                    sepika_core::model::SupportMemberId::Secondary(id) => format!("小梁 {}", id.0),
+                    sepika_app::model::SupportMemberId::Primary(id) => format!("大梁 {}", id.0),
+                    sepika_app::model::SupportMemberId::Secondary(id) => format!("小梁 {}", id.0),
                 };
                 for value in [
                     beam,

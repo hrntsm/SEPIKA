@@ -4,29 +4,21 @@
 //! 応答履歴は [`PushoverResult::member_history`]、終局時のファイバー断面状態は
 //! [`PushoverResult::fiber_states`] を用いる。
 
-use std::time::SystemTime;
-
-use crate::app::{App, Staleness};
+use crate::app::App;
 use crate::theme;
 use crate::viewer::mn_draw;
-use sepika_core::error::RebarGeometryError;
-use sepika_core::ids::{ElemId, MaterialId};
-use sepika_core::model::{
-    AnalysisKind, ElementData, ElementKind, Material, MaterialCategory, Model, Section,
+use sepika_app::analysis::MnSurface;
+use sepika_app::analysis::{AnalysisHingeModel, HingeView};
+use sepika_app::analysis::{EndHinge, HingeLevel, MemberStepState};
+use sepika_app::analysis::{FiberSectionState, FiberStateSample, FiberYieldState};
+pub use sepika_app::diagram_view::HingeViewCache;
+use sepika_app::diagram_view::{
+    ensure_hinge_view, hinge_markers, wall_hinge_ends_mm, HingeInteraction, HingeResponse,
 };
-use sepika_core::section_shape::SectionShape;
-use sepika_core::units::to_display::{force_kn, moment_kn_m};
-use sepika_core::units::ConcreteClass;
-use sepika_element::behavior::{FiberSectionState, FiberStateSample, FiberYieldState};
-use sepika_element::factory::{
-    build_hinge_view, hinge_history_label, hinge_view_dependencies, AnalysisHingeModel, HingeView,
-    HingeViewDependencies, StrengthBasis,
-};
-use sepika_element::wall::wall_element::wall_element_geometry;
-use sepika_section::mn_surface::MnSurface;
-use sepika_solver::nonlinear::pushover::{
-    aggregate_hinges_at, EndHinge, HingeLevel, MemberHistory, MemberStepState,
-};
+use sepika_app::ids::ElemId;
+use sepika_app::model::SectionShape;
+use sepika_app::model::{ElementData, ElementKind, Model, Section};
+use sepika_app::units::to_display::{force_kn, moment_kn_m};
 
 /// ヒンジレベルに応じた色（[`theme`] の既存定数を流用）。
 fn hinge_color(level: &HingeLevel) -> egui::Color32 {
@@ -61,9 +53,9 @@ pub(super) fn hinge_marker_screen_pos(
     end_j: bool,
 ) -> Option<egui::Pos2> {
     if matches!(elem.kind, ElementKind::Wall) && elem.nodes.len() >= 4 {
-        let g = wall_element_geometry(elem, model)?;
-        let bc = proj.project(g.bottom_center);
-        let tc = proj.project(g.top_center);
+        let [bottom, top] = wall_hinge_ends_mm(elem, model)?;
+        let bc = proj.project(bottom);
+        let tc = proj.project(top);
         let t = if end_j { 1.0 - INSET_T } else { INSET_T };
         return Some(egui::pos2(
             bc.x + (tc.x - bc.x) * t,
@@ -87,7 +79,7 @@ pub(super) fn hinge_marker_screen_pos(
 }
 
 /// ヒンジ図を描く。`pts` は `viewer_panel` で計算済みの節点スクリーン座標
-/// （`app.session.core.model.nodes` と同じ順序）。
+/// （`app.session.state().model.nodes` と同じ順序）。
 pub(super) fn draw_hinge(
     viewport: &super::ViewportState,
     painter: &egui::Painter,
@@ -102,13 +94,10 @@ pub(super) fn draw_hinge(
         return;
     };
 
-    let markers = aggregate_hinges_at(&po.hinges, viewport.hinge_step);
+    let markers = hinge_markers(po, viewport.hinge_step, |id| frame_filter.shows(id));
     let mut counts = [0usize; 3];
 
     for m in &markers {
-        if !frame_filter.shows(m.elem) {
-            continue;
-        }
         let Some(elem) = model.element(m.elem) else {
             continue;
         };
@@ -129,7 +118,7 @@ pub(super) fn draw_hinge(
         painter,
         &counts,
         app.session
-            .core
+            .state()
             .model
             .sections
             .iter()
@@ -149,8 +138,7 @@ pub(super) fn show_hinge_tooltip(
     let Some(po) = viewport.pushover_result(app) else {
         return;
     };
-    let markers = aggregate_hinges_at(&po.hinges, viewport.hinge_step);
-    let rows: Vec<&EndHinge> = markers.iter().filter(|m| m.elem == elem_id).collect();
+    let rows = hinge_markers(po, viewport.hinge_step, |id| id == elem_id);
     if rows.is_empty() {
         return;
     }
@@ -162,10 +150,10 @@ pub(super) fn show_hinge_tooltip(
         egui::Id::new("hinge_tooltip"),
         |ui| {
             ui.label(format!("部材 #{}", elem_id.0));
-            if let Some(elem) = app.session.core.model.element(elem_id) {
+            if let Some(elem) = app.session.state().model.element(elem_id) {
                 if matches!(
                     app.session
-                        .core
+                        .state()
                         .model
                         .element_section(elem)
                         .and_then(|s| s.shape.as_ref()),
@@ -245,181 +233,6 @@ fn draw_hinge_legend(painter: &egui::Painter, counts: &[usize; 3], has_rc_beams:
     }
 }
 
-/// ヒンジ詳細ウィンドウの表示ビューキャッシュ。キーが一致する限り、ファイバー
-/// 分割・曲面構築を含む [`build_hinge_view`] を再実行しない。
-pub struct HingeViewCache {
-    key: HingeViewKey,
-    view: Result<HingeView, RebarGeometryError>,
-}
-
-/// [`HingeViewCache`] のキー。骨格・曲面の生成に影響する入力を識別する。
-#[derive(Clone, PartialEq, Debug)]
-struct HingeViewKey {
-    elem: ElemId,
-    /// 選択ステップ添字（`records` 上の位置）。材端集中ばね以外は常に 0。
-    step: usize,
-    axial_force_n: Option<f64>,
-    /// 解析結果の世代（最終実行時刻と要再計算フラグ）。
-    generation: (Option<SystemTime>, bool),
-    kind: ElementKind,
-    /// 要素幾何（両端節点座標と局所軸基準ベクトル）。
-    geometry: Option<ElementGeometry>,
-    dependencies: HingeViewDependencies,
-    section: Option<SectionFingerprint>,
-    material: Option<MaterialFingerprint>,
-    rebar_material: Option<MaterialFingerprint>,
-}
-
-/// 要素の両端節点座標と局所軸の基準ベクトル。
-#[derive(Clone, PartialEq, Debug)]
-struct ElementGeometry {
-    coord_i: [f64; 3],
-    coord_j: [f64; 3],
-    ref_vector: [f64; 3],
-}
-
-/// 要素の両端節点座標と局所軸基準ベクトルをキー用に取り出す（純粋関数）。
-/// 節点が取得できない場合は `None`。
-fn element_geometry(model: &Model, elem: &ElementData) -> Option<ElementGeometry> {
-    let pi = model.nodes.get(elem.nodes.first()?.index())?;
-    let pj = model.nodes.get(elem.nodes.get(1)?.index())?;
-    Some(ElementGeometry {
-        coord_i: pi.coord,
-        coord_j: pj.coord,
-        ref_vector: elem.local_axis.ref_vector,
-    })
-}
-
-/// 断面のうち骨格・曲面生成に用いるフィールド。
-#[derive(Clone, PartialEq, Debug)]
-struct SectionFingerprint {
-    frame_use: Option<sepika_core::model::FrameSectionUse>,
-    shape: Option<SectionShape>,
-    area: f64,
-    iy: f64,
-    iz: f64,
-    j: f64,
-    depth: f64,
-    width: f64,
-    as_y: f64,
-    as_z: f64,
-    panel_thickness: Option<f64>,
-    thickness: Option<f64>,
-    material: Option<MaterialId>,
-    rebar_material: Option<MaterialId>,
-    shear_rebar_material: Option<MaterialId>,
-}
-
-impl From<&Section> for SectionFingerprint {
-    fn from(s: &Section) -> Self {
-        SectionFingerprint {
-            frame_use: s.frame_use,
-            shape: s.shape.clone(),
-            area: s.area,
-            iy: s.iy,
-            iz: s.iz,
-            j: s.j,
-            depth: s.depth,
-            width: s.width,
-            as_y: s.as_y,
-            as_z: s.as_z,
-            panel_thickness: s.panel_thickness,
-            thickness: s.thickness,
-            material: s.material,
-            rebar_material: s.rebar_material,
-            shear_rebar_material: s.shear_rebar_material,
-        }
-    }
-}
-
-/// 材料のうち骨格・曲面生成に用いるフィールド。
-#[derive(Clone, PartialEq, Debug)]
-struct MaterialFingerprint {
-    name: String,
-    category: MaterialCategory,
-    young: f64,
-    poisson: f64,
-    fc: Option<f64>,
-    fy: Option<f64>,
-    strength_factor: Option<f64>,
-    concrete_class: ConcreteClass,
-}
-
-impl From<&Material> for MaterialFingerprint {
-    fn from(m: &Material) -> Self {
-        MaterialFingerprint {
-            name: m.name.clone(),
-            category: m.category,
-            young: m.young,
-            poisson: m.poisson,
-            fc: m.fc,
-            fy: m.fy,
-            strength_factor: m.strength_factor,
-            concrete_class: m.concrete_class,
-        }
-    }
-}
-
-/// 骨格・曲面生成に影響する入力からキャッシュキーを組み立てる（純粋関数）。
-/// 強度基準（[`StrengthBasis::MaterialStrength`]）と解析種別
-/// （[`AnalysisKind::Incremental`]）は固定のため含めない。
-fn hinge_view_key(
-    model: &Model,
-    elem: &ElementData,
-    step: usize,
-    staleness: &Staleness,
-) -> HingeViewKey {
-    let dependencies = hinge_view_dependencies(elem, model, StrengthBasis::MaterialStrength);
-    let section = elem.section.and_then(|sid| model.sections.get(sid.index()));
-    HingeViewKey {
-        elem: elem.id,
-        step: if dependencies.uses_step_response() {
-            step
-        } else {
-            0
-        },
-        axial_force_n: None,
-        generation: (staleness.last_run, staleness.results_stale),
-        kind: elem.kind,
-        geometry: element_geometry(model, elem),
-        dependencies,
-        section: section.map(SectionFingerprint::from),
-        material: model.element_material(elem).map(MaterialFingerprint::from),
-        rebar_material: model
-            .element_rebar_material(elem)
-            .map(MaterialFingerprint::from),
-    }
-}
-
-/// キーがキャッシュと一致しなければ [`build_hinge_view`] で再生成する。
-///
-/// `model` は解析と同じく壁を展開したモデルを渡すこと（壁側柱の解決に必要）。
-fn ensure_hinge_view(
-    model: &Model,
-    cache: &mut Option<HingeViewCache>,
-    mut key: HingeViewKey,
-    elem: &ElementData,
-    axial_force_n: f64,
-) {
-    key.axial_force_n = key
-        .dependencies
-        .uses_step_response()
-        .then_some(axial_force_n);
-    if cache.as_ref().is_some_and(|c| c.key == key) {
-        return;
-    }
-    let view = build_hinge_view(
-        elem,
-        model,
-        StrengthBasis::MaterialStrength,
-        AnalysisKind::Incremental,
-        axial_force_n,
-        mn_draw::N_ALPHA,
-        mn_draw::N_BETA,
-    );
-    *cache = Some(HingeViewCache { key, view });
-}
-
 /// ヒンジ詳細ウィンドウ（クリックで開く）。`app.ui.scoped.hinge_detail_elem` が `None`
 /// なら何も描かない。閉じるボタン（×）で `app.ui.scoped.hinge_detail_elem` をクリアする。
 pub(crate) fn show_hinge_detail_window(
@@ -455,7 +268,7 @@ pub(crate) fn show_hinge_detail_window(
 fn hinge_detail_result<'a>(
     app: &'a App,
     viewport: &super::ViewportState,
-) -> Result<&'a sepika_solver::nonlinear::pushover::PushoverResult, String> {
+) -> Result<&'a sepika_app::analysis::PushoverResult, String> {
     let po = viewport
         .pushover_result(app)
         .ok_or("増分解析が未実行です。対象方向の増分解析を実行してください。")?;
@@ -479,7 +292,7 @@ fn draw_hinge_detail_content(
             return;
         }
     };
-    let display = super::wall_expanded_view_model(&app.session.core.model);
+    let display = super::wall_expanded_view_model(&app.session.state().model);
     let (elem_snapshot, elem_section) = {
         let Some(elem) = display.element(elem_id) else {
             ui.colored_label(theme::GRAY_600, "この部材はモデルから削除されています。");
@@ -492,10 +305,7 @@ fn draw_hinge_detail_content(
         (elem.clone(), elem.section)
     };
 
-    let mine: Vec<EndHinge> = aggregate_hinges_at(&po.hinges, viewport.hinge_step)
-        .into_iter()
-        .filter(|m| m.elem == elem_id)
-        .collect();
+    let mine = hinge_markers(po, viewport.hinge_step, |id| id == elem_id);
     if mine.is_empty() {
         ui.label("この部材にはヒンジが記録されていません。");
         return;
@@ -546,20 +356,21 @@ fn draw_hinge_detail_content(
         ));
     }
     let axial_force_n = records[step].n as f64;
-    let key = hinge_view_key(
-        display.as_ref(),
-        &elem_snapshot,
-        step,
-        &app.session.core.scoped.staleness,
-    );
     ensure_hinge_view(
         display.as_ref(),
         &mut app.ui.scoped.hinge_view_cache,
-        key,
         &elem_snapshot,
+        step,
+        &app.session.state().scoped.staleness,
         axial_force_n,
     );
-    let view = match app.ui.scoped.hinge_view_cache.as_ref().map(|c| &c.view) {
+    let view = match app
+        .ui
+        .scoped
+        .hinge_view_cache
+        .as_ref()
+        .map(HingeViewCache::view)
+    {
         Some(Ok(view)) => view,
         Some(Err(error)) => {
             ui.colored_label(
@@ -570,15 +381,15 @@ fn draw_hinge_detail_content(
         }
         None => return,
     };
-    let bend_dir_z = records[records.len() - 1].bend_axis_z(view.model);
+    let Some(response) =
+        HingeResponse::from_history(display.as_ref(), &elem_snapshot, view, &history)
+    else {
+        return;
+    };
+    let bend_dir_z = response.bend_dir_z;
 
     ui.label(format!("解析モデル: {}", analysis_model_label(view.model)));
-    if let Some((name, rule)) = hinge_history_label(
-        &elem_snapshot,
-        display.as_ref(),
-        AnalysisKind::Incremental,
-        view.model,
-    ) {
+    if let Some((name, rule)) = response.history_label {
         ui.label(format!("{name}: {rule}"));
     }
     let bend_face_label = match view.model {
@@ -610,7 +421,7 @@ fn draw_hinge_detail_content(
     }
     ui.strong("M-θ カーブ（荷重変形カーブ）");
     ui.label(m_theta_axis_label(view.model));
-    draw_m_theta_plot(ui, &history, view, bend_dir_z, &mine, step);
+    draw_m_theta_plot(ui, history.elem, view, &response, &mine, step);
     ui.separator();
 
     if view.model != AnalysisHingeModel::Other {
@@ -618,9 +429,8 @@ fn draw_hinge_detail_content(
         if view.model == AnalysisHingeModel::SteelCoupledSpring {
             ui.label("断面の降伏曲面（せん断による低減前）と確定ステップの応答。");
         }
-        match mn_display(view) {
-            MnDisplay::Linear => {
-                let mn = view.mn_linear.as_ref().expect("Linear は mn_linear を持つ");
+        match response.interaction {
+            HingeInteraction::Linear { curves, path } => {
                 ui.label("非線形化は強軸(Mz)のみ（弱軸は弾性）。");
                 ui.label(
                     "曲線: M = My0·(1−|N|/N許容) [My0=N=0 の降伏モーメント、N許容=軸許容耐力]。\
@@ -630,66 +440,43 @@ fn draw_hinge_detail_content(
                     ui,
                     format!("hinge_mn_linear_{}", elem_id.0),
                     ["N-M 相関(+M側)", "N-M 相関(−M側)"],
-                    mn.interaction_curves(41),
-                    history.n_m_response_path(bend_dir_z),
+                    curves,
+                    path,
                     step,
                 );
             }
-            MnDisplay::Surface => {
-                let surface = view
-                    .mn_surface
-                    .as_ref()
-                    .expect("Surface は mn_surface を持つ");
+            HingeInteraction::Surface {
+                surface,
+                curves,
+                path,
+                surface_path,
+            } => {
                 let mut cam = app.ui.view.hinge_mn_camera.clone();
-                draw_mn_plot_3d(ui, surface, &history.mn_surface_path(), step, &mut cam);
+                draw_mn_plot_3d(ui, surface, &surface_path, step, &mut cam);
                 ui.add_space(4.0);
                 ui.separator();
                 draw_mn_plot_2d(
                     ui,
                     format!("hinge_mn_{}", elem_id.0),
                     ["N-M 相関(正曲げ側)", "N-M 相関(負曲げ側)"],
-                    surface.meridians(bend_dir_z),
-                    history.n_m_response_path(bend_dir_z),
+                    curves,
+                    path,
                     step,
                 );
                 app.ui.view.hinge_mn_camera = cam;
             }
-            MnDisplay::None if view.unavailability_reason.is_none() => {
+            HingeInteraction::None if view.unavailability_reason.is_none() => {
                 ui.colored_label(theme::GRAY_600, mn_unavailable_message(view));
             }
-            MnDisplay::None => {}
+            HingeInteraction::None => {}
         }
         ui.separator();
     }
 
     if let Some(sections) = fiber_sections {
-        let sec = elem_section.and_then(|sid| app.session.core.model.sections.get(sid.index()));
+        let sec = elem_section.and_then(|sid| app.session.state().model.sections.get(sid.index()));
         ui.strong("ファイバー断面の塑性化マップ（終局時）");
         draw_fiber_maps(ui, elem_id, &sections, &mine, sec);
-    }
-}
-
-/// ヒンジ詳細で表示する N-M 図の種別。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MnDisplay {
-    /// N-M 図を出さない（その他、または断面未定義で曲面なし）。
-    None,
-    /// 集中ばねの N-M 線形相関。
-    Linear,
-    /// N–My–Mz 曲面。
-    Surface,
-}
-
-/// `HingeView` に対応する N-M 図の種別を返す（純粋関数）。
-fn mn_display(view: &HingeView) -> MnDisplay {
-    match view.model {
-        AnalysisHingeModel::ConcentratedSpring if view.mn_linear.is_some() => MnDisplay::Linear,
-        AnalysisHingeModel::SteelCoupledSpring | AnalysisHingeModel::Fiber
-            if view.mn_surface.is_some() =>
-        {
-            MnDisplay::Surface
-        }
-        _ => MnDisplay::None,
     }
 }
 
@@ -716,8 +503,8 @@ fn analysis_model_label(model: AnalysisHingeModel) -> &'static str {
     }
 }
 
-fn rc_beam_state_label(state: sepika_element::behavior::RcBeamEndState) -> &'static str {
-    use sepika_element::behavior::RcBeamEndState::*;
+fn rc_beam_state_label(state: sepika_app::analysis::RcBeamEndState) -> &'static str {
+    use sepika_app::analysis::RcBeamEndState::*;
     match state {
         Unavailable => "確認不能",
         BeforeYield => "片側全数の引張降伏未到達",
@@ -774,17 +561,16 @@ fn m_theta_axis_label(model: AnalysisHingeModel) -> &'static str {
 /// 引き継がないようにする。集中ばねの応答経路には M-θ 骨格を重ねる。
 fn draw_m_theta_plot(
     ui: &mut egui::Ui,
-    history: &MemberHistory,
+    elem: ElemId,
     view: &HingeView,
-    bend_dir_z: bool,
+    response: &HingeResponse<'_>,
     mine: &[EndHinge],
     selected_step: usize,
 ) {
     let use_spring_rot = view.model.uses_spring_rotation();
-    let (i_pts, j_pts) = history.m_theta_series(bend_dir_z, view.model);
     let has_i = mine.iter().any(|m| !m.end_j);
     let has_j = mine.iter().any(|m| m.end_j);
-    egui_plot::Plot::new(format!("hinge_m_theta_{}", history.elem.0))
+    egui_plot::Plot::new(format!("hinge_m_theta_{}", elem.0))
         .x_axis_label(if use_spring_rot {
             "|θs| [rad]"
         } else {
@@ -808,10 +594,22 @@ fn draw_m_theta_plot(
                 }
             }
             if has_i {
-                plot_m_theta_end(plot_ui, "i端", &i_pts, theme::DATA_BLUE, selected_step);
+                plot_m_theta_end(
+                    plot_ui,
+                    "i端",
+                    &response.m_theta_i,
+                    theme::DATA_BLUE,
+                    selected_step,
+                );
             }
             if has_j {
-                plot_m_theta_end(plot_ui, "j端", &j_pts, theme::PARETO_RED, selected_step);
+                plot_m_theta_end(
+                    plot_ui,
+                    "j端",
+                    &response.m_theta_j,
+                    theme::PARETO_RED,
+                    selected_step,
+                );
             }
         });
 }
@@ -1043,7 +841,7 @@ fn draw_section_outline(plot_ui: &mut egui_plot::PlotUi<'_>, pts: &[[f64; 2]]) {
 fn fiber_frame_outline(sec: &Section) -> Option<SectionOutline> {
     let outer_raw = super::solid::section_outline(sec)?;
     let inner_raw = super::solid::section_inner_outline(sec);
-    let [cy, cz] = sepika_core::geom::polygon::centroid(&outer_raw);
+    let [cy, cz] = sepika_app::geometry::polygon::centroid(&outer_raw);
     let xform = |pts: &[[f64; 2]]| -> Vec<[f64; 2]> {
         pts.iter().map(|&[y, z]| [y - cy, cz - z]).collect()
     };
@@ -1051,7 +849,7 @@ fn fiber_frame_outline(sec: &Section) -> Option<SectionOutline> {
 }
 
 /// ファイバー材料区分（(material 値, 表示名, 塗り円半径)）。
-/// `sepika_element::behavior::FiberStateSample::material` の規約
+/// `sepika_app::analysis::FiberStateSample::material` の規約
 /// （0=コンクリート／1=主筋（鉄筋）／2=鋼材（形鋼・鋼管））に対応する。
 const FIBER_MATERIALS: &[(usize, &str, f32)] =
     &[(0, "コンクリート", 2.5), (1, "主筋", 4.5), (2, "鋼材", 4.5)];
@@ -1145,9 +943,13 @@ fn draw_fiber_scatter(plot_ui: &mut egui_plot::PlotUi<'_>, fibers: &[FiberStateS
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sepika_core::model::{HysteresisModel, RigidZone};
+    use crate::app::Staleness;
+    use sepika_app::diagram_view::{hinge_view_key, mn_display, HingeViewKey, MnDisplay};
+    use sepika_core::model::{AnalysisKind, HysteresisModel, MaterialCategory, RigidZone};
     use sepika_element::factory::resolves_to_concentrated_spring;
+    use sepika_element::factory::{build_hinge_view, hinge_history_label, StrengthBasis};
     use sepika_element::wall::side_column::wall_side_column_release;
+    use std::time::SystemTime;
 
     #[test]
     fn hinge_detail_requires_current_pushover_for_the_displayed_direction() {
@@ -1867,10 +1669,10 @@ mod tests {
             } else {
                 initial_key = Some(key.clone());
             }
-            ensure_hinge_view(&model, &mut cache, key, &data, 0.0);
+            ensure_hinge_view(&model, &mut cache, &data, 0, &staleness, 0.0);
             let cached = cache.as_ref().unwrap();
-            let view = cached.view.as_ref().unwrap();
-            assert_eq!(cached.key.generation, generation);
+            let view = cached.view().unwrap();
+            assert_eq!(cached.key().generation, generation);
             assert_eq!(view.unavailability_reason, expected_reason);
             if regime == ForceRegime::Fiber {
                 assert_eq!(view.model, AnalysisHingeModel::Fiber);
@@ -1909,10 +1711,10 @@ mod tests {
             } else {
                 initial_key = Some(key.clone());
             }
-            ensure_hinge_view(model, &mut cache, key, data, 0.0);
+            ensure_hinge_view(model, &mut cache, data, 0, &staleness, 0.0);
             let cached = cache.as_ref().unwrap();
-            let view = cached.view.as_ref().unwrap();
-            assert_eq!(cached.key.generation, generation);
+            let view = cached.view().unwrap();
+            assert_eq!(cached.key().generation, generation);
             if elastic {
                 assert_eq!(view.model, AnalysisHingeModel::Other);
                 assert!(view.mn_surface.is_none());
@@ -2111,17 +1913,12 @@ mod tests {
 
     fn refresh_reference_cache(app: &mut App) -> (Option<String>, bool) {
         let elem = app.session.core.model.elements[0].clone();
-        let key = hinge_view_key(
-            &app.session.core.model,
-            &elem,
-            0,
-            &app.session.core.scoped.staleness,
-        );
         ensure_hinge_view(
             &app.session.core.model,
             &mut app.ui.scoped.hinge_view_cache,
-            key,
             &elem,
+            0,
+            &app.session.core.scoped.staleness,
             0.0,
         );
         let view = app
@@ -2130,8 +1927,7 @@ mod tests {
             .hinge_view_cache
             .as_ref()
             .unwrap()
-            .view
-            .as_ref()
+            .view()
             .unwrap();
         (
             view.unavailability_reason.clone(),
@@ -2161,7 +1957,14 @@ mod tests {
             Some(RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce),
             None,
         ] {
-            let old_key = app.ui.scoped.hinge_view_cache.as_ref().unwrap().key.clone();
+            let old_key = app
+                .ui
+                .scoped
+                .hinge_view_cache
+                .as_ref()
+                .unwrap()
+                .key()
+                .clone();
             app.session.core.scoped.undo.run(
                 &mut app.session.core.model,
                 Box::new(sepika_edit::SetMemberRcBeamReference {
@@ -2173,7 +1976,7 @@ mod tests {
             let (reason, surface) = refresh_reference_cache(&mut app);
             assert_ne!(
                 old_key,
-                app.ui.scoped.hinge_view_cache.as_ref().unwrap().key
+                *app.ui.scoped.hinge_view_cache.as_ref().unwrap().key()
             );
             assert_eq!(reason.is_some(), reference.is_some());
             assert_eq!(surface, reference.is_none());
@@ -2252,7 +2055,14 @@ mod tests {
                 app.session.core.scoped.staleness.last_run,
                 app.session.core.scoped.staleness.results_stale,
             );
-            let old_key = app.ui.scoped.hinge_view_cache.as_ref().unwrap().key.clone();
+            let old_key = app
+                .ui
+                .scoped
+                .hinge_view_cache
+                .as_ref()
+                .unwrap()
+                .key()
+                .clone();
             let expected = match edit {
                 0 => {
                     app.session.core.model.elements[0].end_cond[0] = EndCondition::Pinned;
@@ -2268,7 +2078,7 @@ mod tests {
             assert!(reason.contains(expected), "{reason}");
             assert_ne!(
                 old_key,
-                app.ui.scoped.hinge_view_cache.as_ref().unwrap().key
+                *app.ui.scoped.hinge_view_cache.as_ref().unwrap().key()
             );
             assert_eq!(
                 generation,
@@ -2291,7 +2101,14 @@ mod tests {
                 app.session.core.scoped.staleness.last_run,
                 app.session.core.scoped.staleness.results_stale,
             );
-            let old_key = app.ui.scoped.hinge_view_cache.as_ref().unwrap().key.clone();
+            let old_key = app
+                .ui
+                .scoped
+                .hinge_view_cache
+                .as_ref()
+                .unwrap()
+                .key()
+                .clone();
             let expected = if edit == 0 {
                 app.session.core.model.sections[0].property_basis.iy = PropertyBasis::PendingShape;
                 "未算定"
@@ -2343,7 +2160,7 @@ mod tests {
             assert!(reason.contains(expected), "{reason}");
             assert_ne!(
                 old_key,
-                app.ui.scoped.hinge_view_cache.as_ref().unwrap().key
+                *app.ui.scoped.hinge_view_cache.as_ref().unwrap().key()
             );
             assert_eq!(
                 generation,
@@ -2364,17 +2181,12 @@ mod tests {
         let mut app = App::default();
         app.session.core.model = model;
         app.session.core.scoped.pushover_view_dir = SeismicDir::X;
-        let key = hinge_view_key(
-            &app.session.core.model,
-            &elem,
-            0,
-            &app.session.core.scoped.staleness,
-        );
         ensure_hinge_view(
             &app.session.core.model,
             &mut app.ui.scoped.hinge_view_cache,
-            key,
             &elem,
+            0,
+            &app.session.core.scoped.staleness,
             0.0,
         );
         assert!(app.ui.scoped.hinge_view_cache.is_some());

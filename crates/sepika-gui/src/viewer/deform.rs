@@ -18,7 +18,7 @@ pub(super) const DEFORM_CURVE_SEGMENTS: usize = 12;
 ///
 /// これに手動係数 `factor`（スライダー）を掛けた値を実効倍率とする。
 pub(super) fn deform_display_scale(
-    model: &sepika_core::model::Model,
+    model: &sepika_app::model::Model,
     disp: Option<&[[f64; 6]]>,
     model_size: f64,
     use_beam_interpolation: bool,
@@ -86,7 +86,7 @@ pub(super) fn time_history_deform_scale_with_view(
         view.th_scale_cache.expect("reuse implies Some").auto_scale
     } else {
         let auto = deform_display_scale(
-            &app.session.core.model,
+            &app.session.state().model,
             Some(&result.peak_disp),
             model_size,
             use_beam_interpolation,
@@ -105,8 +105,8 @@ pub(super) fn time_history_deform_scale_with_view(
 }
 
 pub(super) fn frame_bbox(
-    model: &sepika_core::model::Model,
-    frame: &sepika_core::frame::Frame,
+    model: &sepika_app::model::Model,
+    frame: &sepika_app::geometry::Frame,
 ) -> Option<([f64; 3], [f64; 3])> {
     let mut min = [f64::MAX; 3];
     let mut max = [f64::MIN; 3];

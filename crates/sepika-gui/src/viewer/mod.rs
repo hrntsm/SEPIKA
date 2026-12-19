@@ -7,8 +7,8 @@ use sepika_app::deformation::{
 };
 
 fn primary_screen_ends(
-    model: &sepika_core::Model,
-    elem: &sepika_core::model::ElementData,
+    model: &sepika_app::model::Model,
+    elem: &sepika_app::model::ElementData,
     pts: &[egui::Pos2],
     proj: &Projector<'_>,
 ) -> Option<[egui::Pos2; 2]> {
@@ -23,11 +23,11 @@ fn primary_screen_ends(
 }
 
 fn primary_shape_ends(
-    model: &sepika_core::Model,
-    elem: &sepika_core::model::ElementData,
+    model: &sepika_app::model::Model,
+    elem: &sepika_app::model::ElementData,
 ) -> Option<[[f64; 3]; 2]> {
-    use sepika_core::model::{FrameSectionUse, SupportMemberId};
-    if matches!(elem.kind, sepika_core::model::ElementKind::Brace) {
+    use sepika_app::model::{FrameSectionUse, SupportMemberId};
+    if matches!(elem.kind, sepika_app::model::ElementKind::Brace) {
         return primary_display_ends(model, elem, None, 0.0);
     }
     if elem.kind.is_primary_frame_support()
@@ -53,36 +53,36 @@ fn primary_shape_ends(
 }
 
 fn secondary_shape_ends(
-    model: &sepika_core::Model,
-    sm: &sepika_core::model::SecondaryMember,
+    model: &sepika_app::model::Model,
+    sm: &sepika_app::model::SecondaryMember,
 ) -> Option<[[f64; 3]; 2]> {
     let (a, b) = model.secondary_member_end_points(sm)?;
     Some([
-        sepika_core::geom::vec3::add(a, sm.end_offsets_mm[0]),
-        sepika_core::geom::vec3::add(b, sm.end_offsets_mm[1]),
+        sepika_app::geometry::vec3::add(a, sm.end_offsets_mm[0]),
+        sepika_app::geometry::vec3::add(b, sm.end_offsets_mm[1]),
     ])
 }
 
 fn secondary_shape_visible(
-    model: &sepika_core::Model,
-    sm: &sepika_core::model::SecondaryMember,
+    model: &sepika_app::model::Model,
+    sm: &sepika_app::model::SecondaryMember,
     filter: FrameFilter,
 ) -> bool {
     filter.elem_on.is_none()
         || sm.ends.anchors().iter().all(|a| match a.support {
-            sepika_core::model::SupportMemberId::Primary(id) => filter.shows(id),
-            sepika_core::model::SupportMemberId::Secondary(id) => model
-                .support_member_nodes(sepika_core::model::SupportMemberId::Secondary(id))
+            sepika_app::model::SupportMemberId::Primary(id) => filter.shows(id),
+            sepika_app::model::SupportMemberId::Secondary(id) => model
+                .support_member_nodes(sepika_app::model::SupportMemberId::Secondary(id))
                 .is_some_and(|nodes| nodes.into_iter().all(|n| filter.shows_node(n.index()))),
         })
 }
 
 fn displayed_support_axis(
-    model: &sepika_core::Model,
-    support: sepika_core::model::SupportMemberId,
+    model: &sepika_app::model::Model,
+    support: sepika_app::model::SupportMemberId,
     actual: bool,
 ) -> Option<[[f64; 3]; 2]> {
-    use sepika_core::model::SupportMemberId;
+    use sepika_app::model::SupportMemberId;
     if actual {
         match support {
             SupportMemberId::Primary(id) => primary_shape_ends(model, model.element(id)?),
@@ -97,8 +97,8 @@ fn displayed_support_axis(
 }
 
 fn displayed_anchor_point(
-    model: &sepika_core::Model,
-    anchor: sepika_core::model::SecondaryMemberAnchor,
+    model: &sepika_app::model::Model,
+    anchor: sepika_app::model::SecondaryMemberAnchor,
     actual: bool,
 ) -> Option<[f64; 3]> {
     let [a, b] = displayed_support_axis(model, anchor.support, actual)?;
@@ -108,7 +108,7 @@ fn displayed_anchor_point(
 }
 
 mod viewcube;
-use sepika_core::dof::{Dof, Dof6Mask};
+use sepika_app::model::{Dof, Dof6Mask};
 
 mod check_ratio;
 mod diagram;
@@ -185,8 +185,8 @@ pub enum ModelingAnalysis {
 }
 
 impl ModelingAnalysis {
-    pub(crate) fn kind(self) -> Option<sepika_core::model::AnalysisKind> {
-        use sepika_core::model::AnalysisKind;
+    pub(crate) fn kind(self) -> Option<sepika_app::model::AnalysisKind> {
+        use sepika_app::model::AnalysisKind;
         match self {
             Self::Static => None,
             Self::Incremental => Some(AnalysisKind::Incremental),
@@ -202,125 +202,19 @@ impl ModelingAnalysis {
     }
 }
 
-/// 応力図（[`ViewMode::Force`]）で表示できる成分。
-///
-/// 部材内力ベクトル `[N, Qy, Qz, Mx, My, Mz]` の 6 成分に 1 対 1 で対応し、
-/// 列挙順＝内力ベクトルの添字である（`Self::force_index`）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum ForceComponent {
-    /// 軸力 N（引張正）
-    #[default]
-    N,
-    /// 強軸せん断 Qy（Mz 面）
-    Qy,
-    /// 弱軸せん断 Qz（My 面）
-    Qz,
-    /// ねじりモーメント Mx
-    Mx,
-    /// 弱軸曲げ My
-    My,
-    /// 強軸曲げ Mz
-    Mz,
-}
+pub use sepika_app::diagram_view::{DiagramPlane, ForceComponent};
 
-pub(crate) use sepika_element::frame::moment_curve::DiagramPlane;
-
-impl ForceComponent {
-    /// 表示順（凡例・チェックボックスの並び）。内力ベクトルの添字順と同じ。
-    pub(crate) const ALL: [ForceComponent; 6] = [
-        ForceComponent::N,
-        ForceComponent::Qy,
-        ForceComponent::Qz,
-        ForceComponent::Mx,
-        ForceComponent::My,
-        ForceComponent::Mz,
-    ];
-
-    /// 部材内力ベクトル `[N, Qy, Qz, Mx, My, Mz]` 内の添字。
-    pub(crate) fn force_index(self) -> usize {
-        match self {
-            ForceComponent::N => 0,
-            ForceComponent::Qy => 1,
-            ForceComponent::Qz => 2,
-            ForceComponent::Mx => 3,
-            ForceComponent::My => 4,
-            ForceComponent::Mz => 5,
-        }
-    }
-
-    /// 図・凡例・チェックボックスの記号ラベル。
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            ForceComponent::N => "N",
-            ForceComponent::Qy => "Qy",
-            ForceComponent::Qz => "Qz",
-            ForceComponent::Mx => "Mx",
-            ForceComponent::My => "My",
-            ForceComponent::Mz => "Mz",
-        }
-    }
-
-    /// 成分固定色（複数成分を重ねたときの識別に用いる。単色塗り・輪郭線・
-    /// 数値ラベル・凡例の色見本で共通）。CMQ 図の配色（C=青・M=紫・Q=緑）と
-    /// 同系統になるよう、曲げ＝紫系／せん断＝緑系／軸力＝青とする。
-    pub(crate) fn color(self) -> egui::Color32 {
-        match self {
-            ForceComponent::N => theme::DATA_BLUE,
-            ForceComponent::Qy => theme::GOOD_GREEN,
-            ForceComponent::Qz => theme::FORCE_QZ_TEAL,
-            ForceComponent::Mx => theme::SECONDARY_AMBER,
-            ForceComponent::My => theme::PARETO_RED,
-            ForceComponent::Mz => theme::HILITE_PURPLE,
-        }
-    }
-
-    /// モーメント成分か（表示単位の切り替えに用いる）。
-    pub(crate) fn is_moment(self) -> bool {
-        matches!(
-            self,
-            ForceComponent::Mx | ForceComponent::My | ForceComponent::Mz
-        )
-    }
-
-    /// 表示単位（内部単位 N・N·mm から換算した表示系）。
-    pub(crate) fn unit(self) -> &'static str {
-        if self.is_moment() {
-            sepika_core::units::to_display::LABEL_MOMENT
-        } else {
-            sepika_core::units::to_display::LABEL_FORCE
-        }
-    }
-
-    /// 内部単位（N・N·mm）から表示単位（kN・kN·m）への換算係数。
-    pub(crate) fn display_scale(self) -> f64 {
-        if self.is_moment() {
-            sepika_core::units::to_display::moment_kn_m(1.0)
-        } else {
-            sepika_core::units::to_display::force_kn(1.0)
-        }
-    }
-
-    /// 張り出し面。強軸曲げの組（Qy・Mz）と軸力・ねじりは局所 ey 面、
-    /// 弱軸曲げの組（Qz・My）は局所 ez 面へ出す。これにより 6 成分を同時表示
-    /// しても、直交 2 面に分かれて重なりが減る。
-    pub(crate) fn plane(self) -> DiagramPlane {
-        match self {
-            ForceComponent::Qz | ForceComponent::My => DiagramPlane::Ez,
-            _ => DiagramPlane::Ey,
-        }
-    }
-
-    /// 図として張り出す値の符号（内力値に乗じる）。
-    ///
-    /// 断面力の符号規約は `Qy = dMz/dx`・`Qz = −dMy/dx`（5.2）で、My だけ
-    /// せん断との関係が反転している。応力図は「正のモーメントを引張側へ
-    /// 張り出す」規約のため、My は符号を反転させて張り出すことで、強軸側
-    /// （Mz）を 90° 回した場合と同じ側（引張側）に図が出る。
-    pub(crate) fn plot_sign(self) -> f64 {
-        match self {
-            ForceComponent::My | ForceComponent::Mz => self.plane().moment_sign(),
-            _ => 1.0,
-        }
+/// 成分固定色（複数成分を重ねたときの識別に用いる。単色塗り・輪郭線・
+/// 数値ラベル・凡例の色見本で共通）。CMQ 図の配色（C=青・M=紫・Q=緑）と
+/// 同系統になるよう、曲げ＝紫系／せん断＝緑系／軸力＝青とする。
+fn force_color(component: ForceComponent) -> egui::Color32 {
+    match component {
+        ForceComponent::N => theme::DATA_BLUE,
+        ForceComponent::Qy => theme::GOOD_GREEN,
+        ForceComponent::Qz => theme::FORCE_QZ_TEAL,
+        ForceComponent::Mx => theme::SECONDARY_AMBER,
+        ForceComponent::My => theme::PARETO_RED,
+        ForceComponent::Mz => theme::HILITE_PURPLE,
     }
 }
 
@@ -398,11 +292,11 @@ impl Default for CmqAxes {
     }
 }
 
-pub use sepika_design_jp::CheckRatioFilter;
+pub use sepika_app::design::CheckRatioFilter;
 
 /// 描画対象の部材の絞り込み（2D 構面表示）。
 ///
-/// 全体表示では常に「描く」を返し、構面表示では [`sepika_core::frame::Frame`] が
+/// 全体表示では常に「描く」を返し、構面表示では [`sepika_app::geometry::Frame`] が
 /// 判定した所属だけを描く。表示モードごとの描画（応力図・検定比・ヒンジ・モデル化・
 /// 断面ソリッド）が同じ絞り込みに従うよう、判定はこの 1 か所に集約する。
 #[derive(Clone, Copy, Default)]
@@ -412,7 +306,7 @@ pub(crate) struct FrameFilter<'a> {
 }
 
 impl<'a> FrameFilter<'a> {
-    fn new(frame: Option<&'a sepika_core::frame::Frame>) -> Self {
+    fn new(frame: Option<&'a sepika_app::geometry::Frame>) -> Self {
         Self {
             elem_on: frame.map(|f| f.elem_on.as_slice()),
             node_on: frame.map(|f| f.node_on.as_slice()),
@@ -438,7 +332,7 @@ impl<'a> FrameFilter<'a> {
     }
 
     /// 要素 ID で判定する（`Model::validate` の「id == 添字」不変条件による）。
-    pub(crate) fn shows(&self, id: sepika_core::ids::ElemId) -> bool {
+    pub(crate) fn shows(&self, id: sepika_app::ids::ElemId) -> bool {
         self.shows_index(id.index())
     }
 }
@@ -549,12 +443,12 @@ use scene::{
     draw_mode_rest_ghost, draw_slabs, draw_wall_plates, draw_work_scope, draws_as_line,
     element_draw_shape, DrawShape,
 };
-use sepika_core::geom::vec3::dist as member_len3;
+use sepika_app::geometry::vec3::dist as member_len3;
 use support::{
     draw_support_legend, draw_support_symbol, support_kind, supports_visible, SupportKind,
 };
 
-pub(crate) use sepika_core::wall_expand::with_wall_elements as wall_expanded_view_model;
+pub(crate) use sepika_app::geometry::with_wall_elements as wall_expanded_view_model;
 
 pub use camera::CameraState;
 pub use deform::TimeHistoryScaleCache;
@@ -570,7 +464,7 @@ pub fn viewer_panel_with_view(
             .scoped
             .nav
             .focus_result
-            .or(app.session.core.scoped.last_static);
+            .or(app.session.state().scoped.last_static);
     }
     if view.load_case.is_none() {
         view.load_case = app.cmq_display_load_case().map(|case| case.id);
@@ -581,16 +475,16 @@ pub fn viewer_panel_with_view(
     view.prepare_coordinate_edit(app);
     let mode = view.view_mode;
     let mode_idx = view.view_mode_idx;
-    let design_source_matches = app.session.core.scoped.results.as_ref().is_none_or(|r| {
+    let design_source_matches = app.session.state().scoped.results.as_ref().is_none_or(|r| {
         r.matches_check_view(
-            view.static_key.or(app.session.core.scoped.last_static),
+            view.static_key.or(app.session.state().scoped.last_static),
             view.static_unavailable,
         )
     });
 
     let frame = view
         .frame_target
-        .and_then(|t| sepika_core::frame::build_frame(&app.session.core.model, t));
+        .and_then(|t| sepika_app::geometry::build_frame(&app.session.state().model, t));
     if frame.is_none() {
         view.frame_target = None;
     }
@@ -620,9 +514,9 @@ pub fn viewer_panel_with_view(
     let center = [rect.center().x, rect.center().y];
 
     let (bmin, bmax) = match &frame {
-        Some(f) => frame_bbox(&app.session.core.model, f)
-            .unwrap_or_else(|| model_bbox(&app.session.core.model)),
-        None => model_bbox(&app.session.core.model),
+        Some(f) => frame_bbox(&app.session.state().model, f)
+            .unwrap_or_else(|| model_bbox(&app.session.state().model)),
+        None => model_bbox(&app.session.state().model),
     };
     let center3 = [
         (bmin[0] + bmax[0]) * 0.5,
@@ -632,7 +526,7 @@ pub fn viewer_panel_with_view(
     let model_size = if frame.is_some() {
         bbox_diagonal(bmin, bmax)
     } else {
-        model_bbox_size(&app.session.core.model)
+        model_bbox_size(&app.session.state().model)
     };
     let min_dim = rect.width().min(rect.height());
     let fit = if model_size > 1e-9 {
@@ -658,7 +552,7 @@ pub fn viewer_panel_with_view(
     let region_hover = if (region_pick_floor || region_pick_wall) && cube_hover.is_none() {
         response.hover_pos().and_then(|p| {
             pick_assignment_region(
-                &app.session.core.model,
+                &app.session.state().model,
                 &proj,
                 p,
                 region_pick_floor,
@@ -675,7 +569,7 @@ pub fn viewer_panel_with_view(
     match (&frame, view.frame_target) {
         (Some(f), Some(t)) => frame_view::draw_frame_grid(
             &painter,
-            &app.session.core.model,
+            &app.session.state().model,
             f,
             t,
             (bmin, bmax),
@@ -685,7 +579,7 @@ pub fn viewer_panel_with_view(
     }
 
     if view.show_space_grid && frame.is_none() {
-        space_grid::draw(&painter, &proj, &app.session.core.model);
+        space_grid::draw(&painter, &proj, &app.session.state().model);
     }
 
     let disp = match mode {
@@ -693,14 +587,14 @@ pub fn viewer_panel_with_view(
         ViewMode::Force if view.overlay_deform => view.current_static(app).map(|s| s.disp.clone()),
         ViewMode::Mode => app
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
             .and_then(|r| r.modal.as_ref())
             .and_then(|m| m.node_shapes.get(mode_idx))
             .cloned(),
-        ViewMode::TimeHistory if !app.session.core.scoped.staleness.results_stale => view
+        ViewMode::TimeHistory if !app.session.state().scoped.staleness.results_stale => view
             .spatial_result(app)
             .and_then(|t| t.recording.as_ref())
             .and_then(|rec| {
@@ -711,10 +605,11 @@ pub fn viewer_panel_with_view(
         _ => None,
     };
 
-    let disp = disp.map(|d| display_disp(&app.session.core.model, d, view.show_beam_interpolation));
+    let disp =
+        disp.map(|d| display_disp(&app.session.state().model, d, view.show_beam_interpolation));
 
     let deform_scale_actual = if mode == ViewMode::TimeHistory {
-        if app.session.core.scoped.staleness.results_stale {
+        if app.session.state().scoped.staleness.results_stale {
             0.0
         } else {
             time_history_deform_scale_with_view(view, app, model_size)
@@ -726,7 +621,7 @@ pub fn viewer_panel_with_view(
         scale
     } else {
         deform_display_scale(
-            &app.session.core.model,
+            &app.session.state().model,
             disp.as_deref(),
             model_size,
             view.show_beam_interpolation,
@@ -736,7 +631,7 @@ pub fn viewer_panel_with_view(
 
     let coords3: Vec<[f64; 3]> = app
         .session
-        .core
+        .state()
         .model
         .nodes
         .iter()
@@ -753,7 +648,7 @@ pub fn viewer_panel_with_view(
         .collect();
     let pts: Vec<egui::Pos2> = coords3.iter().map(|&p| proj.project(p)).collect();
 
-    let structural = sepika_core::dof::structural_nodes(&app.session.core.model);
+    let structural = sepika_app::model::structural_nodes(&app.session.state().model);
 
     let node_visible: Vec<bool> = structural
         .iter()
@@ -786,10 +681,10 @@ pub fn viewer_panel_with_view(
         );
     }
 
-    let display_model = wall_expanded_view_model(&app.session.core.model);
+    let display_model = wall_expanded_view_model(&app.session.state().model);
     let frame_for_draw = view
         .frame_target
-        .and_then(|t| sepika_core::frame::build_frame(display_model.as_ref(), t));
+        .and_then(|t| sepika_app::geometry::build_frame(display_model.as_ref(), t));
     let filter = FrameFilter::new(frame_for_draw.as_ref());
 
     let lumped_only = lumped::is_lumped_view(mode) && !view.lumped_show_frame;
@@ -828,7 +723,7 @@ pub fn viewer_panel_with_view(
     let (solids_skipped, mut bodies) = if view.show_sections && !lumped_only {
         solid::draw_section_solids_with_displacements(
             &painter,
-            &app.session.core.model,
+            &app.session.state().model,
             &coords3,
             &proj,
             show_secondary,
@@ -851,7 +746,7 @@ pub fn viewer_panel_with_view(
     if !lumped_only && mode == ViewMode::Mode {
         let pts_rest: Vec<egui::Pos2> = app
             .session
-            .core
+            .state()
             .model
             .nodes
             .iter()
@@ -876,7 +771,7 @@ pub fn viewer_panel_with_view(
             if !node_visible[i] {
                 continue;
             }
-            let node_id = app.session.core.model.nodes[i].id;
+            let node_id = app.session.state().model.nodes[i].id;
             let is_first =
                 app.ui.scoped.beam_draw_first == Some(space_grid::SnapPoint::Node(node_id));
             let is_selected = app.ui.scoped.selection.nodes().contains(&node_id);
@@ -941,10 +836,10 @@ pub fn viewer_panel_with_view(
             }
 
             let curved_beam =
-                view.show_beam_interpolation && elem.kind == sepika_core::model::ElementKind::Beam;
+                view.show_beam_interpolation && elem.kind == sepika_app::model::ElementKind::Beam;
             if let (true, Some(d)) = (curved_beam, &disp) {
                 let Some([p_i, p_j]) =
-                    primary_display_ends(&app.session.core.model, elem, None, 0.0)
+                    primary_display_ends(&app.session.state().model, elem, None, 0.0)
                 else {
                     continue;
                 };
@@ -963,7 +858,7 @@ pub fn viewer_panel_with_view(
             }
 
             if mode == ViewMode::Shape {
-                if let Some(ends) = primary_shape_ends(&app.session.core.model, elem) {
+                if let Some(ends) = primary_shape_ends(&app.session.state().model, elem) {
                     let screen = ends.map(|p| proj.project(p));
                     if !solid_members.contains(&elem.id) {
                         bodies.push(elem.id, screen.to_vec(), false, false, line_stroke.width);
@@ -972,7 +867,7 @@ pub fn viewer_panel_with_view(
                 }
             } else {
                 let Some(ends) = primary_display_ends(
-                    &app.session.core.model,
+                    &app.session.state().model,
                     elem,
                     disp.as_deref(),
                     deform_scale_actual,
@@ -995,14 +890,14 @@ pub fn viewer_panel_with_view(
             };
             for sm in app
                 .session
-                .core
+                .state()
                 .model
                 .beams()
-                .chain(app.session.core.model.posts())
+                .chain(app.session.state().model.posts())
             {
                 if mode == ViewMode::Shape {
-                    if secondary_shape_visible(&app.session.core.model, sm, filter) {
-                        if let Some(ends) = secondary_shape_ends(&app.session.core.model, sm) {
+                    if secondary_shape_visible(&app.session.state().model, sm, filter) {
+                        if let Some(ends) = secondary_shape_ends(&app.session.state().model, sm) {
                             let screen = ends.map(|p| proj.project(p));
                             bodies.push_secondary(sm.id, screen.to_vec(), secondary_stroke.width);
                             painter.line_segment(screen, secondary_stroke);
@@ -1010,7 +905,8 @@ pub fn viewer_panel_with_view(
                     }
                     continue;
                 }
-                let Some([n0, n1]) = secondary_end_node_indices(&app.session.core.model, sm) else {
+                let Some([n0, n1]) = secondary_end_node_indices(&app.session.state().model, sm)
+                else {
                     continue;
                 };
                 if !filter.shows_node(n0) || !filter.shows_node(n1) {
@@ -1024,10 +920,10 @@ pub fn viewer_panel_with_view(
     }
 
     if mode == ViewMode::Shape && view.show_offset_connections {
-        use sepika_core::model::SupportMemberId;
+        use sepika_app::model::SupportMemberId;
         let primary = app
             .session
-            .core
+            .state()
             .model
             .elements
             .iter()
@@ -1035,33 +931,38 @@ pub fn viewer_panel_with_view(
             .map(|e| SupportMemberId::Primary(e.id));
         let secondary = app
             .session
-            .core
+            .state()
             .model
             .beams()
-            .chain(app.session.core.model.posts())
+            .chain(app.session.state().model.posts())
             .filter(|sm| {
-                show_secondary && secondary_shape_visible(&app.session.core.model, sm, filter)
+                show_secondary && secondary_shape_visible(&app.session.state().model, sm, filter)
             })
             .map(|sm| SupportMemberId::Secondary(sm.id));
         for member in primary.chain(secondary) {
             let (reference_ends, actual_ends) = match member {
                 SupportMemberId::Primary(id) => {
-                    let Some(elem) = app.session.core.model.element(id) else {
+                    let Some(elem) = app.session.state().model.element(id) else {
                         continue;
                     };
-                    let Ok(Some(actual)) = app.session.core.model.primary_frame_axis_ends(elem)
+                    let Ok(Some(actual)) = app.session.state().model.primary_frame_axis_ends(elem)
                     else {
                         continue;
                     };
                     (
                         std::array::from_fn(|side| {
-                            app.session.core.model.node(elem.nodes[side]).unwrap().coord
+                            app.session
+                                .state()
+                                .model
+                                .node(elem.nodes[side])
+                                .unwrap()
+                                .coord
                         }),
                         actual,
                     )
                 }
                 SupportMemberId::Secondary(_) => {
-                    let Ok(placement) = app.session.core.model.beam_placement(member) else {
+                    let Ok(placement) = app.session.state().model.beam_placement(member) else {
                         continue;
                     };
                     (placement.reference_ends, placement.actual_ends)
@@ -1093,11 +994,11 @@ pub fn viewer_panel_with_view(
         None
     };
     let member_candidate = candidate.and_then(|target| match target {
-        sepika_core::model::SupportMemberId::Primary(id) => Some(id),
+        sepika_app::model::SupportMemberId::Primary(id) => Some(id),
         _ => None,
     });
     let secondary_candidate = candidate.and_then(|target| match target {
-        sepika_core::model::SupportMemberId::Secondary(id) => Some(id),
+        sepika_app::model::SupportMemberId::Secondary(id) => Some(id),
         _ => None,
     });
     let checks = design
@@ -1179,7 +1080,7 @@ pub fn viewer_panel_with_view(
             },
         );
         bodies.highlight(
-            sepika_core::model::SupportMemberId::Primary(elem_id),
+            sepika_app::model::SupportMemberId::Primary(elem_id),
             &painter,
             stroke,
             core_stroke,
@@ -1196,7 +1097,7 @@ pub fn viewer_panel_with_view(
             theme::VIEW_HOVER_STROKE
         };
         bodies.highlight(
-            sepika_core::model::SupportMemberId::Secondary(id),
+            sepika_app::model::SupportMemberId::Secondary(id),
             &painter,
             stroke,
             egui::Stroke::new(2.0_f32, theme::GRAY_700),
@@ -1265,7 +1166,7 @@ pub fn viewer_panel_with_view(
         );
         if let Some(envelope) = envelope {
             if let Some((idx, _)) = checked_node_hover {
-                if let Some(node) = app.session.core.model.nodes.get(idx) {
+                if let Some(node) = app.session.state().model.nodes.get(idx) {
                     check_ratio::show_node_check_tooltip(ui, app, node.id, &envelope);
                 }
             } else if let Some(id) = hovered_member {
@@ -1318,8 +1219,8 @@ pub fn viewer_panel_with_view(
     if view.show_diaphragm_master {
         const DASH: f32 = 5.0;
         const GAP: f32 = 4.0;
-        for c in &app.session.core.model.constraints {
-            let sepika_core::model::Constraint::RigidDiaphragm { master, slaves, .. } = c else {
+        for c in &app.session.state().model.constraints {
+            let sepika_app::model::Constraint::RigidDiaphragm { master, slaves, .. } = c else {
                 continue;
             };
             let mi = master.index();
@@ -1349,12 +1250,12 @@ pub fn viewer_panel_with_view(
     let draw_supports = supports_visible(lumped_view, view.show_supports);
     let diaphragm_masters: std::collections::HashSet<usize> = app
         .session
-        .core
+        .state()
         .model
         .constraints
         .iter()
         .filter_map(|c| match c {
-            sepika_core::model::Constraint::RigidDiaphragm { master, .. } => Some(master.index()),
+            sepika_app::model::Constraint::RigidDiaphragm { master, .. } => Some(master.index()),
             _ => None,
         })
         .collect();
@@ -1368,7 +1269,7 @@ pub fn viewer_panel_with_view(
     let mut has_support = false;
     let mut has_diaphragm = false;
     if !lumped_view {
-        for (i, node) in app.session.core.model.nodes.iter().enumerate() {
+        for (i, node) in app.session.state().model.nodes.iter().enumerate() {
             if !filter.shows_node(i) {
                 continue;
             }
@@ -1406,7 +1307,7 @@ pub fn viewer_panel_with_view(
 
     let mut has_spring = false;
     if draw_supports {
-        for (i, node) in app.session.core.model.nodes.iter().enumerate() {
+        for (i, node) in app.session.state().model.nodes.iter().enumerate() {
             if diaphragm_masters.contains(&i) || !filter.shows_node(i) {
                 continue;
             }
@@ -1471,7 +1372,7 @@ pub(crate) fn show_detail_windows(ui: &egui::Ui, app: &mut App) {
     let source = (
         view.pane_index,
         view.pushover_dir
-            .unwrap_or(app.session.core.scoped.pushover_view_dir),
+            .unwrap_or(app.session.state().scoped.pushover_view_dir),
     );
     if app.ui.scoped.hinge_detail_source != Some(source) {
         app.ui.scoped.hinge_view_cache = None;

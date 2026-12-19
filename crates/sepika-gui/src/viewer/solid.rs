@@ -11,9 +11,9 @@
 //! z が幅方向（ez）に対応する。
 
 use crate::theme;
-use sepika_core::model::{ElementKind, Model, Section};
-use sepika_core::section_shape::SectionShape;
-use sepika_element::transform::LocalFrame;
+use sepika_app::analysis::LocalFrame;
+use sepika_app::model::SectionShape;
+use sepika_app::model::{ElementKind, Model, Section};
 
 use super::Projector;
 
@@ -206,8 +206,7 @@ pub(super) fn section_outline(sec: &Section) -> Option<Vec<[f64; 2]>> {
             | SectionShape::SteelChannel { .. }
             | SectionShape::SteelTee { .. }
     ) {
-        let geometry =
-            sepika_core::section_shape::face_geometry::SectionGeometry::of(shape).ok()?;
+        let geometry = sepika_app::model::SectionGeometry::of(shape).ok()?;
         for (dimension, direction) in [(0, [1.0, 0.0]), (1, [0.0, 1.0])] {
             let actual_min = geometry.projected_range(direction).ok()?[0];
             let outline_min = outline
@@ -287,10 +286,10 @@ pub(super) fn draw_section_solids_with_displacements(
     deform_scale: f64,
 ) -> (usize, super::pick::MemberBodies) {
     let mut bodies = super::pick::MemberBodies::default();
-    let mut prims: Vec<(f32, Option<sepika_core::model::SupportMemberId>, SolidPrim)> = Vec::new();
+    let mut prims: Vec<(f32, Option<sepika_app::model::SupportMemberId>, SolidPrim)> = Vec::new();
     let mut skipped = 0usize;
 
-    let mut extrude = |id: Option<sepika_core::model::SupportMemberId>,
+    let mut extrude = |id: Option<sepika_app::model::SupportMemberId>,
                        p_i: [f64; 3],
                        p_j: [f64; 3],
                        ref_vector: [f64; 3],
@@ -301,8 +300,8 @@ pub(super) fn draw_section_solids_with_displacements(
         let Some(outline) = section_outline(sec) else {
             return false;
         };
-        let d = sepika_core::geom::vec3::sub(p_j, p_i);
-        if sepika_core::geom::vec3::dot(d, d) < 1e-6 {
+        let d = sepika_app::geometry::vec3::sub(p_j, p_i);
+        if sepika_app::geometry::vec3::dot(d, d) < 1e-6 {
             return true;
         }
         let Ok(frame) = LocalFrame::from_nodes(p_i, p_j, ref_vector) else {
@@ -385,7 +384,7 @@ pub(super) fn draw_section_solids_with_displacements(
             continue;
         };
         if !extrude(
-            Some(sepika_core::model::SupportMemberId::Primary(elem.id)),
+            Some(sepika_app::model::SupportMemberId::Primary(elem.id)),
             ends[0],
             ends[1],
             elem.local_axis.ref_vector,
@@ -404,7 +403,7 @@ pub(super) fn draw_section_solids_with_displacements(
                     continue;
                 }
                 let Ok(placement) =
-                    model.beam_placement(sepika_core::model::SupportMemberId::Secondary(sm.id))
+                    model.beam_placement(sepika_app::model::SupportMemberId::Secondary(sm.id))
                 else {
                     skipped += 1;
                     continue;
@@ -414,7 +413,7 @@ pub(super) fn draw_section_solids_with_displacements(
                     continue;
                 };
                 if !extrude(
-                    Some(sepika_core::model::SupportMemberId::Secondary(sm.id)),
+                    Some(sepika_app::model::SupportMemberId::Secondary(sm.id)),
                     placement.actual_ends[0],
                     placement.actual_ends[1],
                     placement.axes[1],

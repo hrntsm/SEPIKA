@@ -1,10 +1,10 @@
 use super::*;
+use sepika_app::analysis::PushoverSign;
 use sepika_app::app::rc_bond::*;
-use sepika_core::section_shape::SectionShape;
-use sepika_design_jp::ultimate::RcBondAdoption;
-use sepika_design_jp::ultimate::UltimateCheck;
-use sepika_design_jp::ultimate::{RcUltimateBeamThroughBondCheck, RcUltimateBondPlacement};
-use sepika_solver::nonlinear::pushover::PushoverSign;
+use sepika_app::design::RcBondAdoption;
+use sepika_app::design::UltimateCheck;
+use sepika_app::design::{RcUltimateBeamThroughBondCheck, RcUltimateBondPlacement};
+use sepika_app::model::SectionShape;
 
 impl App {
     pub(crate) fn rc_bond_inputs(&mut self, ui: &mut egui::Ui) {
@@ -16,7 +16,7 @@ impl App {
             };
             let key = ui.id().with("rc_bond_selection");
             let (mut id, mut dir, mut sign) = ui.data(|data| data.get_temp(key))
-                .unwrap_or((first, self.session.core.scoped.pushover_view_dir, self.session.core.analysis_cfg.push_sign));
+                .unwrap_or((first, self.session.state().scoped.pushover_view_dir, self.session.state().analysis_cfg.push_sign));
             let selected = self.bond_members().find(|(elem, _)| *elem == id);
             ui.horizontal_wrapped(|ui| {
                 egui::ComboBox::from_id_salt(key)
@@ -36,7 +36,7 @@ impl App {
             if !self.bond_members().any(|(member, _)| member == id) {
                 return;
             }
-            if let [Ok(top),Ok(bottom)] = [true,false].map(|top| BeamSection::read(&self.session.core.model,id,top)) {
+            if let [Ok(top),Ok(bottom)] = [true,false].map(|top| BeamSection::read(&self.session.state().model,id,top)) {
                 if let ([(nt,_)],[(nb,_)])=(top.rows.as_slice(),bottom.rows.as_slice()) {
                     ui.collapsing("非降伏梁の主筋別付着照査",|ui| {
                         egui::ScrollArea::vertical().id_salt("elastic_bond").max_height((ui.available_height()*0.7).clamp(280.,720.)).show(ui,|ui|{
@@ -49,7 +49,7 @@ impl App {
             ui.label(checks.description(id));
             let locked = matches!(checks.for_member(id), RcBondAdoption::Failed(_));
             let draft = key.with(checks.digest(id, &Evidence::default()));
-            let model = &self.session.core.model;
+            let model = &self.session.state().model;
             if matches!(model.element(id).and_then(|e| model.element_section(e)).and_then(|s| s.shape.as_ref()), Some(SectionShape::RcBeamRect { .. })) {
                 let beam_key = draft.with("beam");
                 let mut save = None;
@@ -128,7 +128,7 @@ fn beam_editor(
     locked: bool,
 ) -> Option<BeamInput> {
     let saved = checks.beam_input(id);
-    let enabled = checks.app().core.ultimate_include_bond;
+    let enabled = checks.app().state().ultimate_include_bond;
     if !enabled {
         ui.label("入力を記録するには「大地震時の付着を照査」を有効にしてください。");
     }
@@ -139,15 +139,15 @@ fn beam_editor(
     if !locked && enabled {
         input = ui.data(|d| d.get_temp(key)).unwrap_or(input);
     }
-    let model = &checks.app().core.model;
+    let model = &checks.app().state().model;
     ui.label(format!(
         "部材 ID {}　{:?}軸 {}　水平な矩形梁・強軸曲げ（スラブの効果を含めず梁本体で照査）",
         id.0,
         checks.dir(),
         checks.sign().label()
     ));
-    if checks.dir() != checks.app().core.scoped.pushover_view_dir
-        || checks.sign() != checks.app().core.analysis_cfg.push_sign
+    if checks.dir() != checks.app().state().scoped.pushover_view_dir
+        || checks.sign() != checks.app().state().analysis_cfg.push_sign
     {
         ui.label("終局検定表とは別の加力方向を表示しています。");
     }
@@ -285,11 +285,11 @@ fn number(ui: &mut egui::Ui, label: &str, value: &mut f64, unit: &str) {
 
 fn edit_cutoff(
     ui: &mut egui::Ui,
-    layout: &mut sepika_design_jp::ultimate::RcSecondLayerCutoff,
+    layout: &mut sepika_app::design::RcSecondLayerCutoff,
     count: usize,
     mut changed: bool,
 ) -> bool {
-    use sepika_design_jp::ultimate::RcSecondLayerBar::{Cutoff, Through, Unconfirmed};
+    use sepika_app::design::RcSecondLayerBar::{Cutoff, Through, Unconfirmed};
     ui.strong("二段目の配筋詳細（左から順に指定）");
     ui.label("実長は検定断面から鉄筋端（標準フックは折曲げ開始点）までです。");
     let previous = layout.toward_j;
@@ -465,7 +465,7 @@ fn show_layers(ui: &mut egui::Ui, check: &RcUltimateBeamThroughBondCheck) {
     }
 }
 
-use sepika_design_jp::ultimate::{RcBeamBondLayout, RcUltimateBondMomentDistribution};
+use sepika_app::design::{RcBeamBondLayout, RcUltimateBondMomentDistribution};
 
 impl App {
     fn elastic_editor(
@@ -477,7 +477,7 @@ impl App {
         counts: [u32; 2],
     ) {
         let checks = self.rc_bond_adoptions(dir, sign);
-        if !self.session.core.ultimate_include_bond {
+        if !self.session.state().ultimate_include_bond {
             ui.label("大地震時の付着照査を有効にしてください。");
             return;
         }

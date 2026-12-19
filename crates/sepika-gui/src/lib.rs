@@ -1,6 +1,6 @@
 pub mod app;
 pub mod grid;
-pub use sepika_app::{sample, summary};
+pub(crate) use sepika_app::{sample, summary};
 pub mod story_response;
 
 pub mod damper_def_editor;

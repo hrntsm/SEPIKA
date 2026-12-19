@@ -116,8 +116,15 @@ jobs:
         run: |
           df -h .
           if [ -d target ]; then du -sh target; fi
-      - name: クレート間の直接依存を確認
+      - name: クレート間の直接依存とアプリケーションの再公開を確認
         run: cargo run -p xtask --locked -- check-deps
+      - name: GUI がアプリケーションのテスト専用 API を有効にしていないことを確認
+        run: |
+          dependencies=$(cargo tree -p sepika-gui --all-features --target all --edges normal --format '{f} {p}' --prefix none --locked --color never)
+          if grep -E '^([^ ]*,)?test-support(,[^ ]*)? sepika-app ' <<< "$dependencies"; then
+            echo "sepika-app の test-support はテスト専用です"
+            exit 1
+          fi
       - name: GUI なしのアプリケーション依存関係を確認
         run: |
           dependencies=$(cargo tree -p sepika-app --no-default-features --edges normal --prefix none --locked --color never)

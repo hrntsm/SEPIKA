@@ -1,11 +1,11 @@
 use crate::app::App;
+use sepika_app::check_view::{self, CheckCounts, RatioView};
 
-use sepika_core::units::to_display::{
-    area_load_kn_per_m2, force_kn, moment_kn_m, moment_kn_m_per_m,
+use sepika_app::design::{
+    RcColumnDuctilityAdvisory, RcColumnDuctilityApplicability, RcColumnDuctilityComparison,
 };
-use sepika_design_jp::{
-    assess_positions, CheckAssessment, CheckCounts, RcColumnDuctilityAdvisory,
-    RcColumnDuctilityApplicability, RcColumnDuctilityComparison,
+use sepika_app::units::to_display::{
+    area_load_kn_per_m2, force_kn, moment_kn_m, moment_kn_m_per_m,
 };
 
 pub(crate) fn rc_column_ductility_summary(advisory: &RcColumnDuctilityAdvisory) -> String {
@@ -40,7 +40,7 @@ pub(crate) fn rc_column_ductility_summary(advisory: &RcColumnDuctilityAdvisory) 
 fn rc_column_ductility_section(
     ui: &mut egui::Ui,
     bundle: &crate::app::ResultsBundle,
-) -> Option<sepika_core::ids::ElemId> {
+) -> Option<sepika_app::ids::ElemId> {
     let advisories = &bundle.rc_column_ductility_advisories;
     if advisories.is_empty() {
         return None;
@@ -73,12 +73,12 @@ fn rc_column_ductility_section(
 }
 
 fn story_metrics_section(ui: &mut egui::Ui, app: &mut App) {
-    let mut cfg = app.session.core.analysis_cfg;
+    let mut cfg = app.session.state().analysis_cfg;
     use crate::table_util::Col;
     ui.add_space(12.0);
     ui.strong("層指標（二次設計: 層間変形角・剛性率・偏心率）");
     ui.horizontal(|ui| {
-        use sepika_solver::statics::analysis::SeismicDir;
+        use sepika_app::analysis::SeismicDir;
         ui.label("加力方向:").on_hover_text(
             "層指標と必要保有水平耐力の判定を評価する方向。\
              剛心の精算には対応する向きの EX／EY の解析結果を用いる",
@@ -87,13 +87,13 @@ fn story_metrics_section(ui: &mut egui::Ui, app: &mut App) {
         ui.selectable_value(&mut cfg.seismic_dir, SeismicDir::Y, "Y");
     });
     app.commit_analysis_settings(cfg);
-    for reason in app.session.core.model.story_level_diagnostics() {
+    for reason in app.session.state().model.story_level_diagnostics() {
         ui.colored_label(
             crate::theme::ERROR_TEXT,
             format!("層間変形角 算定不能: {reason}"),
         );
     }
-    if app.session.core.model.stories.is_empty() {
+    if app.session.state().model.stories.is_empty() {
         ui.colored_label(
             crate::theme::UI_MUTED,
             "階が未定義です。右側の「① 準備計算」で「準備計算 実行」を選んでください。",
@@ -201,12 +201,12 @@ fn story_metrics_section(ui: &mut egui::Ui, app: &mut App) {
 
 /// 柱の積載荷重低減（令85条2項）の参考表示。
 /// `Model.load_cfg.live_load_reduction == true` のときのみ表示する。
-/// 支持床数・低減率の集計は `sepika_job::preparation_result::column_live_load_factors` による。
+/// 支持床数・低減率の集計は `App::column_live_load_factors` による。
 /// **検定の長期軸力への実適用は残課題**（表示のみ。荷重計算条件のツールチップにも明記）。
 fn live_load_reduction_section(ui: &mut egui::Ui, app: &App) {
     if !app
         .session
-        .core
+        .state()
         .model
         .load_cfg
         .as_ref()
@@ -222,7 +222,7 @@ fn live_load_reduction_section(ui: &mut egui::Ui, app: &App) {
                 crate::theme::UI_MUTED,
                 "支える床の数に応じた低減率の集計値です。断面検定の長期軸力への実適用は未対応（残課題）。",
             );
-            let factors = sepika_job::preparation_result::column_live_load_factors(&app.session.core.model);
+            let factors = app.session.column_live_load_factors();
             if factors.is_empty() {
                 ui.label("柱要素（鉛直材）がありません。準備計算で階が生成され所属階が設定されると床数を集計できます。");
                 return;
@@ -241,7 +241,7 @@ fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
     use crate::app::CheckStatus;
     let Some(bundle) = app
         .session
-        .core
+        .state()
         .scoped
         .results
         .as_ref()
@@ -249,7 +249,7 @@ fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
     else {
         return;
     };
-    let (all, maxima) = sepika_design_jp::design_batch::batch_summary(&bundle.design_rows);
+    let (all, maxima) = sepika_app::app::design_batch::batch_summary(&bundle.design_rows);
     let mut select = None;
     let mut evidence = None;
     ui.strong(format!(
@@ -273,8 +273,8 @@ fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
                     ui.label(format!(
                         "{}　表示専用",
                         crate::app::combination_label(
-                            &app.session.core.model,
-                            &app.session.core.model.combinations[i]
+                            &app.session.state().model,
+                            &app.session.state().model.combinations[i]
                         )
                     ));
                 }
@@ -284,8 +284,8 @@ fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
                         format!(
                             "{}　未検定　{reason}",
                             crate::app::combination_label(
-                                &app.session.core.model,
-                                &app.session.core.model.combinations[i]
+                                &app.session.state().model,
+                                &app.session.state().model.combinations[i]
                             )
                         ),
                     );
@@ -301,8 +301,8 @@ fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
                             format!(
                                 "{}　{ratio}　{}",
                                 crate::app::combination_label(
-                                    &app.session.core.model,
-                                    &app.session.core.model.combinations[i]
+                                    &app.session.state().model,
+                                    &app.session.state().model.combinations[i]
                                 ),
                                 max.verdict()
                             ),
@@ -318,7 +318,7 @@ fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
     ui.collapsing(
         "部材・位置別の最大検定比と支配組合せ",
         |ui| {
-            let labels = crate::app::CheckPositionLabels::new(&app.session.core.model);
+            let labels = crate::app::CheckPositionLabels::new(&app.session.state().model);
             for (target, max) in &all.targets {
                 let value = max
                     .governing
@@ -340,7 +340,7 @@ fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
                 };
                 ui.collapsing(title, |ui| {
                     let mut comparisons =
-                        sepika_design_jp::design_batch::compare_positions(&bundle.design_rows, id);
+                        sepika_app::app::design_batch::compare_positions(&bundle.design_rows, id);
                     for (&bits, pos) in all.positions.get(&id).into_iter().flatten() {
                         let xi = f64::from_bits(bits);
                         ui.strong(format!("{}　{}", labels.detail(id, xi), pos.verdict()));
@@ -353,9 +353,9 @@ fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
                                 |r| format!("未検定　{r}"),
                             );
                             let name = index
-                                .and_then(|i| app.session.core.model.combinations.get(i))
+                                .and_then(|i| app.session.state().model.combinations.get(i))
                                 .map(|combo| {
-                                    crate::app::combination_label(&app.session.core.model, combo)
+                                    crate::app::combination_label(&app.session.state().model, combo)
                                 })
                                 .unwrap_or_default();
                             ui.label(format!("{name}　{label}"));
@@ -429,7 +429,13 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     if valid {
         combination_summary(ui, app);
     }
-    let current = app.session.core.scoped.results.as_ref().filter(|_| valid);
+    let current = app
+        .session
+        .state()
+        .scoped
+        .results
+        .as_ref()
+        .filter(|_| valid);
     if let Some(results) = current {
         wall_checks_ui(ui, &results.wall_checks);
     }
@@ -461,7 +467,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     });
     if ui
         .add_enabled(
-            app.session.core.scoped.job.is_none(),
+            app.session.state().scoped.job.is_none(),
             egui::Button::new("検定を再実行"),
         )
         .clicked()
@@ -471,8 +477,8 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     }
     if ui
         .add_enabled(
-            app.session.core.scoped.job.is_none()
-                && !app.session.core.model.combinations.is_empty(),
+            app.session.state().scoped.job.is_none()
+                && !app.session.state().model.combinations.is_empty(),
             egui::Button::new("全組合せを再検定"),
         )
         .clicked()
@@ -481,7 +487,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         rechecked = true;
     }
     ui.horizontal(|ui| {
-        let mut cfg = app.session.core.analysis_cfg;
+        let mut cfg = app.session.state().analysis_cfg;
         let mut changed = false;
         changed |= ui
             .checkbox(&mut cfg.rc_damage_control, "RC短期せん断: 損傷制御")
@@ -491,9 +497,9 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             .changed();
         ui.label("QD:");
         for (m, label) in [
-            (sepika_design_jp::QdMethod::Min, "min(QD1,QD2)"),
-            (sepika_design_jp::QdMethod::Qd1, "QD1"),
-            (sepika_design_jp::QdMethod::Qd2, "QD2"),
+            (sepika_app::design::QdMethod::Min, "min(QD1,QD2)"),
+            (sepika_app::design::QdMethod::Qd1, "QD1"),
+            (sepika_app::design::QdMethod::Qd2, "QD2"),
         ] {
             if ui
                 .selectable_label(cfg.qd_method == m, label)
@@ -514,8 +520,8 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         }
     });
     ui.horizontal(|ui| {
-        use sepika_design_jp::SteelCompressionMethod;
-        let mut cfg = app.session.core.analysis_cfg;
+        use sepika_app::design::SteelCompressionMethod;
+        let mut cfg = app.session.state().analysis_cfg;
         ui.label("鋼材の許容圧縮応力度");
         egui::ComboBox::from_id_salt("steel_compression_method")
             .selected_text(cfg.steel_compression_method.label())
@@ -527,16 +533,17 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                     ui.selectable_value(&mut cfg.steel_compression_method, method, method.label());
                 }
             });
-        if cfg.steel_compression_method != app.session.core.analysis_cfg.steel_compression_method {
+        if cfg.steel_compression_method != app.session.state().analysis_cfg.steel_compression_method
+        {
             app.commit_analysis_settings(cfg);
             app.run_design_check();
             rechecked = true;
         }
     });
-    let mut cfg = app.session.core.analysis_cfg;
+    let mut cfg = app.session.state().analysis_cfg;
     if ui
         .add_enabled(
-            app.session.core.scoped.job.is_none(),
+            app.session.state().scoped.job.is_none(),
             egui::Checkbox::new(&mut cfg.steel_route_two, "S造ルート2の応力割増し"),
         )
         .on_hover_text("適用ルートを設計者が確認し、地震荷重組合せを選択してください")
@@ -547,8 +554,8 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         rechecked = true;
     }
     ui.horizontal(|ui| {
-        use sepika_design_jp::wall_check::WallSafetyRoute;
-        let mut cfg = app.session.core.analysis_cfg;
+        use sepika_app::design::WallSafetyRoute;
+        let mut cfg = app.session.state().analysis_cfg;
         let mut changed = false;
         ui.label("RC壁の短期安全性");
         egui::ComboBox::from_id_salt("rc_wall_safety_route")
@@ -605,73 +612,31 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     let current = if rechecked {
         app.current_design_results()
     } else {
-        app.session.core.scoped.results.as_ref().filter(|_| valid)
+        app.session
+            .state()
+            .scoped
+            .results
+            .as_ref()
+            .filter(|_| valid)
     };
-    if current.is_none() || app.session.core.scoped.result_contract_notice.is_some() {
+    if current.is_none() || app.session.state().scoped.result_contract_notice.is_some() {
         ui.colored_label(
             crate::theme::WARN_TEXT,
             app.session
-                .core
+                .state()
                 .scoped
                 .result_contract_notice
                 .as_deref()
                 .unwrap_or("⚠ 要再計算です。解析または検定を再実行してください。"),
         );
     }
-    ui.label(sepika_design_jp::MEMBER_TORSION_CHECK_SCOPE);
+    ui.label(sepika_app::design::MEMBER_TORSION_CHECK_SCOPE);
 
-    struct CheckRow<'a> {
-        elem: sepika_core::ids::ElemId,
-        pos: f64,
-        assessment: CheckAssessment,
-        basis: String,
-        /// 全検定式に共通の数値根拠（根拠セルのホバー表示用）。
-        detail: String,
-        components: Vec<&'a sepika_design_jp::CheckComponent>,
-    }
-    let checks: Vec<CheckRow> = current
-        .map(|r| {
-            r.member_checks
-                .iter()
-                .flat_map(|m| {
-                    assess_positions(&m.positions).map(
-                        move |(p, assessment, slenderness_reason)| match &p.outcome {
-                            sepika_design_jp::CheckOutcome::Checked(cr) => CheckRow {
-                                elem: m.elem,
-                                pos: p.xi,
-                                assessment,
-                                basis: if let Some(reason) = slenderness_reason {
-                                    reason.into()
-                                } else if matches!(assessment, CheckAssessment::Checked(_)) {
-                                    cr.basis.clone()
-                                } else {
-                                    crate::app::INVALID_CHECK_COMPONENTS.into()
-                                },
-                                detail: scoped_detail(p.seismic_scope.as_ref(), &cr.detail),
-                                components: if assessment.ratio().is_some()
-                                    || slenderness_reason.is_some()
-                                {
-                                    cr.valid_components().collect()
-                                } else {
-                                    Vec::new()
-                                },
-                            },
-                            sepika_design_jp::CheckOutcome::Skipped { reason } => CheckRow {
-                                elem: m.elem,
-                                pos: p.xi,
-                                assessment,
-                                basis: scoped_detail(p.seismic_scope.as_ref(), reason),
-                                detail: String::new(),
-                                components: Vec::new(),
-                            },
-                        },
-                    )
-                })
-                .collect()
-        })
+    let (checks, member_counts) = current
+        .map(|r| check_view::member_rows(&r.member_checks))
         .unwrap_or_default();
-    let model = &app.session.core.model;
-    let section_of: Vec<Option<(sepika_core::ids::SectionId, String)>> = checks
+    let model = &app.session.state().model;
+    let section_of: Vec<Option<(sepika_app::ids::SectionId, String)>> = checks
         .iter()
         .map(|row| {
             model
@@ -707,7 +672,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             unchecked: skipped_count,
             ng: ng_count,
             ..
-        } = checks.iter().map(|r| r.assessment).collect();
+        } = member_counts;
         ui.label(format!(
             "検定済み {} 件、検定不能 {} 件、NG {} 件（部材IDクリックで 3D ビューにハイライト）",
             checked_count, skipped_count, ng_count
@@ -827,56 +792,8 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             });
         },
     );
-    struct JointCheckRow {
-        node: sepika_core::ids::NodeId,
-        label: String,
-        assessment: CheckAssessment,
-        basis: String,
-        /// 根拠セルのホバー表示用。共通の根拠と検定成分すべての詳細。
-        detail: String,
-    }
-    let joint_checks: Vec<JointCheckRow> = current
-        .map(|r| {
-            r.joint_checks
-                .iter()
-                .map(|j| match &j.outcome {
-                    sepika_design_jp::CheckOutcome::Checked(cr) => {
-                        let assessment = j.assessment();
-                        let mut detail = scoped_detail(j.seismic_scope.as_ref(), &cr.detail);
-                        for component in &cr.components {
-                            if component.detail.is_empty() {
-                                continue;
-                            }
-                            if !detail.is_empty() {
-                                detail.push('\n');
-                            }
-                            detail.push_str(&component.detail);
-                        }
-                        JointCheckRow {
-                            node: j.node,
-                            label: j.label.clone(),
-                            assessment,
-                            basis: if matches!(
-                                assessment,
-                                CheckAssessment::Checked(_) | CheckAssessment::Reference(_)
-                            ) {
-                                cr.basis.clone()
-                            } else {
-                                crate::app::INVALID_CHECK_COMPONENTS.into()
-                            },
-                            detail,
-                        }
-                    }
-                    sepika_design_jp::CheckOutcome::Skipped { reason } => JointCheckRow {
-                        node: j.node,
-                        label: j.label.clone(),
-                        assessment: j.assessment(),
-                        basis: scoped_detail(j.seismic_scope.as_ref(), reason),
-                        detail: String::new(),
-                    },
-                })
-                .collect()
-        })
+    let (joint_checks, joint_counts) = current
+        .map(|r| check_view::joint_rows(&r.joint_checks))
         .unwrap_or_default();
     if let Some(results) = current {
         floor_design_section(ui, app, results);
@@ -899,7 +816,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             ng,
             references,
             recommendations,
-        } = joint_checks.iter().map(|j| j.assessment).collect();
+        } = joint_counts;
         ui.label(format!(
             "検定済み {checked} 面・項目、検定不能 {unchecked} 面・項目、NG {ng} 件"
         ));
@@ -928,29 +845,29 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 row.col(|ui| {
                     crate::table_util::text_cell(ui, &j.label);
                 });
-                row.col(|ui| match j.assessment {
-                    CheckAssessment::Reference(ratio) => {
+                row.col(|ui| match j.assessment.ratio() {
+                    Some(ratio) if j.assessment.reference() => {
                         ui.label(format!("{ratio:.4}"));
                     }
-                    CheckAssessment::Checked(ratio) | CheckAssessment::KnownNg(ratio) => {
+                    Some(ratio) => {
                         let (color, state) = crate::theme::ratio_status(ratio);
                         ui.colored_label(color, format!("{ratio:.4} {state}"));
                     }
-                    CheckAssessment::Unchecked | CheckAssessment::Recommendation => {
+                    None => {
                         ui.label("-");
                     }
                 });
                 row.col(|ui| {
-                    match (j.assessment, j.assessment.verdict()) {
-                        (CheckAssessment::Recommendation, _) => {
+                    match j.assessment.verdict() {
+                        None if j.assessment.recommendation() => {
                             ui.colored_label(crate::theme::UI_MUTED, "算定値")
                         }
-                        (CheckAssessment::Reference(_), _) => {
+                        None if j.assessment.reference() => {
                             ui.colored_label(crate::theme::UI_MUTED, "参考")
                         }
-                        (_, Some(true)) => ui.label("OK"),
-                        (_, Some(false)) => ui.colored_label(crate::theme::ERROR_TEXT, "NG"),
-                        (_, None) => ui.colored_label(crate::theme::UI_MUTED, "検定不能"),
+                        Some(true) => ui.label("OK"),
+                        Some(false) => ui.colored_label(crate::theme::ERROR_TEXT, "NG"),
+                        None => ui.colored_label(crate::theme::UI_MUTED, "検定不能"),
                     };
                 });
                 row.col(|ui| {
@@ -964,12 +881,12 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         );
     }
 
-    if !app.session.core.model.damper_attrs.is_empty() {
+    if !app.session.state().model.damper_attrs.is_empty() {
         ui.add_space(12.0);
         ui.strong("制振ダンパーの非線形特性");
-        for a in &app.session.core.model.damper_attrs {
+        for a in &app.session.state().model.damper_attrs {
             let p = a.props;
-            use sepika_element::springs::damper::DamperCharacteristic;
+            use sepika_app::analysis::DamperCharacteristic;
             match DamperCharacteristic::from_props(&p) {
                 DamperCharacteristic::Maxwell { relaxation_s: tau } => {
                     ui.label(format!(
@@ -997,33 +914,29 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     ui.add_space(12.0);
     ui.strong("保有水平耐力（ルート3）");
     ui.horizontal(|ui| {
-        use sepika_design_jp::secondary::holding_capacity::FrameType;
+        use sepika_app::design::FrameType;
         ui.label("架構種別:");
         ui.selectable_value(
-            &mut app.session.core.design_frame,
+            app.session.design_frame_mut(),
             FrameType::RcFrame,
             "RCラーメン",
         );
+        ui.selectable_value(app.session.design_frame_mut(), FrameType::RcWall, "RC壁式");
         ui.selectable_value(
-            &mut app.session.core.design_frame,
-            FrameType::RcWall,
-            "RC壁式",
-        );
-        ui.selectable_value(
-            &mut app.session.core.design_frame,
+            app.session.design_frame_mut(),
             FrameType::SteelFrame,
             "Sラーメン",
         );
         ui.selectable_value(
-            &mut app.session.core.design_frame,
+            app.session.design_frame_mut(),
             FrameType::SteelBrace,
             "Sブレース",
         );
     });
     holding_rank_mode_input(ui, app);
     ui.horizontal(|ui| {
-        use sepika_design_jp::secondary::holding_capacity::MemberRank;
-        ui.label(if app.session.core.design_rank_auto {
+        use sepika_app::design::MemberRank;
+        ui.label(if app.session.state().design_rank_auto {
             "部材ランク（手動判定時）:"
         } else {
             "部材ランク:"
@@ -1035,14 +948,14 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             MemberRank::FD,
         ] {
             ui.selectable_value(
-                &mut app.session.core.design_rank,
+                app.session.design_rank_mut(),
                 rank,
                 crate::app::member_rank_label(rank),
             );
         }
     });
     ui.horizontal(|ui| {
-        ui.checkbox(&mut app.session.core.wall_structure, "壁式構造")
+        ui.checkbox(app.session.wall_structure_mut(), "壁式構造")
             .on_hover_text(
                 "耐力壁の種別（WA〜WD）判定に壁式構造の列を用います。告示「耐力壁の種別」表は\
                  壁式構造で限界値が厳しく（τu/Fc: WA 0.1・WB 0.125・WC 0.15）、\
@@ -1055,7 +968,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     if let Some(run) = app.current_rc_wall_report_run() {
         let rows = match app.earlier_other_collapse_for_run(run) {
             Ok(earlier) => {
-                crate::summary::rc_wall_shear_failure_rows(&app.session.core.model, run, earlier)
+                crate::summary::rc_wall_shear_failure_rows(&app.session.state().model, run, earlier)
             }
             Err(reason) => vec![("別途照査した崩壊の照合は保留".into(), reason)],
         };
@@ -1121,7 +1034,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                     let s = &result.stories[i];
                     let name = app
                         .session
-                        .core
+                        .state()
                         .model
                         .layers()
                         .into_iter()
@@ -1173,13 +1086,13 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 },
             );
             if let Some(source) = &review.source {
-                use sepika_solver::nonlinear::pushover::MechanismType;
+                use sepika_app::analysis::MechanismType;
                 let (mech, warn) = match &source.ds_mechanism {
                     MechanismType::Overall => ("全体崩壊形".to_string(), false),
                     MechanismType::StoryCollapse { layer } => {
                         let name = app
                             .session
-                            .core
+                            .state()
                             .model
                             .layers()
                             .get(*layer)
@@ -1238,7 +1151,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                     ),
                 );
             }
-            let note = if app.session.core.design_rank_auto {
+            let note = if app.session.state().design_rank_auto {
                 "Qu は保有耐力比較用に選んだ同じ確定点の層切断面力。\
                  Ds の候補は部材種別の数値条件から算定。RC柱は採用点の部材内力と、別途照査を含む破壊防止の確認を用います。"
             } else {
@@ -1269,7 +1182,7 @@ fn incremental_end_hysteresis_section(ui: &mut egui::Ui, app: &App) {
             return;
         }
     };
-    let summary = prepared.incremental_end_springs(&app.session.core.model);
+    let summary = prepared.incremental_end_springs(&app.session.state().model);
     if summary.counts.is_empty() {
         ui.label("増分解析で材端集中ばねの採用を確認できた部材はありません。");
     }
@@ -1329,7 +1242,8 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
             r.beam_checks.len(),
             |row| {
                 let (sid, ji, jr) = &r.beam_checks[row.index()];
-                let forces_unavailable = !jr.forces_available();
+                let summary = check_view::BeamSummary::from(jr);
+                let forces_unavailable = !summary.forces_available;
                 row.col(|ui| {
                     ui.label(match sid {
                         Some(id) => format!("#{}", id.0),
@@ -1338,13 +1252,13 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
                 });
                 row.col(|ui| {
                     let label = match ji {
-                        sepika_design_jp::floor::BeamCheckTarget::SecondaryBeam { member } => {
-                            secondary_label(app.session.core.model.beams(), *member)
+                        sepika_app::design::BeamCheckTarget::SecondaryBeam { member } => {
+                            secondary_label(app.session.state().model.beams(), *member)
                         }
-                        sepika_design_jp::floor::BeamCheckTarget::SecondaryPost { member } => {
+                        sepika_app::design::BeamCheckTarget::SecondaryPost { member } => {
                             format!(
                                 "（間柱）{}",
-                                secondary_label(app.session.core.model.posts(), *member)
+                                secondary_label(app.session.state().model.posts(), *member)
                             )
                         }
                     };
@@ -1368,7 +1282,7 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
                     }
                 });
                 row.col(|ui| {
-                    let Some(inverse) = jr.deflection_denominator() else {
+                    let Some(inverse) = summary.deflection_denominator else {
                         ui.label("未算定");
                         return;
                     };
@@ -1385,19 +1299,21 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
                     ui.label(format!("{:.2} (δ/L={relative})", jr.deflection));
                 });
                 row.col(|ui| {
-                    if jr.unchecked {
-                        ui.label("— 未検定");
+                    if let Some(ratio) = summary.overall {
+                        let (color, state) = crate::theme::ratio_status(ratio.value());
+                        ui.colored_label(color, format!("{:.2} {state}", ratio.value()));
                     } else {
-                        let (color, state) = crate::theme::ratio_status(jr.ratio);
-                        ui.colored_label(color, format!("{:.2} {state}", jr.ratio));
+                        ui.label("— 未検定");
                     }
                 });
-                row.col(|ui| {
-                    if jr.unchecked {
+                row.col(|ui| match summary.overall.and_then(RatioView::verdict) {
+                    None => {
                         ui.label("未");
-                    } else if jr.ok {
+                    }
+                    Some(true) => {
                         ui.colored_label(crate::theme::GOOD_TEXT, "OK");
-                    } else {
+                    }
+                    Some(false) => {
                         ui.colored_label(crate::theme::ERROR_TEXT, "NG");
                     }
                 });
@@ -1406,10 +1322,10 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
     }
 
     for (_, target, row) in &r.beam_checks {
-        let sepika_design_jp::floor::BeamCheckTarget::SecondaryBeam { member } = target else {
+        let sepika_app::design::BeamCheckTarget::SecondaryBeam { member } = target else {
             continue;
         };
-        let name = secondary_label(app.session.core.model.beams(), *member);
+        let name = secondary_label(app.session.state().model.beams(), *member);
         let Some(bolts) = &row.bolts else {
             ui.label(format!(
                 "{name} 接合部せん断: 未検定（部材力・適用対象を確認できません）"
@@ -1420,13 +1336,13 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
             "{name} / 断面符号 {} / 曲げ比 {:.4}・たわみ比 {:.4}",
             bolts.symbol, row.bending_ratio, row.deflection_ratio
         ));
-        if let Some((shear, verdict)) = row.web_shear_check() {
-            let state = match verdict {
+        if let Some((detail, shear)) = check_view::web_shear(row) {
+            let state = match shear.verdict() {
                 Some(true) => "OK",
                 Some(false) => "NG",
                 None => "参考",
             };
-            ui.label(format!("小梁本体のウェブせん断 {state}　{}", shear.detail));
+            ui.label(format!("小梁本体のウェブせん断 {state}　{detail}"));
         }
         if let Some(reason) = &row.web_shear_issue {
             ui.label(format!("ウェブせん断は未検定（{reason}）"));
@@ -1462,11 +1378,12 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
                 v.map(|v| format!("{:.3}", force_kn(v)))
                     .unwrap_or_else(|| "—".into())
             };
-            let ratio = bolts.ratios[end]
-                .map(|v| {
+            let ratio = RatioView::bolt_end(bolts, end)
+                .map(|ratio| {
+                    let v = ratio.value();
                     format!(
                         "{v:.4} {}",
-                        match bolts.end_verdict(end) {
+                        match ratio.verdict() {
                             Some(true) => "せん断伝達OK",
                             Some(false) => "せん断伝達NG",
                             None => "参考・未検定",
@@ -1492,17 +1409,22 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
         let Some(post) = &row.post else {
             continue;
         };
-        let sepika_design_jp::floor::BeamCheckTarget::SecondaryPost { member } = target else {
+        let sepika_app::design::BeamCheckTarget::SecondaryPost { member } = target else {
             continue;
         };
-        let sm = app.session.core.model.posts().find(|sm| sm.id == *member);
+        let sm = app
+            .session
+            .state()
+            .model
+            .posts()
+            .find(|sm| sm.id == *member);
         let name = sm.map(|sm| sm.name.as_str()).unwrap_or("間柱");
         let section = sm
             .and_then(|sm| sm.section)
-            .and_then(|id| app.session.core.model.section(id))
+            .and_then(|id| app.session.state().model.section(id))
             .map(|s| s.display_name())
             .unwrap_or_else(|| "断面未設定".into());
-        egui::CollapsingHeader::new(format!("間柱 {} SM{} / {} / {}",name,member.0,section,match post.support {sepika_core::model::BeamSupport::Pinned=>"両端ピン",sepika_core::model::BeamSupport::FixedStart=>"始端固定・終端自由",sepika_core::model::BeamSupport::FixedEnd=>"始端自由・終端固定"})).id_salt(("post_result",member.0)).show(ui,|ui|{
+        egui::CollapsingHeader::new(format!("間柱 {} SM{} / {} / {}",name,member.0,section,match post.support {sepika_app::model::BeamSupport::Pinned=>"両端ピン",sepika_app::model::BeamSupport::FixedStart=>"始端固定・終端自由",sepika_app::model::BeamSupport::FixedEnd=>"始端自由・終端固定"})).id_salt(("post_result",member.0)).show(ui,|ui|{
             ui.label("局部横荷重は独立検定専用です。主架構へ自動転送しません。以下の端部反力を別途扱ってください。");
             for reason in &post.reasons{ui.colored_label(crate::theme::UI_MUTED,format!("未検定: {reason}"));}
             for (ci,c)in post.combinations.iter().enumerate(){
@@ -1526,19 +1448,19 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
                         ui.label(format!("{end}: {reaction}、{moment}"));
                     }
                 }
-                if let Some(displacement) = &c.displacement {
+                if let Some(displacement) = check_view::PostDeflection::from_combination(c,row.span) {
                     let display_mm = |delta: Option<f64>| match delta {
                         Some(mm) if mm >= 1e6 => format!("{mm:.4e} mm"),
                         Some(mm) => format!("{mm:.4} mm"),
                         None => "未算定".into(),
                     };
-                    let relative = displacement.relative(row.span)
+                    let relative = displacement.relative
                         .map(|relative| format!("{relative:.6}"))
                         .unwrap_or_else(|| "未算定".into());
-                    let ratio = c.deflection_ratio
-                        .map(|r| format!("{r:.4} {}", verdict_label(sepika_design_jp::ratio_verdict(r))))
+                    let ratio = displacement.ratio
+                        .map(|r| format!("{:.4} {}",r.value(), verdict_label(r.verdict())))
                         .unwrap_or_else(|| {
-                            if c.deflection_limit_exceeded_without_ratio {
+                            if displacement.exceeded_without_ratio {
                                 "NG（限界超過、比は未算定）".into()
                             } else {
                                 "未検定".into()
@@ -1566,16 +1488,19 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
                     row.col(|ui| { ui.label(format!("{:.4}{side}", p.position)); });
                     for v in [force_kn(p.forces.n),moment_kn_m(p.forces.mz),moment_kn_m(p.forces.my),force_kn(p.forces.qy),force_kn(p.forces.qz)]{row.col(|ui|{ui.label(format!("{v:.4}"));});}
                     row.col(|ui|{match &p.check{
-                        sepika_design_jp::CheckOutcome::Skipped{reason}=>{ui.label(format!("未検定: {reason}"));}
-                        sepika_design_jp::CheckOutcome::Checked(r)=>{let summary=r.components.iter().map(|component|format!("{} {:.4} {}",component.kind.label(),component.ratio,verdict_label(sepika_design_jp::ratio_verdict(component.ratio)))).collect::<Vec<_>>().join(" / ");
+                        sepika_app::design::CheckOutcome::Skipped{reason}=>{ui.label(format!("未検定: {reason}"));}
+                        sepika_app::design::CheckOutcome::Checked(r)=>{let summary=r.components.iter().map(|component|{
+                            let ratio = RatioView::component(component);
+                            format!("{} {:.4} {}",component.kind.label(),ratio.value(),verdict_label(ratio.verdict()))
+                        }).collect::<Vec<_>>().join(" / ");
                             let details=r.components.iter().map(|component|component.detail.as_str()).collect::<Vec<_>>().join("\n");
                             ui.label(summary).on_hover_text(format!("{}\n{}",r.basis,details));}
                     }});
                 });
             }
-            let ratio = post.evaluated_ratio()
-                .map_or_else(|| "評価済み項目なし".into(), |value| format!("評価済み最大比 {value:.4}"));
-            ui.label(format!("総合: {}（{}）", verdict_label(post.verdict()), ratio));
+            let summary = RatioView::post(post);
+            let ratio = summary.map_or_else(|| "評価済み項目なし".into(), |r| format!("評価済み最大比 {:.4}", r.value()));
+            ui.label(format!("総合: {}（{}）", verdict_label(summary.and_then(RatioView::verdict)), ratio));
         });
     }
 
@@ -1621,8 +1546,8 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
 
 /// 二次部材の表示名（名前が空なら安定 ID から作る）。
 fn secondary_label<'a>(
-    members: impl Iterator<Item = &'a sepika_core::model::SecondaryMember>,
-    id: sepika_core::ids::SecondaryMemberId,
+    members: impl Iterator<Item = &'a sepika_app::model::SecondaryMember>,
+    id: sepika_app::ids::SecondaryMemberId,
 ) -> String {
     members
         .filter(|sm| sm.id == id)
@@ -1631,73 +1556,51 @@ fn secondary_label<'a>(
 }
 
 pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app::App) {
-    use sepika_app::app::App as Application;
-    use sepika_job::holding::points::holding_run_sign;
-    use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+    use sepika_app::analysis::EvaluationPurpose;
+    use sepika_app::app::HoldingInputs;
     app.holding_other_collapse_ui(ui);
     app.holding_rc_column_confirmations_ui(ui);
-    let dir = app.session.core.scoped.pushover_view_dir;
-    let sign = app.session.core.analysis_cfg.push_sign;
-    let model = &app.session.core.model;
-    let Some(bundle) = &mut app.session.core.scoped.results else {
-        return;
-    };
+    let sign = app.session.state().analysis_cfg.push_sign;
+    let design_rank_auto = app.session.state().design_rank_auto;
     let mut adopt = None;
-    for input in bundle
-        .holding_evaluations
-        .iter()
-        .filter(|e| e.point.direction == dir && holding_run_sign(&e.run) == sign)
-    {
-        if let Some(reason) = sepika_job::holding::points::rc_wall_shear_limit_reason(&input.run) {
+    for (point, conditions, restriction) in app.session.saved_holding_points() {
+        if let Some(reason) = restriction {
             ui.label(format!(
                 "保存参照 {:?} {sign:?}: run {} step {} / {reason}",
-                input.point.purpose, input.point.run_id, input.point.step
+                point.purpose, point.run_id, point.step
             ));
             continue;
         }
         ui.label(format!(
             "保存採用 {:?} {sign:?}: run {} step {} / {}",
-            input.point.purpose, input.point.run_id, input.point.step, input.point.selection_reason
+            point.purpose, point.run_id, point.step, point.selection_reason
         ));
         ui.label(format!(
             "入力世代 {} / 解析条件 {:?}",
-            crate::summary::input_generation_hash(&input.point.input_generation),
-            input.conditions
+            crate::summary::input_generation_hash(&point.input_generation),
+            conditions
         ));
     }
-    let po = match dir {
-        sepika_solver::statics::analysis::SeismicDir::X => &mut bundle.pushover_x,
-        sepika_solver::statics::analysis::SeismicDir::Y => &mut bundle.pushover_y,
+    let mut draft = match app.session.holding_inputs() {
+        None => return,
+        Some(HoldingInputs::OtherSign) => {
+            ui.label("選択した加力符号の増分解析結果がありません。");
+            return;
+        }
+        Some(HoldingInputs::Unavailable(reason)) => {
+            ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
+            return;
+        }
+        Some(HoldingInputs::Available(draft)) => draft,
     };
-    let Some(po) = po else {
-        return;
-    };
-    if holding_run_sign(po) != sign {
-        ui.label("選択した加力符号の増分解析結果がありません。");
-        return;
-    }
-    if let Some(reason) = sepika_job::holding::points::rc_wall_shear_limit_reason(po) {
-        ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
-        return;
-    }
-    if let Some(reason) = &po.steel_design_issue {
-        ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
-        return;
-    }
-    if let Some(reason) = po
-        .capacity_curve
-        .last()
-        .and_then(|last| po.member_design_unavailable_at(last.step))
-    {
+    if let Some(reason) = draft.member_design_warning() {
         ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
     }
-    let wall_failure_step = Application::holding_wall_failure_step(model, po);
-    let target_step = po.target_qu_step(model);
-    if po.has_brittle_break() {
+    if draft.has_brittle_break() {
         ui.label("指定RC梁・柱の初到達に対するDsは、Ds判定用の解析を保持し、同時点または先行する崩壊形を別途確認してください。");
-    } else if let Some(step) = wall_failure_step {
+    } else if let Some(step) = draft.wall_failure_step() {
         ui.label(format!("目的別に評価点を指定してください。RC耐力壁のせん断破壊を確認したrunでは、破壊時点 step {step} を使います。"));
-    } else if matches!(target_step, Ok(None)) {
+    } else if matches!(draft.target_step(), Ok(None)) {
         ui.label(
             "目的別に確定stepと選定理由を指定してください。終了理由だけでは崩壊を確認できません。",
         );
@@ -1709,15 +1612,14 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
         (EvaluationPurpose::HoldingCapacity, "保有耐力比較"),
     ] {
         if purpose == EvaluationPurpose::HoldingCapacity {
-            match &target_step {
+            match draft.target_step() {
                 Err(reason) => {
                     ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
                     continue;
                 }
                 Ok(Some(step)) => {
-                    if let Some(point) = po.capacity_evaluation.as_ref().filter(|p| p.step == *step)
-                    {
-                        ui.label(format!("{label} step {step}  {}", point.selection_reason));
+                    if let Some(reason) = draft.target_reason() {
+                        ui.label(format!("{label} step {step}  {reason}"));
                         if ui
                             .button(format!("{label}にこのrun・stepを採用して保持"))
                             .clicked()
@@ -1732,20 +1634,13 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
                 Ok(None) => {}
             }
         }
-        let slot = if purpose == EvaluationPurpose::Ds {
-            &mut po.ds_evaluation
-        } else {
-            &mut po.capacity_evaluation
-        };
-        if let Some(point) = slot {
+        let last_step = draft.last_step();
+        if let Some((run_id, direction, step, reason)) = draft.selection(purpose) {
             ui.horizontal(|ui| {
                 ui.label(label);
-                ui.add(
-                    egui::DragValue::new(&mut point.step)
-                        .range(0..=po.steps.len().saturating_sub(1) as u32),
-                );
-                ui.text_edit_singleline(&mut point.selection_reason);
-                ui.label(format!("run {} / {:?}", point.run_id, point.direction));
+                ui.add(egui::DragValue::new(step).range(0..=last_step));
+                ui.text_edit_singleline(reason);
+                ui.label(format!("run {run_id} / {direction:?}"));
             });
             if ui
                 .button(format!("{label}にこのrun・stepを採用して保持"))
@@ -1753,11 +1648,11 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
             {
                 adopt = Some(purpose);
             }
-            if purpose == EvaluationPurpose::Ds && app.session.core.design_rank_auto {
+            if purpose == EvaluationPurpose::Ds && design_rank_auto {
                 ui.collapsing(
                     "部材群の耐力入力 [N]（負担力とは別）",
                     |ui| {
-                        for (elem, capacity) in Application::holding_ds_capacities_mut(model, po) {
+                        for (elem, capacity) in draft.ds_capacities_n() {
                             ui.horizontal(|ui| {
                                 ui.label(format!("部材 {}", elem.0));
                                 ui.add(egui::DragValue::new(capacity));
@@ -1767,20 +1662,17 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
                 );
             }
         } else if ui.button(format!("{label}の評価点を指定")).clicked() {
-            Application::start_holding_evaluation(po, purpose, dir, wall_failure_step);
+            draft.start(purpose);
         }
     }
     if let Some(purpose) = adopt {
         if let Err(reason) = app.session.adopt_holding_evaluation(purpose) {
-            app.session.core.scoped.last_error = Some(reason);
+            app.session.set_last_error(reason);
         }
     }
 }
 
-pub(crate) fn wall_checks_ui(
-    ui: &mut egui::Ui,
-    checks: &[sepika_design_jp::wall_check::WallCheck],
-) {
+pub(crate) fn wall_checks_ui(ui: &mut egui::Ui, checks: &[sepika_app::design::WallCheck]) {
     let summary = crate::app::displayed_wall_summary(checks);
     let displayed = crate::app::displayed_wall_checks(checks);
     let checks = displayed.as_ref();
@@ -1802,7 +1694,7 @@ pub(crate) fn wall_checks_ui(
             .unwrap_or_else(|| "-".into())
     ));
     ui.label("NGと未検定は同じ検定行に併存する場合があります。");
-    for (kind, s) in sepika_design_jp::wall_check::WallCheckSummary::by_kind(checks) {
+    for (kind, s) in sepika_app::design::WallCheckSummary::by_kind(checks) {
         ui.label(format!(
             "{}：合格 {}・NG {}・未検定 {}・対象外 {}",
             kind.label(),
@@ -1817,12 +1709,15 @@ pub(crate) fn wall_checks_ui(
             ui.label(scope.description());
         }
         let (status, ratio, reason) = match &check.outcome {
-            sepika_design_jp::CheckOutcome::Checked(cr) => (
-                if cr.ok() { "OK" } else { "NG" },
-                format!("{:.4}", cr.ratio()),
-                cr.basis.as_str(),
-            ),
-            sepika_design_jp::CheckOutcome::Skipped { reason } => (
+            sepika_app::design::CheckOutcome::Checked(cr) => {
+                let ratio = check_view::wall_ratio(cr);
+                (
+                    verdict_label(ratio.and_then(RatioView::verdict)),
+                    ratio.map_or_else(|| "-".into(), |r| format!("{:.4}", r.value())),
+                    cr.basis.as_str(),
+                )
+            }
+            sepika_app::design::CheckOutcome::Skipped { reason } => (
                 if check.seismic_target {
                     "未検定"
                 } else {
@@ -1840,7 +1735,7 @@ pub(crate) fn wall_checks_ui(
             check.skip_kind.map(|kind| kind.label()).unwrap_or(""),
             reason
         ));
-        if let sepika_design_jp::CheckOutcome::Checked(result) = &check.outcome {
+        if let sepika_app::design::CheckOutcome::Checked(result) = &check.outcome {
             if !result.detail.is_empty() {
                 ui.label(&result.detail);
             }
@@ -1884,7 +1779,7 @@ pub(crate) fn wall_checks_ui(
 pub(crate) fn holding_rank_mode_input(ui: &mut egui::Ui, app: &mut App) {
     ui.horizontal(|ui| {
         ui.checkbox(
-            &mut app.session.core.design_rank_auto,
+            app.session.design_rank_auto_mut(),
             "自動判定（鋼=幅厚比・RC矩形=Qsu/Qmu）",
         )
         .on_hover_text(
@@ -1898,17 +1793,6 @@ fn verdict_label(verdict: Option<bool>) -> &'static str {
         Some(true) => "OK",
         Some(false) => "NG",
         None => "未検定",
-    }
-}
-
-fn scoped_detail(
-    scope: Option<&sepika_design_jp::steel_route_two::SeismicScope>,
-    detail: &str,
-) -> String {
-    use sepika_design_jp::steel_route_two::SeismicScope;
-    match scope {
-        Some(SeismicScope::Unavailable) | None => detail.to_owned(),
-        Some(scope) => format!("{}\n{detail}", scope.description()),
     }
 }
 

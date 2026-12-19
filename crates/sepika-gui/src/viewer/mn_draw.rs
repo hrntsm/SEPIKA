@@ -3,14 +3,10 @@
 
 use crate::theme;
 use crate::viewer::{project, CameraState};
-use sepika_section::mn_surface::MnSurface;
+use sepika_app::analysis::MnSurface;
 
-/// N-M 相関曲面の格子解像度（経線方向・周方向）。
-///
-/// 2 つの画面で値を揃え、断面詳細ビューとヒンジ詳細で同じ精度の曲面を描く。
-pub(crate) const N_ALPHA: usize = 24;
-pub(crate) const N_BETA: usize = 48;
-
+#[cfg(test)]
+pub(crate) use sepika_app::diagram_view::{N_ALPHA, N_BETA};
 /// 正規化ワールド座標を画面へ落とすための投影設定。
 ///
 /// カメラ・スケール・画面中心は常に 3 つ揃って必要になるため、1 つの値にまとめる。

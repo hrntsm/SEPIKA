@@ -22,7 +22,7 @@ impl App {
     ) {
         let source = self
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
@@ -87,7 +87,7 @@ impl App {
                         .combination_id
                         .map(|id| {
                             self.session
-                                .core
+                                .state()
                                 .scoped
                                 .results
                                 .as_ref()
@@ -117,12 +117,12 @@ impl App {
     fn other_design_reference_lines(
         &self,
         reference: &ResultReference,
-        model: &sepika_core::model::Model,
+        model: &sepika_app::model::Model,
     ) -> Result<Vec<String>, String> {
         self.require_design_input()?;
         let bundle = self
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
@@ -176,7 +176,7 @@ impl App {
     fn static_reference_lines(
         &self,
         reference: &ResultReference,
-        model: &sepika_core::model::Model,
+        model: &sepika_app::model::Model,
     ) -> Result<Vec<String>, String> {
         let ReferenceTarget::Node(id) = reference.target.target else {
             return Ok(vec![format!("対象: {:?}", reference.target.target)]);
@@ -198,7 +198,7 @@ impl App {
         let recorded = self.recorded_calculation_input(&key);
         let index = self
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
@@ -243,7 +243,7 @@ impl App {
     ) -> Vec<String> {
         let evidence = self
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
@@ -251,7 +251,7 @@ impl App {
             .unwrap_or_default();
         let complete = evidence.complete();
         let n_checks = evidence.checks.len();
-        let model = recorded.map_or(&self.session.core.model, |input| &input.model);
+        let model = recorded.map_or(&self.session.state().model, |input| &input.model);
         let location = crate::app::CheckPositionLabels::new(model).detail(elem, position);
         let mut lines = vec![format!("部材 #{} / {location} / 検定比 [無次元]", elem.0)];
         for (scope, outcome) in evidence.checks {
@@ -292,7 +292,7 @@ impl App {
             if let references::RecordedSettings::Design { source, .. } = &input.settings {
                 let batch = self
                     .session
-                    .core
+                    .state()
                     .scoped
                     .results
                     .as_ref()
@@ -302,7 +302,7 @@ impl App {
                         let bundle = batch.unwrap();
                         let env = bundle.envelope(
                             crate::app::CheckScope::All,
-                            sepika_design_jp::CheckRatioFilter::Max,
+                            sepika_app::design::CheckRatioFilter::Max,
                         );
                         lines.push(format!(
                             "比較ケース集合: {}件 / 詳細表示: {}",
@@ -384,7 +384,7 @@ impl App {
                     });
                 }
             }
-            let design_matches = self.session.core.scoped.results.as_ref().and_then(|bundle| bundle.reference_sources.iter().find(|(key, _)| *key == ResultInputKey::Design)).is_some_and(|(_, source)| recorded.as_ref().is_ok_and(|(static_source, _)| source == static_source));
+            let design_matches = self.session.state().scoped.results.as_ref().and_then(|bundle| bundle.reference_sources.iter().find(|(key, _)| *key == ResultInputKey::Design)).is_some_and(|(_, source)| recorded.as_ref().is_ok_and(|(static_source, _)| source == static_source));
             if !design_matches { ui.label("検定の入力版はこの静的結果と異なるか取得不能です。検定表の履歴から計算時の部材・位置を選択してください。"); }
             if let Some(elem) = member.filter(|_| design_matches) {
                 let positions = self.member_check_positions(Some(elem));
@@ -416,7 +416,7 @@ impl App {
         match &evidence.reference {
             Some(reference) => {
                 if let Err(reason) = self.result_input_snapshot(reference) { return format!("状態: 参照した実行は現在保持する結果と異なるか取得不能です。表示値は開いた時点の記録です / {reason}"); }
-                if !self.session.core.scoped.results.as_ref().is_some_and(|bundle| bundle.reference_runs.iter().any(|(kind, run)| *kind == reference.kind && *run == reference.run)) {
+                if !self.session.state().scoped.results.as_ref().is_some_and(|bundle| bundle.reference_runs.iter().any(|(kind, run)| *kind == reference.kind && *run == reference.run)) {
                     return "状態: 保持した計算履歴。現在表示の結果・入力とは独立した根拠です。".into();
                 }
                 let state = if reference.kind == ResultInputKey::Design { self.require_design_input() } else { self.require_result_input(reference.kind.clone()) };
@@ -483,7 +483,7 @@ impl App {
 fn append_incomplete_check(
     lines: &mut Vec<String>,
     known_ng: Option<f64>,
-    exceeded: &[&sepika_design_jp::CheckComponent],
+    exceeded: &[&sepika_app::design::CheckComponent],
 ) {
     lines.push(result_validity::INVALID_CHECK_COMPONENTS.into());
     if let Some(ratio) = known_ng {
@@ -505,7 +505,7 @@ fn append_check_scope(lines: &mut Vec<String>, scope: Option<&str>) {
     }
 }
 
-fn append_member_input(lines: &mut Vec<String>, model: &sepika_core::model::Model, elem: ElemId) {
+fn append_member_input(lines: &mut Vec<String>, model: &sepika_app::model::Model, elem: ElemId) {
     if let Some(member) = model.element(elem) {
         lines.push(format!("計算時部材 #{} / 節点 {:?}", elem.0, member.nodes));
         if let Some(section) = member.section.and_then(|id| model.section(id)) {
@@ -522,7 +522,7 @@ fn append_member_input(lines: &mut Vec<String>, model: &sepika_core::model::Mode
     }
 }
 
-fn load_label(kind: &ResultInputKey, model: Option<&sepika_core::model::Model>) -> String {
+fn load_label(kind: &ResultInputKey, model: Option<&sepika_app::model::Model>) -> String {
     match kind {
         ResultInputKey::Static(StaticCaseKey::User(id)) => model
             .and_then(|model| model.load_cases.iter().find(|c| c.id == *id))

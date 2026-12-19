@@ -5,12 +5,12 @@
 //! 準備計算ではなくこのタブの「柱位置から自動生成」で明示的に実行する
 //! （生成規則は `sepika_core::axis_gen`）。編集も解析結果を陳腐化させない。
 //!
-//! 編集は `sepika_edit::{ReplaceAxes, RenameAxis}` 経由（undo 対応）。
+//! 編集は `sepika_app::edit::{ReplaceAxes, RenameAxis}` 経由（undo 対応）。
 
 use crate::app::App;
 use crate::table_util::Col;
-use sepika_core::model::{AxisGroupKind, AxisSource};
-use sepika_edit::RenameAxis;
+use sepika_app::edit::RenameAxis;
+use sepika_app::model::{AxisGroupKind, AxisSource};
 
 /// 通り名の編集中の状態（GUI 専用）。`(グループ添字, 通り添字, 入力中の名前)`。
 #[derive(Clone, Debug, Default)]
@@ -60,7 +60,7 @@ pub fn axes_table(ui: &mut egui::Ui, app: &mut App) {
     });
     ui.separator();
 
-    if app.session.core.model.axes.is_empty() {
+    if app.session.state().model.axes.is_empty() {
         ui.colored_label(
             crate::theme::UI_MUTED,
             "通り芯はありません。「柱位置から自動生成」で作成できます。",
@@ -72,14 +72,14 @@ pub fn axes_table(ui: &mut egui::Ui, app: &mut App) {
     let mut pending_commit: Option<(usize, usize, String)> = None;
     let mut pending_cancel = false;
 
-    for (gi, group) in app.session.core.model.axes.iter().enumerate() {
+    for (gi, group) in app.session.state().model.axes.iter().enumerate() {
         ui.strong(format!("{} — {}", group.name, kind_label(group.kind)));
         if group.axes.is_empty() {
             ui.colored_label(crate::theme::UI_MUTED, "  （通りなし）");
             continue;
         }
         let draft = &mut app.ui.scoped.axis_name_draft;
-        let model = &app.session.core.model;
+        let model = &app.session.state().model;
         crate::table_util::standard_table(
             ui,
             &format!("axes_tbl_{gi}"),
@@ -149,7 +149,8 @@ pub fn axes_table(ui: &mut egui::Ui, app: &mut App) {
     );
 
     if let Some((gi, ai)) = pending_edit {
-        app.ui.scoped.axis_name_draft.name = app.session.core.model.axes[gi].axes[ai].name.clone();
+        app.ui.scoped.axis_name_draft.name =
+            app.session.state().model.axes[gi].axes[ai].name.clone();
         app.ui.scoped.axis_name_draft.editing = Some((gi, ai));
     }
     if pending_cancel {
@@ -157,7 +158,7 @@ pub fn axes_table(ui: &mut egui::Ui, app: &mut App) {
     }
     if let Some((gi, ai, name)) = pending_commit {
         app.ui.scoped.axis_name_draft.editing = None;
-        if !name.is_empty() && app.session.core.model.axes[gi].axes[ai].name != name {
+        if !name.is_empty() && app.session.state().model.axes[gi].axes[ai].name != name {
             app.apply_model_edit(Box::new(RenameAxis {
                 group: gi,
                 axis: ai,

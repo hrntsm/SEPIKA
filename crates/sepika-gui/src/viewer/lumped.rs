@@ -2,8 +2,8 @@
 
 use crate::app::App;
 use crate::theme;
-use sepika_solver::dynamic::lumped_mass::LumpedMassResult;
-use sepika_solver::statics::analysis::SeismicDir;
+use sepika_app::analysis::LumpedMassResult;
+use sepika_app::analysis::SeismicDir;
 
 use super::{playback, Projector, ViewMode};
 
@@ -42,7 +42,7 @@ fn align_xy_to_mean(pts: &mut [[f64; 3]]) {
 /// `align_vertical` が真なら平面位置を平均へ揃え、横ずれは変形だけになる。
 fn rest_positions(app: &App, result: &LumpedMassResult, align_vertical: bool) -> Vec<[f64; 3]> {
     let lm = &result.model;
-    let layers = app.session.core.model.layers();
+    let layers = app.session.state().model.layers();
     let n = lm.stories.len();
     let mut out = Vec::with_capacity(n);
     if layers.len() != n {
@@ -57,11 +57,11 @@ fn rest_positions(app: &App, result: &LumpedMassResult, align_vertical: bool) ->
                 .get(i)
                 .and_then(|l| {
                     app.session
-                        .core
+                        .state()
                         .model
                         .diaphragms_of(l.top)
                         .next()
-                        .and_then(|d| app.session.core.model.nodes.get(d.master.index()))
+                        .and_then(|d| app.session.state().model.nodes.get(d.master.index()))
                         .map(|n| [n.coord[0], n.coord[1]])
                 })
                 .unwrap_or([0.0, 0.0])
@@ -249,7 +249,7 @@ pub(super) fn draw_with_view(
         .collect();
     let base_z = app
         .session
-        .core
+        .state()
         .model
         .stories
         .first()

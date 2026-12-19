@@ -16,9 +16,9 @@
 //! 同じ位置に節点を重ねて作ると、見た目では気づけない二重節点ができるためである。
 //! 節点のない格子点を選んだ場合は、部材の生成と同じ 1 回の undo で節点も作る。
 
-use sepika_core::frame_gen::{space_grid, GridLine, SpaceGrid};
-use sepika_core::model::Model;
-pub use sepika_edit::grid_member::SnapPoint;
+pub use sepika_app::edit::SnapPoint;
+use sepika_app::geometry::{space_grid, GridLine, SpaceGrid};
+use sepika_app::model::Model;
 
 use super::Projector;
 use crate::theme;

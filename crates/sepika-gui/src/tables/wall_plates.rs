@@ -4,12 +4,12 @@
 //! 保存せず準備計算・解析の直前に生成する（D5）。したがってこのタブは
 //! `Model.elements` ではなく `Model.wall_plates` を対象にする。
 //!
-//! 編集は `sepika_edit::{SetWallPlateSection, SetWallPlateAttrs,
+//! 編集は `sepika_app::edit::{SetWallPlateSection, SetWallPlateAttrs,
 //!
 //! AssignWallPlateToRegion, SetWallPlateRegionNoPlate, UnsetWallPlateRegion,
 //! DeleteWallPlate}` 経由（undo 対応）。
 //! 併せて、建物一律の複数開口の取り扱い（`Model.multi_opening_mode`）を
-//! `sepika_edit::SetMultiOpeningMode` 経由で編集する（undo 対応）。
+//! `sepika_app::edit::SetMultiOpeningMode` 経由で編集する（undo 対応）。
 //!
 //! # 断面は即時反映、開口はフォーム＋適用
 //!
@@ -18,13 +18,13 @@
 //! 「適用」で 1 つの `SetWallPlateAttrs` として発行する。
 
 use crate::app::App;
-use sepika_core::ids::{NodeId, SectionId, WallPlateAssignmentRegionId, WallPlateId};
-use sepika_core::model::{AreaLoad, MultiOpeningMode, PlateAssignment, WallOpening, WallPlate};
-use sepika_core::units::{to_display, to_internal};
-use sepika_edit::{
+use sepika_app::edit::{
     AssignWallPlateToRegion, DeleteWallPlate, SetMultiOpeningMode, SetWallPlateAttrs,
     SetWallPlateRegionNoPlate, SetWallPlateSection, UnsetWallPlateRegion,
 };
+use sepika_app::ids::{NodeId, SectionId, WallPlateAssignmentRegionId, WallPlateId};
+use sepika_app::model::{AreaLoad, MultiOpeningMode, PlateAssignment, WallOpening, WallPlate};
+use sepika_app::units::{to_display, to_internal};
 
 /// 複数開口の取り扱い（`MultiOpeningMode`）の選択肢一覧（UI 表示順）。
 const MULTI_OPENING_MODES: [MultiOpeningMode; 4] = [
@@ -50,7 +50,7 @@ fn multi_opening_mode_label(mode: MultiOpeningMode) -> &'static str {
 /// 現在値でバッファを初期化し、「適用」で `SetWallPlateAttrs` を発行する）。
 #[derive(Clone, Debug, Default)]
 pub struct WallPlateDraft {
-    pub dl_support: Option<sepika_core::model::WallDlSupport>,
+    pub dl_support: Option<sepika_app::model::WallDlSupport>,
     pub self_weight_shares: Vec<f64>,
     /// 編集対象の壁版。
     pub target: Option<WallPlateId>,
@@ -60,7 +60,7 @@ pub struct WallPlateDraft {
     /// 開口部重量 `[N]` の入力バッファ。
     pub opening_weight: String,
     /// 耐震スリット（4 辺）。柱際の添字は `WallPlate::column_face_nodes` の並び。
-    pub slit: sepika_core::model::WallSlit,
+    pub slit: sepika_app::model::WallSlit,
     /// 個別開口の幅・高さ・左下位置 [mm]。空欄は無開口。
     pub openings: String,
     /// 仕上げ・増打ちの面荷重を入力順に保持する。
@@ -105,10 +105,10 @@ impl WallAreaLoadDraft {
     }
 }
 
-use sepika_core::model::{OpeningBar, OpeningReinforcement};
+use sepika_app::model::{OpeningBar, OpeningReinforcement};
 
 fn parse_bar_group(text: &str) -> Result<[Vec<OpeningBar>; 4], String> {
-    use sepika_core::section_shape::StandardRebar;
+    use sepika_app::model::StandardRebar;
     let parse = |item: &str| {
         let invalid = || {
             format!("開口補強筋「{item}」は本数-呼び径:材種（例 2-D16:SD345）で指定してください")
@@ -275,7 +275,7 @@ pub fn format_openings(openings: &[WallOpening]) -> String {
 ///
 /// 柱際はどちら側かを節点番号で示す。壁版は左右を持つが、図を見ずに「1 側／2 側」
 /// とだけ書かれても利用者はどちらか判別できないためである。梁際は下辺・上辺と示す。
-fn slit_label(plate: &WallPlate, model: &sepika_core::model::Model) -> Option<String> {
+fn slit_label(plate: &WallPlate, model: &sepika_app::model::Model) -> Option<String> {
     if !plate.slit.any() {
         return None;
     }
@@ -300,7 +300,7 @@ fn slit_label(plate: &WallPlate, model: &sepika_core::model::Model) -> Option<St
 /// 生成の可否そのものは `Model::wall_plate_becomes_element` が単独で決める。ここは
 /// **理由の言い換えだけ**を担い、可否の判定を組み立て直さない（同じ問いを 2 か所で
 /// 実装すると、列の表示と実際の生成が食い違う）。
-fn not_element_reason(plate: &WallPlate, model: &sepika_core::model::Model) -> &'static str {
+fn not_element_reason(plate: &WallPlate, model: &sepika_app::model::Model) -> &'static str {
     if !model
         .wall_regions
         .iter()
@@ -330,19 +330,22 @@ fn opening_summary(plate: &WallPlate) -> String {
 }
 
 pub(crate) fn set_wall_plate_section(app: &mut App, id: WallPlateId, section: Option<SectionId>) {
-    let becomes_element = |model: &sepika_core::model::Model| {
+    let becomes_element = |model: &sepika_app::model::Model| {
         model
             .wall_plate(id)
             .is_some_and(|plate| model.wall_plate_becomes_element(plate))
     };
-    let before = becomes_element(&app.session.core.model);
+    let before = becomes_element(&app.session.state().model);
     app.apply_model_edit(Box::new(SetWallPlateSection { id, section }));
-    if before != becomes_element(&app.session.core.model) {
+    if before != becomes_element(&app.session.state().model) {
         app.clear_generated_member_selection();
     }
 }
 
-pub(crate) fn run_wall_region_command(app: &mut App, command: Box<dyn sepika_edit::EditCommand>) {
+pub(crate) fn run_wall_region_command(
+    app: &mut App,
+    command: Box<dyn sepika_app::edit::EditCommand>,
+) {
     if app.apply_model_edit(command) {
         app.clear_geometry_selection();
     }
@@ -350,9 +353,9 @@ pub(crate) fn run_wall_region_command(app: &mut App, command: Box<dyn sepika_edi
 
 pub fn wall_plates_table(ui: &mut egui::Ui, app: &mut App) {
     ui.collapsing("間柱の自重・重力荷重の伝達先", |ui| {
-        let posts: Vec<_> = app.session.core.model.posts().cloned().collect();
+        let posts: Vec<_> = app.session.state().model.posts().cloned().collect();
         for post in posts {
-            let Some(lower) = post.vertical_post_lower_end(&app.session.core.model) else {
+            let Some(lower) = post.vertical_post_lower_end(&app.session.state().model) else {
                 continue;
             };
             let mut bottom_percent = post
@@ -389,8 +392,8 @@ pub fn wall_plates_table(ui: &mut egui::Ui, app: &mut App) {
                 });
             });
             if let Some(percent) = chosen {
-                if let Some(command) = sepika_edit::SetPostGravityEndShares::from_lower_share(
-                    &app.session.core.model,
+                if let Some(command) = sepika_app::edit::SetPostGravityEndShares::from_lower_share(
+                    &app.session.state().model,
                     &post,
                     to_internal::percent(percent),
                 ) {
@@ -408,7 +411,7 @@ pub fn wall_plates_table(ui: &mut egui::Ui, app: &mut App) {
 
     ui.horizontal(|ui| {
         ui.label("複数開口の取り扱い(建物一律):");
-        let current = app.session.core.model.multi_opening_mode;
+        let current = app.session.state().model.multi_opening_mode;
         let combo = egui::ComboBox::from_id_salt("multi_opening_mode")
             .selected_text(multi_opening_mode_label(current))
             .show_ui(ui, |ui| {
@@ -447,13 +450,13 @@ pub fn wall_plates_table(ui: &mut egui::Ui, app: &mut App) {
     crate::tables::secondary::secondary_member_placement_form(
         app,
         ui,
-        sepika_core::model::SecondaryMemberKind::Post,
+        sepika_app::model::SecondaryMemberKind::Post,
     );
     ui.add_space(4.0);
     crate::tables::secondary::secondary_member_list(
         app,
         ui,
-        sepika_core::model::SecondaryMemberKind::Post,
+        sepika_app::model::SecondaryMemberKind::Post,
     );
 }
 
@@ -462,7 +465,7 @@ fn wall_plates_list(ui: &mut egui::Ui, app: &mut App) {
     use crate::table_util::{self, Col};
 
     ui.strong("壁版");
-    if app.session.core.model.wall_plates.is_empty() {
+    if app.session.state().model.wall_plates.is_empty() {
         ui.label("壁版がありません。割当領域を選び、壁版を割り当ててください。");
         return;
     }
@@ -471,11 +474,11 @@ fn wall_plates_list(ui: &mut egui::Ui, app: &mut App) {
     let mut pending_delete: Option<WallPlateId> = None;
     let wall_sections: Vec<(SectionId, String)> = app
         .session
-        .core
+        .state()
         .model
         .sections
         .iter()
-        .filter(|sec| app.session.core.model.wall_section_selectable(sec))
+        .filter(|sec| app.session.state().model.wall_section_selectable(sec))
         .map(|sec| (sec.id, sec.display_name()))
         .collect();
 
@@ -500,26 +503,26 @@ fn wall_plates_list(ui: &mut egui::Ui, app: &mut App) {
             ),
             Col::actions(),
         ],
-        app.session.core.model.wall_plates.len(),
+        app.session.state().model.wall_plates.len(),
         |row| {
             let i = row.index();
-            let plate = &app.session.core.model.wall_plates[i];
+            let plate = &app.session.state().model.wall_plates[i];
             row.col(|ui| {
                 table_util::id_label(ui, plate.id.0);
             });
             row.col(|ui| {
-                if app.session.core.model.wall_plate_becomes_element(plate) {
+                if app.session.state().model.wall_plate_becomes_element(plate) {
                     ui.label("壁エレメント").on_hover_text(
                         "壁領域全体を覆う 4 節点で断面も割り当たっているため、解析要素\
                          （耐震壁）を生成します",
                     );
                 } else {
-                    table_util::muted_cell(ui, "―", not_element_reason(plate, &app.session.core.model));
+                    table_util::muted_cell(ui, "―", not_element_reason(plate, &app.session.state().model));
                 }
             });
             row.col(|ui| {
                 let owner = app.session
-                    .core.model
+                    .state().model
                     .wall_regions
                     .iter()
                     .find(|r| r.wall_plate_ids.contains(&plate.id));
@@ -535,14 +538,14 @@ fn wall_plates_list(ui: &mut egui::Ui, app: &mut App) {
             });
             row.col(|ui| {
                 let label = plate
-                    .boundary_nodes(&app.session.core.model)
+                    .boundary_nodes(&app.session.state().model)
                     .map(|nodes| nodes.iter().map(|n| n.0.to_string()).collect::<Vec<_>>().join("-"))
                     .unwrap_or_else(|| "―".to_string());
                 table_util::text_cell(ui, &label);
             });
             row.col(|ui| {
                 let label = app.session
-                    .core.model
+                    .state().model
                     .wall_plate_section(plate)
                     .map(|sec| sec.display_name())
                     .unwrap_or_else(|| "―".to_string());
@@ -564,7 +567,7 @@ fn wall_plates_list(ui: &mut egui::Ui, app: &mut App) {
                 });
             });
             row.col(|ui| {
-                ui.label(format!("{:.2}", to_display::area_m2(plate.area(&app.session.core.model))));
+                ui.label(format!("{:.2}", to_display::area_m2(plate.area(&app.session.state().model))));
             });
             row.col(|ui| {
                 table_util::text_cell(ui, &opening_summary(plate));
@@ -585,7 +588,7 @@ fn wall_plates_list(ui: &mut egui::Ui, app: &mut App) {
                 }
             });
             row.col(|ui| {
-                match slit_label(plate, &app.session.core.model) {
+                match slit_label(plate, &app.session.state().model) {
                     Some(label) => { ui.label(label); }
                     None => table_util::text_cell(ui, "なし"),
                 }
@@ -623,13 +626,13 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
     ui.separator();
     ui.strong("開口・耐震スリットを設定");
 
-    if app.session.core.model.wall_plates.is_empty() {
+    if app.session.state().model.wall_plates.is_empty() {
         return;
     }
 
     let plate_ids: Vec<WallPlateId> = app
         .session
-        .core
+        .state()
         .model
         .wall_plates
         .iter()
@@ -678,7 +681,7 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
             .scoped
             .wall_plate_draft
             .target
-            .and_then(|pid| app.session.core.model.wall_plate(pid))
+            .and_then(|pid| app.session.state().model.wall_plate(pid))
         {
             let (weight, slit) = (plate.opening_weight, plate.slit);
             app.ui.scoped.wall_plate_draft.opening_height_uses_beam_tops =
@@ -702,7 +705,7 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
         ui.label("編集する壁版を選んでください。");
         return;
     };
-    use sepika_core::model::WallDlSupport;
+    use sepika_app::model::WallDlSupport;
     egui::ComboBox::from_id_salt("wall_dl_support")
         .selected_text(match app.ui.scoped.wall_plate_draft.dl_support {
             None => "任意辺負担率",
@@ -724,8 +727,8 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
     if app.ui.scoped.wall_plate_draft.dl_support.is_some() {
         app.ui.scoped.wall_plate_draft.self_weight_shares.clear();
     }
-    if let Some(plate) = app.session.core.model.wall_plate(target) {
-        match app.session.core.model.wall_weight(plate) {
+    if let Some(plate) = app.session.state().model.wall_plate(target) {
+        match app.session.state().model.wall_weight(plate) {
             Ok(w) => {
                 ui.label(format!(
                     "総量：設計 {:.3} kN／物理質量相当 {:.3} kN",
@@ -743,9 +746,9 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
             }
         }
     }
-    if let Some(plate) = app.session.core.model.wall_plate(target) {
+    if let Some(plate) = app.session.state().model.wall_plate(target) {
         if let Some(boundary) = plate
-            .boundary_nodes(&app.session.core.model)
+            .boundary_nodes(&app.session.state().model)
             .filter(|_| app.ui.scoped.wall_plate_draft.dl_support.is_none())
         {
             ui.label("自重の支持先：各辺の負担率を合計 100% で指定してください。");
@@ -820,16 +823,16 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
 
     let quad = app
         .session
-        .core
+        .state()
         .model
         .wall_plate(target)
-        .is_some_and(|p| p.has_quad_boundary(&app.session.core.model));
+        .is_some_and(|p| p.has_quad_boundary(&app.session.state().model));
     let faces = app
         .session
-        .core
+        .state()
         .model
         .wall_plate(target)
-        .and_then(|p| p.column_face_nodes(&app.session.core.model));
+        .and_then(|p| p.column_face_nodes(&app.session.state().model));
     ui.horizontal(|ui| {
         ui.label("耐震スリット:");
         ui.add_enabled_ui(quad, |ui| {
@@ -991,8 +994,8 @@ fn add_enclosed_form(ui: &mut egui::Ui, app: &mut App) {
             .scoped
             .wall_plate_draft
             .add_enclosed_section
-            .and_then(|sid| app.session.core.model.sections.get(sid.index()))
-            .filter(|sec| app.session.core.model.wall_section_selectable(sec));
+            .and_then(|sid| app.session.state().model.sections.get(sid.index()))
+            .filter(|sec| app.session.state().model.wall_section_selectable(sec));
         if resolved.is_none() {
             app.ui.scoped.wall_plate_draft.add_enclosed_section = None;
         }
@@ -1007,8 +1010,8 @@ fn add_enclosed_form(ui: &mut egui::Ui, app: &mut App) {
                     None,
                     "―",
                 );
-                for sec in &app.session.core.model.sections {
-                    if app.session.core.model.wall_section_selectable(sec) {
+                for sec in &app.session.state().model.sections {
+                    if app.session.state().model.wall_section_selectable(sec) {
                         ui.selectable_value(
                             &mut app.ui.scoped.wall_plate_draft.add_enclosed_section,
                             Some(sec.id),
@@ -1028,7 +1031,7 @@ fn add_enclosed_form(ui: &mut egui::Ui, app: &mut App) {
     }
     let rows: Vec<RegionRow> = app
         .session
-        .core
+        .state()
         .model
         .wall_assignment_regions
         .regions
@@ -1038,7 +1041,7 @@ fn add_enclosed_form(ui: &mut egui::Ui, app: &mut App) {
             assignment: region.assignment,
             vertices: app
                 .session
-                .core
+                .state()
                 .model
                 .wall_assignment_region_coords(region.id)
                 .map(|n| n.len())
@@ -1051,7 +1054,7 @@ fn add_enclosed_form(ui: &mut egui::Ui, app: &mut App) {
         return;
     }
 
-    let mut action: Option<Box<dyn sepika_edit::EditCommand>> = None;
+    let mut action: Option<Box<dyn sepika_app::edit::EditCommand>> = None;
     egui::Grid::new("wp_assignment_regions")
         .striped(true)
         .show(ui, |ui| {

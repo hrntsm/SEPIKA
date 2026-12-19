@@ -9,12 +9,12 @@ use super::{
 #[cfg_attr(test, derive(Clone))]
 pub(super) struct MemberBodies {
     shapes: Vec<MemberBody>,
-    ids: std::collections::HashSet<sepika_core::ids::ElemId>,
+    ids: std::collections::HashSet<sepika_app::ids::ElemId>,
 }
 
 #[cfg_attr(test, derive(Clone))]
 struct MemberBody {
-    id: sepika_core::model::SupportMemberId,
+    id: sepika_app::model::SupportMemberId,
     points: Vec<egui::Pos2>,
     closed: bool,
     filled: bool,
@@ -34,14 +34,14 @@ impl MemberBodies {
 
     pub fn push(
         &mut self,
-        id: sepika_core::ids::ElemId,
+        id: sepika_app::ids::ElemId,
         points: Vec<egui::Pos2>,
         closed: bool,
         filled: bool,
         width_px: f32,
     ) {
         self.push_target(
-            sepika_core::model::SupportMemberId::Primary(id),
+            sepika_app::model::SupportMemberId::Primary(id),
             points,
             closed,
             filled,
@@ -51,7 +51,7 @@ impl MemberBodies {
 
     pub fn push_target(
         &mut self,
-        id: sepika_core::model::SupportMemberId,
+        id: sepika_app::model::SupportMemberId,
         points: Vec<egui::Pos2>,
         closed: bool,
         filled: bool,
@@ -60,7 +60,7 @@ impl MemberBodies {
         if points.len() < 2 {
             return;
         }
-        if let sepika_core::model::SupportMemberId::Primary(id) = id {
+        if let sepika_app::model::SupportMemberId::Primary(id) = id {
             self.ids.insert(id);
         }
         self.shapes.push(MemberBody {
@@ -72,18 +72,18 @@ impl MemberBodies {
         });
     }
 
-    pub fn contains(&self, id: sepika_core::ids::ElemId) -> bool {
+    pub fn contains(&self, id: sepika_app::ids::ElemId) -> bool {
         self.ids.contains(&id)
     }
 
     pub fn push_secondary(
         &mut self,
-        id: sepika_core::ids::SecondaryMemberId,
+        id: sepika_app::ids::SecondaryMemberId,
         points: Vec<egui::Pos2>,
         width_px: f32,
     ) {
         self.push_target(
-            sepika_core::model::SupportMemberId::Secondary(id),
+            sepika_app::model::SupportMemberId::Secondary(id),
             points,
             false,
             false,
@@ -93,7 +93,7 @@ impl MemberBodies {
 
     pub fn highlight(
         &self,
-        id: sepika_core::model::SupportMemberId,
+        id: sepika_app::model::SupportMemberId,
         painter: &egui::Painter,
         stroke: egui::Stroke,
         core: egui::Stroke,
@@ -119,7 +119,7 @@ impl MemberBodies {
         }
     }
 
-    pub fn pick_member(&self, pos: egui::Pos2) -> Option<sepika_core::model::SupportMemberId> {
+    pub fn pick_member(&self, pos: egui::Pos2) -> Option<sepika_app::model::SupportMemberId> {
         let mut nearest = None;
         let mut nearest_distance = 8.0;
         for body in self.shapes.iter().rev() {
@@ -231,13 +231,13 @@ pub(super) fn pick_nearest_node(
 /// 線材は先頭 2 節点の線分距離、壁は多角形の内側（距離 0）または辺距離。
 /// 2 節点未満の要素・節点参照が範囲外の要素は対象外。荷重対象の専用ピックに用いる。
 pub(super) fn pick_nearest_member(
-    model: &sepika_core::model::Model,
+    model: &sepika_app::model::Model,
     pts: &[egui::Pos2],
     pos: egui::Pos2,
     filter: FrameFilter,
     actual_projector: Option<&super::Projector>,
-) -> Option<(sepika_core::ids::ElemId, f32)> {
-    let mut best: Option<(sepika_core::ids::ElemId, f32)> = None;
+) -> Option<(sepika_app::ids::ElemId, f32)> {
+    let mut best: Option<(sepika_app::ids::ElemId, f32)> = None;
     let mut best_score = f32::INFINITY;
     for elem in &model.elements {
         if !filter.shows(elem.id) {
@@ -294,8 +294,8 @@ pub(super) fn pick_nearest_member(
 /// 3D ビューでクリック／ホバーした割当領域。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RegionPick {
-    Floor(sepika_core::ids::FloorPlateAssignmentRegionId),
-    Wall(sepika_core::ids::WallPlateAssignmentRegionId),
+    Floor(sepika_app::ids::FloorPlateAssignmentRegionId),
+    Wall(sepika_app::ids::WallPlateAssignmentRegionId),
 }
 
 /// スクリーン座標 `pos` に含まれる割当領域を、カメラ空間深度で手前優先で選ぶ。
@@ -303,7 +303,7 @@ pub(super) enum RegionPick {
 /// `include_floor` / `include_wall` で対象種別を絞る。投影後の多角形内包判定で選び、
 /// 奥行きが重なる場合は頂点の平均カメラ深度が大きい（手前の）領域を優先する。
 pub(super) fn pick_assignment_region(
-    model: &sepika_core::model::Model,
+    model: &sepika_app::model::Model,
     projector: &super::Projector,
     pos: egui::Pos2,
     include_floor: bool,
@@ -344,13 +344,13 @@ pub(super) fn pick_assignment_region(
 /// 3D ビューでクリックした親領域（二次部材の配置作業範囲）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ParentRegionPick {
-    Floor(sepika_core::ids::FloorRegionId),
-    Wall(sepika_core::ids::WallRegionId),
+    Floor(sepika_app::ids::FloorRegionId),
+    Wall(sepika_app::ids::WallRegionId),
 }
 
 /// スクリーン座標 `pos` に含まれる親領域（床領域・壁領域）を手前優先で選ぶ。
 pub(super) fn pick_parent_region(
-    model: &sepika_core::model::Model,
+    model: &sepika_app::model::Model,
     projector: &super::Projector,
     pos: egui::Pos2,
     include_floor: bool,
@@ -394,17 +394,16 @@ pub(super) fn pick_parent_region(
 /// `max_dist_px` 以内で最も近いものを選ぶ。材軸位置は画面線分上の最近点の媒介変数を
 /// 用いる（正射投影に近い視点で十分な精度）。
 pub(super) fn pick_support_anchor(
-    model: &sepika_core::model::Model,
+    model: &sepika_app::model::Model,
     projector: &super::Projector,
     pos: egui::Pos2,
-    kind: sepika_core::model::SecondaryMemberKind,
+    kind: sepika_app::model::SecondaryMemberKind,
     max_dist_px: f32,
     actual_placement: bool,
-) -> Option<sepika_core::model::SecondaryMemberAnchor> {
-    use sepika_core::model::{SecondaryMemberAnchor, SecondaryMemberKind};
+) -> Option<sepika_app::model::SecondaryMemberAnchor> {
+    use sepika_app::model::{SecondaryMemberAnchor, SecondaryMemberKind};
     let mut best: Option<(f32, SecondaryMemberAnchor)> = None;
-    let mut consider = |axis: ([f64; 3], [f64; 3]),
-                        support: sepika_core::model::SupportMemberId| {
+    let mut consider = |axis: ([f64; 3], [f64; 3]), support: sepika_app::model::SupportMemberId| {
         let a = projector.project(axis.0);
         let b = projector.project(axis.1);
         let ab = b - a;
@@ -432,7 +431,7 @@ pub(super) fn pick_support_anchor(
         if !e.kind.is_primary_frame_support() || e.nodes.len() != 2 {
             continue;
         }
-        let support = sepika_core::model::SupportMemberId::Primary(e.id);
+        let support = sepika_app::model::SupportMemberId::Primary(e.id);
         let Some([a, b]) = super::displayed_support_axis(model, support, actual_placement) else {
             continue;
         };
@@ -443,7 +442,7 @@ pub(super) fn pick_support_anchor(
         SecondaryMemberKind::Post => model.posts().collect::<Vec<_>>(),
     };
     for sm in members {
-        let support = sepika_core::model::SupportMemberId::Secondary(sm.id);
+        let support = sepika_app::model::SupportMemberId::Secondary(sm.id);
         if let Some([a, b]) = super::displayed_support_axis(model, support, actual_placement) {
             consider((a, b), support);
         }

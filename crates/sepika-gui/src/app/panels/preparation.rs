@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::table_util::Col;
-use sepika_core::units::{to_display, to_internal};
+use sepika_app::units::{to_display, to_internal};
 
 fn standard_floor_load_to_display(value_n_per_mm2: f64) -> f64 {
     to_display::area_load_kn_per_m2(value_n_per_mm2)
@@ -70,12 +70,12 @@ impl App {
     /// [`App::static_panel`] ほか各解析パネル。
     pub(crate) fn preparation_panel(&mut self, ui: &mut egui::Ui) {
         crate::theme::panel_heading(ui, "① 準備計算", "条件・実行結果");
-        for diagnostic in self.session.core.model.story_level_diagnostics() {
+        for diagnostic in self.session.state().model.story_level_diagnostics() {
             ui.colored_label(crate::theme::WARN_TEXT, diagnostic);
         }
         ui.separator();
 
-        let running = self.session.core.scoped.job.is_some();
+        let running = self.session.state().scoped.job.is_some();
         self.preparation_section(ui, running);
     }
     /// 準備計算（① 解析前の前処理）のセクション一式。
@@ -111,8 +111,8 @@ impl App {
                 self.ui.view.bottom_tab = BottomTab::Preparation;
             }
         });
-        match self.session.core.scoped.preparation.as_ref() {
-            _ if self.session.core.scoped.staleness.preparation_stale => ui.colored_label(
+        match self.session.state().scoped.preparation.as_ref() {
+            _ if self.session.state().scoped.staleness.preparation_stale => ui.colored_label(
                 crate::theme::WARN_TEXT,
                 "⚠ 準備計算が未実行、またはモデル編集により古くなっています。",
             ),
@@ -153,9 +153,9 @@ impl App {
             .default_open(false)
             .id_salt("as_member_modeling")
             .show(ui, |ui| {
-                use sepika_core::model::GirderTorsionMode;
+                use sepika_app::model::GirderTorsionMode;
                 let mut release =
-                    self.session.core.model.girder_torsion == GirderTorsionMode::ReleaseIEnd;
+                    self.session.state().model.girder_torsion == GirderTorsionMode::ReleaseIEnd;
                 let resp = ui
                     .checkbox(&mut release, "部材 i 端のねじりをピン（梁・柱）")
                     .on_hover_text(
@@ -173,7 +173,7 @@ impl App {
                     } else {
                         GirderTorsionMode::Keep
                     };
-                    self.apply_model_edit(Box::new(sepika_edit::SetGirderTorsion { mode }));
+                    self.apply_model_edit(Box::new(sepika_app::edit::SetGirderTorsion { mode }));
                 }
                 ui.colored_label(
                     crate::theme::UI_MUTED,
@@ -181,8 +181,8 @@ impl App {
                 );
 
                 ui.add_space(6.0);
-                use sepika_core::model::PanelZoneMode;
-                let mut panel = self.session.core.model.panel_zone.is_enabled();
+                use sepika_app::model::PanelZoneMode;
+                let mut panel = self.session.state().model.panel_zone.is_enabled();
                 let resp = ui
                     .checkbox(&mut panel, "仕口パネルをモデル化（柱梁接合部）")
                     .on_hover_text(
@@ -199,7 +199,7 @@ impl App {
                     } else {
                         PanelZoneMode::None
                     };
-                    self.apply_model_edit(Box::new(sepika_edit::SetPanelZoneMode { mode }));
+                    self.apply_model_edit(Box::new(sepika_app::edit::SetPanelZoneMode { mode }));
                 }
                 ui.colored_label(
                     crate::theme::UI_MUTED,
@@ -208,12 +208,17 @@ impl App {
                 );
 
                 ui.add_space(6.0);
-                let mut enabled = self.session.core.model.stress_cfg.consider_rigid_zones;
+                let mut enabled = self.session.state().model.stress_cfg.consider_rigid_zones;
                 let changed = ui.checkbox(&mut enabled, "剛域を考慮する").changed();
                 ui.label(
                     "剛域長を剛性と部材荷重に反映します。OFFでも仕口パネルの偏心は保持します。",
                 );
-                let mut consider = self.session.core.model.stress_cfg.rigid_zone_consider_walls;
+                let mut consider = self
+                    .session
+                    .state()
+                    .model
+                    .stress_cfg
+                    .rigid_zone_consider_walls;
                 let resp = ui
                     .checkbox(&mut consider, "剛域の算定で壁を考慮する")
                     .on_hover_text(
@@ -224,7 +229,7 @@ impl App {
                      100mm 以上のもので、耐震壁・雑壁を問いません。",
                     );
                 if changed || resp.changed() {
-                    self.apply_model_edit(Box::new(sepika_edit::SetRigidZones {
+                    self.apply_model_edit(Box::new(sepika_app::edit::SetRigidZones {
                         enabled,
                         consider_walls: consider,
                     }));
@@ -240,7 +245,7 @@ impl App {
 
     /// 地震力（Ai 分布）の算定諸元。準備計算が EX/EY 荷重ケースを組み立てる入力。
     fn seismic_condition_section(&mut self, ui: &mut egui::Ui) {
-        let mut cfg = self.session.core.analysis_cfg;
+        let mut cfg = self.session.state().analysis_cfg;
         egui::CollapsingHeader::new("地震力の条件 (Ai 分布)")
             .default_open(true)
             .id_salt("as_seismic_cfg")
@@ -275,7 +280,7 @@ impl App {
                         "地震地域係数 Z（昭55建告1793号 第1の表）。建設地の値を入力します。地域の根拠は利用者が確認してください",
                     );
                     ui.label("地盤:");
-                    use sepika_job::settings::SoilClass;
+                    use sepika_app::analysis::SoilClass;
                     for (label, soil) in [
                         ("第一種", SoilClass::I),
                         ("第二種", SoilClass::II),
@@ -297,13 +302,13 @@ impl App {
     /// 計算条件（質量方式・並列スレッド数）。いずれも準備計算の実行時に
     /// モデルへ反映される、または解析全体に共通で効く設定。
     fn calc_condition_section(&mut self, ui: &mut egui::Ui) {
-        let mut cfg = self.session.core.analysis_cfg;
+        let mut cfg = self.session.state().analysis_cfg;
         egui::CollapsingHeader::new("計算条件")
             .default_open(false)
             .id_salt("as_calc_cfg")
             .show(ui, |ui| {
-                use sepika_core::model::RcWallShearMethod;
-                let previous = self.session.core.model.stress_cfg.rc_wall_shear_method;
+                use sepika_app::model::RcWallShearMethod;
+                let previous = self.session.state().model.stress_cfg.rc_wall_shear_method;
                 let mut method = previous;
                 ui.horizontal_wrapped(|ui| {
                     ui.label("RC壁の終局せん断耐力:");
@@ -321,7 +326,7 @@ impl App {
                 self.session.set_rc_wall_shear_method(method);
 
                 ui.horizontal_wrapped(|ui| {
-                    use sepika_core::model::MassMethod;
+                    use sepika_app::model::MassMethod;
                     ui.label("質量方式:");
                     egui::ComboBox::from_id_salt("mass_method")
                         .selected_text(match cfg.mass_method {
@@ -388,7 +393,7 @@ impl App {
                 .clicked()
             {
                 let elevation = self.ui.scoped.new_story_draft.1;
-                if self.apply_model_edit(Box::new(sepika_edit::AddStory {
+                if self.apply_model_edit(Box::new(sepika_app::edit::AddStory {
                     name,
                     elevation: Some(elevation),
                     sl_offset_mm: Some(self.ui.scoped.new_story_draft.2),
@@ -416,7 +421,7 @@ impl App {
             .id_salt("as_stories_table")
             .show(ui, |ui| {
                 self.story_add_row(ui);
-                if self.session.core.model.stories.is_empty() {
+                if self.session.state().model.stories.is_empty() {
                     ui.colored_label(
                         crate::theme::UI_MUTED,
                         "未定義です。上の「階を追加」で上下階の FL・ΔSL を入力してください。",
@@ -429,20 +434,20 @@ impl App {
                      準備計算が算定します（構造種別は柱・梁の断面から判定）。",
                 );
 
-                use sepika_core::model::StoryLevelKind;
+                use sepika_app::model::StoryLevelKind;
 
                 #[allow(clippy::type_complexity)]
                 let story_rows: Vec<(
-                    sepika_core::ids::StoryId,
+                    sepika_app::ids::StoryId,
                     String,
                     Option<f64>,
                     usize,
                     Option<f64>,
                     Option<f64>,
-                    sepika_core::model::StoryStructure,
+                    sepika_app::model::StoryStructure,
                     StoryLevelKind,
                 )> = self.session
-                    .core.model
+                    .state().model
                     .stories
                     .iter()
                     .rev()
@@ -460,13 +465,13 @@ impl App {
                     })
                     .collect();
 
-                let mut pending_delete: Option<sepika_core::ids::StoryId> = None;
-                let mut pending_copy: Option<sepika_core::ids::StoryId> = None;
-                let mut pending_level_kind: Option<(sepika_core::ids::StoryId, StoryLevelKind)> =
+                let mut pending_delete: Option<sepika_app::ids::StoryId> = None;
+                let mut pending_copy: Option<sepika_app::ids::StoryId> = None;
+                let mut pending_level_kind: Option<(sepika_app::ids::StoryId, StoryLevelKind)> =
                     None;
-                let mut pending_weight: Option<(sepika_core::ids::StoryId, Option<f64>)> = None;
+                let mut pending_weight: Option<(sepika_app::ids::StoryId, Option<f64>)> = None;
                 let mut pending_name_elev: Option<(
-                    sepika_core::ids::StoryId,
+                    sepika_app::ids::StoryId,
                     String,
                     Option<f64>,
                     Option<f64>,
@@ -489,7 +494,7 @@ impl App {
                             level_kind,
                         ) = &story_rows[row.index()];
                         let story = *story;
-                        let current = &self.session.core.model.stories[story.index()];
+                        let current = &self.session.state().model.stories[story.index()];
                         let is_base = story.index() == 0;
 
                         row.col(|ui| {
@@ -525,7 +530,7 @@ impl App {
                         });
                         row.col(|ui| { ui.label(current.sl_mm().map(|v| format!("{v:.0}")).unwrap_or_else(|| "未設定".into())); });
                         let heights_mm = story.index().checked_sub(1)
-                            .and_then(|i| self.session.core.model.stories.get(i))
+                            .and_then(|i| self.session.state().model.stories.get(i))
                             .map_or([None; 2], |lower| current.heights_from_mm(lower));
                         for height in heights_mm {
                             row.col(|ui| {
@@ -539,7 +544,7 @@ impl App {
                             ui.label(crate::app::story_structure_label(*structure));
                         });
                         row.col(|ui| {
-                            let load = self.session.core.model.stories[story.index()].standard_floor_load;
+                            let load = self.session.state().model.stories[story.index()].standard_floor_load;
                             let mut values = load
                                 .map(|v| [v.dead, v.floor, v.beam, v.frame, v.seismic])
                                 .unwrap_or([0.0; 5]);
@@ -560,9 +565,9 @@ impl App {
                             });
                             if changed {
                                 self.ui.scoped.pending_story_cmds.push_back(Box::new(
-                                    sepika_edit::SetStandardFloorLoad {
+                                    sepika_app::edit::SetStandardFloorLoad {
                                         story,
-                                        load: Some(sepika_core::model::StandardFloorLoad {
+                                        load: Some(sepika_app::model::StandardFloorLoad {
                                             dead: values[0],
                                             floor: values[1],
                                             beam: values[2],
@@ -752,15 +757,15 @@ impl App {
                 );
                 if let Some((story, level_kind)) = pending_level_kind {
                     self.ui.scoped.pending_story_cmds.push_back(Box::new(
-                        sepika_edit::SetStoryLevelKind { story, level_kind },
+                        sepika_app::edit::SetStoryLevelKind { story, level_kind },
                     ));
                 }
                 if let Some((story, weight)) = pending_weight {
                     self.ui.scoped.pending_story_cmds
-                        .push_back(Box::new(sepika_edit::SetStoryWeight { story, weight }));
+                        .push_back(Box::new(sepika_app::edit::SetStoryWeight { story, weight }));
                 }
                 if let Some((story, name, elevation, sl_offset_mm)) = pending_name_elev {
-                    self.ui.scoped.pending_story_cmds.push_back(Box::new(sepika_edit::SetStoryLevel {
+                    self.ui.scoped.pending_story_cmds.push_back(Box::new(sepika_app::edit::SetStoryLevel {
                         story,
                         name,
                         elevation,
@@ -769,7 +774,7 @@ impl App {
                 }
                 if let Some(story) = pending_delete {
                     self.ui.scoped.pending_story_cmds
-                        .push_back(Box::new(sepika_edit::DeleteStory { story }));
+                        .push_back(Box::new(sepika_app::edit::DeleteStory { story }));
                 }
                 if let Some(story) = pending_copy {
                     crate::story_copy_view::open(self, story);

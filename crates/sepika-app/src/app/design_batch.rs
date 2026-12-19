@@ -1,6 +1,11 @@
 //! 登録順の検定対象と、個別の計算根拠。
 use super::*;
-pub use sepika_design_jp::design_batch::*;
+pub use sepika_design_jp::design_batch::{
+    batch_summary, compare_positions, envelope, frames, governing_column_assumption,
+    group_member_checks, CheckScope, CheckStatus, CheckTarget, ComponentComparison, DesignCheck,
+    Envelope, EnvelopeSummary, FrameChecks, GoverningCheck, Maximum, MemberChecks,
+    PositionComparison,
+};
 use sepika_design_jp::{design_load::DesignLoad, CheckRatioFilter};
 
 impl From<DesignLoad> for ResultInputKey {

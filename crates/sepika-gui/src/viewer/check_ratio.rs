@@ -19,19 +19,24 @@
 //! 確認済みのNGがある場合は、そのNGと未検定位置の存在を表示する。
 
 use crate::app::design_batch::{CheckTarget, Envelope};
-use sepika_design_jp::design_batch::governing_column_assumption;
+use sepika_app::app::design_batch::governing_column_assumption;
+pub(super) use sepika_app::check_view::available_check_kinds;
+#[cfg(test)]
+use sepika_app::check_view::ALL_KINDS;
+use sepika_app::check_view::{self, build_tooltip_rows, RowVerdict};
 #[cfg(test)]
 use sepika_design_jp::ratio_for_filter;
 #[cfg(test)]
 use sepika_design_jp::CheckResult;
-use sepika_design_jp::{assess_positions, CheckAssessment};
 use std::collections::HashMap;
 
 use crate::app::{App, MemberChecks};
 use crate::theme;
-use sepika_core::ids::{ElemId, NodeId};
-use sepika_design_jp::{joint_wiring::JointCheck, steel_route_two::PositionCheck};
-use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome};
+use sepika_app::design::{CheckKind, CheckOutcome};
+use sepika_app::design::{JointCheck, PositionCheck};
+use sepika_app::ids::{ElemId, NodeId};
+#[cfg(test)]
+use sepika_design_jp::CheckComponent;
 
 use super::CheckRatioFilter;
 
@@ -39,41 +44,6 @@ use super::CheckRatioFilter;
 /// これ未満の部材はラベルを描かず、色のグラデーション
 /// （[`theme::check_ratio_color`]）だけで余裕度を示す。
 pub(super) const LABEL_MIN_RATIO: f64 = 0.8;
-
-/// `CheckKind` の定義順で、フィルタ選択肢・ツールチップの列順を揃える。
-const ALL_KINDS: [CheckKind; 7] = [
-    CheckKind::Bending,
-    CheckKind::Shear,
-    CheckKind::Bond,
-    CheckKind::AxialBending,
-    CheckKind::Axial,
-    CheckKind::Deflection,
-    CheckKind::Provision,
-];
-
-/// 与えられた検定結果群の `components` に実際に現れる `CheckKind` を、定義順で
-/// 重複なく返す（純粋関数）。ツールバーの検定式フィルタ選択肢・ツールチップの
-/// 列を「結果に現れる式だけ」に絞るために使う（RC モデルで「軸」等の無関係な
-/// 選択肢が並ばないようにする）。
-pub(super) fn available_check_kinds<'a, I>(components_iter: I) -> Vec<CheckKind>
-where
-    I: IntoIterator<Item = &'a [CheckComponent]>,
-{
-    let mut present = [false; ALL_KINDS.len()];
-    for comps in components_iter {
-        for c in comps {
-            if let Some(idx) = ALL_KINDS.iter().position(|k| *k == c.kind) {
-                present[idx] = true;
-            }
-        }
-    }
-    ALL_KINDS
-        .iter()
-        .copied()
-        .zip(present)
-        .filter_map(|(k, p)| p.then_some(k))
-        .collect()
-}
 
 /// 部材中点に数値ラベルを描くかを判定する（純粋関数）。
 ///
@@ -120,7 +90,7 @@ pub(super) fn pick_nearest_checked_node(
 ) -> Option<(usize, f32)> {
     view.state.as_ref().ok()?;
     let app = view.app;
-    let results = app.session.core.scoped.results.as_ref()?;
+    let results = app.session.state().scoped.results.as_ref()?;
     let checked: std::collections::HashSet<NodeId> = results
         .frames(scope)
         .flat_map(|(_, frame)| {
@@ -132,7 +102,7 @@ pub(super) fn pick_nearest_checked_node(
         })
         .collect();
     let mut best: Option<(usize, f32)> = None;
-    for (idx, node) in app.session.core.model.nodes.iter().enumerate() {
+    for (idx, node) in app.session.state().model.nodes.iter().enumerate() {
         if idx >= pts.len() || !checked.contains(&node.id) || !frame_filter.shows_node(idx) {
             continue;
         }
@@ -151,7 +121,7 @@ pub(super) fn show_node_check_tooltip(
     node: NodeId,
     envelope: &Envelope<'_>,
 ) {
-    let Some(results) = app.session.core.scoped.results.as_ref() else {
+    let Some(results) = app.session.state().scoped.results.as_ref() else {
         return;
     };
     if results.check_all_combinations {
@@ -190,7 +160,7 @@ pub(super) fn show_node_check_tooltip(
                     ui.end_row();
                     for j in rows {
                         ui.label(&j.label);
-                        let assessment = j.assessment();
+                        let assessment = check_view::AssessmentView::joint(j);
                         match &j.outcome {
                             CheckOutcome::Checked(cr) => {
                                 let Some(ratio) = assessment.ratio() else {
@@ -201,9 +171,9 @@ pub(super) fn show_node_check_tooltip(
                                     continue;
                                 };
                                 ui.label(format!("{ratio:.2}"));
-                                if matches!(assessment, CheckAssessment::KnownNg(_)) {
+                                if assessment.known_ng() {
                                     ui.colored_label(theme::PARETO_RED, "NG（未評価あり）");
-                                } else if matches!(assessment, CheckAssessment::Reference(_)) {
+                                } else if assessment.reference() {
                                     ui.colored_label(theme::GRAY_600, "参考");
                                 } else if assessment.verdict() == Some(true) {
                                     ui.colored_label(theme::GOOD_GREEN, "OK");
@@ -227,12 +197,11 @@ pub(super) fn show_node_check_tooltip(
                             }
                             CheckOutcome::Skipped { reason } => {
                                 ui.label("-");
-                                let status =
-                                    if matches!(assessment, CheckAssessment::Recommendation) {
-                                        "算定値"
-                                    } else {
-                                        "検定不能"
-                                    };
+                                let status = if assessment.recommendation() {
+                                    "算定値"
+                                } else {
+                                    "検定不能"
+                                };
                                 ui.colored_label(theme::GRAY_600, status);
                                 if let Some(scope) = &j.seismic_scope {
                                     ui.label(format!("{}\n{reason}", scope.description()));
@@ -272,82 +241,13 @@ pub(super) fn elem_check_positions(
         .unwrap_or(&[])
 }
 
-/// ホバー詳細ツールチップの1行分（1検定位置）の判定表示。
-pub(super) enum RowVerdict {
-    Ok,
-    Ng,
-    NgUnrated,
-    /// 検定不能（理由）。
-    Skipped(String),
-}
-
-/// ホバー詳細ツールチップの1行分（1検定位置）のデータ。
-pub(super) struct TooltipRow {
-    /// 検定位置 xi ∈ [0,1]
-    pub xi: f64,
-    /// 列（`kinds`）に対応する検定比。該当式がない列・検定不能の行は `None`。
-    pub values: Vec<Option<f64>>,
-    pub verdict: RowVerdict,
-}
-
-/// 部材1本分の「位置×式」ツールチップ表データを生成する（純粋関数）。
-/// `positions` は当該部材の全検定位置（[`elem_check_positions`] の戻り値）。
-///
-/// 戻り値は `(列に出す式の集合＝出現順の CheckKind, 各行データ)`。
-/// 検定不能（[`CheckOutcome::Skipped`]）の位置は列の判定には寄与せず
-/// （`available_check_kinds` には含めない）、行の判定は
-/// [`RowVerdict::Skipped`] になる。
-pub(super) fn build_tooltip_rows(positions: &[PositionCheck]) -> (Vec<CheckKind>, Vec<TooltipRow>) {
-    let kinds = available_check_kinds(positions.iter().filter_map(|p| match &p.outcome {
-        CheckOutcome::Checked(cr) if sepika_design_jp::checked_ratio(cr).is_some() => {
-            Some(cr.components.as_slice())
-        }
-        CheckOutcome::Checked(_) => None,
-        CheckOutcome::Skipped { .. } => None,
-    }));
-    let rows = assess_positions(positions)
-        .map(|(p, assessment, slenderness_reason)| match &p.outcome {
-            CheckOutcome::Checked(cr) if sepika_design_jp::checked_ratio(cr).is_none() => {
-                TooltipRow {
-                    xi: p.xi,
-                    values: vec![None; kinds.len()],
-                    verdict: RowVerdict::Skipped(crate::app::INVALID_CHECK_COMPONENTS.into()),
-                }
-            }
-            CheckOutcome::Checked(cr) => {
-                let values = kinds.iter().map(|k| cr.max_ratio_for_kind(*k)).collect();
-                TooltipRow {
-                    xi: p.xi,
-                    values,
-                    verdict: match (assessment, assessment.verdict()) {
-                        (CheckAssessment::KnownNg(_), _) => RowVerdict::NgUnrated,
-                        (_, Some(true)) => RowVerdict::Ok,
-                        (_, Some(false)) => RowVerdict::Ng,
-                        (_, None) => RowVerdict::Skipped(
-                            slenderness_reason
-                                .unwrap_or(crate::app::INVALID_CHECK_COMPONENTS)
-                                .into(),
-                        ),
-                    },
-                }
-            }
-            CheckOutcome::Skipped { reason } => TooltipRow {
-                xi: p.xi,
-                values: vec![None; kinds.len()],
-                verdict: RowVerdict::Skipped(reason.clone()),
-            },
-        })
-        .collect();
-    (kinds, rows)
-}
-
 /// 検定比図を描く。`pts` は `viewer_panel` で計算済みの節点スクリーン座標
-/// （`app.session.core.model.nodes` と同じ順序）。
+/// （`app.session.state().model.nodes` と同じ順序）。
 pub(super) fn draw_check_ratio_with_view<'a>(
     view: &crate::viewer::ViewportState,
     painter: &egui::Painter,
     checks: CheckView<'a>,
-    model: &sepika_core::model::Model,
+    model: &sepika_app::model::Model,
     pts: &[egui::Pos2],
     proj: &super::Projector<'_>,
     frame_filter: super::FrameFilter,
@@ -363,7 +263,7 @@ pub(super) fn draw_check_ratio_with_view<'a>(
         );
         return None;
     }
-    let results = app.session.core.scoped.results.as_ref()?;
+    let results = app.session.state().scoped.results.as_ref()?;
     let filter = view.check_ratio_filter;
     let envelope = results.envelope(view.check_scope, filter);
     let batch = results.check_all_combinations;
@@ -415,7 +315,7 @@ pub(super) fn draw_check_ratio_with_view<'a>(
     for (offset, wall) in results.wall_checks.iter().filter(|_| !batch).enumerate() {
         let Some((idx, _)) = wall.node.and_then(|id| {
             app.session
-                .core
+                .state()
                 .model
                 .nodes
                 .iter()
@@ -428,7 +328,8 @@ pub(super) fn draw_check_ratio_with_view<'a>(
             continue;
         }
         let status = match &wall.outcome {
-            CheckOutcome::Checked(cr) => sepika_design_jp::checked_ratio(cr)
+            CheckOutcome::Checked(cr) => check_view::wall_ratio(cr)
+                .map(|ratio| ratio.value())
                 .map_or_else(|| "未評価".into(), |ratio| format!("{ratio:.2}")),
             CheckOutcome::Skipped { .. } => {
                 if wall.seismic_target {
@@ -449,7 +350,7 @@ pub(super) fn draw_check_ratio_with_view<'a>(
     let markers = view.check_ratio_markers;
     let label_all = view.check_ratio_label_all;
 
-    let labels = crate::app::CheckPositionLabels::new(&app.session.core.model);
+    let labels = crate::app::CheckPositionLabels::new(&app.session.state().model);
     let mut elem_ratios = HashMap::new();
     let mut node_ratios = HashMap::new();
     let mut incomplete_nodes = std::collections::HashSet::new();
@@ -496,7 +397,7 @@ pub(super) fn draw_check_ratio_with_view<'a>(
         };
         let color = theme::check_ratio_color(ratio);
 
-        if elem.kind == sepika_core::model::ElementKind::Wall && elem.nodes.len() >= 3 {
+        if elem.kind == sepika_app::model::ElementKind::Wall && elem.nodes.len() >= 3 {
             let poly: Vec<egui::Pos2> = elem
                 .nodes
                 .iter()
@@ -530,7 +431,8 @@ pub(super) fn draw_check_ratio_with_view<'a>(
         painter.line_segment([p0, p1], egui::Stroke::new(width, color));
 
         if markers {
-            for (xi, r) in envelope.markers(elem.id) {
+            for (xi, ratio_view) in check_view::markers(&envelope, elem.id) {
+                let r = ratio_view.value();
                 let mx = p0.x + (p1.x - p0.x) * xi as f32;
                 let my = p0.y + (p1.y - p0.y) * xi as f32;
                 let mcolor = theme::check_ratio_color(r);
@@ -544,7 +446,7 @@ pub(super) fn draw_check_ratio_with_view<'a>(
                     egui::Stroke::new(1.0_f32, theme::WHITE),
                     egui::StrokeKind::Middle,
                 );
-                if sepika_design_jp::ratio_verdict(r) == Some(false) {
+                if ratio_view.verdict() == Some(false) {
                     painter.text(
                         egui::pos2(mrect.max.x + 2.0, mrect.min.y),
                         egui::Align2::LEFT_BOTTOM,
@@ -595,7 +497,7 @@ pub(super) fn draw_check_ratio_with_view<'a>(
         );
     }
 
-    for (idx, node) in app.session.core.model.nodes.iter().enumerate() {
+    for (idx, node) in app.session.state().model.nodes.iter().enumerate() {
         if idx >= pts.len() || !frame_filter.shows_node(idx) {
             continue;
         }
@@ -677,7 +579,7 @@ pub(super) fn show_check_tooltip(
     elem_id: ElemId,
     envelope: &Envelope<'_>,
 ) {
-    let Some(results) = app.session.core.scoped.results.as_ref() else {
+    let Some(results) = app.session.state().scoped.results.as_ref() else {
         return;
     };
     if results.check_all_combinations {
@@ -697,7 +599,7 @@ pub(super) fn show_check_tooltip(
         CheckOutcome::Skipped { reason } => reason.as_str(),
     });
     let (kinds, rows) = build_tooltip_rows(positions);
-    let labels = crate::app::CheckPositionLabels::new(&app.session.core.model);
+    let labels = crate::app::CheckPositionLabels::new(&app.session.state().model);
 
     #[allow(deprecated)]
     egui::show_tooltip_at_pointer(
@@ -915,7 +817,7 @@ fn draw_legend(
     let x0 = rect.min.x + 10.0;
     let mut y = rect.min.y + 10.0;
 
-    let sepika_design_jp::design_batch::EnvelopeSummary {
+    let sepika_app::app::design_batch::EnvelopeSummary {
         max_ratio,
         ng_count,
         node_count,
@@ -935,12 +837,12 @@ fn draw_legend(
         theme::GRAY_700,
     );
     y = title_rect.max.y + 4.0;
-    if let Some(results) = &app.session.core.scoped.results {
+    if let Some(results) = &app.session.state().scoped.results {
         if !results.member_checks.is_empty() {
             let scope = painter.text(
                 egui::pos2(x0, y),
                 egui::Align2::LEFT_TOP,
-                sepika_design_jp::MEMBER_TORSION_CHECK_SCOPE,
+                sepika_app::design::MEMBER_TORSION_CHECK_SCOPE,
                 egui::FontId::proportional(12.0),
                 theme::GRAY_600,
             );

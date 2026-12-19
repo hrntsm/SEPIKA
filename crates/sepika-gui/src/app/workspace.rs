@@ -197,7 +197,7 @@ impl App {
     pub(crate) fn bind_spatial_case_to_active_view(&mut self, id: VibrationCaseId) {
         if let Some(identity) = self
             .session
-            .core
+            .state()
             .model
             .vibration_cases
             .iter()
@@ -212,7 +212,7 @@ impl App {
     pub(crate) fn bind_lumped_case_to_active_view(&mut self, id: LumpedVibrationCaseId) {
         if let Some(identity) = self
             .session
-            .core
+            .state()
             .model
             .lumped_vibration_cases
             .iter()

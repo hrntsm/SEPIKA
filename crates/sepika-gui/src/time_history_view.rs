@@ -4,7 +4,7 @@ use crate::story_response::{
     StoryResponseKind,
 };
 
-use sepika_solver::dynamic::timehistory::HistoryChannel;
+use sepika_app::analysis::HistoryChannel;
 
 /// 結果タブ「時刻歴」の表示モード（波形／層応答分布を排他切替）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -31,7 +31,7 @@ pub fn time_history_panel(ui: &mut egui::Ui, app: &mut App) {
 
     let non_converged = app
         .session
-        .core
+        .state()
         .scoped
         .results
         .as_ref()
@@ -58,7 +58,7 @@ pub fn time_history_panel(ui: &mut egui::Ui, app: &mut App) {
 fn waveform_panel(ui: &mut egui::Ui, app: &mut App) {
     let Some(data) = app
         .session
-        .core
+        .state()
         .scoped
         .results
         .as_ref()
@@ -149,12 +149,12 @@ fn waveform_panel(ui: &mut egui::Ui, app: &mut App) {
 }
 
 /// 層応答分布（縦軸=階、横軸=層せん断力／層せん断力係数／階加速度／階速度／階変位）。
-/// データは `App.core.scoped.results.time_history.recording`（`ThRecording`）から直接参照する
+/// データは `App.state().scoped.results.time_history.recording`（`ThRecording`）から直接参照する
 /// （コピー保持しない）。`recording` がない場合は再解析を案内する。
 fn story_response_panel(ui: &mut egui::Ui, app: &mut App) {
     let Some(recording) = app
         .session
-        .core
+        .state()
         .scoped
         .results
         .as_ref()
@@ -201,7 +201,7 @@ fn story_response_panel(ui: &mut egui::Ui, app: &mut App) {
     }
 
     let story_names =
-        sepika_app::story_response::story_display_names(&app.session.core.model, &story.stories);
+        sepika_app::story_response::story_display_names(&app.session.state().model, &story.stories);
     let values: Vec<_> = kind.peaks(story).collect();
     type SeriesSpec = (&'static str, &'static str, fn(f64) -> String);
     let (xlabel, unit_suffix, value_fmt): SeriesSpec = match kind {

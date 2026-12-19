@@ -19,13 +19,13 @@ mod section_delete_tests;
 mod section_usage_tests;
 
 use crate::app::App;
-use sepika_core::ids::{MaterialId, SectionId};
-use sepika_core::model::Model;
-use sepika_core::section_shape::SectionShape;
-use sepika_edit::{DeleteSection, SectionMaterialRole, SetSectionMaterial};
+use sepika_app::edit::{DeleteSection, SectionMaterialRole, SetSectionMaterial};
+use sepika_app::ids::{MaterialId, SectionId};
+use sepika_app::model::Model;
+use sepika_app::model::SectionShape;
 
 /// 断面性能の表示単位（cm 系）への換算。慣例の情報源は `sepika-core`。
-use sepika_core::units::to_display::{area_cm2 as to_cm2, inertia_cm4 as to_cm4};
+use sepika_app::units::to_display::{area_cm2 as to_cm2, inertia_cm4 as to_cm4};
 
 /// 材料の役割ごとに、その断面形状で使う欄かどうかを返す。
 ///
@@ -118,7 +118,7 @@ mod tests {
 
 /// 断面の役割別材料を返す。
 fn role_material(
-    sec: &sepika_core::model::Section,
+    sec: &sepika_app::model::Section,
     role: SectionMaterialRole,
 ) -> Option<MaterialId> {
     match role {
@@ -132,7 +132,7 @@ fn role_material(
 fn material_cell(
     ui: &mut egui::Ui,
     model: &Model,
-    sec: &sepika_core::model::Section,
+    sec: &sepika_app::model::Section,
     role: SectionMaterialRole,
     id_salt: &str,
     pending: &mut Vec<(SectionId, SectionMaterialRole, Option<MaterialId>)>,
@@ -166,7 +166,7 @@ fn material_cell(
 pub fn sections_table(ui: &mut egui::Ui, app: &mut App) {
     use crate::table_util::{self, Col};
 
-    let n = app.session.core.model.sections.len();
+    let n = app.session.state().model.sections.len();
     let mut pending_delete: Option<SectionId> = None;
     let mut pending_focus: Option<SectionId> = None;
     let mut pending_material: Vec<(SectionId, SectionMaterialRole, Option<MaterialId>)> =
@@ -180,21 +180,21 @@ pub fn sections_table(ui: &mut egui::Ui, app: &mut App) {
             }
         }
     };
-    for e in &app.session.core.model.elements {
+    for e in &app.session.state().model.elements {
         count(e.section, &mut n_elements);
     }
-    for s in &app.session.core.model.slabs {
+    for s in &app.session.state().model.slabs {
         count(s.section(), &mut n_elements);
     }
-    for plate in &app.session.core.model.wall_plates {
+    for plate in &app.session.state().model.wall_plates {
         count(plate.section, &mut n_elements);
     }
     for sm in app
         .session
-        .core
+        .state()
         .model
         .beams()
-        .chain(app.session.core.model.posts())
+        .chain(app.session.state().model.posts())
     {
         count(sm.section, &mut n_elements);
     }
@@ -222,7 +222,7 @@ pub fn sections_table(ui: &mut egui::Ui, app: &mut App) {
         n,
         |row| {
             let i = row.index();
-            let sec = &app.session.core.model.sections[i];
+            let sec = &app.session.state().model.sections[i];
             row.col(|ui| {
                 let sid = sec.id;
                 let is_sel = app.ui.scoped.nav.focus_section == Some(sid);
@@ -247,7 +247,7 @@ pub fn sections_table(ui: &mut egui::Ui, app: &mut App) {
             row.col(|ui| {
                 material_cell(
                     ui,
-                    &app.session.core.model,
+                    &app.session.state().model,
                     sec,
                     SectionMaterialRole::Main,
                     "sec_mat",
@@ -257,7 +257,7 @@ pub fn sections_table(ui: &mut egui::Ui, app: &mut App) {
             row.col(|ui| {
                 material_cell(
                     ui,
-                    &app.session.core.model,
+                    &app.session.state().model,
                     sec,
                     SectionMaterialRole::Rebar,
                     "sec_rebar_mat",
@@ -267,7 +267,7 @@ pub fn sections_table(ui: &mut egui::Ui, app: &mut App) {
             row.col(|ui| {
                 material_cell(
                     ui,
-                    &app.session.core.model,
+                    &app.session.state().model,
                     sec,
                     SectionMaterialRole::ShearRebar,
                     "sec_shear_mat",
@@ -286,7 +286,7 @@ pub fn sections_table(ui: &mut egui::Ui, app: &mut App) {
             });
             row.col(|ui| {
                 ui.label(
-                    if sec.property_basis.area == sepika_core::model::PropertyBasis::PendingShape {
+                    if sec.property_basis.area == sepika_app::model::PropertyBasis::PendingShape {
                         "未算定".into()
                     } else {
                         table_util::fmt_section_prop(to_cm2(sec.area))
@@ -295,7 +295,7 @@ pub fn sections_table(ui: &mut egui::Ui, app: &mut App) {
             });
             row.col(|ui| {
                 ui.label(
-                    if sec.property_basis.iy == sepika_core::model::PropertyBasis::PendingShape {
+                    if sec.property_basis.iy == sepika_app::model::PropertyBasis::PendingShape {
                         "未算定".into()
                     } else {
                         table_util::fmt_section_prop(to_cm4(sec.iy))
@@ -304,7 +304,7 @@ pub fn sections_table(ui: &mut egui::Ui, app: &mut App) {
             });
             row.col(|ui| {
                 ui.label(
-                    if sec.property_basis.iz == sepika_core::model::PropertyBasis::PendingShape {
+                    if sec.property_basis.iz == sepika_app::model::PropertyBasis::PendingShape {
                         "未算定".into()
                     } else {
                         table_util::fmt_section_prop(to_cm4(sec.iz))
@@ -328,7 +328,8 @@ pub fn sections_table(ui: &mut egui::Ui, app: &mut App) {
             });
             row.col(|ui| {
                 let sec_id = sec.id;
-                let blocked = DeleteSection { id: sec_id }.blocked_reason(&app.session.core.model);
+                let blocked =
+                    DeleteSection { id: sec_id }.blocked_reason(&app.session.state().model);
                 if table_util::delete_cell(ui, "この断面を削除", blocked) {
                     pending_delete = Some(sec_id);
                 }

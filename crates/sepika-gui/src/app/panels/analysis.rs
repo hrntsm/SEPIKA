@@ -1,12 +1,12 @@
 //! 右ドックの解析パネル群（静的・固有値・増分・時刻歴）。
 
 use super::*;
-use sepika_job::settings::{ThDampingModel, ThDir};
+use sepika_app::analysis::{ThDampingModel, ThDir};
 
 impl App {
     /// 解析パネル共通ヘッダ（最終実行・stale 表示）。
     fn analysis_status_header(&self, ui: &mut egui::Ui) {
-        if let Some(when) = self.session.core.scoped.staleness.last_run {
+        if let Some(when) = self.session.state().scoped.staleness.last_run {
             if let Ok(dur) = when.elapsed() {
                 ui.label(format!("最終実行: {:.0} 秒前", dur.as_secs_f64()));
             } else {
@@ -15,13 +15,13 @@ impl App {
         } else {
             ui.label("最終実行: なし");
         }
-        if self.session.core.scoped.staleness.results_stale {
+        if self.session.state().scoped.staleness.results_stale {
             ui.colored_label(
                 crate::theme::WARN_TEXT,
                 "⚠ モデルが編集されました。結果は再計算が必要です。",
             );
         }
-        if self.session.core.scoped.staleness.preparation_stale {
+        if self.session.state().scoped.staleness.preparation_stale {
             ui.colored_label(
                 crate::theme::WARN_TEXT,
                 "⚠ 準備計算が未実行、またはモデル編集により古くなっています\
@@ -36,7 +36,7 @@ impl App {
         ui.separator();
         self.analysis_status_header(ui);
         ui.separator();
-        let running = self.session.core.scoped.job.is_some();
+        let running = self.session.state().scoped.job.is_some();
         self.static_analysis_section(ui, running);
     }
 
@@ -46,7 +46,7 @@ impl App {
         ui.separator();
         self.analysis_status_header(ui);
         ui.separator();
-        let running = self.session.core.scoped.job.is_some();
+        let running = self.session.state().scoped.job.is_some();
         self.eigen_section(ui, running);
     }
 
@@ -56,7 +56,7 @@ impl App {
         ui.separator();
         self.analysis_status_header(ui);
         ui.separator();
-        let running = self.session.core.scoped.job.is_some();
+        let running = self.session.state().scoped.job.is_some();
         self.pushover_section(ui, running);
     }
 
@@ -66,7 +66,7 @@ impl App {
         ui.separator();
         self.analysis_status_header(ui);
         ui.separator();
-        let running = self.session.core.scoped.job.is_some();
+        let running = self.session.state().scoped.job.is_some();
         self.time_history_section(ui, running);
     }
 
@@ -94,7 +94,7 @@ impl App {
                 .selected_text(text)
                 .show_ui(ui, |ui| {
                     ui.label(egui::RichText::new("荷重ケース").color(crate::theme::UI_MUTED));
-                    for case in &self.session.core.model.load_cases {
+                    for case in &self.session.state().model.load_cases {
                         let id = case.id;
                         let label = format!("[{}] {}", case.id.0, case.name);
                         let t = StaticTarget::Case(id);
@@ -103,12 +103,13 @@ impl App {
                             self.ui.scoped.nav.focus_load_case = Some(id);
                         }
                     }
-                    if !self.session.core.model.combinations.is_empty() {
+                    if !self.session.state().model.combinations.is_empty() {
                         ui.separator();
                         ui.label(egui::RichText::new("荷重組合せ").color(crate::theme::UI_MUTED));
                     }
-                    for (i, combo) in self.session.core.model.combinations.iter().enumerate() {
-                        let name = crate::app::combination_label(&self.session.core.model, combo);
+                    for (i, combo) in self.session.state().model.combinations.iter().enumerate() {
+                        let name =
+                            crate::app::combination_label(&self.session.state().model, combo);
                         let t = StaticTarget::Combo(i);
                         if ui
                             .selectable_label(target == Some(t), name.as_ref())
@@ -131,8 +132,8 @@ impl App {
             {
                 if let Some(t) = target {
                     self.request_analysis(PendingAnalysis::StaticTarget(t));
-                    if self.session.core.scoped.last_error.is_none()
-                        && self.session.core.scoped.pending_unset_analysis.is_none()
+                    if self.session.state().scoped.last_error.is_none()
+                        && self.session.state().scoped.pending_unset_analysis.is_none()
                     {
                         self.ui.view.active_tab = Tab::Results;
                         self.ui.view.results_view = ResultsView::Spatial;
@@ -153,15 +154,15 @@ impl App {
                 .clicked()
             {
                 self.request_analysis(PendingAnalysis::StaticAll);
-                if self.session.core.scoped.last_error.is_none()
-                    && self.session.core.scoped.pending_unset_analysis.is_none()
+                if self.session.state().scoped.last_error.is_none()
+                    && self.session.state().scoped.pending_unset_analysis.is_none()
                 {
                     self.ui.view.active_tab = Tab::Results;
                     self.ui.view.results_view = ResultsView::Spatial;
                 }
             }
         });
-        if self.session.core.model.load_cases.is_empty() {
+        if self.session.state().model.load_cases.is_empty() {
             ui.colored_label(
                 crate::theme::UI_MUTED,
                 "荷重ケースがありません。荷重タブで作成してください。",
@@ -183,12 +184,12 @@ impl App {
         let valid = |t: StaticTarget| match t {
             StaticTarget::Case(id) => self
                 .session
-                .core
+                .state()
                 .model
                 .load_cases
                 .iter()
                 .any(|c| c.id == id),
-            StaticTarget::Combo(i) => i < self.session.core.model.combinations.len(),
+            StaticTarget::Combo(i) => i < self.session.state().model.combinations.len(),
         };
         self.ui
             .scoped
@@ -201,7 +202,7 @@ impl App {
                     .focus_load_case
                     .filter(|id| {
                         self.session
-                            .core
+                            .state()
                             .model
                             .load_cases
                             .iter()
@@ -211,7 +212,7 @@ impl App {
             })
             .or_else(|| {
                 self.session
-                    .core
+                    .state()
                     .model
                     .load_cases
                     .first()
@@ -225,23 +226,21 @@ impl App {
         match target {
             StaticTarget::Case(id) => self
                 .session
-                .core
+                .state()
                 .model
                 .load_cases
                 .iter()
                 .find(|c| c.id == id)
                 .map(|c| format!("[{}] {}", c.id.0, c.name)),
-            StaticTarget::Combo(i) => {
-                self.session.core.model.combinations.get(i).map(|c| {
-                    crate::app::combination_label(&self.session.core.model, c).into_owned()
-                })
-            }
+            StaticTarget::Combo(i) => self.session.state().model.combinations.get(i).map(|c| {
+                crate::app::combination_label(&self.session.state().model, c).into_owned()
+            }),
         }
     }
 
     /// 固有値解析。
     fn eigen_section(&mut self, ui: &mut egui::Ui, running: bool) {
-        let mut cfg = self.session.core.analysis_cfg;
+        let mut cfg = self.session.state().analysis_cfg;
         ui.horizontal_wrapped(|ui| {
             ui.label("モード数:");
             let mut n = cfg.n_modes;
@@ -268,10 +267,10 @@ impl App {
         &mut self,
         ui: &mut egui::Ui,
         dir: SeismicDir,
-        sign: sepika_solver::nonlinear::pushover::PushoverSign,
+        sign: sepika_app::analysis::PushoverSign,
         running: bool,
     ) {
-        use sepika_solver::nonlinear::pushover::{brittle_index, PushoverSign};
+        use sepika_app::analysis::{brittle_index, PushoverSign};
         let slot = brittle_index(dir, sign);
         let label = if sign == PushoverSign::Positive {
             "正"
@@ -283,7 +282,8 @@ impl App {
             .id_salt(("brittle", slot))
             .show(ui, |ui| {
                 ui.add_enabled_ui(!running, |ui| {
-                    let mut selection = self.session.core.model.stress_cfg.rc_brittle[slot].clone();
+                    let mut selection =
+                        self.session.state().model.stress_cfg.rc_brittle[slot].clone();
                     Self::edit_brittle_selection(ui, &mut selection);
                     self.update_session(|session| {
                         session.set_brittle_selection(dir, sign, selection)
@@ -294,7 +294,7 @@ impl App {
 
     fn edit_brittle_selection(
         ui: &mut egui::Ui,
-        selection: &mut sepika_core::model::RcBrittleSelection,
+        selection: &mut sepika_app::model::RcBrittleSelection,
     ) {
         ui.label("指定部材が終局せん断耐力に初到達した時点で脆性破壊とみなします。");
         ui.label("対象層の番号は最下層を1とします。");
@@ -322,8 +322,8 @@ impl App {
             selection.members.remove(i);
         }
         if ui.button("脆性部材を追加").clicked() {
-            selection.members.push(sepika_core::model::RcBrittleMember {
-                elem: sepika_core::ids::ElemId(0),
+            selection.members.push(sepika_app::model::RcBrittleMember {
+                elem: sepika_app::ids::ElemId(0),
                 layer: 0,
                 basis: String::new(),
             });
@@ -337,9 +337,9 @@ impl App {
 
     /// 増分解析（プッシュオーバー）。
     fn pushover_section(&mut self, ui: &mut egui::Ui, running: bool) {
-        use sepika_solver::nonlinear::pushover::PushoverSign;
+        use sepika_app::analysis::PushoverSign;
 
-        let mut cfg = self.session.core.analysis_cfg;
+        let mut cfg = self.session.state().analysis_cfg;
         ui.horizontal_wrapped(|ui| {
             ui.label("方向:");
             ui.selectable_value(&mut cfg.push_dir, SeismicDir::X, "X");
@@ -379,7 +379,7 @@ impl App {
             );
         }
         ui.horizontal_wrapped(|ui| {
-            use sepika_solver::nonlinear::pushover::DuctilityMethod;
+            use sepika_app::analysis::DuctilityMethod;
             ui.label("塑性率方式:")
                 .on_hover_text("ファイバーモデルの塑性率（構造力学）");
             egui::ComboBox::from_id_salt("ductility_method")
@@ -432,7 +432,7 @@ impl App {
             }
             if self
                 .session
-                .core
+                .state()
                 .scoped
                 .job
                 .as_ref()
@@ -445,7 +445,7 @@ impl App {
 
     /// 時刻歴応答解析（線形／非線形）。
     fn time_history_section(&mut self, ui: &mut egui::Ui, running: bool) {
-        let mut cfg = self.session.core.analysis_cfg;
+        let mut cfg = self.session.state().analysis_cfg;
         ui.horizontal_wrapped(|ui| {
             ui.label("方向:");
             ui.selectable_value(&mut cfg.th_dir, ThDir::X, "X");
@@ -602,7 +602,7 @@ impl App {
             }
             if self
                 .session
-                .core
+                .state()
                 .scoped
                 .job
                 .as_ref()
@@ -619,12 +619,12 @@ impl App {
             } else {
                 let selected_text = self
                     .session
-                    .core
+                    .state()
                     .scoped
                     .wave_library_selection
                     .clone()
                     .unwrap_or_else(|| "(選択してください)".to_string());
-                let mut picked = self.session.core.scoped.wave_library_selection.clone();
+                let mut picked = self.session.state().scoped.wave_library_selection.clone();
                 egui::ComboBox::from_id_salt("wave_library_select")
                     .selected_text(selected_text)
                     .show_ui(ui, |ui| {
@@ -636,7 +636,7 @@ impl App {
             }
             if ui
                 .add_enabled(
-                    !running && self.session.core.scoped.wave_library_selection.is_some(),
+                    !running && self.session.state().scoped.wave_library_selection.is_some(),
                     egui::Button::new("▶ 選択した波形で実行").fill(crate::theme::UI_ACTION),
                 )
                 .on_hover_text("dt は上の設定値を使用します")
@@ -670,16 +670,14 @@ impl App {
 
     /// 右ドック「質点系」パネル。
     pub(crate) fn lumped_mass_analysis_panel(&mut self, ui: &mut egui::Ui) {
-        let mut cfg = self.session.core.analysis_cfg;
-        use sepika_solver::dynamic::lumped_mass::{
-            LumpedMassType, LumpedStiffnessSource, StickDim,
-        };
+        let mut cfg = self.session.state().analysis_cfg;
+        use sepika_app::analysis::{LumpedMassType, LumpedStiffnessSource, StickDim};
 
         crate::theme::panel_heading(ui, "質点系", "条件・実行結果");
         ui.separator();
         self.analysis_status_header(ui);
         ui.separator();
-        let running = self.session.core.scoped.job.is_some();
+        let running = self.session.state().scoped.job.is_some();
 
         ui.horizontal_wrapped(|ui| {
             ui.label("モデル:");
@@ -754,7 +752,7 @@ impl App {
 
         let has_ex = self
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
@@ -762,7 +760,7 @@ impl App {
             .is_some();
         let has_ey = self
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
@@ -770,7 +768,7 @@ impl App {
             .is_some();
         let has_px = self
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
@@ -778,7 +776,7 @@ impl App {
             .is_some();
         let has_py = self
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
@@ -887,17 +885,17 @@ impl App {
 
         self.commit_analysis_settings(cfg);
         if cfg.lumped_nonlinear {
-            let mut intervals = self.session.core.model.lumped_skeleton_intervals.clone();
+            let mut intervals = self.session.state().model.lumped_skeleton_intervals.clone();
             ui.collapsing("降伏後直線の同定区間（任意の層・方向だけ変更）", |ui| {
                 ui.label("未指定は自動選定。変位は層ばねの変形 [mm]。変更後に質点系を再実行してください。");
-                for layer in self.session.core.model.layers() {
-                    for dir in [sepika_core::model::LumpedVibrationDir::X, sepika_core::model::LumpedVibrationDir::Y] {
+                for layer in self.session.state().model.layers() {
+                    for dir in [sepika_app::model::LumpedVibrationDir::X, sepika_app::model::LumpedVibrationDir::Y] {
                         lumped_fit_interval_editor(ui, &mut intervals, layer.bottom, &layer.name, dir, cfg.initial_lumped_interval_mm(layer.height));
                     }
                 }
             });
-            if intervals != self.session.core.model.lumped_skeleton_intervals {
-                self.apply_model_edit(Box::new(sepika_edit::SetLumpedSkeletonIntervals {
+            if intervals != self.session.state().model.lumped_skeleton_intervals {
+                self.apply_model_edit(Box::new(sepika_app::edit::SetLumpedSkeletonIntervals {
                     intervals,
                 }));
             }
@@ -923,7 +921,7 @@ impl App {
             }
             if self
                 .session
-                .core
+                .state()
                 .scoped
                 .job
                 .as_ref()
@@ -941,14 +939,14 @@ impl App {
             } else {
                 let selected_text = self
                     .session
-                    .core
+                    .state()
                     .scoped
                     .lumped_wave_library_selection
                     .clone()
                     .unwrap_or_else(|| "(選択してください)".to_string());
                 let mut picked = self
                     .session
-                    .core
+                    .state()
                     .scoped
                     .lumped_wave_library_selection
                     .clone();
@@ -966,7 +964,7 @@ impl App {
                     !running
                         && self
                             .session
-                            .core
+                            .state()
                             .scoped
                             .lumped_wave_library_selection
                             .is_some(),
@@ -982,10 +980,10 @@ impl App {
 
 pub(crate) fn lumped_fit_interval_editor(
     ui: &mut egui::Ui,
-    intervals: &mut Vec<sepika_core::model::LumpedSkeletonInterval>,
-    story: sepika_core::ids::StoryId,
+    intervals: &mut Vec<sepika_app::model::LumpedSkeletonInterval>,
+    story: sepika_app::ids::StoryId,
     name: &str,
-    dir: sepika_core::model::LumpedVibrationDir,
+    dir: sepika_app::model::LumpedVibrationDir,
     initial_interval_mm: [f64; 2],
 ) {
     ui.push_id((story.0, format!("{dir:?}")), |ui| {
@@ -999,7 +997,7 @@ pub(crate) fn lumped_fit_interval_editor(
                 .changed()
             {
                 if manual {
-                    intervals.push(sepika_core::model::LumpedSkeletonInterval {
+                    intervals.push(sepika_app::model::LumpedSkeletonInterval {
                         story,
                         dir,
                         interval_mm: initial_interval_mm,

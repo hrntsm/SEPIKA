@@ -15,7 +15,7 @@
 //!   フェイス）にファイバー断面を置き、その積分重み＝塑性化域長 Lp の区間だけが
 //!   塑性化する。中央 \[Lp, L'−Lp\] は弾性。よって端部 Lp 区間を太線で強調し、
 //!   中央を弾性色の細線とし、ファイバー断面の位置に断面記号を描く。Lp は要素生成と
-//!   同じ既定（[`sepika_element::factory::plastic_zone_length`]）・同じクランプで
+//!   同じ既定（[`sepika_app::analysis::plastic_zone_length`]）・同じクランプで
 //!   解決するため、表示は解析のモデル化と一致する。
 //! - **端部接合条件**: ピン（○）・半剛（□）を材端（剛域がある場合は剛域フェイス）に描く。
 //! - **壁エレメント**: 耐震壁は壁エレメント置換モデル（壁柱＋両端ピンの上下剛梁）の
@@ -36,15 +36,15 @@
 
 use crate::app::App;
 use crate::theme;
-use sepika_core::adjacency::NodeAdjacency;
-use sepika_core::geom::vec3;
-use sepika_core::model::{ElementData, EndCondition, Model, WallSideColumnIndex};
-use sepika_core::panel_zone::panel_face_distances_at;
-use sepika_core::units::to_display::force_kn;
-use sepika_job::prepare::modeling::{
+use sepika_app::analysis::PreparedFrameMethod;
+use sepika_app::analysis::{
     element_class, flexible_span, wall_model, wall_plate_classes, ModelClass,
 };
-use sepika_job::prepare::PreparedFrameMethod;
+use sepika_app::geometry::panel_face_distances_at;
+use sepika_app::geometry::vec3;
+use sepika_app::geometry::NodeAdjacency;
+use sepika_app::model::{ElementData, EndCondition, Model, WallSideColumnIndex};
+use sepika_app::units::to_display::force_kn;
 
 use super::{ModelingAnalysis, Projector};
 
@@ -280,7 +280,7 @@ fn draw_shear_spring(
 }
 
 /// モデル化図を描く。`pts` は節点スクリーン座標、`coords3` は節点 3D 座標
-/// （いずれも `app.session.core.model.nodes` と同じ順序）、`proj` は投影文脈。基本形状の上に、
+/// （いずれも `app.session.state().model.nodes` と同じ順序）、`proj` は投影文脈。基本形状の上に、
 /// 解析モデル分類ごとの色で部材を塗り、剛域・塑性ヒンジ・ファイバー域・端部接合条件
 /// などモデル化の要素を記号で重ねる。
 #[allow(clippy::too_many_arguments)]
@@ -329,7 +329,7 @@ pub(super) fn draw_modeling_with_view(
                     elem,
                     analysis.kind(),
                     view.pushover_dir
-                        .unwrap_or(app.session.core.scoped.pushover_view_dir),
+                        .unwrap_or(app.session.state().scoped.pushover_view_dir),
                     view.spatial_case_id(app),
                 )
                 .ok(),
@@ -720,7 +720,7 @@ fn draw_panel_zone(
     let c = pts[center];
     let c3 = coords3[center];
 
-    let beam_half = sepika_core::panel_zone::panel_beam_half_extent(model, node);
+    let beam_half = sepika_app::geometry::panel_beam_half_extent(model, node);
     let mut drawn = false;
     if let Ok(faces) = panel_face_distances_at(model, adjacency, node) {
         for (axis, distance) in faces
@@ -959,7 +959,7 @@ fn show_wall_modeling_detail_with_view(
         modeling_analysis.kind(),
         viewport
             .pushover_dir
-            .unwrap_or(app.session.core.scoped.pushover_view_dir),
+            .unwrap_or(app.session.state().scoped.pushover_view_dir),
         viewport.spatial_case_id(app),
     );
     if let Ok(qu) = qu {
@@ -981,7 +981,7 @@ pub(super) fn show_modeling_tooltip_with_view(
     ui: &egui::Ui,
     app: &App,
     model: &Model,
-    elem_id: sepika_core::ids::ElemId,
+    elem_id: sepika_app::ids::ElemId,
 ) {
     let Some(elem) = model.element(elem_id) else {
         return;

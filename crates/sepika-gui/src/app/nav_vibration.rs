@@ -1,7 +1,7 @@
 //! ナビゲータ（左パネル）の振動荷重ケースツリー。
 
 use super::*;
-use sepika_core::ids::{LumpedVibrationCaseId, VibrationCaseId};
+use sepika_app::ids::{LumpedVibrationCaseId, VibrationCaseId};
 
 enum VibrationNavAction {
     Spatial(VibrationCaseId),
@@ -17,8 +17,8 @@ impl App {
             .default_open(false)
             .id_salt("nav_vibration_cases");
         header.show(ui, |ui| {
-            if self.session.core.model.vibration_cases.is_empty()
-                && self.session.core.model.lumped_vibration_cases.is_empty()
+            if self.session.state().model.vibration_cases.is_empty()
+                && self.session.state().model.lumped_vibration_cases.is_empty()
             {
                 ui.colored_label(crate::theme::UI_MUTED, "（なし）");
                 return;
@@ -28,10 +28,10 @@ impl App {
                 .default_open(false)
                 .id_salt("nav_vibration_spatial");
             spatial_header.show(ui, |ui| {
-                if self.session.core.model.vibration_cases.is_empty() {
+                if self.session.state().model.vibration_cases.is_empty() {
                     ui.colored_label(crate::theme::UI_MUTED, "（なし）");
                 }
-                for case in &self.session.core.model.vibration_cases {
+                for case in &self.session.state().model.vibration_cases {
                     let is_sel = self.ui.scoped.nav.focus_vibration_case == Some(case.id);
                     if crate::theme::selectable_name(ui, is_sel, &case.name).clicked() {
                         action = Some(VibrationNavAction::Spatial(case.id));
@@ -43,10 +43,10 @@ impl App {
                 .default_open(false)
                 .id_salt("nav_vibration_lumped");
             lumped_header.show(ui, |ui| {
-                if self.session.core.model.lumped_vibration_cases.is_empty() {
+                if self.session.state().model.lumped_vibration_cases.is_empty() {
                     ui.colored_label(crate::theme::UI_MUTED, "（なし）");
                 }
-                for case in &self.session.core.model.lumped_vibration_cases {
+                for case in &self.session.state().model.lumped_vibration_cases {
                     let is_sel = self.ui.scoped.nav.focus_lumped_vibration_case == Some(case.id);
                     if crate::theme::selectable_name(ui, is_sel, &case.name).clicked() {
                         action = Some(VibrationNavAction::Lumped(case.id));

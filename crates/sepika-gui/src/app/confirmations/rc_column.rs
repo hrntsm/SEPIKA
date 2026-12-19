@@ -1,44 +1,24 @@
-use sepika_core::ids::ElemId;
-use sepika_core::section_shape::{CircleColumnHoopKind, SectionShape};
-use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+use sepika_app::analysis::EvaluationPurpose;
+use sepika_app::ids::ElemId;
+use sepika_app::model::{CircleColumnHoopKind, SectionShape};
 
 use crate::app::App;
-use sepika_job::holding::confirmation::{
+use sepika_app::design::{
     BondLayerInput, CheckFinding, ConfirmedCheck, RcColumnConfirmation, RcColumnHinges,
     RcColumnLocalDirection,
 };
 
 impl App {
     pub(crate) fn holding_rc_column_confirmations_ui(&mut self, ui: &mut egui::Ui) {
-        let model = &self.session.core.model;
-        if !model.sections.iter().any(|section| {
-            matches!(
-                section.shape,
-                Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. })
-            )
-        }) {
-            return;
-        }
-        let dir = self.session.core.scoped.pushover_view_dir;
-        let points = self.rc_column_points(dir);
-        if points.is_empty() {
-            return;
-        }
-        let bundle = self.session.core.scoped.results.as_mut().unwrap();
-        let mut changed = false;
-        for (index, point) in points {
-            let input = &mut bundle.holding_evaluations[index];
-            let columns = input.rc_columns(model, &point);
-            if columns.is_empty() {
-                continue;
-            }
-            let for_ds = input.point.purpose == EvaluationPurpose::Ds;
+        self.session.edit_column_confirmations(|input| {
+            let point = input.point;
+            let for_ds = point.purpose == EvaluationPurpose::Ds;
             let purpose = if for_ds {
                 "Ds判定"
             } else {
                 "保有耐力比較"
             };
-            let sign = sepika_job::holding::points::holding_run_sign(&input.run);
+            let sign = input.sign;
             let point_key = (purpose, &point.run_id, point.step);
             let label = format!(
                 "RC柱の設計者確認 · {purpose}・{:?} {:?}・step {}",
@@ -47,15 +27,13 @@ impl App {
             egui::CollapsingHeader::new(label)
                 .id_salt(point_key)
                 .show(ui, |ui| {
-                    let Some((elem, shape)) = select_column(ui, &columns) else {
-                        return;
-                    };
+                    let (elem, shape) = select_column(ui, input.columns)?;
                     let spiral = matches!(
                         shape,
                         SectionShape::RcColumnCircle { rebar, .. }
                             if rebar.hoop.kind == CircleColumnHoopKind::SingleSpiral
                     );
-                    let existing = input.column_inputs().and_then(|columns| columns.get(&elem));
+                    let existing = input.confirmations.and_then(|columns| columns.get(&elem));
                     let default = <[RcColumnConfirmation; 2]>::default();
                     let original = existing.unwrap_or(&default);
                     let mut directions = original.clone();
@@ -88,10 +66,11 @@ impl App {
                             });
                         }
                     });
-                    changed |= input.update_rc_column(point.step, elem, directions);
-                });
-        }
-        self.session.core.scoped.staleness.unsaved_changes |= changed;
+                    Some((elem, directions))
+                })
+                .body_returned
+                .flatten()
+        });
     }
 }
 

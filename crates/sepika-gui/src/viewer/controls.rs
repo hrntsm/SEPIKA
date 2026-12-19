@@ -32,8 +32,8 @@ pub(super) fn view_controls_with_view(
         ui.horizontal_wrapped(|ui| {
             ui.label("加力方向:");
             for direction in [
-                sepika_solver::statics::analysis::SeismicDir::X,
-                sepika_solver::statics::analysis::SeismicDir::Y,
+                sepika_app::analysis::SeismicDir::X,
+                sepika_app::analysis::SeismicDir::Y,
             ] {
                 if app.pushover_for(direction).is_some()
                     && ui
@@ -91,7 +91,7 @@ pub(super) fn view_controls_with_view(
                     .map_or("荷重ケース", |case| case.name.as_str()),
             )
             .show_ui(ui, |ui| {
-                for case in &app.session.core.model.load_cases {
+                for case in &app.session.state().model.load_cases {
                     ui.selectable_value(&mut view.load_case, Some(case.id), &case.name);
                 }
             });
@@ -142,7 +142,7 @@ pub(super) fn view_controls_with_view(
             for c in ForceComponent::ALL {
                 ui.checkbox(
                     force_components.flag_mut(c),
-                    egui::RichText::new(c.label()).color(c.color()),
+                    egui::RichText::new(c.label()).color(super::force_color(c)),
                 );
             }
             ui.separator();
@@ -186,17 +186,17 @@ pub(super) fn view_controls_with_view(
     let design = (mode == ViewMode::CheckRatio).then(|| app.require_design_input());
     if let Some(state) = &design {
         fn checked_components(
-            outcome: &sepika_design_jp::CheckOutcome,
-        ) -> Option<&[sepika_design_jp::CheckComponent]> {
+            outcome: &sepika_app::design::CheckOutcome,
+        ) -> Option<&[sepika_app::design::CheckComponent]> {
             match outcome {
-                sepika_design_jp::CheckOutcome::Checked(cr) => Some(cr.components.as_slice()),
-                sepika_design_jp::CheckOutcome::Skipped { .. } => None,
+                sepika_app::design::CheckOutcome::Checked(cr) => Some(cr.components.as_slice()),
+                sepika_app::design::CheckOutcome::Skipped { .. } => None,
             }
         }
         use crate::app::CheckScope;
         let available_kinds = app
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
@@ -275,7 +275,7 @@ pub(super) fn view_controls_with_view(
     if mode == ViewMode::Mode {
         let n_modes = app
             .session
-            .core
+            .state()
             .scoped
             .results
             .as_ref()
@@ -290,7 +290,7 @@ pub(super) fn view_controls_with_view(
                 mode_idx = idx;
                 if let Some(t) = app
                     .session
-                    .core
+                    .state()
                     .scoped
                     .results
                     .as_ref()
@@ -333,7 +333,7 @@ pub(super) fn view_controls_with_view(
         let label = match &view.spatial_source {
             Some(super::viewport::SpatialResultSource::Case(id, _)) => app
                 .session
-                .core
+                .state()
                 .model
                 .vibration_cases
                 .iter()
@@ -342,8 +342,8 @@ pub(super) fn view_controls_with_view(
             _ => "既存の時刻歴結果",
         };
         egui::ComboBox::from_id_salt("viewport_spatial_case").selected_text(label).show_ui(ui, |ui| {
-            for case in &app.session.core.model.vibration_cases {
-                if app.session.core.scoped.results.as_ref().and_then(|bundle| bundle.time_history_for(case.id)).is_some()
+            for case in &app.session.state().model.vibration_cases {
+                if app.session.state().scoped.results.as_ref().and_then(|bundle| bundle.time_history_for(case.id)).is_some()
                     && ui.selectable_label(matches!(&view.spatial_source, Some(super::viewport::SpatialResultSource::Case(id, _)) if *id == case.id), &case.name).clicked() {
                     view.select_spatial_case(app, case.id);
                 }
@@ -354,7 +354,7 @@ pub(super) fn view_controls_with_view(
         let label = match &view.lumped_source {
             Some(super::viewport::LumpedResultSource::Case(id, _)) => app
                 .session
-                .core
+                .state()
                 .model
                 .lumped_vibration_cases
                 .iter()
@@ -363,8 +363,8 @@ pub(super) fn view_controls_with_view(
             _ => "既存の質点系結果",
         };
         egui::ComboBox::from_id_salt("viewport_lumped_case").selected_text(label).show_ui(ui, |ui| {
-            for case in &app.session.core.model.lumped_vibration_cases {
-                if app.session.core.scoped.results.as_ref().and_then(|bundle| bundle.lumped_result_for(case.id)).is_some()
+            for case in &app.session.state().model.lumped_vibration_cases {
+                if app.session.state().scoped.results.as_ref().and_then(|bundle| bundle.lumped_result_for(case.id)).is_some()
                     && ui.selectable_label(matches!(&view.lumped_source, Some(super::viewport::LumpedResultSource::Case(id, _)) if *id == case.id), &case.name).clicked() {
                     view.select_lumped_case(app, case.id);
                 }
@@ -372,7 +372,7 @@ pub(super) fn view_controls_with_view(
         });
     }
     if mode == ViewMode::TimeHistory {
-        if app.session.core.scoped.staleness.results_stale {
+        if app.session.state().scoped.staleness.results_stale {
             ui.colored_label(
                 theme::WARN_TEXT,
                 "⚠ モデルが編集されています。解析を再実行してください\

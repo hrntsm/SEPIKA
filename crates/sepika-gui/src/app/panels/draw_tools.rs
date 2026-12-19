@@ -55,7 +55,10 @@ impl App {
             return false;
         }
         let (elem, section) = draft.ids();
-        if self.apply_model_edit(Box::new(sepika_edit::SetElementSection { elem, section })) {
+        if self.apply_model_edit(Box::new(sepika_app::edit::SetElementSection {
+            elem,
+            section,
+        })) {
             self.ui.scoped.draw_section_assignment = None;
             true
         } else {
@@ -116,8 +119,8 @@ impl App {
                     }
                     Some(first) => {
                         let label = match first {
-                            sepika_edit::grid_member::SnapPoint::Node(n) => format!("N{}", n.0),
-                            sepika_edit::grid_member::SnapPoint::Grid(_) => "格子点".to_string(),
+                            sepika_app::edit::SnapPoint::Node(n) => format!("N{}", n.0),
+                            sepika_app::edit::SnapPoint::Grid(_) => "格子点".to_string(),
                         };
                         ui.label(format!("始点 {label} 選択中 → 終点をクリック"));
                         if ui.button("キャンセル").clicked() {
@@ -149,8 +152,8 @@ impl App {
                         None,
                         "―",
                     );
-                    for sec in &self.session.core.model.sections {
-                        if self.session.core.model.wall_section_selectable(sec) {
+                    for sec in &self.session.state().model.sections {
+                        if self.session.state().model.wall_section_selectable(sec) {
                             ui.selectable_value(
                                 &mut self.ui.scoped.wall_plate_draft.add_enclosed_section,
                                 Some(sec.id),
@@ -253,8 +256,8 @@ impl App {
             }
         }
 
-        let focus_id: Option<sepika_core::ids::ElemId> = self.ui.scoped.selection.active_member();
-        let elem_info: Option<(sepika_core::ids::ElemId, Option<SectionId>)> = self
+        let focus_id: Option<sepika_app::ids::ElemId> = self.ui.scoped.selection.active_member();
+        let elem_info: Option<(sepika_app::ids::ElemId, Option<SectionId>)> = self
             .ui
             .scoped
             .draw_section_assignment
@@ -263,7 +266,7 @@ impl App {
             .or_else(|| {
                 focus_id.and_then(|eid| {
                     self.session
-                        .core
+                        .state()
                         .model
                         .element(eid)
                         .map(|e| (e.id, e.section))
@@ -288,7 +291,7 @@ impl App {
                         {
                             pending_assign = Some(None);
                         }
-                        for sec in &self.session.core.model.sections {
+                        for sec in &self.session.state().model.sections {
                             if ui
                                 .selectable_label(
                                     current_section == Some(sec.id),
@@ -366,11 +369,16 @@ impl App {
     fn floor_region_assign_ui(
         &mut self,
         ui: &mut egui::Ui,
-        region_id: sepika_core::ids::FloorPlateAssignmentRegionId,
+        region_id: sepika_app::ids::FloorPlateAssignmentRegionId,
     ) -> bool {
-        use sepika_core::model::{DistributionMethod, PlateAssignment};
+        use sepika_app::model::{DistributionMethod, PlateAssignment};
 
-        let Some(region) = self.session.core.model.floor_assignment_region(region_id) else {
+        let Some(region) = self
+            .session
+            .state()
+            .model
+            .floor_assignment_region(region_id)
+        else {
             ui.label("この床板割当領域は存在しません（モデルが変更されました）");
             return true;
         };
@@ -378,7 +386,7 @@ impl App {
         let boundary_edges = region.boundary.len();
         let resolvable = self
             .session
-            .core
+            .state()
             .model
             .floor_assignment_region_nodes(region_id)
             .is_some();
@@ -413,7 +421,7 @@ impl App {
                 .scoped
                 .slab_draft
                 .section
-                .and_then(|sid| self.session.core.model.sections.get(sid.index()))
+                .and_then(|sid| self.session.state().model.sections.get(sid.index()))
                 .filter(|sec| sec.has_positive_thickness());
             if resolved.is_none() {
                 self.ui.scoped.slab_draft.section = None;
@@ -425,7 +433,7 @@ impl App {
                 .selected_text(label)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.ui.scoped.slab_draft.section, None, "―");
-                    for sec in &self.session.core.model.sections {
+                    for sec in &self.session.state().model.sections {
                         if sec.has_positive_thickness() {
                             ui.selectable_value(
                                 &mut self.ui.scoped.slab_draft.section,
@@ -471,9 +479,9 @@ impl App {
                 ui.label("伝達方向:");
                 for (dir, label) in [
                     (None, "既定"),
-                    (Some(sepika_core::model::OneWayDir::X), "X"),
-                    (Some(sepika_core::model::OneWayDir::Y), "Y"),
-                    (Some(sepika_core::model::OneWayDir::Short), "短辺"),
+                    (Some(sepika_app::model::OneWayDir::X), "X"),
+                    (Some(sepika_app::model::OneWayDir::Y), "Y"),
+                    (Some(sepika_app::model::OneWayDir::Short), "短辺"),
                 ] {
                     ui.selectable_value(&mut self.ui.scoped.slab_draft.one_way, dir, label);
                 }
@@ -482,7 +490,7 @@ impl App {
 
         if matches!(
             self.ui.scoped.slab_draft.usage,
-            Some(sepika_core::model::SlabUsage::Custom { .. })
+            Some(sepika_app::model::SlabUsage::Custom { .. })
         ) {
             ui.horizontal(|ui| {
                 for (label, text) in ["床用", "小梁用", "大梁用", "地震用"]
@@ -518,13 +526,13 @@ impl App {
                 }
             }
             if !state.is_no_plate() && ui.button("版なしにする").clicked() {
-                self.apply_model_edit(Box::new(sepika_edit::SetFloorPlateRegionNoPlate {
+                self.apply_model_edit(Box::new(sepika_app::edit::SetFloorPlateRegionNoPlate {
                     region: region_id,
                 }));
                 close = true;
             }
             if !state.is_unset() && ui.button("未設定へ戻す").clicked() {
-                self.apply_model_edit(Box::new(sepika_edit::UnsetFloorPlateRegion {
+                self.apply_model_edit(Box::new(sepika_app::edit::UnsetFloorPlateRegion {
                     region: region_id,
                 }));
                 close = true;
@@ -540,11 +548,11 @@ impl App {
     fn wall_region_assign_ui(
         &mut self,
         ui: &mut egui::Ui,
-        region_id: sepika_core::ids::WallPlateAssignmentRegionId,
+        region_id: sepika_app::ids::WallPlateAssignmentRegionId,
     ) -> bool {
-        use sepika_core::model::PlateAssignment;
+        use sepika_app::model::PlateAssignment;
 
-        let Some(region) = self.session.core.model.wall_assignment_region(region_id) else {
+        let Some(region) = self.session.state().model.wall_assignment_region(region_id) else {
             ui.label("この壁版割当領域は存在しません（モデルが変更されました）");
             return true;
         };
@@ -552,7 +560,7 @@ impl App {
         let boundary_edges = region.boundary.len();
         let resolvable = self
             .session
-            .core
+            .state()
             .model
             .wall_assignment_region_nodes(region_id)
             .is_some();
@@ -587,8 +595,8 @@ impl App {
                 .scoped
                 .wall_plate_draft
                 .add_enclosed_section
-                .and_then(|sid| self.session.core.model.sections.get(sid.index()))
-                .filter(|sec| self.session.core.model.wall_section_selectable(sec));
+                .and_then(|sid| self.session.state().model.sections.get(sid.index()))
+                .filter(|sec| self.session.state().model.wall_section_selectable(sec));
             if resolved.is_none() {
                 self.ui.scoped.wall_plate_draft.add_enclosed_section = None;
             }
@@ -603,8 +611,8 @@ impl App {
                         None,
                         "―",
                     );
-                    for sec in &self.session.core.model.sections {
-                        if self.session.core.model.wall_section_selectable(sec) {
+                    for sec in &self.session.state().model.sections {
+                        if self.session.state().model.wall_section_selectable(sec) {
                             ui.selectable_value(
                                 &mut self.ui.scoped.wall_plate_draft.add_enclosed_section,
                                 Some(sec.id),
@@ -626,7 +634,7 @@ impl App {
             {
                 crate::tables::wall_plates::run_wall_region_command(
                     self,
-                    Box::new(sepika_edit::AssignWallPlateToRegion {
+                    Box::new(sepika_app::edit::AssignWallPlateToRegion {
                         region: region_id,
                         section,
                         opening_weight: 0.0,
@@ -637,14 +645,14 @@ impl App {
             if !state.is_no_plate() && ui.button("版なしにする").clicked() {
                 crate::tables::wall_plates::run_wall_region_command(
                     self,
-                    Box::new(sepika_edit::SetWallPlateRegionNoPlate { region: region_id }),
+                    Box::new(sepika_app::edit::SetWallPlateRegionNoPlate { region: region_id }),
                 );
                 close = true;
             }
             if !state.is_unset() && ui.button("未設定へ戻す").clicked() {
                 crate::tables::wall_plates::run_wall_region_command(
                     self,
-                    Box::new(sepika_edit::UnsetWallPlateRegion { region: region_id }),
+                    Box::new(sepika_app::edit::UnsetWallPlateRegion { region: region_id }),
                 );
                 close = true;
             }

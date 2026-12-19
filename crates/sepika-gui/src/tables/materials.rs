@@ -1,12 +1,12 @@
 use super::finite_input::{parse_finite, EmptyInput};
 use crate::app::App;
-use sepika_core::material_grade::{material_presets, MaterialPreset};
-use sepika_core::model::MaterialCategory;
-use sepika_core::units::ConcreteClass;
-use sepika_edit::{
+use sepika_app::edit::{
     AddMaterial, DeleteMaterial, MaterialField, SetMaterialCategory, SetMaterialField,
     SetMaterialName,
 };
+use sepika_app::model::MaterialCategory;
+use sepika_app::model::{material_presets, MaterialPreset};
+use sepika_app::units::ConcreteClass;
 
 const STRENGTH_FACTOR_HELP: &str = "保有水平耐力計算（増分解析）の材料強度割増係数。\
     鋼材は材種に対応する1.1または1.05を使用。\
@@ -145,7 +145,7 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
                 "新規材料".into(),
                 "205000".into(),
                 "0.3".into(),
-                format!("{:.4e}", sepika_core::units::STEEL_MASS_DENSITY_TON_MM3),
+                format!("{:.4e}", sepika_app::units::STEEL_MASS_DENSITY_TON_MM3),
                 String::new(),
                 String::new(),
                 String::new(),
@@ -237,12 +237,12 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
     let active_id = egui::Id::new("material_active_field");
     let material_id_revision = app.ui.scoped.material_id_revision;
     if let Some((id, field, revision)) =
-        ui.data(|d| d.get_temp::<(sepika_core::ids::MaterialId, MaterialField, u64)>(active_id))
+        ui.data(|d| d.get_temp::<(sepika_app::ids::MaterialId, MaterialField, u64)>(active_id))
     {
         if revision != material_id_revision
             || app
                 .session
-                .core
+                .state()
                 .model
                 .materials
                 .get(id.index())
@@ -258,17 +258,17 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
             ));
             ui.memory_mut(|m| m.surrender_focus(cell_id));
             ui.data_mut(|d| {
-                d.remove::<(sepika_core::ids::MaterialId, MaterialField, u64)>(active_id)
+                d.remove::<(sepika_app::ids::MaterialId, MaterialField, u64)>(active_id)
             });
         }
     }
-    let n = app.session.core.model.materials.len();
+    let n = app.session.state().model.materials.len();
     ui.label(format!("材料一覧（{} 件）", n));
     let mut pending_name: Option<(u32, String)> = None;
     let mut pending_category: Option<(u32, MaterialCategory)> = None;
-    let mut pending_field: Option<(sepika_core::ids::MaterialId, MaterialField, String)> = None;
+    let mut pending_field: Option<(sepika_app::ids::MaterialId, MaterialField, String)> = None;
     let mut pending_delete: Option<u32> = None;
-    let mut pending_focus: Option<sepika_core::ids::MaterialId> = None;
+    let mut pending_focus: Option<sepika_app::ids::MaterialId> = None;
 
     table_util::standard_table(
         ui,
@@ -291,7 +291,7 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
         n,
         |row| {
             let idx = row.index();
-            let mat = &app.session.core.model.materials[idx];
+            let mat = &app.session.state().model.materials[idx];
             let mat_id = mat.id;
             row.col(|ui| {
                 let is_sel = app.ui.scoped.nav.focus_material == Some(mat_id);
@@ -377,10 +377,8 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
                     if field == MaterialField::StrengthFactor
                         && mat.category == MaterialCategory::Steel
                     {
-                        let factor =
-                            sepika_core::material_grade::steel_grade_base(&mat.name).map(|_| {
-                                sepika_core::material_grade::material_strength_factor_steel(mat)
-                            });
+                        let factor = sepika_app::model::steel_grade_base(&mat.name)
+                            .map(|_| sepika_app::model::material_strength_factor_steel(mat));
                         ui.label(factor.map_or("—".into(), |factor| factor.to_string()))
                             .on_hover_text(STRENGTH_FACTOR_HELP);
                         return;
@@ -454,7 +452,7 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
                 });
             }
             row.col(|ui| {
-                let in_use = app.session.core.model.sections.iter().any(|s| {
+                let in_use = app.session.state().model.sections.iter().any(|s| {
                     [s.material, s.rebar_material, s.shear_rebar_material].contains(&Some(mat_id))
                 });
                 let blocked = in_use.then_some("断面から参照中のため削除できません");
@@ -467,18 +465,18 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
 
     if let Some((id, name)) = pending_name {
         app.apply_model_edit(Box::new(SetMaterialName {
-            id: sepika_core::ids::MaterialId(id),
+            id: sepika_app::ids::MaterialId(id),
             name,
         }));
     }
     if let Some((id, category)) = pending_category {
         app.apply_model_edit(Box::new(SetMaterialCategory {
-            id: sepika_core::ids::MaterialId(id),
+            id: sepika_app::ids::MaterialId(id),
             category,
         }));
     }
     if let Some((id, field, text)) = pending_field {
-        ui.data_mut(|d| d.remove::<(sepika_core::ids::MaterialId, MaterialField, u64)>(active_id));
+        ui.data_mut(|d| d.remove::<(sepika_app::ids::MaterialId, MaterialField, u64)>(active_id));
         if apply_material_text(app, id, field, &text).is_ok() {
             ui.data_mut(|d| {
                 let cell_id = material_cell_id(id, field, material_id_revision);
@@ -503,7 +501,7 @@ pub(crate) fn clear_material_inputs(ui: &mut egui::Ui) {
             d.remove::<bool>(cell.with("changed"));
         }
         d.remove::<Vec<egui::Id>>(registry);
-        d.remove::<(sepika_core::ids::MaterialId, MaterialField, u64)>(egui::Id::new(
+        d.remove::<(sepika_app::ids::MaterialId, MaterialField, u64)>(egui::Id::new(
             "material_active_field",
         ));
         d.remove::<[String; 7]>(egui::Id::new("material_custom_draft"));
@@ -512,17 +510,17 @@ pub(crate) fn clear_material_inputs(ui: &mut egui::Ui) {
 }
 
 pub(super) fn material_cell_id(
-    id: sepika_core::ids::MaterialId,
+    id: sepika_app::ids::MaterialId,
     field: MaterialField,
     revision: u64,
 ) -> egui::Id {
     egui::Id::new(("mat_cell", revision, id.0, field as u8))
 }
 
-pub(super) fn material_name_id(app: &App, id: sepika_core::ids::MaterialId) -> egui::Id {
+pub(super) fn material_name_id(app: &App, id: sepika_app::ids::MaterialId) -> egui::Id {
     egui::Id::new((
         "mat_name",
-        &app.session.core.scoped.references.project,
+        &app.session.state().scoped.references.project,
         app.ui.scoped.material_id_revision,
         id.0,
     ))
@@ -546,7 +544,7 @@ fn parse_material_draft(draft: &[String; 7]) -> Result<[Option<f64>; 6], String>
 
 fn apply_material_text(
     app: &mut App,
-    id: sepika_core::ids::MaterialId,
+    id: sepika_app::ids::MaterialId,
     field: MaterialField,
     text: &str,
 ) -> Result<bool, ()> {
@@ -569,7 +567,7 @@ fn apply_material_text(
 
 pub(crate) fn apply_pending_actions(
     app: &mut App,
-    pending_focus: Option<sepika_core::ids::MaterialId>,
+    pending_focus: Option<sepika_app::ids::MaterialId>,
     pending_delete: Option<u32>,
 ) {
     if let Some(mid) = pending_focus {
@@ -577,7 +575,7 @@ pub(crate) fn apply_pending_actions(
     }
     if let Some(id) = pending_delete {
         app.apply_model_edit(Box::new(DeleteMaterial {
-            id: sepika_core::ids::MaterialId(id),
+            id: sepika_app::ids::MaterialId(id),
         }));
     }
 }

@@ -1,12 +1,12 @@
 use super::*;
 use result_validity::point_label;
-use sepika_design_jp::joint_wiring::RC_JOINT_MIN_ALPHA;
+use sepika_app::design::RC_JOINT_MIN_ALPHA;
 impl App {
     pub(crate) fn holding_rc_joint_ds_ui(&mut self, ui: &mut egui::Ui) {
-        use sepika_core::section_shape::SectionShape;
+        use sepika_app::model::SectionShape;
         if !self
             .session
-            .core
+            .state()
             .model
             .sections
             .iter()
@@ -23,7 +23,7 @@ impl App {
             }
             for i in indices {
                 ui.push_id(i, |ui| {
-                    let input = &self.session.core.scoped.results.as_ref().unwrap().holding_evaluations[i];
+                    let input = &self.session.state().scoped.results.as_ref().unwrap().holding_evaluations[i];
                     let mut alpha = input.rc_joint_alpha;
                     ui.label(point_label(input));
                     let changed = ui.horizontal(|ui| {
@@ -32,7 +32,7 @@ impl App {
                             .speed(0.01).range(RC_JOINT_MIN_ALPHA..=f64::MAX)).changed()
                     }).inner;
                     if changed { if let Err(reason) = self.session.set_joint_ds_alpha(i, alpha) { ui.label(reason); } }
-                    let input = &self.session.core.scoped.results.as_ref().unwrap().holding_evaluations[i];
+                    let input = &self.session.state().scoped.results.as_ref().unwrap().holding_evaluations[i];
                     match self.joint_ds_rows(input) {
                         Ok(lines) => for line in lines { ui.label(line); },
                         Err(reason) => { ui.label(format!("未算定：{reason}")); }

@@ -68,7 +68,7 @@ impl App {
     }
 
     fn search_candidates(&self, query: &str) -> Vec<Candidate> {
-        let model = &self.session.core.model;
+        let model = &self.session.state().model;
         let mut candidates = Vec::new();
         for member in &model.elements {
             let section = member.section.and_then(|id| model.section(id));

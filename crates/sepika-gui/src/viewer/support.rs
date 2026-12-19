@@ -44,8 +44,8 @@ pub(super) fn support_kind(restraint: Dof6Mask) -> SupportKind {
     }
 }
 
-use sepika_core::dof::{Dof, Dof6Mask};
-use sepika_core::geom::vec3::cross as cross3;
+use sepika_app::geometry::vec3::cross as cross3;
+use sepika_app::model::{Dof, Dof6Mask};
 
 pub(super) fn draw_arrow(
     painter: &egui::Painter,

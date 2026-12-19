@@ -51,7 +51,7 @@ fn rc_rank_and_ds_are_held_when_clear_span_is_unconfirmed() {
 
 #[test]
 fn eccentricity_requires_matching_parallel_cuts_and_keeps_holding_capacity_adoption_separate() {
-    use sepika_gui::summary::{build_report_csv, seismic_story_metrics};
+    use sepika_app::summary::{build_report_csv, seismic_story_metrics};
     use sepika_solver::statics::analysis::SeismicDir;
 
     let mut app = sepika_gui::app::App {
@@ -77,7 +77,7 @@ fn eccentricity_requires_matching_parallel_cuts_and_keeps_holding_capacity_adopt
         .unwrap()
         .statics_mut()
         .iter_mut()
-        .find(|(key, _)| *key == sepika_gui::app::StaticCaseKey::Seismic(SeismicDir::Y))
+        .find(|(key, _)| *key == sepika_app::app::StaticCaseKey::Seismic(SeismicDir::Y))
         .unwrap();
     let parallel = y.parallel_seismic.as_mut().unwrap().as_mut().unwrap();
     let forces = parallel.story_element_forces[0].1.as_mut().unwrap();

@@ -1,6 +1,8 @@
 use serde::Deserialize;
 use std::process::Command;
 
+mod exports;
+
 #[derive(Deserialize)]
 struct Metadata {
     packages: Vec<Package>,
@@ -16,6 +18,8 @@ struct Package {
 struct Dependency {
     name: String,
     kind: Option<String>,
+    #[serde(default)]
+    features: Vec<String>,
 }
 
 fn allowed(package: &str) -> anyhow::Result<&'static [&'static str]> {
@@ -34,18 +38,10 @@ fn allowed(package: &str) -> anyhow::Result<&'static [&'static str]> {
             "element",
             "io",
             "job",
-            "solver",
-        ],
-        "gui" => &[
-            "app",
-            "core",
-            "design-jp",
-            "edit",
-            "element",
-            "job",
             "section",
             "solver",
         ],
+        "gui" => &["app"],
         _ => anyhow::bail!("依存先が未定義のクレート: {package}"),
     })
 }
@@ -62,6 +58,11 @@ fn check(packages: &[Package]) -> anyhow::Result<usize> {
         let normal = allowed(from)?;
         for dep in &package.dependencies {
             if dep.kind.is_none() {
+                anyhow::ensure!(
+                    dep.name != "sepika-app" || !dep.features.iter().any(|f| f == "test-support"),
+                    "{} の通常依存で sepika-app/test-support を有効にできません",
+                    package.name
+                );
                 anyhow::ensure!(
                     from == "gui"
                         || !matches!(
@@ -88,9 +89,22 @@ fn check(packages: &[Package]) -> anyhow::Result<usize> {
             let to = dep.name.strip_prefix("sepika-").unwrap_or(&dep.name);
             let permitted = match dep.kind.as_deref() {
                 None => normal.contains(&to),
+                Some("dev") if from == "gui" => matches!(
+                    to,
+                    "app"
+                        | "core"
+                        | "design-jp"
+                        | "edit"
+                        | "element"
+                        | "io"
+                        | "job"
+                        | "load"
+                        | "section"
+                        | "solver"
+                ),
                 Some("dev") => matches!(
                     (from, to),
-                    ("edit" | "app" | "gui", "load") | ("io", "element") | ("gui", "app" | "io")
+                    ("edit" | "app", "load") | ("app", "app") | ("io", "element")
                 ),
                 _ => false,
             };
@@ -118,10 +132,11 @@ pub fn run() -> anyhow::Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let metadata: Metadata = serde_json::from_slice(&output.stdout)?;
-    println!(
-        "クレート間の直接依存 {} 件を確認しました",
-        check(&metadata.packages)?
-    );
+    let count = check(&metadata.packages)?;
+    exports::check(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/sepika-app/src"),
+    )?;
+    println!("クレート間の直接依存 {count} 件と sepika-app の再公開を確認しました");
     Ok(())
 }
 
@@ -145,10 +160,60 @@ mod tests {
     }
 
     #[test]
-    fn gui_file_io_is_test_only() {
-        assert_eq!(edge("gui", "io", Some("dev")).unwrap(), 1);
-        assert!(edge("gui", "io", None).is_err());
-        assert!(edge("gui", "io", Some("build")).is_err());
+    fn gui_uses_only_app_in_production() {
+        assert_eq!(edge("gui", "app", None).unwrap(), 1);
+        for name in [
+            "core",
+            "design-jp",
+            "edit",
+            "element",
+            "io",
+            "job",
+            "section",
+            "solver",
+        ] {
+            assert_eq!(edge("gui", name, Some("dev")).unwrap(), 1);
+            assert!(edge("gui", name, None).is_err());
+            assert!(edge("gui", name, Some("build")).is_err());
+        }
+    }
+
+    #[test]
+    fn app_self_dependency_is_test_only() {
+        assert_eq!(edge("app", "app", Some("dev")).unwrap(), 1);
+        assert!(edge("app", "app", None).is_err());
+    }
+
+    #[test]
+    fn gui_cannot_hide_solver_behind_a_conditional_alias() {
+        let metadata: Metadata = serde_json::from_str(
+            r#"{
+            "packages": [{"name":"sepika-gui","dependencies":[{
+                "name":"sepika-solver","rename":"analysis","kind":null,
+                "optional":true,"target":"cfg(windows)"
+            }]}]
+        }"#,
+        )
+        .unwrap();
+        let error = check(&metadata.packages).unwrap_err();
+        assert!(error.to_string().contains("sepika-gui → sepika-solver"));
+    }
+
+    #[test]
+    fn gui_test_support_is_dev_only_even_for_other_targets() {
+        let mut metadata: Metadata = serde_json::from_str(
+            r#"{
+            "packages": [{"name":"sepika-gui","dependencies":[{
+                "name":"sepika-app","rename":"api","kind":null,
+                "features":["test-support"],"target":"cfg(windows)"
+            }]}]
+        }"#,
+        )
+        .unwrap();
+        let error = check(&metadata.packages).unwrap_err();
+        assert!(error.to_string().contains("sepika-app/test-support"));
+        metadata.packages[0].dependencies[0].kind = Some("dev".to_owned());
+        assert_eq!(check(&metadata.packages).unwrap(), 1);
     }
 
     #[test]
@@ -159,6 +224,7 @@ mod tests {
                 dependencies: vec![Dependency {
                     name: to.to_string(),
                     kind: kind.map(str::to_owned),
+                    features: vec![],
                 }],
             }])
         };
@@ -178,6 +244,7 @@ mod tests {
                 dependencies: vec![Dependency {
                     name: name.clone(),
                     kind: kind.map(str::to_owned),
+                    features: vec![],
                 }],
             },
             Package {
