@@ -97,7 +97,7 @@ pub(crate) fn qd2_terms(
             .load_case(id)
             .ok_or("解析に用いた荷重ケースがありません")?;
         let factor = match case.kind {
-            LoadCaseKind::Dead | LoadCaseKind::Live | LoadCaseKind::Snow => {
+            kind if crate::design_load::is_design_gravity(kind) => {
                 matched.push((id, coefficient));
                 coefficient
             }

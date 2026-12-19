@@ -1223,7 +1223,7 @@ impl App {
                 Ok(row.source),
                 LoadTerm::Long,
             );
-            if row.state != load.state.as_ref().ok().copied() {
+            if row.state != load.state().ok() {
                 return Err("検定対象の荷重状態が一致しません".into());
             }
             if row.checks().is_some() {

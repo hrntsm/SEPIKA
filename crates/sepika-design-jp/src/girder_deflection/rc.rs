@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 
-use crate::design_load::LoadDuration;
+use crate::design_load::{DesignLoad, LoadDuration, MemberDesignLoad};
+use crate::LoadTerm;
 use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::dof::Dof;
 use sepika_core::face_distance::girder_column_faces;
 use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
-use sepika_core::load_combo;
 use sepika_core::model::{
     Constraint, ElementData, ElementKind, EndCondition, FrameSectionUse, Model, PlateAssignment,
 };
@@ -42,20 +42,43 @@ impl RcDeflectionError {
 
 pub(crate) struct RcDeflectionLoads<'a> {
     floor_girders: Result<HashSet<ElemId>, String>,
-    member_loads: Result<StaticMemberLoads<'a>, String>,
+    member_loads: Result<&'a StaticMemberLoads<'a>, String>,
 }
 
 impl<'a> RcDeflectionLoads<'a> {
     pub(crate) fn new(
-        model: &'a Model,
+        model: &Model,
         combination_id: sepika_core::ids::LoadCombinationId,
-        solved_terms: Result<&'a [(LoadCaseId, f64)], &str>,
+        solved_terms: Result<&[(LoadCaseId, f64)], &str>,
+        verified: Option<&MemberDesignLoad<'_>>,
+        beam_loads: &'a Result<StaticMemberLoads<'a>, &'static str>,
     ) -> Self {
+        let member_loads = solved_terms.map_err(str::to_owned).and_then(|terms| {
+            let resolved;
+            let load = match verified {
+                Some(load) if load.combination().is_some_and(|c| c.id == combination_id) => load,
+                _ => {
+                    resolved = MemberDesignLoad::resolve(
+                        model,
+                        Ok(DesignLoad::Combination(combination_id)),
+                        LoadTerm::Long,
+                    );
+                    &resolved
+                }
+            };
+            if load.state()?.duration != LoadDuration::Long {
+                return Err("選択した荷重組合せは長期ではありません".into());
+            }
+            if terms != load.terms() {
+                return Err(
+                    "選択した長期荷重組合せと保存した断面力の荷重ケース・係数が一致しません".into(),
+                );
+            }
+            beam_loads.as_ref().map_err(|&reason| reason.to_owned())
+        });
         Self {
             floor_girders: floor_girders(model),
-            member_loads: solved_terms
-                .map_err(str::to_owned)
-                .and_then(|terms| confirmed_combination_loads(model, combination_id, terms)),
+            member_loads,
         }
     }
 
@@ -150,26 +173,6 @@ fn floor_girders(model: &Model) -> Result<HashSet<ElemId>, String> {
     }
     slab_load::floor_load_receiving_members(model)
         .map_err(|reason| format!("床板または小梁からの荷重伝達先を確認できません。{reason}"))
-}
-
-fn confirmed_combination_loads<'a>(
-    model: &'a Model,
-    combination_id: sepika_core::ids::LoadCombinationId,
-    solved_terms: &'a [(LoadCaseId, f64)],
-) -> Result<StaticMemberLoads<'a>, String> {
-    let combination = load_combo::combination(model, combination_id)?;
-    let terms = load_combo::effective_combination_terms(combination, &model.load_cases)?;
-    if crate::design_load::effective_design_state(&terms, &model.load_cases)?.duration
-        != LoadDuration::Long
-    {
-        return Err("選択した荷重組合せは長期ではありません".into());
-    }
-    if solved_terms != terms.as_slice() {
-        return Err(
-            "選択した長期荷重組合せと保存した断面力の荷重ケース・係数が一致しません".into(),
-        );
-    }
-    StaticMemberLoads::from_terms(model, Some(solved_terms)).map_err(str::to_owned)
 }
 
 #[derive(Clone, Copy)]

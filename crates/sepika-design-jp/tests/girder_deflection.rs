@@ -503,6 +503,34 @@ fn rc_girder_reports_deflection_unavailable_for_unconfirmed_slab_width_or_materi
 }
 
 #[test]
+fn verified_rc_deflection_rejects_the_same_combination_id_on_a_different_model() {
+    use sepika_design_jp::design_load::{DesignLoad, MemberDesignLoad};
+    let model = floor_girder(girder(false, false, 0.0, 0.0));
+    let solved = linear_static_once(&model, LoadCaseId(0)).unwrap();
+    let load = MemberDesignLoad::resolve(
+        &model,
+        Ok(DesignLoad::Combination(model.combinations[0].id)),
+        LoadTerm::Short,
+    );
+    let check = |input: &Model| {
+        sepika_design_jp::run_member_design_checks_from_saved_response(
+            input,
+            &solved.member_forces,
+            &solved.panel_moments,
+            &MemberDesignCheckOptions::verified(&load),
+        )
+    };
+    assert_abs_diff_eq!(
+        beam_deflection(&check(&model).unwrap()).unwrap().ratio,
+        1.416219310653579 / 3.0,
+        epsilon = 1e-10
+    );
+    let mut changed = model.clone();
+    changed.combinations[0].terms[1].1 = 0.;
+    assert!(check(&changed).is_err_and(|reason| reason.contains("照合したモデル")));
+}
+
+#[test]
 fn rc_deflection_requires_a_saved_long_combination_and_retains_independent_strength() {
     let model = floor_girder(girder(false, false, 0.0, 0.0));
     let single = analyze(&model, LoadTerm::Long, Some(&TERMS));

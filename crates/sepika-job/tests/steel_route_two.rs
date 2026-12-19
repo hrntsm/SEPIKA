@@ -5,6 +5,8 @@ use sepika_core::model::{
     LoadCombination, LocalAxis, Material, MaterialCategory, Model, NodalLoad, Node, Story,
 };
 use sepika_core::section_shape::SectionShape;
+use sepika_design_jp::design_load::{DesignLoad, MemberDesignLoad};
+use sepika_design_jp::LoadTerm;
 use sepika_element::frame::beam::MemberForces;
 fn steel_route_two_demand(
     model: &Model,
@@ -15,13 +17,17 @@ fn steel_route_two_demand(
     let batch = sepika_job::static_analysis::CombinationJob::new(&model, 0)?.run()?;
     let response = combined(&batch);
     let source = |id| batch.cases.iter().find(|row| row.0 == id).map(|(_, r)| r);
+    let load = MemberDesignLoad::resolve(
+        &model,
+        Ok(DesignLoad::Combination(combo.id)),
+        LoadTerm::Short,
+    );
     let gravity = sepika_solver::statics::linear::complete_design_gravity_forces(
-        &sepika_design_jp::design_load::design_gravity_terms(&model, &combo.terms),
+        &sepika_design_jp::design_load::design_gravity_terms(&model, load.terms()),
         |id| source(id).map(|r| r.member_forces.as_slice()),
     )?;
     sepika_job::steel_route_two::steel_route_two_demand(
-        &model,
-        &sepika_core::load_combo::effective_combination_terms(combo, &model.load_cases)?,
+        &load,
         &response.member_forces,
         &gravity,
         source,
@@ -163,6 +169,26 @@ fn combination(model: &Model, sign: f64) -> LoadCombination {
 
 fn axial(rows: &[(ElemId, MemberForces)], id: u32) -> f64 {
     rows.iter().find(|row| row.0 == ElemId(id)).unwrap().1.at[0].1[0]
+}
+
+#[test]
+fn route_two_rejects_a_single_earthquake_and_a_nonstandard_axis() {
+    use sepika_design_jp::steel_route_two::route_two_cases;
+    let mut model = braced_upper_story();
+    let load = MemberDesignLoad::resolve(
+        &model,
+        Ok(DesignLoad::Case(model.load_cases[3].id)),
+        LoadTerm::Short,
+    );
+    assert!(route_two_cases(&load).is_err_and(|reason| reason.contains("地震組合せ")));
+    model.load_cases[3].name = "手入力".into();
+    model.combinations = vec![combination(&model, 1.0)];
+    let load = MemberDesignLoad::resolve(
+        &model,
+        Ok(DesignLoad::Combination(model.combinations[0].id)),
+        LoadTerm::Short,
+    );
+    assert!(route_two_cases(&load).is_err_and(|reason| reason.contains("自動生成")));
 }
 
 #[test]

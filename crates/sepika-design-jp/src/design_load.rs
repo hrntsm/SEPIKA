@@ -5,7 +5,7 @@ mod combination;
 mod standard;
 pub use combination::*;
 use sepika_core::load_combo::effective_combination_terms;
-use sepika_core::model::Model;
+use sepika_core::model::{LoadCaseKind, LoadCombination, Model};
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::analysis::SeismicDir;
 use sepika_solver::statics::linear::StaticOnce;
@@ -69,22 +69,36 @@ fn index_member_rows(
 }
 
 /// 同じ検定対象から特定した荷重状態と有効荷重項。
-pub struct MemberDesignLoad {
-    pub state: Result<DesignLoadState, String>,
-    pub selected_combo_id: Option<sepika_core::ids::LoadCombinationId>,
-    pub terms: Option<Vec<(LoadCaseId, f64)>>,
+#[derive(Debug)]
+pub struct MemberDesignLoad<'a> {
+    model: &'a Model,
+    combination: Option<&'a LoadCombination>,
+    state: Result<DesignLoadState, String>,
+    pub(crate) terms: Option<Vec<(LoadCaseId, f64)>>,
     pub term: LoadTerm,
 }
 
-impl MemberDesignLoad {
+impl<'a> MemberDesignLoad<'a> {
+    pub fn model(&self) -> &'a Model {
+        self.model
+    }
+
+    pub fn combination(&self) -> Option<&'a LoadCombination> {
+        self.combination
+    }
+
+    pub fn state(&self) -> Result<DesignLoadState, &str> {
+        self.state.as_ref().copied().map_err(String::as_str)
+    }
+
     pub fn terms(&self) -> &[(LoadCaseId, f64)] {
         self.terms.as_deref().unwrap_or_default()
     }
 
     /// 継続時間が未判定なら指定した期間を維持し、未判定理由を検定に引き継ぐ。
-    pub fn resolve(model: &Model, load: Result<DesignLoad, String>, fallback: LoadTerm) -> Self {
+    pub fn resolve(model: &'a Model, load: Result<DesignLoad, String>, fallback: LoadTerm) -> Self {
         let mut terms = None;
-        let mut selected_combo_id = None;
+        let mut combination = None;
         let state = load.and_then(|load| {
             let id = match load {
                 DesignLoad::Case(id) => id,
@@ -98,7 +112,7 @@ impl MemberDesignLoad {
                 }
                 DesignLoad::Combination(id) => {
                     let combo = sepika_core::load_combo::combination(model, id)?;
-                    selected_combo_id = Some(id);
+                    combination = Some(combo);
                     let name = &combo.name;
                     let effective = effective_combination_terms(combo, &model.load_cases)
                         .map_err(|reason| format!("荷重組合せ「{name}」: {reason}"))?;
@@ -116,12 +130,20 @@ impl MemberDesignLoad {
             Err(_) => fallback,
         };
         Self {
+            model,
             state,
-            selected_combo_id,
+            combination,
             terms,
             term,
         }
     }
+}
+
+pub(crate) fn is_design_gravity(kind: LoadCaseKind) -> bool {
+    matches!(
+        kind,
+        LoadCaseKind::Dead | LoadCaseKind::Live | LoadCaseKind::Snow
+    )
 }
 
 /// 選択組合せの有効係数から非ゼロのG/P/S項を返す。地震・風は対象外。
@@ -131,15 +153,10 @@ pub fn design_gravity_terms(model: &Model, terms: &[(LoadCaseId, f64)]) -> Vec<(
         .copied()
         .filter(|(id, factor)| {
             *factor != 0.0
-                && model.load_cases.iter().any(|c| {
-                    c.id == *id
-                        && matches!(
-                            c.kind,
-                            sepika_core::model::LoadCaseKind::Dead
-                                | sepika_core::model::LoadCaseKind::Live
-                                | sepika_core::model::LoadCaseKind::Snow
-                        )
-                })
+                && model
+                    .load_cases
+                    .iter()
+                    .any(|c| c.id == *id && is_design_gravity(c.kind))
         })
         .collect()
 }
@@ -206,7 +223,8 @@ impl GravityRequirements {
         }
     }
 
-    pub fn for_load(&self, design_model: &Model, load: &MemberDesignLoad) -> DesignRequirements {
+    pub fn for_load(&self, load: &MemberDesignLoad<'_>) -> DesignRequirements {
+        let design_model = load.model;
         let state = &load.state;
         let load_terms = load.terms.as_deref();
         let mut load_error = state.as_ref().err().cloned();
