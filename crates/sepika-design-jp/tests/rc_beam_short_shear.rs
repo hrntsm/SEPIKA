@@ -1,3 +1,4 @@
+use sepika_design_jp::design_load::MemberLoadSource;
 use std::collections::HashMap;
 
 use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
@@ -80,7 +81,7 @@ fn average_bond_uses_same_load_shear_to_select_effective_length_and_reports_off_
     let terms = [(DEAD, 1.0)];
     let options = MemberDesignCheckOptions {
         term: LoadTerm::Long,
-        steel_beam_span_load_terms: Some(&terms),
+        load: MemberLoadSource::Response(&terms),
         ..Default::default()
     };
     // FC24の対称断面で中立軸162.807 mm、換算断面二次モーメント3.44314 × 10^9 mm⁴。
@@ -247,7 +248,7 @@ fn damage_control_recovers_the_peak_between_saved_stations_and_both_face_cuts() 
         let options = MemberDesignCheckOptions {
             term: LoadTerm::Short,
             rc_damage_control: true,
-            steel_beam_span_load_terms: Some(&terms),
+            load: MemberLoadSource::Response(&terms),
             ..Default::default()
         };
         let report =
@@ -330,7 +331,7 @@ fn equal_absolute_moment_uses_the_critical_tension_depth_at_every_design_section
     let options = MemberDesignCheckOptions {
         term: LoadTerm::Short,
         rc_damage_control: true,
-        steel_beam_span_load_terms: Some(&terms),
+        load: MemberLoadSource::Response(&terms),
         ..Default::default()
     };
     let checks = run_member_design_checks_from_saved_response(&model, &response, &[], &options)
@@ -428,7 +429,7 @@ fn each_seismic_state_keeps_its_direction_and_adopts_qd_at_the_design_section() 
                 long_member_forces: Some(&gravity.result().member_forces),
                 gravity_load_terms: Some(&gravity_terms),
                 q_simple_by_elem: Some(&q0),
-                steel_beam_span_load_terms: Some(response.effective_terms()),
+                load: MemberLoadSource::Response(response.effective_terms()),
                 ..Default::default()
             };
             let report = run_confirmed_static_member_design_checks(&response, &options).unwrap();
@@ -655,9 +656,7 @@ fn an_unverified_slab_holds_qd1_dependent_bond_and_preserves_independent_checks(
                 qd_method,
                 long_member_forces: Some(&gravity),
                 gravity_load_terms: Some(&[(DEAD, 1.0)]),
-                load_terms: Some(&selected_terms),
-                steel_beam_span_load_terms: Some(&selected_terms),
-                saved_steel_beam_load_terms: Some(&selected_terms),
+                load: MemberLoadSource::Saved(&selected_terms),
                 ..Default::default()
             },
         )
@@ -742,7 +741,7 @@ fn equal_design_shear_uses_the_lower_allowable_capacity() {
                 long_member_forces: Some(&gravity),
                 gravity_load_terms: Some(&gravity_terms),
                 q_simple_by_elem: Some(&q0),
-                steel_beam_span_load_terms: Some(&terms),
+                load: MemberLoadSource::Response(&terms),
                 ..Default::default()
             },
         )

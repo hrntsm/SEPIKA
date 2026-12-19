@@ -1,6 +1,7 @@
 use sepika_core::ids::ElemId;
 use sepika_core::model::MaterialCategory;
 use sepika_core::section_shape::SectionShape;
+use sepika_design_jp::design_load::MemberLoadSource;
 use sepika_design_jp::{
     run_member_design_checks, CheckComponent, LoadTerm, MemberDesignCheckOptions, QdMethod,
     SeismicQd,
@@ -648,20 +649,18 @@ fn short_bending_at_slab_beam_ends_requires_confirmed_load_provenance() {
             assert!(bending_at_end.detail.contains("T形断面"));
             assert!(bending_at_end.ratio < 1.0);
         }
-        for (recorded_terms, matching_forces_terms) in [
-            (None, None),
-            (Some(terms.as_slice()), None),
-            (None, Some(terms.as_slice())),
-            (Some(terms.as_slice()), Some(terms.as_slice())),
+        for load in [
+            MemberLoadSource::Selected(&terms),
+            MemberLoadSource::RecordedSteelBeam(&terms),
+            MemberLoadSource::Response(&terms),
+            MemberLoadSource::Saved(&terms),
         ] {
             let saved = run_member_design_checks_from_saved_response(
                 &model,
                 &solved.result().member_forces,
                 &[],
                 &MemberDesignCheckOptions {
-                    load_terms: Some(&terms),
-                    saved_steel_beam_load_terms: recorded_terms,
-                    steel_beam_span_load_terms: matching_forces_terms,
+                    load,
                     ..options.clone()
                 },
             )
@@ -670,7 +669,7 @@ fn short_bending_at_slab_beam_ends_requires_confirmed_load_provenance() {
                 .member_checks
                 .iter()
                 .filter(|(elem, xi, _)| *elem == ElemId(0) && (*xi - end).abs() < 1e-12);
-            if recorded_terms.is_some() && matching_forces_terms.is_some() {
+            if matches!(load, MemberLoadSource::Saved(_)) {
                 let bending = at_end
                     .find_map(|(_, _, outcome)| match outcome {
                         CheckOutcome::Checked(result) => result
@@ -1439,7 +1438,7 @@ fn verified_saved_beam_section_only_requires_components_used_by_each_check() {
     let terms = [(sepika_core::ids::LoadCaseId(0), 1.0)];
     let options = MemberDesignCheckOptions {
         term: LoadTerm::Short,
-        steel_beam_span_load_terms: Some(&terms),
+        load: MemberLoadSource::Response(&terms),
         ..Default::default()
     };
     let run = |forces| {

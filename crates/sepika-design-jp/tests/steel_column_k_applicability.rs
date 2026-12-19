@@ -1,3 +1,4 @@
+use sepika_design_jp::design_load::MemberLoadSource;
 use sepika_design_jp::{run_member_design_checks, CheckOutcome, MemberDesignCheckOptions};
 #[path = "fixtures/steel_column_k_model.rs"]
 mod input;
@@ -30,7 +31,7 @@ fn column_fills_each_missing_buckling_length_for_compression() {
             &solved.member_forces,
             &solved.panel_moments,
             &MemberDesignCheckOptions {
-                steel_beam_span_load_terms: Some(&[(model.load_cases[0].id, 1.0)]),
+                load: MemberLoadSource::Response(&[(model.load_cases[0].id, 1.0)]),
                 ..Default::default()
             },
         )
@@ -73,7 +74,7 @@ fn column_invalid_direct_axis_never_falls_back() {
                 &solved.member_forces,
                 &solved.panel_moments,
                 &MemberDesignCheckOptions {
-                    steel_beam_span_load_terms: Some(&[(model.load_cases[0].id, 1.0)]),
+                    load: MemberLoadSource::Response(&[(model.load_cases[0].id, 1.0)]),
                     ..Default::default()
                 },
             )
@@ -123,7 +124,7 @@ fn column_default_direct_and_invalid_lengths_use_identical_face_positions() {
             &solved.member_forces,
             &solved.panel_moments,
             &MemberDesignCheckOptions {
-                steel_beam_span_load_terms: Some(&[(model.load_cases[0].id, 1.0)]),
+                load: MemberLoadSource::Response(&[(model.load_cases[0].id, 1.0)]),
                 ..Default::default()
             },
         )

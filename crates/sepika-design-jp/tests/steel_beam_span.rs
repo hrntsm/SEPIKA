@@ -1,3 +1,4 @@
+use sepika_design_jp::design_load::MemberLoadSource;
 #[path = "fixtures/steel_h_column_combined_model.rs"]
 mod combined_column;
 
@@ -37,7 +38,7 @@ fn check_member(
         solved,
         &MemberDesignCheckOptions {
             term,
-            steel_beam_span_load_terms: terms,
+            load: terms.map_or(MemberLoadSource::Unknown, MemberLoadSource::Response),
             ..Default::default()
         },
         member,
@@ -179,7 +180,7 @@ fn confirmed_static_check_keeps_its_own_nodal_case_and_effective_combination() {
             solved,
             &MemberDesignCheckOptions {
                 term: LoadTerm::Long,
-                steel_beam_span_load_terms: Some(&[(input::UNLOADED, 1.0)]),
+                load: MemberLoadSource::Response(&[(input::UNLOADED, 1.0)]),
                 ..Default::default()
             },
         )
@@ -439,7 +440,7 @@ fn uniform_load_checks_both_intervals_at_the_zero_shear_brace() {
             &[],
             &MemberDesignCheckOptions {
                 term: LoadTerm::Long,
-                steel_beam_span_load_terms: Some(&terms),
+                load: MemberLoadSource::Response(&terms),
                 ..Default::default()
             },
         )

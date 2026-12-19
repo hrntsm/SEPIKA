@@ -68,6 +68,40 @@ fn index_member_rows(
     rows
 }
 
+/// 部材検定の荷重項と照合範囲。保存入力だけではRC梁の断面力との一致を保証しない。
+#[derive(Clone, Copy, Debug, Default)]
+pub enum MemberLoadSource<'a> {
+    #[default]
+    Unknown,
+    /// 選択した荷重項。断面力との一致は未確認。
+    Selected(&'a [(LoadCaseId, f64)]),
+    /// 解析断面力と一致した荷重項。保存入力は未確認。
+    Response(&'a [(LoadCaseId, f64)]),
+    /// 鋼梁だけで保存断面力と生成入力を照合済み。
+    RecordedSteelBeam(&'a [(LoadCaseId, f64)]),
+    /// 断面力と生成入力の両方を照合済み。荷重状態は別途判定する。
+    Saved(&'a [(LoadCaseId, f64)]),
+    /// 構成ケースの保存応答・実効係数を照合した荷重状態。
+    Verified(&'a MemberDesignLoad<'a>),
+}
+
+impl<'a> MemberLoadSource<'a> {
+    pub(crate) fn response_terms(self) -> Option<&'a [(LoadCaseId, f64)]> {
+        match self {
+            Self::Verified(load) => load.terms.as_deref(),
+            Self::Response(terms) | Self::Saved(terms) => Some(terms),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn selected_terms(self) -> Option<&'a [(LoadCaseId, f64)]> {
+        match self {
+            Self::Selected(terms) => Some(terms),
+            _ => self.response_terms(),
+        }
+    }
+}
+
 /// 同じ検定対象から特定した荷重状態と有効荷重項。
 #[derive(Debug)]
 pub struct MemberDesignLoad<'a> {

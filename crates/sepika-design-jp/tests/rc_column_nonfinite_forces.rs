@@ -1,6 +1,7 @@
 use sepika_core::ids::ElemId;
 use sepika_core::model::Model;
 use sepika_core::section_shape::{RebarSize, SectionShape};
+use sepika_design_jp::design_load::MemberLoadSource;
 use sepika_design_jp::{
     run_member_design_checks_from_saved_response, CheckKind, CheckOutcome, DesignCheck, DesignCtx,
     LoadTerm, MemberDesignCheckOptions, MemberForcesAt, MemberKind, QdMethod, RcDesign, SeismicQd,
@@ -419,20 +420,36 @@ fn confirmed_seismic_column_qd2_holds_without_gravity_reference() {
         assert!(!rows.iter().any(|(_, _, outcome)| matches!(outcome,
             CheckOutcome::Checked(result) if result.components.iter().any(|part| part.kind == CheckKind::Shear))), "{rows:?}");
     };
-    check(options, "同位置の重力参照内力");
+    check(options.clone(), "同位置の重力参照内力");
     check(with_gravity.clone(), "重力参照の荷重項が未確認");
 
-    let rows = check_column(
-        &model,
-        solved.result().member_forces[0].1.at.clone(),
-        MemberDesignCheckOptions {
-            load_terms: Some(solved.effective_terms()),
-            gravity_load_terms: Some(&[(LoadCaseId(0), 1.0)]),
-            ..with_gravity
-        },
-    );
-    assert!(rows.iter().any(|(_, pos, outcome)| *pos == 0.5 && matches!(outcome,
-        CheckOutcome::Skipped { reason } if reason.contains("地震組合せの解析に用いた荷重項が未確認"))), "{rows:?}");
+    for load in [
+        MemberLoadSource::Selected(solved.effective_terms()),
+        MemberLoadSource::RecordedSteelBeam(solved.effective_terms()),
+    ] {
+        for (input, expected) in [
+            (&options, "同位置の重力参照内力"),
+            (&with_gravity, "地震組合せの解析に用いた荷重項が未確認"),
+        ] {
+            let rows = check_column(
+                &model,
+                solved.result().member_forces[0].1.at.clone(),
+                MemberDesignCheckOptions {
+                    load,
+                    gravity_load_terms: Some(&[(LoadCaseId(0), 1.0)]),
+                    ..input.clone()
+                },
+            );
+            assert!(
+                rows.iter().any(|(_, pos, outcome)| *pos == 0.5
+                    && matches!(outcome,
+                CheckOutcome::Skipped { reason } if reason.contains(expected))),
+                "{rows:?}"
+            );
+            assert!(!rows.iter().any(|(_, _, outcome)| matches!(outcome,
+                CheckOutcome::Checked(result) if result.components.iter().any(|part| part.kind == CheckKind::Shear))), "{rows:?}");
+        }
+    }
 }
 
 #[test]
@@ -479,7 +496,7 @@ fn qd2_holds_when_rounding_changes_the_gravity_cut_side() {
             qd_method: QdMethod::Qd2,
             long_member_forces: Some(&gravity),
             gravity_load_terms: Some(&[(LoadCaseId(0), 1.0)]),
-            steel_beam_span_load_terms: Some(&[(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)]),
+            load: MemberLoadSource::Response(&[(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)]),
             ..Default::default()
         },
     );
@@ -518,7 +535,7 @@ fn qd2_checks_both_gravity_sides_even_when_the_combined_jump_cancels() {
             at: vec![(0.5, [0.0, 50_000.0, 0.0, 0.0, 0.0, 0.0])],
         },
     )];
-    let check = |terms| {
+    let check = |terms: Option<&[(LoadCaseId, f64)]>| {
         check_column(
             &model,
             vec![(0.5, [0.0, 50_000.0, 0.0, 0.0, 0.0, 0.0])],
@@ -527,7 +544,7 @@ fn qd2_checks_both_gravity_sides_even_when_the_combined_jump_cancels() {
                 qd_method: QdMethod::Qd2,
                 long_member_forces: Some(&gravity),
                 gravity_load_terms: Some(&[(LoadCaseId(0), 1.0)]),
-                steel_beam_span_load_terms: terms,
+                load: terms.map_or(MemberLoadSource::Unknown, MemberLoadSource::Response),
                 ..Default::default()
             },
         )

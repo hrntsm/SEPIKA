@@ -1,3 +1,4 @@
+use sepika_design_jp::design_load::MemberLoadSource;
 #[path = "fixtures/steel_h_column_combined_model.rs"]
 mod combined_column;
 #[path = "fixtures/steel_column_span_model.rs"]
@@ -25,7 +26,7 @@ fn rows(
         &[],
         &MemberDesignCheckOptions {
             term: LoadTerm::Short,
-            steel_beam_span_load_terms: terms,
+            load: terms.map_or(MemberLoadSource::Unknown, MemberLoadSource::Response),
             ..Default::default()
         },
     )
@@ -508,7 +509,7 @@ fn an_i_end_point_load_checks_the_inside_without_changing_the_adjacent_column() 
             &[],
             &MemberDesignCheckOptions {
                 term: LoadTerm::Short,
-                steel_beam_span_load_terms: Some(&[(input::CASE, 1.0)]),
+                load: MemberLoadSource::Response(&[(input::CASE, 1.0)]),
                 ..Default::default()
             },
         )
