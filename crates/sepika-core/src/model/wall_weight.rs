@@ -265,8 +265,13 @@ impl Model {
             let length = dx.hypot(dz);
             let inside = [-dz * sign / length, dx * sign / length];
             let direction = [axis[0] * inside[0], axis[1] * inside[0], inside[1]];
-            let [i_mm, j_mm] =
-                crate::face_distance::wall_support_faces_mm(self, e.support, direction)?;
+            let [i_mm, j_mm] = crate::face_distance::wall_support_faces_mm(
+                self, e.support, direction,
+            )
+            .map_err(|reason| match e.support {
+                SupportMemberId::Primary(id) => format!("壁支持部材 ID {}: {reason}", id.0),
+                SupportMemberId::Secondary(id) => format!("壁支持二次部材 ID {}: {reason}", id.0),
+            })?;
             let [start_mm, end_mm] = e.span.map(|t| i_mm + t * (j_mm - i_mm));
             if !start_mm.is_finite() || !end_mm.is_finite() {
                 return Err("周辺支持材フェース距離が不正です".into());
