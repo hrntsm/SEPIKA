@@ -102,7 +102,10 @@ fn linear_solvers_accept_wall_girder_offsets_and_diagnose_oblique_section_axes()
         model.elements[2].local_axis.ref_vector = ref_vector;
         model.elements[2].end_offsets_mm = offsets;
         for result in [
-            linear_static_once(&model, LoadCaseId(0)).map(|_| ()),
+            linear_static_once(&model, LoadCaseId(0)).map(|result| {
+                // 上梁の両端は同一並進で、偏心があっても壁だけが水平力を負担する。
+                check_displacements(&result, Dof::Ux, 0.037_578_397_335_372_87);
+            }),
             solve_eigen(&model, &dofmap, &reducer, 1).map(|_| ()),
             linear_time_history_analysis(
                 &model, &dofmap, &reducer, &wave, &newmark, &damping, &initial, &initial, None,
@@ -121,6 +124,47 @@ fn linear_solvers_accept_wall_girder_offsets_and_diagnose_oblique_section_axes()
                 result.unwrap();
             }
         }
+    }
+}
+
+#[test]
+fn wall_weight_clips_the_assigned_area_by_the_two_girder_faces() {
+    let mut model = with_physical_wall_plate(fixture(ElementKind::Beam, Dof::Ux, 100_000.0));
+    // 内法幅3600。3例目は左上の底辺1800・高さ180の三角形だけを控除する。
+    for (offsets_mm, area_mm2, center_x_mm) in [
+        (
+            [[1500., -400., 1000.], [1500., 400., 1600.]],
+            10_080_000.,
+            2000.,
+        ),
+        (
+            [[0., 0., -100.], [0., 0., 100.]],
+            9_360_000.,
+            2_020.769_230_769,
+        ),
+        (
+            [[0., 0., 0.], [0., 0., 400.]],
+            9_918_000.,
+            2_019.600_725_953,
+        ),
+    ] {
+        model.elements[2].end_offsets_mm = offsets_mm;
+        let weight = model.wall_weight(&model.wall_plates[0]).unwrap();
+        close(weight.net_area_mm2, area_mm2, 1e-6);
+        let band = weight.story_band(0., 3000.).unwrap();
+        close(band.center_xy_mm[0], center_x_mm, 1e-6);
+    }
+}
+
+#[test]
+fn invalid_generated_wall_weight_reports_the_plate_instead_of_losing_wall_stiffness() {
+    let mut model = with_physical_wall_plate(fixture(ElementKind::Beam, Dof::Ux, 100_000.0));
+    model.wall_plates[0].opening_weight = -1.0;
+    let error = linear_static_once(&model, LoadCaseId(0))
+        .unwrap_err()
+        .to_string();
+    for name in ["壁 ID 4", "壁版 0", "開口部重量"] {
+        assert!(error.contains(name), "{error}");
     }
 }
 

@@ -36,6 +36,19 @@ pub fn ensure_wall_side_column_analysis(
         && model.mass_method != sepika_core::model::MassMethod::LumpedOnly;
     let mut columns = Vec::new();
     for data in &model.elements {
+        if data.kind == ElementKind::Wall {
+            if let Some(&id) = model.generated_wall_origins.get(&data.id) {
+                let plate = model.wall_plate(id).ok_or_else(|| {
+                    format!(
+                        "{analysis}: 壁 ID {} の生成元の壁版 {} がありません",
+                        data.id.0, id.0
+                    )
+                })?;
+                model.wall_weight(plate).map_err(|reason| {
+                    format!("{analysis}: 壁 ID {} の壁自重: {reason}", data.id.0)
+                })?;
+            }
+        }
         let normal = wall_side_column_normal_with_index(data, model, kind, &index)
             .map_err(|issue| issue.replace(&format!("{label}:"), &format!("{analysis}:")))?;
         if let Some(normal) =

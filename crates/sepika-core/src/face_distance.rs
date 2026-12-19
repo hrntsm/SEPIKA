@@ -625,10 +625,28 @@ pub fn wall_support_face(
     support: SupportMemberId,
     direction: [f64; 3],
 ) -> Result<f64, String> {
+    let [i_mm, j_mm] = wall_support_faces_mm(model, support, direction)?;
+    if let SupportMemberId::Primary(id) = support {
+        if (i_mm - j_mm).abs() > 1e-6 {
+            return Err(format!(
+                "壁支持材 ID {} の両端で壁内の偏心量が異なり、単一の接合面を定められません",
+                id.0
+            ));
+        }
+    }
+    Ok(i_mm)
+}
+
+/// 壁の境界軸から見た支持材i端・j端のフェース位置 [mm]。壁内向きが正。
+pub(crate) fn wall_support_faces_mm(
+    model: &Model,
+    support: SupportMemberId,
+    direction: [f64; 3],
+) -> Result<[f64; 2], String> {
     let (a, b) = model
         .support_member_axis(support)
         .ok_or("壁支持材の材軸が未設定です")?;
-    let (section, reference) = match support {
+    let (section, reference, offsets_mm) = match support {
         SupportMemberId::Primary(id) => {
             let e = model.element(id).ok_or("壁支持材が存在しません")?;
             if e.end_offsets_mm != [[0.0; 3]; 2]
@@ -646,6 +664,7 @@ pub fn wall_support_face(
                     .element_section(e)
                     .ok_or("壁支持材の断面が未設定です")?,
                 e.local_axis.ref_vector,
+                e.end_offsets_mm,
             )
         }
         SupportMemberId::Secondary(id) => {
@@ -677,31 +696,18 @@ pub fn wall_support_face(
             } else {
                 [1.0, 0.0, 0.0]
             };
-            (section, reference)
+            (section, reference, [[0.; 3]; 2])
         }
     };
     if section.width == 0.0 && section.depth == 0.0 {
-        return Ok(0.0);
+        return Ok([0.; 2]);
     }
     let face_mm = section_face(section, axis_direction(a, b)?, reference, direction)?;
-    let shift_mm = match support {
-        SupportMemberId::Primary(id) => {
-            let [i, j] = model
-                .element(id)
-                .ok_or("壁支持材が存在しません")?
-                .end_offsets_mm;
-            let shift = crate::geom::vec3::dot(i, direction);
-            if (shift - crate::geom::vec3::dot(j, direction)).abs() > 1e-6 {
-                return Err(format!(
-                    "壁支持材 ID {} の両端で壁内の偏心量が異なり、単一の接合面を定められません",
-                    id.0
-                ));
-            }
-            shift
-        }
-        SupportMemberId::Secondary(_) => 0.,
-    };
-    Ok(face_mm + shift_mm)
+    let faces_mm = offsets_mm.map(|offset| face_mm + vec3::dot(offset, direction));
+    if !faces_mm.iter().all(|x| x.is_finite()) {
+        return Err("壁支持材のフェース位置が非有限です".into());
+    }
+    Ok(faces_mm)
 }
 
 #[cfg(test)]
