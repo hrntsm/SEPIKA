@@ -1460,6 +1460,7 @@ fn design_check_covers_every_member() {
         .count();
     assert_eq!(ordinary_steel_columns, 40);
     let mut steel_column_positions = 0usize;
+    let mut steel_column_bases = 0usize;
     let mut steel_unavailable_shear_positions = 0usize;
     let mut rc_zero_torsion_positions = 0usize;
     let mut slab_girder_positions = 0usize;
@@ -1536,7 +1537,14 @@ fn design_check_covers_every_member() {
                     1.0 - elem.rigid_zone.face_j.unwrap() / length_mm,
                 ];
                 assert!(expected_faces.iter().any(|face| (xi - face).abs() < 1e-9));
-                assert!(xi > 0.0 && xi < 1.0);
+                // 基礎梁はせい1800 mm、下向き偏心900 mmで、天端が柱脚節点に一致する。
+                let base = app.core.model.node(elem.nodes[0]).unwrap().coord[2] == 200.0;
+                if base && xi == expected_faces[0] {
+                    assert_eq!(xi, 0.0, "基礎梁天端の柱脚 {:?}", mc.elem);
+                    steel_column_bases += 1;
+                } else {
+                    assert!(xi > 0.0 && xi < 1.0, "鋼柱 {:?} の検定位置 {xi}", mc.elem);
+                }
                 steel_column_positions += 1;
             }
             let outcomes: Vec<_> =
@@ -1770,6 +1778,7 @@ fn design_check_covers_every_member() {
         .count();
     println!("未算定のうち保存Qyに反転あり={observed_reversals}, 各梁の保存Qy最小・最大[N]={unverified_h_girder_shears:?}");
     assert_eq!(steel_column_positions, 120, "通常S柱40本・各3位置");
+    assert_eq!(steel_column_bases, 12, "基礎梁天端の柱脚");
     assert!(steel_unavailable_shear_positions > 0);
     assert!(
         rc_zero_torsion_positions > 0,
