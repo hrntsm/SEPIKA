@@ -119,7 +119,7 @@ use crate::{
     CheckComponent, CheckOutcome, CheckRatioFilter,
 };
 use sepika_core::ids::WallPlateId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CheckTarget {
@@ -202,7 +202,6 @@ pub struct Envelope<'a> {
     pub overall: Maximum<'a>,
     pub targets: BTreeMap<CheckTarget, Maximum<'a>>,
     pub positions: BTreeMap<ElemId, BTreeMap<u64, Maximum<'a>>>,
-    pub slenderness_unchecked: std::collections::HashSet<ElemId>,
     pub failed: usize,
     pub included: usize,
 }
@@ -323,6 +322,7 @@ fn aggregate<'a, const DETAILS: bool>(
     mut visit: impl FnMut(Maximum<'a>),
 ) -> Envelope<'a> {
     let mut result = Envelope::default();
+    let mut member_reviews = HashSet::new();
     for (i, row) in rows.iter().enumerate() {
         if batch && !scope.includes(row) {
             visit(Maximum::default());
@@ -337,7 +337,7 @@ fn aggregate<'a, const DETAILS: bool>(
             }
         }
         if let Some(frame) = row.checks() {
-            result.include_frame::<DETAILS>(batch.then_some(i), frame, filter);
+            result.include_frame::<DETAILS>(batch.then_some(i), frame, filter, &mut member_reviews);
         }
         let maximum = std::mem::replace(&mut result.overall, previous);
         visit(maximum);
@@ -353,7 +353,7 @@ fn aggregate<'a, const DETAILS: bool>(
             item.incomplete = true;
         }
     }
-    result
+    result.finish(member_reviews)
 }
 
 impl<'a> Envelope<'a> {
@@ -373,8 +373,20 @@ impl<'a> Envelope<'a> {
 
     pub fn for_frame(frame: &'a FrameChecks, filter: CheckRatioFilter) -> Self {
         let mut result = Self::default();
-        result.include_frame::<true>(None, frame, filter);
-        result
+        let mut member_reviews = HashSet::new();
+        result.include_frame::<true>(None, frame, filter, &mut member_reviews);
+        result.finish(member_reviews)
+    }
+
+    fn finish(mut self, member_reviews: HashSet<ElemId>) -> Self {
+        for id in member_reviews {
+            if let Some(positions) = self.positions.get_mut(&id) {
+                for maximum in positions.values_mut() {
+                    maximum.incomplete = true;
+                }
+            }
+        }
+        self
     }
 
     fn include_frame<const DETAILS: bool>(
@@ -382,18 +394,20 @@ impl<'a> Envelope<'a> {
         index: Option<usize>,
         frame: &'a FrameChecks,
         filter: CheckRatioFilter,
+        member_reviews: &mut HashSet<ElemId>,
     ) {
         for m in &frame.member_checks {
             let target = CheckTarget::Member(m.elem);
             if m.positions.is_empty() {
                 if DETAILS {
+                    member_reviews.insert(m.elem);
                     self.targets.entry(target).or_default().incomplete = true;
                 }
                 self.overall.incomplete = true;
             }
             for p in &m.positions {
                 if DETAILS && p.outcome.rc_column_slenderness_reason().is_some() {
-                    self.slenderness_unchecked.insert(m.elem);
+                    member_reviews.insert(m.elem);
                 }
                 self.add::<DETAILS>(index, target, Some(p), &p.outcome, filter);
             }
@@ -430,11 +444,7 @@ impl<'a> Envelope<'a> {
             .get(&id)
             .into_iter()
             .flatten()
-            .filter_map(move |(&bits, max)| {
-                let (ratio, ok) = max.displayed()?;
-                (!ok || !self.slenderness_unchecked.contains(&id))
-                    .then_some((f64::from_bits(bits), ratio))
-            })
+            .filter_map(|(&bits, max)| Some((f64::from_bits(bits), max.displayed()?.0)))
     }
 }
 
@@ -513,7 +523,14 @@ pub fn compare_positions(
                             pos.missing.push((index, None));
                         }
                     }
-                    CheckOutcome::Skipped { reason } => pos.missing.push((index, Some(reason))),
+                    CheckOutcome::Skipped { reason } => {
+                        let missing = if p.outcome.rc_column_slenderness_reason().is_some() {
+                            &mut incomplete
+                        } else {
+                            &mut pos.missing
+                        };
+                        missing.push((index, Some(reason)));
+                    }
                 }
             }
         }

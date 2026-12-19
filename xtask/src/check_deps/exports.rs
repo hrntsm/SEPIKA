@@ -186,13 +186,7 @@ fn allowed_export(module: &str, name: &str) -> bool {
                 | "zone_source_label"
         ),
         "rc_joint_ds" => name == "point_label",
-        "result_validity" => matches!(
-            name,
-            "displayed_wall_checks"
-                | "displayed_wall_summary"
-                | "rc_beam_confirmations"
-                | "rc_bond"
-        ),
+        "result_validity" => matches!(name, "rc_beam_confirmations" | "rc_bond"),
         _ => false,
     }
 }

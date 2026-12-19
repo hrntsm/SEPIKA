@@ -1,7 +1,7 @@
 //! 右ドック インスペクタ。
 
 use super::*;
-use crate::app::references::CheckEvidence;
+use crate::app::references::{position_evidence, CheckEvidence};
 use crate::table_util::fmt_section_prop;
 use sepika_app::units::to_display::{area_cm2, inertia_cm4};
 
@@ -247,9 +247,9 @@ impl App {
                         }
                         let labels =
                             crate::app::CheckPositionLabels::new(&self.session.state().model);
-                        for p in positions.iter().take(8) {
+                        for (p, evidence) in position_evidence(positions).take(8) {
                             let location = labels.display(elem_id, p.xi);
-                            match CheckEvidence::from(&p.outcome) {
+                            match evidence {
                                 CheckEvidence::Complete { ratio, ok, .. } => {
                                     let (color, state) = crate::theme::ratio_status(ratio);
                                     let line = if ok {
@@ -259,7 +259,9 @@ impl App {
                                     };
                                     ui.colored_label(color, line);
                                 }
-                                CheckEvidence::Incomplete { known_ng, .. } => {
+                                CheckEvidence::Incomplete {
+                                    known_ng, reason, ..
+                                } => {
                                     if let Some(ratio) = known_ng {
                                         let (color, _) = crate::theme::ratio_status(ratio);
                                         ui.colored_label(
@@ -271,10 +273,7 @@ impl App {
                                     }
                                     ui.colored_label(
                                         crate::theme::UI_MUTED,
-                                        format!(
-                                            "{location} {}",
-                                            crate::app::INVALID_CHECK_COMPONENTS
-                                        ),
+                                        format!("{location} {reason}"),
                                     );
                                 }
                                 CheckEvidence::Skipped(reason) => {

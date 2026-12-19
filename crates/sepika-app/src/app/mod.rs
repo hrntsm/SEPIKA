@@ -823,9 +823,7 @@ use sepika_core::model::{EX_CASE_NAME, EY_CASE_NAME};
 
 pub mod references;
 pub mod result_validity;
-pub use result_validity::{
-    displayed_wall_checks, displayed_wall_summary, INVALID_CHECK_COMPONENTS,
-};
+pub use result_validity::INVALID_CHECK_COMPONENTS;
 pub use result_validity::{rc_beam_confirmations, rc_bond, HoldingEvaluationInput, ResultInputKey};
 use sepika_job::holding::points::HoldingCapacitySource;
 mod actions;

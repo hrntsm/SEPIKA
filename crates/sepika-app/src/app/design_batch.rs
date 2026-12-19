@@ -328,6 +328,53 @@ mod tests {
     }
 
     #[test]
+    fn missing_middle_check_does_not_withhold_member_ends() {
+        let mut load = row("風", LoadTerm::Short, [0.88, 0.0, 1.13]);
+        let CheckStatus::Checked(frame) = &mut load.status else {
+            unreachable!()
+        };
+        frame.member_checks[0].positions[1].outcome = CheckOutcome::Skipped {
+            reason: "中央の設計応力を確認できません".into(),
+        };
+        let rows = [load];
+        let (env, _) = batch_summary(&rows);
+        let elem = ElemId(1);
+        let comparisons = compare_positions(&rows, elem);
+        assert_eq!(env.position_maximum(elem, 0.5).unwrap().verdict(), "未検定");
+        for (xi, verdict) in [(0.0, "OK"), (1.0, "NG")] {
+            assert_eq!(env.position_maximum(elem, xi).unwrap().verdict(), verdict);
+            let end = &comparisons[&xi.to_bits()];
+            assert!(end.missing.is_empty());
+            assert_eq!(
+                end.components[&CheckKind::Bending].maximum.verdict(),
+                verdict
+            );
+        }
+    }
+
+    #[test]
+    fn empty_member_positions_withhold_all_positions_in_other_combinations() {
+        let mut empty = row("長期", LoadTerm::Long, [0.; 3]);
+        let CheckStatus::Checked(frame) = &mut empty.status else {
+            unreachable!()
+        };
+        frame.member_checks[0].positions.clear();
+        let rows = [empty, row("風", LoadTerm::Short, [0.88, 0.72, 1.13])];
+        let (env, _) = batch_summary(&rows);
+        let elem = ElemId(1);
+        let comparisons = compare_positions(&rows, elem);
+        for (xi, verdict) in [(0.0, "未検定"), (0.5, "未検定"), (1.0, "NG（未検定あり）")]
+        {
+            assert_eq!(env.position_maximum(elem, xi).unwrap().verdict(), verdict);
+            let pos = &comparisons[&xi.to_bits()];
+            assert_eq!(
+                pos.components[&CheckKind::Bending].maximum.verdict(),
+                verdict
+            );
+        }
+    }
+
+    #[test]
     fn comparisons_propagate_failed_combinations_and_known_ng() {
         let mut missing = row("欠落", LoadTerm::Short, [0.; 3]);
         missing.status = CheckStatus::Failed("応答不足".into());

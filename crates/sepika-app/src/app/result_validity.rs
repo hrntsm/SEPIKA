@@ -277,53 +277,6 @@ use sepika_job::holding::points::{
 pub const INVALID_CHECK_COMPONENTS: &str =
     "未評価: 検定成分が欠落・非有限・負のため、検定比と合否を確定しません。";
 
-use sepika_design_jp::{check_is_unrated, evaluate_check};
-
-pub fn displayed_wall_checks(
-    checks: &[sepika_design_jp::wall_check::WallCheck],
-) -> std::borrow::Cow<'_, [sepika_design_jp::wall_check::WallCheck]> {
-    let invalid = |outcome: &sepika_design_jp::CheckOutcome| {
-        matches!(outcome, sepika_design_jp::CheckOutcome::Checked(_)) && check_is_unrated(outcome)
-    };
-    if !checks.iter().any(|c| invalid(&c.outcome)) {
-        return std::borrow::Cow::Borrowed(checks);
-    }
-    let mut displayed = Vec::new();
-    for check in checks {
-        if invalid(&check.outcome) {
-            if let sepika_design_jp::CheckOutcome::Checked(cr) = &check.outcome {
-                if check.seismic_target && evaluate_check(cr).known_ng.is_some() {
-                    let mut ng = check.clone();
-                    if let sepika_design_jp::CheckOutcome::Checked(cr) = &mut ng.outcome {
-                        cr.components
-                            .retain(|c| sepika_design_jp::ratio_verdict(c.ratio).is_some());
-                        cr.basis = format!("確認済みNG（未評価あり）: {}", cr.basis);
-                    }
-                    displayed.push(ng);
-                }
-            }
-            let mut unrated = check.clone();
-            unrated.outcome = sepika_design_jp::CheckOutcome::Skipped {
-                reason: INVALID_CHECK_COMPONENTS.into(),
-            };
-            displayed.push(unrated);
-        } else {
-            displayed.push(check.clone());
-        }
-    }
-    std::borrow::Cow::Owned(displayed)
-}
-
-pub fn displayed_wall_summary(
-    checks: &[sepika_design_jp::wall_check::WallCheck],
-) -> sepika_design_jp::wall_check::WallCheckSummary {
-    let displayed = displayed_wall_checks(checks);
-    let mut summary =
-        sepika_design_jp::wall_check::WallCheckSummary::from_checks(displayed.as_ref());
-    summary.n_checks = checks.iter().filter(|check| check.seismic_target).count();
-    summary
-}
-
 impl ResultsBundle {
     fn records_panel_issue(
         &self,
