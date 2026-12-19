@@ -7,8 +7,18 @@
 新規の床領域候補は水平な境界の幾何から検出します。配置条件を満たせば、境界の曲げ線材が断面未割当でも、柱用途でも、床板や小梁を配置できます。柱は大梁に読み替えず、適格な支持が必要な荷重計算だけが理由付きで停止します。版・割当・入力荷重はそのまま残ります。
 既存の床領域の境界線材と両端の実位置が一致する小梁は、[完全重複](../../../theory/loads/floor-distribution/supports.md#二次部材と主架構の完全重複)として新規配置できません。
 
-**実装参照**：配置候補の追加は `sepika_edit::DetectPlacementRegions`（`crates/sepika-edit/src/secondary.rs`）、床板の荷重支持判定は `sepika_load::floor::distribute_slab_w_with_diagnostics`（`crates/sepika-load/src/floor/mod.rs`）が扱います。
 両端が作業範囲の内側または境界上（許容差10 mm）にあり、支持部材の材軸へ解決できる必要があります。解決できない端を片持ちへ読み替えません。
-配置によって境界が変わり、割当先を失った床板は取り除かれ、新しい割当領域は未設定（赤）になります。配置と床板の変更は1回の取り消しで戻せます。
 端部支持条件は「床」タブの小梁一覧で支持／自由を選びます。既定は両端支持です。
 支持先と反力の扱いは[小梁の支持と荷重分配](../../../theory/loads/floor-distribution/secondary-beams.md)、片持ちの曲げ伝達の制限は[二次部材の反力の逐次伝達](../../../theory/loads/floor-distribution/reaction-transfer.md)を確認してください。
+
+## 小梁で床板割当領域を分割したとき
+
+小梁の配置で境界が変わると、割当先を失った床板は取り除かれ、新しい床板割当領域はすべて「未設定」（赤）になります。分割前の「版なし」も引き継ぎません。境界が変わらない領域は元の割当を保ちます。配置と床板の変更は1回の取り消しで戻せます。
+
+新しい領域ごとに「この仕様で割当」または「版なし」を選んでください。[床板一覧から削除した場合の割当](../../results/plate-display/assignment.md#床板を削除したときの割当)も確認できます。
+
+<div class="impl-ref">
+
+**実装参照**：配置候補の追加と小梁の配置は `DetectPlacementRegions`・`PlaceSecondaryMember`（`crates/sepika-edit/src/secondary.rs`）、床板の荷重支持判定は `sepika_load::floor::distribute_slab_w_with_diagnostics`（`crates/sepika-load/src/floor/mod.rs`）が扱います。
+
+</div>
