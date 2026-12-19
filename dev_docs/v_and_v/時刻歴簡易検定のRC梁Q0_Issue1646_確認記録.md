@@ -1,8 +1,10 @@
 # 時刻歴簡易検定のRC梁Q0（#1646）
 
+以下は [ADR 0180](../adr/0180-remove-time-history-section-checks.md) で廃止した時刻歴簡易検定の描画試験。現在の表示範囲は[時刻歴アニメーションの表示](../../docs/guide/results/10_時刻歴アニメーションの表示.md)を参照。
+
 ## 再現条件
 
-`crates/sepika-app/src/viewer/signed_q0_acceptance_tests.rs` から、長期荷重を初期状態に含む非線形時刻歴の条件で簡易検定の描画を呼び出す。RC梁2本の例は、正常なモデルで静的組合せから内力包絡に渡す値と重力参照内力を用意し、一方の梁の断面参照方向を非有限にする。鋼柱の例は、強軸曲げを与えると NG となる柱と、断面参照方向が非有限のRC梁を含む。いずれの例でも、全体のQ0集計は局所軸に関するエラーを返す。
+[当時の描画試験](https://github.com/hrntsm/SEPIKA/blob/6026b977bec3b797871d05f7166008a45ebf5fbf/crates/sepika-app/src/viewer/signed_q0_acceptance_tests.rs) から、長期荷重を初期状態に含む非線形時刻歴の条件で簡易検定の描画を呼び出す。RC梁2本の例は、正常なモデルで静的組合せから内力包絡に渡す値と重力参照内力を用意し、一方の梁の断面参照方向を非有限にする。鋼柱の例は、強軸曲げを与えると NG となる柱と、断面参照方向が非有限のRC梁を含む。いずれの例でも、全体のQ0集計は局所軸に関するエラーを返す。
 
 ```bash
 cargo test --locked -p sepika-app --features gui --lib signed_q0_th_detail_

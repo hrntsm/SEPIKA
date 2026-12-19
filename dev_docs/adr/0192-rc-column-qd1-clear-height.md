@@ -2,7 +2,7 @@
 
 Status: accepted
 
-Related: [#1982](https://github.com/hrntsm/SEPIKA/issues/1982)、[ADR 0157](0157-rc-shear-damage-control-demand.md)、[ADR 0171](0171-rc-column-real-girder-face.md)
+Related: [#1982](https://github.com/hrntsm/SEPIKA/issues/1982)、[ADR 0222](0222-rc-primary-design-section-and-slab-assumptions.md)、[ADR 0171](0171-rc-column-real-girder-face.md)
 
 矩形・円形RC柱の通常検定で、大地震時の安全確保用QD1には柱の両部材端を確認して得た有限で正の内法高さを用いる。日本建築学会『鉄筋コンクリート構造計算規準・同解説』2024年版の第15条2項(3) ii)の式(15.8)とその解説は、降伏曲げの算定位置と分母となる区間を対応させる。未確認の端をゼロとみなしたり、内法を材長で代用したりすると需要を過小評価し得るため採用しない。QD1単独を指定した場合、内法を確認できなければ理由付きで未算定とする。
 

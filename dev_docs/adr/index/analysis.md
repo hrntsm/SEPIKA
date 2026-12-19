@@ -1,0 +1,20 @@
+# 解析・質点系・時刻歴
+
+| ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
+| --- | --- | --- |
+| [0191](../0191-pushover-load-increments-only.md) | 増分解析はAi分布に基づく荷重増分に限る | — |
+| [0190](../0190-remove-linear-timehistory-restart.md) | 立体線形時刻歴の途中保存・再開を廃止し、全区間の完了結果を保存する | — |
+| [0188](../0188-planar-lumped-mass-single-diaphragm.md) | 二次元質点系の自動生成は各階一剛床とし、線形せん断型は層 Q/δ を用いる | — |
+| [0180](../0180-remove-time-history-section-checks.md) | 時刻歴の断面検定の廃止。途中状態の継続利用は後続へ | [0190](../0190-remove-linear-timehistory-restart.md) |
+| [0179](../0179-single-member-nonlinear-analysis-setting.md) | 部材別の非線形解析方式とマルチスプリング指定の廃止 | — |
+| [0177](../0177-remove-shell-elements.md) | シェル要素による解析を廃止する | — |
+| [0108](../0108-eccentric-brace-buckling-length.md) | 偏心ブレースの接続と座屈長さの分離。直接指定の要件は後続へ | [0114](../0114-steel-buckling-length-defaults.md) |
+| [0104](../0104-remove-axial-geometric-stiffness.md) | 軸力による幾何剛性を削除し、材料非線形と軸力を維持する | — |
+| [0098](../0098-fixed-elastic-story-yield.md) | 共通弾性静的応答を固定した層骨格と未同定診断を分離する | — |
+| [0086](../0086-initial-stiffness-damping.md) | 非線形時刻歴の初期剛性比例減衰。幾何剛性の転送を除く | [0104](../0104-remove-axial-geometric-stiffness.md) |
+| [0079](../0079-bending-shear-stick.md) | 曲げせん断型を弾性曲げと履歴せん断の直列要素で扱う | — |
+| [0078](../0078-equilibrated-cholesky-condition-estimate.md) | 平衡化後の推定逆条件数で正定値求解の数値条件を診断する | — |
+| [0067](../0067-nonlinear-timehistory-unconverged-rollback.md) | 骨組の非線形時刻歴の全体未収束は時刻開始状態へ復元して停止する | — |
+| [0064](../0064-fiber-ms-axial-biaxial-consistency.md) | ファイバーの材料評価。マルチスプリングを除く | [0179](../0179-single-member-nonlinear-analysis-setting.md) |
+| [0025](../0025-consistent-mass-section-properties.md) | 梁要素の整合質量と断面質量特性。マルチスプリングと SRC・CFT を除く | [0179](../0179-single-member-nonlinear-analysis-setting.md)、[0183](../0183-remove-src-cft.md) |
+| [0023](../0023-hinge-detail-single-source-analysis-models.md) | ヒンジ詳細と解析要素のモデル共有。マルチスプリングを除く | [0179](../0179-single-member-nonlinear-analysis-setting.md) |

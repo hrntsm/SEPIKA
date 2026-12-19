@@ -4,18 +4,21 @@ import re
 
 root = Path(__file__).resolve().parents[4]
 files = [
-    root / "CONTEXT.md",
-    root / "dev_docs/adr/0087-gui-owned-study-and-local-ai.md",
+    root / "GLOSSARY.md",
+    *sorted((root / "dev_docs/glossary").glob("*.md")),
     root / "dev_docs/v_and_v/UI検討_Issue973_接続確認.md",
-    root / "dev_docs/adr/README.md",
-    root / "dev_docs/v_and_v/README.md",
-    root / "dev_docs/v_and_v/未検証一覧.md",
+]
+indexes = [
+    path
+    for pattern in ("検証記録_*.md", "レポート目録*.md", "テスト索引*.md",
+                    "未検証一覧*.md", "対応終了時の未検証記録.md")
+    for path in sorted((root / "dev_docs/v_and_v").glob(pattern))
 ]
 errors = []
 count = 0
-for file in files:
+for file in files + indexes:
     content = file.read_text(encoding="utf-8-sig")
-    if file.name in ("README.md", "未検証一覧.md"):
+    if file in indexes:
         content = "\n".join(
             line for line in content.splitlines() if "973" in line or "0087" in line
         )

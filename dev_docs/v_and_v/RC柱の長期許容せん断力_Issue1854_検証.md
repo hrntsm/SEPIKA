@@ -1,6 +1,6 @@
 # RC柱の長期許容せん断力の二段階判定（#1854）
 
-状態🔶。矩形・円形RC柱の通常の長期保存組合せについて、公開解析・検定の応答を独立釣合いと許容値に照合した。採用条件と未算定時の扱いは[製品の計算根拠](../../docs/design/allowable/02_04_RC柱のせん断検定.md#長期許容せん断力の割増係数)を参照。 [#1841の是正前の照合](RC柱の長期許容せん断力_Issue1841_照合記録.md)・[ADR 0146](../adr/0146-rc-column-long-term-shear-alpha.md)
+状態🔶。本記録の全行に同じせん断需要を用いた判定は、区間最大を採用していた時期のもの。指定断面ごとの需要に変更した後の結果は [#2051 の変更後の検証](RC柱の長期せん断と指定断面_Issue2051_照合記録.md#指定断面に限定した後の検証)を参照。矩形・円形RC柱の通常の長期保存組合せについて、公開解析・検定の応答を独立釣合いと許容値に照合した。採用条件と未算定時の扱いは[製品の計算根拠](../../docs/design/allowable/02_04_RC柱のせん断検定.md#長期許容せん断力の割増係数)を参照。 [#1841の是正前の照合](RC柱の長期許容せん断力_Issue1841_照合記録.md)・[旧 ADR 0146](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/0146-rc-column-long-term-shear-alpha.md)
 
 ## 原典と独立値
 
@@ -21,9 +21,9 @@
 
 ## 公開入口と保存
 
-[公開通常検定の試験](../../crates/sepika-job/tests/rc_column_long_term_shear.rs)では、Windows x86_64-pc-windows-msvc、Rust stable 1.100.0で `prepare_model_for_analysis`、`Analysis::linear_combination`、`run_member_design_checks` を順に呼んだ。両材端の内力は10⁻² N·mm、10⁻⁵ N、表の許容値に対するせん断比は10⁻⁸の許容差で照合した。α=1で適合する方向の材端曲げが非有限の場合、中央の軸力や曲げが非有限の場合、全軸力・曲げ検定位置が欠落した場合も、照合済みの部材せん断を確認した。材端の曲げを非有限または釣合い不整合にした入力では、方向別の未算定理由、確定需要と位置、許容上限による不適合、他方向のせん断および軸力・曲げの独立した不適合を確認した。
+[公開通常検定の試験](https://github.com/hrntsm/SEPIKA/blob/134e8171c0ae044199dc2a7a11f3bf9fd20c6d45/crates/sepika-job/tests/rc_column_long_term_shear.rs)では、Windows x86_64-pc-windows-msvc、Rust stable 1.100.0で `prepare_model_for_analysis`、`Analysis::linear_combination`、`run_member_design_checks` を順に呼んだ。両材端の内力は10⁻² N·mm、10⁻⁵ N、表の許容値に対するせん断比は10⁻⁸の許容差で照合した。α=1で適合する方向の材端曲げが非有限の場合、中央の軸力や曲げが非有限の場合、全軸力・曲げ検定位置が欠落した場合も、照合済みの部材せん断を確認した。材端の曲げを非有限または釣合い不整合にした入力では、方向別の未算定理由、確定需要と位置、許容上限による不適合、他方向のせん断および軸力・曲げの独立した不適合を確認した。
 
-[アプリの保存・再検定試験](../../crates/sepika-app/src/app/rc_column_boundary_tests.rs)は、解析版108の保存済み内力を読み込み、検定版102〜105の保存検定を失効させる。検定版106の対照は読み込み時に使える。再検定後の内力と検定結果全体を新規検定と照合する。
+[アプリの保存・再検定試験](https://github.com/hrntsm/SEPIKA/blob/134e8171c0ae044199dc2a7a11f3bf9fd20c6d45/crates/sepika-app/src/app/rc_column_boundary_tests.rs)は、解析版108の保存済み内力を読み込み、検定版102〜105の保存検定を失効させる。検定版106の対照は読み込み時に使える。再検定後の内力と検定結果全体を新規検定と照合する。
 
 ## 未確認範囲
 

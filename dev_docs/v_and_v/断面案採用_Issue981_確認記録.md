@@ -6,11 +6,11 @@
 
 製品コードは `9dad259ad52fa31051098b1f849f7a76ab2e9e65`、操作文書を含む確認時HEADは `cc6f338b5e30d064ad3f61d5ee96482c3d0bbe3c`。実機exeのSHA256は `478048D58CE07999F3A0A04D8BBC4AD68129ACE0CCA2ED5D1BFEC3C75571EB92`。本記録の追記では製品コードを変更していない。記録追記後の最終HEADの文書レビュー・PRの全CI・mergeは別途確認し、成功を予記しない。
 
-判断の境界は[ADR0092](../adr/0092-confirmed-study-adoption.md)、操作は[断面案の検討](../../docs/guide/section-study/alternatives/index.md)、比較指標の通常結果との照合は[#980の記録](断面案比較_Issue980_確認記録.md)を参照する。
+判断の境界は[旧 ADR0092](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/0092-confirmed-study-adoption.md)、操作は[断面案の検討](https://github.com/hrntsm/SEPIKA/blob/5f86511fe0cde49d36596d19e4090c7e3f86d6d2/docs/guide/section-study/alternatives/index.md)、比較指標の通常結果との照合は[#980の記録](断面案比較_Issue980_確認記録.md)を参照する。
 
 ## 自動回帰と要素からの証拠索引
 
-以下は [adoption.rs](../../crates/sepika-app/src/app/study/adoption.rs) の `sepika_app::app::study::adoption::tests` にある。実機で再実施していない条件も含む。
+以下は [adoption.rs](https://github.com/hrntsm/SEPIKA/blob/29c14e5d45e31f29be20b1ffac67d0f80ee08857/crates/sepika-app/src/app/study/adoption.rs) の `sepika_app::app::study::adoption::tests` にある。実機で再実施していない条件も含む。
 
 | 対象 | 直接回帰 |
 | --- | --- |
@@ -28,9 +28,9 @@
 | 実計算の長期→短期表示のみでは本案不一致にせず、組合せ係数の実変更は不一致、復帰後は採用可能 | `selecting_long_and_short_results_changes_display_term_without_blocking_adoption` |
 | 未準備の質量方式の保存同期で本案基準一致を失わない | `pending_mass_method_save_reload_does_not_change_main_baseline_match` |
 
-GUI構成では代表回帰の取消・再適用を `undo_action` / `redo_action` から行い、通常の結果失効と判断記録を一緒に確認した。本案完全一致と、許可断面差を除く比較条件一致は別である。荷重値・支点・解析設定・組合せ実定義の比較拒否は [comparison/tests.rs](../../crates/sepika-app/src/app/study/comparison/tests.rs) の `conditions_compare_actual_definitions_not_names_ids_or_governing_case` にも対応する。
+GUI構成では代表回帰の取消・再適用を `undo_action` / `redo_action` から行い、通常の結果失効と判断記録を一緒に確認した。本案完全一致と、許可断面差を除く比較条件一致は別である。荷重値・支点・解析設定・組合せ実定義の比較拒否は [comparison/tests.rs](https://github.com/hrntsm/SEPIKA/blob/29c14e5d45e31f29be20b1ffac67d0f80ee08857/crates/sepika-app/src/app/study/comparison/tests.rs) の `conditions_compare_actual_definitions_not_names_ids_or_governing_case` にも対応する。
 
-旧・未来・欠落契約、生成入力不一致、保存結果の失効は既存の結果有効性判定を経由する。動的ケース定義や本案設定の保持を、結果の有効性や最新計算の復元に代用しない。保持結果の失効と原本不変の回帰は [study.rs](../../crates/sepika-app/src/app/study.rs) の `retained_result_views_apply_contract_input_and_panel_gates_without_changing_saved_evidence` と上記#980の証拠に接続する。
+旧・未来・欠落契約、生成入力不一致、保存結果の失効は既存の結果有効性判定を経由する。動的ケース定義や本案設定の保持を、結果の有効性や最新計算の復元に代用しない。保持結果の失効と原本不変の回帰は [study.rs](https://github.com/hrntsm/SEPIKA/blob/29c14e5d45e31f29be20b1ffac67d0f80ee08857/crates/sepika-app/src/app/study.rs) の `retained_result_views_apply_contract_input_and_panel_gates_without_changing_saved_evidence` と上記#980の証拠に接続する。
 
 ## ローカル検証と独立レビュー
 

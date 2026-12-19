@@ -40,6 +40,6 @@ SEPIKAの既存の構造規定チェックは、min(D/2, 250 mm) の超過を警
 
 ## GUIと保存
 
-片持ち梁モデルの実静的解析と通常検定から、同位置のせん断NG・未算定理由、検定比図の「未検定あり」と「NG 1件」、ホバー内訳にせん断が出ることを確認した。別の実静的解析から得た中央の構造規定NGおよび曲げ未算定理由をOVIKAに保存し、再読込した。検定版104では同じ解析成果を読み込み、再検定で版105の結果を復元することを確認した。 [検定比図の試験](../../crates/sepika-app/src/viewer/check_ratio.rs)・[OVIKAの試験](../../crates/sepika-app/src/app/rc_beam_asymmetric_tests.rs)
+片持ち梁モデルの実静的解析と通常検定から、同位置のせん断NG・未算定理由、検定比図の「未検定あり」と「NG 1件」、ホバー内訳にせん断が出ることを確認した。別の実静的解析から得た中央の構造規定NGおよび曲げ未算定理由をOVIKAに保存し、再読込した。検定版104では同じ解析成果を読み込み、再検定で版105の結果を復元することを確認した。 [検定比図の試験](https://github.com/hrntsm/SEPIKA/blob/abb9326b9c1a88ffe76dc2a8534edce728523860/crates/sepika-app/src/viewer/check_ratio.rs)・[OVIKAの試験](../../crates/sepika-app/src/app/rc_beam_asymmetric_tests.rs)
 
 検証範囲は既存の危険断面位置、強軸方向と入力した荷重・配筋条件である。弱軸、全断面での包絡、曲げ適用条件の拡張および設計規準への全面的な適合は検証範囲外である。

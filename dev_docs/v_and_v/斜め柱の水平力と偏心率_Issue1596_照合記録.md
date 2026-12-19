@@ -71,7 +71,7 @@ cargo test --locked -p sepika-design-jp --test inclined_column_eccentricity -- -
 
 - 片持ちの独立釣合いと、3柱剛床の独立剛性・純ねじりによる公開解析値を試験で照合する。現行の偏心率経路の相違は出力から再現できる。
 - 符号と層の柱頭側または切断面での物理力の選定は [#1674](https://github.com/hrntsm/SEPIKA/issues/1674)。部材荷重があるとi/jを反転したとき採用するi端断面が変わり、上表の反転結果をそのまま適用できない。分割・剛域・偏心付き斜め柱での切断位置、長期の材軸圧縮力で重みを付ける重心と鉛直負担との整合も未確認。
-  自立壁n倍法も同じ柱の水平剛性を使う。斜め柱を基準に含めた場合の壁の付加剛性とRsへの影響は本試験で定量していない。3次元質点系と「柱Ki」を指定した平面質点系にも同じ符号処理が入る。これらの質点系の生成や静的・動的解析結果への影響は、実行により確認していない。[Rs評価用再解析](../../crates/sepika-job/src/stiffness_ratio.rs)、[質点系の生成](../../crates/sepika-job/src/lumped_mass.rs)
+  自立壁n倍法も同じ柱の水平剛性を使う。斜め柱を基準に含めた場合の壁の付加剛性とRsへの影響は本試験で定量していない。3次元質点系と「柱Ki」を指定した平面質点系にも同じ符号処理が入る。これらの質点系の生成や静的・動的解析結果への影響は、実行により確認していない。[Rs評価用再解析](https://github.com/hrntsm/SEPIKA/blob/fc5b000bf867b1492adcb344c131aae1abf78023/crates/sepika-job/src/stiffness_ratio.rs)、[質点系の生成](../../crates/sepika-job/src/lumped_mass.rs)
 - X/Y連成を含む剛心・ねじり剛性と偏心率の評価条件は [#1675](https://github.com/hrntsm/SEPIKA/issues/1675)。非剛床、複数層、壁や付加ばねを含む架構の扱い、結果の設計採否と適用外診断は未確認。
 - 微小な変位差は [#1595](https://github.com/hrntsm/SEPIKA/issues/1595)、柱の連なりは [#1640](https://github.com/hrntsm/SEPIKA/issues/1640)、ファイバー・マルチスプリング柱は [#1534](https://github.com/hrntsm/SEPIKA/issues/1534) を参照する。層間変形角の評価は [#490](https://github.com/hrntsm/SEPIKA/issues/490) の範囲。実験Validation、実架構での法令適合、手動GUI・CSV確認は実施していない。
 
@@ -89,7 +89,7 @@ cargo test --locked -p sepika-design-jp --test inclined_column_eccentricity -- -
 | 3柱剛床の偏心率 | 修正後の剛心 (1,049.617, 1,873.693) mm、ねじり剛性 38,092,339,400.51 N·mm/rad、Re (0.030628, 0.307907) は上の表の物理節点力を用いた値に一致。剛床の純ねじりから求める比較値との差は [#1675](https://github.com/hrntsm/SEPIKA/issues/1675) で扱う。 |
 | 自立壁・質点系 | 1層の斜め柱にX方向の地震荷重2 Nを加え、柱の層間変位差から求めた剛性を基準値とした。n=1の両方式でX方向の付加剛性は基準値に一致し、柱頭と同じ平面位置に壁を置いたRs評価用再解析のX変位は元の半分。上端の鉛直偏心を入れると両方向の評価用変位は理由付きで未算定。別例で壁をY方向に1,000 mm離して置いた場合、平面の柱kiは基準値、3次元の柱kiのX剛性は基準値の2倍、3次元の剛心Yは500 mm、KRは基準値に500,000 mm²を掛けた値に一致。層Q/δを選んでも3次元の剛心とKRは同じ。 |
 
-公開解析では変位・部材端力・層せん断力を照合し、剛床の比較と方向別剛性の相対許容差は 1e−9、片持ちの力の絶対許容差は 1e−8 N とした。既存の鉛直ファイバー柱・マルチスプリング柱の成立条件と不成立時の診断も回帰試験で確認した。[公開解析試験](../../crates/sepika-design-jp/tests/inclined_column_eccentricity.rs)、[偏心率の回帰試験](../../crates/sepika-design-jp/src/secondary/eccentricity_analysis.rs)、[自立壁・質点系の試験](../../crates/sepika-job/src/stiffness_ratio.rs)
+公開解析では変位・部材端力・層せん断力を照合し、剛床の比較と方向別剛性の相対許容差は 1e−9、片持ちの力の絶対許容差は 1e−8 N とした。既存の鉛直ファイバー柱・マルチスプリング柱の成立条件と不成立時の診断も回帰試験で確認した。[公開解析試験](../../crates/sepika-design-jp/tests/inclined_column_eccentricity.rs)、[偏心率の回帰試験](../../crates/sepika-design-jp/src/secondary/eccentricity_analysis.rs)、[自立壁・質点系の試験](https://github.com/hrntsm/SEPIKA/blob/fc5b000bf867b1492adcb344c131aae1abf78023/crates/sepika-job/src/stiffness_ratio.rs)
 
 長期軸力重心の端選択は [#1677 の修正後の照合](#1677-の修正後の照合)、同じ上階SLの節点を共有する普通梁柱の列挙は [#1678 の修正後の照合](#1678-の修正後の照合)に記録した。今回、質点系の照合は生成値までで、時刻歴の影響量、実架構の設計適合、実験Validationは未確認。
 
@@ -101,7 +101,7 @@ cargo test --locked -p sepika-design-jp --test inclined_column_eccentricity -- -
 | 層内の分岐 | 上階側や下階側への分岐、途中で行き止まりとなる枝が下階SLへ達する柱に付く場合を検証した。対象部材と節点の診断が方向別柱剛性・偏心率と長期軸力重心に伝わる。上階SLだけを共有する下階SL未到達の枝が付く #1534 のケース、一意に結ぶ通常柱・ファイバー柱・マルチスプリング柱と #1640 のSL境界の診断を回帰確認した。 |
 | 派生結果 | 偏心率とFesは同じ診断となり、保有水平耐力の判定とCSVにも診断が伝わる。剛性率評価用の自立壁n倍法と、柱剛性を使う平面・立体の質点系生成も、独立した柱を使う集計と層内分岐の保留を確認した。 |
 
-[公開線形解析と独立照合](../../crates/sepika-design-jp/tests/inclined_column_eccentricity.rs)、[柱区間と偏心率の試験](../../crates/sepika-design-jp/src/secondary/eccentricity_analysis.rs)、[自立壁・質点系の試験](../../crates/sepika-job/src/stiffness_ratio.rs)、[CSVと保有水平耐力の試験](../../crates/sepika-app/src/app/tests.rs)
+[公開線形解析と独立照合](../../crates/sepika-design-jp/tests/inclined_column_eccentricity.rs)、[柱区間と偏心率の試験](../../crates/sepika-design-jp/src/secondary/eccentricity_analysis.rs)、[自立壁・質点系の試験](https://github.com/hrntsm/SEPIKA/blob/fc5b000bf867b1492adcb344c131aae1abf78023/crates/sepika-job/src/stiffness_ratio.rs)、[CSVと保有水平耐力の試験](../../crates/sepika-app/src/app/tests.rs)
 
 連成の影響は [#1675](https://github.com/hrntsm/SEPIKA/issues/1675)、並進とねじれで柱の層間変位が相殺される場合の扱いは [#1680](https://github.com/hrntsm/SEPIKA/issues/1680) で追跡する。今回の照合は結果を生成する経路までで、実架構での必要耐力や時刻歴応答への影響量は未確認。
 
@@ -132,7 +132,7 @@ cargo test --locked -p sepika-design-jp --test inclined_column_eccentricity -- -
 
 ## #1677 の修正後の照合
 
-『2025年版 建築物の構造関係技術基準解説書』第2版第1刷 6.2.3(3) p.359 式(6.2-2)で、長期荷重による鉛直支持部材の軸力と平面位置を用いる地震層せん断力の合力点の略算を確認した。端の選択、斜め柱の鉛直投影について具体的な指示はない。[ADR 0137](../adr/0137-column-axial-force-gravity-center.md) に、柱頭直下の材軸圧縮力を採用する判断を記録した。
+『2025年版 建築物の構造関係技術基準解説書』第2版第1刷 6.2.3(3) p.359 式(6.2-2)で、長期荷重による鉛直支持部材の軸力と平面位置を用いる地震層せん断力の合力点の略算を確認した。端の選択、斜め柱の鉛直投影について具体的な指示はない。[旧 ADR 0137](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/0137-column-axial-force-gravity-center.md) に、柱頭直下の材軸圧縮力を採用する判断を記録した。
 
 | 照合対象 | 独立した期待値と観測 |
 | --- | --- |

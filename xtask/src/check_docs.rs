@@ -1,6 +1,11 @@
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+
+mod adr;
+
+const GLOSSARY_CONTEXT_LINES: usize = 3;
 
 /// check-docs の検査結果。
 ///
@@ -14,9 +19,196 @@ pub struct Report {
     pub errors: Vec<String>,
 }
 
-/// リポジトリルートの `docs/` を走査し、リンク切れと実装参照の欠落を報告する。
-/// ルートまたは `docs/` がディレクトリでない場合や、読み取りに失敗した場合はエラーを返す。
+/// 製品・開発文書のリンクと実装参照の向きを確認する。検査対象を読めない場合は失敗する。
 pub fn check_at(root: &Path) -> anyhow::Result<Report> {
+    let mut report = check_product_docs(root)?;
+    check_guides(root, &mut report)?;
+    adr::check(&root.join("dev_docs/adr"), &mut report)?;
+    check_code_comments(root, &mut report)?;
+    Ok(report)
+}
+
+fn check_guides(root: &Path, report: &mut Report) -> anyhow::Result<()> {
+    let glossary_dir = root.join("dev_docs/glossary");
+    let mut glossary = Vec::new();
+    collect_files(&glossary_dir, "md", &mut glossary)?;
+    glossary.sort();
+    let mut missing: BTreeSet<_> = glossary.iter().collect();
+    let mut terms = HashMap::new();
+    let evidence_dir = root.join("dev_docs/v_and_v");
+    let mut evidence = Vec::new();
+    collect_files(&evidence_dir, "md", &mut evidence)?;
+    evidence.sort();
+    let mut sources: HashMap<PathBuf, BTreeSet<&str>> = HashMap::new();
+    let guides = [
+        "AGENTS.md",
+        "GLOSSARY.md",
+        "CONTRIBUTING.md",
+        "dev_docs/README.md",
+        "dev_docs/adr/README.md",
+        "dev_docs/docs_authoring.md",
+        ".agents/skills/sepika-dig-with-docs/SKILL.md",
+    ]
+    .map(|rel| root.join(rel));
+    for file in guides.iter().chain(&glossary).chain(&evidence) {
+        let text = std::fs::read_to_string(file).with_context(|| rel_display(root, file))?;
+        let rel = rel_display(root, file);
+        if rel == "GLOSSARY.md" && !text.lines().any(is_glossary_search) {
+            report.errors.push(format!(
+                "GLOSSARY.md に rg -A {GLOSSARY_CONTEXT_LINES} で GLOSSARY.md と dev_docs/glossary を検索する例を追加してください"
+            ));
+        }
+        if file.starts_with(&glossary_dir) {
+            check_terms(&text, &rel, &mut terms, report);
+        }
+        for target in local_links(&text) {
+            let dest = resolve_link(file.parent().unwrap(), &target);
+            report.doc_links += 1;
+            let valid = if target.ends_with('/') {
+                dest.is_dir()
+            } else {
+                dest.is_file()
+            };
+            if !valid {
+                report
+                    .errors
+                    .push(format!("BROKEN DOC LINK: {rel} -> {target}"));
+            }
+            if rel == "GLOSSARY.md" {
+                missing.remove(&dest);
+            }
+            if file.parent() == Some(&evidence_dir) && file != &dest {
+                if let Some(name) = file.file_name().and_then(|s| s.to_str()) {
+                    sources.entry(dest).or_default().insert(name);
+                }
+            }
+        }
+    }
+    for file in missing {
+        report.errors.push(format!(
+            "GLOSSARY.md の索引に追加してください: {}",
+            rel_display(root, file)
+        ));
+    }
+    for file in evidence
+        .iter()
+        .filter(|p| p.parent() == Some(&evidence_dir))
+    {
+        let from = sources.remove(file).unwrap_or_default();
+        check_evidence_links(&rel_display(root, file), &from, report);
+    }
+    Ok(())
+}
+
+fn check_evidence_links(rel: &str, from: &BTreeSet<&str>, report: &mut Report) {
+    let name = rel.rsplit('/').next().unwrap();
+    if name
+        .split("Issue")
+        .skip(1)
+        .any(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+        && !from.iter().any(|s| {
+            matches!(*s, "レポート目録.md" | "テスト索引.md")
+                || s.starts_with("検証記録_")
+                || s.starts_with("レポート目録_")
+                || s.starts_with("テスト索引_")
+        })
+    {
+        report.errors.push(format!(
+            "検証記録・レポート目録・テスト索引のいずれかにリンクを追加してください: {rel}"
+        ));
+    }
+    if from.contains("README.md") {
+        return;
+    }
+    if matches!(name, "テスト索引.md" | "レポート目録.md" | "未検証一覧.md") {
+        report.errors.push(format!(
+            "V&V の README.md にリンクを追加してください: {rel}"
+        ));
+        return;
+    }
+    let Some((parent, _)) = name.split_once('_') else {
+        return;
+    };
+    if matches!(
+        parent,
+        "検証記録" | "レポート目録" | "テスト索引" | "未検証一覧"
+    ) && !from.contains(format!("{parent}.md").as_str())
+    {
+        report.errors.push(format!(
+            "V&V の README.md または {parent}.md にリンクを追加してください: {rel}"
+        ));
+    }
+}
+
+fn is_glossary_search(line: &str) -> bool {
+    let Some(command) = line.split('`').find_map(|s| s.strip_prefix("rg ")) else {
+        return false;
+    };
+    let args: Vec<_> = command.split_whitespace().collect();
+    args.contains(&"GLOSSARY.md")
+        && args.contains(&"dev_docs/glossary")
+        && args.windows(2).any(|pair| {
+            matches!(pair[0], "-A" | "-C")
+                && pair[1]
+                    .parse::<usize>()
+                    .is_ok_and(|n| n >= GLOSSARY_CONTEXT_LINES)
+        })
+}
+
+fn check_terms(text: &str, rel: &str, terms: &mut HashMap<String, String>, report: &mut Report) {
+    let mut heading = None;
+    for (index, line) in content_lines(text).into_iter().enumerate() {
+        if let Some(term) = glossary_term(line) {
+            heading = Some(index);
+            if let Some(previous) = terms.insert(term.to_string(), rel.to_string()) {
+                report
+                    .errors
+                    .push(format!("用語「{term}」の定義が重複: {previous} と {rel}"));
+            }
+        } else if line.trim_start().starts_with("_Avoid_")
+            && heading.is_none_or(|start| index - start > GLOSSARY_CONTEXT_LINES)
+        {
+            report.errors.push(format!(
+                "{rel}:{}: _Avoid_ は正式名の見出しから{GLOSSARY_CONTEXT_LINES}行以内に置いてください",
+                index + 1
+            ));
+        }
+    }
+}
+
+fn glossary_term(line: &str) -> Option<&str> {
+    let (term, rest) = line.strip_prefix("**")?.split_once("**")?;
+    rest.starts_with([':', '：']).then_some(term)
+}
+
+fn check_code_comments(root: &Path, report: &mut Report) -> anyhow::Result<()> {
+    let mut sources = Vec::new();
+    collect_files(&root.join("crates"), "rs", &mut sources)?;
+    sources.sort();
+    for file in sources {
+        let text = std::fs::read_to_string(&file).with_context(|| file.display().to_string())?;
+        for (index, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with("//") && line.split_whitespace().any(is_doc_ref) {
+                report.errors.push(format!(
+                    "{}:{}: コードから文書への参照を削除し、文書側に実装参照を記載してください",
+                    rel_display(root, &file),
+                    index + 1
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_doc_ref(word: &str) -> bool {
+    if word.contains("://") || !word.contains(".md") {
+        return false;
+    }
+    word.split(['/', '\\', '`', '(', '<'])
+        .any(|s| matches!(s, "docs" | "dev_docs"))
+}
+
+fn check_product_docs(root: &Path) -> anyhow::Result<Report> {
     let metadata = std::fs::metadata(root)
         .with_context(|| format!("文書検査ルートを確認できません: {}", root.display()))?;
     anyhow::ensure!(
@@ -28,7 +220,7 @@ pub fn check_at(root: &Path) -> anyhow::Result<Report> {
     let mut report = Report::default();
 
     let mut files = Vec::new();
-    collect_md_files(&docs_dir, &mut files)?;
+    collect_files(&docs_dir, "md", &mut files)?;
     files.sort();
 
     for file in &files {
@@ -41,7 +233,10 @@ pub fn check_at(root: &Path) -> anyhow::Result<Report> {
         } else {
             (&mut report.doc_links, "DOC")
         };
-        for target in markdown_links(&text) {
+        for target in local_links(&text)
+            .into_iter()
+            .filter(|p| p.ends_with(".md"))
+        {
             *links += 1;
             if !resolve_link(base, &target).is_file() {
                 report
@@ -63,7 +258,7 @@ pub fn check_at(root: &Path) -> anyhow::Result<Report> {
     Ok(report)
 }
 
-fn collect_md_files(dir: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
+fn collect_files(dir: &Path, extension: &str, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
     let entries = std::fs::read_dir(dir).with_context(|| {
         format!(
             "文書検査対象ディレクトリを読み取れません: {}",
@@ -73,8 +268,8 @@ fn collect_md_files(dir: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
     for entry in entries {
         let path = entry?.path();
         if path.is_dir() {
-            collect_md_files(&path, out)?;
-        } else if path.extension().and_then(|e| e.to_str()) == Some("md") {
+            collect_files(&path, extension, out)?;
+        } else if path.extension().and_then(|e| e.to_str()) == Some(extension) {
             out.push(path);
         }
     }
@@ -103,9 +298,9 @@ fn resolve_link(base_dir: &Path, target: &str) -> PathBuf {
     path
 }
 
-/// 相対リンク先が `.md` のときだけ、アンカー（`#` 以降）を除いたパス部分を返す。
-fn markdown_path(target: &str) -> Option<&str> {
-    let target = target.trim();
+/// 相対リンク先のアンカーを除いたパス部分を返す。
+fn local_path(target: &str) -> Option<&str> {
+    let target = target.trim().trim_matches(['<', '>']);
     if target.is_empty() || target.starts_with('#') || target.starts_with('/') {
         return None;
     }
@@ -116,23 +311,18 @@ fn markdown_path(target: &str) -> Option<&str> {
     {
         return None;
     }
-    let path = match target.split_once('#') {
+    Some(match target.split_once('#') {
         Some((path, _)) => path,
         None => target,
-    };
-    if path.ends_with(".md") {
-        Some(path)
-    } else {
-        None
-    }
+    })
 }
 
-/// コードフェンス内を除いた行の相対リンク先（アンカー除去済み、`.md` のみ）を返す。
-fn markdown_links(text: &str) -> Vec<String> {
+/// コードフェンス内を除いた行の相対リンク先を返す。
+fn local_links(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in content_lines(text) {
         for target in extract_link_targets(line) {
-            if let Some(path) = markdown_path(&target) {
+            if let Some(path) = local_path(&target) {
                 out.push(path.to_string());
             }
         }
@@ -211,19 +401,19 @@ fn strip_blockquote_prefix(line: &str) -> &str {
 }
 
 /// 開きフェンス（` または ~ の 3 連以上）から、同じ文字で開き以上の連続長を持つ
-/// フェンス文字と空白のみの閉じ行までの区間を除外した行を返す。
+/// フェンス文字と空白のみの閉じ行までの区間を、行番号を保って空行に置き換える。
 ///
 /// フェンス開閉の判定時のみ行頭の blockquote マーカーを無視する。フェンス外の行は
 /// 元の行のまま返すため、抽出側は `>` 付きのリンクも従来どおり扱える。
 fn content_lines(text: &str) -> Vec<&str> {
-    let mut out = Vec::new();
+    let mut out: Vec<_> = text.lines().collect();
     let mut fence: Option<(char, usize)> = None;
-    for line in text.lines() {
+    for line in &mut out {
         let fence_probe = strip_blockquote_prefix(line);
         match fence {
             None => match fence_run(fence_probe) {
                 Some((ch, len, _)) => fence = Some((ch, len)),
-                None => out.push(line),
+                None => continue,
             },
             Some((open_ch, open_len)) => {
                 if let Some((ch, len, bare)) = fence_run(fence_probe) {
@@ -233,6 +423,7 @@ fn content_lines(text: &str) -> Vec<&str> {
                 }
             }
         }
+        *line = "";
     }
     out
 }
@@ -240,6 +431,174 @@ fn content_lines(text: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adr_topic_indexes_cover_active_decisions_and_direct_successors() {
+        let dir = temp_root("adr");
+        std::fs::create_dir_all(dir.join("index")).unwrap();
+        for (name, text) in [
+            ("README.md", "[入力](index/input.md)\n[計算](index/calc.md)"),
+            ("0001-a.md", "## 状態\n\npartially superseded by ADR-0002"),
+            (
+                "0002-b.md",
+                "- Status: partially superseded by [ADR 0003](0003-c.md) and ADR-0004",
+            ),
+            ("0003-c.md", "## Status\n\naccepted"),
+            ("0004-d.md", "Status: accepted"),
+            ("index/input.md", "| [0001](../0001-a.md) | 一部 | [0002](../0002-b.md) |\n| [0003](../0003-c.md) | 全体 | — |"),
+            ("index/calc.md", "| [0002](../0002-b.md) | 一部 | [0004](../0004-d.md)、[0003](../0003-c.md) |\n| [0004](../0004-d.md) | 全体 | — |"),
+        ] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let mut report = Report::default();
+        adr::check(&dir, &mut report).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+
+        std::fs::write(
+            dir.join("0001-a.md"),
+            "Status: superseded by ADR-0002\n[旧決定](0005-retired.md)",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("index/calc.md"),
+            "| [0002](../0002-b.md) | 一部 | [0003](../0003-c.md) |\n| [0004](../0003-c.md) | 全体 | — |",
+        ).unwrap();
+        std::fs::write(
+            dir.join("index/other.md"),
+            "| [0003](../0003-c.md) | 全体 | — |",
+        )
+        .unwrap();
+        adr::check(&dir, &mut report).unwrap();
+        for expected in [
+            "index/other.md を README.md に掲載",
+            "重複しています: [0003]",
+            "0001-a.md: 有効な判断の Status",
+            "0001-a.md: ADR 参照先がありません: 0005-retired.md",
+            "0002-b.md: 索引の後続欄",
+            "追加してください: [0004](../0004-d.md)",
+            "一致する本文がありません: [0004](../0003-c.md)",
+        ] {
+            assert!(
+                report.errors.iter().any(|e| e.contains(expected)),
+                "{:?}",
+                report.errors
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn glossary_warnings_must_fit_in_search_context() {
+        assert!(is_glossary_search(
+            "`rg -A 3 -n 語 GLOSSARY.md dev_docs/glossary`"
+        ));
+        assert!(!is_glossary_search("rg -C 3 語 GLOSSARY.md"));
+        let mut report = Report::default();
+        check_terms(
+            "**床板**:\n定義\n補足\n_Avoid_: 注意\n**床**：\n```\n**別名**:\n```\n_Avoid_: 注意",
+            "floor.md",
+            &mut HashMap::new(),
+            &mut report,
+        );
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert!(report.errors[0].starts_with("floor.md:9: _Avoid_"));
+    }
+
+    #[test]
+    fn checks_guidance_links_and_rejects_backlinks_from_rust_comments() {
+        let root = temp_root("guidance");
+        for dir in [
+            "docs",
+            "dev_docs/glossary",
+            "dev_docs/adr/index",
+            "dev_docs/v_and_v/data",
+            ".agents/skills/sepika-dig-with-docs",
+            "crates/a/src",
+        ] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for (file, text) in [
+            ("AGENTS.md", "[語彙](GLOSSARY.md#禁止語)"),
+            (
+                "GLOSSARY.md",
+                "rg -n -C 1 語 GLOSSARY.md dev_docs/glossary\n[床](./dev_docs/glossary/floor.md#床板)",
+            ),
+            (
+                "dev_docs/glossary/floor.md",
+                "[仕様](../../docs/missing.md)\n**床板**: 版\n**床板**は版\n```\n**床板**:\n```",
+            ),
+            (
+                "dev_docs/glossary/new.md",
+                "**床板**：\n**荷重**: 力\n**荷重**: 重さ",
+            ),
+            ("CONTRIBUTING.md", "[テンプレート](missing/)"),
+            ("dev_docs/README.md", "[製品](../docs/)"),
+            ("dev_docs/adr/README.md", "[現行](index/)"),
+            (
+                "dev_docs/v_and_v/README.md",
+                "[記録](old.md) [個別](柱_Issue1.md) [旧](検証記録_対応終了.md) [目録](./レポート目録.md#結果)",
+            ),
+            ("dev_docs/v_and_v/レポート目録.md", "[床](レポート目録_床.md)"),
+            ("dev_docs/v_and_v/レポート目録_床.md", ""),
+            ("dev_docs/v_and_v/柱_Issue1.md", ""),
+            ("dev_docs/v_and_v/テスト索引メモ.md", "[柱](柱_Issue1.md)"),
+            ("dev_docs/v_and_v/梁_Issue2_検証.md", ""),
+            ("dev_docs/v_and_v/data/Issue3.md", ""),
+            (
+                "dev_docs/v_and_v/テスト索引.md",
+                "[床](テスト索引_床.md) [柱](未検証一覧_柱.md)",
+            ),
+            ("dev_docs/v_and_v/テスト索引_床.md", "[戻る](テスト索引.md)"),
+            ("dev_docs/v_and_v/未検証一覧_柱.md", ""),
+            (
+                "dev_docs/v_and_v/検証記録_対応終了.md",
+                "[梁](./梁_Issue2_検証.md#結果) [柱](https://example.org/柱_Issue1.md)",
+            ),
+            (
+                "dev_docs/v_and_v/record.md",
+                "[旧判断](<../adr/0005-retired.md>)、[試験](../../crates/a/old.rs)",
+            ),
+            ("dev_docs/docs_authoring.md", "[設定](missing.toml)"),
+            (
+                ".agents/skills/sepika-dig-with-docs/SKILL.md",
+                "[旧名](../../../old.md)",
+            ),
+            (
+                "crates/a/src/lib.rs",
+                r#"//! `dev_docs/a.md`
+  // [床](docs/floor.md)
+const EXAMPLE: &str = "docs/floor.md";
+/// https://example.org/docs/index.md
+// mydocs/local.md"#,
+            ),
+        ] {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+
+        let errors = check_at(&root).unwrap().errors;
+        assert_eq!(errors.len(), 16, "{errors:?}");
+        for expected in [
+            "GLOSSARY.md に rg -A 3",
+            "V&V の README.md にリンクを追加してください: dev_docs/v_and_v/テスト索引.md",
+            "未検証一覧.md にリンクを追加してください: dev_docs/v_and_v/未検証一覧_柱.md",
+            "リンクを追加してください: dev_docs/v_and_v/柱_Issue1.md",
+            "dev_docs/v_and_v/README.md -> old.md",
+            "dev_docs/v_and_v/record.md -> ../adr/0005-retired.md",
+            "dev_docs/v_and_v/record.md -> ../../crates/a/old.rs",
+            "GLOSSARY.md の索引に追加してください: dev_docs/glossary/new.md",
+            "用語「床板」の定義が重複",
+            "用語「荷重」の定義が重複",
+            "dev_docs/glossary/floor.md -> ../../docs/missing.md",
+            "dev_docs/docs_authoring.md -> missing.toml",
+            "CONTRIBUTING.md -> missing/",
+            "SKILL.md -> ../../../old.md",
+            "crates/a/src/lib.rs:1:",
+            "crates/a/src/lib.rs:2:",
+        ] {
+            assert!(errors.iter().any(|e| e.contains(expected)), "{errors:?}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn rejects_missing_root_or_docs_with_target_path_and_reason() {
@@ -330,7 +689,7 @@ mod tests {
             ),
         ];
         for (text, links, refs) in cases {
-            assert_eq!(markdown_links(text), links, "{text}");
+            assert_eq!(local_links(text), links, "{text}");
             assert_eq!(impl_refs(text), refs, "{text}");
         }
     }
@@ -354,7 +713,7 @@ mod tests {
         std::fs::write(sub.join("c.md"), "# c\n").unwrap();
         std::fs::write(impl_dir.join("lib.rs"), "\n").unwrap();
 
-        let report = check_at(&root).unwrap();
+        let report = check_product_docs(&root).unwrap();
         assert_eq!(report.doc_links, 3);
         assert_eq!(report.impl_refs, 1);
         assert!(
@@ -373,7 +732,7 @@ mod tests {
         std::fs::create_dir_all(docs.join("sub.md")).unwrap();
         std::fs::write(docs.join("a.md"), "[b](./missing.md)\n[c](./sub.md)\n").unwrap();
 
-        let report = check_at(&root).unwrap();
+        let report = check_product_docs(&root).unwrap();
         assert_eq!(report.doc_links, 2);
         for target in ["./missing.md", "./sub.md"] {
             let expected = format!("BROKEN DOC LINK: docs/a.md -> {target}");
@@ -391,7 +750,7 @@ mod tests {
             std::fs::create_dir_all(&docs).unwrap();
             std::fs::write(docs.join(file), "実装 `crates/a/b.rs`\n").unwrap();
 
-            let report = check_at(&root).unwrap();
+            let report = check_product_docs(&root).unwrap();
             assert_eq!(report.impl_refs, 1);
             assert!(report
                 .errors
@@ -420,7 +779,7 @@ mod tests {
             .unwrap();
         }
 
-        let report = check_at(&root).unwrap();
+        let report = check_product_docs(&root).unwrap();
         assert_eq!(report.summary_links, 3);
         assert_eq!(report.impl_refs, 3);
         assert!(

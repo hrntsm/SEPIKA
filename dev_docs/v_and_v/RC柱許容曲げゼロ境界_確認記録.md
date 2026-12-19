@@ -70,7 +70,7 @@ QD1・min方式の柱端条件は、矩形・円形の梁要素、ファイバ�
 
 - [公開通常検定](../../crates/sepika-design-jp/tests/rc_column_zero_moment_capacity.rs)では、独立値による需要を与え、比は絶対誤差10⁻¹²以内、検定種類・詳細の値と単位・曲げ未検定理由は同じ位置で確認した。時刻歴の簡易検定では従来の理由付き未検定を確認した。単一結果APIの理由付き未検定はコード経路を確認した。独立せん断の回帰は許容軸力一致を入力として確認した。
 - 公開通常検定に、有限の軸力（倍精度の最大有限値）と、1 N未満の正の引張上限になる矩形モデル（主筋径0.01 mm）を与えた。比を倍精度の有限値で表せない場合の境界試験であり、最大有限値を下限として出し、詳細に下限である旨と上限・需要を表示して軸力超過を保持することを確認した。
-- [実解析とGUI描画](../../crates/sepika-app/src/viewer/check_ratio.rs)では、矩形と円形の圧縮柱に水平荷重10 kNまたは1,000 kNを与えた。確定表示は前者で軸、後者で軸・せん断。それぞれ「軸」の内訳、3位置のNGと未検定理由の併記、凡例のNG部材1件を照合した。引張柱も純引張および非零曲げを伴う超過の描画を確認した。
+- [実解析とGUI描画](https://github.com/hrntsm/SEPIKA/blob/757b5e427eb286524b9e66a4fe07f7e516790045/crates/sepika-app/src/viewer/check_ratio.rs)では、矩形と円形の圧縮柱に水平荷重10 kNまたは1,000 kNを与えた。確定表示は前者で軸、後者で軸・せん断。それぞれ「軸」の内訳、3位置のNGと未検定理由の併記、凡例のNG部材1件を照合した。引張柱も純引張および非零曲げを伴う超過の描画を確認した。
 - [実解析・OVIKA保存と再検定](../../crates/sepika-app/src/app/rc_column_boundary_tests.rs)では、検定版108の保存と読込でNGと未検定の全明細を照合した。検定版107は読込時に検定を失効させ、解析内力を保持したまま再検定によって版108の同じ結果を得た。
 
 ### ローカル実行結果
@@ -95,7 +95,7 @@ Windows x86_64-pc-windows-msvc、Rust stable 1.100.0で実行した。Cargoの�
 
 ## 短期の解析内力が非有限の場合（#1850）
 
-状態🔶。既存の断面諸元と算定式を使い、適否判定に必要な断面力と公開入口の結果を照合した。製品での読み方は[軸力・二軸曲げ](../../docs/design/allowable/02_03_RC柱の軸力_二軸曲げ検定.md#短期の解析内力が非有限の場合)と[せん断検定](../../docs/design/allowable/02_04_RC柱のせん断検定.md#短期の解析内力が非有限の場合)を参照。
+状態🔶。既存の断面諸元と算定式を使い、適否判定に必要な断面力と公開入口の結果を照合した。製品での読み方は[軸力・二軸曲げ](https://github.com/hrntsm/SEPIKA/blob/5f86511fe0cde49d36596d19e4090c7e3f86d6d2/docs/design/allowable/02_03_RC柱の軸力_二軸曲げ検定.md#短期の解析内力が非有限の場合)と[せん断検定](../../docs/design/allowable/02_04_RC柱のせん断検定.md#短期の解析内力が非有限の場合)を参照。
 
 [#1850の修正前の報告](https://github.com/hrntsm/SEPIKA/issues/1850)では、矩形・円形柱に通常短期の断面力 `[NaN, 0, 0, 0, 0, 0]`（N、Qy、Qz、Mx、My、Mz）を与えると、各形状の3位置がすべて適合だった。[修正後の公開入口試験](../../crates/sepika-design-jp/tests/rc_column_nonfinite_forces.rs)には、矩形400×600 mm・円形D600 mm、Fc24、SD345の数値径19 mm主筋8本、長さ3,000 mmの片持ち柱を用いた。
 
@@ -117,7 +117,7 @@ Windows x86_64-pc-windows-msvc、Rust stable 1.100.0で実行した。Cargoの�
 
 ### 確認の範囲
 
-- 現行の[線形・非線形時刻歴の記録処理](../../crates/sepika-solver/src/dynamic/timehistory/recording.rs)は、非有限の断面力を含む試料をエラーとする。非有限軸力に対する簡易検定の確認は公開APIへの直接入力で行った。[時刻歴の表示](../../crates/sepika-app/src/viewer/th_detail.rs)には別のせん断スパンの試料選択があり、投入試料が非有限となるGUI操作は確認していない。
+- 現行の[線形・非線形時刻歴の記録処理](../../crates/sepika-solver/src/dynamic/timehistory/recording.rs)は、非有限の断面力を含む試料をエラーとする。非有限軸力に対する簡易検定の確認は公開APIへの直接入力で行った。[時刻歴の表示](https://github.com/hrntsm/SEPIKA/blob/1d45f3f97cb74c86e3a0faa8d5eb5ee4f3cb01a9/crates/sepika-app/src/viewer/th_detail.rs)には別のせん断スパンの試料選択があり、投入試料が非有限となるGUI操作は確認していない。
 - 矩形・円形の長期単独ケース `SingleCase` では、長さ3,000 mmの上記モデルの全3位置に `[NaN, 0, 0, 0, 0, 0]` を与え、全3行が検定比0となる現象を一時試験で確認した。長期の単一結果 `RcDesign.check` に同じ入力を中央で与えても検定比0となった。[#1864](https://github.com/hrntsm/SEPIKA/issues/1864)
 - CFT柱の同種の課題は別途追跡する。[#1863](https://github.com/hrntsm/SEPIKA/issues/1863)
 - 有限な断面力による通常短期検定で許容せん断力が0となる場合や、検定比がオーバーフローする場合の結果の扱いは別途追跡する。[#1866](https://github.com/hrntsm/SEPIKA/issues/1866)

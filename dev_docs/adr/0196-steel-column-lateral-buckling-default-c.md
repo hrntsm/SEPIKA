@@ -2,7 +2,7 @@
 
 Status: accepted
 
-Related: [#2013](https://github.com/hrntsm/SEPIKA/issues/2013)、[ADR 0174](0174-steel-column-static-braced-span.md)、[ADR 0182](0182-normal-design-check-sections.md)、[ADR 0195](0195-steel-column-lateral-buckling-reference-value.md)
+Related: [#2013](https://github.com/hrntsm/SEPIKA/issues/2013)、[ADR 0174](0174-steel-column-static-braced-span.md)、[ADR 0182](0182-normal-design-check-sections.md)、[旧 ADR 0195](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/0195-steel-column-lateral-buckling-reference-value.md)
 
 上下対称H形鋼の主架構柱の通常検定では、補剛区間全体の曲げ分布から横座屈修正係数 C を求める。極値の座標が丸めで荷重境界と一致しても、極値が属する区間と曲げ分布の分類を確認できる場合は通常の算定を行う。別の切断側へ読み替えない。
 

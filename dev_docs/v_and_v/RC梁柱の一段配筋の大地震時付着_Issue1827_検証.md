@@ -41,7 +41,7 @@
 
 ## 併用時の内訳と割裂面
 
-[#1919](https://github.com/hrntsm/SEPIKA/issues/1919)の変更前（c2c43544b）に下記の公開検定2組を実行した。方向別の上端4本の例では内訳の指定なしに実長1600 mmで必要延長が適合し、1本の例では上記のとおり保留した。モデルからは本数・呼び名・断面内の配置が分かるが、各筋がスパン全長で連続するか、どの補強が割裂面を横切るかは決まらない。[ADR 0238](../adr/0238-rc-bond-common-splitting-plane.md)に従い、配筋詳細に基づく確認入力を追加した。
+[#1919](https://github.com/hrntsm/SEPIKA/issues/1919)の変更前（c2c43544b）に下記の公開検定2組を実行した。方向別の上端4本の例では内訳の指定なしに実長1600 mmで必要延長が適合し、1本の例では上記のとおり保留した。モデルからは本数・呼び名・断面内の配置が分かるが、各筋がスパン全長で連続するか、どの補強が割裂面を横切るかは決まらない。[旧 ADR 0238](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/0238-rc-bond-common-splitting-plane.md)に従い、配筋詳細に基づく確認入力を追加した。
 
 `six_bars_share_one_splitting_plane_but_use_distinct_lengths` では内法3000 mm、幅452 mm、Fc24、上辺6-D25、通し筋を1・2・5・6番、カットオフ筋を3・4番とした。梁の下辺は3本。i端内法面から不要断面まで200 mm、実長2000 mm。あき40 mm、最小かぶりの確認値40 mm、横補強筋3-D10（213.99 mm²）を142.66 mm間隔とし、[Q244の対照](RC柱の梁降伏候補・付着割裂面・梁端の位置_Q243以降.md)と同じ断面積・間隔の比1.5 mmを与えた。独立計算ではW＝80×1.5/6＝20 mm、K＝0.4＋0.3×60/25＝1.12、Kfb＝1.68 N/mm²。両端降伏では通し筋に2倍の応力度を用い、一端降伏では1倍とした。両組の支配を入れ替えて次の値と照合した。
 
@@ -63,7 +63,7 @@
 
 - [公開終局検定での梁・柱の数値照合](../../crates/sepika-design-jp/tests/rc_ultimate_bond_stress.rs)。上記の値と独立した延長判定を比較する。
 - [方向別結果と代表性の照合](../../crates/sepika-design-jp/tests/rc_ultimate_beam_bond_direction.rs)。片方向欠落、代表性未確認、応力度や独立した必要延長の確認済みNGで、未算定理由を失わないことを確認する。検定断面が内法外、梁に弱軸を指定、または採用主筋と設計曲げの引張側が不一致の方向は、延長の対象外や全体適合を確定する材料にしない。確認済みの延長不足は残し、配筋区分・検定断面・引張側を確認でき、応力度だけが未算定の場合は延長の判定を保持する。荷重時応力度の独立照合は[方向別終局付着の検証](RC梁の方向別終局付着_Issue1872_検証.md)を参照。
-- [結果画面の表示ロジック](../../crates/sepika-app/src/ultimate_view.rs)。一部算定、未算定、無効、余裕度∞、必要延長の不足・適合・対象なしを区別する。
-- [終局検定表の描画とポインター操作](../../crates/sepika-app/src/app/actions/design/ultimate565_rc_cft_tests.rs)。付着の4欄が無効または未算定となることと、必要延長欄のホバーから丸鋼や内法長さの理由を確認できることを照合する。
+- [結果画面の表示ロジック](https://github.com/hrntsm/SEPIKA/blob/676a454a1902c686196e346cb161c7b0fb11909e/crates/sepika-app/src/ultimate_view.rs)。一部算定、未算定、無効、余裕度∞、必要延長の不足・適合・対象なしを区別する。
+- [終局検定表の描画とポインター操作](https://github.com/hrntsm/SEPIKA/blob/676a454a1902c686196e346cb161c7b0fb11909e/crates/sepika-app/src/app/actions/design/ultimate565_rc_cft_tests.rs)。付着の4欄が無効または未算定となることと、必要延長欄のホバーから丸鋼や内法長さの理由を確認できることを照合する。
 
 多段配筋は[#1500](https://github.com/hrntsm/SEPIKA/issues/1500)、短スパン等の追加照査は[#1502](https://github.com/hrntsm/SEPIKA/issues/1502)、方向指定なしの代表性とハンチ等の扱いは[#1917](https://github.com/hrntsm/SEPIKA/issues/1917)で扱う。設計タブでの条件の自動取得、手動GUI操作と実験による検証は実施していない。この照合は、実架構での検定断面の代表性や第16条全体への適合を保証しない。

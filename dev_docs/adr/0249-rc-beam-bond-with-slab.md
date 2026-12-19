@@ -2,7 +2,7 @@
 
 Status: accepted
 
-関連 [調査 #1917](https://github.com/hrntsm/SEPIKA/issues/1917) ・ [実装 #2147](https://github.com/hrntsm/SEPIKA/issues/2147) ・ [方向別の応力度](0150-rc-beam-directional-bond-stress.md) ・ [共通の割裂面](0238-rc-bond-common-splitting-plane.md) ・ [設計採用](0247-rc-bond-design-adoption.md) ・ [段別照査](0248-rc-beam-through-bond-layers.md)
+関連 [調査 #1917](https://github.com/hrntsm/SEPIKA/issues/1917) ・ [実装 #2147](https://github.com/hrntsm/SEPIKA/issues/2147) ・ [方向別の応力度](0252-rc-beam-signed-bond-stress.md) ・ [共通の割裂面](0248-rc-beam-through-bond-layers.md) ・ [設計採用](0247-rc-bond-design-adoption.md) ・ [段別照査](0248-rc-beam-through-bond-layers.md)
 
 ## 原典の条件
 

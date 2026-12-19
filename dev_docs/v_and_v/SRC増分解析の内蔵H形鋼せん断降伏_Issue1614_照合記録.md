@@ -37,7 +37,7 @@ RC寄与はかぶり40 mm、帯・あばら筋径10 mm、主筋径25 mmから引
 
 未割当、未知名で明示fyの有無、材料区分の不一致、鋼管、JIS種類記号の不足、個別認定根拠を確定できないTMCP鋼、SS490の溶接条件、SN材の上下限、SM520の上限超過は公開入口で理由付きエラー。主コンクリートに明示fyがある場合も、内蔵鉄骨の材料適用を確認できなければエラーを維持する。外部入力が断面のネイティブ設定より優先される場合と、異なる外部指定を単一材料に確定できない場合も確認した。
 
-公開回帰は `cargo test --locked -p sepika-solver --test src_pushover_shear`。SM520の既存範囲外試験は `sm520_src_shear_thresholds_reject_each_out_of_range_plate_without_fy_or_infinite_threshold_rescue`。 [テスト入力と公開入口](../../crates/sepika-solver/tests/src_pushover_shear.rs)・[Issue #1614](https://github.com/hrntsm/SEPIKA/issues/1614)
+公開回帰は `cargo test --locked -p sepika-solver --test src_pushover_shear`。SM520の既存範囲外試験は `sm520_src_shear_thresholds_reject_each_out_of_range_plate_without_fy_or_infinite_threshold_rescue`。 [テスト入力と公開入口](https://github.com/hrntsm/SEPIKA/blob/9044eb33c3ab06abb091178a631d047dffd31db2/crates/sepika-solver/tests/src_pushover_shear.rs)・[Issue #1614](https://github.com/hrntsm/SEPIKA/issues/1614)
 
 ## 保存結果の検証範囲
 

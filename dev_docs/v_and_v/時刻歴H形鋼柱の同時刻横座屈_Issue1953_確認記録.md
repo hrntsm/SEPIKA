@@ -1,6 +1,8 @@
 # 時刻歴H形鋼柱の同時刻横座屈
 
-[#1953](https://github.com/hrntsm/SEPIKA/issues/1953) の確認。状態🔶。設計判断は [ADR 0166](../adr/0166-symmetric-column-time-history-lateral-buckling.md)、利用条件は [上下対称H形鋼柱の時刻歴強軸曲げ](https://github.com/hrntsm/SEPIKA/blob/51227d46c7730b5869082f6da4e45d99e9fd2e99/docs/calc_basis/06_一次設計/03_05_鋼柱_ブレースの軸力_曲げ検定.md#上下対称h形鋼柱の時刻歴強軸曲げ) を参照。ここでは原典・独立期待値と製品入口の試験範囲を区別する。
+時刻歴応答の断面検定は [ADR 0180](../adr/0180-remove-time-history-section-checks.md)、立体線形時刻歴の途中保存・再開は [ADR 0190](../adr/0190-remove-linear-timehistory-restart.md) で廃止した。現在の[公開ジョブ試験](../../crates/sepika-job/tests/symmetric_column_time_history.rs)では、詳細記録にない時刻の曲げ応答を確認する。
+
+[#1953](https://github.com/hrntsm/SEPIKA/issues/1953) の確認。状態🔶。設計判断は [旧 ADR 0166](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/0166-symmetric-column-time-history-lateral-buckling.md)、当時の利用条件は [上下対称H形鋼柱の時刻歴強軸曲げ](https://github.com/hrntsm/SEPIKA/blob/51227d46c7730b5869082f6da4e45d99e9fd2e99/docs/calc_basis/06_一次設計/03_05_鋼柱_ブレースの軸力_曲げ検定.md#上下対称h形鋼柱の時刻歴強軸曲げ) を参照。ここでは原典・独立期待値と製品入口の試験範囲を区別する。
 
 ## 原典照合と反例
 
@@ -40,8 +42,8 @@ i端からの距離 x [mm] に対し Mz=280e6−70(x−1000)² N·mm、N=Mx=0、
 | 入口 | 照合する契約 |
 | --- | --- |
 | [集計の単体試験](https://github.com/hrntsm/SEPIKA/blob/51227d46c7730b5869082f6da4e45d99e9fd2e99/crates/sepika-job/src/time_history_check/column_bending.rs) | 時刻AとBそれぞれの係数・塑性限界細長比・許容値・照査比・最大曲げの位置と符号を照合。A/Bだけの集計もNGとし、需要がより大きい低照査比の時刻や応答欠落が加わっても支配値を保持。端部偏心500 mmの確認済み実材軸3500 mmと一定曲げ215 kN·mで比約1.039。単調、中央以外の内部最大、最大が内部にもある平坦部の分岐。横補剛位置・支点・応答・単調性が未確認なら適合とせず、実材端集中荷重には区間内側の断面力を用い、引張を純曲げNGに置き換えない。 |
-| [公開ジョブの回帰](../../crates/sepika-job/tests/symmetric_column_time_history.rs) | 線形の259 kN·mの不適合がアニメーションにない確定時刻に発生し、全確定時刻を集計して途中保存・再読込・再開後も支配値が一致。非線形の両端曲げピンで強軸曲げ方向を支持した 3000 mm区間でi端から1000 mmに初期載荷する60 kNの材間点荷重。静力学から独立に得た最大40 kN·mと位置1000 mmを確認。 |
-| [画面と保存の回帰](https://github.com/hrntsm/SEPIKA/blob/51227d46c7730b5869082f6da4e45d99e9fd2e99/crates/sepika-app/src/viewer/steel_time_history_c_tests.rs)・[旧結果の画面](../../crates/sepika-app/src/viewer/th_detail.rs) | 通常検定のC直接値の効果を保持し、時刻歴では非適用理由と実際のC・支配時刻・区間を開示。OVIKAの保存・再読込で表示を照合。旧保存結果の分布は再推定せず、独立せん断NGを保持。前半に照査記録がない途中状態を拒否。 |
+| [廃止前の公開ジョブの回帰](https://github.com/hrntsm/SEPIKA/blob/51227d46c7730b5869082f6da4e45d99e9fd2e99/crates/sepika-job/tests/symmetric_column_time_history.rs) | 線形の259 kN·mの不適合がアニメーションにない確定時刻に発生し、全確定時刻を集計して途中保存・再読込・再開後も支配値が一致。非線形の両端曲げピンで強軸曲げ方向を支持した 3000 mm区間でi端から1000 mmに初期載荷する60 kNの材間点荷重。静力学から独立に得た最大40 kN·mと位置1000 mmを確認。 |
+| [画面と保存の回帰](https://github.com/hrntsm/SEPIKA/blob/51227d46c7730b5869082f6da4e45d99e9fd2e99/crates/sepika-app/src/viewer/steel_time_history_c_tests.rs)・[旧結果の画面](https://github.com/hrntsm/SEPIKA/blob/44e88080a08576d7b7c82bec22c3176718298207/crates/sepika-app/src/viewer/th_detail.rs) | 通常検定のC直接値の効果を保持し、時刻歴では非適用理由と実際のC・支配時刻・区間を開示。OVIKAの保存・再読込で表示を照合。旧保存結果の分布は再推定せず、独立せん断NGを保持。前半に照査記録がない途中状態を拒否。 |
 
 Windows x86_64-pc-windows-msvc、Rust 1.100.0。初回のジョブ lib 119件と線形・非線形の公開ジョブ 2件は成功した。これは偏心長・材端切断側の追補前の実行。
 

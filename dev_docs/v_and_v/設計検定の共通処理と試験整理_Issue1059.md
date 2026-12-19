@@ -29,7 +29,7 @@
 
 ## Rustdocと確認の限界
 
-終局RCせん断・靭性せん断・CFT軸耐力/N–Mの完全式や算定経緯は既存の[RC終局せん断](../../docs/design/ultimate/02_RC_終局せん断.md)・[CFT柱終局耐力](../../docs/calc_basis/08_部材終局耐力/06_CFT_柱_終局耐力.md)に掲載済みである。Rustdocは単位・前提・戻り順・不正入力時挙動に絞り、圧縮側主筋面積acの対称仮定という誤記を訂正する。正本の式・制約は変更しない。strict Rustdocが検出した既存8行の単位の誤リンクは、単位文字列と契約文言を維持してinline codeへ修正した。
+終局RCせん断・靭性せん断・CFT軸耐力/N–Mの完全式や算定経緯は既存の[RC終局せん断](../../docs/design/ultimate/02_RC_終局せん断.md)・[CFT柱終局耐力](https://github.com/hrntsm/SEPIKA/blob/d2afc7c9529b6715f85f54ae66063d3ae806e2bb/docs/calc_basis/08_部材終局耐力/06_CFT_柱_終局耐力.md)に掲載済みである。Rustdocは単位・前提・戻り順・不正入力時挙動に絞り、圧縮側主筋面積acの対称仮定という誤記を訂正する。正本の式・制約は変更しない。strict Rustdocが検出した既存8行の単位の誤リンクは、単位文字列と契約文言を維持してinline codeへ修正した。
 
 文書配置の同一項目alias008には、次の全対象も含む。完全式・内部How・整理経緯だけを除き、計算本体・試験の入力/assertは変更していない。
 

@@ -1,7 +1,7 @@
 # RC梁のハンチ付き材端の短期QD1（#1883）
 
 [Issue #1883](https://github.com/hrntsm/SEPIKA/issues/1883)・
-[現行の検定条件](../../docs/design/allowable/02_02_RC梁のせん断検定.md#ハンチ付き材端フェースの降伏曲げ)
+[現行の検定条件](https://github.com/hrntsm/SEPIKA/blob/5d365de68af09ec0179fafd71df46e314520a1a6/docs/calc_basis/06_一次設計/02_02_RC梁のせん断検定.md#ハンチ付き材端フェースの降伏曲げ)
 
 ## 原典と独立手計算
 
@@ -45,7 +45,7 @@ D19の断面積を286.5 mm²として、次の降伏曲げを独立に算定し�
 - j側の一般部境界が3840 mmの場合、復元最大点が境界と一致すれば正規化の演算順序差にかかわらず有効せいを使う。
   最大点を変断面側へ0.25 mmずらすと、有効せいを確定できないためQAは未算定になる。
   同じ境界を表す2通りの正規化座標に記録された曲げNGは通常・時刻歴の両方で保持し、別のハンチ内部の測点では一般部の曲げを代用しない。
-- [GUI入力試験](../../crates/sepika-app/src/tables/member_details.rs)、[編集試験](../../crates/sepika-edit/src/tests.rs)、
+- [GUI入力試験](https://github.com/hrntsm/SEPIKA/blob/5d365de68af09ec0179fafd71df46e314520a1a6/crates/sepika-app/src/tables/member_details.rs)、[編集試験](../../crates/sepika-edit/src/tests.rs)、
   [OVIKA保存試験](../../crates/sepika-io/src/ovika.rs)では、両引張側の入力、入力拒否、実数値を持つモデルの保存往復を確認する。
   確認値だけの適用・Undo・Redoで保存済み解析を保持し、入力と一致する検定だけが利用できることを照合する。
 

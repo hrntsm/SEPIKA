@@ -1,6 +1,6 @@
 # 二次部材の指定断面検定（#2093）
 
-[Issue #2093](https://github.com/hrntsm/SEPIKA/issues/2093)・[ADR 0194](../adr/0194-secondary-member-design-check-sections.md)
+[Issue #2093](https://github.com/hrntsm/SEPIKA/issues/2093)・[旧 ADR 0194](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/0194-secondary-member-design-check-sections.md)
 
 ## 独立した釣合いと検定結果
 

@@ -4,7 +4,7 @@ Status: accepted
 
 ## 採用する値
 
-2026年12月13日、Q250・Q251について、利用者は最初の崩壊時点の応力から求める値を現時点の設計用Dsとして採用すると明示した。[ADR 0240](0240-rc-noncollapsed-story-reference-ds.md) の参考値扱いと、[ADR 0232](0232-rc-wall-ds-shear-adopted-step.md) のQ213で非崩壊階の設計用Dsの採用に別途評価を必要とした部分を変更する。
+2026年12月13日、Q250・Q251について、利用者は最初の崩壊時点の応力から求める値を現時点の設計用Dsとして採用すると明示した。[旧 ADR 0240](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/0240-rc-noncollapsed-story-reference-ds.md) の参考値扱いと、[ADR 0232](0232-rc-wall-ds-shear-adopted-step.md) のQ213で非崩壊階の設計用Dsの採用に別途評価を必要とした部分を変更する。
 
 加力方向ごとに最初の崩壊が成立した確定状態で、非崩壊階も各階の部材応力と負担率からDsを算定し、当該階の必要保有水平耐力Qunの計算に用いる。例えば1階のみが先に崩壊した場合、2階と3階にはその時点の各階の応力から求めた設計用Dsを使う。追加水平力による別途評価がないことだけを理由に採用を止めない。非崩壊階の同時点の層せん断力をその階の保有水平耐力Quに採用する判断は含まない。
 

@@ -43,7 +43,7 @@ GUI がファイルを選び、`sepika-app` が[波形の取り込み](../crates
 [レポートの保存](../crates/sepika-app/src/app/actions/io.rs)を管理します。
 [波形ファイルの読み込み](../crates/sepika-io/src/wave_library.rs)では、立体と質点系のいずれも同じ読み込みで得た本文と SHA-256 を使います。
 
-静的解析から最大検定比までの責務は [ADR 0261](adr/0261-design-execution.md) と [ADR 0263](adr/0263-verified-loads.md) に従います。
+静的解析から最大検定比までの責務は [ADR 0261](adr/0261-design-execution.md) に従います。
 
 | 担当 | 入力と出力 |
 | --- | --- |
@@ -67,7 +67,7 @@ CMQ 図では、`sepika-job` が選択された大梁について同じ断面の
 [外周スラブの線荷重](../crates/sepika-load/src/slab_load.rs)と[単純梁の反力](../crates/sepika-load/src/simple_beam.rs)は `sepika-load` が求めます。
 
 [公開 API の結合テスト](../crates/sepika-app/tests/application.rs)は画面なしで実行します。画面状態の復元や描画は `sepika-gui` で検証します。
-依存方向とテスト範囲は [ADR 0256](adr/0256-gui-session.md) を参照してください。
+依存方向とテスト範囲は [ADR 0257](adr/0257-crate-dependencies.md) を参照してください。
 
 ```bash
 cargo test -p sepika-app --no-default-features --locked --test application
@@ -112,7 +112,7 @@ cargo run -p sepika-gui --locked
 
 GUIはモデル・解析状態と表示・選択状態を分離します。編集は編集コマンドを通し、
 計算とモデルの処理を画面へ複製しません。所有権と編集経路は
-[ADR 0003](adr/0003-single-writer-edit-commands.md)、プロジェクトの保存対象は[ADR 0260](adr/0260-single-project-model.md)を参照してください。
+[ADR 0257](adr/0257-crate-dependencies.md)、プロジェクトの保存対象は[ADR 0260](adr/0260-single-project-model.md)を参照してください。
 
 各クレートの直接依存が[許可した依存先](../xtask/src/check_deps.rs)に収まることを、通常用とテスト用に分けて CI と次のコマンドで確認します。
 

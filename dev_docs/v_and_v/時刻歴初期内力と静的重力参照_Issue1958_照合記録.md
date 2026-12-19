@@ -1,5 +1,7 @@
 # 非線形時刻歴の確定初期内力と線形静的重力参照の照合
 
+静的参照と確定初期内力を比較した記録。簡易検定に関する判断と後続課題は [ADR 0180](../adr/0180-remove-time-history-section-checks.md) による廃止前のもの。現在の応答表示は[時刻歴アニメーションの表示](../../docs/guide/results/10_時刻歴アニメーションの表示.md)を参照。
+
 対象は [#1958](https://github.com/hrntsm/SEPIKA/issues/1958)。荷重ケース・係数の違いを扱った [#1830 の検証](時刻歴設計用せん断の初期載荷照合_Issue1830.md) とは別に、入力荷重が一致しても解析内力が異なるかを確認した。状態は🔶。限定条件の実求解と原典照合であり、実建物・実験に対する妥当性確認ではない。
 
 ## 検証条件と再現
@@ -46,7 +48,7 @@ cargo test --locked -p sepika-job --test time_history_gravity_reference -- --noc
 
 ### 現行の需要式への代入
 
-98 kN の同じ確定時刻の観測値だけを使用する。線形静的値を (Qs, Ns)、確定初期値を (Qinit, Ninit)、応答合算値を (Qt, Nt) とする。この無加振の例では Qt = Qinit、Nt = Ninit。[時刻歴の簡易検定](../../crates/sepika-app/src/viewer/th_detail.rs)が使う静的参照と確定初期値を比較する。参照値に (Qr, Nr) を選んだ場合、現行の [QD2](../../crates/sepika-design-jp/src/rc/design_shear.rs) は |Qr| + 1.5 |Qt − Qr|、[柱の機構評価用の圧縮正の設計軸力](../../crates/sepika-design-jp/src/rc/column_mechanism.rs) は max(−Nr, 0) + |Nt − Nr| となる。
+98 kN の同じ確定時刻の観測値だけを使用する。線形静的値を (Qs, Ns)、確定初期値を (Qinit, Ninit)、応答合算値を (Qt, Nt) とする。この無加振の例では Qt = Qinit、Nt = Ninit。[時刻歴の簡易検定](https://github.com/hrntsm/SEPIKA/blob/11481f6c8fb76a11e8ffa48830dd4d5bb590015d/crates/sepika-app/src/viewer/th_detail.rs)が使う静的参照と確定初期値を比較する。参照値に (Qr, Nr) を選んだ場合、現行の [QD2](../../crates/sepika-design-jp/src/rc/design_shear.rs) は |Qr| + 1.5 |Qt − Qr|、[柱の機構評価用の圧縮正の設計軸力](../../crates/sepika-design-jp/src/rc/column_mechanism.rs) は max(−Nr, 0) + |Nt − Nr| となる。
 
 | 需要・評価断面 | 静的参照での値 (kN) | 確定初期値を仮に参照した値 (kN) | 差 (kN) |
 | --- | ---: | ---: | ---: |
@@ -72,6 +74,6 @@ cargo test --locked -p sepika-job --test time_history_gravity_reference -- --noc
 ## 簡易検定の判断と残る範囲
 
 - 参照の荷重条件が一致しても、静的参照を引いた残差は非線形モデルでの加振中の変化と初期内力差の和になる。静的参照を確定初期内力とみなす根拠にはならない。逆に、同じ実行の確定初期内力を引けば、同じ断面の初期状態からの応答変化を得るが、その変化に含まれる非線形相互作用・動的再配分まで規準の設計用 QE と扱えることは確認できない。
-- 現行の数値結果は変更しない。[製品マニュアル](https://github.com/hrntsm/SEPIKA/blob/51227d46c7730b5869082f6da4e45d99e9fd2e99/docs/result_view/10_時刻歴アニメーションの表示.md#初期載荷と静的重力参照の照合)に、初期差の混入と式(15.9)への直接適用を確定できないことを明記する。
+- 調査時には数値結果を変更せず、[当時の製品マニュアル](https://github.com/hrntsm/SEPIKA/blob/51227d46c7730b5869082f6da4e45d99e9fd2e99/docs/result_view/10_時刻歴アニメーションの表示.md#初期載荷と静的重力参照の照合)に、初期差の混入と式(15.9)への直接適用を確定できないことを明記した。
 - 規準への適合として結果を表示するには、採用する長期成分と設計用水平成分の根拠を別々に確認できる必要がある。必要な根拠がないときは、荷重照合済みの事実と、位置・方向ごとに長期参照／適用根拠が未確認であることを区別し、その値に依存する照査を理由付きで未算定にする是正が必要。独立した不適合や合算応答は保持する。数値差の閾値、確定初期値への自動置換、静的参照と確定初期値の包絡のいずれも、設計用途の根拠なしに採用しない。計算・表示の是正は [#2029](https://github.com/hrntsm/SEPIKA/issues/2029) で扱う。
 - 荷重種類・係数、RC柱の曲げ降伏時の常時せん断、梁の QD1 の Q0、ハンチ実断面、異時刻の内力包絡はこの試験で検証していない。CFT 柱の原典と同一荷重の実モデル比較は [#2027](https://github.com/hrntsm/SEPIKA/issues/2027) で別に扱う。

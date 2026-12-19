@@ -1,21 +1,13 @@
-# 大梁・柱の通常断面検定は指定断面に限る
+# 通常断面検定は指定断面に限る
 
-Status: partially superseded by ADR-0184（複数要素の一本部材指定を廃止） and ADR-0193（RC柱の長期せん断も指定断面に限定）
+Status: partially superseded by ADR-0184（分割大梁の一本部材指定） / ADR-0211（鋼大梁の補剛区間の入力）
 
-Related: [#2045](https://github.com/hrntsm/SEPIKA/issues/2045)、[#2044](https://github.com/hrntsm/SEPIKA/issues/2044)、[ADR 0160](0160-steel-beam-intermediate-bracing.md)、[ADR 0174](0174-steel-column-static-braced-span.md)
+区間内の極値も照査する方式に比べ、指定断面間の許容値超過を見落とす危険がある。指定断面の検定比がすべて1以下でも、部材全長で許容値以下とは限らない。この限界を踏まえ、次の範囲で利用者の明示的な承認を得た。
 
-## 判断
+- 大梁・柱の通常断面検定では、計算根拠に限界を明記する条件で、軸力・せん断力・曲げモーメントを許容値と比較する位置を準備計算で定めた検定断面に限る（[#2045](https://github.com/hrntsm/SEPIKA/issues/2045)、[#2044](https://github.com/hrntsm/SEPIKA/issues/2044)）。極値や補剛端であることだけでは追加しない。
+- RC柱の長期せん断は当初、[区間最大を各検定行に使う例外](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/0145-rc-column-long-term-shear-span.md)としたが、[#2051](https://github.com/hrntsm/SEPIKA/issues/2051) の明示指示で廃止した。実材端面の確認、同一断面の内力、[割増係数](0171-rc-column-real-girder-face.md)と長期許容せん断力の算定条件は維持する。RC規準15条2項(1)が求める[RC梁・柱の長期せん断](../../docs/design/allowable/02_05_RC梁_柱の許容せん断の共通式.md#長期せん断の検定位置)の最大値が指定断面外にある場合は設計者が照査する。[指定断面への変更後の検証](../v_and_v/RC柱の長期せん断と指定断面_Issue2051_照合記録.md#指定断面に限定した後の検証)
+- [独立鋼間柱](0097-secondary-steel-post-check.md)の軸力・曲げ・せん断と鋼小梁の曲げは両端と中央の3断面に限る（[#2093](https://github.com/hrntsm/SEPIKA/issues/2093)）。両端は内側、中央で断面力が跳ぶ場合は同じ側の成分を組み合わせて両側を検定し、荷重点や極値に位置を追加しない。たわみ、荷重分配・端部反力、鋼小梁端部の高力ボルト接合、許容値の算定、終局検定には広げない。
 
-大梁・柱の通常断面検定で軸力・せん断力・曲げモーメントを対応する許容値と比較する位置は、準備計算で確定する検定断面に限る。区間内の曲げ極値や補剛端であることだけを理由に検定断面を追加しない。一方、横座屈の係数と許容値を求めるために参照する補剛区間の曲げ分布は維持する。
+[H形鋼梁の横座屈](../../docs/design/allowable/steel-beam-bending/moment-distribution.md)では、短い横座屈長さを指定しても支点の位置は定まらず、解析要素の分割位置も補剛端とは限らない（[#1897](https://github.com/hrntsm/SEPIKA/issues/1897)、[旧 ADR 0158](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/0158-grouped-steel-girder-lateral-buckling.md)）。[H形鋼柱](0174-steel-column-static-braced-span.md)と同じく係数と許容値には補剛区間全体の曲げ分布を使う。従来は各区間の最大曲げも照査したが、鋼大梁の曲げの絶対値最大が指定断面外にあれば、設計者が検定断面を追加するか別途照査する。
 
-区間の極値も照査する方式に比べ、指定断面間の超過を検出できず、危険側になり得る。この限界を計算根拠に記載することを前提に、大梁・柱の通常断面検定に限って採用することについて利用者の明示的な承認を得た（[#2045 の背景](https://github.com/hrntsm/SEPIKA/issues/2045)）。指定断面の算定済み検定比が1以下でも部材全長の適合を意味しない。当時はRC柱の長期保存組合せの最大せん断を対象外としたが、[ADR 0193](0193-rc-column-long-term-shear-at-design-sections.md) で指定断面に限定した。たわみなどの部材全体の評価や、別の規則で照査位置が定まる項目にはこの限定を適用しない。
-
-一本部材に指定した分割大梁では、通常断面検定の既定位置を各分割要素の両端・中央とする既存の単位を維持する。一本部材全体の両外端・中央へまとめると、曲げ極値等の除外に加えて既存の検定断面まで減るため、その変更は採らない。補剛区間や全スパンを参照する算定の範囲は、この検定位置の決定とは独立して維持する。
-
-RC梁・柱の長期せん断には指定断面での自動検定を採用する。RC規準15条2項(1)が求める部材内最大せん断力が指定断面外に生じる場合の照査は、設計者が担当する。[長期せん断の検定位置](../../docs/design/allowable/02_05_RC梁_柱の許容せん断の共通式.md#長期せん断の検定位置)に示す。
-
-鋼大梁の横座屈係数は補剛区間全体の曲げ分布に基づき、通常断面検定は指定断面で行う。曲げの絶対値最大が指定断面外に生じる場合は、設計者が検定断面を追加するか別途照査する。[鋼梁の曲げ・横座屈検定](../../docs/design/allowable/steel-beam-bending/moment-distribution.md)に示す。
-
-## 影響
-
-検定結果の契約版を更新する。検定行の意味が変わるため旧検定結果は利用せず、解析入力と現行の解析契約に一致する保存応答から再検定する。解析の記録範囲と保存形式は変更しない。
+分割大梁の一本部材指定は [ADR 0184](0184-single-element-frame-members.md) で廃止し、鋼大梁の補剛区間を等間隔本数や直接入力で定める扱いは [ADR 0211](0211-derive-girder-bracing-positions-from-secondary-beams.md) で変更した。全スパンの評価や別の規則で位置が定まる照査は維持し、検定位置の変更前の結果は再利用せず、同じ解析入力・解析契約に対応する保存応答から再検定する。
