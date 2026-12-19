@@ -152,9 +152,7 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
                     .session
                     .core
                     .model
-                    .combinations
-                    .iter()
-                    .any(|c| c.terms.iter().any(|(id, _)| *id == lc.id));
+                    .load_case_referenced_by_combination(lc.id);
                 let blocked = referenced.then_some("荷重組合せから参照中のため削除できません");
                 if table_util::delete_cell(ui, "ケースと中身の荷重をまとめて削除", blocked)
                 {

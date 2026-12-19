@@ -60,33 +60,12 @@ fn auto_hysteresis_label(
     kind: AnalysisKind,
     prepared: Option<&PreparedFrameAnalysis>,
 ) -> String {
-    use sepika_element::factory::{
-        adopted_fiber_concrete_hysteresis, resolve_member_hysteresis, resolve_wall_shear_hysteresis,
-    };
-    let rule = if elem.kind == ElementKind::Wall {
-        resolve_wall_shear_hysteresis(elem, model, kind)
-    } else {
-        let method = prepared
-            .and_then(|report| report.decision(elem.id, Some(kind)))
-            .and_then(|decision| decision.as_ref().ok())
-            .map(|decision| decision.method);
-        match method {
-            Some(FrameAnalysisMethod::Fiber) => {
-                let Some(rule) = adopted_fiber_concrete_hysteresis(elem, model, kind) else {
-                    return "自動".into();
-                };
-                rule
-            }
-            Some(FrameAnalysisMethod::ConcentratedSpring) => {
-                if kind == AnalysisKind::Incremental && model.uses_steel_nm_end_springs(elem) {
-                    return STEEL_NM_END_SPRING_LABEL.into();
-                }
-                resolve_member_hysteresis(elem, model, kind)
-            }
-            _ => return "自動".into(),
-        }
-    };
-    format!("自動（{}）", rule.label())
+    use sepika_job::prepare::modeling::{adopted_hysteresis, AdoptedHysteresis};
+    match adopted_hysteresis(elem, model, kind, prepared) {
+        Some(AdoptedHysteresis::Rule(rule)) => format!("自動（{}）", rule.label()),
+        Some(AdoptedHysteresis::SteelNmEndSpring) => STEEL_NM_END_SPRING_LABEL.into(),
+        None => "自動".into(),
+    }
 }
 
 fn force_regime_label(method: ForceRegime) -> &'static str {

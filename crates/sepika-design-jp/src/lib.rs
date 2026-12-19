@@ -257,8 +257,9 @@ mod check_ratio;
 pub mod design_batch;
 pub mod design_load;
 pub use check_ratio::{
-    check_is_unrated, checked_ratio, dominant_kind, evaluate_check, ratio_for_filter,
-    ratio_verdict, CheckEvaluation, CheckRatioFilter,
+    assess_positions, check_is_unrated, checked_ratio, dominant_kind, evaluate_check,
+    ratio_for_filter, ratio_verdict, CheckAssessment, CheckCounts, CheckEvaluation,
+    CheckRatioFilter,
 };
 
 impl CheckComponent {

@@ -5,7 +5,7 @@ pub use design_batch::{CheckScope, CheckStatus, DesignCheck, FrameChecks};
 mod input_records;
 pub use check_positions::CheckPositionLabels;
 pub use combination::{combination_label, StaticCases, StoredCombination};
-pub use input_records::InputRecords;
+pub use input_records::{same_loaded_shape, InputRecords};
 use std::time::SystemTime;
 
 use sepika_core::ids::{

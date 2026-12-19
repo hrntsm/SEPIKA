@@ -13,7 +13,7 @@ use crate::theme;
 use crate::viewer::CameraState;
 use sepika_core::error::RebarGeometryError;
 use sepika_core::section_shape::SectionShape;
-use sepika_core::units::to_display::{force_kn, moment_kn_m};
+use sepika_core::units::to_display::{force_kn, moment_kn_m, rotation_mrad};
 use sepika_section::mn_surface::{
     initial_lp_mm, MThetaCurves, MnComparison, StrengthParams, YieldModelKind,
 };
@@ -503,23 +503,11 @@ fn draw_slice_plot(ui: &mut egui::Ui, cache: &MnComparison, show: [bool; 2], n_t
         .height(height)
         .show(ui, |plot_ui| {
             if show[0] {
-                if let Some([my, mz]) = cache.simple_limits(n_target) {
-                    let [my, mz] = [my, mz].map(moment_kn_m);
-                    let pts: Vec<[f64; 2]> = (0..=SLICE_PTS)
-                        .map(|k| {
-                            let th = 2.0 * std::f64::consts::PI * k as f64 / SLICE_PTS as f64;
-                            [my * th.cos(), mz * th.sin()]
-                        })
-                        .collect();
-                    plot_ui.line(
-                        egui_plot::Line::new(
-                            YieldModelKind::SimpleSpring.label(),
-                            egui_plot::PlotPoints::from(pts),
-                        )
-                        .color(model_color(YieldModelKind::SimpleSpring))
-                        .width(2.0_f32),
-                    );
-                }
+                plot_slice_curve(
+                    plot_ui,
+                    cache.simple_slice(n_target, SLICE_PTS),
+                    YieldModelKind::SimpleSpring,
+                );
             }
             if show[1] {
                 plot_slice_curve(
@@ -531,7 +519,7 @@ fn draw_slice_plot(ui: &mut egui::Ui, cache: &MnComparison, show: [bool; 2], n_t
         });
 }
 
-/// 軸力一定でのファイバ集合の My-Mz 相関曲線を Line として描く。
+/// 軸力一定での My-Mz 相関曲線を Line として描く。
 fn plot_slice_curve(plot_ui: &mut egui_plot::PlotUi<'_>, pts: Vec<[f64; 2]>, kind: YieldModelKind) {
     if pts.is_empty() {
         return;
@@ -580,7 +568,7 @@ fn plot_m_theta_line(plot_ui: &mut egui_plot::PlotUi<'_>, pts: &[[f64; 2]], kind
     }
     let xy: Vec<[f64; 2]> = pts
         .iter()
-        .map(|p| [p[0] * 1e3, moment_kn_m(p[1])])
+        .map(|p| [rotation_mrad(p[0]), moment_kn_m(p[1])])
         .collect();
     plot_ui.line(
         egui_plot::Line::new(kind.label(), egui_plot::PlotPoints::from(xy))

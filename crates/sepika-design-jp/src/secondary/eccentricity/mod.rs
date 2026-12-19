@@ -15,7 +15,10 @@ mod core;
 mod model_extract;
 
 pub(super) use core::eccentricity_with_stiffness;
-pub use core::{center_of_rigidity, d_value, eccentricity, ColumnStiffness, Eccentricity};
+pub use core::{
+    center_of_rigidity, column_rigidity, d_value, eccentricity, ColumnRigidity, ColumnStiffness,
+    Eccentricity,
+};
 pub use model_extract::{
     center_of_mass, column_stiffnesses, story_centers, story_eccentricity, StoryCenters,
 };

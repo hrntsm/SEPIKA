@@ -240,16 +240,13 @@ impl LoadEditor {
     /// 3D でピックした部材を仮選択として反映する（部材荷重のときのみ）。
     /// ブレースを選んだ場合、材軸直交方向の入力は意味を持たないため
     /// 方向を材軸方向へ切り替える（`Model::member_load_axis` を参照）。
-    /// `is_brace` はモデルではなく判定結果で受け取る。ビューア側は不変借用を
-    /// 先に終わらせてからエディタを可変借用でき、ピック 1 回ごとにモデルを
-    /// 複製する必要がなくなる（大規模モデルではクリックのたびに大きな確保が走る）。
-    pub fn set_picked_member(&mut self, elem: ElemId, is_brace: bool) {
+    pub fn set_picked_member(&mut self, elem: &sepika_core::model::ElementData) {
         if let LoadDraft::Member(d) = &mut self.draft {
-            d.elem = Some(elem);
+            d.elem = Some(elem.id);
             if d.dir == DIR_SAVED {
                 return;
             }
-            if is_brace {
+            if elem.kind == ElementKind::Brace {
                 d.dir = DIR_ALONG_AXIS;
             } else if d.dir == DIR_ALONG_AXIS {
                 d.dir = 0;
@@ -261,14 +258,6 @@ impl LoadEditor {
     pub fn picks_node(&self) -> bool {
         matches!(self.draft, LoadDraft::Nodal(_))
     }
-}
-
-/// 指定部材がブレース（トラス要素）か。
-pub fn is_brace(model: &Model, elem: ElemId) -> bool {
-    model
-        .elements
-        .iter()
-        .any(|e| e.id == elem && matches!(e.kind, ElementKind::Brace))
 }
 
 pub(crate) fn parse_load_number(s: &str, field: &str) -> Result<f64, String> {
@@ -478,20 +467,13 @@ impl App {
                                 .desired_width(260.0),
                         );
                     });
-                    let brace = d
-                        .elem
-                        .is_some_and(|e| is_brace(&self.session.core.model, e));
+                    let target = d.elem.and_then(|id| self.session.core.model.element(id));
+                    let brace = target.is_some_and(|e| e.kind == ElementKind::Brace);
                     ui.horizontal(|ui| {
                         ui.label("対象部材:");
                         match d.elem {
                             Some(e) => {
-                                let kind = self
-                                    .session
-                                    .core
-                                    .model
-                                    .elements
-                                    .iter()
-                                    .find(|el| el.id == e)
+                                let kind = target
                                     .map(|el| format!("{:?}", el.kind))
                                     .unwrap_or_else(|| "存在しません".to_string());
                                 ui.label(format!("#{} ({})", e.0, kind));
@@ -983,7 +965,8 @@ mod tests {
         }
 
         editor.begin_pick();
-        editor.set_picked_member(ElemId(1), is_brace(&model, ElemId(1)));
+        let brace = model.element(ElemId(1)).unwrap();
+        editor.set_picked_member(brace);
         match &editor.draft {
             LoadDraft::Member(d) => {
                 assert_eq!(d.elem, Some(ElemId(1)));
@@ -1364,7 +1347,7 @@ mod tests {
                 LoadEditor::edit_member(LoadCaseId(0), 0, &load, &app.session.core.model);
             app.commit_load_editor(&editor).unwrap();
             assert_eq!(app.session.core.model.load_cases[0].member[0].dir, dir);
-            editor.set_picked_member(ElemId(1), true);
+            editor.set_picked_member(app.session.core.model.element(ElemId(1)).unwrap());
             app.commit_load_editor(&editor).unwrap();
             assert_eq!(app.session.core.model.load_cases[0].member[0].dir, dir);
         }

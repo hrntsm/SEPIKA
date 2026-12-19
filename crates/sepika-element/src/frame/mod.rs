@@ -5,6 +5,7 @@ pub mod deflection;
 pub mod eccentric;
 pub mod fiber;
 pub mod member_load;
+pub mod moment_curve;
 pub mod panel_offset;
 pub(crate) mod prismatic;
 pub mod rigid_arm;

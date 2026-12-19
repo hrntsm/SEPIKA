@@ -36,6 +36,13 @@ pub enum AnalysisHingeModel {
     Other,
 }
 
+impl AnalysisHingeModel {
+    /// M-θ 骨格に対応する回転角が、弦からの材端回転ではなく端ばね変形となる場合に真。
+    pub fn uses_spring_rotation(self) -> bool {
+        self == Self::ConcentratedSpring
+    }
+}
+
 /// 解析で使用した非線形特性のビュー。
 pub struct HingeView {
     /// 解析モデル種別。

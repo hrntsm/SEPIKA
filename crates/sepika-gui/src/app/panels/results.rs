@@ -48,9 +48,9 @@ impl App {
                     let t1 = m.period.first().copied().unwrap_or(0.0);
                     ui.label(format!("固有周期 T1: {:.3} s", t1));
                 }
-                let n_checks: usize = self.current_design_results().map_or(0, |r| {
-                    r.member_checks.iter().map(|m| m.positions.len()).sum()
-                });
+                let n_checks = self
+                    .current_design_results()
+                    .map_or(0, |r| r.member_check_position_count());
                 ui.label(format!("検定結果数: {}", n_checks));
             } else {
                 ui.colored_label(crate::theme::UI_MUTED, "▷ 未実行");
@@ -135,7 +135,12 @@ impl App {
                                         Ok(share) => {
                                             ui.label(format!("{:.3}", force_kn(share.total_n)));
                                             ui.label(format!("{:.3}", force_kn(share.wall_n)));
-                                            ui.label(format!("{:.3}", 100.0 * share.ratio));
+                                            ui.label(format!(
+                                                "{:.3}",
+                                                sepika_core::units::to_display::percent(
+                                                    share.ratio
+                                                )
+                                            ));
                                         }
                                         Err(reason) => {
                                             ui.label("未算定").on_hover_text(reason);
@@ -361,14 +366,8 @@ impl App {
             .show(ui, |plot_ui| {
                 for i in 0..n_stories {
                     let points: Vec<[f64; 2]> = po
-                        .capacity_curve
-                        .iter()
-                        .map(|p| {
-                            let drift = p.story_drift.get(i).copied().unwrap_or(0.0).abs();
-                            let shear =
-                                force_kn(p.story_shear.get(i).copied().unwrap_or(0.0).abs());
-                            [drift, shear]
-                        })
+                        .absolute_story_curve(i)
+                        .map(|[drift_mm, shear_n]| [drift_mm, force_kn(shear_n)])
                         .collect();
                     let color = STORY_COLORS[i % STORY_COLORS.len()];
                     plot_ui.line(

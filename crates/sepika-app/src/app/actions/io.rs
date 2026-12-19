@@ -14,6 +14,28 @@ pub(crate) fn needs_recording_confirm(results_bytes: usize, has_recording: bool)
 }
 
 impl App {
+    /// 利用者の配置設定を読み込む。形式が不正なら通知して既定の配置を維持する。
+    pub fn load_workspace_preferences<T: serde::de::DeserializeOwned>(&mut self) -> Option<T> {
+        match sepika_io::preferences::load() {
+            Ok(value) => value,
+            Err(error) => {
+                self.report_notice(format!("配置設定を読み込めません: {error}"));
+                None
+            }
+        }
+    }
+
+    /// 配置設定の変更を保存する。書き込みに失敗したら通知する。
+    pub fn save_workspace_preferences<T: serde::Serialize>(
+        &mut self,
+        value: &T,
+        previous: &mut Vec<u8>,
+    ) {
+        if let Err(error) = sepika_io::preferences::save(value, previous) {
+            self.report_notice(format!("配置設定を保存できません: {error}"));
+        }
+    }
+
     /// 表示中のレポートを UTF-8 の CSV として保存し、失敗はログに記録する。
     pub fn save_report_csv(&mut self, path: &std::path::Path, csv: &str) {
         if let Err(error) = std::fs::write(path, csv) {

@@ -7,6 +7,7 @@
 use crate::app::App;
 use sepika_core::ids::ElemId;
 use sepika_core::model::{DamperSpec, FireproofKind, KBraceWeightRule, LoadCfg};
+use sepika_core::units::{to_display, to_internal};
 use sepika_edit::SetLoadCfg;
 use sepika_edit::{SetColumnFinishAreaWeight, SetStoryFireproof};
 
@@ -398,7 +399,7 @@ fn fireproof_kind(ui: &mut egui::Ui, id: (u32, &str), kind: &mut FireproofKind) 
 }
 
 fn fireproof_area_weight(ui: &mut egui::Ui, value_n_per_mm2: &mut f64) -> bool {
-    let mut value_n_per_m2 = *value_n_per_mm2 * 1.0e6;
+    let mut value_n_per_m2 = to_display::area_load_n_per_m2(*value_n_per_mm2);
     let changed = ui
         .add(
             egui::DragValue::new(&mut value_n_per_m2)
@@ -407,7 +408,7 @@ fn fireproof_area_weight(ui: &mut egui::Ui, value_n_per_mm2: &mut f64) -> bool {
         )
         .changed();
     if changed {
-        *value_n_per_mm2 = value_n_per_m2 / 1.0e6;
+        *value_n_per_mm2 = to_internal::area_load_n_per_m2(value_n_per_m2);
     }
     changed
 }

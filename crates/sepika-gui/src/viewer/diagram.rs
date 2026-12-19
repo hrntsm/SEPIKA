@@ -48,12 +48,13 @@ use crate::app::App;
 use crate::theme;
 
 use super::{
-    deform::BeamDeflection,
+    beam_display_curve,
     scene::{diagram_offset_dir, in_plane_offset_dir},
     ForceComponent, ForceComponents, Projector,
 };
 use sepika_core::geom::vec3::{self, dist as member_len3};
 use sepika_core::model::{ElementData, ElementKind, Model};
+use sepika_element::frame::moment_curve::moment_curve_samples;
 use sepika_element::wall::wall_element::wall_element_geometry;
 
 /// 張り出しピークがこの px 未満の図形は描かない。60px 正規化に対して値が
@@ -72,72 +73,6 @@ const CONTOUR_SUBDIV: usize = 8;
 
 /// M 図の曲線補間で 1 サンプル区間を分割する点数（[`moment_curve_samples`]）。
 const MOMENT_CURVE_DIV: usize = 8;
-
-/// M 図のサンプル `(xi, Mz, Qy)` を、区間ごとの 3 次エルミート補間で稠密化する
-/// （純粋関数。戻り値は `(xi, Mz)` の xi 昇順列）。
-///
-/// 断面内力は材軸に沿って `dMz/dx = Qy` を満たす（`sepika_element` の断面内力
-/// 規約）ため、正規化座標 ξ では `dMz/dξ = Qy·L` が区間端の勾配になる。両端の
-/// 値と勾配を与える 3 次エルミート補間は、M が 3 次以下の多項式となる区間
-/// ——無載荷（1 次）・等分布荷重（2 次）・等変分布荷重（3 次）——では厳密解に
-/// 一致する。評価断面（危険断面）は既定で節点芯・柱フェース・部材中央の数点
-/// しかないため、直線で結ぶと等分布荷重の放物線が失われるが、この補間で
-/// 評価断面の値を保ったまま区間内の曲率が復元される。
-///
-/// ## 中間集中荷重が評価断面上にある場合の扱い
-///
-/// 評価断面 ξ_k に中間集中荷重（小梁反力など）が載ると、その断面の Qy は
-/// **左側極限**になる（固定端内力の自由体が半開区間 `[0, x)` のため）。この値は
-/// 区間 `[ξ_k, ξ_{k+1}]` の左端勾配としては誤りで、そのまま用いると本来は
-/// 折れ線である M 図に架空のふくらみが出る。そこで、区間が 2 次（＝等分布）で
-/// あるとして弦勾配 `Sc` と右端勾配 `S1` から定まる左端勾配 `S0* = 2·Sc − S1` を
-/// 求め、実測の左端勾配と符号が食い違う場合は `S0*` を採用する。このとき補間は
-/// 2 次へ縮退し、中央集中荷重のように M が折れ線になる区間で厳密解に一致する。
-/// 区間の右端勾配は常に区間内側からの極限であり、この補正は要らない。
-pub(crate) fn moment_curve_samples(
-    samples: &[(f64, f64, f64)],
-    length: f64,
-    div: usize,
-) -> Vec<(f64, f64)> {
-    let div = div.max(1);
-    if samples.len() < 2 {
-        return samples.iter().map(|&(xi, m, _)| (xi, m)).collect();
-    }
-    let mut sorted = samples.to_vec();
-    sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-
-    let mut out: Vec<(f64, f64)> = Vec::with_capacity((sorted.len() - 1) * div + 1);
-    out.push((sorted[0].0, sorted[0].1));
-    for w in sorted.windows(2) {
-        let (x0, m0, q0) = w[0];
-        let (x1, m1, q1) = w[1];
-        let h = x1 - x0;
-        if h <= 1e-12 {
-            out.push((x1, m1));
-            continue;
-        }
-        let s1 = q1 * length;
-        let sc = (m1 - m0) / h;
-        let s0_raw = q0 * length;
-        let s0_quad = 2.0 * sc - s1;
-        let s0 = if s0_raw * s0_quad < 0.0 {
-            s0_quad
-        } else {
-            s0_raw
-        };
-        let (d0, d1) = (s0 * h, s1 * h);
-        for k in 1..=div {
-            let t = k as f64 / div as f64;
-            let (t2, t3) = (t * t, t * t * t);
-            let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
-            let h10 = t3 - 2.0 * t2 + t;
-            let h01 = -2.0 * t3 + 3.0 * t2;
-            let h11 = t3 - t2;
-            out.push((x0 + h * t, h00 * m0 + h10 * d0 + h01 * m1 + h11 * d1));
-        }
-    }
-    out
-}
 
 /// `(xi, val)` を xi 昇順に並べ、隣接線形区間を `subdiv.max(1)` 等分した片側符号の凸領域を返す。
 /// 符号反転は線形ゼロ交差で分け、全ゼロ・ゼロ長区間は除く。
@@ -474,36 +409,21 @@ fn draw_component_with_view(
             Some(n) => in_plane_offset_dir(ey, p_i, p_j, n),
             None => ey,
         };
-        let deflection: Option<BeamDeflection> =
-            if view.show_beam_interpolation && elem.kind == ElementKind::Beam {
-                let n0 = elem.nodes[0].index();
-                let n1 = elem.nodes[1].index();
-                disp.and_then(|d| {
-                    if n0 < d.len() && n1 < d.len() {
-                        let [p_i, p_j] =
-                            super::primary_display_ends(&app.session.core.model, elem, None, 0.0)?;
-                        let [d_i, d_j] = super::physical_end_displacements(elem, d)?;
-                        BeamDeflection::new(p_i, p_j, d_i, d_j, ref_vec)
-                    } else {
-                        None
-                    }
-                })
-            } else {
-                None
-            };
+        let deflection = if view.show_beam_interpolation && elem.kind == ElementKind::Beam {
+            disp.and_then(|d| {
+                let ends = super::primary_display_ends(&app.session.core.model, elem, None, 0.0)?;
+                beam_display_curve(elem, ends, d)
+            })
+        } else {
+            None
+        };
         let p0 = proj.project(p_i);
         let p1 = proj.project(p_j);
 
-        let grad = component
-            .moment_gradient_source()
-            .filter(|_| matches!(elem.kind, ElementKind::Beam));
-        let samples: Vec<(f64, f64)> = if let Some(q) = grad {
-            let tri: Vec<(f64, f64, f64)> = mf
-                .at
-                .iter()
-                .map(|(xi, f)| (*xi, plot_sign * f[force_idx], f[q.force_index()]))
-                .collect();
-            moment_curve_samples(&tri, model_len, MOMENT_CURVE_DIV)
+        let interpolate = elem.kind == ElementKind::Beam
+            && matches!(component, ForceComponent::My | ForceComponent::Mz);
+        let samples = if interpolate {
+            moment_curve_samples(mf, component.plane(), model_len, MOMENT_CURVE_DIV)
         } else {
             let mut s: Vec<(f64, f64)> = mf
                 .at
@@ -516,7 +436,7 @@ fn draw_component_with_view(
         if samples.len() < 2 {
             continue;
         }
-        let subdiv = if contour && grad.is_none() {
+        let subdiv = if contour && !interpolate {
             CONTOUR_SUBDIV
         } else {
             1
@@ -846,99 +766,6 @@ mod tests {
     }
 
     #[test]
-    fn moment_curve_samples_reproduces_udl_parabola() {
-        let (l, w) = (1000.0_f64, 2.0_f64);
-        let m = |xi: f64| w * l * l * (6.0 * xi - 6.0 * xi * xi - 1.0) / 12.0;
-        let q = |xi: f64| w * l * (1.0 - 2.0 * xi) / 2.0;
-        let samples: Vec<(f64, f64, f64)> = [0.0, 0.5, 1.0]
-            .iter()
-            .map(|&xi| (xi, m(xi), q(xi)))
-            .collect();
-
-        let curve = moment_curve_samples(&samples, l, 8);
-        assert_eq!(curve.len(), 2 * 8 + 1);
-        for &(xi, val) in &curve {
-            assert!(
-                (val - m(xi)).abs() < 1e-6 * w * l * l,
-                "xi={xi} val={val} expected={}",
-                m(xi)
-            );
-        }
-        // ξ=0.25 では理論値 +wL²/96 に対し、直線補間なら −wL²/48（符号が逆）。
-        let at_quarter = curve
-            .iter()
-            .find(|(xi, _)| (xi - 0.25).abs() < 1e-9)
-            .expect("ξ=0.25 のサンプルがあるはず")
-            .1;
-        let straight = 0.5 * (m(0.0) + m(0.5));
-        assert!((at_quarter - w * l * l / 96.0).abs() < 1e-6 * w * l * l);
-        assert!(at_quarter > 0.0 && straight < 0.0, "直線補間と符号が同じ");
-    }
-
-    #[test]
-    fn moment_curve_samples_keeps_linear_field_straight() {
-        let l = 1000.0_f64;
-        let (m0, m1) = (-100.0_f64, 300.0_f64);
-        let q = (m1 - m0) / l; // dM/dx = Q
-        let samples = [(0.0, m0, q), (0.5, 0.5 * (m0 + m1), q), (1.0, m1, q)];
-
-        for (xi, val) in moment_curve_samples(&samples, l, 8) {
-            let expected = m0 + (m1 - m0) * xi;
-            assert!((val - expected).abs() < 1e-9, "xi={xi} val={val}");
-        }
-    }
-
-    #[test]
-    fn moment_curve_samples_midspan_point_load_stays_piecewise_linear() {
-        let (l, p) = (1000.0_f64, 40.0_f64);
-        let m_end = -p * l / 8.0;
-        let m_mid = p * l / 8.0;
-        // ξ=0.5 の Qy は左側極限（+P/2）。ξ=1 は右側の値（−P/2）。
-        let samples = [
-            (0.0, m_end, p / 2.0),
-            (0.5, m_mid, p / 2.0),
-            (1.0, m_end, -p / 2.0),
-        ];
-
-        for (xi, val) in moment_curve_samples(&samples, l, 8) {
-            let expected = if xi <= 0.5 {
-                m_end + (m_mid - m_end) * (xi / 0.5)
-            } else {
-                m_mid + (m_end - m_mid) * ((xi - 0.5) / 0.5)
-            };
-            assert!(
-                (val - expected).abs() < 1e-6 * p * l,
-                "xi={xi} val={val} expected={expected}"
-            );
-        }
-    }
-
-    #[test]
-    fn moment_curve_samples_preserves_sample_values() {
-        let l = 1000.0_f64;
-        let samples = [(0.0, -120.0, 0.4), (0.4, 30.0, 0.1), (1.0, -90.0, -0.5)];
-
-        let curve = moment_curve_samples(&samples, l, 4);
-        for &(xi, m, _) in &samples {
-            let hit = curve
-                .iter()
-                .find(|(x, _)| (x - xi).abs() < 1e-9)
-                .unwrap_or_else(|| panic!("xi={xi} のサンプルが残っていない"));
-            assert!((hit.1 - m).abs() < 1e-9, "xi={xi} val={}", hit.1);
-        }
-        assert!(curve.windows(2).all(|w| w[0].0 <= w[1].0));
-    }
-
-    #[test]
-    fn moment_curve_samples_passes_through_short_input() {
-        assert!(moment_curve_samples(&[], 1000.0, 8).is_empty());
-        assert_eq!(
-            moment_curve_samples(&[(0.0, 5.0, 1.0)], 1000.0, 8),
-            vec![(0.0, 5.0)]
-        );
-    }
-
-    #[test]
     fn contour_color_normalizes_force_for_selected_colormap() {
         for map in [theme::ColorMap::Viridis, theme::ColorMap::Jet] {
             for (force, sample) in [(-1.0, 0.0), (0.0, 0.5), (1.0, 1.0)] {
@@ -1054,7 +881,7 @@ mod component_tests {
     }
 
     #[test]
-    fn my_is_plotted_with_flipped_sign_and_qz_gradient() {
+    fn my_is_plotted_with_flipped_sign() {
         assert_eq!(ForceComponent::My.plot_sign(), -1.0);
         for c in ForceComponent::ALL
             .into_iter()
@@ -1062,17 +889,6 @@ mod component_tests {
         {
             assert_eq!(c.plot_sign(), 1.0, "{}", c.label());
         }
-        assert_eq!(
-            ForceComponent::Mz.moment_gradient_source(),
-            Some(ForceComponent::Qy)
-        );
-        assert_eq!(
-            ForceComponent::My.moment_gradient_source(),
-            Some(ForceComponent::Qz)
-        );
-        assert_eq!(ForceComponent::N.moment_gradient_source(), None);
-        assert_eq!(ForceComponent::Qy.moment_gradient_source(), None);
-        assert_eq!(ForceComponent::Mx.moment_gradient_source(), None);
     }
 
     #[test]

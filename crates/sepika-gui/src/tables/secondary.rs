@@ -8,8 +8,8 @@ use sepika_core::model::{
     SecondaryMemberKind, SecondaryParent, SupportMemberId,
 };
 use sepika_edit::{
-    DeleteSecondaryMember, PlaceSecondaryMember, SetSecondaryBeamLateralBracingExclusions,
-    SetSecondaryMemberEndSupport,
+    DeleteSecondaryMember, PlaceSecondaryMember, SetPostDesignInput,
+    SetSecondaryBeamLateralBracingExclusions, SetSecondaryMemberEndSupport,
 };
 
 /// 二次部材の配置フォームのドラフト（GUI 専用）。
@@ -48,25 +48,6 @@ impl Default for SecondaryMemberDraft {
             section: None,
             name: String::new(),
         }
-    }
-}
-
-/// 端部支持条件の表示・選択で、実際の `ends` と候補が同じ状態を表すか。
-///
-/// モデルは片持ちを支持端アンカーと自由端ベクトルで表すため、`[Supported, Free]` と
-/// `[Free, Supported]` はどちらも `Cantilever` へ正規化される。両者を同じものとして
-/// 一致判定する。支持未解決の `Detached` はいずれの組合せにも一致させない。
-fn ends_matches(ends: &SecondaryMemberEnds, candidate: [EndSupport; 2]) -> bool {
-    let supported = [
-        candidate[0] == EndSupport::Supported,
-        candidate[1] == EndSupport::Supported,
-    ];
-    match ends {
-        SecondaryMemberEnds::Supported(_) => supported == [true, true],
-        SecondaryMemberEnds::Cantilever { .. } => {
-            supported == [true, false] || supported == [false, true]
-        }
-        SecondaryMemberEnds::Detached(_) => false,
     }
 }
 
@@ -115,36 +96,29 @@ pub(crate) fn support_label(model: &Model, support: SupportMemberId) -> String {
     }
 }
 
-fn parse_position(text: &str) -> Option<f64> {
-    let value = text.trim().parse::<f64>().ok()?;
-    (value.is_finite() && (0.0..=1.0).contains(&value)).then_some(value)
-}
-
-/// フォームの入力から取付き位置表現を組み立てる。入力不足は `None`。
+/// フォームの入力から取付き位置表現を組み立てる。入力不足・不正値は None。
 fn build_ends(draft: &SecondaryMemberDraft) -> Option<SecondaryMemberEnds> {
     let a = SecondaryMemberAnchor {
         support: draft.support_a?,
-        position: parse_position(&draft.pos_a)?,
+        position: draft.pos_a.trim().parse().ok()?,
     };
-    if draft.free_end {
-        let vector = [
-            draft.free_vector[0].trim().parse::<f64>().ok()?,
-            draft.free_vector[1].trim().parse::<f64>().ok()?,
-        ];
-        if !vector.iter().all(|v| v.is_finite()) || vector == [0.0, 0.0] {
-            return None;
-        }
-        Some(SecondaryMemberEnds::Cantilever {
+    let ends = if draft.free_end {
+        SecondaryMemberEnds::Cantilever {
             support: a,
-            free_end_vector: vector,
-        })
+            free_end_vector: [
+                draft.free_vector[0].trim().parse().ok()?,
+                draft.free_vector[1].trim().parse().ok()?,
+            ],
+        }
     } else {
         let b = SecondaryMemberAnchor {
             support: draft.support_b?,
-            position: parse_position(&draft.pos_b)?,
+            position: draft.pos_b.trim().parse().ok()?,
         };
-        (a != b).then_some(SecondaryMemberEnds::Supported([a, b]))
-    }
+        SecondaryMemberEnds::Supported([a, b])
+    };
+    ends.validate_geometry().ok()?;
+    Some(ends)
 }
 
 fn parent_exists(model: &Model, kind: SecondaryMemberKind, raw: u32) -> bool {
@@ -411,7 +385,8 @@ pub(crate) fn secondary_member_placement_form(
     });
 
     let draft = app.ui.scoped.secondary_draft.clone();
-    let can_place = build_ends(&draft).is_some()
+    let ends = build_ends(&draft);
+    let can_place = ends.is_some()
         && (draft.unassigned
             || draft
                 .parent
@@ -421,7 +396,7 @@ pub(crate) fn secondary_member_placement_form(
         .on_hover_text("両端の支持部材と材軸位置が解決できるときだけ配置できます")
         .clicked()
     {
-        let ends = build_ends(&draft).expect("can_place で確認済み");
+        let ends = ends.expect("can_place で確認済み");
         let parent = if draft.unassigned {
             SecondaryParent::Unassigned
         } else {
@@ -566,13 +541,11 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
                         [EndSupport::Supported, EndSupport::Free],
                         [EndSupport::Free, EndSupport::Supported],
                     ] {
+                        let selected = sm.ends.matches_support(candidate);
                         if ui
-                            .selectable_label(
-                                ends_matches(&sm.ends, candidate),
-                                end_support_label(&candidate),
-                            )
+                            .selectable_label(selected, end_support_label(&candidate))
                             .clicked()
-                            && !ends_matches(&sm.ends, candidate)
+                            && !selected
                         {
                             pending_end_support.push((sm.id, candidate));
                         }
@@ -760,13 +733,6 @@ fn post_design_inputs(app: &mut App, ui: &mut egui::Ui, members: &[SecondaryMemb
                     });
                 }
                 ui.label("局部横荷重：入力は N・mm・N/mm。方向は全体XY水平面内の角度です。");
-                let span = app
-                    .session
-                    .core
-                    .model
-                    .secondary_member_axis(sm)
-                    .map(|(_, _, l)| l)
-                    .unwrap_or(3000.0);
                 let mut remove = None;
                 for (idx, load) in input.lateral_loads.iter_mut().enumerate() {
                     ui.push_id(idx, |ui| {
@@ -787,11 +753,10 @@ fn post_design_inputs(app: &mut App, ui: &mut egui::Ui, members: &[SecondaryMemb
                                         ui.selectable_value(&mut load.case, c.id, &c.name);
                                     }
                                 });
-                            let mut angle = load.direction[1].atan2(load.direction[0]).to_degrees();
+                            let mut angle = load.direction_deg();
                             ui.label("方向角[度]");
                             if ui.add(egui::DragValue::new(&mut angle)).changed() {
-                                load.direction =
-                                    [angle.to_radians().cos(), angle.to_radians().sin()];
+                                load.set_direction_deg(angle);
                             }
                             if ui.button("荷重削除").clicked() {
                                 remove = Some(idx);
@@ -801,19 +766,11 @@ fn post_design_inputs(app: &mut App, ui: &mut egui::Ui, members: &[SecondaryMemb
                             let mut point = matches!(load.load, MemberLoadKind::Point { .. });
                             if ui.checkbox(&mut point, "集中荷重（解除=等分布）").changed()
                             {
-                                load.load = if point {
-                                    MemberLoadKind::Point {
-                                        a: span / 2.0,
-                                        p: 0.0,
-                                    }
-                                } else {
-                                    MemberLoadKind::Distributed {
-                                        a: 0.0,
-                                        b: span,
-                                        w1: 0.0,
-                                        w2: 0.0,
-                                    }
-                                };
+                                load.load = SetPostDesignInput::initial_lateral_load(
+                                    &app.session.core.model,
+                                    sm,
+                                    point,
+                                );
                             }
                             match &mut load.load {
                                 MemberLoadKind::Point { a, p } => {
@@ -844,19 +801,18 @@ fn post_design_inputs(app: &mut App, ui: &mut egui::Ui, members: &[SecondaryMemb
                         input.lateral_loads.push(PostLateralLoad {
                             case: c.id,
                             direction: [1.0, 0.0],
-                            load: MemberLoadKind::Distributed {
-                                a: 0.0,
-                                b: span,
-                                w1: 0.0,
-                                w2: 0.0,
-                            },
+                            load: SetPostDesignInput::initial_lateral_load(
+                                &app.session.core.model,
+                                sm,
+                                false,
+                            ),
                         });
                     }
                 }
                 save = ui.button("間柱検定条件を保存").clicked();
             });
         if input != old || save {
-            app.apply_model_edit(Box::new(sepika_edit::SetPostDesignInput {
+            app.apply_model_edit(Box::new(SetPostDesignInput {
                 member: sm.id,
                 input: Some(input),
             }));
@@ -893,62 +849,6 @@ mod tests {
             plastic_zone: None,
             spring: None,
         }
-    }
-
-    fn anchor() -> SecondaryMemberAnchor {
-        SecondaryMemberAnchor {
-            support: SupportMemberId::Primary(ElemId(0)),
-            position: 0.5,
-        }
-    }
-
-    #[test]
-    fn 支持未解決はどの端部候補にも一致しない() {
-        let ends = SecondaryMemberEnds::Detached([[0.0, 0.0, 0.0], [1000.0, 0.0, 0.0]]);
-        for candidate in [
-            [EndSupport::Supported, EndSupport::Supported],
-            [EndSupport::Supported, EndSupport::Free],
-            [EndSupport::Free, EndSupport::Supported],
-        ] {
-            assert!(!ends_matches(&ends, candidate), "{candidate:?}");
-        }
-    }
-
-    #[test]
-    fn 片持ちは正規化後の組合せの両方に一致する() {
-        let ends = SecondaryMemberEnds::Cantilever {
-            support: anchor(),
-            free_end_vector: [0.0, 1000.0],
-        };
-        assert!(ends_matches(
-            &ends,
-            [EndSupport::Supported, EndSupport::Free]
-        ));
-        assert!(ends_matches(
-            &ends,
-            [EndSupport::Free, EndSupport::Supported]
-        ));
-        assert!(!ends_matches(
-            &ends,
-            [EndSupport::Supported, EndSupport::Supported]
-        ));
-    }
-
-    #[test]
-    fn 両端支持は支持支持にのみ一致する() {
-        let ends = SecondaryMemberEnds::Supported([anchor(), anchor()]);
-        assert!(ends_matches(
-            &ends,
-            [EndSupport::Supported, EndSupport::Supported]
-        ));
-        assert!(!ends_matches(
-            &ends,
-            [EndSupport::Supported, EndSupport::Free]
-        ));
-        assert!(!ends_matches(
-            &ends,
-            [EndSupport::Free, EndSupport::Supported]
-        ));
     }
 
     fn support_model(kind: ElementKind) -> Model {

@@ -1,0 +1,58 @@
+use sepika_core::model::{LoadCase, MemberLoadKind};
+
+/// 節点荷重・部材荷重の全体座標系の合力 [N]。モーメント成分と方向ゼロの部材荷重を除く。
+pub fn total_force_n(case: &LoadCase) -> [f64; 3] {
+    let mut sum_n = [0.0; 3];
+    for load in &case.nodal {
+        for (total, force_n) in sum_n.iter_mut().zip(load.values) {
+            *total += force_n;
+        }
+    }
+    for load in &case.member {
+        let magnitude_n = match load.kind {
+            MemberLoadKind::Point { p, .. } => p,
+            MemberLoadKind::Distributed { a, b, w1, w2 } => 0.5 * (w1 + w2) * (b - a),
+        };
+        let norm = sepika_core::geom::vec3::norm(load.dir);
+        if norm <= 0.0 {
+            continue;
+        }
+        for (total, component) in sum_n.iter_mut().zip(load.dir) {
+            *total += magnitude_n * component / norm;
+        }
+    }
+    sum_n
+}
+
+#[test]
+fn sums_point_and_trapezoidal_forces_in_global_axes_without_moments() {
+    use sepika_core::ids::{ElemId, NodeId};
+    use sepika_core::model::{default_load_cases, MemberLoad, NodalLoad};
+
+    let mut case = default_load_cases().remove(0);
+    case.nodal
+        .push(NodalLoad::manual(NodeId(0), [2., -1., 5., 6., 7., 8.]));
+    case.member = vec![
+        MemberLoad::manual(
+            ElemId(0),
+            [3., 4., 0.],
+            MemberLoadKind::Point { a: 20., p: 10. },
+        ),
+        MemberLoad::manual(
+            ElemId(1),
+            [0., 0., -2.],
+            MemberLoadKind::Distributed {
+                a: 10.,
+                b: 30.,
+                w1: 2.,
+                w2: 5.,
+            },
+        ),
+        MemberLoad::manual(
+            ElemId(2),
+            [0.; 3],
+            MemberLoadKind::Point { a: 20., p: 100. },
+        ),
+    ];
+    assert_eq!(total_force_n(&case), [8., 7., -65.]);
+}

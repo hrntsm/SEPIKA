@@ -72,7 +72,11 @@ impl App {
             case_index, self.session.core.model.load_cases[case_index].name
         );
         let is_sel = self.ui.scoped.nav.focus_load_case == Some(lc_id);
-        let referenced = self.load_case_referenced_by_combination(lc_id);
+        let referenced = self
+            .session
+            .core
+            .model
+            .load_case_referenced_by_combination(lc_id);
 
         let header = egui::CollapsingHeader::new(egui::RichText::new(label).strong())
             .default_open(false)
@@ -208,16 +212,6 @@ impl App {
                 }
             }
         }
-    }
-
-    /// 指定の荷重ケースを参照している荷重組合せがあるか（ケース削除の可否）。
-    fn load_case_referenced_by_combination(&self, lc: LoadCaseId) -> bool {
-        self.session
-            .core
-            .model
-            .combinations
-            .iter()
-            .any(|c| c.terms.iter().any(|(id, _)| *id == lc))
     }
 
     /// ツリーのメニューが要求した操作を適用する。

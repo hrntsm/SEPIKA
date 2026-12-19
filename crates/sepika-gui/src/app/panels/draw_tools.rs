@@ -115,7 +115,11 @@ impl App {
                         ui.label("始点をクリック");
                     }
                     Some(first) => {
-                        ui.label(format!("始点 {} 選択中 → 終点をクリック", first.label()));
+                        let label = match first {
+                            sepika_edit::grid_member::SnapPoint::Node(n) => format!("N{}", n.0),
+                            sepika_edit::grid_member::SnapPoint::Grid(_) => "格子点".to_string(),
+                        };
+                        ui.label(format!("始点 {label} 選択中 → 終点をクリック"));
                         if ui.button("キャンセル").clicked() {
                             self.ui.scoped.beam_draw_first = None;
                         }
@@ -146,7 +150,7 @@ impl App {
                         "―",
                     );
                     for sec in &self.session.core.model.sections {
-                        if crate::tables::wall_plates::wall_section_selectable(&self.session.core.model, sec) {
+                        if self.session.core.model.wall_section_selectable(sec) {
                             ui.selectable_value(
                                 &mut self.ui.scoped.wall_plate_draft.add_enclosed_section,
                                 Some(sec.id),
@@ -410,7 +414,7 @@ impl App {
                 .slab_draft
                 .section
                 .and_then(|sid| self.session.core.model.sections.get(sid.index()))
-                .filter(|sec| sec.thickness.is_some_and(|t| t > 0.0));
+                .filter(|sec| sec.has_positive_thickness());
             if resolved.is_none() {
                 self.ui.scoped.slab_draft.section = None;
             }
@@ -422,7 +426,7 @@ impl App {
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.ui.scoped.slab_draft.section, None, "―");
                     for sec in &self.session.core.model.sections {
-                        if sec.thickness.is_some_and(|t| t > 0.0) {
+                        if sec.has_positive_thickness() {
                             ui.selectable_value(
                                 &mut self.ui.scoped.slab_draft.section,
                                 Some(sec.id),
@@ -584,12 +588,7 @@ impl App {
                 .wall_plate_draft
                 .add_enclosed_section
                 .and_then(|sid| self.session.core.model.sections.get(sid.index()))
-                .filter(|sec| {
-                    crate::tables::wall_plates::wall_section_selectable(
-                        &self.session.core.model,
-                        sec,
-                    )
-                });
+                .filter(|sec| self.session.core.model.wall_section_selectable(sec));
             if resolved.is_none() {
                 self.ui.scoped.wall_plate_draft.add_enclosed_section = None;
             }
@@ -605,10 +604,7 @@ impl App {
                         "―",
                     );
                     for sec in &self.session.core.model.sections {
-                        if crate::tables::wall_plates::wall_section_selectable(
-                            &self.session.core.model,
-                            sec,
-                        ) {
+                        if self.session.core.model.wall_section_selectable(sec) {
                             ui.selectable_value(
                                 &mut self.ui.scoped.wall_plate_draft.add_enclosed_section,
                                 Some(sec.id),

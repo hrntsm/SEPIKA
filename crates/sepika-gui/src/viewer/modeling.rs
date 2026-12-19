@@ -33,53 +33,27 @@
 //!   剛域のブロックも重なって描かれる。四角形は「この接合部にせん断変形角の
 //!   自由度を持つパネル要素がある」ことを、ハッチは「その部材のこの区間が剛体
 //!   アームである」ことを示す。
-//!
-//! 分類ロジックは要素生成（`sepika_element::factory`）と同じ判定関数
-//! （準備計算の方式判定 / [`wall_is_seismic`]）を
-//! 用いるため、実際に解析へ渡る要素種別と一致する。
 
 use crate::app::App;
 use crate::theme;
 use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::geom::vec3;
-use sepika_core::ids::NodeId;
-use sepika_core::model::{ElementData, ElementKind, EndCondition, Model};
+use sepika_core::model::{ElementData, EndCondition, Model, WallSideColumnIndex};
+use sepika_core::panel_zone::panel_face_distances_at;
 use sepika_core::units::to_display::force_kn;
-use sepika_element::factory::FrameAnalysisMethod;
-use sepika_element::wall::misc_wall::wall_is_seismic;
-use sepika_element::wall::side_column::SideColumnEdges;
-use sepika_element::wall::wall_element::wall_element_geometry;
+use sepika_job::prepare::modeling::{
+    element_class, flexible_span, wall_model, wall_plate_classes, ModelClass,
+};
 use sepika_job::prepare::PreparedFrameMethod;
 
 use super::{ModelingAnalysis, Projector};
 
-/// 部材の解析モデル分類。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ModelClass {
-    /// 弾性材（断面の降伏を考慮しない。静解析の全部材・増分解析の弾性梁など）。
-    Elastic,
-    /// 材端集中塑性（材端回転ばね）。剛床上で軸力変動が小さい梁のモデル化。
-    ConcentratedPlastic,
-    /// ファイバー要素（端部塑性化域・軸-曲げ連成）。軸力変動する柱などのモデル化。
-    Fiber,
-    /// 線形解析の耐震壁側柱。壁法線まわりの両端回転を解放する。
-    SideColumnPin,
-    /// 壁エレメント（耐震壁。壁エレメント置換モデル）。増分解析ではせん断降伏を考慮。
-    Wall,
-    /// フレーム内雑壁（耐震壁不成立。剛性を周辺の柱・梁へ算入する）。
-    WallMisc,
-    /// 剛性算入なしの壁版（壁エレメントにならず、周辺部材への剛性算入対象外）。
-    WallPlateNoStiffness,
-    /// 仕口パネル（柱梁接合部パネル）。
-    Panel,
-    /// トラス／軸材（ブレースなど軸剛性のみ）。
-    Truss,
-    /// ばね・ダンパー等その他の要素。
-    Other,
-    Unconfirmed,
+trait ModelClassStyle {
+    fn color(self) -> egui::Color32;
+    fn label(self) -> &'static str;
 }
 
-impl ModelClass {
+impl ModelClassStyle for ModelClass {
     /// 凡例・着色に用いる色。
     fn color(self) -> egui::Color32 {
         use egui::Color32;
@@ -113,47 +87,6 @@ impl ModelClass {
             ModelClass::Other => "その他(ばね/ダンパー)",
             ModelClass::Unconfirmed => "方式未確認・適用外",
         }
-    }
-}
-
-fn displayed_class(
-    data: &ElementData,
-    model: &Model,
-    analysis: ModelingAnalysis,
-    prepared: Option<&PreparedFrameMethod>,
-    side_cols: &SideColumnEdges,
-) -> ModelClass {
-    match data.kind {
-        ElementKind::Beam => match prepared.map(|p| p.method) {
-            Some(FrameAnalysisMethod::Elastic)
-                if prepared.is_some_and(|p| p.wall_side_release && !p.elastic_wall_girder) =>
-            {
-                ModelClass::SideColumnPin
-            }
-            Some(FrameAnalysisMethod::Elastic) => ModelClass::Elastic,
-            Some(FrameAnalysisMethod::ConcentratedSpring) => ModelClass::ConcentratedPlastic,
-            Some(FrameAnalysisMethod::Fiber) => ModelClass::Fiber,
-            _ => ModelClass::Unconfirmed,
-        },
-        ElementKind::Wall => {
-            if sepika_element::factory::wall_side_column_input_issue_with_index(
-                data,
-                model,
-                analysis.kind(),
-                side_cols.classification(),
-            )
-            .is_some()
-            {
-                ModelClass::Other
-            } else if wall_is_seismic(data, model) {
-                ModelClass::Wall
-            } else {
-                ModelClass::WallMisc
-            }
-        }
-        ElementKind::PanelZone => ModelClass::Panel,
-        ElementKind::Brace => ModelClass::Truss,
-        ElementKind::NodalSpring | ElementKind::Damper => ModelClass::Other,
     }
 }
 
@@ -346,21 +279,6 @@ fn draw_shear_spring(
     }
 }
 
-/// 可とう区間の端点フラクション（材軸パラメータ s∈[0,1] の両端）と可とう長 [mm]。
-/// 剛域長の解決は要素側（[`sepika_element::frame::rigid_arm::resolve_lengths`]）と共通で、
-/// 可撓長が残らない入力は剛域なしとして扱う。
-fn flexible_span(elem: &ElementData, l: f64) -> (f32, f32, f64) {
-    if l <= 1e-9 {
-        return (0.0, 1.0, l);
-    }
-    let (li, lj) = sepika_element::frame::rigid_arm::resolve_lengths(
-        elem.rigid_zone.rigid_length_i(),
-        elem.rigid_zone.rigid_length_j(),
-        l,
-    );
-    ((li / l) as f32, 1.0 - (lj / l) as f32, l - li - lj)
-}
-
 /// モデル化図を描く。`pts` は節点スクリーン座標、`coords3` は節点 3D 座標
 /// （いずれも `app.session.core.model.nodes` と同じ順序）、`proj` は投影文脈。基本形状の上に、
 /// 解析モデル分類ごとの色で部材を塗り、剛域・塑性ヒンジ・ファイバー域・端部接合条件
@@ -382,7 +300,7 @@ pub(super) fn draw_modeling_with_view(
     let mut present: Vec<ModelClass> = Vec::new();
     let mut sym = Symbols::default();
     let mut beam_adjacency: Option<NodeAdjacency> = None;
-    let side_cols = SideColumnEdges::build(model);
+    let side_cols = WallSideColumnIndex::build(model);
 
     for elem in &model.elements {
         if !frame_filter.shows(elem.id) {
@@ -392,7 +310,8 @@ pub(super) fn draw_modeling_with_view(
             .ok()
             .and_then(|report| report.decision(elem.id, analysis.kind()))
             .and_then(|decision| decision.as_ref().ok());
-        let class = displayed_class(elem, model, analysis, data, &side_cols);
+        let class = element_class(elem, model, analysis.kind(), data, &side_cols)
+            .unwrap_or(ModelClass::Other);
         if !present.contains(&class) {
             present.push(class);
         }
@@ -459,29 +378,12 @@ fn draw_wall_plates_modeling_with_view(
     if !view.show_floor_secondary {
         return;
     }
-    let targets: Vec<_> = model
-        .wall_plates
-        .iter()
-        .filter(|plate| !model.wall_plate_becomes_element(plate))
-        .filter(|plate| super::scene::wall_plate_visible_on_frame(model, plate, frame_filter))
-        .collect();
-    if targets.is_empty() {
-        return;
-    }
-    let misc: std::collections::BTreeSet<_> =
-        sepika_element::wall::misc_wall::misc_stiffness_wall_plates(model)
-            .into_iter()
-            .collect();
-
-    for plate in targets {
+    for (plate, class) in wall_plate_classes(model)
+        .filter(|(plate, _)| super::scene::wall_plate_visible_on_frame(model, plate, frame_filter))
+    {
         let Some(coords) = plate.boundary_coords_with(model, |n| coords3.get(n.index()).copied())
         else {
             continue;
-        };
-        let class = if misc.contains(&plate.id) {
-            ModelClass::WallMisc
-        } else {
-            ModelClass::WallPlateNoStiffness
         };
         if !present.contains(&class) {
             present.push(class);
@@ -538,23 +440,15 @@ fn draw_line_member(
         return;
     }
 
-    let plastic_zone_mm = prepared.and_then(|p| p.plastic_zone_mm);
-    let (s_i, s_j, l_flex) = if let Some(data) = prepared.filter(|_| l > 1e-9) {
-        let [li, lj] = data.rigid_lengths_mm;
-        ((li / l) as f32, 1.0 - (lj / l) as f32, l - li - lj)
-    } else {
-        flexible_span(elem, l)
-    };
+    let span = flexible_span(elem, l, prepared);
+    let [s_i, j_ratio] = span.rigid_ratios.map(|v| v as f32);
+    let s_j = 1.0 - j_ratio;
 
     let fa = lerp(p0, p1, s_i);
     let fb = lerp(p0, p1, s_j);
 
-    if let Some(plastic_zone_mm) = plastic_zone_mm {
-        let lp = if l_flex > 1e-9 {
-            (plastic_zone_mm / l_flex) as f32
-        } else {
-            0.0
-        };
+    if let Some(lp) = span.plastic_zone_ratio {
+        let lp = lp as f32;
         let a = lerp(fa, fb, lp);
         let b = lerp(fa, fb, 1.0 - lp);
         painter.line_segment(
@@ -582,7 +476,7 @@ fn draw_line_member(
         sym.rigid = true;
     }
 
-    if plastic_zone_mm.is_some() {
+    if span.plastic_zone_ratio.is_some() {
         draw_fiber_section_marker(painter, fa, fb, color);
         draw_fiber_section_marker(painter, fb, fa, color);
         sym.fiber_section = true;
@@ -639,10 +533,11 @@ fn draw_wall_element(
     color: egui::Color32,
     sym: &mut Symbols,
 ) {
-    let Some(g) = wall_element_geometry(elem, model) else {
+    let Some(wall) = wall_model(elem, model, analysis.kind()) else {
         draw_wall_polygon(painter, pts, elem, color, false);
         return;
     };
+    let g = wall.geometry;
     let (b0, b1) = (g.bottom[0].index(), g.bottom[1].index());
     let (t0, t1) = (g.top[0].index(), g.top[1].index());
     if [b0, b1, t0, t1].iter().any(|&i| i >= coords3.len()) {
@@ -689,12 +584,7 @@ fn draw_wall_element(
 
     let bc = proj.project(vec3::add(g.bottom_center, vec3::scale(ez, inset)));
     let tc = proj.project(vec3::add(g.top_center, vec3::scale(ez, -inset)));
-    let lp_ratio = if analysis != ModelingAnalysis::Static && g.h > 1e-9 {
-        sepika_element::wall::wall_element::wall_column_fiber_lp(elem, model)
-            .map(|lp| (lp / g.h) as f32)
-    } else {
-        None
-    };
+    let lp_ratio = wall.plastic_zone_ratio.map(|ratio| ratio as f32);
     draw_wall_column(painter, bc, tc, lp_ratio, color, sym);
 
     if analysis != ModelingAnalysis::Static && adopted_capacity.is_some() {
@@ -797,62 +687,6 @@ fn draw_polygon_shape(
             stroke,
         ));
     }
-}
-
-fn panel_face_distances_at(
-    model: &Model,
-    adjacency: &NodeAdjacency,
-    node: NodeId,
-) -> Result<Vec<([f64; 3], f64)>, String> {
-    use sepika_core::panel_zone::{
-        member_orientation, member_unit_axis, panel_connection_offset, select_panel_column,
-        MemberOrientation,
-    };
-    let columns: Vec<_> = adjacency
-        .elements_at(model, node)
-        .filter(|element| member_orientation(model, element) == Some(MemberOrientation::Column))
-        .collect();
-    let column = select_panel_column(model, node, &columns).map_err(|reason| reason.to_string())?;
-    panel_beam_axes(model, adjacency, node)
-        .into_iter()
-        .map(|axis| {
-            let beam = adjacency
-                .elements_at(model, node)
-                .find(|element| {
-                    member_orientation(model, element) == Some(MemberOrientation::Beam)
-                        && member_unit_axis(model, element).is_some_and(|direction| {
-                            sepika_core::geom::vec3::dot(direction, axis).abs() > 1.0 - 1e-12
-                        })
-                })
-                .expect("梁材軸を持つ構面");
-            panel_connection_offset(model, node, column, beam)
-                .map(|distance| (axis, distance))
-                .map_err(|reason| reason.to_string())
-        })
-        .collect()
-}
-
-/// 水平材（はり）の材軸方向を、平行なものをまとめて集める。
-///
-/// 左右の梁は同じ構面を作るため、四角形は構面ごとに 1 枚だけ描く。
-fn panel_beam_axes(model: &Model, adjacency: &NodeAdjacency, node: NodeId) -> Vec<[f64; 3]> {
-    use sepika_core::panel_zone::{member_orientation, member_unit_axis, MemberOrientation};
-    let mut axes: Vec<[f64; 3]> = Vec::new();
-    for e in adjacency.elements_at(model, node) {
-        if member_orientation(model, e) != Some(MemberOrientation::Beam) {
-            continue;
-        }
-        let Some(axis) = member_unit_axis(model, e) else {
-            continue;
-        };
-        let parallel = axes
-            .iter()
-            .any(|a| (a[0] * axis[0] + a[1] * axis[1] + a[2] * axis[2]).abs() > 1.0 - 1e-12);
-        if !parallel {
-            axes.push(axis);
-        }
-    }
-    axes
 }
 
 /// 仕口パネル（柱梁接合部パネル）を、接合部に設ける四角形として描く。
@@ -1102,17 +936,16 @@ fn show_wall_modeling_detail_with_view(
     modeling_analysis: ModelingAnalysis,
     elem: &ElementData,
 ) {
-    let Some(g) = sepika_element::wall::wall_element::wall_element_geometry(elem, model) else {
+    let Some(wall) = wall_model(elem, model, modeling_analysis.kind()) else {
         ui.label("幾何を取得できないため半透明ポリゴンで表示");
         return;
     };
+    let g = wall.geometry;
     ui.label(format!("壁長 lw={:.0} mm ／ 壁高 h={:.0} mm", g.lw, g.h));
-    if modeling_analysis == ModelingAnalysis::Static
-        || !sepika_element::wall::misc_wall::is_rc_wall(elem, model)
-    {
+    if !wall.nonlinear_rc {
         return;
     }
-    match sepika_element::wall::wall_element::wall_column_fiber_lp(elem, model) {
+    match wall.plastic_zone_mm {
         Some(lp) => {
             ui.label("ファイバー断面: 壁柱の材端 2 箇所（積分点 ξ=∓1）");
             ui.label(format!("塑性化域 Lp={lp:.0} mm（0.5·lw）／中央弾性"));
@@ -1160,7 +993,8 @@ pub(super) fn show_modeling_tooltip_with_view(
         .ok()
         .and_then(|report| report.decision(elem_id, kind));
     let data = decision.and_then(|decision| decision.as_ref().ok());
-    let class = displayed_class(elem, model, analysis, data, &SideColumnEdges::build(model));
+    let result = element_class(elem, model, kind, data, &WallSideColumnIndex::build(model));
+    let class = result.as_ref().copied().unwrap_or(ModelClass::Other);
     let end_label = |c: EndCondition| -> &'static str {
         match c {
             EndCondition::Fixed => "剛",
@@ -1188,13 +1022,9 @@ pub(super) fn show_modeling_tooltip_with_view(
                 ui.label(reason);
                 return;
             }
-            if elem.kind == ElementKind::Wall {
-                if let Some(reason) =
-                    sepika_element::factory::wall_side_column_input_issue(elem, model, kind)
-                {
-                    ui.label(reason);
-                    return;
-                }
+            if let Err(reason) = result {
+                ui.label(reason);
+                return;
             }
             if data.is_some_and(|p| p.wall_side_release) {
                 ui.label("壁側柱: 壁法線まわりの両端回転のみ解放（全回転のピンではありません）");
@@ -1226,7 +1056,7 @@ pub(super) fn show_modeling_tooltip_with_view(
             if let Some((lp, [li, lj])) =
                 data.and_then(|p| p.plastic_zone_mm.map(|lp| (lp, p.rigid_lengths_mm)))
             {
-                let l_flex = model.member_length(elem) - li - lj;
+                let l_flex = flexible_span(elem, model.member_length(elem), data).length_mm;
                 let src = if elem.plastic_zone.is_some() {
                     "指定値"
                 } else {
@@ -1256,7 +1086,7 @@ fn show_wall_modeling_detail(
 mod tests {
     use super::*;
     use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
-    use sepika_core::model::{ForceRegime, FrameSectionUse, LocalAxis, RigidZone};
+    use sepika_core::model::{ElementKind, ForceRegime, FrameSectionUse, LocalAxis, RigidZone};
     use sepika_core::section_shape::SectionShape;
     use smallvec::smallvec;
 
@@ -1371,13 +1201,14 @@ mod tests {
                 .unwrap()
                 .decision(data.id, selected.kind());
             assert_eq!(
-                displayed_class(
+                element_class(
                     data,
                     model,
-                    selected,
+                    selected.kind(),
                     decision.and_then(|value| value.as_ref().ok()),
-                    &SideColumnEdges::build(model),
-                ),
+                    &WallSideColumnIndex::build(model),
+                )
+                .unwrap(),
                 expected
             );
         }
@@ -1544,7 +1375,14 @@ mod tests {
             .as_ref()
             .and_then(|report| report.decision(data.id, analysis.kind()))
             .and_then(|x| x.as_ref().ok());
-        displayed_class(data, model, analysis, view, &SideColumnEdges::build(model))
+        element_class(
+            data,
+            model,
+            analysis.kind(),
+            view,
+            &WallSideColumnIndex::build(model),
+        )
+        .unwrap_or(ModelClass::Other)
     }
 
     #[test]
@@ -1572,88 +1410,6 @@ mod tests {
             classify(&model.elements[2], &model, ModelingAnalysis::Incremental),
             ModelClass::Fiber
         );
-    }
-
-    #[test]
-    fn test_panel_half_extent_from_member_depths() {
-        let model = cross_joint_model();
-        let adjacency = NodeAdjacency::build(&model);
-        let faces = panel_face_distances_at(&model, &adjacency, NodeId(0)).unwrap();
-        assert_eq!(faces.len(), 1);
-        assert_eq!(faces[0].1, 200.0);
-        assert_eq!(
-            sepika_core::panel_zone::panel_beam_half_extent(&model, NodeId(0)),
-            300.0
-        );
-
-        let axes = panel_beam_axes(&model, &adjacency, NodeId(0));
-        assert_eq!(axes.len(), 1, "左右の梁は同一構面へまとめる: {axes:?}");
-        assert!(axes[0][0].abs() > 0.99, "構面の向きは X 方向");
-    }
-
-    #[test]
-    fn test_panel_beam_axes_has_one_entry_per_frame_plane() {
-        let node = |id: u32, coord: [f64; 3]| sepika_core::model::Node {
-            id: NodeId(id),
-            coord,
-            restraint: sepika_core::dof::Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        };
-        let mut model = Model {
-            nodes: vec![
-                node(0, [0.0, 0.0, 3000.0]),
-                node(1, [6000.0, 0.0, 3000.0]),
-                node(2, [0.0, 6000.0, 3000.0]),
-                node(3, [0.0, 0.0, 0.0]),
-            ],
-            sections: vec![
-                depth_section(0, 600.0),
-                depth_section_with_use(1, 400.0, FrameSectionUse::Column),
-            ],
-            elements: vec![
-                joint_member(0, 0, 1, 0),
-                joint_member(1, 0, 2, 0),
-                joint_member(2, 0, 3, 1),
-            ],
-            ..Default::default()
-        };
-        model.sections[1].shape = Some(sepika_core::section_shape::SectionShape::SteelBox {
-            height: 400.0,
-            width: 200.0,
-            thick: 12.0,
-            horizontal_thick: 12.0,
-            corner_r: Some(0.0),
-        });
-        model.elements[2].local_axis.ref_vector = [1.0, 0.0, 0.0];
-        let adjacency = NodeAdjacency::build(&model);
-        let faces = panel_face_distances_at(&model, &adjacency, NodeId(0)).unwrap();
-        assert_eq!(
-            faces,
-            vec![([1.0, 0.0, 0.0], 200.0), ([0.0, 1.0, 0.0], 100.0)]
-        );
-        assert_eq!(
-            panel_beam_axes(&model, &adjacency, NodeId(0)).len(),
-            2,
-            "直交 2 構面"
-        );
-        assert_eq!(
-            sepika_core::panel_zone::panel_beam_half_extent(&model, NodeId(0)),
-            300.0
-        );
-    }
-
-    #[test]
-    fn test_panel_half_extent_without_sections() {
-        let model = Model::default();
-        let adjacency = NodeAdjacency::build(&model);
-        assert!(panel_face_distances_at(&model, &adjacency, NodeId(0)).is_err());
-        assert_eq!(
-            sepika_core::panel_zone::panel_beam_half_extent(&model, NodeId(0)),
-            0.0
-        );
-        assert!(panel_beam_axes(&model, &adjacency, NodeId(0)).is_empty());
     }
 
     /// せいだけを与えた断面（見付き寸法の算定に必要なのはせいのみ）。
@@ -1692,56 +1448,6 @@ mod tests {
             rebar_material: None,
             shear_rebar_material: None,
             property_basis: Default::default(),
-        }
-    }
-
-    fn joint_member(id: u32, n0: u32, n1: u32, sec: u32) -> ElementData {
-        ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: smallvec![NodeId(n0), NodeId(n1)],
-            section: Some(SectionId(sec)),
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 1.0, 0.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: RigidZone::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }
-    }
-
-    /// 節点 0 を接合部とする十字型（左右に梁せい 600、上下に柱せい 400）。
-    fn cross_joint_model() -> Model {
-        let node = |id: u32, coord: [f64; 3]| sepika_core::model::Node {
-            id: NodeId(id),
-            coord,
-            restraint: sepika_core::dof::Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        };
-        Model {
-            nodes: vec![
-                node(0, [0.0, 0.0, 3000.0]),
-                node(1, [-6000.0, 0.0, 3000.0]),
-                node(2, [6000.0, 0.0, 3000.0]),
-                node(3, [0.0, 0.0, 0.0]),
-                node(4, [0.0, 0.0, 6000.0]),
-            ],
-            sections: vec![
-                depth_section(0, 600.0),
-                depth_section_with_use(1, 400.0, FrameSectionUse::Column),
-            ],
-            elements: vec![
-                joint_member(0, 1, 0, 0),
-                joint_member(1, 0, 2, 0),
-                joint_member(2, 3, 0, 1),
-                joint_member(3, 0, 4, 1),
-            ],
-            ..Default::default()
         }
     }
 
@@ -1924,13 +1630,14 @@ mod tests {
                     .unwrap()
                     .as_ref()
                     .unwrap();
-                let class = displayed_class(
+                let class = element_class(
                     girder,
                     &model,
-                    analysis,
+                    analysis.kind(),
                     Some(data),
-                    &SideColumnEdges::build(&model),
-                );
+                    &WallSideColumnIndex::build(&model),
+                )
+                .unwrap();
                 assert_eq!(class, ModelClass::Elastic);
                 assert_eq!(data.plastic_zone_mm, None);
                 assert!(data.elastic_wall_girder);
@@ -1984,30 +1691,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn 可とう区間は要素側の剛域解決と一致する() {
-        let mut e = elem(ElementKind::Beam, ForceRegime::Fiber);
-        e.rigid_zone = RigidZone {
-            length_i: 400.0,
-            length_j: 200.0,
-            face_i: Some(400.0),
-            face_j: Some(200.0),
-            ..Default::default()
-        };
-        let (s_i, s_j, l_flex) = flexible_span(&e, 3000.0);
-        assert!((s_i - 400.0 / 3000.0).abs() < 1e-6);
-        assert!((s_j - (1.0 - 200.0 / 3000.0)).abs() < 1e-6);
-        assert!((l_flex - 2400.0).abs() < 1e-9);
-
-        e.rigid_zone = RigidZone {
-            length_i: 2000.0,
-            length_j: 1500.0,
-            ..Default::default()
-        };
-        let (s_i, s_j, l_flex) = flexible_span(&e, 3000.0);
-        assert_eq!((s_i, s_j), (0.0, 1.0));
-        assert!((l_flex - 3000.0).abs() < 1e-9);
-    }
     #[test]
     fn 側柱の解放と材料履歴は解析種別に一致する() {
         let kind = ElementKind::Beam;

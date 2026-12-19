@@ -281,11 +281,18 @@ fn comparison_uses_signed_axial_capacity_for_both_bending_axes() {
         let limit = model.axial_force_n(ratio);
         assert_eq!(limit, capacity);
         assert!(model.simple_limits(limit).is_none());
+        assert!(model.simple_slice(limit, 4).is_empty());
         let curves = model.m_theta(limit, 4000.0, 250.0, false);
         assert!(curves.fiber.is_none() && curves.simple.is_none());
         let n = model.axial_force_n(ratio * 0.5);
         let limits = model.simple_limits(n).unwrap();
         assert_eq!(limits, [model.simple.mp_y * 0.5, model.simple.mp_z * 0.5]);
+        let slice = model.simple_slice(n, 4);
+        assert_eq!(slice.len(), 4);
+        assert_eq!(slice[0], [limits[0], 0.0]);
+        assert_relative_eq!(slice[1][1], limits[1]);
+        assert_relative_eq!(slice[2][0], -limits[0]);
+        assert_relative_eq!(slice[3][1], -limits[1]);
         for z in [false, true] {
             let curves = model.m_theta(n, 4000.0, 250.0, z);
             let [origin, yield_point, end] = curves.simple.unwrap();
@@ -296,4 +303,28 @@ fn comparison_uses_signed_axial_capacity_for_both_bending_axes() {
             assert!(curves.fiber.unwrap().len() > 2);
         }
     }
+}
+
+#[test]
+fn meridians_use_opposite_columns_and_compression_positive_axial_force() {
+    let surface = MnSurface {
+        kind: YieldModelKind::MultiFiber,
+        grid: vec![
+            vec![[12., 2., 0.], [12., 0., 3.], [12., -4., 0.], [12., 0., -5.]],
+            vec![[-24., 6., 0.]],
+            vec![],
+        ],
+        n_comp: -30.,
+        n_tens: 20.,
+        mp_y: 9.,
+        mp_z: 10.,
+    };
+    assert_eq!(
+        surface.meridians(false),
+        [vec![[2., -12.], [6., 24.]], vec![[-4., -12.]]]
+    );
+    assert_eq!(
+        surface.meridians(true),
+        [vec![[3., -12.]], vec![[-5., -12.]]]
+    );
 }

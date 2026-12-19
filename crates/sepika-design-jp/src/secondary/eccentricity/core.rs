@@ -52,8 +52,20 @@ pub fn d_value(e: f64, ic: f64, h: f64, sum_beam_stiffness_ratio: f64, first_sto
 /// 剛心座標 `[mm]` を返す。方向の剛性合計が 0 なら、その座標は 0。
 /// 剛性・位置一次モーメントの集計又は除算が非有限なら Err。
 pub fn center_of_rigidity(cols: &[ColumnStiffness]) -> Result<[f64; 2], String> {
-    let sum_dy: f64 = cols.iter().map(|c| c.dy).sum();
-    let sum_dx: f64 = cols.iter().map(|c| c.dx).sum();
+    center_from_totals(cols, translational_stiffness_n_per_mm(cols))
+}
+
+fn translational_stiffness_n_per_mm(cols: &[ColumnStiffness]) -> [f64; 2] {
+    [
+        cols.iter().map(|c| c.dx).sum(),
+        cols.iter().map(|c| c.dy).sum(),
+    ]
+}
+
+fn center_from_totals(
+    cols: &[ColumnStiffness],
+    [sum_dx, sum_dy]: [f64; 2],
+) -> Result<[f64; 2], String> {
     let sum_dy_x: f64 = cols.iter().map(|c| c.dy * c.pos[0]).sum();
     let sum_dx_y: f64 = cols.iter().map(|c| c.dx * c.pos[1]).sum();
     if [sum_dx, sum_dy, sum_dy_x, sum_dx_y]
@@ -104,20 +116,45 @@ pub fn eccentricity(
     center_of_mass: [f64; 2],
     center_of_rigidity: [f64; 2],
 ) -> Result<Eccentricity, String> {
-    let [xs, ys] = center_of_rigidity;
-    let sum_dx: f64 = cols.iter().map(|c| c.dx).sum();
-    let sum_dy: f64 = cols.iter().map(|c| c.dy).sum();
+    eccentricity_with_stiffness(
+        center_of_mass,
+        center_of_rigidity,
+        translational_stiffness_n_per_mm(cols),
+        torsional_stiffness_nmm(cols, center_of_rigidity),
+    )
+}
 
-    let kr: f64 = cols
-        .iter()
+/// 柱の方向別剛性を集計した剛心と層剛性。方向間連成を含まない。
+pub struct ColumnRigidity {
+    pub center_xy_mm: [f64; 2],
+    pub translational_stiffness_n_per_mm: [f64; 2],
+    pub torsional_stiffness_nmm: f64,
+}
+
+/// 柱剛性と重心 [mm] による質点系の層剛性。偏心距離・剛性・弾力半径の演算が非有限なら失敗する。
+pub fn column_rigidity(
+    cols: &[ColumnStiffness],
+    center_of_mass: [f64; 2],
+) -> Result<ColumnRigidity, String> {
+    let totals = translational_stiffness_n_per_mm(cols);
+    let center_xy_mm = center_from_totals(cols, totals)?;
+    let kr = torsional_stiffness_nmm(cols, center_xy_mm);
+    eccentricity_with_stiffness(center_of_mass, center_xy_mm, totals, kr)?;
+    Ok(ColumnRigidity {
+        center_xy_mm,
+        translational_stiffness_n_per_mm: totals,
+        torsional_stiffness_nmm: kr,
+    })
+}
+
+fn torsional_stiffness_nmm(cols: &[ColumnStiffness], [xs, ys]: [f64; 2]) -> f64 {
+    cols.iter()
         .map(|c| {
             let xbar = c.pos[0] - xs;
             let ybar = c.pos[1] - ys;
             c.dx * ybar * ybar + c.dy * xbar * xbar
         })
-        .sum();
-
-    eccentricity_with_stiffness(center_of_mass, center_of_rigidity, [sum_dx, sum_dy], kr)
+        .sum()
 }
 
 pub(in crate::secondary) fn eccentricity_with_stiffness(

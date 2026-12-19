@@ -892,7 +892,7 @@ impl App {
                 ui.label("未指定は自動選定。変位は層ばねの変形 [mm]。変更後に質点系を再実行してください。");
                 for layer in self.session.core.model.layers() {
                     for dir in [sepika_core::model::LumpedVibrationDir::X, sepika_core::model::LumpedVibrationDir::Y] {
-                        lumped_fit_interval_editor(ui, &mut intervals, layer.bottom, &layer.name, dir, cfg.lumped_target_drift_angle * layer.height);
+                        lumped_fit_interval_editor(ui, &mut intervals, layer.bottom, &layer.name, dir, cfg.initial_lumped_interval_mm(layer.height));
                     }
                 }
             });
@@ -986,7 +986,7 @@ pub(crate) fn lumped_fit_interval_editor(
     story: sepika_core::ids::StoryId,
     name: &str,
     dir: sepika_core::model::LumpedVibrationDir,
-    target_mm: f64,
+    initial_interval_mm: [f64; 2],
 ) {
     ui.push_id((story.0, format!("{dir:?}")), |ui| {
         ui.horizontal(|ui| {
@@ -1002,7 +1002,7 @@ pub(crate) fn lumped_fit_interval_editor(
                     intervals.push(sepika_core::model::LumpedSkeletonInterval {
                         story,
                         dir,
-                        interval_mm: [target_mm, target_mm * 1.5],
+                        interval_mm: initial_interval_mm,
                     });
                 } else if let Some(i) = position {
                     intervals.remove(i);
@@ -1060,7 +1060,7 @@ mod lumped_fit_gui_tests {
                         StoryId(0),
                         "1F",
                         LumpedVibrationDir::X,
-                        10.0,
+                        [10.0, 15.0],
                     );
                 },
             )

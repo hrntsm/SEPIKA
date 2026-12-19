@@ -25,7 +25,7 @@ pub struct DirectionInput {
 }
 
 mod check;
-pub use check::{face_positions, Evidence};
+pub use check::{beam_faces, beam_shear_diagnostics, face_positions, BeamFaces, Evidence};
 
 #[cfg(any(test, feature = "test-support"))]
 pub use check::fixture;

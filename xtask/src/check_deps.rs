@@ -61,6 +61,27 @@ fn check(packages: &[Package]) -> anyhow::Result<usize> {
         };
         let normal = allowed(from)?;
         for dep in &package.dependencies {
+            if dep.kind.is_none() {
+                anyhow::ensure!(
+                    from == "gui"
+                        || !matches!(
+                            dep.name.as_str(),
+                            "egui" | "egui_extras" | "egui_plot" | "eframe" | "rfd"
+                        ),
+                    "画面ライブラリは sepika-gui のみが使用できます: {} → {}",
+                    package.name,
+                    dep.name
+                );
+                anyhow::ensure!(
+                    from != "gui"
+                        || !matches!(
+                            dep.name.as_str(),
+                            "rmp-serde" | "bincode" | "zip" | "parquet"
+                        ),
+                    "保存形式への直接依存は GUI のテスト専用です: {}",
+                    dep.name
+                );
+            }
             if !dep.name.starts_with("sepika-") && dep.name != "xtask" {
                 continue;
             }
@@ -128,6 +149,25 @@ mod tests {
         assert_eq!(edge("gui", "io", Some("dev")).unwrap(), 1);
         assert!(edge("gui", "io", None).is_err());
         assert!(edge("gui", "io", Some("build")).is_err());
+    }
+
+    #[test]
+    fn separates_user_interface_and_storage_dependencies() {
+        let external = |from: &str, to: &str, kind: Option<&str>| {
+            check(&[Package {
+                name: format!("sepika-{from}"),
+                dependencies: vec![Dependency {
+                    name: to.to_string(),
+                    kind: kind.map(str::to_owned),
+                }],
+            }])
+        };
+        assert!(external("gui", "eframe", None).is_ok());
+        assert!(external("app", "eframe", None).is_err());
+        assert!(external("solver", "egui", None).is_err());
+        assert!(external("gui", "rmp-serde", Some("dev")).is_ok());
+        assert!(external("gui", "rmp-serde", None).is_err());
+        assert!(external("io", "rmp-serde", None).is_ok());
     }
 
     fn edge(from: &str, to: &str, kind: Option<&str>) -> anyhow::Result<usize> {

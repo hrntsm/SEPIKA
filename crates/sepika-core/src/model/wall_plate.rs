@@ -162,7 +162,7 @@ impl WallPlate {
 
     /// 個別開口の面積和 [mm²]。重複領域を含む。
     pub fn total_opening_area(&self) -> f64 {
-        self.openings.iter().map(WallOpening::area).sum()
+        WallOpening::total_area_mm2(&self.openings)
     }
 
     /// 仕上げ・増打ち等の面荷重強度 [N/mm²]（`loads` の合算）。

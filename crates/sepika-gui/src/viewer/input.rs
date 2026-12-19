@@ -11,8 +11,8 @@ use crate::app::App;
 
 use super::camera::CameraState;
 use super::pick::{
-    member_load_pickable, pick_assignment_region, pick_nearest_member, pick_nearest_node,
-    pick_parent_region, pick_support_anchor, ParentRegionPick, RegionPick,
+    pick_assignment_region, pick_nearest_member, pick_nearest_node, pick_parent_region,
+    pick_support_anchor, ParentRegionPick, RegionPick,
 };
 
 use super::{frame_view, space_grid, viewcube, FrameFilter, Projector, ViewMode};
@@ -171,10 +171,15 @@ pub(super) fn handle_click_with_view(
                     filter,
                     (mode == ViewMode::Shape).then_some(proj),
                 ) {
-                    if d <= PICK_THRESHOLD && member_load_pickable(&app.session.core.model, id) {
-                        let is_brace = crate::load_editor::is_brace(&app.session.core.model, id);
+                    if let Some(element) = app
+                        .session
+                        .core
+                        .model
+                        .element(id)
+                        .filter(|e| d <= PICK_THRESHOLD && e.is_member_load_target())
+                    {
                         if let Some(editor) = app.ui.scoped.load_editor.as_mut() {
-                            editor.set_picked_member(id, is_brace);
+                            editor.set_picked_member(element);
                         }
                         app.select_member(id);
                     }
@@ -195,9 +200,11 @@ pub(super) fn handle_click_with_view(
                         app.ui.scoped.beam_draw_first = Some(point);
                     }
                     Some(first) => {
-                        if let Some((cmd, new_id)) =
-                            space_grid::beam_command(&app.session.core.model, first, point)
-                        {
+                        if let Some((cmd, new_id)) = sepika_edit::grid_member::beam_command(
+                            &app.session.core.model,
+                            first,
+                            point,
+                        ) {
                             if app.apply_model_edit(Box::new(cmd)) {
                                 app.select_member(new_id);
                             }

@@ -90,15 +90,13 @@ pub(super) fn rc_wall_model() -> Model {
 
 #[test]
 fn 壁版の断面候補は鋼材主材料を除外する() {
-    use crate::tables::wall_plates::wall_section_selectable;
-
     let steel = portal_with_wall_plate();
-    assert!(!wall_section_selectable(&steel, &steel.sections[2]));
+    assert!(!steel.wall_section_selectable(&steel.sections[2]));
     let mut rc = rc_wall_model();
-    assert!(wall_section_selectable(&rc, &rc.sections[2]));
+    assert!(rc.wall_section_selectable(&rc.sections[2]));
     let embedded = steel.materials[0].clone();
     let id = MaterialId(rc.materials.len() as u32);
     rc.materials
         .push(sepika_core::model::Material { id, ..embedded });
-    assert!(wall_section_selectable(&rc, &rc.sections[2]));
+    assert!(rc.wall_section_selectable(&rc.sections[2]));
 }

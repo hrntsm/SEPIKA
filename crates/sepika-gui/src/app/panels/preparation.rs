@@ -524,10 +524,11 @@ impl App {
                             }
                         });
                         row.col(|ui| { ui.label(current.sl_mm().map(|v| format!("{v:.0}")).unwrap_or_else(|| "未設定".into())); });
-                        for structural in [false, true] {
+                        let heights_mm = story.index().checked_sub(1)
+                            .and_then(|i| self.session.core.model.stories.get(i))
+                            .map_or([None; 2], |lower| current.heights_from_mm(lower));
+                        for height in heights_mm {
                             row.col(|ui| {
-                                let lower = story.index().checked_sub(1).and_then(|i| self.session.core.model.stories.get(i));
-                                let height = lower.and_then(|lower| if structural { Some(current.sl_mm()? - lower.sl_mm()?) } else { Some(current.fl_mm()? - lower.fl_mm()?) });
                                 ui.label(height.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into()));
                             });
                         }

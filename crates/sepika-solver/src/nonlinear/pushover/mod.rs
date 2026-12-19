@@ -21,6 +21,7 @@ mod hinge;
 pub use hinge::{aggregate_hinges_at, EndHinge};
 mod loads;
 mod mechanism;
+mod member_history;
 pub(crate) mod member_response;
 pub(crate) mod physical_response;
 mod rc_beam_faces;

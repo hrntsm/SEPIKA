@@ -27,7 +27,6 @@ pub mod settings;
 pub mod static_analysis;
 pub mod steel_route_two;
 pub mod ultimate_demand;
-pub mod wave_csv;
 pub mod weight_preparation;
 
 pub use auto_loads::{
@@ -43,7 +42,8 @@ pub use error::{JobError, JobResult};
 pub use lumped_mass::{build_lumped_mass, LumpedMassBuildInput};
 pub use prepare::{apply_rigid_zones_and_panels, prepare_model_for_analysis, PrepareReport};
 pub use sample_wave::{
-    build_ground_motion, lumped_accel_from_wave, sample_ground_motion, sample_lumped_ground_motion,
+    build_ground_motion, build_xy_ground_motion, lumped_accel_from_wave, sample_ground_motion,
+    sample_lumped_ground_motion,
 };
 pub use settings::AnalysisSettings;
 pub use ultimate_demand::{

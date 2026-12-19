@@ -85,6 +85,7 @@ pub struct Workspace {
     preferences: Preferences,
     stage: Tab,
     initialized: bool,
+    #[cfg(not(test))]
     saved: Vec<u8>,
     pub(crate) reset_generation: u64,
     pub(crate) compact: bool,
@@ -105,6 +106,7 @@ impl Default for Workspace {
             preferences: Default::default(),
             stage: Tab::Model,
             initialized: false,
+            #[cfg(not(test))]
             saved: Vec::new(),
             reset_generation: 0,
             compact: false,
@@ -122,16 +124,6 @@ fn stage_index(tab: Tab) -> usize {
         Tab::Design => 4,
         Tab::Report => 5,
     }
-}
-
-fn preference_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
-        .map(|root| {
-            std::path::PathBuf::from(root)
-                .join("SEPIKA")
-                .join("workspace.msgpack")
-        })
 }
 
 impl App {
@@ -242,15 +234,8 @@ impl App {
                 || self.ui.view.workspace.compact_dock == Some(false))
     }
     pub fn restore_workspace_preferences(&mut self) {
-        if let Some(path) = preference_path() {
-            if let Ok(bytes) = std::fs::read(path) {
-                match rmp_serde::from_slice::<Preferences>(&bytes) {
-                    Ok(preferences) => self.ui.view.workspace.preferences = preferences,
-                    Err(error) => self
-                        .session
-                        .report_notice(format!("配置設定を読み込めません: {error}")),
-                }
-            }
+        if let Some(preferences) = self.session.load_workspace_preferences() {
+            self.ui.view.workspace.preferences = preferences;
         }
     }
 
@@ -348,22 +333,11 @@ impl App {
 
     pub(crate) fn persist_workspace(&mut self) {
         self.capture_workspace();
-        let ws = &mut self.ui.view.workspace;
-        let Ok(bytes) = rmp_serde::to_vec_named(&ws.preferences) else {
-            return;
-        };
-        if bytes == ws.saved {
-            return;
-        }
-        ws.saved = bytes.clone();
         #[cfg(not(test))]
-        if let Some(path) = preference_path() {
-            let result = std::fs::create_dir_all(path.parent().unwrap())
-                .and_then(|()| std::fs::write(path, bytes));
-            if let Err(error) = result {
-                self.session
-                    .report_notice(format!("配置設定を保存できません: {error}"));
-            }
+        {
+            let ws = &mut self.ui.view.workspace;
+            self.session
+                .save_workspace_preferences(&ws.preferences, &mut ws.saved);
         }
     }
 

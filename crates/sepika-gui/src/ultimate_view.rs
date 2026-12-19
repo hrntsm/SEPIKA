@@ -195,14 +195,7 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
             }
         }
         Ok(checks) => {
-            let unchecked = checks
-                .iter()
-                .filter(|c| c.unchecked_reason.is_some())
-                .count();
-            let ng = checks
-                .iter()
-                .filter(|c| !c.ok && c.unchecked_reason.is_none())
-                .count();
+            let (unchecked, ng) = sepika_design_jp::ultimate::UltimateCheck::counts(&checks);
             ui.horizontal(|ui| {
                 ui.label(format!("対象部材 {} 本", checks.len()));
                 if ng > 0 {

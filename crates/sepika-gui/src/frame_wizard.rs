@@ -15,7 +15,7 @@ use crate::app::App;
 use crate::tables::slabs::usage_label;
 use sepika_core::frame_gen::{BaseSupport, FrameSpec};
 use sepika_core::material_grade::material_presets;
-use sepika_core::model::{MaterialCategory, SlabUsage};
+use sepika_core::model::{MaterialCategory, SlabUsage, Story};
 
 /// ウィザードの入力状態。`App` が保持し、ウィンドウを閉じても内容を保つ。
 #[derive(Debug, Clone)]
@@ -279,7 +279,7 @@ fn stories_section(ui: &mut egui::Ui, w: &mut FrameWizardState) {
                                 }
                             });
                             let sl =
-                                w.spec.sl_offsets_mm[fi].map(|offset| w.spec.levels()[fi] + offset);
+                                w.spec.sl_offsets_mm[fi].map(|offset| Story::structural_level_mm(w.spec.levels()[fi], offset));
                             ui.label(
                                 sl.map(|sl| format!("{sl:.0}"))
                                     .unwrap_or_else(|| "未設定".into()),

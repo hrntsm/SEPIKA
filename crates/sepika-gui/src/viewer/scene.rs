@@ -15,10 +15,7 @@ pub(super) fn diagram_offset_dir(
     plane: DiagramPlane,
 ) -> Option<[f64; 3]> {
     let frame = sepika_element::transform::LocalFrame::from_nodes(p_i, p_j, ref_vector).ok()?;
-    Some(match plane {
-        DiagramPlane::Ey => frame.rot[1],
-        DiagramPlane::Ez => frame.rot[2],
-    })
+    Some(plane.axis(frame.rot))
 }
 
 /// 応力図の張り出し方向を構面内へ倒す（2D 構面表示）。

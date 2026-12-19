@@ -167,16 +167,19 @@ impl App {
         }
     }
 
-    /// 波形 CSV の内容から `GroundMotion` を組み立てる。失敗は利用者へ通知して `None`。
-    ///
-    /// 解析設定を引数で受けるのは、質点系が `th_dt`・`th_dir` を質点系側の値
-    /// （`lumped_th_dt`・`lumped_dir`）へ差し替えた写しを渡すためである。
+    /// 立体時刻歴の入力方向と時間刻みで波形 CSV を読み、失敗時は利用者へ通知して `None`。
     pub fn ground_motion_or_report(
         &mut self,
         cfg: &crate::app::AnalysisSettings,
         content: &str,
     ) -> Option<sepika_solver::dynamic::timehistory::GroundMotion> {
-        match sepika_job::wave_csv::ground_motion_from_wave_content(cfg, content) {
+        let wave = match cfg.th_dir {
+            ThDir::X | ThDir::Y => sepika_io::wave_csv::parse_single(content)
+                .map(|accel| sepika_job::build_ground_motion(cfg.th_dt, cfg.th_dir, accel)),
+            ThDir::Xy => sepika_io::wave_csv::parse_xy(content)
+                .map(|axes| sepika_job::build_xy_ground_motion(cfg.th_dt, axes)),
+        };
+        match wave {
             Ok(w) => Some(w),
             Err(e) => {
                 self.report_error(e);
@@ -230,6 +233,28 @@ impl App {
         }
         let input = self.time_history_input(wave, name);
         self.request_analysis(PendingAnalysis::TimeHistory(Box::new(input)));
+    }
+}
+
+#[test]
+fn wave_csv_uses_selected_axes_and_configured_time_step() {
+    let mut app = App::default();
+    for (dir, x, y) in [
+        (ThDir::X, [500.0, -250.0], None),
+        (ThDir::Y, [0.0, 0.0], Some([500.0, -250.0])),
+        (ThDir::Xy, [1000.0, -1000.0], Some([500.0, -250.0])),
+    ] {
+        let cfg = AnalysisSettings {
+            th_dir: dir,
+            th_dt: 0.02,
+            ..Default::default()
+        };
+        let wave = app
+            .ground_motion_or_report(&cfg, "100,50\n-100,-25\n")
+            .unwrap();
+        assert_eq!(wave.dt, 0.02);
+        assert_eq!(wave.accel_x, x);
+        assert_eq!(wave.accel_y, y.map(Vec::from));
     }
 }
 

@@ -18,6 +18,23 @@ pub struct MnSurface {
     pub mp_z: f64,
 }
 
+impl MnSurface {
+    /// My（axis_z が真なら Mz）の正負両側の経線 [M (N·mm), N (N、圧縮正)]。
+    /// 純曲げ方向に対応する周方向の分割数は 4 の倍数とする。
+    pub fn meridians(&self, axis_z: bool) -> [Vec<[f64; 2]>; 2] {
+        let n_beta = self.grid.first().map_or(0, Vec::len);
+        let positive = if axis_z { n_beta / 4 } else { 0 };
+        let moment = if axis_z { 2 } else { 1 };
+        [positive, positive + n_beta / 2].map(|column| {
+            self.grid
+                .iter()
+                .filter_map(|row| row.get(column))
+                .map(|point| [point[moment], -point[0]])
+                .collect()
+        })
+    }
+}
+
 /// ファイバ群の特性半径（重心からの最大距離）。
 fn char_radius(fibers: &[PlasticFiber]) -> f64 {
     fibers

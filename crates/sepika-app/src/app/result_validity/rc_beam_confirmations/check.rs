@@ -12,7 +12,7 @@ use sepika_design_jp::ultimate::{
     RcUltimateBeamHingeShear, RcUltimateBeamHingeShearDirectionDemand, StaticBeamHingeMechanism,
 };
 use sepika_solver::nonlinear::pushover::{
-    MemberHistory, PushoverMemberResponse, PushoverResult, PushoverSign,
+    MemberHistory, MemberShearDiagnostic, PushoverMemberResponse, PushoverResult, PushoverSign,
 };
 use sepika_solver::statics::analysis::SeismicDir;
 
@@ -23,9 +23,55 @@ mod tests;
 
 pub fn face_positions(model: &Model, id: ElemId) -> Result<[f64; 2], String> {
     let elem = model.element(id).ok_or("対象の大梁がありません")?;
+    element_face_positions(model, elem)
+}
+
+fn element_face_positions(
+    model: &Model,
+    elem: &sepika_core::model::ElementData,
+) -> Result<[f64; 2], String> {
     let [i, j] = girder_column_faces(model, elem, &NodeAdjacency::primary_frame(model))
         .ok_or("大梁の実柱面を特定できません")?;
     Ok([i?.position_mm, j?.position_mm])
+}
+
+pub struct BeamFaces {
+    pub positions_mm: [f64; 2],
+    pub clear_span_mm: f64,
+    /// 降伏照合用の略算耐力 [N·mm]。局所上・下の順で、片側でも未算定ならなし。
+    pub capacities_nmm: Option<[f64; 2]>,
+}
+
+pub fn beam_faces(model: &Model, id: ElemId) -> Result<BeamFaces, String> {
+    let elem = model.element(id).ok_or("対象の大梁がありません")?;
+    let positions_mm = element_face_positions(model, elem)?;
+    let capacities_nmm = match [true, false].map(|side| rc_beam_face_capacity(model, elem, side)) {
+        [Ok(top), Ok(bottom)] => Some([top, bottom]),
+        _ => None,
+    };
+    Ok(BeamFaces {
+        positions_mm,
+        clear_span_mm: positions_mm[1] - positions_mm[0],
+        capacities_nmm,
+    })
+}
+
+/// 指定した確定ステップまでの RC 梁の最初のせん断照査診断を i 端、j 端、可撓部区間の順に返す。
+pub fn beam_shear_diagnostics(
+    run: &PushoverResult,
+    id: ElemId,
+    step: u32,
+) -> impl Iterator<Item = &MemberShearDiagnostic> {
+    [Some(true), Some(false), None]
+        .into_iter()
+        .filter_map(move |location| {
+            run.shear_diagnostics
+                .iter()
+                .filter(|issue| {
+                    issue.is_rc && issue.elem == id && issue.step <= step && issue.at_i == location
+                })
+                .min_by_key(|issue| issue.step)
+        })
 }
 
 fn values(inputs: &[String; 2], scale: f64, label: &str) -> Result<[f64; 2], String> {

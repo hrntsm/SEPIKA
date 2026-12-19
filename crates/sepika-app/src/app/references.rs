@@ -129,14 +129,107 @@ impl DesignCheckKey {
     }
 }
 
+/// 記録された検定成分の評価。未評価がある場合は確認できた超過だけを残す。
+pub enum CheckEvidence<'a> {
+    Complete {
+        check: &'a sepika_design_jp::CheckResult,
+        ratio: f64,
+        ok: bool,
+    },
+    Incomplete {
+        known_ng: Option<f64>,
+        exceeded: Vec<&'a sepika_design_jp::CheckComponent>,
+    },
+    Skipped(&'a str),
+}
+
+impl<'a> From<&'a sepika_design_jp::CheckOutcome> for CheckEvidence<'a> {
+    fn from(outcome: &'a sepika_design_jp::CheckOutcome) -> Self {
+        use sepika_design_jp::{evaluate_check, ratio_verdict, CheckOutcome};
+        match outcome {
+            CheckOutcome::Skipped { reason } => Self::Skipped(reason),
+            CheckOutcome::Checked(check) => {
+                let evaluation = evaluate_check(check);
+                if let Some(ratio) = evaluation.valid_max.filter(|_| evaluation.complete) {
+                    Self::Complete {
+                        check,
+                        ratio,
+                        ok: evaluation.known_ng.is_none(),
+                    }
+                } else {
+                    Self::Incomplete {
+                        known_ng: evaluation.known_ng,
+                        exceeded: check
+                            .components
+                            .iter()
+                            .filter(|c| ratio_verdict(c.ratio) == Some(false))
+                            .collect(),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct MemberEvidence<'a> {
+    pub checks: Vec<(Option<&'a str>, CheckEvidence<'a>)>,
+}
+
+impl MemberEvidence<'_> {
+    /// 同じ位置の検定が 1 件以上あり、全項目を評価できた場合に限る。
+    pub fn complete(&self) -> bool {
+        !self.checks.is_empty()
+            && self
+                .checks
+                .iter()
+                .all(|(_, c)| matches!(c, CheckEvidence::Complete { .. }))
+    }
+}
+
 pub struct DesignCheckEvidence<'a> {
     pub label: String,
-    pub outcome: &'a sepika_design_jp::CheckOutcome,
+    pub source: Option<ResultInputKey>,
+    pub outcome: CheckEvidence<'a>,
     pub recommendation: bool,
     pub scope: Option<&'a str>,
 }
 
 impl ResultsBundle {
+    fn evidence_frame(&self, index: Option<usize>) -> Option<&FrameChecks> {
+        match index {
+            Some(i) => self.design_rows.get(i).and_then(DesignCheck::checks),
+            None if !self.check_all_combinations => Some(self),
+            None => None,
+        }
+    }
+
+    /// 指定した組合せと部材の同一材軸位置に記録された全項目を元の順で返す。
+    pub fn member_evidence(
+        &self,
+        elem: ElemId,
+        position: f64,
+        index: Option<usize>,
+    ) -> MemberEvidence<'_> {
+        use sepika_design_jp::steel_route_two::SeismicScope;
+        let checks = self
+            .evidence_frame(index)
+            .into_iter()
+            .flat_map(|frame| &frame.member_checks)
+            .filter(|m| m.elem == elem)
+            .flat_map(|m| &m.positions)
+            .filter(|p| p.xi == position)
+            .map(|p| {
+                let scope = match p.seismic_scope {
+                    Some(SeismicScope::Unavailable) => None,
+                    _ => p.scope_description(),
+                };
+                (scope, (&p.outcome).into())
+            })
+            .collect();
+        MemberEvidence { checks }
+    }
+
     /// 参照した節点または壁の検定を取得する。欠落・重複・対象不一致は拒否する。
     pub fn design_check_evidence(
         &self,
@@ -156,15 +249,18 @@ impl ResultsBundle {
             }
             Ok(result)
         }
-        let frame = match reference.display.combination_id {
-            Some(id) => self
-                .design_rows
-                .get(self.check_index(id)?)
-                .and_then(DesignCheck::checks)
-                .ok_or("検定組合せが欠落しています")?,
-            None if !self.check_all_combinations => self,
-            None => return Err("検定組合せが欠落しています".into()),
-        };
+        let index = reference
+            .display
+            .combination_id
+            .map(|id| self.check_index(id))
+            .transpose()?;
+        let frame = self
+            .evidence_frame(index)
+            .ok_or("検定組合せが欠落しています")?;
+        let source = self
+            .design_rows
+            .get(index.unwrap_or(0))
+            .map(|row| row.source.into());
         match key {
             DesignCheckKey::Joint(node, kind) => {
                 let joint = unique(
@@ -174,8 +270,9 @@ impl ResultsBundle {
                         .filter(|joint| joint.node == *node && &joint.kind == kind),
                 )?;
                 Ok(DesignCheckEvidence {
+                    source,
                     label: format!("節点{}/{}", joint.node.0, joint.label),
-                    outcome: &joint.outcome,
+                    outcome: (&joint.outcome).into(),
                     recommendation: joint.is_hoop_recommendation(),
                     scope: joint.seismic_scope.as_ref().map(|s| s.description()),
                 })
@@ -188,8 +285,9 @@ impl ResultsBundle {
                         .filter(|wall| wall.seismic_target && &DesignCheckKey::wall(wall) == key),
                 )?;
                 Ok(DesignCheckEvidence {
+                    source,
                     label: wall.label(),
-                    outcome: &wall.outcome,
+                    outcome: (&wall.outcome).into(),
                     recommendation: false,
                     scope: wall.seismic_scope.as_ref().map(|s| s.description()),
                 })
@@ -319,6 +417,88 @@ impl RecordedResultReferenceSource {
 }
 
 impl App {
+    pub fn static_evidence_key(&self, key: StaticKey) -> Option<ResultInputKey> {
+        match key {
+            StaticKey::Case(key) => Some(ResultInputKey::Static(key)),
+            StaticKey::Combo(index) => self
+                .core
+                .scoped
+                .results
+                .as_ref()?
+                .combos
+                .get(index)
+                .map(|(_, c)| ResultInputKey::Combo(c.id)),
+        }
+    }
+
+    pub fn member_check_positions(&self, elem: Option<ElemId>) -> Vec<(ElemId, f64)> {
+        let mut seen = std::collections::HashSet::new();
+        self.core
+            .scoped
+            .results
+            .iter()
+            .flat_map(|bundle| &bundle.member_checks)
+            .filter(|member| elem.is_none_or(|id| member.elem == id))
+            .flat_map(|member| member.positions.iter().map(|p| (member.elem, p.xi)))
+            .filter(|&(id, xi)| seen.insert((id, xi.to_bits())))
+            .collect()
+    }
+
+    /// 計算時の節点座標と指定された全体座標方向の静的変位 [mm]。対象や成分が不明な場合はエラー。
+    pub fn static_displacement_evidence(
+        &self,
+        reference: &ResultReference,
+        model: &sepika_core::model::Model,
+    ) -> Result<([f64; 3], f64), String> {
+        let ReferenceTarget::Node(id) = reference.target.target else {
+            return Err("計算時節点は取得不能です。".into());
+        };
+        let component = match reference.display.direction.as_deref() {
+            Some("X") => 0,
+            Some("Y") => 1,
+            Some("Z") => 2,
+            _ => return Err("変位の全体座標方向は未対応・取得不能です。".into()),
+        };
+        if reference.display.component.as_deref() != Some("節点変位")
+            || reference.display.unit.as_deref() != Some("mm")
+        {
+            return Err("変位の成分・単位は未対応です。".into());
+        }
+        let index = model
+            .nodes
+            .iter()
+            .position(|node| node.id == id)
+            .ok_or("計算時節点は取得不能です。")?;
+        let bundle = self
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .ok_or("結果がありません。")?;
+        let key = match &reference.kind {
+            ResultInputKey::Static(key) => StaticKey::Case(*key),
+            ResultInputKey::Combo(id) => StaticKey::Combo(
+                bundle
+                    .combos
+                    .iter()
+                    .position(|(_, c)| &c.id == id)
+                    .ok_or("参照した静的結果は取得不能です。")?,
+            ),
+            _ => return Err("この参照の静的変位表示は未対応です。".into()),
+        };
+        let result = self
+            .static_result(key)
+            .ok_or("参照した静的結果は取得不能です。")?;
+        let value = result
+            .disp
+            .get(index)
+            .map(|values| values[component])
+            .filter(|value| value.is_finite())
+            .ok_or("指定節点の変位は欠落・取得不能です。")?;
+
+        Ok((model.nodes[index].coord, value))
+    }
+
     /// 保存された計算時入力内の対象から参照を作る。現行入力への対応は推定しない。
     pub fn recorded_target_result_reference(
         &self,

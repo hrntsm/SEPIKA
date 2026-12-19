@@ -13,6 +13,14 @@ impl From<DesignLoad> for ResultInputKey {
     }
 }
 impl ResultsBundle {
+    /// 選択した結果の部材別検定位置の総数。未検定位置も含む。
+    pub fn member_check_position_count(&self) -> usize {
+        self.member_checks
+            .iter()
+            .map(|member| member.positions.len())
+            .sum()
+    }
+
     pub fn frames(&self, scope: CheckScope) -> impl Iterator<Item = (Option<usize>, &FrameChecks)> {
         frames(&self.design_rows, self.check_all_combinations, scope).chain(
             (self.design_rows.is_empty() && !self.check_all_combinations)
@@ -225,6 +233,24 @@ mod tests {
         };
         let env = bundle.envelope(CheckScope::All, CheckRatioFilter::Max);
         assert_eq!(env.overall.displayed(), Some((1.02, false)));
+        assert_eq!(
+            env.position_maximum(ElemId(1), -0.0).unwrap().displayed(),
+            Some((0.93, true))
+        );
+        assert!(!bundle.member_evidence(ElemId(1), 1.0, None).complete());
+        let evidence = bundle.member_evidence(ElemId(1), 1.0, Some(2));
+        assert!(evidence.complete());
+        assert!(matches!(
+            evidence.checks.as_slice(),
+            [(
+                _,
+                references::CheckEvidence::Complete {
+                    ratio: 1.02,
+                    ok: false,
+                    ..
+                }
+            )]
+        ));
         let sources: Vec<_> = env.positions[&ElemId(1)]
             .values()
             .map(|p| p.governing.unwrap().component.detail.as_str())

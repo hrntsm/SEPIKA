@@ -3,6 +3,7 @@ pub mod cascade;
 mod fireproof;
 pub mod floor;
 pub mod live_load;
+pub mod resultant;
 pub mod secondary;
 pub mod self_weight;
 pub mod simple_beam;

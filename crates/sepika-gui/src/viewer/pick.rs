@@ -205,21 +205,6 @@ fn pick_score(shape: DrawShape, dist_px: f32) -> f32 {
     }
 }
 
-/// 部材荷重を載せられる部材か（荷重のピック対象の判定）。
-///
-/// ソルバが等価節点力を配れる 2 節点の線材に限る
-/// （`sepika_solver` の `is_member_load_target` と同じ集合）。壁・スラブ等の
-/// 面要素は先頭 2 節点を材端とみなして荷重が誤適用されるため対象外にする。
-pub(super) fn member_load_pickable(
-    model: &sepika_core::model::Model,
-    id: sepika_core::ids::ElemId,
-) -> bool {
-    use sepika_core::model::ElementKind;
-    model.elements.iter().any(|e| {
-        e.id == id && e.nodes.len() == 2 && matches!(e.kind, ElementKind::Beam | ElementKind::Brace)
-    })
-}
-
 /// スクリーン座標 `pos` に最も近い節点の `(index, 距離px)` を返す（同距離は先勝ち）。
 /// ピッキング（節点選択・作成モード）で共有する。`visible` が偽の節点は
 /// ビューに描かれていないため対象外にする（見えない点が選ばれるのを防ぐ）。

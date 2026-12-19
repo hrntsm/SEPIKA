@@ -72,6 +72,11 @@ pub struct WallOpening {
 }
 
 impl WallOpening {
+    /// 個別開口の面積和 [mm²]。重複部分も開口ごとに数える。
+    pub fn total_area_mm2(openings: &[Self]) -> f64 {
+        openings.iter().map(Self::area).sum()
+    }
+
     /// 正の有限寸法、有限な左下・右上位置と、指定した補強筋の本数・材種を確認する。
     pub fn validate(&self) -> Result<(), &'static str> {
         if let Some(r) = &self.reinforcement {
@@ -156,7 +161,7 @@ impl WallAttr {
         if self.openings.is_empty() {
             self.opening_area.max(0.0)
         } else {
-            self.openings.iter().map(WallOpening::area).sum()
+            WallOpening::total_area_mm2(&self.openings)
         }
     }
 

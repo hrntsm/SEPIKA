@@ -1059,8 +1059,8 @@ fn sync_selected_section(draft: &mut SectionEditorDraft, section: Option<&Sectio
         draft.floor = section.floor.clone().unwrap_or_default();
         draft.synced_focus = Some(section.id);
     }
-    let shape_changed =
-        focus_changed || !same_loaded_shape(draft.synced_shape.as_ref(), section.shape.as_ref());
+    let shape_changed = focus_changed
+        || !sepika_app::app::same_loaded_shape(draft.synced_shape.as_ref(), section.shape.as_ref());
     if shape_changed {
         if section
             .shape
@@ -1077,20 +1077,6 @@ fn sync_selected_section(draft: &mut SectionEditorDraft, section: Option<&Sectio
         draft.frame_use = section.frame_use;
         draft.synced_frame_use = section.frame_use;
     }
-}
-
-fn same_loaded_shape(previous: Option<&SectionShape>, current: Option<&SectionShape>) -> bool {
-    if previous == current {
-        return true;
-    }
-    let (Some(previous), Some(current)) = (previous, current) else {
-        return false;
-    };
-    // 配筋修復中に同一の保存入力で上書きしないよう、NaN を含む形状も比較する。
-    matches!(
-        (rmp_serde::to_vec_named(previous), rmp_serde::to_vec_named(current)),
-        (Ok(previous), Ok(current)) if previous == current
-    )
 }
 
 fn sync_concrete_shape(draft: &mut SectionEditorDraft, shape: &SectionShape) -> bool {

@@ -291,6 +291,16 @@ pub struct AddNode {
     pub restraint: sepika_core::dof::Dof6Mask,
 }
 
+impl AddNode {
+    /// 手入力の重複確認用。各軸の差が 1e-9 mm 未満の節点が既にあるか。
+    pub fn duplicates_position(&self, model: &Model) -> bool {
+        model
+            .nodes
+            .iter()
+            .any(|node| (0..3).all(|k| (node.coord[k] - self.coord[k]).abs() < 1e-9))
+    }
+}
+
 impl EditCommand for AddNode {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         let new_id = NodeId(model.nodes.len() as u32);

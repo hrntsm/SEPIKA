@@ -192,6 +192,15 @@ impl AnalysisSettings {
         }
     }
 
+    /// 手動同定を開始するときの区間 [mm]。未指定の層の自動選定には使わない。
+    pub fn initial_lumped_interval_mm(&self, height_mm: f64) -> [f64; 2] {
+        let target_mm = sepika_solver::dynamic::lumped_mass::reduction::target_drift_mm(
+            self.lumped_target_drift_angle,
+            height_mm,
+        );
+        [target_mm, target_mm * 1.5]
+    }
+
     /// 二次元では層 Q/δ、三次元では指定された層並進剛性の定義を返す。
     pub fn lumped_stiffness_source(&self) -> LumpedStiffnessSource {
         match self.lumped_dim {
@@ -263,6 +272,15 @@ impl Default for AnalysisSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_interval_starts_at_configured_total_drift() {
+        let settings = AnalysisSettings {
+            lumped_target_drift_angle: 0.004,
+            ..Default::default()
+        };
+        assert_eq!(settings.initial_lumped_interval_mm(3000.0), [12.0, 18.0]);
+    }
 
     #[test]
     fn time_history_defaults_to_initial_stiffness_damping() {

@@ -1,51 +1,10 @@
 use crate::app::App;
 use crate::theme;
 
-fn physical_end_displacements(
-    elem: &sepika_core::model::ElementData,
-    disp: &[[f64; 6]],
-) -> Option<[[f64; 6]; 2]> {
-    let mut result = [
-        *disp.get(elem.nodes.first()?.index())?,
-        *disp.get(elem.nodes.get(1)?.index())?,
-    ];
-    for (side, d) in result.iter_mut().enumerate() {
-        let delta = sepika_core::geom::vec3::cross([d[3], d[4], d[5]], elem.end_offsets_mm[side]);
-        for axis in 0..3 {
-            d[axis] += delta[axis];
-        }
-    }
-    Some(result)
-}
-
-fn primary_display_ends(
-    model: &sepika_core::Model,
-    elem: &sepika_core::model::ElementData,
-    disp: Option<&[[f64; 6]]>,
-    scale: f64,
-) -> Option<[[f64; 3]; 2]> {
-    let reference = [
-        model.node(*elem.nodes.first()?)?.coord,
-        model.node(*elem.nodes.get(1)?)?.coord,
-    ];
-    let mut ends = if elem.end_offsets_mm == [[0.0; 3]; 2] {
-        reference
-    } else {
-        model
-            .primary_frame_axis_ends(elem)
-            .ok()?
-            .unwrap_or(reference)
-    };
-    if let Some(disp) = disp {
-        let displacement = physical_end_displacements(elem, disp)?;
-        for side in 0..2 {
-            for axis in 0..3 {
-                ends[side][axis] += scale * displacement[side][axis];
-            }
-        }
-    }
-    Some(ends)
-}
+use sepika_app::deformation::{
+    beam_display_curve, display_disp, model_bbox, model_bbox_size, primary_display_ends,
+    secondary_end_node_indices,
+};
 
 fn primary_screen_ends(
     model: &sepika_core::Model,
@@ -176,22 +135,6 @@ mod playback;
 mod scene;
 mod support;
 
-/// 二次部材の両端に一致するモデル節点の添字。対応する節点が無ければ `None`。
-pub(crate) fn secondary_end_node_indices(
-    model: &sepika_core::model::Model,
-    sm: &sepika_core::model::SecondaryMember,
-) -> Option<[usize; 2]> {
-    let (a, b) = model.secondary_member_end_points(sm)?;
-    let tol = sepika_core::geom::MEMBER_AXIS_TOL_MM;
-    let find = |p: [f64; 3]| {
-        model
-            .nodes
-            .iter()
-            .position(|n| sepika_core::geom::vec3::dist(n.coord, p) <= tol)
-    };
-    Some([find(a)?, find(b)?])
-}
-
 /// ビューアの表示モード。
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum ViewMode {
@@ -280,7 +223,7 @@ pub enum ForceComponent {
     Mz,
 }
 
-pub(crate) use sepika_job::cmq::DiagramPlane;
+pub(crate) use sepika_element::frame::moment_curve::DiagramPlane;
 
 impl ForceComponent {
     /// 表示順（凡例・チェックボックスの並び）。内力ベクトルの添字順と同じ。
@@ -342,18 +285,18 @@ impl ForceComponent {
     /// 表示単位（内部単位 N・N·mm から換算した表示系）。
     pub(crate) fn unit(self) -> &'static str {
         if self.is_moment() {
-            "kN·m"
+            sepika_core::units::to_display::LABEL_MOMENT
         } else {
-            "kN"
+            sepika_core::units::to_display::LABEL_FORCE
         }
     }
 
     /// 内部単位（N・N·mm）から表示単位（kN・kN·m）への換算係数。
     pub(crate) fn display_scale(self) -> f64 {
         if self.is_moment() {
-            1.0e-6
+            sepika_core::units::to_display::moment_kn_m(1.0)
         } else {
-            1.0e-3
+            sepika_core::units::to_display::force_kn(1.0)
         }
     }
 
@@ -375,20 +318,8 @@ impl ForceComponent {
     /// （Mz）を 90° 回した場合と同じ側（引張側）に図が出る。
     pub(crate) fn plot_sign(self) -> f64 {
         match self {
-            ForceComponent::My => -1.0,
+            ForceComponent::My | ForceComponent::Mz => self.plane().moment_sign(),
             _ => 1.0,
-        }
-    }
-
-    /// 曲げモーメント成分のとき、3 次エルミート補間の勾配に用いるせん断成分。
-    ///
-    /// 張り出し値 `plot_sign·M` に対して `d(張り出し値)/dx = 対応せん断` が
-    /// 成り立つ組（Mz→Qy、My→Qz）を返す。せん断・軸力・ねじりは補間しない。
-    pub(crate) fn moment_gradient_source(self) -> Option<ForceComponent> {
-        match self {
-            ForceComponent::Mz => Some(ForceComponent::Qy),
-            ForceComponent::My => Some(ForceComponent::Qz),
-            _ => None,
         }
     }
 }
@@ -609,8 +540,8 @@ pub(crate) fn project(
 use camera::q_rotate;
 use cmq::draw_cmq_diagram_with_view;
 use deform::{
-    bbox_diagonal, deform_display_scale, display_disp, frame_bbox, model_bbox, model_bbox_size,
-    time_history_deform_scale_with_view, BeamDeflection, DEFORM_CURVE_SEGMENTS,
+    bbox_diagonal, deform_display_scale, frame_bbox, time_history_deform_scale_with_view,
+    DEFORM_CURVE_SEGMENTS,
 };
 use pick::pick_assignment_region;
 use scene::{
@@ -1017,13 +948,8 @@ pub fn viewer_panel_with_view(
                 else {
                     continue;
                 };
-                let Some([d_i, d_j]) = physical_end_displacements(elem, d) else {
-                    continue;
-                };
                 if member_len3(p_i, p_j) > 1e-9 {
-                    if let Some(beam) =
-                        BeamDeflection::new(p_i, p_j, d_i, d_j, elem.local_axis.ref_vector)
-                    {
+                    if let Some(beam) = beam_display_curve(elem, [p_i, p_j], d) {
                         let poly3 = beam.polyline(deform_scale_actual, DEFORM_CURVE_SEGMENTS);
                         let screen: Vec<egui::Pos2> =
                             poly3.iter().map(|&p| proj.project(p)).collect();

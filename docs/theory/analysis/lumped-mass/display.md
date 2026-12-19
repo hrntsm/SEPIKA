@@ -9,6 +9,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_job::lumped_mass`（`crates/sepika-job/src/lumped_mass.rs`）と `sepika_solver::dynamic::lumped_mass`（`crates/sepika-solver/src/dynamic/lumped_mass/mod.rs`）がモデル生成・求解の入口です。
+**実装参照**：`sepika_job::lumped_mass`（`crates/sepika-job/src/lumped_mass.rs`）と `sepika_solver::dynamic::lumped_mass`（`crates/sepika-solver/src/dynamic/lumped_mass/mod.rs`）がモデル生成・求解の入口です。層剛性と骨格の同定は `sepika_solver::dynamic::lumped_mass::reduction`（`crates/sepika-solver/src/dynamic/lumped_mass/reduction.rs`）が実装します。
 
 </div>

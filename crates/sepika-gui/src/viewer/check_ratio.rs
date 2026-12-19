@@ -20,9 +20,11 @@
 
 use crate::app::design_batch::{CheckTarget, Envelope};
 use sepika_design_jp::design_batch::governing_column_assumption;
+#[cfg(test)]
 use sepika_design_jp::ratio_for_filter;
 #[cfg(test)]
 use sepika_design_jp::CheckResult;
+use sepika_design_jp::{assess_positions, CheckAssessment};
 use std::collections::HashMap;
 
 use crate::app::{App, MemberChecks};
@@ -188,24 +190,22 @@ pub(super) fn show_node_check_tooltip(
                     ui.end_row();
                     for j in rows {
                         ui.label(&j.label);
+                        let assessment = j.assessment();
                         match &j.outcome {
-                            CheckOutcome::Checked(cr)
-                                if sepika_design_jp::checked_ratio(cr).is_none() =>
-                            {
-                                ui.label("-");
-                                ui.colored_label(theme::GRAY_600, "未評価");
-                                ui.label(crate::app::INVALID_CHECK_COMPONENTS);
-                            }
                             CheckOutcome::Checked(cr) => {
-                                ui.label(format!(
-                                    "{:.2}",
-                                    sepika_design_jp::checked_ratio(cr).unwrap()
-                                ));
-                                if !sepika_design_jp::evaluate_check(cr).complete {
+                                let Some(ratio) = assessment.ratio() else {
+                                    ui.label("-");
+                                    ui.colored_label(theme::GRAY_600, "未評価");
+                                    ui.label(crate::app::INVALID_CHECK_COMPONENTS);
+                                    ui.end_row();
+                                    continue;
+                                };
+                                ui.label(format!("{ratio:.2}"));
+                                if matches!(assessment, CheckAssessment::KnownNg(_)) {
                                     ui.colored_label(theme::PARETO_RED, "NG（未評価あり）");
-                                } else if j.is_reference() {
+                                } else if matches!(assessment, CheckAssessment::Reference(_)) {
                                     ui.colored_label(theme::GRAY_600, "参考");
-                                } else if cr.ok() {
+                                } else if assessment.verdict() == Some(true) {
                                     ui.colored_label(theme::GOOD_GREEN, "OK");
                                 } else {
                                     ui.colored_label(theme::PARETO_RED, "NG");
@@ -227,11 +227,12 @@ pub(super) fn show_node_check_tooltip(
                             }
                             CheckOutcome::Skipped { reason } => {
                                 ui.label("-");
-                                let status = if j.is_hoop_recommendation() {
-                                    "算定値"
-                                } else {
-                                    "検定不能"
-                                };
+                                let status =
+                                    if matches!(assessment, CheckAssessment::Recommendation) {
+                                        "算定値"
+                                    } else {
+                                        "検定不能"
+                                    };
                                 ui.colored_label(theme::GRAY_600, status);
                                 if let Some(scope) = &j.seismic_scope {
                                     ui.label(format!("{}\n{reason}", scope.description()));
@@ -297,9 +298,6 @@ pub(super) struct TooltipRow {
 /// （`available_check_kinds` には含めない）、行の判定は
 /// [`RowVerdict::Skipped`] になる。
 pub(super) fn build_tooltip_rows(positions: &[PositionCheck]) -> (Vec<CheckKind>, Vec<TooltipRow>) {
-    let slenderness_reason = positions
-        .iter()
-        .find_map(|p| p.outcome.rc_column_slenderness_reason());
     let kinds = available_check_kinds(positions.iter().filter_map(|p| match &p.outcome {
         CheckOutcome::Checked(cr) if sepika_design_jp::checked_ratio(cr).is_some() => {
             Some(cr.components.as_slice())
@@ -307,9 +305,8 @@ pub(super) fn build_tooltip_rows(positions: &[PositionCheck]) -> (Vec<CheckKind>
         CheckOutcome::Checked(_) => None,
         CheckOutcome::Skipped { .. } => None,
     }));
-    let rows = positions
-        .iter()
-        .map(|p| match &p.outcome {
+    let rows = assess_positions(positions)
+        .map(|(p, assessment, slenderness_reason)| match &p.outcome {
             CheckOutcome::Checked(cr) if sepika_design_jp::checked_ratio(cr).is_none() => {
                 TooltipRow {
                     xi: p.xi,
@@ -322,18 +319,15 @@ pub(super) fn build_tooltip_rows(positions: &[PositionCheck]) -> (Vec<CheckKind>
                 TooltipRow {
                     xi: p.xi,
                     values,
-                    verdict: if let Some(reason) = slenderness_reason {
-                        if cr.ok() {
-                            RowVerdict::Skipped(reason.to_owned())
-                        } else {
-                            RowVerdict::NgUnrated
-                        }
-                    } else if !sepika_design_jp::evaluate_check(cr).complete {
-                        RowVerdict::NgUnrated
-                    } else if cr.ok() {
-                        RowVerdict::Ok
-                    } else {
-                        RowVerdict::Ng
+                    verdict: match (assessment, assessment.verdict()) {
+                        (CheckAssessment::KnownNg(_), _) => RowVerdict::NgUnrated,
+                        (_, Some(true)) => RowVerdict::Ok,
+                        (_, Some(false)) => RowVerdict::Ng,
+                        (_, None) => RowVerdict::Skipped(
+                            slenderness_reason
+                                .unwrap_or(crate::app::INVALID_CHECK_COMPONENTS)
+                                .into(),
+                        ),
                     },
                 }
             }
@@ -550,7 +544,7 @@ pub(super) fn draw_check_ratio_with_view<'a>(
                     egui::Stroke::new(1.0_f32, theme::WHITE),
                     egui::StrokeKind::Middle,
                 );
-                if r > 1.0 {
+                if sepika_design_jp::ratio_verdict(r) == Some(false) {
                     painter.text(
                         egui::pos2(mrect.max.x + 2.0, mrect.min.y),
                         egui::Align2::LEFT_BOTTOM,
@@ -921,23 +915,11 @@ fn draw_legend(
     let x0 = rect.min.x + 10.0;
     let mut y = rect.min.y + 10.0;
 
-    let max_ratio = envelope
-        .targets
-        .iter()
-        .filter_map(|(target, max)| {
-            if matches!(target, CheckTarget::Wall(..)) {
-                max.governing
-                    .and_then(|g| ratio_for_filter(g.outcome, filter).map(|v| v.0))
-            } else {
-                max.displayed().map(|v| v.0)
-            }
-        })
-        .reduce(f64::max);
-    let ng_count = envelope
-        .targets
-        .values()
-        .filter(|m| m.displayed().is_some_and(|v| !v.1))
-        .count();
+    let sepika_design_jp::design_batch::EnvelopeSummary {
+        max_ratio,
+        ng_count,
+        node_count,
+    } = envelope.summary(filter);
     let title_rect = painter.text(
         egui::pos2(x0, y),
         egui::Align2::LEFT_TOP,
@@ -1014,11 +996,6 @@ fn draw_legend(
     );
     y = note_rect.max.y + 4.0;
 
-    let node_count = envelope
-        .targets
-        .iter()
-        .filter(|(t, m)| matches!(t, CheckTarget::Joint(_)) && m.displayed().is_some())
-        .count();
     if node_count > 0 {
         painter.text(
             egui::pos2(x0, y),

@@ -6,7 +6,9 @@
 
 use crate::table_util::Col;
 
-use sepika_core::units::to_display::{area_cm2, force_kn, inertia_cm4, length_m, moment_kn_m};
+use sepika_core::units::to_display::{
+    area_cm2, force_kn, inertia_cm4, length_m, moment_kn_m, volume_m3,
+};
 
 use crate::app::{
     ai_mode_label, load_case_kind_label, member_kind_label, member_rank_label, soil_class_label,
@@ -331,12 +333,11 @@ fn seismic_section(ui: &mut egui::Ui, prep: &PreparationResult) {
             ui.label("基部せん断力 Q1 [kN]");
             ui.label(format!("{:.1}", force_kn(sm.base_shear)));
             ui.label("ベースシア係数 Q1/ΣW");
-            let total = prep.summary.total_seismic_weight;
-            ui.label(if total > 0.0 {
-                format!("{:.4}", sm.base_shear / total)
-            } else {
-                "—".to_string()
-            });
+            ui.label(
+                prep.base_shear_coefficient()
+                    .map(|coefficient| format!("{coefficient:.4}"))
+                    .unwrap_or_else(|| "—".into()),
+            );
             ui.end_row();
         });
     ui.colored_label(crate::theme::UI_MUTED, "Zの地方区分・地盤種別の実態条件は利用者による確認が必要です。地域自動判定・Rt/Ai特例・突出部局部検討は未対応です。");
@@ -904,18 +905,18 @@ fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
                 }
             });
             row.col(|ui| {
-                ui.label(format!("{:.0}", r.section_inertia * 1e-4));
+                ui.label(format!("{:.0}", inertia_cm4(r.section_inertia)));
             });
             row.col(|ui| {
                 ui.label(
                     r.effective_inertia
-                        .map(|v| format!("{:.0}", v * 1e-4))
+                        .map(|v| format!("{:.0}", inertia_cm4(v)))
                         .unwrap_or_else(|| "未算定".into()),
                 );
             });
             row.col(|ui| {
-                if let Some(inertia) = r.effective_inertia.filter(|_| r.section_inertia > 0.0) {
-                    ui.label(format!("{:.2} 倍", inertia / r.section_inertia));
+                if let Some(ratio) = r.inertia_ratio() {
+                    ui.label(format!("{ratio:.2} 倍"));
                 } else {
                     ui.colored_label(crate::theme::UI_MUTED, "—");
                 }
@@ -974,7 +975,7 @@ fn loads_section(ui: &mut egui::Ui, prep: &PreparationResult) {
                     if s.side == 0 { "左" } else { "右" }.to_string(),
                     format!("{:.1}", s.interval_mm[0]),
                     format!("{:.1}", s.interval_mm[1]),
-                    format!("{:.6}", s.volume_mm3 / 1e9),
+                    format!("{:.6}", volume_m3(s.volume_mm3)),
                     format!("{:.4}", force_kn(s.design_weight_n)),
                     format!("{:.6}", s.physical_mass_t),
                 ] {

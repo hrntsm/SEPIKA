@@ -22,11 +22,10 @@ use sepika_element::factory::{
     build_hinge_view, hinge_history_label, hinge_view_dependencies, AnalysisHingeModel, HingeView,
     HingeViewDependencies, StrengthBasis,
 };
-use sepika_element::frame::concentrated::MnInteraction;
 use sepika_element::wall::wall_element::wall_element_geometry;
 use sepika_section::mn_surface::MnSurface;
 use sepika_solver::nonlinear::pushover::{
-    aggregate_hinges_at, EndHinge, HingeLevel, MemberStepState,
+    aggregate_hinges_at, EndHinge, HingeLevel, MemberHistory, MemberStepState,
 };
 
 /// ヒンジレベルに応じた色（[`theme`] の既存定数を流用）。
@@ -421,95 +420,6 @@ fn ensure_hinge_view(
     *cache = Some(HingeViewCache { key, view });
 }
 
-/// 採用軸に応じた i端・j端の (|θ|[rad], |M|[N·mm]) 点列を全ステップから抽出する
-/// （純粋関数）。`use_spring_rot=true` では端ばね変形 `spring_rz_i`／`spring_rz_j`、
-/// それ以外は弦からの材端回転 `rz_*`（弱軸は `ry_*`）を用いる。
-pub(super) fn m_theta_series(
-    records: &[MemberStepState],
-    bend_dir_z: bool,
-    use_spring_rot: bool,
-) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
-    records
-        .iter()
-        .map(|r| {
-            let [i, j] = r.moment_rotation(bend_dir_z, use_spring_rot);
-            (i.map(f64::abs), j.map(f64::abs))
-        })
-        .unzip()
-}
-
-/// 採用軸の端最大 |M|（絶対値が大きい方の端の符号付き値）と軸力から、
-/// 応答経路 [M(kN·m), N(kN、圧縮正)] を全ステップ抽出する（純粋関数）。
-/// 先頭に無載荷状態の原点 [0.0, 0.0] を前置する。
-pub(super) fn n_m_response_path(records: &[MemberStepState], bend_dir_z: bool) -> Vec<[f64; 2]> {
-    let mut path = vec![[0.0, 0.0]];
-    path.extend(records.iter().map(|r| {
-        let m = r.governing_moment_nmm(bend_dir_z);
-        [moment_kn_m(m), force_kn(r.n as f64)]
-    }));
-    path
-}
-
-/// 3D 表示用の応答経路 [My(N·mm,符号付き), Mz(N·mm,符号付き), N(N,引張正)] を
-/// 全ステップ抽出する（純粋関数）。各ステップで i端・j端のうち合成曲げ
-/// （√(My²+Mz²)）が大きい方の端を採用する（[`n_m_response_path`] は採用軸
-/// 1 成分のみを追うのに対し、3D 表示は My・Mz の両成分をそのまま使える）。
-///
-/// N-M 曲面 [`MnSurface`] は引張正の N 規約のため、圧縮正の
-/// `member_history` の軸力符号を反転して揃える。先頭に原点
-/// [0.0, 0.0, 0.0]（無載荷状態）を前置する（[`n_m_response_path`] と同じ理由）。
-pub(super) fn n_my_mz_response_path_3d(records: &[MemberStepState]) -> Vec<[f64; 3]> {
-    let mut path = vec![[0.0, 0.0, 0.0]];
-    path.extend(records.iter().map(MemberStepState::mn_surface_point));
-    path
-}
-
-/// 曲げ方向 `bend_dir_z` に対応する N-M 相関曲面の周方向格子列（正曲げ側・
-/// 負曲げ側の2方向）を返す（純粋関数）。`build_surface` の格子は
-/// β=2π·j/n_beta でパラメータ化されており、β=0/π が弱軸(My)、β=π/2/3π/2 が
-/// 強軸(Mz) の純曲げ方向に対応する（`plastic_point` の (ky,kz) 定義を参照）。
-pub(super) fn mn_beta_columns(n_beta: usize, bend_dir_z: bool) -> (usize, usize) {
-    let j_pos = if bend_dir_z { n_beta / 4 } else { 0 };
-    let j_neg = (j_pos + n_beta / 2) % n_beta;
-    (j_pos, j_neg)
-}
-
-/// `grid`（`MnSurface::grid`、経線方向 i × 周方向 j の格子点 [N, My, Mz]）の
-/// 列 `beta_col` から、曲げ方向 `bend_dir_z` の N-M 経線を抽出する（純粋関数）。
-///
-/// `MnSurface` は引張正の N 規約だが、応答（`MemberStepState::n`）は圧縮正の
-/// ため符号を反転して揃える。単位は表示用に [kN·m]・[kN] へ換算する。
-pub(super) fn extract_mn_meridian(
-    grid: &[Vec<[f64; 3]>],
-    beta_col: usize,
-    bend_dir_z: bool,
-) -> Vec<[f64; 2]> {
-    let m_index = if bend_dir_z { 2 } else { 1 };
-    grid.iter()
-        .filter_map(|row| row.get(beta_col))
-        .map(|p| [moment_kn_m(p[m_index]), -force_kn(p[0])])
-        .collect()
-}
-
-/// `sections`（ある部材のファイバー断面状態。xi 昇順とは限らない）から、
-/// 指定端（i端=false→最小 xi、j端=true→最大 xi）に最も近い断面を返す
-/// （純粋関数）。ヒンジは危険断面＝可撓部の材端付近に生じるため、その端に
-/// 最も近いガウス点断面を代表として選ぶ。
-pub(super) fn pick_fiber_section(
-    sections: &[FiberSectionState],
-    end_j: bool,
-) -> Option<&FiberSectionState> {
-    if end_j {
-        sections
-            .iter()
-            .max_by(|a, b| a.xi.partial_cmp(&b.xi).unwrap_or(std::cmp::Ordering::Equal))
-    } else {
-        sections
-            .iter()
-            .min_by(|a, b| a.xi.partial_cmp(&b.xi).unwrap_or(std::cmp::Ordering::Equal))
-    }
-}
-
 /// ヒンジ詳細ウィンドウ（クリックで開く）。`app.ui.scoped.hinge_detail_elem` が `None`
 /// なら何も描かない。閉じるボタン（×）で `app.ui.scoped.hinge_detail_elem` をクリアする。
 pub(crate) fn show_hinge_detail_window(
@@ -605,8 +515,8 @@ fn draw_hinge_detail_content(
     }
     ui.separator();
 
-    let records: Vec<MemberStepState> = match po.member_history.iter().find(|h| h.elem == elem_id) {
-        Some(h) if !h.records.is_empty() => h.records.clone(),
+    let history = match po.member_history.iter().find(|h| h.elem == elem_id) {
+        Some(h) if !h.records.is_empty() => h.clone(),
         _ => {
             ui.colored_label(
                 theme::GRAY_600,
@@ -615,13 +525,14 @@ fn draw_hinge_detail_content(
             return;
         }
     };
+    let records = &history.records;
     let fiber_sections: Option<Vec<FiberSectionState>> = po
         .fiber_states
         .iter()
         .find(|(id, _)| *id == elem_id)
         .map(|(_, s)| s.clone());
 
-    let step = hinge_step_selector(ui, &mut viewport.hinge_step, &records);
+    let step = hinge_step_selector(ui, &mut viewport.hinge_step, records);
     if matches!(
         display
             .element_section(&elem_snapshot)
@@ -699,7 +610,7 @@ fn draw_hinge_detail_content(
     }
     ui.strong("M-θ カーブ（荷重変形カーブ）");
     ui.label(m_theta_axis_label(view.model));
-    draw_m_theta_plot(ui, elem_id, &records, view, bend_dir_z, &mine, step);
+    draw_m_theta_plot(ui, &history, view, bend_dir_z, &mine, step);
     ui.separator();
 
     if view.model != AnalysisHingeModel::Other {
@@ -715,7 +626,14 @@ fn draw_hinge_detail_content(
                     "曲線: M = My0·(1−|N|/N許容) [My0=N=0 の降伏モーメント、N許容=軸許容耐力]。\
                      横軸 M [kN·m]、縦軸 N [kN]（圧縮正・引張負）。",
                 );
-                draw_mn_linear_plot(ui, elem_id, mn, &records, bend_dir_z, step);
+                draw_mn_plot_2d(
+                    ui,
+                    format!("hinge_mn_linear_{}", elem_id.0),
+                    ["N-M 相関(+M側)", "N-M 相関(−M側)"],
+                    mn.interaction_curves(41),
+                    history.n_m_response_path(bend_dir_z),
+                    step,
+                );
             }
             MnDisplay::Surface => {
                 let surface = view
@@ -723,7 +641,17 @@ fn draw_hinge_detail_content(
                     .as_ref()
                     .expect("Surface は mn_surface を持つ");
                 let mut cam = app.ui.view.hinge_mn_camera.clone();
-                draw_mn_plot(ui, surface, elem_id, &records, bend_dir_z, step, &mut cam);
+                draw_mn_plot_3d(ui, surface, &history.mn_surface_path(), step, &mut cam);
+                ui.add_space(4.0);
+                ui.separator();
+                draw_mn_plot_2d(
+                    ui,
+                    format!("hinge_mn_{}", elem_id.0),
+                    ["N-M 相関(正曲げ側)", "N-M 相関(負曲げ側)"],
+                    surface.meridians(bend_dir_z),
+                    history.n_m_response_path(bend_dir_z),
+                    step,
+                );
                 app.ui.view.hinge_mn_camera = cam;
             }
             MnDisplay::None if view.unavailability_reason.is_none() => {
@@ -831,7 +759,7 @@ fn hinge_step_selector(
 /// M-θ カーブの横軸の説明文。材端集中ばねは端ばね変形、それ以外は弦からの
 /// 材端回転を横軸に用いる。
 fn m_theta_axis_label(model: AnalysisHingeModel) -> &'static str {
-    if model == AnalysisHingeModel::ConcentratedSpring {
+    if model.uses_spring_rotation() {
         "横軸: 端ばね変形 |θs| [rad]、\
          縦軸: 曲げモーメント |M| [kN·m]（採用曲げ面の絶対値）。"
     } else {
@@ -846,18 +774,17 @@ fn m_theta_axis_label(model: AnalysisHingeModel) -> &'static str {
 /// 引き継がないようにする。集中ばねの応答経路には M-θ 骨格を重ねる。
 fn draw_m_theta_plot(
     ui: &mut egui::Ui,
-    elem_id: ElemId,
-    records: &[MemberStepState],
+    history: &MemberHistory,
     view: &HingeView,
     bend_dir_z: bool,
     mine: &[EndHinge],
     selected_step: usize,
 ) {
-    let use_spring_rot = view.model == AnalysisHingeModel::ConcentratedSpring;
-    let (i_pts, j_pts) = m_theta_series(records, bend_dir_z, use_spring_rot);
+    let use_spring_rot = view.model.uses_spring_rotation();
+    let (i_pts, j_pts) = history.m_theta_series(bend_dir_z, view.model);
     let has_i = mine.iter().any(|m| !m.end_j);
     let has_j = mine.iter().any(|m| m.end_j);
-    egui_plot::Plot::new(format!("hinge_m_theta_{}", elem_id.0))
+    egui_plot::Plot::new(format!("hinge_m_theta_{}", history.elem.0))
         .x_axis_label(if use_spring_rot {
             "|θs| [rad]"
         } else {
@@ -917,28 +844,11 @@ fn plot_m_theta_end(
     }
 }
 
-/// N-M 相関図: N-My-Mz 曲面の 3D ワイヤーフレーム
-/// （上段）＋ 2D スライス（採用曲げ面での正曲げ側・負曲げ側の曲線＋応答経路、下段）。
-fn draw_mn_plot(
-    ui: &mut egui::Ui,
-    surface: &MnSurface,
-    elem_id: ElemId,
-    records: &[MemberStepState],
-    bend_dir_z: bool,
-    selected_step: usize,
-    cam: &mut crate::viewer::CameraState,
-) {
-    draw_mn_plot_3d(ui, surface, records, selected_step, cam);
-    ui.add_space(4.0);
-    ui.separator();
-    draw_mn_plot_2d(ui, surface, elem_id, records, bend_dir_z, selected_step);
-}
-
 /// N-M 相関図の 3D ワイヤーフレーム（N-My-Mz 曲面）＋ 3D 応答経路。
 fn draw_mn_plot_3d(
     ui: &mut egui::Ui,
     surface: &MnSurface,
-    records: &[MemberStepState],
+    path: &[[f64; 3]],
     selected_step: usize,
     cam: &mut crate::viewer::CameraState,
 ) {
@@ -956,7 +866,7 @@ fn draw_mn_plot_3d(
 
     mn_draw::draw_axes(&painter, &view);
     mn_draw::draw_wireframe(&painter, surface, refs, &view, theme::DATA_BLUE, 160);
-    draw_mn_response_path_3d(&painter, records, refs, &view, selected_step);
+    draw_mn_response_path_3d(&painter, path, refs, &view, selected_step);
 
     mn_draw::draw_camera_hint(ui);
 }
@@ -964,12 +874,11 @@ fn draw_mn_plot_3d(
 /// 3D 応答経路（原点前置済み）を折れ線＋選択ステップのマーカーで描く。
 fn draw_mn_response_path_3d(
     painter: &egui::Painter,
-    records: &[MemberStepState],
+    path: &[[f64; 3]],
     refs: [f64; 3],
     view: &mn_draw::MnView<'_>,
     selected_step: usize,
 ) {
-    let path = n_my_mz_response_path_3d(records);
     if path.len() < 2 {
         return;
     }
@@ -987,106 +896,44 @@ fn draw_mn_response_path_3d(
     }
 }
 
-/// N-M 相関図の 2D スライス（採用曲げ面での正曲げ側・負曲げ側の曲線＋応答経路）。
-/// `Plot` の ID に `elem_id` を含め、部材切替時に表示範囲を引き継がない。
 fn draw_mn_plot_2d(
     ui: &mut egui::Ui,
-    surface: &MnSurface,
-    elem_id: ElemId,
-    records: &[MemberStepState],
-    bend_dir_z: bool,
+    plot_id: String,
+    labels: [&str; 2],
+    curves: [Vec<[f64; 2]>; 2],
+    path: Vec<[f64; 2]>,
     selected_step: usize,
 ) {
-    let (j_pos, j_neg) = mn_beta_columns(mn_draw::N_BETA, bend_dir_z);
-    let pos = extract_mn_meridian(&surface.grid, j_pos, bend_dir_z);
-    let neg = extract_mn_meridian(&surface.grid, j_neg, bend_dir_z);
-    let response_path = n_m_response_path(records, bend_dir_z);
-    egui_plot::Plot::new(format!("hinge_mn_{}", elem_id.0))
+    let to_display = |pts: Vec<[f64; 2]>| {
+        pts.into_iter()
+            .map(|[m_nmm, n]| [moment_kn_m(m_nmm), force_kn(n)])
+            .collect::<Vec<_>>()
+    };
+    let [pos, neg] = curves.map(to_display);
+    let response_path = to_display(path);
+    let selected = response_path.get(selected_step + 1).copied();
+    egui_plot::Plot::new(plot_id)
         .x_axis_label("M [kN·m]")
         .y_axis_label("N [kN]（圧縮正・引張負）")
         .legend(egui_plot::Legend::default())
         .height(220.0)
         .show(ui, |plot_ui| {
             plot_ui.line(
-                egui_plot::Line::new("N-M 相関(正曲げ側)", egui_plot::PlotPoints::from(pos))
+                egui_plot::Line::new(labels[0], egui_plot::PlotPoints::from(pos))
                     .color(theme::GRAY_600)
                     .width(1.5_f32),
             );
             plot_ui.line(
-                egui_plot::Line::new("N-M 相関(負曲げ側)", egui_plot::PlotPoints::from(neg))
+                egui_plot::Line::new(labels[1], egui_plot::PlotPoints::from(neg))
                     .color(theme::GRAY_300)
                     .width(1.5_f32),
             );
             plot_ui.line(
-                egui_plot::Line::new(
-                    "応答経路",
-                    egui_plot::PlotPoints::from(response_path.clone()),
-                )
-                .color(theme::DATA_BLUE)
-                .width(2.0_f32),
+                egui_plot::Line::new("応答経路", egui_plot::PlotPoints::from(response_path))
+                    .color(theme::DATA_BLUE)
+                    .width(2.0_f32),
             );
-            if let Some(&selected) = response_path.get(selected_step + 1) {
-                plot_ui.points(
-                    egui_plot::Points::new(
-                        "選択ステップ",
-                        egui_plot::PlotPoints::from(vec![selected]),
-                    )
-                    .color(theme::HILITE_PURPLE)
-                    .radius(6.0_f32)
-                    .shape(egui_plot::MarkerShape::Circle),
-                );
-            }
-        });
-}
-
-/// 集中ばねの N-M 線形相関 `M = My0·(1−|N|/N許容)` を 2D で描く。
-///
-/// 横軸 M [kN·m]（±両側）、縦軸 N [kN]（圧縮正）。応答経路は採用曲げ面の端
-/// モーメントと軸力（[`n_m_response_path`]）を重ね、選択ステップを強調する。
-fn draw_mn_linear_plot(
-    ui: &mut egui::Ui,
-    elem_id: ElemId,
-    mn: &MnInteraction,
-    records: &[MemberStepState],
-    bend_dir_z: bool,
-    selected_step: usize,
-) {
-    const N_PTS: usize = 41;
-    let mut pos = Vec::with_capacity(N_PTS + 1);
-    let mut neg = Vec::with_capacity(N_PTS + 1);
-    for k in 0..=N_PTS {
-        let n = -mn.n_allow + 2.0 * mn.n_allow * k as f64 / N_PTS as f64;
-        let m = moment_kn_m(mn.moment_limit(n));
-        let n_kn = force_kn(n);
-        pos.push([m, n_kn]);
-        neg.push([-m, n_kn]);
-    }
-    let response_path = n_m_response_path(records, bend_dir_z);
-    egui_plot::Plot::new(format!("hinge_mn_linear_{}", elem_id.0))
-        .x_axis_label("M [kN·m]")
-        .y_axis_label("N [kN]（圧縮正・引張負）")
-        .legend(egui_plot::Legend::default())
-        .height(220.0)
-        .show(ui, |plot_ui| {
-            plot_ui.line(
-                egui_plot::Line::new("N-M 相関(+M側)", egui_plot::PlotPoints::from(pos))
-                    .color(theme::GRAY_600)
-                    .width(1.5_f32),
-            );
-            plot_ui.line(
-                egui_plot::Line::new("N-M 相関(−M側)", egui_plot::PlotPoints::from(neg))
-                    .color(theme::GRAY_300)
-                    .width(1.5_f32),
-            );
-            plot_ui.line(
-                egui_plot::Line::new(
-                    "応答経路",
-                    egui_plot::PlotPoints::from(response_path.clone()),
-                )
-                .color(theme::DATA_BLUE)
-                .width(2.0_f32),
-            );
-            if let Some(&selected) = response_path.get(selected_step + 1) {
+            if let Some(selected) = selected {
                 plot_ui.points(
                     egui_plot::Points::new(
                         "選択ステップ",
@@ -1117,12 +964,12 @@ fn draw_fiber_maps(
     let want_j = mine.iter().any(|m| m.end_j);
     ui.horizontal(|ui| {
         if want_i {
-            if let Some(s) = pick_fiber_section(sections, false) {
+            if let Some(s) = FiberSectionState::nearest_end(sections, false) {
                 ui.vertical(|ui| draw_one_fiber_map(ui, elem_id, "i端", "i", s, outline.as_ref()));
             }
         }
         if want_j {
-            if let Some(s) = pick_fiber_section(sections, true) {
+            if let Some(s) = FiberSectionState::nearest_end(sections, true) {
                 ui.vertical(|ui| draw_one_fiber_map(ui, elem_id, "j端", "j", s, outline.as_ref()));
             }
         }
@@ -1348,7 +1195,6 @@ mod tests {
     }
     use crate::viewer::wall_expanded_view_model;
     use sepika_core::model::ForceRegime;
-    use sepika_core::units::to_display::moment_kn_m;
 
     #[test]
     fn hinge_detail_zoom_keeps_the_point_with_its_own_camera() {
@@ -1412,180 +1258,9 @@ mod tests {
     }
 
     #[test]
-    fn dominant_bend_axis_z_picks_larger_axis() {
-        let s = step(50.0, -10.0, 5.0, 5.0, 0.0);
-        assert!(s.bend_axis_z(AnalysisHingeModel::Fiber));
-    }
-
-    #[test]
-    fn dominant_bend_axis_z_picks_weak_axis_when_larger() {
-        let s = step(5.0, 5.0, 50.0, -10.0, 0.0);
-        assert!(!s.bend_axis_z(AnalysisHingeModel::Fiber));
-    }
-
-    #[test]
-    fn dominant_bend_axis_z_ties_favor_strong_axis() {
-        let s = step(10.0, 0.0, 10.0, 0.0, 0.0);
-        assert!(s.bend_axis_z(AnalysisHingeModel::Fiber));
-    }
-
-    /// 2 点列の近似一致（レコードは f32 格納のため f64 リテラルとの完全一致は
-    /// 期待できない。f32 の丸め幅を許容する）。
-    fn assert_pts_near(actual: &[[f64; 2]], expected: &[[f64; 2]]) {
-        assert_eq!(actual.len(), expected.len(), "点数が一致すること");
-        for (a, e) in actual.iter().zip(expected) {
-            for k in 0..2 {
-                assert!(
-                    (a[k] - e[k]).abs() <= e[k].abs().max(1.0) * 1e-6,
-                    "{:?} ≈ {:?}",
-                    actual,
-                    expected
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn m_theta_series_extracts_strong_axis_abs_values() {
-        let records = vec![step(100.0, -50.0, 1.0, 1.0, 0.0)];
-        let mut records = records;
-        records[0].rz_i = -0.01;
-        records[0].rz_j = 0.02;
-        let (i_pts, j_pts) = m_theta_series(&records, true, false);
-        assert_pts_near(&i_pts, &[[0.01, 100.0]]);
-        assert_pts_near(&j_pts, &[[0.02, 50.0]]);
-    }
-
-    #[test]
-    fn m_theta_series_uses_spring_rotation_for_concentrated_spring() {
-        let mut records = vec![step(100.0, -50.0, 1.0, 1.0, 0.0)];
-        records[0].rz_i = -0.10;
-        records[0].rz_j = 0.20;
-        records[0].spring_rz_i = -0.01;
-        records[0].spring_rz_j = 0.02;
-        let (i_pts, j_pts) = m_theta_series(&records, true, true);
-        assert_pts_near(&i_pts, &[[0.01, 100.0]]);
-        assert_pts_near(&j_pts, &[[0.02, 50.0]]);
-    }
-
-    #[test]
     fn m_theta_axis_label_matches_axis() {
         assert!(m_theta_axis_label(AnalysisHingeModel::ConcentratedSpring).contains("端ばね変形"));
         assert!(m_theta_axis_label(AnalysisHingeModel::Fiber).contains("弦からの回転"));
-    }
-
-    #[test]
-    fn m_theta_series_extracts_weak_axis_when_selected() {
-        let mut records = vec![step(0.0, 0.0, 30.0, -20.0, 0.0)];
-        records[0].ry_i = 0.005;
-        records[0].ry_j = -0.006;
-        let (i_pts, j_pts) = m_theta_series(&records, false, false);
-        assert_pts_near(&i_pts, &[[0.005, 30.0]]);
-        assert_pts_near(&j_pts, &[[0.006, 20.0]]);
-    }
-
-    #[test]
-    fn m_theta_series_empty_input() {
-        let (i_pts, j_pts) = m_theta_series(&[], true, false);
-        assert!(i_pts.is_empty());
-        assert!(j_pts.is_empty());
-    }
-
-    #[test]
-    fn n_m_response_path_picks_larger_end_signed() {
-        let records = vec![step(-80.0, 30.0, 0.0, 0.0, 1000.0)];
-        let path = n_m_response_path(&records, true);
-        assert_eq!(path.len(), 2);
-        assert_eq!(path[0], [0.0, 0.0]);
-        assert!((path[1][0] - moment_kn_m(-80.0)).abs() < 1e-12);
-        assert!((path[1][1] - 1.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn n_m_response_path_uses_weak_axis_when_selected() {
-        let records = vec![step(0.0, 0.0, 40.0, -90.0, 0.0)];
-        let path = n_m_response_path(&records, false);
-        assert!((path[1][0] - moment_kn_m(-90.0)).abs() < 1e-12);
-    }
-
-    #[test]
-    fn n_m_response_path_empty_input_returns_origin_only() {
-        let path = n_m_response_path(&[], true);
-        assert_eq!(path, vec![[0.0, 0.0]]);
-    }
-
-    #[test]
-    fn n_m_response_path_keeps_tension_signed() {
-        let records = vec![step(-80.0, 30.0, 0.0, 0.0, -1000.0)];
-        let path = n_m_response_path(&records, true);
-        assert!(path[1][1] < 0.0, "2D は引張を負の N として描く");
-        let path_3d = n_my_mz_response_path_3d(&records);
-        assert!(path_3d[1][2] > 0.0, "3D は引張正へ符号反転する");
-    }
-
-    #[test]
-    fn n_my_mz_response_path_3d_prepends_origin_and_picks_larger_end() {
-        let records = vec![step(0.0, 0.0, 50.0, 80.0, 1000.0)];
-        let path = n_my_mz_response_path_3d(&records);
-        assert_eq!(path.len(), 2);
-        assert_eq!(path[0], [0.0, 0.0, 0.0]);
-        assert!((path[1][0] - 80.0).abs() < 1e-9);
-        assert!((path[1][2] - (-1000.0)).abs() < 1e-9);
-    }
-
-    #[test]
-    fn mn_beta_columns_weak_axis() {
-        assert_eq!(mn_beta_columns(48, false), (0, 24));
-    }
-
-    #[test]
-    fn mn_beta_columns_strong_axis() {
-        assert_eq!(mn_beta_columns(48, true), (12, 36));
-    }
-
-    #[test]
-    fn extract_mn_meridian_weak_axis_flips_n_sign() {
-        let grid = vec![vec![[1.0e6, 2.0e6, 0.0]], vec![[-3.0e6, 4.0e6, 0.0]]];
-        let pts = extract_mn_meridian(&grid, 0, false);
-        assert_eq!(pts.len(), 2);
-        assert!((pts[0][0] - 2.0).abs() < 1e-9);
-        assert!((pts[0][1] - (-1.0e3)).abs() < 1e-6);
-        assert!((pts[1][0] - 4.0).abs() < 1e-9);
-        assert!((pts[1][1] - 3.0e3).abs() < 1e-6);
-    }
-
-    #[test]
-    fn extract_mn_meridian_strong_axis_uses_mz() {
-        let grid = vec![vec![[0.0, 100.0, 200.0]]];
-        let pts = extract_mn_meridian(&grid, 0, true);
-        assert_eq!(pts.len(), 1);
-        assert!((pts[0][0] - moment_kn_m(200.0)).abs() < 1e-12);
-    }
-
-    #[test]
-    fn extract_mn_meridian_skips_out_of_range_rows() {
-        let grid = vec![vec![[0.0, 1.0, 2.0]], vec![]];
-        let pts = extract_mn_meridian(&grid, 0, false);
-        assert_eq!(pts.len(), 1);
-    }
-
-    fn fiber_section(xi: f64) -> FiberSectionState {
-        FiberSectionState { xi, fibers: vec![] }
-    }
-
-    #[test]
-    fn pick_fiber_section_picks_min_and_max_xi() {
-        let sections = vec![fiber_section(0.2), fiber_section(-0.9), fiber_section(0.9)];
-        let picked = pick_fiber_section(&sections, false).unwrap();
-        assert!((picked.xi - (-0.9)).abs() < 1e-9);
-        let picked = pick_fiber_section(&sections, true).unwrap();
-        assert!((picked.xi - 0.9).abs() < 1e-9);
-    }
-
-    #[test]
-    fn pick_fiber_section_empty_input() {
-        assert!(pick_fiber_section(&[], false).is_none());
-        assert!(pick_fiber_section(&[], true).is_none());
     }
 
     use sepika_core::ids::{MaterialId, SectionId};
@@ -2791,13 +2466,10 @@ mod tests {
         assert!(!step(0.0, 0.0, 1.0, 0.0, 0.0).bend_axis_z(view.model));
         let surface = view.mn_surface.unwrap();
         for (bend_dir_z, moment_limit) in [(false, surface.mp_y), (true, surface.mp_z)] {
-            let (positive, negative) = mn_beta_columns(mn_draw::N_BETA, bend_dir_z);
-            let m_at_zero_n = |index| {
-                extract_mn_meridian(&surface.grid, index, bend_dir_z)[mn_draw::N_ALPHA / 2][0]
-            };
-            let limit_kn_m = moment_kn_m(moment_limit);
-            assert!((m_at_zero_n(positive) - limit_kn_m).abs() < 1e-6);
-            assert!((m_at_zero_n(negative) + limit_kn_m).abs() < 1e-6);
+            let [positive, negative] = surface.meridians(bend_dir_z);
+            let equator = mn_draw::N_ALPHA / 2;
+            assert!((positive[equator][0] - moment_limit).abs() < 1.0);
+            assert!((negative[equator][0] + moment_limit).abs() < 1.0);
         }
     }
 

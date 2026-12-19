@@ -329,15 +329,6 @@ fn opening_summary(plate: &WallPlate) -> String {
     }
 }
 
-pub(crate) fn wall_section_selectable(
-    model: &sepika_core::model::Model,
-    section: &sepika_core::model::Section,
-) -> bool {
-    section.frame_use == Some(sepika_core::model::FrameSectionUse::Wall)
-        && section.thickness.is_some_and(|t| t > 0.0)
-        && !model.wall_section_uses_steel(section)
-}
-
 pub(crate) fn set_wall_plate_section(app: &mut App, id: WallPlateId, section: Option<SectionId>) {
     let becomes_element = |model: &sepika_core::model::Model| {
         model
@@ -366,7 +357,7 @@ pub fn wall_plates_table(ui: &mut egui::Ui, app: &mut App) {
             };
             let mut bottom_percent = post
                 .valid_gravity_end_shares()
-                .map(|r| r[lower] * 100.0)
+                .map(|r| to_display::percent(r[lower]))
                 .unwrap_or(0.0);
             let mut chosen = None;
             ui.push_id(post.id, |ui| {
@@ -398,13 +389,13 @@ pub fn wall_plates_table(ui: &mut egui::Ui, app: &mut App) {
                 });
             });
             if let Some(percent) = chosen {
-                let mut shares = [0.0; 2];
-                shares[lower] = percent / 100.0;
-                shares[1 - lower] = 1.0 - shares[lower];
-                app.apply_model_edit(Box::new(sepika_edit::SetPostGravityEndShares {
-                    member: post.id,
-                    shares: Some(shares),
-                }));
+                if let Some(command) = sepika_edit::SetPostGravityEndShares::from_lower_share(
+                    &app.session.core.model,
+                    &post,
+                    to_internal::percent(percent),
+                ) {
+                    app.apply_model_edit(Box::new(command));
+                }
             }
         }
     });
@@ -484,7 +475,7 @@ fn wall_plates_list(ui: &mut egui::Ui, app: &mut App) {
         .model
         .sections
         .iter()
-        .filter(|sec| wall_section_selectable(&app.session.core.model, sec))
+        .filter(|sec| app.session.core.model.wall_section_selectable(sec))
         .map(|sec| (sec.id, sec.display_name()))
         .collect();
 
@@ -573,7 +564,7 @@ fn wall_plates_list(ui: &mut egui::Ui, app: &mut App) {
                 });
             });
             row.col(|ui| {
-                ui.label(format!("{:.2}", plate.area(&app.session.core.model) / 1.0e6));
+                ui.label(format!("{:.2}", to_display::area_m2(plate.area(&app.session.core.model))));
             });
             row.col(|ui| {
                 table_util::text_cell(ui, &opening_summary(plate));
@@ -738,8 +729,8 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
             Ok(w) => {
                 ui.label(format!(
                     "総量：設計 {:.3} kN／物理質量相当 {:.3} kN",
-                    w.totals.design_n / 1000.0,
-                    w.totals.physical_n / 1000.0
+                    to_display::force_kn(w.totals.design_n),
+                    to_display::force_kn(w.totals.physical_n)
                 ));
                 if let Some(reason) = w.partition_issue {
                     ui.colored_label(crate::theme::ERROR_RED, format!("階配分未算定：{reason}"));
@@ -768,7 +759,7 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
                         boundary[i].0,
                         boundary[(i + 1) % boundary.len()].0
                     ));
-                    let mut percent = *ratio * 100.0;
+                    let mut percent = to_display::percent(*ratio);
                     if ui
                         .add(
                             egui::DragValue::new(&mut percent)
@@ -777,12 +768,12 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
                         )
                         .changed()
                     {
-                        *ratio = percent / 100.0;
+                        *ratio = to_internal::percent(percent);
                     }
                 });
             }
             if let Some(sum) = WallPlate::self_weight_share_sum_error(shares) {
-                ui.colored_label(crate::theme::ERROR_RED, format!("負担率の合計 {:.3}%：この壁が解析要素にならない場合、解析前チェックで止まります。", sum * 100.0));
+                ui.colored_label(crate::theme::ERROR_RED, format!("負担率の合計 {:.3}%：この壁が解析要素にならない場合、解析前チェックで止まります。", to_display::percent(sum)));
             }
         }
     }
@@ -906,11 +897,11 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
     let parsed_openings = parse_openings(&app.ui.scoped.wall_plate_draft.openings);
     match &parsed_openings {
         Ok(openings) if !openings.is_empty() => {
-            let sum_area: f64 = openings.iter().map(WallOpening::area).sum();
+            let sum_area_mm2 = WallOpening::total_area_mm2(openings);
             ui.label(format!(
                 "個別開口 {}個 Σ{:.2e} mm²",
                 openings.len(),
-                sum_area
+                sum_area_mm2
             ));
         }
         Ok(_) => {}
@@ -1001,7 +992,7 @@ fn add_enclosed_form(ui: &mut egui::Ui, app: &mut App) {
             .wall_plate_draft
             .add_enclosed_section
             .and_then(|sid| app.session.core.model.sections.get(sid.index()))
-            .filter(|sec| wall_section_selectable(&app.session.core.model, sec));
+            .filter(|sec| app.session.core.model.wall_section_selectable(sec));
         if resolved.is_none() {
             app.ui.scoped.wall_plate_draft.add_enclosed_section = None;
         }
@@ -1017,7 +1008,7 @@ fn add_enclosed_form(ui: &mut egui::Ui, app: &mut App) {
                     "―",
                 );
                 for sec in &app.session.core.model.sections {
-                    if wall_section_selectable(&app.session.core.model, sec) {
+                    if app.session.core.model.wall_section_selectable(sec) {
                         ui.selectable_value(
                             &mut app.ui.scoped.wall_plate_draft.add_enclosed_section,
                             Some(sec.id),

@@ -358,6 +358,45 @@ pub fn panel_beam_half_extent(model: &Model, node: NodeId) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// 梁の材軸方向ごとに単位ベクトルと柱接合面までの距離 [mm] を返す。
+/// 逆向きの平行材は同一方向とし、柱または接合面が決まらなければエラー。
+pub fn panel_face_distances_at(
+    model: &Model,
+    adjacency: &crate::adjacency::NodeAdjacency,
+    node: NodeId,
+) -> Result<Vec<([f64; 3], f64)>, PanelJointError> {
+    let columns: Vec<_> = adjacency
+        .elements_at(model, node)
+        .filter(|element| member_orientation(model, element) == Some(MemberOrientation::Column))
+        .collect();
+    let column = select_panel_column(model, node, &columns)?;
+    // 検定用の panel_joint_planes は水平投影して構面をまとめるが、接合面の距離には実材軸が必要。
+    let beams: Vec<_> = adjacency
+        .elements_at(model, node)
+        .filter(|beam| member_orientation(model, beam) == Some(MemberOrientation::Beam))
+        .filter_map(|beam| member_unit_axis(model, beam).map(|axis| (beam, axis)))
+        .collect();
+    let parallel = |a, b| geom::vec3::dot(a, b).abs() > 1.0 - PANEL_DIRECTION_TOL;
+    let mut faces = Vec::new();
+    for &(_, axis) in &beams {
+        if faces.iter().any(|&(a, _)| parallel(a, axis)) {
+            continue;
+        }
+        // 平行判定の許容差には推移律がないため、各構面で入力順の最初の該当梁を採る。
+        let &(beam, _) = beams
+            .iter()
+            .find(|&&(_, a)| parallel(a, axis))
+            .ok_or_else(|| {
+                PanelJointError::InvalidInput(format!(
+                    "接合部 ID {} の梁材軸を解決できません",
+                    node.0
+                ))
+            })?;
+        faces.push((axis, panel_connection_offset(model, node, column, beam)?));
+    }
+    Ok(faces)
+}
+
 /// 採用柱の実接合面までの部材材軸上の距離 `[mm]`。面が一意に決まらなければ対象 ID 付きエラー。
 /// 柱端は接続梁の最大せいの半分を用いる。
 pub fn panel_connection_offset(
@@ -2654,6 +2693,36 @@ mod tests {
             panel_connection_offset(&m, NodeId(0), &m.elements[1], &m.elements[1]).unwrap(),
             300.0
         );
+    }
+
+    #[test]
+    fn panel_faces_group_opposite_beams_and_preserve_distinct_axis_depths() {
+        let mut model = joint_model(
+            h_beam(),
+            600.0,
+            SectionShape::SteelBox {
+                height: 400.0,
+                width: 200.0,
+                thick: 12.0,
+                horizontal_thick: 12.0,
+                corner_r: Some(0.0),
+            },
+        );
+        model.nodes.push(node(3, [-6000.0, 0.0, 3000.0]));
+        model.nodes.push(node(4, [0.0, 6000.0, 3000.0]));
+        model.elements.push(member(2, 0, 3, 0));
+        model.elements.push(member(3, 0, 4, 0));
+        let adjacency = crate::adjacency::NodeAdjacency::build(&model);
+        assert_eq!(
+            panel_face_distances_at(&model, &adjacency, NodeId(0)).unwrap(),
+            vec![([1.0, 0.0, 0.0], 200.0), ([0.0, 1.0, 0.0], 100.0)]
+        );
+        model.nodes[4].coord[1] = f64::MAX;
+        assert!(panel_face_distances_at(&model, &adjacency, NodeId(0)).is_err());
+        model.nodes[4].coord[1] = 6000.0;
+        model.sections.clear();
+        assert!(panel_face_distances_at(&model, &adjacency, NodeId(0)).is_err());
+        assert_eq!(panel_beam_half_extent(&model, NodeId(0)), 0.0);
     }
 
     #[test]

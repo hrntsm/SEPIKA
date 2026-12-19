@@ -2,9 +2,7 @@
 
 use crate::AnalysisSettings;
 use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
-use sepika_core::model::{
-    LoadCaseKind, MemberLoadKind, Model, StoryLevelKind, StoryStructure, ZoneSource,
-};
+use sepika_core::model::{LoadCaseKind, Model, StoryLevelKind, StoryStructure, ZoneSource};
 use sepika_design_jp::secondary::width_thickness::{s_member_rank_by_kihon, steel_member_use_of};
 use sepika_element::springs::panel_gen::GeneratedPanel;
 use sepika_solver::statics::analysis::{AiMode, SeismicDir};
@@ -71,6 +69,13 @@ pub struct PreparationResult {
 }
 
 impl PreparationResult {
+    /// 基部せん断力 Q1 / 地震用重量の総和。地震力が未算定または総和が正でなければ未算定。
+    pub fn base_shear_coefficient(&self) -> Option<f64> {
+        let weight_n = self.summary.total_seismic_weight;
+        let seismic = self.seismic.as_ref()?;
+        (weight_n > 0.0).then(|| seismic.base_shear / weight_n)
+    }
+
     /// 大梁ごとの躯体・スラブ重複・立上り・重複控除後の合計 [N]。
     pub fn girder_weights_n(
         &self,
@@ -347,6 +352,13 @@ pub struct PrepMemberStiffnessRow {
 }
 
 impl PrepMemberStiffnessRow {
+    /// 表示軸の実効断面二次モーメントの倍率。基準値が正でなければ未算定。
+    pub fn inertia_ratio(&self) -> Option<f64> {
+        self.effective_inertia
+            .filter(|_| self.section_inertia > 0.0)
+            .map(|effective_mm4| effective_mm4 / self.section_inertia)
+    }
+
     pub fn inertia_label(&self) -> &'static str {
         if self.uses_weak_axis {
             "Iz"
@@ -826,34 +838,12 @@ fn build_prep_load_cases(model: &Model) -> Vec<PrepLoadCaseRow> {
     model
         .load_cases
         .iter()
-        .map(|lc| {
-            let mut sum = [0.0_f64; 3];
-            for nl in &lc.nodal {
-                for (k, s) in sum.iter_mut().enumerate() {
-                    *s += nl.values[k];
-                }
-            }
-            for ml in &lc.member {
-                let magnitude = match ml.kind {
-                    MemberLoadKind::Point { p, .. } => p,
-                    MemberLoadKind::Distributed { a, b, w1, w2 } => 0.5 * (w1 + w2) * (b - a),
-                };
-                let dir = ml.dir;
-                let norm = sepika_core::geom::vec3::norm(dir);
-                if norm <= 0.0 {
-                    continue;
-                }
-                for (k, s) in sum.iter_mut().enumerate() {
-                    *s += magnitude * dir[k] / norm;
-                }
-            }
-            PrepLoadCaseRow {
-                name: lc.name.clone(),
-                kind: lc.kind,
-                n_nodal: lc.nodal.len(),
-                n_member: lc.member.len(),
-                sum_force: sum,
-            }
+        .map(|lc| PrepLoadCaseRow {
+            name: lc.name.clone(),
+            kind: lc.kind,
+            n_nodal: lc.nodal.len(),
+            n_member: lc.member.len(),
+            sum_force: sepika_load::resultant::total_force_n(lc),
         })
         .collect()
 }

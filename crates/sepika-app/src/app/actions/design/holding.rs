@@ -6,6 +6,8 @@ use sepika_job::holding::{
     HoldingCalculation, HoldingInput, HoldingModel, HoldingOutput, HoldingRun,
 };
 
+use sepika_solver::nonlinear::pushover::{story_response::EvaluationPurpose, PushoverResult};
+
 mod rc_column;
 
 #[derive(Default)]
@@ -49,6 +51,68 @@ impl App {
         holding_rank_members(&expanded, &layers)
             .map(|(elem, _)| elem.id)
             .collect()
+    }
+
+    /// Ds 判定に用いる部材群の耐力 [N]。既存入力を保持し、確定履歴の未入力部材を ID 順で末尾に追加する。
+    pub fn holding_ds_capacities_mut<'a>(
+        model: &sepika_core::model::Model,
+        run: &'a mut PushoverResult,
+    ) -> impl Iterator<Item = (ElemId, &'a mut f64)> {
+        let rank_member_ids = Self::holding_rank_member_ids(model);
+        let history = run.confirmed_history.as_deref().unwrap_or_default();
+        if let Some(point) = &mut run.ds_evaluation {
+            if let Some(record) = history.iter().find(|r| r.step == point.step) {
+                let elements: std::collections::BTreeSet<_> = record
+                    .members
+                    .iter()
+                    .map(|r| r.elem)
+                    .chain(record.cuts.iter().flat_map(|c| &c.forces).map(|f| f.elem))
+                    .filter(|elem| rank_member_ids.contains(elem))
+                    .collect();
+                for elem in elements {
+                    if !point.member_capacities_n.iter().any(|(e, _)| *e == elem) {
+                        point.member_capacities_n.push((elem, 0.0));
+                    }
+                }
+            }
+        }
+        run.ds_evaluation
+            .iter_mut()
+            .flat_map(|point| &mut point.member_capacities_n)
+            .filter_map(move |(elem, capacity)| {
+                rank_member_ids.contains(elem).then_some((*elem, capacity))
+            })
+    }
+
+    pub fn holding_wall_failure_step(
+        model: &sepika_core::model::Model,
+        run: &PushoverResult,
+    ) -> Option<u32> {
+        run.rc_wall_shear_break()?;
+        let evaluation_model = holding_analysis_model(model);
+        Some(
+            run.validated_rc_wall_shear_break(&evaluation_model)
+                .ok()??
+                .step,
+        )
+    }
+
+    /// 確認した破壊時点または曲線の先頭から評価点の指定を始める。確定履歴がなければ更新しない。
+    pub fn start_holding_evaluation(
+        run: &mut PushoverResult,
+        purpose: EvaluationPurpose,
+        dir: SeismicDir,
+        wall_failure_step: Option<u32>,
+    ) {
+        let step =
+            wall_failure_step.unwrap_or_else(|| run.capacity_curve.first().map_or(0, |p| p.step));
+        if let Ok(point) = run.evaluation_point(purpose, dir, step, "利用者指定step".into()) {
+            let slot = match purpose {
+                EvaluationPurpose::Ds => &mut run.ds_evaluation,
+                EvaluationPurpose::HoldingCapacity => &mut run.capacity_evaluation,
+            };
+            *slot = Some(point);
+        }
     }
 
     /// 保有水平耐力の層別判定と採用ランクを返す。条件未確認時は対象と不足理由を返す。
@@ -156,7 +220,7 @@ impl App {
                             "層{} {collapse} step {}: Qu={:.3} kN、βu={:.6}、Ds候補={:.3}",
                             force.layer + 1,
                             source.ds_point.step,
-                            force.qu_n.abs() / 1000.0,
+                            sepika_core::units::to_display::force_kn(force.qu_n.abs()),
                             force.beta_u,
                             story.ds,
                         )
@@ -1178,6 +1242,40 @@ mod tests {
         assert!(
             reasons.contains("接合部 節点 ID 3・部材 ID [1、5]"),
             "{reasons}"
+        );
+    }
+
+    #[test]
+    fn ds_capacity_input_keeps_existing_values_and_only_adds_rank_members_once() {
+        let mut app = wall_with_parallel_frame_holding_app(wall_with_parallel_frame_model());
+        let run = app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .pushover_x
+            .as_mut()
+            .unwrap();
+        let model = &app.core.model;
+        run.ds_evaluation.as_mut().unwrap().member_capacities_n = vec![(ElemId(2), 800.0)];
+        let mut added = false;
+        for (id, value_n) in App::holding_ds_capacities_mut(model, run) {
+            assert_ne!(id, ElemId(2));
+            if id == ElemId(4) {
+                assert_eq!(*value_n, 0.0);
+                *value_n = 1200.0;
+                added = true;
+            }
+        }
+        assert!(added);
+        let capacities: Vec<_> = App::holding_ds_capacities_mut(model, run)
+            .filter_map(|(id, value_n)| (id == ElemId(4)).then_some(*value_n))
+            .collect();
+        assert_eq!(capacities, [1200.0]);
+        assert_eq!(
+            run.ds_evaluation.as_ref().unwrap().member_capacities_n[0],
+            (ElemId(2), 800.0)
         );
     }
 

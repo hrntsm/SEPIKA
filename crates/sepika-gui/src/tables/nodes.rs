@@ -45,21 +45,14 @@ pub fn nodes_table(ui: &mut egui::Ui, app: &mut App) {
                         Ok(None) => unreachable!(),
                     }
                 }
-                const COORD_TOL: f64 = 1e-9;
-                let dup = app.session.core.model.nodes.iter().any(|n| {
-                    (n.coord[0] - coord[0]).abs() < COORD_TOL
-                        && (n.coord[1] - coord[1]).abs() < COORD_TOL
-                        && (n.coord[2] - coord[2]).abs() < COORD_TOL
-                });
-                if dup {
+                let command = AddNode {
+                    coord,
+                    restraint: Dof6Mask::FREE,
+                };
+                if command.duplicates_position(&app.session.core.model) {
                     app.ui.scoped.pending_duplicate_node_coord = Some(coord);
-                } else {
-                    if app.apply_model_edit(Box::new(AddNode {
-                        coord,
-                        restraint: Dof6Mask::FREE,
-                    })) {
-                        app.sync_node_edit();
-                    }
+                } else if app.apply_model_edit(Box::new(command)) {
+                    app.sync_node_edit();
                 }
             }
         });

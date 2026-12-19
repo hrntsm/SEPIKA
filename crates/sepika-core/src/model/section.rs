@@ -137,6 +137,16 @@ impl SectionPropertyBasis {
 pub type SectionKey<'a> = (&'a str, Option<&'a str>);
 
 impl Section {
+    /// 板厚が正の断面。用途を指定しない領域割当の候補にも使う。
+    pub fn has_positive_thickness(&self) -> bool {
+        self.thickness.is_some_and(|mm| mm > 0.0)
+    }
+
+    /// 床板の断面表で選べる、板厚が正のスラブ断面。
+    pub fn slab_section_selectable(&self) -> bool {
+        self.frame_use == Some(FrameSectionUse::Slab) && self.has_positive_thickness()
+    }
+
     pub fn ensure_properties_resolved(&self) -> Result<(), String> {
         if self
             .shape
@@ -566,4 +576,20 @@ impl Model {
         self.materials
             .get(self.section(sm.section?)?.shear_rebar_material?.index())
     }
+}
+
+#[test]
+fn slab_section_candidates_require_slab_use_in_addition_to_thickness() {
+    let mut section = Section::zero(SectionId(0), "S1".into());
+    section.frame_use = Some(FrameSectionUse::Slab);
+    for thickness in [None, Some(0.0), Some(-1.0), Some(f64::NAN)] {
+        section.thickness = thickness;
+        assert!(!section.has_positive_thickness());
+        assert!(!section.slab_section_selectable());
+    }
+    section.thickness = Some(150.0);
+    assert!(section.slab_section_selectable());
+    section.frame_use = Some(FrameSectionUse::Wall);
+    assert!(section.has_positive_thickness());
+    assert!(!section.slab_section_selectable());
 }

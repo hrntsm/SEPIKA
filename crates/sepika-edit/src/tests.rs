@@ -9,6 +9,18 @@ use sepika_core::model::{FloorRegion, Slab, SlabPlate};
 use smallvec::smallvec;
 
 #[test]
+fn 節点の手入力では三軸すべてが許容差未満なら重複を確認する() {
+    let mut model = Model::default();
+    let node = |coord| AddNode {
+        coord,
+        restraint: Dof6Mask::FREE,
+    };
+    node([0.0; 3]).apply(&mut model);
+    assert!(node([9e-10, -9e-10, 0.0]).duplicates_position(&model));
+    assert!(!node([0.0, 0.0, 1e-9]).duplicates_position(&model));
+}
+
+#[test]
 fn section_batch_is_atomic_and_one_undo_including_unchanged_assignments() {
     let mut model = seeded_model(4, 3);
     let mut setup = UndoStack::new();
@@ -6574,10 +6586,8 @@ fn 間柱端部負担率を設定し取り消せる() {
             section: None,
             name: "P1".into(),
         });
-    let cmd = SetPostGravityEndShares {
-        member: sepika_core::ids::SecondaryMemberId(0),
-        shares: Some([0.25, 0.75]),
-    };
+    let cmd = SetPostGravityEndShares::from_lower_share(&model, &model.unassigned_posts[0], 0.25)
+        .unwrap();
     let undo = cmd.apply(&mut model);
     assert_eq!(
         model.unassigned_posts[0].gravity_end_shares,
@@ -6585,6 +6595,13 @@ fn 間柱端部負担率を設定し取り消せる() {
     );
     undo.apply(&mut model);
     assert_eq!(model.unassigned_posts[0].gravity_end_shares, None);
+
+    model.unassigned_posts[0].ends =
+        sepika_core::model::SecondaryMemberEnds::Detached([[0.0, 0.0, 3000.0], [0.0, 0.0, 0.0]]);
+    let reversed =
+        SetPostGravityEndShares::from_lower_share(&model, &model.unassigned_posts[0], 0.25)
+            .unwrap();
+    assert_eq!(reversed.shares, Some([0.75, 0.25]));
 }
 
 mod member_load_coordinate_contract {

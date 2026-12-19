@@ -295,10 +295,7 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
         .model
         .sections
         .iter()
-        .filter(|sec| {
-            sec.frame_use == Some(sepika_core::model::FrameSectionUse::Slab)
-                && sec.thickness.is_some_and(|t| t > 0.0)
-        })
+        .filter(|sec| sec.slab_section_selectable())
         .map(|sec| (sec.id, sec.display_name()))
         .collect();
 
@@ -617,10 +614,7 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
                 .slab_draft
                 .section
                 .and_then(|sid| app.session.core.model.sections.get(sid.index()))
-                .filter(|sec| {
-                    sec.frame_use == Some(sepika_core::model::FrameSectionUse::Slab)
-                        && sec.thickness.is_some_and(|t| t > 0.0)
-                });
+                .filter(|sec| sec.slab_section_selectable());
             if resolved.is_none() {
                 app.ui.scoped.slab_draft.section = None;
             }
@@ -632,9 +626,7 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut app.ui.scoped.slab_draft.section, None, "―");
                     for sec in &app.session.core.model.sections {
-                        if sec.frame_use == Some(sepika_core::model::FrameSectionUse::Slab)
-                            && sec.thickness.is_some_and(|t| t > 0.0)
-                        {
+                        if sec.slab_section_selectable() {
                             ui.selectable_value(
                                 &mut app.ui.scoped.slab_draft.section,
                                 Some(sec.id),
