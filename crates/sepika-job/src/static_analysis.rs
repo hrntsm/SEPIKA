@@ -186,7 +186,12 @@ pub fn compose_response<K: Copy + PartialEq + std::fmt::Debug>(
         let (expanded, _) = sepika_core::wall_expand::with_wall_index(&model);
         Ok(StaticOnce::zero_for_model(&expanded))
     } else {
-        sepika_solver::statics::linear::superpose_recorded_responses(&sources)
-            .map_err(|err| err.to_string())
+        compose_verified_response(&sources)
     }
+}
+
+/// 照合済みの応答と実効係数を合成する。部材力の欠落は各検定で判別できるように残す。
+pub fn compose_verified_response(sources: &[(&StaticOnce, f64)]) -> Result<StaticOnce, String> {
+    sepika_solver::statics::linear::superpose_recorded_responses(sources)
+        .map_err(|err| err.to_string())
 }

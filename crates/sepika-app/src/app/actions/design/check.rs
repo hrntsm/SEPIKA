@@ -71,19 +71,25 @@ impl App {
                     .iter()
                     .position(|(_, c)| c.id == *id)
                     .ok_or("選択組合せの解析結果がありません")?;
-                if self.core.scoped.last_static == Some(StaticKey::Combo(i)) {
+                let combo = &bundle.combos[i].1;
+                if let Some(response) = combo.cached_response() {
+                    Ok(Cow::Borrowed(response))
+                } else if self.core.scoped.last_static == Some(StaticKey::Combo(i)) {
                     bundle.combined(i).map(Cow::Borrowed)
-                } else if !cases.is_empty() {
-                    let terms = cases
-                        .iter()
-                        .zip(&bundle.combos[i].1.terms)
-                        .map(|((_, r), (_, k))| (*r, *k))
-                        .collect::<Vec<_>>();
-                    sepika_solver::statics::linear::superpose_recorded_responses(&terms)
-                        .map(Cow::Owned)
-                        .map_err(|e| e.to_string())
+                } else if cases.is_empty() {
+                    combo.compose(bundle).map(Cow::Owned)
                 } else {
-                    bundle.combos[i].1.compose(bundle).map(Cow::Owned)
+                    if cases.len() != combo.terms.len() {
+                        return Err("照合済みの応答数と荷重項数が一致しません".into());
+                    }
+                    let mut sources = Vec::with_capacity(cases.len());
+                    for (&(case, response), &(key, factor)) in cases.iter().zip(&combo.terms) {
+                        if self.static_case_key(case) != key {
+                            return Err("荷重項と照合済みの応答が一致しません".into());
+                        }
+                        sources.push((response, factor));
+                    }
+                    sepika_job::static_analysis::compose_verified_response(&sources).map(Cow::Owned)
                 }
             }
             _ => Err("架構の検定対象が不正です".into()),

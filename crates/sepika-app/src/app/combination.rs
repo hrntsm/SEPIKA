@@ -80,6 +80,10 @@ impl StoredCombination {
             .as_deref()
             .map_err(Clone::clone)
     }
+    pub(super) fn cached_response(&self) -> Option<&StaticOnce> {
+        Some(&self.response.get()?.as_ref().ok()?.response)
+    }
+
     pub(super) fn compose(&self, bundle: &ResultsBundle) -> Result<StaticOnce, String> {
         sepika_job::static_analysis::compose_response(&self.terms, &bundle.statics, || {
             let key = super::ResultInputKey::Combo(self.id);

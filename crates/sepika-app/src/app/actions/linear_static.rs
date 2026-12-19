@@ -897,6 +897,40 @@ mod tests {
     include!("../../../tests/support/linear_static_fixtures.rs");
 
     #[test]
+    fn unselected_check_borrows_only_an_existing_combined_response() {
+        use std::borrow::Cow;
+
+        let mut app = lifecycle_app();
+        app.select_displayed_result(StaticKey::Combo(1));
+        let bundle = app.core.scoped.results.as_ref().unwrap();
+        let combo = &bundle.combos[0].1;
+        let key = ResultInputKey::Combo(combo.id);
+        let terms = [(LoadCaseId(0), 1.0)];
+        let cases = app
+            .verified_design_cases(&key, &mut Default::default(), &terms)
+            .unwrap();
+        let temporary = app.verified_response(&key, &cases).unwrap();
+        assert!(matches!(temporary, Cow::Owned(_)));
+        assert_eq!(temporary.disp, cases[0].1.disp);
+        assert!(combo.cached_response().is_none());
+
+        let displayed = bundle.combo_response(0).unwrap();
+        assert!(
+            matches!(app.verified_response(&key, &cases), Ok(Cow::Borrowed(r)) if std::ptr::eq(r, displayed))
+        );
+        let bundle = app.core.scoped.results.as_mut().unwrap();
+        bundle.statics_mut()[0].1.disp[0][0] = 42.0;
+        assert!(bundle.combos[0].1.cached_response().is_none());
+        let cases = app
+            .verified_design_cases(&key, &mut Default::default(), &terms)
+            .unwrap();
+        assert_eq!(
+            app.verified_response(&key, &cases).unwrap().disp[0][0],
+            42.0
+        );
+    }
+
+    #[test]
     fn case_failure_removes_unexecuted_dependencies_and_selected_cache() {
         let mut app = lifecycle_app();
         app.select_displayed_result(StaticKey::Combo(0));
