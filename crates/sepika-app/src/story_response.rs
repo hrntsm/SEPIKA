@@ -133,10 +133,8 @@ mod tests {
 
     use sepika_core::ids::StoryId;
 
-    /// 記録済みの階 ID を添字ではなく `StoryId` で突き合わせて表示名を引く。
-    /// 記録後に削除された階は「(削除済み階)」になる。
     #[test]
-    fn test_story_display_names() {
+    fn test_story_names_use_recorded_ids_and_mark_deleted_stories() {
         let model_stories = vec![
             (StoryId(1), "2F".to_string()),
             (StoryId(0), "1F".to_string()),

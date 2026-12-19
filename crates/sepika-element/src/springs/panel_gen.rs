@@ -546,8 +546,6 @@ mod tests {
         model.validate().expect("不変条件");
     }
 
-    /// パネル生成後に追加した部材があっても、再生成で ID 参照の整合が保たれる
-    /// （パネルを除いて詰め直したうえで末尾へ再追加する）。
     #[test]
     fn test_regeneration_keeps_id_references_consistent() {
         let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
@@ -593,7 +591,6 @@ mod tests {
         }
     }
 
-    /// RC 柱の接合部にはパネルを設けない（剛域と RC 柱梁接合部検定で扱う）。
     #[test]
     fn test_rc_column_gets_no_panel() {
         let rc = rc_shape(700.0, 700.0);
@@ -604,7 +601,6 @@ mod tests {
         assert_eq!(model.elements.len(), 2);
     }
 
-    /// 角形鋼管・円形鋼管はモデル化の対象になる。
     #[test]
     fn test_steel_tube_columns_are_modeling_targets() {
         for shape in [
@@ -626,8 +622,6 @@ mod tests {
         }
     }
 
-    /// RC 梁が取り付く接合部にはパネルを設けない。柱が S でも接合部は RC になり、
-    /// 鋼柱のウェブだけの実効体積では挙動を表せない。
     #[test]
     fn test_rc_beam_gets_no_panel_even_with_steel_column() {
         let mut model = l_frame_with_beam(
@@ -641,7 +635,6 @@ mod tests {
         assert_eq!(model.elements.len(), 2, "パネル要素は生成されない");
     }
 
-    /// S 梁と RC 梁が混在する接合部も対象外とする（1 本でも非 S があれば設けない）。
     #[test]
     fn test_mixed_beams_get_no_panel() {
         let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
@@ -806,7 +799,6 @@ mod tests {
         assert!((work - reference_work).abs() < 1e-9 * reference_work.abs().max(1.0));
     }
 
-    /// 斜材はパネルの接合面を持たないため、剛域長へパネルオフセットを加えない。
     #[test]
     fn test_diagonal_member_does_not_get_panel_offset() {
         let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
@@ -843,8 +835,6 @@ mod tests {
         assert_eq!(diagonal.rigid_zone.rigid_length_j(), 0.0);
     }
 
-    /// 剛体アーム長は `max(剛域長, オフセット)`。手動指定が大きければそちらが効き、
-    /// 小さくてもオフセットの分は確保される（接合位置は幾何的事実のため）。
     #[test]
     fn test_rigid_length_takes_larger_of_zone_and_offset() {
         let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
@@ -867,11 +857,6 @@ mod tests {
         );
     }
 
-    /// 剛域の自動算定を単独で走らせてもオフセットは消えない。
-    ///
-    /// 増分解析・時刻歴のジョブは `apply_auto_rigid_zones` だけを呼ぶ経路が
-    /// あるため、剛域長と同じフィールドへ入れると「パネル要素は残るのに剛体アームだけ
-    /// 消えたモデル」で解析が走る。別フィールドに保持することで順序に依存しない。
     #[test]
     fn test_offsets_survive_rigid_zone_recomputation() {
         let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
@@ -940,7 +925,6 @@ mod tests {
         assert_eq!(pa[0], pb[0], "要素の並び順に依存しない");
     }
 
-    /// 梁が取り付かない節点（柱だけ）にはパネルを設けない。
     #[test]
     fn test_column_only_node_gets_no_panel() {
         let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));

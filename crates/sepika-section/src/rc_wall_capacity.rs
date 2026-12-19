@@ -325,11 +325,8 @@ mod tests {
         assert!((wall_shear_ultimate(&input).unwrap() - 1_962_988.493518).abs() < 1e-6);
     }
 
-    /// 開口低減（耐力用）は r2 = 1 − max(r0, l0/lw, h0/h)。
-    /// 剛性用の r1 = 1 − 1.25·r0 とは別式であることを固定する。
     #[test]
     fn test_opening_reduction_strength_uses_max_rule() {
-        // l0=1000, h0=1000, h=3000, lw=4000
         // r0 = √(1000·1000/(3000·4000)) = √0.08333 = 0.288675
         // l0/lw = 0.25、h0/h = 0.33333 → max = 0.33333
         let r = wall_opening_reduction_strength(Some((1000.0, 1000.0, 3000.0, 4000.0)));
@@ -343,8 +340,6 @@ mod tests {
         assert!((wall_opening_reduction_strength(None) - 1.0).abs() < 1e-12);
     }
 
-    /// 開口周比 r0 = √(h0·l0/(h·l)) と**剛性**用低減率 r1 = 1 − 1.25·r0。
-    /// 無開口・0 除算回避・負値の 0 クランプを固定する。
     #[test]
     fn test_opening_ratio_r0_and_stiffness_reduction() {
         // r0 = √(200·200/(1000·1000)) = 0.2、r1 = 1 − 1.25·0.2 = 0.75
@@ -363,7 +358,6 @@ mod tests {
         assert_eq!(wall_opening_reduction_stiffness(r0_big), 0.0);
     }
 
-    /// 開口低減は Qu に線形に乗る。
     #[test]
     fn test_qu_scales_with_opening_reduction() {
         let mut inp = sample();
@@ -379,9 +373,8 @@ mod tests {
         );
     }
 
-    /// 軸圧縮は Qu を増やし、0.4Fc で頭打ちになる。
     #[test]
-    fn test_qu_axial_term_clamped() {
+    fn test_compression_increases_qu_only_up_to_four_tenths_fc() {
         let mut inp = sample();
         let q0 = wall_shear_ultimate(&inp).unwrap();
         inp.sigma_0 = 5.0;
@@ -433,10 +426,6 @@ mod tests {
         }
     }
 
-    /// 非零 Dc・非零 σ0 を含む手計算照合。
-    ///
-    /// `d_wall=4600, dc_compression=600, sigma_0=1.0, te=t=180, at=3097,`
-    /// `sigma_wh=295, pwh_ratio=0.004, M/(Q·D)=1.5, Fc=24`。
     #[test]
     fn test_qu_matches_handcalc_with_dc_and_axial() {
         let inp = RcWallShearInput {

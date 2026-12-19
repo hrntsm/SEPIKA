@@ -152,7 +152,6 @@ fn gen_slaves(gen: &StoryGenResult, story: StoryId) -> Vec<NodeId> {
         .unwrap_or_default()
 }
 
-/// 明示階の既定名と通常上階の変更名を再生成後も保持する。
 #[test]
 fn test_regeneration_preserves_default_and_renamed_story_names() {
     let model = two_story_model();
@@ -169,9 +168,8 @@ fn test_regeneration_preserves_default_and_renamed_story_names() {
     assert_eq!(names, vec!["1F", "2FL", "3F"]);
 }
 
-/// 階（床）は基部を含めて 3 つ、層はその間の 2 つ。
 #[test]
-fn test_generate_two_stories() {
+fn test_two_story_frame_includes_base_and_both_floor_levels() {
     let model = two_story_model();
     let gen = generate_stories(&model, Some(LoadCaseId(0))).unwrap();
     assert_eq!(gen.stories.len(), 3, "基部の床を含めて 3 階");
@@ -194,18 +192,14 @@ fn test_generate_two_stories() {
 
     assert_eq!(gen.rep_nodes.len(), 3);
     assert_eq!(gen.generated_masters, vec![NodeId(6), NodeId(7), NodeId(8)]);
-    // 基部の代表節点は水平にも拘束する（柱脚が全て支点で拘束されており、
-    // 剛床を通じて水平剛性が写らないため。自由なままだと特異行列になる）。
-    // 面内回転 Rz も拘束する。並進が写らない以上、剛床としての剛性は Rz にも
-    // 写らず、回転慣性 j だけを持つ自由度が残って偽の低次モードを生むため。
+    // 固定柱脚から基部の剛床には水平剛性が伝わらず、並進を自由にすると特異になる。
+    // 面内回転も剛性を持たず、慣性だけが残ると偽の低次モードが生じる。
     let base_rep = &gen.rep_nodes[0];
     assert!(base_rep.restraint.is_fixed(sepika_core::dof::Dof::Ux));
     assert!(base_rep.restraint.is_fixed(sepika_core::dof::Dof::Uy));
     assert!(base_rep.restraint.is_fixed(sepika_core::dof::Dof::Rz));
 
     for rep in &gen.rep_nodes[1..] {
-        // CorrectedLumped(既定): 柱梁の密度自重は解析の質量行列に部材密度質量として
-        // 計上されるため控除され、荷重ケース分（節点・部材荷重）のみが質点質量として残る。
         let mass = rep
             .mass
             .expect("CorrectedLumped: 荷重ケース分の質点質量が設定される");
@@ -224,10 +218,7 @@ fn test_generate_two_stories() {
     assert_eq!(gen.rep_nodes[0].story, Some(StoryId(0)));
     assert_eq!(gen.rep_nodes[1].story, Some(StoryId(1)));
     assert_eq!(gen.rep_nodes[2].story, Some(StoryId(2)));
-    // 2FL は左右対称な自重＋分布荷重のみなので慣性力重心の X は中央(3000)になる。
     assert!((gen.rep_nodes[1].coord[0] - 3000.0).abs() < 1e-6);
-    // 3FL は節点荷重(50kN)が NodeId(4)(x=0)側のみに掛かる非対称配置なので、
-    // 慣性力重心は x=0 側へ偏る(単純な幾何重心 3000 とは一致しない)。
     // 手計算(設計単位体積重量 78.5e-6 N/mm³): nw4=53728.75, nw5=3728.75,
     // gx = nw5*6000/(nw4+nw5) = 389.3747552538833
     assert!(
@@ -240,13 +231,6 @@ fn test_generate_two_stories() {
     assert_eq!(gen.rep_nodes[2].coord[2], 7000.0);
 }
 
-/// 非構造節点（要素が接続しない床・小梁の節点）は、剛床のスレーブに含まれていても
-/// 代表節点の可動性の判定に数えない。
-///
-/// 1FL が基部にある建物で 1FL の床に小梁があると、基部の剛床は「水平拘束された柱脚」と
-/// 「拘束の無い小梁支持点」の混在になる。後者は解析自由度を持たない（剛性を写さない）
-/// ため、これを自由と数えると代表節点の Ux・Uy が剛性ゼロの独立自由度として残り、
-/// 剛性行列が特異になる。
 #[test]
 fn test_base_master_ignores_non_structural_slaves() {
     let mut model = two_story_model();
@@ -296,8 +280,6 @@ fn test_base_master_ignores_non_structural_slaves() {
     assert!(base_rep.restraint.is_fixed(sepika_core::dof::Dof::Rz));
 }
 
-/// 支点ばねで水平に動ける基部では、代表節点を自由のままにする。
-/// 基礎の質量が地盤ばねと連成して応答に効くようにするため。
 #[test]
 fn test_base_master_stays_free_when_supported_by_springs() {
     let mut model = two_story_model();
@@ -378,7 +360,6 @@ fn test_generate_weighted_centroid_matches_hand_calc() {
     let gen = generate_stories(&model, Some(LoadCaseId(0))).unwrap();
     assert_eq!(gen.stories.len(), 2);
     let story = &gen.stories[1];
-    // 重量は自重なし・節点荷重のみ: 100kN + 300kN = 400kN
     assert_eq!(story.seismic_weight, Some(400000.0));
     assert_eq!(
         gen_slaves(&gen, StoryId(1)).len(),
@@ -386,14 +367,11 @@ fn test_generate_weighted_centroid_matches_hand_calc() {
         "床面上の既存節点は全てスレーブ"
     );
 
-    // 手計算: Gx = Σ(iW·ix)/ΣiW = (100000*0 + 300000*4000) / 400000 = 3000
     assert_eq!(gen.rep_nodes.len(), 2);
     let rep = &gen.rep_nodes[1];
     assert!((rep.coord[0] - 3000.0).abs() < 1e-6, "Gx={}", rep.coord[0]);
     assert!((rep.coord[1] - 0.0).abs() < 1e-6, "Gy={}", rep.coord[1]);
     assert_eq!(rep.coord[2], 3000.0);
-    // 自重を持つ要素がないモデルなので CorrectedLumped でも控除は発生せず、
-    // 節点荷重の全量がそのまま質点質量になる。
     // mt = ΣiW/g = 400000/g、j = Σ(iW/g)·r² = (100000*3000² + 300000*1000²)/g
     let mass = rep
         .mass
@@ -455,7 +433,6 @@ fn test_generate_zero_weight_falls_back_to_geometric_centroid() {
     let gen = generate_stories(&model, None).unwrap();
     assert_eq!(gen.stories[1].seismic_weight, Some(0.0));
     let rep = &gen.rep_nodes[1];
-    // 幾何重心(単純平均) = (0 + 6000) / 2 = 3000
     assert!((rep.coord[0] - 3000.0).abs() < 1e-6, "Gx={}", rep.coord[0]);
 }
 
@@ -560,7 +537,6 @@ fn test_master_mass_corrected_lumped_deducts_density_self_weight() {
             .unwrap();
     assert_eq!(gen.rep_nodes.len(), 2, "基部の床の分を含む");
 
-    // 慣性力重心は設計地震用重量（設計単位体積重量 78.5e-6 N/mm³）で決まる。
     let sw_design: f64 = 78.5e-6 * 10000.0 * 3000.0;
     let sw_half = sw_design / 2.0;
     let w2 = sw_half + 100000.0;
@@ -570,8 +546,6 @@ fn test_master_mass_corrected_lumped_deducts_density_self_weight() {
     let rep = &gen.rep_nodes[1];
     assert!((rep.coord[0] - gx).abs() < 1e-6, "Gx={}", rep.coord[0]);
 
-    // CorrectedLumped: 柱の物理質量は解析の質量行列に部材密度質量として計上されるため
-    // 控除され、net_i は DL 節点荷重分のみが残る（物理質量が各節点でちょうど相殺する）。
     let mass = rep
         .mass
         .expect("CorrectedLumped: DL節点荷重分の質点質量が設定される");
@@ -708,16 +682,12 @@ fn rc_base_column_with_base_beam_model() -> Model {
     model
 }
 
-/// 補正質点方式の質量控除は通常分 `W_column` の上下 1/2 のみを控除し、柱脚梁せい相当の
-/// 追加分 `W_extra`（下端節点の質点質量）は控除しないこと。基部階の `rep_nodes.mass` に
-/// `W_extra / g` が残ることで確認する。
 #[test]
 fn test_master_mass_corrected_lumped_keeps_base_column_extra_bottom() {
     let model = rc_base_column_with_base_beam_model();
     let gen = generate_stories_with_opts(&model, &[], true, MassMethod::CorrectedLumped).unwrap();
     assert_eq!(gen.rep_nodes.len(), 2, "基部の床の分を含む");
 
-    // Fc24 の RC 実断面 300 × 300 mm、柱脚の追加長さ 800 mm。
     let expected_mt = 24.0e-6 * 90000.0 * 800.0 / GRAVITY_MM_S2;
 
     let rep = &gen.rep_nodes[0];
@@ -806,12 +776,10 @@ fn test_master_mass_lumped_only_keeps_density_self_weight() {
         generate_stories_with_opts(&model, &[LoadCaseId(0)], true, MassMethod::LumpedOnly).unwrap();
     assert_eq!(gen.rep_nodes.len(), 2, "基部の床の分を含む");
 
-    // 慣性力重心は設計地震用重量（設計単位体積重量 78.5e-6 N/mm³）で決まる。
     let sw_design: f64 = 78.5e-6 * 10000.0 * 3000.0;
     let gx = (100000.0 * 0.0 + (sw_design / 2.0 + 300000.0) * 4000.0)
         / (sw_design / 2.0 + 100000.0 + sw_design / 2.0 + 300000.0);
 
-    // LumpedOnly の質点質量は物理質量相当（物理密度×g）。DL 節点荷重と合算する。
     let sw_per_column = 7.85e-9 * 10000.0 * 3000.0 * GRAVITY_MM_S2;
     let sw_half = sw_per_column / 2.0;
     let w2 = sw_half + 100000.0;
@@ -852,10 +820,8 @@ fn test_steel_line_design_weight_and_physical_mass_are_separated() {
         "設計重量が 78.5 ベースでない: {}",
         corrected.stories[1].seismic_weight.unwrap()
     );
-    // CorrectedLumped は躯体分を質量行列が担うため、付加重量がなければ質点は 0。
     assert!(corrected.rep_nodes[1].mass.is_none());
 
-    // LumpedOnly は物理質量（7.85 t/m³ × A × L × g）の上端半分を質点に持つ。
     let physical = 7.85e-9 * area * len * GRAVITY_MM_S2 / 2.0;
     let m = lumped.rep_nodes[1].mass.expect("LumpedOnly は質点を持つ");
     assert!(
@@ -870,8 +836,6 @@ fn test_steel_line_design_weight_and_physical_mass_are_separated() {
     assert!((dm.mass_equiv_weight_n - physical).abs() < 1e-9 * physical);
 }
 
-/// 層の動的質量は質量方式（[`MassMethod::CorrectedLumped`] / [`MassMethod::LumpedOnly`]）に
-/// 依らず一致する（串団子は部材分布質量を持たず全量を使うため）。
 #[test]
 fn test_dynamic_mass_is_independent_of_mass_method() {
     let model = two_story_model();
@@ -941,8 +905,6 @@ fn test_dynamic_mass_matches_between_density_and_synced_paths() {
     );
 }
 
-/// 手入力の地震用重量 `Story::weight_override` は設計地震力だけを変え、
-/// 物理質量（動的質量）は変えない。
 #[test]
 fn test_weight_override_does_not_change_dynamic_mass() {
     let mut model = two_story_model();
@@ -967,8 +929,6 @@ fn test_weight_override_does_not_change_dynamic_mass() {
     }
 }
 
-/// 3 次元配置の回転慣性 J が質量重心まわりで直接算定されていることを、
-/// 2 節点の既知配置で手計算と照合する。
 #[test]
 fn test_dynamic_mass_inertia_about_mass_center_3d() {
     let mut model = Model {
@@ -1218,15 +1178,11 @@ fn rc_beam_with_slab_model() -> Model {
     model
 }
 
-/// RC 梁のスラブ厚控除があっても、物理質量相当は質量行列と同じ総断面・節点間長で
-/// 算定されるため両方式が一致する。
 #[test]
 fn test_both_mass_methods_equal_for_rc_beam_with_slab_deduction() {
     generate_and_check_mass_methods(&rc_beam_with_slab_model());
 }
 
-/// 二次部材（質量行列に算入されない）とダンパー（断面自重を置換する）を含むモデルでも
-/// 両方式の総動的質量が一致する。
 #[test]
 fn test_both_mass_methods_equal_with_secondary_member_and_damper() {
     generate_and_check_mass_methods(&secondary_beam_model());
@@ -1250,7 +1206,6 @@ fn test_both_mass_methods_equal_with_secondary_member_and_damper() {
     generate_and_check_mass_methods(&model);
 }
 
-/// 仕上げ・付加線重量は質量行列に対応物がないため、CorrectedLumped でも質点に残る。
 #[test]
 fn test_line_finish_and_extra_weight_survive_corrected_lumped() {
     let (len, area) = (4000.0, 90000.0);
@@ -1397,7 +1352,6 @@ fn rounded_h_box_supplied_area_uses_shape_mass_but_saved_design_area() {
     }
 }
 
-/// ダンパー総重量は設計・物理質量相当で同値。
 #[test]
 fn test_damper_total_weight_is_common_for_design_and_physical_mass() {
     let len = 4000.0;
@@ -1423,10 +1377,6 @@ fn test_damper_total_weight_is_common_for_design_and_physical_mass() {
     );
 }
 
-/// 壁エレメント（仕上げ・開口あり）でも、密度直接算入（密度経路）と自重同期ケース
-/// （[`generate_stories_with_synced_self_weight`]）の 2 経路で動的質量（質点のみ方式）が
-/// 一致する。壁の質量行列分は [`Model::element_mass_properties`] からは求まらないため、
-/// ここでは経路間の一致を見る。
 #[test]
 fn test_wall_mass_consistent_between_density_and_case_paths() {
     use sepika_core::model::AreaLoad;
@@ -1583,8 +1533,6 @@ fn test_master_mass_corrected_lumped_does_not_deduct_secondary_member_self_weigh
     let gen = generate_stories_with_opts(&model, &[], true, MassMethod::CorrectedLumped).unwrap();
     assert_eq!(gen.rep_nodes.len(), 2, "基部の床の分を含む");
 
-    // 二次部材（小梁）の自重は主架構要素ではなく解析の質量行列（部材密度質量）に
-    // 算入されないため、CorrectedLumped でも控除されずそのまま残る。
     let sw = 7.85e-9 * 5000.0 * 2000.0 * GRAVITY_MM_S2;
     let rep = &gen.rep_nodes[1];
     let mass = rep
@@ -1599,11 +1547,6 @@ fn test_master_mass_corrected_lumped_does_not_deduct_secondary_member_self_weigh
     );
 }
 
-/// 二次部材（鋼小梁）の設計重量・物理質量の両方に、主架構線材と同じ鉄骨重量割増が
-/// 掛かる。設計は 78.5 kN/m³ ベース、物理質量は物理密度 7.85 t/m³ ベースで、同じ
-/// `factor` を共有する。密度直接算入（story_gen）の経路で確認する。
-///
-/// 小梁の自重だけを見るため、支持柱は断面積 0（自重ゼロ）とする。
 #[test]
 fn test_secondary_beam_steel_weight_factor_applies_to_design_and_mass() {
     let mut model = Model {
@@ -1868,8 +1811,6 @@ fn secondary_beam_on_girder_midspan_model(with_beam: bool) -> Model {
     model
 }
 
-/// 大梁の材軸中間へアンカーした小梁（両端に節点が無い）の自重が、DL ケースが
-/// 無く密度から直接算入する経路でも階の地震用重量へ含まれること（欠落させない）。
 #[test]
 fn test_secondary_member_on_midspan_is_seismic_weight_in_density_path() {
     let mut with = secondary_beam_on_girder_midspan_model(true);
@@ -2130,7 +2071,7 @@ fn test_face_reduction_applies_only_to_concrete() {
 
 #[test]
 fn test_face_reduction_applies_to_horizontal_concrete_beam() {
-    // §1.8: RC の水平材（梁）は柱面間距離（len − face_i − face_j）で算定する。
+    // 柱のせいは梁の内法長に必要だが、柱の断面積があると梁以外の自重も加わる。
     let len = 6000.0;
     let area = 400.0 * 700.0;
     let density = 2.4e-9;
@@ -2194,9 +2135,6 @@ fn test_face_reduction_applies_to_horizontal_concrete_beam() {
         fc: Some(24.0),
         fy: None,
     });
-    // 柱フェース距離は幾何（取り付く直交材のせい/2）から決まるため、せい 800 の
-    // 柱を両端に立ててフェイス控除 400 を作る。柱の断面積は 0 にして自重を
-    // 生じさせず、水平梁の自重だけを検証対象にする。
     model.sections.push(Section {
         frame_use: None,
         id: SectionId(1),
@@ -2476,8 +2414,7 @@ fn test_wall_finish_load_included_in_weight_and_corrected_lumped_mass() {
     let gen = generate_stories(&model, None).unwrap();
 
     // 壁の自重は四隅へ等分され、上端 2 節点分（1/2）だけが層の重量へ入る。
-    // 面積は周辺柱梁の内法寸法で評価するため、増分そのものを式で書くかわりに
-    // 「躯体自重に対する面荷重の比」で期待値を作る（内法係数が約分される）。
+    // 面荷重分と躯体自重の比では、共通の内法面積が約分される。
     let w0 = base.stories[1].seismic_weight.unwrap();
     let w1 = gen.stories[1].seismic_weight.unwrap();
     let ratio = 5.0e-4 / (2.4e-9 * 150.0 * GRAVITY_MM_S2);
@@ -2504,9 +2441,7 @@ fn test_wall_finish_load_included_in_weight_and_corrected_lumped_mass() {
 
 #[test]
 fn test_wall_self_weight_uses_clear_dimensions_of_boundary_members() {
-    // §壁自重: 耐震壁の重量は周辺の柱梁の内法寸法で計算する。
-    // 側柱 500 角 ×2、上下梁 400×700 を壁の 4 辺に配置すると、
-    // 内法係数 = (L−500/2×2)/L × (H−700/2×2)/H が芯々面積に乗じられる。
+    // 側柱せい500 mm、上下梁せい700 mmより、内法面積は (L−500)×(H−700) mm²。
     let mut model = wall_model();
     model.sections.truncate(1);
     model.sections.push(Section {
@@ -2613,12 +2548,6 @@ fn test_generate_stories_multi_sums_multiple_gravity_cases_and_dedupes() {
     assert_eq!(gen_dup.stories[1].seismic_weight, Some(410000.0));
 }
 
-/// `generate_stories_with_opts` の自重算入方法:
-/// - `include_density_self_weight = false`（GravityCasesOnly）では密度からの自重
-///   直接算入を行わず、重力ケースの内容だけを階重量へ算入する。
-/// - 自重同期ケース（`self_weight_case_content`）を重力ケースとして渡した場合の
-///   階重量が、密度直接算入（従来）の階重量と一致する
-///   （自重の単一ソースオブトゥルース＝「DL」経由でも二重計上・欠落がない）。
 #[test]
 fn test_generate_stories_with_opts_self_weight_via_case_matches_density() {
     let mut model = two_story_model();
@@ -2701,9 +2630,6 @@ fn test_gravity_cases_only_uses_case_content_without_replacement() {
     for kind in [LoadCaseKind::Other, LoadCaseKind::Dead] {
         let mut model = model.clone();
         model.load_cases[0].kind = kind;
-        // 手入力の DL 節点荷重のみ（自重を含まない）: 質点質量はそのケース分のみ。
-        // 設計自重の置換（`node_weight − design_sw + physical_sw`）を行えば設計自重 > 物理質量
-        // のため大幅に小さくなるが、GravityCasesOnly はその置換をしない。
         let gen =
             generate_stories_with_opts(&model, &[LoadCaseId(0)], false, MassMethod::LumpedOnly)
                 .unwrap();
@@ -2723,8 +2649,6 @@ fn test_gravity_cases_only_uses_case_content_without_replacement() {
     }
 }
 
-/// 自重同期済み DL（`self_weight_case_content`）を渡すと、両 MassMethod の総動的質量が
-/// 一致する（CorrectedLumped は質点質量＋質量行列総和、LumpedOnly は質点質量合計）。
 #[test]
 fn test_synced_self_weight_mass_methods_agree() {
     let mut model = two_story_model();
@@ -2765,8 +2689,6 @@ fn test_synced_self_weight_mass_methods_agree() {
     );
 }
 
-/// 自重同期済み DL を渡した LumpedOnly の質点質量は物理密度 7.85 t/m³ ベースになり、
-/// 設計重量 78.5 kN/m³ ベースの地震用重量/g とは一致しない。
 #[test]
 fn test_synced_self_weight_steel_mass_is_physical() {
     let (len, area) = (4000.0, 90000.0);
@@ -2785,7 +2707,6 @@ fn test_synced_self_weight_steel_mass_is_physical() {
     let gen =
         generate_stories_with_synced_self_weight(&model, &[LoadCaseId(0)], MassMethod::LumpedOnly)
             .unwrap();
-    // 上端節点の質点質量は物理質量の上端半分（7.85 t/m³ ベース）。
     let physical_half = 7.85e-9 * area * len * GRAVITY_MM_S2 / 2.0;
     let m = gen.rep_nodes[1].mass.expect("自重同期済み DL の質点質量");
     assert!(
@@ -2799,8 +2720,6 @@ fn test_synced_self_weight_steel_mass_is_physical() {
     );
 }
 
-/// 自重を含まない重力ケース（空・手入力のみ）を SyncedGravityCases へ渡すと、
-/// 置換量（設計自重）が含まれないためエラーになる（clamp で隠さない）。
 #[test]
 fn test_synced_self_weight_rejects_case_without_self_weight() {
     let mut model = two_columns_with_dl_model();
@@ -4191,8 +4110,6 @@ fn steel_h_shape() -> sepika_core::section_shape::SectionShape {
     }
 }
 
-/// 階の主要構造種別は、その階に属する柱・梁の構造種別から自動判定される
-/// （下階 RC・上階 S の混合構造で階ごとに別々に判定されること）。
 #[test]
 fn test_generate_infers_story_structure_from_members() {
     use sepika_core::model::StoryStructure;
@@ -4206,8 +4123,6 @@ fn test_generate_infers_story_structure_from_members() {
     assert_eq!(gen.stories[2].structure, StoryStructure::S);
 }
 
-/// 構造種別は断面形状ではなく材料の区分で決まる。
-/// H 形の断面でも材料がコンクリートなら、その階は RC になる。
 #[test]
 fn test_generate_story_structure_follows_material_not_shape() {
     use sepika_core::model::StoryStructure;
@@ -4222,7 +4137,6 @@ fn test_generate_story_structure_follows_material_not_shape() {
     assert_eq!(gen.stories[2].structure, StoryStructure::S);
 }
 
-/// 形状定義を持たない断面（カタログ数値の直入力）でも材料の区分で判定できる。
 #[test]
 fn test_generate_story_structure_uses_material_without_shapes() {
     use sepika_core::model::StoryStructure;
@@ -4233,8 +4147,6 @@ fn test_generate_story_structure_uses_material_without_shapes() {
         .all(|s| s.structure == StoryStructure::S));
 }
 
-/// 断面も材料も未割当の部材は種別を判定できないため集計から除く。
-/// 対象部材が 1 本もない階は既定の RC になる（略算周期 α で S を算入しない安全側）。
 #[test]
 fn test_generate_story_rejects_missing_section_or_material() {
     for missing_section in [false, true] {
@@ -4252,8 +4164,6 @@ fn test_generate_story_rejects_missing_section_or_material() {
     }
 }
 
-/// 階の再生成では、利用者が決める欄（階名・階レベル・階種別・地震用重量の手入力）を
-/// 既存の階定義からそのまま引き継ぐ。所属節点・算定重量だけが更新される。
 #[test]
 fn test_regeneration_keeps_user_defined_story_fields() {
     use sepika_core::model::{StandardFloorLoad, StoryLevelKind};
@@ -4372,8 +4282,6 @@ fn split_column_model() -> Model {
     model
 }
 
-/// 中間高さの節点は階には属する（重量が階へ算入される）が、剛床のスレーブには
-/// ならない。面内剛体として拘束してよいのは同一床面の節点だけであるため。
 #[test]
 fn test_mid_height_nodes_join_story_but_not_diaphragm() {
     let model = split_column_model();
@@ -4397,8 +4305,6 @@ fn test_mid_height_nodes_join_story_but_not_diaphragm() {
     );
 }
 
-/// 利用者が定義した階（階名・階レベル）を正として割り付ける。節点の Z を
-/// クラスタリングし直して階を作り替えることはしない。
 #[test]
 fn test_predefined_stories_drive_the_assignment() {
     let mut model = two_story_model();
@@ -4414,9 +4320,6 @@ fn test_predefined_stories_drive_the_assignment() {
     assert_eq!(gen_slaves(&gen, StoryId(1)).len(), 2);
 }
 
-/// 床面（階のレベル）に節点がない階は剛床を持たない。階そのものは残り、
-/// 区間に入る節点は所属するが、面内剛体として拘束する床面がないため
-/// 剛床拘束も代表節点も作られない。
 #[test]
 fn test_story_without_floor_nodes_gets_no_diaphragm() {
     let mut model = two_story_model();

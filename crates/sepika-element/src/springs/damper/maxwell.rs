@@ -287,11 +287,6 @@ mod tests {
         assert_eq!(d.axial_tangent(), 0.0);
     }
 
-    /// 中-2: commit 直後（`trial_elong == committed_elong`）の `state_member_forces`
-    /// が「commit 直前（committed_ud 更新前）の `axial_force`」と一致すること。
-    /// 過渡状態（ダッシュポットが定常に達していない各ステップ）では、
-    /// commit 後に素朴に `axial_force` を再評価した値（`solve_ud` の初期値
-    /// `committed_ud` が既に今回の解へ更新済み）とは明確に異なることも確認する。
     #[test]
     fn test_maxwell_state_member_forces_after_commit_matches_pre_commit_axial_force() {
         let mut d = damper(100.0, 1000.0, 1.0, 0.01);
@@ -411,8 +406,6 @@ mod tests {
         }
     }
 
-    /// リリーフ特性: リリーフ速度 Vr の前後でダッシュポット力則が連続であり、
-    /// リリーフ後の勾配が `C2 = c2_ratio・C1`（`C1=C0・α・Vr^(α-1)`）に一致すること。
     #[test]
     fn test_relief_dashpot_continuous_and_slope_matches_c2() {
         let c0 = 1000.0;
@@ -455,7 +448,6 @@ mod tests {
         );
     }
 
-    /// リリーフ有効時、Vr 以下の速度域ではリリーフなしの場合と完全に一致すること。
     #[test]
     fn test_relief_matches_baseline_below_relief_velocity() {
         let mut base = damper(500.0, 1000.0, 1.0, 0.01);
@@ -484,8 +476,6 @@ mod tests {
         );
     }
 
-    /// リリーフ有効時、高速域（|V|≫Vr）ではリリーフなしより力の伸びが緩やかになる
-    /// （c2_ratio<1 のため、頭打ち特性が効いていることの端到端（要素レベル）確認）。
     #[test]
     fn test_relief_caps_force_growth_at_high_velocity() {
         let kd = 1.0e7;

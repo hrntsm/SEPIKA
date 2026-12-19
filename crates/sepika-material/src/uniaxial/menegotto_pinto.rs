@@ -403,7 +403,6 @@ mod tests {
 
     #[test]
     fn test_monotonic_approaches_hardening_asymptote() {
-        // 単調引張で応力は降伏漸近線 σ = fy + b·E·(ε − εy) に漸近する。
         let e = 205000.0;
         let fy = 235.0;
         let b = 0.01;
@@ -417,9 +416,7 @@ mod tests {
 
     #[test]
     fn test_reversal_targets_shifted_asymptote_intersection() {
-        // Filippou の反転則: 反転後の漸近線交点 (ε0,σ0) は「反転点を通る勾配 E の
-        // 直線」と「反対側の降伏漸近線」の交点。+4εy から反転した直後の応力は
-        // 弾性除荷 σr − E·Δε にほぼ一致する（交点までの遷移曲線初期勾配 ≈ E）。
+        // 反転直後の基準は、反転点を通る弾性除荷直線 σr − E·Δε。
         let e = 205000.0;
         let fy = 235.0;
         let mut mp = MenegottoPinto::new(e, fy);
@@ -456,7 +453,6 @@ mod tests {
 
     #[test]
     fn test_r_degrades_after_plastic_excursion() {
-        // 弾性除荷直線からの乖離を遷移曲線の丸みの指標とする。
         let e = 205000.0;
         let fy = 235.0;
         let eps_y = fy / e;

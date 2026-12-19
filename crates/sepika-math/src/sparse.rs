@@ -524,11 +524,6 @@ mod tests {
         assert_dense_bit_eq(&reference2, assembled2, n);
     }
 
-    /// 回帰テスト（増分解析の NotPositiveDefinite 不具合）: 非ゼロ数（triplet 個数）が
-    /// 同じまま座標集合だけが変わる遷移（あるヒンジの成分が厳密 0.0 になるのと同時に
-    /// 別のヒンジの成分が現れる等）でも、リリースビルド相当の経路で正しい行列が
-    /// 組み上がること。かつては個数一致のみでパターン不変と誤判定し、別座標の
-    /// スロットへ値を書き込んで壊れた剛性行列を返していた。
     #[test]
     fn test_csc_assembler_rebuilds_on_same_count_pattern_change() {
         let n = 3;
@@ -574,10 +569,6 @@ mod tests {
         assert_dense_bit_eq(&reference3, assembled3, n);
     }
 
-    /// 回帰テスト: 入力行列の非ゼロ数が同じままパターンだけが変わっても、
-    /// `combine_into` が作り直しで正しい重み付き和を返すこと（`CscAssembler` の
-    /// 同名不具合と同型。時刻歴の K_eff = K_t + c2·C + c1·M で K_t のパターンが
-    /// 塑性遷移で変わる場面に相当する）。
     #[test]
     fn test_weighted_sum_cache_rebuilds_on_same_nnz_pattern_change() {
         let n = 3;

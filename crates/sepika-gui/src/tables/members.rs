@@ -1318,7 +1318,6 @@ mod tests {
         }
     }
 
-    /// 選択中の定義がまだ同じ位置にあれば、そのまま維持する。
     #[test]
     fn test_resolve_damper_def_selection_unchanged_when_still_valid() {
         let defs = vec![def("A"), def("B")];
@@ -1326,7 +1325,6 @@ mod tests {
         assert_eq!(got, Some((1, "B".to_string())));
     }
 
-    /// 選択中の定義より前の定義が削除され、位置がずれた場合は名前で追従する。
     #[test]
     fn test_resolve_damper_def_selection_follows_by_name_after_earlier_delete() {
         let defs = vec![def("B")];
@@ -1334,7 +1332,6 @@ mod tests {
         assert_eq!(got, Some((0, "B".to_string())));
     }
 
-    /// 選択中だった定義自体が削除された場合は選択解除する。
     #[test]
     fn test_resolve_damper_def_selection_clears_when_deleted() {
         let defs = vec![def("A")];
@@ -1342,14 +1339,12 @@ mod tests {
         assert_eq!(got, None);
     }
 
-    /// 未選択（既定諸元）はそのまま未選択を維持する。
     #[test]
     fn test_resolve_damper_def_selection_none_stays_none() {
         let defs = vec![def("A")];
         assert_eq!(resolve_damper_def_selection(&defs, None), None);
     }
 
-    /// 壁版を持つモデルでは部材表用ビューに生成壁が含まれる。
     #[test]
     fn members_table_view_includes_generated_walls() {
         use sepika_core::dof::Dof6Mask;
@@ -1437,7 +1432,6 @@ mod tests {
         );
     }
 
-    /// 壁版を持たないモデルでは入力モデルを借用する。
     #[test]
     fn members_table_view_borrows_without_wall_plates() {
         let model = Model::default();
@@ -1446,7 +1440,6 @@ mod tests {
         assert!(wall_index.is_none());
     }
 
-    /// 生成壁の履歴則コンボは編集不可（`SetMemberHysteresis` が入力モデル上で Noop）。
     #[test]
     fn generated_wall_hysteresis_is_not_editable() {
         assert!(!member_hysteresis_editable(true, ElementKind::Wall));

@@ -127,7 +127,6 @@ mod tests {
         }
     }
 
-    /// 線材だけが隣接に入り、共有節点では両方が引ける。
     #[test]
     fn test_collects_line_members_only() {
         let m = model();
@@ -141,7 +140,6 @@ mod tests {
         );
     }
 
-    /// 接続がない節点・範囲外の節点は空を返す。
     #[test]
     fn test_unknown_node_is_empty() {
         let m = model();
@@ -150,7 +148,6 @@ mod tests {
         assert_eq!(adj.elements_at(&m, NodeId(99)).count(), 0);
     }
 
-    /// 要素の参照を直接引ける。
     #[test]
     fn test_elements_at_resolves_references() {
         let m = model();

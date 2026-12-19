@@ -442,8 +442,6 @@ mod tests {
         }
     }
 
-    /// 保有水平耐力 Qu は性能曲線上の層別ピーク層せん断を採る。
-    /// 最終点より前にピークがある曲線で検証する。
     #[test]
     fn test_check_holding_capacity_uses_peak_not_last_point() {
         use sepika_solver::nonlinear::pushover::{CapacityPoint, MechanismType};
@@ -587,7 +585,6 @@ mod tests {
         assert!(!result.stories[1].ok);
     }
 
-    /// 境界（Qu = Qun）は ok。
     #[test]
     fn test_check_holding_capacity_boundary() {
         // Qun = Ds·Fes·Qud = 0.5·1.0·100 = 50。Qu = 50 ちょうど。
@@ -602,7 +599,6 @@ mod tests {
         assert!(result.stories[0].ok, "Qu=Qun は ok（≥）であるべき");
     }
 
-    /// 部材ランクが出力に格納される。
     #[test]
     fn test_check_holding_capacity_member_ranks() {
         let pushover = pushover_with_qu(vec![100.0], vec![5.0]);

@@ -317,7 +317,6 @@ fn test_ultimate_unknown_sd295_is_unsupported() {
     }
 }
 
-/// 算定オプション（軽量コンクリートの低減・付着検定の省略）が機能する。
 #[test]
 fn test_ultimate_check_skips_non_rc() {
     let mut model = column_and_beam_model();
@@ -349,8 +348,6 @@ fn test_biaxial_margin_handcalc() {
     assert!((biaxial_margin(0.6, 0.8, 2.0) - 1.0).abs() < 1e-9);
 }
 
-/// 柱の 2 軸せん断余裕度オプションが機能し、強軸単独より小さい（不利側）になる。
-/// 柱の 2 軸曲げ余裕度オプションが機能する（設計用曲げ需要を与えたとき Some・正）。
 #[test]
 fn test_ultimate_check_biaxial_bending() {
     let model = column_and_beam_model();
@@ -555,7 +552,6 @@ fn static_beam_with_unresolved_bending_direction_still_rejects_invalid_reinforce
     }
 }
 
-/// 実配筋モデルの新型バリアント（梁・矩形柱・円形柱）が終局検定の対象になる。
 #[test]
 fn test_ultimate_check_new_rc_shapes_supported() {
     let opts = UltimateShearOptions::default();
@@ -615,8 +611,6 @@ fn test_ultimate_check_new_rc_shapes_supported() {
     assert!(checks[0].axial.is_some());
 }
 
-/// 実配筋が幾何的に成立しない新モデル断面は、終局検定の入力不備として
-/// 部材 ID 付きで停止する（無言スキップしない）。
 #[test]
 fn test_ultimate_inconsistent_rebar_errors() {
     let opts = UltimateShearOptions::default();
@@ -653,7 +647,7 @@ fn test_ultimate_inconsistent_rebar_errors() {
     assert!(err.contains("配筋形状"), "{err}");
 }
 
-/// 矩形柱・円形柱の Mu が軸力 0 の手計算（0.8·at·σy·D）に一致する。
+// 軸力ゼロでの基準値は 0.8·at·σy·D。
 #[test]
 fn test_ultimate_new_columns_mu_matches_handcalc() {
     let opts = UltimateShearOptions::default();
@@ -703,7 +697,6 @@ fn test_ultimate_new_columns_mu_matches_handcalc() {
     );
 }
 
-/// 梁の上下非対称では曲げモーメントの符号で引張側が変わり Mu に反映される。
 #[test]
 fn test_ultimate_beam_rect_tension_side_affects_mu() {
     let opts = UltimateShearOptions::default();

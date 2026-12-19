@@ -802,13 +802,11 @@ mod tests {
         }
     }
 
-    /// 発散型（青-白-赤）は中央 t=0.5 がニュートラルな白になる。
     #[test]
     fn colormap_blue_white_red_midpoint_is_white() {
         assert_eq!(ColorMap::BlueWhiteRed.sample(0.5), WHITE);
     }
 
-    /// 範囲外の値はクランプされる（全カラーマップ共通の `lut_sample` の挙動）。
     #[test]
     fn colormap_sample_clamps_out_of_range() {
         assert_eq!(
@@ -818,8 +816,6 @@ mod tests {
         assert_eq!(ColorMap::Viridis.sample(5.0), ColorMap::Viridis.sample(1.0));
     }
 
-    /// 検定比のグラデーションは、判定境界で `status_color` と同じ色になる
-    /// （良好域の上端＝緑、注意域の下端＝黄、NG＝赤）。
     #[test]
     fn check_ratio_color_matches_status_color_at_boundaries() {
         assert_eq!(check_ratio_color(0.8), GOOD_GREEN);
@@ -829,7 +825,6 @@ mod tests {
         assert_eq!(check_ratio_color(5.0), PARETO_RED);
     }
 
-    /// 良好域（≤0.8）は淡緑から緑へ連続的に変化する（同じ緑一色にはならない）。
     #[test]
     fn check_ratio_color_is_gradient_below_caution() {
         let c0 = check_ratio_color(0.0);
@@ -841,7 +836,6 @@ mod tests {
         assert!(c4.g() > c8.g());
     }
 
-    /// 負値は 0 側へクランプされる（下限の淡緑）。
     #[test]
     fn check_ratio_color_clamps_negative() {
         assert_eq!(check_ratio_color(-1.0), check_ratio_color(0.0));

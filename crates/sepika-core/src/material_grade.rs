@@ -799,7 +799,6 @@ mod tests {
         assert_eq!(rebar_tension_limits("UNKNOWN", 19.0), None);
     }
 
-    /// H12 建告第2464号の基準強度表と一致することを確認する（板厚 40mm 以下）。
     #[test]
     fn test_steel_f_value_le40() {
         for (g, f) in [
@@ -825,8 +824,6 @@ mod tests {
         }
     }
 
-    /// 板厚 40mm 超の低減（JIS 規格品）と、TMCP・SA440・LY・BCR/BCP が
-    /// 板厚によらず一定であることを確認する。SM520 は 75mm 超で 325 へ低減する。
     #[test]
     fn test_steel_f_value_gt40() {
         assert_eq!(steel_f_value("SS400", 41.0), Some(215.0));
@@ -1071,7 +1068,6 @@ mod tests {
         }
     }
 
-    /// 高強度鉄筋の製品名は末尾の数値を降伏点とみなす。
     #[test]
     fn test_rebar_grade_f_value_high_strength() {
         assert_eq!(rebar_grade_f_value("SD345"), Some(345.0));
@@ -1099,8 +1095,6 @@ mod tests {
         }
     }
 
-    /// 主筋 σy は断面の主筋材料の `fy` だけから決まる。材料が未割当のとき、
-    /// および `fy` が未設定・非正値のときは None（既定値で埋めない）。
     #[test]
     fn test_rebar_yield_strength_resolution_order() {
         let mut mat = rebar_mat("SD295A", Some(295.0));
@@ -1112,7 +1106,6 @@ mod tests {
         assert_eq!(rebar_yield_strength(None), None);
     }
 
-    /// せん断補強筋 σwy も材料の `fy` から解決し、未設定は None（既定 295 は呼び出し側）。
     #[test]
     fn test_shear_rebar_yield_strength() {
         let mat = rebar_mat("SD345", Some(345.0));
@@ -1121,8 +1114,6 @@ mod tests {
         assert_eq!(SHEAR_REBAR_DEFAULT_FY, 295.0);
     }
 
-    /// せん断補強筋として対応するグレードの判定。対応は SD295 系・
-    /// SD345・SD390・SD490 の明示一致のみで、高強度製品名・`SD295` の未知名は未対応とする。
     #[test]
     fn test_is_supported_shear_rebar_grade() {
         for name in [
@@ -1152,7 +1143,6 @@ mod tests {
         }
     }
 
-    /// 未対応グレードのエラー文言に材料名と対応グレードの一覧が含まれる。
     #[test]
     fn test_unsupported_shear_rebar_message() {
         let msg = unsupported_shear_rebar_message("KH785");
@@ -1160,8 +1150,6 @@ mod tests {
         assert!(msg.contains("SD295・SD345・SD390・SD490"), "{msg}");
     }
 
-    /// せん断補強筋材料の不備判定: 未割当は不備なし、未対応グレードと
-    /// 対応グレードの `fy` 未設定（0 以下を含む）は不備とする。
     #[test]
     fn arakawa_requires_matching_deformed_bar_strength() {
         for grade in ["SR235", "SR295", "SRR235"] {
@@ -1206,7 +1194,6 @@ mod tests {
         assert_eq!(parse_concrete_fc("SD345"), None);
     }
 
-    /// プリセット一覧: 件数・代表値・コンクリートの γ 帯依存を確認する。
     #[test]
     fn test_material_presets() {
         let presets = material_presets();
@@ -1236,7 +1223,6 @@ mod tests {
         assert_eq!(sd345.category, MaterialCategory::Rebar);
         assert_eq!(sd345.fy, Some(345.0));
 
-        // コンクリート: Fc≤36 は γ=23、36<Fc≤48 は γ=23.5、48<Fc は γ=24 で Ec を算定。
         let fc24 = find("Fc24");
         assert_eq!(fc24.category, MaterialCategory::Concrete);
         assert_eq!(fc24.fc, Some(24.0));
@@ -1249,8 +1235,6 @@ mod tests {
         let ec60 = 3.35e4 * (60.0f64 / 60.0).powf(1.0 / 3.0);
         assert!((fc60.young - ec60).abs() < 1e-9);
 
-        // 密度: 鋼・鉄筋は物理質量密度 7.85 t/m³（= 7.85e-9 t/mm³）、
-        // コンクリートは γRC（Fc≤36 の全プリセットで 24.0 kN/m³）。
         assert_eq!(ss400.density, 7.85e-9);
         assert_eq!(sd345.density, 7.85e-9);
         let rho_rc = mass_density_from_unit_weight_kn_m3(24.0);

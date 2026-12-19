@@ -386,8 +386,6 @@ mod tests {
         }
     }
 
-    /// 柱1本＋梁1本のモデルで、柱は上端・下端の節点荷重（各 W/2、追加なし）、
-    /// 梁は等分布部材荷重として生成され、合計が ρ·A·L·g と一致すること。
     #[test]
     fn test_self_weight_case_totals() {
         let mut model = Model {
@@ -482,8 +480,6 @@ mod tests {
         assert!(member.iter().all(|ml| ml.dir == [0.0, 0.0, -1.0]));
     }
 
-    /// 自重(自動)の総量（節点＋部材）が story_gen の地震用重量の自重集計と
-    /// 一致すること（算定規則の単一ソースオブトゥルースの検証）。
     #[test]
     fn test_self_weight_matches_story_gen_totals() {
         let mut model = Model {
@@ -649,7 +645,6 @@ mod tests {
             .unwrap_or(0.0)
     }
 
-    /// 通常の RC 柱（下階柱なし・基部に水平梁なし）: DL・地震用重量とも上端 W/2、下端 W/2。
     #[test]
     fn test_rc_column_self_weight_is_nodal_half_half() {
         let model = base_column_with_base_beams(true, &[]);
@@ -681,8 +676,6 @@ mod tests {
         );
     }
 
-    /// 下階柱なし RC 柱: 下端に梁せい 600 と 800 が接続するとき、付加は最大せい 800 分を
-    /// 下端節点のみへ加算し、上端へは配分しない。総量は w×(L+Dmax) を保存する。
     #[test]
     fn test_rc_base_column_extra_bottom_uses_max_beam_depth() {
         let model = base_column_with_base_beams(true, &[600.0, 800.0]);
@@ -722,7 +715,6 @@ mod tests {
         );
     }
 
-    /// 同条件の S 柱は梁せい付加をせず、DL・地震用重量とも上端 W/2、下端 W/2。
     #[test]
     fn test_steel_base_column_has_no_extra_bottom() {
         let model = base_column_with_base_beams(false, &[600.0, 800.0]);

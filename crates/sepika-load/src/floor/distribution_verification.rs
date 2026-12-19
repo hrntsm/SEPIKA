@@ -149,7 +149,6 @@ fn print_comparison(label: &str, w: f64, true_area: f64, current: &[f64], baseli
     );
 }
 
-/// ケース1: 正方形 6000×6000。TriTrapezoid と有限線分拡張方式の各辺負担を比較する。
 #[test]
 fn case1_square_6000_tritrapezoid_vs_reference() {
     let w = 0.005_f64;
@@ -179,7 +178,6 @@ fn case1_square_6000_tritrapezoid_vs_reference() {
     );
 }
 
-/// ケース2: 長方形 6000×4000。TriTrapezoid と有限線分拡張方式の各辺負担を比較する。
 #[test]
 fn case2_rect_6000x4000_tritrapezoid_vs_reference() {
     let w = 0.005_f64;
@@ -232,7 +230,6 @@ fn run_nonrect_case(label: &str, pts: &[(f64, f64)], w: f64) {
     assert_total(label, &current, w * area_xy(&coords));
 }
 
-/// 台形・L形床の分配で合力を保存する。
 #[test]
 fn case4_nonrect_trapezoid_and_lshape() {
     let w = 0.003_f64;
@@ -458,7 +455,6 @@ fn segment_extension_primary_by_girder(model: &Model, slabs: &[SlabId], w: f64) 
     out
 }
 
-/// ケース5: 小梁を含む床の最終主架構反力を、現行カスケードと有限線分拡張方式で比較する。
 #[test]
 fn case5_beam_floor_primary_reactions_current_vs_reference() {
     let w = 0.005_f64;
@@ -555,7 +551,6 @@ fn run_split_case(label: &str, pts: &[(f64, f64)], w: f64, symmetry_pairs: &[(us
     }
 }
 
-/// L形・T形・十字形・凸五角形・正八角形・U字形状の合力と対称性を検証する。
 #[test]
 fn case7_split_ties_shape_matrix() {
     let w = 0.003_f64;
@@ -758,7 +753,6 @@ fn check_vertex_order(label: &str, pts: &[(f64, f64)]) {
     }
 }
 
-/// L形・十字形の頂点列の循環移動・反転で、物理辺の負担面積が誤差限界内で一致する。
 #[test]
 fn case9_vertex_order_invariance() {
     check_vertex_order("L形 12000x12000", &LSHAPE_PTS);

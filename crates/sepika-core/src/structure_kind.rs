@@ -189,8 +189,6 @@ mod tests {
         }
     }
 
-    /// 断面形状ではなく材料の区分で判定する。
-    /// H 形のコンクリート部材・矩形断面の鋼部材のいずれも正しく分類できる。
     #[test]
     fn test_material_decides_kind_not_shape() {
         let m = model_with(Some(h_shape()), MaterialCategory::Concrete);
@@ -208,7 +206,6 @@ mod tests {
         );
     }
 
-    /// 断面形状を持たない断面（カタログ数値の直入力）でも材料で判定できる。
     #[test]
     fn test_shapeless_section_uses_material() {
         let m = model_with(None, MaterialCategory::Steel);
@@ -218,15 +215,12 @@ mod tests {
         assert_eq!(member_structure_kind(&m, &m.elements[0]), StructureKind::Rc);
     }
 
-    /// 鉄筋は材料としては鋼だが、割り当てた線材は S 造ではない。
     #[test]
     fn test_rebar_is_not_steel_structure() {
         let m = model_with(Some(h_shape()), MaterialCategory::Rebar);
         assert_eq!(member_structure_kind(&m, &m.elements[0]), StructureKind::Rc);
     }
 
-    /// 材料が未割当の部材は断面形状の系統で補う。
-    /// 材料を付け忘れた鋼部材に RC の剛域が入らないようにするための既定。
     #[test]
     fn test_missing_material_falls_back_to_shape() {
         let mut m = model_with(Some(h_shape()), MaterialCategory::Steel);
@@ -243,7 +237,6 @@ mod tests {
         assert_eq!(member_structure_kind(&m, &m.elements[0]), StructureKind::Rc);
     }
 
-    /// 断面形状も材料もない部材は RC とする。
     #[test]
     fn test_no_section_no_material_is_rc() {
         let mut m = model_with(None, MaterialCategory::Steel);

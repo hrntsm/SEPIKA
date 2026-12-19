@@ -1002,7 +1002,7 @@ mod tests {
             .check(&forces, &sec, &mat, &ctx)
             .unwrap_checked();
 
-        // 令90条表2で両材種とも長期195 N/mm²。同じ幾何・需要なら耐力と検定比も一致する。
+        // 両材種の長期許容応力度はともに195 N/mm²。
         assert_eq!(sd345.components, sd295.components);
         assert_eq!(sd345.detail, sd295.detail);
     }
@@ -1049,8 +1049,6 @@ mod tests {
         );
     }
 
-    /// 矩形柱: components に AxialBending・Shear が含まれ、その最大値が
-    /// ratio と一致することを確認する。
     #[test]
     fn test_column_check_components_axial_bending_and_shear() {
         let b = 400.0;
@@ -1081,7 +1079,6 @@ mod tests {
             .any(|c| c.kind == crate::CheckKind::Shear));
     }
 
-    /// メカニズム方向欠落（内側 None）は外側未算定と同じく 2·Mu フォールバック。
     #[test]
     fn test_column_sum_my_missing_direction_uses_2mu_fallback() {
         use crate::{QdMethod, SeismicQd};

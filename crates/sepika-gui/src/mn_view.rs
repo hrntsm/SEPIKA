@@ -662,7 +662,6 @@ mod tests {
         }
     }
 
-    /// 同じ添字のまま断面形状が別物へ変わったら、曲面キャッシュを作り直す。
     #[test]
     fn cache_is_rebuilt_when_shape_changes_at_same_index() {
         let mut state = MnViewState::default();
@@ -697,7 +696,6 @@ mod tests {
         );
     }
 
-    /// 断面も強度も変わらなければ作り直さない（毎フレームの再計算を避ける本来の目的）。
     #[test]
     fn cache_is_reused_when_nothing_changes() {
         let mut state = MnViewState::default();

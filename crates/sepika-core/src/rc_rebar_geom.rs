@@ -773,40 +773,40 @@ mod tests {
         points.iter().filter(|p| (p.x - x).abs() < 1e-9).count()
     }
 
-    /// 梁: 総点数と段の y、幅方向の等間隔分布を確認する。
     #[test]
-    fn test_beam_positions_layout() {
+    fn test_beam_bars_are_evenly_spaced_within_each_layer() {
         let r = beam(vec![4, 2], vec![3, 2]);
         let pts = r.bar_positions(400.0, 600.0).unwrap();
-        // k0 = 40 + 10 + 11 = 61、s = 55、half = 139。
+        // 端から主筋中心まで61 mm、段間隔55 mm。幅方向の両端の間隔は278 mm。
         assert_eq!(pts.len(), 11);
-        assert_eq!(count_at_y(&pts, 239.0), 4);
-        assert_eq!(count_at_y(&pts, 184.0), 2);
-        assert_eq!(count_at_y(&pts, -239.0), 3);
-        assert_eq!(count_at_y(&pts, -184.0), 2);
-
-        let xs = |y: f64| -> Vec<f64> {
-            let mut v: Vec<f64> = pts
+        for (y_mm, expected_x_mm) in [
+            (239.0, &[-139.0, -139.0 / 3.0, 139.0 / 3.0, 139.0][..]),
+            (184.0, &[-139.0, 139.0]),
+            (-239.0, &[-139.0, 0.0, 139.0]),
+            (-184.0, &[-139.0, 139.0]),
+        ] {
+            let mut xs_mm: Vec<_> = pts
                 .iter()
-                .filter(|p| (p.y - y).abs() < 1e-9)
+                .filter(|p| (p.y - y_mm).abs() < 1e-9)
                 .map(|p| p.x)
                 .collect();
-            v.sort_by(f64::total_cmp);
-            v
-        };
-        let top0 = xs(239.0);
-        assert!((top0[0] + 139.0).abs() < 1e-9);
-        assert!((top0[3] - 139.0).abs() < 1e-9);
-        assert!((top0[1] - top0[0] - 2.0 * 139.0 / 3.0).abs() < 1e-9);
-        let top1 = xs(184.0);
-        assert_eq!(top1.len(), 2);
-        assert!((top1[0] + 139.0).abs() < 1e-9 && (top1[1] - 139.0).abs() < 1e-9);
-        let bottom0 = xs(-239.0);
-        assert!(bottom0.iter().any(|x| x.abs() < 1e-9));
+            xs_mm.sort_by(f64::total_cmp);
+            assert_eq!(xs_mm.len(), expected_x_mm.len(), "y={y_mm} mm");
+            if y_mm == 239.0 {
+                for pair_mm in xs_mm.windows(2) {
+                    assert!((pair_mm[1] - pair_mm[0] - 278.0 / 3.0).abs() < 1e-9);
+                }
+            }
+            for (x_mm, expected_mm) in xs_mm.iter().zip(expected_x_mm) {
+                assert!(
+                    (x_mm - expected_mm).abs() < 1e-9,
+                    "y={y_mm} mm, x={xs_mm:?}"
+                );
+            }
+        }
         assert_eq!(r.validate(400.0, 600.0), Ok(()));
     }
 
-    /// 梁: n==1 の段は中心（x=0）に配置する。
     #[test]
     fn test_beam_single_bar_centered() {
         let r = beam(vec![1], vec![1]);
@@ -817,9 +817,8 @@ mod tests {
         assert!(pts.iter().any(|p| (p.y + 239.0).abs() < 1e-9));
     }
 
-    /// 梁: 3 段以上の各段本数が入力どおり。
     #[test]
-    fn test_beam_three_layers() {
+    fn test_three_layer_beam_preserves_bar_count_per_layer() {
         let r = beam(vec![3, 2, 1], vec![2, 2, 1]);
         let pts = r.bar_positions(400.0, 600.0).unwrap();
         assert_eq!(pts.len(), 11);
@@ -835,9 +834,8 @@ mod tests {
         }
     }
 
-    /// 梁: 段本数 0・寸法不足・中心越え・間隔不足を拒否する。
     #[test]
-    fn test_beam_errors() {
+    fn test_beam_rejects_empty_layers_and_bars_without_enough_space() {
         assert!(matches!(
             beam(vec![0], vec![]).validate(400.0, 600.0),
             Err(RebarGeometryError::InvalidLayer { .. })
@@ -856,9 +854,8 @@ mod tests {
         ));
     }
 
-    /// 矩形柱: x=[3], y=[3] は四隅を共有して 8 点。
     #[test]
-    fn test_rect_column_corners() {
+    fn test_rect_column_counts_shared_corner_bars_once() {
         let r = rect_column(vec![3], vec![3]);
         let pts = r.bar_positions(500.0, 500.0).unwrap();
         assert_eq!(pts.len(), 8);
@@ -867,9 +864,8 @@ mod tests {
         assert_eq!(r.validate(500.0, 500.0), Ok(()));
     }
 
-    /// 矩形柱: 余剰本数を中心ギャップへ配置し、各線の点数が入力と一致する。
     #[test]
-    fn test_rect_column_multi() {
+    fn test_rect_column_preserves_bar_counts_across_multiple_layers() {
         let r = rect_column(vec![4, 2], vec![4]);
         assert_eq!(r.main_count(), 12);
         let pts = r.bar_positions(500.0, 500.0).unwrap();
@@ -883,16 +879,14 @@ mod tests {
         assert_eq!(r.validate(500.0, 500.0), Ok(()));
     }
 
-    /// 矩形柱: 交点本数が不足する段を拒否する。
     #[test]
-    fn test_rect_column_too_few() {
+    fn test_rect_column_rejects_layers_with_fewer_bars_than_intersections() {
         assert!(matches!(
             rect_column(vec![4, 2], vec![3]).validate(500.0, 500.0),
             Err(RebarGeometryError::TooFewIntersectionBars { axis: "Y", .. })
         ));
     }
 
-    /// 矩形柱: 片方だけ空は InvalidLayer。
     #[test]
     fn test_rect_column_one_side_empty() {
         assert!(matches!(
@@ -905,9 +899,8 @@ mod tests {
         ));
     }
 
-    /// 矩形柱: 寸法不足・中心越え・余剰本数が入りきらない配置を拒否する。
     #[test]
-    fn test_rect_column_errors() {
+    fn test_rect_column_rejects_layers_that_overlap_or_exceed_available_space() {
         assert!(matches!(
             rect_column(vec![3], vec![3]).validate(100.0, 500.0),
             Err(RebarGeometryError::LayerCollision)
@@ -934,24 +927,33 @@ mod tests {
         ));
     }
 
-    /// 円形柱: 円周上の等間隔配置と i=0 の +x 軸を確認する。
     #[test]
-    fn test_circle_positions() {
+    fn test_circle_bars_are_evenly_spaced_from_positive_x() {
         let r = circle(8);
         let pts = r.bar_positions(600.0).unwrap();
-        assert_eq!(pts.len(), 8);
-        // r = 300 - 40 - 10 - 11 = 239。
-        for p in &pts {
+        // 主筋中心の半径は300−40−10−11 mm。正八角形の対角方向の座標は半径の1/√2。
+        let diagonal_mm = 239.0 / std::f64::consts::SQRT_2;
+        let expected_mm = [
+            (239.0, 0.0),
+            (diagonal_mm, diagonal_mm),
+            (0.0, 239.0),
+            (-diagonal_mm, diagonal_mm),
+            (-239.0, 0.0),
+            (-diagonal_mm, -diagonal_mm),
+            (0.0, -239.0),
+            (diagonal_mm, -diagonal_mm),
+        ];
+        assert_eq!(pts.len(), expected_mm.len());
+        for (p, (x_mm, y_mm)) in pts.iter().zip(expected_mm) {
             assert!(((p.x * p.x + p.y * p.y).sqrt() - 239.0).abs() < 1e-9);
+            assert!((p.x - x_mm).abs() < 1e-9);
+            assert!((p.y - y_mm).abs() < 1e-9);
         }
-        assert!((pts[0].x - 239.0).abs() < 1e-9);
-        assert!(pts[0].y.abs() < 1e-9);
         assert_eq!(r.validate(600.0), Ok(()));
     }
 
-    /// 円形柱: r<=0 と弦長不足を拒否する。
     #[test]
-    fn test_circle_errors() {
+    fn test_circle_rejects_nonpositive_radius_and_short_chords() {
         assert!(matches!(
             circle(8).validate(100.0),
             Err(RebarGeometryError::OutOfBounds)
@@ -962,7 +964,6 @@ mod tests {
         ));
     }
 
-    /// 未入力の各型は validate が Ok、bar_positions が空。
     #[test]
     fn test_real_rebar_unset_positions() {
         let b = beam(vec![], vec![]);
@@ -981,7 +982,6 @@ mod tests {
         assert!(ci.bar_positions(600.0).unwrap().is_empty());
     }
 
-    /// 梁: 段別面積・総面積・重心・有効せい・Aw・pw。
     #[test]
     fn test_beam_section_properties() {
         let r = beam(vec![4, 2], vec![3, 2]);
@@ -1006,9 +1006,8 @@ mod tests {
         assert_eq!(r.pw(0.0), 0.0);
     }
 
-    /// 梁: 引張側を明示した tension / compression 諸元。
     #[test]
-    fn test_beam_bending_steel() {
+    fn test_beam_tension_face_selects_tension_and_compression_bars() {
         let r = beam(vec![4, 2], vec![3, 2]);
 
         let top = r.bending_steel(600.0, true);
@@ -1028,7 +1027,6 @@ mod tests {
         assert!((bottom.compression.area_mm2 - r.top_area()).abs() < 1e-9);
     }
 
-    /// 矩形柱: 交点を二重計上しない総面積と、X/Y 脚数別の Aw。
     #[test]
     fn test_rect_column_section_properties() {
         let hoop = || RectColumnHoop {
@@ -1046,7 +1044,6 @@ mod tests {
         };
         let a22 = one_bar_area(22.0);
         let a10 = one_bar_area(10.0);
-        // 2*3 + 2*3 - 4*1*1 = 8。
         assert!((r.total_main_area() - 8.0 * a22).abs() < 1e-9);
         assert!((r.aw_x_mm2() - 2.0 * a10).abs() < 1e-12);
         assert!((r.aw_y_mm2() - 3.0 * a10).abs() < 1e-12);
@@ -1058,11 +1055,9 @@ mod tests {
             cover: 40.0,
             hoop: hoop(),
         };
-        // 2*(4+2) + 2*4 - 4*2*1 = 12。
         assert!((multi.total_main_area() - 12.0 * a22).abs() < 1e-9);
     }
 
-    /// 矩形柱: 方向別主筋総面積は交点を控除しない `2・Σ` の値。
     #[test]
     fn test_rect_column_direction_areas() {
         let r = RcRectColumnRebar {
@@ -1082,7 +1077,6 @@ mod tests {
         assert!((r.y_direction_area_mm2() - 8.0 * bar_area_mm2).abs() < 1e-9);
     }
 
-    /// 矩形柱: 辺別の最外段 1 列のみを引張側鉄筋量として返す。
     #[test]
     fn test_rect_column_edge_steel() {
         let r = RcRectColumnRebar {
@@ -1128,7 +1122,6 @@ mod tests {
         );
     }
 
-    /// 円形柱: 等価正方形断面の辺長・引張側鉄筋量・有効せい。
     #[test]
     fn test_circle_equivalent_square() {
         let r = circle(8);
@@ -1143,18 +1136,16 @@ mod tests {
         assert_eq!(r.equivalent_square_side_mm(0.0), 0.0);
     }
 
-    /// 円形柱: 帯筋 1 組 2 本の Aw と、等価正方形の幅で算定する pw。
     #[test]
-    fn test_circle_hoop_aw_and_pw() {
+    fn test_circle_hoop_ratio_uses_two_legs_and_equivalent_square_width() {
         let r = circle(8);
-        let a10 = one_bar_area(10.0);
-        let side = r.equivalent_square_side_mm(600.0);
-        assert!((r.aw_mm2() - 2.0 * a10).abs() < 1e-12);
-        assert!((r.pw(side) - 2.0 * a10 / (side * 100.0)).abs() < 1e-15);
+        // 直径10 mmの帯筋2本、等価正方形の辺長300√π mm、間隔100 mm。
+        let side_mm = r.equivalent_square_side_mm(600.0);
+        assert!((r.aw_mm2() - 157.07963267948966).abs() < 1e-12);
+        assert!((r.pw(side_mm) - 0.002954089751509193).abs() < 1e-15);
         assert_eq!(r.pw(0.0), 0.0);
     }
 
-    /// 未入力の各型: 諸元 API が 0 または空を返す。
     #[test]
     fn test_real_rebar_unset_section_properties() {
         let b = beam(vec![], vec![]);

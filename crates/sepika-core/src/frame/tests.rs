@@ -62,8 +62,6 @@ fn auto_axis(name: &str, distance: f64, nodes: Vec<NodeId>) -> Axis {
     }
 }
 
-/// 通りの法線は、平行芯グループの幾何から厳密に決まる（離れを測る向き）。
-/// 通りに属する部材は、その通り上の節点だけで構成される要素になる。
 #[test]
 fn axis_frame_uses_exact_geometry_and_selects_in_plane_members() {
     let mut m = Model::default();
@@ -93,8 +91,6 @@ fn axis_frame_uses_exact_geometry_and_selects_in_plane_members() {
     assert_eq!(f.elem_count(), 3);
 }
 
-/// 所属節点リストにない中間節点があっても、座標が通り上にあれば拾う。
-/// リストだけで判定すると、分割された大梁が丸ごと落ちる。
 #[test]
 fn axis_frame_includes_split_girder_via_coordinates() {
     let mut m = Model::default();
@@ -116,8 +112,6 @@ fn axis_frame_includes_split_girder_via_coordinates() {
     assert!(f.node_on[mid.index()], "中間節点も通り上");
 }
 
-/// 芯ずれ（通りの位置と柱の芯が一致しない）した部材は、所属節点リストで拾う。
-/// 座標だけで判定すると落ちる。
 #[test]
 fn axis_frame_includes_offset_columns_via_node_list() {
     let mut m = Model::default();
@@ -135,8 +129,6 @@ fn axis_frame_includes_offset_columns_via_node_list() {
     assert!(f.elem_on[col.index()], "芯ずれした柱も通りに属する");
 }
 
-/// 平行芯以外（円弧芯など）のグループは幾何を持たないため、所属節点群へ
-/// 平面を当てはめて法線を求める。
 #[test]
 fn other_group_fits_plane_from_nodes() {
     let mut m = Model::default();
@@ -164,8 +156,6 @@ fn other_group_fits_plane_from_nodes() {
     assert_eq!(f.elem_count(), 2);
 }
 
-/// 階（伏図）は、その階の梁に加えて上端節点がその階に属する柱を含める。
-/// 柱を落とすと梁の支持位置が図から読めなくなる。
 #[test]
 fn story_frame_includes_columns_below() {
     let mut m = Model::default();
@@ -219,7 +209,6 @@ fn story_frame_includes_columns_below() {
     assert_eq!(f.elem_count(), 3);
 }
 
-/// 存在しない対象を指定した場合は `None`（通り芯の再生成で添字がずれた場合など）。
 #[test]
 fn missing_target_returns_none() {
     let m = Model::default();
@@ -227,8 +216,6 @@ fn missing_target_returns_none() {
     assert!(build_frame(&m, FrameTarget::Story(StoryId(0))).is_none());
 }
 
-/// 所属部材が 0 本の通りでも構面は作れる。
-/// 空であることは呼び出し側が [`Frame::elem_count`] で判断する。
 #[test]
 fn empty_axis_builds_frame_with_no_elements() {
     let mut m = Model::default();

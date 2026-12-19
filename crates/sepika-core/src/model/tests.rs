@@ -313,9 +313,6 @@ fn test_shear_modulus_uses_override_standard_steel_value_or_elastic_constants() 
     }
 }
 
-/// `concrete_class` を持たない入力は既定（Normal）で補完されること。
-/// 材料の区分 `category` は必須で、欠けている入力は読み込みエラーになる
-/// （区分を推測すると鋼材が黙って RC 扱いになりうるため、既定値を置かない）。
 #[test]
 fn test_material_serde_defaults_concrete_class() {
     let json = r#"{
@@ -354,7 +351,6 @@ fn test_material_serde_defaults_concrete_class() {
     );
 }
 
-/// 個別開口が非空なら面積和を優先し、空なら opening_area にフォールバックする。
 #[test]
 fn test_wall_attr_total_opening_area_prefers_openings() {
     let mut attr = WallAttr {
@@ -398,7 +394,6 @@ fn test_wall_attr_total_opening_area_prefers_openings() {
     assert_eq!(attr.total_opening_area(), 0.0);
 }
 
-/// 省略可能なフィールド(openings・slit)を欠く WallAttr が読み込めること。
 #[test]
 fn test_wall_attr_serde_optional_fields_default() {
     let json = r#"{"elem":3,"opening_area":1200.0}"#;
@@ -409,7 +404,6 @@ fn test_wall_attr_serde_optional_fields_default() {
     assert!(!attr.slit.any());
 }
 
-/// スリットは辺ごとに独立した設定を読み込む。
 #[test]
 fn test_wall_attr_slit_deserializes() {
     let json = r#"{"elem":3,"slit":{"column_face":[true,false],"beam_face":[false,true]}}"#;
@@ -420,7 +414,6 @@ fn test_wall_attr_slit_deserializes() {
     assert!(!attr.slit.both_beam_faces());
 }
 
-/// 三方スリット（柱際 2 辺＋下辺）と完全スリット（4 辺）を辺の組み合わせで表せる。
 #[test]
 fn test_slit_expresses_three_side_and_full() {
     let three_side = WallSlit {
@@ -468,8 +461,6 @@ fn element_input_defaults_absent_method_and_roundtrips_explicit_choices() {
     }
 }
 
-/// 長期系（固定・積載・積雪・種別未指定）は長期、地震用積載・風・地震は短期
-/// （令82条の応力解析。長期軸力無効化条件の適用範囲）。
 #[test]
 fn test_load_case_kind_is_long_term() {
     assert!(LoadCaseKind::Dead.is_long_term());
@@ -495,7 +486,6 @@ fn test_model_optional_fields_default_when_missing() {
     assert!(model.damper_defs.is_empty());
 }
 
-/// 支点ばねを省略した Node は、ばね支持なしとして読み込む。
 #[test]
 fn test_node_support_spring_default_missing_field() {
     let json = r#"{
@@ -509,7 +499,6 @@ fn test_node_support_spring_default_missing_field() {
     assert_eq!(node.support_spring, None);
 }
 
-/// relief_velocity・c2_ratio を省略したダンパーはリリーフなしとして読み込む。
 #[test]
 fn test_damper_props_relief_default_missing_field() {
     let json = r#"{
@@ -623,8 +612,6 @@ fn time_history_defaults_independently_for_steel_nm_end_springs() {
     }
 }
 
-/// 標準荷重ケース一式（DL・LL(架構用)・LL(地震用)・EX・EY）の構成と、
-/// `Model::with_default_load_cases` が validate を通ることを確認する。
 #[test]
 fn test_default_load_cases_and_model() {
     let cases = default_load_cases();
@@ -660,11 +647,8 @@ fn test_default_load_cases_and_model() {
     assert_eq!(model.combinations, default_combinations());
 }
 
-/// 標準荷重組合せ（`default_combinations`）の構成を確認する。
-/// 長期 DL+LL（DL+LL(架構用)）と短期地震 DL+LL±EX・DL+LL±EY の計5組合せ。
-/// 組合せ名は荷重ケースの直接的な名前（DL・LL・EX・EY）を用いる。
 #[test]
-fn test_default_combinations() {
+fn test_default_combinations_include_gravity_and_both_seismic_signs_per_axis() {
     let combos = default_combinations();
     let names: Vec<&str> = combos.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(
@@ -720,7 +704,6 @@ fn test_default_combinations() {
     assert_eq!(cases[4].name, EY_CASE_NAME);
 }
 
-/// 断面・材料の割当が必須なのは剛性を断面諸元から作る線材・面材のみ。
 #[test]
 fn test_requires_section_and_material_covers_line_and_area_elements() {
     for kind in [ElementKind::Beam, ElementKind::Brace, ElementKind::Wall] {
@@ -731,9 +714,6 @@ fn test_requires_section_and_material_covers_line_and_area_elements() {
     }
 }
 
-/// 仕口パネル・節点バネ・ダンパーは断面を持たないのが正常な状態であり、
-/// 未割当の検出対象にしてはならない（準備計算が自動生成する仕口パネル要素が
-/// そのまま「断面未割当」警告になっていた不具合の再発防止）。
 #[test]
 fn test_requires_section_and_material_excludes_property_driven_elements() {
     for kind in [
@@ -762,7 +742,6 @@ fn named_section(id: u32, name: &str, floor: Option<&str>) -> Section {
     }
 }
 
-/// 同一性キーは符号と階の組で、階が違えば別断面になる。
 #[test]
 fn test_section_key_pairs_name_and_floor() {
     let a = named_section(0, "C1", Some("1"));
@@ -774,14 +753,12 @@ fn test_section_key_pairs_name_and_floor() {
     assert_eq!(c.key(), ("C1", None));
 }
 
-/// 表示用ラベルは階を持つ断面だけ括弧で階を添える。
 #[test]
-fn test_section_display_name() {
+fn test_section_label_appends_story_only_when_present() {
     assert_eq!(named_section(0, "C1", Some("2")).display_name(), "C1 (2)");
     assert_eq!(named_section(0, "C1", None).display_name(), "C1");
 }
 
-/// `section_key_taken` は自分自身を除外できる（改名で自分と衝突しないため）。
 #[test]
 fn test_section_key_taken_skips_self() {
     let sections = vec![
@@ -829,8 +806,6 @@ fn make_story_model(zs: &[f64], levels: &[(&str, f64)]) -> Model {
     }
 }
 
-/// 階への帰属区間は「直下階のレベル超〜当該階のレベル以下」。
-/// 最下階（基部の床）だけは下端を含む点区間で、柱脚・基礎梁の節点が属する。
 #[test]
 fn test_story_spans_are_half_open_intervals_above_base() {
     let m = make_story_model(
@@ -859,10 +834,6 @@ fn test_story_spans_are_half_open_intervals_above_base() {
     assert_eq!(m.story_at(&spans, -100.0), None, "基部より下は属さない");
 }
 
-/// 不変条件がまだ成立していないモデル（基部の階を持たない旧形式のファイル）でも、
-/// 最下階の区間は基部から始まり、基部〜最下階の節点がどの階にも属さなくなることはない。
-///
-/// これがないと、階生成を通す前に伏図を開いた時点で最下階が空になる。
 #[test]
 fn test_lowest_span_starts_at_base_when_invariant_not_yet_established() {
     let m = make_story_model(&[0.0, 4000.0, 7500.0], &[("2F", 4000.0), ("3F", 7500.0)]);
@@ -881,8 +852,6 @@ fn test_lowest_span_starts_at_base_when_invariant_not_yet_established() {
     assert_eq!(m.node_stories()[0], Some(StoryId(0)));
 }
 
-/// 層は隣り合う階の間であり、層数は階数より 1 つ少ない。
-/// 名前は下端の階、重量・所属節点・階種別は上端の階から採る。
 #[test]
 fn test_layers_pair_adjacent_stories() {
     let mut m = make_story_model(
@@ -916,7 +885,6 @@ fn test_layers_pair_adjacent_stories() {
     assert_eq!(layers[1].weight, Some(800.0));
 }
 
-/// 中間高さの節点（柱の分割点）は階には属するが、剛床の床面には載らない。
 #[test]
 fn test_mid_height_node_belongs_to_story_but_not_to_diaphragm_level() {
     let m = make_story_model(&[0.0, 2000.0, 4000.0], &[("1F", 0.0), ("2F", 4000.0)]);
@@ -934,7 +902,6 @@ fn test_mid_height_node_belongs_to_story_but_not_to_diaphragm_level() {
     assert!(!m.on_diaphragm_level(StoryId(1), 4000.0 + DIAPHRAGM_LEVEL_TOL_MM * 2.0));
 }
 
-/// 段差床（同じ階に 2 つのレベル）は同一階に属し、剛床は 2 つに分かれる。
 #[test]
 fn test_split_level_floor_shares_story_with_two_diaphragms() {
     let mut m = make_story_model(&[0.0, 4000.0, 4500.0], &[("1F", 0.0), ("2F", 4500.0)]);
@@ -951,7 +918,6 @@ fn test_split_level_floor_shares_story_with_two_diaphragms() {
     assert!(!m.node_on_rigid_diaphragm(NodeId(0)));
 }
 
-/// 剛床を持たない階も成立する（階と剛床は別概念）。
 #[test]
 fn test_story_without_diaphragm_is_valid() {
     let m = make_story_model(&[0.0, 4000.0], &[("1F", 0.0), ("2F", 4000.0)]);
@@ -960,7 +926,6 @@ fn test_story_without_diaphragm_is_valid() {
     assert!(m.validate().is_ok());
 }
 
-/// `visit_story_ids` が階自身・節点の所属階・剛床拘束のすべてを走査する。
 #[test]
 fn test_visit_story_ids_covers_all_references() {
     let mut m = make_story_model(&[0.0, 4000.0], &[("1F", 4000.0)]);
@@ -979,8 +944,6 @@ fn test_visit_story_ids_covers_all_references() {
     assert_eq!(m.diaphragms_of(StoryId(10)).count(), 1);
 }
 
-/// 階が標高の昇順に並んでいないモデルは検証で弾く。階への帰属区間は直下階の
-/// レベルで決まるため、並びが崩れると節点が無言で別の階へ入る。
 #[test]
 fn test_validate_rejects_stories_out_of_elevation_order() {
     let mut m = make_story_model(&[0.0, 4000.0, 7500.0], &[("1F", 4000.0), ("2F", 7500.0)]);
@@ -992,7 +955,6 @@ fn test_validate_rejects_stories_out_of_elevation_order() {
     assert!(msg.contains("FL 間高さ"), "{msg}");
 }
 
-/// 同じ境界を持つ床領域が 2 つあると弾く（1 閉領域 1 領域の不変条件。D1）。
 #[test]
 fn test_validate_duplicate_floor_region_boundary() {
     let mut model = Model::default();
@@ -1020,7 +982,6 @@ fn test_validate_duplicate_floor_region_boundary() {
     );
 }
 
-/// 同じ境界を持つ床板割当領域が 2 つあると弾く（1 閉領域 1 床板の不変条件）。
 #[test]
 fn test_validate_duplicate_floor_assignment_region_boundary() {
     use crate::model::Slab;
@@ -1062,8 +1023,6 @@ fn test_validate_duplicate_floor_assignment_region_boundary() {
     );
 }
 
-/// 同じ境界の割当領域が「版なし」でも、囲まれた床板の追加はその領域を再利用し、
-/// 境界が重複する新しい領域を作らない。
 #[test]
 fn test_add_enclosed_slab_reuses_no_plate_region() {
     use crate::model::{PlateAssignment, SlabPlate};
@@ -1141,7 +1100,6 @@ fn test_validate_enclosed_wall_plate_requires_assignment_region() {
     );
 }
 
-/// 同じ境界を持つ柱・梁が囲む壁版が 2 つあると弾く（1 閉領域 1 壁版の不変条件）。
 #[test]
 fn test_validate_duplicate_enclosed_wall_plate_boundary() {
     use crate::model::WallPlate;
@@ -1177,8 +1135,6 @@ fn test_validate_duplicate_enclosed_wall_plate_boundary() {
     );
 }
 
-/// 壁領域は「配列添字と一致」かつ「同じ境界を持つものが 2 つあってはならない」
-/// （D1。床領域と同じ規約）。
 #[test]
 fn test_validate_duplicate_wall_region_boundary() {
     use crate::model::WallRegion;
@@ -1205,7 +1161,6 @@ fn test_validate_duplicate_wall_region_boundary() {
     );
 }
 
-/// 壁版は複数の壁領域から共有されてはならない（床板と同じ規約）。
 #[test]
 fn test_validate_wall_plate_shared_by_two_wall_regions() {
     use crate::model::{WallPlate, WallRegion};
@@ -1250,7 +1205,6 @@ fn test_validate_wall_plate_shared_by_two_wall_regions() {
     );
 }
 
-/// 取り込み用の二次部材の自由端推定: 大梁に載る片持ち小梁の自由端だけが Free になる。
 #[test]
 fn infer_free_end_for_cantilever_beam() {
     let mut model = two_node_model(&[
@@ -1277,8 +1231,6 @@ fn infer_free_end_for_cantilever_beam() {
     assert!(model.unassigned_beams[0].is_cantilever());
 }
 
-/// 先端リブは片持ち小梁の自由端に載る。リブの端は Supported のまま、
-/// 片持ちの先端が Free になる。
 #[test]
 fn infer_free_end_for_tip_rib_on_cantilevers() {
     let mut model = two_node_model(&[
@@ -1362,7 +1314,6 @@ fn push_secondary_beam(model: &mut Model, nodes: [u32; 2], name: &str) {
     });
 }
 
-/// 材軸が連続する小梁（分割された小梁）の継ぎ目は自由端にしない。
 #[test]
 fn infer_does_not_free_collinear_spliced_beams() {
     let mut model = two_node_model(&[
@@ -1388,7 +1339,6 @@ fn infer_does_not_free_collinear_spliced_beams() {
     }
 }
 
-/// 材軸許容内の座標誤差がある継ぎ目は連続とみなし、自由端にしない。
 #[test]
 fn infer_treats_small_offset_splice_as_continuous() {
     let mut model = two_node_model(&[
@@ -1411,7 +1361,6 @@ fn infer_treats_small_offset_splice_as_continuous() {
     );
 }
 
-/// 斜交する先端リブは材軸が連続とみなさず、片持ち小梁の先端を自由端に推定する。
 #[test]
 fn infer_frees_cantilever_tip_with_oblique_rib() {
     let mut model = two_node_model(&[
@@ -1443,7 +1392,6 @@ fn infer_frees_cantilever_tip_with_oblique_rib() {
     assert!(by_name("RIB").is_detached());
 }
 
-/// どの部材にも載らない小梁（浮き）は自由端にしない（両端自由を作らない）。
 #[test]
 fn infer_does_not_free_floating_beam() {
     let mut model = two_node_model(&[[0.0, 0.0, 0.0], [3000.0, 0.0, 0.0]]);
@@ -1458,7 +1406,6 @@ fn infer_does_not_free_floating_beam() {
     assert!(model.unassigned_beams[0].is_detached());
 }
 
-/// 片持ちの間柱（基端が大梁、上端が自由）も自由端として推定する。
 #[test]
 fn infer_free_end_for_cantilever_post() {
     let mut model = two_node_model(&[[0.0, 0.0, 0.0], [6000.0, 0.0, 0.0], [0.0, 0.0, 3000.0]]);

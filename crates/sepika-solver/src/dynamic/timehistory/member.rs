@@ -172,7 +172,6 @@ mod tests {
         assert!((axial_relative_disp(p_i, p_j, d, d)).abs() < 1e-9);
     }
 
-    /// j 端だけ材軸方向(X)へ 2mm 動けば δ=+2mm（引張伸び）。
     #[test]
     fn axial_relative_disp_elongation_positive() {
         let p_i = [0.0, 0.0, 0.0];
@@ -183,7 +182,6 @@ mod tests {
         assert!((delta - 2.0).abs() < 1e-9);
     }
 
-    /// 材軸に直交する変位は軸方向相対変位に寄与しない。
     #[test]
     fn axial_relative_disp_transverse_disp_ignored() {
         let p_i = [0.0, 0.0, 0.0];
@@ -193,7 +191,6 @@ mod tests {
         assert!(axial_relative_disp(p_i, p_j, d_i, d_j).abs() < 1e-9);
     }
 
-    /// ゼロ長部材は 0 を返す（材軸が定まらない防御的ケース）。
     #[test]
     fn axial_relative_disp_zero_length_returns_zero() {
         let p = [1.0, 2.0, 3.0];
@@ -201,9 +198,6 @@ mod tests {
         assert_eq!(axial_relative_disp(p, p, [0.0; 6], d), 0.0);
     }
 
-    // ref_vector=[0,1,0]のX軸材ではey=全体Y・ez=全体Zとなり、回転成分の手計算をそのまま比較できる。
-
-    /// 剛体並進（弦回転も端部回転もゼロ）なら材端回転もゼロ。
     #[test]
     fn beam_end_rotations_rigid_translation_is_zero() {
         let p_i = [0.0, 0.0, 0.0];
@@ -216,15 +210,10 @@ mod tests {
         assert!(rz_j.abs() < 1e-9);
     }
 
-    /// 弦回転どおりに材端が回転していれば（弦に沿った素直な傾き、曲げなし）、
-    /// 弦成分が打ち消し合い材端回転（たわみ角）はゼロになる。
     #[test]
     fn beam_end_rotations_matching_chord_cancels() {
         let p_i = [0.0, 0.0, 0.0];
         let p_j = [1000.0, 0.0, 0.0];
-        // j 端を Y 方向へ 10mm 変位（弦回転 = 10/1000 = 0.01 rad、Z軸=ez まわり）。
-        // 両端の節点回転（Z軸まわり）も同じ弦回転角にしておくと、曲率ゼロの
-        // 剛体的な傾きになり、たわみ角は両端とも 0 になるはず。
         let chord = 10.0 / 1000.0;
         let d_i = [0.0, 0.0, 0.0, 0.0, 0.0, chord];
         let d_j = [0.0, 10.0, 0.0, 0.0, 0.0, chord];
@@ -233,7 +222,6 @@ mod tests {
         assert!(rz_j.abs() < 1e-9, "rz_j={rz_j}");
     }
 
-    /// 弦は動かず材端だけ回転していれば、その回転がそのままたわみ角になる。
     #[test]
     fn beam_end_rotations_pure_end_rotation() {
         let p_i = [0.0, 0.0, 0.0];

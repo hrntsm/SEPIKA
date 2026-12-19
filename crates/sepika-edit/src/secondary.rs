@@ -1589,9 +1589,6 @@ mod tests {
         );
     }
 
-    /// 大梁（主架構要素）の削除で割当領域の境界が変わり、そこだけに載っていた
-    /// 囲まれた床板が孤児化しても、削除から戻せるまで（`DeleteMember` 直後に
-    /// `Model::validate` が通る）を固定する。孤児版を残すと validate が必ず落ちる。
     #[test]
     fn 大梁削除で孤児化した床板は取り除かれvalidateが通る() {
         let mut model = square_model();

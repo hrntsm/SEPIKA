@@ -312,8 +312,7 @@ fn build_spatial(
             ))
         })?;
         let com = dm.center_xy_mm;
-        // 質量 0・J 0 以下はそれぞれ `layer_mass`・`layer_inertia` が弾く。
-        // 質量を先に判定し、J も 0 になる質量 0 の階を J の誤診断にしない。
+        // 質量がゼロの階では回転慣性もゼロになり、先に回転慣性を調べると原因を取り違える。
         let mass = layer_mass(layer)?;
         let j = layer_inertia(layer)?;
         let invalid = |reason| JobError::InvalidInput(format!("階 {}: {reason}", layer.name));
@@ -791,8 +790,6 @@ mod tests {
         }
     }
 
-    /// 線形 2D でも質量が非有限（`NaN`）ならエラーになること
-    /// （`NaN <= 0.0` は false のため、`is_finite` の検証が要る）。
     #[test]
     fn planar_linear_rejects_non_finite_mass() {
         let mut model = two_story_column_model();
@@ -812,7 +809,6 @@ mod tests {
         assert!(err.to_string().contains("質量が 0 以下"), "{err}");
     }
 
-    /// 3次元（非線形）でも動的質量が未算定（`None`）なら未算定エラーで止まること。
     #[test]
     fn spatial_nonlinear_requires_dynamic_mass() {
         let mut model = two_story_column_model();

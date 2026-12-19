@@ -1411,21 +1411,18 @@ mod tests {
         }
     }
 
-    /// 強軸(Mz)成分の絶対値が大きければ強軸を採用する。
     #[test]
     fn dominant_bend_axis_z_picks_larger_axis() {
         let s = step(50.0, -10.0, 5.0, 5.0, 0.0);
         assert!(s.bend_axis_z(AnalysisHingeModel::Fiber));
     }
 
-    /// 弱軸(My)成分の絶対値が大きければ弱軸を採用する。
     #[test]
     fn dominant_bend_axis_z_picks_weak_axis_when_larger() {
         let s = step(5.0, 5.0, 50.0, -10.0, 0.0);
         assert!(!s.bend_axis_z(AnalysisHingeModel::Fiber));
     }
 
-    /// 同値なら強軸を採用する（`>=` 判定）。
     #[test]
     fn dominant_bend_axis_z_ties_favor_strong_axis() {
         let s = step(10.0, 0.0, 10.0, 0.0, 0.0);
@@ -1448,7 +1445,6 @@ mod tests {
         }
     }
 
-    /// 強軸採用時は rz/mz を絶対値化して抽出する。
     #[test]
     fn m_theta_series_extracts_strong_axis_abs_values() {
         let records = vec![step(100.0, -50.0, 1.0, 1.0, 0.0)];
@@ -1460,8 +1456,6 @@ mod tests {
         assert_pts_near(&j_pts, &[[0.02, 50.0]]);
     }
 
-    /// 材端集中ばね（`use_spring_rot=true`）では、弦からの材端回転ではなく
-    /// 端ばね変形を横軸に使う。
     #[test]
     fn m_theta_series_uses_spring_rotation_for_concentrated_spring() {
         let mut records = vec![step(100.0, -50.0, 1.0, 1.0, 0.0)];
@@ -1474,14 +1468,12 @@ mod tests {
         assert_pts_near(&j_pts, &[[0.02, 50.0]]);
     }
 
-    /// M-θ 説明文は材端集中ばねとファイバー系の横軸の基準に合わせる。
     #[test]
     fn m_theta_axis_label_matches_axis() {
         assert!(m_theta_axis_label(AnalysisHingeModel::ConcentratedSpring).contains("端ばね変形"));
         assert!(m_theta_axis_label(AnalysisHingeModel::Fiber).contains("弦からの回転"));
     }
 
-    /// 弱軸採用時は ry/my を抽出する。
     #[test]
     fn m_theta_series_extracts_weak_axis_when_selected() {
         let mut records = vec![step(0.0, 0.0, 30.0, -20.0, 0.0)];
@@ -1492,7 +1484,6 @@ mod tests {
         assert_pts_near(&j_pts, &[[0.006, 20.0]]);
     }
 
-    /// 空入力は空の点列を返す。
     #[test]
     fn m_theta_series_empty_input() {
         let (i_pts, j_pts) = m_theta_series(&[], true, false);
@@ -1500,19 +1491,16 @@ mod tests {
         assert!(j_pts.is_empty());
     }
 
-    /// 強軸採用時、i端・j端のうち絶対値が大きい方の符号付き Mz を採用する。
     #[test]
     fn n_m_response_path_picks_larger_end_signed() {
         let records = vec![step(-80.0, 30.0, 0.0, 0.0, 1000.0)];
         let path = n_m_response_path(&records, true);
         assert_eq!(path.len(), 2);
         assert_eq!(path[0], [0.0, 0.0]);
-        // -80 N·mm -> kN·m、n=1000N -> 1kN。原点の次（[1]）が実データ点。
         assert!((path[1][0] - moment_kn_m(-80.0)).abs() < 1e-12);
         assert!((path[1][1] - 1.0).abs() < 1e-9);
     }
 
-    /// 弱軸採用時は my_i/my_j を対象にする。
     #[test]
     fn n_m_response_path_uses_weak_axis_when_selected() {
         let records = vec![step(0.0, 0.0, 40.0, -90.0, 0.0)];
@@ -1520,15 +1508,12 @@ mod tests {
         assert!((path[1][0] - moment_kn_m(-90.0)).abs() < 1e-12);
     }
 
-    /// 空入力でも原点 1 点だけは返る。
     #[test]
     fn n_m_response_path_empty_input_returns_origin_only() {
         let path = n_m_response_path(&[], true);
         assert_eq!(path, vec![[0.0, 0.0]]);
     }
 
-    /// 引張（負の軸力）は N-M 応答経路で N=0 に張り付かず、2D は圧縮正の負値、
-    /// 3D は引張正の正値として描かれる。
     #[test]
     fn n_m_response_path_keeps_tension_signed() {
         let records = vec![step(-80.0, 30.0, 0.0, 0.0, -1000.0)];
@@ -1538,11 +1523,8 @@ mod tests {
         assert!(path_3d[1][2] > 0.0, "3D は引張正へ符号反転する");
     }
 
-    /// 先頭に原点 [0,0,0] が前置され、各ステップは合成曲げの大きい方の端を採用する。
-    /// N は member_history の圧縮正から引張正（曲面の規約）へ符号反転する。
     #[test]
     fn n_my_mz_response_path_3d_prepends_origin_and_picks_larger_end() {
-        // i端の合成曲げ = sqrt(50^2+0^2)=50、j端 = sqrt(0^2+80^2)=80 → j端を採用。
         let records = vec![step(0.0, 0.0, 50.0, 80.0, 1000.0)];
         let path = n_my_mz_response_path_3d(&records);
         assert_eq!(path.len(), 2);
@@ -1551,33 +1533,27 @@ mod tests {
         assert!((path[1][2] - (-1000.0)).abs() < 1e-9);
     }
 
-    /// 弱軸(My)は β=0（j=0）・β=π（j=n_beta/2）を採用する。
     #[test]
     fn mn_beta_columns_weak_axis() {
         assert_eq!(mn_beta_columns(48, false), (0, 24));
     }
 
-    /// 強軸(Mz)は β=π/2（j=n_beta/4）・β=3π/2（j=3n_beta/4）を採用する。
     #[test]
     fn mn_beta_columns_strong_axis() {
         assert_eq!(mn_beta_columns(48, true), (12, 36));
     }
 
-    /// 弱軸(My)は grid[i][j][1]を抽出し、N の符号を反転（引張正→圧縮正）する。
     #[test]
     fn extract_mn_meridian_weak_axis_flips_n_sign() {
-        // grid[i][beta_col] = [N, My, Mz]（引張正の N 規約）。
         let grid = vec![vec![[1.0e6, 2.0e6, 0.0]], vec![[-3.0e6, 4.0e6, 0.0]]];
         let pts = extract_mn_meridian(&grid, 0, false);
         assert_eq!(pts.len(), 2);
-        // M[kN·m] = My/1e6, N[kN] = -N/1e3（圧縮正へ変換）。
         assert!((pts[0][0] - 2.0).abs() < 1e-9);
         assert!((pts[0][1] - (-1.0e3)).abs() < 1e-6);
         assert!((pts[1][0] - 4.0).abs() < 1e-9);
         assert!((pts[1][1] - 3.0e3).abs() < 1e-6);
     }
 
-    /// 強軸(Mz)は grid[i][j][2] を抽出する。
     #[test]
     fn extract_mn_meridian_strong_axis_uses_mz() {
         let grid = vec![vec![[0.0, 100.0, 200.0]]];
@@ -1586,7 +1562,6 @@ mod tests {
         assert!((pts[0][0] - moment_kn_m(200.0)).abs() < 1e-12);
     }
 
-    /// 列が範囲外の行は無視する（`row.get` が `None` を返す行はスキップ）。
     #[test]
     fn extract_mn_meridian_skips_out_of_range_rows() {
         let grid = vec![vec![[0.0, 1.0, 2.0]], vec![]];
@@ -1598,7 +1573,6 @@ mod tests {
         FiberSectionState { xi, fibers: vec![] }
     }
 
-    /// i端は最小 xi、j端は最大 xi の断面を選ぶ。
     #[test]
     fn pick_fiber_section_picks_min_and_max_xi() {
         let sections = vec![fiber_section(0.2), fiber_section(-0.9), fiber_section(0.9)];
@@ -1608,7 +1582,6 @@ mod tests {
         assert!((picked.xi - 0.9).abs() < 1e-9);
     }
 
-    /// 空入力は `None`。
     #[test]
     fn pick_fiber_section_empty_input() {
         assert!(pick_fiber_section(&[], false).is_none());
@@ -1663,10 +1636,6 @@ mod tests {
         (min, max)
     }
 
-    /// SteelBox のファイバー（`sepika_section::mn_surface::plastic_fibers` に
-    /// `build_gauss_fibers` と同じ 90°回転を適用したもの＝要素座標系）は、
-    /// すべて外形線のバウンディングボックス内に収まり、かつ内側輪郭（中空部）の
-    /// 内側には 1 本も存在しない（配置ミス＝中実配置であればこの条件が崩れる）。
     #[test]
     fn fiber_frame_outline_steel_box_fibers_lie_between_outer_and_inner() {
         let sec = steel_box_section();
@@ -1707,11 +1676,6 @@ mod tests {
         }
     }
 
-    /// 溝形鋼（SteelChannel、非対称断面）でも、外形線をファイバー座標系へ変換
-    /// する際に断面積重心補正が輪郭側へ正しく効いており、ファイバー群
-    /// （`plastic_fibers` に要素側と同じ 90°回転を適用したもの）が
-    /// 外形線のバウンディングボックス内に収まる（ウェブ位置がずれて外形線と
-    /// ファイバー群の左右が逆転する等の座標系不整合がない）ことを確認する。
     #[test]
     fn fiber_frame_outline_asymmetric_channel_aligns_with_fibers() {
         let sec = Section {
@@ -1755,7 +1719,7 @@ mod tests {
         assert!(!raw.is_empty());
         let rotated: Vec<[f64; 2]> = raw.iter().map(|f| [f.z, -f.y]).collect();
 
-        // 目標寸法は最大寸法/40=200/40=約5 mm。格子中心による離散化のため、断面外形線との厳密一致は求められない。
+        // 格子中心と断面外形線の間には最大で格子幅（約5 mm）のずれがある。
         const MARGIN: f64 = 6.0;
         for [y, z] in &rotated {
             assert!(
@@ -1893,7 +1857,6 @@ mod tests {
         hinge_view_key(model, elem, step, &Staleness::default())
     }
 
-    /// 選択ステップが変わればキーが変わる（集中ばねの骨格・N-M 線に使う軸力が変わる）。
     #[test]
     fn hinge_view_key_changes_with_step() {
         let model = key_test_model();
@@ -1901,8 +1864,6 @@ mod tests {
         assert_ne!(key_of(&model, &elem, 0), key_of(&model, &elem, 1));
     }
 
-    /// ファイバーのビューは選択ステップの軸力に依存しないため、
-    /// ステップが変わってもキーは変わらない（重い曲面を再生成しない）。
     #[test]
     fn hinge_view_key_ignores_step_for_non_concentrated() {
         let model = key_test_model();
@@ -1910,9 +1871,6 @@ mod tests {
         assert_eq!(key_of(&model, &fiber, 0), key_of(&model, &fiber, 1));
     }
 
-    /// 材端集中ばねは N-M 相関非対応の履歴則でも選択ステップの軸力が骨格に
-    /// 影響しうる（解析側は降伏モーメント不定・初期回転剛性ゼロで N-M 相関を
-    /// 適用するため）。ステップが変わればキーも変わる。
     #[test]
     fn hinge_view_key_uses_step_for_history_rule_concentrated_spring() {
         let mut model = key_test_model();
@@ -1926,9 +1884,6 @@ mod tests {
         assert_ne!(k0, key_of(&model, &elem, 1));
     }
 
-    /// 解析側は降伏モーメント不定・初期回転剛性ゼロの場合は履歴則でも N-M 相関を
-    /// 適用する。この縮退ケースでも選択ステップの軸力が骨格に影響するため、
-    /// キーが step を常に含むことを実ビューの `mn_linear` の有無と併せて固定する。
     #[test]
     fn hinge_view_key_uses_step_for_degenerate_concentrated_spring_with_history_rule() {
         let mut model = key_test_model();
@@ -1954,8 +1909,6 @@ mod tests {
         assert_ne!(k0, key_of(&model, &elem, 1));
     }
 
-    /// 要素の両端節点座標・局所軸基準ベクトルが変わればキーが変わる
-    /// （幾何由来の解決レジーム変化＝剛床所属や壁側柱判定の変化を検出する）。
     #[test]
     fn hinge_view_key_changes_with_element_geometry() {
         let model = key_test_model();
@@ -1975,8 +1928,6 @@ mod tests {
         );
     }
 
-    /// 同一ステップ数で再解析した場合（`last_run` のみ更新）もキーが変わる。
-    /// また `results_stale` の変化も世代としてキーに含まれる。
     #[test]
     fn hinge_view_key_changes_with_result_generation_same_step_count() {
         use std::time::Duration;
@@ -1997,7 +1948,6 @@ mod tests {
         assert_ne!(k1, k2, "results_stale も世代に含める");
     }
 
-    /// 断面・材料・履歴則の編集でキーが変わる。
     #[test]
     fn hinge_view_key_changes_with_section_material_and_hysteresis() {
         let mut model = key_test_model();
@@ -2151,8 +2101,6 @@ mod tests {
         (model, column)
     }
 
-    /// 壁側柱のキーは、生モデルではなく壁展開モデルを参照したときに変わる。
-    /// 壁法線回転の解放条件はフォースレジームとは独立してキーへ反映される。
     #[test]
     fn hinge_view_key_changes_with_wall_side_column_toggle() {
         let (model, column) = wall_side_column_view_model();
@@ -2188,8 +2136,6 @@ mod tests {
         assert_eq!(raw_key, removed_key, "壁を戻せば元のキーと一致する");
     }
 
-    /// 壁側柱の解析モデル解決は、生モデルではなく壁展開モデルを参照する。
-    /// 展開モデルの側柱も軸・面外の材料履歴を保持し、ファイバービューを返す。
     #[test]
     fn hinge_view_resolves_wall_side_column_with_expanded_model() {
         let (model, column) = wall_side_column_view_model();
@@ -2308,8 +2254,6 @@ mod tests {
         }
     }
 
-    /// ファイバーの N-M 曲面は剛域・塑性化域長・履歴則に依存しないため、
-    /// これらを編集してもキーは変わらない（重い曲面を再生成しない）。
     #[test]
     fn hinge_view_key_ignores_non_display_fields_for_fiber() {
         let model = key_test_model_rc();
@@ -2353,8 +2297,6 @@ mod tests {
         );
     }
 
-    /// 材端集中ばねでは剛域・履歴則が表示骨格に効くためキーに含め、
-    /// 塑性化域長は効かないため含めない。
     #[test]
     fn hinge_view_key_includes_concentrated_display_fields_only() {
         let model = key_test_model();
@@ -2390,10 +2332,6 @@ mod tests {
         assert_ne!(key_of(&model, &fiber, 0), key_of(&model, &spring, 0));
     }
 
-    /// 引張（圧縮正で負値）でも集中ばねの N-M 線形相関の降伏モーメントが
-    /// 低減される（`build_hinge_view` は `moment_limit` の絶対値を用いる）。
-    /// 解析側の軸力（引張正）と `MemberStepState.n`（圧縮正・引張負）で
-    /// 符号規約は異なるが、絶対値を使うため表示骨格は解析と一致する。
     #[test]
     fn concentrated_backbone_reduces_under_tension() {
         let model = key_test_model();
@@ -2431,7 +2369,6 @@ mod tests {
         );
     }
 
-    /// 履歴材料（use_nm=false）の集中ばねは `mn_linear` が `None` で、N-M 図を出さない。
     #[test]
     fn concentrated_history_rule_has_no_mn_linear_and_no_nm_plot() {
         let mut model = key_test_model();
@@ -2452,8 +2389,6 @@ mod tests {
         assert_eq!(mn_display(&view), MnDisplay::None);
     }
 
-    /// 集中ばねは弱軸(My)支配の応答でも強軸(Mz)表示に固定し、ファイバー系は
-    /// 支配軸（`dominant_bend_axis_z`）に従う。
     #[test]
     fn effective_bend_dir_z_forces_strong_axis_for_concentrated_spring() {
         let model = key_test_model();
@@ -2745,9 +2680,6 @@ mod tests {
         }
     }
 
-    /// 表示方向を切り替えるとキャッシュを破棄する。集中ばねの M-θ 骨格は表示中の
-    /// 方向の `records` から選んだステップの軸力で作られるため、方向切替後に
-    /// 古い軸力の骨格を再利用してはならない。
     #[test]
     fn set_pushover_view_dir_clears_hinge_view_cache() {
         use sepika_solver::statics::analysis::SeismicDir;
@@ -2779,7 +2711,6 @@ mod tests {
         );
     }
 
-    /// 要素種別に応じて `AnalysisHingeModel` と表示する N-M 図が対応する。
     #[test]
     fn mn_display_matches_element_model_kind() {
         let basis = StrengthBasis::MaterialStrength;

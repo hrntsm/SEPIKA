@@ -1,9 +1,5 @@
-//! UI-3: 断面作成UI（パラメトリック SectionShape）。
-//!
-//! モデルタブの ModelsTab::Sections で表示される下部パネル。
-//! 鋼 H / 箱 / L / C / T / 丸、RC 矩形 / 丸 の寸法を入力すると
-//! `SectionShape::to_section` を呼んで `Section` を `model.sections`
-//! に新規追加する。インスペクタ内寸法プレビューは後続 UI-4 で統合。
+//! モデルタブの断面作成画面。
+//! 鋼 H / 箱 / L / C / T / 丸、RC 矩形 / 丸の寸法を指定してモデルに断面を追加する。
 
 use crate::app::App;
 use sepika_core::ids::SectionId;
@@ -1905,8 +1901,6 @@ mod tests {
         }
     }
 
-    /// 角形鋼管の角部外半径 r は draft.r から SectionShape::SteelBox.corner_r
-    /// へそのまま配線される（未入力時は未知）。
     #[test]
     fn test_build_shape_steel_box_wires_corner_r() {
         let d = SectionEditorDraft {
@@ -2124,9 +2118,6 @@ mod tests {
         }
     }
 
-    /// 「選択断面へ適用」ボタンが発行する `EditSectionShape` を undo.run 経由で
-    /// 適用すると断面性能（A 等）が再算定され、undo で元の断面形状に戻ることを確認する。
-    /// GUI（egui）非依存で、draft→shape 構築 (`build_shape`) と undo スタックのみで検証する。
     #[test]
     fn test_edit_section_shape_via_undo_recomputes_and_reverts() {
         use sepika_core::model::Model;

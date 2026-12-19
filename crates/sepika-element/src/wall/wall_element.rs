@@ -1285,7 +1285,6 @@ impl ElementBehavior for WallElement {
         for i in 0..24.min(du.data.len()) {
             self.trial_disp[i] += du.data[i];
         }
-        // 側柱の試行内力が揃ってから、同じ変位で復元力を解く。
         if self.coupled_shear.is_some() {
             return Ok(());
         }
@@ -2224,7 +2223,6 @@ mod tests {
         }
     }
 
-    /// 側柱があるとせん断断面に算入され、I 形の形状係数 κ が用いられる。
     #[test]
     fn test_wall_element_side_columns_increase_shear_area() {
         let (mut model, data) = make_wall_model();
@@ -2311,14 +2309,6 @@ mod tests {
         assert!(WallElement::try_new(&data, &model).is_none());
     }
 
-    /// トライアル追従の回帰テスト: update_state(du, commit=false) が internal_force に
-    /// 反映され（内力 = K24·u と厳密に一致）、commit / revert / snapshot / restore が
-    /// beam/behavior.rs と同じ規律で機能すること。
-    ///
-    /// 本テストの K·u 比較は「internal_force と tangent_stiffness が将来ズレない」
-    /// ことの回帰ガードであり、K24 の値そのものの正しさは独立の解析解と照合する
-    /// `test_wall_element_inplane_shear_matches_column`（12EI/((1+φ)h³)）が担保する
-    /// （両者を合わせて非循環な検証となる）。
     #[test]
     fn test_wall_element_trial_displacement_tracking() {
         use crate::behavior::{Ctx, ElementBehavior, LocalVec};
@@ -2412,8 +2402,6 @@ mod geometry_tests {
         (model, data)
     }
 
-    /// 台形壁（下辺 4000・上辺 2000）の壁長は上下辺の平均 3000 になる。
-    /// 下辺だけ／上辺だけを採ると 4000／2000 となり代表長さにならない。
     #[test]
     fn test_wall_length_is_average_of_top_and_bottom_for_trapezoid() {
         let coords = [
@@ -2434,9 +2422,6 @@ mod geometry_tests {
         assert!((g.h - 3000.0).abs() < 1e-6, "{}", g.h);
     }
 
-    /// 節点の並び順に依存しない（z でソートして下辺・上辺を決める）。
-    /// 並び順を変えても壁長・高さは不変であること。特に「先頭 2 節点が鉛直辺」に
-    /// なる並びでも壁高さを壁長として拾わないこと。
     #[test]
     fn test_wall_geometry_pairs_shifted_top_in_bottom_axis_order() {
         let coords = [
@@ -2533,8 +2518,6 @@ mod shear_yield_tests {
         }
     }
 
-    /// 対応グレード（SD295）でも fy 未設定なら Qu は算定不能（0）・入力不備とし、
-    /// fy を設定すれば算定できる。
     #[test]
     fn test_wall_qu_requires_fy_for_supported_grade() {
         let (mut model, data) = wall_model();
@@ -2575,8 +2558,6 @@ mod shear_yield_tests {
         );
     }
 
-    /// 非線形経路（プッシュオーバー）では耐震壁の面内水平力が終局せん断強度 Qu で
-    /// 頭打ちになる。
     #[test]
     fn test_wall_shear_yields_at_ultimate_strength() {
         let (model, data) = wall_model();
@@ -2620,10 +2601,6 @@ mod shear_yield_tests {
         );
     }
 
-    /// 面内せん断ばねの既定履歴（最大点指向型）: 除荷・再載荷が最大経験点を指向
-    /// する割線となり、除荷しても変形が完全には戻らず（残留変形）、再載荷の
-    /// 中間点では Qu より明確に小さい力（ピンチング）、最大経験変位まで戻すと
-    /// Qu へ復帰する。
     #[test]
     fn test_wall_shear_hysteresis_is_max_point_oriented() {
         let (model, data) = wall_model();
@@ -2693,7 +2670,6 @@ mod shear_yield_tests {
         );
     }
 
-    /// 弾性経路（許容応力度計算）では降伏しない（線形）。
     #[test]
     fn test_wall_stays_elastic_in_linear_path() {
         let (model, data) = wall_model();
@@ -3019,7 +2995,6 @@ mod capacity_issue_tests {
         assert_eq!(qu, [reversed[1], reversed[0]]);
     }
 
-    /// 側柱があり主筋も設定されていれば不備なし・Qu が算定できる。
     #[test]
     fn test_no_issue_when_side_column_rebar_available() {
         let (model, wall) = model_with(Some(rc_col(true)), 0.0025);
@@ -3034,7 +3009,6 @@ mod capacity_issue_tests {
         assert!(fixture_capacity(&wall, &model).unwrap() > 0.0);
     }
 
-    /// 側柱はあるのに主筋が取得できない＝断面設定の不備。壁筋比で代替せずエラーとする。
     #[test]
     fn test_issue_when_side_column_has_no_main_rebar() {
         let (model, wall) = model_with(Some(rc_col(false)), 0.0025);
@@ -3064,7 +3038,6 @@ mod capacity_issue_tests {
             .contains("両側柱"));
     }
 
-    /// 側柱も壁筋比もなければ pte を算定できないため不備とする。
     #[test]
     fn test_issue_when_no_side_column_and_no_wall_rebar() {
         let (model, wall) = model_with(None, 0.0);
@@ -3093,7 +3066,6 @@ mod capacity_issue_tests {
         }
     }
 
-    /// 断面に材料が割り当てられていない壁も不備とする（Fc を参照できない）。
     #[test]
     fn test_issue_when_material_missing() {
         let (mut model, wall) = model_with(None, 0.0025);
@@ -3108,7 +3080,6 @@ mod capacity_issue_tests {
         assert!(fixture_capacity(&wall, &model).is_err());
     }
 
-    /// 断面が割り当てられていない壁も不備とする（壁厚・壁筋比を参照できない）。
     #[test]
     fn test_issue_when_section_missing() {
         let (model, mut wall) = model_with(None, 0.0025);
@@ -3123,8 +3094,6 @@ mod capacity_issue_tests {
         assert!(fixture_capacity(&wall, &model).is_err());
     }
 
-    /// 4 節点を与えているのに幾何が退化した壁（下辺の 2 節点が同一座標）は、
-    /// 壁エレメントも雑壁も組めず剛性・耐力を持たないまま消えるため不備として検出する。
     #[test]
     fn test_issue_when_wall_element_cannot_be_built() {
         let (mut model, wall) = model_with(None, 0.0025);
@@ -3142,7 +3111,6 @@ mod capacity_issue_tests {
         );
     }
 
-    /// 実配筋モデルの矩形柱側柱は総主筋量（`total_main_area`）を at として方向別耐力を与える。
     #[test]
     fn test_new_rect_column_side_column_uses_total_main_area() {
         let new_rebar = RcRectColumnRebar {

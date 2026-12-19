@@ -828,8 +828,6 @@ fn panel_757_public_solver_whole_rotation_and_simultaneous_loading_preserve_resp
     }
 }
 
-/// 1: パネルを設けないモデルでは追加自由度が 1 つも払い出されず、
-///    接合部へパネルを設けると当該節点にだけ γX・γY の 2 自由度が増える。
 #[test]
 fn test_panel_adds_exactly_two_dofs() {
     let base_model = l_frame(false);
@@ -876,14 +874,6 @@ fn spmv(k: &faer::sparse::SparseColMat<usize, f64>, u: &[f64]) -> Vec<f64> {
     out
 }
 
-/// 2: 解析解照合。
-///
-/// パネルのせん断変形角 `γ` と、パネルが負担するせん断モーメント `M` の間には
-/// `M = K・γ`（`K = G・Ve`）が成り立たなければならない。解析で得た `γ` から
-/// パネル要素の内力を評価し、この関係を確認する。
-///
-/// あわせて、パネルの内力が「部材がパネル自由度へ寄せるモーメント」と符号反転で
-/// 釣り合う（資料 (2.10.3-3)）ことも確認する。
 #[test]
 fn test_panel_shear_angle_and_dof_equilibrium_match_closed_form() {
     let model = l_frame(true);
@@ -944,16 +934,9 @@ fn test_panel_shear_angle_and_dof_equilibrium_match_closed_form() {
     }
 }
 
-/// パネル導入が架構剛性へ与える 2 つの効果を、同一のパネル有りモデルの求解 1 回で確認する。
-///
-/// - 「同じ剛域（接合部の有限寸法）を持ち、パネルが剛（せん断変形しない）」モデル
-///   との比較: パネル有りはせん断変形の分だけ柔らかくなる。剛域の有無で比べると、
-///   パネル導入に伴う剛域の追加で逆に硬くなるため、せん断変形の効果だけを取り出せない。
-/// - 「接合部を無視した（剛域なし・パネルなし）」モデルとの比較: 剛域が付いて硬く
-///   なる効果が勝り、パネル有りの方が硬くなる。この向きが逆転した場合は剛域の
-///   折り込み（`panel_offset::resolve`）が効いていないことを意味するため、回帰として押さえる。
+// 剛域を取り除くと可撓長も変わり、仕口パネルのせん断変形だけの影響を分離できない。
 #[test]
-fn test_panel_stiffness_effects() {
+fn test_panel_displacement_lies_between_rigid_panel_and_no_rigid_zone() {
     let with_panel =
         sepika_solver::statics::linear::linear_static_once(&l_frame(true), LoadCaseId(1))
             .expect("パネル有りの解析");

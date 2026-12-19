@@ -158,8 +158,6 @@ pub(super) fn test_tmp() -> std::path::PathBuf {
     d
 }
 
-/// 部材が鋼系かは材料の区分で決まる。断面形状ではないため、H 形のコンクリート
-/// 部材・矩形断面の鋼部材も正しく判定できる。
 #[test]
 fn test_elem_is_steel_follows_material_category() {
     use sepika_core::section_shape::SectionShape;
@@ -194,9 +192,6 @@ fn test_elem_is_steel_follows_material_category() {
     );
 }
 
-/// ナビゲータの部材グループは材料を持つ要素だけを振り分ける。
-///
-/// 準備計算が自動生成する仕口パネル要素は材料を持たないため、材種で分けようがない。
 #[test]
 fn test_member_material_groups_excludes_generated_panel_zones() {
     use sepika_core::model::ElementKind;
@@ -552,9 +547,6 @@ fn test_cancel_pending_analysis_does_not_acknowledge() {
     assert!(app.session.core.scoped.job.is_none());
 }
 
-/// `report_error` が `last_error` とログの両方へ反映されることを確認する。
-/// GUI では下ドックを開くだけでなく、診断・テーブル表示中でもエラー本文が
-/// 見えるようにログタブへ切り替える。
 #[test]
 #[allow(clippy::field_reassign_with_default)]
 fn test_report_error_updates_last_error_log_and_bottom_tab() {
@@ -583,8 +575,6 @@ fn test_report_error_updates_last_error_log_and_bottom_tab() {
     }
 }
 
-/// モデル差し替えで、作成モード・選択バッファ・差し替え前のモデルを指す UI 状態が
-/// すべて破棄される（差し替え前のモデルの節点 id が残ると意図しない部材が生成されうるため）。
 #[test]
 #[allow(clippy::field_reassign_with_default)]
 fn test_load_model_resets_model_bound_ui_state() {
@@ -606,8 +596,6 @@ fn test_load_model_resets_model_bound_ui_state() {
     assert!(app.ui.scoped.region_assign_dialog.is_none());
 }
 
-/// モデル差し替えでも、利用者の表示設定は持ち越す
-/// （モデルを開くたびにドック配置・カメラ・配色が初期化されると作業にならない）。
 #[test]
 fn test_load_model_keeps_view_settings() {
     let mut app = App::default();
@@ -734,9 +722,6 @@ fn test_seismic_flow_requires_then_uses_stories() {
         .all(|lc| lc.name != DL_CASE_NAME));
 }
 
-/// 結果表示の切替 `select_displayed_result`（結果タブのドロップダウン・ナビゲータ共通）:
-/// 選んだ組合せへ member_forces（応力図・断面検定が参照）を差し替え、長期/短期区分を
-/// 組合せ名から再判定し、断面検定を再実行することを確認する。
 #[test]
 fn test_select_displayed_result_switches_forces_and_term() {
     use sepika_design_jp::LoadTerm;
@@ -859,9 +844,6 @@ fn test_current_static_priority() {
     assert_eq!(by_case.disp, expected_disp);
 }
 
-/// `App::cmq_display_load_case`（CMQ図の表示対象ケース）は、`nav.focus_load_case`
-/// が未選択・または失効（削除済みID）のときに先頭ケースへフォールバックする
-/// （静解析の対象決定 `resolved_analysis_target` と同じ規約）。
 #[test]
 fn cmq_display_load_case_falls_back_to_first_case() {
     use sepika_core::ids::LoadCaseId;
@@ -935,14 +917,10 @@ fn member_section_edit_reports_different_use_and_preserves_history() {
     assert!(before.eq_ignoring_dofmap(&app.session.core.model));
 }
 
-/// 小梁検定は小梁用（`LoadPurpose::Beam`）、床スラブ検定は床用（`LoadPurpose::Floor`）を
-/// 使い分ける。任意入力（`Custom`）で床用≠小梁用にして、両者がそれぞれの値を使うことを見る。
 #[test]
 fn test_floor_design_checks_beam_uses_beam_live_load() {
     use sepika_core::ids::SectionId;
-    use sepika_core::model::{
-        LoadPurpose, SecondaryMember, SecondaryMemberKind, Section, SlabUsage,
-    };
+    use sepika_core::model::{SecondaryMember, SecondaryMemberKind, Section, SlabUsage};
     use sepika_core::section_shape::SectionShape;
 
     let mut model = make_square_slab_test_model();
@@ -1037,8 +1015,7 @@ fn test_floor_design_checks_beam_uses_beam_live_load() {
     let (beams, slabs, _) =
         sepika_design_jp::floor::floor_design_checks(&app.session.core.model).unwrap();
 
-    // 小梁検定: 固定 DL 5.0 + 小梁用 2.5 = 7.5e-3 N/mm²。45° 分配の共有辺（4000 スパン）は
-    // w_equiv = 1500 × 面荷重 なので 11.25。床用（8.0e-3 → 12.0）ではない。
+    // 45°分配で左右の床板から小梁が負担する幅は合計1500 mm相当。
     let (_sid, _target, jr) = &beams[0];
     assert!(
         (jr.w - 11.25).abs() < 0.2,
@@ -1051,20 +1028,15 @@ fn test_floor_design_checks_beam_uses_beam_live_load() {
         jr.w
     );
 
-    // スラブ検定: 固定 DL 5.0 + 床用 3.0 = 8.0e-3 N/mm²、2000 mm スパン（囲まれ coef=8）。
+    // 床用の面荷重8.0 kN/m²、短辺スパン2 m、四辺に支持部材がある床板。
     let slab = slabs
         .iter()
         .find(|(id, _)| *id == first)
         .expect("左半分のスラブ検定");
-    let w_floor = app.session.core.model.slab_intensity(
-        &app.session.core.model.slabs[first.index()],
-        LoadPurpose::Floor,
-    );
     assert!(
-        (slab.1.moment - w_floor * 2000.0 * 2000.0 / 8.0).abs() < 1.0,
-        "スラブ検定は床用を使う: M={} w={}",
-        slab.1.moment,
-        w_floor
+        (slab.1.moment - 4_000.0).abs() < 1.0,
+        "スラブ検定は床用を使う: M={}",
+        slab.1.moment
     );
     app.session
         .core
@@ -1301,8 +1273,6 @@ mod grid_headless {
         Ok(plan)
     }
 
-    /// ペースト適用が複合コマンド 1 個になり、undo 1 回で行追加ごと戻る。
-    /// はみ出し行の自動追加（extra_rows）も検証する
     #[test]
     fn test_grid_paste_composite_single_undo_restores_appended_rows() {
         let mut app = app_with_nodes(2);
@@ -1333,7 +1303,6 @@ mod grid_headless {
         assert!(app.session.core.model.eq_ignoring_dofmap(&before));
     }
 
-    /// 全体拒否時にモデルが一切変化しない（undo スタックにも積まれない）
     #[test]
     fn test_grid_paste_reject_leaves_model_untouched() {
         let mut app = app_with_nodes(2);
@@ -1352,8 +1321,6 @@ mod grid_headless {
         );
     }
 
-    /// 空モデル（節点 0）への貼り付けがプレースホルダ経由で成立し、
-    /// 自動で N 行追加 → undo 1 回で空に戻る
     #[test]
     fn test_grid_paste_into_empty_model() {
         let mut app = app_with_nodes(0);
@@ -1378,7 +1345,6 @@ mod grid_headless {
         );
     }
 
-    /// Delete クリアの適用と undo（節点テーブルのクリア = 0 埋め）
     #[test]
     fn test_grid_clear_cells_and_undo() {
         let mut app = app_with_nodes(3);
@@ -1404,8 +1370,6 @@ mod grid_headless {
         );
     }
 
-    /// プレースホルダでの編集確定が行追加＋値設定の 1 コマンドになり、
-    /// undo 1 回で行ごと戻る
     #[test]
     fn test_grid_placeholder_commit_appends_row() {
         let mut app = app_with_nodes(1);
@@ -1435,8 +1399,6 @@ mod grid_headless {
         );
     }
 
-    /// Backspace（空バッファでの編集開始）→ Enter の空確定は「変更なし」
-    /// であり、範囲クリアもモデル変更も undo 履歴も発生しない
     #[test]
     fn test_grid_empty_commit_is_no_change() {
         let mut app = app_with_nodes(2);
@@ -1453,7 +1415,6 @@ mod grid_headless {
         assert!(!app.session.core.scoped.undo.can_undo());
     }
 
-    /// 不正値の編集確定は Rejected でモデル無変化
     #[test]
     fn test_grid_invalid_commit_is_rejected() {
         let mut app = app_with_nodes(2);
@@ -1470,7 +1431,6 @@ mod grid_headless {
         assert!(!app.session.core.scoped.undo.can_undo());
     }
 
-    /// 行削除が複合コマンド 1 個になり、undo 1 回で ID 繰り上げごと復元される
     #[test]
     fn test_grid_delete_rows_single_undo_restores_ids() {
         let mut app = app_with_nodes(5);
@@ -1481,7 +1441,6 @@ mod grid_headless {
                 session: &mut app.session,
                 edited: false,
             };
-            // widget は昇順で渡す（降順化はアダプタの責務）
             adapter.delete_rows(&[1, 3]);
         }
         assert_eq!(app.session.core.model.nodes.len(), 3);
@@ -1505,7 +1464,6 @@ mod grid_headless {
         );
     }
 
-    /// 行削除の事前検証は参照中の節点を拒否し、未参照節点を受理する。
     #[test]
     fn test_grid_delete_referenced_row_is_rejected() {
         let mut app = app_with_nodes(3);
@@ -1526,7 +1484,6 @@ mod grid_headless {
     }
 }
 
-/// モデル差し替え（load_model）は差し替え前のモデル由来の結果・表示状態をすべてリセットする。
 #[test]
 fn test_load_model_resets_model_derived_state() {
     let mut app = App::default();
@@ -1592,10 +1549,6 @@ fn test_load_model_resets_model_derived_state() {
     }
 }
 
-/// 時刻歴の詳細記録（`ThRecording`）は既定でプロジェクト保存（.ovika）に含まれ、
-/// 復元後も 3D アニメーション・層応答分布が利用できる。保存操作はメモリ上の
-/// `app.session.core.scoped.results` を破壊しない。閾値超過時の確認（`needs_recording_confirm`）と
-/// 「除外して保存」（`save_project_without_recording`）の分岐も併せて検証する。
 #[test]
 fn test_time_history_recording_saved_and_optional_exclusion() {
     let dir = test_tmp();
@@ -1639,7 +1592,6 @@ fn test_time_history_recording_saved_and_optional_exclusion() {
     ] {
         let confirmed_path = dir.join(filename);
         let _ = std::fs::remove_file(&confirmed_path);
-        // 512 MiB の結果を生成せず、確認待ちになった時点からの保存経路を検証する。
         app.session.core.scoped.pending_save_recording = Some((confirmed_path.clone(), 513));
         app.session.core.scoped.staleness.unsaved_changes = true;
         app.resolve_pending_save_recording(Some(include));
@@ -1799,7 +1751,6 @@ fn test_time_history_recording_saved_and_optional_exclusion() {
     let _ = std::fs::remove_file(&path_excl);
 }
 
-/// 解析結果の適用が表示対象（`nav.focus_result`）も新しい結果へ切り替えること。
 #[test]
 fn test_apply_static_result_updates_focus_result() {
     let mut app = App::default();
@@ -1847,7 +1798,6 @@ fn toggle_dock_icon_closes_when_active_opens_otherwise() {
     assert!(open);
 }
 
-/// 工程タブ「解析」のプリセットは ① 準備計算から入る。
 #[test]
 fn analysis_tab_preset_opens_preparation() {
     let mut app = App {
@@ -1866,7 +1816,6 @@ fn analysis_tab_preset_opens_preparation() {
     assert_eq!(app.ui.view.right_panel, RightPanel::Preparation);
 }
 
-/// アクティビティバーの SVG がラスタライズできる（壊れたコメント等で 0 サイズにならない）。
 #[test]
 fn activity_svgs_rasterize() {
     let files: &[(&str, &[u8])] = &[
@@ -1931,7 +1880,6 @@ fn dummy_static_once() -> sepika_solver::statics::linear::StaticOnce {
     }
 }
 
-/// 解析結果ツリー: 静的・地震・組合せ・各解析種別が期待どおり並ぶ。
 #[test]
 fn test_build_result_tree_sections_and_labels() {
     use sepika_core::model::{LumpedVibrationDim, LumpedVibrationDir, VibrationThDir};
@@ -2029,7 +1977,6 @@ fn test_build_result_tree_sections_and_labels() {
     );
 }
 
-/// 解析結果ツリー: 結果がなければ空。静的のみのとき他種別ノードは出ない。
 #[test]
 fn test_build_result_tree_empty_or_static_only() {
     let model = sepika_core::model::Model::default();
@@ -2055,7 +2002,6 @@ fn test_build_result_tree_empty_or_static_only() {
     assert!(!tree.has_lumped_section());
 }
 
-/// 増分解析ノードは保持する方向だけを表示する。
 #[test]
 fn test_build_result_tree_pushover_only_held_directions() {
     use sepika_solver::statics::analysis::SeismicDir;
@@ -2076,7 +2022,6 @@ fn test_build_result_tree_pushover_only_held_directions() {
     }
 }
 
-/// ナビから質点系固有値を選ぶと、3D ビューアの質点モードへ切り替わる。
 #[test]
 fn test_select_lumped_eigen_mode_switches_spatial_view() {
     let mut app = App {

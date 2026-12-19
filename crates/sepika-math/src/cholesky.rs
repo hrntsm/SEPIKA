@@ -176,8 +176,7 @@ mod tests {
         assert_eq!(x, independent.solve(&[0.0, 1000.0]).unwrap());
     }
 
-    /// 3 自由度のバネ連成系（三重対角パターン）。行列の値だけを差し替えて
-    /// symbolic キャッシュの再利用を検証するために使う。
+    /// ばね剛性を変えても三重対角の非零パターンを保つ。
     fn spring_chain_3dof(k12: f64, k23: f64) -> SparseColMat<usize, f64> {
         assemble_csc(
             3,
@@ -221,10 +220,6 @@ mod tests {
         )
     }
 
-    /// symbolic キャッシュの本体テスト: 同一スパースパターンで 2 回目の
-    /// `factorize`（値は変わる）が、そのパターンを毎回新規に symbolic 分解した
-    /// 場合とビット一致すること。AMD 順序付けを使い回しても数値結果が変わらない
-    /// ことの検証（決定性の要件）。
     #[test]
     fn test_reused_symbolic_matches_fresh_bit_exact() {
         faer::set_global_parallelism(faer::Par::Seq);
@@ -247,8 +242,6 @@ mod tests {
         );
     }
 
-    /// スパースパターンが変わった場合は symbolic を自動的に作り直し、
-    /// 引き続き正しい解が得られること（キャッシュ無効化のフォールバック確認）。
     #[test]
     fn test_pattern_change_recomputes_symbolic() {
         faer::set_global_parallelism(faer::Par::Seq);

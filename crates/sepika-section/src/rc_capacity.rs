@@ -644,7 +644,6 @@ mod tests {
         );
     }
 
-    /// 曲げひび割れモーメント Mc = κ·√Fc·Ze（κ=0.56）と不正入力の 0 返し。
     #[test]
     fn test_rc_crack_moment_matches_handcalc() {
         let ze = 300.0 * 600.0_f64.powi(2) / 6.0;
@@ -824,8 +823,6 @@ mod tests {
 
     #[test]
     fn test_rc_qsu_simple_axial_term_adds_01_sigma0_b_j() {
-        // 適用範囲内(0〜0.4Fc=9.6)の sigma_0=5.0 のとき、Qsu は
-        // sigma_0=0 の場合に対して厳密に 0.1・σ0・b・j 分だけ増える。
         let mut inp = sample_input();
         let qsu_base = rc_qsu_simple(&inp);
         inp.sigma_0 = 5.0;
@@ -842,7 +839,6 @@ mod tests {
 
     #[test]
     fn test_rc_qsu_simple_sigma_0_clamped_to_upper_bound_04fc() {
-        // Fc=24.0 → 上限 0.4*24=9.6。これを超える sigma_0=20.0 は 9.6 にクランプされる。
         let mut inp_over = sample_input();
         inp_over.sigma_0 = 20.0;
         let mut inp_clamped = sample_input();

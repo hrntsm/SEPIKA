@@ -1,6 +1,4 @@
 //! 左ドック ナビゲータ。
-//!
-//! `panels` からの構造分割。アルゴリズム変更は行わない。
 
 use super::*;
 use sepika_core::units::to_display::force_kn;

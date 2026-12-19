@@ -1,6 +1,4 @@
 //! 時刻歴再生の時刻・フレーム管理。
-//!
-//! `viewer` ハブからの構造分割。アルゴリズム変更は行わない。
 
 pub(super) fn advance_play_time(current: f64, dt_real: f32, speed: f32, duration: f64) -> f64 {
     if duration <= 0.0 {
@@ -29,10 +27,8 @@ pub(super) fn frame_at_time(frame_time: &[f64], t: f64) -> usize {
 mod th_playback_tests {
     use super::*;
 
-    /// 再生時刻は dt×速度だけ進み、総時間を超えたら先頭へ周回する。
-    /// duration が 0 以下なら常に 0。ケースは (現在時刻, dt, 速度, 総時間, 期待値)。
     #[test]
-    fn advance_play_time_cases() {
+    fn playback_advances_at_selected_speed_and_wraps_at_duration() {
         let cases = [
             (1.0, 0.1_f32, 2.0_f32, 10.0, 1.2),
             (9.5, 1.0, 1.0, 10.0, 0.5),
@@ -44,10 +40,8 @@ mod th_playback_tests {
         }
     }
 
-    /// 再生経過時刻に対応するフレーム番号。フレーム時刻ちょうどはその番号、
-    /// 中間は「その時刻以下で最大」、負の時刻・空配列は 0。
     #[test]
-    fn frame_at_time_cases() {
+    fn frame_at_time_uses_latest_elapsed_frame_or_zero() {
         let ft = [0.0, 0.5, 1.0, 1.5];
         let cases = [(0.0, 0), (0.5, 1), (1.5, 3), (0.9, 1), (1.49, 2)];
         for (t, expected) in cases {

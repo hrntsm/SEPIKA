@@ -62,8 +62,7 @@ fn aligned_portal_frame() -> sepika_core::model::Model {
         });
     }
 
-    // RC 造ラーメン（S 造は剛域長 0 となるため、
-    // 剛域自動算定の配管検証には RC 断面を用いる）。
+    // S造では剛域長がゼロになり、剛域の自動算定を検証できない。
     let column_rebar = sepika_core::section_shape::RcRectColumnRebar {
         main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
         x: vec![4],
@@ -263,8 +262,7 @@ pub(super) fn make_square_slab_test_model() -> sepika_core::model::Model {
         vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
     );
     region.slab_ids.push(slab_id);
-    // 小梁の分配 Span 検定は「床面が 1 枚の剛体で面内力を剛床が処理している」ことを
-    // 前提にするため、床領域の境界節点を覆う剛床を置く（`floor_design_checks`）。
+    // 小梁の分配による検定には床領域の境界節点を覆う剛床が必要になる。
     let diaphragm = sepika_core::model::Constraint::RigidDiaphragm {
         story: sepika_core::ids::StoryId(0),
         master: NodeId(0),

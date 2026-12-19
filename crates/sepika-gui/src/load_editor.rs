@@ -974,10 +974,6 @@ mod tests {
         }
     }
 
-    /// ピック中にブレースを選んでから取り消すと、対象だけでなく作用方向も元へ戻る。
-    ///
-    /// 方向が戻らないと、対象が梁に戻ったのに方向だけ「材軸方向」を指したままになり、
-    /// 確定時に選択肢の範囲外を引く。
     #[test]
     fn cancel_pick_restores_direction_together_with_target() {
         let model = beam_and_brace_model();
@@ -1006,8 +1002,6 @@ mod tests {
         }
     }
 
-    /// 対象がブレースでないのに方向が材軸方向を指していても、確定は落ちずに
-    /// 対象部材から方向を決め直す（下書きの番号を信じない）。
     #[test]
     fn commit_derives_direction_from_target_not_draft() {
         let mut app = App::default();
@@ -1024,7 +1018,6 @@ mod tests {
         assert_eq!(load.dir, DIR_CHOICES[0].1, "梁は既定の鉛直下向きへ落とす");
     }
 
-    /// ブレースを対象にすると、下書きの方向によらず材軸方向の単位ベクトルになる。
     #[test]
     fn commit_uses_axis_direction_for_brace() {
         let mut app = App::default();
@@ -1037,7 +1030,6 @@ mod tests {
         }
         app.commit_load_editor(&editor).expect("追加できるはず");
 
-        // 節点 0 (0,0,0) → 節点 2 (6000,0,4000) の単位ベクトル
         let load = &app.session.core.model.load_cases[0].member[0];
         let n = (6000.0_f64.powi(2) + 4000.0_f64.powi(2)).sqrt();
         assert!((load.dir[0] - 6000.0 / n).abs() < 1e-9, "{:?}", load.dir);
@@ -1058,7 +1050,6 @@ mod tests {
         );
     }
 
-    /// 編集中に対象の荷重が入れ替わっていたら、別の荷重を書き換えずにエラーにする。
     #[test]
     fn commit_rejects_stale_edit_target() {
         use sepika_core::model::NodalLoad;

@@ -387,8 +387,6 @@ mod tests {
         assert!(!wall_is_seismic(&data, &model));
     }
 
-    /// 台形壁の開口周比 r0 は [`crate::wall::wall_element::wall_element_geometry`] の
-    /// 壁長（上下辺平均）を単一情報源とする。
     #[test]
     fn 台形壁の開口周比は壁エレメント幾何の壁長を用いる() {
         let (mut model, data) = make_model(150.0);
@@ -422,11 +420,6 @@ mod tests {
         );
     }
 
-    /// 耐震壁は上下辺が大梁で囲まれた壁のみを対象とする。上下辺のいずれかが欠けた壁は
-    /// 面内せん断の伝達先がないため不成立（フレーム内雑壁）とする。
-    ///
-    /// 側柱は要求しない。`make_model` は上下辺の大梁だけを置くため、この成立は
-    /// 「側柱を持たない壁も耐震壁として成立する」ことを同時に示す。
     #[test]
     fn 上下辺に大梁がない壁は耐震壁として扱わない() {
         let (model, data) = make_model(150.0);
@@ -443,8 +436,6 @@ mod tests {
         }
     }
 
-    /// 上下辺を構成するのは曲げを伝達する線材（大梁）に限る。軸材であるブレースや、
-    /// 辺ではなく対角に架かる部材は、壁が負担した面内せん断の伝達先にならない。
     #[test]
     fn 上下辺を構成するのは辺に一致する大梁のみ() {
         let (mut model, data) = make_model(150.0);
@@ -495,7 +486,6 @@ mod tests {
         assert!(reason.contains("鋼板壁版 ID 0"), "{reason}");
     }
 
-    /// 耐震壁と周辺架構の構造種別が食い違うモデルは入力不備として報告する。
     #[test]
     fn 壁と周辺架構の構造種別の食い違いを報告する() {
         let frame_section = |model: &mut Model, mat: MaterialId| -> SectionId {
@@ -616,10 +606,6 @@ mod tests {
         assert!((walls[0].strip_height(true) - 1500.0).abs() < 1e-9);
     }
 
-    /// 梁際スリットのある側は腰壁・垂れ壁の高さを 0 とし、反対側の梁が全高を負担する。
-    ///
-    /// 三方スリット（柱際 2 辺＋下辺）の壁は、上の梁だけが躯体と一体である。
-    /// その梁は壁の全高を垂れ壁として負担するので、上下で折半しない。
     #[test]
     fn test_strip_height_follows_beam_face_slit() {
         let geom = |beam_face: [bool; 2]| InFrameMiscWallGeometry {
@@ -650,7 +636,6 @@ mod tests {
         assert!((top.strip_height(true) - 0.0).abs() < 1e-9);
     }
 
-    /// スリットのある壁は耐震壁として成立しない。柱際でも梁際でも同じである。
     #[test]
     fn test_any_slit_breaks_seismic_wall() {
         for slit in [
@@ -684,11 +669,6 @@ mod tests {
         }
     }
 
-    /// 剛性算入されない壁版は `misc_stiffness_wall_plates` に載らない。
-    ///
-    /// モデル化図はこの一覧で「フレーム内雑壁(周辺部材へ剛性算入)」と
-    /// 「剛性算入なしの壁版」を分ける。載る／載らないが実際の算入と食い違うと、図が
-    /// 「算入している」と嘘をつく（三方スリット壁で実際に起きていた）。
     #[test]
     fn test_plate_without_thickness_is_not_counted_as_misc_stiffness() {
         let (mut model, data) = make_model(150.0);
@@ -728,7 +708,6 @@ mod tests {
         );
     }
 
-    /// 柱際スリットは指定した側だけに効く。左右を独立に持つ意味を固定する。
     #[test]
     fn test_column_face_slit_is_per_side() {
         let (mut model, data) = make_model(150.0);
@@ -762,8 +741,6 @@ mod tests {
         assert_eq!(walls[0].slit.column_face, expected);
     }
 
-    /// 壁展開を経ていないモデル（壁エレメントが 1 つも無い）でも、壁領域全体を覆う
-    /// 壁版は雑壁として算入しない。展開の有無で周辺部材の剛性が変わらないようにする。
     #[test]
     fn 未展開モデルの覆う壁版は雑壁に算入しない() {
         let (mut model, _data) = make_model(150.0);

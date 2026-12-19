@@ -210,7 +210,6 @@ mod tests {
         assert_eq!(k.get(9, 9), 0.0);
     }
 
-    /// 3) 零長バネ（2 節点が同一座標）が全体座標系＝局所座標系として機能すること。
     #[test]
     fn test_zero_length_spring_uses_global_as_local() {
         let (model, data) = make_model(
@@ -234,7 +233,6 @@ mod tests {
         }
     }
 
-    /// 4) 局所軸が傾いた配置（45°）での座標変換の照合。局所 x 軸（軸バネ方向）を全体座標へ回転させたとき、全体剛性の ii ブロックが k·(t·tᵀ) に一致すること（truss.rs と同じ検証手法）。
     #[test]
     fn test_tilted_axis_global_stiffness_matches_projection() {
         let l = (2000.0_f64 * 2000.0 + 2000.0 * 2000.0).sqrt();
@@ -265,7 +263,6 @@ mod tests {
         }
     }
 
-    /// 5) `spring: None` の NodalSpring は剛性ゼロ（安全なフォールバック）となり、パニックしないこと。
     #[test]
     fn test_spring_none_falls_back_to_zero_stiffness_no_panic() {
         let (model, mut data) = make_model([0.0, 0.0, 0.0], [1000.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
@@ -286,11 +283,6 @@ mod tests {
         assert!(spring.recover_forces(&[0.0; 12]).is_some());
     }
 
-    /// recover_forces の断面力規約が beam.rs と一致すること。
-    /// 軸方向の伸び（j 端を +x へ引く）で N = +kx·δ（引張正）、
-    /// 相対回転 rz で Mz = +krz·φ（beam の i 端規約 mz=−f5 と同値）。
-    /// バネは内部に外力を持たないため、両評価点（ξ=0/1）で全成分が同一になる。
-    /// 零長バネ（局所＝全体座標）で全体系の変位が局所自由度へ直接写るようにする。
     #[test]
     fn test_recover_forces_tension_positive_and_constant() {
         let (model, data) = make_model_with_k(

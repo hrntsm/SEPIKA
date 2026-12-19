@@ -1,6 +1,4 @@
 //! 変形表示・スケール・未参照節点の変位補間。
-//!
-//! `viewer` ハブからの構造分割。アルゴリズム変更は行わない。
 
 use crate::app::App;
 
@@ -543,9 +541,7 @@ mod tests {
             [0.0; 6],
         ];
         let out = interpolate_unreferenced_disp(&model, disp, true);
-        // t = 2000/8000 = 0.25。端部回転は 0 のため、軸方向（+X）は線形（0.25·4=1.0）、
-        // 材軸直交成分（Y,Z）は Hermite の N3(0.25)=0.15625 倍で追従する
-        // （線形補間の 0.25 倍より小さく、梁の描画曲線上に載る）。
+        // 端部回転ゼロの梁の1/4点では、軸変位の補間係数は0.25、直交変位は0.15625。
         assert!((out[2][0] - 1.0).abs() < 1e-12, "X={}", out[2][0]);
         assert!((out[2][1] - 8.0 * 0.15625).abs() < 1e-12, "Y={}", out[2][1]);
         assert!(
@@ -733,7 +729,6 @@ mod tests {
             [1.0, 0.0, 0.0, 0.0, 0.0, 0.02],
         ];
         let out = fill_diaphragm_master_disp_for_display(&model, disp);
-        // Uz は (-4 + -6)/2 = -5 に補完される。
         assert!((out[2][2] + 5.0).abs() < 1e-12, "Uz={}", out[2][2]);
         assert!((out[2][0] - 1.0).abs() < 1e-12, "Ux={}", out[2][0]);
         assert!((out[2][5] - 0.02).abs() < 1e-12, "Rz={}", out[2][5]);
@@ -741,10 +736,7 @@ mod tests {
 
     #[test]
     fn 梁の内部たわみで変形スケール上限が算定される() {
-        // 端部に等・逆回転（θz=±0.01）を与えた L=6000 の梁。両端並進 0 のため弦は
-        // 直線で、弦からの逸脱＝Hermite たわみ w(ξ)=0.01·L·ξ(1−ξ)。9 分割の内部
-        // サンプルでの最大は ξ=4/9,5/9 の 0.01·6000·(20/81)。
-        // 上限 = 0.1·L / w_max = 0.1·6000·81 / (0.01·6000·20) = 40.5。
+        // 等大逆向きの端部回転で、9分割の最大たわみは中央に最も近い2点で6000×0.01×20/81 mm。
         let mut model = Model::default();
         model.nodes.push(test_node(0, [0.0, 0.0, 0.0]));
         model.nodes.push(test_node(1, [6000.0, 0.0, 0.0]));
@@ -788,7 +780,6 @@ mod tests {
         model.nodes.push(test_node(1, [10000.0, 0.0, 0.0]));
         let disp = vec![[0.0; 6], [100.0, 0.0, 0.0, 0.0, 0.0, 0.0]];
         let size = model_bbox_size(&model);
-        // box 基準 = 0.1·10000 / 100 = 10、手動係数 2 → 20。
         let s = deform_display_scale(&model, Some(&disp), size, false, 2.0);
         assert!((s - 20.0).abs() < 1e-9, "s={}", s);
     }
@@ -799,7 +790,6 @@ mod tests {
         model.nodes.push(test_node(0, [0.0, 0.0, 0.0]));
         model.nodes.push(test_node(1, [6000.0, 0.0, 0.0]));
         model.elements.push(test_beam(0, 0, 1));
-        // 端部回転で内部たわみを生み、並進は微小にして box 基準を大きくする。
         let disp = vec![
             [0.0, 0.0, 0.0, 0.0, 0.0, 0.01],
             [0.001, 0.0, 0.0, 0.0, 0.0, -0.01],
@@ -807,7 +797,6 @@ mod tests {
         let size = model_bbox_size(&model);
         let on = deform_display_scale(&model, Some(&disp), size, true, 1.0);
         let off = deform_display_scale(&model, Some(&disp), size, false, 1.0);
-        // OFF は box 基準のみ、ON は梁スパン上限（前掲テストの 40.5）も併用。
         assert!(on < off, "on={on} off={off}");
         assert!((on - 40.5).abs() < 1e-6, "on={on}");
     }

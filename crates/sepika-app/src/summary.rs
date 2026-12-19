@@ -2620,7 +2620,6 @@ mod tests {
         assert!(!csv.contains("[数量積算"));
     }
 
-    /// 未設定の割当領域があるとき、CSV レポートに件数と対象 ID を記載する。
     #[test]
     fn test_report_csv_records_unset_assignment_regions() {
         use sepika_core::ids::{ElemId, NodeId};

@@ -1803,10 +1803,6 @@ mod tests {
         assert!((q[1].abs() - p / 2.0).abs() < 1e-6, "q1={}", q[1]);
     }
 
-    /// 両端固定梁の UDL に対する固定端内力場が、i/j 分岐（ξ=0.5）をまたいで
-    /// 連続かつ符号付き理論解と一致すること。下向き荷重（下端引張正の規約）で
-    /// M(ξ) = wL²(6ξ−6ξ²−1)/12（端部 −wL²/12・中央 +wL²/24）、
-    /// Q(ξ) = wL(1−2ξ)/2。
     #[test]
     fn udl_clamped_internal_field_continuous_and_signed() {
         let l = 1000.0;
@@ -1830,9 +1826,6 @@ mod tests {
         }
     }
 
-    /// ブレース（トラス要素）の等分布荷重は、材端モーメントを生じずに
-    /// 両端へ半分ずつ配られる。合力は等価節点力方式と一致する
-    /// （建物総重量・支点反力が方式によって変わらないことの確認）。
     #[test]
     fn brace_udl_has_no_end_moment_and_preserves_resultant() {
         let l = 1000.0;
@@ -1865,9 +1858,6 @@ mod tests {
         }
     }
 
-    /// 材軸上の集中荷重は、作用位置によらず単純梁反力と同じ配分（てこの原理）で
-    /// 両端へ分かれる。作用位置の 1 次モーメントが保存される。
-    /// 材端ちょうど（a=0, a=L）も落とさずに配る境界ケースを含む。
     #[test]
     fn brace_point_load_splits_by_lever_rule() {
         let l = 1000.0;
@@ -1894,8 +1884,6 @@ mod tests {
         }
     }
 
-    /// 分布荷重が材長の一部に載る場合も、合力は等価節点力方式と一致する
-    /// （静定分配が積分区間を材長で切り取っていないことの確認）。
     #[test]
     fn brace_partial_span_load_preserves_resultant() {
         let l = 1000.0;

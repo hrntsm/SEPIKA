@@ -348,7 +348,6 @@ mod tests {
         assert_eq!(p, weak);
     }
 
-    /// 円形柱の帯筋（1 組 2 本）が pw に反映され、許容・終局せん断が増える。
     #[test]
     fn test_rc_column_circle_hoop_contributes_to_shear() {
         use crate::rc::{axis_props_from_shape, rc_allow, shear_capacity};
@@ -437,7 +436,6 @@ mod tests {
         assert!(rc_bar_props(&circle, RcDirection::Strong, true).is_none());
     }
 
-    /// 実配筋が幾何的に成立しない矩形柱は諸元を生成しない。
     #[test]
     fn test_rc_props_inconsistent_column_none() {
         let column = SectionShape::RcColumnRect {

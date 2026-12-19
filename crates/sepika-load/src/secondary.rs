@@ -309,8 +309,6 @@ mod tests {
         }
     }
 
-    /// 大梁（0-1, 長さ6000）のスパン上 x=2000 にある非接続節点(2)への鉛直荷重が、
-    /// 大梁の中間集中荷重 Point{a=2000} へ変換される。接続節点(0)への荷重はそのまま。
     #[test]
     fn test_resolve_nodal_to_primary_converts_span_node() {
         let model = Model {
@@ -345,9 +343,6 @@ mod tests {
         assert!(again_member.is_empty());
     }
 
-    /// ダングリング参照（未検証モデル）を持つ梁が先に走査されても、後続の
-    /// 正しい梁でスパン位置が見つかる（1 要素のダングリング参照で関数全体が
-    /// 空振りしないことの回帰テスト）。
     #[test]
     fn test_beam_span_position_skips_dangling_element() {
         let model = Model {
@@ -359,7 +354,6 @@ mod tests {
         assert_eq!(hit, Some((ElemId(1), 2000.0)));
     }
 
-    /// どの梁にも載らない非接続節点への荷重は NodalLoad のまま返る。
     #[test]
     fn test_resolve_nodal_to_primary_keeps_unresolvable() {
         let model = Model {
@@ -421,7 +415,6 @@ mod segment_tests {
         m
     }
 
-    /// 分割された大梁（A—M—B）を線分 A→B が覆う。区間は線分の始点側から並ぶ。
     #[test]
     fn test_covers_subdivided_beams_in_order() {
         let m = model_with(&[0.0, 2000.0, 4000.0], &[(0, 1), (1, 2)]);
@@ -435,7 +428,6 @@ mod segment_tests {
         assert!((covered - 4000.0).abs() < 1e-9, "全長を覆う");
     }
 
-    /// 梁が線分と逆向きでも、梁上の位置は線分の向きに合わせて返す。
     #[test]
     fn test_reversed_beam_positions_follow_segment() {
         let m = model_with(&[0.0, 4000.0], &[(1, 0)]);
@@ -446,7 +438,6 @@ mod segment_tests {
         assert!((cover[0].elem_pos[1] - 0.0).abs() < 1e-9);
     }
 
-    /// 線分の一部にしか梁がない場合は、その区間だけを返す（覆えたかは呼び出し側が判断する）。
     #[test]
     fn test_partial_coverage_is_reported_as_is() {
         let m = model_with(&[0.0, 2000.0], &[(0, 1)]);
@@ -455,7 +446,6 @@ mod segment_tests {
         assert_eq!(cover[0].seg, [0.0, 2000.0]);
     }
 
-    /// 線分から外れた（平行だが離れた）梁は覆いに数えない。
     #[test]
     fn test_offset_beam_is_not_covered() {
         let mut m = model_with(&[0.0, 4000.0], &[(0, 1)]);

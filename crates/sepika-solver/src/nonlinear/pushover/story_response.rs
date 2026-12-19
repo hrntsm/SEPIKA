@@ -1584,7 +1584,6 @@ mod tests {
             girder.local_axis.ref_vector = [0.0, 0.0, 1.0];
             m.elements.push(girder);
         }
-        // 開口低減後の実内力を指定する。低減係数を切断力へ再適用しない。
         m.wall_attrs.push(sepika_core::model::WallAttr {
             elem: ElemId(5),
             opening_area: 0.0,

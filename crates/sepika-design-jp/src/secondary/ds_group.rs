@@ -291,9 +291,8 @@ pub fn steel_brace_type(lambda: f64, f_value: f64) -> MemberRank {
 mod tests {
     use super::*;
 
-    /// 部材群種別: γA・γC のしきい値、種別 D の混在、空・耐力総和 0 の分岐。
     #[test]
-    fn test_member_group_cases() {
+    fn test_member_group_depends_on_strength_shares_and_member_types() {
         for (members, expected) in [
             (
                 vec![(0u8, 60.0), (1u8, 30.0), (2u8, 10.0)],
@@ -319,9 +318,8 @@ mod tests {
         }
     }
 
-    /// RC 柱の部材種別: FA 境界・各項目の超過・FC・FD・脆性の分岐。
     #[test]
-    fn test_rc_column_type_cases() {
+    fn test_rc_column_type_depends_on_geometry_stress_reinforcement_and_brittleness() {
         for (h0_over_d, sigma0_over_fc, pt_percent, tau_over_fc, brittle, expected) in [
             (2.5, 0.35, 0.8, 0.1, false, MemberRank::FA),
             (2.5, 0.35, 0.8, 0.11, false, MemberRank::FB),
@@ -352,9 +350,8 @@ mod tests {
         }
     }
 
-    /// 耐力壁の種別: 壁式／非壁式のしきい値、脆性（WD）。
     #[test]
-    fn test_rc_wall_type_cases() {
+    fn test_rc_wall_type_depends_on_shear_ratio_structure_and_brittleness() {
         for (tau_over_fc, wall_structure, brittle, expected) in [
             (0.20, false, false, MemberRank::FA),
             (0.25, false, false, MemberRank::FB),
@@ -458,10 +455,8 @@ mod tests {
         assert_eq!(steel_brace_type(130.0, 235.0), MemberRank::FB);
     }
 
-    /// ds_rc: βu=0（耐力壁なし）の純ラーメン行、βu 帯の境界（0.3/0.7）、
-    /// 壁群 A〜D の全行を網羅する告示表の代表値。
     #[test]
-    fn test_ds_rc_table_values() {
+    fn test_rc_ds_at_wall_share_boundaries_by_member_group() {
         for (wall_group, beta_u, cb_group, expected) in [
             (GroupType::A, 0.0, GroupType::A, 0.30),
             (GroupType::A, 0.0, GroupType::B, 0.35),
@@ -498,10 +493,8 @@ mod tests {
         }
     }
 
-    /// ds_steel: βu=0・筋かい群 A の固定行、βu 帯の境界（0.3/0.5/0.7）、
-    /// 群 B〜D の全行を網羅する告示表の代表値。
     #[test]
-    fn test_ds_steel_table_values() {
+    fn test_steel_ds_at_brace_share_boundaries_by_member_group() {
         for (brace_group, beta_u, cb_group, expected) in [
             (GroupType::A, 0.0, GroupType::A, 0.25),
             (GroupType::A, 0.0, GroupType::B, 0.30),

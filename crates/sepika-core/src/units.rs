@@ -271,8 +271,6 @@ mod tests {
         assert!((rho - 2.4473e-9).abs() / rho < 1e-3);
     }
 
-    /// 鋼材の設計重量 78.5 kN/m³、物理質量密度 7.85 t/m³ が別用途の値であり、
-    /// g 換算で一致しないこと（78.5 から質量を導出しないことの根拠）。
     #[test]
     fn test_steel_design_weight_and_mass_density_are_separate() {
         let design_n_per_mm3 = to_internal::unit_weight_kn_per_m3(STEEL_UNIT_WEIGHT_KN_M3);

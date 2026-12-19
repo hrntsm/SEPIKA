@@ -729,13 +729,12 @@ mod tests {
 
     #[test]
     fn test_standard_masing_unload_starts_at_initial_stiffness() {
-        // 標準型: 除荷開始剛性は初期剛性 K1 = Mc/θc = 20000。
         let mut mat = HysteresisMaterial::new(standard());
-        mat.trial(0.03); // スケルトン上 (110, 0.03)
+        let (peak, _) = mat.trial(0.03);
+        assert_relative_eq!(peak, 110.0, epsilon = 1e-9);
         mat.commit();
-        let peak = 110.0_f64;
         let (m1, k1) = mat.trial(0.0299);
-        let k1_expected = 40.0 / 0.002;
+        let k1_expected = 20_000.0;
         let slope = (peak - m1) / (0.03 - 0.0299);
         assert_relative_eq!(slope, k1_expected, epsilon = k1_expected * 0.05);
         assert_relative_eq!(k1, k1_expected, epsilon = k1_expected * 0.1);
@@ -767,7 +766,8 @@ mod tests {
     #[test]
     fn test_max_point_oriented_targets_opposite_peak() {
         let mut mat = HysteresisMaterial::new(max_point());
-        mat.trial(0.03); // +ピーク (110, 0.03)
+        let (peak, _) = mat.trial(0.03);
+        assert_relative_eq!(peak, 110.0, epsilon = 1e-9);
         mat.commit();
         for &t in &[0.0, -0.01, -0.025] {
             mat.trial(t);

@@ -267,9 +267,6 @@ fn test_fs_result_store_writer_manifest_and_reopen() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// finish 済みでも `discard_pending` した保留エントリは manifest へ採用されない
-/// （途中失敗ジョブの部分結果が後続の sync で照会可能になるのを防ぐ）。
-/// 破棄後の sync は何も追加せず、以降の正常な書き込みは通常どおり反映される。
 #[test]
 fn test_fs_result_store_discard_pending_drops_partial_results() {
     let dir = crate::test_util::test_tmp().join("p8_fsrs_discard");
@@ -284,7 +281,6 @@ fn test_fs_result_store_discard_pending_drops_partial_results() {
     }
     {
         let _writer = store.writer(1, ResultKind::MemberForce, None).unwrap();
-        // finish せず drop ＝ 書き込み失敗の想定。
     }
     store.discard_pending();
     store.sync().unwrap();

@@ -1972,7 +1972,6 @@ mod tests {
         model
     }
 
-    /// 同じ材軸に重なった同種の大梁は検出する。平行に並ぶだけの部材は対象外。
     #[test]
     fn 同じ材軸に重なった同種の支持部材を検出する() {
         let mut model = mm_square_model_with_beam();
@@ -2007,7 +2006,6 @@ mod tests {
         );
     }
 
-    /// 同じ材軸に重なった同種の小梁も検出する。
     #[test]
     fn 同じ材軸に重なった同種の小梁を検出する() {
         let mut model = mm_square_model_with_beam();
@@ -2036,8 +2034,6 @@ mod tests {
         );
     }
 
-    /// 同じ位置に主架構と小梁が重なる場合は、割当領域の支持部材に主架構を選び、
-    /// 同種の重なりとしては報告しない（異種は主架構優先）。
     #[test]
     fn 主架構と小梁が重なるときは主架構を支持部材に選ぶ() {
         let mut model = mm_square_model_with_beam();
@@ -2458,8 +2454,6 @@ mod tests {
         }
     }
 
-    /// 段差床（同一階で Z の異なる床）は、レベルごとに面走査するため混ざらず、
-    /// それぞれ独立した割当領域になる。
     #[test]
     fn 段差床はレベルごとに独立した割当領域になる() {
         let mut model = Model::default();
@@ -2476,7 +2470,6 @@ mod tests {
             .all(|r| r.boundary.len() == 4));
     }
 
-    /// 別階で XY が完全に重なる 2 面は、投影だけでは混ざらず別 ID の 2 領域になる。
     #[test]
     fn 別階で重なる床は別の割当領域になる() {
         let mut model = Model::default();
@@ -2499,7 +2492,6 @@ mod tests {
             .all(|r| r.boundary.len() == 4));
     }
 
-    /// 境界が変わって領域が消えても、次に作られる領域は古い ID を再利用しない。
     #[test]
     fn 除去した領域のidを再利用しない() {
         let mut regions = FloorPlateAssignmentRegions::default();

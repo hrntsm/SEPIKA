@@ -1148,8 +1148,6 @@ mod tests {
 
     #[test]
     fn cantilever_extremes_flipped_base_matches() {
-        // 基端が nodes[1] のときは荷重を鏡映して評価する。自由端から 1000 の荷重は
-        // 基端から 3000 であり、鏡映後は基端から 3000 の荷重と一致する。
         let l = 4000.0_f64;
         let p = 10_000.0_f64;
         let e = 205_000.0;
@@ -1240,7 +1238,6 @@ mod tests {
             })
             .sum();
         // 左側の分割境界にも荷重が伝わるため、未分割時の総量とは一致しない。
-        // 片側だけの半区間荷重15000 Nを下回らないことを下限とする。
         let half = 2000.0_f64;
         let load_on = |s0: f64, s1: f64| -> f64 {
             entry
@@ -1317,7 +1314,6 @@ mod tests {
         let w_trib = 15.0_f64;
         let m_trib = w_trib * l * l / 8.0;
         let q_trib = w_trib * l / 2.0;
-        // 分配経路は負担幅一様より系統的に小さい（大梁伝達と同じ 45°）。
         assert!(
             ex.m_max < 0.85 * m_trib,
             "分配 M={} が負担幅一様 M={m_trib} の 85% 未満であること",
@@ -1328,7 +1324,6 @@ mod tests {
             "分配 Q={} が負担幅一様 Q={q_trib} の 85% 未満であること",
             ex.q_max
         );
-        // 等価等分布 7.5 の閉形式と比較（三角/台形の重ねでも合計は一致）。
         let m_u = 7.5 * l * l / 8.0;
         let q_u = 7.5 * l / 2.0;
         assert!((ex.w_equiv - 7.5).abs() < 0.1, "w_equiv={}", ex.w_equiv);

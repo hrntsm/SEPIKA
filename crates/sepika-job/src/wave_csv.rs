@@ -72,10 +72,10 @@ fn parse_wave_csv(content: &str, dir: ThDir) -> Result<(Vec<f64>, Option<Vec<f64
 mod tests {
     use super::*;
     #[test]
-    fn test_parse_wave_csv_single_column_x_or_y() {
+    fn test_single_direction_csv_converts_gal_to_mm_per_s2() {
         let content = "10.0\n20.0\n30.0\n";
         let (accel, second) = parse_wave_csv(content, ThDir::X).unwrap();
-        assert_eq!(accel, vec![100.0, 200.0, 300.0]); // gal→mm/s²(×10)
+        assert_eq!(accel, vec![100.0, 200.0, 300.0]);
         assert!(second.is_none());
 
         let content_csv = "0.0,10.0\n0.01,20.0\n0.02,30.0\n";

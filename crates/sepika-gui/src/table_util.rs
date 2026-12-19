@@ -379,10 +379,6 @@ pub fn fmt_section_prop(v: f64) -> String {
 mod tests {
     use super::*;
 
-    /// 断面性能の表示は、小さい断面でも有効数字を失わない。
-    ///
-    /// φ16 丸鋼の \\( I_y = \pi \cdot 16^4/64 = 3217 \\) mm² は 0.32 cm⁴ で、
-    /// 固定小数 0 桁だと「0」と表示されて剛性がないように見えてしまう。
     #[test]
     fn test_fmt_section_prop_keeps_significant_digits() {
         // φ16 丸鋼（0.3217 cm⁴）・50×6 平鋼の弱軸（6.25 cm⁴）。
@@ -407,8 +403,6 @@ mod tests {
         let _ = ctx.run_ui(Default::default(), |ui| add_contents(ui));
     }
 
-    /// ID 列は 5 桁の ID とボタン余白が収まる幅になる（`Column::auto()` 時代に
-    /// 3 桁の ID が「10 / 0」と折り返していた症状の再発防止）。
     #[test]
     fn id_column_fits_five_digits() {
         run_test_ui(|ui| {
@@ -421,8 +415,6 @@ mod tests {
         });
     }
 
-    /// 見出しがトークン幅より長い列は、見出しが収まる幅まで広がる
-    /// （クリップ有効下で見出しが切り詰められると列の意味が読めなくなるため）。
     #[test]
     fn column_widens_for_long_header() {
         run_test_ui(|ui| {

@@ -260,7 +260,7 @@ fn calculate(
     };
     let [xi, xj] = face_positions_mm;
     let clear_span_mm = xj - xi;
-    // 中間丸めでは桁あふれのほか、Q0との相殺で微小な非零需要を失う。
+    // 中間丸めでは桁あふれのほか、Q0との相殺で微小な非零のせん断力を失う。
     let exact = |value| BigRational::from_float(value).unwrap();
     let qy = (exact(mj) - exact(mi)) / (exact(xj) - exact(xi));
     let qy_n = scale_to_n(&qy)?;

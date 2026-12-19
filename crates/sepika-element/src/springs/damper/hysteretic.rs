@@ -227,7 +227,6 @@ mod tests {
         );
     }
 
-    /// チェックポイントの往復で履歴（塑性変位）と伸びが完全復元されること。
     #[test]
     fn test_checkpoint_roundtrip_restores_hysteresis() {
         let k1 = 1000.0;

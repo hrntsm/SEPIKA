@@ -183,7 +183,6 @@ mod tests {
         }
     }
 
-    /// 剛性ゼロの自由度がある場合は、その自由度を名指しした診断になる。
     #[test]
     fn test_diagnosis_names_zero_stiffness_dof() {
         let model = two_node_beam_model();
@@ -231,7 +230,6 @@ mod tests {
         }
     }
 
-    /// 剛床の代表節点を「剛性がありません」と誤って名指ししない。
     #[test]
     fn test_diagnosis_ignores_rigid_diaphragm_master() {
         use sepika_core::ids::StoryId;

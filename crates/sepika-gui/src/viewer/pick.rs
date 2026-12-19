@@ -625,7 +625,6 @@ mod tests {
         model
     }
 
-    /// 割当領域の内側をクリックするとその領域が選ばれ、外側では選ばれない。
     #[test]
     fn 割当領域の内側だけをピックする() {
         let model = square_floor_model();
@@ -642,7 +641,6 @@ mod tests {
         assert!(pick_assignment_region(&model, &proj, inside, false, true).is_none());
     }
 
-    /// 親領域（床領域）と支持部材アンカーを投影から選ぶ。
     #[test]
     fn 親領域と支持部材アンカーをピックする() {
         use sepika_core::ids::{ElemId, FloorRegionId, NodeId};

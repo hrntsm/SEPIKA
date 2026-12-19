@@ -2,8 +2,6 @@
 //!
 //! ビューポート右上に表示する立方体。面クリックで標準ビュー（Top/Front/…)へ、
 //! コーナークリックでアイソメビューへ即時スナップする（`CameraState::snap_to_direction`）。
-//! 投影・当たり判定は egui の描画コンテキストに依存しない純粋計算で、ヘッドレスで
-//! テスト可能。描画（`draw`）のみ `egui::Painter` を使う。
 
 use super::{camera::q_rotate, CameraState};
 use crate::theme;

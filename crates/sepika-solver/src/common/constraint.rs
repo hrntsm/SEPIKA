@@ -82,7 +82,6 @@ impl Reducer {
             for (reference, coefficient) in assigned_row {
                 *assigned_terms.entry(reference).or_insert(0.0) += coefficient;
             }
-            // 縮約で従属自由度が置き換わっても、元の明示拘束の節点を取り落とさない。
             for (reference, coefficient) in assigned_terms.drain() {
                 if coefficient != 0.0
                     && final_terms.keys().any(|&reduced| {
@@ -576,9 +575,6 @@ mod tests {
         }
     }
 
-    /// 代表節点（要素非接続・Uz/Rx/Ry 固定の浮遊節点）をマスターとした剛床で、
-    /// スレーブの面内変位が ix = Gx − iry·Gθz, iy = Gy + irx·Gθz（剛床仮定に
-    /// よる面内剛体変位の運動学）どおりに復元されることを確認する。
     #[test]
     fn test_rigid_diaphragm_master_recovers_translation_and_torsion() {
         let mut model = make_3node_model();
@@ -677,8 +673,6 @@ mod tests {
         }
     }
 
-    /// マスター側の対象 DOF がすべて拘束済みの MPC でも、スレーブ DOF は 0 に
-    /// 縮約される。
     #[test]
     fn test_mpc_fixed_master_forces_slave_to_zero() {
         let mut model = make_3node_model();
@@ -696,8 +690,6 @@ mod tests {
         );
     }
 
-    /// 存在しない節点を参照する拘束（ダングリング NodeId）があっても panic せず、
-    /// 当該拘束を読み飛ばして構築できること（ユーザー向け診断は precheck が担う）。
     #[test]
     fn test_dangling_constraint_reference_does_not_panic() {
         let mut model = make_3node_model();
@@ -720,9 +712,6 @@ mod tests {
         assert_eq!(reducer.n_indep, reducer.n_free);
     }
 
-    /// 連鎖拘束（スレーブのマスターがさらに別拘束のスレーブ）の合成を検証する。
-    /// node1.Ux = node0.Ux（MPC）、node2.Ux = node1.Ux（MPC）の連鎖では、
-    /// node2.Ux は推移的に node0.Ux に一致しなければならない。
     #[test]
     fn test_chained_mpc_constraints_compose_transitively() {
         let mut model = make_3node_model();

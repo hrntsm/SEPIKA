@@ -1,6 +1,4 @@
 //! 右ドック インスペクタ。
-//!
-//! `panels` からの構造分割。アルゴリズム変更は行わない。
 
 use super::*;
 use crate::table_util::fmt_section_prop;

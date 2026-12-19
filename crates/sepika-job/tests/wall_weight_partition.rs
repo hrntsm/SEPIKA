@@ -1312,8 +1312,6 @@ fn native_wall_without_physical_plate_is_explicitly_unavailable_for_weight() {
 fn enclosed_partial_beam_spans_and_midspan_posts_support_all_dl_modes() {
     use sepika_load::floor::{LoadShape, LoadTarget};
     let mut model = fixture(6000.0);
-    // 6m梁の両端に節点、内側の4m壁の左右は梁中間に取付く間柱。
-    // 壁の下端3000/上端6000。四隅にはモデル節点を作らない。
     for (id, x) in [(0, -1000.0), (1, 5000.0), (2, 5000.0), (3, -1000.0)] {
         model.nodes[id].coord[0] = x;
     }

@@ -141,7 +141,6 @@ fn prepared_frame_analysis(
             (
                 data.id,
                 kinds.map(|(kind, basis)| {
-                    // 時刻歴では壁側柱接続を弾性準備に先立って検査する。
                     if kind == Some(AnalysisKind::TimeHistory) {
                         if let Some(reason) =
                             sepika_element::factory::wall_side_column_input_issue_with_index(
@@ -1183,8 +1182,6 @@ mod tests {
         }
     }
 
-    /// 閉路 1 + 床板 2 枚。荷重同期の前に、大梁の区画（床領域）1 つへ帰属し直す
-    /// （床板は個別に保持する）。
     #[test]
     fn prepare_groups_two_slabs_into_one_region_before_loads() {
         let mut model = Model::default();
@@ -1366,25 +1363,14 @@ mod tests {
         assert!(error.to_string().contains("正方形"), "{error}");
     }
 
-    /// 剛域算定（`apply_rigid_zones_and_panels`）が壁展開モデルを見ていることの
-    /// 回帰テスト。壁展開しないまま算定すると `model.elements` に壁要素が
-    /// 0 件のため `rigid_zone_consider_walls`（既定 true。柱の袖壁・梁の腰壁/垂壁
-    /// の張り出しを剛域長へ反映する技術基準の規定）が壁の有無に関わらず常に
-    /// 無効化されてしまう。
-    ///
-    /// 柱・梁を全周 RC にそろえる（`all_rc_at` が全節点で成立する構成に
-    /// する）必要がある点に注意。RC/S 混在フレームでは「1 本でも S 系が
-    /// 集まる仕口には剛域を設けない」規則が優先し、壁の有無による差が
-    /// 現れない（この規則自体が §5.14 の `wall_bay_model` 回帰網を偶然素通り
-    /// させていた原因）。
+    // 鋼部材が集まる仕口には剛域が付かず、壁の有無による差を検出できない。
     #[test]
     fn apply_rigid_zones_considers_wall_plates() {
         use sepika_core::ids::{MaterialId, WallPlateId, WallRegionId};
         use sepika_core::model::{Material, MaterialCategory, WallPlate, WallRegion};
         use sepika_core::section_shape::{RcBeamRebar, RcRectColumnRebar, SectionShape};
 
-        // 主筋 3-D22・せん断補強筋 D10@100（`剛域`の算定自体は鉄筋量を見ないが、
-        // 実配筋の検証を通すため名目値を与える）。
+        // 剛域長は鉄筋量に依存しないが、実配筋の入力検証では主筋とせん断補強筋が必要になる。
         fn column_rebar() -> RcRectColumnRebar {
             use sepika_core::section_shape::RectColumnHoop;
             RcRectColumnRebar {

@@ -46,7 +46,6 @@ fn analysis_story_columns_with_adjacency(
     validate_layer_column_connections(model, &layer, &adj)?;
 
     let mut columns = Vec::new();
-    // 下階SLへ達する探索では直ちに算定を終了するため、未到達の成分だけが次の探索に残る。
     let mut unreachable = HashSet::new();
     for top in model
         .nodes

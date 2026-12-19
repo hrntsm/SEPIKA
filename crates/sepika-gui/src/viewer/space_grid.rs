@@ -248,7 +248,6 @@ mod tests {
     use super::*;
     use sepika_core::frame_gen::{frame_model, FrameSpec};
 
-    /// 既存節点どうしを結ぶときは節点を作らず、部材 1 本だけを追加する。
     #[test]
     fn test_beam_between_existing_nodes() {
         let mut model = frame_model(&FrameSpec::default()).unwrap();
@@ -267,7 +266,6 @@ mod tests {
         assert!(model.validate().is_ok(), "{:?}", model.validate());
     }
 
-    /// 節点のない格子点を選ぶと、節点追加と部材追加が 1 回の undo にまとまる。
     #[test]
     fn test_grid_point_creates_node_in_one_undo() {
         let spec = FrameSpec {
@@ -292,7 +290,6 @@ mod tests {
         assert!(model.validate().is_ok(), "{:?}", model.validate());
     }
 
-    /// 既存節点と同じ座標の格子点は、その節点を使い回して二重節点を作らない。
     #[test]
     fn test_grid_point_reuses_existing_node() {
         let mut model = frame_model(&FrameSpec::default()).unwrap();
@@ -310,7 +307,6 @@ mod tests {
         assert_eq!(elem.nodes[0], NodeId(0));
     }
 
-    /// 同じ点を 2 度選んでも長さ 0 の部材は作らない。
     #[test]
     fn test_same_point_is_rejected() {
         let model = frame_model(&FrameSpec::default()).unwrap();
@@ -324,11 +320,6 @@ mod tests {
         assert!(beam_command(&model, SnapPoint::Node(NodeId(0)), SnapPoint::Grid(c0)).is_none());
     }
 
-    /// 鉛直材の局所座標系の基準ベクトルはグローバル X にする。
-    ///
-    /// 鉛直材へ Z を与えると材軸と平行になり、基準ベクトルとして働かない。
-    /// 格子点スナップでは上下のレベルを結んで柱を引けるため、水平材と同じ
-    /// 基準ベクトルを使い回せない。
     #[test]
     fn test_vertical_member_uses_x_reference() {
         let mut model = frame_model(&FrameSpec::default()).unwrap();
@@ -358,9 +349,8 @@ mod tests {
         assert!(model.validate().is_ok(), "{:?}", model.validate());
     }
 
-    /// 通り芯のないモデルでは格子を描かない。
     #[test]
-    fn test_has_grid() {
+    fn test_grid_requires_axes() {
         assert!(has_grid(&frame_model(&FrameSpec::default()).unwrap()));
         assert!(!has_grid(&Model::default()));
     }

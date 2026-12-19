@@ -54,9 +54,8 @@ fn signed_q0_gui_selected_combination_observes_independent_end_reactions() {
     app.core.model.combinations[0]
         .terms
         .splice(0..1, [(dead, f64::MAX), (dead, 1.0), (dead, -f64::MAX)]);
-    // D22を片側3本、d=539mm。両端Muによる需要は2×0.9×at×345×d/6000。
-    let mechanism_n =
-        2.0 * 0.9 * (3.0 * std::f64::consts::PI * 22.0_f64.powi(2) / 4.0) * 345.0 * 539.0 / 6000.0;
+    // 片側3本の直径22 mmの主筋と有効せい539 mmから求めた両端降伏時のせん断力。
+    let mechanism_n = 63_618.820_460_723_78;
     for merged in [false, true] {
         if merged {
             let live = app.core.model.load_cases[1].member.pop().unwrap();
@@ -191,7 +190,6 @@ fn qd1_does_not_use_simple_span_q0_at_a_rotation_only_end_of_a_loaded_beam() {
         let forces = &solved.member_forces[0].1.at;
         let [(i, i_force), (j, j_force)] = [forces[0], *forces.last().unwrap()];
         assert_eq!([i, j], [0.0, 1.0]);
-        // 上向きを正とし、節点内力と端断面力の符号をそろえる。
         for (actual_n, expected_n) in [i_force[1], -j_force[1]].into_iter().zip(end_reactions_n) {
             assert!(
                 (actual_n - expected_n).abs() < 1e-6,
@@ -400,7 +398,6 @@ fn eccentric_beam_static_check_uses_saved_rotated_column_face_for_both_response_
                 })
                 .unwrap_or_else(|| panic!("{:?}", check.positions));
             assert!(shear.ratio > 1.0, "{shear:?}");
-            // 内法のj端反力が大きい。
             let q0_n = (load_n * 4500.0 / length_mm) * (1500.0 + j_load_mm) / span_mm;
             let demand_n = q0_n + 293_562_225.0 / span_mm;
             assert!(

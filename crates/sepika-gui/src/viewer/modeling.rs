@@ -1559,7 +1559,6 @@ mod tests {
         }
     }
 
-    /// 増分解析では、集中ばね指定の梁は材端集中塑性、軸-曲げ連成指定はファイバー。
     #[test]
     fn test_incremental_beam_regime_split() {
         let mut model = crate::sample::portal_frame();
@@ -1575,9 +1574,6 @@ mod tests {
         );
     }
 
-    /// 仕口パネルの見付き半寸法は、接合部に取り付く部材のせいから決まる。
-    /// 水平半寸法は柱せいの 1/2、鉛直半寸法は梁せいの 1/2 で、解析側が剛域長へ
-    /// 書き込むオフセットと同じ値になる。
     #[test]
     fn test_panel_half_extent_from_member_depths() {
         let model = cross_joint_model();
@@ -1595,8 +1591,6 @@ mod tests {
         assert!(axes[0][0].abs() > 0.99, "構面の向きは X 方向");
     }
 
-    /// 直交する 2 方向に梁が取り付く接合部は、構面ごとに四角形を描くため
-    /// 材軸も 2 本になる。
     #[test]
     fn test_panel_beam_axes_has_one_entry_per_frame_plane() {
         let node = |id: u32, coord: [f64; 3]| sepika_core::model::Node {
@@ -1650,8 +1644,6 @@ mod tests {
         );
     }
 
-    /// 断面が求まらない接合部は四角形を描けないため、見付き半寸法が 0 になる
-    /// （描画側はひし形マーカーへフォールバックする）。
     #[test]
     fn test_panel_half_extent_without_sections() {
         let model = Model::default();
@@ -1753,7 +1745,6 @@ mod tests {
         }
     }
 
-    /// ブレース・パネルゾーン・その他要素の分類は解析種別に依らず一定。
     #[test]
     fn test_brace_panel_other_classes() {
         let model = Model::default();
@@ -1859,9 +1850,8 @@ mod tests {
         (model, wall)
     }
 
-    /// 壁は耐震壁成立で壁エレメント、板厚 120mm 未満（耐震壁不成立）で雑壁。
     #[test]
-    fn test_wall_seismic_vs_misc() {
+    fn test_wall_thickness_distinguishes_seismic_and_miscellaneous_walls() {
         let (model, wall) = wall_model(150.0);
         assert_eq!(
             classify(&wall, &model, ModelingAnalysis::Static),
@@ -1875,8 +1865,6 @@ mod tests {
         );
     }
 
-    /// 上下辺の大梁が一方でも欠けた壁は、板厚が足りていても雑壁として描く。
-    /// 着色は要素生成と同じ判定に基づくため、解析側の扱いと一致する。
     #[test]
     fn 上下辺の大梁が欠けた壁は雑壁として描く() {
         for drop_id in 1..=2u32 {
@@ -1890,7 +1878,6 @@ mod tests {
         }
     }
 
-    /// 側柱（左右の鉛直辺）がなくても、上下辺の大梁が揃っていれば耐震壁として描く。
     #[test]
     fn 側柱がなくても耐震壁として描く() {
         let (mut model, wall) = wall_model(150.0);
@@ -1903,9 +1890,6 @@ mod tests {
         );
     }
 
-    /// 壁の上下大梁（付帯梁）は、断面性能へ倍率が乗った剛性で解析へ入る。
-    /// 図の弾性分類と平行線が、解析で採る剛梁の役割と一致していること
-    /// （[`sepika_element::frame::beam::stiffness_breakdown`] と同じ結果）を確認する。
     #[test]
     fn 壁の上下大梁だけを付帯梁として判定する() {
         let mut model = crate::app::rc_wall_side_column_tests::fixture::input_model();
@@ -1954,9 +1938,6 @@ mod tests {
         }
     }
 
-    /// 端部塑性化域モデル（材端 ξ=∓1 にファイバー断面を置くモデル）の判定。
-    /// 増分解析のファイバー要素のみが該当し、静解析（全部材弾性）や
-    /// 材端回転ばねの梁は該当しない。
     #[test]
     fn 端部塑性化域モデルの判定は増分解析のファイバーのみ() {
         let mut model = crate::sample::portal_frame();
@@ -1978,8 +1959,6 @@ mod tests {
         assert_eq!(zone(2, incremental), None);
     }
 
-    /// 塑性化域長 Lp の表示値は要素生成の既定と一致する
-    /// （`plastic_zone` 指定時はその値、未指定なら断面せいの 0.5 倍）。
     #[test]
     fn 塑性化域長は要素生成の既定と一致する() {
         let mut model = crate::sample::portal_frame();
@@ -2005,8 +1984,6 @@ mod tests {
         }
     }
 
-    /// 可とう区間・可撓長の算定は要素側（`rigid_arm::resolve_lengths`）と一致する。
-    /// 剛域長の合計が部材長以上の入力は剛域なしとして扱う。
     #[test]
     fn 可とう区間は要素側の剛域解決と一致する() {
         let mut e = elem(ElementKind::Beam, ForceRegime::Fiber);

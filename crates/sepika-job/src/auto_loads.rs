@@ -952,8 +952,6 @@ mod tests {
         assert!(error.to_string().contains("矩形床"));
     }
 
-    /// 大梁の材軸中間（座標一致する節点が無い位置）へアンカーした小梁の反力が、
-    /// 大梁の中間集中荷重として荷重ケース内容に載る（節点が無いことを理由に捨てない）。
     #[test]
     fn secondary_reaction_on_girder_midspan_becomes_member_point_load() {
         use sepika_core::ids::{MaterialId, SecondaryMemberId, SectionId};
@@ -1420,10 +1418,6 @@ mod cascade_tests {
         model
     }
 
-    /// 小梁に支持された小梁があっても、床の面荷重は 1 N も失わずに主架構へ届く。
-    ///
-    /// 逐次伝達が無いと、小梁 B の反力は大梁の材軸上に無い節点 6 へ載り、
-    /// `DofMap::build` が非構造節点として黙って捨てる（§3.4 F10）。
     #[test]
     fn beam_on_beam_delivers_all_floor_load_to_primary() {
         let model = beam_on_beam_model();
@@ -1471,7 +1465,6 @@ mod cascade_tests {
         );
     }
 
-    /// 架け側（B）の反力は受け側（A）の集中荷重として渡り、A の反力に含まれる。
     #[test]
     fn reaction_of_supported_beam_lands_on_supporting_beam() {
         use sepika_load::cascade::{self as cascade, SupportAt};

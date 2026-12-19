@@ -356,7 +356,7 @@ pub struct UiModelScoped {
         sepika_core::ids::ElemId,
         crate::viewer::th_detail::AxialComponent,
     )>,
-    /// 断面作成UI のドラフト（UI-3）
+    /// 断面作成画面の編集中の入力。
     pub section_draft: crate::section_editor::SectionEditorDraft,
     /// 断面カタログ選択UI のドラフト（Shape→Family→Name）
     pub catalog_draft: crate::section_editor::CatalogDraft,

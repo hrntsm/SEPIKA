@@ -275,8 +275,7 @@ mod tests {
 
     #[test]
     fn test_section_concrete_softening_mphi() {
-        // コンクリート断面の圧縮側が軟化してもファイバ状態が独立していれば
-        // 積分が破綻しない（共有状態だと履歴混入で発散する）。
+        // ファイバー間で状態を共有すると、軟化域の圧縮履歴が隣の積分点に混入する。
         let sec = rect_fiber_section(100.0, 200.0, 4, 20, 0);
         let mut mats: Vec<Box<dyn UniaxialMaterial>> = (0..sec.fibers.len())
             .map(|_| Box::new(Concrete::new(30.0, 2.0)) as Box<dyn UniaxialMaterial>)

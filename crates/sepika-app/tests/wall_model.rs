@@ -1,63 +1,5 @@
-//! 壁を含む最小モデルの統合テスト（壁領域再設計 Step 7+8 着手前の安全網）。
-//!
-//! `cargo test -p sepika-app --test wall_model` で実行する。壁関連の型を変更した場合も確認する。
-//!
-//! # 目的
-//!
-//! 実フィクスチャ（`tests/fixtures/full_model.ovika`、`full_model.rs`）には壁要素が 0 件で、
-//! 壁関連の機能（`WallAttr` の開口低減・自重）は
-//! いずれも単体テストでしか検証されていない。`Model.floor_regions`（26 件）を
-//! 巻き込まない**独立した壁専用フィクスチャ**として、耐震壁 1 パネル＋フレーム外雑壁
-//! 1 本を含む最小の立体架構を用意し、`App` の全解析入口を通した代表スカラを
-//! ピン止めする。`WallRegion`/`WallAttr`/`WallPlate` の型を作り替える Step 7+8 の
-//! 着手時、このテストの差分が「型変更が計算結果を変えていないか」の一次判定になる。
-//!
-//! # モデル
-//!
-//! 4m(X)×3m(Y)×3m(Z) の 1 スパン・1 層。柱 4 本（うち柱 0・1〔壁の側柱〕は RC、
-//! 柱 2・3 は Box-300x300x10 鋼）・梁 8 本（うち id 4〔頂部 4-5〕・id 8〔柱脚間 0-1、
-//! いずれも壁の上下大梁〕は RC、残り 6 本は H-400x200 鋼。柱脚どうし・柱頭どうしの
-//! 両方で閉路。id 4-7 が頂部、id 8-11 が柱脚〔基礎大梁想定〕）・耐震壁 1 枚
-//! （Y=0 面、RC t=150、開口 1 つ）・フレーム外雑壁 1 本（Y=3000 面の梁上端に沿う想定、
-//! height=900・Column 伝達）。柱脚 4 節点は固定支点。荷重はテストモデルに直接設定するため
-//! `App::run_preparation` の自動同期（`sync_auto_load_cases_action`）が
-//! DL・LL・EX・EY を生成する。
-//! 床板を持たない壁専用架構であり、水平な割当領域は版なしと明示する。
-//!
-//! **柱脚どうしの梁（基礎大梁）を持つ。** 2026-08 に新設した当初は柱頭側の梁のみで、
-//! `region_gen::wall::scan_wall_region_boundaries` が境界を 1 つも検出できなかった
-//! （各鉛直構面が「柱 2 本＋頂部の梁 1 本」の開いた U 字にしかならないため）。
-//! 壁側 `region_gen` の実データ検証は実フィクスチャ（`full_model.rs`）の
-//! 軸組で代替していたが、`WallRegion`/`WallPlate` の型実装（Step 7+8 本体）は
-//! 本フィクスチャでの境界検出を前提にするため、柱脚どうしの梁を追加して 4 面とも
-//! 閉じた矩形（4 節点ループ）にした（`test_region_gen_wall_finds_all_four_faces` で確認）。
-//!
-//! **柱脚間の梁を足したことで、耐震壁の側柱・上下大梁を RC にする必要が生じた。**
-//! 壁エレメントは壁と周辺架構を一体の耐震要素としてモデル化するため、耐震壁の
-//! 四周（上下大梁・左右側柱）の構造種別が壁自身と一致しない場合はエラーになる
-//! （`wall_frame_category_issue`）。柱脚間の梁がなかった当初は壁が「四周を持つ」と
-//! 判定されず（`wall_is_framed` が false）、このチェック自体が働いていなかった
-//! （＝もともと本フィクスチャは、この検定の観点では気づかれずに不正な混合構造
-//! だった）。柱 0・1・大梁 4・8 の材料を RC（`MaterialId(1)`）へ差し替えて是正した。
-//!
-//! **側柱・壁上下大梁は本物の実配筋矩形（300x300・300x400、
-//! 主筋 3-D22・せん断補強筋 D10@100）を使う。** 以前は「鋼断面（H 形）の断面性能を
-//! そのまま流用し材料だけ RC へ差し替える」トリックを使っていたが、これは
-//! 実在しない断面（形状は鋼、材料は RC）で、増分解析（プッシュオーバー）・
-//! 保有水平耐力の Ds 群回帰テスト（`snapshot_wall_response_and_ds_hold`）を
-//! 追加しようとした際に破綻した（ファイバー断面が `shape` だけで鋼材と判定し
-//! 材料の `fy` を要求してエラーになる、側柱の主筋がないと壁の等価引張鉄筋比 pte が
-//! 算定できない）。本物の RC 矩形に差し替えたことで、線形の代表スカラ・
-//! 固有周期も現実の RC フレームの値に変わった（後述）。
-//!
-//! 追加した基礎大梁は柱脚（固定支点）どうしをつなぐため、線形静解析・固有値解析の
-//! いずれにも力・変位としては現れない（両端固定の部材は固定端間で力を伝達しない
-//! ため）。ただし RC への材料差し替え（ヤング係数・密度が鋼と異なる）は側柱・
-//! 上下大梁の剛性・自重を実際に変えるため、代表スカラは総じて動く（実測して
-//! スナップショットを更新した。値を予想で決め打ちしていない）。
-//!
-//! 壁有無の周期比較は、X 方向に同じ節点質量を置いた別条件で行う。
-//! 立体架構の代表周期はスナップショットで照合する。
+//! 開口を持つRC耐震壁とフレーム外雑壁を含む1層の立体架構。
+//! 壁の有無による周期差を調べるときは、両モデルに同じ節点質量を与える。
 
 use sepika_app::app::{App, StaticCaseKey};
 use sepika_core::dof::Dof6Mask;
@@ -387,7 +329,6 @@ fn wall_bay_model() -> Model {
     );
     assert_eq!(report.unassigned_wall_plates, 0);
 
-    // 壁の応答・Dsを検証する周辺梁は、分布荷重を扱う独立の標準型骨格を使う。
     for id in [ElemId(4), ElemId(8)] {
         model.set_member_hysteresis(id, sepika_core::model::HysteresisModel::Standard);
     }
@@ -479,13 +420,6 @@ fn nonlinear_opening_wall_refuses_job_without_publishing_partial_results() {
     }
 }
 
-/// GUI診断（`App::run_diagnostics`）が壁展開モデル（D5・dig Q4）を見ていることの回帰
-/// テスト。壁要素は `run_diagnostics` の内部で `expand_wall_elements` により初めて
-/// `model.elements` へ現れるため、この展開が壊れる（または元の `self.model` を渡す
-/// 実装に後退する）と、`model.elements` に壁要素が 0 件のまま
-/// `wall_frame_category_issue`（耐震壁と周辺架構の構造種別食い違い）が一度も
-/// 呼ばれず、壁の不備が診断タブから静かに消える（解析実行時に初めて気づく劣化になる。
-/// §5.14 dig Q4 参照）。
 #[test]
 fn test_wall_frame_mismatch_appears_in_gui_diagnostics() {
     let mut model = wall_bay_model();
@@ -726,10 +660,6 @@ fn wall_fixture_closed_columns_keep_real_properties_and_four_panel_connections()
     );
 }
 
-/// `App::run_design_check` が壁展開モデルを見ていることの回帰テスト。
-/// `run_member_design_checks`（内部の `joint_wiring::wall::check_walls`）は `results.member_forces` の壁 `ElemId` を `model.element` で引き直すため、
-/// `self.model`（壁展開前）をそのまま渡すと該当 `ElemId` が見つからず
-/// `continue` し、耐震壁のせん断断面検定が常にスキップされる。
 #[test]
 fn test_wall_shear_check_appears_after_run_design_check() {
     let mut app = wall_bay_app();
@@ -806,10 +736,6 @@ fn test_wall_shear_check_appears_after_run_design_check() {
     );
 }
 
-/// 代表スカラのスナップショット（有効数字 4 桁）。
-///
-/// `full_model.rs::snapshot_key_scalars` と同じ趣旨。壁関連の型（`WallRegion`・
-/// `WallAttr`・`WallPlate`）を作り替える際、この値の変化を V&V の対象とすること。
 #[test]
 fn snapshot_wall_bay_scalars() {
     let mut app = wall_bay_app();
@@ -1058,13 +984,6 @@ fn enclosed_wall_shortens_period_with_equal_x_mass() {
     );
 }
 
-/// 本フィクスチャの 4 つの鉛直構面（X=0・X=4000・Y=0〔壁面〕・Y=3000〔雑壁面〕）が、
-/// いずれも `region_gen::wall` で閉じた矩形として検出できることの確認。
-///
-/// 柱脚どうしの梁を追加する前は「柱 2 本＋頂部の梁 1 本」の開いた U 字にしかならず
-/// 境界を 1 つも検出できなかった（モジュール doc 参照）。`WallRegion`/`WallPlate` の
-/// 型実装（Step 7+8 本体）は本フィクスチャでの境界検出を前提にするため、退行しないよう
-/// 面数・面積を固定する。
 #[test]
 fn test_region_gen_wall_finds_all_four_faces() {
     use sepika_core::region_gen::scan_wall_region_boundaries;
@@ -1263,7 +1182,6 @@ fn wall_bay_uses_rigid_floor_rigidity_when_column_drift_partly_cancels() {
     assert!(app.core.scoped.holding_capacity_source.is_none());
 }
 
-/// 壁の実応答・重量・Qud・Fesを維持し、Ds条件不足では確定判定を保留する。
 #[test]
 fn snapshot_wall_response_and_ds_hold() {
     let mut app = unperforated_wall_bay_app();
@@ -1450,7 +1368,6 @@ fn snapshot_wall_response_and_ds_hold() {
     insta::assert_snapshot!(out);
 }
 
-/// 自動ランクは壁応答を認識しても、破壊形式・接合部等の条件不足を保留する。
 #[test]
 fn test_holding_capacity_auto_rank_detects_wall_before_ds_hold() {
     let mut app = unperforated_wall_bay_app();

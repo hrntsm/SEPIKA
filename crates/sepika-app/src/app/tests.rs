@@ -110,8 +110,6 @@ fn test_run_design_check_empty_model() {
     );
 }
 
-/// `EventLog` の保持件数上限（1000件）: 上限を1件超えて push すると、
-/// 件数は上限に保たれ、最も古い1件（先頭）が捨てられる。
 #[test]
 fn test_event_log_caps_entries() {
     let mut log = EventLog::default();
@@ -123,7 +121,6 @@ fn test_event_log_caps_entries() {
     assert_eq!(log.entries.last().unwrap().message, "msg1000");
 }
 
-/// 未設定の壁割当領域が残る間は、計算を開始せず確認待ちになる。
 #[test]
 fn test_request_analysis_waits_for_unset_region_confirmation() {
     use sepika_core::ids::{ElemId, NodeId};
@@ -240,9 +237,6 @@ fn request_analysis_rejects_unset_floor_before_confirmation() {
     assert!(app.core.scoped.job.is_none());
 }
 
-/// モデル差し替えで、そのモデルに対して選んだ解析側の状態が破棄される。
-///
-/// 質点系の波形選択と `project_path` も破棄される。
 #[test]
 fn test_load_model_resets_model_bound_core_state() {
     let mut app = App::default();
@@ -263,10 +257,6 @@ fn test_load_model_resets_model_bound_core_state() {
     assert!(app.core.scoped.ds_wall_details.is_empty());
 }
 
-/// 剛域自動算定が解析パイプラインへ接続されていること。
-/// 解析エントリ(`run_linear_static`)を通す前は既定の 0（未適用）のままだが、
-/// 通した後は `apply_rigid_zones_for_analysis` により `elem.rigid_zone` が
-/// 自動算定値へ更新される。
 #[test]
 fn test_run_linear_static_applies_auto_rigid_zones() {
     let mut app = App::default();
@@ -282,8 +272,7 @@ fn test_run_linear_static_applies_auto_rigid_zones() {
         app.core.scoped.last_error
     );
 
-    // λ_i = D_orth/2 − D_self/4 = 柱せい/2 − 梁せい/4 = 150 − 100 = 50
-    // face_i = D_orth/2 = 柱せい/2 = 150
+    // 柱せい300 mm、梁せい400 mmの直交接合部。
     let beam = &app.core.model.elements[1];
     assert!(
         (beam.rigid_zone.length_i - 50.0).abs() < 1e-9,
@@ -296,8 +285,6 @@ fn test_run_linear_static_applies_auto_rigid_zones() {
         beam.rigid_zone.face_i_or_zero()
     );
 
-    // λ_j = D_orth/2 − D_self/4 = 梁せい/2 − 柱せい/4 = 200 − 75 = 125
-    // face_j = D_orth/2 = 梁せい/2 = 200
     let col = &app.core.model.elements[0];
     assert!(
         (col.rigid_zone.length_j - 125.0).abs() < 1e-9,
@@ -312,9 +299,6 @@ fn test_run_linear_static_applies_auto_rigid_zones() {
     assert_eq!(col.rigid_zone.face_i_or_zero(), 0.0);
 }
 
-/// `run_design_check` が危険断面位置（既定は柱フェイスと中央）のみを
-/// 検定し、剛域が有る端の節点芯は検定対象外になることを確認する。
-/// 剛域がない端（face=0）では節点芯が検定対象に残る。
 #[test]
 fn test_run_design_check_filters_to_design_positions() {
     let mut app = App::default();
@@ -336,7 +320,6 @@ fn test_run_design_check_filters_to_design_positions() {
             .unwrap_or_default()
     };
 
-    // 梁(id=1): 両端とも柱と直交(face>0)のため、節点芯 0.0/1.0 は検定対象外。
     let beam_positions: Vec<f64> = positions_of(ElemId(1));
     assert!(
         !beam_positions.iter().any(|p| *p < 1e-6),
@@ -354,9 +337,6 @@ fn test_run_design_check_filters_to_design_positions() {
         beam_positions
     );
 
-    // 柱(id=0): 脚部(node0)は他要素と接続しない(face_i=0)ため節点芯 0.0 のままが
-    // 危険断面位置に一致し、検定対象に残る。
-    // 頭部(node1)は梁と直交(face_j>0)のため節点芯 1.0 は検定対象外になる。
     let col_positions: Vec<f64> = positions_of(ElemId(0));
     assert!(
         col_positions.iter().any(|p| *p < 1e-6),
@@ -370,12 +350,6 @@ fn test_run_design_check_filters_to_design_positions() {
     );
 }
 
-/// 基部の床に小梁の支持点（要素が接続しない非構造節点）があっても解析が成立する。
-///
-/// 1FL が基部にある建物では、基部の剛床のスレーブが「水平拘束された柱脚」と
-/// 「拘束の無い小梁支持点」の混在になる。後者は解析自由度を持たず剛性を写さないため、
-/// これを可動と数えると剛床代表節点の Ux・Uy が剛性ゼロの独立自由度として残り、
-/// 剛性行列が特異になる。
 #[test]
 fn test_analysis_runs_with_non_structural_nodes_on_base_floor() {
     use sepika_core::dof::Dof6Mask;
@@ -436,9 +410,6 @@ fn test_analysis_runs_with_non_structural_nodes_on_base_floor() {
     );
 }
 
-/// 性能修正: Ai算定法が既定の略算（`AiMode::Approx`）の場合、固有値解析を
-/// 一切実行せずに `sync_seismic_load_cases_action` が EX/EY を同期できる
-/// （暗黙の固有値解析・暗黙の `Analysis::prepare` の廃止）。
 #[test]
 fn test_sync_seismic_approx_mode_syncs_ex_ey_without_eigen() {
     let mut app = App::default();
@@ -482,7 +453,6 @@ fn test_sync_seismic_approx_mode_syncs_ex_ey_without_eigen() {
     assert!(!ey.nodal.is_empty(), "EYには水平力が入っているはず");
 }
 
-/// 精算周期を得られない場合、旧 Auto 水平力を除去し、再生成が必要であると案内する。
 #[test]
 fn test_sync_seismic_semiprecise_without_eigen_sets_notice_and_skips() {
     let mut app = App::default();
@@ -667,9 +637,6 @@ fn standard_seismic_preparation_explains_an_explicit_diaphragm_ci() {
         .is_some_and(|reason| reason.contains("Ci 直接指定")));
 }
 
-/// 剛床代表節点は慣性力重心に自動生成される。再度自動生成しても
-/// 既存の代表節点を再利用するため節点数が増えないことを確認する
-/// （story_gen + edit の統合: 階の生成 → `ApplyPreparedModel` の往復）。
 #[test]
 fn test_generate_stories_action_reuses_rep_node_on_regenerate() {
     let mut app = App::default();
@@ -957,8 +924,6 @@ fn test_time_history_rayleigh() {
     );
 }
 
-/// Rayleigh 減衰は 1 次・2 次の 2 モードを必要とする。自由度が 1 つしかない
-/// モデルでは `compute_time_history` がモード数不足をエラーとして返す。
 #[test]
 fn test_time_history_rayleigh_requires_two_modes() {
     let mut app = App::default();
@@ -983,9 +948,6 @@ fn test_time_history_rayleigh_requires_two_modes() {
         .is_none_or(|r| r.time_history.is_none()));
 }
 
-/// 非線形時刻歴 UI 配線の end-to-end 確認: `analysis_cfg.th_nonlinear` を ON にすると
-/// `nonlinear_time_history_analysis` 経路が呼ばれ、層応答の詳細記録（`ThRecording`）が
-/// `results.time_history.recording` へ入ることを確認する。
 #[test]
 fn test_nonlinear_time_history_flow_records_story_response() {
     let mut app = App::default();
@@ -1031,10 +993,6 @@ fn test_nonlinear_time_history_flow_records_story_response() {
     );
 }
 
-/// `TimeHistorySource::StoryShear`（表示名「ベースシア」）の実体である
-/// `history.base_shear` は、`recording`（詳細記録）の記録方向の 1 層目
-/// （最下層、`stories` は下→上の並び）の層せん断力と整合することを確認する
-/// （1層目の層せん断力＝当該層以上＝全層の慣性力の総和＝ベースシア）。
 #[test]
 fn test_story_shear_layer0_matches_history_base_shear() {
     let mut app = App::default();
@@ -1084,10 +1042,6 @@ fn test_story_shear_layer0_matches_history_base_shear() {
     assert!(checked > 0, "比較できたフレームが1件もありません");
 }
 
-/// 非線形時刻歴で `th_apply_long_term` を ON にすると、長期系荷重ケースを静的
-/// 載荷した状態が初期条件として結果へ反映されることを確認する。フラグが計算まで
-/// 届かなければ `applied_long_term` は false のままで、長期載荷による鉛直変位も
-/// 生じない。
 #[test]
 fn test_nonlinear_time_history_with_long_term_flow() {
     let mut app = App::default();
@@ -1142,7 +1096,6 @@ fn test_nonlinear_time_history_with_long_term_flow() {
     );
 }
 
-/// X/Y 方向を別スロットに格納し、選択した方向の結果を表示する。
 #[test]
 fn test_pushover_x_y_slots_and_view_dir() {
     use sepika_solver::statics::analysis::SeismicDir;
@@ -1385,8 +1338,6 @@ fn test_start_job_while_running_is_rejected() {
         .is_none());
 }
 
-/// `start_linear_static_job` はバックグラウンドで `run_linear_static` と同じ結果
-/// （変位・格納キー・検定結果）を与える。
 #[test]
 fn test_async_linear_static_job_flow() {
     let mut app_sync = App::default();
@@ -1433,7 +1384,6 @@ fn test_async_linear_static_job_flow() {
     assert!(!bundle.member_checks.is_empty());
 }
 
-/// `start_combination_job` はバックグラウンドで `run_combination` と同じ結果を与える。
 #[test]
 fn test_async_combination_job_flow() {
     let combo = sepika_core::model::LoadCombination {
@@ -1474,8 +1424,6 @@ fn test_async_combination_job_flow() {
     assert_eq!(app.core.scoped.last_static, Some(StaticKey::Combo(0)));
 }
 
-/// `start_static_all_job` はバックグラウンドで `run_static_all` と
-/// 同じ結果（combos の名前・変位）を与える。決定性のため `threads=1` を明示する。
 #[test]
 fn test_async_static_all_job_flow() {
     let combos = vec![
@@ -1557,7 +1505,6 @@ fn test_async_static_all_job_flow() {
     );
 }
 
-/// `start_seismic_job` はバックグラウンドで `run_seismic` と同じ結果を与える。
 #[test]
 fn test_async_seismic_job_flow() {
     let mut app = App::default();
@@ -1614,7 +1561,7 @@ fn test_save_and_open_project_roundtrip() {
     );
     assert!(!app.core.scoped.staleness.unsaved_changes);
     assert_eq!(app.core.scoped.project_path.as_ref(), Some(&path));
-    // ショートカット保存はダイアログが出ず無反応になるため、成功通知で明示する。
+    // ショートカット保存ではダイアログが開かず、通知がなければ成功を判別できない。
     assert!(
         app.core
             .scoped
@@ -1640,7 +1587,6 @@ fn test_save_and_open_project_roundtrip() {
     std::fs::remove_file(&path).ok();
 }
 
-/// 存在しないファイルを開こうとしても panic せず last_error を設定する。
 #[test]
 fn test_open_missing_files_set_error() {
     let mut app = App::default();
@@ -1678,9 +1624,6 @@ fn test_combination_flow() {
     assert_eq!(app.core.scoped.last_static, Some(StaticKey::Combo(0)));
 }
 
-/// 一括解析は荷重組合せが 1 件もなくても荷重ケース単体を解く（表示対象は
-/// 最後に成功した荷重ケース）。荷重ケースも 1 件もない場合はエラーメッセージを
-/// 設定し、結果は変更しない。
 #[test]
 fn test_run_static_all_without_combos_solves_load_cases_or_errors() {
     let mut app = App::default();
@@ -1716,8 +1659,6 @@ fn test_run_static_all_without_combos_solves_load_cases_or_errors() {
     assert!(empty.core.scoped.results.is_none());
 }
 
-/// 一括解析は荷重ケース単体の結果と、その線形和である荷重組合せの結果の双方を
-/// 格納する。組合せの応答は単体結果の線形和に一致する（重ね合わせの原理）。
 #[test]
 fn test_run_static_all_combo_is_linear_sum_of_cases() {
     let mut app = App::default();
@@ -1949,8 +1890,6 @@ fn holding_capacity_uses_parallel_results_when_ordinary_drift_end_is_ambiguous()
     assert!(result.stories[0].qun > 0.0);
 }
 
-/// 架構種別が「S ブレース」なのに筋かい部材を検出できない場合、βu を算定できないため
-/// βu=0（純ラーメン）の行で隠さず理由付き失敗とする。
 #[test]
 fn test_holding_capacity_rejects_declared_brace_when_undetected() {
     use sepika_design_jp::secondary::holding_capacity::{FrameType, MemberRank};
@@ -1980,12 +1919,6 @@ fn test_holding_capacity_rejects_declared_brace_when_undetected() {
     assert!(app.core.scoped.holding_capacity_source.is_none());
 }
 
-/// UI-13: `design_rank_auto = true` で鋼部材の幅厚比から部材ランクを自動判定する。
-/// portal_frame の柱(H-300x300x10x15)・梁(H-400x200x8x13)を、構造規定の
-/// 幅厚比表（鋼構造設計規準、`s_member_rank_by_kihon`）で
-/// 手計算した結果と一致することを確認する。
-/// - 柱(SN400B=400級): フランジ 150/15=10.0（>9.5 → FB）、ウェブ 27.0（≦43 → FA）→ FB
-/// - 梁(400級): フランジ 100/13≈7.69（≦9 → FA）、ウェブ 46.75（≦60 → FA）→ FA
 #[test]
 fn test_holding_capacity_rank_auto_from_width_thickness() {
     use sepika_design_jp::secondary::holding_capacity::MemberRank;
@@ -2057,7 +1990,6 @@ fn test_holding_capacity_rank_auto_from_width_thickness() {
     assert_eq!(story_ranks[0], worst_rank(&[col_rank, beam_rank]).unwrap());
 }
 
-/// 自動ランクの欠損は明示ランクで覆い隠さず失敗し、手動指定は設計入力として扱う。
 #[test]
 fn test_holding_capacity_rank_auto_rejects_missing_rank() {
     use sepika_design_jp::secondary::holding_capacity::MemberRank;
@@ -2107,7 +2039,6 @@ fn test_holding_capacity_rank_auto_rejects_missing_rank() {
     assert!(app.core.scoped.holding_capacity_source.is_some());
 }
 
-/// RC矩形門型の梁・柱の部材種別候補を、各部材の表条件と照合する。
 #[test]
 fn test_holding_capacity_rank_auto_rc_rect_from_shape() {
     use sepika_core::dof::Dof6Mask;
@@ -2299,7 +2230,6 @@ fn test_holding_capacity_rank_auto_rc_rect_from_shape() {
         member: Vec::new(),
     });
 
-    // ランク配線の検証では、長期分布荷重を扱う独立の標準型骨格を使う。
     model.elements[ElemId(2).index()].force_regime = ForceRegime::ConcentratedSpring;
     model.set_member_hysteresis(ElemId(2), sepika_core::model::HysteresisModel::Standard);
 
@@ -2522,10 +2452,6 @@ fn ゼロ重量指定追加で重量が同じでも階生成記録を更新す�
     assert_eq!(app.core.model.damper_mass_generation, record);
 }
 
-/// スラブ荷重が `sync_gravity_load_cases_action` で
-/// 「DL」荷重ケースへ実際に書き込まれ、応力解析から参照可能に
-/// なることを確認する。正方形スラブは全辺三角形分布（2区間）になるため
-/// `MemberLoadKind::Distributed` への変換規則を直接検算できる。
 #[test]
 fn test_sync_gravity_load_cases_action_square_slab_triangle_distribution() {
     use sepika_core::model::{LoadCaseKind, MemberLoadKind};
@@ -2605,10 +2531,6 @@ fn test_sync_gravity_load_cases_action_square_slab_triangle_distribution() {
     );
 }
 
-/// 床 Phase A-2: 用途（`SlabUsage`）を設定したスラブは、`sync_gravity_load_cases_action`
-/// で固定荷重（DL・「DL」kind=Dead）と積載荷重（LL・「床積載(自動)」
-/// kind=Live）の 2 ケースに分離されることを確認する。LL は令別表第1 の
-/// **骨組用**積載（事務室=1800 N/m²）を用い、DL とは独立に総和保存する。
 #[test]
 fn test_sync_gravity_load_cases_action_separates_dead_and_live() {
     use sepika_core::model::{LoadCaseKind, MemberLoadKind, SlabUsage};
@@ -2616,7 +2538,6 @@ fn test_sync_gravity_load_cases_action_separates_dead_and_live() {
     let mut model = make_square_slab_test_model();
     set_floor_test_self_weight_geometry(&mut model);
     assign_massless_slab_sections(&mut model);
-    // 事務室用途を設定（骨組用 LL = 1800 N/m² = 1.8e-3 N/mm²）。
     model.slabs[0].plate.usage = Some(SlabUsage::Office);
     model
         .validate()
@@ -2677,17 +2598,12 @@ fn test_sync_gravity_load_cases_action_separates_dead_and_live() {
     );
 }
 
-/// 床 Phase E: 矩形床板が一方向版として設計され、設計曲げ・必要鉄筋量が算定される。
-///
-/// 小梁の検定は分配 Span 経路（`test_floor_design_checks_secondary_member_beam` 以降）が
-/// 受け持つため、本テストは床板だけを見る。
 #[test]
 fn test_floor_design_checks_slab() {
     use sepika_core::ids::SectionId;
     use sepika_core::model::SlabUsage;
 
     let mut model = make_square_slab_test_model();
-    // 事務室用途（床用積載 2900 N/m² = 2.9e-3 N/mm²）＋固定荷重 0.005。
     model.slabs[0].plate.usage = Some(SlabUsage::Office);
     let slab_sec_id = SectionId(model.sections.len() as u32);
     model.sections.push(sepika_core::model::Section {
@@ -3093,7 +3009,6 @@ fn 丸め差を含む支持参照でも直接小梁検定は直交断面と同�
     std::fs::remove_file(path).unwrap();
 }
 
-/// 二次部材（小梁）1 本が `Slab::beams` なしで床設計の対象になる。
 #[test]
 fn test_floor_design_checks_secondary_member_beam_high_density_steel() {
     use sepika_core::ids::SectionId;
@@ -3303,7 +3218,6 @@ fn test_floor_design_checks_secondary_member_beam_high_density_steel() {
     assert_eq!(bundle.slab_checks.len(), 2);
 }
 
-/// 片持ちの未割当小梁（端部支持条件 Free）も片持ち梁として検定する。
 #[test]
 fn test_floor_design_checks_cantilever_beam() {
     use sepika_core::ids::SectionId;
@@ -3342,7 +3256,6 @@ fn test_floor_design_checks_cantilever_beam() {
     };
     model.nodes.push(mk_mid(4, 2000.0, 0.0));
     model.nodes.push(mk_mid(5, 2000.0, 4000.0));
-    // 中央の大梁と片持ち小梁の両端が同じ位置にならないようにする。
     model.nodes.push(mk_mid(6, 2000.0, 2000.0));
     let plate = model.slabs[0].plate.clone();
     model.slabs.clear();
@@ -3429,7 +3342,6 @@ fn test_floor_design_checks_cantilever_beam() {
     assert!(beams2[0].2.unchecked, "未割当の非片持ち小梁は検定しない");
 }
 
-/// 断面未割当の二次部材小梁は対象を示す入力エラーになる。
 #[test]
 fn test_floor_design_checks_loaded_secondary_beam_without_section_is_unchecked() {
     use sepika_core::model::{SecondaryMember, SecondaryMemberKind};
@@ -3511,10 +3423,6 @@ fn test_floor_design_checks_loaded_secondary_beam_without_section_is_unchecked()
     );
 }
 
-/// 二次部材小梁は、平面が重なる上下階のスラブのうち**同じレベル**のスラブで検定される。
-///
-/// スラブの内包判定は XY 平面へ投影して行うため、レベルを見ないと下階のスラブが先に
-/// 該当し、下階の板厚・室用途で検定されてしまう（エラーは出ずに結果だけが誤る）。
 #[test]
 fn test_floor_design_checks_secondary_beam_uses_same_level_slab() {
     use sepika_core::ids::{FloorRegionId, SectionId, SlabId};
@@ -3635,7 +3543,7 @@ fn test_floor_design_checks_secondary_beam_uses_same_level_slab() {
         }))
         .unwrap(),
     );
-    // 上階床領域にも剛床を置く（小梁の分配 Span 検定の前提）。
+    // 小梁の分配による検定には、上階でも床領域を覆う剛床が必要になる。
     model
         .constraints
         .push(sepika_core::model::Constraint::RigidDiaphragm {
@@ -3666,10 +3574,6 @@ fn test_floor_design_checks_secondary_beam_uses_same_level_slab() {
     );
 }
 
-/// 幅の違う 2 枚のスラブの境界辺に載る小梁は、両者の平均を負担幅とする。
-///
-/// どちらか 1 枚の幅をそのまま採ると、スラブの並び順しだいで負担幅が過大にも過小にもなる。
-/// 境界辺に載る小梁の負担幅は「両隣の半分ずつの和」＝2 枚の幅の平均である。
 #[test]
 fn test_floor_design_checks_secondary_beam_on_shared_edge_averages_width() {
     use sepika_core::ids::{FloorRegionId, SectionId};
@@ -3803,7 +3707,6 @@ fn test_floor_design_checks_secondary_beam_on_shared_edge_averages_width() {
     );
 }
 
-/// 中点がスラブ辺上にある二次部材小梁も床設計の対象になる。
 #[test]
 fn test_floor_design_checks_secondary_beam_on_slab_edge() {
     let mut model = make_floor_secondary_beam_test_model();
@@ -3820,8 +3723,6 @@ fn test_floor_design_checks_secondary_beam_on_slab_edge() {
     assert_eq!(beams.len(), 1, "床板境界上の二次部材小梁が1件設計される");
 }
 
-/// スラブ設計のスパンは一方向指定に一致する
-/// （長辺方向へ一方向指定した場合、短辺ではなく長辺で設計する）。
 #[test]
 fn test_slab_design_span_respects_one_way() {
     use sepika_core::model::{AreaLoad, DistributionMethod, OneWayDir};
@@ -3960,10 +3861,6 @@ fn kind_lc(
     }
 }
 
-/// 種別から組合せを自動生成: Dead/Live/Snow の種別を設定したモデルで
-/// 標準組合せ（長期・短期積雪）が undo 可能に一括生成されること。
-/// 風荷重は算定・生成の対象外のため、種別 Wind のケースがあっても
-/// 暴風の組合せは作られない。
 #[test]
 fn test_auto_generate_combinations_from_kinds() {
     use sepika_core::model::LoadCaseKind;
@@ -4004,8 +3901,6 @@ fn test_auto_generate_combinations_from_kinds() {
     assert!(app.core.model.combinations.is_empty());
 }
 
-/// 多雪区域フラグ（AnalysisSettings::heavy_snow_zone）を立てると
-/// 長期の 0.7S 系の組合せも生成されること。
 #[test]
 fn test_auto_generate_combinations_heavy_snow() {
     use sepika_core::model::LoadCaseKind;
@@ -4037,8 +3932,6 @@ fn test_auto_generate_combinations_heavy_snow() {
     assert!(!names.iter().any(|n| n.contains('W')), "{names:?}");
 }
 
-/// Dead ケースがない場合はエラーメッセージが設定され、組合せは生成されないこと。
-/// Live 欠如も同様。
 #[test]
 fn test_auto_generate_combinations_missing_dead_or_live_is_error() {
     use sepika_core::model::LoadCaseKind;
@@ -4078,8 +3971,6 @@ fn test_auto_generate_combinations_missing_dead_or_live_is_error() {
     assert!(!app.core.model.combinations.is_empty());
 }
 
-/// 3層1本柱のモデルで `column_live_load_factors` が
-/// 支持床数（3,2,1）と低減率（0.90,0.95,1.00）を返すこと（令85条2項）。
 #[test]
 fn test_column_live_load_factors_three_story() {
     use sepika_core::ids::StoryId;
@@ -4173,9 +4064,6 @@ fn test_column_live_load_factors_three_story() {
     );
 }
 
-/// 準備計算は冪等: モデルが変わっていなければ 2 回目以降の実行で undo 履歴を積まず、
-/// 解析結果を stale にもしない（毎回階を再生成する構成でも、実質的な差分がなければ
-/// 準備計算を採用しない）。
 #[test]
 fn test_run_preparation_is_idempotent() {
     let mut app = App::default();
@@ -4283,8 +4171,6 @@ fn invalid_local_reference_invalidates_previous_static_result() {
     }));
 }
 
-/// 階を生成できないモデル（節点なし）でも準備計算は中断せず、階の生成エラーを
-/// 提示したうえで階を前提としない項目の集計まで進む。
 #[test]
 fn test_run_preparation_continues_when_story_generation_fails() {
     let mut app = App::default();
@@ -4373,8 +4259,6 @@ fn test_run_preparation_regenerates_stories_keeping_manual_input() {
     assert!((app.core.model.stories[0].seismic_weight.unwrap() - auto_weight).abs() < 1e-6);
 }
 
-/// 荷重ケースの実行導線は、標準の水平力ケース（EX/EY）を方向別の結果キーへ
-/// 振り分ける（地震静的の専用導線を廃し、荷重ケース解析へ統合した）。
 #[test]
 fn test_load_case_job_routes_standard_lateral_cases() {
     let mut app = App::default();
@@ -4551,9 +4435,6 @@ fn test_tip_seismic_sync_and_job_use_same_load_case() {
     );
 }
 
-/// 種別からの標準組合せ自動生成は、準備計算が生成する標準ケース名で方向を判別し、
-/// 地震（±EX/±EY）の組合せまで含めて生成する。風は自動算定しないため、
-/// 手入力の風荷重ケースがなければ暴風の組合せは生成されない。
 #[test]
 fn test_auto_generate_combinations_uses_standard_case_names() {
     let mut app = App::default();
@@ -4770,8 +4651,6 @@ fn test_compute_ultimate_checks_rc_frame() {
     assert!(col.bond_stress.is_none() && col.bond_margin.is_nan());
 }
 
-/// DL の自動同期にスラブ固定荷重と躯体自重の両方が含まれることを確認する
-/// （DL＝自重＋スラブ重量の自動計算。「自重(自動)」ケースは作られない）。
 #[test]
 fn test_sync_gravity_dl_includes_self_weight_and_slab() {
     use sepika_core::ids::{MaterialId, SectionId};
@@ -4893,9 +4772,6 @@ fn test_sync_gravity_dl_includes_self_weight_and_slab() {
         .all(|lc| lc.name != "自重(自動)"));
 }
 
-/// 地震用重量が二重計上されないことを確認する: DL に自重が含まれる構成での
-/// 階の自動生成の階重量 = 自重総量 + 手動重力ケースの鉛直荷重総量。
-/// 再生成しても同じ値になる（冪等）。
 #[test]
 fn test_generate_stories_seismic_weight_no_double_count() {
     use sepika_core::model::MemberLoadKind;
@@ -4909,8 +4785,7 @@ fn test_generate_stories_seismic_weight_no_double_count() {
         app.core.scoped.last_error
     );
 
-    // 自重の節点配分（等分布荷重の静定反力 = 両端 1/2 ずつ）のうち、
-    // 階レベル（z=3500 の節点 2,3）へ配分される分だけが階重量に算入される
+    // 柱自重のうち、階レベルの節点に配分されるのは上端側の半分。
     let (sw_nodal, sw_member) = sepika_load::self_weight::self_weight_case_content(
         &app.core.model,
         &sepika_core::model::LoadCfg::default(),
@@ -4945,7 +4820,6 @@ fn test_generate_stories_seismic_weight_no_double_count() {
         .sum();
     assert!(self_weight_at_story > 0.0, "自重が発生しているはず");
     // サンプル LC0「長期」（kind=Dead）: 梁等分布 10 N/mm × 6000 mm = 60 kN。
-    // 層の重量は上端の階（2FL）が持つ。基部の階には柱脚側の配分が入る。
     let case_loads = 10.0 * 6000.0;
     let w = app.core.model.stories[1].seismic_weight.unwrap();
     assert!(
@@ -4963,7 +4837,6 @@ fn test_generate_stories_seismic_weight_no_double_count() {
     assert!((w2 - w).abs() < 1e-6, "再生成で階重量が変わってはいけない");
 }
 
-/// 階の自動生成後に EX・EY ケースへ Ai 分布の水平力が同期されることを確認する。
 #[test]
 fn test_generate_stories_syncs_ex_ey_cases() {
     use sepika_core::model::LoadCaseKind;
@@ -5004,8 +4877,6 @@ fn test_generate_stories_syncs_ex_ey_cases() {
     assert!((fx - fy).abs() < 1e-9, "fx={fx} fy={fy}");
 }
 
-/// 空の地震荷重ケース（未生成の EX 等）を参照する荷重組合せは実行せず、
-/// 案内エラーになることを確認する（地震項が黙って 0 になるのを防ぐ）。
 #[test]
 fn test_run_combination_errors_on_empty_seismic_case() {
     use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination};
@@ -5220,14 +5091,6 @@ fn native_project_reopen_runs_dl_with_saved_supports_and_automatic_self_weight()
     std::fs::remove_file(&path).ok();
 }
 
-/// 二次部材（小梁）と、その節点で区切られた床板（`Slab`）を持つモデル
-/// の DL 同期と解析。
-///
-/// - 小梁は解析要素ではなく、その支持節点（大梁スパン中間・要素非接続）に
-///   落ちる床荷重・小梁自重は大梁の**中間集中荷重（CMQ）**へ変換される。
-/// - 実梁がないスラブ辺（小梁上の辺・大梁の中間区間）の荷重も捨てられず
-///   主架構へ伝達され、鉛直荷重の総和が保存される。
-/// - 上端一致で全長を覆う床板群の平均厚を用い、線形静的解析が成功する。
 #[test]
 fn test_secondary_beam_subdivided_slab_dl_cmq_and_solve() {
     use sepika_core::ids::{FloorRegionId, MaterialId, SectionId};
@@ -5509,8 +5372,7 @@ fn test_secondary_beam_subdivided_slab_dl_cmq_and_solve() {
         })
         .sum::<f64>()
         + sw_nodal.iter().map(|nl| -nl.values[2]).sum::<f64>();
-    // 二次部材の自重は `self_weight_case_content` ではなく逐次伝達が運ぶ
-    // 期待値には別途足す。
+    // 二次部材の自重は主架構の自重集計に含まれず、逐次伝達分にだけ現れる。
     for sm in app.core.model.beams().chain(app.core.model.posts()) {
         if let Some(w) = sepika_load::floor::beam_self_weight_udl(&app.core.model, sm).unwrap() {
             let [a, b] =
@@ -5520,7 +5382,6 @@ fn test_secondary_beam_subdivided_slab_dl_cmq_and_solve() {
             sw_total += w * len;
         }
     }
-    // スラブの固定荷重は「仕上げ（AreaLoad 0.005）＋スラブ自重（板厚×材料密度）」。
     let slab_area = 8000.0 * 6000.0;
     let slab_w: f64 = app
         .core
@@ -5577,7 +5438,6 @@ fn test_secondary_beam_subdivided_slab_dl_cmq_and_solve() {
         .any(|(key, _)| *key == StaticCaseKey::User(dl_id)));
 }
 
-/// 診断: 支点が1つも定義されていない空モデルは支点なし Error を返す。
 #[test]
 fn test_run_diagnostics_flags_missing_support() {
     let mut app = App::default();
@@ -5590,8 +5450,6 @@ fn test_run_diagnostics_flags_missing_support() {
         .any(|d| d.severity == DiagSeverity::Error && d.message.contains("支点")));
 }
 
-/// 断面・材料の未割当はいずれも、対象部材を指す Error として診断に出る。
-/// 解析前チェックが解析を止める不備のため、`is_ready` が false になる Error とする。
 #[test]
 fn test_run_diagnostics_flags_unassigned_section_and_material() {
     /// Error 本文に含まれる語と、健全なモデルへその不備を仕込む手続き。
@@ -5626,10 +5484,6 @@ fn test_run_diagnostics_flags_unassigned_section_and_material() {
     }
 }
 
-/// 診断が Error を 1 件も出さないモデルは、解析前チェックも通る（逆も同じ）。
-///
-/// 両者が別々の検査を持っていた頃は「診断は E0 なのに解析が止まる」組合せが
-/// 存在した。同じ `model_issues` を共有していることを、代表的な不備で確かめる。
 #[test]
 fn test_diagnostics_errors_agree_with_analysis_precheck() {
     /// 不備の名前と、健全なモデルへそれを仕込む手続き。
@@ -5686,10 +5540,6 @@ fn test_diagnostics_errors_agree_with_analysis_precheck() {
     }
 }
 
-/// 準備計算は診断の stale フラグに依らず診断を再実行する。
-///
-/// 診断タブを開かずに準備計算だけを回すと、サマリのエラー件数が空のまま残る
-/// 経路があった（`diagnostics_stale == false` のとき `run_diagnostics` を飛ばしていた）。
 #[test]
 fn test_run_preparation_refreshes_diagnostics_even_if_not_stale() {
     let mut model = crate::sample::portal_frame();
@@ -5708,9 +5558,6 @@ fn test_run_preparation_refreshes_diagnostics_even_if_not_stale() {
     );
 }
 
-/// 準備計算が自動生成した仕口パネル要素は「断面未割当」警告の対象外。
-///
-/// 仕口パネルの剛性は取り付く柱・梁の断面諸元と柱材料から求めるため、要素自体に断面の割当は不要。
 #[test]
 fn test_run_diagnostics_ignores_generated_panel_zones() {
     use sepika_core::model::ElementKind;
@@ -5754,8 +5601,6 @@ fn test_run_diagnostics_ignores_generated_panel_zones() {
     );
 }
 
-/// `mark_edited` 後は準備計算と診断が再実行待ち（stale）に戻り、
-/// 準備計算の再実行で最新化される。
 #[test]
 fn test_mark_edited_marks_preparation_and_diagnostics_stale() {
     let mut app = App::default();
@@ -5773,8 +5618,6 @@ fn test_mark_edited_marks_preparation_and_diagnostics_stale() {
     assert!(!app.core.scoped.staleness.preparation_stale);
 }
 
-/// 剛床（階の剛床定義）に載る梁でも、応力図・検定比図の元データ
-/// （`member_forces` と `member_checks`）が生成されること（回帰）。
 #[test]
 fn test_rigid_floor_beam_has_forces_and_checks() {
     use sepika_core::model::Constraint;
@@ -5782,8 +5625,6 @@ fn test_rigid_floor_beam_has_forces_and_checks() {
     let mut model = aligned_portal_frame();
     model.elements[ElemId(1).index()].force_regime =
         sepika_core::model::ForceRegime::ConcentratedSpring;
-    // 梁の両端（node1・node2）を剛床に載せる。剛床の情報源は拘束
-    // （`Constraint::RigidDiaphragm`）のみなので、階と対で登録する。
     model.constraints.push(Constraint::rigid_diaphragm(
         sepika_core::ids::StoryId(1),
         NodeId(1),
@@ -5826,8 +5667,6 @@ fn test_rigid_floor_beam_has_forces_and_checks() {
     );
 }
 
-/// 準備計算は階が未定義なら自動生成し、階の分布・剛域・Ai 分布・荷重集計を
-/// 揃えて `preparation` へ格納する（解析前に内容を確認できるようにする）。
 #[test]
 fn test_run_preparation_populates_result() {
     let mut app = App::default();
@@ -5867,8 +5706,6 @@ fn test_run_preparation_populates_result() {
     assert!((prep.summary.height_mm - 3500.0).abs() < 1e-6);
     assert!(prep.summary.total_seismic_weight > 0.0);
 
-    // Ai 分布（略算周期）。1 層なので α=Ai=1。Ci・Qi の式はここで再計算しない
-    // （表示と解析入力の一致は `test_preparation_ai_matches_synced_seismic_case` で確認する）。
     let sm = prep
         .seismic
         .as_ref()
@@ -5877,7 +5714,6 @@ fn test_run_preparation_populates_result() {
     assert!((sm.rows[0].alpha - 1.0).abs() < 1e-9);
     assert!((sm.rows[0].ai - 1.0).abs() < 1e-9);
     assert!(sm.rows[0].ci > 0.0 && sm.rows[0].qi > 0.0);
-    // 最上層なので Pi = Qi、基部せん断力 Q1 = Qi。
     assert!((sm.rows[0].pi - sm.rows[0].qi).abs() < 1e-9);
     assert!((sm.base_shear - sm.rows[0].qi).abs() < 1e-9);
     assert!(!sm.clamped_negative_pi);
@@ -5890,8 +5726,6 @@ fn test_run_preparation_populates_result() {
     assert!(dl.sum_force[2] < 0.0, "{:?}", dl.sum_force);
 }
 
-/// 準備計算の Ai 分布は、実際に EX ケースへ同期される水平力の合計と一致する
-/// （確認表示と解析入力が同じ算定に基づくことの担保）。
 #[test]
 fn test_preparation_ai_matches_synced_seismic_case() {
     let mut app = App::default();
@@ -5925,8 +5759,6 @@ fn test_preparation_ai_matches_synced_seismic_case() {
     );
 }
 
-/// 準備計算は S 造の柱梁接合部へ仕口パネルを生成し、その内容を一覧化する。
-/// 既定はモデル化オンで、OFF にすると生成済みのパネルが取り除かれる。
 #[test]
 fn test_preparation_generates_panel_zones() {
     use sepika_core::model::{ElementKind, PanelZoneMode};
@@ -5995,8 +5827,6 @@ fn test_preparation_generates_panel_zones() {
         .expect("配列添字 == ElemId が保たれる");
 }
 
-/// 準備計算は剛域を算定してモデルへ反映し、その内容を一覧化する。
-/// 表の剛域長・パネルオフセットがモデル側の解析入力と一致すること。
 #[test]
 fn test_preparation_lists_rigid_zones() {
     let mut app = App::default();
@@ -6045,8 +5875,6 @@ fn test_preparation_lists_rigid_zones() {
     }
 }
 
-/// 階が未定義のまま準備計算の集計だけを行うと、Ai 分布は算定できず
-/// 理由（`seismic_note`）が入る。集計自体はエラーにならない。
 #[test]
 fn test_preparation_without_stories_reports_notes() {
     let mut app = App::default();
@@ -6067,8 +5895,6 @@ fn test_preparation_without_stories_reports_notes() {
     assert!(!prep.load_cases.is_empty());
 }
 
-/// 解析の実行は準備計算を最新化するが、階の自動生成は行わない
-/// （解析実行が暗黙にモデルの階構成を書き換えないため）。
 #[test]
 fn test_analysis_ensures_preparation_without_generating_stories() {
     let mut app = App::default();
@@ -6090,8 +5916,6 @@ fn test_analysis_ensures_preparation_without_generating_stories() {
     assert!(app.core.model.stories.is_empty(), "階は自動生成しない");
 }
 
-/// 精算周期（SemiPrecise）で固有値解析が未実行なら Ai 分布は算定せず、
-/// 固有値解析の実行を促す理由を返す（勝手に略算へフォールバックしない）。
 #[test]
 fn test_preparation_semiprecise_without_eigen_reports_note() {
     let mut app = App::default();
@@ -6117,7 +5941,6 @@ fn test_preparation_semiprecise_without_eigen_reports_note() {
     assert!(prep.seismic_note.as_ref().unwrap().contains("未対応"));
 }
 
-/// モデル読込は準備計算の結果・診断をリセットする（前モデルの結果が残らない）。
 #[test]
 fn test_load_model_resets_preparation() {
     let mut app = App::default();
@@ -6131,10 +5954,6 @@ fn test_load_model_resets_preparation() {
     assert!(app.core.scoped.staleness.preparation_stale);
 }
 
-/// `set_wave_library_selection`（波形ライブラリのドロップダウン用）は、選択が
-/// 実際に変わったときだけ実行時点のハッシュを破棄する。破棄しないと、実行済み
-/// の波形 A のハッシュを持ったまま波形 B へ選び直して保存でき、一度も実行して
-/// いない name-hash の組が `.ovika` に残ってしまう。
 #[test]
 #[allow(clippy::field_reassign_with_default)]
 fn test_set_wave_library_selection_clears_hash_only_on_change() {
@@ -6156,10 +5975,6 @@ fn test_set_wave_library_selection_clears_hash_only_on_change() {
     assert!(app.core.scoped.wave_library_selected_sha256.is_none());
 }
 
-/// 質量モデルの方式（`mass_method`）は、解析タブの設定値
-/// （`analysis_settings.msgpack`）の同梱有無によらず、常にモデル側の値へ
-/// 同期される。同エントリを持たない `.ovika` を開いても、`analysis_cfg.mass_method` が読込前の値のまま
-/// 取り残されてはいけない。
 #[test]
 fn test_open_legacy_project_without_analysis_settings_syncs_mass_method() {
     use sepika_core::model::MassMethod;
@@ -6194,9 +6009,8 @@ fn test_open_legacy_project_without_analysis_settings_syncs_mass_method() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// 準備計算の CSV には階の分布・Ai 分布・剛域・荷重集計の各セクションが出る。
 #[test]
-fn test_build_preparation_csv() {
+fn test_preparation_csv_includes_story_ai_load_and_section_tables() {
     let mut app = App::default();
     assert!(
         crate::summary::build_preparation_csv(&app).is_empty(),
@@ -6221,11 +6035,6 @@ fn test_build_preparation_csv() {
     assert!(csv.contains("H 形鋼"), "{csv}");
 }
 
-/// 床だけが使う断面も「使用部材数」に数える。
-///
-/// 数えないと、床が参照しているのに 0 と表示され未使用の断面と見分けられない。
-/// 断面テーブル側の数え方は削除ガード（`sepika_edit` の `section_in_use`）と
-/// そろえる必要があり、片方だけ数え漏らすと削除ボタンが押せるのに Noop になる。
 #[test]
 fn test_prep_sections_count_slab_reference() {
     use sepika_core::ids::SectionId;
@@ -6274,7 +6083,6 @@ fn test_prep_sections_count_slab_reference() {
     assert_eq!(row.n_elements, 1, "床 1 枚が使用として数えられる");
 }
 
-/// 準備計算は断面性能（断面諸量・使用部材数・材料）を一覧化する。
 #[test]
 fn test_preparation_lists_section_properties() {
     let mut app = App::default();
@@ -6299,8 +6107,6 @@ fn test_preparation_lists_section_properties() {
     assert_eq!(prep.sections[1].n_elements, 1);
 }
 
-/// 準備計算は鋼断面の幅厚比・部材ランクを、断面 × 用途（柱／梁）× 材料で
-/// まとめて一覧化する。ランクは保有水平耐力の Ds 算定と同じ判定を用いる。
 #[test]
 fn test_preparation_lists_width_thickness() {
     use sepika_design_jp::secondary::width_thickness::{s_member_rank_by_kihon, SteelMemberUse};
@@ -6335,8 +6141,6 @@ fn test_preparation_lists_width_thickness() {
     );
 }
 
-/// 準備計算の結果はプロジェクトファイル（.ovika）へ保存され、読込で復元される。
-/// 復元できた場合は実行済み扱い（stale でない）になる。
 #[test]
 fn test_preparation_persisted_in_project_file() {
     let dir = test_tmp();
@@ -6406,8 +6210,6 @@ fn test_preparation_persisted_in_project_file() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// 準備計算が古い（モデル編集後に未再実行）状態で保存した場合は同梱せず、
-/// 読込側は未実行のままにする（古い結果を最新と誤認させない）。
 #[test]
 fn test_stale_preparation_not_persisted() {
     let dir = test_tmp();
@@ -6438,8 +6240,6 @@ fn test_stale_preparation_not_persisted() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// 解析結果はプロジェクトファイル（.ovika）へ保存され、読込で復元される。
-/// 復元できた場合は再計算不要（stale でない）扱いになる。
 #[test]
 fn test_results_persisted_in_project_file() {
     let dir = test_tmp();
@@ -6496,8 +6296,6 @@ fn test_results_persisted_in_project_file() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// 解析結果が古い（モデル編集後に未再解析）状態で保存した場合は同梱せず、
-/// 読込側は結果なし・要再計算のままにする。
 #[test]
 fn test_stale_results_not_persisted() {
     let dir = test_tmp();
@@ -6528,8 +6326,6 @@ fn test_stale_results_not_persisted() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// 保存確認の判定（`needs_recording_confirm`）: 閾値超過かつ詳細記録ありの
-/// 場合のみ確認が必要になる。
 #[test]
 fn test_needs_recording_confirm_threshold() {
     use super::actions::{needs_recording_confirm, SAVE_RECORDING_CONFIRM_BYTES};
@@ -6546,8 +6342,6 @@ fn test_needs_recording_confirm_threshold() {
     assert!(!needs_recording_confirm(0, true));
 }
 
-/// 既定でねじり解放が有効であること、準備計算が対象外部材を集計すること。
-/// 門型ラーメン（柱脚固定・柱頭に梁）は全部材が解放され、対象外は 0 本になる。
 #[test]
 fn test_preparation_lists_no_torsion_skip_for_portal_frame() {
     use sepika_core::model::GirderTorsionMode;
@@ -6576,8 +6370,6 @@ fn test_preparation_lists_no_torsion_skip_for_portal_frame() {
     );
 }
 
-/// 柱脚をピン支点（回転自由）にすると、柱の i 端（柱脚）で材軸まわり回転を
-/// 拘束するものがなくなるため、その柱が対象外として一覧される。
 #[test]
 fn test_preparation_lists_torsion_skip_for_unrestrained_column_base() {
     let mut app = App::default();
@@ -6597,8 +6389,6 @@ fn test_preparation_lists_torsion_skip_for_unrestrained_column_base() {
     assert_eq!(ids, vec![0, 1], "柱 2 本が対象外になるはず: {ids:?}");
 }
 
-/// 設定を OFF（`Keep`）にすると、全部材でねじり剛性を保持し、対象外一覧は空になる
-/// （「対象外」という概念自体がなくなるため）。
 #[test]
 fn test_preparation_torsion_disabled_reports_no_rows() {
     use sepika_core::model::GirderTorsionMode;
@@ -6611,7 +6401,7 @@ fn test_preparation_torsion_disabled_reports_no_rows() {
         }),
     );
     assert_eq!(app.core.model.girder_torsion, GirderTorsionMode::Keep);
-    // undo で既定へ戻る（準備計算が別のコマンドを積む前に確認する）。
+    // 準備計算を先に実行すると、取り消し対象が別のコマンドに変わる。
     app.core.scoped.undo.undo(&mut app.core.model);
     assert_eq!(
         app.core.model.girder_torsion,
@@ -6631,11 +6421,6 @@ fn test_preparation_torsion_disabled_reports_no_rows() {
     assert!(prep.torsion_skipped.is_empty());
 }
 
-/// 通り芯の自動生成（`generate_axes_action`）が、柱位置から X・Y の通りを作り、
-/// **解析結果・設計結果・準備計算を陳腐化させない**ことを確認する。
-///
-/// 通り芯は構造計算に用いないため、生成しても再解析は不要である。これが崩れると
-/// 通り芯を 1 本足すたびに解析のやり直しが必要になる。
 #[test]
 fn test_generate_axes_action_does_not_stale_results() {
     use sepika_core::dof::Dof6Mask;
@@ -6695,7 +6480,6 @@ fn test_generate_axes_action_does_not_stale_results() {
     let y = app.core.model.axes.iter().find(|g| g.name == "Y").unwrap();
     assert_eq!(y.axes.len(), 1);
 
-    // 通り芯は計算に用いないため、結果は陳腐化しない（未保存フラグだけ立つ）。
     assert!(
         !app.core.scoped.staleness.results_stale,
         "解析結果は有効なまま"
@@ -6760,7 +6544,6 @@ fn rigid_zone_edit_and_undo_invalidate_preparation_and_results() {
     assert_eq!(app.core.model.stress_cfg.rigid_zone_consider_walls, walls);
 }
 
-/// 時刻歴応答解析の完了で stale が解消されること。
 #[test]
 fn test_time_history_apply_clears_stale() {
     let mut app = App::default();
@@ -6792,7 +6575,6 @@ fn test_time_history_apply_clears_stale() {
     );
 }
 
-/// 増分解析・時刻歴応答解析の実行でも準備計算（剛域・仕口パネル・荷重同期）が走ること。
 #[test]
 fn test_time_history_and_pushover_run_preparation() {
     let mut app = App::default();
@@ -6823,8 +6605,6 @@ fn test_time_history_and_pushover_run_preparation() {
     );
 }
 
-/// 同じケース ID への upsert は結果を置き換え、ID が違えば別スロットとして残る
-/// （ケース ID の採番・同一性は Core 側の所有テストで確認する）。
 #[test]
 fn test_time_history_upsert_replaces_result_by_case_id() {
     use sepika_core::model::VibrationThDir;
@@ -6842,7 +6622,6 @@ fn test_time_history_upsert_replaces_result_by_case_id() {
     assert_eq!(bundle.time_histories.len(), 2);
 }
 
-/// 立体時刻歴実行後も静的結果の stale は立たない。
 #[test]
 fn test_time_history_does_not_stale_static_results() {
     let mut app = App::default();
@@ -6880,7 +6659,6 @@ fn test_time_history_does_not_stale_static_results() {
     );
 }
 
-/// 選択方向に結果がなければ、反対方向の結果を表示しない。
 #[test]
 fn test_set_pushover_view_dir_hides_missing_slot() {
     use sepika_solver::statics::analysis::SeismicDir;
@@ -6907,7 +6685,6 @@ fn test_set_pushover_view_dir_hides_missing_slot() {
     assert_eq!(app.displayed_pushover().unwrap().qu, 12.0);
 }
 
-/// 質点系固有値のみの再実行は、時刻歴の `stick_response` を残さない。
 #[test]
 fn test_lumped_eigen_only_clears_stick_response() {
     let mut app = App {
@@ -6939,7 +6716,6 @@ fn test_lumped_eigen_only_clears_stick_response() {
         .is_none());
 }
 
-/// 結果スロットが無い振動ケースはモデルから除き、あるものは残す。
 #[test]
 fn test_prune_orphan_vibration_cases() {
     use sepika_core::model::VibrationThDir;
@@ -7063,7 +6839,6 @@ fn rounded_partial_supplied_story_action_does_not_apply_dl_mass_or_success() {
     assert!(app.core.scoped.results.is_none());
 }
 
-/// 古い結果のまま保存すると、振動ケースもファイルへ書かない。
 #[test]
 fn test_stale_save_omits_vibration_cases() {
     let dir = test_tmp();
@@ -7113,7 +6888,6 @@ fn test_stale_save_omits_vibration_cases() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// プロジェクト再開で、保存時の振動ケース表示と時刻歴グラフデータを戻す。
 #[test]
 fn test_hydrate_saved_vibration_views_fills_graph_data() {
     use sepika_core::model::VibrationThDir;

@@ -171,7 +171,6 @@ pub fn apply_steel_route_two(
             steel_beam_span_load_terms: options.load_terms,
             saved_steel_beam_load_terms: options.load_terms,
             steel_beam_span_source_error: Some(Ok(&beam_errors)),
-            // 補強・接合部の別目的で回収した未割増し断面力を混用しない。
             steel_panel_column_face_forces: &[],
             rc_column_face_forces: &[],
             rc_beam_qd1_face_forces: &[],

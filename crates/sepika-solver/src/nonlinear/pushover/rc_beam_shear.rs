@@ -291,7 +291,6 @@ fn mark_components(marked: &mut [bool; 3], components: &[f64]) {
 }
 
 fn has_axis_component(marked: Option<&[bool; 3]>, axis: [f64; 3]) -> bool {
-    // 内積の相殺でゼロとみなさず、重ならない全体成分だけで作用なしを確認する。
     marked.is_some_and(|marked| {
         marked
             .iter()

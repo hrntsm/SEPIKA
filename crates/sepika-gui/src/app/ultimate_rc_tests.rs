@@ -367,8 +367,7 @@ fn actual_rc_beam_mixed_static_bending_withholds_reference_mu() {
 
 #[test]
 fn actual_rc_free_end_never_shows_an_ok_or_ng_from_an_inapplicable_hinge_demand() {
-    // 内法3m、上2-D22・下4-D22、2-D10@250、Rp=.05。かつての比較需要は72.532 kNで、
-    // QL=10 kNではQsu=117.756 kN以下、QL=50 kNでは比較を満たさない。
+    // 両端降伏を仮定すると、常時せん断力の大小で耐力との比較結果が逆転する2条件。
     for ql_n in [10_000.0, 50_000.0] {
         let mut model = beam_model(&[2], &[4]);
         model.nodes[3].coord[0] = 3000.0;
@@ -652,7 +651,6 @@ fn rc_ultimate_ovika_rejects_nonfinite_rp_retired_settings_and_old_response_cont
     let error = invalid.session.compute_ultimate_checks().unwrap_err();
     assert!(error.contains("confirmed_member_nonfinite"), "{error}");
 
-    // 廃止直前の版の境界を検証するため、入力照合に必要な現行の記録をそろえたまま版を戻す。
     saved_results.bundle.analysis_contract_version = Some(108);
     saved_results.bundle.design_contract_version = Some(109);
     let old_results = rmp_serde::to_vec_named(&saved_results).unwrap();

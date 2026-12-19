@@ -462,7 +462,6 @@ mod tests {
             .all(|v| v.abs() < 1e-7));
     }
 
-    /// 水平材は ζ = −0.5、鉛直材は ζ = +0.5。パネルが付く端だけが対象になる。
     #[test]
     fn test_resolve_assigns_zeta_by_member_direction() {
         let model = model_with_panel(200.0);
@@ -539,8 +538,6 @@ mod tests {
         }
     }
 
-    /// `resolve` は危険断面位置（`face_i`/`face_j`）を一切参照しない。
-    /// 危険断面位置は将来任意位置を取りうるため、パネルの接合位置とは独立させる。
     #[test]
     fn test_resolve_is_independent_of_face_distance() {
         let base = model_with_panel(200.0);
@@ -560,7 +557,6 @@ mod tests {
         assert!(moved_ends[1].is_none());
     }
 
-    /// パネルが 1 つもないモデルでは `None` を返す。
     #[test]
     fn test_resolve_returns_none_without_panel() {
         let mut model = model_with_panel(200.0);
@@ -570,7 +566,6 @@ mod tests {
         assert!(resolve(&model.elements[0], &model).is_none());
     }
 
-    /// 斜材はオフセット・ζ が資料で定義されないため対象外とする。
     #[test]
     fn test_resolve_skips_diagonal_member() {
         let mut model = model_with_panel(200.0);
@@ -578,9 +573,6 @@ mod tests {
         assert!(resolve(&model.elements[0], &model).is_none());
     }
 
-    /// 変換 `T = [I | C]` の性質:
-    /// - パネル自由度を 0 に固定すれば、剛性・内力は内側 12 自由度と完全に一致する
-    /// - 対称性が保たれる（合同変換 Tᵀ K T）
     #[test]
     fn test_transform_preserves_inner_block_and_symmetry() {
         let model = model_with_panel(200.0);
@@ -613,8 +605,6 @@ mod tests {
         }
     }
 
-    /// パネル自由度 γ に単位変形を与えると、内側の部材は節点回転 ζ·γ を受ける
-    /// （`{φ} = {Φ} + [Bp]{S}`）。梁は −0.5·γ、柱は +0.5·γ。
     #[test]
     fn test_panel_rotation_enters_member_end_rotation() {
         let model = model_with_panel(200.0);
@@ -635,8 +625,6 @@ mod tests {
         assert_eq!(inner_v[3], 0.0);
     }
 
-    /// 内力は `f_elem = Tᵀ · f_inner`。パネル自由度には ζ×（節点モーメント）が集まる。
-    /// これがパネル要素の内力と釣り合うことで資料 (2.10.3-3) が満たされる。
     #[test]
     fn test_internal_force_collects_panel_moment() {
         let model = model_with_panel(200.0);

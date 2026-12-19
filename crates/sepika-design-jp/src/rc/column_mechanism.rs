@@ -384,7 +384,6 @@ fn sum_beam_my_at_node<'a>(
                     // 局所上端の引張力が節点に及ぼす曲げは、i端では−z回り、j端では＋z回り。
                     let same_axis = dot(column_axis.unit, girder_z.unit) > 0.0;
                     let top_positive = same_axis == (end == 1);
-                    // 物理的な上側を引張としたときの節点曲げの向きで左右を分ける。
                     let up = girder_y.unit[2];
                     let side =
                         (up.abs() > 1e-12).then_some(usize::from(top_positive == (up > 0.0)));
@@ -956,7 +955,6 @@ mod tests {
         assert!((n2 - 1400.0).abs() < 1e-9);
     }
 
-    /// 加力方向の梁 My が取れないとその方向のメカニズムは破棄される。
     #[test]
     fn missing_beam_my_discards_mechanism_direction() {
         use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
@@ -1293,7 +1291,6 @@ mod tests {
         model
     }
 
-    /// 上下非対称の `RcBeamRect` は ΣMy に大きい引張側（上端引張）の My を用いる。
     #[test]
     fn new_beam_rect_sum_my_uses_larger_tension_side() {
         use sepika_core::section_shape::{one_bar_area, BeamStirrup, RcBeamRebar};
@@ -1331,10 +1328,6 @@ mod tests {
         );
     }
 
-    /// 新型 `RcColumnRect` の ΣMy が段数違いの等価断面と一致する。
-    ///
-    /// 最外段 4 本（`x:[4]`）は段構成（1段・2段）によらず引張側 `at` が等しく、
-    /// 軸力 0 では `Mu = 0.8·at·σy·D` のため両者は一致する。
     #[test]
     fn new_column_rect_sum_my_matches_legacy_equivalent() {
         use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop};
@@ -1384,7 +1377,6 @@ mod tests {
         );
     }
 
-    /// 新型 `RcColumnCircle`（等価正方形）の ΣMy は両方向で同値の非ゼロを返す。
     #[test]
     fn new_column_circle_sum_my_is_nonzero_and_isotropic() {
         use sepika_core::section_shape::{CircleColumnHoop, RcCircleColumnRebar};

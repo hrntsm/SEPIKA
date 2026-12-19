@@ -438,8 +438,6 @@ fn public_dynamic_and_pushover_entries_reject_direction_before_early_returns() {
     }
 }
 
-/// 解析前チェックの入口 `Analysis::prepare` が、代表的な入力不備を日本語の
-/// エラーとして返すこと（診断の生成自体は `model_issues` 側の各テストで検証する）。
 #[test]
 fn test_prepare_reports_diagnostics() {
     let expect = |model: &Model, needle: &str| {
@@ -518,15 +516,12 @@ fn brace_unknown_box_radius_is_returned_as_prepare_error_before_factory_construc
     assert!(error.to_string().contains("未算定"));
 }
 
-/// `model_issues` は最初の 1 件で打ち切らず、不備をすべて集める。
-/// 診断タブが「あと何を直せば解析できるか」を一覧で示せるようにするため。
 #[test]
 fn test_model_issues_collects_every_issue() {
     use super::precheck::{model_issues, IssueTargets};
 
     let mut model = make_cantilever_model();
     // 材料は断面が持つため、断面未割当と材料未割当は別々の部材でしか同時に起きない。
-    // 部材 1 は断面を持ったまま、その断面の材料だけを外す。
     let mut second = model.elements[0].clone();
     second.id = sepika_core::ids::ElemId(1);
     model.elements.push(second);
@@ -579,8 +574,6 @@ fn linear_preparation_accepts_vertical_girder_and_horizontal_column() {
     }
 }
 
-/// 実配筋型（`RcColumnRect`）の幾何が不整合な断面を使う部材は、
-/// 解析前チェックがエラーとして止める。
 #[test]
 fn test_model_issues_errors_on_invalid_rebar_geometry() {
     use super::precheck::{model_issues, precheck_model, IssueSeverity};
@@ -622,7 +615,6 @@ fn test_model_issues_errors_on_invalid_rebar_geometry() {
     assert!(precheck_model(&model).is_err());
 }
 
-/// 新型 RC 矩形柱の主筋・せん断補強筋の材料未割当を、旧型と同じ文言で検出する。
 #[test]
 fn test_model_issues_detects_new_rc_column_material_missing() {
     use super::precheck::{model_issues, IssueSeverity};
@@ -732,10 +724,6 @@ fn test_model_issues_errors_on_invalid_rc_material() {
     }
 }
 
-/// 断面が未割当のスラブ・断面の材料が未割当のスラブは解析前チェックで止まる。
-///
-/// スラブの板厚と自重は断面から解決するため、断面が無いと床の固定荷重が
-/// 過小なまま長期応力が出る（危険側）。既定厚で補わずに止める。
 #[test]
 fn test_model_issues_rejects_slab_without_section() {
     use super::precheck::{model_issues, precheck_model};
@@ -743,7 +731,6 @@ fn test_model_issues_rejects_slab_without_section() {
     use sepika_core::model::DistributionMethod;
 
     let mut model = make_cantilever_model();
-    // 境界節点は 3 点必要なので、床用の節点を足す。
     let n = model.nodes.len() as u32;
     for (i, c) in [[0.0, 1000.0, 0.0], [1000.0, 1000.0, 0.0]]
         .into_iter()
@@ -759,8 +746,7 @@ fn test_model_issues_rejects_slab_without_section() {
         });
     }
     let boundary = vec![NodeId(0), NodeId(1), NodeId(n + 1), NodeId(n)];
-    // 大梁で境界を閉じる（1 本は `make_cantilever_model` が既に持つ 0→1）。
-    // 閉じていないと「大梁の床領域に載らない浮き床板」として扱われてしまう。
+    // 既存の梁0→1だけでは床領域が閉じず、床板の未所属エラーも発生する。
     for (i, j) in [(1, n + 1), (n + 1, n), (n, 0)] {
         model.elements.push(ElementData {
             id: ElemId(model.elements.len() as u32),
@@ -856,11 +842,6 @@ fn test_model_issues_rejects_slab_without_section() {
     assert!(!msgs.iter().any(|m| m.contains("床")), "{msgs:?}");
 }
 
-/// 剛床のない階は警告として挙げ、解析は止めない。
-///
-/// 剛床がない階の水平力は階の節点へ質量比で直接分配されるため解析は成立する。
-/// 一方、剛床を意図していたのに床が拾えていない場合に気づけないと困るので、
-/// 診断には出す。
 #[test]
 fn test_model_issues_warns_story_without_diaphragm() {
     use super::precheck::{model_issues, precheck_model, IssueSeverity};
@@ -886,10 +867,6 @@ fn test_model_issues_warns_story_without_diaphragm() {
     assert!(precheck_model(&model).is_ok());
 }
 
-/// 階名の重複はエラーとし、解析前チェックで止める。
-///
-/// 階名は結果の一覧・CSV の列見出しと断面の符号＋階に使われるため、重複すると
-/// どの階の値なのかを判別できない。前後の空白しか違わない名前も同名として扱う。
 #[test]
 fn test_model_issues_errors_on_duplicate_story_names() {
     use super::precheck::{model_issues, precheck_model, IssueSeverity};
@@ -1028,8 +1005,6 @@ fn has_restrained_diaphragm_master_issue(model: &Model) -> bool {
         .any(|i| i.message.contains("剛床マスターが水平拘束"))
 }
 
-/// 剛床マスターの水平拘束の扱い。基部の拘束は柱脚固定として正常、上階は
-/// 地震用重量が正ならその階の地震力が載らないためエラー、重量 0 なら対象外。
 #[test]
 fn test_model_issues_diaphragm_master_horizontal_restraint() {
     use super::precheck::{model_issues, precheck_model, IssueSeverity, IssueTargets};
@@ -1067,10 +1042,6 @@ fn test_model_issues_diaphragm_master_horizontal_restraint() {
     );
 }
 
-/// 載荷区間が材長を超える部材荷重はエラーとし、解析前チェックで止める。
-///
-/// 等価節点力の積分が Hermite 形状関数を材外へ外挿するため、節点力と固定端内力が
-/// 黙って誤る。全長載荷（`b = L`）は不備としない。
 #[test]
 fn test_model_issues_errors_on_member_load_beyond_length() {
     use super::precheck::{model_issues, precheck_model, IssueSeverity};
@@ -1125,8 +1096,6 @@ fn test_model_issues_errors_on_member_load_beyond_length() {
     assert!(precheck_model(&model).is_err());
 }
 
-/// 部材が 1 つもないモデルで、全節点を孤立節点として並べない。
-/// 「部材がありません」で同じことを言っており、節点を 1 つずつ挙げても情報が増えない。
 #[test]
 fn test_model_issues_skips_isolated_nodes_without_elements() {
     use super::precheck::model_issues;
@@ -1279,11 +1248,7 @@ fn test_bernoulli_strict_1e9() {
     assert!(uy_rel < 1e-4, "uy rel err={}", uy_rel);
 }
 
-/// 3層等階高（各1000mm、基部Z=0）で、指定した各**層**の `structure` から
-/// `steel_height_ratio` を計算するテスト用モデル。
-///
-/// 階は床であり、先頭は基部の床（`Model::layers` の不変条件）。層 i の構造種別は
-/// その上端の階が持つため、`structures[i]` は `stories[i + 1]` に入る。
+/// 基部を Z=0、各層の高さを 1000 mm とし、構造種別を下から順に指定する。
 fn make_story_ratio_model(structures: &[StoryStructure]) -> Model {
     let mut nodes = vec![Node {
         id: NodeId(0),
@@ -1327,14 +1292,16 @@ fn make_story_ratio_model(structures: &[StoryStructure]) -> Model {
     }
 }
 
-/// 鉄骨造比 α（3 層・各階高 1000mm）の手計算照合。
 #[test]
-fn test_steel_height_ratio() {
-    // 最下層の層だけ S なら α=1/3。
+fn test_steel_height_ratio_uses_layer_heights_and_defaults_to_zero() {
     let mixed = [StoryStructure::S, StoryStructure::Rc, StoryStructure::Rc];
-    let model = make_story_ratio_model(&mixed);
+    let mut model = make_story_ratio_model(&mixed);
     let alpha = steel_height_ratio(&model);
     assert!((alpha - 1.0 / 3.0).abs() < 1e-9, "alpha={alpha}");
+
+    model.stories[1].elevation = Some(1500.0);
+    model.nodes[1].coord[2] = 1500.0;
+    assert_eq!(steel_height_ratio(&model), 0.5);
 
     let rc = [StoryStructure::Rc; 3];
     assert_eq!(steel_height_ratio(&make_story_ratio_model(&rc)), 0.0);
@@ -1345,16 +1312,12 @@ fn test_steel_height_ratio() {
     assert_eq!(steel_height_ratio(&Model::default()), 0.0);
 }
 
-/// GL は地下階の「床レベル + 深さ depth_mm」から復元し、複数の地下階で
-/// 同一値になること。地下階がなければ最下構造節点レベルへフォールバックすること。
 #[test]
 fn test_ground_elevation_from_basement_and_fallback() {
     let story = |id: u32, z: f64, kind: StoryLevelKind| Story {
         level_kind: kind,
         ..Story::new(StoryId(id), format!("S{id}"), Some(z), Some(0.0))
     };
-    // 地下2層。各層の「床レベル + 深さ」がともに 0（GL）になる。
-    // B2(-9000) B1(-5000, 深さ5000) B0(-1000, 深さ1000) 1F(3000)。
     let model = Model {
         nodes: vec![Node {
             id: NodeId(0),
@@ -1424,7 +1387,6 @@ fn make_diaphragm_model(diaphragms: Vec<(NodeId, Option<f64>, Option<f64>)>) -> 
     model
 }
 
-/// 剛床への Pi 分配の手計算照合（単一剛床の全量、重量比の按分、重量未設定の等分割）。
 #[test]
 fn test_distribute_pi_over_diaphragms() {
     let model = make_diaphragm_model(vec![(NodeId(10), None, None)]);
@@ -1455,9 +1417,6 @@ fn test_distribute_pi_over_diaphragms() {
     assert!((total - pi).abs() < 1e-9, "total={total}");
 }
 
-/// 剛床を持たない階の水平力は、階に属する節点へ質点質量の比で分配される
-/// （階と剛床は別概念であり、剛床がない階にも水平力は載る）。質量がなければ
-/// 等分割する（載荷位置は決まらないが総量は保つ）。
 #[test]
 fn test_distribute_pi_without_diaphragm_uses_story_nodes() {
     let mut model = make_diaphragm_model(vec![]);
@@ -1502,24 +1461,16 @@ fn test_distribute_pi_without_diaphragm_uses_story_nodes() {
     }
 }
 
-/// 副剛床の `ci_override` を、主系統の重量と地震力分配の両方から分離する。
-///
-/// 同一フィクスチャ（主剛床(10) 重量 300・override なし、副剛床(11) 重量 100・
-/// override 0.3）で、主系統重量（Ai 分布の対象）と Pi の分配をまとめて確認する。
 #[test]
 fn test_ci_override_separates_main_system_weight_and_force() {
     let model = make_diaphragm_model(vec![
         (NodeId(10), Some(300.0), None),
         (NodeId(11), Some(100.0), Some(0.3)),
     ]);
-    // make_diaphragm_model は seismic_weight=400.0 固定（主300+副100）。
-    // 主系統重量は ci_override を持つ副剛床の重量(100)を除いた 300 になる。
+    // 地震用重量400のうち指定Ciの副剛床分は100。主系統の60とは別に副剛床に30が作用する。
     let w = main_system_weight(&model, &model.stories[0]);
     assert!((w - 300.0).abs() < 1e-9, "main_system_weight={}", w);
 
-    // 主系統(重量300ベースで別途算定済み)の Pi として 60.0 を渡す。
-    // 主剛床(唯一の ci_override 無し剛床)が全量を受け、副剛床には
-    // 0.3×100=30 が別途載る。
     let pi = 60.0;
     let shares = distribute_seismic_forces(&model, &model.stories[0], pi);
     let s10 = shares.iter().find(|(n, _)| *n == NodeId(10)).unwrap().1;
@@ -1537,9 +1488,6 @@ fn test_ci_override_separates_main_system_weight_and_force() {
     );
 }
 
-/// バッチ API（逐次モード）が個別呼び出しとビット一致すること。
-/// 並列モードの検証はプロセス分離した統合テスト
-/// （tests/parallel_batch.rs）で行う（並列度設定はプロセスグローバルのため）。
 #[test]
 fn test_linear_static_batch_matches_individual() {
     let model = make_cantilever_model();
@@ -1669,9 +1617,6 @@ fn mz_at(mf: &sepika_element::frame::beam::MemberForces, xi_target: f64) -> f64 
         .expect("section present")
 }
 
-/// `Analysis::linear_static` でも部材中間荷重が内力回復へ重ね合わされ、
-/// 単純梁 UDL の中央曲げが wL²/8（放物線分布）・端部が ~0 になることを検証する。
-/// （重ね合わせ欠落時は中央 Mz が 0 付近になり不合格になる。）
 #[test]
 fn analysis_linear_static_superposes_member_load() {
     let l = 1000.0_f64;
@@ -1701,9 +1646,6 @@ fn analysis_linear_static_superposes_member_load() {
     );
 }
 
-/// 荷重組合せの応答（荷重ケース単体結果の線形和）は、同じ線形結合の荷重を 1 つの
-/// 荷重ケースへまとめて解いた結果と一致する（重ね合わせの原理の検証）。
-/// 節点荷重・部材中間荷重の両方を含む組合せで、節点変位と部材断面力の双方を比較する。
 #[test]
 fn analysis_linear_combination_matches_assembled_load_case() {
     let l = 1000.0_f64;
@@ -1827,10 +1769,6 @@ fn analysis_linear_combination_matches_assembled_load_case() {
     }
 }
 
-/// 節点を共有せずに交差する大梁は、解析を止めない警告として診断に出る。
-///
-/// 床領域は大梁が囲む閉領域として面走査で求めるため、交差があると床領域が実際とずれる。
-/// 解析自体は通るので、エラーではなく警告で利用者へ確かめる。
 #[test]
 fn test_crossing_beams_reported_as_warning() {
     use crate::statics::analysis::precheck::{model_issues, IssueSeverity};
@@ -1893,7 +1831,7 @@ fn register_test_secondary_beam(model: &mut Model) -> SectionId {
 }
 
 #[test]
-fn test_model_issues_warns_unassigned_beam() {
+fn test_model_issues_errors_on_unassigned_secondary_beam() {
     use super::precheck::{model_issues, precheck_model, IssueSeverity};
     use sepika_core::model::{SecondaryMember, SecondaryMemberKind};
 
@@ -1946,12 +1884,9 @@ fn test_model_issues_warns_unassigned_beam() {
             let msgs: Vec<_> = issues.iter().map(|i| i.message.as_str()).collect();
             panic!("所属なし小梁の指摘がない: {msgs:?}")
         });
-    // 所属が決まらない二次部材は荷重の行き先も検定の可否も決められないため、
-    // 存在自体を許さない（エラーで止める）。
     assert_eq!(issue.severity, IssueSeverity::Error);
     assert!(precheck_model(&model).is_err(), "解析を止める");
 
-    // 片持ち小梁は所属がなくても取付き線の支持辺から荷重を受けるためエラーにしない。
     model.unassigned_beams[0].ends = sepika_core::model::SecondaryMemberEnds::Cantilever {
         support: sepika_core::model::SecondaryMemberAnchor {
             support: sepika_core::model::SupportMemberId::Primary(ElemId(0)),
@@ -2001,7 +1936,6 @@ fn test_model_issues_warns_unassigned_beam() {
             && issue.message.contains("どの床領域にも所属しない小梁")));
 }
 
-/// 通常の鋼材断面の二次部材はエラーにせず、解析前チェックを通す。
 #[test]
 fn test_model_issues_allows_steel_secondary_section() {
     use super::precheck::precheck_model;
@@ -2041,7 +1975,6 @@ fn test_model_issues_allows_steel_secondary_section() {
     );
 }
 
-/// 支持部材アンカーへ解決できない二次部材は不安定としてエラーにする。
 #[test]
 fn test_model_issues_errors_unresolved_secondary() {
     use super::precheck::{model_issues, IssueSeverity};
@@ -2075,7 +2008,6 @@ fn test_model_issues_errors_unresolved_secondary() {
     assert_eq!(issue.severity, IssueSeverity::Error);
 }
 
-/// 幾何的には支持がある端を自由端として扱う場合は警告する。
 #[test]
 fn test_model_issues_warns_free_end_on_support() {
     use super::precheck::{model_issues, IssueSeverity};
@@ -2134,7 +2066,6 @@ fn test_model_issues_warns_free_end_on_support() {
     assert_eq!(issue.severity, IssueSeverity::Warning);
 }
 
-/// 片持ち小梁どうしの自由端が同じ位置に接する場合は警告する。
 #[test]
 fn test_model_issues_warns_free_end_on_free_tip() {
     use super::precheck::{model_issues, IssueSeverity};
@@ -2180,7 +2111,6 @@ fn test_model_issues_warns_free_end_on_free_tip() {
     assert_eq!(issue.severity, IssueSeverity::Warning);
 }
 
-/// 大梁の床領域に載らない浮き床板は警告し、解析は止めない。
 #[test]
 fn test_model_issues_warns_floating_plate() {
     use super::precheck::{model_issues, precheck_model, IssueSeverity};
@@ -2222,7 +2152,7 @@ fn test_model_issues_warns_floating_plate() {
         beam.nodes = smallvec::smallvec![NodeId(a), NodeId(b)];
         model.elements.push(beam);
     }
-    // 対角大梁上の床重心は、生成される2区画のどちらにも厳密内包されない。
+    // 対角大梁上の重心は、両側の床領域の境界に重なる。
     let regions = sepika_core::region_gen::generate_region_boundaries(&model);
     assert_eq!(regions.len(), 2);
     assert!(regions
@@ -2303,10 +2233,6 @@ fn test_model_issues_warns_floating_plate() {
     );
 }
 
-/// 上下の梁際をともに切った壁版は、柱際が健全でもエラーで止める。
-///
-/// 上下の梁際をともに切った納まりは実際に想定しないため、切れていない鉛直支持辺へ
-/// 負担率を明示しても、支持先の指定によらず入力の誤りとして一律に止める。
 #[test]
 fn test_model_issues_errors_on_both_beam_face_slit() {
     use super::precheck::{model_issues, IssueSeverity};
@@ -2379,11 +2305,6 @@ fn test_model_issues_errors_on_both_beam_face_slit() {
     );
 }
 
-/// 壁領域を覆い断面あり＝解析要素になる壁版でも、上下の梁際をともに切れば
-/// 「上下の梁際がともに切れた壁版」のエラーとする。
-///
-/// 要素経路の自重は切った梁際の節点へも乗り得るため、そのまま解析には使えない。
-/// `wall_plates_without_load_path` は解析要素を対象外にするので、この止めは解析前チェックだけが担う。
 #[test]
 fn test_model_issues_errors_on_both_beam_face_slit_on_element_plate() {
     use super::precheck::{model_issues, IssueSeverity};
@@ -2458,11 +2379,6 @@ fn test_model_issues_errors_on_both_beam_face_slit_on_element_plate() {
     assert_eq!(hit.severity, IssueSeverity::Error, "{}", hit.message);
 }
 
-/// スリットが効かない壁版（境界が 4 節点でない）は、エラーではなく警告で知らせる。
-///
-/// 指定は無視されるので自重の伝達先は失われない。エラーで止めると、効かない入力の
-/// ために解析へ進めなくなる。一方、黙って無視すると縁を切ったつもりのまま進むので、
-/// 警告は出す。
 #[test]
 fn test_model_issues_warns_ignored_slit_on_non_quad_plate() {
     use super::precheck::{model_issues, IssueSeverity};
@@ -2527,7 +2443,6 @@ fn test_model_issues_warns_ignored_slit_on_non_quad_plate() {
     );
 }
 
-/// 同じ位置に重なった同種の支持部材は、解析前チェックのエラーとして止める。
 #[test]
 fn test_model_issues_errors_on_same_kind_support_overlap() {
     use super::precheck::{model_issues, IssueSeverity};
@@ -2547,8 +2462,6 @@ fn test_model_issues_errors_on_same_kind_support_overlap() {
     assert!(hit.message.contains("主架構 部材 1"), "{}", hit.message);
 }
 
-/// 境界が 4 辺でも、境界頂点にモデル節点が無く柱際・梁際の辺対応を決められない
-/// 壁版のスリット指定は、エラーではなく警告で知らせる。
 #[test]
 fn test_model_issues_warns_ignored_slit_without_boundary_nodes() {
     use super::precheck::{model_issues, IssueSeverity};

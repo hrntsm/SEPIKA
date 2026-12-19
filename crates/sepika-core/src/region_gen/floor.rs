@@ -158,7 +158,6 @@ pub fn scan_region_boundaries(model: &Model) -> RegionBoundaryScan {
         let Some(edges) = edges else {
             continue;
         };
-        // 節点Zの移動だけでは、既存床領域の平面境界と明示支持を消さない。
         scan.boundaries.push(RegionBoundary {
             level: coords.iter().map(|p| p[2]).sum::<f64>() / coords.len() as f64,
             boundary: region.boundary.clone(),
@@ -420,7 +419,6 @@ mod tests {
         }
     }
 
-    /// 片持ち梁（行き止まりの辺）は面を作らず、囲まれた面の数も変えない。
     #[test]
     fn test_dangling_beam_makes_no_boundary() {
         let mut model = grid(1, 1, 4000.0, 0.0);
@@ -432,9 +430,8 @@ mod tests {
         assert!((boundaries[0].area(&model) - 4000.0 * 4000.0).abs() < 1.0);
     }
 
-    /// レベルが違う梁は別の平面グラフとして扱う。
     #[test]
-    fn test_levels_are_separated() {
+    fn test_beams_at_different_levels_form_separate_floor_boundaries() {
         let mut model = grid(1, 1, 4000.0, 0.0);
         let base_nodes = model.nodes.len() as u32;
         let base_elems = model.elements.len() as u32;
@@ -463,7 +460,6 @@ mod tests {
         assert!((boundaries[1].level - 4000.0).abs() < 1e-9);
     }
 
-    /// 柱・ブレース・傾斜梁は境界に使わない。
     #[test]
     fn test_only_horizontal_beams_are_used() {
         let mut model = grid(1, 1, 4000.0, 0.0);
@@ -475,7 +471,6 @@ mod tests {
         assert_eq!(generate_region_boundaries(&model).len(), 1);
     }
 
-    /// 節点を共有せずに交差する梁は、モデルの不備として報告する。
     #[test]
     fn test_crossing_beams_are_reported() {
         let mut model = grid(1, 1, 4000.0, 0.0);
@@ -493,7 +488,6 @@ mod tests {
         assert_eq!(scan.boundaries.len(), 1);
     }
 
-    /// 節点を共有せずに一方の端点が他方の途中へ載る梁（T 字）も報告する。
     #[test]
     fn test_touching_beam_without_shared_node_is_reported() {
         let mut model = grid(1, 1, 4000.0, 0.0);
@@ -506,7 +500,6 @@ mod tests {
         assert_eq!(scan.crossings.len(), 1);
     }
 
-    /// 節点を共有する組（十字に交わる格子）は交差として報告しない。
     #[test]
     fn test_shared_node_is_not_a_crossing() {
         let model = grid(2, 2, 3000.0, 0.0);
@@ -516,10 +509,6 @@ mod tests {
         assert_eq!(scan.unclosed, 0);
     }
 
-    /// 材軸からわずかにずれて突き当たる梁も、交差として報告する。
-    ///
-    /// 荷重の割り付けは `MEMBER_AXIS_TOL_MM` 以内のずれを「梁に載っている」と扱うため、
-    /// 診断も同じ近さで知らせないと「荷重は載るのに診断には出ない」状態になる。
     #[test]
     fn test_near_collinear_touch_is_reported() {
         let mut model = grid(1, 1, 4000.0, 0.0);
@@ -537,7 +526,6 @@ mod tests {
         assert!(scan_region_boundaries(&model).crossings.is_empty());
     }
 
-    /// 境界の内外判定（辺上は内部に含めない）。
     #[test]
     fn test_region_boundary_contains() {
         let model = grid(1, 1, 4000.0, 0.0);
@@ -549,9 +537,8 @@ mod tests {
         assert!(!p.is_same_level(4000.0));
     }
 
-    /// L 形（凹多角形）の面も 1 つの面として取れる。
     #[test]
-    fn test_concave_boundary() {
+    fn test_l_shaped_floor_has_one_concave_boundary() {
         let mut model = Model::default();
         let pts = [
             (0.0, 0.0),

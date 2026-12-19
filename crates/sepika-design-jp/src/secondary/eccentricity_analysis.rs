@@ -999,8 +999,6 @@ mod tests {
         }
     }
 
-    /// ki = Qi/δi の精算: X 加力（δ=10, Qx=qz=1000 → kX=100）、
-    /// Y 加力（δ=10, 左 qy=1000/右 qy=3000 → kY=100/300）→ 剛心 Xs=4500, Ys=3000。
     #[test]
     fn test_column_stiffnesses_from_analysis() {
         let (model, s0) = build_symmetric_frame(None);
@@ -1090,8 +1088,6 @@ mod tests {
         );
     }
 
-    /// 長期軸力による重心: 全柱等圧縮 → 幾何中央 (3000, 3000)。
-    /// 右側 2 本を 3 倍圧縮 → gx = 4500。引張柱は重み 0。
     #[test]
     fn test_center_of_gravity_from_axial() {
         let (model, s0) = build_symmetric_frame(None);
@@ -1121,7 +1117,6 @@ mod tests {
             .is_none());
     }
 
-    /// 精算ルートの統合: 剛心 Xs=4500・重心 gx=3000 → ex=1500, Rey=ex/rey。
     #[test]
     fn test_story_eccentricity_from_analysis() {
         let (model, s0) = build_symmetric_frame(None);
@@ -1165,7 +1160,6 @@ mod tests {
         );
     }
 
-    /// 中間節点で分割された柱は 1 本として数えること。
     #[test]
     fn test_column_stiffnesses_count_split_column_once() {
         use sepika_core::dof::Dof6Mask;

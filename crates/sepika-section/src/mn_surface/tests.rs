@@ -156,7 +156,6 @@ fn test_slice_at_n_symmetric() {
     let fibers = steel_rect_fibers(100.0, 200.0, 235.0, 100);
     let pts = slice_at_n(&fibers, 0.0, 16);
     assert_eq!(pts.len(), 16);
-    // β=0 は純 y 軸まわり曲げ → My = Mp_y
     let mp_y = 235.0 * 100.0 * 200.0 * 200.0 / 4.0;
     assert_relative_eq!(pts[0][0], mp_y, max_relative = 1e-2);
     assert_relative_eq!(pts[0][0], -pts[8][0], max_relative = 1e-9);
@@ -198,7 +197,6 @@ fn test_tee_centroid_correction() {
 
 #[test]
 fn test_m_phi_initial_stiffness_and_plateau() {
-    // 矩形鋼断面: 初期剛性 EI₀ ≈ E·I、終局は全塑性 Mp に漸近
     let (b, d, fy, e) = (100.0, 200.0, 235.0, 205000.0);
     let fibers = steel_rect_fibers(b, d, fy, 200);
     let curve = m_phi_curve(&fibers, 1.0, 0.0, 0.0, 60).unwrap();
@@ -253,8 +251,6 @@ fn test_m_phi_rc_section() {
     assert!(m_last > 0.95 * mp, "m_last = {m_last}, mp = {mp}");
 }
 
-/// 幾何的に成立しない実配筋（Y 方向の段数不整合）では、ファイバ生成が
-/// 主筋なしのコンクリートのみを無音で返さず `Err` になる。
 #[test]
 fn test_inconsistent_column_rebar_returns_err() {
     let shape = SectionShape::RcColumnRect {

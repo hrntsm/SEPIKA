@@ -103,7 +103,6 @@ impl LoadedFrameSection {
                 let control = [
                     start,
                     std::array::from_fn(|i| match i {
-                        // M'y=-Qz, M'z=Qy. 端のモーメントと微分から三次項を定める。
                         4 => start[4] - length_mm * start[2] / 3.0,
                         5 => start[5] + length_mm * start[1] / 3.0,
                         _ => (4.0 * half[i] - end[i]) / 3.0,

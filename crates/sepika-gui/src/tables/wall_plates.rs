@@ -1582,11 +1582,6 @@ mod tests {
         assert_eq!(app.ui.scoped.selection.members(), &[wall_id]);
     }
 
-    /// 「解析要素」列のホバーは、要素にならない理由を実際の状態どおりに述べる。
-    ///
-    /// 理由の言い分けを誤ると、利用者は直しようのない案内を読むことになる。
-    /// とくに「どの壁領域にも帰属していない」を「4 節点でない」と言ってしまうと、
-    /// 境界の節点数を疑って時間を使わせる。
     #[test]
     fn test_not_element_reason_distinguishes_causes() {
         let (mut m, ids) = plate_model();
@@ -1626,7 +1621,6 @@ mod tests {
         }
     }
 
-    /// 空文字列は「個別開口なし」を表し、空の Vec になること。
     #[test]
     fn test_parse_openings_empty_is_empty_vec() {
         assert_eq!(parse_openings("").unwrap(), Vec::new());
@@ -1657,7 +1651,6 @@ mod tests {
         }
     }
 
-    /// 大文字 'X' や前後の空白を許容すること。
     #[test]
     fn test_parse_openings_tolerates_whitespace_and_uppercase_x() {
         let openings = parse_openings("  1000 X 2000 @ 600, 300 ").unwrap();
@@ -1672,27 +1665,23 @@ mod tests {
         );
     }
 
-    /// 'x' を含まない不正な書式はエラーになること。
     #[test]
     fn test_parse_openings_rejects_missing_x_separator() {
         let err = parse_openings("1000,2000").unwrap_err();
         assert!(err.contains("1000"), "err={err}");
     }
 
-    /// 数値でない幅・高さはエラーになること。
     #[test]
     fn test_parse_openings_rejects_non_numeric() {
         assert!(parse_openings("abcxdef@600,300").is_err());
     }
 
-    /// 幅・高さが 0 以下はエラーになること。
     #[test]
     fn test_parse_openings_rejects_non_positive_dims() {
         assert!(parse_openings("0x2000@600,300").is_err());
         assert!(parse_openings("1000x-5@600,300").is_err());
     }
 
-    /// 位置指定の書式が 'x,z' でない場合はエラーになること。
     #[test]
     fn test_parse_openings_rejects_malformed_offset() {
         assert!(parse_openings("1000x2000")
@@ -1701,7 +1690,6 @@ mod tests {
         assert!(parse_openings("1000x2000@3000").is_err());
     }
 
-    /// format_openings は parse_openings の逆変換になっていること（往復一致）。
     #[test]
     fn test_format_openings_roundtrip() {
         let openings = vec![
@@ -1722,7 +1710,6 @@ mod tests {
         assert_eq!(parse_openings(&formatted).unwrap(), openings);
     }
 
-    /// 空リストは空文字列へ整形されること。
     #[test]
     fn test_format_openings_empty() {
         assert_eq!(format_openings(&[]), "");
