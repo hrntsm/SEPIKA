@@ -1,6 +1,7 @@
 use sepika_core::ids::SectionId;
 use sepika_core::model::{Model, PropertyBasis, Section};
 use sepika_core::section_shape::SectionShape;
+use sepika_design_jp::design_load::MemberLoadSource;
 use sepika_design_jp::{
     CheckKind, CheckOutcome, DesignCheck, DesignCtx, LoadTerm, MemberForcesAt, MemberKind,
     SteelDesign,
@@ -710,7 +711,7 @@ fn batch_effective_section_requires_matching_full_section_properties() {
             &[],
             &sepika_design_jp::MemberDesignCheckOptions {
                 term: LoadTerm::Long,
-                load_terms: Some(&loads),
+                load: MemberLoadSource::Selected(&loads),
                 ..Default::default()
             },
         )

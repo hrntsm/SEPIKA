@@ -327,17 +327,13 @@ pub(super) fn draw_check_ratio_with_view<'a>(
         if idx >= pts.len() || !frame_filter.shows_node(idx) {
             continue;
         }
-        let status = match &wall.outcome {
-            CheckOutcome::Checked(cr) => check_view::wall_ratio(cr)
-                .map(|ratio| ratio.value())
-                .map_or_else(|| "未評価".into(), |ratio| format!("{ratio:.2}")),
-            CheckOutcome::Skipped { .. } => {
-                if wall.seismic_target {
-                    "未検定".into()
-                } else {
-                    "対象外".into()
-                }
-            }
+        let status = match check_view::AssessmentView::wall(wall) {
+            None => "対象外".into(),
+            Some(assessment) => match assessment.ratio() {
+                Some(ratio) if assessment.known_ng() => format!("{ratio:.2}（未検定あり）"),
+                Some(ratio) => format!("{ratio:.2}"),
+                None => "未検定".into(),
+            },
         };
         painter.text(
             pts[idx] + egui::vec2(12.0, 14.0 * offset as f32),
@@ -844,7 +840,7 @@ fn draw_legend(
             }
         }
         if !results.check_all_combinations && !results.wall_checks.is_empty() {
-            let s = crate::app::displayed_wall_summary(&results.wall_checks);
+            let s = sepika_app::design::WallCheckSummary::from_checks(&results.wall_checks);
             let text = painter.text(
                 egui::pos2(x0, y),
                 egui::Align2::LEFT_TOP,
@@ -3019,8 +3015,7 @@ mod incomplete_evidence_tests {
                     })
                     .collect();
                 let before = rmp_serde::to_vec_named(&checks).unwrap();
-                let displayed = crate::app::displayed_wall_checks(&checks);
-                let summary = WallCheckSummary::from_checks(displayed.as_ref());
+                let summary = WallCheckSummary::from_checks(&checks);
                 assert_eq!(summary.n_ok_walls, 0);
                 assert!(summary.n_skipped >= 1);
                 if first == Some(0.6) {
@@ -3206,8 +3201,11 @@ mod incomplete_evidence_tests {
                     reference_skeleton: None,
                 }];
                 let original = rmp_serde::to_vec_named(&checks).unwrap();
-                let displayed = crate::app::displayed_wall_checks(&checks);
-                let summary = WallCheckSummary::from_checks(displayed.as_ref());
+                let checks: Vec<WallCheck> = rmp_serde::from_slice(&original).unwrap();
+                let summary = WallCheckSummary::from_checks(&checks);
+                assert_eq!(summary.n_checks, 1);
+                let by_kind = WallCheckSummary::for_kind(&checks, WallCheckKind::AllowableShear);
+                assert_eq!((by_kind.n_checks, by_kind.n_skipped), (1, 1));
                 assert_eq!(
                     (summary.n_ok, summary.n_ng, summary.n_skipped),
                     (0, usize::from(valid == Some(1.2)), 1)
@@ -3224,6 +3222,18 @@ mod incomplete_evidence_tests {
                 for surface in 0..2 {
                     let labels = rendered_wall_checks(&app, &checks, surface);
                     assert!(labels.contains("壁 1 枚 / 検定 1 件"), "{labels}");
+                    if surface == 0 {
+                        assert!(
+                            labels.contains(crate::app::INVALID_CHECK_COMPONENTS),
+                            "{labels}"
+                        );
+                        let status = if valid == Some(1.2) {
+                            "NG（未評価あり） / 検定比 1.2000"
+                        } else {
+                            "未検定 / 検定比 -"
+                        };
+                        assert!(labels.contains(status), "{labels}");
+                    }
                     assert!(
                         labels.contains(&format!(
                             "合格 0・NG {}・未検定 1",
@@ -3274,7 +3284,7 @@ mod incomplete_evidence_tests {
                 })
                 .collect();
             let before = rmp_serde::to_vec_named(&checks).unwrap();
-            let summary = crate::app::displayed_wall_summary(&checks);
+            let summary = sepika_app::design::WallCheckSummary::from_checks(&checks);
             assert_eq!(
                 (
                     summary.n_checks,

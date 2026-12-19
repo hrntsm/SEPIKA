@@ -52,9 +52,28 @@ impl ModelScoped {
 }
 
 impl App {
-    pub(in crate::app) fn verified_response(
+    pub(in crate::app) fn restored_response(
         &self,
         key: &ResultInputKey,
+    ) -> Result<Cow<'_, StaticOnce>, String> {
+        match key {
+            ResultInputKey::Static(key) => self.unique_case(*key).map(Cow::Borrowed),
+            ResultInputKey::Combo(id) => {
+                let bundle = self
+                    .core
+                    .scoped
+                    .results
+                    .as_ref()
+                    .ok_or("保存解析結果がありません")?;
+                self.design_combination(bundle.recorded_combination_index(*id)?, &[])
+            }
+            _ => Err("架構の検定対象が不正です".into()),
+        }
+    }
+
+    fn design_combination(
+        &self,
+        i: usize,
         cases: &[(LoadCaseId, &StaticOnce)],
     ) -> Result<Cow<'_, StaticOnce>, String> {
         let bundle = self
@@ -63,46 +82,42 @@ impl App {
             .results
             .as_ref()
             .ok_or("保存解析結果がありません")?;
-        match key {
-            ResultInputKey::Static(key) => self.unique_case(*key).map(Cow::Borrowed),
-            ResultInputKey::Combo(id) => {
-                let i = bundle
-                    .combos
-                    .iter()
-                    .position(|(_, c)| c.id == *id)
-                    .ok_or("選択組合せの解析結果がありません")?;
-                let combo = &bundle.combos[i].1;
-                if let Some(response) = combo.cached_response() {
-                    Ok(Cow::Borrowed(response))
-                } else if self.core.scoped.last_static == Some(StaticKey::Combo(i)) {
-                    bundle.combined(i).map(Cow::Borrowed)
-                } else if cases.is_empty() {
-                    combo.compose(bundle).map(Cow::Owned)
-                } else {
-                    if cases.len() != combo.terms.len() {
-                        return Err("照合済みの応答数と荷重項数が一致しません".into());
-                    }
-                    let mut sources = Vec::with_capacity(cases.len());
-                    for (&(case, response), &(key, factor)) in cases.iter().zip(&combo.terms) {
-                        if self.static_case_key(case) != key {
-                            return Err("荷重項と照合済みの応答が一致しません".into());
-                        }
-                        sources.push((response, factor));
-                    }
-                    sepika_job::static_analysis::compose_verified_response(&sources).map(Cow::Owned)
-                }
-            }
-            _ => Err("架構の検定対象が不正です".into()),
+        let combo = &bundle.combos[i].1;
+        if let Some(response) = combo.cached_response() {
+            Ok(Cow::Borrowed(response))
+        } else if self.core.scoped.last_static == Some(StaticKey::Combo(i)) {
+            bundle.combined(i).map(Cow::Borrowed)
+        } else if cases.is_empty() {
+            combo.compose(bundle).map(Cow::Owned)
+        } else {
+            let sources: Vec<_> = cases
+                .iter()
+                .zip(&combo.terms)
+                .map(|(&(_, response), &(_, factor))| (response, factor))
+                .collect();
+            sepika_job::static_analysis::compose_verified_response(&sources).map(Cow::Owned)
         }
+    }
+
+    /// 現入力との照合後に検定詳細の荷重状態を返す。荷重状態が未判定でも検定結果は有効な場合がある。
+    pub fn design_input_with_load_state(
+        &self,
+    ) -> Result<Option<sepika_design_jp::design_load::DesignLoadState>, String> {
+        self.require_design_input()?;
+        Ok(self
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .and_then(|b| b.design_rows.get(b.row_index()?))
+            .and_then(|r| r.state))
     }
 
     /// 保存された検定詳細の荷重状態。応力図の選択には依存しない。
     pub fn selected_design_load_state(
         &self,
     ) -> Result<sepika_design_jp::design_load::DesignLoadState, String> {
-        self.current_design_results()
-            .and_then(|b| b.design_rows.get(b.row_index()?))
-            .and_then(|r| r.state)
+        self.design_input_with_load_state()?
             .ok_or_else(|| "検定の荷重状態が未判定です".into())
     }
 
@@ -174,39 +189,33 @@ impl App {
         )?)
     }
 
-    pub(in crate::app) fn check_combination_terms(
-        &self,
-        id: &sepika_core::ids::LoadCombinationId,
-        terms: &[(LoadCaseId, f64)],
-    ) -> Result<(), String> {
-        let bundle = self
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .ok_or("保存解析結果がありません")?;
-        let (_, combo) = bundle.recorded_combination(*id)?;
-        if combo.terms.iter().copied().ne(self.static_terms(terms)) {
-            return Err("組合せの保存ケース・係数が現在の荷重項と一致しません".into());
-        }
-        Ok(())
-    }
-
     pub(in crate::app) fn verified_design_cases<'a>(
         &'a self,
         key: &ResultInputKey,
         checked: &mut VerifiedInputs<'a>,
         terms: &[(LoadCaseId, f64)],
-    ) -> Result<Vec<(LoadCaseId, &'a StaticOnce)>, String> {
-        if let ResultInputKey::Combo(id) = key {
-            self.check_combination_terms(id, terms)?;
-        }
+    ) -> Result<Option<usize>, String> {
         let bundle = self
             .core
             .scoped
             .results
             .as_ref()
             .ok_or("保存解析結果がありません")?;
+        let index = if let ResultInputKey::Combo(id) = key {
+            let i = bundle.recorded_combination_index(*id)?;
+            if bundle.combos[i]
+                .1
+                .terms
+                .iter()
+                .copied()
+                .ne(self.static_terms(terms))
+            {
+                return Err("組合せの保存ケース・係数が現在の荷重項と一致しません".into());
+            }
+            Some(i)
+        } else {
+            None
+        };
         let mut verify = |key: &ResultInputKey| -> Result<(), String> {
             let bytes = bundle.unique_input(key).map_err(|reason| {
                 self.require_input_record(key.clone())
@@ -227,22 +236,46 @@ impl App {
             Ok(())
         };
         verify(key)?;
-        let mut cases = Vec::with_capacity(terms.len());
-        for &(id, _) in terms {
-            if let Some(&response) = checked.cases.get(&id) {
-                cases.push((id, response));
-                continue;
+        for &(id, factor) in terms {
+            use std::collections::hash_map::Entry;
+            let response = match checked.cases.entry(id) {
+                Entry::Occupied(row) => *row.get(),
+                Entry::Vacant(row) => {
+                    let case = self.static_case_key(id);
+                    let response = verify(&ResultInputKey::Static(case))
+                        .and_then(|()| self.unique_case(case))
+                        .map_err(|reason| format!("荷重ケース {}: {reason}", id.0))?;
+                    row.insert(response);
+                    response
+                }
+            };
+            if factor != 0.0 && response.disp.len() != self.core.model.nodes.len() {
+                return Err(format!(
+                    "荷重ケース {}: 節点変位の数がモデルと一致しません",
+                    id.0
+                ));
             }
-            let case = self.static_case_key(id);
-            let input_key = ResultInputKey::Static(case);
-            verify(&input_key).map_err(|reason| format!("荷重ケース {}: {reason}", id.0))?;
-            let response = self
-                .unique_case(case)
-                .map_err(|reason| format!("荷重ケース {}: {reason}", id.0))?;
-            checked.cases.insert(id, response);
-            cases.push((id, response));
         }
-        Ok(cases)
+        Ok(index)
+    }
+
+    pub(in crate::app) fn verified_design_frame<'a>(
+        &'a self,
+        key: &ResultInputKey,
+        checked: &mut VerifiedInputs<'a>,
+        terms: &[(LoadCaseId, f64)],
+    ) -> Result<VerifiedFrame<'a>, String> {
+        let index = self.verified_design_cases(key, checked, terms)?;
+        let cases: Vec<_> = terms
+            .iter()
+            .map(|&(id, _)| (id, checked.cases[&id]))
+            .collect();
+        let selected = match (index, cases.as_slice()) {
+            (Some(i), _) => self.design_combination(i, &cases)?,
+            (None, [(_, response)]) => Cow::Borrowed(*response),
+            (None, _) => self.restored_response(key)?,
+        };
+        Ok(VerifiedFrame { selected, cases })
     }
 
     #[cfg(test)]
@@ -282,15 +315,11 @@ impl App {
         let model = &self.core.model;
         check_frames(model, &self.core.analysis_cfg, targets, |source, terms| {
             let source = ResultInputKey::from(source);
-            let mut cases = self.verified_design_cases(&source, &mut checked, terms)?;
-            let selected = match (&source, cases.as_slice()) {
-                (ResultInputKey::Static(_), [(_, response)]) => Cow::Borrowed(*response),
-                _ => self.verified_response(&source, &cases)?,
-            };
+            let mut frame = self.verified_design_frame(&source, &mut checked, terms)?;
             if let Some(rows) = override_cases {
-                cases = rows.iter().map(|(id, r)| (*id, r)).collect();
+                frame.cases = rows.iter().map(|(id, r)| (*id, r)).collect();
             }
-            Ok(VerifiedFrame { selected, cases })
+            Ok(frame)
         })
     }
 

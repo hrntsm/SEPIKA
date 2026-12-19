@@ -1,4 +1,5 @@
 use super::*;
+use crate::design_load::MemberLoadSource;
 use crate::CheckResult;
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
@@ -3844,7 +3845,7 @@ fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state
                 term: LoadTerm::Short,
                 steel_panel_column_face_forces: columns,
                 rc_beam_qd1_face_forces: girders,
-                steel_beam_span_load_terms: Some(&terms),
+                load: MemberLoadSource::Response(&terms),
                 ..Default::default()
             },
         )

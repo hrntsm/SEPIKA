@@ -428,10 +428,13 @@ fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
 }
 
 pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
+    design_table_with_input(ui, app, app.require_design_input());
+}
+
+pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: Result<(), String>) {
     use crate::table_util::Col;
 
     live_load_reduction_section(ui, app);
-    let state = app.require_design_input();
     let valid = state.is_ok();
     if valid {
         combination_summary(ui, app);
@@ -1680,12 +1683,10 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
 }
 
 pub(crate) fn wall_checks_ui(ui: &mut egui::Ui, checks: &[sepika_app::design::WallCheck]) {
-    let summary = crate::app::displayed_wall_summary(checks);
-    let displayed = crate::app::displayed_wall_checks(checks);
-    let checks = displayed.as_ref();
     if checks.is_empty() {
         return;
     }
+    let summary = sepika_app::design::WallCheckSummary::from_checks(checks);
     ui.strong("耐震壁検定");
     ui.label(format!(
         "壁 {} 枚 / 検定 {} 件：合格 {}・NG {}・未検定 {} / 対象外 {} 件 / 最大検定比 {}",
@@ -1715,24 +1716,18 @@ pub(crate) fn wall_checks_ui(ui: &mut egui::Ui, checks: &[sepika_app::design::Wa
         if let Some(scope) = &check.seismic_scope {
             ui.label(scope.description());
         }
-        let (status, ratio, reason) = match &check.outcome {
-            sepika_app::design::CheckOutcome::Checked(cr) => {
-                let ratio = check_view::wall_ratio(cr);
-                (
-                    verdict_label(ratio.and_then(RatioView::verdict)),
-                    ratio.map_or_else(|| "-".into(), |r| format!("{:.4}", r.value())),
-                    cr.basis.as_str(),
-                )
-            }
-            sepika_app::design::CheckOutcome::Skipped { reason } => (
-                if check.seismic_target {
-                    "未検定"
-                } else {
-                    "対象外"
-                },
-                "-".into(),
-                reason.as_str(),
-            ),
+        let assessment = check_view::AssessmentView::wall(check);
+        let status = match assessment {
+            None => "対象外",
+            Some(a) if a.known_ng() => "NG（未評価あり）",
+            Some(a) => verdict_label(a.verdict()),
+        };
+        let ratio = assessment
+            .and_then(|a| a.ratio())
+            .map_or_else(|| "-".into(), |r| format!("{r:.4}"));
+        let reason = match &check.outcome {
+            sepika_app::design::CheckOutcome::Checked(cr) => cr.basis.as_str(),
+            sepika_app::design::CheckOutcome::Skipped { reason } => reason.as_str(),
         };
         ui.label(format!(
             "{} / {} / 検定比 {} / {} / {}",
@@ -1743,6 +1738,9 @@ pub(crate) fn wall_checks_ui(ui: &mut egui::Ui, checks: &[sepika_app::design::Wa
             reason
         ));
         if let sepika_app::design::CheckOutcome::Checked(result) = &check.outcome {
+            if assessment.is_some_and(|a| a.known_ng() || a.ratio().is_none()) {
+                ui.label(crate::app::INVALID_CHECK_COMPONENTS);
+            }
             if !result.detail.is_empty() {
                 ui.label(&result.detail);
             }

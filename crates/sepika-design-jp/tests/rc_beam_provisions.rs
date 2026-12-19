@@ -1,6 +1,7 @@
 use sepika_core::ids::{ElemId, LoadCaseId};
 use sepika_core::model::{MemberLoad, MemberLoadKind, Model};
 use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
+use sepika_design_jp::design_load::MemberLoadSource;
 use sepika_design_jp::{
     run_member_design_checks, run_member_design_checks_from_saved_response, CheckKind,
     CheckOutcome, LoadTerm, MemberDesignCheckOptions, MemberDesignCheckReport,
@@ -236,7 +237,7 @@ fn 集中荷重点の片側が未復元なら最大曲げ位置を保留して�
         &[],
         &MemberDesignCheckOptions {
             term: LoadTerm::Long,
-            steel_beam_span_load_terms: Some(&terms),
+            load: MemberLoadSource::Response(&terms),
             ..Default::default()
         },
     )
@@ -327,7 +328,7 @@ fn 解析荷重項の無効や選択した保存応答との不一致は最小�
     let terms = [(LoadCaseId(0), 1.0)];
     let baseline = MemberDesignCheckOptions {
         term: LoadTerm::Long,
-        steel_beam_span_load_terms: Some(&terms),
+        load: MemberLoadSource::Response(&terms),
         ..Default::default()
     };
     for (options, issue) in [
@@ -354,7 +355,7 @@ fn 解析荷重項の無効や選択した保存応答との不一致は最小�
         ),
         (
             MemberDesignCheckOptions {
-                steel_beam_span_load_terms: Some(&invalid_terms),
+                load: MemberLoadSource::Response(&invalid_terms),
                 ..baseline.clone()
             },
             "荷重項を照合できず",

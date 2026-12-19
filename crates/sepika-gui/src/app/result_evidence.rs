@@ -159,9 +159,12 @@ impl App {
                     ));
                 }
             }
-            CheckEvidence::Incomplete { known_ng, exceeded } => {
-                append_incomplete_check(&mut lines, known_ng, &exceeded)
-            }
+            CheckEvidence::Incomplete {
+                known_ng,
+                exceeded,
+                reason,
+                ..
+            } => append_incomplete_check(&mut lines, &reason, known_ng, &exceeded),
             CheckEvidence::Skipped(reason) => {
                 if recommendation {
                     lines.push(format!("算定値 {reason}"));
@@ -256,31 +259,43 @@ impl App {
         let mut lines = vec![format!("部材 #{} / {location} / 検定比 [無次元]", elem.0)];
         for (scope, outcome) in evidence.checks {
             append_check_scope(&mut lines, scope);
-            match outcome {
+            let check = match outcome {
                 CheckEvidence::Complete { check, ratio, ok } => {
                     lines.push(format!(
                         "検定比 {ratio:.4} / {} / 式名・根拠: {}",
                         if ok { "OK" } else { "NG" },
                         check.basis
                     ));
-                    lines.push(if check.detail.is_empty() {
-                        "既存詳細は記録がなく取得不能です。".into()
-                    } else {
-                        check.detail.clone()
-                    });
-                    for component in &check.components {
-                        lines.push(format!(
-                            "{} / 比 {:.4} / {}",
-                            component.kind.label(),
-                            component.ratio,
-                            component.detail
-                        ));
-                    }
+                    check
                 }
-                CheckEvidence::Incomplete { known_ng, exceeded } => {
-                    append_incomplete_check(&mut lines, known_ng, &exceeded)
+                CheckEvidence::Incomplete {
+                    known_ng,
+                    exceeded,
+                    reason,
+                    reviewed,
+                } => {
+                    append_incomplete_check(&mut lines, &reason, known_ng, &exceeded);
+                    let Some(check) = reviewed else { continue };
+                    lines.push(format!("未検定 / 算定済みの式名・根拠: {}", check.basis));
+                    check
                 }
-                CheckEvidence::Skipped(reason) => lines.push(format!("未検定・検定不能: {reason}")),
+                CheckEvidence::Skipped(reason) => {
+                    lines.push(format!("未検定・検定不能: {reason}"));
+                    continue;
+                }
+            };
+            lines.push(if check.detail.is_empty() {
+                "既存詳細は記録がなく取得不能です。".into()
+            } else {
+                check.detail.clone()
+            });
+            for component in &check.components {
+                lines.push(format!(
+                    "{} / 比 {:.4} / {}",
+                    component.kind.label(),
+                    component.ratio,
+                    component.detail
+                ));
             }
         }
         if n_checks == 0 {
@@ -487,10 +502,11 @@ impl App {
 
 fn append_incomplete_check(
     lines: &mut Vec<String>,
+    reason: &str,
     known_ng: Option<f64>,
     exceeded: &[&sepika_app::design::CheckComponent],
 ) {
-    lines.push(result_validity::INVALID_CHECK_COMPONENTS.into());
+    lines.push(reason.into());
     if let Some(ratio) = known_ng {
         lines.push(format!("確認済みNG: 検定比 {ratio:.4}（未評価あり）"));
         for component in exceeded {
@@ -1295,6 +1311,60 @@ mod tests {
             assert_eq!(before, bytes(&app.session.core.scoped.results));
         }
     }
+    #[test]
+    fn slenderness_review_preserves_calculated_member_details_and_invalid_reasons() {
+        use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
+        for ratio in [0.6, 1.2, f64::NAN] {
+            let mut app = calculated();
+            let bundle = app.session.core.scoped.results.as_mut().unwrap();
+            let member = &mut bundle.member_checks[0];
+            let elem = member.elem;
+            member.positions = vec![
+                PositionCheck {
+                    xi: 0.0,
+                    seismic_scope: None,
+                    outcome: CheckOutcome::Checked(CheckResult {
+                        basis: "RC柱せん断の式".into(),
+                        detail: "設計用せん断力の内訳".into(),
+                        components: vec![CheckComponent {
+                            section: None,
+                            kind: CheckKind::Shear,
+                            ratio,
+                            detail: "許容せん断力の内訳".into(),
+                        }],
+                    }),
+                },
+                PositionCheck {
+                    xi: 0.5,
+                    seismic_scope: None,
+                    outcome: CheckOutcome::Skipped {
+                        reason: "細長さは別途照査".into(),
+                    },
+                },
+            ];
+            app.open_member_check_evidence(elem, 0.0);
+            let lines = app
+                .ui
+                .scoped
+                .result_evidence
+                .as_ref()
+                .unwrap()
+                .lines
+                .join("\n");
+            assert!(lines.contains("細長さは別途照査"), "{lines}");
+            assert!(!lines.contains(" / OK"), "{lines}");
+            assert_eq!(lines.contains("確認済みNG"), ratio > 1.0);
+            assert_eq!(lines.contains("未評価:"), ratio.is_nan());
+            if ratio.is_finite() {
+                assert!(lines.contains("RC柱せん断の式"));
+                assert!(lines.contains("設計用せん断力の内訳"));
+                assert!(lines.contains(&format!("比 {ratio:.4} / 許容せん断力の内訳")));
+            } else {
+                assert!(!lines.contains("NaN"));
+            }
+        }
+    }
+
     #[test]
     fn member_evidence_keeps_all_checks_and_marks_a_shared_position_incomplete() {
         use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome, CheckResult};

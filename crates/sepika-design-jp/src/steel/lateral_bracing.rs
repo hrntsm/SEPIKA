@@ -474,7 +474,7 @@ mod tests {
         )];
         let terms = [(case, 1.0)];
         let options = MemberDesignCheckOptions {
-            steel_beam_span_load_terms: Some(&terms),
+            load: crate::design_load::MemberLoadSource::Response(&terms),
             ..Default::default()
         };
         let report = run_member_design_checks(&m, &forces, &[], &options).unwrap();

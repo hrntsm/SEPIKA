@@ -48,6 +48,9 @@ struct Combined {
 pub struct StoredCombination {
     pub id: sepika_core::ids::LoadCombinationId,
     pub(super) terms: Vec<(StaticCaseKey, f64)>,
+    // 同名の識別用IDや改名後の表示名からは計算時の名称を復元できない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original_name: Option<String>,
     #[serde(skip)]
     response: OnceLock<Result<Arc<Combined>, String>>,
 }
@@ -57,7 +60,16 @@ impl StoredCombination {
         Self {
             id,
             terms,
+            original_name: None,
             response: OnceLock::new(),
+        }
+    }
+
+    pub(super) fn update_label(&mut self, current: &mut String, next: std::borrow::Cow<'_, str>) {
+        if *current != next {
+            let previous = std::mem::replace(current, next.into_owned());
+            let original = self.original_name.take().unwrap_or(previous);
+            self.original_name = (original != *current).then_some(original);
         }
     }
 
@@ -157,8 +169,20 @@ impl ResultsBundle {
     pub(super) fn recorded_combination(
         &self,
         id: sepika_core::ids::LoadCombinationId,
-    ) -> Result<&(String, StoredCombination), String> {
-        let mut rows = self.combos.iter().filter(|(_, c)| c.id == id);
+    ) -> Result<(&str, &StoredCombination), String> {
+        let (label, combo) = &self.combos[self.recorded_combination_index(id)?];
+        Ok((combo.original_name.as_deref().unwrap_or(label), combo))
+    }
+
+    pub(super) fn recorded_combination_index(
+        &self,
+        id: sepika_core::ids::LoadCombinationId,
+    ) -> Result<usize, String> {
+        let mut rows = self
+            .combos
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, c))| (c.id == id).then_some(i));
         let row = rows.next().ok_or("選択組合せの解析結果がありません")?;
         if rows.next().is_some() {
             return Err("選択した荷重状態の保存解析結果が重複しています".into());

@@ -251,11 +251,16 @@ pub fn validate_combined_forces(result: &StaticOnce) -> Result<(), SolveError> {
 }
 
 /// 同じ順序の保存応答を合成する。欠落した部材断面力は非有限のまま残し、各検定で採否を決める。
-/// 異なる位置同士は加算せず、その位置を未算定にする。部材やパネルの並びが異なる場合はエラー。
+/// 異なる位置同士は加算せず、その位置を未算定にする。
+/// 係数がゼロでないケース間で節点変位の数や部材・仕口パネルの並びが異なる場合はエラー。
 pub fn superpose_recorded_responses(
     terms: &[(&StaticOnce, f64)],
 ) -> Result<StaticOnce, SolveError> {
-    let Some((first, _)) = terms.first() else {
+    let Some((first, _)) = terms
+        .iter()
+        .find(|(_, factor)| *factor != 0.0)
+        .or_else(|| terms.first())
+    else {
         return Ok(StaticOnce::empty());
     };
     let mut disp = vec![[0.0; 6]; first.disp.len()];
@@ -300,6 +305,11 @@ pub fn superpose_recorded_responses(
         }
         if *factor == 0.0 {
             continue;
+        }
+        if disp.len() != res.disp.len() {
+            return Err(SolveError::InvalidInput(
+                "構成ケース間で節点変位の数が一致しません".into(),
+            ));
         }
         for (dst, src) in disp.iter_mut().zip(res.disp.iter()) {
             add_scaled_components(dst, src, *factor);

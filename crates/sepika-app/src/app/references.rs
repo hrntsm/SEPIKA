@@ -1,4 +1,5 @@
 use super::*;
+use sepika_design_jp::steel_route_two::PositionCheck;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -137,6 +138,8 @@ pub enum CheckEvidence<'a> {
         ok: bool,
     },
     Incomplete {
+        reason: std::borrow::Cow<'a, str>,
+        reviewed: Option<&'a sepika_design_jp::CheckResult>,
         known_ng: Option<f64>,
         exceeded: Vec<&'a sepika_design_jp::CheckComponent>,
     },
@@ -145,12 +148,24 @@ pub enum CheckEvidence<'a> {
 
 impl<'a> From<&'a sepika_design_jp::CheckOutcome> for CheckEvidence<'a> {
     fn from(outcome: &'a sepika_design_jp::CheckOutcome) -> Self {
-        use sepika_design_jp::{evaluate_check, ratio_verdict, CheckOutcome};
+        Self::assessed(outcome, None)
+    }
+}
+
+impl<'a> CheckEvidence<'a> {
+    fn assessed(
+        outcome: &'a sepika_design_jp::CheckOutcome,
+        review_reason: Option<&'a str>,
+    ) -> Self {
+        use sepika_design_jp::{ratio_verdict, CheckOutcome};
         match outcome {
             CheckOutcome::Skipped { reason } => Self::Skipped(reason),
             CheckOutcome::Checked(check) => {
-                let evaluation = evaluate_check(check);
-                if let Some(ratio) = evaluation.valid_max.filter(|_| evaluation.complete) {
+                let evaluation = sepika_design_jp::evaluate_check(check);
+                if let Some(ratio) = evaluation
+                    .valid_max
+                    .filter(|_| evaluation.complete && review_reason.is_none())
+                {
                     Self::Complete {
                         check,
                         ratio,
@@ -158,17 +173,36 @@ impl<'a> From<&'a sepika_design_jp::CheckOutcome> for CheckEvidence<'a> {
                     }
                 } else {
                     Self::Incomplete {
+                        reason: crate::check_view::unchecked_reason(
+                            review_reason,
+                            evaluation.complete,
+                        ),
+                        reviewed: evaluation.complete.then_some(check),
                         known_ng: evaluation.known_ng,
-                        exceeded: check
-                            .components
-                            .iter()
-                            .filter(|c| ratio_verdict(c.ratio) == Some(false))
-                            .collect(),
+                        exceeded: if evaluation.complete {
+                            Vec::new()
+                        } else {
+                            check
+                                .components
+                                .iter()
+                                .filter(|c| ratio_verdict(c.ratio) == Some(false))
+                                .collect()
+                        },
                     }
                 }
             }
         }
     }
+}
+
+/// 部材全体に必要な別途照査を各位置の判定根拠に含める。
+pub fn position_evidence(
+    positions: &[PositionCheck],
+) -> impl Iterator<Item = (&PositionCheck, CheckEvidence<'_>)> {
+    let reason = PositionCheck::member_review_reason(positions);
+    positions
+        .iter()
+        .map(move |p| (p, CheckEvidence::assessed(&p.outcome, reason)))
 }
 
 #[derive(Default)]
@@ -217,14 +251,14 @@ impl ResultsBundle {
             .into_iter()
             .flat_map(|frame| &frame.member_checks)
             .filter(|m| m.elem == elem)
-            .flat_map(|m| &m.positions)
-            .filter(|p| p.xi == position)
-            .map(|p| {
+            .flat_map(|m| position_evidence(&m.positions))
+            .filter(|(p, _)| p.xi == position)
+            .map(|(p, evidence)| {
                 let scope = match p.seismic_scope {
                     Some(SeismicScope::Unavailable) => None,
                     _ => p.scope_description(),
                 };
-                (scope, (&p.outcome).into())
+                (scope, evidence)
             })
             .collect();
         MemberEvidence { checks }
@@ -1081,9 +1115,9 @@ impl App {
 impl super::ResultsBundle {
     fn reference_digest(&self, key: &ResultInputKey, bytes: &[u8]) -> Result<String, String> {
         if let ResultInputKey::Combo(id) = key {
-            let (_, combo) = self.recorded_combination(*id)?;
+            let (name, combo) = self.recorded_combination(*id)?;
             Ok(digest(
-                &bincode::serialize(&(digest(bytes), id, &combo.terms))
+                &bincode::serialize(&(digest(bytes), id, name, &combo.terms))
                     .map_err(|e| e.to_string())?,
             ))
         } else {

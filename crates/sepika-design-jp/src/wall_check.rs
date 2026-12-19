@@ -1,5 +1,5 @@
 //! 壁版・荷重ケース・検定種別を保持する壁検定結果。
-use crate::CheckOutcome;
+use crate::{CheckAssessment, CheckOutcome};
 use sepika_core::ids::{ElemId, NodeId, WallPlateId};
 
 #[derive(
@@ -178,6 +178,12 @@ pub struct WallCheck {
     pub reference_skeleton: Option<WallShearReference>,
 }
 impl WallCheck {
+    /// 耐震壁の検定対象外なら None。未評価が残る場合は確認できた超過だけを返す。
+    pub fn assessment(&self) -> Option<CheckAssessment> {
+        self.seismic_target
+            .then(|| CheckAssessment::from_outcome(&self.outcome, false))
+    }
+
     pub fn label(&self) -> String {
         format!(
             "壁版 {} / 要素 {} / {} / {}",
@@ -228,27 +234,29 @@ impl WallCheckSummary {
         let mut summary = Self::default();
         let mut walls = std::collections::HashMap::<_, (bool, bool)>::new();
         for check in checks {
-            if !check.seismic_target {
+            let Some(assessment) = check.assessment() else {
                 summary.n_outside += 1;
                 continue;
-            }
+            };
             let wall = walls.entry((check.plate, check.elem)).or_default();
             summary.n_checks += 1;
-            match &check.outcome {
-                CheckOutcome::Checked(cr) if !cr.components.is_empty() => {
-                    if cr.ok() {
-                        summary.n_ok += 1;
-                    } else {
-                        summary.n_ng += 1;
-                        wall.0 = true;
-                    }
-                    summary.max_ratio =
-                        Some(summary.max_ratio.map_or(cr.ratio(), |r| r.max(cr.ratio())));
+            if let Some(ratio) = assessment.ratio() {
+                summary.max_ratio = Some(summary.max_ratio.map_or(ratio, |r| r.max(ratio)));
+            }
+            match assessment.verdict() {
+                Some(true) => summary.n_ok += 1,
+                Some(false) => {
+                    summary.n_ng += 1;
+                    wall.0 = true;
                 }
-                _ => {
-                    summary.n_skipped += 1;
-                    wall.1 = true;
-                }
+                None => {}
+            }
+            if matches!(
+                assessment,
+                CheckAssessment::Unchecked | CheckAssessment::KnownNg(_)
+            ) {
+                summary.n_skipped += 1;
+                wall.1 = true;
             }
         }
         summary.n_walls = walls.len();

@@ -168,8 +168,6 @@ pub fn apply_steel_route_two(
     let checked = (|| {
         let beam_errors = HashMap::new();
         let route_options = MemberDesignCheckOptions {
-            steel_beam_span_load_terms: options.load_terms,
-            saved_steel_beam_load_terms: options.load_terms,
             steel_beam_span_source_error: Some(Ok(&beam_errors)),
             steel_panel_column_face_forces: &[],
             rc_column_face_forces: &[],
@@ -195,7 +193,7 @@ pub fn apply_steel_route_two(
         };
         let loads = sepika_solver::common::member_response::StaticMemberLoads::from_terms(
             model,
-            options.load_terms,
+            options.load.response_terms(),
         );
         let original: HashMap<_, _> = unamplified.iter().map(|(id, row)| (*id, row)).collect();
         let before_amplification = |id, pos, side| {

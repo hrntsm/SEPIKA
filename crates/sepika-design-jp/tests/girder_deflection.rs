@@ -13,6 +13,7 @@ use sepika_core::model::{
 use sepika_core::section_shape::{
     RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape, StandardRebar,
 };
+use sepika_design_jp::design_load::MemberLoadSource;
 use sepika_design_jp::{
     run_member_design_checks, CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions,
     MemberDesignCheckReport,
@@ -87,8 +88,10 @@ fn analyze(
         &solved.panel_moments,
         &MemberDesignCheckOptions {
             term,
-            load_terms: terms,
-            saved_steel_beam_load_terms: Some(&TERMS),
+            load: terms.map_or(
+                MemberLoadSource::RecordedSteelBeam(&TERMS),
+                MemberLoadSource::Saved,
+            ),
             ..Default::default()
         },
     )
@@ -192,8 +195,7 @@ fn analyze_long_combination(model: &Model) -> MemberDesignCheckReport {
         &MemberDesignCheckOptions {
             term: LoadTerm::Long,
             rc_deflection_combination: Some(combination.id),
-            steel_beam_span_load_terms: Some(&combination.terms),
-            saved_steel_beam_load_terms: Some(&combination.terms),
+            load: MemberLoadSource::Saved(&combination.terms),
             ..Default::default()
         },
     )
@@ -543,8 +545,7 @@ fn rc_deflection_requires_a_saved_long_combination_and_retains_independent_stren
         &solved.panel_moments,
         &MemberDesignCheckOptions {
             rc_deflection_combination: Some(sepika_core::ids::LoadCombinationId(0)),
-            steel_beam_span_load_terms: Some(&TERMS),
-            saved_steel_beam_load_terms: Some(&TERMS),
+            load: MemberLoadSource::Saved(&TERMS),
             ..Default::default()
         },
     )
@@ -571,6 +572,30 @@ fn rc_deflection_requires_a_saved_long_combination_and_retains_independent_stren
     assert!(beam_deflection(&report).is_none());
     assert!(report.member_checks.iter().any(|(id, _, outcome)| *id == ElemId(0)
         && matches!(outcome, CheckOutcome::Checked(result) if result.detail.contains("床板を支持しない梁"))));
+}
+
+#[test]
+fn confirmed_steel_girder_deflection_uses_the_solved_load_even_with_a_different_selection() {
+    let model = girder(true, false, 32.0, 32.0);
+    let solved = Analysis::prepare(&model)
+        .unwrap()
+        .confirmed_linear_static(LoadCaseId(0))
+        .unwrap();
+    for load in [
+        MemberLoadSource::Unknown,
+        MemberLoadSource::Selected(&[(LoadCaseId(0), 2.0)]),
+    ] {
+        let report = sepika_design_jp::run_confirmed_static_member_design_checks(
+            &solved,
+            &MemberDesignCheckOptions {
+                load,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let detail = &report.steel_deflection_references[0].1;
+        assert!(detail.contains("δ=2.455453 mm, v=+2.455453 mm"), "{detail}");
+    }
 }
 
 #[test]
@@ -612,8 +637,7 @@ fn steel_girder_without_a_center_force_explains_unavailable_deflection_on_a_reta
         &solved.member_forces,
         &solved.panel_moments,
         &MemberDesignCheckOptions {
-            load_terms: Some(&TERMS),
-            saved_steel_beam_load_terms: Some(&TERMS),
+            load: MemberLoadSource::Saved(&TERMS),
             ..Default::default()
         },
     )

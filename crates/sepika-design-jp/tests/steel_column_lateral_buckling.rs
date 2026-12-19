@@ -1,4 +1,5 @@
 use sepika_core::model::Model;
+use sepika_design_jp::design_load::MemberLoadSource;
 use sepika_design_jp::member_design_check::{run_member_design_checks, MemberDesignCheckOptions};
 use sepika_design_jp::{CheckKind, CheckOutcome, LoadTerm};
 
@@ -18,7 +19,7 @@ fn checks(model: &Model, mz_nmm: f64) -> Result<Vec<CheckOutcome>, String> {
         &[],
         &MemberDesignCheckOptions {
             term: LoadTerm::Short,
-            steel_beam_span_load_terms: Some(&terms),
+            load: MemberLoadSource::Response(&terms),
             ..Default::default()
         },
     )

@@ -666,6 +666,63 @@ fn rc_column_long_term_shear_localizes_invalid_saved_section_position() {
 }
 
 #[test]
+fn slender_column_review_is_unchecked_at_every_position_and_preserves_known_ng() {
+    use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination};
+    use sepika_design_jp::{design_batch::compare_positions, CheckRatioFilter};
+
+    for (factor, verdict) in [(0.5, "未検定"), (1.01, "NG（未検定あり）")] {
+        let mut model = input::column_model(false, factor * reference::axial_limit_n(false));
+        model.load_cases.push(LoadCase {
+            id: LoadCaseId(1),
+            name: "積載".into(),
+            kind: LoadCaseKind::Live,
+            origin: Default::default(),
+            nodal: Vec::new(),
+            member: Vec::new(),
+        });
+        model.combinations.push(LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
+            name: "長期".into(),
+            terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
+        });
+        let mut app = App::default();
+        assert!(app.load_model(model));
+        app.run_static_all();
+        let bundle = app.current_design_results().unwrap();
+        let env = bundle.envelope(CheckScope::All, CheckRatioFilter::Max);
+        let column = ElemId(0);
+        let positions = compare_positions(&bundle.design_rows, column);
+        let csv = crate::summary::build_report_csv(&app);
+        let members = csv.split_once("[部材検定]\n").unwrap().1;
+        let known_ng = factor > 1.0;
+        assert_eq!(env.markers(column).count(), if known_ng { 3 } else { 0 });
+        for xi in [0.0, 0.5, 1.0] {
+            assert_eq!(env.position_maximum(column, xi).unwrap().verdict(), verdict);
+            let pos = &positions[&xi.to_bits()];
+            assert_eq!(pos.missing.len(), 1);
+            assert!(pos.missing[0].1.unwrap().contains("細長さは別途照査"));
+            assert_eq!(
+                pos.components[&CheckKind::Shear].maximum.verdict(),
+                "未検定"
+            );
+            let evidence = bundle.member_evidence(column, xi, Some(0));
+            assert!(!evidence.complete());
+            assert!(evidence.checks.iter().any(|(_, item)| matches!(item,
+                references::CheckEvidence::Incomplete { reason, known_ng: ratio, .. }
+                if reason.contains("細長さは別途照査") && ratio.is_some() == known_ng)));
+            let label = format!("全組合せ,\"部材0 ξ={xi}\",");
+            let maximum = csv.lines().find(|s| s.starts_with(&label)).unwrap();
+            assert_eq!(maximum.split(',').nth(5), Some(verdict));
+            let label = format!("0,{xi:.3},");
+            let member = members.lines().find(|s| s.starts_with(&label)).unwrap();
+            assert_eq!(member.split(',').nth(3), Some(verdict));
+            assert!(member.contains("細長さは別途照査"));
+        }
+    }
+}
+
+#[test]
 fn rc_column_boundary_gui_saves_biaxial_stress_and_shear_ng() {
     for circle in [false, true] {
         let mut app = App::default();

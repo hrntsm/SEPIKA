@@ -34,7 +34,8 @@ pub enum CheckAssessment {
 }
 
 impl CheckAssessment {
-    fn from_outcome(outcome: &CheckOutcome, separate_review: bool) -> Self {
+    /// 別途照査が必要なら、確認できた超過を残して未検定とする。
+    pub(crate) fn from_outcome(outcome: &CheckOutcome, separate_review: bool) -> Self {
         let CheckOutcome::Checked(check) = outcome else {
             return Self::Unchecked;
         };
@@ -78,13 +79,19 @@ impl crate::joint_wiring::JointCheck {
 
 use crate::steel_route_two::PositionCheck;
 
+impl PositionCheck {
+    pub fn member_review_reason(positions: &[Self]) -> Option<&str> {
+        positions
+            .iter()
+            .find_map(|p| p.outcome.rc_column_slenderness_reason())
+    }
+}
+
 /// 1 部材の検定位置ごとの判定と、全位置に適用する細長さの別途照査理由。
 pub fn assess_positions(
     positions: &[PositionCheck],
 ) -> impl Iterator<Item = (&PositionCheck, CheckAssessment, Option<&str>)> {
-    let reason = positions
-        .iter()
-        .find_map(|p| p.outcome.rc_column_slenderness_reason());
+    let reason = PositionCheck::member_review_reason(positions);
     positions.iter().map(move |p| {
         (
             p,

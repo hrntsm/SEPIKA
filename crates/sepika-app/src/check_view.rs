@@ -8,7 +8,7 @@ use sepika_design_jp::{
     joint_wiring::JointCheck,
     ratio_verdict,
     steel_route_two::{PositionCheck, SeismicScope},
-    CheckAssessment, CheckComponent, CheckKind, CheckOutcome, CheckResult,
+    CheckAssessment, CheckComponent, CheckKind, CheckOutcome,
 };
 use sepika_design_jp::{
     floor::BeamDesignResult,
@@ -85,6 +85,9 @@ impl AssessmentView {
     pub fn joint(check: &JointCheck) -> Self {
         Self::new(check.assessment())
     }
+    pub fn wall(check: &sepika_design_jp::wall_check::WallCheck) -> Option<Self> {
+        check.assessment().map(Self::new)
+    }
     pub fn ratio(self) -> Option<f64> {
         self.source.ratio()
     }
@@ -111,6 +114,17 @@ pub struct MemberRow<'a> {
     pub components: Vec<&'a CheckComponent>,
 }
 
+pub(crate) fn unchecked_reason(
+    review: Option<&str>,
+    components_complete: bool,
+) -> std::borrow::Cow<'_, str> {
+    match review {
+        Some(reason) if components_complete => reason.into(),
+        Some(reason) => format!("{reason}。{INVALID_CHECK_COMPONENTS}").into(),
+        None => INVALID_CHECK_COMPONENTS.into(),
+    }
+}
+
 pub fn member_rows(members: &[MemberChecks]) -> (Vec<MemberRow<'_>>, CheckCounts) {
     let rows: Vec<_> = members
         .iter()
@@ -123,7 +137,11 @@ pub fn member_rows(members: &[MemberChecks]) -> (Vec<MemberRow<'_>>, CheckCounts
                     pos: p.xi,
                     assessment: AssessmentView::new(assessment),
                     basis: if let Some(reason) = slenderness_reason {
-                        reason.into()
+                        unchecked_reason(
+                            Some(reason),
+                            sepika_design_jp::evaluate_check(cr).complete,
+                        )
+                        .into_owned()
                     } else if matches!(assessment, CheckAssessment::Checked(_)) {
                         cr.basis.clone()
                     } else {
@@ -393,10 +411,6 @@ impl PostDeflection {
     }
 }
 
-pub fn wall_ratio(check: &CheckResult) -> Option<RatioView> {
-    checked_ratio(check).map(RatioView::new)
-}
-
 pub fn markers<'a>(
     envelope: &'a Envelope<'a>,
     elem: ElemId,
@@ -409,6 +423,7 @@ pub fn markers<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sepika_design_jp::CheckResult;
 
     #[test]
     fn 余裕度の表示は合否境界と注意域を検定比と共有する() {

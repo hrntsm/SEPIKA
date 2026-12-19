@@ -328,6 +328,53 @@ mod tests {
     }
 
     #[test]
+    fn missing_middle_check_does_not_withhold_member_ends() {
+        let mut load = row("風", LoadTerm::Short, [0.88, 0.0, 1.13]);
+        let CheckStatus::Checked(frame) = &mut load.status else {
+            unreachable!()
+        };
+        frame.member_checks[0].positions[1].outcome = CheckOutcome::Skipped {
+            reason: "中央の設計応力を確認できません".into(),
+        };
+        let rows = [load];
+        let (env, _) = batch_summary(&rows);
+        let elem = ElemId(1);
+        let comparisons = compare_positions(&rows, elem);
+        assert_eq!(env.position_maximum(elem, 0.5).unwrap().verdict(), "未検定");
+        for (xi, verdict) in [(0.0, "OK"), (1.0, "NG")] {
+            assert_eq!(env.position_maximum(elem, xi).unwrap().verdict(), verdict);
+            let end = &comparisons[&xi.to_bits()];
+            assert!(end.missing.is_empty());
+            assert_eq!(
+                end.components[&CheckKind::Bending].maximum.verdict(),
+                verdict
+            );
+        }
+    }
+
+    #[test]
+    fn empty_member_positions_withhold_all_positions_in_other_combinations() {
+        let mut empty = row("長期", LoadTerm::Long, [0.; 3]);
+        let CheckStatus::Checked(frame) = &mut empty.status else {
+            unreachable!()
+        };
+        frame.member_checks[0].positions.clear();
+        let rows = [empty, row("風", LoadTerm::Short, [0.88, 0.72, 1.13])];
+        let (env, _) = batch_summary(&rows);
+        let elem = ElemId(1);
+        let comparisons = compare_positions(&rows, elem);
+        for (xi, verdict) in [(0.0, "未検定"), (0.5, "未検定"), (1.0, "NG（未検定あり）")]
+        {
+            assert_eq!(env.position_maximum(elem, xi).unwrap().verdict(), verdict);
+            let pos = &comparisons[&xi.to_bits()];
+            assert_eq!(
+                pos.components[&CheckKind::Bending].maximum.verdict(),
+                verdict
+            );
+        }
+    }
+
+    #[test]
     fn comparisons_propagate_failed_combinations_and_known_ng() {
         let mut missing = row("欠落", LoadTerm::Short, [0.; 3]);
         missing.status = CheckStatus::Failed("応答不足".into());
@@ -384,6 +431,9 @@ mod tests {
         assert_eq!(b.combos.len(), 4);
         assert_eq!(b.check_name(Some(1)), "地震（ID 1）");
         assert_eq!(b.check_name(Some(3)), "地震（ID 3）");
+        let key = ResultInputKey::Combo(app.core.model.combinations[1].id);
+        let (_, recorded) = app.calculation_snapshot(&key).unwrap();
+        assert_eq!(recorded.combinations[0].name, "地震");
         assert_eq!(
             b.design_load_terms(&app.core.model, Some(1))[2],
             (LoadCaseId(1), 1.0)
@@ -407,6 +457,56 @@ mod tests {
             app.current_design_results().unwrap().detail_key(),
             Some(StaticKey::Combo(0))
         );
+    }
+
+    #[test]
+    fn recorded_static_name_survives_display_renames_and_reopening() {
+        use references::ReferenceTarget;
+
+        let mut app = portal();
+        app.run_static_all();
+        let id = app.core.model.combinations[1].id;
+        let key = ResultInputKey::Combo(id);
+        let reference = app
+            .recorded_target_result_reference(
+                key.clone(),
+                ReferenceTarget::Node(app.core.model.nodes[0].id),
+                Default::default(),
+            )
+            .unwrap();
+        app.pin_result_reference(reference);
+        let check = |app: &App, label: &str| {
+            let bundle = app.core.scoped.results.as_ref().unwrap();
+            assert_eq!(bundle.combos[1].0, label);
+            let fixed = &app.core.scoped.references.fixed_results[0];
+            let input = app.recorded_result_input(fixed).unwrap();
+            assert_eq!(input.model.combinations[0].name, "正");
+            let (_, snapshot) = app.calculation_snapshot(&key).unwrap();
+            assert_eq!(snapshot.combinations[0].name, "正");
+        };
+        check(&app, "正");
+        for (name, label) in [("負", "負（ID 1）"), ("再変更", "再変更")] {
+            assert!(
+                app.apply_model_edit(Box::new(sepika_edit::SetCombinationTerms {
+                    id,
+                    name: name.into(),
+                    terms: app.core.model.combinations[1].terms.clone(),
+                }))
+            );
+            check(&app, label);
+        }
+        app.run_all_design_checks();
+        assert_eq!(
+            app.current_design_results().unwrap().check_name(Some(1)),
+            "再変更"
+        );
+        let path = std::env::temp_dir().join(format!("sepika-name-{}.ovika", uuid::Uuid::new_v4()));
+        app.save_project_to(path.clone());
+        let mut loaded = App::default();
+        loaded.open_project_from(path.clone());
+        std::fs::remove_file(path).unwrap();
+        check(&loaded, "再変更");
+        assert!(loaded.current_design_results().is_some());
     }
 
     #[test]
@@ -518,9 +618,7 @@ mod tests {
         );
     }
 
-    #[test]
-    #[ignore = "組合せ数を増やしたときの集計時間と入力の保存量を計測"]
-    fn measure_batch_summary() {
+    fn portal_with_32_combinations() -> App {
         let mut app = portal();
         for i in 4..32 {
             let mut combo = app.core.model.combinations[i % 4].clone();
@@ -528,6 +626,13 @@ mod tests {
             app.core.model.combinations.push(combo);
         }
         app.run_static_all();
+        app
+    }
+
+    #[test]
+    #[ignore = "組合せ数を増やしたときの集計時間と入力の保存量を計測"]
+    fn measure_batch_summary() {
+        let app = portal_with_32_combinations();
         let b = app.current_design_results().unwrap();
         let (all, maxima) = batch_summary(&b.design_rows);
         assert_eq!(all.included, 24);
@@ -569,6 +674,88 @@ mod tests {
                 .unwrap()
                 .len()
         );
+    }
+
+    #[test]
+    #[ignore = "部材数を増やして見出しと部材・位置別の集約、項目別比較の時間を計測"]
+    fn measure_large_batch_summary() {
+        fn median(mut run: impl FnMut()) -> std::time::Duration {
+            run();
+            let mut times = [std::time::Duration::ZERO; 9];
+            for elapsed in &mut times {
+                let start = std::time::Instant::now();
+                run();
+                *elapsed = start.elapsed();
+            }
+            times.sort_unstable();
+            times[times.len() / 2]
+        }
+
+        let app = portal_with_32_combinations();
+        let original = &app.current_design_results().unwrap().design_rows;
+        let (base, _) = batch_summary(original);
+        for count in [300, 1200] {
+            let mut rows = original.clone();
+            for row in &mut rows {
+                if let CheckStatus::Checked(frame) = &mut row.status {
+                    frame.member_checks = frame
+                        .member_checks
+                        .iter()
+                        .cycle()
+                        .take(count)
+                        .cloned()
+                        .enumerate()
+                        .map(|(i, mut member)| {
+                            member.elem = ElemId(i as u32);
+                            member
+                        })
+                        .collect();
+                }
+            }
+            let overview = || {
+                let mut maxima = Vec::with_capacity(rows.len());
+                let total = Envelope::batch_overview(&rows, |max| maxima.push(max));
+                (total, maxima)
+            };
+            let ((included, overall), maxima) = overview();
+            let (details, per_row) = batch_summary(&rows);
+            assert_eq!(included, 24);
+            assert_eq!(details.positions.len(), count);
+            assert_eq!(
+                overall.governing.unwrap().component.ratio,
+                base.overall.governing.unwrap().component.ratio
+            );
+            for (a, b) in maxima
+                .iter()
+                .zip(&per_row)
+                .chain([(&overall, &details.overall)])
+            {
+                assert_eq!(a.displayed(), b.displayed());
+                assert_eq!(a.verdict(), b.verdict());
+                assert_eq!(a.governing.map(|g| g.index), b.governing.map(|g| g.index));
+            }
+            let id = ElemId(count as u32 - 1);
+            assert_eq!(
+                compare_positions(&rows, id).len(),
+                details.positions[&id].len()
+            );
+            let header = median(|| {
+                std::hint::black_box(overview());
+            });
+            let detail = median(|| {
+                std::hint::black_box(envelope(
+                    &rows,
+                    true,
+                    CheckScope::All,
+                    CheckRatioFilter::Max,
+                ));
+            });
+            let item = median(|| {
+                std::hint::black_box(compare_positions(&rows, id));
+            });
+            eprintln!("members={count} positions={} max={} header={header:?} details={detail:?} one_member={item:?}",
+                details.positions.values().map(|p| p.len()).sum::<usize>(), overall.governing.unwrap().component.ratio);
+        }
     }
 
     #[test]

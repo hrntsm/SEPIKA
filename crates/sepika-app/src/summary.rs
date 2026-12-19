@@ -37,33 +37,37 @@ pub(crate) fn noncollapsed_description(story: &NoncollapsedStoryDs) -> String {
     )
 }
 
-fn check_csv_fields(check: &sepika_design_jp::CheckResult) -> (String, &'static str, String) {
-    let evaluation = sepika_design_jp::evaluate_check(check);
-    if evaluation.complete {
-        let ratio = evaluation.valid_max.unwrap();
-        (
-            format!("{ratio:.4}"),
-            if sepika_design_jp::ratio_verdict(ratio) == Some(true) {
-                "OK"
-            } else {
-                "NG"
-            },
-            check.basis.clone(),
-        )
-    } else {
-        (
-            evaluation
-                .known_ng
-                .map(|ratio| format!("{ratio:.4}"))
-                .unwrap_or_else(|| "-".into()),
-            if evaluation.known_ng.is_some() {
-                "NG（未評価あり）"
-            } else {
-                "未評価"
-            },
-            format!("{} {}", crate::app::INVALID_CHECK_COMPONENTS, check.basis),
-        )
-    }
+fn check_csv_fields(
+    check: &sepika_design_jp::CheckResult,
+    assessment: sepika_design_jp::CheckAssessment,
+    review_reason: Option<&str>,
+) -> (String, &'static str, String) {
+    use sepika_design_jp::CheckAssessment::*;
+    let ratio = assessment
+        .ratio()
+        .map_or_else(|| "-".into(), |ratio| format!("{ratio:.4}"));
+    let status = match assessment {
+        Checked(_) if assessment.verdict() == Some(true) => "OK",
+        Checked(_) => "NG",
+        Reference(_) => "参考",
+        Recommendation => "算定値",
+        KnownNg(_) if review_reason.is_some() => "NG（未検定あり）",
+        Unchecked if review_reason.is_some() => "未検定",
+        KnownNg(_) => "NG（未評価あり）",
+        Unchecked => "未評価",
+    };
+    let basis = match assessment {
+        KnownNg(_) | Unchecked => format!(
+            "{} {}",
+            crate::check_view::unchecked_reason(
+                review_reason,
+                review_reason.is_some() && sepika_design_jp::evaluate_check(check).complete
+            ),
+            check.basis
+        ),
+        _ => check.basis.clone(),
+    };
+    (ratio, status, basis)
 }
 
 /// 解析結果一式から `StoryMetricsCtx` を組み立てる。
@@ -652,7 +656,7 @@ pub fn build_report_csv(app: &App) -> String {
         out.push_str("\n[部材検定]\n部材,位置,検定比,判定,根拠,検定断面,照査範囲\n");
         let labels = crate::app::CheckPositionLabels::new(&app.core.model);
         for m in &results.member_checks {
-            for p in &m.positions {
+            for (p, assessment, reason) in sepika_design_jp::assess_positions(&m.positions) {
                 let name = labels.name(m.elem, p.xi).unwrap_or("");
                 let common_scope = sepika_design_jp::MEMBER_TORSION_CHECK_SCOPE;
                 let scope = p.scope_description().map_or_else(
@@ -661,7 +665,7 @@ pub fn build_report_csv(app: &App) -> String {
                 );
                 match &p.outcome {
                     sepika_design_jp::CheckOutcome::Checked(cr) => {
-                        let (ratio, status, basis) = check_csv_fields(cr);
+                        let (ratio, status, basis) = check_csv_fields(cr, assessment, reason);
                         out.push_str(&format!(
                             "{},{:.3},{},{},{},{name},{scope}\n",
                             m.elem.0,
@@ -686,8 +690,8 @@ pub fn build_report_csv(app: &App) -> String {
 
     if design_available && !results.wall_checks.is_empty() {
         out.push_str("\n[耐震壁結果状態]\n計算済み\n");
-        let summary = crate::app::displayed_wall_summary(&results.wall_checks);
-        let wall_checks = crate::app::displayed_wall_checks(&results.wall_checks);
+        use sepika_design_jp::wall_check::WallCheckSummary;
+        let summary = WallCheckSummary::from_checks(&results.wall_checks);
         out.push_str("\n[耐震壁検定集計]\n壁枚数,検定件数,合格,NG,未検定,対象外,最大検定比\n");
         out.push_str(&format!(
             "{},{},{},{},{},{},{}\n",
@@ -703,9 +707,7 @@ pub fn build_report_csv(app: &App) -> String {
                 .unwrap_or_default()
         ));
         out.push_str("\n[耐震壁種別集計]\n種別,壁枚数,合格,NG,未検定,対象外\n");
-        for (kind, s) in
-            sepika_design_jp::wall_check::WallCheckSummary::by_kind(wall_checks.as_ref())
-        {
+        for (kind, s) in WallCheckSummary::by_kind(&results.wall_checks) {
             out.push_str(&format!(
                 "{},{},{},{},{},{}\n",
                 kind.label(),
@@ -720,7 +722,10 @@ pub fn build_report_csv(app: &App) -> String {
         for check in &results.wall_checks {
             let (ratio, status, reason) = match &check.outcome {
                 sepika_design_jp::CheckOutcome::Checked(cr) => {
-                    let (ratio, status, mut reason) = check_csv_fields(cr);
+                    let (ratio, status, mut reason) = match check.assessment() {
+                        Some(assessment) => check_csv_fields(cr, assessment, None),
+                        None => (String::new(), "対象外", cr.basis.clone()),
+                    };
                     for detail in std::iter::once(cr.detail.as_str())
                         .chain(
                             cr.components
@@ -782,12 +787,7 @@ pub fn build_report_csv(app: &App) -> String {
             );
             match &j.outcome {
                 sepika_design_jp::CheckOutcome::Checked(cr) => {
-                    let (ratio, status, basis) = check_csv_fields(cr);
-                    let status = if j.is_reference() && matches!(status, "OK" | "NG") {
-                        "参考"
-                    } else {
-                        status
-                    };
+                    let (ratio, status, basis) = check_csv_fields(cr, j.assessment(), None);
                     out.push_str(&format!(
                         "{},{},{},{},{},{scope}\n",
                         j.node.0,
@@ -1794,6 +1794,28 @@ mod tests {
     use super::*;
 
     include!("../tests/support/summary_fixtures.rs");
+
+    #[test]
+    fn slender_column_csv_keeps_invalid_component_reason_and_known_ng() {
+        let mut app = incomplete_check_app(&[1.25, f64::NAN]);
+        let result = app.session_mut().core.scoped.results.as_mut().unwrap();
+        let positions = &mut result.member_checks[0].positions;
+        positions[0].xi = 0.0;
+        positions.push(sepika_design_jp::steel_route_two::PositionCheck {
+            xi: 0.5,
+            seismic_scope: None,
+            outcome: sepika_design_jp::CheckOutcome::Skipped {
+                reason: "細長さは別途照査".into(),
+            },
+        });
+        let csv = build_report_csv(&app);
+        let row = csv
+            .lines()
+            .find(|s| s.starts_with("0,0.000,1.2500,NG（未検定あり）"))
+            .unwrap();
+        assert!(row.contains("細長さは別途照査"));
+        assert!(row.contains(crate::app::INVALID_CHECK_COMPONENTS));
+    }
 
     #[test]
     fn incomplete_checks_csv_preserves_unrated_reasons_and_known_ng() {

@@ -8,7 +8,7 @@ use sepika_job::static_analysis::{
 fn store_combination(
     bundle: &mut ResultsBundle,
     model: &sepika_core::model::Model,
-    res: StoredCombination,
+    mut res: StoredCombination,
     input: std::sync::Arc<Vec<u8>>,
     reference: crate::app::references::InputReference,
 ) -> Option<usize> {
@@ -17,7 +17,8 @@ fn store_combination(
         return None;
     };
     bundle.record_scoped_input(ResultInputKey::Combo(id), input, reference);
-    let label = crate::app::combination_label(model, combo).into_owned();
+    let mut label = combo.name.clone();
+    res.update_label(&mut label, crate::app::combination_label(model, combo));
     let pos = match bundle.combos.iter().position(|(_, c)| c.id == id) {
         Some(pos) => {
             bundle.combos[pos] = (label, res);
@@ -109,20 +110,15 @@ impl App {
         let bundle = self.core.scoped.results.as_mut().unwrap();
         for (row, input) in rows {
             let key = ResultInputKey::Combo(row.id);
-            if bundle
-                .unique_input(&key)
-                .is_ok_and(|previous| **previous == *input)
-                && bundle
-                    .recorded_combination(row.id)
-                    .is_ok_and(|(_, old)| old.terms == row.terms)
-            {
+            if let Some(index) = bundle.recorded_combination_index(row.id).ok().filter(|&i| {
+                bundle.combos[i].1.terms == row.terms
+                    && bundle
+                        .unique_input(&key)
+                        .is_ok_and(|previous| **previous == *input)
+            }) {
                 let combo = sepika_core::load_combo::combination(&self.core.model, row.id).unwrap();
-                let (name, _) = bundle
-                    .combos
-                    .iter_mut()
-                    .find(|(_, old)| old.id == row.id)
-                    .unwrap();
-                *name = crate::app::combination_label(&self.core.model, combo).into_owned();
+                let (name, stored) = &mut bundle.combos[index];
+                stored.update_label(name, crate::app::combination_label(&self.core.model, combo));
                 continue;
             }
             store_combination(bundle, &self.core.model, row, input, reference.clone());
@@ -897,6 +893,21 @@ mod tests {
     include!("../../../tests/support/linear_static_fixtures.rs");
 
     #[test]
+    fn saved_combination_requires_displacements_for_all_model_nodes() {
+        let mut app = lifecycle_app();
+        let bundle = app.core.scoped.results.as_mut().unwrap();
+        let key = ResultInputKey::Combo(bundle.combos[0].1.id);
+        for (_, response) in bundle.statics_mut() {
+            response.disp.pop();
+        }
+        let reason = app.require_result_input(key).unwrap_err();
+        assert!(
+            reason.contains("節点変位の数がモデルと一致しません"),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn unselected_check_borrows_only_an_existing_combined_response() {
         use std::borrow::Cow;
 
@@ -906,28 +917,28 @@ mod tests {
         let combo = &bundle.combos[0].1;
         let key = ResultInputKey::Combo(combo.id);
         let terms = [(LoadCaseId(0), 1.0)];
-        let cases = app
-            .verified_design_cases(&key, &mut Default::default(), &terms)
+        let frame = app
+            .verified_design_frame(&key, &mut Default::default(), &terms)
             .unwrap();
-        let temporary = app.verified_response(&key, &cases).unwrap();
-        assert!(matches!(temporary, Cow::Owned(_)));
-        assert_eq!(temporary.disp, cases[0].1.disp);
+        assert!(matches!(frame.selected, Cow::Owned(_)));
+        assert_eq!(frame.selected.disp, frame.cases[0].1.disp);
         assert!(combo.cached_response().is_none());
 
         let displayed = bundle.combo_response(0).unwrap();
-        assert!(
-            matches!(app.verified_response(&key, &cases), Ok(Cow::Borrowed(r)) if std::ptr::eq(r, displayed))
-        );
+        let frame = app
+            .verified_design_frame(&key, &mut Default::default(), &terms)
+            .unwrap();
+        assert!(matches!(frame.selected, Cow::Borrowed(r) if std::ptr::eq(r, displayed)));
+        assert!(app
+            .verified_design_frame(&key, &mut Default::default(), &[(LoadCaseId(0), -1.0)])
+            .is_err());
         let bundle = app.core.scoped.results.as_mut().unwrap();
         bundle.statics_mut()[0].1.disp[0][0] = 42.0;
         assert!(bundle.combos[0].1.cached_response().is_none());
-        let cases = app
-            .verified_design_cases(&key, &mut Default::default(), &terms)
+        let frame = app
+            .verified_design_frame(&key, &mut Default::default(), &terms)
             .unwrap();
-        assert_eq!(
-            app.verified_response(&key, &cases).unwrap().disp[0][0],
-            42.0
-        );
+        assert_eq!(frame.selected.disp[0][0], 42.0);
     }
 
     #[test]
