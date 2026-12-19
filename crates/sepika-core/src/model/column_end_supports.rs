@@ -34,6 +34,7 @@ struct EndSupportMember {
     section_stiffness: Option<EndSupportSectionStiffness>,
     material_moduli_mpa: Option<(f64, f64)>,
     manual_rigid_lengths_mm: [Option<f64>; 2],
+    local_z_mm: [Option<f64>; 2],
     spring: Option<[f64; 6]>,
     damper: Option<DamperProps>,
 }
@@ -131,6 +132,10 @@ impl EndSupportMember {
             material_moduli_mpa: model
                 .element_material(elem)
                 .map(|mat| (mat.young, mat.shear_modulus())),
+            local_z_mm: [
+                (zone.source_i == ZoneSource::Manual).then_some(zone.local_z_lengths_mm()[0]),
+                (zone.source_j == ZoneSource::Manual).then_some(zone.local_z_lengths_mm()[1]),
+            ],
             manual_rigid_lengths_mm: [
                 (zone.source_i == ZoneSource::Manual).then_some(zone.length_i),
                 (zone.source_j == ZoneSource::Manual).then_some(zone.length_j),

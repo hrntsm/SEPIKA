@@ -1436,8 +1436,7 @@ impl ElementBehavior for FiberBeam {
                     let mass = crate::frame::prismatic::mass_without_end_releases(
                         &mass,
                         mass_properties,
-                        self.rigid_i,
-                        self.rigid_j,
+                        [[self.rigid_i, self.rigid_j]; 2],
                     );
                     return self.axis.to_global(&mass);
                 }
@@ -1447,8 +1446,7 @@ impl ElementBehavior for FiberBeam {
                     &self.initial_elastic_stiffness,
                     &flex,
                     mass_properties,
-                    self.rigid_i,
-                    self.rigid_j,
+                    [[self.rigid_i,self.rigid_j];2],
                     &releases,
                 )
                 .unwrap_or_else(|| {

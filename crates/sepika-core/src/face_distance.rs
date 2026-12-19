@@ -522,10 +522,11 @@ fn face_at(
             continue;
         }
         if let Some(sec) = e.section.and_then(|sid| model.sections.get(sid.index())) {
-            d_max = d_max.max(sec.depth);
+            let end = usize::from(e.nodes[0] != node);
+            d_max = d_max.max(sec.depth / 2. + vec3::dot(e.end_offsets_mm[end], target_axis));
         }
     }
-    d_max / 2.0
+    d_max
 }
 
 /// 偏心柱を含む接合の実外形から、対象実部材端のフェース距離 `[mm]` を求める。
@@ -589,7 +590,7 @@ pub fn try_face_distances(model: &Model) -> Result<Vec<[f64; 2]>, String> {
             let nj = e.nodes[e.nodes.len() - 1];
             let mut faces = [
                 face_at(model, ni, axis, i, &adjacency),
-                face_at(model, nj, axis, i, &adjacency),
+                face_at(model, nj, axis.map(|v| -v), i, &adjacency),
             ];
             for (side, node) in [ni, nj].into_iter().enumerate() {
                 let mut exact = 0.0_f64;
@@ -682,7 +683,25 @@ pub fn wall_support_face(
     if section.width == 0.0 && section.depth == 0.0 {
         return Ok(0.0);
     }
-    section_face(section, axis_direction(a, b)?, reference, direction)
+    let face_mm = section_face(section, axis_direction(a, b)?, reference, direction)?;
+    let shift_mm = match support {
+        SupportMemberId::Primary(id) => {
+            let [i, j] = model
+                .element(id)
+                .ok_or("壁支持材が存在しません")?
+                .end_offsets_mm;
+            let shift = crate::geom::vec3::dot(i, direction);
+            if (shift - crate::geom::vec3::dot(j, direction)).abs() > 1e-6 {
+                return Err(format!(
+                    "壁支持材 ID {} の両端で壁内の偏心量が異なり、単一の接合面を定められません",
+                    id.0
+                ));
+            }
+            shift
+        }
+        SupportMemberId::Secondary(_) => 0.,
+    };
+    Ok(face_mm + shift_mm)
 }
 
 #[cfg(test)]
@@ -921,6 +940,38 @@ mod tests {
         let rolled =
             beam_projected_face(&s, [1.0, 0.0, 0.0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0]).unwrap();
         assert!((rolled - 450.0 / 2.0_f64.sqrt()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn 梁上端と下端の偏心を柱端と壁の接合面に同じ向きで反映する() {
+        let mut model = Model {
+            nodes: vec![
+                node(0, [0.; 3]),
+                node(1, [4000., 0., 0.]),
+                node(2, [0., 0., 3000.]),
+                node(3, [0., 0., -3000.]),
+            ],
+            elements: vec![
+                elem(0, ElementKind::Beam, 0, 1, 0),
+                elem(1, ElementKind::Beam, 0, 2, 1),
+                elem(2, ElementKind::Beam, 3, 0, 1),
+            ],
+            sections: vec![section(0, 650.), section(1, 600.)],
+            ..Default::default()
+        };
+        model.elements[0].local_axis.ref_vector = [0., 0., 1.];
+        model.elements[0].end_offsets_mm = [[0., 0., 25.]; 2];
+        model.sections[0].width = 350.;
+        model.sections[0].shape = Some(crate::section_shape::SectionShape::SteelFlatBar {
+            width: 350.,
+            thick: 650.,
+        });
+        let faces = try_face_distances(&model).unwrap();
+        assert_eq!(faces[1][0], 350.);
+        assert_eq!(faces[2][1], 300.);
+        let support = SupportMemberId::Primary(ElemId(0));
+        assert_eq!(wall_support_face(&model, support, [0., 0., 1.]), Ok(350.));
+        assert_eq!(wall_support_face(&model, support, [0., 0., -1.]), Ok(300.));
     }
 
     #[test]

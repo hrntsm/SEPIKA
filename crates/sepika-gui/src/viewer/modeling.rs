@@ -1048,9 +1048,10 @@ pub(super) fn show_modeling_tooltip_with_view(
                 if data.torsion_released {
                     ui.label("ねじれ: i 端ピン（部材全長で Mx=0）");
                 }
-                let [li, lj] = data.rigid_lengths_mm;
-                if li > 0.0 || lj > 0.0 {
-                    ui.label(format!("剛域長: i={li:.0} / j={lj:.0} mm"));
+                for (axis, [li, lj]) in [('y', data.rigid_lengths_mm), ('z', data.rigid_z_mm)] {
+                    if li > 0. || lj > 0. || data.rigid_lengths_mm != data.rigid_z_mm {
+                        ui.label(format!("局所 {axis} の剛体アーム i={li:.1} / j={lj:.1} mm"));
+                    }
                 }
             }
             if let Some((lp, [li, lj])) =

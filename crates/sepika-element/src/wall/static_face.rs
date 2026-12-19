@@ -126,7 +126,7 @@ impl StaticWallFace {
         let mut signs = [0.0; 2];
         let mut axes = [[[0.0; 3]; 3]; 2];
         let mut dimensions = [None; 2];
-        let mut first_shape = None;
+        let mut first_width_mm = None;
         let index = sepika_core::model::WallSideColumnIndex::build(model);
         let bindings = index.wall_replacement_bindings(wall.id).map_err(|issues| {
             issues
@@ -211,12 +211,12 @@ impl StaticWallFace {
                     "正方形RC側柱以外は未対応です",
                 )));
             };
-            if b != d || first_shape.is_some_and(|s| s != shape) {
+            if b != d || first_width_mm.is_some_and(|width| width != *b) {
                 return Err(WallFaceError::Unsupported(col_fail(
-                    "対称な同質正方形RC側柱以外は未対応です",
+                    "左右同寸法の同質正方形RC側柱以外は未対応です",
                 )));
             }
-            first_shape = Some(shape);
+            first_width_mm = Some(*b);
             let mat = model
                 .element_material(col)
                 .ok_or_else(|| WallFaceError::MissingInput(col_fail("材料が不足しています")))?;
@@ -476,6 +476,32 @@ mod tests {
                 -sign * 1e-12
             );
         }
+    }
+
+    #[test]
+    fn 左右の配筋が違っても同寸法の側柱で同じ壁脚断面を回収する() {
+        let mut model = fixture::expanded_model();
+        let mut right = model.sections[0].clone();
+        right.id = sepika_core::ids::SectionId(model.sections.len() as u32);
+        let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut right.shape else {
+            unreachable!()
+        };
+        rebar.x = vec![3];
+        rebar.y = vec![6];
+        assert_ne!(right.shape, model.sections[0].shape);
+        model.elements[1].section = Some(right.id);
+        model.sections.push(right);
+        let state = recover(&model, &rows()).unwrap();
+        assert_eq!(state.moment_nmm, -1.29e9);
+        assert_eq!(state.physical_area_mm2, 1_332_000.);
+        let Some(SectionShape::RcColumnRect { b, d, .. }) =
+            &mut model.sections.last_mut().unwrap().shape
+        else {
+            unreachable!()
+        };
+        *b += 100.;
+        *d += 100.;
+        assert!(recover(&model, &rows()).is_err());
     }
 
     #[test]

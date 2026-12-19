@@ -21,34 +21,59 @@ pub fn is_identity(li: f64, lj: f64) -> bool {
 
 /// 節点自由度の変位から可撓端自由度の変位を得る（`u_flex = Tr · u_node`）。
 pub fn to_flex_disp(u_node: &[f64; 12], li: f64, lj: f64) -> [f64; 12] {
+    to_flex_disp_by_axis(u_node, [[li, lj]; 2])
+}
+
+pub(crate) fn inverse(arms: [[f64; 2]; 2]) -> [[f64; 2]; 2] {
+    arms.map(|pair| pair.map(|value| -value))
+}
+
+pub(crate) fn to_flex_disp_by_axis(
+    u_node: &[f64; 12],
+    [[li, lj], [zi, zj]]: [[f64; 2]; 2],
+) -> [f64; 12] {
     let mut u = *u_node;
-    if is_identity(li, lj) {
+    if is_identity(li, lj) && is_identity(zi, zj) {
         return u;
     }
     u[1] = u_node[1] + li * u_node[5];
-    u[2] = u_node[2] - li * u_node[4];
+    u[2] = u_node[2] - zi * u_node[4];
     u[7] = u_node[7] - lj * u_node[11];
-    u[8] = u_node[8] + lj * u_node[10];
+    u[8] = u_node[8] + zj * u_node[10];
     u
 }
 
 /// 可撓端自由度の内力を節点自由度の内力へ写す（`f_node = Trᵀ · f_flex`）。
 /// 剛体アームのモーメント（アーム長 × 可撓端せん断）が節点回転自由度へ加わる。
 pub fn to_node_force(f_flex: &[f64; 12], li: f64, lj: f64) -> [f64; 12] {
+    to_node_force_by_axis(f_flex, [[li, lj]; 2])
+}
+
+pub(crate) fn to_node_force_by_axis(
+    f_flex: &[f64; 12],
+    [[li, lj], [zi, zj]]: [[f64; 2]; 2],
+) -> [f64; 12] {
     let mut f = *f_flex;
-    if is_identity(li, lj) {
+    if is_identity(li, lj) && is_identity(zi, zj) {
         return f;
     }
     f[5] += li * f_flex[1];
-    f[4] -= li * f_flex[2];
+    f[4] -= zi * f_flex[2];
     f[11] -= lj * f_flex[7];
-    f[10] += lj * f_flex[8];
+    f[10] += zj * f_flex[8];
     f
 }
 
 /// 可撓端自由度の剛性を節点自由度の剛性へ写す（`K_node = Trᵀ · K_flex · Tr`）。
 pub fn transform_stiffness(k_flex: &LocalMat, li: f64, lj: f64) -> LocalMat {
-    if is_identity(li, lj) {
+    transform_by_axis(k_flex, [[li, lj]; 2])
+}
+
+pub(crate) fn transform_by_axis(
+    k_flex: &LocalMat,
+    [[li, lj], [zi, zj]]: [[f64; 2]; 2],
+) -> LocalMat {
+    if is_identity(li, lj) && is_identity(zi, zj) {
         return LocalMat {
             n: k_flex.n,
             data: k_flex.data.clone(),
@@ -59,9 +84,9 @@ pub fn transform_stiffness(k_flex: &LocalMat, li: f64, lj: f64) -> LocalMat {
         tr.set(i, i, 1.0);
     }
     tr.set(1, 5, li);
-    tr.set(2, 4, -li);
+    tr.set(2, 4, -zi);
     tr.set(7, 11, -lj);
-    tr.set(8, 10, lj);
+    tr.set(8, 10, zj);
 
     let mut tmp = LocalMat::zeros(12);
     for i in 0..12 {
@@ -179,15 +204,7 @@ fn add_rigid_pair(
 
 /// 節点自由度の材端力を可撓端（剛域フェイス）の材端力へ戻す。
 pub fn to_flex_force(f_node: &[f64; 12], li: f64, lj: f64) -> [f64; 12] {
-    let mut f = *f_node;
-    if is_identity(li, lj) {
-        return f;
-    }
-    f[5] = f_node[5] - li * f_node[1];
-    f[4] = f_node[4] + li * f_node[2];
-    f[11] = f_node[11] + lj * f_node[7];
-    f[10] = f_node[10] - lj * f_node[8];
-    f
+    to_node_force_by_axis(f_node, [[-li, -lj]; 2])
 }
 
 /// 剛域長 `li`・`lj` を可撓長が正になる範囲へ解決する。

@@ -44,6 +44,7 @@ pub struct PreparedFrameMethod {
     pub wall_side_release: bool,
     pub elastic_wall_girder: bool,
     pub rigid_lengths_mm: [f64; 2],
+    pub rigid_z_mm: [f64; 2],
     pub plastic_zone_mm: Option<f64>,
     pub torsion_released: bool,
 }
@@ -195,6 +196,7 @@ fn prepared_frame_analysis(
                         wall_side_release,
                         elastic_wall_girder,
                         rigid_lengths_mm: [li, lj],
+                        rigid_z_mm: rz.bending_arms_mm()[1],
                         torsion_released,
                         plastic_zone_mm: (method == FrameAnalysisMethod::Fiber).then(|| {
                             if l <= 1e-9 {
@@ -285,6 +287,16 @@ pub fn apply_rigid_zones_and_panels(
     } else {
         sepika_core::face_distance::try_face_distances(model)?;
         sepika_element::frame::beam::apply_auto_rigid_zones(model, &rule);
+    }
+    if model.stress_cfg.consider_rigid_zones {
+        for e in &model.elements {
+            let rz = e.rigid_zone;
+            for (end, source) in [("i", rz.source_i), ("j", rz.source_j)] {
+                if source == sepika_core::model::ZoneSource::RequiresManual {
+                    return Err(format!("要素 {} の {end} 端で剛域の方向を決定できません。局所 y・z の剛域長を明示してください。",e.id.0));
+                }
+            }
+        }
     }
     apply_auto_panel_zones(model)
 }
@@ -1108,6 +1120,7 @@ mod tests {
             wall_side_release: false,
             elastic_wall_girder: false,
             rigid_lengths_mm: [300.0, 600.0],
+            rigid_z_mm: [300., 600.],
             plastic_zone_mm: Some(420.0),
             torsion_released: false,
         };
@@ -1533,7 +1546,9 @@ mod tests {
                 e
             };
             for i in 0..4u32 {
-                model.elements.push(member(i, i, 4 + i, 0));
+                let mut column = member(i, i, 4 + i, 0);
+                column.local_axis.ref_vector = [1., 0., 0.];
+                model.elements.push(column);
             }
             let top_pairs = [(4u32, 5u32), (5, 6), (6, 7), (7, 4)];
             for (k, (i, j)) in top_pairs.iter().enumerate() {
@@ -1588,35 +1603,26 @@ mod tests {
         apply_rigid_zones_and_panels(&mut with_wall).unwrap();
         apply_rigid_zones_and_panels(&mut without_wall).unwrap();
 
-        let with_wall_col0 = with_wall.elements[0].rigid_zone;
-        let without_wall_col0 = without_wall.elements[0].rigid_zone;
-        assert_ne!(
-            with_wall_col0.length_i, without_wall_col0.length_i,
-            "壁の有無で側柱の剛域長 length_i が変わらない\
-             （壁展開モデルを見ずに算定している疑いがある）: with={:?} without={:?}",
-            with_wall_col0, without_wall_col0
-        );
-        assert_ne!(
-            with_wall_col0.length_j, without_wall_col0.length_j,
-            "壁の有無で側柱の剛域長 length_j が変わらない: with={:?} without={:?}",
-            with_wall_col0, without_wall_col0
-        );
-        assert!(
-            with_wall_col0.length_j > without_wall_col0.length_j,
-            "壁を考慮すると剛域長は伸びるはず: with={:?} without={:?}",
-            with_wall_col0,
-            without_wall_col0
-        );
-
-        let with_wall_beam4 = with_wall.elements[4].rigid_zone;
-        let without_wall_beam4 = without_wall.elements[4].rigid_zone;
-        assert!(
-            with_wall_beam4.length_i > without_wall_beam4.length_i
-                && with_wall_beam4.length_j > without_wall_beam4.length_j,
-            "壁の頂部大梁は壁を考慮すると両端とも剛域長が伸びるはず: with={:?} without={:?}",
-            with_wall_beam4,
-            without_wall_beam4
-        );
+        for i in [0, 1] {
+            assert_eq!(
+                with_wall.elements[i].rigid_zone.bending_arms_mm(),
+                [[0., 0.], [125., 125.]]
+            );
+            assert_eq!(
+                without_wall.elements[i].rigid_zone.bending_arms_mm(),
+                [[125., 125.]; 2]
+            );
+        }
+        for i in [4, 8] {
+            assert_eq!(
+                with_wall.elements[i].rigid_zone.bending_arms_mm()[0],
+                [0., 0.]
+            );
+            assert_eq!(
+                without_wall.elements[i].rigid_zone.bending_arms_mm()[0],
+                [50., 50.]
+            );
+        }
 
         assert!(
             with_wall

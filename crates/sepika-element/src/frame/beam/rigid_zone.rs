@@ -1,6 +1,51 @@
 //! 剛域の自動算定。
 
+use crate::wall::misc_wall::InFrameMiscWallGeometry;
 use sepika_core::adjacency::NodeAdjacency;
+use sepika_core::ids::NodeId;
+use std::collections::HashMap;
+
+fn edge(a: NodeId, b: NodeId) -> [usize; 2] {
+    [a.index().min(b.index()), a.index().max(b.index())]
+}
+
+#[derive(Default)]
+struct ZoneWalls {
+    strips: Vec<InFrameMiscWallGeometry>,
+    seismic: HashMap<[usize; 2], Vec<[f64; 3]>>,
+}
+
+impl ZoneWalls {
+    fn collect(model: &Model, rule: &RigidZoneRule) -> Self {
+        if !rule.consider_walls {
+            return Self::default();
+        }
+        let mut seismic = HashMap::<_, Vec<_>>::new();
+        for wall in &model.elements {
+            if wall.kind != sepika_core::model::ElementKind::Wall
+                || !sepika_core::model::wall_is_seismic(wall, model)
+            {
+                continue;
+            }
+            let Some(g) = sepika_core::model::wall_element_geometry(wall, model) else {
+                continue;
+            };
+            for [a, b] in [g.bottom, g.top] {
+                seismic.entry(edge(a, b)).or_default().push([0., 0., 1.]);
+            }
+            for s in 0..2 {
+                seismic
+                    .entry(edge(g.bottom[s], g.top[s]))
+                    .or_default()
+                    .push(g.ex_bottom);
+            }
+        }
+        Self {
+            strips: crate::wall::misc_wall::collect_rigid_zone_walls(model),
+            seismic,
+        }
+    }
+}
 use sepika_core::model::{Model, RigidZone, ZoneSource};
 use sepika_core::structure_kind::member_structure_kind;
 
@@ -28,6 +73,18 @@ fn wall_protrusion(
     walls: &[crate::wall::misc_wall::InFrameMiscWallGeometry],
     toward: Option<[f64; 3]>,
 ) -> f64 {
+    wall_extent(model, elem, depth, walls, |dir| {
+        toward.is_none_or(|t| dot(dir, t) > 1e-9)
+    })
+}
+
+fn wall_extent(
+    model: &Model,
+    elem: &sepika_core::model::ElementData,
+    depth: f64,
+    walls: &[crate::wall::misc_wall::InFrameMiscWallGeometry],
+    accepts: impl Fn([f64; 3]) -> bool,
+) -> f64 {
     if walls.is_empty() || elem.nodes.len() < 2 {
         return 0.0;
     }
@@ -35,14 +92,7 @@ fn wall_protrusion(
     let same_pair = |a: sepika_core::ids::NodeId, b: sepika_core::ids::NodeId| -> bool {
         (n0 == a && n1 == b) || (n0 == b && n1 == a)
     };
-    let accepts = |dir: [f64; 3]| -> bool {
-        match toward {
-            None => true,
-            Some(t) => sepika_core::geom::vec3::dot(dir, t) > 1e-9,
-        }
-    };
-
-    let axis = elem_axis(model, elem);
+    let axis = sepika_core::geom::element_axis(model, elem);
     let is_vertical = axis[2].abs() > sepika_core::geom::VERTICAL_COS_TOL;
     let mut out = 0.0_f64;
 
@@ -86,65 +136,95 @@ fn wall_protrusion(
     out
 }
 
-/// 壁を考慮した部材せい D [mm]。
-fn depth_with_walls(
-    model: &Model,
-    elem: &sepika_core::model::ElementData,
-    walls: &[crate::wall::misc_wall::InFrameMiscWallGeometry],
-) -> f64 {
-    let depth = elem
-        .section
-        .and_then(|sid| model.sections.get(sid.index()))
-        .map(|s| s.depth)
-        .unwrap_or(0.0);
-    depth + wall_protrusion(model, elem, depth, walls, None)
+use sepika_core::geom::vec3::{dot, local_frame_axes};
+
+fn projected_plane(axes: &[[f64; 3]; 3], direction: [f64; 3]) -> Option<usize> {
+    let dy = dot(axes[1], direction).abs();
+    let dz = dot(axes[2], direction).abs();
+    ((dy - dz).abs() > 1e-12).then_some(usize::from(dz > dy))
 }
 
-use sepika_core::geom::element_axis as elem_axis;
-
-/// 節点 `node` から部材フェースまでの距離 Lf [mm]。
-///
-/// 対象部材と概ね直交する柱・大梁の最大せいの半分に、その部材へ取り付く壁の
-/// 張り出しを加えた値。直交材として数えるのは `ElementKind::Beam` のみ。
-fn max_orth_face(
-    model: &Model,
-    node: sepika_core::ids::NodeId,
-    target_axis: [f64; 3],
-    target_elem_idx: usize,
-    adjacency: &NodeAdjacency,
-    walls: &[crate::wall::misc_wall::InFrameMiscWallGeometry],
-    toward: [f64; 3],
-) -> f64 {
-    let mut lf_max = 0.0_f64;
-    for &ei in adjacency.indices_at(node) {
-        if ei == target_elem_idx {
-            continue;
-        }
-        let e = &model.elements[ei];
-        if !e.kind.is_primary_frame_support()
-            || (e.kind != sepika_core::model::ElementKind::Beam
-                && e.end_offsets_mm == [[0.0; 3]; 2])
-        {
-            continue;
-        }
-        let axis = elem_axis(model, e);
-        if sepika_core::geom::vec3::dot(axis, target_axis).abs()
-            >= sepika_core::geom::ORTHOGONAL_DOT_MAX
-        {
-            continue;
-        }
-        let Some(sec) = e.section.and_then(|sid| model.sections.get(sid.index())) else {
-            continue;
-        };
-        let target = &model.elements[target_elem_idx];
-        let face =
-            sepika_core::face_distance::eccentric_column_face_distance(model, target, e, node)
-                .unwrap_or_else(|reason| panic!("{reason}"))
-                .unwrap_or(sec.depth / 2.0);
-        let lf = face + wall_protrusion(model, e, sec.depth, walls, Some(toward));
-        lf_max = lf_max.max(lf);
+fn section_depth_mm(section: &sepika_core::model::Section, plane: usize) -> f64 {
+    if plane == 1 && section.width > 0.0 {
+        section.width
+    } else {
+        section.depth
     }
-    lf_max
+}
+
+struct Joint<'a> {
+    model: &'a Model,
+    adjacency: &'a NodeAdjacency,
+    target: usize,
+    axes: [[f64; 3]; 3],
+    walls: &'a [crate::wall::misc_wall::InFrameMiscWallGeometry],
+}
+
+impl Joint<'_> {
+    fn faces_mm(
+        &self,
+        node: sepika_core::ids::NodeId,
+        toward: [f64; 3],
+        steel_base: bool,
+    ) -> Result<[f64; 2], ()> {
+        let mut faces = [0.0_f64; 2];
+        let target = &self.model.elements[self.target];
+        for &ei in self.adjacency.indices_at(node) {
+            let e = &self.model.elements[ei];
+            if ei == self.target
+                || !e.kind.is_primary_frame_support()
+                || (e.kind != sepika_core::model::ElementKind::Beam
+                    && e.end_offsets_mm == [[0.0; 3]; 2])
+            {
+                continue;
+            }
+            let Some(sec) = self.model.element_section(e) else {
+                continue;
+            };
+            if steel_base
+                && (member_structure_kind(self.model, e).is_steel_like()
+                    || sec.frame_use != Some(sepika_core::model::FrameSectionUse::Girder)
+                    || e.nodes.iter().any(|n| {
+                        (self.model.nodes[n.index()].coord[2]
+                            - self.model.nodes[node.index()].coord[2])
+                            .abs()
+                            > 1e-6
+                    }))
+            {
+                continue;
+            }
+            let geom =
+                crate::transform::EndGeometry::try_of_element(e, self.model).map_err(|_| ())?;
+            let Ok(axes) =
+                local_frame_axes(geom.coords[0], geom.coords[1], e.local_axis.ref_vector)
+            else {
+                continue;
+            };
+            if dot(axes[0], self.axes[0]).abs() >= sepika_core::geom::ORTHOGONAL_DOT_MAX {
+                continue;
+            }
+            let plane = projected_plane(&self.axes, axes[0]).ok_or(())?;
+            let depth = if sec.width == sec.depth || sec.width <= 0. {
+                sec.depth
+            } else {
+                section_depth_mm(sec, projected_plane(&axes, self.axes[0]).ok_or(())?)
+            };
+            let offset = e.end_offsets_mm[usize::from(e.nodes[0] != node)];
+            let shift_mm = dot(offset, toward);
+            let face = sepika_core::face_distance::eccentric_column_face_distance(
+                self.model, target, e, node,
+            )
+            .map_err(|_| ())?
+            .unwrap_or(depth / 2. + shift_mm);
+            let extent = if steel_base {
+                0.
+            } else {
+                wall_protrusion(self.model, e, 2. * face, self.walls, Some(toward))
+            };
+            faces[plane] = faces[plane].max(face + extent);
+        }
+        Ok(faces)
+    }
 }
 
 fn all_rc_at(model: &Model, node: sepika_core::ids::NodeId, adjacency: &NodeAdjacency) -> bool {
@@ -160,9 +240,9 @@ fn rigid_zone_with_adjacency(
     model: &Model,
     target_elem_idx: usize,
     adjacency: &NodeAdjacency,
-    rule: &RigidZoneRule,
-    walls: &[crate::wall::misc_wall::InFrameMiscWallGeometry],
+    wall_data: &ZoneWalls,
     face: [f64; 2],
+    base_mm: f64,
 ) -> RigidZone {
     let elem = &model.elements[target_elem_idx];
     let nodes = &elem.nodes;
@@ -170,81 +250,90 @@ fn rigid_zone_with_adjacency(
         return RigidZone::default();
     }
 
-    let target_axis = elem_axis(model, elem);
-
-    let node_i = nodes[0];
-    let node_j = nodes[nodes.len() - 1];
-    let (ci, cj) = (
-        model.nodes[node_i.index()].coord,
-        model.nodes[node_j.index()].coord,
-    );
-
-    let [ci, cj] = if elem.end_offsets_mm != [[0.0; 3]; 2]
-        && model.element_section(elem).is_some_and(|section| {
-            section.frame_use == Some(sepika_core::model::FrameSectionUse::Column)
-        }) {
-        model
-            .primary_frame_axis_ends(elem)
-            .unwrap_or_else(|reason| panic!("{reason}"))
-            .unwrap_or([ci, cj])
-    } else {
-        [ci, cj]
+    let [node_i, node_j] = [nodes[0], nodes[nodes.len() - 1]];
+    let Ok(geom) = crate::transform::EndGeometry::try_of_element(elem, model) else {
+        return RigidZone::default();
     };
-
-    let d_self = if rule.consider_walls {
-        depth_with_walls(model, elem, walls)
-    } else {
-        elem.section
-            .and_then(|sid| model.sections.get(sid.index()))
-            .map(|s| s.depth)
-            .unwrap_or(0.0)
+    let [ci, cj] = geom.coords;
+    let Ok(axes) = local_frame_axes(ci, cj, elem.local_axis.ref_vector) else {
+        return RigidZone::default();
     };
-
-    let dir_i = [cj[0] - ci[0], cj[1] - ci[1], cj[2] - ci[2]];
-    let dir_j = [-dir_i[0], -dir_i[1], -dir_i[2]];
-    let lf = |node, toward, walls: &[crate::wall::misc_wall::InFrameMiscWallGeometry]| {
-        max_orth_face(
-            model,
-            node,
-            target_axis,
-            target_elem_idx,
-            adjacency,
-            walls,
-            toward,
-        )
+    let walls = &wall_data.strips;
+    let joint = Joint {
+        model,
+        adjacency,
+        target: target_elem_idx,
+        axes,
+        walls,
     };
-    let lf_i = lf(node_i, dir_i, walls);
-    let lf_j = lf(node_j, dir_j, walls);
-    let [face_i, face_j] = face;
-
-    let lambda = |lf: f64, all_rc_src: bool| -> f64 {
-        if !all_rc_src {
-            return 0.0;
+    let mut source = [ZoneSource::Auto; 2];
+    let mut lengths = [[0.; 2]; 2];
+    let mut faces = [[0.; 2]; 2];
+    let steel_column = member_structure_kind(model, elem).is_steel_like()
+        && axes[0][2].abs() > sepika_core::geom::VERTICAL_COS_TOL
+        && model
+            .element_section(elem)
+            .is_some_and(|s| s.frame_use == Some(sepika_core::model::FrameSectionUse::Column));
+    for (end, (node, toward)) in [(node_i, axes[0]), (node_j, axes[0].map(|v| -v))]
+        .into_iter()
+        .enumerate()
+    {
+        let steel_base = steel_column
+            && toward[2] > 0.
+            && (model.nodes[node.index()].coord[2] - base_mm).abs() <= 1e-6;
+        if steel_base || all_rc_at(model, node, adjacency) {
+            match joint.faces_mm(node, toward, steel_base) {
+                Ok(values) => faces[end] = values,
+                Err(()) => source[end] = ZoneSource::RequiresManual,
+            }
         }
-        (lf - d_self / 4.0).max(0.0)
-    };
-
-    let (mut length_i, mut length_j) = (
-        lambda(lf_i, all_rc_at(model, node_i, adjacency)),
-        lambda(lf_j, all_rc_at(model, node_j, adjacency)),
-    );
-
-    let len = ((cj[0] - ci[0]).powi(2) + (cj[1] - ci[1]).powi(2) + (cj[2] - ci[2]).powi(2)).sqrt();
-    if len > 0.0 && length_i + length_j >= len {
-        let half = (len / 2.0 - d_self / 4.0).max(0.0);
-        length_i = half;
-        length_j = half;
     }
-
+    let mut integral = [false; 2];
+    if let Some(directions) = wall_data.seismic.get(&edge(node_i, node_j)) {
+        for &direction in directions {
+            if let Some(plane) = projected_plane(&axes, direction) {
+                integral[plane] = true;
+            } else {
+                source = [ZoneSource::RequiresManual; 2];
+            }
+        }
+    }
+    for (plane, pair) in lengths.iter_mut().enumerate() {
+        if integral[plane] {
+            continue;
+        }
+        let depth = model
+            .element_section(elem)
+            .map_or(0., |s| section_depth_mm(s, plane));
+        let mut d_mm = depth;
+        for sign in [-1., 1.] {
+            let shift_mm = dot(elem.end_offsets_mm[0], axes[plane + 1]) * sign;
+            d_mm += wall_extent(model, elem, depth + 2. * shift_mm, walls, |direction| {
+                projected_plane(&axes, direction) == Some(plane)
+                    && dot(direction, axes[plane + 1]) * sign > 0.
+            });
+        }
+        *pair = faces.map(|f| {
+            if steel_column {
+                f[plane]
+            } else {
+                (f[plane] - d_mm / 4.).max(0.)
+            }
+        });
+        if geom.length > 0. && pair[0] + pair[1] >= geom.length {
+            *pair = [(geom.length / 2. - d_mm / 4.).max(0.); 2];
+        }
+    }
+    let [y, z] = lengths;
     RigidZone {
-        length_i,
-        length_j,
-        source_i: ZoneSource::Auto,
-        source_j: ZoneSource::Auto,
-        face_i: Some(face_i),
-        face_j: Some(face_j),
-        panel_offset_i: 0.0,
-        panel_offset_j: 0.0,
+        length_i: y[0],
+        length_j: y[1],
+        local_z_mm: (z != y).then_some(z),
+        source_i: source[0],
+        source_j: source[1],
+        face_i: Some(face[0]),
+        face_j: Some(face[1]),
+        ..Default::default()
     }
 }
 
@@ -257,23 +346,32 @@ pub fn auto_rigid_zones(
         return RigidZone::default();
     };
     let adjacency = NodeAdjacency::build(model);
-    let walls = if rule.consider_walls {
-        crate::wall::misc_wall::collect_rigid_zone_walls(model)
-    } else {
-        Vec::new()
-    };
+    let walls = ZoneWalls::collect(model, rule);
     let face = sepika_core::face_distance::face_distances(model)[target_elem_idx];
-    rigid_zone_with_adjacency(model, target_elem_idx, &adjacency, rule, &walls, face)
+    rigid_zone_with_adjacency(
+        model,
+        target_elem_idx,
+        &adjacency,
+        &walls,
+        face,
+        model.base_elevation(),
+    )
 }
 
 pub fn recompute_auto_zones(zone: &mut RigidZone, recomputed: &RigidZone) {
-    if matches!(zone.source_i, ZoneSource::Auto) {
+    let mut z = zone.local_z_lengths_mm();
+    let new_z = recomputed.local_z_lengths_mm();
+    if zone.source_i != ZoneSource::Manual {
         zone.length_i = recomputed.length_i;
+        zone.source_i = recomputed.source_i;
+        z[0] = new_z[0];
     }
-    if matches!(zone.source_j, ZoneSource::Auto) {
+    if zone.source_j != ZoneSource::Manual {
         zone.length_j = recomputed.length_j;
+        zone.source_j = recomputed.source_j;
+        z[1] = new_z[1];
     }
-
+    zone.local_z_mm = (z != [zone.length_i, zone.length_j]).then_some(z);
     zone.face_i = recomputed.face_i;
     zone.face_j = recomputed.face_j;
 }
@@ -282,12 +380,9 @@ pub fn recompute_auto_zones(zone: &mut RigidZone, recomputed: &RigidZone) {
 /// `source` が `Auto` の端のみ更新し、`Manual` 端は保護する。
 pub fn apply_auto_rigid_zones(model: &mut Model, rule: &RigidZoneRule) {
     let adjacency = NodeAdjacency::build(model);
-    let walls = if rule.consider_walls {
-        crate::wall::misc_wall::collect_rigid_zone_walls(model)
-    } else {
-        Vec::new()
-    };
+    let walls = ZoneWalls::collect(model, rule);
     let faces = sepika_core::face_distance::face_distances(model);
+    let base_mm = model.base_elevation();
     let recomputed: Vec<(usize, RigidZone)> = model
         .elements
         .iter()
@@ -299,7 +394,7 @@ pub fn apply_auto_rigid_zones(model: &mut Model, rule: &RigidZoneRule) {
         .map(|(i, _)| {
             (
                 i,
-                rigid_zone_with_adjacency(model, i, &adjacency, rule, &walls, faces[i]),
+                rigid_zone_with_adjacency(model, i, &adjacency, &walls, faces[i], base_mm),
             )
         })
         .collect();
@@ -356,6 +451,65 @@ mod tests {
             spring: None,
         };
         (model, column)
+    }
+
+    #[test]
+    fn 直交材は大きい投影だけに算入し等しいとき手動指定を求める() {
+        use sepika_core::model::Section;
+        let (mut m, col) = column_with_wall();
+        m.nodes.push(node(4, [0., -4000., 0.]));
+        let mut x = col.clone();
+        x.id = ElemId(1);
+        x.nodes[1] = NodeId(1);
+        x.local_axis.ref_vector = [0., 0., 1.];
+        x.section = Some(SectionId(1));
+        let mut y = x.clone();
+        y.id = ElemId(2);
+        y.nodes[1] = NodeId(4);
+        y.section = Some(SectionId(2));
+        m.elements = vec![col, x, y];
+        for (id, (depth, width)) in [(600., 400.), (1000., 350.), (800., 350.)]
+            .into_iter()
+            .enumerate()
+        {
+            m.sections.push(Section {
+                depth,
+                width,
+                ..Section::zero(SectionId(id as u32), format!("断面{id}"))
+            });
+        }
+        let rule = RigidZoneRule::default();
+        apply_auto_rigid_zones(&mut m, &rule);
+        assert_eq!(
+            m.elements[0].rigid_zone.bending_arms_mm(),
+            [[350., 0.], [300., 0.]]
+        );
+        m.elements[0].local_axis.ref_vector = [0., 1., 0.];
+        apply_auto_rigid_zones(&mut m, &rule);
+        assert_eq!(
+            m.elements[0].rigid_zone.bending_arms_mm(),
+            [[250., 0.], [400., 0.]]
+        );
+        m.nodes[4].coord = [-4000., -4000., 0.];
+        apply_auto_rigid_zones(&mut m, &rule);
+        assert_eq!(
+            m.elements[0].rigid_zone.source_i,
+            ZoneSource::RequiresManual
+        );
+        let zone = &mut m.elements[0].rigid_zone;
+        zone.source_i = ZoneSource::Manual;
+        zone.length_i = 123.;
+        zone.local_z_mm = Some([456., 0.]);
+        apply_auto_rigid_zones(&mut m, &rule);
+        assert_eq!(
+            m.elements[0].rigid_zone.bending_arms_mm(),
+            [[123., 0.], [456., 0.]]
+        );
+        m.stress_cfg.consider_rigid_zones = false;
+        assert_eq!(
+            m.analysis_rigid_zone(&m.elements[0]).bending_arms_mm(),
+            [[0.; 2]; 2]
+        );
     }
 
     fn wall_geometry(column_face: [bool; 2]) -> InFrameMiscWallGeometry {

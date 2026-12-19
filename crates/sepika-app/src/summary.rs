@@ -1057,18 +1057,19 @@ pub fn build_preparation_csv(app: &App) -> String {
 
     out.push_str(&format!(
         "\n[剛域]\n剛域・危険断面位置を持つ部材数,{}\n梁要素数,{}\n",
-        p.rigid_zones.len(),
+        p.rigid_zone_member_count(),
         p.rigid_zone_candidates
     ));
     if !p.rigid_zones.is_empty() {
         out.push_str(
-            "部材ID,種別,節点i,節点j,材長L[mm],λi[mm],λi出所,λj[mm],λj出所,可とう長L'[mm],フェースi[mm],フェースj[mm],剛域比\n",
+            "部材ID,種別,局所変位方向,節点i,節点j,材長L[mm],λi[mm],λi出所,λj[mm],λj出所,可とう長L'[mm],フェースi[mm],フェースj[mm],剛域比\n",
         );
         for r in &p.rigid_zones {
             out.push_str(&format!(
-                "{},{},{},{},{:.1},{:.1},{},{:.1},{},{:.1},{:.1},{:.1},{:.4}\n",
+                "{},{},{},{},{},{:.1},{:.1},{},{:.1},{},{:.1},{:.1},{:.1},{:.4}\n",
                 r.elem.0,
                 member_kind_label(r.kind),
+                r.direction,
                 r.node_i.0,
                 r.node_j.0,
                 r.length,

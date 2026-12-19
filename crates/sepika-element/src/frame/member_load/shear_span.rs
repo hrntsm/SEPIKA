@@ -41,7 +41,10 @@ impl ShearSpan {
 impl LoadedFrameSection {
     /// 可撓面と同じ計算用座標の集中荷重 [N]。局所軸、i/j端の順。合計を有限値で表せなければ理由を返す。
     pub(in crate::frame) fn flex_face_point_loads(&self) -> [Result<[f64; 3], String>; 2] {
-        let [left, right] = [self.map.li_mm, self.map.length_mm - self.map.lj_mm];
+        let [left, right] = [
+            self.map.arms_mm[0][0],
+            self.map.length_mm - self.map.arms_mm[0][1],
+        ];
         [left, right].map(|face| {
             let mut force = [0.0; 3];
             for load in &self.map.loads {
@@ -66,7 +69,10 @@ impl LoadedFrameSection {
     }
 
     pub(in crate::frame) fn flex_shear_spans(&self) -> Result<Vec<ShearSpan>, String> {
-        let [left, right] = [self.map.li_mm, self.map.length_mm - self.map.lj_mm];
+        let [left, right] = [
+            self.map.arms_mm[0][0],
+            self.map.length_mm - self.map.arms_mm[0][1],
+        ];
         let mut breaks = vec![left, right];
         for load in &self.map.loads {
             let edges = match load.kind {

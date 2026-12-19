@@ -2,6 +2,7 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0263](../0263-directional-rigid-zones.md) | 梁要素の方向別剛域、基礎梁・壁との接合条件 | — |
 | [0191](../0191-pushover-load-increments-only.md) | 増分解析はAi分布に基づく荷重増分に限る | — |
 | [0190](../0190-remove-linear-timehistory-restart.md) | 立体線形時刻歴の途中保存・再開を廃止し、全区間の完了結果を保存する | — |
 | [0188](../0188-planar-lumped-mass-single-diaphragm.md) | 二次元質点系の自動生成は各階一剛床とし、線形せん断型は層 Q/δ を用いる | — |

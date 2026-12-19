@@ -128,7 +128,7 @@ impl App {
                 format!(
                     "✅ 準備計算 済（階 {} ・剛域 {} 部材・警告 {} 件）",
                     p.stories.len(),
-                    p.rigid_zones.len(),
+                    p.rigid_zone_member_count(),
                     p.diag_warnings
                 ),
             ),
@@ -237,9 +237,89 @@ impl App {
                 ui.colored_label(
                     crate::theme::UI_MUTED,
                     "OFF にすると部材の原断面だけで剛域を算定します。\
-                     剛域を設けるのは、その節点に集まる柱・大梁がすべて RC の\
-                     ときだけです（S 造の仕口は仕口パネルでモデル化します）。",
+                     RC 接合部は方向別に算定します。鉄骨柱脚は RC 基礎梁上端までを剛域とします。",
                 );
+                ui.collapsing("部材別の剛域長", |ui| {
+                    use sepika_app::model::{ElementKind, ZoneSource};
+                    ui.label("局所 y・z は変位方向です。自動値は準備計算で更新します。");
+                    let mut edit = None;
+                    let model = &self.session.state().model;
+                    let members: Vec<_> = model
+                        .elements
+                        .iter()
+                        .filter(|e| e.kind == ElementKind::Beam)
+                        .collect();
+                    egui::ScrollArea::vertical().max_height(260.).show_rows(
+                        ui,
+                        ui.spacing().interact_size.y * 2. + ui.spacing().item_spacing.y,
+                        members.len(),
+                        |ui, range| {
+                            for index in range {
+                                let member = members[index];
+                                let mut zone = member.rigid_zone;
+                                let mut z = zone.local_z_lengths_mm();
+                                let mut changed = false;
+                                for (end, (source, y)) in [
+                                    (&mut zone.source_i, &mut zone.length_i),
+                                    (&mut zone.source_j, &mut zone.length_j),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                {
+                                    ui.push_id((member.id.0, end), |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(format!(
+                                                "#{} {}",
+                                                member.id.0,
+                                                ["i", "j"][end]
+                                            ));
+                                            let mut manual = *source == ZoneSource::Manual;
+                                            if ui
+                                                .checkbox(
+                                                    &mut manual,
+                                                    if *source == ZoneSource::RequiresManual {
+                                                        "要手動"
+                                                    } else {
+                                                        "手動"
+                                                    },
+                                                )
+                                                .changed()
+                                            {
+                                                *source = if manual {
+                                                    ZoneSource::Manual
+                                                } else {
+                                                    ZoneSource::Auto
+                                                };
+                                                changed = true;
+                                            }
+                                            for (axis, v) in [("y ", y), ("z ", &mut z[end])] {
+                                                changed |= ui
+                                                    .add_enabled(
+                                                        manual,
+                                                        egui::DragValue::new(v)
+                                                            .prefix(axis)
+                                                            .suffix(" mm")
+                                                            .range(0.0..=f64::MAX),
+                                                    )
+                                                    .changed();
+                                            }
+                                        })
+                                    });
+                                }
+                                if changed {
+                                    zone.local_z_mm = Some(z);
+                                    edit = Some(sepika_app::edit::SetMemberRigidZone {
+                                        elem: member.id,
+                                        zone,
+                                    });
+                                }
+                            }
+                        },
+                    );
+                    if let Some(edit) = edit {
+                        self.apply_model_edit(Box::new(edit));
+                    }
+                });
             });
     }
 

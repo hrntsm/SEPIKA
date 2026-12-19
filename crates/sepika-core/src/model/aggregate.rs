@@ -2272,6 +2272,9 @@ impl Model {
     pub fn analysis_rigid_zone(&self, element: &ElementData) -> RigidZone {
         let mut zone = element.rigid_zone;
         if !self.stress_cfg.consider_rigid_zones {
+            zone.local_z_mm = None;
+            zone.source_i = ZoneSource::Auto;
+            zone.source_j = ZoneSource::Auto;
             zone.length_i = 0.0;
             zone.length_j = 0.0;
         }

@@ -463,6 +463,7 @@ fn torsion_section(ui: &mut egui::Ui, prep: &PreparationResult) {
             row.col(|ui| {
                 ui.label(format!("#{}", r.elem.0));
             });
+
             row.col(|ui| {
                 ui.label(member_kind_label(r.kind));
             });
@@ -561,7 +562,7 @@ fn rigid_zone_section(ui: &mut egui::Ui, prep: &PreparationResult) {
     ui.horizontal_wrapped(|ui| {
         ui.label(format!(
             "剛域・危険断面位置を持つ部材: {} / 梁要素 {}",
-            prep.rigid_zones.len(),
+            prep.rigid_zone_member_count(),
             prep.rigid_zone_candidates
         ));
         ui.separator();
@@ -592,6 +593,7 @@ fn rigid_zone_section(ui: &mut egui::Ui, prep: &PreparationResult) {
         "prep_rigid_zones",
         &[
             Col::id_named("部材"),
+            Col::label("局所変位方向"),
             Col::label("種別"),
             Col::wide_num("節点 i–j"),
             Col::num("材長 L [mm]"),
@@ -609,40 +611,43 @@ fn rigid_zone_section(ui: &mut egui::Ui, prep: &PreparationResult) {
                 ui.label(format!("#{}", r.elem.0));
             });
             row.col(|ui| {
+                ui.label(r.direction.to_string());
+            });
+            row.col(|ui| {
                 ui.label(member_kind_label(r.kind));
             });
             row.col(|ui| {
                 ui.label(format!("{}–{}", r.node_i.0, r.node_j.0));
             });
             row.col(|ui| {
-                ui.label(format!("{:.0}", r.length));
+                ui.label(format!("{:.1}", r.length));
             });
             row.col(|ui| {
                 ui.label(format!(
-                    "{:.0} ({})",
+                    "{:.1} ({})",
                     r.zone_i,
                     zone_source_label(r.source_i)
                 ));
             });
             row.col(|ui| {
                 ui.label(format!(
-                    "{:.0} ({})",
+                    "{:.1} ({})",
                     r.zone_j,
                     zone_source_label(r.source_j)
                 ));
             });
             row.col(|ui| {
-                ui.label(format!("{:.0} / {:.0}", r.panel_offset_i, r.panel_offset_j));
+                ui.label(format!("{:.1} / {:.1}", r.panel_offset_i, r.panel_offset_j));
             });
             row.col(|ui| {
                 if r.clear_length <= 0.0 {
-                    ui.colored_label(crate::theme::ERROR_RED, format!("{:.0}", r.clear_length));
+                    ui.colored_label(crate::theme::ERROR_RED, format!("{:.1}", r.clear_length));
                 } else {
-                    ui.label(format!("{:.0}", r.clear_length));
+                    ui.label(format!("{:.1}", r.clear_length));
                 }
             });
             row.col(|ui| {
-                ui.label(format!("{:.0} / {:.0}", r.face_i, r.face_j));
+                ui.label(format!("{:.1} / {:.1}", r.face_i, r.face_j));
             });
             row.col(|ui| {
                 if r.ratio > RIGID_ZONE_RATIO_WARN {
@@ -881,6 +886,7 @@ fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
             row.col(|ui| {
                 ui.label(format!("#{}", r.elem.0));
             });
+
             row.col(|ui| {
                 ui.label(member_kind_label(r.kind));
             });

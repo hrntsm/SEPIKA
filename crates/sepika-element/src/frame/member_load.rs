@@ -148,8 +148,7 @@ pub struct FrameDeadLoadMap {
     loads: Vec<MemberLoad>,
     frame: LocalFrame,
     length_mm: f64,
-    li_mm: f64,
-    lj_mm: f64,
+    arms_mm: [[f64; 2]; 2],
     flex_load: [f64; 12],
     rigid_node_load: [f64; 12],
 }
@@ -164,22 +163,21 @@ impl FrameDeadLoadMap {
         li_mm: f64,
         lj_mm: f64,
     ) -> Result<Self, String> {
-        Self::with_shear_factors(loads, frame, length_mm, li_mm, lj_mm, [0.0; 2])
+        Self::with_shear_factors(loads, frame, length_mm, [[li_mm, lj_mm]; 2], [0.0; 2])
     }
 
     pub(super) fn with_shear_factors(
         loads: &[MemberLoad],
         frame: &LocalFrame,
         length_mm: f64,
-        li_mm: f64,
-        lj_mm: f64,
+        arms_mm: [[f64; 2]; 2],
         phi: [f64; 2],
     ) -> Result<Self, String> {
-        if ![length_mm, li_mm, lj_mm].iter().all(|v| v.is_finite())
+        if !length_mm.is_finite()
             || length_mm <= 0.0
-            || li_mm < 0.0
-            || lj_mm < 0.0
-            || length_mm - li_mm - lj_mm <= 0.0
+            || arms_mm.iter().any(|[i, j]| {
+                !i.is_finite() || !j.is_finite() || *i < 0. || *j < 0. || length_mm - i - j <= 0.
+            })
             || phi.iter().any(|&p| !p.is_finite() || p < 0.0)
             || !frame.rot.iter().flatten().all(|v| v.is_finite())
         {
@@ -189,13 +187,10 @@ impl FrameDeadLoadMap {
             loads: loads.to_vec(),
             frame: *frame,
             length_mm,
-            li_mm,
-            lj_mm,
+            arms_mm,
             flex_load: [0.0; 12],
             rigid_node_load: [0.0; 12],
         };
-        let face_j = length_mm - lj_mm;
-        let flex_length = length_mm - li_mm - lj_mm;
         for load in loads {
             load.validate_direction()
                 .map_err(|reason| format!("部材 {:?}: {reason}", load.elem))?;
@@ -218,6 +213,13 @@ impl FrameDeadLoadMap {
             }
             for (axis, comp) in resolve(load, frame).into_iter().enumerate() {
                 let Some(comp) = comp else { continue };
+                let [li_mm, lj_mm] = match axis {
+                    0 if arms_mm[0] != arms_mm[1] => [0.; 2],
+                    2 => arms_mm[1],
+                    _ => arms_mm[0],
+                };
+                let face_j = length_mm - lj_mm;
+                let flex_length = length_mm - li_mm - lj_mm;
                 match comp {
                     Comp::Point { a, p } => {
                         if a < li_mm {
@@ -312,9 +314,9 @@ impl FrameDeadLoadMap {
         self.length_mm
     }
 
-    /// 解決済み剛域長 (i端, j端) `[mm]`。
+    /// 局所 y 方向の解決済み剛域長 (i端, j端) `[mm]`。
     pub fn rigid_lengths_mm(&self) -> (f64, f64) {
-        (self.li_mm, self.lj_mm)
+        self.arms_mm[0].into()
     }
 }
 
@@ -371,8 +373,8 @@ impl LoadedFrameSection {
 
     /// 部材荷重の元節点における等価並進力を全体系 `[N]` で返す。
     pub fn applied_nodal_forces_global(&self) -> [[f64; 3]; 2] {
-        let (li, lj) = self.map.rigid_lengths_mm();
-        let flex = crate::frame::rigid_arm::to_node_force(self.map.flex_load(), li, lj);
+        let flex =
+            crate::frame::rigid_arm::to_node_force_by_axis(self.map.flex_load(), self.map.arms_mm);
         let local = std::array::from_fn(|i| flex[i] + self.map.rigid_node_load()[i]);
         let global = self.map.frame().rotate_to_global(&local);
         std::array::from_fn(|end| std::array::from_fn(|d| global[end * 6 + d]))

@@ -1479,8 +1479,7 @@ impl ElementBehavior for WallElement {
                     .axis
                     .to_local(&self.column.mass_matrix(MassOption::Consistent)),
                 column_mass_properties,
-                0.0,
-                0.0,
+                [[0.; 2]; 2],
                 &[(4, 0.0), (10, 0.0)],
             )
             .unwrap_or_else(|| {

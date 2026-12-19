@@ -529,24 +529,14 @@ impl ElementBehavior for ConcentratedSpringBeam {
                     .map_or(self.elastic.mass_properties, |error| {
                         panic!("質量特性を解決できません: {error}")
                     });
-                let (li, lj) = self.elastic.rigid_lengths();
-                let flex_length = self.elastic.length - li - lj;
-                let [mut phi_z, phi_y] = self.elastic.mass_shear_factors(flex_length);
-                if self.total_rotation_reference.is_some() {
-                    phi_z = 0.0;
-                }
-                let flex = crate::frame::prismatic::consistent_mass_timoshenko(
-                    mass_properties,
-                    flex_length,
-                    phi_z,
-                    phi_y,
-                );
+                let flex = self
+                    .elastic
+                    .flexible_mass(self.total_rotation_reference.is_some());
                 if self.total_rotation_reference.is_some() {
                     let mass = crate::frame::prismatic::mass_without_end_releases(
                         &flex,
                         mass_properties,
-                        li,
-                        lj,
+                        self.elastic.bending_arms_mm(),
                     );
                     return self.elastic.axis.to_global(&mass);
                 }
@@ -558,8 +548,7 @@ impl ElementBehavior for ConcentratedSpringBeam {
                     self.k_flex(),
                     &flex,
                     mass_properties,
-                    li,
-                    lj,
+                    self.elastic.bending_arms_mm(),
                     &releases,
                 )
                 .unwrap_or_else(|| {

@@ -69,6 +69,11 @@ pub struct PreparationResult {
 }
 
 impl PreparationResult {
+    /// 局所 y・z の2行を1部材として数える。
+    pub fn rigid_zone_member_count(&self) -> usize {
+        self.rigid_zones.len() / 2
+    }
+
     /// 基部せん断力 Q1 / 地震用重量の総和。地震力が未算定または総和が正でなければ未算定。
     pub fn base_shear_coefficient(&self) -> Option<f64> {
         let weight_n = self.summary.total_seismic_weight;
@@ -240,6 +245,8 @@ pub struct PrepPanelRow {
 /// 剛域の算定結果 1 部材分。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PrepRigidZoneRow {
+    /// 剛域を評価した局所変位方向。
+    pub direction: char,
     pub elem: ElemId,
     /// 部材種別（柱／梁／ブレース。断面用途に基づく設計上の分類）。
     pub kind: sepika_design_jp::MemberKind,
@@ -581,6 +588,10 @@ fn build_prep_rigid_zones(model: &Model) -> (Vec<PrepRigidZoneRow>, usize) {
         let rz = e.rigid_zone;
         if rz.length_i <= 0.0
             && rz.length_j <= 0.0
+            && rz.local_z_lengths_mm().iter().all(|&length| length <= 0.)
+            && ![rz.source_i, rz.source_j].contains(&ZoneSource::RequiresManual)
+            && rz.panel_offset_i <= 0.
+            && rz.panel_offset_j <= 0.
             && rz.face_i_or_zero() <= 0.0
             && rz.face_j_or_zero() <= 0.0
         {
@@ -594,29 +605,37 @@ fn build_prep_rigid_zones(model: &Model) -> (Vec<PrepRigidZoneRow>, usize) {
         };
         let length = sepika_core::geom::vec3::dist(nj.coord, ni.coord);
         let adopted = model.analysis_rigid_zone(e);
-        let (arm_i, arm_j) = (adopted.rigid_length_i(), adopted.rigid_length_j());
-        let clear_length = length - arm_i - arm_j;
-        rows.push(PrepRigidZoneRow {
-            elem: e.id,
-            kind: sepika_design_jp::MemberKind::of_element(e, model),
-            node_i: e.nodes[0],
-            node_j: e.nodes[1],
-            length,
-            zone_i: rz.length_i,
-            zone_j: rz.length_j,
-            source_i: rz.source_i,
-            source_j: rz.source_j,
-            face_i: rz.face_i_or_zero(),
-            face_j: rz.face_j_or_zero(),
-            panel_offset_i: rz.panel_offset_i,
-            panel_offset_j: rz.panel_offset_j,
-            clear_length,
-            ratio: if length > 0.0 {
-                (arm_i + arm_j) / length
-            } else {
-                0.0
-            },
-        });
+        for ((direction, [zone_i, zone_j]), [arm_i, arm_j]) in [
+            ('y', [rz.length_i, rz.length_j]),
+            ('z', rz.local_z_lengths_mm()),
+        ]
+        .into_iter()
+        .zip(adopted.bending_arms_mm())
+        {
+            let clear_length = length - arm_i - arm_j;
+            rows.push(PrepRigidZoneRow {
+                direction,
+                elem: e.id,
+                kind: sepika_design_jp::MemberKind::of_element(e, model),
+                node_i: e.nodes[0],
+                node_j: e.nodes[1],
+                length,
+                zone_i,
+                zone_j,
+                source_i: rz.source_i,
+                source_j: rz.source_j,
+                face_i: rz.face_i_or_zero(),
+                face_j: rz.face_j_or_zero(),
+                panel_offset_i: rz.panel_offset_i,
+                panel_offset_j: rz.panel_offset_j,
+                clear_length,
+                ratio: if length > 0.0 {
+                    (arm_i + arm_j) / length
+                } else {
+                    0.0
+                },
+            });
+        }
     }
     (rows, candidates)
 }

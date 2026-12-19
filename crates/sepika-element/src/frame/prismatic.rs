@@ -30,8 +30,7 @@ pub(crate) fn condense_end_releases(
         k_elem,
         None,
         SectionMassProperties::default(),
-        0.0,
-        0.0,
+        [[0.; 2]; 2],
         releases,
     )
     .map(|(_, k)| k)
@@ -44,21 +43,37 @@ pub(crate) fn condense_end_releases_with_mass(
     k_elem: &LocalMat,
     m_elem: &LocalMat,
     properties: SectionMassProperties,
-    li: f64,
-    lj: f64,
+    arms_mm: [[f64; 2]; 2],
     releases: &[(usize, f64)],
 ) -> Option<LocalMat> {
-    condense_expanded(k_elem, Some(m_elem), properties, li, lj, releases).and_then(|(m, _)| m)
+    condense_expanded(k_elem, Some(m_elem), properties, arms_mm, releases).and_then(|(m, _)| m)
+}
+
+pub(crate) fn by_plane(
+    arms_mm: [[f64; 2]; 2],
+    mut matrix: impl FnMut([f64; 2]) -> LocalMat,
+) -> LocalMat {
+    let mut mass = matrix(arms_mm[0]);
+    if arms_mm[0] != arms_mm[1] {
+        let other = matrix(arms_mm[1]);
+        for i in [2, 4, 8, 10] {
+            for j in [2, 4, 8, 10] {
+                mass.set(i, j, other.get(i, j));
+            }
+        }
+    }
+    mass
 }
 
 pub(crate) fn mass_without_end_releases(
     m_elem: &LocalMat,
     properties: SectionMassProperties,
-    li: f64,
-    lj: f64,
+    arms_mm: [[f64; 2]; 2],
 ) -> LocalMat {
-    let mut mass = crate::frame::rigid_arm::transform_mass(m_elem, li, lj);
-    let rigid = crate::frame::rigid_arm::rigid_zone_mass(properties, li, lj);
+    let mut mass = crate::frame::rigid_arm::transform_by_axis(m_elem, arms_mm);
+    let rigid = by_plane(arms_mm, |[li, lj]| {
+        crate::frame::rigid_arm::rigid_zone_mass(properties, li, lj)
+    });
     for i in 0..12 {
         for j in 0..12 {
             mass.set(i, j, mass.get(i, j) + rigid.get(i, j));
@@ -71,8 +86,7 @@ fn condense_expanded(
     k_elem: &LocalMat,
     m_elem: Option<&LocalMat>,
     properties: SectionMassProperties,
-    li: f64,
-    lj: f64,
+    arms_mm: [[f64; 2]; 2],
     releases: &[(usize, f64)],
 ) -> Option<(Option<LocalMat>, LocalMat)> {
     const NA: usize = 12;
@@ -88,7 +102,7 @@ fn condense_expanded(
             n: NA,
             data: k_elem.data.clone(),
         };
-        let m = m_elem.map(|m| mass_without_end_releases(m, properties, li, lj));
+        let m = m_elem.map(|m| mass_without_end_releases(m, properties, arms_mm));
         return Some((m, k));
     }
 
@@ -113,10 +127,11 @@ fn condense_expanded(
     for i in 0..NA {
         tr[i][i] = 1.0;
     }
+    let [[li, lj], [zi, zj]] = arms_mm;
     tr[1][5] = li;
-    tr[2][4] = -li;
+    tr[2][4] = -zi;
     tr[7][11] = -lj;
-    tr[8][10] = lj;
+    tr[8][10] = zj;
 
     let mut e = [[0.0_f64; 18]; 12];
     for row in 0..NA {
@@ -144,7 +159,9 @@ fn condense_expanded(
         }
     }
     if m_elem.is_some() {
-        let rigid = crate::frame::rigid_arm::rigid_zone_mass(properties, li, lj);
+        let rigid = by_plane(arms_mm, |[li, lj]| {
+            crate::frame::rigid_arm::rigid_zone_mass(properties, li, lj)
+        });
         for i in 0..NA {
             for j in 0..NA {
                 m[i * n + j] += rigid.get(i, j);
@@ -529,8 +546,7 @@ mod tests {
             &k,
             &m,
             SectionMassProperties::default(),
-            0.0,
-            0.0,
+            [[0.; 2]; 2],
             &releases,
         )
         .is_none());
@@ -555,8 +571,7 @@ mod tests {
             &k,
             &consistent_mass(12.5, 3000.0, 2.0),
             SectionMassProperties::default(),
-            0.0,
-            0.0,
+            [[0.; 2]; 2],
             &releases,
         )
         .is_none());
@@ -594,8 +609,7 @@ mod tests {
             &invalid,
             &consistent_mass(12.5, 3000.0, 2.0),
             SectionMassProperties::default(),
-            0.0,
-            0.0,
+            [[0.; 2]; 2],
             &[],
         )
         .is_some());
