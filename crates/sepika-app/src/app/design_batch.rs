@@ -311,6 +311,20 @@ mod tests {
                 .verdict(),
             "NG"
         );
+        bundle.design_rows.push(DesignCheck {
+            source: DesignLoad::Combination(sepika_core::ids::LoadCombinationId(4)),
+            state: None,
+            status: CheckStatus::DisplayOnly,
+        });
+        let mut verdicts = Vec::new();
+        let (included, overall) = Envelope::batch_overview(&bundle.design_rows, |max| {
+            verdicts.push(max.verdict());
+        });
+        assert_eq!(included, 4);
+        assert_eq!(verdicts, ["OK", "OK", "NG", "未検定", "対象外"]);
+        assert_eq!(overall.displayed(), Some((1.02, false)));
+        assert_eq!(overall.verdict(), "NG（未検定あり）");
+        assert_eq!(overall.governing.unwrap().index, Some(2));
     }
 
     #[test]
@@ -396,6 +410,88 @@ mod tests {
     }
 
     #[test]
+    fn recorded_design_source_keeps_original_effective_terms_after_edit() {
+        use references::{RecordedSettings, ReferenceTarget};
+        for batch in [false, true] {
+            let mut app = portal();
+            app.core.model.combinations[3].name = "正".into();
+            let combo = &mut app.core.model.combinations[1];
+            let id = combo.id;
+            combo.terms[2].1 = 0.25;
+            combo.terms.push((LoadCaseId(1), 0.75));
+            if batch {
+                app.run_static_all();
+                assert!(app.select_check_detail(1));
+            } else {
+                app.run_combination(1);
+            }
+            let reference = app
+                .recorded_target_result_reference(
+                    ResultInputKey::Design,
+                    ReferenceTarget::Member(app.core.model.elements[0].id),
+                    Default::default(),
+                )
+                .unwrap();
+            assert!(
+                app.apply_model_edit(Box::new(sepika_edit::SetCombinationTerms {
+                    id,
+                    name: "変更後".into(),
+                    terms: app.core.model.combinations[3].terms.clone(),
+                }))
+            );
+            assert!(app.current_design_results().is_none());
+            let updated = app
+                .calculation_snapshot(&ResultInputKey::Combo(id))
+                .unwrap()
+                .1;
+            assert_eq!(updated.combinations[0].terms[2], (LoadCaseId(1), -1.));
+            for input in [
+                app.recorded_calculation_input(&ResultInputKey::Design)
+                    .unwrap()
+                    .1,
+                app.recorded_result_input(&reference).unwrap(),
+            ] {
+                let RecordedSettings::Design {
+                    source: Some((ResultInputKey::Combo(source_id), Some(source))),
+                    ..
+                } = input.settings
+                else {
+                    panic!("検定時の応力生成元がありません");
+                };
+                assert_eq!(source_id, id);
+                let [original] = source.model.combinations.as_slice() else {
+                    panic!("応力生成元の組合せは1件です");
+                };
+                assert_eq!(original.id, id);
+                assert_eq!(original.terms.len(), 3);
+                assert_eq!(original.terms[2], (LoadCaseId(1), 1.));
+                assert_eq!(original.name, "正");
+            }
+        }
+    }
+
+    #[test]
+    fn recorded_design_source_rejects_replaced_analysis_input() {
+        let mut app = portal();
+        app.run_static_all();
+        assert!(app.select_check_detail(1));
+        let key = ResultInputKey::Combo(app.core.model.combinations[1].id);
+        app.core.model.sections[0].area *= 2.;
+        let other = app.result_input(&key);
+        let bundle = app.core.scoped.results.as_mut().unwrap();
+        bundle.input_records.replace(key.clone(), other.into());
+        let (_, input) = app
+            .recorded_calculation_input(&ResultInputKey::Design)
+            .unwrap();
+        assert!(matches!(
+            input.settings,
+            references::RecordedSettings::Design {
+                source: Some((source, None)), ..
+            } if source == key
+        ));
+    }
+
+    #[test]
     fn recheck_keeps_all_combinations_while_displaying_a_case() {
         let mut app = portal();
         app.run_static_all();
@@ -458,8 +554,15 @@ mod tests {
         for _ in 0..200 {
             std::hint::black_box(batch_summary(&b.design_rows));
         }
+        let batch = start.elapsed();
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            let mut maxima = Vec::with_capacity(b.design_rows.len());
+            let overview = Envelope::batch_overview(&b.design_rows, |max| maxima.push(max));
+            std::hint::black_box((overview, maxima));
+        }
         eprintln!(
-            "separate={separate:?} batch={:?} design={} source={}",
+            "separate={separate:?} batch={batch:?} overview={:?} design={} source={}",
             start.elapsed(),
             b.unique_input(&ResultInputKey::Design).unwrap().len(),
             b.unique_input(&ResultInputKey::Combo(app.core.model.combinations[0].id))
@@ -587,6 +690,16 @@ mod tests {
         assert!(app.select_displayed_result(StaticKey::Combo(2)));
         let csv = crate::summary::build_report_csv(&app);
         assert!(csv.contains("[全組合せの最大検定比]") && csv.contains("表示専用"));
+        let overall: Vec<_> = csv
+            .lines()
+            .filter_map(|line| line.split_once(",\"主架構全体\","))
+            .collect();
+        assert_eq!(
+            overall.iter().map(|(scope, _)| *scope).collect::<Vec<_>>(),
+            ["全組合せ", "長期", "短期"]
+        );
+        assert!(overall[1].1.contains(",\"長期\","));
+        assert!(overall[2].1.contains(",\"正\",") || overall[2].1.contains(",\"負\","));
         let path =
             std::env::temp_dir().join(format!("sepika-batch-{}.ovika", uuid::Uuid::new_v4()));
         app.save_project_to(path.clone());

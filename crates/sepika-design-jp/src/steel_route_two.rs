@@ -6,9 +6,9 @@ pub use checks::{
 
 use std::collections::{HashMap, HashSet};
 
-use crate::design_load::{effective_design_state, LoadAction};
+use crate::design_load::{LoadAction, MemberDesignLoad};
 use sepika_core::dof::Dof;
-use sepika_core::ids::{ElemId, LoadCaseId, NodeId, StoryId};
+use sepika_core::ids::{ElemId, NodeId, StoryId};
 use sepika_core::model::{
     standard_seismic_case_axis, ElementData, ElementKind, FrameSectionUse, Layer, LoadCase,
     LoadCaseKind, Model, StoryLevelKind,
@@ -41,16 +41,15 @@ pub struct RouteTwoCases<'a> {
     axis: usize,
 }
 
-pub fn route_two_cases<'a>(
-    model: &'a Model,
-    terms: &[(LoadCaseId, f64)],
-) -> Result<RouteTwoCases<'a>, String> {
+pub fn route_two_cases<'a>(load: &MemberDesignLoad<'a>) -> Result<RouteTwoCases<'a>, String> {
+    let model = load.model();
     model.validate_load_case_ids()?;
-    let state = effective_design_state(terms, &model.load_cases)?;
-    if state.action != LoadAction::Seismic {
+    let state = load.state()?;
+    if !state.combination || state.action != LoadAction::Seismic {
         return Err("S造ルート2の応力検定には長期を含む標準 EX・EY の地震組合せが必要です".into());
     }
-    let (case, sign) = terms
+    let (case, sign) = load
+        .terms()
         .iter()
         .filter_map(|&(id, factor)| {
             model

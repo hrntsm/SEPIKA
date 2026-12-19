@@ -82,6 +82,30 @@ pub fn compute_static_all(model: Model) -> Result<StaticAllComputed, String> {
     compute_static(model, None)
 }
 
+/// IDが一意で水平力と全構成ケースの応答が揃う組合せの実効係数を返す。
+pub fn available_combination_terms(
+    model: &Model,
+    id: LoadCombinationId,
+    has_response: impl Fn(LoadCaseId) -> bool,
+) -> Result<Vec<(LoadCaseId, f64)>, String> {
+    let combo = sepika_core::load_combo::combination(model, id)?;
+    if let Some(name) = empty_lateral_case_in_combo(model, combo) {
+        return Err(format!(
+            "[{}] 荷重ケース「{name}」に{MISSING_FORCE}",
+            combo.name
+        ));
+    }
+    let terms = sepika_core::load_combo::effective_combination_terms(combo, &model.load_cases)
+        .map_err(|reason| format!("[{}] {reason}", combo.name))?;
+    if let Some((id, _)) = terms.iter().find(|(id, _)| !has_response(*id)) {
+        return Err(format!(
+            "[{}] 荷重ケース {} の解析結果がありません",
+            combo.name, id.0
+        ));
+    }
+    Ok(terms)
+}
+
 fn compute_static(model: Model, selected: Option<usize>) -> Result<StaticAllComputed, String> {
     let (model, _) = expand_walls(model).map_err(|e| e.to_string())?;
     let analysis = Analysis::prepare(&model).map_err(|e| format!("解析準備エラー: {e:?}"))?;
@@ -99,20 +123,6 @@ fn compute_static(model: Model, selected: Option<usize>) -> Result<StaticAllComp
             ));
         } else {
             cases.push(case);
-        }
-    }
-    let mut combos = Vec::new();
-    for combo in selected.map_or(model.combinations.as_slice(), std::slice::from_ref) {
-        if let Err(reason) = sepika_core::load_combo::combination(&model, combo.id) {
-            out.failures
-                .push(StaticFailure::Combination(combo.id, reason));
-        } else if let Some(name) = empty_lateral_case_in_combo(&model, combo) {
-            out.failures.push(StaticFailure::Combination(
-                combo.id,
-                format!("[{}] 荷重ケース「{name}」に{MISSING_FORCE}", combo.name),
-            ));
-        } else {
-            combos.push(combo);
         }
     }
     let ids: Vec<_> = cases.iter().map(|case| case.id).collect();
@@ -136,23 +146,14 @@ fn compute_static(model: Model, selected: Option<usize>) -> Result<StaticAllComp
             SeismicDir::from_standard_case(case).map(|_| (case, result))
         }),
     );
-    for combo in combos {
-        let terms = sepika_core::load_combo::effective_combination_terms(combo, &model.load_cases)
-            .and_then(|terms| {
-                if let Some((id, _)) = terms
-                    .iter()
-                    .find(|(id, _)| !out.cases.iter().any(|(key, _)| key == id))
-                {
-                    return Err(format!("荷重ケース {} の解析結果がありません", id.0));
-                }
-                Ok(terms)
-            });
-        match terms {
+    for combo in selected.map_or(model.combinations.as_slice(), std::slice::from_ref) {
+        match available_combination_terms(&model, combo.id, |id| {
+            out.cases.iter().any(|(key, _)| *key == id)
+        }) {
             Ok(terms) => out.combos.push((combo.id, terms)),
-            Err(error) => out.failures.push(StaticFailure::Combination(
-                combo.id,
-                format!("[{}] {error}", combo.name),
-            )),
+            Err(reason) => out
+                .failures
+                .push(StaticFailure::Combination(combo.id, reason)),
         }
     }
     Ok(out)
@@ -185,7 +186,12 @@ pub fn compose_response<K: Copy + PartialEq + std::fmt::Debug>(
         let (expanded, _) = sepika_core::wall_expand::with_wall_index(&model);
         Ok(StaticOnce::zero_for_model(&expanded))
     } else {
-        sepika_solver::statics::linear::superpose_recorded_responses(&sources)
-            .map_err(|err| err.to_string())
+        compose_verified_response(&sources)
     }
+}
+
+/// 照合済みの応答と実効係数を合成する。部材力の欠落は各検定で判別できるように残す。
+pub fn compose_verified_response(sources: &[(&StaticOnce, f64)]) -> Result<StaticOnce, String> {
+    sepika_solver::statics::linear::superpose_recorded_responses(sources)
+        .map_err(|err| err.to_string())
 }

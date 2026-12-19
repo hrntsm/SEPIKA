@@ -52,12 +52,12 @@ GUI がファイルを選び、`sepika-app` が[波形の取り込み](../crates
 | --- | --- |
 | [core](../crates/sepika-core/src/load_combo.rs) | モデルに荷重組合せIDと入力した項を保持し、同じ荷重ケースを参照する係数をまとめる |
 | [solver](../crates/sepika-solver/src/statics/linear/mod.rs) | 荷重ケースごとの応答を求め、指定された係数で応答を重ね合わせる |
-| [job](../crates/sepika-job/src/member_design.rs) | 個別・全組合せの実行順序を管理し、壁展開、検定用の部材情報と共通の重力応答を一回の実行内で再利用する |
+| [job](../crates/sepika-job/src/member_design.rs) | [静的解析](../crates/sepika-job/src/static_analysis.rs)と組合せ編集後の再利用で、構成ケースの応答が揃うかを共通の手順で確認する。個別・全組合せの実行順序を管理し、壁展開、検定用の部材情報と共通の重力応答を一回の実行内で再利用する |
 | [design-jp](../crates/sepika-design-jp/src/design_batch.rs) | [標準組合せ](../crates/sepika-design-jp/src/design_load/standard.rs)を生成し、[荷重状態](../crates/sepika-design-jp/src/design_load.rs)と増分解析の長期重力条件を判定する。各位置を検定し、対象・位置・項目ごとに最大検定比と出所を求める |
-| [app](../crates/sepika-app/src/app/actions/design/check.rs) | 保存応答、生成入力、実効係数を照合し、検定対象と応力図の表示対象を管理する。CSV は検定比図と同じ集約結果を使う |
+| [app](../crates/sepika-app/src/app/actions/design/check.rs) | 保存応答、生成入力、実効係数を照合し、検定対象と応力図の表示対象を管理する。検定履歴の応力源は[検定時の入力](../crates/sepika-app/src/app/result_validity.rs)から復元する。CSV は検定比図と同じ集約規則を使う |
 | gui・io | GUI は範囲の選択と結果の表示、IO はプロジェクトの読み書きを担う |
 
-[検定式ごとの判定](../crates/sepika-design-jp/src/check_ratio.rs)は、未評価を含む場合も判明した不適合を残します。
+[検定式ごとの判定](../crates/sepika-design-jp/src/check_ratio.rs)は、未評価を含む場合も確認できた許容値超過を残します。
 [RC 梁の段別付着照査の入力](../crates/sepika-design-jp/src/ultimate/beam_bond_input.rs)と
 [CMQ の部材応答](../crates/sepika-job/src/cmq.rs)は画面を介さず取得できます。
 

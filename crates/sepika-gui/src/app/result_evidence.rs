@@ -316,9 +316,14 @@ impl App {
                                 } else {
                                     "支配組合せ"
                                 };
+                                let name = g
+                                    .index
+                                    .and_then(|i| bundle.design_rows.get(i)?.combination_id())
+                                    .and_then(|id| model.combinations.iter().find(|c| c.id == id))
+                                    .map(|combo| crate::app::combination_label(model, combo))
+                                    .unwrap_or("組合せ名は取得不能".into());
                                 lines.push(format!(
-                                    "{label}　{}　{}　{:.4}　{}",
-                                    bundle.check_name(g.index),
+                                    "{label}　{name}　{}　{:.4}　{}",
                                     g.component.kind.label(),
                                     g.component.ratio,
                                     max.verdict()
@@ -572,6 +577,75 @@ mod tests {
     fn bytes(value: &impl serde::Serialize) -> Vec<u8> {
         rmp_serde::to_vec_named(value).unwrap()
     }
+
+    #[test]
+    fn 組合せ改名後も部材と固定参照の根拠は検定時の同名組合せを区別する() {
+        use sepika_core::ids::LoadCombinationId;
+        use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination};
+
+        let mut model = crate::sample::portal_frame();
+        model.load_cases.push(LoadCase {
+            origin: Default::default(),
+            id: LoadCaseId(2),
+            name: "積載".into(),
+            kind: LoadCaseKind::Live,
+            nodal: vec![],
+            member: vec![],
+        });
+        let terms = vec![(LoadCaseId(0), 1.), (LoadCaseId(2), 1.)];
+        model.combinations = [5, 9]
+            .into_iter()
+            .map(|id| LoadCombination {
+                id: LoadCombinationId(id),
+                name: "検定時長期".into(),
+                display_only: false,
+                terms: terms.clone(),
+            })
+            .collect();
+        let mut app = App::default();
+        assert!(app.load_model(model));
+        app.run_static_all();
+        assert!(app.session.select_check_detail(1));
+        app.open_member_check_evidence(ElemId(2), 0.5);
+        let reference = app
+            .ui
+            .scoped
+            .result_evidence
+            .as_ref()
+            .unwrap()
+            .reference
+            .clone()
+            .unwrap();
+        assert!(
+            app.apply_model_edit(Box::new(sepika_edit::SetCombinationTerms {
+                id: LoadCombinationId(5),
+                name: "編集後長期".into(),
+                terms,
+            }))
+        );
+
+        let check = |app: &App| {
+            let lines = app
+                .ui
+                .scoped
+                .result_evidence
+                .as_ref()
+                .unwrap()
+                .lines
+                .join("\n");
+            assert!(
+                lines.contains("詳細表示: 組合せ 検定時長期（ID 9） / 係数"),
+                "{lines}"
+            );
+            assert!(lines.contains("支配組合せ　検定時長期（ID 5）"), "{lines}");
+            assert!(!lines.contains("編集後長期"), "{lines}");
+        };
+        app.open_member_check_evidence(ElemId(2), 0.5);
+        check(&app);
+        app.open_result_evidence(&reference).unwrap();
+        check(&app);
+    }
+
     #[test]
     fn issue978_古い検定の根拠は計算時断面と条件を保持し閲覧では編集しない() {
         let mut app = calculated();

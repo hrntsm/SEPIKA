@@ -38,7 +38,6 @@ struct GravityResponse {
 type GravityKey = Vec<(LoadCaseId, u64, Option<*const StaticOnce>)>;
 
 struct DesignRun<'a> {
-    model: &'a Model,
     settings: &'a AnalysisSettings,
     wall_index: Option<&'a sepika_core::wall_expand::WallExpansionIndex>,
     prepared: Result<PreparedMemberDesign<'a>, String>,
@@ -55,7 +54,6 @@ pub fn check_frames<'a>(
 ) -> Vec<DesignCheck> {
     let (expanded, wall_index) = sepika_core::wall_expand::with_wall_index(model);
     let mut run = DesignRun {
-        model: &expanded,
         settings,
         wall_index: wall_index.as_ref(),
         prepared: PreparedMemberDesign::new(&expanded),
@@ -69,12 +67,9 @@ pub fn check_frames<'a>(
         gravity: HashMap::new(),
     };
     let mut evaluate = |source: DesignLoad, fallback: LoadTerm| {
-        let load = MemberDesignLoad::resolve(model, Ok(source), fallback);
-        let state = load.state.as_ref().ok().copied();
-        let combo = match source {
-            DesignLoad::Combination(id) => sepika_core::load_combo::combination(model, id).ok(),
-            _ => None,
-        };
+        let load = MemberDesignLoad::resolve(&expanded, Ok(source), fallback);
+        let state = load.state().ok();
+        let combo = load.combination();
         let status = if combo.is_some_and(|c| c.display_only) {
             CheckStatus::DisplayOnly
         } else {
@@ -134,11 +129,11 @@ pub fn check_floor(model: &Model) -> Result<sepika_design_jp::floor::FloorDesign
 impl DesignRun<'_> {
     fn check_members(
         &mut self,
-        load: MemberDesignLoad,
+        load: MemberDesignLoad<'_>,
         wall_case: &str,
         frame: VerifiedFrame<'_>,
     ) -> Result<ScopedReport, String> {
-        let model = self.model;
+        let model = load.model();
         let settings = self.settings;
         let wall_index = self.wall_index;
         let VerifiedFrame {
@@ -148,7 +143,7 @@ impl DesignRun<'_> {
         let case_response = |id| cases.iter().find(|(case, _)| *case == id).map(|(_, r)| *r);
         let member_forces = &selected_response.member_forces;
         let panel_moments = &selected_response.panel_moments;
-        let requirements = self.requirements.for_load(model, &load);
+        let requirements = self.requirements.for_load(&load);
         let load_error = &requirements.load_error;
         let sepika_design_jp::design_load::DesignRequirements {
             is_seismic_combo,
@@ -159,13 +154,11 @@ impl DesignRun<'_> {
             ..
         } = requirements;
         let wall_safety_settings = settings.rc_wall_safety;
-        let selected_combo_id = load.selected_combo_id;
-        let load_terms = load.terms.as_deref();
-        let gravity_terms = load_terms
-            .filter(|_| needs_gravity)
-            .map_or_else(Vec::new, |terms| {
-                sepika_design_jp::design_load::design_gravity_terms(model, terms)
-            });
+        let gravity_terms = if needs_gravity {
+            sepika_design_jp::design_load::design_gravity_terms(model, load.terms())
+        } else {
+            Vec::new()
+        };
         let gravity = needs_gravity
             .then(|| {
                 let key = gravity_terms
@@ -212,9 +205,7 @@ impl DesignRun<'_> {
             })
             .map(|g| &*g);
         let gravity_error = gravity.and_then(|g| g.forces.as_ref().err()).map(|reason| {
-            let name = selected_combo_id
-                .and_then(|id| sepika_core::load_combo::combination(model, id).ok())
-                .map_or("", |c| c.name.as_str());
+            let name = load.combination().map_or("", |c| c.name.as_str());
             format!("荷重組合せ「{name}」: {reason}")
         });
         let gravity_forces = gravity.and_then(|g| g.forces.as_deref().ok());
@@ -222,7 +213,6 @@ impl DesignRun<'_> {
         let rc_column_gravity_error = gravity_error
             .as_deref()
             .filter(|_| needs_frame_gravity && load_error.is_none());
-        let verified_member_load_terms = load_terms.filter(|_| load_error.is_none());
         let frame_options = sepika_design_jp::MemberDesignCheckOptions {
             rc_beam_qd1_face_forces: &selected_response.girder_column_face_forces,
             rc_beam_qd1_gravity_faces: gravity.map_or(&[], |g| g.beam.as_slice()),
@@ -257,17 +247,14 @@ impl DesignRun<'_> {
                     member_forces,
                     wall_index,
                     wall_case,
-                    verified_member_load_terms,
+                    Some(load.terms()),
                     wall_safety_settings,
                     wall_gravity,
                 ));
             if settings.steel_route_two {
                 let response = (|| {
-                    let terms =
-                        verified_member_load_terms.ok_or("地震荷重組合せを確認できません")?;
                     crate::steel_route_two::steel_route_two_demand(
-                        model,
-                        terms,
+                        &load,
                         member_forces,
                         gravity_forces.ok_or("長期の保存応答が不足しています")?,
                         case_response,

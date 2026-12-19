@@ -145,14 +145,31 @@ pub(super) fn decode_bundle_input(
                 return Err("検定対象の選択がありません".into());
             }
             let source = sources.into_iter().nth(detail.unwrap_or(0)).flatten();
+            // 同じIDの保存組合せは、検定後の編集で係数・名称が変わり得る。
+            let combination = if let Some((ResultInputKey::Combo(id), _)) = &source {
+                let combo = sepika_core::load_combo::combination(&model, *id)?;
+                Some(sepika_core::model::LoadCombination {
+                    id: *id,
+                    name: combo.name.clone(),
+                    terms: sepika_core::load_combo::effective_combination_terms(
+                        combo,
+                        &model.load_cases,
+                    )?,
+                    display_only: false,
+                })
+            } else {
+                None
+            };
             let short_term = if let Some(i) = detail {
-                let combo = model.combinations.get(i).ok_or("検定対象がありません")?;
-                if !matches!(&source, Some((ResultInputKey::Combo(id), _)) if id == &combo.id) {
+                let combo = combination.as_ref().ok_or("検定対象がありません")?;
+                if model.combinations.get(i).map(|c| c.id) != Some(combo.id) {
                     return Err("検定対象が一致しません".into());
                 }
-                sepika_job::member_design::DesignLoad::Combination(combo.id)
-                    .state(&model)
-                    .is_ok_and(|s| s.duration == sepika_design_jp::design_load::LoadDuration::Short)
+                sepika_design_jp::design_load::effective_design_state(
+                    &combo.terms,
+                    &model.load_cases,
+                )
+                .is_ok_and(|s| s.duration == sepika_design_jp::design_load::LoadDuration::Short)
             } else {
                 short_term
             };
@@ -162,10 +179,13 @@ pub(super) fn decode_bundle_input(
                         if !matches!(key, ResultInputKey::Static(_) | ResultInputKey::Combo(_)) {
                             return None;
                         }
-                        let (_, bytes) = bundle?.input_records.iter().find(|(k, _)| *k == key)?;
-                        (references::digest(bytes) == digest)
-                            .then(|| decode_bundle_input(&key, bytes, None, bundle, None).ok())
-                            .flatten()
+                        let bytes = bundle?.unique_input(&key).ok()?;
+                        if references::digest(bytes) != digest {
+                            return None;
+                        }
+                        let mut analysis = decode_recorded_input(&key, bytes, None).ok()?;
+                        analysis.model.combinations.extend(combination);
+                        Some(analysis)
                     })
                     .map(Box::new);
                 (key, input)
@@ -1203,7 +1223,7 @@ impl App {
                 Ok(row.source),
                 LoadTerm::Long,
             );
-            if row.state != load.state.as_ref().ok().copied() {
+            if row.state != load.state().ok() {
                 return Err("検定対象の荷重状態が一致しません".into());
             }
             if row.checks().is_some() {

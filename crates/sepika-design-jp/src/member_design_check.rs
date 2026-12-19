@@ -93,7 +93,7 @@ fn saved_girder_cut(
 #[derive(Clone, Debug, Default)]
 pub struct MemberDesignCheckOptions<'a> {
     /// 保存応答と照合した荷重状態。部分入力では未指定。
-    pub verified_state: Option<crate::design_load::DesignLoadState>,
+    pub verified_load: Option<&'a crate::design_load::MemberDesignLoad<'a>>,
     /// 検定条件（長期/短期）。
     pub term: LoadTerm,
     /// 同じ保存応答の実柱面内力。RC梁の実材端検定とS仕口パネルの短期検定に使う。
@@ -678,7 +678,7 @@ pub fn run_confirmed_static_member_design_checks(
             sepika_solver::statics::analysis::ConfirmedStaticSource::Case(_) => None,
         },
         steel_beam_span_load_terms: Some(solved.effective_terms()),
-        verified_state: None,
+        verified_load: None,
         saved_steel_beam_load_terms: None,
         steel_beam_span_source_error: None,
         ..options.clone()
@@ -785,6 +785,10 @@ fn run_member_design_checks_impl(
     route_targets: Option<&HashSet<ElemId>>,
 ) -> Result<MemberDesignCheckReport, String> {
     let model = prepared.model;
+    let verified = options.verified_load;
+    if verified.is_some_and(|load| !std::ptr::eq(load.model(), model)) {
+        return Err("荷重状態を照合したモデルが検定対象のモデルと異なります".into());
+    }
     let elem_by_id = &prepared.elem_by_id;
     let frame_adjacency = &prepared.frame_adjacency;
     let girder_bracing = &prepared.girder_bracing;
@@ -806,7 +810,9 @@ fn run_member_design_checks_impl(
     let steel_column_loads =
         StaticMemberLoads::from_terms(model, options.steel_beam_span_load_terms);
     use crate::design_load::LoadAction;
-    let action = options.verified_state.map(|s| s.action);
+    let action = verified
+        .and_then(|load| load.state().ok())
+        .map(|s| s.action);
     let short_wind_or_seismic = options.term == LoadTerm::Short
         && steel_column_loads.is_ok()
         && action.map_or_else(
@@ -899,9 +905,8 @@ fn run_member_design_checks_impl(
         .map(|terms| StaticMemberLoads::from_terms(model, Some(terms)));
     let beam_span_loads = saved_beam_loads.as_ref().unwrap_or(&steel_column_loads);
     let confirmed_responses = solved.map(ConfirmedStaticResult::member_responses);
-    let prepared_sections = options.verified_state.is_some()
-        || solved.is_some()
-        || options.steel_beam_span_source_error.is_some();
+    let prepared_sections =
+        action.is_some() || solved.is_some() || options.steel_beam_span_source_error.is_some();
     let mut column_mechanism_topology = None;
     let mut member_checks: Vec<(ElemId, f64, CheckOutcome)> = Vec::new();
     let mut lateral_bracing_references = Vec::new();
@@ -941,7 +946,13 @@ fn run_member_design_checks_impl(
                         .ok_or("保存した荷重組合せの生成入力を一意に確認できません"),
                 },
             };
-            girder_deflection::rc::RcDeflectionLoads::new(model, id, terms)
+            girder_deflection::rc::RcDeflectionLoads::new(
+                model,
+                id,
+                terms,
+                verified,
+                beam_span_loads,
+            )
         });
     let rc_column_responses = rc_column_faces::response_index(options.rc_column_face_forces);
     let rc_column_gravity = rc_column_faces::response_index(options.rc_column_gravity_face_forces);
@@ -2762,14 +2773,14 @@ fn run_member_design_checks_impl(
 }
 
 impl<'a> MemberDesignCheckOptions<'a> {
-    /// 全構成ケースの保存応答と係数を照合した検定に用いる。
-    pub fn verified(load: &'a crate::design_load::MemberDesignLoad) -> Self {
+    /// 全構成ケースの保存応答と係数を照合した検定に用いる。検定には照合時と同じモデルを渡す。
+    pub fn verified(load: &'a crate::design_load::MemberDesignLoad<'a>) -> Self {
         let terms = load.terms.as_deref();
         Self {
             term: load.term,
-            verified_state: load.state.as_ref().ok().copied(),
+            verified_load: Some(load),
             load_terms: terms,
-            rc_deflection_combination: load.selected_combo_id,
+            rc_deflection_combination: load.combination().map(|c| c.id),
             steel_beam_span_load_terms: terms,
             saved_steel_beam_load_terms: terms,
             ..Self::default()
