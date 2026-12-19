@@ -50,8 +50,8 @@ fn mass_assembly_rejects_invalid_wall_side_column_frame_before_building_behavior
     ];
     for error in errors {
         assert!(
-            matches!(error, SolveError::InvalidInput(reason) if reason.contains("部材 ID 0") && reason.contains("断面参照方向")),
-            "{kind:?}"
+            matches!(&error, SolveError::InvalidInput(reason) if reason.contains("部材 ID 0") && reason.contains("断面参照方向")),
+            "{kind:?}: {error:?}"
         );
     }
     let error = sepika_element::factory::ensure_wall_side_column_analysis(
@@ -61,7 +61,10 @@ fn mass_assembly_rejects_invalid_wall_side_column_frame_before_building_behavior
         Some(MassOption::Consistent),
     )
     .unwrap_err();
-    assert!(error.contains("部材 ID 0") && error.contains("断面参照方向"));
+    assert!(
+        error.contains("部材 ID 0") && error.contains("断面参照方向"),
+        "{error}"
+    );
 }
 
 #[test]

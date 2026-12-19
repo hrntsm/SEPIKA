@@ -794,7 +794,13 @@ pub(crate) fn wall_support_faces_mm(
     if section.width == 0.0 && section.depth == 0.0 {
         return Ok([0.; 2]);
     }
-    let face_mm = section_face(section, axis_direction(a, b)?, reference, direction)?;
+    let face_mm =
+        section_face(section, axis_direction(a, b)?, reference, direction).map_err(|reason| {
+            match support {
+                SupportMemberId::Primary(id) => format!("壁支持部材 ID {}: {reason}", id.0),
+                SupportMemberId::Secondary(id) => format!("壁支持二次部材 ID {}: {reason}", id.0),
+            }
+        })?;
     let faces_mm = offsets_mm.map(|offset| face_mm + vec3::dot(offset, direction));
     if !faces_mm.iter().all(|x| x.is_finite()) {
         return Err("壁支持材のフェース位置が非有限です".into());

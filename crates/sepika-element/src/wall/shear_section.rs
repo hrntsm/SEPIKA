@@ -88,9 +88,13 @@ impl WallSection {
             },
         };
         let index = WallSideColumnIndex::build(model);
-        let bindings = index
-            .wall_replacement_bindings(data.id)
-            .map_err(|issues| format!("壁側柱の物理分類が不正です: {issues:?}"))?;
+        let bindings = index.wall_replacement_bindings(data.id).map_err(|issues| {
+            issues
+                .iter()
+                .map(|issue| crate::factory::wall_side_column_issue_message(issue, None))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
         for binding in bindings {
             let element_index = model
                 .elements
