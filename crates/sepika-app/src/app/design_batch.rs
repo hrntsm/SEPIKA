@@ -618,9 +618,7 @@ mod tests {
         );
     }
 
-    #[test]
-    #[ignore = "組合せ数を増やしたときの集計時間と入力の保存量を計測"]
-    fn measure_batch_summary() {
+    fn portal_with_32_combinations() -> App {
         let mut app = portal();
         for i in 4..32 {
             let mut combo = app.core.model.combinations[i % 4].clone();
@@ -628,6 +626,13 @@ mod tests {
             app.core.model.combinations.push(combo);
         }
         app.run_static_all();
+        app
+    }
+
+    #[test]
+    #[ignore = "組合せ数を増やしたときの集計時間と入力の保存量を計測"]
+    fn measure_batch_summary() {
+        let app = portal_with_32_combinations();
         let b = app.current_design_results().unwrap();
         let (all, maxima) = batch_summary(&b.design_rows);
         assert_eq!(all.included, 24);
@@ -669,6 +674,88 @@ mod tests {
                 .unwrap()
                 .len()
         );
+    }
+
+    #[test]
+    #[ignore = "部材数を増やして見出しと部材・位置別の集約、項目別比較の時間を計測"]
+    fn measure_large_batch_summary() {
+        fn median(mut run: impl FnMut()) -> std::time::Duration {
+            run();
+            let mut times = [std::time::Duration::ZERO; 9];
+            for elapsed in &mut times {
+                let start = std::time::Instant::now();
+                run();
+                *elapsed = start.elapsed();
+            }
+            times.sort_unstable();
+            times[times.len() / 2]
+        }
+
+        let app = portal_with_32_combinations();
+        let original = &app.current_design_results().unwrap().design_rows;
+        let (base, _) = batch_summary(original);
+        for count in [300, 1200] {
+            let mut rows = original.clone();
+            for row in &mut rows {
+                if let CheckStatus::Checked(frame) = &mut row.status {
+                    frame.member_checks = frame
+                        .member_checks
+                        .iter()
+                        .cycle()
+                        .take(count)
+                        .cloned()
+                        .enumerate()
+                        .map(|(i, mut member)| {
+                            member.elem = ElemId(i as u32);
+                            member
+                        })
+                        .collect();
+                }
+            }
+            let overview = || {
+                let mut maxima = Vec::with_capacity(rows.len());
+                let total = Envelope::batch_overview(&rows, |max| maxima.push(max));
+                (total, maxima)
+            };
+            let ((included, overall), maxima) = overview();
+            let (details, per_row) = batch_summary(&rows);
+            assert_eq!(included, 24);
+            assert_eq!(details.positions.len(), count);
+            assert_eq!(
+                overall.governing.unwrap().component.ratio,
+                base.overall.governing.unwrap().component.ratio
+            );
+            for (a, b) in maxima
+                .iter()
+                .zip(&per_row)
+                .chain([(&overall, &details.overall)])
+            {
+                assert_eq!(a.displayed(), b.displayed());
+                assert_eq!(a.verdict(), b.verdict());
+                assert_eq!(a.governing.map(|g| g.index), b.governing.map(|g| g.index));
+            }
+            let id = ElemId(count as u32 - 1);
+            assert_eq!(
+                compare_positions(&rows, id).len(),
+                details.positions[&id].len()
+            );
+            let header = median(|| {
+                std::hint::black_box(overview());
+            });
+            let detail = median(|| {
+                std::hint::black_box(envelope(
+                    &rows,
+                    true,
+                    CheckScope::All,
+                    CheckRatioFilter::Max,
+                ));
+            });
+            let item = median(|| {
+                std::hint::black_box(compare_positions(&rows, id));
+            });
+            eprintln!("members={count} positions={} max={} header={header:?} details={detail:?} one_member={item:?}",
+                details.positions.values().map(|p| p.len()).sum::<usize>(), overall.governing.unwrap().component.ratio);
+        }
     }
 
     #[test]
