@@ -58,6 +58,22 @@ fn alpha_model(circle: bool, tip_moment_nmm: f64) -> Model {
     model
 }
 
+fn specify_oblique_joint_zones(model: &mut Model) {
+    use sepika_core::model::ZoneSource;
+    use sepika_element::frame::beam::auto_rigid_zones;
+    // フェース照査の対象となる45度接合では、自動判定できない両材の接合端に
+    // 従来の試験の剛域長（せい600 mmの半分から150 mmを控除）を両方向に指定する。
+    for i in 0..model.elements.len() {
+        let elem = &model.elements[i];
+        assert_eq!(elem.nodes[0], NodeId(0));
+        let auto = auto_rigid_zones(model, elem.id, &Default::default());
+        assert_eq!(auto.source_i, ZoneSource::RequiresManual);
+        let zone = &mut model.elements[i].rigid_zone;
+        zone.source_i = ZoneSource::Manual;
+        zone.length_i = 150.;
+    }
+}
+
 fn analyze(model: &mut Model) -> StaticOnce {
     sepika_job::prepare_model_for_analysis(model, &Default::default(), None).unwrap();
     let combo = &model.combinations[0];
@@ -1539,6 +1555,7 @@ fn 回転した大梁断面の実フェースだけを柱脚の長期せん断�
 fn 斜めの梁断面で材端フェースを特定できない場合は未算定になる() {
     let mut model = model(false, false);
     model.elements[1].local_axis.ref_vector = [0.0, 1.0, 1.0];
+    specify_oblique_joint_zones(&mut model);
     let solved = analyze(&mut model);
     assert!(check(&model, &solved).iter().any(|(_, outcome)| matches!(
         outcome, CheckOutcome::Skipped { reason } if reason.contains("接合境界を一つの断面位置で表せません")
@@ -1822,6 +1839,7 @@ fn 投影後の局所基底が丸めでずれても証明済みの共通面を�
         beam.nodes = [NodeId(0), NodeId(3)].into_iter().collect();
         beam.local_axis.ref_vector = reference;
         model.elements.push(beam);
+        specify_oblique_joint_zones(&mut model);
         let response = analyze(&mut model);
         assert_ordinary_foot(&model, &response, Ok(300.0));
     }
@@ -1841,6 +1859,7 @@ fn 高さに偏心がある梁でも証明済みの310mm面と一致する集中
         model.nodes[2].coord = [1000.0, 1000.0, 0.0];
         model.elements[1].local_axis.ref_vector = reference;
         model.elements[1].end_offsets_mm = [[0.0, 0.0, 10.0]; 2];
+        specify_oblique_joint_zones(&mut model);
         model.load_cases[0].member = vec![MemberLoad::manual(
             COLUMN,
             [0.0, 0.0, 1.0],
