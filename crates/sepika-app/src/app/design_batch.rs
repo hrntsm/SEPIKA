@@ -396,6 +396,88 @@ mod tests {
     }
 
     #[test]
+    fn recorded_design_source_keeps_original_effective_terms_after_edit() {
+        use references::{RecordedSettings, ReferenceTarget};
+        for batch in [false, true] {
+            let mut app = portal();
+            app.core.model.combinations[3].name = "正".into();
+            let combo = &mut app.core.model.combinations[1];
+            let id = combo.id;
+            combo.terms[2].1 = 0.25;
+            combo.terms.push((LoadCaseId(1), 0.75));
+            if batch {
+                app.run_static_all();
+                assert!(app.select_check_detail(1));
+            } else {
+                app.run_combination(1);
+            }
+            let reference = app
+                .recorded_target_result_reference(
+                    ResultInputKey::Design,
+                    ReferenceTarget::Member(app.core.model.elements[0].id),
+                    Default::default(),
+                )
+                .unwrap();
+            assert!(
+                app.apply_model_edit(Box::new(sepika_edit::SetCombinationTerms {
+                    id,
+                    name: "変更後".into(),
+                    terms: app.core.model.combinations[3].terms.clone(),
+                }))
+            );
+            assert!(app.current_design_results().is_none());
+            let updated = app
+                .calculation_snapshot(&ResultInputKey::Combo(id))
+                .unwrap()
+                .1;
+            assert_eq!(updated.combinations[0].terms[2], (LoadCaseId(1), -1.));
+            for input in [
+                app.recorded_calculation_input(&ResultInputKey::Design)
+                    .unwrap()
+                    .1,
+                app.recorded_result_input(&reference).unwrap(),
+            ] {
+                let RecordedSettings::Design {
+                    source: Some((ResultInputKey::Combo(source_id), Some(source))),
+                    ..
+                } = input.settings
+                else {
+                    panic!("検定時の応力生成元がありません");
+                };
+                assert_eq!(source_id, id);
+                let [original] = source.model.combinations.as_slice() else {
+                    panic!("応力生成元の組合せは1件です");
+                };
+                assert_eq!(original.id, id);
+                assert_eq!(original.terms.len(), 3);
+                assert_eq!(original.terms[2], (LoadCaseId(1), 1.));
+                assert_eq!(original.name, "正");
+            }
+        }
+    }
+
+    #[test]
+    fn recorded_design_source_rejects_replaced_analysis_input() {
+        let mut app = portal();
+        app.run_static_all();
+        assert!(app.select_check_detail(1));
+        let key = ResultInputKey::Combo(app.core.model.combinations[1].id);
+        app.core.model.sections[0].area *= 2.;
+        let other = app.result_input(&key);
+        let bundle = app.core.scoped.results.as_mut().unwrap();
+        bundle.input_records.replace(key.clone(), other.into());
+        let (_, input) = app
+            .recorded_calculation_input(&ResultInputKey::Design)
+            .unwrap();
+        assert!(matches!(
+            input.settings,
+            references::RecordedSettings::Design {
+                source: Some((source, None)), ..
+            } if source == key
+        ));
+    }
+
+    #[test]
     fn recheck_keeps_all_combinations_while_displaying_a_case() {
         let mut app = portal();
         app.run_static_all();
