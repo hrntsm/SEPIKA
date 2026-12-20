@@ -31,10 +31,12 @@ pub struct PreparationResult {
     pub sections: Vec<PrepSectionRow>,
     /// 鋼断面の幅厚比・部材ランク（断面 × 部材用途 × 材料でまとめる）。
     pub width_thickness: Vec<PrepWidthThicknessRow>,
-    /// 部材単位の剛性割増し（スラブ協力幅・壁エレメント上下大梁）。
+    /// RC柱・梁と剛性を割り増した部材の解析用断面性能。
     pub member_stiffness: Vec<PrepMemberStiffnessRow>,
     /// 剛性割増しの算定対象となった梁要素の総数。
     pub member_stiffness_candidates: usize,
+    #[serde(default)]
+    pub rc_frame_stiffness: sepika_core::model::RcFrameStiffness,
     /// 耐震壁の面内有効せん断断面積の算定方式と、壁要素ごとの開口低減後の値。
     #[serde(default)]
     pub wall_shear_area_method: sepika_core::model::WallShearAreaMethod,
@@ -361,6 +363,11 @@ pub struct PrepMemberStiffnessRow {
     pub effective_inertia: Option<f64>,
     /// 同じく軸剛性用の断面積 `[mm²]`。
     pub effective_area: Option<f64>,
+    /// 局所 y・z の変位に対応する曲げ用 I [mm⁴]、せん断有効断面積 [mm²]。
+    #[serde(default)]
+    pub flexural_inertia_mm4: Option<[f64; 2]>,
+    #[serde(default)]
+    pub shear_areas_mm2: Option<[f64; 2]>,
 }
 
 impl PrepMemberStiffnessRow {
@@ -448,6 +455,7 @@ pub fn build_preparation_result(
         width_thickness: build_prep_width_thickness(model),
         member_stiffness,
         member_stiffness_candidates,
+        rc_frame_stiffness: model.stress_cfg.rc_frame_stiffness,
         wall_shear_area_method: model.stress_cfg.wall_shear_area_method,
         wall_shear_areas_mm2,
         torsion_skipped,
@@ -841,20 +849,6 @@ fn build_prep_member_stiffness(
         .filter(|e| matches!(e.kind, ElementKind::Beam) && e.nodes.len() >= 2)
         .count();
 
-    let slab_stiffness_enabled = (!model.floor_regions.is_empty() || !model.slabs.is_empty())
-        && (model.slab_thickness > 0.0
-            || model
-                .slabs
-                .iter()
-                .any(|s| model.slab_plate_thickness(s).is_some()));
-    let has_wall_element = model
-        .elements
-        .iter()
-        .any(|e| matches!(e.kind, ElementKind::Wall) && e.nodes.len() >= 4);
-    if !(slab_stiffness_enabled || has_wall_element) {
-        return Ok((Vec::new(), candidates));
-    }
-
     let mut rows = Vec::new();
     for e in &model.elements {
         if !matches!(e.kind, ElementKind::Beam) || e.nodes.len() < 2 {
@@ -867,7 +861,11 @@ fn build_prep_member_stiffness(
             continue;
         }
         let factors = sepika_element::frame::beam::stiffness_breakdown(model, e)?;
-        if factors.slab == 1.0 && factors.wall_girder == 1.0 && factors.wall_composite.is_none() {
+        if sec.rc_frame_use().is_none()
+            && factors.slab == 1.0
+            && factors.wall_girder == 1.0
+            && factors.wall_composite.is_none()
+        {
             continue;
         }
         let beam = sepika_element::frame::beam::BeamElement::try_new(e, model)?;
@@ -890,6 +888,8 @@ fn build_prep_member_stiffness(
             section_inertia: if uses_weak_axis { sec.iz } else { sec.iy },
             effective_inertia: Some(if uses_weak_axis { beam.iy } else { beam.iz }),
             effective_area: Some(beam.a),
+            flexural_inertia_mm4: Some([beam.iz, beam.iy]),
+            shear_areas_mm2: Some([beam.as_y, beam.as_z]),
         });
     }
     Ok((rows, candidates))

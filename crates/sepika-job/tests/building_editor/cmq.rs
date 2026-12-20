@@ -713,7 +713,7 @@ fn 外周の自動判定は片側に床板が接する区間に限り開口の�
 }
 
 // 床板上面は FL に保つ。階段と一般床を両側に持つ小梁では、全長で両側の平均控除を150 mmとする。
-fn seismic_example(steel: bool) -> Model {
+pub(super) fn seismic_example(steel: bool) -> Model {
     let mut m = model_for(steel);
     let ids: Vec<_> = m
         .secondary_beam_axes()

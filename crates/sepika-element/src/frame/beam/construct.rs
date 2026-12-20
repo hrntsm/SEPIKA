@@ -5,7 +5,62 @@ use super::stiffness_factors::breakdown_with;
 use super::WallGirderMomentAxis;
 use crate::frame::section_lookup::{get_material, get_section, sec_material};
 use sepika_core::ids::NodeId;
-use sepika_core::model::{ElementKind, FrameSectionUse, Model};
+use sepika_core::model::{
+    ElementKind, FrameSectionUse, MiscWallBending, Model, PropertyBasis, RcFrameShearArea,
+};
+use sepika_core::section_shape::{strip_section_properties, SectionShape, KAPPA_RC};
+
+struct WallStrip {
+    length_mm: f64,
+    width_mm: f64,
+    arm_mm: f64,
+}
+
+impl WallStrip {
+    fn area_mm2(&self) -> f64 {
+        self.width_mm * self.length_mm
+    }
+}
+
+fn composite_inertia_mm4(i_mm4: f64, area_mm2: f64, centroid_mm: f64, walls: &[WallStrip]) -> f64 {
+    let total_mm2 = area_mm2 + walls.iter().map(WallStrip::area_mm2).sum::<f64>();
+    let center_mm = (area_mm2 * centroid_mm
+        + walls.iter().map(|w| w.area_mm2() * w.arm_mm).sum::<f64>())
+        / total_mm2;
+    i_mm4
+        + area_mm2 * (centroid_mm - center_mm).powi(2)
+        + walls
+            .iter()
+            .map(|w| {
+                sepika_core::section_shape::rectangle_inertia_mm4(w.width_mm, w.length_mm)
+                    + w.area_mm2() * (w.arm_mm - center_mm).powi(2)
+            })
+            .sum::<f64>()
+}
+
+fn composite_shear_area_mm2(depth_mm: f64, width_mm: f64, walls: &[WallStrip]) -> Option<f64> {
+    let mut strips = Vec::new();
+    for positive in [false, true] {
+        let side = || walls.iter().filter(|w| (w.arm_mm > 0.) == positive);
+        let mut ends: Vec<_> = side().map(|w| w.length_mm).collect();
+        ends.sort_by(f64::total_cmp);
+        ends.dedup();
+        let mut from_mm = 0.;
+        for end_mm in ends {
+            let thickness_mm = side()
+                .filter(|w| w.length_mm >= end_mm)
+                .map(|w| w.width_mm)
+                .sum();
+            strips.push([end_mm - from_mm, thickness_mm]);
+            from_mm = end_mm;
+        }
+        if !positive {
+            strips.reverse();
+            strips.push([depth_mm, width_mm]);
+        }
+    }
+    Some(strip_section_properties(&strips)?.shear_area)
+}
 
 pub(crate) enum BeamPropertyError {
     WallSupport(String),
@@ -149,6 +204,22 @@ impl BeamElement {
         }
 
         let is_concrete_member = mat.fc.is_some();
+        let rect = matches!(
+            sec.shape,
+            Some(SectionShape::RcBeamRect { .. } | SectionShape::RcColumnRect { .. })
+        ) && data.kind == ElementKind::Beam;
+        let settings = model.stress_cfg.rc_frame_stiffness;
+        let shear_from_shape = [sec.property_basis.as_z, sec.property_basis.as_y]
+            .map(|basis| rect && basis == PropertyBasis::Shape);
+        if settings.shear == RcFrameShearArea::BareRectangle {
+            let bare_mm2 = sec.area / 1.5 * wall_girder_factor;
+            if shear_from_shape[0] {
+                as_y = bare_mm2;
+            }
+            if shear_from_shape[1] {
+                as_z = bare_mm2;
+            }
+        }
         let misc_walls = if is_concrete_member {
             crate::wall::misc_wall::collect_misc_walls(model)
         } else {
@@ -171,28 +242,11 @@ impl BeamElement {
             let same_pair = |a: [NodeId; 2], b: (NodeId, NodeId)| -> bool {
                 (a[0] == b.0 && a[1] == b.1) || (a[0] == b.1 && a[1] == b.0)
             };
-            let compose =
-                |i0: f64, ac: f64, centroid_mm: f64, contrib: &[(f64, f64, f64)]| -> f64 {
-                    let sum_aw: f64 = contrib.iter().map(|c| c.0).sum();
-                    if sum_aw <= 0.0 {
-                        return i0;
-                    }
-                    let sum_aw_e: f64 = contrib.iter().map(|c| c.0 * c.1).sum();
-                    let g = (ac * centroid_mm + sum_aw_e) / (ac + sum_aw);
-                    let mut i_new = i0 + ac * (centroid_mm - g).powi(2);
-                    for &(aw, e, self_i) in contrib {
-                        i_new += self_i + aw * (e - g).powi(2);
-                    }
-                    i_new
-                };
-
+            let mut by_plane: [Vec<WallStrip>; 2] = Default::default();
+            let [i_mm, j_mm] = data.end_offsets_mm;
+            let offset_mm = std::array::from_fn(|k| (i_mm[k] + j_mm[k]) * 0.5);
+            let dimensions = [[sec.depth, sec.width], [sec.width, sec.depth]];
             if is_vertical_member {
-                let d_col = sec.depth.max(sec.width);
-                let ac = a_stiff;
-                let mut contrib_y: Vec<(f64, f64, f64)> = Vec::new();
-                let mut contrib_z: Vec<(f64, f64, f64)> = Vec::new();
-                let mut a_add = 0.0;
-
                 for wall in &misc_walls {
                     let (Some(bottom), Some(top)) = (wall.bottom_pair, wall.top_pair) else {
                         continue;
@@ -202,48 +256,31 @@ impl BeamElement {
                         if !same_pair([n0, n1], pair) {
                             continue;
                         }
-                        let lww = (wall.wing_length(s) - d_col / 2.0).clamp(0.0, wall.lw);
-                        if lww <= 0.0 {
+                        let raw_mm = wall.wing_length(s);
+                        if raw_mm <= 0. {
+                            continue;
+                        }
+                        let direction = wall.bottom_dir.map(|x| if s == 0 { x } else { -x });
+                        let projection =
+                            [1, 2].map(|k| sepika_core::geom::vec3::dot(axis.rot[k], direction));
+                        let plane = usize::from(projection[1].abs() > projection[0].abs());
+                        let depth_mm = dimensions[plane][0];
+                        let face_mm =
+                            depth_mm / 2. + sepika_core::geom::vec3::dot(offset_mm, direction);
+                        let length_mm = (raw_mm - face_mm).clamp(0., wall.lw);
+                        if length_mm <= 0. {
                             continue;
                         }
                         require_wall_support(wall.plate.0, "袖壁", FrameSectionUse::Column)?;
-                        let e_wall = wall.bottom_dir;
-                        let dot_ey_signed = axis.rot[1][0] * e_wall[0]
-                            + axis.rot[1][1] * e_wall[1]
-                            + axis.rot[1][2] * e_wall[2];
-                        let dot_ez_signed = axis.rot[2][0] * e_wall[0]
-                            + axis.rot[2][1] * e_wall[1]
-                            + axis.rot[2][2] * e_wall[2];
-                        let dot_ey = dot_ey_signed.abs();
-                        let dot_ez = dot_ez_signed.abs();
-
-                        let aw = wall.t * lww;
-                        let sign_s = if s == 0 { 1.0 } else { -1.0 };
-                        let arm = d_col / 2.0 + lww / 2.0;
-                        let self_i = sepika_core::section_shape::rectangle_inertia_mm4(wall.t, lww);
-                        a_add += aw;
-                        if dot_ey >= dot_ez {
-                            contrib_y.push((aw, sign_s * arm * dot_ey_signed, self_i));
-                        } else {
-                            contrib_z.push((aw, sign_s * arm * dot_ez_signed, self_i));
-                        }
+                        by_plane[plane].push(WallStrip {
+                            length_mm,
+                            width_mm: wall.t,
+                            arm_mm: projection[plane] * (depth_mm + length_mm) / 2.,
+                        });
                     }
                 }
-
-                if !contrib_y.is_empty() {
-                    iz = compose(iz, ac, 0.0, &contrib_y);
-                    as_y += contrib_y.iter().map(|c| c.0).sum::<f64>() / 1.2;
-                }
-                if !contrib_z.is_empty() {
-                    iy = compose(iy, ac, 0.0, &contrib_z);
-                    as_z += contrib_z.iter().map(|c| c.0).sum::<f64>() / 1.2;
-                }
-                a_stiff += a_add;
             } else if is_horizontal {
                 let d_beam = sec.depth;
-                let mut contrib: Vec<(f64, f64, f64)> = Vec::new();
-                let mut a_add = 0.0;
-
                 for wall in &misc_walls {
                     let on = |pair: Option<[NodeId; 2]>| -> bool {
                         pair.is_some_and(|p| same_pair([n0, n1], (p[0], p[1])))
@@ -255,32 +292,64 @@ impl BeamElement {
                     } else {
                         (false, 0.0, 0.0)
                     };
-                    if !matched {
+                    if !matched || hw_raw <= 0. {
                         continue;
                     }
-                    let hw = (hw_raw - d_beam / 2.0).clamp(0.0, wall.h);
+                    let hw = (hw_raw - sign * offset_mm[2] - d_beam / 2.0).clamp(0.0, wall.h);
                     if hw <= 0.0 {
                         continue;
                     }
                     require_wall_support(wall.plate.0, "腰壁・垂れ壁", FrameSectionUse::Girder)?;
-                    let aw = wall.t * hw;
-                    let e_i = sign * (d_beam / 2.0 + hw / 2.0);
-                    let self_i = sepika_core::section_shape::rectangle_inertia_mm4(wall.t, hw);
-                    a_add += aw;
-                    contrib.push((aw, e_i, self_i));
+                    by_plane[0].push(WallStrip {
+                        length_mm: hw,
+                        width_mm: wall.t,
+                        arm_mm: sign * (d_beam + hw) / 2.,
+                    });
                 }
-
-                if !contrib.is_empty() {
-                    let (area_mm2, centroid_mm) = factors
-                        .wall_composite
-                        .filter(|bending| bending.axis == WallGirderMomentAxis::SectionY)
-                        .map_or((a_stiff, 0.0), |bending| {
-                            (bending.area_mm2, bending.centroid_mm)
+            }
+            for (plane, (inertia, shear_area)) in [(&mut iz, &mut as_y), (&mut iy, &mut as_z)]
+                .into_iter()
+                .enumerate()
+            {
+                let strips = &by_plane[plane];
+                if strips.is_empty() {
+                    continue;
+                }
+                let [depth_mm, width_mm] = dimensions[plane];
+                let added_mm2 = strips.iter().map(WallStrip::area_mm2).sum::<f64>();
+                let bending = factors.wall_composite.filter(|b| {
+                    matches!(
+                        (plane, b.axis),
+                        (0, WallGirderMomentAxis::SectionY) | (1, WallGirderMomentAxis::SectionZ)
+                    )
+                });
+                if rect && settings.bending == MiscWallBending::OriginalDepth {
+                    *inertia += added_mm2 * depth_mm.powi(2) / 12.;
+                } else {
+                    let (area_mm2, centroid_mm) = bending
+                        .map_or((sec.area * wall_girder_factor, 0.), |b| {
+                            (b.area_mm2, b.centroid_mm)
                         });
-                    iz = compose(iz, area_mm2, centroid_mm, &contrib);
-                    as_y += contrib.iter().map(|c| c.0).sum::<f64>() / 1.2;
+                    *inertia = composite_inertia_mm4(*inertia, area_mm2, centroid_mm, strips);
                 }
-                a_stiff += a_add;
+                if shear_from_shape[plane] {
+                    if settings.shear == RcFrameShearArea::StrainEnergy {
+                        let composite_mm2 = composite_shear_area_mm2(depth_mm, width_mm, strips)
+                            .ok_or_else(|| {
+                                format!(
+                                    "部材 ID {} の雑壁付き断面のせん断有効断面積を算定できません",
+                                    data.id.0
+                                )
+                            })?;
+                        *shear_area = composite_mm2
+                            + (wall_girder_factor - 1.) * depth_mm * width_mm / KAPPA_RC;
+                    }
+                } else {
+                    *shear_area += added_mm2 / KAPPA_RC;
+                }
+                if !is_vertical_member || !settings.exclude_wings_from_column_area {
+                    a_stiff += added_mm2;
+                }
             }
         }
 
@@ -317,5 +386,27 @@ impl BeamElement {
             local_stiffness_cache: std::sync::OnceLock::new(),
         };
         Ok(beam)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 片側と両側の雑壁でせん断有効断面積の増減が逆転する() {
+        let strip = |length_mm: f64, sign: f64| WallStrip {
+            length_mm,
+            width_mm: 150.,
+            arm_mm: sign * (750. + length_mm) / 2.,
+        };
+        let shear = |walls: &[WallStrip]| composite_shear_area_mm2(750., 350., walls).unwrap();
+        assert!((shear(&[]) - 218_750.).abs() < 1e-6);
+        assert!((shear(&[strip(1250., -1.)]) - 314_200.683_668).abs() < 1e-6);
+        for sign in [-1., 1.] {
+            let both = [strip(450., -sign), strip(500., sign)];
+            assert!((shear(&both) - 368_258.242_712).abs() < 1e-6);
+        }
+        assert!(composite_shear_area_mm2(0., 350., &[]).is_none());
     }
 }

@@ -427,13 +427,7 @@ pub(super) fn check_frame(mut input: Model) {
         }
         for (axis, result) in [&x, &y].into_iter().enumerate() {
             let [u, v] = ends(&result.member_forces, e);
-            // 柱の断面算定詳細は2通りの3本が地震時応力割増後の表示。
-            let factor = match (axis, i) {
-                (0, 1) => 1.53,
-                (0, 14) => 1.14,
-                (0, 4) => 1.28,
-                _ => 1.,
-            };
+            let factor = column_design_factor(axis, i);
             let frame = [
                 u[0] / 1e3,
                 u[5 - axis] / 1e6,
@@ -597,4 +591,181 @@ fn gravity_with_frame_properties(
         }
     }
     forces
+}
+
+#[test]
+fn rc架構の床と雑壁を残して断面性能と層間変形角と地震時応力を照合する() {
+    let mut m = super::cmq::seismic_example(false);
+    let prepare = |m: &mut Model| {
+        let settings = AnalysisSettings::default();
+        let report = prepare_model_for_analysis(m, &settings, None).unwrap();
+        let t = sepika_solver::statics::analysis::approximate_period_s(m);
+        build_preparation_result(m, &settings, &report.panels, Ok(t), (0, 0)).unwrap()
+    };
+    assert_eq!(m.slabs.len(), 27);
+    assert_eq!(m.secondary_beam_axes().len(), 18);
+    let prep = prepare(&mut m);
+    let row = |i, j| {
+        prep.member_stiffness
+            .iter()
+            .find(|r| r.elem == member_at(&m, i, j).id)
+            .unwrap()
+    };
+    let beam = row(20, 21);
+    assert_eq!(beam.effective_area, Some(450_000.));
+    assert!((beam.effective_inertia.unwrap() - 158_398_437_500.).abs() < 0.01);
+    assert!((beam.shear_areas_mm2.unwrap()[0] - 314_200.683_668).abs() < 1e-6);
+    assert!((row(13, 14).shear_areas_mm2.unwrap()[0] - 368_258.242_712).abs() < 1e-6);
+    let column = row(9, 22);
+    assert!((column.shear_areas_mm2.unwrap()[1] - 289_066.418_450).abs() < 1e-6);
+    assert!((column.shear_areas_mm2.unwrap()[0] - 300_000.).abs() < 1e-6);
+    m.stress_cfg.rc_frame_stiffness.bending = MiscWallBending::OriginalDepth;
+    let bending_only = prepare(&mut m);
+    let side_id = member_at(&m, 10, 23).id;
+    let side = bending_only
+        .member_stiffness
+        .iter()
+        .find(|r| r.elem == side_id)
+        .unwrap();
+    assert_eq!(side.effective_area, Some(427_500.));
+    m.stress_cfg
+        .rc_frame_stiffness
+        .exclude_wings_from_column_area = true;
+    let axial = prepare(&mut m);
+    let bare = axial
+        .member_stiffness
+        .iter()
+        .find(|r| r.elem == side_id)
+        .unwrap();
+    assert_eq!(bare.effective_area, Some(360_000.));
+    assert_eq!(bare.flexural_inertia_mm4, side.flexural_inertia_mm4);
+    assert_eq!(bare.shear_areas_mm2, side.shear_areas_mm2);
+    assert_eq!(
+        axial
+            .member_stiffness
+            .iter()
+            .find(|r| r.elem == beam.elem)
+            .unwrap()
+            .effective_area,
+        beam.effective_area
+    );
+    let selected = bending_only
+        .member_stiffness
+        .iter()
+        .find(|r| r.elem == beam.elem)
+        .unwrap();
+    assert_eq!(selected.shear_areas_mm2, beam.shear_areas_mm2);
+    assert_eq!(selected.effective_inertia, Some(33_398_437_500.));
+    m.stress_cfg.rc_frame_stiffness.shear = RcFrameShearArea::BareRectangle;
+    m.stress_cfg.wall_shear_area_method = WallShearAreaMethod::RectangularPlate;
+    let prep = prepare(&mut m);
+    assert_eq!(m.wall_plates.len(), 24);
+    assert_eq!(prep.rc_frame_stiffness, m.stress_cfg.rc_frame_stiffness);
+    let row = |i, j| {
+        prep.member_stiffness
+            .iter()
+            .find(|r| r.elem == member_at(&m, i, j).id)
+            .unwrap()
+    };
+    for (i, j, expected, _) in BEAMS {
+        if is_wall_girder(i, j) {
+            continue;
+        }
+        let r = row(i, j);
+        let actual = r.flexural_inertia_mm4.unwrap()[0];
+        assert!(
+            (actual - expected).abs() <= 50_000.,
+            "{i}-{j} {actual} {expected}"
+        );
+    }
+    assert_eq!(row(20, 21).shear_areas_mm2, Some([175_000.; 2]));
+    for (i, x, y) in COLUMNS {
+        let r = row(i, i + 13);
+        assert_eq!(r.shear_areas_mm2, Some([240_000.; 2]));
+        for (a, b) in r.flexural_inertia_mm4.unwrap().into_iter().zip([x, y]) {
+            assert!((a - b).abs() <= 50_000., "{i} {a} {b}");
+        }
+    }
+
+    check_seismic_with_walls(&m);
+}
+
+fn check_seismic_with_walls(m: &Model) {
+    let mut expanded = sepika_core::wall_expand::with_wall_elements(m).into_owned();
+    for (axis, reference) in [[5137., 5272.], [1674., 2028.]].into_iter().enumerate() {
+        let id = LoadCaseId(expanded.load_cases.len() as u32);
+        expanded.load_cases.push(LoadCase {
+            id,
+            name: format!("地震力照合{axis}"),
+            nodal: [(12, 461_420.), (25, 643_490.)]
+                .map(|(node, force_n)| {
+                    let mut forces = [0.; 6];
+                    forces[axis] = force_n;
+                    NodalLoad::manual(NodeId(node), forces)
+                })
+                .to_vec(),
+            member: vec![],
+            origin: Default::default(),
+            kind: Default::default(),
+        });
+        let result = linear_static_once(&expanded, id).unwrap();
+        for (k, (h_mm, den)) in [(4000., reference[0]), (3800., reference[1])]
+            .into_iter()
+            .enumerate()
+        {
+            let drift_mm = (0..12)
+                .map(|n| {
+                    let i = 13 * k + n;
+                    (result.disp[i + 13][axis] - result.disp[i][axis]).abs()
+                })
+                .fold(0., f64::max);
+            eprintln!("照合 {axis} {k} {}", h_mm / drift_mm);
+            assert!((drift_mm * den / h_mm - 1.).abs() < 0.005);
+        }
+        let mut compared = 0;
+        let mut compare = |i: u32, j: u32, component: &str, actual: f64, reference: f64| {
+            // C2–D2 の耐震壁上下梁に接続する架構では、上下梁の I・As の差が残る。
+            let limit = match (axis, i, j, component) {
+                (0, 17, 20, "Mj") => 2.5,
+                (0, 4, 17, "N") | (0, 17, 30, "N") => 1.,
+                _ => 0.5 + 0.02 * reference,
+            };
+            let diff = (actual.abs() - reference).abs();
+            assert!(
+                diff <= limit,
+                "方向{axis} {i}–{j} {component} 計算値{actual} 比較元{reference} 差{diff}"
+            );
+            compared += 1;
+        };
+        for (i, j, _, _, _, [mi, mj, q]) in BEAM_CHECKS {
+            if usize::from(j == i + 1) != axis {
+                continue;
+            }
+            let [u, v] = ends(&result.member_forces, member_at(&expanded, i, j));
+            compare(i, j, "Mi", u[5] / 1e6, mi);
+            compare(i, j, "Mj", v[5] / 1e6, mj);
+            compare(i, j, "Q", u[1] / 1e3, q);
+        }
+        for (i, _, _, expected) in COLUMN_CHECKS {
+            let j = i + 13;
+            let [u, v] = ends(&result.member_forces, member_at(&expanded, i, j));
+            let [n, mi, mj, q] = expected[axis];
+            let factor = column_design_factor(axis, i);
+            compare(i, j, "N", factor * u[0] / 1e3, n);
+            compare(i, j, "Mi", factor * u[5 - axis] / 1e6, mi);
+            compare(i, j, "Mj", factor * v[5 - axis] / 1e6, mj);
+            compare(i, j, "Q", factor * u[1 + axis] / 1e3, q);
+        }
+        assert_eq!(compared, 168);
+    }
+}
+
+fn column_design_factor(axis: usize, i: u32) -> f64 {
+    // 柱の断面算定詳細は2通りの3本が地震時応力割増後の表示。
+    match (axis, i) {
+        (0, 1) => 1.53,
+        (0, 14) => 1.14,
+        (0, 4) => 1.28,
+        _ => 1.,
+    }
 }

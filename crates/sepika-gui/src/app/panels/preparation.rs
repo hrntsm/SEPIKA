@@ -181,7 +181,34 @@ impl App {
                 );
 
                 ui.add_space(6.0);
-                use sepika_app::model::WallShearAreaMethod;
+                use sepika_app::model::{MiscWallBending, RcFrameShearArea, WallShearAreaMethod};
+                let current = self.session.state().model.stress_cfg.rc_frame_stiffness;
+                let mut settings = current;
+                ui.label("RC矩形柱・梁の雑壁による曲げ剛性増大");
+                egui::ComboBox::from_id_salt("misc_wall_bending")
+                    .selected_text(settings.bending.label())
+                    .show_ui(ui, |ui| {
+                        for value in [MiscWallBending::Composite, MiscWallBending::OriginalDepth] {
+                            ui.selectable_value(&mut settings.bending, value, value.label());
+                        }
+                    });
+                ui.label("RC矩形柱・梁のせん断有効断面積");
+                egui::ComboBox::from_id_salt("rc_frame_shear")
+                    .selected_text(settings.shear.label())
+                    .show_ui(ui, |ui| {
+                        for value in [RcFrameShearArea::StrainEnergy, RcFrameShearArea::BareRectangle] {
+                            ui.selectable_value(&mut settings.shear, value, value.label());
+                        }
+                    });
+                ui.checkbox(&mut settings.exclude_wings_from_column_area, "RC柱の軸剛性から袖壁を除く")
+                    .on_hover_text("柱の軸力が小さくなる場合があります。曲げ・せん断と梁の軸剛性には影響しません。");
+                if settings != current {
+                    self.apply_model_edit(Box::new(sepika_app::edit::SetRcFrameStiffness { settings }));
+                }
+                if settings != Default::default() {
+                    ui.colored_label(crate::theme::UI_MUTED, "略算では部材の負担応力が小さくなる場合があります。");
+                }
+                ui.add_space(6.0);
                 let current = self.session.state().model.stress_cfg.wall_shear_area_method;
                 let mut method = current;
                 ui.label("耐震壁の面内有効せん断断面積");

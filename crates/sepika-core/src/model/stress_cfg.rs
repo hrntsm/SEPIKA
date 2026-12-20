@@ -2,6 +2,59 @@
 //!
 //! - [`StressAnalysisCfg`] — 長期応力解析の計算条件（令82条）。
 
+/// RC矩形柱・梁の雑壁による面内曲げ剛性の算定方式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MiscWallBending {
+    #[default]
+    Composite,
+    OriginalDepth,
+}
+
+impl MiscWallBending {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Composite => "合成断面の図心回り",
+            Self::OriginalDepth => "原断面と同じせいの等面積矩形",
+        }
+    }
+}
+
+/// RC矩形柱・梁の弾性せん断剛性に用いる面積の算定方式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RcFrameShearArea {
+    #[default]
+    StrainEnergy,
+    BareRectangle,
+}
+
+impl RcFrameShearArea {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::StrainEnergy => "雑壁込みのひずみエネルギー法",
+            Self::BareRectangle => "原断面のみ（κ＝1.5）",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RcFrameStiffness {
+    pub bending: MiscWallBending,
+    pub shear: RcFrameShearArea,
+    /// RC柱の軸剛性に限り袖壁を除く。既定は算入。
+    #[serde(default)]
+    pub exclude_wings_from_column_area: bool,
+}
+
+impl RcFrameStiffness {
+    pub fn column_area_label(self) -> &'static str {
+        if self.exclude_wings_from_column_area {
+            "袖壁を除く"
+        } else {
+            "袖壁を含む"
+        }
+    }
+}
+
 /// 建物共通の耐震壁の面内有効せん断断面積の算定方式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WallShearAreaMethod {
@@ -75,6 +128,8 @@ pub struct RcBrittleSelection {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StressAnalysisCfg {
+    #[serde(default)]
+    pub rc_frame_stiffness: RcFrameStiffness,
     /// X正・X負・Y正・Y負の順。空の方向ではRC梁・柱の脆性破壊を自動判定しない。
     #[serde(default)]
     pub rc_brittle: Box<[RcBrittleSelection; 4]>,
@@ -107,6 +162,7 @@ fn default_rigid_zone_consider_walls() -> bool {
 impl Default for StressAnalysisCfg {
     fn default() -> Self {
         StressAnalysisCfg {
+            rc_frame_stiffness: Default::default(),
             rc_brittle: Default::default(),
             rc_wall_shear_method: RcWallShearMethod::default(),
             wall_shear_area_method: WallShearAreaMethod::default(),

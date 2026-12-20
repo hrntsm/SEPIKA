@@ -416,7 +416,8 @@ fn wall_girder_and_misc_wall_strips_share_the_same_neutral_axis() {
         assert!((beam.iz - 369_547_641_690.682).abs() < 1e-3);
         assert_eq!(beam.iy, bare.iy);
         assert_eq!(beam.a - bare.a, 115_000.0);
-        assert!((beam.as_y - bare.as_y - 95_833.333_333_333_34).abs() < 1e-8);
+        // 400×700 と 100×1150 の断面で解8.14式を積分した値から矩形単独分を引く。
+        assert!((beam.as_y - bare.as_y + 7_812.791_785).abs() < 1e-6);
         assert_eq!(beam.as_z, bare.as_z);
         assert_eq!(beam.mass_properties, bare.mass_properties);
     }
