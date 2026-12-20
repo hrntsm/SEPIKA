@@ -37,6 +37,22 @@ impl EditCommand for SetMemberRigidZone {
     }
 }
 
+pub struct SetRcFrameStiffness {
+    pub settings: sepika_core::model::RcFrameStiffness,
+}
+
+impl EditCommand for SetRcFrameStiffness {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        Box::new(Self {
+            settings: std::mem::replace(&mut model.stress_cfg.rc_frame_stiffness, self.settings),
+        })
+    }
+
+    fn label(&self) -> &str {
+        "RC柱梁の曲げ・せん断剛性の算定方式変更"
+    }
+}
+
 pub struct SetWallShearAreaMethod {
     pub method: sepika_core::model::WallShearAreaMethod,
 }

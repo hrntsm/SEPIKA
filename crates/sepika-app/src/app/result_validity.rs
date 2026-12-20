@@ -1528,6 +1528,13 @@ mod tests {
             |a| a.core.analysis_cfg.z = 0.8,
             |a| a.core.analysis_cfg.push_steps += 1,
             |a| {
+                a.core
+                    .model
+                    .stress_cfg
+                    .rc_frame_stiffness
+                    .exclude_wings_from_column_area = true
+            },
+            |a| {
                 a.core.model.stress_cfg.wall_shear_area_method =
                     sepika_core::model::WallShearAreaMethod::RectangularPlate
             },

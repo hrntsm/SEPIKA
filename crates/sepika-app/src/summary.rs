@@ -1167,6 +1167,12 @@ pub fn build_preparation_csv(app: &App) -> String {
         }
     }
 
+    out.push_str(&format!(
+        "\n[RC矩形柱・梁の剛性]\n雑壁の曲げ,{}\nせん断有効断面積,{}\nRC柱の軸剛性,{}\n",
+        p.rc_frame_stiffness.bending.label(),
+        p.rc_frame_stiffness.shear.label(),
+        p.rc_frame_stiffness.column_area_label()
+    ));
     if !p.wall_shear_areas_mm2.is_empty() {
         out.push_str("\n[耐震壁の面内有効せん断断面積]\n壁要素ID,算定方式,開口低減後As[mm2]\n");
         for (elem, area_mm2) in &p.wall_shear_areas_mm2 {
@@ -1184,11 +1190,11 @@ pub fn build_preparation_csv(app: &App) -> String {
             p.member_stiffness_candidates
         ));
         out.push_str(
-            "部材ID,種別,断面,材料,スラブ単独増大率,壁上下梁の軸倍率,曲げ軸,壁梁一体断面,元A[mm2],元I[mm4],実効A[mm2],実効I[mm4],総増大率\n",
+            "部材ID,種別,断面,材料,スラブ単独増大率,壁上下梁の軸倍率,曲げ軸,壁梁一体断面,元A[mm2],元I[mm4],実効A[mm2],実効I[mm4],総増大率,局所y変位I[mm4],局所z変位I[mm4],局所y変位As[mm2],局所z変位As[mm2]\n",
         );
         for r in &p.member_stiffness {
             out.push_str(&format!(
-                "{},{},{},{},{:.4},{:.1},{},{},{:.1},{:.4e},{},{},{}\n",
+                "{},{},{},{},{:.4},{:.1},{},{},{:.1},{:.4e},{},{},{},{},{},{},{}\n",
                 r.elem.0,
                 member_kind_label(r.kind),
                 r.section_name,
@@ -1207,6 +1213,18 @@ pub fn build_preparation_csv(app: &App) -> String {
                     .unwrap_or_else(|| "未算定".into()),
                 r.inertia_ratio()
                     .map(|v| format!("{v:.4}"))
+                    .unwrap_or_default(),
+                r.flexural_inertia_mm4
+                    .map(|v| v[0].to_string())
+                    .unwrap_or_default(),
+                r.flexural_inertia_mm4
+                    .map(|v| v[1].to_string())
+                    .unwrap_or_default(),
+                r.shear_areas_mm2
+                    .map(|v| v[0].to_string())
+                    .unwrap_or_default(),
+                r.shear_areas_mm2
+                    .map(|v| v[1].to_string())
                     .unwrap_or_default(),
             ));
         }

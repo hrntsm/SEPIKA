@@ -852,6 +852,15 @@ fn width_thickness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
 
 /// 部材単位の剛性割増し。
 fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
+    ui.label(format!(
+        "RC矩形柱・梁 ／ 雑壁の曲げ {} ／ せん断 {}",
+        prep.rc_frame_stiffness.bending.label(),
+        prep.rc_frame_stiffness.shear.label()
+    ));
+    ui.label(format!(
+        "RC柱の軸剛性 ／ {}",
+        prep.rc_frame_stiffness.column_area_label()
+    ));
     if !prep.wall_shear_areas_mm2.is_empty() {
         ui.label(format!(
             "耐震壁の面内有効せん断断面積 ／ {}",
@@ -901,6 +910,10 @@ fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
             Col::num("元 I [cm⁴]"),
             Col::num("実効 I [cm⁴]"),
             Col::num("総増大率"),
+            Col::num("y変位 I [cm⁴]"),
+            Col::num("z変位 I [cm⁴]"),
+            Col::num("y変位 As [cm²]"),
+            Col::num("z変位 As [cm²]"),
         ],
         rows.len(),
         |row| {
@@ -949,6 +962,15 @@ fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
                     ui.colored_label(crate::theme::UI_MUTED, "—");
                 }
             });
+            for (values, scale) in [(r.flexural_inertia_mm4, 1e-4), (r.shear_areas_mm2, 1e-2)] {
+                for k in 0..2 {
+                    row.col(|ui| {
+                        ui.label(
+                            values.map_or_else(|| "—".into(), |v| format!("{:.2}", v[k] * scale)),
+                        );
+                    });
+                }
+            }
         },
     );
     ui.add_space(4.0);
@@ -956,7 +978,7 @@ fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
         crate::theme::UI_MUTED,
         "「スラブ単独」は 矩形RC大梁のスラブ取付き指定による強軸曲げの倍率です。\
          「実効 I」は表示した曲げ軸について解析に用いる値です。\
-         壁上下梁の一体断面では、壁面内の曲げ軸を表示します。",
+         壁上下梁の一体断面では、壁面内の曲げ軸を表示します。y・z変位は部材の局所方向です。",
     );
 }
 

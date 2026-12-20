@@ -1743,3 +1743,39 @@ fn select_holding_points(app: &mut sepika_app::app::App) {
         }
     }
 }
+
+#[test]
+fn rc柱梁の剛性方式を編集すると再計算が必要になり取消と再実行で準備結果に反映する() {
+    use sepika_core::model::{MiscWallBending, RcFrameShearArea, RcFrameStiffness};
+    let mut app = unperforated_wall_bay_app();
+    app.run_preparation();
+    app.core.scoped.staleness.mark_fresh();
+    let settings = RcFrameStiffness {
+        bending: MiscWallBending::OriginalDepth,
+        shear: RcFrameShearArea::BareRectangle,
+        exclude_wings_from_column_area: true,
+    };
+    assert!(app.apply_model_edit(Box::new(sepika_app::edit::SetRcFrameStiffness { settings })));
+    assert!(app.core.scoped.staleness.preparation_stale);
+    assert!(app.core.scoped.staleness.results_stale);
+    app.undo_action();
+    assert_eq!(
+        app.core.model.stress_cfg.rc_frame_stiffness,
+        RcFrameStiffness::default()
+    );
+    app.redo_action();
+    app.run_preparation();
+    assert_eq!(
+        app.core
+            .scoped
+            .preparation
+            .as_ref()
+            .unwrap()
+            .rc_frame_stiffness,
+        settings
+    );
+    let csv = sepika_app::summary::build_preparation_csv(&app);
+    assert!(csv.contains("RC柱の軸剛性,袖壁を除く"));
+    assert!(csv.contains("雑壁の曲げ,原断面と同じせいの等面積矩形"));
+    assert!(csv.contains("せん断有効断面積,原断面のみ（κ＝1.5）"));
+}
