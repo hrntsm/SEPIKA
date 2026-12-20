@@ -2,8 +2,77 @@
 
 use super::*;
 use crate::simple_beam::static_reactions;
+use sepika_core::model::{MemberLoadKind, WallWeightTotals};
 use std::collections::HashSet;
 use std::ops::Add;
+
+#[derive(Clone)]
+struct WallMass {
+    source: String,
+    band: WallWeightTotals,
+    center_xy_mm: [f64; 2],
+    horizontal_inertia_t_mm2: [f64; 3],
+}
+
+fn add_secondary_wall_mass(
+    model: &Model,
+    levels_mm: &[f64],
+    rows: &mut [Vec<WallMass>],
+) -> Result<(), String> {
+    let axes = model.secondary_beam_axes();
+    for w in model
+        .secondary_line_weights
+        .iter()
+        .filter(|w| w.full_height_wall)
+    {
+        let source = format!("小梁 {} の階高全体の壁「{}」", w.member.0, w.name);
+        let axis = axes
+            .iter()
+            .find(|ax| ax.member == w.member)
+            .ok_or_else(|| format!("{source}: 材軸が未設定です"))?;
+        let i = levels_mm
+            .iter()
+            .position(|z| {
+                [axis.a, axis.b]
+                    .iter()
+                    .all(|p| (p[2] - z).abs() <= DIAPHRAGM_LEVEL_TOL_MM)
+            })
+            .ok_or_else(|| format!("{source}: 支持点を同じ階の SL に揃えてください"))?;
+        if i + 1 >= rows.len() {
+            return Err(format!("{source}: 直上階がありません"));
+        }
+        let MemberLoadKind::Distributed { a, b, .. } = w.distributed(axis.len)? else {
+            unreachable!()
+        };
+        let half_n = w.weight_n_per_mm * (b - a) * 0.5;
+        if half_n == 0. {
+            continue;
+        }
+        let [dx, dy] = [0, 1].map(|k| (axis.b[k] - axis.a[k]) / axis.len);
+        let center_xy_mm = [
+            axis.a[0] + dx * (a + b) * 0.5,
+            axis.a[1] + dy * (a + b) * 0.5,
+        ];
+        let inertia =
+            sepika_core::units::to_internal::weight_n_to_mass(half_n) * (b - a).powi(2) / 12.;
+        if !inertia.is_finite() || !center_xy_mm.iter().all(|v| v.is_finite()) {
+            return Err(format!("{source}: 重心・慣性が非有限です"));
+        }
+        let mass = WallMass {
+            source,
+            band: WallWeightTotals {
+                design_n: half_n,
+                physical_n: half_n,
+                matrix_n: 0.,
+            },
+            center_xy_mm,
+            horizontal_inertia_t_mm2: [inertia * dy * dy, inertia * dx * dx, inertia * dx * dy],
+        };
+        rows[i].push(mass.clone());
+        rows[i + 1].push(mass);
+    }
+    Ok(())
+}
 
 /// 生成結果。[`Model`] へ適用するのは呼び出し側（EditCommand 経由）。
 #[derive(Clone, Debug, PartialEq)]
@@ -247,7 +316,7 @@ fn generate_stories_impl(
         };
 
     let mut secondary_only = model.clone();
-    secondary_only.wall_plates.clear();
+    secondary_only.clear_story_weight_walls();
     let wall_weights = if mode == SelfWeightMode::GravityCasesOnly {
         Vec::new()
     } else {
@@ -262,11 +331,28 @@ fn generate_stories_impl(
     };
     let mut wall_bands = vec![Vec::new(); story_levels.len()];
     for w in &wall_weights {
-        for (rows, band) in wall_bands.iter_mut().zip(w.story_bands(&story_levels)?) {
+        for (rows, band) in wall_bands.iter_mut().zip(w.floor_bands(&model.stories)?) {
             rows.push(band);
         }
     }
 
+    let mut masses: Vec<Vec<WallMass>> = wall_bands
+        .iter()
+        .map(|bands| {
+            bands
+                .iter()
+                .map(|w| WallMass {
+                    source: format!("壁版 {}", w.plate.0),
+                    band: w.band,
+                    center_xy_mm: w.center_xy_mm,
+                    horizontal_inertia_t_mm2: w.horizontal_inertia_t_mm2,
+                })
+                .collect()
+        })
+        .collect();
+    if mode != SelfWeightMode::GravityCasesOnly {
+        add_secondary_wall_mass(model, &story_levels, &mut masses)?;
+    }
     let self_weight_items = if mode == SelfWeightMode::GravityCasesOnly {
         Vec::new()
     } else {
@@ -422,7 +508,7 @@ fn generate_stories_impl(
         }
     }
 
-    if mode == SelfWeightMode::SyncedGravityCases && !wall_weights.is_empty() {
+    if mode == SelfWeightMode::SyncedGravityCases && masses.iter().any(|rows| !rows.is_empty()) {
         let mut tagged = 0.0;
         for lc in model
             .load_cases
@@ -448,7 +534,7 @@ fn generate_stories_impl(
                 tagged += (a + b) * -m.dir[2];
             }
         }
-        let expected: f64 = wall_weights.iter().map(|w| w.totals.design_n).sum();
+        let expected: f64 = masses.iter().flatten().map(|w| w.band.design_n).sum();
         if (tagged - expected).abs() > 1e-6 * expected.max(1.0) {
             return Err(format!(
                 "壁版 {:?}: 同期DLの壁自重記録が未生成または古いです（同期{} N、総量{} N）",
@@ -545,7 +631,7 @@ fn generate_stories_impl(
     rep_restraint_base.set_fixed(Dof::Ry);
 
     for (si, &elev) in story_levels.iter().enumerate() {
-        let wall = &wall_bands[si];
+        let wall = &masses[si];
         let wall_design: f64 = wall.iter().map(|w| w.band.design_n).sum();
         let wall_physical: f64 = wall.iter().map(|w| w.band.physical_n).sum();
         let story_id = StoryId(si as u32);
@@ -655,8 +741,8 @@ fn generate_stories_impl(
                 MassMethod::LumpedOnly => w.band.physical_n > 0.0,
             }) {
                 return Err(format!(
-                    "壁版 {}: 階 {} の物理質量を代表節点へ配置できません（床面スレーブ節点なし）",
-                    w.plate.0, name
+                    "{}: 階 {} の物理質量を代表節点へ配置できません（床面スレーブ節点なし）",
+                    w.source, name
                 ));
             }
             if let Some(damper) = load_cfg.dampers.iter().find(|d| {
@@ -816,7 +902,7 @@ fn generate_stories_impl(
                             } else {
                                 0.0
                             };
-                            ratio * w.inertia_t_mm2
+                            ratio * (w.horizontal_inertia_t_mm2[0] + w.horizontal_inertia_t_mm2[1])
                                 + sepika_core::units::to_internal::weight_n_to_mass(net)
                                     * ((w.center_xy_mm[0] - gx).powi(2)
                                         + (w.center_xy_mm[1] - gy).powi(2))
@@ -884,7 +970,7 @@ fn generate_stories_impl(
         }
 
         stories.push(Story {
-            wall_weights: wall.clone(),
+            wall_weights: std::mem::take(&mut wall_bands[si]),
             id: story_id,
             name,
             elevation: prev.elevation,

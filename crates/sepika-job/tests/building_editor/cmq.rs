@@ -296,6 +296,24 @@ fn model_for(s: bool) -> Model {
         w.dl_support = Some(WallDlSupport::HeightMidpoint);
     }
     input_loads(&mut m, s);
+    let cfg = m.load_cfg.get_or_insert_with(Default::default);
+    cfg.ground_elevation_mm = Some(if s { 100. } else { 500. });
+    if s {
+        cfg.finish_area_weight = m
+            .elements
+            .iter()
+            .filter(|e| {
+                e.section.is_some_and(|id| {
+                    m.sections[id.index()].frame_use == Some(FrameSectionUse::Column)
+                })
+            })
+            .map(|e| (e.id, 0.0008))
+            .collect();
+    } else {
+        for st in &mut m.stories[1..] {
+            st.column_finish_area_weight = 0.0004;
+        }
+    }
     m
 }
 fn input_loads(m: &mut Model, s: bool) {
@@ -312,8 +330,9 @@ fn input_loads(m: &mut Model, s: bool) {
     let mut extra = vec![];
     for sm in m.beams() {
         let ([x, y, z], [xx, yy, _]) = m.secondary_member_end_points(sm).unwrap();
-        let mut push = |name: &str, start_mm: f64, end_mm, weight_n_per_mm| {
+        let mut push = |name: &str, full_height_wall, start_mm: f64, end_mm, weight_n_per_mm| {
             extra.push(SecondaryLineWeight {
+                full_height_wall,
                 member: sm.id,
                 name: name.into(),
                 start_mm,
@@ -324,13 +343,19 @@ fn input_loads(m: &mut Model, s: bool) {
         if s {
             if x == 6300. && xx == 9200. && y == 2450. {
                 if z == 9475. {
-                    push("パラペット", 0., None, 2.);
+                    push("パラペット", false, 0., None, 2.);
                 } else {
-                    push("小梁上の壁", 0., None, 0.8 * if z == 0. { 3.1 } else { 3. });
+                    push(
+                        "小梁上の壁",
+                        true,
+                        0.,
+                        None,
+                        0.8 * if z == 0. { 3.1 } else { 3. },
+                    );
                 }
             }
             if z == 0. && x == 11100. && xx == x {
-                push("小梁上の壁", 0., None, 0.8 * 3.1);
+                push("小梁上の壁", true, 0., None, 0.8 * 3.1);
             }
             if x == 0. && xx == 0. {
                 push(
@@ -339,6 +364,7 @@ fn input_loads(m: &mut Model, s: bool) {
                     } else {
                         "手すり"
                     },
+                    false,
                     0.,
                     None,
                     if z == 9475. { 2. } else { 0.5 },
@@ -347,10 +373,10 @@ fn input_loads(m: &mut Model, s: bool) {
         } else if z != 7975. {
             let w = 4.4 * if z == 0. { 4. } else { 3.8 };
             if (y == 9800. || y == 12300.) && yy == y {
-                push("小梁上の壁", 0., None, w);
+                push("小梁上の壁", true, 0., None, w);
             }
             if x == 11500. && xx == x {
-                push("小梁上の壁", 1000., Some(2500.), w);
+                push("小梁上の壁", true, 1000., Some(2500.), w);
             }
         }
     }
@@ -684,4 +710,88 @@ fn 外周の自動判定は片側に床板が接する区間に限り開口の�
     assert!(cantilevers
         .iter()
         .all(|p| p.span == [0., 1.] && p.extent_mm == 125.));
+}
+
+// 床板上面は FL に保つ。階段と一般床を両側に持つ小梁では、全長で両側の平均控除を150 mmとする。
+fn seismic_example(steel: bool) -> Model {
+    let mut m = model_for(steel);
+    let ids: Vec<_> = m
+        .secondary_beam_axes()
+        .into_iter()
+        .filter_map(|ax| {
+            if steel && ax.a[2] == 0. {
+                Some((ax.member, 150.))
+            } else if !steel && ax.a == [10000., 9800., 4150.] {
+                Some((ax.member, 45.))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(ids.len(), if steel { 3 } else { 1 });
+    for sm in m
+        .floor_regions
+        .iter_mut()
+        .flat_map(|f| &mut f.secondary_beams)
+        .chain(&mut m.unassigned_beams)
+    {
+        if let Some((_, dz)) = ids.iter().find(|(id, _)| *id == sm.id) {
+            for end in &mut sm.end_offsets_mm {
+                end[2] -= dz;
+            }
+        }
+    }
+    if steel {
+        for e in &mut m.elements {
+            if e.nodes.iter().all(|n| m.nodes[n.index()].coord[2] == 0.) {
+                e.end_offsets_mm = [[0., 0., -150.]; 2];
+            }
+        }
+    }
+    m
+}
+
+#[test]
+fn 階別の地震用重量と設計地震力() {
+    for steel in [false, true] {
+        let mut m = seismic_example(steel);
+        let settings = AnalysisSettings::default();
+        assert!(m
+            .stories
+            .iter()
+            .all(|s| s.seismic_weight.is_none() && s.weight_override.is_none()));
+        let r = prepare_model_for_analysis(&mut m, &settings, None).unwrap();
+        let t = sepika_solver::statics::analysis::approximate_period_s(&m);
+        let p = build_preparation_result(&m, &settings, &r.panels, Ok(t), (0, 0)).unwrap();
+        let seismic = p.seismic.expect("標準地震力を自動算定できる");
+        // 重量表の Wi [kN]・Ai・Ci と骨組 XML の水平力 Pi [kN]、その上階からの累積 Qi [kN]。
+        let expected: &[[f64; 5]] = if steel {
+            &[
+                [407., 1., 0.2, 53.39, 246.23],
+                [405., 1.170, 0.234, 73.63, 192.84],
+                [419., 1.422, 0.284, 119.21, 119.21],
+            ]
+        } else {
+            &[
+                [2849., 1., 0.2, 461.42, 1104.91],
+                [2676., 1.202, 0.240, 643.49, 643.49],
+            ]
+        };
+        assert_eq!(p.summary.height_mm, if steel { 9500. } else { 7800. });
+        assert!((seismic.t - if steel { 0.285 } else { 0.156 }).abs() < 1e-10);
+        assert_eq!(seismic.rows.len(), expected.len());
+        let base_kn = m.stories[0].seismic_weight.unwrap() / 1000.;
+        assert!((base_kn - if steel { 771. } else { 1518. }).abs() < if steel { 0.6 } else { 3. });
+        assert!(
+            (p.summary.total_seismic_weight / 1000. - if steel { 1231. } else { 5525. }).abs()
+                < if steel { 4.5 } else { 3. }
+        );
+        for (row, &[wi, ai, ci, pi, qi]) in seismic.rows.iter().zip(expected) {
+            assert!((row.weight / 1000. - wi).abs() < 3., "{row:?}");
+            assert!((row.ai - ai).abs() < 0.001, "{row:?}");
+            assert!((row.ci - ci).abs() < 0.0005, "{row:?}");
+            assert!((row.pi / 1000. - pi).abs() < 0.5, "{row:?}");
+            assert!((row.qi / 1000. - qi).abs() < 1., "{row:?}");
+        }
+    }
 }

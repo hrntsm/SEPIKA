@@ -150,6 +150,19 @@ pub fn load_cfg_panel(ui: &mut egui::Ui, app: &mut App) {
         .clone()
         .unwrap_or_default();
 
+    let mut updated = cfg.clone();
+    ui.horizontal(|ui| {
+        let mut enabled = updated.ground_elevation_mm.is_some();
+        if ui.checkbox(&mut enabled, "地盤面 GL の標高を指定 [mm]").on_hover_text("地下階のない建物で指定できます。未指定時は最下構造節点、地下階がある場合は地下深さから求めます。").changed() {
+            updated.ground_elevation_mm = enabled.then(|| app.session.state().model.base_elevation());
+        }
+        if let Some(z) = &mut updated.ground_elevation_mm {
+            ui.add(egui::DragValue::new(z).speed(1.0));
+        }
+    });
+    if updated != cfg {
+        commit(app, updated);
+    }
     if !app.ui.scoped.load_cfg_draft.steel_factor_active {
         app.ui.scoped.load_cfg_draft.steel_factor = cfg.steel_weight_factor;
     }

@@ -448,6 +448,7 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
                         ui.label(format!("小梁 {} {}", sm.id.0, sm.name));
                         if ui.button("追加").clicked() {
                             weights.push(sepika_app::model::SecondaryLineWeight {
+                full_height_wall: false,
                                 member: sm.id,
                                 name: String::new(),
                                 start_mm: 0.,
@@ -462,6 +463,8 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
                         }
                         ui.horizontal_wrapped(|ui| {
                             ui.add(egui::TextEdit::singleline(&mut w.name).desired_width(90.));
+                            ui.checkbox(&mut w.full_height_wall, "階高全体の壁")
+                                .on_hover_text("長期はこの小梁に全量、地震用重量と物理質量は直上階と半分ずつ。線重量は壁全高分を入力します。");
                             ui.label("始点 mm");
                             ui.add(
                                 egui::DragValue::new(&mut w.start_mm).range(0.0..=f64::INFINITY),

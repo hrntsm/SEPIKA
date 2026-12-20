@@ -306,6 +306,25 @@ fn section_geometry(sec: &Section) -> Result<SectionGeometry, String> {
     SectionGeometry::of(shape)
 }
 
+/// 大梁の指定端の実材軸から断面下面までの鉛直距離 [mm]。端番号は i=0、j=1。
+pub fn girder_bottom_distance_mm(
+    model: &Model,
+    beam: &ElementData,
+    end: usize,
+) -> Result<f64, String> {
+    let node = beam.nodes.get(end).ok_or("大梁の端番号が不正です")?;
+    let section = model
+        .member_section_at_node(beam, *node)
+        .ok_or("大梁の端断面が未設定です")?;
+    let [a, b] = model.member_axis_coords(beam)?;
+    section_face(
+        section,
+        axis_direction(a, b)?,
+        beam.local_axis.ref_vector,
+        [0., 0., -1.],
+    )
+}
+
 fn section_face(
     sec: &Section,
     axis: [f64; 3],

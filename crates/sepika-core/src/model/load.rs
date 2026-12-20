@@ -506,6 +506,9 @@ pub enum KBraceWeightRule {
 /// 仕上げ荷重・耐火被覆・ダンパー自重・K型ブレース配分に対応する簡易版）。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LoadCfg {
+    /// 地下階のない建物の地盤面標高 [mm]。未指定時は最下構造節点。
+    #[serde(default)]
+    pub ground_elevation_mm: Option<f64>,
     /// 鉄骨重量割増率 α（デフォルト 1.0）。コンクリート材（`fc` あり）には適用しない。
     /// 0 以下が入力された場合は 1.0 として扱う（本実装の規則）。
     pub steel_weight_factor: f64,
@@ -530,6 +533,7 @@ pub struct LoadCfg {
 impl Default for LoadCfg {
     fn default() -> Self {
         Self {
+            ground_elevation_mm: None,
             steel_weight_factor: 1.0,
             extra_line_weight: Vec::new(),
             finish_area_weight: Vec::new(),

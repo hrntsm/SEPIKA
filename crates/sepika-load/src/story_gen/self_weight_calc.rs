@@ -101,17 +101,9 @@ pub(crate) enum SelfWeightItem {
 ///   重量×A×L。付加線重量・仕上げを含む）と物理質量相当（質量行列と同じ総断面・
 ///   節点間長で物理密度×g を算定し、鉄骨重量割増を掛けて付加重量を足したもの）を
 ///   別々に持つ。
-///   §1.8: 自重算定長 L は、Concrete 材料で `mat.fc` のある RC の Girder 用途は
-///   柱面間距離（非正の控除後長さはエラー）、鉛直材（柱）は
-///   床上面から床上面まで（＝節点間距離。フェイス控除しない）、鋼材（S 梁・柱）は
-///   節点間距離（RC 大梁は柱面間距離、
-///   RC 柱は床上面から床上面、S 梁・柱は節点間距離）。
-///   矩形RC大梁は、支持する囲まれた床板との実重複を設計重量から控除する。
-///   §柱の長さ: コンクリート柱（2 節点の鉛直 Beam）で下端へ別の柱
-///   （同じく 2 節点の鉛直 Beam）が接続しない場合、下端節点に取り付く
-///   非鉛直 Beam の最大せい [mm] に相当する重量を
-///   追加自重として下端節点だけへ加算する（通常自重は上下へ 1/2 ずつ。柱以外・S 柱・
-///   下階柱ありは 0。ブレースは柱とみなさない）。総重量は `w·(L+Dmax)` で保存する。
+///   鉛直柱の設計長さは上下の SL に一致する場合は FL 間、それ以外は実材軸長。
+///   最下部の RC 柱は基礎梁下面までの追加重量を下端だけに載せる。
+///   RC 大梁は柱面間で床板との実重複を控除する。
 ///   ギャップ対応: 鋼材のみ `load_cfg.effective_steel_factor()`（鉄骨重量割増率）を
 ///   設計重量と物理質量の両方の躯体分に乗じ（物理質量では増分も物理密度ベース）、
 ///   階共通耐火被覆・`load_cfg.extra_line_weight`（例外的な付加線重量 [N/mm]）・
@@ -202,7 +194,26 @@ pub(crate) fn enumerate_self_weight(
                     len
                 };
 
-                let mut max_depth = 0.0;
+                let floor_limits_mm = if is_column {
+                    let fl_at = |z: f64| {
+                        model
+                            .stories
+                            .iter()
+                            .find(|s| {
+                                s.sl_mm()
+                                    .is_some_and(|sl| (sl - z).abs() <= DIAPHRAGM_LEVEL_TOL_MM)
+                            })
+                            .and_then(Story::fl_mm)
+                    };
+                    fl_at(ci[2].min(cj[2]))
+                        .zip(fl_at(ci[2].max(cj[2])))
+                        .filter(|(lo, hi)| lo < hi)
+                } else {
+                    None
+                };
+                let design_length_mm = floor_limits_mm.map_or(eff_len, |(lo, hi)| hi - lo);
+                let mut max_depth_mm: f64 = 0.0;
+                let mut base_extension_mm: f64 = 0.0;
                 if is_column && is_concrete {
                     let bottom_local = if ci[2] <= cj[2] { 0 } else { 1 };
                     let bottom_id = elem.nodes[bottom_local];
@@ -231,32 +242,42 @@ pub(crate) fn enumerate_self_weight(
                             }
                     });
                     if !has_column_below {
-                        max_depth = adj_at_bottom
-                            .iter()
-                            .filter_map(|&idx| {
-                                let e2 = &model.elements[idx];
-                                if !e2.kind.is_weight_frame()
-                                    || e2.nodes.len() != 2
-                                    || e2.id == elem.id
-                                {
-                                    return None;
-                                }
-                                let s = model.element_section(e2)?;
-                                if s.frame_use != Some(sepika_core::model::FrameSectionUse::Girder)
-                                {
-                                    return None;
-                                }
-                                let (a, b) = (
-                                    model.nodes[e2.nodes[0].index()].coord,
-                                    model.nodes[e2.nodes[1].index()].coord,
-                                );
-                                if is_vertical_pair(a, b) {
-                                    None
+                        for &idx in adj_at_bottom {
+                            let beam = &model.elements[idx];
+                            if !beam.kind.is_weight_frame()
+                                || beam.nodes.len() != 2
+                                || beam.id == elem.id
+                                || !model.is_girder(beam.id)
+                            {
+                                continue;
+                            }
+                            let [a, b] = [beam.nodes[0], beam.nodes[1]]
+                                .map(|n| model.nodes[n.index()].coord);
+                            if is_vertical_pair(a, b) {
+                                continue;
+                            }
+                            let sec =
+                                model
+                                    .member_section_at_node(beam, bottom_id)
+                                    .ok_or_else(|| {
+                                        format!("柱脚大梁 {} の端部断面が未設定です", beam.id.0)
+                                    })?;
+                            max_depth_mm = max_depth_mm.max(sec.depth);
+                            let extension_mm = if let Some((fl_mm, _)) = floor_limits_mm {
+                                let end = usize::from(beam.nodes[1] == bottom_id);
+                                let below_axis_mm = if sec.shape.is_some() {
+                                    sepika_core::face_distance::girder_bottom_distance_mm(
+                                        model, beam, end,
+                                    )?
                                 } else {
-                                    Some(s.depth)
-                                }
-                            })
-                            .fold(0.0_f64, f64::max);
+                                    sec.depth / 2.
+                                };
+                                fl_mm - bottom_z - beam.end_offsets_mm[end][2] + below_axis_mm
+                            } else {
+                                sec.depth
+                            };
+                            base_extension_mm = base_extension_mm.max(extension_mm);
+                        }
                     }
                 }
 
@@ -327,7 +348,7 @@ pub(crate) fn enumerate_self_weight(
                     weight.body_weight_n - weight.slab_overlap_weight_n
                         + extras_per_length * eff_len
                 } else {
-                    design_per_length * eff_len
+                    design_per_length * design_length_mm
                 };
                 let matrix_mass_per_length = analysis_mass_per_length(model, elem)?;
                 let matrix_mass_equiv =
@@ -340,8 +361,8 @@ pub(crate) fn enumerate_self_weight(
                     sepika_core::units::to_internal::mass_to_weight_n(factored_mass_per_length)
                         + extras_per_length;
 
-                let extra_bottom_load = design_per_length * max_depth;
-                let extra_bottom_mass_equiv = physical_per_length * max_depth;
+                let extra_bottom_load = design_per_length * base_extension_mm;
+                let extra_bottom_mass_equiv = physical_per_length * max_depth_mm;
                 items.push(SelfWeightItem::Line {
                     elem_idx,
                     load,

@@ -1369,6 +1369,25 @@ fn test_steel_height_ratio_uses_layer_heights_and_defaults_to_zero() {
 }
 
 #[test]
+fn 指定した地盤面から最下層の鉄骨部分を算入する() {
+    let mut model = make_story_ratio_model(&[StoryStructure::S, StoryStructure::Rc]);
+    model
+        .load_cfg
+        .get_or_insert_with(Default::default)
+        .ground_elevation_mm = Some(-500.);
+    assert_eq!(building_height_mm(&model), 2500.);
+    assert_eq!(steel_height_ratio(&model), 0.6);
+    assert_eq!(approximate_period_s(&model), 0.065);
+    model.load_cfg.as_mut().unwrap().ground_elevation_mm = Some(500.);
+    assert_eq!(steel_height_ratio(&model), 1. / 3.);
+    model.load_cfg.as_mut().unwrap().ground_elevation_mm = Some(1000.);
+    assert!(validate_basement_ground(&model).is_err());
+    model.load_cfg.as_mut().unwrap().ground_elevation_mm = Some(0.);
+    model.stories[1].level_kind = StoryLevelKind::Basement { depth_mm: 300. };
+    assert!(validate_basement_ground(&model).is_err());
+}
+
+#[test]
 fn test_ground_elevation_from_basement_and_fallback() {
     let story = |id: u32, z: f64, kind: StoryLevelKind| Story {
         level_kind: kind,

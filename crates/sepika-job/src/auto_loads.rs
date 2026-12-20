@@ -150,11 +150,16 @@ pub fn compute_gravity_auto_load_cases(model: &Model) -> Result<AutoLoadComputeR
         sepika_load::wall_plate_load::dl_ratios(model, plate).map_err(JobError::InvalidInput)?;
     }
     let mut full = compute_gravity_auto_load_cases_impl(model)?;
-    if model.wall_plates.is_empty() {
+    if model.wall_plates.is_empty()
+        && !model
+            .secondary_line_weights
+            .iter()
+            .any(|w| w.full_height_wall)
+    {
         return Ok(full);
     }
     let mut without = model.clone();
-    without.wall_plates.clear();
+    without.clear_story_weight_walls();
     let baseline = compute_gravity_auto_load_cases_impl(&without)?;
     let dead = full
         .cases
