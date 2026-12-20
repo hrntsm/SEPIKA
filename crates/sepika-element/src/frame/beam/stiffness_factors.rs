@@ -65,7 +65,10 @@ pub fn rc_girder_gross_inertia(
     let confirmed_flange = |strips: Vec<RcBeamSlabStrip>| {
         if let Some(first) = strips.first() {
             for strip in &strips {
-                if strip.opposing_girder.is_none() {
+                if !matches!(
+                    strip.opposing_beam,
+                    Some(sepika_core::model::SupportMemberId::Primary(_))
+                ) {
                     return Err(format!(
                         "床板 {}: 対向大梁の幅を確認できません",
                         strip.slab.0
@@ -108,7 +111,7 @@ pub struct RcBeamSlabStrip {
     pub physical_width_mm: f64,
     flange_width_mm: f64,
     pub thickness_mm: f64,
-    pub opposing_girder: Option<sepika_core::ids::ElemId>,
+    pub opposing_beam: Option<sepika_core::model::SupportMemberId>,
 }
 
 #[derive(Debug)]
@@ -338,44 +341,45 @@ fn rc_beam_slab_strips_in(
         }
 
         let mut far_width_mm = b_mm;
-        let mut opposing_girder = None;
+        let mut opposing_beam = None;
         for edge in &floor.support_boundary {
-            let SupportMemberId::Primary(eid) = edge.support else {
+            if edge.support == support {
+                continue;
+            }
+            let Some((a, z)) = model.support_member_axis(edge.support) else {
                 continue;
             };
-            let Some(e) = model.element(eid) else {
-                continue;
-            };
-            if e.kind != sepika_core::model::ElementKind::Beam
-                || e.nodes.len() != 2
-                || eid == data.id
+            if [a, z]
+                .iter()
+                .any(|&p| (signed_dist(p) * sign - distance).abs() > tol)
             {
                 continue;
             }
-            let a = model
-                .node(e.nodes[0])
-                .ok_or("対向梁の節点がありません")?
-                .coord;
-            let z = model
-                .node(e.nodes[1])
-                .ok_or("対向梁の節点がありません")?
-                .coord;
-            if (signed_dist(a) * sign - distance).abs() <= 1.0
-                && (signed_dist(z) * sign - distance).abs() <= 1.0
-            {
-                far_width_mm = model
-                    .element_section(e)
-                    .ok_or("対向梁の断面がありません")?
-                    .width;
-                // 割当領域の境界は節点軸で定まるため、面内偏心がある梁の実側面をこの幅では確認できない。
-                if e.end_offsets_mm
-                    .iter()
-                    .all(|&[x, y, _]| x == 0.0 && y == 0.0)
-                {
-                    opposing_girder = Some(eid);
+            let section = match edge.support {
+                SupportMemberId::Primary(id) => {
+                    let Some(e) = model.element(id) else { continue };
+                    if e.kind != ElementKind::Beam
+                        || e.nodes.len() != 2
+                        || e.end_offsets_mm.iter().any(|&[x, y, _]| x != 0. || y != 0.)
+                    {
+                        continue;
+                    }
+                    model.element_section(e)
                 }
-                break;
+                SupportMemberId::Secondary(id) => {
+                    let Some(sm) = model.secondary_member(id) else {
+                        continue;
+                    };
+                    if sm.kind != sepika_core::model::SecondaryMemberKind::Beam {
+                        continue;
+                    }
+                    sm.section.and_then(|id| model.section(id))
+                }
+            };
+            if opposing_beam.replace(edge.support).is_some() {
+                return Err(format!("床板 {}: 対向梁が重複しています", id.0));
             }
+            far_width_mm = section.ok_or("対向梁の断面がありません")?.width;
         }
         if !far_width_mm.is_finite() || far_width_mm <= 0.0 {
             return Err(format!("床板 {}: 対向梁幅が不正です", id.0));
@@ -393,7 +397,7 @@ fn rc_beam_slab_strips_in(
             physical_width_mm: (distance - b_mm / 2.0).max(0.0),
             flange_width_mm: ba_mm,
             thickness_mm: floor.thickness_mm,
-            opposing_girder,
+            opposing_beam,
         });
     }
     for region in no_plate_regions {
@@ -613,7 +617,7 @@ mod averaged_thickness_safety_tests {
             physical_width_mm: 1200.0,
             flange_width_mm: 440.0,
             thickness_mm: t,
-            opposing_girder: None,
+            opposing_beam: None,
         };
         let side = average_slab_side(vec![
             strip(1, [0.25, 1.0], 175.0),
@@ -652,7 +656,7 @@ mod averaged_thickness_safety_tests {
                     physical_width_mm: 1200.0,
                     flange_width_mm: 440.0,
                     thickness_mm: if i == 0 { first_thickness_mm } else { 600.0 },
-                    opposing_girder: None,
+                    opposing_beam: None,
                 })
                 .collect();
             let side = average_slab_side(strips).unwrap().unwrap();

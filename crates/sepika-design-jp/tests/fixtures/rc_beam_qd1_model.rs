@@ -18,7 +18,8 @@ pub fn model() -> Model {
         unreachable!();
     };
     rebar.main_dia = RebarSize::Standard(StandardRebar::D19);
-    rebar.cover = 30.5;
+    // 1段目を縁から50 mmとし、柱面間4 mのせん断力を照合する。
+    rebar.cover = 29.0;
     model.sections[0] = section;
     model
 }

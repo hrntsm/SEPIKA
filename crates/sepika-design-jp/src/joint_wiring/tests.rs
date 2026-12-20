@@ -55,9 +55,13 @@ fn wall_model_sized(l: f64, h: f64, thickness: f64, wall_attr: Option<WallAttr>)
         thickness: Some(thickness),
         shape: Some(SectionShape::RcWall {
             thickness,
-            pwh_ratio: Some(0.006),
-            pwv_ratio: Some(0.006),
-            ps: 0.006,
+            bars: {
+                use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                WallBars::both(WallBar::single(
+                    StandardRebar::D10,
+                    71.33 / (thickness * 0.006),
+                ))
+            },
         }),
         material: Some(MaterialId(0)),
         rebar_material: Some(MaterialId(1)),
@@ -367,8 +371,8 @@ fn continuous_wall_uses_each_panel_reinforcement_and_normalizes_reversed_span() 
     let mut model = continuous_wall_model(&[6000.0, 3000.0]);
     let mut section = model.sections[0].clone();
     section.id = SectionId(3);
-    if let Some(SectionShape::RcWall { pwh_ratio, .. }) = &mut section.shape {
-        *pwh_ratio = Some(0.004);
+    if let Some(SectionShape::RcWall { thickness, bars }) = &mut section.shape {
+        bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.004));
     }
     model.sections.push(section);
     model.elements[5].section = Some(SectionId(3));
@@ -438,8 +442,8 @@ fn continuous_wall_damage_control_requires_q1_applicability_in_every_span() {
         .all(|r| matches!(r, CheckOutcome::Skipped { .. })));
     let mut section = model.sections[0].clone();
     section.id = SectionId(3);
-    if let Some(SectionShape::RcWall { pwv_ratio, .. }) = &mut section.shape {
-        *pwv_ratio = Some(0.002);
+    if let Some(SectionShape::RcWall { thickness, bars }) = &mut section.shape {
+        bars.vertical.pitch_mm = bars.vertical.dia.area_mm2() / (*thickness * (0.002));
     }
     model.sections.push(section);
     model.elements[5].section = Some(SectionId(3));
@@ -879,9 +883,8 @@ fn wall_with_columns_model() -> Model {
         })
         .collect();
     model.materials[0].fc = Some(17.0);
-    if let Some(SectionShape::RcWall { ps, pwh_ratio, .. }) = &mut model.sections[0].shape {
-        *ps = 0.002;
-        *pwh_ratio = Some(0.015);
+    if let Some(SectionShape::RcWall { thickness, bars }) = &mut model.sections[0].shape {
+        bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.015));
     }
     model
 }
@@ -1315,6 +1318,7 @@ mod ds_joint {
             unreachable!()
         };
         rebar.main_dia = d22;
+        rebar.cover = 38.;
         rebar.top = vec![4];
         rebar.bottom = vec![3];
         model
@@ -2355,7 +2359,7 @@ fn wall_vertical_material_does_not_control_horizontal_allowable_shear_or_beta() 
 }
 
 #[test]
-fn horizontal_ratio_is_explicit_and_missing_or_inconsistent_input_is_skipped() {
+fn invalid_bar_spacing_prevents_the_reference_skeleton_but_small_ratios_are_checked() {
     for ratio in [
         None,
         Some(-0.01),
@@ -2364,8 +2368,9 @@ fn horizontal_ratio_is_explicit_and_missing_or_inconsistent_input_is_skipped() {
         Some(f64::INFINITY),
     ] {
         let mut model = wall_with_columns_model();
-        if let Some(SectionShape::RcWall { pwh_ratio, .. }) = &mut model.sections[0].shape {
-            *pwh_ratio = ratio;
+        if let Some(SectionShape::RcWall { thickness, bars }) = &mut model.sections[0].shape {
+            bars.horizontal.pitch_mm =
+                bars.horizontal.dia.area_mm2() / (*thickness * (ratio.unwrap_or_default()));
         }
         let checks = all_wall_outcomes(&model);
         let short = &checks.iter().find(|(_, l, _)| l == "耐震壁(RC)").unwrap().2;
@@ -2383,9 +2388,16 @@ fn horizontal_ratio_is_explicit_and_missing_or_inconsistent_input_is_skipped() {
             &long.iter().find(|(_, l, _)| l == "耐震壁(RC)").unwrap().2,
             CheckOutcome::Checked(_)
         ));
-        assert!(
-            matches!(&checks.iter().find(|(_,l,_)| l == "耐震壁(RC)せん断非線形").unwrap().2,CheckOutcome::Skipped {reason} if reason.contains("横筋比"))
-        );
+        let skeleton = &checks
+            .iter()
+            .find(|(_, l, _)| l == "耐震壁(RC)せん断非線形")
+            .unwrap()
+            .2;
+        if ratio == Some(0.001) {
+            assert!(matches!(skeleton, CheckOutcome::Checked(_)), "{skeleton:?}");
+        } else {
+            assert!(matches!(skeleton,CheckOutcome::Skipped {reason} if reason.contains("横筋比")));
+        }
     }
 }
 
@@ -2685,8 +2697,8 @@ fn changing_vertical_ratio_and_strength_keeps_horizontal_skeleton_unchanged() {
     vertical.fy = Some(295.0);
     model.materials.push(vertical);
     model.sections[0].rebar_material = Some(MaterialId(2));
-    if let Some(SectionShape::RcWall { ps, .. }) = &mut model.sections[0].shape {
-        *ps = 0.006;
+    if let Some(SectionShape::RcWall { thickness, bars }) = &mut model.sections[0].shape {
+        bars.vertical.pitch_mm = bars.vertical.dia.area_mm2() / (*thickness * (0.006));
     }
     let altered = all_wall_outcomes(&model);
     let altered = &altered
@@ -2865,13 +2877,14 @@ fn reference_skeleton_report_caps_horizontal_rebar_and_diagnoses_missing_vertica
         sepika_core::model::RcWallShearMethod::ArakawaMean,
     ] {
         model.stress_cfg.rc_wall_shear_method = method;
-        if let Some(SectionShape::RcWall { pwh_ratio, .. }) = &mut model.sections[2].shape {
-            *pwh_ratio = Some(0.012);
+        if let Some(SectionShape::RcWall { thickness, bars }) = &mut model.sections[2].shape {
+            bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.012));
         }
         let high =
             crate::run_member_design_checks(&model, &forces, &[], &Default::default()).unwrap();
-        if let Some(SectionShape::RcWall { pwh_ratio, .. }) = &mut model.sections[2].shape {
-            *pwh_ratio = Some(0.004 * 270.0 / 180.0);
+        if let Some(SectionShape::RcWall { thickness, bars }) = &mut model.sections[2].shape {
+            bars.horizontal.pitch_mm =
+                bars.horizontal.dia.area_mm2() / (*thickness * (0.004 * 270.0 / 180.0));
         }
         let limited =
             crate::run_member_design_checks(&model, &forces, &[], &Default::default()).unwrap();
@@ -2900,8 +2913,8 @@ fn reference_skeleton_report_caps_horizontal_rebar_and_diagnoses_missing_vertica
         );
         assert!(high_skeleton.beta_s > limited_skeleton.beta_s);
     }
-    if let Some(SectionShape::RcWall { pwv_ratio, .. }) = &mut model.sections[2].shape {
-        *pwv_ratio = None;
+    if let Some(SectionShape::RcWall { bars, .. }) = &mut model.sections[2].shape {
+        bars.vertical.pitch_mm = 0.;
     }
     let report =
         crate::run_member_design_checks(&model, &forces, &[], &Default::default()).unwrap();
@@ -2922,14 +2935,9 @@ fn reference_skeleton_for_frame_representation(kind: ElementKind) {
         frame.kind = kind;
     }
     m.stress_cfg.rc_wall_shear_method = sepika_core::model::RcWallShearMethod::ArakawaMin;
-    if let Some(SectionShape::RcWall {
-        pwh_ratio,
-        pwv_ratio,
-        ..
-    }) = &mut m.sections[2].shape
-    {
-        *pwh_ratio = Some(0.006);
-        *pwv_ratio = Some(0.003);
+    if let Some(SectionShape::RcWall { thickness, bars }) = &mut m.sections[2].shape {
+        bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.006));
+        bars.vertical.pitch_mm = bars.vertical.dia.area_mm2() / (*thickness * (0.003));
     }
     let mut forces = vec![
         (
@@ -4619,8 +4627,10 @@ fn reinforced_wall_group() -> Model {
     model.stories[1].elevation = Some(4000.0);
     model.materials[0].fc = Some(24.0);
     model.sections[0].thickness = Some(200.0);
-    if let Some(SectionShape::RcWall { thickness, .. }) = &mut model.sections[0].shape {
+    if let Some(SectionShape::RcWall { thickness, bars }) = &mut model.sections[0].shape {
         *thickness = 200.0;
+        bars.vertical.pitch_mm = 71.33 / (200.0 * 0.006);
+        bars.horizontal.pitch_mm = bars.vertical.pitch_mm;
     }
     let mut opening = opening_at(1200.0, 1000.0, 1400.0, 1500.0);
     let bars = |count| {
@@ -4681,8 +4691,8 @@ fn continuous_wall_keeps_both_reinforcement_checks_when_shears_cancel() {
     bars.corner_bars[0][0].count = 1;
     let mut section = m.sections[0].clone();
     section.id = SectionId(3);
-    if let Some(SectionShape::RcWall { pwv_ratio, .. }) = &mut section.shape {
-        *pwv_ratio = Some(0.004);
+    if let Some(SectionShape::RcWall { thickness, bars }) = &mut section.shape {
+        bars.vertical.pitch_mm = bars.vertical.dia.area_mm2() / (*thickness * (0.004));
     }
     m.sections.push(section);
     m.elements[5].section = Some(SectionId(3));

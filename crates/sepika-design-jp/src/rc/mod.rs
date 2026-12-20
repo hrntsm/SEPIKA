@@ -25,6 +25,8 @@ pub mod wall;
 pub mod wall_nonlinear;
 
 mod allowable;
+pub(crate) mod attached;
+pub use attached::AttachedSection;
 mod design_shear;
 pub(crate) mod section_props;
 mod section_stress;

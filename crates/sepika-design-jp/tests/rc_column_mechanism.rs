@@ -635,7 +635,7 @@ fn no_qd2_switch_when_the_confirmed_girder_faces_touch_or_overlap() {
 }
 
 #[test]
-fn only_the_slit_at_the_examined_column_removes_the_wall_hold() {
+fn wing_column_requires_wall_bars_and_uses_opening_height_only_when_connected() {
     use sepika_core::ids::WallPlateId;
     use sepika_core::model::{WallOpening, WallPlate, WallSlit};
 
@@ -647,9 +647,10 @@ fn only_the_slit_at_the_examined_column_removes_the_wall_hold() {
     let wall_section_id = SectionId(model.sections.len() as u32);
     let mut section = SectionShape::RcWall {
         thickness: 150.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 0.0))
+        },
     }
     .to_section(wall_section_id, "開口付きRC壁版".into());
     section.frame_use = Some(FrameSectionUse::Wall);
@@ -684,26 +685,44 @@ fn only_the_slit_at_the_examined_column_removes_the_wall_hold() {
     let force = [-100_000.0, 100_000.0, 0.0, 0.0, 0.0, 0.0];
     for cut in [None, Some(1 - target), Some(target)] {
         model.wall_plates[plate.index()].slit.column_face = [0, 1].map(|side| Some(side) == cut);
-        let qd1 = check(&model, QdMethod::Qd1, Some(force[0]), force);
-        if cut == Some(target) {
-            assert!(shear_component(&qd1).is_some(), "{qd1:?}");
-        } else {
-            assert!(shear_component(&qd1).is_none(), "{qd1:?}");
-            assert!(
-                qd1.iter()
-                    .any(|row| matches!(row, CheckOutcome::Skipped { reason }
-                if reason.contains("壁版 ID 0") && reason.contains("内法高さ"))),
-                "{qd1:?}"
-            );
-            let min = check(&model, QdMethod::Min, Some(force[0]), force);
-            let qd2 = shear_component(&min).unwrap();
-            assert!(qd2.detail.contains("式(15.9)") && qd2.detail.contains("壁版 ID 0"));
-            assert_near(
-                qd2.ratio,
-                150_000.0 / reference::COLUMN_ALLOWABLE_SHEAR_N,
-                1e-12,
-            );
+        for method in [QdMethod::Qd1, QdMethod::Min] {
+            let rows = check(&model, method, Some(force[0]), force);
+            if cut == Some(target) {
+                assert!(shear_component(&rows).is_some(), "{rows:?}");
+            } else {
+                assert!(shear_component(&rows).is_none(), "{rows:?}");
+                assert!(
+                    rows.iter()
+                        .any(|row| matches!(row, CheckOutcome::Skipped {reason}
+                    if reason.contains("壁の材軸方向の鉄筋比が未指定"))),
+                    "{rows:?}"
+                );
+            }
         }
+    }
+    let slit = &mut model.wall_plates[plate.index()].slit;
+    slit.column_face = [false; 2];
+    slit.beam_face = [true; 2];
+    let detached = check(&model, QdMethod::Qd1, Some(force[0]), force);
+    assert!(shear_component(&detached).is_some(), "{detached:?}");
+
+    model.wall_plates[plate.index()].slit.beam_face = [false; 2];
+    let wall = &mut model.sections[wall_section_id.index()];
+    let Some(SectionShape::RcWall { thickness, bars }) = &mut wall.shape else {
+        unreachable!()
+    };
+    bars.vertical.pitch_mm = bars.vertical.dia.area_mm2() / (*thickness * (0.0025));
+    bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.0025));
+    wall.shear_rebar_material = Some(REBAR);
+    for cut in [None, Some(1 - target), Some(target)] {
+        model.wall_plates[plate.index()].slit.column_face = [0, 1].map(|side| Some(side) == cut);
+        let rows = check(&model, QdMethod::Qd1, Some(force[0]), force);
+        let shear = shear_component(&rows).unwrap_or_else(|| panic!("{rows:?}"));
+        assert_eq!(
+            shear.detail.contains("QD1用内法 500.0 mm"),
+            cut != Some(target),
+            "{shear:?}"
+        );
     }
 }
 

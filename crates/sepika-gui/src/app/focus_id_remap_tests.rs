@@ -352,9 +352,10 @@ fn app_with_abc_and_generated_wall() -> App {
     }
     app.session.core.model.sections[2] = SectionShape::RcWall {
         thickness: 180.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 158.5111111111111))
+        },
     }
     .to_section(SectionId(2), "C".into());
     app.session.core.model.sections[2].frame_use = Some(sepika_core::model::FrameSectionUse::Wall);

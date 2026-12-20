@@ -64,15 +64,10 @@ fn prepare(
     let section = model
         .element_section(wall)
         .ok_or_else(|| WallSkipKind::InvalidInput.issue("RC壁断面が必要です"))?;
-    let Some(SectionShape::RcWall {
-        thickness,
-        pwh_ratio,
-        pwv_ratio,
-        ..
-    }) = section.shape.as_ref()
-    else {
+    let Some(SectionShape::RcWall { thickness, bars }) = section.shape.as_ref() else {
         return Err(WallSkipKind::InvalidInput.issue("RC壁断面が必要です"));
     };
+    let [pwv_ratio, pwh_ratio] = bars.ratios(*thickness);
     let material = model
         .element_material(wall)
         .ok_or_else(|| WallSkipKind::MissingInput.issue("壁のコンクリート材料が不足しています"))?;
@@ -140,14 +135,7 @@ fn prepare(
     let (ps, w_ft, side_columns, mut q2_issue) = if long_term {
         (0.0, 0.0, Vec::new(), None)
     } else {
-        match reinforcement(
-            model,
-            wall,
-            &side_elements,
-            wall_axis,
-            *pwh_ratio,
-            *pwv_ratio,
-        ) {
+        match reinforcement(model, wall, &side_elements, wall_axis, pwh_ratio, pwv_ratio) {
             Ok((ratio, stress, columns)) => (ratio, stress, columns, None),
             Err(reason) => (0.0, 0.0, Vec::new(), Some(reason)),
         }
@@ -160,7 +148,7 @@ fn prepare(
         );
     }
     let required_ratio = gravity.map_or(0.0025, |source| source.route.minimum_wall_rebar_ratio());
-    let ratio_confirmed = [*pwh_ratio, *pwv_ratio]
+    let ratio_confirmed = [pwh_ratio, pwv_ratio]
         .iter()
         .all(|ratio| ratio.is_some_and(|p| p.is_finite() && p >= required_ratio));
     if gravity.is_some() && !ratio_confirmed {
@@ -603,7 +591,8 @@ fn reinforcement(
             WallSkipKind::MissingInput.issue(format!("壁{role}筋比の有限な非負値が不足しています"))
         })
     };
-    let ps = ratio(horizontal, "横")?.min(2.0 * ratio(vertical, "縦")?);
+    let ps =
+        crate::rc::wall::effective_shear_ratio(ratio(horizontal, "横")?, ratio(vertical, "縦")?);
     let shear_material = model.element_shear_rebar_material(wall);
     wall_rebar_strength(shear_material, "横筋")?;
     let mut columns = Vec::with_capacity(sides.len());

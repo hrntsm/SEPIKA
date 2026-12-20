@@ -1140,8 +1140,19 @@ mod rc_gravity_contract_tests {
             model.sections.push(section);
         }
         model.set_member_end_sections(ElemId(0), [Some(SectionId(1)), Some(SectionId(2))]);
-        let unavailable =
-            run_member_design_checks(&model, &forces, &[], &Default::default()).unwrap();
+        let unavailable = run_member_design_checks(
+            &model,
+            &forces,
+            &[],
+            &crate::MemberDesignCheckOptions {
+                rc_beam_checks: crate::RcBeamChecks {
+                    average_only: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(unavailable.member_checks.iter().any(|(_,xi,row)|*xi==0.5 && matches!(row,CheckOutcome::Skipped{reason} if reason.contains("打切り筋の実長"))));
         model.set_rc_girder_cutoff_lengths(
             ElemId(0),

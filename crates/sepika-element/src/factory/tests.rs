@@ -120,9 +120,10 @@ fn elastic_wall_girder_model() -> Model {
     model.sections[0] = section;
     let mut wall_section = SectionShape::RcWall {
         thickness: 150.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+        },
     }
     .to_section(SectionId(2), "W1".into());
     wall_section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
@@ -283,9 +284,10 @@ fn wall_girder_composite_model() -> Model {
     model.sections[0].material = material;
     model.sections[2].shape = Some(SectionShape::RcWall {
         thickness: 200.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 142.66))
+        },
     });
     model.sections[2].thickness = Some(200.0);
     model.sections[2].width = 200.0;
@@ -354,9 +356,10 @@ fn wall_girder_composite_bending_weights_each_height_thickness_and_material() {
     section.material = Some(MaterialId(1));
     section.shape = Some(sepika_core::section_shape::SectionShape::RcWall {
         thickness: 180.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 158.5111111111111))
+        },
     });
     section.thickness = Some(180.0);
     section.width = 180.0;
@@ -381,9 +384,10 @@ fn wall_girder_and_misc_wall_strips_share_the_same_neutral_axis() {
     model.sections[2].material = Some(MaterialId(1));
     let mut misc = SectionShape::RcWall {
         thickness: 100.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 285.32))
+        },
     }
     .to_section(SectionId(3), "W100".into());
     misc.material = Some(MaterialId(0));

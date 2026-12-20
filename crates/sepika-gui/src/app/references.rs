@@ -991,6 +991,9 @@ impl App {
                 short_term,
                 rc_damage_control,
                 qd_method,
+                rc_shear_amplification,
+                rc_beam_checks,
+                rc_attached_shear,
                 steel_compression_method,
                 steel_route_two,
                 wall_safety,
@@ -1002,6 +1005,41 @@ impl App {
                     rc_damage_control,
                     qd_method
                 ));
+                ui.label(format!(
+                    "RC梁　{} / {} / {}",
+                    if rc_beam_checks.average_only {
+                        "平均付着（打切り筋を含む）"
+                    } else {
+                        "曲げ付着＋通し筋の平均付着"
+                    },
+                    if rc_beam_checks.centroid_bending {
+                        "矩形梁の重心置換（照合用）"
+                    } else {
+                        "段別曲げ"
+                    },
+                    if rc_beam_checks.three_point_shear {
+                        "せん断3点略算（照合用）"
+                    } else {
+                        "設計用せん断力に対応するα"
+                    }
+                ));
+                ui.label(if *rc_attached_shear {
+                    "壁付き断面の許容せん断力　第19条"
+                } else {
+                    "壁付き断面の許容せん断力　第15条（柱・梁本体）"
+                });
+                for (axis, cfg) in ["X", "Y"].into_iter().zip(rc_shear_amplification) {
+                    ui.label(format!(
+                        "RC柱・梁 {axis}方向 {}　基本割増率 {}",
+                        if cfg.route_two {
+                            "ルート2-1・2-2"
+                        } else {
+                            "RC規準式(15.9)"
+                        },
+                        cfg.confirmed()
+                            .map_or_else(|_| "不正".into(), |n| n.to_string())
+                    ));
+                }
                 ui.label(format!(
                     "鋼材の許容圧縮応力度 {}",
                     steel_compression_method.label()

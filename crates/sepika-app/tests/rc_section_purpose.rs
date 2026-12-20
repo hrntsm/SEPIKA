@@ -352,9 +352,10 @@ fn plate_model(wall: bool, numeric: bool) -> Model {
     let mut plate_section = if wall {
         SectionShape::RcWall {
             thickness: 180.0,
-            ps: 0.0025,
-            pwh_ratio: Some(0.0025),
-            pwv_ratio: Some(0.0025),
+            bars: {
+                use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                WallBars::both(WallBar::single(StandardRebar::D10, 158.5111111111111))
+            },
         }
         .to_section(SectionId(3), "板".into())
     } else {
@@ -366,6 +367,10 @@ fn plate_model(wall: bool, numeric: bool) -> Model {
         FrameSectionUse::Slab
     });
     plate_section.material = Some(MaterialId(0));
+    if wall {
+        plate_section.rebar_material = Some(MaterialId(1));
+        plate_section.shear_rebar_material = Some(MaterialId(1));
+    }
     if numeric {
         plate_section.shape = None;
         plate_section.property_basis.area = sepika_core::model::PropertyBasis::Supplied;

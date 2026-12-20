@@ -1653,9 +1653,10 @@ mod tests {
         model.sections.push(girder);
         let mut wall_section = sepika_core::section_shape::SectionShape::RcWall {
             thickness: 150.0,
-            pwh_ratio: None,
-            pwv_ratio: None,
-            ps: 0.0025,
+            bars: {
+                use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+            },
         }
         .to_section(SectionId(2), "W150".into());
         wall_section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);

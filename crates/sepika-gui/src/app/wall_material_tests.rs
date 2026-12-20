@@ -68,12 +68,26 @@ pub(super) fn rc_wall_model() -> Model {
         let shape = match index {
             0 => column.clone(),
             1 => beam.clone(),
-            _ => SectionShape::RcWall {
-                thickness: 200.0,
-                ps: 0.0025,
-                pwh_ratio: Some(0.006),
-                pwv_ratio: Some(0.002),
-            },
+            _ => {
+                use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                let vertical = WallBar {
+                    dia: StandardRebar::D10,
+                    pitch_mm: 180.,
+                    double: false,
+                };
+                let horizontal = WallBar {
+                    pitch_mm: 120.,
+                    double: true,
+                    ..vertical
+                };
+                SectionShape::rc_wall(
+                    200.,
+                    WallBars {
+                        vertical,
+                        horizontal,
+                    },
+                )
+            }
         };
         let mut section = shape.to_section(old.id, old.name.clone());
         section.frame_use = old.frame_use;
@@ -99,4 +113,40 @@ fn 壁版の断面候補は鋼材主材料を除外する() {
     rc.materials
         .push(sepika_core::model::Material { id, ..embedded });
     assert!(rc.wall_section_selectable(&rc.sections[2]));
+}
+
+#[test]
+fn 壁の配置と保存前に縦横両方の配筋を確認する() {
+    let mut model = rc_wall_model();
+    let path = std::env::temp_dir().join(format!("invalid-wall-{}.ovika", std::process::id()));
+    for (vertical, role) in [(true, "縦筋"), (false, "横筋")] {
+        let old = model.sections[2].clone();
+        let reject = |model: &Model| {
+            assert!(!model.wall_section_selectable(&model.sections[2]));
+            let reason = sepika_io::ovika::save_ovika(&path, model, Default::default())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                reason.contains(role) && reason.contains(&old.name),
+                "{reason}"
+            );
+        };
+        if vertical {
+            model.sections[2].rebar_material = None;
+        } else {
+            model.sections[2].shear_rebar_material = None;
+        }
+        reject(&model);
+        model.sections[2] = old.clone();
+        let Some(SectionShape::RcWall { bars, .. }) = &mut model.sections[2].shape else {
+            panic!()
+        };
+        if vertical {
+            bars.vertical.pitch_mm = 0.;
+        } else {
+            bars.horizontal.pitch_mm = f64::NAN;
+        }
+        reject(&model);
+        model.sections[2] = old;
+    }
 }

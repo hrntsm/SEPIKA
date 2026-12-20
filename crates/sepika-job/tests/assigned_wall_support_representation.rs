@@ -53,9 +53,10 @@ fn fixture() -> Model {
     });
     let mut wall = SectionShape::RcWall {
         thickness: 150.,
-        ps: 0.002,
-        pwh_ratio: None,
-        pwv_ratio: None,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 237.76666666666668))
+        },
     }
     .to_section(SectionId(2), "壁t150".into());
     wall.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);

@@ -9,7 +9,17 @@ enum ConcreteSection {
     Circle,
 }
 
+struct WallLayer {
+    mid: Vector,
+    half: [f64; 2],
+    ends: [Vector; 2],
+    steel_area: f64,
+    ft: f64,
+    fy: f64,
+}
+
 struct Section {
+    walls: Vec<WallLayer>,
     concrete: ConcreteSection,
     bars: Vec<RebarPoint>,
     bar_area: f64,
@@ -18,9 +28,28 @@ struct Section {
 }
 
 pub(super) struct SectionStress {
+    pub(super) wall_ratio: f64,
+    wall_yield: f64,
     pub(super) concrete_compression_mpa: f64,
     pub(super) steel_compression_mpa: f64,
     pub(super) steel_tension_mpa: f64,
+}
+
+impl SectionStress {
+    pub(super) fn utilization(&self, fc: f64, ft: f64) -> f64 {
+        (self.concrete_compression_mpa / fc)
+            .max(self.steel_tension_mpa / ft)
+            .max(self.steel_compression_mpa / ft)
+            .max(self.wall_ratio)
+    }
+    pub(super) fn detail(&self, scale: f64, fc: f64, ft: f64) -> String {
+        format!(
+            "圧縮縁比 {:.4}、主筋応力度比{:.4}、壁筋応力度比 {:.4}（壁厚中央に等分布、開口補強筋を除外）",
+            scale * self.concrete_compression_mpa / fc,
+            scale * self.steel_tension_mpa.max(self.steel_compression_mpa) / ft,
+            scale * self.wall_ratio
+        )
+    }
 }
 
 pub(super) fn solve(
@@ -31,38 +60,66 @@ pub(super) fn solve(
     mz_nmm: f64,
 ) -> Result<SectionStress, String> {
     let section = Section::from_shape(shape, modulus_ratio)?;
-    let scale = section.scale_mm;
-    let target = [compression_n, -my_nmm / scale, mz_nmm / scale];
-    let norm = max_abs(target);
-    if !target.into_iter().all(f64::is_finite) {
-        return Err("RC柱の軸力・二軸曲げが有限ではありません".into());
-    }
-    if norm == 0.0 {
-        return Ok(SectionStress {
-            concrete_compression_mpa: 0.0,
-            steel_compression_mpa: 0.0,
-            steel_tension_mpa: 0.0,
-        });
-    }
-    let state = section
-        .equilibrium(target.map(|value| value / norm))
-        .ok_or("RC柱の軸力と二方向の曲げの釣合いを確認できません")?;
-    let concrete_compression = (state[0] + section.edge_offset(state)).max(0.0);
-    let mut steel_compression: f64 = 0.0;
-    let mut steel_tension: f64 = 0.0;
-    for bar in &section.bars {
-        let stress = dot(state, [1.0, bar.x, bar.y]) * modulus_ratio;
-        steel_compression = steel_compression.max(stress);
-        steel_tension = steel_tension.max(-stress);
-    }
-    let scale_mpa = norm / scale / scale;
-    Ok(SectionStress {
-        concrete_compression_mpa: concrete_compression * scale_mpa,
-        steel_compression_mpa: steel_compression * scale_mpa,
-        steel_tension_mpa: steel_tension * scale_mpa,
-    })
+    section.stress(compression_n, my_nmm, mz_nmm)
 }
 
+impl Section {
+    fn stress(
+        &self,
+        compression_n: f64,
+        my_nmm: f64,
+        mz_nmm: f64,
+    ) -> Result<SectionStress, String> {
+        let scale = self.scale_mm;
+        let target = [compression_n, -my_nmm / scale, mz_nmm / scale];
+        let norm = max_abs(target);
+        if !target.into_iter().all(f64::is_finite) {
+            return Err("RC柱の軸力・二軸曲げが有限ではありません".into());
+        }
+        if norm == 0.0 {
+            return Ok(SectionStress {
+                wall_ratio: 0.,
+                wall_yield: 0.,
+                concrete_compression_mpa: 0.0,
+                steel_compression_mpa: 0.0,
+                steel_tension_mpa: 0.0,
+            });
+        }
+        let state = self
+            .equilibrium(target.map(|value| value / norm))
+            .ok_or("RC柱の軸力と二方向の曲げの釣合いを確認できません")?;
+        let mut concrete_compression = (state[0] + self.edge_offset(state)).max(0.0);
+        let scale_mpa = norm / scale / scale;
+        let mut wall_ratio: f64 = 0.;
+        let mut wall_yield: f64 = 0.;
+        for wall in &self.walls {
+            concrete_compression = concrete_compression.max(
+                dot(state, wall.mid)
+                    + state[1].abs() * wall.half[0]
+                    + state[2].abs() * wall.half[1],
+            );
+            for point in wall.ends {
+                let stress = dot(state, point) * self.modulus_ratio * scale_mpa;
+                wall_ratio = wall_ratio.max(stress.abs() / wall.ft);
+                wall_yield = wall_yield.max(-stress / wall.fy);
+            }
+        }
+        let mut steel_compression: f64 = 0.0;
+        let mut steel_tension: f64 = 0.0;
+        for bar in &self.bars {
+            let stress = dot(state, [1.0, bar.x, bar.y]) * self.modulus_ratio;
+            steel_compression = steel_compression.max(stress);
+            steel_tension = steel_tension.max(-stress);
+        }
+        Ok(SectionStress {
+            wall_ratio,
+            wall_yield,
+            concrete_compression_mpa: concrete_compression * scale_mpa,
+            steel_compression_mpa: steel_compression * scale_mpa,
+            steel_tension_mpa: steel_tension * scale_mpa,
+        })
+    }
+}
 pub(super) fn unconditional_moment_limits(
     shape: &SectionShape,
     modulus_ratio: f64,
@@ -91,6 +148,18 @@ pub(super) fn unconditional_moment_limits(
 impl Section {
     fn from_shape(shape: &SectionShape, modulus_ratio: f64) -> Result<Self, String> {
         let (concrete, scale_mm, bars, bar_area) = match shape {
+            SectionShape::RcBeamRect { b, d, rebar } => {
+                let scale = b.max(*d) / 2.;
+                (
+                    ConcreteSection::Rectangle {
+                        half_width: b / 2. / scale,
+                        half_depth: d / 2. / scale,
+                    },
+                    scale,
+                    rebar.bar_positions(*b, *d),
+                    rebar.main_dia.area_mm2(),
+                )
+            }
             SectionShape::RcColumnRect { b, d, rebar } => {
                 let scale = b.max(*d) / 2.0;
                 (
@@ -141,6 +210,7 @@ impl Section {
             bar.y /= scale_mm;
         }
         Ok(Self {
+            walls: Vec::new(),
             concrete,
             bars,
             bar_area,
@@ -173,6 +243,9 @@ impl Section {
                 ConcreteSection::Circle => circle_stiffness(state, radius),
             }
         };
+        for wall in &self.walls {
+            wall.add_stiffness(&mut stiffness, state, self.modulus_ratio);
+        }
         for bar in &self.bars {
             let basis = [1.0, bar.x, bar.y];
             let overlap = (dot(state, basis) > 0.0) as u8 as f64;
@@ -354,6 +427,181 @@ fn solve_positive_definite(a: Matrix, b: Vector) -> Option<Vector> {
     let x0 = (y0 - l10 * x1 - l20 * x2) / l00;
     let result = [x0, x1, x2];
     result.into_iter().all(f64::is_finite).then_some(result)
+}
+
+impl WallLayer {
+    fn add_stiffness(&self, matrix: &mut Matrix, state: Vector, n: f64) {
+        // 壁の矩形は壁図心へ移して圧縮側だけを積分し、本体中心へ戻す。
+        let local = rectangle_stiffness(
+            [dot(state, self.mid), state[1], state[2]],
+            self.half[0],
+            self.half[1],
+        );
+        for (i, row) in matrix.iter_mut().enumerate() {
+            for (j, entry) in row.iter_mut().enumerate() {
+                *entry += local[i][j];
+                if i > 0 {
+                    *entry += self.mid[i] * local[0][j];
+                }
+                if j > 0 {
+                    *entry += self.mid[j] * local[i][0];
+                }
+                if i > 0 && j > 0 {
+                    *entry += self.mid[i] * self.mid[j] * local[0][0];
+                }
+            }
+        }
+        // 壁筋は壁厚中央の線上に等分布。中立軸で分割して圧縮側のみ置換コンクリートを控除する。
+        let [a, b] = self.ends;
+        let [sa, sb] = self.ends.map(|p| dot(state, p));
+        let split = if sa * sb < 0. { sa / (sa - sb) } else { 1. };
+        for (lo, hi) in [(0., split), (split, 1.)] {
+            if hi <= lo {
+                continue;
+            }
+            let center = (lo + hi) * 0.5;
+            let factor = if sa + (sb - sa) * center > 0. {
+                n - 1.
+            } else {
+                n
+            };
+            let weight = self.steel_area * (hi - lo) * factor;
+            for (pos, coeff) in [(lo, 1.), (center, 4.), (hi, 1.)] {
+                add_outer(
+                    matrix,
+                    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * pos),
+                    weight * coeff / 6.,
+                );
+            }
+        }
+    }
+}
+
+impl Section {
+    fn with_walls(
+        shape: &SectionShape,
+        n: f64,
+        walls: &super::AttachedSection,
+        plane: Option<usize>,
+        long: bool,
+    ) -> Result<Self, String> {
+        if let Some(reason) = &walls.issue {
+            return Err(reason.clone());
+        }
+        let mut section = Self::from_shape(shape, n)?;
+        let scale = section.scale_mm;
+        for wall in walls
+            .strips
+            .iter()
+            .filter(|w| plane.is_none_or(|p| p == w.plane))
+        {
+            let k = 2 - wall.plane;
+            let length_mm = (wall.end_mm - wall.start_mm).abs();
+            let mut mid = [1., 0., 0.];
+            mid[k] = (wall.start_mm + wall.end_mm) / 2. / scale;
+            let mut half = [wall.thickness_mm / 2. / scale; 2];
+            half[k - 1] = length_mm / 2. / scale;
+            let ends = [wall.start_mm, wall.end_mm].map(|x| {
+                let mut p = mid;
+                p[k] = x / scale;
+                p
+            });
+            let steel_area = wall
+                .longitudinal
+                .ok_or("壁の材軸方向の鉄筋比が未指定です")?
+                * wall.thickness_mm
+                * length_mm
+                / scale.powi(2);
+            let fy = wall
+                .short_ft
+                .ok_or("壁の材軸方向の異形鉄筋の材種を確認できません")?;
+            let ft = if long {
+                wall.long_ft.ok_or("壁筋の長期許容応力度を確認できません")?
+            } else {
+                fy
+            };
+            section.walls.push(WallLayer {
+                mid,
+                half,
+                ends,
+                steel_area,
+                ft,
+                fy,
+            });
+        }
+        Ok(section)
+    }
+}
+
+pub(super) fn attached_stress(
+    shape: &SectionShape,
+    n: f64,
+    ctx: &crate::DesignCtx,
+    compression_n: f64,
+    my_nmm: f64,
+    mz_nmm: f64,
+) -> Result<SectionStress, String> {
+    Section::with_walls(
+        shape,
+        n,
+        &ctx.rc_attached,
+        None,
+        ctx.term == crate::LoadTerm::Long,
+    )?
+    .stress(compression_n, my_nmm, mz_nmm)
+}
+
+/// 対象構面の負・正曲げで最初の引張筋が規格降伏点に達する絶対値 [N·mm]。軸力は圧縮正。
+pub(super) fn first_yield(
+    shape: &SectionShape,
+    walls: &super::AttachedSection,
+    plane: usize,
+    fc: f64,
+    fy: f64,
+    compression_n: f64,
+) -> Result<[f64; 2], String> {
+    if !fy.is_finite() || fy <= 0. || !compression_n.is_finite() {
+        return Err("初降伏用の主筋規格降伏点または設計軸力を確認できません".into());
+    }
+    let n = crate::material_strength::young_ratio_n(fc)
+        .ok_or(super::allowable::UNSUPPORTED_YOUNG_RATIO)?;
+    let section = Section::with_walls(shape, n, walls, Some(plane), false)?;
+    let ratio = |m| -> Result<f64, String> {
+        let s = if plane == 0 {
+            section.stress(compression_n, 0., m)?
+        } else {
+            section.stress(compression_n, m, 0.)?
+        };
+        Ok((s.steel_tension_mpa / fy).max(s.wall_yield))
+    };
+    if ratio(0.)? >= 1. {
+        return Err("軸力だけで壁付き断面の引張筋が降伏します".into());
+    }
+    let solve = |sign: f64| -> Result<f64, String> {
+        let mut lower = 0.;
+        let mut upper = 1e8;
+        for _ in 0..32 {
+            let value = ratio(sign * upper)?;
+            if value >= 1. {
+                if compression_n == 0. {
+                    return Ok(upper / value);
+                }
+                for _ in 0..48 {
+                    let trial = (upper + lower) / 2.;
+                    if ratio(sign * trial)? < 1. {
+                        lower = trial
+                    } else {
+                        upper = trial
+                    }
+                }
+                return Ok(upper);
+            }
+            lower = upper;
+            upper *= 2.;
+        }
+        Err("壁付き断面の引張初降伏を確認できません".into())
+    };
+    Ok([solve(-1.)?, solve(1.)?])
 }
 
 #[cfg(test)]

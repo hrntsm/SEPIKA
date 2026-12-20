@@ -435,7 +435,7 @@ impl App {
                 let mut enabled = self.session.state().model.stress_cfg.consider_rigid_zones;
                 let changed = ui.checkbox(&mut enabled, "剛域を考慮する").changed();
                 ui.label(
-                    "剛域長を剛性と部材荷重に反映します。OFFでも仕口パネルの偏心は保持します。",
+                    "剛域長を剛性と荷重応答に反映します。OFFでも仕口パネルの偏心は保持します。",
                 );
                 let mut consider = self
                     .session
@@ -452,10 +452,15 @@ impl App {
                      場合は長い方を基準にします。対象は現場打ちコンクリート壁で厚さ\
                      100mm 以上のもので、耐震壁・雑壁を問いません。",
                     );
-                if changed || resp.changed() {
+                let mut full_span_girder_loads = self.session.state().model.stress_cfg.full_span_girder_loads;
+                let load_changed = ui.checkbox(&mut full_span_girder_loads, "大梁の荷重項を節点間全長で算定する")
+                    .on_hover_text("弾性解析とCMQ図で大梁の荷重換算だけ剛域を除きます。剛性の剛域は保持します。RC大梁端の設計曲げは鉛直時を節点、地震時を柱面で採用します。")
+                    .changed();
+                if changed || resp.changed() || load_changed {
                     self.apply_model_edit(Box::new(sepika_app::edit::SetRigidZones {
                         enabled,
                         consider_walls: consider,
+                        full_span_girder_loads,
                     }));
                 }
                 ui.colored_label(

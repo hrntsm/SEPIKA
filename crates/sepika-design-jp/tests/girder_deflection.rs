@@ -70,6 +70,7 @@ fn girder(steel: bool, fixed: bool, m_i_knm: f64, m_j_knm: f64) -> Model {
     } else if let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut model.sections[0].shape {
         rebar.top = vec![4];
         rebar.bottom = vec![4];
+        rebar.cover = 37.;
         rebar.main_dia = RebarSize::Standard(StandardRebar::D22);
         rebar.stirrup.dia = RebarSize::Standard(StandardRebar::D10);
     }

@@ -27,7 +27,7 @@ fn model() -> Model {
         unreachable!()
     };
     rebar.main_dia = RebarSize::Standard(StandardRebar::D19);
-    rebar.cover = 50.0;
+    rebar.cover = 48.5;
     rebar.stirrup = BeamStirrup {
         dia: RebarSize::DiameterMm(0.0),
         pitch: 0.0,

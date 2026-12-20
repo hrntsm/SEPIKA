@@ -166,6 +166,23 @@ impl FrameDeadLoadMap {
         Self::with_shear_factors(loads, frame, length_mm, [[li_mm, lj_mm]; 2], [0.0; 2])
     }
 
+    pub(super) fn full_span(
+        loads: &[MemberLoad],
+        frame: &LocalFrame,
+        length_mm: f64,
+        arms_mm: [[f64; 2]; 2],
+        phi: [f64; 2],
+    ) -> Result<Self, String> {
+        let mut map = Self::with_shear_factors(loads, frame, length_mm, [[0.; 2]; 2], phi)?;
+        // 解放回転と剛性は可撓端の自由度なので、全長で求めた節点荷重を可撓端に逆移送する。
+        map.flex_load = crate::frame::rigid_arm::to_node_force_by_axis(
+            &map.flex_load,
+            crate::frame::rigid_arm::inverse(arms_mm),
+        );
+        map.arms_mm = arms_mm;
+        Ok(map)
+    }
+
     pub(super) fn with_shear_factors(
         loads: &[MemberLoad],
         frame: &LocalFrame,

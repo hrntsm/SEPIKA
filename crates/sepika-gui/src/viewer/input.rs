@@ -385,9 +385,10 @@ mod selection_tests {
             frame_use: Some(FrameSectionUse::Wall),
             ..SectionShape::RcWall {
                 thickness: 180.0,
-                pwh_ratio: None,
-                pwv_ratio: None,
-                ps: 0.0025,
+                bars: {
+                    use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                    WallBars::both(WallBar::single(StandardRebar::D10, 158.5111111111111))
+                },
             }
             .to_section(SectionId(0), "壁".into())
         });

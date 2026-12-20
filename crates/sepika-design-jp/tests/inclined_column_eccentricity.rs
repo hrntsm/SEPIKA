@@ -472,9 +472,13 @@ fn orthogonal_story_torsional_stiffness_includes_wall_columns_and_brace() {
     };
     let wall = SectionShape::RcWall {
         thickness: 200.0,
-        ps: 0.002,
-        pwh_ratio: Some(0.004),
-        pwv_ratio: Some(0.002),
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars {
+                vertical: WallBar::single(StandardRebar::D10, 178.325),
+                horizontal: WallBar::single(StandardRebar::D10, 89.1625),
+            }
+        },
     };
     let mut brace_section = model.sections[0].clone();
     brace_section.name = "筋かい".into();
@@ -1158,9 +1162,10 @@ fn rotated_column_with_an_isotropic_section_needs_evaluation_when_a_wing_wall_ch
 
     let mut wall_section = SectionShape::RcWall {
         thickness: 150.0,
-        ps: 0.0025,
-        pwh_ratio: None,
-        pwv_ratio: None,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+        },
     }
     .to_section(SectionId(1), "袖壁断面".into());
     wall_section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
@@ -1275,9 +1280,10 @@ fn d_value_entry_points_hold_when_an_unexpanded_wall_plane_is_diagonal() {
     model.materials[0].fc = Some(24.0);
     let mut section = SectionShape::RcWall {
         thickness: 150.0,
-        ps: 0.0025,
-        pwh_ratio: None,
-        pwv_ratio: None,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+        },
     }
     .to_section(SectionId(1), "斜め壁断面".into());
     section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);

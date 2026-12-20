@@ -60,13 +60,48 @@ impl SteelCompressionMethod {
     }
 }
 
+/// RC梁の一次検定。既定は曲げ付着と通し筋の平均付着、段別断面、荷重状態ごとのα。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RcBeamChecks {
+    /// 打切り筋を含む平均付着で検定する。
+    pub average_only: bool,
+    /// 矩形断面で圧縮筋を引張側と同じ縁距離に集約し、n倍する照合用の算定。
+    pub centroid_bending: bool,
+    /// 正負共通の3点略算でαを評価する。
+    pub three_point_shear: bool,
+}
+
+/// RC柱・梁の地震時せん断力の割増。指定倍率がないときは選択した下限を使う。
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RcShearAmplification {
+    pub route_two: bool,
+    pub factor: Option<f64>,
+}
+
+impl RcShearAmplification {
+    pub fn minimum(self) -> f64 {
+        if self.route_two {
+            2.0
+        } else {
+            1.5
+        }
+    }
+
+    pub fn confirmed(self) -> Result<f64, &'static str> {
+        let n = self.factor.unwrap_or_else(|| self.minimum());
+        (n.is_finite() && n >= self.minimum())
+            .then_some(n)
+            .ok_or("RC柱・梁の地震時せん断力割増率が下限未満または非有限です")
+    }
+}
+
 /// 地震時短期の設計用せん断力 QD の決定方法（RC規準。
 /// ユーザー選択により QD1・QD2 のいずれか、または小さいほう）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum QdMethod {
-    /// QD1（部材両端の終局曲げモーメントによる値）のみ。
+    /// QD1（両端の降伏曲げによる値）のみ。
     Qd1,
-    /// QD2 = QL + n・QE のみ。
+    /// QD2 = QL + n・QE（第19条の袖壁付き方向はn・QE）のみ。
     Qd2,
     /// min(QD1, QD2)（既定）。
     #[default]
@@ -104,6 +139,7 @@ impl QdMethod {
 /// 解析せん断力をそのまま設計用せん断力とする。積雪時・暴風時の
 /// `QD = QL + Qsn／QL + Qw` は組合せ解析の弾性せん断力そのものに一致する
 /// ため、本文脈は地震時組合せでのみ与えることを想定する。
+#[derive(Clone)]
 pub struct SeismicQd {
     /// 同じ部材の重力参照断面力（全長比、`[N,Qy,Qz,Mx,My,Mz]`）。欠落は `None`、非有限値は指定不可。
     pub long_at: Vec<(f64, [Option<f64>; 6])>,
@@ -202,8 +238,10 @@ pub enum CheckKind {
     Bending,
     /// せん断
     Shear,
-    /// 付着
+    /// 平均付着
     Bond,
+    /// 曲げ付着
+    FlexuralBond,
     /// 軸力＋曲げの複合（組合せ応力）
     AxialBending,
     /// 軸力のみ（ブレース等）
@@ -220,7 +258,8 @@ impl CheckKind {
         match self {
             CheckKind::Bending => "曲げ",
             CheckKind::Shear => "せん断",
-            CheckKind::Bond => "付着",
+            CheckKind::Bond => "平均付着",
+            CheckKind::FlexuralBond => "曲げ付着",
             CheckKind::AxialBending => "軸+曲げ",
             CheckKind::Axial => "軸",
             CheckKind::Deflection => "たわみ",
@@ -462,6 +501,14 @@ pub struct DesignCtx {
     pub beam_has_slab: bool,
     /// 確認したRC大梁の指定断面の床板・梁端の条件。
     pub rc_beam_bending: Option<rc::RcBeamBending>,
+    /// 全長換算時のRC大梁端の設計曲げ [N·mm]。鉛直時は節点、地震時増分は柱面。
+    pub rc_beam_end_mz_nmm: Option<Result<f64, &'static str>>,
+    pub rc_beam_checks: RcBeamChecks,
+    /// 一体の壁付き断面と第19条せん断の採否。
+    pub rc_attached: rc::AttachedSection,
+    pub rc_attached_shear: bool,
+    /// 3点略算用の最大曲げと最大せん断力 [N·mm, N]。
+    pub rc_beam_envelope: Option<Result<(f64, f64), &'static str>>,
     /// RC矩形梁のQD1を適用できない理由。QD1/minで `None` を渡す呼出側は、
     /// 両端の強軸曲げ伝達と、有限で正のフェース間内法を確認する。
     pub rc_beam_qd1_issue: Option<String>,
@@ -510,6 +557,11 @@ impl Default for DesignCtx {
             column_sum_my: None,
             beam_has_slab: false,
             rc_beam_bending: None,
+            rc_beam_end_mz_nmm: None,
+            rc_beam_checks: Default::default(),
+            rc_attached: Default::default(),
+            rc_attached_shear: false,
+            rc_beam_envelope: None,
             rc_beam_qd1_issue: None,
             rc_beam_qd1_slab_unverified: false,
             rc_beam_qd1_slab_end_moments_nmm: None,

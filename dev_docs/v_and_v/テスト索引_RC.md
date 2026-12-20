@@ -4,6 +4,11 @@
 
 通常の断面検定と終局検定を対象とする。過去の記録に併記された[時刻歴応答による検定](テスト索引_過去の試験.md#時刻歴応答と断面検定)は廃止済み。
 
+## 弾性大梁の荷重項とRC柱・梁の割増
+
+- [RC例題の全長換算と方向別割増](../../crates/sepika-job/tests/building_editor/rc_frame.rs) は準備計算、屋上柱面、固定端曲げ、長期応力、地震時正負の通常検定と参考値を確認する。[照合条件と差](検証記録_RC.md#大梁の全長換算と方向別のせん断力割増)を参照。
+- [弾性大梁](../../crates/sepika-element/src/frame/beam/tests.rs) は荷重換算と剛性、独立したねじりの解放を、[方向別割増](../../crates/sepika-design-jp/src/member_design_check/rc_amplification.rs) は下限、複数開口、方向・高さの不足を確認する。
+
 ## 端部断面とRC部材の自動種別
 
 - [端部指定梁は逆符号の材端曲げ降伏と中央の上下引張を照合する](../../crates/sepika-design-jp/src/secondary/holding_members.rs) は、内法4 mで曲げ降伏時のせん断力が150 kNと100 kNになる組合せを与え、中央のせん断耐力の等号と1 N不足を区別する。

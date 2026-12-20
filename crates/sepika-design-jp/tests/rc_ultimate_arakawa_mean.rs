@@ -27,6 +27,7 @@ fn model(is_beam: bool) -> Model {
     match model.sections[0].shape.as_mut().unwrap() {
         SectionShape::RcBeamRect { rebar, .. } => {
             rebar.main_dia = main;
+            rebar.cover = 37.5;
             rebar.stirrup.dia = shear;
         }
         SectionShape::RcColumnRect { rebar, .. } => {
@@ -250,8 +251,8 @@ fn different_beam_end_rebar_uses_signed_local_moments_and_reference_shear() {
         rows.iter().map(|r| r.section.0).collect::<Vec<_>>(),
         [1, 0, 2]
     );
-    // i端上端は3+2-D19。二段目のため有効せいは271.5 mm。
-    assert!((rows[0].mu_nmm - 120_760_824.375).abs() < 1e-5);
+    // i端上端は3+2-D19。二段目のため有効せいは268.9 mm。
+    assert!((rows[0].mu_nmm - 119604367.125).abs() < 1e-5);
     assert!((rows[2].mu_nmm / rows[1].mu_nmm - 2. / 3.).abs() < 1e-12);
     assert!((rows[1].qsu_n - 164_779.006_020).abs() < 1e-5);
     assert!(rows[2].qsu_n < rows[1].qsu_n, "{result:?}");

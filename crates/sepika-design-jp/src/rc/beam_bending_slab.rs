@@ -223,26 +223,34 @@ fn strip_flange(
     if !slab.is_standard_concrete() || !beam.is_standard_concrete() || slab.fc != beam.fc {
         return Err("T形梁の梁本体と床板で普通コンクリートの設計基準強度が一致しません");
     }
-    let opposite_placement = strip
-        .opposing_girder
-        .and_then(|id| model.element(id))
-        .and_then(|opposite| {
-            let section = model.element_section(opposite)?;
-            let Some(SectionShape::RcBeamRect { d, .. }) = section.shape else {
-                return None;
-            };
-            if section.frame_use != Some(FrameSectionUse::Girder)
-                || !model
-                    .element_material(opposite)
-                    .is_some_and(Material::is_standard_concrete)
-            {
-                return None;
+    let opposite_placement = strip.opposing_beam.and_then(|support| {
+        let (section, material, purpose) = match support {
+            SupportMemberId::Primary(id) => {
+                let e = model.element(id)?;
+                (
+                    model.element_section(e)?,
+                    model.element_material(e)?,
+                    FrameSectionUse::Girder,
+                )
             }
-            let placement = model
-                .calculation_beam_placement(SupportMemberId::Primary(opposite.id))
-                .ok()?;
-            Some((placement, d))
-        });
+            SupportMemberId::Secondary(id) => {
+                let sm = model.secondary_member(id)?;
+                (
+                    model.section(sm.section?)?,
+                    model.secondary_material(sm)?,
+                    FrameSectionUse::Beam,
+                )
+            }
+        };
+        if section.frame_use != Some(purpose) || !material.is_standard_concrete() {
+            return None;
+        }
+        let (placement, _) = model.slab_contact_placement(support).ok()?;
+        let SectionShape::RcBeamRect { d, .. } = placement.section_shape else {
+            return None;
+        };
+        Some((placement, d))
+    });
     let Some((opposite, depth_mm)) = opposite_placement else {
         return Err("T形梁の対向梁側面またはスラブ自由縁までの幅を確定できません");
     };
@@ -252,12 +260,19 @@ fn strip_flange(
     let slab_top_mm =
         slab_top_mm(model, strip.slab).ok_or("T形梁を構成する床板の天端を確認できません")?;
     if opposite.axes[1][2] < 1.0 - POSITION_TOL
-        || opposite
-            .actual_ends
-            .iter()
-            .any(|end| (end[2] + depth_mm / 2.0 - slab_top_mm).abs() > DISTANCE_TOL_MM)
+        || opposite.actual_ends.iter().any(|end| {
+            let top = end[2] + depth_mm / 2.;
+            if matches!(opposite.member, SupportMemberId::Secondary(_)) {
+                let bottom = slab_top_mm - strip.thickness_mm;
+                top > slab_top_mm + DISTANCE_TOL_MM
+                    || top <= bottom + DISTANCE_TOL_MM
+                    || top - depth_mm >= bottom - DISTANCE_TOL_MM
+            } else {
+                (top - slab_top_mm).abs() > DISTANCE_TOL_MM
+            }
+        })
     {
-        return Err("T形梁の対向梁と床板の天端が一致せず、一体性を確認できません");
+        return Err("T形梁の対向梁と床板の取付き高さから一体性を確認できません");
     }
     Ok(BeamFlange {
         extra_width_mm: span.side_width_mm(strip.clear_width_mm),

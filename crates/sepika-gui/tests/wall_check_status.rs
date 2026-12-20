@@ -29,9 +29,10 @@ fn wall_pair(continuous: bool) -> App {
     model.materials.push(rebar);
     let mut rc = SectionShape::RcWall {
         thickness: 180.0,
-        ps: 0.006,
-        pwh_ratio: Some(0.006),
-        pwv_ratio: Some(0.006),
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 66.04629629629629))
+        },
     }
     .to_section(SectionId(2), "RC壁".into());
     rc.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
@@ -40,10 +41,15 @@ fn wall_pair(continuous: bool) -> App {
     rc.shear_rebar_material = Some(MaterialId(2));
     model.sections.push(rc.clone());
     rc.id = SectionId(3);
-    rc.shear_rebar_material = None;
-    if let Some(SectionShape::RcWall { pwv_ratio, .. }) = &mut rc.shape {
-        *pwv_ratio = None;
+    let mut missing_strength = model.materials[2].clone();
+    missing_strength.id = MaterialId(3);
+    missing_strength.fy = None;
+    rc.shear_rebar_material = Some(missing_strength.id);
+    // Q2を算定できず、縦筋比が0.25%未満でQ1だけによる適合も採れない。
+    if let Some(SectionShape::RcWall { bars, .. }) = &mut rc.shape {
+        bars.vertical.pitch_mm = 200.;
     }
+    model.materials.push(missing_strength);
     model.sections.push(rc);
     let mut steel_column = model.sections[0].clone();
     steel_column.id = SectionId(4);
@@ -644,7 +650,8 @@ fn wall_status_real_egui_design_table_shows_counts_and_reasons() {
         "許容せん断：合格 1・NG 0・未検定 1",
         "壁版 1",
         "combo:0:保存G+P+W",
-        "横筋材料が未割当",
+        "横筋材料 ID 3",
+        "降伏強度 fy が未設定",
     ] {
         assert!(text.contains(expected), "{expected}: {text}");
     }

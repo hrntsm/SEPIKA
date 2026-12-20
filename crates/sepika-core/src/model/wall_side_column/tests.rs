@@ -242,9 +242,10 @@ fn c08_missing_material_and_inconsistent_shapes_never_default_to_rc() {
     let mut model = fixture(ElementKind::Beam);
     model.sections[0].shape = Some(SectionShape::RcWall {
         thickness: 150.,
-        ps: 0.0025,
-        pwh_ratio: None,
-        pwv_ratio: None,
+        bars: {
+            use crate::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+        },
     });
     model.sections[0].material = Some(MaterialId(1));
     assert!(has(

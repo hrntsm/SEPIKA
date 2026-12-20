@@ -163,6 +163,18 @@ impl EditCommand for SetSectionMaterial {
         }
         let mut candidate = model.sections[idx].clone();
         *self.role.slot(&mut candidate) = self.material;
+        if model
+            .wall_plates
+            .iter()
+            .any(|p| p.section == Some(self.section))
+            && model
+                .validate_wall_reinforcement(&model.sections[idx])
+                .is_ok()
+        {
+            if let Err(reason) = model.validate_wall_reinforcement(&candidate) {
+                return Box::new(RejectedEdit(reason));
+            }
+        }
         if let Err(reason) = model.validate_section_update(&candidate) {
             return Box::new(RejectedEdit(reason));
         }

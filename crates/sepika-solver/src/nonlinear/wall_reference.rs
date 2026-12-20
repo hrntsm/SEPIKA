@@ -320,14 +320,10 @@ mod tests {
             *d = 300.0;
         }
         model.sections[0].property_basis.area = sepika_core::model::PropertyBasis::Supplied;
-        if let Some(SectionShape::RcWall {
-            thickness,
-            pwh_ratio,
-            ..
-        }) = &mut model.sections[2].shape
-        {
+        if let Some(SectionShape::RcWall { thickness, bars }) = &mut model.sections[2].shape {
             *thickness = 300.0;
-            *pwh_ratio = Some(0.012);
+            bars.vertical.pitch_mm = 71.33 / (300.0 * 0.002);
+            bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.012));
         }
         model.sections[2].property_basis.area = sepika_core::model::PropertyBasis::Supplied;
         let map = DofMap::build(&model);
@@ -363,19 +359,19 @@ mod tests {
                 serde_json::from_slice(&bytes).unwrap();
             assert_eq!(saved.wall_capacities, expected);
             assert_eq!(saved.rc_wall_shear_method, method);
-            if let Some(SectionShape::RcWall { pwh_ratio, .. }) = &mut model.sections[2].shape {
-                *pwh_ratio = Some(0.004);
+            if let Some(SectionShape::RcWall { thickness, bars }) = &mut model.sections[2].shape {
+                bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.004));
             }
             assert_eq!(
                 resolve(&model, false, StrengthBasis::MaterialStrength).unwrap(),
                 expected
             );
-            if let Some(SectionShape::RcWall { pwh_ratio, .. }) = &mut model.sections[2].shape {
-                *pwh_ratio = Some(0.012);
+            if let Some(SectionShape::RcWall { thickness, bars }) = &mut model.sections[2].shape {
+                bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.012));
             }
         }
-        if let Some(SectionShape::RcWall { pwv_ratio, .. }) = &mut model.sections[2].shape {
-            *pwv_ratio = None;
+        if let Some(SectionShape::RcWall { bars, .. }) = &mut model.sections[2].shape {
+            bars.vertical.pitch_mm = 0.;
         }
         let error = pushover_analysis_recording(
             &model,

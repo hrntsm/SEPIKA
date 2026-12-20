@@ -57,6 +57,7 @@ mod tests {
             rigid: RigidZone::default(),
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
             torsion_release: [false, false],
+            full_span_girder_loads: false,
             eval_sections: vec![0.0, 0.5, 1.0],
             section: None,
             material: None,
@@ -225,9 +226,10 @@ mod tests {
     fn make_bare_wall_model() -> Model {
         let wall_shape = SectionShape::RcWall {
             thickness: 150.0,
-            pwh_ratio: None,
-            pwv_ratio: None,
-            ps: 0.0025,
+            bars: {
+                use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+            },
         };
         Model {
             nodes: vec![

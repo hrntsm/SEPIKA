@@ -425,6 +425,7 @@ fn actual_rc_beam_with_verified_zero_axial_force_displays_arakawa_mean_capacity(
     let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut model.sections[1].shape else {
         unreachable!()
     };
+    rebar.cover = 38.0;
     rebar.main_dia = sepika_core::section_shape::RebarSize::Standard(
         sepika_core::section_shape::StandardRebar::D22,
     );
@@ -754,6 +755,7 @@ fn actual_rc_cantilever_with_member_load_displays_capacity_and_reference_mu() {
     let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut model.sections[1].shape else {
         unreachable!()
     };
+    rebar.cover = 38.0;
     rebar.main_dia = sepika_core::section_shape::RebarSize::Standard(
         sepika_core::section_shape::StandardRebar::D22,
     );

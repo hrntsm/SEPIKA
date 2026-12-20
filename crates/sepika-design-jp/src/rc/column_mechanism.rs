@@ -446,7 +446,8 @@ fn sum_beam_my_at_node<'a>(
             });
             continue;
         }
-        if topology.supports_floor(model, other) {
+        let walls = super::AttachedSection::resolve(model, other, sec);
+        if !walls.active() && topology.supports_floor(model, other) {
             if let Some(sum) = &mut sum {
                 sum.floor_girders.push(other.id);
                 sum.girders.push(other);
@@ -457,7 +458,11 @@ fn sum_beam_my_at_node<'a>(
             continue;
         };
         sum = sum
-            .zip(beam_my_simple(shape, material))
+            .zip(if walls.active() {
+                super::attached::end_yield(model, sec, &walls, 0, 0.).ok()
+            } else {
+                beam_my_simple(shape, material)
+            })
             .and_then(|(mut sum, mut my)| {
                 if let Some(side) = side {
                     sum.sides[side] = true;
@@ -809,6 +814,33 @@ pub(crate) fn compute_column_mechanism(
                 _ => false,
             })
         };
+        let plane = usize::from(!strong);
+        let ends = [0, 1].map(|end| {
+            model
+                .member_section_at(column, sepika_core::model::MemberPosition::end(end))
+                .map(|sec| (sec, super::AttachedSection::resolve(model, column, sec)))
+        });
+        if ends
+            .iter()
+            .flatten()
+            .any(|(_, w)| w.in_plane(plane) || w.issue.is_some())
+        {
+            let sum = (|| -> Result<Option<f64>, String> {
+                let Some(axial) = design_n else {
+                    return Ok(None);
+                };
+                let moment = |end: usize| -> Result<_, String> {
+                    let (sec, w) = ends[end]
+                        .as_ref()
+                        .ok_or("袖壁付き柱の端部断面を確認できません")?;
+                    super::attached::end_yield(model, sec, w, plane, axial[end])
+                };
+                let i = moment(0)?;
+                let j = moment(1)?;
+                Ok(Some((i[0] + j[1]).max(i[1] + j[0])))
+            })();
+            return (sum, None, false);
+        }
         let check_axes = column.end_offsets_mm == [[0.0; 3]; 2];
         let beam_sum = |node, unconfirmed_axes| {
             sum_beam_my_at_node(

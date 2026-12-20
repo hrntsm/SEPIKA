@@ -210,8 +210,8 @@ pub fn sections_table(ui: &mut egui::Ui, app: &mut App) {
             Col::label("階"),
             Col::text("断面形状"),
             Col::name("材料"),
-            Col::name("主筋"),
-            Col::name("せん断補強筋"),
+            Col::name("主筋・壁縦筋"),
+            Col::name("せん断補強筋・壁横筋"),
             Col::num("部材数"),
             Col::wide_num("D×B [mm]"),
             Col::num("A [cm²]"),
@@ -241,7 +241,17 @@ pub fn sections_table(ui: &mut egui::Ui, app: &mut App) {
                 None => table_util::muted_cell(ui, "—", "階が設定されていません"),
             });
             row.col(|ui| match &sec.shape {
-                Some(shape) => table_util::text_cell(ui, &shape.dimension_label()),
+                Some(shape) => {
+                    if let Err(reason) = app.session.state().model.validate_wall_reinforcement(sec)
+                    {
+                        ui.colored_label(
+                            egui::Color32::RED,
+                            format!("{} {reason}", shape.dimension_label()),
+                        );
+                    } else {
+                        table_util::text_cell(ui, &shape.dimension_label());
+                    }
+                }
                 None => {
                     table_util::muted_cell(ui, "—", "形状定義がありません（断面性能の数値直入力）")
                 }

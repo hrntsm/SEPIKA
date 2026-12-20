@@ -9,6 +9,198 @@ type Forces = [(ElemId, MemberForces)];
 
 include!("rc_data.rs");
 
+fn prepared_rc_check_model() -> Model {
+    prepared_rc_frame(true)
+}
+fn prepared_rc_frame(comparison_stiffness: bool) -> Model {
+    let mut m = super::cmq::seismic_example(false);
+    m.stress_cfg.full_span_girder_loads = true;
+    if comparison_stiffness {
+        m.stress_cfg.rc_frame_stiffness = RcFrameStiffness {
+            bending: MiscWallBending::OriginalDepth,
+            shear: RcFrameShearArea::BareRectangle,
+            exclude_wings_from_column_area: true,
+            slit: SlitStiffness::WeightOnly,
+        };
+        m.stress_cfg.wall_shear_area_method = WallShearAreaMethod::RectangularPlate;
+    }
+    let settings = AnalysisSettings::default();
+    let report = prepare_model_for_analysis(&mut m, &settings, None).unwrap();
+    build_preparation_result(
+        &m,
+        &settings,
+        &report.panels,
+        Ok(sepika_solver::statics::analysis::approximate_period_s(&m)),
+        (0, 0),
+    )
+    .unwrap();
+    let mut m = sepika_core::wall_expand::with_wall_elements(&m).into_owned();
+    // 剛床の加力位置と階外力を比較元の表示値に固定する。
+    m.nodes[12].coord[..2].copy_from_slice(&[8008.9, 7439.1]);
+    m.nodes[25].coord[..2].copy_from_slice(&[7588., 7128.2]);
+    for (axis, name) in [EX_CASE_NAME, EY_CASE_NAME].into_iter().enumerate() {
+        let c = m.load_cases.iter_mut().find(|c| c.name == name).unwrap();
+        for l in &mut c.nodal {
+            l.values[axis] = match l.node.0 {
+                12 => 461420.,
+                25 => 643490.,
+                _ => unreachable!(),
+            };
+        }
+    }
+    m
+}
+
+#[test]
+fn rc例題の全長換算と方向別割増で端部応力と検定比を照合する() {
+    use sepika_design_jp::{
+        design_load::MemberLoadSource, run_member_design_checks_from_saved_response,
+        MemberDesignCheckOptions, QdMethod, RcShearAmplification,
+    };
+    use sepika_solver::statics::linear::superpose_static;
+    let m = prepared_rc_check_model();
+    let adj = sepika_core::adjacency::NodeAdjacency::primary_frame(&m);
+    let roof = member_at(&m, 26, 29);
+    let faces = sepika_core::face_distance::girder_column_faces(&m, roof, &adj).unwrap();
+    assert_eq!(faces.map(|v| v.unwrap().position_mm), [300., 4700.]);
+    let mut raised = m.clone();
+    raised.stories.last_mut().unwrap().elevation = Some(8350.);
+    raised.stories.last_mut().unwrap().sl_offset_mm = Some(-375.);
+    assert!(
+        sepika_core::face_distance::girder_column_faces(&raised, roof, &adj)
+            .unwrap()
+            .iter()
+            .all(Result::is_err)
+    );
+    let get = |name: &str| m.load_cases.iter().find(|c| c.name == name).unwrap().id;
+    let dl = get(DL_CASE_NAME);
+    let ll = get(LL_FRAME_CASE_NAME);
+    let e = member_at(&m, 22, 23);
+    let loads = m
+        .load_cases
+        .iter()
+        .filter(|c| [dl, ll].contains(&c.id))
+        .flat_map(|c| &c.member)
+        .filter(|l| l.elem == e.id)
+        .cloned()
+        .collect::<Vec<_>>();
+    let fixed = sepika_element::frame::member_load::cmq_with_rigid_zone(&m, e, &loads)
+        .unwrap()
+        .section
+        .recover(&[0., 1.])
+        .unwrap();
+    for ((_, forces), expected) in fixed.at.iter().zip([115.31, 112.31]) {
+        assert!(
+            (forces[5].abs() / 1e6 - expected).abs() < 0.25,
+            "{forces:?}"
+        );
+    }
+    let g = linear_static_once(&m, dl).unwrap();
+    let p = linear_static_once(&m, ll).unwrap();
+    let gravity = superpose_static(&[(&g, 1.), (&p, 1.)]).unwrap();
+    for (i, j, _, [mi, _, mj, qi, qj], _, _) in BEAM_CHECKS {
+        let [a, b] = ends(&gravity.member_forces, member_at(&m, i, j));
+        for (end, moment, q) in [(a, mi, qi), (b, mj, qj)] {
+            assert!(
+                (end[5].abs() / 1e6 - moment).abs() < 3.1,
+                "{i}-{j} {end:?} {moment}"
+            );
+            assert!((end[1].abs() / 1e3 - q).abs() < 2.2);
+        }
+    }
+    let mut reference_ends = 0;
+    for (axis, name) in [EX_CASE_NAME, EY_CASE_NAME].into_iter().enumerate() {
+        let ex = get(name);
+        let x = linear_static_once(&m, ex).unwrap();
+        for sign in [1., -1.] {
+            let y = superpose_static(&[(&g, 1.), (&p, 1.), (&x, sign)]).unwrap();
+            let options = MemberDesignCheckOptions {
+                term: LoadTerm::Short,
+                rc_damage_control: false,
+                rc_shear_amplification: [
+                    Default::default(),
+                    RcShearAmplification {
+                        route_two: true,
+                        factor: None,
+                    },
+                ],
+                qd_method: QdMethod::Qd2,
+                long_member_forces: Some(&gravity.member_forces),
+                gravity_load_terms: Some(&[(dl, 1.), (ll, 1.)]),
+                rc_beam_qd1_gravity_faces: &gravity.girder_column_face_forces,
+                rc_column_gravity_face_forces: &gravity.rc_column_face_forces,
+                load: MemberLoadSource::Saved(&[(dl, 1.), (ll, 1.), (ex, sign)]),
+                rc_beam_qd1_face_forces: &y.girder_column_face_forces,
+                rc_column_face_forces: &y.rc_column_face_forces,
+                ..Default::default()
+            };
+            let report =
+                run_member_design_checks_from_saved_response(&m, &y.member_forces, &[], &options)
+                    .unwrap();
+            for (i, j, ..) in BEAM_CHECKS {
+                if usize::from(j == i + 1) != axis {
+                    continue;
+                }
+                let id = member_at(&m, i, j).id;
+                for side in [false, true] {
+                    let target =
+                        |elem: ElemId, pos: f64| elem == id && pos != 0.5 && (pos > 0.5) == side;
+                    let checks = report
+                        .member_checks
+                        .iter()
+                        .filter(|(e, pos, _)| target(*e, *pos));
+                    let reference = report
+                        .rc_section_references
+                        .iter()
+                        .find(|(e, pos, _)| target(*e, *pos));
+                    let result = if let Some((_, _, r)) = reference {
+                        reference_ends += 1;
+                        assert!(checks.clone().any(|(_,_,v)|matches!(v,CheckOutcome::Skipped{reason} if reason.contains("参考検定比"))));
+                        assert!(!checks
+                            .clone()
+                            .any(|(_, _, v)| matches!(v,CheckOutcome::Checked(c) if c.ok())));
+                        r
+                    } else {
+                        checks
+                            .filter_map(|(_, _, v)| {
+                                if let CheckOutcome::Checked(r) = v {
+                                    Some(r)
+                                } else {
+                                    None
+                                }
+                            })
+                            .find(|r| r.components.iter().any(|c| c.kind == CheckKind::Bending))
+                            .unwrap()
+                    };
+                    for kind in [CheckKind::Bending, CheckKind::Shear] {
+                        let component = result.components.iter().find(|c| c.kind == kind).unwrap();
+                        if kind == CheckKind::Shear {
+                            assert!(component.detail.contains(["n=1.5000", "n=2.0000"][axis]));
+                        } else if (i, j, side, sign) == (20, 21, false, -1.) {
+                            let mz = component.section.as_ref().unwrap().forces[5].unwrap();
+                            assert!((mz.abs() / 1e6 - 503.).abs() < 0.5);
+                            let sepika_design_jp::SectionComparison::RcBeamBending {
+                                reference_nmm: Some(reference),
+                                ..
+                            } = component.section.as_ref().unwrap().comparison
+                            else {
+                                panic!()
+                            };
+                            assert!((mz.abs() / reference - 0.94).abs() < 0.04);
+                            assert!((component.ratio - 0.35232).abs() < 0.0001);
+                        }
+                    }
+                }
+            }
+            if axis == 1 && sign == 1. {
+                let d3 = member_at(&m, 24, 37).id;
+                assert!(report.member_checks.iter().any(|(id,_,outcome)|*id==d3 && matches!(outcome,CheckOutcome::Checked(r) if r.components.iter().any(|c|c.kind==CheckKind::Shear && c.detail.contains("n=3.1667") && (c.ratio-0.4515).abs()<0.001))));
+            }
+        }
+    }
+    assert_eq!(reference_ends, 0);
+}
+
 fn is_wall_girder(i: u32, j: u32) -> bool {
     matches!((i, j), (7, 10) | (20, 23) | (33, 36))
 }
@@ -263,7 +455,9 @@ fn rc例題の左右非対称梁を地震応答から実柱面と内法中央で
                             ..
                         },
                     ) => {
-                        assert!((ma / 1e6 - [148.641, 222.961, 371.601][index]).abs() < 0.001);
+                        assert!(
+                            (ma / 1e6 - [147.70575, 221.55862, 369.26437][index]).abs() < 0.001
+                        );
                         accepted[0] += 1;
                     }
                     (
@@ -274,7 +468,7 @@ fn rc例題の左右非対称梁を地震応答から実柱面と内法中央で
                         },
                     ) => {
                         assert_eq!(*q, local[1].abs());
-                        assert!((c.ratio - 0.1173).abs() < 0.0001);
+                        assert!((c.ratio - 0.11804).abs() < 0.0001, "{c:?}");
                         accepted[1] += 1;
                     }
                     _ => panic!("{pos} {details:?}"),
@@ -1130,4 +1324,310 @@ fn rc例題の剛心と偏心率と剛性率() {
             .to_string()
             .contains("耐震壁")
     );
+}
+#[test]
+fn rc例題の床と小梁を含む準備計算から大梁の長短期許容値と付着を照合する() {
+    use sepika_design_jp::{
+        design_load::MemberLoadSource, run_member_design_checks_from_saved_response,
+        MemberDesignCheckOptions, QdMethod, RcBeamChecks, RcShearAmplification, SectionComparison,
+    };
+    use sepika_solver::statics::linear::superpose_static;
+    let mut m = prepared_rc_check_model();
+    m.rc_beam_long_shear_cracking = BEAM_CHECKS
+        .iter()
+        .map(|&(i, j, ..)| sepika_core::model::RcBeamLongShearCracking {
+            elem: member_at(&m, i, j).id,
+        })
+        .collect();
+    let get = |name: &str| m.load_cases.iter().find(|c| c.name == name).unwrap().id;
+    let dl = get(DL_CASE_NAME);
+    let ll = get(LL_FRAME_CASE_NAME);
+    let g = linear_static_once(&m, dl).unwrap();
+    let p = linear_static_once(&m, ll).unwrap();
+    let gravity = superpose_static(&[(&g, 1.), (&p, 1.)]).unwrap();
+    for comparison in [false, true] {
+        let mut n = 0;
+        let mut bottom_tension = 0;
+        let mut spacing_failures = vec![];
+        for (axis, name) in [EX_CASE_NAME, EY_CASE_NAME].into_iter().enumerate() {
+            let ex = get(name);
+            let x = linear_static_once(&m, ex).unwrap();
+            for sign in [0., 1., -1.] {
+                let long = sign == 0.;
+                let factors = [(dl, 1.), (ll, 1.), (ex, sign)];
+                let y = superpose_static(&[(&g, 1.), (&p, 1.), (&x, sign)]).unwrap();
+                let opts = MemberDesignCheckOptions {
+                    term: if long {
+                        LoadTerm::Long
+                    } else {
+                        LoadTerm::Short
+                    },
+                    rc_beam_checks: RcBeamChecks {
+                        centroid_bending: comparison,
+                        three_point_shear: comparison,
+                        ..Default::default()
+                    },
+                    rc_shear_amplification: [
+                        Default::default(),
+                        RcShearAmplification {
+                            route_two: true,
+                            factor: None,
+                        },
+                    ],
+                    qd_method: QdMethod::Qd2,
+                    long_member_forces: (!long).then_some(&gravity.member_forces),
+                    gravity_load_terms: Some(&factors[..2]),
+                    rc_beam_qd1_gravity_faces: &gravity.girder_column_face_forces,
+                    rc_column_gravity_face_forces: &gravity.rc_column_face_forces,
+                    load: MemberLoadSource::Saved(if long { &factors[..2] } else { &factors }),
+                    rc_beam_qd1_face_forces: &y.girder_column_face_forces,
+                    rc_column_face_forces: &y.rc_column_face_forces,
+                    ..Default::default()
+                };
+                let report =
+                    run_member_design_checks_from_saved_response(&m, &y.member_forces, &[], &opts)
+                        .unwrap();
+                for (i, j, ma_l, qa_l, tau_l, ma_s, qa_s, tau_s) in BEAM_LIMITS {
+                    if usize::from(j == i + 1) != axis {
+                        continue;
+                    }
+                    let e = member_at(&m, i, j);
+                    let mut rows = report
+                        .member_checks
+                        .iter()
+                        .filter(|(id, _, _)| *id == e.id)
+                        .filter_map(|(_, xi, out)| {
+                            let CheckOutcome::Checked(r) = out else {
+                                return None;
+                            };
+                            r.components
+                                .iter()
+                                .any(|c| c.kind == CheckKind::Bending)
+                                .then_some((*xi, &r.components))
+                        })
+                        .collect::<Vec<_>>();
+                    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    assert_eq!(rows.len(), 3, "{comparison} {i} {j} {sign}");
+                    for (k, (xi, parts)) in rows.into_iter().enumerate() {
+                        let find = |kind| {
+                            report
+                                .member_checks
+                                .iter()
+                                .filter(|(id, p, _)| *id == e.id && *p == xi)
+                                .find_map(|(_, _, out)| {
+                                    let CheckOutcome::Checked(r) = out else {
+                                        return None;
+                                    };
+                                    r.components.iter().find(|c| c.kind == kind)
+                                })
+                                .unwrap_or_else(|| panic!("{i} {j} {sign} {k} {kind:?} {parts:?}"))
+                        };
+                        let section = |kind| find(kind).section.as_ref().unwrap();
+                        let SectionComparison::RcBeamBending {
+                            reference_nmm,
+                            allowable_nmm: Some(adopted),
+                            ..
+                        } = section(CheckKind::Bending).comparison
+                        else {
+                            panic!()
+                        };
+                        // 帳票は壁なし。壁付きの採用値は同じ応力から別に検証する。
+                        let ma = reference_nmm.unwrap_or(adopted);
+                        let SectionComparison::RcShear {
+                            allowable_n: [Some(qa), _],
+                            ..
+                        } = section(CheckKind::Shear).comparison
+                        else {
+                            panic!()
+                        };
+                        let SectionComparison::RcBond {
+                            demand_mpa: tau,
+                            allowable_mpa: Some(fa),
+                            ..
+                        } = section(CheckKind::FlexuralBond).comparison
+                        else {
+                            panic!()
+                        };
+                        let mz = section(CheckKind::Bending).forces[5].unwrap() / 1e6;
+                        let q = section(CheckKind::FlexuralBond).forces[1].unwrap() / 1000.;
+                        let at_end = k != 1;
+                        let check_diff = |value: f64, printed: f64, bound: f64| {
+                            assert!((value - printed).abs() < bound,
+                                "{i}-{j} 位置{k} 符号{sign} 照合設定{comparison} 算定値{value} 帳票{printed}");
+                        };
+                        // 差の上限は例題での回帰監視用。帳票にない長期中央のQ・付着と短期中央のMは除く。
+                        if long {
+                            check_diff(ma / 1e6, ma_l[k], if comparison { 8.4 } else { 9.6 });
+                            if at_end {
+                                check_diff(
+                                    qa / 1e3,
+                                    qa_l[k / 2],
+                                    if comparison { 7.4 } else { 42. },
+                                );
+                                check_diff(tau, tau_l[k / 2], 0.034);
+                                if parts.iter().any(|c| {
+                                    c.kind == CheckKind::Provision
+                                        && c.ratio > 1.
+                                        && c.detail.contains("53.50 mm < 59.0 mm")
+                                }) {
+                                    spacing_failures.push((i, j, k));
+                                }
+                            }
+                        } else {
+                            check_diff(qa / 1e3, qa_s[k], if comparison { 24.2 } else { 138. });
+                            if at_end && sign == k as f64 - 1. {
+                                assert!(mz < 0.);
+                                check_diff(ma / 1e6, ma_s[k], if comparison { 4.3 } else { 14.8 });
+                                check_diff(tau, tau_s[k], 0.036);
+                            } else if at_end && mz > 0. {
+                                check_diff(
+                                    ma / 1e6,
+                                    ma_s[k + 1],
+                                    if comparison { 21. } else { 12.6 },
+                                );
+                                bottom_tension += 1;
+                            } else if !at_end {
+                                check_diff(tau, tau_s[1], 0.504);
+                            }
+                        }
+                        if (i, j, k) == (32, 33, 1) {
+                            // 集中荷重の左右を検討し、地震時にも長期分を残す。
+                            let (expected_q, expected_tau) = if long {
+                                (-57.891, 0.49993)
+                            } else if sign > 0. {
+                                (-84.955, 0.73365)
+                            } else {
+                                (59.367, 0.51268)
+                            };
+                            assert!((q - expected_q).abs() < 0.001);
+                            assert!((tau - expected_tau).abs() < 1e-5);
+                        }
+                        assert!((find(CheckKind::FlexuralBond).ratio - tau / fa).abs() < 1e-12);
+                        for kind in [
+                            CheckKind::Bending,
+                            CheckKind::Shear,
+                            CheckKind::Bond,
+                            CheckKind::FlexuralBond,
+                        ] {
+                            let ratio = if kind == CheckKind::Bending {
+                                mz.abs() * 1e6 / ma
+                            } else {
+                                find(kind).ratio
+                            };
+                            assert!((0.0..=1.).contains(&ratio), "{i}-{j} {k} {kind:?}");
+                        }
+                        n += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(n, 432);
+        assert_eq!(bottom_tension, 58);
+        spacing_failures.sort_unstable();
+        assert_eq!(
+            spacing_failures,
+            [(29, 30, 2), (30, 31, 0), (32, 33, 2), (33, 34, 0)]
+        );
+    }
+}
+
+#[test]
+fn rc例題の二階壁付き梁と直交袖壁付き柱を実際の検定位置で確認する() {
+    use sepika_design_jp::{
+        design_load::MemberLoadSource, run_member_design_checks_from_saved_response,
+        MemberDesignCheckOptions, QdMethod, SectionComparison,
+    };
+    use sepika_solver::statics::linear::superpose_static;
+    let m = prepared_rc_frame(false);
+    let [dl, ll, ex] = [DL_CASE_NAME, LL_FRAME_CASE_NAME, EX_CASE_NAME]
+        .map(|name| m.load_cases.iter().find(|c| c.name == name).unwrap().id);
+    let [g, p, x] = [dl, ll, ex].map(|id| linear_static_once(&m, id).unwrap());
+    let gravity = superpose_static(&[(&g, 1.), (&p, 1.)]).unwrap();
+    let check = |sign, damage, method, wall| {
+        let y = superpose_static(&[(&g, 1.), (&p, 1.), (&x, sign)]).unwrap();
+        let factors = [(dl, 1.), (ll, 1.), (ex, sign)];
+        let opts = MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            rc_damage_control: damage,
+            qd_method: method,
+            rc_attached_shear: wall,
+            long_member_forces: Some(&gravity.member_forces),
+            gravity_load_terms: Some(&factors[..2]),
+            rc_beam_qd1_gravity_faces: &gravity.girder_column_face_forces,
+            rc_column_gravity_face_forces: &gravity.rc_column_face_forces,
+            rc_beam_qd1_face_forces: &y.girder_column_face_forces,
+            rc_column_face_forces: &y.rc_column_face_forces,
+            load: MemberLoadSource::Saved(&factors),
+            ..Default::default()
+        };
+        run_member_design_checks_from_saved_response(&m, &y.member_forces, &[], &opts).unwrap()
+    };
+    let parts = |r: &sepika_design_jp::MemberDesignCheckReport, i, j, kind| {
+        let id = member_at(&m, i, j).id;
+        let mut rows = r
+            .member_checks
+            .iter()
+            .filter_map(|(e, x, out)| {
+                if *e != id {
+                    return None;
+                }
+                let CheckOutcome::Checked(c) = out else {
+                    return None;
+                };
+                c.components
+                    .iter()
+                    .find(|v| v.kind == kind)
+                    .map(|c| (*x, c.ratio, c.section.as_ref().unwrap().comparison.clone()))
+            })
+            .collect::<Vec<_>>();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows
+    };
+    let near = |actual: f64, expected: f64| {
+        assert!((actual - expected).abs() < 0.0001, "{actual} ≠ {expected}")
+    };
+    let a = check(1., true, QdMethod::Min, false);
+    let beam = parts(&a, 21, 24, CheckKind::Bending);
+    assert_eq!(beam.len(), 3);
+    let SectionComparison::RcBeamBending {
+        demand_nmm,
+        allowable_nmm: Some(ma),
+        reference_nmm: Some(bare),
+        ..
+    } = beam[0].2
+    else {
+        panic!()
+    };
+    near(demand_nmm / 1e6, 217.834);
+    near(ma / 1e6, 389.42836);
+    near(demand_nmm / bare, 1.6015);
+    near(beam[0].1, 0.55937);
+    near(parts(&a, 21, 24, CheckKind::Shear)[2].1, 0.98582);
+    let c3 = parts(&a, 8, 21, CheckKind::AxialBending);
+    assert_eq!(c3.len(), 4);
+    near(c3[3].1, 1.25101);
+    let SectionComparison::RcBiaxial { wall_ratio, .. } = c3[3].2 else {
+        panic!()
+    };
+    near(wall_ratio, 1.25101);
+    let d3 = parts(&a, 11, 24, CheckKind::AxialBending);
+    assert_eq!(d3.len(), 4);
+    near(d3[2].1, 0.35126);
+    near(d3[3].1, 0.37975);
+    let reverse = check(-1., true, QdMethod::Min, true);
+    near(
+        parts(&reverse, 11, 24, CheckKind::AxialBending)[3].1,
+        0.95832,
+    );
+    near(parts(&reverse, 21, 24, CheckKind::Bending)[2].1, 0.53904);
+    for (method, b, c, d) in [
+        (QdMethod::Qd1, 0.70350, 2.16971, 1.96387),
+        (QdMethod::Qd2, 0.44400, 0.38073, 0.30149),
+        (QdMethod::Min, 0.44400, 0.38073, 0.30149),
+    ] {
+        let report = check(1., false, method, true);
+        near(parts(&report, 21, 24, CheckKind::Shear)[2].1, b);
+        near(parts(&report, 8, 21, CheckKind::Shear)[0].1, c);
+        near(parts(&report, 11, 24, CheckKind::Shear)[0].1, d);
+    }
 }

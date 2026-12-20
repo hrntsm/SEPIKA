@@ -209,6 +209,16 @@ fn condense_expanded(
             kstar.set(i, j, value);
         }
     }
+    // 片端でも自由な独立ねじりは、縮約の差し引き誤差で架構を拘束しない。
+    if releases.iter().any(|&(r, k)| matches!(r, 3 | 9) && k == 0.)
+        && isolated_torsion(|i, j| k_elem.get(i, j))
+    {
+        for i in [3, 9] {
+            for j in [3, 9] {
+                kstar.set(i, j, 0.);
+            }
+        }
+    }
     let mstar = m_elem.map(|_| {
         let mut r = [[0.0_f64; NA]; 18];
         for i in 0..NA {
@@ -243,21 +253,20 @@ fn free_common_torsion_gauge(k: &LocalMat, releases: &[(usize, f64)]) -> Option<
     let j = releases
         .iter()
         .position(|&(dof, ks)| dof == 9 && ks == 0.0)?;
-    let t = k.get(3, 3);
-    if t <= 0.0 || !t.is_finite() || k.get(9, 9) != t || k.get(3, 9) != -t || k.get(9, 3) != -t {
-        return None;
-    }
-    for dof in (0..12).filter(|&dof| dof != 3 && dof != 9) {
-        if k.get(3, dof) != 0.0
-            || k.get(9, dof) != 0.0
-            || k.get(dof, 3) != 0.0
-            || k.get(dof, 9) != 0.0
-        {
-            return None;
-        }
-    }
     // 両端共通回転は外部から駆動されず、差回転だけがエネルギーを持つ。
-    Some(i.max(j))
+    isolated_torsion(|a, b| k.get(a, b)).then_some(i.max(j))
+}
+
+pub(crate) fn isolated_torsion(k: impl Fn(usize, usize) -> f64) -> bool {
+    let t = k(3, 3);
+    t.is_finite()
+        && t > 0.
+        && k(9, 9) == t
+        && k(3, 9) == -t
+        && k(9, 3) == -t
+        && (0..12)
+            .filter(|&i| i != 3 && i != 9)
+            .all(|i| k(3, i) == 0. && k(9, i) == 0. && k(i, 3) == 0. && k(i, 9) == 0.)
 }
 
 /// 集中質量（対角）の局所 12×12。並進 3 成分へ `mass/2` ずつ配る。

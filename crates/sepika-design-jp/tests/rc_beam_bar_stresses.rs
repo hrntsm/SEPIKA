@@ -641,9 +641,19 @@ fn average_bond_uses_explicit_shorter_middle_bar_and_end_lengths() {
                 ],
             },
         )];
-        let report =
-            run_member_design_checks(m, &forces, &[], &MemberDesignCheckOptions::default())
-                .unwrap();
+        let report = run_member_design_checks(
+            m,
+            &forces,
+            &[],
+            &MemberDesignCheckOptions {
+                rc_beam_checks: sepika_design_jp::RcBeamChecks {
+                    average_only: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let mut details = Vec::new();
         for (id, _, outcome) in &report.member_checks {
             if *id == ElemId(0) {

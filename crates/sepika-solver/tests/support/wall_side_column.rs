@@ -167,9 +167,10 @@ pub fn wall_connection_fixture(kind: ElementKind) -> Model {
     girder.shear_rebar_material = Some(MaterialId(1));
     let mut wall = SectionShape::RcWall {
         thickness: 150.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+        },
     }
     .to_section(SectionId(2), "W".into());
     wall.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);

@@ -79,48 +79,107 @@ fn bending_component(
     shape: &SectionShape,
     ft: f64,
     allow: &super::RcAllow,
-) -> Result<CheckComponent, &'static str> {
+) -> Result<CheckComponent, String> {
+    let adjusted;
+    let forces = if let Some(design) = ctx.rc_beam_end_mz_nmm {
+        adjusted = MemberForcesAt {
+            mz: Some(design?),
+            ..forces.clone()
+        };
+        &adjusted
+    } else {
+        forces
+    };
     let mz = forces.mz.ok_or("曲げモーメントMzが欠落しています")?;
     let demand_nmm = mz.abs();
-    let (ratio, detail, allowable_nmm, lever_arm) = if demand_nmm == 0.0 {
-        (0.0, "強軸曲げ需要=0 N·mm".into(), None, None)
-    } else {
-        let (section, note) = flexure_at(forces, ctx, shape, allow)?;
-        let bm = section
-            .capacity(1.0, ft)
-            .ok_or("許容曲げを求められません")?;
-        let method = if bm.uses_lever_arm {
-            "引張筋側の算定はj=7d/8"
+    let bare = || -> Result<_, String> {
+        Ok(if demand_nmm == 0.0 {
+            (0.0, "強軸曲げ需要=0 N·mm".into(), None, None)
         } else {
-            "引張筋側の算定は段別応力度"
-        };
-        let mut detail = format!(
+            let (section, note) = flexure_at(forces, ctx, shape, allow)?;
+            let flange = section.flange;
+            let centroid = ctx.rc_beam_checks.centroid_bending && flange.is_none();
+            let bm = if centroid {
+                section.centroid_capacity(ft)
+            } else {
+                section.capacity(1.0, ft)
+            }
+            .ok_or("許容曲げを求められません")?;
+            let method = if centroid {
+                "照合用重心置換（上下同一縁距離、圧縮筋n倍）"
+            } else if bm.uses_lever_arm {
+                "引張筋側の算定はj=7d/8"
+            } else {
+                "引張筋側の算定は段別応力度"
+            };
+            let mut detail = format!(
             "MA_t={:.1} N·mm, MA_c={:.1} N·mm, MA={:.1} N·mm, |mz|={demand_nmm:.1} N·mm, x_n={:.2} mm, {method}",
             bm.ma_t, bm.ma_c, bm.ma, bm.xn_mm,
         );
-        if let Some(flange) = section.flange {
-            detail.push_str(&format!(
-                ", T形断面: 左右の有効幅の和={:.1} mm, スラブ厚={:.1} mm",
-                flange.extra_width_mm, flange.thickness_mm,
-            ));
-        }
-        if let Some(note) = note {
-            detail.push_str(", ");
-            detail.push_str(note);
-        }
-        (
-            demand_nmm / bm.ma,
-            detail,
-            Some(bm.ma),
-            Some(bm.uses_lever_arm),
-        )
+            if let Some(flange) = flange {
+                detail.push_str(&format!(
+                    ", T形断面: 左右の有効幅の和={:.1} mm, スラブ厚={:.1} mm",
+                    flange.extra_width_mm, flange.thickness_mm,
+                ));
+            }
+            if let Some(note) = note {
+                detail.push_str(", ");
+                detail.push_str(note);
+            }
+            (
+                demand_nmm / bm.ma,
+                detail,
+                Some(bm.ma),
+                Some(bm.uses_lever_arm),
+            )
+        })
     };
+    let (ratio, detail, allowable_nmm, lever_arm) = match bare() {
+        Ok(values) => values,
+        Err(reason) if ctx.rc_attached.active() => {
+            (0., format!("参考値未算定（{reason}）"), None, None)
+        }
+        Err(reason) => return Err(reason),
+    };
+    let reference_nmm = allowable_nmm.filter(|_| ctx.rc_attached.active());
+    let (ratio, mut detail, allowable_nmm, lever_arm) = if ctx.rc_attached.active() {
+        let test_moment = if mz < 0. { -1e8 } else { 1e8 };
+        let stress = super::section_stress::attached_stress(
+            shape,
+            allow
+                .n_ratio
+                .ok_or(super::allowable::UNSUPPORTED_YOUNG_RATIO)?,
+            ctx,
+            0.,
+            0.,
+            test_moment,
+        )?;
+        let utilization = stress.utilization(allow.fc, ft);
+        let ma = 1e8 / utilization;
+        if !ma.is_finite() || ma <= 0. {
+            return Err("壁付き梁の許容曲げを確認できません".into());
+        }
+        let note = stress.detail(demand_nmm / 1e8, allow.fc, ft);
+        let reference = if reference_nmm.is_some() {
+            format!("参考・壁なし検定比 {ratio:.4}（{detail}）")
+        } else {
+            detail
+        };
+        let detail=format!("第19条 壁付き MA={ma:.1} N·mm、|Mz|={demand_nmm:.1} N·mm、{note}。床の寄与なし。{reference}");
+        (demand_nmm / ma, detail, Some(ma), None)
+    } else {
+        (ratio, detail, allowable_nmm, lever_arm)
+    };
+    if ctx.rc_beam_end_mz_nmm.is_some() {
+        detail.push_str("、全長換算の梁端曲げ（鉛直時は節点、地震時増分は柱面）");
+    }
     Ok(CheckComponent {
         section: crate::SectionCheck::at(
             forces,
             crate::SectionComparison::RcBeamBending {
                 demand_nmm,
                 allowable_nmm,
+                reference_nmm,
                 lever_arm,
             },
         ),
@@ -463,6 +522,13 @@ pub(crate) fn beam_end_yield_nmm(
             )
             .is_none()
             && shape.validate_rebar_size_materials(main, shear).is_ok();
+        let walls = super::AttachedSection::resolve(model, elem, sec);
+        if walls.active() {
+            if !valid {
+                return Err("壁付き梁の主筋を確認できません".into());
+            }
+            return super::attached::end_yield(model, sec, &walls, 0, 0.);
+        }
         beam_qd1_end_moments(shape, main, valid)
     };
     Ok([end(0)?, end(1)?])
@@ -574,7 +640,11 @@ fn short_shear_alpha(
     };
     let mechanism = || {
         let range = response.mechanism.as_ref().map_err(ToString::to_string)?;
-        let slab = range.slab.ok_or("QD1の床板筋の寄与を確認できません")?;
+        let slab = if ctx.rc_attached.active() {
+            BeamQd1Slab::default()
+        } else {
+            range.slab.ok_or("QD1の床板筋の寄与を確認できません")?
+        };
         let qd = ctx.seismic_qd.as_ref().ok_or("QD1の算定条件が未確認です")?;
         if qd.n_mechanism != 1.0 {
             return Err(
@@ -717,16 +787,37 @@ pub(crate) fn beam_check(
         .into_iter()
         .all(|value| value.is_finite() && value > 0.0);
     let mut moment_pairs = None;
-    let recovered_q0 = ctx
-        .rc_beam_short_shear
-        .as_ref()
-        .map(|span| span.mechanism.as_ref().map(|mechanism| mechanism.q0_n));
+    let recovered_q0 = if ctx.rc_attached.active() {
+        None
+    } else {
+        ctx.rc_beam_short_shear
+            .as_ref()
+            .map(|span| span.mechanism.as_ref().map(|mechanism| mechanism.q0_n))
+    };
     let exterior_load_hold = matches!(
         recovered_q0,
         Some(Err(
             sepika_element::frame::member_load::StrongSpanIssue::ExteriorLoadTransfer
         ))
     );
+
+    let mut opening_issue = None;
+    let mut adjusted;
+    let seismic_qd = match seismic_qd {
+        Some(qd) if ctx.rc_attached.active() && uses_qd1 => {
+            adjusted = qd.clone();
+            adjusted.q_simple =
+                super::design_shear::gravity_component(qd, forces.pos, 1).map(f64::abs);
+            match ctx.rc_attached.span(0, qd.clear_length) {
+                Ok(span) => {
+                    adjusted.clear_length = span;
+                }
+                Err(reason) => opening_issue = Some(reason),
+            }
+            Some(&adjusted)
+        }
+        other => other,
+    };
     let demand = if ctx.rc_beam_missing_seismic_gravity {
         *section_issue = combine_incomplete_reasons(
             section_issue.take(),
@@ -736,7 +827,7 @@ pub(crate) fn beam_check(
     } else if !shear_reference_valid {
         None
     } else if let Some(qd) = seismic_qd {
-        let mechanism_issue = ctx.rc_beam_qd1_issue.as_deref().or(
+        let mechanism_issue = opening_issue.or(ctx.rc_beam_qd1_issue.as_deref()).or(
             (exterior_load_hold && ctx.rc_beam_qd1_slab_unverified)
                 .then_some("QD1の床板筋の寄与を確認できません"),
         );
@@ -776,7 +867,31 @@ pub(crate) fn beam_check(
     .filter(|_| forces.mz.is_some());
     let adopted_qd = demand.map(|(demand_n, _)| demand_n);
     let concrete_only = long_term && !ctx.rc_beam_allows_long_shear_cracking;
-    let (alpha, alpha_detail) = if let Some(response) = &ctx.rc_beam_long_shear {
+    let (alpha, alpha_detail) = if ctx.rc_attached.active()
+        && matches!(demand, Some((_, Some(QdMethod::Qd1 | QdMethod::Min))))
+    {
+        (
+            Some(1.),
+            "。壁付き梁の解析長期せん断力を使い、第15条はαの下限で評価".into(),
+        )
+    } else if ctx.rc_beam_checks.three_point_shear {
+        match ctx
+            .rc_beam_envelope
+            .unwrap_or(Err("3点略算の部材断面力がありません"))
+        {
+            Ok((m, q)) => (
+                Some(shear_alpha(m, q, props.d, 2.)),
+                format!(
+                    "。照合用3点略算 M={m:.1} N·mm、Q={q:.1} N、d={:.2} mm",
+                    props.d
+                ),
+            ),
+            Err(reason) => {
+                *section_issue = combine_incomplete_reasons(section_issue.take(), Some(reason));
+                (None, String::new())
+            }
+        }
+    } else if let Some(response) = &ctx.rc_beam_long_shear {
         match response.as_ref().map_err(Clone::clone).and_then(|extrema| {
             alpha_from_extrema(shape, *extrema, "長期解析断面力", BeamQd1Slab::default())
         }) {
@@ -856,6 +971,8 @@ pub(crate) fn beam_check(
         }
     });
     let qa = qa.filter(|qa| qa.is_finite() && *qa > 0.0);
+    let (qa, wall_detail) =
+        super::attached::select_shear(ctx, 0, &props, &allow, mat, qa, section_issue);
     let qd2_fallback = seismic_qd.is_some_and(|qd| qd.method == QdMethod::Min)
         && exterior_load_hold
         && !ctx.rc_beam_qd1_slab_unverified;
@@ -867,7 +984,18 @@ pub(crate) fn beam_check(
         );
     }
     if let Some(((q_design, qa), alpha)) = q_design.zip(qa).zip(alpha) {
+        let yield_detail = if let (Some(qd), Some(pairs)) = (
+            seismic_qd,
+            moment_pairs.filter(|_| ctx.rc_attached.active()),
+        ) {
+            let span = qd.clear_length;
+            let sum = moment_pair_sum_nmm(pairs[0]).max(moment_pair_sum_nmm(pairs[1]));
+            format!("。壁付き初降伏、内法 {span:.1} mm、ΣMy={sum:.1} N·mm。床筋を除くためQD1を過小評価する場合あり")
+        } else {
+            String::new()
+        };
         let demand_label = if seismic_qd.is_some() { "QD" } else { "|Q|" };
+        let methods = [demand.and_then(|(_, method)| method), None];
         let reinforcement = if concrete_only {
             "（式(15.1)）".to_owned()
         } else if long_term {
@@ -881,13 +1009,16 @@ pub(crate) fn beam_check(
                 seismic_qd,
                 [Some(q_design), None],
                 [Some(qa), None],
-                [demand.and_then(|(_, method)| method), None],
+                methods,
             ),
             kind: CheckKind::Shear,
             ratio: q_design / qa,
             detail: format!(
                 "QA={qa:.1} N, {demand_label}={q_design:.1} N, α={alpha:.3}{reinforcement}"
-            ) + &alpha_detail
+            ) + &super::design_shear::qd2_note(seismic_qd, methods)
+                + &alpha_detail
+                + &wall_detail
+                + &yield_detail
                 + if qd2_fallback {
                     "。QD2単独を採用（QD1用Q0は内法外の荷重伝達を確認できないため未算定）"
                 } else {
@@ -904,6 +1035,17 @@ pub(crate) fn beam_check(
         });
     }
 
+    if main_rebar_valid && bond_rebar_supported && !ctx.rc_beam_checks.average_only {
+        match super::bond::flexural_check(forces, ctx, shape, fc_raw, mat.concrete_class) {
+            Ok(c) => components.push(c),
+            Err(e) => {
+                *section_issue = combine_incomplete_reasons(
+                    section_issue.take(),
+                    Some(&format!("RC 梁曲げ付着未算定: {e}")),
+                )
+            }
+        }
+    }
     let bond = if bond_rebar_supported {
         super::bond::check(forces, ctx, shape, &allow, fc_raw, mat.concrete_class)
     } else {
@@ -920,7 +1062,12 @@ pub(crate) fn beam_check(
             *section_issue = combine_incomplete_reasons(section_issue.take(), Some(&reason));
         }
     }
-    let basis = "RC 規準13条・15条・16条（梁の曲げ・せん断・付着）".to_string();
+    let basis = if ctx.rc_attached.active() {
+        "RC規準19条・15条・16条（壁付き梁）"
+    } else {
+        "RC 規準13条・15条・16条（梁の曲げ・せん断・付着）"
+    }
+    .to_string();
     if ctx.has_member_end_sections || super::provisions::is_member_level_station(forces.pos) {
         if let Some(provisions) =
             super::provisions::beam_provisions(shape, ctx.kind == crate::MemberKind::Girder)
@@ -968,6 +1115,58 @@ mod tests {
             forces, mat, ctx, shape, rebar, 24.0, true, true, true, &mut None,
         )
         .unwrap_checked()
+    }
+
+    #[test]
+    fn 配筋標準の横あき不足を表示して本数を維持する() {
+        use sepika_core::section_shape::{RebarSize, StandardRebar::*};
+        let mut shape = rc_beam_shape(350., 700., 5, 22., 1, 40., 13., 200., 2);
+        let SectionShape::RcBeamRect { rebar, .. } = &mut shape else {
+            unreachable!()
+        };
+        rebar.main_dia = RebarSize::Standard(D22);
+        rebar.stirrup.dia = RebarSize::Standard(D13);
+        rebar.top = vec![5];
+        rebar.bottom = vec![2];
+        let forces = MemberForcesAt::from_local(0.5, [0., 10000., 0., 0., 0., -1e6]).unwrap();
+        let result = checked_beam(
+            &forces,
+            &make_material(24., "SD345"),
+            &ctx_beam(LoadTerm::Short),
+            &shape,
+        );
+        assert!(result
+            .components
+            .iter()
+            .any(|c| c.kind == CheckKind::Provision
+                && c.ratio > 1.
+                && c.detail.contains("53.50 mm < 59.0 mm")));
+        assert!(result
+            .components
+            .iter()
+            .any(|c| c.kind == CheckKind::FlexuralBond && c.detail.contains("Σψ=349.00 mm")));
+    }
+
+    #[test]
+    fn 上下の主筋が接近する場合も配筋標準の中心間隔を確認する() {
+        use sepika_core::section_shape::{RebarSize, StandardRebar::*};
+        for (depth, short) in [(194., true), (195., false)] {
+            let mut shape = rc_beam_shape(350., depth, 2, 22., 1, 40., 13., 80., 2);
+            let SectionShape::RcBeamRect { rebar, .. } = &mut shape else {
+                unreachable!()
+            };
+            rebar.main_dia = RebarSize::Standard(D22);
+            rebar.stirrup.dia = RebarSize::Standard(D13);
+            let provision = crate::rc::provisions::beam_provisions(&shape, true).unwrap();
+            assert_eq!(
+                provision
+                    .determined
+                    .errors
+                    .iter()
+                    .any(|s| s.contains("上下の主筋中心間隔")),
+                short
+            );
+        }
     }
 
     #[test]

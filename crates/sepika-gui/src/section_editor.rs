@@ -10,7 +10,7 @@ use sepika_app::edit::{
 use sepika_app::ids::SectionId;
 use sepika_app::model::{
     BeamStirrup, CircleColumnHoop, CircleColumnHoopKind, RcBeamRebar, RcCircleColumnRebar,
-    RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape, StandardRebar,
+    RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape, StandardRebar, WallBar, WallBars,
 };
 use sepika_app::model::{FrameSectionUse, Section};
 
@@ -56,9 +56,7 @@ pub struct SectionEditorDraft {
     pub shear_legs: u32,
     pub shear_legs_x: u32,
     pub shear_legs_y: u32,
-    pub wall_ps: f64,
-    pub wall_pwh_ratio: Option<f64>,
-    pub wall_pwv_ratio: Option<f64>,
+    pub wall_bars: WallBars,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,9 +104,7 @@ impl Default for SectionEditorDraft {
             shear_legs: 2,
             shear_legs_x: 2,
             shear_legs_y: 2,
-            wall_ps: 0.0025,
-            wall_pwh_ratio: None,
-            wall_pwv_ratio: None,
+            wall_bars: empty_wall_bars(),
         }
     }
 }
@@ -478,23 +474,8 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
                 ui.horizontal(|ui| {
                     ui.label("壁厚 t [mm]");
                     ui.add(egui::DragValue::new(&mut draft.thick).speed(1.0));
-                    ui.label("直交最小筋比 ps");
-                    ui.add(egui::DragValue::new(&mut draft.wall_ps).speed(0.0001));
                 });
-                let mut known = draft.wall_pwh_ratio.is_some();
-                if ui.checkbox(&mut known, "横筋比を指定（実壁厚基準）").changed() {
-                    draft.wall_pwh_ratio = known.then_some(0.0);
-                }
-                if let Some(pwh) = &mut draft.wall_pwh_ratio {
-                    ui.add(egui::DragValue::new(pwh).speed(0.0001));
-                }
-                let mut known = draft.wall_pwv_ratio.is_some();
-                if ui.checkbox(&mut known, "縦筋比を指定（実壁厚・壁長基準）").changed() {
-                    draft.wall_pwv_ratio = known.then_some(0.0);
-                }
-                if let Some(pwv) = &mut draft.wall_pwv_ratio {
-                    ui.add(egui::DragValue::new(pwv).speed(0.0001));
-                }
+                wall_bar_fields(ui, draft);
             }
             ShapeKind::RcSlab => {
                 ui.horizontal(|ui| {
@@ -507,7 +488,7 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
         ui.separator();
 
         let shape = build_shape(draft);
-        let rebar_validation = shape.validate_corner_radius_input().and_then(|()|shape.validate_rebar().map_err(|e| e.to_string()))
+        let rebar_validation = shape.validate_wall_bars().and_then(|()|shape.validate_corner_radius_input()).and_then(|()|shape.validate_rebar().map_err(|e| e.to_string()))
             .and_then(|()| shape.rounded_steel_properties().map(|_| ()));
         if let Err(error) = &rebar_validation {
             ui.colored_label(egui::Color32::RED, format!("断面入力エラー: {error}"));
@@ -583,7 +564,7 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
             let can_add = !needs_use && purpose_validation.is_ok() && key_free_for_add && !draft.name.trim().is_empty() && rebar_validation.is_ok() && sec.is_ok();
             let add_resp = ui.add_enabled(can_add, egui::Button::new("+ 追加"));
             if !can_add {
-                add_resp.on_hover_text(if draft.name.trim().is_empty() {
+                add_resp.on_disabled_hover_text(if let Err(error) = &rebar_validation {error.clone()} else if draft.name.trim().is_empty() {
                     "符号を入力してください".to_string()
                 } else if needs_use {
                     "断面用途を選択してください".to_string()
@@ -989,6 +970,52 @@ fn rebar_layers(ui: &mut egui::Ui, label: &str, layers: &mut Vec<u32>) {
     }
 }
 
+fn empty_wall_bars() -> WallBars {
+    let bar = WallBar {
+        dia: StandardRebar::D10,
+        pitch_mm: 0.,
+        double: false,
+    };
+    WallBars {
+        vertical: bar,
+        horizontal: bar,
+    }
+}
+
+fn wall_bar_fields(ui: &mut egui::Ui, draft: &mut SectionEditorDraft) {
+    for (label, bar) in [
+        ("縦筋", &mut draft.wall_bars.vertical),
+        ("横筋", &mut draft.wall_bars.horizontal),
+    ] {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(label);
+            egui::ComboBox::from_id_salt(("rc_wall", label))
+                .selected_text(bar.dia.to_string())
+                .show_ui(ui, |ui| {
+                    for dia in StandardRebar::ALL {
+                        ui.selectable_value(&mut bar.dia, dia, dia.to_string());
+                    }
+                });
+            ui.label("間隔 [mm]");
+            ui.add(egui::DragValue::new(&mut bar.pitch_mm).speed(1.));
+            ui.selectable_value(&mut bar.double, false, "単配筋");
+            ui.selectable_value(&mut bar.double, true, "複配筋");
+        });
+    }
+    if let ([Some(v), Some(h)], Some(minimum)) = (
+        draft.wall_bars.ratios(draft.thick),
+        draft.wall_bars.minimum_ratio(draft.thick),
+    ) {
+        ui.label(format!(
+            "縦筋比 {:.4}%　横筋比 {:.4}%　直交最小筋比 {:.4}%",
+            100. * v,
+            100. * h,
+            100. * minimum
+        ));
+    }
+    ui.label("壁の配置前に断面表で縦筋・横筋の材料も指定してください。");
+}
+
 fn size_field(ui: &mut egui::Ui, id: &str, val: &mut RebarSize) {
     egui::ComboBox::from_id_salt(id)
         .selected_text(val.to_string())
@@ -1116,16 +1143,11 @@ fn sync_concrete_shape(draft: &mut SectionEditorDraft, shape: &SectionShape) -> 
             draft.circle_hoop_kind = rebar.hoop.kind;
         }
         SectionShape::RcWall {
-            thickness,
-            ps,
-            pwh_ratio,
-            pwv_ratio,
+            thickness, bars, ..
         } => {
             draft.kind = ShapeKind::RcWall;
             draft.thick = *thickness;
-            draft.wall_ps = *ps;
-            draft.wall_pwh_ratio = *pwh_ratio;
-            draft.wall_pwv_ratio = *pwv_ratio;
+            draft.wall_bars = *bars;
         }
         _ => return false,
     }
@@ -1225,12 +1247,7 @@ fn build_shape(d: &SectionEditorDraft) -> SectionShape {
             },
         },
         ShapeKind::RcSlab => SectionShape::RcSlab { thickness: d.thick },
-        ShapeKind::RcWall => SectionShape::RcWall {
-            thickness: d.thick,
-            ps: d.wall_ps,
-            pwh_ratio: d.wall_pwh_ratio,
-            pwv_ratio: d.wall_pwv_ratio,
-        },
+        ShapeKind::RcWall => SectionShape::rc_wall(d.thick, d.wall_bars),
     }
 }
 
@@ -1319,14 +1336,15 @@ mod tests {
     }
 
     #[test]
-    fn rc_wall_section_editor_keeps_directional_ratio_inputs_without_quantity() {
+    fn wall_editor_requires_both_bar_spacings_instead_of_guessing_from_ratios() {
         let mut app = App::default();
         let sid = SectionId(0);
         let shape = SectionShape::RcWall {
             thickness: 180.0,
-            ps: 0.0025,
-            pwh_ratio: Some(0.003),
-            pwv_ratio: None,
+            bars: {
+                use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                WallBars::both(WallBar::single(StandardRebar::D10, 0.0))
+            },
         };
         assert!(app.load_model(sepika_core::model::Model {
             sections: vec![sepika_core::model::Section {
@@ -1341,10 +1359,7 @@ mod tests {
             section_editor_panel(ui, &mut app)
         });
         let text = rendered_text(&output);
-        for label in [
-            "横筋比を指定（実壁厚基準）",
-            "縦筋比を指定（実壁厚・壁長基準）",
-        ] {
+        for label in ["縦筋", "横筋", "間隔 [mm]", "単配筋", "複配筋"] {
             assert!(text.iter().any(|(actual, _)| actual == label), "{text:?}");
         }
         assert!(!text.iter().any(|(label, _)| label.contains("概算数量")));
@@ -1818,26 +1833,41 @@ mod tests {
     }
 
     #[test]
-    fn wall_edit_preserves_explicit_horizontal_ratio() {
-        let shape = SectionShape::RcWall {
-            thickness: 180.0,
-            ps: 0.002,
-            pwh_ratio: Some(0.006),
-            pwv_ratio: Some(0.002),
+    fn wall_edit_recomputes_ratios_from_standard_bar_areas_layers_and_thickness() {
+        let mut draft = SectionEditorDraft {
+            kind: ShapeKind::RcWall,
+            thick: 200.,
+            ..Default::default()
         };
-        let mut draft = SectionEditorDraft::default();
-        sync_concrete_shape(&mut draft, &shape);
-        assert_eq!(build_shape(&draft), shape);
-        draft.wall_pwh_ratio = None;
-        assert!(matches!(
-            build_shape(&draft),
-            SectionShape::RcWall {
-                ps: 0.002,
-                pwh_ratio: None,
-                pwv_ratio: Some(0.002),
-                ..
-            }
-        ));
+        assert!(build_shape(&draft)
+            .validate_wall_bars()
+            .unwrap_err()
+            .contains("縦筋"));
+        draft.wall_bars.vertical = WallBar {
+            dia: StandardRebar::D13,
+            pitch_mm: 200.,
+            double: true,
+        };
+        assert!(build_shape(&draft)
+            .validate_wall_bars()
+            .unwrap_err()
+            .contains("横筋"));
+        draft.wall_bars.horizontal.pitch_mm = 100.;
+        let shape = build_shape(&draft);
+        assert!(shape.validate_wall_bars().is_ok());
+        let mut restored = SectionEditorDraft::default();
+        sync_concrete_shape(&mut restored, &shape);
+        assert_eq!(build_shape(&restored), shape);
+        let [Some(v), Some(h)] = shape.wall_ratios().unwrap() else {
+            panic!()
+        };
+        assert!((v - 0.006335).abs() < 1e-12 && (h - 0.0035665).abs() < 1e-12);
+
+        restored.thick = 100.;
+        assert_eq!(
+            build_shape(&restored).wall_ratios().unwrap()[1],
+            Some(2. * h)
+        );
     }
 
     #[test]

@@ -102,6 +102,7 @@ impl EditCommand for SetWallShearAreaMethod {
 pub struct SetRigidZones {
     pub enabled: bool,
     pub consider_walls: bool,
+    pub full_span_girder_loads: bool,
 }
 
 impl EditCommand for SetRigidZones {
@@ -109,6 +110,10 @@ impl EditCommand for SetRigidZones {
         let cfg = &mut model.stress_cfg;
         Box::new(Self {
             enabled: std::mem::replace(&mut cfg.consider_rigid_zones, self.enabled),
+            full_span_girder_loads: std::mem::replace(
+                &mut cfg.full_span_girder_loads,
+                self.full_span_girder_loads,
+            ),
             consider_walls: std::mem::replace(
                 &mut cfg.rigid_zone_consider_walls,
                 self.consider_walls,

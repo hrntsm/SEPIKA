@@ -167,9 +167,10 @@ fn wall_bay_model() -> Model {
         thickness: Some(150.0),
         shape: Some(SectionShape::RcWall {
             thickness: 150.0,
-            pwh_ratio: Some(0.0025),
-            pwv_ratio: Some(0.0025),
-            ps: 0.0025,
+            bars: {
+                use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+            },
         }),
         material: Some(MaterialId(1)),
         rebar_material: Some(MaterialId(2)),
@@ -705,8 +706,8 @@ fn test_wall_shear_check_appears_after_run_design_check() {
     let wall_section = &mut app.core.model.sections[2];
     wall_section.rebar_material = Some(MaterialId(2));
     wall_section.shear_rebar_material = Some(MaterialId(2));
-    if let Some(SectionShape::RcWall { pwh_ratio, .. }) = &mut wall_section.shape {
-        *pwh_ratio = Some(0.0025);
+    if let Some(SectionShape::RcWall { thickness, bars }) = &mut wall_section.shape {
+        bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.0025));
     }
     app.run_preparation();
     assert!(
@@ -1633,9 +1634,10 @@ fn diagonal_wall_response_is_preserved_when_directional_coupling_holds_required_
     let section = &mut app.core.model.sections[2];
     section.shape = Some(SectionShape::RcWall {
         thickness: 150.0,
-        ps: 0.012,
-        pwh_ratio: Some(0.012),
-        pwv_ratio: Some(0.012),
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 39.62777777777777))
+        },
     });
     let c = std::f64::consts::FRAC_1_SQRT_2;
     for node in &mut app.core.model.nodes {

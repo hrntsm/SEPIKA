@@ -1572,9 +1572,10 @@ mod tests {
         let mut with_wall = base_frame();
         let mut wall_sec = SectionShape::RcWall {
             thickness: 150.0,
-            pwh_ratio: None,
-            pwv_ratio: None,
-            ps: 0.0025,
+            bars: {
+                use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+            },
         }
         .to_section(wall_section_id(), "耐震壁 t150".into());
         wall_sec.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);

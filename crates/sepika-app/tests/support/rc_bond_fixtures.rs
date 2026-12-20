@@ -38,6 +38,7 @@ fn beam_app() -> App {
     rebar.top = vec![2, 2];
     rebar.bottom = vec![2, 2];
     rebar.main_dia = RebarSize::Standard(StandardRebar::D19);
+    rebar.cover = 37.5;
     rebar.stirrup.dia = RebarSize::Standard(StandardRebar::D10);
     let mut beam = SectionShape::RcBeamRect {
         b: 460.,

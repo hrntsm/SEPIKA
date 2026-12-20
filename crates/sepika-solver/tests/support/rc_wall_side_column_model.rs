@@ -98,9 +98,13 @@ pub fn expanded_model() -> Model {
     };
     let wall = SectionShape::RcWall {
         thickness: 180.0,
-        ps: 0.002,
-        pwh_ratio: Some(0.004),
-        pwv_ratio: Some(0.002),
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars {
+                vertical: WallBar::single(StandardRebar::D10, 198.13888888888889),
+                horizontal: WallBar::single(StandardRebar::D10, 99.06944444444444),
+            }
+        },
     };
     for (i, shape) in [column, beam, wall].into_iter().enumerate() {
         let mut section = shape.to_section(SectionId(i as u32), format!("S{i}"));

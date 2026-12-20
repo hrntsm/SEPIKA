@@ -1373,9 +1373,13 @@ mod tests {
             },
             SectionShape::RcWall {
                 thickness: 200.0,
-                ps: 0.002,
-                pwh_ratio: Some(0.004),
-                pwv_ratio: Some(0.002),
+                bars: {
+                    use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                    WallBars {
+                        vertical: WallBar::single(StandardRebar::D10, 178.325),
+                        horizontal: WallBar::single(StandardRebar::D10, 89.1625),
+                    }
+                },
             },
         ];
         for (section, shape) in model.sections.iter_mut().zip(shapes) {
@@ -1815,11 +1819,11 @@ mod tests {
             panic!("RC側柱断面がありません");
         };
         rebar.main_dia = RebarSize::DiameterMm(35.0);
-        let SectionShape::RcWall { pwv_ratio, .. } = model.sections[2].shape.as_mut().unwrap()
+        let SectionShape::RcWall { thickness, bars } = model.sections[2].shape.as_mut().unwrap()
         else {
             panic!("RC耐力壁断面がありません");
         };
-        *pwv_ratio = Some(0.012);
+        bars.vertical.pitch_mm = bars.vertical.dia.area_mm2() / (*thickness * (0.012));
         for y_mm in [-3000.0, 3000.0] {
             let offset = model.nodes.len() as u32;
             for source in 0..4 {
@@ -2730,9 +2734,10 @@ mod tests {
         let section = &mut app.core.model.sections[2];
         section.shape = Some(SectionShape::RcWall {
             thickness: 150.0,
-            ps: 0.012,
-            pwh_ratio: Some(0.012),
-            pwv_ratio: Some(0.012),
+            bars: {
+                use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                WallBars::both(WallBar::single(StandardRebar::D10, 39.62777777777777))
+            },
         });
         section.area = 150.0 * 1000.0;
         let c = std::f64::consts::FRAC_1_SQRT_2;

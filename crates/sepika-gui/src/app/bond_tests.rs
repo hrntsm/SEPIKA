@@ -176,7 +176,7 @@ fn second_layer_cutoff_preserves_evidence_and_failure_across_reopening() {
     );
     let checks = app.session.compute_ultimate_checks().unwrap();
     let beam = checks.iter().find(|c| c.elem == BEAM).unwrap();
-    assert!((beam.bond_margin - 0.968368).abs() < 5e-7);
+    assert!((beam.bond_margin - 0.970421).abs() < 5e-7);
     assert!(matches!(beam.bond_adoption(), Failed(_)));
     let csv = crate::summary::build_report_csv(&app);
     for key in [
@@ -185,7 +185,7 @@ fn second_layer_cutoff_preserves_evidence_and_failure_across_reopening() {
         "打切り筋1番",
         "面積比式 300",
         "曲げ分布 600",
-        "必要延長 866.75",
+        "必要延長 863.5",
         "外周側",
         "設計上FD",
         "Qu採用保留",
@@ -231,7 +231,7 @@ fn editing_yield_in_the_beam_panel_shows_and_records_inner_failure() {
         "記録済みの段別照査",
         "1段目（その他の鉄筋） OK",
         "2段目（その他の鉄筋） NG",
-        "余裕度 0.968368",
+        "余裕度 0.970421",
     ] {
         assert!(
             labels.iter().any(|label| label.contains(expected)),

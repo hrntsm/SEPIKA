@@ -458,7 +458,7 @@ fn second_layer_cutoff_records_shortage_even_without_stress_results() {
         both_ends: Some(false),
         layers: Default::default(),
         cutoff: Some(RcSecondLayerCutoff {
-            bars: vec![Cutoff { length_mm: 1166.75 }, Cutoff { length_mm: 1166.74 }],
+            bars: vec![Cutoff { length_mm: 1163.50 }, Cutoff { length_mm: 1163.49 }],
             single_stage_confirmed: true,
             toward_j: Some(true),
             ..Default::default()
@@ -508,7 +508,7 @@ fn rc_frame_faces_reach_ultimate_checks_for_both_force_regimes() {
         app.save_beam_bond(BEAM, X, Positive, through()).unwrap();
         let checks = app.compute_ultimate_checks().unwrap();
         let beam = checks.iter().find(|r| r.elem == BEAM).unwrap();
-        assert!((beam.bond_margin - 0.968368).abs() < 5e-7, "{beam:?}");
+        assert!((beam.bond_margin - 0.970421).abs() < 5e-7, "{beam:?}");
         let column = checks.iter().find(|r| r.elem == ElemId(0)).unwrap();
         assert!((column.qmu - 259277.667).abs() < 0.001, "{column:?}");
         assert!(column.qsu.is_nan() && beam.qsu.is_nan());
@@ -584,7 +584,7 @@ fn beam_planes_reach_the_ultimate_table_and_report_only_in_the_recorded_directio
     assert!(matches!(beam.bond_adoption(), Failed(_)), "{beam:?}");
     let layers = beam.beam_through_bond.as_ref().unwrap();
     assert_eq!(layers.controlling_layer().unwrap().0, 2);
-    assert!((beam.bond_margin - 0.968368).abs() < 5e-7);
+    assert!((beam.bond_margin - 0.970421).abs() < 5e-7);
     assert!(beam.detail.contains("2段目") && beam.detail.contains("応力度NG"));
     let report = crate::summary::build_report_csv(&app);
     assert!(report.contains("配筋図S-21") && report.contains("算定済みの最小余裕度は2段目"));
@@ -761,7 +761,7 @@ fn slab_frame_preserves_second_layer_cutoff_adoption_without_slab_reinforcement(
     let reference = input.check(&bare.core.model, BEAM).unwrap().detail();
     app.save_beam_bond(BEAM, X, Positive, input.clone())
         .unwrap();
-    input.cutoff.as_mut().unwrap().bars[1] = Cutoff { length_mm: 1166.74 };
+    input.cutoff.as_mut().unwrap().bars[1] = Cutoff { length_mm: 1163.49 };
     app.save_beam_bond(BEAM, X, Negative, input).unwrap();
     let app = reopen(app);
     let positive = app.rc_bond_adoptions(X, Positive);

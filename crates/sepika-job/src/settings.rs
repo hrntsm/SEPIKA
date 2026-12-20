@@ -73,6 +73,13 @@ pub struct AnalysisSettings {
     pub rc_wall_safety: sepika_design_jp::wall_check::WallSafetySettings,
     /// 地震時短期の設計用せん断力 QD の決定方法（QD1/QD2/min）。
     pub qd_method: sepika_design_jp::QdMethod,
+    /// RC柱・梁の安全性確保の地震時せん断力割増（X、Y）。
+    #[serde(default)]
+    pub rc_shear_amplification: [sepika_design_jp::RcShearAmplification; 2],
+    #[serde(default)]
+    pub rc_beam_checks: sepika_design_jp::RcBeamChecks,
+    #[serde(default)]
+    pub rc_attached_shear: bool,
     /// 鋼部材の許容圧縮応力度をモデルで共通に算定する方式。
     #[serde(default)]
     pub steel_compression_method: sepika_design_jp::SteelCompressionMethod,
@@ -250,6 +257,9 @@ impl Default for AnalysisSettings {
             rc_damage_control: true,
             rc_wall_safety: Default::default(),
             qd_method: sepika_design_jp::QdMethod::Min,
+            rc_shear_amplification: Default::default(),
+            rc_beam_checks: Default::default(),
+            rc_attached_shear: false,
             steel_compression_method: sepika_design_jp::SteelCompressionMethod::default(),
             steel_route_two: false,
             threads: 0,

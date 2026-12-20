@@ -18,6 +18,7 @@ pub(crate) struct BeamFlexure {
     layers: Vec<SteelLayer>,
     fc: f64,
     n_ratio: f64,
+    centroid_comparison: bool,
 }
 
 pub(crate) struct BeamMoment {
@@ -54,6 +55,19 @@ impl BeamFlexure {
             .map(|layer| layer.depth_mm * layer.area_mm2)
             .sum::<f64>()
             / self.tension_area_mm2()
+    }
+
+    pub(super) fn centroid_capacity(mut self, ft: f64) -> Option<BeamMoment> {
+        let d_mm = self.effective_depth_mm();
+        for layer in &mut self.layers {
+            layer.depth_mm = if layer.on_tension_face {
+                d_mm
+            } else {
+                self.depth_mm - d_mm
+            };
+        }
+        self.centroid_comparison = true;
+        self.exact_capacity(1., ft)
     }
 
     pub(crate) fn capacity(&self, tension_area_scale: f64, ft: f64) -> Option<BeamMoment> {
@@ -114,7 +128,7 @@ impl BeamFlexure {
         }
         for layer in layers {
             let distance_mm = xn_mm - layer.depth_mm;
-            let n_factor = self.n_ratio - f64::from(distance_mm > 0.0);
+            let n_factor = self.n_ratio - f64::from(!self.centroid_comparison && distance_mm > 0.0);
             let area_mm2 = n_factor * layer.area_mm2;
             first += area_mm2 * distance_mm;
             second += area_mm2 * distance_mm.powi(2);
@@ -302,6 +316,7 @@ fn beam_section(
         layers,
         fc: allow.fc,
         n_ratio,
+        centroid_comparison: false,
     })
 }
 

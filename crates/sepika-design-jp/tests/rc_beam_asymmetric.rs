@@ -914,7 +914,7 @@ fn an_opposing_beam_separated_from_the_slab_cannot_define_t_section_width() {
     assert_eq!(slab_factor(&model), 1.5);
     assert!(rc_girder_gross_inertia(&model, &model.elements[0], 350.0, 600.0).is_ok());
     for (offset_mm, expected_reason) in [
-        ([0.0, 0.0, -500.0], "対向梁と床板の天端"),
+        ([0.0, 0.0, -500.0], "対向梁と床板の取付き高さ"),
         ([0.0, 500.0, 0.0], "対向梁側面またはスラブ自由縁までの幅"),
         ([500.0, 0.0, 0.0], "対向梁側面またはスラブ自由縁までの幅"),
     ] {
@@ -1438,9 +1438,8 @@ fn common_member_check_with_invalid_stirrup_spacing_keeps_independent_long_term_
             } else {
                 assert!(
                     matches!(checked.as_slice(),
-                    [CheckOutcome::Checked(result)] if result.components.len() == 1
-                        && result.components[0].kind == CheckKind::Bending
-                        && result.components[0].ratio > 1.0),
+                    [CheckOutcome::Checked(result)] if result.components.iter().map(|c|c.kind).eq([CheckKind::Bending,CheckKind::FlexuralBond])
+                        && result.components.iter().all(|c|c.ratio>1.)),
                     "{checked:?}"
                 );
             }
@@ -1594,6 +1593,7 @@ fn symmetric_beam_with_nonfinite_stirrup_spacing_is_unchecked_with_only_independ
             &[
                 (CheckKind::Bending, 0.603_282_727),
                 (CheckKind::Shear, shear),
+                (CheckKind::FlexuralBond, 1.268083462),
                 (CheckKind::Bond, bond),
             ],
         );
@@ -1602,8 +1602,8 @@ fn symmetric_beam_with_nonfinite_stirrup_spacing_is_unchecked_with_only_independ
     for pitch_mm in NONFINITE_STIRRUP_PITCHES {
         let outcomes = symmetric_beam_outcomes(pitch_mm, 2, 45e6, 200_000.0, &options);
         assert!(
-            matches!(outcomes.as_slice(), [CheckOutcome::Skipped { reason }]
-                if reason.contains("あばら筋間隔が非有限")),
+            matches!(outcomes.as_slice(), [CheckOutcome::Checked(ng),CheckOutcome::Skipped { reason }]
+                if reason.contains("あばら筋間隔が非有限") && ng.components.len()==1 && ng.components[0].kind==CheckKind::FlexuralBond && ng.components[0].ratio>1.),
             "{pitch_mm}: {outcomes:?}"
         );
         let outcomes = symmetric_beam_outcomes(pitch_mm, 2, 300e6, 300_000.0, &options);
@@ -1613,7 +1613,13 @@ fn symmetric_beam_with_nonfinite_stirrup_spacing_is_unchecked_with_only_independ
         };
         assert!(reason.contains("あばら筋間隔が非有限"), "{reason}");
         assert!(!ng.ok() && !ng.detail.contains("あばら間隔"), "{ng:?}");
-        assert_components(&ng.components, &[(CheckKind::Bending, 4.021_884_847)]);
+        assert_components(
+            &ng.components,
+            &[
+                (CheckKind::Bending, 4.021_884_847),
+                (CheckKind::FlexuralBond, 1.902125193),
+            ],
+        );
     }
 }
 
@@ -1681,6 +1687,7 @@ fn symmetric_beam_without_stirrups_retains_concrete_shear_and_average_bond() {
             &[
                 (CheckKind::Bending, 6.032_827_271),
                 (CheckKind::Shear, 6.467_019_883),
+                (CheckKind::FlexuralBond, 1.902125193),
                 (CheckKind::Bond, 1.357_555_376),
             ],
         );

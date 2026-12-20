@@ -15,6 +15,11 @@ pub(crate) fn shear_demand_without_main_rebar(
     if qd.method != QdMethod::Qd2 {
         return None;
     }
+    if ctx.kind == crate::MemberKind::Column && ctx.rc_attached.in_plane(q_index - 1) {
+        return attached_column_demand(ctx, pos, q_signed, q_index, None)
+            .ok()
+            .map(|v| v.0);
+    }
     let ql = gravity_component(qd, pos, q_index)?;
     column_qd2(ql, q_signed, qd.n_factor).ok()
 }
@@ -77,6 +82,44 @@ pub(super) fn column_design_shear_with_confirmed_mechanism(
     Ok(smaller_demand(qd1, qd2))
 }
 
+pub(super) fn attached_column_demand(
+    ctx: &DesignCtx,
+    pos: f64,
+    q_signed: Option<f64>,
+    index: usize,
+    sum_my: Option<f64>,
+) -> Result<(f64, QdMethod), &'static str> {
+    let qd = ctx
+        .seismic_qd
+        .as_ref()
+        .ok_or("設計用せん断力の条件がありません")?;
+    let qd2 = || {
+        let ql = gravity_component(qd, pos, index).ok_or_else(|| gravity_shear_reason(index))?;
+        if ctx.rc_attached_shear {
+            column_qd2(0., q_signed.map(|q| q - ql), qd.n_factor)
+        } else {
+            column_qd2(ql, q_signed, qd.n_factor)
+        }
+    };
+    if qd.method == QdMethod::Qd2 {
+        return Ok((qd2()?, QdMethod::Qd2));
+    }
+    let span = ctx.rc_attached.span(index - 1, qd.clear_length)?;
+    let mut adjusted = qd.clone();
+    adjusted.clear_length = span;
+    let q1 = mechanism_shear(
+        &adjusted,
+        sum_my.ok_or("袖壁付き柱の両端降伏曲げを確認できません")?,
+    )
+    .filter(|q| q.is_finite() && *q > 0.)
+    .ok_or("袖壁付き柱のQD1を算定できません")?;
+    if qd.method == QdMethod::Qd1 {
+        Ok((q1, QdMethod::Qd1))
+    } else {
+        Ok(smaller_demand(q1, qd2()?))
+    }
+}
+
 fn smaller_demand(qd1: f64, qd2: f64) -> (f64, QdMethod) {
     if qd1 < qd2 {
         (qd1, QdMethod::Qd1)
@@ -87,9 +130,20 @@ fn smaller_demand(qd1: f64, qd2: f64) -> (f64, QdMethod) {
     }
 }
 
+pub(super) fn qd2_note(qd: Option<&SeismicQd>, methods: [Option<QdMethod>; 2]) -> String {
+    match qd {
+        Some(qd)
+            if qd.n_factor.is_finite() && methods.iter().flatten().any(|m| *m != QdMethod::Qd1) =>
+        {
+            format!(", QD2割増率 n={:.4}", qd.n_factor)
+        }
+        _ => String::new(),
+    }
+}
+
 fn column_qd2(ql: f64, q_signed: Option<f64>, factor: f64) -> Result<f64, &'static str> {
     let q_signed = q_signed.ok_or("QD2に必要な検定位置のせん断力が欠落しています")?;
-    if !factor.is_finite() || factor < 1.5 {
+    if !factor.is_finite() || factor < crate::RcShearAmplification::default().minimum() {
         return Err("QD2用の水平荷重時せん断力の割増係数は有限で1.5以上が必要です");
     }
     let demand = super::beam_short_shear::qd2_signed(q_signed, ql, factor).abs();
@@ -126,7 +180,9 @@ pub(super) fn beam_design_shear(
 ) -> Result<(f64, QdMethod), String> {
     let ql_signed = gravity_component(qd, pos, 1);
     let qd2 = |ql_signed| {
-        if !qd.n_factor.is_finite() || qd.n_factor < 1.5 {
+        if !qd.n_factor.is_finite()
+            || qd.n_factor < crate::RcShearAmplification::default().minimum()
+        {
             return Err("QD2用の水平荷重時せん断力の割増係数は有限で1.5以上が必要です");
         }
         let q_signed = q_signed.ok_or("QD2に必要な検定位置のQyが欠落しています")?;

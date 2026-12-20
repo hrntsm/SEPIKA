@@ -1,6 +1,6 @@
 # RC梁の一次付着は通し筋の平均付着に統一する
 
-Status: accepted
+Status: partially superseded by ADR-0273（一次付着の方式）
 
 ## 自動検定の範囲
 

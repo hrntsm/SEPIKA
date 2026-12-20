@@ -117,6 +117,35 @@ fn seismic_column_design_shear(
             *incomplete = combine_incomplete_reasons(incomplete.take(), Some(reason));
             return None;
         }
+        if ctx.rc_attached.in_plane(q_index - 1) {
+            let moment = sum_my.and_then(|s| s.as_ref().ok()).copied().flatten();
+            return match super::design_shear::attached_column_demand(
+                ctx, forces.pos, q_signed, q_index, moment,
+            ) {
+                Ok((value, method)) => {
+                    methods[q_index - 1] = Some(method);
+                    Some(value)
+                }
+                Err(reason) => {
+                    *incomplete = combine_incomplete_reasons(incomplete.take(), Some(reason));
+                    None
+                }
+            };
+        }
+        let mut adjusted;
+        let qd = if ctx.rc_attached.active() && qd.method != QdMethod::Qd2 {
+            adjusted = qd.clone();
+            match ctx.rc_attached.span(q_index - 1, qd.clear_length) {
+                Ok(span) => adjusted.clear_length = span,
+                Err(reason) => {
+                    *incomplete = combine_incomplete_reasons(incomplete.take(), Some(reason));
+                    return None;
+                }
+            }
+            &adjusted
+        } else {
+            qd
+        };
         if let Some(hold) = mechanism.and_then(|m| m.girder_yield_holds[q_index - 1].as_deref()) {
             let Some(Ok(Some(sum_my))) = sum_my else {
                 return None;
@@ -338,6 +367,13 @@ fn axial_bending(
     let independent_axial = || compression_n.and_then(|n| column_axial_overload(forces, n, na, nt));
     let full = compression_n.zip(forces.my.zip(forces.mz));
     let Some((compression_n, (my, mz))) = full else {
+        if ctx.rc_attached.active() {
+            return (
+                Vec::new(),
+                Some("袖壁付き柱の軸力・二軸曲げが不足しています".into()),
+                String::new(),
+            );
+        }
         let mut results: Vec<_> = independent_axial().into_iter().collect();
         let moments = [forces.my, forces.mz];
         if let Some(limits) = allow
@@ -369,7 +405,7 @@ fn axial_bending(
         return (results, None, String::new());
     };
     let assessment = (|| {
-        if my == 0.0 && mz == 0.0 {
+        if !ctx.rc_attached.active() && my == 0.0 && mz == 0.0 {
             let (label, limit) = if compression_n <= 0.0 {
                 ("NT", nt)
             } else {
@@ -391,22 +427,51 @@ fn axial_bending(
         let n = allow
             .n_ratio
             .ok_or(super::allowable::UNSUPPORTED_YOUNG_RATIO)?;
-        let stress = section_stress::solve(shape, n, compression_n, my, mz)?;
+        let bare = section_stress::solve(shape, n, compression_n, my, mz);
+        let (stress, note) = if ctx.rc_attached.active() {
+            let stress = section_stress::attached_stress(shape, n, ctx, compression_n, my, mz)?;
+            let note = stress.detail(1., allow.fc, ft);
+            let reference = bare.map_or_else(
+                |_| "未算定".into(),
+                |v| format!("{:.4}", v.utilization(allow.fc, ft)),
+            );
+            (
+                stress,
+                format!("。第19条 袖壁付き {note}。参考・素柱検定比（細長さ補正前）{reference}"),
+            )
+        } else {
+            (bare?, String::new())
+        };
         let concrete = stress.concrete_compression_mpa;
         let steel_compression = stress.steel_compression_mpa;
         let steel_tension = stress.steel_tension_mpa;
-        let ratio = (concrete / allow.fc)
-            .max(steel_compression / ft)
-            .max(steel_tension / ft);
-        Ok((ratio, crate::SectionComparison::RcBiaxial {
-        concrete_mpa: concrete, concrete_limit_mpa: allow.fc, steel_compression_mpa: steel_compression, steel_tension_mpa: steel_tension, steel_limit_mpa: ft, factor: 1.0,
-        }, format!("N={compression_n:.1} N（圧縮正）、My={my:.1} N·mm、Mz={mz:.1} N·mm、応力度／許容応力度 [N/mm²] 圧縮縁コンクリート {concrete:.3}/{:.3}、圧縮主筋 {steel_compression:.3}/{ft:.3}、引張主筋 {steel_tension:.3}/{ft:.3}", allow.fc)))
+        let ratio = stress.utilization(allow.fc, ft);
+        let comparison = crate::SectionComparison::RcBiaxial {
+            concrete_mpa: concrete,
+            concrete_limit_mpa: allow.fc,
+            steel_compression_mpa: steel_compression,
+            steel_tension_mpa: steel_tension,
+            steel_limit_mpa: ft,
+            wall_ratio: stress.wall_ratio,
+            factor: 1.0,
+        };
+        let detail = format!(
+            "N={compression_n:.1} N（圧縮正）、My={my:.1} N·mm、Mz={mz:.1} N·mm、\\
+             応力度／許容応力度 [N/mm²] 圧縮縁コンクリート {concrete:.3}/{:.3}、\\
+             圧縮主筋 {steel_compression:.3}/{ft:.3}、引張主筋 {steel_tension:.3}/{ft:.3}{note}",
+            allow.fc
+        );
+        Ok((ratio, comparison, detail))
     })();
     let (mut ratio, mut comparison, mut detail) = match assessment {
         Ok(checked) => checked,
         Err(reason) => {
             return (
-                independent_axial().into_iter().collect(),
+                if ctx.rc_attached.active() {
+                    vec![]
+                } else {
+                    independent_axial().into_iter().collect()
+                },
                 Some(reason),
                 String::new(),
             )
@@ -659,6 +724,13 @@ pub(super) fn column_check(
         if strict_gravity {
             let qd = ctx.seismic_qd.as_ref().expect("設計用せん断力を使う条件");
             if qd.method == QdMethod::Qd2 {
+                if ctx.rc_attached.in_plane(index - 1) {
+                    return super::design_shear::attached_column_demand(
+                        ctx, forces.pos, q, index, None,
+                    )
+                    .ok()
+                    .map(|v| v.0);
+                }
                 return super::column_design_shear(qd, forces.pos, q, index, 0.0)
                     .ok()
                     .map(|(demand, _)| demand)
@@ -827,12 +899,13 @@ pub(super) fn column_check(
                 kind: CheckKind::Shear,
                 ratio,
                 detail: format!(
-                    "QAy={}, QAz={}, αy={}, αz={}, pw={:.5}{}{}",
+                    "QAy={}, QAz={}, αy={}, αz={}, pw={:.5}{}{}{}",
                     capacity(qay),
                     capacity(qaz),
                     alpha_y,
                     alpha_z,
                     props.pw,
+                    super::design_shear::qd2_note(ctx.seismic_qd.as_ref(), methods),
                     shear_ratio_note(lower_bound),
                     girder_yield_note(ctx, [q_design_y, q_design_z]),
                 ),
@@ -916,9 +989,20 @@ pub(super) fn column_check(
 
         let (qay, alpha_y, bound_y) = shear_capacity(&props_z, 0, q_design_y, incomplete);
         let (qaz, alpha_z, bound_z) = shear_capacity(&props_y, 1, q_design_z, incomplete);
+        let (qay, wall_y) =
+            super::attached::select_shear(ctx, 0, &props_z, &allow, mat, qay, incomplete);
+        let (qaz, wall_z) =
+            super::attached::select_shear(ctx, 1, &props_y, &allow, mat, qaz, incomplete);
+        let bound_y = bound_y && !(ctx.rc_attached_shear && ctx.rc_attached.in_plane(0));
+        let bound_z = bound_z && !(ctx.rc_attached_shear && ctx.rc_attached.in_plane(1));
 
         *incomplete = combine_incomplete_reasons(incomplete.take(), bending_issue.as_deref());
-        let basis = "RC 規準14条（柱、軸力+二軸曲げ+せん断）".to_string();
+        let basis = if ctx.rc_attached.active() {
+            "RC規準19条・14条・15条（袖壁付き柱）"
+        } else {
+            "RC 規準14条（柱、軸力+二軸曲げ+せん断）"
+        }
+        .to_string();
 
         if let Some((ratio, lower_bound)) = shear_ratio(
             [q_design_y, q_design_z],
@@ -937,13 +1021,14 @@ pub(super) fn column_check(
                 kind: CheckKind::Shear,
                 ratio,
                 detail: format!(
-                    "QAy={}, QAz={}, αy={}, αz={}, pw_z={:.5}, pw_y={:.5}{}{}",
+                    "QAy={}, QAz={}, αy={}, αz={}, pw_z={:.5}, pw_y={:.5}{}{}{}{wall_y}{wall_z}",
                     capacity(qay),
                     capacity(qaz),
                     alpha_y,
                     alpha_z,
                     props_z.pw,
                     props_y.pw,
+                    super::design_shear::qd2_note(ctx.seismic_qd.as_ref(), methods),
                     shear_ratio_note(lower_bound),
                     girder_yield_note(ctx, [q_design_y, q_design_z]),
                 ),

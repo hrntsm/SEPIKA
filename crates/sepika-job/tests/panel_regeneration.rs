@@ -264,9 +264,10 @@ fn frame_with_panel_before_supports(wall: bool) -> Model {
     let shape = if wall {
         SectionShape::RcWall {
             thickness: 150.,
-            ps: 0.002,
-            pwh_ratio: None,
-            pwv_ratio: None,
+            bars: {
+                use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                WallBars::both(WallBar::single(StandardRebar::D10, 237.76666666666668))
+            },
         }
     } else {
         SectionShape::RcSlab { thickness: 100. }

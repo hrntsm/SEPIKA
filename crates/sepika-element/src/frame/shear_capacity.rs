@@ -404,7 +404,8 @@ mod tests {
                 main_dia: RebarSize::Standard(StandardRebar::D25),
                 top: vec![3],
                 bottom: vec![6],
-                cover: 40.0,
+                // 主筋中心まで62.5 mm（D10の最外径11 mm、D25の半径14.5 mm）。
+                cover: 37.0,
                 stirrup: BeamStirrup {
                     dia: RebarSize::Standard(StandardRebar::D10),
                     pitch: 100.0,

@@ -192,16 +192,10 @@ fn check_walls_selected(
         let Some(sec) = model.element_section(elem) else {
             continue;
         };
-        let Some(SectionShape::RcWall {
-            thickness,
-            ps,
-            pwh_ratio,
-            pwv_ratio,
-            ..
-        }) = sec.shape
-        else {
+        let Some(SectionShape::RcWall { thickness, bars }) = sec.shape else {
             continue;
         };
+        let [pwv_ratio, pwh_ratio] = bars.ratios(thickness);
         let Some(mat) = model.element_material(elem) else {
             for &kind in context.kinds() {
                 out.push((
@@ -441,38 +435,21 @@ fn check_walls_selected(
             ));
             continue;
         }
-        let horizontal_ratio = match pwh_ratio {
-            Some(ratio) if ratio.is_finite() && ratio >= 0.0 && ps.is_finite() && ratio >= ps => {
-                Ok(ratio)
-            }
-            Some(_) => Err(WallSkipKind::InvalidInput
-                .issue("横筋比 pwh_ratio が有限・非負・直交最小筋比以上ではありません")),
-            None => Err(WallSkipKind::MissingInput
-                .issue("横筋比 pwh_ratio が未入力です（直交最小筋比 ps からは推定しません）")),
-        };
-        let pwh_ratio = match horizontal_ratio {
-            Ok(ratio) => ratio,
-            Err(msg) => {
-                out.push((
-                    elem.nodes[0],
-                    WallCheckKind::ReferenceSkeleton,
-                    Err(msg.prefixed(&format!("耐震壁 ID {} の", elem.id.0))),
-                ));
-                continue;
-            }
-        };
-        let pwv_ratio = match pwv_ratio {
-            Some(ratio) if ratio.is_finite() && ratio >= 0.0 && ps.is_finite() && ratio >= ps => {
-                ratio
-            }
-            _ => {
-                out.push((
-                    elem.nodes[0],
-                    WallCheckKind::ReferenceSkeleton,
-                    Err(WallSkipKind::InvalidInput.issue(format!("耐震壁 ID {} の縦筋比 pwv_ratio は明示した有限・非負・直交最小筋比以上の値が必要です（psから推定しません）", elem.id.0))),
-                ));
-                continue;
-            }
+        let (Some(pwh_ratio), Some(pwv_ratio)) = (pwh_ratio, pwv_ratio) else {
+            let direction = if pwh_ratio.is_none() {
+                "横筋比"
+            } else {
+                "縦筋比"
+            };
+            out.push((
+                elem.nodes[0],
+                WallCheckKind::ReferenceSkeleton,
+                Err(WallSkipKind::InvalidInput.issue(format!(
+                    "耐震壁 ID {} の{direction}を算定できません。壁厚と鉄筋間隔を確認してください",
+                    elem.id.0
+                ))),
+            ));
+            continue;
         };
         if !sepika_section::rc_wall_capacity::wall_shear_beta_s_geometry_supported(h, l) {
             out.push((

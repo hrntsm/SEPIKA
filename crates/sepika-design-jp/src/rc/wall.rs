@@ -4,6 +4,11 @@ use crate::wall_check::{WallIssue, WallResult, WallSkipKind};
 use crate::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
 use sepika_core::units::ConcreteClass;
 
+/// 第19条で用いる壁筋比。側柱数・補強筋による上限は壁板ごとに適用する。
+pub(crate) fn effective_shear_ratio(transverse: f64, longitudinal: f64) -> f64 {
+    transverse.min(2.0 * longitudinal)
+}
+
 /// 耐震壁の側柱（壁の両側または片側に取り付く柱）の諸元。
 #[derive(Clone)]
 pub struct WallSideColumn {
@@ -68,6 +73,35 @@ pub(crate) fn check_with_panels<'a>(
     q2_issue: Option<&WallIssue>,
     panels: impl Iterator<Item = &'a RcWallInput>,
 ) -> WallResult {
+    let (qa, detail) = capacity_with_panels(inp, safety, q2_issue, panels)?;
+    let ratio = inp.q_design.abs() / qa;
+    if !ratio.is_finite() {
+        return Err(WallSkipKind::NotApplicable.issue("壁のせん断検定比が有限範囲を超えています"));
+    }
+    let basis = if inp.long_term {
+        "RC規準19条3(1) 長期使用性"
+    } else if safety {
+        "RC規準19条3(3) 短期安全性"
+    } else {
+        "RC規準19条3(2) 短期損傷制御"
+    };
+    Ok(CheckResult {
+        basis: basis.into(),
+        detail: String::new(),
+        components: vec![CheckComponent {
+            section: None,
+            kind: CheckKind::Shear,
+            ratio,
+            detail: format!("{detail}, QD={:.1} N, ratio={ratio:.4}", inp.q_design),
+        }],
+    })
+}
+pub(super) fn capacity_with_panels<'a>(
+    inp: &RcWallInput,
+    safety: bool,
+    q2_issue: Option<&WallIssue>,
+    panels: impl Iterator<Item = &'a RcWallInput>,
+) -> Result<(f64, String), WallIssue> {
     let fs = crate::rc::concrete_allowable_shear_class(inp.fc, inp.concrete_class, inp.long_term);
     let r = inp.opening_reduction;
     let q1 = r * inp.t * inp.l * fs;
@@ -135,36 +169,18 @@ pub(crate) fn check_with_panels<'a>(
             ),
         )
     };
-    let ratio = inp.q_design.abs() / qa;
-    if !ratio.is_finite() {
-        return Err(WallSkipKind::NotApplicable.issue("壁のせん断検定比が有限範囲を超えています"));
-    }
     let clear_depth = if inp.l_clear > 0.0 {
         format!("{:.1} mm", inp.l_clear)
     } else {
         "未確認".into()
     };
-    let basis = if inp.long_term {
-        "RC規準19条3(1) 長期使用性"
-    } else if safety {
-        "RC規準19条3(3) 短期安全性"
-    } else {
-        "RC規準19条3(2) 短期損傷制御"
-    };
-    Ok(CheckResult {
-        basis: basis.into(),
-        detail: String::new(),
-        components: vec![CheckComponent {
-            section: None,
-            kind: CheckKind::Shear,
-            ratio,
-            detail: format!(
-                "l={:.1} mm, l'={clear_depth}, fs={fs:.4} N/mm2, r={r:.4}, QD={:.1} N, Q1={q1:.1} N{q2_detail}, Qa={qa:.1} N, ratio={ratio:.4}",
-                inp.l, inp.q_design,
-            ),
-        }],
-    })
+    let detail = format!(
+        "l={:.1} mm, l'={clear_depth}, fs={fs:.4} N/mm2, r={r:.4}, Q1={q1:.1} N{q2_detail}, Qa={qa:.1} N",
+        inp.l
+    );
+    Ok((qa, detail))
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

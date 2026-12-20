@@ -14,8 +14,19 @@ mod asymmetric;
 #[path = "fixtures/rc_beam_qd1_model.rs"]
 mod input;
 use input::{
-    add_columns_at_outer_nodes, beam_with_recorded_continuous_slab_rebar, extend_j_column, model,
+    add_columns_at_outer_nodes, beam_with_recorded_continuous_slab_rebar, extend_j_column,
 };
+
+fn model() -> Model {
+    let mut m = input::model();
+    let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut m.sections[0].shape else {
+        unreachable!()
+    };
+    // 支持条件の試験で、かぶり30 mmを確保し有効せい550 mmを維持する。
+    rebar.cover = 30.;
+    rebar.stirrup.dia = sepika_core::section_shape::RebarSize::DiameterMm(9.);
+    m
+}
 
 fn check(
     model: &Model,

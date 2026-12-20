@@ -496,9 +496,10 @@ fn fixture(top: f64) -> Model {
     }
     let mut section = SectionShape::RcWall {
         thickness: 200.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 142.66))
+        },
     }
     .to_section(SectionId(0), "壁".into());
     section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
@@ -1248,9 +1249,10 @@ fn generated_wall_origin_preserves_plate_identity_and_deduplicates_assignments()
     second.id = WallPlateId(1);
     let mut section = SectionShape::RcWall {
         thickness: 100.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 285.32))
+        },
     }
     .to_section(SectionId(2), model.sections[0].name.clone());
     section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);

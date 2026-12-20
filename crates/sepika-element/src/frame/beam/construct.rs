@@ -10,6 +10,138 @@ use sepika_core::model::{
 };
 use sepika_core::section_shape::{strip_section_properties, SectionShape, KAPPA_RC};
 
+/// 柱・梁の面から測った雑壁の張出し。plane は局所 y, z の順。
+#[derive(Clone, Copy, Debug)]
+pub struct AttachedStrip {
+    pub plate: sepika_core::ids::WallPlateId,
+    pub plane: usize,
+    pub projection: f64,
+    pub length_mm: f64,
+    pub detached: bool,
+}
+
+fn attached_strip(
+    data: &sepika_core::model::ElementData,
+    geom: &crate::transform::EndGeometry,
+    rot: [[f64; 3]; 3],
+    wall: &crate::wall::misc_wall::InFrameMiscWallGeometry,
+    depths_mm: [f64; 2],
+) -> Option<AttachedStrip> {
+    let [i, j] = data.end_offsets_mm;
+    let offset = std::array::from_fn(|k| (i[k] + j[k]) / 2.);
+    let [p0, p1] = geom.coords;
+    let same = |pair: [NodeId; 2]| geom.nodes == pair || geom.nodes == [pair[1], pair[0]];
+    let (plane, projection, raw_mm, max_mm, eccentricity_mm, detached) =
+        if sepika_core::geom::is_vertical_axis(p0, p1) {
+            let (bottom, top) = (wall.bottom_pair?, wall.top_pair?);
+            let side = (0..2).find(|&s| same([bottom[s], top[s]]))?;
+            if wall.slit.column_face[side] {
+                return None;
+            }
+            let direction = wall.bottom_dir.map(|x| if side == 0 { x } else { -x });
+            let projections = [1, 2].map(|k| sepika_core::geom::vec3::dot(rot[k], direction));
+            let plane = usize::from(projections[1].abs() > projections[0].abs());
+            (
+                plane,
+                projections[plane],
+                wall.wing_length(side),
+                wall.lw,
+                sepika_core::geom::vec3::dot(offset, direction),
+                wall.slit.both_beam_faces(),
+            )
+        } else if sepika_core::geom::is_horizontal_member(geom.coords) {
+            let top = if wall.bottom_pair.is_some_and(same) {
+                false
+            } else if wall.top_pair.is_some_and(same) {
+                true
+            } else {
+                return None;
+            };
+            if wall.slit.beam_face[usize::from(top)] {
+                return None;
+            }
+            let sign = if top { -1. } else { 1. };
+            (
+                0,
+                sign,
+                wall.strip_height(top),
+                wall.h,
+                sign * offset[2],
+                wall.slit.column_face == [true; 2],
+            )
+        } else {
+            return None;
+        };
+    let length_mm = if raw_mm <= 0. {
+        0.
+    } else {
+        (raw_mm - (depths_mm[plane] / 2. + eccentricity_mm)).clamp(0., max_mm)
+    };
+    Some(AttachedStrip {
+        plate: wall.plate,
+        plane,
+        projection,
+        length_mm,
+        detached,
+    })
+}
+
+/// 断面せい・幅 [mm] に対する雑壁の取付き。開口が部材面に達する場合は張出し0。材軸不正時はエラー。
+pub fn attached_strips(
+    model: &Model,
+    data: &sepika_core::model::ElementData,
+    depths_mm: [f64; 2],
+) -> Result<Vec<AttachedStrip>, String> {
+    let geom = crate::transform::EndGeometry::try_of_element(data, model)?;
+    let rot = geom.local_frame(data.local_axis.ref_vector)?.rot;
+    Ok(crate::wall::misc_wall::collect_misc_walls(model)
+        .iter()
+        .filter_map(|wall| attached_strip(data, &geom, rot, wall, depths_mm))
+        .collect())
+}
+
+/// 一体の袖壁を持つ矩形柱の各端の大梁面範囲 [mm]。両端とも i 側からの昇順。
+pub fn wing_column_ranges(
+    model: &Model,
+    elem: &sepika_core::model::ElementData,
+    adjacency: &sepika_core::adjacency::NodeAdjacency,
+) -> Option<[[f64; 2]; 2]> {
+    let SectionShape::RcColumnRect { b, d, .. } = model.element_section(elem)?.shape.as_ref()?
+    else {
+        return None;
+    };
+    if !attached_strips(model, elem, [*d, *b])
+        .ok()?
+        .iter()
+        .any(|s| !s.detached && s.length_mm > 0.)
+    {
+        return None;
+    }
+    sepika_core::face_distance::rc_column_girder_face_ranges_mm(model, elem, adjacency).ok()
+}
+
+/// 弾性断面検定の材端面。袖壁付き柱の段差部では最小内法側を専用の切断面とする。
+pub fn check_column_faces(
+    model: &Model,
+    elem: &sepika_core::model::ElementData,
+    adjacency: &sepika_core::adjacency::NodeAdjacency,
+) -> Option<sepika_core::face_distance::RcColumnGirderFaces> {
+    let mut faces = sepika_core::face_distance::rc_column_girder_faces(model, elem, adjacency)?;
+    if faces.ends.iter().flatten().any(Result::is_err) {
+        if let Some([[_, i], [j, _]]) = wing_column_ranges(model, elem, adjacency) {
+            let length_mm = model.member_length(elem);
+            faces.ends = [i, j].map(|position_mm| {
+                Some(Ok(sepika_core::face_distance::RcColumnGirderFace {
+                    position_mm,
+                    length_mm,
+                }))
+            });
+            faces.has_positive_span = i < j;
+        }
+    }
+    Some(faces)
+}
+
 struct WallStrip {
     length_mm: f64,
     width_mm: f64,
@@ -185,7 +317,6 @@ impl BeamElement {
         let j = sec.resolved_j().map_err(section_error)?;
         let (iy, iz, as_y, as_z) = (sec.iz, sec.iy, as_z, as_y);
 
-        let is_horizontal = sepika_core::geom::is_horizontal_member([p0, p1]);
         let factors = breakdown_with(model, data, &sec, geom)?;
         let iz = iz * factors.slab;
 
@@ -239,91 +370,46 @@ impl BeamElement {
                 })
             };
 
-            let same_pair = |a: [NodeId; 2], b: (NodeId, NodeId)| -> bool {
-                (a[0] == b.0 && a[1] == b.1) || (a[0] == b.1 && a[1] == b.0)
-            };
             let mut slit = [super::slit::SlitPlane::default(); 2];
             let mut by_plane: [Vec<WallStrip>; 2] = Default::default();
-            let [i_mm, j_mm] = data.end_offsets_mm;
-            let offset_mm = std::array::from_fn(|k| (i_mm[k] + j_mm[k]) * 0.5);
             let dimensions = [[sec.depth, sec.width], [sec.width, sec.depth]];
-            if is_vertical_member {
-                for wall in &misc_walls {
-                    let (Some(bottom), Some(top)) = (wall.bottom_pair, wall.top_pair) else {
-                        continue;
-                    };
-                    for s in 0..2 {
-                        let pair = (bottom[s], top[s]);
-                        if !same_pair([n0, n1], pair) {
-                            continue;
-                        }
-                        let raw_mm = wall.wing_length(s);
-                        if raw_mm <= 0. {
-                            continue;
-                        }
-                        let direction = wall.bottom_dir.map(|x| if s == 0 { x } else { -x });
-                        let projection =
-                            [1, 2].map(|k| sepika_core::geom::vec3::dot(axis.rot[k], direction));
-                        let plane = usize::from(projection[1].abs() > projection[0].abs());
-                        let depth_mm = dimensions[plane][0];
-                        let face_mm =
-                            depth_mm / 2. + sepika_core::geom::vec3::dot(offset_mm, direction);
-                        let length_mm = (raw_mm - face_mm).clamp(0., wall.lw);
-                        if length_mm <= 0. {
-                            continue;
-                        }
-                        require_wall_support(wall.plate.0, "袖壁", FrameSectionUse::Column)?;
-                        if wall.slit.both_beam_faces() {
-                            slit[plane].manual = true;
-                            continue;
-                        }
-                        by_plane[plane].push(WallStrip {
-                            length_mm,
-                            width_mm: wall.t,
-                            arm_mm: projection[plane] * (depth_mm + length_mm) / 2.,
-                        });
-                    }
+            for wall in &misc_walls {
+                let Some(strip) =
+                    attached_strip(data, &geom, axis.rot, wall, [sec.depth, sec.width])
+                else {
+                    continue;
+                };
+                if strip.length_mm <= 0. {
+                    continue;
                 }
-            } else if is_horizontal {
-                let d_beam = sec.depth;
-                for wall in &misc_walls {
-                    let on = |pair: Option<[NodeId; 2]>| -> bool {
-                        pair.is_some_and(|p| same_pair([n0, n1], (p[0], p[1])))
-                    };
-                    let (matched, hw_raw, sign) = if on(wall.bottom_pair) {
-                        (true, wall.strip_height(false), 1.0)
-                    } else if on(wall.top_pair) {
-                        (true, wall.strip_height(true), -1.0)
-                    } else {
-                        (false, 0.0, 0.0)
-                    };
-                    if !matched || hw_raw <= 0. {
-                        continue;
-                    }
-                    let hw = (hw_raw - sign * offset_mm[2] - d_beam / 2.0).clamp(0.0, wall.h);
-                    if hw <= 0.0 {
-                        continue;
-                    }
+                let plane = strip.plane;
+                if is_vertical_member {
+                    require_wall_support(wall.plate.0, "袖壁", FrameSectionUse::Column)?;
+                } else {
                     require_wall_support(wall.plate.0, "腰壁・垂れ壁", FrameSectionUse::Girder)?;
-                    if wall.slit.column_face == [true; 2] {
+                }
+                if strip.detached {
+                    if is_vertical_member {
+                        slit[plane].manual = true;
+                    } else {
                         slit[0].add_strip(
                             wall,
-                            sign,
-                            hw,
+                            strip.projection,
+                            strip.length_mm,
                             wall.bottom_pair.is_some_and(|b| b[1] == n0)
                                 || wall.top_pair.is_some_and(|t| t[1] == n0),
                             model
                                 .wall_plate(wall.plate)
                                 .map_or(usize::MAX, |p| p.openings.len()),
                         );
-                        continue;
                     }
-                    by_plane[0].push(WallStrip {
-                        length_mm: hw,
-                        width_mm: wall.t,
-                        arm_mm: sign * (d_beam + hw) / 2.,
-                    });
+                    continue;
                 }
+                by_plane[plane].push(WallStrip {
+                    length_mm: strip.length_mm,
+                    width_mm: wall.t,
+                    arm_mm: strip.projection * (dimensions[plane][0] + strip.length_mm) / 2.,
+                });
             }
             for (plane, (inertia, shear_area)) in [(&mut iz, &mut as_y), (&mut iy, &mut as_z)]
                 .into_iter()
@@ -409,6 +495,8 @@ impl BeamElement {
             nodes: [n0, n1],
             axis,
             rigid: model.analysis_rigid_zone(data),
+            full_span_girder_loads: model.stress_cfg.full_span_girder_loads
+                && model.is_girder(data.id),
             end_cond: data.end_cond,
             torsion_release: [super::torsion::i_end_torsion_release(data, model), false],
             eval_sections,

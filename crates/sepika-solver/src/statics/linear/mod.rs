@@ -711,7 +711,7 @@ fn recover_static(
         let u_elem = crate::common::elem_loop::gather_u_elem(gdofs, u_free);
         let loads = physical.member_loads(elem.id);
         let rc_column_faces =
-            sepika_core::face_distance::rc_column_girder_faces(model, elem, &adjacency)
+            sepika_element::frame::beam::check_column_faces(model, elem, &adjacency)
                 .map(|geometry| geometry.ends)
                 .filter(|ends| ends.iter().any(Option::is_some));
         let mut nodal = Vec::<(usize, [f64; 6])>::new();
@@ -733,13 +733,26 @@ fn recover_static(
         };
         if behavior.owns_frame_member_loads() {
             let response = loaded_response(elem, behavior, &u_elem, loads)?;
-            let positions = behavior
+            let mut positions = behavior
                 .recover_forces(&u_elem)
                 .ok_or_else(|| element_error(elem.id, "部材内力の評価位置がありません"))?
                 .at
                 .iter()
                 .map(|(xi, _)| *xi)
                 .collect::<Vec<_>>();
+            if rc_column_faces.is_some() {
+                if let Some([[a, i], [j, b]]) =
+                    sepika_element::frame::beam::wing_column_ranges(model, elem, &adjacency)
+                {
+                    let length = model.member_length(elem);
+                    for (outer, inner) in [(a, i), (b, j)] {
+                        if outer != inner && !positions.contains(&(outer / length)) {
+                            positions.push(outer / length);
+                        }
+                    }
+                    positions.sort_by(f64::total_cmp);
+                }
+            }
             let forces = response
                 .section
                 .recover(&positions)

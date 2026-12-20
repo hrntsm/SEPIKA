@@ -1545,9 +1545,13 @@ mod tests {
         };
         let shape = SectionShape::RcWall {
             thickness,
-            pwh_ratio: None,
-            pwv_ratio: None,
-            ps: 0.0025,
+            bars: {
+                use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                WallBars::both(WallBar::single(
+                    StandardRebar::D10,
+                    71.33 / (thickness * 0.0025),
+                ))
+            },
         };
         let model = Model {
             nodes: vec![

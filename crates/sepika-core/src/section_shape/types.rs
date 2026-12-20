@@ -64,24 +64,92 @@ pub enum SectionShape {
     },
     /// RC 円形柱（実配筋）。
     RcColumnCircle { d: f64, rebar: RcCircleColumnRebar },
-    /// RC 耐震壁（壁エレメント用）。
-    ///
-    /// `thickness`: 壁板厚 `[mm]`、`ps`: 壁板の直交する各方向のせん断補強筋比の
-    /// うち小さい方（小数。例 0.0025）。`pwh_ratio` は実壁厚に対する横筋比。
-    /// `pwv_ratio`: 縦筋面積/(実壁厚×壁長) の小数。方向比の未知は `None`、最小比から推定しない。
-    RcWall {
-        thickness: f64,
-        ps: f64,
-        pwh_ratio: Option<f64>,
-        pwv_ratio: Option<f64>,
-    },
+    /// RC壁。壁厚 [mm] と縦・横の配筋。
+    RcWall { thickness: f64, bars: WallBars },
     /// RC スラブ（床）。
     ///
     /// `thickness`: 板厚 `[mm]`。
     RcSlab { thickness: f64 },
 }
 
+/// 壁の一方向の異形鉄筋。複配筋は同じ配筋を両面に配置する。
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WallBar {
+    pub dia: super::StandardRebar,
+    pub pitch_mm: f64,
+    pub double: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WallBars {
+    pub vertical: WallBar,
+    pub horizontal: WallBar,
+}
+
+impl WallBar {
+    pub fn single(dia: super::StandardRebar, pitch_mm: f64) -> Self {
+        Self {
+            dia,
+            pitch_mm,
+            double: false,
+        }
+    }
+
+    /// 実壁厚基準の鉄筋比（小数）。入力不正時は None。
+    pub fn ratio(self, thickness_mm: f64) -> Option<f64> {
+        let area_mm2 = self.dia.area_mm2() * if self.double { 2. } else { 1. };
+        let ratio = area_mm2 / (self.pitch_mm * thickness_mm);
+        (self.pitch_mm > self.dia.nominal_diameter_mm() && ratio > 0. && ratio < 1.)
+            .then_some(ratio)
+    }
+}
+
+impl WallBars {
+    /// 縦筋と横筋を同じ配筋にする。
+    pub fn both(bar: WallBar) -> Self {
+        Self {
+            vertical: bar,
+            horizontal: bar,
+        }
+    }
+
+    /// 実壁厚基準の縦筋比・横筋比。無効な方向を他方から推定しない。
+    pub fn ratios(self, thickness_mm: f64) -> [Option<f64>; 2] {
+        [self.vertical, self.horizontal].map(|bar| bar.ratio(thickness_mm))
+    }
+
+    pub fn minimum_ratio(self, thickness_mm: f64) -> Option<f64> {
+        let [v, h] = self.ratios(thickness_mm);
+        Some(v?.min(h?))
+    }
+}
+
 impl SectionShape {
+    pub fn rc_wall(thickness: f64, bars: WallBars) -> Self {
+        Self::RcWall { thickness, bars }
+    }
+
+    pub fn wall_ratios(&self) -> Option<[Option<f64>; 2]> {
+        let Self::RcWall { thickness, bars } = self else {
+            return None;
+        };
+        Some(bars.ratios(*thickness))
+    }
+
+    pub fn validate_wall_bars(&self) -> Result<(), String> {
+        if let Self::RcWall { thickness, bars } = self {
+            if !thickness.is_finite() || *thickness <= 0. {
+                return Err("壁厚を正の有限値で指定してください".into());
+            }
+            for (name, ratio) in ["縦筋", "横筋"].into_iter().zip(bars.ratios(*thickness)) {
+                if ratio.is_none() {
+                    return Err(format!("{name}の間隔は公称直径を超える有限値 [mm] とし、鉄筋比が0超1未満になるよう指定してください"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// RC梁柱の主筋とせん断補強筋の順に返す。対象外の形状は `None`。
     pub fn rebar_sizes(&self) -> Option<(super::RebarSize, super::RebarSize)> {
         match self {

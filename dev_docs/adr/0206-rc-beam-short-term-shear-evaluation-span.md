@@ -1,6 +1,6 @@
 # RC梁の長期・短期許容せん断力に使う極値は原則として材端フェース間で求める
 
-Status: accepted
+Status: partially superseded by ADR-0273（照合用3点略算の追加）
 
 Related: [#2019](https://github.com/hrntsm/SEPIKA/issues/2019)、[ADR 0182](0182-normal-design-check-sections.md)、[ADR 0197](0197-normal-check-center-within-faces.md)、[ADR 0198](0198-section-check-point-load-sides.md)、[ADR 0205](0205-rc-beam-short-term-shear-corresponding-actions.md)
 
