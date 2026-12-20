@@ -52,6 +52,69 @@ fn prepared_rc_frame(comparison_stiffness: bool) -> Model {
 }
 
 #[test]
+fn rc例題の耐震壁二枚で地震時負担と長期分を含む正負の安全性を照合する() {
+    use sepika_design_jp::{
+        joint_wiring::collect_wall_safety_checks,
+        wall_check::{WallCheckKind, WallSafetyRoute, WallSafetySettings},
+    };
+    use sepika_solver::statics::linear::superpose_static;
+
+    let m = prepared_rc_check_model();
+    let (_, index) = sepika_core::wall_expand::with_wall_index(&m);
+    let [dl, ll, ex] = [DL_CASE_NAME, LL_FRAME_CASE_NAME, EX_CASE_NAME]
+        .map(|name| m.load_cases.iter().find(|c| c.name == name).unwrap().id);
+    let [g, p, x] = [dl, ll, ex].map(|id| linear_static_once(&m, id).unwrap());
+    let gravity = superpose_static(&[(&g, 1.), (&p, 1.)]).unwrap();
+    // 解析の長期・地震時成分に基づく設計用せん断力と、配筋から別計算した許容値（kN）。
+    for (case, sign, ratios) in [
+        ("L+X", 1., [1535.04 / 1988.85, 852.75 / 1680.23]),
+        ("L-X", -1., [1523.11 / 1988.85, 794.81 / 1680.23]),
+    ] {
+        let response = superpose_static(&[(&gravity, 1.), (&x, sign)]).unwrap();
+        let checks = collect_wall_safety_checks(
+            &m,
+            &response.member_forces,
+            index.as_ref(),
+            case,
+            Some(&[(dl, 1.), (ll, 1.), (ex, sign)]),
+            WallSafetySettings {
+                route: Some(WallSafetyRoute::Route1),
+                factor: None,
+            },
+            Ok(&gravity.member_forces),
+        );
+        let walls: Vec<_> = checks
+            .iter()
+            .filter(|r| r.seismic_target && r.kind == WallCheckKind::SafetyShear)
+            .collect();
+        assert_eq!(walls.len(), 2);
+        // 比較元の地震時せん断力は整数kN。長期分は照合条件での回帰値。
+        for ((plate, qe_kn, ql_kn), ratio) in [(7, 764., 5.964), (19, 412., 28.973)]
+            .into_iter()
+            .zip(ratios)
+        {
+            let row = walls
+                .iter()
+                .find(|r| r.plate == Some(WallPlateId(plate)))
+                .unwrap();
+            let wall = m.elements.iter().find(|e| Some(e.id) == row.elem).unwrap();
+            let shear_kn = |forces: &Forces| ends(forces, wall)[0][1].abs() / 1e3;
+            let qe = shear_kn(&x.member_forces);
+            let ql = shear_kn(&gravity.member_forces);
+            assert!((qe - qe_kn).abs() < 1., "{plate} QE={qe} kN");
+            assert!((ql - ql_kn).abs() < 0.01, "{plate} QL={ql} kN");
+            let CheckOutcome::Checked(result) = &row.outcome else {
+                panic!("{row:?}")
+            };
+            assert!(
+                (result.ratio() - ratio).abs() < 0.0001,
+                "{case} {plate} {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn rc例題の全長換算と方向別割増で端部応力と検定比を照合する() {
     use sepika_design_jp::{
         design_load::MemberLoadSource, run_member_design_checks_from_saved_response,
