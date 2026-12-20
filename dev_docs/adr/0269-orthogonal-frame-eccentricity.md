@@ -1,6 +1,6 @@
 # 直交架構の設計用偏心率を加力方向ごとに集計する
 
-Status: accepted
+Status: partially superseded by [ADR 0270](0270-story-indicator-options.md)（通常解析の選択と雑壁の別途加算）
 
 [ADR 0136](0136-coupled-story-rigidity.md)の連成候補の判定では、鉛直変位を共有する直交梁を含むと、一般の剛床同定が必要とされた。多層のRC例題は並進解析が成立しても全層で設計用Reを保留していた。鉛直変位を拘束すると柱の軸伸縮による応力分担が変わり、なお部材に直交方向力が残ることがある。
 
