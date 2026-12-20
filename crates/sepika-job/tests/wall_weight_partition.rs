@@ -823,6 +823,8 @@ fn real_assembly_preserves_physical_wall_mass_in_both_routes_and_methods() {
                 if slit {
                     model.wall_plates[0].slit.column_face = [true, true];
                     model.wall_plates[0].slit.beam_face = [true, false];
+                    // 開口が内法全幅に達しないため、上梁の剛性は直接指定する。
+                    model.set_slit_factors(ElemId(2), [Some([1.6, 1.2]), None]);
                 }
                 model.wall_plates[0].openings = vec![wall_opening.clone()];
                 model.wall_plates[0].loads.push(AreaLoad {

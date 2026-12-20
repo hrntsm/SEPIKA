@@ -12,6 +12,7 @@ const MEMBER_HYSTERESIS_ATTR_LABEL: &str = "部材の履歴則指定";
 const GIRDER_SLAB_LABEL: &str = "大梁のスラブ取付き";
 const MEMBER_END_SECTION_LABEL: &str = "部材の端部断面";
 const RC_MEMBER_CUTOFF_LABEL: &str = "RC部材の打切り長さ";
+const SLIT_FACTORS_LABEL: &str = "完全スリット付き部材の剛性倍率";
 const DAMPER_ATTR_LABEL: &str = "制振ダンパー属性";
 
 macro_rules! for_each_elem_attr_collection {
@@ -27,6 +28,7 @@ macro_rules! for_each_elem_attr_collection {
         $visit!(girder_slabs, elem, GIRDER_SLAB_LABEL);
         $visit!(member_end_sections, elem, MEMBER_END_SECTION_LABEL);
         $visit!(rc_member_cutoffs, elem, RC_MEMBER_CUTOFF_LABEL);
+        $visit!(slit_factors, elem, SLIT_FACTORS_LABEL);
         $visit!(damper_attrs, elem, DAMPER_ATTR_LABEL);
         $visit!(load_cfg);
     };
@@ -90,6 +92,7 @@ pub struct ElemAttrs {
     /// 元の配列位置と両端の断面指定。
     pub end_sections: Vec<(usize, MemberEndSections)>,
     pub rc_member_cutoffs: Vec<(usize, RcMemberCutoff)>,
+    pub slit_factors: Vec<(usize, SlitFactors)>,
     /// 元の配列位置と制振ダンパー属性。
     pub damper: Vec<(usize, DamperAttr)>,
     /// 削除前の配列位置と付加線重量 [N/mm]。
@@ -182,6 +185,8 @@ pub struct Model {
     /// RC柱・大梁の主筋打切り長さの明示指定 [mm]。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rc_member_cutoffs: Vec<RcMemberCutoff>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slit_factors: Vec<SlitFactors>,
     /// 制振ダンパー要素（`ElementKind::Damper`）の特性（各制振部材の力学モデル）。
     #[serde(default)]
     pub damper_attrs: Vec<DamperAttr>,
@@ -1206,6 +1211,7 @@ impl Model {
             && self.member_hysteresis_attrs == other.member_hysteresis_attrs
             && self.member_end_sections == other.member_end_sections
             && self.rc_member_cutoffs == other.rc_member_cutoffs
+            && self.slit_factors == other.slit_factors
             && self.damper_attrs == other.damper_attrs
             && self.damper_defs == other.damper_defs
             && self.girder_torsion == other.girder_torsion
@@ -1704,6 +1710,9 @@ impl Model {
             rc_member_cutoffs: take_ordered(&mut self.rc_member_cutoffs, |attr| {
                 (attr.elem == elem).then_some(*attr)
             }),
+            slit_factors: take_ordered(&mut self.slit_factors, |attr| {
+                (attr.elem == elem).then_some(*attr)
+            }),
             damper: take_ordered(&mut self.damper_attrs, |attr| {
                 (attr.elem == elem).then_some(*attr)
             }),
@@ -1749,6 +1758,11 @@ impl Model {
         for (index, mut attr) in attrs.rc_member_cutoffs {
             attr.elem = elem;
             let entries = &mut self.rc_member_cutoffs;
+            entries.insert(index.min(entries.len()), attr);
+        }
+        for (index, mut attr) in attrs.slit_factors {
+            attr.elem = elem;
+            let entries = &mut self.slit_factors;
             entries.insert(index.min(entries.len()), attr);
         }
         for (index, mut attr) in attrs.damper {

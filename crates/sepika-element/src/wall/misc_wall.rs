@@ -109,6 +109,7 @@ pub(crate) fn collect_misc_walls(model: &Model) -> Vec<InFrameMiscWallGeometry> 
 pub fn misc_stiffness_wall_plates(model: &Model) -> Vec<sepika_core::ids::WallPlateId> {
     collect_misc_walls(model)
         .into_iter()
+        .filter(|g| !model.stress_cfg.rc_frame_stiffness.slit.weight_only(g.slit))
         .map(|g| g.plate)
         .collect()
 }

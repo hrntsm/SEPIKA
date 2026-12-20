@@ -1,6 +1,6 @@
 # 偏心率の剛心とねじり剛性は通常の直交架構と方向間連成層で求め方を分ける
 
-Status: partially superseded by ADR-0185（外付け自立壁） / ADR-0188（二次元線形せん断型の自動生成）
+Status: partially superseded by ADR-0185（外付け自立壁） / ADR-0188（二次元線形せん断型の自動生成） / [ADR 0269](0269-orthogonal-frame-eccentricity.md)（直交架構の設計用偏心率）
 
 ## 通常の直交架構
 

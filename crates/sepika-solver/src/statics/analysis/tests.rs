@@ -2371,6 +2371,15 @@ fn test_model_issues_errors_on_both_beam_face_slit() {
     let hit = hit.expect("エラーが出る");
     assert_eq!(hit.severity, IssueSeverity::Error, "{}", hit.message);
 
+    model.wall_plates[0].slit.column_face = [false, true];
+    let rejected = |m: &Model| {
+        model_issues(m)
+            .iter()
+            .any(|issue| issue.message.contains("上下の梁際がともに切れた壁版"))
+    };
+    assert!(rejected(&model));
+    model.wall_plates[0].self_weight_shares = vec![0., 0., 0., 1.];
+    assert!(!rejected(&model));
     model.wall_plates[0].slit.beam_face = [true, false];
     assert!(
         !model_issues(&model)

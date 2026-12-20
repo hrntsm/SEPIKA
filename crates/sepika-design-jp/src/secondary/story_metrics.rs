@@ -1,8 +1,9 @@
 //! 方向別の地震応答に基づく層指標と主軸角。
 
-use super::evaluate_story_eccentricity;
+pub use super::additional_walls::{validate_additional_walls, RigidityCase, RigidityCases};
 use super::holding_capacity::{stiffness_ratios, StoryShape};
 use super::stiffness_ratio::{max_story_drift, DriftTarget, MemberDrift};
+use super::{evaluate_story_eccentricity, StoryEccentricityEvaluation};
 use sepika_core::ids::StoryId;
 use sepika_core::model::{Layer, LoadCaseKind, Model, StoryLevelKind, EX_CASE_NAME, EY_CASE_NAME};
 use sepika_core::wall_expand::with_wall_elements;
@@ -28,6 +29,9 @@ pub struct StoryMetric {
     pub drift_ok: Option<bool>,
     /// 剛性率 Rs。算定不能時は対象と理由。
     pub rs: Result<f64, String>,
+    /// 雑壁無視・考慮それぞれの全階を母集団とした剛性率。
+    pub rs_cases: Option<[f64; 2]>,
+    pub rigidity_cases: Option<RigidityCases>,
     /// Rs ≥ 0.6 か（令82条の6）。算定不能時は `None`。
     pub rs_ok: Option<bool>,
     /// 偏心率 Re（加力方向）。算定不能時は対象と理由。
@@ -78,38 +82,88 @@ pub fn is_above_ground(layer: &Layer) -> bool {
 }
 
 fn story_stiffness_ratios(
+    model: &Model,
     layers: &[Layer],
     dir: SeismicDir,
     seismic: Option<&StaticOnce>,
-) -> Result<Vec<(StoryId, f64)>, String> {
-    let parallel = seismic
-        .ok_or_else(|| format!("地震静的 {dir:?} の解析結果がありません"))?
-        .parallel_seismic
-        .as_ref()
-        .ok_or_else(|| format!("地震静的 {dir:?} の並進架構の解析結果がありません"))?
-        .as_ref()
-        .map_err(Clone::clone)?;
-    let above_ground: Vec<_> = layers
+    evaluations: &[Result<StoryEccentricityEvaluation, String>],
+) -> Result<Vec<(StoryId, [f64; 2])>, String> {
+    let result = seismic.ok_or_else(|| format!("地震静的 {dir:?} の解析結果がありません"))?;
+    let axis = match dir {
+        SeismicDir::X => 0,
+        SeismicDir::Y => 1,
+    };
+    let cfg = &model.stress_cfg.irregularity;
+    let mut stories = Vec::new();
+    let mut heights = Vec::new();
+    let mut bare = Vec::new();
+    let mut added = Vec::new();
+    for (layer, evaluation) in layers
         .iter()
-        .filter(|layer| is_above_ground(layer))
-        .collect();
-    let heights: Vec<_> = above_ground.iter().map(|layer| layer.height).collect();
-    let drifts = above_ground
-        .iter()
-        .map(|layer| {
+        .zip(evaluations)
+        .filter(|(l, _)| is_above_ground(l))
+    {
+        let drift = if cfg.mean_column_drift {
+            let values =
+                super::story_eccentricity::ordinary_drifts(model, layer.top, result, axis)?;
+            values.values().map(|v| v.abs()).sum::<f64>() / values.len() as f64
+        } else {
+            let parallel = result
+                .parallel_seismic
+                .as_ref()
+                .ok_or_else(|| format!("地震静的 {dir:?} の並進架構の解析結果がありません"))?
+                .as_ref()
+                .map_err(Clone::clone)?;
             parallel
                 .story_drifts
                 .iter()
                 .find(|(story, _)| *story == layer.top)
                 .map(|(_, drift)| drift.abs())
-                .ok_or_else(|| format!("{}: 並進架構の層間変位がありません", layer.name))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(above_ground
+                .ok_or_else(|| format!("{}: 並進架構の層間変位がありません", layer.name))?
+        };
+        let corrected = if cfg.walls.iter().any(|w| w.story == layer.top) {
+            let value = evaluation.as_ref().map_err(Clone::clone)?;
+            value.design.as_ref().map_err(Clone::clone)?;
+            let pair = value
+                .cases
+                .as_ref()
+                .ok_or("雑壁加算に必要な層剛性がありません")?;
+            drift * pair.bare.stiffness_n_per_mm[axis] / pair.added.stiffness_n_per_mm[axis]
+        } else {
+            drift
+        };
+        stories.push(layer.top);
+        heights.push(layer.height);
+        bare.push(drift);
+        added.push(corrected);
+    }
+    let a = stiffness_ratios(&heights, &bare)?;
+    let b = if bare == added {
+        a.clone()
+    } else {
+        stiffness_ratios(&heights, &added)?
+    };
+    Ok(stories
         .into_iter()
-        .map(|layer| layer.top)
-        .zip(stiffness_ratios(&heights, &drifts)?)
+        .zip(a.into_iter().zip(b).map(|(a, b)| [a, b]))
         .collect())
+}
+
+fn gravity_center(ordinary: [&StaticOnce; 2], story: StoryId) -> Result<[f64; 2], String> {
+    let center = |result: &StaticOnce| {
+        result
+            .seismic_forces
+            .as_ref()
+            .and_then(|f| f.gravity_centers.iter().find(|v| v.0 == story))
+            .ok_or("長期柱軸力重心がありません。地震静的解析を再実行してください")?
+            .1
+            .clone()
+    };
+    let x = center(ordinary[0])?;
+    if x != center(ordinary[1])? {
+        return Err("EXとEYの長期柱軸力重心が不一致です".into());
+    }
+    Ok(x)
 }
 
 fn seismic_resultants(model: &Model, name: &str) -> Result<Vec<SeismicLayerResultant>, String> {
@@ -155,11 +209,12 @@ pub fn compute_story_metrics(
         SeismicDir::Y => ctx.seismic_y,
     };
     let metric_disp = seismic.map(|s| s.disp.as_slice()).unwrap_or(&[]);
-    let rs_all = if let Some(reason) = &ctx.drift_error {
-        Err(reason.clone())
-    } else {
-        story_stiffness_ratios(&layers, dir, seismic)
-    };
+    let settings = &model.stress_cfg.irregularity;
+    let invalid_wall = settings.walls.iter().position(|w| {
+        !layers
+            .iter()
+            .any(|l| l.top == w.story && is_above_ground(l))
+    });
     let re_inputs = if let Some(reason) = &ctx.re_error {
         Err(reason.clone())
     } else if let (Some(rx), Some(ry)) = (ctx.seismic_x, ctx.seismic_y) {
@@ -173,10 +228,48 @@ pub fn compute_story_metrics(
     let expanded = can_evaluate.then(|| with_wall_elements(model));
     let evaluation_model = expanded.as_deref().unwrap_or(model);
 
-    layers
+    let evaluations: Vec<_> = layers
         .iter()
         .map(|l| {
+            if !is_above_ground(l) {
+                return Err("地階は対象外".to_string());
+            }
+            if let Some(i) = invalid_wall {
+                return Err(format!("加算雑壁{}の地上層がありません", i + 1));
+            }
+            let (ordinary, loads) = re_inputs.as_ref().map_err(Clone::clone)?;
+            let center =
+                if settings.gravity_center != sepika_core::model::GravityCenter::AiResultant {
+                    gravity_center(*ordinary, l.top)?
+                } else {
+                    [
+                        resultant_coordinate_mm(&loads[1], l.top)?,
+                        resultant_coordinate_mm(&loads[0], l.top)?,
+                    ]
+                };
+            Ok(evaluate_story_eccentricity(
+                response,
+                evaluation_model,
+                l.top,
+                *ordinary,
+                center,
+            ))
+        })
+        .collect();
+    let rs_all = if let Some(reason) = &ctx.drift_error {
+        Err(reason.clone())
+    } else if let Some(i) = invalid_wall {
+        Err(format!("加算雑壁{}の地上層がありません", i + 1))
+    } else {
+        story_stiffness_ratios(evaluation_model, &layers, dir, seismic, &evaluations)
+    };
+    layers
+        .iter()
+        .zip(evaluations)
+        .map(|(l, eccentricity)| {
             let above_ground = is_above_ground(l);
+            let rigidity_cases = eccentricity.as_ref().ok().and_then(|v| v.cases.clone());
+            let mut rs_cases = None;
             let (rs, re, re_reference) = if above_ground {
                 let rs = rs_all
                     .as_ref()
@@ -185,25 +278,17 @@ pub fn compute_story_metrics(
                         values
                             .iter()
                             .find(|(story, _)| *story == l.top)
-                            .map(|(_, rs)| *rs)
-                            .ok_or_else(|| "対応する層の剛性率がありません".into())
+                            .map(|(_, pair)| {
+                                rs_cases = Some(*pair);
+                                if settings.use_added_only {
+                                    pair[1]
+                                } else {
+                                    pair[0].min(pair[1])
+                                }
+                            })
+                            .ok_or_else(|| "対応する層の剛性率がありません".to_string())
                     })
                     .map_err(|reason| format!("{} {:?}: Rs 算定不能: {reason}", l.name, dir));
-                let eccentricity =
-                    re_inputs
-                        .as_ref()
-                        .map_err(Clone::clone)
-                        .and_then(|(ordinary, loads)| {
-                            let center_x = resultant_coordinate_mm(&loads[1], l.top)?;
-                            let center_y = resultant_coordinate_mm(&loads[0], l.top)?;
-                            Ok(evaluate_story_eccentricity(
-                                response,
-                                evaluation_model,
-                                l.top,
-                                *ordinary,
-                                [center_x, center_y],
-                            ))
-                        });
                 let reference = eccentricity
                     .as_ref()
                     .ok()
@@ -217,6 +302,19 @@ pub fn compute_story_metrics(
                     .and_then(|ecc| match dir {
                         SeismicDir::X => ecc.re_x,
                         SeismicDir::Y => ecc.re_y,
+                    })
+                    .and_then(|re| {
+                        if !settings.use_added_only {
+                            if let Some(cases) = &rigidity_cases {
+                                let bare = &cases.bare.eccentricity;
+                                return Ok(re.max(if d == 0 {
+                                    bare.re_x.clone()?
+                                } else {
+                                    bare.re_y.clone()?
+                                }));
+                            }
+                        }
+                        Ok(re)
                     })
                     .map_err(|reason| format!("{} {:?}: Re 算定不能: {reason}", l.name, dir));
                 (rs, re, reference)
@@ -273,6 +371,8 @@ pub fn compute_story_metrics(
                 drift_separate_checks,
                 drift_ok,
                 rs,
+                rs_cases,
+                rigidity_cases,
                 rs_ok,
                 re,
                 re_ok,

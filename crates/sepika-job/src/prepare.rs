@@ -643,6 +643,8 @@ fn prepare_work_model(
             })
             .flatten(),
     );
+    sepika_design_jp::secondary::story_metrics::validate_additional_walls(model)
+        .map_err(JobError::InvalidInput)?;
     Ok(PrepareReport {
         panels,
         notices,

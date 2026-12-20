@@ -121,6 +121,9 @@ pub type StoryElementForces = (StoryId, Result<Vec<(ElemId, [f64; 2])>, String>)
 /// 標準地震ケースの層切断力と、二節点要素の i/j 端に作用する全体 Z 方向の端力 [N]。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SeismicForces {
+    /// 長期柱軸力による層別重心 [mm]。選択時のみ標準地震ケースに記録する。
+    #[serde(default)]
+    pub gravity_centers: Vec<(StoryId, Result<[f64; 2], String>)>,
     pub story_cuts: Vec<StoryElementForces>,
     pub end_vertical_forces: Vec<(ElemId, [f64; 2])>,
 }
@@ -698,6 +701,7 @@ fn recover_static(
     let seismic_axis = sepika_core::model::standard_seismic_case_axis(&physical.source.name);
     let mut seismic_forces = seismic_axis.map(|_| {
         Box::new(SeismicForces {
+            gravity_centers: Vec::new(),
             story_cuts: Vec::new(),
             end_vertical_forces: Vec::new(),
         })

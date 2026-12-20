@@ -200,6 +200,77 @@ fn cutoff_pair(ui: &mut egui::Ui, label: &str, lengths_mm: &mut [Option<f64>; 2]
     });
 }
 
+fn slit_factor_editor(ui: &mut egui::Ui, app: &mut App) {
+    let model = &app.session.state().model;
+    let Some(e) = app
+        .ui
+        .scoped
+        .selection
+        .active_member()
+        .and_then(|id| model.element(id))
+        .filter(|e| e.kind == ElementKind::Beam)
+    else {
+        return;
+    };
+    let id = e.id;
+    let original = model.slit_factors(id);
+    let mut planes = original;
+    let column = model.element_section(e).and_then(|s| s.rc_frame_use())
+        == Some(sepika_app::model::FrameSectionUse::Column);
+    if original == [None; 2]
+        && model
+            .element_section(e)
+            .and_then(|s| s.rc_frame_use())
+            .is_none()
+    {
+        return;
+    }
+    egui::CollapsingHeader::new(format!("部材 #{}　完全スリット付き雑壁の剛性倍率", id.0))
+        .id_salt(("slit_factors", id))
+        .show(ui, |ui| {
+            ui.label("雑壁の付く面内のみ有効。指定するとJSCA式より優先します。");
+            if model.stress_cfg.rc_frame_stiffness.slit
+                == sepika_app::model::SlitStiffness::WeightOnly
+            {
+                ui.label("現在の設定は重量のみです。入力した倍率は使いません。");
+            }
+            for (plane, pair) in planes.iter_mut().enumerate() {
+                if !column && plane == 1 && pair.is_none() {
+                    continue;
+                }
+                ui.horizontal(|ui| {
+                    let mut enabled = pair.is_some();
+                    if ui
+                        .checkbox(
+                            &mut enabled,
+                            format!("局所{}変位方向を指定", ["y", "z"][plane]),
+                        )
+                        .changed()
+                    {
+                        *pair = enabled.then_some([1.; 2]);
+                    }
+                    if let Some(values) = pair {
+                        for (label, v) in ["EI", "GA"].into_iter().zip(values) {
+                            ui.label(label);
+                            ui.add(
+                                egui::DragValue::new(v)
+                                    .speed(0.01)
+                                    .range(f64::MIN_POSITIVE..=f64::MAX)
+                                    .max_decimals(6),
+                            );
+                        }
+                    }
+                });
+            }
+        });
+    if planes != original {
+        app.apply_model_edit(Box::new(sepika_app::edit::SetSlitFactors {
+            elem: id,
+            planes,
+        }));
+    }
+}
+
 fn rc_member_cutoff_editor(ui: &mut egui::Ui, app: &mut App) {
     use sepika_app::model::{RcCutoffLengths, SectionShape};
     let model = &app.session.state().model;
@@ -261,6 +332,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
     use crate::table_util::{self, Col};
 
     super::beam_placement::beam_eccentricities(ui, app, None);
+    slit_factor_editor(ui, app);
     rc_member_cutoff_editor(ui, app);
 
     if app.session.state().model.nodes.len() < 2 {

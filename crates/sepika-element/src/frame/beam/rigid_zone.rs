@@ -62,27 +62,12 @@ impl Default for RigidZoneRule {
     }
 }
 
-/// 部材に取り付く壁が、部材フェースから張り出す長さ [mm]。
-///
-/// `toward` を与えると、その向きへ張り出す壁だけを対象にする。
-/// `None` なら向きを問わず最大を採る。
-fn wall_protrusion(
-    model: &Model,
-    elem: &sepika_core::model::ElementData,
-    depth: f64,
-    walls: &[crate::wall::misc_wall::InFrameMiscWallGeometry],
-    toward: Option<[f64; 3]>,
-) -> f64 {
-    wall_extent(model, elem, depth, walls, |dir| {
-        toward.is_none_or(|t| dot(dir, t) > 1e-9)
-    })
-}
-
 fn wall_extent(
     model: &Model,
     elem: &sepika_core::model::ElementData,
     depth: f64,
     walls: &[crate::wall::misc_wall::InFrameMiscWallGeometry],
+    node: NodeId,
     accepts: impl Fn([f64; 3]) -> bool,
 ) -> f64 {
     if walls.is_empty() || elem.nodes.len() < 2 {
@@ -102,7 +87,7 @@ fn wall_extent(
                 continue;
             };
             for s in 0..2 {
-                if !same_pair(bottom[s], top[s]) {
+                if !same_pair(bottom[s], top[s]) || w.slit.beam_face[usize::from(node == top[s])] {
                     continue;
                 }
                 let e_wall = w.bottom_dir;
@@ -114,19 +99,12 @@ fn wall_extent(
                 out = out.max((w.wing_length(s) - depth / 2.0).clamp(0.0, w.lw));
             }
         } else {
-            for (matched, extent, dir) in [
-                (
-                    w.bottom_pair.is_some_and(|p| same_pair(p[0], p[1])),
-                    w.strip_height(false),
-                    [0.0, 0.0, 1.0],
-                ),
-                (
-                    w.top_pair.is_some_and(|p| same_pair(p[0], p[1])),
-                    w.strip_height(true),
-                    [0.0, 0.0, -1.0],
-                ),
+            for (pair, extent, dir) in [
+                (w.bottom_pair, w.strip_height(false), [0.0, 0.0, 1.0]),
+                (w.top_pair, w.strip_height(true), [0.0, 0.0, -1.0]),
             ] {
-                if !matched || !accepts(dir) {
+                let Some([a, b]) = pair else { continue };
+                if !same_pair(a, b) || w.slit.column_face[usize::from(node == b)] || !accepts(dir) {
                     continue;
                 }
                 out = out.max((extent - depth / 2.0).clamp(0.0, w.h));
@@ -219,7 +197,9 @@ impl Joint<'_> {
             let extent = if steel_base {
                 0.
             } else {
-                wall_protrusion(self.model, e, 2. * face, self.walls, Some(toward))
+                wall_extent(self.model, e, 2. * face, self.walls, node, |dir| {
+                    dot(dir, toward) > 1e-9
+                })
             };
             faces[plane] = faces[plane].max(face + extent);
         }
@@ -312,10 +292,17 @@ fn rigid_zone_with_adjacency(
             let mut d_mm = depth;
             for sign in [-1., 1.] {
                 let shift_mm = dot(elem.end_offsets_mm[end], axes[plane + 1]) * sign;
-                d_mm += wall_extent(model, elem, depth + 2. * shift_mm, walls, |direction| {
-                    projected_plane(&axes, direction) == Some(plane)
-                        && dot(direction, axes[plane + 1]) * sign > 0.
-                });
+                d_mm += wall_extent(
+                    model,
+                    elem,
+                    depth + 2. * shift_mm,
+                    walls,
+                    [node_i, node_j][end],
+                    |direction| {
+                        projected_plane(&axes, direction) == Some(plane)
+                            && dot(direction, axes[plane + 1]) * sign > 0.
+                    },
+                );
             }
             d_mm
         });
@@ -588,10 +575,23 @@ mod tests {
         };
         let depth = 600.0;
 
+        let wall = wall_geometry([true, false]);
+        let at = |node| {
+            wall_extent(
+                &model,
+                &beam,
+                depth,
+                std::slice::from_ref(&wall),
+                node,
+                |_| true,
+            )
+        };
+        assert_eq!(at(NodeId(0)), 0.);
+        assert_eq!(at(NodeId(1)), 1200.);
         let with_slit = |beam_face: [bool; 2]| {
             let mut w = wall_geometry([false, false]);
             w.slit.beam_face = beam_face;
-            wall_protrusion(&model, &beam, depth, &[w], None)
+            wall_extent(&model, &beam, depth, &[w], NodeId(0), |_| true)
         };
 
         assert!((with_slit([false, false]) - 1200.0).abs() < 1e-9);
@@ -605,15 +605,15 @@ mod tests {
         let depth = 300.0;
 
         let walls = [wall_geometry([false, false])];
-        let plain = wall_protrusion(&model, &column, depth, &walls, None);
+        let plain = wall_extent(&model, &column, depth, &walls, column.nodes[0], |_| true);
         assert!((plain - 1850.0).abs() < 1e-9, "{plain}");
 
         let walls = [wall_geometry([true, false])];
-        let slit = wall_protrusion(&model, &column, depth, &walls, None);
+        let slit = wall_extent(&model, &column, depth, &walls, column.nodes[0], |_| true);
         assert!((slit - 0.0).abs() < 1e-9, "{slit}");
 
         let walls = [wall_geometry([false, true])];
-        let other = wall_protrusion(&model, &column, depth, &walls, None);
+        let other = wall_extent(&model, &column, depth, &walls, column.nodes[0], |_| true);
         assert!((other - 1850.0).abs() < 1e-9, "{other}");
     }
 }

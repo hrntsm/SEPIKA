@@ -1,4 +1,5 @@
 //! 二次設計（保有水平耐力計算）。
+mod additional_walls;
 pub mod ds_group;
 pub mod eccentricity;
 pub mod eccentricity_analysis;

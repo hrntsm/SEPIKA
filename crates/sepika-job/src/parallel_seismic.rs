@@ -40,12 +40,50 @@ pub(crate) fn add_seismic_responses<'a>(
         return;
     }
     let layers = model.layers();
+    let gravity = (model.stress_cfg.irregularity.gravity_center
+        != sepika_core::model::GravityCenter::AiResultant)
+        .then(|| {
+            use sepika_core::model::{
+                LoadCaseKind, LoadCombination, DL_CASE_NAME, LL_FRAME_CASE_NAME,
+            };
+            let case_id = |name, kind| {
+                let mut ids = model
+                    .load_cases
+                    .iter()
+                    .filter(|c| c.name == name && c.kind == kind)
+                    .map(|c| c.id);
+                ids.next()
+                    .filter(|_| ids.next().is_none())
+                    .ok_or_else(|| format!("標準荷重 {name} を一意に特定できません"))
+            };
+            let combo = LoadCombination::frame_gravity(
+                case_id(DL_CASE_NAME, LoadCaseKind::Dead)?,
+                case_id(LL_FRAME_CASE_NAME, LoadCaseKind::Live)?,
+            );
+            analysis
+                .linear_combination(&combo)
+                .map_err(|e| e.to_string())
+        });
+    let mut gravity_centers = Vec::new();
+    if let Some(result) = gravity {
+        for layer in &layers {
+            let center = result.as_ref().map_err(Clone::clone).and_then(|long| {
+                use sepika_design_jp::secondary::eccentricity_analysis::center_of_gravity_from_axial;
+                center_of_gravity_from_axial(model, layer.top, long)?
+                    .ok_or_else(|| "長期軸力による重心が求まりません".to_owned())
+            });
+            gravity_centers.push((layer.top, center));
+        }
+    }
     let prepared = parallel_floors(model).and_then(|floors| {
         let analysis =
             Analysis::prepare_with_fixed_rz(model, &floors.fixed_rz).map_err(|e| e.to_string())?;
         Ok((analysis, floors.masters))
     });
     for (case, result, axis) in cases {
+        if let Some(forces) = &mut result.seismic_forces {
+            forces.gravity_centers.clone_from(&gravity_centers);
+        }
         result.parallel_seismic = Some(prepared.as_ref().map_err(Clone::clone).and_then(
             |(analysis, floors)| {
                 let (response, story_element_forces) = analysis

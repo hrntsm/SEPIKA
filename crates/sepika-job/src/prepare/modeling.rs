@@ -27,7 +27,7 @@ pub enum ModelClass {
     Wall,
     /// フレーム内雑壁（耐震壁不成立。剛性を周辺の柱・梁へ算入する）。
     WallMisc,
-    /// 剛性算入なしの壁版（壁エレメントにならず、周辺部材への剛性算入対象外）。
+    /// 周辺部材の剛性に算入しない壁版。
     WallPlateNoStiffness,
     /// 仕口パネル（柱梁接合部パネル）。
     Panel,
@@ -66,6 +66,19 @@ pub fn element_class(
             }
             if sepika_element::wall::misc_wall::wall_is_seismic(data, model) {
                 ModelClass::Wall
+            } else if model
+                .wall_attrs
+                .iter()
+                .find(|attr| attr.elem == data.id)
+                .is_some_and(|attr| {
+                    model
+                        .stress_cfg
+                        .rc_frame_stiffness
+                        .slit
+                        .weight_only(attr.slit)
+                })
+            {
+                ModelClass::WallPlateNoStiffness
             } else {
                 ModelClass::WallMisc
             }

@@ -331,7 +331,9 @@ pub(super) fn draw_modeling_with_view(
                 class.color(),
                 &mut sym,
             ),
-            ModelClass::WallMisc => draw_wall_polygon(painter, pts, elem, class.color(), true),
+            ModelClass::WallMisc | ModelClass::WallPlateNoStiffness => {
+                draw_wall_polygon(painter, pts, elem, class.color(), true)
+            }
             ModelClass::Panel => draw_panel_zone(
                 painter,
                 model,
@@ -1600,6 +1602,31 @@ mod tests {
         assert_eq!(
             classify(&wall, &model, ModelingAnalysis::Static),
             ModelClass::WallMisc
+        );
+    }
+
+    #[test]
+    fn 重量のみを選んだ完全スリットの壁は剛性算入なしで描く() {
+        let (mut model, wall) = wall_model(150.);
+        model.wall_attrs.push(sepika_core::model::WallAttr {
+            elem: wall.id,
+            opening_area: 0.,
+            opening_weight: 0.,
+            openings: Vec::new(),
+            finish_intensity: 0.,
+            slit: sepika_core::model::WallSlit {
+                column_face: [true; 2],
+                beam_face: [false, true],
+            },
+        });
+        assert_eq!(
+            classify(&wall, &model, ModelingAnalysis::Static),
+            ModelClass::WallMisc
+        );
+        model.stress_cfg.rc_frame_stiffness.slit = sepika_core::model::SlitStiffness::WeightOnly;
+        assert_eq!(
+            classify(&wall, &model, ModelingAnalysis::Static),
+            ModelClass::WallPlateNoStiffness
         );
     }
 

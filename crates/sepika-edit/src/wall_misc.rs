@@ -37,6 +37,35 @@ impl EditCommand for SetMemberRigidZone {
     }
 }
 
+pub struct SetSlitFactors {
+    pub elem: ElemId,
+    pub planes: [Option<[f64; 2]>; 2],
+}
+
+impl EditCommand for SetSlitFactors {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        if model.element(self.elem).is_none()
+            || self
+                .planes
+                .iter()
+                .flatten()
+                .flatten()
+                .any(|v| !v.is_finite() || *v <= 0.)
+        {
+            return Box::new(Noop);
+        }
+        let planes = model.slit_factors(self.elem);
+        model.set_slit_factors(self.elem, self.planes);
+        Box::new(Self {
+            elem: self.elem,
+            planes,
+        })
+    }
+    fn label(&self) -> &str {
+        "完全スリット付き部材の剛性倍率変更"
+    }
+}
+
 pub struct SetRcFrameStiffness {
     pub settings: sepika_core::model::RcFrameStiffness,
 }
@@ -1056,5 +1085,19 @@ impl EditCommand for SetSlabTopReinforcement {
 
     fn label(&self) -> &str {
         "床板上端実配筋変更"
+    }
+}
+
+pub struct SetIrregularity(pub sepika_core::model::IrregularitySettings);
+
+impl EditCommand for SetIrregularity {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        Box::new(Self(std::mem::replace(
+            &mut model.stress_cfg.irregularity,
+            self.0.clone(),
+        )))
+    }
+    fn label(&self) -> &str {
+        "偏心率・剛性率の算定条件変更"
     }
 }

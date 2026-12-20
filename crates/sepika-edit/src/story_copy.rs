@@ -777,6 +777,7 @@ fn copy_sections(
         }
         let mut ends = model.member_end_sections(src_elem);
         let mut cutoff = model.rc_member_cutoff(src_elem);
+        let slit = model.slit_factors(src_elem);
         if ends[0] != ends[1] || cutoff.is_some_and(|lengths| lengths.is_asymmetric()) {
             if key.len() != 2 || key[0] == key[1] {
                 report.reject_section(format!("部材 {} の両端を区別できません", src_elem.0));
@@ -825,11 +826,13 @@ fn copy_sections(
         if current != next
             || model.member_end_sections(elem) != ends
             || model.rc_member_cutoff(elem) != cutoff
+            || model.slit_factors(elem) != slit
         {
             count_section_change(current, next, report);
             model.elements[elem.index()].section = next;
             model.set_member_end_sections(elem, ends);
             model.set_rc_member_cutoff(elem, cutoff);
+            model.set_slit_factors(elem, slit);
         }
     }
 

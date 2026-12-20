@@ -1205,6 +1205,21 @@ fn member_end_sections_follow_deletion_and_undo() {
 }
 
 #[test]
+fn 完全スリットの倍率は部材の削除と復元に追従する() {
+    let mut model = seeded_model(3, 2);
+    let mut stack = UndoStack::new();
+    let planes = [None, Some([1.6, 1.25])];
+    model.set_slit_factors(ElemId(0), [Some([2., 1.]), None]);
+    model.set_slit_factors(ElemId(1), planes);
+    let before = model.clone();
+    assert!(stack.run(&mut model, Box::new(DeleteMember { id: ElemId(0) })));
+    assert_eq!(model.slit_factors(ElemId(0)), planes);
+    assert_eq!(model.slit_factors.len(), 1);
+    stack.undo(&mut model);
+    assert!(model.eq_ignoring_dofmap(&before));
+}
+
+#[test]
 fn test_delete_member_middle_renumbers_and_roundtrips() {
     use sepika_core::ids::LoadCaseId;
     use sepika_core::model::{LoadCase, MemberLoad, MemberLoadKind};

@@ -4,6 +4,83 @@ use super::*;
 use crate::table_util::Col;
 use sepika_app::units::{to_display, to_internal};
 
+fn additional_wall_fields(
+    ui: &mut egui::Ui,
+    model: &sepika_app::model::Model,
+    w: &mut sepika_app::model::AdditionalWall,
+) {
+    use sepika_app::model::{FrameSectionUse, WallStiffnessBasis};
+    for (label, coords) in [("始点", &mut w.start_mm), ("終点", &mut w.end_mm)] {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(label);
+            for (axis, x) in ["X", "Y"].into_iter().zip(coords) {
+                ui.add(egui::DragValue::new(x).prefix(axis).suffix(" mm"));
+            }
+        });
+    }
+    ui.add(
+        egui::DragValue::new(&mut w.thickness_mm)
+            .prefix("厚さ ")
+            .suffix(" mm"),
+    );
+    let mut direct = matches!(w.stiffness, WallStiffnessBasis::UnitArea { .. });
+    if ui
+        .checkbox(&mut direct, "単位断面積当たりの剛性を直接指定")
+        .changed()
+    {
+        w.stiffness = if direct {
+            WallStiffnessBasis::UnitArea { n_per_mm3: 0. }
+        } else {
+            WallStiffnessBasis::Column {
+                element: sepika_app::ids::ElemId(u32::MAX),
+                factor: 1.,
+            }
+        };
+    }
+    match &mut w.stiffness {
+        WallStiffnessBasis::UnitArea { n_per_mm3 } => {
+            ui.add(
+                egui::DragValue::new(n_per_mm3)
+                    .speed(0.001)
+                    .suffix(" N/mm³"),
+            );
+        }
+        WallStiffnessBasis::Column { element, factor } => {
+            let title = if element.0 == u32::MAX {
+                "基準柱を選択".into()
+            } else {
+                format!("基準柱 {}", element.0)
+            };
+            egui::ComboBox::from_id_salt("column")
+                .selected_text(title)
+                .show_ui(ui, |ui| {
+                    for e in &model.elements {
+                        if model
+                            .element_section(e)
+                            .is_some_and(|s| s.frame_use == Some(FrameSectionUse::Column))
+                        {
+                            if let Some(n) = e.nodes.first().and_then(|id| model.node(*id)) {
+                                let [x, y, z] = n.coord;
+                                ui.selectable_value(
+                                    element,
+                                    e.id,
+                                    format!("柱 {}  ({x}, {y}, {z})", e.id.0),
+                                );
+                            }
+                        }
+                    }
+                });
+            ui.add(
+                egui::DragValue::new(factor)
+                    .speed(0.05)
+                    .prefix("倍率 n ")
+                    .range(1.0..=f64::MAX),
+            );
+        }
+    }
+    ui.separator();
+}
+
 fn standard_floor_load_to_display(value_n_per_mm2: f64) -> f64 {
     to_display::area_load_kn_per_m2(value_n_per_mm2)
 }
@@ -140,9 +217,97 @@ impl App {
         ui.add_space(6.0);
         self.member_modeling_section(ui);
         ui.add_space(6.0);
+        egui::CollapsingHeader::new("偏心率・剛性率").show(ui, |ui| {
+            self.irregularity_fields(ui);
+        });
         self.calc_condition_section(ui);
         ui.add_space(6.0);
         self.stories_section(ui);
+    }
+
+    fn irregularity_fields(&mut self, ui: &mut egui::Ui) {
+        let model = &self.session.state().model;
+        let mut settings = model.stress_cfg.irregularity.clone();
+        ui.checkbox(
+            &mut settings.ordinary_eccentricity,
+            "偏心率に通常解析を使用",
+        );
+        use sepika_app::model::GravityCenter;
+        ui.label("偏心率の重心位置");
+        egui::ComboBox::from_id_salt("gravity_center")
+            .selected_text(settings.gravity_center.label())
+            .show_ui(ui, |ui| {
+                for value in [
+                    GravityCenter::AiResultant,
+                    GravityCenter::Columns,
+                    GravityCenter::ColumnsAndWalls,
+                ] {
+                    ui.selectable_value(&mut settings.gravity_center, value, value.label());
+                }
+            });
+        if settings.gravity_center != GravityCenter::AiResultant {
+            ui.label("標準DL＋架構用LLの圧縮力で評価します。");
+        }
+        ui.checkbox(
+            &mut settings.mean_column_drift,
+            "剛性率に通常解析の柱平均層間変形角を使用",
+        );
+        ui.checkbox(
+            &mut settings.use_added_only,
+            "雑壁考慮のみ採用（オフは無視と比較し不利側）",
+        );
+        ui.label("変更により必要耐力が低下する場合があります。");
+        ui.label("変更後は準備計算とEX・EYを再実行してください。");
+        ui.separator();
+        ui.label("別途加算する雑壁（層指標専用）");
+        ui.label(
+            "重量は別入力です。既に剛性を算入した壁・袖壁や完全スリットの区間を除いてください。",
+        );
+        use sepika_app::model::{AdditionalWall, WallStiffnessBasis};
+        let layers = model.layers();
+        let mut remove = None;
+        for (i, w) in settings.walls.iter_mut().enumerate() {
+            ui.push_id(("additional_wall", i), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(format!("雑壁 {}", i + 1));
+                    let layer = layers
+                        .iter()
+                        .find(|l| l.top == w.story)
+                        .map_or("層未指定", |l| l.name.as_str());
+                    egui::ComboBox::from_id_salt("layer")
+                        .selected_text(layer)
+                        .show_ui(ui, |ui| {
+                            for l in &layers {
+                                ui.selectable_value(&mut w.story, l.top, &l.name);
+                            }
+                        });
+                    if ui.button("削除").clicked() {
+                        remove = Some(i);
+                    }
+                });
+                additional_wall_fields(ui, model, w);
+            });
+        }
+        if let Some(index) = remove {
+            settings.walls.remove(index);
+        }
+        if let Some(layer) = layers.first() {
+            if ui.button("＋ 雑壁区間を追加").clicked() {
+                settings.walls.push(AdditionalWall {
+                    story: layer.top,
+                    start_mm: [0.; 2],
+                    end_mm: [0.; 2],
+                    thickness_mm: 0.,
+                    stiffness: WallStiffnessBasis::Column {
+                        element: sepika_app::ids::ElemId(u32::MAX),
+                        factor: 1.,
+                    },
+                });
+            }
+        }
+        if settings != model.stress_cfg.irregularity {
+            self.apply_model_edit(Box::new(sepika_app::edit::SetIrregularity(settings)));
+        }
     }
 
     /// 部材のモデル化（建物一律）。解析条件ではなく「部材をどう解くか」の設定で、
@@ -202,6 +367,19 @@ impl App {
                     });
                 ui.checkbox(&mut settings.exclude_wings_from_column_area, "RC柱の軸剛性から袖壁を除く")
                     .on_hover_text("柱の軸力が小さくなる場合があります。曲げ・せん断と梁の軸剛性には影響しません。");
+                use sepika_app::model::SlitStiffness;
+                ui.label("完全スリット付き雑壁の面内剛性");
+                egui::ComboBox::from_id_salt("slit_stiffness")
+                    .selected_text(settings.slit.label())
+                    .show_ui(ui, |ui| {
+                        for value in [SlitStiffness::Jsca, SlitStiffness::WeightOnly] {
+                            ui.selectable_value(&mut settings.slit, value, value.label());
+                        }
+                    });
+                ui.label(match settings.slit {
+                    SlitStiffness::Jsca => "袖壁や式の適用外は部材表で倍率を指定してください。JSCA式が剛性を過大評価する場合があります。",
+                    SlitStiffness::WeightOnly => "部材別の入力も無効です。地震時に負担応力が小さくなる場合があります。",
+                });
                 if settings != current {
                     self.apply_model_edit(Box::new(sepika_app::edit::SetRcFrameStiffness { settings }));
                 }
