@@ -818,3 +818,164 @@ fn column_design_factor(axis: usize, i: u32) -> f64 {
         _ => 1.,
     }
 }
+
+fn configure_indicators(m: &mut Model) {
+    let mut settings = IrregularitySettings {
+        ordinary_eccentricity: true,
+        gravity_center: GravityCenter::Columns,
+        mean_column_drift: true,
+        use_added_only: true,
+        ..Default::default()
+    };
+    for (level, layer) in m.layers().iter().enumerate() {
+        let b2 = member_at(m, 4 + 13 * level as u32, 17 + 13 * level as u32).id;
+        let mut push = |start_mm, end_mm| {
+            settings.walls.push(AdditionalWall {
+                story: layer.top,
+                start_mm,
+                end_mm,
+                thickness_mm: 150.,
+                stiffness: WallStiffnessBasis::Column {
+                    element: b2,
+                    factor: 1.,
+                },
+            })
+        };
+        for y in [9800., 12300.] {
+            push([10000., y], [15000., y]);
+        }
+        push([10000., 10800.], [11500., 10800.]);
+        push([11500., 10800.], [11500., 12300.]);
+        for y in [0., 7000.] {
+            push([0., y + 1400.], [0., y + 5600.]);
+        }
+        push([10000., 11800.], [10000., 12700.]);
+        if level == 0 {
+            push([15000., 2300.], [15000., 4200.]);
+        }
+        for (a, b) in [(7300., 7750.), (8950., 9900.), (13400., 13700.)] {
+            push([15000., a], [15000., b]);
+        }
+    }
+    m.stress_cfg.irregularity = settings;
+}
+
+#[test]
+fn rc例題の剛心と偏心率と剛性率() {
+    use sepika_design_jp::secondary::story_metrics::StoryMetricsCtx;
+    use sepika_solver::statics::analysis::SeismicDir;
+    let mut m = super::cmq::seismic_example(false);
+    m.stress_cfg.rc_frame_stiffness = RcFrameStiffness {
+        bending: MiscWallBending::OriginalDepth,
+        shear: RcFrameShearArea::BareRectangle,
+        exclude_wings_from_column_area: true,
+    };
+    m.stress_cfg.wall_shear_area_method = WallShearAreaMethod::RectangularPlate;
+    configure_indicators(&mut m);
+    prepare_model_for_analysis(&mut m, &AnalysisSettings::default(), None).unwrap();
+    let [x, y] = [EX_CASE_NAME, EY_CASE_NAME].map(|name| {
+        let case = m.load_cases.iter().find(|c| c.name == name).unwrap();
+        sepika_job::compute::compute_linear_static(m.clone(), case.id).unwrap()
+    });
+    let ctx = StoryMetricsCtx {
+        seismic_x: Some(&x),
+        seismic_y: Some(&y),
+        ..Default::default()
+    };
+    // 例題の剛性率を「柱の層間変形角の平均」に設定。数表は重心・剛心がmm、Re・Rsは小数3桁。
+    for (dir, rows) in [
+        (
+            SeismicDir::X,
+            [
+                [7344., 7346., 7715., 0.001, 0.068, 0.988, 0.945],
+                [7158., 7218., 7875., 0.012, 0.126, 1.012, 1.055],
+            ],
+        ),
+        (
+            SeismicDir::Y,
+            [
+                [7086., 7771., 7063., 0.079, 0.003, 0.888, 0.870],
+                [6932., 8060., 6702., 0.137, 0.028, 1.112, 1.130],
+            ],
+        ),
+    ] {
+        m.stress_cfg.irregularity.use_added_only = true;
+        let metrics = sepika_job::compute_story_metrics(&m, dir, &ctx);
+        assert_eq!(metrics.len(), 2);
+        m.stress_cfg.irregularity.use_added_only = false;
+        let envelope = sepika_job::compute_story_metrics(&m, dir, &ctx);
+        for ((metric, design), [g, c0, c1, re0, re1, rs0, rs1]) in
+            metrics.iter().zip(&envelope).zip(rows)
+        {
+            let cases = metric.rigidity_cases.as_ref().unwrap();
+            let axis = if dir == SeismicDir::X { 1 } else { 0 };
+            assert!((cases.gravity_mm[axis] - g).abs() < 5.);
+            assert!((cases.bare.center_mm[axis] - c0).abs() < 3.);
+            assert!((cases.added.center_mm[axis] - c1).abs() < 3.);
+            let bare = &cases.bare.eccentricity;
+            let r0 = if axis == 1 {
+                bare.re_x.as_ref().unwrap()
+            } else {
+                bare.re_y.as_ref().unwrap()
+            };
+            assert!((r0 - re0).abs() < 0.001);
+            let r1 = *metric.re.as_ref().unwrap();
+            assert!((r1 - re1).abs() < 0.001);
+            let [s0, s1] = metric.rs_cases.unwrap();
+            assert!((s0 - rs0).abs() < 0.0025 && (s1 - rs1).abs() < 0.0025);
+            assert_eq!(metric.rs, Ok(s1));
+            assert_eq!(design.re, Ok(r1.max(*r0)));
+            assert_eq!(design.rs, Ok(s0.min(s1)));
+            assert_eq!(design.fes(), Ok(1.));
+        }
+    }
+    // 元の床並進条件では、耐震壁が負担する圧縮力を壁芯に加えた重心と整合する。
+    m.stress_cfg.irregularity.gravity_center = GravityCenter::ColumnsAndWalls;
+    m.stress_cfg.irregularity.mean_column_drift = false;
+    m.stress_cfg.irregularity.use_added_only = true;
+    let [x, y] = [EX_CASE_NAME, EY_CASE_NAME].map(|name| {
+        let case = m.load_cases.iter().find(|c| c.name == name).unwrap();
+        sepika_job::compute::compute_linear_static(m.clone(), case.id).unwrap()
+    });
+    let ctx = StoryMetricsCtx {
+        seismic_x: Some(&x),
+        seismic_y: Some(&y),
+        ..Default::default()
+    };
+    for (dir, re, rs) in [
+        (SeismicDir::X, [0.077, 0.129], [0.946907, 1.053093]),
+        (SeismicDir::Y, [0.093, 0.113], [0.871298, 1.128702]),
+    ] {
+        let metrics = sepika_job::compute_story_metrics(&m, dir, &ctx);
+        assert_eq!(metrics.len(), 2);
+        for (i, metric) in metrics.iter().enumerate() {
+            let pair = metric.rigidity_cases.as_ref().unwrap();
+            let [x, y] = pair.gravity_mm;
+            assert!((x - [7838., 7613.][i]).abs() < 3.);
+            assert!((y - [7296., 7139.][i]).abs() < 3.);
+            assert!((metric.re.as_ref().unwrap() - re[i]).abs() < 0.001);
+            // Rsは並進変位と層剛性の別集計。比較元の床並進モデルのRsとは差がある。
+            assert!((metric.rs.as_ref().unwrap() - rs[i]).abs() < 1e-6);
+        }
+    }
+    let mut invalid = m.clone();
+    let wall = invalid.stress_cfg.irregularity.walls[0].clone();
+    invalid.stress_cfg.irregularity.walls.push(wall);
+    assert!(
+        prepare_model_for_analysis(&mut invalid, &AnalysisSettings::default(), None)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("重複")
+    );
+    let w = &mut m.stress_cfg.irregularity.walls[0];
+    w.start_mm = [15000., 7000.];
+    w.end_mm = [11000., 7000.];
+    assert!(
+        prepare_model_for_analysis(&mut m, &AnalysisSettings::default(), None)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("耐震壁")
+    );
+}

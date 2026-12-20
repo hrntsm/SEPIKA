@@ -204,17 +204,7 @@ fn horizontal_stiffnesses(
             if let Some(([top, bottom], anchor, center)) = cancellation_input {
                 let arm = |id| (projected_coordinate(id) - anchor) - center;
                 let rotation = top * arm(column.top) - bottom * arm(column.bottom);
-                let translation = signed_delta - rotation;
-                if !rotation.is_finite() || !translation.is_finite() {
-                    return Err(failure("剛床のねじれによる層間変位を確認できません"));
-                }
-                if rotation.is_sign_positive() != translation.is_sign_positive()
-                    && delta < rotation.abs().min(translation.abs())
-                {
-                    return Err(failure(
-                        "剛床のねじれが層間変位を相殺するため柱の水平剛性の算定を保留しました",
-                    ));
-                }
+                check_cancellation(signed_delta, rotation).map_err(failure)?;
             }
             if delta == 0.0 {
                 return Err(failure("層間変位が0のため剛性を算定できません"));
@@ -228,7 +218,21 @@ fn horizontal_stiffnesses(
         .collect()
 }
 
-fn column_drift_mm(
+pub(super) fn check_cancellation(signed_delta: f64, rotation: f64) -> Result<(), &'static str> {
+    let delta = signed_delta.abs();
+    let translation = signed_delta - rotation;
+    if !rotation.is_finite() || !translation.is_finite() {
+        return Err("剛床のねじれによる層間変位を確認できません");
+    }
+    if rotation.is_sign_positive() != translation.is_sign_positive()
+        && delta < rotation.abs().min(translation.abs())
+    {
+        return Err("剛床のねじれが層間変位を相殺するため柱の水平剛性の算定を保留しました");
+    }
+    Ok(())
+}
+
+pub(super) fn column_drift_mm(
     column: &StoryColumn,
     response: &StaticOnce,
     axis: usize,
@@ -281,7 +285,7 @@ fn column_cut_end(
     Ok(top)
 }
 
-/// 各柱の上階SL接続節点直下の材軸圧縮力で重み付けした平面重心 `[mm]` を返す。
+/// 上階SL直下の柱圧縮力による重心 `[mm]`。耐震壁を含む指定では壁芯の壁板圧縮力も加える。
 /// 対象柱なし・正の圧縮力なしは Ok(None)。切断位置や必要応答が不正、又は集計・除算不能なら Err。
 pub fn center_of_gravity_from_axial(
     model: &Model,
@@ -316,6 +320,39 @@ pub fn center_of_gravity_from_axial(
         sum_n += ni;
         sum_nx += ni * x;
         sum_ny += ni * y;
+    }
+    if model.stress_cfg.irregularity.gravity_center
+        == sepika_core::model::GravityCenter::ColumnsAndWalls
+    {
+        use sepika_core::model::{wall_element_geometry, wall_is_seismic, ElementKind};
+        let layer = story_layer(model, story).ok_or("長期軸力の対象層がありません")?;
+        let expanded = sepika_core::wall_expand::with_wall_elements(model);
+        for e in expanded
+            .elements
+            .iter()
+            .filter(|e| e.kind == ElementKind::Wall && wall_is_seismic(e, &expanded))
+        {
+            let g = wall_element_geometry(e, &expanded).ok_or("耐震壁の位置を確認できません")?;
+            let [x, y, z] = g.top_center;
+            if !model.on_diaphragm_level(story, z) {
+                continue;
+            }
+            if !model.on_diaphragm_level(layer.bottom, g.bottom_center[2]) {
+                return Err(format!("耐震壁{}が上下階SLを結んでいません", e.id.0));
+            }
+            let axial = long_term
+                .member_forces
+                .iter()
+                .find(|row| row.0 == e.id)
+                .and_then(|(_, f)| f.at.iter().find(|(xi, _)| *xi == 1.))
+                .map(|(_, v)| -v[0])
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| format!("耐震壁{}の長期軸力が欠損・非有限です", e.id.0))?;
+            let n = axial.max(0.);
+            sum_n += n;
+            sum_nx += n * x;
+            sum_ny += n * y;
+        }
     }
     if [sum_n, sum_nx, sum_ny]
         .iter()

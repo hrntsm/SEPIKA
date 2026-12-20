@@ -1058,3 +1058,17 @@ impl EditCommand for SetSlabTopReinforcement {
         "床板上端実配筋変更"
     }
 }
+
+pub struct SetIrregularity(pub sepika_core::model::IrregularitySettings);
+
+impl EditCommand for SetIrregularity {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        Box::new(Self(std::mem::replace(
+            &mut model.stress_cfg.irregularity,
+            self.0.clone(),
+        )))
+    }
+    fn label(&self) -> &str {
+        "偏心率・剛性率の算定条件変更"
+    }
+}

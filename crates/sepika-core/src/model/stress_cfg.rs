@@ -129,6 +129,8 @@ pub struct RcBrittleSelection {
 #[serde(deny_unknown_fields)]
 pub struct StressAnalysisCfg {
     #[serde(default)]
+    pub irregularity: IrregularitySettings,
+    #[serde(default)]
     pub rc_frame_stiffness: RcFrameStiffness,
     /// X正・X負・Y正・Y負の順。空の方向ではRC梁・柱の脆性破壊を自動判定しない。
     #[serde(default)]
@@ -162,6 +164,7 @@ fn default_rigid_zone_consider_walls() -> bool {
 impl Default for StressAnalysisCfg {
     fn default() -> Self {
         StressAnalysisCfg {
+            irregularity: Default::default(),
             rc_frame_stiffness: Default::default(),
             rc_brittle: Default::default(),
             rc_wall_shear_method: RcWallShearMethod::default(),
@@ -197,5 +200,56 @@ mod rigid_zone_switch_tests {
             serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert!(!restored.consider_rigid_zones);
         assert!(restored.rigid_zone_consider_walls);
+    }
+}
+
+/// 層指標専用の条件。既定は並進解析・Ai合力・雑壁考慮と無視の不利側。
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IrregularitySettings {
+    pub ordinary_eccentricity: bool,
+    pub gravity_center: GravityCenter,
+    pub mean_column_drift: bool,
+    pub use_added_only: bool,
+    pub walls: Vec<AdditionalWall>,
+}
+
+/// 層上端階と全体座標で指定する雑壁の有効区間。重量や解析要素は追加しない。
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdditionalWall {
+    pub story: crate::ids::StoryId,
+    pub start_mm: [f64; 2],
+    pub end_mm: [f64; 2],
+    pub thickness_mm: f64,
+    pub stiffness: WallStiffnessBasis,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum WallStiffnessBasis {
+    /// 指定層を下端で横切る基準柱、倍率は1以上。
+    Column {
+        element: crate::ids::ElemId,
+        factor: f64,
+    },
+    /// 単位壁断面積当たりの水平剛性 [N/mm³]。
+    UnitArea { n_per_mm3: f64 },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum GravityCenter {
+    #[default]
+    AiResultant,
+    Columns,
+    ColumnsAndWalls,
+}
+
+impl GravityCenter {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AiResultant => "Ai地震層せん断力の合力位置",
+            Self::Columns => "長期柱軸力",
+            Self::ColumnsAndWalls => "長期柱軸力と耐震壁軸力",
+        }
     }
 }

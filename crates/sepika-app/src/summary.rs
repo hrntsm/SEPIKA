@@ -37,6 +37,49 @@ pub(crate) fn noncollapsed_description(story: &NoncollapsedStoryDs) -> String {
     )
 }
 
+/// 雑壁無視・考慮の順に、重心XY、剛心XY、方向別の水平剛性・弾力半径・Re・Rsを返す。
+pub fn irregularity_rows(metric: &StoryMetric, dir: SeismicDir) -> Vec<[String; 9]> {
+    let Some(pair) = &metric.rigidity_cases else {
+        return Vec::new();
+    };
+    let axis = match dir {
+        SeismicDir::X => 0,
+        SeismicDir::Y => 1,
+    };
+    let [gx, gy] = pair.gravity_mm;
+    [&pair.bare, &pair.added]
+        .into_iter()
+        .enumerate()
+        .map(|(i, case)| {
+            let [x, y] = case.center_mm;
+            let e = &case.eccentricity;
+            let (radius, re) = if axis == 0 {
+                (e.rex, &e.re_x)
+            } else {
+                (e.rey, &e.re_y)
+            };
+            [
+                if i == 0 {
+                    "無視".into()
+                } else {
+                    "考慮".into()
+                },
+                format!("{gx:.2}"),
+                format!("{gy:.2}"),
+                format!("{x:.2}"),
+                format!("{y:.2}"),
+                format!("{:.3}", case.stiffness_n_per_mm[axis] / 1000.),
+                format!("{radius:.2}"),
+                re.as_ref()
+                    .map_or_else(|_| "算定不能".into(), |v| format!("{v:.6}")),
+                metric
+                    .rs_cases
+                    .map_or_else(|| "算定不能".into(), |v| format!("{:.6}", v[i])),
+            ]
+        })
+        .collect()
+}
+
 fn check_csv_fields(
     check: &sepika_design_jp::CheckResult,
     assessment: sepika_design_jp::CheckAssessment,
@@ -394,6 +437,37 @@ pub fn build_report_csv(app: &App) -> String {
                     reference_eccentricity_text(m.re_reference),
                     story_design_metric_text(m, &m.fes())
                 ));
+            }
+            let direction = app.core.analysis_cfg.seismic_dir;
+            let cfg = &app.core.model.stress_cfg.irregularity;
+            out.push_str(&format!(
+                "\n[剛心と雑壁の比較]\n偏心率の解析,{},重心,{},剛性率の変位,{},採用,{}\n",
+                if cfg.ordinary_eccentricity {
+                    "通常"
+                } else {
+                    "並進"
+                },
+                cfg.gravity_center.label(),
+                if cfg.mean_column_drift {
+                    "柱平均"
+                } else {
+                    "並進"
+                },
+                if cfg.use_added_only {
+                    "考慮"
+                } else {
+                    "不利側"
+                }
+            ));
+            out.push_str("階,方向,別途加算,重心X[mm],重心Y[mm],剛心X[mm],剛心Y[mm],水平剛性[kN/mm],弾力半径[mm],偏心率Re,剛性率Rs\n");
+            for m in &metrics {
+                for row in irregularity_rows(m, direction) {
+                    out.push_str(&format!(
+                        "{},{direction:?},{}\n",
+                        csv_cell(&m.name),
+                        row.join(",")
+                    ));
+                }
             }
             for m in metrics.iter().filter(|m| m.above_ground) {
                 if let Err(reason) = &m.fes() {

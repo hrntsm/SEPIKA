@@ -8,10 +8,11 @@ use sepika_core::model::{
 use sepika_core::wall_expand::with_wall_elements;
 use sepika_solver::statics::linear::StaticOnce;
 
-use super::eccentricity::{
-    center_of_rigidity, eccentricity, eccentricity_with_stiffness, ColumnStiffness, Eccentricity,
+use super::additional_walls::{self, RigidityCases};
+use super::eccentricity::{eccentricity_with_stiffness, ColumnStiffness, Eccentricity};
+use super::eccentricity_analysis::{
+    check_cancellation, column_drift_mm, validate_rigidity_column_sections,
 };
-use super::eccentricity_analysis::validate_rigidity_column_sections;
 use super::story_columns::story_layer;
 use super::story_rigidity::{
     coupling_reason, evaluation_master, story_rigidity_for_eccentricity, EccentricityMethod,
@@ -28,7 +29,9 @@ pub struct ReferenceEccentricity {
 /// 設計用の偏心率と、適用条件を満たす方向間連成層の参考値。
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoryEccentricityEvaluation {
+    /// 雑壁を指定した場合は加算後。不利側の採用は層指標で方向別に行う。
     pub design: Result<Eccentricity, String>,
+    pub cases: Option<RigidityCases>,
     pub reference: Option<ReferenceEccentricity>,
 }
 
@@ -41,15 +44,27 @@ pub fn evaluate_story_eccentricity(
     ordinary: [&StaticOnce; 2],
     load_resultant_xy_mm: [f64; 2],
 ) -> StoryEccentricityEvaluation {
+    let mut cases = None;
+    let settings = &model.stress_cfg.irregularity;
     let design = match story_rigidity_for_eccentricity(response, model, story, ordinary) {
         Err(reason) => Err(reason),
+        Ok(EccentricityMethod::RigidFloor(_))
+            if settings.ordinary_eccentricity
+                || settings.walls.iter().any(|w| w.story == story) =>
+        {
+            Err("通常解析または雑壁加算は方向別剛性が分離できる直交架構に限ります".into())
+        }
         Ok(EccentricityMethod::RigidFloor(rigidity)) => {
             if let Some(reason) = coupling_reason(story, rigidity) {
                 let design = Err(format!("Re: {reason}。設計用偏心率は別途照査してください"));
                 let reference = evaluation_master(&with_wall_elements(model), story)
                     .and_then(|_| reference_eccentricity(rigidity, load_resultant_xy_mm))
                     .ok();
-                return StoryEccentricityEvaluation { design, reference };
+                return StoryEccentricityEvaluation {
+                    design,
+                    reference,
+                    cases,
+                };
             }
             independent_rigid_floor_eccentricity(model, story, rigidity, load_resultant_xy_mm)
         }
@@ -60,11 +75,17 @@ pub fn evaluate_story_eccentricity(
             load_resultant_xy_mm,
             matches!(method, EccentricityMethod::OrthogonalFrame),
         )
+        .map(|pair| {
+            let value = pair.added.eccentricity.clone();
+            cases = Some(pair);
+            value
+        })
         .map_err(|reason| format!("階{}: {reason}", story.0)),
     };
     StoryEccentricityEvaluation {
         design,
         reference: None,
+        cases,
     }
 }
 
@@ -138,16 +159,110 @@ fn parallel_story<'a>(
     Ok((drift, forces))
 }
 
+pub(super) fn ordinary_drifts(
+    model: &Model,
+    story: StoryId,
+    result: &StaticOnce,
+    axis: usize,
+) -> Result<std::collections::BTreeMap<ElemId, f64>, String> {
+    let cols = super::story_columns::analysis_story_columns(model, story)?;
+    if cols.is_empty() {
+        return Err("柱平均に必要な柱がありません".into());
+    }
+    let mut drifts = std::collections::BTreeMap::new();
+    for c in cols {
+        let id = *c.segments.last().ok_or("柱脚がありません")?;
+        drifts.insert(id, column_drift_mm(&c, result, axis)?);
+    }
+    Ok(drifts)
+}
+
+struct OrdinaryDrift {
+    columns: std::collections::BTreeMap<ElemId, f64>,
+    mean_mm: f64,
+}
+
+impl OrdinaryDrift {
+    fn new(
+        model: &Model,
+        story: StoryId,
+        result: &StaticOnce,
+        axis: usize,
+    ) -> Result<Self, String> {
+        let columns = ordinary_drifts(model, story, result, axis)?;
+        let mean_mm = columns.values().sum::<f64>() / columns.len() as f64;
+        Ok(Self { columns, mean_mm })
+    }
+    fn drift(
+        &self,
+        model: &Model,
+        e: &ElementData,
+        result: &StaticOnce,
+        axis: usize,
+    ) -> Result<f64, String> {
+        let delta = if let Some(&value) = self.columns.get(&e.id) {
+            value
+        } else if e.kind == ElementKind::Wall {
+            let g = wall_element_geometry(e, model).ok_or("壁形状が不明です")?;
+            let mut delta = 0.;
+            for (a, b) in g.top.into_iter().zip(g.bottom) {
+                delta += (result.disp.get(a.index()).ok_or("壁頭変位なし")?[axis]
+                    - result.disp.get(b.index()).ok_or("壁脚変位なし")?[axis])
+                    * 0.5;
+            }
+            delta
+        } else {
+            return Err(format!(
+                "部材{}の通常解析の層間変位を特定できません",
+                e.id.0
+            ));
+        };
+        check_cancellation(delta, delta - self.mean_mm)
+            .map_err(|reason| format!("部材{}: {reason}。並進解析を使用してください", e.id.0))?;
+        if delta == 0. || !delta.is_finite() {
+            return Err(format!(
+                "部材{}の層間変位が0または非有限です。並進解析を使用してください",
+                e.id.0
+            ));
+        }
+        Ok(delta)
+    }
+}
+
+fn ordinary_forces(result: &StaticOnce, story: StoryId) -> Result<&LayerElementForces, String> {
+    result
+        .seismic_forces
+        .as_ref()
+        .and_then(|f| f.story_cuts.iter().find(|row| row.0 == story))
+        .ok_or("通常解析の層切断力がありません")?
+        .1
+        .as_deref()
+        .map_err(Clone::clone)
+}
+
 fn orthogonal_eccentricity(
     model: &Model,
     story: StoryId,
     ordinary: [&StaticOnce; 2],
     load_resultant_xy_mm: [f64; 2],
     orthogonal_frame: bool,
-) -> Result<Eccentricity, String> {
+) -> Result<RigidityCases, String> {
     let layer = story_layer(model, story).ok_or("対象層がありません")?;
-    let (drift_x, forces_x) = parallel_story(ordinary[0], story, "EX")?;
-    let (drift_y, forces_y) = parallel_story(ordinary[1], story, "EY")?;
+    let normal = model.stress_cfg.irregularity.ordinary_eccentricity;
+    let response = |axis: usize| -> Result<_, String> {
+        let (drift, forces) = parallel_story(ordinary[axis], story, ["EX", "EY"][axis])?;
+        if normal {
+            Ok((
+                drift,
+                ordinary_forces(ordinary[axis], story)?,
+                Some(OrdinaryDrift::new(model, story, ordinary[axis], axis)?),
+            ))
+        } else {
+            Ok((drift, forces, None))
+        }
+    };
+    let (drift_x, forces_x, x) = response(0)?;
+    let (drift_y, forces_y, y) = response(1)?;
     let [force_tol_x, force_tol_y] = [forces_x, forces_y].map(|forces| {
         ROUND_OFF
             * forces
@@ -191,17 +306,23 @@ fn orthogonal_eccentricity(
                 id.0, force_x[1], force_y[0]
             ));
         }
-        let [dx, dy] = [
-            (force_x[0], force_tol_x, drift_x),
-            (force_y[1], force_tol_y, drift_y),
-        ]
-        .map(|(force, tol, drift)| {
+        let stiffness = |axis: usize,
+                         force: f64,
+                         tol: f64,
+                         parallel: f64,
+                         local: &Option<OrdinaryDrift>|
+         -> Result<f64, String> {
             if force.abs() <= tol {
-                0.0
-            } else {
-                force / drift
+                return Ok(0.);
             }
-        });
+            let drift = match local {
+                None => parallel,
+                Some(values) => values.drift(&model, element, ordinary[axis], axis)?,
+            };
+            Ok(force / drift)
+        };
+        let dx = stiffness(0, force_x[0], force_tol_x, drift_x, &x)?;
+        let dy = stiffness(1, force_y[1], force_tol_y, drift_y, &y)?;
         if [dx, dy]
             .iter()
             .any(|value| !value.is_finite() || *value < 0.0)
@@ -212,13 +333,12 @@ fn orthogonal_eccentricity(
             continue;
         }
         let pos = resisting_element_position(&model, element, layer.bottom_sl_mm)?;
-        stiffnesses.push(ColumnStiffness { pos, dx, dy });
+        stiffnesses.push((id, ColumnStiffness { pos, dx, dy }));
     }
     if !forces_y_by_element.is_empty() {
         return Err("EX・EYの層切断面の部材記録が一致しません".into());
     }
-    let center = center_of_rigidity(&stiffnesses)?;
-    eccentricity(&stiffnesses, load_resultant_xy_mm, center)
+    additional_walls::evaluate(&model, story, load_resultant_xy_mm, &stiffnesses)
 }
 
 fn resisting_element_position(
@@ -278,6 +398,26 @@ fn resisting_element_position(
 mod tests {
     use super::resisting_element_position;
     use crate::secondary::eccentricity::test_support::build_symmetric_frame;
+
+    #[test]
+    fn ordinary_analysis_rejects_torsional_cancellation() {
+        use sepika_solver::statics::linear::StaticOnce;
+        let (m, story) = build_symmetric_frame(None);
+        let mut result = StaticOnce::zero_for_model(&m);
+        for (i, u) in result.disp[4..8].iter_mut().enumerate() {
+            u[0] = if i < 2 { 0.01 } else { 1.99 };
+        }
+        let values = super::OrdinaryDrift::new(&m, story, &result, 0).unwrap();
+        let first = super::super::story_columns::story_columns(&m, story)
+            .into_iter()
+            .find(|c| c.top.0 == 4)
+            .unwrap();
+        let e = m.element(first.top_elem).unwrap();
+        assert!(values
+            .drift(&m, e, &result, 0)
+            .unwrap_err()
+            .contains("相殺"));
+    }
 
     #[test]
     fn orthogonal_frame_uses_only_the_loaded_component_of_each_cut() {

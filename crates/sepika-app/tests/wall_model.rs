@@ -1059,7 +1059,7 @@ fn test_region_gen_wall_finds_all_four_faces() {
 }
 
 #[test]
-fn wall_bay_uses_rigid_floor_rigidity_when_column_drift_partly_cancels() {
+fn wall_bay_separates_rigid_floor_response_and_parallel_re_when_drift_partly_cancels() {
     use sepika_app::summary::seismic_story_metrics;
     use sepika_design_jp::secondary::eccentricity_analysis::column_horizontal_stiffnesses;
     use sepika_element::factory::build_behavior;
@@ -1182,11 +1182,11 @@ fn wall_bay_uses_rigid_floor_rigidity_when_column_drift_partly_cancels() {
         [force_n, 0.0, 0.0, 0.0, 0.0, -force_n * (cor[1] - origin_y)],
     )])
     .disp[master.index()];
-    let [vx, vy, _, _, _, ry] = solve(vec![NodalLoad::manual(
+    let parallel_y = solve(vec![NodalLoad::manual(
         master,
         [0.0, force_n, 0.0, 0.0, 0.0, force_n * (cor[0] - origin_x)],
-    )])
-    .disp[master.index()];
+    )]);
+    let [vx, vy, _, _, _, ry] = parallel_y.disp[master.index()];
     assert!(uy.abs() < 1e-9 && vx.abs() < 1e-9);
     assert!(rx.abs() < 1e-12 && ry.abs() < 1e-12);
     let [kx, kxy, ky] = rigidity.translational_stiffness_n_per_mm;
@@ -1203,16 +1203,34 @@ fn wall_bay_uses_rigid_floor_rigidity_when_column_drift_partly_cancels() {
             load.values[0] * y_mm
         })
         .sum::<f64>();
-    let expected_re = (moment_nmm / total_n - cor[1]).abs() * (force_n / ux / kr).sqrt();
+    // 純ねじり応答のKRとは別に、回転を打ち消した荷重で2構面のせん断力を直接求める。
+    let column_sum =
+        |result: &sepika_solver::statics::linear::StaticOnce, axis: usize, ids: &[u32]| {
+            result
+                .column_end_horizontal_forces
+                .iter()
+                .filter(|(id, _)| ids.contains(&id.0))
+                .map(|(_, f)| f.as_ref().unwrap()[1][axis])
+                .sum::<f64>()
+        };
+    let far_share = column_sum(&balanced, 0, &[2, 3]) / total_n;
+    let frame_y = 3000. * far_share;
+    // Y方向は左右対称で壁芯の腕は0。X方向の2構面は壁側と反対側。
+    let frame_kr = kx * frame_y * (3000. - frame_y)
+        + column_sum(&parallel_y, 1, &[0, 1, 2, 3]) / vy * 2000_f64.powi(2);
+    let expected_re = (moment_nmm / total_n - frame_y).abs() * (kx / frame_kr).sqrt();
     let metric = seismic_story_metrics(&app).remove(0);
     let re = metric.re.as_ref().copied().unwrap();
     assert!(
         (re - expected_re).abs() < 1e-10,
         "Re={re}, expected={expected_re}"
     );
+    let cases = metric.rigidity_cases.as_ref().unwrap();
+    assert!((cases.bare.center_mm[1] - frame_y).abs() < 1e-6);
+    assert!((cases.bare.eccentricity.kr / frame_kr - 1.).abs() < 1e-9);
     assert_eq!(metric.re_ok, Some(false));
     assert_eq!(metric.fes(), Ok(1.5));
-    println!("剛心={cor:?}, KR={kr}, Kxx={kx}, Kxy={kxy}, Kyy={ky}, X偏心率={re}");
+    println!("剛床応答の剛心={cor:?}, KR={kr}, Kxx={kx}, Kxy={kxy}, Kyy={ky}, X偏心率={re}");
     let reason = app.compute_holding_capacity().err().unwrap();
     assert!(
         reason.contains("Ds判定保留") && reason.contains("RC壁版 ID 0"),
@@ -1778,4 +1796,38 @@ fn rc柱梁の剛性方式を編集すると再計算が必要になり取消と
     assert!(csv.contains("RC柱の軸剛性,袖壁を除く"));
     assert!(csv.contains("雑壁の曲げ,原断面と同じせいの等面積矩形"));
     assert!(csv.contains("せん断有効断面積,原断面のみ（κ＝1.5）"));
+}
+
+#[test]
+fn 雑壁の別途加算条件を編集すると既存結果を無効にして取り消せる() {
+    use sepika_core::model::{AdditionalWall, IrregularitySettings, WallStiffnessBasis};
+    let mut app = unperforated_wall_bay_app();
+    app.run_preparation();
+    app.core.scoped.staleness.mark_fresh();
+    let settings = IrregularitySettings {
+        ordinary_eccentricity: true,
+        mean_column_drift: true,
+        walls: vec![AdditionalWall {
+            story: app.core.model.layers()[0].top,
+            start_mm: [0., 500.],
+            end_mm: [500., 500.],
+            thickness_mm: 120.,
+            stiffness: WallStiffnessBasis::UnitArea { n_per_mm3: 0.1 },
+        }],
+        ..Default::default()
+    };
+    assert!(
+        app.apply_model_edit(Box::new(sepika_app::edit::SetIrregularity(
+            settings.clone()
+        )))
+    );
+    assert!(app.core.scoped.staleness.preparation_stale);
+    assert!(app.core.scoped.staleness.results_stale);
+    app.undo_action();
+    assert_eq!(
+        app.core.model.stress_cfg.irregularity,
+        IrregularitySettings::default()
+    );
+    app.redo_action();
+    assert_eq!(app.core.model.stress_cfg.irregularity, settings);
 }

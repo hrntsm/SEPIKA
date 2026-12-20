@@ -185,6 +185,46 @@ fn story_metrics_section(ui: &mut egui::Ui, app: &mut App) {
                 });
             },
         );
+        let rows: Vec<_> = metrics
+            .iter()
+            .flat_map(|m| {
+                crate::summary::irregularity_rows(m, cfg.seismic_dir)
+                    .into_iter()
+                    .map(|row| (&m.name, row))
+            })
+            .collect();
+        if !rows.is_empty() {
+            ui.collapsing("剛心と別途加算する雑壁の比較", |ui| {
+                crate::table_util::standard_table(
+                    ui,
+                    "story_rigidity_cases",
+                    &[
+                        Col::label("階"),
+                        Col::label("別途加算"),
+                        Col::num("重心X[mm]"),
+                        Col::num("重心Y[mm]"),
+                        Col::num("剛心X[mm]"),
+                        Col::num("剛心Y[mm]"),
+                        Col::num("水平剛性[kN/mm]"),
+                        Col::num("弾力半径[mm]"),
+                        Col::num("Re"),
+                        Col::num("Rs"),
+                    ],
+                    rows.len(),
+                    |row| {
+                        let (name, values) = &rows[row.index()];
+                        row.col(|ui| {
+                            ui.label(name.as_str());
+                        });
+                        for v in values {
+                            row.col(|ui| {
+                                ui.label(v);
+                            });
+                        }
+                    },
+                );
+            });
+        }
         for metric in metrics.iter().filter(|metric| metric.above_ground) {
             if let Err(reason) = &metric.fes() {
                 ui.colored_label(
