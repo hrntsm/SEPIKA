@@ -1563,7 +1563,7 @@ fn 斜めの梁断面で材端フェースを特定できない場合は未算�
 }
 
 #[test]
-fn 接続大梁ごとの材端フェースが異なる場合は柱脚を検定しない() {
+fn 接続大梁の段差は柱脚の両面を検定する() {
     for unequal in [false, true] {
         let mut model = model(false, false);
         model.load_cases[0].member.extend([
@@ -1584,19 +1584,16 @@ fn 接続大梁ごとの材端フェースが異なる場合は柱脚を検定�
         let solved = analyze(&mut model);
         assert_eq!(model.elements[0].rigid_zone.face_i, Some(300.0));
         let rows = check(&model, &solved);
-        assert_eq!(rows.len(), 3);
-        let (_, outcome) = &rows[0];
-        {
-            if unequal {
-                assert!(
-                    matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("接続大梁によって材端フェースの位置が異なります"))
-                );
-            } else {
-                let component = shear(outcome);
-                assert_close(component.ratio, 14_700.0 / 138_097.8, 1e-7);
-                println!("{}", component.detail);
-            }
+        assert_eq!(rows.len(), if unequal { 4 } else { 3 });
+        if unequal {
+            assert!(rows[0].0 < rows[1].0);
+            assert!(shear(&rows[0].1).ratio.is_finite());
         }
+        assert_close(
+            shear(&rows[usize::from(unequal)].1).ratio,
+            14_700.0 / 138_097.8,
+            1e-7,
+        );
     }
 }
 
@@ -1616,8 +1613,8 @@ fn 大梁面が丸めで同じmm表示になる場合も共通面とみなさな
             model.elements.push(girder);
             translate_z(&mut model, translate_z_mm);
             let solved = analyze(&mut model);
-            let direction = if beam_offset_mm == 0.0 {
-                Ok(300.0)
+            let direction = if beam_offset_mm == 0.0 || beam_offset_mm == 25.0 {
+                Ok(300.0 + beam_offset_mm)
             } else {
                 Err("接続大梁によって材端フェースの位置が異なります")
             };

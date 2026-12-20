@@ -8,6 +8,8 @@ use sepika_element::frame::beam::MemberForces;
 
 #[path = "fixtures/rc_column_axial_boundary_model.rs"]
 mod input;
+#[path = "fixtures/rc_column_strength.rs"]
+mod rc_column_strength;
 #[path = "fixtures/rc_column_axial_boundary_reference.rs"]
 mod reference;
 use input::column_model;
@@ -74,7 +76,7 @@ fn common_product_entry_retains_only_known_shear_ng_at_the_unchecked_position() 
                     },
                 )]
             });
-            let report = run_member_design_checks_from_saved_response(
+            let mut report = run_member_design_checks_from_saved_response(
                 &model,
                 &forces,
                 &[],
@@ -87,6 +89,7 @@ fn common_product_entry_retains_only_known_shear_ng_at_the_unchecked_position() 
                 },
             )
             .unwrap();
+            rc_column_strength::strength_rows(&mut report.member_checks);
             let mut ng = Vec::new();
             let mut skipped = Vec::new();
             for (id, pos, outcome) in report.member_checks {
@@ -213,7 +216,7 @@ fn common_product_entry_uses_required_force_components_for_qd1_and_minimum() {
                     .collect(),
                 },
             )];
-            let report = run_member_design_checks_from_saved_response(
+            let mut report = run_member_design_checks_from_saved_response(
                 &model,
                 &response,
                 &[],
@@ -225,6 +228,7 @@ fn common_product_entry_uses_required_force_components_for_qd1_and_minimum() {
                 },
             )
             .unwrap();
+            rc_column_strength::strength_rows(&mut report.member_checks);
             let middle: Vec<_> = report
                 .member_checks
                 .iter()
@@ -290,7 +294,7 @@ fn common_product_entry_rejects_nonzero_bending_at_zero_capacity() {
                             .collect(),
                     },
                 )];
-                let report = run_member_design_checks_from_saved_response(
+                let mut report = run_member_design_checks_from_saved_response(
                     &supported_model,
                     &forces,
                     &[],
@@ -301,6 +305,7 @@ fn common_product_entry_rejects_nonzero_bending_at_zero_capacity() {
                     },
                 )
                 .unwrap();
+                rc_column_strength::strength_rows(&mut report.member_checks);
                 assert_eq!(report.member_checks.len(), 3);
                 for (_, _, outcome) in report.member_checks {
                     let CheckOutcome::Checked(result) = outcome else {
@@ -340,7 +345,7 @@ fn common_product_entry_rejects_nonzero_bending_at_zero_capacity() {
                 assert!((f[5].abs() - 2_000_000.0).abs() < 1e-8);
             }
         }
-        let report = run_member_design_checks_from_saved_response(
+        let mut report = run_member_design_checks_from_saved_response(
             &model,
             &solved.member_forces,
             &solved.panel_moments,
@@ -351,6 +356,7 @@ fn common_product_entry_rejects_nonzero_bending_at_zero_capacity() {
             },
         )
         .unwrap();
+        rc_column_strength::strength_rows(&mut report.member_checks);
         assert_eq!(report.member_checks.len(), 4);
         for (_, _, outcome) in report.member_checks {
             match outcome {
@@ -396,7 +402,7 @@ fn common_product_entry_checks_tension_against_all_main_bars_for_both_load_terms
                                 .collect(),
                         },
                     )];
-                    let report = run_member_design_checks_from_saved_response(
+                    let mut report = run_member_design_checks_from_saved_response(
                         &model,
                         &forces,
                         &[],
@@ -407,6 +413,7 @@ fn common_product_entry_checks_tension_against_all_main_bars_for_both_load_terms
                         },
                     )
                     .unwrap();
+                    rc_column_strength::strength_rows(&mut report.member_checks);
                     assert_eq!(report.member_checks.len(), 3);
                     for (_, _, outcome) in report.member_checks {
                         let CheckOutcome::Checked(result) = outcome else {
@@ -459,7 +466,7 @@ fn common_product_entry_checks_tension_against_all_main_bars_for_both_load_terms
                         .collect(),
                 },
             )];
-            let report = run_member_design_checks_from_saved_response(
+            let mut report = run_member_design_checks_from_saved_response(
                 &model,
                 &forces,
                 &[],
@@ -470,6 +477,8 @@ fn common_product_entry_checks_tension_against_all_main_bars_for_both_load_terms
                 },
             )
             .unwrap();
+            rc_column_strength::strength_rows(&mut report.member_checks);
+            assert_eq!(report.member_checks.len(), 3);
             for (_, _, outcome) in report.member_checks {
                 let CheckOutcome::Checked(result) = outcome else {
                     panic!("{outcome:?}")

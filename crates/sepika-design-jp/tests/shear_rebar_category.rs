@@ -2,6 +2,8 @@
 mod rc_beam;
 #[path = "fixtures/rc_column_axial_boundary_model.rs"]
 mod rc_column;
+#[path = "fixtures/rc_column_strength.rs"]
+mod rc_column_strength;
 #[path = "fixtures/rc_standard_beam_model.rs"]
 mod rc_standard_beam;
 #[path = "fixtures/rc_transversely_supported_column_model.rs"]
@@ -65,7 +67,7 @@ fn allowable(
     } else {
         run_member_design_checks_from_saved_response
     };
-    let results = run(
+    let mut results = run(
         model,
         &[(
             ElemId(0),
@@ -77,6 +79,12 @@ fn allowable(
         opts,
     )
     .unwrap();
+    if !matches!(
+        model.sections[0].shape,
+        Some(SectionShape::RcBeamRect { .. })
+    ) {
+        rc_column_strength::strength_rows(&mut results.member_checks);
+    }
     let mut components = Vec::new();
     let mut diagnostics = Vec::new();
     for (_, _, result) in results

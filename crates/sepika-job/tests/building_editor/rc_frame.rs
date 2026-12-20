@@ -128,6 +128,7 @@ fn rc例題の全長換算と方向別割増で端部応力と検定比を照合
                 long_member_forces: Some(&gravity.member_forces),
                 gravity_load_terms: Some(&[(dl, 1.), (ll, 1.)]),
                 rc_beam_qd1_gravity_faces: &gravity.girder_column_face_forces,
+                rc_wall_shares: &x.wall_shares,
                 rc_column_gravity_face_forces: &gravity.rc_column_face_forces,
                 load: MemberLoadSource::Saved(&[(dl, 1.), (ll, 1.), (ex, sign)]),
                 rc_beam_qd1_face_forces: &y.girder_column_face_forces,
@@ -194,7 +195,7 @@ fn rc例題の全長換算と方向別割増で端部応力と検定比を照合
             }
             if axis == 1 && sign == 1. {
                 let d3 = member_at(&m, 24, 37).id;
-                assert!(report.member_checks.iter().any(|(id,_,outcome)|*id==d3 && matches!(outcome,CheckOutcome::Checked(r) if r.components.iter().any(|c|c.kind==CheckKind::Shear && c.detail.contains("n=3.1667") && (c.ratio-0.4515).abs()<0.001))));
+                assert!(report.member_checks.iter().any(|(id,_,outcome)|*id==d3 && matches!(outcome,CheckOutcome::Checked(r) if r.components.iter().any(|c|c.kind==CheckKind::Shear && c.detail.contains("n=3.1667") && (c.ratio-0.4549).abs()<0.001))));
             }
         }
     }
@@ -1378,6 +1379,7 @@ fn rc例題の床と小梁を含む準備計算から大梁の長短期許容値
                     long_member_forces: (!long).then_some(&gravity.member_forces),
                     gravity_load_terms: Some(&factors[..2]),
                     rc_beam_qd1_gravity_faces: &gravity.girder_column_face_forces,
+                    rc_wall_shares: &x.wall_shares,
                     rc_column_gravity_face_forces: &gravity.rc_column_face_forces,
                     load: MemberLoadSource::Saved(if long { &factors[..2] } else { &factors }),
                     rc_beam_qd1_face_forces: &y.girder_column_face_forces,
@@ -1554,6 +1556,7 @@ fn rc例題の二階壁付き梁と直交袖壁付き柱を実際の検定位置
             long_member_forces: Some(&gravity.member_forces),
             gravity_load_terms: Some(&factors[..2]),
             rc_beam_qd1_gravity_faces: &gravity.girder_column_face_forces,
+            rc_wall_shares: &x.wall_shares,
             rc_column_gravity_face_forces: &gravity.rc_column_face_forces,
             rc_beam_qd1_face_forces: &y.girder_column_face_forces,
             rc_column_face_forces: &y.rc_column_face_forces,
@@ -1605,29 +1608,152 @@ fn rc例題の二階壁付き梁と直交袖壁付き柱を実際の検定位置
     near(parts(&a, 21, 24, CheckKind::Shear)[2].1, 0.98582);
     let c3 = parts(&a, 8, 21, CheckKind::AxialBending);
     assert_eq!(c3.len(), 4);
-    near(c3[3].1, 1.25101);
+    near(c3[3].1, 1.26792);
     let SectionComparison::RcBiaxial { wall_ratio, .. } = c3[3].2 else {
         panic!()
     };
-    near(wall_ratio, 1.25101);
+    near(wall_ratio, 1.26792);
     let d3 = parts(&a, 11, 24, CheckKind::AxialBending);
     assert_eq!(d3.len(), 4);
-    near(d3[2].1, 0.35126);
-    near(d3[3].1, 0.37975);
+    near(d3[2].1, 0.35259);
+    near(d3[3].1, 0.38130);
     let reverse = check(-1., true, QdMethod::Min, true);
     near(
         parts(&reverse, 11, 24, CheckKind::AxialBending)[3].1,
-        0.95832,
+        0.97062,
     );
     near(parts(&reverse, 21, 24, CheckKind::Bending)[2].1, 0.53904);
     for (method, b, c, d) in [
-        (QdMethod::Qd1, 0.70350, 2.16971, 1.96387),
-        (QdMethod::Qd2, 0.44400, 0.38073, 0.30149),
-        (QdMethod::Min, 0.44400, 0.38073, 0.30149),
+        (QdMethod::Qd1, 0.70350, 2.18406, 1.97640),
+        (QdMethod::Qd2, 0.44400, 0.38319, 0.30344),
+        (QdMethod::Min, 0.44400, 0.38319, 0.30344),
     ] {
         let report = check(1., false, method, true);
         near(parts(&report, 21, 24, CheckKind::Shear)[2].1, b);
         near(parts(&report, 8, 21, CheckKind::Shear)[0].1, c);
         near(parts(&report, 11, 24, CheckKind::Shear)[0].1, d);
+    }
+}
+
+#[test]
+fn rc例題の二十四柱で長短期の段差両面と最低地震力と付着を照合する() {
+    use sepika_design_jp::{
+        design_load::MemberLoadSource, run_member_design_checks_from_saved_response,
+        MemberDesignCheckOptions, QdMethod, RcColumnChecks, RcShearAmplification,
+        SectionComparison,
+    };
+    use sepika_solver::statics::linear::superpose_static;
+    let m = prepared_rc_check_model();
+    let [dl, ll, ex, ey] = [DL_CASE_NAME, LL_FRAME_CASE_NAME, EX_CASE_NAME, EY_CASE_NAME]
+        .map(|name| m.load_cases.iter().find(|c| c.name == name).unwrap().id);
+    let [g, p, x, y] = [dl, ll, ex, ey].map(|id| linear_static_once(&m, id).unwrap());
+    let gravity = superpose_static(&[(&g, 1.), (&p, 1.)]).unwrap();
+    for (id, action, sign, proportional, snow) in [
+        (ex, &x, 0., false, false),
+        (ex, &x, 1., false, false),
+        (ex, &x, -1., true, false),
+        (ey, &y, 1., true, false),
+        (ey, &y, -1., false, false),
+        (ex, &x, 1., false, true),
+    ] {
+        let response = superpose_static(&[(&g, 1.), (&p, 1.), (action, sign)]).unwrap();
+        let terms = [(dl, 1.), (ll, 1.), (id, sign)];
+        let long = sign == 0.;
+        let opts = MemberDesignCheckOptions {
+            term: if long {
+                LoadTerm::Long
+            } else {
+                LoadTerm::Short
+            },
+            load: MemberLoadSource::Saved(if long { &terms[..2] } else { &terms }),
+            rc_column_checks: RcColumnChecks {
+                proportional,
+                uniaxial_sum: true,
+            },
+            heavy_snow_zone: snow,
+            rc_wall_shares: &action.wall_shares,
+            rc_shear_amplification: [
+                Default::default(),
+                RcShearAmplification {
+                    route_two: false,
+                    factor: Some(2.),
+                },
+            ],
+            rc_damage_control: false,
+            qd_method: QdMethod::Qd2,
+            gravity_load_terms: Some(&terms[..2]),
+            long_member_forces: (!long).then_some(&gravity.member_forces),
+            rc_column_gravity_face_forces: &gravity.rc_column_face_forces,
+            rc_column_face_forces: &response.rc_column_face_forces,
+            rc_beam_qd1_gravity_faces: &gravity.girder_column_face_forces,
+            rc_beam_qd1_face_forces: &response.girder_column_face_forces,
+            ..Default::default()
+        };
+        let report =
+            run_member_design_checks_from_saved_response(&m, &response.member_forces, &[], &opts)
+                .unwrap();
+        for (i, ..) in COLUMN_CHECKS {
+            let column = member_at(&m, i, i + 13).id;
+            let rows = report.member_checks.iter().filter(|r| r.0 == column);
+            if snow {
+                if i == 1 {
+                    assert!(rows.clone().any(|r|matches!(&r.2,CheckOutcome::Skipped{reason} if reason.contains("多雪区域"))));
+                }
+                continue;
+            }
+            let mut checked = 0;
+            for (_, xi, check) in rows {
+                let CheckOutcome::Checked(r) = check else {
+                    panic!("柱{i} {xi} {check:?}")
+                };
+                let extra = !long && id == ex && [1, 4, 14].contains(&i);
+                let count = 1 + usize::from(extra);
+                assert_eq!(
+                    r.components
+                        .iter()
+                        .filter(|c| c.kind == CheckKind::AxialBending
+                            && c.detail.contains("曲げ比の和 "))
+                        .count(),
+                    count,
+                    "柱{i} {xi}"
+                );
+                assert_eq!(
+                    r.components
+                        .iter()
+                        .filter(|c| c.kind == CheckKind::FlexuralBond)
+                        .count(),
+                    2 * count
+                );
+                assert_eq!(
+                    r.components
+                        .iter()
+                        .filter(|c| c.kind == CheckKind::Shear && c.detail.contains("最低地震力"))
+                        .count(),
+                    count - 1
+                );
+                for c in &r.components {
+                    let section = c.section.as_ref().unwrap();
+                    match section.comparison {
+                        SectionComparison::RcShear { demand_n, .. }
+                            if extra
+                                && proportional
+                                && c.detail.contains("最低地震力")
+                                && i == 1 =>
+                        {
+                            assert!((demand_n[0].unwrap() / 1000. - 45.).abs() < 1.);
+                        }
+                        SectionComparison::RcBiaxial { wall_ratio, .. }
+                            if id == ey && i == 10 && *xi < 0.2 && sign < 0. =>
+                        {
+                            assert!(wall_ratio > 1.2 && c.ratio >= wall_ratio);
+                            assert!(c.detail.contains("曲げ比の和 0.64"));
+                        }
+                        _ => {}
+                    }
+                }
+                checked += 1;
+            }
+            assert_eq!(checked, 4, "柱{i}");
+        }
     }
 }

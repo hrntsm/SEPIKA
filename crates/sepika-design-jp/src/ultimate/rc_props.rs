@@ -185,9 +185,7 @@ fn rc_column_circle_props(d: f64, rebar: &RcCircleColumnRebar) -> Option<RcBarPr
     let cover = rebar.cover;
     let shear_dia = rebar.hoop.dia;
     let main_dia = rebar.main_dia;
-    let dt = cover
-        + shear_dia.designation_or_diameter_mm()
-        + main_dia.designation_or_diameter_mm() / 2.0;
+    let dt = rebar.first_layer_mm();
     let at = rebar.equivalent_tension_area_mm2();
     let n_tension = (f64::from(rebar.count) / 4.0).round() as u32;
     Some(RcBarProps {

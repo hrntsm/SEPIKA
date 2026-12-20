@@ -34,6 +34,7 @@ fn member(is_beam: bool) -> Model {
         }
         SectionShape::RcColumnRect { rebar, .. } => {
             rebar.main_dia = d19;
+            rebar.cover = 37.5;
             rebar.hoop.dia = d10;
         }
         _ => unreachable!(),
@@ -133,9 +134,10 @@ fn six_bars_share_one_splitting_plane_but_use_distinct_lengths() {
                 rebar.stirrup.pitch = 142.66;
             }
             SectionShape::RcColumnRect { b, rebar, .. } => {
-                *b = 452.0;
+                *b = 460.0;
                 rebar.x = vec![6];
                 rebar.main_dia = d25;
+                rebar.cover = 37.;
                 rebar.hoop.legs_x = 3;
                 rebar.hoop.pitch = 142.66;
             }
@@ -227,7 +229,7 @@ fn six_bars_share_one_splitting_plane_but_use_distinct_lengths() {
             ..plane
         };
         let wider = RcUltimateBondConfinement {
-            clear_spacing_mm: 41.0,
+            clear_spacing_mm: 42.0,
             ..plane
         };
         let denser = RcUltimateBondConfinement {

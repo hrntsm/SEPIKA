@@ -390,6 +390,7 @@ pub enum RecordedSettings {
         qd_method: sepika_design_jp::QdMethod,
         rc_shear_amplification: [sepika_design_jp::RcShearAmplification; 2],
         rc_beam_checks: sepika_design_jp::RcBeamChecks,
+        rc_column_checks: sepika_design_jp::RcColumnChecks,
         rc_attached_shear: bool,
         steel_compression_method: sepika_design_jp::SteelCompressionMethod,
         steel_route_two: bool,

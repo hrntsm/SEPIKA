@@ -413,7 +413,14 @@ fn 実材端面の両側を保存し再検定でも最大検定比を表示す�
                 result.components.iter()
             })
             .collect::<Vec<_>>();
-        assert_eq!(parts.len(), 2);
+        assert_eq!(
+            parts
+                .iter()
+                .filter(|p| p.kind == CheckKind::FlexuralBond)
+                .count(),
+            2
+        );
+        assert_eq!(parts.len(), 4);
         let axial = parts
             .iter()
             .find(|part| part.kind == CheckKind::AxialBending)
@@ -563,9 +570,8 @@ fn rc_column_long_term_shear_keeps_independent_failure_with_invalid_saved_axial_
             && !reason.contains("αの断面力参照") && !reason.contains("生成入力が未確認")
     )));
     assert!(middle().any(|position| matches!(&position.outcome,
-        CheckOutcome::Checked(result) if !result.ok() && result.components.len() == 1
-            && result.components[0].kind == CheckKind::Shear
-            && result.components[0].ratio > 1.0
+        CheckOutcome::Checked(result) if !result.ok() && result.components.iter().any(|c|c.kind==CheckKind::Shear && c.ratio>1.0)
+            && result.components.iter().all(|c|matches!(c.kind,CheckKind::Shear|CheckKind::FlexuralBond))
     )));
 }
 
@@ -761,9 +767,10 @@ fn rc_column_boundary_gui_saves_biaxial_stress_and_shear_ng() {
                     CheckOutcome::Skipped { .. } => None,
                 })
                 .unwrap();
-            let [axial, shear] = checked.components.as_slice() else {
+            let [axial, shear, rest @ ..] = checked.components.as_slice() else {
                 panic!("{checked:?}")
             };
+            assert_eq!(rest.len(), if circle { 0 } else { 2 });
             assert_eq!(axial.kind, CheckKind::AxialBending);
             assert!(axial.ratio > 1.0 && axial.detail.contains("圧縮縁コンクリート"));
             assert_eq!(shear.kind, CheckKind::Shear);

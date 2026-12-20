@@ -788,7 +788,26 @@ pub(super) fn column_check(
     let finish_section = |basis,
                           mut detail: String,
                           mut components: Vec<CheckComponent>,
-                          boundary_shear_only: bool| {
+                          boundary_shear_only: bool,
+                          incomplete: &mut Option<String>| {
+        if ordinary && super::bond::column_bond_scope(shape, mat).is_ok() {
+            for axis in 0..2 {
+                match super::bond::column_flexural(
+                    forces,
+                    ctx,
+                    shape,
+                    fc_raw,
+                    main_rebar_valid,
+                    axis,
+                ) {
+                    Ok(component) => components.push(component),
+                    Err(reason) => {
+                        *incomplete = combine_incomplete_reasons(incomplete.take(), Some(&reason))
+                    }
+                }
+            }
+        }
+
         if (!boundary_shear_only || force_issue) && checks_provisions_here {
             let prov = crate::rc::column_member_provisions(shape, mat, ctx)
                 .expect("柱の断面諸元と配筋は確認済み");
@@ -912,7 +931,7 @@ pub(super) fn column_check(
             });
         }
 
-        return finish_section(basis, detail, components, boundary_shear_only);
+        return finish_section(basis, detail, components, boundary_shear_only, incomplete);
     }
 
     if let SectionShape::RcColumnRect { b, d, .. } = shape {
@@ -1035,7 +1054,13 @@ pub(super) fn column_check(
             });
         }
 
-        return finish_section(basis, reference_detail, components, boundary_shear_only);
+        return finish_section(
+            basis,
+            reference_detail,
+            components,
+            boundary_shear_only,
+            incomplete,
+        );
     }
 
     unreachable!()

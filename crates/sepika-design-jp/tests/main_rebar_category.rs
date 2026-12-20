@@ -2,6 +2,8 @@
 mod rc_beam;
 #[path = "fixtures/rc_column_axial_boundary_model.rs"]
 mod rc_column;
+#[path = "fixtures/rc_column_strength.rs"]
+mod rc_column_strength;
 #[path = "fixtures/rc_standard_beam_model.rs"]
 mod rc_standard_beam;
 #[path = "fixtures/rc_transversely_supported_column_model.rs"]
@@ -69,7 +71,7 @@ fn allowable_checks_with_demand(
     demand: [f64; 6],
     options: &MemberDesignCheckOptions<'_>,
 ) -> Vec<(ElemId, f64, CheckOutcome)> {
-    run_member_design_checks(
+    let mut rows = run_member_design_checks(
         model,
         &[(
             ElemId(0),
@@ -81,7 +83,14 @@ fn allowable_checks_with_demand(
         options,
     )
     .unwrap()
-    .member_checks
+    .member_checks;
+    if !matches!(
+        model.sections[0].shape,
+        Some(SectionShape::RcBeamRect { .. })
+    ) {
+        rc_column_strength::strength_rows(&mut rows);
+    }
+    rows
 }
 
 fn components_with_wrong_material(

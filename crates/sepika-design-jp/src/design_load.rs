@@ -255,7 +255,7 @@ impl GravityRequirements {
         });
 
         Self {
-            frame: !damage_control || mixed_beam_positions,
+            frame: !damage_control || mixed_beam_positions || capture_rc_column_faces,
             wall: needs_wall_gravity,
             steel: steel_route_two,
             beam_faces: capture_qd1_faces,

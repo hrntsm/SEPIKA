@@ -4,11 +4,12 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0276](../0276-rc-column-wall-frame.md) | RC柱の段差・最大内法・配筋位置・曲げ付着・最低地震力と参考値 | — |
 | [0237](../0237-rc-column-qd1-girder-pairing.md) | RC柱の短期地震時 QD1。柱頭係数、片端梁降伏の候補・曲げ伝達・床板筋・検討軸と同一加力の組合せ | — |
 | [0231](../0231-rc-column-axial-ultimate-confirmed-total.md) | 増分・確定総応答のRC柱終局検定に軸耐力の照査を含める | — |
 | [0221](../0221-rc-column-ds-shear-lever-arm.md) | RC柱の Ds 部材種別。矩形柱の 7d/8・せん断破壊防止・多段配筋・円形柱 | — |
 | [0215](../0215-rc-column-qd2-signed-load-combination.md) | RC柱のQD2は荷重組合せごとに符号付きで合成する | — |
 | [0213](../0213-rc-column-qd1-gravity-shear-review.md) | RC柱のQD1で大きな常時せん断力は設計者が別途照査する | — |
-| [0207](../0207-manual-wall-frame-column-check.md) | 耐力壁付き架構の柱の追加照査は設計者が行う | — |
+| [0207](../0207-manual-wall-frame-column-check.md) | 標準地震ケースと耐力壁負担割合の集計 | [0276](../0276-rc-column-wall-frame.md) |
 | [0192](../0192-rc-column-qd1-clear-height.md) | RC柱の短期地震時QD1は確認できた内法高さを使う | — |
 | [0153](../0153-rc-column-ductility-advisory.md) | RC柱の短期圧縮靱性推奨は設計者の適用判断と独立した付記で扱う | — |

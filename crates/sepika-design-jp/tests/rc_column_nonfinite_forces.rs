@@ -10,6 +10,8 @@ use sepika_element::frame::beam::MemberForces;
 
 #[path = "fixtures/rc_column_axial_boundary_model.rs"]
 mod input;
+#[path = "fixtures/rc_column_strength.rs"]
+mod rc_column_strength;
 
 fn check_column(
     model: &Model,
@@ -20,14 +22,16 @@ fn check_column(
     for direction in [sepika_core::dof::Dof::Ux, sepika_core::dof::Dof::Uy] {
         model.nodes[1].restraint.set_fixed(direction);
     }
-    run_member_design_checks_from_saved_response(
+    let mut rows = run_member_design_checks_from_saved_response(
         &model,
         &[(ElemId(0), MemberForces { at })],
         &[],
         &options,
     )
     .unwrap()
-    .member_checks
+    .member_checks;
+    rc_column_strength::strength_rows(&mut rows);
+    rows
 }
 
 #[test]
@@ -143,11 +147,12 @@ fn long_term_center_with_axial_point_load_keeps_the_governing_axial_bending_side
                 .unwrap()
                 .confirmed_linear_static(LoadCaseId(0))
                 .unwrap();
-            let report = sepika_design_jp::run_confirmed_static_member_design_checks(
+            let mut report = sepika_design_jp::run_confirmed_static_member_design_checks(
                 &solved,
                 &MemberDesignCheckOptions::default(),
             )
             .unwrap();
+            rc_column_strength::strength_rows(&mut report.member_checks);
             let center: Vec<_> = report
                 .member_checks
                 .iter()
@@ -1023,6 +1028,50 @@ fn damage_control_columns_use_combined_shear_in_each_direction_without_qd_select
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn 曲げ付着は設計用せん断力の参照欠落でも既知の超過を残し適用外を明示する() {
+    for (circle, fc_mpa) in [(false, 24.), (true, 24.), (false, 61.)] {
+        let mut m = input::column_model(circle, 0.);
+        let concrete = m.sections[0].material.unwrap().index();
+        m.materials[concrete].fc = Some(fc_mpa);
+        let gravity = [(
+            ElemId(0),
+            MemberForces {
+                at: vec![(0., [0.; 6])],
+            },
+        )];
+        let report = run_member_design_checks_from_saved_response(
+            &m,
+            &[(
+                ElemId(0),
+                MemberForces {
+                    at: vec![(0.5, [0., 20e6, 0., 0., 0., 0.])],
+                },
+            )],
+            &[],
+            &MemberDesignCheckOptions {
+                term: LoadTerm::Short,
+                qd_method: QdMethod::Qd2,
+                long_member_forces: Some(&gravity),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let rows = &report.member_checks;
+        assert!(rows.iter().any(|(_,_,row)|matches!(row,CheckOutcome::Skipped{reason} if reason.contains("重力参照"))),"{rows:?}");
+        let bond_ng=rows.iter().any(|(_,_,row)|matches!(row,CheckOutcome::Checked(r) if r.components.iter().any(|c|c.kind==CheckKind::FlexuralBond&&c.ratio>1.)));
+        assert_eq!(bond_ng, !circle && fc_mpa <= 60., "{rows:?}");
+        if !bond_ng {
+            let expected = if circle {
+                "円形柱は引張側"
+            } else {
+                "曲げ付着は普通コンクリート"
+            };
+            assert!(rows.iter().any(|(_,_,row)|matches!(row,CheckOutcome::Skipped{reason} if reason.contains(expected))),"{rows:?}");
         }
     }
 }

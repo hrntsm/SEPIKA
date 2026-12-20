@@ -993,6 +993,7 @@ impl App {
                 qd_method,
                 rc_shear_amplification,
                 rc_beam_checks,
+                rc_column_checks,
                 rc_attached_shear,
                 steel_compression_method,
                 steel_route_two,
@@ -1023,6 +1024,14 @@ impl App {
                         "設計用せん断力に対応するα"
                     }
                 ));
+                ui.label(if rc_column_checks.proportional {
+                    "最低地震力は地震時の軸力・曲げ・せん断を同率割増"
+                } else {
+                    "最低地震力は柱中央反曲点・地震時軸力維持"
+                });
+                if rc_column_checks.uniaxial_sum {
+                    ui.label("柱本体の単軸曲げ比の和を参考表示");
+                }
                 ui.label(if *rc_attached_shear {
                     "壁付き断面の許容せん断力　第19条"
                 } else {

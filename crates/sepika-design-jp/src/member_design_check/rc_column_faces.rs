@@ -20,6 +20,16 @@ pub(super) fn support_span(
     elem: &ElementData,
     length_mm: f64,
 ) -> ColumnSupportSpan {
+    if let Some(g) = geometry {
+        if !g.has_positive_span || g.ends.iter().flatten().any(Result::is_err) {
+            return ColumnSupportSpan::Unknown;
+        }
+        if let [Some(Ok(i)), Some(Ok(j))] = &g.ends {
+            return ColumnSupportSpan::Confirmed(
+                g.outer_mm[1].unwrap_or(j.position_mm) - g.outer_mm[0].unwrap_or(i.position_mm),
+            );
+        }
+    }
     let [Some(&i), Some(&j)] = [elem.nodes.first(), elem.nodes.get(1)] else {
         return ColumnSupportSpan::Unknown;
     };
@@ -35,9 +45,6 @@ pub(super) fn support_span(
     let Some(direction) = unit(axis) else {
         return ColumnSupportSpan::Unknown;
     };
-    if geometry.is_some_and(|faces| !faces.has_positive_span) {
-        return ColumnSupportSpan::Unknown;
-    }
     let panel_offsets = [
         elem.rigid_zone.panel_offset_i,
         elem.rigid_zone.panel_offset_j,

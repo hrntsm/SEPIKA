@@ -27,7 +27,7 @@ use sepika_solver::statics::linear::{
 
 fn uniform_column_faces(model: &Model, forces: [f64; 6]) -> [(ElemId, RcColumnFaceEnds); 1] {
     let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(model);
-    let faces = sepika_core::face_distance::rc_column_girder_faces(
+    let faces = sepika_core::face_distance::rc_column_check_faces(
         model,
         &model.elements[COLUMN.index()],
         &adjacency,
@@ -1330,17 +1330,14 @@ fn missing_gravity_holds_qd_and_preserves_independent_bending_failure() {
 }
 
 #[test]
-fn inconsistent_girder_faces_hold_qd1_but_do_not_prevent_the_independent_qd2() {
+fn stepped_girder_faces_use_the_shorter_clear_height_for_qd1() {
     let mut model = yielding_head_model();
     model.elements[fixture::GIRDER.index()]
         .local_axis
         .ref_vector = [0.0, 1.0, 0.0];
     let force = [-100_000.0, 100_000.0, 0.0, 0.0, 0.0, 300e6];
     let qd1 = check(&model, QdMethod::Qd1, Some(-100_000.0), force);
-    assert!(shear_component(&qd1).is_none(), "{qd1:?}");
-    assert!(qd1.iter().any(|row| matches!(row,
-        CheckOutcome::Skipped { reason } if reason.contains("内法高さ") && reason.contains("位置が異なります")
-    )), "{qd1:?}");
+    assert!(shear_component(&qd1).unwrap().detail.contains("内法高さ"));
     for rows in [&qd1, &check(&model, QdMethod::Min, Some(-100_000.0), force)] {
         assert!(
             rows.iter().any(|row| matches!(row,
@@ -1353,7 +1350,13 @@ fn inconsistent_girder_faces_hold_qd1_but_do_not_prevent_the_independent_qd2() {
     }
     let min = check(&model, QdMethod::Min, Some(-100_000.0), force);
     let shear = shear_component(&min).unwrap();
-    assert!(shear.detail.contains("式(15.9)"), "{shear:?}");
+    assert!(matches!(
+        shear.section.as_ref().unwrap().comparison,
+        sepika_design_jp::SectionComparison::RcShear {
+            method: [Some(QdMethod::Qd2), _],
+            ..
+        }
+    ));
     assert_near(
         shear.ratio,
         150_000.0 / reference::COLUMN_ALLOWABLE_SHEAR_N,
@@ -2774,9 +2777,15 @@ fn invalid_girder_rebar_category_preserves_independent_column_failures() {
             panic!("{rows:?}");
         };
         assert!(reason.contains("Qy 方向"), "{reason}");
-        let [failed] = &result.components[..] else {
-            panic!("{rows:?}");
-        };
+        let failed = result
+            .components
+            .iter()
+            .find(|c| c.kind == failed_kind)
+            .unwrap();
+        assert!(result
+            .components
+            .iter()
+            .all(|c| c.kind == failed_kind || c.kind == CheckKind::FlexuralBond));
         assert_eq!(failed.kind, failed_kind);
         assert!(failed.ratio > 1.0);
         let rows = check(&repaired, QdMethod::Min, Some(gravity), demand);

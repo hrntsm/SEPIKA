@@ -23,18 +23,17 @@ pub struct WallShare {
     pub ratio: f64,
 }
 
-pub(super) fn recover(
-    model: &Model,
-    state: &PhysicalStep,
-    load: &LoadCase,
-    axis: usize,
-) -> Vec<StoryWallShare> {
+/// 加力方向の耐力壁とその端部柱。要素順で返す。
+pub fn wall_group_flags(model: &Model, axis: usize) -> Result<Vec<bool>, String> {
+    if axis > 1 {
+        return Err("水平加力方向が不明です".into());
+    }
     let columns = WallSideColumnIndex::build(model);
     let in_direction = |elem: &sepika_core::model::ElementData| {
         wall_is_seismic(elem, model)
             && wall_element_geometry(elem, model).is_some_and(|g| g.ex_bottom[axis].abs() > 1e-6)
     };
-    let groups = model
+    model
         .elements
         .iter()
         .map(|elem| {
@@ -54,7 +53,16 @@ pub(super) fn recover(
                 .into_iter()
                 .any(|binding| model.element(binding.wall).is_some_and(in_direction)))
         })
-        .collect::<Result<Vec<_>, String>>();
+        .collect::<Result<Vec<_>, String>>()
+}
+
+pub(super) fn recover(
+    model: &Model,
+    state: &PhysicalStep,
+    load: &LoadCase,
+    axis: usize,
+) -> Vec<StoryWallShare> {
+    let groups = wall_group_flags(model, axis);
     let layers = model.layers();
     let layer_forces = assigned_ai_shears(model, &layers, load, axis);
     let node_elevations = cut_node_elevations(model);

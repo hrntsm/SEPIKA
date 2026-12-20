@@ -44,6 +44,7 @@ pub use beam_bending_slab::RcBeamBending;
 pub use beam_flexure::{rc_beam_bar_stresses, RcBeamBarStress};
 pub(crate) use beam_slab_qd1::beam_qd1_slab_contribution;
 pub use beam_slab_qd1::beam_qd1_slab_end_moments;
+pub(crate) use bond::column_bond_scope;
 pub use bond::RcBeamBondSpan;
 pub use clear_span::{rc_member_clear_span, RcClearSpanError};
 pub(crate) use column_mechanism::compute_column_mechanism;

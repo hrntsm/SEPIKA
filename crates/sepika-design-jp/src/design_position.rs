@@ -101,15 +101,6 @@ impl<'a> CheckPositions<'a> {
             return at_end([i, j])
                 .or_else(|| same_qd1_station(center, xi).then_some(CheckPosition::Center));
         }
-        if kind == MemberKind::Column && structure == StructureKind::Rc {
-            if let Some([[a, _], [_, b]]) =
-                sepika_element::frame::beam::wing_column_ranges(self.model, elem, self.adjacency())
-            {
-                if let Some(end) = at_end([a / length_mm, b / length_mm]) {
-                    return Some(end);
-                }
-            }
-        }
         let ends = match (kind, structure, shape) {
             (MemberKind::Girder, StructureKind::S, _) => [0.0, 1.0],
             (
@@ -117,15 +108,30 @@ impl<'a> CheckPositions<'a> {
                 StructureKind::Rc,
                 Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. }),
             ) => {
-                sepika_element::frame::beam::check_column_faces(self.model, elem, self.adjacency())
-                    .map_or(nominal, |geometry| {
-                        std::array::from_fn(|side| {
-                            geometry.ends[side]
-                                .as_ref()
-                                .and_then(|end| end.as_ref().ok())
-                                .map_or(nominal[side], |face| face.position_mm / face.length_mm)
-                        })
+                let geometry = sepika_core::face_distance::rc_column_check_faces(
+                    self.model,
+                    elem,
+                    self.adjacency(),
+                );
+                if let Some(g) = &geometry {
+                    for (x, end) in g
+                        .outer_mm
+                        .iter()
+                        .zip([CheckPosition::IEnd, CheckPosition::JEnd])
+                    {
+                        if x.is_some_and(|mm| xi == mm / length_mm) {
+                            return Some(end);
+                        }
+                    }
+                }
+                geometry.map_or(nominal, |geometry| {
+                    std::array::from_fn(|side| {
+                        geometry.ends[side]
+                            .as_ref()
+                            .and_then(|end| end.as_ref().ok())
+                            .map_or(nominal[side], |face| face.position_mm / face.length_mm)
                     })
+                })
             }
             _ => nominal,
         };

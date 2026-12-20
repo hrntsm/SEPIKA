@@ -79,6 +79,8 @@ pub struct AnalysisSettings {
     #[serde(default)]
     pub rc_beam_checks: sepika_design_jp::RcBeamChecks,
     #[serde(default)]
+    pub rc_column_checks: sepika_design_jp::RcColumnChecks,
+    #[serde(default)]
     pub rc_attached_shear: bool,
     /// 鋼部材の許容圧縮応力度をモデルで共通に算定する方式。
     #[serde(default)]
@@ -259,6 +261,7 @@ impl Default for AnalysisSettings {
             qd_method: sepika_design_jp::QdMethod::Min,
             rc_shear_amplification: Default::default(),
             rc_beam_checks: Default::default(),
+            rc_column_checks: Default::default(),
             rc_attached_shear: false,
             steel_compression_method: sepika_design_jp::SteelCompressionMethod::default(),
             steel_route_two: false,
