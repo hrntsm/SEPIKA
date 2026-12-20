@@ -1,6 +1,6 @@
 # 直交架構の偏心率・剛性率の比較条件
 
-Status: accepted
+Status: partially superseded by ADR-0277（開口間の方立て壁の区間指定）
 
 [並進解析](0218-stiffness-ratio-translational-analysis.md)、[Ai合力](0219-eccentricity-seismic-force-resultant.md)、[直交架構の方向別集計](0269-orthogonal-frame-eccentricity.md)を既定として維持する。層剛性の偏りに大きく影響する架構外雑壁の寄与を、重量入力や柱梁の剛性増大とは独立に評価するため、2025年版技術基準解説書付録1-3.1④の略算を水平剛性に準用する。上下面の支持状態と開口の扱いは線重量から決められない。利用者が区間を明示し、基準柱と倍率又は単位断面積当たりの水平剛性を与える。耐震壁や同層の別途加算区間と重複する入力は拒否する。重量・応力・最大層間変形角には重ねて反映しない。
 

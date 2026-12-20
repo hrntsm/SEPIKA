@@ -588,18 +588,34 @@ fn rc_wall_opening_projection(
 
 /// 個別開口 [左, 下, 右, 上] の水平方向（0）または鉛直方向（1）の投影の和集合長 [mm]。
 pub fn combined_opening_projection_mm(rectangles: &[[f64; 4]], direction: usize) -> f64 {
+    opening_intervals_mm(rectangles, direction)
+        .iter()
+        .map(|(a, b)| b - a)
+        .sum()
+}
+
+/// 開口の水平投影の間で上下に連続する区間 [mm]。両外側の袖壁を除く。
+pub fn opening_pier_ranges_mm(rectangles: &[[f64; 4]]) -> Vec<[f64; 2]> {
+    opening_intervals_mm(rectangles, 0)
+        .windows(2)
+        .map(|pair| [pair[0].1, pair[1].0])
+        .collect()
+}
+
+fn opening_intervals_mm(rectangles: &[[f64; 4]], direction: usize) -> Vec<(f64, f64)> {
     let mut ranges: Vec<_> = rectangles
         .iter()
         .map(|r| (r[direction], r[direction + 2]))
         .collect();
     ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut end = f64::NEG_INFINITY;
-    let mut length = 0.0;
-    for (a, b) in ranges {
-        length += (b - a.max(end)).max(0.0);
-        end = end.max(b);
-    }
-    length
+    ranges.dedup_by(|next, prev| {
+        if next.0 > prev.1 {
+            return false;
+        }
+        prev.1 = prev.1.max(next.1);
+        true
+    });
+    ranges
 }
 
 fn adjacent_floor_tops(
@@ -788,6 +804,22 @@ mod opening_tests {
         ];
         assert_eq!(combined_opening_projection_mm(&rectangles, 0), 900.0);
         assert_eq!(combined_opening_projection_mm(&rectangles, 1), 700.0);
+    }
+
+    #[test]
+    fn 方立て壁は重なりと接触をまとめた水平投影の隙間だけを拾う() {
+        let rects = [
+            [900., 0., 1100., 200.],
+            [100., 200., 300., 500.],
+            [500., 0., 650., 100.],
+            [600., 400., 700., 500.],
+            [200., 0., 250., 100.],
+            [700., 200., 750., 300.],
+        ];
+        assert_eq!(opening_pier_ranges_mm(&rects), [[300., 500.], [750., 900.]]);
+        assert_eq!(combined_opening_projection_mm(&rects, 0), 650.);
+        assert!(opening_pier_ranges_mm(&rects[2..4]).is_empty());
+        assert!(opening_pier_ranges_mm(&rects[..1]).is_empty());
     }
 
     fn opening(width: f64, height: f64, x_mm: f64, z_mm: f64) -> WallOpening {

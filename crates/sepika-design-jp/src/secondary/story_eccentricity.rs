@@ -44,13 +44,30 @@ pub fn evaluate_story_eccentricity(
     ordinary: [&StaticOnce; 2],
     load_resultant_xy_mm: [f64; 2],
 ) -> StoryEccentricityEvaluation {
+    evaluate_with_walls(
+        response,
+        model,
+        story,
+        ordinary,
+        load_resultant_xy_mm,
+        &additional_walls::for_metrics(model),
+    )
+}
+
+pub(super) fn evaluate_with_walls(
+    response: super::story_rigidity::FloorResponse,
+    model: &Model,
+    story: StoryId,
+    ordinary: [&StaticOnce; 2],
+    load_resultant_xy_mm: [f64; 2],
+    walls: &[sepika_core::model::AdditionalWall],
+) -> StoryEccentricityEvaluation {
     let mut cases = None;
     let settings = &model.stress_cfg.irregularity;
     let design = match story_rigidity_for_eccentricity(response, model, story, ordinary) {
         Err(reason) => Err(reason),
         Ok(EccentricityMethod::RigidFloor(_))
-            if settings.ordinary_eccentricity
-                || settings.walls.iter().any(|w| w.story == story) =>
+            if settings.ordinary_eccentricity || walls.iter().any(|w| w.story == story) =>
         {
             Err("通常解析または雑壁加算は方向別剛性が分離できる直交架構に限ります".into())
         }
@@ -74,6 +91,7 @@ pub fn evaluate_story_eccentricity(
             ordinary,
             load_resultant_xy_mm,
             matches!(method, EccentricityMethod::OrthogonalFrame),
+            walls,
         )
         .map(|pair| {
             let value = pair.added.eccentricity.clone();
@@ -246,6 +264,7 @@ fn orthogonal_eccentricity(
     ordinary: [&StaticOnce; 2],
     load_resultant_xy_mm: [f64; 2],
     orthogonal_frame: bool,
+    walls: &[sepika_core::model::AdditionalWall],
 ) -> Result<RigidityCases, String> {
     let layer = story_layer(model, story).ok_or("対象層がありません")?;
     let normal = model.stress_cfg.irregularity.ordinary_eccentricity;
@@ -338,7 +357,7 @@ fn orthogonal_eccentricity(
     if !forces_y_by_element.is_empty() {
         return Err("EX・EYの層切断面の部材記録が一致しません".into());
     }
-    additional_walls::evaluate(&model, story, load_resultant_xy_mm, &stiffnesses)
+    additional_walls::evaluate(&model, walls, story, load_resultant_xy_mm, &stiffnesses)
 }
 
 fn resisting_element_position(

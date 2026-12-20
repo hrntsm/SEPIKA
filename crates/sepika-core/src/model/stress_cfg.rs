@@ -262,6 +262,23 @@ pub struct IrregularitySettings {
     pub mean_column_drift: bool,
     pub use_added_only: bool,
     pub walls: Vec<AdditionalWall>,
+    /// 上端階ごとの方立て壁の加算条件。未指定の層は認識だけを行う。
+    #[serde(default)]
+    pub opening_piers: std::collections::BTreeMap<crate::ids::StoryId, WallStiffnessBasis>,
+}
+
+impl IrregularitySettings {
+    pub fn reference_columns_mut(&mut self) -> impl Iterator<Item = &mut crate::ids::ElemId> {
+        self.opening_piers
+            .values_mut()
+            .chain(self.walls.iter_mut().map(|w| &mut w.stiffness))
+            .filter_map(|basis| match basis {
+                WallStiffnessBasis::Column { element, .. } if element.0 != u32::MAX => {
+                    Some(element)
+                }
+                _ => None,
+            })
+    }
 }
 
 /// 層上端階と全体座標で指定する雑壁の有効区間。重量や解析要素は追加しない。

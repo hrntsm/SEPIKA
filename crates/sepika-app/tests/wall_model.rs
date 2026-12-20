@@ -1818,6 +1818,11 @@ fn 雑壁の別途加算条件を編集すると既存結果を無効にして�
     let settings = IrregularitySettings {
         ordinary_eccentricity: true,
         mean_column_drift: true,
+        opening_piers: [(
+            app.core.model.layers()[0].top,
+            WallStiffnessBasis::UnitArea { n_per_mm3: 0.12 },
+        )]
+        .into(),
         walls: vec![AdditionalWall {
             story: app.core.model.layers()[0].top,
             start_mm: [0., 500.],

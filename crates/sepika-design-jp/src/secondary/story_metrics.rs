@@ -2,8 +2,9 @@
 
 pub use super::additional_walls::{validate_additional_walls, RigidityCase, RigidityCases};
 use super::holding_capacity::{stiffness_ratios, StoryShape};
+pub use super::opening_piers::{opening_piers, OpeningPier};
 use super::stiffness_ratio::{max_story_drift, DriftTarget, MemberDrift};
-use super::{evaluate_story_eccentricity, StoryEccentricityEvaluation};
+use super::StoryEccentricityEvaluation;
 use sepika_core::ids::StoryId;
 use sepika_core::model::{Layer, LoadCaseKind, Model, StoryLevelKind, EX_CASE_NAME, EY_CASE_NAME};
 use sepika_core::wall_expand::with_wall_elements;
@@ -87,6 +88,7 @@ fn story_stiffness_ratios(
     dir: SeismicDir,
     seismic: Option<&StaticOnce>,
     evaluations: &[Result<StoryEccentricityEvaluation, String>],
+    walls: &[sepika_core::model::AdditionalWall],
 ) -> Result<Vec<(StoryId, [f64; 2])>, String> {
     let result = seismic.ok_or_else(|| format!("地震静的 {dir:?} の解析結果がありません"))?;
     let axis = match dir {
@@ -121,7 +123,7 @@ fn story_stiffness_ratios(
                 .map(|(_, drift)| drift.abs())
                 .ok_or_else(|| format!("{}: 並進架構の層間変位がありません", layer.name))?
         };
-        let corrected = if cfg.walls.iter().any(|w| w.story == layer.top) {
+        let corrected = if walls.iter().any(|w| w.story == layer.top) {
             let value = evaluation.as_ref().map_err(Clone::clone)?;
             value.design.as_ref().map_err(Clone::clone)?;
             let pair = value
@@ -210,11 +212,6 @@ pub fn compute_story_metrics(
     };
     let metric_disp = seismic.map(|s| s.disp.as_slice()).unwrap_or(&[]);
     let settings = &model.stress_cfg.irregularity;
-    let invalid_wall = settings.walls.iter().position(|w| {
-        !layers
-            .iter()
-            .any(|l| l.top == w.story && is_above_ground(l))
-    });
     let re_inputs = if let Some(reason) = &ctx.re_error {
         Err(reason.clone())
     } else if let (Some(rx), Some(ry)) = (ctx.seismic_x, ctx.seismic_y) {
@@ -228,6 +225,12 @@ pub fn compute_story_metrics(
     let expanded = can_evaluate.then(|| with_wall_elements(model));
     let evaluation_model = expanded.as_deref().unwrap_or(model);
 
+    let walls = super::additional_walls::for_metrics(evaluation_model);
+    let invalid_wall = walls.iter().position(|w| {
+        !layers
+            .iter()
+            .any(|l| l.top == w.story && is_above_ground(l))
+    });
     let evaluations: Vec<_> = layers
         .iter()
         .map(|l| {
@@ -247,12 +250,13 @@ pub fn compute_story_metrics(
                         resultant_coordinate_mm(&loads[0], l.top)?,
                     ]
                 };
-            Ok(evaluate_story_eccentricity(
+            Ok(super::story_eccentricity::evaluate_with_walls(
                 response,
                 evaluation_model,
                 l.top,
                 *ordinary,
                 center,
+                &walls,
             ))
         })
         .collect();
@@ -261,7 +265,14 @@ pub fn compute_story_metrics(
     } else if let Some(i) = invalid_wall {
         Err(format!("加算雑壁{}の地上層がありません", i + 1))
     } else {
-        story_stiffness_ratios(evaluation_model, &layers, dir, seismic, &evaluations)
+        story_stiffness_ratios(
+            evaluation_model,
+            &layers,
+            dir,
+            seismic,
+            &evaluations,
+            &walls,
+        )
     };
     layers
         .iter()

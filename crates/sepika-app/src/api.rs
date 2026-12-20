@@ -81,6 +81,7 @@ pub mod design {
     pub use sepika_design_jp::joint_wiring::{JointCheck, RC_JOINT_MIN_ALPHA};
     pub use sepika_design_jp::secondary::holding_capacity::{FrameType, MemberRank};
     pub use sepika_design_jp::secondary::rc_column_cutoff::RcColumnCutoffLayout;
+    pub use sepika_design_jp::secondary::story_metrics::opening_piers;
     pub use sepika_design_jp::steel::{is_steel_girder, is_symmetric_h_column};
     pub use sepika_design_jp::steel_route_two::PositionCheck;
     pub use sepika_design_jp::ultimate::{
