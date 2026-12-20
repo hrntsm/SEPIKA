@@ -32,6 +32,8 @@ use sepika_solver::statics::linear::{
 mod rc_beam_provisions;
 mod section_response;
 use section_response::SectionResponse;
+mod column_minimum;
+mod column_reference;
 mod rc_amplification;
 mod rc_column_ductility;
 mod rc_column_faces;
@@ -220,6 +222,10 @@ pub struct MemberDesignCheckOptions<'a> {
     /// RC柱・梁の安全性確保の地震時せん断力割増（X、Y）。
     pub rc_shear_amplification: [crate::RcShearAmplification; 2],
     pub rc_beam_checks: crate::RcBeamChecks,
+    pub rc_column_checks: crate::RcColumnChecks,
+    /// 組合せ前の標準地震ケースの階別負担と層せん断力。
+    pub rc_wall_shares: &'a [sepika_solver::statics::linear::StoryWallShare],
+    pub heavy_snow_zone: bool,
     /// 一体の壁のある方向は第19条で許容せん断力を算定する。
     pub rc_attached_shear: bool,
     /// 鋼部材の許容圧縮応力度の算定方式。
@@ -839,8 +845,11 @@ impl<'a> PreparedMemberDesign<'a> {
             .elements
             .iter()
             .filter_map(|elem| {
-                let geometry =
-                    sepika_element::frame::beam::check_column_faces(model, elem, &frame_adjacency)?;
+                let geometry = sepika_core::face_distance::rc_column_check_faces(
+                    model,
+                    elem,
+                    &frame_adjacency,
+                )?;
                 geometry
                     .ends
                     .iter()
@@ -1041,6 +1050,7 @@ fn run_member_design_checks_impl(
         action.is_some() || solved.is_some() || options.steel_beam_span_source_error.is_some();
     let mut column_mechanism_topology = None;
     let mut member_checks: Vec<(ElemId, f64, CheckOutcome)> = Vec::new();
+    let minimum = column_minimum::targets(model, options);
     let mut rc_section_references = Vec::new();
     let mut lateral_bracing_references = Vec::new();
     let mut steel_deflection_references = Vec::new();
@@ -1820,23 +1830,8 @@ fn run_member_design_checks_impl(
             .map_or(&[][..], Vec::as_slice);
 
         let length_mm = model.member_length(elem);
-        let wing_ranges = if is_rc_column && has_wall {
-            sepika_element::frame::beam::wing_column_ranges(model, elem, frame_adjacency)
-        } else {
-            None
-        };
-        let column_support_span = wing_ranges.map_or_else(
-            || {
-                rc_column_faces::support_span(
-                    column_geometry,
-                    model,
-                    frame_adjacency,
-                    elem,
-                    length_mm,
-                )
-            },
-            |[[a, _], [_, b]]| crate::rc::ColumnSupportSpan::Confirmed(b - a),
-        );
+        let column_support_span =
+            rc_column_faces::support_span(column_geometry, model, frame_adjacency, elem, length_mm);
         let require_prepared_faces = prepared_sections
             && kind == MemberKind::Girder
             && !steel_girder
@@ -1870,14 +1865,7 @@ fn run_member_design_checks_impl(
                 (Some(geometry), _) => {
                     let mut positions =
                         rc_column_faces::regular_positions(geometry, elem, length_mm);
-                    if let Some([[a, i], [j, b]]) = wing_ranges {
-                        for (outer, inner) in [(a, i), (b, j)] {
-                            if outer != inner && !positions.contains(&(outer / length_mm)) {
-                                positions.push(outer / length_mm)
-                            }
-                        }
-                        positions.sort_by(f64::total_cmp);
-                    }
+                    geometry.add_outer_stations(length_mm, &mut positions);
                     positions
                 }
                 (None, Some(positions)) => positions.clone(),
@@ -1990,7 +1978,11 @@ fn run_member_design_checks_impl(
                     }
                     Err(reason) => (legacy[side], Err(reason.clone()), None),
                 };
-                if ctx.seismic_qd.is_some() || face_qd2 {
+                if ctx.seismic_qd.is_some()
+                    || face_qd2
+                    || minimum.contains_key(elem_id)
+                    || options.rc_column_checks.uniaxial_sum
+                {
                     let inward = gravity.map(|g| &g.forces);
                     let opposite = gravity.and_then(|g| g.opposite.as_ref()).or(inward);
                     let numeric = |forces: Option<&Result<_, _>>| {
@@ -2683,45 +2675,128 @@ fn run_member_design_checks_impl(
                         })
                     }
                 });
-                let (mut outcome, mut incomplete) = crate::RcDesign.check_with_gravity_mode(
-                    &mfa,
-                    sec,
-                    mat,
-                    &ctx,
-                    missing_shear_reference,
-                    crate::rc::ColumnGravityMode::Ordinary {
-                        boundary_shear_issue,
-                        qd1_hold,
-                        qd2_alternative_holds: if qd2_alternative.is_some() {
-                            alternative_mechanism.as_ref().map_or([None; 2], |m| {
-                                [&m.qy, &m.qz]
-                                    .map(|demand| demand.as_ref().err().map(String::as_str))
-                            })
-                        } else {
-                            [None; 2]
+                let check = |demand: &MemberForcesAt| {
+                    crate::RcDesign.check_with_gravity_mode(
+                        demand,
+                        sec,
+                        mat,
+                        &ctx,
+                        missing_shear_reference,
+                        crate::rc::ColumnGravityMode::Ordinary {
+                            boundary_shear_issue,
+                            qd1_hold,
+                            qd2_alternative_holds: if qd2_alternative.is_some() {
+                                alternative_mechanism.as_ref().map_or([None; 2], |m| {
+                                    [&m.qy, &m.qz]
+                                        .map(|demand| demand.as_ref().err().map(String::as_str))
+                                })
+                            } else {
+                                [None; 2]
+                            },
+                            long_shear_ends: long_shear_ends.as_ref(),
+                            require_same_position_gravity: face_gravity.is_some()
+                                || uses_right && member_qd.is_some()
+                                || column_qd1.is_some()
+                                || column_qd2_requested,
+                            shear_response_error: if long_rc_column {
+                                options.rc_long_term_source_error
+                            } else if (column_geometry.is_some()
+                                || column_qd1.is_some()
+                                || column_qd2_requested)
+                                && term == LoadTerm::Short
+                                && !rc_damage_control
+                                && !(face_qd2 && face_gravity.flatten().is_some())
+                            {
+                                options.rc_column_gravity_error.or(ordinary_qd2_cut_issue)
+                            } else {
+                                ordinary_qd2_cut_issue
+                            },
+                            separate_provisions: column_geometry.is_some(),
+                            support_span: column_support_span,
                         },
-                        long_shear_ends: long_shear_ends.as_ref(),
-                        require_same_position_gravity: face_gravity.is_some()
-                            || uses_right && member_qd.is_some()
-                            || column_qd1.is_some()
-                            || column_qd2_requested,
-                        shear_response_error: if long_rc_column {
-                            options.rc_long_term_source_error
-                        } else if (column_geometry.is_some()
-                            || column_qd1.is_some()
-                            || column_qd2_requested)
-                            && term == LoadTerm::Short
-                            && !rc_damage_control
-                            && !(face_qd2 && face_gravity.flatten().is_some())
-                        {
-                            options.rc_column_gravity_error.or(ordinary_qd2_cut_issue)
-                        } else {
-                            ordinary_qd2_cut_issue
-                        },
-                        separate_provisions: column_geometry.is_some(),
-                        support_span: column_support_span,
-                    },
-                );
+                    )
+                };
+                let (mut outcome, mut incomplete) = check(&mfa);
+                if is_rc_column {
+                    let long = long_mf_by_id
+                        .as_ref()
+                        .and_then(|m| m.get(elem_id).copied())
+                        .filter(|_| !duplicate_long_ids.contains(elem_id));
+                    let gravity = face_gravity.unwrap_or_else(|| column_minimum::saved(long, pos));
+                    let reference = options.rc_column_checks.uniaxial_sum.then(|| {
+                        let x = if pos == 0.5 { pos } else { pos.round() };
+                        column_reference::Reference {
+                            shape: sec.shape.as_ref().unwrap(),
+                            mat,
+                            ctx: &ctx,
+                            gravity,
+                            node: column_minimum::saved(
+                                if term == LoadTerm::Long {
+                                    Some(mf)
+                                } else {
+                                    long
+                                },
+                                x,
+                            ),
+                        }
+                    });
+                    if let Some(r) = &reference {
+                        r.append(&mfa, &mut outcome);
+                    }
+                    let extra = match minimum.get(elem_id) {
+                        Some(Ok(Some(target))) => target.additional(
+                            &mfa,
+                            gravity,
+                            length_mm,
+                            options.rc_column_checks.proportional,
+                        ),
+                        Some(Err(reason)) => Err(reason.to_string()),
+                        _ => Ok(None),
+                    };
+                    match extra {
+                        Ok(Some((demand, label))) => {
+                            let (mut additional, issue) = check(&demand);
+                            if let Some(r) = &reference {
+                                r.append(&demand, &mut additional);
+                            }
+                            if let Some(reason) = issue {
+                                incomplete = combine_incomplete_reasons(
+                                    incomplete,
+                                    Some(&format!("{label}。{reason}")),
+                                );
+                            }
+                            match additional {
+                                CheckOutcome::Checked(mut result) => {
+                                    for c in &mut result.components {
+                                        c.detail = format!("{label}。{}", c.detail);
+                                    }
+                                    match &mut outcome {
+                                        CheckOutcome::Checked(base) => {
+                                            base.components.extend(result.components)
+                                        }
+                                        CheckOutcome::Skipped { reason } => {
+                                            incomplete = combine_incomplete_reasons(
+                                                incomplete,
+                                                Some(reason),
+                                            );
+                                            outcome = CheckOutcome::Checked(result);
+                                        }
+                                    }
+                                }
+                                CheckOutcome::Skipped { reason } => {
+                                    incomplete = combine_incomplete_reasons(
+                                        incomplete,
+                                        Some(&format!("{label}。{reason}")),
+                                    )
+                                }
+                            }
+                        }
+                        Err(reason) => {
+                            incomplete = combine_incomplete_reasons(incomplete, Some(&reason))
+                        }
+                        Ok(None) => {}
+                    }
+                }
                 if let Some(reason) = qd2_alternative {
                     let label = format!("式(15.9)によるQD2へ切替。{reason}");
                     let shear = match &mut outcome {
@@ -2897,9 +2972,22 @@ fn run_member_design_checks_impl(
                 else {
                     continue;
                 };
-                if let Some(reason) =
-                    crate::rc::column_slenderness_issue(shape, material, column_support_span)
+                let mut issue =
+                    crate::rc::column_slenderness_issue(shape, material, column_support_span);
+                issue = combine_incomplete_reasons(
+                    issue,
+                    crate::rc::column_bond_scope(shape, material).err(),
+                );
+                if let (
+                    Some(SectionShape::RcColumnRect { rebar: a, .. }),
+                    SectionShape::RcColumnRect { rebar: b, .. },
+                ) = (&sec.shape, shape)
                 {
+                    if a.x != b.x || a.y != b.y || a.main_dia != b.main_dia {
+                        issue=combine_incomplete_reasons(issue,Some("柱の配筋が途中で変わるため、打切り位置の付着と必要延長は別途照査してください"));
+                    }
+                }
+                if let Some(reason) = issue {
                     member_checks.push((*elem_id, pos, CheckOutcome::Skipped { reason }));
                 }
                 if column_geometry.is_some() {

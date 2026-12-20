@@ -618,6 +618,13 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
                  壁付きのQD1は床筋を含まず、設計用せん断力が小さくなる場合があります。",
             )
             .changed();
+        let before_column=cfg.rc_column_checks;
+        ui.label("RC柱の最低地震力（告示594号）");
+        ui.selectable_value(&mut cfg.rc_column_checks.proportional,false,"柱中央反曲点・軸力維持");
+        ui.selectable_value(&mut cfg.rc_column_checks.proportional,true,"地震時N・M・Qを同率割増")
+            .on_hover_text("圧縮軸力が増えると曲げ検定比が小さくなる場合があります。通常の検定も残します。");
+        ui.checkbox(&mut cfg.rc_column_checks.uniaxial_sum,"矩形柱の単軸曲げ比の和を参考表示")
+            .on_hover_text("本体二面配筋の比較値。袖壁と二軸曲げを含む実断面の判定は維持します。");
         let method = &mut cfg.rc_beam_checks;
         let before = *method;
         ui.label("RC梁の一次検定");
@@ -633,7 +640,7 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
             .on_hover_text("圧縮筋を引張筋と同じ縁距離に集約し、n倍します。実配筋より許容曲げが大きくなる場合があります。");
         ui.checkbox(&mut method.three_point_shear, "照合用・せん断の3点略算")
             .on_hover_text("両端・中央の曲げと両端のせん断力から正負共通のαを求めます。途中の極値や割増の影響で許容値を過大評価する場合があります。");
-        if wall_changed || before != *method {
+        if wall_changed || before != *method || before_column != cfg.rc_column_checks {
             app.commit_analysis_settings(cfg);
             app.run_design_check();
             rechecked = true;

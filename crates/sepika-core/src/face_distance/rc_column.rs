@@ -21,6 +21,43 @@ pub struct RcColumnGirderFaces {
     pub ends: [Option<Result<RcColumnGirderFace, String>>; 2],
     /// 確定した両面が一致または逆転するときはfalse。
     pub has_positive_span: bool,
+    /// 検定時に段差がある端の外側の面 [mm]。i端からの位置。
+    pub outer_mm: [Option<f64>; 2],
+}
+
+impl RcColumnGirderFaces {
+    pub fn add_outer_stations(&self, length_mm: f64, positions: &mut Vec<f64>) {
+        for x in self.outer_mm.iter().flatten() {
+            let xi = x / length_mm;
+            if !positions.contains(&xi) {
+                positions.push(xi);
+            }
+        }
+        positions.sort_by(f64::total_cmp);
+    }
+}
+
+/// 弾性検定用。段差がある端は最小内法側の面と外側の面を返す。
+pub fn rc_column_check_faces(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+) -> Option<RcColumnGirderFaces> {
+    let mut distances = [f64::INFINITY; 2];
+    let mut faces = girder_faces(model, elem, adjacency, Some(&mut distances))?;
+    for (side, end) in faces.ends.iter().enumerate() {
+        if let Some(Ok(face)) = end {
+            let x = if side == 0 {
+                distances[side]
+            } else {
+                face.length_mm - distances[side]
+            };
+            if x != face.position_mm {
+                faces.outer_mm[side] = Some(x);
+            }
+        }
+    }
+    Some(faces)
 }
 
 /// 柱軸に直交する外面を持つ矩形大梁の実配置と、その面に垂直な局所軸の添字。
@@ -70,15 +107,14 @@ pub fn rc_column_girder_face_ranges_mm(
     elem: &ElementData,
     adjacency: &NodeAdjacency,
 ) -> Result<[[f64; 2]; 2], String> {
-    let mut minimum_mm = [f64::INFINITY; 2];
-    let faces = girder_faces(model, elem, adjacency, Some(&mut minimum_mm))
-        .ok_or("RC柱の断面を確認できません")?;
+    let faces =
+        rc_column_check_faces(model, elem, adjacency).ok_or("RC柱の断面を確認できません")?;
     let [i, j] = faces.ends;
     let i = i.ok_or("柱のi端に接続する大梁がありません")??;
     let j = j.ok_or("柱のj端に接続する大梁がありません")??;
     Ok([
-        [minimum_mm[0], i.position_mm],
-        [j.position_mm, j.length_mm - minimum_mm[1]],
+        [faces.outer_mm[0].unwrap_or(i.position_mm), i.position_mm],
+        [j.position_mm, faces.outer_mm[1].unwrap_or(j.position_mm)],
     ])
 }
 
@@ -105,6 +141,7 @@ fn girder_faces(
         Some(RcColumnGirderFaces {
             ends: std::array::from_fn(|_| Some(Err(reason.into()))),
             has_positive_span: false,
+            outer_mm: [None; 2],
         })
     };
     let &[i, j] = elem.nodes.as_slice() else {
@@ -263,6 +300,15 @@ fn girder_faces(
             match resolve() {
                 Ok(face) => {
                     if let Some(distances) = minimum_mm.as_deref_mut() {
+                        if let Some(old) = face_at_joint {
+                            if (old.distance_mm - face.distance_mm).abs()
+                                <= old.roundoff_mm + face.roundoff_mm
+                            {
+                                if let Err(reason) = old.confirm_same_plane(face) {
+                                    return Some(Err(reason));
+                                }
+                            }
+                        }
                         distances[side] = distances[side].min(face.distance_mm);
                         if face_at_joint.is_some_and(|old| old.distance_mm >= face.distance_mm) {
                             continue;
@@ -303,6 +349,7 @@ fn girder_faces(
     Some(RcColumnGirderFaces {
         ends: faces,
         has_positive_span,
+        outer_mm: [None; 2],
     })
 }
 

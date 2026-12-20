@@ -298,7 +298,7 @@ mod tests {
             },
             axis: RcUltimateBondAxis::Strong,
             bar_designation_mm: 19.0,
-            effective_depth_mm: 416.75,
+            effective_depth_mm: 411.0,
             design_yield_stress_mpa: Some(345.0),
             placement: RcUltimateBondPlacement::Other,
             confinement: Some(RcUltimateBondConfinement {
@@ -345,7 +345,7 @@ mod tests {
         assert_eq!(result.status, RcColumnDsBondStatus::Unsatisfied);
         let inner = result.controlling_layer.unwrap();
         assert_eq!(inner.layer_index, 1);
-        assert_relative_eq!(inner.stress.demand_mpa, 1.305_256_869_772_998_7);
+        assert_relative_eq!(inner.stress.demand_mpa, 1.301_283_748_014_822_7);
         assert_relative_eq!(inner.stress.capacity_mpa, 1.212_631_578_947_368_5);
     }
 
@@ -359,7 +359,7 @@ mod tests {
         assert_eq!(result.status, RcColumnDsBondStatus::DetailedSatisfied);
         let inner = result.controlling_layer.unwrap();
         assert_eq!(inner.layer_index, 1);
-        assert_relative_eq!(inner.stress.demand_mpa, 0.870_171_246_515_332_5);
+        assert_relative_eq!(inner.stress.demand_mpa, 0.867_522_498_676_548_5);
     }
 
     #[test]
@@ -369,7 +369,7 @@ mod tests {
         assert_eq!(result.status, RcColumnDsBondStatus::DetailedSatisfied);
         assert_relative_eq!(
             result.controlling_layer.unwrap().stress.demand_mpa,
-            1.208_963_482_109_922_4
+            1.205_554_193_231_976_4
         );
         assert_eq!(
             evaluate(2450.0, true).status,

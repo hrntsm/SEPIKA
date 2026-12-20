@@ -496,6 +496,114 @@ fn applicable(fc_mpa: f64, concrete_class: ConcreteClass) -> Result<(), String> 
     Ok(())
 }
 
+pub(super) fn deformed_bar(dia: RebarSize, ctx: &DesignCtx, main_rebar_valid: bool) -> bool {
+    matches!(dia, RebarSize::Standard(_))
+        || (main_rebar_valid
+            && ctx
+                .rebar_material
+                .as_ref()
+                .is_some_and(|m| m.category == sepika_core::model::MaterialCategory::Rebar))
+}
+
+fn flexural_component(
+    forces: &MemberForcesAt,
+    long_term: bool,
+    face: &str,
+    q_n: f64,
+    perimeter_mm: f64,
+    j_mm: f64,
+    (fa, cover, upper): (f64, f64, bool),
+) -> Result<CheckComponent, String> {
+    if !fa.is_finite()
+        || fa <= 0.
+        || !perimeter_mm.is_finite()
+        || perimeter_mm <= 0.
+        || !j_mm.is_finite()
+    {
+        return Err("許容付着応力度・周長・応力中心間距離を確認できません".into());
+    }
+    let demand_mpa = q_n.abs() / (perimeter_mm * j_mm);
+    let ratio = demand_mpa / fa;
+    if !ratio.is_finite() || j_mm <= 0. {
+        return Err("引張主筋の周長と有効せいを確認できません".into());
+    }
+    let eq = if long_term { "16.1" } else { "16.3" };
+
+    let cast = if upper {
+        "上端筋"
+    } else {
+        "その他の鉄筋"
+    };
+    Ok(CheckComponent {
+            section: crate::SectionCheck::at(
+                forces,
+                crate::SectionComparison::RcBond {
+                    demand_mpa,
+                    allowable_mpa: Some(fa),
+                    long_term,
+                },
+            ),
+            kind: CheckKind::FlexuralBond,
+            ratio,
+            detail: format!(
+                "式({eq})・曲げ付着、{face}主筋（表6.3の{cast}）、実かぶり={cover:.2} mm、Q={q_n:.1} N、Σψ={perimeter_mm:.2} mm、j={j_mm:.2} mm、τa1={demand_mpa:.4} N/mm²、fa={fa:.4} N/mm²"
+            ),
+        })
+}
+
+pub(crate) fn column_bond_scope(
+    shape: &SectionShape,
+    mat: &sepika_core::model::Material,
+) -> Result<(), &'static str> {
+    if !matches!(shape, SectionShape::RcColumnRect { .. }) {
+        return Err("円形柱は引張側主筋の周長を特定できないため曲げ付着を別途照査してください");
+    }
+    applicable(mat.fc.unwrap_or_default(), mat.concrete_class)
+        .map_err(|_| "柱の曲げ付着は普通コンクリートのFc 18〜60 N/mm²が適用範囲です")
+}
+
+pub(super) fn column_flexural(
+    forces: &MemberForcesAt,
+    ctx: &DesignCtx,
+    shape: &SectionShape,
+    fc_mpa: f64,
+    valid: bool,
+    axis: usize,
+) -> Result<CheckComponent, String> {
+    use sepika_core::rc_rebar_geom::RectEdge;
+    let SectionShape::RcColumnRect { b, d, rebar } = shape else {
+        return Err("矩形柱の断面がありません".into());
+    };
+    if !deformed_bar(rebar.main_dia, ctx, valid) {
+        return Err("柱の曲げ付着には異形主筋の確認が必要です".into());
+    }
+    let (edge, q, face) = if axis == 0 {
+        (RectEdge::Top, forces.qy, "Qy方向")
+    } else {
+        (RectEdge::Left, forces.qz, "Qz方向")
+    };
+    let q = q.ok_or_else(|| format!("柱の{face}の曲げ付着に必要なせん断力がありません"))?;
+    let steel = rebar.edge_steel_all_layers(edge, *b, *d);
+    let cover = rebar.cover + rebar.hoop.dia.outer_diameter_mm();
+    let long = ctx.term == LoadTerm::Long;
+    let fa = covered_allowable_bond(
+        fc_mpa,
+        false,
+        long,
+        cover,
+        rebar.main_dia.designation_or_diameter_mm(),
+    );
+    flexural_component(
+        forces,
+        long,
+        face,
+        q,
+        steel.count as f64 * rebar.main_dia.perimeter_mm(),
+        0.875 * steel.effective_depth_mm,
+        (fa, cover, false),
+    )
+}
+
 pub(super) fn flexural_check(
     forces: &MemberForcesAt,
     ctx: &DesignCtx,
@@ -545,7 +653,7 @@ pub(super) fn flexural_check(
         let steel = rebar.bending_steel(*d, top).tension;
         let perimeter_mm = steel.count as f64 * rebar.main_dia.perimeter_mm();
         let j_mm = 0.875 * steel.effective_depth_mm;
-        let demand_mpa = q_n.abs() / (perimeter_mm * j_mm);
+
         let mut minimum = None;
         for &bar in bars.iter().filter(|bar| (bar.y >= 0.) == top) {
             let cover = cover_mm(bar, *b / 2., *d / 2., radius, slabs);
@@ -559,35 +667,19 @@ pub(super) fn flexural_check(
             }
         }
         let (fa, cover, upper) = minimum.ok_or("引張側の主筋を確認できません")?;
-        let ratio = demand_mpa / fa;
-        if !ratio.is_finite() || j_mm <= 0. {
-            return Err("引張主筋の周長と有効せいを確認できません".into());
-        }
-        if worst.as_ref().is_some_and(|c| c.ratio >= ratio) {
-            continue;
-        }
-        let eq = if long_term { "16.1" } else { "16.3" };
         let face = if top { "上側" } else { "下側" };
-        let cast = if upper {
-            "上端筋"
-        } else {
-            "その他の鉄筋"
-        };
-        worst = Some(CheckComponent {
-            section: crate::SectionCheck::at(
-                forces,
-                crate::SectionComparison::RcBond {
-                    demand_mpa,
-                    allowable_mpa: Some(fa),
-                    long_term,
-                },
-            ),
-            kind: CheckKind::FlexuralBond,
-            ratio,
-            detail: format!(
-                "式({eq})・曲げ付着、{face}主筋（表6.3の{cast}）、実かぶり={cover:.2} mm、Q={q_n:.1} N、Σψ={perimeter_mm:.2} mm、j={j_mm:.2} mm、τa1={demand_mpa:.4} N/mm²、fa={fa:.4} N/mm²"
-            ),
-        });
+        let check = flexural_component(
+            forces,
+            long_term,
+            face,
+            q_n,
+            perimeter_mm,
+            j_mm,
+            (fa, cover, upper),
+        )?;
+        if worst.as_ref().is_none_or(|c| c.ratio < check.ratio) {
+            worst = Some(check);
+        }
     }
     worst.ok_or_else(|| "曲げ付着の対象主筋を確認できません".into())
 }

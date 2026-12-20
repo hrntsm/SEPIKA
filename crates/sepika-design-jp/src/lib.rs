@@ -71,6 +71,15 @@ pub struct RcBeamChecks {
     pub three_point_shear: bool,
 }
 
+/// RC柱の最低地震力の追加照査と、判定に含めない単軸比和の表示。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RcColumnChecks {
+    /// 地震時の増分N・M・Qを同率で増幅する。既定は中央反曲点・地震時軸力維持。
+    pub proportional: bool,
+    /// 柱本体の単軸許容曲げによる二方向の比の和を参考表示する。
+    pub uniaxial_sum: bool,
+}
+
 /// RC柱・梁の地震時せん断力の割増。指定倍率がないときは選択した下限を使う。
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RcShearAmplification {

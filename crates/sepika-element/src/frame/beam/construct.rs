@@ -100,48 +100,6 @@ pub fn attached_strips(
         .collect())
 }
 
-/// 一体の袖壁を持つ矩形柱の各端の大梁面範囲 [mm]。両端とも i 側からの昇順。
-pub fn wing_column_ranges(
-    model: &Model,
-    elem: &sepika_core::model::ElementData,
-    adjacency: &sepika_core::adjacency::NodeAdjacency,
-) -> Option<[[f64; 2]; 2]> {
-    let SectionShape::RcColumnRect { b, d, .. } = model.element_section(elem)?.shape.as_ref()?
-    else {
-        return None;
-    };
-    if !attached_strips(model, elem, [*d, *b])
-        .ok()?
-        .iter()
-        .any(|s| !s.detached && s.length_mm > 0.)
-    {
-        return None;
-    }
-    sepika_core::face_distance::rc_column_girder_face_ranges_mm(model, elem, adjacency).ok()
-}
-
-/// 弾性断面検定の材端面。袖壁付き柱の段差部では最小内法側を専用の切断面とする。
-pub fn check_column_faces(
-    model: &Model,
-    elem: &sepika_core::model::ElementData,
-    adjacency: &sepika_core::adjacency::NodeAdjacency,
-) -> Option<sepika_core::face_distance::RcColumnGirderFaces> {
-    let mut faces = sepika_core::face_distance::rc_column_girder_faces(model, elem, adjacency)?;
-    if faces.ends.iter().flatten().any(Result::is_err) {
-        if let Some([[_, i], [j, _]]) = wing_column_ranges(model, elem, adjacency) {
-            let length_mm = model.member_length(elem);
-            faces.ends = [i, j].map(|position_mm| {
-                Some(Ok(sepika_core::face_distance::RcColumnGirderFace {
-                    position_mm,
-                    length_mm,
-                }))
-            });
-            faces.has_positive_span = i < j;
-        }
-    }
-    Some(faces)
-}
-
 struct WallStrip {
     length_mm: f64,
     width_mm: f64,

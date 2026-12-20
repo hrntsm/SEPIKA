@@ -382,7 +382,7 @@ mod tests {
         let layers = confirmation.detailed_bond_layers(section);
         assert_eq!(layers.len(), 4);
         assert!(layers.iter().all(|layer| {
-            (layer.input.effective_depth_mm - 516.75).abs() < 1e-9
+            (layer.input.effective_depth_mm - 511.0).abs() < 1e-9
                 && (layer.input.design_yield_stress_mpa.unwrap() - 379.5).abs() < 1e-9
                 && matches!(
                     layer.input.bar,
@@ -400,7 +400,7 @@ mod tests {
         let layers = confirmation.detailed_bond_layers(single_layer_section);
         assert_eq!(layers.len(), 2);
         assert!(layers.iter().all(|layer| {
-            layer.layer_index == 0 && (layer.input.effective_depth_mm - 440.5).abs() < 1e-9
+            layer.layer_index == 0 && (layer.input.effective_depth_mm - 438.0).abs() < 1e-9
         }));
 
         use sepika_design_jp::secondary::rc_column_ds_bond::{
@@ -427,10 +427,9 @@ mod tests {
             confirmation.cutoff_bond_layers(end_section, &common, Some((1785., 1000.)));
         let result = check_rc_column_ds_bond(end_section, &layers);
         assert_eq!(result.status, RcColumnDsBondStatus::DetailedSatisfied);
-        // D19、σy = 379.5 N/mm²。通し筋有効長 2459.5 mm、打切り筋 1244.5 mm。
+        // D19、σy = 379.5 N/mm²。通し筋有効長 2462.0 mm、打切り筋 1247.0 mm。
         assert!(
-            (result.controlling_layer.unwrap().stress.demand_mpa - 1.4658467168123603).abs()
-                < 1e-10
+            (result.controlling_layer.unwrap().stress.demand_mpa - 1.464358245329001).abs() < 1e-10
         );
         layers.push(layers[0]);
         assert_eq!(
@@ -486,13 +485,13 @@ mod tests {
             ));
             check_rc_column_ds_bond(section, &layers)
         };
-        // 追加筋の検定面から不要断面まで 1000 mm、有効せい 540.5 mm。
-        assert_eq!(check(1540.49).status, RcColumnDsBondStatus::Unsatisfied);
+        // 追加筋の検定面から不要断面まで 1000 mm、有効せい 538.0 mm。
+        assert_eq!(check(1537.99).status, RcColumnDsBondStatus::Unsatisfied);
         assert_eq!(
-            check(1540.5).status,
+            check(1538.0).status,
             RcColumnDsBondStatus::RequiresSeparateCheck
         );
-        // 数値径の実長指定でも有効せい 540.45 mm から必要延長を確認する。
+        // 数値径の実長指定でも有効せい 539.45 mm から必要延長を確認する。
         let numeric_common = RcRectColumnRebar {
             main_dia: RebarSize::DiameterMm(19.1),
             ..common
@@ -508,7 +507,7 @@ mod tests {
         let layers = confirmation.cutoff_bond_layers(
             numeric_section,
             &numeric_common,
-            Some((1540.4, 1000.)),
+            Some((1539.4, 1000.)),
         );
         assert_eq!(
             check_rc_column_ds_bond(numeric_section, &layers).status,

@@ -937,7 +937,9 @@ mod tests {
                 let checks = &app.current_design_results().unwrap().member_checks;
                 let positions = elem_check_positions(checks, ElemId(0));
                 let (kinds, rows) = build_tooltip_rows(positions);
-                assert_eq!(kinds, [CheckKind::Shear, CheckKind::AxialBending]);
+                assert_eq!(kinds.contains(&CheckKind::FlexuralBond), !circle);
+                assert_eq!(kinds.first(), Some(&CheckKind::Shear));
+                assert_eq!(kinds.last(), Some(&CheckKind::AxialBending));
                 assert_eq!(rows.len(), 4);
                 assert!(rows.iter().any(|row| row.xi == 0.5 && matches!(&row.verdict, RowVerdict::Skipped(reason) if reason.contains("細長さは別途照査"))));
                 for xi in [0.0, 0.5, 1.0] {
@@ -945,9 +947,9 @@ mod tests {
                         .iter()
                         .find(|row| row.xi == xi && matches!(row.verdict, RowVerdict::NgUnrated))
                         .unwrap();
-                    assert_eq!(row.values.len(), 2);
+                    assert_eq!(row.values.len(), kinds.len());
                     assert_eq!(row.values[0].unwrap() > 1.0, shear_ng);
-                    assert!(row.values[1].unwrap() > 1.0);
+                    assert!(row.values[kinds.len() - 1].unwrap() > 1.0);
                 }
                 let ratios = member_ratios_for_filter(checks, CheckRatioFilter::Max);
                 assert_eq!(ratios.len(), 1);

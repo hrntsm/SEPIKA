@@ -196,16 +196,24 @@ fn line_bar_coords(
     Ok(coords)
 }
 
+fn first_layer_mm(cover_mm: f64, transverse: RebarSize, main: RebarSize) -> f64 {
+    cover_mm + transverse.outer_diameter_mm() + main.outer_diameter_mm() / 2.
+}
+
+fn layer_spacing_mm(main: RebarSize) -> f64 {
+    match main {
+        RebarSize::Standard(s) => s.standard_layout_mm().1,
+        RebarSize::DiameterMm(d) => center_spacing_mm(d),
+    }
+}
+
 impl RcBeamRebar {
     pub fn first_layer_mm(&self) -> f64 {
-        self.cover + self.stirrup.dia.outer_diameter_mm() + self.main_dia.outer_diameter_mm() / 2.
+        first_layer_mm(self.cover, self.stirrup.dia, self.main_dia)
     }
 
     pub fn layer_spacing_mm(&self) -> f64 {
-        match self.main_dia {
-            RebarSize::Standard(s) => s.standard_layout_mm().1,
-            RebarSize::DiameterMm(d) => center_spacing_mm(d),
-        }
+        layer_spacing_mm(self.main_dia)
     }
 
     /// 実鉄筋座標 `[mm]` を生成する。未入力（`is_unset`）なら空。
@@ -398,6 +406,11 @@ impl RcBeamRebar {
 }
 
 impl RcRectColumnRebar {
+    /// 断面縁から最外段の主筋中心までの距離 [mm]。
+    pub fn first_layer_mm(&self) -> f64 {
+        first_layer_mm(self.cover, self.hoop.dia, self.main_dia)
+    }
+
     /// 実鉄筋座標 `[mm]` を生成する。未入力（`is_unset`）なら空。
     ///
     /// 生成できない配置は [`RebarGeometryError`] を返す。
@@ -431,10 +444,8 @@ impl RcRectColumnRebar {
         check_non_negative("cover", self.cover)?;
         check_non_negative("hoop_dia", self.hoop.dia.designation_or_diameter_mm())?;
 
-        let k0 = self.cover
-            + self.hoop.dia.designation_or_diameter_mm()
-            + self.main_dia.designation_or_diameter_mm() / 2.0;
-        let s = center_spacing_mm(self.main_dia.designation_or_diameter_mm());
+        let k0 = self.first_layer_mm();
+        let s = layer_spacing_mm(self.main_dia);
 
         let y_inner = d / 2.0 - k0 - (nx - 1) as f64 * s;
         let x_inner = b / 2.0 - k0 - (ny - 1) as f64 * s;
@@ -573,9 +584,7 @@ impl RcRectColumnRebar {
             RectEdge::Left | RectEdge::Right => (&self.y, b),
         };
         let count = counts.first().copied().unwrap_or(0) as usize;
-        let k0 = self.cover
-            + self.hoop.dia.designation_or_diameter_mm()
-            + self.main_dia.designation_or_diameter_mm() / 2.0;
+        let k0 = self.first_layer_mm();
         SteelSide {
             count,
             area_mm2: count as f64 * self.main_dia.area_mm2(),
@@ -597,16 +606,19 @@ impl RcRectColumnRebar {
         steel_side(
             counts,
             self.main_dia,
-            self.cover
-                + self.hoop.dia.designation_or_diameter_mm()
-                + self.main_dia.designation_or_diameter_mm() / 2.,
-            center_spacing_mm(self.main_dia.designation_or_diameter_mm()),
+            self.first_layer_mm(),
+            layer_spacing_mm(self.main_dia),
             depth,
         )
     }
 }
 
 impl RcCircleColumnRebar {
+    /// 断面縁から最外段の主筋中心までの距離 [mm]。
+    pub fn first_layer_mm(&self) -> f64 {
+        first_layer_mm(self.cover, self.hoop.dia, self.main_dia)
+    }
+
     /// 実鉄筋座標 `[mm]` を生成する。未入力（`is_unset`）なら空。
     ///
     /// 生成できない配置は [`RebarGeometryError`] を返す。
@@ -629,20 +641,14 @@ impl RcCircleColumnRebar {
         check_non_negative("cover", self.cover)?;
         check_non_negative("hoop_dia", self.hoop.dia.designation_or_diameter_mm())?;
 
-        let r = d / 2.0
-            - self.cover
-            - self.hoop.dia.designation_or_diameter_mm()
-            - self.main_dia.designation_or_diameter_mm() / 2.0;
+        let r = d / 2.0 - self.first_layer_mm();
         if r <= 0.0 {
             return Err(RebarGeometryError::OutOfBounds);
         }
         let n = self.count;
         if n >= 2 {
             let chord = 2.0 * r * (std::f64::consts::PI / n as f64).sin();
-            if !spacing_ok(
-                chord,
-                center_spacing_mm(self.main_dia.designation_or_diameter_mm()),
-            ) {
+            if !spacing_ok(chord, layer_spacing_mm(self.main_dia)) {
                 return Err(RebarGeometryError::SpacingOrSymmetry);
             }
         }
@@ -691,9 +697,7 @@ impl RcCircleColumnRebar {
         if self.is_unset() {
             return 0.0;
         }
-        let k0 = self.cover
-            + self.hoop.dia.designation_or_diameter_mm()
-            + self.main_dia.designation_or_diameter_mm() / 2.0;
+        let k0 = self.first_layer_mm();
         (self.equivalent_square_side_mm(d) - k0).max(0.0)
     }
 
@@ -1097,6 +1101,23 @@ mod tests {
         let bar_area_mm2 = std::f64::consts::PI * 11.0_f64.powi(2);
         assert!((r.x_direction_area_mm2() - 12.0 * bar_area_mm2).abs() < 1e-9);
         assert!((r.y_direction_area_mm2() - 8.0 * bar_area_mm2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn 柱の標準径は最外径と標準段間隔を全段重心にも使う() {
+        use crate::section_shape::{RebarSize, StandardRebar};
+        let mut r = rect_column(vec![3, 3], vec![4]);
+        r.cover = 40.;
+        r.main_dia = RebarSize::Standard(StandardRebar::D22);
+        r.hoop.dia = RebarSize::Standard(StandardRebar::D13);
+        assert_eq!(r.first_layer_mm(), 68.);
+        assert!(
+            (r.edge_steel_all_layers(RectEdge::Top, 600., 600.)
+                .effective_depth_mm
+                - 502.5)
+                .abs()
+                < 1e-9
+        );
     }
 
     #[test]

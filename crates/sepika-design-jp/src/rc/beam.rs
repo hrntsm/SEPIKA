@@ -22,8 +22,7 @@ use sepika_core::face_distance::{girder_column_face_misses_due_to_offset, girder
 use sepika_core::geom::vec3::{cross, dist, dot, local_frame_axes, unit, unit_from};
 use sepika_core::ids::ElemId;
 use sepika_core::model::{
-    ElementData, EndCondition, FrameSectionUse, Material, MaterialCategory, Model, Node,
-    SupportMemberId,
+    ElementData, EndCondition, FrameSectionUse, Material, Model, Node, SupportMemberId,
 };
 use sepika_core::section_shape::{RcBeamRebar, SectionShape};
 
@@ -728,14 +727,7 @@ pub(crate) fn beam_check(
         .as_ref()
         .filter(|_| !long_term && !ctx.rc_damage_control);
     let uses_qd1 = seismic_qd.is_some_and(|qd| qd.method != QdMethod::Qd2);
-    let bond_rebar_supported = matches!(
-        rebar.main_dia,
-        sepika_core::section_shape::RebarSize::Standard(_)
-    ) || (main_rebar_valid
-        && ctx
-            .rebar_material
-            .as_ref()
-            .is_some_and(|m| m.category == MaterialCategory::Rebar));
+    let bond_rebar_supported = super::bond::deformed_bar(rebar.main_dia, ctx, main_rebar_valid);
     let allow = rc_allow(
         fc_raw,
         mat.concrete_class,

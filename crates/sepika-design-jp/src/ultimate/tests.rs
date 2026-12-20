@@ -1117,8 +1117,8 @@ fn bond_stress_can_fail_independently_of_unavailable_shear() {
         .remove(0)
     };
     for (axis, depth, expected) in [
-        (RcUltimateBondAxis::Strong, 639.0, 0.803685),
-        (RcUltimateBondAxis::Weak, 539.0, 0.771028),
+        (RcUltimateBondAxis::Strong, 637.0, 0.803005),
+        (RcUltimateBondAxis::Weak, 537.0, 0.770402),
     ] {
         let entry = RcUltimateBondInput {
             axis,

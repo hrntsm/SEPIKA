@@ -32,6 +32,7 @@ fn model(is_beam: bool) -> Model {
         }
         SectionShape::RcColumnRect { rebar, .. } => {
             rebar.main_dia = main;
+            rebar.cover = 37.5;
             rebar.hoop.dia = shear;
         }
         _ => unreachable!(),

@@ -227,6 +227,22 @@ impl DesignRun<'_> {
             qd_method: settings.qd_method,
             rc_shear_amplification: settings.rc_shear_amplification,
             rc_beam_checks: settings.rc_beam_checks,
+            rc_column_checks: settings.rc_column_checks,
+            heavy_snow_zone: settings.heavy_snow_zone,
+            rc_wall_shares: load
+                .terms()
+                .iter()
+                .find_map(|&(id, k)| {
+                    let case = model.load_case(id)?;
+                    if k == 0.
+                        || case.kind != sepika_core::model::LoadCaseKind::Seismic
+                        || sepika_core::model::standard_seismic_case_axis(&case.name).is_none()
+                    {
+                        return None;
+                    }
+                    Some(case_response(id)?.wall_shares.as_slice())
+                })
+                .unwrap_or_default(),
             rc_attached_shear: settings.rc_attached_shear,
             steel_compression_method: settings.steel_compression_method,
             long_member_forces,

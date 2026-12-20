@@ -211,7 +211,7 @@ mod wall_shares;
 pub use rc_column_faces::{
     superpose_rc_column_faces, RcColumnFaceEnds, RcColumnFaceForce, RcColumnSectionForces,
 };
-pub use wall_shares::{StoryWallShare, WallShare};
+pub use wall_shares::{wall_group_flags, StoryWallShare, WallShare};
 mod steel_panel_faces;
 pub use steel_panel_faces::SteelPanelColumnFaceForce;
 
@@ -711,9 +711,8 @@ fn recover_static(
         let u_elem = crate::common::elem_loop::gather_u_elem(gdofs, u_free);
         let loads = physical.member_loads(elem.id);
         let rc_column_faces =
-            sepika_element::frame::beam::check_column_faces(model, elem, &adjacency)
-                .map(|geometry| geometry.ends)
-                .filter(|ends| ends.iter().any(Option::is_some));
+            sepika_core::face_distance::rc_column_check_faces(model, elem, &adjacency)
+                .filter(|geometry| geometry.ends.iter().any(Option::is_some));
         let mut nodal = Vec::<(usize, [f64; 6])>::new();
         let mut vertical = [0.0; 2];
         let mut add_nodal = |node: usize, d: usize, value: f64| {
@@ -740,18 +739,8 @@ fn recover_static(
                 .iter()
                 .map(|(xi, _)| *xi)
                 .collect::<Vec<_>>();
-            if rc_column_faces.is_some() {
-                if let Some([[a, i], [j, b]]) =
-                    sepika_element::frame::beam::wing_column_ranges(model, elem, &adjacency)
-                {
-                    let length = model.member_length(elem);
-                    for (outer, inner) in [(a, i), (b, j)] {
-                        if outer != inner && !positions.contains(&(outer / length)) {
-                            positions.push(outer / length);
-                        }
-                    }
-                    positions.sort_by(f64::total_cmp);
-                }
+            if let Some(faces) = &rc_column_faces {
+                faces.add_outer_stations(model.member_length(elem), &mut positions);
             }
             let forces = response
                 .section
@@ -761,7 +750,7 @@ fn recover_static(
             if let Some(faces) = rc_column_faces {
                 rc_column_face_forces.push((
                     elem.id,
-                    rc_column_faces::recover(faces, Some(&response.section)),
+                    rc_column_faces::recover(faces.ends, Some(&response.section)),
                 ));
             }
             if elem.kind.is_primary_frame_support()
@@ -793,7 +782,7 @@ fn recover_static(
             }
         } else {
             if let Some(faces) = rc_column_faces {
-                rc_column_face_forces.push((elem.id, rc_column_faces::recover(faces, None)));
+                rc_column_face_forces.push((elem.id, rc_column_faces::recover(faces.ends, None)));
             }
             recover_girder_column_faces(
                 model,
