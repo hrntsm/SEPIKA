@@ -861,6 +861,157 @@ fn configure_indicators(m: &mut Model) {
 }
 
 #[test]
+fn rc例題の上下二層の腰壁と垂れ壁を柱から切って照合する() {
+    use sepika_solver::statics::analysis::Analysis;
+
+    for (cut, method) in [
+        (false, SlitStiffness::WeightOnly),
+        (true, SlitStiffness::WeightOnly),
+        (true, SlitStiffness::Jsca),
+    ] {
+        let mut m = super::cmq::seismic_example(false);
+        m.stress_cfg.rc_frame_stiffness = RcFrameStiffness {
+            bending: MiscWallBending::OriginalDepth,
+            shear: RcFrameShearArea::BareRectangle,
+            exclude_wings_from_column_area: true,
+            slit: method,
+        };
+        m.stress_cfg.wall_shear_area_method = WallShearAreaMethod::RectangularPlate;
+        if cut {
+            for n in [0, 13] {
+                let index = m
+                    .wall_plates
+                    .iter()
+                    .position(|p| {
+                        p.boundary_nodes(&m).is_some_and(|nodes| {
+                            [n, n + 3, n + 13, n + 16]
+                                .iter()
+                                .all(|i| nodes.contains(&NodeId(*i)))
+                        })
+                    })
+                    .unwrap();
+                m.wall_plates[index].slit.column_face = [true; 2];
+            }
+        }
+        let settings = AnalysisSettings::default();
+        let report = prepare_model_for_analysis(&mut m, &settings, None).unwrap();
+        let prep = build_preparation_result(
+            &m,
+            &settings,
+            &report.panels,
+            Ok(sepika_solver::statics::analysis::approximate_period_s(&m)),
+            (0, 0),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                m.slabs.len(),
+                m.secondary_beam_axes().len(),
+                m.wall_plates.len()
+            ),
+            (27, 18, 24)
+        );
+        let zone = |i, j| member_at(&m, i, j).rigid_zone.bending_arms_mm();
+        assert_eq!(
+            zone(0, 13),
+            [if cut { [350., 150.] } else { [850., 450.] }, [850., 700.]]
+        );
+        assert_eq!(
+            zone(13, 26)[0],
+            if cut { [200., 125.] } else { [700., 425.] }
+        );
+        let jsca = method == SlitStiffness::Jsca;
+        for (i, rigid, before, after, area, factor) in [
+            (0, [0., 50.], 354.167, 291.667, 350000., 1.129),
+            (13, [0., 137.5], 162.398, 120.148, 227500., 1.81949104658604),
+            (26, [75., 150.], 108., 94.5, 210000., 1.329),
+        ] {
+            let row = prep
+                .member_stiffness
+                .iter()
+                .find(|r| r.elem == member_at(&m, i, i + 3).id)
+                .unwrap();
+            assert_eq!(zone(i, i + 3)[0], [rigid[usize::from(cut)]; 2]);
+            let multiplier = if jsca { factor } else { 1. };
+            let inertia = row.effective_inertia.unwrap();
+            assert!(
+                (inertia / multiplier - if cut { after } else { before } * 1e8).abs() <= 50000.,
+                "{i}: {inertia}"
+            );
+            assert!((row.shear_areas_mm2.unwrap()[0] - area * multiplier / 1.5).abs() < 1e-5);
+            if cut {
+                assert_eq!(row.effective_area, Some(area));
+            }
+        }
+        if jsca {
+            continue;
+        }
+        // 骨組XMLの代表節点と水平力。再読込時の屋上階の重心差を除く。
+        let mut model = sepika_core::wall_expand::with_wall_elements(&m).into_owned();
+        model.nodes[12].coord[..2].copy_from_slice(&[8008.9, 7439.1]);
+        model.nodes[25].coord[..2].copy_from_slice(&[7595.9, 7139.7]);
+        let solver = Analysis::prepare(&model).unwrap();
+        for (axis, name) in [EX_CASE_NAME, EY_CASE_NAME].into_iter().enumerate() {
+            let mut c = model
+                .load_cases
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap()
+                .clone();
+            assert_eq!(c.nodal.len(), 2);
+            for load in &mut c.nodal {
+                load.values[axis] = match load.node.0 {
+                    12 => 461400.,
+                    25 => 643500.,
+                    _ => unreachable!(),
+                };
+            }
+            let (r, f) = solver.linear_static_with_story_element_forces(&c).unwrap();
+            if axis == 0 {
+                // 1通りの応力図。両端曲げ [kN·m] とせん断 [kN] の絶対値。
+                for (i, j, joined, slit) in [
+                    (0, 3, [62., 52., 23.], [45., 44., 18.]),
+                    (13, 16, [63., 59., 25.], [52., 53., 21.]),
+                    (26, 29, [31., 28., 12.], [28., 27., 11.]),
+                    (0, 13, [62., 38., 24.], [45., 30., 18.]),
+                    (13, 26, [26., 31., 15.], [22., 28., 13.]),
+                ] {
+                    let [u, v] = ends(&r.member_forces, member_at(&m, i, j));
+                    let reference = if cut { slit } else { joined };
+                    for (actual, target) in [u[5] / 1e6, v[5] / 1e6, u[1] / 1e3]
+                        .into_iter()
+                        .zip(reference)
+                    {
+                        assert!(
+                            (actual.abs() - target).abs() <= 0.5 + 0.02 * target,
+                            "{i}-{j} {actual} {target}"
+                        );
+                    }
+                }
+            }
+            let id = member_at(&m, 0, 13).id;
+            let q = f[0]
+                .1
+                .as_ref()
+                .unwrap()
+                .iter()
+                .find(|(elem, _)| *elem == id)
+                .unwrap()
+                .1[axis]
+                / 1000.;
+            let k = q / (r.disp[13][axis] - r.disp[0][axis]);
+            let (target_q, target_k) = match (axis, cut) {
+                (0, false) => (24., 31.1),
+                (0, true) => (18., 22.7),
+                _ => (81., 34.1),
+            };
+            assert!((q - target_q).abs() < 0.7, "{name}: {q}");
+            assert!((k - target_k).abs() < 0.12, "{name}: {k}");
+        }
+    }
+}
+
+#[test]
 fn rc例題の剛心と偏心率と剛性率() {
     use sepika_design_jp::secondary::story_metrics::StoryMetricsCtx;
     use sepika_solver::statics::analysis::SeismicDir;
@@ -869,6 +1020,7 @@ fn rc例題の剛心と偏心率と剛性率() {
         bending: MiscWallBending::OriginalDepth,
         shear: RcFrameShearArea::BareRectangle,
         exclude_wings_from_column_area: true,
+        slit: sepika_core::model::SlitStiffness::WeightOnly,
     };
     m.stress_cfg.wall_shear_area_method = WallShearAreaMethod::RectangularPlate;
     configure_indicators(&mut m);

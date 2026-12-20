@@ -1242,10 +1242,11 @@ pub fn build_preparation_csv(app: &App) -> String {
     }
 
     out.push_str(&format!(
-        "\n[RC矩形柱・梁の剛性]\n雑壁の曲げ,{}\nせん断有効断面積,{}\nRC柱の軸剛性,{}\n",
+        "\n[RC矩形柱・梁の剛性]\n雑壁の曲げ,{}\nせん断有効断面積,{}\nRC柱の軸剛性,{}\n完全スリット付き雑壁,{}\n",
         p.rc_frame_stiffness.bending.label(),
         p.rc_frame_stiffness.shear.label(),
-        p.rc_frame_stiffness.column_area_label()
+        p.rc_frame_stiffness.column_area_label(),
+        p.rc_frame_stiffness.slit.label()
     ));
     if !p.wall_shear_areas_mm2.is_empty() {
         out.push_str("\n[耐震壁の面内有効せん断断面積]\n壁要素ID,算定方式,開口低減後As[mm2]\n");

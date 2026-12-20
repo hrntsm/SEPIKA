@@ -1772,6 +1772,7 @@ fn rc柱梁の剛性方式を編集すると再計算が必要になり取消と
         bending: MiscWallBending::OriginalDepth,
         shear: RcFrameShearArea::BareRectangle,
         exclude_wings_from_column_area: true,
+        slit: sepika_core::model::SlitStiffness::WeightOnly,
     };
     assert!(app.apply_model_edit(Box::new(sepika_app::edit::SetRcFrameStiffness { settings })));
     assert!(app.core.scoped.staleness.preparation_stale);
@@ -1793,6 +1794,14 @@ fn rc柱梁の剛性方式を編集すると再計算が必要になり取消と
         settings
     );
     let csv = sepika_app::summary::build_preparation_csv(&app);
+    assert!(csv.contains("完全スリット付き雑壁,重量のみ"));
+    let elem = app.core.model.elements[0].id;
+    let planes = [Some([1.25, 1.15]), None];
+    assert!(app.apply_model_edit(Box::new(sepika_app::edit::SetSlitFactors { elem, planes })));
+    assert_eq!(app.core.model.slit_factors(elem), planes);
+    assert!(app.core.scoped.staleness.preparation_stale);
+    app.undo_action();
+    assert_eq!(app.core.model.slit_factors(elem), [None; 2]);
     assert!(csv.contains("RC柱の軸剛性,袖壁を除く"));
     assert!(csv.contains("雑壁の曲げ,原断面と同じせいの等面積矩形"));
     assert!(csv.contains("せん断有効断面積,原断面のみ（κ＝1.5）"));

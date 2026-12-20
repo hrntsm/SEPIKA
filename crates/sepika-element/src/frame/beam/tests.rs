@@ -1850,7 +1850,7 @@ fn test_column_face_slit_drops_wing_wall_but_keeps_girder_strip() {
     use sepika_core::model::WallSlit;
     let plain = build(WallSlit::default());
     let slit = build(WallSlit {
-        column_face: [true, true],
+        column_face: [true, false],
         beam_face: [false, false],
     });
 
@@ -1881,14 +1881,46 @@ fn test_column_face_slit_drops_wing_wall_but_keeps_girder_strip() {
     );
     assert!(
         (beam_slit.a - beam_plain.a).abs() < 1e-9,
-        "柱際スリットは梁への腰壁算入を変えない: {} != {}",
+        "片側の柱際スリットは梁への腰壁算入を変えない: {} != {}",
         beam_slit.a,
         beam_plain.a
     );
     assert!(
         (beam_slit.iz - beam_plain.iz).abs() < 1e-6,
-        "柱際スリットは梁の面内剛性を変えない"
+        "片側の柱際スリットは梁の面内剛性を変えない"
     );
+
+    let mut free = build(WallSlit {
+        column_face: [true; 2],
+        beam_face: [false; 2],
+    });
+    assert!(BeamElement::try_new(&beam_elem, &free)
+        .err()
+        .unwrap()
+        .contains("倍率"));
+    assert!(crate::factory::elastic_stiffness_input_issue(&beam_elem, &free).is_some());
+    free.set_slit_factors(beam_elem.id, [Some([1.6, 1.2]), None]);
+    let direct = BeamElement::try_new(&beam_elem, &free).unwrap();
+    free.stress_cfg.rc_frame_stiffness.slit = sepika_core::model::SlitStiffness::WeightOnly;
+    let bare = BeamElement::try_new(&beam_elem, &free).unwrap();
+    assert!(crate::wall::misc_wall::misc_stiffness_wall_plates(&free).is_empty());
+    assert_eq!(bare.a, beam_sec.area);
+    assert_eq!(direct.a, bare.a);
+    assert_eq!(direct.iy, bare.iy);
+    assert_eq!(direct.as_z, bare.as_z);
+    assert!((direct.iz / bare.iz - 1.6).abs() < 1e-12);
+    assert!((direct.as_y / bare.as_y - 1.2).abs() < 1e-12);
+
+    let mut wing = build(WallSlit {
+        column_face: [false, true],
+        beam_face: [true; 2],
+    });
+    assert!(BeamElement::try_new(&column_elem, &wing).is_err());
+    wing.set_slit_factors(column_elem.id, [Some([1.4, 1.1]), None]);
+    let c = BeamElement::try_new(&column_elem, &wing).unwrap();
+    assert_eq!(c.a, col_sec.area);
+    assert!((c.iz / column_slit.iz - 1.4).abs() < 1e-12);
+    assert!((c.as_y / column_slit.as_y - 1.1).abs() < 1e-12);
 
     let bottom_slit = build(WallSlit {
         column_face: [false, false],

@@ -870,7 +870,7 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
     }
     ui.label(
         egui::RichText::new(
-            "三方スリットは柱際 2 辺と上下いずれか 1 辺、完全スリットは 4 辺を切った状態です。\
+            "完全スリットで縁を切る辺を指定します。三方を切る袖壁は、接続柱側の自重負担率を100%にしてください。\
              4 辺すべてが一体でなければ耐震壁として成立しません。",
         )
         .color(crate::theme::UI_MUTED)

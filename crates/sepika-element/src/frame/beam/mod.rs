@@ -7,6 +7,7 @@ mod element;
 mod forces;
 mod loaded_response;
 mod rigid_zone;
+mod slit;
 pub(crate) mod state;
 mod stiffness;
 mod stiffness_factors;

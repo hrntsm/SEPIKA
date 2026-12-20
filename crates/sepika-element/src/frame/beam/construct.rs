@@ -242,6 +242,7 @@ impl BeamElement {
             let same_pair = |a: [NodeId; 2], b: (NodeId, NodeId)| -> bool {
                 (a[0] == b.0 && a[1] == b.1) || (a[0] == b.1 && a[1] == b.0)
             };
+            let mut slit = [super::slit::SlitPlane::default(); 2];
             let mut by_plane: [Vec<WallStrip>; 2] = Default::default();
             let [i_mm, j_mm] = data.end_offsets_mm;
             let offset_mm = std::array::from_fn(|k| (i_mm[k] + j_mm[k]) * 0.5);
@@ -272,6 +273,10 @@ impl BeamElement {
                             continue;
                         }
                         require_wall_support(wall.plate.0, "袖壁", FrameSectionUse::Column)?;
+                        if wall.slit.both_beam_faces() {
+                            slit[plane].manual = true;
+                            continue;
+                        }
                         by_plane[plane].push(WallStrip {
                             length_mm,
                             width_mm: wall.t,
@@ -300,6 +305,19 @@ impl BeamElement {
                         continue;
                     }
                     require_wall_support(wall.plate.0, "腰壁・垂れ壁", FrameSectionUse::Girder)?;
+                    if wall.slit.column_face == [true; 2] {
+                        slit[0].add_strip(
+                            wall,
+                            sign,
+                            hw,
+                            wall.bottom_pair.is_some_and(|b| b[1] == n0)
+                                || wall.top_pair.is_some_and(|t| t[1] == n0),
+                            model
+                                .wall_plate(wall.plate)
+                                .map_or(usize::MAX, |p| p.openings.len()),
+                        );
+                        continue;
+                    }
                     by_plane[0].push(WallStrip {
                         length_mm: hw,
                         width_mm: wall.t,
@@ -312,43 +330,60 @@ impl BeamElement {
                 .enumerate()
             {
                 let strips = &by_plane[plane];
-                if strips.is_empty() {
-                    continue;
-                }
-                let [depth_mm, width_mm] = dimensions[plane];
-                let added_mm2 = strips.iter().map(WallStrip::area_mm2).sum::<f64>();
-                let bending = factors.wall_composite.filter(|b| {
-                    matches!(
-                        (plane, b.axis),
-                        (0, WallGirderMomentAxis::SectionY) | (1, WallGirderMomentAxis::SectionZ)
-                    )
-                });
-                if rect && settings.bending == MiscWallBending::OriginalDepth {
-                    *inertia += added_mm2 * depth_mm.powi(2) / 12.;
-                } else {
-                    let (area_mm2, centroid_mm) = bending
-                        .map_or((sec.area * wall_girder_factor, 0.), |b| {
-                            (b.area_mm2, b.centroid_mm)
-                        });
-                    *inertia = composite_inertia_mm4(*inertia, area_mm2, centroid_mm, strips);
-                }
-                if shear_from_shape[plane] {
-                    if settings.shear == RcFrameShearArea::StrainEnergy {
-                        let composite_mm2 = composite_shear_area_mm2(depth_mm, width_mm, strips)
+                if !strips.is_empty() {
+                    let [depth_mm, width_mm] = dimensions[plane];
+                    let added_mm2 = strips.iter().map(WallStrip::area_mm2).sum::<f64>();
+                    let bending = factors.wall_composite.filter(|b| {
+                        matches!(
+                            (plane, b.axis),
+                            (0, WallGirderMomentAxis::SectionY)
+                                | (1, WallGirderMomentAxis::SectionZ)
+                        )
+                    });
+                    if rect && settings.bending == MiscWallBending::OriginalDepth {
+                        *inertia += added_mm2 * depth_mm.powi(2) / 12.;
+                    } else {
+                        let (area_mm2, centroid_mm) = bending
+                            .map_or((sec.area * wall_girder_factor, 0.), |b| {
+                                (b.area_mm2, b.centroid_mm)
+                            });
+                        *inertia = composite_inertia_mm4(*inertia, area_mm2, centroid_mm, strips);
+                    }
+                    if shear_from_shape[plane] {
+                        if settings.shear == RcFrameShearArea::StrainEnergy {
+                            let composite_mm2 = composite_shear_area_mm2(
+                                depth_mm, width_mm, strips,
+                            )
                             .ok_or_else(|| {
                                 format!(
                                     "部材 ID {} の雑壁付き断面のせん断有効断面積を算定できません",
                                     data.id.0
                                 )
                             })?;
-                        *shear_area = composite_mm2
-                            + (wall_girder_factor - 1.) * depth_mm * width_mm / KAPPA_RC;
+                            *shear_area = composite_mm2
+                                + (wall_girder_factor - 1.) * depth_mm * width_mm / KAPPA_RC;
+                        }
+                    } else {
+                        *shear_area += added_mm2 / KAPPA_RC;
                     }
-                } else {
-                    *shear_area += added_mm2 / KAPPA_RC;
+                    if !is_vertical_member || !settings.exclude_wings_from_column_area {
+                        a_stiff += added_mm2;
+                    }
                 }
-                if !is_vertical_member || !settings.exclude_wings_from_column_area {
-                    a_stiff += added_mm2;
+                if let Some([ei, ga]) = slit[plane]
+                    .factors(
+                        model,
+                        data,
+                        plane,
+                        sec.depth,
+                        rect && strips.is_empty()
+                            && factors.wall_composite.is_none()
+                            && wall_girder_factor == 1.,
+                    )
+                    .map_err(BeamPropertyError::WallSupport)?
+                {
+                    *inertia *= ei;
+                    *shear_area *= ga;
                 }
             }
         }

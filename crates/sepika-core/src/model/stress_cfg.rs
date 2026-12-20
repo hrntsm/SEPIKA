@@ -37,7 +37,53 @@ impl RcFrameShearArea {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SlitStiffness {
+    #[default]
+    Jsca,
+    WeightOnly,
+}
+
+impl SlitStiffness {
+    pub fn weight_only(self, slit: super::WallSlit) -> bool {
+        self == Self::WeightOnly && (slit.column_face == [true; 2] || slit.both_beam_faces())
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Jsca => "梁はJSCA式・部材別指定優先",
+            Self::WeightOnly => "重量のみ",
+        }
+    }
+}
+
+/// 完全スリット付き雑壁を持つ部材の局所 y・z 変位方向別の `[EI倍率, GA倍率]`。
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SlitFactors {
+    pub elem: crate::ids::ElemId,
+    pub planes: [Option<[f64; 2]>; 2],
+}
+
+impl super::Model {
+    pub fn slit_factors(&self, elem: crate::ids::ElemId) -> [Option<[f64; 2]>; 2] {
+        self.slit_factors
+            .iter()
+            .find(|a| a.elem == elem)
+            .map_or([None; 2], |a| a.planes)
+    }
+
+    pub fn set_slit_factors(&mut self, elem: crate::ids::ElemId, planes: [Option<[f64; 2]>; 2]) {
+        self.slit_factors.retain(|a| a.elem != elem);
+        if planes != [None; 2] {
+            self.slit_factors.push(SlitFactors { elem, planes });
+            self.slit_factors.sort_by_key(|a| a.elem);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RcFrameStiffness {
+    #[serde(default)]
+    pub slit: SlitStiffness,
     pub bending: MiscWallBending,
     pub shear: RcFrameShearArea,
     /// RC柱の軸剛性に限り袖壁を除く。既定は算入。

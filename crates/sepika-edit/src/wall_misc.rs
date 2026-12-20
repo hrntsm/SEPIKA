@@ -37,6 +37,35 @@ impl EditCommand for SetMemberRigidZone {
     }
 }
 
+pub struct SetSlitFactors {
+    pub elem: ElemId,
+    pub planes: [Option<[f64; 2]>; 2],
+}
+
+impl EditCommand for SetSlitFactors {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        if model.element(self.elem).is_none()
+            || self
+                .planes
+                .iter()
+                .flatten()
+                .flatten()
+                .any(|v| !v.is_finite() || *v <= 0.)
+        {
+            return Box::new(Noop);
+        }
+        let planes = model.slit_factors(self.elem);
+        model.set_slit_factors(self.elem, self.planes);
+        Box::new(Self {
+            elem: self.elem,
+            planes,
+        })
+    }
+    fn label(&self) -> &str {
+        "完全スリット付き部材の剛性倍率変更"
+    }
+}
+
 pub struct SetRcFrameStiffness {
     pub settings: sepika_core::model::RcFrameStiffness,
 }

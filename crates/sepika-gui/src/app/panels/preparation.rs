@@ -367,6 +367,19 @@ impl App {
                     });
                 ui.checkbox(&mut settings.exclude_wings_from_column_area, "RC柱の軸剛性から袖壁を除く")
                     .on_hover_text("柱の軸力が小さくなる場合があります。曲げ・せん断と梁の軸剛性には影響しません。");
+                use sepika_app::model::SlitStiffness;
+                ui.label("完全スリット付き雑壁の面内剛性");
+                egui::ComboBox::from_id_salt("slit_stiffness")
+                    .selected_text(settings.slit.label())
+                    .show_ui(ui, |ui| {
+                        for value in [SlitStiffness::Jsca, SlitStiffness::WeightOnly] {
+                            ui.selectable_value(&mut settings.slit, value, value.label());
+                        }
+                    });
+                ui.label(match settings.slit {
+                    SlitStiffness::Jsca => "袖壁や式の適用外は部材表で倍率を指定してください。JSCA式が剛性を過大評価する場合があります。",
+                    SlitStiffness::WeightOnly => "部材別の入力も無効です。地震時に負担応力が小さくなる場合があります。",
+                });
                 if settings != current {
                     self.apply_model_edit(Box::new(sepika_app::edit::SetRcFrameStiffness { settings }));
                 }

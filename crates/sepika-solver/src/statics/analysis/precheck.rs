@@ -735,7 +735,13 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
         let both_beam_slit: Vec<_> = model
             .wall_plates
             .iter()
-            .filter(|p| p.has_quad_boundary(model) && p.slit.both_beam_faces())
+            .filter(|p| {
+                p.has_quad_boundary(model)
+                    && p.slit.both_beam_faces()
+                    && !(p.slit.column_face[0] != p.slit.column_face[1]
+                        && p.has_valid_self_weight_shares(model)
+                        && sepika_load::wall_plate_load::dl_ratios(model, p).is_ok())
+            })
             .map(|p| p.id.0)
             .collect();
         if !both_beam_slit.is_empty() {
@@ -747,9 +753,8 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
             issues.push(ModelIssue::model(format!(
                 "上下の梁際がともに切れた壁版があります（壁版 {ids}）。\
                  対象は境界が 4 節点の囲まれた壁版です。\
-                 上下の梁際をともに切った納まりは想定していないため、\
-                 自重の支持先の指定によらず入力エラーとします。\
-                 いずれかの梁際のスリットを外してください。"
+                 柱際の一辺だけに接続した袖壁に限り、\
+                 接続柱側の任意辺負担率を100%に指定してください。"
             )));
         }
 

@@ -858,8 +858,9 @@ fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
         prep.rc_frame_stiffness.shear.label()
     ));
     ui.label(format!(
-        "RC柱の軸剛性 ／ {}",
-        prep.rc_frame_stiffness.column_area_label()
+        "RC柱の軸剛性 ／ {}　完全スリット付き雑壁 ／ {}",
+        prep.rc_frame_stiffness.column_area_label(),
+        prep.rc_frame_stiffness.slit.label()
     ));
     if !prep.wall_shear_areas_mm2.is_empty() {
         ui.label(format!(
