@@ -227,6 +227,7 @@ impl DesignRun<'_> {
             qd_method: settings.qd_method,
             rc_shear_amplification: settings.rc_shear_amplification,
             rc_beam_checks: settings.rc_beam_checks,
+            rc_attached_shear: settings.rc_attached_shear,
             steel_compression_method: settings.steel_compression_method,
             long_member_forces,
             gravity_load_terms: long_member_forces.map(|_| gravity_terms.as_slice()),

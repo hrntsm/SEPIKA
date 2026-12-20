@@ -993,6 +993,7 @@ impl App {
                 qd_method,
                 rc_shear_amplification,
                 rc_beam_checks,
+                rc_attached_shear,
                 steel_compression_method,
                 steel_route_two,
                 wall_safety,
@@ -1022,6 +1023,11 @@ impl App {
                         "設計用せん断力に対応するα"
                     }
                 ));
+                ui.label(if *rc_attached_shear {
+                    "壁付き断面の許容せん断力　第19条"
+                } else {
+                    "壁付き断面の許容せん断力　第15条（柱・梁本体）"
+                });
                 for (axis, cfg) in ["X", "Y"].into_iter().zip(rc_shear_amplification) {
                     ui.label(format!(
                         "RC柱・梁 {axis}方向 {}　基本割増率 {}",

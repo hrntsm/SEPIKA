@@ -35,6 +35,8 @@ pub enum SectionComparison {
     RcBeamBending {
         demand_nmm: f64,
         allowable_nmm: Option<f64>,
+        /// 壁を含める前の梁の参考値。総合判定には使わない。
+        reference_nmm: Option<f64>,
         lever_arm: Option<bool>,
     },
     RcShear {
@@ -59,6 +61,7 @@ pub enum SectionComparison {
         steel_compression_mpa: f64,
         steel_tension_mpa: f64,
         steel_limit_mpa: f64,
+        wall_ratio: f64,
         factor: f64,
     },
     RcMomentBounds {

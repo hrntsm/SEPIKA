@@ -517,8 +517,8 @@ fn rc_example() -> (Model, Vec<[f64; 4]>) {
         m.sections.push(Section {
             shape: Some(sepika_core::section_shape::SectionShape::RcWall {
                 thickness: t,
-                pwh_ratio: None,
-                pwv_ratio: None,
+                pwh_ratio: (t == 150.).then_some(71.33 / (t * 150.)),
+                pwv_ratio: (t == 150.).then_some(71.33 / (t * 150.)),
                 ps: if t == 180. {
                     2. * 71.33 / (t * 200.)
                 } else {
@@ -529,6 +529,8 @@ fn rc_example() -> (Model, Vec<[f64; 4]>) {
             width: t,
             frame_use: Some(FrameSectionUse::Wall),
             material: Some(MaterialId(0)),
+            rebar_material: (t == 150.).then_some(MaterialId(4)),
+            shear_rebar_material: (t == 150.).then_some(MaterialId(4)),
             ..Section::zero(sid, format!("壁{}", sid.0))
         });
         let openings: Vec<_> = holes

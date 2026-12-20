@@ -10,15 +10,20 @@ type Forces = [(ElemId, MemberForces)];
 include!("rc_data.rs");
 
 fn prepared_rc_check_model() -> Model {
+    prepared_rc_frame(true)
+}
+fn prepared_rc_frame(comparison_stiffness: bool) -> Model {
     let mut m = super::cmq::seismic_example(false);
     m.stress_cfg.full_span_girder_loads = true;
-    m.stress_cfg.rc_frame_stiffness = RcFrameStiffness {
-        bending: MiscWallBending::OriginalDepth,
-        shear: RcFrameShearArea::BareRectangle,
-        exclude_wings_from_column_area: true,
-        slit: SlitStiffness::WeightOnly,
-    };
-    m.stress_cfg.wall_shear_area_method = WallShearAreaMethod::RectangularPlate;
+    if comparison_stiffness {
+        m.stress_cfg.rc_frame_stiffness = RcFrameStiffness {
+            bending: MiscWallBending::OriginalDepth,
+            shear: RcFrameShearArea::BareRectangle,
+            exclude_wings_from_column_area: true,
+            slit: SlitStiffness::WeightOnly,
+        };
+        m.stress_cfg.wall_shear_area_method = WallShearAreaMethod::RectangularPlate;
+    }
     let settings = AnalysisSettings::default();
     let report = prepare_model_for_analysis(&mut m, &settings, None).unwrap();
     build_preparation_result(
@@ -174,7 +179,15 @@ fn rc例題の全長換算と方向別割増で端部応力と検定比を照合
                         } else if (i, j, side, sign) == (20, 21, false, -1.) {
                             let mz = component.section.as_ref().unwrap().forces[5].unwrap();
                             assert!((mz.abs() / 1e6 - 503.).abs() < 0.5);
-                            assert!((component.ratio - 0.94).abs() < 0.04);
+                            let sepika_design_jp::SectionComparison::RcBeamBending {
+                                reference_nmm: Some(reference),
+                                ..
+                            } = component.section.as_ref().unwrap().comparison
+                            else {
+                                panic!()
+                            };
+                            assert!((mz.abs() / reference - 0.94).abs() < 0.04);
+                            assert!((component.ratio - 0.35232).abs() < 0.0001);
                         }
                     }
                 }
@@ -1411,12 +1424,15 @@ fn rc例題の床と小梁を含む準備計算から大梁の長短期許容値
                         };
                         let section = |kind| find(kind).section.as_ref().unwrap();
                         let SectionComparison::RcBeamBending {
-                            allowable_nmm: Some(ma),
+                            reference_nmm,
+                            allowable_nmm: Some(adopted),
                             ..
                         } = section(CheckKind::Bending).comparison
                         else {
                             panic!()
                         };
+                        // 帳票は壁なし。壁付きの採用値は同じ応力から別に検証する。
+                        let ma = reference_nmm.unwrap_or(adopted);
                         let SectionComparison::RcShear {
                             allowable_n: [Some(qa), _],
                             ..
@@ -1493,10 +1509,12 @@ fn rc例題の床と小梁を含む準備計算から大梁の長短期許容値
                             CheckKind::Bond,
                             CheckKind::FlexuralBond,
                         ] {
-                            assert!(
-                                (0.0..=1.).contains(&find(kind).ratio),
-                                "{i}-{j} {k} {kind:?}"
-                            );
+                            let ratio = if kind == CheckKind::Bending {
+                                mz.abs() * 1e6 / ma
+                            } else {
+                                find(kind).ratio
+                            };
+                            assert!((0.0..=1.).contains(&ratio), "{i}-{j} {k} {kind:?}");
                         }
                         n += 1;
                     }
@@ -1510,5 +1528,106 @@ fn rc例題の床と小梁を含む準備計算から大梁の長短期許容値
             spacing_failures,
             [(29, 30, 2), (30, 31, 0), (32, 33, 2), (33, 34, 0)]
         );
+    }
+}
+
+#[test]
+fn rc例題の二階壁付き梁と直交袖壁付き柱を実際の検定位置で確認する() {
+    use sepika_design_jp::{
+        design_load::MemberLoadSource, run_member_design_checks_from_saved_response,
+        MemberDesignCheckOptions, QdMethod, SectionComparison,
+    };
+    use sepika_solver::statics::linear::superpose_static;
+    let m = prepared_rc_frame(false);
+    let [dl, ll, ex] = [DL_CASE_NAME, LL_FRAME_CASE_NAME, EX_CASE_NAME]
+        .map(|name| m.load_cases.iter().find(|c| c.name == name).unwrap().id);
+    let [g, p, x] = [dl, ll, ex].map(|id| linear_static_once(&m, id).unwrap());
+    let gravity = superpose_static(&[(&g, 1.), (&p, 1.)]).unwrap();
+    let check = |sign, damage, method, wall| {
+        let y = superpose_static(&[(&g, 1.), (&p, 1.), (&x, sign)]).unwrap();
+        let factors = [(dl, 1.), (ll, 1.), (ex, sign)];
+        let opts = MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            rc_damage_control: damage,
+            qd_method: method,
+            rc_attached_shear: wall,
+            long_member_forces: Some(&gravity.member_forces),
+            gravity_load_terms: Some(&factors[..2]),
+            rc_beam_qd1_gravity_faces: &gravity.girder_column_face_forces,
+            rc_column_gravity_face_forces: &gravity.rc_column_face_forces,
+            rc_beam_qd1_face_forces: &y.girder_column_face_forces,
+            rc_column_face_forces: &y.rc_column_face_forces,
+            load: MemberLoadSource::Saved(&factors),
+            ..Default::default()
+        };
+        run_member_design_checks_from_saved_response(&m, &y.member_forces, &[], &opts).unwrap()
+    };
+    let parts = |r: &sepika_design_jp::MemberDesignCheckReport, i, j, kind| {
+        let id = member_at(&m, i, j).id;
+        let mut rows = r
+            .member_checks
+            .iter()
+            .filter_map(|(e, x, out)| {
+                if *e != id {
+                    return None;
+                }
+                let CheckOutcome::Checked(c) = out else {
+                    return None;
+                };
+                c.components
+                    .iter()
+                    .find(|v| v.kind == kind)
+                    .map(|c| (*x, c.ratio, c.section.as_ref().unwrap().comparison.clone()))
+            })
+            .collect::<Vec<_>>();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows
+    };
+    let near = |actual: f64, expected: f64| {
+        assert!((actual - expected).abs() < 0.0001, "{actual} ≠ {expected}")
+    };
+    let a = check(1., true, QdMethod::Min, false);
+    let beam = parts(&a, 21, 24, CheckKind::Bending);
+    assert_eq!(beam.len(), 3);
+    let SectionComparison::RcBeamBending {
+        demand_nmm,
+        allowable_nmm: Some(ma),
+        reference_nmm: Some(bare),
+        ..
+    } = beam[0].2
+    else {
+        panic!()
+    };
+    near(demand_nmm / 1e6, 217.834);
+    near(ma / 1e6, 389.42836);
+    near(demand_nmm / bare, 1.6015);
+    near(beam[0].1, 0.55937);
+    near(parts(&a, 21, 24, CheckKind::Shear)[2].1, 0.98582);
+    let c3 = parts(&a, 8, 21, CheckKind::AxialBending);
+    assert_eq!(c3.len(), 4);
+    near(c3[3].1, 1.25101);
+    let SectionComparison::RcBiaxial { wall_ratio, .. } = c3[3].2 else {
+        panic!()
+    };
+    near(wall_ratio, 1.25101);
+    let d3 = parts(&a, 11, 24, CheckKind::AxialBending);
+    assert_eq!(d3.len(), 4);
+    near(d3[2].1, 0.35126);
+    near(d3[3].1, 0.37975);
+    let reverse = check(-1., true, QdMethod::Min, true);
+    near(
+        parts(&reverse, 11, 24, CheckKind::AxialBending)[3].1,
+        0.95832,
+    );
+    near(parts(&reverse, 21, 24, CheckKind::Bending)[2].1, 0.53904);
+    for (method, b, c, d) in [
+        (QdMethod::Qd1, 0.70350, 2.16971, 1.96387),
+        (QdMethod::Qd2, 0.44400, 0.38073, 0.30149),
+        (QdMethod::Min, 0.44400, 0.38073, 0.30149),
+    ] {
+        let report = check(1., false, method, true);
+        near(parts(&report, 21, 24, CheckKind::Shear)[2].1, b);
+        near(parts(&report, 8, 21, CheckKind::Shear)[0].1, c);
+        near(parts(&report, 11, 24, CheckKind::Shear)[0].1, d);
     }
 }

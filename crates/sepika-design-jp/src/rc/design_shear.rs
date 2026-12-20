@@ -15,6 +15,11 @@ pub(crate) fn shear_demand_without_main_rebar(
     if qd.method != QdMethod::Qd2 {
         return None;
     }
+    if ctx.kind == crate::MemberKind::Column && ctx.rc_attached.in_plane(q_index - 1) {
+        return attached_column_demand(ctx, pos, q_signed, q_index, None)
+            .ok()
+            .map(|v| v.0);
+    }
     let ql = gravity_component(qd, pos, q_index)?;
     column_qd2(ql, q_signed, qd.n_factor).ok()
 }
@@ -75,6 +80,44 @@ pub(super) fn column_design_shear_with_confirmed_mechanism(
     let ql = gravity_component(qd, pos, index).ok_or_else(|| gravity_shear_reason(index))?;
     let qd2 = column_qd2(ql, q_signed, qd.n_factor)?;
     Ok(smaller_demand(qd1, qd2))
+}
+
+pub(super) fn attached_column_demand(
+    ctx: &DesignCtx,
+    pos: f64,
+    q_signed: Option<f64>,
+    index: usize,
+    sum_my: Option<f64>,
+) -> Result<(f64, QdMethod), &'static str> {
+    let qd = ctx
+        .seismic_qd
+        .as_ref()
+        .ok_or("設計用せん断力の条件がありません")?;
+    let qd2 = || {
+        let ql = gravity_component(qd, pos, index).ok_or_else(|| gravity_shear_reason(index))?;
+        if ctx.rc_attached_shear {
+            column_qd2(0., q_signed.map(|q| q - ql), qd.n_factor)
+        } else {
+            column_qd2(ql, q_signed, qd.n_factor)
+        }
+    };
+    if qd.method == QdMethod::Qd2 {
+        return Ok((qd2()?, QdMethod::Qd2));
+    }
+    let span = ctx.rc_attached.span(index - 1, qd.clear_length)?;
+    let mut adjusted = qd.clone();
+    adjusted.clear_length = span;
+    let q1 = mechanism_shear(
+        &adjusted,
+        sum_my.ok_or("袖壁付き柱の両端降伏曲げを確認できません")?,
+    )
+    .filter(|q| q.is_finite() && *q > 0.)
+    .ok_or("袖壁付き柱のQD1を算定できません")?;
+    if qd.method == QdMethod::Qd1 {
+        Ok((q1, QdMethod::Qd1))
+    } else {
+        Ok(smaller_demand(q1, qd2()?))
+    }
 }
 
 fn smaller_demand(qd1: f64, qd2: f64) -> (f64, QdMethod) {

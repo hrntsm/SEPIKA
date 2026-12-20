@@ -556,7 +556,7 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
                 .selectable_label(cfg.qd_method == m, label)
                 .on_hover_text(
                     "地震時短期の設計用せん断力の決定方法。RC梁・柱の損傷制御には適用しません。\
-                     QD1は降伏曲げに基づき、QD2はQL+n・QEで算定します。",
+                     QD1は降伏曲げに基づき、QD2はQL+n・QE、第19条の袖壁付き方向はn・QEで算定します。",
                 )
                 .clicked()
             {
@@ -608,6 +608,16 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
     }
     ui.horizontal_wrapped(|ui| {
         let mut cfg = app.session.state().analysis_cfg;
+        let wall_changed = ui
+            .checkbox(
+                &mut cfg.rc_attached_shear,
+                "一体の袖壁・腰壁・垂れ壁を許容せん断力に算入（第19条）",
+            )
+            .on_hover_text(
+                "未選択は第15条で本体を照査。曲げは一体の壁を含めます。\\
+                 壁付きのQD1は床筋を含まず、設計用せん断力が小さくなる場合があります。",
+            )
+            .changed();
         let method = &mut cfg.rc_beam_checks;
         let before = *method;
         ui.label("RC梁の一次検定");
@@ -623,7 +633,7 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
             .on_hover_text("圧縮筋を引張筋と同じ縁距離に集約し、n倍します。実配筋より許容曲げが大きくなる場合があります。");
         ui.checkbox(&mut method.three_point_shear, "照合用・せん断の3点略算")
             .on_hover_text("両端・中央の曲げと両端のせん断力から正負共通のαを求めます。途中の極値や割増の影響で許容値を過大評価する場合があります。");
-        if before != *method {
+        if wall_changed || before != *method {
             app.commit_analysis_settings(cfg);
             app.run_design_check();
             rechecked = true;

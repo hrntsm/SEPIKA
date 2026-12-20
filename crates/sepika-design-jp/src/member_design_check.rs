@@ -220,6 +220,8 @@ pub struct MemberDesignCheckOptions<'a> {
     /// RC柱・梁の安全性確保の地震時せん断力割増（X、Y）。
     pub rc_shear_amplification: [crate::RcShearAmplification; 2],
     pub rc_beam_checks: crate::RcBeamChecks,
+    /// 一体の壁のある方向は第19条で許容せん断力を算定する。
+    pub rc_attached_shear: bool,
     /// 鋼部材の許容圧縮応力度の算定方式。
     pub steel_compression_method: SteelCompressionMethod,
     /// 呼出側が解析対象の組合せ・部材・局所加力の向きとの一致を確認する。
@@ -552,6 +554,7 @@ fn cut_sides_govern_each_component_independently() {
                         SectionComparison::RcBeamBending {
                             demand_nmm: moment,
                             allowable_nmm: Some(100.),
+                            reference_nmm: None,
                             lever_arm: None,
                         },
                     ),
@@ -836,11 +839,8 @@ impl<'a> PreparedMemberDesign<'a> {
             .elements
             .iter()
             .filter_map(|elem| {
-                let geometry = sepika_core::face_distance::rc_column_girder_faces(
-                    model,
-                    elem,
-                    &frame_adjacency,
-                )?;
+                let geometry =
+                    sepika_element::frame::beam::check_column_faces(model, elem, &frame_adjacency)?;
                 geometry
                     .ends
                     .iter()
@@ -1579,7 +1579,9 @@ fn run_member_design_checks_impl(
             _ => None,
         };
 
-        let slab_contribution = matches!(rc_beam_qd1, Some(Ok(_)))
+        let attached = crate::rc::AttachedSection::resolve(model, elem, sec);
+        let has_wall = attached.active();
+        let slab_contribution = (matches!(rc_beam_qd1, Some(Ok(_))) && !has_wall)
             .then(|| crate::rc::beam_qd1_slab_contribution(model, frame_adjacency, elem))
             .flatten();
         let slab_moments_nmm = slab_contribution.map(|slab| slab.end_moments_nmm);
@@ -1706,6 +1708,8 @@ fn run_member_design_checks_impl(
             rc_beam_qd1_slab_end_moments_nmm: slab_moments_nmm,
             rc_beam_end_mz_nmm: None,
             rc_beam_checks: options.rc_beam_checks,
+            rc_attached_shear: options.rc_attached_shear,
+            rc_attached: attached,
             rc_beam_envelope: (is_rc_beam && options.rc_beam_checks.three_point_shear).then(|| {
                 if force_rows.get(elem_id) != Some(&1) {
                     return Err("3点略算の部材断面力が一意でありません");
@@ -1728,13 +1732,16 @@ fn run_member_design_checks_impl(
                     options,
                 )
             }),
-            rc_beam_end_yield_nmm: (is_rc_beam && model.has_member_end_sections(elem))
-                .then(|| crate::rc::beam_end_yield_nmm(model, elem)),
+            rc_beam_end_yield_nmm: (is_rc_beam
+                && rc_beam_qd1.is_some()
+                && (has_wall || model.has_member_end_sections(elem)))
+            .then(|| crate::rc::beam_end_yield_nmm(model, elem)),
             has_member_end_sections: model.has_member_end_sections(elem),
             steel_buckling_section: (structure == StructureKind::S
                 && model.has_member_end_sections(elem))
             .then(|| Box::new((sec.clone(), mat.clone()))),
-            rc_beam_qd1_slab_unverified: slab_moments_nmm.is_none()
+            rc_beam_qd1_slab_unverified: !has_wall
+                && slab_moments_nmm.is_none()
                 && matches!(rc_beam_qd1, Some(Ok(_))),
             rc_beam_qd1_issue: rc_beam_qd1.and_then(Result::err),
             steel_attr,
@@ -1813,8 +1820,23 @@ fn run_member_design_checks_impl(
             .map_or(&[][..], Vec::as_slice);
 
         let length_mm = model.member_length(elem);
-        let column_support_span =
-            rc_column_faces::support_span(column_geometry, model, frame_adjacency, elem, length_mm);
+        let wing_ranges = if is_rc_column && has_wall {
+            sepika_element::frame::beam::wing_column_ranges(model, elem, frame_adjacency)
+        } else {
+            None
+        };
+        let column_support_span = wing_ranges.map_or_else(
+            || {
+                rc_column_faces::support_span(
+                    column_geometry,
+                    model,
+                    frame_adjacency,
+                    elem,
+                    length_mm,
+                )
+            },
+            |[[a, _], [_, b]]| crate::rc::ColumnSupportSpan::Confirmed(b - a),
+        );
         let require_prepared_faces = prepared_sections
             && kind == MemberKind::Girder
             && !steel_girder
@@ -1846,7 +1868,17 @@ fn run_member_design_checks_impl(
                     continue;
                 }
                 (Some(geometry), _) => {
-                    rc_column_faces::regular_positions(geometry, elem, length_mm)
+                    let mut positions =
+                        rc_column_faces::regular_positions(geometry, elem, length_mm);
+                    if let Some([[a, i], [j, b]]) = wing_ranges {
+                        for (outer, inner) in [(a, i), (b, j)] {
+                            if outer != inner && !positions.contains(&(outer / length_mm)) {
+                                positions.push(outer / length_mm)
+                            }
+                        }
+                        positions.sort_by(f64::total_cmp);
+                    }
+                    positions
                 }
                 (None, Some(positions)) => positions.clone(),
                 _ if normal_frame && !steel_girder => {
@@ -2420,6 +2452,7 @@ fn run_member_design_checks_impl(
                 continue;
             };
             if ctx.has_member_end_sections {
+                ctx.rc_attached = crate::rc::AttachedSection::resolve(model, elem, sec);
                 if let Err(reason) = sec.ensure_properties_resolved() {
                     member_checks.push((*elem_id, pos, CheckOutcome::Skipped { reason }));
                     continue;
@@ -2716,9 +2749,15 @@ fn run_member_design_checks_impl(
                         .iter_mut()
                         .find(|c| c.kind == crate::CheckKind::Shear)
                     {
-                        shear
-                            .detail
-                            .push_str(&format!("。QD1用の内法高さ {height_mm:.3} mm"));
+                        if has_wall {
+                            shear.detail.push_str(&format!(
+                                "。梁面間 {height_mm:.3} mm（各構面の開口内法で制限）"
+                            ));
+                        } else {
+                            shear
+                                .detail
+                                .push_str(&format!("。QD1用の内法高さ {height_mm:.3} mm"));
+                        }
                     }
                 }
                 check_incomplete = incomplete;

@@ -99,9 +99,9 @@ impl RcShearAmplification {
 /// ユーザー選択により QD1・QD2 のいずれか、または小さいほう）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum QdMethod {
-    /// QD1（部材両端の終局曲げモーメントによる値）のみ。
+    /// QD1（両端の降伏曲げによる値）のみ。
     Qd1,
-    /// QD2 = QL + n・QE のみ。
+    /// QD2 = QL + n・QE（第19条の袖壁付き方向はn・QE）のみ。
     Qd2,
     /// min(QD1, QD2)（既定）。
     #[default]
@@ -139,6 +139,7 @@ impl QdMethod {
 /// 解析せん断力をそのまま設計用せん断力とする。積雪時・暴風時の
 /// `QD = QL + Qsn／QL + Qw` は組合せ解析の弾性せん断力そのものに一致する
 /// ため、本文脈は地震時組合せでのみ与えることを想定する。
+#[derive(Clone)]
 pub struct SeismicQd {
     /// 同じ部材の重力参照断面力（全長比、`[N,Qy,Qz,Mx,My,Mz]`）。欠落は `None`、非有限値は指定不可。
     pub long_at: Vec<(f64, [Option<f64>; 6])>,
@@ -503,6 +504,9 @@ pub struct DesignCtx {
     /// 全長換算時のRC大梁端の設計曲げ [N·mm]。鉛直時は節点、地震時増分は柱面。
     pub rc_beam_end_mz_nmm: Option<Result<f64, &'static str>>,
     pub rc_beam_checks: RcBeamChecks,
+    /// 一体の壁付き断面と第19条せん断の採否。
+    pub rc_attached: rc::AttachedSection,
+    pub rc_attached_shear: bool,
     /// 3点略算用の最大曲げと最大せん断力 [N·mm, N]。
     pub rc_beam_envelope: Option<Result<(f64, f64), &'static str>>,
     /// RC矩形梁のQD1を適用できない理由。QD1/minで `None` を渡す呼出側は、
@@ -555,6 +559,8 @@ impl Default for DesignCtx {
             rc_beam_bending: None,
             rc_beam_end_mz_nmm: None,
             rc_beam_checks: Default::default(),
+            rc_attached: Default::default(),
+            rc_attached_shear: false,
             rc_beam_envelope: None,
             rc_beam_qd1_issue: None,
             rc_beam_qd1_slab_unverified: false,

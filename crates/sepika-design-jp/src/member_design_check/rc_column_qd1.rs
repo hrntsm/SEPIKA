@@ -53,7 +53,7 @@ pub(super) fn wall_holds(model: &Model) -> HashMap<ElemId, WallPlateId> {
         let Some(section) = model.wall_plate_section(plate) else {
             continue;
         };
-        if model.wall_section_uses_steel(section) {
+        if model.wall_section_uses_steel(section) || plate.slit.both_beam_faces() {
             continue;
         }
         let slit_locations = plate
@@ -83,7 +83,14 @@ pub(super) fn wall_holds(model: &Model) -> HashMap<ElemId, WallPlateId> {
                             && !edge_nodes.contains(&sides[1 - side])
                     })
             });
-            if !disconnected {
+            if !disconnected
+                && !model.element(id).is_some_and(|elem| {
+                    model.element_section(elem).is_some_and(|sec| {
+                        let section = crate::rc::AttachedSection::resolve(model, elem, sec);
+                        section.has_opening(plate.id)
+                    })
+                })
+            {
                 holds.entry(id).or_insert(plate.id);
             }
         }
