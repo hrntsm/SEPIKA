@@ -688,6 +688,55 @@ fn rc架構の床と雑壁を残して断面性能と層間変形角と地震時
     }
 
     check_seismic_with_walls(&m);
+    check_eccentricity_with_walls(&m);
+}
+
+fn check_eccentricity_with_walls(m: &Model) {
+    use sepika_design_jp::secondary::story_metrics::StoryMetricsCtx;
+    use sepika_solver::statics::analysis::SeismicDir;
+
+    let [mut x, mut y] = [EX_CASE_NAME, EY_CASE_NAME].map(|name| {
+        let id = m
+            .load_cases
+            .iter()
+            .find(|case| case.name == name)
+            .unwrap()
+            .id;
+        sepika_job::compute::compute_linear_static(m.clone(), id).unwrap()
+    });
+    let parallel = x.parallel_seismic.as_ref().unwrap().as_ref().unwrap();
+    let forces = parallel.story_element_forces[1].1.as_ref().unwrap();
+    assert!(forces.iter().any(|(_, q)| q[1].abs() > 4900.));
+    assert!(forces.iter().map(|(_, q)| q[1]).sum::<f64>().abs() < 1e-6);
+
+    // 切断力を通り別に独立集計した値。比較元の通常応答による偏心率とは算定条件が異なる。
+    for cached in [true, false] {
+        if !cached {
+            x.story_rigidity.clear();
+            y.story_rigidity.clear();
+        }
+        let ctx = StoryMetricsCtx {
+            seismic_x: Some(&x),
+            seismic_y: Some(&y),
+            ..Default::default()
+        };
+        for (dir, expected) in [
+            (SeismicDir::X, [0.018198, 0.017323]),
+            (SeismicDir::Y, [0.004578, 0.070327]),
+        ] {
+            let metrics = sepika_job::compute_story_metrics(m, dir, &ctx);
+            assert_eq!(metrics.len(), 2);
+            for (metric, re) in metrics.iter().zip(expected) {
+                assert!(
+                    (metric.re.as_ref().unwrap() - re).abs() < 1e-6,
+                    "{metric:?}"
+                );
+                assert_eq!(metric.re_ok, Some(true));
+                assert_eq!(metric.re_reference, None);
+                assert_eq!(metric.fes(), Ok(1.));
+            }
+        }
+    }
 }
 
 fn check_seismic_with_walls(m: &Model) {

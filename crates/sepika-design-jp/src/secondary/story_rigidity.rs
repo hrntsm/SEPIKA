@@ -233,7 +233,23 @@ pub fn story_rigidity_requiring_coupled_analysis(
     story: StoryId,
     responses: [Option<&StaticOnce>; 2],
 ) -> Result<Option<RigidFloorStoryRigidity>, String> {
-    story_rigidity_from_responses(response, model, story, responses, RigidityPurpose::General)
+    if let Some((_, result)) = checked_rigidity_record(model, story, responses)? {
+        return result.clone();
+    }
+    wall_expansion_with_checked_node_ids(model, story)
+        .and_then(|expanded| {
+            evaluate_story_rigidity(&expanded, story, |master| response(&expanded, master))
+        })
+        .or_else(|reason| {
+            validate_rigidity_column_axes(model, story)?;
+            Err(reason)
+        })
+}
+
+pub(super) enum EccentricityMethod {
+    OrthogonalFrame,
+    IndependentDirections,
+    RigidFloor(RigidFloorStoryRigidity),
 }
 
 pub(super) fn story_rigidity_for_eccentricity(
@@ -241,23 +257,54 @@ pub(super) fn story_rigidity_for_eccentricity(
     model: &Model,
     story: StoryId,
     responses: [&StaticOnce; 2],
-) -> Result<Option<RigidFloorStoryRigidity>, String> {
-    story_rigidity_from_responses(
-        response,
-        model,
+) -> Result<EccentricityMethod, String> {
+    let recorded = checked_rigidity_record(model, story, responses.map(Some))?;
+    let expanded = wall_expansion_with_checked_node_ids(model, story)?;
+    let indicator =
+        coupling_indicator_from_expanded(&expanded, story, RigidityPurpose::Eccentricity)?;
+    // 一般の剛床同定が適用外でも、直交架構の設計用Reには並進解析の層切断力を使える。
+    if matches!(indicator, CouplingIndicator::OrthogonalFrame) {
+        return Ok(EccentricityMethod::OrthogonalFrame);
+    }
+    let method = |value: Option<RigidFloorStoryRigidity>| {
+        value.map_or(
+            EccentricityMethod::IndependentDirections,
+            EccentricityMethod::RigidFloor,
+        )
+    };
+    if let Some((_, evaluation)) = recorded {
+        let orthogonal_brace = matches!(indicator, CouplingIndicator::None)
+            && expanded
+                .elements
+                .iter()
+                .any(|e| e.kind == ElementKind::Brace);
+        if !orthogonal_brace
+            || matches!(evaluation, Ok(Some(rigidity)) if coupling_reason(story, *rigidity).is_some())
+        {
+            return evaluation.clone().map(method);
+        }
+        if evaluation.is_ok() {
+            return Ok(EccentricityMethod::IndependentDirections);
+        }
+    }
+    resolve_story_rigidity(
+        &expanded,
         story,
-        responses.map(Some),
-        RigidityPurpose::Eccentricity,
+        |master| response(&expanded, master),
+        indicator,
     )
+    .map(method)
+    .or_else(|reason| {
+        validate_rigidity_column_axes(model, story)?;
+        Err(reason)
+    })
 }
 
-fn story_rigidity_from_responses(
-    response: FloorResponse,
+fn checked_rigidity_record<'a>(
     model: &Model,
     story: StoryId,
-    responses: [Option<&StaticOnce>; 2],
-    purpose: RigidityPurpose,
-) -> Result<Option<RigidFloorStoryRigidity>, String> {
+    responses: [Option<&'a StaticOnce>; 2],
+) -> Result<Option<&'a StoryRigidityEvaluation>, String> {
     if story_layer(model, story).is_none() {
         return Err(evaluation_error(
             story,
@@ -265,33 +312,7 @@ fn story_rigidity_from_responses(
         ));
     }
     validate_rigidity_inputs(model, story)?;
-    if let Some((_, evaluation)) = recorded_story_rigidity(story, responses)
-        .map_err(|reason| evaluation_error(story, reason))?
-    {
-        if matches!(purpose, RigidityPurpose::General)
-            || matches!(evaluation, Ok(None))
-            || matches!(evaluation, Ok(Some(rigidity)) if coupling_reason(story, *rigidity).is_some())
-            || !is_orthogonal_braced_story(model, story)?
-        {
-            return evaluation.clone();
-        }
-        if evaluation.is_ok() {
-            return Ok(None);
-        }
-    }
-    wall_expansion_with_checked_node_ids(model, story)
-        .and_then(|expanded| {
-            evaluate_story_rigidity(
-                &expanded,
-                story,
-                |master| response(&expanded, master),
-                purpose,
-            )
-        })
-        .or_else(|reason| {
-            validate_rigidity_column_axes(model, story)?;
-            Err(reason)
-        })
+    recorded_story_rigidity(story, responses).map_err(|reason| evaluation_error(story, reason))
 }
 
 fn recorded_story_rigidity(
@@ -351,9 +372,7 @@ pub fn evaluate_story_rigidities(
         .map(|layer| {
             let story = layer.top;
             let result = match &node_ids {
-                Ok(()) => {
-                    evaluate_story_rigidity(model, story, &response, RigidityPurpose::General)
-                }
+                Ok(()) => evaluate_story_rigidity(model, story, &response),
                 Err(reason) => Err(evaluation_error(story, reason.clone())),
             };
             (story, result)
@@ -365,9 +384,17 @@ fn evaluate_story_rigidity(
     model: &Model,
     story: StoryId,
     response: impl FnOnce(NodeId) -> Result<RigidFloorStoryRigidity, String>,
-    purpose: RigidityPurpose,
 ) -> Result<Option<RigidFloorStoryRigidity>, String> {
-    let indicator = coupling_indicator_from_expanded(model, story, purpose)?;
+    let indicator = coupling_indicator_from_expanded(model, story, RigidityPurpose::General)?;
+    resolve_story_rigidity(model, story, response, indicator)
+}
+
+fn resolve_story_rigidity(
+    model: &Model,
+    story: StoryId,
+    response: impl FnOnce(NodeId) -> Result<RigidFloorStoryRigidity, String>,
+    indicator: CouplingIndicator,
+) -> Result<Option<RigidFloorStoryRigidity>, String> {
     let master = match evaluation_master(model, story) {
         Ok(master) => master,
         Err(reason) => {
@@ -388,6 +415,7 @@ fn evaluate_story_rigidity(
 enum CouplingIndicator {
     Candidate(String),
     InclinedMember,
+    OrthogonalFrame,
     None,
 }
 
@@ -404,19 +432,6 @@ pub(super) fn coupling_indicator(model: &Model, story: StoryId) -> Result<Option
 enum RigidityPurpose {
     General,
     Eccentricity,
-}
-
-fn is_orthogonal_braced_story(model: &Model, story: StoryId) -> Result<bool, String> {
-    if !model
-        .elements
-        .iter()
-        .any(|element| matches!(element.kind, ElementKind::Brace))
-    {
-        return Ok(false);
-    }
-    let model = wall_expansion_with_checked_node_ids(model, story)?;
-    let indicator = coupling_indicator_from_expanded(&model, story, RigidityPurpose::Eccentricity)?;
-    Ok(matches!(indicator, CouplingIndicator::None))
 }
 
 fn coupling_indicator_from_expanded(
@@ -470,6 +485,7 @@ fn coupling_indicator_from_expanded(
         )));
     }
     let significant = |x: f64| x.abs() > ROUND_OFF;
+    let mut orthogonal_frame = matches!(purpose, RigidityPurpose::Eccentricity);
     let mut sloped: [Vec<&ElementData>; 2] = Default::default();
     let mut horizontal: [Vec<&ElementData>; 2] = Default::default();
     let mut planes: [Vec<PlaneMember<'_>>; 2] = Default::default();
@@ -505,6 +521,10 @@ fn coupling_indicator_from_expanded(
             .iter()
             .filter_map(|id| model.node(*id).map(|node| node.coord));
         if kind == ElementKind::Wall {
+            if orthogonal_frame && affects_layer(&element.nodes) {
+                orthogonal_frame = sepika_core::model::wall_element_geometry(element, model)
+                    .is_some_and(|wall| wall.bottom_center[..2] == wall.top_center[..2]);
+            }
             let mut points = points;
             if let Some(origin) = points.next() {
                 let (mut spans_x, mut spans_y, mut spans_z) = (false, false, false);
@@ -538,11 +558,13 @@ fn coupling_indicator_from_expanded(
             continue;
         };
         let Ok(ends) = model.primary_frame_axis_end_positions(element) else {
+            orthogonal_frame = false;
             continue;
         };
         let [start, end] = ends.unwrap_or([*start, *end]);
         let frame = LocalFrame::from_nodes(start, end, element.local_axis.ref_vector);
         let Ok(frame) = frame else {
+            orthogonal_frame = false;
             continue;
         };
         let [axis, y, z] = frame.rot;
@@ -553,6 +575,11 @@ fn coupling_indicator_from_expanded(
                 .iter()
                 .any(|offset| offset[axis] != 0.0)
         });
+        if (kind == ElementKind::Brace || offset_x || offset_y || (z_span && (x_span || y_span)))
+            && affects_layer(&element.nodes)
+        {
+            orthogonal_frame = false;
+        }
         if x_span && y_span && affects_layer(&element.nodes) {
             return Ok(CouplingIndicator::Candidate(format!(
                 "部材{}の実材軸がX/Y両方向に傾いています",
@@ -633,8 +660,17 @@ fn coupling_indicator_from_expanded(
             }
         }
     }
-    if let Some(reason) = shared_plane_dof(model, story, planes, affects_layer) {
+    let orthogonal_frame = orthogonal_frame
+        && planes.iter().all(|plane| {
+            plane
+                .iter()
+                .any(|member| affects_layer(&member.element.nodes))
+        });
+    if let Some(reason) = shared_plane_dof(model, story, planes, affects_layer, orthogonal_frame) {
         return Ok(CouplingIndicator::Candidate(reason));
+    }
+    if orthogonal_frame {
+        return Ok(CouplingIndicator::OrthogonalFrame);
     }
     if sloped
         .into_iter()
@@ -708,6 +744,7 @@ fn shared_plane_dof(
     story: StoryId,
     planes: [Vec<PlaneMember<'_>>; 2],
     affects_layer: impl Fn(&[NodeId]) -> bool,
+    orthogonal_frame: bool,
 ) -> Option<String> {
     if planes.iter().any(Vec::is_empty) {
         return None;
@@ -723,6 +760,9 @@ fn shared_plane_dof(
         }
     }
     for dof in [Dof::Uz, Dof::Rz] {
+        if orthogonal_frame && dof == Dof::Uz {
+            continue;
+        }
         let connects = |node: &Node| {
             !node.restraint.is_fixed(dof) && (dof != Dof::Rz || !floor_nodes[node.id.index()])
         };

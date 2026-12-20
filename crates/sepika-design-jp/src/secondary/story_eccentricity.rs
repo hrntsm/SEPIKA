@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use sepika_core::ids::{ElemId, StoryId};
 use sepika_core::model::{
-    wall_element_geometry, wall_is_seismic, ElementData, ElementKind, FrameSectionUse, Model,
-    DIAPHRAGM_LEVEL_TOL_MM,
+    is_rc_wall, rc_wall_opening_unresolved_reason, wall_element_geometry, wall_is_seismic,
+    ElementData, ElementKind, FrameSectionUse, Model, DIAPHRAGM_LEVEL_TOL_MM,
 };
 use sepika_core::wall_expand::with_wall_elements;
 use sepika_solver::statics::linear::StaticOnce;
@@ -14,8 +14,8 @@ use super::eccentricity::{
 use super::eccentricity_analysis::validate_rigidity_column_sections;
 use super::story_columns::story_layer;
 use super::story_rigidity::{
-    coupling_reason, evaluation_master, story_rigidity_for_eccentricity, RigidFloorStoryRigidity,
-    ROUND_OFF,
+    coupling_reason, evaluation_master, story_rigidity_for_eccentricity, EccentricityMethod,
+    RigidFloorStoryRigidity, ROUND_OFF,
 };
 
 /// 方向間連成層の、直交外力を0とした場合の参考値。設計用Reには採用しない。
@@ -43,9 +43,7 @@ pub fn evaluate_story_eccentricity(
 ) -> StoryEccentricityEvaluation {
     let design = match story_rigidity_for_eccentricity(response, model, story, ordinary) {
         Err(reason) => Err(reason),
-        Ok(None) => orthogonal_eccentricity(model, story, ordinary, load_resultant_xy_mm)
-            .map_err(|reason| format!("階{}: {reason}", story.0)),
-        Ok(Some(rigidity)) => {
+        Ok(EccentricityMethod::RigidFloor(rigidity)) => {
             if let Some(reason) = coupling_reason(story, rigidity) {
                 let design = Err(format!("Re: {reason}。設計用偏心率は別途照査してください"));
                 let reference = evaluation_master(&with_wall_elements(model), story)
@@ -55,6 +53,14 @@ pub fn evaluate_story_eccentricity(
             }
             independent_rigid_floor_eccentricity(model, story, rigidity, load_resultant_xy_mm)
         }
+        Ok(method) => orthogonal_eccentricity(
+            model,
+            story,
+            ordinary,
+            load_resultant_xy_mm,
+            matches!(method, EccentricityMethod::OrthogonalFrame),
+        )
+        .map_err(|reason| format!("階{}: {reason}", story.0)),
     };
     StoryEccentricityEvaluation {
         design,
@@ -137,6 +143,7 @@ fn orthogonal_eccentricity(
     story: StoryId,
     ordinary: [&StaticOnce; 2],
     load_resultant_xy_mm: [f64; 2],
+    orthogonal_frame: bool,
 ) -> Result<Eccentricity, String> {
     let layer = story_layer(model, story).ok_or("対象層がありません")?;
     let (drift_x, forces_x) = parallel_story(ordinary[0], story, "EX")?;
@@ -166,7 +173,19 @@ fn orthogonal_eccentricity(
         {
             return Err(format!("部材{}の層切断面の水平力が非有限です", id.0));
         }
-        if force_x[1].abs() > force_tol_x || force_y[0].abs() > force_tol_y {
+        let element = model
+            .element(id)
+            .ok_or_else(|| format!("部材{}がありません", id.0))?;
+        // 雑壁の寄与は周辺柱梁に含まれるため、壁要素に残る数値安定用の剛性は加算しない。
+        if element.kind == ElementKind::Wall
+            && is_rc_wall(element, &model)
+            && !wall_is_seismic(element, &model)
+            && wall_element_geometry(element, &model).is_some()
+            && rc_wall_opening_unresolved_reason(element, &model).is_none()
+        {
+            continue;
+        }
+        if !orthogonal_frame && (force_x[1].abs() > force_tol_x || force_y[0].abs() > force_tol_y) {
             return Err(format!(
                 "部材{}に直交方向の水平力があり、方向別水平剛性を分離できません（EX時のY方向 {:.3e} N、EY時のX方向 {:.3e} N）",
                 id.0, force_x[1], force_y[0]
@@ -192,9 +211,6 @@ fn orthogonal_eccentricity(
         if dx == 0.0 && dy == 0.0 {
             continue;
         }
-        let element = model
-            .element(id)
-            .ok_or_else(|| format!("部材{}がありません", id.0))?;
         let pos = resisting_element_position(&model, element, layer.bottom_sl_mm)?;
         stiffnesses.push(ColumnStiffness { pos, dx, dy });
     }
@@ -262,6 +278,69 @@ fn resisting_element_position(
 mod tests {
     use super::resisting_element_position;
     use crate::secondary::eccentricity::test_support::build_symmetric_frame;
+
+    #[test]
+    fn orthogonal_frame_uses_only_the_loaded_component_of_each_cut() {
+        use sepika_core::dof::Dof;
+        use sepika_core::ids::{ElemId, NodeId};
+        use sepika_core::model::Constraint;
+        use sepika_solver::statics::analysis::rigid_floor_response;
+        use sepika_solver::statics::linear::{ParallelSeismicResponse, StaticOnce};
+
+        let (mut model, story) = build_symmetric_frame(None);
+        for node in &mut model.nodes[4..] {
+            node.restraint.set_free(Dof::Uz);
+            node.restraint.set_free(Dof::Rz);
+        }
+        model.constraints.push(Constraint::rigid_diaphragm(
+            story,
+            NodeId(4),
+            vec![NodeId(5), NodeId(6), NodeId(7)],
+        ));
+        let [mut x, y] = [0, 1].map(|axis| {
+            let mut result = StaticOnce::zero_for_model(&model);
+            let forces = (0..4)
+                .map(|i| {
+                    let mut q = [if i % 2 == 0 { 20. } else { -20. }; 2];
+                    q[axis] = 100.;
+                    (ElemId(i), q)
+                })
+                .collect();
+            result.parallel_seismic = Some(Ok(ParallelSeismicResponse {
+                story_drifts: vec![(story, 1.)],
+                story_element_forces: vec![(story, Ok(forces))],
+            }));
+            result
+        });
+        let evaluate = |x: &StaticOnce| {
+            super::evaluate_story_eccentricity(
+                rigid_floor_response,
+                &model,
+                story,
+                [x, &y],
+                [3600., 4200.],
+            )
+            .design
+        };
+        let result = evaluate(&x).unwrap();
+        // 一辺6 mの正方形の四隅に等剛性の柱。弾力半径は半対角長。
+        assert!((result.re_x.unwrap() - 0.282842712475).abs() < 1e-10);
+        assert!((result.re_y.unwrap() - 0.141421356237).abs() < 1e-10);
+        let cut = &mut x
+            .parallel_seismic
+            .as_mut()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .story_element_forces[0]
+            .1;
+        cut.as_mut().unwrap()[0].1[0] = -1.;
+        assert!(evaluate(&x).unwrap_err().contains("水平剛性が負"));
+        x.parallel_seismic = None;
+        assert!(evaluate(&x)
+            .unwrap_err()
+            .contains("専用解析結果がありません"));
+    }
 
     #[test]
     fn story_cut_uses_the_actual_axis_within_the_sl_tolerance_only() {

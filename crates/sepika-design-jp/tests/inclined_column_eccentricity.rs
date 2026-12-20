@@ -996,6 +996,11 @@ fn orthogonal_offsets_on_segments_can_couple_through_the_shared_vertical_dof() {
     let reason =
         story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
             .unwrap_err();
+    let design =
+        evaluate_story_eccentricity(rigid_floor_response, &model, TOP, [&coupled; 2], [0.; 2])
+            .design
+            .unwrap_err();
+    assert_eq!(design, reason);
     for expected in ["階1", "構面材0・3", "節点6", "自由なUz"] {
         assert!(reason.contains(expected), "{reason}");
     }

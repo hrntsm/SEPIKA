@@ -1868,7 +1868,7 @@ fn story_metrics(
 }
 
 #[test]
-fn story_metrics_hold_eccentricity_in_every_coupled_layer() {
+fn story_metrics_use_parallel_response_in_every_orthogonal_layer() {
     let app = analyzed();
     for dir in [SeismicDir::X, SeismicDir::Y] {
         let metrics = story_metrics(&app, dir);
@@ -1894,21 +1894,10 @@ fn story_metrics_hold_eccentricity_in_every_coupled_layer() {
             let r = m.height / parallel.story_drifts[i].1.abs();
             let first_r = metrics[0].height / parallel.story_drifts[0].1.abs();
             assert!((rs / metrics[0].rs.as_ref().unwrap() - r / first_r).abs() < 1e-12);
-            let reason = m.re.as_ref().unwrap_err();
-            for expected in [
-                format!("{name} {dir:?}: Re 算定不能"),
-                format!("階{}の剛床", i + 1),
-                "直交構面材42・79の節点12・12".into(),
-                "自由なUz".into(),
-                "全1層".into(),
-            ] {
-                assert!(reason.contains(&expected), "{reason}");
-            }
-            assert_eq!(m.re_ok, None);
             assert_eq!(m.re_reference, None);
-            assert_eq!(m.fes().as_ref().unwrap_err(), reason);
         }
     }
+    check_eccentricity_against_load_moments(&app);
 }
 
 #[test]
@@ -1987,21 +1976,22 @@ fn fixing_vertical_translation_can_leave_cross_axis_element_forces() {
     }
     app.run_static_all();
     assert_no_error(&app, "鉛直変位を拘束した対照の静的解析");
-    let metric = story_metrics(&app, SeismicDir::X).remove(0);
-    let reason = metric.re.clone().unwrap_err();
-    println!("鉛直拘束時の偏心率保留理由: {reason}");
-    assert!(
-        reason.contains("部材0") && reason.contains("直交方向の水平力"),
-        "{reason}"
-    );
-    assert_eq!(metric.fes(), Err(reason));
-    assert!(metric.rs.is_ok());
-    assert!(metric.drift.is_ok());
+    let result = app
+        .core
+        .scoped
+        .results
+        .as_ref()
+        .unwrap()
+        .seismic(SeismicDir::X)
+        .unwrap();
+    let parallel = result.parallel_seismic.as_ref().unwrap().as_ref().unwrap();
+    let forces = parallel.story_element_forces[0].1.as_ref().unwrap();
+    assert!(forces.iter().any(|(_, force)| force[1].abs() > 1e-6));
+    check_eccentricity_against_load_moments(&app);
 }
 
 #[test]
 fn story_metrics_eccentricity_matches_load_moments_in_an_orthogonal_frame() {
-    use sepika_core::model::{LoadSource, EX_CASE_NAME, EY_CASE_NAME};
     use sepika_core::section_shape::SectionShape;
 
     let mut app = prepared_steel_portal(true);
@@ -2026,6 +2016,11 @@ fn story_metrics_eccentricity_matches_load_moments_in_an_orthogonal_frame() {
     }
     app.run_static_all();
     assert_no_error(&app, "直交する4層鋼構造の静的解析");
+    check_eccentricity_against_load_moments(&app);
+}
+
+fn check_eccentricity_against_load_moments(app: &App) {
+    use sepika_core::model::{LoadSource, EX_CASE_NAME, EY_CASE_NAME};
     let model = &app.core.model;
     let layers = model.layers();
     assert_eq!(layers.len(), 4);
@@ -2039,7 +2034,7 @@ fn story_metrics_eccentricity_matches_load_moments_in_an_orthogonal_frame() {
             .find(|case| case.name == name)
             .unwrap()
     });
-    let metrics = directions.map(|dir| story_metrics(&app, dir));
+    let metrics = directions.map(|dir| story_metrics(app, dir));
     assert!(metrics.iter().all(|items| items.len() == layers.len()));
     assert!(metrics[1]
         .iter()
