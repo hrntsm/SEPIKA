@@ -439,6 +439,55 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
     };
     if kind == SecondaryMemberKind::Post {
         post_design_inputs(app, ui, &members);
+    } else {
+        ui.collapsing("小梁の付加線重量（壁・手すり等）", |ui| {
+            let mut weights = app.session.state().model.secondary_line_weights.clone();
+            for sm in &members {
+                ui.push_id(sm.id.0, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("小梁 {} {}", sm.id.0, sm.name));
+                        if ui.button("追加").clicked() {
+                            weights.push(sepika_app::model::SecondaryLineWeight {
+                                member: sm.id,
+                                name: String::new(),
+                                start_mm: 0.,
+                                end_mm: None,
+                                weight_n_per_mm: 0.,
+                            });
+                        }
+                    });
+                    weights.retain_mut(|w| {
+                        if w.member != sm.id {
+                            return true;
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut w.name).desired_width(90.));
+                            ui.label("始点 mm");
+                            ui.add(
+                                egui::DragValue::new(&mut w.start_mm).range(0.0..=f64::INFINITY),
+                            );
+                            optional_number(
+                                ui,
+                                "終点 mm（省略時はj端）",
+                                &mut w.end_mm,
+                                w.start_mm + 1.,
+                            );
+                            ui.label("kN/m");
+                            ui.add(
+                                egui::DragValue::new(&mut w.weight_n_per_mm)
+                                    .speed(0.01)
+                                    .range(0.0..=f64::INFINITY),
+                            );
+                            !ui.button("削除").clicked()
+                        })
+                        .inner
+                    });
+                });
+            }
+            if weights != app.session.state().model.secondary_line_weights {
+                app.apply_model_edit(Box::new(sepika_app::edit::SetSecondaryLineWeights(weights)));
+            }
+        });
     }
     let mut pending_end_support: Vec<(SecondaryMemberId, [EndSupport; 2])> = Vec::new();
     let mut pending_bracing = Vec::new();

@@ -461,6 +461,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         pending_hysteresis,
         pending_hysteresis_th,
         pending_rc_reference,
+        pending_attachment,
         pending_rc_long_shear_cracking,
         pending_delete,
         selected_member,
@@ -503,6 +504,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         let mut pending_hysteresis: Vec<(ElemId, HysteresisModel)> = Vec::new();
         let mut pending_hysteresis_th: Vec<(ElemId, Option<HysteresisModel>)> = Vec::new();
         let mut pending_rc_reference = Vec::new();
+        let mut pending_attachment = None;
         let mut pending_rc_long_shear_cracking = None;
         let mut pending_delete: Option<ElemId> = None;
         let mut selected_member: Option<ElemId> = None;
@@ -522,6 +524,8 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                 Col::text("履歴則(増分)"),
                 Col::text("履歴則(時刻歴)"),
                 Col::text("RC梁基準"),
+                Col::text("外周スラブ"),
+                Col::text("スラブ取付き"),
                 Col::text("長期せん断ひび割れ"),
                 Col::actions(),
             ],
@@ -795,6 +799,68 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     });
                 });
                 row.col(|ui| {
+                    use sepika_app::model::PerimeterMode::*;
+                    let model = &app.session.state().model;
+                    if !model.is_girder(elem.id) {
+                        table_util::text_cell(ui, "―");
+                        return;
+                    }
+                    let mut setting = model.girder_slab(elem.id);
+                    let current = setting.perimeter;
+                    let label = |a| match a {
+                        Auto => "自動",
+                        Off => "出なし",
+                        FullLeft => "全長に出あり（左）",
+                        FullRight => "全長に出あり（右）",
+                    };
+                    table_util::cell_combo(
+                        ui,
+                        format!("elem_perimeter_{i}"),
+                        label(current),
+                        |ui| {
+                            for option in [Auto, Off, FullLeft, FullRight] {
+                                if ui
+                                    .selectable_label(current == option, label(option))
+                                    .clicked()
+                                    && current != option
+                                {
+                                    setting.perimeter = option;
+                                    pending_attachment =
+                                        Some(sepika_app::edit::SetSlabAttachment::new(setting));
+                                }
+                            }
+                        },
+                    );
+                });
+                row.col(|ui| {
+                    use sepika_app::model::SlabAttachment::*;
+                    let model = &app.session.state().model;
+                    if !model.is_rc_rect_girder(elem.id) {
+                        table_util::text_cell(ui, "―");
+                        return;
+                    }
+                    let current = model.slab_attachment(elem.id);
+                    let label = |a| match a {
+                        None => "なし（1.0倍）",
+                        Some(OneSide) => "片側（1.5倍）",
+                        Some(BothSides) => "両側（2.0倍）",
+                    };
+                    table_util::cell_combo(ui, format!("elem_slab_{i}"), label(current), |ui| {
+                        for option in [None, Some(OneSide), Some(BothSides)] {
+                            if ui
+                                .selectable_label(current == option, label(option))
+                                .clicked()
+                                && current != option
+                            {
+                                let mut setting = model.girder_slab(elem.id);
+                                setting.sides = option;
+                                pending_attachment =
+                                    Some(sepika_app::edit::SetSlabAttachment::new(setting));
+                            }
+                        }
+                    });
+                });
+                row.col(|ui| {
                     if !app.session.state().model.can_set_rc_beam_long_shear_cracking(elem.id) {
                         table_util::text_cell(ui, "―");
                         return;
@@ -828,6 +894,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
             pending_hysteresis,
             pending_hysteresis_th,
             pending_rc_reference,
+            pending_attachment,
             pending_rc_long_shear_cracking,
             pending_delete,
             selected_member,
@@ -876,6 +943,9 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
     }
     for (elem, reference) in pending_rc_reference {
         app.apply_model_edit(Box::new(SetMemberRcBeamReference { elem, reference }));
+    }
+    if let Some(edit) = pending_attachment {
+        app.apply_model_edit(Box::new(edit));
     }
     if let Some(edit) = pending_rc_long_shear_cracking {
         app.apply_model_edit(Box::new(edit));

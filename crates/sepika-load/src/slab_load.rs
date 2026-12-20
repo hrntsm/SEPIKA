@@ -55,7 +55,7 @@ fn push_resolved_loads(
     }
 }
 
-/// 外周スラブの標準床荷重を支持梁全長の等分布荷重 [N/mm] に変換する。
+/// 外周スラブの標準床荷重を取付区間の等分布荷重 [N/mm] に変換する。
 /// 用途が未指定なら固定荷重を用いる。対象階や支持部材を確定できなければエラーとする。
 pub fn perimeter_beam_loads(
     model: &Model,
@@ -91,7 +91,7 @@ pub fn perimeter_beam_loads(
             elem: slab.beam,
             target: LoadTarget::Span {
                 nodes: [beam.nodes[0], beam.nodes[1]],
-                t: [0.0, 1.0],
+                t: slab.span,
             },
             shape: LoadShape::Uniform { w },
             cmq: floor::Cmq {
@@ -561,10 +561,9 @@ pub(crate) fn accumulate_synced_self_weight(
 #[cfg(test)]
 mod perimeter_tests {
     use super::*;
-    use sepika_core::ids::{FloorRegionId, SectionId, StoryId};
+    use sepika_core::ids::{SectionId, StoryId};
     use sepika_core::model::{
-        ElementData, EndCondition, FloorRegion, ForceRegime, LocalAxis, Node, Section,
-        StandardFloorLoad, Story,
+        ElementData, EndCondition, ForceRegime, LocalAxis, Node, Section, StandardFloorLoad, Story,
     };
 
     #[test]
@@ -626,12 +625,17 @@ mod perimeter_tests {
                 ..Section::zero(SectionId(1), "C".into())
             },
         ];
-        let mut region = FloorRegion::new(
-            FloorRegionId(0),
-            vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-        );
-        region.slab_ids.push(sepika_core::ids::SlabId(0));
-        model.floor_regions.push(region);
+        for (i, ends) in [[1, 2], [2, 3], [3, 0]].into_iter().enumerate() {
+            let mut e = model.elements[0].clone();
+            e.id = ElemId((3 + i) as u32);
+            e.nodes = ends.map(NodeId).into_iter().collect();
+            model.elements.push(e);
+        }
+        model.add_enclosed_slab_from_nodes(&[0, 1, 2, 3].map(NodeId), Default::default());
+        for node in &mut model.nodes[2..4] {
+            node.coord[2] += 2.;
+        }
+
         model
             .stories
             .push(Story::new(StoryId(0), "基部".into(), Some(0.0), Some(0.0)));
@@ -655,7 +659,7 @@ mod perimeter_tests {
         ));
         assert!(matches!(loads[0].shape, LoadShape::Uniform { w } if (w - 1.8).abs() < 1e-12));
         let mut other = model.elements[1].clone();
-        other.id = ElemId(3);
+        other.id = ElemId(6);
         other.section = Some(SectionId(0));
         model.elements.push(other);
         let with_other = perimeter_beam_loads(&model, Some(LoadPurpose::Frame)).unwrap();

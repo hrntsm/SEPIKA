@@ -436,20 +436,22 @@ fn 二次小梁は内法区間の嵩上げを設計荷重と支持反力へ一�
     let mut baseline = m.clone();
     baseline.unassigned_beams[0].end_offsets_mm = [[0.0, 0.0, 50.]; 2];
     let base = sepika_load::cascade::solve(&baseline, |_| 0., true).unwrap();
-    assert_eq!(
-        beam.reactions,
-        base.members[&SecondaryMemberId(0)].reactions
-    );
-    assert_eq!(
-        beam.member_loads,
-        base.members[&SecondaryMemberId(0)].member_loads
-    );
+    let raised = &base.members[&SecondaryMemberId(0)];
+    assert_eq!(beam.end_points, raised.end_points);
+    assert_eq!(beam.supports, raised.supports);
+    assert_eq!(raised.member_loads.len(), 1);
+    // Z偏心 +50 mm で小梁上端が床下面に接し、内法5.6 mの梁本体だけになる。
+    for end in 0..2 {
+        assert!((raised.reactions[end] - 16_128.).abs() < 1e-7);
+        assert!((beam.reactions[end] - raised.reactions[end] - 1_344.).abs() < 1e-7);
+    }
     m.materials[1].category = MaterialCategory::Steel;
     m.materials[1].fc = None;
     m.materials[1].density = 7.85e-9;
     let mut baseline = m.clone();
     baseline.unassigned_beams[0].end_offsets_mm = [[0.0, 0.0, 50.]; 2];
-    assert_dynamic_increment(&m, &baseline, 0., 0., 0.);
+    // 嵩上げ体積は幅400 mm、高さ50 mm、長さ5600 mmで0.112 m³。
+    assert_dynamic_increment(&m, &baseline, 8792., 8622.00668, 0.8792);
 }
 
 #[test]

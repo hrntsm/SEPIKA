@@ -224,6 +224,12 @@ fn distribute_slab_geometry(
             }
             None
         }
+        None if slab.method() == sepika_core::model::DistributionMethod::TwoWayGrid => {
+            return Err(FloorDistributionError::InvalidBoundary(format!(
+                "床板 {}: 100 mm分割には矩形床が必要です",
+                slab.id.0
+            )))
+        }
         None => Some(
             distribute_polygon(&coords, w, &mut loads, options)
                 .map_err(FloorDistributionError::Polygon)?,

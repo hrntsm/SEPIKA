@@ -202,7 +202,7 @@ fn slab_strip(model: &mut Model, span: [f64; 2], thickness: f64) {
 }
 
 #[test]
-fn girder_overlap_continuous_slab_groups_use_each_interval_and_reject_gaps_and_overlaps() {
+fn girder_overlap_continuous_slab_groups_use_each_interval_and_reject_overlaps() {
     for (thicknesses, expected, paired_expected) in [
         ([150., 150., 150.], 31680., 31680.),
         ([100., 150., 300.], 30240., 30960.),
@@ -222,36 +222,28 @@ fn girder_overlap_continuous_slab_groups_use_each_interval_and_reject_gaps_and_o
         assert!((weight(&model) - paired_expected).abs() < 1e-6);
         assert!((dl_weight(&model) - paired_expected).abs() < 1e-6);
     }
-    for (spans, reason) in [
-        (
-            vec![[0., 0.25], [0.3, 0.75], [0.75, 1.]],
-            "全長を覆いません",
-        ),
-        (vec![[0., 0.3], [0.25, 0.75], [0.75, 1.]], "矛盾"),
-        (vec![[0., 0.5]], "全長を覆いません"),
+    for (spans, expected) in [
+        (vec![[0., 0.25], [0.3, 0.75], [0.75, 1.]], 32112.),
+        (vec![[0., 0.5]], 36000.),
     ] {
         let mut model = model();
         model.floor_assignment_regions.regions.remove(0);
-        let no_plate_gap = spans.len() == 3 && reason == "全長を覆いません";
         for span in spans {
             slab_strip(&mut model, span, 150.);
         }
-        if no_plate_gap {
-            slab_strip(&mut model, [0.25, 0.3], 150.);
-            model.slabs.pop();
-            model
-                .floor_assignment_regions
-                .regions
-                .last_mut()
-                .unwrap()
-                .assignment = PlateAssignment::NoPlate;
-        }
-        let error = self_weight_case_content(&model, &LoadCfg::default()).unwrap_err();
-        assert!(
-            error.contains("大梁 0") && error.contains(reason),
-            "{error}"
-        );
+        assert!((weight(&model) - expected).abs() < 1e-6);
+        assert!((dl_weight(&model) - expected).abs() < 1e-6);
     }
+    let mut model = model();
+    model.floor_assignment_regions.regions.remove(0);
+    for span in [[0., 0.3], [0.25, 0.75], [0.75, 1.]] {
+        slab_strip(&mut model, span, 150.);
+    }
+    let error = self_weight_case_content(&model, &LoadCfg::default()).unwrap_err();
+    assert!(
+        error.contains("大梁 0") && error.contains("矛盾"),
+        "{error}"
+    );
 }
 
 fn weight(model: &Model) -> f64 {
@@ -313,21 +305,6 @@ fn girder_overlap_independent_values_reach_preparation_dl_and_seismic_weight() {
             let mut app = App::default();
             assert!(app.load_model(model));
             app.run_preparation();
-            let invalid_stiffness = left
-                .into_iter()
-                .chain(right)
-                .any(|(_, z)| (z - top).abs() > 1e-6);
-            if invalid_stiffness {
-                assert!(app.session.core.scoped.preparation.is_none());
-                let error = app.session.core.scoped.last_error.as_ref().unwrap();
-                assert!(
-                    error.contains("部材 ID 0")
-                        && error.contains("床板")
-                        && error.contains("上端と一致"),
-                    "{error}"
-                );
-                continue;
-            }
             let prep = app
                 .session
                 .core
@@ -341,7 +318,7 @@ fn girder_overlap_independent_values_reach_preparation_dl_and_seismic_weight() {
                 .find(|w| w.element == ElemId(0))
                 .unwrap();
             assert!((row.body_weight_n - row.slab_overlap_weight_n - expected).abs() < 1e-6);
-            assert!((dl_weight(&app.session.core.model) - expected).abs() < 1e-6);
+            assert!((dl_weight(&app.session.core.model) - expected - added).abs() < 1e-6);
             let floor_weight_n =
                 288. * (left.map_or(0., |(t, _)| t) + right.map_or(0., |(t, _)| t));
             let dl = prep
@@ -350,14 +327,15 @@ fn girder_overlap_independent_values_reach_preparation_dl_and_seismic_weight() {
                 .find(|c| c.kind == LoadCaseKind::Dead)
                 .unwrap();
             assert!(
-                (-dl.sum_force[2] - expected - floor_weight_n).abs() < 1e-6,
+                (-dl.sum_force[2] - expected - added - floor_weight_n).abs() < 1e-6,
                 "DL {} expected {} + {}",
                 -dl.sum_force[2],
                 expected,
                 floor_weight_n
             );
             assert!(
-                (prep.summary.total_seismic_weight - expected - floor_weight_n).abs() < 1e-6,
+                (prep.summary.total_seismic_weight - expected - added - floor_weight_n).abs()
+                    < 1e-6,
                 "seismic {}",
                 prep.summary.total_seismic_weight
             );
@@ -559,7 +537,7 @@ fn damper_total_weight_replaces_girder_body_in_preparation_dl_and_seismic_weight
 }
 
 #[test]
-fn 二次小梁の表示偏心を変えても嵩上げを含む直接設計は変わらない() {
+fn 小梁の鉛直偏心で嵩上げの直接設計曲げが変わり水平偏心では変わらない() {
     let mut base = model();
     slab(&mut base, 0, 150., 0.);
     slab(&mut base, 1, 150., 0.);
@@ -642,9 +620,11 @@ fn 二次小梁の表示偏心を変えても嵩上げを含む直接設計は�
     };
     let increased = design(base.clone());
     base.floor_regions[0].secondary_beams[0].end_offsets_mm = [[0.0, 0.0, -100.]; 2];
-    let baseline = design(base);
-    assert!(increased.m_max > 0.0 && baseline.m_max > 0.0);
-    assert_eq!(increased, baseline);
+    let baseline = design(base.clone());
+    // 50 mm の嵩上げによる増分は 内法 5.6 m で 0.4×0.05×24×(6²−0.4²)/8 kN·m。
+    assert!((increased.m_max - baseline.m_max - 2_150_400.).abs() < 1e-6);
+    base.floor_regions[0].secondary_beams[0].end_offsets_mm = [[100., -120., -100.]; 2];
+    assert_eq!(design(base), baseline);
 }
 
 #[test]
@@ -921,22 +901,7 @@ fn girder_overlap_edits_undo_redo_and_save_reload_update_weights_and_invalidate_
             "redo {i}"
         );
         app.run_preparation();
-        if [0, 1, 5].contains(&i) {
-            assert!(app.session.core.scoped.preparation.is_none());
-            let error = app.session.core.scoped.last_error.as_ref().unwrap();
-            assert!(
-                error.contains("部材 ID 0") && error.contains("床板"),
-                "edit {i}: {error}"
-            );
-            assert!(
-                error.contains(if i == 5 {
-                    "一定幅"
-                } else {
-                    "上端と一致"
-                }),
-                "edit {i}: {error}"
-            );
-        } else {
+        {
             let prep = app
                 .session
                 .core

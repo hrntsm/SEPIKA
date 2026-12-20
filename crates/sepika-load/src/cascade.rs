@@ -702,6 +702,17 @@ fn solve_transfer(
                     }
                     return Err(FloorDistributionError::SelfWeight(error.to_string()));
                 }
+                for extra in model
+                    .secondary_line_weights
+                    .iter()
+                    .filter(|w| w.member == sm.id)
+                {
+                    loads.push(
+                        extra
+                            .distributed(ax.len)
+                            .map_err(FloorDistributionError::SelfWeight)?,
+                    );
+                }
                 let upstand = crate::self_weight::beam_upstand_segments(
                     model,
                     sepika_core::model::SupportMemberId::Secondary(sm.id),
@@ -725,7 +736,15 @@ fn solve_transfer(
                     let [a, b] =
                         sepika_core::face_distance::secondary_self_weight_interval(model, sm)
                             .map_err(crate::floor::FloorDistributionError::SelfWeight)?;
-                    loads.push(MemberLoadKind::Distributed { a, b, w1: w, w2: w });
+                    match basis {
+                        SelfWeightBasis::Design => loads.extend(
+                            crate::self_weight::secondary_design_loads(model, sm, [a, b], w)
+                                .map_err(FloorDistributionError::SelfWeight)?,
+                        ),
+                        SelfWeightBasis::MassEquiv => {
+                            loads.push(MemberLoadKind::Distributed { a, b, w1: w, w2: w })
+                        }
+                    }
                 }
             }
         }

@@ -471,6 +471,8 @@ impl Model {
 pub enum DistributionMethod {
     #[default]
     TriTrapezoid,
+    /// 矩形を各辺100 mm以下に分割し、各重心を最近接辺へ分配する。
+    TwoWayGrid,
     OneWay,
     TributaryArea,
 }

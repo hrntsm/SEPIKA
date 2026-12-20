@@ -7,7 +7,8 @@ use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::SectionId;
 use sepika_core::model::DL_CASE_NAME;
 use sepika_core::model::{
-    ElementKind, EndCondition, FrameSectionUse, MaterialCategory, SecondaryBeamBoltConnection,
+    ElementKind, EndCondition, FrameSectionUse, GirderSlabSetting, MaterialCategory,
+    SecondaryBeamBoltConnection, SlabAttachment,
 };
 use sepika_job::settings::{ThDampingModel, ThDir};
 use sepika_solver::statics::analysis::SeismicDir;
@@ -326,7 +327,11 @@ fn declare_analysis_story_levels(model: &mut sepika_core::model::Model) {
     }
 }
 
-/// 解析用fixtureの矩形RC梁は梁上端を節点高さへ、その他は材軸を節点高さへ揃える。
+const SLAB_GIRDERS: [u32; 17] = [
+    40, 41, 48, 49, 56, 57, 66, 67, 76, 77, 78, 91, 92, 93, 103, 104, 105,
+];
+
+/// 矩形RC梁は梁上端を節点高さへ、その他は材軸を節点高さへ揃える。
 fn declare_analysis_beam_placements(model: &mut sepika_core::model::Model) {
     let girder_sections: std::collections::HashSet<_> = model
         .sections
@@ -358,13 +363,32 @@ fn declare_analysis_beam_placements(model: &mut sepika_core::model::Model) {
             ]; 2];
         }
     }
+    model.girder_slabs = SLAB_GIRDERS
+        .into_iter()
+        .map(|id| GirderSlabSetting {
+            elem: sepika_core::ids::ElemId(id),
+            sides: Some(match id {
+                48 | 49 | 56 | 57 | 91..=93 => SlabAttachment::BothSides,
+                _ => SlabAttachment::OneSide,
+            }),
+            perimeter: Default::default(),
+        })
+        .collect();
     for beam in model
         .floor_regions
         .iter_mut()
         .flat_map(|region| region.secondary_beams.iter_mut())
         .chain(model.unassigned_beams.iter_mut())
     {
-        beam.end_offsets_mm = [[0.0, 0.0, 0.0]; 2];
+        let section = &model.sections[beam.section.unwrap().index()];
+        if matches!(
+            section.shape,
+            Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. })
+        ) {
+            assert_eq!(beam.end_offsets_mm, [[0., 0., -section.depth / 2.]; 2]);
+        } else {
+            beam.end_offsets_mm = [[0.0, 0.0, 0.0]; 2];
+        }
     }
 }
 
@@ -445,30 +469,17 @@ fn imported_slab_group_overlap_matches_independent_prismatic_volumes() {
     let weight = sepika_load::self_weight::girder_self_weight_breakdown(model, element)
         .unwrap()
         .unwrap();
-    assert!((weight.body_weight_n - 7_560_000_000. * gamma).abs() < 1e-6);
-    assert!((weight.slab_overlap_weight_n - 630_000_000. * gamma).abs() < 1e-6);
+    assert!((weight.body_weight_n - 500. * 1800. * 8800. * gamma).abs() < 1e-6);
+    assert!((weight.slab_overlap_weight_n - 500. * 150. * 8800. * gamma).abs() < 1e-6);
     assert_eq!(model.slab_thickness, 0.0);
-    let references = [
-        (40, 3650.),
-        (41, 8400.),
-        (48, 3650.),
-        (49, 8400.),
-        (56, 3650.),
-        (57, 8400.),
-        (66, 3650.),
-        (67, 8400.),
-        (76, 6100.),
-        (77, 6100.),
-        (78, 6100.),
-        (91, 6000.),
-        (92, 6000.),
-        (93, 6000.),
-        (103, 6000.),
-        (104, 6000.),
-        (105, 6000.),
-    ];
+    // 下柱のない鉄骨柱脚間。X方向は4通りの各2スパン、Y方向は3通りの各3スパン。
     let mut deduction_n = 0.0;
-    for (id, length_mm) in references {
+    for id in SLAB_GIRDERS {
+        let length_mm = match id {
+            40 | 48 | 56 | 66 => 4000.,
+            41 | 49 | 57 | 67 => 8800.,
+            _ => 6400.,
+        };
         let element = model.element(sepika_core::ids::ElemId(id)).unwrap();
         let adopted_gamma = model
             .element_material(element)
@@ -485,7 +496,7 @@ fn imported_slab_group_overlap_matches_independent_prismatic_volumes() {
         );
         deduction_n += weight.slab_overlap_weight_n;
     }
-    assert!((deduction_n - 184500.).abs() < 1e-6);
+    assert!((deduction_n - 195_840.).abs() < 1e-6);
 }
 /// 準備計算＋静的解析（全荷重ケース・全組合せ）＋固有値解析まで済ませた `App`。
 fn analyzed() -> App {
@@ -1422,10 +1433,6 @@ fn design_check_covers_every_member() {
     use sepika_core::section_shape::SectionShape;
     use sepika_core::structure_kind::{structure_kind_of, StructureKind};
     use sepika_design_jp::{CheckKind, CheckOutcome, QdMethod};
-
-    const SLAB_GIRDERS: [u32; 17] = [
-        40, 41, 48, 49, 56, 57, 66, 67, 76, 77, 78, 91, 92, 93, 103, 104, 105,
-    ];
 
     let mut app = analyzed();
     app.core.analysis_cfg.rc_damage_control = false;
@@ -3769,6 +3776,10 @@ fn slab_floor_load_reaches_primary_frame() {
         let factor = if mat.fc.is_some() { 1.0 } else { steel_factor };
         expected += mat.design_unit_weight_n_per_mm3() * sec.area * len * factor;
     }
+
+    // 内法 5900 mm、床厚 150 mm。B1 は幅 400 mm が6本、FB1 は幅 300 mm が2本。
+    let overlap_n = (400. * 6. + 300. * 2.) * 5900. * 150. * 24e-6;
+    expected -= overlap_n;
 
     let beam_loads = sepika_job::auto_loads::compute_dl_beam_loads(model).expect("DL 分配");
     let (nodal, mut member) = sepika_job::auto_loads::slab_load_case_content(model, &beam_loads);

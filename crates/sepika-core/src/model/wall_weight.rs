@@ -424,7 +424,86 @@ struct WallBand {
     region: Vec<Vec<Vec<[f64; 2]>>>,
 }
 
+/// 支持材の i 端から j 端への全長比と、両端の壁の正味高さ [mm]。
+pub struct WallLoadStrip {
+    pub span: [f64; 2],
+    pub heights_mm: [f64; 2],
+}
+
 impl WallWeight {
+    /// 水平な支持材へ高さ帯の壁を鉛直投影する。支持区間外に実領域があれば失敗する。
+    pub fn projected_strips(
+        &self,
+        band_mm: [f64; 2],
+        axis: [[f64; 3]; 2],
+        span: [f64; 2],
+    ) -> Result<Vec<WallLoadStrip>, String> {
+        let band = self.band_region(band_mm[0], band_mm[1])?;
+        let [start, end] = axis.map(|p| {
+            (p[0] - self.origin_xy[0]) * self.axis_xy[0]
+                + (p[1] - self.origin_xy[1]) * self.axis_xy[1]
+        });
+        let length = end - start;
+        let error = || format!("壁版 {}: 支持梁の区間に鉛直投影できません", self.plate.0);
+        if !length.is_finite() || length.abs() < 1e-8 {
+            return Err(error());
+        }
+        let mut cuts: Vec<_> = band
+            .region
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|p| p[0])
+            .collect();
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup();
+        let mut strips = Vec::new();
+        for pair in cuts.windows(2) {
+            let [x0, x1] = [pair[0], pair[1]];
+            let mut crossings = Vec::new();
+            for ring in band.region.iter().flatten() {
+                for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                    if a[0].min(b[0]) >= x1 || a[0].max(b[0]) <= x0 {
+                        continue;
+                    }
+                    crossings
+                        .push([x0, x1].map(|x| a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])));
+                }
+            }
+            // 隣接する頂点の間では交点の上下順が変わらず、開口を除いた高さは線形になる。
+            crossings.sort_by(|a, b| (a[0] + a[1]).total_cmp(&(b[0] + b[1])));
+            if crossings.len() % 2 != 0 {
+                return Err(error());
+            }
+            let mut heights_mm = [0, 1].map(|j| {
+                crossings
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|p| p[1][j] - p[0][j])
+                    .sum::<f64>()
+                    .max(0.)
+            });
+            if heights_mm == [0.; 2] {
+                continue;
+            }
+            let mut positions = [x0, x1].map(|x| (x - start) / length);
+            if length < 0. {
+                positions.reverse();
+                heights_mm.reverse();
+            }
+            let (lo, hi) = (span[0].min(span[1]), span[0].max(span[1]));
+            if positions[0] < lo - 1e-7 || positions[1] > hi + 1e-7 {
+                return Err(error());
+            }
+            strips.push(WallLoadStrip {
+                span: positions.map(|t| t.clamp(lo, hi)),
+                heights_mm,
+            });
+        }
+        Ok(strips)
+    }
+
     /// 昇順の階高さ [mm] から各階の重量を下階順に返す。実領域を覆わない場合はエラー。
     pub fn story_bands(&self, levels: &[f64]) -> Result<Vec<WallStoryWeight>, String> {
         const EDGE_TOL_MM: f64 = 1e-6;

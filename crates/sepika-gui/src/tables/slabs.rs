@@ -193,6 +193,7 @@ fn usage_values_text(u: SlabUsage) -> String {
 fn method_label(m: DistributionMethod) -> &'static str {
     match m {
         DistributionMethod::TriTrapezoid => "三角/台形(45°法)",
+        DistributionMethod::TwoWayGrid => "二方向（100 mm分割）",
         DistributionMethod::OneWay => "一方向",
         DistributionMethod::TributaryArea => "負担面積",
     }
@@ -684,6 +685,11 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
             &mut app.ui.scoped.slab_draft.method,
             DistributionMethod::TriTrapezoid,
             "三角/台形(45°法)",
+        );
+        ui.selectable_value(
+            &mut app.ui.scoped.slab_draft.method,
+            DistributionMethod::TwoWayGrid,
+            "二方向（100 mm分割）",
         );
         ui.selectable_value(
             &mut app.ui.scoped.slab_draft.method,

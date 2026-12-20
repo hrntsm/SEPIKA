@@ -15,7 +15,7 @@ pub trait EditCommand: Send {
     /// モデルと履歴の確定後にだけ呼ばれる通知。候補の検証中には呼ばれない。
     fn committed(&self) {}
     /// 解析・検定の計算入力を変更する編集か。
-    fn affects_calculation(&self) -> bool {
+    fn affects_calculation(&self, _model: &sepika_core::model::Model) -> bool {
         true
     }
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand>;
@@ -61,8 +61,8 @@ impl EditCommand for CommandWithIdChanges {
     fn committed(&self) {
         self.command.committed();
     }
-    fn affects_calculation(&self) -> bool {
-        self.command.affects_calculation()
+    fn affects_calculation(&self, _model: &sepika_core::model::Model) -> bool {
+        self.command.affects_calculation(_model)
     }
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         self.command.apply(model)
@@ -215,7 +215,7 @@ impl UndoStack {
             .map_err(|reason| format!("{identity_prefix}{reason}"))?;
 
         let mut candidate = model.clone();
-        let affects_calculation = command.affects_calculation();
+        let affects_calculation = command.affects_calculation(model);
         let inverse = command.apply_in_transaction(model, &mut candidate);
         if let Some(reason) = inverse.rejection() {
             return Err(format!("{rejection_prefix}{reason}"));
@@ -282,7 +282,7 @@ impl UndoStack {
                 self.last_error = Some(format!("モデル・履歴は未更新: {reason}"));
                 return;
             }
-            self.affects_calculation = cmd.affects_calculation();
+            self.affects_calculation = cmd.affects_calculation(model);
             self.combinations_changed = model.combinations != candidate.combinations;
             *model = candidate;
             let cmd = self.done.pop().expect("Undo対象");
@@ -482,7 +482,7 @@ impl EditCommand for SetLumpedSkeletonIntervals {
     fn label(&self) -> &str {
         "層骨格の同定区間変更"
     }
-    fn affects_calculation(&self) -> bool {
+    fn affects_calculation(&self, _model: &sepika_core::model::Model) -> bool {
         // 静的・増分成果を失効させると、同じ元曲線の区間だけを変更できなくなる。
         false
     }

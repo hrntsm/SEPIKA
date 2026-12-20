@@ -42,6 +42,30 @@ impl Model {
         self.resolve_beam_placement(member, true, None)
     }
 
+    /// 床板と梁の交差判定用の実配置と、支持軸距離から実材軸距離への倍率。
+    pub fn slab_contact_placement(
+        &self,
+        member: SupportMemberId,
+    ) -> Result<(BeamPlacement, f64), String> {
+        let SupportMemberId::Secondary(id) = member else {
+            return Ok((self.calculation_beam_placement(member)?, 1.));
+        };
+        let sm = self.secondary_member(id).ok_or("小梁がありません")?;
+        let base = self.calculation_beam_placement(member)?;
+        let offsets = sm.end_offsets_mm.map(|p| [0., 0., p[2]]);
+        if offsets == [[0.; 3]; 2] || sm.kind != SecondaryMemberKind::Beam {
+            return Ok((base, 1.));
+        }
+        let section = sm
+            .section
+            .and_then(|sid| self.section(sid))
+            .ok_or("小梁断面がありません")?;
+        let actual =
+            BeamPlacement::new(member, base.reference_ends, offsets, section, [0., 0., 1.])?;
+        let ratio = actual.length_mm / base.length_mm;
+        Ok((actual, ratio))
+    }
+
     /// 主架構部材の接合位置で指定した端部断面と実材軸を使う。接続しない節点はエラー。
     pub fn calculation_beam_placement_at_node(
         &self,
