@@ -2,6 +2,7 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0272](../0272-girder-loads-and-rc-shear.md) | 弾性大梁の全長換算、屋上柱面、RC柱・梁の方向別QD2割増と未算定時の参考値 | — |
 | [0214](../0214-rc-beam-q0-clear-span-supports.md) | RC梁のQ0はQD1の内法境界で符号付き端反力を合成する | — |
 | [0206](../0206-rc-beam-short-term-shear-evaluation-span.md) | RC梁の長期・短期許容せん断力の極値と評価区間。長期のひび割れ許容は明示時だけ | — |
 | [0205](../0205-rc-beam-short-term-shear-corresponding-actions.md) | RC梁の短期許容せん断力には採用した設計用せん断力に対応する断面力を使う（変更部分：Q0の支点と長期荷重項） | [0214](../0214-rc-beam-q0-clear-span-supports.md) |
