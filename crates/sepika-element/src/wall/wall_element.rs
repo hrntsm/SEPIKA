@@ -150,26 +150,14 @@ fn wall_input_error(data: &ElementData, role: &str, reason: impl std::fmt::Displ
 fn wall_direction_ratio(data: &ElementData, model: &Model, vertical: bool) -> Result<f64, String> {
     let role = if vertical { "縦筋比" } else { "横筋比" };
     let value = match model.element_section(data).and_then(|s| s.shape.as_ref()) {
-        Some(SectionShape::RcWall {
-            pwv_ratio,
-            pwh_ratio,
-            ..
-        }) => {
-            if vertical {
-                *pwv_ratio
-            } else {
-                *pwh_ratio
-            }
-        }
+        Some(shape) => shape
+            .wall_ratios()
+            .and_then(|[v, h]| if vertical { v } else { h }),
         _ => None,
     };
-    value.filter(|v| v.is_finite() && *v >= 0.0).ok_or_else(|| {
-        wall_input_error(
-            data,
-            role,
-            "明示した有限な非負値が必要です（psから補完できません）",
-        )
-    })
+    value
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .ok_or_else(|| wall_input_error(data, role, "壁厚と壁筋の径・間隔を確認してください"))
 }
 
 fn wall_rebar_strength(
@@ -355,7 +343,7 @@ impl WallElement {
         } else {
             // 微小剛性の変更は数値解に影響するため、耐震壁が不成立のときは従来の換算を保つ。
             let ps = match &sec.shape {
-                Some(SectionShape::RcWall { ps, .. }) => (*ps).max(0.0),
+                Some(SectionShape::RcWall { bars, thickness }) => bars.minimum_ratio(*thickness)?,
                 _ => 0.0,
             };
             let factor = if mat.fc.is_some() && young > 0.0 && ps > 0.0 {
@@ -1627,9 +1615,10 @@ mod tests {
         };
         let shape = SectionShape::RcWall {
             thickness: 150.0,
-            pwh_ratio: Some(0.0025),
-            pwv_ratio: Some(0.0025),
-            ps: 0.0025,
+            bars: {
+                use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+            },
         };
         let model = Model {
             nodes: vec![
@@ -2393,9 +2382,10 @@ mod geometry_tests {
     fn wall_with(coords: [[f64; 3]; 4], order: [u32; 4]) -> (Model, ElementData) {
         let shape = SectionShape::RcWall {
             thickness: 150.0,
-            pwh_ratio: Some(0.0025),
-            pwv_ratio: Some(0.0025),
-            ps: 0.0025,
+            bars: {
+                use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+            },
         };
         let model = Model {
             nodes: coords
@@ -2743,9 +2733,10 @@ mod capacity_issue_tests {
     pub(super) fn model_with(side_col_sec: Option<Section>, ps: f64) -> (Model, ElementData) {
         let shape = SectionShape::RcWall {
             thickness: 200.0,
-            ps,
-            pwh_ratio: Some(ps),
-            pwv_ratio: Some(ps),
+            bars: {
+                use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                WallBars::both(WallBar::single(StandardRebar::D10, 71.33 / (200.0 * ps)))
+            },
         };
         let mk = |id: u32, c: [f64; 3]| Node {
             id: NodeId(id),
@@ -3078,7 +3069,7 @@ mod capacity_issue_tests {
             crate::factory::StrengthBasis::Nominal,
         )
         .expect("側柱も壁筋もなければ不備");
-        assert!(issue.contains("不成立"), "{}", issue);
+        assert!(issue.contains("横筋比"), "{}", issue);
     }
 
     #[test]
@@ -3188,14 +3179,9 @@ mod capacity_issue_tests {
 
     fn directional_fixture() -> (Model, ElementData) {
         let (mut model, wall) = model_with(Some(rc_col(true)), 0.0025);
-        if let Some(SectionShape::RcWall {
-            pwh_ratio,
-            pwv_ratio,
-            ..
-        }) = model.sections[0].shape.as_mut()
-        {
-            *pwh_ratio = Some(0.002);
-            *pwv_ratio = Some(0.006);
+        if let Some(SectionShape::RcWall { thickness, bars }) = model.sections[0].shape.as_mut() {
+            bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.002));
+            bars.vertical.pitch_mm = bars.vertical.dia.area_mm2() / (*thickness * (0.006));
         }
         let mut transverse = model.materials[1].clone();
         transverse.id = MaterialId(2);
@@ -3257,17 +3243,17 @@ mod capacity_issue_tests {
     #[test]
     fn direct_directional_capacity_preserves_unscaled_transverse_strength() {
         let (mut model, wall) = directional_fixture();
-        if let Some(SectionShape::RcWall { pwh_ratio, .. }) = &mut model.sections[0].shape {
-            *pwh_ratio = Some(0.0);
+        if let Some(SectionShape::RcWall { thickness, bars }) = &mut model.sections[0].shape {
+            bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.0005));
         }
         let basis = crate::factory::StrengthBasis::MaterialStrength;
         let concrete = fixture_directional_capacity(&wall, &model, basis).unwrap();
-        if let Some(SectionShape::RcWall { pwh_ratio, .. }) = &mut model.sections[0].shape {
-            *pwh_ratio = Some(0.002);
+        if let Some(SectionShape::RcWall { thickness, bars }) = &mut model.sections[0].shape {
+            bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.002));
         }
         for factor in [None, Some(1.0), Some(1.2)] {
             model.materials[2].strength_factor = factor;
-            let expected = 601723.6279664652;
+            let expected = 300861.8139832326;
             let capacity = fixture_directional_capacity(&wall, &model, basis).unwrap();
             for direction in 0..2 {
                 assert!((capacity[direction] - concrete[direction] - expected).abs() < 1e-8);
@@ -3281,8 +3267,8 @@ mod capacity_issue_tests {
         let basis = crate::factory::StrengthBasis::Nominal;
         let qu = fixture_directional_capacity(&wall, &model, basis).unwrap();
         let linear_mass = WallElement::try_new(&wall, &model).unwrap().mass_total;
-        if let Some(SectionShape::RcWall { pwv_ratio, .. }) = model.sections[0].shape.as_mut() {
-            *pwv_ratio = None;
+        if let Some(SectionShape::RcWall { bars, .. }) = model.sections[0].shape.as_mut() {
+            bars.vertical.pitch_mm = 0.;
         }
         assert!(fixture_directional_capacity(&wall, &model, basis)
             .unwrap_err()
@@ -3301,12 +3287,14 @@ mod capacity_issue_tests {
             reason
         );
         assert!(reason.contains("縦筋比"));
-        for value in [Some(0.0), Some(0.002), Some(0.006)] {
-            if let Some(SectionShape::RcWall { pwv_ratio, .. }) = model.sections[0].shape.as_mut() {
-                *pwv_ratio = value;
+        for value in [Some(0.0005), Some(0.002), Some(0.006)] {
+            if let Some(SectionShape::RcWall { thickness, bars }) = model.sections[0].shape.as_mut()
+            {
+                bars.vertical.pitch_mm =
+                    bars.vertical.dia.area_mm2() / (*thickness * (value.unwrap_or_default()));
             }
             let capacity = fixture_directional_capacity(&wall, &model, basis).unwrap();
-            if value == Some(0.0) {
+            if value == Some(0.0005) {
                 assert!(capacity.iter().zip(qu).all(|(q, original)| *q < original));
             } else {
                 assert_eq!(capacity, qu);
@@ -3323,12 +3311,12 @@ mod capacity_issue_tests {
             assert_eq!(element.mass_total, linear_mass);
             assert!(element.fiber_column.is_some());
         }
-        if let Some(SectionShape::RcWall { pwh_ratio, .. }) = model.sections[0].shape.as_mut() {
-            *pwh_ratio = Some(0.0);
+        if let Some(SectionShape::RcWall { thickness, bars }) = model.sections[0].shape.as_mut() {
+            bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.0005));
         }
         assert!(fixture_directional_capacity(&wall, &model, basis).is_ok());
-        if let Some(SectionShape::RcWall { pwh_ratio, .. }) = model.sections[0].shape.as_mut() {
-            *pwh_ratio = None;
+        if let Some(SectionShape::RcWall { bars, .. }) = model.sections[0].shape.as_mut() {
+            bars.horizontal.pitch_mm = 0.;
         }
         assert!(fixture_directional_capacity(&wall, &model, basis)
             .unwrap_err()
@@ -3388,15 +3376,15 @@ mod capacity_issue_tests {
                 .with_shear_hysteresis(HysteresisModel::MaxPointOriented)
         };
         let first = build(&model);
-        if let Some(SectionShape::RcWall { ps, .. }) = model.sections[0].shape.as_mut() {
-            *ps = 0.02;
+        if let Some(SectionShape::RcWall { thickness, bars }) = model.sections[0].shape.as_mut() {
+            bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.004));
         }
         let changed_minimum_ratio = build(&model);
         assert_eq!(first.column.a, changed_minimum_ratio.column.a);
         assert_eq!(first.column.iz, changed_minimum_ratio.column.iz);
         assert_eq!(first.shear_k0, changed_minimum_ratio.shear_k0);
-        if let Some(SectionShape::RcWall { pwv_ratio, .. }) = model.sections[0].shape.as_mut() {
-            *pwv_ratio = Some(0.002);
+        if let Some(SectionShape::RcWall { thickness, bars }) = model.sections[0].shape.as_mut() {
+            bars.vertical.pitch_mm = bars.vertical.dia.area_mm2() / (*thickness * (0.002));
         }
         let changed_vertical = build(&model);
         assert_ne!(first.column.a, changed_vertical.column.a);
@@ -3495,16 +3483,14 @@ mod capacity_issue_tests {
                 Some(f64::INFINITY),
                 Some(f64::NEG_INFINITY),
             ] {
-                if let Some(SectionShape::RcWall {
-                    pwh_ratio,
-                    pwv_ratio,
-                    ..
-                }) = &mut model.sections[0].shape
+                if let Some(SectionShape::RcWall { thickness, bars }) = &mut model.sections[0].shape
                 {
                     if vertical {
-                        *pwv_ratio = value;
+                        bars.vertical.pitch_mm = bars.vertical.dia.area_mm2()
+                            / (*thickness * (value.unwrap_or_default()));
                     } else {
-                        *pwh_ratio = value;
+                        bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2()
+                            / (*thickness * (value.unwrap_or_default()));
                     }
                 }
                 assert!(wall_direction_ratio(&wall, &model, vertical).is_err());
@@ -3559,14 +3545,10 @@ mod wall_method_tests {
             *b = 300.0;
             *d = 300.0;
         }
-        if let Some(SectionShape::RcWall {
-            thickness,
-            pwh_ratio,
-            ..
-        }) = &mut model.sections[2].shape
-        {
+        if let Some(SectionShape::RcWall { thickness, bars }) = &mut model.sections[2].shape {
             *thickness = 300.0;
-            *pwh_ratio = Some(0.012);
+            bars.vertical.pitch_mm = 71.33 / (300.0 * 0.002);
+            bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.012));
         }
         for (method, expected) in [
             (ArakawaMin, 2_145_279.177584084),
@@ -3584,8 +3566,9 @@ mod wall_method_tests {
             assert!(q.iter().all(|q| (*q - expected).abs() < 1e-6));
         }
         for invalid in [None, Some(f64::NAN), Some(-0.001)] {
-            if let Some(SectionShape::RcWall { pwv_ratio, .. }) = &mut model.sections[2].shape {
-                *pwv_ratio = invalid;
+            if let Some(SectionShape::RcWall { thickness, bars }) = &mut model.sections[2].shape {
+                bars.vertical.pitch_mm =
+                    bars.vertical.dia.area_mm2() / (*thickness * (invalid.unwrap_or_default()));
             }
             let reason = WallElement::directional_shear_capacity_at_reference(
                 &model.elements[4],

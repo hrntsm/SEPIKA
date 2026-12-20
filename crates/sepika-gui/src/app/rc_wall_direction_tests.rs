@@ -51,9 +51,13 @@ fn gui_direction_edit_save_undo_and_material_edit_invalidate_previous_analysis()
         .totals;
     let edited = SectionShape::RcWall {
         thickness: 200.0,
-        ps: 0.0025,
-        pwh_ratio: Some(0.002),
-        pwv_ratio: Some(0.006),
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars {
+                vertical: WallBar::single(StandardRebar::D10, 60.0),
+                horizontal: WallBar::single(StandardRebar::D10, 180.0),
+            }
+        },
     };
     assert!(
         app.apply_model_edit(Box::new(sepika_edit::EditSectionShape {
@@ -146,25 +150,27 @@ fn gui_direction_edit_save_undo_and_material_edit_invalidate_previous_analysis()
         loaded.session.core.scoped.last_error
     );
     assert!(
-        loaded.apply_model_edit(Box::new(sepika_edit::SetSectionMaterial {
+        !loaded.apply_model_edit(Box::new(sepika_edit::SetSectionMaterial {
             section: SectionId(2),
             role: sepika_edit::SectionMaterialRole::ShearRebar,
             material: None,
+        }))
+    );
+    assert_eq!(
+        loaded.session.core.model.sections[2].shear_rebar_material,
+        Some(replacement)
+    );
+    assert!(
+        loaded.apply_model_edit(Box::new(sepika_edit::SetSectionMaterial {
+            section: SectionId(2),
+            role: sepika_edit::SectionMaterialRole::ShearRebar,
+            material: Some(MaterialId(2)),
         }))
     );
     assert!(
         loaded.session.core.scoped.staleness.results_stale
             && loaded.session.core.scoped.staleness.preparation_stale
     );
-    loaded.run_pushover();
-    assert!(loaded
-        .session
-        .core
-        .scoped
-        .last_error
-        .as_ref()
-        .unwrap()
-        .contains("横筋材料"));
     assert!(loaded.apply_model_edit(Box::new(sepika_edit::DeleteMaterial { id: replacement })));
     loaded.undo_action();
     assert!(
@@ -186,8 +192,8 @@ fn gui_direction_edit_save_undo_and_material_edit_invalidate_previous_analysis()
 #[test]
 fn preparation_and_pushover_report_the_same_missing_wall_direction() {
     let mut model = fixture();
-    if let Some(SectionShape::RcWall { pwv_ratio, .. }) = &mut model.sections[2].shape {
-        *pwv_ratio = None;
+    if let Some(SectionShape::RcWall { bars, .. }) = &mut model.sections[2].shape {
+        bars.vertical.pitch_mm = 0.;
     }
     let mut app = App::default();
     app.load_model(model);
@@ -316,9 +322,13 @@ fn explicitly_nonseismic_rc_wall_keeps_elastic_mode_without_directional_inputs()
     model.wall_plates[0].slit.column_face[0] = true;
     model.sections[2].shape = Some(SectionShape::RcWall {
         thickness: 200.0,
-        ps: 0.0025,
-        pwh_ratio: None,
-        pwv_ratio: None,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars {
+                vertical: WallBar::single(StandardRebar::D10, 60.0),
+                horizontal: WallBar::single(StandardRebar::D10, 180.0),
+            }
+        },
     });
     model.sections[2].rebar_material = None;
     model.sections[2].shear_rebar_material = None;
@@ -369,24 +379,15 @@ fn explicitly_nonseismic_rc_wall_keeps_elastic_mode_without_directional_inputs()
 }
 
 #[test]
-fn current_schema_ps_only_model_keeps_missing_directions_after_ovika_read() {
+fn wall_model_requires_bar_sizes_and_spacing_on_load() {
     let mut value = serde_json::to_value(fixture()).unwrap();
     let wall = value["sections"][2]["shape"]["RcWall"]
         .as_object_mut()
         .unwrap();
-    wall.remove("pwh_ratio");
-    wall.remove("pwv_ratio");
-    let model: Model = serde_json::from_value(value).unwrap();
-    let path = std::env::temp_dir().join(format!("sepika536-ps-only-{}.ovika", std::process::id()));
-    sepika_io::ovika::save_ovika(&path, &model, Default::default()).unwrap();
-    let loaded = sepika_io::ovika::load_ovika(&path).unwrap().model;
-    std::fs::remove_file(path).unwrap();
-    assert!(matches!(
-        loaded.sections[2].shape,
-        Some(SectionShape::RcWall {
-            pwh_ratio: None,
-            pwv_ratio: None,
-            ..
-        })
-    ));
+    wall.remove("bars");
+    wall.insert("ps".into(), serde_json::json!(0.0025));
+    assert!(serde_json::from_value::<Model>(value)
+        .unwrap_err()
+        .to_string()
+        .contains("bars"));
 }

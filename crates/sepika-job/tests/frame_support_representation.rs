@@ -39,9 +39,10 @@ fn set_plate_section(model: &mut Model, wall: bool) {
     let shape = if wall {
         sepika_core::section_shape::SectionShape::RcWall {
             thickness: 100.,
-            ps: 0.002,
-            pwh_ratio: None,
-            pwv_ratio: None,
+            bars: {
+                use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                WallBars::both(WallBar::single(StandardRebar::D10, 356.65))
+            },
         }
     } else {
         sepika_core::section_shape::SectionShape::RcSlab { thickness: 100. }

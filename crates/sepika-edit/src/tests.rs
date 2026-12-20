@@ -1014,15 +1014,17 @@ fn editing_a_wall_section_preserves_its_wall_reference() {
     use sepika_core::section_shape::SectionShape;
     let old_shape = SectionShape::RcWall {
         thickness: 180.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 158.5111111111111))
+        },
     };
     let new_shape = SectionShape::RcWall {
         thickness: 220.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 129.6909090909091))
+        },
     };
     let mut model = Model::default();
     model.sections.push(sepika_core::model::Section {

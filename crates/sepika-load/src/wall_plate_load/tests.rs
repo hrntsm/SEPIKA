@@ -77,9 +77,10 @@ fn bay() -> Model {
     m.elements = vec![beam(0, 0, 3), beam(1, 1, 2), beam(2, 0, 1), beam(3, 3, 2)];
     let mut wall_sec = sepika_core::section_shape::SectionShape::RcWall {
         thickness: T,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 71.33 / (T * 0.0025)))
+        },
     }
     .to_section(SectionId(0), "W150".into());
     wall_sec.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);

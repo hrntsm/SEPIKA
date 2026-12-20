@@ -462,9 +462,10 @@ mod tests {
         let mut wall_section = Section::zero(SectionId(2), "W".into());
         wall_section.shape = Some(SectionShape::RcWall {
             thickness: 180.0,
-            ps: 0.0025,
-            pwh_ratio: None,
-            pwv_ratio: None,
+            bars: {
+                use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                WallBars::both(WallBar::single(StandardRebar::D10, 158.5111111111111))
+            },
         });
         model.sections.push(wall_section);
 

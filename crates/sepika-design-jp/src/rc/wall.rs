@@ -4,6 +4,11 @@ use crate::wall_check::{WallIssue, WallResult, WallSkipKind};
 use crate::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
 use sepika_core::units::ConcreteClass;
 
+/// 第19条で用いる壁筋比。側柱数・補強筋による上限は壁板ごとに適用する。
+pub(crate) fn effective_shear_ratio(transverse: f64, longitudinal: f64) -> f64 {
+    transverse.min(2.0 * longitudinal)
+}
+
 /// 耐震壁の側柱（壁の両側または片側に取り付く柱）の諸元。
 #[derive(Clone)]
 pub struct WallSideColumn {
@@ -169,7 +174,11 @@ pub(super) fn capacity_with_panels<'a>(
     } else {
         "未確認".into()
     };
-    Ok((qa,format!("l={:.1} mm, l'={clear_depth}, fs={fs:.4} N/mm2, r={r:.4}, Q1={q1:.1} N{q2_detail}, Qa={qa:.1} N",inp.l)))
+    let detail = format!(
+        "l={:.1} mm, l'={clear_depth}, fs={fs:.4} N/mm2, r={r:.4}, Q1={q1:.1} N{q2_detail}, Qa={qa:.1} N",
+        inp.l
+    );
+    Ok((qa, detail))
 }
 
 #[cfg(test)]

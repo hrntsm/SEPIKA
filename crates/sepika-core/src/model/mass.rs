@@ -349,11 +349,7 @@ fn validate_section_geometry(section: &Section) -> Result<(), String> {
         SectionShape::RcColumnCircle { d, .. } => {
             dimensions.push(("d", *d));
         }
-        SectionShape::RcWall { thickness, ps, .. } => {
-            dimensions.push(("thickness", *thickness));
-            nonnegative("ps", *ps)?;
-            relation("ps <= 1", *ps <= 1.0)?;
-        }
+        SectionShape::RcWall { thickness, .. } => dimensions.push(("thickness", *thickness)),
         SectionShape::RcSlab { thickness } => dimensions.push(("thickness", *thickness)),
     }
     for (name, value) in dimensions {
@@ -991,9 +987,10 @@ mod tests {
             (
                 SectionShape::RcWall {
                     thickness: 200.0,
-                    pwh_ratio: None,
-                    pwv_ratio: None,
-                    ps: 0.0025,
+                    bars: {
+                        use crate::section_shape::{StandardRebar, WallBar, WallBars};
+                        WallBars::both(WallBar::single(StandardRebar::D10, 142.66))
+                    },
                 },
                 200_000.0,
                 8_000_000_000.0 / 12.0,
@@ -1119,9 +1116,10 @@ mod tests {
             },
             SectionShape::RcWall {
                 thickness: 150.0,
-                pwh_ratio: None,
-                pwv_ratio: None,
-                ps: 0.0025,
+                bars: {
+                    use crate::section_shape::{StandardRebar, WallBar, WallBars};
+                    WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+                },
             },
             SectionShape::RcSlab { thickness: 150.0 },
         ];
@@ -1301,9 +1299,10 @@ mod tests {
         let rebar = material(2, MaterialCategory::Rebar, 7.0, None);
         let wall = SectionShape::RcWall {
             thickness: 150.0,
-            pwh_ratio: None,
-            pwv_ratio: None,
-            ps: 0.0025,
+            bars: {
+                use crate::section_shape::{StandardRebar, WallBar, WallBars};
+                WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+            },
         }
         .to_section(SectionId(0), "RC壁".into());
         assert!(SectionMassProperties::try_from_section(

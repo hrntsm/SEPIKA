@@ -11,7 +11,6 @@ use sepika_core::model::{
     wall_is_seismic, ElementKind, Model, OpeningBar, WallElementGeometry, WallOpening,
     WallSideColumnBinding, WallSideColumnIndex, DIAPHRAGM_LEVEL_TOL_MM,
 };
-use sepika_core::section_shape::SectionShape;
 use std::f64::consts::SQRT_2;
 
 pub(super) fn excluded_neighbor(
@@ -367,12 +366,10 @@ type Products = [Option<f64>; 2];
 
 fn products(model: &Model, id: ElemId) -> Products {
     let wall = model.element(id).unwrap();
-    let Some(SectionShape::RcWall {
-        pwv_ratio,
-        pwh_ratio,
-        ..
-    }) = model.element_section(wall).and_then(|s| s.shape.as_ref())
-    else {
+    let Some(shape) = model.element_section(wall).and_then(|s| s.shape.as_ref()) else {
+        return [None; 2];
+    };
+    let Some([pwv_ratio, pwh_ratio]) = shape.wall_ratios() else {
         return [None; 2];
     };
     let product = |ratio: Option<f64>, mat: Option<&sepika_core::model::Material>| {
@@ -385,8 +382,8 @@ fn products(model: &Model, id: ElemId) -> Products {
         .then_some(ratio * ft)
     };
     [
-        product(*pwv_ratio, model.element_rebar_material(wall)),
-        product(*pwh_ratio, model.element_shear_rebar_material(wall)),
+        product(pwv_ratio, model.element_rebar_material(wall)),
+        product(pwh_ratio, model.element_shear_rebar_material(wall)),
     ]
 }
 

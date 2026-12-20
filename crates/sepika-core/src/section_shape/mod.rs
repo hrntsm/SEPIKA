@@ -40,5 +40,6 @@ pub use shear::{
 };
 pub use types::{
     one_bar_area, BeamStirrup, CircleColumnHoop, CircleColumnHoopKind, RcBeamRebar,
-    RcCircleColumnRebar, RcRectColumnRebar, RebarPoint, RectColumnHoop, SectionShape,
+    RcCircleColumnRebar, RcRectColumnRebar, RebarPoint, RectColumnHoop, SectionShape, WallBar,
+    WallBars,
 };

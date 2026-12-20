@@ -77,7 +77,24 @@ impl SectionShape {
             SectionShape::RcBeamRect { b, d, .. } => format!("RCB-{}", dims(&[*b, *d])),
             SectionShape::RcColumnRect { b, d, .. } => format!("RCC-{}", dims(&[*b, *d])),
             SectionShape::RcColumnCircle { d, .. } => format!("RD-{}", dim(*d)),
-            SectionShape::RcWall { thickness, .. } => format!("W-t{}", dim(*thickness)),
+            SectionShape::RcWall {
+                thickness, bars, ..
+            } => {
+                let bar = |b: super::WallBar| {
+                    format!(
+                        "{}@{}{}",
+                        b.dia,
+                        dim(b.pitch_mm),
+                        if b.double { "複" } else { "単" }
+                    )
+                };
+                format!(
+                    "W-t{} 縦{} 横{}",
+                    dim(*thickness),
+                    bar(bars.vertical),
+                    bar(bars.horizontal)
+                )
+            }
             SectionShape::RcSlab { thickness } => format!("S-t{}", dim(*thickness)),
         }
     }

@@ -6,14 +6,12 @@ pub fn input_model(mut model: sepika_core::model::Model) -> sepika_core::model::
             node.coord[0] = 4200.0;
         }
     }
-    if let Some(sepika_core::section_shape::SectionShape::RcWall {
-        thickness,
-        pwh_ratio,
-        ..
-    }) = &mut model.sections[2].shape
+    if let Some(sepika_core::section_shape::SectionShape::RcWall { thickness, bars }) =
+        &mut model.sections[2].shape
     {
         *thickness = 200.0;
-        *pwh_ratio = Some(0.002);
+        bars.vertical.pitch_mm = 71.33 / (200.0 * 0.002);
+        bars.horizontal.pitch_mm = bars.vertical.pitch_mm;
         model.sections[2].area = 200.0 * 1000.0;
     }
     model.materials[0].density = 1e-30;

@@ -1626,9 +1626,10 @@ fn test_beam_new_misc_wall_wing_augments_column_inplane_stiffness() {
     };
     let wall_shape = SectionShape::RcWall {
         thickness: 150.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+        },
     };
     let mat = Material {
         strength_factor: None,
@@ -1818,9 +1819,10 @@ fn test_column_face_slit_drops_wing_wall_but_keeps_girder_strip() {
     };
     let wall_shape = SectionShape::RcWall {
         thickness: 150.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+        },
     };
     let mat = Material {
         strength_factor: None,
@@ -2079,9 +2081,10 @@ fn test_beam_new_seismic_wall_no_misc_wall_augmentation() {
     };
     let wall_shape = SectionShape::RcWall {
         thickness: 150.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+        },
     };
     let mat = Material {
         strength_factor: None,
@@ -2458,9 +2461,10 @@ fn test_misc_wall_wing_eccentricity_is_independent_of_wall_node_order() {
     };
     let wall_shape = SectionShape::RcWall {
         thickness: 150.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+        },
     };
     let mat = Material {
         strength_factor: None,

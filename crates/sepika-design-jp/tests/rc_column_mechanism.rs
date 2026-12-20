@@ -647,9 +647,10 @@ fn wing_column_requires_wall_bars_and_uses_opening_height_only_when_connected() 
     let wall_section_id = SectionId(model.sections.len() as u32);
     let mut section = SectionShape::RcWall {
         thickness: 150.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 0.0))
+        },
     }
     .to_section(wall_section_id, "開口付きRC壁版".into());
     section.frame_use = Some(FrameSectionUse::Wall);
@@ -707,16 +708,11 @@ fn wing_column_requires_wall_bars_and_uses_opening_height_only_when_connected() 
 
     model.wall_plates[plate.index()].slit.beam_face = [false; 2];
     let wall = &mut model.sections[wall_section_id.index()];
-    let Some(SectionShape::RcWall {
-        pwv_ratio,
-        pwh_ratio,
-        ..
-    }) = &mut wall.shape
-    else {
+    let Some(SectionShape::RcWall { thickness, bars }) = &mut wall.shape else {
         unreachable!()
     };
-    *pwv_ratio = Some(0.0025);
-    *pwh_ratio = Some(0.0025);
+    bars.vertical.pitch_mm = bars.vertical.dia.area_mm2() / (*thickness * (0.0025));
+    bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.0025));
     wall.shear_rebar_material = Some(REBAR);
     for cut in [None, Some(1 - target), Some(target)] {
         model.wall_plates[plate.index()].slit.column_face = [0, 1].map(|side| Some(side) == cut);

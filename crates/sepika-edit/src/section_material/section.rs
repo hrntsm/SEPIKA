@@ -132,7 +132,11 @@ impl EditCommand for AddSectionShape {
                 self.new_id.0
             )));
         }
-        if let Err(reason) = self.shape.validate_corner_radius_input() {
+        if let Err(reason) = self
+            .shape
+            .validate_wall_bars()
+            .and_then(|()| self.shape.validate_corner_radius_input())
+        {
             return Box::new(crate::RejectedEdit(reason));
         }
         let mut candidate = match if self.shape.has_unequal_box_thickness() {
@@ -215,7 +219,11 @@ impl EditCommand for SetSectionSurfaceRadius {
 
 impl EditCommand for EditSectionShape {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        if let Err(reason) = self.new_shape.validate_corner_radius_input() {
+        if let Err(reason) = self
+            .new_shape
+            .validate_wall_bars()
+            .and_then(|()| self.new_shape.validate_corner_radius_input())
+        {
             return Box::new(crate::RejectedEdit(reason));
         }
         if self.new_shape.validate_surface_radius().is_err() {
@@ -352,7 +360,10 @@ pub struct AddCatalogSection {
 impl EditCommand for AddCatalogSection {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         if let Some(shape) = &self.section.shape {
-            if let Err(reason) = shape.validate_corner_radius_input() {
+            if let Err(reason) = shape
+                .validate_wall_bars()
+                .and_then(|()| shape.validate_corner_radius_input())
+            {
                 return Box::new(crate::RejectedEdit(reason));
             }
         }

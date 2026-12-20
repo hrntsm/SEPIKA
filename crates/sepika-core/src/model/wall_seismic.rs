@@ -17,11 +17,36 @@ pub fn wall_opening_ratio_r0(h0: f64, l0: f64, h: f64, l: f64) -> f64 {
 }
 
 impl Model {
+    /// RC壁を配置するための縦筋・横筋と材種を確認する。
+    pub fn validate_wall_reinforcement(&self, section: &Section) -> Result<(), String> {
+        let Some(shape @ SectionShape::RcWall { .. }) = section.shape.as_ref() else {
+            return Ok(());
+        };
+        shape.validate_wall_bars()?;
+        for (role, id) in [
+            ("縦筋", section.rebar_material),
+            ("横筋", section.shear_rebar_material),
+        ] {
+            if !id
+                .and_then(|id| self.materials.get(id.index()))
+                .is_some_and(|m| {
+                    m.category == MaterialCategory::Rebar
+                        && crate::material_grade::standard_deformed_rebar_strength(&m.name)
+                            .is_some()
+                })
+            {
+                return Err(format!("RC壁の{role}の異形鉄筋材料を指定してください"));
+            }
+        }
+        Ok(())
+    }
+
     /// 壁版に新たに割り当てる断面の候補。主材料が未指定の断面も含む。
     pub fn wall_section_selectable(&self, section: &Section) -> bool {
         section.frame_use == Some(FrameSectionUse::Wall)
             && section.has_positive_thickness()
             && !self.wall_section_uses_steel(section)
+            && self.validate_wall_reinforcement(section).is_ok()
     }
 
     /// 壁断面の主材料が鋼材区分かを返す。内蔵鋼材の割当は含めない。

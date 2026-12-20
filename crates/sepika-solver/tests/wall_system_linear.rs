@@ -1090,16 +1090,11 @@ fn fixture(kind: ElementKind, dof: Dof, total_force_n: f64) -> Model {
                 *b = 400.0;
                 *d = 400.0;
             }
-            SectionShape::RcWall {
-                thickness,
-                ps,
-                pwh_ratio,
-                pwv_ratio,
-            } => {
+            SectionShape::RcWall { thickness, bars } => {
                 *thickness = 200.0;
-                *ps = 0.0025;
-                *pwh_ratio = Some(0.0025);
-                *pwv_ratio = Some(0.0025);
+
+                bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.0025));
+                bars.vertical.pitch_mm = bars.vertical.dia.area_mm2() / (*thickness * (0.0025));
             }
             _ => unreachable!(),
         }
@@ -1747,18 +1742,13 @@ fn rc_opening_reduces_shear_stiffness_while_linear_wall_uses_gross_ea_and_ei() {
         (Dof::Uz, 112_000.0, 0.01),
     ] {
         let mut model = fixture(ElementKind::Beam, dof, load_n);
-        let Some(SectionShape::RcWall {
-            ps,
-            pwh_ratio,
-            pwv_ratio,
-            ..
-        }) = model.sections[2].shape.as_mut()
+        let Some(SectionShape::RcWall { thickness, bars }) = model.sections[2].shape.as_mut()
         else {
             unreachable!();
         };
-        *ps = 0.008;
-        *pwh_ratio = Some(*ps);
-        *pwv_ratio = Some(0.01);
+
+        bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.008));
+        bars.vertical.pitch_mm = bars.vertical.dia.area_mm2() / (*thickness * (0.01));
         model.wall_attrs.push(WallAttr {
             elem: ElemId(4),
             opening_area: 0.0,

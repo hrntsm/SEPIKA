@@ -109,6 +109,30 @@ pub struct OvikaContents {
     pub analysis_settings: Option<Vec<u8>>,
 }
 
+fn validate_wall_inputs(model: &Model) -> Result<(), IoError> {
+    for section in &model.sections {
+        if let Some(shape) = &section.shape {
+            shape.validate_wall_bars().map_err(|reason| {
+                IoError::Decode(format!("断面 {} {reason}", section.display_name()))
+            })?;
+        }
+    }
+    for plate in &model.wall_plates {
+        if let Some(section) = model.wall_plate_section(plate) {
+            model
+                .validate_wall_reinforcement(section)
+                .map_err(|reason| {
+                    IoError::Decode(format!(
+                        "壁版 ID {} 断面 {} {reason}",
+                        plate.id.0,
+                        section.display_name()
+                    ))
+                })?;
+        }
+    }
+    Ok(())
+}
+
 /// モデルと派生データを .ovika へ保存する。
 /// 不正な参照 ID・壁の主材料・断面性能は書込前に拒否する。
 pub fn save_ovika(path: &Path, model: &Model, extras: OvikaExtras<'_>) -> Result<(), IoError> {
@@ -124,6 +148,7 @@ pub fn save_ovika(path: &Path, model: &Model, extras: OvikaExtras<'_>) -> Result
     model
         .validate_wall_primary_materials()
         .map_err(IoError::Decode)?;
+    validate_wall_inputs(model)?;
     model
         .validate_frame_node_counts()
         .map_err(|e| IoError::Decode(e.to_string()))?;
@@ -273,6 +298,7 @@ pub fn load_ovika(path: &Path) -> Result<OvikaContents, IoError> {
     model
         .validate_wall_primary_materials()
         .map_err(IoError::Decode)?;
+    validate_wall_inputs(&model)?;
     model
         .validate_frame_node_counts()
         .map_err(|e| IoError::Decode(e.to_string()))?;

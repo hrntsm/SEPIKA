@@ -97,10 +97,10 @@ fn selected_static_case_and_combo_reach_common_face_and_reject_missing_or_old_re
     use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination, NodalLoad};
     use sepika_design_jp::{wall_check::WallCheckKind, CheckOutcome};
     let mut app = ready();
-    if let Some(sepika_core::section_shape::SectionShape::RcWall { pwh_ratio, .. }) =
+    if let Some(sepika_core::section_shape::SectionShape::RcWall { thickness, bars }) =
         &mut app.core.model.sections[2].shape
     {
-        *pwh_ratio = Some(0.006);
+        bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.006));
     }
     app.core.model.load_cases.push(LoadCase {
         origin: Default::default(),

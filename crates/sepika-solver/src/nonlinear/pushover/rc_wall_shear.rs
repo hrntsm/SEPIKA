@@ -883,10 +883,11 @@ mod tests {
         model.stories[1].weight_override = Some(20_000_000.0);
         model.stories[1].seismic_weight = Some(20_000_000.0);
         model.stress_cfg.rc_wall_shear_method = RcWallShearMethod::ArakawaMin;
-        let Some(SectionShape::RcWall { pwv_ratio, .. }) = model.sections[2].shape.as_mut() else {
+        let Some(SectionShape::RcWall { thickness, bars }) = model.sections[2].shape.as_mut()
+        else {
             panic!("壁断面がありません");
         };
-        *pwv_ratio = Some(0.012);
+        bars.vertical.pitch_mm = bars.vertical.dia.area_mm2() / (*thickness * (0.012));
         // せん断抵抗が手計算できる線形ばねを並列に置き、壁だけのβu=1を避ける。
         let spring_stiffness = 12_000.0;
         for side in 0..2 {
@@ -1003,10 +1004,11 @@ mod tests {
             panic!("RC側柱断面がありません");
         };
         rebar.main_dia = RebarSize::DiameterMm(35.0);
-        let Some(SectionShape::RcWall { pwv_ratio, .. }) = model.sections[2].shape.as_mut() else {
+        let Some(SectionShape::RcWall { thickness, bars }) = model.sections[2].shape.as_mut()
+        else {
             panic!("壁断面がありません");
         };
-        *pwv_ratio = Some(0.012);
+        bars.vertical.pitch_mm = bars.vertical.dia.area_mm2() / (*thickness * (0.012));
         let mut spring = model.elements[0].clone();
         spring.id = ElemId(5);
         spring.kind = ElementKind::NodalSpring;

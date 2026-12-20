@@ -271,9 +271,10 @@ pub fn add_wall_below_reversible_column(model: &mut Model) {
     let section = SectionId(model.sections.len() as u32);
     let mut wall_section = SectionShape::RcWall {
         thickness: 150.0,
-        ps: 0.0025,
-        pwh_ratio: Some(0.0025),
-        pwv_ratio: Some(0.0025),
+        bars: {
+            use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+            WallBars::both(WallBar::single(StandardRebar::D10, 190.21333333333334))
+        },
     }
     .to_section(section, "柱脚に接する壁".into());
     wall_section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);

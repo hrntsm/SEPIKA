@@ -23,9 +23,10 @@ fn frame(lengths: &[f64]) -> Model {
             2,
             SectionShape::RcWall {
                 thickness: 200.0,
-                ps: 0.004,
-                pwv_ratio: Some(0.004),
-                pwh_ratio: Some(0.004),
+                bars: {
+                    use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
+                    WallBars::both(WallBar::single(StandardRebar::D10, 89.1625))
+                },
             },
         ),
     ] {

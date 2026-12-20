@@ -58,13 +58,7 @@ impl AttachedSection {
                 let section = model
                     .wall_plate_section(wall)
                     .ok_or("壁の断面がありません")?;
-                let Some(SectionShape::RcWall {
-                    thickness,
-                    pwh_ratio,
-                    pwv_ratio,
-                    ..
-                }) = section.shape.as_ref()
-                else {
+                let Some(SectionShape::RcWall { thickness, bars }) = section.shape.as_ref() else {
                     return Err("壁の配筋を確認できません".into());
                 };
                 let mat = sec
@@ -88,19 +82,20 @@ impl AttachedSection {
                         .filter(|m| m.category == MaterialCategory::Rebar)
                         .map(|m| m.name.as_str())
                 };
-                let mut ratios = [*pwv_ratio, *pwh_ratio]
-                    .map(|r| r.filter(|p| p.is_finite() && *p > 0. && *p < 1.));
-                let mut grades = [
-                    get(section.rebar_material),
-                    get(section.shear_rebar_material),
+                let directions = [
+                    (bars.vertical, get(section.rebar_material)),
+                    (bars.horizontal, get(section.shear_rebar_material)),
                 ];
-                if !column {
-                    ratios.reverse();
-                    grades.reverse();
-                }
-                // 壁筋径は入力にないため、長期は径28 mm超の低い区分を使う。
-                let limits = grades[0].and_then(|grade| {
-                    sepika_core::material_grade::rebar_tension_limits(grade, 29.)
+                let [(axial, axial_grade), (shear, shear_grade)] = if column {
+                    directions
+                } else {
+                    [directions[1], directions[0]]
+                };
+                let limits = axial_grade.and_then(|grade| {
+                    sepika_core::material_grade::rebar_tension_limits(
+                        grade,
+                        axial.dia.nominal_diameter_mm(),
+                    )
                 });
                 let start_mm = part.projection.signum() * [d, b][part.plane] / 2.;
                 let end_mm = start_mm + part.projection.signum() * part.length_mm;
@@ -116,11 +111,11 @@ impl AttachedSection {
                     start_mm,
                     end_mm,
                     thickness_mm: *thickness,
-                    longitudinal: ratios[0],
-                    transverse: ratios[1],
+                    longitudinal: axial.ratio(*thickness),
+                    transverse: shear.ratio(*thickness),
                     long_ft: limits.map(|v| v.0),
                     short_ft: limits.map(|v| v.1),
-                    shear_ft: grades[1].and_then(|g| super::rebar_allowable_shear(g, false)),
+                    shear_ft: shear_grade.and_then(|g| super::rebar_allowable_shear(g, false)),
                 });
             }
             Ok(())
@@ -173,10 +168,10 @@ pub(super) fn shear(
         let (ps, w_ft, side_columns) = if long {
             (0., 0., vec![])
         } else {
-            let ps = s
-                .transverse
-                .ok_or("壁せん断補強筋比が未指定")?
-                .min(2. * s.longitudinal.ok_or("壁の材軸方向の筋比が未指定")?);
+            let ps = super::wall::effective_shear_ratio(
+                s.transverse.ok_or("壁せん断補強筋比が未指定")?,
+                s.longitudinal.ok_or("壁の材軸方向の筋比が未指定")?,
+            );
             (
                 ps,
                 s.shear_ft.ok_or("壁せん断補強筋の材種が未確認")?,

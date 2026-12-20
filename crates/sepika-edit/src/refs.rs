@@ -48,6 +48,11 @@ pub(crate) fn rc_plate_section_error(
     let Some(section) = model.sections.get(id.index()).filter(|s| s.id == id) else {
         return Some(format!("{plate:?}: 断面 {} がありません", id.0));
     };
+    if expected == FrameSectionUse::Wall {
+        if let Err(reason) = model.validate_wall_reinforcement(section) {
+            return Some(format!("{plate:?} {} {reason}", section.display_name()));
+        }
+    }
     section
         .require_use(expected)
         .err()

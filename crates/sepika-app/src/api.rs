@@ -48,7 +48,8 @@ pub mod model {
     pub use sepika_core::section_shape::face_geometry::SectionGeometry;
     pub use sepika_core::section_shape::{
         BeamStirrup, CircleColumnHoop, CircleColumnHoopKind, RcBeamRebar, RcCircleColumnRebar,
-        RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape, StandardRebar,
+        RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape, StandardRebar, WallBar,
+        WallBars,
     };
 }
 pub mod ids {
