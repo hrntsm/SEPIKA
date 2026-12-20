@@ -466,6 +466,132 @@ pub(crate) fn casting_depth_mm(
     }
 }
 
+fn surroundings(
+    forces: &MemberForcesAt,
+    ctx: &DesignCtx,
+) -> Result<([f64; 2], [[f64; 2]; 2]), String> {
+    let span = ctx.rc_beam_bond.as_ref();
+    let cast_down = span.map_or(Ok([0.0, -1.0]), |span| span.cast_down)?;
+    let slabs = match ctx.rc_beam_bending.as_ref() {
+        Some(bending) => {
+            bending
+                .section_at(forces.pos)
+                .ok_or("指定断面の床板の取付きを確認できません")?
+                .bond_slabs?
+        }
+        None if ctx.beam_has_slab => return Err("床板の取付きと外周を確認できません".into()),
+        None => [[0.0; 2]; 2],
+    };
+    Ok((cast_down, slabs))
+}
+
+fn applicable(fc_mpa: f64, concrete_class: ConcreteClass) -> Result<(), String> {
+    if !matches!(
+        concrete_class,
+        ConcreteClass::Normal | ConcreteClass::UserDefined
+    ) || !(18.0..=60.0).contains(&fc_mpa)
+    {
+        return Err("普通コンクリートのFc 18〜60 N/mm²が適用範囲です".into());
+    }
+    Ok(())
+}
+
+pub(super) fn flexural_check(
+    forces: &MemberForcesAt,
+    ctx: &DesignCtx,
+    shape: &SectionShape,
+    fc_mpa: f64,
+    concrete_class: ConcreteClass,
+) -> Result<CheckComponent, String> {
+    applicable(fc_mpa, concrete_class)?;
+    let SectionShape::RcBeamRect { b, d, rebar } = shape else {
+        return Err("RC梁の断面形状を確認できません".into());
+    };
+    let (down, slabs) = surroundings(forces, ctx)?;
+    let long_term = ctx.term == LoadTerm::Long;
+    let q_n = forces
+        .qy
+        .filter(|v| v.is_finite())
+        .ok_or("曲げ付着のせん断力Qyを確認できません")?;
+    let m = forces
+        .mz
+        .filter(|v| v.is_finite())
+        .ok_or("曲げ付着の引張側を確認できません")?;
+    if m == 0. && q_n == 0. {
+        return Ok(CheckComponent {
+            kind: CheckKind::FlexuralBond,
+            ratio: 0.,
+            detail: "曲げ付着・曲げとせん断力がともに0".into(),
+            section: crate::SectionCheck::at(
+                forces,
+                crate::SectionComparison::RcBond {
+                    demand_mpa: 0.,
+                    allowable_mpa: None,
+                    long_term,
+                },
+            ),
+        });
+    }
+    let bars = rebar
+        .bar_positions(*b, *d)
+        .map_err(|_| "主筋位置を確認できません")?;
+    let db = rebar.main_dia.designation_or_diameter_mm();
+    let radius = rebar.main_dia.outer_diameter_mm() / 2.;
+    let mut worst: Option<CheckComponent> = None;
+    for top in [true, false] {
+        if m != 0. && (m < 0.) != top {
+            continue;
+        }
+        let steel = rebar.bending_steel(*d, top).tension;
+        let perimeter_mm = steel.count as f64 * rebar.main_dia.perimeter_mm();
+        let j_mm = 0.875 * steel.effective_depth_mm;
+        let demand_mpa = q_n.abs() / (perimeter_mm * j_mm);
+        let mut minimum = None;
+        for &bar in bars.iter().filter(|bar| (bar.y >= 0.) == top) {
+            let cover = cover_mm(bar, *b / 2., *d / 2., radius, slabs);
+            let upper = is_top_cast(casting_depth_mm(bar, down, [*b / 2., *d / 2.], slabs));
+            let fa = covered_allowable_bond(fc_mpa, upper, long_term, cover, db);
+            if !fa.is_finite() || fa <= 0. {
+                return Err("主筋の実かぶりと許容付着応力度を確認できません".into());
+            }
+            if minimum.is_none_or(|(prev, _, _)| fa < prev) {
+                minimum = Some((fa, cover, upper));
+            }
+        }
+        let (fa, cover, upper) = minimum.ok_or("引張側の主筋を確認できません")?;
+        let ratio = demand_mpa / fa;
+        if !ratio.is_finite() || j_mm <= 0. {
+            return Err("引張主筋の周長と有効せいを確認できません".into());
+        }
+        if worst.as_ref().is_some_and(|c| c.ratio >= ratio) {
+            continue;
+        }
+        let eq = if long_term { "16.1" } else { "16.3" };
+        let face = if top { "上側" } else { "下側" };
+        let cast = if upper {
+            "上端筋"
+        } else {
+            "その他の鉄筋"
+        };
+        worst = Some(CheckComponent {
+            section: crate::SectionCheck::at(
+                forces,
+                crate::SectionComparison::RcBond {
+                    demand_mpa,
+                    allowable_mpa: Some(fa),
+                    long_term,
+                },
+            ),
+            kind: CheckKind::FlexuralBond,
+            ratio,
+            detail: format!(
+                "式({eq})・曲げ付着、{face}主筋（表6.3の{cast}）、実かぶり={cover:.2} mm、Q={q_n:.1} N、Σψ={perimeter_mm:.2} mm、j={j_mm:.2} mm、τa1={demand_mpa:.4} N/mm²、fa={fa:.4} N/mm²"
+            ),
+        });
+    }
+    worst.ok_or_else(|| "曲げ付着の対象主筋を確認できません".into())
+}
+
 pub(super) fn check(
     forces: &MemberForcesAt,
     ctx: &DesignCtx,
@@ -474,13 +600,7 @@ pub(super) fn check(
     fc_mpa: f64,
     concrete_class: ConcreteClass,
 ) -> Result<CheckComponent, String> {
-    if !matches!(
-        concrete_class,
-        ConcreteClass::Normal | ConcreteClass::UserDefined
-    ) || !(18.0..=60.0).contains(&fc_mpa)
-    {
-        return Err("普通コンクリートのFc 18〜60 N/mm²が適用範囲です".into());
-    }
+    applicable(fc_mpa, concrete_class)?;
     let SectionShape::RcBeamRect { b, d, rebar } = shape else {
         return Err("RC梁の断面形状を確認できません".into());
     };
@@ -500,17 +620,7 @@ pub(super) fn check(
             .filter(|ld| ld.is_finite() && *ld > 0.0)
             .ok_or("両端フェース間の内法長さを確認できません")?,
     };
-    let cast_down = span.map_or(Ok([0.0, -1.0]), |span| span.cast_down)?;
-    let slabs = match ctx.rc_beam_bending.as_ref() {
-        Some(bending) => {
-            bending
-                .section_at(forces.pos)
-                .ok_or("指定断面の床板の取付きを確認できません")?
-                .bond_slabs?
-        }
-        None if ctx.beam_has_slab => return Err("床板の取付きと外周を確認できません".into()),
-        None => [[0.0; 2]; 2],
-    };
+    let (cast_down, slabs) = surroundings(forces, ctx)?;
     let long_term = ctx.term == LoadTerm::Long;
     let equation = if long_term { "16.2" } else { "16.4" };
     let response_detail = span.map_or_else(
@@ -574,7 +684,17 @@ pub(super) fn check(
             let n = *count
                 .get(layer - 1)
                 .ok_or("主筋配置と段別本数が一致しません")?;
-            bars.cutoff_length_mm(forces.pos, top, layer, n, rebar.main_dia)?
+            if ctx.rc_beam_checks.average_only {
+                bars.cutoff_length_mm(forces.pos, top, layer, n, rebar.main_dia)?
+            } else {
+                if !bars.through[usize::from(!top)]
+                    .get(layer - 1)
+                    .is_some_and(|&count| count > 0)
+                {
+                    continue;
+                }
+                None
+            }
         } else {
             None
         };
@@ -584,7 +704,13 @@ pub(super) fn check(
         if !effective_mm.is_finite() || effective_mm <= 0.0 {
             return Err("有効付着長さが正の値になりません".into());
         }
-        let cover = cover_mm(bar, b / 2.0, d / 2.0, diameter_mm / 2.0, slabs);
+        let cover = cover_mm(
+            bar,
+            b / 2.0,
+            d / 2.0,
+            rebar.main_dia.outer_diameter_mm() / 2.0,
+            slabs,
+        );
         let upper = is_top_cast(casting_depth_mm(bar, cast_down, [b / 2.0, d / 2.0], slabs));
         let allowance_mpa =
             covered_allowable_bond(fc_mpa, upper, long_term, cover, diameter_mm) * 0.8;
@@ -632,7 +758,7 @@ pub(super) fn check(
     let effective_mm = ld_mm - deduction_mm;
     let group = if cutoff {
         "カットオフ筋（部材指定または標準図、段の最小かぶり）"
-    } else if girder_bars.is_some() {
+    } else if girder_bars.is_some() && ctx.rc_beam_checks.average_only {
         "通し筋が支配"
     } else {
         "通し筋のみ（カットオフ筋は別途照査）"
@@ -662,6 +788,41 @@ pub(super) fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 曲げ付着は長短期のせん断力と同じ位置の引張側全段で照査する() {
+        use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, StandardRebar::*};
+        let shape = SectionShape::RcBeamRect {
+            b: 350.,
+            d: 750.,
+            rebar: RcBeamRebar {
+                top: vec![4, 2],
+                bottom: vec![4],
+                cover: 40.,
+                main_dia: RebarSize::Standard(D25),
+                stirrup: BeamStirrup {
+                    dia: RebarSize::Standard(D13),
+                    pitch: 100.,
+                    legs: 2,
+                },
+            },
+        };
+        // 上側6本の周長478.8 mm・j=575.89583 mm、下側4本の周長319.2 mm・j=595.4375 mm。
+        for (term, m_nmm, q_n, expected) in [
+            (LoadTerm::Long, -261e6, 173000., 0.44814647975953553),
+            (LoadTerm::Short, -503e6, -250000., 0.4317403465891479),
+            (LoadTerm::Short, 15e6, 114000., 0.19041240232141282),
+        ] {
+            let forces = MemberForcesAt::from_local(0.5, [0., q_n, 0., 0., 0., m_nmm]).unwrap();
+            let ctx = DesignCtx {
+                term,
+                clear_length: None,
+                ..Default::default()
+            };
+            let result = flexural_check(&forces, &ctx, &shape, 21., ConcreteClass::Normal).unwrap();
+            assert!((result.ratio - expected).abs() < 1e-10, "{result:?}");
+        }
+    }
 
     #[test]
     fn physical_cover_uses_slab_reentrant_corner() {

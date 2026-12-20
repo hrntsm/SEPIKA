@@ -35,6 +35,7 @@ fn panel_旧解析契約の成果は読込時に失効し再計算で現行版�
         (40, "761-analysis40"),
         (41, "783-analysis41"),
         (84, "1625-analysis84"),
+        (162, "rc-beam-layout-analysis162"),
     ] {
         let (mut loaded, path) = restore(&app, Some(version), Some(DESIGN_CONTRACT_VERSION), name);
         let stale = loaded.core.scoped.results.as_ref().unwrap();

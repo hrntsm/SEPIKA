@@ -50,6 +50,23 @@ impl StandardRebar {
         }
     }
 
+    /// 配筋標準の最外径・最小中心間隔 [mm]（粗骨材最大寸法25 mm）。
+    pub const fn standard_layout_mm(self) -> (f64, f64) {
+        match self {
+            Self::D10 => (11., 43.),
+            Self::D13 => (15., 47.),
+            Self::D16 => (19., 51.),
+            Self::D19 => (22., 54.),
+            Self::D22 => (26., 59.),
+            Self::D25 => (29., 67.),
+            Self::D29 => (33., 77.),
+            Self::D32 => (37., 85.),
+            Self::D35 => (40., 93.),
+            Self::D38 => (43., 100.),
+            Self::D41 => (47., 109.),
+        }
+    }
+
     /// 公称直径 \[mm\]。
     pub const fn nominal_diameter_mm(self) -> f64 {
         self.nominal_dimensions().0
@@ -97,7 +114,15 @@ pub enum RebarSize {
 }
 
 impl RebarSize {
-    /// 規準で呼び名の数値を指定する項および配筋配置に用いる値 \[mm\]。
+    /// 配筋標準の最外径 [mm]。数値径は入力値を用いる。
+    pub const fn outer_diameter_mm(self) -> f64 {
+        match self {
+            Self::Standard(size) => size.standard_layout_mm().0,
+            Self::DiameterMm(d) => d,
+        }
+    }
+
+    /// 規準で呼び名の数値を指定する項に用いる値 \[mm\]。
     pub const fn designation_or_diameter_mm(self) -> f64 {
         match self {
             Self::Standard(size) => size.designation_number(),

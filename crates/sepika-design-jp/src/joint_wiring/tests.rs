@@ -1315,6 +1315,7 @@ mod ds_joint {
             unreachable!()
         };
         rebar.main_dia = d22;
+        rebar.cover = 38.;
         rebar.top = vec![4];
         rebar.bottom = vec![3];
         model

@@ -50,6 +50,67 @@ use crate::{
     MemberForcesAt, MemberKind, QdMethod, SeismicQd, SteelCompressionMethod,
 };
 
+fn beam_envelope(
+    id: ElemId,
+    length_mm: f64,
+    stations: [f64; 3],
+    selected: &MemberForces,
+    gravity: Option<&MemberForces>,
+    seismic: Option<bool>,
+    options: &MemberDesignCheckOptions<'_>,
+) -> Result<(f64, f64), &'static str> {
+    let earthquake = seismic.ok_or("3点略算の荷重状態が未確認です")?;
+    let row = |mf: &MemberForces, xi: f64, k: usize| {
+        let mut rows = mf
+            .at
+            .iter()
+            .filter(|(x, _)| crate::design_position::same_qd1_station(xi, *x));
+        let value = rows.next()?.1[k];
+        (rows.next().is_none() && value.is_finite()).then_some(value)
+    };
+    let base = if earthquake {
+        gravity.ok_or("3点略算の重力参照が未確認です")?
+    } else {
+        selected
+    };
+    let mut max_m = 0_f64;
+    let mut max_q = 0_f64;
+    for (index, xi) in stations.into_iter().enumerate() {
+        let node = [0., xi, 1.][index];
+        let ml = row(base, node, 5).ok_or("3点略算の鉛直時曲げが未確認です")?;
+        let increment = if earthquake {
+            let face = |mf: &MemberForces, faces: &[(ElemId, GirderColumnFaceEnds)]| {
+                row(mf, xi, 5).or_else(|| {
+                    if index == 1 {
+                        return None;
+                    }
+                    saved_girder_cut(faces, id, index / 2, xi, length_mm)?
+                        .forces
+                        .as_ref()
+                        .ok()
+                        .map(|v| v[5])
+                        .filter(|m| m.is_finite())
+                })
+            };
+            face(selected, options.rc_beam_qd1_face_forces)
+                .ok_or("3点略算の組合せ曲げが未確認です")?
+                - face(base, options.rc_beam_qd1_gravity_faces)
+                    .ok_or("3点略算の同位置の重力曲げが未確認です")?
+        } else {
+            0.
+        };
+        max_m = max_m.max(ml.abs() + increment.abs());
+        if index != 1 {
+            let ql = row(base, node, 1).ok_or("3点略算の鉛直時せん断力が未確認です")?;
+            let q = row(selected, node, 1).ok_or("3点略算のせん断力が未確認です")?;
+            max_q = max_q.max(ql.abs() + (q - ql).abs());
+        }
+    }
+    (max_m.is_finite() && max_q.is_finite())
+        .then_some((max_m, max_q))
+        .ok_or("3点略算の断面力が非有限です")
+}
+
 fn full_span_end_moment(
     side: usize,
     face: &MemberForcesAt,
@@ -158,6 +219,7 @@ pub struct MemberDesignCheckOptions<'a> {
     pub qd_method: QdMethod,
     /// RC柱・梁の安全性確保の地震時せん断力割増（X、Y）。
     pub rc_shear_amplification: [crate::RcShearAmplification; 2],
+    pub rc_beam_checks: crate::RcBeamChecks,
     /// 鋼部材の許容圧縮応力度の算定方式。
     pub steel_compression_method: SteelCompressionMethod,
     /// 呼出側が解析対象の組合せ・部材・局所加力の向きとの一致を確認する。
@@ -1643,6 +1705,29 @@ fn run_member_design_checks_impl(
             },
             rc_beam_qd1_slab_end_moments_nmm: slab_moments_nmm,
             rc_beam_end_mz_nmm: None,
+            rc_beam_checks: options.rc_beam_checks,
+            rc_beam_envelope: (is_rc_beam && options.rc_beam_checks.three_point_shear).then(|| {
+                if force_rows.get(elem_id) != Some(&1) {
+                    return Err("3点略算の部材断面力が一意でありません");
+                }
+                let [i, j] = verified_geometry.map_or_else(
+                    || crate::design_position::prepared_end_positions(elem, length),
+                    |g| g.end_positions,
+                );
+                let gravity = long_mf_by_id
+                    .as_ref()
+                    .and_then(|map| map.get(elem_id).copied())
+                    .filter(|_| !duplicate_long_ids.contains(elem_id));
+                beam_envelope(
+                    *elem_id,
+                    length,
+                    rc_stations.unwrap_or([i, 0.5, j]),
+                    mf,
+                    gravity,
+                    rc_beam_seismic_bending,
+                    options,
+                )
+            }),
             rc_beam_end_yield_nmm: (is_rc_beam && model.has_member_end_sections(elem))
                 .then(|| crate::rc::beam_end_yield_nmm(model, elem)),
             has_member_end_sections: model.has_member_end_sections(elem),
@@ -2718,6 +2803,8 @@ fn run_member_design_checks_impl(
                         crate::CheckKind::Bending
                             | crate::CheckKind::AxialBending
                             | crate::CheckKind::Shear
+                            | crate::CheckKind::FlexuralBond
+                            | crate::CheckKind::Bond
                     ) && c.ratio.is_finite()
                 });
                 if !reference.components.is_empty() {

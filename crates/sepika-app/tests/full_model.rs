@@ -1435,6 +1435,17 @@ fn design_check_covers_every_member() {
     use sepika_design_jp::{CheckKind, CheckOutcome, QdMethod};
 
     let mut app = analyzed();
+    // 数値解の丸め残差がゼロでも、材軸ねじりによる未検定を必ず確認する。
+    let dead = StaticCaseKey::User(dl_case_id(&app));
+    for (case, response) in app.core.scoped.results.as_mut().unwrap().statics_mut() {
+        let (_, forces) = response
+            .member_forces
+            .iter_mut()
+            .find(|(elem, _)| *elem == ElemId(40))
+            .unwrap();
+        let (_, mid) = forces.at.iter_mut().find(|(xi, _)| *xi == 0.5).unwrap();
+        mid[3] = if *case == dead { 1000. } else { 0. };
+    }
     app.core.analysis_cfg.rc_damage_control = false;
     assert_eq!(app.core.analysis_cfg.qd_method, QdMethod::Min);
     app.run_design_check();
@@ -1798,7 +1809,6 @@ fn design_check_covers_every_member() {
     assert!(rc_beam_provision_unverified > 0);
 
     let beam_id = ElemId(40);
-    let dead = StaticCaseKey::User(dl_case_id(&app));
     for (case, response) in app.core.scoped.results.as_mut().unwrap().statics_mut() {
         let (_, forces) = response
             .member_forces

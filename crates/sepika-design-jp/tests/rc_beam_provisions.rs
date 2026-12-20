@@ -19,6 +19,7 @@ fn 長期負曲げの最大位置では曲げが適合しても引張鉄筋量�
         unreachable!();
     };
     rebar.main_dia = RebarSize::Standard(StandardRebar::D13);
+    rebar.cover = 37.;
     rebar.stirrup.dia = RebarSize::Standard(StandardRebar::D13);
     let moments = [(0.0, -23e6), (0.25, -40e6), (0.5, 20e6), (1.0, -10e6)];
     let forces = MemberForces {
@@ -74,6 +75,7 @@ fn 反対側の段も引張となる梁では段別応力度から必要鉄筋�
         unreachable!();
     };
     rebar.main_dia = RebarSize::Standard(StandardRebar::D13);
+    rebar.cover = 37.;
     rebar.stirrup.dia = RebarSize::Standard(StandardRebar::D13);
     rebar.stirrup.pitch = 70.0;
     let moments = [(0.0, 0.0), (0.5, 4e6), (1.0, 0.0)];

@@ -516,7 +516,8 @@ fn rc_ratio_factory_fixture_and_invalid_geometry_are_diagnosed() {
             ),
             top: vec![3],
             bottom: vec![3],
-            cover: 35.5,
+            // D29の最外径33 mm、あばら筋10 mmで1段目の縁距離を60 mmとする。
+            cover: 33.5,
             stirrup: sepika_core::section_shape::BeamStirrup {
                 dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
                 pitch: 100.0,
@@ -743,7 +744,8 @@ fn explicit_rc_reference_fixture() -> Model {
             ),
             top: vec![3],
             bottom: vec![3],
-            cover: 35.5,
+            // D29の最外径33 mm、あばら筋10 mmで1段目の縁距離を60 mmとする。
+            cover: 33.5,
             stirrup: sepika_core::section_shape::BeamStirrup {
                 dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
                 pitch: 100.0,
@@ -899,7 +901,7 @@ fn symmetric_multilayer_rc_backbone_uses_both_rebar_centroids() {
     let total = view
         .total_backbone
         .unwrap_or_else(|| panic!("{:?}", view.unavailability_reason));
-    assert!((total[2][1] - 287_008_260.0).abs() < 1e-5, "{total:?}");
+    assert!((total[2][1] - 285_013_608.0).abs() < 1e-5, "{total:?}");
     let Some(SectionShape::RcBeamRect { rebar, .. }) = model.sections[0].shape.as_mut() else {
         unreachable!()
     };

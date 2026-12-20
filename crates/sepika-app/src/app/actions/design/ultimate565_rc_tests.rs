@@ -196,6 +196,7 @@ fn actual_rc_beam_shear_uses_a_valid_physical_span_even_if_legacy_span_is_negati
     };
     let mut rebar = rebar;
     rebar.main_dia = RebarSize::Standard(StandardRebar::D19);
+    rebar.cover = 37.5;
     rebar.stirrup.dia = RebarSize::Standard(StandardRebar::D10);
     let mut section = SectionShape::RcBeamRect {
         b: 250.0,

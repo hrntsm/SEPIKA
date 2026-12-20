@@ -606,6 +606,29 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
             rechecked = true;
         }
     }
+    ui.horizontal_wrapped(|ui| {
+        let mut cfg = app.session.state().analysis_cfg;
+        let method = &mut cfg.rc_beam_checks;
+        let before = *method;
+        ui.label("RC梁の一次検定");
+        let standard = "曲げ付着＋通し筋の平均付着";
+        let average = "平均付着（打切り筋を含む）";
+        egui::ComboBox::from_id_salt("rc_beam_bond")
+            .selected_text(if method.average_only { average } else { standard })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut method.average_only, false, standard);
+                ui.selectable_value(&mut method.average_only, true, average);
+            });
+        ui.checkbox(&mut method.centroid_bending, "照合用・矩形梁の重心置換")
+            .on_hover_text("圧縮筋を引張筋と同じ縁距離に集約し、n倍します。実配筋より許容曲げが大きくなる場合があります。");
+        ui.checkbox(&mut method.three_point_shear, "照合用・せん断の3点略算")
+            .on_hover_text("両端・中央の曲げと両端のせん断力から正負共通のαを求めます。途中の極値や割増の影響で許容値を過大評価する場合があります。");
+        if before != *method {
+            app.commit_analysis_settings(cfg);
+            app.run_design_check();
+            rechecked = true;
+        }
+    });
     ui.horizontal(|ui| {
         use sepika_app::design::SteelCompressionMethod;
         let mut cfg = app.session.state().analysis_cfg;

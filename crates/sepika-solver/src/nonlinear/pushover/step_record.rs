@@ -725,6 +725,7 @@ mod tests {
                 unreachable!()
             };
             rebar.main_dia = RebarSize::Standard(StandardRebar::D22);
+            rebar.cover = 47.0;
             rebar.stirrup.dia = RebarSize::Standard(StandardRebar::D10);
             rebar.top = vec![if regime == ForceRegime::Fiber { 5 } else { 4 }];
             rebar.bottom = vec![4];
@@ -732,7 +733,7 @@ mod tests {
                 rebar.main_dia = RebarSize::Standard(StandardRebar::D29);
                 rebar.top = vec![2];
                 rebar.bottom = vec![2];
-                rebar.cover = 40.0;
+                rebar.cover = 37.0;
                 let shape = SectionShape::RcBeamRect {
                     b: 480.0,
                     d: 202.0,

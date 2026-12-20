@@ -29,6 +29,7 @@ fn member(is_beam: bool) -> Model {
     match model.sections[0].shape.as_mut().unwrap() {
         SectionShape::RcBeamRect { rebar, .. } => {
             rebar.main_dia = d19;
+            rebar.cover = 37.5;
             rebar.stirrup.dia = d10;
         }
         SectionShape::RcColumnRect { rebar, .. } => {
@@ -127,6 +128,7 @@ fn six_bars_share_one_splitting_plane_but_use_distinct_lengths() {
                 *b = 452.0;
                 rebar.top = vec![6];
                 rebar.main_dia = d25;
+                rebar.cover = 37.;
                 rebar.stirrup.legs = 3;
                 rebar.stirrup.pitch = 142.66;
             }

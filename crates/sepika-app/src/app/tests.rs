@@ -1552,6 +1552,11 @@ fn test_save_and_open_project_roundtrip() {
     app.load_model(crate::sample::portal_frame());
     app.core.model.stress_cfg.consider_rigid_zones = false;
     app.core.model.stress_cfg.full_span_girder_loads = true;
+    app.core.analysis_cfg.rc_beam_checks = sepika_design_jp::RcBeamChecks {
+        average_only: true,
+        centroid_bending: true,
+        three_point_shear: true,
+    };
     app.core.analysis_cfg.rc_shear_amplification[1] = sepika_design_jp::RcShearAmplification {
         route_two: true,
         factor: Some(2.3),
@@ -1589,6 +1594,10 @@ fn test_save_and_open_project_roundtrip() {
     assert!(app2.core.model.eq_ignoring_dofmap(&saved_model));
     assert!(!app2.core.model.stress_cfg.consider_rigid_zones);
     assert!(app2.core.model.stress_cfg.full_span_girder_loads);
+    assert_eq!(
+        app2.core.analysis_cfg.rc_beam_checks,
+        app.core.analysis_cfg.rc_beam_checks
+    );
     assert_eq!(
         app2.core.analysis_cfg.rc_shear_amplification,
         app.core.analysis_cfg.rc_shear_amplification

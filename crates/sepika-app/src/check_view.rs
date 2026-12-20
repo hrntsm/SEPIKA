@@ -228,10 +228,11 @@ fn scoped_detail(scope: Option<&SeismicScope>, detail: &str) -> String {
 }
 
 /// 検定式の表示順。
-pub const ALL_KINDS: [CheckKind; 7] = [
+pub const ALL_KINDS: [CheckKind; 8] = [
     CheckKind::Bending,
     CheckKind::Shear,
     CheckKind::Bond,
+    CheckKind::FlexuralBond,
     CheckKind::AxialBending,
     CheckKind::Axial,
     CheckKind::Deflection,

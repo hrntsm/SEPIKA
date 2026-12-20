@@ -31,6 +31,7 @@ fn model(depth_mm: f64, counts: &[u32]) -> Model {
         unreachable!()
     };
     rebar.main_dia = RebarSize::Standard(StandardRebar::D19);
+    rebar.cover = 37.5;
     rebar.stirrup.dia = RebarSize::Standard(StandardRebar::D10);
     m.sections[0] = s;
     m.validate().unwrap();
@@ -61,10 +62,10 @@ fn input() -> RcUltimateBeamThroughBond {
         tension_side: Bottom,
         yielding: BothEnds,
         clear_span_mm: 1800.,
-        effective_depth_mm: 266.75,
+        effective_depth_mm: 263.5,
         bar_designation_mm: 19.,
         design_yield_stress_mpa: 380.,
-        layers: [layer(2, 59.5, 321.9), layer(2, 107., 321.9)],
+        layers: [layer(2, 59.5, 321.9), layer(2, 113.5, 321.9)],
         represents_all_bond_checks: true,
     }
 }
@@ -99,7 +100,7 @@ fn second_layer_cutoff_uses_the_longer_verified_distance_and_keeps_both_sources(
         RcBondAdoption::Confirmed,
         "{result:?}"
     );
-    assert_abs_diff_eq!(result.bond_margin, 1.157842, epsilon = 5e-7);
+    assert_abs_diff_eq!(result.bond_margin, 1.159895, epsilon = 5e-7);
     assert!(result.qsu.is_nan() && !result.bond_cutoff_absent);
     assert!(result.detail.contains("外周側"));
     input.second_layer.intersections[1] = Some(RcBondIntersection {
@@ -111,11 +112,11 @@ fn second_layer_cutoff_uses_the_longer_verified_distance_and_keeps_both_sources(
     });
     let result = cutoff_check(&m, &input);
     assert!(matches!(result.bond_adoption(), RcBondAdoption::Failed(_)));
-    assert_abs_diff_eq!(result.bond_margin, 0.968368, epsilon = 5e-7);
+    assert_abs_diff_eq!(result.bond_margin, 0.970421, epsilon = 5e-7);
     let layers = result.beam_through_bond.unwrap();
     assert_abs_diff_eq!(
         layers.layers[0].stress.unwrap().demand_mpa,
-        2.354476,
+        2.349496,
         epsilon = 5e-7
     );
     let c = layers.cutoff.unwrap();
@@ -126,16 +127,16 @@ fn second_layer_cutoff_uses_the_longer_verified_distance_and_keeps_both_sources(
             c.adopted_mm,
             c.required_mm
         ),
-        (300., Some(600.), 600., 866.75)
+        (300., Some(600.), 600., 863.5)
     );
     assert_abs_diff_eq!(
         c.inner_through.unwrap().unwrap().demand_mpa,
-        1.765857,
+        1.762122,
         epsilon = 5e-7
     );
     assert_abs_diff_eq!(
         c.cutoffs[0].stress.unwrap().demand_mpa,
-        1.450576,
+        1.445542,
         epsilon = 5e-7
     );
     input.section.distance_from_i_face_mm = 2400.;
@@ -196,8 +197,8 @@ fn second_layer_cutoff_at_the_center_uses_all_tension_bars_and_the_top_moment_si
     let (_, mut bond) = cutoff_case();
     bond.section.tension_side = Top;
     bond.section.mz_nmm = -80e6;
-    bond.section.effective_depth_mm = 262.;
-    bond.section.layers[1] = layer(3, 107., 151.4);
+    bond.section.effective_depth_mm = 258.1;
+    bond.section.layers[1] = layer(3, 113.5, 151.4);
     bond.second_layer.bars = vec![Through, Cutoff { length_mm: 1200. }, Through];
     bond.second_layer.intersections[1] = Some(RcBondIntersection {
         position_mm: 240.,
@@ -222,7 +223,7 @@ fn second_layer_cutoff_at_the_center_uses_all_tension_bars_and_the_top_moment_si
     assert!(!c.outer_cutoff && !check.detail.contains("外周側"));
     assert_abs_diff_eq!(
         c.cutoffs[0].stress.unwrap().demand_mpa,
-        1.44323028,
+        1.43725449,
         epsilon = 5e-9
     );
 }
@@ -235,17 +236,17 @@ fn second_layer_cutoff_distinguishes_strength_failure_from_extension_failure() {
     let check = cutoff_check(&m, &input);
     assert!(matches!(check.bond_adoption(), RcBondAdoption::Failed(_)));
     assert_eq!(check.bond_development_length_ok, Some(true));
-    assert_abs_diff_eq!(check.bond_margin, 0.884141, epsilon = 5e-7);
+    assert_abs_diff_eq!(check.bond_margin, 0.887220, epsilon = 5e-7);
     let c = check.beam_through_bond.unwrap().cutoff.unwrap();
     assert!(c.inner_through.is_none() && !c.outer_cutoff);
     assert_eq!((c.cutoffs[0].alpha2, c.cutoffs[1].alpha2), (0.75, 1.));
     input.section.yielding = OneEndWithOtherElastic;
-    input.second_layer.bars.fill(Cutoff { length_mm: 1466.75 });
+    input.second_layer.bars.fill(Cutoff { length_mm: 1463.5 });
     assert_eq!(
         cutoff_check(&m, &input).bond_adoption(),
         RcBondAdoption::Confirmed
     );
-    input.second_layer.bars[0] = Cutoff { length_mm: 1466.74 };
+    input.second_layer.bars[0] = Cutoff { length_mm: 1463.49 };
     let check = cutoff_check(&m, &input);
     assert!(check.bond_margin > 1.);
     assert_eq!(check.bond_development_length_ok, Some(false));
@@ -268,7 +269,7 @@ fn second_layer_cutoff_does_not_credit_an_unverified_common_plane_or_discard_sho
     assert!(layers.layers[0].stress.is_ok());
     let c = layers.cutoff.unwrap();
     assert!(c.inner_through.unwrap().is_err() && c.cutoffs[0].stress.is_err());
-    input.second_layer.bars[0] = Cutoff { length_mm: 866.74 };
+    input.second_layer.bars[0] = Cutoff { length_mm: 863.49 };
     let result = cutoff_check(&m, &input);
     assert!(matches!(result.bond_adoption(), RcBondAdoption::Failed(_)));
     assert_eq!(result.bond_development_length_ok, Some(false));
@@ -344,7 +345,7 @@ fn a_single_row_cannot_certify_a_beam_with_second_layer_cutoffs() {
         },
         axis: RcUltimateBondAxis::Strong,
         bar_designation_mm: 19.,
-        effective_depth_mm: 266.75,
+        effective_depth_mm: 263.5,
         design_yield_stress_mpa: Some(380.),
         placement: RcUltimateBondPlacement::Other,
         confinement: Some(input().layers[1].unwrap().confinement),
@@ -388,13 +389,13 @@ fn same_four_bars_can_fail_only_in_the_inner_layer_with_both_ends_yielding() {
     let one = model(350., &[4]);
     let two = model(350., &[2, 2]);
     for (yielding, single, outer, inner, margin) in [
-        (BothEnds, 2.391520, 2.354476, 1.765857, 0.968368),
+        (BothEnds, 2.391520, 2.349496, 1.762122, 0.970421),
         (
             OneEndWithOtherElastic,
             1.195760,
-            1.177238,
-            1.177238,
-            1.452553,
+            1.174748,
+            1.174748,
+            1.455632,
         ),
     ] {
         let b = RcUltimateBeamThroughBond {
@@ -441,7 +442,7 @@ fn each_layer_uses_its_own_casting_height_including_exactly_300_mm() {
             RcUltimateBeamThroughBond {
                 tension_side: Top,
                 mz_nmm: -49.5e6,
-                effective_depth_mm: depth - 83.25,
+                effective_depth_mm: depth - 86.5,
                 ..input()
             },
         );
@@ -481,7 +482,7 @@ fn transverse_rebar_on_the_inner_plane_switches_the_controlling_layer() {
         2.25,
         epsilon = 1e-12
     );
-    assert_abs_diff_eq!(result.bond_margin, 1.210461, epsilon = 5e-7);
+    assert_abs_diff_eq!(result.bond_margin, 1.213026, epsilon = 5e-7);
 }
 
 #[test]
@@ -559,8 +560,8 @@ fn missing_or_inconsistent_evidence_never_certifies_the_whole_beam() {
 fn layer_area_controls_the_common_depth_and_plane_count_controls_confinement() {
     let m = model(350., &[3, 2]);
     let mut b = RcUltimateBeamThroughBond {
-        effective_depth_mm: 271.5,
-        layers: [layer(3, 59.5, 151.4), layer(2, 107., 321.9)],
+        effective_depth_mm: 268.9,
+        layers: [layer(3, 59.5, 151.4), layer(2, 113.5, 321.9)],
         ..input()
     };
     let plane = &mut b.layers[1].as_mut().unwrap().confinement;
@@ -578,7 +579,7 @@ fn layer_area_controls_the_common_depth_and_plane_count_controls_confinement() {
     );
     assert_abs_diff_eq!(
         checks.layers[0].stress.unwrap().demand_mpa,
-        2.36179261,
+        2.35778199,
         epsilon = 1e-8
     );
 }
@@ -586,13 +587,13 @@ fn layer_area_controls_the_common_depth_and_plane_count_controls_confinement() {
 #[test]
 fn the_inner_layer_must_meet_the_limit_without_rounding() {
     let mut m = model(350., &[2, 2]);
-    m.nodes[1].coord[0] = 2366.75;
+    m.nodes[1].coord[0] = 2363.5;
     // L−d = 1900 mm、内側の強度1.71 N/mm²に対応する降伏強度は456 N/mm²。
     for fy in [455.999, 456., 456.001] {
         let result = check(
             &m,
             RcUltimateBeamThroughBond {
-                clear_span_mm: 2166.75,
+                clear_span_mm: 2163.5,
                 design_yield_stress_mpa: fy,
                 ..input()
             },
@@ -729,7 +730,7 @@ fn slab_assignment_does_not_change_layered_bond_but_inclination_still_blocks_it(
         }
         m.validate().unwrap();
         let through = check(&m, input());
-        assert_abs_diff_eq!(through.bond_margin, 0.968368, epsilon = 5e-7);
+        assert_abs_diff_eq!(through.bond_margin, 0.970421, epsilon = 5e-7);
         assert!(matches!(through.bond_adoption(), RcBondAdoption::Failed(_)));
         let (_, mut cutoff) = cutoff_case();
         cutoff.section = RcUltimateBeamThroughBond {
@@ -738,8 +739,9 @@ fn slab_assignment_does_not_change_layered_bond_but_inclination_still_blocks_it(
         };
         for (second, length, length_ok, confirmed) in [
             (Through, 1400., true, true),
-            (Cutoff { length_mm: 1400. }, 1400., true, false),
-            (Cutoff { length_mm: 1400. }, 1166.74, false, false),
+            (Cutoff { length_mm: 1400. }, 1400., true, true),
+            (Cutoff { length_mm: 1400. }, 1300., true, false),
+            (Cutoff { length_mm: 1400. }, 1163.49, false, false),
         ] {
             cutoff.second_layer.bars = vec![Cutoff { length_mm: length }, second];
             let expected = cutoff_check(&bare, &cutoff);
@@ -750,7 +752,7 @@ fn slab_assignment_does_not_change_layered_bond_but_inclination_still_blocks_it(
                 confirmed
             );
             if length_ok && !confirmed {
-                assert_abs_diff_eq!(actual.bond_margin, 0.9998684, epsilon = 5e-8);
+                assert_abs_diff_eq!(actual.bond_margin, 0.98194737, epsilon = 5e-8);
             }
             assert_eq!(actual.bond_margin, expected.bond_margin);
             assert_eq!(actual.bond_development_length_ok, Some(length_ok));

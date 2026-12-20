@@ -940,6 +940,7 @@ fn single_layer_beam_bond(
         unreachable!()
     };
     rebar.main_dia = RebarSize::Standard(StandardRebar::D22);
+    rebar.cover -= 2.;
     rebar.top = vec![4];
     rebar.bottom = vec![4];
     let bond = RcUltimateBondInput {
@@ -1167,7 +1168,7 @@ fn ultimate_bond_uses_yield_stress_and_keeps_an_independent_cutoff_length_failur
     };
     rebar.top = vec![4];
     rebar.bottom = vec![4];
-    rebar.cover = 79.0;
+    rebar.cover = 77.0;
     rebar.main_dia = RebarSize::Standard(StandardRebar::D22);
     let model = single_shape_model(shape, 400.0, 600.0, true);
     let bond_input = |bar, placement, design_yield_stress_mpa| RcUltimateBondInput {
@@ -1582,6 +1583,7 @@ fn ultimate_bond_uses_yield_stress_and_keeps_an_independent_cutoff_length_failur
         unreachable!()
     };
     rebar.main_dia = RebarSize::DiameterMm(22.0);
+    rebar.cover = 79.;
     let numeric = check_cast(&numeric_rebar, RcUltimateBondPlacement::Other);
     assert!(numeric.bond_stress.is_none() && numeric.bond_development_length_ok == Some(true));
     assert!(numeric.unchecked_reason.unwrap().contains("標準呼び名"));
@@ -1718,6 +1720,7 @@ fn ultimate_bond_uses_yield_stress_and_keeps_an_independent_cutoff_length_failur
         unreachable!()
     };
     rebar.stirrup.dia = RebarSize::Standard(StandardRebar::D10);
+    rebar.cover = 76.;
     let incompatible = run_bond(
         &mismatched_stirrup,
         cutoff(1000.0, low_stress),

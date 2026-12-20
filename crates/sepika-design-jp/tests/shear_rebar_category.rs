@@ -214,7 +214,7 @@ fn allowable_beams_keep_bending_and_average_bond_failures_without_gravity() {
     );
     assert_eq!(
         partial.iter().map(|row| row.kind).collect::<Vec<_>>(),
-        [CheckKind::Bending, CheckKind::Bond]
+        [CheckKind::Bending, CheckKind::FlexuralBond, CheckKind::Bond]
     );
     assert!(partial.iter().all(|row| row.ratio > 1.0));
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -444,6 +444,7 @@ fn arakawa_mean_strength_limit_preserves_independent_bond_failure() {
         unreachable!()
     };
     rebar.main_dia = RebarSize::Standard(StandardRebar::D19);
+    rebar.cover = 38.5;
     set_ultimate_input(&mut model);
     assign_shear_rebar(&mut model, MaterialCategory::Rebar);
     let material = model.sections[0].shear_rebar_material.unwrap().index();

@@ -79,6 +79,12 @@ fn beam_ultimate_reference_mu_uses_nominal_main_bar_area() {
         let Some(SectionShape::RcBeamRect { rebar, .. }) = model.sections[0].shape.as_mut() else {
             unreachable!()
         };
+        // 公称面積・周長の影響を分離し、いずれの配筋でもd=550 mm。
+        rebar.cover = match (main, shear) {
+            (Standard(D19), Standard(D10)) => 37.5,
+            (Standard(D19), _) => 38.5,
+            _ => 40.,
+        };
         rebar.main_dia = main;
         rebar.stirrup.dia = shear;
         for demand in [static_demand, total_demand] {
@@ -145,6 +151,12 @@ fn average_bond_uses_the_steel_area_for_tension_stress() {
         let Some(SectionShape::RcBeamRect { rebar, .. }) = sec.shape.as_mut() else {
             unreachable!()
         };
+        // 公称面積・周長の影響を分離し、いずれの配筋でもd=550 mm。
+        rebar.cover = match (main, shear) {
+            (Standard(D19), Standard(D10)) => 37.5,
+            (Standard(D19), _) => 38.5,
+            _ => 40.,
+        };
         rebar.main_dia = main;
         rebar.stirrup.dia = shear;
         let long = checked(RcDesign.check(&forces, sec, &model.materials[0], &ctx));
@@ -184,6 +196,12 @@ fn rc_beam_bending_and_shear_use_nominal_areas() {
         let sec = &mut model.sections[0];
         let Some(SectionShape::RcBeamRect { rebar, .. }) = sec.shape.as_mut() else {
             unreachable!()
+        };
+        // 公称面積・周長の影響を分離し、いずれの配筋でもd=550 mm。
+        rebar.cover = match (main, shear) {
+            (Standard(D19), Standard(D10)) => 37.5,
+            (Standard(D19), _) => 38.5,
+            _ => 40.,
         };
         rebar.main_dia = main;
         rebar.stirrup.dia = shear;

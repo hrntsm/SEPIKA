@@ -26,6 +26,7 @@ fn fully_fixed_beam() -> Model {
         unreachable!();
     };
     rebar.main_dia = RebarSize::Standard(StandardRebar::D19);
+    rebar.cover = 38.5;
     model
 }
 
@@ -223,6 +224,7 @@ fn d29_section(width_mm: f64, depth_mm: f64, top: &[u32], bottom: &[u32]) -> Sec
         unreachable!();
     };
     rebar.main_dia = RebarSize::Standard(StandardRebar::D29);
+    rebar.cover = 38.;
     section.rebar_material = Some(MaterialId(2));
     section
 }
@@ -400,6 +402,7 @@ fn static_hinge_shear_is_withheld_when_the_reference_demand_can_underestimate_it
         unreachable!();
     };
     rebar.main_dia = RebarSize::Standard(StandardRebar::D19);
+    rebar.cover = 38.5;
     model.validate().unwrap();
     let q_long_n = 558_000.0;
     let result = collect_rc_ultimate_checks(

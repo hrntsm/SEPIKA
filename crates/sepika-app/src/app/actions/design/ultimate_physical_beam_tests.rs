@@ -12,6 +12,7 @@ fn model(distributed: bool) -> Model {
         unreachable!()
     };
     rebar.main_dia = RebarSize::Standard(StandardRebar::D22);
+    rebar.cover = 37.0;
     rebar.stirrup.dia = RebarSize::Standard(StandardRebar::D10);
     model.nodes[3].coord[0] = 4_000.0;
     for index in [2, 3] {

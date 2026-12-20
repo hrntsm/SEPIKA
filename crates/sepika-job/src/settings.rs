@@ -76,6 +76,8 @@ pub struct AnalysisSettings {
     /// RC柱・梁の安全性確保の地震時せん断力割増（X、Y）。
     #[serde(default)]
     pub rc_shear_amplification: [sepika_design_jp::RcShearAmplification; 2],
+    #[serde(default)]
+    pub rc_beam_checks: sepika_design_jp::RcBeamChecks,
     /// 鋼部材の許容圧縮応力度をモデルで共通に算定する方式。
     #[serde(default)]
     pub steel_compression_method: sepika_design_jp::SteelCompressionMethod,
@@ -254,6 +256,7 @@ impl Default for AnalysisSettings {
             rc_wall_safety: Default::default(),
             qd_method: sepika_design_jp::QdMethod::Min,
             rc_shear_amplification: Default::default(),
+            rc_beam_checks: Default::default(),
             steel_compression_method: sepika_design_jp::SteelCompressionMethod::default(),
             steel_route_two: false,
             threads: 0,

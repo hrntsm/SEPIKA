@@ -50,13 +50,12 @@ fn layer_areas(counts: &[u32], main_dia: RebarSize) -> Vec<f64> {
 }
 
 /// 段別本数を重みとした縁からの重心距離 [mm]。主筋がなければ 0。
-fn centroid_from_edge(counts: &[u32], main_dia: f64, cover: f64, stirrup_dia: f64) -> f64 {
+fn centroid_from_edge(counts: &[u32], k0: f64, s: f64) -> f64 {
     let total: u32 = counts.iter().sum();
     if total == 0 {
         return 0.0;
     }
-    let k0 = cover + stirrup_dia + main_dia / 2.0;
-    let s = center_spacing_mm(main_dia);
+
     let weighted: f64 = counts
         .iter()
         .enumerate()
@@ -69,17 +68,12 @@ fn centroid_from_edge(counts: &[u32], main_dia: f64, cover: f64, stirrup_dia: f6
 fn steel_side(
     counts: &[u32],
     main_dia: RebarSize,
-    cover: f64,
-    stirrup_dia: f64,
+    first_mm: f64,
+    spacing_mm: f64,
     d: f64,
 ) -> SteelSide {
     let count: usize = counts.iter().map(|&c| c as usize).sum();
-    let centroid_from_edge_mm = centroid_from_edge(
-        counts,
-        main_dia.designation_or_diameter_mm(),
-        cover,
-        stirrup_dia,
-    );
+    let centroid_from_edge_mm = centroid_from_edge(counts, first_mm, spacing_mm);
     SteelSide {
         count,
         area_mm2: count as f64 * main_dia.area_mm2(),
@@ -203,6 +197,17 @@ fn line_bar_coords(
 }
 
 impl RcBeamRebar {
+    pub fn first_layer_mm(&self) -> f64 {
+        self.cover + self.stirrup.dia.outer_diameter_mm() + self.main_dia.outer_diameter_mm() / 2.
+    }
+
+    pub fn layer_spacing_mm(&self) -> f64 {
+        match self.main_dia {
+            RebarSize::Standard(s) => s.standard_layout_mm().1,
+            RebarSize::DiameterMm(d) => center_spacing_mm(d),
+        }
+    }
+
     /// 実鉄筋座標 `[mm]` を生成する。未入力（`is_unset`）なら空。
     ///
     /// 生成できない配置は [`RebarGeometryError`] を返す。
@@ -245,10 +250,8 @@ impl RcBeamRebar {
             }
         }
 
-        let k0 = self.cover
-            + self.stirrup.dia.designation_or_diameter_mm()
-            + self.main_dia.designation_or_diameter_mm() / 2.0;
-        let s = center_spacing_mm(self.main_dia.designation_or_diameter_mm());
+        let k0 = self.first_layer_mm();
+        let s = self.layer_spacing_mm();
         let half = b / 2.0 - k0;
         if half <= 0.0 {
             return Err(RebarGeometryError::OutOfBounds);
@@ -275,7 +278,12 @@ impl RcBeamRebar {
             }
         }
 
-        ensure_min_spacing(&points, s)?;
+        // 横あきの不足は構造規定で判定し、指定された本数の断面性能は残す。
+        let minimum = match self.main_dia {
+            RebarSize::Standard(_) => self.main_dia.outer_diameter_mm(),
+            RebarSize::DiameterMm(_) => s,
+        };
+        ensure_min_spacing(&points, minimum)?;
         ensure_in_bounds(&points, b, d)?;
         Ok(points)
     }
@@ -284,10 +292,8 @@ impl RcBeamRebar {
 impl RcBeamRebar {
     /// 最内段の中心までの縁距離 \[mm\] を (上端, 下端) 順に返す。配筋が空の側は None。
     pub fn innermost_bar_distances_from_edges_mm(&self) -> (Option<f64>, Option<f64>) {
-        let first_mm = self.cover
-            + self.stirrup.dia.designation_or_diameter_mm()
-            + self.main_dia.designation_or_diameter_mm() / 2.0;
-        let spacing_mm = center_spacing_mm(self.main_dia.designation_or_diameter_mm());
+        let first_mm = self.first_layer_mm();
+        let spacing_mm = self.layer_spacing_mm();
         let inner = |layers: &[u32]| {
             layers
                 .len()
@@ -319,22 +325,12 @@ impl RcBeamRebar {
 
     /// 上端筋の縁からの重心距離 dt `[mm]`。主筋がなければ 0。
     pub fn top_centroid_from_edge(&self) -> f64 {
-        centroid_from_edge(
-            &self.top,
-            self.main_dia.designation_or_diameter_mm(),
-            self.cover,
-            self.stirrup.dia.designation_or_diameter_mm(),
-        )
+        centroid_from_edge(&self.top, self.first_layer_mm(), self.layer_spacing_mm())
     }
 
     /// 下端筋の縁からの重心距離 dt `[mm]`。主筋がなければ 0。
     pub fn bottom_centroid_from_edge(&self) -> f64 {
-        centroid_from_edge(
-            &self.bottom,
-            self.main_dia.designation_or_diameter_mm(),
-            self.cover,
-            self.stirrup.dia.designation_or_diameter_mm(),
-        )
+        centroid_from_edge(&self.bottom, self.first_layer_mm(), self.layer_spacing_mm())
     }
 
     /// 上端筋側の有効せい d − dt `[mm]`。
@@ -363,15 +359,15 @@ impl RcBeamRebar {
         let top = steel_side(
             &self.top,
             self.main_dia,
-            self.cover,
-            self.stirrup.dia.designation_or_diameter_mm(),
+            self.first_layer_mm(),
+            self.layer_spacing_mm(),
             d,
         );
         let bottom = steel_side(
             &self.bottom,
             self.main_dia,
-            self.cover,
-            self.stirrup.dia.designation_or_diameter_mm(),
+            self.first_layer_mm(),
+            self.layer_spacing_mm(),
             d,
         );
         if tension_is_top {
@@ -601,8 +597,10 @@ impl RcRectColumnRebar {
         steel_side(
             counts,
             self.main_dia,
-            self.cover,
-            self.hoop.dia.designation_or_diameter_mm(),
+            self.cover
+                + self.hoop.dia.designation_or_diameter_mm()
+                + self.main_dia.designation_or_diameter_mm() / 2.,
+            center_spacing_mm(self.main_dia.designation_or_diameter_mm()),
             depth,
         )
     }
@@ -771,6 +769,30 @@ mod tests {
 
     fn count_at_x(points: &[RebarPoint], x: f64) -> usize {
         points.iter().filter(|p| (p.x - x).abs() < 1e-9).count()
+    }
+
+    #[test]
+    fn 標準配筋の主筋位置と有効せいは最外径と段間隔を共用する() {
+        use crate::section_shape::StandardRebar::{D13, D25};
+        let mut r = beam(vec![4, 2], vec![4]);
+        r.cover = 40.;
+        r.main_dia = RebarSize::Standard(D25);
+        r.stirrup.dia = RebarSize::Standard(D13);
+        let bars = r.bar_positions(350., 750.).unwrap();
+        assert_eq!(
+            (bars[0].x, bars[0].y, bars[4].y, bars[6].y),
+            (-105.5, 305.5, 238.5, -305.5)
+        );
+        assert_eq!(
+            r.innermost_bar_distances_from_edges_mm(),
+            (Some(136.5), Some(69.5))
+        );
+        assert!((r.top_centroid_from_edge() - 91.83333333333333).abs() < 1e-10);
+        assert!(
+            (r.bending_steel(750., true).tension.effective_depth_mm - 658.1666666666666).abs()
+                < 1e-10
+        );
+        assert_eq!(r.bottom_effective_depth(750.), 680.5);
     }
 
     #[test]

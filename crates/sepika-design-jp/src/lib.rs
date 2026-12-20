@@ -60,6 +60,17 @@ impl SteelCompressionMethod {
     }
 }
 
+/// RC梁の一次検定。既定は曲げ付着と通し筋の平均付着、段別断面、荷重状態ごとのα。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RcBeamChecks {
+    /// 打切り筋を含む平均付着で検定する。
+    pub average_only: bool,
+    /// 矩形断面で圧縮筋を引張側と同じ縁距離に集約し、n倍する照合用の算定。
+    pub centroid_bending: bool,
+    /// 正負共通の3点略算でαを評価する。
+    pub three_point_shear: bool,
+}
+
 /// RC柱・梁の地震時せん断力の割増。指定倍率がないときは選択した下限を使う。
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RcShearAmplification {
@@ -226,8 +237,10 @@ pub enum CheckKind {
     Bending,
     /// せん断
     Shear,
-    /// 付着
+    /// 平均付着
     Bond,
+    /// 曲げ付着
+    FlexuralBond,
     /// 軸力＋曲げの複合（組合せ応力）
     AxialBending,
     /// 軸力のみ（ブレース等）
@@ -244,7 +257,8 @@ impl CheckKind {
         match self {
             CheckKind::Bending => "曲げ",
             CheckKind::Shear => "せん断",
-            CheckKind::Bond => "付着",
+            CheckKind::Bond => "平均付着",
+            CheckKind::FlexuralBond => "曲げ付着",
             CheckKind::AxialBending => "軸+曲げ",
             CheckKind::Axial => "軸",
             CheckKind::Deflection => "たわみ",
@@ -488,6 +502,9 @@ pub struct DesignCtx {
     pub rc_beam_bending: Option<rc::RcBeamBending>,
     /// 全長換算時のRC大梁端の設計曲げ [N·mm]。鉛直時は節点、地震時増分は柱面。
     pub rc_beam_end_mz_nmm: Option<Result<f64, &'static str>>,
+    pub rc_beam_checks: RcBeamChecks,
+    /// 3点略算用の最大曲げと最大せん断力 [N·mm, N]。
+    pub rc_beam_envelope: Option<Result<(f64, f64), &'static str>>,
     /// RC矩形梁のQD1を適用できない理由。QD1/minで `None` を渡す呼出側は、
     /// 両端の強軸曲げ伝達と、有限で正のフェース間内法を確認する。
     pub rc_beam_qd1_issue: Option<String>,
@@ -537,6 +554,8 @@ impl Default for DesignCtx {
             beam_has_slab: false,
             rc_beam_bending: None,
             rc_beam_end_mz_nmm: None,
+            rc_beam_checks: Default::default(),
+            rc_beam_envelope: None,
             rc_beam_qd1_issue: None,
             rc_beam_qd1_slab_unverified: false,
             rc_beam_qd1_slab_end_moments_nmm: None,

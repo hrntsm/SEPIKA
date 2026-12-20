@@ -122,6 +122,41 @@ pub(crate) fn beam_provisions(shape: &SectionShape, girder: bool) -> Option<Beam
                 .errors
                 .push("主要な梁に上端・下端両側の主筋が必要です（複筋）".into());
         }
+        if let RebarSize::Standard(_) = rebar.main_dia {
+            let minimum_mm = rebar.layer_spacing_mm();
+            for (face, layers) in [("上端", &rebar.top), ("下端", &rebar.bottom)] {
+                for (layer, &count) in layers.iter().enumerate().filter(|(_, n)| **n > 1) {
+                    let pitch_mm = (*b - 2. * rebar.first_layer_mm()) / f64::from(count - 1);
+                    if pitch_mm + 1e-9 < minimum_mm {
+                        determined.errors.push(format!(
+                            "{face}{}段目の主筋中心間隔 {pitch_mm:.2} mm < {minimum_mm:.1} mm（配筋標準、粗骨材25 mm）",
+                            layer + 1
+                        ));
+                    }
+                }
+            }
+            if let (Some(top), Some(bottom)) = rebar.innermost_bar_distances_from_edges_mm() {
+                if d - top - bottom < minimum_mm {
+                    if let Ok(points) = rebar.bar_positions(*b, *d) {
+                        let gap_mm = points
+                            .iter()
+                            .filter(|a| a.y > 0.)
+                            .flat_map(|a| {
+                                points
+                                    .iter()
+                                    .filter(|b| b.y < 0.)
+                                    .map(move |b| (a.x - b.x).hypot(a.y - b.y))
+                            })
+                            .fold(f64::INFINITY, f64::min);
+                        if gap_mm + 1e-9 < minimum_mm {
+                            determined.errors.push(format!(
+                                "上下の主筋中心間隔 {gap_mm:.2} mm < {minimum_mm:.1} mm（配筋標準、粗骨材25 mm）"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         let [top, bottom] = [rebar.top.len(), rebar.bottom.len()];
         if top > 2 || bottom > 2 {
             determined.warnings.push(format!(

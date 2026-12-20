@@ -96,10 +96,17 @@ fn bending_component(
         (0.0, "強軸曲げ需要=0 N·mm".into(), None, None)
     } else {
         let (section, note) = flexure_at(forces, ctx, shape, allow)?;
-        let bm = section
-            .capacity(1.0, ft)
-            .ok_or("許容曲げを求められません")?;
-        let method = if bm.uses_lever_arm {
+        let flange = section.flange;
+        let centroid = ctx.rc_beam_checks.centroid_bending && flange.is_none();
+        let bm = if centroid {
+            section.centroid_capacity(ft)
+        } else {
+            section.capacity(1.0, ft)
+        }
+        .ok_or("許容曲げを求められません")?;
+        let method = if centroid {
+            "照合用重心置換（上下同一縁距離、圧縮筋n倍）"
+        } else if bm.uses_lever_arm {
             "引張筋側の算定はj=7d/8"
         } else {
             "引張筋側の算定は段別応力度"
@@ -108,7 +115,7 @@ fn bending_component(
             "MA_t={:.1} N·mm, MA_c={:.1} N·mm, MA={:.1} N·mm, |mz|={demand_nmm:.1} N·mm, x_n={:.2} mm, {method}",
             bm.ma_t, bm.ma_c, bm.ma, bm.xn_mm,
         );
-        if let Some(flange) = section.flange {
+        if let Some(flange) = flange {
             detail.push_str(&format!(
                 ", T形断面: 左右の有効幅の和={:.1} mm, スラブ厚={:.1} mm",
                 flange.extra_width_mm, flange.thickness_mm,
@@ -790,7 +797,24 @@ pub(crate) fn beam_check(
     .filter(|_| forces.mz.is_some());
     let adopted_qd = demand.map(|(demand_n, _)| demand_n);
     let concrete_only = long_term && !ctx.rc_beam_allows_long_shear_cracking;
-    let (alpha, alpha_detail) = if let Some(response) = &ctx.rc_beam_long_shear {
+    let (alpha, alpha_detail) = if ctx.rc_beam_checks.three_point_shear {
+        match ctx
+            .rc_beam_envelope
+            .unwrap_or(Err("3点略算の部材断面力がありません"))
+        {
+            Ok((m, q)) => (
+                Some(shear_alpha(m, q, props.d, 2.)),
+                format!(
+                    "。照合用3点略算 M={m:.1} N·mm、Q={q:.1} N、d={:.2} mm",
+                    props.d
+                ),
+            ),
+            Err(reason) => {
+                *section_issue = combine_incomplete_reasons(section_issue.take(), Some(reason));
+                (None, String::new())
+            }
+        }
+    } else if let Some(response) = &ctx.rc_beam_long_shear {
         match response.as_ref().map_err(Clone::clone).and_then(|extrema| {
             alpha_from_extrema(shape, *extrema, "長期解析断面力", BeamQd1Slab::default())
         }) {
@@ -920,6 +944,17 @@ pub(crate) fn beam_check(
         });
     }
 
+    if main_rebar_valid && bond_rebar_supported && !ctx.rc_beam_checks.average_only {
+        match super::bond::flexural_check(forces, ctx, shape, fc_raw, mat.concrete_class) {
+            Ok(c) => components.push(c),
+            Err(e) => {
+                *section_issue = combine_incomplete_reasons(
+                    section_issue.take(),
+                    Some(&format!("RC 梁曲げ付着未算定: {e}")),
+                )
+            }
+        }
+    }
     let bond = if bond_rebar_supported {
         super::bond::check(forces, ctx, shape, &allow, fc_raw, mat.concrete_class)
     } else {
@@ -984,6 +1019,58 @@ mod tests {
             forces, mat, ctx, shape, rebar, 24.0, true, true, true, &mut None,
         )
         .unwrap_checked()
+    }
+
+    #[test]
+    fn 配筋標準の横あき不足を表示して本数を維持する() {
+        use sepika_core::section_shape::{RebarSize, StandardRebar::*};
+        let mut shape = rc_beam_shape(350., 700., 5, 22., 1, 40., 13., 200., 2);
+        let SectionShape::RcBeamRect { rebar, .. } = &mut shape else {
+            unreachable!()
+        };
+        rebar.main_dia = RebarSize::Standard(D22);
+        rebar.stirrup.dia = RebarSize::Standard(D13);
+        rebar.top = vec![5];
+        rebar.bottom = vec![2];
+        let forces = MemberForcesAt::from_local(0.5, [0., 10000., 0., 0., 0., -1e6]).unwrap();
+        let result = checked_beam(
+            &forces,
+            &make_material(24., "SD345"),
+            &ctx_beam(LoadTerm::Short),
+            &shape,
+        );
+        assert!(result
+            .components
+            .iter()
+            .any(|c| c.kind == CheckKind::Provision
+                && c.ratio > 1.
+                && c.detail.contains("53.50 mm < 59.0 mm")));
+        assert!(result
+            .components
+            .iter()
+            .any(|c| c.kind == CheckKind::FlexuralBond && c.detail.contains("Σψ=349.00 mm")));
+    }
+
+    #[test]
+    fn 上下の主筋が接近する場合も配筋標準の中心間隔を確認する() {
+        use sepika_core::section_shape::{RebarSize, StandardRebar::*};
+        for (depth, short) in [(194., true), (195., false)] {
+            let mut shape = rc_beam_shape(350., depth, 2, 22., 1, 40., 13., 80., 2);
+            let SectionShape::RcBeamRect { rebar, .. } = &mut shape else {
+                unreachable!()
+            };
+            rebar.main_dia = RebarSize::Standard(D22);
+            rebar.stirrup.dia = RebarSize::Standard(D13);
+            let provision = crate::rc::provisions::beam_provisions(&shape, true).unwrap();
+            assert_eq!(
+                provision
+                    .determined
+                    .errors
+                    .iter()
+                    .any(|s| s.contains("上下の主筋中心間隔")),
+                short
+            );
+        }
     }
 
     #[test]
