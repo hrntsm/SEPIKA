@@ -9,4 +9,4 @@
 | [0249](../0249-rc-beam-bond-with-slab.md) | スラブ付き一段配筋RC梁の大地震時付着は梁本体で照査する | — |
 | [0248](../0248-rc-beam-through-bond-layers.md) | RC梁・柱の大地震時付着の割裂面と横補強筋。一段の通し筋・カットオフ筋併用と各段の確認 | — |
 | [0247](../0247-rc-bond-design-adoption.md) | RC梁・柱の付着照査と部材種別・Quの設計採用 | — |
-| [0227](../0227-rc-allowable-bond-table-scope.md) | RC梁の一次付着は通し筋の平均付着。表6.3の強度と丸鋼の適用除外 | — |
+| [0227](../0227-rc-allowable-bond-table-scope.md) | RC梁の平均付着の応力度、表6.3の強度と丸鋼の適用除外 | [0273](../0273-rc-beam-section-checks.md) |
