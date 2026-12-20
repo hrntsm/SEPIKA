@@ -2,6 +2,7 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0269](../0269-orthogonal-frame-eccentricity.md) | 直交架構の設計用偏心率は、鉛直変位の共有による直交方向力を解析に残して加力方向ごとに集計する | — |
 | [0244](../0244-pushover-qu-evaluation.md) | 増分解析でQuを評価する時点を終了目標と抵抗限界の先後で決める | — |
 | [0243](../0243-rc-brittle-member-shear-qu.md) | 事前指定したRC梁・柱のせん断破壊時に対象階のQuを求める | — |
 | [0242](../0242-exclude-elastic-wall-girders-from-ds.md) | 壁と一体のRC剛梁をDsの自動部材種別と柱梁群の集計から除く | — |
@@ -11,7 +12,7 @@
 | [0232](../0232-rc-wall-ds-shear-adopted-step.md) | RC耐力壁のせん断終局を照査してからDs算定時の応力を選定する（変更部分：Q213の非崩壊階の設計用Dsの採用条件） | [0241](../0241-rc-noncollapsed-story-design-ds.md) |
 | [0219](../0219-eccentricity-seismic-force-resultant.md) | 偏心率の作用位置は標準地震荷重の層せん断力の合力から求める | — |
 | [0218](../0218-stiffness-ratio-translational-analysis.md) | 剛性率は並進架構の専用解析で評価する | — |
-| [0136](../0136-coupled-story-rigidity.md) | 設計用偏心率は通常の直交架構で並進架構の層下端切断力と共通層間変位を使う。連成層の参考値は剛床応答による | [0185](../0185-remove-attached-plates.md)、[0188](../0188-planar-lumped-mass-single-diaphragm.md) |
+| [0136](../0136-coupled-story-rigidity.md) | 設計用偏心率は通常の直交架構で並進架構の層下端切断力と共通層間変位を使う。連成層の参考値は剛床応答による | [0185](../0185-remove-attached-plates.md)、[0188](../0188-planar-lumped-mass-single-diaphragm.md)、[0269](../0269-orthogonal-frame-eccentricity.md) |
 | [0133](../0133-column-horizontal-force-section.md) | 柱別の剛性と比較用の長期軸力重心。上下階 SL 間の経路・上階 SL 直下の切断力・ねじれによる相殺。設計用偏心率は後続へ | [0136](../0136-coupled-story-rigidity.md)、[0185](../0185-remove-attached-plates.md)、[0188](../0188-planar-lumped-mass-single-diaphragm.md)、[0219](../0219-eccentricity-seismic-force-resultant.md) |
 | [0074](../0074-pushover-physical-support-resistance.md) | 増分性能曲線を物理支持反力から回復し、層切断面力と区別する | — |
 | [0049](../0049-purpose-specific-story-evaluation.md) | 目的別確定評価点と層切断面力を保持する | — |
