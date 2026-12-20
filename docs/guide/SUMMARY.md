@@ -40,7 +40,7 @@
     - [断面符号と階の重複](model/section-input/identity.md)
     - [断面一覧の表示](model/section-input/list.md)
     - [RC梁柱の鉄筋を指定する](model/section-input/beam-column-rebar.md)
-    - [RC耐震壁の横筋比・縦筋比を指定する](model/section-input/wall-rebar.md)
+    - [RC壁の縦筋・横筋を指定する](model/section-input/wall-rebar.md)
     - [断面形状の表記](model/section-input/shape-label.md)
     - [被覆外周用半径と実外周](model/section-input/coating.md)
 - [架構作成ウィザード](model/03_架構作成ウィザード.md)
