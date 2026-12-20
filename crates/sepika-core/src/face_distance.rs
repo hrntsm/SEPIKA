@@ -174,6 +174,7 @@ pub fn girder_column_face_candidates(
             let mut candidates = connected.filter_map(|col| {
                 model
                     .girder_exit_at_column_face_mm(
+                        elem,
                         col,
                         elem.nodes[side],
                         ends[side],
@@ -260,6 +261,7 @@ pub fn girder_column_face_misses_due_to_offset(
                 reference.columns.contains(&col.id)
                     && matches!(
                         model.girder_exit_at_column_face_mm(
+                            elem,
                             col,
                             elem.nodes[side],
                             ends[side],

@@ -87,6 +87,7 @@ pub fn check_frames<'a>(
                 Ok(report) => CheckStatus::Checked(FrameChecks {
                     member_checks: group_member_checks(report.member_checks),
                     rc_column_ductility_advisories: report.rc_column_ductility_advisories,
+                    rc_section_references: report.rc_section_references,
                     joint_checks: report.joint_checks,
                     wall_checks: report.wall_checks,
                 }),
@@ -224,6 +225,7 @@ impl DesignRun<'_> {
             rc_column_gravity_error,
             rc_damage_control: settings.rc_damage_control,
             qd_method: settings.qd_method,
+            rc_shear_amplification: settings.rc_shear_amplification,
             steel_compression_method: settings.steel_compression_method,
             long_member_forces,
             gravity_load_terms: long_member_forces.map(|_| gravity_terms.as_slice()),

@@ -409,6 +409,8 @@ impl BeamElement {
             nodes: [n0, n1],
             axis,
             rigid: model.analysis_rigid_zone(data),
+            full_span_girder_loads: model.stress_cfg.full_span_girder_loads
+                && model.is_girder(data.id),
             end_cond: data.end_cond,
             torsion_release: [super::torsion::i_end_torsion_release(data, model), false],
             eval_sections,

@@ -104,6 +104,62 @@ pub(crate) fn collect_misc_walls(model: &Model) -> Vec<InFrameMiscWallGeometry> 
     collect_walls_where(model, |plate, model, _t| plate_is_misc_wall(plate, model))
 }
 
+/// 腰壁・垂れ壁と一体の柱の下端・上端、壁方向、個別の開口高さ [mm]。位置未確認は None。
+pub fn attached_opening_columns(
+    model: &Model,
+) -> impl Iterator<Item = ([NodeId; 2], [f64; 3], Option<f64>)> + '_ {
+    model
+        .wall_plates
+        .iter()
+        .filter(|plate| {
+            !plate.openings.is_empty()
+                && plate_is_rc_wall(plate, model)
+                && !plate.slit.beam_face.iter().all(|&cut| cut)
+        })
+        .filter_map(|plate| {
+            let wall = plate_geometry(plate, model, model.wall_plate_thickness(plate)?)?;
+            let unresolved = if model.wall_plate_covers_region(plate) {
+                let element = plate_wall_element(plate, model);
+                if element.is_some_and(|e| wall_is_seismic(e, model)) {
+                    return None;
+                }
+                element.is_none_or(|e| rc_wall_opening_unresolved_reason(e, model).is_some())
+            } else {
+                false
+            };
+            Some((wall.bottom_pair?, wall.top_pair?, wall, plate, unresolved))
+        })
+        .flat_map(|(bottom, top, wall, plate, unresolved)| {
+            plate
+                .openings
+                .iter()
+                .filter_map(move |opening| {
+                    let height = match opening.offset {
+                        Some([_, z])
+                            if !unresolved
+                                && z.is_finite()
+                                && opening.height.is_finite()
+                                && opening.height > 0. =>
+                        {
+                            let waist = !wall.slit.beam_face[0] && z > 0.;
+                            let hanging = !wall.slit.beam_face[1] && z + opening.height < wall.h;
+                            if !waist && !hanging {
+                                return None;
+                            }
+                            Some(opening.height)
+                        }
+                        _ => None,
+                    };
+                    Some((wall.slit.column_face, wall.bottom_dir, height))
+                })
+                .flat_map(move |(cut, dir, height)| {
+                    (0..2).filter_map(move |side| {
+                        (!cut[side]).then_some(([bottom[side], top[side]], dir, height))
+                    })
+                })
+        })
+}
+
 /// フレーム内雑壁として周辺部材の断面性能へ剛性算入される壁版の一覧。
 /// `collect_misc_walls` の収集結果から引く。
 pub fn misc_stiffness_wall_plates(model: &Model) -> Vec<sepika_core::ids::WallPlateId> {
@@ -137,20 +193,21 @@ fn plate_is_misc_wall(plate: &WallPlate, model: &Model) -> bool {
     if !model.wall_plate_covers_region(plate) {
         return true;
     }
-    let Some(boundary) = plate.boundary_nodes(model) else {
-        return false;
-    };
-    model
-        .elements
-        .iter()
-        .find(|e| {
-            matches!(e.kind, ElementKind::Wall)
-                && e.nodes.len() == boundary.len()
-                && boundary.iter().all(|n| e.nodes.contains(n))
-        })
-        .is_some_and(|e| {
-            !wall_is_seismic(e, model) && rc_wall_opening_unresolved_reason(e, model).is_none()
-        })
+    plate_wall_element(plate, model).is_some_and(|e| {
+        !wall_is_seismic(e, model) && rc_wall_opening_unresolved_reason(e, model).is_none()
+    })
+}
+
+fn plate_wall_element<'a>(
+    plate: &WallPlate,
+    model: &'a Model,
+) -> Option<&'a sepika_core::model::ElementData> {
+    let boundary = plate.boundary_nodes(model)?;
+    model.elements.iter().find(|e| {
+        matches!(e.kind, ElementKind::Wall)
+            && e.nodes.len() == boundary.len()
+            && boundary.iter().all(|n| e.nodes.contains(n))
+    })
 }
 
 /// 壁版が RC 造の壁か（[`is_rc_wall`] の壁版版）。
@@ -594,6 +651,13 @@ mod tests {
         assert!((w.wing_length(1) - 800.0).abs() < 1e-9);
         assert!((w.strip_height(false) - 750.0).abs() < 1e-9);
         assert!((w.strip_height(true) - 750.0).abs() < 1e-9);
+        assert_eq!(attached_opening_columns(&model).count(), 2);
+        model.wall_plates[0].slit.column_face[0] = true;
+        let sides = attached_opening_columns(&model).collect::<Vec<_>>();
+        assert_eq!(sides.len(), 1);
+        assert_eq!(sides[0].2, Some(1500.));
+        model.wall_plates[0].slit.beam_face = [true; 2];
+        assert_eq!(attached_opening_columns(&model).count(), 0);
     }
 
     #[test]

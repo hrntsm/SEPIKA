@@ -201,6 +201,7 @@ fn equivalent_beam(
         },
         end_cond: [condition; 2],
         torsion_release: [false; 2],
+        full_span_girder_loads: false,
         eval_sections: m.eval_sections.clone(),
         section: None,
         material: None,

@@ -991,6 +991,7 @@ impl App {
                 short_term,
                 rc_damage_control,
                 qd_method,
+                rc_shear_amplification,
                 steel_compression_method,
                 steel_route_two,
                 wall_safety,
@@ -1002,6 +1003,18 @@ impl App {
                     rc_damage_control,
                     qd_method
                 ));
+                for (axis, cfg) in ["X", "Y"].into_iter().zip(rc_shear_amplification) {
+                    ui.label(format!(
+                        "RC柱・梁 {axis}方向 {}　基本割増率 {}",
+                        if cfg.route_two {
+                            "ルート2-1・2-2"
+                        } else {
+                            "RC規準式(15.9)"
+                        },
+                        cfg.confirmed()
+                            .map_or_else(|_| "不正".into(), |n| n.to_string())
+                    ));
+                }
                 ui.label(format!(
                     "鋼材の許容圧縮応力度 {}",
                     steel_compression_method.label()

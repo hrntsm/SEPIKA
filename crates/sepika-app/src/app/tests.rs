@@ -1551,6 +1551,11 @@ fn test_save_and_open_project_roundtrip() {
     let mut app = App::default();
     app.load_model(crate::sample::portal_frame());
     app.core.model.stress_cfg.consider_rigid_zones = false;
+    app.core.model.stress_cfg.full_span_girder_loads = true;
+    app.core.analysis_cfg.rc_shear_amplification[1] = sepika_design_jp::RcShearAmplification {
+        route_two: true,
+        factor: Some(2.3),
+    };
     app.core.model.stress_cfg.wall_shear_area_method =
         sepika_core::model::WallShearAreaMethod::RectangularPlate;
     app.core.scoped.staleness.mark_edited();
@@ -1583,6 +1588,11 @@ fn test_save_and_open_project_roundtrip() {
     );
     assert!(app2.core.model.eq_ignoring_dofmap(&saved_model));
     assert!(!app2.core.model.stress_cfg.consider_rigid_zones);
+    assert!(app2.core.model.stress_cfg.full_span_girder_loads);
+    assert_eq!(
+        app2.core.analysis_cfg.rc_shear_amplification,
+        app.core.analysis_cfg.rc_shear_amplification
+    );
     assert_eq!(app2.core.scoped.project_path.as_ref(), Some(&path));
 
     std::fs::remove_file(&path).ok();
@@ -6594,6 +6604,7 @@ fn rigid_zone_edit_and_undo_invalidate_preparation_and_results() {
     assert!(app.apply_model_edit(Box::new(sepika_edit::SetRigidZones {
         enabled: !enabled,
         consider_walls: !walls,
+        full_span_girder_loads: true,
     })));
     assert!(app.core.scoped.staleness.preparation_stale);
     assert!(app.core.scoped.staleness.results_stale);
@@ -6602,6 +6613,7 @@ fn rigid_zone_edit_and_undo_invalidate_preparation_and_results() {
     assert!(app.core.scoped.staleness.results_stale);
     assert_eq!(app.core.model.stress_cfg.consider_rigid_zones, enabled);
     assert_eq!(app.core.model.stress_cfg.rigid_zone_consider_walls, walls);
+    assert!(!app.core.model.stress_cfg.full_span_girder_loads);
 }
 
 #[test]

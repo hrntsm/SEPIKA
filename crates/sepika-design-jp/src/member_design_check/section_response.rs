@@ -50,6 +50,7 @@ impl<'a> SectionResponse<'a> {
         elem: &ElementData,
         length_mm: f64,
         loads: Option<&StaticMemberLoads<'_>>,
+        n_factor: f64,
     ) -> Option<SeismicQd> {
         let pos = self.forces.pos;
         let mut qd = match member {
@@ -59,7 +60,7 @@ impl<'a> SectionResponse<'a> {
             },
             None if face.is_some() => SeismicQd {
                 long_at: Vec::new(),
-                n_factor: 1.5,
+                n_factor,
                 n_mechanism: 1.0,
                 q_simple: None,
                 clear_length: length_mm,

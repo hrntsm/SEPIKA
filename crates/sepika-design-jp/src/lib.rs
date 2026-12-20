@@ -60,6 +60,30 @@ impl SteelCompressionMethod {
     }
 }
 
+/// RC柱・梁の地震時せん断力の割増。指定倍率がないときは選択した下限を使う。
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RcShearAmplification {
+    pub route_two: bool,
+    pub factor: Option<f64>,
+}
+
+impl RcShearAmplification {
+    pub fn minimum(self) -> f64 {
+        if self.route_two {
+            2.0
+        } else {
+            1.5
+        }
+    }
+
+    pub fn confirmed(self) -> Result<f64, &'static str> {
+        let n = self.factor.unwrap_or_else(|| self.minimum());
+        (n.is_finite() && n >= self.minimum())
+            .then_some(n)
+            .ok_or("RC柱・梁の地震時せん断力割増率が下限未満または非有限です")
+    }
+}
+
 /// 地震時短期の設計用せん断力 QD の決定方法（RC規準。
 /// ユーザー選択により QD1・QD2 のいずれか、または小さいほう）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -462,6 +486,8 @@ pub struct DesignCtx {
     pub beam_has_slab: bool,
     /// 確認したRC大梁の指定断面の床板・梁端の条件。
     pub rc_beam_bending: Option<rc::RcBeamBending>,
+    /// 全長換算時のRC大梁端の設計曲げ [N·mm]。鉛直時は節点、地震時増分は柱面。
+    pub rc_beam_end_mz_nmm: Option<Result<f64, &'static str>>,
     /// RC矩形梁のQD1を適用できない理由。QD1/minで `None` を渡す呼出側は、
     /// 両端の強軸曲げ伝達と、有限で正のフェース間内法を確認する。
     pub rc_beam_qd1_issue: Option<String>,
@@ -510,6 +536,7 @@ impl Default for DesignCtx {
             column_sum_my: None,
             beam_has_slab: false,
             rc_beam_bending: None,
+            rc_beam_end_mz_nmm: None,
             rc_beam_qd1_issue: None,
             rc_beam_qd1_slab_unverified: false,
             rc_beam_qd1_slab_end_moments_nmm: None,

@@ -90,6 +90,7 @@ impl From<MemberDesignCheckReport> for ScopedReport {
             joint_checks: report.joint_checks,
             wall_checks: report.wall_checks,
             rc_column_ductility_advisories: report.rc_column_ductility_advisories,
+            rc_section_references: report.rc_section_references,
             lateral_bracing_references: report.lateral_bracing_references,
             steel_deflection_references: report.steel_deflection_references,
         }

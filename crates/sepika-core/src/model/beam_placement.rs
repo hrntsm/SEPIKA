@@ -130,9 +130,38 @@ impl Model {
         resolve().map_err(|reason| format!("{} の節点配置: {reason}", beam_label(member)))
     }
 
+    fn roof_joint_top_mm(
+        &self,
+        girder: &ElementData,
+        column: &ElementData,
+        node: NodeId,
+        origin_mm: [f64; 3],
+        head_mm: f64,
+    ) -> Option<f64> {
+        let roof = self.stories.last()?;
+        if !roof.node_ids.contains(&node)
+            || roof.sl_mm()? != head_mm
+            || self.node(node)?.coord[2] != head_mm
+            || !matches!(
+                self.member_section_at_node(column, node)?.shape,
+                Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. })
+            )
+        {
+            return None;
+        }
+        let placement = self.calculation_beam_placement_at_node(girder, node).ok()?;
+        if !matches!(placement.section_shape, SectionShape::RcBeamRect { .. }) {
+            return None;
+        }
+        let fl_mm = roof.fl_mm()?;
+        let [_, top_mm] = placement.section_projection_range_mm([0., 0., 1.]).ok()?;
+        ((origin_mm[2] + top_mm - fl_mm).abs() <= 1e-6).then_some(fl_mm)
+    }
+
     /// 梁実材端からの側面出口距離 `[mm]`。側面を横切らないことが確定する場合は None、採用面を解決できない場合はエラー。
     pub(crate) fn girder_exit_at_column_face_mm(
         &self,
+        girder: &ElementData,
         column: &ElementData,
         node: NodeId,
         origin_mm: [f64; 3],
@@ -152,8 +181,14 @@ impl Model {
             .ok_or_else(|| fail("j端節点がありません"))?
             .coord;
         let reference_ends = [a, b];
-        let [a, b] = actual_beam_axis_ends(reference_ends, column.end_offsets_mm)
+        let [mut a, mut b] = actual_beam_axis_ends(reference_ends, column.end_offsets_mm)
             .map_err(|reason| fail(&reason))?;
+        if a[..2] == b[..2] && a[2] != b[2] && inward[2] == 0. && origin_mm[2] > a[2].max(b[2]) {
+            let head = if a[2] > b[2] { &mut a } else { &mut b };
+            if let Some(top_mm) = self.roof_joint_top_mm(girder, column, node, origin_mm, head[2]) {
+                head[2] = top_mm;
+            }
+        }
         let length_mm = dist(a, b);
         let axis = sub(b, a).map(|component| component / length_mm);
         let start_mm = dot(sub(origin_mm, a), axis);

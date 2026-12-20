@@ -228,16 +228,22 @@ impl GravityRequirements {
                     && sepika_core::model::is_rc_wall(elem, design_model)
                     && sepika_core::model::wall_is_seismic(elem, design_model)
             });
-        let capture_qd1_faces = qd_method != crate::QdMethod::Qd2
-            && design_model.elements.iter().any(|e| {
-                e.end_offsets_mm != [[0.0; 3]; 2]
-                    && design_model.element_section(e).is_some_and(|sec| {
-                        matches!(
-                            sec.shape,
-                            Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. })
-                        )
-                    })
-            });
+        let mixed_beam_positions = design_model.stress_cfg.full_span_girder_loads
+            && design_model
+                .elements
+                .iter()
+                .any(|e| design_model.is_rc_rect_girder(e.id));
+        let capture_qd1_faces = mixed_beam_positions
+            || qd_method != crate::QdMethod::Qd2
+                && design_model.elements.iter().any(|e| {
+                    e.end_offsets_mm != [[0.0; 3]; 2]
+                        && design_model.element_section(e).is_some_and(|sec| {
+                            matches!(
+                                sec.shape,
+                                Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. })
+                            )
+                        })
+                });
         let capture_rc_column_faces = design_model.sections.iter().any(|section| {
             matches!(
                 section.shape,
@@ -249,7 +255,7 @@ impl GravityRequirements {
         });
 
         Self {
-            frame: !damage_control,
+            frame: !damage_control || mixed_beam_positions,
             wall: needs_wall_gravity,
             steel: steel_route_two,
             beam_faces: capture_qd1_faces,

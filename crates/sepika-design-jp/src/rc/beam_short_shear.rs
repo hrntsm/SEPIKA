@@ -7,8 +7,6 @@ use sepika_element::frame::beam::MemberForces;
 use sepika_element::frame::member_load::{LoadedFrameSection, StrongSpanIssue};
 use sepika_solver::common::member_response::StaticMemberLoads;
 
-pub(crate) const QD2_FACTOR: f64 = 1.5;
-
 /// 同じ荷重状態の短期RC梁について照合した部材内断面力。
 #[derive(Clone, Debug)]
 pub struct RcBeamShortShear {
@@ -87,6 +85,7 @@ pub(crate) fn qd2_terms(
     model: &Model,
     selected: Option<&Terms>,
     gravity: Option<&Terms>,
+    n: f64,
 ) -> Result<Vec<(LoadCaseId, f64)>, &'static str> {
     let selected = selected.ok_or("短期荷重状態の解析に用いた荷重項が未確認です")?;
     let gravity = gravity.ok_or("地震組合せに対応する重力参照の荷重項が未確認です")?;
@@ -101,7 +100,7 @@ pub(crate) fn qd2_terms(
                 matched.push((id, coefficient));
                 coefficient
             }
-            LoadCaseKind::Seismic => coefficient * QD2_FACTOR,
+            LoadCaseKind::Seismic => coefficient * n,
             _ => return Err("QD2に必要な地震組合せの荷重項を確認できません"),
         };
         amplified.push((id, factor));
@@ -220,8 +219,10 @@ pub(crate) fn recover(
                 .map_err(Clone::clone)?
                 .as_ref()
                 .ok_or("地震組合せの重力参照が未確認です")?;
-            amplified = loads
-                .recover_strong_section_response(elem, &qd2_end_forces(selected.1, gravity))?;
+            amplified = loads.recover_strong_section_response(
+                elem,
+                &qd2_end_forces(selected.1, gravity, input.factor),
+            )?;
             &amplified
         } else {
             response
@@ -253,6 +254,7 @@ pub(crate) fn recover(
 }
 
 pub(crate) struct GravityResponse<'a> {
+    pub factor: f64,
     pub loads: Result<&'a StaticMemberLoads<'a>, &'a str>,
     pub forces: Option<&'a MemberForces>,
     pub amplified_loads: Result<&'a StaticMemberLoads<'a>, &'a str>,
@@ -262,7 +264,7 @@ pub(super) fn qd2_signed(selected: f64, gravity: f64, factor: f64) -> f64 {
     gravity + factor * (selected - gravity)
 }
 
-fn qd2_end_forces(selected: &MemberForces, gravity: &MemberForces) -> MemberForces {
+fn qd2_end_forces(selected: &MemberForces, gravity: &MemberForces, factor: f64) -> MemberForces {
     // 両端の存在と位置は、合成前にそれぞれの応答との釣合いを照合している。
     let at = [0.0, 1.0]
         .into_iter()
@@ -271,7 +273,7 @@ fn qd2_end_forces(selected: &MemberForces, gravity: &MemberForces) -> MemberForc
             let gravity = gravity.at.iter().find(|(xi, _)| *xi == end)?.1;
             Some((
                 end,
-                std::array::from_fn(|i| qd2_signed(selected[i], gravity[i], QD2_FACTOR)),
+                std::array::from_fn(|i| qd2_signed(selected[i], gravity[i], factor)),
             ))
         })
         .collect();

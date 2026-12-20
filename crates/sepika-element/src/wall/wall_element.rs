@@ -389,6 +389,7 @@ impl WallElement {
                 sepika_core::model::EndCondition::Fixed,
             ],
             torsion_release: [false, false],
+            full_span_girder_loads: false,
             eval_sections: vec![0.0, 0.5, 1.0],
             section: data.section,
             material: model.element_section(data).and_then(|s| s.material),

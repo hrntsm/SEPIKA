@@ -27,7 +27,7 @@ impl ElementBehavior for BeamElement {
         displacement: &[f64],
         loads: &[sepika_core::model::MemberLoad],
     ) -> Result<Option<crate::behavior::LoadedFrameResponse>, String> {
-        self.loaded_response(displacement, loads, None).map(Some)
+        self.linear_load_response(displacement, loads).map(Some)
     }
 
     fn state_frame_load_response(

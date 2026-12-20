@@ -28,6 +28,7 @@ fn make_test_beam() -> crate::frame::beam::BeamElement {
             sepika_core::model::EndCondition::Fixed,
         ],
         torsion_release: [false, false],
+        full_span_girder_loads: false,
         eval_sections: vec![0.0, 0.5, 1.0],
         section: None,
         material: None,

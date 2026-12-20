@@ -116,44 +116,34 @@ impl ReleaseConnection {
         Ok(result)
     }
 
+    fn free_torsion_slots(&self) -> [Option<usize>; 2] {
+        [3, 9].map(|slot| {
+            self.b.iter().enumerate().find_map(|(index, column)| {
+                (column[slot] == 1.0 && self.spring_diag[index] == 0.0).then_some(index)
+            })
+        })
+    }
+
     pub(crate) fn fix_isolated_torsion_gauge(
         &mut self,
         raw_tangent: &[[f64; 12]; 12],
     ) -> Result<(), ReleaseConnectionError> {
-        let slots: Vec<_> = [3, 9]
-            .into_iter()
-            .map(|slot| {
-                self.b.iter().enumerate().find_map(|(index, column)| {
-                    (column[slot] == 1.0 && self.spring_diag[index] == 0.0).then_some(index)
-                })
-            })
-            .collect();
-        if let [Some(_), Some(index)] = slots.as_slice() {
-            let t = raw_tangent[3][3];
+        if let [Some(_), Some(index)] = self.free_torsion_slots() {
             if raw_tangent.iter().flatten().any(|v| !v.is_finite())
-                || t <= 0.0
-                || raw_tangent[9][9] != t
-                || raw_tangent[3][9] != -t
-                || raw_tangent[9][3] != -t
-                || (0..12).filter(|i| ![3, 9].contains(i)).any(|i| {
-                    [
-                        raw_tangent[3][i],
-                        raw_tangent[9][i],
-                        raw_tangent[i][3],
-                        raw_tangent[i][9],
-                    ]
-                    .iter()
-                    .any(|v| *v != 0.0)
-                })
+                || !crate::frame::prismatic::isolated_torsion(|i, j| raw_tangent[i][j])
             {
                 return Err(ReleaseConnectionError::InvalidTorsionGauge);
             }
             // 両端自由ねじりの共通回転だけが無応力のゲージであり、j端を0に固定して商空間で解く。
-            self.b.remove(*index);
-            self.c.remove(*index);
-            self.spring_diag.remove(*index);
+            self.b.remove(index);
+            self.c.remove(index);
+            self.spring_diag.remove(index);
         }
         Ok(())
+    }
+
+    pub(crate) fn has_free_torsion(&self) -> bool {
+        self.free_torsion_slots().iter().any(Option::is_some)
     }
 
     /// `e = A u + B b` のA。並進 `[mm]`・回転 `[rad]` は元の部材局所軸を用いる。

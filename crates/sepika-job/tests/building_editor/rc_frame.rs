@@ -9,6 +9,180 @@ type Forces = [(ElemId, MemberForces)];
 
 include!("rc_data.rs");
 
+#[test]
+fn rc例題の全長換算と方向別割増で端部応力と検定比を照合する() {
+    use sepika_design_jp::{
+        design_load::MemberLoadSource, run_member_design_checks_from_saved_response,
+        MemberDesignCheckOptions, QdMethod, RcShearAmplification,
+    };
+    use sepika_solver::statics::linear::superpose_static;
+    let mut m = super::cmq::seismic_example(false);
+    m.stress_cfg.full_span_girder_loads = true;
+    m.stress_cfg.rc_frame_stiffness = RcFrameStiffness {
+        bending: MiscWallBending::OriginalDepth,
+        shear: RcFrameShearArea::BareRectangle,
+        exclude_wings_from_column_area: true,
+        slit: SlitStiffness::WeightOnly,
+    };
+    m.stress_cfg.wall_shear_area_method = WallShearAreaMethod::RectangularPlate;
+    let settings = AnalysisSettings::default();
+    let report = prepare_model_for_analysis(&mut m, &settings, None).unwrap();
+    build_preparation_result(
+        &m,
+        &settings,
+        &report.panels,
+        Ok(sepika_solver::statics::analysis::approximate_period_s(&m)),
+        (0, 0),
+    )
+    .unwrap();
+    let mut m = sepika_core::wall_expand::with_wall_elements(&m).into_owned();
+    // 剛床の加力位置と階外力を比較元の表示値に固定する。
+    m.nodes[12].coord[..2].copy_from_slice(&[8008.9, 7439.1]);
+    m.nodes[25].coord[..2].copy_from_slice(&[7588., 7128.2]);
+    for (axis, name) in [EX_CASE_NAME, EY_CASE_NAME].into_iter().enumerate() {
+        let c = m.load_cases.iter_mut().find(|c| c.name == name).unwrap();
+        for l in &mut c.nodal {
+            l.values[axis] = match l.node.0 {
+                12 => 461420.,
+                25 => 643490.,
+                _ => unreachable!(),
+            };
+        }
+    }
+    let adj = sepika_core::adjacency::NodeAdjacency::primary_frame(&m);
+    let roof = member_at(&m, 26, 29);
+    let faces = sepika_core::face_distance::girder_column_faces(&m, roof, &adj).unwrap();
+    assert_eq!(faces.map(|v| v.unwrap().position_mm), [300., 4700.]);
+    let mut raised = m.clone();
+    raised.stories.last_mut().unwrap().elevation = Some(8350.);
+    raised.stories.last_mut().unwrap().sl_offset_mm = Some(-375.);
+    assert!(
+        sepika_core::face_distance::girder_column_faces(&raised, roof, &adj)
+            .unwrap()
+            .iter()
+            .all(Result::is_err)
+    );
+    let get = |name: &str| m.load_cases.iter().find(|c| c.name == name).unwrap().id;
+    let dl = get(DL_CASE_NAME);
+    let ll = get(LL_FRAME_CASE_NAME);
+    let e = member_at(&m, 22, 23);
+    let loads = m
+        .load_cases
+        .iter()
+        .filter(|c| [dl, ll].contains(&c.id))
+        .flat_map(|c| &c.member)
+        .filter(|l| l.elem == e.id)
+        .cloned()
+        .collect::<Vec<_>>();
+    let fixed = sepika_element::frame::member_load::cmq_with_rigid_zone(&m, e, &loads)
+        .unwrap()
+        .section
+        .recover(&[0., 1.])
+        .unwrap();
+    for ((_, forces), expected) in fixed.at.iter().zip([115.31, 112.31]) {
+        assert!(
+            (forces[5].abs() / 1e6 - expected).abs() < 0.25,
+            "{forces:?}"
+        );
+    }
+    let g = linear_static_once(&m, dl).unwrap();
+    let p = linear_static_once(&m, ll).unwrap();
+    let gravity = superpose_static(&[(&g, 1.), (&p, 1.)]).unwrap();
+    for (i, j, _, [mi, _, mj, qi, qj], _, _) in BEAM_CHECKS {
+        let [a, b] = ends(&gravity.member_forces, member_at(&m, i, j));
+        for (end, moment, q) in [(a, mi, qi), (b, mj, qj)] {
+            assert!(
+                (end[5].abs() / 1e6 - moment).abs() < 3.1,
+                "{i}-{j} {end:?} {moment}"
+            );
+            assert!((end[1].abs() / 1e3 - q).abs() < 2.2);
+        }
+    }
+    let mut reference_ends = 0;
+    for (axis, name) in [EX_CASE_NAME, EY_CASE_NAME].into_iter().enumerate() {
+        let ex = get(name);
+        let x = linear_static_once(&m, ex).unwrap();
+        for sign in [1., -1.] {
+            let y = superpose_static(&[(&g, 1.), (&p, 1.), (&x, sign)]).unwrap();
+            let options = MemberDesignCheckOptions {
+                term: LoadTerm::Short,
+                rc_damage_control: false,
+                rc_shear_amplification: [
+                    Default::default(),
+                    RcShearAmplification {
+                        route_two: true,
+                        factor: None,
+                    },
+                ],
+                qd_method: QdMethod::Qd2,
+                long_member_forces: Some(&gravity.member_forces),
+                gravity_load_terms: Some(&[(dl, 1.), (ll, 1.)]),
+                rc_beam_qd1_gravity_faces: &gravity.girder_column_face_forces,
+                rc_column_gravity_face_forces: &gravity.rc_column_face_forces,
+                load: MemberLoadSource::Saved(&[(dl, 1.), (ll, 1.), (ex, sign)]),
+                rc_beam_qd1_face_forces: &y.girder_column_face_forces,
+                rc_column_face_forces: &y.rc_column_face_forces,
+                ..Default::default()
+            };
+            let report =
+                run_member_design_checks_from_saved_response(&m, &y.member_forces, &[], &options)
+                    .unwrap();
+            for (i, j, ..) in BEAM_CHECKS {
+                if usize::from(j == i + 1) != axis {
+                    continue;
+                }
+                let id = member_at(&m, i, j).id;
+                for side in [false, true] {
+                    let target =
+                        |elem: ElemId, pos: f64| elem == id && pos != 0.5 && (pos > 0.5) == side;
+                    let checks = report
+                        .member_checks
+                        .iter()
+                        .filter(|(e, pos, _)| target(*e, *pos));
+                    let reference = report
+                        .rc_section_references
+                        .iter()
+                        .find(|(e, pos, _)| target(*e, *pos));
+                    let result = if let Some((_, _, r)) = reference {
+                        reference_ends += 1;
+                        assert!(checks.clone().any(|(_,_,v)|matches!(v,CheckOutcome::Skipped{reason} if reason.contains("参考検定比"))));
+                        assert!(!checks
+                            .clone()
+                            .any(|(_, _, v)| matches!(v,CheckOutcome::Checked(c) if c.ok())));
+                        r
+                    } else {
+                        checks
+                            .filter_map(|(_, _, v)| {
+                                if let CheckOutcome::Checked(r) = v {
+                                    Some(r)
+                                } else {
+                                    None
+                                }
+                            })
+                            .find(|r| r.components.iter().any(|c| c.kind == CheckKind::Bending))
+                            .unwrap()
+                    };
+                    for kind in [CheckKind::Bending, CheckKind::Shear] {
+                        let component = result.components.iter().find(|c| c.kind == kind).unwrap();
+                        if kind == CheckKind::Shear {
+                            assert!(component.detail.contains(["n=1.5000", "n=2.0000"][axis]));
+                        } else if (i, j, side, sign) == (20, 21, false, -1.) {
+                            let mz = component.section.as_ref().unwrap().forces[5].unwrap();
+                            assert!((mz.abs() / 1e6 - 503.).abs() < 0.5);
+                            assert!((component.ratio - 0.94).abs() < 0.04);
+                        }
+                    }
+                }
+            }
+            if axis == 1 && sign == 1. {
+                let d3 = member_at(&m, 24, 37).id;
+                assert!(report.member_checks.iter().any(|(id,_,outcome)|*id==d3 && matches!(outcome,CheckOutcome::Checked(r) if r.components.iter().any(|c|c.kind==CheckKind::Shear && c.detail.contains("n=3.1667") && (c.ratio-0.4515).abs()<0.001))));
+            }
+        }
+    }
+    assert_eq!(reference_ends, 33);
+}
+
 fn is_wall_girder(i: u32, j: u32) -> bool {
     matches!((i, j), (7, 10) | (20, 23) | (33, 36))
 }

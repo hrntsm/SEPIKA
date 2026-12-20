@@ -388,6 +388,7 @@ pub enum RecordedSettings {
         short_term: bool,
         rc_damage_control: bool,
         qd_method: sepika_design_jp::QdMethod,
+        rc_shear_amplification: [sepika_design_jp::RcShearAmplification; 2],
         steel_compression_method: sepika_design_jp::SteelCompressionMethod,
         steel_route_two: bool,
         wall_safety: sepika_design_jp::wall_check::WallSafetySettings,

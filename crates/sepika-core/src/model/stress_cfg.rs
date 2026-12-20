@@ -201,6 +201,9 @@ pub struct StressAnalysisCfg {
     /// 部材の剛域長を剛性・荷重応答へ反映する。既定true。仕口パネルの偏心は保持する。
     #[serde(default = "default_rigid_zone_consider_walls")]
     pub consider_rigid_zones: bool,
+    /// 弾性解析の大梁の部材荷重を剛域で分割せず実材軸全長で換算する。既定は分割。
+    #[serde(default)]
+    pub full_span_girder_loads: bool,
 }
 
 fn default_rigid_zone_consider_walls() -> bool {
@@ -219,6 +222,7 @@ impl Default for StressAnalysisCfg {
             no_long_axial_column: false,
             rigid_zone_consider_walls: default_rigid_zone_consider_walls(),
             consider_rigid_zones: true,
+            full_span_girder_loads: false,
         }
     }
 }

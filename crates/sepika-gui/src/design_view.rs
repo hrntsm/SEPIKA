@@ -570,6 +570,42 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
             rechecked = true;
         }
     });
+    if !app.session.state().analysis_cfg.rc_damage_control
+        && app.session.state().analysis_cfg.qd_method != sepika_app::design::QdMethod::Qd1
+    {
+        let mut cfg = app.session.state().analysis_cfg;
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("RC柱・梁のQD2割増");
+            for (axis, setting) in ["X","Y"].into_iter().zip(&mut cfg.rc_shear_amplification) {
+                ui.push_id(axis, |ui| {
+                    ui.label(axis);
+                    egui::ComboBox::from_id_salt("rc_shear")
+                        .selected_text(if setting.route_two {"ルート2-1・2-2"} else {"RC規準式(15.9)"})
+                        .show_ui(ui, |ui| {
+                            for (route,label) in [(false,"RC規準式(15.9)"),(true,"ルート2-1・2-2")] {
+                                if ui.selectable_value(&mut setting.route_two,route,label).changed() {
+                                    setting.factor = setting.factor.map(|n| n.max(setting.minimum()));
+                                    changed = true;
+                                }
+                            }
+                        });
+                    let mut n = setting.factor.unwrap_or_else(||setting.minimum());
+                    if ui.add(egui::DragValue::new(&mut n).range(setting.minimum()..=f64::INFINITY).speed(0.01).prefix("n="))
+                        .on_hover_text("安全性確保のQL＋n・QEに適用します。ルート2-1・2-2では対象柱の階高／開口部高さも下限に含めます。計算ルートの成立判定は行いません。")
+                        .changed() {
+                        setting.factor=Some(n);
+                        changed=true;
+                    }
+                });
+            }
+        });
+        if changed {
+            app.commit_analysis_settings(cfg);
+            app.run_design_check();
+            rechecked = true;
+        }
+    }
     ui.horizontal(|ui| {
         use sepika_app::design::SteelCompressionMethod;
         let mut cfg = app.session.state().analysis_cfg;
@@ -730,6 +766,19 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
         ));
     }
 
+    if let Some(bundle) = current.filter(|r| !r.rc_section_references.is_empty()) {
+        ui.collapsing("一部未算定のRC断面の参考検定比",|ui|{
+            ui.label("算定できた項目だけを示します。未算定の理由と、確定した不適合は下の検定結果で確認してください。");
+            for (elem,xi,result) in &bundle.rc_section_references {
+                ui.horizontal_wrapped(|ui|{
+                    ui.label(format!("部材 ID {}　全長比 {:.4}",elem.0,xi));
+                    for c in &result.components {
+                        ui.label(format!("{} {:.4}",c.kind.label(),c.ratio)).on_hover_text(&c.detail);
+                    }
+                });
+            }
+        });
+    }
     let advisory_focus = current.and_then(|r| rc_column_ductility_section(ui, r));
 
     let n = checks.len();

@@ -80,6 +80,16 @@ fn bending_component(
     ft: f64,
     allow: &super::RcAllow,
 ) -> Result<CheckComponent, &'static str> {
+    let adjusted;
+    let forces = if let Some(design) = ctx.rc_beam_end_mz_nmm {
+        adjusted = MemberForcesAt {
+            mz: Some(design?),
+            ..forces.clone()
+        };
+        &adjusted
+    } else {
+        forces
+    };
     let mz = forces.mz.ok_or("曲げモーメントMzが欠落しています")?;
     let demand_nmm = mz.abs();
     let (ratio, detail, allowable_nmm, lever_arm) = if demand_nmm == 0.0 {
@@ -115,6 +125,10 @@ fn bending_component(
             Some(bm.uses_lever_arm),
         )
     };
+    let mut detail = detail;
+    if ctx.rc_beam_end_mz_nmm.is_some() {
+        detail.push_str("、全長換算の梁端曲げ（鉛直時は節点、地震時増分は柱面）");
+    }
     Ok(CheckComponent {
         section: crate::SectionCheck::at(
             forces,
@@ -868,6 +882,7 @@ pub(crate) fn beam_check(
     }
     if let Some(((q_design, qa), alpha)) = q_design.zip(qa).zip(alpha) {
         let demand_label = if seismic_qd.is_some() { "QD" } else { "|Q|" };
+        let methods = [demand.and_then(|(_, method)| method), None];
         let reinforcement = if concrete_only {
             "（式(15.1)）".to_owned()
         } else if long_term {
@@ -881,13 +896,14 @@ pub(crate) fn beam_check(
                 seismic_qd,
                 [Some(q_design), None],
                 [Some(qa), None],
-                [demand.and_then(|(_, method)| method), None],
+                methods,
             ),
             kind: CheckKind::Shear,
             ratio: q_design / qa,
             detail: format!(
                 "QA={qa:.1} N, {demand_label}={q_design:.1} N, α={alpha:.3}{reinforcement}"
-            ) + &alpha_detail
+            ) + &super::design_shear::qd2_note(seismic_qd, methods)
+                + &alpha_detail
                 + if qd2_fallback {
                     "。QD2単独を採用（QD1用Q0は内法外の荷重伝達を確認できないため未算定）"
                 } else {

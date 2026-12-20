@@ -7,6 +7,24 @@ use sepika_core::model::MemberLoad;
 use sepika_math::dense_lu::CheckedDenseLu;
 
 impl BeamElement {
+    pub(super) fn linear_load_response(
+        &self,
+        u_elem: &[f64],
+        loads: &[MemberLoad],
+    ) -> Result<LoadedFrameResponse, String> {
+        if !self.full_span_girder_loads {
+            return self.loaded_response(u_elem, loads, None);
+        }
+        self.try_loaded_response(
+            u_elem,
+            loads,
+            None,
+            &self.local_stiffness_flex_raw(),
+            self.bending_shear_factors(self.length),
+            true,
+        )
+    }
+
     pub(crate) fn loaded_response(
         &self,
         u_elem: &[f64],
@@ -20,6 +38,7 @@ impl BeamElement {
             connection,
             &self.local_stiffness_flex_raw(),
             phi,
+            false,
         )
         .map_err(|reason| format!("部材 {:?} の線形部材荷重応答: {reason}", self.id))
     }
@@ -32,7 +51,7 @@ impl BeamElement {
         raw: &crate::behavior::LocalMat,
     ) -> Result<LoadedFrameResponse, String> {
         // 集中ばね梁では弾性部の剛性を使う場合も、荷重換算は Hermite のままとする。
-        self.try_loaded_response(u_elem, loads, connection, raw, [0.0; 2])
+        self.try_loaded_response(u_elem, loads, connection, raw, [0.0; 2], false)
             .map_err(|reason| format!("部材 {:?} の線形部材荷重応答: {reason}", self.id))
     }
 
@@ -43,6 +62,7 @@ impl BeamElement {
         connection: Option<ReleaseConnection>,
         raw: &crate::behavior::LocalMat,
         phi: [f64; 2],
+        full_span: bool,
     ) -> Result<LoadedFrameResponse, String> {
         let u_global: &[f64; 12] = u_elem.try_into().map_err(|_| "変位は12自由度が必要です")?;
         if u_global.iter().any(|v| !v.is_finite()) {
@@ -52,7 +72,11 @@ impl BeamElement {
             return Err("異なる部材IDの荷重が含まれています".into());
         }
         let arms = self.bending_arms_mm();
-        let map = FrameDeadLoadMap::with_shear_factors(loads, &self.axis, self.length, arms, phi)?;
+        let map = if full_span {
+            FrameDeadLoadMap::full_span(loads, &self.axis, self.length, arms, phi)?
+        } else {
+            FrameDeadLoadMap::with_shear_factors(loads, &self.axis, self.length, arms, phi)?
+        };
         let tangent = std::array::from_fn(|i| std::array::from_fn(|j| raw.get(i, j)));
         let mut connection = match connection {
             Some(connection) => connection,
@@ -96,7 +120,18 @@ impl BeamElement {
         let e = connection
             .flexible_displacement(&u, &b)
             .map_err(|e| e.to_string())?;
-        let fel = multiply(&tangent, &e);
+        let mut fel = multiply(&tangent, &e);
+        // 独立したねじりで片端が自由なら、材軸まわりの外力がない限り両端のトルクは厳密に零。
+        if connection.has_free_torsion()
+            && qf[3] == 0.
+            && qf[9] == 0.
+            && crate::frame::prismatic::isolated_torsion(|i, j| tangent[i][j])
+            && fel[3].is_finite()
+            && fel[9].is_finite()
+        {
+            fel[3] = 0.;
+            fel[9] = 0.;
+        }
         let response = connection
             .trial_response(&u, &b, &fel, &tangent, &pa, &pb)
             .map_err(|e| e.to_string())?;

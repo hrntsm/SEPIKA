@@ -27,6 +27,7 @@ fn make_test_beam() -> BeamElement {
         rigid: RigidZone::default(),
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
         torsion_release: [false, false],
+        full_span_girder_loads: false,
         eval_sections: vec![0.0, 0.5, 1.0],
         section: None,
         material: None,
@@ -679,6 +680,87 @@ fn test_phi_zero_converges_to_bernoulli() {
             );
         }
     }
+}
+
+#[test]
+fn 解放端の独立ねじりは両端とも零で固定時の微小トルクは残す() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
+    for release in [[true, false], [false, true], [true, true], [false, false]] {
+        let mut beam = make_test_beam();
+        beam.j = 123456789.;
+        beam.torsion_release = release;
+        let loads = [MemberLoad::manual(
+            beam.id,
+            [0., 1., 0.],
+            MemberLoadKind::Point { a: 1200., p: 2300. },
+        )];
+        let mut u = [0.; 12];
+        u[3] = if release.contains(&true) {
+            0.00237
+        } else {
+            1e-21
+        };
+        u[9] = -u[3] * 0.37;
+        let result = beam.linear_load_response(&u, &loads).unwrap();
+        for k in [3, 9] {
+            assert_eq!(
+                result.flex_face_force_local[k] == 0.,
+                release.contains(&true)
+            );
+            assert_eq!(
+                result.physical_frame_end_force_global[k] == 0.,
+                release.contains(&true)
+            );
+            assert_eq!(result.nodal_residual.data[k] == 0., release.contains(&true));
+        }
+        for (_, section) in beam.recover_forces(&u).at {
+            assert_eq!(section[3] == 0., release.contains(&true));
+        }
+    }
+}
+
+#[test]
+fn 全長換算は等分布の固定端力を保ち剛性と非線形用の荷重応答を変えない() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
+    let mut beam = make_test_beam();
+    beam.rigid.length_i = 600.;
+    beam.rigid.local_z_mm = Some([300., 500.]);
+    let loads = [MemberLoad::manual(
+        beam.id,
+        [0., 1., 0.],
+        MemberLoadKind::Distributed {
+            a: 0.,
+            b: 3000.,
+            w1: 4.,
+            w2: 4.,
+        },
+    )];
+    let fixed = |b: &BeamElement| {
+        b.linear_load_response(&[0.; 12], &loads)
+            .unwrap()
+            .physical_frame_end_force_global
+    };
+    let original = fixed(&beam);
+    let k = beam.local_stiffness_flex();
+    beam.full_span_girder_loads = true;
+    assert_eq!(k.data, beam.local_stiffness_flex().data);
+    let f = fixed(&beam);
+    assert!((original[5] - f[5]).abs() > 1e5);
+    assert_eq!(
+        original,
+        beam.loaded_response(&[0.; 12], &loads, None)
+            .unwrap()
+            .physical_frame_end_force_global
+    );
+    for (i, expected) in [(1, -6000.), (7, -6000.), (5, -3e6), (11, 3e6)] {
+        assert!((f[i] - expected).abs() < 1e-7, "{f:?}");
+    }
+    beam.end_cond[0] = EndCondition::Pinned;
+    let released = beam.linear_load_response(&[0.; 12], &loads).unwrap();
+    assert!(released.flex_face_force_local[5].abs() < 1e-7);
+    let f = released.physical_frame_end_force_global;
+    assert!((f[1] + f[7] + 12000.).abs() < 1e-7);
+    assert!((f[5] + f[11] + 3000. * f[7] + 18e6).abs() < 1e-6);
 }
 
 #[test]

@@ -41,6 +41,8 @@ pub fn group_member_checks(flat: Vec<(ElemId, PositionCheck)>) -> Vec<MemberChec
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FrameChecks {
     pub member_checks: Vec<MemberChecks>,
+    #[serde(default)]
+    pub rc_section_references: Vec<(ElemId, f64, crate::CheckResult)>,
     pub joint_checks: Vec<JointCheck>,
     pub wall_checks: Vec<WallCheck>,
     pub rc_column_ductility_advisories: Vec<crate::RcColumnDuctilityAdvisory>,

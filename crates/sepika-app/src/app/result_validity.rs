@@ -122,6 +122,7 @@ pub(super) fn decode_bundle_input(
                 bool,
                 bool,
                 sepika_design_jp::QdMethod,
+                [sepika_design_jp::RcShearAmplification; 2],
                 sepika_design_jp::SteelCompressionMethod,
                 bool,
                 sepika_design_jp::wall_check::WallSafetySettings,
@@ -132,6 +133,7 @@ pub(super) fn decode_bundle_input(
                 short_term,
                 rc_damage_control,
                 qd_method,
+                rc_shear_amplification,
                 steel_compression_method,
                 steel_route_two,
                 wall_safety,
@@ -196,6 +198,7 @@ pub(super) fn decode_bundle_input(
                     short_term,
                     rc_damage_control,
                     qd_method,
+                    rc_shear_amplification,
                     steel_compression_method,
                     steel_route_two,
                     wall_safety,
@@ -323,6 +326,7 @@ impl ResultsBundle {
         !self.design_rows.is_empty()
             || !self.member_checks.is_empty()
             || !self.rc_column_ductility_advisories.is_empty()
+            || !self.rc_section_references.is_empty()
             || !self.joint_checks.is_empty()
             || !self.wall_checks.is_empty()
             || !self.beam_checks.is_empty()
@@ -1093,6 +1097,7 @@ impl App {
             term,
             self.core.analysis_cfg.rc_damage_control,
             self.core.analysis_cfg.qd_method,
+            self.core.analysis_cfg.rc_shear_amplification,
             self.core.analysis_cfg.steel_compression_method,
             self.core.analysis_cfg.steel_route_two,
             self.core.analysis_cfg.rc_wall_safety,
