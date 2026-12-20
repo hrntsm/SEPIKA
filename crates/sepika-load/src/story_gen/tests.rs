@@ -714,7 +714,7 @@ fn column_base_weight_uses_registered_column_and_girder_roles() {
         -nodal.iter().find(|l| l.node == NodeId(0)).unwrap().values[2]
     };
     let w0 = 24.0e-6 * 90_000.0;
-    assert!((bottom_force(&model) - w0 * 1900.0).abs() < 1e-8);
+    assert!((bottom_force(&model) - w0 * 1700.0).abs() < 1e-8);
 
     model.nodes.extend([
         Node {
@@ -757,14 +757,14 @@ fn column_base_weight_uses_registered_column_and_girder_roles() {
         section: Some(SectionId(2)),
         ..model.elements[1].clone()
     });
-    assert!((bottom_force(&model) - w0 * 1900.0).abs() < 1e-8);
+    assert!((bottom_force(&model) - w0 * 1700.0).abs() < 1e-8);
     model.elements.push(ElementData {
         id: ElemId(3),
         nodes: [NodeId(0), NodeId(4)].into_iter().collect(),
         section: Some(SectionId(3)),
         ..model.elements[0].clone()
     });
-    assert!((bottom_force(&model) - w0 * 1900.0).abs() < 1e-8);
+    assert!((bottom_force(&model) - w0 * 1700.0).abs() < 1e-8);
     model.sections[3].frame_use = Some(FrameSectionUse::Column);
     assert!((bottom_force(&model) - w0 * 1500.0).abs() < 1e-8);
 }
@@ -2214,12 +2214,9 @@ fn test_steel_weight_factor_applies_only_to_steel() {
     let area = 90000.0;
     let density = 7.85e-9;
     let cfg = LoadCfg {
-        live_load_reduction: false,
-        dampers: Vec::new(),
-        finish_area_weight: Vec::new(),
-        k_brace_rule: Default::default(),
         steel_weight_factor: 1.3,
         extra_line_weight: vec![],
+        ..Default::default()
     };
 
     let steel_model = single_beam_model(
@@ -2261,12 +2258,9 @@ fn test_extra_line_weight_adds_to_self_weight() {
     let area = 90000.0;
     let density = 7.85e-9;
     let cfg = LoadCfg {
-        live_load_reduction: false,
-        dampers: Vec::new(),
-        finish_area_weight: Vec::new(),
-        k_brace_rule: Default::default(),
         steel_weight_factor: 1.0,
         extra_line_weight: vec![(ElemId(0), 5.0)],
+        ..Default::default()
     };
     let model = single_beam_model(len, density, area, None, RigidZone::default(), Some(cfg));
     let gen = generate_stories(&model, None).unwrap();
@@ -3642,7 +3636,7 @@ fn test_base_column_depth_addition_depends_on_lower_connection() {
             ],
             0,
             1,
-            600.0,
+            300.0,
         ),
         (
             "下階鉛直ブレース",
@@ -3665,7 +3659,7 @@ fn test_base_column_depth_addition_depends_on_lower_connection() {
             ],
             1,
             2,
-            600.0,
+            300.0,
         ),
         (
             "下階3節点線材",
@@ -3689,7 +3683,7 @@ fn test_base_column_depth_addition_depends_on_lower_connection() {
             ],
             1,
             2,
-            600.0,
+            300.0,
         ),
         (
             "下階2節点柱",

@@ -235,7 +235,7 @@ pub fn base_elevation(model: &Model) -> f64 {
 /// 地下階（`StoryLevelKind::Basement`）が定義されているモデルでは、
 /// 各地下階の「床レベル + 地盤面からの深さ depth_mm」から GL を復元する
 /// （標準地震力入口は各階の共通 GL を検証する。純数値取得は最大値）。
-/// 地下階がなければ [`base_elevation`]（最下構造節点レベル）を GL とみなす。
+/// 地下階がなければ指定標高を使い、未指定時は最下構造節点レベルを使う。
 pub fn ground_elevation(model: &Model) -> f64 {
     ground_elevation_for_layers(model, &model.layers())
 }
@@ -251,16 +251,35 @@ fn ground_elevation_for_layers(model: &Model, layers: &[Layer]) -> f64 {
     if gl.is_finite() {
         gl
     } else {
-        base_elevation(model)
+        model
+            .load_cfg
+            .as_ref()
+            .and_then(|c| c.ground_elevation_mm)
+            .unwrap_or_else(|| base_elevation(model))
     }
 }
 
 /// 各地下床の標高と地盤面からの深さ `[mm]` が、共通 GL を示すことを検証する。
 pub fn validate_basement_ground(model: &Model) -> Result<(), SolveError> {
-    validate_basement_layers(&model.layers())
+    validate_basement_layers(model, &model.layers())
 }
 
-fn validate_basement_layers(layers: &[Layer]) -> Result<(), SolveError> {
+fn validate_basement_layers(model: &Model, layers: &[Layer]) -> Result<(), SolveError> {
+    if let Some(gl) = model.load_cfg.as_ref().and_then(|c| c.ground_elevation_mm) {
+        if layers
+            .iter()
+            .any(|l| matches!(l.level_kind, StoryLevelKind::Basement { .. }))
+        {
+            return Err(SolveError::InvalidInput(
+                "地下階がある場合は地盤面 GL の指定を解除し、地下深さを使用してください。".into(),
+            ));
+        }
+        if !gl.is_finite() || layers.first().is_none_or(|l| gl >= l.top_elevation) {
+            return Err(SolveError::InvalidInput(
+                "地盤面 GL は最下層の上端床より低い有限の標高 [mm] が必要です。".into(),
+            ));
+        }
+    }
     let mut basement_gl_min = f64::INFINITY;
     let mut basement_gl_max = f64::NEG_INFINITY;
     for l in layers {
@@ -327,11 +346,22 @@ pub fn steel_height_ratio(model: &Model) -> f64 {
         return 0.0;
     }
     let top = gl + total_h;
+    let explicit_gl = model
+        .load_cfg
+        .as_ref()
+        .is_some_and(|cfg| cfg.ground_elevation_mm.is_some());
     let steel_h: f64 = layers
         .iter()
         .filter(|l| matches!(l.level_kind, StoryLevelKind::Normal))
         .filter(|l| matches!(l.structure, StoryStructure::S))
-        .map(|l| (l.top_elevation.min(top) - l.bottom_elevation.max(gl)).max(0.0))
+        .map(|l| {
+            let bottom = if explicit_gl && l.index == 0 {
+                gl
+            } else {
+                l.bottom_elevation.max(gl)
+            };
+            (l.top_elevation.min(top) - bottom).max(0.0)
+        })
         .sum();
     (steel_h / total_h).clamp(0.0, 1.0)
 }
@@ -619,7 +649,7 @@ pub fn seismic_distribution_and_layers(
     }
 
     let mut previous_rank = 0;
-    validate_basement_layers(&layers)?;
+    validate_basement_layers(model, &layers)?;
     for l in &layers {
         let weight = l.weight.ok_or_else(|| {
             SolveError::InvalidInput(format!("{} の地震用重量が未設定です。", l.name))

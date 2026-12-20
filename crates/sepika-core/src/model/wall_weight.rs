@@ -504,8 +504,45 @@ impl WallWeight {
         Ok(strips)
     }
 
+    /// FL 間中央で分割する。上下端は最外の FL と SL の双方を含める。
+    pub fn floor_bands(&self, stories: &[Story]) -> Result<Vec<WallStoryWeight>, String> {
+        let levels = stories
+            .iter()
+            .map(|s| {
+                s.fl_mm()
+                    .ok_or_else(|| format!("階 {} の FL が未設定です", s.name))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let low = stories
+            .first()
+            .and_then(Story::sl_mm)
+            .ok_or("最下階 SL が未設定です")?;
+        let high = stories
+            .last()
+            .and_then(Story::sl_mm)
+            .ok_or("最上階 SL が未設定です")?;
+        self.bands_between(
+            &levels,
+            low.min(levels[0]),
+            high.max(levels[levels.len() - 1]),
+        )
+    }
+
     /// 昇順の階高さ [mm] から各階の重量を下階順に返す。実領域を覆わない場合はエラー。
     pub fn story_bands(&self, levels: &[f64]) -> Result<Vec<WallStoryWeight>, String> {
+        self.bands_between(
+            levels,
+            levels.first().copied().unwrap_or_default(),
+            levels.last().copied().unwrap_or_default(),
+        )
+    }
+
+    fn bands_between(
+        &self,
+        levels: &[f64],
+        lower_mm: f64,
+        upper_mm: f64,
+    ) -> Result<Vec<WallStoryWeight>, String> {
         const EDGE_TOL_MM: f64 = 1e-6;
         if levels.len() < 2
             || levels.iter().any(|z| !z.is_finite())
@@ -513,18 +550,18 @@ impl WallWeight {
         {
             return Err(format!("壁版 {}: 階帯境界が不正です", self.plate.0));
         }
-        if self.z_range_mm[0] < levels[0] - EDGE_TOL_MM
-            || self.z_range_mm[1] > levels[levels.len() - 1] + EDGE_TOL_MM
+        if self.z_range_mm[0] < lower_mm - EDGE_TOL_MM
+            || self.z_range_mm[1] > upper_mm + EDGE_TOL_MM
         {
             return Err(format!(
                 "壁版 {}: 実領域を覆う上下端の階帯が未定義です",
                 self.plate.0
             ));
         }
-        let mut lo = levels[0];
+        let mut lo = lower_mm;
         let mut bands = Vec::with_capacity(levels.len());
         for (i, &z) in levels.iter().enumerate() {
-            let hi = levels.get(i + 1).map_or(z, |next| (z + next) / 2.0);
+            let hi = levels.get(i + 1).map_or(upper_mm, |next| (z + next) / 2.0);
             bands.push(self.story_band(lo, hi)?);
             lo = hi;
         }
@@ -698,14 +735,9 @@ impl Model {
         if !errors.is_empty() {
             return Err(errors.join("; "));
         }
-        let levels: Vec<_> = self
-            .stories
-            .iter()
-            .map(|s| s.sl_mm().expect("階情報は検査済み"))
-            .collect();
         for p in &self.wall_plates {
             let weight = self.wall_weight(p)?;
-            for (story, expected) in self.stories.iter().zip(weight.story_bands(&levels)?) {
+            for (story, expected) in self.stories.iter().zip(weight.floor_bands(&self.stories)?) {
                 let rows: Vec<_> = story
                     .wall_weights
                     .iter()

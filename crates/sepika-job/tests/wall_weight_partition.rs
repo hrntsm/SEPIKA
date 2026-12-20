@@ -1636,3 +1636,11 @@ fn wall_generation_outputs_are_excluded_from_input_key_and_tampering_is_refreshe
     apply_generated_weights(&mut model, generated, method);
     assert_eq!(model.seismic_weight_generation, record);
 }
+
+#[test]
+fn 壁の地震用重量は構造節点を動かさず床レベル間の中央で分ける() {
+    let mut model = fixture(6000.);
+    model.stories[1].elevation = Some(3400.);
+    model.stories[1].sl_offset_mm = Some(-400.);
+    bands(&model, &[0., 32640., 24960., 0.]);
+}

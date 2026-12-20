@@ -22,7 +22,7 @@ const DIR_DOWN: [f64; 3] = [0.0, 0.0, -1.0];
 ///
 /// - **柱（2 節点の鉛直 Beam）**: 上端節点へ `total/2`、下端節点へ
 ///   `total/2 + extra_bottom` の節点荷重（下端は z 座標が低い側）。`extra_bottom` は
-///   下階柱なしの RCで梁最大せい相当を下端のみへ加える追加自重 `[N]`。
+///   下階柱なしの RC で基礎梁下面までを下端のみへ加える追加自重 `[N]`。
 /// - **梁・ブレース（非柱の線材）**: 総重量（自重算定長・スラブ厚控除・仕上げ・
 ///   付加線重量を反映済み）を節点間全長で均した等分布荷重
 ///   `w = total/len [N/mm]`（dir = −Z）として与える。梁は自重による曲げ
@@ -678,13 +678,13 @@ mod tests {
     }
 
     #[test]
-    fn test_rc_base_column_extra_bottom_uses_max_beam_depth() {
+    fn rc柱の最下端から一番低い基礎梁下面までを加算する() {
         let model = base_column_with_base_beams(true, &[600.0, 800.0]);
         let (nodal, member) = self_weight_case_content(&model, &LoadCfg::default()).unwrap();
         assert!(member.is_empty(), "梁は area=0 なので部材荷重は出ない");
         let per_mm = 2.4e-9 * 90000.0 * GRAVITY_MM_S2;
         let w_col = per_mm * 3000.0;
-        let wextra = per_mm * 800.0;
+        let wextra = per_mm * 400.0;
         assert!(
             (node_force(&nodal, 1) - w_col / 2.0).abs() < 1e-9 * w_col,
             "上端へ追加を配分しない: {}",
@@ -697,7 +697,7 @@ mod tests {
             w_col / 2.0 + wextra
         );
         let total = node_force(&nodal, 0) + node_force(&nodal, 1);
-        let expected = per_mm * (3000.0 + 800.0);
+        let expected = per_mm * (3000.0 + 400.0);
         assert!(
             (total - expected).abs() < 1e-9 * expected,
             "total={total} expected={expected}"
@@ -714,6 +714,25 @@ mod tests {
             "地震用重量 基部階={}",
             gen.stories[0].seismic_weight.unwrap()
         );
+    }
+
+    #[test]
+    fn 柱設計重量は床間高さと基礎梁下面を使い実材軸を動かさない() {
+        for rc in [true, false] {
+            let mut model = base_column_with_base_beams(rc, &[600., 800.]);
+            for (s, dz) in model.stories.iter_mut().zip([500., 300.]) {
+                s.elevation = Some(s.elevation.unwrap() + dz);
+                s.sl_offset_mm = Some(-dz);
+            }
+            model.elements[1].end_offsets_mm = [[0., 0., -200.]; 2];
+            model.elements[0].nodes.reverse();
+            let gamma = model.materials[0].design_unit_weight_n_per_mm3() * 90000.;
+            let (nodal, _) = self_weight_case_content(&model, &LoadCfg::default()).unwrap();
+            assert!((node_force(&nodal, 1) / gamma - 1400.).abs() < 1e-6);
+            let bottom = if rc { 2400. } else { 1400. };
+            assert!((node_force(&nodal, 0) / gamma - bottom).abs() < 1e-6);
+            assert_eq!(model.member_length(&model.elements[0]), 3000.);
+        }
     }
 
     #[test]

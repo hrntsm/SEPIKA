@@ -1384,11 +1384,21 @@ impl Default for PostDesignInput {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecondaryLineWeight {
+    /// 階高全体の壁なら長期は小梁へ全量、地震用重量と物理質量は上下階へ等分する。
+    #[serde(default)]
+    pub full_height_wall: bool,
     pub member: SecondaryMemberId,
     pub name: String,
     pub start_mm: f64,
     pub end_mm: Option<f64>,
     pub weight_n_per_mm: f64,
+}
+impl super::Model {
+    /// 階帯に独立して計上する壁を取り除き、支持反力由来の重量との重複を防ぐ。
+    pub fn clear_story_weight_walls(&mut self) {
+        self.wall_plates.clear();
+        self.secondary_line_weights.retain(|w| !w.full_height_wall);
+    }
 }
 impl SecondaryLineWeight {
     pub fn distributed(&self, span_mm: f64) -> Result<super::MemberLoadKind, String> {

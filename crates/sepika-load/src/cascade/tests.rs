@@ -1632,6 +1632,7 @@ fn 小梁上の部分線重量を指定区間の重心に応じて両端に渡�
     model
         .secondary_line_weights
         .push(sepika_core::model::SecondaryLineWeight {
+            full_height_wall: false,
             member: id,
             name: "壁".into(),
             start_mm: 1000.,
@@ -1643,4 +1644,62 @@ fn 小梁上の部分線重量を指定区間の重心に応じて両端に渡�
     assert!((after[1] - before[1] - 1500.).abs() < 1e-8);
     model.secondary_line_weights[0].end_mm = Some(4001.);
     assert!(solve(&model, |_| 0., true).is_err());
+}
+
+#[test]
+fn 階高全体の壁は長期反力を変えず部分線重量と質量を上下階に等分する() {
+    use crate::story_gen::generate_stories;
+    use sepika_core::ids::StoryId;
+    use sepika_core::model::{SecondaryLineWeight, Story};
+    let mut m = face_model(4000., [400.; 2]);
+    m.nodes.push(node(4, 0., 1500., 3000.));
+    m.stories = vec![
+        Story::new(StoryId(0), "1F".into(), Some(0.), Some(0.)),
+        Story::new(StoryId(1), "2F".into(), Some(3000.), Some(0.)),
+    ];
+    let before = generate_stories(&m, None).unwrap();
+    let id = SecondaryMemberId(10);
+    m.secondary_line_weights.push(SecondaryLineWeight {
+        full_height_wall: false,
+        member: id,
+        name: "雑壁".into(),
+        start_mm: 1000.,
+        end_mm: Some(2000.),
+        weight_n_per_mm: 4.,
+    });
+    let reactions = solve(&m, |_| 0., true).unwrap().members[&id].reactions;
+    let ordinary = generate_stories(&m, None).unwrap();
+    assert!(
+        (ordinary.stories[0].seismic_weight.unwrap()
+            - before.stories[0].seismic_weight.unwrap()
+            - 4000.)
+            .abs()
+            < 1e-6
+    );
+    m.secondary_line_weights[0].full_height_wall = true;
+    assert_eq!(
+        reactions,
+        solve(&m, |_| 0., true).unwrap().members[&id].reactions
+    );
+    let result = generate_stories(&m, None).unwrap();
+    for (after, base) in result.stories.iter().zip(&before.stories) {
+        assert!(
+            (after.seismic_weight.unwrap() - base.seismic_weight.unwrap() - 2000.).abs() < 1e-6
+        );
+        assert!(
+            (after.dynamic_mass.as_ref().unwrap().mass_equiv_weight_n
+                - base.dynamic_mass.as_ref().unwrap().mass_equiv_weight_n
+                - 2000.)
+                .abs()
+                < 1e-6
+        );
+    }
+    let upper = result.stories[1].dynamic_mass.as_ref().unwrap();
+    assert_eq!(upper.center_xy_mm, [0., 1500.]);
+    assert!((upper.inertia_t_mm2 - 16995.270216).abs() < 0.01);
+    m.nodes[4].coord[2] = 0.;
+    for n in &mut m.nodes[..4] {
+        n.coord[2] = 3000.;
+    }
+    assert!(generate_stories(&m, None).unwrap_err().contains("直上階"));
 }
