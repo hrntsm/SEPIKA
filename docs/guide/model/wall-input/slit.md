@@ -22,6 +22,12 @@
 反映できない指定がある場合は、実際の接続条件を確認し、不要な指定を外すか、境界が 4 節点で各頂点にモデル節点があり、指定した柱際・梁際を対応付けられる壁版に修正してください。
 指定を外すとその辺は接続している扱いになるため、実際に縁が切れている辺の指定を、計算を進めるためだけに外さないでください。修正後は準備計算をやり直し、診断と自重DL生成の結果を確認します。
 
+### 接続する部材の剛性
+
+準備計算の「完全スリット付き雑壁の面内剛性」で評価方法を選びます。左右の柱際を切った腰壁・垂れ壁は、既定では[JSCA式の適用範囲](../../../theory/elements/beam/infill-wall.md)を確認します。範囲外の場合と、上下の梁際と片方の柱際を切った袖壁では、部材表で該当する部材を選び「完全スリット付き雑壁の剛性倍率」を開いて、面内の変位方向に対する EI と GA の倍率を指定します。袖壁の自重は接続柱へ任意辺負担率を100%指定してください。
+
+「重量のみ」を選ぶと入力済みの倍率も無効になります。準備計算後、部材剛性の表の方向別 I・As と両端の剛域長を確認してください。
+
 <div class="impl-ref">
 
 **実装参照**：柱際の節点との対応は `sepika_core::model::WallPlate::column_face_nodes`（`crates/sepika-core/src/model/wall_plate.rs`）、節点番号表示は `sepika_gui::tables::wall_plates::wall_plates_table`（`crates/sepika-gui/src/tables/wall_plates.rs`）、無効なスリット指定の診断は `sepika_solver::statics::analysis::precheck::model_issues`（`crates/sepika-solver/src/statics/analysis/precheck.rs`）、自重DLの支持比の検証は `sepika_load::wall_plate_load::dl_ratios`（`crates/sepika-load/src/wall_plate_load.rs`）を参照してください。
