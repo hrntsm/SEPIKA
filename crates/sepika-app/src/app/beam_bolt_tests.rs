@@ -175,13 +175,33 @@ fn unset_connection_stops_preparation_and_direct_design_until_corrected() {
 }
 
 #[test]
+fn saved_bolt_without_surface_override_uses_grade() {
+    for old_confirmation in [false, true] {
+        let bytes = rmp_serde::to_vec_named(&serde_json::json!({
+            "bolt": "F8TGalvanized",
+            "diameter_mm": 20,
+            "friction_surfaces": 2,
+            "count": 3,
+            "surface_treatment_confirmed": old_confirmation,
+            "concentric_shear_only_confirmed": false,
+        }))
+        .unwrap();
+        let restored: SecondaryBeamBoltConnection = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!(restored, connection(3));
+    }
+}
+
+#[test]
 fn bolt_conditions_and_results_roundtrip_and_edit_invalidates() {
     let mut app = super::result_contract_tests::direct_secondary_beam_app();
     let symbol = app.core.model.sections[0].name.clone();
-    app.core
-        .model
-        .secondary_beam_bolts
-        .insert(symbol.clone(), connection(3));
+    app.core.model.secondary_beam_bolts.insert(
+        symbol.clone(),
+        SecondaryBeamBoltConnection {
+            nonstandard_friction_surface: true,
+            ..connection(3)
+        },
+    );
     app.run_design_check();
     assert!(
         app.core.scoped.last_error.is_none(),

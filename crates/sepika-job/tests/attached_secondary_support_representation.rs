@@ -245,7 +245,7 @@ fn assert_supply_distribution(model: &Model) {
     assert_eq!(split.len(), 1);
     let entry = &split[&SecondaryMemberId(0)];
     assert_eq!(entry.rep_slab_id, Some(SlabId(0)));
-    assert_eq!(entry.expected_slab_ids, HashSet::from([SlabId(0)]));
+
     assert_eq!(entry.contributed_slab_ids, HashSet::from([SlabId(0)]));
     assert_eq!(entry.member_loads.len(), 1);
     assert_eq!(
@@ -391,7 +391,7 @@ fn 百mm版の実準備dlは供給分配とは別に総百五十七nと端反力
 }
 
 #[test]
-fn 両側床版なしのsupported小梁は分配なし理由を保持する() {
+fn 両側版なしの小梁は直接分配ゼロで検定対象とする() {
     let mut model = parallel_beam_model();
     model.slabs.clear();
     for region in &mut model.floor_assignment_regions.regions {
@@ -402,14 +402,11 @@ fn 両側床版なしのsupported小梁は分配なし理由を保持する() {
     prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
     model.validate().unwrap();
     let (split, leftover) = floor::secondary_beam_distribution_split(&model, |_| 0.005).unwrap();
-    assert!(split.is_empty());
+    assert_eq!(split.len(), 1);
+    assert!(split.values().all(|e| e.member_loads.is_empty()));
     assert!(leftover.is_empty());
     assert_eq!(
         floor::secondary_beam_distribution_gaps(&model).unwrap(),
-        floor::SecondaryBeamDistributionGaps {
-            missing_expected_slabs: 0,
-            short_cover: 0,
-            no_distribution: 1
-        }
+        floor::SecondaryBeamDistributionGaps { no_distribution: 0 }
     );
 }

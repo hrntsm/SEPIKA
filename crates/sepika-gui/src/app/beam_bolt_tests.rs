@@ -91,10 +91,8 @@ fn production_bolt_input_and_recheck_pointer_events_show_each_end_and_unchecked_
     let out = draw(&ctx, &mut app, true, vec![]);
     click(&ctx, &mut app, true, pos(&out, "2面摩擦"));
     let out = draw(&ctx, &mut app, true, vec![]);
-    click(&ctx, &mut app, true, pos(&out, "上記の摩擦面処理"));
-    let out = draw(&ctx, &mut app, true, vec![]);
-    click(&ctx, &mut app, true, pos(&out, "外力によるボルト引張なし"));
-    let out = draw(&ctx, &mut app, true, vec![]);
+    pos(&out, "溶融亜鉛めっき接合（すべり係数0.4以上）");
+    pos(&out, "偏心付加力は非考慮");
     let p = pos(&out, "0");
     draw(
         &ctx,
@@ -128,7 +126,7 @@ fn production_bolt_input_and_recheck_pointer_events_show_each_end_and_unchecked_
     assert_eq!(i.bolt, HighStrengthBolt::F8TGalvanized);
     assert_eq!(i.friction_surfaces, 2);
     assert!(i.count > 0, "{i:?}");
-    assert!(i.surface_treatment_confirmed && i.concentric_shear_only_confirmed);
+    assert!(!i.nonstandard_friction_surface);
     assert!(app.current_design_results().is_none());
     draw(&ctx, &mut app, false, vec![]);
     let out = draw(&ctx, &mut app, false, vec![]);
@@ -143,6 +141,7 @@ fn production_bolt_input_and_recheck_pointer_events_show_each_end_and_unchecked_
         "始端 Q=",
         "終端 Q=",
         "F8T（溶融亜鉛めっき） M20・2面摩擦",
+        "溶融亜鉛めっき接合（すべり係数0.4以上）",
         "曲げ比",
         "小梁本体のウェブせん断",
         "せん断伝達OK",
@@ -154,5 +153,18 @@ fn production_bolt_input_and_recheck_pointer_events_show_each_end_and_unchecked_
     click(&ctx, &mut app, true, pos(&out, "F8T（溶融亜鉛めっき）"));
     let out = draw(&ctx, &mut app, true, vec![]);
     click(&ctx, &mut app, true, pos(&out, "F10T"));
-    assert!(!app.session.core.model.secondary_beam_bolts[&symbol].surface_treatment_confirmed);
+    let out = draw(&ctx, &mut app, true, vec![]);
+    pos(&out, "一般の摩擦接合（すべり係数0.45以上）");
+    click(&ctx, &mut app, true, pos(&out, "標準外の摩擦面を使用"));
+    assert!(app.session.core.model.secondary_beam_bolts[&symbol].nonstandard_friction_surface);
+    let out = draw(&ctx, &mut app, true, vec![]);
+    click(&ctx, &mut app, true, pos(&out, "F10T"));
+    let out = draw(&ctx, &mut app, true, vec![]);
+    click(&ctx, &mut app, true, pos(&out, "F8T（溶融亜鉛めっき）"));
+    let i = &app.session.core.model.secondary_beam_bolts[&symbol];
+    assert_eq!(i.bolt, HighStrengthBolt::F8TGalvanized);
+    assert!(i.nonstandard_friction_surface);
+    app.run_design_check();
+    let out = draw(&ctx, &mut app, false, vec![]);
+    pos(&out, "標準外の摩擦面です");
 }

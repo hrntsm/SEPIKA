@@ -2,7 +2,10 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
-| [0239](../0239-required-steel-joist-bolts.md) | 鋼小梁支持端の高力ボルトは断面符号別に共有し、本数を明示する | — |
+| [0285](../0285-secondary-bolt-in-plane.md) | 鋼小梁は鉛直反力、間柱は軸力と強軸せん断の合力で高力ボルト群を検定 | — |
+| [0284](../0284-joist-bolt-standard-surface.md) | 鋼小梁の摩擦面はボルト種類別に標準施工を仮定し、標準外は別途照査 | [0285](../0285-secondary-bolt-in-plane.md) |
+| [0282](../0282-steel-frame-checks.md) | 通常鋼柱の自動座屈長さと角形鋼管のせん断・鋼梁の横座屈・丸め残差 | — |
+| [0239](../0239-required-steel-joist-bolts.md) | 鋼小梁支持端の高力ボルトは断面符号別に共有し、本数を明示する | [0284](../0284-joist-bolt-standard-surface.md) |
 | [0230](../0230-steel-joist-web-shear.md) | 鋼小梁の長期ウェブせん断を総合判定に含める（両端と中央の3断面） | — |
 | [0229](../0229-steel-panel-face-forces.md) | S仕口パネルの短期検定はパネル要素をモデル化しない場合にフェース応力を使う | — |
 | [0228](../0228-steel-concentrated-spring-plastic-moment.md) | 鋼材端集中ばねの全塑性モーメントと軸力・曲げの連成。せん断・横座屈・幅厚比 | — |
@@ -11,11 +14,11 @@
 | [0224](../0224-steel-design-strength-list.md) | 鋼材の設計用基準強度は対応リストから決める | — |
 | [0223](../0223-steel-route2-brace-stress-transfer.md) | S造ルート2の割増し応力は付録①を標準とし、柱軸力の下階伝達を照査する | — |
 | [0211](../0211-derive-girder-bracing-positions-from-secondary-beams.md) | 鋼大梁の横補剛の候補位置を小梁の取付きから求める | — |
-| [0210](../0210-steel-beam-code-lateral-buckling-factor.md) | 鋼梁の横座屈修正係数は補剛区間ごとに規準式で算定する | — |
+| [0210](../0210-steel-beam-code-lateral-buckling-factor.md) | 鋼梁の横座屈修正係数は補剛区間ごとに規準式で算定する | [0282](../0282-steel-frame-checks.md) |
 | [0196](../0196-steel-column-lateral-buckling-default-c.md) | H形鋼柱の横座屈修正係数が求まらない場合は C=1.0 で算定する | — |
 | [0148](../0148-steel-calculation-sources.md) | S造の算定根拠と座屈長さの既定値・RC増分解析のせん断到達点。SRC・CFT 固有の範囲を除く | [0183](../0183-remove-src-cft.md) |
 | [0115](../0115-h-column-weak-axis-combined-stress.md) | H形鋼柱の弱軸せん断と軸曲げの同一点評価を適用制限する | — |
-| [0114](../0114-steel-buckling-length-defaults.md) | 通常S部材に軸別の座屈長さ既定値を用いる。時刻歴の断面検定を除く | [0180](../0180-remove-time-history-section-checks.md) |
+| [0114](../0114-steel-buckling-length-defaults.md) | S部材の直接指定優先と梁・ブレースの既定値。時刻歴の断面検定を除く | [0180](../0180-remove-time-history-section-checks.md)、[0282](../0282-steel-frame-checks.md) |
 | [0112](../0112-flat-bar-shear-unresolved.md) | 平鋼の柱・大梁のせん断に検定不能を適用する | — |
 | [0102](../0102-secondary-beam-invalid-input.md) | 小梁の必要入力が不正な場合は検定全体をエラーにする | — |
 | [0097](../0097-secondary-steel-post-check.md) | 間柱検定と鉛直荷重伝達の分離。フィレット半径と検定位置は後続へ | [0186](../0186-unify-symmetric-h-section-shapes.md)、[0182](../0182-normal-design-check-sections.md) |

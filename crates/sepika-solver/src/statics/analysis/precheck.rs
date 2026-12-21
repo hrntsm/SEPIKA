@@ -540,24 +540,11 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
                 Default::default()
             }
         };
-        if gaps.missing_expected_slabs != 0 {
+        if gaps.no_distribution != 0 {
+            let n = gaps.no_distribution;
             issues.push(
                 ModelIssue::model(format!(
-                    "内法の二次部材小梁で、期待する床板の分配が載っていないものが\
-                     {} 本あります。片側の床板が欠けると需要を過小評価するため、\
-                     断面検定しません。",
-                    gaps.missing_expected_slabs
-                ))
-                .warn(),
-            );
-        }
-        if gaps.short_cover != 0 || gaps.no_distribution != 0 {
-            let n = gaps.short_cover + gaps.no_distribution;
-            issues.push(
-                ModelIssue::model(format!(
-                    "床板分配から荷重が得られない、または載荷区間がスパンの半分未満の\
-                     二次部材小梁が {n} 本あります。段差床・傾斜小梁・床板境界外では\
-                     断面検定しません。"
+                    "床の支持境界または割当が未確定のため、二次部材小梁 {n} 本は断面検定しません。"
                 ))
                 .warn(),
             );

@@ -484,6 +484,16 @@ impl App {
                     self.apply_model_edit(Box::new(sepika_app::edit::SetRcColumnShearMethod(method)));
                 }
                 ui.add_space(6.0);
+                use sepika_app::model::BoxShearArea;
+                let current = self.session.state().model.stress_cfg.box_shear_area;
+                let mut method=current;
+                ui.label("角形鋼管の許容せん断用断面");
+                ui.radio_value(&mut method, BoxShearArea::Straight,"隅角を除く直線部2面");
+                ui.radio_value(&mut method, BoxShearArea::Clear,"内法2面（隅角を含む場合に検定比が低下）");
+                if method!=current{
+                    self.apply_model_edit(Box::new(sepika_app::edit::SetBoxShearArea(method)));
+                }
+                ui.add_space(6.0);
                 let current = self.session.state().model.stress_cfg.wall_shear_area_method;
                 let mut method = current;
                 ui.label("耐震壁の面内有効せん断断面積");

@@ -103,7 +103,7 @@ fn steel_design_attr_without_a_member_is_rejected_before_addition_and_check() {
         assert!(!inverse.is_noop(), "{:?}", inverse.rejection());
     }
     assert!(app.load_model(model));
-    assert_steel_column_lengths(&mut app, &[(ElemId(0), "強軸 3600 ／ 弱軸 3600")]);
+    assert_steel_column_lengths(&mut app, &[(ElemId(0), "強軸 6983.63")]);
 }
 
 include!("../../tests/support/steel_column_k_fixtures.rs");

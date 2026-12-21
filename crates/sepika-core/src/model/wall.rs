@@ -221,19 +221,6 @@ impl SteelDesignAttr {
     }
 }
 
-/// 柱の座屈長さ `[mm]` を強軸、弱軸の順で返す。未指定軸には節点間距離の1.2倍を用いる。
-pub fn column_buckling_lengths_mm(
-    node_span_mm: f64,
-    strong_mm: Option<f64>,
-    weak_mm: Option<f64>,
-) -> (f64, f64) {
-    let default_mm = 1.2 * node_span_mm;
-    (
-        strong_mm.unwrap_or(default_mm),
-        weak_mm.unwrap_or(default_mm),
-    )
-}
-
 /// 制振ダンパーの種別（各制振部材の力学モデル）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum DamperKind {

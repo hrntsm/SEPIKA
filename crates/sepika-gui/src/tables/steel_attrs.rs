@@ -145,7 +145,7 @@ fn opt_count_desc(v: Option<u32>) -> String {
 }
 
 const STEEL_BUCKLING_GUIDANCE: &str =
-    "S部材の座屈長さは軸ごとに直接入力を優先します。空欄は節点間距離の柱1.2倍、梁・ブレース1.0倍です。";
+    "S部材の座屈長さは軸ごとに直接入力を優先します。空欄は柱では支持条件・接続架構から自動算定（算定不能時は直接指定）、梁・ブレースでは節点間距離です。";
 
 pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
     ui.label("鋼大梁の横補剛位置は、小梁一覧で採用した取付きと大梁の実材軸端から決まります。");

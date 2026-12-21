@@ -232,7 +232,7 @@ fn steel_beam_middle_brace_preserves_distinct_checks_at_the_same_position_after_
 }
 
 #[test]
-fn steel_beam_span_without_confirmed_end_support_is_not_shown_as_passing() {
+fn restrained_cantilever_reports_twice_its_length() {
     let mut model = input::cantilever(6_000.0, 0.0, None);
     model.nodes[1].restraint = sepika_core::dof::Dof6Mask::FREE;
     let mut app = App::default();
@@ -250,18 +250,7 @@ fn steel_beam_span_without_confirmed_end_support_is_not_shown_as_passing() {
         .find(|member| member.elem == input::BEAM)
         .unwrap()
         .positions;
-    assert!(
-        rows.iter().any(
-            |row| matches!(&row.outcome, CheckOutcome::Skipped { reason }
-        if reason.contains("j端に柱・梁との接合または横移動・ねじれの拘束を確認できません"))
-        ),
-        "{rows:?}"
-    );
-    assert!(
-        rows.iter()
-            .all(|row| row.xi != 0.5 || matches!(row.outcome, CheckOutcome::Skipped { .. })),
-        "{rows:?}"
-    );
+    assert!(rows.iter().all(|row|matches!(&row.outcome,CheckOutcome::Checked(result) if result.detail.contains("片持ち梁") && result.detail.contains("2倍"))),"{rows:?}");
 }
 
 #[test]

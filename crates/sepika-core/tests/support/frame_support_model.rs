@@ -124,7 +124,14 @@ pub fn assert_geometry(model: &Model, wall: bool) {
         assert_eq!(model.floor_regions.len(), 1);
         (
             scan.boundaries[0].area(model),
-            scan.boundaries[0].edges.clone(),
+            scan.boundaries[0]
+                .edges
+                .iter()
+                .map(|id| match id {
+                    sepika_core::model::SupportMemberId::Primary(id) => *id,
+                    _ => panic!("主架構のみの矩形"),
+                })
+                .collect::<Vec<_>>(),
         )
     };
     assert_eq!(area, if wall { 12_000_000. } else { 16_000_000. });

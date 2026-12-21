@@ -35,7 +35,7 @@ pub enum ReleaseConnectionError {
 impl ReleaseConnection {
     /// 法線は局所y/z成分を正規化して用いる。内部回転は端ごとにx・法線・接線の順。
     /// `k_theta` は `[Nmm/rad]`。0はピンと同値、負値・非有限値は拒否する。
-    /// `has_torsion=false` はx内部回転を作らず、ねじり追加解放指定は元Fixed時だけ作用する。
+    /// `has_torsion=false` はx内部回転を作らず、ねじり追加解放指定は半剛端のねじりばねにも優先する。
     pub fn new(
         normal_yz: [f64; 2],
         end_cond: [EndCondition; 2],
@@ -76,29 +76,19 @@ impl ReleaseConnection {
             spring_diag: Vec::new(),
         };
         for (end, condition) in end_cond.into_iter().enumerate() {
-            let original_spring = match condition {
-                EndCondition::Fixed => None,
-                EndCondition::Pinned => Some(0.0),
-                EndCondition::SemiRigid { k_theta } => {
-                    if !k_theta.is_finite() || k_theta < 0.0 {
-                        return Err(ReleaseConnectionError::InvalidSpring);
-                    }
-                    Some(k_theta)
-                }
-            };
+            if crate::frame::rotation_spring(condition, false)
+                .is_some_and(|k| !k.is_finite() || k < 0.)
+            {
+                return Err(ReleaseConnectionError::InvalidSpring);
+            }
             for (axis, direction) in directions.iter().enumerate() {
                 if axis == 0 && !has_torsion {
                     continue;
                 }
-                let spring = if (axis == 1 && wall_normal_yz.is_some())
-                    || (axis == 0
-                        && torsion_release[end]
-                        && matches!(condition, EndCondition::Fixed))
-                {
-                    Some(0.0)
-                } else {
-                    original_spring
-                };
+                let spring = crate::frame::rotation_spring(
+                    condition,
+                    (axis == 1 && wall_normal_yz.is_some()) || (axis == 0 && torsion_release[end]),
+                );
                 if let Some(spring) = spring {
                     let mut v = [0.0; 12];
                     v[end * 6 + 3..end * 6 + 6].copy_from_slice(direction);

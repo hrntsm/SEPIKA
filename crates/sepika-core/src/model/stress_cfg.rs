@@ -101,6 +101,14 @@ impl RcFrameStiffness {
     }
 }
 
+/// 角形鋼管の許容応力度検定で各方向に用いる二面の範囲。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum BoxShearArea {
+    #[default]
+    Straight,
+    Clear,
+}
+
 /// 建物共通の耐震壁の面内有効せん断断面積の算定方式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WallShearAreaMethod {
@@ -242,6 +250,8 @@ pub struct StressAnalysisCfg {
     /// 耐震壁の面内初期剛性に用いる断面。既定は側柱込みのひずみエネルギー法。
     #[serde(default)]
     pub wall_shear_area_method: WallShearAreaMethod,
+    #[serde(default)]
+    pub box_shear_area: BoxShearArea,
     /// 長期応力解析でブレース（`ElementKind::Brace`）に軸力を負担させない。
     pub no_long_axial_brace: bool,
     /// 長期応力解析で柱（鉛直な `ElementKind::Beam`）に軸力を負担させない。
@@ -277,6 +287,7 @@ impl Default for StressAnalysisCfg {
             rc_brittle: Default::default(),
             rc_wall_shear_method: RcWallShearMethod::default(),
             wall_shear_area_method: WallShearAreaMethod::default(),
+            box_shear_area: Default::default(),
             no_long_axial_brace: false,
             no_long_axial_column: false,
             rigid_zone_consider_walls: default_rigid_zone_consider_walls(),

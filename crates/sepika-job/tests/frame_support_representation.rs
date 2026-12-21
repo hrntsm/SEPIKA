@@ -213,6 +213,7 @@ fn 中間アンカーの両端支持二次材と二分割版は準備後も支�
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             kind,
             ends: SecondaryMemberEnds::Supported(anchors),
+            gravity_end_shares: wall.then_some([0.5, 0.5]),
             section: Some(section_id),
             ..Default::default()
         };

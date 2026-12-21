@@ -27,17 +27,17 @@ pub mod model {
     pub use sepika_core::model::{
         default_story_name, perimeter_slabs, section_key_taken, standard_seismic_case_axis,
         AdditionalWall, AnalysisKind, AreaLoad, AxisGroupKind, AxisSource, BeamSupport,
-        ColumnEndSupports, Constraint, DamperDef, DamperKind, DamperProps, DamperSpec,
-        DistributionMethod, ElementData, ElementKind, EndCondition, EndSupport, FireproofKind,
-        ForceRegime, FrameSectionUse, GirderTorsionMode, GravityCenter, HighStrengthBolt,
-        HysteresisModel, IrregularitySettings, KBraceWeightRule, LoadCase, LoadCaseKind, LoadCfg,
-        LoadPurpose, LocalAxis, LumpedSkeletonInterval, LumpedVibrationDim, LumpedVibrationDir,
-        MassMethod, Material, MaterialCategory, MemberLoad, MemberLoadExtent, MemberLoadKind,
-        MemberPosition, MiscWallBending, Model, MultiOpeningMode, NodalLoad, OneWayDir, OpeningBar,
-        OpeningReinforcement, PanelZoneMode, PerimeterMode, PerimeterSlab, PlateAssignment,
-        PostDesignInput, PostLateralLoad, PropertyBasis, RcBeamReference, RcBrittleMember,
-        RcBrittleSelection, RcColumnRankMethod, RcColumnShearMethod, RcCutoffLengths,
-        RcFrameShearArea, RcFrameStiffness, RcWallShearMethod, RcWingShearMethod,
+        BoxShearArea, ColumnEndSupports, Constraint, DamperDef, DamperKind, DamperProps,
+        DamperSpec, DistributionMethod, ElementData, ElementKind, EndCondition, EndSupport,
+        FireproofKind, ForceRegime, FrameSectionUse, GirderTorsionMode, GravityCenter,
+        HighStrengthBolt, HysteresisModel, IrregularitySettings, KBraceWeightRule, LoadCase,
+        LoadCaseKind, LoadCfg, LoadPurpose, LocalAxis, LumpedSkeletonInterval, LumpedVibrationDim,
+        LumpedVibrationDir, MassMethod, Material, MaterialCategory, MemberLoad, MemberLoadExtent,
+        MemberLoadKind, MemberPosition, MiscWallBending, Model, MultiOpeningMode, NodalLoad,
+        OneWayDir, OpeningBar, OpeningReinforcement, PanelZoneMode, PerimeterMode, PerimeterSlab,
+        PlateAssignment, PostDesignInput, PostLateralLoad, PropertyBasis, RcBeamReference,
+        RcBrittleMember, RcBrittleSelection, RcColumnRankMethod, RcColumnShearMethod,
+        RcCutoffLengths, RcFrameShearArea, RcFrameStiffness, RcWallShearMethod, RcWingShearMethod,
         SecondaryBeamBoltConnection, SecondaryLineWeight, SecondaryMember, SecondaryMemberAnchor,
         SecondaryMemberEnds, SecondaryMemberKind, SecondaryParent, Section, Slab, SlabAttachment,
         SlabPlate, SlabStraightBar, SlabTopReinforcement, SlabUsage, SlitStiffness,
@@ -79,6 +79,7 @@ pub mod units {
 pub mod design {
     pub use sepika_design_jp::design_load::LoadDuration;
     pub use sepika_design_jp::floor::BeamCheckTarget;
+    pub use sepika_design_jp::floor_bolt::BeamBoltResult;
     pub use sepika_design_jp::joint_wiring::{JointCheck, RC_JOINT_MIN_ALPHA};
     pub use sepika_design_jp::secondary::holding_capacity::{FrameType, MemberRank};
     pub use sepika_design_jp::secondary::rc_column_cutoff::RcColumnCutoffLayout;
@@ -113,7 +114,7 @@ pub mod edit {
         DuplicateSectionForMember, EditCommand, EditManualLoad, EditSectionShape, IdChange,
         LoadEditTarget, ManualLoadInput, MaterialField, MemberLoadDirection, MemberLoading,
         PlaceSecondaryMember, RemoveDamperDef, RemoveSteelDesignAttr, RenameAxis, SectionField,
-        SectionMaterialRole, SetColumnFinishAreaWeight, SetCombinationDisplayOnly,
+        SectionMaterialRole, SetBoxShearArea, SetColumnFinishAreaWeight, SetCombinationDisplayOnly,
         SetCombinationTerms, SetDamperProps, SetElementSection, SetFloorPlateRegionNoPlate,
         SetFloorRegionName, SetGirderTorsion, SetIrregularity, SetLoadCaseKind, SetLoadCaseName,
         SetLoadCfg, SetLumpedSkeletonIntervals, SetMaterialCategory, SetMaterialField,

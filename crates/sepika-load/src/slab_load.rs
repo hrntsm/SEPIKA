@@ -129,11 +129,6 @@ pub fn floor_load_receiving_members(model: &Model) -> Result<HashSet<ElemId>, St
     let transfer =
         crate::cascade::solve(model, |_| 1.0, false).map_err(|reason| reason.to_string())?;
     transfer.validate_resolved_reactions()?;
-    if !transfer.invalid_end_shares.is_empty() || !transfer.cyclic.is_empty() {
-        return Err(
-            "二次部材の端部負担率または支持関係から床板荷重の伝達先を確認できません".into(),
-        );
-    }
     let mut members = transfer
         .nodal_reaction_supports()
         .collect::<Result<HashSet<_>, _>>()?;
@@ -509,14 +504,9 @@ pub fn physical_self_weight_loads(
         intensity.insert(slab.id, w);
     }
     let transfer = crate::cascade::solve(model, |s| intensity[&s.id], false)?;
-    if !transfer.invalid_end_shares.is_empty()
-        || !transfer.unresolved.is_empty()
-        || !transfer.cyclic.is_empty()
-    {
-        return Err(crate::floor::FloorDistributionError::SelfWeight(
-            "二次部材の端部負担率または支持先が不正で、床板荷重を伝えられません".into(),
-        ));
-    }
+    transfer
+        .validate_resolved_reactions()
+        .map_err(crate::floor::FloorDistributionError::SelfWeight)?;
     Ok(transfer_loads(model, transfer, &beam_elem_map(model)))
 }
 

@@ -120,7 +120,7 @@ fn pin_zero_spring_finite_spring_and_end_conditions_keep_each_rotation_once() {
         true,
     )
     .unwrap();
-    assert_eq!(mixed.spring_diag(), [0.0, 0.0, 7.0, 0.0, 7.0]);
+    assert_eq!(mixed.spring_diag(), [0.0, 0.0, 0.0, 0.0, 7.0]);
     let no_torsion = ReleaseConnection::new(
         [0.0, 1.0],
         [
@@ -168,7 +168,7 @@ fn uncondensed_energy(
     let mut spring_energy = 0.0;
     for end in 0..2 {
         let offset = end * 6;
-        let free_x = torsion[end] && matches!(condition[end], EndCondition::Fixed);
+        let free_x = torsion[end];
         let (rx, rn, rt) = match condition[end] {
             EndCondition::Fixed => {
                 let rx = if free_x {
@@ -199,7 +199,7 @@ fn uncondensed_energy(
             ];
             let normal_slip = ny * delta[1] + nz * delta[2];
             let intermediate = [
-                state[offset + 3],
+                if free_x { rx } else { state[offset + 3] },
                 state[offset + 4] + ny * normal_slip,
                 state[offset + 5] + nz * normal_slip,
             ];

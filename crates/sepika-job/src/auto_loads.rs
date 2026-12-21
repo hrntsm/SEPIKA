@@ -285,9 +285,6 @@ fn compute_gravity_auto_load_cases_impl(model: &Model) -> Result<AutoLoadCompute
         sepika_load::cascade::SelfWeightBasis::MassEquiv,
     )
     .map_err(|e| crate::error::JobError::InvalidInput(e.to_string()))?;
-    transfer
-        .validate_resolved_reactions()
-        .map_err(crate::error::JobError::InvalidInput)?;
     if !model.wall_plates.is_empty() && !transfer.cyclic.is_empty() {
         return Err(crate::error::JobError::InvalidInput(format!(
             "壁版 {:?}: 二次支持の循環 {:?}",
@@ -295,6 +292,9 @@ fn compute_gravity_auto_load_cases_impl(model: &Model) -> Result<AutoLoadCompute
             transfer.cyclic
         )));
     }
+    transfer
+        .validate_resolved_reactions()
+        .map_err(crate::error::JobError::InvalidInput)?;
     let (sw_nodal, sw_member) =
         sepika_load::self_weight::self_weight_case_content(self_weight_model, &load_cfg)
             .map_err(crate::error::JobError::InvalidInput)?;

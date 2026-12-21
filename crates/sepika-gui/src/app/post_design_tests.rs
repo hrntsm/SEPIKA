@@ -17,6 +17,7 @@ fn production_post_input_and_design_button_pointer_events() {
         .load
         .clone();
     let ctx = egui::Context::default();
+    ctx.global_style_mut(|style| style.animation_time = 0.);
     fn draw(
         ctx: &egui::Context,
         app: &mut App,
@@ -85,6 +86,22 @@ fn production_post_input_and_design_button_pointer_events() {
     let out = draw(&ctx, &mut app, true, vec![]);
     click(&ctx, &mut app, true, pos(&out, "SM0 検定入力"));
     let out = draw(&ctx, &mut app, true, vec![]);
+    click(
+        &ctx,
+        &mut app,
+        true,
+        pos(&out, "間柱端部の高力ボルトを検定"),
+    );
+    assert_eq!(
+        app.session.core.model.post_design_inputs[0]
+            .web_bolts
+            .as_ref()
+            .unwrap()
+            .count,
+        0
+    );
+    let out = draw(&ctx, &mut app, true, vec![]);
+    pos(&out, "鉛直反力と強軸方向の横反力");
     click(&ctx, &mut app, true, pos(&out, "始端固定・終端自由"));
     assert_eq!(
         app.session.core.model.post_design_inputs[0].lateral_support,
@@ -106,7 +123,9 @@ fn production_post_input_and_design_button_pointer_events() {
     let out = draw(&ctx, &mut app, false, vec![]);
     assert!(out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.job.text.contains("自動転送しません"))));
 
+    pos(&out, "高力ボルトは片端1本以上");
     let model = &mut app.session.core.model;
+    model.post_design_inputs[0].web_bolts = None;
     let dead = model.post_design_inputs[0].lateral_loads[0].case;
     model.combinations[0].name = "係数を算定できない組合せ".into();
     model.combinations[0].terms = vec![(dead, f64::MAX); 2];

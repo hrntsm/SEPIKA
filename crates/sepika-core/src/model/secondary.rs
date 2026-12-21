@@ -1350,6 +1350,9 @@ impl PostLateralLoad {
 /// 間柱の独立検定条件。未指定の設計長さ・向き・限界は未検定。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PostDesignInput {
+    /// 両端共通の強軸方向の高力ボルト接合。未指定時は母材のみを検定。
+    #[serde(default)]
+    pub web_bolts: Option<super::SecondaryBoltConnection>,
     pub member: SecondaryMemberId,
     pub lateral_support: BeamSupport,
     /// 強軸曲げを生じる横力方向の全体X軸からの角度 `[度]`。
@@ -1370,6 +1373,7 @@ impl Default for PostDesignInput {
         Self {
             member: SecondaryMemberId(0),
             lateral_support: BeamSupport::Pinned,
+            web_bolts: None,
             strong_direction_deg: None,
             buckling_lengths_mm: None,
             lateral_buckling_length_mm: None,

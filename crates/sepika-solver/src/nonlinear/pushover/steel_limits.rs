@@ -3,9 +3,9 @@ use sepika_core::face_distance::girder_column_faces;
 use sepika_core::geom::vec3::dist;
 use sepika_core::ids::ElemId;
 use sepika_core::material_grade::resolve_incremental_steel_strength;
-use sepika_core::model::{
-    ElementData, EndCondition, FrameSectionUse, MemberPosition, Model, RigidZone,
-};
+#[cfg(test)]
+use sepika_core::model::EndCondition;
+use sepika_core::model::{ElementData, FrameSectionUse, MemberPosition, Model, RigidZone};
 use sepika_core::section_shape::SectionShape;
 use sepika_core::steel_beam_bracing::{bracing_positions, pushover_bracing_boundaries_mm};
 use sepika_element::behavior::LoadedFrameResponse;

@@ -156,7 +156,7 @@ fn design_secondary_beam_checks(
         Err(sepika_load::floor::FloorDistributionError::SelfWeight(reason)) => {
             return Err(format!("床板・小梁検定: {reason}"));
         }
-        Err(_) => return Ok(()),
+        Err(reason) => return Err(format!("床板・小梁検定: {reason}")),
     };
     support_errors.extend_from_slice(transfer.support_errors());
 

@@ -380,21 +380,12 @@ fn girder_and_column_use_their_web_shear_definitions() {
 }
 
 #[test]
-fn unverified_pure_shear_has_no_overall_pass_for_h_box_or_round_bar() {
+fn unverified_pure_shear_has_no_overall_pass_for_h_or_round_bar() {
     let h = h_section(400.0, 200.0, 8.0, 13.0);
-    let box_section = SectionShape::SteelBox {
-        height: 300.0,
-        width: 300.0,
-        thick: 12.0,
-        horizontal_thick: 12.0,
-        corner_r: Some(0.0),
-    }
-    .to_section(SectionId(0), "角形鋼管".into());
     let round = SectionShape::SteelRoundBar { dia: 100.0 }.to_section(SectionId(0), "丸鋼".into());
     for (section, qy, qz) in [
         (&h, 0.0, 10_000.0),
         (&h, 20_000.0, 10_000.0),
-        (&box_section, 10_000.0, 0.0),
         (&round, 0.0, 10_000.0),
     ] {
         for kind in [MemberKind::Girder, MemberKind::Column] {
@@ -625,6 +616,8 @@ fn missing_axial_and_weak_shear_do_not_hide_confirmed_web_shear_exceedance() {
     let ctx = DesignCtx {
         kind: MemberKind::Column,
         term: LoadTerm::Short,
+        lk_y: Some(3000.),
+        lk_z: Some(3000.),
         length: 3000.0,
         ..Default::default()
     };
@@ -675,4 +668,28 @@ fn axial_brace_does_not_require_unrelated_shear_and_bending_components() {
     assert_eq!(axial.kind, CheckKind::Axial);
     let expected = 100_000.0 / (1900.0 * std::f64::consts::PI * 235.0);
     assert!((axial.ratio - expected).abs() < 1e-12, "{axial:?}");
+}
+
+#[test]
+fn 角形鋼管の直線二面と内法二面を方向別の板厚で評価する() {
+    use sepika_core::model::BoxShearArea;
+    let section = SectionShape::SteelBox {
+        height: 300.,
+        width: 200.,
+        thick: 10.,
+        horizontal_thick: 10.,
+        corner_r: Some(25.),
+    }
+    .to_section(SectionId(0), "BOX".into());
+    let mut ctx = DesignCtx::default();
+    // 直線部の面積は 5000, 3000 mm²。内法では 5600, 3600 mm²。
+    for (method, qy, qz) in [
+        (BoxShearArea::Straight, 15000., -12000.),
+        (BoxShearArea::Clear, 16800., 14400.),
+    ] {
+        assert_eq!(ctx.box_shear_area, method);
+        let (tau, _) = super::box_shear_mpa(&section, &ctx, qy, qz).unwrap();
+        assert_eq!(tau, 5.);
+        ctx.box_shear_area = BoxShearArea::Clear;
+    }
 }

@@ -1,14 +1,14 @@
-//! 主架構（水平な大梁）が囲む閉領域（床領域の境界）の検出。
+//! 大梁と張出し先端の小梁が囲む閉領域（床領域の境界）の検出。
 //!
-//! 床領域は「大梁で囲まれた領域ごとに 1 つ」と定める。本モジュールは、その閉領域を
-//! 主架構のトポロジーから求める。壁領域（柱と梁が囲む鉛直構面内の閉領域）は
+//! 床領域は「大梁と張出し先端の小梁で囲まれた領域ごとに 1 つ」と定める。本モジュールは、その閉領域を
+//! 支持部材の接続から求める。壁領域（柱と梁が囲む鉛直構面内の閉領域）は
 //! [`super::wall`] が同じ面走査エンジン（`super::scan_faces`）を使って求める。
 //!
 //! # 生成規則
 //!
 //! 1. **対象**は水平な 2 節点の梁要素（Beam）のみ。両端の Z 差が
-//!    [`crate::geom::LEVEL_TOL_MM`] 以内のものを水平とみなす。柱・ブレース・壁・二次部材は対象にしない
-//!    （床領域の境界は大梁であるという定義による）。
+//!    [`crate::geom::LEVEL_TOL_MM`] 以内のものを水平とみなす。同一レベルで接続する大梁が1本だけの端点同士を
+//!    支持アンカーで結ぶ小梁も境界に加える。
 //! 2. **レベルごと**に分けて面を求める。同じ Z（[`crate::geom::LEVEL_TOL_MM`] 以内）の梁を 1 つの
 //!    平面グラフとして扱う。
 //! 3. **面走査**は半辺（有向辺）をたどる定型手法による（`super::scan_faces`）。
@@ -38,7 +38,7 @@ use crate::geom::{vec3, LEVEL_TOL_MM, MEMBER_AXIS_TOL_MM};
 use crate::ids::{ElemId, NodeId};
 #[cfg(test)]
 use crate::model::ElementKind;
-use crate::model::Model;
+use crate::model::{Model, SecondaryMemberEnds, SupportMemberId};
 
 /// 面走査の対象とする梁の最小長さ [mm]。これ未満は方位角が定まらないため除外する。
 const MIN_EDGE_LEN_MM: f64 = 1.0;
@@ -51,7 +51,7 @@ pub struct RegionBoundary {
     /// 境界の節点列（反時計回り。始点は繰り返さない）。
     pub boundary: Vec<NodeId>,
     /// 境界をなす梁要素（`boundary` の辺と同順。辺 i は `boundary[i]`→`boundary[i+1]`）。
-    pub edges: Vec<ElemId>,
+    pub edges: Vec<SupportMemberId>,
 }
 
 impl RegionBoundary {
@@ -108,7 +108,7 @@ pub struct RegionBoundaryScan {
     pub unclosed: usize,
 }
 
-/// 主架構（水平な大梁）が囲む閉領域を、レベルごとに検出する。
+/// 大梁と張出し先端の小梁が囲む閉領域を、レベルごとに検出する。
 ///
 /// モデルは変更しない。生成規則はモジュールドキュメントを参照。
 /// 平面グラフとして矛盾がある兆候（交差する梁など）も併せて返す。
@@ -152,7 +152,7 @@ pub fn scan_region_boundaries(model: &Model) -> RegionBoundaryScan {
                             && ((e.nodes[0] == a && e.nodes[1] == b)
                                 || (e.nodes[0] == b && e.nodes[1] == a))
                     })
-                    .map(|e| e.id)
+                    .map(|e| SupportMemberId::Primary(e.id))
             })
             .collect::<Option<Vec<_>>>();
         let Some(edges) = edges else {
@@ -311,7 +311,66 @@ fn faces_of_level(model: &Model, level: f64, edges: &[Edge]) -> (Vec<RegionBound
             .get(n.index())
             .map(|nd| [nd.coord[0], nd.coord[1]])
     };
-    let (faces, unclosed) = scan_faces(edges, proj);
+    let mut members: Vec<_> = edges
+        .iter()
+        .map(|e| Edge {
+            a: e.a,
+            b: e.b,
+            elem: SupportMemberId::Primary(e.elem),
+        })
+        .collect();
+    // 張出し先端を結ぶ小梁のみを境界にする。中間の小梁で床領域を細分しない。
+    let mut tips = std::collections::HashMap::new();
+    for e in edges {
+        for n in [e.a, e.b] {
+            *tips.entry(n).or_insert(0usize) += 1;
+        }
+    }
+    for beam in model
+        .beams()
+        .filter(|b| b.kind == crate::model::SecondaryMemberKind::Beam)
+    {
+        let SecondaryMemberEnds::Supported(anchors) = beam.ends else {
+            continue;
+        };
+        let [Some(a), Some(b)] = anchors.map(|anchor| {
+            let SupportMemberId::Primary(id) = anchor.support else {
+                return None;
+            };
+            let el = model.element(id)?;
+            let index = match anchor.position {
+                0.0 => 0,
+                1.0 => 1,
+                _ => return None,
+            };
+            let n = *el.nodes.get(index)?;
+            (tips.get(&n) == Some(&1) && edges.iter().any(|e| e.elem == id)).then_some(n)
+        }) else {
+            continue;
+        };
+        if a == b
+            || members.iter().any(|e| {
+                (e.a == a && e.b == b)
+                    || (e.a == b && e.b == a)
+                    || (![e.a, e.b].contains(&a)
+                        && ![e.a, e.b].contains(&b)
+                        && segments_touch(
+                            proj(a).unwrap(),
+                            proj(b).unwrap(),
+                            proj(e.a).unwrap(),
+                            proj(e.b).unwrap(),
+                        ))
+            })
+        {
+            continue;
+        }
+        members.push(Edge {
+            a,
+            b,
+            elem: SupportMemberId::Secondary(beam.id),
+        });
+    }
+    let (faces, unclosed) = scan_faces(&members, proj);
 
     let mut boundaries: Vec<RegionBoundary> = faces
         .into_iter()

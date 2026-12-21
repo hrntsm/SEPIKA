@@ -1,6 +1,6 @@
 //! 実建物モデルでは剛床・小梁・混構造を含む架構を扱う。
 //! スラブ協力付きRC梁は入力不足の診断までとし、非線形解析の収束は鋼構造サンプルで検証する。
-//! 実建物の階の段差や鋼小梁の摩擦面処理、偏心は未確認。
+//! 鋼小梁は軸力なしのウェブピン接合とし、偏心付加力を考慮しない。
 
 use sepika_app::app::{App, StaticCaseKey};
 use sepika_core::dof::Dof6Mask;
@@ -1766,24 +1766,42 @@ fn design_check_covers_every_member() {
                 }));
                 continue;
             }
-            let [CheckOutcome::Checked(r)] = &outcomes[..] else {
-                panic!("部材 {:?} 位置 {xi}: {outcomes:?}", mc.elem);
-            };
-            let ratio = r.ratio();
-            assert!(
-                ratio.is_finite() && ratio >= 0.0,
-                "部材 {:?} 位置 {xi} の検定比が異常: {ratio}",
-                mc.elem
-            );
-            if is_steel_column {
-                let i = app.core.model.node(elem.nodes[0]).unwrap();
-                let j = app.core.model.node(elem.nodes[1]).unwrap();
-                let expected_length = 1.2 * sepika_core::geom::vec3::dist(i.coord, j.coord);
+            assert!(!outcomes.is_empty());
+            if !is_h_girder {
+                assert_eq!(outcomes.len(), 1);
+            }
+            for outcome in &outcomes {
+                let CheckOutcome::Checked(r) = outcome else {
+                    panic!("部材 {:?} 位置 {xi}: {outcomes:?}", mc.elem)
+                };
+                let ratio = r.ratio();
                 assert!(
-                    r.detail
-                        .contains(&format!("強軸 {expected_length} ／ 弱軸 {expected_length}")),
-                    "{r:?}"
+                    ratio.is_finite() && ratio >= 0.0,
+                    "部材 {:?} 位置 {xi} の検定比が異常: {ratio}",
+                    mc.elem
                 );
+                if is_steel_column {
+                    let i = app.core.model.node(elem.nodes[0]).unwrap();
+                    let j = app.core.model.node(elem.nodes[1]).unwrap();
+                    let span_mm = sepika_core::geom::vec3::dist(i.coord, j.coord);
+                    let lengths = sepika_core::model::column_buckling_lengths_mm(
+                        &app.core.model,
+                        elem,
+                        [None; 2],
+                    );
+                    let [Some(y), Some(z)] = lengths else {
+                        panic!("{lengths:?}")
+                    };
+                    assert!(y >= span_mm && z >= span_mm);
+                    assert!(r.detail.contains(&format!("強軸 {y} ／ 弱軸 {z}")), "{r:?}");
+                    if mc.elem.0 == 0 {
+                        assert!((y - 4937.49).abs() < 0.01 && (z - 5178.34).abs() < 0.01);
+                    }
+                    assert!(
+                        r.components.iter().any(|c| c.kind == CheckKind::Shear),
+                        "{r:?}"
+                    );
+                }
             }
         }
     }
@@ -1797,7 +1815,7 @@ fn design_check_covers_every_member() {
     println!("未算定のうち保存Qyに反転あり={observed_reversals}, 各梁の保存Qy最小・最大[N]={unverified_h_girder_shears:?}");
     assert_eq!(steel_column_positions, 120, "通常S柱40本・各3位置");
     assert_eq!(steel_column_bases, 12, "基礎梁天端の柱脚");
-    assert!(steel_unavailable_shear_positions > 0);
+    assert_eq!(steel_unavailable_shear_positions, 0);
     assert!(
         rc_zero_torsion_positions > 0,
         "RC 部材に Mx が 0 の検定位置がない"
@@ -3545,16 +3563,7 @@ fn snapshot_key_scalars() {
         .iter()
         .find(|mc| mc.elem.0 == 68)
         .unwrap();
-    assert!(
-        e68.positions.iter().any(|p| {
-            p.xi == 0.5
-                && matches!(&p.outcome, sepika_design_jp::CheckOutcome::Skipped { reason }
-                    if reason.starts_with(steel_beam_unverified)
-                        && reason.contains("符号付き強軸曲げの単調性または区間内部の絶対値最大"))
-        }),
-        "{:?}",
-        e68.positions
-    );
+    assert!(e68.positions.iter().any(|p|p.xi==0.5 && matches!(&p.outcome,sepika_design_jp::CheckOutcome::Checked(r) if r.components.iter().any(|c|c.detail.contains("C=1.0000, 塑性限界細長比=0.3000")))),"{:?}",e68.positions);
     let (checked_positions, unchecked_positions, max_ratio) = results
         .member_checks
         .iter()
@@ -3615,7 +3624,6 @@ fn snapshot_key_scalars() {
         "design.qd2_zero_mx_unchecked_positions",
         unchecked_positions.to_string(),
     );
-    // 接合条件不足の総合未検定で除外すると、算定済みの曲げ・たわみの数値回帰が空振りする。
     let beam_results: Vec<_> = results
         .beam_checks
         .iter()
@@ -3630,18 +3638,10 @@ fn snapshot_key_scalars() {
     assert!(!beam_results.is_empty(), "曲げ・たわみ算定済みの小梁がある");
     assert!(
         beam_results.iter().all(|r| {
-            r.unchecked
-                && !r.ok
-                && r.bolts.as_ref().is_some_and(|bolts| {
-                    bolts.input.as_ref().is_some_and(|input| input.count == 2)
-                        && !bolts.complete()
-                        && bolts
-                            .reasons
-                            .iter()
-                            .any(|reason| reason.contains("摩擦面処理"))
-                })
+            let bolts = r.bolts.as_ref().unwrap();
+            bolts.input.count == 2 && bolts.complete() && !r.unchecked && bolts.axial_n == [0.; 2]
         }),
-        "片端2本を設定しても摩擦面処理が未確認の小梁は理由付きの総合未検定となる"
+        "片端2本のウェブピン接合で面内せん断を検定する"
     );
     let beam_max_ratio = beam_results
         .iter()

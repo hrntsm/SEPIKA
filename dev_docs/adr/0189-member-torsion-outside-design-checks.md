@@ -1,6 +1,6 @@
 # 材軸ねじりを部材検定の対象にしない
 
-Status: accepted
+Status: partially superseded by ADR-0282（鋼主架構の丸め残差）
 
 Related: [#2072](https://github.com/hrntsm/SEPIKA/issues/2072)、[#2061](https://github.com/hrntsm/SEPIKA/issues/2061)
 

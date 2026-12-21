@@ -6,9 +6,9 @@ mod input;
 #[test]
 fn column_fills_each_missing_buckling_length_for_compression() {
     for (ly, lz, expected) in [
-        (None, None, Some("強軸 3600 ／ 弱軸 3600")),
-        (Some(3000.0), None, Some("強軸 3000 ／ 弱軸 3600")),
-        (None, Some(3000.0), Some("強軸 3600 ／ 弱軸 3000")),
+        (None, None, Some("強軸 6983.63")),
+        (Some(3000.0), None, Some("強軸 3000 ／ 弱軸 3000")),
+        (None, Some(3000.0), Some("強軸 6983.63")),
         (Some(4700.0), Some(6200.0), Some("強軸 4700 ／ 弱軸 6200")),
         (
             Some(1e-10),
@@ -84,13 +84,15 @@ fn column_invalid_direct_axis_never_falls_back() {
                 .iter()
                 .filter(|(id, _, _)| id.0 < 2)
                 .collect();
-            assert_eq!(columns.len(), 6);
-            for (_, _, outcome) in columns {
-                assert!(
-                    matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("座屈長さ")),
-                    "{outcome:?}"
-                );
-            }
+            assert_eq!(columns.iter().filter(|(_,_,o)|matches!(o,CheckOutcome::Skipped{reason} if reason.contains("座屈長さ"))).count(),6);
+            // 弱軸が未確定でも強軸だけで既に過大な圧縮力は残す。
+            assert_eq!(
+                columns
+                    .iter()
+                    .filter(|(_, _, o)| matches!(o,CheckOutcome::Checked(r) if !r.ok()))
+                    .count(),
+                if axis == "弱軸" { 6 } else { 0 }
+            );
         }
     }
 }

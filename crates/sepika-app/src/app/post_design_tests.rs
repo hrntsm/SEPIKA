@@ -170,7 +170,24 @@ fn post_deflection_overflow_failure_roundtrips_without_a_numeric_ratio() {
 
 #[test]
 fn post_inputs_results_roundtrip_and_design_edit_invalidates() {
-    let app = calculated();
+    let mut app = calculated();
+    app.core.model.post_design_inputs[0].web_bolts =
+        Some(sepika_core::model::SecondaryBoltConnection {
+            count: 2,
+            ..Default::default()
+        });
+    app.core.scoped.staleness.mark_edited();
+    app.run_design_check();
+    assert!(app.current_design_results().unwrap().beam_checks[0]
+        .2
+        .post
+        .as_ref()
+        .unwrap()
+        .combinations[0]
+        .bolts
+        .as_ref()
+        .unwrap()
+        .complete());
     let version = sepika_core::result_contract::DESIGN_CONTRACT_VERSION;
     let (mut loaded, path) =
         super::result_contract_tests::restore(&app, None, Some(version), "1097-post");
@@ -183,6 +200,7 @@ fn post_inputs_results_roundtrip_and_design_edit_invalidates() {
         app.current_design_results().unwrap().beam_checks
     );
     let mut changed = loaded.core.model.post_design_inputs[0].clone();
+    changed.web_bolts = None;
     changed.lateral_support = BeamSupport::FixedStart;
     assert!(loaded.core.scoped.undo.run(
         &mut loaded.core.model,
@@ -194,7 +212,7 @@ fn post_inputs_results_roundtrip_and_design_edit_invalidates() {
     loaded.core.scoped.staleness.mark_edited();
     assert!(loaded.current_design_results().is_none());
     loaded.run_design_check();
-    assert!(!loaded.current_design_results().unwrap().beam_checks[0]
+    assert!(loaded.current_design_results().unwrap().beam_checks[0]
         .2
         .post
         .as_ref()

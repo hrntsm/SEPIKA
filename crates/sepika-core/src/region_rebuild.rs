@@ -124,7 +124,7 @@ pub fn rebuild_floor_regions(model: &mut Model) -> FloorRegionRebuildReport {
     }
     model.floor_regions = new_regions;
 
-    report.unassigned_beams = assign_beams(model);
+    report.unassigned_beams = assign_beams(model, &scan.boundaries);
 
     report
 }
@@ -221,12 +221,26 @@ fn regions_containing(model: &Model, regions: &[FloorRegion], xy: [f64; 2], z: f
     hits
 }
 
-fn assign_beams(model: &mut Model) -> usize {
+fn assign_beams(model: &mut Model, boundaries: &[crate::region_gen::RegionBoundary]) -> usize {
+    // 他の小梁を支持する小梁も全て参照できる間に位置を解決する。
+    let midpoints: Vec<_> = model
+        .unassigned_beams
+        .iter()
+        .map(|sm| beam_midpoint(model, sm))
+        .collect();
     let beams = std::mem::take(&mut model.unassigned_beams);
     let mut unassigned = 0;
-    for sm in beams {
+    for (sm, midpoint) in beams.into_iter().zip(midpoints) {
+        let edge = crate::model::SupportMemberId::Secondary(sm.id);
+        if let Some(owner) = boundaries
+            .iter()
+            .position(|region| region.edges.contains(&edge))
+        {
+            model.floor_regions[owner].secondary_beams.push(sm);
+            continue;
+        }
         let counted = !sm.is_cantilever();
-        let Some((xy, z)) = beam_midpoint(model, &sm) else {
+        let Some((xy, z)) = midpoint else {
             if counted {
                 unassigned += 1;
             }
@@ -541,5 +555,56 @@ mod tests {
             assert_eq!(model.slabs.len(), 1, "床板は削除しない");
             assert_eq!(report.unassigned_slabs, 1);
         }
+    }
+
+    #[test]
+    fn 張出し二本の先端を結ぶ小梁と中間小梁は同じ床領域に属する() {
+        use crate::model::{
+            SecondaryMemberAnchor as Anchor,
+            SecondaryMemberEnds::Supported,
+            SupportMemberId::{Primary, Secondary},
+        };
+        let mut m = Model::default();
+        for (i, (x, y)) in [(0., 0.), (0., 4000.), (-1400., 0.), (-1400., 4000.)]
+            .into_iter()
+            .enumerate()
+        {
+            m.nodes.push(node(i as u32, x, y, 0.));
+        }
+        m.elements.extend([
+            element_beam(0, 0, 1),
+            element_beam(1, 0, 2),
+            element_beam(2, 3, 1),
+        ]);
+        let mut tie = secondary_beam(0, [[0.; 3]; 2]);
+        tie.ends = Supported([
+            Anchor {
+                support: Primary(ElemId(1)),
+                position: 1.,
+            },
+            Anchor {
+                support: Primary(ElemId(2)),
+                position: 0.,
+            },
+        ]);
+        let mut rib = secondary_beam(1, [[0.; 3]; 2]);
+        rib.ends = Supported([
+            Anchor {
+                support: Secondary(tie.id),
+                position: 0.5,
+            },
+            Anchor {
+                support: Primary(ElemId(0)),
+                position: 0.5,
+            },
+        ]);
+        m.unassigned_beams.extend([rib, tie]);
+        for _ in 0..2 {
+            let report = rebuild_floor_regions(&mut m);
+            assert_eq!((report.regions, report.unassigned_beams), (1, 0));
+            assert_eq!(m.floor_regions[0].secondary_beams.len(), 2);
+        }
+        m.floor_regions[0].secondary_beams.retain(|v| v.id.0 != 0);
+        assert_eq!(rebuild_floor_regions(&mut m).regions, 0);
     }
 }

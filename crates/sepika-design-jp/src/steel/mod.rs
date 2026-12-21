@@ -256,6 +256,41 @@ pub(crate) fn joist_web_shear(
     Ok((Some(component), issue))
 }
 
+fn box_shear_mpa(
+    sec: &Section,
+    ctx: &DesignCtx,
+    qy_n: f64,
+    qz_n: f64,
+) -> Option<(f64, &'static str)> {
+    use sepika_core::model::BoxShearArea;
+    let Some(SectionShape::SteelBox {
+        height,
+        width,
+        thick,
+        horizontal_thick,
+        corner_r,
+    }) = sec.shape
+    else {
+        return None;
+    };
+    let (r, basis) = match ctx.box_shear_area {
+        BoxShearArea::Straight => (
+            corner_r.filter(|r| r.is_finite() && *r >= 0.)?,
+            "角形鋼管の直線部2面・二軸せん断",
+        ),
+        BoxShearArea::Clear => (0., "角形鋼管の内法2面・二軸せん断"),
+    };
+    if ![height, width, thick, horizontal_thick]
+        .iter()
+        .all(|v| v.is_finite() && *v > 0.)
+    {
+        return None;
+    }
+    let y = web_stress_mpa(qy_n, height - 2. * horizontal_thick.max(r), 2. * thick)?;
+    let z = web_stress_mpa(qz_n, width - 2. * thick.max(r), 2. * horizontal_thick)?;
+    Some((y.hypot(z), basis))
+}
+
 fn shear_component(
     forces: &MemberForcesAt,
     sec: &Section,
@@ -275,6 +310,9 @@ fn shear_component(
                 web_stress_mpa(forces.qy?, web_depth_mm, web_thick)?,
                 "H形鋼のウェブ面内せん断",
             )
+        }
+        _ if matches!(sec.shape, Some(SectionShape::SteelBox { .. })) => {
+            box_shear_mpa(sec, ctx, forces.qy?, forces.qz?)?
         }
         _ if matches!(sec.shape, Some(SectionShape::SteelPipe { .. }))
             && sec.area.is_finite()
@@ -363,7 +401,7 @@ pub(crate) fn buckling_lengths_with_defaults(
     weak_mm: Option<f64>,
 ) -> (f64, f64) {
     if kind == MemberKind::Column {
-        sepika_core::model::column_buckling_lengths_mm(node_span_mm, strong_mm, weak_mm)
+        (strong_mm.unwrap_or(0.), weak_mm.unwrap_or(0.))
     } else {
         (
             strong_mm.unwrap_or(node_span_mm),
@@ -372,7 +410,7 @@ pub(crate) fn buckling_lengths_with_defaults(
     }
 }
 
-/// S部材の座屈長さ（強軸、弱軸）[mm]。欠落した軸に節点間距離から得る既定値を用いる。
+/// S部材の座屈長さ（強軸、弱軸）[mm]。柱の未指定軸は接続架構から算定し、算定不能なら0。
 pub fn frame_buckling_lengths(
     model: &sepika_core::model::Model,
     elem: &sepika_core::model::ElementData,
@@ -382,6 +420,11 @@ pub fn frame_buckling_lengths(
     let (strong_mm, weak_mm) = attr
         .map(|a| (a.lk_y_direct, a.lk_z_direct))
         .unwrap_or_default();
+    if kind == MemberKind::Column {
+        let [y, z] =
+            sepika_core::model::column_buckling_lengths_mm(model, elem, [strong_mm, weak_mm]);
+        return (y.unwrap_or(0.), z.unwrap_or(0.));
+    }
     buckling_lengths_with_defaults(kind, frame_node_span_mm(model, elem), strong_mm, weak_mm)
 }
 
@@ -434,7 +477,19 @@ fn check_same_point_shear(
     if n == 0.0 && my == 0.0 && mz == 0.0 {
         return None;
     }
-    let stresses = if let Some(SectionShape::SteelPipe { .. }) = sec.shape {
+    let stresses = if let Some(SectionShape::SteelBox { height, width, .. }) = sec.shape {
+        shear
+            .detail
+            .push_str("。外縁の最大垂直応力度と二軸平均せん断の包絡");
+        box_shear_mpa(sec, ctx, qy, qz).map(|(tau, _)| {
+            (
+                n.abs() / sec.area
+                    + mz.abs() / sec.iy * (height / 2.)
+                    + my.abs() / sec.iz * (width / 2.),
+                tau,
+            )
+        })
+    } else if let Some(SectionShape::SteelPipe { .. }) = sec.shape {
         (my == 0.0 && mz == 0.0).then(|| (n.abs() / sec.area, qy.hypot(qz) / (sec.area / 2.0)))
     } else if let Some(effective) = effective {
         symmetric_h_web(sec).map(|(_, depth_mm, thickness_mm)| {
@@ -765,7 +820,7 @@ fn check_compression_slenderness(
             .any(|&length| !length.is_finite() || length <= 0.0)
     {
         return Err(CheckOutcome::Skipped {
-            reason: "圧縮材の強軸・弱軸の座屈長さには有限な正値が必要です".into(),
+            reason: format!("圧縮材の強軸・弱軸の座屈長さには有限な正値が必要です。{}の直接値または接続架構の回転拘束を確認し、算定不能な軸は直接指定してください", match lengths_mm.map(|l|l.is_finite() && l>0.){[true,false]=>"弱軸",[false,true]=>"強軸",_=>"両軸"}),
         });
     }
     if forces.n.is_none()

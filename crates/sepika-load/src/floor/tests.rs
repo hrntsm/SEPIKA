@@ -414,6 +414,16 @@ fn test_slab_conservation_square_triangle() {
 }
 
 #[test]
+fn 一方向正方形で方向未指定なら四辺への二重載荷を防ぐ() {
+    let (m, s) = make_square_slab_model(4000., DistributionMethod::OneWay, 0.005);
+    assert!(matches!(
+        distribute_slab_w(&m, &s, 0.005),
+        Err(FloorDistributionError::ShortDirectionOnSquare { .. })
+    ));
+    assert!(validate_one_way_directions(&m).is_err());
+}
+
+#[test]
 fn test_slab_conservation_rect_all_methods() {
     let w = 0.005_f64;
     let (lx, ly) = (4000.0_f64, 6000.0_f64);

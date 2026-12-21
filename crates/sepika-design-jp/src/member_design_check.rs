@@ -419,6 +419,34 @@ fn add_steel_section_scope(outcome: &mut CheckOutcome) {
     text.push_str(STEEL_SECTION_SCOPE);
 }
 
+#[test]
+fn 純ねじりと純弱軸せん断は小さくても残す() {
+    for (index, scale) in [(3, [1e10, 1e-20]), (2, [1e-20, 1e10])] {
+        let mut raw = [0.; 6];
+        raw[index] = 1e-20;
+        let mut f = MemberForcesAt::from_local(0.5, raw).unwrap();
+        remove_steel_roundoff(&mut f, scale);
+        assert_eq!(f.components()[index], Some(1e-20));
+        remove_steel_roundoff(&mut f, [1., 1.]);
+        assert_eq!(f.components()[index], Some(0.));
+    }
+}
+
+pub(crate) fn steel_roundoff(value: f64, scale: f64) -> bool {
+    value.abs() <= 256. * f64::EPSILON * scale
+}
+
+fn remove_steel_roundoff(f: &mut MemberForcesAt, [force_n, moment_nmm]: [f64; 2]) {
+    let negligible = |v: &mut Option<f64>, scale: f64| {
+        if v.is_some_and(|v| steel_roundoff(v, scale)) {
+            *v = Some(0.)
+        }
+    };
+    negligible(&mut f.qz, force_n);
+    negligible(&mut f.mx, moment_nmm);
+    negligible(&mut f.my, moment_nmm);
+}
+
 pub(crate) fn member_torsion_exclusion_reason(forces: &MemberForcesAt) -> Option<&'static str> {
     if forces.mx.is_none() {
         Some("ねじりモーメントMxが欠落しています。材軸ねじりとそれを含む組合せは検定対象外です")
@@ -1329,6 +1357,7 @@ fn run_member_design_checks_impl(
                 let (lk_y, lk_z) =
                     crate::steel::frame_buckling_lengths(model, elem, kind, steel_attr);
                 let ctx = DesignCtx {
+                    box_shear_area: model.stress_cfg.box_shear_area,
                     kind,
                     length,
                     term,
@@ -1640,6 +1669,7 @@ fn run_member_design_checks_impl(
                 )
             });
         let mut ctx = DesignCtx {
+            box_shear_area: model.stress_cfg.box_shear_area,
             rebar_material: rebar_material.cloned(),
             shear_rebar_material: shear_rebar_material.cloned(),
             term,
@@ -2427,6 +2457,17 @@ fn run_member_design_checks_impl(
                     .collect();
                 rc_beam_provisions::minimum_tension_stations(&positions, &stations)
             });
+        if structure == StructureKind::S {
+            let mut scale = [0_f64; 2];
+            for section in &selected_sections {
+                for (i, value) in section.forces.components().into_iter().enumerate() {
+                    scale[i / 3] = scale[i / 3].max(value.unwrap_or(0.).abs());
+                }
+            }
+            for section in &mut selected_sections {
+                remove_steel_roundoff(&mut section.forces, scale);
+            }
+        }
         let member_qd = ctx.seismic_qd.take();
         for section in selected_sections {
             let pos = section.forces.pos;
@@ -2554,7 +2595,10 @@ fn run_member_design_checks_impl(
                 ctx.seismic_qd.as_mut().expect("確認済みの重力参照").method = QdMethod::Qd2;
             }
             if let Some(interval) = interval {
-                ctx.lb = Some(interval.bounds_mm[1] - interval.bounds_mm[0]);
+                ctx.lb = Some(
+                    (interval.bounds_mm[1] - interval.bounds_mm[0])
+                        * if interval.cantilever { 2. } else { 1. },
+                );
                 ctx.steel_beam_moment_diagram = interval.diagram;
             }
             let mfa = section.forces;
@@ -2883,7 +2927,11 @@ fn run_member_design_checks_impl(
             }
             if let Some(interval) = interval {
                 let [lo, hi] = interval.bounds_mm;
-                let label = format!("補剛区間 [{lo:.3}, {hi:.3}] mm");
+                let label = if interval.cantilever {
+                    format!("片持ち梁の根元で横移動・ねじれ拘束を仮定、全長 {hi:.3} mm の2倍・区間内最大の係数を準用")
+                } else {
+                    format!("補剛区間 [{lo:.3}, {hi:.3}] mm")
+                };
                 match &mut outcome {
                     CheckOutcome::Checked(result) => result.detail.push_str(&format!(", {label}")),
                     CheckOutcome::Skipped { reason } => {

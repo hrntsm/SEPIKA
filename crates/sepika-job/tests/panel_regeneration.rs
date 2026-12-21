@@ -236,6 +236,7 @@ fn frame_with_panel_before_supports(wall: bool) -> Model {
     let secondary = SecondaryMember {
         id: model.alloc_secondary_member_id(),
         kind,
+        gravity_end_shares: wall.then_some([0.5, 0.5]),
         ends: SecondaryMemberEnds::Supported([ElemId(3), ElemId(5)].map(|elem| {
             SecondaryMemberAnchor {
                 support: SupportMemberId::Primary(elem),

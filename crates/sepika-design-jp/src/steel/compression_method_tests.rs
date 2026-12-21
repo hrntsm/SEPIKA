@@ -69,6 +69,8 @@ fn notice_checks_tension_for_an_allowed_design_grade_with_unconfirmed_notice_app
     let context = DesignCtx {
         kind: MemberKind::Brace,
         length: 3000.0,
+        lk_y: Some(3000.),
+        lk_z: Some(3000.),
         steel_compression_method: SteelCompressionMethod::Notice1024,
         ..DesignCtx::default()
     };
@@ -135,6 +137,8 @@ fn unavailable_compression_keeps_same_point_shear_failure_under_notice() {
     let context = DesignCtx {
         kind: MemberKind::Column,
         length: 4000.0,
+        lk_y: Some(4000.),
+        lk_z: Some(4000.),
         steel_compression_method: SteelCompressionMethod::Notice1024,
         ..DesignCtx::default()
     };
@@ -179,6 +183,8 @@ fn unavailable_compression_keeps_failure_in_confirmed_pure_bending() {
             let context = DesignCtx {
                 kind,
                 length: 3000.0,
+                lk_y: Some(3000.),
+                lk_z: Some(3000.),
                 steel_compression_method: SteelCompressionMethod::Notice1024,
                 ..DesignCtx::default()
             };

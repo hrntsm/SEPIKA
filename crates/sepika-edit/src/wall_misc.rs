@@ -124,6 +124,20 @@ impl EditCommand for SetRcColumnShearMethod {
     }
 }
 
+pub struct SetBoxShearArea(pub sepika_core::model::BoxShearArea);
+
+impl EditCommand for SetBoxShearArea {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        Box::new(Self(std::mem::replace(
+            &mut model.stress_cfg.box_shear_area,
+            self.0,
+        )))
+    }
+    fn label(&self) -> &str {
+        "角形鋼管の許容せん断用断面の変更"
+    }
+}
+
 pub struct SetWallShearAreaMethod {
     pub method: sepika_core::model::WallShearAreaMethod,
 }

@@ -861,6 +861,14 @@ fn post_design_inputs(app: &mut App, ui: &mut egui::Ui, members: &[SecondaryMemb
                         });
                     }
                 }
+                let mut enabled = input.web_bolts.is_some();
+                if ui.checkbox(&mut enabled, "間柱端部の高力ボルトを検定（両端共通）").changed() {
+                    input.web_bolts = enabled.then(Default::default);
+                }
+                if let Some(bolts) = &mut input.web_bolts {
+                    ui.label("鉛直反力と強軸方向の横反力を合成します。弱軸方向の接合と固定端曲げの伝達は別途照査してください。");
+                    crate::section_editor::beam_bolt_fields(ui, bolts);
+                }
                 save = ui.button("間柱検定条件を保存").clicked();
             });
         if input != old || save {

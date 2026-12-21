@@ -1273,6 +1273,10 @@ fn cyclic_support_is_reported() {
 
     // 循環はアンカー解決できない（支持を辿ると自分へ戻る）ため、生座標のまま解く。
     let t = solve(&m, |_| 0.0, true).unwrap();
+    assert!(t
+        .validate_resolved_reactions()
+        .unwrap_err()
+        .contains("循環"));
     let keys = [
         sepika_core::ids::SecondaryMemberId(0),
         sepika_core::ids::SecondaryMemberId(2),

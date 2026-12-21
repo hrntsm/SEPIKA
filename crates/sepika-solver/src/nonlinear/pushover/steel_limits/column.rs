@@ -1,7 +1,7 @@
 use super::*;
-use sepika_core::dof::Dof6Mask;
+#[cfg(test)]
 use sepika_core::ids::NodeId;
-use sepika_core::model::Constraint;
+use sepika_core::model::{column_buckling_lengths_mm, ideal_buckling_conditions};
 
 pub(super) struct ColumnGeometry {
     length_mm: f64,
@@ -30,11 +30,7 @@ impl ColumnGeometry {
             .is_some_and(|recorded| model.column_end_supports(elem).as_ref() == Some(recorded));
         Self {
             length_mm,
-            buckling_lengths_mm: prescribed.map(|input| {
-                input
-                    .or_else(|| ideal.map(|(k, _)| k * length_mm))
-                    .filter(|v| v.is_finite() && *v > 0.0)
-            }),
+            buckling_lengths_mm: column_buckling_lengths_mm(model, elem, prescribed),
             lateral_supports: measured_lateral_support || ideal.is_some_and(|(_, lateral)| lateral),
         }
     }
@@ -406,55 +402,6 @@ impl ColumnConditions {
             rotation_detail: reason,
         }
     }
-}
-
-fn ideal_buckling_conditions(model: &Model, elem: &ElementData) -> Option<(f64, bool)> {
-    let [i_id, j_id] = *elem.nodes.as_slice() else {
-        return None;
-    };
-    let i = model.node(i_id)?;
-    let j = model.node(j_id)?;
-    let fixed_translations = |mask: Dof6Mask| mask.0 & Dof6Mask::PINNED.0 == Dof6Mask::PINNED.0;
-    let restrained = [i, j].map(|node| fixed_translations(node.restraint));
-    let rigid_connections = elem.end_cond == [EndCondition::Fixed; 2];
-    if elem.end_offsets_mm != [[0.0; 3]; 2]
-        || model.analysis_rigid_zone(elem).panel_offset_i != 0.0
-        || model.analysis_rigid_zone(elem).panel_offset_j != 0.0
-    {
-        return None;
-    }
-    if restrained == [true; 2] {
-        let fully_fixed =
-            i.restraint == Dof6Mask::FIXED && j.restraint == Dof6Mask::FIXED && rigid_connections;
-        return Some((if fully_fixed { 0.5 } else { 1.0 }, fully_fixed));
-    }
-    if !rigid_connections {
-        return None;
-    }
-    let free_end = |id: NodeId| {
-        let node = model.node(id).expect("柱の節点を確認済み");
-        node.restraint.0 & Dof6Mask::PINNED.0 == 0
-            && node.support_spring.is_none()
-            && !model
-                .elements
-                .iter()
-                .any(|other| other.id != elem.id && other.nodes.contains(&id))
-            && !model.constraints.iter().any(|constraint| match constraint {
-                Constraint::RigidDiaphragm { master, slaves, .. }
-                | Constraint::RigidLink { master, slaves, .. } => {
-                    *master == id || slaves.contains(&id)
-                }
-                Constraint::Mpc { master, terms } => {
-                    *master == id || terms.iter().any(|term| term.0 == id)
-                }
-            })
-    };
-    if (i.restraint == Dof6Mask::FIXED && free_end(j_id))
-        || (j.restraint == Dof6Mask::FIXED && free_end(i_id))
-    {
-        return Some((2.0, false));
-    }
-    None
 }
 
 fn amplification(eta: f64, kappa: f64) -> f64 {
