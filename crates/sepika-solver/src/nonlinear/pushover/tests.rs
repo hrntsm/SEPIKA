@@ -3377,9 +3377,39 @@ fn pushover_retries_near_the_horizontal_force_limit_and_records_only_equilibrium
 }
 
 #[test]
+fn default_plastic_zone_stops_near_full_plastic_moment_before_the_target() {
+    let model = single_column_model(235.0, 80_000.0);
+    let dofmap = DofMap::build(&model);
+    let result = pushover_analysis_recording(
+        &model,
+        &dofmap,
+        &Reducer::build(&model, &dofmap),
+        SeismicDir::X,
+        50,
+        PushoverTarget::from_max_disp(200.0),
+        &model.combinations[0].terms,
+        DuctilityMethod::default(),
+    )
+    .unwrap();
+    assert!(matches!(
+        result.termination,
+        PushoverTermination::NonConvergence { .. }
+    ));
+    let last = result.steps.last().unwrap();
+    assert!(last.top_disp < 200.);
+    // 100 mm角の全塑性モーメント 58.75 kN·m、柱高 3 m。
+    assert!(
+        (19_500.0..=19_583.34).contains(&last.base_shear),
+        "{last:?}"
+    );
+}
+
+#[test]
 fn pushover_extends_beyond_design_level_to_first_displacement_target() {
     let seismic_weight = 80_000.0;
-    let model = single_column_model(235.0, seismic_weight);
+    let mut model = single_column_model(235.0, seismic_weight);
+    // 全塑性耐力に達する前の部分降伏域で目標変位を横切る。
+    model.elements[0].plastic_zone = Some(500.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let result = pushover_analysis_recording(
@@ -3419,7 +3449,7 @@ fn pushover_extends_beyond_design_level_to_first_displacement_target() {
     }
     assert!(
         !result.hinges.is_empty(),
-        "降伏（ヒンジ発生）後の硬化域まで載荷されていること"
+        "降伏（ヒンジ発生）後まで載荷されていること"
     );
     assert!(
         result.qu > 0.2 * seismic_weight * 1.05,
@@ -4275,8 +4305,8 @@ fn test_pushover_singular_tangent_reports_dof_diagnosis() {
 }
 
 #[test]
-fn low_yield_strength_with_positive_hardening_reaches_target_in_equilibrium() {
-    let model = single_column_model(0.5, 100_000.0);
+fn perfectly_plastic_column_stops_with_equilibrated_steps_below_plastic_capacity() {
+    let model = single_column_model(0.5, 100.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let result = pushover_analysis_recording(
@@ -4289,12 +4319,16 @@ fn low_yield_strength_with_positive_hardening_reaches_target_in_equilibrium() {
         &[],
         DuctilityMethod::default(),
     )
-    .expect("正の降伏後剛性を持つ低降伏応力柱は目標まで釣り合う");
-    assert!(matches!(
-        result.termination,
-        PushoverTermination::TargetReached
-    ));
-    assert!((199.98..=200.0).contains(&result.steps.last().unwrap().top_disp));
+    .unwrap();
+    assert!(
+        matches!(
+            result.termination,
+            PushoverTermination::NonConvergence { .. }
+        ),
+        "{:?}",
+        result.termination
+    );
+    assert!(result.steps.last().unwrap().top_disp < 200.0);
     let history = result
         .member_history
         .iter()
@@ -4303,7 +4337,7 @@ fn low_yield_strength_with_positive_hardening_reaches_target_in_equilibrium() {
     assert_eq!(history.records.len(), result.steps.len());
     let confirmed = result.confirmed_history.as_ref().unwrap();
     for (i, (step, member)) in result.steps.iter().zip(&history.records).enumerate() {
-        let applied_shear = 20_000.0 * step.load_factor;
+        let applied_shear = 20.0 * step.load_factor;
         assert!((step.base_shear - applied_shear).abs() < 0.01, "{step:?}");
         let base_moment = f64::from(member.my_i).hypot(f64::from(member.mz_i));
         let tip_moment = f64::from(member.my_j).hypot(f64::from(member.mz_j));
@@ -4324,14 +4358,9 @@ fn low_yield_strength_with_positive_hardening_reaches_target_in_equilibrium() {
         .flat_map(|(_, sections)| sections)
         .flat_map(|section| &section.fibers)
         .any(|fiber| fiber.yield_ratio > 1.0));
-    let curve = &result.capacity_curve;
-    let last = &curve[curve.len() - 1];
-    let previous = &curve[curve.len() - 2];
-    let post_yield_stiffness =
-        (last.base_shear - previous.base_shear) / (last.roof_disp - previous.roof_disp);
-    // 1/k=L³/(3EI)+L/(GA_s)+L²Lp(1/(0.01EI_f)−1/(EI_f))、Lp=50、I_f=8.3125e6。
-    let expected = 1.0 / (1.0 / 31.835058008936937 + 3000.0 / (79_000.0 * (10000.0 / 1.2)));
-    assert!((post_yield_stiffness - expected).abs() < 1.0e-5);
+    // 100 mm角の全塑性曲げ耐力 0.5×100³/4 N·mm を柱高 3000 mm で割る。
+    let last = result.steps.last().unwrap().base_shear;
+    assert!((41.5..=41.6667).contains(&last), "{last}");
 }
 
 #[test]
@@ -4588,7 +4617,8 @@ fn checked_fiber_trial_failures_reach_public_pushover_with_element_and_phase() {
 fn public_pushover_rejects_finite_f64_responses_that_overflow_member_history() {
     let kind = ElementKind::Beam;
     let weight = 1e139;
-    let mut model = single_column_model(235.0, weight);
+    // 履歴の数値範囲を調べるので、載荷中に部材耐力で頭打ちにしない。
+    let mut model = single_column_model(1.0e150, weight);
     model.elements[0].kind = kind;
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);

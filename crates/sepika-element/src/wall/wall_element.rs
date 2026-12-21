@@ -3231,6 +3231,9 @@ mod capacity_issue_tests {
                     let material: sepika_material::MenegottoPinto =
                         bincode::deserialize(&point.mats[index].serialize_state()).unwrap();
                     assert!((material.fy - expected_fy).abs() < 1e-10);
+                    let (stress, tangent) = point.mats[index].probe(0.03);
+                    assert!((stress - expected_fy).abs() < 1e-9);
+                    assert!(tangent.abs() < 1e-9);
                     area += bar.area;
                     yield_force += bar.area * material.fy;
                 }

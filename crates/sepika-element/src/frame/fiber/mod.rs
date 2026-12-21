@@ -1205,10 +1205,7 @@ impl FiberBeam {
                 }
                 kbb[a * n + a] += ra.spring;
             }
-            let lu = sepika_math::dense_lu::CheckedDenseLu::factorize(&kbb[..n * n], n)
-                .map_err(|error| format!("端部接続の外側釣合い: {error}"))?;
-            let du = lu
-                .solve(&r[..n], 1)
+            let du = sepika_math::dense_lu::solve_consistent_min_norm(&kbb[..n * n], n, &r[..n], 1)
                 .map_err(|error| format!("端部接続の外側釣合い: {error}"))?;
             let merit: f64 = (0..n).map(|k| (r[k] / merit_scales[k]).powi(2)).sum();
             if !merit.is_finite() {

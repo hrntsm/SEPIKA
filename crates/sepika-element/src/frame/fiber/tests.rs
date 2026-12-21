@@ -1706,6 +1706,36 @@ fn rc_beam_requires_every_tension_bar_and_checks_the_compressed_corner() {
 }
 
 #[test]
+fn steel_and_rc_bars_share_horizontal_asymptotes_for_both_analysis_kinds() {
+    let mut steel = build_test_model(None);
+    steel.materials[0].fy = Some(235.0);
+    for (model, tag, fy) in [(steel, 2, 235.0), (rc_fiber_model(), 1, 345.0)] {
+        for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
+            let beam = FiberBeam::with_plastic_zone(
+                &model.elements[0],
+                &model,
+                300.0,
+                StrengthBasis::Nominal,
+                kind,
+            );
+            for point in &beam.gauss_points {
+                let index = point
+                    .section
+                    .fibers
+                    .iter()
+                    .position(|f| f.material == tag)
+                    .unwrap();
+                for sign in [-1.0, 1.0] {
+                    let (stress, tangent) = point.mats[index].probe(sign * 0.03);
+                    assert_relative_eq!(stress, sign * fy, epsilon = 1e-9);
+                    assert!(tangent.abs() < 1e-9);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn test_rc_fiber_section_includes_separated_rebar() {
     let model = rc_fiber_model();
     let fb = FiberBeam::with_plastic_zone(
@@ -2848,7 +2878,7 @@ fn 両端のせいが違っても中央の弾性剛性と質量を保ち小さ�
         beam.update_state(&u, false, &ctx).unwrap();
         assert_relative_eq!(
             beam.internal_force(&ctx).data[6],
-            3_079_933.765_58,
+            3_079_729.076_01,
             max_relative = 1e-6
         );
         beam.revert_state();
@@ -2856,12 +2886,12 @@ fn 両端のせいが違っても中央の弾性剛性と質量を保ち小さ�
         beam.update_state(&u, false, &ctx).unwrap();
         assert_relative_eq!(
             beam.internal_force(&ctx).data[6],
-            3_213_382.458_97,
+            3_195_984.391_82,
             max_relative = 1e-6
         );
         assert_relative_eq!(
             beam.tangent_stiffness(&ctx).get(6, 6),
-            87_126.161_56,
+            571.752_80,
             max_relative = 1e-5
         );
         let probes = beam.end_ductility_probes();

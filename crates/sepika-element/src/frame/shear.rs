@@ -267,7 +267,11 @@ impl Mechanics {
         })
     }
 
-    fn projected_slip(&self, face: Face, old_slip: [f64; 2]) -> Result<[f64; 2], String> {
+    fn projected_slip(
+        &self,
+        face: Face,
+        old_slip: [f64; 2],
+    ) -> Result<[f64; 2], ElementUpdateError> {
         let sign = face.shear_sign();
         let shear_n = face.shear_n();
         let axial_n = face.axial_compression_n();
@@ -288,6 +292,13 @@ impl Mechanics {
             shear_n
         };
         let surface = capacity.prepare_projection(projection_direction, axial_n, moment)?;
+        let projection_error = |reason: &str| {
+            if capacity.is_rc() {
+                ElementUpdateError::Other(reason.into())
+            } else {
+                ElementUpdateError::SteelPlasticConvergence(reason.into())
+            }
+        };
         let mut point = target;
         let mut planes = SmallVec::<[[f64; 3]; 8]>::new();
         for _ in 0..48 {
@@ -305,16 +316,18 @@ impl Mechanics {
             }
             planes.push([normal[0] / norm, normal[1] / norm, 1.0 / norm]);
             point = nearest_feasible_point(target, &planes)
-                .ok_or("線材せん断ばねの降伏面に射影できません")?;
+                .ok_or_else(|| projection_error("線材せん断ばねの降伏面に射影できません"))?;
         }
-        Err("線材せん断ばねの降伏面への射影が収束しません".into())
+        Err(projection_error(
+            "線材せん断ばねの降伏面への射影が収束しません",
+        ))
     }
 
     fn slip_increment(
         &self,
         face: Face,
         old_slip: [f64; 2],
-    ) -> Result<([f64; 2], [[f64; 6]; 2]), String> {
+    ) -> Result<([f64; 2], [[f64; 6]; 2]), ElementUpdateError> {
         let target = self.projected_slip(face, old_slip)?;
         let mut derivative = [[0.0; 6]; 2];
         if target == old_slip {
@@ -359,7 +372,9 @@ impl Mechanics {
                 (Ok(p), Ok(m)) => (p, m, 2.0 * delta),
                 (Ok(p), Err(_)) => (p, target, delta),
                 (Err(_), Ok(m)) => (target, m, delta),
-                (Err(p), Err(m)) => return Err(format!("線材せん断接線: {p} / {m}")),
+                (Err(p), Err(m)) => {
+                    return Err(p.with_context(format!("線材せん断接線、反対側の評価も失敗（{m}）")))
+                }
             };
             for (j, row) in derivative.iter_mut().enumerate() {
                 row[i] = (upper[j] - lower[j]) / interval;
@@ -619,8 +634,10 @@ fn nearest_feasible_point(target: [f64; 2], planes: &[[f64; 3]]) -> Option<[f64;
         }
     };
     for (i, &[x, y, c]) in planes.iter().enumerate() {
-        let distance = target[0] * x + target[1] * y - c;
-        consider([target[0] - distance * x, target[1] - distance * y]);
+        // 大きな試行力から同程度の補正量を引くと降伏面までの距離が桁落ちする。
+        let along = x * target[1] - y * target[0];
+        let norm_sq = x * x + y * y;
+        consider([(x * c - y * along) / norm_sq, (y * c + x * along) / norm_sq]);
         for &[a, b, d] in &planes[..i] {
             let det = x * b - y * a;
             if det.abs() > 64.0 * f64::EPSILON {

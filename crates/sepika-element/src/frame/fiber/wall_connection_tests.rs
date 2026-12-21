@@ -413,10 +413,13 @@ fn singular_inner_trial_after_material_evaluation_rolls_back_and_allows_retry() 
     let model = Model::default();
     let ctx = Ctx { model: &model };
     let mut fiber = raw_member(false);
-    for gp in &mut fiber.gauss_points {
+    // 両端が異なる軸力で頭打ちになると同時には釣り合わない。
+    for (end, gp) in fiber.gauss_points.iter_mut().enumerate() {
         for material in &mut gp.mats {
             *material = Box::new(sepika_material::uniaxial::Bilinear::new(
-                200000.0, 200.0, 0.0,
+                200000.0,
+                200.0 + end as f64,
+                0.0,
             ));
         }
     }
@@ -434,7 +437,10 @@ fn singular_inner_trial_after_material_evaluation_rolls_back_and_allows_retry() 
     du.data[6] = 4.5;
     let error = member.update_state(&du, true, &ctx).unwrap_err();
     assert!(
-        error.to_string().contains("内側断面釣合いのJacobian"),
+        matches!(
+            error,
+            crate::behavior::ElementUpdateError::SteelPlasticConvergence(_)
+        ) && error.to_string().contains("内側断面釣合いのJacobian"),
         "{error}"
     );
     assert_eq!(member.serialize_checkpoint(), checkpoint);

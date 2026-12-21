@@ -90,7 +90,7 @@ impl Station {
     }
 
     // 断面力を求める写像と塑性変形を戻す転置写像で、同じせん断力の腕を用いる。
-    fn terms(&self, c: usize) -> [(usize, f64); 2] {
+    pub(super) fn terms(&self, c: usize) -> [(usize, f64); 2] {
         let sign = if self.end == 0 { -1. } else { 1. };
         [
             (HINGE_SLOTS[3 * self.end + c], sign),

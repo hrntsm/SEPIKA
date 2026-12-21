@@ -702,3 +702,11 @@ fn rc_column_uses_each_trial_compression_at_the_same_face() {
         .as_ref()
         .is_some_and(|e| { e.as_ref().is_err_and(|reason| reason.contains("引張軸力")) })));
 }
+
+#[test]
+fn remote_trial_projects_onto_the_yield_plane_without_losing_its_offset() {
+    assert_eq!(
+        nearest_feasible_point([1e25, 2.], &[[1., 0., 3.]]),
+        Some([3., 2.])
+    );
+}

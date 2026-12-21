@@ -1,8 +1,7 @@
 use super::FiberBeam;
 use crate::behavior::LocalMat;
 use crate::wall::side_column::local_equilibrium::{
-    solve_local_equilibrium, solve_local_equilibrium_damped, LocalEquilibriumError,
-    LocalEquilibriumOptions, LocalTrialResponse,
+    solve_fiber_equilibrium, LocalEquilibriumError, LocalEquilibriumOptions, LocalTrialResponse,
 };
 use crate::wall::side_column::release_connection::ReleaseConnection;
 use sepika_core::model::EndCondition;
@@ -111,11 +110,9 @@ impl FiberBeam {
     ) -> Result<LocalMat, String> {
         let response = self.wall_connection_response(connection, tangent)?;
         let n = response.residual.len();
-        let lu = CheckedDenseLu::factorize(&response.kbb, n)
-            .map_err(|error| format!("外側壁接続の接線: {error}"))?;
-        let derivative = lu
-            .solve(&response.kba, 12)
-            .map_err(|error| format!("外側壁接続の接線: {error}"))?;
+        let derivative =
+            sepika_math::dense_lu::solve_consistent_min_norm(&response.kbb, n, &response.kba, 12)
+                .map_err(|error| format!("外側壁接続の接線: {error}"))?;
         let mut result = LocalMat::zeros(12);
         for i in 0..12 {
             for j in 0..12 {
@@ -188,13 +185,13 @@ impl FiberBeam {
             self.wall_connection_response(&connection, &tangent)
                 .map_err(LocalEquilibriumError::Evaluation)
         };
-        let solution = match solve_local_equilibrium(&b, options, &mut evaluate) {
+        let solution = match solve_fiber_equilibrium(&b, options, false, &mut evaluate) {
             Err(
                 LocalEquilibriumError::NotConverged { .. }
                 | LocalEquilibriumError::ElementUpdate(ElementUpdateError::ConcreteCompressionLimit(
                     _,
                 )),
-            ) => solve_local_equilibrium_damped(&restart_rotations, options, &mut evaluate),
+            ) => solve_fiber_equilibrium(&restart_rotations, options, true, &mut evaluate),
             result => result,
         }
         .map_err(|error| match error {

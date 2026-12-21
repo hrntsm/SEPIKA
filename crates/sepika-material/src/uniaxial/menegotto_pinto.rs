@@ -64,9 +64,9 @@ struct MpState {
 }
 
 impl MenegottoPinto {
-    /// 既定パラメータで生成する。
+    /// 降伏後の漸近勾配比を0とし、等方硬化なしで生成する。
     pub fn new(e: f64, fy: f64) -> Self {
-        Self::with_params(e, fy, 0.01, 20.0, 18.5, 0.15)
+        Self::with_params(e, fy, 0.0, 20.0, 18.5, 0.15)
     }
 
     /// 等方硬化なし（a3=0, a4=1）でパラメータ指定。
@@ -399,6 +399,22 @@ mod tests {
         let mut mp = MenegottoPinto::new(205000.0, 235.0);
         let (stress, _) = mp.trial(0.001);
         assert_relative_eq!(stress, 205.0, epsilon = 5.0);
+    }
+
+    #[test]
+    fn default_steel_approaches_yield_stress_without_hardening_in_both_directions() {
+        for sign in [-1.0, 1.0] {
+            let mut steel = MenegottoPinto::new(205000.0, 258.5);
+            let (stress, tangent) = steel.trial(sign * 0.025);
+            assert_relative_eq!(stress, sign * 258.5, epsilon = 1e-10);
+            assert!(tangent.abs() < 1e-10);
+            steel.commit();
+            assert_relative_eq!(
+                steel.trial(sign * 0.02499999).1,
+                205000.0,
+                max_relative = 1e-6
+            );
+        }
     }
 
     #[test]

@@ -927,8 +927,8 @@ mod tests {
                     records.member_history_steps[10][beam].rc_beam_ends,
                     [BeforeYield; 2]
                 );
-                assert_eq!(first_step(0, BottomYield), Some(21));
-                assert_eq!(first_step(1, TopYield), Some(25));
+                assert_eq!(first_step(0, BottomYield), None);
+                assert_eq!(first_step(1, TopYield), None);
                 assert_eq!(first_step(1, CompressionLimit), Some(35));
                 for r in &records.member_history_steps {
                     let [i, j] = r[beam].rc_beam_faces.map(Result::unwrap);
@@ -938,9 +938,9 @@ mod tests {
                 let [i, j] = records.member_history_steps[25][beam]
                     .rc_beam_faces
                     .map(Result::unwrap);
-                approx::assert_abs_diff_eq!(i.mz, 462.314e6, epsilon = 500.);
-                approx::assert_abs_diff_eq!(j.mz, -515.573e6, epsilon = 500.);
-                approx::assert_abs_diff_eq!(i.n, -1171.959e3, epsilon = 0.5);
+                approx::assert_abs_diff_eq!(i.mz, 461.471e6, epsilon = 500.);
+                approx::assert_abs_diff_eq!(j.mz, -515.351e6, epsilon = 500.);
+                approx::assert_abs_diff_eq!(i.n, -1173.511e3, epsilon = 0.5);
             }
         }
     }

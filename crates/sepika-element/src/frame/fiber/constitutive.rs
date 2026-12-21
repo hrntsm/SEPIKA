@@ -1,6 +1,6 @@
 use super::{FiberBeam, GaussPoint, HingeState, Station, HINGE_SLOTS};
 use crate::behavior::{ElementUpdateError, LocalMat};
-use sepika_math::dense_lu::CheckedDenseLu;
+use sepika_math::dense_lu::{solve_consistent_min_norm, CheckedDenseLu, DenseSolveError};
 
 impl HingeState {
     pub(super) fn new(
@@ -260,26 +260,32 @@ impl FiberBeam {
             let normalized_jacobian: Vec<f64> = (0..n * n)
                 .map(|i| response.jacobian[i] / scales[i / n] / scales[i % n])
                 .collect();
-            let lu = CheckedDenseLu::factorize(&normalized_jacobian, n).map_err(|error| {
-                format!(
-                    "内側断面釣合いのJacobian: {error}; iteration={iteration}, residual={:?}",
-                    response.residual
-                )
-            })?;
             if response.normalized_residual <= 1.0e-10 {
                 let h = &mut self.hinge;
                 h.trial_eta = eta;
                 h.trial_plastic = response.plastic;
                 return Ok(());
             }
-            let correction = lu
-                .solve(
-                    &(0..n)
-                        .map(|i| response.residual[i] / scales[i])
-                        .collect::<Vec<_>>(),
-                    1,
-                )
-                .map_err(|error| format!("内側断面釣合いの増分: {error}"))?;
+            let rhs: Vec<_> = (0..n).map(|i| response.residual[i] / scales[i]).collect();
+            let correction =
+                solve_consistent_min_norm(&normalized_jacobian, n, &rhs, 1).map_err(|error| {
+                    let reason = format!(
+                        "内側断面釣合いのJacobian: {error}; iteration={iteration}, residual={:?}",
+                        response.residual
+                    );
+                    if matches!(
+                        error,
+                        DenseSolveError::Residual { .. } | DenseSolveError::Svd
+                    ) && self
+                        .gauss_points
+                        .iter()
+                        .all(|gp| gp.section.fibers.iter().all(|f| f.material == 2))
+                    {
+                        ElementUpdateError::SteelPlasticConvergence(reason)
+                    } else {
+                        ElementUpdateError::Other(reason)
+                    }
+                })?;
             let merit: f64 = (0..n)
                 .map(|a| (response.residual[a] / response.scales[a]).powi(2))
                 .sum();
@@ -343,14 +349,11 @@ impl FiberBeam {
         let normalized_jacobian: Vec<f64> = (0..n * n)
             .map(|i| response.jacobian[i] / scales[i / n] / scales[i % n])
             .collect();
-        let lu = CheckedDenseLu::factorize(&normalized_jacobian, n)
-            .map_err(|error| format!("内側断面接線のJacobian: {error}"))?;
         let pk = h.projected_stiffness();
         let rhs: Vec<_> = (0..n * 12)
             .map(|i| pk[i / 12][i % 12] / scales[i / 12])
             .collect();
-        let derivative = lu
-            .solve(&rhs, 12)
+        let derivative = solve_consistent_min_norm(&normalized_jacobian, n, &rhs, 12)
             .map_err(|error| format!("内側断面の整合接線: {error}"))?;
         let mut tangent = h.k_el.clone();
         for i in 0..12 {
@@ -370,6 +373,20 @@ impl FiberBeam {
         }
         if tangent.data.iter().any(|value| !value.is_finite()) {
             return Err("整合接線が非有限です".into());
+        }
+        // 可撓端で断面力の微分がゼロなら、弾性項と補正項の桁落ちを接合部の拘束剛性にしない。
+        for (station, gp) in h.stations.iter().zip(&self.gauss_points) {
+            for (a, row) in gp.cached_stiff.iter().enumerate() {
+                if station.active[a] && *row == [0.; 3] {
+                    let [(slot, _), (_, arm)] = station.terms(a);
+                    if arm == 0. {
+                        for j in 0..12 {
+                            tangent.set(slot, j, 0.);
+                            tangent.set(j, slot, 0.);
+                        }
+                    }
+                }
+            }
         }
         Ok(tangent)
     }
@@ -521,10 +538,13 @@ impl FiberBeam {
             kba[a * 12 + release.dof] = -release.spring;
             kab[release.dof * n + a] = -release.spring;
         }
-        let lu = CheckedDenseLu::factorize(&kbb, n)
-            .map_err(|error| format!("外側端部接続の整合接線: {error}"))?;
-        let solved = lu
-            .solve(&kba, 12)
+        if indices.iter().any(|&index| {
+            let r = &self.releases[index];
+            self.initial_elastic_stiffness.get(r.dof, r.dof) + r.spring <= 0.0
+        }) {
+            return Err("端部解放の初期剛性が特異です".into());
+        }
+        let solved = solve_consistent_min_norm(&kbb, n, &kba, 12)
             .map_err(|error| format!("外側端部接続の整合接線: {error}"))?;
         for i in 0..12 {
             for j in 0..12 {
