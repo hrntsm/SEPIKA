@@ -139,6 +139,7 @@ fn run_case() -> (f64, PushoverResult) {
     let target = PushoverTarget {
         max_disp: None,
         max_drift_angle: Some(1.0 / 50.0),
+        min_stiffness_ratio: None,
     };
     let t0 = Instant::now();
     let result = pushover_analysis_recording(

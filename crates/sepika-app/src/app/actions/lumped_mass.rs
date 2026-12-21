@@ -470,6 +470,7 @@ mod tests {
             source_target: sepika_solver::nonlinear::pushover::PushoverTarget {
                 max_disp: Some(20.0),
                 max_drift_angle: None,
+                min_stiffness_ratio: None,
             },
             bending_yield_drift: fit.skeleton.q2 * 0.009,
         }];

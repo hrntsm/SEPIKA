@@ -312,7 +312,10 @@ impl App {
                 }
                 sepika_app::analysis::MechanismType::Partial => "部分崩壊形".to_string(),
             };
-            ui.label(format!("崩壊機構（端数による参考分類） {}", mech));
+            ui.label(format!(
+                "ヒンジ数による参考分類 {}（機構成立は別途確認）",
+                mech
+            ));
             ui.separator();
             ui.label(format!("ひび割れ・ヒンジの延べ記録 {} 件", po.hinges.len()));
             ui.separator();

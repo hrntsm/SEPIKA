@@ -94,6 +94,19 @@ impl<'a> IdentificationSource<'a> {
                     ));
                 }
             }
+            if i + 1 == po.steps.len()
+                && po.termination == crate::nonlinear::pushover::PushoverTermination::TargetReached
+                && target.reached(
+                    n.roof_disp.abs(),
+                    n.story_drift
+                        .iter()
+                        .zip(&layers)
+                        .map(|(d, l)| d.abs() / l.height)
+                        .fold(0.0, f64::max),
+                )
+            {
+                fractions.push(1.0);
+            }
             if !target.is_enabled() {
                 fractions.extend(crossing(
                     po.steps[i - 1].load_factor,

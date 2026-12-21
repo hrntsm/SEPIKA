@@ -1251,7 +1251,7 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
                         crate::theme::UI_MUTED
                     },
                     format!(
-                        "解析上の崩壊機構: {}（適用条件は別途確認{}）",
+                        "ヒンジ数による参考分類: {}（機構成立・適用条件は別途確認{}）",
                         mech,
                         if warn {
                             "。機構分類だけでは Ds・Qun の適用条件を確認できません"

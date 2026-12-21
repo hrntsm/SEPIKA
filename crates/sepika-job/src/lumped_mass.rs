@@ -819,6 +819,7 @@ mod tests {
             po.target = Some(sepika_solver::nonlinear::pushover::PushoverTarget {
                 max_disp: Some(20.0),
                 max_drift_angle: None,
+                min_stiffness_ratio: None,
             });
             for (index, (d, q)) in [
                 (0.0, 0.0),

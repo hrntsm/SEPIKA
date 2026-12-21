@@ -80,6 +80,35 @@ pub(super) struct RecordedSteps {
 }
 
 impl<'a> StepRecorder<'a> {
+    pub(super) fn minimum_stiffness_ratio(&self, initial_drifts: &[f64]) -> Option<(usize, f64)> {
+        let (end, earlier) = self.steps.split_last()?;
+        let start = earlier.last();
+        let dl = end.load_factor - start.map_or(0.0, |s| s.load_factor);
+        // Ai分布一定のため、層せん断力の基準値は初期剛性との比で相殺する。
+        initial_drifts
+            .iter()
+            .zip(&end.story_drifts)
+            .enumerate()
+            .filter_map(|(i, (&d0, &d))| {
+                let delta = d - start.map_or(0.0, |s| s.story_drifts[i]);
+                let ratio = (dl * d0 / delta).abs();
+                (d0 != 0.0 && delta != 0.0 && ratio.is_finite()).then_some((i, ratio))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    pub(super) fn exceeds_target(
+        &self,
+        model: &Model,
+        dofmap: &DofMap,
+        trial: &[f64],
+        target: super::PushoverTarget,
+    ) -> bool {
+        let roof = self.run.sign.factor() * get_roof_disp(trial, model, dofmap, self.dir);
+        let drifts = compute_story_drift(model, dofmap, trial, self.dir);
+        target.exceeded(roof, max_story_drift_angle(&drifts, self.heights))
+    }
+
     pub(super) fn next_step(&self) -> u32 {
         self.confirmed_history.len() as u32
     }

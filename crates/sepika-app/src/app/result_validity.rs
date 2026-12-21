@@ -896,6 +896,7 @@ impl App {
             relevant.push_use_max_disp = cfg.push_use_max_disp;
             relevant.push_use_drift_angle = cfg.push_use_drift_angle;
             relevant.push_drift_denom = cfg.push_drift_denom;
+            relevant.push_min_stiffness_ratio = cfg.push_min_stiffness_ratio;
             relevant.push_apply_long_term = cfg.push_apply_long_term;
             relevant.ductility_method = cfg.ductility_method;
         }
@@ -2092,7 +2093,7 @@ mod purpose_tests {
     include!("../../tests/support/result_validity_fixtures.rs");
 
     #[test]
-    fn 許容変形量内の水平加力点で不足を示し終了点への差し替えを拒否する() {
+    fn 許容変形量内の終了点で不足を示し途中点への差し替えを拒否する() {
         let mut app = ready();
         app.core.analysis_cfg.push_max_disp = 0.5;
         app.run_pushover();
@@ -2100,8 +2101,8 @@ mod purpose_tests {
         let point = po.capacity_evaluation.as_ref().unwrap();
         let step = point.step;
         let end = po.capacity_curve.last().unwrap();
-        assert_eq!(end.step, step + 1);
-        assert!(end.roof_disp > 0.5);
+        assert_eq!(end.step, step);
+        assert!((0.49995..=0.5).contains(&end.roof_disp));
         assert!(po.steps[step as usize].load_factor > 0.0);
         assert!(po.steps[step as usize].top_disp <= 0.5);
         assert!(po.ds_evaluation.is_none());
@@ -2128,7 +2129,7 @@ mod purpose_tests {
             .pushover_x
             .as_mut()
             .unwrap();
-        po.capacity_evaluation.as_mut().unwrap().step = end_step;
+        po.capacity_evaluation.as_mut().unwrap().step = end_step - 1;
         assert!(app
             .adopt_holding_evaluation(EvaluationPurpose::HoldingCapacity)
             .unwrap_err()
@@ -2142,24 +2143,17 @@ mod purpose_tests {
     }
 
     #[test]
-    fn 初回超過では重力点を採用せず再設定を求める() {
+    fn 初回超過でも荷重を細分して目標直下の水平加力点を採用する() {
         let mut app = ready();
         app.core.analysis_cfg.push_max_disp = 0.001;
         app.run_pushover();
         let po = app.displayed_pushover().unwrap();
         assert_eq!(po.steps[0].load_factor, 0.0);
-        assert_eq!(po.steps.len(), 2);
-        assert!(po.capacity_evaluation.is_none());
-        for text in [
-            app.adopt_holding_evaluation(EvaluationPurpose::HoldingCapacity)
-                .unwrap_err(),
-            app.compute_holding_capacity().err().unwrap(),
-            crate::summary::build_report_csv(&app),
-        ] {
-            assert!(text.contains("Qu未算定。初回"), "{text}");
-            assert!(text.contains("地震荷重・基準分割数・終了目標を確認し、再設定"));
-            assert!(!text.contains("許容変形量で耐力不足"));
-        }
+        let step = po.capacity_evaluation.as_ref().unwrap().step as usize;
+        assert_eq!(step + 1, po.steps.len());
+        assert!(po.steps[step].load_factor > 0.0);
+        assert!((0.0009999..=0.001).contains(&po.steps[step].top_disp));
+        assert!(!crate::summary::build_report_csv(&app).contains("Qu未算定。初回"));
     }
 
     #[test]

@@ -50,6 +50,7 @@ fn unidentified_diagnostic_survives_public_save_open_without_old_success_model()
                 Some(sepika_solver::nonlinear::pushover::PushoverTarget {
                     max_disp: Some(42.0),
                     max_drift_angle: Some(1.0 / 150.0),
+                    min_stiffness_ratio: None,
                 }),
             )],
         };

@@ -214,6 +214,7 @@ pub fn compute_pushover_signed(
     let dofmap = sepika_core::dof::DofMap::build(&work);
     let reducer = sepika_solver::common::constraint::Reducer::build(&work, &dofmap);
     let target = sepika_solver::nonlinear::pushover::PushoverTarget {
+        min_stiffness_ratio: cfg.push_min_stiffness_ratio,
         max_disp: cfg.push_use_max_disp.then_some(cfg.push_max_disp),
         max_drift_angle: cfg
             .push_use_drift_angle

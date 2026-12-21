@@ -869,6 +869,7 @@ mod tests {
         po.target = Some(PushoverTarget {
             max_disp: Some(po.capacity_curve.last().unwrap().roof_disp),
             max_drift_angle: None,
+            min_stiffness_ratio: None,
         });
         let target = (0..2)
             .map(|i| 10.0 * ds[i] + 1.75 * db[i])
@@ -1083,6 +1084,7 @@ mod tests {
         po.target = Some(sepika_solver::nonlinear::pushover::PushoverTarget {
             max_disp: None,
             max_drift_angle: None,
+            min_stiffness_ratio: None,
         });
         let mut inp = input(&model, &res, SeismicDir::X);
         inp.nonlinear = true;
