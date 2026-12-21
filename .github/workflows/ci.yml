@@ -7,10 +7,12 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, closed]
 
-# 同一 PR への新しい push 時に、進行中の古い実行をキャンセルする。
+# マージ時の ref は main になるため、PR の更新とマージは PR 番号でまとめる。
+# 未マージのまま閉じた場合は ref に分け、保留中の検証も置き換えない。
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ (github.event.action != 'closed' || github.event.pull_request.merged) && github.event.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -60,7 +62,7 @@ jobs:
   # 保存はしない（同一キーへの競合保存を避ける）。
   test:
     name: テスト（${{ matrix.name }}）
-    if: github.event_name == 'pull_request'
+    if: &pr_check github.event_name == 'pull_request' && github.event.action != 'closed'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -95,7 +97,7 @@ jobs:
   test-gate:
     name: テスト
     needs: [test]
-    if: always() && github.event_name == 'pull_request'
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.action != 'closed' }}
     runs-on: ubuntu-latest
     steps:
       - name: 検証結果
@@ -104,7 +106,7 @@ jobs:
 
   clippy:
     name: Clippy静的解析
-    if: github.event_name == 'pull_request'
+    if: *pr_check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -145,7 +147,7 @@ jobs:
 
   fmt:
     name: フォーマットチェック
-    if: github.event_name == 'pull_request'
+    if: *pr_check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -157,7 +159,7 @@ jobs:
 
   audit:
     name: 脆弱性確認
-    if: github.event_name == 'pull_request'
+    if: *pr_check
     runs-on: ubuntu-latest
     # rustsec/audit-check は権限不足や "Not Found" でジョブ自体が落ちることがあるため、
     # 脆弱性の有無のみで exit code が決まる CLI の cargo audit を使う。
@@ -179,7 +181,7 @@ jobs:
 
   dependency-check:
     name: 依存性チェック
-    if: github.event_name == 'pull_request'
+    if: *pr_check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
