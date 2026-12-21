@@ -2361,6 +2361,17 @@ fn pushover_reaches_target_and_matches_public_job() {
     );
 
     let last = push.capacity_curve.last().expect("最終ステップ");
+    // この4層架構の階高は全層3500 mm、目標は1/150 rad。
+    let target_mm = 3500.0 / 150.0;
+    for point in &push.capacity_curve {
+        assert!(point.story_drift.iter().all(|d| d.abs() <= target_mm));
+    }
+    let peak_mm = last.story_drift.iter().map(|d| d.abs()).fold(0.0, f64::max);
+    assert!(peak_mm >= 0.9999 * target_mm, "{peak_mm} mm");
+    assert_eq!(
+        push.target_qu_step(&app.core.model).unwrap(),
+        Some(last.step)
+    );
     assert!(
         (last.base_shear - push.qu).abs() <= push.qu.abs() * 1e-9,
         "最終ステップのベースシア {} が解析経過の最大ベースシア {} と一致しない",

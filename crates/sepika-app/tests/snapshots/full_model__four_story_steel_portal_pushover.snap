@@ -2,7 +2,7 @@
 source: crates/sepika-app/tests/full_model.rs
 expression: "format!(\"steps={}\\nmax_base_shear={}\\nmechanism={:?}\\nhinges={}\",\npush.steps.len(), sig4(push.qu), push.mechanism, push.hinges.len(),)"
 ---
-steps=146
+steps=150
 max_base_shear=1.615e5
 mechanism=Partial
 hinges=0
