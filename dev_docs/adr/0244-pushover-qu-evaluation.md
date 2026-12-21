@@ -1,6 +1,6 @@
 # 増分解析でQuを評価する時点を終了目標と抵抗限界の先後で決める
 
-Status: accepted
+Status: partially superseded by ADR-0287（終了目標をまたぐ試行と初回の超過）
 
 ## 評価時点
 
