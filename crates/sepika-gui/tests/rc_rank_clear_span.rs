@@ -16,7 +16,11 @@ fn rc_rank_and_ds_are_held_when_clear_span_is_unconfirmed() {
         };
         let error = app.session.compute_holding_capacity().err().expect("保留");
         assert!(error.contains("部材 ID 0・断面 S0（ID 0）"), "{error}");
-        assert!(error.contains("正の内法長さが成立しません"), "{error}");
+        assert!(
+            error.lines().any(|line| line.contains("柱 ID 0・断面 S0")
+                && line.contains("両大梁面の間に正の長さの柱区間がありません")),
+            "{error}"
+        );
         assert!(
             error.contains("自動部材種別・Ds・必要保有水平耐力・合否を保留します"),
             "{error}"

@@ -293,12 +293,19 @@ pub fn rc_rank_clear_span(
     elem: &sepika_core::model::ElementData,
     section: &sepika_core::model::Section,
 ) -> Result<f64, String> {
-    crate::rc::rc_member_clear_span(elem, model).map_err(|reason| {
-        format!(
-            "部材 ID {}・断面 {}（ID {}）: {reason}。自動部材種別・Ds・必要保有水平耐力・合否を保留します",
-            elem.id.0, section.name, section.id.0,
-        )
-    })
+    crate::rc::rc_member_clear_span(elem, model)
+        .map_err(|reason| rc_rank_hold(elem, section, reason))
+}
+
+pub(super) fn rc_rank_hold(
+    elem: &sepika_core::model::ElementData,
+    section: &sepika_core::model::Section,
+    reason: impl std::fmt::Display,
+) -> String {
+    format!(
+        "部材 ID {}・断面 {}（ID {}）: 自動部材種別・Ds・必要保有水平耐力・合否を保留します。{reason}",
+        elem.id.0, section.name, section.id.0,
+    )
 }
 
 #[derive(Debug, Clone, Copy)]

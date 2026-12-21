@@ -5,7 +5,7 @@ use super::ds_group::{
 use super::holding_capacity::{FrameType, MemberRank};
 use super::holding_members::{
     holding_group_for_member, holding_rank_members, rank_new_rc_beam, rc_rank_clear_span,
-    rc_wall_ds_geometry,
+    rc_rank_hold, rc_wall_ds_geometry,
 };
 use super::width_thickness::{s_member_rank_by_kihon, steel_member_use_of};
 use crate::ultimate::RcBondAdoption;
@@ -319,10 +319,10 @@ impl DsInput<'_> {
             sec.shape,
             Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. })
         ) {
-            self.column_ranks.get(&elem.id).copied().ok_or_else(|| {
-                let missing = self.column_unavailable.join("\n");
-                format!("柱 ID {}の自動部材種別を保留します。\n{missing}", elem.id.0)
-            })?
+            self.column_ranks
+                .get(&elem.id)
+                .copied()
+                .ok_or_else(|| rc_rank_hold(elem, sec, self.column_unavailable.join("\n")))?
         } else {
             return Ok(None);
         };
