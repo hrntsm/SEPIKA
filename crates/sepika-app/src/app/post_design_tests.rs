@@ -194,7 +194,7 @@ fn post_inputs_results_roundtrip_and_design_edit_invalidates() {
     loaded.core.scoped.staleness.mark_edited();
     assert!(loaded.current_design_results().is_none());
     loaded.run_design_check();
-    assert!(!loaded.current_design_results().unwrap().beam_checks[0]
+    assert!(loaded.current_design_results().unwrap().beam_checks[0]
         .2
         .post
         .as_ref()

@@ -1,6 +1,6 @@
 # 鋼梁の横座屈修正係数は補剛区間ごとに規準式で算定する
 
-Status: accepted
+Status: partially superseded by ADR-0282（非単調分布と片持ち梁）
 
 Related: [ADR 0182](0182-normal-design-check-sections.md)
 

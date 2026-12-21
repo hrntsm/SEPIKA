@@ -504,6 +504,7 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
             let g = beam_response(&gravity, l, 1.0, BeamSupport::Pinned)
                 .map_err(|e| format!("鉛直荷重応答: {e}"))?;
             let ctx = DesignCtx {
+                box_shear_area: model.stress_cfg.box_shear_area,
                 kind: MemberKind::Column,
                 term: if short {
                     LoadTerm::Short
@@ -679,15 +680,13 @@ mod tests {
         let dead = m.post_design_inputs[0].lateral_loads[0].case;
         m.combinations[0].terms = vec![(dead, 1.0)];
         let r = run(&m);
-        assert!(!r.complete(), "{r:?}");
+        assert!(r.complete(), "{r:?}");
         assert!(r.ratio().is_finite());
         assert!(r.evaluated_ratio().is_some());
-        assert_eq!(r.verdict(), None);
+        assert_eq!(r.verdict(), Some(true));
         let c = &r.combinations[0];
-        assert!(c
-            .reasons
-            .iter()
-            .any(|reason| reason.contains("せん断力の断面形状・方向")));
+        assert!(c.reasons.is_empty());
+
         let gravity = c.gravity_reactions.unwrap();
         assert!((gravity[0] - 1070.112).abs() < 1e-6);
         assert_eq!(gravity[1], 0.0);
@@ -784,7 +783,17 @@ mod tests {
         // 荷重点では45 kN·m。許容曲げは Z=230601.3867 mm³、Fb=235/1.5 N/mm²。
         let allowable_moment = 230_601.386_666_666_66 * (235.0 / 1.5);
         assert!(45.0e6 > allowable_moment);
-        assert!((check.ratio() - 30.0e6 / allowable_moment).abs() < 1e-12);
+        assert!(
+            (check
+                .components
+                .iter()
+                .find(|c| c.kind == CheckKind::AxialBending)
+                .unwrap()
+                .ratio
+                - 30.0e6 / allowable_moment)
+                .abs()
+                < 1e-12
+        );
         assert!(check.ratio() <= 1.0);
         assert!(r.ratio() < 1.0);
     }
@@ -819,7 +828,7 @@ mod tests {
         let CheckOutcome::Checked(end_check) = &end.check else {
             panic!("{:?}", end.check);
         };
-        assert!(!end_check
+        assert!(end_check
             .components
             .iter()
             .any(|c| c.kind == CheckKind::Shear));
@@ -1072,7 +1081,7 @@ mod tests {
             };
             let r = run(&m);
             let c = &r.combinations[0];
-            assert!(!r.complete());
+            assert!(r.complete());
             assert!(r.ratio().is_finite());
             let reactions = c.lateral_reactions.unwrap();
             assert!((reactions[0][0] / w - 1500.0).abs() < 1e-8);
@@ -1097,7 +1106,7 @@ mod tests {
                 .iter()
                 .any(|c| c.kind == CheckKind::AxialBending));
             assert!(check.components.iter().all(|c| c.ratio.is_finite()));
-            assert!(!check.components.iter().any(|c| c.kind == CheckKind::Shear));
+            assert!(check.components.iter().any(|c| c.kind == CheckKind::Shear));
         }
     }
     #[test]
@@ -1106,7 +1115,7 @@ mod tests {
         let before = run(&m);
         m.wall_regions[0].posts[0].gravity_end_shares = Some([0.0, 1.0]);
         let after = run(&m);
-        assert!(!after.complete());
+        assert!(after.complete());
         assert!(before.combinations[0]
             .positions
             .iter()
@@ -1166,6 +1175,7 @@ mod tests {
         assert!(!missing.complete());
         assert!(missing.combinations[0].positions.iter().all(|p| {
             matches!(&p.check, CheckOutcome::Skipped { reason } if reason.contains("座屈条件"))
+            || matches!(&p.check,CheckOutcome::Checked(r) if r.components.iter().all(|c|c.kind==CheckKind::Shear))
         }));
     }
     #[test]
@@ -1233,7 +1243,7 @@ mod tests {
                 w2: w * factor,
             };
             let r = run(&m);
-            assert!(!r.complete());
+            assert!(r.complete());
             assert_eq!(r.ratio() <= 1.0, ok, "{}", r.ratio());
         }
         let long = run(&m);
@@ -1333,7 +1343,7 @@ mod tests {
         let c = &baseline.combinations[0];
         assert_eq!(c.deflection_ratio, Some(delta / 3000.0));
         assert!(!c.deflection_limit_exceeded_without_ratio);
-        assert!(!baseline.complete());
+        assert!(baseline.complete());
     }
 
     #[test]
@@ -1427,7 +1437,7 @@ mod tests {
             p: 6000.0,
         };
         let r = run(&m);
-        assert!(!r.complete());
+        assert!(r.complete());
         let c = &r.combinations[0];
         // 鉄骨線重量0.356704 N/mm、架け側の面間自重区間800 mmの半分142.6816 Nを受ける。
         let reactions = c
@@ -1456,7 +1466,7 @@ mod tests {
                 < 1e-8
         );
         let rotated = run(&m);
-        assert!(!rotated.complete());
+        assert!(rotated.complete());
         assert!(
             (rotated.combinations[0]
                 .gravity_reactions

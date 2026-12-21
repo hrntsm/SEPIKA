@@ -170,3 +170,27 @@ fn rounded_box_uses_current_shape_j_and_prioritizes_supplied_j_without_changing_
         observe_torsion(&mut fiber(&m).unwrap(), &m, gs * expected_j);
     }
 }
+
+#[test]
+fn 半剛柱脚でもねじりだけを解放し曲げばねは残す() {
+    let mut m = model(
+        SectionShape::SteelBox {
+            height: 250.,
+            width: 250.,
+            thick: 12.,
+            horizontal_thick: 12.,
+            corner_r: Some(30.),
+        },
+        false,
+    );
+    m.elements[0].end_cond[0] = EndCondition::SemiRigid { k_theta: 4e10 };
+    m.nodes[1].restraint = Dof6Mask::FIXED;
+    let ctx = Ctx { model: &m };
+    let mut beam = BeamElement::try_new(&m.elements[0], &m).unwrap();
+    let mut fiber = fiber(&m).unwrap();
+    for el in [&mut beam as &mut dyn ElementBehavior, &mut fiber] {
+        let k = el.tangent_stiffness(&ctx);
+        assert!(k.get(3, 3).abs() < 1e-5 && k.get(9, 9).abs() < 1e-5);
+        assert!(k.get(4, 4) > 0. && k.get(4, 4) < 4e10 && k.get(5, 5) > 0. && k.get(5, 5) < 4e10);
+    }
+}

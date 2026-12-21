@@ -70,23 +70,13 @@ fn s例題の全柱の表示応力と座屈長から両端の長期軸曲げ検�
                 &model.materials[sec.material.unwrap().index()],
                 &ctx,
             );
-            assert!(
-                matches!(&result,CheckOutcome::Skipped{reason} if reason.contains("せん断力の断面形状")),
-                "{result:?}"
-            );
-            // 角形鋼管のせん断照査が適用外のため、外部の N＋M 欄に対応する成分だけを独立に比較する。
-            let nm =
-                MemberForcesAt::from_local(end as f64, [-n * 1e3, 0., 0., 0., y * 1e6, x * 1e6])
-                    .unwrap();
-            let outcome = SteelDesign.check(
-                &nm,
-                sec,
-                &model.materials[sec.material.unwrap().index()],
-                &ctx,
-            );
-            let CheckOutcome::Checked(check) = outcome else {
-                panic!("{outcome:?}")
+            let CheckOutcome::Checked(check) = result else {
+                panic!("{result:?}")
             };
+            assert!(check
+                .components
+                .iter()
+                .any(|c| c.kind == CheckKind::Shear && c.detail.contains("直線部2面")));
             let ratio = check
                 .components
                 .iter()

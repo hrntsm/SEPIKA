@@ -37,16 +37,16 @@ pub use wall::{
 };
 
 /// 面走査の入力となる 1 本の部材（無向の辺。半辺は本モジュールが内部で作る）。
-pub(crate) struct Edge {
+pub(crate) struct Edge<T = ElemId> {
     pub a: NodeId,
     pub b: NodeId,
-    pub elem: ElemId,
+    pub elem: T,
 }
 
 /// 面走査で見つかった 1 つの閉路。
-pub(crate) struct Face {
+pub(crate) struct Face<T = ElemId> {
     pub boundary: Vec<NodeId>,
-    pub edges: Vec<ElemId>,
+    pub edges: Vec<T>,
     /// `proj` が返す 2D 座標系での符号付き面積（シューレース公式）。
     /// 外周面の判別は呼び出し側が行う（モジュールドキュメント参照）。
     pub signed_area: f64,
@@ -57,11 +57,11 @@ pub(crate) struct Face {
 /// 戻り値は `(検出した閉路の一覧, 閉じなかった走査の数)`。後者は各半辺の後続が
 /// 一意に定まる不変条件の番人であり、0 でなければ呼び出し側のグラフ構築に誤りがある。
 /// 閉路の順序は開始半辺の安定順（`(NodeId, NodeId)` の辞書順）。
-pub(crate) fn scan_faces<P>(edges: &[Edge], proj: P) -> (Vec<Face>, usize)
+pub(crate) fn scan_faces<P, T: Copy>(edges: &[Edge<T>], proj: P) -> (Vec<Face<T>>, usize)
 where
     P: Fn(NodeId) -> Option<[f64; 2]>,
 {
-    let mut half: HashMap<(NodeId, NodeId), ElemId> = HashMap::new();
+    let mut half: HashMap<(NodeId, NodeId), T> = HashMap::new();
     for e in edges {
         if e.a == e.b {
             continue;

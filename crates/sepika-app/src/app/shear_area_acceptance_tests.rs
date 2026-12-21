@@ -93,23 +93,21 @@ fn constructed_cantilever_keeps_supplied_stiffness_area() {
     assert_eq!(app.core.model.sections[0].as_z, 1600.0);
 }
 
-fn assert_box_shear_incomplete(app: &App) {
+fn assert_box_shear_checked(app: &App) {
     let checks = &app.current_design_results().unwrap().member_checks;
     assert!(!checks.is_empty());
-    assert!(checks.iter().flat_map(|m| &m.positions).all(|p| {
-        matches!(&p.outcome, CheckOutcome::Skipped { reason } if reason.contains("せん断力の断面形状・方向"))
-    }));
+    assert!(checks.iter().flat_map(|m|&m.positions).all(|p|matches!(&p.outcome,CheckOutcome::Checked(r) if r.components.iter().any(|c| c.detail.contains("直線部2面")))),"{checks:?}");
     let csv = crate::summary::build_report_csv(app);
-    assert!(csv.contains(",-,検定不能,"), "{csv}");
+    assert!(!csv.contains(",-,検定不能,"), "{csv}");
 }
 
 #[test]
-fn rounded_box_shear_stays_incomplete_through_recheck_save_and_report() {
+fn rounded_box_shear_stays_checked_through_recheck_save_and_report() {
     let mut app = rounded_box_girder();
-    assert_box_shear_incomplete(&app);
+    assert_box_shear_checked(&app);
     let input = rmp_serde::to_vec_named(&app.core.model).unwrap();
     app.run_design_check();
-    assert_box_shear_incomplete(&app);
+    assert_box_shear_checked(&app);
     assert_eq!(rmp_serde::to_vec_named(&app.core.model).unwrap(), input);
     let path = std::env::temp_dir().join(format!("sepika-417-box-{}.ovika", std::process::id()));
     app.save_project_to(path.clone());
@@ -121,9 +119,9 @@ fn rounded_box_shear_stays_incomplete_through_recheck_save_and_report() {
         rmp_serde::to_vec_named(&reopened.core.model).unwrap(),
         input
     );
-    assert_box_shear_incomplete(&reopened);
+    assert_box_shear_checked(&reopened);
     reopened.run_design_check();
-    assert_box_shear_incomplete(&reopened);
+    assert_box_shear_checked(&reopened);
     assert_eq!(
         rmp_serde::to_vec_named(&reopened.core.model).unwrap(),
         input

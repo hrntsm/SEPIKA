@@ -23,11 +23,8 @@ fn calculated() -> App {
         .post
         .as_ref()
         .unwrap();
-    assert!(!post.complete(), "{post:?}");
-    assert!(post.combinations[0]
-        .reasons
-        .iter()
-        .any(|r| r.contains("せん断力の断面形状・方向")));
+    assert!(post.complete(),"{post:?}");
+    assert!(post.combinations[0].reasons.is_empty());
     app
 }
 

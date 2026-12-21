@@ -466,6 +466,7 @@ pub struct DesignCtx {
     pub lb: Option<f64>,
     /// 強軸まわり座屈長さ lk_y `[mm]`（断面二次半径 i_y=√(Iy/A) と対）。
     pub lk_y: Option<f64>,
+    pub box_shear_area: sepika_core::model::BoxShearArea,
     /// 弱軸まわり座屈長さ lk_z `[mm]`（断面二次半径 i_z=√(Iz/A) と対）。
     pub lk_z: Option<f64>,
     /// せん断スパン比 M/(Q·d) 算定用の部材代表値 `(|Mz|max, 対応する |Qy|)`
@@ -546,6 +547,7 @@ impl Default for DesignCtx {
             steel_compression_method: SteelCompressionMethod::default(),
             length: 0.0,
             node_span_mm: None,
+            box_shear_area: Default::default(),
             column_lateral_buckling_length: None,
             clear_length: None,
             lb: None,

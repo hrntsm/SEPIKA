@@ -795,3 +795,87 @@ fn 階別の地震用重量と設計地震力() {
         }
     }
 }
+
+#[test]
+fn s例題の床入力から自動剛域と五組合せの全鋼柱梁を検定する() {
+    use sepika_design_jp::{CheckKind, CheckOutcome};
+    use sepika_job::member_design::{check_frames, DesignTargets, VerifiedFrame};
+    use sepika_solver::statics::linear::superpose_static;
+    let mut m = seismic_example(true);
+    m.constraints.clear();
+    m.generated_masters.clear();
+    let masters = [8, 17, 26];
+    for s in &mut m.stories {
+        s.node_ids.retain(|n| !masters.contains(&n.0));
+    }
+    m.nodes.retain(|n| !masters.contains(&n.id.0));
+    m.visit_node_ids(|n| n.0 -= masters.iter().filter(|&&i| n.0 > i).count() as u32);
+    m.combinations = default_combinations();
+    m.girder_torsion = GirderTorsionMode::ReleaseIEnd;
+    m.stress_cfg.consider_rigid_zones = true;
+    let settings = AnalysisSettings::default();
+    assert!(m.steel_design_attrs.is_empty());
+    prepare_model_for_analysis(&mut m, &settings, None).unwrap();
+    assert!(m.unassigned_beams.is_empty());
+    assert_eq!(
+        (m.slabs.len(), m.beams().count(), m.nodes.len()),
+        (53, 45, 42)
+    );
+    assert_eq!(m.elements[0].rigid_zone.length_i, 350.);
+    let cases: std::collections::HashMap<_, _> = m
+        .load_cases
+        .iter()
+        .map(|c| {
+            (
+                c.id,
+                sepika_job::compute::compute_linear_static(m.clone(), c.id).unwrap(),
+            )
+        })
+        .collect();
+    let checks = check_frames(&m, &settings, DesignTargets::All, |_, terms| {
+        let responses: Vec<_> = terms.iter().map(|(id, k)| (&cases[id], *k)).collect();
+        Ok(VerifiedFrame {
+            selected: std::borrow::Cow::Owned(superpose_static(&responses).unwrap()),
+            cases: terms.iter().map(|(id, _)| (*id, &cases[id])).collect(),
+        })
+    });
+    assert_eq!(checks.len(), 5);
+    for (i, row) in checks.iter().enumerate() {
+        let frame = row.checks().expect("組合せ検定");
+        let mut count = 0;
+        for member in &frame.member_checks {
+            let id = member.elem.index();
+            if id < 18 && m.elements[id].nodes[1].index() < 8 {
+                continue;
+            }
+            count += 1;
+            assert!(member.positions.len() >= 3);
+            for position in &member.positions {
+                let CheckOutcome::Checked(check) = &position.outcome else {
+                    panic!("{i} {id} {:?}", position.outcome)
+                };
+                assert!(check.ok(), "{i} {id} {check:?}");
+                if i == 0 && id == 0 {
+                    assert!(check
+                        .components
+                        .iter()
+                        .any(|c| c.kind == CheckKind::Shear && c.detail.contains("直線部2面")));
+                }
+                if id == 19 && i == 0 && position.xi != 0.5 {
+                    // 2階端部の長期曲げ比は左0.24、右0.25。
+                    let expected = if position.xi == 0. { 0.24 } else { 0.25 };
+                    let component = check
+                        .components
+                        .iter()
+                        .find(|c| c.kind == CheckKind::Bending)
+                        .unwrap();
+                    assert!((component.ratio - expected).abs() < 0.005, "{component:?}");
+                }
+                if id >= 64 {
+                    assert!(check.detail.contains("片持ち梁"));
+                }
+            }
+        }
+        assert_eq!(count, 60);
+    }
+}

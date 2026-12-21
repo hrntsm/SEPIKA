@@ -412,16 +412,14 @@ fn resolve_end_releases(
     torsion_release: [bool; 2],
     has_torsion: bool,
 ) -> SmallVec<[EndRelease; 6]> {
-    use sepika_core::model::EndCondition;
     const ROT_DOFS: [(usize, usize); 6] = [(3, 0), (4, 0), (5, 0), (9, 1), (10, 1), (11, 1)];
     let mut out = SmallVec::new();
     for &(dof, end) in ROT_DOFS.iter() {
         let is_torsion = dof == 3 || dof == 9;
-        let spring = match end_cond[end] {
-            EndCondition::Fixed if is_torsion && torsion_release[end] => 0.0,
-            EndCondition::Fixed => continue,
-            EndCondition::Pinned => 0.0,
-            EndCondition::SemiRigid { k_theta } => k_theta,
+        let Some(spring) =
+            crate::frame::rotation_spring(end_cond[end], is_torsion && torsion_release[end])
+        else {
+            continue;
         };
         if is_torsion && !has_torsion {
             continue;

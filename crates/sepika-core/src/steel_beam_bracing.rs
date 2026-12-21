@@ -72,6 +72,43 @@ fn end_supports_exist(
     Ok(())
 }
 
+/// 他の骨組部材に接続しない自由端と、横移動・ねじれを拘束できる剛接端を持つ大梁。
+pub fn restrained_cantilever(model: &Model, adjacent: &NodeAdjacency, elem: &ElementData) -> bool {
+    let Ok(Some(points)) = model.primary_frame_axis_end_positions(elem) else {
+        return false;
+    };
+    let Ok([axis, _, lateral]) = local_frame_axes(points[0], points[1], elem.local_axis.ref_vector)
+    else {
+        return false;
+    };
+    (0..2).any(|root| {
+        let tip = elem.nodes[1 - root];
+        elem.end_cond[root] == EndCondition::Fixed
+            && model
+                .node(tip)
+                .is_some_and(|n| n.restraint == Dof6Mask::FREE && n.support_spring.is_none())
+            && !adjacent.elements_at(model, tip).any(|e| e.id != elem.id)
+            && has_rotational_support_path(
+                model,
+                adjacent,
+                elem.id,
+                elem.nodes[root],
+                points[root],
+                axis,
+                lateral,
+            )
+            && has_rotational_support_path(
+                model,
+                adjacent,
+                elem.id,
+                elem.nodes[root],
+                points[root],
+                lateral,
+                axis,
+            )
+    })
+}
+
 fn transfers_rotation(end: EndCondition) -> bool {
     match end {
         EndCondition::Fixed => true,

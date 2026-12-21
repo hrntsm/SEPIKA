@@ -3,7 +3,7 @@
 use super::element::BeamElement;
 use crate::behavior::LocalMat;
 use crate::frame::prismatic::bending_shear_factor;
-use sepika_core::model::EndCondition;
+
 use smallvec::SmallVec;
 
 impl BeamElement {
@@ -198,24 +198,15 @@ impl BeamElement {
     pub(crate) fn end_releases(&self) -> SmallVec<[(usize, f64); 6]> {
         const ROT_DOFS: [(usize, usize); 6] = [(3, 0), (4, 0), (5, 0), (9, 1), (10, 1), (11, 1)];
 
-        let released_spring = |cond: &EndCondition| -> Option<f64> {
-            match cond {
-                EndCondition::Fixed => None,
-                EndCondition::Pinned => Some(0.0),
-                EndCondition::SemiRigid { k_theta } => Some(*k_theta),
-            }
-        };
-
         let has_torsion = self.j > 0.0 && self.g > 0.0;
 
         let mut released: SmallVec<[(usize, f64); 6]> = SmallVec::new();
         for &(r, end) in ROT_DOFS.iter() {
             let is_torsion = r == 3 || r == 9;
-            let spring = match released_spring(&self.end_cond[end]) {
-                Some(ks) => Some(ks),
-                None if is_torsion && self.torsion_release[end] => Some(0.0),
-                None => None,
-            };
+            let spring = crate::frame::rotation_spring(
+                self.end_cond[end],
+                is_torsion && self.torsion_release[end],
+            );
             let Some(ks) = spring else { continue };
             if is_torsion && !has_torsion {
                 continue;

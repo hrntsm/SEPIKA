@@ -1563,20 +1563,22 @@ mod tests {
     }
 
     #[test]
-    fn rounded_box_tooltip_shows_incomplete_shear_without_a_passing_ratio() {
+    fn rounded_box_tooltip_shows_checked_shear_ratio() {
         let app = crate::app::shear_area_acceptance_tests::rounded_box_girder();
         let checks = &app.current_design_results().unwrap().member_checks;
         let positions = elem_check_positions(checks, ElemId(0));
         assert!(!positions.is_empty());
         for position in positions {
-            assert_eq!(
-                ratio_for_filter(&position.outcome, CheckRatioFilter::Kind(CheckKind::Shear)),
-                None
+            assert!(
+                ratio_for_filter(&position.outcome, CheckRatioFilter::Kind(CheckKind::Shear))
+                    .is_some_and(|(ratio, _)| ratio > 0.)
             );
         }
         let (kinds, rows) = build_tooltip_rows(positions);
-        assert!(kinds.is_empty());
-        assert!(rows.iter().all(|row| matches!(&row.verdict, RowVerdict::Skipped(reason) if reason.contains("せん断力の断面形状・方向"))));
+        assert!(kinds.contains(&CheckKind::Shear));
+        assert!(rows
+            .iter()
+            .all(|row| matches!(row.verdict, RowVerdict::Ok | RowVerdict::Ng)));
     }
 
     #[test]

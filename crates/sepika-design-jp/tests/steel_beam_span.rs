@@ -474,14 +474,7 @@ fn uniform_load_checks_both_intervals_at_the_zero_shear_brace() {
     }
 
     let ambiguous = report(-1e-11, Some(-1e-11));
-    assert!(
-        ambiguous
-            .iter()
-            .any(|(_, row)| matches!(row, CheckOutcome::Skipped { reason }
-        if reason.contains("[0.000, 4000.000]") && reason.contains("強軸曲げ分布を確認できず"))),
-        "{ambiguous:?}"
-    );
-
+    assert!(ambiguous.iter().any(|(_,row)|matches!(row,CheckOutcome::Checked(r) if r.detail.contains("[0.000, 4000.000]") && r.components.iter().any(|c|c.kind==CheckKind::Bending && c.detail.contains("C=1.0000")))),"{ambiguous:?}");
     let exact_without_saved_center = report(0.0, None);
     assert!(exact_without_saved_center.iter().any(|(xi, row)| *xi == 0.5
         && matches!(row, CheckOutcome::Skipped { reason } if reason.contains("解析断面力がありません"))));
@@ -497,17 +490,8 @@ fn uniform_load_checks_both_intervals_at_the_zero_shear_brace() {
     ] {
         let contradictory = report(recovered, Some(saved));
         for interval in ["[0.000, 4000.000]", "[4000.000, 8000.000]"] {
-            assert!(
-                contradictory.iter().any(|(xi, row)| *xi == 0.5
-                    && matches!(row, CheckOutcome::Skipped { reason } if reason.contains(interval))),
-                "{contradictory:?}"
-            );
+            assert!(contradictory.iter().any(|(xi,row)| *xi==0.5 && matches!(row,CheckOutcome::Checked(result) if result.detail.contains(interval) && result.components.iter().any(|c|c.kind==CheckKind::Bending && c.detail.contains("C=1.0000")))),"{contradictory:?}");
         }
-        assert!(
-            !contradictory.iter().any(|(xi, row)| *xi == 0.5
-                && matches!(row, CheckOutcome::Checked(result) if result.ok())),
-            "{contradictory:?}"
-        );
     }
 }
 
@@ -640,7 +624,7 @@ fn monotonic_reverse_curvature_uses_the_positive_end_ratio() {
 }
 
 #[test]
-fn nonmonotonic_with_largest_absolute_moment_at_end_has_no_verified_coefficient() {
+fn nonmonotonic_with_largest_absolute_moment_at_end_uses_unit_coefficient() {
     let model = input::cantilever(
         20_000.0,
         0.0,
@@ -657,9 +641,7 @@ fn nonmonotonic_with_largest_absolute_moment_at_end_has_no_verified_coefficient(
         .unwrap();
     let terms = [(input::DEAD, 1.0)];
     let results = check(&model, &solved, LoadTerm::Short, Some(&terms));
-    assert!(results.iter().any(|(_, result)| matches!(result,
-        CheckOutcome::Skipped { reason } if reason.contains("単調性または区間内部の絶対値最大を確認できない"))), "{results:?}");
-    assert!(results.iter().all(|(_, result)| !matches!(result, CheckOutcome::Checked(row) if row.components.iter().any(|c| c.kind == CheckKind::Bending))));
+    assert!(results.iter().any(|(_,row)|matches!(row,CheckOutcome::Checked(r) if r.components.iter().any(|c|c.kind==CheckKind::Bending && c.detail.contains("C=1.0000")))),"{results:?}");
 }
 
 #[test]

@@ -40,10 +40,7 @@ fn steel_design_attrs_stay_with_their_members_across_load_delete_undo_and_redo()
     assert!(app.apply_model_edit(Box::new(AddMember { elem: replacement })));
     assert_steel_column_lengths(
         &mut app,
-        &[
-            (ElemId(0), "強軸 3600 ／ 弱軸 3000"),
-            (ElemId(2), "強軸 3600 ／ 弱軸 3600"),
-        ],
+        &[(ElemId(0), "強軸 6983.63"), (ElemId(2), "強軸 6983.63")],
     );
 }
 

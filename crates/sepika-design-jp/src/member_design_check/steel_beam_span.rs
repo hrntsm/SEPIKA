@@ -33,7 +33,21 @@ pub(super) fn bending_span(
     positions: &[f64],
     length_mm: f64,
 ) -> Result<Vec<SteelBeamInterval>, String> {
-    let boundaries = bracing_boundaries_mm(model, adjacent, elem, positions, length_mm)?;
+    let (boundaries, cantilever) =
+        match bracing_boundaries_mm(model, adjacent, elem, positions, length_mm) {
+            Ok(bounds) => (bounds, false),
+            Err(_)
+                if length_mm.is_finite()
+                    && length_mm > 0.
+                    && sepika_core::steel_beam_bracing::restrained_cantilever(
+                        model, adjacent, elem,
+                    )
+                    && !sepika_element::frame::beam::i_end_torsion_release(elem, model) =>
+            {
+                (vec![0., length_mm], true)
+            }
+            Err(e) => return Err(e),
+        };
     let full_axis = [0.0, length_mm];
     let spans = match (input, boundaries.len()) {
         (BendingInput::Confirmed(response), 2) => {
@@ -54,7 +68,12 @@ pub(super) fn bending_span(
         .zip(boundaries.windows(2))
         .map(|(span, bounds)| SteelBeamInterval {
             bounds_mm: [bounds[0], bounds[1]],
-            diagram: beam_diagram(&span),
+            cantilever,
+            diagram: if cantilever && span.unverified_distribution.is_none() {
+                SteelBeamMomentDiagram::InteriorMaximum
+            } else {
+                beam_diagram(&span)
+            },
             issue: span.unverified_distribution,
         })
         .collect())
@@ -68,11 +87,12 @@ fn beam_diagram(span: &FrameStrongBendingSpan) -> SteelBeamMomentDiagram {
     } else if span.monotonic {
         SteelBeamMomentDiagram::Monotonic(span.end_moments_nmm)
     } else {
-        SteelBeamMomentDiagram::Unverified
+        SteelBeamMomentDiagram::InteriorMaximum
     }
 }
 
 pub(super) struct SteelBeamInterval {
+    pub cantilever: bool,
     pub bounds_mm: [f64; 2],
     pub diagram: SteelBeamMomentDiagram,
     pub issue: Option<&'static str>,
