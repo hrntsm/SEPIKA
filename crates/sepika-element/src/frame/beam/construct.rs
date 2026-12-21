@@ -480,6 +480,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn 腰壁と垂れ壁のある梁の初期剛性は可撓長ごとに実験論文の計算値を再現する() {
+        // 田尻（2018）図1・表2・式(1)・表6のNo.1、No.2。載荷実験の実測値とは区別する。
+        for (width_mm, expected_kn_mm) in [(100., [366., 175.]), (60., [249., 118.])] {
+            let strips = [
+                WallStrip {
+                    length_mm: 500.,
+                    width_mm,
+                    arm_mm: 425.,
+                },
+                WallStrip {
+                    length_mm: 150.,
+                    width_mm,
+                    arm_mm: -250.,
+                },
+            ];
+            let i_mm4 = composite_inertia_mm4(
+                sepika_core::section_shape::rectangle_inertia_mm4(250., 350.),
+                87500.,
+                0.,
+                &strips,
+            );
+            let as_mm2 = composite_shear_area_mm2(350., 250., &strips).unwrap();
+            let ei_nmm2 = 27500. * i_mm4;
+            let gas_n = 27500. / 2.4 * as_mm2;
+            for (l_mm, expected) in [1150_f64, 1550.].into_iter().zip(expected_kn_mm) {
+                let k_kn_mm = 0.001 / (l_mm.powi(3) / (3. * ei_nmm2) + l_mm / gas_n);
+                assert!(
+                    (k_kn_mm - expected).abs() < 0.5,
+                    "{width_mm} {l_mm} {k_kn_mm}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn 片側と両側の雑壁でせん断有効断面積の増減が逆転する() {
         let strip = |length_mm: f64, sign: f64| WallStrip {
             length_mm,
