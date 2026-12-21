@@ -22,9 +22,17 @@ pub struct ColumnRankShape {
     pub body_depth_mm: f64,
     pub body_width_mm: f64,
     pub circular: bool,
-    pub wings_mm: [f64; 2],
-    pub wing_thickness_mm: [f64; 2],
+    pub wings: [ColumnWing; 2],
     pub method: RcColumnRankMethod,
+}
+
+/// 柱面からの張出し、壁厚 [mm] と縦・横の配筋比（小数）。長さ0は袖壁なし。
+#[derive(Clone, Copy, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ColumnWing {
+    pub length_mm: f64,
+    pub thickness_mm: f64,
+    pub ratios: [Option<f64>; 2],
+    pub beam_slit: bool,
 }
 
 /// 部材種別の面内断面。通常柱の bj と袖壁付き柱の全断面積、参考の弾性面積を区別する。
@@ -34,13 +42,14 @@ pub enum ColumnShearSection {
     WithWings {
         gross_mm2: f64,
         elastic_mm2: Option<f64>,
+        wings: [ColumnWing; 2],
     },
     Unknown,
 }
 
 impl ColumnRankShape {
     pub fn shear_section(&self) -> ColumnShearSection {
-        if self.wings_mm == [0.; 2] {
+        if self.wings.iter().all(|w| w.length_mm == 0.) {
             return ColumnShearSection::Body;
         }
         let mut gross_mm2 = self.body_width_mm * self.body_depth_mm;
@@ -48,14 +57,15 @@ impl ColumnRankShape {
             gross_mm2 *= std::f64::consts::FRAC_PI_4;
         }
         let mut strips = Vec::with_capacity(3);
-        for (i, length) in self.wings_mm.into_iter().enumerate() {
+        for (i, wing) in self.wings.into_iter().enumerate() {
+            let length = wing.length_mm;
             if i == 1 {
                 strips.push([self.body_depth_mm, self.body_width_mm]);
             }
             if length == 0. {
                 continue;
             }
-            let thickness = self.wing_thickness_mm[i];
+            let thickness = wing.thickness_mm;
             if !length.is_finite() || length < 0. || !thickness.is_finite() || thickness <= 0. {
                 return ColumnShearSection::Unknown;
             }
@@ -71,18 +81,20 @@ impl ColumnRankShape {
         ColumnShearSection::WithWings {
             gross_mm2,
             elastic_mm2,
+            wings: self.wings,
         }
     }
 
     pub fn wing_note(&self) -> Option<String> {
-        if self.wings_mm == [0.; 2] {
+        if self.wings.iter().all(|w| w.length_mm == 0.) {
             return None;
         }
         let mut note = String::new();
-        if self.wings_mm.iter().any(|&l| l > self.body_depth_mm) {
+        if self.wings.iter().any(|w| w.length_mm > self.body_depth_mm) {
             note.push_str("袖壁長が柱せいを超えます。柱としての適用を別途確認（実長で算定）。");
         }
-        let ratios = self.wing_thickness_mm.map(|t| {
+        let ratios = self.wings.map(|w| {
+            let t = w.thickness_mm;
             if t > 0. {
                 format!("{:.3}", t / self.body_width_mm)
             } else {
@@ -109,7 +121,7 @@ impl ColumnRankShape {
     pub fn depth_mm(&self) -> f64 {
         match self.method {
             RcColumnRankMethod::ColumnSide => {
-                self.body_depth_mm + self.wings_mm[0].max(self.wings_mm[1])
+                self.body_depth_mm + self.wings[0].length_mm.max(self.wings[1].length_mm)
             }
             RcColumnRankMethod::OpeningEnvelope => self.body_depth_mm,
         }
@@ -268,7 +280,7 @@ impl<'a> ColumnRankWalls<'a> {
         let mut envelope = bounds;
         let mut near = Ok(bounds);
         let mut wings = [None; 2];
-        let mut wing_thickness_mm = [0.; 2];
+
         for wall in self.0.get(&elem.id).into_iter().flatten() {
             let plate = wall.plate;
             let nodes = plate
@@ -303,11 +315,24 @@ impl<'a> ColumnRankWalls<'a> {
             let eccentricity_mm =
                 dot(sub(if upward { a } else { b }, origin), direction) * projection.signum();
             let wing_mm = (distance_mm - body_depth_mm / 2. - eccentricity_mm).max(0.);
-            if wings[sign].replace(wing_mm).is_some() {
+            if wings[sign]
+                .replace(ColumnWing {
+                    length_mm: wing_mm,
+                    ..Default::default()
+                })
+                .is_some()
+            {
                 return Err("同じ側の壁が重複しています".into());
             }
             if wing_mm > 0. {
-                wing_thickness_mm[sign] = model
+                let wing = wings[sign].as_mut().unwrap();
+                wing.ratios = model
+                    .wall_plate_section(plate)
+                    .and_then(|s| s.shape.as_ref())
+                    .and_then(SectionShape::wall_ratios)
+                    .unwrap_or_default();
+                wing.beam_slit = plate.slit.beam_face.contains(&true);
+                wing.thickness_mm = model
                     .wall_plate_thickness(plate)
                     .filter(|t| t.is_finite())
                     .ok_or("袖壁厚を確認できません")?;
@@ -330,8 +355,7 @@ impl<'a> ColumnRankWalls<'a> {
             body_depth_mm,
             body_width_mm,
             circular,
-            wing_thickness_mm,
-            wings_mm: wings.map(|v| v.unwrap_or(0.)),
+            wings: wings.map(Option::unwrap_or_default),
             method: model.stress_cfg.rc_column_rank_method,
         })
     }
@@ -406,13 +430,17 @@ mod tests {
             body_depth_mm: 600.,
             body_width_mm: 500.,
             circular: false,
-            wing_thickness_mm: [150., 180.],
-            wings_mm: [300., 200.],
+            wings: [(300., 150.), (200., 180.)].map(|(length_mm, thickness_mm)| ColumnWing {
+                length_mm,
+                thickness_mm,
+                ..Default::default()
+            }),
             method: RcColumnRankMethod::default(),
         };
         let ColumnShearSection::WithWings {
             gross_mm2,
             elastic_mm2,
+            ..
         } = shape.shear_section()
         else {
             panic!()
@@ -420,7 +448,9 @@ mod tests {
         assert_eq!(gross_mm2, 381000.);
         assert!((elastic_mm2.unwrap() - 345639.994127).abs() < 1e-5);
         for wings in [[300., 200.], [200., 300.]] {
-            shape.wings_mm = wings;
+            for (wing, l) in shape.wings.iter_mut().zip(wings) {
+                wing.length_mm = l;
+            }
             assert_eq!(shape.depth_mm(), 900.);
             assert_eq!(shape.shape_rank(), Some(MemberRank::FB));
         }

@@ -198,6 +198,22 @@ impl RcWingShearMethod {
     }
 }
 
+/// 矩形RC柱の終局せん断耐力と設計用せん断力。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RcColumnShearMethod {
+    #[default]
+    Evaluation,
+    PrimaryYield,
+}
+impl RcColumnShearMethod {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Evaluation => "評価時のM/Q・断面軸力、袖壁は付1.3-42",
+            Self::PrimaryYield => "一次M/Q・降伏時軸力、n|Q|（照合用）",
+        }
+    }
+}
+
 /// 長期応力解析の計算条件（令82条の応力解析）。
 ///
 /// 計算条件の指定により、一部の部材（ブレース・柱・制振間柱）について
@@ -212,6 +228,8 @@ pub struct StressAnalysisCfg {
     pub rc_column_rank_method: RcColumnRankMethod,
     #[serde(default)]
     pub rc_wing_shear_method: RcWingShearMethod,
+    #[serde(default)]
+    pub rc_column_shear_method: RcColumnShearMethod,
     #[serde(default)]
     pub irregularity: IrregularitySettings,
     #[serde(default)]
@@ -253,6 +271,7 @@ impl Default for StressAnalysisCfg {
         StressAnalysisCfg {
             rc_column_rank_method: RcColumnRankMethod::default(),
             rc_wing_shear_method: RcWingShearMethod::default(),
+            rc_column_shear_method: RcColumnShearMethod::default(),
             irregularity: Default::default(),
             rc_frame_stiffness: Default::default(),
             rc_brittle: Default::default(),

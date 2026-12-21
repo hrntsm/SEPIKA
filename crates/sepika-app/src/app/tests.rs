@@ -1552,6 +1552,8 @@ fn test_save_and_open_project_roundtrip() {
     app.load_model(crate::sample::portal_frame());
     app.core.model.stress_cfg.consider_rigid_zones = false;
     app.core.model.stress_cfg.full_span_girder_loads = true;
+    app.core.model.stress_cfg.rc_column_shear_method =
+        sepika_core::model::RcColumnShearMethod::PrimaryYield;
     app.core.model.stress_cfg.rc_wing_shear_method =
         sepika_core::model::RcWingShearMethod::Amplified;
     app.core.model.stress_cfg.rc_column_rank_method =
@@ -1602,6 +1604,10 @@ fn test_save_and_open_project_roundtrip() {
     assert_eq!(
         app2.core.model.stress_cfg.rc_column_rank_method,
         sepika_core::model::RcColumnRankMethod::OpeningEnvelope
+    );
+    assert_eq!(
+        app2.core.model.stress_cfg.rc_column_shear_method,
+        sepika_core::model::RcColumnShearMethod::PrimaryYield
     );
     assert_eq!(
         app2.core.model.stress_cfg.rc_wing_shear_method,

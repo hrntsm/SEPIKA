@@ -469,6 +469,21 @@ impl App {
                 }
                 ui.label("ΣAは柱本体と構面内の対象袖壁の合計断面積です。内法高さ・せいの設定とは独立です。");
                 ui.add_space(6.0);
+                use sepika_app::model::RcColumnShearMethod;
+                let current = self.session.state().model.stress_cfg.rc_column_shear_method;
+                let mut method = current;
+                ui.label("矩形RC柱の終局せん断耐力・せん断破壊防止");
+                egui::ComboBox::from_id_salt("rc_column_shear_method")
+                    .selected_text(method.label())
+                    .show_ui(ui, |ui| {
+                        for value in [RcColumnShearMethod::Evaluation, RcColumnShearMethod::PrimaryYield] {
+                            ui.selectable_value(&mut method, value, value.label());
+                        }
+                    });
+                if method != current {
+                    self.apply_model_edit(Box::new(sepika_app::edit::SetRcColumnShearMethod(method)));
+                }
+                ui.add_space(6.0);
                 let current = self.session.state().model.stress_cfg.wall_shear_area_method;
                 let mut method = current;
                 ui.label("耐震壁の面内有効せん断断面積");

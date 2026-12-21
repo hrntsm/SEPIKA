@@ -8,6 +8,8 @@ use sepika_solver::statics::linear::linear_static_once;
 type Forces = [(ElemId, MemberForces)];
 
 include!("rc_data.rs");
+#[path = "rc_column_shear.rs"]
+mod rc_column_shear;
 
 fn prepared_rc_check_model() -> Model {
     prepared_rc_frame(true)
@@ -977,6 +979,7 @@ fn rc柱の平均せん断応力度と表の候補を同一応力で照合し増
                                 height_ratio: g.ratio().ok(),
                                 shear_section: g.shear_section(),
                                 wing_shear_method,
+                                shear_conditions: Default::default(),
                                 fc_mpa: 21.,
                                 hoop_yield_mpa: None,
                                 max_compression_n: Some(f64::from(sigma) * 7560.),
@@ -1064,6 +1067,7 @@ fn 上下梁スリットでも剛接側の柱は袖壁を実長で含める() {
     let ColumnShearSection::WithWings {
         gross_mm2,
         elastic_mm2,
+        ..
     } = section(8)
     else {
         panic!()

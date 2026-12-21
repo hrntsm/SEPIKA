@@ -1030,7 +1030,7 @@ mod tests {
             .as_ref()
             .unwrap();
         let point = run.ds_evaluation.as_ref().unwrap();
-        let columns = evaluate_columns(model, run, point, None, true, &|_| {
+        let columns = evaluate_columns(model, run, point, None, true, None, &|_| {
             RcBondAdoption::Confirmed
         })
         .unwrap();
@@ -1212,6 +1212,48 @@ mod tests {
             "{:?}",
             app.core.scoped.ds_column_details
         );
+    }
+
+    #[test]
+    fn 一次地震時の両梁面から採用点の降伏時軸力と参考耐力を表示する() {
+        use super::holding_clear_span::rc_rank_portal_with_sections;
+        use crate::app::rc_wall_side_column_tests::fixture::expanded_model;
+        use crate::app::result_validity::RcColumnLocalDirection;
+        use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
+        let mut app = rc_rank_portal_with_sections(expanded_model(), false, 3000., |model| {
+            model.stress_cfg.rc_column_shear_method =
+                sepika_core::model::RcColumnShearMethod::PrimaryYield;
+            let Some(SectionShape::RcColumnRect { rebar, .. }) = model.sections[0].shape.as_mut()
+            else {
+                panic!()
+            };
+            rebar.main_dia = RebarSize::Standard(StandardRebar::D22);
+        });
+        for purpose in [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity] {
+            app.adopt_holding_evaluation(purpose).unwrap();
+        }
+        for input in &mut app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations
+        {
+            for dir in [RcColumnLocalDirection::Y, RcColumnLocalDirection::Z] {
+                input.test_confirm_through_main_bars(ElemId(0), dir);
+            }
+        }
+        let report = app.rc_column_holding_report();
+        for purpose in ["Ds部材種別", "保有水平耐力の保証設計"] {
+            assert!(
+                report.iter().any(|s| s.contains(purpose)
+                    && s.contains("柱 ID 0")
+                    && s.contains("両梁面の降伏時軸力")
+                    && s.contains("照合式に代入した参考値")),
+                "{report:?}"
+            );
+        }
     }
 
     #[test]

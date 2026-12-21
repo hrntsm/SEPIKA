@@ -1,6 +1,6 @@
 # 矩形RC柱の部材種別判定に用いる応力中心距離は7d/8とする
 
-Status: partially superseded by ADR-0279（袖壁付き柱の部材種別に用いる平均せん断応力度）
+Status: partially superseded by ADR-0280（Q83の設計上のFDと引張域の参考表示）・ADR-0279（袖壁付き柱の部材種別に用いる平均せん断応力度）
 
 Related: [#1268](https://github.com/hrntsm/SEPIKA/issues/1268)、[ADR 0049](0049-purpose-specific-story-evaluation.md)
 

@@ -1102,8 +1102,8 @@ pub fn column_shape_cells(
                 .unwrap_or_default();
             cells[4] = mm(shape.envelope_mm);
             cells[5] = mm(shape.body_depth_mm);
-            cells[6] = mm(shape.wings_mm[0]);
-            cells[7] = mm(shape.wings_mm[1]);
+            cells[6] = mm(shape.wings[0].length_mm);
+            cells[7] = mm(shape.wings[1].length_mm);
             cells[8] = shape.height_mm().ok().map(mm).unwrap_or_default();
             cells[9] = mm(shape.depth_mm());
             cells[10] = shape.ratio().map(|v| format!("{v:.3}")).unwrap_or_default();
@@ -1124,7 +1124,7 @@ pub fn column_shape_cells(
                     cells[12].push('。');
                 }
                 cells[12].push_str(&note);
-                if let sepika_design_jp::secondary::rc_column_shape::ColumnShearSection::WithWings {gross_mm2, elastic_mm2} = shape.shear_section() {
+                if let sepika_design_jp::secondary::rc_column_shape::ColumnShearSection::WithWings {gross_mm2, elastic_mm2,..} = shape.shear_section() {
                     cells[13] = mm(gross_mm2);
                     cells[14] = elastic_mm2.map(mm).unwrap_or_else(||"未算定".into());
                 }
@@ -2027,8 +2027,14 @@ mod tests {
                     body_depth_mm: 600.,
                     body_width_mm: 600.,
                     circular: false,
-                    wing_thickness_mm: [0., 150.],
-                    wings_mm: [0., 800.],
+                    wings: [
+                        Default::default(),
+                        sepika_design_jp::secondary::rc_column_shape::ColumnWing {
+                            length_mm: 800.,
+                            thickness_mm: 150.,
+                            ..Default::default()
+                        },
+                    ],
                     column_side_mm: Ok(1200.),
                     envelope_mm: 2500.,
                     method: Default::default(),

@@ -12,6 +12,37 @@ use super::holding_capacity::MemberRank;
 use super::rc_column_shape::ColumnShearSection;
 use sepika_core::model::RcWingShearMethod;
 
+mod resistance;
+use resistance::column_resistance;
+
+/// 一次地震時の梁面応力。軸力は圧縮正 [N]、地震分は加力符号を反映する。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PrimaryColumnFace {
+    pub gravity_axial_n: f64,
+    pub seismic_axial_n: f64,
+    pub moment_nmm: f64,
+    pub shear_n: f64,
+}
+
+/// 既定は評価時の応力。照合は一次の両梁面と主筋の材料強度 [N/mm²] を要する。
+#[derive(Clone, Copy, Debug, Default)]
+pub enum ColumnShearBasis {
+    #[default]
+    Evaluation,
+    PrimaryYield {
+        faces: [PrimaryColumnFace; 2],
+        main_strength_mpa: f64,
+    },
+    /// 照合式の応力だけを同一にした感度分析。設計採用しない。
+    CommonActions,
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ColumnShearConditions {
+    pub basis: ColumnShearBasis,
+    pub tension_in_history: bool,
+    pub slit_wing_anchorage: bool,
+}
+
 /// 一方向の評価点で確認した断面条件と応答。
 #[derive(Clone, Copy, Debug)]
 pub struct RcColumnDsInput<'a> {
@@ -20,6 +51,7 @@ pub struct RcColumnDsInput<'a> {
     pub height_ratio: Option<f64>,
     pub shear_section: ColumnShearSection,
     pub wing_shear_method: RcWingShearMethod,
+    pub shear_conditions: ColumnShearConditions,
     pub fc_mpa: f64,
     /// 設計用のせん断補強筋降伏強度 [N/mm²]。材種・強度未確認の場合は `None`。
     pub hoop_yield_mpa: Option<f64>,
@@ -73,6 +105,10 @@ pub struct RcColumnDsShearCheck {
     pub capacity_n: f64,
     pub factor: f64,
     pub shear_span_ratio: f64,
+    /// 一次応力を使用した場合の支配側のi・j面降伏時軸力 [N]。
+    pub yield_axial_n: Option<[f64; 2]>,
+    /// 袖壁の圧縮側（局所負・正の順）を変えたときの支配断面の耐力 [N]。
+    pub wing_capacities_n: Option<[f64; 2]>,
     pub section_index: usize,
     /// 区間で支配する場合の区間番号と区間内位置（0〜1）。
     pub interval_section: Option<(usize, f64)>,
@@ -135,6 +171,8 @@ pub struct RcColumnDsResult {
     pub candidate: Option<MemberRank>,
     pub confirmed: Option<MemberRank>,
     pub shear: Result<RcColumnDsShearCheck, &'static str>,
+    /// 引張軸力の経路等で設計に使わない照合値。
+    pub shear_reference: Option<RcColumnDsShearCheck>,
     /// 両評価状態で一方向のせん断需要がなく、評価点で曲げもないことを確認した。
     pub shear_demand_absent: bool,
     pub tau_mpa: Option<f64>,
@@ -192,6 +230,7 @@ pub fn evaluate_rc_column_direction(
         ColumnShearSection::WithWings {
             gross_mm2,
             elastic_mm2,
+            ..
         } if gross_mm2 > geometry.area_mm2 => {
             let factor = match input.wing_shear_method {
                 RcWingShearMethod::GrossArea => 1.,
@@ -208,23 +247,29 @@ pub fn evaluate_rc_column_direction(
     let pt_percent = geometry
         .table_tension_area_mm2
         .map(|value| 100.0 * value / geometry.area_mm2);
-    let shear = shear_check(&geometry, input);
-    let shear_demand_absent = input.shear_actions.is_some_and(|actions| {
-        input.table_shear_n == Some(0.0)
-            && actions.max_moment_nmm == 0.0
-            && actions.max_shear_n == 0.0
-            && (!actions.sections.is_empty() || !actions.intervals.is_empty())
-            && actions.sections.iter().all(|section| {
-                section.axial_n.is_finite()
-                    && section.gravity_shear_n == 0.0
-                    && section.total_shear_n == 0.0
-            })
-            && actions.intervals.iter().all(|interval| {
-                interval.axial_n.into_iter().all(f64::is_finite)
-                    && interval.gravity_shear_n == [0.0; 3]
-                    && interval.total_shear_n == [0.0; 3]
-            })
-    });
+    let mut reference = None;
+    let shear = shear_check(shape, &geometry, input, &mut reference);
+    let shear_demand_absent = !matches!(
+        input.shear_conditions.basis,
+        ColumnShearBasis::CommonActions
+    ) && !input.shear_conditions.tension_in_history
+        && reference.is_none()
+        && input.shear_actions.is_some_and(|actions| {
+            input.table_shear_n == Some(0.0)
+                && actions.max_moment_nmm == 0.0
+                && actions.max_shear_n == 0.0
+                && (!actions.sections.is_empty() || !actions.intervals.is_empty())
+                && actions.sections.iter().all(|section| {
+                    section.axial_n.is_finite()
+                        && section.gravity_shear_n == 0.0
+                        && section.total_shear_n == 0.0
+                })
+                && actions.intervals.iter().all(|interval| {
+                    interval.axial_n.into_iter().all(f64::is_finite)
+                        && interval.gravity_shear_n == [0.0; 3]
+                        && interval.total_shear_n == [0.0; 3]
+                })
+        });
     let table_rank = |tau: Option<f64>| {
         if sigma_over_fc.is_some_and(|ratio| ratio > 0.55) || tau.is_some_and(|ratio| ratio > 0.15)
         {
@@ -256,7 +301,9 @@ pub fn evaluate_rc_column_direction(
     let bond_verified = input.bond_confirmed
         || input.detailed_bond_confirmed
         || (!geometry.circular && input.continuous_main_bars_without_hinges && shear_verified);
-    let confirmed = if input.brittle_confirmed {
+    let confirmed = if input.brittle_confirmed
+        || shear.is_ok_and(|s| !s.passes() || !s.raw.passes())
+    {
         Some(MemberRank::FD)
     } else if candidate == Some(MemberRank::FD)
         || ((shear_verified || shear_demand_absent) && bond_verified && input.compression_confirmed)
@@ -269,6 +316,7 @@ pub fn evaluate_rc_column_direction(
         candidate,
         confirmed,
         shear,
+        shear_reference: reference,
         shear_demand_absent,
         tau_mpa,
         elastic_reference,
@@ -337,8 +385,10 @@ fn geometry(shape: &SectionShape, strong_axis: bool) -> Result<Geometry, &'stati
 }
 
 fn shear_check(
+    shape: &SectionShape,
     geometry: &Geometry,
     input: RcColumnDsInput<'_>,
+    reference: &mut Option<RcColumnDsShearCheck>,
 ) -> Result<RcColumnDsShearCheck, &'static str> {
     if !geometry.single_layer {
         return Err("多段配筋の矩形RC柱では耐力用の引張主筋量と有効せいの確認に別途照査が必要です");
@@ -376,57 +426,17 @@ fn shear_check(
     if !nonnegative(actions.max_moment_nmm) || !nonnegative(actions.max_shear_n) {
         return Err("実梁面間の曲げモーメントまたはせん断力を確認できません");
     }
-    let raw_ratio = if actions.max_shear_n != 0.0 {
-        actions.max_moment_nmm / actions.max_shear_n / geometry.effective_depth_mm
-    } else if actions.max_moment_nmm != 0.0 {
-        f64::INFINITY
-    } else {
-        return Err("曲げモーメントとせん断力がともにゼロのためせん断スパン比を定められません");
-    };
-    if geometry.circular && !within_closed_range(raw_ratio, 1.85, 2.45) {
-        return Err("円形RC柱のせん断スパン比が自動照査範囲の1.85〜2.45を外れています");
-    }
-    let shear_span_ratio = if geometry.circular {
-        raw_ratio
-    } else {
-        arakawa_mean_span_ratio(raw_ratio)
-    };
+    let (resistance, shear_span_ratio) =
+        column_resistance(shape, geometry, input, actions, hoop_yield)?;
     let factor = if actions.both_ends_hinged { 1.10 } else { 1.25 };
-    let zero_axial_n = if geometry.circular {
-        circular_arakawa_min(geometry, input.fc_mpa, hoop_yield, shear_span_ratio)?
-    } else {
-        rc_qsu_arakawa_mean(
-            &RcCapacityInput {
-                b: geometry.width_mm,
-                d: geometry.depth_mm,
-                at: geometry.shear_tension_area_mm2,
-                d_eff: geometry.effective_depth_mm,
-                sigma_y: 0.0,
-                fc: input.fc_mpa,
-                pw: geometry.hoop_ratio,
-                sigma_wy: hoop_yield,
-                clear_span: 0.0,
-                sigma_0: 0.0,
-            },
-            shear_span_ratio,
-        )
-    };
-    if !positive(zero_axial_n) {
-        return Err("せん断耐力を有限な正値として求められません");
-    }
-    let resistance = ShearResistance {
-        zero_axial_n,
-        axial_coefficient: 0.1 * (geometry.bj_mm2() / geometry.area_mm2),
-        axial_reference_n: geometry.area_mm2 * input.fc_mpa,
-        circular: geometry.circular,
-    };
-    if !positive(resistance.axial_reference_n) || !positive(resistance.axial_coefficient) {
-        return Err("せん断耐力の軸力項を確認できません");
-    }
+    let comparison = !matches!(input.shear_conditions.basis, ColumnShearBasis::Evaluation);
+    let mut tension = input.shear_conditions.tension_in_history || resistance.yield_tension;
+    let mut governing_axial_n = 0.;
     let mut governing = None;
     let mut raw_governing = None;
     let mut include = |required_n, raw_shear_n, axial_n, section_index, interval_section| {
         let capacity_n = resistance.at(axial_n)?;
+        tension |= axial_n < 0.;
         if !positive(capacity_n) || !nonnegative(required_n) || !nonnegative(raw_shear_n) {
             return Err("せん断耐力または設計用せん断力を有限値として求められません");
         }
@@ -437,6 +447,9 @@ fn shear_check(
             interval_section,
         };
         check.retain_governing(&mut governing)?;
+        if governing == Some(check) {
+            governing_axial_n = axial_n;
+        }
         RcColumnSectionShearCheck {
             demand_n: raw_shear_n,
             ..check
@@ -444,8 +457,12 @@ fn shear_check(
         .retain_governing(&mut raw_governing)
     };
     for (section_index, section) in actions.sections.iter().enumerate() {
-        let required_n = section.gravity_shear_n.abs()
-            + factor * (section.total_shear_n - section.gravity_shear_n).abs();
+        let required_n = if comparison {
+            factor * section.total_shear_n.abs()
+        } else {
+            section.gravity_shear_n.abs()
+                + factor * (section.total_shear_n - section.gravity_shear_n).abs()
+        };
         include(
             required_n,
             section.total_shear_n.abs(),
@@ -456,7 +473,14 @@ fn shear_check(
     }
     for (interval_index, interval) in actions.intervals.iter().enumerate() {
         check_interval(
-            *interval,
+            if comparison {
+                RcColumnDsShearInterval {
+                    gravity_shear_n: [0.; 3],
+                    ..*interval
+                }
+            } else {
+                *interval
+            },
             resistance,
             factor,
             |t, required_n, raw_shear_n, axial_n| {
@@ -470,18 +494,36 @@ fn shear_check(
             },
         )?;
     }
-    governing
+    let result = governing
         .zip(raw_governing)
         .map(|(check, raw)| RcColumnDsShearCheck {
             required_n: check.demand_n,
             capacity_n: check.capacity_n,
             factor,
             shear_span_ratio,
+            yield_axial_n: resistance.yield_axial_n,
+            wing_capacities_n: resistance
+                .wing_zero_n
+                .map(|ns| ns.map(|zero| zero + resistance.axial_coefficient * governing_axial_n)),
             section_index: check.section_index,
             interval_section: check.interval_section,
             raw,
         })
-        .ok_or("せん断破壊防止を照査する断面力がありません")
+        .ok_or("せん断破壊防止を照査する断面力がありません")?;
+    if tension
+        || matches!(
+            input.shear_conditions.basis,
+            ColumnShearBasis::CommonActions
+        )
+    {
+        *reference = Some(result);
+        return Err(if tension {
+            "引張軸力を含むせん断破壊防止は別途照査が必要です"
+        } else {
+            "同一応力による照合専用です"
+        });
+    }
+    Ok(result)
 }
 
 #[derive(Clone, Copy)]
@@ -489,6 +531,9 @@ struct ShearResistance {
     zero_axial_n: f64,
     axial_coefficient: f64,
     axial_reference_n: f64,
+    yield_axial_n: Option<[f64; 2]>,
+    yield_tension: bool,
+    wing_zero_n: Option<[f64; 2]>,
     circular: bool,
 }
 
@@ -497,13 +542,13 @@ impl ShearResistance {
         if !axial_n.is_finite() {
             return Err("同じ物理断面の軸力を確認できません");
         }
-        if axial_n < 0.0 {
-            return Err("引張軸力下のせん断破壊防止は別途照査が必要です");
-        }
+
         let axial_n = if self.circular {
             if !within_closed_range(axial_n / self.axial_reference_n, 0.0, 0.10) {
                 return Err("円形RC柱の圧縮軸力比が自動照査範囲の0〜0.10を外れています");
             }
+            axial_n
+        } else if self.wing_zero_n.is_some() {
             axial_n
         } else {
             axial_n.min(0.4 * self.axial_reference_n)

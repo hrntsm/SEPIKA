@@ -29,6 +29,15 @@ pub(super) fn evaluate_columns_for_direction(
     }) {
         return std::array::from_fn(|_| ColumnChecks::default());
     }
+    let seismic = crate::summary::checked_seismic_context(app, view_dir);
+    let primary = if seismic.drift_error.is_some() {
+        None
+    } else {
+        match view_dir {
+            SeismicDir::X => seismic.seismic_x,
+            SeismicDir::Y => seismic.seismic_y,
+        }
+    };
     let source_for = |purpose| {
         let bundle = app.core.scoped.results.as_ref();
         let sign = app.core.analysis_cfg.push_sign;
@@ -102,6 +111,7 @@ pub(super) fn evaluate_columns_for_direction(
                     saved
                         .map_or(app.core.analysis_cfg, |input| input.conditions)
                         .push_apply_long_term,
+                    primary,
                     bond_for,
                 )
                 .ok()?;
