@@ -1,17 +1,14 @@
 //! 床領域の分配結果（[`super::distribute_region`]）から領域内小梁の設計部材力を求める。
 //!
-//! 領域内小梁（[`sepika_core::model::FloorRegion::secondary_beams`]）の断面検定は、
-//! 幾何から負担幅を再導出せず、荷重分配と同じ `BeamLoad`（`LoadTarget::Span`）を
-//! 単純梁として重ね合わせる。床板境界が途中節点で分割されていても、小梁材軸上に
-//! 載る `Span` は全長へ合成する（T 字取り付きの片側欠落を防ぐ）。
+//! 床板割当領域の支持部材と有向区間で、分割された辺荷重を同じ小梁上に重ね合わせる。
 
 use std::collections::{HashMap, HashSet};
 
+#[cfg(test)]
 use sepika_core::geom::MEMBER_AXIS_TOL_MM;
 use sepika_core::ids::{NodeId, SecondaryMemberId, SlabId};
-use sepika_core::model::{BeamSupport, ElementKind, MemberLoadKind, Model, Slab, SupportMemberId};
+use sepika_core::model::{BeamSupport, MemberLoadKind, Model, Slab, SupportMemberId};
 
-use super::geometry::dist3;
 use super::response::beam_response;
 use super::types::{BeamLoad, LoadShape, LoadTarget};
 use super::{
@@ -19,8 +16,8 @@ use super::{
     PolygonIntegrationOptions,
 };
 use crate::cascade::{SelfWeightBasis, SupportIssues};
+#[cfg(test)]
 use crate::secondary::project_on_segment;
-use sepika_core::model::SecondaryBeamAxis;
 
 /// 節点対を順不同キー `(min, max)` に正規化する。
 pub fn span_node_key(a: NodeId, b: NodeId) -> (NodeId, NodeId) {
@@ -212,24 +209,23 @@ pub fn cantilever_extremes(
 }
 
 /// 二次部材小梁 1 本ぶんの分配荷重。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct SecondaryBeamLoads {
     /// 分配 `Span` を単純梁荷重へ変換した重ね合わせ。
     pub member_loads: Vec<MemberLoadKind>,
-    /// 分割床の点荷重群に対応する支持区間 [mm]。
-    grid_intervals_mm: Vec<(f64, f64)>,
-    /// 代表床板（所属床領域の `slab_ids` 先頭。無いときは `None`）。
+    unset: bool,
+    /// この小梁を支持辺に持つ床板の最小ID。
     pub rep_slab_id: Option<SlabId>,
-    /// この材軸へ分配がその辺へ `Span` を出すと期待される床板。
-    pub expected_slab_ids: HashSet<SlabId>,
     /// 重ね合わせに実際に載った床板。
     pub contributed_slab_ids: HashSet<SlabId>,
 }
 
+#[cfg(test)]
 fn coord(model: &Model, id: NodeId) -> Option<[f64; 3]> {
     model.nodes.get(id.index()).map(|n| n.coord)
 }
 
+#[cfg(test)]
 fn lerp3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
     [
         a[0] + (b[0] - a[0]) * t,
@@ -278,9 +274,6 @@ pub fn covered_length_of_loads(loads: &[MemberLoadKind], span: f64) -> f64 {
     if span <= 1e-9 {
         return 0.0;
     }
-    covered_length(loads, span, &[])
-}
-fn covered_length(loads: &[MemberLoadKind], span: f64, grid: &[(f64, f64)]) -> f64 {
     let mut ivs: Vec<(f64, f64)> = loads
         .iter()
         .filter_map(|l| match l {
@@ -292,7 +285,7 @@ fn covered_length(loads: &[MemberLoadKind], span: f64, grid: &[(f64, f64)]) -> f
             }
         })
         .collect();
-    ivs.extend_from_slice(grid);
+
     if ivs.is_empty() {
         return 0.0;
     }
@@ -311,85 +304,9 @@ fn covered_length(loads: &[MemberLoadKind], span: f64, grid: &[(f64, f64)]) -> f
     cover + (cur_hi - cur_lo)
 }
 
-/// 片側欠落とみなすカバー率の下限（材軸長に対する載荷区間）。既定 0.5。
-pub const JOIST_COVER_MIN_RATIO: f64 = 0.5;
-
-/// 分配荷重が空でなく、材軸の半分以上を覆っていれば長さカバーは足りる。
-pub fn beam_distribution_is_sufficient(loads: &[MemberLoadKind], span: f64) -> bool {
-    !loads.is_empty()
-        && span > 1e-9
-        && covered_length_of_loads(loads, span) / span + 1e-9 >= JOIST_COVER_MIN_RATIO
-}
-
-/// 期待床板の寄与がすべて重ね合わせに載っているか。
-pub fn beam_expected_slabs_covered(
-    expected: &HashSet<SlabId>,
-    contributed: &HashSet<SlabId>,
-) -> bool {
-    expected.iter().all(|id| contributed.contains(id))
-}
-
-/// 期待床板が空でなく、各床板の寄与があり、載荷長さも半分以上なら検定に使える。
+/// 小梁に接する床板の割当が確定していること。版なし・一方向床の非負担辺も含む。
 pub fn beam_distribution_is_ready(entry: &SecondaryBeamLoads, span: f64) -> bool {
-    !entry.expected_slab_ids.is_empty()
-        && beam_expected_slabs_covered(&entry.expected_slab_ids, &entry.contributed_slab_ids)
-        && span > 1e-9
-        && covered_length(&entry.member_loads, span, &entry.grid_intervals_mm) / span + 1e-9
-            >= JOIST_COVER_MIN_RATIO
-}
-
-fn nearest_beam_dist(model: &Model, p0: [f64; 3], p1: [f64; 3]) -> f64 {
-    let mut best = f64::INFINITY;
-    for e in &model.elements {
-        if !e.kind.is_primary_frame_support() || e.nodes.len() != 2 {
-            continue;
-        }
-        let (Some(a), Some(b)) = (coord(model, e.nodes[0]), coord(model, e.nodes[1])) else {
-            continue;
-        };
-        let d = point_dist_to_axis(p0, a, b).max(point_dist_to_axis(p1, a, b));
-        if d < best {
-            best = d;
-        }
-    }
-    best
-}
-
-fn segment_on_beam_only(
-    model: &Model,
-    p0: [f64; 3],
-    p1: [f64; 3],
-    axes: &[SecondaryBeamAxis],
-) -> bool {
-    // 小梁材軸上にあれば大梁並走でも落とさない（10 mm 以内の並走で欠落するのを防ぐ）。
-    let on_beam = axes.iter().any(|axis| {
-        project_on_segment(p0, axis.a, axis.b, MEMBER_AXIS_TOL_MM).is_some()
-            && project_on_segment(p1, axis.a, axis.b, MEMBER_AXIS_TOL_MM).is_some()
-    });
-    if on_beam {
-        return false;
-    }
-    model.elements.iter().any(|e| {
-        if e.kind != ElementKind::Beam || e.nodes.len() != 2 {
-            return false;
-        }
-        let (Some(a), Some(b)) = (coord(model, e.nodes[0]), coord(model, e.nodes[1])) else {
-            return false;
-        };
-        project_on_segment(p0, a, b, MEMBER_AXIS_TOL_MM).is_some()
-            && project_on_segment(p1, a, b, MEMBER_AXIS_TOL_MM).is_some()
-    })
-}
-
-fn point_dist_to_axis(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
-    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let len = dist3(a, b);
-    if len <= 1e-9 {
-        return dist3(p, a);
-    }
-    let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
-    let t = ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / (len * len)).clamp(0.0, 1.0);
-    dist3(p, lerp3(a, b, t))
+    !entry.unset && span.is_finite() && span > 1e-9
 }
 
 /// 二次部材小梁の自重を単純梁の等分布荷重 [N/mm] として返す（設計重量）。
@@ -457,15 +374,7 @@ fn beam_line_weight(
     Ok((w > 0.0).then_some(w))
 }
 
-/// 全床領域の [`crate::floor::distribute_region`] 出力から、小梁へ荷重を載せる。
-///
-/// 床板境界の `Span` は、両端が小梁材軸上にあれば（節点対の完全一致を要求しない）
-/// その小梁の局所座標へ写して重ねる。部分区間 `t` も同じ。大梁材軸上の `Span` は除外する
-/// （ただし同じ位置に小梁がある場合は小梁側を優先する）。
-/// 1 本の `Span` が複数の小梁材軸に載りうる場合は、端点の材軸距離が最小の 1 本だけに載せる。
-///
-/// 期待床板が 0 枚の材軸には載せない（並走・未割当への奪取を防ぐ）。期待床板は、
-/// 境界が材軸に載り、かつその床板の分配がその辺へ `Span` を出す囲まれ床板である。
+/// 床板の支持辺に指定した小梁へその材軸の有向区間に従って分配する。
 pub fn secondary_beam_distribution_loads(
     model: &Model,
     w_of: impl Fn(&Slab) -> f64,
@@ -505,150 +414,89 @@ pub(crate) fn secondary_beam_distribution(
     ),
     FloorDistributionError,
 > {
-    let axes = model.secondary_beam_axes();
-    let mut failed_slabs = HashMap::new();
-    let mut tagged = Vec::new();
+    let mut map = HashMap::new();
+    let mut leftover = Vec::new();
+    let mut assigned = HashSet::new();
+
+    for region in &model.floor_assignment_regions.regions {
+        let id = region.assignment.plate();
+        if let Some(id) = id {
+            if !assigned.insert(id) || model.slab(id).is_none() {
+                return Err(FloorDistributionError::InvalidBoundary(format!(
+                    "床板 {} の割当が重複、または床板がありません",
+                    id.0
+                )));
+            }
+        }
+        for edge in &region.boundary {
+            let SupportMemberId::Secondary(key) = edge.support else {
+                continue;
+            };
+
+            let entry = map.entry(key).or_insert_with(SecondaryBeamLoads::default);
+            entry.unset |= region.assignment.is_unset();
+            if let Some(id) = id {
+                entry.rep_slab_id = Some(entry.rep_slab_id.map_or(id, |other| other.min(id)));
+            }
+        }
+    }
+
     for slab in &model.slabs {
+        if !assigned.remove(&slab.id) {
+            return Err(FloorDistributionError::InvalidBoundary(format!(
+                "床板 {} の割当がないか床板が重複しています",
+                slab.id.0
+            )));
+        }
         let d = distribute_slab_geometry(
             model,
             slab,
             w_of(slab),
             PolygonIntegrationOptions::default(),
         )?;
-        for bl in resolve_edges_to_span(model, slab, d.loads) {
-            tagged.push((slab, bl));
-        }
-    }
-    let mut expected: HashMap<SecondaryMemberId, HashSet<SlabId>> = HashMap::new();
-    for (slab, bl) in &tagged {
-        let Some((p0, p1, loaded_len)) = span_points(model, bl) else {
-            continue;
-        };
-        if loaded_len <= 1e-9 {
-            continue;
-        }
-        for axis in &axes {
-            if !span_belongs_to_axis(model, p0, p1, axis) {
-                continue;
+        let loads = resolve_edges_to_span(model, slab, d.loads)?;
+        if let Err(reason) = validate_receivers(model, &loads) {
+            let message = format!("床板 {}: {reason}", slab.id.0);
+            issues.report(&message)?;
+            for bl in loads {
+                if let LoadTarget::Secondary { member, .. } = bl.target {
+                    issues.block(member, &message);
+                }
             }
-            let key = axis.member;
-            if !slab_in_beam_scope(model, key, slab.id) {
-                continue;
-            }
-            expected.entry(key).or_default().insert(slab.id);
+            continue;
         }
-    }
-
-    let candidates: Vec<&SecondaryBeamAxis> = axes
-        .iter()
-        .filter(|axis| {
-            let key = axis.member;
-            expected.get(&key).is_some_and(|s| !s.is_empty())
-        })
-        .collect();
-
-    let mut map: HashMap<SecondaryMemberId, SecondaryBeamLoads> = HashMap::new();
-    for axis in &candidates {
-        let key = axis.member;
-        let expected_slab_ids = expected.get(&key).cloned().unwrap_or_default();
-        let rep_slab_id = expected_slab_ids.iter().copied().min_by_key(|id| id.0);
-        map.insert(
-            key,
-            SecondaryBeamLoads {
-                member_loads: Vec::new(),
-                grid_intervals_mm: Vec::new(),
-                rep_slab_id,
-                expected_slab_ids,
-                contributed_slab_ids: HashSet::new(),
-            },
-        );
-    }
-
-    let mut leftover = Vec::new();
-    let mut placements = Vec::new();
-    for (slab, bl) in tagged {
-        let placement = span_points(model, &bl).and_then(|(p0, p1, len)| {
-            secondary_receiver(model, &axes, &candidates, p0, p1, len)
-                .map(|(key, span)| (key, span, len))
-        });
-        if let std::collections::hash_map::Entry::Vacant(failed) = failed_slabs.entry(slab.id) {
-            let receiver = match placement {
-                Some((key, ..)) => Some(SupportMemberId::Secondary(key)),
-                None => boundary_receiver(&bl),
+        for bl in loads {
+            let LoadTarget::Secondary { member, t } = bl.target else {
+                leftover.push(bl);
+                continue;
             };
-            if let Some(reason) =
-                receiver.and_then(|receiver| validate_floor_receiver(model, receiver).err())
-            {
-                let reason = format!("床板 {}: {reason}", slab.id.0);
-                issues.report(&reason)?;
-                failed.insert(reason);
+            let entry = map.entry(member).or_default();
+            entry.rep_slab_id = Some(entry.rep_slab_id.map_or(slab.id, |id| id.min(slab.id)));
+            let (_, _, span_mm) = model
+                .secondary_member(member)
+                .and_then(|sm| model.secondary_member_axis(sm))
+                .ok_or_else(|| {
+                    super::floor_support_error(
+                        slab,
+                        format!("小梁 {} の材軸がありません", member.0),
+                    )
+                })?;
+            let [a, b] = t.map(|x| x * span_mm);
+            let len_mm = (a - b).abs();
+            let piece = load_shape_to_member_loads(&bl.shape, len_mm, a > b);
+            if piece.is_empty() {
+                return Err(super::floor_support_error(
+                    slab,
+                    format!("小梁 {} への分配区間が空です", member.0),
+                ));
             }
-        }
-        let Some((key, [mut s0, mut s1], loaded_len)) = placement else {
-            leftover.push((slab.id, bl));
-            continue;
-        };
-        let flip = s1 + 1e-9 < s0;
-        if flip {
-            std::mem::swap(&mut s0, &mut s1);
-        }
-        let piece = load_shape_to_member_loads(&bl.shape, loaded_len, flip);
-        placements.push((slab.id, key, piece, loaded_len, s0, s1));
-    }
-    for (slab, key, piece, len, s0, s1) in placements {
-        if let Some(reason) = failed_slabs.get(&slab) {
-            issues.block(key, reason);
-        } else {
-            let entry = map.get_mut(&key).expect("分配候補");
             entry
                 .member_loads
-                .extend(map_loads_onto_axis(&piece, len, s0, s1));
-            if model
-                .slab(slab)
-                .is_some_and(|s| s.method() == sepika_core::model::DistributionMethod::TwoWayGrid)
-                && entry.grid_intervals_mm.last() != Some(&(s0, s1))
-            {
-                entry.grid_intervals_mm.push((s0, s1));
-            }
-            entry.contributed_slab_ids.insert(slab);
+                .extend(map_loads_onto_axis(&piece, len_mm, a.min(b), a.max(b)));
+            entry.contributed_slab_ids.insert(slab.id);
         }
     }
-    Ok((
-        map,
-        leftover
-            .into_iter()
-            .filter_map(|(id, load)| (!failed_slabs.contains_key(&id)).then_some(load))
-            .collect(),
-    ))
-}
-
-fn secondary_receiver(
-    model: &Model,
-    axes: &[SecondaryBeamAxis],
-    candidates: &[&SecondaryBeamAxis],
-    p0: [f64; 3],
-    p1: [f64; 3],
-    loaded_len: f64,
-) -> Option<(SecondaryMemberId, [f64; 2])> {
-    if loaded_len <= 1e-9 || segment_on_beam_only(model, p0, p1, axes) {
-        return None;
-    }
-    let mut best: Option<(f64, SecondaryMemberId, [f64; 2])> = None;
-    for axis in candidates {
-        let Some(s0) = project_on_segment(p0, axis.a, axis.b, MEMBER_AXIS_TOL_MM) else {
-            continue;
-        };
-        let Some(s1) = project_on_segment(p1, axis.a, axis.b, MEMBER_AXIS_TOL_MM) else {
-            continue;
-        };
-        let distance =
-            point_dist_to_axis(p0, axis.a, axis.b).max(point_dist_to_axis(p1, axis.a, axis.b));
-        if best.is_none_or(|(best_d, ..)| distance + 1e-9 < best_d) {
-            best = Some((distance, axis.member, [s0, s1]));
-        }
-    }
-    let (distance, key, span) = best?;
-    (nearest_beam_dist(model, p0, p1) + 1e-9 >= distance).then_some((key, span))
+    Ok((map, leftover))
 }
 
 fn boundary_receiver(load: &BeamLoad) -> Option<SupportMemberId> {
@@ -686,66 +534,18 @@ pub(super) fn validate_enclosed_distribution(
     slab: &Slab,
     loads: &[BeamLoad],
 ) -> Result<(), FloorDistributionError> {
-    if loads.is_empty() {
-        return Ok(());
-    }
-    let axes = model.secondary_beam_axes();
-    let candidates: Vec<_> = axes
-        .iter()
-        .filter(|axis| slab_in_beam_scope(model, axis.member, slab.id))
-        .collect();
+    validate_receivers(model, loads).map_err(|reason| super::floor_support_error(slab, reason))
+}
+
+fn validate_receivers(model: &Model, loads: &[BeamLoad]) -> Result<(), String> {
+    let mut checked = HashSet::new();
     for load in loads {
-        let receiver = span_points(model, load)
-            .and_then(|(p0, p1, len)| secondary_receiver(model, &axes, &candidates, p0, p1, len))
-            .map(|(key, _)| SupportMemberId::Secondary(key))
-            .or_else(|| boundary_receiver(load));
-        if let Some(receiver) = receiver {
-            validate_floor_receiver(model, receiver)
-                .map_err(|reason| super::floor_support_error(slab, reason))?;
+        let receiver = boundary_receiver(load).ok_or("分配先の支持辺がありません")?;
+        if checked.insert(receiver) {
+            validate_floor_receiver(model, receiver)?;
         }
     }
     Ok(())
-}
-
-fn span_points(model: &Model, bl: &BeamLoad) -> Option<([f64; 3], [f64; 3], f64)> {
-    let (c0, c1, t) = match bl.target {
-        LoadTarget::Span { nodes: [n0, n1], t } => (coord(model, n0)?, coord(model, n1)?, t),
-        LoadTarget::Secondary { member, t } => {
-            let (a, b, _) = model.secondary_member_axis(model.secondary_member(member)?)?;
-            (a, b, t)
-        }
-        _ => return None,
-    };
-    let p0 = lerp3(c0, c1, t[0]);
-    let p1 = lerp3(c0, c1, t[1]);
-    let loaded_len = dist3(p0, p1);
-    Some((p0, p1, loaded_len))
-}
-
-fn span_belongs_to_axis(
-    model: &Model,
-    p0: [f64; 3],
-    p1: [f64; 3],
-    axis: &SecondaryBeamAxis,
-) -> bool {
-    if project_on_segment(p0, axis.a, axis.b, MEMBER_AXIS_TOL_MM).is_none()
-        || project_on_segment(p1, axis.a, axis.b, MEMBER_AXIS_TOL_MM).is_none()
-    {
-        return false;
-    }
-    let candidate_d =
-        point_dist_to_axis(p0, axis.a, axis.b).max(point_dist_to_axis(p1, axis.a, axis.b));
-    let nearest_d = nearest_beam_dist(model, p0, p1);
-    nearest_d + 1e-9 >= candidate_d
-}
-
-fn slab_in_beam_scope(model: &Model, beam_id: SecondaryMemberId, slab_id: SlabId) -> bool {
-    for region in &model.floor_regions {
-        if region.secondary_beams.iter().any(|j| j.id == beam_id) {
-            return region.slab_ids.contains(&slab_id);
-        }
-    }
-    true
 }
 
 /// `member_loads` を二次部材の節点順 `(a, b)` に合わせて向きを揃える。
@@ -766,7 +566,7 @@ pub fn orient_member_loads(
     }
 }
 
-/// 床板分配から荷重が得られず、断面検定対象から外れる二次部材小梁の本数。
+/// 床板の割当や支持境界が未確定の二次部材小梁の本数。
 ///
 /// 断面未割当の部材は数えない。
 pub fn secondary_beams_missing_distribution(
@@ -775,21 +575,17 @@ pub fn secondary_beams_missing_distribution(
     Ok(secondary_beam_distribution_gaps(model)?.total())
 }
 
-/// 二次部材小梁の分配欠落を理由別に数える（診断用。1 本は最も具体的な理由へ排他集計）。
+/// 小梁の支持境界や床板割当に関する診断。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SecondaryBeamDistributionGaps {
-    /// 期待床板の寄与が欠けている本数。
-    pub missing_expected_slabs: usize,
-    /// 期待床板は揃っているが載荷長さが半分未満の本数。
-    pub short_cover: usize,
-    /// 分配荷重が無い、または期待床板が 0 枚の本数。
+    /// 境界が未確定、または隣接する床板割当領域が未設定の本数。
     pub no_distribution: usize,
 }
 
 impl SecondaryBeamDistributionGaps {
     /// 断面検定しない二次部材小梁の合計本数。
     pub fn total(self) -> usize {
-        self.missing_expected_slabs + self.short_cover + self.no_distribution
+        self.no_distribution
     }
 }
 
@@ -817,19 +613,11 @@ pub fn secondary_beam_distribution_gaps(
             gaps.no_distribution += 1;
             continue;
         };
-        match distribution.get(&sm.id) {
-            Some(e)
-                if !beam_expected_slabs_covered(&e.expected_slab_ids, &e.contributed_slab_ids) =>
-            {
-                gaps.missing_expected_slabs += 1;
-            }
-            Some(e) if beam_distribution_is_ready(e, span) => {}
-            Some(e) if !e.member_loads.is_empty() => {
-                gaps.short_cover += 1;
-            }
-            _ => {
-                gaps.no_distribution += 1;
-            }
+        if !distribution
+            .get(&sm.id)
+            .is_some_and(|e| beam_distribution_is_ready(e, span))
+        {
+            gaps.no_distribution += 1;
         }
     }
     Ok(gaps)
@@ -1313,6 +1101,29 @@ mod tests {
         }
         assert!(s_min < 200.0, "始端側が欠ける s_min={s_min}");
         assert!(s_max > 3800.0, "終端側が欠ける s_max={s_max}");
+        // 左下1枚だけを残し、支持区間を1.6 mとする。
+        model.nodes[7].coord[1] = 1600.;
+        model.nodes[6].coord[1] = 1600.;
+
+        for r in &mut model.floor_assignment_regions.regions[1..] {
+            r.assignment = sepika_core::model::PlateAssignment::NoPlate;
+        }
+        model.slabs.truncate(1);
+        model.floor_regions[0].slab_ids.truncate(1);
+        model.slabs[0].plate.method = DistributionMethod::OneWay;
+        model.slabs[0].plate.one_way = Some(sepika_core::model::OneWayDir::X);
+        let map = secondary_beam_distribution_loads(&model, w_of).unwrap();
+        let entry = &map[&key];
+        assert!(beam_distribution_is_ready(entry, 4000.));
+        assert_eq!(
+            entry.member_loads,
+            vec![MemberLoadKind::Distributed {
+                a: 0.,
+                b: 1600.,
+                w1: 5.,
+                w2: 5.
+            }]
+        );
     }
 
     #[test]
@@ -1322,7 +1133,6 @@ mod tests {
         let map = secondary_beam_distribution_loads(&model, w_of).unwrap();
         let key = sepika_core::ids::SecondaryMemberId(4);
         let entry = map.get(&key).expect("共有辺");
-        assert_eq!(entry.expected_slab_ids.len(), 2);
         assert_eq!(entry.contributed_slab_ids.len(), 2);
         assert!(beam_distribution_is_ready(entry, 4000.0));
         let l = 4000.0_f64;
@@ -1424,23 +1234,39 @@ mod tests {
     }
 
     #[test]
-    fn beam_distribution_cover_rejects_half_span() {
-        let l = 4000.0;
-        let half = vec![MemberLoadKind::Distributed {
-            a: 0.0,
-            b: 1800.0,
-            w1: 7.5,
-            w2: 7.5,
-        }];
-        assert!(!beam_distribution_is_sufficient(&half, l));
-        let full = vec![MemberLoadKind::Distributed {
-            a: 0.0,
-            b: l,
-            w1: 7.5,
-            w2: 7.5,
-        }];
-        assert!(beam_distribution_is_sufficient(&full, l));
-        assert!((covered_length_of_loads(&half, l) - 1800.0).abs() < 1e-9);
+    fn 節点対の辺に重なる小梁が複数なら分配を止める() {
+        let mut model = square_model_with_shared_beam();
+        let mut extra = model.floor_regions[0].secondary_beams[0].clone();
+        extra.id = SecondaryMemberId(15);
+        model.floor_regions[0].secondary_beams.push(extra);
+        let axis = &model.nodes;
+        let [a, b] = [axis[4].id, axis[5].id];
+        let mut e = model.elements[0].clone();
+        e.id = ElemId(4);
+        e.nodes = [a, b].into_iter().collect();
+        model.elements.push(e);
+        for region in &mut model.floor_assignment_regions.regions {
+            for edge in &mut region.boundary {
+                if edge.support == SupportMemberId::Secondary(SecondaryMemberId(4)) {
+                    edge.support = SupportMemberId::Primary(ElemId(4));
+                }
+            }
+        }
+        let error = secondary_beam_distribution_loads(&model, |_| 0.005).unwrap_err();
+        assert!(error.to_string().contains("複数の小梁"), "{error}");
+    }
+
+    #[test]
+    fn 一方向床の非負担辺は直接分配ゼロで検定する() {
+        let mut model = square_model_with_shared_beam();
+        for slab in &mut model.slabs {
+            slab.plate.method = DistributionMethod::OneWay;
+            slab.plate.one_way = Some(sepika_core::model::OneWayDir::Y);
+        }
+        let map = secondary_beam_distribution_loads(&model, |_| 0.005).unwrap();
+        let entry = &map[&SecondaryMemberId(4)];
+        assert!(entry.member_loads.is_empty());
+        assert!(beam_distribution_is_ready(entry, 4000.));
     }
 
     #[test]
@@ -1523,8 +1349,8 @@ mod tests {
         assert!(t_shared > 20000.0, "共有辺 t_shared={t_shared}");
         assert!(t_par < 1.0, "外周並走が大梁辺を奪う t_par={t_par}");
         assert!(
-            beam_distribution_is_sufficient(&map[&k_shared].member_loads, 4000.0),
-            "共有辺のカバーが足りない"
+            beam_distribution_is_ready(&map[&k_shared], 4000.0),
+            "共有辺の荷重分配が未確定"
         );
     }
 
@@ -1532,35 +1358,29 @@ mod tests {
     fn one_sided_slab_is_ready_when_only_one_slab_emits() {
         let mut model = square_model_with_shared_beam();
         model.slabs.pop();
+        for r in &mut model.floor_assignment_regions.regions {
+            if r.assignment.plate() == Some(SlabId(1)) {
+                r.assignment = sepika_core::model::PlateAssignment::NoPlate;
+            }
+        }
         model.floor_regions[0].slab_ids = vec![SlabId(0)];
         let w_of = |_: &Slab| 0.005_f64;
         let map = secondary_beam_distribution_loads(&model, w_of).unwrap();
         let key = sepika_core::ids::SecondaryMemberId(4);
         let entry = map.get(&key).expect("片側でも期待床板があれば載る");
-        assert_eq!(entry.expected_slab_ids.len(), 1);
-        assert!(entry.expected_slab_ids.contains(&SlabId(0)));
+        assert_eq!(entry.contributed_slab_ids.len(), 1);
+        assert!(entry.contributed_slab_ids.contains(&SlabId(0)));
         assert!(beam_distribution_is_ready(entry, 4000.0));
     }
 
     #[test]
-    fn missing_expected_slab_is_not_ready() {
-        let expected = HashSet::from([SlabId(0), SlabId(1)]);
-        let contributed = HashSet::from([SlabId(0)]);
-        assert!(!beam_expected_slabs_covered(&expected, &contributed));
-        let loads = vec![MemberLoadKind::Distributed {
-            a: 0.0,
-            b: 4000.0,
-            w1: 7.5,
-            w2: 7.5,
-        }];
-        let entry = SecondaryBeamLoads {
-            member_loads: loads,
-            grid_intervals_mm: Vec::new(),
-            rep_slab_id: Some(SlabId(0)),
-            expected_slab_ids: expected,
-            contributed_slab_ids: contributed,
-        };
-        assert!(!beam_distribution_is_ready(&entry, 4000.0));
+    fn 床板の参照欠落と二重割当は解析用分配でエラー() {
+        let mut m = square_model_with_shared_beam();
+        m.slabs.pop();
+        assert!(secondary_beam_distribution_loads(&m, |_| 0.005).is_err());
+        m.floor_assignment_regions.regions[1].assignment =
+            m.floor_assignment_regions.regions[0].assignment;
+        assert!(secondary_beam_distribution_loads(&m, |_| 0.005).is_err());
     }
 
     #[test]

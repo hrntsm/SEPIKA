@@ -8401,6 +8401,7 @@ fn steel601_secondary_input_failure_clears_design_results() {
     };
     let mut model = make_square_slab_test_model();
     model.slabs.clear();
+    model.floor_assignment_regions = Default::default();
     model.floor_regions[0].slab_ids.clear();
     set_floor_test_self_weight_geometry(&mut model);
     let sid = SectionId(model.sections.len() as u32);

@@ -84,9 +84,7 @@ pub struct TransferredMember {
     pub reactions: [f64; 2],
     /// 各端の支持相手。`end_points` と同じ並び。
     pub supports: [SupportAt; 2],
-    /// 床分配が断面検定に足りているか（期待床板が揃い、載荷長さがスパンの半分以上。
-    /// `crate::floor::beam_distribution_is_ready`）。分配を持たない二次部材
-    /// （間柱・床板の境界に載らない小梁）は偽。
+    /// 床の支持境界と割当を確認済み。直接分配がゼロの場合を含む。
     pub distribution_ready: bool,
     /// 分配の代表床板（検定結果の帰属先。分配が無ければ `None`）。
     pub rep_slab_id: Option<SlabId>,
@@ -126,8 +124,17 @@ enum PrimaryReceiver {
 }
 
 impl SecondaryTransfer {
-    /// 非零反力の行き先を解決できない部材があれば、対象 ID と理由を返す。
+    /// 伝達先が未解決の非零反力・支持の循環・不正な端部負担率を報告する。
     pub fn validate_resolved_reactions(&self) -> Result<(), String> {
+        if !self.cyclic.is_empty() {
+            return Err(format!("二次部材の支持が循環しています: {:?}", self.cyclic));
+        }
+        if !self.invalid_end_shares.is_empty() {
+            return Err(format!(
+                "二次部材の端部負担率が未設定または不正です: {:?}",
+                self.invalid_end_shares
+            ));
+        }
         if self.unresolved.is_empty() {
             return Ok(());
         }

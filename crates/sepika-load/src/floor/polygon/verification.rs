@@ -679,7 +679,11 @@ fn enclosed_geometry_errors_precede_rectangle_and_zero_load_dispatch() {
             DistributionMethod::OneWay,
             DistributionMethod::TributaryArea,
         ] {
-            let (mut model, slab) = crate::floor::tests::polygon_slab_model(&pts, method, 0.003);
+            let (mut model, mut slab) =
+                crate::floor::tests::polygon_slab_model(&pts, method, 0.003);
+            if method == DistributionMethod::OneWay {
+                slab.plate.one_way = Some(sepika_core::model::OneWayDir::X);
+            }
             for (node, coord) in model.nodes.iter_mut().zip(&coords) {
                 node.coord = *coord;
             }

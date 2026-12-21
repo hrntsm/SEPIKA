@@ -822,6 +822,22 @@ fn s例題の床入力から自動剛域と五組合せの全鋼柱梁を検定�
         (53, 45, 42)
     );
     assert_eq!(m.elements[0].rigid_zone.length_i, 350.);
+    let (beams, _, errors) = sepika_design_jp::floor::floor_design_checks(&m).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(beams.len(), 45);
+    assert_eq!(
+        beams
+            .iter()
+            .filter(|(_, _, r)| r.web_shear.is_some() && r.bending_ratio > 0. && r.deflection > 0.)
+            .count(),
+        42
+    );
+    let slab13 =
+        sepika_load::cascade::solve(&m, |s| if s.id.0 == 13 { 0.0045 } else { 0. }, false).unwrap();
+    let entry = &slab13.members[&sepika_core::ids::SecondaryMemberId(10)];
+    // 1.45 m × 2.45 mの半分を小梁11が受け、片端反力が小梁10へ渡る。
+    assert!((entry.reactions.iter().sum::<f64>() - 3996.5625).abs() < 1e-6);
+    assert!(entry.distribution_ready);
     let cases: std::collections::HashMap<_, _> = m
         .load_cases
         .iter()
