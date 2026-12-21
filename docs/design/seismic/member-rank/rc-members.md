@@ -55,7 +55,16 @@ Q_z=\max(|V_{z,i}|,|V_{z,j}|)
 
 柱の形状条件 \\(h_0/D\\) には、昭和55年建設省告示第1792号第4一の「柱及びはりの部材種別」の表に従い、柱の内のり高さを用います（『2025年版 建築物の構造関係技術基準解説書』p.420）。矩形梁では、せん断先行を判定するための \\(Q_{su}\\) と \\(Q_{mu}\\) の算定に内法長さを用います。
 
-層集計の対象となる矩形柱・円形柱の内法高さと矩形梁の内法長さは、端部の偏心等を反映した実材軸長から両端のフェース距離を控除して求めます。両端のフェース距離が算定済みの有限な非負値で、控除後の長さが有限な正値であることを確認します。フェース距離が 0 mm と確定した端の控除量は 0 mm です。
+[準備計算のRC柱の形状条件](../../../guide/preparation/08_02_RC柱の形状条件.md)では、鉛直な矩形柱・円形柱の局所y・z方向ごとに、その構面の大梁の内側の実面を求めます。同一構面の梁面に段差があるときは柱区間に最も張り出す面を使います。構面内に大梁のない端は算定済みの柱端フェースを使います。弾性剛域長や配筋用の最大内法は流用しません。
+
+- **柱際開口・圧縮側袖壁込み（既定）**。壁版ごとに柱側から開口縁までの水平距離が最小の開口を使います。開口縁と柱面との水平距離を袖壁長とし、負側と正側を別々に圧縮側としたうち内法比が小さい方を使います。判定用のせいは柱本体の方向別せいに長い方の袖壁長を加えた値です。両側を合計しません。
+- **包絡開口・柱本体のみ**。壁版ごとに開口の最下端から最上端を採り、判定用のせいを柱本体の値とします。離れた開口により柱際よりも内法が長くなる場合や袖壁がある場合に、短柱の影響を過小評価して部材種別を有利に判定するおそれがあります。
+
+どちらの方式でも、同じ高さ基準に置いた梁面と左右の開口のうち、下端の最大値から上端の最小値までが内法です。柱際の完全スリットは当該側の壁の拘束と袖壁長を除き、梁際の完全スリットは切れた辺の高さによる拘束を除きます。柱際開口が同距離で一つに決まらない場合は既定方式を保留します。共通の正の高さがない場合、斜めの接合、開口位置不明などは理由を表示します。耐震壁の側柱の面内は柱単独の形状条件を算定しません。
+
+『2025年版 建築物の構造関係技術基準解説書』pp.423–424 の構造耐力上主要な袖壁の評価例を、柱と一体の袖壁へ広げています。柱際の開口選択、左右の共通範囲、圧縮側を入れ替えた不利側の採用はSEPIKAの仮定です。袖壁が長く耐力壁に近いときや薄いときは、形状条件だけで変形能力を判断せず、柱としての適用性を別途確認してください。ここで変わるせいは内法比用に限ります。下記の応力度、配筋、せん断の保証設計や付着の計算では、それぞれの評価断面を使います。
+
+矩形梁の内法長さは、端部の偏心等を反映した実材軸長から両端のフェース距離を控除して求めます。両端のフェース距離が算定済みの有限な非負値で、控除後の長さが有限な正値であることを確認します。フェース距離が 0 mm と確定した端の控除量は 0 mm です。
 
 フェース距離の未算定・不正、材軸長の不明、フェースの接触・重複などで内法を確認できない場合は、設計タブの「保有水平耐力（ルート3）」に対象の部材・断面と理由を表示します。自動部材種別と、それに依存する Ds・必要保有水平耐力・合否は保留します。
 
@@ -182,6 +191,6 @@ Q_{su}=b j \left(
 
 せん断先行の判定では、i端上端引張とj端下端引張、その逆の組合せについて、それぞれ両端の曲げ終局モーメントの絶対値の和を内法長さで除して曲げ降伏時のせん断力を求めます。各組合せで、両端の対応する引張側と中央の上下両引張側のせん断耐力を照合します。いずれかでせん断耐力がこのせん断力を下回るとFDです。端部指定がない梁は、従来どおり上下各引張側で同じ曲げ終局モーメントの2倍を内法長さで除して判定します。
 
-**実装参照**：RC柱の採用点の照合は `crates/sepika-app/src/app/actions/design/holding/rc_column.rs`、方向別の確認入力と柱の評価は `crates/sepika-job/src/holding/confirmation.rs`・`crates/sepika-job/src/holding/rc_column.rs`、確定内力の記録は `crates/sepika-solver/src/nonlinear/pushover/member_response.rs`、部材種別・せん断と段別付着の計算は `crates/sepika-design-jp/src/secondary/rc_column_ds.rs`・`crates/sepika-design-jp/src/secondary/rc_column_ds_bond.rs`、矩形梁の候補は `rank_new_rc_beam`（`crates/sepika-design-jp/src/secondary/holding_members.rs`）。
+**実装参照**：形状条件は `crates/sepika-design-jp/src/secondary/rc_column_shape.rs`・`crates/sepika-design-jp/src/secondary/ds_group.rs`、構面内の実面は `crates/sepika-core/src/face_distance/rc_column.rs`、RC柱の採用点の照合は `crates/sepika-app/src/app/actions/design/holding/rc_column.rs`、方向別の確認入力と柱の評価は `crates/sepika-job/src/holding/confirmation.rs`・`crates/sepika-job/src/holding/rc_column.rs`、確定内力の記録は `crates/sepika-solver/src/nonlinear/pushover/member_response.rs`、部材種別・せん断と段別付着の計算は `crates/sepika-design-jp/src/secondary/rc_column_ds.rs`・`crates/sepika-design-jp/src/secondary/rc_column_ds_bond.rs`、矩形梁の候補は `rank_new_rc_beam`（`crates/sepika-design-jp/src/secondary/holding_members.rs`）。
 
 </div>
