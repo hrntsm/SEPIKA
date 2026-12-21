@@ -453,7 +453,7 @@ impl PushoverResult {
         };
         let selected = &self.capacity_curve[step as usize];
         let reason = match self.capacity_curve.get(step as usize + 1) {
-            None => format!("終了目標に一致（{}）", describe(selected)),
+            None => format!("終了目標の許容差内（{}）", describe(selected)),
             Some(end) => format!(
                 "終了目標を超える直前（{}）。終了点は{}",
                 describe(selected),
