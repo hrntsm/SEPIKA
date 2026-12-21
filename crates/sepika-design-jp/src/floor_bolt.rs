@@ -63,8 +63,8 @@ pub fn allowable_bolt_shear(input: &SecondaryBeamBoltConnection) -> Result<f64, 
     if ![1, 2].contains(&input.friction_surfaces) {
         return Err("摩擦面数は1面または2面が必要です".into());
     }
-    if !input.surface_treatment_confirmed {
-        return Err("所定の摩擦面処理・すべり係数が未確認です".into());
+    if input.nonstandard_friction_surface {
+        return Err("標準外の摩擦面です。接合部の許容せん断力を別途検討してください".into());
     }
     if !input.concentric_shear_only_confirmed {
         return Err("外力による引張なし・偏心付加力不要の接合条件が未確認です".into());
@@ -154,8 +154,8 @@ mod tests {
             diameter_mm: 20,
             friction_surfaces: surfaces,
             count: 2,
-            surface_treatment_confirmed: true,
             concentric_shear_only_confirmed: true,
+            ..Default::default()
         }
     }
     #[test]
@@ -188,6 +188,34 @@ mod tests {
         assert!(!r.complete());
     }
     #[test]
+    fn standard_surface_follows_grade_and_never_confirms_concentric_shear() {
+        let mut i = SecondaryBeamBoltConnection {
+            count: 2,
+            ..Default::default()
+        };
+        for (grade, expected_n) in [
+            (HighStrengthBolt::F10T, 94247.78),
+            (HighStrengthBolt::F8TGalvanized, 70800.),
+        ] {
+            i.bolt = grade;
+            i.concentric_shear_only_confirmed = false;
+            assert!(allowable_bolt_shear(&i).unwrap_err().contains("偏心"));
+            i.concentric_shear_only_confirmed = true;
+            let check = |b: &SecondaryBeamBoltConnection| {
+                design_beam_bolts("b", Some(b), [80000., 0.], [true; 2], false).unwrap()
+            };
+            let result = check(&i);
+            assert!((result.qa_n.unwrap() - expected_n).abs() < 0.01);
+            assert_eq!(result.end_verdict(0), Some(grade == HighStrengthBolt::F10T));
+            i.nonstandard_friction_surface = true;
+            let special = check(&i);
+            assert!(special.reasons[0].contains("標準外"));
+            assert_eq!(special.max_ratio(), None);
+            assert!(!special.complete());
+            i.nonstandard_friction_surface = false;
+        }
+    }
+    #[test]
     fn missing_and_invalid_conditions_never_become_a_zero_ratio() {
         let mut cases = Vec::new();
         let valid = input(HighStrengthBolt::F10T, 1);
@@ -199,12 +227,6 @@ mod tests {
         cases.push(i);
         let mut i = valid.clone();
         i.friction_surfaces = 3;
-        cases.push(i);
-        let mut i = valid.clone();
-        i.surface_treatment_confirmed = false;
-        cases.push(i);
-        let mut i = valid.clone();
-        i.concentric_shear_only_confirmed = false;
         cases.push(i);
         for i in cases.iter().map(Some) {
             let r = design_beam_bolts("b", i, [1.0, 2.0], [true; 2], false).unwrap();

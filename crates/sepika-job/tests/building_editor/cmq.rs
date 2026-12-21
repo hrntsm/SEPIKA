@@ -832,6 +832,39 @@ fn s例題の床入力から自動剛域と五組合せの全鋼柱梁を検定�
             .count(),
         42
     );
+    let joints: Vec<_> = beams
+        .iter()
+        .filter_map(|(_, _, r)| r.bolts.as_ref())
+        .collect();
+    assert_eq!(joints.len(), 42);
+    assert!(joints.iter().all(|b| b.max_ratio().is_none()
+        && matches!(b.reasons.as_slice(), [reason] if reason.contains("偏心付加力"))));
+    // 引張・偏心の要否は例題から決まらないため、直接せん断のみと仮定した別モデルで照査する。
+    let mut direct = m.clone();
+    for (grade, capacity_n, expected_max) in [
+        (HighStrengthBolt::F10T, 94247.78, 0.22073),
+        (HighStrengthBolt::F8TGalvanized, 70800., 0.29383),
+    ] {
+        for input in direct.secondary_beam_bolts.values_mut() {
+            input.bolt = grade;
+            input.concentric_shear_only_confirmed = true;
+        }
+        let (rows, _, errors) = sepika_design_jp::floor::floor_design_checks(&direct).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        let checked: Vec<_> = rows
+            .iter()
+            .filter_map(|(_, _, r)| r.bolts.as_ref())
+            .collect();
+        assert_eq!(checked.len(), 42);
+        let mut max_ratio = 0.0_f64;
+        for (before, after) in joints.iter().zip(checked) {
+            assert_eq!(before.q_n, after.q_n);
+            assert!(after.complete());
+            assert!((after.qa_n.unwrap() - capacity_n).abs() < 0.01);
+            max_ratio = max_ratio.max(after.max_ratio().unwrap());
+        }
+        assert!((max_ratio - expected_max).abs() < 1e-5, "{max_ratio}");
+    }
     let slab13 =
         sepika_load::cascade::solve(&m, |s| if s.id.0 == 13 { 0.0045 } else { 0. }, false).unwrap();
     let entry = &slab13.members[&sepika_core::ids::SecondaryMemberId(10)];

@@ -1488,16 +1488,12 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
         }
         if let Some(i) = &bolts.input {
             ui.label(format!(
-                "{} M{}・{}面摩擦・各支持端{}本 / 摩擦面条件{}・引張なし/偏心付加力不要{}",
+                "{} M{}・{}面摩擦・各支持端{}本 / 設計条件　{}・引張なし/偏心付加力不要{}",
                 i.bolt.label(),
                 i.diameter_mm,
                 i.friction_surfaces,
                 i.count,
-                if i.surface_treatment_confirmed {
-                    "確認済み"
-                } else {
-                    "未確認"
-                },
+                i.friction_surface_label(),
                 if i.concentric_shear_only_confirmed {
                     "確認済み"
                 } else {
@@ -1541,7 +1537,7 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
         for reason in &bolts.reasons {
             ui.label(format!("接合部せん断 未検定: {reason}"));
         }
-        ui.label("3項目の総合判定は接合部全体の安全性を示しません。");
+        ui.label("4項目の総合判定は接合部全体の安全性を示しません。");
     }
 
     for (_, target, row) in &r.beam_checks {

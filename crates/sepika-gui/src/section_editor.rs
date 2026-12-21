@@ -710,7 +710,6 @@ pub(crate) fn beam_bolt_fields(
     i: &mut sepika_app::model::SecondaryBeamBoltConnection,
 ) {
     use sepika_app::model::HighStrengthBolt;
-    let previous_bolt = i.bolt;
     egui::ComboBox::from_id_salt("bolt_grade")
         .selected_text(i.bolt.label())
         .show_ui(ui, |ui| {
@@ -718,9 +717,6 @@ pub(crate) fn beam_bolt_fields(
                 ui.selectable_value(&mut i.bolt, bolt, bolt.label());
             }
         });
-    if previous_bolt != i.bolt {
-        i.surface_treatment_confirmed = false;
-    }
     egui::ComboBox::from_id_salt("bolt_diameter")
         .selected_text(format!("M{}", i.diameter_mm))
         .show_ui(ui, |ui| {
@@ -743,14 +739,17 @@ pub(crate) fn beam_bolt_fields(
         ui.label("片端本数（正の整数・0は未設定）");
         ui.add(egui::DragValue::new(&mut i.count).range(0..=u32::MAX));
     });
-    ui.label(match i.bolt {
-        HighStrengthBolt::F10T => "摩擦面：自然発錆またはブラスト（粗さ50μmRz以上）で、すべり係数0.45以上を確保",
-        HighStrengthBolt::F8TGalvanized => "摩擦面：溶融亜鉛めっき鋼板をブラスト＋りん酸塩処理（粗さ50μmRz以上、亜鉛合金層を残す）。すべり係数0.4以上",
-    });
     ui.checkbox(
-        &mut i.surface_treatment_confirmed,
-        "上記の摩擦面処理・すべり係数を確認済み",
+        &mut i.nonstandard_friction_surface,
+        "標準外の摩擦面を使用（別途検討）",
     );
+    ui.label(format!("設計条件　{}", i.friction_surface_label()));
+    if !i.nonstandard_friction_surface {
+        ui.label(match i.bolt {
+            HighStrengthBolt::F10T => "公共建築工事標準仕様書7.4.2に従い、赤さび処理またはブラスト処理を行う前提です。",
+            HighStrengthBolt::F8TGalvanized => "公共建築工事標準仕様書7.12.5と採用した認定セットの施工条件を満たし、許容値表を適用できる前提です。",
+        });
+    }
     ui.checkbox(
         &mut i.concentric_shear_only_confirmed,
         "外力によるボルト引張なし・偏心付加力不要を確認済み",

@@ -1,6 +1,6 @@
 //! 実建物モデルでは剛床・小梁・混構造を含む架構を扱う。
 //! スラブ協力付きRC梁は入力不足の診断までとし、非線形解析の収束は鋼構造サンプルで検証する。
-//! 実建物の階の段差や鋼小梁の摩擦面処理、偏心は未確認。
+//! 実建物の階の段差や鋼小梁の引張・偏心は未確認。
 
 use sepika_app::app::{App, StaticCaseKey};
 use sepika_core::dof::Dof6Mask;
@@ -3647,10 +3647,10 @@ fn snapshot_key_scalars() {
                         && bolts
                             .reasons
                             .iter()
-                            .any(|reason| reason.contains("摩擦面処理"))
+                            .any(|reason| reason.contains("偏心付加力"))
                 })
         }),
-        "片端2本を設定しても摩擦面処理が未確認の小梁は理由付きの総合未検定となる"
+        "片端2本を設定しても引張・偏心が未確認の小梁は理由付きの総合未検定となる"
     );
     let beam_max_ratio = beam_results
         .iter()
