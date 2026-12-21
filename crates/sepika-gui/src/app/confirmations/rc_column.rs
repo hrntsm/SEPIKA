@@ -56,6 +56,12 @@ impl App {
                             ui.collapsing(axis_label, |ui| {
                                 let confirmation = &mut directions[direction.index()];
                                 edit_confirmation(ui, confirmation, spiral, matches!(layout, Ok(None)));
+                                if rectangular_rebar.is_some() {
+                                    ui.checkbox(
+                                        &mut confirmation.slit_wing_anchorage,
+                                        "梁際スリットのある袖壁の定着・一体性と偏心の影響を確認",
+                                    );
+                                }
                                 let cutoffs = layout.as_ref().ok().and_then(|layout| layout.as_ref());
                                 if let Some(rebar) = rectangular_rebar
                                     .filter(|_| cutoffs.is_some() || confirmation.detailed_bond_yielding().is_some())

@@ -1,15 +1,17 @@
 use std::f64::consts::FRAC_PI_4;
 
 use approx::assert_relative_eq;
+use sepika_core::model::RcWingShearMethod;
 use sepika_core::section_shape::{
     CircleColumnHoop, CircleColumnHoopKind, RcCircleColumnRebar, RcRectColumnRebar, RebarSize,
     RectColumnHoop, SectionShape,
 };
 use sepika_design_jp::secondary::holding_capacity::MemberRank;
 use sepika_design_jp::secondary::rc_column_ds::{
-    evaluate_rc_column_direction, RcColumnDsInput, RcColumnDsShearActions, RcColumnDsShearInterval,
-    RcColumnDsShearSection,
+    evaluate_rc_column_direction, ColumnShearBasis, PrimaryColumnFace, RcColumnDsInput,
+    RcColumnDsShearActions, RcColumnDsShearInterval, RcColumnDsShearSection,
 };
+use sepika_design_jp::secondary::rc_column_shape::ColumnShearSection;
 
 fn rect() -> SectionShape {
     SectionShape::RcColumnRect {
@@ -49,7 +51,10 @@ fn circle(kind: CircleColumnHoopKind) -> SectionShape {
 fn input(sections: &[RcColumnDsShearSection]) -> RcColumnDsInput<'_> {
     RcColumnDsInput {
         strong_axis: true,
-        clear_height_mm: Some(3_000.0),
+        height_ratio: Some(5.0),
+        shear_section: ColumnShearSection::Body,
+        wing_shear_method: RcWingShearMethod::default(),
+        shear_conditions: Default::default(),
         fc_mpa: 24.0,
         hoop_yield_mpa: Some(345.0),
         max_compression_n: Some(200_000.0),
@@ -126,7 +131,7 @@ fn shear_check_preserves_the_gravity_load_and_uses_the_least_favorable_axial_for
 }
 
 #[test]
-fn inadequate_margin_does_not_replace_an_independent_failure_or_resolve_rank() {
+fn inadequate_margin_is_fd_even_when_unamplified_shear_passes() {
     let sections = [RcColumnDsShearSection {
         axial_n: 0.0,
         gravity_shear_n: -300_000.0,
@@ -136,7 +141,8 @@ fn inadequate_margin_does_not_replace_an_independent_failure_or_resolve_rank() {
     let result = evaluate_rc_column_direction(&rect(), input).unwrap();
     assert!(!result.shear.unwrap().passes());
     assert_eq!(result.candidate, Some(MemberRank::FA));
-    assert_eq!(result.confirmed, None);
+    assert!(result.shear.unwrap().raw.passes());
+    assert_eq!(result.confirmed, Some(MemberRank::FD));
 
     input.table_shear_n = None;
     input.max_compression_n = Some(3_200_000.0);
@@ -157,6 +163,20 @@ fn a_tension_section_holds_the_shear_check_without_replacing_axial_force_with_ze
     }];
     let result = evaluate_rc_column_direction(&rect(), input(&sections)).unwrap();
     assert!(result.shear.unwrap_err().contains("引張軸力"));
+    let tension = result.shear_reference.unwrap();
+    let neutral = [RcColumnDsShearSection {
+        axial_n: 0.,
+        ..sections[0]
+    }];
+    let zero = evaluate_rc_column_direction(&rect(), input(&neutral))
+        .unwrap()
+        .shear
+        .unwrap();
+    assert_relative_eq!(
+        zero.capacity_n - tension.capacity_n,
+        790.41666666667,
+        epsilon = 1e-6
+    );
     assert_eq!(result.confirmed, None);
 }
 
@@ -427,9 +447,37 @@ fn missing_table_axial_force_does_not_hide_independent_evidence_for_fd() {
 }
 
 #[test]
+fn 同じ応力度で内法比と脆性判定を独立に反映する() {
+    let mut data = input(&[]);
+    for (ratio, rank) in [
+        (2.5, MemberRank::FA),
+        (2., MemberRank::FB),
+        (1.09, MemberRank::FC),
+    ] {
+        data.height_ratio = Some(ratio);
+        let result = evaluate_rc_column_direction(&rect(), data).unwrap();
+        assert_eq!(result.candidate, Some(rank));
+        assert_eq!(result.confirmed, None);
+    }
+    data.brittle_confirmed = true;
+    assert_eq!(
+        evaluate_rc_column_direction(&rect(), data)
+            .unwrap()
+            .candidate,
+        Some(MemberRank::FC)
+    );
+    assert_eq!(
+        evaluate_rc_column_direction(&rect(), data)
+            .unwrap()
+            .confirmed,
+        Some(MemberRank::FD)
+    );
+}
+
+#[test]
 fn missing_clear_height_keeps_fd_when_the_compression_limit_is_exceeded() {
     let mut input = input(&[]);
-    input.clear_height_mm = None;
+    input.height_ratio = None;
     assert_eq!(
         evaluate_rc_column_direction(&rect(), input)
             .unwrap()
@@ -484,5 +532,183 @@ fn rectangular_column_checks_the_concrete_strength_range_for_arakawa_mean() {
         input.fc_mpa = fc;
         let result = evaluate_rc_column_direction(&rect(), input).unwrap();
         assert_eq!(result.shear.is_ok(), in_range, "Fc={fc}");
+    }
+}
+
+#[test]
+fn 袖壁の面積と割増は種別表だけに使い参考のfdを採用しない() {
+    let mut data = input(&[]);
+    data.table_shear_n = Some(720_000.);
+    let bare = evaluate_rc_column_direction(&rect(), data).unwrap();
+    assert_eq!(bare.candidate, Some(MemberRank::FD));
+    data.shear_section = ColumnShearSection::WithWings {
+        gross_mm2: 300_000.,
+        elastic_mm2: Some(190_000.),
+        wings: Default::default(),
+    };
+    let actual = evaluate_rc_column_direction(&rect(), data).unwrap();
+    assert_relative_eq!(actual.tau_mpa.unwrap(), 2.4);
+    assert_eq!(actual.candidate, Some(MemberRank::FA));
+    assert_eq!(actual.confirmed, None);
+    let reference = actual.elastic_reference.unwrap();
+    assert_relative_eq!(reference.tau_over_fc, 0.15789473684210525);
+    assert_eq!(reference.candidate, Some(MemberRank::FD));
+    data.wing_shear_method = RcWingShearMethod::Amplified;
+    let amplified = evaluate_rc_column_direction(&rect(), data).unwrap();
+    assert_relative_eq!(amplified.tau_mpa.unwrap(), 2.88);
+    assert_eq!(amplified.candidate, Some(MemberRank::FB));
+    assert_eq!(amplified.elastic_reference, actual.elastic_reference);
+    for result in [actual, amplified] {
+        assert_eq!(result.pt_percent, bare.pt_percent);
+        assert_eq!(result.sigma_over_fc, bare.sigma_over_fc);
+    }
+    data.shear_section = ColumnShearSection::Body;
+    assert_eq!(evaluate_rc_column_direction(&rect(), data).unwrap(), bare);
+    data.shear_section = ColumnShearSection::Unknown;
+    let unknown = evaluate_rc_column_direction(&rect(), data).unwrap();
+    assert_eq!(unknown.tau_over_fc, None);
+    assert_eq!(unknown.candidate, None);
+}
+
+#[test]
+fn 袖壁込みの平均せん断応力度の境界と保証設計は独立() {
+    let sections = [RcColumnDsShearSection {
+        axial_n: 200_000.,
+        gravity_shear_n: 0.,
+        total_shear_n: 60_000.,
+    }];
+    let mut data = input(&sections);
+    let bare = evaluate_rc_column_direction(&rect(), data).unwrap();
+    assert!(bare.shear.is_ok());
+    data.shear_section = ColumnShearSection::WithWings {
+        gross_mm2: 300_000.,
+        elastic_mm2: None,
+        wings: Default::default(),
+    };
+    let with_wing = evaluate_rc_column_direction(&rect(), data).unwrap();
+    assert!(with_wing.shear.is_err());
+    assert!(with_wing.elastic_reference.is_none());
+    for (q, rank) in [
+        (900_000., MemberRank::FB),
+        (900_001., MemberRank::FC),
+        (1_080_000., MemberRank::FC),
+        (1_080_001., MemberRank::FD),
+    ] {
+        data.table_shear_n = Some(q);
+        let result = evaluate_rc_column_direction(&rect(), data).unwrap();
+        assert_eq!(result.candidate, Some(rank));
+    }
+}
+
+#[test]
+fn 引張履歴のある圧縮断面は余裕不足でも参考とし独立したfdは残す() {
+    let sections = [RcColumnDsShearSection {
+        axial_n: 100_000.,
+        gravity_shear_n: -300_000.,
+        total_shear_n: 60_000.,
+    }];
+    let mut data = input(&sections);
+    data.shear_conditions.tension_in_history = true;
+    let check = evaluate_rc_column_direction(&rect(), data).unwrap();
+    assert_eq!(check.confirmed, None);
+    assert!(!check.shear_reference.unwrap().passes());
+    data.brittle_confirmed = true;
+    assert_eq!(
+        evaluate_rc_column_direction(&rect(), data)
+            .unwrap()
+            .confirmed,
+        Some(MemberRank::FD)
+    );
+}
+
+#[test]
+fn 袖壁の適用限界と梁際スリットの確認を柱本体へ置換しない() {
+    use sepika_design_jp::secondary::rc_column_shape::ColumnWing;
+    let sections = [RcColumnDsShearSection {
+        axial_n: 100_000.,
+        gravity_shear_n: 0.,
+        total_shear_n: 60_000.,
+    }];
+    let valid = ColumnWing {
+        length_mm: 1200.,
+        thickness_mm: 150.,
+        ratios: [Some(0.0025); 2],
+        beam_slit: false,
+    };
+    let check = |wing: ColumnWing, confirmed: bool| {
+        let mut data = input(&sections);
+        data.shear_section = ColumnShearSection::WithWings {
+            gross_mm2: 240000. + wing.length_mm * wing.thickness_mm,
+            elastic_mm2: None,
+            wings: [wing, Default::default()],
+        };
+        data.shear_conditions.slit_wing_anchorage = confirmed;
+        evaluate_rc_column_direction(&rect(), data).unwrap().shear
+    };
+    let c = check(valid, false).unwrap();
+    assert_eq!(c.capacity_n, c.wing_capacities_n.unwrap()[1]);
+    let slit = ColumnWing {
+        beam_slit: true,
+        ..valid
+    };
+    assert!(check(slit, false).is_err());
+    assert_eq!(check(slit, true).unwrap(), c);
+    for w in [
+        ColumnWing {
+            length_mm: 1200.01,
+            ..valid
+        },
+        ColumnWing {
+            thickness_mm: 149.99,
+            ..valid
+        },
+        ColumnWing {
+            ratios: [Some(0.00249), Some(0.005)],
+            ..valid
+        },
+        ColumnWing {
+            ratios: [Some(0.0025), None],
+            ..valid
+        },
+    ] {
+        assert!(check(w, true).is_err());
+    }
+}
+
+#[test]
+fn 一次の両面で降伏軸力の小さい方を採り長期せん断と相殺しない() {
+    let sections = [RcColumnDsShearSection {
+        axial_n: 100_000.,
+        gravity_shear_n: 30_000.,
+        total_shear_n: 60_000.,
+    }];
+    let mut data = input(&sections);
+    let face = PrimaryColumnFace {
+        gravity_axial_n: 300_000.,
+        seismic_axial_n: 0.,
+        moment_nmm: 65_040_000.,
+        shear_n: 60_000.,
+    };
+    let other = PrimaryColumnFace {
+        gravity_axial_n: 100_000.,
+        moment_nmm: 32_520_000.,
+        ..face
+    };
+    let base = evaluate_rc_column_direction(&rect(), data)
+        .unwrap()
+        .shear
+        .unwrap();
+    for faces in [[face, other], [other, face]] {
+        data.shear_conditions.basis = ColumnShearBasis::PrimaryYield {
+            faces,
+            main_strength_mpa: 379.5,
+        };
+        let c = evaluate_rc_column_direction(&rect(), data)
+            .unwrap()
+            .shear
+            .unwrap();
+        assert_relative_eq!(c.capacity_n, base.capacity_n, epsilon = 1e-6);
+        assert_eq!(c.required_n, 75_000.);
+        assert_eq!(c.yield_axial_n.unwrap(), faces.map(|f| f.gravity_axial_n));
     }
 }

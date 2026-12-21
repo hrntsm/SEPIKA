@@ -436,6 +436,54 @@ impl App {
                     ui.colored_label(crate::theme::UI_MUTED, "略算では部材の負担応力が小さくなる場合があります。");
                 }
                 ui.add_space(6.0);
+                use sepika_app::model::RcColumnRankMethod;
+                let current = self.session.state().model.stress_cfg.rc_column_rank_method;
+                let mut method=current;
+                ui.label("RC柱の部材種別に用いる内法高さ・せい");
+                egui::ComboBox::from_id_salt("rc_column_rank_method").selected_text(method.label()).show_ui(ui, |ui| {
+                    for value in [RcColumnRankMethod::ColumnSide,RcColumnRankMethod::OpeningEnvelope] {
+                        ui.selectable_value(&mut method,value,value.label());
+                    }
+                });
+                if method!=current {
+                    self.apply_model_edit(Box::new(sepika_app::edit::SetRcColumnRankMethod(method)));
+                }
+                match method {
+                    RcColumnRankMethod::ColumnSide=>ui.label("柱に近い開口を使い、左右の袖壁を別々に圧縮側として厳しい側を採用します。"),
+                    RcColumnRankMethod::OpeningEnvelope=>ui.colored_label(crate::theme::WARN_TEXT,"照合用。包絡開口と柱本体のせいでは短柱の影響を過小評価する場合があります。"),
+                };
+                ui.add_space(6.0);
+                use sepika_app::model::RcWingShearMethod;
+                let current = self.session.state().model.stress_cfg.rc_wing_shear_method;
+                let mut method = current;
+                ui.label("袖壁付き柱の部材種別に用いる平均せん断応力度");
+                egui::ComboBox::from_id_salt("rc_wing_shear_method")
+                    .selected_text(method.label())
+                    .show_ui(ui, |ui| {
+                        for value in [RcWingShearMethod::GrossArea, RcWingShearMethod::Amplified] {
+                            ui.selectable_value(&mut method, value, value.label());
+                        }
+                    });
+                if method != current {
+                    self.apply_model_edit(Box::new(sepika_app::edit::SetRcWingShearMethod(method)));
+                }
+                ui.label("ΣAは柱本体と構面内の対象袖壁の合計断面積です。内法高さ・せいの設定とは独立です。");
+                ui.add_space(6.0);
+                use sepika_app::model::RcColumnShearMethod;
+                let current = self.session.state().model.stress_cfg.rc_column_shear_method;
+                let mut method = current;
+                ui.label("矩形RC柱の終局せん断耐力・せん断破壊防止");
+                egui::ComboBox::from_id_salt("rc_column_shear_method")
+                    .selected_text(method.label())
+                    .show_ui(ui, |ui| {
+                        for value in [RcColumnShearMethod::Evaluation, RcColumnShearMethod::PrimaryYield] {
+                            ui.selectable_value(&mut method, value, value.label());
+                        }
+                    });
+                if method != current {
+                    self.apply_model_edit(Box::new(sepika_app::edit::SetRcColumnShearMethod(method)));
+                }
+                ui.add_space(6.0);
                 let current = self.session.state().model.stress_cfg.wall_shear_area_method;
                 let mut method = current;
                 ui.label("耐震壁の面内有効せん断断面積");

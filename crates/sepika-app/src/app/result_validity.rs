@@ -1555,6 +1555,18 @@ mod tests {
                     .exclude_wings_from_column_area = true
             },
             |a| {
+                a.core.model.stress_cfg.rc_column_shear_method =
+                    sepika_core::model::RcColumnShearMethod::PrimaryYield
+            },
+            |a| {
+                a.core.model.stress_cfg.rc_wing_shear_method =
+                    sepika_core::model::RcWingShearMethod::Amplified
+            },
+            |a| {
+                a.core.model.stress_cfg.rc_column_rank_method =
+                    sepika_core::model::RcColumnRankMethod::OpeningEnvelope
+            },
+            |a| {
                 a.core.model.stress_cfg.wall_shear_area_method =
                     sepika_core::model::WallShearAreaMethod::RectangularPlate
             },

@@ -146,6 +146,19 @@ pub fn ds_steel(brace_group: GroupType, beta_u: f64, cb_group: GroupType) -> f64
     row[col]
 }
 
+/// 内法比だけによる形状条件。無効値・未確定値は種別を返さない。
+pub fn rc_column_shape_rank(h0_over_d: f64) -> Option<MemberRank> {
+    if !h0_over_d.is_finite() || h0_over_d <= 0.0 {
+        None
+    } else if h0_over_d >= 2.5 {
+        Some(MemberRank::FA)
+    } else if h0_over_d >= 2.0 {
+        Some(MemberRank::FB)
+    } else {
+        Some(MemberRank::FC)
+    }
+}
+
 /// RC 柱の部材種別（告示「柱及びはりの部材種別」表の柱の列）。
 ///
 /// - `h0_over_d`: 柱の内法高さ h0 を加力方向の断面せい D で除した値。
@@ -163,9 +176,14 @@ pub fn rc_column_type(
     if brittle {
         return MemberRank::FD;
     }
-    if h0_over_d >= 2.5 && sigma0_over_fc <= 0.35 && pt_percent <= 0.8 && tau_over_fc <= 0.1 {
+    let shape = rc_column_shape_rank(h0_over_d);
+    if shape == Some(MemberRank::FA)
+        && sigma0_over_fc <= 0.35
+        && pt_percent <= 0.8
+        && tau_over_fc <= 0.1
+    {
         MemberRank::FA
-    } else if h0_over_d >= 2.0
+    } else if matches!(shape, Some(MemberRank::FA | MemberRank::FB))
         && sigma0_over_fc <= 0.45
         && pt_percent <= 1.0
         && tau_over_fc <= 0.125

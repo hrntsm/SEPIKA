@@ -31,6 +31,9 @@ pub struct PreparationResult {
     pub sections: Vec<PrepSectionRow>,
     /// 鋼断面の幅厚比・部材ランク（断面 × 部材用途 × 材料でまとめる）。
     pub width_thickness: Vec<PrepWidthThicknessRow>,
+    pub rc_column_shapes: Vec<PrepColumnShapeRow>,
+    pub rc_column_rank_method: sepika_core::model::RcColumnRankMethod,
+    pub rc_wing_shear_method: sepika_core::model::RcWingShearMethod,
     /// RC柱・梁と剛性を割り増した部材の解析用断面性能。
     pub member_stiffness: Vec<PrepMemberStiffnessRow>,
     /// 剛性割増しの算定対象となった梁要素の総数。
@@ -387,6 +390,45 @@ impl PrepMemberStiffnessRow {
     }
 }
 
+/// RC柱1断面・局所1方向の形状条件。増分解析の応答を含まない。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct PrepColumnShapeRow {
+    pub elem: ElemId,
+    pub position: String,
+    pub axis: usize,
+    pub shape: Result<sepika_design_jp::secondary::rc_column_shape::ColumnRankShape, String>,
+}
+
+fn build_column_shapes(model: &Model) -> Vec<PrepColumnShapeRow> {
+    use sepika_core::section_shape::SectionShape;
+    use sepika_design_jp::secondary::rc_column_shape::{rank_positions, ColumnRankWalls};
+    let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(model);
+    let walls = ColumnRankWalls::new(model);
+    let mut rows = Vec::new();
+    for member in &model.elements {
+        if !matches!(
+            model.element_section(member).and_then(|s| s.shape.as_ref()),
+            Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. })
+        ) || sepika_design_jp::MemberKind::of_element(member, model)
+            != sepika_design_jp::MemberKind::Column
+        {
+            continue;
+        }
+        for &(position, label) in rank_positions(model, member) {
+            let elem = model.member_at_position(member, position);
+            for axis in 0..2 {
+                rows.push(PrepColumnShapeRow {
+                    elem: member.id,
+                    position: label.trim().into(),
+                    axis,
+                    shape: walls.evaluate(model, &elem, &adjacency, axis),
+                });
+            }
+        }
+    }
+    rows
+}
+
 /// 荷重ケースの集計 1 行。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PrepLoadCaseRow {
@@ -453,6 +495,9 @@ pub fn build_preparation_result(
         rigid_zone_candidates,
         sections: build_prep_sections(model),
         width_thickness: build_prep_width_thickness(model),
+        rc_column_shapes: build_column_shapes(&expanded),
+        rc_column_rank_method: model.stress_cfg.rc_column_rank_method,
+        rc_wing_shear_method: model.stress_cfg.rc_wing_shear_method,
         member_stiffness,
         member_stiffness_candidates,
         rc_frame_stiffness: model.stress_cfg.rc_frame_stiffness,

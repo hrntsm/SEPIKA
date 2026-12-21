@@ -20,6 +20,7 @@ impl RcColumnConfirmations {
             for input in directions.iter_mut() {
                 input.compression = Default::default();
                 input.spiral_anchorage = false;
+                input.slit_wing_anchorage = false;
                 if input.detailed_bond_failure_basis().is_none() {
                     input.detailed_bond = Default::default();
                 }

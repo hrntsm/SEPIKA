@@ -1060,6 +1060,84 @@ fn push_story_response_table(
     }
 }
 
+pub const COLUMN_SHAPE_HEADERS: [&str; 15] = [
+    "柱ID",
+    "位置",
+    "局所",
+    "柱際h₀",
+    "包絡h₀",
+    "本体D",
+    "袖壁−",
+    "袖壁＋",
+    "採用h₀",
+    "採用D",
+    "h₀/D",
+    "形状条件",
+    "備考",
+    "袖壁込みΣA (mm²)",
+    "参考As (mm²)",
+];
+
+/// 準備計算の表とCSVで共用するRC柱の形状条件。長さはmm。
+pub fn column_shape_cells(
+    row: &sepika_job::preparation_result::PrepColumnShapeRow,
+) -> [String; 15] {
+    let mut cells = std::array::from_fn(|_| String::new());
+    cells[0] = row.elem.0.to_string();
+    cells[1] = if row.position.is_empty() {
+        "共通".into()
+    } else {
+        row.position.clone()
+    };
+    cells[2] = if row.axis == 0 { "y" } else { "z" }.into();
+    match &row.shape {
+        Ok(shape) => {
+            let mm = |v: f64| format!("{v:.1}");
+            cells[3] = shape
+                .column_side_mm
+                .as_ref()
+                .ok()
+                .copied()
+                .map(mm)
+                .unwrap_or_default();
+            cells[4] = mm(shape.envelope_mm);
+            cells[5] = mm(shape.body_depth_mm);
+            cells[6] = mm(shape.wings[0].length_mm);
+            cells[7] = mm(shape.wings[1].length_mm);
+            cells[8] = shape.height_mm().ok().map(mm).unwrap_or_default();
+            cells[9] = mm(shape.depth_mm());
+            cells[10] = shape.ratio().map(|v| format!("{v:.3}")).unwrap_or_default();
+            cells[11] = shape
+                .shape_rank()
+                .map(crate::app::member_rank_label)
+                .unwrap_or("保留")
+                .into();
+            cells[12] = match &shape.column_side_mm {
+                Err(reason) => reason.clone(),
+                Ok(near) if (near - shape.envelope_mm).abs() > 1e-6 => {
+                    format!("柱際−包絡 {:+.1} mm", near - shape.envelope_mm)
+                }
+                _ => String::new(),
+            };
+            if let Some(note) = shape.wing_note() {
+                if !cells[12].is_empty() {
+                    cells[12].push('。');
+                }
+                cells[12].push_str(&note);
+                if let sepika_design_jp::secondary::rc_column_shape::ColumnShearSection::WithWings {gross_mm2, elastic_mm2,..} = shape.shear_section() {
+                    cells[13] = mm(gross_mm2);
+                    cells[14] = elastic_mm2.map(mm).unwrap_or_else(||"未算定".into());
+                }
+            }
+        }
+        Err(reason) => {
+            cells[11] = "保留".into();
+            cells[12] = reason.clone();
+        }
+    }
+    cells
+}
+
 /// 準備計算の結果（[`sepika_job::preparation_result::PreparationResult`]）を CSV 文字列に整形する
 /// （GUI 非依存）。建物概要・階の分布・地震力(Ai分布)・剛域・断面性能・
 /// 幅厚比・部材剛性・荷重集計の各セクションを出力する。
@@ -1222,6 +1300,17 @@ pub fn build_preparation_csv(app: &App) -> String {
         }
     }
 
+    if !p.rc_column_shapes.is_empty() {
+        out.push_str(&format!(
+            "\n[RC柱の形状条件（長さmm・増分解析によるFD判定を除く）]\n方式,{}\n袖壁付き柱の平均せん断応力度,{}\n{}\n",
+            p.rc_column_rank_method.label(), p.rc_wing_shear_method.label(),
+            COLUMN_SHAPE_HEADERS.join(",")
+        ));
+        for row in &p.rc_column_shapes {
+            out.push_str(&column_shape_cells(row).map(|v| csv_cell(&v)).join(","));
+            out.push('\n');
+        }
+    }
     if !p.width_thickness.is_empty() {
         out.push_str(
             "\n[幅厚比・部材ランク]\n断面ID,断面,用途,材料,部材数,最大幅厚比,ランク,未算定理由\n",
@@ -1926,6 +2015,38 @@ mod tests {
     use super::*;
 
     include!("../tests/support/summary_fixtures.rs");
+
+    #[test]
+    fn rc柱の形状条件は長い袖壁と包絡差を同時に表示する() {
+        let row = sepika_job::preparation_result::PrepColumnShapeRow {
+            elem: sepika_core::ids::ElemId(9),
+            axis: 1,
+            position: String::new(),
+            shape: Ok(
+                sepika_design_jp::secondary::rc_column_shape::ColumnRankShape {
+                    body_depth_mm: 600.,
+                    body_width_mm: 600.,
+                    circular: false,
+                    wings: [
+                        Default::default(),
+                        sepika_design_jp::secondary::rc_column_shape::ColumnWing {
+                            length_mm: 800.,
+                            thickness_mm: 150.,
+                            ..Default::default()
+                        },
+                    ],
+                    column_side_mm: Ok(1200.),
+                    envelope_mm: 2500.,
+                    method: Default::default(),
+                },
+            ),
+        };
+        let cells = column_shape_cells(&row);
+        assert_eq!(cells[8..12], ["1200.0", "1400.0", "0.857", "FC"]);
+        assert_eq!(cells[13..], ["480000.0", "289066.4"]);
+        assert!(cells[12].contains("0.250") && cells[12].contains("拘束は未確認"));
+        assert!(cells[12].contains("-1300.0 mm") && cells[12].contains("適用を別途確認"));
+    }
 
     #[test]
     fn slender_column_csv_keeps_invalid_component_reason_and_known_ng() {

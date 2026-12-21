@@ -104,6 +104,8 @@ impl ConfirmedCheck {
 pub struct RcColumnConfirmation {
     pub through_main_bars: bool,
     pub spiral_anchorage: bool,
+    #[serde(default)]
+    pub slit_wing_anchorage: bool,
     pub hinges: RcColumnHinges,
     pub hinge_basis: String,
     pub compression: ConfirmedCheck,

@@ -35,6 +35,7 @@ pub enum PrepView {
     Sections,
     /// 鋼断面の幅厚比・部材ランク。
     WidthThickness,
+    ColumnShape,
     /// 部材単位の剛性割増し。
     MemberStiffness,
     /// 荷重ケースの集計。
@@ -137,7 +138,7 @@ pub fn preparation_panel(ui: &mut egui::Ui, app: &mut App) {
     }
 
     let view = &mut app.ui.view.prep_view.view;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (v, label) in [
             (PrepView::Stories, "階の分布"),
             (PrepView::Seismic, "地震力 (Ai 分布)"),
@@ -146,6 +147,7 @@ pub fn preparation_panel(ui: &mut egui::Ui, app: &mut App) {
             (PrepView::PanelZone, "仕口パネル"),
             (PrepView::Sections, "断面性能"),
             (PrepView::WidthThickness, "幅厚比"),
+            (PrepView::ColumnShape, "RC柱の形状条件"),
             (PrepView::MemberStiffness, "部材剛性"),
             (PrepView::Loads, "荷重集計"),
         ] {
@@ -168,9 +170,46 @@ pub fn preparation_panel(ui: &mut egui::Ui, app: &mut App) {
             PrepView::PanelZone => panel_zone_section(ui, prep),
             PrepView::Sections => sections_section(ui, prep),
             PrepView::WidthThickness => width_thickness_section(ui, prep),
+            PrepView::ColumnShape => column_shape_section(ui, prep),
             PrepView::MemberStiffness => member_stiffness_section(ui, prep),
             PrepView::Loads => loads_section(ui, prep),
         });
+}
+
+fn column_shape_section(ui: &mut egui::Ui, prep: &PreparationResult) {
+    use sepika_app::summary::{column_shape_cells, COLUMN_SHAPE_HEADERS};
+    if prep.rc_column_shapes.is_empty() {
+        ui.label("対象となるRC柱がありません。");
+        return;
+    }
+    ui.label(format!(
+        "{}　長さ mm　局所 y・z は変位方向。袖壁の−・＋は取付側です。",
+        prep.rc_column_rank_method.label()
+    ));
+    ui.label("形状条件は内法比だけの評価です。配筋、応力度比、増分解析によるFD判定を含みません。");
+    ui.label(format!("袖壁付き柱の平均せん断応力度は{}。参考Asは実断面の弾性せん断変形から求め、部材種別の採用には使いません。", prep.rc_wing_shear_method.label()));
+    let cols = std::array::from_fn::<_, { COLUMN_SHAPE_HEADERS.len() }, _>(|i| {
+        let title = COLUMN_SHAPE_HEADERS[i];
+        match i {
+            0 => Col::id_named(title),
+            1 | 2 | 11 => Col::label(title),
+            12 => Col::text(title),
+            _ => Col::num(title),
+        }
+    });
+    crate::table_util::standard_table(
+        ui,
+        "prep_rc_column_shape",
+        &cols,
+        prep.rc_column_shapes.len(),
+        |row| {
+            for value in column_shape_cells(&prep.rc_column_shapes[row.index()]) {
+                row.col(|ui| {
+                    crate::table_util::text_cell(ui, &value);
+                });
+            }
+        },
+    );
 }
 
 /// 建物概要と階の分布。

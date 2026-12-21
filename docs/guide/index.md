@@ -35,6 +35,7 @@
 - [仕口パネル](preparation/06_仕口パネル.md)
 - [断面性能](preparation/07_断面性能.md)
 - [幅厚比](preparation/08_幅厚比.md)
+- [RC柱の形状条件](preparation/08_02_RC柱の形状条件.md)
 - [部材剛性](preparation/09_部材剛性.md)
 - [荷重集計](preparation/10_荷重集計.md)
 - [CSV 出力・プロジェクトファイルへの保存](preparation/11_出力と保存.md)

@@ -16,12 +16,13 @@ use sepika_design_jp::secondary::rc_column_cutoff::{
     rc_column_cutoff_layout, RcColumnCutoffLayout,
 };
 use sepika_design_jp::secondary::rc_column_ds::{
-    evaluate_rc_column_direction, RcColumnDsInput, RcColumnDsShearActions, RcColumnDsShearInterval,
-    RcColumnDsShearSection,
+    evaluate_rc_column_direction, ColumnShearBasis, ColumnShearConditions, PrimaryColumnFace,
+    RcColumnDsInput, RcColumnDsShearActions, RcColumnDsShearInterval, RcColumnDsShearSection,
 };
 use sepika_design_jp::secondary::rc_column_ds_bond::{
     check_rc_column_ds_bond, RcColumnDsBondResult, RcColumnDsBondSection, RcColumnDsBondStatus,
 };
+use sepika_design_jp::secondary::rc_column_shape::ColumnShearSection;
 use sepika_design_jp::ultimate::{RcBondAdoption, RcUltimateBondAxis};
 use sepika_element::frame::member_load::FrameForceProfile;
 use sepika_solver::nonlinear::pushover::story_response::{
@@ -124,9 +125,19 @@ pub fn evaluate_columns(
     point: &EvaluationPoint,
     adopted: Option<&ColumnInputs>,
     long_term_applied: bool,
+    primary: Option<&sepika_solver::statics::linear::StaticOnce>,
     bond_for: &dyn Fn(ElemId) -> RcBondAdoption,
 ) -> Result<ColumnChecks, String> {
     let record = run.confirmed_response(point, point.purpose)?;
+    let primary_faces: HashMap<_, _> = primary
+        .into_iter()
+        .flat_map(|r| &r.rc_column_face_forces)
+        .map(|(id, f)| (*id, f))
+        .collect();
+    let sign = match super::points::holding_run_sign(run) {
+        sepika_solver::nonlinear::pushover::PushoverSign::Positive => 1.,
+        sepika_solver::nonlinear::pushover::PushoverSign::Negative => -1.,
+    };
     let gravity_record = long_term_applied
         .then(|| gravity_record(run, point))
         .flatten();
@@ -148,6 +159,7 @@ pub fn evaluate_columns(
         .collect();
     let mut checks = ColumnChecks::default();
     let adjacency = NodeAdjacency::primary_frame(model);
+    let walls = sepika_design_jp::secondary::rc_column_shape::ColumnRankWalls::new(model);
     let purpose = match point.purpose {
         EvaluationPurpose::Ds => "Ds部材種別",
         EvaluationPurpose::HoldingCapacity => "保有水平耐力の保証設計",
@@ -177,15 +189,7 @@ pub fn evaluate_columns(
         let mut unavailable = Vec::new();
         let bond = bond_for(member.id);
         let mut detailed_bonds = [None; 2];
-        let positions = if model.has_member_end_sections(member) {
-            &[
-                (MemberPosition::I, " i端"),
-                (MemberPosition::Center, " 中央"),
-                (MemberPosition::J, " j端"),
-            ][..]
-        } else {
-            &[(MemberPosition::Center, "")][..]
-        };
+        let positions = sepika_design_jp::secondary::rc_column_shape::rank_positions(model, member);
         for &(position, label) in positions {
             let local = model.member_at_position(member, position);
             let elem = local.as_ref();
@@ -257,7 +261,7 @@ pub fn evaluate_columns(
             let clear_height_mm = current
                 .map(|actions| actions.face_positions_mm[1] - actions.face_positions_mm[0])
                 .or_else(|| clear_height.as_ref().ok().copied());
-            let clear_height_reason = clear_height.err().filter(|_| clear_height_mm.is_none());
+
             let gravity_response = gravity_by_member.get(&elem.id);
             let force_issue = resp
                 .rc_column_force_issue
@@ -329,7 +333,7 @@ pub fn evaluate_columns(
                     confirmation.is_some_and(|input| input.compression_confirmed());
                 let mut detailed_bond_confirmed =
                     confirmation.is_some_and(|input| input.detailed_bond_confirmed());
-                let guarantee_exclusion = if !long_term_applied {
+                let mut guarantee_exclusion = if !long_term_applied {
                     Some("長期載荷を無効にした解析のため、同じ解析の長期せん断力は未確認")
                 } else if let Some(issue) = force_issue {
                     Some(match issue {
@@ -366,13 +370,66 @@ pub fn evaluate_columns(
                 let section_actions = current.and_then(|current| {
                     if !current
                         .path_min_axial_n
-                        .is_some_and(|axial_n| axial_n.is_finite() && axial_n >= 0.0)
+                        .is_some_and(|axial_n| axial_n.is_finite())
                     {
                         return None;
                     }
                     let (total, gravity) = paired_profiles?;
                     ColumnShearSections::new(total, gravity, axis)
                 });
+                let mut conditions = ColumnShearConditions {
+                    tension_in_history: current
+                        .and_then(|a| a.path_min_axial_n)
+                        .is_some_and(|n| n < 0.),
+                    slit_wing_anchorage: confirmation.is_some_and(|c| c.slit_wing_anchorage),
+                    ..Default::default()
+                };
+                let compare = !circular
+                    && model.stress_cfg.rc_column_shear_method
+                        == sepika_core::model::RcColumnShearMethod::PrimaryYield;
+                if compare && guarantee_exclusion.is_none() {
+                    let primary_input = (|| {
+                        let (_, gravity) = paired_profiles?;
+                        let positions = current?.face_positions_mm;
+                        let axial = if let Some(profile) = gravity {
+                            if profile_extent(profile)? != positions {
+                                return None;
+                            }
+                            [
+                                -polynomial_at(profile.intervals.first()?.coefficients_n[0], 0.),
+                                -polynomial_at(profile.intervals.last()?.coefficients_n[0], 1.),
+                            ]
+                        } else {
+                            [0.; 2]
+                        };
+                        let faces = primary_column_faces(
+                            primary_faces.get(&elem.id)?,
+                            positions,
+                            axial,
+                            axis,
+                            sign,
+                        )?;
+                        let material = model.element_rebar_material(elem)?;
+                        let main_strength_mpa = rc_standard_deformed_rebar_fy(
+                            material,
+                            shape.rect_column_rebar()?.main_dia,
+                        )?
+                            * sepika_core::material_grade::material_strength_factor_main_rebar(
+                                material,
+                            );
+                        Some(ColumnShearBasis::PrimaryYield {
+                            faces,
+                            main_strength_mpa,
+                        })
+                    })();
+                    if let Some(basis) = primary_input {
+                        conditions.basis = basis;
+                    } else {
+                        guarantee_exclusion = Some(
+                            "一次地震時の両梁面応力・長期軸力または主筋強度が未確認（照合用）",
+                        );
+                    }
+                }
                 let actions = current
                     .zip(section_actions.as_ref())
                     .filter(|_| guarantee_exclusion.is_none())
@@ -391,9 +448,20 @@ pub fn evaluate_columns(
                 let detailed_bond_basis =
                     confirmation.and_then(|input| input.detailed_bond_basis());
                 let compression_basis = confirmation.and_then(|input| input.compression_basis());
+                let shape_check = walls.evaluate(model, elem, &adjacency, axis);
+                let ratio = shape_check
+                    .as_ref()
+                    .map_err(String::as_str)
+                    .and_then(|s| s.ratio());
+                let clear_height_reason = ratio.err().map(str::to_owned);
                 let mut check = RcColumnDsInput {
                     strong_axis: axis == 0,
-                    clear_height_mm,
+                    height_ratio: ratio.ok(),
+                    shear_section: shape_check
+                        .as_ref()
+                        .map_or_else(|_| walls.unresolved_section(elem.id), |s| s.shear_section()),
+                    wing_shear_method: model.stress_cfg.rc_wing_shear_method,
+                    shear_conditions: conditions,
                     fc_mpa,
                     hoop_yield_mpa: hoop_yield_mpa.filter(|_| normal_concrete),
                     max_compression_n: resp.rc_column_table_compression_n,
@@ -459,13 +527,20 @@ pub fn evaluate_columns(
                         continue;
                     }
                 };
-                let mut shear = match result.shear {
+                let mut shear = match result
+                    .shear
+                    .or_else(|reason| result.shear_reference.ok_or(reason))
+                {
                     Ok(shear) => format!(
                         "QD={:.1} kN、Qsu={:.1} kN（{}）、n={:.2}、耐力式用M/(Qd)={:.3}、{}",
                         shear.required_n / 1000.0,
                         shear.capacity_n / 1000.0,
                         if circular {
                             "修正荒川min式"
+                        } else if compare {
+                            "一次M/Q・降伏時軸力、n|Q|、照合用"
+                        } else if shear.wing_capacities_n.is_some() {
+                            "袖壁付き・付1.3-42"
                         } else {
                             "荒川mean式"
                         },
@@ -498,7 +573,36 @@ pub fn evaluate_columns(
                     }
                     Err(reason) => reason.to_owned(),
                 };
-                if let (Some(sections), Ok(check)) = (section_actions.as_ref(), result.shear) {
+                if let Some(check) = result.shear.ok().or(result.shear_reference) {
+                    if let Some([ni, nj]) = check.yield_axial_n {
+                        shear.push_str(&format!(
+                            "。両梁面の降伏時軸力 i={:.1}、j={:.1} kN",
+                            ni / 1000.,
+                            nj / 1000.
+                        ));
+                    }
+                    if let Some([neg, pos]) = check.wing_capacities_n {
+                        shear.push_str(&format!(
+                            "。袖壁込みの負側圧縮 {:.1}、正側圧縮 {:.1} kN。",
+                            neg / 1000.,
+                            pos / 1000.
+                        ));
+                        shear.push_str(if conditions.slit_wing_anchorage {
+                            "袖壁の定着・一体性と偏心の影響を確認"
+                        } else {
+                            "一体・定着を仮定。偏心による低下は別途確認"
+                        });
+                    }
+                    if result.shear_reference.is_some() {
+                        shear = format!(
+                            "載荷履歴または降伏時軸力に引張があるため設計保留。参考値 {shear}"
+                        );
+                    }
+                }
+                if let (Some(sections), Some(check)) = (
+                    section_actions.as_ref(),
+                    result.shear.ok().or(result.shear_reference),
+                ) {
                     if let Some((position_mm, section)) =
                         sections.section_at(check.interval_section)
                     {
@@ -518,9 +622,21 @@ pub fn evaluate_columns(
                     ));
                     }
                 }
+                if compare && check.shear_actions.is_some() {
+                    let mut common = check;
+                    common.shear_conditions.basis = ColumnShearBasis::CommonActions;
+                    if let Ok(sample) = evaluate_rc_column_direction(shape, common) {
+                        if let Some(s) = sample.shear_reference {
+                            shear.push_str(&format!("。評価時のM/Q・断面軸力を照合式に代入した参考値 Qsu={:.1} kN、n|Q|={:.1} kN（{}）",s.capacity_n/1000.,s.required_n/1000.,if s.passes(){"充足"}else{"不足"}));
+                        }
+                    }
+                }
                 let confirmed = result.confirmed.filter(|&rank| {
                     (adopted.is_some() || matches!(bond, RcBondAdoption::Failed(_)))
                         && (rank == MemberRank::FD
+                            && (!simultaneous_actions
+                                || result.candidate == Some(MemberRank::FD)
+                                || check.brittle_confirmed)
                             || bond == RcBondAdoption::Confirmed
                                 && !simultaneous_actions
                                 && !result.shear.is_ok_and(|shear| !shear.raw.passes()))
@@ -548,17 +664,24 @@ pub fn evaluate_columns(
                         && check.continuous_main_bars_without_hinges
                         && result.shear.is_ok_and(|shear| shear.passes())
                         && !simultaneous_actions;
-                    let rank = confirmed.map_or_else(
-                        || {
-                            format!(
-                                "確定保留（表の候補 {}）",
-                                result
-                                    .candidate
-                                    .map_or("なし".to_owned(), |rank| format!("{rank:?}"))
-                            )
-                        },
-                        |rank| format!("{rank:?}"),
-                    );
+                    let rank_label = |value: Option<MemberRank>| {
+                        value.map_or_else(|| "なし".to_owned(), |v| format!("{v:?}"))
+                    };
+                    let rank = confirmed.map_or("確定保留".into(), |v| format!("{v:?}"));
+                    let table = rank_label(result.candidate);
+                    let failure = if check.brittle_confirmed {
+                        "、破壊形式によるFD"
+                    } else if confirmed == Some(MemberRank::FD)
+                        && result.shear.is_ok_and(|s| !s.raw.passes())
+                    {
+                        "、実せん断力の耐力超過による設計上FD"
+                    } else if confirmed == Some(MemberRank::FD)
+                        && result.shear.is_ok_and(|s| !s.passes())
+                    {
+                        "、せん断余裕不足による設計上FD"
+                    } else {
+                        ""
+                    };
                     let notes = confirmation_notes
                         .into_iter()
                         .chain([
@@ -599,15 +722,51 @@ pub fn evaluate_columns(
                     let tau = result
                         .tau_over_fc
                         .map_or_else(|| "未算定".to_owned(), |value| format!("{value:.5}"));
+                    let stress = result
+                        .tau_mpa
+                        .map_or("未算定".into(), |t| format!("{t:.5} N/mm²"));
+                    let formula = match check.shear_section {
+                        ColumnShearSection::Body => "Q/(bj)".into(),
+                        ColumnShearSection::Unknown => "面積未確認".into(),
+                        ColumnShearSection::WithWings {
+                            gross_mm2,
+                            elastic_mm2,
+                            ..
+                        } => {
+                            let reference = match (elastic_mm2, result.elastic_reference) {
+                                (Some(area),Some(r)) => format!("参考 As={area:.1} mm²、Q/As={:.5} N/mm²、対Fc比={:.5}、参考表候補 {}", r.tau_mpa, r.tau_over_fc, rank_label(r.candidate)),
+                                _ => "参考 Q/Asは未算定".into(),
+                            };
+                            let note = shape_check
+                                .as_ref()
+                                .ok()
+                                .and_then(|s| s.wing_note())
+                                .unwrap_or_default();
+                            format!(
+                                "{}、ΣA={gross_mm2:.1} mm²。{reference}。{note}",
+                                check.wing_shear_method.label()
+                            )
+                        }
+                    };
                     let pt = result
                         .pt_percent
                         .map_or_else(|| "未算定".to_owned(), |value| format!("{value:.3} %"));
                     let sigma = result
                         .sigma_over_fc
                         .map_or_else(|| "未算定".to_owned(), |value| format!("{value:.5}"));
+                    let shape_text = match (&shape_check, ratio) {
+                        (Ok(s), Ok(value)) => format!(
+                            "{:?}（{}、h₀={:.1} mm、D={:.1} mm、h₀/D={value:.3}）",
+                            s.shape_rank().expect("有効な内法比"),
+                            s.method.label(),
+                            s.height_mm().expect("有効な内法比"),
+                            s.depth_mm()
+                        ),
+                        _ => "未算定".into(),
+                    };
                     checks.details.push(format!(
-                    "{prefix} {rank}、σ0/Fc={sigma}、τu/Fc={tau}、pt={pt}。{shear}{hoop_text}{suffix}",
-                ));
+                        "{prefix} {rank}、σ0/Fc={sigma}、τu/Fc={tau}、τu={stress}、pt={pt}。破壊形式反映前の表候補 {table}{failure}。形状条件 {shape_text}。{formula}。{shear}{hoop_text}{suffix}",
+                    ));
                     if let Some(rank) = confirmed.or(result.candidate) {
                         candidates.push(rank);
                     } else {
@@ -799,6 +958,35 @@ fn gravity_record<'a>(
     let mut gravity = point.clone();
     gravity.step = 0;
     run.confirmed_response(&gravity, point.purpose).ok()
+}
+
+/// 両梁面の一次応力を増分解析の向きに揃える。長期軸力は圧縮正 [N]、位置はi端から [mm]。
+pub fn primary_column_faces(
+    faces: &sepika_solver::statics::linear::RcColumnFaceEnds,
+    positions_mm: [f64; 2],
+    gravity_axial_n: [f64; 2],
+    axis: usize,
+    sign: f64,
+) -> Option<[PrimaryColumnFace; 2]> {
+    if axis > 1 || sign.abs() != 1. {
+        return None;
+    }
+    let mut result = [PrimaryColumnFace::default(); 2];
+    for (end, face) in faces.iter().enumerate() {
+        let face = face.as_ref()?.as_ref().ok()?;
+        if face.face.position_mm != positions_mm[end] || face.opposite.is_some() {
+            return None;
+        }
+        let f = face.forces.as_ref().ok()?;
+
+        result[end] = PrimaryColumnFace {
+            gravity_axial_n: gravity_axial_n[end],
+            seismic_axial_n: -sign * f[0].as_ref().ok()?,
+            moment_nmm: sign * f[5 - axis].as_ref().ok()?,
+            shear_n: sign * f[1 + axis].as_ref().ok()?,
+        };
+    }
+    Some(result)
 }
 
 struct ColumnShearSections {
