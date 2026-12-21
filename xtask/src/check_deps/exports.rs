@@ -150,6 +150,7 @@ fn allowed_export(module: &str, name: &str) -> bool {
                 | "governing_column_assumption"
                 | "group_member_checks"
         ),
+        "sepika_design_jp::secondary::story_metrics" => name == "opening_piers",
         "sepika_design_jp::steel" => matches!(name, "is_steel_girder" | "is_symmetric_h_column"),
         "sepika_edit::grid_member" => name == "beam_command",
         "sepika_job::prepare::modeling" => matches!(
@@ -219,6 +220,7 @@ mod tests {
             "use sepika_solver::*;
              pub(crate) use sepika_core::model::*;
              pub use sepika_core::{ids::NodeId, model::Model as InputModel};
+             pub use sepika_design_jp::secondary::story_metrics::opening_piers;
              pub use sepika_solver::dynamic::timehistory::member_axis_endpoints as endpoints;
              pub use api::{geometry, model};",
         )
@@ -236,6 +238,10 @@ mod tests {
             assert!(error.to_string().contains("sepika_solver::statics::linear"));
         }
         assert!(check_source("pub use sepika_solver::statics::area;").is_err());
+        assert!(check_source(
+            "pub use sepika_design_jp::secondary::story_metrics::compute_story_metrics;"
+        )
+        .is_err());
         assert!(check_source("pub use sepika_io::save as Save;").is_err());
     }
 

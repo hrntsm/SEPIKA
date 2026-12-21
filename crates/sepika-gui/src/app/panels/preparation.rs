@@ -9,7 +9,6 @@ fn additional_wall_fields(
     model: &sepika_app::model::Model,
     w: &mut sepika_app::model::AdditionalWall,
 ) {
-    use sepika_app::model::{FrameSectionUse, WallStiffnessBasis};
     for (label, coords) in [("始点", &mut w.start_mm), ("終点", &mut w.end_mm)] {
         ui.horizontal_wrapped(|ui| {
             ui.label(label);
@@ -23,12 +22,21 @@ fn additional_wall_fields(
             .prefix("厚さ ")
             .suffix(" mm"),
     );
-    let mut direct = matches!(w.stiffness, WallStiffnessBasis::UnitArea { .. });
+    wall_stiffness_fields(ui, model, &mut w.stiffness);
+}
+
+fn wall_stiffness_fields(
+    ui: &mut egui::Ui,
+    model: &sepika_app::model::Model,
+    basis: &mut sepika_app::model::WallStiffnessBasis,
+) {
+    use sepika_app::model::{FrameSectionUse, WallStiffnessBasis};
+    let mut direct = matches!(basis, WallStiffnessBasis::UnitArea { .. });
     if ui
         .checkbox(&mut direct, "単位断面積当たりの剛性を直接指定")
         .changed()
     {
-        w.stiffness = if direct {
+        *basis = if direct {
             WallStiffnessBasis::UnitArea { n_per_mm3: 0. }
         } else {
             WallStiffnessBasis::Column {
@@ -37,7 +45,7 @@ fn additional_wall_fields(
             }
         };
     }
-    match &mut w.stiffness {
+    match basis {
         WallStiffnessBasis::UnitArea { n_per_mm3 } => {
             ui.add(
                 egui::DragValue::new(n_per_mm3)
@@ -259,12 +267,53 @@ impl App {
         ui.label("変更により必要耐力が低下する場合があります。");
         ui.label("変更後は準備計算とEX・EYを再実行してください。");
         ui.separator();
-        ui.label("別途加算する雑壁（層指標専用）");
-        ui.label(
-            "重量は別入力です。既に剛性を算入した壁・袖壁や完全スリットの区間を除いてください。",
-        );
         use sepika_app::model::{AdditionalWall, WallStiffnessBasis};
         let layers = model.layers();
+        ui.collapsing("開口間の方立て壁（自動認識）", |ui| {
+            ui.label("上下梁に連続する区間を層ごとに一括加算します。重量は壁版に含まれます。");
+            let piers = sepika_app::design::opening_piers(model);
+            if piers.is_empty() {
+                ui.label("対象区間なし");
+            }
+            for layer in &layers {
+                let mut enabled = settings.opening_piers.contains_key(&layer.top);
+                let count = piers.iter().filter(|p| p.story == layer.top).count();
+                if count == 0 && !enabled {
+                    continue;
+                }
+                ui.push_id(("opening_piers", layer.top.0), |ui| {
+                    if ui
+                        .checkbox(&mut enabled, format!("{}の{}区間を加算", layer.name, count))
+                        .changed()
+                    {
+                        if enabled {
+                            settings.opening_piers.insert(
+                                layer.top,
+                                WallStiffnessBasis::Column {
+                                    element: sepika_app::ids::ElemId(u32::MAX),
+                                    factor: 1.,
+                                },
+                            );
+                        } else {
+                            settings.opening_piers.remove(&layer.top);
+                        }
+                    }
+                    for p in piers.iter().filter(|p| p.story == layer.top) {
+                        let [x, y] = p.start_mm;
+                        let [u, v] = p.end_mm;
+                        ui.label(format!(
+                            "壁版 {}  ({x}, {y}) → ({u}, {v})  厚さ {} mm",
+                            p.plate.0, p.thickness_mm
+                        ));
+                    }
+                    if let Some(basis) = settings.opening_piers.get_mut(&layer.top) {
+                        wall_stiffness_fields(ui, model, basis);
+                    }
+                });
+            }
+        });
+        ui.label("手入力の雑壁区間（層指標専用）");
+        ui.label("重量は別途確認してください。自動加算と重なる区間や、既に剛性を算入した区間を除いてください。");
         let mut remove = None;
         for (i, w) in settings.walls.iter_mut().enumerate() {
             ui.push_id(("additional_wall", i), |ui| {

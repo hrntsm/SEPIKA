@@ -1326,6 +1326,14 @@ impl Model {
     /// 階の追加・削除では「ID＝配列位置」の不変条件を保つために ID の繰り上げが
     /// 必要になる。参照箇所を呼び出し側へ散らさないよう、走査はここに集約する。
     pub fn visit_story_ids(&mut self, mut f: impl FnMut(&mut StoryId)) {
+        let settings = &mut self.stress_cfg.irregularity;
+        for wall in &mut settings.walls {
+            f(&mut wall.story);
+        }
+        for (mut story, basis) in std::mem::take(&mut settings.opening_piers) {
+            f(&mut story);
+            settings.opening_piers.insert(story, basis);
+        }
         for interval in &mut self.lumped_skeleton_intervals {
             f(&mut interval.story);
         }
@@ -1440,6 +1448,9 @@ impl Model {
     /// モデル内の全ての `ElemId` 参照（要素自身の ID・部材荷重・部材別重量・側テーブル属性・
     /// 二次部材の主架構アンカー）へ `f` を適用する（[`Model::visit_node_ids`] と同じ規約）。
     pub fn visit_elem_ids(&mut self, mut f: impl FnMut(&mut ElemId)) {
+        for element in self.stress_cfg.irregularity.reference_columns_mut() {
+            f(element);
+        }
         for elem in &mut self.elements {
             f(&mut elem.id);
         }

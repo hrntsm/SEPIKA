@@ -1087,16 +1087,19 @@ fn configure_indicators(m: &mut Model) {
     };
     for (level, layer) in m.layers().iter().enumerate() {
         let b2 = member_at(m, 4 + 13 * level as u32, 17 + 13 * level as u32).id;
+        let basis = WallStiffnessBasis::Column {
+            element: b2,
+            factor: 1.,
+        };
+        settings.opening_piers.insert(layer.top, basis);
+        // 小梁・床上の4区間とD通りの柱際の2区間だけを各層で明示する。
         let mut push = |start_mm, end_mm| {
             settings.walls.push(AdditionalWall {
                 story: layer.top,
                 start_mm,
                 end_mm,
                 thickness_mm: 150.,
-                stiffness: WallStiffnessBasis::Column {
-                    element: b2,
-                    factor: 1.,
-                },
+                stiffness: basis,
             })
         };
         for y in [9800., 12300.] {
@@ -1104,14 +1107,7 @@ fn configure_indicators(m: &mut Model) {
         }
         push([10000., 10800.], [11500., 10800.]);
         push([11500., 10800.], [11500., 12300.]);
-        for y in [0., 7000.] {
-            push([0., y + 1400.], [0., y + 5600.]);
-        }
-        push([10000., 11800.], [10000., 12700.]);
-        if level == 0 {
-            push([15000., 2300.], [15000., 4200.]);
-        }
-        for (a, b) in [(7300., 7750.), (8950., 9900.), (13400., 13700.)] {
+        for (a, b) in [(7300., 7750.), (13400., 13700.)] {
             push([15000., a], [15000., b]);
         }
     }
@@ -1270,6 +1266,129 @@ fn rc例題の上下二層の腰壁と垂れ壁を柱から切って照合する
 }
 
 #[test]
+fn rc例題の方立て壁は柱際を含めず開口変更と梁際スリットに追従する() {
+    use sepika_design_jp::secondary::story_metrics::opening_piers;
+    let mut m = super::cmq::seismic_example(false);
+    sepika_core::wall_region_rebuild::rebuild_wall_regions(&mut m);
+    let piers = opening_piers(&m);
+    assert_eq!(piers.len(), 9, "{piers:?}");
+    for (level, layer) in m.layers().iter().enumerate() {
+        let mut expected = vec![
+            (0., 1400., 5600.),
+            (0., 8400., 12600.),
+            (10000., 11800., 12700.),
+            (15000., 8950., 9900.),
+        ];
+        if level == 0 {
+            expected.push((15000., 2300., 4200.));
+        }
+        for (x, y0, y1) in expected {
+            assert!(piers.iter().any(|p| p.story == layer.top
+                && p.start_mm == [x, y0]
+                && p.end_mm == [x, y1]
+                && p.thickness_mm == 150.));
+        }
+    }
+    let id = piers
+        .iter()
+        .find(|p| p.start_mm == [15000., 2300.])
+        .unwrap()
+        .plate;
+    m.wall_plates[id.index()].openings[0].width += 100.;
+    assert!(opening_piers(&m)
+        .iter()
+        .any(|p| p.plate == id && p.start_mm == [15000., 2400.]));
+    m.wall_plates[id.index()].slit.column_face = [true, true];
+    assert_eq!(opening_piers(&m).len(), 9);
+    for side in [[true, false], [false, true]] {
+        m.wall_plates[id.index()].slit.beam_face = side;
+        assert_eq!(opening_piers(&m).len(), 8);
+    }
+}
+
+#[test]
+fn rc例題の方立て壁だけを一層に指定するとその層の壁面方向だけに加算し全階の剛性率に反映する() {
+    use sepika_design_jp::secondary::story_metrics::StoryMetricsCtx;
+    use sepika_solver::statics::analysis::SeismicDir;
+    let mut m = super::cmq::seismic_example(false);
+    let run = |m: &mut Model| {
+        let report = prepare_model_for_analysis(m, &AnalysisSettings::default(), None).unwrap();
+        let responses = [EX_CASE_NAME, EY_CASE_NAME].map(|name| {
+            let case = m.load_cases.iter().find(|c| c.name == name).unwrap();
+            sepika_job::compute::compute_linear_static(m.clone(), case.id).unwrap()
+        });
+        (report.notices, responses)
+    };
+    let (notices, baseline) = run(&mut m);
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|n| n.contains("加算条件未指定"))
+            .count(),
+        2
+    );
+    let story = m.layers()[0].top;
+    m.stress_cfg
+        .irregularity
+        .opening_piers
+        .insert(story, WallStiffnessBasis::UnitArea { n_per_mm3: 0.1 });
+    let bytes = rmp_serde::to_vec_named(&m.stress_cfg.irregularity).unwrap();
+    m.stress_cfg.irregularity = rmp_serde::from_slice(&bytes).unwrap();
+    let (notices, [x, y]) = run(&mut m);
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|n| n.contains("加算条件未指定"))
+            .count(),
+        1
+    );
+    for (before, after) in baseline.iter().zip([&x, &y]) {
+        assert!(before
+            .disp
+            .iter()
+            .flatten()
+            .zip(after.disp.iter().flatten())
+            .all(|(a, b)| (a - b).abs() < 1e-8));
+    }
+    let ctx = StoryMetricsCtx {
+        seismic_x: Some(&x),
+        seismic_y: Some(&y),
+        ..Default::default()
+    };
+    let metrics = sepika_job::compute_story_metrics(&m, SeismicDir::Y, &ctx);
+    let first = metrics[0].rigidity_cases.as_ref().unwrap();
+    assert_eq!(
+        first.bare.stiffness_n_per_mm[0],
+        first.added.stiffness_n_per_mm[0]
+    );
+    assert!(
+        (first.added.stiffness_n_per_mm[1] - first.bare.stiffness_n_per_mm[1] - 182250.).abs()
+            < 1e-6
+    );
+    assert_ne!(first.bare.eccentricity.re_y, first.added.eccentricity.re_y);
+    let upper = metrics[1].rigidity_cases.as_ref().unwrap();
+    assert_eq!(upper.bare, upper.added);
+    for metric in metrics {
+        let [bare, added] = metric.rs_cases.unwrap();
+        assert_ne!(bare, added);
+    }
+    m.stress_cfg.irregularity.walls.push(AdditionalWall {
+        story,
+        start_mm: [0., 3000.],
+        end_mm: [0., 1200.],
+        thickness_mm: 150.,
+        stiffness: WallStiffnessBasis::UnitArea { n_per_mm3: 0.1 },
+    });
+    assert!(
+        prepare_model_for_analysis(&mut m, &AnalysisSettings::default(), None)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("重複")
+    );
+}
+
+#[test]
 fn rc例題の剛心と偏心率と剛性率() {
     use sepika_design_jp::secondary::story_metrics::StoryMetricsCtx;
     use sepika_solver::statics::analysis::SeismicDir;
@@ -1282,7 +1401,13 @@ fn rc例題の剛心と偏心率と剛性率() {
     };
     m.stress_cfg.wall_shear_area_method = WallShearAreaMethod::RectangularPlate;
     configure_indicators(&mut m);
-    prepare_model_for_analysis(&mut m, &AnalysisSettings::default(), None).unwrap();
+    assert_eq!(m.stress_cfg.irregularity.walls.len(), 12);
+    let report = prepare_model_for_analysis(&mut m, &AnalysisSettings::default(), None).unwrap();
+    for count in [5, 4] {
+        assert!(report.notices.iter().any(|n| n.contains(&format!(
+            "方立て壁{count}区間を認識。偏心率・剛性率に別途加算"
+        ))));
+    }
     let [x, y] = [EX_CASE_NAME, EY_CASE_NAME].map(|name| {
         let case = m.load_cases.iter().find(|c| c.name == name).unwrap();
         sepika_job::compute::compute_linear_static(m.clone(), case.id).unwrap()
@@ -1338,6 +1463,20 @@ fn rc例題の剛心と偏心率と剛性率() {
             assert_eq!(design.rs, Ok(s0.min(s1)));
             assert_eq!(design.fes(), Ok(1.));
         }
+    }
+    // 比較元の水平剛性図はD2–D3の開口間と柱際の区間を合算して表示する。
+    let mut exterior = m.clone();
+    exterior
+        .stress_cfg
+        .irregularity
+        .walls
+        .retain(|w| w.start_mm[0] == 15000. && w.end_mm[0] == 15000.);
+    let metrics = sepika_job::compute_story_metrics(&exterior, SeismicDir::Y, &ctx);
+    for (metric, expected) in metrics.iter().zip([198.1, 166.6]) {
+        let pair = metric.rigidity_cases.as_ref().unwrap();
+        let delta_kn_per_mm =
+            (pair.added.stiffness_n_per_mm[1] - pair.bare.stiffness_n_per_mm[1]) / 1000.;
+        assert!((delta_kn_per_mm - expected).abs() < 1.);
     }
     // 元の床並進条件では、耐震壁が負担する圧縮力を壁芯に加えた重心と整合する。
     m.stress_cfg.irregularity.gravity_center = GravityCenter::ColumnsAndWalls;

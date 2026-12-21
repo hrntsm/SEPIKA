@@ -42,7 +42,11 @@ fn overlaps([a, b]: [[f64; 2]; 2], [c, d]: [[f64; 2]; 2], axis: usize) -> bool {
             < a[axis].max(b[axis]).min(c[axis].max(d[axis]))
 }
 
-fn wall_input(model: &Model, i: usize, w: &AdditionalWall) -> Result<(usize, f64), String> {
+fn wall_input(
+    model: &Model,
+    previous: &[AdditionalWall],
+    w: &AdditionalWall,
+) -> Result<(usize, f64), String> {
     let ends = [w.start_mm, w.end_mm];
     let [a, b] = ends;
     if ends.iter().flatten().any(|v| !v.is_finite())
@@ -55,7 +59,7 @@ fn wall_input(model: &Model, i: usize, w: &AdditionalWall) -> Result<(usize, f64
         (true, false) => 1,
         _ => return Err("長さが正のXまたはY方向の壁区間を指定してください".into()),
     };
-    if model.stress_cfg.irregularity.walls[..i]
+    if previous
         .iter()
         .any(|other| other.story == w.story && overlaps(ends, [other.start_mm, other.end_mm], axis))
     {
@@ -114,27 +118,75 @@ fn wall_input(model: &Model, i: usize, w: &AdditionalWall) -> Result<(usize, f64
     Ok((axis, k))
 }
 
-/// 準備計算時に壁の重複、層、基準柱、入力値を検証する。
-pub fn validate_additional_walls(model: &Model) -> Result<(), String> {
-    let walls = &model.stress_cfg.irregularity.walls;
-    if walls.is_empty() {
-        return Ok(());
-    }
+pub(super) fn for_metrics(model: &Model) -> Vec<AdditionalWall> {
+    let piers = if model.stress_cfg.irregularity.opening_piers.is_empty() {
+        Vec::new()
+    } else {
+        super::opening_piers::opening_piers(model)
+    };
+    resolved(model, &piers)
+}
+
+fn resolved(model: &Model, piers: &[super::opening_piers::OpeningPier]) -> Vec<AdditionalWall> {
+    let cfg = &model.stress_cfg.irregularity;
+    let mut walls = cfg.walls.clone();
+    walls.extend(piers.iter().filter_map(|p| {
+        Some(AdditionalWall {
+            story: p.story,
+            start_mm: p.start_mm,
+            end_mm: p.end_mm,
+            thickness_mm: p.thickness_mm,
+            stiffness: *cfg.opening_piers.get(&p.story)?,
+        })
+    }));
+    walls
+}
+
+/// 加算区間と指定層を検証し、方立て壁の認識結果を準備計算に返す。
+pub fn validate_additional_walls(model: &Model) -> Result<Vec<String>, String> {
+    let cfg = &model.stress_cfg.irregularity;
     let expanded = sepika_core::wall_expand::with_wall_elements(model);
-    for (i, w) in walls.iter().enumerate() {
-        wall_input(&expanded, i, w).map_err(|reason| format!("加算雑壁{}: {reason}", i + 1))?;
+    let piers = super::opening_piers::opening_piers(&expanded);
+    let walls = resolved(model, &piers);
+    let mut notices = Vec::new();
+    for story in cfg.opening_piers.keys() {
+        if !piers.iter().any(|p| p.story == *story) {
+            notices.push(format!("上端階ID {}: 加算対象の方立て壁がありません。開口・梁際スリット・層の設定を確認してください。",story.0));
+        }
     }
-    Ok(())
+    for layer in model.layers() {
+        let count = piers.iter().filter(|p| p.story == layer.top).count();
+        if count == 0 {
+            continue;
+        }
+        let status = if cfg.opening_piers.contains_key(&layer.top) {
+            "偏心率・剛性率に別途加算"
+        } else {
+            "加算条件未指定のため自動加算なし"
+        };
+        notices.push(format!(
+            "{}: 方立て壁{count}区間を認識。{status}。",
+            layer.name
+        ));
+    }
+    if !piers.is_empty() {
+        notices.push("方立て壁は独立した解析部材にしていません。重量は壁版で計上します。上下剛接の場合、周辺柱・梁への付加応力を別途確認してください。ルート1・2-1の許容応力度設計で重量以外を無視する場合は、Awに算入できない壁か確認してください。".into());
+    }
+    for (i, w) in walls.iter().enumerate() {
+        wall_input(&expanded, &walls[..i], w)
+            .map_err(|reason| format!("加算雑壁{}: {reason}", i + 1))?;
+    }
+    Ok(notices)
 }
 
 fn wall(
     model: &Model,
-    i: usize,
+    previous: &[AdditionalWall],
     w: &AdditionalWall,
     columns: &[(ElemId, ColumnStiffness)],
 ) -> Result<ColumnStiffness, String> {
     let [a, b] = [w.start_mm, w.end_mm];
-    let (axis, scale) = wall_input(model, i, w)?;
+    let (axis, scale) = wall_input(model, previous, w)?;
     let k = match w.stiffness {
         WallStiffnessBasis::Column { element, .. } => {
             let (_, c) = columns
@@ -159,6 +211,7 @@ fn wall(
 
 pub(super) fn evaluate(
     model: &Model,
+    walls: &[AdditionalWall],
     story: StoryId,
     gravity_mm: [f64; 2],
     columns: &[(ElemId, ColumnStiffness)],
@@ -166,10 +219,10 @@ pub(super) fn evaluate(
     let mut cols: Vec<_> = columns.iter().map(|(_, c)| *c).collect();
     let bare = RigidityCase::calculate(&cols, gravity_mm)?;
     let mut added = bare.clone();
-    for (i, w) in model.stress_cfg.irregularity.walls.iter().enumerate() {
+    for (i, w) in walls.iter().enumerate() {
         if w.story == story {
             cols.push(
-                wall(model, i, w, columns)
+                wall(model, &walls[..i], w, columns)
                     .map_err(|reason| format!("加算雑壁{}: {reason}", i + 1))?,
             );
         }
@@ -216,7 +269,14 @@ mod tests {
             thickness_mm: 100.,
             stiffness: WallStiffnessBasis::UnitArea { n_per_mm3: 0.01 },
         });
-        let pair = evaluate(&m, story, [3000.; 2], &cols).unwrap();
+        let pair = evaluate(
+            &m,
+            &m.stress_cfg.irregularity.walls,
+            story,
+            [3000.; 2],
+            &cols,
+        )
+        .unwrap();
         assert_eq!(pair.bare.center_mm, [3000.; 2]);
         assert_eq!(pair.added.center_mm, [3000., 1500.]);
         assert_eq!(pair.added.stiffness_n_per_mm, [4000., 2000.]);

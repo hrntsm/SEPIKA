@@ -76,6 +76,7 @@ pub struct SetStoryLevel {
 /// `model.stories` を丸ごと差し替え、`StoryId` の参照も復元前の対応へ戻す。
 pub struct RestoreStoryDefs {
     pub lumped_skeleton_intervals: Vec<sepika_core::model::LumpedSkeletonInterval>,
+    irregularity: sepika_core::model::IrregularitySettings,
     pub seismic_weight_generation: Option<sepika_core::model::SeismicWeightGeneration>,
     pub stories: Vec<Story>,
     /// 復元後の各節点の所属階（`model.nodes` と同順）。
@@ -90,6 +91,7 @@ pub struct RestoreStoryDefs {
 pub(crate) fn snapshot(model: &Model) -> RestoreStoryDefs {
     RestoreStoryDefs {
         lumped_skeleton_intervals: model.lumped_skeleton_intervals.clone(),
+        irregularity: model.stress_cfg.irregularity.clone(),
         seismic_weight_generation: model.seismic_weight_generation.clone(),
         stories: model.stories.clone(),
         node_story: model.nodes.iter().map(|n| n.story).collect(),
@@ -257,6 +259,16 @@ impl EditCommand for DeleteStory {
         let before = snapshot(model);
         model.stories.remove(idx);
         model
+            .stress_cfg
+            .irregularity
+            .opening_piers
+            .remove(&self.story);
+        model
+            .stress_cfg
+            .irregularity
+            .walls
+            .retain(|w| w.story != self.story);
+        model
             .lumped_skeleton_intervals
             .retain(|interval| interval.story != self.story);
         model.constraints.retain(|c| {
@@ -321,6 +333,7 @@ impl EditCommand for DeleteStory {
 impl RestoreStoryDefs {
     fn restore(&self, model: &mut Model) {
         model.lumped_skeleton_intervals = self.lumped_skeleton_intervals.clone();
+        model.stress_cfg.irregularity = self.irregularity.clone();
         model.seismic_weight_generation = self.seismic_weight_generation.clone();
         model.stories = self.stories.clone();
         for (node, story) in model.nodes.iter_mut().zip(self.node_story.iter()) {
