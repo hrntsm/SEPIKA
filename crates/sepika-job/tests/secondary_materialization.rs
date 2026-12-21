@@ -163,7 +163,6 @@ fn 多段小梁の水平偏心では伝達と検定を変えず鉛直偏心は�
                     model.secondary_material(sm).unwrap(),
                     Some(&SecondaryBeamBoltConnection {
                         count: 2,
-                        concentric_shear_only_confirmed: true,
                         ..Default::default()
                     }),
                     BeamSupport::Pinned,

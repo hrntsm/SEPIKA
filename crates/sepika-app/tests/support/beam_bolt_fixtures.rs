@@ -4,7 +4,6 @@ pub(super) fn connection(count: u32) -> SecondaryBeamBoltConnection {
         diameter_mm: 20,
         friction_surfaces: 2,
         count,
-        concentric_shear_only_confirmed: true,
-            ..Default::default()
+        ..Default::default()
     }
 }

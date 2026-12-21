@@ -183,7 +183,6 @@ fn joist_checks_web_and_supports_separately_and_requires_bolts() {
     };
     let bolts = SecondaryBeamBoltConnection {
         count: 8,
-        concentric_shear_only_confirmed: true,
         ..Default::default()
     };
     let check = |tw, q, connection| {
@@ -247,7 +246,6 @@ fn issue601_thick_secondary_and_primary_use_the_same_table_strength() {
     };
     let connection = sepika_core::model::SecondaryBeamBoltConnection {
         count: 2,
-        concentric_shear_only_confirmed: true,
         ..Default::default()
     };
     let secondary = floor::design_beam_from_forces(

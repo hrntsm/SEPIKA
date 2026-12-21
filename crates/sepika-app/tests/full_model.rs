@@ -1,6 +1,6 @@
 //! 実建物モデルでは剛床・小梁・混構造を含む架構を扱う。
 //! スラブ協力付きRC梁は入力不足の診断までとし、非線形解析の収束は鋼構造サンプルで検証する。
-//! 実建物の階の段差や鋼小梁の引張・偏心は未確認。
+//! 鋼小梁は軸力なしのウェブピン接合とし、偏心付加力を考慮しない。
 
 use sepika_app::app::{App, StaticCaseKey};
 use sepika_core::dof::Dof6Mask;
@@ -3624,7 +3624,6 @@ fn snapshot_key_scalars() {
         "design.qd2_zero_mx_unchecked_positions",
         unchecked_positions.to_string(),
     );
-    // 接合条件不足の総合未検定で除外すると、算定済みの曲げ・たわみの数値回帰が空振りする。
     let beam_results: Vec<_> = results
         .beam_checks
         .iter()
@@ -3639,18 +3638,10 @@ fn snapshot_key_scalars() {
     assert!(!beam_results.is_empty(), "曲げ・たわみ算定済みの小梁がある");
     assert!(
         beam_results.iter().all(|r| {
-            r.unchecked
-                && !r.ok
-                && r.bolts.as_ref().is_some_and(|bolts| {
-                    bolts.input.as_ref().is_some_and(|input| input.count == 2)
-                        && !bolts.complete()
-                        && bolts
-                            .reasons
-                            .iter()
-                            .any(|reason| reason.contains("偏心付加力"))
-                })
+            let bolts = r.bolts.as_ref().unwrap();
+            bolts.input.count == 2 && bolts.complete() && !r.unchecked && bolts.axial_n == [0.; 2]
         }),
-        "片端2本を設定しても引張・偏心が未確認の小梁は理由付きの総合未検定となる"
+        "片端2本のウェブピン接合で面内せん断を検定する"
     );
     let beam_max_ratio = beam_results
         .iter()

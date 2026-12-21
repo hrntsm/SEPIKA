@@ -175,7 +175,7 @@ fn unset_connection_stops_preparation_and_direct_design_until_corrected() {
 }
 
 #[test]
-fn saved_bolt_without_surface_override_uses_grade_and_keeps_eccentricity_check() {
+fn saved_bolt_without_surface_override_uses_grade() {
     for old_confirmation in [false, true] {
         let bytes = rmp_serde::to_vec_named(&serde_json::json!({
             "bolt": "F8TGalvanized",
@@ -187,13 +187,7 @@ fn saved_bolt_without_surface_override_uses_grade_and_keeps_eccentricity_check()
         }))
         .unwrap();
         let restored: SecondaryBeamBoltConnection = rmp_serde::from_slice(&bytes).unwrap();
-        assert_eq!(
-            restored,
-            SecondaryBeamBoltConnection {
-                concentric_shear_only_confirmed: false,
-                ..connection(3)
-            }
-        );
+        assert_eq!(restored, connection(3));
     }
 }
 

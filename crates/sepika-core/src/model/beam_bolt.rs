@@ -15,9 +15,12 @@ impl HighStrengthBolt {
     }
 }
 
-/// 同じ断面符号を使用する小梁の各支持端に適用する接合条件。
+/// 断面符号ごとに保存する小梁の接合条件。
+pub type SecondaryBeamBoltConnection = SecondaryBoltConnection;
+
+/// 鋼小梁・間柱の接合面内でせん断を伝える高力ボルト群。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SecondaryBeamBoltConnection {
+pub struct SecondaryBoltConnection {
     pub bolt: HighStrengthBolt,
     pub diameter_mm: u32,
     pub friction_surfaces: u32,
@@ -26,10 +29,9 @@ pub struct SecondaryBeamBoltConnection {
     /// 標準外の摩擦面ではボルト種類別の許容値を適用しない。
     #[serde(default)]
     pub nonstandard_friction_surface: bool,
-    pub concentric_shear_only_confirmed: bool,
 }
 
-impl SecondaryBeamBoltConnection {
+impl SecondaryBoltConnection {
     pub fn friction_surface_label(&self) -> &'static str {
         if self.nonstandard_friction_surface {
             return "標準外の摩擦面（別途検討）";
@@ -41,7 +43,7 @@ impl SecondaryBeamBoltConnection {
     }
 }
 
-impl Default for SecondaryBeamBoltConnection {
+impl Default for SecondaryBoltConnection {
     fn default() -> Self {
         Self {
             bolt: HighStrengthBolt::F10T,
@@ -49,7 +51,6 @@ impl Default for SecondaryBeamBoltConnection {
             friction_surfaces: 1,
             count: 0,
             nonstandard_friction_surface: false,
-            concentric_shear_only_confirmed: false,
         }
     }
 }

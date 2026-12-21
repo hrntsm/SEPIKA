@@ -46,6 +46,8 @@ pub struct PostCombinationResult {
     pub positions: Vec<PostPositionResult>,
     /// 鉛直端部反力 `[N]`。始端、終端の順。
     pub gravity_reactions: Option<[f64; 2]>,
+    /// 鉛直反力と強軸方向の横反力を同時に受ける接合。未指定時は None。
+    pub bolts: Option<crate::floor_bolt::BeamBoltResult>,
     pub deflection_ratio: Option<f64>,
     pub reasons: Vec<String>,
     /// 全体X/Y方向の横反力 `[N]`。始端、終端の順。
@@ -61,6 +63,7 @@ pub struct PostCombinationResult {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PostDesignResult {
     pub support: BeamSupport,
+    pub check_bolts: bool,
     pub combinations: Vec<PostCombinationResult>,
     pub reasons: Vec<String>,
 }
@@ -69,7 +72,7 @@ impl PostDesignResult {
         self.evaluated_ratio().unwrap_or(0.0).max(0.0)
     }
 
-    /// たわみと断面検定の評価済み最大比。評価済み項目がなければ None。
+    /// たわみ・断面・指定した端部接合の評価済み最大比。評価済み項目がなければ None。
     pub fn evaluated_ratio(&self) -> Option<f64> {
         self.combinations
             .iter()
@@ -81,6 +84,7 @@ impl PostDesignResult {
                         _ => None,
                     })
                     .chain(c.deflection_ratio)
+                    .chain(c.bolts.as_ref().and_then(|b| b.max_ratio()))
             })
             .reduce(f64::max)
     }
@@ -98,6 +102,7 @@ impl PostDesignResult {
             && !self.combinations.is_empty()
             && self.combinations.iter().all(|c| {
                 c.reasons.is_empty()
+                    && (!self.check_bolts || c.bolts.as_ref().is_some_and(|b| b.complete()))
                     && c.deflection_ratio.is_some()
                     && !c.positions.is_empty()
                     && c.positions.iter().all(|p| {
@@ -155,6 +160,7 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
     let input = model.post_design_inputs.iter().find(|i| i.member == sm.id);
     let mut result = PostDesignResult {
         support: input.map(|i| i.lateral_support).unwrap_or_default(),
+        check_bolts: input.is_some_and(|i| i.web_bolts.is_some()),
         combinations: Vec::new(),
         reasons: Vec::new(),
     };
@@ -258,6 +264,7 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
             short_term: short,
             positions: Vec::new(),
             gravity_reactions: None,
+            bolts: None,
             lateral_reactions: None,
             support_moments: None,
             displacement: None,
@@ -470,6 +477,39 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                 }
             }
 
+            if let (Some(bolts), Some(gravity_n), Some(strong_response)) =
+                (&input.web_bolts, c.gravity_reactions, &y)
+            {
+                let sign = (b[2] - a[2]).signum();
+                let mut joint = crate::floor_bolt::check_bolt_group(
+                    &sec.name,
+                    bolts,
+                    [-sign * gravity_n[0], sign * gravity_n[1]],
+                    strong_response.reactions,
+                    [true, !sm.is_cantilever()],
+                    if short {
+                        LoadTerm::Short
+                    } else {
+                        LoadTerm::Long
+                    },
+                );
+                if input.lateral_support != BeamSupport::Pinned {
+                    joint.reasons.push(
+                        "間柱の固定端曲げの伝達は別途照査が必要です。せん断比は参考値です".into(),
+                    );
+                }
+                if z.as_ref().is_some_and(|weak| {
+                    weak.reactions
+                        .iter()
+                        .zip(strong_response.reactions)
+                        .any(|(&qz_n, qy_n)| {
+                            !crate::member_design_check::steel_roundoff(qz_n, qy_n.abs())
+                        })
+                }) {
+                    c.reasons.push("間柱の弱軸方向の接合部は別途照査してください。ボルト検定は強軸方向の接合面内のみです".into());
+                }
+                c.bolts = Some(joint);
+            }
             let (Some(y), Some(z)) = (y, z) else {
                 return Ok(());
             };
@@ -673,6 +713,54 @@ mod tests {
     }
     fn run(m: &Model) -> PostDesignResult {
         design_post(m, m.posts().next().unwrap())
+    }
+    #[test]
+    fn post_bolt_shear_combines_gravity_and_strong_axis_at_the_same_end() {
+        let mut m = fixture::steel_post_model();
+        let dead = m.post_design_inputs[0].lateral_loads[0].case;
+        m.combinations[0].terms = vec![(dead, 1.)];
+        m.post_design_inputs[0].combinations = vec![(0, false), (0, true)];
+        m.post_design_inputs[0].web_bolts = Some(sepika_core::model::SecondaryBoltConnection {
+            bolt: sepika_core::model::HighStrengthBolt::F8TGalvanized,
+            count: 1,
+            ..Default::default()
+        });
+        let r = run(&m);
+        assert!(r.complete(), "{r:?}");
+        let long = r.combinations[0].bolts.as_ref().unwrap();
+        assert!((long.axial_n[0] + 1070.112).abs() < 1e-6);
+        assert!((long.resultant_n(0).unwrap() - 3185.144).abs() < 0.01);
+        assert!((long.resultant_n(1).unwrap() - 3000.).abs() < 1e-6);
+        assert_eq!(long.qa_n, Some(35400.));
+        assert_eq!(r.combinations[1].bolts.as_ref().unwrap().qa_n, Some(53200.));
+        assert_eq!(r.evaluated_ratio(), long.max_ratio());
+        m.wall_regions[0].posts[0].gravity_end_shares = Some([0., 1.]);
+        let r = run(&m);
+        let tension = r.combinations[0].bolts.as_ref().unwrap();
+        assert!((tension.axial_n[1] - 1070.112).abs() < 1e-6);
+        assert_eq!(tension.max_ratio(), long.max_ratio());
+        m.post_design_inputs[0].lateral_loads[0].direction = [0., 1.];
+        let weak = run(&m);
+        let c = &weak.combinations[0];
+        assert!(!weak.complete());
+        assert!(c.reasons.iter().any(|s| s.contains("弱軸方向の接合部")));
+        assert!((c.bolts.as_ref().unwrap().resultant_n(1).unwrap() - 1070.112).abs() < 1e-6);
+        m.post_design_inputs[0].strong_direction_deg = Some(90.);
+        let rotated = run(&m);
+        assert!(rotated.complete(), "{rotated:?}");
+        assert_eq!(
+            rotated.combinations[0].bolts.as_ref().unwrap().ratios,
+            tension.ratios
+        );
+        m.post_design_inputs[0].web_bolts.as_mut().unwrap().count = 0;
+        let invalid = run(&m);
+        assert!(!invalid.complete());
+        assert!(invalid.combinations[0]
+            .bolts
+            .as_ref()
+            .unwrap()
+            .max_ratio()
+            .is_none());
     }
     #[test]
     fn three_metre_box_combines_gravity_and_lateral_at_same_position() {

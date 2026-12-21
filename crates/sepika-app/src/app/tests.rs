@@ -3401,7 +3401,6 @@ fn test_floor_design_checks_cantilever_beam() {
         "H-400".into(),
         sepika_core::model::SecondaryBeamBoltConnection {
             count: 4,
-            concentric_shear_only_confirmed: true,
             ..Default::default()
         },
     );

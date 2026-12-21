@@ -1341,7 +1341,56 @@ fn incremental_end_hysteresis_section(ui: &mut egui::Ui, app: &App) {
     }
 }
 
-/// 床の中での小梁・スラブ設計の表示（`ResultsBundle.beam_checks`/`slab_checks`）。
+fn bolt_group_result(ui: &mut egui::Ui, bolts: &sepika_app::design::BeamBoltResult) {
+    let i = &bolts.input;
+    ui.label(format!(
+        "{} M{}・{}面摩擦・各支持端{}本 / 設計条件　{}・偏心付加力は非考慮",
+        i.bolt.label(),
+        i.diameter_mm,
+        i.friction_surfaces,
+        i.count,
+        i.friction_surface_label(),
+    ));
+    for end in 0..2 {
+        if !bolts.supported[end] {
+            ui.label(format!(
+                "{}端: 接合なし",
+                if end == 0 { "始" } else { "終" }
+            ));
+            continue;
+        }
+        let force = |v: Option<f64>| {
+            v.map(|v| format!("{:.3}", force_kn(v)))
+                .unwrap_or_else(|| "—".into())
+        };
+        let ratio = RatioView::bolt_end(bolts, end)
+            .map(|ratio| {
+                let v = ratio.value();
+                format!(
+                    "{v:.4} {}",
+                    match ratio.verdict() {
+                        Some(true) => "せん断伝達OK",
+                        Some(false) => "せん断伝達NG",
+                        None => "参考・未検定",
+                    }
+                )
+            })
+            .unwrap_or_else(|| "未検定".into());
+        ui.label(format!(
+            "{}端 Q={:.3} kN / N={:.3} kN / 面内合力={} kN / qa={} kN/本 / Qa={} kN / RQ={ratio}",
+            if end == 0 { "始" } else { "終" },
+            force_kn(bolts.q_n[end]),
+            force_kn(bolts.axial_n[end]),
+            force(bolts.resultant_n(end)),
+            force(bolts.qa_per_bolt_n),
+            force(bolts.qa_n)
+        ));
+    }
+    for reason in &bolts.reasons {
+        ui.label(format!("接合部せん断 未検定: {reason}"));
+    }
+}
+
 /// 小梁は曲げ・ウェブせん断・たわみ・端部せん断伝達を検定し、スラブは一方向版として設計曲げ
 /// モーメント・必要鉄筋量を表示する（いずれも全体 FEM から独立）。
 fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBundle) {
@@ -1360,7 +1409,7 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
     );
 
     ui.label(
-        "小梁・床は選択中の雪・風・地震・任意組合せについて未検定です。間柱は明示した検定用組合せの結果です。",
+        "小梁・床は選択中の雪・風・地震・任意組合せについて未検定です。間柱は指定した組合せで検定し、接合部は高力ボルトを指定した場合に限り面内せん断を検定します。",
     );
 
     if !r.beam_checks.is_empty() {
@@ -1486,57 +1535,7 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
         if let Some(reason) = &row.web_shear_issue {
             ui.label(format!("ウェブせん断は未検定（{reason}）"));
         }
-        if let Some(i) = &bolts.input {
-            ui.label(format!(
-                "{} M{}・{}面摩擦・各支持端{}本 / 設計条件　{}・引張なし/偏心付加力不要{}",
-                i.bolt.label(),
-                i.diameter_mm,
-                i.friction_surfaces,
-                i.count,
-                i.friction_surface_label(),
-                if i.concentric_shear_only_confirmed {
-                    "確認済み"
-                } else {
-                    "未確認"
-                }
-            ));
-        }
-        for end in 0..2 {
-            if !bolts.supported[end] {
-                ui.label(format!(
-                    "{}端: 自由端（接合なし）",
-                    if end == 0 { "始" } else { "終" }
-                ));
-                continue;
-            }
-            let force = |v: Option<f64>| {
-                v.map(|v| format!("{:.3}", force_kn(v)))
-                    .unwrap_or_else(|| "—".into())
-            };
-            let ratio = RatioView::bolt_end(bolts, end)
-                .map(|ratio| {
-                    let v = ratio.value();
-                    format!(
-                        "{v:.4} {}",
-                        match ratio.verdict() {
-                            Some(true) => "せん断伝達OK",
-                            Some(false) => "せん断伝達NG",
-                            None => "参考・未検定",
-                        }
-                    )
-                })
-                .unwrap_or_else(|| "未検定".into());
-            ui.label(format!(
-                "{}端 Q={:.3} kN / qa={} kN/本 / Qa={} kN / RQ={ratio}",
-                if end == 0 { "始" } else { "終" },
-                force_kn(bolts.q_n[end]),
-                force(bolts.qa_per_bolt_n),
-                force(bolts.qa_n)
-            ));
-        }
-        for reason in &bolts.reasons {
-            ui.label(format!("接合部せん断 未検定: {reason}"));
-        }
+        bolt_group_result(ui, bolts);
         ui.label("4項目の総合判定は接合部全体の安全性を示しません。");
     }
 
@@ -1561,10 +1560,17 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
             .unwrap_or_else(|| "断面未設定".into());
         egui::CollapsingHeader::new(format!("間柱 {} SM{} / {} / {}",name,member.0,section,match post.support {sepika_app::model::BeamSupport::Pinned=>"両端ピン",sepika_app::model::BeamSupport::FixedStart=>"始端固定・終端自由",sepika_app::model::BeamSupport::FixedEnd=>"始端自由・終端固定"})).id_salt(("post_result",member.0)).show(ui,|ui|{
             ui.label("局部横荷重は独立検定専用です。主架構へ自動転送しません。以下の端部反力を別途扱ってください。");
+            if !post.check_bolts { ui.label("間柱端部の接合部未検定（未指定・母材とたわみのみ判定）"); }
             for reason in &post.reasons{ui.colored_label(crate::theme::UI_MUTED,format!("未検定: {reason}"));}
             for (ci,c)in post.combinations.iter().enumerate(){
                 ui.strong(format!("{} / {}",c.name,if c.short_term{"短期"}else{"長期"}));
                 for reason in &c.reasons{ui.colored_label(crate::theme::UI_MUTED,format!("未検定: {reason}"));}
+                if let Some(bolts) = &c.bolts {
+                    ui.label("強軸方向の接合面　Nは鉛直反力から求めた軸力（引張正）、Qは強軸方向の横反力。弱軸方向の伝達は別途照査。");
+                    bolt_group_result(ui, bolts);
+                } else if post.check_bolts {
+                    ui.label("間柱端部の接合部未検定（反力未算定）");
+                }
                 if let Some(gravity) = c.gravity_reactions {
                     ui.label(format!(
                         "鉛直端部反力 始 {:.3} / 終 {:.3} kN",

@@ -1,10 +1,12 @@
-use sepika_core::model::{HighStrengthBolt, SecondaryBeamBoltConnection};
+use crate::LoadTerm;
+use sepika_core::model::{HighStrengthBolt, SecondaryBoltConnection};
 
-/// 端番号順のせん断伝達検定。未検定理由がある場合は総合適合としない。
+/// 支持端の面内せん断伝達。軸力・せん断力は始端、終端の順 [N]。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BeamBoltResult {
     pub symbol: String,
-    pub input: Option<SecondaryBeamBoltConnection>,
+    pub input: SecondaryBoltConnection,
+    pub axial_n: [f64; 2],
     pub q_n: [f64; 2],
     pub supported: [bool; 2],
     pub qa_per_bolt_n: Option<f64>,
@@ -15,12 +17,22 @@ pub struct BeamBoltResult {
 
 impl BeamBoltResult {
     pub fn complete(&self) -> bool {
-        self.reasons.is_empty() && self.ratios.iter().flatten().count() > 0
+        self.reasons.is_empty()
+            && self.supported.contains(&true)
+            && (0..2).all(|k| !self.supported[k] || self.ratios[k].is_some())
     }
     /// 両端の検定に必要な条件が揃った場合の指定端のせん断伝達判定。
     pub fn end_verdict(&self, end: usize) -> Option<bool> {
         let ratio = self.ratios.get(end).copied().flatten()?;
         crate::ratio_verdict(ratio).filter(|_| self.complete())
+    }
+
+    pub fn resultant_n(&self, end: usize) -> Option<f64> {
+        if !*self.supported.get(end)? {
+            return None;
+        }
+        let force_n = self.axial_n[end].hypot(self.q_n[end]);
+        force_n.is_finite().then_some(force_n)
     }
 
     pub fn max_ratio(&self) -> Option<f64> {
@@ -30,8 +42,8 @@ impl BeamBoltResult {
 
 fn required_connection<'a>(
     symbol: &str,
-    input: Option<&'a SecondaryBeamBoltConnection>,
-) -> Result<&'a SecondaryBeamBoltConnection, String> {
+    input: Option<&'a SecondaryBoltConnection>,
+) -> Result<&'a SecondaryBoltConnection, String> {
     input.filter(|i| i.count > 0).ok_or_else(|| format!(
         "断面符号「{symbol}」の小梁端部の高力ボルトが未設定です。接合条件と片端本数（1本以上）を設定してください"
     ))
@@ -59,15 +71,19 @@ pub fn validate_beam_bolt_inputs(model: &sepika_core::model::Model) -> Result<()
 }
 
 /// 長期許容せん断力 [N/本]。径・面数・必要な接合条件の不備は理由を返す。
-pub fn allowable_bolt_shear(input: &SecondaryBeamBoltConnection) -> Result<f64, String> {
+pub fn allowable_bolt_shear(input: &SecondaryBoltConnection) -> Result<f64, String> {
+    allowable_shear_per_bolt_n(input, LoadTerm::Long)
+}
+
+fn allowable_shear_per_bolt_n(
+    input: &SecondaryBoltConnection,
+    term: LoadTerm,
+) -> Result<f64, String> {
     if ![1, 2].contains(&input.friction_surfaces) {
         return Err("摩擦面数は1面または2面が必要です".into());
     }
     if input.nonstandard_friction_surface {
         return Err("標準外の摩擦面です。接合部の許容せん断力を別途検討してください".into());
-    }
-    if !input.concentric_shear_only_confirmed {
-        return Err("外力による引張なし・偏心付加力不要の接合条件が未確認です".into());
     }
     let d = input.diameter_mm;
     match input.bolt {
@@ -75,22 +91,30 @@ pub fn allowable_bolt_shear(input: &SecondaryBeamBoltConnection) -> Result<f64, 
             if ![12, 16, 20, 22, 24, 27, 30].contains(&d) {
                 return Err("F10Tの対応径はM12・16・20・22・24・27・30です".into());
             }
-            Ok(150.0 * std::f64::consts::PI * f64::from(d).powi(2) / 4.0
+            let fs_mpa = match term {
+                LoadTerm::Long => 150.,
+                LoadTerm::Short => 225.,
+            };
+            Ok(fs_mpa * std::f64::consts::PI * f64::from(d).powi(2) / 4.0
                 * f64::from(input.friction_surfaces))
         }
         HighStrengthBolt::F8TGalvanized => {
             let values = match d {
-                16 => [22_700.0, 45_400.0],
-                20 => [35_400.0, 70_800.0],
-                22 => [44_000.0, 88_000.0],
-                24 => [51_200.0, 102_000.0],
-                27 => [66_600.0, 133_000.0],
-                30 => [81_300.0, 163_000.0],
+                16 => [[22_700., 45_400.], [34_000., 68_000.]],
+                20 => [[35_400., 70_800.], [53_200., 106_000.]],
+                22 => [[44_000., 88_000.], [66_000., 132_000.]],
+                24 => [[51_200., 102_000.], [76_800., 154_000.]],
+                27 => [[66_600., 133_000.], [100_000., 200_000.]],
+                30 => [[81_300., 163_000.], [122_000., 244_000.]],
                 _ => {
                     return Err("F8T（溶融亜鉛めっき）の対応径はM16・20・22・24・27・30です".into())
                 }
             };
-            Ok(values[(input.friction_surfaces - 1) as usize])
+            let index = match term {
+                LoadTerm::Long => 0,
+                LoadTerm::Short => 1,
+            };
+            Ok(values[index][(input.friction_surfaces - 1) as usize])
         }
     }
 }
@@ -98,15 +122,34 @@ pub fn allowable_bolt_shear(input: &SecondaryBeamBoltConnection) -> Result<f64, 
 /// 各端の反力 `[N]` と支持端フラグから検定する。設定なし・片端0本はエラー。片持ち支持端は曲げ伝達が対象外。
 pub fn design_beam_bolts(
     symbol: &str,
-    input: Option<&SecondaryBeamBoltConnection>,
+    input: Option<&SecondaryBoltConnection>,
     q_n: [f64; 2],
     supported: [bool; 2],
     cantilever: bool,
 ) -> Result<BeamBoltResult, String> {
     let input = required_connection(symbol, input)?;
+    let mut result = check_bolt_group(symbol, input, [0.; 2], q_n, supported, LoadTerm::Long);
+    if cantilever {
+        result
+            .reasons
+            .push("片持ち支持端の曲げ伝達は対象外です。せん断比は参考値です".into());
+    }
+    Ok(result)
+}
+
+/// 各端で同時に作用する部材軸方向力と直交力 [N] を接合面内で合成する。
+pub(crate) fn check_bolt_group(
+    symbol: &str,
+    input: &SecondaryBoltConnection,
+    axial_n: [f64; 2],
+    q_n: [f64; 2],
+    supported: [bool; 2],
+    term: LoadTerm,
+) -> BeamBoltResult {
     let mut result = BeamBoltResult {
         symbol: symbol.into(),
-        input: Some(input.clone()),
+        input: input.clone(),
+        axial_n,
         q_n,
         supported,
         qa_per_bolt_n: None,
@@ -114,47 +157,46 @@ pub fn design_beam_bolts(
         ratios: [None; 2],
         reasons: Vec::new(),
     };
-    if !q_n.iter().all(|q| q.is_finite()) {
+    if !supported.contains(&true) {
+        result.reasons.push("支持端がありません".into());
+    }
+    if input.count == 0 {
         result
             .reasons
-            .push("端部せん断力が有限値ではありません".into());
+            .push("高力ボルトは片端1本以上が必要です".into());
+        return result;
     }
-    match allowable_bolt_shear(input) {
-        Ok(qa) => {
-            result.qa_per_bolt_n = Some(qa);
-            if result.reasons.is_empty() {
-                let capacity = qa * f64::from(input.count);
-                result.qa_n = Some(capacity);
-                for end in 0..2 {
-                    if supported[end] {
-                        result.ratios[end] = Some(q_n[end].abs() / capacity);
+    match allowable_shear_per_bolt_n(input, term) {
+        Ok(qa_n) => {
+            let capacity_n = qa_n * f64::from(input.count);
+            result.qa_per_bolt_n = Some(qa_n);
+            result.qa_n = Some(capacity_n);
+            for (end, enabled) in supported.into_iter().enumerate() {
+                if enabled {
+                    if let Some(force_n) = result.resultant_n(end) {
+                        result.ratios[end] = Some(force_n / capacity_n);
+                    } else {
+                        result
+                            .reasons
+                            .push("端部の軸力・せん断力の合力を有限値で算定できません".into());
                     }
                 }
             }
         }
         Err(reason) => result.reasons.push(reason),
     }
-    if !supported.iter().any(|v| *v) {
-        result.reasons.push("支持端がありません".into());
-    }
-    if cantilever {
-        result
-            .reasons
-            .push("片持ち支持端の曲げ伝達・引張は対象外です。せん断比は参考値です".into());
-    }
-    Ok(result)
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn input(bolt: HighStrengthBolt, surfaces: u32) -> SecondaryBeamBoltConnection {
-        SecondaryBeamBoltConnection {
+    fn input(bolt: HighStrengthBolt, surfaces: u32) -> SecondaryBoltConnection {
+        SecondaryBoltConnection {
             bolt,
             diameter_mm: 20,
             friction_surfaces: surfaces,
             count: 2,
-            concentric_shear_only_confirmed: true,
             ..Default::default()
         }
     }
@@ -176,6 +218,28 @@ mod tests {
         assert_eq!(allowable_bolt_shear(&i).unwrap(), 102_000.0);
     }
     #[test]
+    fn in_plane_group_uses_coincident_axial_and_transverse_forces_at_each_end() {
+        let i = input(HighStrengthBolt::F8TGalvanized, 1);
+        let check = |term| {
+            check_bolt_group(
+                "b",
+                &i,
+                [-60_000., 30_000.],
+                [45_000., -40_000.],
+                [true; 2],
+                term,
+            )
+        };
+        let long = check(LoadTerm::Long);
+        assert_eq!(long.resultant_n(0), Some(75_000.));
+        assert_eq!(long.resultant_n(1), Some(50_000.));
+        assert_eq!(long.end_verdict(0), Some(false));
+        assert_eq!(long.end_verdict(1), Some(true));
+        let short = check(LoadTerm::Short);
+        assert_eq!(short.qa_n, Some(106_400.));
+        assert_eq!(short.end_verdict(0), Some(true));
+    }
+    #[test]
     fn each_end_uses_its_own_force_and_exact_boundary() {
         let i = input(HighStrengthBolt::F8TGalvanized, 1);
         let r = design_beam_bolts("b1", Some(&i), [70_800.0, -70_801.0], [true; 2], false).unwrap();
@@ -188,8 +252,8 @@ mod tests {
         assert!(!r.complete());
     }
     #[test]
-    fn standard_surface_follows_grade_and_never_confirms_concentric_shear() {
-        let mut i = SecondaryBeamBoltConnection {
+    fn standard_surface_follows_grade_and_excludes_special_treatment() {
+        let mut i = SecondaryBoltConnection {
             count: 2,
             ..Default::default()
         };
@@ -198,10 +262,7 @@ mod tests {
             (HighStrengthBolt::F8TGalvanized, 70800.),
         ] {
             i.bolt = grade;
-            i.concentric_shear_only_confirmed = false;
-            assert!(allowable_bolt_shear(&i).unwrap_err().contains("偏心"));
-            i.concentric_shear_only_confirmed = true;
-            let check = |b: &SecondaryBeamBoltConnection| {
+            let check = |b: &SecondaryBoltConnection| {
                 design_beam_bolts("b", Some(b), [80000., 0.], [true; 2], false).unwrap()
             };
             let result = check(&i);
@@ -219,7 +280,7 @@ mod tests {
     fn missing_and_invalid_conditions_never_become_a_zero_ratio() {
         let mut cases = Vec::new();
         let valid = input(HighStrengthBolt::F10T, 1);
-        for input in [None, Some(&SecondaryBeamBoltConnection::default())] {
+        for input in [None, Some(&SecondaryBoltConnection::default())] {
             assert!(design_beam_bolts("b", input, [1.0, 2.0], [true; 2], false).is_err());
         }
         let mut i = valid.clone();

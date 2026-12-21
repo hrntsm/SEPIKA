@@ -837,9 +837,7 @@ fn s例題の床入力から自動剛域と五組合せの全鋼柱梁を検定�
         .filter_map(|(_, _, r)| r.bolts.as_ref())
         .collect();
     assert_eq!(joints.len(), 42);
-    assert!(joints.iter().all(|b| b.max_ratio().is_none()
-        && matches!(b.reasons.as_slice(), [reason] if reason.contains("偏心付加力"))));
-    // 引張・偏心の要否は例題から決まらないため、直接せん断のみと仮定した別モデルで照査する。
+    assert!(joints.iter().all(|b| b.complete() && b.axial_n == [0.; 2]));
     let mut direct = m.clone();
     for (grade, capacity_n, expected_max) in [
         (HighStrengthBolt::F10T, 94247.78, 0.22073),
@@ -847,7 +845,6 @@ fn s例題の床入力から自動剛域と五組合せの全鋼柱梁を検定�
     ] {
         for input in direct.secondary_beam_bolts.values_mut() {
             input.bolt = grade;
-            input.concentric_shear_only_confirmed = true;
         }
         let (rows, _, errors) = sepika_design_jp::floor::floor_design_checks(&direct).unwrap();
         assert!(errors.is_empty(), "{errors:?}");

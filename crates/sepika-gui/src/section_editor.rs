@@ -696,6 +696,7 @@ pub(crate) fn secondary_beam_bolt_panel(ui: &mut egui::Ui, app: &mut App) {
             }
             if let Some(i) = &mut input {
                 beam_bolt_fields(ui, i);
+                ui.label("小梁は床荷重による端部せん断力のみを検定します。軸力を伴う接合と片持ち支持端の曲げは別途照査してください。");
             }
         });
     if input != old {
@@ -750,11 +751,10 @@ pub(crate) fn beam_bolt_fields(
             HighStrengthBolt::F8TGalvanized => "公共建築工事標準仕様書7.12.5と採用した認定セットの施工条件を満たし、許容値表を適用できる前提です。",
         });
     }
-    ui.checkbox(
-        &mut i.concentric_shear_only_confirmed,
-        "外力によるボルト引張なし・偏心付加力不要を確認済み",
+    ui.label("ボルト群の面内せん断を検定します。偏心付加力は非考慮です。");
+    ui.label(
+        "ボルト軸方向の引張・支圧・破断・溶接・配置・縁端距離・曲げ伝達は別途確認してください。",
     );
-    ui.label("接合部全体の検定ではありません。支圧・破断・溶接・配置・縁端距離・曲げ引張は別途確認してください。片持ち支持端は曲げ伝達のため総合未検定です。");
 }
 
 /// 選択断面が存在すればインデックスを返し、失われた参照は `None`。

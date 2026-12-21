@@ -432,9 +432,13 @@ fn 純ねじりと純弱軸せん断は小さくても残す() {
     }
 }
 
+pub(crate) fn steel_roundoff(value: f64, scale: f64) -> bool {
+    value.abs() <= 256. * f64::EPSILON * scale
+}
+
 fn remove_steel_roundoff(f: &mut MemberForcesAt, [force_n, moment_nmm]: [f64; 2]) {
     let negligible = |v: &mut Option<f64>, scale: f64| {
-        if v.is_some_and(|v| v.abs() <= 256. * f64::EPSILON * scale) {
+        if v.is_some_and(|v| steel_roundoff(v, scale)) {
             *v = Some(0.)
         }
     };

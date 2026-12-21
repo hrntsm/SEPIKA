@@ -92,8 +92,7 @@ fn production_bolt_input_and_recheck_pointer_events_show_each_end_and_unchecked_
     click(&ctx, &mut app, true, pos(&out, "2面摩擦"));
     let out = draw(&ctx, &mut app, true, vec![]);
     pos(&out, "溶融亜鉛めっき接合（すべり係数0.4以上）");
-    click(&ctx, &mut app, true, pos(&out, "外力によるボルト引張なし"));
-    let out = draw(&ctx, &mut app, true, vec![]);
+    pos(&out, "偏心付加力は非考慮");
     let p = pos(&out, "0");
     draw(
         &ctx,
@@ -127,7 +126,7 @@ fn production_bolt_input_and_recheck_pointer_events_show_each_end_and_unchecked_
     assert_eq!(i.bolt, HighStrengthBolt::F8TGalvanized);
     assert_eq!(i.friction_surfaces, 2);
     assert!(i.count > 0, "{i:?}");
-    assert!(!i.nonstandard_friction_surface && i.concentric_shear_only_confirmed);
+    assert!(!i.nonstandard_friction_surface);
     assert!(app.current_design_results().is_none());
     draw(&ctx, &mut app, false, vec![]);
     let out = draw(&ctx, &mut app, false, vec![]);

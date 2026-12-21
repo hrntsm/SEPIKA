@@ -79,6 +79,7 @@ pub mod units {
 pub mod design {
     pub use sepika_design_jp::design_load::LoadDuration;
     pub use sepika_design_jp::floor::BeamCheckTarget;
+    pub use sepika_design_jp::floor_bolt::BeamBoltResult;
     pub use sepika_design_jp::joint_wiring::{JointCheck, RC_JOINT_MIN_ALPHA};
     pub use sepika_design_jp::secondary::holding_capacity::{FrameType, MemberRank};
     pub use sepika_design_jp::secondary::rc_column_cutoff::RcColumnCutoffLayout;

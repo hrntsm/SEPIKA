@@ -479,7 +479,8 @@ mod tests {
     fn ボルトの片端の比があっても未検定理由があれば合否を返さない() {
         let bolts = BeamBoltResult {
             symbol: String::new(),
-            input: None,
+            input: Default::default(),
+            axial_n: [0.; 2],
             q_n: [0.; 2],
             supported: [true; 2],
             qa_per_bolt_n: None,

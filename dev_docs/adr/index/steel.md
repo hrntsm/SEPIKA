@@ -2,7 +2,8 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
-| [0284](../0284-joist-bolt-standard-surface.md) | 鋼小梁の摩擦面はボルト種類別に標準施工を仮定し、標準外は別途照査 | — |
+| [0285](../0285-secondary-bolt-in-plane.md) | 鋼小梁は鉛直反力、間柱は軸力と強軸せん断の合力で高力ボルト群を検定 | — |
+| [0284](../0284-joist-bolt-standard-surface.md) | 鋼小梁の摩擦面はボルト種類別に標準施工を仮定し、標準外は別途照査 | [0285](../0285-secondary-bolt-in-plane.md) |
 | [0282](../0282-steel-frame-checks.md) | 通常鋼柱の自動座屈長さと角形鋼管のせん断・鋼梁の横座屈・丸め残差 | — |
 | [0239](../0239-required-steel-joist-bolts.md) | 鋼小梁支持端の高力ボルトは断面符号別に共有し、本数を明示する | [0284](../0284-joist-bolt-standard-surface.md) |
 | [0230](../0230-steel-joist-web-shear.md) | 鋼小梁の長期ウェブせん断を総合判定に含める（両端と中央の3断面） | — |
