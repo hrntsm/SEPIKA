@@ -273,6 +273,21 @@ impl App {
         }
         ui.separator();
 
+        if let Some(record) = po
+            .steel_limit_checks
+            .iter()
+            .find(|r| r.check.prevents_design_adoption())
+        {
+            ui.colored_label(
+                crate::theme::SECONDARY_AMBER,
+                format!(
+                    "step {}以降は設計採用不可。部材ID {}の{}を確認してください。",
+                    record.step,
+                    record.check.member.0,
+                    record.check.kind.label()
+                ),
+            );
+        }
         if let Some(reason) = &po.steel_design_issue {
             ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
         }
@@ -297,9 +312,9 @@ impl App {
                 }
                 sepika_app::analysis::MechanismType::Partial => "部分崩壊形".to_string(),
             };
-            ui.label(format!("崩壊機構: {}", mech));
+            ui.label(format!("崩壊機構（端数による参考分類） {}", mech));
             ui.separator();
-            ui.label(format!("ヒンジ発生 {} 件", po.hinges.len()));
+            ui.label(format!("ひび割れ・ヒンジの延べ記録 {} 件", po.hinges.len()));
             ui.separator();
             ui.label(format!("終了理由: {}", po.termination.describe()));
         });

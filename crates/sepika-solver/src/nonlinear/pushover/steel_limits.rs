@@ -22,6 +22,7 @@ mod column;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SteelLimitKind {
+    BeamUniformBracing,
     BeamWidthThickness,
     BeamLateralBuckling,
     BeamPlasticBracing,
@@ -37,6 +38,7 @@ impl SteelLimitKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::BeamWidthThickness | Self::ColumnWidthThickness => "幅厚比",
+            Self::BeamUniformBracing => "保有耐力横補剛（均等配置）",
             Self::BeamLateralBuckling => "梁の横座屈耐力",
             Self::BeamPlasticBracing => "梁の塑性回転と補剛間隔",
             Self::ColumnStrength => "柱の部材耐力（一次応力、P–Δは別途照査）",
@@ -68,15 +70,21 @@ impl SteelLimitCheck {
     pub fn prevents_design_adoption(&self) -> bool {
         use SteelLimitKind::*;
         match self.kind {
-            BeamWidthThickness | ColumnWidthThickness => self.ratio.is_none_or(|r| r > 1.0),
+            BeamUniformBracing | BeamWidthThickness | ColumnWidthThickness => {
+                self.ratio.is_none_or(|r| r > 1.0)
+            }
             BeamLateralBuckling | ColumnStrength => self.ratio.is_none_or(|r| r > 1.0 + 1e-9),
             ShearWithBending | MemberUse => true,
-            BeamPlasticBracing | ColumnPlasticRotation | ShearGuidelineRatio => false,
+            BeamPlasticBracing => self.ends.iter().any(|restricted| *restricted),
+            ColumnPlasticRotation | ShearGuidelineRatio => false,
         }
     }
 }
 
-pub(super) struct SteelLimits(Vec<Member>);
+pub(super) struct SteelLimits {
+    members: Vec<Member>,
+    pub(super) uniform: Vec<SteelLimitCheck>,
+}
 
 struct Member {
     index: usize,
@@ -216,20 +224,76 @@ fn plate_width_thickness(section: &Section, h: Option<HSection>, n: f64) -> (f64
     }
 }
 
+fn uniform_check(
+    model: &Model,
+    elem: &ElementData,
+    geometry: &Result<(Sections, MemberGeometry), String>,
+) -> SteelLimitCheck {
+    let layout = match geometry {
+        Ok((sections, MemberGeometry::Beam(beam))) if sections.ends.is_none() => beam
+            .boundaries_mm
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|bounds| {
+                sepika_core::steel_beam_bracing::check_uniform_bracing(model, elem, bounds)
+            }),
+        Err(reason) => Err(reason.clone()),
+        _ => Err("変断面梁の均等配置は別途確認してください".into()),
+    };
+    let (ratio, detail) = match layout {
+        Ok(r) => {
+            let ratio = if r.required == 0 {
+                Some(0.)
+            } else if r.provided > 0 && r.evenly_spaced {
+                Some(r.required as f64 / r.provided as f64)
+            } else {
+                None
+            };
+            let status = if r.satisfied() {
+                "配置条件を満たす"
+            } else if r.provided < r.required as usize {
+                "本数不足"
+            } else {
+                "不均等配置"
+            };
+            (ratio,format!("λy={:.3}、必要{}箇所、配置{}箇所、{status}。補剛材の強度・剛性と圧縮フランジ拘束は別途確認",r.lambda_y,r.required,r.provided))
+        }
+        Err(reason) => (None, reason),
+    };
+    SteelLimitCheck {
+        member: elem.id,
+        interval_mm: None,
+        kind: SteelLimitKind::BeamUniformBracing,
+        ratio,
+        detail: format!("十分な横補剛を仮定して解析。{detail}"),
+        ends: [false; 2],
+        stop_at_capacity: false,
+    }
+}
+
 impl SteelLimits {
     pub(super) fn new(model: &Model) -> Self {
         let adjacent = NodeAdjacency::primary_frame(model);
         let braces = bracing_positions(model);
+        let mut uniform = Vec::new();
         let members = model
             .elements
             .iter()
             .enumerate()
             .filter_map(|(index, elem)| {
-                if !model.uses_steel_nm_end_springs(elem) {
-                    return None;
-                }
                 let section = model.element_section(elem)?;
                 let shape = section.shape.as_ref()?;
+                let spring = model.uses_steel_nm_end_springs(elem);
+                let fiber_beam = elem.kind == sepika_core::model::ElementKind::Beam
+                    && elem.force_regime == sepika_core::model::ForceRegime::Fiber
+                    && matches!(
+                        section.frame_use,
+                        Some(FrameSectionUse::Girder | FrameSectionUse::Beam)
+                    )
+                    && matches!(shape, SectionShape::SteelH { .. });
+                if !spring && !fiber_beam {
+                    return None;
+                }
                 let Some(role) = section.frame_use else {
                     return Some(Member {
                         index,
@@ -252,7 +316,7 @@ impl SteelLimits {
                 ) {
                     return None;
                 }
-                let geometry = (|| {
+                let geometry: Result<_, String> = (|| {
                     let ends = model
                         .primary_frame_axis_end_positions(elem)?
                         .or_else(|| {
@@ -337,6 +401,12 @@ impl SteelLimits {
                         data,
                     ))
                 })();
+                if role != FrameSectionUse::Column {
+                    uniform.push(uniform_check(model, elem, &geometry));
+                }
+                if !spring {
+                    return None;
+                }
                 Some(Member {
                     index,
                     id: elem.id,
@@ -345,7 +415,7 @@ impl SteelLimits {
                 })
             })
             .collect();
-        Self(members)
+        Self { members, uniform }
     }
 
     pub(super) fn evaluate(
@@ -353,7 +423,7 @@ impl SteelLimits {
         responses: &[Option<LoadedFrameResponse>],
     ) -> Vec<SteelLimitCheck> {
         let mut checks = Vec::new();
-        for member in &self.0 {
+        for member in &self.members {
             let response = responses.get(member.index).and_then(Option::as_ref);
             match (&member.geometry, response) {
                 (Ok((sections, geometry)), Some(response)) => {
@@ -734,6 +804,22 @@ mod tests {
 
         model.nodes[0].restraint = Dof6Mask::FIXED;
         model.nodes[1].restraint = Dof6Mask::FIXED;
+        model.sections[0].frame_use = Some(FrameSectionUse::Column);
+        model.materials[0].name = "SS400".into();
+        for regime in [ForceRegime::Fiber, ForceRegime::ConcentratedSpring] {
+            model.elements[0].force_regime = regime;
+            let layout = |model: &Model| SteelLimits::new(model).uniform.remove(0);
+            let short = layout(&model);
+            assert_eq!(short.ratio, Some(0.), "{short:?}");
+            assert!(!short.prevents_design_adoption());
+            model.nodes[1].coord[0] = 9000.;
+            model.nodes[3].coord[0] = 9000.;
+            let long = layout(&model);
+            assert!(long.prevents_design_adoption() && !long.stop_at_capacity);
+            assert!(long.detail.contains("本数不足"), "{long:?}");
+            model.nodes[1].coord[0] = length_mm;
+            model.nodes[3].coord[0] = length_mm;
+        }
         let uniform = lateral(&model);
         assert_eq!(uniform.ratio, Some(0.0));
         let mut end = SectionShape::SteelH {

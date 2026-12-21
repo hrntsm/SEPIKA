@@ -8,7 +8,7 @@ mod mixed_load_tests;
 
 use super::diagnosis::{nonconvergence_detail, tangent_singular_diagnosis};
 use super::loads::PhysicalPushoverLoads;
-use super::mechanism::determine_mechanism;
+use super::mechanism::mechanism_at_step;
 use super::rc_wall_shear::{RcWallShearBreak, RcWallShearSystem, RcWallShearUpper};
 use super::response::story_heights;
 use super::shear_yield::build_shear_yield_thresholds;
@@ -634,7 +634,6 @@ pub fn pushover_with_brittle_check(
         )));
     }
 
-    let mechanism = determine_mechanism(recorder.hinges(), model, dir);
     let qu = recorder.qu();
     let detail_elems: std::collections::HashSet<sepika_core::ids::ElemId> = recorder
         .hinges()
@@ -642,13 +641,19 @@ pub fn pushover_with_brittle_check(
         .map(|h| h.elem)
         .chain(recorder.shear_yields().iter().map(|s| s.elem))
         .collect();
-    let recorded = recorder.finish();
-    let member_response = recorded
-        .confirmed_history
-        .last()
-        .ok_or_else(|| PushoverError::Analysis("最終確定ステップの部材別応答がありません".into()))?
-        .members
-        .clone();
+    let mut recorded = recorder.finish();
+    recorded.steel_limit_checks.splice(
+        0..0,
+        steel_limits
+            .uniform
+            .into_iter()
+            .map(|check| super::types::SteelLimitRecord { step: 0, check }),
+    );
+    let last = recorded.confirmed_history.last().ok_or_else(|| {
+        PushoverError::Analysis("最終確定ステップの部材別応答がありません".into())
+    })?;
+    let mechanism = mechanism_at_step(&recorded.hinges, model, dir, last);
+    let member_response = last.members.clone();
     let member_history: Vec<MemberHistory> = model
         .elements
         .iter()
@@ -1071,6 +1076,9 @@ fn steel_limit_reason(
     checks: &[SteelLimitCheck],
 ) -> Option<String> {
     checks.iter().find_map(|check| {
+        if matches!(check.kind, SteelLimitKind::BeamPlasticBracing) {
+            return None;
+        }
         let plastic_before_limit = behaviors
             .get(check.member.index())
             .and_then(|behavior| behavior.steel_end_plasticity())
@@ -1083,11 +1091,6 @@ fn steel_limit_reason(
         (capacity_reached || plastic_before_limit).then(|| {
             let label = check.member.0;
             let reason = match check.kind {
-                SteelLimitKind::BeamLateralBuckling => "横座屈曲げ耐力への到達",
-                SteelLimitKind::BeamPlasticBracing if check.ratio.is_some() => {
-                    "塑性回転に必要な補剛間隔を満たさない"
-                }
-                SteelLimitKind::BeamPlasticBracing => "塑性回転に必要な補剛条件が未確認",
                 SteelLimitKind::ColumnStrength => "柱の部材耐力への到達",
                 SteelLimitKind::ColumnPlasticRotation => "柱の塑性回転条件を満たさない",
                 _ => check.kind.label(),

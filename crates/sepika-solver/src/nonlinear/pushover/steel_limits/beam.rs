@@ -68,6 +68,7 @@ impl BeamGeometry {
             match candidates {
                 Ok(mut confirmed) => {
                     let strength_precedes = confirmed[0].stop_at_capacity;
+                    confirmed[0].stop_at_capacity = false;
                     let bracing = &mut confirmed[1];
                     bracing.ends = [above_yield
                         && !strength_precedes
@@ -79,7 +80,6 @@ impl BeamGeometry {
                             .push_str("。区間の曲げは降伏モーメント以下です");
                     }
                     if !width_passed {
-                        confirmed[0].stop_at_capacity = false;
                         confirmed[0]
                             .detail
                             .push_str("。第4章の幅厚比条件を確認できないため、第5章の耐力は参考値");
@@ -254,7 +254,7 @@ impl BeamGeometry {
         if lateral.stop_at_capacity {
             bracing.ratio = None;
             bracing.detail =
-                "横座屈曲げ耐力が全塑性モーメント未満のため、耐力到達で判定します".into();
+                "横座屈曲げ耐力が全塑性モーメント未満のため、十分な横補剛を仮定した解析結果と別に耐力比を確認します".into();
         }
         Ok([lateral, bracing])
     }
@@ -667,7 +667,7 @@ mod tests {
         };
         geometry.check(&member, &section, &response, &mut checks);
         assert_eq!(checks[3].interval_mm, Some([400.0, 4000.0]));
-        assert!(checks[3].stop_at_capacity);
+        assert!(!checks[3].stop_at_capacity);
         assert!((checks[3].ratio.unwrap() - 0.9 / 0.937).abs() < 0.02);
         assert!(checks[4].ratio.is_none());
         assert_eq!(checks[4].ends, [false; 2]);

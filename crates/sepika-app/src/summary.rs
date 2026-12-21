@@ -978,7 +978,7 @@ fn push_pushover_report(
 ) {
     let sign = po.wall_run.as_ref().map(|run| run.sign);
     out.push_str(&format!(
-        "\n[増分解析{case_suffix}]\n加力符号,{}\n終了理由,{}\n解析経過の最大ベースシア[kN],{:.2}\nヒンジ数,{}\n",
+        "\n[増分解析{case_suffix}]\n加力符号,{}\n終了理由,{}\n解析経過の最大ベースシア[kN],{:.2}\nひび割れ・ヒンジの延べ記録数,{}\n",
         sign.map_or_else(|| "未記録".into(), |sign| format!("{sign:?}")),
         csv_cell(&po.termination.describe()),
         force_kn(po.qu),
@@ -989,6 +989,29 @@ fn push_pushover_report(
         out.push_str(&format!("\n[線材のせん断応答{case_suffix}]\n項目,値\n"));
         for (label, value) in shear_rows {
             out.push_str(&format!("{},{}\n", csv_cell(&label), csv_cell(&value)));
+        }
+    }
+    if let Some(history) = &po.confirmed_history {
+        if history.iter().any(|s| !s.steel_fibers.is_empty()) {
+            out.push_str(&format!("\n[鉄骨ファイバー材端{case_suffix}]\nstep,部材ID,端,Jm_y,Jm_z,Jn,塑性回転y(rad),塑性回転z(rad),増分y(rad),増分z(rad)\n"));
+            for state in history {
+                for (id, ends) in &state.steel_fibers {
+                    for (name, end) in ["i", "j"].into_iter().zip(ends) {
+                        out.push_str(&format!(
+                            "{},{},{name},{},{},{},{},{},{},{}\n",
+                            state.step,
+                            id.0,
+                            end.jm[0],
+                            end.jm[1],
+                            end.jn,
+                            end.rotation_rad[0],
+                            end.rotation_rad[1],
+                            end.increment_rad[0],
+                            end.increment_rad[1]
+                        ));
+                    }
+                }
+            }
         }
     }
     if !po.steel_limit_checks.is_empty() {
@@ -1531,7 +1554,11 @@ pub fn steel_member_limit_rows(
 ) -> Vec<(String, String)> {
     po.steel_limit_checks
         .iter()
-        .filter(|record| step.is_none_or(|step| step == record.step))
+        .filter(|record| {
+            record.check.kind
+                == sepika_solver::nonlinear::pushover::SteelLimitKind::BeamUniformBracing
+                || step.is_none_or(|step| step == record.step)
+        })
         .map(|record| {
             let check = &record.check;
             let interval = check

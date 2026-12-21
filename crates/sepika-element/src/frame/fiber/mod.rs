@@ -510,6 +510,7 @@ impl HingeState {
 }
 
 mod stations;
+mod steel_indices;
 use stations::Station;
 mod constitutive;
 mod face_section;
@@ -1826,6 +1827,10 @@ impl ElementBehavior for FiberBeam {
 
     fn ductility_probe(&self) -> Option<DuctilityProbe> {
         self.probe_for_end(None)
+    }
+
+    fn steel_fiber_ends(&self) -> Option<[crate::behavior::SteelFiberEnd; 2]> {
+        self.steel_indices()
     }
 
     fn end_ductility_probes(&self) -> [Option<DuctilityProbe>; 2] {

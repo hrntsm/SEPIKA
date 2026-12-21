@@ -106,10 +106,11 @@ pub(crate) fn track_hinges(
     behaviors: &[Box<dyn ElementBehavior>],
     responses: &[Option<LoadedFrameResponse>],
     thresholds: &[[HingeThreshold; 2]],
-    ductility: &[[f64; 2]],
+    states: &[super::ductility::EndState],
     step: u32,
     hinges: &mut Vec<HingeEvent>,
-) {
+) -> Vec<(ElemId, [sepika_element::behavior::SteelFiberEnd; 2])> {
+    let mut fibers = Vec::new();
     let ctx = Ctx { model };
     for (i, ((elem, b), response)) in model
         .elements
@@ -121,6 +122,26 @@ pub(crate) fn track_hinges(
         if sepika_element::frame::beam::is_elastic_wall_girder(model, elem) {
             continue;
         }
+        if let Some(ends) = states[i].steel {
+            for (end_idx, state) in ends.iter().enumerate() {
+                if state.jm.iter().any(|jm| *jm >= 1.) {
+                    let mu = states[i].mu[end_idx];
+                    hinges.push(HingeEvent {
+                        step,
+                        elem: elem.id,
+                        pos: end_idx as f64,
+                        level: if mu >= ULTIMATE_DUCTILITY {
+                            HingeLevel::Ultimate
+                        } else {
+                            HingeLevel::Yield
+                        },
+                        ductility: mu,
+                    });
+                }
+            }
+            fibers.push((elem.id, ends));
+            continue;
+        }
         if let Some(ends) = b.steel_end_plasticity() {
             for (end_idx, state) in ends.iter().enumerate() {
                 if state.has_plastic_rotation {
@@ -129,7 +150,7 @@ pub(crate) fn track_hinges(
                         elem: elem.id,
                         pos: end_idx as f64,
                         level: HingeLevel::Yield,
-                        ductility: ductility[i][end_idx].max(1.0),
+                        ductility: states[i].mu[end_idx].max(1.0),
                     });
                 }
             }
@@ -146,8 +167,8 @@ pub(crate) fn track_hinges(
             if th.mc <= 0.0 || m_end < th.mc {
                 continue;
             }
-            let mu = if ductility[i][end_idx] > 0.0 {
-                ductility[i][end_idx]
+            let mu = if states[i].mu[end_idx] > 0.0 {
+                states[i].mu[end_idx]
             } else if th.my > 0.0 {
                 m_end / th.my
             } else {
@@ -171,6 +192,7 @@ pub(crate) fn track_hinges(
             });
         }
     }
+    fibers
 }
 
 /// 材端ごとの最高ヒンジレベル・最大塑性率・初出ステップ。

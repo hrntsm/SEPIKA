@@ -298,21 +298,42 @@ impl<'a> StepRecorder<'a> {
                 })
                 .collect(),
         });
-        let mu = update_ductility(
+        let states = update_ductility(
             behaviors,
             &mut self.ductility_trackers,
             &self.ductility_refs,
             self.ductility_method,
         );
-        track_hinges(
+        let mut steel_fibers = track_hinges(
             model,
             behaviors,
             &responses,
             &self.hinge_thresholds,
-            &mu,
+            &states,
             step,
             &mut self.hinges,
         );
+        for (i, (id, ends)) in steel_fibers.iter_mut().enumerate() {
+            if let Some((_, prior)) = self
+                .confirmed_history
+                .last()
+                .and_then(|s| s.steel_fibers.get(i))
+                .filter(|(old, _)| old == id)
+            {
+                for (end, old) in ends.iter_mut().zip(prior) {
+                    end.increment_rad =
+                        [0, 1].map(|axis| end.rotation_rad[axis] - old.rotation_rad[axis]);
+                }
+            } else {
+                for end in ends {
+                    end.increment_rad = if load_factor == 0. {
+                        [0.; 2]
+                    } else {
+                        end.rotation_rad
+                    };
+                }
+            }
+        }
         track_shear_yield(
             model,
             behaviors,
@@ -404,6 +425,7 @@ impl<'a> StepRecorder<'a> {
                 sign: self.run.sign,
                 step,
                 members,
+                steel_fibers,
                 rc_column_force_profiles,
                 rc_wall_faces: None,
                 cuts,
@@ -933,7 +955,13 @@ mod tests {
                 &behaviors,
                 &responses,
                 &thresholds,
-                &vec![[20.0; 2]; behaviors.len()],
+                &vec![
+                    super::super::ductility::EndState {
+                        mu: [20.0; 2],
+                        steel: None
+                    };
+                    behaviors.len()
+                ],
                 0,
                 &mut hinges,
             );

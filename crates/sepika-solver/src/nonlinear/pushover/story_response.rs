@@ -101,6 +101,9 @@ pub struct ConfirmedStepResponse {
     pub sign: PushoverSign,
     pub step: u32,
     pub members: Vec<PushoverMemberResponse>,
+    /// 鋼ファイバーの材端指標（部材ID昇順、i・j端順）。回転増分は前確定点からの差。
+    #[serde(default)]
+    pub steel_fibers: Vec<(ElemId, [sepika_element::behavior::SteelFiberEnd; 2])>,
     /// 同じ確定ステップにおける実梁面間の RC 柱断面力。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rc_column_force_profiles: Vec<(
@@ -620,17 +623,12 @@ impl PushoverResult {
         point: &EvaluationPoint,
         model: &Model,
     ) -> Result<super::MechanismType, String> {
-        self.confirmed_response(point, EvaluationPurpose::Ds)?;
-        let hinges: Vec<_> = self
-            .hinges
-            .iter()
-            .filter(|h| h.step <= point.step)
-            .cloned()
-            .collect();
-        Ok(super::mechanism::determine_mechanism(
-            &hinges,
+        let state = self.confirmed_response(point, EvaluationPurpose::Ds)?;
+        Ok(super::mechanism::mechanism_at_step(
+            &self.hinges,
             model,
             point.direction,
+            state,
         ))
     }
     pub fn evaluate_stories(
@@ -1005,6 +1003,7 @@ mod tests {
                     sign: PushoverSign::Positive,
                     step: step as u32,
                     members: vec![],
+                    steel_fibers: vec![],
                     rc_column_force_profiles: vec![],
                     rc_wall_faces: None,
                     cuts,

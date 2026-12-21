@@ -15,6 +15,47 @@ pub(super) use pushover_column_model::single_column_model;
 use pushover_column_model::{base_story, rc_hinge_model};
 
 #[test]
+fn steel_fiber_yield_is_recorded_at_the_loaded_end_only() {
+    let mut model = single_column_model(235., 80_000.);
+    let mut section = SectionShape::SteelPipe {
+        outer_dia: 100.,
+        thick: 8.,
+    }
+    .to_section(SectionId(0), "鋼管".into());
+    section.material = Some(MaterialId(0));
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Column);
+    model.materials[0].name = "STK400".into();
+    model.sections[0] = section;
+    model.elements[0].force_regime = ForceRegime::Fiber;
+    let dofs = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &dofs);
+    let r = pushover_analysis_recording(
+        &model,
+        &dofs,
+        &reducer,
+        SeismicDir::X,
+        100,
+        PushoverTarget::from_max_disp(140.),
+        &model.combinations[0].terms,
+        DuctilityMethod::WeightedAverageJm,
+    )
+    .unwrap();
+    let first = r.hinges.first().unwrap();
+    let history = r.confirmed_history.as_ref().unwrap();
+    assert!(r.hinges.iter().all(|h| h.pos == 0.));
+    assert_eq!(first.ductility, 1.);
+    let k = first.step as usize;
+    let j = |n: usize| {
+        history[n].steel_fibers[0].1[0]
+            .jm
+            .into_iter()
+            .fold(0., f64::max)
+    };
+    assert!(j(k - 1) < 1. && j(k) >= 1.);
+    assert!(history[k].steel_fibers[0].1[0].jn.abs() < 1e-6);
+}
+
+#[test]
 fn test_pushover_single_column_forms_hinge() {
     let model = single_column_model(235.0, 80_000.0);
     let dofmap = DofMap::build(&model);

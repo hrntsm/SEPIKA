@@ -140,3 +140,72 @@ pub(crate) fn determine_mechanism(
         MechanismType::Overall
     }
 }
+
+/// 確定時点の機構分類。過去の鋼ファイバーの降伏履歴だけでは現在の回転を確認できない。
+pub(super) fn mechanism_at_step(
+    events: &[HingeEvent],
+    model: &Model,
+    dir: SeismicDir,
+    state: &super::story_response::ConfirmedStepResponse,
+) -> MechanismType {
+    let selected = events
+        .iter()
+        .filter(|h| {
+            if h.step > state.step {
+                return false;
+            }
+            let Ok(i) = state
+                .steel_fibers
+                .binary_search_by_key(&h.elem.index(), |r| r.0.index())
+            else {
+                return true;
+            };
+            if h.step != state.step {
+                return false;
+            }
+            let elem = &model.elements[h.elem.index()];
+            let Ok(axis) = crate::common::member_recording::MemberAxis::resolve(model, elem) else {
+                return false;
+            };
+            let Ok(frame) = super::geom::member_local_frame(elem, axis.ends[0], axis.ends[1])
+            else {
+                return false;
+            };
+            let normal = 1 - dir.horizontal_index();
+            let end = &state.steel_fibers[i].1[usize::from(h.pos >= 0.5)];
+            active_in_plane(end, [frame.rot[1][normal], frame.rot[2][normal]])
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    determine_mechanism(&selected, model, dir)
+}
+
+fn active_in_plane(end: &sepika_element::behavior::SteelFiberEnd, projection: [f64; 2]) -> bool {
+    let mut increment = 0.;
+    for (axis, cosine) in projection.into_iter().enumerate() {
+        if end.is_loading(axis) {
+            increment += cosine * end.increment_rad[axis];
+        }
+    }
+    increment.abs() > 1e-12
+}
+
+#[cfg(test)]
+mod fiber_tests {
+    use super::*;
+    #[test]
+    fn unloading_and_cross_plane_plastic_rotation_are_not_a_mechanism() {
+        let mut end = sepika_element::behavior::SteelFiberEnd {
+            jm: [1., 1.2],
+            rotation_rad: [0.003, 0.002],
+            increment_rad: [0., 0.001],
+            ..Default::default()
+        };
+        assert!(!active_in_plane(&end, [1., 0.]));
+        assert!(active_in_plane(&end, [0., 1.]));
+        end.increment_rad[1] = -0.0001;
+        assert!(!active_in_plane(&end, [0., 1.]));
+        end.increment_rad = [0.001, 0.001];
+        assert!(!active_in_plane(&end, [0.5, -0.5]));
+    }
+}
