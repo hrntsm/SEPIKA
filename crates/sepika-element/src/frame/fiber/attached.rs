@@ -211,6 +211,21 @@ mod tests {
             let kind = AnalysisKind::Incremental;
             let basis = StrengthBasis::Nominal;
             let mut fiber = FiberBeam::try_for_member(&m.elements[0], &m, basis, kind).unwrap();
+            if beam {
+                let beam = crate::frame::beam::BeamElement::try_new(&m.elements[0], &m).unwrap();
+                let k = beam.local_stiffness_raw();
+                let tangent = fiber.hinge_tangent(&fiber.hinge).unwrap();
+                // 内法5 mの逆対称曲げ。曲げ柔性と長方形のせん断柔性を足した初期勾配。
+                for value in [k.get(1, 1), tangent.get(1, 1)] {
+                    assert!((value / 1000. - 14.517913108).abs() < 1e-8, "{value}");
+                }
+                let mut disp = [0.; 12];
+                disp[7] = 0.0001;
+                fiber.solve_hinges(&disp).unwrap();
+                let force = FiberBeam::hinge_internal_force(&fiber.hinge, &disp);
+                assert!((force[7] - 1.45179131).abs() < 1e-5, "{force:?}");
+                fiber = FiberBeam::try_for_member(&m.elements[0], &m, basis, kind).unwrap();
+            }
             let gp = &mut fiber.gauss_points[0];
             let edge = gp
                 .section
