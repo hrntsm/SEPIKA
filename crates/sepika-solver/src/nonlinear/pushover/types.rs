@@ -298,6 +298,9 @@ pub struct RcColumnConfirmedActions {
     pub axial_range_n: [f64; 2],
     /// 確定載荷経路での最小圧縮軸力 [N]。同じ断面区間を連続して確認できない場合は `None`。
     pub path_min_axial_n: Option<f64>,
+    /// 同じ実梁面間での確定経路最大圧縮軸力 [N]。連続性が不明なら None。
+    #[serde(default)]
+    pub path_max_axial_n: Option<f64>,
     /// 局所 y・z の最大絶対せん断力 [N] とそれぞれに対応する最大絶対曲げ [N·mm]。
     pub max_shear_n: [f64; 2],
     pub max_moment_nmm: [f64; 2],

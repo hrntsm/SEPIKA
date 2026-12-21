@@ -315,6 +315,7 @@ pub(crate) fn compute_member_response(
                 face_positions_mm: faces.positions_mm,
                 axial_range_n: [-ranges[0][1], -ranges[0][0]],
                 path_min_axial_n: Some(-ranges[0][1]),
+                path_max_axial_n: Some(-ranges[0][0]),
                 max_shear_n,
                 max_moment_nmm,
                 max_torsion_nmm,

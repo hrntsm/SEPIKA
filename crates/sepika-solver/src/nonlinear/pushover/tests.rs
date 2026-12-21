@@ -211,6 +211,7 @@ fn rc_column_records_signed_gravity_shear_and_variable_axial_force_for_the_same_
             < 0.0,
         "{accepted:?}"
     );
+    assert!((accepted.path_max_axial_n.unwrap() - 28_000.0).abs() < 0.01);
     let gravity_record = &history[0];
     let compression_n = gravity_record.members[0]
         .rc_column_table_compression_n

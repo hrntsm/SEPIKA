@@ -2036,6 +2036,7 @@ mod tests {
                         },
                     ],
                     column_side_mm: Ok(1200.),
+                    wing_steel_mpa: [None; 2],
                     envelope_mm: 2500.,
                     method: Default::default(),
                 },

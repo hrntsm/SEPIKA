@@ -21,13 +21,13 @@ fn 正加力の柱44件で終局せん断耐力とfd要因を分離する() {
         (1, 1, 540., 597., 479., 514., 0, 1.072, false, 575.0, 575.0),
         (2, 0, 31., 288., 214., 457., 0, 2.131, false, 488.9, 488.9),
         (2, 1, 636., 527., 320., 503., 0, 1.572, false, 515.3, 515.3),
-        (3, 0, 415., 437., 342., 482., 0, 1.409, false, 530.0, 530.0),
+        (3, 0, 415., 437., 342., 482., 0, 1.409, true, 530.0, 530.0),
         (3, 1, 238., 212., 128., 480., 0, 3.737, false, 495.1, 495.1),
-        (4, 0, 662., 430., 256., 496., 0, 1.934, false, 504.5, 504.5),
-        (4, 1, 642., 427., 262., 501., 0, 1.910, false, 502.9, 502.9),
-        (5, 0, 440., 445., 349., 479., 0, 1.374, false, 532.4, 532.4),
+        (4, 0, 662., 430., 256., 496., 0, 1.934, true, 504.5, 504.5),
+        (4, 1, 642., 427., 262., 501., 0, 1.910, true, 502.9, 502.9),
+        (5, 0, 440., 445., 349., 479., 0, 1.374, true, 532.4, 532.4),
         (5, 1, 618., 551., 254., 532., 0, 2.099, false, 524.5, 524.5),
-        (6, 0, 281., 412., 318., 477., 0, 1.497, false, 516.5, 516.5),
+        (6, 0, 281., 412., 318., 477., 0, 1.497, true, 516.5, 516.5),
         (6, 1, 222., 354., 171., 477., 0, 2.799, false, 493.8, 493.8),
         (7, 1, 173., 590., 506., 508., 59, 1.005, false, 576.2, 576.2),
         (8, 0, -262., 309., 498., 482., 34, 0.969, true, 436.3, 509.0),
@@ -64,6 +64,7 @@ fn 正加力の柱44件で終局せん断耐力とfd要因を分離する() {
         (24, 0, 492., 305., 248., 459., 0, 1.853, false, 422.0, 466.1),
         (24, 1, 336., 568., 351., 489., 0, 1.393, false, 451.9, 505.6),
     ];
+    let mut paired = [0; 4];
     let mut counts = [0; 5];
     for (id, axis, n, moment, q, qc, step, margin, both, expected, comparison) in cases {
         let elem = member_at(&m, id, id + 13);
@@ -104,42 +105,37 @@ fn 正加力の柱44件で終局せん断耐力とfd要因を分離する() {
         )
         .unwrap()
             * sepika_core::material_grade::material_strength_factor_main_rebar(material);
-        let evaluate = |basis| {
-            evaluate_rc_column_direction(
-                shape,
-                RcColumnDsInput {
-                    strong_axis: axis == 0,
-                    height_ratio: section.ratio().ok(),
-                    shear_section: section.shear_section(),
-                    wing_shear_method: Default::default(),
-                    shear_conditions: ColumnShearConditions {
-                        basis,
-                        ..Default::default()
-                    },
-                    fc_mpa: m.element_material(elem).unwrap().fc.unwrap(),
-                    hoop_yield_mpa: sepika_core::material_grade::arakawa_shear_rebar_strength_mpa(
-                        m.element_shear_rebar_material(elem).unwrap(),
-                    )
-                    .ok(),
-                    max_compression_n: None,
-                    table_shear_n: Some(q * 1000.),
-                    shear_actions: Some(RcColumnDsShearActions {
-                        max_moment_nmm: moment * 1e6,
-                        max_shear_n: q * 1000.,
-                        sections: &sec,
-                        intervals: &[],
-                        both_ends_hinged: both,
-                        circular_spiral_applicable: false,
-                    }),
-                    bond_confirmed: false,
-                    continuous_main_bars_without_hinges: false,
-                    detailed_bond_confirmed: false,
-                    compression_confirmed: false,
-                    brittle_confirmed: false,
-                },
+        let input = |basis| RcColumnDsInput {
+            strong_axis: axis == 0,
+            height_ratio: section.ratio().ok(),
+            shear_section: section.shear_section(),
+            wing_shear_method: Default::default(),
+            shear_conditions: ColumnShearConditions {
+                basis,
+                ..Default::default()
+            },
+            fc_mpa: m.element_material(elem).unwrap().fc.unwrap(),
+            hoop_yield_mpa: sepika_core::material_grade::arakawa_shear_rebar_strength_mpa(
+                m.element_shear_rebar_material(elem).unwrap(),
             )
-            .unwrap()
+            .ok(),
+            max_compression_n: None,
+            table_shear_n: Some(q * 1000.),
+            shear_actions: Some(RcColumnDsShearActions {
+                max_moment_nmm: moment * 1e6,
+                max_shear_n: q * 1000.,
+                sections: &sec,
+                intervals: &[],
+                both_ends_hinged: both,
+                circular_spiral_applicable: false,
+            }),
+            bond_confirmed: false,
+            continuous_main_bars_without_hinges: false,
+            detailed_bond_confirmed: false,
+            compression_confirmed: false,
+            brittle_confirmed: false,
         };
+        let evaluate = |basis| evaluate_rc_column_direction(shape, input(basis)).unwrap();
         let base = evaluate(ColumnShearBasis::Evaluation);
         let shared = evaluate(ColumnShearBasis::CommonActions);
         let first = evaluate(ColumnShearBasis::PrimaryYield {
@@ -152,6 +148,121 @@ fn 正加力の柱44件で終局せん断耐力とfd要因を分離する() {
                     .unwrap_or_else(|| panic!("{id} {axis} {e}"))
             })
         };
+        use sepika_design_jp::secondary::rc_column_ds_bond::*;
+        use sepika_design_jp::ultimate::RcUltimateBondAxis;
+        let concrete = m.element_material(elem).unwrap();
+        // 正加力のヒンジ図 pp.39–41。片端の●は他端弾性を仮定。印なしは付着を両端降伏で検討。
+        let one = matches!(
+            (id, axis),
+            (0, 0)
+                | (0, 1)
+                | (1, 1)
+                | (2, 0)
+                | (2, 1)
+                | (6, 1)
+                | (8, 1)
+                | (9, 0)
+                | (9, 1)
+                | (11, 1)
+                | (14, 1)
+                | (16, 1)
+                | (17, 1)
+                | (19, 0)
+                | (20, 1)
+                | (23, 1)
+        );
+        let span_mm = positions[1] - positions[0];
+        let sepika_core::section_shape::SectionShape::RcColumnRect { b, d, rebar } = shape else {
+            panic!("例題は矩形柱");
+        };
+        let bond = automatic_column_bond(
+            RcColumnDsBondSection {
+                clear_span_mm: span_mm.min(*section.column_side_mm.as_ref().unwrap()),
+                rebar,
+                width_mm: *b,
+                depth_mm: *d,
+                axis: if axis == 0 {
+                    RcUltimateBondAxis::Strong
+                } else {
+                    RcUltimateBondAxis::Weak
+                },
+                fc_mpa: concrete.fc.unwrap(),
+                concrete_class: concrete.concrete_class,
+                main_rebar_material: Some(material),
+            },
+            one,
+        )
+        .unwrap();
+        let layer = bond.controlling_layer.unwrap();
+        let stress = layer.stress;
+        let failed = bond.status == RcColumnDsBondStatus::Unsatisfied;
+        let compression = check_column_compression(
+            shape,
+            concrete,
+            material,
+            axis == 0,
+            &section,
+            span_mm.max(section.envelope_mm),
+            1000. * f64::max(n, 0.),
+        );
+        let mut full = input(ColumnShearBasis::Evaluation);
+        full.max_compression_n = Some(1000. * f64::max(n, 0.));
+        full.detailed_bond_confirmed = bond.status == RcColumnDsBondStatus::DetailedSatisfied;
+        full.compression_confirmed = compression.is_ok();
+        full.brittle_confirmed = failed || compression.is_err();
+        let scored = evaluate_rc_column_direction(shape, full).unwrap();
+        let final_rank = scored.confirmed.unwrap();
+        let loc = (id, axis);
+        assert_eq!(
+            failed,
+            matches!(loc, (8 | 11 | 21 | 24, 0) | (7 | 9 | 10 | 11 | 23 | 24, 1)),
+            "付着 {loc:?}"
+        );
+        assert_eq!(
+            compression.is_err(),
+            matches!(loc, (11 | 24, 0) | (11, 1)),
+            "袖壁圧縮 {loc:?}"
+        );
+        if loc == (9, 1) {
+            assert!((stress.capacity_mpa - 2.1375).abs() < 1e-6);
+            assert!((stress.demand_mpa - 3.12463).abs() < 1e-5);
+            assert_eq!(scored.tension_reference_rank, Some(MemberRank::FC));
+        }
+        if loc == (21, 1) {
+            assert!((stress.demand_mpa / stress.capacity_mpa - 0.99778).abs() < 1e-5);
+        }
+        // 計算書 pp.42–44。柱単独と、同じFD梁を両者に与えた比較。破壊stepは使わない。
+        use MemberRank::{FA, FC, FD};
+        let individual = match loc {
+            (8 | 11 | 21, 0) | (1 | 7 | 8 | 14 | 23, 1) => FD,
+            (24, 0) => FC,
+            _ => FA,
+        };
+        let joint = match loc {
+            (8 | 11 | 21 | 24, 0) | (1 | 7 | 8 | 10 | 11 | 14 | 20 | 21 | 23 | 24, 1) => FD,
+            _ => FA,
+        };
+        let with_beams = match loc {
+            (8 | 11 | 21 | 24, 0) | (7 | 8 | 10 | 11 | 20 | 21 | 23 | 24, 1) => FD,
+            _ => final_rank,
+        };
+        assert_eq!(
+            with_beams != joint,
+            matches!(loc, (9 | 14, 1)),
+            "接続梁反映後 {loc:?}"
+        );
+        paired[0] += usize::from(final_rank == individual);
+        paired[1] += usize::from(final_rank == FD);
+        paired[2] += usize::from(with_beams == joint);
+        paired[3] += usize::from(with_beams == FD);
+        println!(
+            "FINAL,{id},{axis},{final_rank:?},{failed},{},{},{:?},{:?},{:?}",
+            stress.demand_mpa,
+            stress.capacity_mpa,
+            layer.edge,
+            scored.tension_reference_rank,
+            compression
+        );
         let a = value(base);
         let b = value(shared);
         let c = value(first);
@@ -161,8 +272,14 @@ fn 正加力の柱44件で終局せん断耐力とfd要因を分離する() {
             (1, 1) | (7, 1) | (8, 1) | (10, 1) | (11, 0) | (23, 1)
         );
         let primary_fd = default_fd && id != 10;
-        assert_eq!(base.confirmed == Some(MemberRank::FD), default_fd);
-        assert_eq!(first.confirmed == Some(MemberRank::FD), primary_fd);
+        assert_eq!(
+            base.confirmed == Some(MemberRank::FD),
+            default_fd || outside
+        );
+        assert_eq!(
+            first.confirmed == Some(MemberRank::FD),
+            primary_fd || outside || (id, axis) == (2, 0)
+        );
         assert_eq!(first.shear.is_err(), outside || (id, axis) == (2, 0));
         if (id, axis) == (1, 1) {
             assert!((c.capacity_n / 1000. - qc).abs() < 5.);
@@ -182,7 +299,7 @@ fn 正加力の柱44件で終局せん断耐力とfd要因を分離する() {
         );
         assert_eq!(
             base.confirmed == Some(MemberRank::FD),
-            !outside && !a.passes()
+            outside || !a.passes()
         );
         assert!(margin == 9.999 || (qc - q * margin).abs() <= 0.51 * (1. + margin));
         counts[0] += usize::from(step > 0);
@@ -211,6 +328,7 @@ fn 正加力の柱44件で終局せん断耐力とfd要因を分離する() {
             c.shear_span_ratio
         );
     }
+    assert_eq!(paired, [38, 12, 42, 14]);
     println!("COUNTS {counts:?}");
-    assert_eq!(counts, [5, 3, 6, 5, 4]);
+    assert_eq!(counts, [5, 3, 9, 9, 4]);
 }

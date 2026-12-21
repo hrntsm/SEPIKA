@@ -82,6 +82,7 @@ mod tests {
                 face_positions_mm: [100.0, 2_850.0],
                 axial_range_n: [-5_000.0, 3_000.0],
                 path_min_axial_n: Some(-10_000.0),
+                path_max_axial_n: None,
                 max_shear_n: [40_000.0, 5_000.0],
                 max_moment_nmm: [3.0e6, 1.0e6],
                 max_torsion_nmm: 0.0,
