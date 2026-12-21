@@ -28,6 +28,38 @@ fn rc_frame_input(comparison_stiffness: bool) -> Model {
     }
     m
 }
+#[test]
+fn 開口雑壁に接する二層の耐震壁だけを初期耐力に採用して水平加力に進む() {
+    use sepika_solver::{nonlinear::pushover::PushoverTermination, statics::analysis::SeismicDir};
+
+    let mut m = rc_frame_input(true);
+    m.combinations = default_combinations();
+    m.ultimate_gravity_combination = Some(0);
+    let settings = AnalysisSettings {
+        push_dir: SeismicDir::Y,
+        push_apply_long_term: true,
+        push_steps: 100,
+        push_use_drift_angle: false,
+        push_use_max_disp: true,
+        push_max_disp: 0.2,
+        ..Default::default()
+    };
+    prepare_model_for_analysis(&mut m, &settings, None).unwrap();
+    let result = sepika_job::compute::compute_pushover(m.clone(), settings).unwrap();
+    let expanded = sepika_core::wall_expand::with_wall_elements(&m);
+    assert_eq!(result.wall_capacities.len(), 2);
+    for (id, capacity) in &result.wall_capacities {
+        let wall = &expanded.elements[id.index()];
+        assert!(wall.nodes.contains(&NodeId(20)) && wall.nodes.contains(&NodeId(23)));
+        assert!(capacity.iter().all(|q| q.is_finite() && *q > 0.));
+    }
+    assert!(matches!(
+        result.termination,
+        PushoverTermination::TargetReached
+    ));
+    assert!(result.steps.last().unwrap().load_factor > 0.);
+}
+
 fn prepared_rc_frame(comparison_stiffness: bool) -> Model {
     let mut m = rc_frame_input(comparison_stiffness);
     let settings = AnalysisSettings::default();

@@ -193,9 +193,11 @@ fn plate_is_misc_wall(plate: &WallPlate, model: &Model) -> bool {
     if !model.wall_plate_covers_region(plate) {
         return true;
     }
-    plate_wall_element(plate, model).is_some_and(|e| {
-        !wall_is_seismic(e, model) && rc_wall_opening_unresolved_reason(e, model).is_none()
-    })
+    plate_wall_element(plate, model).is_some_and(|e| is_resolved_misc_wall(e, model))
+}
+
+pub(super) fn is_resolved_misc_wall(e: &sepika_core::model::ElementData, model: &Model) -> bool {
+    !wall_is_seismic(e, model) && rc_wall_opening_unresolved_reason(e, model).is_none()
 }
 
 fn plate_wall_element<'a>(
