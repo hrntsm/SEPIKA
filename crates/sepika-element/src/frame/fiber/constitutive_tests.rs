@@ -756,7 +756,7 @@ fn similar_h_shape_fibers_match_independent_midpoint_area_and_biaxial_inertia() 
         .unwrap();
         for point in &beam.gauss_points {
             // 各矩形の中点則：I_disc = I_exact − Σ A_cell·寸法_cell²/12。
-            let expected = [7680.0, 5505024.0, 73891840.0];
+            let expected = [7680.0, 5_562_368.0, 73_891_840.0];
             for (a, reference) in expected.into_iter().enumerate() {
                 let power = if a == 0 { 2 } else { 4 };
                 assert_relative_eq!(

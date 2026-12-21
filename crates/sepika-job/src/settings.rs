@@ -27,6 +27,9 @@ pub struct AnalysisSettings {
     pub push_use_drift_angle: bool,
     /// 増分解析: 目標最大層間変形角の分母 n（角度は 1/n `[rad]`）。
     pub push_drift_denom: f64,
+    /// 増分解析の層の増分剛性比による停止値。未指定時は停止しない。
+    #[serde(default)]
+    pub push_min_stiffness_ratio: Option<f64>,
     /// 増分解析: 塑性率（ductility）の算定方式（構造力学）。
     pub ductility_method: sepika_solver::nonlinear::pushover::DuctilityMethod,
     /// 増分解析: 長期系荷重ケースを水平力増分の前に初期載荷するか。
@@ -235,6 +238,7 @@ impl Default for AnalysisSettings {
             push_use_max_disp: false,
             push_use_drift_angle: true,
             push_drift_denom: 150.0,
+            push_min_stiffness_ratio: None,
             ductility_method: sepika_solver::nonlinear::pushover::DuctilityMethod::default(),
             push_apply_long_term: true,
             lumped_mass_type: sepika_solver::dynamic::lumped_mass::LumpedMassType::default(),

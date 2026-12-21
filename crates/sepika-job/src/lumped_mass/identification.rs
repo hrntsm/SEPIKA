@@ -82,6 +82,7 @@ mod tests {
                 PushoverTarget {
                     max_disp: Some(30.0),
                     max_drift_angle: None,
+                    min_stiffness_ratio: None,
                 },
                 0.5,
             ),
@@ -89,6 +90,7 @@ mod tests {
                 PushoverTarget {
                     max_disp: Some(25.0),
                     max_drift_angle: Some(0.004),
+                    min_stiffness_ratio: None,
                 },
                 0.2,
             ),
@@ -96,6 +98,7 @@ mod tests {
                 PushoverTarget {
                     max_disp: Some(22.0),
                     max_drift_angle: Some(0.004),
+                    min_stiffness_ratio: None,
                 },
                 0.1,
             ),
@@ -103,6 +106,7 @@ mod tests {
                 PushoverTarget {
                     max_disp: None,
                     max_drift_angle: None,
+                    min_stiffness_ratio: None,
                 },
                 0.5,
             ),
@@ -115,6 +119,7 @@ mod tests {
         po.target = Some(PushoverTarget {
             max_disp: Some(100.0),
             max_drift_angle: None,
+            min_stiffness_ratio: None,
         });
         assert!(source_limit(&po)
             .unwrap_err()
@@ -145,6 +150,7 @@ mod tests {
         let target = |max_disp| PushoverTarget {
             max_disp: Some(max_disp),
             max_drift_angle: None,
+            min_stiffness_ratio: None,
         };
         po.target = Some(target(20.0));
         assert_eq!(source_limit(&po).unwrap(), (1, 1.0));

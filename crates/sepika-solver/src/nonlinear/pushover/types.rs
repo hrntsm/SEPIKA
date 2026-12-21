@@ -18,6 +18,9 @@ pub struct PushoverTarget {
     pub max_disp: Option<f64>,
     /// 目標最大層間変形角 `[rad]`（全層の最大値、例: 1/150）。`None` は判定しない。
     pub max_drift_angle: Option<f64>,
+    /// 初期に対する層の増分剛性比で停止する閾値（0より大きく1未満）。既定は無効。
+    #[serde(default)]
+    pub min_stiffness_ratio: Option<f64>,
 }
 
 impl Default for PushoverTarget {
@@ -26,6 +29,7 @@ impl Default for PushoverTarget {
         Self {
             max_disp: None,
             max_drift_angle: Some(1.0 / 150.0),
+            min_stiffness_ratio: None,
         }
     }
 }
@@ -36,6 +40,7 @@ impl PushoverTarget {
         Self {
             max_disp: (max_disp > 0.0).then_some(max_disp),
             max_drift_angle: None,
+            min_stiffness_ratio: None,
         }
     }
 
@@ -48,11 +53,11 @@ impl PushoverTarget {
     /// `max_drift_angle_now` は全層の最大層間変形角 [rad]
     /// （[`super::response::max_story_drift_angle`] で算定した値）。
     pub(crate) fn reached(&self, roof_disp: f64, max_drift_angle_now: f64) -> bool {
-        if self.max_disp.is_some_and(|d| roof_disp >= d) {
+        if self.max_disp.is_some_and(|d| roof_disp >= d * (1.0 - 1e-4)) {
             return true;
         }
         self.max_drift_angle
-            .is_some_and(|a| max_drift_angle_now >= a)
+            .is_some_and(|a| max_drift_angle_now >= a * (1.0 - 1e-4))
     }
 
     pub(super) fn exceeded(&self, roof_disp: f64, drift_angle: f64) -> bool {
@@ -66,6 +71,15 @@ impl PushoverTarget {
 pub enum PushoverTermination {
     /// 終了目標（頂部変位・最大層間変形角）へ到達して終了した。
     TargetReached,
+    /// 確定した層の増分剛性比で停止。層は下から0始まり。崩壊の確認は別途行う。
+    StiffnessDrop {
+        layer: usize,
+        ratio: f64,
+        threshold: f64,
+        load_factor: f64,
+    },
+    /// 目標を超えた試行から許容範囲内の到達点を確定できなかった。
+    TargetResolutionLimit { load_factor: f64 },
     /// 終了目標に達しないまま荷重係数上限まで載荷した。
     LambdaCap {
         /// 到達した荷重係数。
@@ -117,7 +131,9 @@ impl PushoverTermination {
     pub fn is_premature(&self) -> bool {
         matches!(
             self,
-            PushoverTermination::StepLimit { .. }
+            PushoverTermination::StiffnessDrop { .. }
+                | PushoverTermination::TargetResolutionLimit { .. }
+                | PushoverTermination::StepLimit { .. }
                 | PushoverTermination::NonConvergence { .. }
                 | PushoverTermination::TangentSingular { .. }
                 | PushoverTermination::ConcreteCompressionLimit { .. }
@@ -130,7 +146,14 @@ impl PushoverTermination {
     /// 表示用の説明文（UI・レポート共通）。
     pub fn describe(&self) -> String {
         match self {
-            PushoverTermination::TargetReached => "終了目標へ到達".into(),
+            PushoverTermination::TargetReached => "終了目標へ到達（目標以下・差0.01%以内）".into(),
+            PushoverTermination::StiffnessDrop { layer, ratio, threshold, load_factor } => format!(
+                "剛性低下で停止（下から{}層、増分剛性比 {ratio:.6} ≦ {threshold}、λ={load_factor:.8}）。崩壊機構の成立は別途確認",
+                layer+1
+            ),
+            PushoverTermination::TargetResolutionLimit { load_factor } => format!(
+                "終了目標の精度未達（目標以下・差0.01%以内の釣合い点なし、最終確定 λ={load_factor:.8}）"
+            ),
             PushoverTermination::LambdaCap { lambda } => {
                 format!("荷重係数上限 λ={:.2} まで載荷", lambda)
             }

@@ -2,10 +2,11 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0287](../0287-pushover-target-and-stiffness.md) | 変形目標直下の再計算と任意の層の増分剛性比による停止 | — |
 | [0277](../0277-rc-opening-piers.md) | 開口間の方立て壁を自動認識し、加算条件を層別に指定する | — |
 | [0270](../0270-story-indicator-options.md) | 直交架構の偏心率・剛性率で加算雑壁を比較し、解析方法・重心・変位を独立に指定する | [0277](../0277-rc-opening-piers.md) |
 | [0269](../0269-orthogonal-frame-eccentricity.md) | 直交架構の設計用偏心率は、鉛直変位の共有による直交方向力を解析に残して加力方向ごとに集計する | [0270](../0270-story-indicator-options.md) |
-| [0244](../0244-pushover-qu-evaluation.md) | 増分解析でQuを評価する時点を終了目標と抵抗限界の先後で決める | — |
+| [0244](../0244-pushover-qu-evaluation.md) | 増分解析でQuを評価する時点を終了目標と抵抗限界の先後で決める。目標をまたぐ場合の処理を除く | [0287](../0287-pushover-target-and-stiffness.md) |
 | [0243](../0243-rc-brittle-member-shear-qu.md) | 事前指定したRC梁・柱のせん断破壊時に対象階のQuを求める | — |
 | [0242](../0242-exclude-elastic-wall-girders-from-ds.md) | 壁と一体のRC剛梁をDsの自動部材種別と柱梁群の集計から除く | — |
 | [0241](../0241-rc-noncollapsed-story-design-ds.md) | RC造の非崩壊階では最初の崩壊時点の応力から求めたDsを設計に用いる | — |

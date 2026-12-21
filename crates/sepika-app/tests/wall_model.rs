@@ -1626,10 +1626,16 @@ fn wall_committed_results_reach_csv_save_schema_and_reject_unrecorded_design_inp
 
 #[test]
 fn diagonal_wall_response_is_preserved_when_directional_coupling_holds_required_capacity() {
+    check_diagonal_wall_response(0.9, true);
+    check_diagonal_wall_response(1.0, false);
+}
+
+fn check_diagonal_wall_response(target_mm: f64, reached: bool) {
+    use sepika_solver::nonlinear::pushover::PushoverTermination;
     let mut app = unperforated_wall_bay_app();
     app.core.analysis_cfg.push_use_drift_angle = false;
     app.core.analysis_cfg.push_use_max_disp = true;
-    app.core.analysis_cfg.push_max_disp = 1.0;
+    app.core.analysis_cfg.push_max_disp = target_mm;
     app.core.analysis_cfg.push_steps = 4;
     let section = &mut app.core.model.sections[2];
     section.shape = Some(SectionShape::RcWall {
@@ -1653,6 +1659,24 @@ fn diagonal_wall_response_is_preserved_when_directional_coupling_holds_required_
     app.run_static_all();
     app.run_pushover();
     app.run_seismic(SeismicDir::Y);
+    let po = app.displayed_pushover().unwrap();
+    let step = po.capacity_curve.last().unwrap().step;
+    let last_mm = po.steps[step as usize].top_disp;
+    assert!(po.steps.iter().all(|s| s.top_disp <= target_mm));
+    if reached {
+        assert_eq!(po.termination, PushoverTermination::TargetReached);
+        assert!(last_mm >= 0.9999 * target_mm);
+        assert_eq!(po.target_qu_step(&app.core.model).unwrap(), Some(step));
+    } else {
+        assert!(matches!(
+            po.termination,
+            PushoverTermination::TargetResolutionLimit { .. }
+        ));
+        assert!(last_mm < 0.9999 * target_mm);
+        assert_eq!(po.target_qu_step(&app.core.model).unwrap(), None);
+        assert!(po.capacity_evaluation.is_none());
+    }
+    // 方向間連成の判定を独立に検証するため、精度未達時にも試験用の評価点を明示する。
     select_holding_points(&mut app);
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -1662,9 +1686,8 @@ fn diagonal_wall_response_is_preserved_when_directional_coupling_holds_required_
     let po = app.displayed_pushover().unwrap();
     let last = po.wall_history.as_ref().unwrap().last().unwrap();
     let qu_step = po.capacity_evaluation.as_ref().unwrap().step;
-    assert_eq!(qu_step + 1, last.step);
-    assert!(po.steps[qu_step as usize].top_disp <= 1.0);
-    assert!(po.steps[last.step as usize].top_disp > 1.0);
+    assert_eq!(qu_step, last.step);
+    assert_eq!(qu_step as usize + 1, po.steps.len());
     let wall = po.wall_response_at(last.elem, last.step).unwrap();
     assert!(
         wall.qw_n.abs() > 100.0,

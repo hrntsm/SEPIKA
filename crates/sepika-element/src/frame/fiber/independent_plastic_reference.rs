@@ -244,7 +244,7 @@ fn independent_plastic_axial_initial_and_reverse_yield_have_distinct_one_sided_t
 }
 
 #[test]
-fn independent_plastic_perfectly_plastic_nonunique_end_partition_fails_atomically_and_retries() {
+fn independent_plastic_perfectly_plastic_ends_share_axial_extension_and_revert() {
     let r = self_stress_projector();
     let k = euler_stiffness();
     let direction = [1.0; 4];
@@ -291,21 +291,18 @@ fn independent_plastic_perfectly_plastic_nonunique_end_partition_fails_atomicall
             behavior
                 .update_state(&axial_increment(sign * 0.25), false, &ctx)
                 .unwrap();
-            let trial_cp = behavior.serialize_checkpoint();
-            let trial_force = behavior.internal_force(&ctx).data;
-            let trial_tangent = behavior.tangent_stiffness(&ctx).data;
-            let connection_started = member.connection_started;
-            let behavior = &mut member;
-            let error = behavior
-                .update_state(&axial_increment(sign * 4.25), true, &ctx)
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains("内側断面釣合いのJacobian"), "{error}");
-            assert_eq!(behavior.serialize_checkpoint(), trial_cp);
-            assert_eq!(behavior.internal_force(&ctx).data, trial_force);
-            assert_eq!(behavior.tangent_stiffness(&ctx).data, trial_tangent);
-            assert_eq!(member.connection_started, connection_started);
-            let behavior = &mut member;
+            behavior
+                .update_state(&axial_increment(sign * 4.25), false, &ctx)
+                .unwrap();
+            assert_relative_eq!(
+                behavior.internal_force(&ctx).data[6],
+                sign * AXIAL_Y,
+                epsilon = 1e-5
+            );
+            assert!(behavior.tangent_stiffness(&ctx).get(6, 6).abs() < 1e-5);
+            for strain in behavior.hinge.trial_eta.as_chunks::<3>().0 {
+                assert_relative_eq!(strain[0], sign * 0.006, epsilon = 1e-10);
+            }
             behavior.revert_state();
             assert_eq!(behavior.serialize_checkpoint(), committed_cp);
             behavior
@@ -326,7 +323,7 @@ fn independent_plastic_perfectly_plastic_nonunique_end_partition_fails_atomicall
             assert_eq!(behavior.internal_force(&ctx).data, retried_force);
             assert_eq!(behavior.tangent_stiffness(&ctx).data, retried_tangent);
             assert_eq!(member.connection_started, control.connection_started);
-            println!("I3 nonunique rollback normal={normal:?} spring={spring:?} sign={sign} CP/cache/config exact retry_N={} N error={error}", retried_force[6]);
+            println!("I3 nonunique rollback normal={normal:?} spring={spring:?} sign={sign} CP/cache/config exact retry_N={} N", retried_force[6]);
         }
     }
 }

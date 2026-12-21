@@ -2056,7 +2056,7 @@ fn steel_end_section_ranks_count_each_member_once() {
     model.set_member_end_sections(ElemId(0), [Some(SectionId(2)); 2]);
     model.set_member_end_sections(ElemId(2), [None, Some(SectionId(3))]);
     let mut app = App::default();
-    app.load_model(model);
+    app.load_model(model.clone());
     app.generate_stories_action();
     app.run_preparation();
     let prep = app.core.scoped.preparation.as_ref().unwrap();
@@ -2070,6 +2070,31 @@ fn steel_end_section_ranks_count_each_member_once() {
         assert_eq!((row.n_elements, row.rank), (n, Some(rank)));
         assert_eq!(prep.sections[sid as usize].n_elements, n);
     }
+    app.run_seismic(SeismicDir::X);
+    app.core.analysis_cfg.push_steps = 10;
+    app.run_pushover();
+    let run = app
+        .core
+        .scoped
+        .results
+        .as_ref()
+        .unwrap()
+        .pushover_x
+        .as_ref()
+        .unwrap();
+    assert!(run
+        .steel_limit_checks
+        .iter()
+        .any(|record| record.check.member == ElemId(2)
+            && record.check.detail.contains("変断面")
+            && record.check.prevents_design_adoption()));
+    // 梁は変断面のままでは均等配置式で設計に採用できない。柱端は変断面のまま残す。
+    let mut uniform = model;
+    uniform.elements[2].section = Some(SectionId(3));
+    uniform.set_member_end_sections(ElemId(2), [None, None]);
+    app.load_model(uniform);
+    app.generate_stories_action();
+    app.run_preparation();
     app.run_seismic(SeismicDir::X);
     app.run_seismic(SeismicDir::Y);
     app.core.analysis_cfg.push_steps = 10;

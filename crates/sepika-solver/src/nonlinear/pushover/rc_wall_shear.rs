@@ -938,7 +938,10 @@ mod tests {
             assert_eq!(result.target_qu_step(&model), Ok(None));
             let crossed = solve(0.5 * (result.steps[0].top_disp + result.steps[1].top_disp).abs());
             assert_eq!(crossed.termination, PushoverTermination::TargetReached);
-            assert_eq!(crossed.target_qu_step(&model), Ok(Some(0)));
+            assert_eq!(
+                crossed.target_qu_step(&model),
+                Ok(Some(crossed.capacity_curve.last().unwrap().step))
+            );
             assert!(crossed
                 .validated_rc_wall_shear_break(&model)
                 .unwrap()

@@ -325,6 +325,9 @@ fn guiは目的別候補点を維持しても条件未確認のds値を表示し
         .unwrap();
     let ds_step = po.capacity_curve.first().unwrap().step;
     let capacity_step = po.capacity_evaluation.as_ref().unwrap().step;
+    let last = po.capacity_curve.last().unwrap();
+    assert_eq!(capacity_step, last.step);
+    assert!((0.9999..=1.0).contains(&last.roof_disp));
     assert_ne!(ds_step, capacity_step);
     po.ds_evaluation = Some(
         po.evaluation_point(
@@ -394,7 +397,9 @@ fn guiは目的別候補点を維持しても条件未確認のds値を表示し
     assert!(labels.contains(&"Ds判定"));
     assert!(labels.iter().any(|text| text
         .starts_with(&format!("保有耐力比較 step {capacity_step}"))
-        && text.contains("終了点")));
+        && text.contains(&format!(
+            "終了目標の許容差内（step {capacity_step} 頂部変位"
+        ))));
     assert!(!labels
         .iter()
         .any(|text| text.contains("採用方向: X、Ds部材応答の採用ステップ")));

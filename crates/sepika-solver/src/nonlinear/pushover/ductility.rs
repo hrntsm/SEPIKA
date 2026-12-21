@@ -16,6 +16,7 @@ pub(crate) struct DuctilityRef {
     tens: f64,
     comp: f64,
     independent_ends: bool,
+    steel_shape: bool,
 }
 
 pub(crate) fn compute_ductility_refs(model: &Model) -> Vec<DuctilityRef> {
@@ -28,9 +29,18 @@ pub(crate) fn compute_ductility_refs(model: &Model) -> Vec<DuctilityRef> {
                 .member_end_sections(elem.id)
                 .map(|id| id.or(elem.section));
             DuctilityRef {
+                steel_shape: model
+                    .element_section(elem)
+                    .is_some_and(|s| s.shape.is_some())
+                    && model
+                        .element_material(elem)
+                        .is_some_and(|m| m.category == sepika_core::model::MaterialCategory::Steel),
                 tens: 0.01,
                 comp: if is_rc { 0.005 } else { 0.01 },
-                independent_ends: i != j,
+                independent_ends: i != j
+                    || model
+                        .element_material(elem)
+                        .is_some_and(|m| m.category == sepika_core::model::MaterialCategory::Steel),
             }
         })
         .collect()
@@ -71,24 +81,45 @@ fn reference_reached(method: DuctilityMethod, probe: &DuctilityProbe, r: &Ductil
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct EndState {
+    pub mu: [f64; 2],
+    pub steel: Option<[sepika_element::behavior::SteelFiberEnd; 2]>,
+}
+
 /// 確定ステップで基点と履歴最大値を更新し、各部材の i 端・j 端の μ を返す。
 pub(crate) fn update_ductility(
     behaviors: &[Box<dyn ElementBehavior>],
     trackers: &mut [[DuctilityTracker; 2]],
     refs: &[DuctilityRef],
     method: DuctilityMethod,
-) -> Vec<[f64; 2]> {
+) -> Vec<EndState> {
     behaviors
         .iter()
         .zip(trackers)
         .zip(refs)
         .map(|((b, tr), r)| {
-            let probes = if r.independent_ends {
+            let mut probes = if r.independent_ends {
                 b.end_ductility_probes()
             } else {
                 [b.ductility_probe(); 2]
             };
-            update_end_trackers(tr, probes, r, method)
+            let steel = if r.steel_shape {
+                b.steel_fiber_ends()
+            } else {
+                None
+            };
+            if let Some(ends) = steel {
+                for (probe, end) in probes.iter_mut().zip(ends) {
+                    if let Some(probe) = probe {
+                        probe.jm = end.jm[0].max(end.jm[1]);
+                    }
+                }
+            }
+            EndState {
+                mu: update_end_trackers(tr, probes, r, method),
+                steel,
+            }
         })
         .collect()
 }
@@ -113,6 +144,7 @@ fn smaller_curvature_at_a_weaker_end_starts_its_own_ductility_history() {
         tens: 0.01,
         comp: 0.005,
         independent_ends: true,
+        steel_shape: true,
     };
     let mut trackers = [DuctilityTracker::default(); 2];
     let probe = |curvature, max_yield_ratio| {

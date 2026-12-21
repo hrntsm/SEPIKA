@@ -1,11 +1,16 @@
 //! 均等配置の必要横補剛箇所数（参考情報）の適用確認。
 
-use sepika_core::ids::{ElemId, NodeId, SectionId};
-use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, FrameSectionUse, Material, MaterialCategory, Model,
-    Section,
+#[cfg(test)]
+use sepika_core::ids::NodeId;
+use sepika_core::ids::{ElemId, SectionId};
+use sepika_core::model::Model;
+#[cfg(test)]
+use sepika_core::model::{ElementData, ElementKind, EndCondition, FrameSectionUse};
+#[cfg(test)]
+use sepika_core::{
+    model::{Material, MaterialCategory, Section},
+    section_shape::SectionShape,
 };
-use sepika_core::section_shape::SectionShape;
 
 /// 柱間節点全長に対する参考数。実配置・補剛性能の適合を表さない。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -38,100 +43,8 @@ impl LateralBracingReference {
     }
 }
 
-fn positive(value: f64, name: &str) -> Result<(), String> {
-    if !value.is_finite() || value <= 0.0 {
-        Err(format!("{name}が非有限または正値でありません"))
-    } else {
-        Ok(())
-    }
-}
-
-fn class_coefficient(name: &str) -> Result<f64, String> {
-    match name.trim().to_ascii_uppercase().as_str() {
-        "SS400" | "SN400" | "SN400A" | "SN400B" | "SN400C" | "SM400" | "SM400A" | "SM400B"
-        | "SM400C" => Ok(170.0),
-        "SS490" | "SN490" | "SN490B" | "SN490C" | "SM490" | "SM490A" | "SM490B" | "SM490C"
-        | "SM490YA" | "SM490YB" => Ok(130.0),
-        _ => Err(format!("材種{name}は400/490級の明示対象外です")),
-    }
-}
-
-fn count(length: f64, sec: &Section, mat: &Material) -> Result<(u32, f64), String> {
-    if sepika_core::material_grade::steel_grade_base(&mat.name).is_some() {
-        if let Some(reason) =
-            sepika_core::material_grade::steel_f_value_issue(&mat.name, super::plate_thickness(sec))
-        {
-            return Err(reason);
-        }
-    }
-    let coefficient = class_coefficient(&mat.name)?;
-    if mat.category != MaterialCategory::Steel || sec.frame_use != Some(FrameSectionUse::Girder) {
-        return Err("明示した鋼材・大梁用途が必要です".into());
-    }
-    let Some(SectionShape::SteelH {
-        height,
-        width,
-        web_thick,
-        flange_thick,
-        root_r,
-    }) = sec.shape.as_ref()
-    else {
-        return Err("明示SteelH断面以外は対象外です".into());
-    };
-    for (v, name) in [
-        (*height, "H高さ"),
-        (*width, "H幅"),
-        (*web_thick, "Hウェブ厚"),
-        (*flange_thick, "Hフランジ厚"),
-        (sec.area, "A"),
-        (sec.iz, "Iz"),
-        (sec.iy, "Iy"),
-        (length, "L"),
-        (mat.young, "E"),
-    ] {
-        positive(v, name)?;
-    }
-    if 2.0 * flange_thick >= *height || web_thick >= width || sec.iz > sec.iy {
-        return Err("H寸法または弱軸Iz規約が不整合です".into());
-    }
-    if root_r.is_some_and(|r| {
-        !r.is_finite()
-            || r < 0.0
-            || 2.0 * r > height - 2.0 * flange_thick
-            || 2.0 * r > width - web_thick
-    }) {
-        return Err("Hフィレット寸法が不正です".into());
-    }
-    crate::material_strength::section_steel_f(sec, Some(mat))?;
-    let radius_sq = sec.iz / sec.area;
-    positive(radius_sq, "Iz/A")?;
-    let radius = radius_sq.sqrt();
-    positive(radius, "弱軸二次半径")?;
-    let lambda = length / radius;
-    positive(lambda, "λy")?;
-    let n = ((lambda - coefficient) / 20.0).max(0.0).ceil();
-    if !n.is_finite() || n > u32::MAX as f64 {
-        return Err("必要数が整数上限を超えます".into());
-    }
-    Ok((n as u32, lambda))
-}
-
-fn explicit_use(model: &Model, elem: &ElementData, usage: FrameSectionUse) -> bool {
-    model
-        .element_section(elem)
-        .is_some_and(|s| Some(s.id) == elem.section && s.frame_use == Some(usage))
-}
-
-fn column_at(model: &Model, node: NodeId) -> bool {
-    model.elements.iter().any(|e| {
-        matches!(e.kind, ElementKind::Beam)
-            && e.nodes.len() == 2
-            && e.nodes.contains(&node)
-            && explicit_use(model, e, FrameSectionUse::Column)
-            && model.member_length(e).is_finite()
-            && model.member_length(e) > 0.0
-    })
-}
+#[cfg(test)]
+use sepika_core::steel_beam_bracing::required_uniform_braces as count;
 
 /// 両端の節点に柱が接続する大梁の必要横補剛数を返す。確認できなければ理由を返す。
 pub fn resolve_lateral_bracing_reference(
@@ -150,38 +63,10 @@ fn resolve(model: &Model, elem_id: ElemId) -> Result<LateralBracingReference, St
     if matches.next().is_some() {
         return Err("要素IDが重複しています".into());
     }
-    if !matches!(e.kind, ElementKind::Beam)
-        || e.nodes.len() != 2
-        || !explicit_use(model, e, FrameSectionUse::Girder)
-    {
-        return Err(format!("要素{}は明示した2節点大梁でありません", elem_id.0));
-    }
-    if e.end_cond != [EndCondition::Fixed; 2] {
-        return Err("柱間両外端Fixed/Fixed以外は対象外です".into());
-    }
-    for &id in &e.nodes {
-        let node = model
-            .node(id)
-            .filter(|n| n.id == id)
-            .ok_or("節点IDが欠落しています")?;
-        if !node.coord.iter().all(|v| v.is_finite()) {
-            return Err("節点座標が非有限です".into());
-        }
-        if !column_at(model, id) {
-            return Err("柱間両外端の同一NodeIdへの明示Column接続が未確認です".into());
-        }
-    }
-    positive(model.member_length(e), "節点間L")?;
-    let [start, end] = model
-        .primary_frame_axis_ends(e)?
-        .ok_or_else(|| format!("要素{}の大梁実材軸を解決できません", elem_id.0))?;
-    let length = sepika_core::geom::vec3::dist(start, end);
-    positive(length, "柱間全長L")?;
+    let (length, required_count, lambda_y) =
+        sepika_core::steel_beam_bracing::uniform_requirement(model, e)?;
     let sec = model.element_section(e).ok_or("断面が欠落しています")?;
-    sec.ensure_properties_resolved()?;
     let mat = model.element_material(e).ok_or("材料が欠落しています")?;
-    let (required_count, lambda_y) =
-        count(length, sec, mat).map_err(|reason| format!("要素{}: {reason}", elem_id.0))?;
     Ok(LateralBracingReference::Available {
         required_count,
         length_mm: length,

@@ -8,7 +8,7 @@ mod mixed_load_tests;
 
 use super::diagnosis::{nonconvergence_detail, tangent_singular_diagnosis};
 use super::loads::PhysicalPushoverLoads;
-use super::mechanism::determine_mechanism;
+use super::mechanism::mechanism_at_step;
 use super::rc_wall_shear::{RcWallShearBreak, RcWallShearSystem, RcWallShearUpper};
 use super::response::story_heights;
 use super::shear_yield::build_shear_yield_thresholds;
@@ -60,6 +60,7 @@ struct SolverState {
 enum LoadStepOutcome {
     Confirmed(Vec<SteelLimitCheck>, Option<WallFailure>),
     NotConverged,
+    TargetOver,
     SteelLimit(String),
     WallOver(RcWallShearUpper),
     WallOutsideRange(Vec<(sepika_core::ids::ElemId, String)>),
@@ -77,6 +78,7 @@ struct RcWallRangeUpper {
 }
 
 struct WallStep<'a, 'b> {
+    target: PushoverTarget,
     brittle: Option<(&'a sepika_core::model::RcBrittleSelection, BrittleCheck)>,
     lambda: f64,
     recorder: &'a StepRecorder<'b>,
@@ -323,6 +325,15 @@ pub fn pushover_with_brittle_check(
         }
     }
 
+    let mut initial_drifts = Vec::new();
+    if target
+        .min_stiffness_ratio
+        .is_some_and(|v| !(0.0 < v && v < 1.0))
+    {
+        return Err(PushoverError::InvalidInput(
+            "増分剛性比の停止値は0より大きく1未満としてください".into(),
+        ));
+    }
     if reducer.n_indep > 0 {
         let k_free = assemble_k_cached(model, dofmap, &behaviors, &mut st.k_free_cache);
         let k_red = reducer.reduce_k_cached(&k_free, &mut st.k_red_cache);
@@ -335,6 +346,23 @@ pub fn pushover_with_brittle_check(
                 "増分解析の初期接線剛性",
             )));
         }
+        if target.min_stiffness_ratio.is_some() {
+            reducer.reduce_f_into(&q, &mut st.r_red);
+            st.solver
+                .solve_into(&st.r_red, &mut st.du_red)
+                .map_err(|e| {
+                    PushoverError::Analysis(format!("増分剛性比の初期変位を求められません: {e}"))
+                })?;
+            reducer.expand_u_into(&st.du_red, &mut st.du_free);
+            initial_drifts = super::response::compute_story_drift(model, dofmap, &st.du_free, dir);
+        }
+    }
+    if target.min_stiffness_ratio.is_some()
+        && !initial_drifts.iter().any(|v| v.is_finite() && *v != 0.0)
+    {
+        return Err(PushoverError::InvalidInput(
+            "増分剛性比に使える初期層間変位がありません".into(),
+        ));
     }
 
     let heights = story_heights(model);
@@ -395,9 +423,23 @@ pub fn pushover_with_brittle_check(
         }
     }
 
+    let mut target_upper: Option<f64> = None;
+    let mut target_refinements = 0;
+    const MAX_TARGET_REFINEMENTS: usize = 48;
     let mut wall_refinements = 0;
-    for step in 0..max_load_steps + steel_limit_refinements + wall_limit_refinements {
+    for step in 0..max_load_steps
+        + steel_limit_refinements
+        + wall_limit_refinements
+        + MAX_TARGET_REFINEMENTS
+    {
+        if target_upper.is_some() && target_refinements >= MAX_TARGET_REFINEMENTS {
+            termination = Some(PushoverTermination::TargetResolutionLimit {
+                load_factor: lambda,
+            });
+            break;
+        }
         if step >= max_load_steps
+            && target_upper.is_none()
             && steel_upper.is_none()
             && wall_upper.is_none()
             && range_upper.is_none()
@@ -428,6 +470,7 @@ pub fn pushover_with_brittle_check(
             .into_iter()
             .chain(wall_upper.as_ref().map(|bound| bound.lambda))
             .chain(range_upper.as_ref().map(|bound| bound.lambda))
+            .chain(target_upper)
             .min_by(f64::total_cmp);
         let mut current_lambda =
             upper.map_or(lambda + dlambda, |upper| f64::midpoint(lambda, upper));
@@ -442,8 +485,21 @@ pub fn pushover_with_brittle_check(
         let mut compression_limit = None;
         let mut steel_convergence = None;
 
-        for attempt in 0..=steel_limit_refinements {
+        for attempt in 0..=MAX_TARGET_REFINEMENTS {
+            if current_lambda <= lambda {
+                break;
+            }
+            if target_upper.is_some() {
+                target_refinements += 1;
+                if target_refinements > MAX_TARGET_REFINEMENTS {
+                    break;
+                }
+            } else if attempt > steel_limit_refinements {
+                break;
+            }
             if attempt >= 5
+                && target_upper.is_none()
+                && steel_convergence.is_none()
                 && steel_upper.is_none()
                 && wall_upper.is_none()
                 && range_upper.is_none()
@@ -467,6 +523,7 @@ pub fn pushover_with_brittle_check(
                 &mut st,
                 Some(&steel_limits),
                 Some(WallStep {
+                    target,
                     brittle,
                     lambda: current_lambda,
                     recorder: &recorder,
@@ -487,9 +544,7 @@ pub fn pushover_with_brittle_check(
                     recorder.record_steel_checks(checks);
                     lambda = current_lambda;
                     st.rc_wall.commit(&mut recorder);
-                    if target.exceeded(sign.factor() * response.roof, response.drift_angle) {
-                        termination = Some(PushoverTermination::TargetReached);
-                    } else if let Some(wall_break) = wall_break {
+                    if let Some(wall_break) = wall_break {
                         st.rc_wall.history.brittle_members = wall_break.members;
                         st.rc_wall.history.upper = wall_break.upper;
                         termination = Some(if wall_break.event.walls.is_empty() {
@@ -505,6 +560,15 @@ pub fn pushover_with_brittle_check(
                     }
                     confirmed_response = Some(response);
                     break;
+                }
+                Ok(LoadStepOutcome::TargetOver) => {
+                    target_upper = Some(current_lambda);
+                    steel_upper = None;
+                    wall_upper = None;
+                    range_upper = None;
+                    steel_convergence = None;
+                    compression_limit = None;
+                    element_failure = None;
                 }
                 Ok(LoadStepOutcome::NotConverged) => {}
                 Ok(LoadStepOutcome::SteelLimit(reason)) => {
@@ -527,7 +591,7 @@ pub fn pushover_with_brittle_check(
                 }
                 Err(ElementUpdateError::Other(reason)) => element_failure = Some(reason),
             }
-            current_lambda = lambda + (current_lambda - lambda) * 0.5;
+            current_lambda = f64::midpoint(lambda, current_lambda);
         }
         let Some(response) = confirmed_response else {
             if let Some(error) = element_failure.take() {
@@ -582,6 +646,14 @@ pub fn pushover_with_brittle_check(
                 });
                 break;
             }
+            if target_upper.is_some()
+                && (current_lambda <= lambda || target_refinements > MAX_TARGET_REFINEMENTS)
+            {
+                termination = Some(PushoverTermination::TargetResolutionLimit {
+                    load_factor: lambda,
+                });
+                break;
+            }
             termination = Some(PushoverTermination::NonConvergence {
                 load_factor: lambda,
             });
@@ -589,6 +661,19 @@ pub fn pushover_with_brittle_check(
         };
         if termination.is_some() {
             break;
+        }
+        if let Some(threshold) = target.min_stiffness_ratio {
+            if let Some((layer, ratio)) = recorder.minimum_stiffness_ratio(&initial_drifts) {
+                if ratio <= threshold {
+                    termination = Some(PushoverTermination::StiffnessDrop {
+                        layer,
+                        ratio,
+                        threshold,
+                        load_factor: lambda,
+                    });
+                    break;
+                }
+            }
         }
         if target.reached(sign.factor() * response.roof, response.drift_angle) {
             termination = Some(PushoverTermination::TargetReached);
@@ -627,6 +712,11 @@ pub fn pushover_with_brittle_check(
     }
 
     if recorder.is_empty() {
+        if target_upper.is_some() {
+            return Err(PushoverError::NonConvergence(
+                "終了目標の精度未達。目標以下の水平加力点がありません".into(),
+            ));
+        }
         let detail =
             current_failure_detail(model, dofmap, reducer, &behaviors, &mut st, "接線剛性");
         return Err(PushoverError::NonConvergence(format!(
@@ -634,7 +724,6 @@ pub fn pushover_with_brittle_check(
         )));
     }
 
-    let mechanism = determine_mechanism(recorder.hinges(), model, dir);
     let qu = recorder.qu();
     let detail_elems: std::collections::HashSet<sepika_core::ids::ElemId> = recorder
         .hinges()
@@ -642,13 +731,19 @@ pub fn pushover_with_brittle_check(
         .map(|h| h.elem)
         .chain(recorder.shear_yields().iter().map(|s| s.elem))
         .collect();
-    let recorded = recorder.finish();
-    let member_response = recorded
-        .confirmed_history
-        .last()
-        .ok_or_else(|| PushoverError::Analysis("最終確定ステップの部材別応答がありません".into()))?
-        .members
-        .clone();
+    let mut recorded = recorder.finish();
+    recorded.steel_limit_checks.splice(
+        0..0,
+        steel_limits
+            .uniform
+            .into_iter()
+            .map(|check| super::types::SteelLimitRecord { step: 0, check }),
+    );
+    let last = recorded.confirmed_history.last().ok_or_else(|| {
+        PushoverError::Analysis("最終確定ステップの部材別応答がありません".into())
+    })?;
+    let mechanism = mechanism_at_step(&recorded.hinges, model, dir, last);
+    let member_response = last.members.clone();
     let member_history: Vec<MemberHistory> = model
         .elements
         .iter()
@@ -676,7 +771,11 @@ pub fn pushover_with_brittle_check(
         .filter_map(|(e, b)| b.fiber_section_states().map(|s| (e.id, s)))
         .collect();
     let termination = termination.unwrap_or_else(|| {
-        if wall_upper.is_some() {
+        if target_upper.is_some() {
+            PushoverTermination::TargetResolutionLimit {
+                load_factor: lambda,
+            }
+        } else if wall_upper.is_some() {
             unresolved_wall_break(lambda)
         } else {
             PushoverTermination::StepLimit {
@@ -775,7 +874,9 @@ fn apply_initial_load(
     ) {
         Ok(LoadStepOutcome::Confirmed(checks, _)) => Ok(checks),
         Ok(LoadStepOutcome::SteelLimit(reason)) => Err(PushoverError::Analysis(reason)),
-        Ok(LoadStepOutcome::WallOver(_)) => unreachable!("初期載荷に超過区間はない"),
+        Ok(LoadStepOutcome::TargetOver | LoadStepOutcome::WallOver(_)) => {
+            unreachable!("初期載荷に超過区間はない")
+        }
         Ok(LoadStepOutcome::WallOutsideRange(issues)) => {
             Err(PushoverError::Analysis(wall_range_reason(&issues)))
         }
@@ -821,8 +922,23 @@ fn try_load_step(
         phase,
         total_disp,
         st,
+        wall_step.as_ref().is_some_and(|step| step.upper.is_none()),
     ) {
         Ok(Some(increment)) => {
+            if let Some(step) = wall_step.as_ref().filter(|s| s.target.is_enabled()) {
+                let trial: Vec<_> = total_disp
+                    .iter()
+                    .zip(&increment)
+                    .map(|(u, du)| u + du)
+                    .collect();
+                if step
+                    .recorder
+                    .exceeds_target(model, dofmap, &trial, step.target)
+                {
+                    snapshot.restore(behaviors);
+                    return Ok(LoadStepOutcome::TargetOver);
+                }
+            }
             let checks = match steel_checks(model, behaviors, steel_limits) {
                 Ok(checks) => checks,
                 Err(error) => {
@@ -1071,6 +1187,9 @@ fn steel_limit_reason(
     checks: &[SteelLimitCheck],
 ) -> Option<String> {
     checks.iter().find_map(|check| {
+        if matches!(check.kind, SteelLimitKind::BeamPlasticBracing) {
+            return None;
+        }
         let plastic_before_limit = behaviors
             .get(check.member.index())
             .and_then(|behavior| behavior.steel_end_plasticity())
@@ -1083,11 +1202,6 @@ fn steel_limit_reason(
         (capacity_reached || plastic_before_limit).then(|| {
             let label = check.member.0;
             let reason = match check.kind {
-                SteelLimitKind::BeamLateralBuckling => "横座屈曲げ耐力への到達",
-                SteelLimitKind::BeamPlasticBracing if check.ratio.is_some() => {
-                    "塑性回転に必要な補剛間隔を満たさない"
-                }
-                SteelLimitKind::BeamPlasticBracing => "塑性回転に必要な補剛条件が未確認",
                 SteelLimitKind::ColumnStrength => "柱の部材耐力への到達",
                 SteelLimitKind::ColumnPlasticRotation => "柱の塑性回転条件を満たさない",
                 _ => check.kind.label(),
@@ -1116,6 +1230,7 @@ fn newton_converge(
     phase: &str,
     total_disp_base: &[f64],
     st: &mut SolverState,
+    resolve_increment: bool,
 ) -> Result<Option<Vec<f64>>, ElementUpdateError> {
     let mut step_du_free = vec![0.0; total_disp_base.len()];
     apply_du_trial_with_member_loads(model, dofmap, behaviors, &step_du_free, absolute_loads)
@@ -1137,7 +1252,10 @@ fn newton_converge(
         let r_free: Vec<f64> = f_ext.iter().zip(f_int.iter()).map(|(e, i)| e - i).collect();
         reducer.reduce_f_into(&r_free, &mut st.r_red);
         let r_norm = l2_norm(&st.r_red);
-        if STATIC_NEWTON.converged(r_norm, force_scale) {
+        // 荷重を二分したとき、外力全体の許容差だけで変位増分ゼロを確定しない。
+        if (!resolve_increment || iter > 0 || r_norm == 0.0)
+            && STATIC_NEWTON.converged(r_norm, force_scale)
+        {
             return Ok(Some(step_du_free));
         }
         if st.solver.factorize(&k_red).is_err() {

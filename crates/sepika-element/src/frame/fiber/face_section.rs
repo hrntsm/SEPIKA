@@ -113,7 +113,7 @@ mod tests {
         for (step, (eps0, ky, kz, expected)) in [
             (0.00001, 0.1e-6, -0.15e-6, BeforeYield),
             (0.00045, 0.3e-6, -5e-6, BeforeYield),
-            (0.00100, 0.4e-6, -10e-6, TopYield),
+            (0.00100, 0.4e-6, -10e-6, BeforeYield),
             (0.00070, 0.3e-6, -7e-6, BeforeYield),
             (0.00100, 0.4e-6, -10e-6, BeforeYield),
             (0.00095, 0.8e-6, -12e-6, CompressionLimit),

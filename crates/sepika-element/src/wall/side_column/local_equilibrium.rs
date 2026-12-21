@@ -64,21 +64,23 @@ pub fn solve_local_equilibrium(
     options: LocalEquilibriumOptions,
     evaluate: impl FnMut(&[f64]) -> Result<LocalTrialResponse, LocalEquilibriumError>,
 ) -> Result<LocalEquilibriumSolution, LocalEquilibriumError> {
-    solve_with_step_control(initial_rotations_rad, options, false, evaluate)
+    solve_with_step_control(initial_rotations_rad, options, false, false, evaluate)
 }
 
-pub(crate) fn solve_local_equilibrium_damped(
+pub(crate) fn solve_fiber_equilibrium(
     initial_rotations_rad: &[f64],
     options: LocalEquilibriumOptions,
+    damped: bool,
     evaluate: impl FnMut(&[f64]) -> Result<LocalTrialResponse, LocalEquilibriumError>,
 ) -> Result<LocalEquilibriumSolution, LocalEquilibriumError> {
-    solve_with_step_control(initial_rotations_rad, options, true, evaluate)
+    solve_with_step_control(initial_rotations_rad, options, damped, true, evaluate)
 }
 
 fn solve_with_step_control(
     initial_rotations_rad: &[f64],
     options: LocalEquilibriumOptions,
     damped: bool,
+    allow_nonunique: bool,
     mut evaluate: impl FnMut(&[f64]) -> Result<LocalTrialResponse, LocalEquilibriumError>,
 ) -> Result<LocalEquilibriumSolution, LocalEquilibriumError> {
     let n = initial_rotations_rad.len();
@@ -129,9 +131,15 @@ fn solve_with_step_control(
             .iter()
             .map(|x| x.abs())
             .fold(0.0, f64::max);
-        let lu = CheckedDenseLu::factorize(&response.kbb, n)?;
+        let solve = |rhs: &[f64], nrhs| {
+            if allow_nonunique {
+                sepika_math::dense_lu::solve_consistent_min_norm(&response.kbb, n, rhs, nrhs)
+            } else {
+                CheckedDenseLu::factorize(&response.kbb, n)?.solve(rhs, nrhs)
+            }
+        };
         if residual_nmm <= tolerance_nmm {
-            let x = lu.solve(&response.kba, 12)?;
+            let x = solve(&response.kba, 12)?;
             let mut tangent = response.kaa;
             for (i, row) in tangent.iter_mut().enumerate() {
                 for (j, value) in row.iter_mut().enumerate() {
@@ -159,7 +167,7 @@ fn solve_with_step_control(
                 reference_moment_nmm: options.reference_moment_nmm,
             });
         }
-        let delta = lu.solve(&response.residual, 1)?;
+        let delta = solve(&response.residual, 1)?;
         if !damped {
             for (value, increment) in b.iter_mut().zip(delta) {
                 *value -= increment;

@@ -290,6 +290,14 @@ mod tests {
                     .unwrap();
                 po.termination = termination.clone();
                 let point = po.ds_evaluation.as_ref().unwrap();
+                let state = &mut po.confirmed_history.as_mut().unwrap()[point.step as usize];
+                for (_, ends) in &mut state.steel_fibers {
+                    for end in ends {
+                        end.jm = [1.; 2];
+                        end.rotation_rad = [0.002, 0.003];
+                        end.increment_rad = [0.001, 0.0015];
+                    }
+                }
                 po.hinges = if matches!(mechanism, MechanismType::Overall) {
                     app.core
                         .model

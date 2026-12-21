@@ -372,6 +372,17 @@ impl App {
                     .range(1.0..=10000.0),
             );
         });
+        ui.horizontal_wrapped(|ui| {
+            let mut enabled = cfg.push_min_stiffness_ratio.is_some();
+            if ui.checkbox(&mut enabled, "層の増分剛性比で停止").on_hover_text(
+                "いずれかの層で初期剛性に対する増分剛性の比が指定値以下になったら停止します。崩壊機構の成立やQu・Dsは別途確認してください。"
+            ).changed() {
+                cfg.push_min_stiffness_ratio = enabled.then_some(0.005);
+            }
+            if let Some(value) = &mut cfg.push_min_stiffness_ratio {
+                ui.add(egui::DragValue::new(value).speed(0.0001).range(0.000001..=0.999999).max_decimals(6));
+            }
+        });
         if !cfg.push_use_max_disp && !cfg.push_use_drift_angle {
             ui.colored_label(
                 crate::theme::UI_MUTED,

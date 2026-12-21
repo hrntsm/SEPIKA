@@ -1905,6 +1905,11 @@ mod tests {
                 let mut node = model.nodes[source].clone();
                 node.id = NodeId(offset + source as u32);
                 node.coord[1] = y_mm;
+                // 鉛直荷重なしの試験では独立柱の伸びを拘束し、自由端の微小な軸力残差で
+                // 引張軸力の適用境界をまたがずに、最初の水平加力点の採用を検証する。
+                if !gravity && source >= 2 {
+                    node.restraint.set(sepika_core::dof::Dof::Uz, true);
+                }
                 model.stories[node.story.unwrap().index()]
                     .node_ids
                     .push(node.id);
@@ -2352,7 +2357,9 @@ mod tests {
         let mut app = wall_shear_app_with_layers(500.0, false, 1);
         let run = app.displayed_pushover().unwrap();
         assert!(run.steps[0].load_factor > 0.0);
-        assert!(run.rc_wall_shear_break().is_some(), "{:?}", run.termination);
+        let failure = run.rc_wall_shear_break().expect("壁のせん断破壊");
+        assert!(failure.step > 0);
+        assert_eq!(run.shear_design_unavailable_at(failure.step), None);
         app.adopt_holding_evaluation(Ds).unwrap();
         app.set_other_collapse(
             0,
