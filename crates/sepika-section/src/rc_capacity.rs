@@ -1,5 +1,58 @@
 //! RC 矩形断面の簡易終局耐力算定（部材ランク判定・プッシュオーバーせん断降伏判定用）。
 
+/// 圧縮縁が強度時、最遠の引張主筋が降伏時の平面保持断面。距離 [mm] は圧縮縁から。
+pub struct BalancedSection {
+    envelope: sepika_material::newrc::NewRcEnvelope,
+    gradient: f64,
+}
+
+impl BalancedSection {
+    /// コンクリート強度・初期剛性 [N/mm²]、有効せい [mm] と引張降伏ひずみ（正値）。
+    pub fn new(fc_mpa: f64, ec_mpa: f64, depth_mm: f64, yield_strain: f64) -> Option<Self> {
+        if [fc_mpa, ec_mpa, depth_mm, yield_strain]
+            .iter()
+            .any(|&x| !x.is_finite() || x <= 0.)
+        {
+            return None;
+        }
+        let mut envelope = sepika_material::newrc::NewRcEnvelope::new(fc_mpa);
+        envelope.set_initial_tangent(ec_mpa);
+        envelope.has_valid_compression_branch().then_some(Self {
+            gradient: (envelope.eps_c0 + yield_strain) / depth_mm,
+            envelope,
+        })
+    }
+
+    /// コンクリートと置換した鉄筋の寄与 [N/mm²]。圧縮正。
+    pub fn steel_mpa(&self, x_mm: f64, young_mpa: f64, fy_mpa: f64) -> f64 {
+        let strain = self.envelope.eps_c0 - self.gradient * x_mm;
+        (young_mpa * strain).clamp(-fy_mpa, fy_mpa) - self.envelope.compression(strain).0
+    }
+
+    /// 等厚区間の軸力 [N]。縦筋は鉄筋比、ヤング係数・降伏強度 [N/mm²] の順。
+    pub fn strip_n(
+        &self,
+        start_mm: f64,
+        length_mm: f64,
+        width_mm: f64,
+        steel: Option<(f64, f64, f64)>,
+    ) -> f64 {
+        // 単調な圧縮上昇域で各帯の低応力側を使い、釣合軸力を過大にしない。
+        let dx = length_mm / 256.;
+        (1..=256)
+            .map(|i| {
+                let strain = self.envelope.eps_c0 - self.gradient * (start_mm + dx * f64::from(i));
+                let concrete = self.envelope.compression(strain).0;
+                steel.map_or(concrete, |(ratio, e, fy)| {
+                    (1. - ratio) * concrete + ratio * (e * strain).clamp(-fy, fy)
+                })
+            })
+            .sum::<f64>()
+            * width_mm
+            * dx
+    }
+}
+
 /// 同一ステップの RC 終局せん断検定用の内力範囲。
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RcUltimateShearActions {

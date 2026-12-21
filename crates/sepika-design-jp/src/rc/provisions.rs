@@ -68,6 +68,18 @@ pub(crate) fn column_member_provisions(
     mat: &Material,
     ctx: &DesignCtx,
 ) -> Option<ProvisionCheck> {
+    column_provisions_at_length(
+        shape,
+        mat,
+        ctx.clear_length.filter(|&l| l > 1e-9).unwrap_or(ctx.length),
+    )
+}
+
+pub(crate) fn column_provisions_at_length(
+    shape: &SectionShape,
+    mat: &Material,
+    length_mm: f64,
+) -> Option<ProvisionCheck> {
     let (d_min, gross_area) = match *shape {
         SectionShape::RcColumnRect { b, d, .. } => (b.min(d), b * d),
         SectionShape::RcColumnCircle { d, .. } => (d, std::f64::consts::PI * d * d / 4.0),
@@ -80,7 +92,7 @@ pub(crate) fn column_member_provisions(
     Some(column_provisions_info(
         &info,
         d_min,
-        ctx.clear_length.filter(|&l| l > 1e-9).unwrap_or(ctx.length),
+        length_mm,
         mat.concrete_class,
         gross_area,
         pw,

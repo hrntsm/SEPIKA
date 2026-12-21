@@ -53,6 +53,123 @@ pub struct RcColumnDsBondLayerResult {
     pub stress: RcUltimateBondStress,
 }
 
+/// 外周一段の矩形通し筋。四隅は引張面に含め、直交辺の中間筋を内段として照査する。
+/// 一端降伏・他端弾性を確認できない場合は両端降伏を仮定する。
+pub fn automatic_column_bond(
+    section: RcColumnDsBondSection<'_>,
+    one_end_elastic: bool,
+) -> Result<RcColumnDsBondResult, &'static str> {
+    use crate::ultimate::{
+        RcUltimateBondConfinement, RcUltimateBondPlacement, RcUltimateBondTransverseRebar,
+        RcUltimateThroughBarYield,
+    };
+    let r = section.rebar;
+    let ([nx], [ny]) = (r.x.as_slice(), r.y.as_slice()) else {
+        return Err("外周一段の柱主筋が必要です");
+    };
+    let (b, d) = (section.width_mm, section.depth_mm);
+    let bars = r
+        .bar_positions(b, d)
+        .map_err(|_| "柱主筋を配置できません")?;
+    if *nx < 2 || *ny < 2 || bars.len() != 2 * (*nx + *ny - 2) as usize {
+        return Err("外周の通し筋本数を確認できません");
+    }
+    let mat = section
+        .main_rebar_material
+        .ok_or("柱主筋材料が未設定です")?;
+    let fy = rc_standard_deformed_rebar_fy(mat, r.main_dia).ok_or("規格主筋ではありません")?
+        * sepika_core::material_grade::material_strength_factor_main_rebar(mat);
+    let strong = matches!(section.axis, RcUltimateBondAxis::Strong);
+    let cover = r.first_layer_mm();
+    let depth_mm = if strong { d } else { b };
+    let diameter_mm = r.main_dia.designation_or_diameter_mm();
+    let mut governing: Option<RcColumnDsBondLayerResult> = None;
+    let rows = [
+        (
+            [RectEdge::Top, RectEdge::Bottom],
+            *nx,
+            b,
+            r.aw_x_mm2(),
+            strong,
+        ),
+        (
+            [RectEdge::Left, RectEdge::Right],
+            *ny,
+            d,
+            r.aw_y_mm2(),
+            !strong,
+        ),
+    ];
+    for (edges, count, width_mm, area_mm2, outer) in rows {
+        if !outer && count == 2 {
+            continue;
+        }
+        let pitch_mm = (width_mm - 2. * cover) / f64::from(count - 1);
+        // 側面筋も同じ引張面の有効せいとし、内段だけ付着長さを延ばさない。
+        let effective_depth_mm = depth_mm - cover;
+        if section.clear_span_mm.is_finite()
+            && section.clear_span_mm > 0.
+            && section.clear_span_mm <= effective_depth_mm
+        {
+            return Ok(RcColumnDsBondResult {
+                status: RcColumnDsBondStatus::Unsatisfied,
+                reason: Some("付着に使える内法長さが有効せい以下です"),
+                controlling_layer: None,
+            });
+        }
+        let input = RcUltimateBondInput {
+            bar: RcUltimateBondBar::Through {
+                clear_span_mm: section.clear_span_mm,
+                cutoff_unnecessary_distance_mm: None,
+                yielding: if one_end_elastic {
+                    RcUltimateThroughBarYield::OneEndWithOtherElastic
+                } else {
+                    RcUltimateThroughBarYield::BothEnds
+                },
+            },
+            axis: section.axis,
+            bar_designation_mm: diameter_mm,
+            effective_depth_mm,
+            design_yield_stress_mpa: Some(fy),
+            placement: RcUltimateBondPlacement::Other,
+            confinement: Some(RcUltimateBondConfinement {
+                clear_spacing_mm: pitch_mm - diameter_mm,
+                minimum_cover_mm: r.cover,
+                splitting_plane_bar_count: count,
+                transverse_rebar: Some(RcUltimateBondTransverseRebar {
+                    area_mm2,
+                    spacing_mm: r.hoop.pitch,
+                }),
+            }),
+        };
+        let (stress, _) = input.check_column_layer(
+            section.fc_mpa,
+            section.concrete_class,
+            effective_depth_mm,
+            outer,
+        )?;
+        let stress = stress?;
+        // 対称な両辺は同じ応力度と強度になる。
+        if governing.is_none_or(|old| stress.margin() < old.stress.margin()) {
+            governing = Some(RcColumnDsBondLayerResult {
+                edge: edges[0],
+                layer_index: usize::from(!outer),
+                stress,
+            });
+        }
+    }
+    let failed = governing.is_some_and(|v| v.stress.demand_mpa > v.stress.capacity_mpa);
+    Ok(RcColumnDsBondResult {
+        status: if failed {
+            RcColumnDsBondStatus::Unsatisfied
+        } else {
+            RcColumnDsBondStatus::DetailedSatisfied
+        },
+        reason: failed.then_some("付着応力度が付着割裂強度を超えています"),
+        controlling_layer: governing,
+    })
+}
+
 /// 矩形RC柱の一方向で、確認できた全段について付着割裂を照査する。
 /// 部材種別表の引張鉄筋比をFA相当として扱える結果は `DetailedSatisfied`。
 pub fn check_rc_column_ds_bond(
@@ -263,6 +380,120 @@ mod tests {
         }
     }
 
+    fn steel() -> Material {
+        Material {
+            id: MaterialId(1),
+            name: "SD345".into(),
+            category: MaterialCategory::Rebar,
+            young: 205_000.0,
+            poisson: 0.3,
+            density: 0.0,
+            shear: None,
+            fc: None,
+            fy: Some(345.0),
+            concrete_class: ConcreteClass::Normal,
+            strength_factor: None,
+        }
+    }
+
+    #[test]
+    fn 外周一段で側面筋を含め両端降伏と他端弾性を区別する() {
+        let mut r = rebar();
+        r.x = vec![3];
+        r.y = vec![5];
+        r.main_dia = RebarSize::Standard(StandardRebar::D22);
+        r.hoop.dia = RebarSize::Standard(StandardRebar::D13);
+        r.hoop.pitch = 100.;
+        r.cover = 40.;
+        let material = steel();
+        let section = RcColumnDsBondSection {
+            width_mm: 600.,
+            depth_mm: 600.,
+            clear_span_mm: 2100.,
+            rebar: &r,
+            fc_mpa: 21.,
+            concrete_class: ConcreteClass::Normal,
+            axis: RcUltimateBondAxis::Strong,
+            main_rebar_material: Some(&material),
+        };
+        let both = automatic_column_bond(section, false).unwrap();
+        let side = both.controlling_layer.unwrap();
+        assert_eq!(side.edge, RectEdge::Left);
+        assert_eq!(side.layer_index, 1);
+        assert_relative_eq!(side.stress.capacity_mpa, 1.91066, epsilon = 0.00001);
+        assert_eq!(both.status, RcColumnDsBondStatus::Unsatisfied);
+        assert_eq!(
+            automatic_column_bond(section, true).unwrap().status,
+            RcColumnDsBondStatus::DetailedSatisfied
+        );
+        assert_eq!(
+            automatic_column_bond(
+                RcColumnDsBondSection {
+                    clear_span_mm: 532.,
+                    ..section
+                },
+                true
+            )
+            .unwrap()
+            .status,
+            RcColumnDsBondStatus::Unsatisfied
+        );
+    }
+
+    #[test]
+    fn 構造規定と経路最大圧縮力で柱の適用範囲を確認する() {
+        use super::super::{
+            rc_column_ds::check_column_compression, rc_column_shape::ColumnRankShape,
+        };
+        use sepika_core::section_shape::SectionShape;
+        let mut r = rebar();
+        r.x = vec![3];
+        r.y = vec![3];
+        r.main_dia = RebarSize::Standard(StandardRebar::D22);
+        r.hoop.dia = RebarSize::Standard(StandardRebar::D13);
+        r.hoop.pitch = 100.;
+        r.cover = 40.;
+        let mat = Material {
+            category: MaterialCategory::Concrete,
+            fc: Some(21.),
+            young: 23000.,
+            ..steel()
+        };
+        let section = ColumnRankShape {
+            column_side_mm: Ok(3000.),
+            envelope_mm: 3000.,
+            body_depth_mm: 600.,
+            body_width_mm: 600.,
+            circular: false,
+            wings: Default::default(),
+            wing_steel_mpa: Default::default(),
+            method: Default::default(),
+        };
+        let check = |rebar: RcRectColumnRebar, n| {
+            check_column_compression(
+                &SectionShape::RcColumnRect {
+                    b: 600.,
+                    d: 600.,
+                    rebar,
+                },
+                &mat,
+                &steel(),
+                true,
+                &section,
+                3000.,
+                n,
+            )
+        };
+        // 8本中6本が中心から232mm、残りの2本が中立軸上。
+        assert_relative_eq!(
+            check(r.clone(), 2627855.).unwrap(),
+            2627856.,
+            epsilon = 0.01
+        );
+        assert!(check(r.clone(), 2627857.).is_err());
+        r.hoop.pitch = 101.;
+        assert!(check(r, 0.).is_err());
+    }
     fn evaluate(clear_span_mm: f64, omit_bottom_inner: bool) -> RcColumnDsBondResult {
         evaluate_with_yield(
             clear_span_mm,
@@ -277,19 +508,7 @@ mod tests {
         yielding: RcUltimateThroughBarYield,
     ) -> RcColumnDsBondResult {
         let rebar = rebar();
-        let material = Material {
-            id: MaterialId(1),
-            name: "SD345".into(),
-            category: MaterialCategory::Rebar,
-            young: 205_000.0,
-            poisson: 0.3,
-            density: 0.0,
-            shear: None,
-            fc: None,
-            fy: Some(345.0),
-            concrete_class: ConcreteClass::Normal,
-            strength_factor: None,
-        };
+        let material = steel();
         let input = RcUltimateBondInput {
             bar: RcUltimateBondBar::Through {
                 clear_span_mm,

@@ -177,7 +177,8 @@ fn a_tension_section_holds_the_shear_check_without_replacing_axial_force_with_ze
         790.41666666667,
         epsilon = 1e-6
     );
-    assert_eq!(result.confirmed, None);
+    assert_eq!(result.confirmed, Some(MemberRank::FD));
+    assert_eq!(result.tension_reference_rank, result.candidate);
 }
 
 #[test]
@@ -610,7 +611,8 @@ fn 引張履歴のある圧縮断面は余裕不足でも参考とし独立し�
     let mut data = input(&sections);
     data.shear_conditions.tension_in_history = true;
     let check = evaluate_rc_column_direction(&rect(), data).unwrap();
-    assert_eq!(check.confirmed, None);
+    assert_eq!(check.confirmed, Some(MemberRank::FD));
+    assert_eq!(check.tension_reference_rank, Some(MemberRank::FD));
     assert!(!check.shear_reference.unwrap().passes());
     data.brittle_confirmed = true;
     assert_eq!(

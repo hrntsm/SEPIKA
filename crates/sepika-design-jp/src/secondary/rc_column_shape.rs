@@ -23,6 +23,9 @@ pub struct ColumnRankShape {
     pub body_width_mm: f64,
     pub circular: bool,
     pub wings: [ColumnWing; 2],
+    /// 両袖壁の縦筋のヤング係数と割増後強度 [N/mm²]。本体と同じ普通コンクリートに限る。
+    #[serde(default)]
+    pub wing_steel_mpa: [Option<(f64, f64)>; 2],
     pub method: RcColumnRankMethod,
 }
 
@@ -280,6 +283,7 @@ impl<'a> ColumnRankWalls<'a> {
         let mut envelope = bounds;
         let mut near = Ok(bounds);
         let mut wings = [None; 2];
+        let mut wing_steel_mpa = [None; 2];
 
         for wall in self.0.get(&elem.id).into_iter().flatten() {
             let plate = wall.plate;
@@ -331,6 +335,26 @@ impl<'a> ColumnRankWalls<'a> {
                     .and_then(|s| s.shape.as_ref())
                     .and_then(SectionShape::wall_ratios)
                     .unwrap_or_default();
+                wing_steel_mpa[sign] = (|| {
+                    let concrete = model.wall_plate_material(plate)?;
+                    if !concrete.is_standard_concrete()
+                        || concrete.fc != model.element_material(elem)?.fc
+                    {
+                        return None;
+                    }
+                    let sec = model.wall_plate_section(plate)?;
+                    let SectionShape::RcWall { bars, .. } = sec.shape.as_ref()? else {
+                        return None;
+                    };
+                    let steel = model.materials.get(sec.rebar_material?.index())?;
+                    let fy = sepika_core::material_grade::rc_standard_deformed_rebar_fy(
+                        steel,
+                        sepika_core::section_shape::RebarSize::Standard(bars.vertical.dia),
+                    )? * sepika_core::material_grade::material_strength_factor_main_rebar(
+                        steel,
+                    );
+                    Some((steel.young, fy))
+                })();
                 wing.beam_slit = plate.slit.beam_face.contains(&true);
                 wing.thickness_mm = model
                     .wall_plate_thickness(plate)
@@ -356,6 +380,7 @@ impl<'a> ColumnRankWalls<'a> {
             body_width_mm,
             circular,
             wings: wings.map(Option::unwrap_or_default),
+            wing_steel_mpa,
             method: model.stress_cfg.rc_column_rank_method,
         })
     }
@@ -426,6 +451,7 @@ mod tests {
     fn 圧縮側を入れ替えた厳しい方を使い両側を足さない() {
         let mut shape = ColumnRankShape {
             column_side_mm: Ok(1800.),
+            wing_steel_mpa: [None; 2],
             envelope_mm: 2500.,
             body_depth_mm: 600.,
             body_width_mm: 500.,

@@ -16,8 +16,9 @@ use sepika_design_jp::secondary::rc_column_cutoff::{
     rc_column_cutoff_layout, RcColumnCutoffLayout,
 };
 use sepika_design_jp::secondary::rc_column_ds::{
-    evaluate_rc_column_direction, ColumnShearBasis, ColumnShearConditions, PrimaryColumnFace,
-    RcColumnDsInput, RcColumnDsShearActions, RcColumnDsShearInterval, RcColumnDsShearSection,
+    check_column_compression, evaluate_rc_column_direction, ColumnShearBasis,
+    ColumnShearConditions, PrimaryColumnFace, RcColumnDsInput, RcColumnDsShearActions,
+    RcColumnDsShearInterval, RcColumnDsShearSection,
 };
 use sepika_design_jp::secondary::rc_column_ds_bond::{
     check_rc_column_ds_bond, RcColumnDsBondResult, RcColumnDsBondSection, RcColumnDsBondStatus,
@@ -45,8 +46,14 @@ pub fn rc_column_bond_checks(
     sources: [Option<(&PushoverResult, &EvaluationPoint, &ColumnInputs)>; 2],
 ) -> HashMap<ElemId, RcBondAdoption> {
     let mut checks = HashMap::new();
+    if sources.iter().all(Option::is_none) {
+        return checks;
+    }
+    let expanded = sepika_core::wall_expand::with_wall_elements(model);
+    let model = expanded.as_ref();
     let adjacency = NodeAdjacency::primary_frame(model);
 
+    let walls = sepika_design_jp::secondary::rc_column_shape::ColumnRankWalls::new(model);
     let mut passed = std::collections::HashSet::new();
     for (source, purpose) in sources
         .into_iter()
@@ -80,22 +87,14 @@ pub fn rc_column_bond_checks(
                 .into_iter()
                 .enumerate()
             {
-                let Some(input) = confirmation(inputs, elem.id, local) else {
-                    all_passed = false;
-                    continue;
-                };
-                let check = rectangular_detailed_bond(
-                    model,
-                    elem,
-                    &layout,
-                    axis == 0,
-                    height_mm,
-                    Some(input),
-                );
+                let input = confirmation(inputs, elem.id, local);
+                let rank = walls.evaluate(model, elem, &adjacency, axis);
+                let span = column_bond_span(height_mm, rank.as_ref().ok(), &layout);
+                let check = rectangular_detailed_bond(model, elem, &layout, axis == 0, span, input);
                 let failed = check.filter(|c| c.status == RcColumnDsBondStatus::Unsatisfied);
                 if let Some(reason) = failed
                     .and_then(|c| c.reason)
-                    .or_else(|| input.detailed_bond_failure_basis())
+                    .or_else(|| input.and_then(RcColumnConfirmation::detailed_bond_failure_basis))
                 {
                     checks.insert(
                         elem.id,
@@ -189,6 +188,7 @@ pub fn evaluate_columns(
         let mut unavailable = Vec::new();
         let bond = bond_for(member.id);
         let mut detailed_bonds = [None; 2];
+        let uniform = matches!(&layout, Ok(None)) && uniform_rect(model, member);
         let positions = sepika_design_jp::secondary::rc_column_shape::rank_positions(model, member);
         for &(position, label) in positions {
             let local = model.member_at_position(member, position);
@@ -323,8 +323,9 @@ pub fn evaluate_columns(
                 if circular && zero_demand(axis) && !zero_demand(1 - axis) && !brittle_confirmed {
                     continue;
                 }
-                let through_main_bars = matches!(&layout, Ok(None))
-                    && confirmation.is_some_and(|input| input.through_main_bars_confirmed());
+                let through_main_bars = uniform
+                    || (matches!(&layout, Ok(None))
+                        && confirmation.is_some_and(|input| input.through_main_bars_confirmed()));
                 let anchored = confirmation.is_some_and(|input| input.spiral_anchorage_confirmed());
                 let hinges = confirmation.map_or(RcColumnHinges::Unconfirmed, |input| {
                     input.confirmed_hinges()
@@ -454,6 +455,47 @@ pub fn evaluate_columns(
                     .map_err(String::as_str)
                     .and_then(|s| s.ratio());
                 let clear_height_reason = ratio.err().map(str::to_owned);
+                let span_mm = column_bond_span(clear_height_mm, shape_check.as_ref().ok(), &layout);
+                let compression =
+                    if uniform && !compression_confirmed && compression_failure.is_none() {
+                        current
+                            .and_then(|a| a.path_max_axial_n)
+                            .zip(shape_check.as_ref().ok())
+                            .map(|(max_n, rank)| {
+                                let mat = model
+                                    .element_material(elem)
+                                    .ok_or("柱コンクリートが未設定")?;
+                                let main = model
+                                    .element_rebar_material(elem)
+                                    .ok_or("柱主筋材料が未設定")?;
+                                let span = clear_height_mm.ok_or("梁面間の高さが未設定")?;
+                                let nb = check_column_compression(
+                                    shape,
+                                    mat,
+                                    main,
+                                    axis == 0,
+                                    rank,
+                                    span.max(rank.envelope_mm),
+                                    max_n,
+                                )?;
+                                Ok::<_, String>((max_n, nb))
+                            })
+                    } else {
+                        None
+                    };
+                let compression_fd = matches!(compression, Some(Err(_)));
+                let compression_verified =
+                    compression_confirmed || matches!(compression, Some(Ok(_)));
+                match compression {
+                    Some(Ok((max_n,nb))) => checks.details.push(format!(
+                        "{prefix} 圧縮自動判定、経路最大N={:.1} kN、Nb={:.1} kN、柱の構造規定を確認。面内袖壁がある場合は柱主筋の降伏先行も確認",
+                        max_n/1000.,nb/1000.
+                    )),
+                    Some(Err(reason)) => checks.details.push(format!(
+                        "{prefix} 圧縮破壊防止を確認できないため設計用FD（{reason}）。実破壊とは別"
+                    )),
+                    None=>{}
+                }
                 let mut check = RcColumnDsInput {
                     strong_axis: axis == 0,
                     height_ratio: ratio.ok(),
@@ -471,7 +513,7 @@ pub fn evaluate_columns(
                     continuous_main_bars_without_hinges: through_main_bars
                         && hinges == RcColumnHinges::NeitherEnd,
                     detailed_bond_confirmed: false,
-                    compression_confirmed,
+                    compression_confirmed: compression_verified,
                     brittle_confirmed,
                 };
                 if let Some(bond) = *detailed_bonds[axis].get_or_insert_with(|| {
@@ -480,10 +522,24 @@ pub fn evaluate_columns(
                         member,
                         &layout,
                         axis == 0,
-                        clear_height_mm,
+                        span_mm,
                         confirmation,
                     )
                 }) {
+                    let automatic = uniform && !manual_layers(confirmation);
+                    if let (true, Some(r), Some(length)) =
+                        (automatic, shape.rect_column_rebar(), span_mm)
+                    {
+                        let state = if hinges == RcColumnHinges::OneEndWithOtherElastic {
+                            "片端降伏・他端弾性"
+                        } else {
+                            "両端降伏で照査"
+                        };
+                        checks.details.push(format!(
+                            "{prefix} 外周4辺の通し筋を仮定、X辺{}本・Y辺{}本、隅筋を重複しない全{}本、側面中間筋は内段。L={length:.1} mm、{state}",
+                            r.x[0], r.y[0], r.main_count()
+                        ));
+                    }
                     let ok = bond.status == RcColumnDsBondStatus::DetailedSatisfied;
                     detailed_bond_confirmed |= ok;
                     if ok {
@@ -504,10 +560,15 @@ pub fn evaluate_columns(
                             RectEdge::Left => "左側",
                             RectEdge::Right => "右側",
                         };
+                        let label = if automatic && layer.layer_index == 1 {
+                            "側面中間筋（内段扱い）".to_owned()
+                        } else {
+                            format!("第{}段", layer.layer_index + 1)
+                        };
                         checks.details.push(format!(
-                        "{prefix} 詳細付着照査の支配段 {edge}第{}段、τD={:.3} N/mm²、Kfb={:.3} N/mm²",
-                        layer.layer_index + 1, layer.stress.demand_mpa, layer.stress.capacity_mpa,
-                    ));
+                            "{prefix} 詳細付着照査の支配段 {edge}{label}、τD={:.3} N/mm²、Kfb={:.3} N/mm²",
+                            layer.stress.demand_mpa, layer.stress.capacity_mpa,
+                        ));
                     }
                     if bond.status == RcColumnDsBondStatus::Unsatisfied {
                         detailed_bond_confirmed = false;
@@ -569,7 +630,7 @@ pub fn evaluate_columns(
                                 .is_some_and(|axial_n| axial_n < 0.0)
                         }) =>
                     {
-                        "引張軸力を含む載荷経路のせん断破壊防止は別途照査".to_owned()
+                        "引張軸力を含む載荷経路のため設計用FD（参考耐力未算定）".to_owned()
                     }
                     Err(reason) => reason.to_owned(),
                 };
@@ -595,7 +656,8 @@ pub fn evaluate_columns(
                     }
                     if result.shear_reference.is_some() {
                         shear = format!(
-                            "載荷履歴または降伏時軸力に引張があるため設計保留。参考値 {shear}"
+                            "載荷履歴または降伏時軸力に引張があるため設計用FD（実破壊とは別）。参考種別 {}、参考値 {shear}",
+                            result.tension_reference_rank.map_or_else(||"未算定".to_owned(),|rank|format!("{rank:?}"))
                         );
                     }
                 }
@@ -631,16 +693,22 @@ pub fn evaluate_columns(
                         }
                     }
                 }
-                let confirmed = result.confirmed.filter(|&rank| {
-                    (adopted.is_some() || matches!(bond, RcBondAdoption::Failed(_)))
-                        && (rank == MemberRank::FD
-                            && (!simultaneous_actions
-                                || result.candidate == Some(MemberRank::FD)
-                                || check.brittle_confirmed)
-                            || bond == RcBondAdoption::Confirmed
-                                && !simultaneous_actions
-                                && !result.shear.is_ok_and(|shear| !shear.raw.passes()))
-                });
+                let confirmed = if compression_fd {
+                    Some(MemberRank::FD)
+                } else {
+                    result.confirmed.filter(|&rank| {
+                        (adopted.is_some() || matches!(bond, RcBondAdoption::Failed(_)))
+                            && (rank == MemberRank::FD
+                                && (!simultaneous_actions
+                                    || result.shear_reference.is_some()
+                                    || conditions.tension_in_history
+                                    || result.candidate == Some(MemberRank::FD)
+                                    || check.brittle_confirmed)
+                                || bond == RcBondAdoption::Confirmed
+                                    && !simultaneous_actions
+                                    && !result.shear.is_ok_and(|shear| !shear.raw.passes()))
+                    })
+                };
                 if simultaneous_actions {
                     shear.push_str("。二方向の曲げ・せん断やねじりを含む載荷経路は別途照査");
                 }
@@ -667,10 +735,19 @@ pub fn evaluate_columns(
                     let rank_label = |value: Option<MemberRank>| {
                         value.map_or_else(|| "なし".to_owned(), |v| format!("{v:?}"))
                     };
-                    let rank = confirmed.map_or("確定保留".into(), |v| format!("{v:?}"));
+                    let rank = if uniform && confirmed.is_none() && result.confirmed.is_some() {
+                        format!(
+                            "方向別 {}（部材全体の採用条件は別途確認）",
+                            rank_label(result.confirmed)
+                        )
+                    } else {
+                        confirmed.map_or("確定保留".into(), |v| format!("{v:?}"))
+                    };
                     let table = rank_label(result.candidate);
-                    let failure = if check.brittle_confirmed {
-                        "、破壊形式によるFD"
+                    let failure = if !brittle_confirmed && check.brittle_confirmed {
+                        "、付着不適合による設計用FD"
+                    } else if check.brittle_confirmed {
+                        "、破壊形式の照査による設計用FD"
                     } else if confirmed == Some(MemberRank::FD)
                         && result.shear.is_ok_and(|s| !s.raw.passes())
                     {
@@ -686,7 +763,7 @@ pub fn evaluate_columns(
                         .into_iter()
                         .chain([
                             (confirmed.is_none()
-                                && !compression_confirmed
+                                && !compression_verified
                                 && compression_failure.is_none())
                             .then(|| "圧縮破壊は別途照査".to_owned()),
                             (confirmed.is_none()
@@ -767,7 +844,10 @@ pub fn evaluate_columns(
                     checks.details.push(format!(
                         "{prefix} {rank}、σ0/Fc={sigma}、τu/Fc={tau}、τu={stress}、pt={pt}。破壊形式反映前の表候補 {table}{failure}。形状条件 {shape_text}。{formula}。{shear}{hoop_text}{suffix}",
                     ));
-                    if let Some(rank) = confirmed.or(result.candidate) {
+                    if let Some(rank) = confirmed
+                        .or(result.confirmed.filter(|_| uniform))
+                        .or(result.candidate)
+                    {
                         candidates.push(rank);
                     } else {
                         rank_available = false;
@@ -782,6 +862,8 @@ pub fn evaluate_columns(
                     }
                     checks.details.push(format!("{prefix} {shear}{hoop_text}"));
                     if adopted.is_none()
+                        || compression_fd
+                        || check.brittle_confirmed
                         || simultaneous_actions
                         || brittle_confirmed
                         || !result.shear_demand_absent
@@ -847,6 +929,39 @@ fn append_cutoff_details(
     }
 }
 
+fn uniform_rect(model: &Model, member: &ElementData) -> bool {
+    let Some(center) = model.element_section(member).and_then(|s| s.shape.as_ref()) else {
+        return false;
+    };
+    center
+        .rect_column_rebar()
+        .is_some_and(|r| r.x.len() == 1 && r.y.len() == 1)
+        && [MemberPosition::I, MemberPosition::J]
+            .into_iter()
+            .all(|at| {
+                model
+                    .member_section_at(member, at)
+                    .and_then(|s| s.shape.as_ref())
+                    == Some(center)
+            })
+}
+
+fn manual_layers(confirmation: Option<&RcColumnConfirmation>) -> bool {
+    confirmation.is_some_and(|c| c.bond_layer_inputs.iter().flatten().any(|l| l.confirmed))
+}
+
+fn column_bond_span(
+    span: Option<f64>,
+    rank: Option<&sepika_design_jp::secondary::rc_column_shape::ColumnRankShape>,
+    layout: &Result<Option<RcColumnCutoffLayout>, String>,
+) -> Option<f64> {
+    if matches!(layout, Ok(None)) {
+        Some(span?.min(*rank?.column_side_mm.as_ref().ok()?))
+    } else {
+        span
+    }
+}
+
 fn rectangular_detailed_bond(
     model: &Model,
     elem: &ElementData,
@@ -860,7 +975,9 @@ fn rectangular_detailed_bond(
     else {
         return None;
     };
-    let confirmation = confirmation?;
+    let auto = !manual_layers(confirmation) && uniform_rect(model, elem);
+    let empty = RcColumnConfirmation::default();
+    let confirmation = confirmation.unwrap_or(&empty);
     let placement = layout.as_ref().ok()?.as_ref();
     let check = |side: usize| {
         let local = model.member_at_position(elem, MemberPosition::end(side));
@@ -886,6 +1003,19 @@ fn rectangular_detailed_bond(
             main_rebar_material: model.element_rebar_material(&local),
             rebar,
         };
+        if placement.is_none() && auto {
+            return Some(
+                sepika_design_jp::secondary::rc_column_ds_bond::automatic_column_bond(
+                    section,
+                    confirmation.confirmed_hinges() == RcColumnHinges::OneEndWithOtherElastic,
+                )
+                .unwrap_or_else(|reason| RcColumnDsBondResult {
+                    status: RcColumnDsBondStatus::RequiresSeparateCheck,
+                    reason: Some(reason),
+                    controlling_layer: None,
+                }),
+            );
+        }
         let layers = if let Some(placement) = placement {
             let extra = match section.axis {
                 RcUltimateBondAxis::Strong => rebar.x != center.x,

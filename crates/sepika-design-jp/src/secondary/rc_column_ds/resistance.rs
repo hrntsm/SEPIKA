@@ -83,26 +83,9 @@ pub(super) fn column_resistance(
                 lambda,
             );
             if let Some((faces, strength)) = primary {
-                let SectionShape::RcColumnRect { b, d, rebar } = shape else {
-                    return Err("矩形柱の断面を確認できません");
-                };
-                let points = rebar
-                    .bar_positions(*b, *d)
-                    .map_err(|_| "柱主筋の位置を確認できません")?;
-                let distance = points
-                    .iter()
-                    .map(|p| {
-                        if input.strong_axis {
-                            p.y.abs()
-                        } else {
-                            p.x.abs()
-                        }
-                    })
-                    .sum::<f64>();
-                let g1 = 2. * distance / (points.len() as f64 * g.depth_mm);
-                let steel_n = points.len() as f64 * rebar.main_dia.area_mm2() * strength;
+                let (g1, nb) = column_balance(shape, input.strong_axis, fc)?;
+                let steel_n = shape.rect_column_rebar().unwrap().total_main_area() * strength;
                 let concrete_n = resistance.axial_reference_n;
-                let nb = 0.22 * (1. + g1) * concrete_n;
                 let nmax = concrete_n + steel_n;
                 let moment = |n: f64| {
                     let base = 0.5 * steel_n * g1;

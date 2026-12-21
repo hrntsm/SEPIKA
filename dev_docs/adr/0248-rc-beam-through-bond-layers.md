@@ -1,6 +1,6 @@
 # RC梁・柱の大地震時付着は割裂面ごとに主筋と横補強筋を確認する
 
-Status: accepted
+Status: partially superseded by ADR-0281（外周一段の矩形通し筋柱の自動照査）
 
 関連 [#1500](https://github.com/hrntsm/SEPIKA/issues/1500) ・ [#1919](https://github.com/hrntsm/SEPIKA/issues/1919) ・ [設計採用](0247-rc-bond-design-adoption.md)
 

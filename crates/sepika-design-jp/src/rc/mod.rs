@@ -18,7 +18,8 @@ pub mod joint;
 mod provisions;
 pub(crate) use column::{column_slenderness_issue, ColumnSupportSpan};
 pub(crate) use provisions::{
-    beam_minimum_tension_area, beam_provisions, column_member_provisions, ProvisionCheck,
+    beam_minimum_tension_area, beam_provisions, column_member_provisions,
+    column_provisions_at_length, ProvisionCheck,
 };
 pub mod wall;
 /// 鉄筋コンクリート造耐震壁のせん断非線形特性（トリリニア Qc/βu/Qu）。

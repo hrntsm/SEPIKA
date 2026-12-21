@@ -779,17 +779,22 @@ mod tests {
         };
         for purpose in [Ds, HoldingCapacity] {
             app.adopt_holding_evaluation(purpose).unwrap();
-            for axis in [Y, Z] {
+            if purpose == Ds {
                 assert!(matches!(adoption(&app), RcBondAdoption::Pending(_)));
-                app.core
-                    .scoped
-                    .results
-                    .as_mut()
-                    .unwrap()
-                    .holding_evaluations
-                    .last_mut()
-                    .unwrap()
-                    .test_column_bond_layers(column, axis, OneEndWithOtherElastic, 100.0);
+            } else {
+                assert_eq!(adoption(&app), RcBondAdoption::Confirmed);
+            }
+        }
+        for saved in &mut app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations
+        {
+            for axis in [Y, Z] {
+                saved.test_column_bond_layers(column, axis, OneEndWithOtherElastic, 100.0);
             }
         }
         assert_eq!(
@@ -979,8 +984,24 @@ mod tests {
             response.shear_weak = 0.0;
             app.confirm_test_rc_bonds();
             let (candidate, _) = app.compute_unconfirmed_holding_capacity().unwrap();
+            let design = if target == ElemId(0) && !circular {
+                // 数値径の柱は表の候補があっても圧縮破壊防止の自動確認の対象外。
+                assert!(
+                    app.core
+                        .scoped
+                        .ds_column_details
+                        .iter()
+                        .any(|line| line.contains("柱 ID 0")
+                            && line.contains(&format!("破壊形式反映前の表候補 {expected:?}"))),
+                    "{:?}",
+                    app.core.scoped.ds_column_details
+                );
+                FD
+            } else {
+                expected
+            };
             assert!(
-                candidate.member_ranks.contains(&(target, expected)),
+                candidate.member_ranks.contains(&(target, design)),
                 "{:?}",
                 candidate.member_ranks
             );
@@ -1041,7 +1062,15 @@ mod tests {
             "{:?}",
             columns.details
         );
-        assert_eq!(columns.candidates.get(&ElemId(1)), Some(&MemberRank::FA));
+        assert!(columns
+            .details
+            .iter()
+            .any(|line| line.contains("柱 ID 1") && line.contains("破壊形式反映前の表候補 FA")));
+        assert!(columns
+            .details
+            .iter()
+            .any(|line| line.contains("柱 ID 1") && line.contains("規格主筋の強度が不明")));
+        assert_eq!(columns.candidates.get(&ElemId(1)), Some(&MemberRank::FD));
         assert!(columns
             .details
             .iter()
@@ -1143,7 +1172,10 @@ mod tests {
         assert!(error.contains("保有耐力比較用の評価点"), "{error}");
         assert!(
             app.core.scoped.ds_column_details.iter().any(|line| {
-                line.contains("Ds部材種別") && line.contains("柱 ID 0") && line.contains("確定保留")
+                line.contains("Ds部材種別")
+                    && line.contains("柱 ID 0")
+                    && line.contains("設計用FD")
+                    && line.contains("規格主筋の強度が不明")
             }),
             "{:?}",
             app.core.scoped.ds_column_details

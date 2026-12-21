@@ -131,6 +131,7 @@ impl App {
         let qu_point = shared
             .or_else(|| qu.map(|(_, point)| point))
             .or_else(|| latest?.capacity_evaluation.as_ref());
+        let empty = Default::default();
         RcBondAdoptions {
             app: self,
             dir,
@@ -143,7 +144,7 @@ impl App {
                 &self.core.model,
                 [ds, qu].map(|source| {
                     let (saved, point) = source?;
-                    Some((&saved.run, point, saved.column_inputs()?))
+                    Some((&saved.run, point, saved.column_inputs().unwrap_or(&empty)))
                 }),
             ),
         }

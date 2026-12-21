@@ -2422,7 +2422,17 @@ fn test_holding_capacity_rank_auto_rc_rect_from_shape() {
             assert!(tension_ratio_percent <= 0.8);
             assert!(shear_ratio <= 0.10);
         }
-        assert!(result.member_ranks.contains(&(member_id, MemberRank::FA)));
+        assert!(
+            app.core
+                .scoped
+                .ds_column_details
+                .iter()
+                .any(|line| line.contains(&format!("柱 ID {}", member_id.0))
+                    && line.contains("破壊形式反映前の表候補 FA")),
+            "{:?}",
+            app.core.scoped.ds_column_details
+        );
+        assert!(result.member_ranks.contains(&(member_id, MemberRank::FD)));
     }
     assert!(app.compute_holding_capacity().is_err());
     let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut app.core.model.sections[0].shape

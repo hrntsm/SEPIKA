@@ -386,6 +386,9 @@ impl<'a> StepRecorder<'a> {
                     actions.path_min_axial_n = prior
                         .and_then(|prior| prior.path_min_axial_n)
                         .map(|min| min.min(actions.axial_range_n[0]));
+                    actions.path_max_axial_n = prior
+                        .and_then(|prior| prior.path_max_axial_n)
+                        .map(|max| max.max(actions.axial_range_n[1]));
                     actions.path_directions = actions
                         .path_directions
                         .zip(prior.and_then(|prior| prior.path_directions))

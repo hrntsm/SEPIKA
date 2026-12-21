@@ -12,6 +12,9 @@ use super::holding_capacity::MemberRank;
 use super::rc_column_shape::ColumnShearSection;
 use sepika_core::model::RcWingShearMethod;
 
+mod compression;
+pub use compression::check_column_compression;
+use compression::column_balance;
 mod resistance;
 use resistance::column_resistance;
 
@@ -173,6 +176,8 @@ pub struct RcColumnDsResult {
     pub shear: Result<RcColumnDsShearCheck, &'static str>,
     /// 引張軸力の経路等で設計に使わない照合値。
     pub shear_reference: Option<RcColumnDsShearCheck>,
+    /// 引張経路を含むときの表とせん断だけの参考種別。設計用FDや破壊履歴とは独立。
+    pub tension_reference_rank: Option<MemberRank>,
     /// 両評価状態で一方向のせん断需要がなく、評価点で曲げもないことを確認した。
     pub shear_demand_absent: bool,
     pub tau_mpa: Option<f64>,
@@ -301,7 +306,19 @@ pub fn evaluate_rc_column_direction(
     let bond_verified = input.bond_confirmed
         || input.detailed_bond_confirmed
         || (!geometry.circular && input.continuous_main_bars_without_hinges && shear_verified);
+    let tension = !matches!(
+        input.shear_conditions.basis,
+        ColumnShearBasis::CommonActions
+    ) && (input.shear_conditions.tension_in_history || reference.is_some());
+    let tension_reference_rank = reference.filter(|_| tension).and_then(|s| {
+        if s.passes() && s.raw.passes() {
+            candidate
+        } else {
+            Some(MemberRank::FD)
+        }
+    });
     let confirmed = if input.brittle_confirmed
+        || tension
         || shear.is_ok_and(|s| !s.passes() || !s.raw.passes())
     {
         Some(MemberRank::FD)
@@ -317,6 +334,7 @@ pub fn evaluate_rc_column_direction(
         confirmed,
         shear,
         shear_reference: reference,
+        tension_reference_rank,
         shear_demand_absent,
         tau_mpa,
         elastic_reference,
