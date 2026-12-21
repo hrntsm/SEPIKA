@@ -258,13 +258,13 @@ fn check_product_docs(root: &Path) -> anyhow::Result<Report> {
     Ok(report)
 }
 
-fn collect_files(dir: &Path, extension: &str, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
-    let entries = std::fs::read_dir(dir).with_context(|| {
-        format!(
-            "文書検査対象ディレクトリを読み取れません: {}",
-            dir.display()
-        )
-    })?;
+pub(super) fn collect_files(
+    dir: &Path,
+    extension: &str,
+    out: &mut Vec<PathBuf>,
+) -> anyhow::Result<()> {
+    let entries = std::fs::read_dir(dir)
+        .with_context(|| format!("文書ディレクトリを読み取れません: {}", dir.display()))?;
     for entry in entries {
         let path = entry?.path();
         if path.is_dir() {
@@ -276,7 +276,7 @@ fn collect_files(dir: &Path, extension: &str, out: &mut Vec<PathBuf>) -> anyhow:
     Ok(())
 }
 
-fn rel_display(root: &Path, path: &Path) -> String {
+pub(super) fn rel_display(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
         .to_string_lossy()
