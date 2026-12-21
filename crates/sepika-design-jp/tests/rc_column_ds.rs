@@ -1,6 +1,7 @@
 use std::f64::consts::FRAC_PI_4;
 
 use approx::assert_relative_eq;
+use sepika_core::model::RcWingShearMethod;
 use sepika_core::section_shape::{
     CircleColumnHoop, CircleColumnHoopKind, RcCircleColumnRebar, RcRectColumnRebar, RebarSize,
     RectColumnHoop, SectionShape,
@@ -10,6 +11,7 @@ use sepika_design_jp::secondary::rc_column_ds::{
     evaluate_rc_column_direction, RcColumnDsInput, RcColumnDsShearActions, RcColumnDsShearInterval,
     RcColumnDsShearSection,
 };
+use sepika_design_jp::secondary::rc_column_shape::ColumnShearSection;
 
 fn rect() -> SectionShape {
     SectionShape::RcColumnRect {
@@ -50,6 +52,8 @@ fn input(sections: &[RcColumnDsShearSection]) -> RcColumnDsInput<'_> {
     RcColumnDsInput {
         strong_axis: true,
         height_ratio: Some(5.0),
+        shear_section: ColumnShearSection::Body,
+        wing_shear_method: RcWingShearMethod::default(),
         fc_mpa: 24.0,
         hoop_yield_mpa: Some(345.0),
         max_compression_n: Some(200_000.0),
@@ -443,6 +447,12 @@ fn 同じ応力度で内法比と脆性判定を独立に反映する() {
     assert_eq!(
         evaluate_rc_column_direction(&rect(), data)
             .unwrap()
+            .candidate,
+        Some(MemberRank::FC)
+    );
+    assert_eq!(
+        evaluate_rc_column_direction(&rect(), data)
+            .unwrap()
             .confirmed,
         Some(MemberRank::FD)
     );
@@ -506,5 +516,68 @@ fn rectangular_column_checks_the_concrete_strength_range_for_arakawa_mean() {
         input.fc_mpa = fc;
         let result = evaluate_rc_column_direction(&rect(), input).unwrap();
         assert_eq!(result.shear.is_ok(), in_range, "Fc={fc}");
+    }
+}
+
+#[test]
+fn 袖壁の面積と割増は種別表だけに使い参考のfdを採用しない() {
+    let mut data = input(&[]);
+    data.table_shear_n = Some(720_000.);
+    let bare = evaluate_rc_column_direction(&rect(), data).unwrap();
+    assert_eq!(bare.candidate, Some(MemberRank::FD));
+    data.shear_section = ColumnShearSection::WithWings {
+        gross_mm2: 300_000.,
+        elastic_mm2: Some(190_000.),
+    };
+    let actual = evaluate_rc_column_direction(&rect(), data).unwrap();
+    assert_relative_eq!(actual.tau_mpa.unwrap(), 2.4);
+    assert_eq!(actual.candidate, Some(MemberRank::FA));
+    assert_eq!(actual.confirmed, None);
+    let reference = actual.elastic_reference.unwrap();
+    assert_relative_eq!(reference.tau_over_fc, 0.15789473684210525);
+    assert_eq!(reference.candidate, Some(MemberRank::FD));
+    data.wing_shear_method = RcWingShearMethod::Amplified;
+    let amplified = evaluate_rc_column_direction(&rect(), data).unwrap();
+    assert_relative_eq!(amplified.tau_mpa.unwrap(), 2.88);
+    assert_eq!(amplified.candidate, Some(MemberRank::FB));
+    assert_eq!(amplified.elastic_reference, actual.elastic_reference);
+    for result in [actual, amplified] {
+        assert_eq!(result.pt_percent, bare.pt_percent);
+        assert_eq!(result.sigma_over_fc, bare.sigma_over_fc);
+    }
+    data.shear_section = ColumnShearSection::Body;
+    assert_eq!(evaluate_rc_column_direction(&rect(), data).unwrap(), bare);
+    data.shear_section = ColumnShearSection::Unknown;
+    let unknown = evaluate_rc_column_direction(&rect(), data).unwrap();
+    assert_eq!(unknown.tau_over_fc, None);
+    assert_eq!(unknown.candidate, None);
+}
+
+#[test]
+fn 袖壁込みの平均せん断応力度の境界と保証設計は独立() {
+    let sections = [RcColumnDsShearSection {
+        axial_n: 200_000.,
+        gravity_shear_n: 0.,
+        total_shear_n: 60_000.,
+    }];
+    let mut data = input(&sections);
+    let bare = evaluate_rc_column_direction(&rect(), data).unwrap();
+    assert!(bare.shear.is_ok());
+    data.shear_section = ColumnShearSection::WithWings {
+        gross_mm2: 300_000.,
+        elastic_mm2: None,
+    };
+    let with_wing = evaluate_rc_column_direction(&rect(), data).unwrap();
+    assert_eq!(bare.shear, with_wing.shear);
+    assert!(with_wing.elastic_reference.is_none());
+    for (q, rank) in [
+        (900_000., MemberRank::FB),
+        (900_001., MemberRank::FC),
+        (1_080_000., MemberRank::FC),
+        (1_080_001., MemberRank::FD),
+    ] {
+        data.table_shear_n = Some(q);
+        let result = evaluate_rc_column_direction(&rect(), data).unwrap();
+        assert_eq!(result.candidate, Some(rank));
     }
 }

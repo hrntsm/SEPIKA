@@ -33,6 +33,7 @@ pub struct PreparationResult {
     pub width_thickness: Vec<PrepWidthThicknessRow>,
     pub rc_column_shapes: Vec<PrepColumnShapeRow>,
     pub rc_column_rank_method: sepika_core::model::RcColumnRankMethod,
+    pub rc_wing_shear_method: sepika_core::model::RcWingShearMethod,
     /// RC柱・梁と剛性を割り増した部材の解析用断面性能。
     pub member_stiffness: Vec<PrepMemberStiffnessRow>,
     /// 剛性割増しの算定対象となった梁要素の総数。
@@ -496,6 +497,7 @@ pub fn build_preparation_result(
         width_thickness: build_prep_width_thickness(model),
         rc_column_shapes: build_column_shapes(&expanded),
         rc_column_rank_method: model.stress_cfg.rc_column_rank_method,
+        rc_wing_shear_method: model.stress_cfg.rc_wing_shear_method,
         member_stiffness,
         member_stiffness_candidates,
         rc_frame_stiffness: model.stress_cfg.rc_frame_stiffness,

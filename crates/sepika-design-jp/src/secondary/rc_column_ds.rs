@@ -9,6 +9,8 @@ use sepika_section::rc_capacity::{arakawa_mean_span_ratio, rc_qsu_arakawa_mean, 
 
 use super::ds_group::rc_column_type;
 use super::holding_capacity::MemberRank;
+use super::rc_column_shape::ColumnShearSection;
+use sepika_core::model::RcWingShearMethod;
 
 /// 一方向の評価点で確認した断面条件と応答。
 #[derive(Clone, Copy, Debug)]
@@ -16,6 +18,8 @@ pub struct RcColumnDsInput<'a> {
     pub strong_axis: bool,
     /// 部材種別用の方向別 h₀/D。応力の評価面とは独立。
     pub height_ratio: Option<f64>,
+    pub shear_section: ColumnShearSection,
+    pub wing_shear_method: RcWingShearMethod,
     pub fc_mpa: f64,
     /// 設計用のせん断補強筋降伏強度 [N/mm²]。材種・強度未確認の場合は `None`。
     pub hoop_yield_mpa: Option<f64>,
@@ -116,14 +120,25 @@ impl RcColumnSectionShearCheck {
     }
 }
 
+/// 袖壁付き柱の弾性せん断有効断面積で置き換えた参考値。設計採用には使わない。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ElasticShearReference {
+    pub tau_mpa: f64,
+    pub tau_over_fc: f64,
+    pub candidate: Option<MemberRank>,
+}
+
 /// 種別表の候補と破壊形式を反映した確定結果。確認不足は `None`。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RcColumnDsResult {
+    /// 破壊形式によるFDを反映する前の表の判定。
     pub candidate: Option<MemberRank>,
     pub confirmed: Option<MemberRank>,
     pub shear: Result<RcColumnDsShearCheck, &'static str>,
     /// 両評価状態で一方向のせん断需要がなく、評価点で曲げもないことを確認した。
     pub shear_demand_absent: bool,
+    pub tau_mpa: Option<f64>,
+    pub elastic_reference: Option<ElasticShearReference>,
     pub tau_over_fc: Option<f64>,
     pub sigma_over_fc: Option<f64>,
     pub pt_percent: Option<f64>,
@@ -163,11 +178,33 @@ pub fn evaluate_rc_column_direction(
         .filter(|value| nonnegative(*value))
         .map(|value| value / geometry.area_mm2 / input.fc_mpa)
         .filter(|value| nonnegative(*value));
-    let tau_over_fc = input
-        .table_shear_n
-        .filter(|value| geometry.table_tension_area_mm2.is_some() && nonnegative(*value))
-        .map(|value| value / geometry.bj_mm2() / input.fc_mpa)
-        .filter(|value| nonnegative(*value));
+    let stress = |area_mm2: f64, factor: f64| {
+        input
+            .table_shear_n
+            .filter(|q| {
+                geometry.table_tension_area_mm2.is_some() && nonnegative(*q) && positive(area_mm2)
+            })
+            .map(|q| factor * q / area_mm2)
+            .filter(|v| nonnegative(*v) && nonnegative(*v / input.fc_mpa))
+    };
+    let (tau_mpa, elastic_mpa) = match input.shear_section {
+        ColumnShearSection::Body => (stress(geometry.bj_mm2(), 1.), None),
+        ColumnShearSection::WithWings {
+            gross_mm2,
+            elastic_mm2,
+        } if gross_mm2 > geometry.area_mm2 => {
+            let factor = match input.wing_shear_method {
+                RcWingShearMethod::GrossArea => 1.,
+                RcWingShearMethod::Amplified => 1.2,
+            };
+            (
+                stress(gross_mm2, factor),
+                elastic_mm2.and_then(|a| stress(a, 1.)),
+            )
+        }
+        _ => (None, None),
+    };
+    let tau_over_fc = tau_mpa.map(|tau| tau / input.fc_mpa);
     let pt_percent = geometry
         .table_tension_area_mm2
         .map(|value| 100.0 * value / geometry.area_mm2);
@@ -188,28 +225,40 @@ pub fn evaluate_rc_column_direction(
                     && interval.total_shear_n == [0.0; 3]
             })
     });
-    let independently_fd = input.brittle_confirmed
-        || sigma_over_fc.is_some_and(|ratio| ratio > 0.55)
-        || tau_over_fc.is_some_and(|ratio| ratio > 0.15);
-    let candidate = if independently_fd {
-        Some(MemberRank::FD)
-    } else {
-        let table_pt = if input.detailed_bond_confirmed {
-            Some(0.0)
+    let table_rank = |tau: Option<f64>| {
+        if sigma_over_fc.is_some_and(|ratio| ratio > 0.55) || tau.is_some_and(|ratio| ratio > 0.15)
+        {
+            return Some(MemberRank::FD);
+        }
+        let pt = if input.detailed_bond_confirmed {
+            0.
         } else {
-            pt_percent
+            pt_percent?
         };
-        table_pt
-            .zip(tau_over_fc)
-            .zip(sigma_over_fc)
-            .zip(height_ratio)
-            .map(|(((pt, tau), sigma), height)| rc_column_type(height, sigma, pt, tau, false))
+        Some(rc_column_type(
+            height_ratio?,
+            sigma_over_fc?,
+            pt,
+            tau?,
+            false,
+        ))
     };
+    let candidate = table_rank(tau_over_fc);
+    let elastic_reference = elastic_mpa.map(|tau_mpa| {
+        let tau_over_fc = tau_mpa / input.fc_mpa;
+        ElasticShearReference {
+            tau_mpa,
+            tau_over_fc,
+            candidate: table_rank(Some(tau_over_fc)),
+        }
+    });
     let shear_verified = shear.is_ok_and(RcColumnDsShearCheck::passes);
     let bond_verified = input.bond_confirmed
         || input.detailed_bond_confirmed
         || (!geometry.circular && input.continuous_main_bars_without_hinges && shear_verified);
-    let confirmed = if independently_fd
+    let confirmed = if input.brittle_confirmed {
+        Some(MemberRank::FD)
+    } else if candidate == Some(MemberRank::FD)
         || ((shear_verified || shear_demand_absent) && bond_verified && input.compression_confirmed)
     {
         candidate
@@ -221,6 +270,8 @@ pub fn evaluate_rc_column_direction(
         confirmed,
         shear,
         shear_demand_absent,
+        tau_mpa,
+        elastic_reference,
         tau_over_fc,
         sigma_over_fc,
         pt_percent,

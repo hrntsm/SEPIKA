@@ -10,7 +10,7 @@ use sepika_core::{
         rc_wall_opening_unresolved_reason, wall_is_seismic, ElementData, MemberPosition, Model,
         RcColumnRankMethod, SupportMemberId, WallPlate,
     },
-    section_shape::SectionShape,
+    section_shape::{strip_section_properties, SectionShape},
 };
 use std::collections::HashMap;
 
@@ -20,11 +20,82 @@ pub struct ColumnRankShape {
     pub column_side_mm: Result<f64, String>,
     pub envelope_mm: f64,
     pub body_depth_mm: f64,
+    pub body_width_mm: f64,
+    pub circular: bool,
     pub wings_mm: [f64; 2],
+    pub wing_thickness_mm: [f64; 2],
     pub method: RcColumnRankMethod,
 }
 
+/// 部材種別の面内断面。通常柱の bj と袖壁付き柱の全断面積、参考の弾性面積を区別する。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ColumnShearSection {
+    Body,
+    WithWings {
+        gross_mm2: f64,
+        elastic_mm2: Option<f64>,
+    },
+    Unknown,
+}
+
 impl ColumnRankShape {
+    pub fn shear_section(&self) -> ColumnShearSection {
+        if self.wings_mm == [0.; 2] {
+            return ColumnShearSection::Body;
+        }
+        let mut gross_mm2 = self.body_width_mm * self.body_depth_mm;
+        if self.circular {
+            gross_mm2 *= std::f64::consts::FRAC_PI_4;
+        }
+        let mut strips = Vec::with_capacity(3);
+        for (i, length) in self.wings_mm.into_iter().enumerate() {
+            if i == 1 {
+                strips.push([self.body_depth_mm, self.body_width_mm]);
+            }
+            if length == 0. {
+                continue;
+            }
+            let thickness = self.wing_thickness_mm[i];
+            if !length.is_finite() || length < 0. || !thickness.is_finite() || thickness <= 0. {
+                return ColumnShearSection::Unknown;
+            }
+            gross_mm2 += length * thickness;
+            strips.push([length, thickness]);
+        }
+        // 円形の本体は区分一定幅に置換しない。
+        let elastic_mm2 = if self.circular {
+            None
+        } else {
+            strip_section_properties(&strips).map(|s| s.shear_area)
+        };
+        ColumnShearSection::WithWings {
+            gross_mm2,
+            elastic_mm2,
+        }
+    }
+
+    pub fn wing_note(&self) -> Option<String> {
+        if self.wings_mm == [0.; 2] {
+            return None;
+        }
+        let mut note = String::new();
+        if self.wings_mm.iter().any(|&l| l > self.body_depth_mm) {
+            note.push_str("袖壁長が柱せいを超えます。柱としての適用を別途確認（実長で算定）。");
+        }
+        let ratios = self.wing_thickness_mm.map(|t| {
+            if t > 0. {
+                format!("{:.3}", t / self.body_width_mm)
+            } else {
+                "—".into()
+            }
+        });
+        note.push_str(&format!(
+            "壁厚/柱幅（−・＋）{}・{}。袖壁端部の拘束は未確認",
+            ratios[0], ratios[1]
+        ));
+        Some(note)
+    }
+
     pub fn height_mm(&self) -> Result<f64, &str> {
         match self.method {
             RcColumnRankMethod::ColumnSide => self
@@ -124,6 +195,15 @@ impl<'a> ColumnRankWalls<'a> {
         Self(walls)
     }
 
+    /// 梁面を特定できなくても壁がない柱では本体のせん断応力度を確認できる。
+    pub fn unresolved_section(&self, id: ElemId) -> ColumnShearSection {
+        if self.0.contains_key(&id) {
+            ColumnShearSection::Unknown
+        } else {
+            ColumnShearSection::Body
+        }
+    }
+
     /// 局所y（0）・z（1）の順。梁面・開口の高さは同じ全体Z座標に揃える。
     pub fn evaluate(
         &self,
@@ -132,14 +212,21 @@ impl<'a> ColumnRankWalls<'a> {
         adjacency: &NodeAdjacency,
         axis: usize,
     ) -> Result<ColumnRankShape, String> {
-        let body_depth_mm = match model.element_section(elem).and_then(|s| s.shape.as_ref()) {
-            Some(SectionShape::RcColumnRect { b, d, .. }) => {
-                [*d, *b].get(axis).copied().ok_or("柱の方向が不正です")?
-            }
-            Some(SectionShape::RcColumnCircle { d, .. }) => *d,
-            _ => return Err("RC柱断面を確認できません".into()),
-        };
-        if !body_depth_mm.is_finite() || body_depth_mm <= 0. {
+        let (body_depth_mm, body_width_mm, circular) =
+            match model.element_section(elem).and_then(|s| s.shape.as_ref()) {
+                Some(SectionShape::RcColumnRect { b, d, .. }) => match axis {
+                    0 => (*d, *b, false),
+                    1 => (*b, *d, false),
+                    _ => return Err("柱の方向が不正です".into()),
+                },
+                Some(SectionShape::RcColumnCircle { d, .. }) => (*d, *d, true),
+                _ => return Err("RC柱断面を確認できません".into()),
+            };
+        if !body_depth_mm.is_finite()
+            || body_depth_mm <= 0.
+            || !body_width_mm.is_finite()
+            || body_width_mm <= 0.
+        {
             return Err("柱せいが不正です".into());
         }
         let &[i, j] = elem.nodes.as_slice() else {
@@ -181,6 +268,7 @@ impl<'a> ColumnRankWalls<'a> {
         let mut envelope = bounds;
         let mut near = Ok(bounds);
         let mut wings = [None; 2];
+        let mut wing_thickness_mm = [0.; 2];
         for wall in self.0.get(&elem.id).into_iter().flatten() {
             let plate = wall.plate;
             let nodes = plate
@@ -218,6 +306,12 @@ impl<'a> ColumnRankWalls<'a> {
             if wings[sign].replace(wing_mm).is_some() {
                 return Err("同じ側の壁が重複しています".into());
             }
+            if wing_mm > 0. {
+                wing_thickness_mm[sign] = model
+                    .wall_plate_thickness(plate)
+                    .filter(|t| t.is_finite())
+                    .ok_or("袖壁厚を確認できません")?;
+            }
             let restrict = |mut range: [f64; 2], z: [f64; 2]| {
                 if !plate.slit.beam_face[0] {
                     range[0] = range[0].max(origin[2] + z[0]);
@@ -234,6 +328,9 @@ impl<'a> ColumnRankWalls<'a> {
             column_side_mm: near.and_then(height_mm),
             envelope_mm: height_mm(envelope)?,
             body_depth_mm,
+            body_width_mm,
+            circular,
+            wing_thickness_mm,
             wings_mm: wings.map(|v| v.unwrap_or(0.)),
             method: model.stress_cfg.rc_column_rank_method,
         })
@@ -307,9 +404,21 @@ mod tests {
             column_side_mm: Ok(1800.),
             envelope_mm: 2500.,
             body_depth_mm: 600.,
+            body_width_mm: 500.,
+            circular: false,
+            wing_thickness_mm: [150., 180.],
             wings_mm: [300., 200.],
             method: RcColumnRankMethod::default(),
         };
+        let ColumnShearSection::WithWings {
+            gross_mm2,
+            elastic_mm2,
+        } = shape.shear_section()
+        else {
+            panic!()
+        };
+        assert_eq!(gross_mm2, 381000.);
+        assert!((elastic_mm2.unwrap() - 345639.994127).abs() < 1e-5);
         for wings in [[300., 200.], [200., 300.]] {
             shape.wings_mm = wings;
             assert_eq!(shape.depth_mm(), 900.);

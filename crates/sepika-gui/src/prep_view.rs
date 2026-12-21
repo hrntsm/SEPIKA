@@ -187,7 +187,8 @@ fn column_shape_section(ui: &mut egui::Ui, prep: &PreparationResult) {
         prep.rc_column_rank_method.label()
     ));
     ui.label("形状条件は内法比だけの評価です。配筋、応力度比、増分解析によるFD判定を含みません。");
-    let cols = std::array::from_fn::<_, 13, _>(|i| {
+    ui.label(format!("袖壁付き柱の平均せん断応力度は{}。参考Asは実断面の弾性せん断変形から求め、部材種別の採用には使いません。", prep.rc_wing_shear_method.label()));
+    let cols = std::array::from_fn::<_, { COLUMN_SHAPE_HEADERS.len() }, _>(|i| {
         let title = COLUMN_SHAPE_HEADERS[i];
         match i {
             0 => Col::id_named(title),

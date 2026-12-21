@@ -181,6 +181,23 @@ impl RcColumnRankMethod {
     }
 }
 
+/// 袖壁付き柱の部材種別に使う平均せん断応力度。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RcWingShearMethod {
+    #[default]
+    GrossArea,
+    Amplified,
+}
+
+impl RcWingShearMethod {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GrossArea => "Q/ΣA",
+            Self::Amplified => "1.2Q/ΣA（照合用）",
+        }
+    }
+}
+
 /// 長期応力解析の計算条件（令82条の応力解析）。
 ///
 /// 計算条件の指定により、一部の部材（ブレース・柱・制振間柱）について
@@ -193,6 +210,8 @@ impl RcColumnRankMethod {
 pub struct StressAnalysisCfg {
     #[serde(default)]
     pub rc_column_rank_method: RcColumnRankMethod,
+    #[serde(default)]
+    pub rc_wing_shear_method: RcWingShearMethod,
     #[serde(default)]
     pub irregularity: IrregularitySettings,
     #[serde(default)]
@@ -233,6 +252,7 @@ impl Default for StressAnalysisCfg {
     fn default() -> Self {
         StressAnalysisCfg {
             rc_column_rank_method: RcColumnRankMethod::default(),
+            rc_wing_shear_method: RcWingShearMethod::default(),
             irregularity: Default::default(),
             rc_frame_stiffness: Default::default(),
             rc_brittle: Default::default(),

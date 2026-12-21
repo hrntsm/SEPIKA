@@ -22,6 +22,7 @@ use sepika_design_jp::secondary::rc_column_ds::{
 use sepika_design_jp::secondary::rc_column_ds_bond::{
     check_rc_column_ds_bond, RcColumnDsBondResult, RcColumnDsBondSection, RcColumnDsBondStatus,
 };
+use sepika_design_jp::secondary::rc_column_shape::ColumnShearSection;
 use sepika_design_jp::ultimate::{RcBondAdoption, RcUltimateBondAxis};
 use sepika_element::frame::member_load::FrameForceProfile;
 use sepika_solver::nonlinear::pushover::story_response::{
@@ -393,6 +394,10 @@ pub fn evaluate_columns(
                 let mut check = RcColumnDsInput {
                     strong_axis: axis == 0,
                     height_ratio: ratio.ok(),
+                    shear_section: shape_check
+                        .as_ref()
+                        .map_or_else(|_| walls.unresolved_section(elem.id), |s| s.shear_section()),
+                    wing_shear_method: model.stress_cfg.rc_wing_shear_method,
                     fc_mpa,
                     hoop_yield_mpa: hoop_yield_mpa.filter(|_| normal_concrete),
                     max_compression_n: resp.rc_column_table_compression_n,
@@ -547,17 +552,16 @@ pub fn evaluate_columns(
                         && check.continuous_main_bars_without_hinges
                         && result.shear.is_ok_and(|shear| shear.passes())
                         && !simultaneous_actions;
-                    let rank = confirmed.map_or_else(
-                        || {
-                            format!(
-                                "確定保留（表の候補 {}）",
-                                result
-                                    .candidate
-                                    .map_or("なし".to_owned(), |rank| format!("{rank:?}"))
-                            )
-                        },
-                        |rank| format!("{rank:?}"),
-                    );
+                    let rank_label = |value: Option<MemberRank>| {
+                        value.map_or_else(|| "なし".to_owned(), |v| format!("{v:?}"))
+                    };
+                    let rank = confirmed.map_or("確定保留".into(), |v| format!("{v:?}"));
+                    let table = rank_label(result.candidate);
+                    let failure = if check.brittle_confirmed {
+                        "、破壊形式によるFD"
+                    } else {
+                        ""
+                    };
                     let notes = confirmation_notes
                         .into_iter()
                         .chain([
@@ -598,6 +602,31 @@ pub fn evaluate_columns(
                     let tau = result
                         .tau_over_fc
                         .map_or_else(|| "未算定".to_owned(), |value| format!("{value:.5}"));
+                    let stress = result
+                        .tau_mpa
+                        .map_or("未算定".into(), |t| format!("{t:.5} N/mm²"));
+                    let formula = match check.shear_section {
+                        ColumnShearSection::Body => "Q/(bj)".into(),
+                        ColumnShearSection::Unknown => "面積未確認".into(),
+                        ColumnShearSection::WithWings {
+                            gross_mm2,
+                            elastic_mm2,
+                        } => {
+                            let reference = match (elastic_mm2, result.elastic_reference) {
+                                (Some(area),Some(r)) => format!("参考 As={area:.1} mm²、Q/As={:.5} N/mm²、対Fc比={:.5}、参考表候補 {}", r.tau_mpa, r.tau_over_fc, rank_label(r.candidate)),
+                                _ => "参考 Q/Asは未算定".into(),
+                            };
+                            let note = shape_check
+                                .as_ref()
+                                .ok()
+                                .and_then(|s| s.wing_note())
+                                .unwrap_or_default();
+                            format!(
+                                "{}、ΣA={gross_mm2:.1} mm²。{reference}。{note}",
+                                check.wing_shear_method.label()
+                            )
+                        }
+                    };
                     let pt = result
                         .pt_percent
                         .map_or_else(|| "未算定".to_owned(), |value| format!("{value:.3} %"));
@@ -615,7 +644,7 @@ pub fn evaluate_columns(
                         _ => "未算定".into(),
                     };
                     checks.details.push(format!(
-                        "{prefix} {rank}、σ0/Fc={sigma}、τu/Fc={tau}、pt={pt}。形状条件 {shape_text}。{shear}{hoop_text}{suffix}",
+                        "{prefix} {rank}、σ0/Fc={sigma}、τu/Fc={tau}、τu={stress}、pt={pt}。破壊形式反映前の表候補 {table}{failure}。形状条件 {shape_text}。{formula}。{shear}{hoop_text}{suffix}",
                     ));
                     if let Some(rank) = confirmed.or(result.candidate) {
                         candidates.push(rank);

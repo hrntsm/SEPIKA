@@ -868,6 +868,211 @@ fn 柱際の完全スリットは当該端だけを解放し直交方向と反�
 }
 
 #[test]
+fn rc柱の平均せん断応力度と表の候補を同一応力で照合し増分解析のfdを除く() {
+    use sepika_design_jp::secondary::{
+        holding_capacity::MemberRank::{FA, FB, FC},
+        rc_column_ds::{evaluate_rc_column_direction, RcColumnDsInput},
+        rc_column_shape::ColumnRankWalls,
+    };
+    // 計算書 pp.36–38、42–44 の柱Q [kN] と σ₀/Fc [千分率]。各方向 A1～D3、0組は壁端。
+    let actions = [
+        [
+            [
+                (213, 5),
+                (162, 48),
+                (214, 4),
+                (342, 55),
+                (256, 88),
+                (349, 58),
+                (318, 37),
+                (0, 0),
+                (498, 35),
+                (291, 102),
+                (0, 0),
+                (504, 189),
+            ],
+            [
+                (247, 0),
+                (479, 71),
+                (320, 84),
+                (128, 32),
+                (262, 85),
+                (254, 82),
+                (171, 29),
+                (506, 23),
+                (450, 145),
+                (241, 2),
+                (427, 19),
+                (353, 128),
+            ],
+        ],
+        [
+            [
+                (56, 5),
+                (-11, 24),
+                (55, 5),
+                (216, 27),
+                (72, 44),
+                (211, 31),
+                (227, 20),
+                (0, 0),
+                (344, 6),
+                (38, 40),
+                (0, 0),
+                (248, 65),
+            ],
+            [
+                (67, 6),
+                (364, 35),
+                (150, 33),
+                (51, 19),
+                (155, 44),
+                (29, 37),
+                (8, 16),
+                (199, 13),
+                (372, 58),
+                (117, 7),
+                (372, 8),
+                (351, 44),
+            ],
+        ],
+    ];
+    // Q/ΣA、1.2Q/ΣA、区分一定幅の断面一次モーメントを多項式積分したQ/As [N/mm²]。
+    let expected = [
+        ((0, 0, 8), 1.14482759, 1.37379310, 1.58260328),
+        ((0, 0, 11), 1.15862069, 1.39034483, 1.60167078),
+        ((0, 1, 9), 0.50208333, 0.60250000, 0.83371843),
+        ((0, 1, 10), 0.99883041, 1.19859649, 1.32399556),
+        ((0, 1, 11), 0.87160494, 1.04592593, 1.03047365),
+        ((1, 0, 8), 0.79080460, 0.94896552, 1.09320387),
+        ((1, 0, 11), 0.57011494, 0.68413793, 0.78812372),
+        ((1, 1, 10), 0.87017544, 1.04421053, 1.15345749),
+        ((1, 1, 11), 0.86666667, 1.04000000, 1.02463527),
+    ];
+    let mut m = prepared_rc_check_model();
+    for method in [
+        RcColumnRankMethod::ColumnSide,
+        RcColumnRankMethod::OpeningEnvelope,
+    ] {
+        m.stress_cfg.rc_column_rank_method = method;
+        let walls = ColumnRankWalls::new(&m);
+        let adj = sepika_core::adjacency::NodeAdjacency::primary_frame(&m);
+        let mut counts = [0; 3];
+        let mut wings = 0;
+        for (floor, sets) in actions.iter().enumerate() {
+            for (axis, row) in sets.iter().enumerate() {
+                for (k, &(q, sigma)) in row.iter().enumerate() {
+                    if q == 0 {
+                        continue;
+                    }
+                    let i = (k + 13 * floor) as u32;
+                    let e = member_at(&m, i, i + 13);
+                    let g = walls.evaluate(&m, e, &adj, axis).unwrap();
+                    let shape = m.element_section(e).unwrap().shape.as_ref().unwrap();
+                    let evaluate = |wing_shear_method| {
+                        evaluate_rc_column_direction(
+                            shape,
+                            RcColumnDsInput {
+                                strong_axis: axis == 0,
+                                height_ratio: g.ratio().ok(),
+                                shear_section: g.shear_section(),
+                                wing_shear_method,
+                                fc_mpa: 21.,
+                                hoop_yield_mpa: None,
+                                max_compression_n: Some(f64::from(sigma) * 7560.),
+                                table_shear_n: Some(f64::from(q).abs() * 1000.),
+                                shear_actions: None,
+                                bond_confirmed: false,
+                                continuous_main_bars_without_hinges: false,
+                                detailed_bond_confirmed: false,
+                                compression_confirmed: false,
+                                brittle_confirmed: false,
+                            },
+                        )
+                        .unwrap()
+                    };
+                    let base = evaluate(RcWingShearMethod::default());
+                    let amplified = evaluate(RcWingShearMethod::Amplified);
+                    let rank = if let Some(&(_, gross, amp, energy)) =
+                        expected.iter().find(|r| r.0 == (floor, axis, k))
+                    {
+                        wings += 1;
+                        assert!((base.tau_mpa.unwrap() - gross).abs() < 1e-7);
+                        assert!((amplified.tau_mpa.unwrap() - amp).abs() < 1e-7);
+                        let r = base.elastic_reference.unwrap();
+                        assert!((r.tau_mpa - energy).abs() < 1e-7);
+                        assert_eq!(amplified.elastic_reference, Some(r));
+                        assert_eq!(r.candidate, base.candidate);
+                        if method == RcColumnRankMethod::ColumnSide {
+                            FC
+                        } else if axis == 0 {
+                            FB
+                        } else {
+                            FA
+                        }
+                    } else {
+                        assert_eq!(base, amplified);
+                        assert!(base.elastic_reference.is_none());
+                        FA
+                    };
+                    assert_eq!(base.candidate, Some(rank));
+                    assert_eq!(amplified.candidate, Some(rank));
+                    assert_eq!(base.confirmed, None);
+                    counts[match rank {
+                        FA => 0,
+                        FB => 1,
+                        FC => 2,
+                        _ => unreachable!(),
+                    }] += 1;
+                }
+            }
+        }
+        assert_eq!(wings, 9);
+        assert_eq!(
+            counts,
+            if method == RcColumnRankMethod::ColumnSide {
+                [35, 0, 9]
+            } else {
+                [40, 4, 0]
+            }
+        );
+    }
+}
+
+#[test]
+fn 上下梁スリットでも剛接側の柱は袖壁を実長で含める() {
+    use sepika_design_jp::secondary::rc_column_shape::{ColumnRankWalls, ColumnShearSection};
+    let mut m = rc_frame_input(true);
+    prepare_model_for_analysis(&mut m, &AnalysisSettings::default(), None).unwrap();
+    let index = m
+        .wall_plates
+        .iter()
+        .position(|p| p.column_face_nodes(&m) == Some([NodeId(8), NodeId(11)]))
+        .unwrap();
+    m.wall_plates[index].slit.beam_face = [true; 2];
+    m.wall_plates[index].slit.column_face[1] = true;
+    let m = sepika_core::wall_expand::with_wall_elements(&m);
+    let walls = ColumnRankWalls::new(&m);
+    let adj = sepika_core::adjacency::NodeAdjacency::primary_frame(&m);
+    let section = |id| {
+        walls
+            .evaluate(&m, member_at(&m, id, id + 13), &adj, 0)
+            .unwrap()
+            .shear_section()
+    };
+    assert_eq!(section(11), ColumnShearSection::Body);
+    let ColumnShearSection::WithWings {
+        gross_mm2,
+        elastic_mm2,
+    } = section(8)
+    else {
+        panic!()
+    };
+    assert_eq!(gross_mm2, 435000.);
+    assert!((elastic_mm2.unwrap() - 314671.407428).abs() < 1e-5);
+}
+
+#[test]
 fn rc柱の応力度比と脆性判定を与えた表の照合() {
     use sepika_design_jp::secondary::{
         ds_group::rc_column_type, holding_capacity::MemberRank, rc_column_shape::ColumnRankWalls,

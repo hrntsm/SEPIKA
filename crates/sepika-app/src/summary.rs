@@ -1060,7 +1060,7 @@ fn push_story_response_table(
     }
 }
 
-pub const COLUMN_SHAPE_HEADERS: [&str; 13] = [
+pub const COLUMN_SHAPE_HEADERS: [&str; 15] = [
     "柱ID",
     "位置",
     "局所",
@@ -1074,12 +1074,14 @@ pub const COLUMN_SHAPE_HEADERS: [&str; 13] = [
     "h₀/D",
     "形状条件",
     "備考",
+    "袖壁込みΣA (mm²)",
+    "参考As (mm²)",
 ];
 
 /// 準備計算の表とCSVで共用するRC柱の形状条件。長さはmm。
 pub fn column_shape_cells(
     row: &sepika_job::preparation_result::PrepColumnShapeRow,
-) -> [String; 13] {
+) -> [String; 15] {
     let mut cells = std::array::from_fn(|_| String::new());
     cells[0] = row.elem.0.to_string();
     cells[1] = if row.position.is_empty() {
@@ -1117,15 +1119,15 @@ pub fn column_shape_cells(
                 }
                 _ => String::new(),
             };
-            if shape
-                .wings_mm
-                .iter()
-                .any(|length| *length > shape.body_depth_mm)
-            {
+            if let Some(note) = shape.wing_note() {
                 if !cells[12].is_empty() {
                     cells[12].push('。');
                 }
-                cells[12].push_str("袖壁長が柱せいを超えます。柱としての適用を別途確認");
+                cells[12].push_str(&note);
+                if let sepika_design_jp::secondary::rc_column_shape::ColumnShearSection::WithWings {gross_mm2, elastic_mm2} = shape.shear_section() {
+                    cells[13] = mm(gross_mm2);
+                    cells[14] = elastic_mm2.map(mm).unwrap_or_else(||"未算定".into());
+                }
             }
         }
         Err(reason) => {
@@ -1300,8 +1302,8 @@ pub fn build_preparation_csv(app: &App) -> String {
 
     if !p.rc_column_shapes.is_empty() {
         out.push_str(&format!(
-            "\n[RC柱の形状条件（長さmm・増分解析によるFD判定を除く）]\n方式,{}\n{}\n",
-            p.rc_column_rank_method.label(),
+            "\n[RC柱の形状条件（長さmm・増分解析によるFD判定を除く）]\n方式,{}\n袖壁付き柱の平均せん断応力度,{}\n{}\n",
+            p.rc_column_rank_method.label(), p.rc_wing_shear_method.label(),
             COLUMN_SHAPE_HEADERS.join(",")
         ));
         for row in &p.rc_column_shapes {
@@ -2023,6 +2025,9 @@ mod tests {
             shape: Ok(
                 sepika_design_jp::secondary::rc_column_shape::ColumnRankShape {
                     body_depth_mm: 600.,
+                    body_width_mm: 600.,
+                    circular: false,
+                    wing_thickness_mm: [0., 150.],
                     wings_mm: [0., 800.],
                     column_side_mm: Ok(1200.),
                     envelope_mm: 2500.,
@@ -2032,6 +2037,8 @@ mod tests {
         };
         let cells = column_shape_cells(&row);
         assert_eq!(cells[8..12], ["1200.0", "1400.0", "0.857", "FC"]);
+        assert_eq!(cells[13..], ["480000.0", "289066.4"]);
+        assert!(cells[12].contains("0.250") && cells[12].contains("拘束は未確認"));
         assert!(cells[12].contains("-1300.0 mm") && cells[12].contains("適用を別途確認"));
     }
 

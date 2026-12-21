@@ -96,6 +96,20 @@ impl EditCommand for SetRcColumnRankMethod {
     }
 }
 
+pub struct SetRcWingShearMethod(pub sepika_core::model::RcWingShearMethod);
+
+impl EditCommand for SetRcWingShearMethod {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        Box::new(Self(std::mem::replace(
+            &mut model.stress_cfg.rc_wing_shear_method,
+            self.0,
+        )))
+    }
+    fn label(&self) -> &str {
+        "袖壁付き柱の平均せん断応力度の算定方式変更"
+    }
+}
+
 pub struct SetWallShearAreaMethod {
     pub method: sepika_core::model::WallShearAreaMethod,
 }

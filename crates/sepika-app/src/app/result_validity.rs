@@ -1555,6 +1555,10 @@ mod tests {
                     .exclude_wings_from_column_area = true
             },
             |a| {
+                a.core.model.stress_cfg.rc_wing_shear_method =
+                    sepika_core::model::RcWingShearMethod::Amplified
+            },
+            |a| {
                 a.core.model.stress_cfg.rc_column_rank_method =
                     sepika_core::model::RcColumnRankMethod::OpeningEnvelope
             },
