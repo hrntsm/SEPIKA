@@ -132,26 +132,21 @@ fn mesh_h_plates(
     web_thick: f64,
     flange_thick: f64,
     target: f64,
-    [mat, web_mat]: [FiberMat; 2],
+    mat: FiberMat,
 ) {
     let hw = height - 2.0 * flange_thick;
-    mesh_rect(
-        fibers,
-        [0.0, (height - flange_thick) / 2.0],
-        width,
-        flange_thick,
-        target,
-        mat,
-    );
-    mesh_rect(
-        fibers,
-        [0.0, -(height - flange_thick) / 2.0],
-        width,
-        flange_thick,
-        target,
-        mat,
-    );
-    mesh_rect(fibers, [0.0, 0.0], web_thick, hw, target, web_mat);
+    // 図心軸をまたぐセルを重心の1点で代表させると、そのセルの全塑性曲げ寄与が消える。
+    for sign in [1.0, -1.0] {
+        mesh_rect_grid(
+            fibers,
+            [0.0, sign * (height - flange_thick) / 2.0],
+            [width, flange_thick],
+            target,
+            mat,
+            true,
+        );
+    }
+    mesh_rect_grid(fibers, [0.0, 0.0], [web_thick, hw], target, mat, true);
 }
 
 /// 箱形の 4 枚板をメッシュ化して追加する。
@@ -467,7 +462,7 @@ pub fn plastic_fibers_at(
                 web_thick,
                 flange_thick,
                 target,
-                [steel, steel],
+                steel,
             );
             mesh_root_fillets(
                 &mut fibers,
@@ -788,6 +783,39 @@ mod rounded_tests {
     }
 
     #[test]
+    fn h_steel_preserves_both_plastic_moduli_at_element_and_section_resolution() {
+        let ring = AnnulusRes {
+            n_theta: 24,
+            n_r_thin: 2,
+            n_r_solid: 8,
+        };
+        // 板とフィレットの片側断面一次モーメントをそれぞれ2倍した値 [mm³]。
+        for (height, width, web_thick, root_r, strong, weak) in [
+            (300.0, 150.0, 6.5, 13.0, 542_110.234_384, 105_121.359_508),
+            (250.0, 125.0, 6.0, 8.0, 358_135.644_912, 72_663.485_439),
+        ] {
+            let shape = SectionShape::SteelH {
+                height,
+                width,
+                web_thick,
+                flange_thick: 9.0,
+                root_r: Some(root_r),
+            };
+            let strength = StrengthParams::default();
+            for fibers in [
+                plastic_fibers_at(&shape, &strength, height / 16.0, ring).unwrap(),
+                plastic_fibers(&shape, &strength).unwrap(),
+                plastic_fibers_at(&shape, &strength, width / 5.0, ring).unwrap(),
+            ] {
+                let zy: f64 = fibers.iter().map(|f| f.area * f.y.abs()).sum();
+                let zz: f64 = fibers.iter().map(|f| f.area * f.z.abs()).sum();
+                assert!((zy - weak).abs() < 1e-5, "{shape:?}: {zy}");
+                assert!((zz - strong).abs() < 1e-5, "{shape:?}: {zz}");
+            }
+        }
+    }
+
+    #[test]
     fn exact_material_area_and_refined_geometry_and_capacity() {
         let mut shapes = vec![];
         for r in [0.0, 13.0, 95.5] {
@@ -824,7 +852,7 @@ mod rounded_tests {
                 })
                 .collect();
             let norm_n = steel.area * 235.0;
-            for divisions in [4, 40, 2560] {
+            for divisions in [4, 16, 40, 2560] {
                 let fibers =
                     plastic_fibers_at(&shape, &strengths, dim / divisions as f64, ring).unwrap();
                 let mut max_i_error = 0.0_f64;
@@ -963,18 +991,27 @@ mod rounded_tests {
                     [values[3], values[4], values[5]]
                 })
                 .collect();
-            let target = dim / 2560.0;
-            let fibers =
-                plastic_fibers_at(&shape, &StrengthParams::default(), target, ring).unwrap();
-            let mut worst = 0.0_f64;
-            for (&(theta, _), expected) in loads.iter().zip(&reference) {
-                let m =
-                    plastic_moment_at_n(&fibers, theta.sin(), -theta.cos(), expected[0]).unwrap();
-                let projection = theta.sin() * m[0] - theta.cos() * m[1];
-                let exact = theta.sin() * expected[1] - theta.cos() * expected[2];
-                worst = worst.max((projection / exact - 1.0).abs());
+            let strength = StrengthParams::default();
+            for (divisions, fibers) in [
+                (40, plastic_fibers(&shape, &strength).unwrap()),
+                (
+                    2560,
+                    plastic_fibers_at(&shape, &strength, dim / 2560.0, ring).unwrap(),
+                ),
+            ] {
+                let mut worst = 0.0_f64;
+                for (&(theta, _), expected) in loads.iter().zip(&reference) {
+                    let m = plastic_moment_at_n(&fibers, theta.sin(), -theta.cos(), expected[0])
+                        .unwrap();
+                    let projection = theta.sin() * m[0] - theta.cos() * m[1];
+                    let exact = theta.sin() * expected[1] - theta.cos() * expected[2];
+                    worst = worst.max((projection / exact - 1.0).abs());
+                }
+                assert!(
+                    worst <= 0.001,
+                    "公開曲げ耐力: {shape:?} 1/{divisions}: {worst}"
+                );
             }
-            assert!(worst <= 0.001, "公開曲げ耐力: {shape:?}: {worst}");
         }
     }
 }
