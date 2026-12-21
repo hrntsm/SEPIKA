@@ -13,7 +13,7 @@ use crate::section_shape::face_geometry::SectionGeometry;
 mod rc_column;
 pub use rc_column::{
     aligned_girder, rc_column_check_faces, rc_column_girder_face_ranges_mm, rc_column_girder_faces,
-    RcColumnGirderFace, RcColumnGirderFaces,
+    rc_column_plane_faces, RcColumnGirderFace, RcColumnGirderFaces,
 };
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

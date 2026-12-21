@@ -82,6 +82,20 @@ impl EditCommand for SetRcFrameStiffness {
     }
 }
 
+pub struct SetRcColumnRankMethod(pub sepika_core::model::RcColumnRankMethod);
+
+impl EditCommand for SetRcColumnRankMethod {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        Box::new(Self(std::mem::replace(
+            &mut model.stress_cfg.rc_column_rank_method,
+            self.0,
+        )))
+    }
+    fn label(&self) -> &str {
+        "RC柱の部材種別の形状条件変更"
+    }
+}
+
 pub struct SetWallShearAreaMethod {
     pub method: sepika_core::model::WallShearAreaMethod,
 }

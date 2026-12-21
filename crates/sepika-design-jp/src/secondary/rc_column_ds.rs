@@ -14,7 +14,8 @@ use super::holding_capacity::MemberRank;
 #[derive(Clone, Copy, Debug)]
 pub struct RcColumnDsInput<'a> {
     pub strong_axis: bool,
-    pub clear_height_mm: Option<f64>,
+    /// 部材種別用の方向別 h₀/D。応力の評価面とは独立。
+    pub height_ratio: Option<f64>,
     pub fc_mpa: f64,
     /// 設計用のせん断補強筋降伏強度 [N/mm²]。材種・強度未確認の場合は `None`。
     pub hoop_yield_mpa: Option<f64>,
@@ -133,7 +134,6 @@ struct Geometry {
     depth_mm: f64,
     effective_depth_mm: f64,
     area_mm2: f64,
-    table_depth_mm: f64,
     table_tension_area_mm2: Option<f64>,
     shear_tension_area_mm2: f64,
     hoop_ratio: f64,
@@ -157,11 +157,7 @@ pub fn evaluate_rc_column_direction(
     if !positive(input.fc_mpa) {
         return Err("コンクリートの設計基準強度を確認できません");
     }
-    let height_ratio = input
-        .clear_height_mm
-        .filter(|height| positive(*height))
-        .map(|height| height / geometry.table_depth_mm)
-        .filter(|ratio| positive(*ratio));
+    let height_ratio = input.height_ratio.filter(|ratio| positive(*ratio));
     let sigma_over_fc = input
         .max_compression_n
         .filter(|value| nonnegative(*value))
@@ -249,7 +245,6 @@ fn geometry(shape: &SectionShape, strong_axis: bool) -> Result<Geometry, &'stati
                 depth_mm: depth,
                 effective_depth_mm: steel.effective_depth_mm,
                 area_mm2: b * d,
-                table_depth_mm: depth,
                 table_tension_area_mm2: single_layer.then_some(steel.area_mm2),
                 shear_tension_area_mm2: steel.area_mm2,
                 hoop_ratio: hoop_area / (width * rebar.hoop.pitch),
@@ -269,7 +264,6 @@ fn geometry(shape: &SectionShape, strong_axis: bool) -> Result<Geometry, &'stati
                 depth_mm: side,
                 effective_depth_mm: rebar.equivalent_effective_depth_mm(*d),
                 area_mm2: FRAC_PI_4 * d * d,
-                table_depth_mm: *d,
                 table_tension_area_mm2: count
                     .is_multiple_of(4)
                     .then(|| f64::from(count / 4 + 1) * rebar.main_dia.area_mm2()),

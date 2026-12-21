@@ -436,6 +436,23 @@ impl App {
                     ui.colored_label(crate::theme::UI_MUTED, "略算では部材の負担応力が小さくなる場合があります。");
                 }
                 ui.add_space(6.0);
+                use sepika_app::model::RcColumnRankMethod;
+                let current = self.session.state().model.stress_cfg.rc_column_rank_method;
+                let mut method=current;
+                ui.label("RC柱の部材種別に用いる内法高さ・せい");
+                egui::ComboBox::from_id_salt("rc_column_rank_method").selected_text(method.label()).show_ui(ui, |ui| {
+                    for value in [RcColumnRankMethod::ColumnSide,RcColumnRankMethod::OpeningEnvelope] {
+                        ui.selectable_value(&mut method,value,value.label());
+                    }
+                });
+                if method!=current {
+                    self.apply_model_edit(Box::new(sepika_app::edit::SetRcColumnRankMethod(method)));
+                }
+                match method {
+                    RcColumnRankMethod::ColumnSide=>ui.label("柱に近い開口を使い、左右の袖壁を別々に圧縮側として厳しい側を採用します。"),
+                    RcColumnRankMethod::OpeningEnvelope=>ui.colored_label(crate::theme::WARN_TEXT,"照合用。包絡開口と柱本体のせいでは短柱の影響を過小評価する場合があります。"),
+                };
+                ui.add_space(6.0);
                 let current = self.session.state().model.stress_cfg.wall_shear_area_method;
                 let mut method = current;
                 ui.label("耐震壁の面内有効せん断断面積");

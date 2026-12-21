@@ -44,7 +44,7 @@ pub fn rc_column_check_faces(
     adjacency: &NodeAdjacency,
 ) -> Option<RcColumnGirderFaces> {
     let mut distances = [f64::INFINITY; 2];
-    let mut faces = girder_faces(model, elem, adjacency, Some(&mut distances))?;
+    let mut faces = girder_faces(model, elem, adjacency, Some(&mut distances), None)?;
     for (side, end) in faces.ends.iter().enumerate() {
         if let Some(Ok(face)) = end {
             let x = if side == 0 {
@@ -97,7 +97,7 @@ pub fn rc_column_girder_faces(
     elem: &ElementData,
     adjacency: &NodeAdjacency,
 ) -> Option<RcColumnGirderFaces> {
-    girder_faces(model, elem, adjacency, None)
+    girder_faces(model, elem, adjacency, None, None)
 }
 
 /// 柱の実材軸 i 端から測った両端の大梁面の位置範囲 [mm]。各端とも昇順。
@@ -118,11 +118,28 @@ pub fn rc_column_girder_face_ranges_mm(
     ])
 }
 
+/// 部材種別用。対象構面の大梁だけから内側の面を求める。局所yが0、zが1。
+pub fn rc_column_plane_faces(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+    plane: usize,
+) -> Option<RcColumnGirderFaces> {
+    girder_faces(
+        model,
+        elem,
+        adjacency,
+        Some(&mut [f64::INFINITY; 2]),
+        Some(plane),
+    )
+}
+
 fn girder_faces(
     model: &Model,
     elem: &ElementData,
     adjacency: &NodeAdjacency,
     mut minimum_mm: Option<&mut [f64; 2]>,
+    plane: Option<usize>,
 ) -> Option<RcColumnGirderFaces> {
     let sec = model.element_section(elem)?;
     let mat = model.element_material(elem)?;
@@ -234,6 +251,22 @@ fn girder_faces(
                     other.local_axis.ref_vector,
                 )?;
                 let reference = fallback_reference.unwrap_or(other.local_axis.ref_vector);
+                if let Some(plane) = plane {
+                    let target = [axes[1], axes[2]]
+                        .get(plane)
+                        .copied()
+                        .ok_or("柱の検討方向が不正です")?;
+                    let alignment = dot(beam_axes[0], target).abs();
+                    if alignment <= 1e-8 {
+                        return Ok(None);
+                    }
+                    if alignment < 1. - 1e-8 {
+                        return Err(format!(
+                            "斜めの大梁 ID {} の拘束方向が未確定です",
+                            other.id.0
+                        ));
+                    }
+                }
                 let normal = girder_normal(&beam.section_shape, beam_axes, inward, other.id)?;
                 let beam_side = usize::from(other.nodes.first() != Some(&nodes[side]));
                 let beam_axis = cardinal_axis(beam_axes[0]).filter(|&axis| {
@@ -295,10 +328,11 @@ fn girder_faces(
                         }),
                     },
                 )?;
-                Ok(face)
+                Ok(Some(face))
             };
             match resolve() {
-                Ok(face) => {
+                Ok(None) => continue,
+                Ok(Some(face)) => {
                     if let Some(distances) = minimum_mm.as_deref_mut() {
                         if let Some(old) = face_at_joint {
                             if (old.distance_mm - face.distance_mm).abs()

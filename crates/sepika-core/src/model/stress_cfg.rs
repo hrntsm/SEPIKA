@@ -164,6 +164,23 @@ pub struct RcBrittleSelection {
     pub coverage: String,
 }
 
+/// RC柱の部材種別に用いる開口と断面せいの組合せ。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RcColumnRankMethod {
+    #[default]
+    ColumnSide,
+    OpeningEnvelope,
+}
+
+impl RcColumnRankMethod {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ColumnSide => "柱際開口・圧縮側袖壁込み",
+            Self::OpeningEnvelope => "包絡開口・柱本体のみ",
+        }
+    }
+}
+
 /// 長期応力解析の計算条件（令82条の応力解析）。
 ///
 /// 計算条件の指定により、一部の部材（ブレース・柱・制振間柱）について
@@ -174,6 +191,8 @@ pub struct RcBrittleSelection {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StressAnalysisCfg {
+    #[serde(default)]
+    pub rc_column_rank_method: RcColumnRankMethod,
     #[serde(default)]
     pub irregularity: IrregularitySettings,
     #[serde(default)]
@@ -213,6 +232,7 @@ fn default_rigid_zone_consider_walls() -> bool {
 impl Default for StressAnalysisCfg {
     fn default() -> Self {
         StressAnalysisCfg {
+            rc_column_rank_method: RcColumnRankMethod::default(),
             irregularity: Default::default(),
             rc_frame_stiffness: Default::default(),
             rc_brittle: Default::default(),

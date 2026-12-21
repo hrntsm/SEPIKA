@@ -12,7 +12,7 @@ include!("rc_data.rs");
 fn prepared_rc_check_model() -> Model {
     prepared_rc_frame(true)
 }
-fn prepared_rc_frame(comparison_stiffness: bool) -> Model {
+fn rc_frame_input(comparison_stiffness: bool) -> Model {
     let mut m = super::cmq::seismic_example(false);
     m.stress_cfg.full_span_girder_loads = true;
     if comparison_stiffness {
@@ -24,6 +24,10 @@ fn prepared_rc_frame(comparison_stiffness: bool) -> Model {
         };
         m.stress_cfg.wall_shear_area_method = WallShearAreaMethod::RectangularPlate;
     }
+    m
+}
+fn prepared_rc_frame(comparison_stiffness: bool) -> Model {
+    let mut m = rc_frame_input(comparison_stiffness);
     let settings = AnalysisSettings::default();
     let report = prepare_model_for_analysis(&mut m, &settings, None).unwrap();
     build_preparation_result(
@@ -733,15 +737,150 @@ pub(super) fn check_frame(mut input: Model) {
     assert!(column_e[1].iter().all(|d| *d < 0.7));
     assert!(ratios[..3].iter().all(|d| *d < 0.04));
     assert!(ratios[3..].iter().all(|d| *d < 0.015));
-    check_rank(&m);
 }
 
-fn check_rank(m: &Model) {
-    use sepika_design_jp::secondary::{ds_group::rc_column_type, holding_capacity::MemberRank};
-    // 1通り D 軸と3通り D 軸の1階。内法高さ、応力度比と脆性判定は部材種別表による。
-    for (i, h0_mm, axial, shear, brittle, reference) in [
-        (9, 2550., 0.102, 0.049, false, MemberRank::FA),
-        (11, 1200., 0.189, 0.066, true, MemberRank::FD),
+#[test]
+fn rc柱の形状条件は増分解析の破壊形式を与えず準備計算で照合する() {
+    use sepika_design_jp::secondary::holding_capacity::MemberRank::{FA, FB, FC};
+    // 部材種別図 pp.42–44 の内法比、入力図の梁面・開口位置から読んだ内法 [mm]。
+    // 各階 A1～D3、X・Yの順。耐震壁端のXには柱単独の表示がない。
+    let expected = [
+        [(2550, 4.250), (2300, 3.833)],
+        [(3350, 5.583), (2300, 3.833)],
+        [(2550, 4.250), (2300, 3.833)],
+        [(2550, 4.250), (3250, 5.417)],
+        [(3350, 5.583), (3250, 5.417)],
+        [(2550, 4.250), (3250, 5.417)],
+        [(2550, 4.250), (3250, 5.417)],
+        [(0, 0.), (2000, 3.333)],
+        [(1200, 2.), (2000, 3.333)],
+        [(2550, 4.250), (2500, 4.167)],
+        [(0, 0.), (2400, 4.)],
+        [(1200, 2.), (2400, 4.)],
+        [(2400, 4.), (2300, 3.833)],
+        [(3200, 5.333), (2300, 3.833)],
+        [(2400, 4.), (2300, 3.833)],
+        [(2400, 4.), (3100, 5.167)],
+        [(3200, 5.333), (3100, 5.167)],
+        [(2400, 4.), (3100, 5.167)],
+        [(2400, 4.), (3100, 5.167)],
+        [(0, 0.), (2000, 3.333)],
+        [(1200, 2.), (2000, 3.333)],
+        [(2400, 4.), (2300, 3.833)],
+        [(0, 0.), (1900, 3.167)],
+        [(1200, 2.), (2400, 4.)],
+    ];
+    let base = rc_frame_input(true);
+    for method in [
+        RcColumnRankMethod::OpeningEnvelope,
+        RcColumnRankMethod::ColumnSide,
+    ] {
+        let mut m = base.clone();
+        m.stress_cfg.rc_column_rank_method = method;
+        let settings = AnalysisSettings::default();
+        let report = prepare_model_for_analysis(&mut m, &settings, None).unwrap();
+        let prep = build_preparation_result(
+            &m,
+            &settings,
+            &report.panels,
+            Ok(sepika_solver::statics::analysis::approximate_period_s(&m)),
+            (0, 0),
+        )
+        .unwrap();
+        assert_eq!(prep.rc_column_rank_method, method);
+        let mut count = 0;
+        for (index, pair) in expected.iter().enumerate() {
+            let k = index % 12;
+            let i = (index + index / 12) as u32;
+            let id = member_at(&m, i, i + 13).id;
+            for (axis, &(height, ratio)) in pair.iter().enumerate() {
+                let mut rows = prep
+                    .rc_column_shapes
+                    .iter()
+                    .filter(|r| r.elem == id && r.axis == axis)
+                    .peekable();
+                assert!(rows.peek().is_some());
+                for row in rows {
+                    if height == 0 {
+                        assert!(
+                            row.shape.as_ref().unwrap_err().contains("耐震壁"),
+                            "{row:?}"
+                        );
+                        continue;
+                    }
+                    let s = row.shape.as_ref().unwrap();
+                    assert_eq!(s.envelope_mm, f64::from(height), "{row:?}");
+                    if method == RcColumnRankMethod::OpeningEnvelope {
+                        assert_eq!(s.height_mm(), Ok(f64::from(height)));
+                        assert_eq!((s.ratio().unwrap() * 1000.).round() / 1000., ratio);
+                        let rank = if axis == 0 && matches!(k, 8 | 11) {
+                            FB
+                        } else {
+                            FA
+                        };
+                        assert_eq!(s.shape_rank(), Some(rank));
+                    } else {
+                        let (near_mm, depth_mm, rank) = match (index, axis) {
+                            (8 | 11 | 20 | 23, 0) => (1200, 1100, FC),
+                            (9, 1) => (1200, 1400, FC),
+                            (10, 1) => (1500, 1050, FC),
+                            (22, 1) => (1000, 1050, FC),
+                            (11 | 23, 1) => (1200, 900, FC),
+                            _ => (height, 600, FA),
+                        };
+                        assert_eq!(s.height_mm(), Ok(f64::from(near_mm)), "{row:?}");
+                        assert_eq!(s.depth_mm(), f64::from(depth_mm), "{row:?}");
+                        assert_eq!(s.shape_rank(), Some(rank), "{row:?}");
+                    }
+                }
+                count += usize::from(height != 0);
+            }
+        }
+        assert_eq!(count, 44);
+    }
+}
+
+#[test]
+fn 柱際の完全スリットは当該端だけを解放し直交方向と反対柱を変えない() {
+    use sepika_design_jp::secondary::rc_column_shape::ColumnRankWalls;
+    let mut m = rc_frame_input(true);
+    prepare_model_for_analysis(&mut m, &AnalysisSettings::default(), None).unwrap();
+    let plate = m
+        .wall_plates
+        .iter()
+        .position(|p| p.column_face_nodes(&m) == Some([NodeId(8), NodeId(11)]))
+        .unwrap();
+    m.wall_plates[plate].slit.column_face[1] = true;
+    let m = sepika_core::wall_expand::with_wall_elements(&m);
+    let walls = ColumnRankWalls::new(&m);
+    let adj = sepika_core::adjacency::NodeAdjacency::primary_frame(&m);
+    for (id, axis, h, d) in [
+        (11, 0, 3350., 600.),
+        (11, 1, 1200., 900.),
+        (8, 0, 1200., 1100.),
+    ] {
+        let shape = walls
+            .evaluate(&m, member_at(&m, id, id + 13), &adj, axis)
+            .unwrap();
+        assert_eq!(shape.height_mm(), Ok(h));
+        assert_eq!(shape.depth_mm(), d);
+    }
+}
+
+#[test]
+fn rc柱の応力度比と脆性判定を与えた表の照合() {
+    use sepika_design_jp::secondary::{
+        ds_group::rc_column_type, holding_capacity::MemberRank, rc_column_shape::ColumnRankWalls,
+    };
+    let mut model = prepared_rc_check_model();
+    model.stress_cfg.rc_column_rank_method = RcColumnRankMethod::OpeningEnvelope;
+    let m = &model;
+    let walls = ColumnRankWalls::new(m);
+    let adj = sepika_core::adjacency::NodeAdjacency::primary_frame(m);
+    // 1階 D1・D3 のX方向。応力度比と脆性判定だけを部材種別表から与える。
+    for (i, axial, shear, brittle, reference) in [
+        (9, 0.102, 0.049, false, MemberRank::FA),
+        (11, 0.189, 0.066, true, MemberRank::FD),
     ] {
         let e = member_at(m, i, i + 13);
         for position in POSITIONS {
@@ -751,10 +890,9 @@ fn check_rank(m: &Model) {
             };
             let pt = 100. * rebar.x[0] as f64 * rebar.main_dia.area_mm2() / (b * d);
             assert!((pt - 0.322).abs() < 0.001);
-            assert_eq!(
-                rc_column_type(h0_mm / d, axial, pt, shear, brittle),
-                reference
-            );
+            let local = m.member_at_position(e, position);
+            let ratio = walls.evaluate(m, &local, &adj, 0).unwrap().ratio().unwrap();
+            assert_eq!(rc_column_type(ratio, axial, pt, shear, brittle), reference);
         }
     }
 }

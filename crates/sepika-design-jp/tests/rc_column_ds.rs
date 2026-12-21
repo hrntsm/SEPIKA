@@ -49,7 +49,7 @@ fn circle(kind: CircleColumnHoopKind) -> SectionShape {
 fn input(sections: &[RcColumnDsShearSection]) -> RcColumnDsInput<'_> {
     RcColumnDsInput {
         strong_axis: true,
-        clear_height_mm: Some(3_000.0),
+        height_ratio: Some(5.0),
         fc_mpa: 24.0,
         hoop_yield_mpa: Some(345.0),
         max_compression_n: Some(200_000.0),
@@ -427,9 +427,31 @@ fn missing_table_axial_force_does_not_hide_independent_evidence_for_fd() {
 }
 
 #[test]
+fn 同じ応力度で内法比と脆性判定を独立に反映する() {
+    let mut data = input(&[]);
+    for (ratio, rank) in [
+        (2.5, MemberRank::FA),
+        (2., MemberRank::FB),
+        (1.09, MemberRank::FC),
+    ] {
+        data.height_ratio = Some(ratio);
+        let result = evaluate_rc_column_direction(&rect(), data).unwrap();
+        assert_eq!(result.candidate, Some(rank));
+        assert_eq!(result.confirmed, None);
+    }
+    data.brittle_confirmed = true;
+    assert_eq!(
+        evaluate_rc_column_direction(&rect(), data)
+            .unwrap()
+            .confirmed,
+        Some(MemberRank::FD)
+    );
+}
+
+#[test]
 fn missing_clear_height_keeps_fd_when_the_compression_limit_is_exceeded() {
     let mut input = input(&[]);
-    input.clear_height_mm = None;
+    input.height_ratio = None;
     assert_eq!(
         evaluate_rc_column_direction(&rect(), input)
             .unwrap()

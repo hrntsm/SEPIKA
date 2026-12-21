@@ -1205,6 +1205,7 @@ mod tests {
             app.core.scoped.ds_column_details.iter().any(|line| {
                 line.contains("柱 ID 0")
                     && line.contains("FD、σ0/Fc=")
+                    && line.contains("形状条件 FA")
                     && line.contains("τu/Fc=未算定")
                     && line.contains("集中部材荷重の内外を回復精度内で特定できない")
             }),

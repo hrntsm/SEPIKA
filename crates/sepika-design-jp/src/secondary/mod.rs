@@ -12,6 +12,7 @@ pub mod principal_axis;
 pub mod rc_column_cutoff;
 pub mod rc_column_ds;
 pub mod rc_column_ds_bond;
+pub mod rc_column_shape;
 pub mod stiffness_ratio;
 pub mod story_columns;
 mod story_eccentricity;

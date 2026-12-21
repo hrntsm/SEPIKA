@@ -148,6 +148,7 @@ pub fn evaluate_columns(
         .collect();
     let mut checks = ColumnChecks::default();
     let adjacency = NodeAdjacency::primary_frame(model);
+    let walls = sepika_design_jp::secondary::rc_column_shape::ColumnRankWalls::new(model);
     let purpose = match point.purpose {
         EvaluationPurpose::Ds => "Ds部材種別",
         EvaluationPurpose::HoldingCapacity => "保有水平耐力の保証設計",
@@ -177,15 +178,7 @@ pub fn evaluate_columns(
         let mut unavailable = Vec::new();
         let bond = bond_for(member.id);
         let mut detailed_bonds = [None; 2];
-        let positions = if model.has_member_end_sections(member) {
-            &[
-                (MemberPosition::I, " i端"),
-                (MemberPosition::Center, " 中央"),
-                (MemberPosition::J, " j端"),
-            ][..]
-        } else {
-            &[(MemberPosition::Center, "")][..]
-        };
+        let positions = sepika_design_jp::secondary::rc_column_shape::rank_positions(model, member);
         for &(position, label) in positions {
             let local = model.member_at_position(member, position);
             let elem = local.as_ref();
@@ -257,7 +250,7 @@ pub fn evaluate_columns(
             let clear_height_mm = current
                 .map(|actions| actions.face_positions_mm[1] - actions.face_positions_mm[0])
                 .or_else(|| clear_height.as_ref().ok().copied());
-            let clear_height_reason = clear_height.err().filter(|_| clear_height_mm.is_none());
+
             let gravity_response = gravity_by_member.get(&elem.id);
             let force_issue = resp
                 .rc_column_force_issue
@@ -391,9 +384,15 @@ pub fn evaluate_columns(
                 let detailed_bond_basis =
                     confirmation.and_then(|input| input.detailed_bond_basis());
                 let compression_basis = confirmation.and_then(|input| input.compression_basis());
+                let shape_check = walls.evaluate(model, elem, &adjacency, axis);
+                let ratio = shape_check
+                    .as_ref()
+                    .map_err(String::as_str)
+                    .and_then(|s| s.ratio());
+                let clear_height_reason = ratio.err().map(str::to_owned);
                 let mut check = RcColumnDsInput {
                     strong_axis: axis == 0,
-                    clear_height_mm,
+                    height_ratio: ratio.ok(),
                     fc_mpa,
                     hoop_yield_mpa: hoop_yield_mpa.filter(|_| normal_concrete),
                     max_compression_n: resp.rc_column_table_compression_n,
@@ -605,9 +604,19 @@ pub fn evaluate_columns(
                     let sigma = result
                         .sigma_over_fc
                         .map_or_else(|| "未算定".to_owned(), |value| format!("{value:.5}"));
+                    let shape_text = match (&shape_check, ratio) {
+                        (Ok(s), Ok(value)) => format!(
+                            "{:?}（{}、h₀={:.1} mm、D={:.1} mm、h₀/D={value:.3}）",
+                            s.shape_rank().expect("有効な内法比"),
+                            s.method.label(),
+                            s.height_mm().expect("有効な内法比"),
+                            s.depth_mm()
+                        ),
+                        _ => "未算定".into(),
+                    };
                     checks.details.push(format!(
-                    "{prefix} {rank}、σ0/Fc={sigma}、τu/Fc={tau}、pt={pt}。{shear}{hoop_text}{suffix}",
-                ));
+                        "{prefix} {rank}、σ0/Fc={sigma}、τu/Fc={tau}、pt={pt}。形状条件 {shape_text}。{shear}{hoop_text}{suffix}",
+                    ));
                     if let Some(rank) = confirmed.or(result.candidate) {
                         candidates.push(rank);
                     } else {
