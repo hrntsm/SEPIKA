@@ -44,16 +44,16 @@ jobs:
             | tar -xz -C /usr/local/bin
           mdbook --version
 
-      - name: Build documentation site
-        run: cargo run -p xtask -- build-docs
-
       - name: Build API docs (rustdoc)
         run: |
           cargo doc --workspace --no-deps
           # rustdoc 出力を book/api へ配置し、/api へアクセスで core クレートへリダイレクト
           mkdir -p book/api
           cp -r target/doc/. book/api/
-          echo '<meta http-equiv="refresh" content="0; url=sepika_core/index.html">' > book/api/index.html
+          echo '<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>SEPIKA API リファレンス</title><meta http-equiv="refresh" content="0; url=sepika_core/index.html"></head></html>' > book/api/index.html
+
+      - name: Build documentation site
+        run: cargo run -p xtask -- build-docs --with-api
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

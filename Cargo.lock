@@ -6501,6 +6501,8 @@ name = "xtask"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "image",
+ "percent-encoding",
  "serde",
  "serde_json",
  "syn 2.0.118",

@@ -6,6 +6,8 @@ license = "MIT"
 
 [dependencies]
 anyhow = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png"] }
+percent-encoding = "2"
 serde = { workspace = true }
 serde_json = { workspace = true }
 syn = { version = "2", features = ["full"] }
