@@ -227,6 +227,7 @@ fn fiber_strength_params_from_yield(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn build_section_fibers(
     data: &sepika_core::model::ElementData,
+    end: usize,
     model: &sepika_core::model::Model,
     basis: crate::factory::StrengthBasis,
     yield_: FiberYield,
@@ -243,7 +244,7 @@ pub(crate) fn build_section_fibers(
     let rebar_factor = basis.main_rebar_factor(model.element_rebar_material(data));
     let strength = fiber_strength_params_from_yield(data, model, yield_, rebar_factor);
     let concrete_rule = crate::factory::resolve_fiber_concrete_hysteresis(data, model, kind);
-    build_gauss_fibers(
+    let (mut section, mut mats) = build_gauss_fibers(
         width,
         depth,
         nw,
@@ -256,7 +257,37 @@ pub(crate) fn build_section_fibers(
         rebar_factor,
         strength,
         concrete_rule,
-    )
+    )?;
+    if let Some(sec) = model.element_section(data) {
+        for wall in crate::frame::beam::rc_attachments(model, data, sec, Some(end))
+            .map_err(RebarGeometryError::SectionGeometry)?
+            .strips
+        {
+            let fy = attached::wall_yield_mpa(wall.axial_material, basis).map_err(|e| {
+                RebarGeometryError::SectionGeometry(format!(
+                    "壁版 {} の部材軸方向筋: {e}",
+                    wall.plate.0
+                ))
+            })?;
+            let ratio = wall.axial.ratio(wall.thickness_mm).ok_or_else(|| {
+                RebarGeometryError::SectionGeometry(format!(
+                    "壁版 {} の鉄筋径・間隔が不正です",
+                    wall.plate.0
+                ))
+            })?;
+            let concrete = concrete_fiber_material(fc, concrete_e, concrete_rule);
+            let rebar = steel_fiber_material(205000., Some(fy));
+            attached::integrate_strip(
+                &mut section,
+                &mut mats,
+                &wall,
+                ratio,
+                concrete.as_ref(),
+                rebar.as_ref(),
+            );
+        }
+    }
+    Ok((section, mats))
 }
 
 /// ガウス点のファイバー断面と材料を構築する。
@@ -509,6 +540,7 @@ impl HingeState {
     }
 }
 
+pub(crate) mod attached;
 mod stations;
 mod steel_indices;
 use stations::Station;
@@ -565,6 +597,12 @@ impl GaussPoint {
                     concrete = true;
                 }
                 0 => {}
+                attached::WALL_CONCRETE => {
+                    if -(eps0 - kz * f.y + ky * f.z) >= self.mats[i].reference_strain() {
+                        return CompressionLimit;
+                    }
+                }
+                attached::WALL_BAR => {}
                 1 => {
                     let side = usize::from(f.y < 0.0);
                     let stress = self.trial_stress[i];
@@ -964,6 +1002,7 @@ impl FiberBeam {
             let yield_ = resolve_fiber_yield(model, &member, basis)?;
             let (section, mats) = build_section_fibers(
                 &member,
+                end,
                 model,
                 basis,
                 yield_,

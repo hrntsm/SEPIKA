@@ -18,6 +18,7 @@ pub struct AttachedStrip {
     pub projection: f64,
     pub length_mm: f64,
     pub detached: bool,
+    pub cut_at_end: [bool; 2],
 }
 
 fn attached_strip(
@@ -31,7 +32,7 @@ fn attached_strip(
     let offset = std::array::from_fn(|k| (i[k] + j[k]) / 2.);
     let [p0, p1] = geom.coords;
     let same = |pair: [NodeId; 2]| geom.nodes == pair || geom.nodes == [pair[1], pair[0]];
-    let (plane, projection, raw_mm, max_mm, eccentricity_mm, detached) =
+    let (plane, projection, raw_mm, max_mm, eccentricity_mm, cut_at_end) =
         if sepika_core::geom::is_vertical_axis(p0, p1) {
             let (bottom, top) = (wall.bottom_pair?, wall.top_pair?);
             let side = (0..2).find(|&s| same([bottom[s], top[s]]))?;
@@ -47,13 +48,15 @@ fn attached_strip(
                 wall.wing_length(side),
                 wall.lw,
                 sepika_core::geom::vec3::dot(offset, direction),
-                wall.slit.both_beam_faces(),
+                geom.nodes
+                    .map(|node| wall.slit.beam_face[usize::from(node == top[side])]),
             )
         } else if sepika_core::geom::is_horizontal_member(geom.coords) {
-            let top = if wall.bottom_pair.is_some_and(same) {
-                false
-            } else if wall.top_pair.is_some_and(same) {
-                true
+            let (top, right) = if let Some([_, right]) = wall.bottom_pair.filter(|&pair| same(pair))
+            {
+                (false, right)
+            } else if let Some([_, right]) = wall.top_pair.filter(|&pair| same(pair)) {
+                (true, right)
             } else {
                 return None;
             };
@@ -67,7 +70,8 @@ fn attached_strip(
                 wall.strip_height(top),
                 wall.h,
                 sign * offset[2],
-                wall.slit.column_face == [true; 2],
+                geom.nodes
+                    .map(|node| wall.slit.column_face[usize::from(node == right)]),
             )
         } else {
             return None;
@@ -82,7 +86,8 @@ fn attached_strip(
         plane,
         projection,
         length_mm,
-        detached,
+        detached: cut_at_end == [true; 2],
+        cut_at_end,
     })
 }
 

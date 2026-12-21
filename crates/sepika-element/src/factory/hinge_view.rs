@@ -252,6 +252,7 @@ pub fn build_hinge_view_at_end(
             kind,
             n_alpha,
             n_beta,
+            end,
         ),
         None => {
             let mut view = HingeView::none(AnalysisHingeModel::Other);
@@ -371,8 +372,9 @@ fn fiber_view(
     kind: AnalysisKind,
     n_alpha: usize,
     n_beta: usize,
+    end: usize,
 ) -> Result<HingeView, RebarGeometryError> {
-    let fibers = analysis_plastic_fibers(data, model, basis, kind)?;
+    let fibers = analysis_plastic_fibers(data, model, basis, kind, end)?;
     Ok(match fibers.filter(|f| !f.is_empty()) {
         Some(fibers) => HingeView {
             model: AnalysisHingeModel::Fiber,
@@ -400,6 +402,7 @@ pub(crate) fn analysis_plastic_fibers(
     model: &Model,
     basis: StrengthBasis,
     kind: AnalysisKind,
+    end: usize,
 ) -> Result<Option<Vec<PlasticFiber>>, RebarGeometryError> {
     let Some(sec) = data.section.and_then(|sid| model.sections.get(sid.index())) else {
         return Ok(None);
@@ -417,7 +420,7 @@ pub(crate) fn analysis_plastic_fibers(
     }
     let strength = fiber_strength_params(data, model, basis, yield_);
     let (section, mats) = build_section_fibers(
-        data, model, basis, yield_, kind, sec.width, sec.depth, FIBER_NW, FIBER_ND,
+        data, end, model, basis, yield_, kind, sec.width, sec.depth, FIBER_NW, FIBER_ND,
     )?;
     Ok(Some(
         section
@@ -431,8 +434,7 @@ pub(crate) fn analysis_plastic_fibers(
     ))
 }
 
-/// ファイバの材料区分タグ（0=コンクリート／1=主筋／2=鋼材）から全塑性計算用の
-/// 限界応力・弾性係数・領域区分を決める。
+/// 材料区分から全塑性計算用の限界応力・弾性係数・領域区分を決める。
 fn to_plastic_fiber(
     f: &Fiber,
     strength: &StrengthParams,
@@ -440,12 +442,12 @@ fn to_plastic_fiber(
     reference_stress: f64,
 ) -> PlasticFiber {
     match f.material {
-        1 => PlasticFiber {
+        1 | crate::frame::fiber::attached::WALL_BAR => PlasticFiber {
             y: f.y,
             z: f.z,
             area: f.area,
-            sigma_t: strength.rebar_fy,
-            sigma_c: -strength.rebar_fy,
+            sigma_t: reference_stress,
+            sigma_c: -reference_stress,
             young: 205000.0,
             region: FiberRegion::Rebar,
         },
@@ -958,7 +960,7 @@ mod tests {
         let beam = crate::frame::fiber::FiberBeam::with_plastic_zone(&col, &model, lp, basis, kind);
         let analysis = &beam.gauss_points[0].section.fibers;
 
-        let plastic = analysis_plastic_fibers(&col, &model, basis, kind)
+        let plastic = analysis_plastic_fibers(&col, &model, basis, kind, 0)
             .expect("配筋は妥当")
             .expect("断面ありはファイバを返す");
         assert_eq!(plastic.len(), analysis.len());
@@ -1013,7 +1015,7 @@ mod tests {
             basis,
             kind,
         );
-        let plastic = analysis_plastic_fibers(&col, &model, basis, kind)
+        let plastic = analysis_plastic_fibers(&col, &model, basis, kind, 0)
             .expect("配筋は妥当")
             .expect("断面ありはファイバを返す");
         let (p, (_, mat)) = plastic
@@ -1067,6 +1069,7 @@ mod tests {
             &model,
             StrengthBasis::Nominal,
             AnalysisKind::Incremental,
+            0,
         )
         .expect("配筋は妥当")
         .is_none());
@@ -1138,6 +1141,7 @@ mod tests {
             &model,
             StrengthBasis::Nominal,
             AnalysisKind::Incremental,
+            0,
         )
         .expect("配筋は妥当")
         .is_none());

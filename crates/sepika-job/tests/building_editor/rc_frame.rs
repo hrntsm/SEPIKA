@@ -2338,3 +2338,136 @@ fn rc例題の二十四柱で長短期の段差両面と最低地震力と付着
         }
     }
 }
+
+#[test]
+fn rc例題の梁上下と直交袖壁は定着側にだけ壁筋とコンクリートを持つ() {
+    use sepika_element::{factory::StrengthBasis, frame::fiber::FiberBeam};
+    let mut m = prepared_rc_frame(false);
+    let areas = |m: &Model, pair: [u32; 2]| {
+        let expanded = sepika_core::wall_expand::with_wall_elements(m);
+        let mut elem = expanded
+            .elements
+            .iter()
+            .find(|e| e.nodes.as_slice() == pair.map(NodeId))
+            .unwrap()
+            .clone();
+        let section = |e: &ElementData| {
+            let beam = FiberBeam::try_for_member(
+                e,
+                &expanded,
+                StrengthBasis::Nominal,
+                AnalysisKind::Incremental,
+            )
+            .unwrap();
+            [0, 1].map(|end| {
+                let gp = &beam.gauss_points[end];
+                let area = |tag| {
+                    gp.section
+                        .fibers
+                        .iter()
+                        .filter(|f| f.material == tag)
+                        .map(|f| f.area)
+                        .sum::<f64>()
+                };
+                [area(4), area(3)]
+            })
+        };
+        let a = section(&elem);
+        elem.nodes.reverse();
+        let r = section(&elem);
+        assert_eq!(a, [r[1], r[0]]);
+        a
+    };
+    let col = areas(&m, [11, 24]);
+    let beam = areas(&m, [21, 24]);
+    for [ac, as_] in col.into_iter().chain(beam) {
+        assert!(ac > 0.);
+        assert!((as_ / ac - 71.33 / (150. * 150.)).abs() < 1e-8);
+    }
+    m.wall_plates[9].slit.column_face = [true, false];
+    m.wall_plates[21].slit.column_face = [true, false];
+    let cut = areas(&m, [21, 24]);
+    assert_eq!(cut[0], [0., 0.]);
+    assert_eq!(cut[1], beam[1]);
+    m.wall_plates[9].slit.beam_face = [true, false];
+    let one = areas(&m, [11, 24]);
+    assert!(one[0][0] > 0. && one[0][0] < col[0][0]);
+    assert_eq!(one[1], col[1]);
+    m.wall_plates[11].slit.beam_face = [true, false];
+    assert_eq!(areas(&m, [11, 24])[0], [0., 0.]);
+}
+
+#[test]
+#[ignore = "4方向で圧縮限界まで増分解析を行う長時間の照合"]
+fn rc例題の壁付きファイバーで長期後の四方向を同じ一階せん断力で比較する() {
+    use sepika_solver::{
+        nonlinear::pushover::{
+            HingeLevel,
+            PushoverSign::{Negative, Positive},
+            PushoverTermination,
+        },
+        statics::analysis::SeismicDir::{X, Y},
+    };
+    let mut m = rc_frame_input(false);
+    m.combinations = default_combinations();
+    m.ultimate_gravity_combination = Some(0);
+    let settings = AnalysisSettings::default();
+    let report = prepare_model_for_analysis(&mut m, &settings, None).unwrap();
+    let prep = build_preparation_result(
+        &m,
+        &settings,
+        &report.panels,
+        Ok(sepika_solver::statics::analysis::approximate_period_s(&m)),
+        (0, 0),
+    )
+    .unwrap();
+    assert!(prep.is_ready());
+    for i in [12, 25] {
+        m.nodes[i].restraint.set(sepika_core::dof::Dof::Rz, true);
+    }
+    for (dir, sign, load_kn, reference_mm) in [
+        (X, Positive, 1203.8, [0.57, 0.47]),
+        (X, Negative, 1013.4, [0.48, 0.39]),
+        (Y, Positive, 813.1, [0.87, 0.48]),
+        (Y, Negative, 835.2, [0.90, 0.50]),
+    ] {
+        let cfg = AnalysisSettings {
+            push_apply_long_term: true,
+            push_dir: dir,
+            push_sign: sign,
+            push_steps: 100,
+            push_use_drift_angle: false,
+            push_use_max_disp: true,
+            push_max_disp: 80.,
+            ..settings
+        };
+        let r = sepika_job::compute::compute_pushover_signed(m.clone(), cfg, sign).unwrap();
+        let last = r.steps.last().unwrap();
+        let first = r.hinges.iter().find(|h| h.level == HingeLevel::Yield);
+        eprintln!(
+            "{dir:?} {sign:?} {:?} Q={} kN, 初回降伏={first:?}",
+            r.termination,
+            last.base_shear / 1000.
+        );
+        assert!(matches!(
+            r.termination,
+            PushoverTermination::ConcreteCompressionLimit { .. }
+        ));
+        let pair = r
+            .steps
+            .windows(2)
+            .find(|s| s[1].base_shear.abs() >= load_kn * 1000.)
+            .unwrap();
+        let t = (load_kn * 1000. - pair[0].base_shear.abs())
+            / (pair[1].base_shear.abs() - pair[0].base_shear.abs());
+        for (i, reference) in reference_mm.into_iter().enumerate() {
+            let d0 = pair[0].story_drifts[i];
+            let disp = (d0 + t * (pair[1].story_drifts[i] - d0) - r.steps[0].story_drifts[i]).abs();
+            eprintln!(
+                "{}階 {load_kn} kN 層間変位 {disp} mm 比較元 {reference} mm",
+                i + 1
+            );
+            assert!(disp.is_finite() && disp > 0.);
+        }
+    }
+}

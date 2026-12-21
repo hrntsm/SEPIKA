@@ -1,7 +1,9 @@
 //! 弾性梁要素。
 
+mod attached;
 mod behavior;
 mod construct;
+pub use attached::{rc_attachments, RcAttachedStrip, RcAttachments};
 pub(crate) use construct::BeamPropertyError;
 mod element;
 mod forces;

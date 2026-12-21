@@ -912,16 +912,22 @@ fn fiber_frame_outline(sec: &Section) -> Option<SectionOutline> {
 
 /// ファイバー材料区分（(material 値, 表示名, 塗り円半径)）。
 /// `sepika_app::analysis::FiberStateSample::material` の規約
-/// （0=コンクリート／1=主筋（鉄筋）／2=鋼材（形鋼・鋼管））に対応する。
-const FIBER_MATERIALS: &[(usize, &str, f32)] =
-    &[(0, "コンクリート", 2.5), (1, "主筋", 4.5), (2, "鋼材", 4.5)];
+/// に対応する。
+const FIBER_MATERIALS: &[(usize, &str, f32)] = &[
+    (0, "コンクリート", 2.5),
+    (1, "主筋", 4.5),
+    (2, "鋼材", 4.5),
+    (4, "付帯壁コンクリート", 2.5),
+    (3, "壁筋", 4.5),
+];
 
-/// 材料区分から表示色を返す（視認性の良い 3 色: コンクリート=グレー系／
-/// 主筋=赤系／鋼材=青系）。未知の区分値はコンクリート（母材）として扱う。
+/// 未知の区分値はコンクリート（母材）として扱う。
 fn fiber_material_color(material: usize) -> egui::Color32 {
     match material {
         1 => theme::PARETO_RED,
         2 => theme::DATA_BLUE,
+        3 => theme::HILITE_PURPLE,
+        4 => theme::FORCE_QZ_TEAL,
         _ => theme::GRAY_600,
     }
 }

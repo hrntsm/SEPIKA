@@ -5,11 +5,8 @@ use super::{
     RcAllow,
 };
 use crate::{DesignCtx, LoadTerm};
-use sepika_core::{
-    model::{ElementData, MaterialCategory, Model, Section},
-    section_shape::SectionShape,
-};
-use sepika_element::frame::beam::attached_strips;
+use sepika_core::model::{ElementData, MaterialCategory, Model, Section};
+use sepika_element::frame::beam::rc_attachments;
 
 #[derive(Debug, Clone)]
 pub(super) struct Strip {
@@ -33,94 +30,45 @@ pub struct AttachedSection {
 }
 impl AttachedSection {
     pub(crate) fn resolve(model: &Model, elem: &ElementData, sec: &Section) -> Self {
-        let (b, d, column) = match sec.shape.as_ref() {
-            Some(SectionShape::RcColumnRect { b, d, .. }) => (*b, *d, true),
-            Some(SectionShape::RcBeamRect { b, d, .. }) => (*b, *d, false),
-            _ => return Self::default(),
-        };
         let mut result = Self::default();
-        let mut collect = || -> Result<(), String> {
-            for part in attached_strips(model, elem, [d, b])? {
-                if part.detached {
-                    continue;
-                }
-                let wall = model.wall_plate(part.plate).ok_or("壁版がありません")?;
-                let opening_mm = wall
-                    .openings
-                    .iter()
-                    .map(|o| if column { o.height } else { o.width })
-                    .reduce(f64::min)
-                    .filter(|x| x.is_finite() && *x > 0.);
-                result.openings.push((part.plate, part.plane, opening_mm));
-                if part.length_mm <= 0. {
-                    continue;
-                }
-                let section = model
-                    .wall_plate_section(wall)
-                    .ok_or("壁の断面がありません")?;
-                let Some(SectionShape::RcWall { thickness, bars }) = section.shape.as_ref() else {
-                    return Err("壁の配筋を確認できません".into());
-                };
-                let mat = sec
-                    .material
-                    .and_then(|id| model.materials.get(id.index()))
-                    .ok_or("部材材料がありません")?;
-                let cm = model
-                    .wall_plate_material(wall)
-                    .ok_or("壁の材料がありません")?;
-                if cm.fc != mat.fc
-                    || cm.concrete_class != mat.concrete_class
-                    || part.projection.abs() < 1. - 1e-8
-                    || !(*thickness > 0. && *thickness <= [b, d][part.plane])
-                {
-                    return Err(
-                        "壁と本体のコンクリートの同一性、取付方向または壁厚を確認できません".into(),
-                    );
-                }
-                let get = |id: Option<sepika_core::ids::MaterialId>| {
-                    id.and_then(|id| model.materials.get(id.index()))
-                        .filter(|m| m.category == MaterialCategory::Rebar)
-                        .map(|m| m.name.as_str())
-                };
-                let directions = [
-                    (bars.vertical, get(section.rebar_material)),
-                    (bars.horizontal, get(section.shear_rebar_material)),
-                ];
-                let [(axial, axial_grade), (shear, shear_grade)] = if column {
-                    directions
-                } else {
-                    [directions[1], directions[0]]
-                };
-                let limits = axial_grade.and_then(|grade| {
-                    sepika_core::material_grade::rebar_tension_limits(
-                        grade,
-                        axial.dia.nominal_diameter_mm(),
-                    )
-                });
-                let start_mm = part.projection.signum() * [d, b][part.plane] / 2.;
-                let end_mm = start_mm + part.projection.signum() * part.length_mm;
-                if result
-                    .strips
-                    .iter()
-                    .any(|s| s.plane == part.plane && s.start_mm == start_mm)
-                {
-                    return Err("同じ面に複数の壁が重なるため壁付き断面を確認できません".into());
-                }
-                result.strips.push(Strip {
-                    plane: part.plane,
-                    start_mm,
-                    end_mm,
-                    thickness_mm: *thickness,
-                    longitudinal: axial.ratio(*thickness),
-                    transverse: shear.ratio(*thickness),
-                    long_ft: limits.map(|v| v.0),
-                    short_ft: limits.map(|v| v.1),
-                    shear_ft: shear_grade.and_then(|g| super::rebar_allowable_shear(g, false)),
-                });
+        let attached = match rc_attachments(model, elem, sec, None) {
+            Ok(attached) => attached,
+            Err(reason) => {
+                result.issue = Some(reason);
+                return result;
             }
-            Ok(())
         };
-        result.issue = collect().err();
+        result.openings = attached.openings;
+        for strip in attached.strips {
+            let axial = strip.axial;
+            let grade = |m: &sepika_core::model::Material| m.category == MaterialCategory::Rebar;
+            let axial_grade = strip
+                .axial_material
+                .filter(|m| grade(m))
+                .map(|m| m.name.as_str());
+            let shear_grade = strip
+                .transverse_material
+                .filter(|m| grade(m))
+                .map(|m| m.name.as_str());
+            let limits = axial_grade.and_then(|grade| {
+                sepika_core::material_grade::rebar_tension_limits(
+                    grade,
+                    axial.dia.nominal_diameter_mm(),
+                )
+            });
+            result.strips.push(Strip {
+                plane: strip.plane,
+                start_mm: strip.start_mm,
+                end_mm: strip.end_mm,
+                thickness_mm: strip.thickness_mm,
+                longitudinal: axial.ratio(strip.thickness_mm),
+                transverse: strip.transverse.ratio(strip.thickness_mm),
+                long_ft: limits.map(|v| v.0),
+                short_ft: limits.map(|v| v.1),
+                shear_ft: shear_grade.and_then(|g| super::rebar_allowable_shear(g, false)),
+            });
+        }
+
         result
     }
     pub(crate) fn has_opening(&self, id: sepika_core::ids::WallPlateId) -> bool {

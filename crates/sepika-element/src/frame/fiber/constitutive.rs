@@ -48,8 +48,13 @@ impl GaussPoint {
             if let Some(limit) = material.compression_strain_limit() {
                 if -strain > limit {
                     let end_name = if end == 0 { "i" } else { "j" };
+                    let region = if fiber.material == super::attached::WALL_CONCRETE {
+                        "付帯壁の"
+                    } else {
+                        ""
+                    };
                     return Err(ElementUpdateError::ConcreteCompressionLimit(format!(
-                            "{end_name}端のコンクリートファイバーが圧縮強度時ひずみを超えました（圧縮ひずみの大きさ {:e}、上限 {limit:e}）",
+                            "{end_name}端の{region}コンクリートファイバーが圧縮強度時ひずみを超えました（圧縮ひずみの大きさ {:e}、上限 {limit:e}）",
                             -strain
                         )));
                 }
@@ -252,6 +257,10 @@ impl FiberBeam {
     pub(super) fn solve_hinges(&mut self, u: &[f64; 12]) -> Result<(), ElementUpdateError> {
         let mut eta = self.hinge.trial_eta.clone();
         let n = eta.len();
+        let concrete = self
+            .gauss_points
+            .iter()
+            .any(|p| p.section.fibers.iter().any(|f| f.material == 0));
         let mut compression_limit = None;
         for iteration in 0..80 {
             self.update_hinge_trial_sections(&eta)?;
@@ -310,7 +319,9 @@ impl FiberBeam {
                     let trial_merit: f64 = (0..n)
                         .map(|a| (trial.residual[a] / response.scales[a]).powi(2))
                         .sum();
-                    if trial_merit < merit {
+                    // 引張ひび割れの応力の跳びで縮小反復が境界に張り付く場合は、完全 Newton 補正で分岐を越える。
+                    // 圧縮限界と元の断面残差は改めて検査する。
+                    if trial_merit < merit || (step == 1. && iteration >= 4 && concrete) {
                         eta = candidate;
                         accepted = true;
                         break;
