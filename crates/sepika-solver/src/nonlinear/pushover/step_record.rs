@@ -922,7 +922,13 @@ mod tests {
                 }
             } else {
                 let marker = first_marker.unwrap();
-                assert_eq!((marker.step, marker.pos), (10, 1.0));
+                assert_eq!((marker.step, marker.pos), (11, 0.0));
+                let at_ten = &records.member_history_steps[10][beam];
+                let at_eleven = &records.member_history_steps[11][beam];
+                // 下端4-D22と上端5-D22の略算値を独立に比較する。
+                assert!(-at_ten.mz_i < 279.765e6 && -at_eleven.mz_i >= 279.765e6);
+                assert!((-349.706e6..-279.765e6).contains(&at_ten.mz_j));
+                assert_eq!(at_eleven.rc_beam_ends, [BeforeYield; 2]);
                 assert_eq!(
                     records.member_history_steps[10][beam].rc_beam_ends,
                     [BeforeYield; 2]
@@ -975,7 +981,10 @@ mod tests {
                 super::super::geom::member_recording_responses(&model, &behaviors).unwrap();
             let thresholds = super::super::hinge::compute_hinge_thresholds(&model);
             let shear = super::super::shear_yield::build_shear_yield_thresholds(&model);
-            assert_eq!(thresholds[index].iter().all(|th| th.my == 0.0), with_wall);
+            assert_eq!(
+                thresholds[index].iter().all(|th| th.mc_nmm == 0.0),
+                with_wall
+            );
             assert_eq!(shear[index].y.qy(0.0).is_infinite(), with_wall);
             let mut hinges = vec![];
             let mut shear_events = vec![];

@@ -2,6 +2,7 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0291](../0291-rc-beam-hinge-sign.md) | RC矩形梁の共通ヒンジ表示を強軸曲げの引張側で判定する | — |
 | [0287](../0287-pushover-target-and-stiffness.md) | 変形目標直下の再計算と任意の層の増分剛性比による停止 | — |
 | [0277](../0277-rc-opening-piers.md) | 開口間の方立て壁を自動認識し、加算条件を層別に指定する | — |
 | [0270](../0270-story-indicator-options.md) | 直交架構の偏心率・剛性率で加算雑壁を比較し、解析方法・重心・変位を独立に指定する | [0277](../0277-rc-opening-piers.md) |
@@ -10,7 +11,7 @@
 | [0243](../0243-rc-brittle-member-shear-qu.md) | 事前指定したRC梁・柱のせん断破壊時に対象階のQuを求める | — |
 | [0242](../0242-exclude-elastic-wall-girders-from-ds.md) | 壁と一体のRC剛梁をDsの自動部材種別と柱梁群の集計から除く | — |
 | [0241](../0241-rc-noncollapsed-story-design-ds.md) | RC造の非崩壊階では最初の崩壊時点の応力から求めたDsを設計に用いる | — |
-| [0236](../0236-rc-beam-end-yield-evidence.md) | RC梁の引張降伏先行はヒンジ表示と梁端断面応答を併せて確認する | — |
+| [0236](../0236-rc-beam-end-yield-evidence.md) | RC梁の引張降伏先行はヒンジ表示と梁端断面応答を併せて確認する（共通表示の方向を変更） | [0291](../0291-rc-beam-hinge-sign.md) |
 | [0235](../0235-rc-joint-ds-shear.md) | RC柱梁接合部のDs算定時の保証設計にRC規準の許容せん断力を用いる（変更部分：Q234の梁降伏時点に断面応答の条件を追加） | [0236](../0236-rc-beam-end-yield-evidence.md) |
 | [0232](../0232-rc-wall-ds-shear-adopted-step.md) | RC耐力壁のせん断終局を照査してからDs算定時の応力を選定する（変更部分：Q213の非崩壊階の設計用Dsの採用条件） | [0241](../0241-rc-noncollapsed-story-design-ds.md) |
 | [0219](../0219-eccentricity-seismic-force-resultant.md) | 偏心率の作用位置は既定で標準地震荷重の層せん断力の合力から求める | [0270](../0270-story-indicator-options.md) |
