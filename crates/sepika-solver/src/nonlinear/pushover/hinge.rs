@@ -15,7 +15,7 @@ use sepika_core::section_shape::SectionShape;
 use sepika_core::structure_kind::StructureKind;
 use sepika_element::behavior::{Ctx, ElementBehavior, LoadedFrameResponse};
 use sepika_section::flexural_strength::{
-    member_flexural_yield_moment, section_elastic_modulus, FlexuralStrengthFactors,
+    member_flexural_yield, section_elastic_modulus, FlexuralStrengthFactors, FlexuralYield,
 };
 
 /// 部材塑性率の終局ヒンジ判定値（既定値 4.0）。この値以上のヒンジを Ultimate と分類する。
@@ -25,25 +25,59 @@ const ULTIMATE_DUCTILITY: f64 = 4.0;
 /// RC はひび割れ Mc=κ·√Fc·Ze・降伏 My、鉄骨は全塑性 Mp（Mc=My）。
 #[derive(Clone, Copy)]
 pub(crate) struct HingeThreshold {
-    /// 曲げひび割れモーメント Mc [N·mm]（RC のみ有意。鉄骨は My と同値）。
-    pub(crate) mc: f64,
-    /// 曲げ降伏モーメント My [N·mm]。
-    pub(crate) my: f64,
+    pub(super) mc_nmm: f64,
+    capacity: FlexuralYield,
+}
+
+impl HingeThreshold {
+    const DISABLED: Self = Self {
+        mc_nmm: 0.,
+        capacity: FlexuralYield::Single(0.),
+    };
+
+    #[cfg(test)]
+    pub(super) fn single_yield_nmm(self) -> f64 {
+        let FlexuralYield::Single(my_nmm) = self.capacity else {
+            panic!("正負別の判定値には引張側の指定が必要です");
+        };
+        my_nmm
+    }
+
+    /// 可撓端の局所材端力から判定対象の曲げ絶対値と降伏耐力 [N·mm] を返す。
+    fn demand_and_capacity_nmm(self, end: usize, my_nmm: f64, mz_nmm: f64) -> (f64, f64) {
+        match self.capacity {
+            FlexuralYield::RcBeam {
+                top_nmm,
+                bottom_nmm,
+            } => {
+                let section_mz_nmm = super::types::MemberStepState::section_moment_nmm(end, mz_nmm);
+                (
+                    section_mz_nmm.abs(),
+                    if section_mz_nmm < 0. {
+                        top_nmm
+                    } else {
+                        bottom_nmm
+                    },
+                )
+            }
+            FlexuralYield::Single(limit) => (my_nmm.abs().max(mz_nmm.abs()), limit),
+        }
+    }
 }
 
 /// 部材の曲げヒンジ閾値を算定する。
 fn member_moment_thresholds(elem: &ElementData, model: &Model) -> HingeThreshold {
     if sepika_element::frame::beam::is_elastic_wall_girder(model, elem) {
-        return HingeThreshold { mc: 0.0, my: 0.0 };
+        return HingeThreshold::DISABLED;
     }
     let Some(sec) = elem.section.and_then(|sid| model.sections.get(sid.index())) else {
-        return HingeThreshold { mc: 0.0, my: 0.0 };
+        return HingeThreshold::DISABLED;
     };
     let mat = model.element_material(elem);
     let rebar_mat = model.element_rebar_material(elem);
     let steel_yield_mpa = if let Some(mat) = mat.filter(|m| m.category == MaterialCategory::Steel) {
         let Ok(strength) = resolve_incremental_steel_strength(sec, mat) else {
-            return HingeThreshold { mc: 0.0, my: 0.0 };
+            return HingeThreshold::DISABLED;
         };
         Some(strength)
     } else {
@@ -57,33 +91,22 @@ fn member_moment_thresholds(elem: &ElementData, model: &Model) -> HingeThreshold
     };
     let ze = section_elastic_modulus(sec);
     let kind = sepika_core::structure_kind::structure_kind_of(Some(sec), mat.map(|m| m.category));
-    match (&sec.shape, kind) {
+    let capacity = member_flexural_yield(elem, model, factors);
+    let fc = mat.and_then(|m| m.fc).unwrap_or(0.0);
+    let mc_nmm = match (&sec.shape, kind) {
         (
-            Some(SectionShape::RcBeamRect { .. })
-            | Some(SectionShape::RcColumnRect { .. })
-            | Some(SectionShape::RcColumnCircle { .. }),
+            Some(
+                SectionShape::RcBeamRect { .. }
+                | SectionShape::RcColumnRect { .. }
+                | SectionShape::RcColumnCircle { .. },
+            ),
             _,
-        ) => {
-            let fc = mat.and_then(|m| m.fc).unwrap_or(0.0);
-            let mc = sepika_section::rc_capacity::rc_crack_moment(fc, ze);
-            let my = member_flexural_yield_moment(elem, model, factors);
-            HingeThreshold { mc: mc.min(my), my }
-        }
-        (Some(_shape), StructureKind::S) => {
-            let my = member_flexural_yield_moment(elem, model, factors);
-            HingeThreshold { mc: my, my }
-        }
-        _ => {
-            let my = member_flexural_yield_moment(elem, model, factors);
-            let fc = mat.and_then(|m| m.fc).unwrap_or(0.0);
-            let mc = if fc > 0.0 {
-                sepika_section::rc_capacity::rc_crack_moment(fc, ze).min(my)
-            } else {
-                my
-            };
-            HingeThreshold { mc, my }
-        }
-    }
+        ) => sepika_section::rc_capacity::rc_crack_moment(fc, ze),
+        (Some(_), StructureKind::S) => f64::INFINITY,
+        _ if fc > 0.0 => sepika_section::rc_capacity::rc_crack_moment(fc, ze),
+        _ => f64::INFINITY,
+    };
+    HingeThreshold { mc_nmm, capacity }
 }
 
 pub(crate) fn compute_hinge_thresholds(model: &Model) -> Vec<[HingeThreshold; 2]> {
@@ -160,21 +183,22 @@ pub(crate) fn track_hinges(
         let Some(fl) = recording_face_force(model, elem, &f.data, response.as_ref()) else {
             continue;
         };
-        let m_i = fl[4].abs().max(fl[5].abs());
-        let m_j = fl[10].abs().max(fl[11].abs());
-        for (end_idx, m_end) in [m_i, m_j].into_iter().enumerate() {
-            let th = thresholds[i][end_idx];
-            if th.mc <= 0.0 || m_end < th.mc {
+        for (end_idx, th) in thresholds[i].iter().enumerate() {
+            let offset = end_idx * 6;
+            let (m_end, my_nmm) =
+                th.demand_and_capacity_nmm(end_idx, fl[offset + 4], fl[offset + 5]);
+            let mc_nmm = th.mc_nmm.min(my_nmm);
+            if mc_nmm <= 0.0 || m_end < mc_nmm {
                 continue;
             }
             let mu = if states[i].mu[end_idx] > 0.0 {
                 states[i].mu[end_idx]
-            } else if th.my > 0.0 {
-                m_end / th.my
+            } else if my_nmm > 0.0 {
+                m_end / my_nmm
             } else {
                 0.0
             };
-            let level = if m_end >= th.my {
+            let level = if m_end >= my_nmm {
                 if mu >= ULTIMATE_DUCTILITY {
                     HingeLevel::Ultimate
                 } else {
@@ -233,6 +257,23 @@ pub fn aggregate_hinges_at(hinges: &[HingeEvent], step: Option<usize>) -> Vec<En
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rc_beam_selects_tension_reinforcement_at_each_cut_and_ignores_weak_axis() {
+        let threshold = HingeThreshold {
+            mc_nmm: 50e6,
+            capacity: FlexuralYield::RcBeam {
+                top_nmm: 400e6,
+                bottom_nmm: 200e6,
+            },
+        };
+        for (end, sagging, hogging) in [(0, -250e6, 250e6), (1, 250e6, -250e6)] {
+            let check = |mz| threshold.demand_and_capacity_nmm(end, 500e6, mz);
+            assert_eq!(check(sagging), (250e6, 200e6));
+            assert_eq!(check(hogging), (250e6, 400e6));
+            assert_eq!(check(0.).0, 0.);
+        }
+    }
+
     fn event(elem: u32, pos: f64, level: HingeLevel, ductility: f64, step: u32) -> HingeEvent {
         HingeEvent {
             step,

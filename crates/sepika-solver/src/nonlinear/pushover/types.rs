@@ -525,8 +525,8 @@ impl MemberStepState {
         }
     }
 
-    fn section_moment_nmm(end: usize, local_moment_nmm: f32) -> f64 {
-        let moment_nmm = f64::from(local_moment_nmm);
+    pub(super) fn section_moment_nmm(end: usize, local_moment_nmm: impl Into<f64>) -> f64 {
+        let moment_nmm = local_moment_nmm.into();
         if end == 0 {
             -moment_nmm
         } else {

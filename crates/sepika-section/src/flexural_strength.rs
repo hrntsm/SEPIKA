@@ -33,7 +33,7 @@ pub fn section_elastic_modulus(sec: &Section) -> f64 {
     }
 }
 
-/// 部材の曲げ降伏（終局）モーメント My [N·mm]。
+/// 正負共通のばね用の My [N·mm]。RC矩形梁は上下の小さい方。
 ///
 /// - RC 配筋形状: `0.9·at·σy·d`（[`rc_mu_simple`]）
 /// - 塑性断面係数を持つ形状: `Zp·σy`（全塑性 Mp）
@@ -43,11 +43,32 @@ pub fn member_flexural_yield_moment(
     model: &Model,
     factors: FlexuralStrengthFactors,
 ) -> f64 {
+    match member_flexural_yield(elem, model, factors) {
+        FlexuralYield::RcBeam {
+            top_nmm,
+            bottom_nmm,
+        } => top_nmm.min(bottom_nmm),
+        FlexuralYield::Single(my_nmm) => my_nmm,
+    }
+}
+
+/// 曲げ降伏モーメントの大きさ [N·mm]。RC矩形梁は引張側別。
+#[derive(Clone, Copy, Debug)]
+pub enum FlexuralYield {
+    Single(f64),
+    RcBeam { top_nmm: f64, bottom_nmm: f64 },
+}
+
+pub fn member_flexural_yield(
+    elem: &ElementData,
+    model: &Model,
+    factors: FlexuralStrengthFactors,
+) -> FlexuralYield {
     let sec = elem.section.and_then(|sid| model.sections.get(sid.index()));
     let mat = model.element_material(elem);
     let ze = sec.map(section_elastic_modulus).unwrap_or(0.0);
     let fy = factors.steel_yield_mpa.or_else(|| mat.and_then(|m| m.fy));
-    match sec.and_then(|s| s.shape.as_ref()) {
+    let my_nmm = match sec.and_then(|s| s.shape.as_ref()) {
         Some(SectionShape::RcBeamRect { b: _, d, rebar }) => {
             let bottom = rebar.bending_steel(*d, false);
             let top = rebar.bending_steel(*d, true);
@@ -71,7 +92,10 @@ pub fn member_flexural_yield_moment(
                 ze,
                 factors.rebar,
             );
-            my_bottom.min(my_top)
+            return FlexuralYield::RcBeam {
+                top_nmm: my_top,
+                bottom_nmm: my_bottom,
+            };
         }
         Some(SectionShape::RcColumnRect { b, d, rebar }) => {
             let side = rebar.edge_steel(sepika_core::rc_rebar_geom::RectEdge::Top, *b, *d);
@@ -104,7 +128,8 @@ pub fn member_flexural_yield_moment(
             }
         }
         None => fy.unwrap_or(235.0) * ze,
-    }
+    };
+    FlexuralYield::Single(my_nmm)
 }
 
 #[allow(clippy::too_many_arguments)]

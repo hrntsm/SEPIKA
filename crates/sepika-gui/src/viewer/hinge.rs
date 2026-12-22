@@ -351,7 +351,7 @@ fn draw_hinge_detail_content(
             .and_then(|s| s.shape.as_ref()),
         Some(SectionShape::RcBeamRect { .. })
     ) {
-        ui.label("RC梁の降伏・終局表示は二軸の最大値と上下の小さい側の略算耐力による目安です。");
+        ui.label("RC梁の降伏・終局表示は強軸曲げと引張側の略算耐力による目安です。弱軸曲げと軸力の影響は含みません。");
         let [i, j] = records[step].rc_beam_ends.map(rc_beam_state_label);
         ui.label(format!(
             "選択時点の可撓端の断面応答（局所軸） i端 {i} ／ j端 {j}"

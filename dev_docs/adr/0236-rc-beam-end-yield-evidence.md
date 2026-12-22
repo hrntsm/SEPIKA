@@ -1,6 +1,6 @@
 # RC梁の引張降伏先行はヒンジ表示と梁端断面応答を併せて確認する
 
-Status: accepted
+Status: partially superseded by ADR-0291（RC矩形梁の共通ヒンジ表示の判定方向）
 
 Related: [ADR 0235](0235-rc-joint-ds-shear.md)、[ADR 0152](0152-rc-beam-directional-hinge-shear-demand.md)、[検証と適用範囲](../v_and_v/RC梁の降伏とせん断・付着の照合_Q235-Q242.md)
 

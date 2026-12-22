@@ -1863,7 +1863,7 @@ fn test_section_rebar_materials_are_reflected_in_capacities() {
                 ..sd295.clone()
             },
         ];
-        compute_hinge_thresholds(&model)[0][0].my
+        compute_hinge_thresholds(&model)[0][0].single_yield_nmm()
     };
     let my_sd345 = my_of(sd345.clone());
     let my_sd295 = my_of(Material {
@@ -2747,8 +2747,8 @@ fn hinge_thresholds_follow_the_section_at_each_end() {
     model.sections.push(end);
     model.set_member_end_sections(ElemId(0), [None, Some(SectionId(1))]);
     let [i, j] = compute_hinge_thresholds(&model)[0];
-    assert_eq!(i.my, 20_000_000.0);
-    assert_eq!(j.my, 40_000_000.0);
+    assert_eq!(i.single_yield_nmm(), 20_000_000.0);
+    assert_eq!(j.single_yield_nmm(), 40_000_000.0);
 }
 
 #[test]
@@ -2773,7 +2773,7 @@ fn steel_material_strength_agrees_in_spring_and_hinge_consumers() {
             let expected_moment = design_strength_mpa * 100_000.0;
             let hinge = &compute_hinge_thresholds(&model)[0][0];
             assert!(
-                (hinge.my - expected_moment).abs() < 1e-7,
+                (hinge.single_yield_nmm() - expected_moment).abs() < 1e-7,
                 "{name:?} {factor:?}"
             );
             for (basis, moment) in [
@@ -2889,7 +2889,7 @@ fn rc_rebar_strength_in_pushover_capacity_and_yield_thresholds() {
             );
         }
 
-        let my = compute_hinge_thresholds(&model)[0][0].my;
+        let my = compute_hinge_thresholds(&model)[0][0].single_yield_nmm();
         assert!((my - expected_my).abs() < 1e-6, "{name} {factor:?}");
         let shear = &build_shear_yield_thresholds(&model)[0];
         let DirThreshold::RcArakawa { input, .. } = &shear.y else {
