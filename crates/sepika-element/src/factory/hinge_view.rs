@@ -73,6 +73,8 @@ pub struct HingeView {
     pub backbone: Option<Vec<[f64; 2]>>,
     /// 一軸回転ばねの総角骨格。backboneは弾性M/S控除後の追加角を表示する。
     pub total_backbone: Option<Vec<[f64; 2]>>,
+    /// 局所負側の追加角骨格の絶対値。正負共通時は None。
+    pub negative_backbone: Option<Vec<[f64; 2]>>,
     /// 逆対称基準で両端の配筋に代えて中央断面を全長に仮定する場合。
     pub assumed_center_section: bool,
     /// 非線形特性を算定できない場合の解析診断・対象外理由。
@@ -89,6 +91,7 @@ impl HingeView {
             model,
             backbone: None,
             total_backbone: None,
+            negative_backbone: None,
             assumed_center_section: false,
             unavailability_reason: None,
             mn_linear: None,
@@ -108,6 +111,7 @@ pub struct HingeViewDependencies {
     rigid_zone: Option<RigidZone>,
     rc_beam_reference: Option<RcBeamReference>,
     rc_reference_diagnostic: Option<String>,
+    directional: Option<[super::DirectionalLimits; 2]>,
     hysteresis: Option<HysteresisModel>,
 }
 
@@ -135,6 +139,7 @@ pub fn hinge_view_dependencies(
         wall_side_column_diagnostic: super::wall_side_column_input_issue(data, model, Some(kind)),
         rigid_zone: concentrated.then_some(data.rigid_zone),
         rc_beam_reference: model.member_rc_beam_reference(data.id),
+        directional: super::directional_limits(data, model, basis),
         rc_reference_diagnostic: super::rc_beam_reference_input_issue(data, model, kind, basis),
         hysteresis: (concentrated && !steel_coupled)
             .then(|| resolve_member_hysteresis(data, model, kind)),
@@ -295,6 +300,12 @@ fn spring_view(
         model: AnalysisHingeModel::ConcentratedSpring,
         backbone: Some(points),
         total_backbone,
+        negative_backbone: backbone.negative_points.as_ref().map(|points| {
+            points
+                .iter()
+                .map(|&[theta, moment]| [theta - moment / backbone.k_rot, moment])
+                .collect()
+        }),
         assumed_center_section: total_reference && rc_reference_uses_center(data, model),
         unavailability_reason: (model.element_material(data).is_some_and(|material| {
             material.category == sepika_core::model::MaterialCategory::Steel
@@ -375,6 +386,7 @@ fn fiber_view(
             model: AnalysisHingeModel::Fiber,
             backbone: None,
             total_backbone: None,
+            negative_backbone: None,
             assumed_center_section: false,
             unavailability_reason: None,
             mn_linear: None,

@@ -117,6 +117,10 @@ pub enum RcBeamReference {
     AntisymmetricHalfMember,
     /// 軸力を見込まず、一定せん断・逆対称曲げ・同一の両半部材を基準とする。
     AntisymmetricHalfMemberWithoutAxialForce,
+    /// 各端の半スパン基準。定着した上端協力筋 [mm²] は i, j 順で、未確認と 0 を区別する。
+    DirectionalHalfSpan {
+        slab_tension_area_mm2: [Option<u32>; 2],
+    },
 }
 
 /// 部材の履歴則の指定。

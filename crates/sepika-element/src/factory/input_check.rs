@@ -883,8 +883,11 @@ pub(super) fn member_strength_issue(
                     }
                 }
             }
-            if method == FrameAnalysisMethod::ConcentratedSpring && stiffness.slab > 1.0 + 1e-12 {
-                return Some(format!("部材 ID {} はスラブ協力付きRC梁ですが、集中ばねの方向別T形鉄筋比に必要なスラブ引張筋面積と正負別骨格を設定できません。矩形梁への代用は行わず解析を停止します", data.id.0));
+            if method == FrameAnalysisMethod::ConcentratedSpring
+                && stiffness.slab > 1.0 + 1e-12
+                && super::springs::directional_areas(data, model).is_none()
+            {
+                return Some(format!("部材 ID {} はスラブ協力付きRC梁ですが、集中ばねの方向別T形鉄筋比に必要なスラブ引張筋面積と正負別骨格には材端別基準を指定してください。矩形梁への代用は行わず解析を停止します", data.id.0));
             }
         }
 
@@ -1029,6 +1032,7 @@ pub fn rc_beam_reference_load_issues<'a>(
                 .iter()
                 .find(|element| element.id == load.elem)?;
             if model.member_rc_beam_reference(data.id).is_none()
+                || super::springs::directional_areas(data,model).is_some()
                 || !super::hinge_view::resolves_to_concentrated_spring(data, model)
             {
                 return None;

@@ -112,6 +112,80 @@ fn 全柱梁の長期曲げ省略時も長期軸力と総曲げを保持して�
         .contains("長期荷重の初期載荷"));
 }
 
+#[test]
+fn 材端別基準の鉄筋比を通知して基礎梁と大梁の長期荷重を保持する() {
+    use sepika_solver::statics::analysis::SeismicDir;
+    let mut model = rc_frame_input(true);
+    model.retain_wall_plates(|wall| wall.openings.is_empty());
+    model.secondary_line_weights.clear();
+    model.load_cases[0]
+        .member
+        .retain(|load| load.name != "パラペット");
+    model.combinations = default_combinations();
+    model.ultimate_gravity_combination = Some(0);
+    let expanded = sepika_core::wall_expand::with_wall_elements(&model);
+    let ids: Vec<_> = model
+        .elements
+        .iter()
+        .filter(|e| {
+            model.is_girder(e.id)
+                && !sepika_element::frame::beam::is_elastic_wall_girder(&expanded, e)
+        })
+        .map(|e| e.id)
+        .collect();
+    drop(expanded);
+    for id in ids {
+        model.elements[id.index()].force_regime = ForceRegime::ConcentratedSpring;
+        model.set_member_rc_beam_reference(
+            id,
+            Some(sepika_core::model::RcBeamReference::DirectionalHalfSpan {
+                slab_tension_area_mm2: [Some(0); 2],
+            }),
+        );
+    }
+    let settings = AnalysisSettings {
+        push_omit_gravity_bending: true,
+        push_dir: SeismicDir::Y,
+        push_steps: 130,
+        push_use_drift_angle: false,
+        push_use_max_disp: true,
+        push_max_disp: 85.8,
+        ..Default::default()
+    };
+    let report = prepare_model_for_analysis(&mut model, &settings, None).unwrap();
+    assert!(report
+        .notices
+        .iter()
+        .any(|s| s.contains("ID 65 ") && s.contains("下端引張") && s.contains("αy用 0.0772%")));
+    for i in [12, 25] {
+        model.nodes[i]
+            .restraint
+            .set(sepika_core::dof::Dof::Rz, true);
+    }
+    let result = sepika_job::compute::compute_pushover(model, settings).unwrap();
+    let initial = &result.confirmed_history.as_ref().unwrap()[0].members;
+    for id in [51, 65] {
+        let beam = initial.iter().find(|r| r.elem == ElemId(id)).unwrap();
+        assert!(beam.m_strong.abs() > 1e5 && beam.shear_strong.abs() > 1e3);
+    }
+    let first = &result.steps[0];
+    let pair = result
+        .steps
+        .windows(2)
+        .find(|p| p[0].base_shear < 2e6 && p[1].base_shear >= 2e6)
+        .unwrap();
+    let fraction = (2e6 - pair[0].base_shear) / (pair[1].base_shear - pair[0].base_shear);
+    for (index, expected_mm) in [18.98, 13.00].into_iter().enumerate() {
+        let value = |i: usize| pair[i].story_drifts[index] - first.story_drifts[index];
+        let drift_mm = (value(0) + fraction * (value(1) - value(0))).abs();
+        // 同じ1階せん断力での比較計算との回帰照合。実験精度を示す許容差ではない。
+        assert!(
+            (drift_mm / expected_mm - 1.).abs() < 0.1,
+            "{index} {drift_mm}"
+        );
+    }
+}
+
 fn prepared_rc_frame(comparison_stiffness: bool) -> Model {
     let mut m = rc_frame_input(comparison_stiffness);
     let settings = AnalysisSettings::default();

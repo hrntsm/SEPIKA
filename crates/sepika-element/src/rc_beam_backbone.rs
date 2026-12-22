@@ -74,7 +74,16 @@ pub fn rc_beam_alpha_evaluation(
     }
     Ok(RcAlphaEvaluation {
         alpha_y,
-        research_input_range: Ok(()),
+        research_input_range: if a_over_d >= 2.0
+            && !sepika_section::rc_capacity::RC_BEAM_TEST_PT.contains(&ratios.pt_alpha_ratio)
+        {
+            Err(CoreError::InvalidInput(format!(
+                "基本式の実験資料範囲外の引張鉄筋比 {:.4}%",
+                ratios.pt_alpha_ratio * 100.0
+            )))
+        } else {
+            Ok(())
+        },
         design_applicability: Err(CoreError::InvalidInput(
             "数式の評価に加えて断面・軸力・載荷状態と骨格の適用条件を確認してください".into(),
         )),
@@ -149,11 +158,16 @@ impl RcBeamMomentDiagram {
 
     /// 総部材角に対するK0=3EcI/a[N·mm/rad]。EcI[N·mm²]は同じ基準断面を指定する。
     pub fn initial_stiffness(self, e_i_nmm2: f64) -> Result<f64, CoreError> {
-        positive("EcI", e_i_nmm2)?;
-        let k0 = 3.0 * e_i_nmm2 / self.shear_span_mm()?;
-        positive("K0", k0)?;
-        Ok(k0)
+        span_stiffness(e_i_nmm2, self.shear_span_mm()?)
     }
+}
+
+pub(crate) fn span_stiffness(e_i_nmm2: f64, span_mm: f64) -> Result<f64, CoreError> {
+    positive("EcI", e_i_nmm2)?;
+    positive("a", span_mm)?;
+    let k0 = 3.0 * e_i_nmm2 / span_mm;
+    positive("K0", k0)?;
+    Ok(k0)
 }
 
 /// 同一基準の総降伏部材角`[rad]`と追加端ばね割線柔性[rad/(N·mm)]。
@@ -258,19 +272,21 @@ mod tests {
         assert!((without_it.alpha_y - 0.20574).abs() < 1e-12);
         assert_eq!(with_it.alpha_y, without_it.alpha_y);
         assert!(with_it.research_input_range.is_ok());
-        for (tension_area, a_over_d) in [(1800.0, 8.0), (90000.0, 3.0)] {
-            assert!(rc_beam_alpha_evaluation(
-                300.0,
-                600.0,
-                540.0,
-                tension_area,
-                RcAlphaSection::Rectangular,
-                a_over_d,
-                10.0,
-                None,
-            )
-            .is_err());
-        }
+        let extrapolated =
+            rc_beam_alpha_evaluation(300., 600., 540., 900., bottom, 3., 10., None).unwrap();
+        assert!((extrapolated.alpha_y - 0.152604).abs() < 1e-12);
+        assert!(extrapolated.research_input_range.is_err());
+        assert!(rc_beam_alpha_evaluation(
+            300.0,
+            600.0,
+            540.0,
+            1800.0,
+            RcAlphaSection::Rectangular,
+            8.0,
+            10.0,
+            None,
+        )
+        .is_err());
     }
 
     #[test]

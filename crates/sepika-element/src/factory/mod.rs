@@ -41,8 +41,9 @@ pub use input_check::{
 pub use regime::FrameAnalysisMethod;
 pub use sepika_core::model::AnalysisKind;
 pub use springs::{
-    adopted_fiber_concrete_hysteresis, plastic_zone_length, resolve_fiber_concrete_hysteresis,
-    resolve_member_hysteresis, resolve_wall_concrete_hysteresis, resolve_wall_shear_hysteresis,
+    adopted_fiber_concrete_hysteresis, directional_limits, plastic_zone_length,
+    rc_beam_reference_notices, resolve_fiber_concrete_hysteresis, resolve_member_hysteresis,
+    resolve_wall_concrete_hysteresis, resolve_wall_shear_hysteresis, DirectionalLimits,
 };
 pub(crate) use wall_opening::wall_opening_reduction;
 

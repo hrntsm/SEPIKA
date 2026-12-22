@@ -179,7 +179,7 @@ fn prepared_frame_analysis(
                             Ok(issues) => issues.get(&data.id),
                             Err(reason)
                                 if method == FrameAnalysisMethod::ConcentratedSpring
-                                    && model.member_rc_beam_reference(data.id).is_some() =>
+                                    && matches!(model.member_rc_beam_reference(data.id),Some(sepika_core::model::RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce)) =>
                             {
                                 return Err(PreparedFrameIssue::Unconfirmed(format!(
                                     "RC逆対称基準の適用可否を確認できません: {reason}"
@@ -607,6 +607,12 @@ fn prepare_work_model(
         notices.push(warning);
     }
     let expanded = sepika_core::wall_expand::with_wall_elements(model);
+    notices.extend(
+        expanded
+            .elements
+            .iter()
+            .flat_map(|elem| sepika_element::factory::rc_beam_reference_notices(elem, &expanded)),
+    );
     notices.extend(
         expanded
             .elements

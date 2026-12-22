@@ -21,7 +21,97 @@ pub fn continuous_slab_width_mm(clear_width_mm: f64, span_mm: f64) -> f64 {
     }
 }
 
+fn confirm_material(model: &Model, id: sepika_core::ids::SlabId, young: f64) -> Result<(), String> {
+    let slab = model
+        .slab(id)
+        .ok_or_else(|| format!("床板 {}: 参照先がありません", id.0))?;
+    let material = model.slab_plate_material(slab);
+    if !material.is_some_and(|material| material.is_standard_concrete() && material.young == young)
+    {
+        return Err(format!(
+            "床板 {}: 梁と同じヤング係数の普通コンクリートであることを確認できません",
+            id.0
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) struct BeamGeometry {
+    pub width_mm: f64,
+    pub area_mm2: f64,
+    pub centroid_mm: f64,
+    pub inertia_mm4: f64,
+}
+
+pub(crate) fn end_geometry(
+    model: &Model,
+    beam: &sepika_core::model::ElementData,
+    b_mm: f64,
+    d_mm: f64,
+    end: usize,
+) -> Result<BeamGeometry, String> {
+    use sepika_core::model::SlabAttachment;
+    let Some(attachment) = model.slab_attachment(beam.id) else {
+        return flanged_geometry(b_mm, d_mm, &[None; 2]);
+    };
+    let rigid = model.analysis_rigid_zone(beam);
+    let length_mm = model.member_length(beam);
+    let position = if end == 0 {
+        rigid.rigid_length_i() / length_mm
+    } else {
+        1.0 - rigid.rigid_length_j() / length_mm
+    };
+    let mut sides = [None; 2];
+    let young = model
+        .element_material(beam)
+        .ok_or("梁の材料が必要です")?
+        .young;
+    for (side, strips) in sides
+        .iter_mut()
+        .zip(rc_beam_slab_strips_at(model, beam, b_mm, d_mm, position)?)
+    {
+        for strip in strips {
+            if (end == 0 && strip.span[1] <= position + SLAB_SPAN_TOL)
+                || (end == 1 && strip.span[0] >= position - SLAB_SPAN_TOL)
+            {
+                continue;
+            }
+            if side.is_some()
+                || strip.opposing_beam.is_none()
+                || strip.flange_width_mm <= 0.0
+                || strip.flange_width_mm > strip.physical_width_mm + SLAB_SPAN_TOL
+            {
+                return Err(format!(
+                    "床板 {}: 梁端の対向梁と有効な協力幅を一意に確認できません",
+                    strip.slab.0
+                ));
+            }
+            confirm_material(model, strip.slab, young)?;
+            *side = Some(SlabFlange {
+                slab: strip.slab,
+                width_mm: strip.flange_width_mm,
+                thickness_mm: strip.thickness_mm,
+            });
+        }
+    }
+    let expected = match attachment {
+        SlabAttachment::OneSide => 1,
+        SlabAttachment::BothSides => 2,
+    };
+    if sides.iter().flatten().count() != expected {
+        return Err("梁端の実床板とスラブ協力の取付側数が一致しません".into());
+    }
+    flanged_geometry(b_mm, d_mm, &sides)
+}
+
 fn flanged_inertia(b_mm: f64, d_mm: f64, sides: &[Option<SlabFlange>; 2]) -> Result<f64, String> {
+    Ok(flanged_geometry(b_mm, d_mm, sides)?.inertia_mm4)
+}
+fn flanged_geometry(
+    b_mm: f64,
+    d_mm: f64,
+    sides: &[Option<SlabFlange>; 2],
+) -> Result<BeamGeometry, String> {
     if !b_mm.is_finite() || b_mm <= 0.0 || !d_mm.is_finite() || d_mm <= 0.0 {
         return Err("梁幅・せいは正の有限値が必要です".into());
     }
@@ -48,7 +138,12 @@ fn flanged_inertia(b_mm: f64, d_mm: f64, sides: &[Option<SlabFlange>; 2]) -> Res
     if !inertia.is_finite() || inertia <= 0.0 {
         return Err("合成断面二次モーメントが正の有限値ではありません".into());
     }
-    Ok(inertia)
+    Ok(BeamGeometry {
+        width_mm: rectangles.iter().map(|r| r.0).sum(),
+        area_mm2: area,
+        centroid_mm: centroid,
+        inertia_mm4: inertia,
+    })
 }
 
 /// 一体打ちを仮定した床板の厚さ、材料、幅を確認したRC梁全断面の強軸断面二次モーメント [mm⁴]。
@@ -79,18 +174,7 @@ pub fn rc_girder_gross_inertia(
                         "材途中で床板厚が変化するため、実際の厚さ分布で別途照査してください".into(),
                     );
                 }
-                let slab = model
-                    .slab(strip.slab)
-                    .ok_or_else(|| format!("床板 {}: 参照先がありません", strip.slab.0))?;
-                let material = model.slab_plate_material(slab);
-                if !material.is_some_and(|material| {
-                    material.is_standard_concrete() && material.young == beam_material.young
-                }) {
-                    return Err(format!(
-                        "床板 {}: 梁と同じヤング係数の普通コンクリートであることを確認できません",
-                        strip.slab.0
-                    ));
-                }
+                confirm_material(model, strip.slab, beam_material.young)?;
             }
         }
         average_slab_side(strips).map(|side| side.map(|side| side.flange))

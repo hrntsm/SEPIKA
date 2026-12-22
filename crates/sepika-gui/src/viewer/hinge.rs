@@ -378,6 +378,10 @@ fn draw_hinge_detail_content(
         .member_end_sections(elem_id)
         .map(|id| id.or(elem_snapshot.section));
     let separate_ends = i != j
+        || matches!(
+            display.member_rc_beam_reference(elem_id),
+            Some(sepika_app::model::RcBeamReference::DirectionalHalfSpan { .. })
+        )
         || records
             .iter()
             .any(|r| r.n_ends[0] != r.n_ends[1] || r.distinct_faces.iter().any(Option::is_some));
@@ -664,10 +668,31 @@ fn draw_m_theta_plot(
                     let xy: Vec<[f64; 2]> = bp.iter().map(|p| [p[0], moment_kn_m(p[1])]).collect();
                     plot_ui.line(
                         egui_plot::Line::new(
-                            "M-θ 骨格（解析モデル）",
+                            if view.negative_backbone.is_none() {
+                                "M-θ 骨格（解析モデル）"
+                            } else if has_i {
+                                "上端引張（局所正）"
+                            } else {
+                                "下端引張（局所正）"
+                            },
                             egui_plot::PlotPoints::from(xy),
                         )
                         .color(theme::GRAY_600)
+                        .width(1.5_f32),
+                    );
+                }
+                if let Some(bp) = view.negative_backbone.as_deref() {
+                    let xy: Vec<[f64; 2]> = bp.iter().map(|p| [p[0], moment_kn_m(p[1])]).collect();
+                    plot_ui.line(
+                        egui_plot::Line::new(
+                            if has_i {
+                                "下端引張（局所負）"
+                            } else {
+                                "上端引張（局所負）"
+                            },
+                            egui_plot::PlotPoints::from(xy),
+                        )
+                        .color(theme::PARETO_RED)
                         .width(1.5_f32),
                     );
                 }
@@ -2516,6 +2541,7 @@ mod tests {
             model: AnalysisHingeModel::Fiber,
             backbone: None,
             total_backbone: None,
+            negative_backbone: None,
             assumed_center_section: false,
             unavailability_reason: None,
             mn_linear: None,
@@ -2529,6 +2555,7 @@ mod tests {
         let history = HingeView {
             model: AnalysisHingeModel::ConcentratedSpring,
             total_backbone: None,
+            negative_backbone: None,
             assumed_center_section: false,
             unavailability_reason: None,
             backbone: Some(vec![[0.0, 0.0]]),

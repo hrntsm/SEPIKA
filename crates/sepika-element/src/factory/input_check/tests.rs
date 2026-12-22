@@ -595,8 +595,7 @@ fn public_generation_diagnostic_for_kind(
         .expect("入力診断をpanicへ引き継ぐこと")
 }
 
-#[test]
-fn slab_cooperating_rc_concentrated_spring_stops_without_tension_slab_rebar() {
+fn slab_fixture() -> Model {
     use sepika_core::ids::{FloorRegionId, SlabId};
     use sepika_core::model::{FloorRegion, Slab, SlabPlate};
     let mut model = beam_model(rc_section(), concrete_material());
@@ -668,6 +667,12 @@ fn slab_cooperating_rc_concentrated_spring_stops_without_tension_slab_rebar() {
                 })
                 .collect(),
         });
+    model
+}
+
+#[test]
+fn slab_cooperating_rc_concentrated_spring_stops_without_tension_slab_rebar() {
+    let mut model = slab_fixture();
     assert!(
         crate::frame::beam::stiffness_breakdown(&model, &model.elements[0])
             .unwrap()
@@ -955,12 +960,15 @@ fn rc_reference_checks_the_yield_moment_domain_for_short_and_basic_spans() {
         let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut inadequate.sections[0].shape else {
             unreachable!();
         };
-        rebar.main_dia = sepika_core::section_shape::RebarSize::DiameterMm(15.0);
-        let reason = ensure_nonlinear_input(&inadequate).unwrap_err();
-        assert!(
-            reason.contains("降伏モーメント") && reason.contains("0.4〜2.8%"),
-            "{reason}"
+        rebar.main_dia = sepika_core::section_shape::RebarSize::Standard(
+            sepika_core::section_shape::StandardRebar::D16,
         );
+        ensure_nonlinear_input(&inadequate).unwrap();
+        let notices =
+            crate::factory::rc_beam_reference_notices(&inadequate.elements[0], &inadequate);
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("My用"));
+        assert_eq!(notices[0].contains("αy用"), span == 2400.);
 
         let mut unsupported = model.clone();
         unsupported.materials[1].name = "USD685".into();
@@ -1240,6 +1248,8 @@ fn rc_reference_kind_and_active_load_diagnostics_do_not_use_inactive_settings() 
     assert!(ensure_rc_beam_reference_loads(&model, &[LoadCaseId(0)])
         .unwrap_err()
         .contains("一定せん断・三角形"));
+    directional_reference(&mut model, [None; 2]);
+    assert!(ensure_rc_beam_reference_loads(&model, &[LoadCaseId(0)]).is_ok());
     model.set_member_rc_beam_reference(ElemId(0), None);
     let reason = ensure_nonlinear_input(&model).unwrap_err();
     assert!(reason.contains("未指定"));
@@ -1583,3 +1593,111 @@ fn finite_extreme_g_rejects_computed_beam_stiffness_without_a_material_upper_lim
 }
 
 mod common_frame;
+
+fn directional_reference(model: &mut Model, slab_tension_area_mm2: [Option<u32>; 2]) {
+    model.set_member_rc_beam_reference(
+        ElemId(0),
+        Some(sepika_core::model::RcBeamReference::DirectionalHalfSpan {
+            slab_tension_area_mm2,
+        }),
+    );
+}
+
+#[test]
+fn directional_half_span_keeps_the_actual_end_sections_and_local_signs() {
+    use sepika_core::model::HysteresisModel::*;
+    let mut model = explicit_rc_reference_fixture();
+    model.nodes[1].coord[0] = 3600.;
+    model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
+    let mut section = model.sections[0].clone();
+    section.id = SectionId(1);
+    let Some(SectionShape::RcBeamRect { rebar, .. }) = section.shape.as_mut() else {
+        unreachable!()
+    };
+    rebar.bottom = vec![2];
+    model.sections.push(section);
+    model.set_member_end_sections(ElemId(0), [Some(SectionId(1)), None]);
+    directional_reference(&mut model, [None; 2]);
+    assert_eq!(
+        crate::factory::hinge_section_positions(&model.elements[0], &model),
+        [
+            sepika_core::model::MemberPosition::I,
+            sepika_core::model::MemberPosition::J
+        ]
+    );
+    for rule in [Takeda, Retrograde, MaxPointOriented] {
+        model.set_member_hysteresis(ElemId(0), rule);
+        ensure_nonlinear_input(&model).unwrap();
+        let springs = crate::factory::build_flexural_springs(
+            &model.elements[0],
+            &model,
+            rule,
+            StrengthBasis::Nominal,
+        );
+        for (idx, (spring, backbone)) in springs.iter().enumerate() {
+            let neg = backbone.negative_points.as_ref().unwrap();
+            // SD345、重心間距離480 mm。i端下のみ2-D29、他は3-D29。
+            assert!((spring.probe(backbone.points[2][0]).0 - 319144320.).abs() < 1e-5);
+            let expected = if idx == 0 { 212762880. } else { 319144320. };
+            assert!((spring.probe(-neg[2][0]).0 + expected).abs() < 1e-5);
+            let view = crate::factory::build_hinge_view_at_end(
+                &model.elements[0],
+                &model,
+                StrengthBasis::Nominal,
+                AnalysisKind::Incremental,
+                0.,
+                [8, 24],
+                idx,
+            )
+            .unwrap();
+            assert!(!view.assumed_center_section);
+            assert!((view.negative_backbone.unwrap()[2][1] - expected).abs() < 1e-5);
+        }
+    }
+}
+
+#[test]
+fn directional_flange_needs_confirmed_area_and_checks_effective_width_ratio() {
+    let mut model = slab_fixture();
+    model.sections[1].material = Some(MaterialId(0));
+    let Some(SectionShape::RcBeamRect { rebar, .. }) = model.sections[0].shape.as_mut() else {
+        unreachable!()
+    };
+    rebar.main_dia = sepika_core::section_shape::RebarSize::Standard(
+        sepika_core::section_shape::StandardRebar::D29,
+    );
+    rebar.top = vec![4];
+    rebar.bottom = vec![4];
+    model.materials[0].young = 24000.;
+    model.materials[0].density = 2.4e-9;
+    model.set_member_hysteresis(ElemId(0), sepika_core::model::HysteresisModel::Takeda);
+    let check = |model: &Model| {
+        crate::factory::rc_beam_reference_input_issue(
+            &model.elements[0],
+            model,
+            AnalysisKind::Incremental,
+            StrengthBasis::Nominal,
+        )
+    };
+    directional_reference(&mut model, [None, Some(0)]);
+    let issue = check(&model).unwrap();
+    assert!(issue.contains("未確認"), "{issue}");
+    directional_reference(&mut model, [Some(300), Some(0)]);
+    assert_eq!(check(&model), None);
+    let [i, j] =
+        crate::factory::directional_limits(&model.elements[0], &model, StrengthBasis::Nominal)
+            .unwrap();
+    assert!(i.yield_nmm[0] > j.yield_nmm[1]);
+    assert_eq!(i.yield_nmm[1], j.yield_nmm[0]);
+    assert!(i.crack_nmm[0] > i.crack_nmm[1]);
+    if let Some(SectionShape::RcBeamRect { rebar, .. }) = model.sections[0].shape.as_mut() {
+        rebar.bottom = vec![2];
+    }
+    assert_eq!(check(&model), None);
+    let notices = crate::factory::rc_beam_reference_notices(&model.elements[0], &model);
+    assert_eq!(notices.len(), 2);
+    assert!(notices[0].contains("i端下端引張") && notices[1].contains("j端下端引張"));
+    assert!(notices
+        .iter()
+        .all(|s| s.contains("αy用") && !s.contains("My用")));
+}

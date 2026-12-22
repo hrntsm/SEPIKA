@@ -140,6 +140,8 @@ pub enum RcAlphaSection {
 #[derive(Clone, Copy, Debug)]
 pub struct RcRebarRatios {
     pub pt_alpha_ratio: f64,
+    /// 降伏モーメント用の引張鉄筋比（小数）。
+    pub pt_yield_ratio: f64,
     pub pt_shear_percent: f64,
 }
 
@@ -198,10 +200,13 @@ pub fn rc_rebar_ratios(
         ));
     }
     let ratios = RcRebarRatios {
+        pt_yield_ratio: alpha_tension_area_mm2 / (b_mm * full_depth_mm),
         pt_alpha_ratio: alpha_tension_area_mm2 / (alpha_width_mm * full_depth_mm),
         pt_shear_percent: 100.0 * tension_area_mm2 / (b_mm * effective_depth_mm),
     };
-    if !ratios.pt_alpha_ratio.is_finite()
+    if !ratios.pt_yield_ratio.is_finite()
+        || ratios.pt_yield_ratio <= 0.0
+        || !ratios.pt_alpha_ratio.is_finite()
         || !ratios.pt_shear_percent.is_finite()
         || ratios.pt_alpha_ratio <= 0.0
         || ratios.pt_shear_percent <= 0.0
@@ -422,7 +427,10 @@ fn rc_alpha_y_sugano(pt_alpha_ratio: f64, a_over_d: f64, d_over_full: f64, n: f6
     base * d_over_full * d_over_full
 }
 
-/// 軸力ゼロのRC梁のαy。適用範囲外のせん断スパン比・鉄筋比はエラー。
+/// RC梁の降伏モーメントと降伏時剛性低下率の基本式で比較された実験資料の引張鉄筋比（小数）。
+pub const RC_BEAM_TEST_PT: std::ops::RangeInclusive<f64> = 0.004..=0.028;
+
+/// 軸力ゼロのRC梁のαy。正の鉄筋比は実験資料の範囲外でも補正せず、せん断スパン比は1～5に限る。
 pub fn rc_alpha_y_sugano_checked(
     pt_alpha_ratio: f64,
     a_over_d: f64,
@@ -449,11 +457,6 @@ pub fn rc_alpha_y_sugano_checked(
     if !(1.0..=5.0).contains(&a_over_d) {
         return Err(sepika_core::error::CoreError::InvalidInput(
             "降伏時剛性低下率に用いるせん断スパン比 a/D は1.0〜5.0に限ります".into(),
-        ));
-    }
-    if a_over_d >= 2.0 && !(0.004..=0.028).contains(&pt_alpha_ratio) {
-        return Err(sepika_core::error::CoreError::InvalidInput(
-            "基本式の引張鉄筋比は0.4〜2.8％に限ります".into(),
         ));
     }
     let alpha = rc_alpha_y_sugano(pt_alpha_ratio, a_over_d, d_over_full, n);
@@ -772,7 +775,11 @@ mod tests {
         let epsilon = 1e-8;
         assert!((rc_alpha_y_sugano(0.01, 2.0 - epsilon, 0.9, 10.0) - 0.189864).abs() < 2e-9);
         assert!((rc_alpha_y_sugano(0.01, 2.0 + epsilon, 0.9, 10.0) - 0.23733).abs() < 1e-9);
-        assert!(rc_alpha_y_sugano_checked(0.5, 3.0, 0.9, 10.0).is_err());
+        for (pt, expected) in [(0.001, 0.152604), (0.03, 0.53784)] {
+            assert!(
+                (rc_alpha_y_sugano_checked(pt, 3.0, 0.9, 10.0).unwrap() - expected).abs() < 1e-12
+            );
+        }
         assert!(rc_alpha_y_sugano_checked(0.01, 0.5, 0.9, 10.0).is_err());
         assert!(rc_alpha_y_sugano_checked(0.01, 8.0, 0.9, 10.0).is_err());
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
