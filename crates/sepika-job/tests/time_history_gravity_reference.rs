@@ -177,30 +177,26 @@ fn cracking_redistributes_the_same_gravity_load_in_an_equal_span_frame() {
 }
 
 #[test]
-fn shear_flexibility_changes_gravity_partition_even_before_cracking_in_an_unequal_span_frame() {
+fn both_analyses_include_shear_flexibility_before_cracking_in_an_unequal_span_frame() {
     let load_n = 20_000.0;
     let spans_mm = [4_000.0, 6_000.0];
     let beam_b_mm = 400.0;
     let model = frame(load_n, spans_mm, beam_b_mm, [StandardRebar::D29; 2]);
     let (linear, initial) = analyze(&model, load_n);
     check_cracking(&model, &initial, [false; 2]);
-    for (end_forces, include_shear) in [(&linear, true), (&initial, false)] {
-        // 鉛直変位が共通な二経路へ、片側ずつ曲げ・せん断・軸の直列柔性を適用する。
-        let k = spans_mm.map(|span_mm| {
-            let ei_nmm2 = CONCRETE_E_MPA * beam_b_mm * BEAM_D_MM.powi(3) / 12.0;
-            let g_mpa = CONCRETE_E_MPA / (2.0 * (1.0 + CONCRETE_POISSON));
-            let effective_area_mm2 = beam_b_mm * BEAM_D_MM / 1.2;
-            let bending = span_mm.powi(3) / (12.0 * ei_nmm2);
-            let shear = if include_shear {
-                span_mm / (g_mpa * effective_area_mm2)
-            } else {
-                0.0
-            };
-            let axial = COLUMN_H_MM / (CONCRETE_E_MPA * COLUMN_B_MM.powi(2));
-            (bending + shear + axial).recip()
-        });
-        let [left, right] = k.map(|stiffness| load_n * stiffness / (k[0] + k[1]));
-        let expected = [left, -right, -left, -right];
+    // 鉛直変位が共通な二経路へ、片側ずつ曲げ・せん断・軸の直列柔性を適用する。
+    let ei_nmm2 = CONCRETE_E_MPA * beam_b_mm * BEAM_D_MM.powi(3) / 12.0;
+    let g_mpa = CONCRETE_E_MPA / (2.0 * (1.0 + CONCRETE_POISSON));
+    let effective_area_mm2 = beam_b_mm * BEAM_D_MM / 1.2;
+    let axial = COLUMN_H_MM / (CONCRETE_E_MPA * COLUMN_B_MM.powi(2));
+    let k = spans_mm.map(|span_mm| {
+        let bending = span_mm.powi(3) / (12.0 * ei_nmm2);
+        let shear = span_mm / (g_mpa * effective_area_mm2);
+        (bending + shear + axial).recip()
+    });
+    let [left, right] = k.map(|stiffness| load_n * stiffness / (k[0] + k[1]));
+    let expected = [left, -right, -left, -right];
+    for end_forces in [&linear, &initial] {
         for (observed, expected) in signed_forces(end_forces).into_iter().zip(expected) {
             near(observed, expected, FORCE_TOL_N);
         }
