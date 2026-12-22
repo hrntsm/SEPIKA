@@ -6,7 +6,7 @@
 
 ## 弾性大梁の荷重項とRC柱・梁の割増
 
-- [RC例題の全長換算と方向別割増](../../crates/sepika-job/tests/building_editor/rc_frame.rs) は準備計算、屋上柱面、固定端曲げ、長期応力、地震時正負の通常検定と参考値を確認する。[照合条件と差](検証記録_RC.md#大梁の全長換算と方向別のせん断力割増)を参照。
+- [RC例題の全長換算と方向別割増](../../crates/sepika-job/tests/frame_examples/rc_frame.rs) は準備計算、屋上柱面、固定端曲げ、長期応力、地震時正負の通常検定と参考値を確認する。[照合条件と差](検証記録_RC.md#大梁の全長換算と方向別のせん断力割増)を参照。
 - [弾性大梁](../../crates/sepika-element/src/frame/beam/tests.rs) は荷重換算と剛性、独立したねじりの解放を、[方向別割増](../../crates/sepika-design-jp/src/member_design_check/rc_amplification.rs) は下限、複数開口、方向・高さの不足を確認する。
 
 ## 端部断面とRC部材の自動種別
