@@ -10,6 +10,8 @@ use crate::check_docs::{collect_files, rel_display};
 
 const SITE: &str = "https://hrntsm.github.io/SEPIKA/";
 const PREVIEW: &str = "social-preview.png";
+const FAVICON: &str = "favicon.png";
+const ICON_PX: u32 = 48;
 const WIDTH_PX: u32 = 1280;
 const HEIGHT_PX: u32 = 640;
 const PATH_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
@@ -50,18 +52,16 @@ pub fn run(output: Option<PathBuf>, with_api: bool) -> anyhow::Result<()> {
     }
     let logo = image::open(root.join("crates/sepika-gui/assets/squid.png"))?.into_rgba8();
     social_preview(&logo).save(output.join(PREVIEW))?;
+    imageops::resize(&logo, ICON_PX, ICON_PX, imageops::FilterType::Lanczos3)
+        .save(output.join(FAVICON))?;
     for page in pages {
-        let html = fs::read_to_string(&page)?;
         let path = rel_display(&output, &page);
-        if path.ends_with("/toc.html")
-            || html
-                .split_once("</head>")
-                .is_some_and(|(head, _)| head.contains(r#"property="og:image""#))
-        {
+        if path.ends_with("/toc.html") {
             continue;
         }
-        let result =
-            with_metadata(&html, &path).with_context(|| format!("OGP を設定できません: {path}"))?;
+        let html = fs::read_to_string(&page)?;
+        let result = with_metadata(&html, &path)
+            .with_context(|| format!("ページのメタデータを設定できません: {path}"))?;
         fs::write(page, result)?;
     }
     Ok(())
@@ -76,23 +76,51 @@ fn social_preview(logo: &RgbaImage) -> RgbaImage {
 }
 
 fn with_metadata(html: &str, path: &str) -> Option<String> {
-    let (before, after) = html.split_once("</title>")?;
-    let title = before.split_once("<title>")?.1.replace('"', "&quot;");
+    let (head, body) = html.split_once("</head>")?;
+    let mut head = head.to_owned();
+    for rel in ["icon", "shortcut icon", "alternate icon"] {
+        let prefix = format!(r#"<link rel="{rel}""#);
+        while let Some(start) = head.find(&prefix) {
+            let end = start + head[start..].find('>')?;
+            head.replace_range(start..=end, "");
+        }
+    }
+    // mdBook の 404 ページでは base 要素が相対 URL の基準を変える。
+    let root = if head.contains("<base ") {
+        SITE.to_owned()
+    } else {
+        "../".repeat(path.matches('/').count())
+    };
+    if !head.contains(r#"property="og:image""#) {
+        head.push_str(&social_metadata(&head, path)?);
+    }
+    Some(format!(
+        r#"{head}<link rel="icon" type="image/png" sizes="{ICON_PX}x{ICON_PX}" href="{root}{FAVICON}"></head>{body}"#
+    ))
+}
+
+fn social_metadata(head: &str, path: &str) -> Option<String> {
+    let title = head
+        .split_once("<title>")?
+        .1
+        .split_once("</title>")?
+        .0
+        .replace('"', "&quot;");
     let path = path
         .strip_suffix("index.html")
         .filter(|p| p.is_empty() || p.ends_with('/'))
         .unwrap_or(path);
     let url_path = utf8_percent_encode(path, PATH_ENCODE_SET);
     Some(format!(
-        r#"{before}</title>
-<meta property="og:title" content="{title}">
+        r#"<meta property="og:title" content="{title}">
 <meta property="og:type" content="website">
 <meta property="og:url" content="{SITE}{url_path}">
 <meta property="og:image" content="{SITE}{PREVIEW}">
 <meta property="og:image:width" content="{WIDTH_PX}">
 <meta property="og:image:height" content="{HEIGHT_PX}">
 <meta property="og:image:alt" content="SEPIKA ロゴ">
-<meta name="twitter:card" content="summary_large_image">{after}"#
+<meta name="twitter:card" content="summary_large_image">
+"#
     ))
 }
 
@@ -129,6 +157,31 @@ mod tests {
             r#"property="og:image" content="https://hrntsm.github.io/SEPIKA/social-preview.png""#
         ));
         assert!(page.ends_with("</head><body>本文</body>"));
+    }
+
+    #[test]
+    fn favicon_replaces_book_and_api_defaults_without_changing_other_links() {
+        let html = r#"<head><title>SEPIKA</title><link rel="icon" href="old.svg"><link rel="shortcut icon" href="old.png"><link rel="alternate icon" type="image/png" href="old.png"><link rel="stylesheet" href="style.css"></head><body>本文</body>"#;
+        for (path, href) in [
+            ("index.html", "favicon.png"),
+            ("guide/intro.html", "../favicon.png"),
+            ("api/sepika_core/index.html", "../../favicon.png"),
+        ] {
+            let page = with_metadata(html, path).unwrap();
+            assert!(page.contains(&format!(
+                r#"<link rel="icon" type="image/png" sizes="48x48" href="{href}">"#
+            )));
+            assert!(!page.contains("old."));
+            assert!(page.contains(r#"<link rel="stylesheet" href="style.css">"#));
+            assert_eq!(with_metadata(&page, path).unwrap(), page);
+        }
+    }
+
+    #[test]
+    fn favicon_ignores_book_error_page_base_url() {
+        let html = r#"<head><title>404</title><base href="/"></head>"#;
+        let page = with_metadata(html, "guide/404.html").unwrap();
+        assert!(page.contains(r#"href="https://hrntsm.github.io/SEPIKA/favicon.png""#));
     }
 
     #[test]
