@@ -427,38 +427,8 @@ fn build_shape_fibers(
     Ok((fibers, mats))
 }
 
-/// 材端解放で内部自由度へ分離した要素端回転。
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct EndRelease {
-    /// 可撓端系ローカル自由度 index（3,4,5 = i 端、9,10,11 = j 端）。
-    pub dof: usize,
-    /// 回転ばね剛性 [N·mm/rad]（ピンは 0）。
-    pub spring: f64,
-}
-
-/// 端条件とねじれ解放から、解放する回転自由度を決める。
-/// ねじり剛性がない部材（J≤0）の rx は解放しない。
-fn resolve_end_releases(
-    end_cond: &[sepika_core::model::EndCondition; 2],
-    torsion_release: [bool; 2],
-    has_torsion: bool,
-) -> SmallVec<[EndRelease; 6]> {
-    const ROT_DOFS: [(usize, usize); 6] = [(3, 0), (4, 0), (5, 0), (9, 1), (10, 1), (11, 1)];
-    let mut out = SmallVec::new();
-    for &(dof, end) in ROT_DOFS.iter() {
-        let is_torsion = dof == 3 || dof == 9;
-        let Some(spring) =
-            crate::frame::rotation_spring(end_cond[end], is_torsion && torsion_release[end])
-        else {
-            continue;
-        };
-        if is_torsion && !has_torsion {
-            continue;
-        }
-        out.push(EndRelease { dof, spring });
-    }
-    out
-}
+use crate::frame::prismatic::resolve_end_releases;
+pub use crate::frame::prismatic::EndRelease;
 
 /// スナップショットに保存する trial / committed 部材荷重。
 #[derive(Clone, Default)]
@@ -717,7 +687,6 @@ pub struct FiberBeam {
     pub phi_y: f64,
     /// せん断変形係数 φz。
     pub phi_z: f64,
-    pub k_shear: LocalMat,
     /// 要素ローカル系→グローバル系の回転。内部状態はローカル系で保持する。
     pub axis: crate::transform::LocalFrame,
     /// 塑性増分ヒンジ。
@@ -738,89 +707,6 @@ pub struct FiberBeam {
 }
 
 impl FiberBeam {
-    fn compute_shear_stiffness(l: f64, phi_y: f64, phi_z: f64, gas_y: f64, gas_z: f64) -> LocalMat {
-        let mut k = LocalMat::zeros(12);
-        if l <= 0.0 {
-            return k;
-        }
-        let planes: [([(usize, f64); 4], f64); 2] = [
-            (
-                [
-                    (1, 2.0 * phi_y / (2.0 * (1.0 + phi_y) * l)),
-                    (7, -2.0 * phi_y / (2.0 * (1.0 + phi_y) * l)),
-                    (5, phi_y / (2.0 * (1.0 + phi_y))),
-                    (11, phi_y / (2.0 * (1.0 + phi_y))),
-                ],
-                gas_y,
-            ),
-            (
-                [
-                    (2, -2.0 * phi_z / (2.0 * (1.0 + phi_z) * l)),
-                    (8, 2.0 * phi_z / (2.0 * (1.0 + phi_z) * l)),
-                    (4, phi_z / (2.0 * (1.0 + phi_z))),
-                    (10, phi_z / (2.0 * (1.0 + phi_z))),
-                ],
-                gas_z,
-            ),
-        ];
-        for (bg, gas) in planes {
-            if gas <= 0.0 {
-                continue;
-            }
-            for &(i, bi) in &bg {
-                for &(j, bj) in &bg {
-                    let v = gas * l * bi * bj;
-                    if v != 0.0 {
-                        k.set(i, j, k.get(i, j) + v);
-                    }
-                }
-            }
-        }
-        k
-    }
-
-    fn nominal_elastic_stiffness(
-        flex_length: f64,
-        phi_y: f64,
-        phi_z: f64,
-        k_shear: &LocalMat,
-        torsion_stiffness: Option<f64>,
-        d_nom: [f64; 3],
-    ) -> LocalMat {
-        let mut k_el = LocalMat::zeros(12);
-        for sgn in [-1.0_f64, 1.0] {
-            let xi = sgn / 3.0_f64.sqrt();
-            let w_phys = flex_length / 2.0;
-            let b = Self::compute_b_matrix(xi, flex_length, phi_y, phi_z);
-            for i in 0..12 {
-                for j in 0..12 {
-                    let mut val = 0.0;
-                    for (p, dp) in d_nom.iter().enumerate() {
-                        val += b[p][i] * dp * b[p][j];
-                    }
-                    if val != 0.0 {
-                        k_el.set(i, j, k_el.get(i, j) + val * w_phys);
-                    }
-                }
-            }
-        }
-        for i in 0..12 {
-            for j in 0..12 {
-                let v = k_shear.get(i, j);
-                if v != 0.0 {
-                    k_el.set(i, j, k_el.get(i, j) + v);
-                }
-            }
-        }
-        if let Some(kt) = torsion_stiffness {
-            k_el.set(3, 3, k_el.get(3, 3) + kt);
-            k_el.set(9, 9, k_el.get(9, 9) + kt);
-            k_el.set(3, 9, k_el.get(3, 9) - kt);
-            k_el.set(9, 3, k_el.get(9, 3) - kt);
-        }
-        k_el
-    }
-
     /// 諸元は要素座標系で与える。両端剛接としてヒンジを両端有効にする。剛域なし。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_raw_parts(
@@ -842,21 +728,19 @@ impl FiberBeam {
         let flex_length = length;
         let phi_y = fiber_shear_factor(e * iz_elem, g * as_y_elem, flex_length);
         let phi_z = fiber_shear_factor(e * iy_elem, g * as_z_elem, flex_length);
-        let k_shear =
-            Self::compute_shear_stiffness(flex_length, phi_y, phi_z, g * as_y_elem, g * as_z_elem);
         let lp = clamp_plastic_zone(lp, flex_length);
         let [(sec_a, mats_a), (sec_b, mats_b)] = sections;
         let gauss_points = vec![
             GaussPoint::new(-1.0, sec_a, mats_a),
             GaussPoint::new(1.0, sec_b, mats_b),
         ];
-        let k_el = Self::nominal_elastic_stiffness(
-            flex_length,
-            phi_y,
-            phi_z,
-            &k_shear,
-            (torsion_j > 0.0 && length > 0.0).then(|| g * torsion_j / length),
-            [e * area, e * iy_elem, e * iz_elem],
+        let k_el = crate::frame::prismatic::elastic_stiffness(
+            length,
+            [length; 2],
+            [phi_y, phi_z],
+            e * area,
+            [e * iz_elem, e * iy_elem],
+            g * torsion_j,
         );
         let hinge = HingeState::new(
             [[lp; 2]; 2],
@@ -886,7 +770,6 @@ impl FiberBeam {
             g,
             phi_y,
             phi_z,
-            k_shear,
             axis,
             hinge,
             eval_sections: vec![0.0, 0.5, 1.0],
@@ -965,24 +848,14 @@ impl FiberBeam {
         {
             return Err(reason);
         }
-        let geometry = crate::transform::EndGeometry::try_of_element(data, model)?;
-        let length = geometry.length;
         let beam_props = crate::frame::beam::BeamElement::try_new(data, model)?;
+        let length = beam_props.length;
         let arms = beam_props.bending_arms_mm();
         let [rigid_i, rigid_j] = arms[0];
         let [flex_length, length_z_mm] = beam_props.flex_lengths_mm();
         let torsion_j = beam_props.j;
-        let e = beam_props.e;
         let g = beam_props.g;
-        let sec_iy = beam_props.iz;
-        let sec_iz = beam_props.iy;
-        let sec_as_y = beam_props.as_z;
-        let sec_as_z = beam_props.as_y;
-        let phi_y = fiber_shear_factor(e * sec_iy, g * sec_as_z, flex_length);
-        let phi_z = fiber_shear_factor(e * sec_iz, g * sec_as_y, length_z_mm);
-        let k_shear = crate::frame::prismatic::by_plane(arms, |[i, j]| {
-            Self::compute_shear_stiffness(length - i - j, phi_y, phi_z, g * sec_as_z, g * sec_as_y)
-        });
+        let [phi_y, phi_z] = beam_props.flex_shear_factors();
 
         let build = |end: usize| -> Result<GaussPoint, String> {
             let member =
@@ -1022,40 +895,12 @@ impl FiberBeam {
         };
         let mut gauss_points = vec![build(0)?, build(1)?];
         let lp_mm = plastic_zone_lengths_mm(data, model, [flex_length, length_z_mm], lp);
-        let d_nom = [
-            beam_props.e * beam_props.a,
-            beam_props.e * beam_props.iy,
-            beam_props.e * beam_props.iz,
-        ];
-        let mut initial_elastic_stiffness = crate::frame::prismatic::by_plane(arms, |[i, j]| {
-            Self::nominal_elastic_stiffness(
-                length - i - j,
-                phi_y,
-                phi_z,
-                &k_shear,
-                (torsion_j > 0.0 && length > 0.0).then(|| g * torsion_j / length),
-                d_nom,
-            )
-        });
-        let axial_stiffness = d_nom[0] / length;
-        for (i, j, sign) in [(0, 0, 1.0), (0, 6, -1.0), (6, 0, -1.0), (6, 6, 1.0)] {
-            initial_elastic_stiffness.set(i, j, sign * axial_stiffness);
-        }
-
-        let axis = crate::transform::LocalFrame::from_nodes(
-            geometry.coords[0],
-            geometry.coords[1],
-            data.local_axis.ref_vector,
-        )
-        .map_err(|reason| format!("部材 ID {} の局所座標: {reason}", data.id.0))?;
-
+        let initial_elastic_stiffness = beam_props.checked_stiffness_flex_raw()?;
+        let axis = beam_props.axis;
         let releases = resolve_end_releases(
-            &data.end_cond,
-            [
-                crate::frame::beam::i_end_torsion_release(data, model),
-                false,
-            ],
-            torsion_j > 0.0 && g > 0.0,
+            &beam_props.end_cond,
+            beam_props.torsion_release,
+            torsion_j > 0. && g > 0.,
         );
         let trial_int = SmallVec::from_elem(0.0, releases.len());
 
@@ -1080,7 +925,7 @@ impl FiberBeam {
             initial_elastic_stiffness,
             committed_int: trial_int.clone(),
             trial_int,
-            nodes: [data.nodes[0], data.nodes[1]],
+            nodes: beam_props.nodes,
             gauss_points,
             mass_properties: beam_props.mass_properties,
             mass_properties_error: beam_props.mass_properties_error,
@@ -1088,10 +933,9 @@ impl FiberBeam {
             g,
             phi_y,
             phi_z,
-            k_shear,
             axis,
             hinge,
-            eval_sections: crate::frame::beam::member_eval_sections(data, model, length),
+            eval_sections: beam_props.eval_sections,
             committed_disp: [0.0; 12],
             trial_disp: [0.0; 12],
         })
@@ -1304,28 +1148,6 @@ impl FiberBeam {
             .unwrap_or_else(|error| self.constitutive_failure(&error))
     }
 
-    /// ひずみ－変位行列（行 0: 軸ひずみ、行 1: κy、行 2: κz）。
-    fn compute_b_matrix(xi: f64, l: f64, phi_y: f64, phi_z: f64) -> [[f64; 12]; 3] {
-        let inv_l = 1.0 / l;
-        let inv_l2 = 1.0 / (l * l);
-        let mut b = [[0.0; 12]; 3];
-        b[0][0] = -inv_l;
-        b[0][6] = inv_l;
-        let cz = 1.0 / (1.0 + phi_z);
-        b[1][2] = -6.0 * xi * inv_l2 * cz;
-        b[1][4] = -(1.0 - 3.0 * xi + phi_z) * inv_l * cz;
-        b[1][8] = 6.0 * xi * inv_l2 * cz;
-        b[1][10] = (1.0 + 3.0 * xi + phi_z) * inv_l * cz;
-        let cy = 1.0 / (1.0 + phi_y);
-        b[2][1] = 6.0 * xi * inv_l2 * cy;
-        b[2][5] = -(1.0 - 3.0 * xi + phi_y) * inv_l * cy;
-        b[2][7] = -6.0 * xi * inv_l2 * cy;
-        b[2][11] = (1.0 + 3.0 * xi + phi_y) * inv_l * cy;
-        b
-    }
-}
-
-impl FiberBeam {
     fn member_load_map(&self, loads: &[MemberLoad]) -> Result<Option<FrameDeadLoadMap>, String> {
         if loads.is_empty() {
             return Ok(None);
@@ -1341,7 +1163,7 @@ impl FiberBeam {
             &self.axis,
             self.length,
             self.arms_mm(),
-            [0.; 2],
+            [self.phi_y, self.phi_z],
         )
         .map(Some)
     }
@@ -1367,47 +1189,44 @@ impl FiberBeam {
                     self.element_id, self.nodes
                 ))
             })?;
-        let previous = self.snapshot_state();
-        if let Some(map) = replacement {
-            self.member_load_state.trial_member_loads = absolute_loads.unwrap().to_vec();
-            self.member_load_state.trial_load_map = map;
-        }
-        let du_global: [f64; 12] = std::array::from_fn(|i| du.data[i]);
-        let du_local = self.axis.rotate_to_local(&du_global);
-        for i in 0..12 {
-            self.trial_disp[i] += du_local[i];
-        }
-        if self.flex_length <= 0.0 {
-            return Ok(());
-        }
-        if let Err(error) = self
-            .solve_internal_dofs()
-            .and_then(|()| self.trial_global_force().map(|_| ()).map_err(Into::into))
-            .and_then(|()| {
-                self.current_loaded_response()
-                    .map(|_| ())
-                    .map_err(Into::into)
-            })
-            .and_then(|()| {
-                let k = self.hinge_tangent(&self.hinge)?;
-                let condensed = self.condensed_release_tangent(&k)?;
-                if condensed.data.iter().any(|v| !v.is_finite()) {
-                    return Err("端部接続接線が非有限です".into());
-                }
-                Ok(())
-            })
-        {
-            self.restore_state(previous.as_ref());
-            return Err(error.with_context(format!(
-                "Fiber 要素 {:?}（節点 {:?}）の構成則を解けません",
-                self.element_id, self.nodes
-            )));
-        }
-        self.connection_started = true;
-        if commit {
-            self.commit_state();
-        }
-        Ok(())
+        super::update_with_rollback(self, commit, |beam| {
+            if let Some(map) = replacement {
+                beam.member_load_state.trial_member_loads = absolute_loads.unwrap().to_vec();
+                beam.member_load_state.trial_load_map = map;
+            }
+            let du_global: [f64; 12] = std::array::from_fn(|i| du.data[i]);
+            let du_local = beam.axis.rotate_to_local(&du_global);
+            for i in 0..12 {
+                beam.trial_disp[i] += du_local[i];
+            }
+            if beam.flex_length <= 0.0 {
+                return Ok(());
+            }
+            if let Err(error) = beam
+                .solve_internal_dofs()
+                .and_then(|()| beam.trial_global_force().map(|_| ()).map_err(Into::into))
+                .and_then(|()| {
+                    beam.current_loaded_response()
+                        .map(|_| ())
+                        .map_err(Into::into)
+                })
+                .and_then(|()| {
+                    let k = beam.hinge_tangent(&beam.hinge)?;
+                    let condensed = beam.condensed_release_tangent(&k)?;
+                    if condensed.data.iter().any(|v| !v.is_finite()) {
+                        return Err("端部接続接線が非有限です".into());
+                    }
+                    Ok(())
+                })
+            {
+                return Err(error.with_context(format!(
+                    "Fiber 要素 {:?}（節点 {:?}）の構成則を解けません",
+                    beam.element_id, beam.nodes
+                )));
+            }
+            beam.connection_started = true;
+            Ok(())
+        })
     }
 }
 
@@ -1542,14 +1361,16 @@ impl ElementBehavior for FiberBeam {
     fn state_frame_load_response(
         &self,
     ) -> Result<Option<crate::behavior::LoadedFrameResponse>, String> {
+        if let Some(map) = &self.member_load_state.trial_load_map {
+            return self.current_response_from_map(map).map(Some);
+        }
         let map = FrameDeadLoadMap::with_shear_factors(
-            &self.member_load_state.trial_member_loads,
+            &[],
             &self.axis,
             self.length,
             self.arms_mm(),
-            [0.; 2],
-        )
-        .map_err(|error| format!("Fiber 要素 {:?}の部材荷重応答: {error}", self.element_id))?;
+            [self.phi_y, self.phi_z],
+        )?;
         self.current_response_from_map(&map)
             .map(Some)
             .map_err(|error| format!("Fiber 要素 {:?}の部材荷重応答: {error}", self.element_id))
@@ -1598,14 +1419,12 @@ impl ElementBehavior for FiberBeam {
                 crate::frame::prismatic::lumped_mass(mass_properties.total_mass(self.length))
             }
             MassOption::Consistent => {
-                let flex = crate::frame::prismatic::by_plane(self.arms_mm(), |[i, j]| {
-                    crate::frame::prismatic::consistent_mass_timoshenko(
-                        mass_properties,
-                        self.length - i - j,
-                        self.phi_y,
-                        self.phi_z,
-                    )
-                });
+                let flex = crate::frame::prismatic::flexible_mass(
+                    mass_properties,
+                    self.length,
+                    self.arms_mm(),
+                    [self.phi_y, self.phi_z],
+                );
                 if let Some(connection) = &self.wall_connection {
                     let mass = connection
                         .initial_consistent_mass(&self.initial_elastic_stiffness, &flex)

@@ -71,7 +71,7 @@ pub struct HingeView {
     pub model: AnalysisHingeModel,
     /// M-θ 骨格 [theta(rad), moment(N·mm)]。持たないモデルは `None`。
     pub backbone: Option<Vec<[f64; 2]>>,
-    /// RC明示基準の総部材角骨格。backboneは弾性M/S控除後の追加角を表示する。
+    /// 一軸回転ばねの総角骨格。backboneは弾性M/S控除後の追加角を表示する。
     pub total_backbone: Option<Vec<[f64; 2]>>,
     /// 逆対称基準で両端の配筋に代えて中央断面を全長に仮定する場合。
     pub assumed_center_section: bool,
@@ -198,7 +198,7 @@ pub fn build_hinge_view_at_end(
 ) -> Result<HingeView, RebarGeometryError> {
     let position = MemberPosition::end(end);
     let index = WallSideColumnIndex::build(model);
-    let steel_coupled = kind == AnalysisKind::Incremental && model.uses_steel_nm_end_springs(data);
+    let steel_coupled = model.uses_steel_nm_end_springs(data);
     if let Some(reason) =
         super::wall_side_column_input_issue_with_index(data, model, Some(kind), &index)
     {
@@ -286,24 +286,19 @@ fn spring_view(
     let mn = backbone.mn;
     let points = backbone.points_with_mn(axial_force_compression_positive);
     let total_reference = uses_total_rotation_reference(data, model, rule);
-    let total_backbone = total_reference.then(|| points.clone());
-    let points = if total_reference {
-        points
-            .into_iter()
-            .map(|[theta, moment]| [theta - moment / backbone.k_rot, moment])
-            .collect()
-    } else {
-        points
-    };
+    let total_backbone = Some(points.clone());
+    let points = points
+        .into_iter()
+        .map(|[theta, moment]| [theta - moment / backbone.k_rot, moment])
+        .collect();
     HingeView {
         model: AnalysisHingeModel::ConcentratedSpring,
         backbone: Some(points),
         total_backbone,
         assumed_center_section: total_reference && rc_reference_uses_center(data, model),
-        unavailability_reason: (kind == AnalysisKind::Incremental
-            && model.element_material(data).is_some_and(|material| {
-                material.category == sepika_core::model::MaterialCategory::Steel
-            }))
+        unavailability_reason: (model.element_material(data).is_some_and(|material| {
+            material.category == sepika_core::model::MaterialCategory::Steel
+        }))
         .then(|| {
             "この鋼断面は軸力・二軸曲げ連成ばねの適用対象外です。従来の集中ばねを使います。".into()
         }),
@@ -716,7 +711,7 @@ mod tests {
         assert!((mn.my0 - yield_moment).abs() < 1e-9);
         assert!((mn.n_allow - n_allow.max(1.0)).abs() < 1e-9);
 
-        let points = view.backbone.expect("集中ばねは骨格を返す");
+        let points = view.total_backbone.expect("集中ばねは骨格を返す");
         assert_eq!(points.len(), 3, "標準型は原点・降伏点・降伏後端点");
         assert_eq!(points[0], [0.0, 0.0]);
 
@@ -835,7 +830,7 @@ mod tests {
         let [(_ri, retro_backbone), (_rj, _)] =
             build_flexural_springs(&beam, &model, HysteresisModel::Retrograde, basis);
         assert!(retro.mn_linear.is_none());
-        assert_eq!(retro.backbone.unwrap(), retro_backbone.points);
+        assert_eq!(retro.total_backbone.unwrap(), retro_backbone.points);
         assert_eq!(retro_backbone.points.len(), 4, "逆行型はトリリニア");
 
         model.set_member_hysteresis(ElemId(0), HysteresisModel::SteelBuckling);
@@ -843,7 +838,7 @@ mod tests {
         let [(_bi, buckle_backbone), (_bj, _)] =
             build_flexural_springs(&beam, &model, HysteresisModel::SteelBuckling, basis);
         assert!(buckle.mn_linear.is_some());
-        assert_eq!(buckle.backbone.unwrap(), buckle_backbone.points);
+        assert_eq!(buckle.total_backbone.unwrap(), buckle_backbone.points);
         assert_eq!(buckle_backbone.points.len(), 5, "座屈考慮型は 5 折れ点");
     }
 
@@ -857,7 +852,7 @@ mod tests {
         let axial = 2.0e5;
         let view = build_hinge_view(&beam, &model, basis, kind, axial, 8, 24).expect("配筋は妥当");
         let mn = view.mn_linear.expect("N-M 線形相関");
-        let points = view.backbone.expect("骨格");
+        let points = view.total_backbone.expect("骨格");
         let expected = mn.moment_limit(axial);
         let [(_i, backbone), (mut sj, _)] =
             build_flexural_springs(&beam, &model, HysteresisModel::Standard, basis);
@@ -895,7 +890,7 @@ mod tests {
 
         let view = build_hinge_view(&beam, &model, basis, kind, axial, 8, 24).expect("配筋は妥当");
         let mn = view.mn_linear.expect("N-M 線形相関");
-        let points = view.backbone.expect("骨格");
+        let points = view.total_backbone.expect("骨格");
         assert_eq!(points.len(), 3);
         let expected = mn.moment_limit(axial);
 
@@ -929,7 +924,7 @@ mod tests {
         let axial = 1.0e5;
         let view = build_hinge_view(&beam, &model, basis, kind, axial, 8, 24).expect("配筋は妥当");
         let mn = view.mn_linear.expect("N-M 線形相関");
-        let points = view.backbone.expect("骨格");
+        let points = view.total_backbone.expect("骨格");
         let expected = mn.moment_limit(axial);
         assert_eq!(points.len(), 5);
 

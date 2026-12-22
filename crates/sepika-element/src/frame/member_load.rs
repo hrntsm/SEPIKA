@@ -154,6 +154,35 @@ pub struct FrameDeadLoadMap {
 }
 
 impl FrameDeadLoadMap {
+    /// 接続を縮約した節点残差と、可撓端の実断面力をそれぞれ復元する。
+    pub(crate) fn response(
+        self,
+        raw: [f64; 12],
+        residual: [f64; 12],
+    ) -> Result<crate::behavior::LoadedFrameResponse, String> {
+        let gf = std::array::from_fn(|i| raw[i] - self.flex_load[i]);
+        let node = super::rigid_arm::to_node_force_by_axis(&gf, self.arms_mm);
+        let physical = std::array::from_fn(|i| node[i] - self.rigid_node_load[i]);
+        let global = self.frame.rotate_to_global(&physical);
+        if residual
+            .iter()
+            .chain(&gf)
+            .chain(&physical)
+            .chain(&global)
+            .any(|v| !v.is_finite())
+        {
+            return Err("荷重込み端力が非有限です".into());
+        }
+        Ok(crate::behavior::LoadedFrameResponse {
+            nodal_residual: crate::behavior::LocalVec {
+                data: smallvec::SmallVec::from_slice(&residual),
+            },
+            physical_frame_end_force_global: global,
+            flex_face_force_local: gf,
+            section: LoadedFrameSection::new(self, physical),
+        })
+    }
+
     /// 解決済み剛域長 `[mm]` と全長座標の荷重を受け取る。フェイス上の集中荷重は可撓側に属する。
     /// 曲げは Hermite 形状関数で換算する。不正入力・非有限な計算結果はエラーを返す。
     pub fn new(

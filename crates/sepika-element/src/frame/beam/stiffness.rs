@@ -23,17 +23,17 @@ impl BeamElement {
         ]
     }
 
-    pub(crate) fn flexible_mass(&self, total_rotation_reference: bool) -> LocalMat {
-        crate::frame::prismatic::by_plane(self.bending_arms_mm(), |[i, j]| {
-            let length_mm = self.length - i - j;
-            let [phi_z, phi_y] = self.mass_shear_factors(length_mm);
-            crate::frame::prismatic::consistent_mass_timoshenko(
-                self.mass_properties,
-                length_mm,
-                if total_rotation_reference { 0. } else { phi_z },
-                phi_y,
-            )
-        })
+    pub(crate) fn flexible_mass(&self) -> LocalMat {
+        let [ly, lz] = self.flex_lengths_mm();
+        crate::frame::prismatic::flexible_mass(
+            self.mass_properties,
+            self.length,
+            self.bending_arms_mm(),
+            [
+                self.mass_shear_factors(ly)[0],
+                self.mass_shear_factors(lz)[1],
+            ],
+        )
     }
     pub(crate) fn mass_shear_factors(&self, length_mm: f64) -> [f64; 2] {
         if !(length_mm > 0.0 && self.g > 0.0) {
@@ -52,57 +52,14 @@ impl BeamElement {
         phiy: f64,
         [ly, lz]: [f64; 2],
     ) -> LocalMat {
-        let (e, g, a, iy, iz, jj, l) = (
-            self.e,
-            self.g,
-            self.a,
-            self.iy,
-            self.iz,
-            self.j,
+        crate::frame::prismatic::elastic_stiffness(
             self.length,
-        );
-        let az = e * iz / ((1.0 + phiz) * ly * ly * ly);
-        let ay = e * iy / ((1.0 + phiy) * lz * lz * lz);
-
-        let mut k = LocalMat::zeros(12);
-        let mut s = |i: usize, j: usize, v: f64| {
-            k.set(i, j, v);
-            if i != j {
-                k.set(j, i, v);
-            }
-        };
-
-        s(0, 0, e * a / l);
-        s(6, 6, e * a / l);
-        s(0, 6, -e * a / l);
-        let torsion = if jj == 0.0 { 0.0 } else { g * jj / l };
-        s(3, 3, torsion);
-        s(9, 9, torsion);
-        s(3, 9, -torsion);
-
-        s(1, 1, 12.0 * az);
-        s(7, 7, 12.0 * az);
-        s(1, 7, -12.0 * az);
-        s(1, 5, 6.0 * az * ly);
-        s(1, 11, 6.0 * az * ly);
-        s(5, 7, -6.0 * az * ly);
-        s(7, 11, -6.0 * az * ly);
-        s(5, 5, (4.0 + phiz) * az * ly * ly);
-        s(11, 11, (4.0 + phiz) * az * ly * ly);
-        s(5, 11, (2.0 - phiz) * az * ly * ly);
-
-        s(2, 2, 12.0 * ay);
-        s(8, 8, 12.0 * ay);
-        s(2, 8, -12.0 * ay);
-        s(2, 4, -6.0 * ay * lz);
-        s(2, 10, -6.0 * ay * lz);
-        s(4, 8, 6.0 * ay * lz);
-        s(8, 10, 6.0 * ay * lz);
-        s(4, 4, (4.0 + phiy) * ay * lz * lz);
-        s(10, 10, (4.0 + phiy) * ay * lz * lz);
-        s(4, 10, (2.0 - phiy) * ay * lz * lz);
-
-        k
+            [ly, lz],
+            [phiz, phiy],
+            self.e * self.a,
+            [self.e * self.iz, self.e * self.iy],
+            if self.j == 0. { 0. } else { self.g * self.j },
+        )
     }
 
     /// 端部条件を要素剛性へ反映し、12×12（節点自由度のみ）を返す。
@@ -196,25 +153,14 @@ impl BeamElement {
     }
 
     pub(crate) fn end_releases(&self) -> SmallVec<[(usize, f64); 6]> {
-        const ROT_DOFS: [(usize, usize); 6] = [(3, 0), (4, 0), (5, 0), (9, 1), (10, 1), (11, 1)];
-
-        let has_torsion = self.j > 0.0 && self.g > 0.0;
-
-        let mut released: SmallVec<[(usize, f64); 6]> = SmallVec::new();
-        for &(r, end) in ROT_DOFS.iter() {
-            let is_torsion = r == 3 || r == 9;
-            let spring = crate::frame::rotation_spring(
-                self.end_cond[end],
-                is_torsion && self.torsion_release[end],
-            );
-            let Some(ks) = spring else { continue };
-            if is_torsion && !has_torsion {
-                continue;
-            }
-            released.push((r, ks));
-        }
-
-        released
+        crate::frame::prismatic::resolve_end_releases(
+            &self.end_cond,
+            self.torsion_release,
+            self.j > 0. && self.g > 0.,
+        )
+        .into_iter()
+        .map(|r| (r.dof, r.spring))
+        .collect()
     }
 
     /// 剛域長を可撓長が正に残る範囲へ解決した値 (λi, λj)。
@@ -233,15 +179,6 @@ impl BeamElement {
         self.condense_end_springs(&k_raw)
     }
 
-    pub(crate) fn local_stiffness_flex_rc_reference(&self) -> LocalMat {
-        self.condense_end_springs(&self.local_stiffness_flex_rc_reference_raw())
-    }
-
-    pub(crate) fn local_stiffness_flex_rc_reference_raw(&self) -> LocalMat {
-        let [_, phi_y] = self.flex_shear_factors();
-        self.local_stiffness_with_shear_factors(0.0, phi_y, self.flex_lengths_mm())
-    }
-
     pub(crate) fn bending_arms_mm(&self) -> [[f64; 2]; 2] {
         crate::frame::rigid_arm::resolved_arms_mm(&self.rigid, self.length)
     }
@@ -254,7 +191,7 @@ impl BeamElement {
         crate::frame::rigid_arm::flexible_lengths_mm(&self.rigid, self.length)
     }
 
-    pub(super) fn flex_shear_factors(&self) -> [f64; 2] {
+    pub(crate) fn flex_shear_factors(&self) -> [f64; 2] {
         let [ly, lz] = self.flex_lengths_mm();
         [
             bending_shear_factor(self.e * self.iz, self.g * self.as_y, ly),

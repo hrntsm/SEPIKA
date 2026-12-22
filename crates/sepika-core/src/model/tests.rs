@@ -834,7 +834,11 @@ fn time_history_defaults_independently_for_steel_nm_end_springs() {
         assert_eq!(model.member_hysteresis_th(id), inherited, "{shape:?}");
         for explicit in [Standard, SteelBuckling, Auto] {
             model.set_member_hysteresis_th(id, Some(explicit));
-            assert_eq!(model.member_hysteresis_th(id), Some(explicit));
+            assert_eq!(
+                model.member_hysteresis_th(id),
+                (!independent_time_history).then_some(explicit)
+            );
+            assert_eq!(model.member_hysteresis_th_raw(id), Some(explicit));
         }
         model.set_member_hysteresis_th(id, None);
 

@@ -1536,3 +1536,221 @@ fn xyz_brace_public_time_history_entries_reject_invalid_geometry_without_panicki
         }
     }
 }
+
+fn corner_frame(rc: bool, regime: ForceRegime) -> Model {
+    use sepika_core::model::{FrameSectionUse, HysteresisModel, RcBeamReference};
+    use sepika_core::section_shape::{
+        BeamStirrup, RcBeamRebar, RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape,
+        StandardRebar,
+    };
+    let mut m = fiber_column_model(235.);
+    let mut support = m.nodes[0].clone();
+    support.id = NodeId(2);
+    support.coord = [6000., 0., 3000.];
+    m.nodes.push(support);
+    m.nodes[1].restraint = Dof6Mask(0b101110);
+    m.nodes[1].mass = Some([1., 0., 0., 0., 1e6, 0.]);
+    m.elements[0].force_regime = regime;
+    let mut girder = m.elements[0].clone();
+    girder.id = ElemId(1);
+    girder.nodes = smallvec::smallvec![NodeId(1), NodeId(2)];
+    girder.section = Some(SectionId(1));
+    girder.local_axis.ref_vector = [0., 0., 1.];
+    m.elements.push(girder);
+    for e in &mut m.elements {
+        e.rigid_zone.length_i = 175.;
+        e.rigid_zone.length_j = 150.;
+        e.rigid_zone.local_z_mm = Some([80., 195.]);
+    }
+    let steel = m.materials[0].clone();
+    let shapes = if rc {
+        m.materials[0] = Material {
+            category: MaterialCategory::Concrete,
+            young: 20000.,
+            density: 2.4e-9,
+            name: "FC24".into(),
+            fc: Some(24.),
+            fy: None,
+            ..steel.clone()
+        };
+        m.materials.push(Material {
+            id: MaterialId(1),
+            category: MaterialCategory::Rebar,
+            name: "SD345".into(),
+            fy: Some(345.),
+            ..steel
+        });
+        m.set_member_rc_beam_reference(
+            ElemId(1),
+            (regime == ForceRegime::ConcentratedSpring)
+                .then_some(RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce),
+        );
+        for i in [0, 1] {
+            m.set_member_hysteresis(
+                ElemId(i),
+                if regime == ForceRegime::Fiber {
+                    HysteresisModel::OriginOriented
+                } else {
+                    HysteresisModel::Takeda
+                },
+            );
+        }
+        let tie = RebarSize::Standard(StandardRebar::D10);
+        [
+            SectionShape::RcColumnRect {
+                b: 550.,
+                d: 600.,
+                rebar: RcRectColumnRebar {
+                    main_dia: RebarSize::Standard(StandardRebar::D25),
+                    x: vec![4],
+                    y: vec![4],
+                    cover: 40.,
+                    hoop: RectColumnHoop {
+                        dia: tie,
+                        pitch: 100.,
+                        legs_x: 2,
+                        legs_y: 2,
+                    },
+                },
+            },
+            SectionShape::RcBeamRect {
+                b: 350.,
+                d: 650.,
+                rebar: RcBeamRebar {
+                    main_dia: RebarSize::Standard(StandardRebar::D29),
+                    top: vec![3],
+                    bottom: vec![3],
+                    cover: 40.,
+                    stirrup: BeamStirrup {
+                        dia: tie,
+                        pitch: 100.,
+                        legs: 2,
+                    },
+                },
+            },
+        ]
+    } else {
+        m.materials[0].name = "SN400B".into();
+        m.materials[0].density = 7.85e-9;
+        [
+            SectionShape::SteelPipe {
+                outer_dia: 318.,
+                thick: 12.,
+            },
+            SectionShape::SteelH {
+                height: 400.,
+                width: 200.,
+                web_thick: 8.,
+                flange_thick: 13.,
+                root_r: Some(0.),
+            },
+        ]
+    };
+    m.sections = shapes
+        .into_iter()
+        .enumerate()
+        .map(|(i, shape)| {
+            let mut s = shape.to_section(SectionId(i as u32), format!("S{i}"));
+            s.frame_use = Some([FrameSectionUse::Column, FrameSectionUse::Girder][i]);
+            s.material = Some(MaterialId(0));
+            if rc {
+                s.rebar_material = Some(MaterialId(1));
+                s.shear_rebar_material = Some(MaterialId(1));
+            }
+            s
+        })
+        .collect();
+    m
+}
+
+#[test]
+fn corner_frame_tangent_and_small_sway_match_linear_before_gravity() {
+    use crate::common::elem_loop::apply_du_trial;
+    use crate::common::tangent::{assemble_k, compute_f_int};
+    use sepika_core::model::AnalysisKind;
+    use sepika_element::factory::{prepare_nonlinear_elements, StrengthBasis};
+
+    for rc in [true, false] {
+        for regime in [ForceRegime::ConcentratedSpring, ForceRegime::Fiber] {
+            let model = corner_frame(rc, regime);
+            let map = DofMap::build(&model);
+            let k = assemble_global_k(&model, &map);
+            let du = [1e-5, 2e-9];
+            assert_eq!(map.n_active(), du.len());
+            for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
+                let mut elements = prepare_nonlinear_elements(&model, kind, StrengthBasis::Nominal)
+                    .unwrap()
+                    .build(&[]);
+                let initial = assemble_k(&model, &map, &elements);
+                apply_du_trial(&model, &map, &mut elements, &du).unwrap();
+                let forces = compute_f_int(&model, &map, &elements);
+                for (i, force) in forces.iter().enumerate() {
+                    let mut expected = 0.;
+                    for (j, delta) in du.iter().enumerate() {
+                        let kij = *k.get(i, j).unwrap_or(&0.);
+                        assert_eq!(*initial.get(i, j).unwrap_or(&0.), kij);
+                        expected += kij * delta;
+                    }
+                    let diff = (force - expected).abs() / expected.abs().max(1.);
+                    eprintln!("RC={rc} {regime:?} {kind:?} 自由度{i} 復元力差 {diff:e}");
+                    assert!(diff < 1e-5);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn corner_frame_small_free_vibration_matches_linear_for_both_materials_and_laws() {
+    for rc in [true, false] {
+        for regime in [ForceRegime::ConcentratedSpring, ForceRegime::Fiber] {
+            let model = corner_frame(rc, regime);
+            let dofmap = DofMap::build(&model);
+            let reducer = Reducer::build(&model, &dofmap);
+            let dt = 0.0005;
+            let wave = zero_wave(dt, 60);
+            let newmark = NewmarkCfg {
+                beta: 0.25,
+                gamma: 0.5,
+                dt,
+            };
+            let damping = Damping::StiffnessProportional {
+                h: 0.02,
+                omega: 100.,
+                basis: StiffnessKind::Initial,
+            };
+            let u0 = [1e-4, 0.];
+            let v0 = [0.; 2];
+            let a = linear_time_history_analysis(
+                &model, &dofmap, &reducer, &wave, &newmark, &damping, &u0, &v0, None,
+            )
+            .unwrap();
+            let b = nonlinear_time_history_analysis(
+                &model,
+                &dofmap,
+                &reducer,
+                &wave,
+                &newmark,
+                &damping,
+                DampingAccumulation::NonCumulative,
+                &u0,
+                &v0,
+                NonlinearThCfg::new(30, 1e-10),
+            )
+            .unwrap();
+            assert_eq!(a.time, b.time);
+            let x = &a.history.node_disp;
+            let y = &b.history.node_disp;
+            assert_eq!(x.len(), y.len());
+            assert!(x.len() >= 61);
+            let err = x
+                .iter()
+                .zip(y)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0., f64::max)
+                / u0[0];
+            eprintln!("RC={rc} {regime:?} 初期振幅に対する最大変位差 {err:e}");
+            assert!(err < 1e-4);
+        }
+    }
+}

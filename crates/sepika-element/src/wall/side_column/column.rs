@@ -70,7 +70,7 @@ impl InPlaneReleasedColumn {
             return Err(format!("質量特性を解決できません: {error}"));
         }
         let properties = self.inner.mass_properties;
-        let raw_mass = self.inner.flexible_mass(false);
+        let raw_mass = self.inner.flexible_mass();
         let mass = self
             .try_release_connection()?
             .initial_consistent_mass(&self.inner.local_stiffness_flex_raw(), &raw_mass)

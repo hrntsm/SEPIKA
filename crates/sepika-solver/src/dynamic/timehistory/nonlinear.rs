@@ -222,7 +222,7 @@ fn run_nonlinear_time_history(
     let solver_backend = crate::common::tangent::tangent_solver_backend(&behaviors);
     if matches!(solver_backend, SolverBackend::DirectSparseLu) && damping.is_tangent_based() {
         return Err(SolveError::InvalidInput(
-            "S造仕口パネルの軸力連成を含む非線形時刻歴では瞬間剛性比例減衰を使用できません".into(),
+            "S造仕口パネルの軸力連成・鋼材端連成・せん断ばねなど非対称接線を使う非線形時刻歴では瞬間剛性比例減衰を使用できません".into(),
         ));
     }
     for b in behaviors.iter_mut() {

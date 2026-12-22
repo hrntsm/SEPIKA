@@ -431,26 +431,7 @@ impl FiberBeam {
     ) -> Result<crate::behavior::LoadedFrameResponse, String> {
         let e = self.elem_disp(&self.flex_disp());
         let raw = self.elem_internal_force(&e);
-        let gf = std::array::from_fn(|i| raw[i] - map.flex_load()[i]);
-        let node = crate::frame::rigid_arm::to_node_force_by_axis(&gf, self.arms_mm());
-        let physical = std::array::from_fn(|i| node[i] - map.rigid_node_load()[i]);
-        let global = self.axis.rotate_to_global(&physical);
-        if gf
-            .iter()
-            .chain(&physical)
-            .chain(&global)
-            .any(|v| !v.is_finite())
-        {
-            return Err("荷重込み物理材端力が非有限です".into());
-        }
-        Ok(crate::behavior::LoadedFrameResponse {
-            nodal_residual: crate::behavior::LocalVec {
-                data: smallvec::SmallVec::from_slice(&self.trial_global_force()?),
-            },
-            physical_frame_end_force_global: global,
-            flex_face_force_local: gf,
-            section: crate::frame::member_load::LoadedFrameSection::new(map.clone(), physical),
-        })
+        map.clone().response(raw, self.trial_global_force()?)
     }
 
     pub(super) fn trial_global_force(&self) -> Result<[f64; 12], String> {

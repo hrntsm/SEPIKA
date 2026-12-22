@@ -111,7 +111,7 @@ impl ElementBehavior for BeamElement {
                 mass_properties.total_mass(self.length),
             )),
             MassOption::Consistent => {
-                let flex = self.flexible_mass(false);
+                let flex = self.flexible_mass();
                 let k_flex = self.checked_stiffness_flex_raw()?;
                 let releases = self.end_releases();
                 let mm = crate::frame::prismatic::condense_end_releases_with_mass(

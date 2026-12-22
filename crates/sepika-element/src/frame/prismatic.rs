@@ -860,3 +860,101 @@ mod tests {
         k
     }
 }
+
+use smallvec::SmallVec;
+/// 材端解放で内部自由度へ分離した要素端回転。
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EndRelease {
+    /// 可撓端系ローカル自由度 index（3,4,5 = i 端、9,10,11 = j 端）。
+    pub dof: usize,
+    /// 回転ばね剛性 [N·mm/rad]（ピンは 0）。
+    pub spring: f64,
+}
+
+/// 端条件とねじれ解放から、解放する回転自由度を決める。
+/// ねじり剛性がない部材（J≤0）の rx は解放しない。
+pub(crate) fn resolve_end_releases(
+    end_cond: &[sepika_core::model::EndCondition; 2],
+    torsion_release: [bool; 2],
+    has_torsion: bool,
+) -> SmallVec<[EndRelease; 6]> {
+    const ROT_DOFS: [(usize, usize); 6] = [(3, 0), (4, 0), (5, 0), (9, 1), (10, 1), (11, 1)];
+    let mut out = SmallVec::new();
+    for &(dof, end) in ROT_DOFS.iter() {
+        let is_torsion = dof == 3 || dof == 9;
+        let Some(spring) =
+            crate::frame::rotation_spring(end_cond[end], is_torsion && torsion_release[end])
+        else {
+            continue;
+        };
+        if is_torsion && !has_torsion {
+            continue;
+        }
+        out.push(EndRelease { dof, spring });
+    }
+    out
+}
+
+/// 節点間の軸・ねじりと方向別可撓部の曲げ・せん断。配列は局所 y, z 変位の順。
+pub(crate) fn elastic_stiffness(
+    l: f64,
+    [ly, lz]: [f64; 2],
+    [phiz, phiy]: [f64; 2],
+    ea: f64,
+    [eiz, eiy]: [f64; 2],
+    gj: f64,
+) -> LocalMat {
+    let az = eiz / ((1.0 + phiz) * ly * ly * ly);
+    let ay = eiy / ((1.0 + phiy) * lz * lz * lz);
+
+    let mut k = LocalMat::zeros(12);
+    let mut s = |i: usize, j: usize, v: f64| {
+        k.set(i, j, v);
+        if i != j {
+            k.set(j, i, v);
+        }
+    };
+
+    s(0, 0, ea / l);
+    s(6, 6, ea / l);
+    s(0, 6, -ea / l);
+    let torsion = gj / l;
+    s(3, 3, torsion);
+    s(9, 9, torsion);
+    s(3, 9, -torsion);
+
+    s(1, 1, 12.0 * az);
+    s(7, 7, 12.0 * az);
+    s(1, 7, -12.0 * az);
+    s(1, 5, 6.0 * az * ly);
+    s(1, 11, 6.0 * az * ly);
+    s(5, 7, -6.0 * az * ly);
+    s(7, 11, -6.0 * az * ly);
+    s(5, 5, (4.0 + phiz) * az * ly * ly);
+    s(11, 11, (4.0 + phiz) * az * ly * ly);
+    s(5, 11, (2.0 - phiz) * az * ly * ly);
+
+    s(2, 2, 12.0 * ay);
+    s(8, 8, 12.0 * ay);
+    s(2, 8, -12.0 * ay);
+    s(2, 4, -6.0 * ay * lz);
+    s(2, 10, -6.0 * ay * lz);
+    s(4, 8, 6.0 * ay * lz);
+    s(8, 10, 6.0 * ay * lz);
+    s(4, 4, (4.0 + phiy) * ay * lz * lz);
+    s(10, 10, (4.0 + phiy) * ay * lz * lz);
+    s(4, 10, (2.0 - phiy) * ay * lz * lz);
+
+    k
+}
+
+pub(crate) fn flexible_mass(
+    properties: SectionMassProperties,
+    length_mm: f64,
+    arms_mm: [[f64; 2]; 2],
+    [phi_y, phi_z]: [f64; 2],
+) -> LocalMat {
+    by_plane(arms_mm, |[i, j]| {
+        consistent_mass_timoshenko(properties, length_mm - i - j, phi_y, phi_z)
+    })
+}

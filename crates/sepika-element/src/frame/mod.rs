@@ -30,3 +30,20 @@ pub(crate) fn rotation_spring(
         EndCondition::SemiRigid { k_theta } => Some(k_theta),
     }
 }
+
+/// 内部反復で履歴を更新する要素用。失敗時には反復開始前の試行状態まで戻す。
+fn update_with_rollback<T: crate::behavior::ElementBehavior>(
+    member: &mut T,
+    commit: bool,
+    update: impl FnOnce(&mut T) -> Result<(), crate::behavior::ElementUpdateError>,
+) -> Result<(), crate::behavior::ElementUpdateError> {
+    let before = member.snapshot_state();
+    if let Err(reason) = update(member) {
+        member.restore_state(before.as_ref());
+        return Err(reason);
+    }
+    if commit {
+        member.commit_state();
+    }
+    Ok(())
+}

@@ -100,7 +100,7 @@ fn specified_hysteresis(
 }
 
 /// 独立した材端回転ばねの曲げ履歴則を解決する。
-/// 増分解析の鋼材端 N–M 連成ばねでは、個別の曲げ履歴則を使用しない。
+/// 鋼材端 N–M 連成ばねでは、個別の曲げ履歴則を使用しない。
 pub fn resolve_member_hysteresis(
     data: &ElementData,
     model: &Model,
@@ -711,7 +711,7 @@ fn build_end_spring(
         }
     };
     let backbone = FlexuralSpringBackbone {
-        k_rot,
+        k_rot: points[1][1] / points[1][0],
         post_yield_stiffness: 0.0,
         points,
         mn: None,

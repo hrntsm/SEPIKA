@@ -1782,7 +1782,11 @@ fn zero_increment_concentrated_factory_keeps_equilibrium_tangent_force_and_histo
     }
     for end in 0..2 {
         assert!((state.0[end].probe(state.1[end]).0 - f.data[5 + 6 * end]).abs() < 1e-7);
-        assert!((state.1[end] + state.2[end] - du.data[5 + 6 * end]).abs() < 1e-12);
+        assert!(
+            (behavior.end_spring_rotations().unwrap()[end] + state.2[end] - du.data[5 + 6 * end])
+                .abs()
+                < 1e-12
+        );
     }
     let zero = crate::behavior::LocalVec {
         data: smallvec::smallvec![0.0;12],

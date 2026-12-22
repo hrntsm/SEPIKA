@@ -1137,7 +1137,7 @@ mod tests {
     }
 
     #[test]
-    fn steel_end_springs_use_coupled_rule_only_for_incremental_analysis() {
+    fn steel_end_springs_use_coupled_rule_for_both_analyses() {
         use modeling::{adopted_hysteresis, AdoptedHysteresis};
         use sepika_core::model::{AnalysisKind, HysteresisModel, STEEL_NM_END_SPRING_LABEL};
         let mut model = steel_panel_model();
@@ -1159,7 +1159,7 @@ mod tests {
         ));
         assert!(matches!(
             adopted(AnalysisKind::TimeHistory),
-            Some(AdoptedHysteresis::Rule(HysteresisModel::OriginOriented))
+            Some(AdoptedHysteresis::SteelNmEndSpring)
         ));
         let summary = prepared.incremental_end_springs(&model);
         assert_eq!(summary.counts.get(STEEL_NM_END_SPRING_LABEL), Some(&1));

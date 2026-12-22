@@ -482,9 +482,7 @@ fn draw_hinge_detail_content(
         );
     }
     if view.total_backbone.is_some() {
-        ui.label(
-            "RC基準の骨格と端ばね応答は弾性M/Sを控除した追加角です。総降伏部材角とは区別します。",
-        );
+        ui.label("骨格と材端ばねの回転角は、総回転角から弾性回転角 M/S を差し引いた追加角です。");
     }
     ui.strong("M-θ カーブ（荷重変形カーブ）");
     ui.label(m_theta_axis_label(view.model));
