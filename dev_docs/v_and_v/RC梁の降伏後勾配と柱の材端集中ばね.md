@@ -1,6 +1,6 @@
 # RC梁の降伏後勾配と柱の材端集中ばね
 
-2026年12月22日。[ADR 0294](../adr/0294-rc-beam-post-yield.md) と [RC梁の曲げ骨格](../../docs/theory/nonlinear/rc-backbones/beam-bending.md) の検証。変更の対象は梁の専用骨格。柱は現行方式の比較に限る。
+2026年12月22日。[ADR 0294](../adr/0294-rc-beam-post-yield.md) と [RC梁の曲げ骨格](../../docs/theory/nonlinear/rc-backbones/beam-bending.md) の検証。変更の対象は梁の専用骨格。柱は変更前の方式で比較した。後続の[RC柱の断面解析と材端集中ばね](RC柱の断面解析と材端集中ばね.md)で柱を変更し再比較した。
 
 ## 原典と採用判断
 
