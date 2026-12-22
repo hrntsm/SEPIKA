@@ -2824,6 +2824,51 @@ fn 矩形柱の二軸降伏と一定軸力の平坦部を確定し試行の履�
 }
 
 #[test]
+fn 逆対称曲げの柱は弾性角を重ねず軸力別の初降伏耐力と部材角を保つ() {
+    use crate::behavior::{Ctx, LocalVec};
+    let mut model = wall_side_column_factory_model();
+    model.materials[0].young = 24000.;
+    let mut data = model.elements[3].clone();
+    data.force_regime = ForceRegime::ConcentratedSpring;
+    model.elements.retain(|e| e.kind != ElementKind::Wall);
+    let ctx = Ctx { model: &model };
+    // 独立積分による軸力0、432 kNの初降伏点。圧縮域384帯、曲率240分割。
+    for (shortening_mm, moment_knm, rotation_mrad) in
+        [(0., 315.747, 2.18064), (0.15, 405.640, 2.14845)]
+    {
+        for drift_mm in [-30., 30.] {
+            let mut member = build_nonlinear_behavior(
+                &data,
+                &model,
+                StrengthBasis::Nominal,
+                AnalysisKind::Incremental,
+                None,
+            );
+            let mut du = LocalVec {
+                data: vec![0.; 12].into(),
+            };
+            du.data[6] = drift_mm;
+            du.data[8] = -shortening_mm;
+            member.update_state(&du, true, &ctx).unwrap();
+            let f = member.internal_force(&ctx);
+            for (i, end) in member.rc_column_ends().unwrap().iter().enumerate() {
+                assert!(end.yielded);
+                approx::assert_relative_eq!(
+                    end.yield_rotation_rad * 1000.,
+                    rotation_mrad,
+                    max_relative = 0.004
+                );
+                approx::assert_relative_eq!(
+                    f.data[4 + i * 6].abs() / 1e6,
+                    moment_knm,
+                    max_relative = 0.004
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn 柱のひび割れ後の二軸曲げと軸力の接線を変位摂動と照合する() {
     use crate::behavior::{Ctx, LocalVec};
     let mut model = wall_side_column_factory_model();
@@ -2842,8 +2887,8 @@ fn 柱のひび割れ後の二軸曲げと軸力の接線を変位摂動と照�
     let mut du = LocalVec {
         data: vec![0.; 12].into(),
     };
-    du.data[6] = 4.;
-    du.data[7] = 3.;
+    du.data[6] = 3.2;
+    du.data[7] = 2.4;
     du.data[8] = -0.15;
     member.update_state(&du, false, &ctx).unwrap();
     let end = member.rc_column_ends().unwrap()[0];

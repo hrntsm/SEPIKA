@@ -1,8 +1,8 @@
 use super::{BeamElement, ElementData, ElementUpdateError, Model, StrengthBasis};
-use crate::rc_beam_backbone::{rc_beam_second_slope, rc_beam_yield_evaluation, span_stiffness};
-use sepika_core::{rc_rebar_geom::RectEdge, section_shape::SectionShape};
+use crate::rc_beam_backbone::{rc_beam_second_slope, span_stiffness};
+use sepika_core::section_shape::SectionShape;
 use sepika_section::{
-    rc_capacity::{rc_crack_moment, rc_member_alpha_y_checked},
+    rc_capacity::{rc_crack_moment, RC_SHEAR_SPAN_RATIO},
     rc_column_surface::{ColumnSurface, Limit, QUADRANT},
 };
 
@@ -11,9 +11,7 @@ pub(super) struct End {
     axes: [Axis; 2],
 }
 struct Axis {
-    pt: f64,
-    span_ratio: f64,
-    effective_ratio: f64,
+    span_mm: f64,
     initial: f64,
 }
 #[derive(Clone, Copy)]
@@ -58,18 +56,18 @@ impl End {
         envelope.set_initial_tangent(mat.young);
         let surface = ColumnSurface::new(*b, *d, rebar, envelope, steel.young, fy)?;
         let [ly, lz] = beam.flex_lengths_mm();
-        let axis = |edge, depth, span, ei| {
-            let bar = rebar.edge_steel_all_layers(edge, *b, *d);
+        let axis = |span_mm, depth_mm, ei| {
+            if !RC_SHEAR_SPAN_RATIO.contains(&(span_mm / depth_mm)) {
+                return Err("柱の降伏時部材角の評価はせん断スパン比 a/D が1～5の範囲です".into());
+            }
             Ok::<_, String>(Axis {
-                pt: bar.area_mm2 / surface.area_mm2,
-                span_ratio: span / depth,
-                effective_ratio: bar.effective_depth_mm / depth,
-                initial: span_stiffness(ei, span).map_err(|e| e.to_string())?,
+                span_mm,
+                initial: span_stiffness(ei, span_mm).map_err(|e| e.to_string())?,
             })
         };
         let axes = [
-            axis(RectEdge::Left, *b, lz * 0.5, beam.e * beam.iy)?,
-            axis(RectEdge::Top, *d, ly * 0.5, beam.e * beam.iz)?,
+            axis(lz * 0.5, *b, beam.e * beam.iy)?,
+            axis(ly * 0.5, *d, beam.e * beam.iz)?,
         ];
         let result = Self { surface, axes };
         result.slice(0.).map_err(|e| e.to_string())?;
@@ -83,31 +81,27 @@ impl End {
                 format!("柱の曲げひび割れ式の軸応力度範囲0～10 N/mm²外です（{sigma}）").into(),
             );
         }
-        let boundary = s.slice(n).ok_or("柱断面の純軸限界に達しました")?;
+        let (boundary, rotation_per_mm) = s
+            .slice_with_rotation(n.max(0.))
+            .ok_or("柱断面の純軸限界に達しました")?;
         let axis = |a: usize, limit: f64| -> Result<Branch, String> {
             let d = s.depths_mm[a];
             let axis = &self.axes[a];
             let crack =
                 rc_crack_moment(s.concrete.fc, 2. * s.transformed_i_mm4[a] / d) + n * d / 6.;
-            let alpha = rc_member_alpha_y_checked(
-                axis.pt,
-                axis.span_ratio,
-                axis.effective_ratio,
-                s.n_ratio,
-                sigma / s.concrete.fc,
-            )
-            .map_err(|e| e.to_string())?;
             let elastic = axis.initial;
-            let eval =
-                rc_beam_yield_evaluation(limit, alpha, elastic).map_err(|e| e.to_string())?;
-            let f = eval.additional_flexibility.map_err(|e| e.to_string())?;
-            rc_beam_second_slope(crack, limit, crack / elastic, eval.total_rotation_rad)
+            let rotation_rad = rotation_per_mm[a] * axis.span_mm;
+            rc_beam_second_slope(crack, limit, crack / elastic, rotation_rad)
                 .map_err(|e| e.to_string())?;
+            let added_rad = rotation_rad - limit / elastic;
+            if added_rad < 0. {
+                return Err("柱の曲率積分による限界時部材角が弾性曲げ部材角を下回ります".into());
+            }
             Ok(Branch {
                 crack,
                 limit,
                 elastic,
-                compliance: f * limit / (limit - crack),
+                compliance: added_rad / (limit - crack),
             })
         };
         Ok(Slice {

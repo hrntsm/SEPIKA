@@ -12,6 +12,7 @@ pub struct Limit {
 struct Sample {
     n: f64,
     m: [f64; 2],
+    curvature_per_mm: f64,
 }
 struct Meridian {
     points: Vec<Sample>,
@@ -20,11 +21,11 @@ struct Meridian {
 }
 pub struct ColumnSurface {
     curves: Vec<Meridian>,
+    rotation_per_mm: [Vec<f64>; 2],
     pub area_mm2: f64,
     pub transformed_i_mm4: [f64; 2],
     pub depths_mm: [f64; 2],
     pub concrete: NewRcEnvelope,
-    pub n_ratio: f64,
     pub axial_range_n: [f64; 2],
 }
 
@@ -92,7 +93,11 @@ impl ColumnSurface {
             let far = bars.iter().map(arm).fold(0., f64::max);
             let sample = |eps: f64| {
                 let phi = ((eps_y - eps.abs()) / far).min((peak - eps) / edge);
-                let mut result = Sample { n: 0., m: [0.; 2] };
+                let mut result = Sample {
+                    n: 0.,
+                    m: [0.; 2],
+                    curvature_per_mm: phi,
+                };
                 let mut add = |p: &[f64; 2], force: f64| {
                     result.n += force;
                     result.m[0] += p[0] * force;
@@ -146,13 +151,39 @@ impl ColumnSurface {
         }
         let points = &curves[0].points;
         let axial_range_n = [points[0].n, points.last().unwrap().n];
+        let mut rotation_per_mm = [Vec::new(), Vec::new()];
+        for axis in 0..2 {
+            let section = Uniaxial {
+                concrete,
+                es_mpa: es,
+                half_depth_mm: depths_mm[axis] / 2.,
+                strips: (0..divisions)
+                    .map(|i| {
+                        (
+                            depths_mm[axis] * ((i as f64 + 0.5) / count - 0.5),
+                            b * d / count,
+                        )
+                    })
+                    .collect(),
+                bars: bars.iter().map(|p| (p[axis], area)).collect(),
+            };
+            let samples = &curves[axis * QUADRANT].points;
+            let first = samples.partition_point(|p| p.n < 0.).saturating_sub(1);
+            let last = samples
+                .partition_point(|p| p.n < 10. * b * d)
+                .min(samples.len() - 1);
+            rotation_per_mm[axis].resize(samples.len(), 0.);
+            for i in first..=last {
+                rotation_per_mm[axis][i] = section.rotation_per_mm(&samples[i], axis)?;
+            }
+        }
         Ok(Self {
             curves,
+            rotation_per_mm,
             area_mm2: b * d,
             transformed_i_mm4,
             depths_mm,
             concrete,
-            n_ratio,
             axial_range_n,
         })
     }
@@ -184,8 +215,24 @@ impl ColumnSurface {
 
     /// 圧縮正の軸力 [N] における第1象限の境界。局所 My 軸から Mz 軸の順。純軸限界を含む範囲外は返さない。
     pub fn slice(&self, compression_n: f64) -> Option<[Limit; QUADRANT + 1]> {
+        self.interpolate(compression_n).map(|(limits, _)| limits)
+    }
+
+    /// 圧縮軸力 [N] での限界面と、一軸限界時の曲げ部材角を半可撓長で除した値 [rad/mm]（My、Mz順）。
+    /// 回転角の評価用に軸応力度0～10 N/mm²の範囲で使う。
+    pub fn slice_with_rotation(
+        &self,
+        compression_n: f64,
+    ) -> Option<([Limit; QUADRANT + 1], [f64; 2])> {
+        if !(0.0..=10.0 * self.area_mm2).contains(&compression_n) {
+            return None;
+        }
+        self.interpolate(compression_n)
+    }
+    fn interpolate(&self, compression_n: f64) -> Option<([Limit; QUADRANT + 1], [f64; 2])> {
         let mut result = [Limit::default(); QUADRANT + 1];
-        for (r, line) in result.iter_mut().zip(&self.curves) {
+        let mut rotation = [0.; 2];
+        for (idx, (r, line)) in result.iter_mut().zip(&self.curves).enumerate() {
             let i = line.points.partition_point(|p| p.n < compression_n);
             let a = line.points.get(i.checked_sub(1)?)?;
             let b = line.points.get(i)?;
@@ -194,11 +241,96 @@ impl ColumnSurface {
                 return None;
             }
             r.moments_nmm = std::array::from_fn(|j| a.m[j] + t * (b.m[j] - a.m[j]));
+            if idx == 0 || idx == QUADRANT {
+                let axis = idx / QUADRANT;
+                let v = &self.rotation_per_mm[axis];
+                rotation[axis] = v[i - 1] + t * (v[i] - v[i - 1]);
+            }
             r.concrete = compression_n >= line.concrete_from_n
                 && compression_n <= line.concrete_to_n
                 && line.concrete_from_n < line.concrete_to_n;
         }
-        Some(result)
+        Some((result, rotation))
+    }
+}
+
+struct Uniaxial {
+    concrete: NewRcEnvelope,
+    es_mpa: f64,
+    half_depth_mm: f64,
+    strips: Vec<(f64, f64)>,
+    bars: Vec<(f64, f64)>,
+}
+
+impl Uniaxial {
+    fn moment_nmm(&self, axial_n: f64, phi: f64) -> Result<f64, String> {
+        // 軸力ゼロを挟む補間の引張側では全断面が開くことがある。
+        let steel_mm2: f64 = self.bars.iter().map(|b| b.1).sum();
+        let mut lo = axial_n.min(0.) / (self.es_mpa * steel_mm2) - self.half_depth_mm * phi;
+        let mut hi = self.concrete.eps_c0 - self.half_depth_mm * phi;
+        let mut eps = 0.5 * (lo + hi);
+        for _ in 0..48 {
+            let (mut n, mut m, mut tangent) = (0., 0., 0.);
+            for &(x, area) in &self.strips {
+                let e = eps + phi * x;
+                if e > 0. {
+                    let (s, k) = self.concrete.compression(e);
+                    n += area * s;
+                    m += area * s * x;
+                    tangent += area * k;
+                }
+            }
+            for &(x, area) in &self.bars {
+                let e = eps + phi * x;
+                let (s, k) = if e > 0. {
+                    self.concrete.compression(e)
+                } else {
+                    (0., 0.)
+                };
+                let f = area * (self.es_mpa * e - s);
+                n += f;
+                m += f * x;
+                tangent += area * (self.es_mpa - k);
+            }
+            let residual = n - axial_n;
+            if residual.abs() <= 1e-6 + axial_n.abs() * 1e-11 {
+                return Ok(m);
+            }
+            if residual < 0. {
+                lo = eps;
+            } else {
+                hi = eps;
+            }
+            let next = eps - residual / tangent;
+            eps = if lo < next && next < hi {
+                next
+            } else {
+                0.5 * (lo + hi)
+            };
+        }
+        Err("柱の曲率積分で断面の軸力が釣り合いません".into())
+    }
+
+    fn rotation_per_mm(&self, limit: &Sample, axis: usize) -> Result<f64, String> {
+        if limit.curvature_per_mm == 0. {
+            return Ok(0.);
+        }
+        let (mut t0, mut phi0, mut integral) = (0., 0., 0.);
+        for j in 1..=32 {
+            let phi = limit.curvature_per_mm * f64::from(j) / 32.;
+            let t = if j == 32 {
+                1.
+            } else {
+                self.moment_nmm(limit.n, phi)? / limit.m[axis]
+            };
+            if !(t0 < t && t <= 1.) {
+                return Err("柱の曲率積分で限界までの曲げモーメントが単調に増加しません".into());
+            }
+            // 三角形曲げ分布では t=M/M₁ が反曲点からの距離比。区間内で曲率を線形補間する。
+            integral += (t - t0) * ((2. * t0 + t) * phi0 + (t0 + 2. * t) * phi) / 6.;
+            (t0, phi0) = (t, phi);
+        }
+        Ok(integral)
     }
 }
 
@@ -207,10 +339,18 @@ mod tests {
     use super::*;
     use sepika_core::section_shape::{RebarSize, RectColumnHoop};
     fn square(fy_mpa: f64, divisions: usize) -> ColumnSurface {
+        column([600.; 2], 3, fy_mpa, divisions)
+    }
+    fn column(
+        dimensions_mm: [f64; 2],
+        count_y: u32,
+        fy_mpa: f64,
+        divisions: usize,
+    ) -> ColumnSurface {
         let rebar = RcRectColumnRebar {
             main_dia: RebarSize::DiameterMm(22.),
             x: vec![3],
-            y: vec![3],
+            y: vec![count_y],
             cover: 40.,
             hoop: RectColumnHoop {
                 dia: RebarSize::DiameterMm(10.),
@@ -221,7 +361,8 @@ mod tests {
         };
         let mut concrete = NewRcEnvelope::new(24.);
         concrete.set_initial_tangent(24000.);
-        ColumnSurface::integrate([600.; 2], &rebar, concrete, 205000., fy_mpa, divisions).unwrap()
+        ColumnSurface::integrate(dimensions_mm, &rebar, concrete, 205000., fy_mpa, divisions)
+            .unwrap()
     }
 
     #[test]
@@ -244,6 +385,39 @@ mod tests {
             for n in column.axial_range_n {
                 assert!(column.slice(n).is_none());
             }
+        }
+    }
+    #[test]
+    fn 一軸限界時の部材角を軸力一定の独立積分と照合する() {
+        // 片側1500 mm、圧縮域384帯、曲率240分割で中立軸を二分探索した。
+        for divisions in [32, 64] {
+            let s = square(345., divisions);
+            for (n, expected_mrad) in [(0., 2.03185), (600000., 1.92896), (3600000., 2.08399)] {
+                let (_, rotations) = s.slice_with_rotation(n).unwrap();
+                for r in rotations {
+                    let mrad = r * 1500. * 1000.;
+                    assert!(
+                        (mrad / expected_mrad - 1.).abs() < 0.004,
+                        "{divisions} {n} {mrad}"
+                    );
+                }
+            }
+            for n in [-1., 3600001.] {
+                assert!(s.slice(n).is_some());
+                assert!(s.slice_with_rotation(n).is_none());
+            }
+        }
+    }
+    #[test]
+    fn 長方形柱の両軸で異なる配筋と曲げせいを反映する() {
+        let s = column([500., 700.], 4, 345., 32);
+        let (limits, rotation) = s.slice_with_rotation(600000.).unwrap();
+        // 圧縮域384帯、曲率240分割。半可撓長1500 mm。
+        for (i, moment_knm, angle_mrad) in [(0, 336.520, 2.53528), (1, 445.616, 1.69944)] {
+            let m = limits[i * QUADRANT].moments_nmm[i] / 1e6;
+            let r = rotation[i] * 1.5e6;
+            assert!((m / moment_knm - 1.).abs() < 0.004, "{i} {m}");
+            assert!((r / angle_mrad - 1.).abs() < 0.004, "{i} {r}");
         }
     }
     #[test]

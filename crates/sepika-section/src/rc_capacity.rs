@@ -434,6 +434,9 @@ fn alpha_y_with_axial(
 /// RC梁の降伏モーメントと降伏時剛性低下率の基本式で比較された実験資料の引張鉄筋比（小数）。
 pub const RC_BEAM_TEST_PT: std::ops::RangeInclusive<f64> = 0.004..=0.028;
 
+/// RC材端ばねの降伏時部材角を評価するせん断スパン比 a/D。
+pub const RC_SHEAR_SPAN_RATIO: std::ops::RangeInclusive<f64> = 1.0..=5.0;
+
 /// 軸力ゼロのRC梁のαy。正の鉄筋比は実験資料の範囲外でも補正せず、せん断スパン比は1～5に限る。
 pub fn rc_alpha_y_sugano_checked(
     pt_alpha_ratio: f64,
@@ -469,7 +472,7 @@ pub fn rc_member_alpha_y_checked(
             "有効せい d は全せい D 以下が必要です".into(),
         ));
     }
-    if !(1.0..=5.0).contains(&a_over_d) {
+    if !RC_SHEAR_SPAN_RATIO.contains(&a_over_d) {
         return Err(sepika_core::error::CoreError::InvalidInput(
             "降伏時剛性低下率に用いるせん断スパン比 a/D は1.0〜5.0に限ります".into(),
         ));

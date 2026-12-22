@@ -188,8 +188,14 @@ fn 壁側柱を含む矩形柱の集中ばねで降伏と層せん断力の釣�
         .enumerate()
         .find(|(_, s)| s.base_shear >= 2e6)
         .unwrap();
-    let dx = (step.story_drifts[0] - result.steps[0].story_drifts[0]).abs();
-    assert!((28.0..29.5).contains(&dx), "{dx}");
+    let previous = &result.steps[i - 1];
+    let fraction = (2e6 - previous.base_shear) / (step.base_shear - previous.base_shear);
+    // 加力面の断面を96帯、曲率を80分割した別計算の層間変位。
+    for (floor, expected_mm) in [22.61, 17.24].into_iter().enumerate() {
+        let dx_mm = previous.story_drifts[floor] - result.steps[0].story_drifts[floor]
+            + fraction * (step.story_drifts[floor] - previous.story_drifts[floor]);
+        assert!((dx_mm.abs() - expected_mm).abs() < 0.1, "{floor} {dx_mm}");
+    }
     let q: f64 = history[i]
         .cuts
         .iter()
