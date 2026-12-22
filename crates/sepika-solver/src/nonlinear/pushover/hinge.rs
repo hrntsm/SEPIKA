@@ -196,6 +196,27 @@ pub(crate) fn track_hinges(
             fibers.push((elem.id, ends));
             continue;
         }
+        if let Some(ends) = b.rc_column_ends() {
+            for (index, end) in ends.iter().enumerate() {
+                let level = if end.ductility >= ULTIMATE_DUCTILITY {
+                    HingeLevel::Ultimate
+                } else if end.yielded {
+                    HingeLevel::Yield
+                } else if end.cracked {
+                    HingeLevel::Crack
+                } else {
+                    continue;
+                };
+                hinges.push(HingeEvent {
+                    step,
+                    elem: elem.id,
+                    pos: index as f64,
+                    level,
+                    ductility: end.ductility,
+                });
+            }
+            continue;
+        }
         if let Some(ends) = b.steel_end_plasticity() {
             for (end_idx, state) in ends.iter().enumerate() {
                 if state.has_plastic_rotation {

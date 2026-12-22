@@ -187,7 +187,9 @@ fn wall_side_column_normal(
     if bindings.is_empty() || data.kind == ElementKind::Wall {
         return Ok(None);
     }
-    if method() == Some(FrameAnalysisMethod::ConcentratedSpring) {
+    if method() == Some(FrameAnalysisMethod::ConcentratedSpring)
+        && !kind.is_some_and(|k| model.uses_rc_column_springs(data, k))
+    {
         return Err(failure("材端集中ばねと壁法線まわりの解放の連成は未定式化です。ファイバー要素への暗黙置換は行いません。"));
     }
     if kind == Some(sepika_core::model::AnalysisKind::TimeHistory) {
@@ -428,8 +430,9 @@ pub fn nonlinear_frame_analysis_decision(
         .map(|decision| decision.map(|decision| decision.method))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct FrameDecision {
+    pub column: Option<Box<crate::frame::rc_column::Column>>,
     pub method: FrameAnalysisMethod,
     pub wall_normal: Option<[f64; 3]>,
 }
@@ -479,7 +482,16 @@ pub(super) fn frame_decision(
         if let Some(issue) = nonlinear_element_input_issue(data, model, kind, basis, Some(method)) {
             return Err(issue);
         }
+        let column = model
+            .uses_rc_column_springs(data, kind)
+            .then(|| {
+                crate::frame::rc_column::Column::new(data, model, basis, wall_normal)
+                    .map(Box::new)
+                    .map_err(|e| format!("部材 ID {} のRC柱材端集中ばね: {e}", data.id.0))
+            })
+            .transpose()?;
         Ok(FrameDecision {
+            column,
             method,
             wall_normal,
         })

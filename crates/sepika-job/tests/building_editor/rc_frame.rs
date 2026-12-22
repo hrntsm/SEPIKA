@@ -112,8 +112,7 @@ fn 全柱梁の長期曲げ省略時も長期軸力と総曲げを保持して�
         .contains("長期荷重の初期載荷"));
 }
 
-#[test]
-fn 材端別基準の鉄筋比を通知して基礎梁と大梁の長期荷重を保持する() {
+fn directional_frame(column_springs: bool) -> (Model, AnalysisSettings) {
     use sepika_solver::statics::analysis::SeismicDir;
     let mut model = rc_frame_input(true);
     model.retain_wall_plates(|wall| wall.openings.is_empty());
@@ -123,6 +122,15 @@ fn 材端別基準の鉄筋比を通知して基礎梁と大梁の長期荷重�
         .retain(|load| load.name != "パラペット");
     model.combinations = default_combinations();
     model.ultimate_gravity_combination = Some(0);
+    if column_springs {
+        for e in &mut model.elements {
+            if e.section.is_some_and(|s| {
+                model.sections[s.index()].frame_use == Some(FrameSectionUse::Column)
+            }) {
+                e.force_regime = ForceRegime::ConcentratedSpring;
+            }
+        }
+    }
     let expanded = sepika_core::wall_expand::with_wall_elements(&model);
     let ids: Vec<_> = model
         .elements
@@ -162,6 +170,39 @@ fn 材端別基準の鉄筋比を通知して基礎梁と大梁の長期荷重�
             .restraint
             .set(sepika_core::dof::Dof::Rz, true);
     }
+    (model, settings)
+}
+
+#[test]
+fn 壁側柱を含む矩形柱の集中ばねで降伏と層せん断力の釣合いを確認する() {
+    let (model, settings) = directional_frame(true);
+    let result = sepika_job::compute::compute_pushover(model, settings).unwrap();
+    let history = result.confirmed_history.as_ref().unwrap();
+    for id in [27, 28, 29] {
+        assert!(result.hinges.iter().any(|h| h.elem == ElemId(id)
+            && h.level == sepika_solver::nonlinear::pushover::HingeLevel::Yield));
+    }
+    let (i, step) = result
+        .steps
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.base_shear >= 2e6)
+        .unwrap();
+    let dx = (step.story_drifts[0] - result.steps[0].story_drifts[0]).abs();
+    assert!((28.0..29.5).contains(&dx), "{dx}");
+    let q: f64 = history[i]
+        .cuts
+        .iter()
+        .flat_map(|cut| &cut.forces)
+        .filter(|f| matches!(f.elem.0,9..=12 | 26..=29 | 43..=46))
+        .map(|f| f.force_n)
+        .sum();
+    assert!((q - step.base_shear).abs() < 1e-3);
+}
+
+#[test]
+fn 材端別基準の鉄筋比を通知して基礎梁と大梁の長期荷重を保持する() {
+    let (model, settings) = directional_frame(false);
     let result = sepika_job::compute::compute_pushover(model, settings).unwrap();
     let initial = &result.confirmed_history.as_ref().unwrap()[0].members;
     for id in [51, 65] {

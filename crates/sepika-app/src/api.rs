@@ -44,7 +44,7 @@ pub mod model {
         StandardFloorLoad, SteelDesignAttr, Story, StoryLevelKind, StoryStructure, SupportMemberId,
         VibrationThDir, WallDlSupport, WallOpening, WallPlate, WallShearAreaMethod,
         WallSideColumnIndex, WallSlit, WallStiffnessBasis, ZoneSource, EX_CASE_NAME, EY_CASE_NAME,
-        STEEL_NM_END_SPRING_LABEL,
+        RC_COLUMN_SPRING_LABEL, STEEL_NM_END_SPRING_LABEL,
     };
     pub use sepika_core::section_shape::face_geometry::SectionGeometry;
     pub use sepika_core::section_shape::{

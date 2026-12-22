@@ -10,7 +10,8 @@ use sepika_app::geometry::with_wall_index;
 use sepika_app::ids::{ElemId, NodeId, SectionId};
 use sepika_app::model::{
     AnalysisKind, DamperDef, DamperKind, DamperProps, ElementData, ElementKind, EndCondition,
-    ForceRegime, HysteresisModel, LocalAxis, Model, STEEL_NM_END_SPRING_LABEL,
+    ForceRegime, HysteresisModel, LocalAxis, Model, RC_COLUMN_SPRING_LABEL,
+    STEEL_NM_END_SPRING_LABEL,
 };
 use sepika_app::units::to_display::{force_kn, stiffness_kn_per_mm, viscous_c0_kn};
 use sepika_app::units::to_internal;
@@ -145,6 +146,7 @@ fn auto_hysteresis_label(
     use sepika_app::analysis::{adopted_hysteresis, AdoptedHysteresis};
     match adopted_hysteresis(elem, model, kind, prepared) {
         Some(AdoptedHysteresis::Rule(rule)) => format!("自動（{}）", rule.label()),
+        Some(AdoptedHysteresis::RcColumnSpring) => RC_COLUMN_SPRING_LABEL.into(),
         Some(AdoptedHysteresis::SteelNmEndSpring) => STEEL_NM_END_SPRING_LABEL.into(),
         None => "自動".into(),
     }
@@ -786,6 +788,10 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                 row.col(|ui| {
                     if steel_elastic_wall_girder {
                         table_util::muted_cell(ui, "―", "耐震壁の上下梁は弾性部材です。");
+                        return;
+                    }
+                    if view.uses_rc_column_springs(elem, AnalysisKind::Incremental) {
+                        table_util::text_cell(ui, RC_COLUMN_SPRING_LABEL);
                         return;
                     }
                     if steel_nm_end_spring {

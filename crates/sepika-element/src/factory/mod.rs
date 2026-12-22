@@ -301,7 +301,7 @@ impl<'a> PreparedNonlinearElements<'a> {
                     self.basis,
                     self.kind,
                     qu,
-                    *decision,
+                    decision.clone(),
                     zero_axial_beams.contains(&data.id),
                     reference.get(index).copied().flatten(),
                 )
@@ -321,13 +321,21 @@ fn build_nonlinear_element(
     zero_axial_for_shear: bool,
     gravity_face_force: Option<[f64; 12]>,
 ) -> Box<dyn ElementBehavior> {
-    if decision.is_some_and(|d| d.method == FrameAnalysisMethod::Elastic) {
+    if decision
+        .as_ref()
+        .is_some_and(|d| d.method == FrameAnalysisMethod::Elastic)
+    {
         return build_behavior(data, model);
     }
     match data.kind {
         ElementKind::Beam => {
             let decision = decision.expect("線材の方式判定");
             let inner: Box<dyn ElementBehavior> = match decision.method {
+                FrameAnalysisMethod::ConcentratedSpring if decision.column.is_some() => {
+                    let mut col = decision.column.unwrap();
+                    col.gravity_face_force = gravity_face_force;
+                    col
+                }
                 FrameAnalysisMethod::ConcentratedSpring
                     if model.uses_steel_nm_end_springs(data) =>
                 {

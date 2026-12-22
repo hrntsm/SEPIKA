@@ -479,7 +479,8 @@ fn draw_hinge_detail_content(
         AnalysisHingeModel::ConcentratedSpring => {
             "採用曲げ面: 強軸(Mz)固定（非線形ばねは強軸のみ。弱軸 My は弾性）。".to_string()
         }
-        AnalysisHingeModel::SteelCoupledSpring
+        AnalysisHingeModel::RcColumnSpring
+        | AnalysisHingeModel::SteelCoupledSpring
         | AnalysisHingeModel::Fiber
         | AnalysisHingeModel::Other => {
             format!(
@@ -512,6 +513,9 @@ fn draw_hinge_detail_content(
 
     if view.model != AnalysisHingeModel::Other {
         ui.strong("N-M 相関図");
+        if view.model == AnalysisHingeModel::RcColumnSpring {
+            ui.label("実配筋による主筋初降伏・圧縮限界。圧縮限界が先行する場合は解析を停止します。壁側柱も解放前の断面を表示します。");
+        }
         if view.model == AnalysisHingeModel::SteelCoupledSpring {
             ui.label("断面の降伏曲面（せん断による低減前）と確定ステップの応答。");
             if axis_z.is_some() {
@@ -578,6 +582,7 @@ fn mn_unavailable_message(view: &HingeView) -> &'static str {
         AnalysisHingeModel::ConcentratedSpring => {
             "この解析モデルでは N-M 相関を使用していません（履歴材料は N-M 相関非対応）。"
         }
+        AnalysisHingeModel::RcColumnSpring => "RC柱の限界面を表示できません。",
         AnalysisHingeModel::SteelCoupledSpring => "鋼材端ばねの N-M 曲面を表示できません。",
         AnalysisHingeModel::Fiber => "このファイバー断面では N-M 曲面を表示できません。",
         AnalysisHingeModel::Other => "この要素種別では N-M 相関図を表示しません。",
@@ -587,9 +592,9 @@ fn mn_unavailable_message(view: &HingeView) -> &'static str {
 /// 解析モデルの表示ラベル。
 fn analysis_model_label(model: AnalysisHingeModel) -> &'static str {
     match model {
-        AnalysisHingeModel::ConcentratedSpring | AnalysisHingeModel::SteelCoupledSpring => {
-            "材端集中ばね"
-        }
+        AnalysisHingeModel::RcColumnSpring
+        | AnalysisHingeModel::ConcentratedSpring
+        | AnalysisHingeModel::SteelCoupledSpring => "材端集中ばね",
         AnalysisHingeModel::Fiber => "ファイバー（マルチファイバー）",
         AnalysisHingeModel::Other => "その他（非線形ヒンジなし）",
     }

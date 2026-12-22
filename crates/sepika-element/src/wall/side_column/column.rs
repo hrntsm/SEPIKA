@@ -36,19 +36,25 @@ impl InPlaneReleasedColumn {
     }
 
     fn try_release_connection(&self) -> Result<ReleaseConnection, String> {
-        let normal = match self.release_axis {
+        Self::connection(&self.inner, self.release_axis)
+    }
+    pub(crate) fn connection(
+        inner: &BeamElement,
+        axis: ReleaseAxis,
+    ) -> Result<ReleaseConnection, String> {
+        let normal = match axis {
             ReleaseAxis::LocalY => [1.0, 0.0],
             ReleaseAxis::LocalZ => [0.0, 1.0],
             ReleaseAxis::LocalDirection(n) => n,
         };
         let mut connection = ReleaseConnection::new(
             normal,
-            self.inner.end_cond,
-            self.inner.torsion_release,
-            self.inner.j > 0.0 && self.inner.g > 0.0,
+            inner.end_cond,
+            inner.torsion_release,
+            inner.j > 0.0 && inner.g > 0.0,
         )
         .map_err(|error| format!("壁柱の端部接続が不正です: {error}"))?;
-        let raw = self.inner.local_stiffness_flex_raw();
+        let raw = inner.local_stiffness_flex_raw();
         let tangent = std::array::from_fn(|i| std::array::from_fn(|j| raw.get(i, j)));
         connection
             .fix_isolated_torsion_gauge(&tangent)
