@@ -48,8 +48,13 @@ impl GaussPoint {
             if let Some(limit) = material.compression_strain_limit() {
                 if -strain > limit {
                     let end_name = if end == 0 { "i" } else { "j" };
+                    let region = if fiber.material == super::attached::WALL_CONCRETE {
+                        "付帯壁の"
+                    } else {
+                        ""
+                    };
                     return Err(ElementUpdateError::ConcreteCompressionLimit(format!(
-                            "{end_name}端のコンクリートファイバーが圧縮強度時ひずみを超えました（圧縮ひずみの大きさ {:e}、上限 {limit:e}）",
+                            "{end_name}端の{region}コンクリートファイバーが圧縮強度時ひずみを超えました（圧縮ひずみの大きさ {:e}、上限 {limit:e}）",
                             -strain
                         )));
                 }
@@ -252,6 +257,10 @@ impl FiberBeam {
     pub(super) fn solve_hinges(&mut self, u: &[f64; 12]) -> Result<(), ElementUpdateError> {
         let mut eta = self.hinge.trial_eta.clone();
         let n = eta.len();
+        let concrete = self
+            .gauss_points
+            .iter()
+            .any(|p| p.section.fibers.iter().any(|f| f.material == 0));
         let mut compression_limit = None;
         for iteration in 0..80 {
             self.update_hinge_trial_sections(&eta)?;
@@ -310,7 +319,9 @@ impl FiberBeam {
                     let trial_merit: f64 = (0..n)
                         .map(|a| (trial.residual[a] / response.scales[a]).powi(2))
                         .sum();
-                    if trial_merit < merit {
+                    // 引張ひび割れの応力の跳びで縮小反復が境界に張り付く場合は、完全 Newton 補正で分岐を越える。
+                    // 圧縮限界と元の断面残差は改めて検査する。
+                    if trial_merit < merit || (step == 1. && iteration >= 4 && concrete) {
                         eta = candidate;
                         accepted = true;
                         break;
@@ -420,26 +431,7 @@ impl FiberBeam {
     ) -> Result<crate::behavior::LoadedFrameResponse, String> {
         let e = self.elem_disp(&self.flex_disp());
         let raw = self.elem_internal_force(&e);
-        let gf = std::array::from_fn(|i| raw[i] - map.flex_load()[i]);
-        let node = crate::frame::rigid_arm::to_node_force_by_axis(&gf, self.arms_mm());
-        let physical = std::array::from_fn(|i| node[i] - map.rigid_node_load()[i]);
-        let global = self.axis.rotate_to_global(&physical);
-        if gf
-            .iter()
-            .chain(&physical)
-            .chain(&global)
-            .any(|v| !v.is_finite())
-        {
-            return Err("荷重込み物理材端力が非有限です".into());
-        }
-        Ok(crate::behavior::LoadedFrameResponse {
-            nodal_residual: crate::behavior::LocalVec {
-                data: smallvec::SmallVec::from_slice(&self.trial_global_force()?),
-            },
-            physical_frame_end_force_global: global,
-            flex_face_force_local: gf,
-            section: crate::frame::member_load::LoadedFrameSection::new(map.clone(), physical),
-        })
+        map.clone().response(raw, self.trial_global_force()?)
     }
 
     pub(super) fn trial_global_force(&self) -> Result<[f64; 12], String> {

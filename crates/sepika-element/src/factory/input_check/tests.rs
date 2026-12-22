@@ -940,7 +940,10 @@ fn hinge_view_refuses_the_same_invalid_shear_material_as_incremental_analysis() 
     assert_eq!(push.unavailability_reason.as_ref(), Some(&issues[0]));
     assert!(push.backbone.is_none());
     assert!(push.mn_linear.is_none() && push.mn_surface.is_none());
-    assert!(view(AnalysisKind::TimeHistory).backbone.is_some());
+    assert_eq!(
+        view(AnalysisKind::TimeHistory).unavailability_reason,
+        push.unavailability_reason
+    );
 }
 
 #[test]
@@ -1025,16 +1028,18 @@ fn actual_rc_factory_connects_additional_angle_and_publishes_both_backbones() {
             })
             .sum::<f64>()
     };
-    let properties = elastic.mass_properties;
-    let expected = properties.mass_per_length * 6000.0_f64.powi(3) / 105.0
-        + properties.rotary_inertia_z_per_length * 6000.0 * 2.0 / 15.0;
-    assert!(
-        (quadratic(&reference_mass, &unit_global, &unit_global) / expected - 1.0).abs() < 1e-12
+    assert_eq!(
+        reference_mass.data,
+        elastic.mass_matrix(MassOption::Consistent).data
     );
+    let phi = 12. * 108e12 / (elastic.g * elastic.as_y * 6000.0_f64.powi(2));
     unit[11] = 1.0;
     let equal_rotations = elastic.axis.rotate_to_global(&unit);
     let initial = behavior.tangent_stiffness(&ctx);
-    assert!((quadratic(&initial, &unit_global, &equal_rotations) / 108e9 - 1.0).abs() < 1e-12);
+    assert!(
+        (quadratic(&initial, &unit_global, &equal_rotations) / (108e9 / (1. + phi)) - 1.0).abs()
+            < 1e-12
+    );
     let rule = crate::factory::resolve_member_hysteresis(data, &model, AnalysisKind::Incremental);
     let [(spring_i, backbone), (spring_j, _)] = crate::factory::springs::build_flexural_springs(
         data,
@@ -1078,7 +1083,7 @@ fn actual_rc_factory_connects_additional_angle_and_publishes_both_backbones() {
         elastic.mass_matrix(MassOption::Lumped).data
     );
     let mut local = [0.0; 12];
-    local[5] = 0.008_413_946_678_110_617;
+    local[5] = 0.008_413_946_678_110_617 + 319_144_320.0 / 108e9 * phi;
     local[11] = local[5];
     let global = elastic.axis.rotate_to_global(&local);
     behavior
@@ -1576,3 +1581,5 @@ fn finite_extreme_g_rejects_computed_beam_stiffness_without_a_material_upper_lim
     assert_eq!(beam.g, f64::MAX);
     assert!(beam.local_stiffness().data.iter().all(|v| v.is_finite()));
 }
+
+mod common_frame;

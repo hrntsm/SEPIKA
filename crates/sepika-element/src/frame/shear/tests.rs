@@ -141,7 +141,10 @@ fn elastic_shear_reports_loaded_face_forces_for_each_restoring_law() {
             let face = state.ends[i].as_ref().unwrap().as_ref().unwrap();
             assert!((face.shear_n[0] - a.section.at(i as f64).unwrap()[1]).abs() < 1e-8);
         }
-        assert!(reference.member_shear_status().is_none());
+        assert_eq!(
+            reference.member_shear_status().is_some(),
+            method == ForceRegime::Fiber
+        );
     }
 }
 
@@ -709,4 +712,32 @@ fn remote_trial_projects_onto_the_yield_plane_without_losing_its_offset() {
         nearest_feasible_point([1e25, 2.], &[[1., 0., 3.]]),
         Some([3., 2.])
     );
+}
+
+#[test]
+fn yielding_web_has_identical_shear_loops_in_both_analyses() {
+    for method in [ForceRegime::ConcentratedSpring, ForceRegime::Fiber] {
+        let model = member_model(h_shape(), method);
+        let ctx = Ctx { model: &model };
+        let mut a = build(&model, AnalysisKind::Incremental);
+        let mut b = build(&model, AnalysisKind::TimeHistory);
+        let qy = 268. * 8. * 235. / 3.0_f64.sqrt();
+        let dy = qy / a.tangent_stiffness(&ctx).get(7, 7);
+        let mut last = 0.;
+        for amplitude in [0.5, 1.5, 0.5, -0.5, -1.5, 0., 1.5] {
+            let du = transverse_mm((amplitude - last) * dy, 0.);
+            last = amplitude;
+            a.update_state(&du, true, &ctx).unwrap();
+            b.update_state(&du, true, &ctx).unwrap();
+            assert_eq!(a.internal_force(&ctx).data, b.internal_force(&ctx).data);
+            assert_eq!(
+                a.tangent_stiffness(&ctx).data,
+                b.tangent_stiffness(&ctx).data
+            );
+            if amplitude.abs() == 1.5 {
+                let q = a.internal_force(&ctx).data[7] * amplitude.signum();
+                assert!(q >= qy && q < 1.5 * qy, "Q={q}, Qy={qy}");
+            }
+        }
+    }
 }

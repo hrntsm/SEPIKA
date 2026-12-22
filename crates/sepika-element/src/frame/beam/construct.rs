@@ -18,6 +18,7 @@ pub struct AttachedStrip {
     pub projection: f64,
     pub length_mm: f64,
     pub detached: bool,
+    pub cut_at_end: [bool; 2],
 }
 
 fn attached_strip(
@@ -31,7 +32,7 @@ fn attached_strip(
     let offset = std::array::from_fn(|k| (i[k] + j[k]) / 2.);
     let [p0, p1] = geom.coords;
     let same = |pair: [NodeId; 2]| geom.nodes == pair || geom.nodes == [pair[1], pair[0]];
-    let (plane, projection, raw_mm, max_mm, eccentricity_mm, detached) =
+    let (plane, projection, raw_mm, max_mm, eccentricity_mm, cut_at_end) =
         if sepika_core::geom::is_vertical_axis(p0, p1) {
             let (bottom, top) = (wall.bottom_pair?, wall.top_pair?);
             let side = (0..2).find(|&s| same([bottom[s], top[s]]))?;
@@ -47,13 +48,15 @@ fn attached_strip(
                 wall.wing_length(side),
                 wall.lw,
                 sepika_core::geom::vec3::dot(offset, direction),
-                wall.slit.both_beam_faces(),
+                geom.nodes
+                    .map(|node| wall.slit.beam_face[usize::from(node == top[side])]),
             )
         } else if sepika_core::geom::is_horizontal_member(geom.coords) {
-            let top = if wall.bottom_pair.is_some_and(same) {
-                false
-            } else if wall.top_pair.is_some_and(same) {
-                true
+            let (top, right) = if let Some([_, right]) = wall.bottom_pair.filter(|&pair| same(pair))
+            {
+                (false, right)
+            } else if let Some([_, right]) = wall.top_pair.filter(|&pair| same(pair)) {
+                (true, right)
             } else {
                 return None;
             };
@@ -67,7 +70,8 @@ fn attached_strip(
                 wall.strip_height(top),
                 wall.h,
                 sign * offset[2],
-                wall.slit.column_face == [true; 2],
+                geom.nodes
+                    .map(|node| wall.slit.column_face[usize::from(node == right)]),
             )
         } else {
             return None;
@@ -82,7 +86,8 @@ fn attached_strip(
         plane,
         projection,
         length_mm,
-        detached,
+        detached: cut_at_end == [true; 2],
+        cut_at_end,
     })
 }
 
@@ -473,6 +478,41 @@ impl BeamElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 腰壁と垂れ壁のある梁の初期剛性は可撓長ごとに実験論文の計算値を再現する() {
+        // 田尻（2018）図1・表2・式(1)・表6のNo.1、No.2。載荷実験の実測値とは区別する。
+        for (width_mm, expected_kn_mm) in [(100., [366., 175.]), (60., [249., 118.])] {
+            let strips = [
+                WallStrip {
+                    length_mm: 500.,
+                    width_mm,
+                    arm_mm: 425.,
+                },
+                WallStrip {
+                    length_mm: 150.,
+                    width_mm,
+                    arm_mm: -250.,
+                },
+            ];
+            let i_mm4 = composite_inertia_mm4(
+                sepika_core::section_shape::rectangle_inertia_mm4(250., 350.),
+                87500.,
+                0.,
+                &strips,
+            );
+            let as_mm2 = composite_shear_area_mm2(350., 250., &strips).unwrap();
+            let ei_nmm2 = 27500. * i_mm4;
+            let gas_n = 27500. / 2.4 * as_mm2;
+            for (l_mm, expected) in [1150_f64, 1550.].into_iter().zip(expected_kn_mm) {
+                let k_kn_mm = 0.001 / (l_mm.powi(3) / (3. * ei_nmm2) + l_mm / gas_n);
+                assert!(
+                    (k_kn_mm - expected).abs() < 0.5,
+                    "{width_mm} {l_mm} {k_kn_mm}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn 片側と両側の雑壁でせん断有効断面積の増減が逆転する() {

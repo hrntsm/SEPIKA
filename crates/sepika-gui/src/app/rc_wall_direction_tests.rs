@@ -370,6 +370,23 @@ fn explicitly_nonseismic_rc_wall_keeps_elastic_mode_without_directional_inputs()
         }
     }
     app.run_pushover();
+    assert!(app
+        .session
+        .core
+        .scoped
+        .last_error
+        .as_deref()
+        .is_some_and(|error| error.contains("壁筋の鉄筋材料")));
+    // 壁要素を弾性にしても、剛接側の柱梁のファイバーには壁筋が残る。
+    let mut with_bars = app.session.core.model.clone();
+    with_bars.sections[2].rebar_material = Some(sepika_core::ids::MaterialId(1));
+    with_bars.sections[2].shear_rebar_material = Some(sepika_core::ids::MaterialId(2));
+    assert!(app.load_model(with_bars));
+    app.session.core.analysis_cfg.push_apply_long_term = false;
+    app.session.core.analysis_cfg.push_steps = 3;
+    app.session.core.analysis_cfg.push_use_drift_angle = false;
+    app.run_preparation();
+    app.run_pushover();
     assert!(
         app.session.core.scoped.last_error.is_none(),
         "{:?}",

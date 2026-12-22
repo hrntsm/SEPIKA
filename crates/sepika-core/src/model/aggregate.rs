@@ -1812,20 +1812,18 @@ impl Model {
     }
 
     /// 部材に指定された履歴則（時刻歴応答解析用）を返す。
-    /// 未指定の場合、増分解析で鋼材端 N–M 連成ばねの対象となる部材は `None` を返す。
-    /// その他の部材は増分用の指定に従う。
+    /// 鋼材端の連成ばねは個別指定を使わず、その他は時刻歴の指定、増分の指定の順で採用する。
     pub fn member_hysteresis_th(&self, elem: ElemId) -> Option<HysteresisModel> {
+        if self
+            .element(elem)
+            .is_some_and(|e| self.uses_steel_nm_end_springs(e))
+        {
+            return None;
+        }
         self.member_hysteresis_attrs
             .iter()
             .find(|a| a.elem == elem)
-            .and_then(|a| {
-                a.rule_th.or_else(|| {
-                    (!self
-                        .element(elem)
-                        .is_some_and(|member| self.uses_steel_nm_end_springs(member)))
-                    .then_some(a.rule)
-                })
-            })
+            .map(|a| a.rule_th.unwrap_or(a.rule))
     }
 
     /// 部材に指定された時刻歴用スロットの生値を返す。

@@ -55,7 +55,7 @@ pub struct ConcentratedSpringBeam {
     pub spring_j: Box<dyn UniaxialMaterial>,
     initial_spring_stiffness_i: f64,
     initial_spring_stiffness_j: f64,
-    total_rotation_reference: Option<f64>,
+    total_rotation_reference: Option<[f64; 2]>,
     /// i 端・j 端の N-M 線形相関。
     pub mn: [Option<MnInteraction>; 2],
     /// ばね変形の確定値。
@@ -99,13 +99,13 @@ impl ConcentratedSpringBeam {
         }
     }
 
-    /// 総角材料からM/Sを控除して接続する。初期剛性S[N·mm/rad]を持つ同一逆対称基準に限定する。
-    pub fn with_total_rotation_reference(mut self, s_nmm: f64) -> Self {
-        assert!(s_nmm.is_finite() && s_nmm > 0.0);
-        self.total_rotation_reference = Some(s_nmm);
-        self.flex_stiffness_cache = std::sync::OnceLock::new();
-        self.initial_spring_stiffness_i = s_nmm;
-        self.initial_spring_stiffness_j = s_nmm;
+    /// 総角骨格から弾性梁で評価済みの回転 M/S を除く。S は [N·mm/rad]。
+    pub fn with_total_rotation_reference(self, s_nmm: f64) -> Self {
+        self.with_end_references([s_nmm; 2])
+    }
+    pub(crate) fn with_end_references(mut self, s: [f64; 2]) -> Self {
+        assert!(s.iter().all(|v| v.is_finite() && *v > 0.));
+        self.total_rotation_reference = Some(s);
         self
     }
 
@@ -116,13 +116,9 @@ impl ConcentratedSpringBeam {
             &self.spring_j
         };
         let (m, kt) = material.probe(theta);
-        if theta == 0.0 && kt == 0.0 {
-            (
-                m,
-                self.total_rotation_reference.expect("総角基準が必要です"),
-            )
-        } else {
-            (m, kt)
+        match self.total_rotation_reference {
+            Some(reference) if theta == 0. && kt == 0. => (m, reference[end]),
+            _ => (m, kt),
         }
     }
 
@@ -147,25 +143,16 @@ impl ConcentratedSpringBeam {
         Ok(())
     }
 
-    fn raw_stiffness(&self) -> LocalMat {
-        if self.total_rotation_reference.is_some() {
-            self.elastic.local_stiffness_flex_rc_reference_raw()
-        } else {
-            self.elastic.local_stiffness_flex_raw()
-        }
-    }
-
     fn response_at_flex(
         &self,
         u: &[f64; 12],
     ) -> Result<crate::behavior::LoadedFrameResponse, String> {
         let arms = self.elastic.bending_arms_mm();
         let node = rigid_arm::to_flex_disp_by_axis(u, rigid_arm::inverse(arms));
-        self.elastic.loaded_response_with_stiffness(
+        self.elastic.loaded_response(
             &self.elastic.axis.rotate_to_global(&node),
             &self.elastic.trial_member_loads,
             None,
-            &self.raw_stiffness(),
         )
     }
 
@@ -188,20 +175,15 @@ impl ConcentratedSpringBeam {
             &self.elastic.axis,
             self.elastic.length,
             arms,
-            [0.; 2],
+            self.elastic.flex_shear_factors(),
         )?;
         let node = std::array::from_fn(|i| local[i] + map.rigid_node_load()[i]);
         Ok(rigid_arm::to_flex_force_by_axis(&node, arms).map(|f| -f))
     }
 
     fn k_flex(&self) -> &LocalMat {
-        self.flex_stiffness_cache.get_or_init(|| {
-            if self.total_rotation_reference.is_some() {
-                self.elastic.local_stiffness_flex_rc_reference()
-            } else {
-                self.elastic.local_stiffness_flex()
-            }
-        })
+        self.flex_stiffness_cache
+            .get_or_init(|| self.elastic.local_stiffness_flex())
     }
 
     fn u_flex_local(&self) -> [f64; 12] {
@@ -211,101 +193,18 @@ impl ConcentratedSpringBeam {
     }
 
     fn solve_internal_equilibrium(&mut self, load: &[f64; 12]) -> Result<(), String> {
-        if let Some(s) = self.total_rotation_reference {
-            return self.solve_total_rotation_equilibrium(s, load);
-        }
-        let k_flex = self.k_flex();
-        let u_flex = self.u_flex_local();
-        let er = SPRING_ROT_DOFS;
-        let thn = [u_flex[er[0]], u_flex[er[1]]];
-        let mut thb = [self.trial_thb_i, self.trial_thb_j];
-
-        let mut converged = false;
-        for _ in 0..50 {
-            let mut uh = u_flex;
-            uh[er[0]] = thb[0];
-            uh[er[1]] = thb[1];
-            let mut mb = [0.0_f64; 2];
-            for (k, &e) in er.iter().enumerate() {
-                let mut s = 0.0;
-                for (j, &u) in uh.iter().enumerate() {
-                    s += k_flex.get(e, j) * u;
-                }
-                mb[k] = s - load[e];
-            }
-            let g = [thn[0] - thb[0], thn[1] - thb[1]];
-            let (ms_i, kt_i) = self.spring_i.probe(g[0]);
-            let (ms_j, kt_j) = self.spring_j.probe(g[1]);
-            let r = [mb[0] - ms_i, mb[1] - ms_j];
-            let scale = mb[0]
-                .abs()
-                .max(mb[1].abs())
-                .max(ms_i.abs())
-                .max(ms_j.abs())
-                .max(1.0);
-            if r[0].abs().max(r[1].abs()) < 1e-9 * scale {
-                converged = true;
-                break;
-            }
-            let j00 = k_flex.get(er[0], er[0]) + kt_i;
-            let j01 = k_flex.get(er[0], er[1]);
-            let j10 = k_flex.get(er[1], er[0]);
-            let j11 = k_flex.get(er[1], er[1]) + kt_j;
-            let det = j00 * j11 - j01 * j10;
-            if det.abs() < 1e-30 {
-                break;
-            }
-            let delta = [
-                (j11 * r[0] - j01 * r[1]) / det,
-                (-j10 * r[0] + j00 * r[1]) / det,
-            ];
-            let norm = r[0].abs().max(r[1].abs());
-            let mut step = 1.0;
-            for _ in 0..20 {
-                let candidate = [thb[0] - step * delta[0], thb[1] - step * delta[1]];
-                let mut ub = u_flex;
-                ub[er[0]] = candidate[0];
-                ub[er[1]] = candidate[1];
-                let moments: [f64; 2] = std::array::from_fn(|end| {
-                    (0..12).map(|j| k_flex.get(er[end], j) * ub[j]).sum::<f64>() - load[er[end]]
-                });
-                let residual = [
-                    moments[0] - self.spring_i.probe(thn[0] - candidate[0]).0,
-                    moments[1] - self.spring_j.probe(thn[1] - candidate[1]).0,
-                ];
-                if residual[0].abs().max(residual[1].abs()) < norm {
-                    thb = candidate;
-                    break;
-                }
-                step *= 0.5;
-            }
-        }
-
-        if !converged {
-            return Err("集中ばね梁の局所釣合が収束しません".into());
-        }
-        self.trial_thb_i = thb[0];
-        self.trial_thb_j = thb[1];
-        self.trial_rot_i = thn[0] - thb[0];
-        self.trial_rot_j = thn[1] - thb[1];
-        self.spring_i.trial(self.trial_rot_i);
-        self.spring_j.trial(self.trial_rot_j);
-        Ok(())
-    }
-    fn solve_total_rotation_equilibrium(&mut self, s: f64, load: &[f64; 12]) -> Result<(), String> {
         let k = self.k_flex();
         let u = self.u_flex_local();
         let er = SPRING_ROT_DOFS;
         let mut thb = [self.trial_thb_i, self.trial_thb_j];
-        let mut converged = false;
-        for _ in 0..50 {
+        let evaluate = |angle: [f64; 2]| {
             let mut ub = u;
-            ub[er[0]] = thb[0];
-            ub[er[1]] = thb[1];
-            let mb: [f64; 2] = std::array::from_fn(|end| {
-                (0..12).map(|j| k.get(er[end], j) * ub[j]).sum::<f64>() - load[er[end]]
+            [ub[5], ub[11]] = angle;
+            let mb: [f64; 2] =
+                er.map(|r| (0..12).map(|j| k.get(r, j) * ub[j]).sum::<f64>() - load[r]);
+            let total: [f64; 2] = std::array::from_fn(|i| {
+                u[er[i]] - angle[i] + self.total_rotation_reference.map_or(0., |s| mb[i] / s[i])
             });
-            let total: [f64; 2] = std::array::from_fn(|end| u[er[end]] - thb[end] + mb[end] / s);
             let probes = [
                 self.total_material_probe(0, total[0]),
                 self.total_material_probe(1, total[1]),
@@ -316,40 +215,32 @@ impl ConcentratedSpringBeam {
                 .max(mb[1].abs())
                 .max(probes[0].0.abs())
                 .max(probes[1].0.abs())
-                .max(1.0);
-            if r[0].abs().max(r[1].abs()) < 1e-9 * scale {
-                converged = true;
-                break;
+                .max(1.);
+            (r, probes.map(|p| p.1), total, scale)
+        };
+        let norm = |r: [f64; 2]| r[0].abs().max(r[1].abs());
+        for _ in 0..50 {
+            let (r, kt, total, scale) = evaluate(thb);
+            if norm(r) < 1e-9 * scale {
+                [self.trial_thb_i, self.trial_thb_j] = thb;
+                [self.trial_rot_i, self.trial_rot_j] = total;
+                self.spring_i.trial(total[0]);
+                self.spring_j.trial(total[1]);
+                return Ok(());
             }
-            let j: [[f64; 2]; 2] = std::array::from_fn(|i| {
-                std::array::from_fn(|j| {
-                    (1.0 - probes[i].1 / s) * k.get(er[i], er[j])
-                        + if i == j { probes[i].1 } else { 0.0 }
-                })
-            });
-            let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
-            if !det.is_finite() || det == 0.0 {
-                return Err("RC総角基準の局所釣合が特異です".into());
+            let (inverse, _) = end_equilibrium_inverse(k, kt, self.total_rotation_reference)?;
+            let delta = inverse.map(|row| row[0] * r[0] + row[1] * r[1]);
+            let mut step = 1.;
+            for _ in 0..20 {
+                let candidate = [thb[0] - step * delta[0], thb[1] - step * delta[1]];
+                if norm(evaluate(candidate).0) < norm(r) {
+                    thb = candidate;
+                    break;
+                }
+                step *= 0.5;
             }
-            thb[0] -= (j[1][1] * r[0] - j[0][1] * r[1]) / det;
-            thb[1] -= (-j[1][0] * r[0] + j[0][0] * r[1]) / det;
         }
-        if !converged {
-            return Err("RC総角基準の局所釣合が収束しません".into());
-        }
-        let mut ub = u;
-        ub[er[0]] = thb[0];
-        ub[er[1]] = thb[1];
-        let mb: [f64; 2] = std::array::from_fn(|end| {
-            (0..12).map(|j| k.get(er[end], j) * ub[j]).sum::<f64>() - load[er[end]]
-        });
-        self.trial_thb_i = thb[0];
-        self.trial_thb_j = thb[1];
-        self.trial_rot_i = u[er[0]] - thb[0] + mb[0] / s;
-        self.trial_rot_j = u[er[1]] - thb[1] + mb[1] / s;
-        self.spring_i.trial(self.trial_rot_i);
-        self.spring_j.trial(self.trial_rot_j);
-        Ok(())
+        Err("集中ばね梁の局所釣合が収束しません".into())
     }
 }
 
@@ -370,21 +261,32 @@ fn condense_springs(k_elem: &LocalMat, k_i: f64, k_j: f64) -> LocalMat {
     })
 }
 
-fn condense_total_rotation(k: &LocalMat, kt: [f64; 2], s: f64) -> LocalMat {
+fn end_equilibrium_inverse(
+    k: &LocalMat,
+    kt: [f64; 2],
+    reference: Option<[f64; 2]>,
+) -> Result<([[f64; 2]; 2], [f64; 2]), String> {
     let er = SPRING_ROT_DOFS;
-    let b = [1.0 - kt[0] / s, 1.0 - kt[1] / s];
+    let b = reference.map_or([1.; 2], |s| [1. - kt[0] / s[0], 1. - kt[1] / s[1]]);
     let a00 = kt[0] + b[0] * k.get(er[0], er[0]);
     let a01 = b[0] * k.get(er[0], er[1]);
     let a10 = b[1] * k.get(er[1], er[0]);
     let a11 = kt[1] + b[1] * k.get(er[1], er[1]);
     let det = a00 * a11 - a01 * a10;
-    assert!(det.is_finite() && det != 0.0, "RC追加柔性の縮約が特異です");
+    if !det.is_finite() || det == 0. {
+        return Err("集中ばね梁の局所釣合が特異です".into());
+    }
+    Ok(([[a11 / det, -a01 / det], [-a10 / det, a00 / det]], b))
+}
+
+fn condense_total_rotation(k: &LocalMat, kt: [f64; 2], s: [f64; 2]) -> LocalMat {
+    let er = SPRING_ROT_DOFS;
+    let (inverse, b) = end_equilibrium_inverse(k, kt, Some(s)).expect("追加柔性の縮約が特異です");
     let mut result = k.clone();
     for col in 0..k.n {
         let v0 = b[0] * k.get(er[0], col);
         let v1 = b[1] * k.get(er[1], col);
-        let d0 = (a11 * v0 - a01 * v1) / det;
-        let d1 = (-a10 * v0 + a00 * v1) / det;
+        let [d0, d1] = inverse.map(|row| row[0] * v0 + row[1] * v1);
         for row in 0..k.n {
             result.set(
                 row,
@@ -461,8 +363,8 @@ impl ElementBehavior for ConcentratedSpringBeam {
     fn end_spring_rotations(&self) -> Option<[f64; 2]> {
         if let Some(s) = self.total_rotation_reference {
             return Some([
-                self.rot_i - self.spring_i.probe(self.rot_i).0 / s,
-                self.rot_j - self.spring_j.probe(self.rot_j).0 / s,
+                self.rot_i - self.spring_i.probe(self.rot_i).0 / s[0],
+                self.rot_j - self.spring_j.probe(self.rot_j).0 / s[1],
             ]);
         }
         Some([self.rot_i, self.rot_j])
@@ -490,37 +392,26 @@ impl ElementBehavior for ConcentratedSpringBeam {
         _ctx: &Ctx,
     ) -> Result<(), crate::behavior::ElementUpdateError> {
         crate::behavior::validate_trial_increment(du, 12)?;
-        let previous = self.snapshot_state();
-        let result: Result<(), String> = (|| {
+        super::update_with_rollback(self, commit, |beam| {
             if absolute_loads
                 .iter()
-                .any(|load| load.elem != self.elastic.id)
+                .any(|load| load.elem != beam.elastic.id)
             {
                 return Err("異なる部材IDの荷重が含まれています".into());
             }
             for (i, increment) in du.data.iter().enumerate() {
-                self.elastic.trial_disp[i] += increment;
+                beam.elastic.trial_disp[i] += increment;
             }
-            self.elastic.trial_member_loads = absolute_loads.to_vec();
-            let load = self.condensed_load()?;
-            self.apply_mn_interaction()?;
-            self.solve_internal_equilibrium(&load)?;
-            self.current_response()?
+            beam.elastic.trial_member_loads = absolute_loads.to_vec();
+            let load = beam.condensed_load()?;
+            beam.apply_mn_interaction()?;
+            beam.solve_internal_equilibrium(&load)?;
+            beam.current_response()?
                 .section
-                .recover(&self.elastic.eval_sections)?;
+                .recover(&beam.elastic.eval_sections)?;
             Ok(())
-        })();
-        if let Err(error) = result {
-            self.restore_state(previous.as_ref());
-            return Err(crate::behavior::ElementUpdateError::Other(format!(
-                "部材 {:?}: {error}",
-                self.elastic.id
-            )));
-        }
-        if commit {
-            self.commit_state();
-        }
-        Ok(())
+        })
+        .map_err(|e| e.with_context(format!("部材 {:?}", self.elastic.id)))
     }
 
     fn mass_matrix(&self, opt: MassOption) -> LocalMat {
@@ -534,17 +425,10 @@ impl ElementBehavior for ConcentratedSpringBeam {
                     .map_or(self.elastic.mass_properties, |error| {
                         panic!("質量特性を解決できません: {error}")
                     });
-                let flex = self
-                    .elastic
-                    .flexible_mass(self.total_rotation_reference.is_some());
                 if self.total_rotation_reference.is_some() {
-                    let mass = crate::frame::prismatic::mass_without_end_releases(
-                        &flex,
-                        mass_properties,
-                        self.elastic.bending_arms_mm(),
-                    );
-                    return self.elastic.axis.to_global(&mass);
+                    return self.elastic.mass_matrix(opt);
                 }
+                let flex = self.elastic.flexible_mass();
                 let releases = [
                     (SPRING_ROT_DOFS[0], self.initial_spring_stiffness_i),
                     (SPRING_ROT_DOFS[1], self.initial_spring_stiffness_j),
@@ -671,11 +555,10 @@ impl ElementBehavior for ConcentratedSpringBeam {
             self.spring_j.deserialize_state(&cp.spring_j)?;
             self.elastic.restore_elastic_load_state(cp.elastic);
             self.elastic
-                .loaded_response_with_stiffness(
+                .loaded_response(
                     &self.elastic.committed_disp,
                     &self.elastic.committed_member_loads,
                     None,
-                    &self.raw_stiffness(),
                 )
                 .map_err(crate::behavior::CheckpointError::Decode)?;
             self.current_response()

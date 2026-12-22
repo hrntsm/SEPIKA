@@ -1,7 +1,9 @@
 //! 弾性梁要素。
 
+mod attached;
 mod behavior;
 mod construct;
+pub use attached::{rc_attachments, RcAttachedStrip, RcAttachments};
 pub(crate) use construct::BeamPropertyError;
 mod element;
 mod forces;
@@ -27,7 +29,6 @@ pub use wall_girder::{WallGirderBending, WallGirderMomentAxis};
 
 pub use torsion::{i_end_torsion_release, i_end_torsion_release_skip, TorsionReleaseSkip};
 
-pub(crate) use construct::member_eval_sections;
 pub use construct::{attached_strips, eval_sections_of, AttachedStrip};
 pub(crate) use forces::member_forces_from_end_forces;
 

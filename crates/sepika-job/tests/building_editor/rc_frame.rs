@@ -28,6 +28,38 @@ fn rc_frame_input(comparison_stiffness: bool) -> Model {
     }
     m
 }
+#[test]
+fn 開口雑壁に接する二層の耐震壁だけを初期耐力に採用して水平加力に進む() {
+    use sepika_solver::{nonlinear::pushover::PushoverTermination, statics::analysis::SeismicDir};
+
+    let mut m = rc_frame_input(true);
+    m.combinations = default_combinations();
+    m.ultimate_gravity_combination = Some(0);
+    let settings = AnalysisSettings {
+        push_dir: SeismicDir::Y,
+        push_apply_long_term: true,
+        push_steps: 100,
+        push_use_drift_angle: false,
+        push_use_max_disp: true,
+        push_max_disp: 0.2,
+        ..Default::default()
+    };
+    prepare_model_for_analysis(&mut m, &settings, None).unwrap();
+    let result = sepika_job::compute::compute_pushover(m.clone(), settings).unwrap();
+    let expanded = sepika_core::wall_expand::with_wall_elements(&m);
+    assert_eq!(result.wall_capacities.len(), 2);
+    for (id, capacity) in &result.wall_capacities {
+        let wall = &expanded.elements[id.index()];
+        assert!(wall.nodes.contains(&NodeId(20)) && wall.nodes.contains(&NodeId(23)));
+        assert!(capacity.iter().all(|q| q.is_finite() && *q > 0.));
+    }
+    assert!(matches!(
+        result.termination,
+        PushoverTermination::TargetReached
+    ));
+    assert!(result.steps.last().unwrap().load_factor > 0.);
+}
+
 fn prepared_rc_frame(comparison_stiffness: bool) -> Model {
     let mut m = rc_frame_input(comparison_stiffness);
     let settings = AnalysisSettings::default();
@@ -2305,4 +2337,209 @@ fn rc例題の二十四柱で長短期の段差両面と最低地震力と付着
             assert_eq!(checked, 4, "柱{i}");
         }
     }
+}
+
+#[test]
+fn rc例題の梁上下と直交袖壁は定着側にだけ壁筋とコンクリートを持つ() {
+    use sepika_element::{factory::StrengthBasis, frame::fiber::FiberBeam};
+    let mut m = prepared_rc_frame(false);
+    let areas = |m: &Model, pair: [u32; 2]| {
+        let expanded = sepika_core::wall_expand::with_wall_elements(m);
+        let mut elem = expanded
+            .elements
+            .iter()
+            .find(|e| e.nodes.as_slice() == pair.map(NodeId))
+            .unwrap()
+            .clone();
+        let section = |e: &ElementData| {
+            let beam = FiberBeam::try_for_member(
+                e,
+                &expanded,
+                StrengthBasis::Nominal,
+                AnalysisKind::Incremental,
+            )
+            .unwrap();
+            [0, 1].map(|end| {
+                let gp = &beam.gauss_points[end];
+                let area = |tag| {
+                    gp.section
+                        .fibers
+                        .iter()
+                        .filter(|f| f.material == tag)
+                        .map(|f| f.area)
+                        .sum::<f64>()
+                };
+                [area(4), area(3)]
+            })
+        };
+        let a = section(&elem);
+        elem.nodes.reverse();
+        let r = section(&elem);
+        assert_eq!(a, [r[1], r[0]]);
+        a
+    };
+    let col = areas(&m, [11, 24]);
+    let beam = areas(&m, [21, 24]);
+    for [ac, as_] in col.into_iter().chain(beam) {
+        assert!(ac > 0.);
+        assert!((as_ / ac - 71.33 / (150. * 150.)).abs() < 1e-8);
+    }
+    m.wall_plates[9].slit.column_face = [true, false];
+    m.wall_plates[21].slit.column_face = [true, false];
+    let cut = areas(&m, [21, 24]);
+    assert_eq!(cut[0], [0., 0.]);
+    assert_eq!(cut[1], beam[1]);
+    m.wall_plates[9].slit.beam_face = [true, false];
+    let one = areas(&m, [11, 24]);
+    assert!(one[0][0] > 0. && one[0][0] < col[0][0]);
+    assert_eq!(one[1], col[1]);
+    m.wall_plates[11].slit.beam_face = [true, false];
+    assert_eq!(areas(&m, [11, 24])[0], [0., 0.]);
+}
+
+fn rc_incremental_frame() -> Model {
+    let mut m = rc_frame_input(false);
+    m.combinations = default_combinations();
+    m.ultimate_gravity_combination = Some(0);
+    let settings = AnalysisSettings::default();
+    let report = prepare_model_for_analysis(&mut m, &settings, None).unwrap();
+    let prep = build_preparation_result(
+        &m,
+        &settings,
+        &report.panels,
+        Ok(sepika_solver::statics::analysis::approximate_period_s(&m)),
+        (0, 0),
+    )
+    .unwrap();
+    assert!(prep.is_ready());
+    for i in [12, 25] {
+        m.nodes[i].restraint.set(sepika_core::dof::Dof::Rz, true);
+    }
+    m
+}
+
+#[test]
+fn rc例題の無載荷からの初回増分と線形弾性の層間変位を比較する() {
+    use sepika_solver::{
+        nonlinear::pushover::PushoverSign::{Negative, Positive},
+        statics::analysis::SeismicDir::{X, Y},
+    };
+    let m = rc_incremental_frame();
+    let work = sepika_core::wall_expand::with_wall_elements(&m);
+    // 逆符号では重力なしの壁脚に引張が生じ、耐力の適用範囲から外れる。
+    for (axis, name, dir, sign) in [
+        (0, EX_CASE_NAME, X, Positive),
+        (1, EY_CASE_NAME, Y, Negative),
+    ] {
+        let case = work.load_cases.iter().find(|c| c.name == name).unwrap();
+        let u = linear_static_once(&work, case.id).unwrap().disp;
+        let linear_mm = [u[12][axis], u[25][axis] - u[12][axis]];
+        let cfg = AnalysisSettings {
+            push_apply_long_term: false,
+            push_dir: dir,
+            push_sign: sign,
+            push_steps: 100,
+            push_use_drift_angle: false,
+            push_use_max_disp: true,
+            push_max_disp: 0.1,
+            ..Default::default()
+        };
+        let r = sepika_job::compute::compute_pushover_signed(m.clone(), cfg, sign).unwrap();
+        let step = &r.steps[0];
+        assert!((step.load_factor.abs() - 0.01).abs() < 1e-10);
+        for (i, linear) in linear_mm.into_iter().enumerate() {
+            let ratio = (step.story_drifts[i] / (step.load_factor * linear)).abs();
+            assert!(
+                (ratio - 1.).abs() < 0.005,
+                "{dir:?} 層{} 変位比 {ratio}",
+                i + 1
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "4方向で圧縮限界まで増分解析を行う長時間の照合"]
+fn rc例題の壁付きファイバーで長期後の四方向を同じ一階せん断力で比較する() {
+    use sepika_solver::{
+        nonlinear::pushover::{
+            HingeLevel,
+            PushoverSign::{Negative, Positive},
+            PushoverTermination,
+        },
+        statics::analysis::SeismicDir::{X, Y},
+    };
+    let m = rc_incremental_frame();
+    let settings = AnalysisSettings::default();
+    let cases = [
+        (
+            X,
+            Positive,
+            [(1203.8, [0.57, 0.47]), (3000., [2.2202, 1.4556])],
+        ),
+        (
+            X,
+            Negative,
+            [(1013.4, [0.48, 0.39]), (3000., [2.1790, 1.4434])],
+        ),
+        (
+            Y,
+            Positive,
+            [(813.1, [0.87, 0.48]), (3000., [8.7479, 3.7905])],
+        ),
+        (
+            Y,
+            Negative,
+            [(835.2, [0.90, 0.50]), (3000., [9.3547, 3.5010])],
+        ),
+    ];
+    std::thread::scope(|scope| {
+        for (dir, sign, references) in cases {
+            let m = m.clone();
+            scope.spawn(move || {
+                let cfg = AnalysisSettings {
+                    push_apply_long_term: true,
+                    push_dir: dir,
+                    push_sign: sign,
+                    push_steps: 100,
+                    push_use_drift_angle: false,
+                    push_use_max_disp: true,
+                    push_max_disp: 80.,
+                    ..settings
+                };
+                let r = sepika_job::compute::compute_pushover_signed(m, cfg, sign).unwrap();
+                let last = r.steps.last().unwrap();
+                let first = r.hinges.iter().find(|h| h.level == HingeLevel::Yield);
+                eprintln!(
+                    "{dir:?} {sign:?} {:?} Q={} kN, 初回降伏={first:?}",
+                    r.termination,
+                    last.base_shear / 1000.
+                );
+                for (load_kn, reference_mm) in references {
+                    let pair = r
+                        .steps
+                        .windows(2)
+                        .find(|s| s[1].base_shear.abs() >= load_kn * 1000.)
+                        .unwrap();
+                    let t = (load_kn * 1000. - pair[0].base_shear.abs())
+                        / (pair[1].base_shear.abs() - pair[0].base_shear.abs());
+                    for (i, reference) in reference_mm.into_iter().enumerate() {
+                        let d0 = pair[0].story_drifts[i];
+                        let disp = (d0 + t * (pair[1].story_drifts[i] - d0)
+                            - r.steps[0].story_drifts[i])
+                            .abs();
+                        eprintln!(
+                            "{dir:?}{sign:?} {}階 {load_kn} kN 層間変位 {disp} mm 比較元 {reference} mm",
+                            i + 1
+                        );
+                        assert!(disp.is_finite() && disp > 0.);
+                    }
+                }
+                assert!(matches!(
+                    r.termination,
+                    PushoverTermination::ConcreteCompressionLimit { .. }
+                ));
+            });
+        }
+    });
 }

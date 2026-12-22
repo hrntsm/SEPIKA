@@ -3,6 +3,8 @@
 - Status: accepted
 - Issue: #523
 
+弾性梁の強軸せん断変形の扱いは [ADR 0290](0290-common-frame-response.md) で変更した。総角と追加端回転の分離は維持する。
+
 適用するRC梁の式と軸力なしの基準の扱いは [ADR 0147](0147-rc-calculation-sources.md) に従う。
 
 ## 判断

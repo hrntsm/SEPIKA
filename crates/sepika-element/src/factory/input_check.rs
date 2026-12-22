@@ -362,11 +362,11 @@ fn nonlinear_element_input_issue(
         ElementKind::Wall => crate::wall::wall_element::WallElement::nonlinear_wall_capacity_issue(
             elem, model, basis, kind,
         ),
-        ElementKind::Beam => nonlinear_rebar_input_issue(elem, model, kind, basis, concentrated)
+        ElementKind::Beam => nonlinear_rebar_input_issue(elem, model, basis, concentrated)
             .or_else(|| member_strength_issue(elem, model, method.expect("線材の方式判定"), basis))
             .or_else(|| {
                 if concentrated {
-                    if kind == AnalysisKind::Incremental && model.uses_steel_nm_end_springs(elem) {
+                    if model.uses_steel_nm_end_springs(elem) {
                         return crate::frame::steel_concentrated::SteelConcentratedBeam::new(
                             elem, model, basis,
                         )
@@ -465,7 +465,6 @@ pub(super) fn frame_decision(
                             nonlinear_rebar_input_issue(
                                 &member,
                                 model,
-                                kind,
                                 basis,
                                 method == FrameAnalysisMethod::ConcentratedSpring,
                             )
@@ -539,22 +538,14 @@ impl MissingMemberAssignment {
 fn nonlinear_rebar_input_issue(
     data: &ElementData,
     model: &Model,
-    kind: AnalysisKind,
     basis: StrengthBasis,
     concentrated: bool,
 ) -> Option<String> {
     member_rebar_material_strength_issue(data, model, basis, concentrated)
-        .or_else(|| shear_yield_rebar_issue(data, model, kind))
+        .or_else(|| shear_yield_rebar_issue(data, model))
 }
 
-fn shear_yield_rebar_issue(
-    data: &ElementData,
-    model: &Model,
-    kind: AnalysisKind,
-) -> Option<String> {
-    if kind != AnalysisKind::Incremental {
-        return None;
-    }
+fn shear_yield_rebar_issue(data: &ElementData, model: &Model) -> Option<String> {
     let shape = model.element_section(data)?.shape.as_ref()?;
     if !matches!(
         shape,

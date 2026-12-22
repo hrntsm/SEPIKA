@@ -190,7 +190,7 @@ impl StaticWallFace {
                     "元端条件が両端固定の面内解放経路以外は未対応です",
                 )));
             }
-            let shared = model
+            let walls = model
                 .elements
                 .iter()
                 .filter(|e| {
@@ -198,8 +198,12 @@ impl StaticWallFace {
                         && e.nodes.contains(&edge[0])
                         && e.nodes.contains(&edge[1])
                 })
-                .count();
-            if shared != 1 {
+                .filter(|e| {
+                    !sepika_core::model::is_rc_wall(e, model)
+                        || sepika_core::model::wall_element_geometry(e, model).is_none()
+                        || !super::misc_wall::is_resolved_misc_wall(e, model)
+                });
+            if !walls.map(|e| e.id).eq([wall.id]) {
                 return Err(WallFaceError::Unsupported(col_fail("共有側柱は未対応です")));
             }
             let section = model
@@ -541,6 +545,53 @@ mod tests {
         model.materials.push(concrete);
         let error = recover(&model, &input).unwrap_err();
         assert!(error.contains("同質の材料"), "{error}");
+    }
+
+    #[test]
+    fn 隣接する耐震壁は共有側柱となり開口雑壁は壁脚内力を妨げない() {
+        use sepika_core::ids::NodeId;
+        use sepika_core::model::WallAttr;
+
+        let mut model = fixture::expanded_model();
+        for i in [1, 3] {
+            let mut node = model.nodes[i].clone();
+            node.id = NodeId(model.nodes.len() as u32);
+            node.coord[0] = 8000.;
+            model.nodes.push(node);
+        }
+        for (source, nodes) in [
+            (1, vec![4, 5]),
+            (2, vec![3, 5]),
+            (3, vec![1, 4]),
+            (4, vec![1, 4, 5, 3]),
+        ] {
+            let mut element = model.elements[source].clone();
+            element.id = ElemId(model.elements.len() as u32);
+            element.nodes = nodes.into_iter().map(NodeId).collect();
+            model.elements.push(element);
+        }
+        assert!(recover(&model, &rows()).unwrap_err().contains("共有側柱"));
+        model.wall_attrs.push(WallAttr {
+            elem: ElemId(8),
+            opening_area: 3_000_000.,
+            opening_weight: 0.,
+            slit: Default::default(),
+            openings: vec![],
+            finish_intensity: 0.,
+        });
+        assert!(recover(&model, &rows()).unwrap_err().contains("共有側柱"));
+        model.wall_attrs[0]
+            .openings
+            .push(sepika_core::model::WallOpening {
+                width: 2000.,
+                height: 1500.,
+                offset: Some([1000., 750.]),
+                reinforcement: None,
+            });
+        let face = recover(&model, &rows()).unwrap();
+        assert_eq!(face.compression_n, 1_200_000.);
+        assert_eq!(face.shear_n, 200_000.);
+        assert_eq!(face.moment_nmm, -1.29e9);
     }
 
     #[test]

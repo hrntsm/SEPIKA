@@ -810,10 +810,14 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                         table_util::muted_cell(ui, "―", "耐震壁の上下梁は弾性部材です。");
                         return;
                     }
+                    if steel_nm_end_spring {
+                        table_util::text_cell(ui, STEEL_NM_END_SPRING_LABEL);
+                        return;
+                    }
                     let current_th_raw = app.session.state().model.member_hysteresis_th_raw(elem.id);
                     let selected_text = match current_th_raw {
-                        None if !steel_nm_end_spring => "増分と同じ".to_string(),
-                        None | Some(HysteresisModel::Auto) => auto_hysteresis_label(elem, view.as_ref(), AnalysisKind::TimeHistory, prepared.ok()),
+                        None => "増分と同じ".to_string(),
+                        Some(HysteresisModel::Auto) => auto_hysteresis_label(elem, view.as_ref(), AnalysisKind::TimeHistory, prepared.ok()),
                         Some(r) => r.label().to_string(),
                     };
                     let enabled = member_hysteresis_editable(generated_wall.is_some(), elem.kind);
@@ -823,19 +827,16 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                             format!("elem_hyst_th_{}", i),
                             selected_text,
                             |ui| {
-                                if !steel_nm_end_spring
-                                    && ui
+                                if ui
                                         .selectable_label(current_th_raw.is_none(), "増分と同じ")
                                         .clicked()
                                 {
                                     pending_hysteresis_th.push((elem.id, None));
                                 }
                                 for m in HysteresisModel::ALL {
-                                    let is_steel_default = steel_nm_end_spring && m == HysteresisModel::Auto;
-                                    let is_sel = current_th_raw == Some(m)
-                                        || (is_steel_default && current_th_raw.is_none());
+                                    let is_sel=current_th_raw==Some(m);
                                     if ui.selectable_label(is_sel, m.label()).clicked() {
-                                        pending_hysteresis_th.push((elem.id, (!is_steel_default).then_some(m)));
+                                        pending_hysteresis_th.push((elem.id, Some(m)));
                                     }
                                 }
                             },
@@ -844,8 +845,6 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                         .on_hover_text(if generated_wall.is_some() {
                             "壁版由来の耐震壁は入力モデルに要素として存在しないため、\
                              履歴則の個別指定はできません（解析時は壁の既定）"
-                        } else if steel_nm_end_spring {
-                            "時刻歴応答解析の履歴則。「自動」は時刻歴応答解析の既定（標準型）に従います。"
                         } else {
                             "時刻歴応答解析の履歴則。「増分と同じ」で増分用の指定に従う。\
                                   採用方式が未確認または適用外の場合、自動の解決結果を表示しません。"
@@ -1547,10 +1546,7 @@ mod tests {
         assert!(app.prepared_frame_analysis().is_err());
         app.run_preparation();
         assert_eq!(label(&app, incremental), STEEL_NM_END_SPRING_LABEL);
-        assert_eq!(
-            label(&app, history),
-            format!("自動（{}）", HysteresisModel::Standard.label())
-        );
+        assert_eq!(label(&app, history), STEEL_NM_END_SPRING_LABEL);
 
         click_table_label(&ctx, &mut app, "材端集中ばね", false);
         click_table_label(&ctx, &mut app, "ファイバー", true);
@@ -1561,7 +1557,7 @@ mod tests {
     }
 
     #[test]
-    fn steel_end_spring_table_keeps_only_a_time_history_choice_after_reopening() {
+    fn steel_end_spring_table_keeps_both_coupled_after_reopening() {
         let mut model = crate::sample::portal_frame();
         model.panel_zone = sepika_core::model::PanelZoneMode::None;
         let girder = ElemId(2);
@@ -1585,14 +1581,10 @@ mod tests {
             elem: girder,
             rule: HysteresisModel::SteelBuckling,
         })));
-        assert!(visible(&mut app, "自動（標準型）"));
-        click_table_label(&ctx, &mut app, "自動（標準型）", false);
-        click_table_label(&ctx, &mut app, "座屈考慮型", true);
-        assert_eq!(
-            app.session.core.model.member_hysteresis_th_raw(girder),
-            Some(HysteresisModel::SteelBuckling)
-        );
-
+        assert!(!app.apply_model_edit(Box::new(SetMemberHysteresisTh {
+            elem: girder,
+            rule_th: Some(HysteresisModel::SteelBuckling)
+        })));
         let path = std::env::temp_dir().join(format!(
             "sepika-steel-end-spring-{}.ovika",
             uuid::Uuid::new_v4()
@@ -1603,18 +1595,17 @@ mod tests {
         reopened.open_project_from(path.clone());
         std::fs::remove_file(path).unwrap();
         assert_eq!(
-            reopened.session.core.model.member_hysteresis_th(girder),
-            Some(HysteresisModel::SteelBuckling)
-        );
-        assert!(visible(&mut reopened, STEEL_NM_END_SPRING_LABEL));
-        click_table_label(&ctx, &mut reopened, "座屈考慮型", false);
-        click_table_label(&ctx, &mut reopened, "自動", true);
-        assert_eq!(
-            reopened.session.core.model.member_hysteresis_th(girder),
+            reopened.session.core.model.member_hysteresis_th_raw(girder),
             None
         );
         reopened.run_preparation();
-        assert!(visible(&mut reopened, "自動（標準型）"));
+        assert!(visible(&mut reopened, STEEL_NM_END_SPRING_LABEL));
+        let cells = draw(&ctx, &mut reopened, vec![])
+            .shapes
+            .into_iter()
+            .filter(|shape| text_center(&shape.shape, STEEL_NM_END_SPRING_LABEL).is_some())
+            .count();
+        assert!(cells >= 2);
     }
 
     #[test]

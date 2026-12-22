@@ -2632,12 +2632,20 @@ fn time_history_nonlinear_runs() {
         .time_history
         .as_ref()
         .expect("時刻歴の結果");
-    let direct = sepika_job::compute::compute_time_history(
-        direct_model,
-        app.core.analysis_cfg,
-        sepika_job::sample_ground_motion(&app.core.analysis_cfg).unwrap(),
-    )
-    .unwrap();
+    let mut linear_cfg = app.core.analysis_cfg;
+    linear_cfg.th_nonlinear = false;
+    let wave = sepika_job::sample_ground_motion(&linear_cfg).unwrap();
+    let linear =
+        sepika_job::compute::compute_time_history(direct_model.clone(), linear_cfg, wave.clone())
+            .unwrap();
+    let direct =
+        sepika_job::compute::compute_time_history(direct_model, app.core.analysis_cfg, wave)
+            .unwrap();
+    let peak = |disp: &[[f64; 6]]| disp.iter().map(|d| d[0].abs()).fold(0.0, f64::max);
+    let ux = peak(&th.peak_disp);
+    let linear_ux = peak(&linear.peak_disp);
+    eprintln!("鉄骨門形架構の最大水平変位 [mm] 線形 {linear_ux:e} 非線形 {ux:e}");
+    assert!((ux - linear_ux).abs() < 1e-6 * linear_ux);
     assert_eq!(th.peak_disp, direct.peak_disp);
     assert_eq!(th.time, direct.time);
     assert_eq!(th.non_converged_steps, direct.non_converged_steps);

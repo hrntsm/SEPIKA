@@ -544,6 +544,8 @@ fn explicit_total_reference_subtracts_elastic_rotation_without_penalty() {
     let mut elastic = make_test_beam();
     elastic.e = 1000.0;
     elastic.iz = 1e9;
+    // 総角材料の単独解と比較するため、ここではせん断変形を無視できる断面とする。
+    elastic.as_y = 1e25;
     elastic.length = 6000.0;
     let total = sepika_material::HysteresisRule::Retrograde {
         crack: (250000.0, 0.00025),
@@ -558,7 +560,7 @@ fn explicit_total_reference_subtracts_elastic_rotation_without_penalty() {
         ConcentratedSpringBeam::new(elastic, mk(), mk()).with_total_rotation_reference(1e9);
     let model = sepika_core::model::Model::default();
     let ctx = Ctx { model: &model };
-    let elastic_k = element.elastic.local_stiffness_flex_rc_reference();
+    let elastic_k = element.elastic.local_stiffness_flex();
     let initial = element.tangent_stiffness(&ctx);
     assert_eq!(initial.data, elastic_k.data);
     assert_relative_eq!(initial.get(5, 5) + initial.get(5, 11), 1e9, epsilon = 1e-6);
@@ -657,6 +659,8 @@ fn explicit_total_reference_preserves_takeda_unloading_values() {
     let mut elastic = make_test_beam();
     elastic.e = 1000.0;
     elastic.iz = 1e9;
+    // 総角材料の単独解と比較するため、ここではせん断変形を無視できる断面とする。
+    elastic.as_y = 1e25;
     elastic.length = 6000.0;
     let total = sepika_material::HysteresisRule::Takeda {
         crack: (250000.0, 0.00025),

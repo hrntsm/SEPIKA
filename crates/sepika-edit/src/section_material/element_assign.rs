@@ -219,7 +219,7 @@ impl EditCommand for SetMemberForceRegime {
 }
 
 /// 部材の履歴則（復元力特性）変更（各履歴則の原典による）。
-/// 増分解析で鋼材端 N–M 連成ばねの対象となる部材には適用しない。
+/// 鋼材端 N–M 連成ばねの対象となる部材には適用しない。
 /// `HysteresisModel::Auto` を指定すると個別指定を解除し既定へ戻す。
 pub struct SetMemberHysteresis {
     pub elem: ElemId,
@@ -260,6 +260,9 @@ impl EditCommand for SetMemberHysteresisTh {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         let idx = self.elem.index();
         if idx >= model.elements.len() || model.elements[idx].id != self.elem {
+            return Box::new(Noop);
+        }
+        if model.uses_steel_nm_end_springs(&model.elements[idx]) {
             return Box::new(Noop);
         }
         let old = model.set_member_hysteresis_th(self.elem, self.rule_th);

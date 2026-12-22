@@ -6,11 +6,11 @@
 
 use super::*;
 
-/// 増分解析の鋼材端 N–M 連成ばねの表示名。
+/// 増分解析と非線形時刻歴の鋼材端 N–M 連成ばねの表示名。
 pub const STEEL_NM_END_SPRING_LABEL: &str = "完全弾塑性 N–M 連成（降伏後剛性 0%）";
 
 impl Model {
-    /// 断面・材料と指定方式が、増分解析の鋼材端 N–M 連成ばねの対象かを返す。
+    /// 断面・材料と指定方式が、増分解析と非線形時刻歴の鋼材端 N–M 連成ばねの対象かを返す。
     pub fn uses_steel_nm_end_springs(&self, elem: &ElementData) -> bool {
         use crate::section_shape::SectionShape;
 
@@ -91,7 +91,7 @@ pub enum AnalysisKind {
 
 /// 既定の部材曲げ履歴則（本実装の既定の非線形特性。各履歴則の原典による）。
 /// 材端集中バネの曲げは **RC 造＝武田型（トリリニア）**、
-/// **S 造＝標準型（バイリニア）** を既定とする。増分解析の鋼材端 N–M 連成ばねは対象外。
+/// **S 造＝標準型（バイリニア）** を既定とする。増分解析と非線形時刻歴の鋼材端 N–M 連成ばねは対象外。
 /// ブレースの軸は S 造＝標準型。`rc_like` は RC（コンクリート系）か否か。
 pub fn default_member_hysteresis(rc_like: bool) -> HysteresisModel {
     if rc_like {

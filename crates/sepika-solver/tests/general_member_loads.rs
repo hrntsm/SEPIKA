@@ -787,9 +787,9 @@ fn initial_stiffness_damping_public_time_history_keeps_unloaded_basis_after_plas
     ];
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
-    // 梁の逆対称回転モード2EI/Lと材端ばね6EI/Lの直列柔性。節点回転慣性は各1。
-    let k_initial = 10_250_000_000.0;
-    let c_initial = 41_000_000.0;
+    // 両端逆向きの純曲げモードは 2EI/L。節点回転慣性は各1。
+    let k_initial = 41_000_000_000.0 / 3.0;
+    let c_initial = 164_000_000.0 / 3.0;
     let dt = 1e-6;
     let v0 = -0.001;
     for apply_long_term in [false, true] {

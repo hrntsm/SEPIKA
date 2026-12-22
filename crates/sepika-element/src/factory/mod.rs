@@ -161,46 +161,6 @@ fn with_panel_offset(
     }
 }
 
-fn build_connected_fiber(
-    data: &ElementData,
-    model: &Model,
-    basis: StrengthBasis,
-    kind: AnalysisKind,
-    wall_normal: Option<[f64; 3]>,
-    zero_axial_for_shear: bool,
-) -> Box<dyn ElementBehavior> {
-    let mut member = build_fiber(data, model, basis, kind);
-    if let Some(normal) = wall_normal {
-        member
-            .configure_wall_release(normal)
-            .unwrap_or_else(|reason| panic!("部材 ID {} の壁側柱接続: {reason}", data.id.0));
-        return Box::new(member);
-    }
-    with_member_shear(
-        Box::new(member),
-        data,
-        model,
-        basis,
-        kind,
-        zero_axial_for_shear,
-    )
-}
-
-fn with_member_shear(
-    member: Box<dyn ElementBehavior>,
-    data: &ElementData,
-    model: &Model,
-    basis: StrengthBasis,
-    kind: AnalysisKind,
-    zero_axial_for_shear: bool,
-) -> Box<dyn ElementBehavior> {
-    if kind == AnalysisKind::Incremental {
-        crate::frame::shear::connect(member, data, model, basis, zero_axial_for_shear)
-    } else {
-        member
-    }
-}
-
 /// 部材耐力算定に用いる材料強度の基準。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum StrengthBasis {
@@ -352,8 +312,7 @@ fn build_nonlinear_element(
             let decision = decision.expect("線材の方式判定");
             let inner: Box<dyn ElementBehavior> = match decision.method {
                 FrameAnalysisMethod::ConcentratedSpring
-                    if kind == AnalysisKind::Incremental
-                        && model.uses_steel_nm_end_springs(data) =>
+                    if model.uses_steel_nm_end_springs(data) =>
                 {
                     let beam = crate::frame::steel_concentrated::SteelConcentratedBeam::new(
                         data, model, basis,
@@ -361,7 +320,7 @@ fn build_nonlinear_element(
                     .unwrap_or_else(|reason| {
                         panic!("部材 ID {} の鋼材端集中ばね: {reason}", data.id.0)
                     });
-                    with_member_shear(Box::new(beam), data, model, basis, kind, false)
+                    Box::new(beam)
                 }
                 FrameAnalysisMethod::ConcentratedSpring => {
                     let elem = crate::frame::beam::BeamElement::new(data, model);
@@ -372,27 +331,24 @@ fn build_nonlinear_element(
                         elem, spring_i, spring_j,
                     );
                     beam.mn = [i.mn, j.mn];
-                    if springs::uses_total_rotation_reference(data, model, rule) {
-                        beam = beam.with_total_rotation_reference(i.k_rot);
-                    }
-                    with_member_shear(
-                        Box::new(beam),
-                        data,
-                        model,
-                        basis,
-                        kind,
-                        zero_axial_for_shear,
-                    )
+                    Box::new(beam.with_end_references([i.k_rot, j.k_rot]))
                 }
-                FrameAnalysisMethod::Fiber => build_connected_fiber(
-                    data,
-                    model,
-                    basis,
-                    kind,
-                    decision.wall_normal,
-                    zero_axial_for_shear,
-                ),
+                FrameAnalysisMethod::Fiber => {
+                    let mut beam = build_fiber(data, model, basis, kind);
+                    if let Some(normal) = decision.wall_normal {
+                        beam.configure_wall_release(normal)
+                            .unwrap_or_else(|reason| {
+                                panic!("部材 ID {} の壁側柱接続: {reason}", data.id.0)
+                            });
+                    }
+                    Box::new(beam)
+                }
                 _ => unreachable!(),
+            };
+            let inner = if decision.wall_normal.is_some() {
+                inner
+            } else {
+                crate::frame::shear::connect(inner, data, model, basis, zero_axial_for_shear)
             };
             with_panel_offset(inner, data, model)
         }

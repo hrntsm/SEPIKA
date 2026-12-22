@@ -183,7 +183,7 @@ pub enum AdoptedHysteresis {
 }
 
 fn spring_hysteresis(data: &ElementData, model: &Model, kind: AnalysisKind) -> AdoptedHysteresis {
-    if kind == AnalysisKind::Incremental && model.uses_steel_nm_end_springs(data) {
+    if model.uses_steel_nm_end_springs(data) {
         AdoptedHysteresis::SteelNmEndSpring
     } else {
         AdoptedHysteresis::Rule(resolve_member_hysteresis(data, model, kind))

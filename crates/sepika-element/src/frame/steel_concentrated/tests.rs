@@ -112,7 +112,7 @@ fn close(actual: f64, expected: f64, tolerance: f64) {
 }
 
 #[test]
-fn incremental_axial_yield_is_perfectly_plastic_and_time_history_keeps_its_own_model() {
+fn axial_yield_is_perfectly_plastic_in_both_analysis_kinds() {
     let model = pipe_model();
     let ctx = Ctx { model: &model };
     let mut beam = incremental(&model);
@@ -163,8 +163,8 @@ fn incremental_axial_yield_is_perfectly_plastic_and_time_history_keeps_its_own_m
     time_history
         .update_state(&displacement(&[(6, 2.0 * yield_extension_mm)]), true, &ctx)
         .unwrap();
-    close(face_forces(time_history.as_ref())[6], 2.0 * yield_n, 1e-4);
-    assert!(time_history.steel_end_plasticity().is_none());
+    close(face_forces(time_history.as_ref())[6], yield_n, 1e-4);
+    assert!(time_history.steel_end_plasticity().is_some());
 }
 
 #[test]
