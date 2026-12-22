@@ -2,6 +2,7 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0293](../0293-rc-beam-directional-springs.md) | 大梁・基礎梁の材端別基準と正負別骨格、鉄筋比の実験範囲外の通知 | — |
 | [0273](../0273-rc-beam-section-checks.md) | RC梁の配筋標準、平行小梁、一次付着の既定と許容曲げ・せん断の照合条件 | — |
 | [0272](../0272-girder-loads-and-rc-shear.md) | 弾性大梁の全長換算、屋上柱面、RC柱・梁の方向別QD2割増と未算定時の参考値 | — |
 | [0214](../0214-rc-beam-q0-clear-span-supports.md) | RC梁のQ0はQD1の内法境界で符号付き端反力を合成する | — |
@@ -14,4 +15,4 @@
 | [0152](../0152-rc-beam-directional-hinge-shear-demand.md) | RC梁の方向別両端降伏による要求せん断力は独立した直接入力で求める | — |
 | [0120](../0120-rc-beam-static-hinge-applicability.md) | RC矩形梁の静的略算には両端の降伏機構と要求せん断力の上側評価を求める | — |
 | [0111](../0111-rc-beam-bending-applicability.md) | RC梁の矩形許容曲げを上下同重心かつ各段が中立軸の想定側にある配筋に制限する | — |
-| [0048](../0048-rc-beam-reference-total-rotation.md) | RC梁の明示基準総角と追加端回転を分離する | — |
+| [0048](../0048-rc-beam-reference-total-rotation.md) | 総角・追加角の分離と逆対称基準 | [0293](../0293-rc-beam-directional-springs.md) |
