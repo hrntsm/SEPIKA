@@ -105,7 +105,13 @@ pub(super) fn backbones(
             let tc = mc / k0;
             let ty = evaluation.total_rotation_rad;
             rc_beam_second_slope(mc, my, tc, ty).map_err(|e| e.to_string())?;
-            Ok(Envelope { mc, tc, my, ty })
+            Ok(Envelope {
+                mc,
+                tc,
+                my,
+                ty,
+                mu: my,
+            })
         };
         let top = evaluate(true).map_err(|e| format!("上端引張時 {e}"))?;
         let bottom = evaluate(false).map_err(|e| format!("下端引張時 {e}"))?;

@@ -1604,6 +1604,31 @@ fn directional_reference(model: &mut Model, slab_tension_area_mm2: [Option<u32>;
 }
 
 #[test]
+fn antisymmetric_rc_beam_holds_yield_moment_after_load_reversal() {
+    use sepika_core::model::HysteresisModel::*;
+    let mut model = explicit_rc_reference_fixture();
+    model.nodes[1].coord[0] = 3600.;
+    for rule in [Takeda, Retrograde, MaxPointOriented] {
+        let [(mut spring, backbone), _] = crate::factory::build_flexural_springs(
+            &model.elements[0],
+            &model,
+            rule,
+            StrengthBasis::Nominal,
+        );
+        let theta_y_rad = backbone.points[2][0];
+        for ratio in [2.0, -2.0, 3.0, -5.0] {
+            let (moment_nmm, tangent) = spring.trial(ratio * theta_y_rad);
+            assert!(
+                (moment_nmm - ratio.signum() * 319144320.).abs() < 1e-5,
+                "{rule:?} {ratio} {moment_nmm} {tangent}"
+            );
+            assert_eq!(tangent, 0.);
+            spring.commit();
+        }
+    }
+}
+
+#[test]
 fn directional_half_span_keeps_the_actual_end_sections_and_local_signs() {
     use sepika_core::model::HysteresisModel::*;
     let mut model = explicit_rc_reference_fixture();
@@ -1640,6 +1665,14 @@ fn directional_half_span_keeps_the_actual_end_sections_and_local_signs() {
             assert!((spring.probe(backbone.points[2][0]).0 - 319144320.).abs() < 1e-5);
             let expected = if idx == 0 { 212762880. } else { 319144320. };
             assert!((spring.probe(-neg[2][0]).0 + expected).abs() < 1e-5);
+            for (points, sign, moment_nmm) in
+                [(&backbone.points, 1., 319144320.), (neg, -1., expected)]
+            {
+                let (moment, tangent) = spring.probe(sign * 2. * points[2][0]);
+                assert!((moment - sign * moment_nmm).abs() < 1e-5);
+                assert_eq!(tangent, 0.);
+                assert_eq!(points[3][1], points[2][1]);
+            }
             let view = crate::factory::build_hinge_view_at_end(
                 &model.elements[0],
                 &model,

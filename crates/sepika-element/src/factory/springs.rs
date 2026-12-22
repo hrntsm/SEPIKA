@@ -702,7 +702,8 @@ fn build_end_spring(
     } else {
         (my / (alpha_y * k_rot)).max(tc * 1.5)
     };
-    hysteresis_spring(rule, Envelope { mc, tc, my, ty }, None)
+    let mu = if rc_reference { my } else { 1.1 * my };
+    hysteresis_spring(rule, Envelope { mc, tc, my, ty, mu }, None)
 }
 
 /// 局所 Mz の正・負順に並べたひび割れ・降伏モーメントの絶対値 [N·mm]。
@@ -741,14 +742,15 @@ struct Envelope {
     tc: f64,
     my: f64,
     ty: f64,
+    mu: f64,
 }
 
 impl Envelope {
     fn material(self, rule: HysteresisModel) -> (HysteresisRule, Vec<[f64; 2]>) {
-        let Self { mc, tc, my, ty } = self;
+        let Self { mc, tc, my, ty, mu } = self;
         let crack = (mc, tc);
         let yield_point = (my, ty);
-        let ultimate = (1.1 * my, 4.0 * ty);
+        let ultimate = (mu, 4.0 * ty);
         let material = match rule {
             HysteresisModel::Retrograde => HysteresisRule::Retrograde {
                 crack,
