@@ -2865,19 +2865,25 @@ fn rc_rebar_strength_in_pushover_capacity_and_yield_thresholds() {
             let mut concentrated = model.elements[0].clone();
             concentrated.kind = ElementKind::Beam;
             concentrated.force_regime = ForceRegime::ConcentratedSpring;
-            let view = build_hinge_view(
-                &concentrated,
-                &model,
-                StrengthBasis::MaterialStrength,
-                AnalysisKind::Incremental,
-                0.0,
-                8,
-                8,
-            )
-            .unwrap();
-            assert_eq!(view.model, AnalysisHingeModel::ConcentratedSpring);
-            let backbone = view.backbone.unwrap();
-            assert!((backbone[2][1] - expected_my).abs() < 1e-6);
+            let column_surface = |input: &Model| {
+                let view = build_hinge_view(
+                    &concentrated,
+                    input,
+                    StrengthBasis::MaterialStrength,
+                    AnalysisKind::Incremental,
+                    0.0,
+                    8,
+                    8,
+                )
+                .unwrap();
+                assert_eq!(view.model, AnalysisHingeModel::RcColumnSpring);
+                assert!(view.backbone.is_none());
+                view.mn_surface.unwrap()
+            };
+            let surface = column_surface(&model);
+            assert!((surface.n_tens - expected_n_tens).abs() < 1e-6);
+            let reference_surface = column_surface(&reference);
+            assert_eq!(surface.grid, reference_surface.grid);
 
             reference.materials[1].fy = Some(539.0);
             let overestimated = run(&reference).unwrap();
