@@ -1941,7 +1941,6 @@ mod tests {
         use sepika_core::ids::{ElemId, NodeId};
         use sepika_core::model::{AnalysisKind, ElementData, ForceRegime, HysteresisModel, Node};
         use sepika_element::factory::FrameAnalysisMethod;
-        use sepika_job::prepare::PreparedFrameIssue;
 
         let mut model = crate::app::rc_wall_side_column_tests::fixture::input_model();
         model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
@@ -1996,15 +1995,13 @@ mod tests {
                 .as_ref()
                 .map(|decision| decision.method)
         };
-        assert!(matches!(
-            method(0),
-            Err(PreparedFrameIssue::Inapplicable(_))
-        ));
+        assert_eq!(method(0).unwrap(), FrameAnalysisMethod::ConcentratedSpring);
         assert_eq!(method(1).unwrap(), FrameAnalysisMethod::Fiber);
         assert_eq!(method(2).unwrap(), FrameAnalysisMethod::Elastic);
         assert_eq!(
             render(&app),
             [
+                "RC柱 主筋初降伏（軸力・二軸曲げ連成）: 1 部材",
                 "標準型: 1 部材",
                 "個別指定: 部材4: 標準型(時刻歴: 原点指向型)"
             ]
@@ -2017,6 +2014,17 @@ mod tests {
             }))
         );
         assert_eq!(render(&app), ["現在の入力で準備計算を実行してください。"]);
+        app.run_preparation();
+        assert_eq!(
+            render(&app),
+            ["RC柱 主筋初降伏（軸力・二軸曲げ連成）: 1 部材"]
+        );
+        assert!(
+            app.apply_model_edit(Box::new(sepika_edit::SetMemberForceRegime {
+                elem: ElemId(0),
+                method: ForceRegime::Fiber,
+            }))
+        );
         app.run_preparation();
         assert_eq!(
             render(&app),
