@@ -694,6 +694,7 @@ pub struct FiberBeam {
     /// 材端解放で分離した要素端回転。空なら全端剛接。
     pub releases: SmallVec<[EndRelease; 6]>,
     connection_started: bool,
+    pub(crate) gravity_face_force: Option<[f64; 12]>,
     member_load_state: FiberBeamLoadState,
     wall_connection: Option<crate::wall::side_column::release_connection::ReleaseConnection>,
     initial_elastic_stiffness: LocalMat,
@@ -757,6 +758,7 @@ impl FiberBeam {
             flex_length,
             releases: SmallVec::new(),
             connection_started: false,
+            gravity_face_force: None,
             member_load_state: FiberBeamLoadState::default(),
             wall_connection: None,
             initial_elastic_stiffness: k_el,
@@ -920,6 +922,7 @@ impl FiberBeam {
             flex_length,
             releases,
             connection_started: false,
+            gravity_face_force: None,
             member_load_state: FiberBeamLoadState::default(),
             wall_connection: None,
             initial_elastic_stiffness,

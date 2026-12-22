@@ -237,7 +237,16 @@ pub fn build_nonlinear_behavior(
             panic!("{issue}");
         }
     }
-    build_nonlinear_element(data, model, basis, kind, wall_capacity, decision, false)
+    build_nonlinear_element(
+        data,
+        model,
+        basis,
+        kind,
+        wall_capacity,
+        decision,
+        false,
+        None,
+    )
 }
 
 /// 同一モデルで非線形の事前診断を通過した要素生成入力。
@@ -263,20 +272,24 @@ impl<'a> PreparedNonlinearElements<'a> {
 
     /// モデルと同じ部材順で生成する。RC耐震壁の Qu は ID ごとに局所正負順 [N] で渡す。
     pub fn build(&self, wall_capacities: &[(ElemId, [f64; 2])]) -> Vec<Box<dyn ElementBehavior>> {
-        self.build_with_zero_axial_rc_shear(wall_capacities, &HashSet::new())
+        self.build_with_frame_reference(wall_capacities, &HashSet::new(), &[])
     }
 
-    /// モデルの部材順に生成する。軸力ゼロを確認したRC梁のIDは、増分解析のせん断耐力評価に使う。
-    pub fn build_with_zero_axial_rc_shear(
+    /// 部材順の長期可撓端力 [N, N·mm] を曲げの基準とする。空なら長期曲げを考慮する。
+    /// 軸力ゼロを確認したRC梁のIDはせん断耐力の評価に使う。
+    pub fn build_with_frame_reference(
         &self,
         wall_capacities: &[(ElemId, [f64; 2])],
         zero_axial_beams: &HashSet<ElemId>,
+        reference: &[Option<[f64; 12]>],
     ) -> Vec<Box<dyn ElementBehavior>> {
+        assert!(reference.is_empty() || reference.len() == self.model.elements.len());
         self.model
             .elements
             .iter()
             .zip(&self.decisions)
-            .map(|(data, decision)| {
+            .enumerate()
+            .map(|(index, (data, decision))| {
                 let qu = wall_capacities
                     .iter()
                     .find(|(id, _)| *id == data.id)
@@ -289,12 +302,14 @@ impl<'a> PreparedNonlinearElements<'a> {
                     qu,
                     *decision,
                     zero_axial_beams.contains(&data.id),
+                    reference.get(index).copied().flatten(),
                 )
             })
             .collect()
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_nonlinear_element(
     data: &ElementData,
     model: &Model,
@@ -303,6 +318,7 @@ fn build_nonlinear_element(
     wall_capacity: Option<[f64; 2]>,
     decision: Option<input_check::FrameDecision>,
     zero_axial_for_shear: bool,
+    gravity_face_force: Option<[f64; 12]>,
 ) -> Box<dyn ElementBehavior> {
     if decision.is_some_and(|d| d.method == FrameAnalysisMethod::Elastic) {
         return build_behavior(data, model);
@@ -314,12 +330,13 @@ fn build_nonlinear_element(
                 FrameAnalysisMethod::ConcentratedSpring
                     if model.uses_steel_nm_end_springs(data) =>
                 {
-                    let beam = crate::frame::steel_concentrated::SteelConcentratedBeam::new(
+                    let mut beam = crate::frame::steel_concentrated::SteelConcentratedBeam::new(
                         data, model, basis,
                     )
                     .unwrap_or_else(|reason| {
                         panic!("部材 ID {} の鋼材端集中ばね: {reason}", data.id.0)
                     });
+                    beam.gravity_face_force = gravity_face_force;
                     Box::new(beam)
                 }
                 FrameAnalysisMethod::ConcentratedSpring => {
@@ -331,10 +348,12 @@ fn build_nonlinear_element(
                         elem, spring_i, spring_j,
                     );
                     beam.mn = [i.mn, j.mn];
+                    beam.gravity_face_force = gravity_face_force;
                     Box::new(beam.with_end_references([i.k_rot, j.k_rot]))
                 }
                 FrameAnalysisMethod::Fiber => {
                     let mut beam = build_fiber(data, model, basis, kind);
+                    beam.gravity_face_force = gravity_face_force;
                     if let Some(normal) = decision.wall_normal {
                         beam.configure_wall_release(normal)
                             .unwrap_or_else(|reason| {

@@ -978,7 +978,7 @@ impl App {
             } => {
                 Self::recorded_analysis_settings_ui(ui, cfg);
                 if matches!(kind, ResultInputKey::Pushover(_)) {
-                    ui.label(format!("増分解析方向: {:?} / 基準分割数: {} / 目標変位 [mm]: {} / 長期荷重: {} / 靭性評価方式: {:?}", cfg.push_dir, cfg.push_steps, cfg.push_max_disp, cfg.push_apply_long_term, cfg.ductility_method));
+                    ui.label(format!("増分解析方向: {:?} / 基準分割数: {} / 目標変位 [mm]: {} / 長期荷重: {} / 柱・梁の長期曲げ省略: {} / 靭性評価方式: {:?}", cfg.push_dir, cfg.push_steps, cfg.push_max_disp, cfg.push_apply_long_term, cfg.push_omit_gravity_bending, cfg.ductility_method));
                     if let Some(ratio) = cfg.push_min_stiffness_ratio {
                         ui.label(format!("層の増分剛性比による停止値 {ratio}"));
                     }

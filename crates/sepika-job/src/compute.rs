@@ -235,6 +235,7 @@ pub fn compute_pushover_signed(
         cfg.push_steps,
         target,
         &gravity_terms,
+        cfg.push_omit_gravity_bending,
         cfg.ductility_method,
         Some(sepika_design_jp::ultimate::brittle_shear_ratios),
     )

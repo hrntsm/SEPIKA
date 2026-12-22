@@ -22,7 +22,11 @@ struct Face {
 }
 
 impl BeamFaces {
-    pub(super) fn unloaded(model: &Model, behaviors: &[Box<dyn ElementBehavior>]) -> Vec<Self> {
+    pub(super) fn unloaded(
+        model: &Model,
+        behaviors: &[Box<dyn ElementBehavior>],
+        omit_gravity_bending: bool,
+    ) -> Vec<Self> {
         let adjacency = NodeAdjacency::primary_frame(model);
         model
             .elements
@@ -45,15 +49,17 @@ impl BeamFaces {
                         face.length_mm,
                     );
                     let flex_position_mm = [i, face.length_mm - j][end];
-                    let independent = if face.position_mm == flex_position_mm {
-                        None
-                    } else {
-                        Some(Box::new(
-                            behavior
-                                .rc_beam_face_section(end)
-                                .ok_or(Issue::Unavailable)?,
-                        ))
-                    };
+                    // 長期曲げ省略時も実柱面の検定には確定総応力が必要。
+                    let independent =
+                        if !omit_gravity_bending && face.position_mm == flex_position_mm {
+                            None
+                        } else {
+                            Some(Box::new(
+                                behavior
+                                    .rc_beam_face_section(end)
+                                    .ok_or(Issue::Unavailable)?,
+                            ))
+                        };
                     Ok(Face {
                         position_mm: face.position_mm,
                         length_mm: face.length_mm,

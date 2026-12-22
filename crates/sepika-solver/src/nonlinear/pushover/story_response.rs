@@ -948,6 +948,7 @@ mod tests {
         let run = super::super::wall_response::WallRunIdentity {
             gravity_terms: Vec::new(),
             gravity_applied: false,
+            gravity_bending_omitted: false,
             sign: PushoverSign::Positive,
             run_id: run_id.into(),
             input_generation: Some(vec![42]),

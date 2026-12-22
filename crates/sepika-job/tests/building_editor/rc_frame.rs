@@ -60,6 +60,58 @@ fn 開口雑壁に接する二層の耐震壁だけを初期耐力に採用し�
     assert!(result.steps.last().unwrap().load_factor > 0.);
 }
 
+#[test]
+fn 全柱梁の長期曲げ省略時も長期軸力と総曲げを保持して断面履歴を分ける() {
+    use sepika_solver::statics::analysis::SeismicDir;
+    let mut model = rc_frame_input(true);
+    model.retain_wall_plates(|w| w.openings.is_empty());
+    model.secondary_line_weights.clear();
+    model.load_cases[0]
+        .member
+        .retain(|l| l.name != "パラペット");
+    model.combinations = default_combinations();
+    model.ultimate_gravity_combination = Some(0);
+    let mut settings = AnalysisSettings {
+        push_dir: SeismicDir::Y,
+        push_steps: 50,
+        push_use_drift_angle: false,
+        push_use_max_disp: true,
+        push_max_disp: 0.2,
+        ..Default::default()
+    };
+    assert!(!settings.push_omit_gravity_bending);
+    prepare_model_for_analysis(&mut model, &settings, None).unwrap();
+    for i in [12, 25] {
+        model.nodes[i]
+            .restraint
+            .set(sepika_core::dof::Dof::Rz, true);
+    }
+    let run = |cfg| sepika_job::compute::compute_pushover(model.clone(), cfg);
+    let full = run(settings).unwrap();
+    settings.push_omit_gravity_bending = true;
+    let omitted = run(settings).unwrap();
+    for (result, omit) in [(&full, false), (&omitted, true)] {
+        let identity = result.wall_run.as_ref().unwrap();
+        assert!(identity.gravity_applied);
+        assert_eq!(identity.gravity_bending_omitted, omit);
+        assert_eq!(result.steps[0].load_factor, 0.);
+        assert!(result.steps.last().unwrap().load_factor > 0.);
+        let initial = &result.confirmed_history.as_ref().unwrap()[0].members;
+        let column = initial.iter().find(|r| r.elem == ElemId(28)).unwrap();
+        let beam = initial.iter().find(|r| r.elem == ElemId(65)).unwrap();
+        assert!(column.axial > 1e5);
+        assert!(beam.m_strong > 8e7);
+        assert!(beam.shear_strong > 1e4);
+        assert_eq!(result.hinges.iter().any(|h| h.step == 0), !omit);
+    }
+    assert!((full.steps[0].top_disp - omitted.steps[0].top_disp).abs() > 1e-4);
+    settings.push_apply_long_term = false;
+    assert!(run(settings)
+        .unwrap_err()
+        .to_string()
+        .contains("長期荷重の初期載荷"));
+}
+
 fn prepared_rc_frame(comparison_stiffness: bool) -> Model {
     let mut m = rc_frame_input(comparison_stiffness);
     let settings = AnalysisSettings::default();

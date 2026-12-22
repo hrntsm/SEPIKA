@@ -171,6 +171,7 @@ pub fn pushover_analysis_recording_signed(
         max_steps,
         target,
         gravity_terms,
+        false,
         ductility_method,
         None,
     )
@@ -199,6 +200,7 @@ pub fn pushover_with_brittle_check(
     max_steps: usize,
     target: PushoverTarget,
     gravity_terms: &[(sepika_core::ids::LoadCaseId, f64)],
+    omit_gravity_bending: bool,
     ductility_method: DuctilityMethod,
     check: Option<BrittleCheck>,
 ) -> Result<PushoverResult, PushoverError> {
@@ -285,8 +287,10 @@ pub fn pushover_with_brittle_check(
         gravity_case,
         &physical_loads.reference,
     );
-    let mut behaviors =
-        elements.build_with_zero_axial_rc_shear(&wall_capacities, &zero_axial_shear_beams);
+    let build = |reference: &[Option<[f64; 12]>]| {
+        elements.build_with_frame_reference(&wall_capacities, &zero_axial_shear_beams, reference)
+    };
+    let mut behaviors = build(&[]);
     st.rc_wall = RcWallShearSystem::new(
         model,
         &mut behaviors,
@@ -302,7 +306,8 @@ pub fn pushover_with_brittle_check(
     let (f0, gravity_member_loads) =
         prepare_nonlinear_loads(model, dofmap, &behaviors, gravity_case)
             .map_err(PushoverError::Analysis)?;
-    let beam_faces = super::rc_beam_faces::BeamFaces::unloaded(model, &behaviors);
+    let beam_faces =
+        super::rc_beam_faces::BeamFaces::unloaded(model, &behaviors, omit_gravity_bending);
     let empty_loads = vec![Vec::new(); behaviors.len()];
     apply_du_trial_with_member_loads(
         model,
@@ -365,6 +370,34 @@ pub fn pushover_with_brittle_check(
         ));
     }
 
+    let reference = if omit_gravity_bending {
+        if !has_gravity || !physical_loads.reference.member.is_empty() {
+            return Err(PushoverError::InvalidInput(
+                "柱・梁の長期曲げ省略には長期荷重の初期載荷と節点への水平加力が必要です".into(),
+            ));
+        }
+        let reference = gravity_bending_reference(
+            model,
+            dofmap,
+            reducer,
+            &physical_loads,
+            &wall_capacities,
+            build,
+        )?;
+        behaviors = build(&reference);
+        st = SolverState::new(n_active, reducer.n_indep);
+        st.solver = make_solver(backend);
+        st.rc_wall = RcWallShearSystem::new(
+            model,
+            &mut behaviors,
+            gravity_case,
+            &physical_loads.reference,
+            &wall_capacities,
+        );
+        reference
+    } else {
+        Vec::new()
+    };
     let heights = story_heights(model);
     let mut recorder = StepRecorder::new(
         model,
@@ -376,6 +409,13 @@ pub fn pushover_with_brittle_check(
         physical_loads,
     );
     recorder.run.sign = sign;
+    recorder.run.gravity_bending_omitted = omit_gravity_bending;
+    for (ends, face) in recorder.hinge_thresholds.iter_mut().zip(reference) {
+        if let Some(f) = face {
+            ends[0].gravity_moments_nmm = [f[4], f[5]];
+            ends[1].gravity_moments_nmm = [f[10], f[11]];
+        }
+    }
     recorder.beam_faces = beam_faces;
     recorder.zero_axial_shear_beams = zero_axial_shear_beams;
     let mut total_disp = vec![0.0; n_active];
@@ -812,6 +852,83 @@ pub fn pushover_with_brittle_check(
         termination,
         rc_wall_shear: Some(st.rc_wall.history),
     })
+}
+
+fn gravity_bending_reference(
+    model: &Model,
+    dofmap: &DofMap,
+    reducer: &Reducer,
+    loads: &PhysicalPushoverLoads,
+    wall_capacities: &[(sepika_core::ids::ElemId, [f64; 2])],
+    build: impl Fn(&[Option<[f64; 12]>]) -> Vec<Box<dyn ElementBehavior>>,
+) -> Result<Vec<Option<[f64; 12]>>, PushoverError> {
+    use sepika_core::model::ElementKind;
+    let mut reference = vec![None; model.elements.len()];
+    // 長期曲げを含む履歴を残さない。弾性解だけでは軸力・せん断の非線形性による再配分を拾えない。
+    for attempt in 0..16 {
+        let mut trial = build(&reference);
+        if attempt == 0 {
+            for (e, b) in model.elements.iter().zip(&mut trial) {
+                if e.kind == ElementKind::Beam {
+                    *b = sepika_element::factory::build_behavior(e, model);
+                }
+            }
+        }
+        let mut state = SolverState::new(dofmap.n_active(), reducer.n_indep);
+        state.rc_wall = RcWallShearSystem::new(
+            model,
+            &mut trial,
+            &loads.gravity,
+            &loads.reference,
+            wall_capacities,
+        );
+        state.solver = make_solver(crate::common::tangent::tangent_solver_backend(&trial));
+        let (external, member_loads) =
+            prepare_nonlinear_loads(model, dofmap, &trial, &loads.gravity)
+                .map_err(PushoverError::Analysis)?;
+        apply_initial_load(
+            model,
+            dofmap,
+            reducer,
+            &mut trial,
+            &external,
+            &member_loads,
+            &mut vec![0.; dofmap.n_active()],
+            &mut state,
+            None,
+        )?;
+        let responses = super::geom::member_recording_responses(model, &trial)
+            .map_err(PushoverError::Analysis)?;
+        let mut converged = attempt > 0;
+        for ((e, response), previous) in model.elements.iter().zip(responses).zip(&mut reference) {
+            if e.kind != ElementKind::Beam {
+                continue;
+            }
+            let face = response
+                .map(|r| r.flex_face_force_local)
+                .filter(|f| f.iter().all(|value| value.is_finite()))
+                .ok_or_else(|| {
+                    PushoverError::Analysis(format!(
+                        "部材ID {} の長期可撓端力を確認できません",
+                        e.id.0
+                    ))
+                })?;
+            if let Some(old) = previous {
+                let length_mm = model.member_length(e);
+                for j in [1, 2, 4, 5, 7, 8, 10, 11] {
+                    let arm_mm = if j % 6 < 3 { length_mm } else { 1. };
+                    converged &= (old[j] - face[j]).abs() * arm_mm <= 1e-3;
+                }
+            }
+            *previous = Some(face);
+        }
+        if converged {
+            return Ok(reference);
+        }
+    }
+    Err(PushoverError::NonConvergence(
+        "柱・梁の長期曲げ省略時の基準応力が収束しません".into(),
+    ))
 }
 
 fn unresolved_wall_break(load_factor: f64) -> PushoverTermination {

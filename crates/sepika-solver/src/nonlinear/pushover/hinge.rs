@@ -27,12 +27,14 @@ const ULTIMATE_DUCTILITY: f64 = 4.0;
 pub(crate) struct HingeThreshold {
     pub(super) mc_nmm: f64,
     capacity: FlexuralYield,
+    pub(super) gravity_moments_nmm: [f64; 2],
 }
 
 impl HingeThreshold {
     const DISABLED: Self = Self {
         mc_nmm: 0.,
         capacity: FlexuralYield::Single(0.),
+        gravity_moments_nmm: [0.; 2],
     };
 
     #[cfg(test)]
@@ -45,6 +47,8 @@ impl HingeThreshold {
 
     /// 可撓端の局所材端力から判定対象の曲げ絶対値と降伏耐力 [N·mm] を返す。
     fn demand_and_capacity_nmm(self, end: usize, my_nmm: f64, mz_nmm: f64) -> (f64, f64) {
+        let [my0, mz0] = self.gravity_moments_nmm;
+        let (my_nmm, mz_nmm) = (my_nmm - my0, mz_nmm - mz0);
         match self.capacity {
             FlexuralYield::RcBeam {
                 top_nmm,
@@ -106,7 +110,11 @@ fn member_moment_thresholds(elem: &ElementData, model: &Model) -> HingeThreshold
         _ if fc > 0.0 => sepika_section::rc_capacity::rc_crack_moment(fc, ze),
         _ => f64::INFINITY,
     };
-    HingeThreshold { mc_nmm, capacity }
+    HingeThreshold {
+        mc_nmm,
+        capacity,
+        gravity_moments_nmm: [0.; 2],
+    }
 }
 
 pub(crate) fn compute_hinge_thresholds(model: &Model) -> Vec<[HingeThreshold; 2]> {
@@ -261,6 +269,7 @@ mod tests {
     fn rc_beam_selects_tension_reinforcement_at_each_cut_and_ignores_weak_axis() {
         let threshold = HingeThreshold {
             mc_nmm: 50e6,
+            gravity_moments_nmm: [0.; 2],
             capacity: FlexuralYield::RcBeam {
                 top_nmm: 400e6,
                 bottom_nmm: 200e6,

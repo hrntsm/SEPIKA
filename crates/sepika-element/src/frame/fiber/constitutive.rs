@@ -177,7 +177,17 @@ impl FiberBeam {
             }
         }
         let uhat = h.elastic_displacement(u, &result.plastic);
-        let loads = self.station_loads()?;
+        let mut loads = self.station_loads()?;
+        if let Some(gravity) = self.gravity_face_force {
+            // 水平力は節点載荷なので部材荷重は一定。断面間の分布荷重項も長期曲げと相殺する。
+            let flex = self.flex_member_load();
+            let elastic = std::array::from_fn(|i| gravity[i] + flex[i]);
+            for (i, station) in h.stations.iter().enumerate() {
+                for c in [1, 2] {
+                    loads[3 * i + c] = -station.project(c, &elastic);
+                }
+            }
+        }
         let pk = h.projected_stiffness();
         for a in 0..n {
             let demand = pk[a].iter().zip(uhat).map(|(k, u)| k * u).sum::<f64>() + loads[a];

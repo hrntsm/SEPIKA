@@ -345,6 +345,23 @@ fn draw_hinge_detail_content(
         .map(|(_, s)| s.clone());
 
     let step = hinge_step_selector(ui, &mut viewport.hinge_step, records);
+    if let Some(run) = po.wall_run.as_ref().filter(|run| run.gravity_applied) {
+        ui.label(if run.gravity_bending_omitted {
+            "長期曲げ省略中。曲げの復元力・ヒンジ判定には増分を使用します。下図の曲げは総応力です。"
+        } else {
+            "長期曲げを考慮。曲げの復元力・ヒンジ判定には総応力を使用します。"
+        });
+        for (end, name) in ["i端", "j端"].into_iter().enumerate() {
+            for (axis_z, axis) in [(false, "My"), (true, "Mz")] {
+                let initial = records[0].n_m_point(axis_z, Some(end))[0] / 1e6;
+                let total = records[step].n_m_point(axis_z, Some(end))[0] / 1e6;
+                ui.label(format!(
+                    "{name} {axis} [kN·m]　長期 {initial:.2}　増分 {:.2}　合計 {total:.2}",
+                    total - initial
+                ));
+            }
+        }
+    }
     if matches!(
         display
             .element_section(&elem_snapshot)
