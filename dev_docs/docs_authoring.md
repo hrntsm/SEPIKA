@@ -113,8 +113,8 @@ GUI から見えない処理順序・データ構造、実装上の回避策、�
 - 数式は MathJax 用の `\\(...\\)` / `\\[...\\]` で記述する。
 - 冊ごとの出力設定は [使い方](../docs/guide/book.toml)・[解析理論](../docs/theory/book.toml)・[設計](../docs/design/book.toml)の `book.toml` を参照する。共通ナビゲーションと免責表示は [site.js](../docs/theme/site.js) と [footer.css](../docs/theme/footer.css)、実装参照の表示は [impl-ref.css](../docs/theme/impl-ref.css) で管理する。
 - 公開・API リファレンス生成の処理は [docs workflow](../.github/workflows/docs.yml) を正とする。
-- [build-docs](../xtask/src/build_docs.rs) は [README のロゴ](../crates/sepika-gui/assets/squid.png) から共有用画像 `book/social-preview.png` を生成し、トップと3冊の各ページに OGP を設定する。公開時は `--with-api` で生成済みの `book/api/` にも設定する。
-- GitHub リポジトリの共有用画像は別途管理する。ロゴを変更したときは再ビルドし、リポジトリの Settings → Social preview → Edit から同じ PNG をアップロードする。
+- [build-docs](../xtask/src/build_docs.rs) は [README のロゴ](../crates/sepika-gui/assets/squid.png) から共有用画像 `book/social-preview.png` とファビコン `book/favicon.png`（48×48 ピクセル）を生成し、トップと3冊の各ページに OGP とファビコンを設定する。公開時は `--with-api` で生成済みの `book/api/` にも設定する。
+- GitHub リポジトリの共有用画像は別途管理する。ロゴを変更したときは再ビルドし、リポジトリの Settings → Social preview → Edit から `book/social-preview.png` をアップロードする。
 
 ## ローカルでの確認
 
