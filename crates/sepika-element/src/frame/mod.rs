@@ -8,6 +8,7 @@ pub mod member_load;
 pub mod moment_curve;
 pub mod panel_offset;
 pub(crate) mod prismatic;
+pub(crate) mod rc_column;
 pub mod rigid_arm;
 pub(crate) mod section_lookup;
 pub(crate) mod shear;

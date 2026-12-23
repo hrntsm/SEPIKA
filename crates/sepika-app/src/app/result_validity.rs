@@ -898,6 +898,7 @@ impl App {
             relevant.push_drift_denom = cfg.push_drift_denom;
             relevant.push_min_stiffness_ratio = cfg.push_min_stiffness_ratio;
             relevant.push_apply_long_term = cfg.push_apply_long_term;
+            relevant.push_omit_gravity_bending = cfg.push_omit_gravity_bending;
             relevant.ductility_method = cfg.ductility_method;
         }
         relevant
@@ -1548,6 +1549,7 @@ mod tests {
             |a| a.core.model.stories[0].seismic_weight = Some(1.0),
             |a| a.core.analysis_cfg.z = 0.8,
             |a| a.core.analysis_cfg.push_steps += 1,
+            |a| a.core.analysis_cfg.push_omit_gravity_bending = true,
             |a| {
                 a.core
                     .model

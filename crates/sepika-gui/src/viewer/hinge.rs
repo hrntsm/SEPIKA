@@ -345,6 +345,23 @@ fn draw_hinge_detail_content(
         .map(|(_, s)| s.clone());
 
     let step = hinge_step_selector(ui, &mut viewport.hinge_step, records);
+    if let Some(run) = po.wall_run.as_ref().filter(|run| run.gravity_applied) {
+        ui.label(if run.gravity_bending_omitted {
+            "長期曲げ省略中。曲げの復元力・ヒンジ判定には増分を使用します。下図の曲げは総応力です。"
+        } else {
+            "長期曲げを考慮。曲げの復元力・ヒンジ判定には総応力を使用します。"
+        });
+        for (end, name) in ["i端", "j端"].into_iter().enumerate() {
+            for (axis_z, axis) in [(false, "My"), (true, "Mz")] {
+                let initial = records[0].n_m_point(axis_z, Some(end))[0] / 1e6;
+                let total = records[step].n_m_point(axis_z, Some(end))[0] / 1e6;
+                ui.label(format!(
+                    "{name} {axis} [kN·m]　長期 {initial:.2}　増分 {:.2}　合計 {total:.2}",
+                    total - initial
+                ));
+            }
+        }
+    }
     if matches!(
         display
             .element_section(&elem_snapshot)
@@ -361,6 +378,10 @@ fn draw_hinge_detail_content(
         .member_end_sections(elem_id)
         .map(|id| id.or(elem_snapshot.section));
     let separate_ends = i != j
+        || matches!(
+            display.member_rc_beam_reference(elem_id),
+            Some(sepika_app::model::RcBeamReference::DirectionalHalfSpan { .. })
+        )
         || records
             .iter()
             .any(|r| r.n_ends[0] != r.n_ends[1] || r.distinct_faces.iter().any(Option::is_some));
@@ -458,7 +479,8 @@ fn draw_hinge_detail_content(
         AnalysisHingeModel::ConcentratedSpring => {
             "採用曲げ面: 強軸(Mz)固定（非線形ばねは強軸のみ。弱軸 My は弾性）。".to_string()
         }
-        AnalysisHingeModel::SteelCoupledSpring
+        AnalysisHingeModel::RcColumnSpring
+        | AnalysisHingeModel::SteelCoupledSpring
         | AnalysisHingeModel::Fiber
         | AnalysisHingeModel::Other => {
             format!(
@@ -491,6 +513,9 @@ fn draw_hinge_detail_content(
 
     if view.model != AnalysisHingeModel::Other {
         ui.strong("N-M 相関図");
+        if view.model == AnalysisHingeModel::RcColumnSpring {
+            ui.label("実配筋による主筋初降伏・圧縮限界。圧縮限界が先行する場合は解析を停止します。壁側柱も解放前の断面を表示します。");
+        }
         if view.model == AnalysisHingeModel::SteelCoupledSpring {
             ui.label("断面の降伏曲面（せん断による低減前）と確定ステップの応答。");
             if axis_z.is_some() {
@@ -557,6 +582,7 @@ fn mn_unavailable_message(view: &HingeView) -> &'static str {
         AnalysisHingeModel::ConcentratedSpring => {
             "この解析モデルでは N-M 相関を使用していません（履歴材料は N-M 相関非対応）。"
         }
+        AnalysisHingeModel::RcColumnSpring => "RC柱の限界面を表示できません。",
         AnalysisHingeModel::SteelCoupledSpring => "鋼材端ばねの N-M 曲面を表示できません。",
         AnalysisHingeModel::Fiber => "このファイバー断面では N-M 曲面を表示できません。",
         AnalysisHingeModel::Other => "この要素種別では N-M 相関図を表示しません。",
@@ -566,9 +592,9 @@ fn mn_unavailable_message(view: &HingeView) -> &'static str {
 /// 解析モデルの表示ラベル。
 fn analysis_model_label(model: AnalysisHingeModel) -> &'static str {
     match model {
-        AnalysisHingeModel::ConcentratedSpring | AnalysisHingeModel::SteelCoupledSpring => {
-            "材端集中ばね"
-        }
+        AnalysisHingeModel::RcColumnSpring
+        | AnalysisHingeModel::ConcentratedSpring
+        | AnalysisHingeModel::SteelCoupledSpring => "材端集中ばね",
         AnalysisHingeModel::Fiber => "ファイバー（マルチファイバー）",
         AnalysisHingeModel::Other => "その他（非線形ヒンジなし）",
     }
@@ -647,10 +673,31 @@ fn draw_m_theta_plot(
                     let xy: Vec<[f64; 2]> = bp.iter().map(|p| [p[0], moment_kn_m(p[1])]).collect();
                     plot_ui.line(
                         egui_plot::Line::new(
-                            "M-θ 骨格（解析モデル）",
+                            if view.negative_backbone.is_none() {
+                                "M-θ 骨格（解析モデル）"
+                            } else if has_i {
+                                "上端引張（局所正）"
+                            } else {
+                                "下端引張（局所正）"
+                            },
                             egui_plot::PlotPoints::from(xy),
                         )
                         .color(theme::GRAY_600)
+                        .width(1.5_f32),
+                    );
+                }
+                if let Some(bp) = view.negative_backbone.as_deref() {
+                    let xy: Vec<[f64; 2]> = bp.iter().map(|p| [p[0], moment_kn_m(p[1])]).collect();
+                    plot_ui.line(
+                        egui_plot::Line::new(
+                            if has_i {
+                                "下端引張（局所負）"
+                            } else {
+                                "上端引張（局所負）"
+                            },
+                            egui_plot::PlotPoints::from(xy),
+                        )
+                        .color(theme::PARETO_RED)
                         .width(1.5_f32),
                     );
                 }
@@ -2499,6 +2546,7 @@ mod tests {
             model: AnalysisHingeModel::Fiber,
             backbone: None,
             total_backbone: None,
+            negative_backbone: None,
             assumed_center_section: false,
             unavailability_reason: None,
             mn_linear: None,
@@ -2512,6 +2560,7 @@ mod tests {
         let history = HingeView {
             model: AnalysisHingeModel::ConcentratedSpring,
             total_backbone: None,
+            negative_backbone: None,
             assumed_center_section: false,
             unavailability_reason: None,
             backbone: Some(vec![[0.0, 0.0]]),

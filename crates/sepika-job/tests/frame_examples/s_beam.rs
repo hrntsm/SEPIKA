@@ -1,4 +1,4 @@
-//! Building Editor 5.15 S例題「梁の設計(S)」。一般大梁30本。片持梁6本は対象外。
+//! S造例題「梁の設計(S)」。一般大梁30本。片持梁6本は対象外。
 use super::{steel_example, Model, NodeId, SectionShape, POSITIONS};
 use sepika_design_jp::{
     secondary::{
@@ -247,12 +247,12 @@ fn compare(model: &Model, beam: &Beam) -> [f64; 5] {
                 let same_sign = (beam.ml_knm[k] + beam.me_knm[end]).abs();
                 let plus = bending.map(|ratio| ratio * same_sign / m_knm);
                 eprintln!(
-                    "{} {position:?} 短期 正負包絡 {bending:?} 符号付き和 {plus:?} BE {reference}",
+                    "{} {position:?} 短期 正負包絡 {bending:?} 符号付き和 {plus:?} 比較値 {reference}",
                     beam.name
                 );
             }
             if beam.name == "2G1:Y1/2F/X1" {
-                eprintln!("{} {position:?} {term:?} [曲げ比,せん断比,fb] {results:?} BE曲げ比 {reference}",beam.name);
+                eprintln!("{} {position:?} {term:?} [曲げ比,せん断比,fb] {results:?} 比較元の曲げ比 {reference}",beam.name);
             }
         }
     }

@@ -211,6 +211,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn 柱梁の長期曲げ省略は再保存しても解析条件と実行記録の両方に残る() {
+        let mut app = App::default();
+        let mut model =
+            crate::app::tests::with_explicit_pushover_gravity(crate::sample::portal_frame());
+        let dead = model
+            .load_cases
+            .iter_mut()
+            .find(|case| case.name == sepika_core::model::DL_CASE_NAME)
+            .unwrap();
+        dead.nodal.push(sepika_core::model::NodalLoad::manual(
+            sepika_core::ids::NodeId(1),
+            [0., 0., -1000., 0., 0., 0.],
+        ));
+        app.load_model(model);
+        app.core.analysis_cfg.push_steps = 2;
+        app.core.analysis_cfg.push_omit_gravity_bending = true;
+        app.run_pushover();
+        assert!(
+            app.core.scoped.last_error.is_none(),
+            "{:?}",
+            app.core.scoped.last_error
+        );
+        for index in 0..2 {
+            let path = crate::app::tests::test_tmp().join(format!("gravity-bending-{index}.ovika"));
+            app.save_project_to(path.clone());
+            assert!(
+                app.core.scoped.last_error.is_none(),
+                "{:?}",
+                app.core.scoped.last_error
+            );
+            app = App::default();
+            app.open_project_from(path);
+            assert!(
+                app.core.scoped.last_error.is_none(),
+                "{:?}",
+                app.core.scoped.last_error
+            );
+            assert!(app.core.analysis_cfg.push_omit_gravity_bending);
+            let run = app.displayed_pushover().unwrap().wall_run.as_ref().unwrap();
+            assert!(run.gravity_applied && run.gravity_bending_omitted);
+        }
+    }
+
+    #[test]
     fn 接線剛性による打切り理由は機構分類と独立に通知と保存結果へ反映する() {
         use sepika_solver::nonlinear::pushover::{MechanismType, PushoverTermination};
 

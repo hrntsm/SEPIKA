@@ -140,6 +140,8 @@ pub enum RcAlphaSection {
 #[derive(Clone, Copy, Debug)]
 pub struct RcRebarRatios {
     pub pt_alpha_ratio: f64,
+    /// 降伏モーメント用の引張鉄筋比（小数）。
+    pub pt_yield_ratio: f64,
     pub pt_shear_percent: f64,
 }
 
@@ -198,10 +200,13 @@ pub fn rc_rebar_ratios(
         ));
     }
     let ratios = RcRebarRatios {
+        pt_yield_ratio: alpha_tension_area_mm2 / (b_mm * full_depth_mm),
         pt_alpha_ratio: alpha_tension_area_mm2 / (alpha_width_mm * full_depth_mm),
         pt_shear_percent: 100.0 * tension_area_mm2 / (b_mm * effective_depth_mm),
     };
-    if !ratios.pt_alpha_ratio.is_finite()
+    if !ratios.pt_yield_ratio.is_finite()
+        || ratios.pt_yield_ratio <= 0.0
+        || !ratios.pt_alpha_ratio.is_finite()
         || !ratios.pt_shear_percent.is_finite()
         || ratios.pt_alpha_ratio <= 0.0
         || ratios.pt_shear_percent <= 0.0
@@ -411,23 +416,44 @@ pub fn rc_qsu_simple_checked(inp: &RcCapacityInput) -> Result<f64, sepika_core::
     Ok(rc_qsu_simple(inp))
 }
 
-/// 採用RC梁式のαyを数値評価する。pt=at/(bD)は小数、a/D・d/D・nは無次元。
-/// 入力域へのクランプ・結果の非正値補正は行わない。設計適用・ばね接続可否は別途診断する。
-fn rc_alpha_y_sugano(pt_alpha_ratio: f64, a_over_d: f64, d_over_full: f64, n: f64) -> f64 {
+fn alpha_y_with_axial(
+    pt_alpha_ratio: f64,
+    a_over_d: f64,
+    d_over_full: f64,
+    n: f64,
+    axial_ratio: f64,
+) -> f64 {
     let base = if a_over_d < 2.0 {
-        -0.0836 + 0.159 * a_over_d
+        -0.0836 + 0.159 * a_over_d + 0.169 * axial_ratio
     } else {
-        0.043 + 1.64 * n * pt_alpha_ratio + 0.043 * a_over_d
+        0.043 + 1.64 * n * pt_alpha_ratio + 0.043 * a_over_d + 0.33 * axial_ratio
     };
     base * d_over_full * d_over_full
 }
 
-/// 軸力ゼロのRC梁のαy。適用範囲外のせん断スパン比・鉄筋比はエラー。
+/// RC梁の降伏モーメントと降伏時剛性低下率の基本式で比較された実験資料の引張鉄筋比（小数）。
+pub const RC_BEAM_TEST_PT: std::ops::RangeInclusive<f64> = 0.004..=0.028;
+
+/// RC材端ばねの降伏時部材角を評価するせん断スパン比 a/D。
+pub const RC_SHEAR_SPAN_RATIO: std::ops::RangeInclusive<f64> = 1.0..=5.0;
+
+/// 軸力ゼロのRC梁のαy。正の鉄筋比は実験資料の範囲外でも補正せず、せん断スパン比は1～5に限る。
 pub fn rc_alpha_y_sugano_checked(
     pt_alpha_ratio: f64,
     a_over_d: f64,
     d_over_full: f64,
     n: f64,
+) -> Result<f64, sepika_core::error::CoreError> {
+    rc_member_alpha_y_checked(pt_alpha_ratio, a_over_d, d_over_full, n, 0.)
+}
+
+/// 矩形断面の降伏時剛性低下率。軸力比は圧縮正、せん断スパン比は1～5。
+pub fn rc_member_alpha_y_checked(
+    pt_alpha_ratio: f64,
+    a_over_d: f64,
+    d_over_full: f64,
+    n: f64,
+    axial_ratio: f64,
 ) -> Result<f64, sepika_core::error::CoreError> {
     for (name, value) in [
         ("pt_alpha_ratio", pt_alpha_ratio),
@@ -446,17 +472,12 @@ pub fn rc_alpha_y_sugano_checked(
             "有効せい d は全せい D 以下が必要です".into(),
         ));
     }
-    if !(1.0..=5.0).contains(&a_over_d) {
+    if !RC_SHEAR_SPAN_RATIO.contains(&a_over_d) {
         return Err(sepika_core::error::CoreError::InvalidInput(
             "降伏時剛性低下率に用いるせん断スパン比 a/D は1.0〜5.0に限ります".into(),
         ));
     }
-    if a_over_d >= 2.0 && !(0.004..=0.028).contains(&pt_alpha_ratio) {
-        return Err(sepika_core::error::CoreError::InvalidInput(
-            "基本式の引張鉄筋比は0.4〜2.8％に限ります".into(),
-        ));
-    }
-    let alpha = rc_alpha_y_sugano(pt_alpha_ratio, a_over_d, d_over_full, n);
+    let alpha = alpha_y_with_axial(pt_alpha_ratio, a_over_d, d_over_full, n, axial_ratio);
     if !alpha.is_finite() || alpha <= 0.0 {
         return Err(sepika_core::error::CoreError::InvalidInput(
             "αyを正の有限値として算定できません".into(),
@@ -525,9 +546,12 @@ mod tests {
         assert!((top.pt_alpha_ratio - 0.013_333_333_333_333_3).abs() < 1e-15);
         assert_eq!(bottom.pt_shear_percent, rect.pt_shear_percent);
         assert_eq!(top.pt_shear_percent, rect.pt_shear_percent);
-        assert!((rc_alpha_y_sugano(rect.pt_alpha_ratio, 3.0, 0.9, 10.0) - 0.272_16).abs() < 1e-12);
         assert!(
-            (rc_alpha_y_sugano(rect.pt_alpha_ratio * 100.0, 3.0, 0.9, 10.0) - 0.272_16).abs() > 1.0
+            (alpha_y_with_axial(rect.pt_alpha_ratio, 3.0, 0.9, 10.0, 0.) - 0.272_16).abs() < 1e-12
+        );
+        assert!(
+            (alpha_y_with_axial(rect.pt_alpha_ratio * 100.0, 3.0, 0.9, 10.0, 0.) - 0.272_16).abs()
+                > 1.0
         );
         let input = RcCapacityInput {
             b: 300.0,
@@ -654,6 +678,14 @@ mod tests {
     }
 
     #[test]
+    fn 柱の軸力比は短スパンと基本式で別の係数を使う() {
+        for (a, expected) in [(1.5, 0.139158), (2., 0.26406)] {
+            let actual = rc_member_alpha_y_checked(0.01, a, 0.9, 10., 0.1).unwrap();
+            assert!((actual - expected).abs() < 1e-10, "{actual}");
+        }
+    }
+
+    #[test]
     fn arakawa_limit_matches_the_shear_demand_at_each_span_ratio_branch() {
         let input = sample_input();
         for (moment_nmm, limit_n, expected_gradient) in [
@@ -770,9 +802,13 @@ mod tests {
             assert!((alpha - expected).abs() < 1e-12, "a/D={r}: {alpha}");
         }
         let epsilon = 1e-8;
-        assert!((rc_alpha_y_sugano(0.01, 2.0 - epsilon, 0.9, 10.0) - 0.189864).abs() < 2e-9);
-        assert!((rc_alpha_y_sugano(0.01, 2.0 + epsilon, 0.9, 10.0) - 0.23733).abs() < 1e-9);
-        assert!(rc_alpha_y_sugano_checked(0.5, 3.0, 0.9, 10.0).is_err());
+        assert!((alpha_y_with_axial(0.01, 2.0 - epsilon, 0.9, 10.0, 0.) - 0.189864).abs() < 2e-9);
+        assert!((alpha_y_with_axial(0.01, 2.0 + epsilon, 0.9, 10.0, 0.) - 0.23733).abs() < 1e-9);
+        for (pt, expected) in [(0.001, 0.152604), (0.03, 0.53784)] {
+            assert!(
+                (rc_alpha_y_sugano_checked(pt, 3.0, 0.9, 10.0).unwrap() - expected).abs() < 1e-12
+            );
+        }
         assert!(rc_alpha_y_sugano_checked(0.01, 0.5, 0.9, 10.0).is_err());
         assert!(rc_alpha_y_sugano_checked(0.01, 8.0, 0.9, 10.0).is_err());
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {

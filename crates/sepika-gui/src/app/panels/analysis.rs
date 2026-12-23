@@ -420,11 +420,19 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut cfg.push_apply_long_term, "長期荷重を初期載荷")
                 .on_hover_text(
-                    "長期系荷重ケース（固定・積載等）を水平力増分の前に載荷し、\
-                         その応力状態を初期条件とします。長期荷重ケースがない場合は\
-                         無視されます。",
+                    "架構用長期組合せを水平力増分の前に載荷します。無効時は一般建物の終局判定に使えません。",
                 );
+            if !cfg.push_apply_long_term {
+                cfg.push_omit_gravity_bending = false;
+            }
+            ui.add_enabled(cfg.push_apply_long_term, egui::Checkbox::new(
+                &mut cfg.push_omit_gravity_bending, "全柱・梁の長期曲げを省略"))
+                .on_hover_text("全材料・両軸の曲げの復元力とヒンジ判定に適用します。長期軸力・せん断力と検定用の総応力は保持します。");
         });
+        if cfg.push_omit_gravity_bending {
+            ui.colored_label(ui.visuals().warn_fg_color,
+                "大スパン梁など長期荷重の影響が大きい場合は省略を解除してください。ハンチや断面・材質の切替部などの先行降伏も確認してください。");
+        }
         ui.colored_label(
             crate::theme::UI_MUTED,
             "Ai分布に基づき荷重を増やします。荷重が低下する釣合い経路は追跡できません。非収束は耐力ピークの到達を意味しません。",

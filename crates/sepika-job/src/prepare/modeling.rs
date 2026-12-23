@@ -178,12 +178,15 @@ pub fn flexible_span(
 }
 
 pub enum AdoptedHysteresis {
+    RcColumnSpring,
     SteelNmEndSpring,
     Rule(HysteresisModel),
 }
 
 fn spring_hysteresis(data: &ElementData, model: &Model, kind: AnalysisKind) -> AdoptedHysteresis {
-    if model.uses_steel_nm_end_springs(data) {
+    if model.uses_rc_column_springs(data, kind) {
+        AdoptedHysteresis::RcColumnSpring
+    } else if model.uses_steel_nm_end_springs(data) {
         AdoptedHysteresis::SteelNmEndSpring
     } else {
         AdoptedHysteresis::Rule(resolve_member_hysteresis(data, model, kind))
@@ -235,6 +238,7 @@ impl PreparedFrameAnalysis {
                 continue;
             }
             let label = match spring_hysteresis(data, model, kind) {
+                AdoptedHysteresis::RcColumnSpring => sepika_core::model::RC_COLUMN_SPRING_LABEL,
                 AdoptedHysteresis::SteelNmEndSpring => STEEL_NM_END_SPRING_LABEL,
                 AdoptedHysteresis::Rule(rule) => {
                     if let Some(specified) = model.member_hysteresis(data.id) {

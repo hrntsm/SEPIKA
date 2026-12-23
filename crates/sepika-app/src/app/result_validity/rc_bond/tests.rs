@@ -532,6 +532,16 @@ fn rc_frame_faces_reach_ultimate_checks_for_both_force_regimes() {
                 .contains("中間部材荷重"));
             app.core.analysis_cfg.push_apply_long_term = false;
             app.run_pushover();
+            let reason = app.core.scoped.last_error.as_deref().unwrap();
+            assert!(
+                reason.contains("柱の曲げひび割れ式の軸応力度範囲"),
+                "{reason}"
+            );
+            // 初期重力なしでは片側の柱が引張になるため、終局判定への採用拒否は柱をファイバーにして確認する。
+            for column in &mut app.core.model.elements[..2] {
+                column.force_regime = ForceRegime::Fiber;
+            }
+            app.run_pushover();
         }
         assert_eq!(app.core.scoped.last_error, None);
         let point = app

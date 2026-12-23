@@ -136,6 +136,39 @@ fn test_dof_only_rz() {
 }
 
 #[test]
+fn 長期曲げを省略した材端ばねでは分布荷重による固定端曲げがばねを塑性化させない() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
+    let ctx = Ctx {
+        model: &sepika_core::model::Model::default(),
+    };
+    let mut elem = make_yield_element();
+    let mut reference = [0.; 12];
+    reference[5] = -15e6;
+    reference[11] = 15e6;
+    elem.gravity_face_force = Some(reference);
+    let load = MemberLoad::manual(
+        ElemId(0),
+        [0., 1., 0.],
+        MemberLoadKind::Distributed {
+            a: 0.,
+            b: 3000.,
+            w1: 20.,
+            w2: 20.,
+        },
+    );
+    let du = LocalVec {
+        data: smallvec::smallvec![0.; 12],
+    };
+    elem.update_state_with_member_loads(&du, &[load], true, &ctx)
+        .unwrap();
+    let force = elem.current_response().unwrap().flex_face_force_local;
+    assert_relative_eq!(force[5], -15e6, epsilon = 1e-5);
+    assert_relative_eq!(force[11], 15e6, epsilon = 1e-5);
+    assert_relative_eq!(elem.trial_rot_i, 0., epsilon = 1e-12);
+    assert_relative_eq!(elem.trial_rot_j, 0., epsilon = 1e-12);
+}
+
+#[test]
 fn test_spring_yield() {
     let mut elem = make_yield_element();
     let ctx = Ctx {

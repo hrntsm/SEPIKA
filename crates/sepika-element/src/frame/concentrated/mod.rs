@@ -55,6 +55,7 @@ pub struct ConcentratedSpringBeam {
     pub spring_j: Box<dyn UniaxialMaterial>,
     initial_spring_stiffness_i: f64,
     initial_spring_stiffness_j: f64,
+    pub(crate) gravity_face_force: Option<[f64; 12]>,
     total_rotation_reference: Option<[f64; 2]>,
     /// i 端・j 端の N-M 線形相関。
     pub mn: [Option<MnInteraction>; 2],
@@ -85,6 +86,7 @@ impl ConcentratedSpringBeam {
             elastic,
             spring_i,
             spring_j,
+            gravity_face_force: None,
             total_rotation_reference: None,
             mn: [None; 2],
             rot_i: 0.0,
@@ -200,8 +202,11 @@ impl ConcentratedSpringBeam {
         let evaluate = |angle: [f64; 2]| {
             let mut ub = u;
             [ub[5], ub[11]] = angle;
-            let mb: [f64; 2] =
-                er.map(|r| (0..12).map(|j| k.get(r, j) * ub[j]).sum::<f64>() - load[r]);
+            let mb: [f64; 2] = er.map(|r| {
+                (0..12).map(|j| k.get(r, j) * ub[j]).sum::<f64>()
+                    - load[r]
+                    - self.gravity_face_force.map_or(0., |f| f[r])
+            });
             let total: [f64; 2] = std::array::from_fn(|i| {
                 u[er[i]] - angle[i] + self.total_rotation_reference.map_or(0., |s| mb[i] / s[i])
             });

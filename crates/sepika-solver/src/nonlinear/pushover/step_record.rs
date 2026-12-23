@@ -39,7 +39,7 @@ pub(super) struct StepRecorder<'a> {
     /// 各層の階高 [mm]（層間変形角の分母）。
     heights: &'a [f64],
     /// 部材ごとの曲げヒンジ発生モーメント閾値。
-    hinge_thresholds: Vec<[HingeThreshold; 2]>,
+    pub(super) hinge_thresholds: Vec<[HingeThreshold; 2]>,
     /// 部材ごとのせん断降伏耐力 Qy。
     shear_thresholds: Vec<ShearThreshold>,
     /// 部材ごとの塑性率基点。
@@ -837,7 +837,7 @@ mod tests {
             let mut recorder = new_recorder();
             let mut control = new_recorder();
             recorder.beam_faces =
-                super::super::rc_beam_faces::BeamFaces::unloaded(&model, &behaviors);
+                super::super::rc_beam_faces::BeamFaces::unloaded(&model, &behaviors, false);
             let mut disp = vec![0.0; map.n_active()];
             let mut du = sepika_element::behavior::LocalVec {
                 data: smallvec::smallvec![0.0; 12],
@@ -854,7 +854,7 @@ mod tests {
             if regime == ForceRegime::Fiber && !near_balance {
                 let mut missing = new_recorder();
                 missing.beam_faces =
-                    super::super::rc_beam_faces::BeamFaces::unloaded(&model, &behaviors);
+                    super::super::rc_beam_faces::BeamFaces::unloaded(&model, &behaviors, false);
                 behaviors[beam]
                     .update_state_with_member_loads(&du, std::slice::from_ref(&point), false, &ctx)
                     .unwrap();

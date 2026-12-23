@@ -34,6 +34,7 @@ pub enum AnalysisHingeModel {
     ConcentratedSpring,
     /// 鋼材端の軸力・二軸曲げ連成ばね。
     SteelCoupledSpring,
+    RcColumnSpring,
     /// ファイバー要素（N-M 曲面）。
     Fiber,
     /// 非線形ヒンジモデルを持たない（線形・ブレース・壁・その他）。
@@ -73,6 +74,8 @@ pub struct HingeView {
     pub backbone: Option<Vec<[f64; 2]>>,
     /// 一軸回転ばねの総角骨格。backboneは弾性M/S控除後の追加角を表示する。
     pub total_backbone: Option<Vec<[f64; 2]>>,
+    /// 局所負側の追加角骨格の絶対値。正負共通時は None。
+    pub negative_backbone: Option<Vec<[f64; 2]>>,
     /// 逆対称基準で両端の配筋に代えて中央断面を全長に仮定する場合。
     pub assumed_center_section: bool,
     /// 非線形特性を算定できない場合の解析診断・対象外理由。
@@ -89,6 +92,7 @@ impl HingeView {
             model,
             backbone: None,
             total_backbone: None,
+            negative_backbone: None,
             assumed_center_section: false,
             unavailability_reason: None,
             mn_linear: None,
@@ -101,20 +105,21 @@ impl HingeView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HingeViewDependencies {
     concentrated: bool,
-    steel_coupled: bool,
+    coupled: bool,
     wall_side_column: bool,
     elastic_wall_girder: bool,
     wall_side_column_diagnostic: Option<String>,
     rigid_zone: Option<RigidZone>,
     rc_beam_reference: Option<RcBeamReference>,
     rc_reference_diagnostic: Option<String>,
+    directional: Option<[super::DirectionalLimits; 2]>,
     hysteresis: Option<HysteresisModel>,
 }
 
 impl HingeViewDependencies {
     /// ステップと軸力をキャッシュの照合に含めるか。
     pub fn uses_step_response(&self) -> bool {
-        self.concentrated && !self.steel_coupled
+        self.concentrated && !self.coupled
     }
 }
 
@@ -126,17 +131,19 @@ pub fn hinge_view_dependencies(
 ) -> HingeViewDependencies {
     let kind = AnalysisKind::Incremental;
     let concentrated = resolves_to_concentrated_spring(data, model);
-    let steel_coupled = concentrated && model.uses_steel_nm_end_springs(data);
+    let coupled = concentrated
+        && (model.uses_steel_nm_end_springs(data) || model.uses_rc_column_springs(data, kind));
     HingeViewDependencies {
         concentrated,
-        steel_coupled,
+        coupled,
         wall_side_column: crate::wall::side_column::wall_side_column_release(data, model).is_some(),
         elastic_wall_girder: crate::frame::beam::is_elastic_wall_girder(model, data),
         wall_side_column_diagnostic: super::wall_side_column_input_issue(data, model, Some(kind)),
         rigid_zone: concentrated.then_some(data.rigid_zone),
         rc_beam_reference: model.member_rc_beam_reference(data.id),
+        directional: super::directional_limits(data, model, basis),
         rc_reference_diagnostic: super::rc_beam_reference_input_issue(data, model, kind, basis),
-        hysteresis: (concentrated && !steel_coupled)
+        hysteresis: (concentrated && !coupled)
             .then(|| resolve_member_hysteresis(data, model, kind)),
     }
 }
@@ -153,6 +160,9 @@ pub fn hinge_history_label(
             "履歴則",
             resolve_member_hysteresis(data, model, kind).label(),
         )),
+        AnalysisHingeModel::RcColumnSpring => {
+            Some(("材端ばね", sepika_core::model::RC_COLUMN_SPRING_LABEL))
+        }
         AnalysisHingeModel::SteelCoupledSpring => Some(("材端ばね", STEEL_NM_END_SPRING_LABEL)),
         AnalysisHingeModel::Fiber => super::adopted_fiber_concrete_hysteresis(data, model, kind)
             .map(|rule| ("コンクリート除荷則", rule.label())),
@@ -206,9 +216,22 @@ pub fn build_hinge_view_at_end(
         view.unavailability_reason = Some(reason);
         return Ok(view);
     }
-    match super::nonlinear_frame_analysis_decision(data, model, kind, basis, &index) {
+    let decision = super::input_check::frame_decision(data, model, kind, basis, &index);
+    if let Some(Ok(d)) = &decision {
+        if let Some(column) = &d.column {
+            let mut view = HingeView::none(AnalysisHingeModel::RcColumnSpring);
+            view.mn_surface = column.surface(end).display_surface(n_alpha);
+            return Ok(view);
+        }
+    }
+    match decision.map(|r| r.map(|d| d.method)) {
         Some(Err(reason)) => {
             let hinge_model = match frame_analysis_method(data, model, Some(kind)) {
+                Some(FrameAnalysisMethod::ConcentratedSpring)
+                    if model.uses_rc_column_springs(data, kind) =>
+                {
+                    AnalysisHingeModel::RcColumnSpring
+                }
                 Some(FrameAnalysisMethod::ConcentratedSpring) if steel_coupled => {
                     AnalysisHingeModel::SteelCoupledSpring
                 }
@@ -264,12 +287,12 @@ pub fn build_hinge_view_at_end(
 }
 
 /// [`build_hinge_view`] が `Beam` に対して材端集中ばね分岐を取るか。
-/// 壁側柱の面内解放がある場合と、ファイバーに解決される場合は `false`。
+/// 壁側柱では面内解放と併用できる方式に限る。
 pub fn resolves_to_concentrated_spring(data: &ElementData, model: &Model) -> bool {
     frame_analysis_method(data, model, Some(AnalysisKind::Incremental))
         == Some(FrameAnalysisMethod::ConcentratedSpring)
-        && super::wall_side_column_input_issue(data, model, None).is_none()
-        && crate::wall::side_column::wall_side_column_release(data, model).is_none()
+        && super::wall_side_column_input_issue(data, model, Some(AnalysisKind::Incremental))
+            .is_none()
 }
 
 fn spring_view(
@@ -295,6 +318,12 @@ fn spring_view(
         model: AnalysisHingeModel::ConcentratedSpring,
         backbone: Some(points),
         total_backbone,
+        negative_backbone: backbone.negative_points.as_ref().map(|points| {
+            points
+                .iter()
+                .map(|&[theta, moment]| [theta - moment / backbone.k_rot, moment])
+                .collect()
+        }),
         assumed_center_section: total_reference && rc_reference_uses_center(data, model),
         unavailability_reason: (model.element_material(data).is_some_and(|material| {
             material.category == sepika_core::model::MaterialCategory::Steel
@@ -375,6 +404,7 @@ fn fiber_view(
             model: AnalysisHingeModel::Fiber,
             backbone: None,
             total_backbone: None,
+            negative_backbone: None,
             assumed_center_section: false,
             unavailability_reason: None,
             mn_linear: None,

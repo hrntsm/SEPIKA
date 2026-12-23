@@ -10,7 +10,8 @@ use sepika_app::geometry::with_wall_index;
 use sepika_app::ids::{ElemId, NodeId, SectionId};
 use sepika_app::model::{
     AnalysisKind, DamperDef, DamperKind, DamperProps, ElementData, ElementKind, EndCondition,
-    ForceRegime, HysteresisModel, LocalAxis, Model, STEEL_NM_END_SPRING_LABEL,
+    ForceRegime, HysteresisModel, LocalAxis, Model, RC_COLUMN_SPRING_LABEL,
+    STEEL_NM_END_SPRING_LABEL,
 };
 use sepika_app::units::to_display::{force_kn, stiffness_kn_per_mm, viscous_c0_kn};
 use sepika_app::units::to_internal;
@@ -145,6 +146,7 @@ fn auto_hysteresis_label(
     use sepika_app::analysis::{adopted_hysteresis, AdoptedHysteresis};
     match adopted_hysteresis(elem, model, kind, prepared) {
         Some(AdoptedHysteresis::Rule(rule)) => format!("自動（{}）", rule.label()),
+        Some(AdoptedHysteresis::RcColumnSpring) => RC_COLUMN_SPRING_LABEL.into(),
         Some(AdoptedHysteresis::SteelNmEndSpring) => STEEL_NM_END_SPRING_LABEL.into(),
         None => "自動".into(),
     }
@@ -155,6 +157,27 @@ fn force_regime_label(method: ForceRegime) -> &'static str {
         ForceRegime::Fiber => "ファイバー",
         ForceRegime::ConcentratedSpring => "材端集中ばね",
     }
+}
+
+fn slab_tension_areas(ui: &mut egui::Ui, areas: &mut [Option<u32>; 2]) -> bool {
+    ui.label("定着した協力筋（上端主筋と同材種・同重心高さ）");
+    let mut changed = false;
+    for (end, area) in ["i端", "j端"].into_iter().zip(areas) {
+        ui.horizontal(|ui| {
+            ui.label(end);
+            if let Some(value) = area {
+                changed |= ui.add(egui::DragValue::new(value).suffix(" mm²")).changed();
+                if ui.button("未確認に戻す").clicked() {
+                    *area = None;
+                    changed = true;
+                }
+            } else if ui.button("未確認 → 0 mm² を指定").clicked() {
+                *area = Some(0);
+                changed = true;
+            }
+        });
+    }
+    changed
 }
 
 fn cutoff_pair(ui: &mut egui::Ui, label: &str, lengths_mm: &mut [Option<f64>; 2]) {
@@ -767,6 +790,10 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                         table_util::muted_cell(ui, "―", "耐震壁の上下梁は弾性部材です。");
                         return;
                     }
+                    if view.uses_rc_column_springs(elem, AnalysisKind::Incremental) {
+                        table_util::text_cell(ui, RC_COLUMN_SPRING_LABEL);
+                        return;
+                    }
                     if steel_nm_end_spring {
                         table_util::text_cell(ui, STEEL_NM_END_SPRING_LABEL);
                         return;
@@ -858,6 +885,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     let reference = RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce;
                     let label = "逆対称・同一半部材（軸力なし）";
                     let current_label = match current {
+                        Some(RcBeamReference::DirectionalHalfSpan { .. }) => "材端別（軸力なし）",
                         Some(RcBeamReference::AntisymmetricHalfMember) => "要再指定",
                         Some(RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce) => label,
                         None => "未指定",
@@ -866,7 +894,14 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                         table_util::cell_combo(ui, format!("elem_rc_reference_{i}"), current_label, |ui| {
                             if ui.selectable_label(current.is_none(), "未指定").clicked() { pending_rc_reference.push((elem.id, None)); }
                             if ui.selectable_label(current == Some(reference), label).clicked() { pending_rc_reference.push((elem.id, Some(reference))); }
-                        }).response.on_hover_text("部材軸力を見込まない設計の矩形RC梁に、一定せん断・逆対称曲げ・同一半部材の基準を指定します。武田型・逆行型・最大点指向型の集中ばねに適用します。");
+                            if let Some(RcBeamReference::DirectionalHalfSpan { mut slab_tension_area_mm2 }) = current {
+                                if slab_tension_areas(ui, &mut slab_tension_area_mm2) {
+                                    pending_rc_reference.push((elem.id, Some(RcBeamReference::DirectionalHalfSpan { slab_tension_area_mm2 })));
+                                }
+                            } else if ui.selectable_label(false, "材端別（軸力なし）").clicked() {
+                                pending_rc_reference.push((elem.id, Some(RcBeamReference::DirectionalHalfSpan { slab_tension_area_mm2: [None; 2] })));
+                            }
+                        }).response.on_hover_text("RC梁の曲げ骨格に軸力を見込まない基準です。材端別は各端で可撓長の半分を用い、正負別に評価します。T形は定着したスラブ引張筋面積の指定が必要です。");
                     });
                 });
                 row.col(|ui| {

@@ -39,6 +39,7 @@ pub enum YieldModelKind {
     MultiFiber,
     /// 鋼材端の軸力・二軸曲げ連成ばね。
     SteelCoupledSpring,
+    RcColumnSpring,
 }
 
 impl YieldModelKind {
@@ -47,6 +48,7 @@ impl YieldModelKind {
         match self {
             YieldModelKind::SimpleSpring => "単純降伏バネ",
             YieldModelKind::MultiFiber => "マルチファイバー",
+            YieldModelKind::RcColumnSpring => "RC柱の主筋初降伏・圧縮限界",
             YieldModelKind::SteelCoupledSpring => "鋼材端の軸力・二軸曲げ連成ばね",
         }
     }

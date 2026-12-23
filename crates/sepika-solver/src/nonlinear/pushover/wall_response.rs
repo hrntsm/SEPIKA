@@ -107,6 +107,8 @@ pub struct WallStepResponse {
 pub struct WallRunIdentity {
     pub gravity_terms: Vec<(sepika_core::ids::LoadCaseId, f64)>,
     pub gravity_applied: bool,
+    #[serde(default)]
+    pub gravity_bending_omitted: bool,
     pub sign: super::PushoverSign,
     pub run_id: String,
     pub input_generation: Option<Vec<u8>>,
@@ -123,6 +125,7 @@ impl WallRunIdentity {
         Self {
             gravity_terms: Vec::new(),
             gravity_applied: false,
+            gravity_bending_omitted: false,
             sign: super::PushoverSign::Positive,
             run_id: format!("{time}-{}", SEQUENCE.fetch_add(1, Ordering::Relaxed)),
             input_generation: None,

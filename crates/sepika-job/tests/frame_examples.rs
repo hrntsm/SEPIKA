@@ -1,4 +1,4 @@
-//! Building Editor 5.15 の例題。準備計算と弾性応力・断面算定を照合する。節点番号は 0 始まり。剛域の期待値はフレーム XML の表示方向順。
+//! RC造とS造の架構例題。準備計算と弾性応力・断面算定を照合する。節点番号は 0 始まり。剛域の期待値はフレーム XML の表示方向順。
 use sepika_core::{dof::Dof6Mask, ids::*, model::*};
 use sepika_job::{
     preparation_result::build_preparation_result, prepare_model_for_analysis, AnalysisSettings,
@@ -566,9 +566,9 @@ fn rc_example() -> (Model, Vec<[f64; 4]>) {
     (m, expected)
 }
 
-#[path = "building_editor/s_beam.rs"]
+#[path = "frame_examples/s_beam.rs"]
 mod s_beam;
-#[path = "building_editor/s_column.rs"]
+#[path = "frame_examples/s_column.rs"]
 mod s_column;
 
 fn steel_example() -> (Model, Vec<[f64; 4]>) {
@@ -742,7 +742,7 @@ fn check_steel_elastic_frame(mut m: Model) {
     }
 }
 
-#[path = "building_editor/rc_frame.rs"]
+#[path = "frame_examples/rc_frame.rs"]
 mod rc_frame;
 
 #[test]
@@ -776,5 +776,5 @@ fn 例題の階別耐力内訳から群種別と構造特性係数の差を区�
     }
 }
 
-#[path = "building_editor/cmq.rs"]
+#[path = "frame_examples/cmq.rs"]
 mod cmq;

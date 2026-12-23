@@ -21,7 +21,9 @@ use sepika_app::units::to_display::{force_kn, moment_kn_m, rotation_mrad};
 /// モデル化手法ごとの表示色。
 fn model_color(kind: YieldModelKind) -> egui::Color32 {
     match kind {
-        YieldModelKind::SimpleSpring | YieldModelKind::SteelCoupledSpring => theme::PARETO_RED,
+        YieldModelKind::RcColumnSpring
+        | YieldModelKind::SimpleSpring
+        | YieldModelKind::SteelCoupledSpring => theme::PARETO_RED,
         YieldModelKind::MultiFiber => theme::DATA_BLUE,
     }
 }

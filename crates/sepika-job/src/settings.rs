@@ -34,6 +34,9 @@ pub struct AnalysisSettings {
     pub ductility_method: sepika_solver::nonlinear::pushover::DuctilityMethod,
     /// 増分解析: 長期系荷重ケースを水平力増分の前に初期載荷するか。
     pub push_apply_long_term: bool,
+    /// 増分解析で全柱・梁の曲げの基準を長期釣合い時に置く。既定は長期曲げを考慮する。
+    #[serde(default)]
+    pub push_omit_gravity_bending: bool,
     /// 質点系モデル生成: モデル化タイプ（等価せん断型など）。
     pub lumped_mass_type: sepika_solver::dynamic::lumped_mass::LumpedMassType,
     /// 質点系モデル生成: 第1折点判定の割線剛性比（0..1、既定 0.75）。
@@ -241,6 +244,7 @@ impl Default for AnalysisSettings {
             push_min_stiffness_ratio: None,
             ductility_method: sepika_solver::nonlinear::pushover::DuctilityMethod::default(),
             push_apply_long_term: true,
+            push_omit_gravity_bending: false,
             lumped_mass_type: sepika_solver::dynamic::lumped_mass::LumpedMassType::default(),
             lumped_secant_ratio: 0.75,
             lumped_target_drift_angle: 1.0 / 200.0,

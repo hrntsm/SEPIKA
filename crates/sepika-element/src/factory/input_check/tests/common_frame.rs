@@ -63,7 +63,15 @@ fn fixture(rc: bool, column: bool, regime: ForceRegime) -> Model {
         FrameSectionUse::Girder
     });
     if column {
-        m.nodes[1].coord = [0., 0., 6000.];
+        m.nodes[1].coord = [
+            0.,
+            0.,
+            if rc && regime == ForceRegime::ConcentratedSpring {
+                4800.
+            } else {
+                6000.
+            },
+        ];
         m.elements[0].local_axis.ref_vector = [1., 0., 0.];
     }
     let zone = &mut m.elements[0].rigid_zone;
@@ -113,9 +121,12 @@ fn unloaded_stiffness_mass_and_loaded_response_match_linear() {
             let ctx = Ctx { model: &model };
             let linear = crate::frame::beam::BeamElement::new(data, &model);
             let k = linear.tangent_stiffness(&ctx);
-            let du = LocalVec {
+            let mut du = LocalVec {
                 data: (0..12).map(|i| ((5 * i) % 7) as f64 * 1e-9).collect(),
             };
+            if model.uses_rc_column_springs(data, AnalysisKind::Incremental) {
+                du.data[8] = -1e-9;
+            }
             let loads = [MemberLoad::manual(
                 data.id,
                 [0., -1., 0.],
@@ -160,6 +171,9 @@ fn both_factories_follow_the_same_reversal_and_restart() {
         let linear = crate::frame::beam::BeamElement::new(data, &model);
         let [mut a, mut b] = [AnalysisKind::Incremental, AnalysisKind::TimeHistory]
             .map(|kind| build_nonlinear_behavior(data, &model, StrengthBasis::Nominal, kind, None));
+        let separate = model.uses_rc_column_springs(data, AnalysisKind::Incremental);
+        assert_eq!(a.rc_column_ends().is_some(), separate);
+        assert!(b.rc_column_ends().is_none());
         let mut previous = 0.;
         let mut departure = 0.0_f64;
         let mut max_yield = 0.0_f64;
@@ -185,12 +199,16 @@ fn both_factories_follow_the_same_reversal_and_restart() {
             };
             a.update_state(&inc, true, &ctx).unwrap();
             b.update_state(&inc, true, &ctx).unwrap();
-            let f = a.internal_force(&ctx);
-            assert_eq!(f.data, b.internal_force(&ctx).data);
-            assert_eq!(
-                a.tangent_stiffness(&ctx).data,
-                b.tangent_stiffness(&ctx).data
-            );
+            let f = b.internal_force(&ctx);
+            if !separate {
+                assert_eq!(f.data, a.internal_force(&ctx).data);
+                assert_eq!(
+                    a.tangent_stiffness(&ctx).data,
+                    b.tangent_stiffness(&ctx).data
+                );
+            } else {
+                plastic |= a.rc_column_ends().unwrap()[0].yielded;
+            }
             if let Some(probe) = a.ductility_probe() {
                 max_yield = max_yield.max(probe.max_yield_ratio);
             }
@@ -228,7 +246,7 @@ fn both_factories_follow_the_same_reversal_and_restart() {
                     None,
                 );
                 b.deserialize_checkpoint(&bytes).unwrap();
-                assert_eq!(a.internal_force(&ctx).data, b.internal_force(&ctx).data);
+                assert_eq!(f.data, b.internal_force(&ctx).data);
             }
         }
         eprintln!(
@@ -236,7 +254,7 @@ fn both_factories_follow_the_same_reversal_and_restart() {
         );
         if data.force_regime == ForceRegime::Fiber {
             assert!(max_yield >= 1.)
-        } else if model.uses_steel_nm_end_springs(data) {
+        } else if separate || model.uses_steel_nm_end_springs(data) {
             assert!(plastic)
         } else {
             let view = crate::factory::build_hinge_view(

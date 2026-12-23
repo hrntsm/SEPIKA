@@ -2089,11 +2089,9 @@ fn wall_side_column_rejections_agree_on_analysis_ids_and_reasons() {
     let kind = ElementKind::Beam;
     let mut model = wall_side_column_factory_model();
     model.elements[3].kind = kind;
-    for analysis in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
-        model.elements[3].force_regime = ForceRegime::ConcentratedSpring;
-        if kind != ElementKind::Beam && analysis == AnalysisKind::Incremental {
-            continue;
-        }
+    model.elements[3].force_regime = ForceRegime::ConcentratedSpring;
+    {
+        let analysis = AnalysisKind::TimeHistory;
         let data = &model.elements[3];
         let issue = wall_side_column_input_issue(data, &model, Some(analysis)).expect("未定式化");
         assert!(issue.contains("部材 ID 3") && issue.contains("壁 ID [2]"));
@@ -2724,4 +2722,229 @@ fn xyz_end_offsets_keep_axial_equilibrium_and_physical_end_moments_in_all_formul
             }
         }
     }
+}
+
+#[test]
+fn 矩形柱集中ばねの壁面内解放は局所軸を回しても同じで面外と軸力を残す() {
+    use crate::behavior::{Ctx, LocalVec};
+    let mut model = wall_side_column_factory_model();
+    model.materials[0].young = 24000.;
+    model.elements[3].force_regime = ForceRegime::ConcentratedSpring;
+    let mut previous = None::<f64>;
+    for ref_vector in [[1., 0., 0.], [0., 1., 0.], [1., 1., 0.]] {
+        model.elements[3].local_axis.ref_vector = ref_vector;
+        let data = &model.elements[3];
+        let ctx = Ctx { model: &model };
+        let kind = AnalysisKind::Incremental;
+        let view = build_hinge_view(data, &model, StrengthBasis::Nominal, kind, 0., 4, 8).unwrap();
+        assert_eq!(
+            view.model,
+            AnalysisHingeModel::RcColumnSpring,
+            "{:?}",
+            view.unavailability_reason
+        );
+        assert!(view.mn_surface.is_some() && view.mn_linear.is_none());
+        let mut member = build_nonlinear_behavior(data, &model, StrengthBasis::Nominal, kind, None);
+        let linear = build_behavior(data, &model).tangent_stiffness(&ctx);
+        let nonlinear = member.tangent_stiffness(&ctx);
+        for i in 0..12 {
+            for j in 0..12 {
+                approx::assert_relative_eq!(
+                    linear.get(i, j),
+                    nonlinear.get(i, j),
+                    epsilon = 1e-4,
+                    max_relative = 1e-8
+                );
+            }
+        }
+        let mut du = LocalVec {
+            data: vec![0.; 12].into(),
+        };
+        du.data[6] = 50.;
+        du.data[7] = 40.;
+        du.data[8] = -0.15;
+        member.update_state(&du, true, &ctx).unwrap();
+        let f = member.internal_force(&ctx);
+        assert!(f.data[6].abs() < 1e-5 && f.data[7].abs() > 1e4 && f.data[8] < -1e5);
+        assert!(f.data[3].abs() > 1e8 && f.data[4].abs() < 1e-4 && f.data[10].abs() < 1e-4);
+        assert!(member.rc_column_ends().unwrap().iter().all(|e| e.yielded));
+        if ref_vector[0] * ref_vector[1] == 0. {
+            if let Some(q) = previous {
+                assert!((f.data[7] - q).abs() < 1e-5);
+            }
+            previous = Some(f.data[7]);
+        }
+    }
+}
+
+#[test]
+fn 矩形柱の二軸降伏と一定軸力の平坦部を確定し試行の履歴は戻せる() {
+    use crate::behavior::{Ctx, LocalVec};
+    let mut model = wall_side_column_factory_model();
+    model.materials[0].young = 24000.;
+    let mut data = model.elements[3].clone();
+    data.force_regime = ForceRegime::ConcentratedSpring;
+    model.elements.retain(|e| e.kind != ElementKind::Wall);
+    let ctx = Ctx { model: &model };
+    let mut member = build_nonlinear_behavior(
+        &data,
+        &model,
+        StrengthBasis::Nominal,
+        AnalysisKind::Incremental,
+        None,
+    );
+    let mut du = LocalVec {
+        data: vec![0.; 12].into(),
+    };
+    du.data[6] = 40.;
+    du.data[7] = 40.;
+    du.data[8] = -0.15;
+    member.update_state(&du, false, &ctx).unwrap();
+    assert!(member.rc_column_ends().unwrap()[0].yielded);
+    member.revert_state();
+    assert!(!member.rc_column_ends().unwrap()[0].yielded);
+    member.update_state(&du, true, &ctx).unwrap();
+    let f = member.internal_force(&ctx);
+    assert!(f.data[3].abs() > 1e8 && f.data[4].abs() > 1e8);
+    let checkpoint = member.serialize_checkpoint();
+    du.data[8] = 0.;
+    member.update_state(&du, true, &ctx).unwrap();
+    let g = member.internal_force(&ctx);
+    for i in [3, 4, 8] {
+        approx::assert_relative_eq!(f.data[i], g.data[i], max_relative = 1e-8);
+    }
+    member.deserialize_checkpoint(&checkpoint).unwrap();
+    assert_eq!(member.internal_force(&ctx).data, f.data);
+    du.data.fill(0.);
+    du.data[8] = -0.05;
+    member.update_state(&du, false, &ctx).unwrap();
+    assert!(member.internal_force(&ctx).data[4].abs() > f.data[4].abs());
+    du.data[8] = -5.;
+    assert!(member.update_state(&du, false, &ctx).is_err());
+}
+
+#[test]
+fn 逆対称曲げの柱は弾性角を重ねず軸力別の初降伏耐力と部材角を保つ() {
+    use crate::behavior::{Ctx, LocalVec};
+    let mut model = wall_side_column_factory_model();
+    model.materials[0].young = 24000.;
+    let mut data = model.elements[3].clone();
+    data.force_regime = ForceRegime::ConcentratedSpring;
+    model.elements.retain(|e| e.kind != ElementKind::Wall);
+    let ctx = Ctx { model: &model };
+    // 独立積分による軸力0、432 kNの初降伏点。圧縮域384帯、曲率240分割。
+    for (shortening_mm, moment_knm, rotation_mrad) in
+        [(0., 315.747, 2.18064), (0.15, 405.640, 2.14845)]
+    {
+        for drift_mm in [-30., 30.] {
+            let mut member = build_nonlinear_behavior(
+                &data,
+                &model,
+                StrengthBasis::Nominal,
+                AnalysisKind::Incremental,
+                None,
+            );
+            let mut du = LocalVec {
+                data: vec![0.; 12].into(),
+            };
+            du.data[6] = drift_mm;
+            du.data[8] = -shortening_mm;
+            member.update_state(&du, true, &ctx).unwrap();
+            let f = member.internal_force(&ctx);
+            for (i, end) in member.rc_column_ends().unwrap().iter().enumerate() {
+                assert!(end.yielded);
+                approx::assert_relative_eq!(
+                    end.yield_rotation_rad * 1000.,
+                    rotation_mrad,
+                    max_relative = 0.004
+                );
+                approx::assert_relative_eq!(
+                    f.data[4 + i * 6].abs() / 1e6,
+                    moment_knm,
+                    max_relative = 0.004
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn 柱のひび割れ後の二軸曲げと軸力の接線を変位摂動と照合する() {
+    use crate::behavior::{Ctx, LocalVec};
+    let mut model = wall_side_column_factory_model();
+    model.materials[0].young = 24000.;
+    let mut data = model.elements[3].clone();
+    data.force_regime = ForceRegime::ConcentratedSpring;
+    model.elements.retain(|e| e.kind != ElementKind::Wall);
+    let ctx = Ctx { model: &model };
+    let mut member = build_nonlinear_behavior(
+        &data,
+        &model,
+        StrengthBasis::Nominal,
+        AnalysisKind::Incremental,
+        None,
+    );
+    let mut du = LocalVec {
+        data: vec![0.; 12].into(),
+    };
+    du.data[6] = 3.2;
+    du.data[7] = 2.4;
+    du.data[8] = -0.15;
+    member.update_state(&du, false, &ctx).unwrap();
+    let end = member.rc_column_ends().unwrap()[0];
+    assert!(end.cracked && !end.yielded, "{end:?}");
+    let k = member.tangent_stiffness(&ctx);
+    for col in 6..=8 {
+        let mut forces = vec![];
+        for h in [-1e-5, 1e-5] {
+            member.revert_state();
+            let mut t = LocalVec {
+                data: du.data.clone(),
+            };
+            t.data[col] += h;
+            member.update_state(&t, false, &ctx).unwrap();
+            forces.push(member.internal_force(&ctx));
+        }
+        for row in [3, 4, 6, 7, 8] {
+            let diff = (forces[1].data[row] - forces[0].data[row]) / 2e-5;
+            approx::assert_relative_eq!(diff, k.get(row, col), epsilon = 0.02, max_relative = 1e-4);
+        }
+    }
+}
+
+#[test]
+fn 柱の圧縮限界先行は降伏に読み替えず直前の状態を保つ() {
+    use crate::behavior::{Ctx, ElementUpdateError, LocalVec};
+    let mut model = wall_side_column_factory_model();
+    model.materials[0].young = 24000.;
+    model.materials[1].name = "SD490".into();
+    model.materials[1].fy = Some(490.);
+    model.elements[3].force_regime = ForceRegime::ConcentratedSpring;
+    let ctx = Ctx { model: &model };
+    let mut member = build_nonlinear_behavior(
+        &model.elements[3],
+        &model,
+        StrengthBasis::Nominal,
+        AnalysisKind::Incremental,
+        None,
+    );
+    let mut du = LocalVec {
+        data: vec![0.; 12].into(),
+    };
+    du.data[8] = -1.2;
+    member.update_state(&du, true, &ctx).unwrap();
+    let initial = member.internal_force(&ctx);
+    du.data[8] = 0.;
+    du.data[7] = 100.;
+    let error = member.update_state(&du, true, &ctx).unwrap_err();
+    assert!(
+        matches!(error, ElementUpdateError::ConcreteCompressionLimit(_)),
+        "{error}"
+    );
+    assert_eq!(initial.data, member.internal_force(&ctx).data);
+    assert!(member
+        .rc_column_ends()
+        .unwrap()
+        .iter()
+        .all(|end| !end.yielded));
 }

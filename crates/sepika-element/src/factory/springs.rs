@@ -9,6 +9,7 @@ use sepika_core::model::{
 use sepika_material::uniaxial::{Bilinear, UniaxialMaterial};
 use sepika_material::{HysteresisMaterial, HysteresisRule, SteelBuckling};
 
+mod directional;
 use super::regime::is_column_member;
 use super::StrengthBasis;
 use crate::frame::concentrated::MnInteraction;
@@ -292,6 +293,9 @@ pub(super) fn uses_total_rotation_reference(
 /// 逆対称基準で両半部材の配筋が対称にならず、中央断面を全長に仮定する場合。
 pub(super) fn rc_reference_uses_center(data: &ElementData, model: &Model) -> bool {
     use sepika_core::section_shape::SectionShape;
+    if directional_areas(data, model).is_some() {
+        return false;
+    }
     let [i, j] = [MemberPosition::I, MemberPosition::J].map(|position| {
         model
             .member_section_at(data, position)
@@ -311,33 +315,14 @@ fn rc_reference_member<'a>(
     }
 }
 
-pub(super) fn rc_reference_stiffness(data: &ElementData, model: &Model) -> Result<f64, String> {
-    use sepika_core::model::{EndCondition, RcBeamReference};
-    use sepika_core::section_shape::SectionShape;
-    match model.member_rc_beam_reference(data.id) {
-        None => return Err("RC梁の逆対称・同一半部材の基準分布が未指定です".into()),
-        Some(RcBeamReference::AntisymmetricHalfMember) => {
-            return Err(
-                "RC梁の旧基準には軸力を見込まない前提がありません。基準の再指定が必要です".into(),
-            );
-        }
-        Some(RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce) => {}
-    }
-    let Some(SectionShape::RcBeamRect { b, d, rebar }) = model
-        .element_section(&rc_reference_member(data, model))
-        .and_then(|s| s.shape.as_ref())
-    else {
-        return Err("矩形RC梁の一様断面が必要です".into());
-    };
-    if rebar.top != rebar.bottom {
-        return Err("逆対称基準には上下引張側が同じ配筋の両半部材が必要です".into());
-    }
+fn checked_length_mm(data: &ElementData, model: &Model) -> Result<f64, String> {
+    use sepika_core::model::EndCondition;
     if data
         .end_cond
         .iter()
         .any(|end| !matches!(end, EndCondition::Fixed))
     {
-        return Err("逆対称RC基準の対象曲げ面に端部解放を設定できません".into());
+        return Err("RC梁基準の対象曲げ面に端部解放を設定できません".into());
     }
     if [
         data.rigid_zone.length_i,
@@ -356,6 +341,34 @@ pub(super) fn rc_reference_stiffness(data: &ElementData, model: &Model) -> Resul
     if !l.is_finite() || l <= 0.0 {
         return Err("剛域控除後の柔部材長Lは正の有限値が必要です。全長へ代用しません".into());
     }
+    Ok(l)
+}
+
+fn rc_reference_stiffness(data: &ElementData, model: &Model) -> Result<f64, String> {
+    use sepika_core::model::RcBeamReference;
+    use sepika_core::section_shape::SectionShape;
+    match model.member_rc_beam_reference(data.id) {
+        None => return Err("RC梁の逆対称・同一半部材の基準分布が未指定です".into()),
+        Some(RcBeamReference::AntisymmetricHalfMember) => {
+            return Err(
+                "RC梁の旧基準には軸力を見込まない前提がありません。基準の再指定が必要です".into(),
+            );
+        }
+        Some(RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce) => {}
+        Some(RcBeamReference::DirectionalHalfSpan { .. }) => {
+            return Err("材端別基準は各端で評価します".into())
+        }
+    }
+    let Some(SectionShape::RcBeamRect { b, d, rebar }) = model
+        .element_section(&rc_reference_member(data, model))
+        .and_then(|s| s.shape.as_ref())
+    else {
+        return Err("矩形RC梁の一様断面が必要です".into());
+    };
+    if rebar.top != rebar.bottom {
+        return Err("逆対称基準には上下引張側が同じ配筋の両半部材が必要です".into());
+    }
+    let l = checked_length_mm(data, model)?;
     let beam = crate::frame::beam::BeamElement::try_new(data, model)?;
     let i0 = sepika_core::section_shape::rectangle_inertia_mm4(*b, *d);
     if !beam.iz.is_finite() || (beam.iz - i0).abs() > i0.abs() * 1e-10 {
@@ -376,19 +389,18 @@ fn rc_reference_yield_moment(
     data: &ElementData,
     model: &Model,
     basis: StrengthBasis,
+    top: bool,
+    slab_mm2: f64,
 ) -> Result<f64, String> {
-    let Some(sepika_core::section_shape::SectionShape::RcBeamRect { b, d, rebar }) = model
+    let Some(sepika_core::section_shape::SectionShape::RcBeamRect { d, rebar, .. }) = model
         .element_section(data)
         .and_then(|section| section.shape.as_ref())
     else {
         return Err("矩形RC梁の幾何断面が必要です".into());
     };
-    let steel = rebar.bending_steel(*d, false);
+    let steel = rebar.bending_steel(*d, top);
     let tension = steel.tension;
-    let pt = tension.area_mm2 / (b * d);
-    if !(0.004..=0.028).contains(&pt) {
-        return Err("RC梁の降伏モーメントは引張鉄筋比0.4〜2.8%の範囲に限ります".into());
-    }
+    let area_mm2 = tension.area_mm2 + if top { slab_mm2 } else { 0.0 };
     let Some(material) = model.element_rebar_material(data) else {
         return Err("RC梁の降伏モーメントには主筋材料の指定が必要です".into());
     };
@@ -400,16 +412,10 @@ fn rc_reference_yield_moment(
     if !lever_arm_mm.is_finite() || lever_arm_mm <= 0.0 {
         return Err("RC梁の引張・圧縮主筋重心間距離は正の有限値が必要です".into());
     }
-    Ok(tension.area_mm2 * fy * lever_arm_mm)
+    Ok(area_mm2 * fy * lever_arm_mm)
 }
 
-fn rc_reference_crack_moment(data: &ElementData, model: &Model) -> Result<f64, String> {
-    let Some(sepika_core::section_shape::SectionShape::RcBeamRect { b, d, rebar }) = model
-        .element_section(data)
-        .and_then(|section| section.shape.as_ref())
-    else {
-        return Err("矩形RC梁の幾何断面が必要です".into());
-    };
+fn rc_concrete_fc(data: &ElementData, model: &Model) -> Result<f64, String> {
     let concrete = model
         .element_material(data)
         .ok_or("RC梁のコンクリートが必要です")?;
@@ -419,6 +425,17 @@ fn rc_reference_crack_moment(data: &ElementData, model: &Model) -> Result<f64, S
     {
         return Err("RC梁の集中ばねは普通コンクリートでFcが18〜60 N/mm²の範囲に限ります".into());
     }
+    Ok(fc)
+}
+
+fn rc_reference_crack_moment(data: &ElementData, model: &Model) -> Result<f64, String> {
+    let Some(sepika_core::section_shape::SectionShape::RcBeamRect { b, d, rebar }) = model
+        .element_section(data)
+        .and_then(|section| section.shape.as_ref())
+    else {
+        return Err("矩形RC梁の幾何断面が必要です".into());
+    };
+    let fc = rc_concrete_fc(data, model)?;
     let n = rc_beam_young_ratio(data, model).map_err(|err| err.to_string())?;
     let bar_area_mm2 = rebar.main_dia.area_mm2();
     let bars = rebar.bar_positions(*b, *d).map_err(|err| err.to_string())?;
@@ -485,12 +502,15 @@ pub(super) fn rc_reference_issue(
         }
         return None;
     }
+    if let Some(areas) = directional_areas(data, model) {
+        return directional::backbones(data, model, basis, areas).err();
+    }
     let s = match rc_reference_stiffness(data, model) {
         Ok(s) => s,
         Err(error) => return Some(error),
     };
     let data = &*rc_reference_member(data, model);
-    let my = match rc_reference_yield_moment(data, model, basis) {
+    let my = match rc_reference_yield_moment(data, model, basis, false, 0.0) {
         Ok(my) => my,
         Err(error) => return Some(error),
     };
@@ -537,6 +557,8 @@ pub struct FlexuralSpringBackbone {
     pub post_yield_stiffness: f64,
     /// N-M 相関なしの折れ点 [theta(rad), moment(N·mm)]。
     pub points: Vec<[f64; 2]>,
+    /// 局所負側の折れ点の絶対値。正負共通時は None。
+    pub negative_points: Option<Vec<[f64; 2]>>,
     /// 当該端の N-M 線形相関。非対応の履歴則では None。
     pub mn: Option<MnInteraction>,
     kind: FlexuralBackboneKind,
@@ -592,6 +614,13 @@ pub(super) fn build_flexural_springs(
     basis: StrengthBasis,
 ) -> [(Box<dyn UniaxialMaterial>, FlexuralSpringBackbone); 2] {
     let rc_reference = uses_total_rotation_reference(data, model, rule);
+    if rc_reference {
+        if let Some(areas) = directional_areas(data, model) {
+            return directional::backbones(data, model, basis, areas)
+                .expect("材端別基準の入力診断が必要です")
+                .map(|[positive, negative]| hysteresis_spring(rule, positive, Some(negative)));
+        }
+    }
     let k_rot = if rc_reference {
         if let Some(issue) = rc_reference_issue(data, model, rule, basis) {
             panic!("{issue}");
@@ -619,7 +648,7 @@ fn build_end_spring(
     rc_reference: bool,
 ) -> (Box<dyn UniaxialMaterial>, FlexuralSpringBackbone) {
     let (my, n_allow) = if rc_reference {
-        let my = rc_reference_yield_moment(data, model, basis)
+        let my = rc_reference_yield_moment(data, model, basis, false, 0.0)
             .expect("RC降伏モーメントの入力診断が必要です");
         (my, 0.0)
     } else {
@@ -632,6 +661,7 @@ fn build_end_spring(
             post_yield_stiffness: 0.01 * k_rot,
             points: bilinear_backbone_points(k_rot, my, 0.01 * k_rot),
             mn: Some(MnInteraction::new(my, n_allow)),
+            negative_points: None,
             kind: FlexuralBackboneKind::Bilinear,
         };
         return (Box::new(Bilinear::new(k_rot, my, 0.01)), backbone);
@@ -644,6 +674,7 @@ fn build_end_spring(
             post_yield_stiffness: 0.0,
             points: template.skeleton_points(),
             mn: Some(MnInteraction::new(my, n_allow)),
+            negative_points: None,
             kind: FlexuralBackboneKind::SteelBuckling(template),
         };
         return (spring, backbone);
@@ -671,51 +702,185 @@ fn build_end_spring(
     } else {
         (my / (alpha_y * k_rot)).max(tc * 1.5)
     };
-    let mu = 1.1 * my;
-    let tu = ty * 4.0;
-    let alpha = 0.4;
-    let mk =
-        |r: HysteresisRule| -> Box<dyn UniaxialMaterial> { Box::new(HysteresisMaterial::new(r)) };
-    let (spring, points) = match rule {
-        HysteresisModel::Retrograde => {
-            let spring = mk(HysteresisRule::Retrograde {
-                crack: (mc, tc),
-                yield_point: (my, ty),
-                ultimate: (mu, tu),
-            });
-            (spring, vec![[0.0, 0.0], [tc, mc], [ty, my], [tu, mu]])
+    let mu = if rc_reference { my } else { 1.1 * my };
+    hysteresis_spring(rule, Envelope { mc, tc, my, ty, mu }, None)
+}
+
+/// 局所 Mz の正・負順に並べたひび割れ・降伏モーメントの絶対値 [N·mm]。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DirectionalLimits {
+    pub crack_nmm: [f64; 2],
+    pub yield_nmm: [f64; 2],
+}
+
+/// 材端別基準の i, j 端の限界値。未指定や入力診断で停止する場合は None。
+pub fn directional_limits(
+    data: &ElementData,
+    model: &Model,
+    basis: StrengthBasis,
+) -> Option<[DirectionalLimits; 2]> {
+    let areas = directional_areas(data, model)?;
+    let ends = directional::backbones(data, model, basis, areas).ok()?;
+    Some(ends.map(|pair| DirectionalLimits {
+        crack_nmm: pair.map(|e| e.mc),
+        yield_nmm: pair.map(|e| e.my),
+    }))
+}
+
+pub(super) fn directional_areas(data: &ElementData, model: &Model) -> Option<[Option<u32>; 2]> {
+    match model.member_rc_beam_reference(data.id)? {
+        sepika_core::model::RcBeamReference::DirectionalHalfSpan {
+            slab_tension_area_mm2,
+        } => Some(slab_tension_area_mm2),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Envelope {
+    mc: f64,
+    tc: f64,
+    my: f64,
+    ty: f64,
+    mu: f64,
+}
+
+impl Envelope {
+    fn material(self, rule: HysteresisModel) -> (HysteresisRule, Vec<[f64; 2]>) {
+        let Self { mc, tc, my, ty, mu } = self;
+        let crack = (mc, tc);
+        let yield_point = (my, ty);
+        let ultimate = (mu, 4.0 * ty);
+        let material = match rule {
+            HysteresisModel::Retrograde => HysteresisRule::Retrograde {
+                crack,
+                yield_point,
+                ultimate,
+            },
+            HysteresisModel::MaxPointOriented => HysteresisRule::MaxPointOriented {
+                crack,
+                yield_point,
+                ultimate,
+            },
+            HysteresisModel::OriginOriented => HysteresisRule::OriginOriented {
+                yield_point,
+                ultimate,
+            },
+            _ => HysteresisRule::Takeda {
+                crack,
+                yield_point,
+                ultimate,
+                alpha: 0.4,
+            },
+        };
+        let mut points = vec![[0.0, 0.0]];
+        if rule != HysteresisModel::OriginOriented {
+            points.push([tc, mc]);
         }
-        HysteresisModel::OriginOriented => {
-            let spring = mk(HysteresisRule::OriginOriented {
-                yield_point: (my, ty),
-                ultimate: (mu, tu),
-            });
-            (spring, vec![[0.0, 0.0], [ty, my], [tu, mu]])
+        points.extend([[ty, my], [ultimate.1, ultimate.0]]);
+        (material, points)
+    }
+}
+
+fn hysteresis_spring(
+    rule: HysteresisModel,
+    positive: Envelope,
+    negative: Option<Envelope>,
+) -> (Box<dyn UniaxialMaterial>, FlexuralSpringBackbone) {
+    let (positive, points) = positive.material(rule);
+    let spring = HysteresisMaterial::new(positive);
+    let (spring, negative_points) = if let Some(negative) = negative {
+        let (negative, points) = negative.material(rule);
+        (spring.with_negative_rule(negative), Some(points))
+    } else {
+        (spring, None)
+    };
+    (
+        Box::new(spring),
+        FlexuralSpringBackbone {
+            k_rot: points[1][1] / points[1][0],
+            post_yield_stiffness: 0.0,
+            points,
+            negative_points,
+            mn: None,
+            kind: FlexuralBackboneKind::Explicit,
+        },
+    )
+}
+
+/// RC梁の実験資料の鉄筋比を外れるときの準備計算用の注意。骨格の成立は別途診断する。
+pub fn rc_beam_reference_notices(data: &ElementData, model: &Model) -> Vec<String> {
+    use sepika_core::model::RcBeamReference;
+    use sepika_section::rc_capacity::{
+        rc_rebar_ratios, RcAlphaSection, RcRebarRatios, RC_BEAM_TEST_PT,
+    };
+    let mut notices = vec![];
+    let Some(reference) = model.member_rc_beam_reference(data.id) else {
+        return notices;
+    };
+    let mut report = |position: &str, ratios: RcRebarRatios, r: f64| {
+        let mut outside = vec![];
+        if !RC_BEAM_TEST_PT.contains(&ratios.pt_yield_ratio) {
+            outside.push(format!("My用 {:.4}%", ratios.pt_yield_ratio * 100.0));
         }
-        HysteresisModel::MaxPointOriented => {
-            let spring = mk(HysteresisRule::MaxPointOriented {
-                crack: (mc, tc),
-                yield_point: (my, ty),
-                ultimate: (mu, tu),
-            });
-            (spring, vec![[0.0, 0.0], [tc, mc], [ty, my], [tu, mu]])
+        if r >= 2.0 && !RC_BEAM_TEST_PT.contains(&ratios.pt_alpha_ratio) {
+            outside.push(format!("αy用 {:.4}%", ratios.pt_alpha_ratio * 100.0));
         }
-        _ => {
-            let spring = mk(HysteresisRule::Takeda {
-                crack: (mc, tc),
-                yield_point: (my, ty),
-                ultimate: (mu, tu),
-                alpha,
-            });
-            (spring, vec![[0.0, 0.0], [tc, mc], [ty, my], [tu, mu]])
+        if !outside.is_empty() {
+            notices.push(format!("部材 ID {} の{}の引張鉄筋比（{}）が解説の実験資料範囲0.4～2.8%を外れます。実値で計算するため、耐力の過大評価や変形の過小評価に注意してください。",data.id.0,position,outside.join("、")));
         }
     };
-    let backbone = FlexuralSpringBackbone {
-        k_rot: points[1][1] / points[1][0],
-        post_yield_stiffness: 0.0,
-        points,
-        mn: None,
-        kind: FlexuralBackboneKind::Explicit,
+    let Ok(length_mm) = checked_length_mm(data, model) else {
+        return notices;
     };
-    (spring, backbone)
+    let directional = matches!(reference, RcBeamReference::DirectionalHalfSpan { .. });
+    if reference == RcBeamReference::AntisymmetricHalfMember {
+        return notices;
+    }
+    for end in 0..if directional { 2 } else { 1 } {
+        let member = if directional {
+            model.member_at_position(data, MemberPosition::end(end))
+        } else {
+            rc_reference_member(data, model)
+        };
+        let Some(sepika_core::section_shape::SectionShape::RcBeamRect { b, d, rebar }) = model
+            .element_section(&member)
+            .and_then(|s| s.shape.as_ref())
+        else {
+            continue;
+        };
+        let flange = if directional && model.slab_attachment(data.id).is_some() {
+            let Ok(geometry) = crate::frame::beam::end_geometry(model, data, *b, *d, end) else {
+                continue;
+            };
+            let Some(area) = directional_areas(data, model).and_then(|a| a[end]) else {
+                continue;
+            };
+            Some((geometry.width_mm, f64::from(area)))
+        } else {
+            None
+        };
+        for top in [false, true] {
+            if top && !directional {
+                continue;
+            }
+            let label = match (directional, end, top) {
+                (false, _, _) => "両端上下共通",
+                (_, 0, true) => "i端上端引張",
+                (_, 0, false) => "i端下端引張",
+                (_, _, true) => "j端上端引張",
+                (_, _, false) => "j端下端引張",
+            };
+            let steel = rebar.bending_steel(*d, top).tension;
+            let section = flange.map_or(RcAlphaSection::Rectangular, |(width, area)| {
+                directional::alpha_section(true, width, top, area)
+            });
+            if let Ok(ratios) =
+                rc_rebar_ratios(*b, *d, steel.effective_depth_mm, steel.area_mm2, section)
+            {
+                report(label, ratios, length_mm / (2.0 * d));
+            }
+        }
+    }
+    notices
 }

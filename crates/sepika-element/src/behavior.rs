@@ -4,6 +4,15 @@ pub use sepika_core::panel_zone::PanelColumnSection;
 use smallvec::SmallVec;
 use std::any::Any;
 
+/// 増分解析の矩形RC柱の材端ごとの到達状態。降伏時の合成回転角はrad。
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct RcColumnEnd {
+    pub cracked: bool,
+    pub yielded: bool,
+    pub yield_rotation_rad: f64,
+    pub ductility: f64,
+}
+
 /// チェックポイントからの要素状態復元に関するエラー。
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointError {
@@ -656,6 +665,9 @@ pub trait ElementBehavior: Send + Sync {
     fn steel_fiber_ends(&self) -> Option<[SteelFiberEnd; 2]> {
         None
     }
+    fn rc_column_ends(&self) -> Option<[RcColumnEnd; 2]> {
+        None
+    }
     /// 鋼連成ばねの i/j 端試行状態。増分は直前の確定状態を基準とする。
     fn steel_end_plasticity(&self) -> Option<[SteelEndPlasticState; 2]> {
         None
@@ -923,6 +935,11 @@ macro_rules! forward_element_behavior {
                 }
             );
             $crate::forward_element_behavior!(@opt $m_end_spring_rotations
+                fn rc_column_ends(&self)->Option<[$crate::behavior::RcColumnEnd;2]>{
+                    #[allow(unused_imports)]
+                    use $crate::behavior::ElementBehavior as _;
+                    self.$inner.rc_column_ends()
+                }
                 fn end_spring_rotations(&self) -> Option<[f64; 2]> {
                     #[allow(unused_imports)]
                     use $crate::behavior::ElementBehavior as _;

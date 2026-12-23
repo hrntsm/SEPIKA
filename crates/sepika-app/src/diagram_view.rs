@@ -608,7 +608,9 @@ pub enum MnDisplay {
 pub fn mn_display(view: &HingeView) -> MnDisplay {
     match view.model {
         AnalysisHingeModel::ConcentratedSpring if view.mn_linear.is_some() => MnDisplay::Linear,
-        AnalysisHingeModel::SteelCoupledSpring | AnalysisHingeModel::Fiber
+        AnalysisHingeModel::RcColumnSpring
+        | AnalysisHingeModel::SteelCoupledSpring
+        | AnalysisHingeModel::Fiber
             if view.mn_surface.is_some() =>
         {
             MnDisplay::Surface

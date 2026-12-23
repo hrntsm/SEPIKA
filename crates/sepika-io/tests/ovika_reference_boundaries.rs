@@ -403,7 +403,9 @@ fn ovika_preserves_hysteresis_selection_and_rc_beam_reference_for_both_analyses(
         plastic_zone: None,
         spring: None,
     });
-    let reference = Some(RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce);
+    let reference = Some(RcBeamReference::DirectionalHalfSpan {
+        slab_tension_area_mm2: [None, Some(0)],
+    });
     model.member_hysteresis_attrs = vec![
         MemberHysteresisAttr {
             elem: id,

@@ -112,6 +112,59 @@ fn close(actual: f64, expected: f64, tolerance: f64) {
 }
 
 #[test]
+fn 長期曲げを省略した鋼管ばねは両軸の固定端曲げを保持して増分だけで降伏する() {
+    let model = pipe_model();
+    let ctx = Ctx { model: &model };
+    let loads = [[0., 1., 0.], [0., 0., 1.]].map(|dir| {
+        MemberLoad::manual(
+            ElemId(0),
+            dir,
+            MemberLoadKind::Distributed {
+                a: 0.,
+                b: LENGTH_MM,
+                w1: 40.,
+                w2: 40.,
+            },
+        )
+    });
+    let mut face = [0.; 12];
+    // 直交2方向の等分布荷重による固定端曲げは各軸 wL²/12。
+    let m = 160e6 / 3.;
+    face[4] = m;
+    face[5] = -m;
+    face[10] = -m;
+    face[11] = m;
+    let prepared = crate::factory::prepare_nonlinear_elements(
+        &model,
+        AnalysisKind::Incremental,
+        StrengthBasis::Nominal,
+    )
+    .unwrap();
+    for omit in [false, true] {
+        let mut beam = prepared
+            .build_with_frame_reference(&[], &Default::default(), &[omit.then_some(face)])
+            .remove(0);
+        beam.update_state_with_member_loads(&displacement(&[]), &loads, true, &ctx)
+            .unwrap();
+        let yielded = beam
+            .steel_end_plasticity()
+            .unwrap()
+            .map(|end| end.has_plastic_rotation);
+        assert_eq!(yielded, [!omit; 2]);
+        if omit {
+            let forces = face_forces(beam.as_ref());
+            for i in [4, 5, 10, 11] {
+                close(forces[i], face[i], 1e-5);
+            }
+            close(forces[1], -80000., 1e-5);
+            beam.update_state_with_member_loads(&displacement(&[(5, 0.1)]), &loads, true, &ctx)
+                .unwrap();
+            assert!(beam.steel_end_plasticity().unwrap()[0].has_plastic_rotation);
+        }
+    }
+}
+
+#[test]
 fn axial_yield_is_perfectly_plastic_in_both_analysis_kinds() {
     let model = pipe_model();
     let ctx = Ctx { model: &model };

@@ -251,6 +251,26 @@ impl HysteresisMaterial {
         }
     }
 
+    fn reload_response(
+        &self,
+        origin: (f64, f64),
+        target: (f64, f64),
+        theta: f64,
+    ) -> (f64, f64, Branch) {
+        let reached = if target.0 >= origin.0 {
+            theta >= target.0
+        } else {
+            theta <= target.0
+        };
+        if reached {
+            let (m, k) = self.rule_for(theta).skeleton(theta);
+            (m, k, Branch::Skeleton)
+        } else {
+            let (m, k) = reload_line(origin, target, theta);
+            (m, k, Branch::Reloading { origin, target })
+        }
+    }
+
     /// 現在の branch 上で θ を評価する。
     fn eval_on_branch(&self, theta: f64, s: &HystState) -> (f64, f64, Branch) {
         match s.branch {
@@ -266,26 +286,12 @@ impl HysteresisMaterial {
                     let theta_zero = tr - mr / ku;
                     let origin = (theta_zero, 0.0);
                     let target = self.opposite_target(s.dir);
-                    let (m2, k2) = reload_line(origin, target, theta);
-                    (m2, k2, Branch::Reloading { origin, target })
+                    self.reload_response(origin, target, theta)
                 } else {
                     (m, ku, Branch::Unloading { ku })
                 }
             }
-            Branch::Reloading { origin, target } => {
-                let reached = if target.0 >= origin.0 {
-                    theta >= target.0
-                } else {
-                    theta <= target.0
-                };
-                if reached {
-                    let (m, k) = self.rule_for(theta).skeleton(theta);
-                    (m, k, Branch::Skeleton)
-                } else {
-                    let (m, k) = reload_line(origin, target, theta);
-                    (m, k, Branch::Reloading { origin, target })
-                }
-            }
+            Branch::Reloading { origin, target } => self.reload_response(origin, target, theta),
             Branch::InnerLoop {
                 origin,
                 target,
@@ -548,6 +554,28 @@ mod tests {
             repeated.trial(theta);
             repeated.commit();
             assert_eq!(direct.committed, repeated.committed);
+        }
+    }
+
+    #[test]
+    fn reversal_across_zero_and_opposite_yield_rejoins_the_skeleton_in_one_step() {
+        for rule in [
+            zero_increment_rule(),
+            HysteresisRule::OriginOriented {
+                yield_point: (20., 0.02),
+                ultimate: (30., 0.04),
+            },
+        ] {
+            for sign in [-1., 1.] {
+                let mut material = HysteresisMaterial::new(rule.clone());
+                material.trial(sign * 0.03);
+                material.commit();
+                let (force, tangent) = material.trial(-sign * 0.03);
+                assert_relative_eq!(force, -sign * 25., epsilon = 1e-10);
+                assert_relative_eq!(tangent, 500., epsilon = 1e-10);
+                material.commit();
+                assert_eq!(material.probe(-sign * 0.05), (-sign * 30., 0.));
+            }
         }
     }
 

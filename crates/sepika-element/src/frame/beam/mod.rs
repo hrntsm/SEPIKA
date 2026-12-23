@@ -13,6 +13,7 @@ mod slit;
 pub(crate) mod state;
 mod stiffness;
 mod stiffness_factors;
+pub(crate) use stiffness_factors::end_geometry;
 mod torsion;
 mod wall_girder;
 

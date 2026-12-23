@@ -99,6 +99,12 @@ pub(crate) fn update_ductility(
         .zip(trackers)
         .zip(refs)
         .map(|((b, tr), r)| {
+            if let Some(ends) = b.rc_column_ends() {
+                return EndState {
+                    mu: ends.map(|e| e.ductility),
+                    steel: None,
+                };
+            }
             let mut probes = if r.independent_ends {
                 b.end_ductility_probes()
             } else {

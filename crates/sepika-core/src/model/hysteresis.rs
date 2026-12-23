@@ -9,7 +9,22 @@ use super::*;
 /// 増分解析と非線形時刻歴の鋼材端 N–M 連成ばねの表示名。
 pub const STEEL_NM_END_SPRING_LABEL: &str = "完全弾塑性 N–M 連成（降伏後剛性 0%）";
 
+pub const RC_COLUMN_SPRING_LABEL: &str = "RC柱 主筋初降伏（軸力・二軸曲げ連成）";
 impl Model {
+    /// 矩形RC柱の断面解析による材端集中ばね。増分解析のみ。
+    pub fn uses_rc_column_springs(&self, elem: &ElementData, kind: AnalysisKind) -> bool {
+        kind == AnalysisKind::Incremental
+            && elem.kind == ElementKind::Beam
+            && elem.force_regime == ForceRegime::ConcentratedSpring
+            && self.element_section(elem).is_some_and(|s| {
+                s.frame_use == Some(FrameSectionUse::Column)
+                    && matches!(
+                        s.shape,
+                        Some(crate::section_shape::SectionShape::RcColumnRect { .. })
+                    )
+            })
+    }
+
     /// 断面・材料と指定方式が、増分解析と非線形時刻歴の鋼材端 N–M 連成ばねの対象かを返す。
     pub fn uses_steel_nm_end_springs(&self, elem: &ElementData) -> bool {
         use crate::section_shape::SectionShape;
@@ -117,6 +132,10 @@ pub enum RcBeamReference {
     AntisymmetricHalfMember,
     /// 軸力を見込まず、一定せん断・逆対称曲げ・同一の両半部材を基準とする。
     AntisymmetricHalfMemberWithoutAxialForce,
+    /// 各端の半スパン基準。定着した上端協力筋 [mm²] は i, j 順で、未確認と 0 を区別する。
+    DirectionalHalfSpan {
+        slab_tension_area_mm2: [Option<u32>; 2],
+    },
 }
 
 /// 部材の履歴則の指定。

@@ -187,7 +187,9 @@ fn wall_side_column_normal(
     if bindings.is_empty() || data.kind == ElementKind::Wall {
         return Ok(None);
     }
-    if method() == Some(FrameAnalysisMethod::ConcentratedSpring) {
+    if method() == Some(FrameAnalysisMethod::ConcentratedSpring)
+        && !kind.is_some_and(|k| model.uses_rc_column_springs(data, k))
+    {
         return Err(failure("材端集中ばねと壁法線まわりの解放の連成は未定式化です。ファイバー要素への暗黙置換は行いません。"));
     }
     if kind == Some(sepika_core::model::AnalysisKind::TimeHistory) {
@@ -428,8 +430,9 @@ pub fn nonlinear_frame_analysis_decision(
         .map(|decision| decision.map(|decision| decision.method))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct FrameDecision {
+    pub column: Option<Box<crate::frame::rc_column::Column>>,
     pub method: FrameAnalysisMethod,
     pub wall_normal: Option<[f64; 3]>,
 }
@@ -479,7 +482,16 @@ pub(super) fn frame_decision(
         if let Some(issue) = nonlinear_element_input_issue(data, model, kind, basis, Some(method)) {
             return Err(issue);
         }
+        let column = model
+            .uses_rc_column_springs(data, kind)
+            .then(|| {
+                crate::frame::rc_column::Column::new(data, model, basis, wall_normal)
+                    .map(Box::new)
+                    .map_err(|e| format!("部材 ID {} のRC柱材端集中ばね: {e}", data.id.0))
+            })
+            .transpose()?;
         Ok(FrameDecision {
+            column,
             method,
             wall_normal,
         })
@@ -883,8 +895,11 @@ pub(super) fn member_strength_issue(
                     }
                 }
             }
-            if method == FrameAnalysisMethod::ConcentratedSpring && stiffness.slab > 1.0 + 1e-12 {
-                return Some(format!("部材 ID {} はスラブ協力付きRC梁ですが、集中ばねの方向別T形鉄筋比に必要なスラブ引張筋面積と正負別骨格を設定できません。矩形梁への代用は行わず解析を停止します", data.id.0));
+            if method == FrameAnalysisMethod::ConcentratedSpring
+                && stiffness.slab > 1.0 + 1e-12
+                && super::springs::directional_areas(data, model).is_none()
+            {
+                return Some(format!("部材 ID {} はスラブ協力付きRC梁ですが、集中ばねの方向別T形鉄筋比に必要なスラブ引張筋面積と正負別骨格には材端別基準を指定してください。矩形梁への代用は行わず解析を停止します", data.id.0));
             }
         }
 
@@ -1029,6 +1044,7 @@ pub fn rc_beam_reference_load_issues<'a>(
                 .iter()
                 .find(|element| element.id == load.elem)?;
             if model.member_rc_beam_reference(data.id).is_none()
+                || super::springs::directional_areas(data,model).is_some()
                 || !super::hinge_view::resolves_to_concentrated_spring(data, model)
             {
                 return None;

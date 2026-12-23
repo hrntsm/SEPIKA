@@ -41,6 +41,7 @@ pub(crate) struct SteelConcentratedBeam {
     elastic_flex: LocalMat,
     elastic_basic: [[f64; 5]; 5],
     lengths_mm: [f64; 2],
+    pub(crate) gravity_face_force: Option<[f64; 12]>,
     history: History,
 }
 
@@ -99,6 +100,7 @@ impl SteelConcentratedBeam {
             elastic_flex,
             elastic_basic,
             lengths_mm,
+            gravity_face_force: None,
             history: History::default(),
         })
     }
@@ -172,7 +174,7 @@ impl SteelConcentratedBeam {
         demand: &SteelShearDemand,
     ) -> Result<SmallVec<[SteelCut; 4]>, String> {
         let arms = self.elastic.bending_arms_mm();
-        let mut cuts = SmallVec::new();
+        let mut cuts = SmallVec::<[SteelCut; 4]>::new();
         for end in 0..2 {
             let [y, z] = arms.map(|a| a[end]);
             if arms[0] == arms[1] {
@@ -207,6 +209,16 @@ impl SteelConcentratedBeam {
                     }
                 }
                 cuts.push(cut);
+            }
+        }
+        if let Some(gravity) = self.gravity_face_force {
+            let base = BASIC_DOFS.map(|i| gravity[i]);
+            for cut in &mut cuts {
+                // 同じ部材荷重の断面間の曲げは差分で消える。
+                let initial = cut.at(base);
+                for c in [1, 2] {
+                    cut.offset[c] -= initial[c];
+                }
             }
         }
         Ok(cuts)

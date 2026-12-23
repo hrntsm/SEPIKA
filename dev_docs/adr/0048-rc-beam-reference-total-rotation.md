@@ -1,6 +1,6 @@
 # RC梁の基準骨格と追加端回転を分離する
 
-- Status: accepted
+- Status: partially superseded by ADR-0293（材端別基準とT形梁の接続）
 - Issue: #523
 
 弾性梁の強軸せん断変形の扱いは [ADR 0290](0290-common-frame-response.md) で変更した。総角と追加端回転の分離は維持する。
