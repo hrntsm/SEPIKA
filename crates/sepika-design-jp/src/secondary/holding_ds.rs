@@ -274,11 +274,10 @@ impl DsInput<'_> {
             let Some(shape) = sec.shape.as_ref() else {
                 return Ok(None);
             };
-            let member_use = steel_member_use_of(elem, model);
-            let Some(rank) = s_member_rank_by_kihon(shape, member_use, &mat.name) else {
-                return Ok(None);
-            };
-            rank
+            let member_use = steel_member_use_of(elem, model)
+                .ok_or_else(|| format!("部材 {:?}: 鋼柱・鋼梁の用途を判定できません", elem.id))?;
+            s_member_rank_by_kihon(shape, member_use, &mat.name)
+                .map_err(|reason| format!("部材 {:?}・断面 {:?}: {reason}", elem.id, sec.id))?
         } else if let Some(SectionShape::RcWall { thickness, .. }) = sec.shape.as_ref() {
             let brittle = self
                 .wall_break

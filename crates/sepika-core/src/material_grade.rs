@@ -103,7 +103,12 @@ pub fn steel_f_value_prefix(name: &str, thickness: f64) -> Option<f64> {
 
 /// 材種または製品板厚が基準強度 F の適用外の場合に、未算定理由を返す。
 pub fn steel_f_value_issue(name: &str, thickness: f64) -> Option<String> {
-    listed_steel_f(name, Some(thickness), true).err()
+    steel_design_f_by_name(name, thickness).err()
+}
+
+/// 鋼材名と製品板厚 [mm] から基準強度 [N/mm²] を求め、認定範囲外を含む未算定理由を返す。
+pub fn steel_design_f_by_name(name: &str, thickness_mm: f64) -> Result<f64, String> {
+    listed_steel_f(name, Some(thickness_mm), true)
 }
 
 /// 割当鋼材と製品板厚 [mm] から基準強度 F [N/mm²] を求める。材種または板厚が適用外の場合は理由を返す。

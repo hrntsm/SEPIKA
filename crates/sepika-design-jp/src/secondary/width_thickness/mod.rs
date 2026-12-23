@@ -1,11 +1,4 @@
-//! 鉄骨部材の幅厚比による部材ランク判定（昭55建告1792号・技術基準解説書の
-//! 「幅厚比の検討（部材ランク）」表）。2007年版建築物の構造関係技術基準解説書＝
-//! 構造規定の表に対応する。一次資料: `crate::secondary::member_rank`（後方互換の
-//! 簡易判定）に対し、本モジュールは構造規定の表そのものを実装した正式版。
-//!
-//! # モジュール構成
-//! - `ratio` — 鋼断面の代表最大幅厚比の算定（[`max_width_thickness`]）。
-//! - `member_rank` — 構造規定の幅厚比表による S 部材ランク判定（[`s_member_rank_by_kihon`]）。
+//! 炭素鋼の柱・梁の幅厚比種別と、準備計算用の代表幅厚比。
 
 mod member_rank;
 mod ratio;
@@ -13,20 +6,15 @@ mod ratio;
 pub use member_rank::{s_member_rank_by_kihon, SteelMemberUse};
 pub use ratio::max_width_thickness;
 
-/// 幅厚比ランク表の行（柱／梁）を部材から選ぶ。柱以外（梁・ブレース）は梁の行を用いる。
+/// 鋼柱・鋼梁に用いる幅厚比表の行を返す。筋かい等は対象外。
 pub fn steel_member_use_of(
     elem: &sepika_core::model::ElementData,
     model: &sepika_core::model::Model,
-) -> SteelMemberUse {
-    if matches!(
-        elem.kind,
-        sepika_core::model::ElementKind::Wall | sepika_core::model::ElementKind::PanelZone
-    ) {
-        return SteelMemberUse::Beam;
-    }
-    match crate::MemberKind::of_element(elem, model) {
-        crate::MemberKind::Column => SteelMemberUse::Column,
-        _ => SteelMemberUse::Beam,
+) -> Option<SteelMemberUse> {
+    match crate::MemberKind::try_of_element(elem, model).ok()? {
+        crate::MemberKind::Column => Some(SteelMemberUse::Column),
+        crate::MemberKind::Girder => Some(SteelMemberUse::Beam),
+        crate::MemberKind::Brace => None,
     }
 }
 
@@ -92,12 +80,7 @@ mod tests {
             corner_r: Some(0.0),
         };
         let wt = max_width_thickness(&shape).unwrap();
-        assert!(
-            (wt - 182.0 / 9.0).abs() < 1e-9,
-            "expected {}, got {}",
-            182.0 / 9.0,
-            wt
-        );
+        assert!((wt - 22.22222222222222).abs() < 1e-9);
     }
 
     #[test]
@@ -136,12 +119,12 @@ mod tests {
     }
 
     #[test]
-    fn test_max_width_thickness_steel_pipe_is_none() {
+    fn 円形鋼管の代表値は外径による径厚比() {
         let shape = SectionShape::SteelPipe {
-            outer_dia: 216.3,
-            thick: 8.2,
+            outer_dia: 318.5,
+            thick: 9.0,
         };
-        assert!(max_width_thickness(&shape).is_none());
+        assert!((max_width_thickness(&shape).unwrap() - 35.388888889).abs() < 1e-8);
     }
 
     #[test]
@@ -205,8 +188,7 @@ mod tests {
             (312.0, MemberRank::FD),
         ] {
             let shape = steel_h_flange_only(width);
-            let rank =
-                s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "SN400B").expect("Some");
+            let rank = s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "SN400B").unwrap();
             assert_eq!(rank, expected, "width={width}");
         }
     }
@@ -221,16 +203,19 @@ mod tests {
             web_thick: 8.0,
             flange_thick: 13.0,
         };
-        let rank = s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "SN400B").expect("Some");
+        let rank = s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "SN400B").unwrap();
         assert_eq!(rank, MemberRank::FC);
     }
 
     #[test]
     fn test_s_member_rank_by_kihon_bcr295_box_boundaries() {
         for (height, expected) in [
-            (300.0, MemberRank::FA),
-            (430.0, MemberRank::FC),
-            (431.0, MemberRank::FD),
+            (294.53, MemberRank::FA),
+            (294.54, MemberRank::FB),
+            (330.23, MemberRank::FB),
+            (330.24, MemberRank::FC),
+            (428.41, MemberRank::FC),
+            (428.42, MemberRank::FD),
         ] {
             let shape = SectionShape::SteelBox {
                 height,
@@ -239,8 +224,7 @@ mod tests {
                 horizontal_thick: 10.0,
                 corner_r: Some(0.0),
             };
-            let rank =
-                s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "BCR295").expect("Some");
+            let rank = s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "BCR295").unwrap();
             assert_eq!(rank, expected, "height={height}");
         }
     }
@@ -250,64 +234,213 @@ mod tests {
     fn test_s_member_rank_by_kihon_box_uses_full_height_not_clear() {
         let shape = SectionShape::SteelBox {
             height: 400.0,
-            width: 1000.0,
+            width: 300.0,
             thick: 12.0,
             horizontal_thick: 12.0,
             corner_r: Some(0.0),
         };
-        let rank = s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "STKR400").expect("Some");
+        let rank = s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "STKR400").unwrap();
         assert_eq!(rank, MemberRank::FB);
     }
 
     #[test]
     fn test_s_member_rank_by_kihon_pipe_490_boundaries() {
-        for (outer_dia, expected) in [(360.0, MemberRank::FA), (730.0, MemberRank::FC)] {
+        for (outer_dia, expected) in [
+            (361.53, MemberRank::FA),
+            (361.54, MemberRank::FB),
+            (506.15, MemberRank::FB),
+            (506.16, MemberRank::FC),
+            (723.07, MemberRank::FC),
+            (723.08, MemberRank::FD),
+        ] {
             let shape = SectionShape::SteelPipe {
                 outer_dia,
                 thick: 10.0,
             };
-            let rank =
-                s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "SM490A").expect("Some");
+            let rank = s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "STK490").unwrap();
             assert_eq!(rank, expected, "D={outer_dia}");
         }
     }
 
     #[test]
-    fn test_s_member_rank_by_kihon_beam_pipe_and_box_use_column_row() {
+    fn 炭素鋼の鋼管梁に柱の行を流用しない() {
         let pipe = SectionShape::SteelPipe {
             outer_dia: 360.0,
             thick: 10.0,
         };
-        let column_pipe_rank =
-            s_member_rank_by_kihon(&pipe, SteelMemberUse::Column, "SM490A").unwrap();
-        let beam_pipe_rank = s_member_rank_by_kihon(&pipe, SteelMemberUse::Beam, "SM490A").unwrap();
-        assert_eq!(column_pipe_rank, beam_pipe_rank);
-
-        let box_shape = SectionShape::SteelBox {
-            height: 400.0,
+        let tube = SectionShape::SteelBox {
+            height: 300.0,
             width: 400.0,
             thick: 12.0,
             horizontal_thick: 12.0,
             corner_r: Some(0.0),
         };
-        let column_box_rank =
-            s_member_rank_by_kihon(&box_shape, SteelMemberUse::Column, "STKR400").unwrap();
-        let beam_box_rank =
-            s_member_rank_by_kihon(&box_shape, SteelMemberUse::Beam, "STKR400").unwrap();
-        assert_eq!(column_box_rank, beam_box_rank);
+        for (shape, grade, column) in [
+            (pipe, "STK490", MemberRank::FA),
+            (tube, "STKR400", MemberRank::FB),
+        ] {
+            assert_eq!(
+                s_member_rank_by_kihon(&shape, SteelMemberUse::Column, grade),
+                Ok(column)
+            );
+            assert!(s_member_rank_by_kihon(&shape, SteelMemberUse::Beam, grade)
+                .unwrap_err()
+                .contains("鋼管梁"));
+        }
+    }
+
+    #[test]
+    fn 角形鋼管柱の鋼種別の丸め値を使わない() {
+        for (width, expected) in [
+            (280.0, MemberRank::FA),
+            (320.0, MemberRank::FC),
+            (410.0, MemberRank::FD),
+        ] {
+            let shape = SectionShape::SteelBox {
+                height: 250.0,
+                width,
+                thick: 10.0,
+                horizontal_thick: 10.0,
+                corner_r: Some(0.0),
+            };
+            assert_eq!(
+                s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "STKR490"),
+                Ok(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn h形梁の鋼種と板厚から一般表の境界を求める() {
+        use MemberRank::{FA, FB, FC, FD};
+        for (grade, width, tf, expected) in [
+            ("SM490A", 153.0, 10.0, FA),
+            ("SM490A", 187.074, 10.0, FB),
+            ("SM490A", 187.075, 10.0, FC),
+            ("SM490A", 188.0, 10.0, FC),
+            ("SM490B", 188.0, 10.0, FC),
+            ("SN490B", 188.0, 10.0, FC),
+            ("SN490B", 376.0, 20.0, FC),
+            ("SN490C", 376.0, 20.0, FC),
+            ("SM490A", 264.0, 10.0, FD),
+            ("SS490", 188.0, 10.0, FB),
+            ("SN400B", 920.0, 50.0, FA),
+            ("SM490A", 760.0, 40.0, FC),
+            ("SM490A", 779.0, 41.0, FB),
+            ("SM520B", 720.0, 40.0, FC),
+            ("SM520B", 738.0, 41.0, FB),
+            ("SM520C", 1395.0, 75.0, FC),
+            ("SM520C", 1413.6, 76.0, FB),
+        ] {
+            let shape = SectionShape::SteelH {
+                height: 300.0,
+                width,
+                web_thick: 10.0,
+                flange_thick: tf,
+                root_r: Some(0.0),
+            };
+            assert_eq!(
+                s_member_rank_by_kihon(&shape, SteelMemberUse::Beam, grade),
+                Ok(expected),
+                "{grade} B={width} tf={tf}"
+            );
+        }
+    }
+
+    #[test]
+    fn フランジとウェブが板厚区分をまたぐときもウェブ自身の基準強度で判定する() {
+        use MemberRank::{FA, FB, FC, FD};
+        use SteelMemberUse::{Beam, Column};
+        for (usage, height, expected) in [
+            (Column, 465.6, FA),
+            (Column, 465.7, FB),
+            (Column, 482.7, FC),
+            (Column, 508.2, FD),
+            (Beam, 610.3, FB),
+            (Beam, 652.8, FC),
+            (Beam, 703.8, FD),
+        ] {
+            let shape = SectionShape::SteelH {
+                height,
+                width: 300.0,
+                web_thick: 10.0,
+                flange_thick: 50.0,
+                root_r: Some(0.0),
+            };
+            assert_eq!(
+                s_member_rank_by_kihon(&shape, usage, "SN490B"),
+                Ok(expected),
+                "{usage:?} H={height}"
+            );
+        }
+    }
+
+    #[test]
+    fn 適用外の強度や片方だけ適用外の製品板厚は判定しない() {
+        let shape = SectionShape::SteelH {
+            height: 300.0,
+            width: 300.0,
+            web_thick: 20.0,
+            flange_thick: 40.0,
+            root_r: Some(0.0),
+        };
+        for grade in ["LY100", "TMCP385", "SA440"] {
+            assert!(
+                s_member_rank_by_kihon(&shape, SteelMemberUse::Column, grade)
+                    .unwrap_err()
+                    .contains("205～375")
+            );
+        }
+        assert_eq!(
+            s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "LY225"),
+            Ok(MemberRank::FA)
+        );
+        assert!(s_member_rank_by_kihon(
+            &steel_h_flange_only(200.0),
+            SteelMemberUse::Column,
+            "TMCP355"
+        )
+        .unwrap_err()
+        .contains("10 mm"));
+    }
+
+    #[test]
+    fn 幅厚比による柱種別の変更が部材群と必要保有水平耐力に反映される() {
+        use crate::secondary::{
+            ds_group::{ds_steel, member_group, rank_index_for_group, GroupType},
+            holding_capacity::required_capacity_n,
+        };
+        for (width_mm, expected_group, expected_ds, expected_qun_n) in [
+            (294.0, GroupType::A, 0.25, 250_000.0),
+            (300.0, GroupType::B, 0.30, 300_000.0),
+            (335.0, GroupType::C, 0.35, 350_000.0),
+        ] {
+            let column = SectionShape::SteelBox {
+                height: width_mm,
+                width: width_mm,
+                thick: 10.0,
+                horizontal_thick: 10.0,
+                corner_r: Some(0.0),
+            };
+            let rank = s_member_rank_by_kihon(&column, SteelMemberUse::Column, "BCR295").unwrap();
+            let group =
+                member_group(&[(rank_index_for_group(rank), 600_000.0), (0, 400_000.0)]).unwrap();
+            assert_eq!(group, expected_group);
+            let ds = ds_steel(GroupType::A, 0.0, group);
+            assert_eq!(ds, expected_ds);
+            assert_eq!(
+                required_capacity_n(ds, 1.0, 1_000_000.0),
+                Ok(expected_qun_n)
+            );
+        }
     }
 
     #[test]
     fn width_thickness_rank_requires_a_supported_steel_grade() {
         let shape = steel_h_flange_only(190.0);
-        assert_eq!(
-            s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "UNKNOWN999"),
-            None
-        );
-        let rank_400 =
-            s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "SN400B").expect("Some");
-        let rank_490 =
-            s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "SM490A").expect("Some");
+        assert!(s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "UNKNOWN999").is_err());
+        let rank_400 = s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "SN400B").unwrap();
+        let rank_490 = s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "SM490A").unwrap();
         assert_eq!(rank_400, MemberRank::FA);
         assert_eq!(rank_490, MemberRank::FB);
     }
@@ -321,32 +454,32 @@ mod tests {
             web_thick: 60.0,
             flange_thick: 10.0,
         };
-        // F=325（490級）: 7.9 <= 8.0 → FA。
+        // F=325（490級）: 7.9 <= 8.078 → FA。
         assert_eq!(
-            s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "SM490A").expect("Some"),
+            s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "SM490A").unwrap(),
             MemberRank::FA
         );
-        // F=355（SM520, t<=40）: 7.9 > 7.65 → FB（高強度で限界が厳しくなる）。
+        // F=355（SM520, t<=40）: 7.9 > 7.729 → FB（高強度で限界が厳しくなる）。
         assert_eq!(
-            s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "SM520").expect("Some"),
+            s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "SM520").unwrap(),
             MemberRank::FB
         );
     }
 
     #[test]
-    fn test_s_member_rank_by_kihon_unsupported_shape_is_none() {
+    fn test_s_member_rank_by_kihon_unsupported_shape_is_error() {
         let rc = SectionShape::RcColumnRect {
             b: 500.0,
             d: 500.0,
             rebar: dummy_rect_rebar(),
         };
-        assert!(s_member_rank_by_kihon(&rc, SteelMemberUse::Column, "SN400B").is_none());
+        assert!(s_member_rank_by_kihon(&rc, SteelMemberUse::Column, "SN400B").is_err());
 
         let angle = SectionShape::SteelAngle {
             leg_a: 150.0,
             leg_b: 100.0,
             thick: 12.0,
         };
-        assert!(s_member_rank_by_kihon(&angle, SteelMemberUse::Column, "SN400B").is_none());
+        assert!(s_member_rank_by_kihon(&angle, SteelMemberUse::Column, "SN400B").is_err());
     }
 }

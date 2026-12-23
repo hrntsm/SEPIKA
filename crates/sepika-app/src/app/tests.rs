@@ -2031,6 +2031,72 @@ fn test_holding_capacity_rank_auto_from_width_thickness() {
 }
 
 #[test]
+fn 鋼柱ウェブと鋼梁フランジの境界を準備計算から必要保有水平耐力まで照合する() {
+    use sepika_core::section_shape::SectionShape;
+    use sepika_design_jp::secondary::holding_capacity::MemberRank::FC;
+
+    let mut model = with_explicit_pushover_gravity(crate::sample::portal_frame());
+    model.materials[0].name = "SM490A".into();
+    model.materials[0].fy = Some(325.0);
+    // 柱ウェブ38.6と梁フランジ9.4は、どちらもFB上限を超える。
+    for (sec, (height, width, web_thick, flange_thick)) in model
+        .sections
+        .iter_mut()
+        .zip([(418.0, 200.0, 10.0, 16.0), (600.0, 376.0, 20.0, 20.0)])
+    {
+        let mut section = SectionShape::SteelH {
+            height,
+            width,
+            web_thick,
+            flange_thick,
+            root_r: Some(13.0),
+        }
+        .to_section(
+            sec.id,
+            format!("H-{height}×{width}×{web_thick}×{flange_thick}"),
+        );
+        section.material = sec.material;
+        section.frame_use = sec.frame_use;
+        *sec = section;
+    }
+    let mut app = App::default();
+    app.load_model(model);
+    app.generate_stories_action();
+    app.run_preparation();
+    let rows = &app
+        .core
+        .scoped
+        .preparation
+        .as_ref()
+        .unwrap()
+        .width_thickness;
+    assert_eq!(rows.len(), 2);
+    assert!(rows
+        .iter()
+        .all(|r| r.rank == Some(FC) && r.reason.is_none()));
+    app.run_seismic(SeismicDir::X);
+    app.run_seismic(SeismicDir::Y);
+    app.core.analysis_cfg.push_steps = 10;
+    app.run_pushover();
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    select_holding_points(&mut app);
+    app.core.design_rank_auto = true;
+    let (result, story_ranks) = app.compute_unconfirmed_holding_capacity().unwrap();
+    assert_eq!(story_ranks, [FC]);
+    assert_eq!(result.member_ranks.len(), 3);
+    assert!(result.member_ranks.iter().all(|(_, rank)| *rank == FC));
+    let story = &result.stories[0];
+    assert_eq!(story.ds, 0.35);
+    assert_eq!(story.fes, 1.0);
+    assert!((story.qud - 75_286.16).abs() < 0.01);
+    assert!((story.qun - 26_350.16).abs() < 0.01);
+}
+
+#[test]
 fn steel_end_section_ranks_count_each_member_once() {
     use sepika_core::section_shape::SectionShape;
     use sepika_design_jp::secondary::holding_capacity::MemberRank::{FA, FB, FC};
@@ -6289,7 +6355,7 @@ fn test_preparation_lists_width_thickness() {
     let shape = app.core.model.sections[1].shape.as_ref().unwrap();
     assert_eq!(
         beam.rank,
-        s_member_rank_by_kihon(shape, SteelMemberUse::Beam, "SN400B")
+        s_member_rank_by_kihon(shape, SteelMemberUse::Beam, "SN400B").ok()
     );
 }
 
@@ -8586,6 +8652,15 @@ fn steel601_holding_brace_rank_uses_listed_f_and_rejects_unlisted_grade_or_missi
     let mut app = App::default();
     app.load_model(model);
     app.generate_stories_action();
+    app.run_preparation();
+    let rows = &app
+        .core
+        .scoped
+        .preparation
+        .as_ref()
+        .unwrap()
+        .width_thickness;
+    assert!(rows.iter().all(|row| row.section != sid));
     app.run_seismic(SeismicDir::X);
     app.run_seismic(SeismicDir::Y);
     app.core.analysis_cfg.push_steps = 10;

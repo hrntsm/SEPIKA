@@ -373,7 +373,7 @@ fn steel_products_use_their_certified_section_types() {
                 sepika_design_jp::secondary::width_thickness::SteelMemberUse::Column,
                 name,
             ),
-            Some(sepika_design_jp::secondary::holding_capacity::MemberRank::FA)
+            Ok(sepika_design_jp::secondary::holding_capacity::MemberRank::FB)
         );
     }
 }

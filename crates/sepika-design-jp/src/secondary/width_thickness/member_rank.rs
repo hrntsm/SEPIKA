@@ -1,297 +1,48 @@
-//! 構造規定の幅厚比表による S 部材ランク判定（昭55建告1792号・技術基準解説書の
-//! 「幅厚比の検討（部材ランク）」表。2007年版建築物の構造関係技術基準解説書＝
-//! 構造規定の表に対応）。
-
 use crate::secondary::holding_capacity::MemberRank;
 use crate::secondary::member_rank::worst_rank;
+use sepika_core::material_grade::{steel_design_f_by_name, steel_product_shape_issue};
 use sepika_core::section_shape::SectionShape;
 
-/// 部材の用途（幅厚比ランク表の行の選択）。
+/// 幅厚比表の用途区分。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SteelMemberUse {
-    /// 柱
     Column,
-    /// 梁
     Beam,
 }
 
-/// FA/FB/FC の幅厚比限界値（超えると FD）。
-#[derive(Clone, Copy, Debug)]
-struct WtLimits {
-    fa: f64,
-    fb: f64,
-    fc: f64,
-}
-
-impl WtLimits {
-    /// 全限界値に係数を乗じる（基準強度 F による幅厚比限界の低減に用いる）。
-    fn scaled(self, k: f64) -> WtLimits {
-        WtLimits {
-            fa: self.fa * k,
-            fb: self.fb * k,
-            fc: self.fc * k,
-        }
+fn strength_ratio(f_mpa: f64) -> Result<f64, String> {
+    if !(205.0..=375.0).contains(&f_mpa) {
+        return Err(format!(
+            "基準強度 F = {f_mpa} N/mm² は炭素鋼の部材種別表の範囲（205～375 N/mm²）外です"
+        ));
     }
+    Ok(235.0 / f_mpa)
 }
 
-/// 基準強度 F が 325N/mm²（490N級・F=325）を超える鋼材に対する幅厚比限界の低減係数。
-///
-/// 技術基準解説書 表 備考2 により、幅厚比限界は 400N級（F=235）の値に、H形・角形断面は
-/// \\( \sqrt{235/F} \\) を、円形断面は \\( 235/F \\) を乗じた値とする。本実装は 400N級・490N級
-/// （F=325）の限界値を離散表として持つため、F=325 を基準（係数 1.0）に F>325 側の連続低減を
-/// `√(325/F)`（H形・角形）・`325/F`（円形）で与える（F=235・F=325 の表値は不変）。
-/// これがないと SM520（F=355）・TMCP355/385・SA440（F=440）等の高強度鋼が F=325 の限界値を
-/// そのまま使い、限界幅厚比を過大に見積もってランクを甘く（非保守側に）判定してしまう。
-/// F≦325 では 1.0（低減なし。F=235〜325 の離散表値をそのまま用いる）。
-fn high_strength_scale(f: f64, circular: bool) -> f64 {
-    if f > 325.0 {
-        if circular {
-            325.0 / f
-        } else {
-            (325.0 / f).sqrt()
-        }
-    } else {
-        1.0
-    }
-}
-
-/// 部材の基準強度 F [N/mm²]（板厚区分対応）を鋼種名から引く。解決できなければ 235。
-fn f_value_of(grade_name: &str, thickness: f64) -> f64 {
-    crate::steel::steel_f_value_prefix(grade_name, thickness).unwrap_or(235.0)
-}
-
-/// 幅厚比 `wt` を [`WtLimits`] と比較してランクを返す。
-/// `wt <= fa` → FA、`<= fb` → FB、`<= fc` → FC、それ以外 → FD。
-fn rank_from_limits(wt: f64, limits: &WtLimits) -> MemberRank {
-    if wt <= limits.fa {
+fn rank(ratio: f64, factors: [f64; 3], scale: f64) -> MemberRank {
+    let [fa, fb, fc] = factors.map(|factor| factor * scale);
+    if ratio <= fa {
         MemberRank::FA
-    } else if wt <= limits.fb {
+    } else if ratio <= fb {
         MemberRank::FB
-    } else if wt <= limits.fc {
+    } else if ratio <= fc {
         MemberRank::FC
     } else {
         MemberRank::FD
     }
 }
 
-/// H形フランジの幅厚比限界（部材用途・鋼種級ごと）。
-fn h_flange_limits(member_use: SteelMemberUse, is_490: bool) -> WtLimits {
-    match (member_use, is_490) {
-        (SteelMemberUse::Column, false) => WtLimits {
-            fa: 9.5,
-            fb: 12.0,
-            fc: 15.5,
-        },
-        (SteelMemberUse::Column, true) => WtLimits {
-            fa: 8.0,
-            fb: 10.0,
-            fc: 13.2,
-        },
-        (SteelMemberUse::Beam, false) => WtLimits {
-            fa: 9.0,
-            fb: 11.0,
-            fc: 15.5,
-        },
-        (SteelMemberUse::Beam, true) => WtLimits {
-            fa: 7.5,
-            fb: 9.5,
-            fc: 13.2,
-        },
-    }
-}
-
-/// H形ウェブの幅厚比限界（部材用途・鋼種級ごと）。
-fn h_web_limits(member_use: SteelMemberUse, is_490: bool) -> WtLimits {
-    match (member_use, is_490) {
-        (SteelMemberUse::Column, false) => WtLimits {
-            fa: 43.0,
-            fb: 45.0,
-            fc: 48.0,
-        },
-        (SteelMemberUse::Column, true) => WtLimits {
-            fa: 37.0,
-            fb: 39.0,
-            fc: 41.0,
-        },
-        (SteelMemberUse::Beam, false) => WtLimits {
-            fa: 60.0,
-            fb: 65.0,
-            fc: 71.0,
-        },
-        (SteelMemberUse::Beam, true) => WtLimits {
-            fa: 51.0,
-            fb: 55.0,
-            fc: 61.0,
-        },
-    }
-}
-
-/// 円形鋼管（径厚比 D/t）の幅厚比限界。
-///
-/// 構造規定表には柱の行のみが定義されている。梁の円形鋼管は同表に
-/// 独立の行がないため、柱の行を準用する（呼び出し側では `member_use` を
-/// 見ずに本関数を呼ぶ）。
-fn pipe_limits(is_490: bool) -> WtLimits {
-    if is_490 {
-        WtLimits {
-            fa: 36.0,
-            fb: 50.0,
-            fc: 73.0,
-        }
-    } else {
-        WtLimits {
-            fa: 50.0,
-            fb: 70.0,
-            fc: 100.0,
-        }
-    }
-}
-
-/// 角形鋼管の鋼種区分（材料名の前方一致で判定する専用行）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BoxGrade {
-    Stkr400,
-    Stkr490,
-    Bcr295,
-    Bcp235,
-    Bcp325,
-}
-
-fn box_grade_from_name(name: &str) -> Option<BoxGrade> {
-    match sepika_core::material_grade::steel_grade_base(name)? {
-        "STKR400" => Some(BoxGrade::Stkr400),
-        "STKR490" => Some(BoxGrade::Stkr490),
-        "BCR295" => Some(BoxGrade::Bcr295),
-        "BCP235" => Some(BoxGrade::Bcp235),
-        "BCP325" => Some(BoxGrade::Bcp325),
-        _ => None,
-    }
-}
-
-/// 角形鋼管（角形鋼管・BOX）の幅厚比限界（d=H、部位は柱の行のみ。梁の角形鋼管も
-/// 構造規定表に独立の行がないため柱の行を準用する）。
-fn box_limits(g: BoxGrade) -> WtLimits {
-    match g {
-        BoxGrade::Stkr400 => WtLimits {
-            fa: 33.0,
-            fb: 37.0,
-            fc: 48.0,
-        },
-        BoxGrade::Stkr490 => WtLimits {
-            fa: 27.0,
-            fb: 32.0,
-            fc: 41.0,
-        },
-        BoxGrade::Bcr295 => WtLimits {
-            fa: 30.0,
-            fb: 34.0,
-            fc: 43.0,
-        },
-        BoxGrade::Bcp235 => WtLimits {
-            fa: 33.0,
-            fb: 37.0,
-            fc: 48.0,
-        },
-        BoxGrade::Bcp325 => WtLimits {
-            fa: 27.0,
-            fb: 32.0,
-            fc: 41.0,
-        },
-    }
-}
-
-/// 角形鋼管の限界値を鋼種名から解決する。`grade_name` が
-/// STKR400/STKR490/BCR295/BCP235/BCP325 のいずれの分類にも該当しない場合は、
-/// F 値ベースの鋼種級判定（[`is_490_class`]）により STKR400/STKR490 の限界値へ
-/// フォールバックする。
-fn box_limits_for(grade_name: &str, thickness: f64) -> WtLimits {
-    match box_grade_from_name(grade_name) {
-        Some(g) => box_limits(g),
-        None => {
-            if is_490_class(grade_name, thickness) {
-                box_limits(BoxGrade::Stkr490)
-            } else {
-                box_limits(BoxGrade::Stkr400)
-            }
-        }
-    }
-}
-
-/// 鋼種級（400N/mm²級 or 490N/mm²級）を判定する。
-///
-/// 鋼種級は引張強さによる区分であり、まず鋼種名の数値部で判定する
-/// （…490/520 系 → 490 級、…400 系 → 400 級。SS490 は F=275 だが
-/// 引張強さ 490N/mm² 級であり、F 値のみの判定では 400 級に誤分類され
-/// 限界幅厚比が緩くなる非保守側の誤りとなる）。名称で判定できない場合は
-/// [`crate::steel::steel_f_value_prefix`] を板厚で呼び F≧295 なら 490 級と
-/// するフォールバックを用い、それも解決できなければ限界幅厚比がより厳しい
-/// （小さい）490 級を安全側として採用する。
-fn is_490_class(grade_name: &str, thickness: f64) -> bool {
-    let name = grade_name.trim().to_ascii_uppercase();
-    for (needle, is_490) in [("490", true), ("520", true), ("550", true), ("400", false)] {
-        if name.contains(needle) {
-            return is_490;
-        }
-    }
-    match crate::steel::steel_f_value_prefix(grade_name, thickness) {
-        Some(f) => f >= 295.0,
-        None => true,
-    }
-}
-
-/// 構造規定の幅厚比表による S 部材ランク判定（昭55建告1792号・技術基準解説書の
-/// 「幅厚比の検討（部材ランク）」表）。
-///
-/// # 対象形状
-/// - `SteelH`: フランジ `b/t2`（`b`=B/2、フランジ半幅／フランジ厚）と
-///   ウェブ `d/t1`（`d`=H−2·t2、内法せい／ウェブ厚）をそれぞれ判定し、
-///   悪い方（FA<FB<FC<FD の順で不利な方）を採用する。
-/// - `SteelBox`: `d/t`（`d`=H、全せい。
-///   内法寸法ではない点に注意）。
-/// - `SteelPipe`: `d/t`（`d`=D、外径）。
-/// - 上記以外（RC・溝形・T形・山形等）は `None`。
-///
-/// # 部材用途と表の行
-/// `member_use` で柱／梁の行を選ぶ（H形はフランジ・ウェブとも柱・梁で異なる
-/// 限界値を持つ）。角形鋼管・円形鋼管は構造規定表に梁の行がないため、
-/// `member_use` によらず柱の行を準用する。
-///
-/// # 鋼種の判定
-/// `grade_name`（例 "SN400B", "SM490A", "BCR295"）は対応リストの分類名で判定する。
-/// - `BCR295`/`BCP235`/`BCP325`/`STKR400`/`STKR490` は角形鋼管専用の行。
-/// - それ以外は [`crate::steel::steel_f_value_prefix`] の F 値により
-///   400N/mm²級／490N/mm²級を判定する（詳細は `is_490_class`）。
-///
-/// # 戻り値
-/// 対象外の形状、または板厚が 0 以下・内法寸法が負になる不正な寸法の場合は
-/// `None`。材種・実板厚が適用範囲外の場合も `None`。FC 限界を超える場合は `FD`。
+/// 炭素鋼のH形柱・梁と等厚角形鋼管柱・円形鋼管柱の幅厚比種別を求める。
+/// 表にない組合せ、適用範囲外の鋼材・板厚、不正な寸法には未算定理由を返す。
 pub fn s_member_rank_by_kihon(
     shape: &SectionShape,
     member_use: SteelMemberUse,
     grade_name: &str,
-) -> Option<MemberRank> {
-    if shape.has_unequal_box_thickness() {
-        return None;
+) -> Result<MemberRank, String> {
+    if let Some(reason) = steel_product_shape_issue(grade_name, Some(shape)) {
+        return Err(reason);
     }
-    let thickness = match *shape {
-        SectionShape::SteelH {
-            web_thick,
-            flange_thick,
-            ..
-        } => web_thick.max(flange_thick),
-        SectionShape::SteelBox {
-            thick,
-            horizontal_thick,
-            ..
-        } => thick.max(horizontal_thick),
-        SectionShape::SteelPipe { thick, .. } => thick,
-        _ => 40.0,
-    };
-    if sepika_core::material_grade::steel_product_shape_issue(grade_name, Some(shape)).is_some()
-        || sepika_core::material_grade::steel_f_value_issue(grade_name, thickness).is_some()
-    {
-        return None;
-    }
+    let scale = |thickness_mm| strength_ratio(steel_design_f_by_name(grade_name, thickness_mm)?);
     match *shape {
         SectionShape::SteelH {
             height,
@@ -300,64 +51,50 @@ pub fn s_member_rank_by_kihon(
             flange_thick,
             ..
         } => {
-            if flange_thick <= 0.0 || web_thick <= 0.0 {
-                return None;
-            }
-            let web_clear = height - 2.0 * flange_thick;
-            if web_clear < 0.0 {
-                return None;
-            }
-            let flange_wt = (width / 2.0) / flange_thick;
-            let web_wt = web_clear / web_thick;
-
-            let flange_is_490 = is_490_class(grade_name, flange_thick);
-            let web_is_490 = is_490_class(grade_name, web_thick);
-            let flange_limits = h_flange_limits(member_use, flange_is_490).scaled(
-                high_strength_scale(f_value_of(grade_name, flange_thick), false),
-            );
-            let web_limits = h_web_limits(member_use, web_is_490).scaled(high_strength_scale(
-                f_value_of(grade_name, web_thick),
-                false,
-            ));
-            let flange_rank = rank_from_limits(flange_wt, &flange_limits);
-            let web_rank = rank_from_limits(web_wt, &web_limits);
-            worst_rank(&[flange_rank, web_rank])
+            shape.validate_surface_radius()?;
+            let (flange_ratio, web_ratio) =
+                super::ratio::h_ratios(height, width, web_thick, flange_thick);
+            let (flange, web) = match member_use {
+                SteelMemberUse::Column => ([9.5, 12.0, 15.5], [43.0, 45.0, 48.0]),
+                SteelMemberUse::Beam => ([9.0, 11.0, 15.5], [60.0, 65.0, 71.0]),
+            };
+            let flange_rank = rank(flange_ratio, flange, scale(flange_thick)?.sqrt());
+            let web_rank = rank(web_ratio, web, scale(web_thick)?.sqrt());
+            Ok(worst_rank(&[flange_rank, web_rank]).expect("フランジとウェブの2値"))
         }
-        SectionShape::SteelBox { height, thick, .. } => {
-            if thick <= 0.0 {
-                return None;
+        SectionShape::SteelBox { thick, .. } | SectionShape::SteelPipe { thick, .. } => {
+            if member_use == SteelMemberUse::Beam {
+                return Err("炭素鋼の部材種別表には鋼管梁の行がありません".into());
             }
-            let wt = height / thick;
-            let limits = box_limits_for(grade_name, thick)
-                .scaled(high_strength_scale(f_value_of(grade_name, thick), false));
-            Some(rank_from_limits(wt, &limits))
-        }
-        SectionShape::SteelPipe { outer_dia, thick } => {
-            if thick <= 0.0 {
-                return None;
+            if shape.has_unequal_box_thickness() {
+                return Err("異厚BOXは幅厚比種別の自動判定対象外です".into());
             }
-            let wt = outer_dia / thick;
-            let is_490 = is_490_class(grade_name, thick);
-            let limits = pipe_limits(is_490)
-                .scaled(high_strength_scale(f_value_of(grade_name, thick), true));
-            Some(rank_from_limits(wt, &limits))
+            let factor = scale(thick)?;
+            let ratio = super::max_width_thickness(shape).ok_or("鋼管の断面寸法が不正です")?;
+            if matches!(shape, SectionShape::SteelPipe { .. }) {
+                Ok(rank(ratio, [50.0, 70.0, 100.0], factor))
+            } else {
+                Ok(rank(ratio, [33.0, 37.0, 48.0], factor.sqrt()))
+            }
         }
-        SectionShape::SteelChannel { .. }
-        | SectionShape::SteelTee { .. }
-        | SectionShape::SteelAngle { .. }
-        | SectionShape::SteelFlatBar { .. }
-        | SectionShape::SteelRoundBar { .. }
-        | SectionShape::RcBeamRect { .. }
-        | SectionShape::RcColumnRect { .. }
-        | SectionShape::RcColumnCircle { .. }
-        | SectionShape::RcWall { .. }
-        | SectionShape::RcSlab { .. } => None,
+        _ => Err("炭素鋼の部材種別表に該当する断面形状がありません".into()),
     }
 }
 
 #[cfg(test)]
-mod sm520_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn 基準強度の上下限を含み範囲外には外挿しない() {
+        for f_mpa in [205.0, 375.0] {
+            assert!(strength_ratio(f_mpa).is_ok());
+        }
+        for f_mpa in [204.999, 375.001, f64::NAN] {
+            assert!(strength_ratio(f_mpa).is_err());
+        }
+    }
+
     #[test]
     fn sm520_out_of_range_shape_cannot_receive_a_steel_rank() {
         let shapes = [
@@ -383,10 +120,10 @@ mod sm520_tests {
         for shape in shapes {
             for usage in [SteelMemberUse::Column, SteelMemberUse::Beam] {
                 for name in ["SM520", "SM520B", "SM520C"] {
-                    assert_eq!(s_member_rank_by_kihon(&shape, usage, name), None);
+                    assert!(s_member_rank_by_kihon(&shape, usage, name).is_err());
                 }
-                assert_eq!(s_member_rank_by_kihon(&shape, usage, "SM490"), None);
-                assert_eq!(s_member_rank_by_kihon(&shape, usage, "任意鋼材"), None);
+                assert!(s_member_rank_by_kihon(&shape, usage, "SM490").is_err());
+                assert!(s_member_rank_by_kihon(&shape, usage, "任意鋼材").is_err());
             }
         }
     }
