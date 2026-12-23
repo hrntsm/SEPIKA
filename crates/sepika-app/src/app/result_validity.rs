@@ -878,6 +878,7 @@ impl App {
         };
         adoptions.retain(|input| !same_purpose_direction(input));
         adoptions.push(input);
+        self.invalidate_directional_reviews(dir);
         Ok(())
     }
 

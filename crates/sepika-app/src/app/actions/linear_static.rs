@@ -336,7 +336,10 @@ impl App {
         }
         if self.core.model.load_cases.is_empty() {
             self.invalidate_static_all_targets();
-            self.report_error("荷重ケースがありません。解析する荷重ケースを作成してください。");
+            self.calculation_error(
+                DiagnosticScope::StaticBatch,
+                "荷重ケースがありません。解析する荷重ケースを作成してください。",
+            );
             return;
         }
         let computed = compute_static_all(self.core.model.clone());
@@ -648,7 +651,10 @@ impl App {
         }
         if self.core.model.load_cases.is_empty() {
             self.invalidate_static_all_targets();
-            self.report_error("荷重ケースがありません。解析する荷重ケースを作成してください。");
+            self.calculation_error(
+                DiagnosticScope::StaticBatch,
+                "荷重ケースがありません。解析する荷重ケースを作成してください。",
+            );
             return;
         }
         let model = self.core.model.clone();
@@ -725,12 +731,15 @@ impl App {
         }
         let Some(lc) = self.seismic_case_id(dir) else {
             self.invalidate_static_key(StaticCaseKey::Seismic(dir));
-            self.report_error("地震荷重ケースがありません");
+            self.calculation_error(
+                DiagnosticScope::Static(StaticCaseKey::Seismic(dir)),
+                "地震荷重ケースがありません",
+            );
             return;
         };
         if let Err(msg) = self.check_seismic_period_for_synced_case(lc) {
             self.invalidate_static_key(StaticCaseKey::Seismic(dir));
-            self.report_error(msg);
+            self.calculation_error(DiagnosticScope::Static(StaticCaseKey::Seismic(dir)), msg);
             return;
         }
         let res = sepika_job::compute::compute_linear_static(self.core.model.clone(), lc)
@@ -756,12 +765,15 @@ impl App {
         }
         let Some(lc) = self.seismic_case_id(dir) else {
             self.invalidate_static_key(StaticCaseKey::Seismic(dir));
-            self.report_error("地震荷重ケースがありません");
+            self.calculation_error(
+                DiagnosticScope::Static(StaticCaseKey::Seismic(dir)),
+                "地震荷重ケースがありません",
+            );
             return;
         };
         if let Err(msg) = self.check_seismic_period_for_synced_case(lc) {
             self.invalidate_static_key(StaticCaseKey::Seismic(dir));
-            self.report_error(msg);
+            self.calculation_error(DiagnosticScope::Static(StaticCaseKey::Seismic(dir)), msg);
             return;
         }
         let model = self.core.model.clone();

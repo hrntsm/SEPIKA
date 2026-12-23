@@ -1092,7 +1092,7 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
     app.session.set_wall_structure(wall_structure);
 
     holding_evaluation_inputs(ui, app);
-    let review = app.session.holding_review();
+    let review = app.session.review_holding_with_diagnostics();
     if let Some(run) = app.current_rc_wall_report_run() {
         let rows = match app.earlier_other_collapse_for_run(run) {
             Ok(earlier) => {

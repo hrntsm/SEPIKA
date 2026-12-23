@@ -144,6 +144,7 @@ impl App {
                         result.termination.describe()
                     ));
                 }
+                self.invalidate_directional_reviews(dir);
                 let mut bundle = self.take_results_for_analysis();
                 bundle.record_scoped_input(input_key, input, self.result_source_reference());
                 let previous = match dir {

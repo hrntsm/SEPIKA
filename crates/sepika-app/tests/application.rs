@@ -74,6 +74,7 @@ fn project_persists_one_model_and_one_set_of_analysis_settings() {
             names,
             [
                 "analysis_settings.msgpack",
+                "diagnostics.msgpack",
                 "manifest.json",
                 "model.msgpack",
                 "preparation.msgpack",
@@ -82,6 +83,7 @@ fn project_persists_one_model_and_one_set_of_analysis_settings() {
         );
     }
     let saved = sepika_io::ovika::load_ovika(&path).unwrap();
+    assert!(saved.diagnostics.is_some());
     let settings: serde_json::Value =
         rmp_serde::from_slice(&saved.analysis_settings.unwrap()).unwrap();
     assert!(settings["cfg"].is_object());
@@ -91,6 +93,7 @@ fn project_persists_one_model_and_one_set_of_analysis_settings() {
     restored.open_project_from(path.clone());
     std::fs::remove_file(path).unwrap();
     assert_eq!(restored.core.ultimate_upper_factor, 1.37);
+    assert_eq!(restored.diagnostic_csv(), app.diagnostic_csv());
     assert!(restored.current_design_results().is_some());
 }
 

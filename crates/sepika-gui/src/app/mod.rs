@@ -1180,7 +1180,7 @@ impl App {
                             });
                             let cache=&mut self.ui.scoped.diagnostic_cache;
                             cache.refresh(&self.session);
-                            if let Some(target)=cache.show(ui){self.select_diagnostic_target(target);}
+                            if let Some(target)=cache.show(ui,&self.session.state().scoped.saved_diagnostics){self.select_diagnostic_target(target);}
                         }
                     }
                 })

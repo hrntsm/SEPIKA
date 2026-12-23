@@ -545,6 +545,8 @@ pub fn build_report_csv(app: &App) -> String {
     }
     let Some(results) = &app.core.scoped.results else {
         out.push_str("\n(解析結果なし)\n");
+        out.push_str("\n[計算診断]\n");
+        out.push_str(&app.diagnostic_csv());
         return out;
     };
 
@@ -970,6 +972,8 @@ pub fn build_report_csv(app: &App) -> String {
         }
     }
 
+    out.push_str("\n[計算診断]\n");
+    out.push_str(&app.diagnostic_csv());
     out
 }
 

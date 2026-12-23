@@ -107,6 +107,7 @@ pub struct OvikaContents {
     pub results: Option<Vec<u8>>,
     /// 解析タブの設定値（同梱がなければ `None`）。
     pub analysis_settings: Option<Vec<u8>>,
+    pub diagnostics: Option<Vec<u8>>,
 }
 
 fn validate_wall_inputs(model: &Model) -> Result<(), IoError> {
@@ -136,6 +137,18 @@ fn validate_wall_inputs(model: &Model) -> Result<(), IoError> {
 /// モデルと派生データを .ovika へ保存する。
 /// 不正な参照 ID・壁の主材料・断面性能は書込前に拒否する。
 pub fn save_ovika(path: &Path, model: &Model, extras: OvikaExtras<'_>) -> Result<(), IoError> {
+    save_ovika_with_diagnostics(path, model, extras, None)
+}
+
+pub const DIAGNOSTICS_ENTRY: &str = "diagnostics.msgpack";
+
+/// 診断の保存時点の記録も同じマニフェストで検証する。
+pub fn save_ovika_with_diagnostics(
+    path: &Path,
+    model: &Model,
+    extras: OvikaExtras<'_>,
+    diagnostics: Option<&[u8]>,
+) -> Result<(), IoError> {
     model
         .validate_wall_plate_openings()
         .map_err(IoError::Decode)?;
@@ -174,6 +187,7 @@ pub fn save_ovika(path: &Path, model: &Model, extras: OvikaExtras<'_>) -> Result
         (PREPARATION_ENTRY, extras.preparation),
         (RESULTS_ENTRY, extras.results),
         (ANALYSIS_SETTINGS_ENTRY, extras.analysis_settings),
+        (DIAGNOSTICS_ENTRY, diagnostics),
     ];
     for (name, data) in extra_entries {
         if let Some(data) = data {
@@ -267,6 +281,7 @@ pub fn load_ovika(path: &Path) -> Result<OvikaContents, IoError> {
     let mut preparation = None;
     let mut results = None;
     let mut analysis_settings = None;
+    let mut diagnostics = None;
     for entry in &manifest.entries {
         let data = read_entry_capped(&mut archive, &entry.name, MAX_ENTRY_UNCOMPRESSED)?;
         let actual_hash = sha256_of(&data);
@@ -278,6 +293,7 @@ pub fn load_ovika(path: &Path) -> Result<OvikaContents, IoError> {
             PREPARATION_ENTRY => preparation = Some(data),
             RESULTS_ENTRY => results = Some(data),
             ANALYSIS_SETTINGS_ENTRY => analysis_settings = Some(data),
+            DIAGNOSTICS_ENTRY => diagnostics = Some(data),
             _ => {}
         }
     }
@@ -318,6 +334,7 @@ pub fn load_ovika(path: &Path) -> Result<OvikaContents, IoError> {
         preparation,
         results,
         analysis_settings,
+        diagnostics,
     })
 }
 
@@ -2167,6 +2184,7 @@ mod tests {
             PREPARATION_ENTRY,
             RESULTS_ENTRY,
             ANALYSIS_SETTINGS_ENTRY,
+            DIAGNOSTICS_ENTRY,
         ] {
             for missing in [false, true] {
                 let path = crate::test_util::test_tmp()
@@ -2290,7 +2308,8 @@ mod tests {
         let prep = b"preparation payload".to_vec();
         let results = b"results payload".to_vec();
         let cfg = b"analysis settings payload".to_vec();
-        save_ovika(
+        let diag = b"diagnostic payload".to_vec();
+        save_ovika_with_diagnostics(
             &path,
             &model,
             OvikaExtras {
@@ -2298,6 +2317,7 @@ mod tests {
                 results: Some(&results),
                 analysis_settings: Some(&cfg),
             },
+            Some(&diag),
         )
         .unwrap();
 
@@ -2306,6 +2326,7 @@ mod tests {
         assert_eq!(loaded.preparation.as_deref(), Some(prep.as_slice()));
         assert_eq!(loaded.results.as_deref(), Some(results.as_slice()));
         assert_eq!(loaded.analysis_settings.as_deref(), Some(cfg.as_slice()));
+        assert_eq!(loaded.diagnostics.as_deref(), Some(diag.as_slice()));
 
         let manifest = read_manifest(&path);
         assert_eq!(manifest.schema_version, 1);
@@ -2313,6 +2334,7 @@ mod tests {
             (PREPARATION_ENTRY, &prep),
             (RESULTS_ENTRY, &results),
             (ANALYSIS_SETTINGS_ENTRY, &cfg),
+            (DIAGNOSTICS_ENTRY, &diag),
         ] {
             let entry = manifest
                 .entries

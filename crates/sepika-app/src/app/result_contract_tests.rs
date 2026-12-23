@@ -158,7 +158,9 @@ fn 検定版95の旧水平接合面検定は読込時に失効する() {
 
 #[test]
 fn ovika_missing_old_exact_future_contracts_preserve_model_and_only_exact_results() {
-    let app = calculated();
+    let mut app = calculated();
+    // restore は準備計算を保存しないため、比較元も同じ工程範囲にそろえる。
+    app.core.scoped.preparation = None;
     for (name, version, reason) in [
         ("missing", None, "版不明"),
         ("old", Some(0), "旧契約"),

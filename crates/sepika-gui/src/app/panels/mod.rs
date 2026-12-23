@@ -240,6 +240,25 @@ impl App {
     /// レポートタブ：CSV レポートのプレビューとエクスポート。
     pub(crate) fn report_tab_panel(&mut self, ui: &mut egui::Ui) {
         crate::theme::panel_heading(ui, "レポート", "条件・実行結果");
+        ui.horizontal(|ui| {
+            for (title, ext) in [("診断CSVを保存…", "csv"), ("計算書の診断章を保存…", "html")]
+            {
+                if ui.button(title).clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter(title, &[ext])
+                        .set_file_name(format!("diagnostics.{ext}"))
+                        .save_file()
+                    {
+                        let text = if ext == "csv" {
+                            self.session.diagnostic_csv()
+                        } else {
+                            self.session.diagnostic_chapter()
+                        };
+                        self.session.save_report(&path, &text);
+                    }
+                }
+            }
+        });
         if !crate::summary::has_report_content(&self.session.state().scoped.results) {
             ui.colored_label(
                 crate::theme::UI_MUTED,

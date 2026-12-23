@@ -1,9 +1,12 @@
 //! 保持している計算結果の診断と直近の試行を、画面の選択に依存せず工程順に返す。
 use super::*;
+pub(super) mod archive;
+pub mod output;
 use sepika_job::holding::points::holding_run_sign;
 use sepika_solver::nonlinear::pushover::{PushoverResult, PushoverSign};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Stage {
     Input,
     Preparation,
@@ -15,6 +18,8 @@ pub enum Stage {
     Lumped,
     LumpedTimeHistory,
     Design,
+    Ultimate,
+    Holding,
 }
 impl Stage {
     pub fn label(self) -> &'static str {
@@ -29,11 +34,13 @@ impl Stage {
             Self::Lumped => "質点系",
             Self::LumpedTimeHistory => "質点系時刻歴解析",
             Self::Design => "断面検定",
+            Self::Ultimate => "終局検定",
+            Self::Holding => "保有水平耐力",
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DiagnosticScope {
     Input,
     Preparation,
@@ -50,6 +57,9 @@ pub enum DiagnosticScope {
     },
     Lumped,
     Floor,
+    Wave(bool),
+    Ultimate(SeismicDir, PushoverSign, bool),
+    Holding(SeismicDir, PushoverSign),
     Design,
 }
 impl DiagnosticScope {
@@ -77,6 +87,10 @@ impl DiagnosticScope {
             Self::History { .. } => Stage::TimeHistory,
             Self::Lumped => Stage::Lumped,
             Self::Design | Self::Floor => Stage::Design,
+            Self::Wave(true) => Stage::LumpedTimeHistory,
+            Self::Wave(false) => Stage::TimeHistory,
+            Self::Ultimate(..) => Stage::Ultimate,
+            Self::Holding(..) => Stage::Holding,
         }
     }
     fn label(&self) -> String {
@@ -86,7 +100,19 @@ impl DiagnosticScope {
             Self::StaticBatch => "一括".into(),
             Self::Floor => "床板・小梁・間柱".into(),
             Self::Combo(id) => format!("組合せ ID {}", id.0),
-            Self::Pushover(dir, sign) => format!("{dir:?} {}", sign.label()),
+            Self::Wave(_) => "入力波".into(),
+            Self::Ultimate(dir, sign, push) => format!(
+                "{} {dir:?} {}",
+                if *push {
+                    "確定総応答"
+                } else {
+                    "長期組合せ・付着照査方向"
+                },
+                sign.label()
+            ),
+            Self::Pushover(dir, sign) | Self::Holding(dir, sign) => {
+                format!("{dir:?} {}", sign.label())
+            }
             Self::History {
                 nonlinear, wave, ..
             } => format!("{} {wave}", if *nonlinear { "非線形" } else { "線形" }),
@@ -104,6 +130,10 @@ impl DiagnosticScope {
             Self::Lumped => "D09010",
             Self::History { lumped: true, .. } => "D09011",
             Self::Design => "D09012",
+            Self::Wave(false) => "D09016",
+            Self::Wave(true) => "D09017",
+            Self::Ultimate(..) => "D08011",
+            Self::Holding(..) => "D08012",
             Self::Floor => "D09014",
             Self::Preparation | Self::Input => "D08002",
         }
@@ -115,6 +145,12 @@ pub fn rigid_zone_warning(ratio: f64) -> bool {
     ratio > 0.5
 }
 
+pub(super) struct Review {
+    section: DiagnosticSection,
+    settings: Vec<u8>,
+    generation: u64,
+}
+
 pub(super) struct Attempt {
     scope: DiagnosticScope,
     generation: u64,
@@ -122,7 +158,7 @@ pub(super) struct Attempt {
     input: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
     NotRun,
     Current,
@@ -144,17 +180,20 @@ impl Status {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct DiagnosticGroup {
     pub diagnostic: Diagnostic,
     pub occurrences: usize,
     pub first_step: Option<u32>,
     pub last_step: Option<u32>,
     pub peak_ratio: Option<f64>,
+    /// 実際に記録したステップ。回数しか記録されていない場合は空。
+    pub steps: Vec<u32>,
 }
 impl From<Diagnostic> for DiagnosticGroup {
     fn from(d: Diagnostic) -> Self {
         Self {
+            steps: d.step.into_iter().collect(),
             first_step: d.step,
             last_step: d.step,
             diagnostic: d,
@@ -164,7 +203,7 @@ impl From<Diagnostic> for DiagnosticGroup {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct DiagnosticSection {
     pub stage: Stage,
     pub scope: Option<DiagnosticScope>,
@@ -174,7 +213,7 @@ pub struct DiagnosticSection {
 }
 
 impl DiagnosticSection {
-    fn new(scope: DiagnosticScope, status: Status) -> Self {
+    pub(in crate::app) fn new(scope: DiagnosticScope, status: Status) -> Self {
         Self {
             stage: scope.stage(),
             label: scope.label(),
@@ -183,7 +222,7 @@ impl DiagnosticSection {
             rows: vec![],
         }
     }
-    fn add(&mut self, d: Diagnostic) {
+    pub(in crate::app) fn add(&mut self, d: Diagnostic) {
         self.rows.push(d.into());
     }
     fn history(&mut self, count: usize, lumped: bool) {
@@ -212,6 +251,7 @@ impl DiagnosticSection {
             let ratio = ratio.filter(|r| r.is_finite());
             if let Some(group) = self.rows.get_mut(index) {
                 group.occurrences += 1;
+                group.steps.push(step);
                 group.first_step = group.first_step.min(Some(step));
                 group.last_step = group.last_step.max(Some(step));
                 if ratio > group.peak_ratio {
@@ -240,6 +280,15 @@ impl DiagnosticSection {
                 None,
             );
         }
+        self.add(Diagnostic::warning("D06061","P–Δによる二次効果は適用範囲外です。圧縮軸力による変形・応力の増大や安定性の低下を過小評価するおそれがあります。"));
+        if po
+            .wall_run
+            .as_ref()
+            .is_some_and(|r| r.gravity_bending_omitted)
+        {
+            self.add(Diagnostic::warning("D06059","柱・梁の曲げの復元力とヒンジ判定で長期曲げを省略しました。ひび割れや降伏による変形と局所応力を過小評価するおそれがあります。長期荷重の影響が大きい梁や断面切替部の先行降伏を確認してください。検定用の総応力は保持します。"));
+        }
+        self.add(Diagnostic::new("D06060",DiagSeverity::Info,"荷重が低下する釣合い経路は追跡しません。非収束だけでは耐力ピークの到達を判断できません。"));
         if matches!(po.mechanism, crate::analysis::MechanismType::Partial) {
             self.add(Diagnostic::warning("D06058","部分崩壊形（機構成立未確認）です。確定点の変形・部材性能・釣合いと崩壊形の成立を確認してください。"));
         }
@@ -260,11 +309,68 @@ pub struct DiagnosticStamp {
     held: usize,
 }
 impl App {
+    fn review_settings(&self) -> Vec<u8> {
+        let mut cfg = self.core.analysis_cfg;
+        cfg.push_dir = SeismicDir::X;
+        cfg.push_sign = AnalysisSettings::default().push_sign;
+        rmp_serde::to_vec(&(
+            cfg,
+            self.core.design_frame,
+            self.core.design_rank,
+            self.core.design_rank_auto,
+            self.core.wall_structure,
+            self.core.ultimate_upper_factor,
+            self.core.ultimate_include_bond,
+            self.core.ultimate_biaxial_shear,
+            self.core.ultimate_biaxial_bending,
+            self.core.ultimate_use_pushover,
+        ))
+        .expect("検定条件")
+    }
+    pub(super) fn invalidate_directional_reviews(&mut self, dir: SeismicDir) {
+        self.core.scoped.review_diagnostics.retain(|r| !matches!(r.section.scope,Some(DiagnosticScope::Ultimate(d,..)|DiagnosticScope::Holding(d,..)) if d==dir));
+        self.core.scoped.diagnostic_revision += 1;
+    }
+    pub(super) fn invalidate_reviews(&mut self) {
+        let scoped = &mut self.core.scoped;
+        scoped.review_diagnostics.clear();
+        scoped.diagnostic_revision += 1;
+    }
+    pub(super) fn record_review(&mut self, section: DiagnosticSection) {
+        let generation = self.input_generation();
+        let settings = self.review_settings();
+        let scoped = &mut self.core.scoped;
+        if let Some(saved) = scoped
+            .review_diagnostics
+            .iter_mut()
+            .find(|r| r.section.scope == section.scope)
+        {
+            if saved.generation == generation
+                && saved.settings == settings
+                && saved.section == section
+            {
+                return;
+            }
+            *saved = Review {
+                section,
+                generation,
+                settings,
+            };
+        } else {
+            scoped.review_diagnostics.push(Review {
+                section,
+                generation,
+                settings,
+            });
+        }
+        scoped.diagnostic_revision += 1;
+    }
     pub fn diagnostic_stamp(&self) -> DiagnosticStamp {
         DiagnosticStamp {
             generation: self.input_generation(),
             revision: self.core.scoped.diagnostic_revision,
-            settings: rmp_serde::to_vec(&self.core.analysis_cfg).expect("解析設定の直列化"),
+            settings: rmp_serde::to_vec(&(self.core.analysis_cfg, self.review_settings()))
+                .expect("解析設定の直列化"),
             held: self
                 .core
                 .scoped
@@ -283,7 +389,8 @@ impl App {
             DiagnosticScope::Lumped => {
                 return Some(self.lumped_model_input_identity().into_bytes())
             }
-            DiagnosticScope::Preparation
+            DiagnosticScope::Wave(_)
+            | DiagnosticScope::Preparation
             | DiagnosticScope::StaticBatch
             | DiagnosticScope::Floor
             | DiagnosticScope::Design => return rmp_serde::to_vec(&self.core.analysis_cfg).ok(),
@@ -295,6 +402,15 @@ impl App {
         Some(self.result_input(&key))
     }
     pub(super) fn clear_attempt(&mut self, scope: &DiagnosticScope) {
+        if matches!(
+            scope,
+            DiagnosticScope::Static(_)
+                | DiagnosticScope::Combo(_)
+                | DiagnosticScope::StaticBatch
+                | DiagnosticScope::Modal
+        ) {
+            self.invalidate_reviews();
+        }
         self.core.scoped.diagnostic_revision += 1;
         self.core
             .scoped
@@ -475,6 +591,18 @@ impl App {
             row.label.push_str(&format!(" ID {}", case.id.0));
             if row.status == Status::Current {
                 row.history(response.non_converged_steps, false);
+                if case.nonlinear
+                    && b.reference_vibration_settings.iter().any(|(key, cfg)| {
+                        *key == ResultInputKey::TimeHistory(case.id)
+                            && cfg.th_damping > 0.
+                            && matches!(
+                                cfg.th_damping_model,
+                                sepika_job::settings::ThDampingModel::StiffnessProportional
+                            )
+                    })
+                {
+                    row.add(Diagnostic::warning("D06062","塑性化後も初期剛性比例の減衰を使用しました。履歴減衰との併用で変位や応力を過小評価するおそれがあります。減衰比と減衰力を確認してください。"));
+                }
             }
             sections.push(row);
         }
@@ -664,6 +792,8 @@ impl App {
             Stage::Lumped,
             Stage::LumpedTimeHistory,
             Stage::Design,
+            Stage::Ultimate,
+            Stage::Holding,
         ] {
             if !sections.iter().any(|s| s.stage == stage) {
                 sections.push(DiagnosticSection {
@@ -715,6 +845,16 @@ impl App {
             self.dynamic_sections(b, &mut sections);
             self.design_sections(b, &mut sections);
         }
+        for review in &state.review_diagnostics {
+            let mut section = review.section.clone();
+            if review.generation != self.input_generation()
+                || review.settings != self.review_settings()
+            {
+                section.status = Status::Stale;
+                section.rows.clear();
+            }
+            sections.push(section);
+        }
         self.apply_attempts(&mut sections);
         self.include_unexecuted(&mut sections);
         sections.sort_by_key(|row| (row.stage, row.status != Status::Failed));
@@ -738,6 +878,9 @@ mod tests {
         app.generate_stories_action();
         app.run_eigen(1);
         app.core.analysis_cfg.th_duration = 0.1;
+        app.core.analysis_cfg.th_damping = 0.02;
+        app.core.analysis_cfg.th_damping_model =
+            sepika_job::settings::ThDampingModel::StiffnessProportional;
         for nonlinear in [false, true] {
             app.core.analysis_cfg.th_nonlinear = nonlinear;
             app.run_time_history_sample();
@@ -776,6 +919,12 @@ mod tests {
         ));
         assert_eq!(current[1].rows[0].diagnostic.code, "D06056");
         assert_eq!(current[1].rows[0].occurrences, 3);
+        assert!(current[1]
+            .rows
+            .iter()
+            .any(|r| r.diagnostic.code == "D06062"));
+        app.core.analysis_cfg.th_damping = 0.;
+        assert!(app.diagnostic_csv().contains("D06062"));
     }
 
     #[test]
@@ -798,6 +947,60 @@ mod tests {
             .any(|row| row.diagnostic.code == "D06002"));
         assert!(!rigid_zone_warning(0.5));
         assert!(rigid_zone_warning(0.501));
+    }
+
+    #[test]
+    fn 失敗の診断は保存時の記録に残り変更後の入力には混ざらない() {
+        let mut app = portal();
+        app.apply_job_result(JobResult::Pushover(Box::new(Err("再計算エラー".into()))));
+        let path = crate::app::tests::test_tmp().join("failed-diagnostics.ovika");
+        app.save_project_to(path.clone());
+        let mut loaded = App::default();
+        loaded.open_project_from(path.clone());
+        assert!(loaded.diagnostic_csv().contains("D09008"));
+        assert!(loaded.diagnostic_csv().contains("前回結果"));
+        loaded.save_project_to(path.clone());
+        loaded.open_project_from(path);
+        loaded.core.analysis_cfg.push_steps += 1;
+        assert!(!loaded.diagnostic_csv().contains("D09008"));
+        assert!(output::diagnostic_csv(&loaded.core.scoped.saved_diagnostics).contains("D09008"));
+    }
+
+    #[test]
+    fn 検定の実行前と失敗を区別し方向を切り替えても診断を保持する() {
+        let mut app = App::default();
+        assert!(app
+            .diagnostic_report()
+            .iter()
+            .any(|s| s.stage == Stage::Ultimate && s.status == Status::NotRun));
+        assert!(app.review_ultimate_with_diagnostics().is_err());
+        assert!(app.review_holding_with_diagnostics().calculation.is_err());
+        let csv = app.diagnostic_csv();
+        assert!(csv.contains("D08011") && csv.contains("D08012"));
+        app.set_pushover_view_dir(SeismicDir::Y);
+        assert_eq!(app.diagnostic_csv(), csv);
+        app.set_ultimate_include_bond(!app.core.ultimate_include_bond);
+        assert!(!app.diagnostic_csv().contains("D08011"));
+    }
+
+    #[test]
+    fn 出力は文字を保護し飛び飛びの発生箇所と最大比を保持する() {
+        let mut app = portal();
+        let mut run = app.displayed_pushover().unwrap().clone();
+        run.steel_limit_checks = vec![
+            warning(1, 2, true, 1.2),
+            warning(2, 2, true, 1.3),
+            warning(7, 2, true, 1.1),
+        ];
+        app.apply_job_result(JobResult::Pushover(Box::new(Ok(run))));
+        app.calculation_error(DiagnosticScope::Modal, "=1+2,\"試験\"\n<script>");
+        let csv = app.diagnostic_csv();
+        assert!(csv.starts_with("工程,対象範囲,状態,重要度,コード,"));
+        assert!(csv.contains("'=1+2,\"\"試験\"\"") && csv.contains("1～2、7"));
+        let html = app.diagnostic_chapter();
+        assert!(html.contains("&lt;script&gt;") && !html.contains("<script>"));
+        assert!(html.contains("発生3回") && html.contains("最大比 1.3000（ステップ 2）"));
+        assert!(crate::summary::build_report_csv(&app).ends_with(&csv));
     }
 
     fn portal() -> App {

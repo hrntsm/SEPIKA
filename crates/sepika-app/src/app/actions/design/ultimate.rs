@@ -7,9 +7,51 @@ impl App {
     pub fn compute_ultimate_checks(
         &mut self,
     ) -> Result<Vec<sepika_design_jp::ultimate::UltimateCheck>, String> {
-        self.apply_rigid_zones_for_analysis()?;
+        let result = self
+            .apply_rigid_zones_for_analysis()
+            .map_err(UltimateIssue::from)
+            .and_then(|()| self.ultimate_review());
+        self.record_ultimate(&result);
+        result.map_err(|issue| issue.message)
+    }
 
-        self.ultimate_review().map_err(|issue| issue.message)
+    pub fn review_ultimate_with_diagnostics(
+        &mut self,
+    ) -> Result<Vec<sepika_design_jp::ultimate::UltimateCheck>, UltimateIssue> {
+        let result = self.ultimate_review();
+        self.record_ultimate(&result);
+        result
+    }
+
+    fn record_ultimate(
+        &mut self,
+        result: &Result<Vec<sepika_design_jp::ultimate::UltimateCheck>, UltimateIssue>,
+    ) {
+        use crate::app::diagnostics::{DiagnosticSection, Status};
+        let scope = DiagnosticScope::Ultimate(
+            self.core.scoped.pushover_view_dir,
+            self.core.analysis_cfg.push_sign,
+            self.core.ultimate_use_pushover,
+        );
+        let mut row = DiagnosticSection::new(scope, Status::Current);
+        match result {
+            Ok(checks) => {
+                for check in checks {
+                    for d in check.diagnostics() {
+                        row.add(d);
+                    }
+                }
+            }
+            Err(issue) => {
+                row.status = Status::Failed;
+                row.add(Diagnostic::new(
+                    "D08011",
+                    DiagSeverity::Error,
+                    &issue.message,
+                ));
+            }
+        }
+        self.record_review(row);
     }
 
     /// 準備済みモデルに対し、入力と採用済みの応答を変更せずに照査する。

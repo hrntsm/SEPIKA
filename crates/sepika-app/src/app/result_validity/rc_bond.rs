@@ -393,6 +393,7 @@ impl App {
         // 以前の配筋・条件に戻したとき、当時の確定NGを別条件の記録で上書きしない。
         records.retain(|r| r.evidence.finding == Some(Finding::Failed));
         records.push(record);
+        self.invalidate_reviews();
         self.core.scoped.staleness.unsaved_changes = true;
     }
 }

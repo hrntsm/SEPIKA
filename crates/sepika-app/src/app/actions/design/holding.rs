@@ -205,9 +205,12 @@ impl App {
                 confirmations: input.column_inputs(),
             };
             if let Some((elem, directions)) = edit(view) {
-                if columns.iter().any(|(id, _, _)| *id == elem) {
-                    self.core.scoped.staleness.unsaved_changes |=
-                        input.update_rc_column(point.step, elem, directions);
+                if columns.iter().any(|(id, _, _)| *id == elem)
+                    && input.update_rc_column(point.step, elem, directions)
+                {
+                    self.core.scoped.staleness.unsaved_changes = true;
+                    self.core.scoped.review_diagnostics.clear();
+                    self.core.scoped.diagnostic_revision += 1;
                 }
             }
         }
@@ -250,6 +253,8 @@ impl App {
                     && holding_run_sign(&entry.run) == sign
             })
         }) {
+            scoped.review_diagnostics.clear();
+            scoped.diagnostic_revision += 1;
             saved.steel_checks = checks;
             scoped.staleness.unsaved_changes = true;
             scoped.holding_capacity_source = None;
@@ -438,7 +443,7 @@ impl App {
         &mut self,
     ) -> (HoldingCalculation, Vec<String>) {
         let preparation = self.apply_rigid_zones_for_analysis();
-        let review = self.review_holding(preparation);
+        let review = self.record_holding_review(preparation);
         let scoped = &mut self.core.scoped;
         scoped.holding_capacity_source = review.source;
         scoped.ds_wall_details = review.wall_details;
@@ -451,18 +456,71 @@ impl App {
         self.review_holding(Ok(()))
     }
 
+    pub fn review_holding_with_diagnostics(&mut self) -> HoldingReview {
+        self.record_holding_review(Ok(()))
+    }
+
+    fn record_holding_review(&mut self, preparation: Result<(), String>) -> HoldingReview {
+        use crate::app::diagnostics::{DiagnosticSection, Status};
+        let dir = self.core.scoped.pushover_view_dir;
+        let sign = self.core.analysis_cfg.push_sign;
+        let (review, stories) = self.holding_evaluation(preparation);
+        let mut row = DiagnosticSection::new(DiagnosticScope::Holding(dir, sign), Status::Current);
+        for story in stories {
+            let position = format!("第{}層", story.layer + 1);
+            let mut stress =
+                Diagnostic::warning("D07038", crate::summary::NONCOLLAPSED_CAUTION).at(&position);
+            stress.step = Some(story.step);
+            row.add(stress);
+            if let Err(reason) = story.design.and_then(|design| design.qun_n) {
+                row.add(Diagnostic::warning("D08010", reason).at(position));
+            }
+        }
+        match &review.calculation {
+            Ok((result, _)) => {
+                for story in &result.stories {
+                    if !story.ok {
+                        row.add(
+                            Diagnostic::warning(
+                                "D07042",
+                                "保有水平耐力が必要保有水平耐力を下回ります。",
+                            )
+                            .at(format!("階 ID {}", story.story.0)),
+                        );
+                    }
+                }
+            }
+            Err(reason) => {
+                row.status = Status::Failed;
+                row.add(Diagnostic::new("D08012", DiagSeverity::Error, reason));
+            }
+        }
+        self.record_review(row);
+        review
+    }
+
     fn review_holding(&self, preparation: Result<(), String>) -> HoldingReview {
+        self.holding_evaluation(preparation).0
+    }
+
+    fn holding_evaluation(
+        &self,
+        preparation: Result<(), String>,
+    ) -> (HoldingReview, Vec<NoncollapsedStoryDs>) {
         let mut report = HoldingReport::default();
         let candidate = preparation.and_then(|()| self.evaluate_holding(&mut report));
         let (calculation, collapse_details) = self.holding_verdict(candidate, &mut report);
-        HoldingReview {
-            calculation,
-            collapse_details,
-            source: report.output.source,
-            wall_details: report.output.wall_details,
-            column_details: report.column_details,
-            needs_analysis: report.needs_analysis || report.output.needs_analysis,
-        }
+        (
+            HoldingReview {
+                calculation,
+                collapse_details,
+                source: report.output.source,
+                wall_details: report.output.wall_details,
+                column_details: report.column_details,
+                needs_analysis: report.needs_analysis || report.output.needs_analysis,
+            },
+            report.output.noncollapsed,
+        )
     }
 
     fn holding_verdict(

@@ -732,6 +732,8 @@ pub struct ModelScoped {
     pub diagnostics: Vec<Diagnostic>,
     diagnostic_revision: u64,
     diagnostic_attempts: Vec<diagnostics::Attempt>,
+    review_diagnostics: Vec<diagnostics::Review>,
+    pub saved_diagnostics: Vec<diagnostics::DiagnosticSection>,
     preparation_notices: Vec<Diagnostic>,
     /// 準備計算（解析前の前処理）の結果。解析前に階の分布・剛域・Ai 分布・
     /// 荷重集計を確認するために保持する。`run_preparation`／
@@ -813,6 +815,8 @@ impl Default for ModelScoped {
             diagnostics: Vec::new(),
             diagnostic_revision: 0,
             diagnostic_attempts: Vec::new(),
+            review_diagnostics: Vec::new(),
+            saved_diagnostics: Vec::new(),
             preparation_notices: Vec::new(),
             preparation: None,
             prepared_frame_analysis: None,

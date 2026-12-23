@@ -183,10 +183,11 @@ impl App {
     fn sample_time_history_input(
         &mut self,
     ) -> Option<TimeHistoryInput<sepika_solver::dynamic::timehistory::GroundMotion>> {
+        self.clear_attempt(&DiagnosticScope::Wave(false));
         match Self::sample_wave(&self.core.analysis_cfg) {
             Ok(wave) => Some(self.time_history_input(wave, "サンプル".into())),
             Err(e) => {
-                self.report_error(e.to_string());
+                self.calculation_error(DiagnosticScope::Wave(false), e.to_string());
                 None
             }
         }
