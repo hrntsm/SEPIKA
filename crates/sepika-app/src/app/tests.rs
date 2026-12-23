@@ -2031,6 +2031,121 @@ fn test_holding_capacity_rank_auto_from_width_thickness() {
 }
 
 #[test]
+fn steel_ds_門形架構は柱だけの耐力で判定し保存点の確認を反映する() {
+    use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+    let mut app = App::default();
+    app.load_model(with_explicit_pushover_gravity(crate::sample::portal_frame()));
+    app.generate_stories_action();
+    app.run_seismic(SeismicDir::X);
+    app.run_seismic(SeismicDir::Y);
+    app.core.analysis_cfg.push_steps = 10;
+    app.run_pushover();
+    select_holding_points(&mut app);
+    app.core.design_rank_auto = true;
+    assert_eq!(
+        App::holding_rank_member_ids(&app.core.model),
+        [ElemId(0), ElemId(1)].into_iter().collect()
+    );
+    let po = app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .pushover_x
+        .as_mut()
+        .unwrap();
+    po.ds_evaluation
+        .as_mut()
+        .unwrap()
+        .member_capacities_n
+        .retain(|(id, _)| *id != ElemId(2));
+    app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+    let ds = |app: &mut App| {
+        app.compute_unconfirmed_holding_capacity()
+            .unwrap()
+            .0
+            .stories[0]
+            .ds
+    };
+    assert_eq!(ds(&mut app), 0.30);
+    assert!(app.holding_reasons(&[]).join("").contains("S非ヒンジ柱"));
+    app.edit_steel_ds_checks(|layer, scope, check| {
+        assert_eq!(layer, 0);
+        assert_eq!(scope.members.len(), 3);
+        assert!(!scope.braced);
+        check.mechanism_clear = Some(true);
+        check.hinges = [
+            (ElemId(0), [false, false]),
+            (ElemId(1), [false, false]),
+            (ElemId(2), [true, true]),
+        ]
+        .into_iter()
+        .collect();
+        check.frame_connections = Some(true);
+        check.lateral_bracing = Some(true);
+        check.basis = "梁両端ヒンジの検証用仮定".into();
+    });
+    assert_eq!(ds(&mut app), 0.25);
+    let csv = crate::summary::build_report_csv(&app);
+    assert!(csv.contains("柱梁群候補 A"));
+    assert!(csv.contains("梁両端ヒンジの検証用仮定"));
+    assert!(csv.contains("γA=1.000000、γC=0.000000"));
+    let mut reopened = App::default();
+    for name in ["steel-ds.ovika", "steel-ds-resaved.ovika"] {
+        let path = test_tmp().join(name);
+        app.save_project_to(path.clone());
+        assert!(
+            app.core.scoped.last_error.is_none(),
+            "{:?}",
+            app.core.scoped.last_error
+        );
+        reopened.open_project_from(path);
+        assert!(
+            reopened.core.scoped.last_error.is_none(),
+            "{:?}",
+            reopened.core.scoped.last_error
+        );
+        assert_eq!(
+            reopened
+                .selected_holding_ds_adoption()
+                .unwrap()
+                .steel_checks,
+            app.selected_holding_ds_adoption().unwrap().steel_checks
+        );
+        assert_eq!(ds(&mut reopened), 0.25);
+        std::mem::swap(&mut app, &mut reopened);
+    }
+    let reasons = app.holding_reasons(&[]).join("");
+    assert!(!reasons.contains("S非ヒンジ柱"));
+    assert!(reasons.contains("柱脚の有無"));
+    app.edit_steel_ds_checks(|_, _, check| check.frame_connections = Some(false));
+    assert_eq!(ds(&mut app), 0.40);
+    assert!(app.compute_holding_capacity().is_err());
+    app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+    assert_eq!(ds(&mut app), 0.40);
+    let po = app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .pushover_x
+        .as_mut()
+        .unwrap();
+    po.ds_evaluation = Some(
+        po.evaluation_point(EvaluationPurpose::Ds, SeismicDir::X, 1, "別の評価点".into())
+            .unwrap(),
+    );
+    app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+    assert!(app
+        .selected_holding_ds_adoption()
+        .unwrap()
+        .steel_checks
+        .is_empty());
+}
+
+#[test]
 fn 鋼柱ウェブと鋼梁フランジの境界を準備計算から必要保有水平耐力まで照合する() {
     use sepika_core::section_shape::SectionShape;
     use sepika_design_jp::secondary::holding_capacity::MemberRank::FC;

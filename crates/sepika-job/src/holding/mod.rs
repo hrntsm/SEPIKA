@@ -51,9 +51,10 @@ pub struct HoldingOutput {
     pub source: Option<HoldingCapacitySource>,
     pub shortfalls: Vec<String>,
     pub noncollapsed: Vec<NoncollapsedStoryDs>,
-    /// 付着照査による採用保留。保存済み評価点の採用条件と併せて報告する。
+    /// 付着照査又は鋼部材群の未確認による採用保留。保存済み評価点の採用条件と併せて報告する。
     pub adoption_held: bool,
     pub wall_details: Vec<String>,
+    pub steel_details: Vec<String>,
 }
 
 /// 評価に使う増分解析。生成入力は現在のモデルに当該解析条件を適用したもの。
@@ -74,6 +75,7 @@ pub struct HoldingInput<'a> {
     pub frame: FrameType,
     /// 自動判定では None。
     pub manual_rank: Option<MemberRank>,
+    pub steel_checks: Option<&'a sepika_design_jp::secondary::steel_ds::SteelDsChecks>,
     pub wall_structure: bool,
     pub column_unavailable: &'a [String],
     pub column_ranks: &'a std::collections::HashMap<ElemId, MemberRank>,
@@ -381,6 +383,8 @@ impl HoldingDemand<'_> {
             stories,
             member_ranks,
             wall_details,
+            steel_details,
+            steel_pending,
             mut qu_holds,
         } = DsInput {
             model: evaluation_model,
@@ -391,6 +395,9 @@ impl HoldingDemand<'_> {
             wall_break,
             frame: input.frame,
             manual_rank: input.manual_rank,
+            steel_checks: input
+                .steel_checks
+                .filter(|_| ds_point.step == selected_ds_point.step),
             wall_structure: input.wall_structure,
             column_unavailable: input.column_unavailable,
             column_ranks: input.column_ranks,
@@ -398,6 +405,8 @@ impl HoldingDemand<'_> {
         }
         .evaluate(&layers, &above_ground_indices, &layer_forces)?;
         output.wall_details = wall_details;
+        output.steel_details = steel_details;
+        output.adoption_held |= steel_pending;
 
         if include_noncollapsed {
             for layer in layers.iter().filter(|layer| {

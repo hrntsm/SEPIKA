@@ -277,6 +277,8 @@ pub struct HoldingEvaluationInput {
     rc_column_confirmations: RcColumnConfirmations,
     #[serde(default)]
     pub other_collapse: Option<OtherCollapseConfirmation>,
+    #[serde(default)]
+    pub steel_checks: sepika_design_jp::secondary::steel_ds::SteelDsChecks,
     #[serde(default = "rc_joint_ds::default_alpha")]
     pub rc_joint_alpha: f64,
 }
@@ -848,6 +850,9 @@ impl App {
             run,
             rc_column_confirmations,
             other_collapse: existing.and_then(|input| input.other_collapse.clone()),
+            steel_checks: existing
+                .map(|input| input.steel_checks.clone())
+                .unwrap_or_default(),
             rc_joint_alpha: existing
                 .map_or_else(rc_joint_ds::default_alpha, |input| input.rc_joint_alpha),
         };

@@ -501,7 +501,11 @@ pub fn build_report_csv(app: &App) -> String {
             _ => {}
         }
     }
-    let shortfalls = app.target_capacity_shortfalls();
+    let report = app.holding_report_rows();
+    for line in report.steel_details {
+        out.push_str(&format!("S造の柱梁群の判定,{}\n", csv_cell(&line)));
+    }
+    let shortfalls = report.shortfalls;
     for line in &shortfalls {
         out.push_str(&format!("許容変形量での比較,{}\n", csv_cell(line)));
     }

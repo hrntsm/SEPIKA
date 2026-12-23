@@ -1696,6 +1696,78 @@ fn secondary_label<'a>(
         .unwrap_or_else(|| format!("SM{}", id.0))
 }
 
+fn steel_condition(ui: &mut egui::Ui, label: &str, value: &mut Option<bool>, yes: &str, no: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(label);
+        ui.selectable_value(value, None, "未確認");
+        ui.selectable_value(value, Some(true), yes);
+        ui.selectable_value(value, Some(false), no);
+    });
+}
+
+fn steel_ds_inputs(ui: &mut egui::Ui, app: &mut crate::app::App) {
+    app.session.edit_steel_ds_checks(|layer, scope, check| {
+        let title = format!("層{}　S造の柱梁群の確認（保存したDs判定用評価点）",layer + 1);
+        ui.collapsing(title, |ui| {
+            let clear = check.mechanism_clear;
+            steel_condition(ui, "崩壊形", &mut check.mechanism_clear, "明確", "不明確");
+            if clear != check.mechanism_clear {
+                check.hinges.clear();
+                check.non_hinge_reviewed = false;
+                check.collapse_without_fd = None;
+            }
+            if let Some(clear) = check.mechanism_clear {
+                if clear {
+                    ui.label("崩壊時にヒンジを生じる材端を指定してください。接合する他階の柱梁を含みます。");
+                } else {
+                    ui.label("全接合部材を対象とします。非ヒンジが明らかな柱だけを指定してください。");
+                }
+                for (&id, &kind) in &scope.members {
+                    let column = kind == sepika_app::design::MemberKind::Column;
+                    if !clear && !column {
+                        continue;
+                    }
+                    let old = check.hinges.get(&id).copied();
+                    let mut ends = old;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("{} ID {}", if column { "柱" } else { "梁" }, id.0));
+                        ui.selectable_value(&mut ends, None, if clear { "未確認" } else { "置換なし" });
+                        ui.selectable_value(&mut ends, Some([false, false]), "ヒンジなし");
+                        if clear {
+                            ui.selectable_value(&mut ends, Some([true, false]), "i端");
+                            ui.selectable_value(&mut ends, Some([false, true]), "j端");
+                            ui.selectable_value(&mut ends, Some([true, true]), "両端");
+                        }
+                    });
+                    if old != ends {
+                        check.non_hinge_reviewed = false;
+                        check.collapse_without_fd = None;
+                        if let Some(ends) = ends {
+                            check.hinges.insert(id, ends);
+                        } else {
+                            check.hinges.remove(&id);
+                        }
+                    }
+                }
+                if !clear {
+                    ui.checkbox(&mut check.non_hinge_reviewed, "非ヒンジ柱の指定を確認済み（該当なしを含む）");
+                }
+            }
+            if scope.braced {
+                steel_condition(ui, "筋かい端部接合部", &mut check.brace_connections, "適合", "不適合");
+            }
+            steel_condition(ui, "柱・梁の接合部", &mut check.frame_connections, "適合", "不適合");
+            steel_condition(ui, "梁の横補剛と急激な耐力低下の防止", &mut check.lateral_bracing, "適合", "不適合");
+            steel_condition(
+                ui, "FD柱・梁を除いたときの局部崩壊（該当時）",
+                &mut check.collapse_without_fd, "発生", "発生なし",
+            );
+            ui.label("確認根拠（崩壊形、接合・補剛の照査、FD除去時の検討など）");
+            ui.text_edit_multiline(&mut check.basis);
+        });
+    });
+}
+
 pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app::App) {
     use sepika_app::analysis::EvaluationPurpose;
     use sepika_app::app::HoldingInputs;
@@ -1722,6 +1794,7 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
             conditions
         ));
     }
+    steel_ds_inputs(ui, app);
     let mut draft = match app.session.holding_inputs() {
         None => return,
         Some(HoldingInputs::OtherSign) => {

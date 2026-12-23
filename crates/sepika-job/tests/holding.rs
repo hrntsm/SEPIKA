@@ -122,6 +122,7 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
                 },
                 frame: FrameType::SteelFrame,
                 manual_rank: Some(MemberRank::FA),
+                steel_checks: None,
                 wall_structure: false,
                 column_ranks: &Default::default(),
                 column_unavailable: &[],
