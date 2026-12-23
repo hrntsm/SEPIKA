@@ -99,14 +99,14 @@ cargo run -p sepika-gui --locked
 
 [保有水平耐力の評価](../crates/sepika-job/src/holding/mod.rs) では、アプリが方向・加力符号ごとの保存結果と
 現在の入力を照合し、Ds 判定用と Qu 比較用の評価点を渡します。計算側は[崩壊時の評価点と層範囲](../crates/sepika-job/src/holding/points.rs)
-を確認し、同じ壁展開済みモデルを [RC 柱の照査](../crates/sepika-job/src/holding/rc_column.rs) と部材種別の判定に使います。
-画面と CSV は同じ[採用保留の判定](../crates/sepika-job/src/holding/conditions.rs)を使い、
+を確認し、同じ壁展開済みモデルを [RC 柱の照査](../crates/sepika-design-jp/src/secondary/rc_column_evaluation.rs) と部材種別の判定に使います。
+画面と CSV は同じ[層別の耐力比較](../crates/sepika-design-jp/src/secondary/holding_capacity.rs)と[採用保留の理由](../crates/sepika-job/src/holding/conditions.rs)を使い、
 独立に算定できた非崩壊階の結果や耐力不足も表示します。
 [Ds の決定](../crates/sepika-design-jp/src/secondary/holding_ds.rs)と[指定脆性部材の耐力比](../crates/sepika-design-jp/src/ultimate/brittle.rs)は `sepika-design-jp` が担当します。
 
 [保有水平耐力](../crates/sepika-app/src/app/actions/design/holding.rs)と[終局検定](../crates/sepika-app/src/app/actions/design/ultimate.rs)の表示では、
 `holding_review` と `ultimate_review` が準備済みモデルと記録済みの応答を読み取ります。
-表示によって剛域、生成パネル、採用元を更新しません。表示する βu は照合した採用元の層別応答から取得します。
+診断への記録は実行操作で行います。表示によって剛域、生成パネル、採用元を更新しません。表示する βu は照合した採用元の層別応答から取得します。
 
 [準備計算の集計](../crates/sepika-job/src/preparation_result.rs) と
 [層指標の算定](../crates/sepika-design-jp/src/secondary/story_metrics.rs) は、
