@@ -564,36 +564,69 @@ impl App {
     pub fn set_last_notice(&mut self, notice: String) {
         self.core.scoped.last_notice = Some(notice);
     }
-    pub fn design_frame_mut(
+    pub fn set_design_frame(
         &mut self,
-    ) -> &mut sepika_design_jp::secondary::holding_capacity::FrameType {
-        &mut self.core.design_frame
+        value: sepika_design_jp::secondary::holding_capacity::FrameType,
+    ) {
+        if self.core.design_frame != value {
+            self.core.design_frame = value;
+            self.core.scoped.staleness.unsaved_changes = true;
+            self.core.scoped.holding_capacity_source = None;
+        }
     }
-    pub fn design_rank_mut(
+    pub fn set_design_rank(
         &mut self,
-    ) -> &mut sepika_design_jp::secondary::holding_capacity::MemberRank {
-        &mut self.core.design_rank
+        value: sepika_design_jp::secondary::holding_capacity::MemberRank,
+    ) {
+        if self.core.design_rank != value {
+            self.core.design_rank = value;
+            self.core.scoped.staleness.unsaved_changes = true;
+            self.core.scoped.holding_capacity_source = None;
+        }
     }
-    pub fn design_rank_auto_mut(&mut self) -> &mut bool {
-        &mut self.core.design_rank_auto
+    pub fn set_design_rank_auto(&mut self, value: bool) {
+        if self.core.design_rank_auto != value {
+            self.core.design_rank_auto = value;
+            self.core.scoped.staleness.unsaved_changes = true;
+            self.core.scoped.holding_capacity_source = None;
+        }
     }
-    pub fn wall_structure_mut(&mut self) -> &mut bool {
-        &mut self.core.wall_structure
+    pub fn set_wall_structure(&mut self, value: bool) {
+        if self.core.wall_structure != value {
+            self.core.wall_structure = value;
+            self.core.scoped.staleness.unsaved_changes = true;
+            self.core.scoped.holding_capacity_source = None;
+        }
     }
-    pub fn ultimate_include_bond_mut(&mut self) -> &mut bool {
-        &mut self.core.ultimate_include_bond
+    pub fn set_ultimate_include_bond(&mut self, value: bool) {
+        if self.core.ultimate_include_bond != value {
+            self.core.ultimate_include_bond = value;
+            self.core.scoped.staleness.unsaved_changes = true;
+        }
     }
-    pub fn ultimate_upper_factor_mut(&mut self) -> &mut f64 {
-        &mut self.core.ultimate_upper_factor
+    pub fn set_ultimate_upper_factor(&mut self, value: f64) {
+        if self.core.ultimate_upper_factor != value {
+            self.core.ultimate_upper_factor = value;
+            self.core.scoped.staleness.unsaved_changes = true;
+        }
     }
-    pub fn ultimate_biaxial_shear_mut(&mut self) -> &mut bool {
-        &mut self.core.ultimate_biaxial_shear
+    pub fn set_ultimate_biaxial_shear(&mut self, value: bool) {
+        if self.core.ultimate_biaxial_shear != value {
+            self.core.ultimate_biaxial_shear = value;
+            self.core.scoped.staleness.unsaved_changes = true;
+        }
     }
-    pub fn ultimate_biaxial_bending_mut(&mut self) -> &mut bool {
-        &mut self.core.ultimate_biaxial_bending
+    pub fn set_ultimate_biaxial_bending(&mut self, value: bool) {
+        if self.core.ultimate_biaxial_bending != value {
+            self.core.ultimate_biaxial_bending = value;
+            self.core.scoped.staleness.unsaved_changes = true;
+        }
     }
-    pub fn ultimate_use_pushover_mut(&mut self) -> &mut bool {
-        &mut self.core.ultimate_use_pushover
+    pub fn set_ultimate_use_pushover(&mut self, value: bool) {
+        if self.core.ultimate_use_pushover != value {
+            self.core.ultimate_use_pushover = value;
+            self.core.scoped.staleness.unsaved_changes = true;
+        }
     }
 }
 

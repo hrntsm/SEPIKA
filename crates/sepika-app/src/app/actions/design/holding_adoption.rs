@@ -137,6 +137,16 @@ mod tests {
     include!("../../../../tests/support/holding_adoption_fixtures.rs");
 
     #[test]
+    fn 設計条件の変更は解析履歴を保持し保有耐力の参照だけを解除する() {
+        let mut app = ready();
+        app.set_wall_structure(app.state().wall_structure);
+        assert!(app.core.scoped.holding_capacity_source.is_some());
+        app.set_wall_structure(!app.state().wall_structure);
+        assert!(app.core.scoped.holding_capacity_source.is_none());
+        assert!(app.current_latest_holding_run().is_ok());
+    }
+
+    #[test]
     fn reviewing_a_held_result_preserves_the_model_and_the_last_selection() {
         let app = ready();
         let before = app.core.model.clone();

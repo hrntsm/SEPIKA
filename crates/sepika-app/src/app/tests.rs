@@ -9573,3 +9573,31 @@ fn secondary_xy_display_offsets_preserve_floor_design_demand_results_and_physica
         }
     }
 }
+
+#[test]
+fn 設計条件の変更だけでも未保存になり再読込できる() {
+    let mut app = App::default();
+    app.load_model(crate::sample::portal_frame());
+    let path = test_tmp().join("changed-design-settings.ovika");
+    app.save_project_to(path.clone());
+    assert!(app.core.scoped.last_error.is_none());
+    assert!(!app.core.scoped.staleness.unsaved_changes);
+    std::fs::remove_file(&path).unwrap();
+    app.set_design_rank_auto(app.state().design_rank_auto);
+    assert!(!app.core.scoped.staleness.unsaved_changes);
+    app.set_design_rank_auto(!app.state().design_rank_auto);
+    assert!(app.core.scoped.staleness.unsaved_changes);
+    app.save_project_to(path.clone());
+    assert!(!app.core.scoped.staleness.unsaved_changes);
+    app.set_ultimate_upper_factor(1.35);
+    assert!(app.core.scoped.staleness.unsaved_changes);
+    app.save_project_to(path.clone());
+    let mut reopened = App::default();
+    reopened.open_project_from(path.clone());
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(
+        reopened.state().design_rank_auto,
+        app.state().design_rank_auto
+    );
+    assert_eq!(reopened.state().ultimate_upper_factor, 1.35);
+}

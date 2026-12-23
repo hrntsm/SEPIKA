@@ -1052,27 +1052,18 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
 
     ui.add_space(12.0);
     ui.strong("保有水平耐力（ルート3）");
+    let mut design_frame = app.session.state().design_frame;
     ui.horizontal(|ui| {
         use sepika_app::design::FrameType;
         ui.label("架構種別:");
-        ui.selectable_value(
-            app.session.design_frame_mut(),
-            FrameType::RcFrame,
-            "RCラーメン",
-        );
-        ui.selectable_value(app.session.design_frame_mut(), FrameType::RcWall, "RC壁式");
-        ui.selectable_value(
-            app.session.design_frame_mut(),
-            FrameType::SteelFrame,
-            "Sラーメン",
-        );
-        ui.selectable_value(
-            app.session.design_frame_mut(),
-            FrameType::SteelBrace,
-            "Sブレース",
-        );
+        ui.selectable_value(&mut design_frame, FrameType::RcFrame, "RCラーメン");
+        ui.selectable_value(&mut design_frame, FrameType::RcWall, "RC壁式");
+        ui.selectable_value(&mut design_frame, FrameType::SteelFrame, "Sラーメン");
+        ui.selectable_value(&mut design_frame, FrameType::SteelBrace, "Sブレース");
     });
+    app.session.set_design_frame(design_frame);
     holding_rank_mode_input(ui, app);
+    let mut design_rank = app.session.state().design_rank;
     ui.horizontal(|ui| {
         use sepika_app::design::MemberRank;
         ui.label(if app.session.state().design_rank_auto {
@@ -1086,21 +1077,19 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
             MemberRank::FC,
             MemberRank::FD,
         ] {
-            ui.selectable_value(
-                app.session.design_rank_mut(),
-                rank,
-                crate::app::member_rank_label(rank),
-            );
+            ui.selectable_value(&mut design_rank, rank, crate::app::member_rank_label(rank));
         }
     });
+    app.session.set_design_rank(design_rank);
+    let mut wall_structure = app.session.state().wall_structure;
     ui.horizontal(|ui| {
-        ui.checkbox(app.session.wall_structure_mut(), "壁式構造")
-            .on_hover_text(
-                "耐力壁の種別（WA〜WD）判定に壁式構造の列を用います。告示「耐力壁の種別」表は\
+        ui.checkbox(&mut wall_structure, "壁式構造").on_hover_text(
+            "耐力壁の種別（WA〜WD）判定に壁式構造の列を用います。告示「耐力壁の種別」表は\
                  壁式構造で限界値が厳しく（τu/Fc: WA 0.1・WB 0.125・WC 0.15）、\
                  壁式構造以外（WA 0.20・WB 0.25）とは別の列になります。",
-            );
+        );
     });
+    app.session.set_wall_structure(wall_structure);
 
     holding_evaluation_inputs(ui, app);
     let review = app.session.holding_review();
@@ -1986,15 +1975,17 @@ pub(crate) fn wall_checks_ui(ui: &mut egui::Ui, checks: &[sepika_app::design::Wa
 }
 
 pub(crate) fn holding_rank_mode_input(ui: &mut egui::Ui, app: &mut App) {
+    let mut design_rank_auto = app.session.state().design_rank_auto;
     ui.horizontal(|ui| {
         ui.checkbox(
-            app.session.design_rank_auto_mut(),
+            &mut design_rank_auto,
             "自動判定（鋼=幅厚比・RC矩形=Qsu/Qmu）",
         )
         .on_hover_text(
             "鋼は幅厚比、RC はせん断余裕度等から候補ランクを計算します。RC梁・柱の自動判定には、両端のフェース距離と正の内法長さが必要です。破壊形式・非ヒンジ柱・接合部・柱脚の条件不足は手動ランクでも補えず、Ds・必要耐力・合否を保留します。",
         );
     });
+    app.session.set_design_rank_auto(design_rank_auto);
 }
 
 fn verdict_label(verdict: Option<bool>) -> &'static str {

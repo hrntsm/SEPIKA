@@ -107,10 +107,15 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
             .join(" + ");
         ui.label(format!("長期架構用: {sources}"));
     }
+    let mut ultimate_include_bond = app.session.state().ultimate_include_bond;
+    let mut ultimate_upper_factor = app.session.state().ultimate_upper_factor;
+    let mut ultimate_biaxial_shear = app.session.state().ultimate_biaxial_shear;
+    let mut ultimate_biaxial_bending = app.session.state().ultimate_biaxial_bending;
+    let mut ultimate_use_pushover = app.session.state().ultimate_use_pushover;
     ui.horizontal(|ui| {
         ui.label("上限強度倍率:");
         ui.add(
-            egui::DragValue::new(app.session.ultimate_upper_factor_mut())
+            egui::DragValue::new(&mut ultimate_upper_factor)
                 .speed(0.05)
                 .range(0.1..=2.0)
                 .fixed_decimals(2),
@@ -118,18 +123,15 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
         .on_hover_text("Qmu = 上限強度倍率·2·Mu/内法 の倍率。");
     });
     ui.horizontal(|ui| {
-        ui.checkbox(
-            app.session.ultimate_include_bond_mut(),
-            "大地震時の付着を照査",
-        )
-        .on_hover_text("付着長さや補強条件などを通常の解析結果からは決定できません。");
+        ui.checkbox(&mut ultimate_include_bond, "大地震時の付着を照査")
+            .on_hover_text("付着長さや補強条件などを通常の解析結果からは決定できません。");
     });
     ui.horizontal(|ui| {
-            ui.checkbox(app.session.ultimate_biaxial_shear_mut(), "柱の弱軸単独せん断も検定")
+            ui.checkbox(&mut ultimate_biaxial_shear, "柱の弱軸単独せん断も検定")
                 .on_hover_text(
                     "増分解析の確定総応答で、柱の弱軸単独のせん断余裕度も算定します。二軸同時作用は未算定です。",
                 );
-            ui.checkbox(app.session.ultimate_biaxial_bending_mut(), "柱を2軸曲げで検定")
+            ui.checkbox(&mut ultimate_biaxial_bending, "柱を2軸曲げで検定")
                 .on_hover_text(
                     "RC 柱の曲げ余裕度を 2 軸曲げ 1/((Mmx/Mux)²+(Mmy/Muy)²)^(1/2) として検定します\
                  （採用応力）。需要曲げは応答（増分解析／静的）の値を用います。",
@@ -137,13 +139,20 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
         });
     ui.horizontal(|ui| {
         ui.checkbox(
-            app.session.ultimate_use_pushover_mut(),
+            &mut ultimate_use_pushover,
             "設計用応力を増分解析応答から反映",
         )
         .on_hover_text(
             "総せん断力・需要曲げ・軸力を、明示した採用stepの\
              確定総応答から直接反映します。不足時は未検定です。",
         );
+        app.session.set_ultimate_include_bond(ultimate_include_bond);
+        app.session.set_ultimate_upper_factor(ultimate_upper_factor);
+        app.session
+            .set_ultimate_biaxial_shear(ultimate_biaxial_shear);
+        app.session
+            .set_ultimate_biaxial_bending(ultimate_biaxial_bending);
+        app.session.set_ultimate_use_pushover(ultimate_use_pushover);
         if app.session.state().ultimate_use_pushover {
             let has_po = app.ultimate_demand_by_elem().is_ok();
             if has_po {
