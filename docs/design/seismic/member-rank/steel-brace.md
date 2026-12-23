@@ -12,6 +12,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_design_jp::secondary::width_thickness::s_member_rank_by_kihon`（`crates/sepika-design-jp/src/secondary/width_thickness/member_rank.rs`）が幅厚比限界値による柱・はりの種別（角形鋼管の鋼種別限界値を含む）を判定し、筋かいは `sepika_design_jp::secondary::ds_group::steel_brace_type` が有効細長比から判定します。
+**実装参照**：`sepika_design_jp::secondary::width_thickness::s_member_rank_by_kihon`（`crates/sepika-design-jp/src/secondary/width_thickness/member_rank.rs`）が幅厚比限界値による柱・はりの種別を判定し、筋かいは `sepika_design_jp::secondary::ds_group::steel_brace_type` が有効細長比から判定します。
 
 </div>

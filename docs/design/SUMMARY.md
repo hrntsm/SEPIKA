@@ -115,7 +115,7 @@
         - [RC梁・柱の部材ランク](seismic/member-rank/rc-members.md)
         - [RC耐力壁の部材ランク](seismic/member-rank/rc-wall.md)
         - [鋼梁・柱の幅厚比種別](seismic/member-rank/steel.md)
-        - [角形鋼管の鋼種別限界値](seismic/member-rank/steel-tube.md)
+        - [鋼管柱の幅厚比・径厚比の計算例](seismic/member-rank/steel-tube.md)
         - [筋かいの種別](seismic/member-rank/steel-brace.md)
     - [構造特性係数 Ds](seismic/02_構造特性係数_Ds.md)
         - [崩壊機構の反映](seismic/ds/mechanism.md)
