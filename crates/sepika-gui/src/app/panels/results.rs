@@ -273,11 +273,7 @@ impl App {
         }
         ui.separator();
 
-        if let Some(record) = po
-            .steel_limit_checks
-            .iter()
-            .find(|r| r.check.prevents_design_adoption())
-        {
+        if let Some(record) = po.steel_limit_checks.iter().find(|r| r.prevents_adoption) {
             ui.colored_label(
                 crate::theme::SECONDARY_AMBER,
                 format!(

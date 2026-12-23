@@ -106,7 +106,7 @@ pub struct AutoLoadCaseContent {
 /// [`compute_auto_load_cases`] の戻り値。
 pub struct AutoLoadComputeResult {
     pub cases: Vec<AutoLoadCaseContent>,
-    pub notices: Vec<String>,
+    pub notices: Vec<sepika_core::diagnostic::Diagnostic>,
 }
 
 pub use sepika_load::slab_load::{beam_elem_map, slab_beam_loads_with, slab_load_case_content};
@@ -352,37 +352,39 @@ pub fn compute_seismic_auto_load_cases(
     settings: &AnalysisSettings,
     design_period: Option<f64>,
 ) -> AutoLoadComputeResult {
+    use sepika_core::diagnostic::Diagnostic;
     let mut notices = Vec::new();
     let mut cases = Vec::new();
 
     if let Err(reason) = model.validate_wall_primary_materials() {
         return AutoLoadComputeResult {
             cases,
-            notices: vec![reason],
+            notices: vec![Diagnostic::warning("D00009", reason)],
         };
     }
     if model.stories.is_empty() {
         for name in [EX_CASE_NAME, EY_CASE_NAME] {
-            notices.push(format!("{name} の Ai 地震力を再生成できません: 階と地震用重量が未定義です。明示準備を実行してください。"));
+            notices.push(Diagnostic::warning("D08000",format!("{name} の Ai 地震力を再生成できません: 階と地震用重量が未定義です。明示準備を実行してください。")).at(name));
         }
         return AutoLoadComputeResult { cases, notices };
     }
 
     if let Err(reason) = analysis::validate_standard_seismic_diaphragms(model) {
-        notices.push(reason.to_string());
+        notices.push(Diagnostic::warning("D06036", reason.to_string()));
         return AutoLoadComputeResult { cases, notices };
     }
 
     if let Err(reason) = model.validate_wall_weight_generation() {
-        notices.push(reason);
+        notices.push(Diagnostic::warning("D00010", reason));
         return AutoLoadComputeResult { cases, notices };
     }
 
     let t = settings.seismic_period_s(model, design_period);
     let Some(t) = t else {
-        notices.push(
-            "固有値解析の周期を用いる標準地震力は未対応です。略算を選択してください。".into(),
-        );
+        notices.push(Diagnostic::warning(
+            "D08001",
+            "固有値解析の周期を用いる標準地震力は未対応です。略算を選択してください。",
+        ));
         return AutoLoadComputeResult { cases, notices };
     };
 
@@ -393,10 +395,14 @@ pub fn compute_seismic_auto_load_cases(
                 let resultants = analysis::seismic_layer_resultants(model, &lc);
                 notices.extend(resultants.into_iter().filter_map(|row| {
                     row.resultant.err().map(|reason| {
-                        format!(
-                            "{name} の層 {} の Ai 地震力の合力位置を算定できません: {reason}",
-                            row.story_id.0
+                        Diagnostic::warning(
+                            "D06037",
+                            format!(
+                                "{name} の層 {} の Ai 地震力の合力位置を算定できません: {reason}",
+                                row.story_id.0
+                            ),
                         )
+                        .at(format!("{name} 層 {}", row.story_id.0))
                     })
                 }));
                 cases.push(AutoLoadCaseContent {
@@ -409,7 +415,13 @@ pub fn compute_seismic_auto_load_cases(
         }
         Err(error) => {
             for (_, name) in STANDARD_SEISMIC_AUTO_CASES {
-                notices.push(format!("{name} の Ai 地震力を再生成できません: {error}"));
+                notices.push(
+                    Diagnostic::warning(
+                        "D06038",
+                        format!("{name} の Ai 地震力を再生成できません: {error}"),
+                    )
+                    .at(name),
+                );
             }
         }
     }

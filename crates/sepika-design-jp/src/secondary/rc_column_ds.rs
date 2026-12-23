@@ -187,6 +187,112 @@ pub struct RcColumnDsResult {
     pub pt_percent: Option<f64>,
 }
 
+/// 確認済みの方向別応答をDs・Quに採用する条件。
+pub struct ColumnAdoption<'a> {
+    pub adopted: bool,
+    pub compression_fd: bool,
+    pub simultaneous_actions: bool,
+    pub bond: &'a crate::ultimate::RcBondAdoption,
+}
+
+pub fn bond_rank(bond: &crate::ultimate::RcBondAdoption) -> Option<MemberRank> {
+    matches!(bond, crate::ultimate::RcBondAdoption::Failed(_)).then_some(MemberRank::FD)
+}
+
+impl RcColumnDsResult {
+    pub fn failure_note(
+        &self,
+        input: &RcColumnDsInput<'_>,
+        brittle_confirmed: bool,
+        confirmed: Option<MemberRank>,
+    ) -> &'static str {
+        if !brittle_confirmed && input.brittle_confirmed {
+            "、付着不適合による設計用FD"
+        } else if input.brittle_confirmed {
+            "、破壊形式の照査による設計用FD"
+        } else if confirmed == Some(MemberRank::FD) && self.shear.is_ok_and(|s| !s.raw.passes()) {
+            "、実せん断力の耐力超過による設計上FD"
+        } else if confirmed == Some(MemberRank::FD) && self.shear.is_ok_and(|s| !s.passes()) {
+            "、せん断余裕不足による設計上FD"
+        } else {
+            ""
+        }
+    }
+
+    pub fn confirmed_rank(
+        &self,
+        input: &RcColumnDsInput<'_>,
+        conditions: &ColumnAdoption<'_>,
+    ) -> Option<MemberRank> {
+        use crate::ultimate::RcBondAdoption;
+        if conditions.compression_fd {
+            Some(MemberRank::FD)
+        } else {
+            self.confirmed.filter(|&rank| {
+                (conditions.adopted || matches!(conditions.bond, RcBondAdoption::Failed(_)))
+                    && (rank == MemberRank::FD
+                        && (!conditions.simultaneous_actions
+                            || self.shear_reference.is_some()
+                            || input.shear_conditions.tension_in_history
+                            || self.candidate == Some(MemberRank::FD)
+                            || input.brittle_confirmed)
+                        || *conditions.bond == RcBondAdoption::Confirmed
+                            && !conditions.simultaneous_actions
+                            && !self.shear.is_ok_and(|shear| !shear.raw.passes()))
+            })
+        }
+    }
+
+    pub fn holds_qu(&self, input: &RcColumnDsInput<'_>, conditions: &ColumnAdoption<'_>) -> bool {
+        !conditions.adopted
+            || conditions.compression_fd
+            || input.brittle_confirmed
+            || conditions.simultaneous_actions
+            || !self.shear_demand_absent
+                && !self
+                    .shear
+                    .is_ok_and(|check| check.passes() && check.raw.passes())
+    }
+}
+
+#[derive(Default)]
+pub struct ColumnRanks {
+    ranks: Vec<MemberRank>,
+    incomplete: bool,
+    confirmed_fd: bool,
+}
+
+impl ColumnRanks {
+    pub fn missing(&mut self) {
+        self.incomplete = true;
+    }
+    pub fn record(
+        &mut self,
+        result: &RcColumnDsResult,
+        confirmed: Option<MemberRank>,
+        uniform: bool,
+    ) {
+        self.confirmed_fd |= confirmed == Some(MemberRank::FD);
+        if let Some(rank) = confirmed
+            .or(result.confirmed.filter(|_| uniform))
+            .or(result.candidate)
+        {
+            self.ranks.push(rank);
+        } else {
+            self.missing();
+        }
+    }
+    pub fn finish(self, unavailable: Vec<String>) -> (Option<MemberRank>, Vec<String>) {
+        if self.confirmed_fd {
+            return (Some(MemberRank::FD), Vec::new());
+        }
+        let candidate = (!self.incomplete)
+            .then(|| super::member_rank::worst_rank(&self.ranks))
+            .flatten();
+        (candidate, unavailable)
+    }
+}
+
 struct Geometry {
     width_mm: f64,
     depth_mm: f64,

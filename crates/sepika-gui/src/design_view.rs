@@ -1052,27 +1052,18 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
 
     ui.add_space(12.0);
     ui.strong("保有水平耐力（ルート3）");
+    let mut design_frame = app.session.state().design_frame;
     ui.horizontal(|ui| {
         use sepika_app::design::FrameType;
         ui.label("架構種別:");
-        ui.selectable_value(
-            app.session.design_frame_mut(),
-            FrameType::RcFrame,
-            "RCラーメン",
-        );
-        ui.selectable_value(app.session.design_frame_mut(), FrameType::RcWall, "RC壁式");
-        ui.selectable_value(
-            app.session.design_frame_mut(),
-            FrameType::SteelFrame,
-            "Sラーメン",
-        );
-        ui.selectable_value(
-            app.session.design_frame_mut(),
-            FrameType::SteelBrace,
-            "Sブレース",
-        );
+        ui.selectable_value(&mut design_frame, FrameType::RcFrame, "RCラーメン");
+        ui.selectable_value(&mut design_frame, FrameType::RcWall, "RC壁式");
+        ui.selectable_value(&mut design_frame, FrameType::SteelFrame, "Sラーメン");
+        ui.selectable_value(&mut design_frame, FrameType::SteelBrace, "Sブレース");
     });
+    app.session.set_design_frame(design_frame);
     holding_rank_mode_input(ui, app);
+    let mut design_rank = app.session.state().design_rank;
     ui.horizontal(|ui| {
         use sepika_app::design::MemberRank;
         ui.label(if app.session.state().design_rank_auto {
@@ -1086,24 +1077,26 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
             MemberRank::FC,
             MemberRank::FD,
         ] {
-            ui.selectable_value(
-                app.session.design_rank_mut(),
-                rank,
-                crate::app::member_rank_label(rank),
-            );
+            ui.selectable_value(&mut design_rank, rank, crate::app::member_rank_label(rank));
         }
     });
+    app.session.set_design_rank(design_rank);
+    let mut wall_structure = app.session.state().wall_structure;
     ui.horizontal(|ui| {
-        ui.checkbox(app.session.wall_structure_mut(), "壁式構造")
-            .on_hover_text(
-                "耐力壁の種別（WA〜WD）判定に壁式構造の列を用います。告示「耐力壁の種別」表は\
+        ui.checkbox(&mut wall_structure, "壁式構造").on_hover_text(
+            "耐力壁の種別（WA〜WD）判定に壁式構造の列を用います。告示「耐力壁の種別」表は\
                  壁式構造で限界値が厳しく（τu/Fc: WA 0.1・WB 0.125・WC 0.15）、\
                  壁式構造以外（WA 0.20・WB 0.25）とは別の列になります。",
-            );
+        );
     });
+    app.session.set_wall_structure(wall_structure);
 
     holding_evaluation_inputs(ui, app);
-    let review = app.session.holding_review();
+    let review = if ui.button("保有水平耐力を判定して診断に記録").clicked() {
+        app.session.run_holding_review()
+    } else {
+        app.session.holding_review()
+    };
     if let Some(run) = app.current_rc_wall_report_run() {
         let rows = match app.earlier_other_collapse_for_run(run) {
             Ok(earlier) => {
@@ -1795,7 +1788,7 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
         ));
     }
     steel_ds_inputs(ui, app);
-    let mut draft = match app.session.holding_inputs() {
+    let draft = match app.session.holding_inputs() {
         None => return,
         Some(HoldingInputs::OtherSign) => {
             ui.label("選択した加力符号の増分解析結果がありません。");
@@ -1821,6 +1814,9 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
     } else {
         ui.label("Ds判定用の確定stepと選定理由を指定してください。保有耐力比較には許容変形量内の最後の水平加力点を使います。");
     }
+    let mut start = None;
+    let mut selections = Vec::new();
+    let mut capacities = Vec::new();
     for (purpose, label) in [
         (EvaluationPurpose::Ds, "Ds判定"),
         (EvaluationPurpose::HoldingCapacity, "保有耐力比較"),
@@ -1849,13 +1845,22 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
             }
         }
         let last_step = draft.last_step();
-        if let Some((run_id, direction, step, reason)) = draft.selection(purpose) {
+        if let Some((run_id, direction, old_step, old_reason)) = draft.selection(purpose) {
+            let mut step = old_step;
+            let mut reason = old_reason.to_owned();
             ui.horizontal(|ui| {
                 ui.label(label);
-                ui.add(egui::DragValue::new(step).range(0..=last_step));
-                ui.text_edit_singleline(reason);
+                ui.add(
+                    egui::DragValue::new(&mut step)
+                        .range(0..=last_step)
+                        .clamp_existing_to_range(false),
+                );
+                ui.text_edit_singleline(&mut reason);
                 ui.label(format!("run {run_id} / {direction:?}"));
             });
+            if step != old_step || reason != old_reason {
+                selections.push((purpose, step, reason));
+            }
             if ui
                 .button(format!("{label}にこのrun・stepを採用して保持"))
                 .clicked()
@@ -1866,18 +1871,29 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
                 ui.collapsing(
                     "部材群の耐力入力 [N]（負担力とは別）",
                     |ui| {
-                        for (elem, capacity) in draft.ds_capacities_n() {
+                        for (elem, mut capacity) in draft.ds_capacities_n() {
                             ui.horizontal(|ui| {
                                 ui.label(format!("部材 {}", elem.0));
-                                ui.add(egui::DragValue::new(capacity));
+                                if ui.add(egui::DragValue::new(&mut capacity)).changed() {
+                                    capacities.push((elem, capacity));
+                                }
                             });
                         }
                     },
                 );
             }
         } else if ui.button(format!("{label}の評価点を指定")).clicked() {
-            draft.start(purpose);
+            start = Some(purpose);
         }
+    }
+    if let Some(purpose) = start {
+        app.session.start_holding_point(purpose);
+    }
+    for (purpose, step, reason) in selections {
+        app.session.set_holding_point(purpose, step, reason);
+    }
+    for (elem, value) in capacities {
+        app.session.set_holding_ds_capacity_n(elem, value);
     }
     if let Some(purpose) = adopt {
         if let Err(reason) = app.session.adopt_holding_evaluation(purpose) {
@@ -1986,15 +2002,17 @@ pub(crate) fn wall_checks_ui(ui: &mut egui::Ui, checks: &[sepika_app::design::Wa
 }
 
 pub(crate) fn holding_rank_mode_input(ui: &mut egui::Ui, app: &mut App) {
+    let mut design_rank_auto = app.session.state().design_rank_auto;
     ui.horizontal(|ui| {
         ui.checkbox(
-            app.session.design_rank_auto_mut(),
+            &mut design_rank_auto,
             "自動判定（鋼=幅厚比・RC矩形=Qsu/Qmu）",
         )
         .on_hover_text(
             "鋼は幅厚比、RC はせん断余裕度等から候補ランクを計算します。RC梁・柱の自動判定には、両端のフェース距離と正の内法長さが必要です。破壊形式・非ヒンジ柱・接合部・柱脚の条件不足は手動ランクでも補えず、Ds・必要耐力・合否を保留します。",
         );
     });
+    app.session.set_design_rank_auto(design_rank_auto);
 }
 
 fn verdict_label(verdict: Option<bool>) -> &'static str {

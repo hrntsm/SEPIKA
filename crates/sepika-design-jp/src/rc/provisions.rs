@@ -17,7 +17,7 @@ const MODEL_PROVISION_ERROR: &str = "構造規定エラー: ";
 #[derive(Default)]
 pub(crate) struct ProvisionCheck {
     pub errors: Vec<String>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<sepika_core::diagnostic::Diagnostic>,
 }
 
 impl ProvisionCheck {
@@ -171,9 +171,12 @@ pub(crate) fn beam_provisions(shape: &SectionShape, girder: bool) -> Option<Beam
         }
         let [top, bottom] = [rebar.top.len(), rebar.bottom.len()];
         if top > 2 || bottom > 2 {
-            determined.warnings.push(format!(
-                "上端{top}段・下端{bottom}段。3段以上の配筋は例外条件を別途確認"
-            ));
+            determined
+                .warnings
+                .push(sepika_core::diagnostic::Diagnostic::warning(
+                    "D07016",
+                    format!("上端{top}段・下端{bottom}段。3段以上の配筋は例外条件を別途確認"),
+                ));
         }
         if rebar.main_dia == RebarSize::Standard(StandardRebar::D10) {
             determined.errors.push(format!(
@@ -378,21 +381,27 @@ pub(crate) fn column_provisions_info(
             ConcreteClass::Lightweight1 | ConcreteClass::Lightweight2 => 1.0 / 10.0,
         };
         if ratio + 1e-12 < lim {
-            warnings.push(format!("最小径/支点間距離={:.4} < {:.4}", ratio, lim));
+            warnings.push(sepika_core::diagnostic::Diagnostic::warning(
+                "D07017",
+                format!("最小径/支点間距離={:.4} < {:.4}", ratio, lim),
+            ));
         }
     }
 
     if ag > 0.0 {
         let pg = info.main_area / ag;
         if pg + 1e-12 < 0.008 {
-            warnings.push(format!("主筋比 pg={:.3}% < 0.8%", pg * 100.0));
+            warnings.push(sepika_core::diagnostic::Diagnostic::warning(
+                "D07018",
+                format!("主筋比 pg={:.3}% < 0.8%", pg * 100.0),
+            ));
         }
     }
 
     if pw_min + 1e-12 < 0.002 {
-        warnings.push(format!(
-            "pw={:.4} < 0.2%（ルート未連動・下限 0.2%）",
-            pw_min
+        warnings.push(sepika_core::diagnostic::Diagnostic::warning(
+            "D07019",
+            format!("pw={:.4} < 0.2%（ルート未連動・下限 0.2%）", pw_min),
         ));
     }
 

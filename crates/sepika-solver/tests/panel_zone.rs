@@ -652,7 +652,9 @@ fn public_pushover_accepts_two_sided_panels_and_rejects_one_sided_panels() {
         model.ultimate_gravity_combination = Some(0);
         let dofs = DofMap::build(&model);
         let reducer = sepika_solver::common::constraint::Reducer::build(&model, &dofs);
-        let result = sepika_solver::nonlinear::pushover::pushover_analysis_recording(
+        let result = sepika_solver::nonlinear::pushover::pushover_analysis_recording::<
+            mechanics::Mechanics,
+        >(
             &model,
             &dofs,
             &reducer,
@@ -1045,7 +1047,7 @@ fn panel_585_public_linear_and_nonlinear_reject_invalid_lower_with_joint_reason(
     assert!(linear.to_string().contains(&reason), "{linear}");
     let dof = DofMap::build(&model);
     let reducer = sepika_solver::common::constraint::Reducer::build(&model, &dof);
-    let nonlinear = sepika_solver::nonlinear::pushover::pushover_analysis(
+    let nonlinear = sepika_solver::nonlinear::pushover::pushover_analysis::<mechanics::Mechanics>(
         &model,
         &dof,
         &reducer,
@@ -1087,17 +1089,18 @@ fn panel_585_public_inputs_reject_invalid_adopted_column_area_and_axial_stiffnes
         );
         let dof = DofMap::build(&model);
         let reducer = sepika_solver::common::constraint::Reducer::build(&model, &dof);
-        let nonlinear = sepika_solver::nonlinear::pushover::pushover_analysis(
-            &model,
-            &dof,
-            &reducer,
-            sepika_solver::statics::analysis::SeismicDir::X,
-            1,
-            10.0,
-            &[],
-        )
-        .err()
-        .unwrap();
+        let nonlinear =
+            sepika_solver::nonlinear::pushover::pushover_analysis::<mechanics::Mechanics>(
+                &model,
+                &dof,
+                &reducer,
+                sepika_solver::statics::analysis::SeismicDir::X,
+                1,
+                10.0,
+                &[],
+            )
+            .err()
+            .unwrap();
         assert!(
             nonlinear.contains("接合部 ID 0") && nonlinear.contains("柱 ID 1"),
             "{nonlinear}"
@@ -1130,7 +1133,7 @@ fn panel_585_explicit_panel_without_column_is_not_a_successful_rigid_panel() {
     );
     let dof = DofMap::build(&model);
     let reducer = sepika_solver::common::constraint::Reducer::build(&model, &dof);
-    let nonlinear = sepika_solver::nonlinear::pushover::pushover_analysis(
+    let nonlinear = sepika_solver::nonlinear::pushover::pushover_analysis::<mechanics::Mechanics>(
         &model,
         &dof,
         &reducer,
@@ -1221,7 +1224,9 @@ fn panel_728_public_entry_matrix() {
         let linear = sepika_solver::statics::linear::linear_static_once(&model, LoadCaseId(1));
         let dof = DofMap::build(&model);
         let reducer = sepika_solver::common::constraint::Reducer::build(&model, &dof);
-        let nonlinear = sepika_solver::nonlinear::pushover::pushover_analysis_recording(
+        let nonlinear = sepika_solver::nonlinear::pushover::pushover_analysis_recording::<
+            mechanics::Mechanics,
+        >(
             &model,
             &dof,
             &reducer,
@@ -1511,7 +1516,9 @@ fn beam_736_preparation_and_nonlinear_entries_return_stiffness_diagnostics() {
             .map_err(|e| e.to_string());
         let dof = DofMap::build(&model);
         let reducer = sepika_solver::common::constraint::Reducer::build(&model, &dof);
-        let nonlinear = sepika_solver::nonlinear::pushover::pushover_analysis_recording(
+        let nonlinear = sepika_solver::nonlinear::pushover::pushover_analysis_recording::<
+            mechanics::Mechanics,
+        >(
             &model,
             &dof,
             &reducer,
@@ -1676,3 +1683,6 @@ fn eccentric_panel_flange_applicability_uses_actual_end_heights_without_extendin
         );
     }
 }
+
+#[path = "support/mechanics.rs"]
+mod mechanics;

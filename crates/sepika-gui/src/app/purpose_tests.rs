@@ -116,6 +116,43 @@ fn 拒否した層力の数値と採用識別を共通入口csvとguiへ保持�
 }
 
 #[test]
+fn 範囲外の保存値は検定表と評価点の閲覧で補正しない() {
+    let mut app = ready();
+    crate::app::tests::select_holding_points(&mut app);
+    app.session.core.ultimate_upper_factor = 2.5;
+    let run = app
+        .session
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .pushover_x
+        .as_mut()
+        .unwrap();
+    run.ds_evaluation.as_mut().unwrap().step = 99999;
+    app.session.core.scoped.staleness.unsaved_changes = false;
+    let before = app.session.diagnostic_csv();
+    let ctx = egui::Context::default();
+    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        crate::ultimate_view::ultimate_table(ui, &mut app);
+        crate::design_view::holding_evaluation_inputs(ui, &mut app);
+    });
+    assert_eq!(app.session.state().ultimate_upper_factor, 2.5);
+    assert_eq!(
+        app.pushover_for(SeismicDir::X)
+            .unwrap()
+            .ds_evaluation
+            .as_ref()
+            .unwrap()
+            .step,
+        99999
+    );
+    assert!(!app.session.core.scoped.staleness.unsaved_changes);
+    assert_eq!(app.session.diagnostic_csv(), before);
+}
+
+#[test]
 fn gui未採用のピーク表示と手動切替はds条件保留と両立する() {
     let mut app = ready();
     let bundle = app.session.core.scoped.results.as_mut().unwrap();
@@ -193,6 +230,7 @@ fn gui未採用のピーク表示と手動切替はds条件保留と両立する
         .starts_with("解析経過の層別最大せん断力（各層のピーク）:")
         && text.contains("150.0 kN")));
     assert!(!labels.iter().any(|text| text.contains("層別 Qu:")));
+    let before = app.session.diagnostic_csv();
     let output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -207,6 +245,10 @@ fn gui未採用のピーク表示と手動切替はds条件保留と両立する
     assert!(!output.shapes.iter().any(
         |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "120.0")
     ));
+    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        crate::ultimate_view::ultimate_table(ui, &mut app)
+    });
+    assert_eq!(app.session.diagnostic_csv(), before);
     app.session
         .core
         .scoped
@@ -222,6 +264,7 @@ fn gui未採用のピーク表示と手動切替はds条件保留と両立する
         .member_capacities_n
         .clear();
     app.session.core.design_rank_auto = true;
+    app.session.core.scoped.staleness.unsaved_changes = false;
     let output = ctx.run_ui(egui::RawInput::default(), |ui| {
         crate::design_view::holding_evaluation_inputs(ui, &mut app);
     });
@@ -261,8 +304,19 @@ fn gui未採用のピーク表示と手動切替はds条件保留と両立する
         .as_ref()
         .unwrap()
         .member_capacities_n
-        .iter()
-        .any(|(_, q)| *q == 0.0));
+        .is_empty());
+    assert!(!app.session.core.scoped.staleness.unsaved_changes);
+    let missing = app.session.compute_holding_capacity().err().unwrap();
+    assert!(missing.contains("耐力入力がありません"), "{missing}");
+    let sepika_app::app::HoldingInputs::Available(view) = app.session.holding_inputs().unwrap()
+    else {
+        panic!("正加力の評価点")
+    };
+    let (elem, shown) = view.ds_capacities_n()[0];
+    assert_eq!(shown, 0.);
+    app.session.set_holding_ds_capacity_n(elem, 100.);
+    app.session.set_holding_ds_capacity_n(elem, 0.);
+    assert!(app.session.core.scoped.staleness.unsaved_changes);
     assert!(app
         .session
         .compute_holding_capacity()

@@ -103,18 +103,21 @@ impl App {
         if !self.begin_analysis_job() {
             return;
         }
+        let scope = source.as_ref().map_or(DiagnosticScope::Lumped, |s| {
+            DiagnosticScope::history(s, true)
+        });
         if self.core.analysis_cfg.lumped_dim
             == sepika_solver::dynamic::lumped_mass::StickDim::Planar
         {
             if let Err(error) =
                 sepika_job::lumped_mass::validate_planar_lumped_floors(&self.core.model)
             {
-                self.report_error(error.to_string());
+                self.calculation_error(scope, error.to_string());
                 return;
             }
         }
         if let Err(error) = self.require_lumped_prerequisites() {
-            self.report_error(error);
+            self.calculation_error(scope, error);
             return;
         }
         if source.as_ref().is_some_and(|source| {
@@ -281,7 +284,7 @@ impl App {
         self.core.scoped.view_lumped_vibration_case = None;
         self.core.scoped.results = Some(bundle);
         self.core.scoped.staleness.mark_non_calc_edited();
-        self.report_error(reason);
+        self.calculation_error(DiagnosticScope::Lumped, reason);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -308,6 +311,10 @@ impl App {
             self.report_error("質点系の開始後に生成条件が変わったため結果を破棄しました。質点系を再実行してください。");
             return;
         }
+        let scope = source.as_ref().map_or(DiagnosticScope::Lumped, |s| {
+            DiagnosticScope::history(s, true)
+        });
+        self.clear_attempt(&scope);
         match res {
             Ok(result) => {
                 if result.response.is_some() && source.is_none() {
@@ -366,16 +373,17 @@ impl App {
                 }
                 self.core.scoped.last_error = None;
             }
-            Err(e) => self.report_error(e),
+            Err(e) => self.calculation_error(scope, e),
         }
     }
 
     /// 質点系サンプル波で時刻歴を開始する。
     pub fn start_lumped_mass_sample_th_job(&mut self) {
+        self.clear_attempt(&DiagnosticScope::Wave(true));
         let wave = match sepika_job::sample_lumped_ground_motion(&self.core.analysis_cfg) {
             Ok(wave) => wave,
             Err(e) => {
-                self.report_error(e.to_string());
+                self.calculation_error(DiagnosticScope::Wave(true), e.to_string());
                 return;
             }
         };
@@ -384,7 +392,7 @@ impl App {
                 let input = self.lumped_time_history_input(accel, "サンプル".into());
                 self.request_analysis(PendingAnalysis::LumpedMassTimeHistory(Box::new(input)));
             }
-            Err(e) => self.report_error(e),
+            Err(e) => self.calculation_error(DiagnosticScope::Wave(true), e),
         }
     }
 

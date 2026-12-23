@@ -48,8 +48,9 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
         ));
     let loads = sepika_job::compute_seismic_auto_load_cases(&model, &cfg, None);
     sepika_job::apply_auto_load_cases(&mut model, &loads.cases);
-    let concentrated = compute_pushover(model.clone(), cfg).unwrap();
+    let mut concentrated = compute_pushover(model.clone(), cfg).unwrap();
     let verify_width = |run: &sepika_solver::nonlinear::pushover::PushoverResult| {
+        use sepika_design_jp::steel::limits::SteelLimitCriteria;
         use sepika_solver::nonlinear::pushover::SteelLimitKind;
         for (member, kind) in [
             (0, SteelLimitKind::ColumnWidthThickness),
@@ -60,13 +61,41 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
                     event.check.member.0 == member
                         && event.check.kind == kind
                         && event.check.width_thickness_warning().is_some()
-                        && !event.check.prevents_design_adoption()
+                        && !event.prevents_adoption
                 }),
                 "部材 {member} の幅厚比"
             );
         }
     };
     verify_width(&concentrated);
+    {
+        use sepika_design_jp::steel::limits::SteelLimitCriteria;
+        use sepika_solver::dynamic::lumped_mass::reduction::IdentificationSource;
+        use sepika_solver::nonlinear::pushover::{PushoverTarget, SteelLimitKind};
+        let points = &concentrated.capacity_curve;
+        let second = points[1].roof_disp.abs();
+        concentrated.target = Some(PushoverTarget::from_max_disp(second));
+        assert_eq!(
+            IdentificationSource::new(&model, &concentrated)
+                .unwrap()
+                .limit()
+                .0,
+            1
+        );
+        let unavailable = concentrated
+            .steel_limit_checks
+            .iter_mut()
+            .find(|event| event.check.kind == SteelLimitKind::BeamWidthThickness)
+            .unwrap();
+        unavailable.step = points[1].step;
+        unavailable.check.ratio = None;
+        unavailable.prevents_adoption = unavailable.check.prevents_design_adoption();
+        let reason = IdentificationSource::new(&model, &concentrated)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(reason.contains("鋼部材の別途照査"), "{reason}");
+    }
     model.elements[2].force_regime = sepika_core::model::ForceRegime::Fiber;
     let seismic = |d| {
         compute_seismic(

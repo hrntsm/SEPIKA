@@ -14,8 +14,6 @@ use sepika_solver::statics::linear::StaticOnce;
 
 use crate::app::{App, ResultsBundle, StaticCaseKey, StaticKey};
 
-pub(crate) const NONCOLLAPSED_CAUTION: &str = "非崩壊階の設計用Dsは最初の崩壊時点の応力で算定。追加水平力による別途評価を省いているため、Ds・Qunを過小評価する場合があります。非崩壊階のQu・合否は別途確認してください。";
-
 pub(crate) fn noncollapsed_description(story: &NoncollapsedStoryDs) -> String {
     let value = match &story.design {
         Ok(demand) => {
@@ -486,7 +484,9 @@ pub fn build_report_csv(app: &App) -> String {
             Ok(stories) if !stories.is_empty() => {
                 has_noncollapsed_ds = stories.iter().any(|story| story.design.is_ok());
                 out.push_str("\n[非崩壊階の設計用Ds・必要保有水平耐力]\n");
-                out.push_str(&format!("注意,{}\n", csv_cell(NONCOLLAPSED_CAUTION)));
+                if let Some(d) = stories.iter().find_map(NoncollapsedStoryDs::caution) {
+                    out.push_str(&format!("注意,{}\n", csv_cell(&d.message)));
+                }
                 for story in stories {
                     out.push_str(&format!(
                         "{}\n",
@@ -507,7 +507,7 @@ pub fn build_report_csv(app: &App) -> String {
     }
     let shortfalls = report.shortfalls;
     for line in &shortfalls {
-        out.push_str(&format!("許容変形量での比較,{}\n", csv_cell(line)));
+        out.push_str(&format!("保有水平耐力の比較,{}\n", csv_cell(&line.message)));
     }
     let holding_reasons = app.holding_reasons(&[]);
     if !holding_reasons.is_empty() {
@@ -545,6 +545,8 @@ pub fn build_report_csv(app: &App) -> String {
     }
     let Some(results) = &app.core.scoped.results else {
         out.push_str("\n(解析結果なし)\n");
+        out.push_str("\n[計算診断]\n");
+        out.push_str(&app.diagnostic_csv());
         return out;
     };
 
@@ -970,6 +972,8 @@ pub fn build_report_csv(app: &App) -> String {
         }
     }
 
+    out.push_str("\n[計算診断]\n");
+    out.push_str(&app.diagnostic_csv());
     out
 }
 
@@ -1556,6 +1560,7 @@ pub fn member_shear_rows(
 pub fn width_thickness_warnings(
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
 ) -> Vec<String> {
+    use sepika_design_jp::steel::limits::SteelLimitCriteria;
     let mut peaks = std::collections::BTreeMap::new();
     for record in &po.steel_limit_checks {
         let check = &record.check;
@@ -1597,6 +1602,7 @@ pub fn steel_member_limit_rows(
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
     step: Option<u32>,
 ) -> Vec<(String, String)> {
+    use sepika_design_jp::steel::limits::SteelLimitCriteria;
     po.steel_limit_checks
         .iter()
         .filter(|record| {

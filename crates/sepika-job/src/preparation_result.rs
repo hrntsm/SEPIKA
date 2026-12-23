@@ -68,6 +68,8 @@ pub struct PreparationResult {
     pub diag_errors: usize,
     /// モデル整合性チェックの警告件数。
     pub diag_warnings: usize,
+    #[serde(default)]
+    pub notices: Vec<sepika_core::diagnostic::Diagnostic>,
     /// 未設定の床板割当領域（計算前に確認し、結果・帳票へ常時記載する）。
     #[serde(default)]
     pub unset_floor_regions: Vec<sepika_core::ids::FloorPlateAssignmentRegionId>,
@@ -521,6 +523,7 @@ pub fn build_preparation_result(
         load_cases: build_prep_load_cases(model),
         diag_errors,
         diag_warnings,
+        notices: Vec::new(),
         unset_floor_regions,
         unset_wall_regions,
     })

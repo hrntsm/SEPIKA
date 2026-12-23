@@ -158,28 +158,7 @@ impl Staleness {
     }
 }
 
-/// 診断の重要度。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum DiagSeverity {
-    Error,
-    Warning,
-    Info,
-}
-
-/// 診断が指す対象（クリックで 3D 選択・インスペクタへ反映するために持つ）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum DiagTarget {
-    Node(NodeId),
-    Member(ElemId),
-}
-
-/// モデル整合性チェックの結果1件。
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Diagnostic {
-    pub severity: DiagSeverity,
-    pub message: String,
-    pub target: Option<DiagTarget>,
-}
+pub use sepika_core::diagnostic::{DiagSeverity, DiagTarget, Diagnostic};
 
 use sepika_design_jp::floor::{BeamCheck, SlabCheck};
 
@@ -564,36 +543,90 @@ impl App {
     pub fn set_last_notice(&mut self, notice: String) {
         self.core.scoped.last_notice = Some(notice);
     }
-    pub fn design_frame_mut(
+    pub fn set_design_frame(
         &mut self,
-    ) -> &mut sepika_design_jp::secondary::holding_capacity::FrameType {
-        &mut self.core.design_frame
+        value: sepika_design_jp::secondary::holding_capacity::FrameType,
+    ) {
+        if self.core.design_frame != value {
+            self.core.design_frame = value;
+            self.core.scoped.staleness.unsaved_changes = true;
+            self.core.scoped.holding_capacity_source = None;
+        }
     }
-    pub fn design_rank_mut(
+    pub fn set_design_rank(
         &mut self,
-    ) -> &mut sepika_design_jp::secondary::holding_capacity::MemberRank {
-        &mut self.core.design_rank
+        value: sepika_design_jp::secondary::holding_capacity::MemberRank,
+    ) {
+        if self.core.design_rank != value {
+            self.core.design_rank = value;
+            self.core.scoped.staleness.unsaved_changes = true;
+            self.core.scoped.holding_capacity_source = None;
+        }
     }
-    pub fn design_rank_auto_mut(&mut self) -> &mut bool {
-        &mut self.core.design_rank_auto
+    pub fn set_design_rank_auto(&mut self, value: bool) {
+        if self.core.design_rank_auto != value {
+            self.core.design_rank_auto = value;
+            self.core.scoped.staleness.unsaved_changes = true;
+            self.core.scoped.holding_capacity_source = None;
+        }
     }
-    pub fn wall_structure_mut(&mut self) -> &mut bool {
-        &mut self.core.wall_structure
+    pub fn set_wall_structure(&mut self, value: bool) {
+        if self.core.wall_structure != value {
+            self.core.wall_structure = value;
+            self.core.scoped.staleness.unsaved_changes = true;
+            self.core.scoped.holding_capacity_source = None;
+        }
     }
-    pub fn ultimate_include_bond_mut(&mut self) -> &mut bool {
-        &mut self.core.ultimate_include_bond
+    fn ultimate_settings_changed(&mut self, include_bond_changed: bool) {
+        self.core.scoped.staleness.unsaved_changes = true;
+        if self
+            .core
+            .scoped
+            .holding_capacity_source
+            .as_ref()
+            .is_some_and(|s| {
+                self.has_bond_records(s.direction, s.ds_conditions.push_sign)
+                    || (include_bond_changed && self.bond_members().next().is_some())
+            })
+        {
+            self.core.scoped.holding_capacity_source = None;
+        }
     }
-    pub fn ultimate_upper_factor_mut(&mut self) -> &mut f64 {
-        &mut self.core.ultimate_upper_factor
+    pub fn set_ultimate_include_bond(&mut self, value: bool) {
+        if self.core.ultimate_include_bond != value {
+            self.core.ultimate_include_bond = value;
+            self.ultimate_settings_changed(true);
+        }
     }
-    pub fn ultimate_biaxial_shear_mut(&mut self) -> &mut bool {
-        &mut self.core.ultimate_biaxial_shear
+    pub const ULTIMATE_FACTOR_RANGE: std::ops::RangeInclusive<f64> = 0.1..=2.0;
+
+    pub fn set_ultimate_upper_factor(&mut self, value: f64) {
+        if !Self::ULTIMATE_FACTOR_RANGE.contains(&value) {
+            self.set_last_error("上限強度倍率は0.1以上2.0以下で入力してください。".into());
+            return;
+        }
+        if self.core.ultimate_upper_factor != value {
+            self.core.ultimate_upper_factor = value;
+            self.ultimate_settings_changed(false);
+        }
     }
-    pub fn ultimate_biaxial_bending_mut(&mut self) -> &mut bool {
-        &mut self.core.ultimate_biaxial_bending
+    pub fn set_ultimate_biaxial_shear(&mut self, value: bool) {
+        if self.core.ultimate_biaxial_shear != value {
+            self.core.ultimate_biaxial_shear = value;
+            self.ultimate_settings_changed(false);
+        }
     }
-    pub fn ultimate_use_pushover_mut(&mut self) -> &mut bool {
-        &mut self.core.ultimate_use_pushover
+    pub fn set_ultimate_biaxial_bending(&mut self, value: bool) {
+        if self.core.ultimate_biaxial_bending != value {
+            self.core.ultimate_biaxial_bending = value;
+            self.ultimate_settings_changed(false);
+        }
+    }
+    pub fn set_ultimate_use_pushover(&mut self, value: bool) {
+        if self.core.ultimate_use_pushover != value {
+            self.core.ultimate_use_pushover = value;
+            self.ultimate_settings_changed(false);
+        }
     }
 }
 
@@ -718,6 +751,11 @@ pub struct ModelScoped {
     pub staleness: Staleness,
     /// モデル整合性チェック（診断）の結果一覧。`run_diagnostics` で再構築する。
     pub diagnostics: Vec<Diagnostic>,
+    diagnostic_revision: u64,
+    diagnostic_attempts: Vec<diagnostics::Attempt>,
+    review_diagnostics: Vec<diagnostics::Review>,
+    pub saved_diagnostics: Vec<diagnostics::DiagnosticSection>,
+    preparation_notices: Vec<Diagnostic>,
     /// 準備計算（解析前の前処理）の結果。解析前に階の分布・剛域・Ai 分布・
     /// 荷重集計を確認するために保持する。`run_preparation`／
     /// 各解析実行時の `ensure_preparation` で再構築する。
@@ -796,6 +834,11 @@ impl Default for ModelScoped {
             pending_plate_loss_edit: None,
             staleness: Staleness::default(),
             diagnostics: Vec::new(),
+            diagnostic_revision: 0,
+            diagnostic_attempts: Vec::new(),
+            review_diagnostics: Vec::new(),
+            saved_diagnostics: Vec::new(),
+            preparation_notices: Vec::new(),
             preparation: None,
             prepared_frame_analysis: None,
             ds_wall_details: Vec::new(),
@@ -827,15 +870,16 @@ pub use result_validity::INVALID_CHECK_COMPONENTS;
 pub use result_validity::{rc_beam_confirmations, rc_bond, HoldingEvaluationInput, ResultInputKey};
 use sepika_job::holding::points::HoldingCapacitySource;
 mod actions;
+pub mod diagnostics;
 pub use actions::design::{
     ColumnConfirmationView, HoldingInputs, HoldingPointDraft, HoldingReview,
 };
+use diagnostics::DiagnosticScope;
 mod preparation;
 
 pub use preparation::{
     ai_mode_label, load_case_kind_label, member_kind_label, member_rank_label, soil_class_label,
     steel_member_use_label, story_level_kind_label, story_structure_label, zone_source_label,
-    RIGID_ZONE_RATIO_WARN,
 };
 
 #[cfg(test)]

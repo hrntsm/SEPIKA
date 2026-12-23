@@ -964,11 +964,11 @@ fn rc_reference_checks_the_yield_moment_domain_for_short_and_basic_spans() {
             sepika_core::section_shape::StandardRebar::D16,
         );
         ensure_nonlinear_input(&inadequate).unwrap();
-        let notices =
-            crate::factory::rc_beam_reference_notices(&inadequate.elements[0], &inadequate);
-        assert_eq!(notices.len(), 1);
-        assert!(notices[0].contains("My用"));
-        assert_eq!(notices[0].contains("αy用"), span == 2400.);
+        let sections =
+            crate::factory::rc_beam_reference_ratios(&inadequate.elements[0], &inadequate);
+        assert_eq!(sections.len(), 1);
+        assert!(sections[0].ratios.pt_yield_ratio < 0.004);
+        assert_eq!(sections[0].span_ratio >= 2.0, span == 2400.);
 
         let mut unsupported = model.clone();
         unsupported.materials[1].name = "USD685".into();
@@ -1712,6 +1712,11 @@ fn directional_flange_needs_confirmed_area_and_checks_effective_width_ratio() {
             StrengthBasis::Nominal,
         )
     };
+    assert!(
+        crate::factory::beam_reference_diagnostics(&model.elements[0], &model)
+            .0
+            .is_none()
+    );
     directional_reference(&mut model, [None, Some(0)]);
     let issue = check(&model).unwrap();
     assert!(issue.contains("未確認"), "{issue}");
@@ -1727,10 +1732,17 @@ fn directional_flange_needs_confirmed_area_and_checks_effective_width_ratio() {
         rebar.bottom = vec![2];
     }
     assert_eq!(check(&model), None);
-    let notices = crate::factory::rc_beam_reference_notices(&model.elements[0], &model);
-    assert_eq!(notices.len(), 2);
-    assert!(notices[0].contains("i端下端引張") && notices[1].contains("j端下端引張"));
-    assert!(notices
+    let (assumption, sections) =
+        crate::factory::beam_reference_diagnostics(&model.elements[0], &model);
+    assert_eq!(assumption.unwrap().code, "D03006");
+    let lower: Vec<_> = sections
         .iter()
-        .all(|s| s.contains("αy用") && !s.contains("My用")));
+        .filter(|s| s.ratios.pt_alpha_ratio < 0.004)
+        .collect();
+    assert_eq!(lower.len(), 2);
+    assert_eq!(
+        [lower[0].position, lower[1].position],
+        ["i端下端引張", "j端下端引張"]
+    );
+    assert!(lower.iter().all(|s| s.ratios.pt_yield_ratio >= 0.004));
 }

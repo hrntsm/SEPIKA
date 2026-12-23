@@ -1784,11 +1784,12 @@ fn design_check_covers_every_member() {
                     let i = app.core.model.node(elem.nodes[0]).unwrap();
                     let j = app.core.model.node(elem.nodes[1]).unwrap();
                     let span_mm = sepika_core::geom::vec3::dist(i.coord, j.coord);
-                    let lengths = sepika_core::model::column_buckling_lengths_mm(
-                        &app.core.model,
-                        elem,
-                        [None; 2],
-                    );
+                    let lengths =
+                        sepika_design_jp::steel::buckling_length::column_buckling_lengths_mm(
+                            &app.core.model,
+                            elem,
+                            [None; 2],
+                        );
                     let [Some(y), Some(z)] = lengths else {
                         panic!("{lengths:?}")
                     };
@@ -2191,7 +2192,7 @@ fn steel_portal_uniform_bracing_allows_evaluation_and_preserves_response_and_imp
         event.check.kind == sepika_solver::nonlinear::pushover::SteelLimitKind::BeamBracedByLayout
             && event.check.ratio.is_none()
             && event.check.detail.contains("作用高さ")
-            && !event.check.prevents_design_adoption()
+            && !event.prevents_adoption
     }));
     assert!(po.ds_evaluation.is_none());
     assert_eq!(po.capacity_evaluation.as_ref().unwrap().step, last.step);

@@ -62,7 +62,7 @@ pub use rc_bond::{
 };
 pub use rc_check::{
     collect_rc_ultimate_checks, collect_rc_ultimate_checks_with_cutoffs, rc_ultimate_kind,
-    RcBondAdoption, RcUltimateSectionCheck, UltimateCheck,
+    BondFinding, RcBondAdoption, RcUltimateSectionCheck, UltimateCheck,
 };
 pub use rc_strength::biaxial_margin;
 

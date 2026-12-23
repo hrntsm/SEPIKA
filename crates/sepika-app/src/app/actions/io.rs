@@ -38,7 +38,10 @@ impl App {
 
     /// 表示中のレポートを UTF-8 の CSV として保存し、失敗はログに記録する。
     pub fn save_report_csv(&mut self, path: &std::path::Path, csv: &str) {
-        if let Err(error) = std::fs::write(path, csv) {
+        self.save_report(path, csv);
+    }
+    pub fn save_report(&mut self, path: &std::path::Path, text: &str) {
+        if let Err(error) = std::fs::write(path, text) {
             self.report_error(format!("レポート保存エラー: {error}"));
         }
     }
@@ -238,6 +241,9 @@ impl App {
             }
         }
 
+        let diagnostics = self.archive_diagnostics();
+        let diagnostic_bytes =
+            self.encoded_or_notice(Some(rmp_serde::to_vec_named(&diagnostics)), "診断");
         let extras = sepika_io::ovika::OvikaExtras {
             preparation: prep_bytes.as_deref(),
             results: results_bytes.as_deref(),
@@ -262,14 +268,19 @@ impl App {
             }
             model
         });
-        let save_result = sepika_io::ovika::save_ovika(
+        let save_result = sepika_io::ovika::save_ovika_with_diagnostics(
             &path,
             save_model.as_ref().unwrap_or(&self.core.model),
             extras,
+            diagnostic_bytes.as_deref(),
         );
         if let Some((spatial, lumped)) = taken_vibration_cases {
             self.core.model.vibration_cases = spatial;
             self.core.model.lumped_vibration_cases = lumped;
+        }
+        if save_result.is_ok() && diagnostic_bytes.is_some() {
+            self.core.scoped.saved_diagnostics = diagnostics.sections;
+            self.core.scoped.diagnostic_revision += 1;
         }
         match save_result {
             Ok(()) => {
@@ -416,6 +427,14 @@ impl App {
                     );
                 }
                 self.prune_orphan_vibration_cases();
+                if let Some(archive) = self
+                    .decode_on_load::<crate::app::diagnostics::archive::Archive>(
+                        contents.diagnostics,
+                        "診断",
+                    )
+                {
+                    self.restore_diagnostics(archive);
+                }
                 self.core.scoped.project_path = Some(path);
                 if weight_preparation_required {
                     self.report_notice("保存された地震用重量の生成記録が現在の入力または重量と一致しません。準備計算を再実行してください。");

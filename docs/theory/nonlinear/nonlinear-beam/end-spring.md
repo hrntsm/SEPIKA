@@ -179,7 +179,7 @@ H形大梁の両端支持と[保有耐力横補剛の均等配置](../../../desi
 
 『2025年版 建築物の構造関係技術基準解説書』p.393に収録された平成19年国土交通省告示第594号第4第三号は、架構の崩壊状態を確認する際に、局部座屈等による構造耐力上支障のある急激な耐力低下のおそれがないことの確認を求めます。指針4章の判定比が1を超えたときに警告を出して計算を続ける扱いはSEPIKAの判断です。[Ds用の幅厚比種別](../../../design/seismic/member-rank/steel.md)は同書pp.397–399の昭和55年建設省告示第1792号第3による別の判定です。指針の幅厚比超過だけで部材をFDに変更しません。
 
-**実装参照**　`crates/sepika-solver/src/nonlinear/pushover/steel_limits.rs`、`crates/sepika-app/src/summary.rs`。
+**実装参照**　`crates/sepika-design-jp/src/steel/limits.rs`、`crates/sepika-app/src/summary.rs`。
 
 H形梁では十分な横補剛を仮定し、横座屈耐力や式(5.3.1.a)・(5.3.1.b)の補剛間隔による載荷の打切りは行いません。集中ばねでは区間の横座屈耐力比の超過・未確認、降伏モーメントを超える領域の塑性回転に必要な補剛間隔の不適合などを別途照査として表示します。両方式とも[保有耐力横補剛の配置](../../../design/allowable/03_08_鋼大梁の必要横補剛数.md)を照査し、条件を満たさない場合に解析の最大荷重を設計に採用しないでください。
 
@@ -216,7 +216,7 @@ SEPIKAの増分解析はP–Δ効果を省略します。結果画面とCSVに�
 
 <div class="impl-ref">
 
-**実装参照**：断面の降伏面は `SteelYieldSurface`（`crates/sepika-element/src/frame/steel_yield.rs`）、材端ばねは `SteelConcentratedBeam`（`crates/sepika-element/src/frame/steel_concentrated.rs`）、横座屈係数と弾性横座屈モーメントの算定は `crates/sepika-section/src/steel_buckling.rs`、梁・柱の部材耐力と塑性回転の照査は `SteelLimits`（`crates/sepika-solver/src/nonlinear/pushover/steel_limits.rs`）が扱います。
+**実装参照**：断面の降伏面は `SteelYieldSurface`（`crates/sepika-element/src/frame/steel_yield.rs`）、材端ばねは `SteelConcentratedBeam`（`crates/sepika-element/src/frame/steel_concentrated.rs`）、横座屈係数と弾性横座屈モーメントの算定は `crates/sepika-section/src/steel_buckling.rs`、梁・柱の部材耐力と塑性回転の照査は `SteelLimits`（`crates/sepika-design-jp/src/steel/limits.rs`）が扱います。
 
 </div>
 

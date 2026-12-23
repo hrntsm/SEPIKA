@@ -42,6 +42,8 @@ impl App {
         res: Result<sepika_solver::dynamic::timehistory::ResponseResult, String>,
         source: TimeHistorySource,
     ) {
+        let scope = DiagnosticScope::history(&source, false);
+        self.clear_attempt(&scope);
         match res {
             Ok(res) => {
                 if source.target.is_some_and(|id| {
@@ -78,7 +80,7 @@ impl App {
                 self.core.scoped.staleness.mark_fresh();
                 self.core.scoped.last_error = None;
             }
-            Err(e) => self.report_error(e),
+            Err(e) => self.calculation_error(scope, e),
         }
     }
 
@@ -181,10 +183,11 @@ impl App {
     fn sample_time_history_input(
         &mut self,
     ) -> Option<TimeHistoryInput<sepika_solver::dynamic::timehistory::GroundMotion>> {
+        self.clear_attempt(&DiagnosticScope::Wave(false));
         match Self::sample_wave(&self.core.analysis_cfg) {
             Ok(wave) => Some(self.time_history_input(wave, "サンプル".into())),
             Err(e) => {
-                self.report_error(e.to_string());
+                self.calculation_error(DiagnosticScope::Wave(false), e.to_string());
                 None
             }
         }

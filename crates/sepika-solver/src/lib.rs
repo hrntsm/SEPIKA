@@ -18,3 +18,9 @@ pub mod common;
 pub mod dynamic;
 pub mod nonlinear;
 pub mod statics;
+
+#[cfg(test)]
+extern crate self as sepika_solver;
+#[cfg(test)]
+#[path = "../tests/support/mechanics.rs"]
+mod mechanics;

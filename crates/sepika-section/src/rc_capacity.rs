@@ -434,6 +434,13 @@ fn alpha_y_with_axial(
 /// RC梁の降伏モーメントと降伏時剛性低下率の基本式で比較された実験資料の引張鉄筋比（小数）。
 pub const RC_BEAM_TEST_PT: std::ops::RangeInclusive<f64> = 0.004..=0.028;
 
+impl RcRebarRatios {
+    /// 短スパン式には基本式の実験範囲を適用しない。
+    pub fn alpha_outside_test_range(&self, a_over_d: f64) -> bool {
+        a_over_d >= 2.0 && !RC_BEAM_TEST_PT.contains(&self.pt_alpha_ratio)
+    }
+}
+
 /// RC材端ばねの降伏時部材角を評価するせん断スパン比 a/D。
 pub const RC_SHEAR_SPAN_RATIO: std::ops::RangeInclusive<f64> = 1.0..=5.0;
 

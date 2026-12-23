@@ -538,6 +538,7 @@ pub(super) fn column_check(
     shear_reference_valid: bool,
     column_gravity: ColumnGravityMode,
     incomplete: &mut Option<String>,
+    warnings: &mut Vec<sepika_core::diagnostic::Diagnostic>,
 ) -> CheckOutcome {
     let long_term = ctx.term == LoadTerm::Long;
     let strict_gravity = column_gravity.requires_exact_gravity();
@@ -785,11 +786,11 @@ pub(super) fn column_check(
         }
     };
     let capacity = |qa: Option<f64>| qa.map_or_else(|| "未算定".into(), |qa| format!("{qa:.1} N"));
-    let finish_section = |basis,
-                          mut detail: String,
-                          mut components: Vec<CheckComponent>,
-                          boundary_shear_only: bool,
-                          incomplete: &mut Option<String>| {
+    let mut finish_section = |basis,
+                              mut detail: String,
+                              mut components: Vec<CheckComponent>,
+                              boundary_shear_only: bool,
+                              incomplete: &mut Option<String>| {
         if ordinary && super::bond::column_bond_scope(shape, mat).is_ok() {
             for axis in 0..2 {
                 match super::bond::column_flexural(
@@ -813,6 +814,7 @@ pub(super) fn column_check(
                 .expect("柱の断面諸元と配筋は確認済み");
             components.extend(prov.provision_component());
             detail.push_str(&prov.warning_suffix());
+            warnings.extend(prov.warnings);
         }
         CheckOutcome::Checked(CheckResult {
             basis,

@@ -1,5 +1,9 @@
-use super::*;
-use crate::geom::vec3::{dist, dot, local_frame_axes};
+use sepika_core::geom::vec3::{dist, dot, local_frame_axes};
+use sepika_core::{
+    dof::Dof6Mask,
+    ids::NodeId,
+    model::{Constraint, ElementData, ElementKind, EndCondition, Model, Node},
+};
 
 /// 理想支持条件が確定する場合の座屈長さ係数と両端横補剛の有無。
 pub fn ideal_buckling_conditions(model: &Model, elem: &ElementData) -> Option<(f64, bool)> {

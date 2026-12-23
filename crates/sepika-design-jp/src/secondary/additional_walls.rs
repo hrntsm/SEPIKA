@@ -143,7 +143,10 @@ fn resolved(model: &Model, piers: &[super::opening_piers::OpeningPier]) -> Vec<A
 }
 
 /// 加算区間と指定層を検証し、方立て壁の認識結果を準備計算に返す。
-pub fn validate_additional_walls(model: &Model) -> Result<Vec<String>, String> {
+pub fn validate_additional_walls(
+    model: &Model,
+) -> Result<Vec<sepika_core::diagnostic::Diagnostic>, String> {
+    use sepika_core::diagnostic::{DiagSeverity, Diagnostic};
     let cfg = &model.stress_cfg.irregularity;
     let expanded = sepika_core::wall_expand::with_wall_elements(model);
     let piers = super::opening_piers::opening_piers(&expanded);
@@ -151,7 +154,7 @@ pub fn validate_additional_walls(model: &Model) -> Result<Vec<String>, String> {
     let mut notices = Vec::new();
     for story in cfg.opening_piers.keys() {
         if !piers.iter().any(|p| p.story == *story) {
-            notices.push(format!("上端階ID {}: 加算対象の方立て壁がありません。開口・梁際スリット・層の設定を確認してください。",story.0));
+            notices.push(Diagnostic::warning("D07000",format!("上端階ID {}: 加算対象の方立て壁がありません。開口・梁際スリット・層の設定を確認してください。",story.0)).at(format!("上端階 {}",story.0)));
         }
     }
     for layer in model.layers() {
@@ -164,13 +167,17 @@ pub fn validate_additional_walls(model: &Model) -> Result<Vec<String>, String> {
         } else {
             "加算条件未指定のため自動加算なし"
         };
-        notices.push(format!(
-            "{}: 方立て壁{count}区間を認識。{status}。",
-            layer.name
-        ));
+        notices.push(
+            Diagnostic::new(
+                "D07001",
+                DiagSeverity::Info,
+                format!("{}: 方立て壁{count}区間を認識。{status}。", layer.name),
+            )
+            .at(layer.name.clone()),
+        );
     }
     if !piers.is_empty() {
-        notices.push("方立て壁は独立した解析部材にしていません。重量は壁版で計上します。上下剛接の場合、周辺柱・梁への付加応力を別途確認してください。ルート1・2-1の許容応力度設計で重量以外を無視する場合は、Awに算入できない壁か確認してください。".into());
+        notices.push(Diagnostic::warning("D07002","方立て壁は独立した解析部材にしていません。重量は壁版で計上します。上下剛接の場合、周辺柱・梁への付加応力を別途確認してください。ルート1・2-1の許容応力度設計で重量以外を無視する場合は、Awに算入できない壁か確認してください。"));
     }
     for (i, w) in walls.iter().enumerate() {
         wall_input(&expanded, &walls[..i], w)

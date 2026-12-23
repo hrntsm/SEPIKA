@@ -1,5 +1,6 @@
 //! 二次設計（保有水平耐力計算）。
 mod additional_walls;
+pub mod adoption;
 pub mod ds_group;
 pub mod eccentricity;
 pub mod eccentricity_analysis;
@@ -9,9 +10,11 @@ pub mod holding_members;
 pub mod member_rank;
 mod opening_piers;
 pub mod principal_axis;
+pub mod rc_column_confirmation;
 pub mod rc_column_cutoff;
 pub mod rc_column_ds;
 pub mod rc_column_ds_bond;
+pub mod rc_column_evaluation;
 pub mod rc_column_shape;
 pub mod steel_ds;
 pub mod stiffness_ratio;

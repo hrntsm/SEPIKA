@@ -105,8 +105,9 @@ fn 半剛柱脚は理想ピンと固定の間で張出し自由端を拘束に�
     use sepika_core::{
         dof::Dof6Mask,
         ids::{ElemId, NodeId},
-        model::{column_buckling_lengths_mm, EndCondition, Model},
+        model::{EndCondition, Model},
     };
+    use sepika_design_jp::steel::buckling_length::column_buckling_lengths_mm;
     let mut m = input::portal(1.);
     let lengths = |m: &Model| column_buckling_lengths_mm(m, &m.elements[0], [None, None]);
     let pin = lengths(&m)[0].unwrap();

@@ -1,7 +1,9 @@
 use serde::Deserialize;
 use std::process::Command;
 
+mod diagnostics;
 mod exports;
+mod responsibilities;
 
 #[derive(Deserialize)]
 struct Metadata {
@@ -136,7 +138,14 @@ pub fn run() -> anyhow::Result<()> {
     exports::check(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/sepika-app/src"),
     )?;
-    println!("クレート間の直接依存 {count} 件と sepika-app の再公開を確認しました");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    let ledger = diagnostics::load(root)?;
+    responsibilities::check(&root.join("crates"), &ledger)?;
+    println!(
+        "クレート間の直接依存 {count} 件と sepika-app の再公開・各層の責務・診断台帳を確認しました"
+    );
     Ok(())
 }
 

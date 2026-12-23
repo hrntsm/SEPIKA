@@ -12,7 +12,7 @@ use super::mechanism::mechanism_at_step;
 use super::rc_wall_shear::{RcWallShearBreak, RcWallShearSystem, RcWallShearUpper};
 use super::response::story_heights;
 use super::shear_yield::build_shear_yield_thresholds;
-use super::steel_limits::{SteelLimitCheck, SteelLimitKind, SteelLimits};
+use super::steel_limits::{SteelEvaluation, SteelLimitCheck};
 use super::step_record::StepRecorder;
 use super::types::{
     DuctilityMethod, MemberHistory, PushoverResult, PushoverSign, PushoverTarget,
@@ -101,7 +101,7 @@ impl SolverState {
 }
 
 /// 指定した長期荷重項（空ならなし）を先行載荷して増分解析を行う。`max_disp` は目標変位 [mm]。0 以下なら終了目標なし。
-pub fn pushover_analysis(
+pub fn pushover_analysis<S: SteelEvaluation>(
     model: &Model,
     dofmap: &DofMap,
     reducer: &Reducer,
@@ -110,7 +110,7 @@ pub fn pushover_analysis(
     max_disp: f64,
     gravity_terms: &[(sepika_core::ids::LoadCaseId, f64)],
 ) -> Result<PushoverResult, String> {
-    pushover_analysis_recording(
+    pushover_analysis_recording::<S>(
         model,
         dofmap,
         reducer,
@@ -125,7 +125,7 @@ pub fn pushover_analysis(
 /// `max_steps` は荷重係数 1 までの基準分割数。終了目標は [`PushoverTarget`] で指定する。
 /// 検証済みの長期荷重項を先行載荷する。空なら先行載荷しない。
 #[allow(clippy::too_many_arguments)]
-pub fn pushover_analysis_recording(
+pub fn pushover_analysis_recording<S: SteelEvaluation>(
     model: &Model,
     dofmap: &DofMap,
     reducer: &Reducer,
@@ -135,7 +135,7 @@ pub fn pushover_analysis_recording(
     gravity_terms: &[(sepika_core::ids::LoadCaseId, f64)],
     ductility_method: DuctilityMethod,
 ) -> Result<PushoverResult, String> {
-    pushover_analysis_recording_signed(
+    pushover_analysis_recording_signed::<S>(
         model,
         dofmap,
         reducer,
@@ -151,7 +151,7 @@ pub fn pushover_analysis_recording(
 
 /// 符号付き水平加力で増分解析を実行する。変位目標は指定した加力側への値 [mm]。
 #[allow(clippy::too_many_arguments)]
-pub fn pushover_analysis_recording_signed(
+pub fn pushover_analysis_recording_signed<S: SteelEvaluation>(
     model: &Model,
     dofmap: &DofMap,
     reducer: &Reducer,
@@ -162,7 +162,7 @@ pub fn pushover_analysis_recording_signed(
     gravity_terms: &[(sepika_core::ids::LoadCaseId, f64)],
     ductility_method: DuctilityMethod,
 ) -> Result<PushoverResult, PushoverError> {
-    pushover_with_brittle_check(
+    pushover_with_brittle_check::<S>(
         model,
         dofmap,
         reducer,
@@ -191,7 +191,7 @@ pub fn brittle_index(dir: SeismicDir, sign: PushoverSign) -> usize {
 
 /// 脆性部材を指定した方向では、収束した試行ごとに終局検定を行う。
 #[allow(clippy::too_many_arguments)]
-pub fn pushover_with_brittle_check(
+pub fn pushover_with_brittle_check<S: SteelEvaluation>(
     model: &Model,
     dofmap: &DofMap,
     reducer: &Reducer,
@@ -428,7 +428,7 @@ pub fn pushover_with_brittle_check(
     let steel_limit_refinements = 14;
     let wall_limit_refinements = 40;
     let mut termination = None;
-    let steel_limits = SteelLimits::new(model);
+    let steel_limits = S::new(model);
     let mut steel_upper: Option<(f64, String)> = None;
     let mut wall_upper: Option<RcWallShearUpper> = None;
     let mut range_upper: Option<RcWallRangeUpper> = None;
@@ -450,7 +450,7 @@ pub fn pushover_with_brittle_check(
         recorder
             .record(0.0, model, dofmap, &behaviors, &total_disp)
             .map_err(PushoverError::Analysis)?;
-        recorder.record_steel_checks(checks);
+        recorder.record_steel_checks(checks, &steel_limits);
         st.rc_wall.commit(&mut recorder);
         if let Some((selection, check)) = brittle {
             let ratios = check(model, recorder.last_members(), selection)
@@ -581,7 +581,7 @@ pub fn pushover_with_brittle_check(
                     let response = recorder
                         .record(current_lambda, model, dofmap, &behaviors, &total_disp)
                         .map_err(PushoverError::Analysis)?;
-                    recorder.record_steel_checks(checks);
+                    recorder.record_steel_checks(checks, &steel_limits);
                     lambda = current_lambda;
                     st.rc_wall.commit(&mut recorder);
                     if let Some(wall_break) = wall_break {
@@ -775,9 +775,14 @@ pub fn pushover_with_brittle_check(
     recorded.steel_limit_checks.splice(
         0..0,
         steel_limits
-            .uniform
-            .into_iter()
-            .map(|check| super::types::SteelLimitRecord { step: 0, check }),
+            .initial_checks()
+            .iter()
+            .cloned()
+            .map(|check| super::types::SteelLimitRecord {
+                step: 0,
+                prevents_adoption: steel_limits.prevents_adoption(&check),
+                check,
+            }),
     );
     let last = recorded.confirmed_history.last().ok_or_else(|| {
         PushoverError::Analysis("最終確定ステップの部材別応答がありません".into())
@@ -843,7 +848,7 @@ pub fn pushover_with_brittle_check(
         shear_yields: recorded.shear_yields,
         shear_diagnostics: recorded.shear_diagnostics,
         steel_limit_checks: recorded.steel_limit_checks,
-        steel_design_issue: sepika_core::material_grade::steel_holding_material_issue(model),
+        steel_design_issue: steel_limits.material_issue(model),
         mechanism,
         qu,
         member_response,
@@ -974,7 +979,7 @@ fn apply_initial_load(
     gravity_member_loads: &[Vec<MemberLoad>],
     total_disp: &mut [f64],
     st: &mut SolverState,
-    steel_limits: Option<&SteelLimits>,
+    steel_limits: Option<&dyn SteelEvaluation>,
 ) -> Result<Vec<SteelLimitCheck>, PushoverError> {
     match try_load_step(
         model,
@@ -1025,7 +1030,7 @@ fn try_load_step(
     phase: &str,
     total_disp: &mut [f64],
     st: &mut SolverState,
-    steel_limits: Option<&SteelLimits>,
+    steel_limits: Option<&dyn SteelEvaluation>,
     wall_step: Option<WallStep<'_, '_>>,
 ) -> Result<LoadStepOutcome, ElementUpdateError> {
     let snapshot = StateSnapshot::capture(behaviors);
@@ -1063,7 +1068,9 @@ fn try_load_step(
                     return Err(error);
                 }
             };
-            if let Some(reason) = steel_limit_reason(behaviors, &checks) {
+            if let Some(reason) =
+                steel_limits.and_then(|limits| limits.stop_reason(behaviors, &checks))
+            {
                 snapshot.restore(behaviors);
                 return Ok(LoadStepOutcome::SteelLimit(reason));
             }
@@ -1235,112 +1242,19 @@ pub(super) fn reached_brittle(ratio: f64, upper: Option<f64>) -> bool {
 fn steel_checks(
     model: &Model,
     behaviors: &[Box<dyn ElementBehavior>],
-    limits: Option<&SteelLimits>,
+    limits: Option<&dyn SteelEvaluation>,
 ) -> Result<Vec<SteelLimitCheck>, ElementUpdateError> {
     let Some(limits) = limits else {
         return Ok(Vec::new());
     };
     // 円形中空断面の梁など、幅厚比の対象外にも材端のせん断照査がある。
-    let mut checks = if limits.is_empty() {
-        Vec::new()
+    let responses = if limits.needs_responses() {
+        super::geom::member_recording_responses(model, behaviors)
+            .map_err(ElementUpdateError::Other)?
     } else {
-        let responses = super::geom::member_recording_responses(model, behaviors)
-            .map_err(ElementUpdateError::Other)?;
-        limits.evaluate(&responses)
+        Vec::new()
     };
-    for (element, behavior) in model.elements.iter().zip(behaviors) {
-        let Some(ends) = behavior.steel_end_shear_bending() else {
-            continue;
-        };
-        let directions = if matches!(
-            model
-                .element_section(element)
-                .and_then(|section| section.shape.as_ref()),
-            Some(sepika_core::section_shape::SectionShape::SteelPipe { .. })
-        ) {
-            ["せん断合力", ""]
-        } else {
-            ["z曲げ面", "y曲げ面"]
-        };
-        for (end_name, status) in ["i端", "j端"].into_iter().zip(ends) {
-            for ((axis, ratio), factor) in directions
-                .into_iter()
-                .zip(status.guideline_ratio)
-                .zip(status.reduction)
-            {
-                if ratio.is_some() || factor < 1.0 {
-                    let mut detail = format!("{end_name} {axis}");
-                    if factor < 1.0 {
-                        detail.push_str(&format!(" 曲げ耐力の低減係数 {factor:.3}"));
-                    }
-                    checks.push(SteelLimitCheck {
-                        member: element.id,
-                        interval_mm: None,
-                        kind: SteelLimitKind::ShearGuidelineRatio,
-                        ratio,
-                        detail,
-                        stop_at_capacity: false,
-                        ends: [false; 2],
-                    });
-                }
-            }
-            if status.short_span_warning {
-                checks.push(SteelLimitCheck {
-                    member: element.id,
-                    interval_mm: None,
-                    kind: SteelLimitKind::ShortShearSpanWarning,
-                    ratio: None,
-                    detail: format!("{end_name} 強軸曲げ"),
-                    stop_at_capacity: false,
-                    ends: [false; 2],
-                });
-            }
-            if let Some(reason) = status.issue {
-                checks.push(SteelLimitCheck {
-                    member: element.id,
-                    interval_mm: None,
-                    kind: SteelLimitKind::ShearWithBending,
-                    ratio: None,
-                    detail: format!("{end_name} {reason}"),
-                    stop_at_capacity: false,
-                    ends: [false; 2],
-                });
-            }
-        }
-    }
-    Ok(checks)
-}
-
-fn steel_limit_reason(
-    behaviors: &[Box<dyn ElementBehavior>],
-    checks: &[SteelLimitCheck],
-) -> Option<String> {
-    checks.iter().find_map(|check| {
-        if matches!(check.kind, SteelLimitKind::BeamPlasticBracing) {
-            return None;
-        }
-        let plastic_before_limit = behaviors
-            .get(check.member.index())
-            .and_then(|behavior| behavior.steel_end_plasticity())
-            .is_some_and(|ends| {
-                ends.iter()
-                    .zip(check.ends)
-                    .any(|(end, restricted)| restricted && end.has_plastic_rotation_increment())
-            });
-        let capacity_reached = check.stop_at_capacity && check.ratio.is_some_and(|r| r >= 1.0);
-        (capacity_reached || plastic_before_limit).then(|| {
-            let label = check.member.0;
-            let reason = match check.kind {
-                SteelLimitKind::ColumnStrength => "柱の部材耐力への到達",
-                SteelLimitKind::ColumnPlasticRotation => "柱の塑性回転条件を満たさない",
-                _ => check.kind.label(),
-            };
-            let interval = check.interval_mm.map_or(String::new(), |[start, end]| {
-                format!("（実材軸上 {start:.1}–{end:.1} mm）")
-            });
-            format!("部材ID {label}{interval} {reason}。{}", check.detail)
-        })
-    })
+    Ok(limits.evaluate_step(model, &responses, behaviors))
 }
 
 /// 固定外力 `f_ext` に対する Newton 反復。

@@ -157,7 +157,7 @@ fn run_pushover(rigid: f64, seismic_weight: f64, steps: usize) -> PushoverResult
     let model = portal_frame(rigid, seismic_weight);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    pushover_analysis(
+    pushover_analysis::<sepika_design_jp::steel::limits::SteelLimits>(
         &model,
         &dofmap,
         &reducer,

@@ -89,7 +89,7 @@
 - [準備計算](preparation/index.md)
     - [準備計算が確定させる内容](preparation/details/updates.md)
     - [RC壁の終局せん断耐力の計算条件](preparation/details/wall.md)
-    - [モデル整合性チェック](preparation/details/diagnostics.md)
+    - [診断一覧とモデル整合性チェック](preparation/details/diagnostics.md)
 - [階の分布](preparation/01_階の分布.md)
     - [FL・SL と階高](preparation/stories/levels.md)
     - [階と層](preparation/stories/story.md)

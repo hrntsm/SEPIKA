@@ -13,7 +13,6 @@ use sepika_app::units::to_display::{
 use crate::app::{
     ai_mode_label, load_case_kind_label, member_kind_label, member_rank_label, soil_class_label,
     steel_member_use_label, story_level_kind_label, story_structure_label, zone_source_label, App,
-    RIGID_ZONE_RATIO_WARN,
 };
 use sepika_app::analysis::PreparationResult;
 
@@ -689,7 +688,7 @@ fn rigid_zone_section(ui: &mut egui::Ui, prep: &PreparationResult) {
                 ui.label(format!("{:.1} / {:.1}", r.face_i, r.face_j));
             });
             row.col(|ui| {
-                if r.ratio > RIGID_ZONE_RATIO_WARN {
+                if sepika_app::app::diagnostics::rigid_zone_warning(r.ratio) {
                     ui.colored_label(crate::theme::BEST_YELLOW, format!("{:.3}", r.ratio));
                 } else {
                     ui.label(format!("{:.3}", r.ratio));

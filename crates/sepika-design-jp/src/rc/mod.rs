@@ -8,6 +8,7 @@ use sepika_core::section_shape::SectionShape;
 mod beam;
 pub(crate) mod beam_bending_slab;
 pub(crate) mod beam_flexure;
+pub mod beam_reference;
 mod beam_slab_qd1;
 pub(crate) mod bond;
 mod clear_span;
@@ -163,14 +164,15 @@ impl RcDesign {
                 None,
             );
         }
-        self.check_with_gravity_mode(
+        let (outcome, incomplete, _) = self.check_with_gravity_mode(
             forces,
             sec,
             mat,
             ctx,
             None,
             ColumnGravityMode::SingleOutcome,
-        )
+        );
+        (outcome, incomplete)
     }
 
     pub(crate) fn check_with_gravity_mode(
@@ -181,7 +183,12 @@ impl RcDesign {
         ctx: &DesignCtx,
         missing_shear_reference: Option<&str>,
         column_gravity: ColumnGravityMode,
-    ) -> (CheckOutcome, Option<String>) {
+    ) -> (
+        CheckOutcome,
+        Option<String>,
+        Vec<sepika_core::diagnostic::Diagnostic>,
+    ) {
+        let mut warnings = Vec::new();
         let material_issue =
             crate::material_strength::main_rebar_category_issue(ctx.rebar_material.as_ref())
                 .or_else(|| {
@@ -219,6 +226,7 @@ impl RcDesign {
                 missing_shear_reference,
                 column_gravity,
                 &mut section_issue,
+                &mut warnings,
             )
         };
         let incomplete =
@@ -260,7 +268,7 @@ impl RcDesign {
                     combine_incomplete_reasons(reason, Some(axis_reason))
                 });
             if mechanism.girder_yield_holds.iter().all(Option::is_none) {
-                return (outcome, incomplete);
+                return (outcome, incomplete, warnings);
             }
             let torsion = crate::member_design_check::member_torsion_exclusion_reason(forces);
             let shear_detail = match &outcome {
@@ -291,7 +299,7 @@ impl RcDesign {
         } else {
             incomplete
         };
-        (outcome, incomplete)
+        (outcome, incomplete, warnings)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -305,6 +313,7 @@ impl RcDesign {
         shear_issue: Option<&str>,
         column_gravity: ColumnGravityMode,
         section_issue: &mut Option<String>,
+        warnings: &mut Vec<sepika_core::diagnostic::Diagnostic>,
     ) -> CheckOutcome {
         let (shape, fc_raw) =
             match Self::validate_section(sec, mat, ctx, main_rebar_valid, shear_rebar_valid) {
@@ -323,6 +332,7 @@ impl RcDesign {
                 shear_rebar_valid,
                 shear_issue.is_none(),
                 section_issue,
+                warnings,
             ),
             _ => column::column_check(
                 forces,
@@ -335,6 +345,7 @@ impl RcDesign {
                 shear_issue.is_none(),
                 column_gravity,
                 section_issue,
+                warnings,
             ),
         }
     }

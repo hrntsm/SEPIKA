@@ -112,17 +112,15 @@ impl App {
     }
 
     pub(crate) fn uses_first_collapse_ds(&self) -> bool {
-        use sepika_design_jp::secondary::holding_capacity::FrameType;
-        matches!(
-            self.core.design_frame,
-            FrameType::RcFrame | FrameType::RcWall
-        ) && self.current_rc_wall_report_run().is_some_and(|run| {
-            if run.has_brittle_break() {
+        self.current_rc_wall_report_run().is_some_and(|run| {
+            sepika_design_jp::secondary::holding_ds::first_collapse_ds(
+                self.core.design_frame,
+                run,
                 self.earlier_other_collapse_for_run(run)
-                    .is_ok_and(|v| v.is_some())
-            } else {
-                run.rc_wall_shear_break().is_some()
-            }
+                    .ok()
+                    .flatten()
+                    .map(|other| other.point.step),
+            )
         })
     }
 }
@@ -135,6 +133,16 @@ mod tests {
     use sepika_solver::statics::analysis::SeismicDir;
 
     include!("../../../../tests/support/holding_adoption_fixtures.rs");
+
+    #[test]
+    fn 設計条件の変更は解析履歴を保持し保有耐力の参照だけを解除する() {
+        let mut app = ready();
+        app.set_wall_structure(app.state().wall_structure);
+        assert!(app.core.scoped.holding_capacity_source.is_some());
+        app.set_wall_structure(!app.state().wall_structure);
+        assert!(app.core.scoped.holding_capacity_source.is_none());
+        assert!(app.current_latest_holding_run().is_ok());
+    }
 
     #[test]
     fn reviewing_a_held_result_preserves_the_model_and_the_last_selection() {

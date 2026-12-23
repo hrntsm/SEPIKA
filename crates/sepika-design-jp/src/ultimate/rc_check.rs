@@ -123,6 +123,27 @@ pub struct UltimateCheck {
     pub detail: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum BondFinding {
+    Passed,
+    Failed,
+    Omitted,
+}
+
+impl BondFinding {
+    pub fn priority(self) -> u8 {
+        u8::from(self == Self::Failed)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Passed => "別途照査で適合",
+            Self::Failed => "別途照査で不適合",
+            Self::Omitted => "省略",
+        }
+    }
+}
+
 /// 大地震時の付着照査による部材種別と保有水平耐力の採用条件。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RcBondAdoption {
@@ -135,6 +156,31 @@ pub enum RcBondAdoption {
 }
 
 impl UltimateCheck {
+    pub fn diagnostics(&self) -> Vec<sepika_core::diagnostic::Diagnostic> {
+        use sepika_core::diagnostic::Diagnostic;
+        let mut rows = Vec::new();
+        if let Some(reason) = &self.unchecked_reason {
+            rows.push(Diagnostic::warning("D07039", reason).member(self.elem));
+        } else if !self.ok {
+            rows.push(
+                Diagnostic::warning("D07040", format!("終局検定が不適合です。{}", self.basis))
+                    .member(self.elem),
+            );
+        }
+        if let Some(reason) = &self.bond_unchecked_reason {
+            rows.push(Diagnostic::warning("D07041", reason).member(self.elem));
+        }
+        if let Some(bond) = &self.beam_through_bond {
+            if bond.cutoff.as_ref().is_some_and(|c| c.outer_cutoff) {
+                rows.push(
+                    Diagnostic::warning("D07033", super::rc_beam_cutoff::OUTER_CUTOFF_CAUTION)
+                        .member(self.elem)
+                        .at(format!("i端内法面から {} mm", bond.distance_from_i_face_mm)),
+                );
+            }
+        }
+        rows
+    }
     /// 未検定と NG の部材数。未検定の部材を NG に含めない。
     pub fn counts(checks: &[Self]) -> (usize, usize) {
         let unchecked = checks
@@ -160,6 +206,54 @@ impl UltimateCheck {
 }
 
 impl RcBondAdoption {
+    pub fn from_beam_check(check: Result<super::RcUltimateBeamThroughBondCheck, &str>) -> Self {
+        match check {
+            Ok(value) => value.bond_adoption(),
+            Err(reason) => Self::Pending(reason.to_owned()),
+        }
+    }
+
+    /// 現在の条件に一致する照査を統合する。確定した不適合は省略や照査の無効化より優先する。
+    pub fn resolve(
+        column: Option<Self>,
+        beam: Option<Self>,
+        elastic: Option<Self>,
+        external: Option<(BondFinding, String)>,
+        enabled: bool,
+        has_records: bool,
+    ) -> Self {
+        for check in [&column, &beam, &elastic] {
+            if let Some(Self::Failed(reason)) = check {
+                return Self::Failed(reason.clone());
+            }
+        }
+        if let Some((finding, reason)) = external {
+            return if finding == BondFinding::Failed {
+                Self::Failed(reason)
+            } else {
+                Self::Confirmed
+            };
+        }
+        if let Some(check) = column {
+            return check;
+        }
+        if let Some(check) = beam.or(elastic) {
+            return if enabled {
+                check
+            } else {
+                Self::Pending("梁の付着照査が無効です".into())
+            };
+        }
+        let reason = if has_records {
+            "配筋・計算条件または根拠が確認時と一致しません。再確認が必要です"
+        } else if !enabled {
+            "付着照査が無効で、別途照査・省略の根拠なし"
+        } else {
+            "付着応力度・カットオフ筋の有無と必要延長が未確認"
+        };
+        Self::Pending(reason.into())
+    }
+
     pub(super) fn from_checks(
         margin: Option<f64>,
         reason: Option<&str>,
@@ -2076,5 +2170,59 @@ pub fn rc_ultimate_kind(shape: &SectionShape) -> Option<MemberKind> {
             Some(MemberKind::Column)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod bond_adoption_tests {
+    use super::{
+        BondFinding,
+        RcBondAdoption::{self, Confirmed, Failed, Pending},
+    };
+
+    #[test]
+    fn 照査無効や別途確認でも柱と梁の不適合を優先する() {
+        for i in 0..3 {
+            let mut inputs = [None, None, None];
+            inputs[i] = Some(Failed("不適合".into()));
+            let [column, beam, elastic] = inputs;
+            assert_eq!(
+                RcBondAdoption::resolve(
+                    column,
+                    beam,
+                    elastic,
+                    Some((BondFinding::Omitted, "別途確認".into())),
+                    false,
+                    true
+                ),
+                Failed("不適合".into())
+            );
+        }
+        assert_eq!(
+            RcBondAdoption::resolve(
+                None,
+                Some(Confirmed),
+                None,
+                Some((BondFinding::Failed, "外部".into())),
+                true,
+                true
+            ),
+            Failed("外部".into())
+        );
+        assert_eq!(
+            RcBondAdoption::resolve(
+                Some(Pending("未確認".into())),
+                None,
+                None,
+                Some((BondFinding::Passed, "外部".into())),
+                true,
+                true
+            ),
+            Confirmed
+        );
+        assert!(matches!(
+            RcBondAdoption::resolve(None, Some(Confirmed), None, None, false, true),
+            Pending(_)
+        ));
     }
 }

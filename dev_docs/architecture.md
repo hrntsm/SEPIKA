@@ -99,14 +99,14 @@ cargo run -p sepika-gui --locked
 
 [保有水平耐力の評価](../crates/sepika-job/src/holding/mod.rs) では、アプリが方向・加力符号ごとの保存結果と
 現在の入力を照合し、Ds 判定用と Qu 比較用の評価点を渡します。計算側は[崩壊時の評価点と層範囲](../crates/sepika-job/src/holding/points.rs)
-を確認し、同じ壁展開済みモデルを [RC 柱の照査](../crates/sepika-job/src/holding/rc_column.rs) と部材種別の判定に使います。
-画面と CSV は同じ[採用保留の判定](../crates/sepika-job/src/holding/conditions.rs)を使い、
+を確認し、同じ壁展開済みモデルを [RC 柱の照査](../crates/sepika-design-jp/src/secondary/rc_column_evaluation.rs) と部材種別の判定に使います。
+画面と CSV は同じ[層別の耐力比較](../crates/sepika-design-jp/src/secondary/holding_capacity.rs)と[採用保留の理由](../crates/sepika-job/src/holding/conditions.rs)を使い、
 独立に算定できた非崩壊階の結果や耐力不足も表示します。
 [Ds の決定](../crates/sepika-design-jp/src/secondary/holding_ds.rs)と[指定脆性部材の耐力比](../crates/sepika-design-jp/src/ultimate/brittle.rs)は `sepika-design-jp` が担当します。
 
 [保有水平耐力](../crates/sepika-app/src/app/actions/design/holding.rs)と[終局検定](../crates/sepika-app/src/app/actions/design/ultimate.rs)の表示では、
 `holding_review` と `ultimate_review` が準備済みモデルと記録済みの応答を読み取ります。
-表示によって剛域、生成パネル、採用元を更新しません。表示する βu は照合した採用元の層別応答から取得します。
+診断への記録は実行操作で行います。表示によって剛域、生成パネル、採用元を更新しません。表示する βu は照合した採用元の層別応答から取得します。
 
 [準備計算の集計](../crates/sepika-job/src/preparation_result.rs) と
 [層指標の算定](../crates/sepika-design-jp/src/secondary/story_metrics.rs) は、
@@ -120,8 +120,16 @@ GUIはモデル・解析状態と表示・選択状態を分離します。編�
 各クレートの直接依存が[許可した依存先](../xtask/src/check_deps.rs)に収まることを、通常用とテスト用に分けて CI と次のコマンドで確認します。
 
 ```bash
-cargo run -p xtask -- check-deps
+cargo run -p xtask --locked -- check-deps
 ```
+
+同じ検査で、公開 API と[責務をまたぐ判定](../xtask/src/check_deps/responsibilities.rs)、[診断台帳](diagnostics.json)の登録・変更も確認します。鋼部材の照査には、ジョブから増分解析へ渡す [SteelEvaluation](../crates/sepika-solver/src/nonlinear/pushover/steel_limits.rs) を使います。[設計側](../crates/sepika-design-jp/src/steel/limits.rs)が照査し、解析側が確定前の打切りと確定後の記録を扱います。
+
+## 計算結果と診断
+
+[診断の共通型](../crates/sepika-core/src/diagnostic.rs)はコード・重要度・本文と、該当する場合は対象・位置・ステップを持ちます。発番元は判定の責務で決めます。判定を持つ層で診断を作るか、その層が記録した判定結果から診断に変換します。重要度から計算の停止や設計への採用可否を決める処理は置きません。発番・移管の扱いは [ADR 0301](adr/0301-diagnostic-codes.md) に従います。
+
+[App::diagnostic_report](../crates/sepika-app/src/app/diagnostics.rs) は画面の選択に依存せず、保持結果を入力と照合して工程順に返します。[ADR 0302](adr/0302-diagnostic-report.md) に従い、計算書などで利用するときは各区分の状態を先に確認します。今回失敗と前回結果は別の区分で返すため、前回値を今回の成功として扱わないでください。[保存時の記録](../crates/sepika-app/src/app/diagnostics/archive.rs)と現在の診断を区別し、入力と設定が一致するときだけ実行失敗を復元します。終局検定と保有水平耐力は実行した判定を方向別に保持します。増分解析では対象と位置ごとの回数、発生ステップ、最大比のステップを返します。[診断CSVと計算書の診断章](../crates/sepika-app/src/app/diagnostics/output.rs)は同じ区分と集約結果を使用します。[診断タブ](../crates/sepika-gui/src/app/diagnostic_panel.rs) はこの結果を表示します。
 
 ## クレート一覧
 
@@ -133,8 +141,8 @@ cargo run -p xtask -- check-deps
 | `sepika-section` | 断面性能、曲げ耐力、RC 部材・壁のせん断耐力 |
 | `sepika-element` | 梁・板・仕口パネル要素、RC 梁の材端ばね |
 | `sepika-load` | Ai 分布・床/壁/部材の荷重・重量・質量 |
-| `sepika-solver` | 各種解析 |
-| `sepika-design-jp` | 日本仕様設計計算 |
+| `sepika-solver` | 力学量、数値解析、収束・停止制御 |
+| `sepika-design-jp` | 日本の規準の適用、設計計算と結果の採否 |
 | `sepika-io` | プロジェクト・結果の入出力、波形ライブラリ |
 | `sepika-edit` | 編集トランザクション |
 | `sepika-job` | 解析の前処理、解析条件の適用、求解と検定の実行順序 |

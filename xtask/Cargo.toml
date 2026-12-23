@@ -8,6 +8,7 @@ license = "MIT"
 anyhow = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
 percent-encoding = "2"
+proc-macro2 = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
-syn = { version = "2", features = ["full"] }
+syn = { version = "2", features = ["full", "visit"] }

@@ -11,6 +11,7 @@ OVIKAはZIPコンテナです。各項目は次の名前で格納します。
 | `model.msgpack` | 必須 | 入力モデル |
 | `preparation.msgpack` | 任意 | 準備計算結果 |
 | `results.msgpack` | 任意 | 解析・検定結果 |
+| `diagnostics.msgpack` | 任意 | 保存時の診断一覧と直近の実行失敗などの記録 |
 | `analysis_settings.msgpack` | 任意 | 解析・検定設定、波形の選択、プロジェクト識別と固定参照 |
 
 MessagePackの構造体は入れ子を含めフィールド名付きのmapで保存し、フィールド順序には依存しません。RC梁柱の鉄筋寸法は、標準呼び名を文字列、数値径を数値で格納します。標準公称値で検定する場合は、[断面編集](../../../model/section-input/beam-column-rebar.md)で標準呼び名を指定します。

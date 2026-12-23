@@ -293,6 +293,67 @@ mod tests {
     }
 
     #[test]
+    fn 断面検定の診断は参考と対象外を除き未検定と判明した超過を区別する() {
+        use crate::design_batch::FrameChecks;
+        use crate::joint_wiring::{JointCheck, JointKind, RcJointRole};
+        use crate::wall_check::{WallCheck, WallCheckKind, WallSkipKind};
+        use sepika_core::ids::NodeId;
+        let joint = |role| {
+            JointCheck::new(
+                NodeId(12),
+                JointKind::RcShear {
+                    axis: 0,
+                    positive_side: None,
+                    role,
+                },
+                "接合部",
+                CheckOutcome::Checked(check(&[(Shear, 1.1)])),
+            )
+        };
+        let wall = |kind, outcome| WallCheck {
+            plate: None,
+            elem: None,
+            node: None,
+            case: "EX".into(),
+            kind: WallCheckKind::AllowableShear,
+            shear_method: None,
+            seismic_target: true,
+            seismic_scope: None,
+            skip_kind: kind,
+            outcome,
+            reference_skeleton: None,
+        };
+        let missing = CheckOutcome::Skipped {
+            reason: "未入力".into(),
+        };
+        let frame = FrameChecks {
+            joint_checks: vec![
+                joint(RcJointRole::Reference),
+                joint(RcJointRole::Assessment),
+            ],
+            wall_checks: vec![
+                wall(Some(WallSkipKind::NotApplicable), missing.clone()),
+                wall(None, CheckOutcome::Checked(check(&[(Shear, 1.0)]))),
+                wall(Some(WallSkipKind::MissingInput), missing),
+                wall(
+                    None,
+                    CheckOutcome::Checked(check(&[(Shear, 1.1), (Bending, f64::NAN)])),
+                ),
+            ],
+            ..Default::default()
+        };
+        let rows = frame.calculation_diagnostics();
+        assert_eq!(
+            rows.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(),
+            ["D07028", "D07029", "D07029", "D07030"]
+        );
+        assert_eq!(
+            rows[0].target,
+            Some(sepika_core::diagnostic::DiagTarget::Node(NodeId(12)))
+        );
+    }
+
+    #[test]
     fn joint_references_require_all_components_and_do_not_count_as_assessments() {
         use crate::joint_wiring::{JointCheck, JointKind, RcJointRole};
         use sepika_core::ids::NodeId;

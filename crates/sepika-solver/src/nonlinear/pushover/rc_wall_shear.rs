@@ -902,7 +902,7 @@ mod tests {
         let reducer = Reducer::build(&model, &dofmap);
         for sign in [PushoverSign::Positive, PushoverSign::Negative] {
             let solve = |limit| {
-                pushover_analysis_recording_signed(
+                pushover_analysis_recording_signed::<crate::mechanics::Mechanics>(
                     &model,
                     &dofmap,
                     &reducer,
@@ -1024,7 +1024,7 @@ mod tests {
     fn run(model: &Model, sign: PushoverSign) -> PushoverResult {
         let dofmap = DofMap::build(model);
         let reducer = Reducer::build(model, &dofmap);
-        let mut result = pushover_analysis_recording_signed(
+        let mut result = pushover_analysis_recording_signed::<crate::mechanics::Mechanics>(
             model,
             &dofmap,
             &reducer,

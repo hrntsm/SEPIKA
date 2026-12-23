@@ -150,7 +150,7 @@ impl App {
             .elastic
             .retain(|r| matches!(r.summary.bond_adoption(), RcBondAdoption::Failed(_)));
         entries.elastic.push(record);
-        self.core.scoped.staleness.unsaved_changes = true;
+        self.holding_input_changed(dir, sign, true);
         Ok(())
     }
 }

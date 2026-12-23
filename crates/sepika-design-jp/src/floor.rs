@@ -10,8 +10,8 @@
 
 mod checks;
 pub use checks::{
-    check_floor_supports, floor_design_checks, BeamCheck, BeamCheckTarget, FloorDesignChecks,
-    FloorSupports, SlabCheck,
+    check_floor_supports, floor_design_checks, secondary_diagnostics, BeamCheck, BeamCheckTarget,
+    FloorDesignChecks, FloorSupports, SlabCheck,
 };
 
 use sepika_core::model::{BeamSupport, Material, SecondaryBeamBoltConnection, Section};
@@ -354,7 +354,7 @@ pub fn secondary_beam_steel_e_and_ft<'a>(
         return Ok(None);
     }
     if mat
-        .and_then(|mat| sepika_core::material_grade::steel_design_scope_issue(sec, mat))
+        .and_then(|mat| crate::steel::scope::steel_design_scope_issue(sec, mat))
         .is_some()
     {
         return Ok(None);

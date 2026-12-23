@@ -414,6 +414,7 @@ fn contract_reason(category: &str, saved: Option<u32>, current: u32) -> Option<S
 
 impl App {
     pub(crate) fn validate_restored_results(&mut self) {
+        self.core.scoped.diagnostic_revision += 1;
         if self.core.scoped.results.is_none() {
             self.core.scoped.last_static = None;
             self.core.scoped.staleness.results_stale = true;
@@ -424,6 +425,25 @@ impl App {
         self.core.scoped.staleness.results_stale = false;
         self.core.scoped.staleness.design_stale = false;
         self.reject_result_contracts();
+        if let Some(bundle) = self.core.scoped.results.as_mut() {
+            use sepika_design_jp::steel::limits::SteelLimitCriteria;
+            for run in bundle
+                .pushover_x
+                .iter_mut()
+                .chain(bundle.pushover_y.iter_mut())
+                .chain(
+                    bundle
+                        .rc_beam_opposite_runs
+                        .iter_mut()
+                        .filter_map(Option::as_deref_mut),
+                )
+                .chain(bundle.holding_evaluations.iter_mut().map(|v| &mut v.run))
+            {
+                for record in &mut run.steel_limit_checks {
+                    record.prevents_adoption = record.check.prevents_design_adoption();
+                }
+            }
+        }
         self.reject_unsupported_panel_results(true);
         if let Some(key) = self.core.scoped.last_static {
             if let Err(reason) = self.require_selected_static_input() {
@@ -858,6 +878,7 @@ impl App {
         };
         adoptions.retain(|input| !same_purpose_direction(input));
         adoptions.push(input);
+        self.holding_input_changed(dir, sign, true);
         Ok(())
     }
 
@@ -880,7 +901,10 @@ impl App {
         self.result_input_with_settings(key, self.core.analysis_cfg)
     }
 
-    fn relevant_settings(key: &ResultInputKey, cfg: AnalysisSettings) -> AnalysisSettings {
+    pub(super) fn relevant_settings(
+        key: &ResultInputKey,
+        cfg: AnalysisSettings,
+    ) -> AnalysisSettings {
         let mut relevant = AnalysisSettings {
             ai_mode: cfg.ai_mode,
             z: cfg.z,

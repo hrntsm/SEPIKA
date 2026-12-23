@@ -193,7 +193,11 @@ fn listed_steel_f(
     })
 }
 
-fn certified_steel_thickness_issue(name: &str, grade: &str, thickness_mm: f64) -> Option<String> {
+pub fn certified_steel_thickness_issue(
+    name: &str,
+    grade: &str,
+    thickness_mm: f64,
+) -> Option<String> {
     let (within_range, range) = match grade {
         "BCR295" => Some(((6.0..=28.0).contains(&thickness_mm), "6 ≤ t ≤ 28 mm")),
         "BCP235" | "BCP325" => Some(((12.0..=40.0).contains(&thickness_mm), "12 ≤ t ≤ 40 mm")),
@@ -232,26 +236,6 @@ pub fn steel_product_shape_issue(name: &str, shape: Option<&SectionShape>) -> Op
         }
         _ => None,
     }
-}
-
-/// 材種・製品の適用範囲外を示す。材料割当や板厚そのものの不正は個別の入力検証で扱う。
-pub fn steel_design_scope_issue(sec: &Section, mat: &Material) -> Option<String> {
-    if mat.category != MaterialCategory::Steel {
-        return None;
-    }
-    let Some(grade) = steel_grade_base(&mat.name) else {
-        return Some(format!(
-            "鋼材「{}」は基準強度 F の対応リストにありません",
-            mat.name.trim()
-        ));
-    };
-    steel_product_shape_issue(&mat.name, sec.shape.as_ref()).or_else(|| {
-        steel_product_thicknesses(sec)
-            .into_iter()
-            .flatten()
-            .filter(|t| t.is_finite() && *t > 0.0)
-            .find_map(|t| certified_steel_thickness_issue(&mat.name, grade, t))
-    })
 }
 
 /// 断面形状の製品板厚 [mm]。形状から確認できない場合は断面に明示された板厚を使う。
@@ -375,25 +359,6 @@ pub fn resolve_incremental_steel_strength(sec: &Section, mat: &Material) -> Resu
     } else {
         nominal_steel_yield_mpa(assigned_steel_material(Some(mat))?)
     }
-}
-
-/// 保有水平耐力の判定に必要な鋼部材の材料強度を確認できない場合に、対象と理由を返す。
-pub fn steel_holding_material_issue(model: &crate::model::Model) -> Option<String> {
-    use crate::model::ElementKind;
-    use crate::structure_kind::{member_structure_kind, StructureKind};
-
-    model.elements.iter().find_map(|elem| {
-        if !matches!(elem.kind, ElementKind::Beam | ElementKind::Brace)
-            || member_structure_kind(model, elem) != StructureKind::S
-        {
-            return None;
-        }
-        let strength = model.element_section(elem).ok_or_else(|| "断面が未割当です".to_owned())
-            .and_then(|section| resolve_steel_section_f(section, model.element_material(elem)));
-        strength.err().map(|reason| format!(
-            "部材 ID {} の鋼材強度: {reason}。この増分解析を保有水平耐力・保証設計に採用できません", elem.id.0
-        ))
-    })
 }
 
 const ORDINARY_JIS_REBAR_MAX_STRENGTH_FACTOR: f64 = 1.1;

@@ -1019,7 +1019,7 @@ pub(crate) fn validate_steel_panel_inputs(model: &Model) -> Result<(), String> {
         };
         let material = sec.material.and_then(|id| model.materials.get(id.index()));
         if material
-            .and_then(|mat| sepika_core::material_grade::steel_design_scope_issue(sec, mat))
+            .and_then(|mat| crate::steel::scope::steel_design_scope_issue(sec, mat))
             .is_some()
         {
             continue;

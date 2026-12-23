@@ -35,6 +35,7 @@ pub enum IssueSeverity {
 
 /// モデルの不備 1 件。
 pub struct ModelIssue {
+    pub code: &'static str,
     /// 解析を止めるか（[`IssueSeverity`]）。
     pub severity: IssueSeverity,
     /// 対象 ID と是正方法を含む、単体で完結する説明文。
@@ -48,9 +49,10 @@ pub struct ModelIssue {
 
 impl ModelIssue {
     /// 対象を特定できない不備。
-    fn model(message: impl Into<String>) -> Self {
+    fn model(code: &'static str, message: impl Into<String>) -> Self {
         let message = message.into();
         Self {
+            code,
             severity: IssueSeverity::Error,
             short: message.clone(),
             message,
@@ -59,9 +61,17 @@ impl ModelIssue {
     }
 
     /// 部材を名指しする不備。`what` と `remedy` から説明文を組み立てる。
-    fn members(what: &str, label: &str, ids: Vec<ElemId>, short: &str, remedy: &str) -> Self {
+    fn members(
+        code: &'static str,
+        what: &str,
+        label: &str,
+        ids: Vec<ElemId>,
+        short: &str,
+        remedy: &str,
+    ) -> Self {
         let raw: Vec<u32> = ids.iter().map(|id| id.0).collect();
         Self {
+            code,
             severity: IssueSeverity::Error,
             message: id_list_message(what, label, &raw, remedy),
             short: short.to_string(),
@@ -70,9 +80,17 @@ impl ModelIssue {
     }
 
     /// 節点を名指しする不備。
-    fn nodes(what: &str, label: &str, ids: Vec<NodeId>, short: &str, remedy: &str) -> Self {
+    fn nodes(
+        code: &'static str,
+        what: &str,
+        label: &str,
+        ids: Vec<NodeId>,
+        short: &str,
+        remedy: &str,
+    ) -> Self {
         let raw: Vec<u32> = ids.iter().map(|id| id.0).collect();
         Self {
+            code,
             severity: IssueSeverity::Error,
             message: id_list_message(what, label, &raw, remedy),
             short: short.to_string(),
@@ -122,7 +140,7 @@ fn support_label(support: sepika_core::model::SupportMemberId) -> String {
 /// 打ち切る。
 pub fn model_issues(model: &Model) -> Vec<ModelIssue> {
     if let Err(error) = model.validate_frame_node_counts() {
-        return vec![ModelIssue::model(error.to_string())];
+        return vec![ModelIssue::model("D00001", error.to_string())];
     }
     let mut issues = if model.stories.is_empty() {
         Vec::new()
@@ -130,36 +148,41 @@ pub fn model_issues(model: &Model) -> Vec<ModelIssue> {
         model
             .story_level_diagnostics()
             .into_iter()
-            .map(ModelIssue::model)
+            .map(|message| ModelIssue::model("D00002", message))
             .collect()
     };
     if let Err(error) = model.validate_member_load_directions() {
-        issues.push(ModelIssue::model(error));
+        issues.push(ModelIssue::model("D00003", error));
     }
 
     if let Err(e) = model.validate() {
         if matches!(e, sepika_core::error::CoreError::InvalidInput(_)) {
-            issues.push(ModelIssue::model(format!(
-                "モデル検証エラー: {e}。入力条件を修正してください。"
-            )));
+            issues.push(ModelIssue::model(
+                "D00004",
+                format!("モデル検証エラー: {e}。入力条件を修正してください。"),
+            ));
             return issues;
         }
-        issues.push(ModelIssue::model(format!(
-            "モデル検証エラー: {e}。モデルの ID 参照が壊れています。\
+        issues.push(ModelIssue::model(
+            "D00005",
+            format!(
+                "モデル検証エラー: {e}。モデルの ID 参照が壊れています。\
              直前の編集を取り消すか、保存済みのプロジェクトファイルを開き直してください。"
-        )));
+            ),
+        ));
         return issues;
     }
     if let Err(error) = model.validate_slab_placements() {
-        issues.push(ModelIssue::model(error));
+        issues.push(ModelIssue::model("D00006", error));
     }
 
     if let Err(error) = model.validate_local_frames() {
-        issues.push(ModelIssue::model(error));
+        issues.push(ModelIssue::model("D00007", error));
     }
 
     if model.nodes.is_empty() {
         issues.push(ModelIssue::model(
+            "D06000",
             "節点がありません。節点を追加してください。",
         ));
     }
@@ -169,16 +192,18 @@ pub fn model_issues(model: &Model) -> Vec<ModelIssue> {
         return issues;
     }
     if let Err(error) = sepika_load::floor::validate_one_way_directions(model) {
-        issues.push(ModelIssue::model(error.to_string()));
+        issues.push(ModelIssue::model("D04000", error.to_string()));
         return issues;
     }
     if model.elements.is_empty() {
         issues.push(ModelIssue::model(
+            "D06001",
             "部材がありません。部材を追加してください。",
         ));
     }
     if !model.nodes.iter().any(|n| n.restraint.0 != 0) {
         issues.push(ModelIssue::model(
+            "D06002",
             "拘束(支点)が 1 つもありません。境界条件に支点を設定してください\
              (拘束がないと構造全体が剛体移動し、剛性行列が特異になります)。",
         ));
@@ -187,7 +212,7 @@ pub fn model_issues(model: &Model) -> Vec<ModelIssue> {
     if let Err(reason) =
         sepika_element::factory::ensure_wall_side_column_analysis(model, None, "線形解析", None)
     {
-        issues.push(ModelIssue::model(reason));
+        issues.push(ModelIssue::model("D03000", reason));
     }
     member_wall_issues(model, &mut issues);
     remaining_model_issues(model, issues)
@@ -205,6 +230,7 @@ pub fn elastic_member_issues(model: &Model) -> Vec<ModelIssue> {
             data, model, None, &index,
         ) {
             issues.push(ModelIssue {
+                code: "D03002",
                 severity: IssueSeverity::Error,
                 message: reason.clone(),
                 short: reason,
@@ -227,6 +253,7 @@ fn member_property_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
                 sepika_element::factory::elastic_stiffness_input_issue(elem, model)
             {
                 issues.push(ModelIssue {
+                    code: "D03003",
                     severity: IssueSeverity::Error,
                     message: reason.clone(),
                     short: reason,
@@ -238,6 +265,7 @@ fn member_property_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
         if let Some(section) = model.element_section(elem) {
             if let Err(reason) = section.ensure_properties_resolved() {
                 issues.push(ModelIssue::members(
+                    "D06003",
                     &format!("断面性能を算定できません: {reason}"),
                     "ID ",
                     vec![elem.id],
@@ -263,6 +291,7 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
     let no_section = collect_ids(MissingMemberAssignment::Section);
     if !no_section.is_empty() {
         issues.push(ModelIssue::members(
+            "D06004",
             "断面が未割当の部材があります",
             "ID ",
             no_section,
@@ -273,6 +302,7 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
     let no_material = collect_ids(MissingMemberAssignment::Material);
     if !no_material.is_empty() {
         issues.push(ModelIssue::members(
+            "D06005",
             "材料が未割当の断面を使う部材があります",
             "ID ",
             no_material,
@@ -284,6 +314,7 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
     let no_rebar = collect_ids(MissingMemberAssignment::MainRebar);
     if !no_rebar.is_empty() {
         issues.push(ModelIssue::members(
+            "D06006",
             "主筋の材料が未割当の断面を使う部材があります",
             "ID ",
             no_rebar,
@@ -294,6 +325,7 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
     let no_shear_rebar = collect_ids(MissingMemberAssignment::ShearRebar);
     if !no_shear_rebar.is_empty() {
         issues.push(ModelIssue::members(
+            "D06007",
             "せん断補強筋の材料が未割当の断面を使う部材があります",
             "ID ",
             no_shear_rebar,
@@ -324,6 +356,7 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
                 ] {
                     if assignment.applies_to(&member, model) {
                         issues.push(ModelIssue::members(
+                            "D06008",
                             &format!("{label}の{}", assignment.reason()),
                             "ID ",
                             vec![elem.id],
@@ -343,7 +376,8 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
                 let section_id = sec.id.0;
                 let section_name = &sec.name;
                 issues.push(ModelIssue {
-                    severity: IssueSeverity::Error,
+                    code:"D00013",
+            severity: IssueSeverity::Error,
                     message: format!(
                         "実配筋の幾何が不整合な断面を使う部材 ID {}{label} があります（断面 ID {section_id}({section_name}) の配筋: {reason}）。段別本数・かぶり・断面寸法を見直してください。",
                         elem.id.0
@@ -370,6 +404,7 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
         .collect();
     if !zero_shear.is_empty() {
         issues.push(ModelIssue::members(
+            "D06009",
             "有効せん断断面積 As が 0 の断面を使う部材があります",
             "ID ",
             zero_shear,
@@ -402,6 +437,7 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
         .collect();
     if !invalid_concrete_fc.is_empty() {
         issues.push(ModelIssue::members(
+            "D06010",
             "RC 断面のコンクリート Fc が不正です",
             "ID ",
             invalid_concrete_fc,
@@ -423,7 +459,7 @@ fn member_wall_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
         .map(|e| e.id)
         .collect::<Vec<_>>();
     if !undefined_side_shapes.is_empty() {
-        issues.push(ModelIssue::members(
+        issues.push(ModelIssue::members("D06011",
             "耐震壁の側柱に断面形状が未定義の部材があります",
             "ID ", undefined_side_shapes,
             "側柱の断面形状が未定義です",
@@ -438,6 +474,7 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
             if let Err(message) = sepika_element::wall::shear_section::wall_shear_rigidity(e, model)
             {
                 issues.push(ModelIssue {
+                    code: "D03004",
                     severity: IssueSeverity::Error,
                     message,
                     short: "壁のせん断断面を算定できません".into(),
@@ -447,6 +484,7 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
         }
         if let Some(msg) = sepika_element::wall::misc_wall::wall_frame_category_issue(e, model) {
             issues.push(ModelIssue {
+                code: "D03005",
                 severity: IssueSeverity::Error,
                 message: msg,
                 short: "耐震壁と周辺架構の構造種別が食い違っています".to_string(),
@@ -466,6 +504,7 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
             ids.sort_unstable_by_key(|e| e.0);
             issues.push(
                 ModelIssue::members(
+                    "D06012",
                     "節点を共有せずに交差する大梁があります",
                     "部材 ",
                     ids,
@@ -502,12 +541,15 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
             } else {
                 String::new()
             };
-            issues.push(ModelIssue::model(format!(
-                "同じ位置に重なった同種の支持部材があります（{listed}{more}）。\
+            issues.push(ModelIssue::model(
+                "D06013",
+                format!(
+                    "同じ位置に重なった同種の支持部材があります（{listed}{more}）。\
                  同じ材軸上で大梁・柱どうし、または小梁・間柱どうしを重ねて配置すると、\
                  どちらが荷重を受けるか一意に決まりません。重複した部材を削除するか、\
                  材軸を分けて配置してください。"
-            )));
+                ),
+            ));
         }
     }
 
@@ -515,37 +557,46 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
         for sm in model.beams().chain(model.posts()) {
             if let Some(section) = sm.section.and_then(|sid| model.sections.get(sid.index())) {
                 if let Err(error) = Model::validate_secondary_section_use(sm, section) {
-                    issues.push(ModelIssue::model(error.to_string()));
+                    issues.push(ModelIssue::model("D00008", error.to_string()));
                 }
             }
         }
         let n = sepika_core::region_rebuild::unassigned_beam_count(model);
         if n != 0 {
-            issues.push(ModelIssue::model(format!(
-                "どの床領域にも所属しない小梁が {n} 本あります。\
+            issues.push(ModelIssue::model(
+                "D06014",
+                format!(
+                    "どの床領域にも所属しない小梁が {n} 本あります。\
                  小梁の配置または床領域の境界を確認してください。"
-            )));
+                ),
+            ));
         }
         let n = sepika_core::wall_region_rebuild::unassigned_post_count(model);
         if n != 0 {
-            issues.push(ModelIssue::model(format!(
-                "どの壁領域にも所属しない間柱が {n} 本あります。\
+            issues.push(ModelIssue::model(
+                "D06015",
+                format!(
+                    "どの壁領域にも所属しない間柱が {n} 本あります。\
                  間柱の配置または壁領域の境界を確認してください。"
-            )));
+                ),
+            ));
         }
         let gaps = match sepika_load::floor::secondary_beam_distribution_gaps(model) {
             Ok(gaps) => gaps,
             Err(error) => {
-                issues.push(ModelIssue::model(error.to_string()));
+                issues.push(ModelIssue::model("D04001", error.to_string()));
                 Default::default()
             }
         };
         if gaps.no_distribution != 0 {
             let n = gaps.no_distribution;
             issues.push(
-                ModelIssue::model(format!(
+                ModelIssue::model(
+                    "D06016",
+                    format!(
                     "床の支持境界または割当が未確定のため、二次部材小梁 {n} 本は断面検定しません。"
-                ))
+                ),
+                )
                 .warn(),
             );
         }
@@ -555,24 +606,27 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
             let transfer = match sepika_load::cascade::solve(model, w_of, true) {
                 Ok(transfer) => transfer,
                 Err(error) => {
-                    issues.push(ModelIssue::model(error.to_string()));
+                    issues.push(ModelIssue::model("D04002", error.to_string()));
                     Default::default()
                 }
             };
             if !transfer.invalid_end_shares.is_empty() {
-                issues.push(ModelIssue::model(format!(
+                issues.push(ModelIssue::model("D06017", format!(
                     "鉛直な二次部材の端部負担率が未指定または不正です（{} 本）。間柱の両端への負担率を非負・合計100%で指定し、自由端の負担率は0%にしてください。",
                     transfer.invalid_end_shares.len()
                 )));
             }
             if !transfer.unresolved.is_empty() {
-                issues.push(ModelIssue::model(format!(
-                    "端部がどの主架構にも二次部材にも載っていない二次部材が {} 本あります。\
+                issues.push(ModelIssue::model(
+                    "D06018",
+                    format!(
+                        "端部がどの主架構にも二次部材にも載っていない二次部材が {} 本あります。\
                          受け持った荷重の行き先がなく、解析へ渡りません。端部を大梁の材軸上、\
                          または受け側となる二次部材の内法・自由端へ載せてください\
                          （自由端に載せる場合は端部の節点を共有してください）。",
-                    transfer.unresolved.len()
-                )));
+                        transfer.unresolved.len()
+                    ),
+                ));
             }
             fn same_secondary(
                 a: &sepika_core::model::SecondaryMember,
@@ -599,7 +653,7 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
                 .filter(|sm| sm.is_detached())
                 .count();
             if detached != 0 {
-                issues.push(ModelIssue::model(format!(
+                issues.push(ModelIssue::model("D06019", format!(
                     "支持部材アンカーへ解決できない二次部材が {detached} 本あります。\
                      端点座標で重量・材軸長は保持していますが、受け持った荷重の行き先が決まりません。\
                      端部を大梁の材軸上、または受け側となる二次部材の内法・自由端へ載せてください。"
@@ -620,7 +674,7 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
                 .count();
             if free_on_support != 0 {
                 issues.push(
-                    ModelIssue::model(format!(
+                    ModelIssue::model("D06020", format!(
                         "幾何的には支持がある端を自由端として扱う二次部材が {free_on_support} 本あります。\
                          支持として扱う場合は端部支持条件を確認してください。"
                     ))
@@ -647,37 +701,49 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
                 .count();
             if free_end_tie != 0 {
                 issues.push(
-                    ModelIssue::model(format!(
-                        "自由端どうしが同じ節点に接する二次部材が {free_end_tie} 本あります。\
+                    ModelIssue::model(
+                        "D06021",
+                        format!(
+                            "自由端どうしが同じ節点に接する二次部材が {free_end_tie} 本あります。\
                          どちらかを受け側（支持）として扱ってください。"
-                    ))
+                        ),
+                    )
                     .warn(),
                 );
             }
             if !transfer.cyclic.is_empty() {
-                issues.push(ModelIssue::model(format!(
-                    "二次部材どうしの支持関係が一巡しています（{} 本）。互いに載せ合う形は\
+                issues.push(ModelIssue::model(
+                    "D06022",
+                    format!(
+                        "二次部材どうしの支持関係が一巡しています（{} 本）。互いに載せ合う形は\
                          荷重を流せません。受け側を 1 本の通し部材としてモデル化してください。",
-                    transfer.cyclic.len()
-                )));
+                        transfer.cyclic.len()
+                    ),
+                ));
             }
             let crossings = sepika_load::cascade::secondary_crossings(model);
             if !crossings.is_empty() {
-                issues.push(ModelIssue::model(format!(
-                    "節点を共有せずに交差している二次部材が {} 組あります。交点に接合がなく、\
+                issues.push(ModelIssue::model(
+                    "D06023",
+                    format!(
+                        "節点を共有せずに交差している二次部材が {} 組あります。交点に接合がなく、\
                          受け側と架け側を決められません。受け側を通し、架け側を交点で分けて\
                          モデル化してください。",
-                    crossings.len()
-                )));
+                        crossings.len()
+                    ),
+                ));
             }
         }
         let n = sepika_core::region_rebuild::floating_slab_count(model);
         if n != 0 {
             issues.push(
-                ModelIssue::model(format!(
-                    "大梁の区画に載らず割り当てられない床板が {n} 枚あります。\
+                ModelIssue::model(
+                    "D06024",
+                    format!(
+                        "大梁の区画に載らず割り当てられない床板が {n} 枚あります。\
                      浮き床板になっていないか、境界と大梁を確認してください。"
-                ))
+                    ),
+                )
                 .warn(),
             );
         }
@@ -691,11 +757,14 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
             .count();
         if skipped_no_section != 0 {
             issues.push(
-                ModelIssue::model(format!(
-                    "断面未割当の壁版が {skipped_no_section} 枚あります。\
+                ModelIssue::model(
+                    "D06025",
+                    format!(
+                        "断面未割当の壁版が {skipped_no_section} 枚あります。\
                      板厚と材料が決まらないため自重を算定できず、解析要素にも\
                      しません。"
-                ))
+                    ),
+                )
                 .warn(),
             );
         }
@@ -709,12 +778,15 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
             .count();
         if ignored_slit != 0 {
             issues.push(
-                ModelIssue::model(format!(
-                    "耐震スリットの指定が効かない壁版が {ignored_slit} 枚あります。\
+                ModelIssue::model(
+                    "D06026",
+                    format!(
+                        "耐震スリットの指定が効かない壁版が {ignored_slit} 枚あります。\
                      スリットは境界が 4 節点の囲まれた壁版でのみ扱えます\
                      （境界が 4 節点でない、または境界頂点のモデル節点を引けない等で\
                      辺が柱際か梁際かを決められないため）。"
-                ))
+                    ),
+                )
                 .warn(),
             );
         }
@@ -737,17 +809,20 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
                 .map(|id| id.to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
-            issues.push(ModelIssue::model(format!(
-                "上下の梁際がともに切れた壁版があります（壁版 {ids}）。\
+            issues.push(ModelIssue::model(
+                "D06027",
+                format!(
+                    "上下の梁際がともに切れた壁版があります（壁版 {ids}）。\
                  対象は境界が 4 節点の囲まれた壁版です。\
                  柱際の一辺だけに接続した袖壁に限り、\
                  接続柱側の任意辺負担率を100%に指定してください。"
-            )));
+                ),
+            ));
         }
 
         for plate in &model.wall_plates {
             if let Err(reason) = model.wall_weight(plate) {
-                issues.push(ModelIssue::model(format!("壁自重: {reason}")));
+                issues.push(ModelIssue::model("D04003", format!("壁自重: {reason}")));
             }
         }
         let stranded = sepika_load::wall_plate_load::wall_plates_without_load_path(model);
@@ -757,7 +832,7 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
                 .map(|id| id.0.to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
-            issues.push(ModelIssue::model(format!(
+            issues.push(ModelIssue::model("D06028", format!(
                 "自重の行き先が決まらない壁版があります（壁版 {ids}）。\
                  境界辺への自重負担率が未指定・不正、正の負担率の辺がスリットで縁切り、または壁版割当領域の境界が無く支持部材を解決できないためです。\
                  壁版の自重負担率（合計100%）、境界、支持部材を確認してください。"
@@ -775,12 +850,15 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
     };
     let no_slab_section = slab_ids(|m, s| m.slab_section(s).is_none());
     if !no_slab_section.is_empty() {
-        issues.push(ModelIssue::model(id_list_message(
-            "断面が未割当の床があります",
-            "ID ",
-            &no_slab_section,
-            "床に断面を割り当ててください。板厚が定まらないと自重が算定できません。",
-        )));
+        issues.push(ModelIssue::model(
+            "D06029",
+            id_list_message(
+                "断面が未割当の床があります",
+                "ID ",
+                &no_slab_section,
+                "床に断面を割り当ててください。板厚が定まらないと自重が算定できません。",
+            ),
+        ));
     }
     let no_slab_material = slab_ids(|m, s| {
         m.slab_section(s).is_some_and(|_sec| {
@@ -788,12 +866,15 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
         })
     });
     if !no_slab_material.is_empty() {
-        issues.push(ModelIssue::model(id_list_message(
-            "断面の材料または板厚が定まらない床があります",
-            "ID ",
-            &no_slab_material,
-            "床の断面へ材料を割り当て、板厚を持つ形状にしてください。",
-        )));
+        issues.push(ModelIssue::model(
+            "D06030",
+            id_list_message(
+                "断面の材料または板厚が定まらない床があります",
+                "ID ",
+                &no_slab_material,
+                "床の断面へ材料を割り当て、板厚を持つ形状にしてください。",
+            ),
+        ));
     }
 
     {
@@ -808,13 +889,16 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
             .collect();
         dup.sort();
         if !dup.is_empty() {
-            issues.push(ModelIssue::model(id_list_message(
-                "階名が重複しています",
-                "",
-                &dup,
-                "階名は結果の一覧・CSV の列見出しと、断面の符号＋階に使われます。\
+            issues.push(ModelIssue::model(
+                "D06031",
+                id_list_message(
+                    "階名が重複しています",
+                    "",
+                    &dup,
+                    "階名は結果の一覧・CSV の列見出しと、断面の符号＋階に使われます。\
                  どの階の値なのかを判別できないため、階の定義で名前を分けてください。",
-            )));
+                ),
+            ));
         }
     }
 
@@ -826,13 +910,16 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
         .collect();
     if !no_diaphragm.is_empty() {
         issues.push(
-            ModelIssue::model(id_list_message(
-                "剛床のない階があります",
-                "",
-                &no_diaphragm,
-                "水平力はその階の節点へ質量比で直接分配されます。\
+            ModelIssue::model(
+                "D06032",
+                id_list_message(
+                    "剛床のない階があります",
+                    "",
+                    &no_diaphragm,
+                    "水平力はその階の節点へ質量比で直接分配されます。\
                  剛床として扱う階なら、床を張って準備計算を実行し直してください。",
-            ))
+                ),
+            )
             .warn(),
         );
     }
@@ -856,7 +943,7 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
                 if weight <= 0.0 {
                     continue;
                 }
-                issues.push(ModelIssue::nodes(
+                issues.push(ModelIssue::nodes("D06033",
                     &format!(
                         "{}の剛床マスターが水平拘束されているため、その階の地震力が解析に載りません",
                         story.name
@@ -946,6 +1033,7 @@ fn node_reference_issues(model: &Model) -> Vec<ModelIssue> {
         dangling.sort_unstable_by_key(|n| n.0);
         dangling.dedup();
         issues.push(ModelIssue::nodes(
+            "D06034",
             "存在しない節点への参照があります",
             "節点 ID ",
             dangling,
@@ -968,6 +1056,7 @@ fn node_reference_issues(model: &Model) -> Vec<ModelIssue> {
         .collect();
     if !isolated.is_empty() {
         issues.push(ModelIssue::nodes(
+            "D06035",
             "どの部材にも接続されていない節点があります",
             "ID ",
             isolated,

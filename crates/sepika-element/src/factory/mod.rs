@@ -16,9 +16,11 @@ use sepika_core::ids::ElemId;
 use sepika_core::model::{ElementData, ElementKind, Model, WallSideColumnIndex};
 use std::collections::HashSet;
 
+mod diagnostics;
 mod hinge_view;
 mod input_check;
 mod regime;
+pub use diagnostics::{beam_reference_diagnostics, modeling_diagnostics};
 mod springs;
 mod wall_opening;
 
@@ -42,8 +44,9 @@ pub use regime::FrameAnalysisMethod;
 pub use sepika_core::model::AnalysisKind;
 pub use springs::{
     adopted_fiber_concrete_hysteresis, directional_limits, plastic_zone_length,
-    rc_beam_reference_notices, resolve_fiber_concrete_hysteresis, resolve_member_hysteresis,
-    resolve_wall_concrete_hysteresis, resolve_wall_shear_hysteresis, DirectionalLimits,
+    rc_beam_reference_ratios, resolve_fiber_concrete_hysteresis, resolve_member_hysteresis,
+    resolve_wall_concrete_hysteresis, resolve_wall_shear_hysteresis, BeamReferenceRatios,
+    DirectionalLimits,
 };
 pub(crate) use wall_opening::wall_opening_reduction;
 

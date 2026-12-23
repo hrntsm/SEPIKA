@@ -310,7 +310,7 @@ impl PushoverResult {
         self.shear_design_error(step).or_else(|| {
             self.steel_limit_checks
                 .iter()
-                .find(|record| record.step <= step && record.check.prevents_design_adoption())
+                .find(|record| record.step <= step && record.prevents_adoption)
                 .map(|record| {
                     ConfirmedResponseError::member(
                         record.check.member,
@@ -1339,6 +1339,7 @@ mod tests {
         let purpose = EvaluationPurpose::HoldingCapacity;
         let [before, first, after] = [0, 1, 2].map(|step| point(&po, purpose, SeismicDir::X, step));
         let unsupported = SteelLimitCheck {
+            at_i: None,
             member: ElemId(7),
             interval_mm: None,
             kind: SteelLimitKind::ShearWithBending,
@@ -1350,6 +1351,7 @@ mod tests {
         po.steel_limit_checks = vec![
             SteelLimitRecord {
                 step: 0,
+                prevents_adoption: false,
                 check: SteelLimitCheck {
                     kind: SteelLimitKind::ShearGuidelineRatio,
                     ratio: Some(1.1),
@@ -1359,6 +1361,7 @@ mod tests {
             },
             SteelLimitRecord {
                 step: 1,
+                prevents_adoption: true,
                 check: unsupported,
             },
         ];

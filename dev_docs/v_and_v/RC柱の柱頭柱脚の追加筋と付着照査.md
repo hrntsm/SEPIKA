@@ -15,7 +15,7 @@
 
 ## 段別照査
 
-`crates/sepika-job/src/holding/confirmation.rs` で矩形柱500×600 mm、D19、かぶり40 mm、帯筋D10を使用。中央は各辺2本、端部で対辺を各4本とする。
+`crates/sepika-design-jp/src/secondary/rc_column_confirmation.rs` で矩形柱500×600 mm、D19、かぶり40 mm、帯筋D10を使用。中央は各辺2本、端部で対辺を各4本とする。
 
 - `column_cutoff_checks_extension_before_hinge_and_confinement_are_confirmed` は不要断面まで1000 mm、有効せい540.5 mmを用いる。実長1540.49 mmは不適合。1540.5 mmでは必要延長を満たすが、付着強度と降伏条件が未確定のため別途照査になる。
 - 同じ段で数値径19.1 mmを指定した場合は、有効せい540.45 mmに対して実長1540.4 mmなので、必要延長の不足が残る。

@@ -1,13 +1,13 @@
 //! 増分解析（プッシュオーバー）のベンチマーク（高速化前後の比較計測用）。
 //!
 //! 5層×3スパン×3スパンのS造立体フレーム（柱・梁、剛床、階の地震用重量、
-//! 長期荷重ケース）を solver 単体で生成し、最大層間変形角 1/50 を終了目標として計測する。
+//! 長期荷重ケース）を テスト入力で生成し、最大層間変形角 1/50 を終了目標として計測する。
 //! 3 回実行して最小値を採用する（OS ノイズの影響を減らすため）。
 //! 数値結果の非退行確認用に、最終ステップの頂部変位・ベースシア・確定ステップ数・
 //! ヒンジ数を毎回表示する（高速化前後で完全一致すべき値）。
 //!
 //! ```bash
-//! cargo run -p sepika-solver --example pushover_bench --release
+//! cargo run -p sepika-design-jp --example pushover_bench --release
 //! ```
 
 use std::time::Instant;
@@ -23,7 +23,7 @@ use sepika_solver::nonlinear::pushover::{
 };
 use sepika_solver::statics::analysis::SeismicDir;
 
-#[path = "common/mod.rs"]
+#[path = "../../sepika-solver/examples/common/mod.rs"]
 mod common;
 
 /// nx×ny スパン・nz 層の S造立体ラーメン（柱・X/Y 大梁）を生成する。
@@ -142,7 +142,7 @@ fn run_case() -> (f64, PushoverResult) {
         min_stiffness_ratio: None,
     };
     let t0 = Instant::now();
-    let result = pushover_analysis_recording(
+    let result = pushover_analysis_recording::<sepika_design_jp::steel::limits::SteelLimits>(
         &model,
         &dofmap,
         &reducer,

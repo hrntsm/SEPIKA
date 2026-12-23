@@ -17,6 +17,7 @@ use crate::{
     QdMethod,
 };
 use sepika_core::adjacency::NodeAdjacency;
+use sepika_core::diagnostic::Diagnostic;
 use sepika_core::dof::Dof;
 use sepika_core::face_distance::{girder_column_face_misses_due_to_offset, girder_column_faces};
 use sepika_core::geom::vec3::{cross, dist, dot, local_frame_axes, unit, unit_from};
@@ -78,6 +79,7 @@ fn bending_component(
     shape: &SectionShape,
     ft: f64,
     allow: &super::RcAllow,
+    warnings: &mut Vec<Diagnostic>,
 ) -> Result<CheckComponent, String> {
     let adjusted;
     let forces = if let Some(design) = ctx.rc_beam_end_mz_nmm {
@@ -91,7 +93,7 @@ fn bending_component(
     };
     let mz = forces.mz.ok_or("曲げモーメントMzが欠落しています")?;
     let demand_nmm = mz.abs();
-    let bare = || -> Result<_, String> {
+    let mut bare = || -> Result<_, String> {
         Ok(if demand_nmm == 0.0 {
             (0.0, "強軸曲げ需要=0 N·mm".into(), None, None)
         } else {
@@ -105,6 +107,7 @@ fn bending_component(
             }
             .ok_or("許容曲げを求められません")?;
             let method = if centroid {
+                warnings.push(Diagnostic::warning("D07035","照合用に圧縮筋を重心置換しました。実配筋より許容曲げが大きくなる場合があります。"));
                 "照合用重心置換（上下同一縁距離、圧縮筋n倍）"
             } else if bm.uses_lever_arm {
                 "引張筋側の算定はj=7d/8"
@@ -720,6 +723,7 @@ pub(crate) fn beam_check(
     shear_rebar_valid: bool,
     shear_reference_valid: bool,
     section_issue: &mut Option<String>,
+    warnings: &mut Vec<Diagnostic>,
 ) -> CheckOutcome {
     let long_term = ctx.term == LoadTerm::Long;
     let seismic_qd = ctx
@@ -757,7 +761,7 @@ pub(crate) fn beam_check(
         .filter(|_| main_rebar_valid);
     let mut components = Vec::new();
     if let Some(ft) = ft {
-        match bending_component(forces, ctx, shape, ft, &allow) {
+        match bending_component(forces, ctx, shape, ft, &allow, warnings) {
             Ok(bending) => components.push(bending),
             Err(reason) => {
                 let direction = if forces.mz.is_none() {
@@ -859,6 +863,7 @@ pub(crate) fn beam_check(
     .filter(|_| forces.mz.is_some());
     let adopted_qd = demand.map(|(demand_n, _)| demand_n);
     let concrete_only = long_term && !ctx.rc_beam_allows_long_shear_cracking;
+    let mut three_point_used = false;
     let (alpha, alpha_detail) = if ctx.rc_attached.active()
         && matches!(demand, Some((_, Some(QdMethod::Qd1 | QdMethod::Min))))
     {
@@ -867,6 +872,7 @@ pub(crate) fn beam_check(
             "。壁付き梁の解析長期せん断力を使い、第15条はαの下限で評価".into(),
         )
     } else if ctx.rc_beam_checks.three_point_shear {
+        three_point_used = true;
         match ctx
             .rc_beam_envelope
             .unwrap_or(Err("3点略算の部材断面力がありません"))
@@ -980,12 +986,25 @@ pub(crate) fn beam_check(
             seismic_qd,
             moment_pairs.filter(|_| ctx.rc_attached.active()),
         ) {
+            warnings.push(Diagnostic::warning(
+                "D07036",
+                "壁付き梁の初降伏に床筋を含めず、QD1を過小評価する場合があります。",
+            ));
             let span = qd.clear_length;
             let sum = moment_pair_sum_nmm(pairs[0]).max(moment_pair_sum_nmm(pairs[1]));
             format!("。壁付き初降伏、内法 {span:.1} mm、ΣMy={sum:.1} N·mm。床筋を除くためQD1を過小評価する場合あり")
         } else {
             String::new()
         };
+        if three_point_used {
+            warnings.push(Diagnostic::warning("D07034","せん断の3点略算を使用しました。途中の曲げの極値や割増の影響で許容せん断力を過大評価する場合があります。"));
+        }
+        if qd2_fallback {
+            warnings.push(Diagnostic::warning(
+                "D07037",
+                "内法外の荷重伝達を確認できずQD1用Q0は未算定です。QD2単独を採用しました。",
+            ));
+        }
         let demand_label = if seismic_qd.is_some() { "QD" } else { "|Q|" };
         let methods = [demand.and_then(|(_, method)| method), None];
         let reinforcement = if concrete_only {
@@ -1020,6 +1039,10 @@ pub(crate) fn beam_check(
                     && ctx.rc_beam_short_shear.is_none()
                     && ctx.rc_beam_qd1_slab_unverified
                 {
+                    warnings.push(Diagnostic::warning(
+                        "D07020",
+                        crate::RC_BEAM_QD1_SLAB_WARNING,
+                    ));
                     format!("。警告: {}", crate::RC_BEAM_QD1_SLAB_WARNING)
                 } else {
                     String::new()
@@ -1104,7 +1127,17 @@ mod tests {
             unreachable!()
         };
         beam_check(
-            forces, mat, ctx, shape, rebar, 24.0, true, true, true, &mut None,
+            forces,
+            mat,
+            ctx,
+            shape,
+            rebar,
+            24.0,
+            true,
+            true,
+            true,
+            &mut None,
+            &mut vec![],
         )
         .unwrap_checked()
     }

@@ -61,7 +61,12 @@ pub fn check_column_compression(
     let checks = crate::rc::column_provisions_at_length(shape, concrete, span_mm)
         .ok_or("柱の構造規定を確認できません")?;
     if !checks.errors.is_empty() || !checks.warnings.is_empty() {
-        return Err([checks.errors, checks.warnings].concat().join("、"));
+        return Err(checks
+            .errors
+            .into_iter()
+            .chain(checks.warnings.into_iter().map(|d| d.message))
+            .collect::<Vec<_>>()
+            .join("、"));
     }
     if max_axial_n > nb_n {
         return Err(format!("経路最大圧縮力がNb={:.1} kNを超過", nb_n / 1000.));

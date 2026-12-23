@@ -1656,9 +1656,17 @@ fn steel_walls_are_rejected_before_static_modal_and_incremental_analysis() {
         let reducer = Reducer::build(&model, &dofmap);
         let error = solve_eigen(&model, &dofmap, &reducer, 1).unwrap_err();
         assert!(error.to_string().contains(&reason), "{error}");
-        let error = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 1, 1.0, &[])
-            .err()
-            .unwrap();
+        let error = pushover_analysis::<mechanics::Mechanics>(
+            &model,
+            &dofmap,
+            &reducer,
+            SeismicDir::X,
+            1,
+            1.0,
+            &[],
+        )
+        .err()
+        .unwrap();
         assert!(error.contains(&reason), "{error}");
 
         model.wall_attrs.push(WallAttr {
@@ -1792,3 +1800,6 @@ fn rc_opening_without_side_columns_keeps_the_non_seismic_wall_stiffness() {
     // 旧換算のEA/H=8116666.666666667 N/mmを10^-9倍した壁柱のばね。
     close(load_n / result.disp[2][2], 0.008_116_666_666_666_667, 1e-11);
 }
+
+#[path = "support/mechanics.rs"]
+mod mechanics;

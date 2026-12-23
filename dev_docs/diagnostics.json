@@ -1,0 +1,1161 @@
+{
+  "bands": [
+    "core",
+    "material",
+    "section",
+    "element",
+    "load",
+    "math",
+    "solver",
+    "design-jp",
+    "job",
+    "app",
+    "io",
+    "edit"
+  ],
+  "entries": [
+    {
+      "code": "D00001",
+      "key": "線材の節点数不正",
+      "issued_by": "core",
+      "owner": "core",
+      "retired": false
+    },
+    {
+      "code": "D00002",
+      "key": "階の高さ入力不整合",
+      "issued_by": "core",
+      "owner": "core",
+      "retired": false
+    },
+    {
+      "code": "D00003",
+      "key": "部材荷重の方向不正",
+      "issued_by": "core",
+      "owner": "core",
+      "retired": false
+    },
+    {
+      "code": "D00004",
+      "key": "モデル入力条件不正",
+      "issued_by": "core",
+      "owner": "core",
+      "retired": false
+    },
+    {
+      "code": "D00005",
+      "key": "モデルの参照不正",
+      "issued_by": "core",
+      "owner": "core",
+      "retired": false
+    },
+    {
+      "code": "D00006",
+      "key": "床板配置不正",
+      "issued_by": "core",
+      "owner": "core",
+      "retired": false
+    },
+    {
+      "code": "D00007",
+      "key": "部材座標系不正",
+      "issued_by": "core",
+      "owner": "core",
+      "retired": false
+    },
+    {
+      "code": "D00008",
+      "key": "二次部材の断面用途不正",
+      "issued_by": "core",
+      "owner": "core",
+      "retired": false
+    },
+    {
+      "code": "D00009",
+      "key": "鋼板壁の自動地震力対象外",
+      "issued_by": "core",
+      "owner": "core",
+      "retired": false
+    },
+    {
+      "code": "D00010",
+      "key": "壁自重の生成条件不正",
+      "issued_by": "core",
+      "owner": "core",
+      "retired": false
+    },
+    {
+      "code": "D00011",
+      "key": "仕口パネルの梁側適用条件不成立",
+      "issued_by": "core",
+      "owner": "core",
+      "retired": false
+    },
+    {
+      "code": "D00012",
+      "key": "床板または壁版の割当領域未設定",
+      "issued_by": "core",
+      "owner": "core",
+      "retired": false
+    },
+    {
+      "code": "D00013",
+      "key": "実配筋の幾何不整合",
+      "issued_by": "core",
+      "owner": "core",
+      "retired": false
+    },
+    {
+      "code": "D03000",
+      "key": "壁側柱の解析条件不成立",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
+      "code": "D03001",
+      "key": "壁の非線形耐力算定不能",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
+      "code": "D03002",
+      "key": "壁側柱の入力不整合",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
+      "code": "D03003",
+      "key": "弾性剛性入力不正",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
+      "code": "D03004",
+      "key": "壁のせん断断面算定不能",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
+      "code": "D03005",
+      "key": "壁と周辺架構の構造種別不整合",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
+      "code": "D03006",
+      "owner_only": true,
+      "key": "RC梁の各端半スパン基準と曲げ骨格の軸力省略",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
+      "code": "D03007",
+      "key": "増分解析の鋼ブレースの圧縮側安定耐力と接合部の最大力",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
+      "code": "D03008",
+      "key": "時間刻みを与えない解析でのマクスウェル型ダンパーの不活性",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
+      "code": "D03009",
+      "key": "耐震壁の標準型せん断履歴の吸収エネルギー",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
+      "code": "D03010",
+      "key": "耐震壁の壁柱に逆行型除荷則を使用する場合の曲げ寄与",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
+      "code": "D04000",
+      "key": "一方向床の方向不正",
+      "issued_by": "load",
+      "owner": "load",
+      "retired": false
+    },
+    {
+      "code": "D04001",
+      "key": "小梁への荷重分配の算定失敗",
+      "issued_by": "load",
+      "owner": "load",
+      "retired": false
+    },
+    {
+      "code": "D04002",
+      "key": "二次部材の荷重伝達の算定失敗",
+      "issued_by": "load",
+      "owner": "load",
+      "retired": false
+    },
+    {
+      "code": "D04003",
+      "key": "壁自重の算定失敗",
+      "issued_by": "load",
+      "owner": "load",
+      "retired": false
+    },
+    {
+      "code": "D04004",
+      "key": "地震用重量の再生成失敗",
+      "issued_by": "load",
+      "owner": "load",
+      "retired": false
+    },
+    {
+      "code": "D04005",
+      "key": "地震用水平外力の負値をゼロに制限",
+      "issued_by": "load",
+      "owner": "load",
+      "retired": false
+    },
+    {
+      "code": "D06000",
+      "key": "節点なし",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06001",
+      "key": "部材なし",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06002",
+      "key": "支点なし",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06003",
+      "key": "断面性能算定不能",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06004",
+      "key": "断面未割当",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06005",
+      "key": "材料未割当",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06006",
+      "key": "主筋材料未割当",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06007",
+      "key": "せん断補強筋材料未割当",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06008",
+      "key": "端部断面の材料未割当",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06009",
+      "key": "有効せん断断面積ゼロ",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06010",
+      "key": "コンクリート設計基準強度不正",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06011",
+      "key": "壁側柱の断面形状未定義",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06012",
+      "key": "節点を共有しない大梁の交差",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06013",
+      "key": "同種支持部材の重複",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06014",
+      "key": "床領域に属さない小梁",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06015",
+      "key": "壁領域に属さない間柱",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06016",
+      "key": "支持境界または割当未確定による小梁検定除外",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06017",
+      "key": "鉛直二次部材の端部負担率不正",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06018",
+      "key": "支持のない二次部材",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06019",
+      "key": "二次部材の支持アンカー未解決",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06020",
+      "key": "支持のある二次部材端を自由端に指定",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06021",
+      "key": "二次部材の自由端同士が接続",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06022",
+      "key": "二次部材の循環支持",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06023",
+      "key": "二次部材の未接合交差",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06024",
+      "key": "大梁に割り当てられない床板",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06025",
+      "key": "壁版の断面未割当",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06026",
+      "key": "壁版のスリット指定無効",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06027",
+      "key": "壁版の上下の梁際が切断",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06028",
+      "key": "壁自重の伝達先未確定",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06029",
+      "key": "床の断面未割当",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06030",
+      "key": "床の材料または板厚未定",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06031",
+      "key": "階名重複",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06032",
+      "key": "剛床のない階",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06033",
+      "key": "剛床マスター水平拘束",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06034",
+      "key": "存在しない節点参照",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06035",
+      "key": "孤立節点",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06036",
+      "key": "標準地震力の剛床条件不成立",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06037",
+      "key": "層の地震力合力位置算定不能",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06038",
+      "key": "標準地震荷重ケース生成失敗",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06040",
+      "key": "増分解析の層剛性低下による停止",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06041",
+      "key": "増分解析の目標点特定不能",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06042",
+      "key": "増分解析のステップ数上限",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06043",
+      "key": "増分解析の釣合い反復未収束",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06044",
+      "key": "増分解析の接線剛性特異",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06045",
+      "key": "コンクリート圧縮ひずみ限界による打切り",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06046",
+      "key": "鋼部材の耐力または塑性回転条件による打切り",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06047",
+      "key": "鋼材端の塑性補正未収束",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06048",
+      "key": "壁せん断終局点未確定による打切り",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06049",
+      "key": "RC線材のせん断照査未確定",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06050",
+      "key": "線材のせん断照査未確定",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06051",
+      "key": "増分解析の保有耐力評価点を特定できない",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06052",
+      "key": "増分解析の荷重係数上限",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06053",
+      "key": "RC壁のせん断終局到達",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06054",
+      "key": "指定RC部材の終局せん断耐力到達",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06055",
+      "key": "増分解析の終了理由が未記録",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06056",
+      "key": "立体時刻歴の未収束ステップ",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06057",
+      "key": "質点系時刻歴の未収束ステップ",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06058",
+      "owner_only": true,
+      "key": "部分崩壊形の機構成立未確認",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06059",
+      "owner_only": true,
+      "key": "増分解析で全柱梁の長期曲げを省略",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06060",
+      "owner_only": true,
+      "key": "増分解析の釣合い経路の制約",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06061",
+      "owner_only": true,
+      "key": "増分解析のP–Δ効果の適用範囲外",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06062",
+      "owner_only": true,
+      "key": "立体非線形時刻歴の初期剛性比例減衰と履歴減衰の併用",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D07000",
+      "key": "加算指定階に方立て壁なし",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07001",
+      "key": "方立て壁の認識と加算設定",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07002",
+      "key": "方立て壁の付加応力の別途確認",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07003",
+      "key": "RC梁の引張鉄筋比が解説の実験資料範囲外",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07004",
+      "key": "鋼梁の幅厚比超過",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07005",
+      "key": "鋼柱の幅厚比超過",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07006",
+      "key": "短いシアスパンにおける曲げ耐力低減の省略",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07007",
+      "key": "鋼梁の幅厚比未算定",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07008",
+      "key": "鋼柱の幅厚比未算定",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07009",
+      "key": "均等配置による横補剛の採用制限",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07010",
+      "key": "鋼梁の横座屈耐力の採用制限",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07011",
+      "key": "鋼梁の塑性回転と補剛間隔の採用制限",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07012",
+      "key": "鋼柱の部材耐力の採用制限",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07013",
+      "key": "鋼部材の用途未確認",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07014",
+      "key": "せん断と曲げの相互作用未確認",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07015",
+      "key": "鋼材強度による設計採用制限",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07016",
+      "key": "RC梁の主筋が三段以上",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07017",
+      "key": "RC柱の最小径と支点間距離の比が下限未満",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07018",
+      "key": "RC柱の主筋比が下限未満",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07019",
+      "key": "RC柱のせん断補強筋比が下限未満",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07020",
+      "key": "RC梁のQD1でスラブ筋寄与未確認",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07021",
+      "key": "鋼柱の曲げモーメント係数を仮定",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07022",
+      "key": "RC柱の短期圧縮靱性推奨の標準値超過",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07023",
+      "key": "RC柱の短期圧縮靱性推奨を比較不能",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07024",
+      "key": "部材の断面検定未算定",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07025",
+      "key": "荷重状態の断面検定失敗",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07026",
+      "key": "部材の断面検定比超過",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07027",
+      "key": "接合部の未検定",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07028",
+      "key": "接合部の検定比超過",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07029",
+      "key": "耐震壁の未検定",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07030",
+      "key": "耐震壁の検定比超過",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07031",
+      "key": "小梁または間柱の未検定",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07032",
+      "key": "小梁または間柱の検定比超過",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07033",
+      "key": "RC梁の外周側主筋打切りによる付着への注意",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07034",
+      "key": "RC梁のせん断の三点略算",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07035",
+      "key": "RC梁の許容曲げの重心置換",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07036",
+      "key": "壁付き梁のQD1で床筋を除外",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07037",
+      "key": "RC梁でQD1を算定できずQD2単独を採用",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07038",
+      "owner_only": true,
+      "key": "非崩壊階の設計用Dsの追加水平力評価を省略",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07039",
+      "key": "RC部材の終局検定未算定",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07040",
+      "key": "RC部材の終局検定不適合",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07041",
+      "key": "RC部材の終局付着未算定",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07042",
+      "owner_only": true,
+      "key": "保有水平耐力が必要保有水平耐力に不足",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07043",
+      "key": "鋼梁横補剛材の有効性の別途確認",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D08000",
+      "key": "階未定義による地震力生成不可",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
+      "code": "D08001",
+      "key": "固有周期による標準地震力の生成不可",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
+      "code": "D08002",
+      "key": "準備計算失敗",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
+      "code": "D08003",
+      "key": "地震力の準備計算に関する補足",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
+      "code": "D08004",
+      "key": "材軸まわりの回転拘束不足によるねじり解放除外",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
+      "code": "D08010",
+      "owner_only": true,
+      "key": "非崩壊階の設計用Dsまたは必要保有水平耐力を算定できない",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
+      "code": "D08011",
+      "key": "終局検定の需要または算定条件不成立",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
+      "code": "D08012",
+      "key": "保有水平耐力の算定または採用条件不成立",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
+      "code": "D09000",
+      "key": "組合せが水平力のないケースを参照",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09001",
+      "key": "荷重未定義のケース",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09002",
+      "key": "精算周期の参照不可",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09003",
+      "key": "剛域比が注意の目安を超過",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09004",
+      "key": "静的解析の実行失敗",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09005",
+      "key": "荷重組合せ解析の実行失敗",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09006",
+      "key": "静的一括解析の実行失敗",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09007",
+      "key": "固有値解析の実行失敗",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09008",
+      "key": "増分解析の実行失敗",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09009",
+      "key": "立体時刻歴解析の実行失敗",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09010",
+      "key": "質点系の作成または固有値解析の失敗",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09011",
+      "key": "質点系時刻歴解析の実行失敗",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09012",
+      "key": "断面検定の実行失敗",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09013",
+      "key": "表示専用の荷重組合せの検定除外",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09014",
+      "key": "床板・小梁検定の支持条件エラー",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09015",
+      "key": "計算結果の入力照合不一致",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09016",
+      "key": "立体時刻歴の入力波生成失敗",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09017",
+      "key": "質点系時刻歴の入力波生成失敗",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    }
+  ]
+}

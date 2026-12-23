@@ -452,6 +452,12 @@ impl App {
     /// 払っているのと同じコスト）。これ以上重い検査を足す場合は、診断タブを開くたびに
     /// 走ることを踏まえて遅延評価の粒度から見直すこと。
     pub fn run_diagnostics(&mut self) {
+        self.core.scoped.diagnostic_revision += 1;
+        self.core.scoped.diagnostics = self.input_diagnostics();
+        self.core.scoped.staleness.diagnostics_stale = false;
+    }
+
+    pub(super) fn input_diagnostics(&self) -> Vec<Diagnostic> {
         let mut diags = Vec::new();
 
         // 診断と解析前チェックの検査を分けると、一方だけに検査項目が追加されて判定が食い違う。
@@ -475,6 +481,9 @@ impl App {
         for combo in &self.core.model.combinations {
             if let Some(name) = empty_lateral_case_in_combo(model, combo) {
                 diags.push(Diagnostic {
+                    position: None,
+                    step: None,
+                    code: "D09000".into(),
                     severity: DiagSeverity::Warning,
                     message: format!(
                         "荷重組合せ「{}」が参照する荷重ケース「{}」に水平力がありません\
@@ -489,6 +498,9 @@ impl App {
         for lc in &self.core.model.load_cases {
             if lc.nodal.is_empty() && lc.member.is_empty() {
                 diags.push(Diagnostic {
+                    position: None,
+                    step: None,
+                    code: "D09001".into(),
                     severity: DiagSeverity::Info,
                     message: format!("荷重ケース「{}」に荷重が定義されていません", lc.name),
                     target: None,
@@ -496,8 +508,7 @@ impl App {
             }
         }
 
-        self.core.scoped.diagnostics = diags;
-        self.core.scoped.staleness.diagnostics_stale = false;
+        diags
     }
 
     /// 診断結果の件数集計（Error数, Warning数）。タブラベル・ステータス表示用。
@@ -585,65 +596,41 @@ impl App {
     }
 }
 
-/// 解析前チェックの不備 1 件を診断行へ展開する。
-///
-/// 対象が特定できる不備は対象ごとに ID を添え、上限を超えた分は 1 行にまとめる。
-///
-/// 重大度は `ModelIssue` の判定をそのまま引き継ぐ。解析が成立しない不備は
-/// Error、解析は通るが入力の意図を確かめたい事柄は Warning になる。
 fn push_issue_diagnostics(
     diags: &mut Vec<Diagnostic>,
     issue: sepika_solver::statics::analysis::precheck::ModelIssue,
 ) {
     use sepika_solver::statics::analysis::precheck::{IssueSeverity, IssueTargets};
 
-    /// 対象単位の行を並べる上限。超過分は集約 1 行にまとめる。
-    const MAX_ISSUE_TARGETS: usize = 100;
-
     let severity = match issue.severity {
         IssueSeverity::Error => DiagSeverity::Error,
         IssueSeverity::Warning => DiagSeverity::Warning,
     };
-    let (n_targets, unit) = match &issue.targets {
-        IssueTargets::Model => {
-            diags.push(Diagnostic {
-                severity,
-                message: issue.message,
-                target: None,
-            });
-            return;
-        }
+    match issue.targets {
+        IssueTargets::Model => diags.push(Diagnostic::new(issue.code, severity, issue.message)),
         IssueTargets::Members(ids) => {
-            for id in ids.iter().take(MAX_ISSUE_TARGETS) {
-                diags.push(Diagnostic {
-                    severity,
-                    message: format!("部材 #{}: {}", id.0, issue.short),
-                    target: Some(DiagTarget::Member(*id)),
-                });
+            for id in ids {
+                diags.push(
+                    Diagnostic::new(
+                        issue.code,
+                        severity,
+                        format!("部材 #{}: {}", id.0, issue.short),
+                    )
+                    .member(id),
+                );
             }
-            (ids.len(), "部材")
         }
         IssueTargets::Nodes(ids) => {
-            for id in ids.iter().take(MAX_ISSUE_TARGETS) {
-                diags.push(Diagnostic {
+            for id in ids {
+                let mut d = Diagnostic::new(
+                    issue.code,
                     severity,
-                    message: format!("節点 #{}: {}", id.0, issue.short),
-                    target: Some(DiagTarget::Node(*id)),
-                });
+                    format!("節点 #{}: {}", id.0, issue.short),
+                );
+                d.target = Some(DiagTarget::Node(id));
+                diags.push(d);
             }
-            (ids.len(), "節点")
         }
-    };
-    if n_targets > MAX_ISSUE_TARGETS {
-        diags.push(Diagnostic {
-            severity,
-            message: format!(
-                "…他 {} {unit}で{}",
-                n_targets - MAX_ISSUE_TARGETS,
-                issue.short
-            ),
-            target: None,
-        });
     }
 }
 

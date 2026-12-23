@@ -33,6 +33,8 @@ impl App {
     ) {
         let input_key = ResultInputKey::Modal;
         let input = self.result_input(&input_key);
+        let scope = DiagnosticScope::Modal;
+        self.clear_attempt(&scope);
         match res {
             Ok(modal) => {
                 let mut bundle = self.take_results_for_analysis();
@@ -44,7 +46,7 @@ impl App {
                     self.invalidate_frame_preparation_if_auto_load_inputs_changed();
                 }
             }
-            Err(e) => self.report_error(e),
+            Err(e) => self.calculation_error(scope, e),
         }
     }
 }

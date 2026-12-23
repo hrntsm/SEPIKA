@@ -2268,7 +2268,36 @@ fn steel_end_section_ranks_count_each_member_once() {
         .iter()
         .any(|record| record.check.member == ElemId(2)
             && record.check.detail.contains("変断面")
-            && record.check.prevents_design_adoption()));
+            && record.prevents_adoption));
+    let records = &mut app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .pushover_x
+        .as_mut()
+        .unwrap()
+        .steel_limit_checks;
+    for record in records.iter_mut() {
+        record.prevents_adoption = false;
+    }
+    app.validate_restored_results();
+    let restored = app
+        .core
+        .scoped
+        .results
+        .as_ref()
+        .unwrap()
+        .pushover_x
+        .as_ref()
+        .unwrap();
+    assert!(restored
+        .steel_limit_checks
+        .iter()
+        .any(|record| record.check.member == ElemId(2)
+            && record.check.detail.contains("変断面")
+            && record.prevents_adoption));
     // 梁は変断面のままでは均等配置式で設計に採用できない。柱端は変断面のまま残す。
     let mut uniform = model;
     uniform.elements[2].section = Some(SectionId(3));
@@ -9572,4 +9601,46 @@ fn secondary_xy_display_offsets_preserve_floor_design_demand_results_and_physica
             assert_eq!(found.member_loads, expected.member_loads);
         }
     }
+}
+
+#[test]
+fn 上限強度倍率の入力範囲外は既存値を維持する() {
+    let mut app = App::default();
+    app.set_ultimate_upper_factor(0.1);
+    assert_eq!(app.state().ultimate_upper_factor, 0.1);
+    app.set_ultimate_upper_factor(2.0);
+    app.core.scoped.staleness.unsaved_changes = false;
+    for value in [0., 2.5, f64::NAN] {
+        app.set_ultimate_upper_factor(value);
+        assert_eq!(app.state().ultimate_upper_factor, 2.);
+        assert!(!app.core.scoped.staleness.unsaved_changes);
+    }
+}
+
+#[test]
+fn 設計条件の変更だけでも未保存になり再読込できる() {
+    let mut app = App::default();
+    app.load_model(crate::sample::portal_frame());
+    let path = test_tmp().join("changed-design-settings.ovika");
+    app.save_project_to(path.clone());
+    assert!(app.core.scoped.last_error.is_none());
+    assert!(!app.core.scoped.staleness.unsaved_changes);
+    std::fs::remove_file(&path).unwrap();
+    app.set_design_rank_auto(app.state().design_rank_auto);
+    assert!(!app.core.scoped.staleness.unsaved_changes);
+    app.set_design_rank_auto(!app.state().design_rank_auto);
+    assert!(app.core.scoped.staleness.unsaved_changes);
+    app.save_project_to(path.clone());
+    assert!(!app.core.scoped.staleness.unsaved_changes);
+    app.set_ultimate_upper_factor(1.35);
+    assert!(app.core.scoped.staleness.unsaved_changes);
+    app.save_project_to(path.clone());
+    let mut reopened = App::default();
+    reopened.open_project_from(path.clone());
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(
+        reopened.state().design_rank_auto,
+        app.state().design_rank_auto
+    );
+    assert_eq!(reopened.state().ultimate_upper_factor, 1.35);
 }

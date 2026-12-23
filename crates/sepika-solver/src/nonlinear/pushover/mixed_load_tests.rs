@@ -215,7 +215,7 @@ fn mixed_gravity_and_confirmed_pushover_keep_all_member_load_paths_consistent() 
     let [n_i, n_j] = recorded.member_history_steps[0][6].n_ends;
     close(f64::from(n_i), -2000.);
     close(f64::from(n_j), 0.);
-    let error = pushover_analysis(
+    let error = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &map,
         &reducer,
@@ -244,7 +244,7 @@ fn mixed_gravity_and_confirmed_pushover_keep_all_member_load_paths_consistent() 
     }
     let axial_map = DofMap::build(&axial_model);
     let axial_reducer = Reducer::build(&axial_model, &axial_map);
-    let result = pushover_analysis(
+    let result = pushover_analysis::<crate::mechanics::Mechanics>(
         &axial_model,
         &axial_map,
         &axial_reducer,
