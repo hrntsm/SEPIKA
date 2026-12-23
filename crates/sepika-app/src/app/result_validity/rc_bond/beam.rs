@@ -100,7 +100,7 @@ impl App {
         entries
             .external
             .retain(|r| r.evidence.finding == Some(Finding::Failed));
-        self.core.scoped.staleness.unsaved_changes = true;
+        self.holding_input_changed(dir, sign, true);
         Ok(())
     }
 }

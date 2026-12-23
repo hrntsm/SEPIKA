@@ -577,34 +577,55 @@ impl App {
             self.core.scoped.holding_capacity_source = None;
         }
     }
+    fn ultimate_settings_changed(&mut self, include_bond_changed: bool) {
+        self.core.scoped.staleness.unsaved_changes = true;
+        if self
+            .core
+            .scoped
+            .holding_capacity_source
+            .as_ref()
+            .is_some_and(|s| {
+                self.has_bond_records(s.direction, s.ds_conditions.push_sign)
+                    || (include_bond_changed && self.bond_members().next().is_some())
+            })
+        {
+            self.core.scoped.holding_capacity_source = None;
+        }
+    }
     pub fn set_ultimate_include_bond(&mut self, value: bool) {
         if self.core.ultimate_include_bond != value {
             self.core.ultimate_include_bond = value;
-            self.core.scoped.staleness.unsaved_changes = true;
+            self.ultimate_settings_changed(true);
         }
     }
+    pub const ULTIMATE_FACTOR_RANGE: std::ops::RangeInclusive<f64> = 0.1..=2.0;
+
     pub fn set_ultimate_upper_factor(&mut self, value: f64) {
+        if !Self::ULTIMATE_FACTOR_RANGE.contains(&value) {
+            self.set_last_error("上限強度倍率は0.1以上2.0以下で入力してください。".into());
+            return;
+        }
         if self.core.ultimate_upper_factor != value {
             self.core.ultimate_upper_factor = value;
-            self.core.scoped.staleness.unsaved_changes = true;
+            self.ultimate_settings_changed(false);
         }
     }
     pub fn set_ultimate_biaxial_shear(&mut self, value: bool) {
         if self.core.ultimate_biaxial_shear != value {
             self.core.ultimate_biaxial_shear = value;
-            self.core.scoped.staleness.unsaved_changes = true;
+            self.ultimate_settings_changed(false);
         }
     }
     pub fn set_ultimate_biaxial_bending(&mut self, value: bool) {
         if self.core.ultimate_biaxial_bending != value {
             self.core.ultimate_biaxial_bending = value;
-            self.core.scoped.staleness.unsaved_changes = true;
+            self.ultimate_settings_changed(false);
         }
     }
     pub fn set_ultimate_use_pushover(&mut self, value: bool) {
         if self.core.ultimate_use_pushover != value {
             self.core.ultimate_use_pushover = value;
-            self.core.scoped.staleness.unsaved_changes = true;
+            self.ultimate_settings_changed(false);
         }
     }
 }

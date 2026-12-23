@@ -9604,6 +9604,20 @@ fn secondary_xy_display_offsets_preserve_floor_design_demand_results_and_physica
 }
 
 #[test]
+fn 上限強度倍率の入力範囲外は既存値を維持する() {
+    let mut app = App::default();
+    app.set_ultimate_upper_factor(0.1);
+    assert_eq!(app.state().ultimate_upper_factor, 0.1);
+    app.set_ultimate_upper_factor(2.0);
+    app.core.scoped.staleness.unsaved_changes = false;
+    for value in [0., 2.5, f64::NAN] {
+        app.set_ultimate_upper_factor(value);
+        assert_eq!(app.state().ultimate_upper_factor, 2.);
+        assert!(!app.core.scoped.staleness.unsaved_changes);
+    }
+}
+
+#[test]
 fn 設計条件の変更だけでも未保存になり再読込できる() {
     let mut app = App::default();
     app.load_model(crate::sample::portal_frame());

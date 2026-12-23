@@ -305,8 +305,17 @@ impl App {
         match *scope {
             DiagnosticScope::Holding(dir, sign) => {
                 cfg.push_sign = sign;
+                let bond = self
+                    .has_bond_records(dir, sign)
+                    .then(|| self.bond_settings());
+                let enabled = self
+                    .bond_members()
+                    .next()
+                    .map(|_| self.core.ultimate_include_bond);
                 rmp_serde::to_vec(&(
                     Self::relevant_settings(&ResultInputKey::Pushover(dir), cfg),
+                    bond,
+                    enabled,
                     self.core.design_frame,
                     self.core.design_rank_auto,
                     (!self.core.design_rank_auto).then_some(self.core.design_rank),
@@ -315,18 +324,15 @@ impl App {
             }
             DiagnosticScope::Ultimate(dir, sign, _) => {
                 cfg.push_sign = sign;
-                let source = if self.core.ultimate_use_pushover {
+                let source = if self.core.ultimate_use_pushover || self.has_beam_inputs(dir, sign) {
                     ResultInputKey::Pushover(dir)
                 } else {
                     ResultInputKey::Design
                 };
                 rmp_serde::to_vec(&(
                     Self::relevant_settings(&source, cfg),
-                    self.core.ultimate_upper_factor,
+                    self.bond_settings(),
                     self.core.ultimate_include_bond,
-                    self.core.ultimate_biaxial_shear,
-                    self.core.ultimate_biaxial_bending,
-                    self.core.ultimate_use_pushover,
                 ))
             }
             _ => unreachable!("検定の入力条件"),
@@ -334,14 +340,17 @@ impl App {
         .expect("検定条件")
     }
     pub(super) fn invalidate_directional_reviews(&mut self, dir: SeismicDir) {
-        let uses_bond = !self.core.scoped.rc_bond_records.is_empty();
+        let bond_signs = [PushoverSign::Positive, PushoverSign::Negative]
+            .into_iter()
+            .filter(|&sign| self.has_beam_inputs(dir, sign))
+            .collect::<Vec<_>>();
         self.core
             .scoped
             .review_diagnostics
             .retain(|r| match r.section.scope {
                 Some(DiagnosticScope::Holding(d, _)) => d != dir,
-                Some(DiagnosticScope::Ultimate(d, _, pushover)) => {
-                    d != dir || !(pushover || uses_bond)
+                Some(DiagnosticScope::Ultimate(d, sign, pushover)) => {
+                    d != dir || !(pushover || bond_signs.contains(&sign))
                 }
                 _ => true,
             });
@@ -353,8 +362,8 @@ impl App {
         sign: PushoverSign,
         affects_ultimate: bool,
     ) {
+        let uses_bond = self.has_beam_inputs(dir, sign);
         let scoped = &mut self.core.scoped;
-        let uses_bond = !scoped.rc_bond_records.is_empty();
         scoped.review_diagnostics.retain(|r| match r.section.scope {
             Some(DiagnosticScope::Holding(d, s)) => (d, s) != (dir, sign),
             Some(DiagnosticScope::Ultimate(d, s, pushover)) => {
@@ -364,7 +373,13 @@ impl App {
         });
         scoped.diagnostic_revision += 1;
         scoped.staleness.unsaved_changes = true;
-        scoped.holding_capacity_source = None;
+        if scoped
+            .holding_capacity_source
+            .as_ref()
+            .is_some_and(|s| (s.direction, s.ds_conditions.push_sign) == (dir, sign))
+        {
+            scoped.holding_capacity_source = None;
+        }
     }
     pub(super) fn record_review(&mut self, section: DiagnosticSection) {
         let generation = self.input_generation();

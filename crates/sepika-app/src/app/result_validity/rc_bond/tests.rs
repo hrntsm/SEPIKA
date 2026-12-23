@@ -392,7 +392,13 @@ fn elastic_through_checks_remain_pending_after_reopening_a_girder_with_a_cutoff(
         preview.details
     );
     assert!(matches!(preview.summary.bond_adoption(), Pending(_)));
+    let _ = app.run_holding_review();
+    let _ = app.run_ultimate_review();
+    assert_eq!(app.core.scoped.review_diagnostics.len(), 2);
+    app.core.scoped.staleness.unsaved_changes = false;
     app.save_elastic_bond(BEAM, X, Positive, preview).unwrap();
+    assert!(app.core.scoped.review_diagnostics.is_empty());
+    assert!(app.core.scoped.staleness.unsaved_changes);
     let app = reopen(app);
     let checks = app.rc_bond_adoptions(X, Positive);
     assert!(checks.elastic_record(BEAM).is_some());
@@ -426,6 +432,8 @@ fn second_layer_cutoff_controls_design_rank_and_qu_in_both_rank_modes() {
         reason.contains("付着未確認") && reason.contains("Quの採用保留"),
         "{reason}"
     );
+    let _ = app.run_ultimate_review();
+    assert_eq!(app.core.scoped.review_diagnostics.len(), 2);
     input.layers[1] = through().layers[1];
     app.save_beam_bond(BEAM, X, Positive, input.clone())
         .unwrap();
@@ -433,6 +441,27 @@ fn second_layer_cutoff_controls_design_rank_and_qu_in_both_rank_modes() {
         app.rc_bond_adoptions(X, Positive).for_member(BEAM),
         Confirmed
     );
+    assert!(app.core.scoped.review_diagnostics.is_empty());
+    let _ = app.run_holding_review();
+    assert!(app.diagnostic_csv().contains("D08012"));
+    for update in 0..5 {
+        match update {
+            0 => app.set_ultimate_include_bond(false),
+            1 => app.set_ultimate_upper_factor(1.3),
+            2 => app.set_ultimate_biaxial_bending(!app.core.ultimate_biaxial_bending),
+            3 => app.set_ultimate_biaxial_shear(!app.core.ultimate_biaxial_shear),
+            _ => app.set_ultimate_use_pushover(!app.core.ultimate_use_pushover),
+        }
+        assert!(!app.diagnostic_csv().contains("D08012"), "変更 {update}");
+        match update {
+            0 => app.set_ultimate_include_bond(true),
+            1 => app.set_ultimate_upper_factor(1.),
+            2 => app.set_ultimate_biaxial_bending(!app.core.ultimate_biaxial_bending),
+            3 => app.set_ultimate_biaxial_shear(!app.core.ultimate_biaxial_shear),
+            _ => app.set_ultimate_use_pushover(!app.core.ultimate_use_pushover),
+        }
+        assert!(app.diagnostic_csv().contains("D08012"));
+    }
     input.cutoff.as_mut().unwrap().bars[0] = Cutoff { length_mm: 1000. };
     app.save_beam_bond(BEAM, X, Positive, input).unwrap();
     let mut app = reopen(app);

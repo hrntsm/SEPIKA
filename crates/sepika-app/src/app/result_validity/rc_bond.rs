@@ -29,22 +29,7 @@ pub(in crate::app) struct RcBondEntries {
     elastic: Vec<elastic::ElasticRecord>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Finding {
-    Passed,
-    Failed,
-    Omitted,
-}
-
-impl Finding {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Passed => "別途照査で適合",
-            Self::Failed => "別途照査で不適合",
-            Self::Omitted => "省略",
-        }
-    }
-}
+pub use sepika_design_jp::ultimate::BondFinding as Finding;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Evidence {
@@ -87,7 +72,37 @@ pub struct RcBondAdoptions<'a> {
     columns: HashMap<ElemId, RcBondAdoption>,
 }
 
+impl RcBondEntries {
+    fn has_records(&self) -> bool {
+        !self.external.is_empty() || !self.beams.is_empty() || !self.elastic.is_empty()
+    }
+}
+
 impl App {
+    pub(in crate::app) fn has_bond_records(&self, dir: SeismicDir, sign: PushoverSign) -> bool {
+        self.core
+            .scoped
+            .rc_bond_records
+            .values()
+            .any(|entries| entries[brittle_index(dir, sign)].has_records())
+    }
+
+    pub(in crate::app) fn has_beam_inputs(&self, dir: SeismicDir, sign: PushoverSign) -> bool {
+        self.core.scoped.rc_bond_records.values().any(|entries| {
+            let e = &entries[brittle_index(dir, sign)];
+            !e.beams.is_empty() || !e.elastic.is_empty()
+        })
+    }
+
+    pub(in crate::app) fn bond_settings(&self) -> (f64, bool, bool, bool) {
+        (
+            self.core.ultimate_upper_factor,
+            self.core.ultimate_biaxial_bending,
+            self.core.ultimate_biaxial_shear,
+            self.core.ultimate_use_pushover,
+        )
+    }
+
     pub fn rc_bond_adoptions(&self, dir: SeismicDir, sign: PushoverSign) -> RcBondAdoptions<'_> {
         let bundle = self.core.scoped.results.as_ref();
         let latest = bundle
@@ -201,15 +216,16 @@ impl RcBondAdoptions<'_> {
             let points = self
                 .points
                 .map(|point| point.map(|p| (&p.run_id, p.direction, p.step, &p.input_generation)));
+            let (factor, bending, shear, push) = self.app.bond_settings();
             // 照査の無効化や手動の部材種別指定で、確定した不適合を失効させない。
             input_generation_hash(
                 &rmp_serde::to_vec_named(&(
                     input_generation_hash(&input),
                     points,
-                    core.ultimate_upper_factor,
-                    core.ultimate_biaxial_bending,
-                    core.ultimate_biaxial_shear,
-                    core.ultimate_use_pushover,
+                    factor,
+                    bending,
+                    shear,
+                    push,
                 ))
                 .expect("付着の計算条件の直列化"),
             )
@@ -258,53 +274,20 @@ impl RcBondAdoptions<'_> {
                 record.evidence.complete() && record.digest == self.digest(id, &record.evidence)
             })
             .map(|record| &record.evidence)
-            .max_by_key(|e| e.finding == Some(Finding::Failed))
+            .max_by_key(|e| e.finding.map(Finding::priority))
     }
 
     pub fn for_member(&self, id: ElemId) -> RcBondAdoption {
-        use RcBondAdoption::*;
-        if let Some(Failed(reason)) = self.columns.get(&id) {
-            return Failed(reason.clone());
-        }
-        let beam = self.beam_check(id).map(|result| match result {
-            Ok(check) => check.bond_adoption(),
-            Err(reason) => Pending(reason.into()),
-        });
-        if let Some(Failed(reason)) = beam {
-            return Failed(reason);
-        }
-        let elastic = self.elastic_record(id).map(|r| r.summary.bond_adoption());
-        if let Some(Failed(reason)) = elastic {
-            return Failed(reason);
-        }
-        if let Some(evidence) = self.current(id) {
-            return if evidence.finding == Some(Finding::Failed) {
-                Failed(evidence.description())
-            } else {
-                Confirmed
-            };
-        }
-        if let Some(checked) = self.columns.get(&id) {
-            return checked.clone();
-        }
-        if let Some(checked) = beam.or(elastic) {
-            return if self.app.core.ultimate_include_bond {
-                checked
-            } else {
-                Pending("梁の付着照査が無効です".into())
-            };
-        }
-        let reason = if self
-            .entries(id)
-            .is_some_and(|e| !e.external.is_empty() || !e.beams.is_empty() || !e.elastic.is_empty())
-        {
-            "配筋・計算条件または根拠が確認時と一致しません。再確認が必要です"
-        } else if !self.app.core.ultimate_include_bond {
-            "付着照査が無効で、別途照査・省略の根拠なし"
-        } else {
-            "付着応力度・カットオフ筋の有無と必要延長が未確認"
-        };
-        Pending(reason.into())
+        let beam = self.beam_check(id).map(RcBondAdoption::from_beam_check);
+        RcBondAdoption::resolve(
+            self.columns.get(&id).cloned(),
+            beam,
+            self.elastic_record(id).map(|r| r.summary.bond_adoption()),
+            self.current(id)
+                .and_then(|e| Some((e.finding?, e.description()))),
+            self.app.core.ultimate_include_bond,
+            self.entries(id).is_some_and(RcBondEntries::has_records),
+        )
     }
 
     pub fn description(&self, id: ElemId) -> String {
