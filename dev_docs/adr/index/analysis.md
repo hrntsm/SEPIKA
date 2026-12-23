@@ -2,6 +2,7 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0297](../0297-member-defaults-axial-brace.md) | 部材用途別の非線形解析方式と鋼ブレースの軸ばね | — |
 | [0296](../0296-rc-column-yield-rotation.md) | 矩形RC柱の材端集中ばねで用いる限界時の曲げ部材角 | — |
 | [0295](../0295-rc-column-section-springs.md) | 増分解析における矩形RC柱の実配筋による軸力・二方向曲げの限界面と壁側柱の解放 | — |
 | [0290](../0290-common-frame-response.md) | 柱梁の弾性部、増分・時刻歴の材端集中ばねとせん断ばねの共用 | — |
@@ -13,7 +14,7 @@
 | [0190](../0190-remove-linear-timehistory-restart.md) | 立体線形時刻歴の途中保存・再開を廃止し、全区間の完了結果を保存する | — |
 | [0188](../0188-planar-lumped-mass-single-diaphragm.md) | 二次元質点系の自動生成は各階一剛床とし、線形せん断型は層 Q/δ を用いる | — |
 | [0180](../0180-remove-time-history-section-checks.md) | 時刻歴の断面検定の廃止。途中状態の継続利用は後続へ | [0190](../0190-remove-linear-timehistory-restart.md) |
-| [0179](../0179-single-member-nonlinear-analysis-setting.md) | 部材別の非線形解析方式とマルチスプリング指定の廃止 | — |
+| [0179](../0179-single-member-nonlinear-analysis-setting.md) | 部材別の方式の明示指定とマルチスプリング指定の廃止 | [0297](../0297-member-defaults-axial-brace.md) |
 | [0177](../0177-remove-shell-elements.md) | シェル要素による解析を廃止する | — |
 | [0108](../0108-eccentric-brace-buckling-length.md) | 偏心ブレースの接続と座屈長さの分離。直接指定の要件は後続へ | [0114](../0114-steel-buckling-length-defaults.md) |
 | [0104](../0104-remove-axial-geometric-stiffness.md) | 軸力による幾何剛性を削除し、材料非線形と軸力を維持する | — |
