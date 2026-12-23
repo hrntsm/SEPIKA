@@ -215,10 +215,31 @@ fn quad_form(a: &SparseMat, u: &[f64]) -> f64 {
     u.iter().zip(au.iter()).map(|(&ui, &aui)| ui * aui).sum()
 }
 
+impl StiffnessKind {
+    /// 非線形解析での初期剛性比例減衰の注意。h は無次元の減衰比。
+    pub fn diagnostic(
+        self,
+        nonlinear: bool,
+        h: f64,
+    ) -> Option<sepika_core::diagnostic::Diagnostic> {
+        use sepika_core::diagnostic::Diagnostic;
+        (nonlinear && h > 0. && self == Self::Initial).then(|| Diagnostic::warning("D06062", "塑性化後も初期剛性比例の減衰を使用しました。履歴減衰との併用で変位や応力を過小評価するおそれがあります。減衰比と減衰力を確認してください。"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use sepika_math::sparse::{assemble_csc, Triplet};
+
+    #[test]
+    fn 初期剛性比例の注意は減衰比が正の非線形解析に限る() {
+        use StiffnessKind::{Initial, Tangent};
+        assert_eq!(Initial.diagnostic(true, 0.02).unwrap().code, "D06062");
+        assert!(Initial.diagnostic(false, 0.02).is_none());
+        assert!(Initial.diagnostic(true, 0.).is_none());
+        assert!(Tangent.diagnostic(true, 0.02).is_none());
+    }
 
     fn diag_csc(n: usize, vals: &[f64]) -> SparseMat {
         let triplets: Vec<Triplet> = vals

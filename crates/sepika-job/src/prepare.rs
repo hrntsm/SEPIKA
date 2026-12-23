@@ -626,10 +626,13 @@ fn prepare_work_model(
             .flat_map(|elem| sepika_element::factory::modeling_diagnostics(elem, &expanded)),
     );
     notices.extend(expanded.elements.iter().flat_map(|elem| {
-        let sections=sepika_element::factory::rc_beam_reference_ratios(elem, &expanded);
-        let assumption=(!sections.is_empty()&&matches!(expanded.resolved_rc_beam_reference(elem.id),Some(sepika_core::model::RcBeamReference::DirectionalHalfSpan{..}))).then(||
-            Diagnostic::warning("D03006","各端の半スパンを基準に、曲げ骨格に軸力を加算しません。反曲点位置・軸力・材途中の先行降伏により変形や局所応力を過小評価するおそれがあります。").member(elem.id));
-        assumption.into_iter().chain(sections.into_iter().filter_map(move |section|sepika_design_jp::rc::beam_reference::notice(elem.id,section)))
+        let (assumption, sections) =
+            sepika_element::factory::beam_reference_diagnostics(elem, &expanded);
+        assumption
+            .into_iter()
+            .chain(sections.into_iter().filter_map(move |section| {
+                sepika_design_jp::rc::beam_reference::notice(elem.id, section)
+            }))
     }));
     notices.extend(
         expanded

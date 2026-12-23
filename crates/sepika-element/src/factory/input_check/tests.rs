@@ -1712,6 +1712,11 @@ fn directional_flange_needs_confirmed_area_and_checks_effective_width_ratio() {
             StrengthBasis::Nominal,
         )
     };
+    assert!(
+        crate::factory::beam_reference_diagnostics(&model.elements[0], &model)
+            .0
+            .is_none()
+    );
     directional_reference(&mut model, [None, Some(0)]);
     let issue = check(&model).unwrap();
     assert!(issue.contains("未確認"), "{issue}");
@@ -1727,7 +1732,9 @@ fn directional_flange_needs_confirmed_area_and_checks_effective_width_ratio() {
         rebar.bottom = vec![2];
     }
     assert_eq!(check(&model), None);
-    let sections = crate::factory::rc_beam_reference_ratios(&model.elements[0], &model);
+    let (assumption, sections) =
+        crate::factory::beam_reference_diagnostics(&model.elements[0], &model);
+    assert_eq!(assumption.unwrap().code, "D03006");
     let lower: Vec<_> = sections
         .iter()
         .filter(|s| s.ratios.pt_alpha_ratio < 0.004)

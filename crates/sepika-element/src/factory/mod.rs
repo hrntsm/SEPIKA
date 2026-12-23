@@ -20,7 +20,7 @@ mod diagnostics;
 mod hinge_view;
 mod input_check;
 mod regime;
-pub use diagnostics::modeling_diagnostics;
+pub use diagnostics::{beam_reference_diagnostics, modeling_diagnostics};
 mod springs;
 mod wall_opening;
 

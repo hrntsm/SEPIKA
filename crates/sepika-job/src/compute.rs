@@ -318,17 +318,33 @@ pub fn compute_time_history(
     }
 }
 
+impl AnalysisSettings {
+    fn proportional_basis(&self) -> Option<sepika_solver::dynamic::damping::StiffnessKind> {
+        use sepika_solver::dynamic::damping::StiffnessKind;
+        match self.th_damping_model {
+            ThDampingModel::StiffnessProportional => Some(StiffnessKind::Initial),
+            ThDampingModel::TangentAlpha1 => Some(StiffnessKind::Tangent),
+            ThDampingModel::Rayleigh | ThDampingModel::Modal | ThDampingModel::TangentH1 => None,
+        }
+    }
+
+    pub fn damping_diagnostic(&self) -> Option<sepika_core::diagnostic::Diagnostic> {
+        self.proportional_basis()?
+            .diagnostic(self.th_nonlinear, self.th_damping)
+    }
+}
+
 pub(crate) fn time_history_damping(
     analysis: &Analysis<'_>,
     cfg: AnalysisSettings,
 ) -> JobResult<sepika_solver::dynamic::damping::Damping> {
     Ok(match cfg.th_damping_model {
-        ThDampingModel::StiffnessProportional => {
+        ThDampingModel::StiffnessProportional | ThDampingModel::TangentAlpha1 => {
             let omega1 = first_angular_frequency(analysis)?;
             sepika_solver::dynamic::damping::Damping::StiffnessProportional {
                 h: cfg.th_damping,
                 omega: omega1,
-                basis: sepika_solver::dynamic::damping::StiffnessKind::Initial,
+                basis: cfg.proportional_basis().expect("剛性比例減衰"),
             }
         }
         ThDampingModel::Rayleigh => {
@@ -373,19 +389,10 @@ pub(crate) fn time_history_damping(
             let ratios = vec![cfg.th_damping; modal.shapes.len()];
             sepika_solver::dynamic::damping::Damping::modal(&modal.shapes, &omegas, &ratios)
         }
-        ThDampingModel::TangentAlpha1 | ThDampingModel::TangentH1 => {
-            let omega1 = first_angular_frequency(analysis)?;
-            if cfg.th_damping_model == ThDampingModel::TangentAlpha1 {
-                sepika_solver::dynamic::damping::Damping::StiffnessProportional {
-                    h: cfg.th_damping,
-                    omega: omega1,
-                    basis: sepika_solver::dynamic::damping::StiffnessKind::Tangent,
-                }
-            } else {
-                sepika_solver::dynamic::damping::Damping::TangentStiffnessConstantH {
-                    h1: cfg.th_damping,
-                    omega1e: omega1,
-                }
+        ThDampingModel::TangentH1 => {
+            sepika_solver::dynamic::damping::Damping::TangentStiffnessConstantH {
+                h1: cfg.th_damping,
+                omega1e: first_angular_frequency(analysis)?,
             }
         }
     })

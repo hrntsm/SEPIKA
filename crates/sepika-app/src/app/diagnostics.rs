@@ -280,17 +280,8 @@ impl DiagnosticSection {
                 None,
             );
         }
-        self.add(Diagnostic::warning("D06061","P–Δによる二次効果は適用範囲外です。圧縮軸力による変形・応力の増大や安定性の低下を過小評価するおそれがあります。"));
-        if po
-            .wall_run
-            .as_ref()
-            .is_some_and(|r| r.gravity_bending_omitted)
-        {
-            self.add(Diagnostic::warning("D06059","柱・梁の曲げの復元力とヒンジ判定で長期曲げを省略しました。ひび割れや降伏による変形と局所応力を過小評価するおそれがあります。長期荷重の影響が大きい梁や断面切替部の先行降伏を確認してください。検定用の総応力は保持します。"));
-        }
-        self.add(Diagnostic::new("D06060",DiagSeverity::Info,"荷重が低下する釣合い経路は追跡しません。非収束だけでは耐力ピークの到達を判断できません。"));
-        if matches!(po.mechanism, crate::analysis::MechanismType::Partial) {
-            self.add(Diagnostic::warning("D06058","部分崩壊形（機構成立未確認）です。確定点の変形・部材性能・釣合いと崩壊形の成立を確認してください。"));
+        for d in po.analysis_diagnostics() {
+            self.add(d);
         }
         if let Some(reason) = &po.steel_design_issue {
             self.add(Diagnostic::warning("D07015", reason));
@@ -309,36 +300,75 @@ pub struct DiagnosticStamp {
     held: usize,
 }
 impl App {
-    fn review_settings(&self) -> Vec<u8> {
+    fn review_settings(&self, scope: &DiagnosticScope) -> Vec<u8> {
         let mut cfg = self.core.analysis_cfg;
-        cfg.push_dir = SeismicDir::X;
-        cfg.push_sign = AnalysisSettings::default().push_sign;
-        rmp_serde::to_vec(&(
-            cfg,
-            self.core.design_frame,
-            self.core.design_rank,
-            self.core.design_rank_auto,
-            self.core.wall_structure,
-            self.core.ultimate_upper_factor,
-            self.core.ultimate_include_bond,
-            self.core.ultimate_biaxial_shear,
-            self.core.ultimate_biaxial_bending,
-            self.core.ultimate_use_pushover,
-        ))
+        match *scope {
+            DiagnosticScope::Holding(dir, sign) => {
+                cfg.push_sign = sign;
+                rmp_serde::to_vec(&(
+                    Self::relevant_settings(&ResultInputKey::Pushover(dir), cfg),
+                    self.core.design_frame,
+                    self.core.design_rank_auto,
+                    (!self.core.design_rank_auto).then_some(self.core.design_rank),
+                    self.core.wall_structure,
+                ))
+            }
+            DiagnosticScope::Ultimate(dir, sign, _) => {
+                cfg.push_sign = sign;
+                let source = if self.core.ultimate_use_pushover {
+                    ResultInputKey::Pushover(dir)
+                } else {
+                    ResultInputKey::Design
+                };
+                rmp_serde::to_vec(&(
+                    Self::relevant_settings(&source, cfg),
+                    self.core.ultimate_upper_factor,
+                    self.core.ultimate_include_bond,
+                    self.core.ultimate_biaxial_shear,
+                    self.core.ultimate_biaxial_bending,
+                    self.core.ultimate_use_pushover,
+                ))
+            }
+            _ => unreachable!("検定の入力条件"),
+        }
         .expect("検定条件")
     }
     pub(super) fn invalidate_directional_reviews(&mut self, dir: SeismicDir) {
-        self.core.scoped.review_diagnostics.retain(|r| !matches!(r.section.scope,Some(DiagnosticScope::Ultimate(d,..)|DiagnosticScope::Holding(d,..)) if d==dir));
+        let uses_bond = !self.core.scoped.rc_bond_records.is_empty();
+        self.core
+            .scoped
+            .review_diagnostics
+            .retain(|r| match r.section.scope {
+                Some(DiagnosticScope::Holding(d, _)) => d != dir,
+                Some(DiagnosticScope::Ultimate(d, _, pushover)) => {
+                    d != dir || !(pushover || uses_bond)
+                }
+                _ => true,
+            });
         self.core.scoped.diagnostic_revision += 1;
     }
-    pub(super) fn invalidate_reviews(&mut self) {
+    pub(super) fn holding_input_changed(
+        &mut self,
+        dir: SeismicDir,
+        sign: PushoverSign,
+        affects_ultimate: bool,
+    ) {
         let scoped = &mut self.core.scoped;
-        scoped.review_diagnostics.clear();
+        let uses_bond = !scoped.rc_bond_records.is_empty();
+        scoped.review_diagnostics.retain(|r| match r.section.scope {
+            Some(DiagnosticScope::Holding(d, s)) => (d, s) != (dir, sign),
+            Some(DiagnosticScope::Ultimate(d, s, pushover)) => {
+                (d, s) != (dir, sign) || !affects_ultimate || !(pushover || uses_bond)
+            }
+            _ => true,
+        });
         scoped.diagnostic_revision += 1;
+        scoped.staleness.unsaved_changes = true;
+        scoped.holding_capacity_source = None;
     }
     pub(super) fn record_review(&mut self, section: DiagnosticSection) {
         let generation = self.input_generation();
-        let settings = self.review_settings();
+        let settings = self.review_settings(section.scope.as_ref().expect("検定範囲"));
         let scoped = &mut self.core.scoped;
         if let Some(saved) = scoped
             .review_diagnostics
@@ -369,8 +399,16 @@ impl App {
         DiagnosticStamp {
             generation: self.input_generation(),
             revision: self.core.scoped.diagnostic_revision,
-            settings: rmp_serde::to_vec(&(self.core.analysis_cfg, self.review_settings()))
-                .expect("解析設定の直列化"),
+            settings: rmp_serde::to_vec(&(
+                self.core.analysis_cfg,
+                self.core
+                    .scoped
+                    .review_diagnostics
+                    .iter()
+                    .map(|r| self.review_settings(r.section.scope.as_ref().expect("検定範囲")))
+                    .collect::<Vec<_>>(),
+            ))
+            .expect("解析設定の直列化"),
             held: self
                 .core
                 .scoped
@@ -402,15 +440,31 @@ impl App {
         Some(self.result_input(&key))
     }
     pub(super) fn clear_attempt(&mut self, scope: &DiagnosticScope) {
-        if matches!(
-            scope,
-            DiagnosticScope::Static(_)
-                | DiagnosticScope::Combo(_)
-                | DiagnosticScope::StaticBatch
-                | DiagnosticScope::Modal
-        ) {
-            self.invalidate_reviews();
-        }
+        use DiagnosticScope as Scope;
+        let changes_gravity = match scope {
+            Scope::Static(StaticCaseKey::User(changed)) => self
+                .ultimate_gravity_sources()
+                .is_ok_and(|mut sources| sources.any(|(id, _, _)| id == *changed)),
+            _ => false,
+        };
+        self.core
+            .scoped
+            .review_diagnostics
+            .retain(|review| match (&review.section.scope, scope) {
+                (Some(Scope::Holding(d, _)), Scope::Static(StaticCaseKey::Seismic(changed))) => {
+                    d != changed
+                }
+                (Some(Scope::Ultimate(_, _, false)), Scope::Static(StaticCaseKey::User(_))) => {
+                    !changes_gravity
+                }
+                (Some(Scope::Holding(..) | Scope::Ultimate(_, _, false)), Scope::StaticBatch) => {
+                    false
+                }
+                (Some(Scope::Holding(..) | Scope::Ultimate(_, _, true)), Scope::Modal) => {
+                    !matches!(self.core.analysis_cfg.ai_mode, AiMode::SemiPrecise)
+                }
+                _ => true,
+            });
         self.core.scoped.diagnostic_revision += 1;
         self.core
             .scoped
@@ -591,17 +645,13 @@ impl App {
             row.label.push_str(&format!(" ID {}", case.id.0));
             if row.status == Status::Current {
                 row.history(response.non_converged_steps, false);
-                if case.nonlinear
-                    && b.reference_vibration_settings.iter().any(|(key, cfg)| {
-                        *key == ResultInputKey::TimeHistory(case.id)
-                            && cfg.th_damping > 0.
-                            && matches!(
-                                cfg.th_damping_model,
-                                sepika_job::settings::ThDampingModel::StiffnessProportional
-                            )
-                    })
+                if let Some(d) = b
+                    .reference_vibration_settings
+                    .iter()
+                    .find(|(key, _)| *key == ResultInputKey::TimeHistory(case.id))
+                    .and_then(|(_, cfg)| cfg.damping_diagnostic())
                 {
-                    row.add(Diagnostic::warning("D06062","塑性化後も初期剛性比例の減衰を使用しました。履歴減衰との併用で変位や応力を過小評価するおそれがあります。減衰比と減衰力を確認してください。"));
+                    row.add(d);
                 }
             }
             sections.push(row);
@@ -848,7 +898,8 @@ impl App {
         for review in &state.review_diagnostics {
             let mut section = review.section.clone();
             if review.generation != self.input_generation()
-                || review.settings != self.review_settings()
+                || review.settings
+                    != self.review_settings(section.scope.as_ref().expect("検定範囲"))
             {
                 section.status = Status::Stale;
                 section.rows.clear();
@@ -973,14 +1024,44 @@ mod tests {
             .diagnostic_report()
             .iter()
             .any(|s| s.stage == Stage::Ultimate && s.status == Status::NotRun));
-        assert!(app.review_ultimate_with_diagnostics().is_err());
-        assert!(app.review_holding_with_diagnostics().calculation.is_err());
+        let before = app.diagnostic_csv();
+        assert!(app.ultimate_review().is_err());
+        assert!(app.holding_review().calculation.is_err());
+        assert_eq!(app.diagnostic_csv(), before);
+        assert!(app.run_ultimate_review().is_err());
+        assert!(app.run_holding_review().calculation.is_err());
         let csv = app.diagnostic_csv();
         assert!(csv.contains("D08011") && csv.contains("D08012"));
         app.set_pushover_view_dir(SeismicDir::Y);
         assert_eq!(app.diagnostic_csv(), csv);
         app.set_ultimate_include_bond(!app.core.ultimate_include_bond);
         assert!(!app.diagnostic_csv().contains("D08011"));
+        assert!(app.diagnostic_csv().contains("D08012"));
+        assert!(app.run_ultimate_review().is_err());
+        let before_wave_change = app.diagnostic_csv();
+        app.core.analysis_cfg.th_damping = 0.125;
+        assert_eq!(before_wave_change, app.diagnostic_csv());
+        app.set_wall_structure(!app.core.wall_structure);
+        assert!(app.diagnostic_csv().contains("D08011"));
+        assert!(!app.diagnostic_csv().contains("D08012"));
+    }
+
+    #[test]
+    fn 静的応答の終局検定は無関係な荷重と増分解析の評価点を変えても残る() {
+        let mut app = App::default();
+        app.core.ultimate_use_pushover = false;
+        assert!(app.run_ultimate_review().is_err());
+        assert!(app.run_holding_review().calculation.is_err());
+        let dir = app.core.scoped.pushover_view_dir;
+        let sign = app.core.analysis_cfg.push_sign;
+        app.clear_attempt(&DiagnosticScope::Static(StaticCaseKey::User(
+            sepika_core::ids::LoadCaseId(42),
+        )));
+        app.holding_input_changed(dir, sign, true);
+        app.invalidate_directional_reviews(dir);
+        let csv = app.diagnostic_csv();
+        assert!(csv.contains("D08011"));
+        assert!(!csv.contains("D08012"));
     }
 
     #[test]
@@ -1014,6 +1095,19 @@ mod tests {
         app.run_pushover();
         app
     }
+    #[test]
+    fn 長期曲げ省略の診断は実行記録の条件で切り替わる() {
+        let mut app = portal();
+        let mut run = app.displayed_pushover().unwrap().clone();
+        for omitted in [false, true, false] {
+            run.wall_run.as_mut().unwrap().gravity_bending_omitted = omitted;
+            app.apply_job_result(JobResult::Pushover(Box::new(Ok(run.clone()))));
+            let csv = app.diagnostic_csv();
+            assert_eq!(csv.contains("D06059"), omitted);
+            assert!(csv.contains("D06060") && csv.contains("D06061"));
+        }
+    }
+
     fn warning(step: u32, id: u32, at_i: bool, ratio: f64) -> SteelLimitRecord {
         SteelLimitRecord {
             step,

@@ -44,3 +44,18 @@ pub fn modeling_diagnostics(elem: &ElementData, model: &Model) -> Vec<Diagnostic
     }
     rows
 }
+
+pub fn beam_reference_diagnostics(
+    elem: &ElementData,
+    model: &Model,
+) -> (Option<Diagnostic>, Vec<super::BeamReferenceRatios>) {
+    let sections = super::rc_beam_reference_ratios(elem, model);
+    let directional = matches!(
+        model.resolved_rc_beam_reference(elem.id),
+        Some(sepika_core::model::RcBeamReference::DirectionalHalfSpan { .. })
+    );
+    let assumption = (!sections.is_empty() && directional).then(|| {
+            Diagnostic::warning("D03006", "各端の半スパンを基準に、曲げ骨格に軸力を加算しません。反曲点位置・軸力・材途中の先行降伏により変形や局所応力を過小評価するおそれがあります。").member(elem.id)
+    });
+    (assumption, sections)
+}

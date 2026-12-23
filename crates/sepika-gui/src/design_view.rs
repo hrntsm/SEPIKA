@@ -1092,7 +1092,11 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
     app.session.set_wall_structure(wall_structure);
 
     holding_evaluation_inputs(ui, app);
-    let review = app.session.review_holding_with_diagnostics();
+    let review = if ui.button("保有水平耐力を判定して診断に記録").clicked() {
+        app.session.run_holding_review()
+    } else {
+        app.session.holding_review()
+    };
     if let Some(run) = app.current_rc_wall_report_run() {
         let rows = match app.earlier_other_collapse_for_run(run) {
             Ok(earlier) => {
@@ -1784,7 +1788,7 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
         ));
     }
     steel_ds_inputs(ui, app);
-    let mut draft = match app.session.holding_inputs() {
+    let draft = match app.session.holding_inputs() {
         None => return,
         Some(HoldingInputs::OtherSign) => {
             ui.label("選択した加力符号の増分解析結果がありません。");
@@ -1810,6 +1814,9 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
     } else {
         ui.label("Ds判定用の確定stepと選定理由を指定してください。保有耐力比較には許容変形量内の最後の水平加力点を使います。");
     }
+    let mut start = None;
+    let mut selections = Vec::new();
+    let mut capacities = Vec::new();
     for (purpose, label) in [
         (EvaluationPurpose::Ds, "Ds判定"),
         (EvaluationPurpose::HoldingCapacity, "保有耐力比較"),
@@ -1838,13 +1845,18 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
             }
         }
         let last_step = draft.last_step();
-        if let Some((run_id, direction, step, reason)) = draft.selection(purpose) {
+        if let Some((run_id, direction, old_step, old_reason)) = draft.selection(purpose) {
+            let mut step = old_step;
+            let mut reason = old_reason.to_owned();
             ui.horizontal(|ui| {
                 ui.label(label);
-                ui.add(egui::DragValue::new(step).range(0..=last_step));
-                ui.text_edit_singleline(reason);
+                ui.add(egui::DragValue::new(&mut step).range(0..=last_step));
+                ui.text_edit_singleline(&mut reason);
                 ui.label(format!("run {run_id} / {direction:?}"));
             });
+            if step != old_step || reason != old_reason {
+                selections.push((purpose, step, reason));
+            }
             if ui
                 .button(format!("{label}にこのrun・stepを採用して保持"))
                 .clicked()
@@ -1855,18 +1867,29 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
                 ui.collapsing(
                     "部材群の耐力入力 [N]（負担力とは別）",
                     |ui| {
-                        for (elem, capacity) in draft.ds_capacities_n() {
+                        for (elem, mut capacity) in draft.ds_capacities_n() {
                             ui.horizontal(|ui| {
                                 ui.label(format!("部材 {}", elem.0));
-                                ui.add(egui::DragValue::new(capacity));
+                                if ui.add(egui::DragValue::new(&mut capacity)).changed() {
+                                    capacities.push((elem, capacity));
+                                }
                             });
                         }
                     },
                 );
             }
         } else if ui.button(format!("{label}の評価点を指定")).clicked() {
-            draft.start(purpose);
+            start = Some(purpose);
         }
+    }
+    if let Some(purpose) = start {
+        app.session.start_holding_point(purpose);
+    }
+    for (purpose, step, reason) in selections {
+        app.session.set_holding_point(purpose, step, reason);
+    }
+    for (elem, value) in capacities {
+        app.session.set_holding_ds_capacity_n(elem, value);
     }
     if let Some(purpose) = adopt {
         if let Err(reason) = app.session.adopt_holding_evaluation(purpose) {

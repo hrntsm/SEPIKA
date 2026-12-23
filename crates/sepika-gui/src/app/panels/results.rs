@@ -220,7 +220,7 @@ impl App {
         });
         ui.separator();
 
-        let review = self.session.review_holding_with_diagnostics();
+        let review = self.session.holding_review();
         for line in review.collapse_details {
             ui.label(line);
         }

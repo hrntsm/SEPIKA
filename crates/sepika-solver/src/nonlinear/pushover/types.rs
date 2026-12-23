@@ -710,3 +710,25 @@ impl PushoverSign {
         }
     }
 }
+
+impl PushoverResult {
+    /// 当該解析でのモデル化の前提と崩壊機構に関する注意。
+    pub fn analysis_diagnostics(&self) -> Vec<sepika_core::diagnostic::Diagnostic> {
+        use sepika_core::diagnostic::{DiagSeverity, Diagnostic};
+        let mut rows = Vec::new();
+        rows.push(Diagnostic::warning("D06061", "P–Δによる二次効果は適用範囲外です。圧縮軸力による変形・応力の増大や安定性の低下を過小評価するおそれがあります。"));
+        if self
+            .wall_run
+            .as_ref()
+            .is_some_and(|r| r.gravity_bending_omitted)
+        {
+            rows.push(Diagnostic::warning("D06059", "柱・梁の曲げの復元力とヒンジ判定で長期曲げを省略しました。ひび割れや降伏による変形と局所応力を過小評価するおそれがあります。長期荷重の影響が大きい梁や断面切替部の先行降伏を確認してください。検定用の総応力は保持します。"));
+        }
+        rows.push(Diagnostic::new("D06060", DiagSeverity::Info, "荷重が低下する釣合い経路は追跡しません。非収束だけでは耐力ピークの到達を判断できません。"));
+        if matches!(self.mechanism, MechanismType::Partial) {
+            rows.push(Diagnostic::warning("D06058", "部分崩壊形（機構成立未確認）です。確定点の変形・部材性能・釣合いと崩壊形の成立を確認してください。"));
+        }
+
+        rows
+    }
+}

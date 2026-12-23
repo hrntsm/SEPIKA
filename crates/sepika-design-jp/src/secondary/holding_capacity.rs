@@ -230,11 +230,85 @@ pub fn check_holding_capacity_at_state(
     {
         return Err("選定状態の層力・変形・階高・設計入力が欠損又は不正です".into());
     }
+    let layers = (0..n)
+        .map(|i| {
+            LayerCapacity::compare(qu_n[i], qud_n[i], ds[i], shapes[i])
+                .map_err(|reason| format!("下から{}層: {reason}", i + 1))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    finish_capacity(layers, story_drifts_mm, heights_mm, member_ranks)
+}
+
+/// 採用保留の有無とは独立した一層の比較。耐力は [N]。
+pub struct LayerCapacity {
+    shape: StoryShape,
+    ds: f64,
+    qu_n: f64,
+    qud_n: f64,
+    qun_n: f64,
+    ok: bool,
+}
+
+impl LayerCapacity {
+    pub fn compare(qu_n: f64, qud_n: f64, ds: f64, shape: StoryShape) -> Result<Self, String> {
+        let qun_n = required_capacity_n(ds, shape.fes(), qud_n)?;
+        if !qu_n.is_finite() {
+            return Err("選定状態の層力・変形・階高・設計入力が欠損又は不正です".into());
+        }
+        let qu_n = qu_n.abs();
+        Ok(Self {
+            shape,
+            ds,
+            qu_n,
+            qud_n,
+            qun_n,
+            ok: qu_n >= qun_n,
+        })
+    }
+
+    pub fn shortfall(
+        &self,
+        layer: usize,
+        step: u32,
+        direction: &str,
+        target_reached: bool,
+    ) -> Option<sepika_core::diagnostic::Diagnostic> {
+        if self.ok {
+            return None;
+        }
+        let label = if target_reached {
+            "許容変形量で耐力不足"
+        } else {
+            "評価点で耐力不足"
+        };
+        let mut d=sepika_core::diagnostic::Diagnostic::warning("D07042", format!(
+            "{direction} 層{} {label}（Qu評価step {step}、Qu={:.3} kN、Qun={:.3} kN、不足量={:.3} kN、Ds候補による比較）",
+            layer + 1, self.qu_n / 1000., self.qun_n / 1000., (self.qun_n-self.qu_n) / 1000.
+        )).at(format!("第{}層",layer+1));
+        d.step = Some(step);
+        Some(d)
+    }
+}
+
+/// 下階から順に層別比較と同一状態の変位・階高 [mm] を対応付ける。
+pub fn finish_capacity(
+    layers: Vec<LayerCapacity>,
+    story_drifts_mm: &[f64],
+    heights_mm: &[f64],
+    member_ranks: Vec<(ElemId, MemberRank)>,
+) -> Result<HoldingCapacityResult, String> {
+    let n = layers.len();
+    if n == 0
+        || [story_drifts_mm, heights_mm]
+            .iter()
+            .any(|v| v.len() != n || v.iter().any(|x| !x.is_finite()))
+        || heights_mm.iter().any(|h| *h <= 0.)
+    {
+        return Err("選定状態の層力・変形・階高・設計入力が欠損又は不正です".into());
+    }
     let mut stories = Vec::with_capacity(n);
-    for i in 0..n {
-        let StoryShape { rs, re, fes } = shapes[i];
-        let qun = required_capacity_n(ds[i], fes, qud_n[i])
-            .map_err(|reason| format!("下から{}層: {reason}", i + 1))?;
+    for (i, layer) in layers.into_iter().enumerate() {
+        let StoryShape { rs, re, fes } = layer.shape;
         let drift_angle = story_drifts_mm[i] / heights_mm[i];
         if !drift_angle.is_finite() {
             return Err(format!(
@@ -242,18 +316,17 @@ pub fn check_holding_capacity_at_state(
                 i + 1
             ));
         }
-        let qu = qu_n[i].abs();
         stories.push(StoryCheck {
             story: StoryId(i as u32),
             rs,
             re,
-            ds: ds[i],
+            ds: layer.ds,
             fes,
-            qu,
-            qud: qud_n[i],
-            qun,
+            qu: layer.qu_n,
+            qud: layer.qud_n,
+            qun: layer.qun_n,
             drift_angle,
-            ok: qu >= qun,
+            ok: layer.ok,
         });
     }
     Ok(HoldingCapacityResult {
@@ -265,6 +338,22 @@ pub fn check_holding_capacity_at_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 耐力の一致と不足を区別して負方向でも不足層と評価点を記録する() {
+        let shape = StoryShape::new(1., 0.).unwrap();
+        let compare = |qu_n| {
+            LayerCapacity::compare(qu_n, 100_000., 0.3, shape)
+                .unwrap()
+                .shortfall(1, 7, "X負", true)
+        };
+        assert!(compare(-30_000.).is_none());
+        let d = compare(-29_000.).unwrap();
+        assert_eq!(d.code, "D07042");
+        assert_eq!(d.position.as_deref(), Some("第2層"));
+        assert_eq!(d.step, Some(7));
+        assert!(d.message.contains("不足量=1.000 kN"));
+    }
 
     #[test]
     fn 設計用dsとfesからquを仮定せず必要耐力を求める() {

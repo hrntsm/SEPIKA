@@ -173,7 +173,11 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
         "静的・両端ヒンジ略算では終局せん断は未算定です。算定には増分解析の確定総応答を指定してください。"
     });
     app.rc_beam_hinge_shear_ui(ui);
-    let checks = app.session.review_ultimate_with_diagnostics();
+    let checks = if ui.button("終局検定を実行して診断に記録").clicked() {
+        app.session.run_ultimate_review()
+    } else {
+        app.session.ultimate_review()
+    };
     app.rc_bond_inputs(ui);
     match checks {
         Err(issue) => {

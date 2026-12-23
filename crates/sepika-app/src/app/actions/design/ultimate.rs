@@ -15,7 +15,7 @@ impl App {
         result.map_err(|issue| issue.message)
     }
 
-    pub fn review_ultimate_with_diagnostics(
+    pub fn run_ultimate_review(
         &mut self,
     ) -> Result<Vec<sepika_design_jp::ultimate::UltimateCheck>, UltimateIssue> {
         let result = self.ultimate_review();

@@ -135,7 +135,9 @@ impl App {
                 .rc_column_confirmations
                 .retain_bond_inputs(previous_step);
         }
-        self.core.scoped.staleness.unsaved_changes = true;
+        let dir = saved.point.direction;
+        let sign = saved.conditions.push_sign;
+        self.holding_input_changed(dir, sign, true);
         Ok(())
     }
 }

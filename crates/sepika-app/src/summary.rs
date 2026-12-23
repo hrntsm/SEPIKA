@@ -507,7 +507,7 @@ pub fn build_report_csv(app: &App) -> String {
     }
     let shortfalls = report.shortfalls;
     for line in &shortfalls {
-        out.push_str(&format!("許容変形量での比較,{}\n", csv_cell(line)));
+        out.push_str(&format!("保有水平耐力の比較,{}\n", csv_cell(&line.message)));
     }
     let holding_reasons = app.holding_reasons(&[]);
     if !holding_reasons.is_empty() {

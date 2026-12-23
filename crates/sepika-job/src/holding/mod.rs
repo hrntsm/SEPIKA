@@ -49,7 +49,7 @@ pub type HoldingCalculation = Result<(HoldingCapacityResult, Vec<MemberRank>), S
 pub struct HoldingOutput {
     pub needs_analysis: bool,
     pub source: Option<HoldingCapacitySource>,
-    pub shortfalls: Vec<String>,
+    pub shortfalls: Vec<sepika_core::diagnostic::Diagnostic>,
     pub noncollapsed: Vec<NoncollapsedStoryDs>,
     /// 付着照査又は鋼部材群の未確認による採用保留。保存済み評価点の採用条件と併せて報告する。
     pub adoption_held: bool,
@@ -180,7 +180,7 @@ impl HoldingDemand<'_> {
     }
 
     fn calculate(self, input: HoldingInput<'_>, output: &mut HoldingOutput) -> HoldingCalculation {
-        use sepika_design_jp::secondary::holding_capacity::check_holding_capacity_at_state;
+        use sepika_design_jp::secondary::holding_capacity::{finish_capacity, LayerCapacity};
 
         use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
 
@@ -459,7 +459,7 @@ impl HoldingDemand<'_> {
             .inspect_err(|_| output.needs_analysis = true)?;
         let capacity_forces = forces_at_selected_layers(&capacity_layers)?;
         let mut story_ranks = Vec::new();
-        let mut ds_vec = Vec::new();
+        let mut comparisons = Vec::new();
         for (pos, &i) in above_ground_indices.iter().enumerate() {
             let (rank, ds) = match stories[i].candidate.clone() {
                 Ok(pair) => pair,
@@ -473,41 +473,30 @@ impl HoldingDemand<'_> {
                 continue;
             }
             story_ranks.push(rank);
-            ds_vec.push(ds);
-            if capacity_po.termination
-                == sepika_solver::nonlinear::pushover::PushoverTermination::TargetReached
-            {
-                let qu_n = capacity_forces[pos].qu_n.abs();
-                let qun_n = sepika_design_jp::secondary::holding_capacity::required_capacity_n(
-                    ds,
-                    shapes[pos].fes(),
-                    qud[i],
-                )?;
-                if qu_n < qun_n {
-                    output.shortfalls.push(format!(
-                        "{view_dir:?}{} 層{} 許容変形量で耐力不足（Qu評価step {}、Qu={:.3} kN、Qun={:.3} kN、不足量={:.3} kN、Ds候補による比較）",
-                        sign.label(), i + 1, capacity_point.step, qu_n / 1000.0, qun_n / 1000.0, (qun_n - qu_n) / 1000.0
-                    ));
-                }
+            let comparison =
+                LayerCapacity::compare(capacity_forces[pos].qu_n, qud[i], ds, shapes[pos])?;
+            let at_target = capacity_po.termination
+                == sepika_solver::nonlinear::pushover::PushoverTermination::TargetReached;
+            if let Some(d) = comparison.shortfall(
+                i,
+                capacity_point.step,
+                &format!("{view_dir:?}{}", sign.label()),
+                at_target,
+            ) {
+                output.shortfalls.push(d);
             }
+            comparisons.push(comparison);
         }
         if !qu_holds.is_empty() {
             output.adoption_held = true;
             return Err(qu_holds.join("\n"));
         }
         let heights: Vec<_> = above_ground.iter().map(|layer| layer.height).collect();
-        let qu_n: Vec<_> = capacity_forces.iter().map(|force| force.qu_n).collect();
-        let above_ground_values =
-            |values: &[f64]| -> Vec<f64> { above_ground.iter().map(|l| values[l.index]).collect() };
-        let mut result = check_holding_capacity_at_state(
-            &qu_n,
-            &above_ground_values(&capacity_curve.story_drift),
-            &above_ground_values(&qud),
-            &ds_vec,
-            &shapes,
-            &heights,
-            member_ranks,
-        )?;
+        let drifts_mm: Vec<_> = above_ground
+            .iter()
+            .map(|l| capacity_curve.story_drift[l.index])
+            .collect();
+        let mut result = finish_capacity(comparisons, &drifts_mm, &heights, member_ranks)?;
         for (story, layer) in result.stories.iter_mut().zip(&above_ground) {
             story.story = layer.top;
         }

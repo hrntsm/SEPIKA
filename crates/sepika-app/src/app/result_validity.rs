@@ -878,7 +878,7 @@ impl App {
         };
         adoptions.retain(|input| !same_purpose_direction(input));
         adoptions.push(input);
-        self.invalidate_directional_reviews(dir);
+        self.holding_input_changed(dir, sign, true);
         Ok(())
     }
 
@@ -901,7 +901,10 @@ impl App {
         self.result_input_with_settings(key, self.core.analysis_cfg)
     }
 
-    fn relevant_settings(key: &ResultInputKey, cfg: AnalysisSettings) -> AnalysisSettings {
+    pub(super) fn relevant_settings(
+        key: &ResultInputKey,
+        cfg: AnalysisSettings,
+    ) -> AnalysisSettings {
         let mut relevant = AnalysisSettings {
             ai_mode: cfg.ai_mode,
             z: cfg.z,
