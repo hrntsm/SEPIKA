@@ -327,7 +327,7 @@ mod tests {
             Ok(sepika_design_jp::MemberKind::Column)
         );
         let mut after = app.core.model.clone();
-        after.elements[0].force_regime = ForceRegime::Fiber;
+        after.elements[0].force_regime = before.elements[0].force_regime;
         before.seismic_weight_generation = None;
         after.seismic_weight_generation = None;
         assert!(before.eq_ignoring_dofmap(&after));

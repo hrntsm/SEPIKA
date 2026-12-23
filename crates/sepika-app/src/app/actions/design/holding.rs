@@ -1,5 +1,6 @@
 use super::super::*;
 use sepika_design_jp::secondary::holding_members::holding_rank_members;
+use sepika_design_jp::secondary::steel_ds::{self, SteelStoryCheck, SteelStoryScope};
 use sepika_job::holding::confirmation::{ColumnInputs, RcColumnConfirmation};
 use sepika_job::holding::points::{
     holding_analysis_model, holding_run_sign, rc_wall_shear_limit_reason,
@@ -212,6 +213,49 @@ impl App {
         }
     }
 
+    /// 現在の方向・符号で保存したDs判定用の確定評価点だけを編集する。
+    pub fn edit_steel_ds_checks(
+        &mut self,
+        mut edit: impl FnMut(usize, &SteelStoryScope, &mut SteelStoryCheck),
+    ) {
+        if !self.core.design_rank_auto || !steel_ds::steel_frame(self.core.design_frame) {
+            return;
+        }
+        let Some(saved) = self
+            .selected_holding_ds_adoption()
+            .filter(|s| self.holding_evaluation_is_current(s))
+        else {
+            return;
+        };
+        let mut checks = saved.steel_checks.clone();
+        for (layer, scope) in steel_ds::story_scopes(&self.core.model) {
+            let mut check = checks.get(&layer).cloned().unwrap_or_default();
+            edit(layer, &scope, &mut check);
+            if check == SteelStoryCheck::default() {
+                checks.remove(&layer);
+            } else {
+                checks.insert(layer, check);
+            }
+        }
+        if checks == saved.steel_checks {
+            return;
+        }
+        let dir = saved.point.direction;
+        let sign = holding_run_sign(&saved.run);
+        let scoped = &mut self.core.scoped;
+        if let Some(saved) = scoped.results.as_mut().and_then(|bundle| {
+            bundle.holding_evaluations.iter_mut().find(|entry| {
+                entry.point.direction == dir
+                    && entry.point.purpose == EvaluationPurpose::Ds
+                    && holding_run_sign(&entry.run) == sign
+            })
+        }) {
+            saved.steel_checks = checks;
+            scoped.staleness.unsaved_changes = true;
+            scoped.holding_capacity_source = None;
+        }
+    }
+
     pub fn saved_holding_points(
         &self,
     ) -> impl Iterator<Item = (&EvaluationPoint, &AnalysisSettings, Option<String>)> {
@@ -281,6 +325,7 @@ impl App {
         let expanded = holding_analysis_model(model);
         let layers = model.layers();
         holding_rank_members(&expanded, &layers)
+            .filter(|(elem, _)| !sepika_design_jp::steel::is_steel_girder(&expanded, elem))
             .map(|(elem, _)| elem.id)
             .collect()
     }
@@ -352,24 +397,41 @@ impl App {
         self.compute_holding_capacity_with_wall_failure().0
     }
 
-    pub(crate) fn target_capacity_shortfalls(&self) -> Vec<String> {
+    pub(crate) fn holding_report_rows(&self) -> HoldingOutput {
         use sepika_solver::nonlinear::pushover::PushoverTermination;
         let dir = self.core.scoped.pushover_view_dir;
-        if !self.core.scoped.results.as_ref().is_some_and(|bundle| {
-            bundle
-                .pushover_for_dir(dir)
-                .into_iter()
-                .chain(bundle.holding_evaluations.iter().map(|e| &e.run))
-                .any(|run| {
-                    run.termination == PushoverTermination::TargetReached
-                        && run.capacity_evaluation.is_some()
-                })
-        }) {
-            return Vec::new();
+        let steel_report = self.core.design_rank_auto
+            && steel_ds::steel_frame(self.core.design_frame)
+            && self.selected_holding_ds_adoption().is_some()
+            && self.core.model.elements.iter().any(|e| {
+                sepika_core::structure_kind::member_structure_kind(&self.core.model, e)
+                    .is_steel_like()
+            });
+        if !steel_report
+            && !self.core.scoped.results.as_ref().is_some_and(|bundle| {
+                bundle
+                    .pushover_for_dir(dir)
+                    .into_iter()
+                    .chain(bundle.holding_evaluations.iter().map(|e| &e.run))
+                    .any(|run| {
+                        run.termination == PushoverTermination::TargetReached
+                            && run.capacity_evaluation.is_some()
+                    })
+            })
+        {
+            return HoldingOutput::default();
         }
         let mut report = HoldingReport::default();
-        let _ = self.evaluate_holding(&mut report);
-        report.output.shortfalls
+        let candidate = self.evaluate_holding(&mut report);
+        if let Err(reason) = candidate {
+            if steel_report {
+                report
+                    .output
+                    .steel_details
+                    .push(format!("Ds判定保留　{reason}"));
+            }
+        }
+        report.output
     }
 
     pub fn compute_holding_capacity_with_wall_failure(
@@ -410,7 +472,7 @@ impl App {
     ) -> (HoldingCalculation, Vec<String>) {
         let stories = &report.output.noncollapsed;
         let shortfalls = std::mem::take(&mut report.output.shortfalls);
-        let mut details = Vec::new();
+        let mut details = std::mem::take(&mut report.output.steel_details);
         if !stories.is_empty() {
             details.push(crate::summary::NONCOLLAPSED_CAUTION.to_owned());
             details.extend(stories.iter().map(crate::summary::noncollapsed_description));
@@ -461,6 +523,9 @@ impl App {
             .collect();
         details.extend(wall_failure_ds);
         let mut reasons = self.holding_reasons(&report.column_unavailable);
+        if report.output.adoption_held && reasons.is_empty() {
+            reasons.push("S造の柱梁群に未確認事項があるため、Dsの設計採用を保留します。".into());
+        }
         if reasons.is_empty() {
             (Ok(candidate), details)
         } else {
@@ -476,6 +541,13 @@ impl App {
             self.core.scoped.pushover_view_dir,
             self.current_rc_wall_failure_run(),
             self.uses_first_collapse_ds(),
+            self.selected_holding_ds_adoption()
+                .filter(|s| {
+                    self.core.design_rank_auto
+                        && steel_ds::steel_frame(self.core.design_frame)
+                        && self.holding_evaluation_is_current(s)
+                })
+                .map(|s| &s.steel_checks),
         );
         reasons.extend_from_slice(column_unavailable);
         reasons
@@ -599,6 +671,7 @@ impl App {
             seismic: crate::summary::checked_seismic_context(self, view_dir),
             frame: self.core.design_frame,
             manual_rank: (!self.core.design_rank_auto).then_some(self.core.design_rank),
+            steel_checks: saved_ds.map(|entry| &entry.steel_checks),
             wall_structure: self.core.wall_structure,
             column_ranks: &column_ds.candidates,
             column_unavailable: &report.column_unavailable,

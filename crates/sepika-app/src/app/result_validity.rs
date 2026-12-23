@@ -277,6 +277,8 @@ pub struct HoldingEvaluationInput {
     rc_column_confirmations: RcColumnConfirmations,
     #[serde(default)]
     pub other_collapse: Option<OtherCollapseConfirmation>,
+    #[serde(default)]
+    pub steel_checks: sepika_design_jp::secondary::steel_ds::SteelDsChecks,
     #[serde(default = "rc_joint_ds::default_alpha")]
     pub rc_joint_alpha: f64,
 }
@@ -848,6 +850,9 @@ impl App {
             run,
             rc_column_confirmations,
             other_collapse: existing.and_then(|input| input.other_collapse.clone()),
+            steel_checks: existing
+                .map(|input| input.steel_checks.clone())
+                .unwrap_or_default(),
             rc_joint_alpha: existing
                 .map_or_else(rc_joint_ds::default_alpha, |input| input.rc_joint_alpha),
         };
@@ -2109,6 +2114,15 @@ mod purpose_tests {
         assert!(po.steps[step as usize].top_disp <= 0.5);
         assert!(po.ds_evaluation.is_none());
         assert!(point.selection_reason.contains("最大層間変形角"));
+        let held = crate::summary::wall_response_rows(&app.core.model, po, Err("確認待ち".into()));
+        let (_, candidate) = held
+            .iter()
+            .find(|(label, _)| label == "保有耐力比較の候補（参考）")
+            .unwrap();
+        assert!(candidate.contains(&format!("step {step} ")));
+        assert!(candidate.contains("ベースシア"));
+        assert!(candidate.contains("直後の超過確定点なし"));
+        assert!(!held.iter().any(|(label, _)| label == "保有耐力比較採用点"));
         let end_step = end.step;
         super::super::tests::select_holding_points(&mut app);
         app.core.design_rank_auto = false;

@@ -1732,6 +1732,7 @@ mod tests {
     #[test]
     fn 塑性化域長は要素生成の既定と一致する() {
         let mut model = crate::sample::portal_frame();
+        model.elements[2].force_regime = sepika_core::model::ForceRegime::Fiber;
         use sepika_core::model::ZoneSource;
         let zone = &mut model.elements[2].rigid_zone;
         zone.source_i = ZoneSource::Manual;

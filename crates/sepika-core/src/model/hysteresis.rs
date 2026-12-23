@@ -15,7 +15,7 @@ impl Model {
     pub fn uses_rc_column_springs(&self, elem: &ElementData, kind: AnalysisKind) -> bool {
         kind == AnalysisKind::Incremental
             && elem.kind == ElementKind::Beam
-            && elem.force_regime == ForceRegime::ConcentratedSpring
+            && self.member_force_regime(elem) == ForceRegime::ConcentratedSpring
             && self.element_section(elem).is_some_and(|s| {
                 s.frame_use == Some(FrameSectionUse::Column)
                     && matches!(
@@ -30,7 +30,7 @@ impl Model {
         use crate::section_shape::SectionShape;
 
         elem.kind == ElementKind::Beam
-            && elem.force_regime == ForceRegime::ConcentratedSpring
+            && self.member_force_regime(elem) == ForceRegime::ConcentratedSpring
             && matches!(
                 self.element_section(elem)
                     .and_then(|section| section.shape.as_ref()),

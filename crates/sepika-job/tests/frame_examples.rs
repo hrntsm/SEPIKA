@@ -631,7 +631,7 @@ fn s例題の三層架構の剛域と地震時の柱梁応力と層間変形角�
             let section = m.member_section_at(e, position).unwrap();
             assert_eq!(
                 s_member_rank_by_kihon(section.shape.as_ref().unwrap(), member_use, grade),
-                Some(MemberRank::FA)
+                Ok(MemberRank::FA)
             );
         }
         counts[usize::from(!column)] += 1;

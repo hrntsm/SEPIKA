@@ -8,7 +8,7 @@ use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
 use sepika_solver::nonlinear::pushover::PushoverResult;
 
 impl App {
-    fn selected_holding_ds_adoption(&self) -> Option<&HoldingEvaluationInput> {
+    pub(crate) fn selected_holding_ds_adoption(&self) -> Option<&HoldingEvaluationInput> {
         let dir = self.core.scoped.pushover_view_dir;
         let sign = self.core.analysis_cfg.push_sign;
         let bundle = self.core.scoped.results.as_ref()?;

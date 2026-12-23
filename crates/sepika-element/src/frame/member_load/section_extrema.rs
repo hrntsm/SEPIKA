@@ -29,19 +29,26 @@ pub enum InnerSectionForceError {
 
 impl LoadedFrameSection {
     /// 実材軸i端からの指定区間 [mm] の内側に、相殺前の非零横方向部材荷重が作用するかを返す。
-    pub fn has_transverse_member_load_on_interval(&self, [lo, hi]: [f64; 2]) -> bool {
-        self.map.loads.iter().any(|load| {
-            resolve(load, self.frame())
-                .into_iter()
-                .skip(1)
-                .flatten()
-                .any(|component| match component {
-                    Comp::Point { a, p } => lo < a && a < hi && p != 0.0,
-                    Comp::Dist { a, b, w1, w2 } => {
+    pub fn has_transverse_member_load_on_interval(&self, interval_mm: [f64; 2]) -> bool {
+        let [_, y, z] = self.interior_load_components(interval_mm);
+        y || z
+    }
+
+    /// 開区間内で相殺前に作用する部材荷重の有無を局所 x、y、z 順に返す。
+    pub(crate) fn interior_load_components(&self, [lo, hi]: [f64; 2]) -> [bool; 3] {
+        let mut active = [false; 3];
+        for load in &self.map.loads {
+            for (axis, component) in resolve(load, self.frame()).into_iter().enumerate() {
+                active[axis] |= match component {
+                    Some(Comp::Point { a, p }) => lo < a && a < hi && p != 0.0,
+                    Some(Comp::Dist { a, b, w1, w2 }) => {
                         a < b && a < hi && lo < b && (w1 != 0.0 || w2 != 0.0)
                     }
-                })
-        })
+                    None => false,
+                };
+            }
+        }
+        active
     }
 
     /// 実材軸の全長で一定と確認した局所 y・z のせん断力 [N]。i 端側の切断規約を用いる。

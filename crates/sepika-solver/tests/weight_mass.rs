@@ -263,7 +263,8 @@ fn 通常線材は明示fiberでも全体行列の公称並進質量が一致す
 #[test]
 fn beam由来の非線形fiberでも元断面の質量を維持する() {
     use sepika_element::factory::{build_nonlinear_behavior, AnalysisKind, StrengthBasis};
-    let model = model(ElementKind::Beam, false);
+    let mut model = model(ElementKind::Beam, false);
+    model.elements[0].force_regime = ForceRegime::Fiber;
     let behavior = build_nonlinear_behavior(
         &model.elements[0],
         &model,

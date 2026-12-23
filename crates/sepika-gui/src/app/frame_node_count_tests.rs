@@ -216,7 +216,7 @@ fn frame_node_counts_gui_member_button_creates_two_nodes_and_undo_redo_restores(
     );
     let added = app.session.core.model.elements.last().unwrap();
     assert_eq!(added.nodes.as_slice(), &[NodeId(0), NodeId(1)]);
-    assert_eq!(added.force_regime, ForceRegime::Fiber);
+    assert_eq!(added.force_regime, ForceRegime::ByRole);
     app.session.core.model.validate_frame_node_counts().unwrap();
     app.undo_action();
     assert!(before.eq_ignoring_dofmap(&app.session.core.model));

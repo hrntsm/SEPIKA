@@ -173,6 +173,9 @@ fn pure_steel_walls_are_rejected_and_unloaded_frames_stay_at_rest() {
         }
         for nonlinear in [false, true] {
             let mut input = model.clone();
+            for e in &mut input.elements {
+                e.force_regime = sepika_core::model::ForceRegime::Fiber;
+            }
             if !nonlinear {
                 use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
                 use sepika_core::model::{

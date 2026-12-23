@@ -3,6 +3,7 @@
 use super::HoldingModel;
 use sepika_core::model::ElementKind;
 use sepika_core::structure_kind::{member_structure_kind, StructureKind};
+use sepika_design_jp::secondary::steel_ds::{story_scopes, SteelDsChecks};
 use sepika_design_jp::MemberKind;
 use sepika_solver::nonlinear::pushover::PushoverResult;
 use sepika_solver::statics::analysis::SeismicDir;
@@ -14,6 +15,7 @@ impl HoldingModel<'_> {
         direction: SeismicDir,
         wall_failure_run: Option<&PushoverResult>,
         first_collapse_ds: bool,
+        steel_checks: Option<&SteelDsChecks>,
     ) -> Vec<String> {
         let wall_failure_run = wall_failure_run.filter(|run| run.rc_wall_shear_break().is_some());
         let mut reasons = Vec::new();
@@ -68,7 +70,9 @@ impl HoldingModel<'_> {
             "ピロティの性能確認",
             "対象への該当性と設計方針に対応する性能確認の証拠がありません。単独柱未崩壊の機構やDsの割増しでも性能確認を省略できません",
         );
-        if let Some(reason) = self.ds_conditions(direction, wall_failure_run, first_collapse_ds) {
+        if let Some(reason) =
+            self.ds_conditions(direction, wall_failure_run, first_collapse_ds, steel_checks)
+        {
             reasons.push(reason);
         }
         reasons
@@ -79,6 +83,7 @@ impl HoldingModel<'_> {
         direction: SeismicDir,
         wall_failure_run: Option<&PushoverResult>,
         first_collapse_ds: bool,
+        steel_checks: Option<&SteelDsChecks>,
     ) -> Option<String> {
         let model = self.original;
         let members: Vec<_> = model
@@ -158,6 +163,20 @@ impl HoldingModel<'_> {
                     && member_structure_kind(model, e) == StructureKind::S
             })
             .collect();
+        let steel_reviewed = steel_checks.is_some_and(|checks| {
+            let scopes = story_scopes(model);
+            !scopes.is_empty()
+                && scopes.iter().all(|(layer, scope)| {
+                    checks.get(layer).is_some_and(|check| {
+                        !check.pending(scope.braced)
+                            && (check.mechanism_clear != Some(true)
+                                || scope.members.keys().all(|id| check.hinges.contains_key(id)))
+                    })
+                })
+        });
+        if !steel_reviewed && !steel_columns.is_empty() {
+            reasons.push("S造の柱梁群は崩壊形・非ヒンジ柱・接合部・横補剛と根拠が未確認です。FD柱・梁がある場合は除去時の局部崩壊も確認してください。".into());
+        }
         for member in &members {
             let structure = member_structure_kind(model, member);
             let concrete = structure == StructureKind::Rc;
@@ -179,21 +198,22 @@ impl HoldingModel<'_> {
             if concrete && !column_checked_separately {
                 reasons.push(format!("RC部材 ID {}: Ds算定階の崩壊時応力・破壊形式の確認情報がありません。選択step・解析ヒンジ履歴だけでは確定できません。", member.id.0));
             }
-            if kind == MemberKind::Column {
+            if kind == MemberKind::Column && (concrete || !steel_reviewed) {
                 let beams: std::collections::BTreeSet<_> = member
                     .nodes
                     .iter()
                     .flat_map(|n| by_node.get(n).into_iter().flatten())
                     .filter(|beam| {
                         MemberKind::of_element(beam, model) == MemberKind::Girder
-                            && model
-                                .node(beam.nodes[0])
-                                .zip(model.node(beam.nodes[1]))
-                                .is_some_and(|(i, j)| j.coord[axis] != i.coord[axis])
+                            && (steel
+                                || model
+                                    .node(beam.nodes[0])
+                                    .zip(model.node(beam.nodes[1]))
+                                    .is_some_and(|(i, j)| j.coord[axis] != i.coord[axis]))
                     })
                     .map(|e| e.id.0.to_string())
                     .collect();
-                reasons.push(format!("{}非ヒンジ柱種別: 柱 ID {}、計算方向 {:?} の接続梁 ID [{}]（直交梁を除く）。非ヒンジ柱に該当するか、該当時の接続梁・接合部材の採用種別が未確認です。", if concrete { "RC" } else { "S" }, member.id.0, direction, beams.into_iter().collect::<Vec<_>>().join("、")));
+                reasons.push(format!("{}非ヒンジ柱種別: 柱 ID {}、計算方向 {:?} の接続梁 ID [{}]（{}）。非ヒンジ柱に該当するか、該当時の接続梁・接合部材の採用種別が未確認です。", if concrete { "RC" } else { "S" }, member.id.0, direction, beams.into_iter().collect::<Vec<_>>().join("、"), if concrete {"直交梁を除く"} else {"直交梁を含む"}));
             }
             if concrete && kind == MemberKind::Girder && !steel_columns.is_empty() {
                 reasons.push(format!("S柱を含む架構のRC基礎梁候補: RC梁 ID {}（層外を含む）。基礎梁用途・塑性ヒンジ・限定換算の適用条件・RCのFD回避が未確認です。地域限定のRC→S種別換算を一般適用しません。", member.id.0));
@@ -203,6 +223,18 @@ impl HoldingModel<'_> {
             reasons.push(format!("S柱 ID {}: 柱脚の有無・形式、露出柱脚アンカーボルトの伸び能力・保有耐力接合・認定条件が未確認です。伸び能力あり非保有耐力接合の1階Ds割増等、保有耐力接合の柱ヒンジ仮定と上部構造Ds、伸び能力なし非保有耐力接合の群Dを選択できません。群Dを0.05割増対象にしません。", column.id.0));
         }
         for (node, connected_members) in by_node {
+            if connected_members
+                .iter()
+                .all(|e| member_structure_kind(model, e).is_steel_like())
+            {
+                if !steel_reviewed && connected_members.len() >= 2 {
+                    reasons.push(format!(
+                        "S接合部 節点 ID {} の異種別判定の対象が未確認です。",
+                        node.0
+                    ));
+                }
+                continue;
+            }
             let connected: Vec<_> = connected_members
                 .iter()
                 .filter(|e| {

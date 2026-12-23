@@ -379,7 +379,7 @@ fn draw_hinge_detail_content(
         .map(|id| id.or(elem_snapshot.section));
     let separate_ends = i != j
         || matches!(
-            display.member_rc_beam_reference(elem_id),
+            display.resolved_rc_beam_reference(elem_id),
             Some(sepika_app::model::RcBeamReference::DirectionalHalfSpan { .. })
         )
         || records
@@ -1855,6 +1855,7 @@ mod tests {
     #[test]
     fn stale_girder_cache_tracks_elastic_wall_role_and_return_to_fiber() {
         let (mut input, _) = wall_side_column_view_model();
+        input.elements[0].force_regime = sepika_core::model::ForceRegime::Fiber;
         input.elements[0].kind = ElementKind::Beam;
         let expanded = sepika_core::wall_expand::expand_wall_elements(&input).0;
         let staleness = Staleness {

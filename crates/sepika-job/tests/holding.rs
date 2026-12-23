@@ -48,6 +48,26 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
         ));
     let loads = sepika_job::compute_seismic_auto_load_cases(&model, &cfg, None);
     sepika_job::apply_auto_load_cases(&mut model, &loads.cases);
+    let concentrated = compute_pushover(model.clone(), cfg).unwrap();
+    let verify_width = |run: &sepika_solver::nonlinear::pushover::PushoverResult| {
+        use sepika_solver::nonlinear::pushover::SteelLimitKind;
+        for (member, kind) in [
+            (0, SteelLimitKind::ColumnWidthThickness),
+            (2, SteelLimitKind::BeamWidthThickness),
+        ] {
+            assert!(
+                run.steel_limit_checks.iter().any(|event| {
+                    event.check.member.0 == member
+                        && event.check.kind == kind
+                        && event.check.width_thickness_warning().is_some()
+                        && !event.check.prevents_design_adoption()
+                }),
+                "部材 {member} の幅厚比"
+            );
+        }
+    };
+    verify_width(&concentrated);
+    model.elements[2].force_regime = sepika_core::model::ForceRegime::Fiber;
     let seismic = |d| {
         compute_seismic(
             model.clone(),
@@ -59,6 +79,7 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
     let x = seismic(dir);
     let y = seismic(SeismicDir::Y);
     let mut run = compute_pushover(model.clone(), cfg).unwrap();
+    verify_width(&run);
     run.identify_wall_input(vec![42]);
     let ds = run
         .evaluation_point(
@@ -101,6 +122,7 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
                 },
                 frame: FrameType::SteelFrame,
                 manual_rank: Some(MemberRank::FA),
+                steel_checks: None,
                 wall_structure: false,
                 column_ranks: &Default::default(),
                 column_unavailable: &[],

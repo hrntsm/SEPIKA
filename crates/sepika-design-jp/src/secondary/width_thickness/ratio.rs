@@ -2,11 +2,15 @@
 
 use sepika_core::section_shape::SectionShape;
 
-/// 鋼断面の代表最大幅厚比を形状寸法から算定する。
-///
-/// 形状ごとに板要素の幅厚比を求め、最大値を返す（簡易法）。
-/// 円形鋼管・RC 断面は対象外（`None`）。
-/// 板厚が 0 以下、または板要素の内法寸法が 0 未満になる不正な寸法の場合は `None` を返す。
+pub(super) fn h_ratios(height_mm: f64, width_mm: f64, web_mm: f64, flange_mm: f64) -> (f64, f64) {
+    (
+        width_mm / 2.0 / flange_mm,
+        (height_mm - 2.0 * flange_mm) / web_mm,
+    )
+}
+
+/// 断面の幅厚比の最大値または円形鋼管の径厚比を返す。
+/// RC断面、対象外の形状、不正な寸法は未算定とする。
 pub fn max_width_thickness(shape: &SectionShape) -> Option<f64> {
     /// 板厚が正で内法寸法が非負なら比を返す。不正な寸法は None。
     fn ratio(clear: f64, thick: f64) -> Option<f64> {
@@ -17,6 +21,7 @@ pub fn max_width_thickness(shape: &SectionShape) -> Option<f64> {
         }
     }
 
+    shape.validate_surface_radius().ok()?;
     match *shape {
         SectionShape::SteelH {
             height,
@@ -25,8 +30,7 @@ pub fn max_width_thickness(shape: &SectionShape) -> Option<f64> {
             flange_thick,
             ..
         } => {
-            let flange = ratio(width, 2.0 * flange_thick)?;
-            let web = ratio(height - 2.0 * flange_thick, web_thick)?;
+            let (flange, web) = h_ratios(height, width, web_thick, flange_thick);
             Some(flange.max(web))
         }
         SectionShape::SteelBox {
@@ -35,11 +39,7 @@ pub fn max_width_thickness(shape: &SectionShape) -> Option<f64> {
             thick,
             horizontal_thick,
             ..
-        } => {
-            let hi = ratio(height - 2.0 * horizontal_thick, thick)?;
-            let wi = ratio(width - 2.0 * thick, horizontal_thick)?;
-            Some(hi.max(wi))
-        }
+        } => Some((height / thick).max(width / horizontal_thick)),
         SectionShape::SteelChannel {
             height,
             width,
@@ -65,7 +65,10 @@ pub fn max_width_thickness(shape: &SectionShape) -> Option<f64> {
             leg_b,
             thick,
         } => ratio(leg_a.max(leg_b), thick),
-        SectionShape::SteelPipe { .. } => None,
+        SectionShape::SteelPipe { outer_dia, thick } => {
+            (outer_dia.is_finite() && thick > 0.0 && outer_dia > 2.0 * thick)
+                .then(|| outer_dia / thick)
+        }
         SectionShape::SteelFlatBar { .. }
         | SectionShape::SteelRoundBar { .. }
         | SectionShape::RcBeamRect { .. }

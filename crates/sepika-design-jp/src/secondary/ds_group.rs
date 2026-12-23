@@ -1,6 +1,24 @@
 //! 部材群としての種別と、各階の構造特性係数 Ds の告示表（昭55建告1792号）。
 
 use super::holding_capacity::MemberRank;
+use sepika_core::ids::ElemId;
+
+pub(super) fn group_capacity_n(
+    id: ElemId,
+    values: &std::collections::HashMap<ElemId, Option<f64>>,
+) -> Result<f64, String> {
+    match values.get(&id) {
+        Some(Some(value)) => Ok(*value),
+        Some(None) => Err(format!(
+            "部材 ID {} の耐力入力が重複・非有限・非正です",
+            id.0
+        )),
+        None => Err(format!(
+            "部材 {:?}: 群判定用の耐力入力がありません。負担力では代用できません",
+            id
+        )),
+    }
+}
 
 /// 部材群としての種別（告示「部材群としての種別」表）。
 ///
@@ -10,7 +28,7 @@ pub enum GroupType {
     A,
     B,
     C,
-    /// 種別 D 部材を含む層は部材群としての種別を D とする。
+    /// 柱梁群の種別D。
     D,
 }
 
@@ -18,7 +36,7 @@ pub enum GroupType {
 ///
 /// `members` は `(種別インデックス, 水平耐力)` の並び。種別インデックスは
 /// 0=A、1=B、2=C、3=D とする。
-/// 種別 D の部材を 1 つでも含む場合は [`GroupType::D`] を返す。
+/// S造の柱はFDを除き、別途群Dの条件を判定する。入力に種別Dを含む場合は [`GroupType::D`] を返す。
 /// 対象部材がない、または耐力の総和が 0 の場合は `None`。
 pub fn member_group(members: &[(u8, f64)]) -> Option<GroupType> {
     if members.is_empty() {
@@ -28,7 +46,7 @@ pub fn member_group(members: &[(u8, f64)]) -> Option<GroupType> {
         return Some(GroupType::D);
     }
     let denom: f64 = members.iter().map(|(_, q)| *q).sum();
-    if denom <= 0.0 {
+    if !denom.is_finite() || denom <= 0.0 {
         return None;
     }
     let sum_of = |target: u8| -> f64 {

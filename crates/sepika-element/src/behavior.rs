@@ -181,6 +181,8 @@ pub struct SteelEndShearBendingStatus {
     pub guideline_ratio: [Option<f64>; 2],
     /// 軸力を考慮した全塑性モーメントに乗じる低減係数。
     pub reduction: [f64; 2],
+    /// 中間荷重のあるH形大梁で短いシアスパンへの注意を要する場合。
+    pub short_span_warning: bool,
     /// 同時作用条件で低減の適用を確認できない場合の理由。
     pub issue: Option<&'static str>,
 }

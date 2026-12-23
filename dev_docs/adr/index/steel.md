@@ -2,6 +2,9 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0300](../0300-steel-ds-groups.md) | S造のDs用柱種別の補正、柱の耐力割合と群Dの条件 | — |
+| [0299](../0299-steel-member-rank-by-f.md) | Ds用の炭素鋼の幅厚比種別と一般表の適用範囲 | — |
+| [0298](../0298-steel-width-thickness-warning.md) | 鋼梁・鋼柱の幅厚比照査の共通化と設計採用時の警告 | — |
 | [0286](../0286-steel-fiber-hinges.md) | 鉄骨ファイバーの方向別塑性化と機構の参考分類、H形大梁の横補剛仮定と設計採用 | — |
 | [0285](../0285-secondary-bolt-in-plane.md) | 鋼小梁は鉛直反力、間柱は軸力と強軸せん断の合力で高力ボルト群を検定 | — |
 | [0284](../0284-joist-bolt-standard-surface.md) | 鋼小梁の摩擦面はボルト種類別に標準施工を仮定し、標準外は別途照査 | [0285](../0285-secondary-bolt-in-plane.md) |
@@ -9,7 +12,7 @@
 | [0239](../0239-required-steel-joist-bolts.md) | 鋼小梁支持端の高力ボルトは断面符号別に共有し、本数を明示する | [0284](../0284-joist-bolt-standard-surface.md) |
 | [0230](../0230-steel-joist-web-shear.md) | 鋼小梁の長期ウェブせん断を総合判定に含める（両端と中央の3断面） | — |
 | [0229](../0229-steel-panel-face-forces.md) | S仕口パネルの短期検定はパネル要素をモデル化しない場合にフェース応力を使う | — |
-| [0228](../0228-steel-concentrated-spring-plastic-moment.md) | 鋼材端集中ばねの全塑性モーメントと軸力・曲げの連成。せん断・横座屈・幅厚比 | [0286](../0286-steel-fiber-hinges.md) |
+| [0228](../0228-steel-concentrated-spring-plastic-moment.md) | 鋼材端集中ばねの全塑性モーメントと軸力・曲げの連成。せん断・横座屈・幅厚比 | [0286](../0286-steel-fiber-hinges.md)、[0297](../0297-member-defaults-axial-brace.md)、[0298](../0298-steel-width-thickness-warning.md) |
 | [0226](../0226-standard-steel-shear-modulus.md) | 標準鋼材は学会規準表のせん断弾性係数を使う | — |
 | [0225](../0225-steel-compression-formula-selection.md) | 鋼材の許容圧縮応力度は登録 E を使う学会規準式が既定。告示式も選択可 | — |
 | [0224](../0224-steel-design-strength-list.md) | 鋼材の設計用基準強度は対応リストから決める | — |

@@ -515,6 +515,21 @@ fn target_qu_uses_last_permitted_lateral_step_for_each_sign() {
         assert!((full.steps[0].top_disp - sign.factor() * 5.0).abs() < 1e-12);
         let exact = solve(PushoverTarget::from_max_disp(full.steps[0].top_disp.abs()));
         assert_eq!(exact.target_qu_step(&model), Ok(Some(0)));
+        let (_, description) = exact.target_qu_selection(&model).unwrap().unwrap();
+        assert!(description.contains("直後の超過確定点なし"));
+        assert!(description.contains(&format!("ベースシア {:.3} kN", sign.factor() * 5.0)));
+        let mut recorded = full.clone();
+        recorded.termination = PushoverTermination::TargetReached;
+        let last = recorded.capacity_curve.last().unwrap().step;
+        let previous = last - 1;
+        recorded.target = Some(PushoverTarget::from_max_disp(
+            recorded.steps[previous as usize].top_disp.abs() + 1.0,
+        ));
+        let (step, description) = recorded.target_qu_selection(&model).unwrap().unwrap();
+        assert_eq!(step, previous);
+        assert!(description.contains(&format!("直前（step {previous} ")));
+        assert!(description.contains(&format!("直後の超過確定点（step {last} ")));
+        assert_eq!(description.matches("ベースシア").count(), 2);
         let drift = solve(PushoverTarget {
             max_disp: None,
             max_drift_angle: Some(1.0 / 50.0),
@@ -1951,6 +1966,40 @@ fn coupled_steel_cantilever_returns_confirmed_points_below_perfect_plastic_capac
     let confirmed = result.confirmed_history.as_ref().unwrap().last().unwrap();
     assert_eq!(checks.step, confirmed.step);
     assert_eq!(result.steps.len(), result.capacity_curve.len());
+}
+
+#[test]
+fn 円形鋼管梁だけの架構でも幅厚比の対象に依存せず材端せん断を照査する() {
+    let mut model = single_column_model(235.0, 80_000.0);
+    let mut section = SectionShape::SteelPipe {
+        outer_dia: 200.0,
+        thick: 10.0,
+    }
+    .to_section(SectionId(0), "200×10".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
+    section.material = Some(MaterialId(0));
+    model.sections[0] = section;
+    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
+    let map = DofMap::build(&model);
+    let result = pushover_analysis(
+        &model,
+        &map,
+        &Reducer::build(&model, &map),
+        SeismicDir::X,
+        3,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .unwrap();
+    assert!(result
+        .steel_limit_checks
+        .iter()
+        .any(|r| r.check.kind == SteelLimitKind::ShearGuidelineRatio
+            && r.check.ratio.is_some_and(|q| q > 0.0)));
+    assert!(!result.steel_limit_checks.iter().any(|r| matches!(
+        r.check.kind,
+        SteelLimitKind::ColumnWidthThickness | SteelLimitKind::BeamWidthThickness
+    )));
 }
 
 #[test]
@@ -4765,6 +4814,64 @@ fn 接線剛性による終了理由は数値的な打切りとして説明す�
         "接線剛性の数値的な特異性・精度限界により打ち切り（最終確定 λ=1.250）"
     );
     assert!(termination.is_premature());
+}
+
+#[test]
+fn inclined_steel_brace_limits_transmitted_axial_force_in_a_frame() {
+    use sepika_core::model::FrameSectionUse;
+    for (base_x_mm, expected_n) in [(-4000., 4700.), (4000., -824.5971)] {
+        let mut model = single_column_model(235., 80000.);
+        let mut base = model.nodes[0].clone();
+        base.id = sepika_core::ids::NodeId(2);
+        base.coord[0] = base_x_mm;
+        let mut brace = model.elements[0].clone();
+        brace.id = ElemId(1);
+        brace.kind = ElementKind::Brace;
+        brace.nodes[0] = base.id;
+        brace.local_axis.ref_vector = [0., 1., 0.];
+        let mut section = model.sections[0].clone();
+        section.id = sepika_core::ids::SectionId(1);
+        section.frame_use = Some(FrameSectionUse::Brace);
+        section.area = 20.;
+        section.iy = 50000.;
+        section.iz = 50000.;
+        brace.section = Some(section.id);
+        model.nodes.push(base);
+        model.sections.push(section);
+        model.elements.push(brace);
+        let map = DofMap::build(&model);
+        let reducer = Reducer::build(&model, &map);
+        let run = || {
+            pushover_analysis_recording(
+                &model,
+                &map,
+                &reducer,
+                SeismicDir::X,
+                100,
+                PushoverTarget::from_max_disp(12.),
+                &[],
+                DuctilityMethod::FirstYield,
+            )
+        };
+        let result = run().unwrap();
+        let brace = result
+            .member_response
+            .iter()
+            .find(|h| h.elem == ElemId(1))
+            .unwrap();
+        assert!(matches!(
+            result.termination,
+            PushoverTermination::TargetReached
+        ));
+        let expected_horizontal_n = f64::abs(expected_n) * 0.8;
+        assert!(
+            (brace.horizontal_force - expected_horizontal_n).abs() < 0.01,
+            "{brace:?}"
+        );
+        model.sections[1].iy = 0.;
+        let err = pushover_analysis(&model, &map, &reducer, SeismicDir::X, 2, 0., &[]).unwrap_err();
+        assert!(err.contains("Iy"), "{err}");
+    }
 }
 
 #[test]

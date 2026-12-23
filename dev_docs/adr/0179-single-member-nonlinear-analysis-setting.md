@@ -1,6 +1,6 @@
 # 柱・大梁の非線形解析方式は部材の一つの設定で指定する
 
-Status: accepted
+Status: partially superseded by ADR-0297（方式省略時の既定）
 
 材端集中ばねを指定しても公開要素種別 `ElementKind::Fiber` が優先され、暗黙にファイバーへ切り替わっていた。旧要素種別を残して矛盾だけを拒否する案では指定元が二つ残るため、互換性を失っても専用種別を廃止し、通常の柱・大梁では部材ごとに[ファイバーか材端集中ばね](../glossary/analysis.md)を選ぶ（[#2043](https://github.com/hrntsm/SEPIKA/issues/2043)）。内部のファイバーモデルと、準備計算・解析・表示での[方式と適用可否の共通判定](0178-member-analysis-method-from-preparation.md)は維持する。
 

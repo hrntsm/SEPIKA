@@ -501,7 +501,11 @@ pub fn build_report_csv(app: &App) -> String {
             _ => {}
         }
     }
-    let shortfalls = app.target_capacity_shortfalls();
+    let report = app.holding_report_rows();
+    for line in report.steel_details {
+        out.push_str(&format!("S造の柱梁群の判定,{}\n", csv_cell(&line)));
+    }
+    let shortfalls = report.shortfalls;
     for line in &shortfalls {
         out.push_str(&format!("許容変形量での比較,{}\n", csv_cell(line)));
     }
@@ -1548,6 +1552,47 @@ pub fn member_shear_rows(
     rows
 }
 
+/// 各部材で幅厚比の判定比が最大となった確定ステップを部材ID順に示す。
+pub fn width_thickness_warnings(
+    po: &sepika_solver::nonlinear::pushover::PushoverResult,
+) -> Vec<String> {
+    let mut peaks = std::collections::BTreeMap::new();
+    for record in &po.steel_limit_checks {
+        let check = &record.check;
+        let (Some(warning), Some(ratio)) = (check.width_thickness_warning(), check.ratio) else {
+            continue;
+        };
+        let peak = peaks
+            .entry(check.member.0)
+            .or_insert((ratio, record.step, warning));
+        if ratio > peak.0 {
+            *peak = (ratio, record.step, warning);
+        }
+    }
+    peaks
+        .into_iter()
+        .map(|(id, (ratio, step, warning))| {
+            format!("部材ID {id} step {step} 最大判定比 {ratio:.4}　{warning}")
+        })
+        .collect()
+}
+
+pub fn first_short_shear_span_warning(
+    po: &sepika_solver::nonlinear::pushover::PushoverResult,
+) -> Option<String> {
+    let record = po.steel_limit_checks.iter().find(|record| {
+        record.check.kind
+            == sepika_solver::nonlinear::pushover::SteelLimitKind::ShortShearSpanWarning
+    })?;
+    Some(format!(
+        "初回 step {} 部材ID {} {}　{}",
+        record.step,
+        record.check.member.0,
+        record.check.detail,
+        record.check.kind.label()
+    ))
+}
+
 pub fn steel_member_limit_rows(
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
     step: Option<u32>,
@@ -1566,6 +1611,9 @@ pub fn steel_member_limit_rows(
                 .map_or(String::new(), |[i, j]| format!("（{i:.1}–{j:.1} mm）"));
             let label = format!("部材ID {} step {}{interval}", check.member.0, record.step);
             let mut value = format!("{} {}", check.kind.label(), check.detail);
+            if let Some(warning) = check.width_thickness_warning() {
+                value.push_str(&format!("　警告　{warning}"));
+            }
             if let Some(ratio) = check.ratio {
                 value.push_str(&format!(" 判定比 {ratio:.3}"));
             }
@@ -1702,6 +1750,19 @@ fn holding_evaluation_rows(
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
     use sepika_solver::nonlinear::pushover::PushoverTermination;
     let mut rows = vec![("増分解析終了理由".into(), format!("{:?}", po.termination))];
+    let selection = po.target_qu_selection(model);
+    let wall_limit = sepika_job::holding::points::rc_wall_shear_limit_reason(po).is_some();
+    if let Ok(Some((step, description))) = &selection {
+        if holding.is_err()
+            || wall_limit
+            || !po
+                .capacity_evaluation
+                .as_ref()
+                .is_some_and(|point| point.step == *step && point.selection_reason == *description)
+        {
+            rows.push(("保有耐力比較の候補（参考）".into(), description.clone()));
+        }
+    }
     match holding {
         Ok(earlier) => rows.extend(rc_wall_shear_failure_rows(model, po, earlier)),
         Err(reason) => {
@@ -1709,7 +1770,7 @@ fn holding_evaluation_rows(
             return rows;
         }
     }
-    if sepika_job::holding::points::rc_wall_shear_limit_reason(po).is_some() {
+    if wall_limit {
         return rows;
     }
     let above_ground_indices: Vec<_> = model
@@ -1730,12 +1791,12 @@ fn holding_evaluation_rows(
         ),
     ] {
         if purpose == EvaluationPurpose::HoldingCapacity {
-            match po.target_qu_step(model) {
+            match &selection {
                 Err(reason) => {
-                    rows.push((label.into(), reason));
+                    rows.push((label.into(), reason.clone()));
                     continue;
                 }
-                Ok(Some(step)) if point.as_ref().is_some_and(|p| p.step != step) => {
+                Ok(Some((step, _))) if point.as_ref().is_some_and(|p| p.step != *step) => {
                     rows.push((
                         label.into(),
                         format!(

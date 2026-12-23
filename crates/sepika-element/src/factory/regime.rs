@@ -23,9 +23,10 @@ pub(super) fn frame_analysis_method(
         {
             Some(FrameAnalysisMethod::Elastic)
         }
-        ElementKind::Beam => Some(match data.force_regime {
+        ElementKind::Beam => Some(match model.member_force_regime(data) {
             ForceRegime::ConcentratedSpring => FrameAnalysisMethod::ConcentratedSpring,
             ForceRegime::Fiber => FrameAnalysisMethod::Fiber,
+            ForceRegime::ByRole => unreachable!("部材用途の解決後"),
         }),
         _ => None,
     }

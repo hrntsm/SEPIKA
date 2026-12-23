@@ -39,7 +39,7 @@ fn damper_and_fiber_model(
             ref_vector: reference,
         },
         end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::default(),
+        force_regime: ForceRegime::Fiber,
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: Some(300.0),

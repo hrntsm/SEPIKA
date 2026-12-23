@@ -207,8 +207,8 @@ mod tests {
                 id: SectionId(0),
                 name: "brace".to_string(),
                 area: 2000.0,
-                iy: 0.0,
-                iz: 0.0,
+                iy: 5.0e6,
+                iz: 5.0e6,
                 j: 0.0,
                 depth: 100.0,
                 width: 100.0,
@@ -517,6 +517,104 @@ mod tests {
         assert!((f.data[0] + ea_l).abs() < 1e-6, "f[0]={}", f.data[0]);
     }
     #[test]
+    fn defaults_follow_member_use_before_orientation_and_ignore_material() {
+        use sepika_core::model::FrameSectionUse;
+        use ForceRegime::{ByRole, ConcentratedSpring, Fiber};
+        let (mut model, mut member) = make_model([0.; 3], [5000., 0., 0.]);
+        member.force_regime = ByRole;
+        for category in [MaterialCategory::Steel, MaterialCategory::Concrete] {
+            model.materials[0].category = category;
+            for (kind, role, expected) in [
+                (ElementKind::Brace, None, ConcentratedSpring),
+                (ElementKind::Wall, None, Fiber),
+                (ElementKind::Beam, None, ConcentratedSpring),
+                (ElementKind::Beam, Some(FrameSectionUse::Column), Fiber),
+                (ElementKind::Beam, Some(FrameSectionUse::Post), Fiber),
+                (
+                    ElementKind::Beam,
+                    Some(FrameSectionUse::Girder),
+                    ConcentratedSpring,
+                ),
+                (
+                    ElementKind::Beam,
+                    Some(FrameSectionUse::Beam),
+                    ConcentratedSpring,
+                ),
+            ] {
+                member.kind = kind;
+                model.sections[0].frame_use = role;
+                assert_eq!(model.member_force_regime(&member), expected);
+            }
+        }
+        member.force_regime = Fiber;
+        assert_eq!(model.member_force_regime(&member), Fiber);
+        model.nodes[1].coord = [0., 0., 3000.];
+        model.sections[0].frame_use = None;
+        member.force_regime = ByRole;
+        assert_eq!(model.member_force_regime(&member), Fiber);
+        member.force_regime = ConcentratedSpring;
+        assert_eq!(model.member_force_regime(&member), ConcentratedSpring);
+    }
+
+    #[test]
+    fn incremental_steel_brace_caps_force_and_unloads_from_the_committed_extension() {
+        use crate::factory::{build_nonlinear_behavior, AnalysisKind, StrengthBasis};
+        let (mut model, data) = make_model([0.; 3], [5000., 0., 0.]);
+        model.sections[0].iz = 20.0e6;
+        model.elements.push(data.clone());
+        let ctx = Ctx { model: &model };
+        let mut brace = build_nonlinear_behavior(
+            &data,
+            &model,
+            StrengthBasis::Nominal,
+            AnalysisKind::Incremental,
+            None,
+        );
+        let step = |dx| {
+            let mut v = LocalVec {
+                data: smallvec::smallvec![0.;12],
+            };
+            v.data[6] = dx;
+            v
+        };
+        let check = |brace: &dyn ElementBehavior, n: f64, k: f64| {
+            for (_, forces) in brace.state_member_forces(&ctx).unwrap().at {
+                approx::assert_abs_diff_eq!(forces[0], n, epsilon = 1e-6);
+            }
+            approx::assert_abs_diff_eq!(brace.internal_force(&ctx).data[0], -n, epsilon = 1e-6);
+            approx::assert_abs_diff_eq!(brace.tangent_stiffness(&ctx).get(6, 6), k, epsilon = 1e-6);
+        };
+        brace.update_state(&step(10.), false, &ctx).unwrap();
+        check(brace.as_ref(), 470000., 0.);
+        brace.update_state(&step(-9.), false, &ctx).unwrap();
+        check(brace.as_ref(), 82000., 82000.);
+        brace.revert_state();
+        check(brace.as_ref(), 0., 82000.);
+        brace.update_state(&step(10.), true, &ctx).unwrap();
+        let saved = brace.serialize_checkpoint();
+        brace.update_state(&step(-1.), true, &ctx).unwrap();
+        check(brace.as_ref(), 388000., 82000.);
+        let snapshot = brace.snapshot_state();
+        brace.update_state(&step(-10.), true, &ctx).unwrap();
+        check(brace.as_ref(), -82459.7101595, 0.);
+        brace.update_state(&step(1.), false, &ctx).unwrap();
+        check(brace.as_ref(), -459.7101595, 82000.);
+        brace.restore_state(snapshot.as_ref());
+        check(brace.as_ref(), 388000., 82000.);
+        brace.deserialize_checkpoint(&saved).unwrap();
+        check(brace.as_ref(), 470000., 0.);
+        let mut history = build_nonlinear_behavior(
+            &data,
+            &model,
+            StrengthBasis::Nominal,
+            AnalysisKind::TimeHistory,
+            None,
+        );
+        history.update_state(&step(-10.), true, &ctx).unwrap();
+        check(history.as_ref(), -820000., 82000.);
+    }
+
+    #[test]
     fn xyz_brace_axes_rigid_arms_and_axial_response_match_independent_values() {
         use sepika_core::geom::vec3::{cross, dot, sub};
         for (offsets, direction, length) in [
@@ -580,9 +678,11 @@ mod tests {
                             &ctx,
                         )
                         .unwrap();
-                    let physical = member.recover_forces(&u).unwrap();
                     let state = member.state_member_forces(&ctx).unwrap();
-                    for (_, forces) in physical.at.iter().chain(&state.at) {
+                    if !nonlinear {
+                        assert_eq!(member.recover_forces(&u).unwrap().at, state.at);
+                    }
+                    for (_, forces) in &state.at {
                         approx::assert_relative_eq!(forces[0], axial, epsilon = 1e-7);
                         assert_eq!(&forces[1..], &[0.0; 5]);
                     }

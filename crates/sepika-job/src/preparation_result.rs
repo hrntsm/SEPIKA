@@ -332,11 +332,11 @@ pub struct PrepWidthThicknessRow {
     pub material: String,
     /// この組合せに該当する部材の数。
     pub n_elements: usize,
-    /// 代表最大幅厚比（形状寸法からの簡易法）。算定できない形状は `None`。
+    /// 幅厚比の最大値または径厚比。算定できない形状は `None`。
     pub max_ratio: Option<f64>,
     /// 幅厚比による部材ランク（FA〜FD）。判定できない形状は `None`。
     pub rank: Option<sepika_design_jp::secondary::holding_capacity::MemberRank>,
-    /// 鋼材 F の適用範囲外でランクを算定できない理由。
+    /// 部材種別を算定できない理由。
     pub reason: Option<String>,
 }
 
@@ -857,13 +857,16 @@ fn build_prep_width_thickness(model: &Model) -> Vec<PrepWidthThicknessRow> {
         let Some(shape) = sec.shape.as_ref() else {
             continue;
         };
-        let member_use = steel_member_use_of(e, model);
+        let Some(member_use) = steel_member_use_of(e, model) else {
+            continue;
+        };
         let key = (sid, member_use, mid);
         if let Some(&i) = index.get(&key) {
             rows[i].n_elements += 1;
             continue;
         }
         index.insert(key, rows.len());
+        let rank = s_member_rank_by_kihon(shape, member_use, &mat.name);
         rows.push(PrepWidthThicknessRow {
             section: sid,
             section_name: sec.name.clone(),
@@ -871,14 +874,8 @@ fn build_prep_width_thickness(model: &Model) -> Vec<PrepWidthThicknessRow> {
             material: mat.name.clone(),
             n_elements: 1,
             max_ratio: max_width_thickness(shape),
-            rank: s_member_rank_by_kihon(shape, member_use, &mat.name),
-            reason: sepika_core::material_grade::steel_f_value_issue(
-                &mat.name,
-                sepika_design_jp::material_strength::plate_thickness(sec),
-            )
-            .or_else(|| {
-                sepika_core::material_grade::steel_product_shape_issue(&mat.name, Some(shape))
-            }),
+            rank: rank.as_ref().ok().copied(),
+            reason: rank.err(),
         });
     }
     rows

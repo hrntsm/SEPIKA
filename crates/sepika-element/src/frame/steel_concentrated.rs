@@ -9,7 +9,7 @@ use crate::behavior::{
 };
 use crate::factory::StrengthBasis;
 use sepika_core::dof::DofMap;
-use sepika_core::model::{ElementData, EndCondition, MemberLoad, MemberLoadKind, Model};
+use sepika_core::model::{ElementData, EndCondition, MemberLoad, Model};
 use smallvec::SmallVec;
 use std::any::Any;
 
@@ -138,23 +138,9 @@ impl SteelConcentratedBeam {
         )
     }
 
-    fn has_constant_shear(&self, loads: &[MemberLoad]) -> bool {
+    fn demand(&self, response: &LoadedFrameResponse) -> Result<SteelShearDemand, String> {
         let [y, z] = self.elastic.bending_arms_mm();
-        let i_mm = y[0].min(z[0]);
-        let j_mm = self.elastic.length - y[1].min(z[1]);
-        loads.iter().all(|load| match load.kind {
-            MemberLoadKind::Point { a, p } => p == 0.0 || a <= i_mm || a >= j_mm,
-            MemberLoadKind::Distributed { a, b, w1, w2 } => {
-                (w1 == 0.0 && w2 == 0.0) || b.min(j_mm) <= a.max(i_mm)
-            }
-        })
-    }
-
-    fn demand(
-        &self,
-        response: &LoadedFrameResponse,
-        loads: &[MemberLoad],
-    ) -> Result<SteelShearDemand, String> {
+        let interval_mm = [y[0].min(z[0]), self.elastic.length - y[1].min(z[1])];
         let f = &response.flex_face_force_local;
         let [i, j] = response.section.flex_face_point_loads();
         let [i, j] = [i?, j?];
@@ -163,7 +149,7 @@ impl SteelConcentratedBeam {
             moments_nmm: [[-f[5], -f[4]], [f[11], f[10]]],
             shear_n: [[f[1] + i[1], f[2] + i[2]], [-f[7] - j[1], -f[8] - j[2]]],
             flexible_length_mm: self.lengths_mm,
-            constant_shear: self.has_constant_shear(loads),
+            interior_load: response.section.interior_load_components(interval_mm),
         })
     }
 
@@ -317,7 +303,7 @@ impl SteelConcentratedBeam {
                 .shear_n
                 .map(|q| std::array::from_fn(|axis| q[axis] + dq_n[axis])),
             flexible_length_mm: demand.flexible_length_mm,
-            constant_shear: demand.constant_shear,
+            interior_load: demand.interior_load,
         }
     }
 
@@ -409,7 +395,7 @@ impl SteelConcentratedBeam {
         let mut plastic = self.history.committed.plastic;
         let mut flex_rotation_rad = self.history.committed.flex_rotation_rad;
         let predictor = self.response(&displacement, loads, &plastic, &flex_rotation_rad)?;
-        let demand = self.demand(&predictor, loads)?;
+        let demand = self.demand(&predictor)?;
         let mut trial_force = std::array::from_fn(|i| {
             if self.elastic_basic[i][i] > 0.0 {
                 predictor.flex_face_force_local[BASIC_DOFS[i]]
@@ -541,7 +527,7 @@ impl ElementBehavior for SteelConcentratedBeam {
 
     fn steel_end_shear_bending(&self) -> Option<[SteelEndShearBendingStatus; 2]> {
         let assessment = self.current_response().and_then(|response| {
-            let demand = self.demand(&response, &self.history.trial.loads)?;
+            let demand = self.demand(&response)?;
             let shear = demand.shear_n;
             Ok((
                 SteelShear::assess_ends(self.shear.each_ref(), demand)?,
@@ -561,6 +547,7 @@ impl ElementBehavior for SteelConcentratedBeam {
                         status[end].guideline_ratio
                     },
                     reduction: reduction[end],
+                    short_span_warning: status[end].bending == SteelShearBending::ShortSpanWarning,
                     issue: match status[end].bending {
                         SteelShearBending::Unsupported(reason) => Some(reason),
                         _ => None,
@@ -571,6 +558,7 @@ impl ElementBehavior for SteelConcentratedBeam {
                 [SteelEndShearBendingStatus {
                     guideline_ratio: [None; 2],
                     reduction: [1.0; 2],
+                    short_span_warning: false,
                     issue: Some("鋼材端のせん断力による曲げ耐力の照査が成立しません"),
                 }; 2]
             }

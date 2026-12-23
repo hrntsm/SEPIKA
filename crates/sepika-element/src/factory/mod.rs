@@ -380,11 +380,16 @@ fn build_nonlinear_element(
             };
             with_panel_offset(inner, data, model)
         }
-        ElementKind::Brace => crate::frame::eccentric::connect(
-            Box::new(crate::frame::truss::TrussElement::new(data, model)),
-            data,
-            model,
-        ),
+        ElementKind::Brace => {
+            let brace: Box<dyn ElementBehavior> =
+                match crate::frame::steel_brace::SteelBrace::try_new(data, model, basis, kind)
+                    .unwrap_or_else(|issue| panic!("{issue}"))
+                {
+                    Some(brace) => Box::new(brace),
+                    None => Box::new(crate::frame::truss::TrussElement::new(data, model)),
+                };
+            crate::frame::eccentric::connect(brace, data, model)
+        }
         ElementKind::Wall => {
             use crate::wall::wall_element::WallElement;
 

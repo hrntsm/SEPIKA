@@ -33,7 +33,7 @@ struct HSection {
     axial_yield_n: f64,
     height_mm: f64,
     flange_web_area_ratio: f64,
-    is_column: bool,
+    frame_use: Option<FrameSectionUse>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -50,7 +50,7 @@ pub(crate) struct SteelShearDemand {
     pub moments_nmm: [[f64; 2]; 2],
     pub shear_n: [[f64; 2]; 2],
     pub flexible_length_mm: [f64; 2],
-    pub constant_shear: bool,
+    pub interior_load: [bool; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,6 +66,7 @@ pub(crate) struct SteelShearAssessment {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SteelShearBending {
     Negligible,
+    ShortSpanWarning,
     /// 対象曲げ軸の軸力を考慮した全塑性モーメントに掛ける係数。
     Reduced {
         axis: usize,
@@ -152,7 +153,7 @@ impl SteelShear {
                     axial_yield_n,
                     height_mm: height,
                     flange_web_area_ratio,
-                    is_column: frame_use == Some(FrameSectionUse::Column),
+                    frame_use,
                 })
             }
             SectionShape::SteelBox {
@@ -295,6 +296,11 @@ fn assess_unmodelled(
     }
 }
 
+/// H形断面の強軸曲げで、ウェブ内法せいと片側フランジ・ウェブ面積比から求める式(C3.6.7)の下限 [mm]。
+pub fn minimum_shear_span_mm(web_depth_mm: f64, flange_web_area_ratio: f64) -> f64 {
+    web_depth_mm * (2.0 * flange_web_area_ratio + 1.2) / 1.5
+}
+
 impl HSection {
     fn assess_end(&self, demand: &SteelShearDemand, end: usize) -> SteelShearAssessment {
         let q_ratio =
@@ -353,7 +359,7 @@ impl HSection {
         });
         let relevant = [
             active_shear[0]
-                && span_mm[0] / web.depth_mm < (2.0 * self.flange_web_area_ratio + 1.2) / 1.5,
+                && span_mm[0] < minimum_shear_span_mm(web.depth_mm, self.flange_web_area_ratio),
             active_shear[1],
         ];
         if relevant == [false; 2] {
@@ -375,7 +381,15 @@ impl HSection {
         }
         let end_moment = demand.moments_nmm[end][axis];
         let other_moment = demand.moments_nmm[other][axis];
-        if !demand.constant_shear
+        // 中間荷重でせん断力が変わると、材端の |M/Q| は反曲点までの距離を表さない。
+        if self.frame_use == Some(FrameSectionUse::Girder)
+            && axis == 0
+            && demand.interior_load == [false, true, false]
+            && q_ratio[0] <= 1.0
+        {
+            return SteelShearBending::ShortSpanWarning;
+        }
+        if demand.interior_load != [false; 3]
             || (demand.axial_compression_n[end] - demand.axial_compression_n[other]).abs()
                 > axial_tolerance_n
             || (other_moment.abs() > tolerance_nmm
@@ -392,7 +406,7 @@ impl HSection {
         }
         let cantilever = self.bending[axis];
         let factor = if axial_n > axial_tolerance_n {
-            if !self.is_column {
+            if self.frame_use != Some(FrameSectionUse::Column) {
                 return Unsupported("圧縮軸力を受けるH形断面のせん断低減の近似式は柱が対象です");
             }
             let section_depth_mm = [self.height_mm, flange.depth_mm][axis];

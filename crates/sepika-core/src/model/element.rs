@@ -76,9 +76,36 @@ impl ElementKind {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ForceRegime {
-    #[default]
     Fiber,
     ConcentratedSpring,
+    /// 方式省略。断面用途が決まった段階で解決する。
+    #[default]
+    #[serde(skip)]
+    ByRole,
+}
+
+impl ForceRegime {
+    fn is_by_role(&self) -> bool {
+        *self == Self::ByRole
+    }
+}
+
+impl Model {
+    /// 柱・梁の明示指定を優先する。用途未設定の線材だけ実材軸の向きで補う。
+    pub fn member_force_regime(&self, elem: &ElementData) -> ForceRegime {
+        use ForceRegime::{ByRole, ConcentratedSpring, Fiber};
+        match elem.kind {
+            ElementKind::Brace => ConcentratedSpring,
+            ElementKind::Beam if elem.force_regime != ByRole => elem.force_regime,
+            ElementKind::Beam => match self.element_section(elem).and_then(|s| s.frame_use) {
+                Some(FrameSectionUse::Column | FrameSectionUse::Post) => Fiber,
+                Some(FrameSectionUse::Girder | FrameSectionUse::Beam) => ConcentratedSpring,
+                _ if crate::geom::axis_dominates(crate::geom::element_axis(self, elem), 2) => Fiber,
+                _ => ConcentratedSpring,
+            },
+            _ => Fiber,
+        }
+    }
 }
 
 fn deserialize_force_regime<'de, D: serde::Deserializer<'de>>(
@@ -401,8 +428,12 @@ pub struct ElementData {
     pub section: Option<SectionId>,
     pub local_axis: LocalAxis,
     pub end_cond: [EndCondition; 2],
-    /// 通常の柱・大梁の非線形解析方式。未指定はファイバー。
-    #[serde(default, deserialize_with = "deserialize_force_regime")]
+    /// 通常の柱・梁の非線形解析方式。省略時は用途に従う。
+    #[serde(
+        default,
+        deserialize_with = "deserialize_force_regime",
+        skip_serializing_if = "ForceRegime::is_by_role"
+    )]
     pub force_regime: ForceRegime,
     /// 部材端の剛域。
     #[serde(default)]

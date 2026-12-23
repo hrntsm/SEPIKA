@@ -834,7 +834,7 @@ fn width_thickness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
             Col::label("用途"),
             Col::name("材料"),
             Col::num("部材数"),
-            Col::num("最大幅厚比"),
+            Col::num("最大幅厚比・径厚比"),
             Col::label("ランク"),
         ],
         rows.len(),
@@ -883,8 +883,8 @@ fn width_thickness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
     ui.colored_label(
         crate::theme::UI_MUTED,
         "断面・用途（柱／梁）・鋼種が同じ部材は 1 行にまとめています。ランクは\
-         保有水平耐力の Ds 算定に用いるものと同じ判定です（円形鋼管は径厚比の\
-         体系が異なるため「判定不可」）。筋かいは有効細長比で種別（BA〜BC）を\
+         Ds 算定用の幅厚比種別です。円形鋼管柱には径厚比を用います。\
+         判定不可の理由はカーソルを重ねて確認できます。筋かいは有効細長比で種別（BA〜BC）を\
          定めるため本表の対象外です。",
     );
 }

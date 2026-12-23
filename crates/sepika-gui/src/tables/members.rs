@@ -154,6 +154,7 @@ fn auto_hysteresis_label(
 
 fn force_regime_label(method: ForceRegime) -> &'static str {
     match method {
+        ForceRegime::ByRole => "用途別の既定",
         ForceRegime::Fiber => "ファイバー",
         ForceRegime::ConcentratedSpring => "材端集中ばね",
     }
@@ -666,6 +667,10 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     });
                 });
                 row.col(|ui| {
+                    if elem.kind == ElementKind::Brace {
+                        table_util::text_cell(ui, "材端集中（軸）");
+                        return;
+                    }
                     if elem.kind != ElementKind::Beam {
                         table_util::text_cell(ui, "―");
                         return;
@@ -673,10 +678,14 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     table_util::cell_combo(
                         ui,
                         ("member_force_regime", elem.id),
-                        force_regime_label(elem.force_regime),
+                        force_regime_label(view.member_force_regime(elem)),
                         |ui| {
                             let mut method = elem.force_regime;
-                            for choice in [ForceRegime::Fiber, ForceRegime::ConcentratedSpring] {
+                            for choice in [
+                                ForceRegime::ByRole,
+                                ForceRegime::Fiber,
+                                ForceRegime::ConcentratedSpring,
+                            ] {
                                 ui.selectable_value(
                                     &mut method,
                                     choice,
@@ -881,7 +890,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                 row.col(|ui| {
                     let enabled = generated_wall.is_none() && elem.kind == ElementKind::Beam && matches!(view.element_section(elem).and_then(|section| section.shape.as_ref()), Some(sepika_app::model::SectionShape::RcBeamRect { .. }));
                     use sepika_app::model::RcBeamReference;
-                    let current = app.session.state().model.member_rc_beam_reference(elem.id);
+                    let current = app.session.state().model.resolved_rc_beam_reference(elem.id);
                     let reference = RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce;
                     let label = "逆対称・同一半部材（軸力なし）";
                     let current_label = match current {
@@ -892,7 +901,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     };
                     ui.add_enabled_ui(enabled, |ui| {
                         table_util::cell_combo(ui, format!("elem_rc_reference_{i}"), current_label, |ui| {
-                            if ui.selectable_label(current.is_none(), "未指定").clicked() { pending_rc_reference.push((elem.id, None)); }
+                            if ui.selectable_label(current.is_none(), if elem.force_regime == ForceRegime::ByRole { "用途別の既定" } else { "未指定" }).clicked() { pending_rc_reference.push((elem.id, None)); }
                             if ui.selectable_label(current == Some(reference), label).clicked() { pending_rc_reference.push((elem.id, Some(reference))); }
                             if let Some(RcBeamReference::DirectionalHalfSpan { mut slab_tension_area_mm2 }) = current {
                                 if slab_tension_areas(ui, &mut slab_tension_area_mm2) {
@@ -1538,7 +1547,7 @@ mod tests {
         let history = AnalysisKind::TimeHistory;
         assert_eq!(
             app.session.core.model.element(id).unwrap().force_regime,
-            ForceRegime::Fiber
+            ForceRegime::ByRole
         );
         app.run_preparation();
         assert_eq!(label(&app, incremental), "自動");
@@ -1570,7 +1579,7 @@ mod tests {
         app.undo_action();
         assert_eq!(
             app.session.core.model.element(id).unwrap().force_regime,
-            ForceRegime::Fiber
+            ForceRegime::ByRole
         );
         assert!(app.prepared_frame_analysis().is_err());
         app.redo_action();

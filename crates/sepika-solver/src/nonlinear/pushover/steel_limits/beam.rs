@@ -2,6 +2,7 @@ use super::*;
 use sepika_element::frame::member_load::FrameForceExtrema;
 
 pub(super) struct BeamGeometry {
+    pub(super) uniform_bracing_verified: bool,
     pub(super) length_mm: f64,
     pub(super) flex_ends_mm: [f64; 2],
     pub(super) boundaries_mm: Result<Vec<f64>, String>,
@@ -42,6 +43,9 @@ impl BeamGeometry {
                 ));
                 width_ratio.is_some_and(|r| r <= 1.0)
             });
+        if !member.end_springs {
+            return;
+        }
         let boundaries = match &self.boundaries_mm {
             Ok(boundaries) => boundaries,
             Err(reason) => {
@@ -63,6 +67,20 @@ impl BeamGeometry {
                         continue;
                     }
                 };
+            // 均等配置で確認した区間には、材端曲げのみを対象とする式を適用しない。
+            if self.uniform_bracing_verified
+                && response.has_transverse_member_load_on_interval(interval_mm)
+            {
+                let demand_nmm = max_abs(extrema.values[5]);
+                let demand_at_mm = peak_position_mm(&extrema);
+                checks.push(member.entry(
+                    SteelLimitKind::BeamBracedByLayout,
+                    Some(interval_mm),
+                    None,
+                    format!("保有耐力横補剛の均等配置を適用。最大 |M| = {demand_nmm:.6e} N·mm（{demand_at_mm:.3} mm）。部材荷重の作用高さは未確認、区間の横座屈耐力と塑性回転用の補剛間隔は未算定"),
+                ));
+                continue;
+            }
             let above_yield = max_abs(extrema.values[5]) > my_nmm;
             let candidates = self.interval(member, section, h, response, interval_mm, extrema);
             match candidates {
@@ -138,10 +156,7 @@ impl BeamGeometry {
         })();
         let reason = match coupled {
             Ok(utilization) => {
-                return Ok((
-                    utilization,
-                    width_detail("式(4.2.4)、両実柱面間", utilization),
-                ));
+                return Ok((utilization, "式(4.2.4)、両実柱面間".to_owned()));
             }
             Err(reason) => reason,
         };
@@ -149,7 +164,7 @@ impl BeamGeometry {
         let (utilization, formula) =
             h.individual_width_thickness(section, (-ranges[0][0] / ny_n).max(0.0));
         let detail = format!("{formula}、個別照査への切替理由は{reason}");
-        Ok((utilization, width_detail(&detail, utilization)))
+        Ok((utilization, detail))
     }
 
     fn interval(
@@ -163,11 +178,7 @@ impl BeamGeometry {
     ) -> Result<[SteelLimitCheck; 2], String> {
         let (profile, _) = response.section_force_profile_mm(interval_mm, self.length_mm)?;
         let demand_nmm = max_abs(extrema.values[5]);
-        let demand_at_mm = if extrema.values[5][0].abs() >= extrema.values[5][1].abs() {
-            extrema.positions_mm[5][0]
-        } else {
-            extrema.positions_mm[5][1]
-        };
+        let demand_at_mm = peak_position_mm(&extrema);
         if response.has_transverse_member_load_on_interval(interval_mm) || !is_constant(&profile, 1)
         {
             return Err(format!(
@@ -189,8 +200,11 @@ impl BeamGeometry {
         let shear_yield_n = h.web_area_mm2() * section.fy_mpa / 3.0_f64.sqrt();
         if q_n > 0.0
             && (q_n >= shear_yield_n
-                || 1.5 * (demand_nmm / q_n) / h.clear_web_mm()
-                    < 2.0 * h.flange_area_mm2() / h.web_area_mm2() + 1.2)
+                || demand_nmm / q_n
+                    < sepika_element::frame::steel_shear::minimum_shear_span_mm(
+                        h.clear_web_mm(),
+                        h.flange_area_mm2() / h.web_area_mm2(),
+                    ))
         {
             return Err(
                 "式(C3.6.7)のシアスパン比またはウェブせん断降伏の条件を満たしません".into(),
@@ -260,12 +274,9 @@ impl BeamGeometry {
     }
 }
 
-fn width_detail(description: &str, ratio: f64) -> String {
-    if ratio > 1.0 {
-        format!("{description}。幅厚比超過。局部座屈限界耐力は別途照査")
-    } else {
-        description.to_owned()
-    }
+fn peak_position_mm(extrema: &FrameForceExtrema) -> f64 {
+    let [lo, hi] = extrema.values[5];
+    extrema.positions_mm[5][usize::from(hi.abs() > lo.abs())]
 }
 
 fn unverified(
@@ -457,6 +468,7 @@ mod tests {
             verified_frame_strong_section_response(&frame, length_mm, &[(1.0, &load)], &forces)
                 .unwrap();
         let mut geometry = BeamGeometry {
+            uniform_bracing_verified: false,
             length_mm,
             flex_ends_mm: [150.0, 5850.0],
             boundaries_mm: Ok(vec![0.0, 2000.0, 6000.0]),
@@ -464,6 +476,7 @@ mod tests {
         };
         let member = Member {
             index: 0,
+            end_springs: true,
             id,
             geometry: Err("試験では確認済み応答を直接照査".into()),
             role: Some(FrameSectionUse::Girder),
@@ -482,6 +495,17 @@ mod tests {
         assert!(checks[3].ratio.is_none());
         assert_eq!(checks[4].ends, [false, true]);
 
+        assert!(checks[3].prevents_design_adoption());
+        geometry.uniform_bracing_verified = true;
+        checks.clear();
+        geometry.check(&member, &section, &response, &mut checks);
+        assert_eq!(checks.len(), 3);
+        assert_eq!(checks[0].kind, SteelLimitKind::BeamWidthThickness);
+        assert_eq!(checks[2].kind, SteelLimitKind::BeamBracedByLayout);
+        assert!(checks[2].detail.contains("4.500000e7 N·mm（3000.000 mm）"));
+        assert!(checks[2].ratio.is_none());
+        assert!(!checks[2].prevents_design_adoption());
+        geometry.uniform_bracing_verified = false;
         let linear_end_forces = MemberForces {
             at: vec![
                 (0.0, [0.0, 10_000.0, 0.0, 0.0, 0.0, -30e6]),
@@ -549,6 +573,7 @@ mod tests {
         let response =
             verified_frame_strong_section_response(&frame, length_mm, &[], &forces).unwrap();
         let geometry = BeamGeometry {
+            uniform_bracing_verified: false,
             length_mm,
             flex_ends_mm: [0.0, length_mm],
             boundaries_mm: Ok(vec![0.0, 50.0, 1200.0, length_mm]),
@@ -556,6 +581,7 @@ mod tests {
         };
         let member = Member {
             index: 0,
+            end_springs: true,
             id: ElemId(0),
             geometry: Err("試験では確認済み応答を直接照査".into()),
             role: Some(FrameSectionUse::Girder),
@@ -606,6 +632,7 @@ mod tests {
             verified_frame_strong_section_response(&frame, length_mm, &[(1.0, &load)], &forces)
                 .unwrap();
         let geometry = BeamGeometry {
+            uniform_bracing_verified: false,
             length_mm,
             flex_ends_mm: [0.0, length_mm],
             boundaries_mm: Ok(vec![0.0, 500.0, length_mm]),
@@ -613,6 +640,7 @@ mod tests {
         };
         let member = Member {
             index: 0,
+            end_springs: true,
             id,
             geometry: Err("試験では確認済み応答を直接照査".into()),
             role: Some(FrameSectionUse::Girder),
@@ -653,6 +681,7 @@ mod tests {
         let response =
             verified_frame_strong_section_response(&frame, length_mm, &[], &forces).unwrap();
         let geometry = BeamGeometry {
+            uniform_bracing_verified: false,
             length_mm,
             flex_ends_mm: [0.0, length_mm],
             boundaries_mm: Ok(vec![0.0, 400.0, length_mm]),
@@ -661,6 +690,7 @@ mod tests {
         let mut checks = Vec::new();
         let member = Member {
             index: 0,
+            end_springs: true,
             id: ElemId(0),
             geometry: Err("試験では確認済み応答を直接照査".into()),
             role: Some(FrameSectionUse::Girder),

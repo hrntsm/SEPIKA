@@ -375,7 +375,7 @@ mod tests {
                     ref_vector: [0.0, 1.0, 0.0],
                 },
                 end_cond: [EndCondition::Fixed; 2],
-                force_regime: ForceRegime::default(),
+                force_regime: ForceRegime::Fiber,
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0; 3]; 2],
                 plastic_zone: None,

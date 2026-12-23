@@ -181,7 +181,7 @@ impl HysteresisMaterial {
                 } else {
                     Branch::Skeleton
                 };
-            } else if c.m.abs() < 1e-12 {
+            } else if yielded && c.m.abs() < 1e-12 {
                 let target = self.opposite_target(dir_new);
                 s.branch = Branch::Reloading {
                     origin: (c.theta, c.m),
@@ -412,6 +412,24 @@ mod tests {
             yield_point: (20.0, 0.02),
             ultimate: (30.0, 0.04),
             alpha: 0.0,
+        }
+    }
+
+    #[test]
+    fn 降伏前にゼロ力付近で反転しても降伏点への再載荷枝に移らない() {
+        for sign in [-1., 1.] {
+            let mut spring = HysteresisMaterial::new(HysteresisRule::Takeda {
+                crack: (10., 0.01),
+                yield_point: (15., 0.02),
+                ultimate: (15., 0.04),
+                alpha: 0.4,
+            });
+            for theta in [0.005, 0., 0.005, 1e-18, 0.005] {
+                let (moment, tangent) = spring.trial(sign * theta);
+                assert_relative_eq!(moment, sign * theta * 1000.);
+                assert_eq!(tangent, 1000.);
+                spring.commit();
+            }
         }
     }
 

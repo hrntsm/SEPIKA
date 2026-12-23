@@ -1,6 +1,6 @@
 # 鋼材端集中ばねの曲げ降伏には軸力を考慮した全塑性モーメントを使う
 
-Status: partially superseded by ADR-0286（梁の横補剛による載荷の打切り）
+Status: partially superseded by ADR-0286（梁の横補剛による載荷の打切り）、ADR-0297（部材荷重を受ける区間の均等配置による設計採用）、ADR-0298（幅厚比の照査対象と超過時の設計採用）
 
 ## 背景
 

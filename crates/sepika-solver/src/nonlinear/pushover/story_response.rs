@@ -433,32 +433,44 @@ impl PushoverResult {
         Err(invalid())
     }
 
-    /// 入力識別を付与した解析結果から、終了目標による保有耐力比較用の確定点を作る。
-    pub fn target_qu_evaluation(
-        &self,
-        model: &Model,
-        direction: SeismicDir,
-    ) -> Result<Option<EvaluationPoint>, String> {
+    /// 設計採用の可否にかかわらず、終了目標による候補stepと直後の超過確定点を説明する。
+    pub fn target_qu_selection(&self, model: &Model) -> Result<Option<(u32, String)>, String> {
         let Some(step) = self.target_qu_step(model)? else {
             return Ok(None);
         };
         let heights = super::response::story_heights(model);
         let describe = |p: &super::CapacityPoint| {
             format!(
-                "step {} 頂部変位 {:.6} mm、最大層間変形角 {:.8} rad",
+                "step {} 頂部変位 {:.6} mm、最大層間変形角 {:.8} rad、ベースシア {:.3} kN",
                 p.step,
                 p.roof_disp,
-                super::response::max_story_drift_angle(&p.story_drift, &heights)
+                super::response::max_story_drift_angle(&p.story_drift, &heights),
+                p.base_shear / 1000.0
             )
         };
         let selected = &self.capacity_curve[step as usize];
         let reason = match self.capacity_curve.get(step as usize + 1) {
-            None => format!("終了目標の許容差内（{}）", describe(selected)),
+            None => format!(
+                "終了目標の許容差内（{}）。直後の超過確定点なし",
+                describe(selected)
+            ),
             Some(end) => format!(
-                "終了目標を超える直前（{}）。終了点は{}",
+                "終了目標を超える直前（{}）。直後の超過確定点（{}）",
                 describe(selected),
                 describe(end)
             ),
+        };
+        Ok(Some((step, reason)))
+    }
+
+    /// 入力識別を付与した解析結果から、終了目標による保有耐力比較用の確定点を作る。
+    pub fn target_qu_evaluation(
+        &self,
+        model: &Model,
+        direction: SeismicDir,
+    ) -> Result<Option<EvaluationPoint>, String> {
+        let Some((step, reason)) = self.target_qu_selection(model)? else {
+            return Ok(None);
         };
         self.evaluation_point(EvaluationPurpose::HoldingCapacity, direction, step, reason)
             .map(Some)

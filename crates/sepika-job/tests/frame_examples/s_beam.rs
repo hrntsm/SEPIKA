@@ -159,7 +159,7 @@ fn compare(model: &Model, beam: &Beam) -> [f64; 5] {
         assert_eq!(material.name, "SS400");
         assert_eq!(
             s_member_rank_by_kihon(shape, SteelMemberUse::Beam, &material.name),
-            Some(MemberRank::FA)
+            Ok(MemberRank::FA)
         );
         let lb_mm = beam.lb_mm[k];
         for term in [LoadTerm::Long, LoadTerm::Short] {
