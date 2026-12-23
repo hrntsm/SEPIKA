@@ -332,6 +332,7 @@ impl RcDesign {
                 shear_rebar_valid,
                 shear_issue.is_none(),
                 section_issue,
+                warnings,
             ),
             _ => column::column_check(
                 forces,

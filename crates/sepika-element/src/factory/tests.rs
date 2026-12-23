@@ -1024,6 +1024,20 @@ fn make_brace_model() -> (Model, ElementData) {
 }
 
 #[test]
+fn 鋼ブレースの圧縮側の注意を鋼材以外やダンパーに流用しない() {
+    let (mut model, mut member) = make_brace_model();
+    let notes = super::modeling_diagnostics(&member, &model);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].code, "D03007");
+    assert_eq!(notes[0].position.as_deref(), Some("増分解析"));
+    model.materials[0].category = MaterialCategory::Concrete;
+    assert!(super::modeling_diagnostics(&member, &model).is_empty());
+    member.kind = ElementKind::Damper;
+    let notes = super::modeling_diagnostics(&member, &model);
+    assert_eq!(notes[0].code, "D03008");
+}
+
+#[test]
 fn test_build_behavior_brace_uses_full_truss_stiffness() {
     let ea_l = 205000.0 * 2000.0 / 4000.0;
     let (model, elem) = make_brace_model();
@@ -1402,6 +1416,35 @@ fn test_resolve_fiber_concrete_hysteresis_defaults_and_overrides() {
             }
         }
     }
+}
+
+#[test]
+fn 耐震壁の指定履歴則を解析種別とばね別に区別して雑壁には通知しない() {
+    use sepika_core::model::HysteresisModel;
+    let mut model = wall_side_column_factory_model();
+    let wall = model.elements[2].clone();
+    assert!(super::modeling_diagnostics(&wall, &model).is_empty());
+    model.set_member_hysteresis(wall.id, HysteresisModel::Standard);
+    model.set_member_hysteresis_th(wall.id, Some(HysteresisModel::Retrograde));
+    let rows = super::modeling_diagnostics(&wall, &model);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].code, "D03009");
+    assert_eq!(rows[0].position.as_deref(), Some("増分解析"));
+    assert_eq!(rows[1].code, "D03010");
+    assert_eq!(rows[1].position.as_deref(), Some("非線形時刻歴解析"));
+    model.wall_attrs.push(sepika_core::model::WallAttr {
+        elem: wall.id,
+        opening_area: 0.0,
+        opening_weight: 0.0,
+        slit: sepika_core::model::WallSlit {
+            column_face: [true, false],
+            ..Default::default()
+        },
+        finish_intensity: 0.0,
+        openings: vec![],
+    });
+    assert!(!sepika_core::model::wall_is_seismic(&wall, &model));
+    assert!(super::modeling_diagnostics(&wall, &model).is_empty());
 }
 
 #[test]

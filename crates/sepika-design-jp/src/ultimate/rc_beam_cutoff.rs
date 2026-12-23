@@ -385,8 +385,12 @@ impl RcBeamCutoffCheck {
             );
         }
         if self.outer_cutoff {
-            text.push_str("。注意　外周側の打切りは中央側より付着が劣るおそれがあります");
+            text.push_str("。注意　");
+            text.push_str(OUTER_CUTOFF_CAUTION);
         }
         text
     }
 }
+
+pub(super) const OUTER_CUTOFF_CAUTION: &str =
+    "外周側の打切りは中央側より付着が劣るおそれがあります";

@@ -135,6 +135,31 @@ pub enum RcBondAdoption {
 }
 
 impl UltimateCheck {
+    pub fn diagnostics(&self) -> Vec<sepika_core::diagnostic::Diagnostic> {
+        use sepika_core::diagnostic::Diagnostic;
+        let mut rows = Vec::new();
+        if let Some(reason) = &self.unchecked_reason {
+            rows.push(Diagnostic::warning("D07039", reason).member(self.elem));
+        } else if !self.ok {
+            rows.push(
+                Diagnostic::warning("D07040", format!("終局検定が不適合です。{}", self.basis))
+                    .member(self.elem),
+            );
+        }
+        if let Some(reason) = &self.bond_unchecked_reason {
+            rows.push(Diagnostic::warning("D07041", reason).member(self.elem));
+        }
+        if let Some(bond) = &self.beam_through_bond {
+            if bond.cutoff.as_ref().is_some_and(|c| c.outer_cutoff) {
+                rows.push(
+                    Diagnostic::warning("D07033", super::rc_beam_cutoff::OUTER_CUTOFF_CAUTION)
+                        .member(self.elem)
+                        .at(format!("i端内法面から {} mm", bond.distance_from_i_face_mm)),
+                );
+            }
+        }
+        rows
+    }
     /// 未検定と NG の部材数。未検定の部材を NG に含めない。
     pub fn counts(checks: &[Self]) -> (usize, usize) {
         let unchecked = checks

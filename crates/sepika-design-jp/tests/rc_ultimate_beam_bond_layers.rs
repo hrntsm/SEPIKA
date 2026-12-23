@@ -103,6 +103,8 @@ fn second_layer_cutoff_uses_the_longer_verified_distance_and_keeps_both_sources(
     assert_abs_diff_eq!(result.bond_margin, 1.159895, epsilon = 5e-7);
     assert!(result.qsu.is_nan() && !result.bond_cutoff_absent);
     assert!(result.detail.contains("外周側"));
+    assert!(result.diagnostics().iter().any(|d| d.code == "D07033"
+        && d.target == Some(sepika_core::diagnostic::DiagTarget::Member(result.elem))));
     input.second_layer.intersections[1] = Some(RcBondIntersection {
         position_mm: 600.,
         allowable_kn_m: 60.,
@@ -221,6 +223,7 @@ fn second_layer_cutoff_at_the_center_uses_all_tension_bars_and_the_top_moment_si
     );
     assert_eq!(c.cutoffs[0].number, 2);
     assert!(!c.outer_cutoff && !check.detail.contains("外周側"));
+    assert!(!check.diagnostics().iter().any(|d| d.code == "D07033"));
     assert_abs_diff_eq!(
         c.cutoffs[0].stress.unwrap().demand_mpa,
         1.43725449,

@@ -271,9 +271,16 @@ fn slab_qd1_inputs_and_checked_warning_round_trip_in_ovika_without_changing_anal
         q_simple_by_elem: Some(&q0_by_elem),
         ..Default::default()
     };
-    let checks = sepika_design_jp::run_member_design_checks(&model, &response, &[], &options)
-        .unwrap()
-        .member_checks;
+    let report =
+        sepika_design_jp::run_member_design_checks(&model, &response, &[], &options).unwrap();
+    assert!(report.diagnostics.iter().any(|d| d.code == "D07020"
+        && d.target == Some(sepika_core::diagnostic::DiagTarget::Member(ElemId(0)))
+        && d.position.as_deref() == Some("ξ=0.5")));
+    assert!(!report
+        .diagnostics
+        .iter()
+        .any(|d| matches!(d.code.as_str(), "D07034" | "D07035")));
+    let checks = report.member_checks;
     let path = std::env::temp_dir().join(format!("sepika-qd1-slab-{}.ovika", uuid::Uuid::new_v4()));
     let results = rmp_serde::to_vec_named(&checks).unwrap();
     save_ovika(

@@ -16,9 +16,11 @@ use sepika_core::ids::ElemId;
 use sepika_core::model::{ElementData, ElementKind, Model, WallSideColumnIndex};
 use std::collections::HashSet;
 
+mod diagnostics;
 mod hinge_view;
 mod input_check;
 mod regime;
+pub use diagnostics::modeling_diagnostics;
 mod springs;
 mod wall_opening;
 

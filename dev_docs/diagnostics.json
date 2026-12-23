@@ -148,6 +148,41 @@
       "retired": false
     },
     {
+      "code": "D03006",
+      "key": "RC梁の各端半スパン基準と曲げ骨格の軸力省略",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
+      "code": "D03007",
+      "key": "増分解析の鋼ブレースの圧縮側安定耐力と接合部の最大力",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
+      "code": "D03008",
+      "key": "時間刻みを与えない解析でのマクスウェル型ダンパーの不活性",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
+      "code": "D03009",
+      "key": "耐震壁の標準型せん断履歴の吸収エネルギー",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
+      "code": "D03010",
+      "key": "耐震壁の壁柱に逆行型除荷則を使用する場合の曲げ寄与",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
       "code": "D04000",
       "key": "一方向床の方向不正",
       "issued_by": "load",
@@ -596,6 +631,34 @@
       "retired": false
     },
     {
+      "code": "D06059",
+      "key": "増分解析で全柱梁の長期曲げを省略",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06060",
+      "key": "増分解析の釣合い経路の制約",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06061",
+      "key": "増分解析のP–Δ効果の適用範囲外",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06062",
+      "key": "立体非線形時刻歴の初期剛性比例減衰と履歴減衰の併用",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
       "code": "D07000",
       "key": "加算指定階に方立て壁なし",
       "issued_by": "design-jp",
@@ -827,6 +890,83 @@
       "retired": false
     },
     {
+      "code": "D07033",
+      "key": "RC梁の外周側主筋打切りによる付着への注意",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07034",
+      "key": "RC梁のせん断の三点略算",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07035",
+      "key": "RC梁の許容曲げの重心置換",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07036",
+      "key": "壁付き梁のQD1で床筋を除外",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07037",
+      "key": "RC梁でQD1を算定できずQD2単独を採用",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07038",
+      "key": "非崩壊階の設計用Dsの追加水平力評価を省略",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07039",
+      "key": "RC部材の終局検定未算定",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07040",
+      "key": "RC部材の終局検定不適合",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07041",
+      "key": "RC部材の終局付着未算定",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07042",
+      "key": "保有水平耐力が必要保有水平耐力に不足",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07043",
+      "key": "鋼梁横補剛材の有効性の別途確認",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
       "code": "D08000",
       "key": "階未定義による地震力生成不可",
       "issued_by": "job",
@@ -857,6 +997,27 @@
     {
       "code": "D08004",
       "key": "材軸まわりの回転拘束不足によるねじり解放除外",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
+      "code": "D08010",
+      "key": "非崩壊階の設計用Dsまたは必要保有水平耐力を算定できない",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
+      "code": "D08011",
+      "key": "終局検定の需要または算定条件不成立",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
+      "code": "D08012",
+      "key": "保有水平耐力の算定または採用条件不成立",
       "issued_by": "job",
       "owner": "job",
       "retired": false
@@ -969,6 +1130,20 @@
     {
       "code": "D09015",
       "key": "計算結果の入力照合不一致",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09016",
+      "key": "立体時刻歴の入力波生成失敗",
+      "issued_by": "app",
+      "owner": "app",
+      "retired": false
+    },
+    {
+      "code": "D09017",
+      "key": "質点系時刻歴の入力波生成失敗",
       "issued_by": "app",
       "owner": "app",
       "retired": false

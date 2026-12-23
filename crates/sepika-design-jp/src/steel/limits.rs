@@ -29,6 +29,7 @@ pub fn steel_diagnostic(check: &SteelLimitCheck) -> Option<sepika_core::diagnost
         (BeamWidthThickness, true) => "D07004",
         (ColumnWidthThickness, true) => "D07005",
         (ShortShearSpanWarning, _) => "D07006",
+        (BeamUniformBracing, _) if !check.prevents_design_adoption() => "D07043",
         _ if !check.prevents_design_adoption() => return None,
         (BeamWidthThickness, false) => "D07007",
         (ColumnWidthThickness, false) => "D07008",
@@ -883,6 +884,28 @@ mod tests {
             r.check.kind,
             SteelLimitKind::ColumnWidthThickness | SteelLimitKind::BeamWidthThickness
         )));
+    }
+
+    #[test]
+    fn 横補剛の判定比が上限以内でも別途確認事項を残し採用を妨げない() {
+        for (ratio, code, blocks) in [
+            (Some(1.0), "D07043", false),
+            (Some(1.0001), "D07009", true),
+            (None, "D07009", true),
+        ] {
+            let check = SteelLimitCheck {
+                at_i: None,
+                member: ElemId(7),
+                kind: SteelLimitKind::BeamUniformBracing,
+                interval_mm: None,
+                ratio,
+                detail: String::new(),
+                stop_at_capacity: false,
+                ends: [false; 2],
+            };
+            assert_eq!(check.prevents_design_adoption(), blocks);
+            assert_eq!(steel_diagnostic(&check).unwrap().code, code);
+        }
     }
 
     #[test]

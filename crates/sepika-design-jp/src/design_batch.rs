@@ -109,6 +109,15 @@ impl FrameChecks {
     pub fn calculation_diagnostics(&self) -> Vec<sepika_core::diagnostic::Diagnostic> {
         use crate::RcColumnDuctilityComparison;
         let mut rows = self.diagnostics.clone();
+        let qd1_positions: HashSet<_> = self
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "D07020")
+            .filter_map(|d| match d.target {
+                Some(DiagTarget::Member(member)) => Some((member, d.position.as_deref()?)),
+                _ => None,
+            })
+            .collect();
         for advisory in &self.rc_column_ductility_advisories {
             for (xi, comparison) in &advisory.positions {
                 let d=match comparison {
@@ -133,7 +142,10 @@ impl FrameChecks {
                 if let CheckOutcome::Checked(result) = &position.outcome {
                     for component in &result.components {
                         if let Some(w) = component.rc_beam_qd1_slab_warning() {
-                            add(Diagnostic::warning("D07020", w));
+                            let location = format!("ξ={}", position.xi);
+                            if !qd1_positions.contains(&(member.elem, location.as_str())) {
+                                add(Diagnostic::warning("D07020", w));
+                            }
                         }
                         if let Some(w) = component.steel_column_assumed_c() {
                             add(Diagnostic::new("D07021", DiagSeverity::Info, w));

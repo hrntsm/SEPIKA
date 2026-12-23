@@ -35,17 +35,19 @@ fn compression_ratio(lambda_b: f64) -> f64 {
 }
 
 impl SteelBrace {
+    pub(crate) fn applies(elem: &ElementData, model: &Model, kind: AnalysisKind) -> bool {
+        kind == AnalysisKind::Incremental
+            && model
+                .element_material(elem)
+                .is_some_and(|m| m.category == MaterialCategory::Steel)
+    }
     pub(crate) fn try_new(
         elem: &ElementData,
         model: &Model,
         basis: StrengthBasis,
         kind: AnalysisKind,
     ) -> Result<Option<Self>, String> {
-        if kind != AnalysisKind::Incremental
-            || !model
-                .element_material(elem)
-                .is_some_and(|m| m.category == MaterialCategory::Steel)
-        {
+        if !Self::applies(elem, model, kind) {
             return Ok(None);
         }
         let fy = basis
