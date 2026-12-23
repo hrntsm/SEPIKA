@@ -1100,7 +1100,7 @@ fn test_pushover_x_y_slots_and_view_dir() {
     use sepika_solver::statics::analysis::SeismicDir;
 
     let mut app = App::default();
-    app.load_model(with_explicit_pushover_gravity(fiber_portal_frame()));
+    app.load_model(with_explicit_pushover_gravity(crate::sample::portal_frame()));
     app.generate_stories_action();
     let selected =
         &app.core.model.combinations[app.core.model.ultimate_gravity_combination.unwrap()];
@@ -1209,7 +1209,7 @@ fn async_eigen_job_invalidates_frame_preparation_only_when_ai_period_changes() {
 #[test]
 fn test_async_pushover_job_flow() {
     let mut app = App::default();
-    app.load_model(with_explicit_pushover_gravity(fiber_portal_frame()));
+    app.load_model(with_explicit_pushover_gravity(crate::sample::portal_frame()));
     app.generate_stories_action();
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -1297,7 +1297,7 @@ fn test_async_time_history_job_flow() {
 #[test]
 fn test_start_job_while_running_is_rejected() {
     let mut app = App::default();
-    app.load_model(with_explicit_pushover_gravity(fiber_portal_frame()));
+    app.load_model(with_explicit_pushover_gravity(crate::sample::portal_frame()));
     app.generate_stories_action();
     app.core.analysis_cfg.push_steps = 10;
 
@@ -1751,7 +1751,7 @@ fn test_run_static_all_combo_is_linear_sum_of_cases() {
 #[test]
 fn test_holding_capacity_flow() {
     let mut app = App::default();
-    app.load_model(with_explicit_pushover_gravity(fiber_portal_frame()));
+    app.load_model(with_explicit_pushover_gravity(crate::sample::portal_frame()));
 
     assert!(app.compute_holding_capacity().is_err());
 
@@ -1793,7 +1793,7 @@ fn test_holding_capacity_flow() {
 
 #[test]
 fn coupled_story_holds_re_fes_and_required_holding_capacity_after_static_analysis() {
-    let mut model = with_explicit_pushover_gravity(fiber_portal_frame());
+    let mut model = with_explicit_pushover_gravity(crate::sample::portal_frame());
     model.panel_zone = sepika_core::model::PanelZoneMode::None;
     model.elements[0].local_axis.ref_vector = [1.0, 1.0, 0.0];
 
@@ -1896,7 +1896,7 @@ fn coupled_story_holds_re_fes_and_required_holding_capacity_after_static_analysi
 
 #[test]
 fn holding_capacity_uses_parallel_results_when_ordinary_drift_end_is_ambiguous() {
-    let mut model = with_explicit_pushover_gravity(fiber_portal_frame());
+    let mut model = with_explicit_pushover_gravity(crate::sample::portal_frame());
     let mut middle = model.nodes[2].clone();
     middle.id = NodeId(4);
     middle.coord[2] -= 0.5;
@@ -1935,7 +1935,7 @@ fn test_holding_capacity_rejects_declared_brace_when_undetected() {
     use sepika_design_jp::secondary::holding_capacity::{FrameType, MemberRank};
 
     let mut app = App::default();
-    app.load_model(with_explicit_pushover_gravity(fiber_portal_frame()));
+    app.load_model(with_explicit_pushover_gravity(crate::sample::portal_frame()));
     app.generate_stories_action();
     app.run_seismic(SeismicDir::X);
     app.run_seismic(SeismicDir::Y);
@@ -1966,7 +1966,7 @@ fn test_holding_capacity_rank_auto_from_width_thickness() {
     use sepika_design_jp::secondary::width_thickness::{s_member_rank_by_kihon, SteelMemberUse};
 
     let mut app = App::default();
-    app.load_model(with_explicit_pushover_gravity(fiber_portal_frame()));
+    app.load_model(with_explicit_pushover_gravity(crate::sample::portal_frame()));
     app.generate_stories_action();
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -2035,9 +2035,9 @@ fn steel_end_section_ranks_count_each_member_once() {
     use sepika_core::section_shape::SectionShape;
     use sepika_design_jp::secondary::holding_capacity::MemberRank::{FA, FB, FC};
 
-    let mut model = with_explicit_pushover_gravity(fiber_portal_frame());
-    // SN400B、柱フランジ 13.0 は FC、梁フランジ 10.0 は FB。
-    for (base, width) in [(0, 260.0), (1, 200.0)] {
+    let mut model = with_explicit_pushover_gravity(crate::sample::portal_frame());
+    // SN400B、柱フランジ 13.0 は FC。梁は材端集中の幅厚比上限内で FB となる 9.2。
+    for (base, width) in [(0, 260.0), (1, 184.0)] {
         let mut section = SectionShape::SteelH {
             root_r: Some(13.0),
             height: 300.0,
@@ -2118,7 +2118,7 @@ fn test_holding_capacity_rank_auto_rejects_missing_rank() {
     use sepika_design_jp::secondary::holding_capacity::MemberRank;
 
     let mut app = App::default();
-    let mut model = with_explicit_pushover_gravity(fiber_portal_frame());
+    let mut model = with_explicit_pushover_gravity(crate::sample::portal_frame());
     model.panel_zone = sepika_core::model::PanelZoneMode::None;
     app.load_model(model);
     app.generate_stories_action();
@@ -8536,7 +8536,7 @@ fn steel601_holding_brace_rank_uses_listed_f_and_rejects_unlisted_grade_or_missi
     use sepika_core::model::{ElementKind, FrameSectionUse};
     use sepika_core::section_shape::SectionShape;
     use sepika_design_jp::secondary::holding_capacity::MemberRank;
-    let mut model = with_explicit_pushover_gravity(fiber_portal_frame());
+    let mut model = with_explicit_pushover_gravity(crate::sample::portal_frame());
     model.panel_zone = sepika_core::model::PanelZoneMode::None;
     let mid = MaterialId(model.materials.len() as u32);
     let mut material = model.materials[0].clone();

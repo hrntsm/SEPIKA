@@ -20,7 +20,7 @@ fn ownership_job(app: &mut App, result: Option<JobResult>) {
 }
 
 fn ownership_unset_portal() -> App {
-    let mut model = crate::app::tests::fiber_portal_frame();
+    let mut model = crate::sample::portal_frame();
     let mut base = model.elements[2].clone();
     base.id = sepika_core::ids::ElemId(3);
     base.nodes = [NodeId(0), NodeId(1)].into_iter().collect();

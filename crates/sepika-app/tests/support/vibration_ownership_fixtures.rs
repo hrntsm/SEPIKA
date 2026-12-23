@@ -9,7 +9,7 @@ fn ownership_wave(value: f64, dt: f64) -> sepika_solver::dynamic::timehistory::G
 fn ownership_portal() -> App {
     let mut app = App::default();
     app.load_model(crate::app::tests::with_explicit_pushover_gravity(
-        crate::app::tests::fiber_portal_frame(),
+        crate::sample::portal_frame(),
     ));
     app.session_mut().core.analysis_cfg.threads = 1;
     app.session_mut().core.analysis_cfg.th_duration = 0.06;

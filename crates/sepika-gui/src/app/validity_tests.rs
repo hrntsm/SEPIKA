@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn ready() -> App {
     let mut app = App::default();
     app.load_model(crate::app::tests::with_explicit_pushover_gravity(
-        crate::app::tests::fiber_portal_frame(),
+        crate::sample::portal_frame(),
     ));
     app.session.core.analysis_cfg.threads = 1;
     app.session.core.analysis_cfg.push_steps = 3;

@@ -1548,6 +1548,22 @@ pub fn member_shear_rows(
     rows
 }
 
+pub fn first_short_shear_span_warning(
+    po: &sepika_solver::nonlinear::pushover::PushoverResult,
+) -> Option<String> {
+    let record = po.steel_limit_checks.iter().find(|record| {
+        record.check.kind
+            == sepika_solver::nonlinear::pushover::SteelLimitKind::ShortShearSpanWarning
+    })?;
+    Some(format!(
+        "初回 step {} 部材ID {} {}　{}",
+        record.step,
+        record.check.member.0,
+        record.check.detail,
+        record.check.kind.label()
+    ))
+}
+
 pub fn steel_member_limit_rows(
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
     step: Option<u32>,

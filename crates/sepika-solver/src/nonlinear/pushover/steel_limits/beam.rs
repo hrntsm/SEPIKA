@@ -200,8 +200,11 @@ impl BeamGeometry {
         let shear_yield_n = h.web_area_mm2() * section.fy_mpa / 3.0_f64.sqrt();
         if q_n > 0.0
             && (q_n >= shear_yield_n
-                || 1.5 * (demand_nmm / q_n) / h.clear_web_mm()
-                    < 2.0 * h.flange_area_mm2() / h.web_area_mm2() + 1.2)
+                || demand_nmm / q_n
+                    < sepika_element::frame::steel_shear::minimum_shear_span_mm(
+                        h.clear_web_mm(),
+                        h.flange_area_mm2() / h.web_area_mm2(),
+                    ))
         {
             return Err(
                 "式(C3.6.7)のシアスパン比またはウェブせん断降伏の条件を満たしません".into(),

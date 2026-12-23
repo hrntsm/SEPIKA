@@ -23,7 +23,7 @@ fn cantilever_demand(axis: usize, shear_n: f64, span_mm: f64, axial_n: f64) -> S
         moments_nmm: [[0.0; 2]; 2],
         shear_n: [[0.0; 2]; 2],
         flexible_length_mm: [span_mm; 2],
-        constant_shear: true,
+        interior_load: [false; 3],
     };
     demand.moments_nmm[0][axis] = -shear_n * span_mm;
     for q in &mut demand.shear_n {
@@ -119,7 +119,7 @@ fn box_shear_can_be_ignored_only_within_one_principal_bending_plane() {
                 moments_nmm: [[mz[0], my[0]], [mz[1], my[1]]],
                 shear_n: [shear; 2],
                 flexible_length_mm: [200.0; 2],
-                constant_shear: true,
+                interior_load: [false; 3],
             })
             .unwrap();
         for end in checked {
@@ -144,7 +144,7 @@ fn box_shear_can_be_ignored_only_within_one_principal_bending_plane() {
             moments_nmm: [[moments[0]; 2]; 2],
             shear_n: [[0.0; 2]; 2],
             flexible_length_mm: [200.0; 2],
-            constant_shear: true,
+            interior_load: [false; 3],
         })
         .unwrap();
     assert!(no_shear
@@ -319,8 +319,9 @@ fn weak_axis_column_span_uses_flange_width_and_the_two_flange_reference() {
 fn bending_reduction_requires_a_supported_combination_and_a_zero_moment_location() {
     let section = h_section(300.0, FrameSectionUse::Girder);
     let [q_web_n, q_flange_n] = section.h_shape_yield_n().unwrap();
-    let make_unsupported: [fn(&mut SteelShearDemand); 4] = [
-        |demand: &mut SteelShearDemand| demand.constant_shear = false,
+    let make_unsupported: [fn(&mut SteelShearDemand); 5] = [
+        |demand: &mut SteelShearDemand| demand.interior_load = [true, false, false],
+        |demand: &mut SteelShearDemand| demand.interior_load = [false, true, true],
         |demand: &mut SteelShearDemand| demand.axial_compression_n = [-100_000.0; 2],
         |demand: &mut SteelShearDemand| demand.moments_nmm[1][0] = -1_000_000.0,
         |demand: &mut SteelShearDemand| demand.moments_nmm[1][1] = 1_000_000.0,
@@ -335,4 +336,37 @@ fn bending_reduction_requires_a_supported_combination_and_a_zero_moment_location
     demand.shear_n[0][1] = q_flange_n / 2.0;
     let [i, _] = section.assess(demand).unwrap();
     assert!(matches!(i.bending, SteelShearBending::Unsupported(_)));
+}
+
+#[test]
+fn intermediate_load_allows_only_strong_axis_girder_bending_up_to_web_yield() {
+    let girder = h_section(300.0, FrameSectionUse::Girder);
+    let column = h_section(300.0, FrameSectionUse::Column);
+    let [q_web_n, _] = girder.h_shape_yield_n().unwrap();
+    assert!((q_web_n - 407_031.94).abs() < 0.01);
+    let loaded = |axis, shear_n| {
+        let mut demand = cantilever_demand(axis, shear_n, 600.0, 0.0);
+        demand.interior_load[axis + 1] = true;
+        demand.shear_n[1][axis] = -0.5 * shear_n;
+        demand
+    };
+    for q_n in [30_000.0, -q_web_n] {
+        let [i, j] = girder.assess(loaded(0, q_n)).unwrap();
+        assert_eq!(i.bending, SteelShearBending::ShortSpanWarning);
+        assert_eq!(j.bending, SteelShearBending::Negligible);
+    }
+    let mut biaxial = loaded(0, 30_000.0);
+    biaxial.moments_nmm[1][1] = 1_000_000.0;
+    let mut two_shears = loaded(0, 30_000.0);
+    two_shears.shear_n[0][1] = 1_000.0;
+    for (section, demand) in [
+        (&girder, loaded(0, q_web_n + 1.0)),
+        (&girder, loaded(1, 30_000.0)),
+        (&girder, biaxial),
+        (&girder, two_shears),
+        (&column, loaded(0, 30_000.0)),
+    ] {
+        let [i, _] = section.assess(demand).unwrap();
+        assert!(matches!(i.bending, SteelShearBending::Unsupported(_)));
+    }
 }

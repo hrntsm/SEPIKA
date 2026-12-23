@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn source_note_follows_nonfinal_confirmed_adoption_without_legacy_display_response() {
-        let mut model = crate::app::tests::fiber_portal_frame();
+        let mut model = crate::sample::portal_frame();
         model.panel_zone = sepika_core::model::PanelZoneMode::None;
         model.load_cases.push(LoadCase {
             origin: Default::default(),

@@ -15,7 +15,7 @@ pub(crate) mod shear;
 pub(crate) mod shear_capacity;
 pub(crate) mod steel_brace;
 pub(crate) mod steel_concentrated;
-pub(crate) mod steel_shear;
+pub mod steel_shear;
 pub mod steel_yield;
 pub mod truss;
 

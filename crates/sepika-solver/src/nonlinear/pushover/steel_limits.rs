@@ -33,6 +33,7 @@ pub enum SteelLimitKind {
     ShearWithBending,
     MemberUse,
     BeamBracedByLayout,
+    ShortShearSpanWarning,
 }
 
 impl SteelLimitKind {
@@ -46,6 +47,7 @@ impl SteelLimitKind {
             Self::ColumnStrength => "柱の部材耐力（一次応力、P–Δは別途照査）",
             Self::ColumnPlasticRotation => "柱の塑性回転（一次応力、P–Δは別途照査）",
             Self::ShearGuidelineRatio => "せん断による曲げ耐力低下の省略条件",
+            Self::ShortShearSpanWarning => "警告　式(3.6.1)により曲げ耐力低下を省略しました。短いシアスパンでは曲げ耐力を過大評価するおそれがあります。中間荷重を含む曲げ分布を確認してください。",
             Self::ShearWithBending => "せん断と曲げの相互作用",
             Self::MemberUse => "鋼部材の断面用途",
         }
@@ -78,7 +80,10 @@ impl SteelLimitCheck {
             BeamLateralBuckling | ColumnStrength => self.ratio.is_none_or(|r| r > 1.0 + 1e-9),
             ShearWithBending | MemberUse => true,
             BeamPlasticBracing => self.ends.iter().any(|restricted| *restricted),
-            ColumnPlasticRotation | ShearGuidelineRatio | BeamBracedByLayout => false,
+            ColumnPlasticRotation
+            | ShearGuidelineRatio
+            | BeamBracedByLayout
+            | ShortShearSpanWarning => false,
         }
     }
 }

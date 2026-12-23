@@ -288,6 +288,9 @@ impl App {
                 ),
             );
         }
+        if let Some(warning) = crate::summary::first_short_shear_span_warning(po) {
+            ui.colored_label(crate::theme::SECONDARY_AMBER, warning);
+        }
         if let Some(reason) = &po.steel_design_issue {
             ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
         }

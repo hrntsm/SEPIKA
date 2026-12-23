@@ -1283,6 +1283,17 @@ fn steel_checks(
                     });
                 }
             }
+            if status.short_span_warning {
+                checks.push(SteelLimitCheck {
+                    member: element.id,
+                    interval_mm: None,
+                    kind: SteelLimitKind::ShortShearSpanWarning,
+                    ratio: None,
+                    detail: format!("{end_name} 強軸曲げ"),
+                    stop_at_capacity: false,
+                    ends: [false; 2],
+                });
+            }
             if let Some(reason) = status.issue {
                 checks.push(SteelLimitCheck {
                     member: element.id,

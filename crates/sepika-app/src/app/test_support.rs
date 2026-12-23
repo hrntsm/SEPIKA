@@ -143,10 +143,3 @@ impl ResultsBundle {
         self.record_input(key, input);
     }
 }
-
-/// 梁のファイバー応答を前提とする設計結果の採用・失効試験用。
-pub fn fiber_portal_frame() -> sepika_core::model::Model {
-    let mut model = crate::sample::portal_frame();
-    model.elements[2].force_regime = sepika_core::model::ForceRegime::Fiber;
-    model
-}

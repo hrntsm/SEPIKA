@@ -10,7 +10,8 @@ use sepika_solver::nonlinear::pushover::RcBeamFaceState;
 pub const BEAM: ElemId = ElemId(2);
 
 pub fn frame() -> App {
-    let mut model = crate::app::test_support::fiber_portal_frame();
+    let mut model = crate::sample::portal_frame();
+    model.elements[BEAM.index()].force_regime = sepika_core::model::ForceRegime::Fiber;
     for node in [1, 3] {
         model.nodes[node].coord[0] = 4300.0;
     }
