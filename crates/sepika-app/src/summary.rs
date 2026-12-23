@@ -1750,6 +1750,19 @@ fn holding_evaluation_rows(
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
     use sepika_solver::nonlinear::pushover::PushoverTermination;
     let mut rows = vec![("増分解析終了理由".into(), format!("{:?}", po.termination))];
+    let selection = po.target_qu_selection(model);
+    let wall_limit = sepika_job::holding::points::rc_wall_shear_limit_reason(po).is_some();
+    if let Ok(Some((step, description))) = &selection {
+        if holding.is_err()
+            || wall_limit
+            || !po
+                .capacity_evaluation
+                .as_ref()
+                .is_some_and(|point| point.step == *step && point.selection_reason == *description)
+        {
+            rows.push(("保有耐力比較の候補（参考）".into(), description.clone()));
+        }
+    }
     match holding {
         Ok(earlier) => rows.extend(rc_wall_shear_failure_rows(model, po, earlier)),
         Err(reason) => {
@@ -1757,7 +1770,7 @@ fn holding_evaluation_rows(
             return rows;
         }
     }
-    if sepika_job::holding::points::rc_wall_shear_limit_reason(po).is_some() {
+    if wall_limit {
         return rows;
     }
     let above_ground_indices: Vec<_> = model
@@ -1778,12 +1791,12 @@ fn holding_evaluation_rows(
         ),
     ] {
         if purpose == EvaluationPurpose::HoldingCapacity {
-            match po.target_qu_step(model) {
+            match &selection {
                 Err(reason) => {
-                    rows.push((label.into(), reason));
+                    rows.push((label.into(), reason.clone()));
                     continue;
                 }
-                Ok(Some(step)) if point.as_ref().is_some_and(|p| p.step != step) => {
+                Ok(Some((step, _))) if point.as_ref().is_some_and(|p| p.step != *step) => {
                     rows.push((
                         label.into(),
                         format!(

@@ -515,6 +515,21 @@ fn target_qu_uses_last_permitted_lateral_step_for_each_sign() {
         assert!((full.steps[0].top_disp - sign.factor() * 5.0).abs() < 1e-12);
         let exact = solve(PushoverTarget::from_max_disp(full.steps[0].top_disp.abs()));
         assert_eq!(exact.target_qu_step(&model), Ok(Some(0)));
+        let (_, description) = exact.target_qu_selection(&model).unwrap().unwrap();
+        assert!(description.contains("直後の超過確定点なし"));
+        assert!(description.contains(&format!("ベースシア {:.3} kN", sign.factor() * 5.0)));
+        let mut recorded = full.clone();
+        recorded.termination = PushoverTermination::TargetReached;
+        let last = recorded.capacity_curve.last().unwrap().step;
+        let previous = last - 1;
+        recorded.target = Some(PushoverTarget::from_max_disp(
+            recorded.steps[previous as usize].top_disp.abs() + 1.0,
+        ));
+        let (step, description) = recorded.target_qu_selection(&model).unwrap().unwrap();
+        assert_eq!(step, previous);
+        assert!(description.contains(&format!("直前（step {previous} ")));
+        assert!(description.contains(&format!("直後の超過確定点（step {last} ")));
+        assert_eq!(description.matches("ベースシア").count(), 2);
         let drift = solve(PushoverTarget {
             max_disp: None,
             max_drift_angle: Some(1.0 / 50.0),

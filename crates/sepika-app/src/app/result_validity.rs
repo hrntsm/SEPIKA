@@ -2114,6 +2114,15 @@ mod purpose_tests {
         assert!(po.steps[step as usize].top_disp <= 0.5);
         assert!(po.ds_evaluation.is_none());
         assert!(point.selection_reason.contains("最大層間変形角"));
+        let held = crate::summary::wall_response_rows(&app.core.model, po, Err("確認待ち".into()));
+        let (_, candidate) = held
+            .iter()
+            .find(|(label, _)| label == "保有耐力比較の候補（参考）")
+            .unwrap();
+        assert!(candidate.contains(&format!("step {step} ")));
+        assert!(candidate.contains("ベースシア"));
+        assert!(candidate.contains("直後の超過確定点なし"));
+        assert!(!held.iter().any(|(label, _)| label == "保有耐力比較採用点"));
         let end_step = end.step;
         super::super::tests::select_holding_points(&mut app);
         app.core.design_rank_auto = false;
