@@ -714,7 +714,7 @@ pub fn validate_model_steel_inputs(model: &Model) -> Result<(), String> {
             let sec = sec
                 .ok_or_else(|| format!("部材 {}: 断面が未割当または参照先が不明です", elem.id.0))?;
             if mat
-                .and_then(|mat| sepika_core::material_grade::steel_design_scope_issue(sec, mat))
+                .and_then(|mat| crate::steel::scope::steel_design_scope_issue(sec, mat))
                 .is_some()
             {
                 continue;
@@ -1152,7 +1152,7 @@ fn run_member_design_checks_impl(
         let kind = MemberKind::try_of_element(elem, model);
         if let Some(reason) = sec.zip(mat).and_then(|(sec, mat)| {
             (structure == StructureKind::S)
-                .then(|| sepika_core::material_grade::steel_design_scope_issue(sec, mat))
+                .then(|| crate::steel::scope::steel_design_scope_issue(sec, mat))
                 .flatten()
         }) {
             unavailable_frame_ids.insert(elem.id);
@@ -1179,9 +1179,9 @@ fn run_member_design_checks_impl(
                     continue;
                 };
                 let material = model.element_material(&selected);
-                if let Some(reason) = material.and_then(|m| {
-                    sepika_core::material_grade::steel_design_scope_issue(end_section, m)
-                }) {
+                if let Some(reason) = material
+                    .and_then(|m| crate::steel::scope::steel_design_scope_issue(end_section, m))
+                {
                     unavailable_frame_ids.insert(elem.id);
                     member_checks.push((elem.id, pos, CheckOutcome::Skipped { reason }));
                 } else if let Some(outcome) =

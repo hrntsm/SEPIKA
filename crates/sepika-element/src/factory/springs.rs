@@ -808,34 +808,26 @@ fn hysteresis_spring(
     )
 }
 
-/// RC梁の実験資料の鉄筋比を外れるときの準備計算用の注意。骨格の成立は別途診断する。
-pub fn rc_beam_reference_notices(data: &ElementData, model: &Model) -> Vec<String> {
+pub struct BeamReferenceRatios {
+    pub position: &'static str,
+    pub ratios: sepika_section::rc_capacity::RcRebarRatios,
+    pub span_ratio: f64,
+}
+
+/// RC梁の骨格に使う引張鉄筋比とせん断スパン比を材端・引張側ごとに返す。
+pub fn rc_beam_reference_ratios(data: &ElementData, model: &Model) -> Vec<BeamReferenceRatios> {
     use sepika_core::model::RcBeamReference;
-    use sepika_section::rc_capacity::{
-        rc_rebar_ratios, RcAlphaSection, RcRebarRatios, RC_BEAM_TEST_PT,
-    };
-    let mut notices = vec![];
+    use sepika_section::rc_capacity::{rc_rebar_ratios, RcAlphaSection};
+    let mut sections = vec![];
     let Some(reference) = model.resolved_rc_beam_reference(data.id) else {
-        return notices;
-    };
-    let mut report = |position: &str, ratios: RcRebarRatios, r: f64| {
-        let mut outside = vec![];
-        if !RC_BEAM_TEST_PT.contains(&ratios.pt_yield_ratio) {
-            outside.push(format!("My用 {:.4}%", ratios.pt_yield_ratio * 100.0));
-        }
-        if r >= 2.0 && !RC_BEAM_TEST_PT.contains(&ratios.pt_alpha_ratio) {
-            outside.push(format!("αy用 {:.4}%", ratios.pt_alpha_ratio * 100.0));
-        }
-        if !outside.is_empty() {
-            notices.push(format!("部材 ID {} の{}の引張鉄筋比（{}）が解説の実験資料範囲0.4～2.8%を外れます。実値で計算するため、耐力の過大評価や変形の過小評価に注意してください。",data.id.0,position,outside.join("、")));
-        }
+        return sections;
     };
     let Ok(length_mm) = checked_length_mm(data, model) else {
-        return notices;
+        return sections;
     };
     let directional = matches!(reference, RcBeamReference::DirectionalHalfSpan { .. });
     if reference == RcBeamReference::AntisymmetricHalfMember {
-        return notices;
+        return sections;
     }
     for end in 0..if directional { 2 } else { 1 } {
         let member = if directional {
@@ -878,9 +870,13 @@ pub fn rc_beam_reference_notices(data: &ElementData, model: &Model) -> Vec<Strin
             if let Ok(ratios) =
                 rc_rebar_ratios(*b, *d, steel.effective_depth_mm, steel.area_mm2, section)
             {
-                report(label, ratios, length_mm / (2.0 * d));
+                sections.push(BeamReferenceRatios {
+                    position: label,
+                    ratios,
+                    span_ratio: length_mm / (2.0 * d),
+                });
             }
         }
     }
-    notices
+    sections
 }

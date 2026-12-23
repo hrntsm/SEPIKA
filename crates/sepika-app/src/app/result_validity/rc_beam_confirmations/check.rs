@@ -150,7 +150,7 @@ impl App {
         if let Some(limit) = run
             .steel_limit_checks
             .iter()
-            .find(|event| event.step <= selected_step && event.check.prevents_design_adoption())
+            .find(|event| event.step <= selected_step && event.prevents_adoption)
         {
             return Err(format!(
                 "鋼部材 ID {}：{}",

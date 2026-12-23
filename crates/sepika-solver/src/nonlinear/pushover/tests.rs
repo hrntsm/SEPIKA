@@ -29,7 +29,7 @@ fn steel_fiber_yield_is_recorded_at_the_loaded_end_only() {
     model.elements[0].force_regime = ForceRegime::Fiber;
     let dofs = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofs);
-    let r = pushover_analysis_recording(
+    let r = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model,
         &dofs,
         &reducer,
@@ -61,7 +61,7 @@ fn test_pushover_single_column_forms_hinge() {
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
 
-    let result = pushover_analysis(
+    let result = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -162,7 +162,7 @@ fn public_pushover_keeps_transverse_gravity_in_final_physical_member_response() 
     ));
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
-    let result = pushover_analysis(
+    let result = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &map,
         &reducer,
@@ -209,7 +209,7 @@ fn rc_column_records_signed_gravity_shear_and_variable_axial_force_for_the_same_
     let run = |model: &Model| {
         let map = DofMap::build(model);
         let reducer = Reducer::build(model, &map);
-        pushover_analysis(
+        pushover_analysis::<crate::mechanics::Mechanics>(
             model,
             &map,
             &reducer,
@@ -368,7 +368,7 @@ fn test_pushover_load_control_endpoint_is_mesh_independent() {
         let model = single_column_model(235.0, 80_000.0);
         let dofmap = DofMap::build(&model);
         let reducer = Reducer::build(&model, &dofmap);
-        let result = pushover_analysis(
+        let result = pushover_analysis::<crate::mechanics::Mechanics>(
             &model,
             &dofmap,
             &reducer,
@@ -442,7 +442,7 @@ fn test_pushover_stops_when_concrete_strength_unset() {
 
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let err = pushover_analysis(
+    let err = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -456,7 +456,7 @@ fn test_pushover_stops_when_concrete_strength_unset() {
 
     model.materials[0].fc = Some(24.0);
     assert!(
-        pushover_analysis(
+        pushover_analysis::<crate::mechanics::Mechanics>(
             &model,
             &dofmap,
             &reducer,
@@ -475,7 +475,7 @@ fn test_pushover_requires_seismic_weight() {
     let model = single_column_model(235.0, 0.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(
+    let result = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -498,7 +498,7 @@ fn target_qu_uses_last_permitted_lateral_step_for_each_sign() {
     let reducer = Reducer::build(&model, &dofmap);
     for sign in [PushoverSign::Positive, PushoverSign::Negative] {
         let solve = |target| {
-            pushover_analysis_recording_signed(
+            pushover_analysis_recording_signed::<crate::mechanics::Mechanics>(
                 &model,
                 &dofmap,
                 &reducer,
@@ -651,7 +651,7 @@ fn pushover_accepts_short_nodal_spring_without_using_its_reference_direction() {
     let run = |model: &Model| {
         let dofmap = DofMap::build(model);
         let reducer = Reducer::build(model, &dofmap);
-        pushover_analysis(
+        pushover_analysis::<crate::mechanics::Mechanics>(
             model,
             &dofmap,
             &reducer,
@@ -680,7 +680,7 @@ fn test_pushover_support_spring_affects_k_and_f_int() {
         let model = spring_column_model(kx, support_kx, weight);
         let dofmap = DofMap::build(&model);
         let reducer = Reducer::build(&model, &dofmap);
-        let result = pushover_analysis(
+        let result = pushover_analysis::<crate::mechanics::Mechanics>(
             &model,
             &dofmap,
             &reducer,
@@ -730,7 +730,7 @@ fn test_pushover_computes_member_ductility() {
     let model = single_column_model(235.0, 80_000.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis_recording(
+    let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -758,7 +758,7 @@ fn test_pushover_ductility_method_selection_changes_reference() {
         let model = single_column_model(235.0, 80_000.0);
         let dofmap = DofMap::build(&model);
         let reducer = Reducer::build(&model, &dofmap);
-        let result = pushover_analysis_recording(
+        let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
             &model,
             &dofmap,
             &reducer,
@@ -1454,7 +1454,7 @@ fn test_portal_frame_column_bases_yield_before_roof_ends() {
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
 
-    let result = pushover_analysis(
+    let result = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -1499,7 +1499,7 @@ fn test_portal_frame_collapse_load() {
     model.materials[0].shear = Some(78_846.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(
+    let result = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -1898,111 +1898,6 @@ fn test_section_rebar_materials_are_reflected_in_capacities() {
 }
 
 #[test]
-fn ordinary_steel_pushover_does_not_use_elastic_areas_as_shear_yield_strengths() {
-    let mut model = single_column_model(235.0, 80_000.0);
-    model.sections[0].as_y = 50.0;
-    model.sections[0].as_z = 50.0;
-    let dofmap = DofMap::build(&model);
-    let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(
-        &model,
-        &dofmap,
-        &reducer,
-        SeismicDir::X,
-        20,
-        0.0,
-        &model.combinations[0].terms,
-    )
-    .expect("pushover should run end-to-end");
-    assert!(result.qu > 50.0 * 235.0 / 3.0_f64.sqrt());
-    assert!(result.shear_yields.is_empty());
-    assert!(result.steel_design_issue.unwrap().contains("対応リスト"));
-}
-
-#[test]
-fn coupled_steel_cantilever_returns_confirmed_points_below_perfect_plastic_capacity() {
-    let outer_dia = 200.0;
-    let thick = 10.0;
-    let fy = 235.0;
-    let length_mm = 3000.0;
-    let mut model = single_column_model(fy, 1_000_000.0);
-    let mut section =
-        SectionShape::SteelPipe { outer_dia, thick }.to_section(SectionId(0), "200×10".into());
-    section.frame_use = Some(sepika_core::model::FrameSectionUse::Column);
-    section.material = Some(MaterialId(0));
-    model.sections[0] = section;
-    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
-    let map = DofMap::build(&model);
-    let reducer = Reducer::build(&model, &map);
-
-    let result = pushover_analysis(
-        &model,
-        &map,
-        &reducer,
-        SeismicDir::X,
-        20,
-        0.0,
-        &model.combinations[0].terms,
-    )
-    .expect("耐力に達する前の釣合い点が得られる");
-    let capacity_n =
-        fy * (outer_dia.powi(3) - (outer_dia - 2.0 * thick).powi(3)) / (6.0 * length_mm);
-    assert!(
-        result.termination.is_premature(),
-        "{:?}",
-        result.termination
-    );
-    assert!(
-        result.qu <= capacity_n * 1.001,
-        "{} > {capacity_n}",
-        result.qu
-    );
-    assert!(
-        result.qu >= capacity_n * 0.97,
-        "{} < {capacity_n}",
-        result.qu
-    );
-    let checks = result.steel_limit_checks.last().unwrap();
-    let confirmed = result.confirmed_history.as_ref().unwrap().last().unwrap();
-    assert_eq!(checks.step, confirmed.step);
-    assert_eq!(result.steps.len(), result.capacity_curve.len());
-}
-
-#[test]
-fn 円形鋼管梁だけの架構でも幅厚比の対象に依存せず材端せん断を照査する() {
-    let mut model = single_column_model(235.0, 80_000.0);
-    let mut section = SectionShape::SteelPipe {
-        outer_dia: 200.0,
-        thick: 10.0,
-    }
-    .to_section(SectionId(0), "200×10".into());
-    section.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
-    section.material = Some(MaterialId(0));
-    model.sections[0] = section;
-    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
-    let map = DofMap::build(&model);
-    let result = pushover_analysis(
-        &model,
-        &map,
-        &Reducer::build(&model, &map),
-        SeismicDir::X,
-        3,
-        0.0,
-        &model.combinations[0].terms,
-    )
-    .unwrap();
-    assert!(result
-        .steel_limit_checks
-        .iter()
-        .any(|r| r.check.kind == SteelLimitKind::ShearGuidelineRatio
-            && r.check.ratio.is_some_and(|q| q > 0.0)));
-    assert!(!result.steel_limit_checks.iter().any(|r| matches!(
-        r.check.kind,
-        SteelLimitKind::ColumnWidthThickness | SteelLimitKind::BeamWidthThickness
-    )));
-}
-
-#[test]
 fn coupled_steel_portal_continues_after_beam_yield_under_changing_axial_force() {
     use sepika_core::model::FrameSectionUse;
     let mut model = single_column_model(500.0, 1_000_000.0);
@@ -2055,7 +1950,7 @@ fn coupled_steel_portal_continues_after_beam_yield_under_changing_axial_force() 
     let reducer = Reducer::build(&model, &map);
 
     for divisions in [20, 50] {
-        let result = pushover_analysis(
+        let result = pushover_analysis::<crate::mechanics::Mechanics>(
             &model,
             &map,
             &reducer,
@@ -2116,7 +2011,7 @@ fn steel_h_web_shear_limit_and_out_of_scope_weak_shear_are_both_recorded() {
     model.materials[0].name = "SS400".into();
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
-    let result = pushover_analysis_recording(
+    let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model,
         &map,
         &reducer,
@@ -2178,7 +2073,7 @@ fn concrete_compression_limit_retains_confirmed_pushover_steps() {
 
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
-    let result = pushover_analysis(
+    let result = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &map,
         &reducer,
@@ -2223,7 +2118,7 @@ fn rc_column_shear_limit_keeps_later_pushover_response_as_reference() {
     model.stories[1].seismic_weight = Some(4_000_000.0);
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
-    let result = pushover_analysis_recording(
+    let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model,
         &map,
         &reducer,
@@ -2856,7 +2751,7 @@ fn rc_rebar_strength_in_pushover_capacity_and_yield_thresholds() {
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let run = |model: &Model| {
-        pushover_analysis(
+        pushover_analysis::<crate::mechanics::Mechanics>(
             model,
             &dofmap,
             &reducer,
@@ -2976,7 +2871,7 @@ fn pushover_uses_input_factor_or_one_for_custom_main_rebar() {
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let run = |model: &Model| {
-        pushover_analysis(
+        pushover_analysis::<crate::mechanics::Mechanics>(
             model,
             &dofmap,
             &reducer,
@@ -3146,7 +3041,7 @@ fn pushover_withholds_reference_backbone_for_concentrated_rc_beam_with_usd685() 
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let run = |model: &Model| {
-        pushover_analysis(
+        pushover_analysis::<crate::mechanics::Mechanics>(
             model,
             &dofmap,
             &reducer,
@@ -3175,7 +3070,7 @@ fn pushover_uses_sd345_main_rebar_strength_only_within_jis_limits() {
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let run = |model: &Model| {
-        pushover_analysis(
+        pushover_analysis::<crate::mechanics::Mechanics>(
             model,
             &dofmap,
             &reducer,
@@ -3267,7 +3162,7 @@ fn pushover_and_hinge_view_reject_inconsistent_sd490_main_rebar_input() {
     ] {
         model.materials[1].fy = fy;
         model.materials[1].strength_factor = factor;
-        let diagnostic = pushover_analysis(
+        let diagnostic = pushover_analysis::<crate::mechanics::Mechanics>(
             &model,
             &dofmap,
             &reducer,
@@ -3340,7 +3235,7 @@ fn ai_increments_preserve_two_story_force_ratios_and_constant_gravity() {
     ];
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(
+    let result = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -3404,7 +3299,7 @@ fn pushover_retries_near_the_horizontal_force_limit_and_records_only_equilibrium
     });
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis_recording(
+    let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -3435,7 +3330,7 @@ fn pushover_retries_near_the_horizontal_force_limit_and_records_only_equilibrium
 fn default_plastic_zone_stops_near_full_plastic_moment_before_the_target() {
     let model = single_column_model(235.0, 80_000.0);
     let dofmap = DofMap::build(&model);
-    let result = pushover_analysis_recording(
+    let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &Reducer::build(&model, &dofmap),
@@ -3467,7 +3362,7 @@ fn pushover_extends_beyond_design_level_to_first_displacement_target() {
     model.elements[0].plastic_zone = Some(500.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis_recording(
+    let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -3523,7 +3418,7 @@ fn test_pushover_long_term_preload_sets_initial_axial_state() {
     model.load_cases[0].nodal = vec![NodalLoad::manual(NodeId(1), [0.0, 0.0, -p, 0.0, 0.0, 0.0])];
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis_recording(
+    let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -3569,7 +3464,7 @@ fn test_pushover_long_term_preload_sets_initial_axial_state() {
     let model2 = single_column_model(235.0, 80_000.0);
     let dofmap2 = DofMap::build(&model2);
     let reducer2 = Reducer::build(&model2, &dofmap2);
-    let result2 = pushover_analysis_recording(
+    let result2 = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model2,
         &dofmap2,
         &reducer2,
@@ -3591,7 +3486,7 @@ fn pushover_without_target_stops_at_lambda_1() {
     let model = single_column_model(235.0, 80_000.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis_recording(
+    let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -3713,7 +3608,7 @@ fn run_rigid_zone_pushover(rigid: f64) -> PushoverResult {
     let model = portal_frame_rigid_zone_model(235.0, 600_000.0, rigid);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    pushover_analysis(
+    pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -3788,7 +3683,7 @@ fn stiffness_stop_uses_confirmed_story_increments_without_certifying_collapse() 
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let solve = |threshold| {
-        pushover_analysis_recording(
+        pushover_analysis_recording::<crate::mechanics::Mechanics>(
             &model,
             &dofmap,
             &reducer,
@@ -3840,7 +3735,7 @@ fn test_pushover_drift_angle_target_forms_hinge_with_stiffness_reduction() {
         Some(1.0 / 150.0),
         "既定は層間変形角 1/150"
     );
-    let result = pushover_analysis_recording(
+    let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -3902,7 +3797,7 @@ fn test_pushover_both_targets_stop_at_earlier_one() {
     let model = single_column_model(30.0, 10_000.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis_recording(
+    let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -4164,7 +4059,7 @@ fn rc_beam_faces_preserve_gravity_before_horizontal_steps_and_roundtrip() {
     ));
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
-    let result = pushover_analysis_recording(
+    let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model,
         &map,
         &reducer,
@@ -4205,7 +4100,7 @@ fn wall_pushover_reports_lambda_cap_without_claiming_drift_target() {
     let model = prepared_wall_story_model_with(4000.0, 100_000.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis_recording(
+    let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -4232,7 +4127,7 @@ fn test_pushover_fiber_hinge_softens_at_drift_target() {
     let model = single_column_model(30.0, 10_000.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis_recording(
+    let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -4283,7 +4178,7 @@ fn test_pushover_wall_flexural_yield_softens() {
     let model = prepared_wall_story_model_with(1000.0, 300_000.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis_recording(
+    let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -4334,7 +4229,7 @@ fn test_pushover_singular_tangent_reports_dof_diagnosis() {
     model.nodes[1].restraint = Dof6Mask::FREE;
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let err = pushover_analysis_recording_signed(
+    let err = pushover_analysis_recording_signed::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -4364,7 +4259,7 @@ fn perfectly_plastic_column_stops_with_equilibrated_steps_below_plastic_capacity
     let model = single_column_model(0.5, 100.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis_recording(
+    let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -4424,7 +4319,7 @@ fn pushover_standard_load_rejects_invalid_weight_and_unverified_penthouse() {
         let model = spring_column_model(1000.0, None, weight);
         let dofmap = DofMap::build(&model);
         let reducer = Reducer::build(&model, &dofmap);
-        let error = pushover_analysis(
+        let error = pushover_analysis::<crate::mechanics::Mechanics>(
             &model,
             &dofmap,
             &reducer,
@@ -4440,7 +4335,7 @@ fn pushover_standard_load_rejects_invalid_weight_and_unverified_penthouse() {
     model.stories[1].level_kind = sepika_core::model::StoryLevelKind::Penthouse { k: 1.0 };
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let error = pushover_analysis(
+    let error = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -4473,7 +4368,7 @@ fn pushover_standard_basement_load_preserves_hand_resultant() {
     model.elements.push(element);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(
+    let result = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -4515,7 +4410,7 @@ fn pushover_standard_basement_load_preserves_hand_resultant() {
     }
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(
+    let result = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -4565,7 +4460,7 @@ fn pushover_rejects_inconsistent_common_ground_from_basement_depths() {
     }
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(
+    let result = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -4577,7 +4472,7 @@ fn pushover_rejects_inconsistent_common_ground_from_basement_depths() {
     .unwrap();
     assert!((result.capacity_curve.last().unwrap().base_shear - 57_750.0).abs() < 1e-6);
     model.stories[1].level_kind = sepika_core::model::StoryLevelKind::Basement { depth_mm: 9000.0 };
-    assert!(pushover_analysis(
+    assert!(pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -4592,7 +4487,7 @@ fn pushover_rejects_inconsistent_common_ground_from_basement_depths() {
     model.stories[3].elevation = Some(15_000.0);
     model.stories[4].elevation = Some(30_000.0);
     model.stories[3].structure = sepika_core::model::StoryStructure::S;
-    let result = pushover_analysis(
+    let result = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -4647,7 +4542,7 @@ fn checked_fiber_trial_failures_reach_public_pushover_with_element_and_phase() {
     model.elements[0].kind = kind;
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let error = pushover_analysis(
+    let error = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -4677,7 +4572,7 @@ fn public_pushover_rejects_finite_f64_responses_that_overflow_member_history() {
     model.elements[0].kind = kind;
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let error = pushover_analysis(
+    let error = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -4724,7 +4619,7 @@ fn public_pushover_preserves_finite_member_history_and_step_alignment() {
     model.elements[0].kind = kind;
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(
+    let result = pushover_analysis::<crate::mechanics::Mechanics>(
         &model,
         &dofmap,
         &reducer,
@@ -4792,7 +4687,7 @@ fn invalid_shear_modulus_is_a_public_pushover_input_error_before_factory_constru
                 Ok(_) => panic!("不正Gが受理された"),
                 Err(error) => error,
             };
-        let error = pushover_analysis(
+        let error = pushover_analysis::<crate::mechanics::Mechanics>(
             &model,
             &dofmap,
             &reducer,
@@ -4842,7 +4737,7 @@ fn inclined_steel_brace_limits_transmitted_axial_force_in_a_frame() {
         let map = DofMap::build(&model);
         let reducer = Reducer::build(&model, &map);
         let run = || {
-            pushover_analysis_recording(
+            pushover_analysis_recording::<crate::mechanics::Mechanics>(
                 &model,
                 &map,
                 &reducer,
@@ -4869,7 +4764,16 @@ fn inclined_steel_brace_limits_transmitted_axial_force_in_a_frame() {
             "{brace:?}"
         );
         model.sections[1].iy = 0.;
-        let err = pushover_analysis(&model, &map, &reducer, SeismicDir::X, 2, 0., &[]).unwrap_err();
+        let err = pushover_analysis::<crate::mechanics::Mechanics>(
+            &model,
+            &map,
+            &reducer,
+            SeismicDir::X,
+            2,
+            0.,
+            &[],
+        )
+        .unwrap_err();
         assert!(err.contains("Iy"), "{err}");
     }
 }
@@ -4892,7 +4796,7 @@ fn xyz_brace_public_pushover_rejects_invalid_geometry_without_panicking() {
             }
             _ => model.elements[0].local_axis.ref_vector = [f64::INFINITY, 0.0, 0.0],
         }
-        let result = pushover_analysis_recording(
+        let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
             &model,
             &map,
             &reducer,

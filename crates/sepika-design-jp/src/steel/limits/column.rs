@@ -1,7 +1,7 @@
 use super::*;
+use crate::steel::buckling_length::{column_buckling_lengths_mm, ideal_buckling_conditions};
 #[cfg(test)]
 use sepika_core::ids::NodeId;
-use sepika_core::model::{column_buckling_lengths_mm, ideal_buckling_conditions};
 
 pub(super) struct ColumnGeometry {
     length_mm: f64,
@@ -470,14 +470,14 @@ fn section_utilization(surfaces: [SteelYieldSurface; 2], actions: Actions, divis
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::constraint::Reducer;
-    use crate::nonlinear::pushover::{
-        pushover_analysis_recording, DuctilityMethod, PushoverTarget,
-    };
-    use crate::statics::analysis::SeismicDir;
     use sepika_core::dof::DofMap;
     use sepika_core::ids::{MaterialId, SectionId};
     use sepika_core::model::{ForceRegime, NodalLoad, SteelDesignAttr};
+    use sepika_solver::common::constraint::Reducer;
+    use sepika_solver::nonlinear::pushover::{
+        pushover_analysis_recording, DuctilityMethod, PushoverTarget,
+    };
+    use sepika_solver::statics::analysis::SeismicDir;
 
     fn section(shape: SectionShape, fy_mpa: f64) -> Section {
         let props = shape.to_section(SectionId(0), "検証断面".into());
@@ -682,7 +682,7 @@ mod tests {
 
     #[test]
     fn compressive_column_with_either_buckling_slenderness_above_two_is_unavailable_for_design() {
-        let mut model = super::super::super::tests::single_column_model(235.0, 80_000.0);
+        let mut model = super::super::model_fixture::single_column_model(235.0, 80_000.0);
         let mut pipe = SectionShape::SteelPipe {
             outer_dia: 200.0,
             thick: 10.0,
@@ -716,7 +716,7 @@ mod tests {
             }];
             let map = DofMap::build(&model);
             let reducer = Reducer::build(&model, &map);
-            let result = pushover_analysis_recording(
+            let result = pushover_analysis_recording::<SteelLimits>(
                 &model,
                 &map,
                 &reducer,

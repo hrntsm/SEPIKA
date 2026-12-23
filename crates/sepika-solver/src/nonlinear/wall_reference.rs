@@ -333,7 +333,7 @@ mod tests {
             sepika_core::model::RcWallShearMethod::ArakawaMean,
         ] {
             model.stress_cfg.rc_wall_shear_method = method;
-            let result = pushover_analysis_recording(
+            let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
                 &model,
                 &map,
                 &reducer,
@@ -373,7 +373,7 @@ mod tests {
         if let Some(SectionShape::RcWall { bars, .. }) = &mut model.sections[2].shape {
             bars.vertical.pitch_mm = 0.;
         }
-        let error = pushover_analysis_recording(
+        let error = pushover_analysis_recording::<crate::mechanics::Mechanics>(
             &model,
             &map,
             &reducer,

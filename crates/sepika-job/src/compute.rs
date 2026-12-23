@@ -226,7 +226,7 @@ pub fn compute_pushover_signed(
     } else {
         Vec::new()
     };
-    let mut result = pushover_with_brittle_check(
+    let mut result = pushover_with_brittle_check::<sepika_design_jp::steel::limits::SteelLimits>(
         &work,
         &dofmap,
         &reducer,

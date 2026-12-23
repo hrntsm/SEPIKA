@@ -714,3 +714,47 @@ fn 一次の両面で降伏軸力の小さい方を採り長期せん断と相�
         assert_eq!(c.yield_axial_n.unwrap(), faces.map(|f| f.gravity_axial_n));
     }
 }
+
+#[test]
+fn 柱の確定種別と保有耐力の保留は付着と圧縮破壊と同時作用を区別する() {
+    use sepika_design_jp::{
+        secondary::rc_column_ds::{ColumnAdoption, ColumnRanks},
+        ultimate::RcBondAdoption,
+    };
+    let sections = [RcColumnDsShearSection {
+        axial_n: 0.,
+        gravity_shear_n: -40_000.,
+        total_shear_n: 60_000.,
+    }];
+    let check = input(&sections);
+    let result = evaluate_rc_column_direction(&rect(), check).unwrap();
+    let mut conditions = ColumnAdoption {
+        adopted: true,
+        compression_fd: false,
+        simultaneous_actions: false,
+        bond: &RcBondAdoption::Confirmed,
+    };
+    assert_eq!(
+        result.confirmed_rank(&check, &conditions),
+        Some(MemberRank::FA)
+    );
+    assert!(!result.holds_qu(&check, &conditions));
+    conditions.simultaneous_actions = true;
+    assert_eq!(result.confirmed_rank(&check, &conditions), None);
+    assert!(result.holds_qu(&check, &conditions));
+    conditions.simultaneous_actions = false;
+    let bond = RcBondAdoption::Pending("未確認".into());
+    conditions.bond = &bond;
+    assert_eq!(result.confirmed_rank(&check, &conditions), None);
+    conditions.compression_fd = true;
+    let rank = result.confirmed_rank(&check, &conditions);
+    assert_eq!(rank, Some(MemberRank::FD));
+    assert!(result.holds_qu(&check, &conditions));
+    let mut ranks = ColumnRanks::default();
+    ranks.missing();
+    ranks.record(&result, rank, false);
+    assert_eq!(
+        ranks.finish(vec!["別方向".into()]),
+        (Some(MemberRank::FD), vec![])
+    );
+}

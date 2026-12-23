@@ -8,6 +8,7 @@ use sepika_core::section_shape::SectionShape;
 mod beam;
 pub(crate) mod beam_bending_slab;
 pub(crate) mod beam_flexure;
+pub mod beam_reference;
 mod beam_slab_qd1;
 pub(crate) mod bond;
 mod clear_span;

@@ -424,6 +424,25 @@ impl App {
         self.core.scoped.staleness.results_stale = false;
         self.core.scoped.staleness.design_stale = false;
         self.reject_result_contracts();
+        if let Some(bundle) = self.core.scoped.results.as_mut() {
+            use sepika_design_jp::steel::limits::SteelLimitCriteria;
+            for run in bundle
+                .pushover_x
+                .iter_mut()
+                .chain(bundle.pushover_y.iter_mut())
+                .chain(
+                    bundle
+                        .rc_beam_opposite_runs
+                        .iter_mut()
+                        .filter_map(Option::as_deref_mut),
+                )
+                .chain(bundle.holding_evaluations.iter_mut().map(|v| &mut v.run))
+            {
+                for record in &mut run.steel_limit_checks {
+                    record.prevents_adoption = record.check.prevents_design_adoption();
+                }
+            }
+        }
         self.reject_unsupported_panel_results(true);
         if let Some(key) = self.core.scoped.last_static {
             if let Err(reason) = self.require_selected_static_input() {

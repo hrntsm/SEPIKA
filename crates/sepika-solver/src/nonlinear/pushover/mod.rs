@@ -44,7 +44,7 @@ pub use rc_wall_shear::{
     RcWallShearUpper, RcWallSideColumnFaces,
 };
 pub use response::{story_drifts_by, story_reference_node};
-pub use steel_limits::{SteelLimitCheck, SteelLimitKind};
+pub use steel_limits::{SteelEvaluation, SteelLimitCheck, SteelLimitKind};
 pub use types::{
     CapacityPoint, DistinctFaceForces, DuctilityMethod, HingeEvent, HingeLevel, MechanismType,
     MemberHistory, MemberShearDiagnostic, MemberShearYield, MemberStepState,

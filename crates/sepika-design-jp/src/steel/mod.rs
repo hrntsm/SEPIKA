@@ -22,10 +22,13 @@ pub(crate) mod circular_tube;
 mod column;
 pub(crate) use column::check_symmetric_h_plate_slenderness;
 pub(crate) use column::column_allowables;
+pub mod buckling_length;
 #[cfg(test)]
 mod compression_method_tests;
 pub mod lateral_bracing;
+pub mod limits;
 pub mod panel_zone;
+pub mod scope;
 mod section;
 #[cfg(test)]
 mod shear_contract_tests;
@@ -421,8 +424,7 @@ pub fn frame_buckling_lengths(
         .map(|a| (a.lk_y_direct, a.lk_z_direct))
         .unwrap_or_default();
     if kind == MemberKind::Column {
-        let [y, z] =
-            sepika_core::model::column_buckling_lengths_mm(model, elem, [strong_mm, weak_mm]);
+        let [y, z] = buckling_length::column_buckling_lengths_mm(model, elem, [strong_mm, weak_mm]);
         return (y.unwrap_or(0.), z.unwrap_or(0.));
     }
     buckling_lengths_with_defaults(kind, frame_node_span_mm(model, elem), strong_mm, weak_mm)

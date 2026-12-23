@@ -32,6 +32,20 @@ pub fn steel_frame(frame: FrameType) -> bool {
     matches!(frame, FrameType::SteelFrame | FrameType::SteelBrace)
 }
 
+pub(super) fn reviewed(model: &Model, steel_checks: Option<&SteelDsChecks>) -> bool {
+    steel_checks.is_some_and(|checks| {
+        let scopes = story_scopes(model);
+        !scopes.is_empty()
+            && scopes.iter().all(|(layer, scope)| {
+                checks.get(layer).is_some_and(|check| {
+                    !check.pending(scope.braced)
+                        && (check.mechanism_clear != Some(true)
+                            || scope.members.keys().all(|id| check.hinges.contains_key(id)))
+                })
+            })
+    })
+}
+
 /// 異種別接合で判定対象になった部材による柱種別。
 fn mixed_joint_rank(ranks: &[MemberRank]) -> Option<MemberRank> {
     worst_rank(ranks).map(|rank| match rank {

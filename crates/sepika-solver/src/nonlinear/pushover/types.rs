@@ -306,9 +306,16 @@ impl MemberShearDiagnostic {
     }
 }
 
+fn unverified_steel_limit() -> bool {
+    true
+}
+
 /// 確定ステップと同じ断面力による鋼部材の耐力・塑性回転の照査。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SteelLimitRecord {
+    /// 照査側がこのステップ以降の設計採用を制限するときに真。
+    #[serde(default = "unverified_steel_limit")]
+    pub prevents_adoption: bool,
     pub step: u32,
     pub check: super::steel_limits::SteelLimitCheck,
 }

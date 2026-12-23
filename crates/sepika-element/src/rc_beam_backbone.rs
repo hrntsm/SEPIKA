@@ -74,9 +74,7 @@ pub fn rc_beam_alpha_evaluation(
     }
     Ok(RcAlphaEvaluation {
         alpha_y,
-        research_input_range: if a_over_d >= 2.0
-            && !sepika_section::rc_capacity::RC_BEAM_TEST_PT.contains(&ratios.pt_alpha_ratio)
-        {
+        research_input_range: if ratios.alpha_outside_test_range(a_over_d) {
             Err(CoreError::InvalidInput(format!(
                 "基本式の実験資料範囲外の引張鉄筋比 {:.4}%",
                 ratios.pt_alpha_ratio * 100.0

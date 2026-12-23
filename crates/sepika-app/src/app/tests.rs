@@ -2268,7 +2268,36 @@ fn steel_end_section_ranks_count_each_member_once() {
         .iter()
         .any(|record| record.check.member == ElemId(2)
             && record.check.detail.contains("変断面")
-            && record.check.prevents_design_adoption()));
+            && record.prevents_adoption));
+    let records = &mut app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .pushover_x
+        .as_mut()
+        .unwrap()
+        .steel_limit_checks;
+    for record in records.iter_mut() {
+        record.prevents_adoption = false;
+    }
+    app.validate_restored_results();
+    let restored = app
+        .core
+        .scoped
+        .results
+        .as_ref()
+        .unwrap()
+        .pushover_x
+        .as_ref()
+        .unwrap();
+    assert!(restored
+        .steel_limit_checks
+        .iter()
+        .any(|record| record.check.member == ElemId(2)
+            && record.check.detail.contains("変断面")
+            && record.prevents_adoption));
     // 梁は変断面のままでは均等配置式で設計に採用できない。柱端は変断面のまま残す。
     let mut uniform = model;
     uniform.elements[2].section = Some(SectionId(3));

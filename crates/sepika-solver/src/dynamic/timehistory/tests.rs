@@ -1332,7 +1332,7 @@ fn rc_reference_actual_entries_use_material_strength_for_pushover_and_nominal_fo
     let reducer = Reducer::build(&model, &dofmap);
     for factor in [0.1, 0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         model.materials[1].strength_factor = Some(factor);
-        let reason = crate::nonlinear::pushover::pushover_analysis(
+        let reason = crate::nonlinear::pushover::pushover_analysis::<crate::mechanics::Mechanics>(
             &model,
             &dofmap,
             &reducer,

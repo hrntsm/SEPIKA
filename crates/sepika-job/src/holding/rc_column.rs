@@ -11,14 +11,13 @@ use sepika_core::rc_rebar_geom::RectEdge;
 use sepika_core::section_shape::{CircleColumnHoopKind, SectionShape};
 use sepika_design_jp::secondary::holding_capacity::MemberRank;
 use sepika_design_jp::secondary::holding_members::{holding_rank_members, rc_rank_clear_span};
-use sepika_design_jp::secondary::member_rank::worst_rank;
 use sepika_design_jp::secondary::rc_column_cutoff::{
     rc_column_cutoff_layout, RcColumnCutoffLayout,
 };
 use sepika_design_jp::secondary::rc_column_ds::{
-    check_column_compression, evaluate_rc_column_direction, ColumnShearBasis,
-    ColumnShearConditions, PrimaryColumnFace, RcColumnDsInput, RcColumnDsShearActions,
-    RcColumnDsShearInterval, RcColumnDsShearSection,
+    bond_rank, check_column_compression, evaluate_rc_column_direction, ColumnAdoption, ColumnRanks,
+    ColumnShearBasis, ColumnShearConditions, PrimaryColumnFace, RcColumnDsInput,
+    RcColumnDsShearActions, RcColumnDsShearInterval, RcColumnDsShearSection,
 };
 use sepika_design_jp::secondary::rc_column_ds_bond::{
     check_rc_column_ds_bond, RcColumnDsBondResult, RcColumnDsBondSection, RcColumnDsBondStatus,
@@ -182,9 +181,7 @@ pub fn evaluate_columns(
             }
             Ok(None) => {}
         }
-        let mut candidates = Vec::new();
-        let mut rank_available = true;
-        let mut independently_fd = false;
+        let mut ranks = ColumnRanks::default();
         let mut unavailable = Vec::new();
         let bond = bond_for(member.id);
         let mut detailed_bonds = [None; 2];
@@ -197,7 +194,7 @@ pub fn evaluate_columns(
                 .element_section(elem)
                 .and_then(|s| Some((s, s.shape.as_ref()?)))
             else {
-                rank_available = false;
+                ranks.missing();
                 let reason = format!(
                     "{purpose} step {} 柱 ID {}{label}の断面形状が未設定です",
                     point.step, elem.id.0
@@ -213,13 +210,15 @@ pub fn evaluate_columns(
             if adopted.is_none() {
                 prefix.push_str(" 候補（採用未確定）");
             }
+            if let Some(rank) = bond_rank(&bond) {
+                checks.candidates.insert(elem.id, rank);
+            }
             match &bond {
                 RcBondAdoption::Confirmed => {}
                 RcBondAdoption::Failed(reason) => {
                     checks.details.push(format!(
                         "{prefix} 付着不適合・設計上FD、Qu採用保留（{reason}）"
                     ));
-                    checks.candidates.insert(elem.id, MemberRank::FD);
                 }
                 RcBondAdoption::Pending(reason) => {
                     checks.details.push(format!(
@@ -251,7 +250,7 @@ pub fn evaluate_columns(
                 Err(reason) => {
                     let line = format!("{prefix} {reason}");
                     checks.details.push(line.clone());
-                    rank_available = false;
+                    ranks.missing();
                     unavailable.push(line);
                     continue;
                 }
@@ -581,7 +580,7 @@ pub fn evaluate_columns(
                 let result = match evaluate_rc_column_direction(shape, check) {
                     Ok(result) => result,
                     Err(reason) => {
-                        rank_available = false;
+                        ranks.missing();
                         let line = format!("{prefix} {reason}{hoop_text}");
                         checks.details.push(line.clone());
                         unavailable.push(line);
@@ -693,22 +692,13 @@ pub fn evaluate_columns(
                         }
                     }
                 }
-                let confirmed = if compression_fd {
-                    Some(MemberRank::FD)
-                } else {
-                    result.confirmed.filter(|&rank| {
-                        (adopted.is_some() || matches!(bond, RcBondAdoption::Failed(_)))
-                            && (rank == MemberRank::FD
-                                && (!simultaneous_actions
-                                    || result.shear_reference.is_some()
-                                    || conditions.tension_in_history
-                                    || result.candidate == Some(MemberRank::FD)
-                                    || check.brittle_confirmed)
-                                || bond == RcBondAdoption::Confirmed
-                                    && !simultaneous_actions
-                                    && !result.shear.is_ok_and(|shear| !shear.raw.passes()))
-                    })
+                let adoption = ColumnAdoption {
+                    adopted: adopted.is_some(),
+                    compression_fd,
+                    simultaneous_actions,
+                    bond: &bond,
                 };
+                let confirmed = result.confirmed_rank(&check, &adoption);
                 if simultaneous_actions {
                     shear.push_str("。二方向の曲げ・せん断やねじりを含む載荷経路は別途照査");
                 }
@@ -744,21 +734,7 @@ pub fn evaluate_columns(
                         confirmed.map_or("確定保留".into(), |v| format!("{v:?}"))
                     };
                     let table = rank_label(result.candidate);
-                    let failure = if !brittle_confirmed && check.brittle_confirmed {
-                        "、付着不適合による設計用FD"
-                    } else if check.brittle_confirmed {
-                        "、破壊形式の照査による設計用FD"
-                    } else if confirmed == Some(MemberRank::FD)
-                        && result.shear.is_ok_and(|s| !s.raw.passes())
-                    {
-                        "、実せん断力の耐力超過による設計上FD"
-                    } else if confirmed == Some(MemberRank::FD)
-                        && result.shear.is_ok_and(|s| !s.passes())
-                    {
-                        "、せん断余裕不足による設計上FD"
-                    } else {
-                        ""
-                    };
+                    let failure = result.failure_note(&check, brittle_confirmed, confirmed);
                     let notes = confirmation_notes
                         .into_iter()
                         .chain([
@@ -844,15 +820,7 @@ pub fn evaluate_columns(
                     checks.details.push(format!(
                         "{prefix} {rank}、σ0/Fc={sigma}、τu/Fc={tau}、τu={stress}、pt={pt}。破壊形式反映前の表候補 {table}{failure}。形状条件 {shape_text}。{formula}。{shear}{hoop_text}{suffix}",
                     ));
-                    if let Some(rank) = confirmed
-                        .or(result.confirmed.filter(|_| uniform))
-                        .or(result.candidate)
-                    {
-                        candidates.push(rank);
-                    } else {
-                        rank_available = false;
-                    }
-                    independently_fd |= confirmed == Some(MemberRank::FD);
+                    ranks.record(&result, confirmed, uniform);
                     if confirmed.is_none() {
                         unavailable.push(format!("{prefix} 部材種別の確定保留、{shear}{suffix}"));
                     }
@@ -861,28 +829,16 @@ pub fn evaluate_columns(
                         shear.push_str(&format!("。{note}"));
                     }
                     checks.details.push(format!("{prefix} {shear}{hoop_text}"));
-                    if adopted.is_none()
-                        || compression_fd
-                        || check.brittle_confirmed
-                        || simultaneous_actions
-                        || brittle_confirmed
-                        || !result.shear_demand_absent
-                            && !result
-                                .shear
-                                .is_ok_and(|check| check.passes() && check.raw.passes())
-                    {
+                    if result.holds_qu(&check, &adoption) {
                         unavailable.push(format!("{prefix} {shear}"));
                     }
                 }
             }
         }
-        if independently_fd {
-            checks.candidates.insert(member.id, MemberRank::FD);
-        } else {
-            checks.unavailable.extend(unavailable);
-            if let Some(candidate) = rank_available.then(|| worst_rank(&candidates)).flatten() {
-                checks.candidates.insert(member.id, candidate);
-            }
+        let (candidate, reasons) = ranks.finish(unavailable);
+        checks.unavailable.extend(reasons);
+        if let Some(rank) = candidate {
+            checks.candidates.insert(member.id, rank);
         }
     }
     Ok(checks)

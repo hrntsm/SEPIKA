@@ -607,12 +607,13 @@ fn prepare_work_model(
         notices.push(warning);
     }
     let expanded = sepika_core::wall_expand::with_wall_elements(model);
-    notices.extend(
-        expanded
-            .elements
-            .iter()
-            .flat_map(|elem| sepika_element::factory::rc_beam_reference_notices(elem, &expanded)),
-    );
+    notices.extend(expanded.elements.iter().flat_map(|elem| {
+        sepika_element::factory::rc_beam_reference_ratios(elem, &expanded)
+            .into_iter()
+            .filter_map(move |section| {
+                sepika_design_jp::rc::beam_reference::notice(elem.id, section)
+            })
+    }));
     notices.extend(
         expanded
             .elements
@@ -895,7 +896,9 @@ mod tests {
         let eigen_error = sepika_solver::dynamic::eigen::solve_eigen(&stale, &dofs, &reducer, 0)
             .unwrap_err()
             .to_string();
-        let push_error = sepika_solver::nonlinear::pushover::pushover_analysis_recording(
+        let push_error = sepika_solver::nonlinear::pushover::pushover_analysis_recording::<
+            sepika_design_jp::steel::limits::SteelLimits,
+        >(
             &stale,
             &dofs,
             &reducer,

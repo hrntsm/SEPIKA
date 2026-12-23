@@ -86,6 +86,16 @@ impl StoryMembers {
     }
 }
 
+/// 指定脆性部材の初到達時は、別途確認済みの崩壊点を使う。
+pub fn first_collapse_ds(frame: FrameType, run: &PushoverResult, other_step: Option<u32>) -> bool {
+    let step = if run.has_brittle_break() {
+        other_step
+    } else {
+        run.rc_wall_shear_break().map(|wall| wall.step)
+    };
+    include_noncollapsed(frame, step)
+}
+
 /// 最初の崩壊時点で非崩壊階の設計用Dsを評価する条件。
 pub fn include_noncollapsed(frame: FrameType, failure_step: Option<u32>) -> bool {
     failure_step.is_some() && matches!(frame, FrameType::RcFrame | FrameType::RcWall)

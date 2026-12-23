@@ -1556,6 +1556,7 @@ pub fn member_shear_rows(
 pub fn width_thickness_warnings(
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
 ) -> Vec<String> {
+    use sepika_design_jp::steel::limits::SteelLimitCriteria;
     let mut peaks = std::collections::BTreeMap::new();
     for record in &po.steel_limit_checks {
         let check = &record.check;
@@ -1597,6 +1598,7 @@ pub fn steel_member_limit_rows(
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
     step: Option<u32>,
 ) -> Vec<(String, String)> {
+    use sepika_design_jp::steel::limits::SteelLimitCriteria;
     po.steel_limit_checks
         .iter()
         .filter(|record| {
