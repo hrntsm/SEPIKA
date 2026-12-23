@@ -129,7 +129,7 @@ cargo run -p xtask --locked -- check-deps
 
 [診断の共通型](../crates/sepika-core/src/diagnostic.rs)はコード・重要度・本文と、該当する場合は対象・位置・ステップを持ちます。発番元は判定の責務で決めます。判定を持つ層で診断を作るか、その層が記録した判定結果から診断に変換します。重要度から計算の停止や設計への採用可否を決める処理は置きません。発番・移管の扱いは [ADR 0301](adr/0301-diagnostic-codes.md) に従います。
 
-[App::diagnostic_report](../crates/sepika-app/src/app/diagnostics.rs) は画面の選択に依存せず、保持結果を入力と照合して工程順に返します。計算書などで利用するときは各区分の状態を先に確認します。今回失敗と前回結果は別の区分で返すため、前回値を今回の成功として扱わないでください。実行失敗の記録はセッション内に限ります。増分解析では対象と位置ごとの回数、初回・最終ステップ、最大比のステップを返します。[診断タブ](../crates/sepika-gui/src/app/diagnostic_panel.rs) はこの結果を表示します。
+[App::diagnostic_report](../crates/sepika-app/src/app/diagnostics.rs) は画面の選択に依存せず、保持結果を入力と照合して工程順に返します。[ADR 0302](adr/0302-diagnostic-report.md) に従い、計算書などで利用するときは各区分の状態を先に確認します。今回失敗と前回結果は別の区分で返すため、前回値を今回の成功として扱わないでください。[保存時の記録](../crates/sepika-app/src/app/diagnostics/archive.rs)と現在の診断を区別し、入力と設定が一致するときだけ実行失敗を復元します。終局検定と保有水平耐力は実行した判定を方向別に保持します。増分解析では対象と位置ごとの回数、発生ステップ、最大比のステップを返します。[診断CSVと計算書の診断章](../crates/sepika-app/src/app/diagnostics/output.rs)は同じ区分と集約結果を使用します。[診断タブ](../crates/sepika-gui/src/app/diagnostic_panel.rs) はこの結果を表示します。
 
 ## クレート一覧
 
