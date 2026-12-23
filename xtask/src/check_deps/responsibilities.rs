@@ -31,20 +31,26 @@ fn scan(layer: &str, dir: &Path, ledger: &Ledger) -> anyhow::Result<()> {
             ledger
                 .check_source(&source)
                 .with_context(|| path.display().to_string())?;
-            if !matches!(layer, "core" | "element" | "solver" | "job" | "app" | "gui") {
-                continue;
-            }
-            inspect(layer, &source)
+            inspect_source(layer, &source, ledger)
                 .with_context(|| format!("責務の検査に失敗しました: {}", path.display()))?;
         }
     }
     Ok(())
 }
 
+#[cfg(test)]
 fn inspect(layer: &str, source: &str) -> anyhow::Result<()> {
+    let ledger = serde_json::from_str(include_str!("../../../dev_docs/diagnostics.json"))?;
+    inspect_source(layer, source, &ledger)
+}
+
+fn inspect_source(layer: &str, source: &str, ledger: &Ledger) -> anyhow::Result<()> {
     let mut audit = Audit {
         layer,
-        app_impl: false,
+        ledger,
+        clicked: false,
+        results_bundle: false,
+        review_key: false,
         errors: vec![],
     };
     audit.visit_file(&syn::parse_file(source)?);
@@ -56,7 +62,10 @@ fn inspect(layer: &str, source: &str) -> anyhow::Result<()> {
 
 struct Audit<'a> {
     layer: &'a str,
-    app_impl: bool,
+    ledger: &'a Ledger,
+    clicked: bool,
+    results_bundle: bool,
+    review_key: bool,
     errors: Vec<String>,
 }
 
@@ -69,8 +78,11 @@ fn test_only(attrs: &[syn::Attribute]) -> bool {
 
 impl Audit<'_> {
     fn function(&mut self, sig: &syn::Signature, block: &syn::Block) {
+        let outer_key = self.review_key;
+        self.review_key = self.layer == "app" && sig.ident == "review_settings";
+        self.visit_block(block);
+        self.review_key = outer_key;
         if self.layer == "gui" {
-            self.visit_block(block);
             return;
         }
         let mut facts = Facts::default();
@@ -119,9 +131,19 @@ impl<'ast> Visit<'ast> for Audit<'_> {
             Item::Mod(m) if test_only(&m.attrs) => {}
             Item::Fn(f) if !test_only(&f.attrs) => self.function(&f.sig, &f.block),
             Item::Impl(i) if !test_only(&i.attrs) => {
-                self.app_impl = matches!(i.self_ty.as_ref(),Type::Path(p) if p.path.segments.last().is_some_and(|s|s.ident=="App"));
+                self.results_bundle = matches!(i.self_ty.as_ref(),Type::Path(p) if p.path.segments.last().is_some_and(|s|s.ident=="ResultsBundle"));
                 visit::visit_item_impl(self, i);
-                self.app_impl = false;
+                self.results_bundle = false;
+            }
+            Item::Struct(item) if self.layer == "app" && !test_only(&item.attrs) => {
+                for field in &item.fields {
+                    if matches!(field.vis, Visibility::Public(_)) && mutable_output(&field.ty) {
+                        self.errors.push(format!(
+                            "{}: 可変参照をフィールドから公開できません",
+                            item.ident
+                        ));
+                    }
+                }
             }
             Item::Mod(m) => visit::visit_item_mod(self, m),
             _ => {}
@@ -133,9 +155,9 @@ impl<'ast> Visit<'ast> for Audit<'_> {
             return;
         }
         if self.layer == "app"
-            && self.app_impl
+            && !(self.results_bundle && m.sig.ident == "statics_mut")
             && matches!(m.vis, Visibility::Public(_))
-            && matches!(&m.sig.output,ReturnType::Type(_,ty) if matches!(ty.as_ref(),Type::Reference(r) if r.mutability.is_some()))
+            && matches!(&m.sig.output,ReturnType::Type(_,ty) if mutable_output(ty))
         {
             self.errors.push(format!(
                 "{}: App から可変参照を公開せず変更を操作として受け付けます",
@@ -144,7 +166,139 @@ impl<'ast> Visit<'ast> for Audit<'_> {
         }
         self.function(&m.sig, &m.block);
     }
+    fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
+        self.visit_expr(&e.cond);
+        let old = self.clicked;
+        self.clicked |= matches!(e.cond.as_ref(),Expr::MethodCall(m) if m.method=="clicked");
+        self.visit_block(&e.then_branch);
+        self.clicked = old;
+        if let Some((_, other)) = &e.else_branch {
+            self.visit_expr(other);
+        }
+    }
+
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if let Expr::Path(p) = c.func.as_ref() {
+            let mut path = p.path.segments.iter().rev();
+            let constructor = path.next().is_some_and(|seg| {
+                matches!(
+                    seg.ident.to_string().as_str(),
+                    "new" | "warning" | "error" | "info"
+                )
+            });
+            if constructor && path.next().is_some_and(|seg| seg.ident == "Diagnostic") {
+                if let Some(Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(code),
+                    ..
+                })) = c.args.first()
+                {
+                    if let Some(owner) = self.ledger.required_emitter(&code.value()) {
+                        if owner != self.layer {
+                            self.errors.push(format!(
+                                "{} の発生条件は {owner} が判定します",
+                                code.value()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        visit::visit_expr_call(self, c);
+    }
+
+    fn visit_expr_binary(&mut self, b: &'ast syn::ExprBinary) {
+        if matches!(self.layer, "job" | "app" | "gui")
+            && matches!(
+                b.op,
+                syn::BinOp::Lt(_) | syn::BinOp::Gt(_) | syn::BinOp::Ge(_) | syn::BinOp::Le(_)
+            )
+        {
+            let sides = [capacity_term(&b.left), capacity_term(&b.right)];
+            if sides.contains(&Some(true)) && sides.contains(&Some(false)) {
+                self.errors
+                    .push("QuとQunの比較は design-jp で行います".into());
+            }
+        }
+        visit::visit_expr_binary(self, b);
+    }
+
+    fn visit_local(&mut self, l: &'ast syn::Local) {
+        if matches!(self.layer, "job" | "app")
+            && matches!(&l.pat,syn::Pat::Ident(p) if p.ident=="compression_fd" || p.ident=="brittle_confirmed")
+            && l.init
+                .as_ref()
+                .is_some_and(|i| matches!(&*i.expr, Expr::Macro(_) | Expr::Binary(_)))
+        {
+            self.errors
+                .push("圧縮・付着条件からのFD判定は design-jp で行います".into());
+        }
+        visit::visit_local(self, l);
+    }
+
+    fn visit_field_value(&mut self, field: &'ast syn::FieldValue) {
+        if matches!(self.layer, "job" | "app")
+            && matches!(&field.member, syn::Member::Named(id) if id == "circular_spiral_applicable")
+            && matches!(field.expr, Expr::Binary(_) | Expr::If(_))
+        {
+            self.errors
+                .push("円形柱のスパイラル筋の適用判定は design-jp で行います".into());
+        }
+        visit::visit_field_value(self, field);
+    }
+
+    fn visit_expr_assign(&mut self, a: &'ast syn::ExprAssign) {
+        if matches!(self.layer, "job" | "app")
+            && matches!(a.left.as_ref(),Expr::Field(f) if matches!(&f.member,syn::Member::Named(id) if id=="brittle_confirmed" || id=="detailed_bond_confirmed" || id=="status" && matches!(&*a.right,Expr::Path(p) if p.path.segments.iter().any(|seg|seg.ident=="RcColumnDsBondStatus"))))
+        {
+            self.errors
+                .push("柱の脆性破壊・付着の採否は design-jp で行います".into());
+        }
+        visit::visit_expr_assign(self, a);
+    }
+
+    fn visit_expr_tuple(&mut self, t: &'ast syn::ExprTuple) {
+        if self.review_key {
+            let mut holding = false;
+            let mut ultimate = false;
+            for e in &t.elems {
+                if let Expr::Field(f) = e {
+                    if let syn::Member::Named(id) = &f.member {
+                        holding |= id == "design_rank"
+                            || id == "design_frame"
+                            || id == "design_rank_auto"
+                            || id == "wall_structure";
+                        ultimate |= id.to_string().starts_with("ultimate_");
+                    }
+                }
+            }
+            if holding && ultimate {
+                self.errors
+                    .push("終局検定と保有水平耐力の入力条件を一括照合しないでください".into());
+            }
+        }
+        visit::visit_expr_tuple(self, t);
+    }
+
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        if self.layer == "gui"
+            && !self.clicked
+            && matches!(
+                m.method.to_string().as_str(),
+                "run_holding_review"
+                    | "run_ultimate_review"
+                    | "review_holding_with_diagnostics"
+                    | "review_ultimate_with_diagnostics"
+                    | "compute_holding_capacity"
+                    | "compute_holding_capacity_with_wall_failure"
+                    | "compute_ultimate_checks"
+                    | "record_review"
+            )
+        {
+            self.errors.push(format!(
+                "描画時に {} で診断を確定せず、実行操作を分けてください",
+                m.method
+            ));
+        }
         if self.layer == "gui"
             && ["design_", "ultimate_", "wall_structure"]
                 .iter()
@@ -157,6 +311,40 @@ impl<'ast> Visit<'ast> for Audit<'_> {
             ));
         }
         visit::visit_expr_method_call(self, m);
+    }
+}
+
+fn mutable_output(ty: &Type) -> bool {
+    #[derive(Default)]
+    struct References(bool);
+    impl<'ast> Visit<'ast> for References {
+        fn visit_type_reference(&mut self, r: &'ast syn::TypeReference) {
+            self.0 |= r.mutability.is_some();
+            visit::visit_type_reference(self, r);
+        }
+    }
+    let mut refs = References::default();
+    refs.visit_type(ty);
+    refs.0
+}
+
+fn capacity_term(e: &Expr) -> Option<bool> {
+    let name = match e {
+        Expr::Path(p) => &p.path.segments.last()?.ident,
+        Expr::Field(f) => {
+            let syn::Member::Named(id) = &f.member else {
+                return None;
+            };
+            id
+        }
+        Expr::MethodCall(m) if m.method == "abs" => return capacity_term(&m.receiver),
+        Expr::Paren(p) => return capacity_term(&p.expr),
+        _ => return None,
+    };
+    match name.to_string().as_str() {
+        "qu" | "qu_n" => Some(true),
+        "qun" | "qun_n" => Some(false),
+        _ => None,
     }
 }
 
@@ -301,6 +489,79 @@ fn fd(expr: &Expr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 閲覧時の記録と評価点の可変参照を拒否する() {
+        for code in [
+            "fn show() { session.review_holding_with_diagnostics(); }",
+            "fn table() { let values = app.session.run_ultimate_review(); }",
+            "fn show() { if !ui.button(label).clicked() { session.compute_holding_capacity(); } }",
+        ] {
+            assert!(inspect("gui", code).is_err(), "{code}");
+        }
+        for code in [
+            "pub struct Draft<'a> {pub step: &'a mut u32}",
+            "impl Draft {pub fn selection(&mut self)->Option<(&str, &mut u32, &mut String)> {todo!()} }",
+            "impl Input {pub fn capacities(&mut self)->impl Iterator<Item=(ElemId,&mut f64)> {todo!()} }",
+            "impl App {pub fn data(&mut self)->Result<&mut Run,Error> {todo!()} }",
+        ] {
+            assert!(inspect("app",code).is_err(),"{code}");
+        }
+        inspect(
+            "app",
+            "impl Draft { pub fn selection(&self) -> Option<(u32,&str)> {None} }",
+        )
+        .unwrap();
+        inspect("gui",r#"fn table(){ if ui.button("実行").clicked(){ app.run_holding_review() } else { app.holding_review() }; }"#).unwrap();
+    }
+
+    #[test]
+    fn 層耐力と圧縮と付着の採否を設計側に限定する() {
+        for code in [
+            "fn layer(){if qu_n < qun_n { emit(); }}",
+            "fn layer(){let ok=story.qu.abs() >= story.qun;}",
+            "fn column(){let input=Input{circular_spiral_applicable: through && anchored};}",
+            "fn column(){let compression_fd = matches!(compression,Some(Err(_)));}",
+            "fn column(){let brittle_confirmed=failed || bond_failed;}",
+            "fn bond(){check.brittle_confirmed=true;}",
+            "fn bond(){governing.status=RcColumnDsBondStatus::RequiresSeparateCheck;}",
+        ] {
+            for layer in ["app", "job"] {
+                assert!(inspect(layer, code).is_err(), "{code}");
+            }
+            inspect("design-jp", code).unwrap();
+        }
+        inspect("job","fn layer(){let value=LayerCapacity::compare(qu_n,qud_n,ds,shape)?; output.extend(value.shortfall(i,step,dir,target));}").unwrap();
+    }
+
+    #[test]
+    fn 診断の生成と参照を区別し対象外の検定設定を一括照合しない() {
+        for (owner, other, code) in [
+            ("solver", "app", "D06062"),
+            ("solver", "job", "D06059"),
+            ("solver", "app", "D06060"),
+            ("solver", "app", "D06061"),
+            ("solver", "app", "D06058"),
+            ("element", "job", "D03006"),
+            ("design-jp", "app", "D07042"),
+        ] {
+            let source = format!(r#"fn check() {{ Diagnostic::warning("{code}",text); }}"#);
+            assert!(inspect(other, &source).is_err(), "{code}");
+            inspect(owner, &source).unwrap();
+            inspect(
+                other,
+                &format!(r#"fn view(){{ if d.code=="{code}" {{show(d);}} }}"#),
+            )
+            .unwrap();
+        }
+        inspect(
+            "app",
+            "fn show(){render((cfg.design_frame,cfg.ultimate_include_bond));}",
+        )
+        .unwrap();
+        assert!(inspect("app","fn review_settings(){rmp_serde::to_vec(&(cfg,self.core.design_frame,self.core.ultimate_include_bond));}").is_err());
+        inspect("app","fn review_settings(){match scope {Holding=>key((cfg,self.core.design_frame)),Ultimate=>key((cfg,self.core.ultimate_include_bond))}}").unwrap();
+    }
 
     #[test]
     fn 設計判断と設定変更の再持ち込みを拒否する() {

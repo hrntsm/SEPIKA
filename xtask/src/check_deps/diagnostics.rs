@@ -19,6 +19,8 @@ struct Entry {
     key: String,
     issued_by: String,
     owner: String,
+    #[serde(default)]
+    owner_only: bool,
     retired: bool,
 }
 
@@ -48,6 +50,12 @@ pub(super) fn load(root: &Path) -> anyhow::Result<Ledger> {
 }
 
 impl Ledger {
+    pub(super) fn required_emitter(&self, code: &str) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|entry| entry.owner_only && entry.code == code)
+            .map(|entry| entry.owner.as_str())
+    }
     fn validate(&self, previous: &Self) -> anyhow::Result<()> {
         ensure!(
             self.bands.starts_with(&previous.bands),
@@ -83,6 +91,11 @@ impl Ledger {
                 .iter()
                 .find(|e| e.code == old.code)
                 .with_context(|| format!("診断コードは削除・改番できません {}", old.code))?;
+            ensure!(
+                !old.owner_only || current.owner_only,
+                "診断の発生元検査を解除できません {}",
+                old.code
+            );
             ensure!(
                 current.key == old.key
                     && current.issued_by == old.issued_by
@@ -158,6 +171,7 @@ mod tests {
                 key: "input".into(),
                 issued_by: "core".into(),
                 owner: "core".into(),
+                owner_only: false,
                 retired: false,
             }],
         }
@@ -184,6 +198,18 @@ mod tests {
             assert!(changed.validate(&ledger()).is_err());
         }
     }
+    #[test]
+    fn 担当の移動は発生元の検査を無効にしない() {
+        let mut old = ledger();
+        old.entries[0].owner_only = true;
+        assert!(ledger().validate(&old).is_err());
+        let mut moved = ledger();
+        moved.entries[0].owner = "material".into();
+        moved.entries[0].owner_only = true;
+        moved.validate(&old).unwrap();
+        assert_eq!(moved.required_emitter("D00001"), Some("material"));
+    }
+
     #[test]
     fn 重複と番号帯外と未登録の使用を拒否する() {
         let mut now = ledger();

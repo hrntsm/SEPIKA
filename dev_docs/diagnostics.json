@@ -149,6 +149,7 @@
     },
     {
       "code": "D03006",
+      "owner_only": true,
       "key": "RC梁の各端半スパン基準と曲げ骨格の軸力省略",
       "issued_by": "element",
       "owner": "element",
@@ -625,6 +626,7 @@
     },
     {
       "code": "D06058",
+      "owner_only": true,
       "key": "部分崩壊形の機構成立未確認",
       "issued_by": "solver",
       "owner": "solver",
@@ -632,6 +634,7 @@
     },
     {
       "code": "D06059",
+      "owner_only": true,
       "key": "増分解析で全柱梁の長期曲げを省略",
       "issued_by": "solver",
       "owner": "solver",
@@ -639,6 +642,7 @@
     },
     {
       "code": "D06060",
+      "owner_only": true,
       "key": "増分解析の釣合い経路の制約",
       "issued_by": "solver",
       "owner": "solver",
@@ -646,6 +650,7 @@
     },
     {
       "code": "D06061",
+      "owner_only": true,
       "key": "増分解析のP–Δ効果の適用範囲外",
       "issued_by": "solver",
       "owner": "solver",
@@ -653,6 +658,7 @@
     },
     {
       "code": "D06062",
+      "owner_only": true,
       "key": "立体非線形時刻歴の初期剛性比例減衰と履歴減衰の併用",
       "issued_by": "solver",
       "owner": "solver",
@@ -954,6 +960,7 @@
     },
     {
       "code": "D07042",
+      "owner_only": true,
       "key": "保有水平耐力が必要保有水平耐力に不足",
       "issued_by": "design-jp",
       "owner": "design-jp",
