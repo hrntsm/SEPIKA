@@ -932,6 +932,7 @@
     },
     {
       "code": "D07038",
+      "owner_only": true,
       "key": "非崩壊階の設計用Dsの追加水平力評価を省略",
       "issued_by": "design-jp",
       "owner": "design-jp",
@@ -1010,6 +1011,7 @@
     },
     {
       "code": "D08010",
+      "owner_only": true,
       "key": "非崩壊階の設計用Dsまたは必要保有水平耐力を算定できない",
       "issued_by": "job",
       "owner": "job",

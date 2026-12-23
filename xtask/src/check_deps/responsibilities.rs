@@ -89,6 +89,15 @@ impl Audit<'_> {
         facts.visit_block(block);
         let name = sig.ident.to_string();
         let reason = match self.layer {
+            "app" if facts.bond_records && facts.append_bond && !facts.invalidate_bond => {
+                "付着記録の更新時は評価点に対応する診断と採用元を失効させます"
+            }
+            "app" | "job" if facts.bond_result && facts.bond_selection && facts.branch => {
+                "複数の照査結果からの付着採否は design-jp で統合します"
+            }
+            "job" | "app" if facts.skip_capacity && facts.branch => {
+                "層別の比較対象と継続の判断は design-jp で行います"
+            }
             "element" if facts.reference_test && facts.contains => {
                 "RC梁の実験範囲の注意は design-jp で行います"
             }
@@ -256,6 +265,31 @@ impl<'ast> Visit<'ast> for Audit<'_> {
         visit::visit_expr_assign(self, a);
     }
 
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        if self.review_key {
+            if let syn::Pat::TupleStruct(pat) = &arm.pat {
+                let scope = &pat.path.segments.last().unwrap().ident;
+                if scope == "Holding" || scope == "Ultimate" {
+                    let mut facts = Facts::default();
+                    facts.visit_expr(&arm.body);
+                    if !facts.bond_settings
+                        || (scope == "Holding" && !facts.scoped_records)
+                        || (scope == "Ultimate" && !facts.beam_inputs)
+                    {
+                        self.errors.push(format!(
+                            "{scope}: 方向・符号ごとに付着記録の共有条件を照合します"
+                        ));
+                    }
+                    self.review_key = false;
+                    visit::visit_arm(self, arm);
+                    self.review_key = true;
+                    return;
+                }
+            }
+        }
+        visit::visit_arm(self, arm);
+    }
+
     fn visit_expr_tuple(&mut self, t: &'ast syn::ExprTuple) {
         if self.review_key {
             let mut holding = false;
@@ -280,6 +314,10 @@ impl<'ast> Visit<'ast> for Audit<'_> {
     }
 
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        if self.layer == "gui" && m.method == "add" && m.args.iter().any(clamps_saved_input) {
+            self.errors
+                .push("評価点と倍率の保存値を描画時に範囲補正しないでください".into());
+        }
         if self.layer == "gui"
             && !self.clicked
             && matches!(
@@ -312,6 +350,26 @@ impl<'ast> Visit<'ast> for Audit<'_> {
         }
         visit::visit_expr_method_call(self, m);
     }
+}
+
+fn clamps_saved_input(mut expr: &Expr) -> bool {
+    let mut range = false;
+    while let Expr::MethodCall(call) = expr {
+        range |= call.method == "range";
+        if call.method == "clamp_existing_to_range"
+            && matches!(call.args.first(),Some(Expr::Lit(syn::ExprLit{lit:syn::Lit::Bool(v),..})) if !v.value)
+        {
+            return false;
+        }
+        expr = &call.receiver;
+    }
+    let Expr::Call(call) = expr else { return false };
+    if !range
+        || !matches!(call.func.as_ref(), Expr::Path(p) if p.path.segments.iter().any(|s| s.ident=="DragValue"))
+    {
+        return false;
+    }
+    matches!(call.args.first(),Some(Expr::Reference(r)) if matches!(&*r.expr, Expr::Path(p) if p.path.is_ident("step") || p.path.is_ident("ultimate_upper_factor")))
 }
 
 fn mutable_output(ty: &Type) -> bool {
@@ -350,6 +408,15 @@ fn capacity_term(e: &Expr) -> Option<bool> {
 
 #[derive(Default)]
 struct Facts {
+    bond_records: bool,
+    append_bond: bool,
+    invalidate_bond: bool,
+    bond_result: bool,
+    bond_selection: bool,
+    skip_capacity: bool,
+    scoped_records: bool,
+    beam_inputs: bool,
+    bond_settings: bool,
     reference_test: bool,
     contains: bool,
     steel_kind: bool,
@@ -440,6 +507,8 @@ impl<'ast> Visit<'ast> for Facts {
             },
             Expr::Field(f) => {
                 if let syn::Member::Named(n) = &f.member {
+                    self.bond_records |= n == "rc_bond_records";
+                    self.skip_capacity |= n == "bond_pending";
                     self.short_span_status |= n == "short_span_warning";
                     self.ratio |= n == "ratio";
                     if let Some(p) = &mut self.predicate {
@@ -453,6 +522,10 @@ impl<'ast> Visit<'ast> for Facts {
                     }
                 }
             }
+            Expr::Call(c) if matches!(c.func.as_ref(), Expr::Path(p) if p.path.segments.last().is_some_and(|s|s.ident=="Failed" || s.ident=="Confirmed")) =>
+            {
+                self.bond_selection = true;
+            }
             Expr::Call(c) if matches!(c.func.as_ref(), Expr::Path(p) if p.path.is_ident("Some")) => {
                 self.fd_decision |= c.args.iter().any(fd);
             }
@@ -460,6 +533,17 @@ impl<'ast> Visit<'ast> for Facts {
                 let method = m.method.to_string();
                 match method.as_str() {
                     "insert" | "then_some" => self.fd_decision |= m.args.iter().any(fd),
+                    "holding_input_changed" => self.invalidate_bond = true,
+                    "has_bond_records" => self.scoped_records = true,
+                    "has_beam_inputs" => self.beam_inputs = true,
+                    "bond_settings" => self.bond_settings = true,
+                    "beam_check" | "bond_adoption" => self.bond_result = true,
+                    "push" if matches!(&*m.receiver, Expr::Field(f) if matches!(&f.member,syn::Member::Named(n) if n=="beams" || n=="elastic" || n=="external")) => {
+                        self.append_bond = true
+                    }
+                    "is_empty" if matches!(&*m.receiver,Expr::Path(p) if p.path.is_ident("qu_holds")) => {
+                        self.skip_capacity = true
+                    }
                     "contains" => self.contains = true,
                     "is_finite" => self.finite = true,
                     _ => {}
@@ -544,6 +628,8 @@ mod tests {
             ("solver", "app", "D06058"),
             ("element", "job", "D03006"),
             ("design-jp", "app", "D07042"),
+            ("design-jp", "app", "D07038"),
+            ("job", "app", "D08010"),
         ] {
             let source = format!(r#"fn check() {{ Diagnostic::warning("{code}",text); }}"#);
             assert!(inspect(other, &source).is_err(), "{code}");
@@ -561,6 +647,56 @@ mod tests {
         .unwrap();
         assert!(inspect("app","fn review_settings(){rmp_serde::to_vec(&(cfg,self.core.design_frame,self.core.ultimate_include_bond));}").is_err());
         inspect("app","fn review_settings(){match scope {Holding=>key((cfg,self.core.design_frame)),Ultimate=>key((cfg,self.core.ultimate_include_bond))}}").unwrap();
+    }
+
+    #[test]
+    fn 付着記録の変更と判定経路を検査する() {
+        for field in ["beams", "elastic"] {
+            let save = format!(
+                "let e=app.rc_bond_records.entry(id).or_default(); e.{field}.push(record);"
+            );
+            assert!(inspect("app", &format!("fn save(){{ {save} dirty=true; }}")).is_err());
+            inspect(
+                "app",
+                &format!("fn save(){{ {save} self.holding_input_changed(dir,sign,true); }}"),
+            )
+            .unwrap();
+        }
+        for src in [
+            "fn member(){if let Some(Failed(reason))=self.beam_check(id){return Failed(reason)}}",
+            "fn compare(){if stories[i].bond_pending {return;}}",
+            "fn compare(){match ds {Err(e) if qu_holds.is_empty()=>return Err(e), _=>()}}",
+        ] {
+            assert!(inspect("app", src).is_err());
+            assert!(inspect("job", src).is_err());
+            inspect("design-jp", src).unwrap();
+        }
+        inspect(
+            "app",
+            "fn read(){RcBondAdoption::resolve(self.beam_check(id), args);}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn 共有条件を照合し範囲外の保存値を表示だけでは変更しない() {
+        for scope in ["Holding(d,s)", "Ultimate(d,s,_)"] {
+            assert!(inspect(
+                "app",
+                &format!("fn review_settings(){{match scope{{ Scope::{scope}=>key(cfg) }} }}")
+            )
+            .is_err());
+        }
+        inspect("app","fn review_settings(){match scope {Scope::Holding(d,s)=>key((cfg,self.core.design_frame,self.has_bond_records(d,s).then(||self.bond_settings()), self.core.ultimate_include_bond)),Scope::Ultimate(d,s,_)=>key((self.has_beam_inputs(d,s),self.bond_settings()))}}").unwrap();
+        for input in ["step", "ultimate_upper_factor"] {
+            let value = format!("egui::DragValue::new(&mut {input}).range(bounds)");
+            assert!(inspect("gui", &format!("fn draw(){{ui.add({value});}}")).is_err());
+            inspect(
+                "gui",
+                &format!("fn draw(){{ui.add({value}.clamp_existing_to_range(false));}}"),
+            )
+            .unwrap();
+        }
     }
 
     #[test]
