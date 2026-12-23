@@ -14,8 +14,6 @@ use sepika_solver::statics::linear::StaticOnce;
 
 use crate::app::{App, ResultsBundle, StaticCaseKey, StaticKey};
 
-pub(crate) const NONCOLLAPSED_CAUTION: &str = "非崩壊階の設計用Dsは最初の崩壊時点の応力で算定。追加水平力による別途評価を省いているため、Ds・Qunを過小評価する場合があります。非崩壊階のQu・合否は別途確認してください。";
-
 pub(crate) fn noncollapsed_description(story: &NoncollapsedStoryDs) -> String {
     let value = match &story.design {
         Ok(demand) => {
@@ -486,7 +484,9 @@ pub fn build_report_csv(app: &App) -> String {
             Ok(stories) if !stories.is_empty() => {
                 has_noncollapsed_ds = stories.iter().any(|story| story.design.is_ok());
                 out.push_str("\n[非崩壊階の設計用Ds・必要保有水平耐力]\n");
-                out.push_str(&format!("注意,{}\n", csv_cell(NONCOLLAPSED_CAUTION)));
+                if let Some(d) = stories.iter().find_map(NoncollapsedStoryDs::caution) {
+                    out.push_str(&format!("注意,{}\n", csv_cell(&d.message)));
+                }
                 for story in stories {
                     out.push_str(&format!(
                         "{}\n",

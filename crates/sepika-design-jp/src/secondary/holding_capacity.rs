@@ -240,7 +240,7 @@ pub fn check_holding_capacity_at_state(
 }
 
 /// 採用保留の有無とは独立した一層の比較。耐力は [N]。
-pub struct LayerCapacity {
+pub(super) struct LayerCapacity {
     shape: StoryShape,
     ds: f64,
     qu_n: f64,
@@ -291,7 +291,7 @@ impl LayerCapacity {
 }
 
 /// 下階から順に層別比較と同一状態の変位・階高 [mm] を対応付ける。
-pub fn finish_capacity(
+pub(super) fn finish_capacity(
     layers: Vec<LayerCapacity>,
     story_drifts_mm: &[f64],
     heights_mm: &[f64],

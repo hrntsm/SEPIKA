@@ -14,7 +14,7 @@ use sepika_core::{
     wall_expand::WallExpansionIndex,
 };
 use sepika_design_jp::secondary::holding_capacity::{FrameType, HoldingCapacityResult, MemberRank};
-use sepika_design_jp::secondary::holding_ds::{DsEvaluation, DsInput};
+use sepika_design_jp::secondary::holding_ds::{CapacityLayer, DsInput};
 use sepika_design_jp::ultimate::RcBondAdoption;
 
 use crate::compute_story_metrics;
@@ -23,25 +23,7 @@ use sepika_solver::nonlinear::pushover::{story_response::EvaluationPoint, Pushov
 use sepika_solver::statics::analysis::{AiMode, SeismicDir};
 use std::borrow::Cow;
 
-/// 非崩壊階の設計用Dsと必要保有水平耐力。層番号は下から0始まり。
-#[derive(Debug)]
-pub struct NoncollapsedStoryDs {
-    pub layer: usize,
-    pub step: u32,
-    pub run_id: String,
-    pub direction: sepika_solver::statics::analysis::SeismicDir,
-    pub sign: sepika_solver::nonlinear::pushover::PushoverSign,
-    /// その階の部材種別や負担率が確定できない場合は理由を返す。
-    pub design: Result<StoryDsDemand, String>,
-}
-
-#[derive(Debug)]
-pub struct StoryDsDemand {
-    pub beta_u: f64,
-    pub ds: f64,
-    /// 必要保有水平耐力 [N]。形状係数などの不足はDsと分けて返す。
-    pub qun_n: Result<f64, String>,
-}
+pub use sepika_design_jp::secondary::holding_ds::{NoncollapsedStoryDs, StoryDsDemand};
 
 pub type HoldingCalculation = Result<(HoldingCapacityResult, Vec<MemberRank>), String>;
 
@@ -55,6 +37,26 @@ pub struct HoldingOutput {
     pub adoption_held: bool,
     pub wall_details: Vec<String>,
     pub steel_details: Vec<String>,
+}
+
+impl HoldingOutput {
+    pub fn noncollapsed_diagnostics(&self) -> Vec<sepika_core::diagnostic::Diagnostic> {
+        let mut rows = Vec::new();
+        for story in &self.noncollapsed {
+            rows.extend(story.caution());
+            if let Err(reason) = story
+                .design
+                .as_ref()
+                .and_then(|design| design.qun_n.as_ref())
+            {
+                let mut d = sepika_core::diagnostic::Diagnostic::warning("D08010", reason)
+                    .at(format!("第{}層", story.layer + 1));
+                d.step = Some(story.step);
+                rows.push(d);
+            }
+        }
+        rows
+    }
 }
 
 /// 評価に使う増分解析。生成入力は現在のモデルに当該解析条件を適用したもの。
@@ -180,8 +182,6 @@ impl HoldingDemand<'_> {
     }
 
     fn calculate(self, input: HoldingInput<'_>, output: &mut HoldingOutput) -> HoldingCalculation {
-        use sepika_design_jp::secondary::holding_capacity::{finish_capacity, LayerCapacity};
-
         use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
 
         let HoldingDemand {
@@ -275,12 +275,12 @@ impl HoldingDemand<'_> {
                 return Err("壁応答の生成入力が現在の計算入力と一致しません".into());
             }
         }
-        if !include_noncollapsed {
-            for layer in &above_ground {
-                metrics[layer.index].shape.as_ref().map_err(Clone::clone)?;
-            }
-        }
-        let selected_ds_point = ds.point.ok_or("Ds判定用の評価点を明示してください")?;
+        let selected_ds_point = ds.point.ok_or_else(|| {
+            above_ground
+                .iter()
+                .find_map(|l| metrics[l.index].shape.as_ref().err().cloned())
+                .unwrap_or_else(|| "Ds判定用の評価点を明示してください".to_owned())
+        })?;
         let ds_selection = if let Some(other) = earlier_other_collapse {
             po.confirmed_response(selected_ds_point, EvaluationPurpose::Ds)?;
             let mut point = other.point.clone();
@@ -342,25 +342,23 @@ impl HoldingDemand<'_> {
         let layer_forces = po
             .evaluate_stories_by_layer(ds_point, EvaluationPurpose::Ds)
             .inspect_err(|_| output.needs_analysis = true)?;
-        if !include_noncollapsed {
-            for &i in &above_ground_indices {
-                layer_forces
-                    .get(i)
-                    .ok_or_else(|| {
-                        output.needs_analysis = true;
-                        "評価点の層数が現在モデルと一致しません"
-                    })?
-                    .as_ref()
-                    .map_err(Clone::clone)?;
-            }
-        }
-        points::validate_story_records(
+        if let Err(reason) = points::validate_story_records(
             evaluation_model,
             n_stories,
             (ds_point, po),
             (capacity_point, capacity_po),
-        )
-        .inspect_err(|_| output.needs_analysis = true)?;
+        ) {
+            // 履歴の照合も失敗した場合は、荷重内訳と残差を含む層力の理由を先に返す。
+            if !include_noncollapsed {
+                for &i in &above_ground_indices {
+                    if let Some(Err(detail)) = layer_forces.get(i) {
+                        return Err(detail.clone());
+                    }
+                }
+            }
+            output.needs_analysis = true;
+            return Err(reason);
+        }
         let mechanism = po.mechanism_at(ds_point, evaluation_model)?;
         let capacity_curve = capacity_po
             .capacity_curve
@@ -379,14 +377,7 @@ impl HoldingDemand<'_> {
         }
         let ds_step = ds_point.step;
 
-        let DsEvaluation {
-            stories,
-            member_ranks,
-            wall_details,
-            steel_details,
-            steel_pending,
-            mut qu_holds,
-        } = DsInput {
+        let mut evaluated = DsInput {
             model: evaluation_model,
             wall_index: holding.wall_index.as_ref(),
             run: po,
@@ -404,28 +395,24 @@ impl HoldingDemand<'_> {
             bond_for: input.bond_for,
         }
         .evaluate(&layers, &above_ground_indices, &layer_forces)?;
-        output.wall_details = wall_details;
-        output.steel_details = steel_details;
-        output.adoption_held |= steel_pending;
+        output.wall_details = std::mem::take(&mut evaluated.wall_details);
+        output.steel_details = std::mem::take(&mut evaluated.steel_details);
+        output.adoption_held = evaluated.adoption_held();
 
         if include_noncollapsed {
             for layer in layers.iter().filter(|layer| {
                 is_above_ground(layer) && !above_ground_indices.contains(&layer.index)
             }) {
                 let i = layer.index;
-                let design = stories[i].candidate.clone().and_then(|(_, ds)| {
-                    let force = layer_forces[i].as_ref().map_err(Clone::clone)?;
-                    let qun_n = metrics[i].fes().and_then(|fes| {
-                        sepika_design_jp::secondary::holding_capacity::required_capacity_n(
-                            ds, fes, qud[i],
-                        )
-                    });
-                    Ok(StoryDsDemand {
-                        beta_u: force.beta_u,
-                        ds,
-                        qun_n,
-                    })
-                });
+                let design = evaluated.noncollapsed_demand(
+                    i,
+                    layer_forces[i]
+                        .as_ref()
+                        .map(|force| force.beta_u)
+                        .map_err(Clone::clone),
+                    metrics[i].fes(),
+                    qud[i],
+                );
                 output.noncollapsed.push(NoncollapsedStoryDs {
                     layer: i,
                     step: ds_step,
@@ -437,10 +424,6 @@ impl HoldingDemand<'_> {
             }
         }
 
-        let shapes = above_ground
-            .iter()
-            .map(|layer| metrics[layer.index].shape.clone())
-            .collect::<Result<Vec<_>, _>>()?;
         use sepika_solver::nonlinear::pushover::story_response::StoryForceEvaluation;
         let forces_at_selected_layers = |forces: &[Result<StoryForceEvaluation, String>]| {
             above_ground_indices
@@ -453,50 +436,33 @@ impl HoldingDemand<'_> {
                 })
                 .collect::<Result<Vec<_>, String>>()
         };
-        let ds_forces = forces_at_selected_layers(&layer_forces)?;
         let capacity_layers = capacity_po
             .evaluate_stories_by_layer(capacity_point, EvaluationPurpose::HoldingCapacity)
             .inspect_err(|_| output.needs_analysis = true)?;
-        let capacity_forces = forces_at_selected_layers(&capacity_layers)?;
-        let mut story_ranks = Vec::new();
-        let mut comparisons = Vec::new();
-        for (pos, &i) in above_ground_indices.iter().enumerate() {
-            let (rank, ds) = match stories[i].candidate.clone() {
-                Ok(pair) => pair,
-                Err(reason) if qu_holds.is_empty() => return Err(reason),
-                Err(reason) => {
-                    qu_holds.push(reason);
-                    continue;
+        let assessment = evaluated.compare_layers(
+            above_ground.iter().map(|layer| {
+                let i = layer.index;
+                CapacityLayer {
+                    index: i,
+                    shape: metrics[i].shape.clone(),
+                    qu_n: capacity_layers
+                        .get(i)
+                        .ok_or_else(|| "評価点の層数が現在モデルと一致しません".to_string())
+                        .and_then(|force| force.as_ref().map(|f| f.qu_n).map_err(Clone::clone)),
+                    qud_n: qud[i],
+                    drift_mm: capacity_curve.story_drift[i],
+                    height_mm: layer.height,
                 }
-            };
-            if stories[i].bond_pending {
-                continue;
-            }
-            story_ranks.push(rank);
-            let comparison =
-                LayerCapacity::compare(capacity_forces[pos].qu_n, qud[i], ds, shapes[pos])?;
-            let at_target = capacity_po.termination
-                == sepika_solver::nonlinear::pushover::PushoverTermination::TargetReached;
-            if let Some(d) = comparison.shortfall(
-                i,
-                capacity_point.step,
-                &format!("{view_dir:?}{}", sign.label()),
-                at_target,
-            ) {
-                output.shortfalls.push(d);
-            }
-            comparisons.push(comparison);
-        }
-        if !qu_holds.is_empty() {
-            output.adoption_held = true;
-            return Err(qu_holds.join("\n"));
-        }
-        let heights: Vec<_> = above_ground.iter().map(|layer| layer.height).collect();
-        let drifts_mm: Vec<_> = above_ground
-            .iter()
-            .map(|l| capacity_curve.story_drift[l.index])
-            .collect();
-        let mut result = finish_capacity(comparisons, &drifts_mm, &heights, member_ranks)?;
+            }),
+            capacity_point.step,
+            &format!("{view_dir:?}{}", sign.label()),
+            capacity_po.termination
+                == sepika_solver::nonlinear::pushover::PushoverTermination::TargetReached,
+        );
+        output.shortfalls = assessment.shortfalls;
+        let (mut result, story_ranks) = assessment.result?;
+        let ds_forces = forces_at_selected_layers(&layer_forces)?;
+        let capacity_forces = forces_at_selected_layers(&capacity_layers)?;
         for (story, layer) in result.stories.iter_mut().zip(&above_ground) {
             story.story = layer.top;
         }

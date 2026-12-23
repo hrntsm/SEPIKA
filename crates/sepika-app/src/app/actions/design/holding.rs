@@ -184,7 +184,7 @@ impl App {
                     dir,
                     sign,
                     purpose == EvaluationPurpose::HoldingCapacity
-                        || !self.core.scoped.rc_bond_records.is_empty(),
+                        || self.has_beam_inputs(dir, sign),
                 );
             }
         }
@@ -532,18 +532,8 @@ impl App {
         use crate::app::diagnostics::{DiagnosticSection, Status};
         let dir = self.core.scoped.pushover_view_dir;
         let sign = self.core.analysis_cfg.push_sign;
-        let (review, stories, diagnostics) = self.holding_evaluation(preparation);
+        let (review, diagnostics) = self.holding_evaluation(preparation);
         let mut row = DiagnosticSection::new(DiagnosticScope::Holding(dir, sign), Status::Current);
-        for story in stories {
-            let position = format!("第{}層", story.layer + 1);
-            let mut stress =
-                Diagnostic::warning("D07038", crate::summary::NONCOLLAPSED_CAUTION).at(&position);
-            stress.step = Some(story.step);
-            row.add(stress);
-            if let Err(reason) = story.design.and_then(|design| design.qun_n) {
-                row.add(Diagnostic::warning("D08010", reason).at(position));
-            }
-        }
         for diagnostic in diagnostics {
             row.add(diagnostic);
         }
@@ -561,23 +551,26 @@ impl App {
     fn holding_evaluation(
         &self,
         preparation: Result<(), String>,
-    ) -> (HoldingReview, Vec<NoncollapsedStoryDs>, Vec<Diagnostic>) {
+    ) -> (HoldingReview, Vec<Diagnostic>) {
         let mut report = HoldingReport::default();
         let candidate = preparation.and_then(|()| self.evaluate_holding(&mut report));
         let (mut calculation, collapse_details) = self.holding_verdict(candidate, &mut report);
-        let mut diagnostics = report.output.shortfalls;
-        if let Err(reason) = &mut calculation {
+        let mut diagnostics = report.output.noncollapsed_diagnostics();
+        let shortfalls = report.output.shortfalls;
+        let failure = calculation.as_mut().err().map(|reason| {
             let issue = Diagnostic::new("D08012", DiagSeverity::Error, reason.as_str());
-            if !diagnostics.is_empty() {
-                *reason = diagnostics
+            if !shortfalls.is_empty() {
+                *reason = shortfalls
                     .iter()
                     .map(|d| d.message.as_str())
                     .chain([reason.as_str()])
                     .collect::<Vec<_>>()
                     .join("\n");
             }
-            diagnostics.push(issue);
-        }
+            issue
+        });
+        diagnostics.extend(shortfalls);
+        diagnostics.extend(failure);
         (
             HoldingReview {
                 calculation,
@@ -587,7 +580,6 @@ impl App {
                 column_details: report.column_details,
                 needs_analysis: report.needs_analysis || report.output.needs_analysis,
             },
-            report.output.noncollapsed,
             diagnostics,
         )
     }
@@ -600,7 +592,9 @@ impl App {
         let stories = &report.output.noncollapsed;
         let mut details = std::mem::take(&mut report.output.steel_details);
         if !stories.is_empty() {
-            details.push(crate::summary::NONCOLLAPSED_CAUTION.to_owned());
+            if let Some(d) = stories.iter().find_map(NoncollapsedStoryDs::caution) {
+                details.push(d.message);
+            }
             details.extend(stories.iter().map(crate::summary::noncollapsed_description));
         }
         let candidate = match candidate {
@@ -2738,6 +2732,18 @@ mod tests {
         let rows = app.noncollapsed_story_design_ds().unwrap();
         assert_eq!(rows.len(), 2);
         assert!(rows[0].design.is_ok(), "{rows:?}");
+        let _ = app.run_holding_review();
+        let report = app.diagnostic_report();
+        let positions = |code: &str| {
+            report
+                .iter()
+                .flat_map(|s| &s.rows)
+                .filter(|r| r.diagnostic.code == code)
+                .map(|r| r.diagnostic.position.clone().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(positions("D07038"), ["第2層"]);
+        assert!(positions("D08010").contains(&"第3層".to_owned()));
         assert!(
             rows[1].design.as_ref().unwrap_err().contains("耐力入力"),
             "{rows:?}"

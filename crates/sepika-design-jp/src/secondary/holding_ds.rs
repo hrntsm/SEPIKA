@@ -3,7 +3,10 @@ use super::ds_group::{
     ds_rc, ds_steel, group_capacity_n, member_group, rank_index_for_group, steel_brace_type,
     GroupType,
 };
-use super::holding_capacity::{FrameType, MemberRank};
+use super::holding_capacity::{
+    finish_capacity, required_capacity_n, FrameType, HoldingCapacityResult, LayerCapacity,
+    MemberRank, StoryShape,
+};
 use super::holding_members::{
     holding_group_for_member, holding_rank_members, rank_new_rc_beam, rc_rank_clear_span,
     rc_rank_hold, rc_wall_ds_geometry,
@@ -11,6 +14,7 @@ use super::holding_members::{
 use super::steel_ds::{steel_frame, SteelDsChecks, SteelJoints};
 use super::width_thickness::{s_member_rank_by_kihon, steel_member_use_of};
 use crate::ultimate::RcBondAdoption;
+use sepika_core::diagnostic::Diagnostic;
 use sepika_core::{
     ids::ElemId,
     model::{ElementData, Layer, MemberPosition, Model},
@@ -43,18 +47,142 @@ pub struct DsInput<'a> {
 }
 
 pub struct DsEvaluation {
-    pub stories: Vec<StoryDs>,
-    pub member_ranks: Vec<(ElemId, MemberRank)>,
+    stories: Vec<StoryDs>,
+    member_ranks: Vec<(ElemId, MemberRank)>,
     pub wall_details: Vec<String>,
     pub steel_details: Vec<String>,
-    pub steel_pending: bool,
-    pub qu_holds: Vec<String>,
+    steel_pending: bool,
+    qu_holds: Vec<String>,
 }
 
-pub struct StoryDs {
+struct StoryDs {
     /// 層の代表部材ランクとDs。付着未確認の崩壊層では候補を採用しない。
-    pub candidate: Result<(MemberRank, f64), String>,
-    pub bond_pending: bool,
+    candidate: Result<(MemberRank, f64), String>,
+    bond_pending: bool,
+}
+
+/// 非崩壊階の設計用Dsと必要保有水平耐力。層番号は下から0始まり。
+#[derive(Debug)]
+pub struct NoncollapsedStoryDs {
+    pub layer: usize,
+    pub step: u32,
+    pub run_id: String,
+    pub direction: sepika_solver::statics::analysis::SeismicDir,
+    pub sign: sepika_solver::nonlinear::pushover::PushoverSign,
+    /// その階の部材種別や負担率が確定できない場合は理由を返す。
+    pub design: Result<StoryDsDemand, String>,
+}
+
+#[derive(Debug)]
+pub struct StoryDsDemand {
+    pub beta_u: f64,
+    pub ds: f64,
+    /// 必要保有水平耐力 [N]。形状係数などの不足はDsと分けて返す。
+    pub qun_n: Result<f64, String>,
+}
+
+const NONCOLLAPSED_CAUTION: &str = "非崩壊階の設計用Dsは最初の崩壊時点の応力で算定。追加水平力による別途評価を省いているため、Ds・Qunを過小評価する場合があります。非崩壊階のQu・合否は別途確認してください。";
+
+impl NoncollapsedStoryDs {
+    /// Dsを算定した場合の注意。形状係数の不足によるQun未算定とは独立して扱う。
+    pub fn caution(&self) -> Option<Diagnostic> {
+        self.design.as_ref().ok()?;
+        let mut d = Diagnostic::warning("D07038", NONCOLLAPSED_CAUTION)
+            .at(format!("第{}層", self.layer + 1));
+        d.step = Some(self.step);
+        Some(d)
+    }
+}
+
+pub struct CapacityLayer {
+    pub index: usize,
+    pub shape: Result<StoryShape, String>,
+    pub qu_n: Result<f64, String>,
+    pub qud_n: f64,
+    pub drift_mm: f64,
+    pub height_mm: f64,
+}
+
+pub struct CapacityAssessment {
+    pub shortfalls: Vec<Diagnostic>,
+    pub result: Result<(HoldingCapacityResult, Vec<MemberRank>), String>,
+}
+
+impl DsEvaluation {
+    pub fn noncollapsed_demand(
+        &self,
+        layer: usize,
+        beta_u: Result<f64, String>,
+        fes: Result<f64, String>,
+        qud_n: f64,
+    ) -> Result<StoryDsDemand, String> {
+        let (_, ds) = self
+            .stories
+            .get(layer)
+            .ok_or("非崩壊階のDsがありません")?
+            .candidate
+            .clone()?;
+        Ok(StoryDsDemand {
+            beta_u: beta_u?,
+            ds,
+            qun_n: fes.and_then(|fes| required_capacity_n(ds, fes, qud_n)),
+        })
+    }
+
+    pub fn adoption_held(&self) -> bool {
+        self.steel_pending || !self.qu_holds.is_empty()
+    }
+
+    /// 下階から順に比較する。比較できない層があっても他層の不足を残し、全体の採用は保留する。
+    pub fn compare_layers(
+        self,
+        layers: impl IntoIterator<Item = CapacityLayer>,
+        step: u32,
+        direction: &str,
+        target_reached: bool,
+    ) -> CapacityAssessment {
+        let mut shortfalls = Vec::new();
+        let mut reasons = self.qu_holds;
+        let mut ranks = Vec::new();
+        let mut comparisons = Vec::new();
+        let mut drifts_mm = Vec::new();
+        let mut heights_mm = Vec::new();
+        for layer in layers {
+            let i = layer.index;
+            let compare = || {
+                let story = self
+                    .stories
+                    .get(i)
+                    .ok_or("評価点の層数が現在モデルと一致しません")?;
+                let shape = layer.shape?;
+                let (rank, ds) = story.candidate.clone()?;
+                let qu_n = layer.qu_n?;
+                if story.bond_pending {
+                    return Ok::<_, String>(None);
+                }
+                let capacity = LayerCapacity::compare(qu_n, layer.qud_n, ds, shape)?;
+                Ok(Some((rank, capacity)))
+            };
+            match compare() {
+                Ok(Some((rank, capacity))) => {
+                    shortfalls.extend(capacity.shortfall(i, step, direction, target_reached));
+                    ranks.push(rank);
+                    comparisons.push(capacity);
+                    drifts_mm.push(layer.drift_mm);
+                    heights_mm.push(layer.height_mm);
+                }
+                Ok(None) => {}
+                Err(reason) => reasons.push(reason),
+            }
+        }
+        let result = if reasons.is_empty() {
+            finish_capacity(comparisons, &drifts_mm, &heights_mm, self.member_ranks)
+                .map(|result| (result, ranks))
+        } else {
+            Err(reasons.join("\n"))
+        };
+        CapacityAssessment { shortfalls, result }
+    }
 }
 
 #[derive(Default)]
@@ -673,6 +801,47 @@ impl DsInput<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 算定不能層の上下にかかわらず比較できた層の不足を残す() {
+        for missing in [0, 1] {
+            let evaluated = DsEvaluation {
+                stories: (0..2)
+                    .map(|i| StoryDs {
+                        candidate: if i == missing {
+                            Err("耐力未入力".into())
+                        } else {
+                            Ok((MemberRank::FA, 0.3))
+                        },
+                        bond_pending: false,
+                    })
+                    .collect(),
+                member_ranks: vec![],
+                wall_details: vec![],
+                steel_details: vec![],
+                steel_pending: false,
+                qu_holds: vec![],
+            };
+            let layers = (0..2).map(|index| CapacityLayer {
+                index,
+                shape: StoryShape::new(1., 0.),
+                qu_n: Ok(-29_000.),
+                qud_n: 100_000.,
+                drift_mm: 10.,
+                height_mm: 3000.,
+            });
+            let result = evaluated.compare_layers(layers, 9, "X負", true);
+            assert_eq!(result.result.err().as_deref(), Some("耐力未入力"));
+            assert_eq!(result.shortfalls.len(), 1);
+            let warning = &result.shortfalls[0];
+            assert_eq!(warning.code, "D07042");
+            assert_eq!(
+                warning.position.as_deref(),
+                Some(if missing == 0 { "第2層" } else { "第1層" })
+            );
+            assert!(warning.message.contains("不足量=1.000 kN"));
+        }
+    }
 
     #[test]
     fn 同じ層数でも層と層力が下階順でなければ拒否する() {
