@@ -1850,7 +1850,11 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
             let mut reason = old_reason.to_owned();
             ui.horizontal(|ui| {
                 ui.label(label);
-                ui.add(egui::DragValue::new(&mut step).range(0..=last_step));
+                ui.add(
+                    egui::DragValue::new(&mut step)
+                        .range(0..=last_step)
+                        .clamp_existing_to_range(false),
+                );
                 ui.text_edit_singleline(&mut reason);
                 ui.label(format!("run {run_id} / {direction:?}"));
             });

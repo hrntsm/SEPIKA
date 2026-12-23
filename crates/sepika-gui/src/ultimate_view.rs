@@ -114,13 +114,19 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
     let mut ultimate_use_pushover = app.session.state().ultimate_use_pushover;
     ui.horizontal(|ui| {
         ui.label("上限強度倍率:");
-        ui.add(
-            egui::DragValue::new(&mut ultimate_upper_factor)
-                .speed(0.05)
-                .range(0.1..=2.0)
-                .fixed_decimals(2),
-        )
-        .on_hover_text("Qmu = 上限強度倍率·2·Mu/内法 の倍率。");
+        if ui
+            .add(
+                egui::DragValue::new(&mut ultimate_upper_factor)
+                    .speed(0.05)
+                    .range(sepika_app::app::App::ULTIMATE_FACTOR_RANGE)
+                    .clamp_existing_to_range(false)
+                    .fixed_decimals(2),
+            )
+            .on_hover_text("Qmu = 上限強度倍率·2·Mu/内法 の倍率。")
+            .changed()
+        {
+            app.session.set_ultimate_upper_factor(ultimate_upper_factor);
+        }
     });
     ui.horizontal(|ui| {
         ui.checkbox(&mut ultimate_include_bond, "大地震時の付着を照査")
@@ -147,7 +153,7 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
              確定総応答から直接反映します。不足時は未検定です。",
         );
         app.session.set_ultimate_include_bond(ultimate_include_bond);
-        app.session.set_ultimate_upper_factor(ultimate_upper_factor);
+
         app.session
             .set_ultimate_biaxial_shear(ultimate_biaxial_shear);
         app.session
