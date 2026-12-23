@@ -1,0 +1,17 @@
+{
+  "bands": [
+    "core",
+    "material",
+    "section",
+    "element",
+    "load",
+    "math",
+    "solver",
+    "design-jp",
+    "job",
+    "app",
+    "io",
+    "edit"
+  ],
+  "entries": []
+}

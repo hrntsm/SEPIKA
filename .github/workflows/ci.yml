@@ -110,6 +110,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -118,8 +120,12 @@ jobs:
         run: |
           df -h .
           if [ -d target ]; then du -sh target; fi
-      - name: クレート間の直接依存とアプリケーションの再公開を確認
-        run: cargo run -p xtask --locked -- check-deps
+      - name: 依存・公開範囲・責務と診断台帳を確認
+        env:
+          SEPIKA_DIAGNOSTIC_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          cargo test -p xtask --locked check_deps
+          cargo run -p xtask --locked -- check-deps
       - name: GUI がアプリケーションのテスト専用 API を有効にしていないことを確認
         run: |
           dependencies=$(cargo tree -p sepika-gui --all-features --target all --edges normal --format '{f} {p}' --prefix none --locked --color never)

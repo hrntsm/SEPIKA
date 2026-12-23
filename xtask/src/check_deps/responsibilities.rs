@@ -1,0 +1,352 @@
+use super::diagnostics::Ledger;
+use anyhow::{bail, Context};
+use std::path::Path;
+use syn::{
+    visit::{self, Visit},
+    Expr, Item, ReturnType, Type, Visibility,
+};
+
+pub(super) fn check(crates: &Path, ledger: &Ledger) -> anyhow::Result<()> {
+    for entry in std::fs::read_dir(crates)? {
+        let dir = entry?.path();
+        if let Some(layer) = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("sepika-"))
+        {
+            scan(layer, &dir.join("src"), ledger)?;
+        }
+    }
+    Ok(())
+}
+
+fn scan(layer: &str, dir: &Path, ledger: &Ledger) -> anyhow::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            scan(layer, &path, ledger)?;
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            let source = std::fs::read_to_string(&path)?;
+            ledger
+                .check_source(&source)
+                .with_context(|| path.display().to_string())?;
+            if !matches!(layer, "core" | "element" | "solver" | "job" | "app" | "gui") {
+                continue;
+            }
+            inspect(layer, &source)
+                .with_context(|| format!("責務の検査に失敗しました: {}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn inspect(layer: &str, source: &str) -> anyhow::Result<()> {
+    let mut audit = Audit {
+        layer,
+        app_impl: false,
+        errors: vec![],
+    };
+    audit.visit_file(&syn::parse_file(source)?);
+    if !audit.errors.is_empty() {
+        bail!("{}", audit.errors.join("\n"));
+    }
+    Ok(())
+}
+
+struct Audit<'a> {
+    layer: &'a str,
+    app_impl: bool,
+    errors: Vec<String>,
+}
+
+fn test_only(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|a| {
+        a.path().is_ident("test")
+            || a.path().is_ident("cfg") && a.parse_args::<syn::Ident>().is_ok_and(|id| id == "test")
+    })
+}
+
+impl Audit<'_> {
+    fn function(&mut self, sig: &syn::Signature, block: &syn::Block) {
+        if self.layer == "gui" {
+            self.visit_block(block);
+            return;
+        }
+        let mut facts = Facts::default();
+        facts.visit_block(block);
+        let name = sig.ident.to_string();
+        let reason = match self.layer {
+            "element" if facts.reference_test && facts.contains => {
+                "RC梁の実験範囲の注意は design-jp で行います"
+            }
+            "solver"
+                if facts.steel_kind && (facts.ratio_test || facts.ratio && facts.finite)
+                    || facts.span_warning && facts.short_span_status
+                    || matches!(
+                        name.as_str(),
+                        "plate_width_thickness"
+                            | "lateral_capacity_nmm"
+                            | "coupled_width_ratio"
+                            | "plastic_bracing_ratio"
+                    ) && facts.arithmetic =>
+            {
+                "鋼部材の規準判定は design-jp で行います"
+            }
+            "core"
+                if matches!(
+                    name.as_str(),
+                    "required_uniform_braces"
+                        | "sway_factor"
+                        | "steel_holding_material_issue"
+                        | "steel_design_scope_issue"
+                ) && (facts.arithmetic || facts.branch) =>
+            {
+                "補剛・座屈・保有耐力の設計判断は design-jp で行います"
+            }
+            "app" | "job" if facts.fd_decision || facts.design_decision => {
+                "Ds・Quの採否は design-jp で行います"
+            }
+            _ => return,
+        };
+        self.errors.push(format!("{name}: {reason}"));
+    }
+}
+
+impl<'ast> Visit<'ast> for Audit<'_> {
+    fn visit_item(&mut self, item: &'ast Item) {
+        match item {
+            Item::Mod(m) if test_only(&m.attrs) => {}
+            Item::Fn(f) if !test_only(&f.attrs) => self.function(&f.sig, &f.block),
+            Item::Impl(i) if !test_only(&i.attrs) => {
+                self.app_impl = matches!(i.self_ty.as_ref(),Type::Path(p) if p.path.segments.last().is_some_and(|s|s.ident=="App"));
+                visit::visit_item_impl(self, i);
+                self.app_impl = false;
+            }
+            Item::Mod(m) => visit::visit_item_mod(self, m),
+            _ => {}
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, m: &'ast syn::ImplItemFn) {
+        if test_only(&m.attrs) {
+            return;
+        }
+        if self.layer == "app"
+            && self.app_impl
+            && matches!(m.vis, Visibility::Public(_))
+            && matches!(&m.sig.output,ReturnType::Type(_,ty) if matches!(ty.as_ref(),Type::Reference(r) if r.mutability.is_some()))
+        {
+            self.errors.push(format!(
+                "{}: App から可変参照を公開せず変更を操作として受け付けます",
+                m.sig.ident
+            ));
+        }
+        self.function(&m.sig, &m.block);
+    }
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        if self.layer == "gui"
+            && ["design_", "ultimate_", "wall_structure"]
+                .iter()
+                .any(|p| m.method.to_string().starts_with(p))
+            && m.method.to_string().ends_with("_mut")
+        {
+            self.errors.push(format!(
+                "{}: 設計設定の変更は app の操作を使います",
+                m.method
+            ));
+        }
+        visit::visit_expr_method_call(self, m);
+    }
+}
+
+#[derive(Default)]
+struct Facts {
+    reference_test: bool,
+    contains: bool,
+    steel_kind: bool,
+    ratio_test: bool,
+    ratio: bool,
+    finite: bool,
+    span_warning: bool,
+    short_span_status: bool,
+    arithmetic: bool,
+    branch: bool,
+    fd_decision: bool,
+    design_decision: bool,
+    predicate: Option<Predicate>,
+}
+
+#[derive(Default)]
+struct Predicate {
+    rc_frame: bool,
+    collapse: bool,
+    hinges: bool,
+    pending: bool,
+    shear_absent: bool,
+    passes: bool,
+    brittle: bool,
+}
+
+impl Facts {
+    fn note_item(&mut self, id: &syn::Ident) {
+        match id.to_string().as_str() {
+            "BeamWidthThickness"
+            | "ColumnWidthThickness"
+            | "BeamUniformBracing"
+            | "BeamLateralBuckling" => self.steel_kind = true,
+            "ShortShearSpanWarning" => self.span_warning = true,
+            "RC_BEAM_TEST_PT" => self.reference_test = true,
+            _ => {}
+        }
+    }
+}
+impl<'ast> Visit<'ast> for Facts {
+    fn visit_pat_ident(&mut self, p: &'ast syn::PatIdent) {
+        self.note_item(&p.ident);
+        visit::visit_pat_ident(self, p);
+    }
+    fn visit_path(&mut self, p: &'ast syn::Path) {
+        if let Some(last) = p.segments.last() {
+            self.note_item(&last.ident);
+        }
+        visit::visit_path(self, p)
+    }
+    fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        if m.path.is_ident("matches") {
+            use syn::parse::Parser;
+            let first = |input: syn::parse::ParseStream<'_>| {
+                let expr = input.parse::<Expr>()?;
+                input.parse::<syn::Token![,]>()?;
+                let pattern = syn::Pat::parse_multi_with_leading_vert(input)?;
+                let _ = input.parse::<Option<syn::Token![,]>>()?;
+                Ok((expr, pattern))
+            };
+            if let Ok((expr, pattern)) = first.parse2(m.tokens.clone()) {
+                self.visit_pat(&pattern);
+                self.visit_expr(&expr);
+            }
+        }
+    }
+    fn visit_expr(&mut self, e: &'ast Expr) {
+        match e {
+            Expr::If(_) | Expr::Match(_) => self.branch = true,
+            Expr::Binary(b)
+                if matches!(b.op, syn::BinOp::And(_) | syn::BinOp::Or(_))
+                    && self.predicate.is_none() =>
+            {
+                self.predicate = Some(Predicate::default());
+                visit::visit_expr_binary(self, b);
+                let p = self.predicate.take().unwrap();
+                self.design_decision |= p.rc_frame && p.collapse
+                    || p.hinges && p.pending
+                    || p.shear_absent && p.passes && p.brittle;
+                return;
+            }
+            Expr::Binary(b) => match b.op {
+                syn::BinOp::Gt(_) | syn::BinOp::Ge(_) | syn::BinOp::Le(_) | syn::BinOp::Lt(_) => {
+                    self.ratio_test = true
+                }
+                syn::BinOp::Div(_) | syn::BinOp::Mul(_) => self.arithmetic = true,
+                _ => {}
+            },
+            Expr::Field(f) => {
+                if let syn::Member::Named(n) = &f.member {
+                    self.short_span_status |= n == "short_span_warning";
+                    self.ratio |= n == "ratio";
+                    if let Some(p) = &mut self.predicate {
+                        match n.to_string().as_str() {
+                            "design_frame" => p.rc_frame = true,
+                            "hinges" => p.hinges = true,
+                            "shear_demand_absent" => p.shear_absent = true,
+                            "brittle_confirmed" => p.brittle = true,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Expr::Call(c) if matches!(c.func.as_ref(), Expr::Path(p) if p.path.is_ident("Some")) => {
+                self.fd_decision |= c.args.iter().any(fd);
+            }
+            Expr::MethodCall(m) => {
+                let method = m.method.to_string();
+                match method.as_str() {
+                    "insert" | "then_some" => self.fd_decision |= m.args.iter().any(fd),
+                    "contains" => self.contains = true,
+                    "is_finite" => self.finite = true,
+                    _ => {}
+                }
+                if let Some(p) = &mut self.predicate {
+                    match method.as_str() {
+                        "passes" => p.passes = true,
+                        "pending" => p.pending = true,
+                        "has_brittle_break" | "rc_wall_shear_break" => p.collapse = true,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        visit::visit_expr(self, e);
+    }
+}
+
+fn fd(expr: &Expr) -> bool {
+    let Expr::Path(path) = expr else { return false };
+    let mut segments = path.path.segments.iter().rev();
+    segments.next().is_some_and(|s| s.ident == "FD")
+        && segments.next().is_some_and(|s| s.ident == "MemberRank")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 設計判断と設定変更の再持ち込みを拒否する() {
+        for (layer, code) in [
+            ("core","fn sway_factor(k:f64)->f64 { k * 2. }"),
+            ("element","fn notice(){ if !RC_BEAM_TEST_PT.contains(&ratios.pt_yield_ratio) { warn!() } }"),
+            ("solver","impl Beam { fn check(&self){ if ratio > 1.0 { emit(SteelLimitKind::BeamWidthThickness); } } }"),
+            ("solver","fn block(){ matches!(kind, BeamWidthThickness) && !self.ratio.is_finite() }"),
+            ("solver","fn check(){ if status.short_span_warning { emit(SteelLimitKind::ShortShearSpanWarning); } }"),
+            ("solver","fn coupled_width_ratio(){ let a = h.web / t; }"),
+            ("job","fn rank(){ if failed { checks.insert(id, MemberRank::FD); } }"),
+            ("job","fn rank(){ if compression_fd { Some(MemberRank::FD) } else { None } }"),
+            ("job","fn qu(){ !input.brittle_confirmed && (result.shear_demand_absent || shear.passes()) }"),
+            ("job","fn reviewed(){ !check.pending(braced) && check.hinges.contains_key(id) }"),
+            ("app","impl App {fn first(&self){matches!(self.core.design_frame, FrameType::RcFrame | FrameType::RcWall) && run.has_brittle_break()}}"),
+            ("app","impl App {pub fn design_rank_mut(&mut self)-> &mut MemberRank { &mut self.core.design_rank } }"),
+            ("gui","fn show(){ ui.checkbox(app.ultimate_biaxial_shear_mut(), label); }")
+        ] {
+            let error=inspect(layer, code).unwrap_err();
+            assert!(error.to_string().contains(":"),"{layer} {error}");
+        }
+    }
+
+    #[test]
+    fn 力学量の計算と照査結果の利用を許す() {
+        for (layer, code) in [
+            (
+                "solver",
+                "fn shear(){ if force / area > 1.0 { iterate(); } }",
+            ),
+            (
+                "solver",
+                "fn label(){match kind {SteelLimitKind::BeamWidthThickness => show(), _=>()}}",
+            ),
+            ("design-jp", "fn rank(){ Some(MemberRank::FD) }"),
+            (
+                "job",
+                "fn record(){ table.insert(id, result.confirmed_rank(input,conditions)); }",
+            ),
+            (
+                "app",
+                "impl App { pub fn rank(&self)-> &MemberRank { &self.core.design_rank } }",
+            ),
+            ("gui", "fn show(){ app.set_design_frame(value); }"),
+        ] {
+            inspect(layer, code).unwrap();
+        }
+    }
+}
