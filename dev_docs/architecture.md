@@ -125,6 +125,12 @@ cargo run -p xtask --locked -- check-deps
 
 同じ検査で、公開 API と[責務をまたぐ判定](../xtask/src/check_deps/responsibilities.rs)、[診断台帳](diagnostics.json)の登録・変更も確認します。鋼部材の照査には、ジョブから増分解析へ渡す [SteelEvaluation](../crates/sepika-solver/src/nonlinear/pushover/steel_limits.rs) を使います。[設計側](../crates/sepika-design-jp/src/steel/limits.rs)が照査し、解析側が確定前の打切りと確定後の記録を扱います。
 
+## 計算結果と診断
+
+[診断の共通型](../crates/sepika-core/src/diagnostic.rs)はコード・重要度・本文と、該当する場合は対象・位置・ステップを持ちます。発番元は判定の責務で決めます。判定を持つ層で診断を作るか、その層が記録した判定結果から診断に変換します。重要度から計算の停止や設計への採用可否を決める処理は置きません。発番・移管の扱いは [ADR 0301](adr/0301-diagnostic-codes.md) に従います。
+
+[App::diagnostic_report](../crates/sepika-app/src/app/diagnostics.rs) は画面の選択に依存せず、保持結果を入力と照合して工程順に返します。計算書などで利用するときは各区分の状態を先に確認します。今回失敗と前回結果は別の区分で返すため、前回値を今回の成功として扱わないでください。実行失敗の記録はセッション内に限ります。増分解析では対象と位置ごとの回数、初回・最終ステップ、最大比のステップを返します。[診断タブ](../crates/sepika-gui/src/app/diagnostic_panel.rs) はこの結果を表示します。
+
 ## クレート一覧
 
 | クレート | 役割 |
