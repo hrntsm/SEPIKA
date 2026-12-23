@@ -21,6 +21,45 @@ use std::f64::consts::PI;
 mod beam;
 mod column;
 
+pub fn steel_diagnostic(check: &SteelLimitCheck) -> Option<sepika_core::diagnostic::Diagnostic> {
+    use sepika_core::diagnostic::Diagnostic;
+    use SteelLimitKind::*;
+    let warning = check.width_thickness_warning();
+    let code = match (check.kind, warning.is_some()) {
+        (BeamWidthThickness, true) => "D07004",
+        (ColumnWidthThickness, true) => "D07005",
+        (ShortShearSpanWarning, _) => "D07006",
+        _ if !check.prevents_design_adoption() => return None,
+        (BeamWidthThickness, false) => "D07007",
+        (ColumnWidthThickness, false) => "D07008",
+        (BeamUniformBracing, _) => "D07009",
+        (BeamLateralBuckling, _) => "D07010",
+        (BeamPlasticBracing, _) => "D07011",
+        (ColumnStrength, _) => "D07012",
+        (MemberUse, _) => "D07013",
+        (ShearWithBending, _) => "D07014",
+        _ => return None,
+    };
+    let reason = warning.unwrap_or_else(|| check.kind.label());
+    let ratio = check
+        .ratio
+        .map(|r| format!(" 判定比 {r:.4}"))
+        .unwrap_or_default();
+    let mut d =
+        Diagnostic::warning(code, format!("{reason}{ratio} {}", check.detail)).member(check.member);
+    d.position = check
+        .at_i
+        .map(|i| {
+            if i {
+                "i端".to_owned()
+            } else {
+                "j端".to_owned()
+            }
+        })
+        .or_else(|| check.interval_mm.map(|[a, b]| format!("{a}～{b} mm")));
+    Some(d)
+}
+
 pub trait SteelLimitCriteria {
     fn width_thickness_warning(&self) -> Option<&'static str>;
     fn prevents_design_adoption(&self) -> bool;
@@ -92,7 +131,8 @@ impl SteelEvaluation for SteelLimits {
             } else {
                 ["z曲げ面", "y曲げ面"]
             };
-            for (end_name, status) in ["i端", "j端"].into_iter().zip(ends) {
+            for (end, status) in ends.into_iter().enumerate() {
+                let end_name = ["i端", "j端"][end];
                 for ((axis, ratio), factor) in directions
                     .into_iter()
                     .zip(status.guideline_ratio)
@@ -104,6 +144,7 @@ impl SteelEvaluation for SteelLimits {
                             detail.push_str(&format!(" 曲げ耐力の低減係数 {factor:.3}"));
                         }
                         checks.push(SteelLimitCheck {
+                            at_i: Some(end == 0),
                             member: element.id,
                             interval_mm: None,
                             kind: SteelLimitKind::ShearGuidelineRatio,
@@ -116,6 +157,7 @@ impl SteelEvaluation for SteelLimits {
                 }
                 if status.short_span_warning {
                     checks.push(SteelLimitCheck {
+                        at_i: Some(end == 0),
                         member: element.id,
                         interval_mm: None,
                         kind: SteelLimitKind::ShortShearSpanWarning,
@@ -127,6 +169,7 @@ impl SteelEvaluation for SteelLimits {
                 }
                 if let Some(reason) = status.issue {
                     checks.push(SteelLimitCheck {
+                        at_i: Some(end == 0),
                         member: element.id,
                         interval_mm: None,
                         kind: SteelLimitKind::ShearWithBending,
@@ -353,6 +396,7 @@ fn uniform_check(
         Err(reason) => (None, reason),
     };
     SteelLimitCheck {
+        at_i: None,
         member: elem.id,
         interval_mm: None,
         kind: SteelLimitKind::BeamUniformBracing,
@@ -616,6 +660,7 @@ impl Member {
         detail: impl Into<String>,
     ) -> SteelLimitCheck {
         SteelLimitCheck {
+            at_i: None,
             member: self.id,
             interval_mm,
             kind,
@@ -843,14 +888,18 @@ mod tests {
     #[test]
     fn 幅厚比は上限超過だけを警告し未算定は設計に採用しない() {
         use SteelLimitKind::*;
-        for kind in [BeamWidthThickness, ColumnWidthThickness] {
-            for (ratio, warns, blocks) in [
-                (Some(1.0), false, false),
-                (Some(1.0001), true, false),
-                (None, false, true),
-                (Some(f64::NAN), false, true),
+        for (kind, excess, missing) in [
+            (BeamWidthThickness, "D07004", "D07007"),
+            (ColumnWidthThickness, "D07005", "D07008"),
+        ] {
+            for (ratio, warns, blocks, code) in [
+                (Some(1.0), false, false, None),
+                (Some(1.0001), true, false, Some(excess)),
+                (None, false, true, Some(missing)),
+                (Some(f64::NAN), false, true, Some(missing)),
             ] {
                 let check = SteelLimitCheck {
+                    at_i: None,
                     member: ElemId(0),
                     kind,
                     interval_mm: None,
@@ -861,6 +910,10 @@ mod tests {
                 };
                 assert_eq!(check.width_thickness_warning().is_some(), warns);
                 assert_eq!(check.prevents_design_adoption(), blocks);
+                assert_eq!(
+                    steel_diagnostic(&check).as_ref().map(|d| d.code.as_str()),
+                    code
+                );
             }
         }
     }

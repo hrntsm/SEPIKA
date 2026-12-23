@@ -10,8 +10,8 @@
 
 mod checks;
 pub use checks::{
-    check_floor_supports, floor_design_checks, BeamCheck, BeamCheckTarget, FloorDesignChecks,
-    FloorSupports, SlabCheck,
+    check_floor_supports, floor_design_checks, secondary_diagnostics, BeamCheck, BeamCheckTarget,
+    FloorDesignChecks, FloorSupports, SlabCheck,
 };
 
 use sepika_core::model::{BeamSupport, Material, SecondaryBeamBoltConnection, Section};

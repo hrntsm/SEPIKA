@@ -158,28 +158,7 @@ impl Staleness {
     }
 }
 
-/// 診断の重要度。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum DiagSeverity {
-    Error,
-    Warning,
-    Info,
-}
-
-/// 診断が指す対象（クリックで 3D 選択・インスペクタへ反映するために持つ）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum DiagTarget {
-    Node(NodeId),
-    Member(ElemId),
-}
-
-/// モデル整合性チェックの結果1件。
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Diagnostic {
-    pub severity: DiagSeverity,
-    pub message: String,
-    pub target: Option<DiagTarget>,
-}
+pub use sepika_core::diagnostic::{DiagSeverity, DiagTarget, Diagnostic};
 
 use sepika_design_jp::floor::{BeamCheck, SlabCheck};
 
@@ -751,6 +730,9 @@ pub struct ModelScoped {
     pub staleness: Staleness,
     /// モデル整合性チェック（診断）の結果一覧。`run_diagnostics` で再構築する。
     pub diagnostics: Vec<Diagnostic>,
+    diagnostic_revision: u64,
+    diagnostic_attempts: Vec<diagnostics::Attempt>,
+    preparation_notices: Vec<Diagnostic>,
     /// 準備計算（解析前の前処理）の結果。解析前に階の分布・剛域・Ai 分布・
     /// 荷重集計を確認するために保持する。`run_preparation`／
     /// 各解析実行時の `ensure_preparation` で再構築する。
@@ -829,6 +811,9 @@ impl Default for ModelScoped {
             pending_plate_loss_edit: None,
             staleness: Staleness::default(),
             diagnostics: Vec::new(),
+            diagnostic_revision: 0,
+            diagnostic_attempts: Vec::new(),
+            preparation_notices: Vec::new(),
             preparation: None,
             prepared_frame_analysis: None,
             ds_wall_details: Vec::new(),
@@ -860,15 +845,16 @@ pub use result_validity::INVALID_CHECK_COMPONENTS;
 pub use result_validity::{rc_beam_confirmations, rc_bond, HoldingEvaluationInput, ResultInputKey};
 use sepika_job::holding::points::HoldingCapacitySource;
 mod actions;
+pub mod diagnostics;
 pub use actions::design::{
     ColumnConfirmationView, HoldingInputs, HoldingPointDraft, HoldingReview,
 };
+use diagnostics::DiagnosticScope;
 mod preparation;
 
 pub use preparation::{
     ai_mode_label, load_case_kind_label, member_kind_label, member_rank_label, soil_class_label,
     steel_member_use_label, story_level_kind_label, story_structure_label, zone_source_label,
-    RIGID_ZONE_RATIO_WARN,
 };
 
 #[cfg(test)]

@@ -223,7 +223,7 @@ pub struct PrepareReport {
     /// 生成した仕口パネル（GUI の準備計算表が表示する）。
     pub panels: Vec<sepika_element::springs::panel_gen::GeneratedPanel>,
     /// 荷重同期で発生した注意事項（SemiPrecise で固有周期未算定など）。
-    pub notices: Vec<String>,
+    pub notices: Vec<sepika_core::diagnostic::Diagnostic>,
     /// この準備で得られた柱・大梁の方式確認に必要な共通準備の結果。
     pub frame_preparation: FramePreparation,
     /// 領域再生成で節点が削除され、節点 ID の付け直しが発生した。
@@ -518,6 +518,7 @@ fn prepare_work_model(
         .map_err(crate::error::JobError::InvalidInput)?;
     rebuild_floor_regions(model);
     rebuild_wall_regions(model);
+    use sepika_core::diagnostic::{DiagTarget, Diagnostic};
     let mut panel_notices = Vec::new();
     {
         let adjacency = sepika_core::adjacency::NodeAdjacency::build(model);
@@ -536,7 +537,12 @@ fn prepare_work_model(
                 adjacency.elements_at(model, node.id),
             ) {
                 Err(sepika_core::panel_zone::PanelJointError::BeamInapplicable(reason)) => {
-                    panel_notices.push(format!("{reason}。パネルせん断変形をモデル化できません"));
+                    let mut notice = Diagnostic::warning(
+                        "D00011",
+                        format!("{reason}。パネルせん断変形をモデル化できません"),
+                    );
+                    notice.target = Some(DiagTarget::Node(node.id));
+                    panel_notices.push(notice);
                 }
                 Err(reason) => {
                     return Err(JobError::InvalidInput(reason.to_string()));
@@ -586,7 +592,13 @@ fn prepare_work_model(
                     sepika_core::model::EX_CASE_NAME,
                     sepika_core::model::EY_CASE_NAME,
                 ] {
-                    notices.push(format!("{name} の Ai 地震力を再生成できません: {reason}"));
+                    notices.push(
+                        Diagnostic::warning(
+                            "D04004",
+                            format!("{name} の Ai 地震力を再生成できません: {reason}"),
+                        )
+                        .at(name),
+                    );
                 }
                 weight_preparation_failure = Some(reason);
             }
@@ -604,7 +616,7 @@ fn prepare_work_model(
     apply_auto_load_cases(model, &seismic.cases);
     notices.extend(seismic.notices);
     if let Some(warning) = model.unset_plate_assignment_warning() {
-        notices.push(warning);
+        notices.push(Diagnostic::warning("D00012", warning));
     }
     let expanded = sepika_core::wall_expand::with_wall_elements(model);
     notices.extend(expanded.elements.iter().flat_map(|elem| {
@@ -638,13 +650,25 @@ fn prepare_work_model(
                 );
                 if incremental == time_history {
                     [
-                        incremental.map(|reason| format!("非線形解析不可: {reason}")),
+                        incremental.map(|reason| {
+                            Diagnostic::warning("D03001", format!("非線形解析不可: {reason}"))
+                                .member(elem.id)
+                                .at("非線形解析")
+                        }),
                         None,
                     ]
                 } else {
                     [
-                        incremental.map(|reason| format!("増分解析不可: {reason}")),
-                        time_history.map(|reason| format!("非線形時刻歴解析不可: {reason}")),
+                        incremental.map(|reason| {
+                            Diagnostic::warning("D03001", format!("増分解析不可: {reason}"))
+                                .member(elem.id)
+                                .at("増分解析")
+                        }),
+                        time_history.map(|reason| {
+                            Diagnostic::warning("D03001", format!("非線形時刻歴解析不可: {reason}"))
+                                .member(elem.id)
+                                .at("非線形時刻歴解析")
+                        }),
                     ]
                 }
             })

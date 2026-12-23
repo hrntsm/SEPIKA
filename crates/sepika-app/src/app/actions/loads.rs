@@ -116,6 +116,7 @@ impl App {
         if self.core.scoped.auto_load_sync_hash == Some(current) && !needs_stories {
             return;
         }
+        self.core.scoped.preparation_notices.clear();
         let period = matches!(self.core.analysis_cfg.ai_mode, AiMode::SemiPrecise)
             .then(|| self.design_seismic_period())
             .transpose();
@@ -129,6 +130,10 @@ impl App {
             initialize_stories,
         );
         if let Err(reason) = period {
+            self.core
+                .scoped
+                .preparation_notices
+                .push(Diagnostic::warning("D09002", reason.clone()));
             self.report_notice(reason);
         }
         if result.as_ref().is_ok_and(|report| report.nodes_renumbered) {
@@ -152,7 +157,8 @@ impl App {
                 }
                 self.core.scoped.auto_load_frame_preparation = Some(report.frame_preparation);
                 for notice in report.notices {
-                    self.report_notice(notice);
+                    self.report_notice(notice.message.clone());
+                    self.core.scoped.preparation_notices.push(notice);
                 }
                 self.core.scoped.auto_load_sync_hash = Some(self.compute_auto_load_sync_hash());
             }

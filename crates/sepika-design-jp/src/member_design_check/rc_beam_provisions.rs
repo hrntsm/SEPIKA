@@ -5,6 +5,7 @@ use sepika_core::section_shape::SectionShape;
 use crate::{CheckComponent, CheckKind, CheckOutcome, CheckResult, DesignCtx, MemberForcesAt};
 
 pub(super) fn include_member_provisions(
+    diagnostics: &mut Vec<sepika_core::diagnostic::Diagnostic>,
     rows: &mut Vec<(ElemId, f64, CheckOutcome)>,
     first: usize,
     elem: ElemId,
@@ -14,6 +15,14 @@ pub(super) fn include_member_provisions(
     let Some(provisions) = crate::rc::beam_provisions(shape, true) else {
         return;
     };
+    diagnostics.extend(
+        provisions
+            .determined
+            .warnings
+            .iter()
+            .cloned()
+            .map(|d| d.member(elem).at(format!("ξ={station}"))),
+    );
     let checked_center = rows[first..]
         .iter()
         .any(|(_, pos, outcome)| *pos == station && matches!(outcome, CheckOutcome::Checked(_)));

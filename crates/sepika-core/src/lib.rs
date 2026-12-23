@@ -30,3 +30,5 @@ pub use model::*;
 pub mod standard_material;
 
 pub mod wall_expand;
+
+pub mod diagnostic;

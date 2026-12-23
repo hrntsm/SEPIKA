@@ -114,12 +114,17 @@ impl App {
     ) {
         let input_key = ResultInputKey::Pushover(self.core.analysis_cfg.push_dir);
         let input = self.result_input(&input_key);
+        let scope = DiagnosticScope::Pushover(
+            self.core.analysis_cfg.push_dir,
+            self.core.analysis_cfg.push_sign,
+        );
+        self.clear_attempt(&scope);
         match res {
             Ok(mut result) => {
                 if sepika_job::holding::points::holding_run_sign(&result)
                     != self.core.analysis_cfg.push_sign
                 {
-                    self.report_error("増分解析結果の加力符号が実行条件と一致しません");
+                    self.calculation_error(scope, "増分解析結果の加力符号が実行条件と一致しません");
                     return;
                 }
                 result.identify_wall_input(input.clone());
@@ -174,7 +179,7 @@ impl App {
                 self.core.scoped.staleness.mark_fresh();
                 self.core.scoped.last_error = None;
             }
-            Err(e) => self.report_error(e),
+            Err(e) => self.calculation_error(scope, e),
         }
     }
 

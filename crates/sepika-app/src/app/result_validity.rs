@@ -414,6 +414,7 @@ fn contract_reason(category: &str, saved: Option<u32>, current: u32) -> Option<S
 
 impl App {
     pub(crate) fn validate_restored_results(&mut self) {
+        self.core.scoped.diagnostic_revision += 1;
         if self.core.scoped.results.is_none() {
             self.core.scoped.last_static = None;
             self.core.scoped.staleness.results_stale = true;

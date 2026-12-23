@@ -281,7 +281,7 @@ impl App {
         self.core.scoped.view_lumped_vibration_case = None;
         self.core.scoped.results = Some(bundle);
         self.core.scoped.staleness.mark_non_calc_edited();
-        self.report_error(reason);
+        self.calculation_error(DiagnosticScope::Lumped, reason);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -308,6 +308,10 @@ impl App {
             self.report_error("質点系の開始後に生成条件が変わったため結果を破棄しました。質点系を再実行してください。");
             return;
         }
+        let scope = source.as_ref().map_or(DiagnosticScope::Lumped, |s| {
+            DiagnosticScope::history(s, true)
+        });
+        self.clear_attempt(&scope);
         match res {
             Ok(result) => {
                 if result.response.is_some() && source.is_none() {
@@ -366,7 +370,7 @@ impl App {
                 }
                 self.core.scoped.last_error = None;
             }
-            Err(e) => self.report_error(e),
+            Err(e) => self.calculation_error(scope, e),
         }
     }
 

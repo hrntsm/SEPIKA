@@ -1,0 +1,905 @@
+//! 保持している計算結果の診断と直近の試行を、画面の選択に依存せず工程順に返す。
+use super::*;
+use sepika_job::holding::points::holding_run_sign;
+use sepika_solver::nonlinear::pushover::{PushoverResult, PushoverSign};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    Input,
+    Preparation,
+    Static,
+    Combination,
+    Modal,
+    Pushover,
+    TimeHistory,
+    Lumped,
+    LumpedTimeHistory,
+    Design,
+}
+impl Stage {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Input => "モデル整合性",
+            Self::Preparation => "準備計算",
+            Self::Static => "静的解析",
+            Self::Combination => "組合せ解析",
+            Self::Modal => "固有値解析",
+            Self::Pushover => "増分解析",
+            Self::TimeHistory => "立体時刻歴解析",
+            Self::Lumped => "質点系",
+            Self::LumpedTimeHistory => "質点系時刻歴解析",
+            Self::Design => "断面検定",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiagnosticScope {
+    Input,
+    Preparation,
+    Static(StaticCaseKey),
+    StaticBatch,
+    Combo(sepika_core::ids::LoadCombinationId),
+    Modal,
+    Pushover(SeismicDir, PushoverSign),
+    History {
+        lumped: bool,
+        nonlinear: bool,
+        identity: String,
+        wave: String,
+    },
+    Lumped,
+    Floor,
+    Design,
+}
+impl DiagnosticScope {
+    pub(super) fn history(source: &TimeHistorySource, lumped: bool) -> Self {
+        Self::History {
+            lumped,
+            nonlinear: if lumped {
+                source.cfg.lumped_nonlinear
+            } else {
+                source.cfg.th_nonlinear
+            },
+            identity: source.identity.clone(),
+            wave: source.wave_name.clone(),
+        }
+    }
+    fn stage(&self) -> Stage {
+        match self {
+            Self::Input => Stage::Input,
+            Self::Preparation => Stage::Preparation,
+            Self::Static(_) | Self::StaticBatch => Stage::Static,
+            Self::Combo(_) => Stage::Combination,
+            Self::Modal => Stage::Modal,
+            Self::Pushover(..) => Stage::Pushover,
+            Self::History { lumped: true, .. } => Stage::LumpedTimeHistory,
+            Self::History { .. } => Stage::TimeHistory,
+            Self::Lumped => Stage::Lumped,
+            Self::Design | Self::Floor => Stage::Design,
+        }
+    }
+    fn label(&self) -> String {
+        match self {
+            Self::Static(StaticCaseKey::User(id)) => format!("ケース ID {}", id.0),
+            Self::Static(StaticCaseKey::Seismic(dir)) => format!("地震 {dir:?}"),
+            Self::StaticBatch => "一括".into(),
+            Self::Floor => "床板・小梁・間柱".into(),
+            Self::Combo(id) => format!("組合せ ID {}", id.0),
+            Self::Pushover(dir, sign) => format!("{dir:?} {}", sign.label()),
+            Self::History {
+                nonlinear, wave, ..
+            } => format!("{} {wave}", if *nonlinear { "非線形" } else { "線形" }),
+            _ => String::new(),
+        }
+    }
+    fn failure_code(&self) -> &'static str {
+        match self {
+            Self::Static(_) => "D09004",
+            Self::Combo(_) => "D09005",
+            Self::StaticBatch => "D09006",
+            Self::Modal => "D09007",
+            Self::Pushover(..) => "D09008",
+            Self::History { lumped: false, .. } => "D09009",
+            Self::Lumped => "D09010",
+            Self::History { lumped: true, .. } => "D09011",
+            Self::Design => "D09012",
+            Self::Floor => "D09014",
+            Self::Preparation | Self::Input => "D08002",
+        }
+    }
+}
+
+/// 剛域比が入力確認の目安を超えるときに真。
+pub fn rigid_zone_warning(ratio: f64) -> bool {
+    ratio > 0.5
+}
+
+pub(super) struct Attempt {
+    scope: DiagnosticScope,
+    generation: u64,
+    diagnostic: Diagnostic,
+    input: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    NotRun,
+    Current,
+    Failed,
+    Previous,
+    Stale,
+    Excluded,
+}
+impl Status {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NotRun => "未実行",
+            Self::Current => "実行済み",
+            Self::Failed => "今回失敗",
+            Self::Previous => "前回結果",
+            Self::Stale => "現在入力に無効",
+            Self::Excluded => "対象外",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DiagnosticGroup {
+    pub diagnostic: Diagnostic,
+    pub occurrences: usize,
+    pub first_step: Option<u32>,
+    pub last_step: Option<u32>,
+    pub peak_ratio: Option<f64>,
+}
+impl From<Diagnostic> for DiagnosticGroup {
+    fn from(d: Diagnostic) -> Self {
+        Self {
+            first_step: d.step,
+            last_step: d.step,
+            diagnostic: d,
+            occurrences: 1,
+            peak_ratio: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DiagnosticSection {
+    pub stage: Stage,
+    pub scope: Option<DiagnosticScope>,
+    pub label: String,
+    pub status: Status,
+    pub rows: Vec<DiagnosticGroup>,
+}
+
+impl DiagnosticSection {
+    fn new(scope: DiagnosticScope, status: Status) -> Self {
+        Self {
+            stage: scope.stage(),
+            label: scope.label(),
+            scope: Some(scope),
+            status,
+            rows: vec![],
+        }
+    }
+    fn add(&mut self, d: Diagnostic) {
+        self.rows.push(d.into());
+    }
+    fn history(&mut self, count: usize, lumped: bool) {
+        if count > 0 {
+            let code = if lumped { "D06057" } else { "D06056" };
+            let mut row = DiagnosticGroup::from(Diagnostic::warning(
+                code,
+                "反復が収束しなかった時刻ステップがあります",
+            ));
+            row.occurrences = count;
+            self.rows.push(row);
+        }
+    }
+    fn pushover(&mut self, po: &PushoverResult) {
+        use std::collections::HashMap;
+        let mut indexes = HashMap::new();
+        let mut add = |mut d: Diagnostic, step: u32, ratio: Option<f64>| {
+            d.step = Some(step);
+            let member = match d.target {
+                Some(DiagTarget::Member(id)) => id,
+                _ => unreachable!(),
+            };
+            let index = *indexes
+                .entry((d.code.clone(), member, d.position.clone()))
+                .or_insert(self.rows.len());
+            let ratio = ratio.filter(|r| r.is_finite());
+            if let Some(group) = self.rows.get_mut(index) {
+                group.occurrences += 1;
+                group.first_step = group.first_step.min(Some(step));
+                group.last_step = group.last_step.max(Some(step));
+                if ratio > group.peak_ratio {
+                    group.peak_ratio = ratio;
+                    group.diagnostic = d;
+                }
+            } else {
+                self.rows.push(DiagnosticGroup {
+                    peak_ratio: ratio,
+                    ..d.into()
+                });
+            }
+        };
+        for record in &po.steel_limit_checks {
+            if let Some(d) = sepika_design_jp::steel::limits::steel_diagnostic(&record.check) {
+                add(d, record.step, record.check.ratio);
+            }
+        }
+        for shear in &po.shear_diagnostics {
+            let code = if shear.is_rc { "D06049" } else { "D06050" };
+            add(
+                Diagnostic::warning(code, &shear.reason)
+                    .member(shear.elem)
+                    .at(shear.location()),
+                shear.step,
+                None,
+            );
+        }
+        if matches!(po.mechanism, crate::analysis::MechanismType::Partial) {
+            self.add(Diagnostic::warning("D06058","部分崩壊形（機構成立未確認）です。確定点の変形・部材性能・釣合いと崩壊形の成立を確認してください。"));
+        }
+        if let Some(reason) = &po.steel_design_issue {
+            self.add(Diagnostic::warning("D07015", reason));
+        }
+        if let Some(d) = po.termination.diagnostic() {
+            self.add(d);
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub struct DiagnosticStamp {
+    generation: u64,
+    revision: u64,
+    settings: Vec<u8>,
+    held: usize,
+}
+impl App {
+    pub fn diagnostic_stamp(&self) -> DiagnosticStamp {
+        DiagnosticStamp {
+            generation: self.input_generation(),
+            revision: self.core.scoped.diagnostic_revision,
+            settings: rmp_serde::to_vec(&self.core.analysis_cfg).expect("解析設定の直列化"),
+            held: self
+                .core
+                .scoped
+                .results
+                .as_ref()
+                .map_or(0, |b| b.holding_evaluations.len()),
+        }
+    }
+    fn diagnostic_input(&self, scope: &DiagnosticScope) -> Option<Vec<u8>> {
+        let key = match scope {
+            DiagnosticScope::Pushover(dir, sign) => {
+                let mut cfg = self.core.analysis_cfg;
+                cfg.push_sign = *sign;
+                return Some(self.result_input_with_settings(&ResultInputKey::Pushover(*dir), cfg));
+            }
+            DiagnosticScope::Lumped => {
+                return Some(self.lumped_model_input_identity().into_bytes())
+            }
+            DiagnosticScope::Preparation
+            | DiagnosticScope::StaticBatch
+            | DiagnosticScope::Floor
+            | DiagnosticScope::Design => return rmp_serde::to_vec(&self.core.analysis_cfg).ok(),
+            DiagnosticScope::Modal => ResultInputKey::Modal,
+            DiagnosticScope::Static(id) => ResultInputKey::Static(*id),
+            DiagnosticScope::Combo(id) => ResultInputKey::Combo(*id),
+            _ => return None,
+        };
+        Some(self.result_input(&key))
+    }
+    pub(super) fn clear_attempt(&mut self, scope: &DiagnosticScope) {
+        self.core.scoped.diagnostic_revision += 1;
+        self.core
+            .scoped
+            .diagnostic_attempts
+            .retain(|a| &a.scope != scope);
+    }
+    pub(super) fn record_attempt(&mut self, scope: DiagnosticScope, d: Diagnostic) {
+        self.clear_attempt(&scope);
+        let input = self.diagnostic_input(&scope);
+        let generation = self.input_generation();
+        self.core
+            .scoped
+            .diagnostic_attempts
+            .retain(|a| a.generation == generation);
+        self.core.scoped.diagnostic_attempts.push(Attempt {
+            scope,
+            generation,
+            diagnostic: d,
+            input,
+        });
+    }
+    pub(super) fn calculation_error(&mut self, scope: DiagnosticScope, error: impl Into<String>) {
+        let error = error.into();
+        let diagnostic = Diagnostic::new(scope.failure_code(), DiagSeverity::Error, &error);
+        self.record_attempt(scope, diagnostic);
+        self.report_error(error);
+    }
+    fn diagnostic_section(
+        &self,
+        scope: DiagnosticScope,
+        valid: Result<(), String>,
+    ) -> DiagnosticSection {
+        let mut section = DiagnosticSection::new(scope, Status::Current);
+        if let Err(reason) = valid {
+            section.status = Status::Stale;
+            section.add(Diagnostic::new("D09015", DiagSeverity::Info, reason));
+        }
+        section
+    }
+
+    fn preparation_section(&self) -> DiagnosticSection {
+        let state = &self.core.scoped;
+        let mut prep = DiagnosticSection::new(DiagnosticScope::Preparation, Status::NotRun);
+        if let Some(p) = &state.preparation {
+            if state.staleness.preparation_stale
+                || self.core.model.mass_method != self.core.analysis_cfg.mass_method
+            {
+                prep.status = Status::Stale;
+            } else {
+                prep.status = Status::Current;
+                prep.rows = p.notices.iter().cloned().map(Into::into).collect();
+                if let Some(note) = &p.seismic_note {
+                    prep.add(Diagnostic::new("D08003", DiagSeverity::Info, note));
+                }
+                if p.seismic.as_ref().is_some_and(|sm| sm.clamped_negative_pi) {
+                    prep.add(Diagnostic::warning("D04005","層の水平外力 Pi の負値を 0 に制限しました。階の地震用重量 Wi の並びを確認してください。"));
+                }
+                for zone in &p.rigid_zones {
+                    if rigid_zone_warning(zone.ratio) {
+                        prep.add(
+                            Diagnostic::warning(
+                                "D09003",
+                                format!(
+                                    "剛域比 {:.3}。材長と剛域長を確認してください。",
+                                    zone.ratio
+                                ),
+                            )
+                            .member(zone.elem)
+                            .at(zone.direction.to_string()),
+                        );
+                    }
+                }
+                for skip in &p.torsion_skipped {
+                    prep.add(
+                        Diagnostic::warning(
+                            "D08004",
+                            format!(
+                                "節点 {} の回転拘束を確認できないため、ねじり解放を見送りました。",
+                                skip.node.0
+                            ),
+                        )
+                        .member(skip.elem),
+                    );
+                }
+            }
+        }
+        if let Some(Err((_, reason))) = self.current_frame_preparation() {
+            prep.status = Status::Failed;
+            prep.add(Diagnostic::new("D08002", DiagSeverity::Error, reason));
+        }
+        prep
+    }
+
+    fn pushover_sections(&self, b: &ResultsBundle, sections: &mut Vec<DiagnosticSection>) {
+        use DiagnosticScope as Scope;
+        let mut seen_runs = std::collections::HashSet::new();
+        for (ix, dir) in [SeismicDir::X, SeismicDir::Y].into_iter().enumerate() {
+            for run in b
+                .pushover_for_dir(dir)
+                .into_iter()
+                .chain(b.rc_beam_opposite_runs[ix].as_deref())
+            {
+                if let Some(r) = &run.wall_run {
+                    seen_runs.insert(&r.run_id);
+                }
+                let sign = holding_run_sign(run);
+                let scope = Scope::Pushover(dir, sign);
+                let valid = run.wall_run.as_ref().is_some_and(|r| {
+                    r.input_generation.is_some()
+                        && r.input_generation == self.diagnostic_input(&scope)
+                }) && b.analysis_contract_version
+                    == Some(sepika_core::result_contract::ANALYSIS_CONTRACT_VERSION);
+                let mut row = DiagnosticSection::new(
+                    scope,
+                    if valid {
+                        Status::Current
+                    } else {
+                        Status::Stale
+                    },
+                );
+                if valid {
+                    row.pushover(run);
+                    if let Err(reason) = run.target_qu_evaluation(&self.core.model, dir) {
+                        row.add(Diagnostic::warning("D06051", reason));
+                    }
+                }
+                sections.push(row);
+            }
+        }
+        for held in &b.holding_evaluations {
+            let dir = held.point.direction;
+            let sign = holding_run_sign(&held.run);
+            if held
+                .run
+                .wall_run
+                .as_ref()
+                .is_some_and(|r| !seen_runs.insert(&r.run_id))
+            {
+                continue;
+            }
+            let current = self.holding_evaluation_is_current(held);
+            let mut row = DiagnosticSection::new(
+                Scope::Pushover(dir, sign),
+                if current {
+                    Status::Current
+                } else {
+                    Status::Stale
+                },
+            );
+            row.label.push_str(&format!(
+                " 保持した評価点 {:?} step {}",
+                held.point.purpose, held.point.step
+            ));
+            if current {
+                row.pushover(&held.run);
+                if let Err(reason) = held.run.target_qu_evaluation(&self.core.model, dir) {
+                    row.add(Diagnostic::warning("D06051", reason));
+                }
+            }
+            sections.push(row);
+        }
+    }
+    fn dynamic_sections(&self, b: &ResultsBundle, sections: &mut Vec<DiagnosticSection>) {
+        use DiagnosticScope as Scope;
+        for case in &self.core.model.vibration_cases {
+            let Some((_, response)) = b.time_histories.iter().find(|(id, _)| *id == case.id) else {
+                continue;
+            };
+            let mut row = self.diagnostic_section(
+                Scope::History {
+                    lumped: false,
+                    nonlinear: case.nonlinear,
+                    identity: case.input_identity.clone().unwrap_or_default(),
+                    wave: case.wave_name.clone(),
+                },
+                self.require_result_input(ResultInputKey::TimeHistory(case.id)),
+            );
+            row.label.push_str(&format!(" ID {}", case.id.0));
+            if row.status == Status::Current {
+                row.history(response.non_converged_steps, false);
+            }
+            sections.push(row);
+        }
+        if let Some(identity) = &b.lumped_input_identity {
+            sections.push(DiagnosticSection::new(
+                Scope::Lumped,
+                if *identity == self.lumped_model_input_identity() {
+                    Status::Current
+                } else {
+                    Status::Stale
+                },
+            ));
+        }
+        for case in &self.core.model.lumped_vibration_cases {
+            let Some((_, result)) = b.lumped_results.iter().find(|(id, _)| *id == case.id) else {
+                continue;
+            };
+            let mut row = self.diagnostic_section(
+                Scope::History {
+                    lumped: true,
+                    nonlinear: case.nonlinear,
+                    identity: case.input_identity.clone().unwrap_or_default(),
+                    wave: case.wave_name.clone(),
+                },
+                self.require_result_input(ResultInputKey::LumpedTimeHistory(case.id)),
+            );
+            row.label.push_str(&format!(" ID {}", case.id.0));
+            if let Some(response) = result
+                .response
+                .as_ref()
+                .filter(|_| row.status == Status::Current)
+            {
+                row.history(response.non_converged_steps, true);
+            }
+            sections.push(row);
+        }
+    }
+    fn design_sections(&self, b: &ResultsBundle, sections: &mut Vec<DiagnosticSection>) {
+        use DiagnosticScope as Scope;
+        if !b.design_rows.is_empty()
+            || b.input_records
+                .iter()
+                .any(|(k, _)| *k == ResultInputKey::Design)
+        {
+            if let Err(reason) = self.require_design_input() {
+                sections.push(self.diagnostic_section(Scope::Design, Err(reason)));
+            } else {
+                let has_floor = !b.beam_checks.is_empty() || !b.slab_checks.is_empty();
+                if has_floor {
+                    let mut row = DiagnosticSection::new(Scope::Floor, Status::Current);
+                    row.rows = sepika_design_jp::floor::secondary_diagnostics(&b.beam_checks)
+                        .into_iter()
+                        .map(Into::into)
+                        .collect();
+                    sections.push(row);
+                }
+                if (b.design_rows.is_empty() && !has_floor) || !b.unassigned.joint_checks.is_empty()
+                {
+                    let mut row = DiagnosticSection::new(Scope::Design, Status::Current);
+                    row.rows = b
+                        .unassigned
+                        .calculation_diagnostics()
+                        .into_iter()
+                        .map(Into::into)
+                        .collect();
+                    sections.push(row);
+                }
+                for (index, check) in b.design_rows.iter().enumerate() {
+                    let mut row = DiagnosticSection::new(Scope::Design, Status::Current);
+                    row.label = match ResultInputKey::from(check.source) {
+                        ResultInputKey::Static(key) => Scope::Static(key).label(),
+                        _ => b.check_name(Some(index)).into(),
+                    };
+                    match &check.status {
+                        CheckStatus::Checked(frame) => {
+                            row.rows = frame
+                                .calculation_diagnostics()
+                                .into_iter()
+                                .map(Into::into)
+                                .collect()
+                        }
+                        CheckStatus::Failed(reason) => {
+                            row.status = Status::Failed;
+                            row.add(Diagnostic::new("D07025", DiagSeverity::Error, reason));
+                        }
+                        CheckStatus::DisplayOnly => {
+                            row.status = Status::Excluded;
+                            row.add(Diagnostic::new(
+                                "D09013",
+                                DiagSeverity::Info,
+                                "表示専用の組合せは断面検定対象外です",
+                            ));
+                        }
+                    }
+                    sections.push(row);
+                }
+            }
+        }
+    }
+    fn apply_attempts(&self, sections: &mut Vec<DiagnosticSection>) {
+        use DiagnosticScope as Scope;
+        let state = &self.core.scoped;
+        for attempt in &state.diagnostic_attempts {
+            if attempt.generation != self.input_generation()
+                || attempt.input != self.diagnostic_input(&attempt.scope)
+            {
+                continue;
+            }
+            if attempt.scope == Scope::Floor {
+                if let Some(row) = sections
+                    .iter_mut()
+                    .find(|s| s.scope == Some(Scope::Floor) && s.status == Status::Current)
+                {
+                    row.status = Status::Failed;
+                    row.add(attempt.diagnostic.clone());
+                    continue;
+                }
+            }
+            if attempt.scope == Scope::Preparation {
+                let prep = sections
+                    .iter_mut()
+                    .find(|s| s.stage == Stage::Preparation)
+                    .expect("準備計算の診断欄");
+                prep.status = Status::Failed;
+                prep.add(attempt.diagnostic.clone());
+                continue;
+            }
+            let failed = attempt.diagnostic.severity == DiagSeverity::Error;
+            let mut row = DiagnosticSection::new(
+                attempt.scope.clone(),
+                if failed {
+                    Status::Failed
+                } else {
+                    Status::Excluded
+                },
+            );
+            row.add(attempt.diagnostic.clone());
+            if failed {
+                for previous in sections.iter_mut() {
+                    if previous.scope == row.scope && previous.status == Status::Current {
+                        previous.status = Status::Previous;
+                    }
+                }
+            }
+            sections.push(row);
+        }
+    }
+    fn include_unexecuted(&self, sections: &mut Vec<DiagnosticSection>) {
+        use DiagnosticScope as Scope;
+        for scope in self
+            .core
+            .model
+            .load_cases
+            .iter()
+            .map(|c| Scope::Static(self.static_case_key(c.id)))
+            .chain(
+                self.core
+                    .model
+                    .combinations
+                    .iter()
+                    .map(|c| Scope::Combo(c.id)),
+            )
+        {
+            if !sections.iter().any(|s| s.scope.as_ref() == Some(&scope)) {
+                sections.push(DiagnosticSection::new(scope, Status::NotRun));
+            }
+        }
+        for dir in [SeismicDir::X, SeismicDir::Y] {
+            if !sections
+                .iter()
+                .any(|s| matches!(s.scope,Some(Scope::Pushover(d,_)) if d==dir))
+            {
+                sections.push(DiagnosticSection {
+                    stage: Stage::Pushover,
+                    scope: None,
+                    label: format!("{dir:?}"),
+                    status: Status::NotRun,
+                    rows: vec![],
+                });
+            }
+        }
+        for stage in [
+            Stage::Static,
+            Stage::Combination,
+            Stage::Modal,
+            Stage::TimeHistory,
+            Stage::Lumped,
+            Stage::LumpedTimeHistory,
+            Stage::Design,
+        ] {
+            if !sections.iter().any(|s| s.stage == stage) {
+                sections.push(DiagnosticSection {
+                    stage,
+                    scope: None,
+                    label: String::new(),
+                    status: Status::NotRun,
+                    rows: vec![],
+                });
+            }
+        }
+    }
+    /// 入力確認、準備計算、解析、検定の順。失敗時に保持した前回結果は独立して返す。
+    pub fn diagnostic_report(&self) -> Vec<DiagnosticSection> {
+        use DiagnosticScope as Scope;
+        let state = &self.core.scoped;
+        let mut sections = Vec::new();
+        let mut input = DiagnosticSection::new(Scope::Input, Status::Current);
+        let issues = if state.staleness.diagnostics_stale {
+            self.input_diagnostics()
+        } else {
+            state.diagnostics.clone()
+        };
+        input.rows = issues.into_iter().map(Into::into).collect();
+        sections.push(input);
+        sections.push(self.preparation_section());
+        if let Some(b) = &state.results {
+            for (key, _) in b.statics.iter() {
+                sections.push(self.diagnostic_section(
+                    Scope::Static(*key),
+                    self.require_result_input(ResultInputKey::Static(*key)),
+                ));
+            }
+            for (name, combo) in &b.combos {
+                let mut row = self.diagnostic_section(
+                    Scope::Combo(combo.id),
+                    self.require_result_input(ResultInputKey::Combo(combo.id)),
+                );
+                row.label.push_str(&format!(" {name}"));
+                sections.push(row);
+            }
+            if b.modal.is_some() {
+                sections.push(self.diagnostic_section(
+                    Scope::Modal,
+                    self.require_result_input(ResultInputKey::Modal),
+                ));
+            }
+            self.pushover_sections(b, &mut sections);
+            self.dynamic_sections(b, &mut sections);
+            self.design_sections(b, &mut sections);
+        }
+        self.apply_attempts(&mut sections);
+        self.include_unexecuted(&mut sections);
+        sections.sort_by_key(|row| (row.stage, row.status != Status::Failed));
+        sections
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sepika_solver::nonlinear::pushover::{
+        PushoverTermination, SteelLimitCheck, SteelLimitKind, SteelLimitRecord,
+    };
+
+    #[test]
+    fn 固有値と線形非線形時刻歴を別々に保持し未収束回数は対象ケースだけに示す() {
+        let mut app = App::default();
+        let mut model = crate::sample::portal_frame();
+        model.panel_zone = sepika_core::model::PanelZoneMode::None;
+        app.load_model(model);
+        app.generate_stories_action();
+        app.run_eigen(1);
+        app.core.analysis_cfg.th_duration = 0.1;
+        for nonlinear in [false, true] {
+            app.core.analysis_cfg.th_nonlinear = nonlinear;
+            app.run_time_history_sample();
+            assert!(
+                app.core.scoped.last_error.is_none(),
+                "{:?}",
+                app.core.scoped.last_error
+            );
+        }
+        let histories = &mut app.core.scoped.results.as_mut().unwrap().time_histories;
+        assert_eq!(histories.len(), 2);
+        histories[1].1.non_converged_steps = 3;
+        let sections = app.diagnostic_report();
+        assert!(sections
+            .iter()
+            .any(|s| s.stage == Stage::Modal && s.status == Status::Current));
+        let current = sections
+            .iter()
+            .filter(|s| s.stage == Stage::TimeHistory && s.status == Status::Current)
+            .collect::<Vec<_>>();
+        assert_eq!(current.len(), 2);
+        assert!(matches!(
+            current[0].scope,
+            Some(DiagnosticScope::History {
+                nonlinear: false,
+                ..
+            })
+        ));
+        assert!(current[0].rows.is_empty());
+        assert!(matches!(
+            current[1].scope,
+            Some(DiagnosticScope::History {
+                nonlinear: true,
+                ..
+            })
+        ));
+        assert_eq!(current[1].rows[0].diagnostic.code, "D06056");
+        assert_eq!(current[1].rows[0].occurrences, 3);
+    }
+
+    #[test]
+    fn 入力のエラーを準備や未実行の解析と区別して再チェックする() {
+        let mut app = App::default();
+        let report = app.diagnostic_report();
+        assert!(report[0]
+            .rows
+            .iter()
+            .any(|row| row.diagnostic.code == "D06002"
+                && row.diagnostic.severity == DiagSeverity::Error));
+        assert_eq!(report[1].status, Status::NotRun);
+        app.load_model(crate::sample::portal_frame());
+        app.run_preparation();
+        let report = app.diagnostic_report();
+        assert_eq!(report[1].status, Status::Current);
+        assert!(!report[0]
+            .rows
+            .iter()
+            .any(|row| row.diagnostic.code == "D06002"));
+        assert!(!rigid_zone_warning(0.5));
+        assert!(rigid_zone_warning(0.501));
+    }
+
+    fn portal() -> App {
+        let mut app = App::default();
+        let mut model =
+            crate::app::tests::with_explicit_pushover_gravity(crate::sample::portal_frame());
+        model.panel_zone = sepika_core::model::PanelZoneMode::None;
+        app.load_model(model);
+        app.generate_stories_action();
+        app.core.analysis_cfg.push_steps = 2;
+        app.run_pushover();
+        app
+    }
+    fn warning(step: u32, id: u32, at_i: bool, ratio: f64) -> SteelLimitRecord {
+        SteelLimitRecord {
+            step,
+            prevents_adoption: false,
+            check: SteelLimitCheck {
+                member: ElemId(id),
+                at_i: Some(at_i),
+                interval_mm: None,
+                kind: SteelLimitKind::BeamWidthThickness,
+                ratio: Some(ratio),
+                detail: format!("照査 {step}"),
+                stop_at_capacity: false,
+                ends: [false; 2],
+            },
+        }
+    }
+    #[test]
+    fn 部材と材端ごとに発生回数と最大比の位置を保存結果から復元する() {
+        let mut app = portal();
+        let mut run = app.displayed_pushover().unwrap().clone();
+        run.steel_limit_checks = (1..=100)
+            .map(|step| warning(step, 2, true, if step == 43 { 1.5 } else { 1.1 }))
+            .collect();
+        run.steel_limit_checks.push(warning(40, 2, false, 1.2));
+        run.steel_limit_checks.push(warning(50, 1, true, 1.3));
+        app.apply_job_result(JobResult::Pushover(Box::new(Ok(run))));
+        let path = crate::app::tests::test_tmp().join("diagnostics.ovika");
+        app.save_project_to(path.clone());
+        let mut loaded = App::default();
+        loaded.open_project_from(path);
+        for session in [&app, &loaded] {
+            let report = session.diagnostic_report();
+            assert!(report.windows(2).all(|s| s[0].stage <= s[1].stage));
+            let rows = report
+                .iter()
+                .flat_map(|s| &s.rows)
+                .filter(|r| r.diagnostic.code == "D07004")
+                .collect::<Vec<_>>();
+            assert_eq!(rows.len(), 3, "{:?}", session.core.scoped.last_error);
+            let row = rows[0];
+            assert_eq!(row.diagnostic.target, Some(DiagTarget::Member(ElemId(2))));
+            assert_eq!(row.diagnostic.position.as_deref(), Some("i端"));
+            assert_eq!(
+                (row.occurrences, row.first_step, row.last_step),
+                (100, Some(1), Some(100))
+            );
+            assert_eq!((row.peak_ratio, row.diagnostic.step), (Some(1.5), Some(43)));
+            assert_eq!(rows[1].diagnostic.position.as_deref(), Some("j端"));
+            assert_eq!(rows[2].occurrences, 1);
+        }
+    }
+    #[test]
+    fn 別方向の表示と実行で直近失敗と前回結果を失わず条件変更で無効にする() {
+        let mut app = portal();
+        let mut run = app.displayed_pushover().unwrap().clone();
+        run.termination = PushoverTermination::TangentSingular { load_factor: 0.5 };
+        app.apply_job_result(JobResult::Pushover(Box::new(Ok(run.clone()))));
+        app.apply_job_result(JobResult::Pushover(Box::new(Err("再計算失敗".into()))));
+        let statuses = |app: &App| {
+            app.diagnostic_report()
+                .into_iter()
+                .filter(|s| matches!(s.scope, Some(DiagnosticScope::Pushover(SeismicDir::X, _))))
+                .map(|s| {
+                    (
+                        s.status,
+                        s.rows.iter().any(|r| r.diagnostic.code == "D09008"),
+                        s.rows.iter().any(|r| r.diagnostic.code == "D06044"),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected = [
+            (Status::Failed, true, false),
+            (Status::Previous, false, true),
+        ];
+        assert_eq!(statuses(&app), expected);
+        assert!(app
+            .diagnostic_report()
+            .iter()
+            .any(|s| s.stage == Stage::Modal && s.status == Status::NotRun));
+        app.set_pushover_view_dir(SeismicDir::Y);
+        app.core.analysis_cfg.push_dir = SeismicDir::Y;
+        app.run_pushover();
+        assert_eq!(statuses(&app), expected);
+        app.core.analysis_cfg.push_steps = 3;
+        assert_eq!(statuses(&app), [(Status::Stale, false, false)]);
+        app.core.analysis_cfg.push_steps = 2;
+        app.core.analysis_cfg.push_dir = SeismicDir::X;
+        app.apply_job_result(JobResult::Pushover(Box::new(Ok(run))));
+        assert_eq!(statuses(&app), [(Status::Current, false, true)]);
+    }
+}

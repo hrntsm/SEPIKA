@@ -248,6 +248,7 @@ pub struct MemberDesignCheckReport<Members = Vec<(ElemId, f64, CheckOutcome)>> {
     /// 部材断面検定（危険断面位置を含む）。
     /// 材軸ねじりとそれを含む組合せを含まない。
     pub member_checks: Members,
+    pub diagnostics: Vec<sepika_core::diagnostic::Diagnostic>,
     /// 一部未算定のRC断面で確定した曲げ・せん断。総合判定には含めない。
     pub rc_section_references: Vec<(ElemId, f64, CheckResult)>,
     /// RC柱の短期圧縮靱性推奨の付記。長期は空で、許容応力度の検定比・合否に含めない。
@@ -1080,6 +1081,7 @@ fn run_member_design_checks_impl(
     let mut member_checks: Vec<(ElemId, f64, CheckOutcome)> = Vec::new();
     let minimum = column_minimum::targets(model, options);
     let mut rc_section_references = Vec::new();
+    let mut diagnostics = Vec::new();
     let mut lateral_bracing_references = Vec::new();
     let mut steel_deflection_references = Vec::new();
     let mut standalone_deflection_checks = Vec::new();
@@ -1238,6 +1240,7 @@ fn run_member_design_checks_impl(
                 }
                 if let Some(shape) = rc_beam_shape {
                     rc_beam_provisions::include_member_provisions(
+                        &mut diagnostics,
                         &mut member_checks,
                         first_row,
                         elem.id,
@@ -1400,6 +1403,7 @@ fn run_member_design_checks_impl(
             if structure == StructureKind::Rc && kind == Ok(MemberKind::Girder) {
                 if let Some(shape @ SectionShape::RcBeamRect { .. }) = sec.shape.as_ref() {
                     rc_beam_provisions::include_member_provisions(
+                        &mut diagnostics,
                         &mut member_checks,
                         member_first_row,
                         *elem_id,
@@ -2760,7 +2764,12 @@ fn run_member_design_checks_impl(
                         },
                     )
                 };
-                let (mut outcome, mut incomplete) = check(&mfa);
+                let (mut outcome, mut incomplete, warnings) = check(&mfa);
+                diagnostics.extend(
+                    warnings
+                        .into_iter()
+                        .map(|d| d.member(*elem_id).at(format!("ξ={pos}"))),
+                );
                 if is_rc_column {
                     let long = long_mf_by_id
                         .as_ref()
@@ -2799,7 +2808,7 @@ fn run_member_design_checks_impl(
                     };
                     match extra {
                         Ok(Some((demand, label))) => {
-                            let (mut additional, issue) = check(&demand);
+                            let (mut additional, issue, _) = check(&demand);
                             if let Some(r) = &reference {
                                 r.append(&demand, &mut additional);
                             }
@@ -3042,6 +3051,13 @@ fn run_member_design_checks_impl(
                     if let Some(provisions) =
                         crate::rc::column_member_provisions(shape, material, &ctx)
                     {
+                        diagnostics.extend(
+                            provisions
+                                .warnings
+                                .iter()
+                                .cloned()
+                                .map(|d| d.member(*elem_id).at(format!("ξ={pos}"))),
+                        );
                         rc_column_faces::add_provisions(
                             &mut member_checks,
                             member_first_row,
@@ -3062,6 +3078,7 @@ fn run_member_design_checks_impl(
                             .and_then(|sec| sec.shape.as_ref())
                         {
                             rc_beam_provisions::include_member_provisions(
+                                &mut diagnostics,
                                 &mut member_checks,
                                 member_first_row,
                                 *elem_id,
@@ -3072,6 +3089,7 @@ fn run_member_design_checks_impl(
                     }
                 } else {
                     rc_beam_provisions::include_member_provisions(
+                        &mut diagnostics,
                         &mut member_checks,
                         member_first_row,
                         *elem_id,
@@ -3259,6 +3277,7 @@ fn run_member_design_checks_impl(
 
     if route_targets.is_some() {
         return Ok(MemberDesignCheckReport {
+            diagnostics,
             member_checks,
             rc_section_references,
             ..Default::default()
@@ -3306,6 +3325,7 @@ fn run_member_design_checks_impl(
         Vec::new()
     };
     Ok(MemberDesignCheckReport {
+        diagnostics,
         member_checks,
         rc_section_references,
         rc_column_ductility_advisories,

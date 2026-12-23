@@ -127,6 +127,32 @@ pub enum PushoverTermination {
 }
 
 impl PushoverTermination {
+    pub fn diagnostic(&self) -> Option<sepika_core::diagnostic::Diagnostic> {
+        use sepika_core::diagnostic::{DiagSeverity, Diagnostic};
+        let code = match self {
+            Self::TargetReached => return None,
+            Self::StiffnessDrop { .. } => "D06040",
+            Self::TargetResolutionLimit { .. } => "D06041",
+            Self::StepLimit { .. } => "D06042",
+            Self::NonConvergence { .. } => "D06043",
+            Self::TangentSingular { .. } => "D06044",
+            Self::ConcreteCompressionLimit { .. } => "D06045",
+            Self::SteelMemberLimit { .. } => "D06046",
+            Self::SteelPlasticNonConvergence { .. } => "D06047",
+            Self::RcWallShearLimit { .. } => "D06048",
+            Self::LambdaCap { .. } => "D06052",
+            Self::RcWallShearBreak { .. } => "D06053",
+            Self::RcBrittleBreak { .. } => "D06054",
+            Self::Unknown => "D06055",
+        };
+        let severity = if self.is_premature() || matches!(self, Self::Unknown) {
+            DiagSeverity::Warning
+        } else {
+            DiagSeverity::Info
+        };
+        Some(Diagnostic::new(code, severity, self.describe()))
+    }
+
     /// ステップ数上限または数値的な理由で途中で打ち切られたか。
     pub fn is_premature(&self) -> bool {
         matches!(

@@ -27,6 +27,39 @@ pub type BeamCheck = (
 /// スラブ（床板）設計結果1件（`(床板 id, 設計結果)`）。
 pub type SlabCheck = (sepika_core::ids::SlabId, super::SlabDesignResult);
 
+pub fn secondary_diagnostics(checks: &[BeamCheck]) -> Vec<sepika_core::diagnostic::Diagnostic> {
+    use sepika_core::diagnostic::Diagnostic;
+    let mut rows = Vec::new();
+    for (_, target, result) in checks {
+        let label = match target {
+            BeamCheckTarget::SecondaryBeam { member } => format!("小梁 ID {}", member.0),
+            BeamCheckTarget::SecondaryPost { member } => format!("間柱 ID {}", member.0),
+        };
+        if result.unchecked {
+            rows.push(
+                Diagnostic::warning(
+                    "D07031",
+                    result
+                        .web_shear_issue
+                        .as_deref()
+                        .unwrap_or("未検定の項目があります。部材力と接合条件を確認してください。"),
+                )
+                .at(&label),
+            );
+        }
+        if crate::ratio_verdict(result.ratio) == Some(false) {
+            rows.push(
+                Diagnostic::warning(
+                    "D07032",
+                    format!("検定比 {:.4} が上限を超えています。", result.ratio),
+                )
+                .at(label),
+            );
+        }
+    }
+    rows
+}
+
 pub type FloorDesignChecks = (Vec<BeamCheck>, Vec<SlabCheck>, Vec<String>);
 
 /// 支持条件の確認後、同じモデルで床板・小梁・間柱を検定する。

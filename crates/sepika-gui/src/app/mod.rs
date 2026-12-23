@@ -1,3 +1,4 @@
+mod diagnostic_panel;
 use sepika_app::analysis::{AiMode, SeismicDir};
 use sepika_app::ids::{
     ElemId, LoadCaseId, LumpedVibrationCaseId, MaterialId, NodeId, SectionId, VibrationCaseId,
@@ -311,6 +312,7 @@ pub struct UiState {
 /// ドラフト・詳細ウィンドウの選択部材とそのキャッシュ・作成モードの選択節点）を
 /// ここへ置く。[`App::load_model`] が `Default::default()` の代入で丸ごと破棄する。
 pub struct UiModelScoped {
+    diagnostic_cache: diagnostic_panel::Cache,
     pub(crate) modeling_analysis: crate::viewer::ModelingAnalysis,
     pub(crate) search: search::Search,
     pub opened_reference: Option<references::TargetReference>,
@@ -422,6 +424,7 @@ pub struct UiModelScoped {
 impl Default for UiModelScoped {
     fn default() -> Self {
         Self {
+            diagnostic_cache: Default::default(),
             modeling_analysis: Default::default(),
             search: Default::default(),
             opened_reference: None,
@@ -1092,7 +1095,9 @@ impl App {
                         {
                             self.ui.view.bottom_tab = BottomTab::Preparation;
                         }
-                        let (diag_errors, diag_warnings) = self.diagnostics_counts();
+                        let cache=&mut self.ui.scoped.diagnostic_cache;
+                        if !self.session.state().scoped.staleness.diagnostics_stale{cache.refresh(&self.session);}
+                        let (diag_errors, diag_warnings) = cache.counts;
                         let diag_label = if !self.session.state().scoped.staleness.diagnostics_stale
                             && (diag_errors > 0 || diag_warnings > 0)
                         {
@@ -1173,52 +1178,9 @@ impl App {
                                 ui.label("「断面」で断面形状・材料の割当・配筋を、「材料」で材料区分・Fc・Fy を変更します。");
                                 ui.label("荷重ケースは下部の「荷重」で作成します。階の生成と地震力の再計算は、右側の「① 準備計算」で「準備計算 実行」を選びます。");
                             });
-                            if self.session.state().scoped.diagnostics.is_empty() {
-                                ui.colored_label(
-                                    crate::theme::GOOD_GREEN,
-                                    "問題は見つかりませんでした",
-                                );
-                            } else {
-                                egui::ScrollArea::vertical()
-                                    .id_salt("bottom_diag")
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        for i in 0..self.state().scoped.diagnostics.len() {
-                                            let (color, icon, message, target) = {
-                                                let d = &self.session.state().scoped.diagnostics[i];
-                                                let color = match d.severity {
-                                                    DiagSeverity::Error => crate::theme::ERROR_RED,
-                                                    DiagSeverity::Warning => {
-                                                        crate::theme::WARN_TEXT
-                                                    }
-                                                    DiagSeverity::Info => crate::theme::UI_TEXT,
-                                                };
-                                                let icon = match d.severity {
-                                                    DiagSeverity::Error | DiagSeverity::Warning => {
-                                                        "⚠"
-                                                    }
-                                                    DiagSeverity::Info => "ℹ",
-                                                };
-                                                (color, icon, d.message.clone(), d.target)
-                                            };
-                                            let text = egui::RichText::new(format!(
-                                                "{} {}",
-                                                icon, message
-                                            ))
-                                            .color(color);
-                                            if let Some(target) = target {
-                                                let resp = ui
-                                                    .selectable_label(false, text)
-                                                    .on_hover_text("クリックで 3D 選択");
-                                                if resp.clicked() {
-                                                    self.select_diagnostic_target(target);
-                                                }
-                                            } else {
-                                                ui.label(text);
-                                            }
-                                        }
-                                    });
-                            }
+                            let cache=&mut self.ui.scoped.diagnostic_cache;
+                            cache.refresh(&self.session);
+                            if let Some(target)=cache.show(ui){self.select_diagnostic_target(target);}
                         }
                     }
                 })

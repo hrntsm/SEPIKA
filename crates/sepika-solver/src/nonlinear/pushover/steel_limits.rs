@@ -40,6 +40,9 @@ impl SteelLimitKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SteelLimitCheck {
     pub member: ElemId,
+    /// せん断と曲げの材端照査では true が i端、false が j端。
+    #[serde(default)]
+    pub at_i: Option<bool>,
     pub interval_mm: Option<[f64; 2]>,
     pub kind: SteelLimitKind,
     /// 1.0 が限度。算定条件が確認できなければ None。

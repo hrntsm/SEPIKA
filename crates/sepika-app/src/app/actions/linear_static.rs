@@ -34,7 +34,7 @@ fn store_combination(
 }
 
 impl App {
-    pub(super) fn static_case_key(&self, id: LoadCaseId) -> StaticCaseKey {
+    pub(in crate::app) fn static_case_key(&self, id: LoadCaseId) -> StaticCaseKey {
         self.standard_lateral_case(id)
             .unwrap_or(StaticCaseKey::User(id))
     }
@@ -159,6 +159,7 @@ impl App {
         let input = self.result_input(&input_key);
         match res {
             Ok(res) => {
+                self.clear_attempt(&DiagnosticScope::Static(key));
                 let mut bundle = self.take_results_for_analysis();
                 bundle.record_scoped_input(input_key, input, self.result_source_reference());
 
@@ -173,7 +174,7 @@ impl App {
             }
             Err(e) => {
                 self.invalidate_static_key(key);
-                self.report_error(e);
+                self.calculation_error(DiagnosticScope::Static(key), e);
             }
         }
     }
@@ -278,7 +279,11 @@ impl App {
             Ok(job) => Some(job),
             Err(error) => {
                 self.invalidate_static_combo(index);
-                self.report_error(error);
+                if let Some(combo) = self.core.model.combinations.get(index) {
+                    self.calculation_error(DiagnosticScope::Combo(combo.id), error);
+                } else {
+                    self.report_error(error);
+                }
                 None
             }
         }
@@ -294,7 +299,7 @@ impl App {
             Ok(items) => self.store_static_results(items, false),
             Err(e) => {
                 self.remove_excluded_static_results(&(Vec::new(), vec![id]));
-                self.report_error(e);
+                self.calculation_error(DiagnosticScope::Combo(id), e);
             }
         }
     }
@@ -431,11 +436,12 @@ impl App {
             Ok(items) => items,
             Err(e) => {
                 self.invalidate_static_all_targets();
-                self.report_error(e);
+                self.calculation_error(DiagnosticScope::StaticBatch, e);
                 return;
             }
         };
 
+        self.clear_attempt(&DiagnosticScope::StaticBatch);
         self.store_static_results(items, true);
     }
 
@@ -447,10 +453,18 @@ impl App {
         for failure in items.failures {
             match failure {
                 StaticFailure::Case(id, reason) => {
+                    self.record_attempt(
+                        DiagnosticScope::Static(self.static_case_key(id)),
+                        Diagnostic::new("D09004", DiagSeverity::Error, &reason),
+                    );
                     failed_cases.push(id);
                     errors.push(reason);
                 }
                 StaticFailure::Combination(id, reason) => {
+                    self.record_attempt(
+                        DiagnosticScope::Combo(id),
+                        Diagnostic::new("D09005", DiagSeverity::Error, &reason),
+                    );
                     failure_reasons.insert(id, reason.clone());
                     failed_combos.push(id);
                     errors.push(reason);
@@ -494,6 +508,7 @@ impl App {
         let last_case = cases.last().map(|(key, _, _)| *key);
         if !cases.is_empty() {
             for (key, input, _) in &cases {
+                self.clear_attempt(&DiagnosticScope::Static(*key));
                 bundle.record_scoped_input(
                     ResultInputKey::Static(*key),
                     input.clone(),
@@ -506,6 +521,7 @@ impl App {
         }
         let mut last_combo = None;
         for (input, res) in combos {
+            self.clear_attempt(&DiagnosticScope::Combo(res.id));
             let Some(pos) =
                 store_combination(&mut bundle, &self.core.model, res, input, reference.clone())
             else {

@@ -3,11 +3,6 @@
 use super::*;
 use sepika_core::model::{LoadCaseKind, StoryLevelKind, StoryStructure, ZoneSource};
 
-/// 剛域比がこの値を超える部材を「剛域が大きい」として注意喚起する
-/// （可とう長が材長の半分を切ると応力・剛性が剛域の設定に強く支配されるため、
-/// 直交材せいの入力ミスを疑う目安として用いる）。
-pub const RIGID_ZONE_RATIO_WARN: f64 = 0.5;
-
 impl App {
     /// 現在の入力と荷重・質量設定に対応する部材判定。未実行・陳腐化・不成立では案内を返す。
     pub fn prepared_frame_analysis(
@@ -105,6 +100,7 @@ impl App {
     ///
     /// 割当領域の再構築は解析ジョブと同じ順で行い、GUI の表示・操作対象を解析入力と一致させる。
     fn refresh_preparation(&mut self, story_error: Option<&str>) {
+        self.clear_attempt(&DiagnosticScope::Preparation);
         self.core.scoped.preparation = None;
         self.core.scoped.prepared_frame_analysis = None;
         self.core.analysis_cfg.apply_parallelism();
@@ -123,8 +119,17 @@ impl App {
             self.record_prepared_frame_analysis();
         }
         match self.build_preparation_result() {
-            Ok(result) => self.core.scoped.preparation = Some(result),
+            Ok(mut result) => {
+                result.notices = self.core.scoped.preparation_notices.clone();
+                self.core.scoped.preparation = Some(result)
+            }
             Err(error) => {
+                if !matches!(self.current_frame_preparation(), Some(Err(_))) {
+                    self.record_attempt(
+                        DiagnosticScope::Preparation,
+                        Diagnostic::new("D08002", DiagSeverity::Error, &error),
+                    );
+                }
                 self.core.scoped.last_error = Some(error);
                 return;
             }

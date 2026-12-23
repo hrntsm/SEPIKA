@@ -332,6 +332,8 @@ impl App {
         {
             return;
         }
+        self.clear_attempt(&DiagnosticScope::Design);
+        self.clear_attempt(&DiagnosticScope::Floor);
         let batch = matches!(targets, Some(DesignTargets::All));
         let frame_design_requested = targets.is_some()
             || self.core.scoped.last_static.is_some()
@@ -342,7 +344,10 @@ impl App {
                 .as_ref()
                 .is_some_and(|r| !r.joint_checks.is_empty());
         if targets.is_none() && frame_design_requested && self.core.scoped.last_static.is_none() {
-            self.report_error("参照解析結果の選択がありません。解析を再実行してください。");
+            self.calculation_error(
+                DiagnosticScope::Design,
+                "参照解析結果の選択がありません。解析を再実行してください。",
+            );
             return;
         }
         self.core.scoped.staleness.design_stale = true;
@@ -353,14 +358,14 @@ impl App {
         match prepare_design(&mut self.core.model, frame_design_requested) {
             Ok(panels) => self.core.scoped.generated_panels = panels,
             Err(reason) => {
-                self.report_error(reason);
+                self.calculation_error(DiagnosticScope::Design, reason);
                 return;
             }
         }
         let (beam_checks, slab_checks, support_errors) = match check_floor(&self.core.model) {
             Ok(checks) => checks,
             Err(reason) => {
-                self.report_error(reason);
+                self.calculation_error(DiagnosticScope::Design, reason);
                 return;
             }
         };
@@ -387,17 +392,28 @@ impl App {
             }
             match &rows[0].status {
                 CheckStatus::DisplayOnly => {
+                    self.record_attempt(
+                        DiagnosticScope::Design,
+                        Diagnostic::new(
+                            "D09013",
+                            DiagSeverity::Info,
+                            "表示専用の組合せは断面検定対象外です",
+                        ),
+                    );
                     self.report_notice("表示専用の組合せは断面検定対象外です".to_string());
                     return;
                 }
                 CheckStatus::Failed(reason) => {
-                    self.report_error(reason.clone());
+                    self.calculation_error(DiagnosticScope::Design, reason.clone());
                     return;
                 }
                 CheckStatus::Checked(_) => {}
             }
         } else if frame_design_requested {
-            self.report_error("選択した荷重状態の保存解析結果がありません");
+            self.calculation_error(
+                DiagnosticScope::Design,
+                "選択した荷重状態の保存解析結果がありません",
+            );
             return;
         }
         let bundle = self
@@ -440,7 +456,8 @@ impl App {
             ));
         }
         if !support_errors.is_empty() {
-            self.report_error(format!("床板・小梁検定: {}", support_errors.join(" / ")));
+            let reason = format!("床板・小梁検定: {}", support_errors.join(" / "));
+            self.calculation_error(DiagnosticScope::Floor, reason);
         }
     }
 }

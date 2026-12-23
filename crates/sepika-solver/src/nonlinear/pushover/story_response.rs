@@ -1339,6 +1339,7 @@ mod tests {
         let purpose = EvaluationPurpose::HoldingCapacity;
         let [before, first, after] = [0, 1, 2].map(|step| point(&po, purpose, SeismicDir::X, step));
         let unsupported = SteelLimitCheck {
+            at_i: None,
             member: ElemId(7),
             interval_mm: None,
             kind: SteelLimitKind::ShearWithBending,

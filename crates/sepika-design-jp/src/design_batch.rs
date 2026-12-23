@@ -40,6 +40,8 @@ pub fn group_member_checks(flat: Vec<(ElemId, PositionCheck)>) -> Vec<MemberChec
 
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FrameChecks {
+    #[serde(default)]
+    pub diagnostics: Vec<sepika_core::diagnostic::Diagnostic>,
     pub member_checks: Vec<MemberChecks>,
     #[serde(default)]
     pub rc_section_references: Vec<(ElemId, f64, crate::CheckResult)>,
@@ -60,6 +62,108 @@ pub enum CheckStatus {
     DisplayOnly,
     Failed(String),
     Checked(FrameChecks),
+}
+
+use crate::CheckAssessment;
+use sepika_core::diagnostic::{DiagSeverity, DiagTarget, Diagnostic};
+
+fn assessment_diagnostics(
+    outcome: &CheckOutcome,
+    assessment: CheckAssessment,
+    missing: &'static str,
+    exceeded: &'static str,
+    mut add: impl FnMut(Diagnostic),
+) {
+    if matches!(
+        assessment,
+        CheckAssessment::Unchecked | CheckAssessment::KnownNg(_)
+    ) {
+        let reason = match outcome {
+            CheckOutcome::Skipped { reason } => reason.as_str(),
+            CheckOutcome::Checked(_) => {
+                "未検定の項目があります。別途照査の要否を確認してください。"
+            }
+        };
+        add(Diagnostic::warning(missing, reason));
+    }
+    if assessment.verdict() == Some(false) {
+        if let Some(ratio) = assessment.ratio() {
+            add(Diagnostic::warning(
+                exceeded,
+                format!("検定比 {ratio:.4} が上限を超えています。"),
+            ));
+        }
+    }
+}
+
+impl WallCheck {
+    fn included_in_batch(&self) -> bool {
+        self.seismic_target
+            && self.skip_kind != Some(WallSkipKind::NotApplicable)
+            && self.kind != WallCheckKind::ReferenceSkeleton
+    }
+}
+
+impl FrameChecks {
+    /// 表示中の検定位置によらず、部材別の注意と未算定を返す。
+    pub fn calculation_diagnostics(&self) -> Vec<sepika_core::diagnostic::Diagnostic> {
+        use crate::RcColumnDuctilityComparison;
+        let mut rows = self.diagnostics.clone();
+        for advisory in &self.rc_column_ductility_advisories {
+            for (xi, comparison) in &advisory.positions {
+                let d=match comparison {
+                    RcColumnDuctilityComparison::Unavailable=>Diagnostic::warning("D07023","RC柱の短期圧縮靱性推奨値と比較できません"),
+                    RcColumnDuctilityComparison::Compared{compression_n_per_mm2,standard_n_per_mm2,exceeds_standard:true}=>Diagnostic::warning("D07022",format!("短期圧縮応力度 {compression_n_per_mm2:.3} N/mm² が靱性の標準推奨値 {standard_n_per_mm2:.3} N/mm² を超えます。適用条件を確認してください。")),
+                    _=>continue,
+                };
+                rows.push(d.member(advisory.elem).at(format!("ξ={xi}")));
+            }
+        }
+        for member in &self.member_checks {
+            if member.positions.is_empty() {
+                rows.push(
+                    Diagnostic::warning("D07024", "検定位置がありません").member(member.elem),
+                );
+            }
+            for (position, assessment, _) in crate::assess_positions(&member.positions) {
+                let mut add = |d: Diagnostic| {
+                    rows.push(d.member(member.elem).at(format!("ξ={}", position.xi)))
+                };
+                assessment_diagnostics(&position.outcome, assessment, "D07024", "D07026", &mut add);
+                if let CheckOutcome::Checked(result) = &position.outcome {
+                    for component in &result.components {
+                        if let Some(w) = component.rc_beam_qd1_slab_warning() {
+                            add(Diagnostic::warning("D07020", w));
+                        }
+                        if let Some(w) = component.steel_column_assumed_c() {
+                            add(Diagnostic::new("D07021", DiagSeverity::Info, w));
+                        }
+                    }
+                }
+            }
+        }
+        for joint in self.joint_checks.iter().filter(|j| j.is_assessment()) {
+            assessment_diagnostics(
+                &joint.outcome,
+                joint.assessment(),
+                "D07027",
+                "D07028",
+                |mut d| {
+                    d.target = Some(DiagTarget::Node(joint.node));
+                    rows.push(d.at(&joint.label));
+                },
+            );
+        }
+        for wall in self.wall_checks.iter().filter(|w| w.included_in_batch()) {
+            if let Some(assessment) = wall.assessment() {
+                assessment_diagnostics(&wall.outcome, assessment, "D07029", "D07030", |mut d| {
+                    d.target = wall.node.map(DiagTarget::Node);
+                    rows.push(d.at(wall.label()));
+                });
+            }
+        }
+        rows
+    }
 }
 
 impl DesignCheck {
@@ -426,10 +530,7 @@ impl<'a> Envelope<'a> {
             }
         }
         for wall in &frame.wall_checks {
-            if wall.seismic_target
-                && wall.skip_kind != Some(WallSkipKind::NotApplicable)
-                && wall.kind != WallCheckKind::ReferenceSkeleton
-            {
+            if wall.included_in_batch() {
                 self.add::<DETAILS>(
                     index,
                     CheckTarget::Wall(wall.plate, wall.elem, wall.node, wall.kind),
