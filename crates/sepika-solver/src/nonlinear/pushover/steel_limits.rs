@@ -32,6 +32,7 @@ pub enum SteelLimitKind {
     ShearGuidelineRatio,
     ShearWithBending,
     MemberUse,
+    BeamBracedByLayout,
 }
 
 impl SteelLimitKind {
@@ -39,6 +40,7 @@ impl SteelLimitKind {
         match self {
             Self::BeamWidthThickness | Self::ColumnWidthThickness => "幅厚比",
             Self::BeamUniformBracing => "保有耐力横補剛（均等配置）",
+            Self::BeamBracedByLayout => "均等配置を適用した補剛区間",
             Self::BeamLateralBuckling => "梁の横座屈耐力",
             Self::BeamPlasticBracing => "梁の塑性回転と補剛間隔",
             Self::ColumnStrength => "柱の部材耐力（一次応力、P–Δは別途照査）",
@@ -76,7 +78,7 @@ impl SteelLimitCheck {
             BeamLateralBuckling | ColumnStrength => self.ratio.is_none_or(|r| r > 1.0 + 1e-9),
             ShearWithBending | MemberUse => true,
             BeamPlasticBracing => self.ends.iter().any(|restricted| *restricted),
-            ColumnPlasticRotation | ShearGuidelineRatio => false,
+            ColumnPlasticRotation | ShearGuidelineRatio | BeamBracedByLayout => false,
         }
     }
 }
@@ -285,7 +287,7 @@ impl SteelLimits {
                 let shape = section.shape.as_ref()?;
                 let spring = model.uses_steel_nm_end_springs(elem);
                 let fiber_beam = elem.kind == sepika_core::model::ElementKind::Beam
-                    && elem.force_regime == sepika_core::model::ForceRegime::Fiber
+                    && model.member_force_regime(elem) == sepika_core::model::ForceRegime::Fiber
                     && matches!(
                         section.frame_use,
                         Some(FrameSectionUse::Girder | FrameSectionUse::Beam)
@@ -316,7 +318,7 @@ impl SteelLimits {
                 ) {
                     return None;
                 }
-                let geometry: Result<_, String> = (|| {
+                let mut geometry: Result<_, String> = (|| {
                     let ends = model
                         .primary_frame_axis_end_positions(elem)?
                         .or_else(|| {
@@ -380,6 +382,7 @@ impl SteelLimits {
                                 },
                             );
                             MemberGeometry::Beam(beam::BeamGeometry {
+                                uniform_bracing_verified: false,
                                 length_mm,
                                 flex_ends_mm: flex_ends(length_mm, model.analysis_rigid_zone(elem)),
                                 boundaries_mm: pushover_bracing_boundaries_mm(
@@ -402,7 +405,11 @@ impl SteelLimits {
                     ))
                 })();
                 if role != FrameSectionUse::Column {
-                    uniform.push(uniform_check(model, elem, &geometry));
+                    let check = uniform_check(model, elem, &geometry);
+                    if let Ok((_, MemberGeometry::Beam(beam))) = &mut geometry {
+                        beam.uniform_bracing_verified = !check.prevents_design_adoption();
+                    }
+                    uniform.push(check);
                 }
                 if !spring {
                     return None;

@@ -259,7 +259,7 @@ pub fn wall_side_column_issue_message(
 /// 仕口パネルは非線形解析の対象外として診断する。
 /// 弾性としてモデル化することが仕様である要素（`NodalSpring`、
 /// および特性を専用の属性で持つ `Damper`）は対象外。
-/// ブレースは弾性トラスに必要な幾何・断面・材料だけを診断する。
+/// 鋼ブレースは増分解析時に軸ばねの両方向の耐力も確認する。
 pub fn nonlinear_input_issues(model: &Model) -> Vec<String> {
     nonlinear_input_issues_for_kind(model, sepika_core::model::AnalysisKind::Incremental)
 }
@@ -353,10 +353,7 @@ fn nonlinear_element_input_issue(
     }
     match elem.kind {
         ElementKind::Brace => elastic_stiffness_input_issue(elem, model).or_else(|| {
-            basis
-                .steel_yield_mpa(elem, model)
-                .err()
-                .map(|reason| format!("筋かい ID {} の鋼材強度: {reason}", elem.id.0))
+            crate::frame::steel_brace::SteelBrace::try_new(elem, model, basis, kind).err()
         }),
         ElementKind::PanelZone => {
             crate::springs::panel::PanelZone::nonlinear_issue(elem, model, basis)
@@ -593,7 +590,7 @@ pub fn rc_beam_reference_input_issue(
     kind: sepika_core::model::AnalysisKind,
     basis: super::StrengthBasis,
 ) -> Option<String> {
-    model.member_rc_beam_reference(data.id)?;
+    model.resolved_rc_beam_reference(data.id)?;
     let method = frame_analysis_method(data, model, Some(kind));
     if method == Some(FrameAnalysisMethod::Elastic) {
         return None;
@@ -1043,7 +1040,7 @@ pub fn rc_beam_reference_load_issues<'a>(
                 .elements
                 .iter()
                 .find(|element| element.id == load.elem)?;
-            if model.member_rc_beam_reference(data.id).is_none()
+            if model.resolved_rc_beam_reference(data.id).is_none()
                 || super::springs::directional_areas(data,model).is_some()
                 || !super::hinge_view::resolves_to_concentrated_spring(data, model)
             {

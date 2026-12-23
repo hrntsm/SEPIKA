@@ -347,7 +347,7 @@ fn checked_length_mm(data: &ElementData, model: &Model) -> Result<f64, String> {
 fn rc_reference_stiffness(data: &ElementData, model: &Model) -> Result<f64, String> {
     use sepika_core::model::RcBeamReference;
     use sepika_core::section_shape::SectionShape;
-    match model.member_rc_beam_reference(data.id) {
+    match model.resolved_rc_beam_reference(data.id) {
         None => return Err("RC梁の逆対称・同一半部材の基準分布が未指定です".into()),
         Some(RcBeamReference::AntisymmetricHalfMember) => {
             return Err(
@@ -485,7 +485,7 @@ pub(super) fn rc_reference_issue(
         );
     }
     if !adopted {
-        if model.member_rc_beam_reference(data.id).is_some() {
+        if model.resolved_rc_beam_reference(data.id).is_some() {
             return Some(
                 "指定履歴則は採用RC梁αy基準接続の対象外です（武田型・逆行型・最大点指向型のみ）"
                     .into(),
@@ -728,7 +728,7 @@ pub fn directional_limits(
 }
 
 pub(super) fn directional_areas(data: &ElementData, model: &Model) -> Option<[Option<u32>; 2]> {
-    match model.member_rc_beam_reference(data.id)? {
+    match model.resolved_rc_beam_reference(data.id)? {
         sepika_core::model::RcBeamReference::DirectionalHalfSpan {
             slab_tension_area_mm2,
         } => Some(slab_tension_area_mm2),
@@ -815,7 +815,7 @@ pub fn rc_beam_reference_notices(data: &ElementData, model: &Model) -> Vec<Strin
         rc_rebar_ratios, RcAlphaSection, RcRebarRatios, RC_BEAM_TEST_PT,
     };
     let mut notices = vec![];
-    let Some(reference) = model.member_rc_beam_reference(data.id) else {
+    let Some(reference) = model.resolved_rc_beam_reference(data.id) else {
         return notices;
     };
     let mut report = |position: &str, ratios: RcRebarRatios, r: f64| {

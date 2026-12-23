@@ -815,7 +815,7 @@ fn elastic_wall_girder_factory_rejects_common_geometry_category_and_mass_errors(
 }
 
 #[test]
-fn nonlinear_frame_default_is_fiber_with_or_without_diaphragm_membership() {
+fn nonlinear_default_uses_fiber_columns_and_end_spring_beams_independently_of_diaphragms() {
     use sepika_core::ids::StoryId;
     use sepika_core::model::{Constraint, Story};
 
@@ -864,11 +864,12 @@ fn nonlinear_frame_default_is_fiber_with_or_without_diaphragm_membership() {
                 .build(&[]);
             assert_eq!(behaviors.len(), 2);
             for (data, behavior) in model.elements.iter().zip(behaviors) {
-                assert!(
+                assert_eq!(
                     behavior
                         .fiber_section_states()
                         .is_some_and(|sections| !sections.is_empty()),
-                    "{kind:?}, 剛床={on_diaphragm}, 部材 ID {}: ファイバー断面の状態なし",
+                    data.id == ElemId(1),
+                    "{kind:?}, 剛床={on_diaphragm}, 部材 ID {}",
                     data.id.0
                 );
             }
@@ -973,8 +974,8 @@ fn make_brace_model() -> (Model, ElementData) {
             id: SectionId(0),
             name: "brace".into(),
             area: 2000.0,
-            iy: 0.0,
-            iz: 0.0,
+            iy: 5.0e6,
+            iz: 5.0e6,
             j: 0.0,
             depth: 100.0,
             width: 100.0,

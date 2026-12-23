@@ -51,7 +51,7 @@ impl AnalysisHingeModel {
 /// 増分解析のヒンジ表示の耐力評価位置（i端・j端の順）。
 pub fn hinge_section_positions(data: &ElementData, model: &Model) -> [MemberPosition; 2] {
     if model.has_member_end_sections(data)
-        && model.member_rc_beam_reference(data.id).is_some()
+        && model.resolved_rc_beam_reference(data.id).is_some()
         && uses_total_rotation_reference(
             data,
             model,
@@ -140,7 +140,7 @@ pub fn hinge_view_dependencies(
         elastic_wall_girder: crate::frame::beam::is_elastic_wall_girder(model, data),
         wall_side_column_diagnostic: super::wall_side_column_input_issue(data, model, Some(kind)),
         rigid_zone: concentrated.then_some(data.rigid_zone),
-        rc_beam_reference: model.member_rc_beam_reference(data.id),
+        rc_beam_reference: model.resolved_rc_beam_reference(data.id),
         directional: super::directional_limits(data, model, basis),
         rc_reference_diagnostic: super::rc_beam_reference_input_issue(data, model, kind, basis),
         hysteresis: (concentrated && !coupled)

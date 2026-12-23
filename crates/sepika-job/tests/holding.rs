@@ -48,6 +48,15 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
         ));
     let loads = sepika_job::compute_seismic_auto_load_cases(&model, &cfg, None);
     sepika_job::apply_auto_load_cases(&mut model, &loads.cases);
+    let rejected = compute_pushover(model.clone(), cfg).unwrap();
+    assert!(rejected.steel_limit_checks.iter().any(|event| {
+        event.check.member.0 == 2
+            && event.check.kind
+                == sepika_solver::nonlinear::pushover::SteelLimitKind::BeamWidthThickness
+            && event.check.ratio.is_some_and(|r| r > 1.0)
+            && event.check.prevents_design_adoption()
+    }));
+    model.elements[2].force_regime = sepika_core::model::ForceRegime::Fiber;
     let seismic = |d| {
         compute_seismic(
             model.clone(),

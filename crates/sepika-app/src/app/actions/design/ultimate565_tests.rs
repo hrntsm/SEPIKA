@@ -3,7 +3,7 @@ use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination};
 
 fn analyzed() -> App {
     let mut app = App::default();
-    let mut model = crate::sample::portal_frame();
+    let mut model = crate::app::tests::fiber_portal_frame();
     model.load_cases.push(LoadCase {
         origin: Default::default(),
         id: LoadCaseId(2),

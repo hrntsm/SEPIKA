@@ -2150,7 +2150,7 @@ fn select_holding_points(app: &mut App) -> u32 {
 }
 
 #[test]
-fn steel_portal_holding_adoption_limits_preserve_response_and_imported_rc_checks() {
+fn steel_portal_uniform_bracing_allows_evaluation_and_preserves_response_and_imported_rc_checks() {
     let mut app = prepared_steel_portal(true);
     app.run_static_all();
     assert_no_error(&app, "鋼構造サンプルの静的解析");
@@ -2175,14 +2175,19 @@ fn steel_portal_holding_adoption_limits_preserve_response_and_imported_rc_checks
 
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
     for purpose in [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity] {
+        po.evaluation_point(purpose, SeismicDir::X, 1, "水平加力の初回".into())
+            .expect("均等配置で補剛された分布荷重区間を持つ鋼梁の評価点");
         let reason = po
             .evaluation_point(purpose, SeismicDir::X, last.step, "終端確定step".into())
             .unwrap_err();
-        assert!(
-            reason.contains("鋼部材の別途照査") && reason.contains("部材荷重の作用高さ"),
-            "{reason}"
-        );
+        assert!(reason.contains("片持梁型の一軸曲げ分布"), "{reason}");
     }
+    assert!(po.steel_limit_checks.iter().any(|event| {
+        event.check.kind == sepika_solver::nonlinear::pushover::SteelLimitKind::BeamBracedByLayout
+            && event.check.ratio.is_none()
+            && event.check.detail.contains("作用高さ")
+            && !event.check.prevents_design_adoption()
+    }));
     assert!(po.ds_evaluation.is_none());
     assert!(po.capacity_evaluation.is_none());
     let confirmed = po.confirmed_history.as_ref().unwrap().last().unwrap();
@@ -4175,6 +4180,9 @@ fn saved_legacy_rc_beam_reference_requires_reselection_in_both_analyses() {
 fn gui_basement_depth_edit_rejects_conflicting_ground_in_all_standard_results() {
     use sepika_core::model::StoryLevelKind;
     let mut model = four_story_steel_portal();
+    for e in &mut model.elements {
+        e.force_regime = sepika_core::model::ForceRegime::Fiber;
+    }
     model.panel_zone = sepika_core::model::PanelZoneMode::None;
     let elevations = [-9000.0, -6000.0, -3000.0, 6000.0, 12000.0];
     for (story, fl) in model.stories.iter_mut().zip(elevations) {

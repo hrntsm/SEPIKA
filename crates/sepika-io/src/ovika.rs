@@ -1413,7 +1413,7 @@ mod tests {
         model.elements[0].kind = ElementKind::Beam;
         let path = crate::test_util::test_tmp().join("frame-method.ovika");
         for (kind, method, expected) in [
-            (json!("Beam"), None, Some(ForceRegime::Fiber)),
+            (json!("Beam"), None, Some(ForceRegime::ByRole)),
             (
                 json!("Beam"),
                 Some(json!("Fiber")),
@@ -1428,6 +1428,7 @@ mod tests {
             (json!("Beam"), Some(json!(1)), None),
             (json!("Beam"), Some(json!(null)), None),
             (json!("Beam"), Some(json!("Unknown")), None),
+            (json!("Beam"), Some(json!("ByRole")), None),
             (json!(1), None, None),
             (json!({"Brace": {"tension_only": true}}), None, None),
         ] {
@@ -1456,6 +1457,11 @@ mod tests {
                     for model in [decoded.unwrap(), loaded] {
                         assert_eq!(model.elements[0].kind, ElementKind::Beam);
                         assert_eq!(model.elements[0].force_regime, method);
+                        let encoded = serde_json::to_value(&model.elements[0]).unwrap();
+                        assert_eq!(
+                            encoded.get("force_regime").is_none(),
+                            method == ForceRegime::ByRole
+                        );
                     }
                 }
                 None => {

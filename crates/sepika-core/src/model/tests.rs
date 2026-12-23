@@ -675,7 +675,7 @@ fn element_input_defaults_absent_method_and_roundtrips_explicit_choices() {
             "end_offsets_mm": [[0,0,0],[0,0,0]]
         }"#;
     let elem: ElementData = serde_json::from_str(json).unwrap();
-    assert_eq!(elem.force_regime, ForceRegime::Fiber);
+    assert_eq!(elem.force_regime, ForceRegime::ByRole);
     assert_eq!(elem.plastic_zone, None);
     assert_eq!(elem.rigid_zone, RigidZone::default());
     for (value, method) in [

@@ -28,11 +28,42 @@ fn rc_frame_input(comparison_stiffness: bool) -> Model {
     }
     m
 }
+fn rc_fiber_frame(comparison_stiffness: bool) -> Model {
+    let mut m = rc_frame_input(comparison_stiffness);
+    for e in &mut m.elements {
+        e.force_regime = ForceRegime::Fiber;
+    }
+    m
+}
+
+#[test]
+fn rc大梁の既定は材端別で定着筋未確認をゼロにしない() {
+    use sepika_core::model::RcBeamReference;
+    let mut m = rc_frame_input(true);
+    let id = ElemId(3);
+    assert_eq!(m.member_rc_beam_reference(id), None);
+    assert_eq!(
+        m.resolved_rc_beam_reference(id),
+        Some(RcBeamReference::DirectionalHalfSpan {
+            slab_tension_area_mm2: [None; 2],
+        })
+    );
+    m.combinations = default_combinations();
+    m.ultimate_gravity_combination = Some(0);
+    let settings = AnalysisSettings::default();
+    prepare_model_for_analysis(&mut m, &settings, None).unwrap();
+    let err = sepika_job::compute::compute_pushover(m, settings).unwrap_err();
+    assert!(
+        err.to_string().contains("定着したスラブ引張筋面積が未確認"),
+        "{err}"
+    );
+}
+
 #[test]
 fn 開口雑壁に接する二層の耐震壁だけを初期耐力に採用して水平加力に進む() {
     use sepika_solver::{nonlinear::pushover::PushoverTermination, statics::analysis::SeismicDir};
 
-    let mut m = rc_frame_input(true);
+    let mut m = rc_fiber_frame(true);
     m.combinations = default_combinations();
     m.ultimate_gravity_combination = Some(0);
     let settings = AnalysisSettings {
@@ -63,7 +94,7 @@ fn 開口雑壁に接する二層の耐震壁だけを初期耐力に採用し�
 #[test]
 fn 全柱梁の長期曲げ省略時も長期軸力と総曲げを保持して断面履歴を分ける() {
     use sepika_solver::statics::analysis::SeismicDir;
-    let mut model = rc_frame_input(true);
+    let mut model = rc_fiber_frame(true);
     model.retain_wall_plates(|w| w.openings.is_empty());
     model.secondary_line_weights.clear();
     model.load_cases[0]
@@ -143,7 +174,6 @@ fn directional_frame(column_springs: bool) -> (Model, AnalysisSettings) {
         .collect();
     drop(expanded);
     for id in ids {
-        model.elements[id.index()].force_regime = ForceRegime::ConcentratedSpring;
         model.set_member_rc_beam_reference(
             id,
             Some(sepika_core::model::RcBeamReference::DirectionalHalfSpan {
@@ -2571,7 +2601,7 @@ fn rc例題の梁上下と直交袖壁は定着側にだけ壁筋とコンクリ
 }
 
 fn rc_incremental_frame() -> Model {
-    let mut m = rc_frame_input(false);
+    let mut m = rc_fiber_frame(false);
     m.combinations = default_combinations();
     m.ultimate_gravity_combination = Some(0);
     let settings = AnalysisSettings::default();

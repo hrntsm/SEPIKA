@@ -4768,6 +4768,64 @@ fn 接線剛性による終了理由は数値的な打切りとして説明す�
 }
 
 #[test]
+fn inclined_steel_brace_limits_transmitted_axial_force_in_a_frame() {
+    use sepika_core::model::FrameSectionUse;
+    for (base_x_mm, expected_n) in [(-4000., 4700.), (4000., -824.5971)] {
+        let mut model = single_column_model(235., 80000.);
+        let mut base = model.nodes[0].clone();
+        base.id = sepika_core::ids::NodeId(2);
+        base.coord[0] = base_x_mm;
+        let mut brace = model.elements[0].clone();
+        brace.id = ElemId(1);
+        brace.kind = ElementKind::Brace;
+        brace.nodes[0] = base.id;
+        brace.local_axis.ref_vector = [0., 1., 0.];
+        let mut section = model.sections[0].clone();
+        section.id = sepika_core::ids::SectionId(1);
+        section.frame_use = Some(FrameSectionUse::Brace);
+        section.area = 20.;
+        section.iy = 50000.;
+        section.iz = 50000.;
+        brace.section = Some(section.id);
+        model.nodes.push(base);
+        model.sections.push(section);
+        model.elements.push(brace);
+        let map = DofMap::build(&model);
+        let reducer = Reducer::build(&model, &map);
+        let run = || {
+            pushover_analysis_recording(
+                &model,
+                &map,
+                &reducer,
+                SeismicDir::X,
+                100,
+                PushoverTarget::from_max_disp(12.),
+                &[],
+                DuctilityMethod::FirstYield,
+            )
+        };
+        let result = run().unwrap();
+        let brace = result
+            .member_response
+            .iter()
+            .find(|h| h.elem == ElemId(1))
+            .unwrap();
+        assert!(matches!(
+            result.termination,
+            PushoverTermination::TargetReached
+        ));
+        let expected_horizontal_n = f64::abs(expected_n) * 0.8;
+        assert!(
+            (brace.horizontal_force - expected_horizontal_n).abs() < 0.01,
+            "{brace:?}"
+        );
+        model.sections[1].iy = 0.;
+        let err = pushover_analysis(&model, &map, &reducer, SeismicDir::X, 2, 0., &[]).unwrap_err();
+        assert!(err.contains("Iy"), "{err}");
+    }
+}
+
+#[test]
 fn xyz_brace_public_pushover_rejects_invalid_geometry_without_panicking() {
     for case in 0..5 {
         let mut model = single_column_model(235.0, 80000.0);

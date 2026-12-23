@@ -1,6 +1,6 @@
 fn calculated() -> App {
     let mut app = App::default();
-    let mut model = crate::sample::portal_frame();
+    let mut model = crate::app::tests::fiber_portal_frame();
     model.panel_zone = sepika_core::model::PanelZoneMode::None;
     app.load_model(crate::app::tests::with_explicit_pushover_gravity(model));
     app.session_mut().core.analysis_cfg.threads = 1;

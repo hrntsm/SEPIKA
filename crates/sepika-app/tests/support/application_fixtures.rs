@@ -577,7 +577,7 @@ pub(super) fn select_holding_points(app: &mut App) {
 
 fn fes_718_ready_app() -> App {
     let mut app = App::default();
-    app.load_model(with_explicit_pushover_gravity(crate::sample::portal_frame()));
+    app.load_model(with_explicit_pushover_gravity(fiber_portal_frame()));
     app.generate_stories_action();
     app.run_seismic(SeismicDir::X);
     app.run_seismic(SeismicDir::Y);

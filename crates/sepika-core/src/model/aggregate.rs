@@ -1896,7 +1896,18 @@ impl Model {
         old
     }
 
-    /// RC梁の明示基準分布を取得する。未指定は自動接続を許可しない。
+    /// 方式を省略した矩形RC大梁は材端別基準とし、スラブ定着筋量は未確認とする。
+    pub fn resolved_rc_beam_reference(&self, elem: ElemId) -> Option<RcBeamReference> {
+        self.member_rc_beam_reference(elem).or_else(|| {
+            (self.element(elem)?.force_regime == ForceRegime::ByRole
+                && self.is_rc_rect_girder(elem))
+            .then_some(RcBeamReference::DirectionalHalfSpan {
+                slab_tension_area_mm2: [None; 2],
+            })
+        })
+    }
+
+    /// RC梁基準の明示指定だけを返す。
     pub fn member_rc_beam_reference(&self, elem: ElemId) -> Option<RcBeamReference> {
         self.member_hysteresis_attrs
             .iter()

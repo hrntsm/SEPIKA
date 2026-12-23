@@ -1,7 +1,7 @@
 fn portal_app() -> App {
     let mut app = App::default();
     app.load_model(crate::app::tests::with_explicit_pushover_gravity(
-        crate::sample::portal_frame(),
+        crate::app::tests::fiber_portal_frame(),
     ));
     app.session_mut().core.analysis_cfg.threads = 1;
     app.session_mut().core.analysis_cfg.ai_mode = AiMode::Approx;
