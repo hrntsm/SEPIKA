@@ -120,8 +120,10 @@ GUIはモデル・解析状態と表示・選択状態を分離します。編�
 各クレートの直接依存が[許可した依存先](../xtask/src/check_deps.rs)に収まることを、通常用とテスト用に分けて CI と次のコマンドで確認します。
 
 ```bash
-cargo run -p xtask -- check-deps
+cargo run -p xtask --locked -- check-deps
 ```
+
+同じ検査で、公開 API と[責務をまたぐ判定](../xtask/src/check_deps/responsibilities.rs)、[診断台帳](diagnostics.json)の登録・変更も確認します。鋼部材の照査には、ジョブから増分解析へ渡す [SteelEvaluation](../crates/sepika-solver/src/nonlinear/pushover/steel_limits.rs) を使います。[設計側](../crates/sepika-design-jp/src/steel/limits.rs)が照査し、解析側が確定前の打切りと確定後の記録を扱います。
 
 ## クレート一覧
 
@@ -133,8 +135,8 @@ cargo run -p xtask -- check-deps
 | `sepika-section` | 断面性能、曲げ耐力、RC 部材・壁のせん断耐力 |
 | `sepika-element` | 梁・板・仕口パネル要素、RC 梁の材端ばね |
 | `sepika-load` | Ai 分布・床/壁/部材の荷重・重量・質量 |
-| `sepika-solver` | 各種解析 |
-| `sepika-design-jp` | 日本仕様設計計算 |
+| `sepika-solver` | 力学量、数値解析、収束・停止制御 |
+| `sepika-design-jp` | 日本の規準の適用、設計計算と結果の採否 |
 | `sepika-io` | プロジェクト・結果の入出力、波形ライブラリ |
 | `sepika-edit` | 編集トランザクション |
 | `sepika-job` | 解析の前処理、解析条件の適用、求解と検定の実行順序 |

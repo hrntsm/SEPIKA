@@ -141,4 +141,4 @@ RC規準第8条**解説** pp.82–83（解8.20）の精度比較、p.83（解8.2
 
 T形梁の方向別補正は、日本建築学会『鉄筋コンクリート構造計算規準・同解説』第10版（2024）の8条解説 pp.82–84 を参照します。集中ばねの適用は、上記の指定と検証条件を満たす場合です。
 
-**実装参照**　材端別の断面・骨格は `crates/sepika-element/src/factory/springs/directional.rs`、実験資料の範囲と鉄筋比は `crates/sepika-section/src/rc_capacity.rs`、準備計算の注意は `rc_beam_reference_notices`（`crates/sepika-element/src/factory/springs.rs`）を参照してください。
+**実装参照**　材端別の断面・骨格は `crates/sepika-element/src/factory/springs/directional.rs`、実験資料の範囲と鉄筋比は `crates/sepika-section/src/rc_capacity.rs`、準備計算の注意は `notice`（`crates/sepika-design-jp/src/rc/beam_reference.rs`）を参照してください。
