@@ -1954,6 +1954,40 @@ fn coupled_steel_cantilever_returns_confirmed_points_below_perfect_plastic_capac
 }
 
 #[test]
+fn 円形鋼管梁だけの架構でも幅厚比の対象に依存せず材端せん断を照査する() {
+    let mut model = single_column_model(235.0, 80_000.0);
+    let mut section = SectionShape::SteelPipe {
+        outer_dia: 200.0,
+        thick: 10.0,
+    }
+    .to_section(SectionId(0), "200×10".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
+    section.material = Some(MaterialId(0));
+    model.sections[0] = section;
+    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
+    let map = DofMap::build(&model);
+    let result = pushover_analysis(
+        &model,
+        &map,
+        &Reducer::build(&model, &map),
+        SeismicDir::X,
+        3,
+        0.0,
+        &model.combinations[0].terms,
+    )
+    .unwrap();
+    assert!(result
+        .steel_limit_checks
+        .iter()
+        .any(|r| r.check.kind == SteelLimitKind::ShearGuidelineRatio
+            && r.check.ratio.is_some_and(|q| q > 0.0)));
+    assert!(!result.steel_limit_checks.iter().any(|r| matches!(
+        r.check.kind,
+        SteelLimitKind::ColumnWidthThickness | SteelLimitKind::BeamWidthThickness
+    )));
+}
+
+#[test]
 fn coupled_steel_portal_continues_after_beam_yield_under_changing_axial_force() {
     use sepika_core::model::FrameSectionUse;
     let mut model = single_column_model(500.0, 1_000_000.0);

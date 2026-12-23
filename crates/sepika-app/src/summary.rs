@@ -1548,6 +1548,31 @@ pub fn member_shear_rows(
     rows
 }
 
+/// 各部材で幅厚比の判定比が最大となった確定ステップを部材ID順に示す。
+pub fn width_thickness_warnings(
+    po: &sepika_solver::nonlinear::pushover::PushoverResult,
+) -> Vec<String> {
+    let mut peaks = std::collections::BTreeMap::new();
+    for record in &po.steel_limit_checks {
+        let check = &record.check;
+        let (Some(warning), Some(ratio)) = (check.width_thickness_warning(), check.ratio) else {
+            continue;
+        };
+        let peak = peaks
+            .entry(check.member.0)
+            .or_insert((ratio, record.step, warning));
+        if ratio > peak.0 {
+            *peak = (ratio, record.step, warning);
+        }
+    }
+    peaks
+        .into_iter()
+        .map(|(id, (ratio, step, warning))| {
+            format!("部材ID {id} step {step} 最大判定比 {ratio:.4}　{warning}")
+        })
+        .collect()
+}
+
 pub fn first_short_shear_span_warning(
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
 ) -> Option<String> {
@@ -1582,6 +1607,9 @@ pub fn steel_member_limit_rows(
                 .map_or(String::new(), |[i, j]| format!("（{i:.1}–{j:.1} mm）"));
             let label = format!("部材ID {} step {}{interval}", check.member.0, record.step);
             let mut value = format!("{} {}", check.kind.label(), check.detail);
+            if let Some(warning) = check.width_thickness_warning() {
+                value.push_str(&format!("　警告　{warning}"));
+            }
             if let Some(ratio) = check.ratio {
                 value.push_str(&format!(" 判定比 {ratio:.3}"));
             }

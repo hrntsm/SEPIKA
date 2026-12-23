@@ -52,10 +52,7 @@ impl ColumnGeometry {
             }
         };
         let [ny_n, mp_strong_nmm, mp_weak_nmm] = section.yield_surface.capacities();
-        let compression_n = -ranges[0][0];
-        if compression_n <= 1e-12 * ny_n {
-            return;
-        }
+        let compression_n = (-ranges[0][0]).max(0.0);
 
         let width_passed = member
             .variable_width(response, bounds, self.length_mm, checks)
@@ -73,6 +70,10 @@ impl ColumnGeometry {
                 ));
                 width_ratio <= 1.0
             });
+        // 幅厚比が前提外のときは第6章の耐力を算定せず、幅厚比の照査に理由を残す。
+        if !width_passed || !member.end_springs || compression_n <= 1e-12 * ny_n {
+            return;
+        }
         let mut strength = member.entry(ColumnStrength, Some(bounds), None, "");
         let mut rotation = member.entry(ColumnPlasticRotation, Some(bounds), None, "");
         let mut add_unverified = |reason: String| {
@@ -81,10 +82,6 @@ impl ColumnGeometry {
             rotation.ends = [true; 2];
             checks.extend([strength.clone(), rotation.clone()]);
         };
-        if !width_passed {
-            add_unverified("第4章の幅厚比限度を超えるため、6章の適用条件を満たしません".into());
-            return;
-        }
 
         let actions = (|| {
             let (profile, _) = response.section_force_profile_mm(bounds, self.length_mm)?;

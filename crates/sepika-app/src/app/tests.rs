@@ -2036,8 +2036,8 @@ fn steel_end_section_ranks_count_each_member_once() {
     use sepika_design_jp::secondary::holding_capacity::MemberRank::{FA, FB, FC};
 
     let mut model = with_explicit_pushover_gravity(crate::sample::portal_frame());
-    // SN400B、柱フランジ 13.0 は FC。梁は材端集中の幅厚比上限内で FB となる 9.2。
-    for (base, width) in [(0, 260.0), (1, 184.0)] {
+    // SN400B、柱フランジ 13.0 は FC、梁フランジ 10.0 は FB。
+    for (base, width) in [(0, 260.0), (1, 200.0)] {
         let mut section = SectionShape::SteelH {
             root_r: Some(13.0),
             height: 300.0,
@@ -2099,6 +2099,26 @@ fn steel_end_section_ranks_count_each_member_once() {
     app.run_seismic(SeismicDir::Y);
     app.core.analysis_cfg.push_steps = 10;
     app.run_pushover();
+    let run = app
+        .core
+        .scoped
+        .results
+        .as_ref()
+        .unwrap()
+        .pushover_x
+        .as_ref()
+        .unwrap();
+    let warnings = crate::summary::width_thickness_warnings(run);
+    assert!(
+        warnings
+            .iter()
+            .any(|row| row.contains("部材ID 2 ") && row.contains("1.0761")),
+        "{warnings:?}"
+    );
+    assert!(crate::summary::steel_member_limit_rows(run, None)
+        .iter()
+        .any(|(label, detail)| label.starts_with("部材ID 2 ")
+            && detail.contains("局部座屈による急激な耐力低下")));
     select_holding_points(&mut app);
     app.core.design_rank_auto = true;
     let (result, story_ranks) = app.compute_unconfirmed_holding_capacity().unwrap();

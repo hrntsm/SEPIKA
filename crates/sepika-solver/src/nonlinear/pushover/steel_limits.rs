@@ -70,13 +70,24 @@ pub struct SteelLimitCheck {
 }
 
 impl SteelLimitCheck {
+    /// 幅厚比超過時に設計者が確認する事項。判定比が未算定なら警告対象に含めない。
+    pub fn width_thickness_warning(&self) -> Option<&'static str> {
+        if !self.ratio.is_some_and(|r| r.is_finite() && r > 1.0) {
+            return None;
+        }
+        match self.kind {
+            SteelLimitKind::BeamWidthThickness => Some("幅厚比超過。第5章の梁の前提外です。局部座屈による急激な耐力低下のおそれを別途確認してください。"),
+            SteelLimitKind::ColumnWidthThickness => Some("幅厚比超過。第6章の圧縮柱の耐力式は適用できません。局部座屈による急激な耐力低下のおそれを別途確認してください。"),
+            _ => None,
+        }
+    }
+
     /// 鋼部材の耐力の照査結果を保有水平耐力の採用根拠にできない場合はtrue。
     pub fn prevents_design_adoption(&self) -> bool {
         use SteelLimitKind::*;
         match self.kind {
-            BeamUniformBracing | BeamWidthThickness | ColumnWidthThickness => {
-                self.ratio.is_none_or(|r| r > 1.0)
-            }
+            BeamUniformBracing => self.ratio.is_none_or(|r| r > 1.0),
+            BeamWidthThickness | ColumnWidthThickness => self.ratio.is_none_or(|r| !r.is_finite()),
             BeamLateralBuckling | ColumnStrength => self.ratio.is_none_or(|r| r > 1.0 + 1e-9),
             ShearWithBending | MemberUse => true,
             BeamPlasticBracing => self.ends.iter().any(|restricted| *restricted),
@@ -95,6 +106,7 @@ pub(super) struct SteelLimits {
 
 struct Member {
     index: usize,
+    end_springs: bool,
     id: ElemId,
     geometry: Result<(Sections, MemberGeometry), String>,
     role: Option<FrameSectionUse>,
@@ -290,22 +302,21 @@ impl SteelLimits {
             .filter_map(|(index, elem)| {
                 let section = model.element_section(elem)?;
                 let shape = section.shape.as_ref()?;
-                let spring = model.uses_steel_nm_end_springs(elem);
-                let fiber_beam = elem.kind == sepika_core::model::ElementKind::Beam
-                    && model.member_force_regime(elem) == sepika_core::model::ForceRegime::Fiber
-                    && matches!(
-                        section.frame_use,
-                        Some(FrameSectionUse::Girder | FrameSectionUse::Beam)
-                    )
-                    && matches!(shape, SectionShape::SteelH { .. });
-                if !spring && !fiber_beam {
+                if elem.kind != sepika_core::model::ElementKind::Beam
+                    || !shape.is_steel()
+                    || !model
+                        .element_material(elem)
+                        .is_some_and(|m| m.category == sepika_core::model::MaterialCategory::Steel)
+                {
                     return None;
                 }
+                let spring = model.uses_steel_nm_end_springs(elem);
                 let Some(role) = section.frame_use else {
                     return Some(Member {
                         index,
+                        end_springs: spring,
                         id: elem.id,
-                        geometry: Err("N–M連成ばねを用いる鋼部材の断面用途が未設定です".into()),
+                        geometry: Err("鋼部材の幅厚比を照査する断面用途が未設定です".into()),
                         role: None,
                     });
                 };
@@ -416,11 +427,9 @@ impl SteelLimits {
                     }
                     uniform.push(check);
                 }
-                if !spring {
-                    return None;
-                }
                 Some(Member {
                     index,
+                    end_springs: spring,
                     id: elem.id,
                     geometry,
                     role: Some(role),
@@ -428,6 +437,10 @@ impl SteelLimits {
             })
             .collect();
         Self { members, uniform }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.members.is_empty()
     }
 
     pub(super) fn evaluate(
@@ -559,6 +572,10 @@ impl Member {
                 return;
             }
         };
+        if !self.end_springs {
+            checks.push(self.entry(kinds[0], None, None, reason));
+            return;
+        }
         for (i, kind) in kinds.into_iter().enumerate() {
             let mut check = self.entry(kind, None, None, reason);
             check.ends = [i == 2; 2];
@@ -647,6 +664,31 @@ mod tests {
     use sepika_element::transform::LocalFrame;
 
     #[test]
+    fn 幅厚比は上限超過だけを警告し未算定は設計に採用しない() {
+        use SteelLimitKind::*;
+        for kind in [BeamWidthThickness, ColumnWidthThickness] {
+            for (ratio, warns, blocks) in [
+                (Some(1.0), false, false),
+                (Some(1.0001), true, false),
+                (None, false, true),
+                (Some(f64::NAN), false, true),
+            ] {
+                let check = SteelLimitCheck {
+                    member: ElemId(0),
+                    kind,
+                    interval_mm: None,
+                    ratio,
+                    detail: String::new(),
+                    stop_at_capacity: false,
+                    ends: [false; 2],
+                };
+                assert_eq!(check.width_thickness_warning().is_some(), warns);
+                assert_eq!(check.prevents_design_adoption(), blocks);
+            }
+        }
+    }
+
+    #[test]
     fn undefined_steel_member_use_keeps_analysis_but_prevents_design_adoption() {
         let mut model = super::super::tests::single_column_model(235.0, 80_000.0);
         let mut section = SectionShape::SteelPipe {
@@ -665,7 +707,7 @@ mod tests {
         assert_eq!(checks[0].ends, [false; 2]);
 
         model.elements[0].force_regime = ForceRegime::Fiber;
-        assert!(SteelLimits::new(&model).evaluate(&[]).is_empty());
+        assert_eq!(SteelLimits::new(&model).evaluate(&[]), checks);
     }
 
     #[test]
@@ -732,12 +774,22 @@ mod tests {
             assert!((widths[index].ratio.unwrap() - ratio).abs() < 1e-8);
             assert_eq!(widths[index].interval_mm, Some([2000. * index as f64; 2]));
         }
+        model.elements[0].force_regime = ForceRegime::Fiber;
+        let fiber = SteelLimits::new(&model).evaluate(&response);
+        assert_eq!(fiber.iter().collect::<Vec<_>>(), widths);
+        model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
         model.sections[2] = pipe(2, 3.);
         let failed = SteelLimits::new(&model).evaluate(&response);
         assert!(failed
             .iter()
-            .any(|c| c.detail.contains("j端") && c.prevents_design_adoption()));
-        assert_eq!(strength(&failed).ratio, None);
+            .any(|c| c.detail.contains("j端") && c.width_thickness_warning().is_some()));
+        assert!(failed
+            .iter()
+            .all(|c| c.kind == SteelLimitKind::ColumnWidthThickness
+                && !c.prevents_design_adoption()
+                && !c.stop_at_capacity));
+        model.elements[0].force_regime = ForceRegime::Fiber;
+        assert_eq!(SteelLimits::new(&model).evaluate(&response), failed);
     }
 
     #[test]
@@ -854,7 +906,8 @@ mod tests {
             .iter()
             .any(|check| check.kind == SteelLimitKind::BeamWidthThickness
                 && check.detail.contains("j端")
-                && check.prevents_design_adoption()));
+                && check.width_thickness_warning().is_some()
+                && !check.prevents_design_adoption()));
         model.set_member_end_sections(ElemId(0), [None; 2]);
 
         model.nodes[1].restraint = Dof6Mask::FREE;

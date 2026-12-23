@@ -288,6 +288,20 @@ impl App {
                 ),
             );
         }
+        let width_warnings = crate::summary::width_thickness_warnings(po);
+        if let Some(first) = width_warnings.first() {
+            ui.colored_label(crate::theme::SECONDARY_AMBER, first);
+            if width_warnings.len() > 1 {
+                ui.collapsing(
+                    format!("幅厚比超過の全{}部材", width_warnings.len()),
+                    |ui| {
+                        for warning in &width_warnings {
+                            ui.label(warning);
+                        }
+                    },
+                );
+            }
+        }
         if let Some(warning) = crate::summary::first_short_shear_span_warning(po) {
             ui.colored_label(crate::theme::SECONDARY_AMBER, warning);
         }

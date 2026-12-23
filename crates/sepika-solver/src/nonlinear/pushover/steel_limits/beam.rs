@@ -43,6 +43,9 @@ impl BeamGeometry {
                 ));
                 width_ratio.is_some_and(|r| r <= 1.0)
             });
+        if !member.end_springs {
+            return;
+        }
         let boundaries = match &self.boundaries_mm {
             Ok(boundaries) => boundaries,
             Err(reason) => {
@@ -153,10 +156,7 @@ impl BeamGeometry {
         })();
         let reason = match coupled {
             Ok(utilization) => {
-                return Ok((
-                    utilization,
-                    width_detail("式(4.2.4)、両実柱面間", utilization),
-                ));
+                return Ok((utilization, "式(4.2.4)、両実柱面間".to_owned()));
             }
             Err(reason) => reason,
         };
@@ -164,7 +164,7 @@ impl BeamGeometry {
         let (utilization, formula) =
             h.individual_width_thickness(section, (-ranges[0][0] / ny_n).max(0.0));
         let detail = format!("{formula}、個別照査への切替理由は{reason}");
-        Ok((utilization, width_detail(&detail, utilization)))
+        Ok((utilization, detail))
     }
 
     fn interval(
@@ -277,14 +277,6 @@ impl BeamGeometry {
 fn peak_position_mm(extrema: &FrameForceExtrema) -> f64 {
     let [lo, hi] = extrema.values[5];
     extrema.positions_mm[5][usize::from(hi.abs() > lo.abs())]
-}
-
-fn width_detail(description: &str, ratio: f64) -> String {
-    if ratio > 1.0 {
-        format!("{description}。幅厚比超過。局部座屈限界耐力は別途照査")
-    } else {
-        description.to_owned()
-    }
 }
 
 fn unverified(
@@ -484,6 +476,7 @@ mod tests {
         };
         let member = Member {
             index: 0,
+            end_springs: true,
             id,
             geometry: Err("試験では確認済み応答を直接照査".into()),
             role: Some(FrameSectionUse::Girder),
@@ -588,6 +581,7 @@ mod tests {
         };
         let member = Member {
             index: 0,
+            end_springs: true,
             id: ElemId(0),
             geometry: Err("試験では確認済み応答を直接照査".into()),
             role: Some(FrameSectionUse::Girder),
@@ -646,6 +640,7 @@ mod tests {
         };
         let member = Member {
             index: 0,
+            end_springs: true,
             id,
             geometry: Err("試験では確認済み応答を直接照査".into()),
             role: Some(FrameSectionUse::Girder),
@@ -695,6 +690,7 @@ mod tests {
         let mut checks = Vec::new();
         let member = Member {
             index: 0,
+            end_springs: true,
             id: ElemId(0),
             geometry: Err("試験では確認済み応答を直接照査".into()),
             role: Some(FrameSectionUse::Girder),

@@ -1237,16 +1237,17 @@ fn steel_checks(
     behaviors: &[Box<dyn ElementBehavior>],
     limits: Option<&SteelLimits>,
 ) -> Result<Vec<SteelLimitCheck>, ElementUpdateError> {
-    let Some(limits) = limits.filter(|_| {
-        behaviors
-            .iter()
-            .any(|behavior| behavior.steel_end_plasticity().is_some())
-    }) else {
+    let Some(limits) = limits else {
         return Ok(Vec::new());
     };
-    let responses = super::geom::member_recording_responses(model, behaviors)
-        .map_err(ElementUpdateError::Other)?;
-    let mut checks = limits.evaluate(&responses);
+    // 円形中空断面の梁など、幅厚比の対象外にも材端のせん断照査がある。
+    let mut checks = if limits.is_empty() {
+        Vec::new()
+    } else {
+        let responses = super::geom::member_recording_responses(model, behaviors)
+            .map_err(ElementUpdateError::Other)?;
+        limits.evaluate(&responses)
+    };
     for (element, behavior) in model.elements.iter().zip(behaviors) {
         let Some(ends) = behavior.steel_end_shear_bending() else {
             continue;
