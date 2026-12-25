@@ -409,7 +409,12 @@ impl PushoverResult {
             member_capacities_n: Vec::new(),
         };
         let confirmed = self.reference_response(point.direction, point.step)?;
-        if rows.next().is_some() || row.sign != confirmed.sign || !row.checks_unique() {
+        if rows.next().is_some()
+            || row.run_id != confirmed.run_id
+            || row.input_generation != confirmed.input_generation
+            || row.sign != confirmed.sign
+            || !row.checks_unique()
+        {
             return Err(
                 "RC耐力壁のせん断照査と確定履歴のrun・入力・加力方向・stepが不整合です".into(),
             );
@@ -1100,7 +1105,7 @@ mod tests {
             .unwrap()
             .step as usize;
         type Tamper = fn(&mut PushoverResult, usize);
-        let changes: [Tamper; 16] = [
+        let changes: [Tamper; 18] = [
             |run, step| {
                 run.rc_wall_shear.as_mut().unwrap().checks[step]
                     .run_id
@@ -1108,6 +1113,16 @@ mod tests {
             },
             |run, step| {
                 run.rc_wall_shear.as_mut().unwrap().checks[step].input_generation = Some(vec![2])
+            },
+            |run, _| {
+                for row in &mut run.rc_wall_shear.as_mut().unwrap().checks {
+                    row.input_generation = Some(vec![2]);
+                }
+            },
+            |run, _| {
+                for row in &mut run.rc_wall_shear.as_mut().unwrap().checks {
+                    row.run_id.push('x');
+                }
             },
             |run, step| run.rc_wall_shear.as_mut().unwrap().checks[step].direction = SeismicDir::Y,
             |run, step| {
