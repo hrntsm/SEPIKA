@@ -1593,6 +1593,7 @@ fn finite_extreme_g_rejects_computed_beam_stiffness_without_a_material_upper_lim
 }
 
 mod common_frame;
+mod rc_beam_peak;
 
 fn directional_reference(model: &mut Model, slab_tension_area_mm2: [Option<u32>; 2]) {
     model.set_member_rc_beam_reference(
