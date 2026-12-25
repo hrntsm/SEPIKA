@@ -227,8 +227,7 @@ impl App {
             po,
             point,
             EvaluationPurpose::HoldingCapacity,
-        )
-        .map_err(|error| error.reason)?;
+        )?;
         if point.input_generation
             != self
                 .result_input_with_settings(&ResultInputKey::Pushover(dir), self.core.analysis_cfg)

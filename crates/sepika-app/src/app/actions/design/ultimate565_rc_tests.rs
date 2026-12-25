@@ -362,7 +362,7 @@ fn actual_rc_beam_shear_uses_a_valid_physical_span_even_if_legacy_span_is_negati
         let error = app.compute_ultimate_checks().unwrap_err();
         assert!(error.contains(cause), "{error}");
         assert_eq!(error.matches("member=").count(), 1, "{error}");
-        assert!(error.ends_with("member=unresolved"), "{error}");
+        assert!(error.ends_with("member=1"), "{error}");
     }
 }
 
