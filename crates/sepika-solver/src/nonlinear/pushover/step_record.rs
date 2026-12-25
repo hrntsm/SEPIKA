@@ -462,18 +462,13 @@ impl<'a> StepRecorder<'a> {
         Ok(RecordedStep { roof, drift_angle })
     }
 
-    pub(super) fn record_steel_checks(
-        &mut self,
-        checks: Vec<SteelLimitCheck>,
-        limits: &dyn super::SteelEvaluation,
-    ) {
+    pub(super) fn record_steel_checks(&mut self, checks: Vec<SteelLimitCheck>) {
         let step = (self.confirmed_history.len() - 1) as u32;
-        self.steel_limit_checks
-            .extend(checks.into_iter().map(|check| SteelLimitRecord {
-                step,
-                prevents_adoption: limits.prevents_adoption(&check),
-                check,
-            }));
+        self.steel_limit_checks.extend(
+            checks
+                .into_iter()
+                .map(|check| SteelLimitRecord { step, check }),
+        );
     }
 
     pub(super) fn rc_wall_shear_step(

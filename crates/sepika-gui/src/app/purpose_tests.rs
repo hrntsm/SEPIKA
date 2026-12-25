@@ -81,15 +81,36 @@ fn 拒否した層力の数値と採用識別を共通入口csvとguiへ保持�
             format!("βu={beta} [-]"),
             format!("Qu={} N", wall + brace + frame),
         ];
-        let error = app.session.compute_holding_capacity().err().unwrap();
-        let csv = crate::summary::build_report_csv(&app);
-        for fragment in &expected {
-            assert!(error.contains(fragment), "{fragment}: {error}");
-            assert!(csv.contains(fragment), "{fragment}: {csv}");
-        }
-        {
-            let ctx = egui::Context::default();
-            let output = ctx.run_ui(
+        let review = app.session.holding_review();
+        let error = review.calculation.err().unwrap();
+        assert!(
+            error.contains("層 1") && error.contains("許容差"),
+            "{error}"
+        );
+        let output = egui::Context::default().run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(4000.0, 10000.0),
+                )),
+                ..Default::default()
+            },
+            |ui| crate::design_view::design_table(ui, &mut app),
+        );
+        let text = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains(reason), "{text}");
+        assert!(!text.contains("purpose=Ds"), "{text}");
+        assert!(!text.contains("採用方向:"), "{text}");
+        let panel = {
+            let output = egui::Context::default().run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -97,9 +118,9 @@ fn 拒否した層力の数値と採用識別を共通入口csvとguiへ保持�
                     )),
                     ..Default::default()
                 },
-                |ui| crate::design_view::design_table(ui, &mut app),
+                |ui| app.pushover_results_panel(ui),
             );
-            let text = output
+            output
                 .shapes
                 .iter()
                 .filter_map(|s| match &s.shape {
@@ -107,12 +128,118 @@ fn 拒否した層力の数値と採用識別を共通入口csvとguiへ保持�
                     _ => None,
                 })
                 .collect::<Vec<_>>()
-                .join("\n");
-            for fragment in &expected {
-                assert!(text.contains(fragment), "{fragment}: {text}");
-            }
+                .join("\n")
+        };
+        for fragment in &expected {
+            assert!(
+                !text.lines().any(|line| line.trim() == fragment),
+                "{fragment}: {text}"
+            );
+            assert!(
+                !panel.lines().any(|line| line.trim() == fragment),
+                "{fragment}: {panel}"
+            );
+            assert!(
+                !error.lines().any(|line| line == fragment),
+                "{fragment}: {error}"
+            );
         }
     }
+}
+
+#[test]
+fn 検証不能な層力は採用表示に残さず生の数値を確認できる() {
+    use sepika_solver::nonlinear::pushover::story_response::{CutForce, ForceGroup};
+    let mut app = ready();
+    crate::app::tests::select_holding_points(&mut app);
+    let po = app
+        .session
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .pushover_x
+        .as_mut()
+        .unwrap();
+    let step = po.ds_evaluation.as_ref().unwrap().step;
+    let raw = &mut po
+        .confirmed_history
+        .as_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|record| record.step == step)
+        .unwrap()
+        .cuts[0];
+    raw.forces = [(0, ForceGroup::Wall, 90.0), (1, ForceGroup::Frame, 60.0)]
+        .into_iter()
+        .map(|(id, group, force_n)| CutForce {
+            elem: sepika_core::ids::ElemId(id),
+            group,
+            force_n,
+        })
+        .collect();
+    raw.external_n = 120.0;
+    raw.reference_n = 100.0;
+    raw.support_n = 2.0;
+    raw.tolerance_n = 1e-6;
+    assert!(app.session.compute_holding_capacity().is_err());
+    let csv = crate::summary::build_report_csv(&app);
+    let ctx = egui::Context::default();
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(4000.0, 10000.0),
+            )),
+            ..Default::default()
+        },
+        |ui| crate::design_view::design_table(ui, &mut app),
+    );
+    let text = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let panel = {
+        let output = egui::Context::default().run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(4000.0, 10000.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.pushover_results_panel(ui),
+        );
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for raw in ["Wall=90 N", "Frame=60 N", "残差=30 N", "βu=0.6"] {
+        assert!(csv.contains(raw), "{raw}: {csv}");
+        assert!(
+            !text.lines().any(|line| line.trim() == raw),
+            "{raw}: {text}"
+        );
+        assert!(
+            !panel.lines().any(|line| line.trim() == raw),
+            "{raw}: {panel}"
+        );
+    }
+    assert!(text.contains("層切断面力と上層外力の釣合い残差"));
+    assert!(!text.contains("採用方向:"));
+    assert!(!panel.contains("採用方向:"));
 }
 
 #[test]

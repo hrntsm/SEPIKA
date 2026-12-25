@@ -1543,11 +1543,9 @@ pub fn member_shear_rows(
             format!("せん断適用範囲外 ({})", diagnostic.reason),
         ));
     }
-    if let Some(reason) = po
-        .capacity_curve
-        .last()
-        .and_then(|last| po.member_design_unavailable_at(last.step))
-    {
+    if let Some(reason) = po.capacity_curve.last().and_then(|last| {
+        sepika_design_jp::secondary::holding_capacity::design_unavailable_at(po, last.step)
+    }) {
         rows.push(("保有水平耐力評価の制限".into(), reason));
     }
     if let Some(reason) = &po.steel_design_issue {
@@ -1818,6 +1816,15 @@ fn holding_evaluation_rows(
             rows.push((label.into(), "目的別評価点が未指定".into()));
             continue;
         };
+        let record = match sepika_design_jp::secondary::holding_capacity::confirmed_response(
+            po, point, purpose,
+        ) {
+            Ok(record) => record,
+            Err(error) => {
+                rows.push((format!("{label}採用点の検証"), error.reason));
+                continue;
+            }
+        };
         rows.push((
             if has_wall_break {
                 format!("{label}指定点（参考）")
@@ -1842,10 +1849,10 @@ fn holding_evaluation_rows(
         if has_wall_break {
             continue;
         }
-        match po.evaluate_stories_in_layers(point, purpose, &above_ground_indices) {
+        match po.evaluate_story_layers_for_record(record, &above_ground_indices) {
             Ok(stories) => {
-                for s in stories {
-                    rows.push((format!("{label} 層{} 符号付き層切断面力[N]", s.layer+1), format!("Qu={} Wall={} Brace={} Frame={} βu={} 上層外力={} 基準外力={} 上側支持抵抗={} 残差={} 許容差={}", s.qu_n, s.wall_n, s.brace_n, s.frame_n, s.beta_u, s.external_n, s.reference_n, s.support_n, s.residual_n, s.tolerance_n)));
+                for story in stories {
+                    rows.push((format!("{label} 層{} 符号付き層切断面力[N]", story.layer+1), format!("Qu={} Wall={} Brace={} Frame={} βu={} 上層外力={} 基準外力={} 上側支持抵抗={} 残差={} 許容差={}", story.qu_n, story.wall_n, story.brace_n, story.frame_n, story.beta_u, story.external_n, story.reference_n, story.support_n, story.residual_n, story.tolerance_n)));
                 }
             }
             Err(reason) => rows.push((format!("{label}集計不能"), reason)),
@@ -1942,7 +1949,7 @@ pub fn rc_wall_shear_failure_rows(
             reported_layers.push(layer);
         }
         if reference && !earlier {
-            if let Some(wall) = run.rc_wall_shear_break() {
+            if let Ok(Some(wall)) = run.validated_rc_wall_shear_break(model) {
                 for id in &wall.walls {
                     rows.push((
                         format!("RC耐力壁 ID {} 壁脚せん断終局の到達参考", id.0),
@@ -1957,6 +1964,17 @@ pub fn rc_wall_shear_failure_rows(
         earlier_other.filter(|other| other.point.step as usize + 1 < run.steps.len());
     if let Some(other) = earlier_other {
         rows.push(("採用する先行崩壊".into(), other.describe()));
+        let record = match sepika_design_jp::secondary::holding_capacity::confirmed_response(
+            run,
+            &other.point,
+            purpose,
+        ) {
+            Ok(record) => record,
+            Err(error) => {
+                rows.push(("先行崩壊の層力".into(), error.reason));
+                return rows;
+            }
+        };
         for layer in model.layers().iter().filter(|layer| is_above_ground(layer)) {
             let index = layer.index;
             let (label, force_label) = if other.includes_layer(index) {
@@ -1964,9 +1982,8 @@ pub fn rc_wall_shear_failure_rows(
             } else {
                 ("先行崩壊時の非崩壊階の参考層せん断力とβu", "参考層せん断力")
             };
-            let value = match run.evaluate_stories_in_layers(&other.point, purpose, &[index]) {
-                Ok(forces) => {
-                    let force = &forces[0];
+            let value = match run.evaluate_story_forces_for_record(record, index) {
+                Ok(force) => {
                     format!(
                         "{force_label}={:.3} kN βu={:.6} 符号付き層切断面力={:.3} kN",
                         force_kn(force.qu_n.abs()),
@@ -2012,6 +2029,15 @@ pub fn rc_wall_shear_failure_rows(
         }
     };
     let sign = run.wall_run.as_ref().expect("確定点のrunを検証済み").sign;
+    let record = match sepika_design_jp::secondary::holding_capacity::confirmed_response(
+        run, &point, purpose,
+    ) {
+        Ok(record) => record,
+        Err(error) => {
+            rows.push(("RC耐力壁せん断破壊時点は未確定".into(), error.reason));
+            return rows;
+        }
+    };
     rows.push((
         if reference_only {
             "RC耐力壁せん断終局の到達参考時点".into()
@@ -2069,9 +2095,8 @@ pub fn rc_wall_shear_failure_rows(
         } else {
             format!("層{} 非崩壊階の参考層せん断力とβu", layer + 1)
         };
-        let value = match run.evaluate_stories_in_layers(&point, purpose, &[layer]) {
-            Ok(forces) => {
-                let force = &forces[0];
+        let value = match run.evaluate_story_forces_for_record(record, layer) {
+            Ok(force) => {
                 format!(
                     "{}={:.3} kN βu={:.6} 符号付き層切断面力={:.3} kN",
                     if failed && !reference_only {

@@ -4,7 +4,7 @@
 /// 複曲率を正とし、両端ともゼロなら比を定義できない。
 pub fn end_moment_ratio([i, j]: [f64; 2]) -> Option<f64> {
     let (major, minor) = if i.abs() >= j.abs() { (i, j) } else { (j, i) };
-    (major != 0.0).then(|| -minor / major)
+    (major != 0.0).then_some(-minor / major)
 }
 
 /// 複曲率を正とする端部曲げモーメント比に対する修正係数。

@@ -206,15 +206,35 @@ impl UltimateCheck {
 }
 
 impl RcBondAdoption {
-    pub fn from_beam_check(check: Result<super::RcUltimateBeamThroughBondCheck, &str>) -> Self {
-        match check {
-            Ok(value) => value.bond_adoption(),
-            Err(reason) => Self::Pending(reason.to_owned()),
-        }
+    /// 柱・梁・非降伏梁の照査結果を設計採用の可否に統合する。
+    pub fn decide_design(
+        column: Option<Self>,
+        beam: Option<Result<super::RcUltimateBeamThroughBondCheck, &str>>,
+        elastic: Option<super::RcBeamBondSummary>,
+        external: Option<(BondFinding, String)>,
+        enabled: bool,
+        has_records: bool,
+    ) -> Self {
+        Self::resolve(
+            column,
+            Self::from_beam_check(beam),
+            elastic.map(|summary| summary.bond_adoption()),
+            external,
+            enabled,
+            has_records,
+        )
     }
 
-    /// 現在の条件に一致する照査を統合する。確定した不適合は省略や照査の無効化より優先する。
-    pub fn resolve(
+    fn from_beam_check(
+        check: Option<Result<super::RcUltimateBeamThroughBondCheck, &str>>,
+    ) -> Option<Self> {
+        Some(match check? {
+            Ok(value) => value.bond_adoption(),
+            Err(reason) => Self::Pending(reason.to_owned()),
+        })
+    }
+
+    fn resolve(
         column: Option<Self>,
         beam: Option<Self>,
         elastic: Option<Self>,
@@ -2223,6 +2243,25 @@ mod bond_adoption_tests {
         assert!(matches!(
             RcBondAdoption::resolve(None, Some(Confirmed), None, None, false, true),
             Pending(_)
+        ));
+    }
+
+    #[test]
+    fn 梁の照査不能理由を保ち梁入力なしは未確認として扱う() {
+        assert_eq!(
+            RcBondAdoption::decide_design(
+                None,
+                Some(Err("梁の入力が未確認")),
+                None,
+                None,
+                true,
+                true,
+            ),
+            Pending("梁の入力が未確認".into())
+        );
+        assert!(matches!(
+            RcBondAdoption::decide_design(None, None, None, None, true, false),
+            Pending(reason) if reason.contains("未確認")
         ));
     }
 }

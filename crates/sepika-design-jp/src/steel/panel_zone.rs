@@ -86,10 +86,10 @@ pub fn s_panel_zone_check(inp: &SPanelInput) -> Result<CheckResult, String> {
     if !p_my.is_finite() || (n < 1.0 && p_my <= 0.0) {
         return Err("仕口パネルの降伏耐力を有限の正値として算定できません".into());
     }
-    let p_m = inp.design_moment.unwrap_or_else(|| {
+    let p_m = inp.design_moment.unwrap_or(
         inp.beam_moment_left + inp.beam_moment_right
-            - (inp.col_shear_upper + inp.col_shear_lower) * inp.db / 2.0
-    });
+            - (inp.col_shear_upper + inp.col_shear_lower) * inp.db / 2.0,
+    );
     if !p_m.is_finite() {
         return Err("設計用パネルモーメントは有限値 [N·mm] が必要です".into());
     }

@@ -45,7 +45,15 @@ fn beam_faces_and_first_rc_shear_diagnostics_use_the_selected_member_and_step() 
     assert_eq!(faces.capacities_nmm[0], faces.capacities_nmm[1]);
     let [top, bottom] = faces.capacities_nmm[0].unwrap();
     assert!(top > bottom && bottom > 0.);
-    let run = positive_run(&mut app);
+    let run = app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .rc_beam_opposite_runs[0]
+        .as_deref_mut()
+        .unwrap();
     let issue = |step, at_i| MemberShearDiagnostic {
         step,
         elem: BEAM,
@@ -57,12 +65,18 @@ fn beam_faces_and_first_rc_shear_diagnostics_use_the_selected_member_and_step() 
         issue(3, None),
         issue(2, Some(false)),
         MemberShearDiagnostic {
+            step: 0,
+            elem: BEAM,
+            at_i: Some(true),
             is_rc: false,
-            ..issue(0, Some(true))
+            reason: String::new(),
         },
         MemberShearDiagnostic {
+            step: 0,
             elem: ElemId(1),
-            ..issue(0, Some(true))
+            at_i: Some(true),
+            is_rc: true,
+            reason: String::new(),
         },
         issue(2, Some(true)),
         issue(1, Some(true)),
@@ -193,17 +207,52 @@ fn beam_confirmation_expires_on_model_or_evidence_changes_without_replacing_tota
     app.core.ultimate_use_pushover = true;
     app.core.ultimate_upper_factor = 1.;
     let prior = app.compute_ultimate_checks().unwrap_err();
-    assert!(app
-        .pushover_for(SeismicDir::X)
+    let run = app
+        .core
+        .scoped
+        .results
+        .as_ref()
         .unwrap()
+        .rc_beam_opposite_runs[0]
+        .as_deref()
+        .unwrap();
+    let adopted = run
         .evaluation_point(
             sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::HoldingCapacity,
             SeismicDir::X,
             1,
-            "既存の採用制限".into()
+            "既存の採用制限".into(),
+        )
+        .unwrap();
+    assert!(
+        sepika_design_jp::secondary::holding_capacity::confirmed_response(
+            run,
+            &adopted,
+            sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::HoldingCapacity
         )
         .unwrap_err()
-        .contains("荒川mean"));
+        .reason
+        .contains("荒川mean")
+    );
+    let run = app
+        .core
+        .scoped
+        .results
+        .as_ref()
+        .unwrap()
+        .rc_beam_opposite_runs[0]
+        .as_deref()
+        .unwrap();
+    assert!(
+        sepika_design_jp::secondary::holding_capacity::confirmed_response(
+            run,
+            &adopted,
+            sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::HoldingCapacity
+        )
+        .unwrap_err()
+        .reason
+        .contains("荒川mean")
+    );
     let bundle = app.core.scoped.results.as_mut().unwrap();
     let beam = bundle.rc_beam_confirmations.get_mut(&BEAM).unwrap();
     beam.by_axis[0][0].input.reference.push('改');

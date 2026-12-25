@@ -2211,10 +2211,74 @@ fn 鋼柱ウェブと鋼梁フランジの境界を準備計算から必要保�
     assert!((story.qun - 26_350.16).abs() < 0.01);
 }
 
+pub(crate) fn steel_width_record(
+    step: u32,
+    id: u32,
+    at_i: bool,
+    ratio: f64,
+) -> sepika_solver::nonlinear::pushover::SteelLimitRecord {
+    use sepika_solver::nonlinear::pushover::{SteelLimitCheck, SteelLimitKind, SteelLimitRecord};
+    SteelLimitRecord {
+        step,
+        check: SteelLimitCheck {
+            member: ElemId(id),
+            at_i: Some(at_i),
+            interval_mm: None,
+            kind: SteelLimitKind::BeamWidthThickness,
+            ratio: Some(ratio),
+            detail: format!("照査 {step}"),
+            stop_at_capacity: false,
+            ends: [false; 2],
+        },
+    }
+}
+
+#[test]
+fn restored_steel_records_keep_adoption_limits_independent_of_serialized_flags() {
+    use sepika_design_jp::steel::limits::SteelLimitCriteria;
+    use sepika_solver::nonlinear::pushover::PushoverResult;
+    let mut record = steel_width_record(2, 2, true, 1.2);
+    assert!(!record.check.prevents_design_adoption());
+    record.check.ratio = None;
+    assert!(record.check.prevents_design_adoption());
+    let mut unavailable = steel_width_record(0, 2, true, 0.9);
+    unavailable.check.kind = sepika_solver::nonlinear::pushover::SteelLimitKind::ShearWithBending;
+    assert!(unavailable.check.prevents_design_adoption());
+
+    let mut app = App::default();
+    let mut model = with_explicit_pushover_gravity(crate::sample::portal_frame());
+    model.panel_zone = sepika_core::model::PanelZoneMode::None;
+    app.load_model(model);
+    app.generate_stories_action();
+    app.run_seismic(SeismicDir::X);
+    app.core.analysis_cfg.push_steps = 2;
+    app.run_pushover();
+    let mut run = app.displayed_pushover().unwrap().clone();
+    assert!(
+        run.steel_limit_checks
+            .iter()
+            .all(|r| !r.check.prevents_design_adoption()),
+        "{:?}",
+        run.steel_limit_checks
+    );
+    run.steel_limit_checks = vec![record, unavailable];
+    let text = rmp_serde::to_vec_named(&run).unwrap();
+    let restored: PushoverResult = rmp_serde::from_slice(&text).unwrap();
+    assert!(
+        sepika_design_jp::secondary::holding_capacity::design_unavailable_at(&restored, 0)
+            .is_some()
+    );
+    assert!(restored
+        .steel_limit_checks
+        .iter()
+        .all(|record| record.check.prevents_design_adoption()));
+}
+
 #[test]
 fn steel_end_section_ranks_count_each_member_once() {
     use sepika_core::section_shape::SectionShape;
     use sepika_design_jp::secondary::holding_capacity::MemberRank::{FA, FB, FC};
+    use sepika_design_jp::steel::limits::SteelLimitCriteria;
 
     let mut model = with_explicit_pushover_gravity(crate::sample::portal_frame());
     // SN400B、柱フランジ 13.0 は FC、梁フランジ 10.0 は FB。
@@ -2268,7 +2332,7 @@ fn steel_end_section_ranks_count_each_member_once() {
         .iter()
         .any(|record| record.check.member == ElemId(2)
             && record.check.detail.contains("変断面")
-            && record.prevents_adoption));
+            && record.check.prevents_design_adoption()));
     let records = &mut app
         .core
         .scoped
@@ -2279,9 +2343,7 @@ fn steel_end_section_ranks_count_each_member_once() {
         .as_mut()
         .unwrap()
         .steel_limit_checks;
-    for record in records.iter_mut() {
-        record.prevents_adoption = false;
-    }
+    records.clear();
     app.validate_restored_results();
     let restored = app
         .core
@@ -2292,12 +2354,7 @@ fn steel_end_section_ranks_count_each_member_once() {
         .pushover_x
         .as_ref()
         .unwrap();
-    assert!(restored
-        .steel_limit_checks
-        .iter()
-        .any(|record| record.check.member == ElemId(2)
-            && record.check.detail.contains("変断面")
-            && record.prevents_adoption));
+    assert!(restored.steel_limit_checks.is_empty());
     // 梁は変断面のままでは均等配置式で設計に採用できない。柱端は変断面のまま残す。
     let mut uniform = model;
     uniform.elements[2].section = Some(SectionId(3));
@@ -2639,7 +2696,12 @@ fn test_holding_capacity_rank_auto_rc_rect_from_shape() {
         .as_ref()
         .unwrap();
     let point = run.ds_evaluation.as_ref().unwrap();
-    let accepted = run.confirmed_response(point, point.purpose).unwrap();
+    let accepted = sepika_design_jp::secondary::holding_capacity::confirmed_response(
+        run,
+        point,
+        point.purpose,
+    )
+    .unwrap();
     let gross = 400.0 * 600.0;
 
     let response = accepted

@@ -1,5 +1,6 @@
 use super::confirmation::ColumnInputs;
 use sepika_core::{ids::ElemId, model::Model};
+use sepika_design_jp::secondary::holding_capacity as design;
 use sepika_design_jp::secondary::rc_column_evaluation::{self, ColumnResponses};
 pub use sepika_design_jp::secondary::rc_column_evaluation::{primary_column_faces, ColumnChecks};
 use sepika_design_jp::ultimate::RcBondAdoption;
@@ -29,7 +30,11 @@ pub fn rc_column_bond_checks(
         &'a ColumnInputs,
     )> {
         let (run, point, inputs) = source?;
-        Some((run.confirmed_response(point, purpose).ok()?, point, inputs))
+        Some((
+            design::confirmed_response(run, point, purpose).ok()?,
+            point,
+            inputs,
+        ))
     }
     rc_column_evaluation::rc_column_bond_checks(
         &expanded,
@@ -50,7 +55,7 @@ pub fn evaluate_columns(
     primary: Option<&sepika_solver::statics::linear::StaticOnce>,
     bond_for: &dyn Fn(ElemId) -> RcBondAdoption,
 ) -> Result<ColumnChecks, String> {
-    let record = run.confirmed_response(point, point.purpose)?;
+    let record = design::confirmed_response(run, point, point.purpose).map_err(|e| e.reason)?;
     let sign = match super::points::holding_run_sign(run) {
         sepika_solver::nonlinear::pushover::PushoverSign::Positive => 1.,
         sepika_solver::nonlinear::pushover::PushoverSign::Negative => -1.,
@@ -83,5 +88,5 @@ fn gravity_record<'a>(
     }
     let mut gravity = point.clone();
     gravity.step = 0;
-    run.confirmed_response(&gravity, point.purpose).ok()
+    design::confirmed_response(run, &gravity, point.purpose).ok()
 }

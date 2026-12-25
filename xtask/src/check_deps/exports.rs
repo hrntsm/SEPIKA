@@ -141,6 +141,7 @@ fn allowed_export(module: &str, name: &str) -> bool {
                 | "stiffness_kn_per_mm"
                 | "viscous_c0_kn"
         ),
+        "sepika_design_jp::secondary::holding_capacity" => name == "design_unavailable_at",
         "sepika_design_jp::design_batch" => matches!(
             name,
             "batch_summary"

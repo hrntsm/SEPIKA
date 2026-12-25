@@ -273,7 +273,12 @@ impl App {
         }
         ui.separator();
 
-        if let Some(record) = po.steel_limit_checks.iter().find(|r| r.prevents_adoption) {
+        use sepika_app::design::SteelLimitCriteria;
+        if let Some(record) = po
+            .steel_limit_checks
+            .iter()
+            .find(|r| r.check.prevents_design_adoption())
+        {
             ui.colored_label(
                 crate::theme::SECONDARY_AMBER,
                 format!(
@@ -422,7 +427,8 @@ impl App {
             let steel_rows = crate::summary::steel_member_limit_rows(po, Some(last.step));
             if !steel_rows.is_empty() {
                 ui.collapsing("鋼部材の耐力・塑性回転の照査", |ui| {
-                    if let Some(reason) = po.member_design_unavailable_at(last.step) {
+                    if let Some(reason) = sepika_app::analysis::design_unavailable_at(po, last.step)
+                    {
                         ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
                     }
                     for (label, value) in steel_rows {

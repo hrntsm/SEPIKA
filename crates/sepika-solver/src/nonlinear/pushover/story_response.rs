@@ -68,14 +68,14 @@ pub struct ConfirmedResponseError {
 }
 
 impl ConfirmedResponseError {
-    fn member(id: ElemId, reason: impl Into<String>) -> Self {
+    pub fn member(id: ElemId, reason: impl Into<String>) -> Self {
         Self {
             member: Some(id),
             reason: reason.into(),
         }
     }
 
-    fn unresolved(reason: impl Into<String>) -> Self {
+    pub fn unresolved(reason: impl Into<String>) -> Self {
         Self {
             member: None,
             reason: reason.into(),
@@ -291,89 +291,6 @@ impl PushoverResult {
             .fold(0.0, f64::max)
     }
 
-    /// 指定した確定ステップを部材の適用範囲から設計に採用できない理由。
-    pub fn member_design_unavailable_at(&self, step: u32) -> Option<String> {
-        self.member_design_error(step).map(|error| error.reason)
-    }
-
-    fn member_design_error(&self, step: u32) -> Option<ConfirmedResponseError> {
-        if self
-            .rc_wall_shear
-            .as_ref()
-            .and_then(|h| h.selection.as_ref())
-            .is_some_and(|s| s.coverage.trim().is_empty())
-        {
-            return Some(ConfirmedResponseError::unresolved(
-                "指定範囲の確認根拠がないため、未指定部材の先行破壊を除外できません",
-            ));
-        }
-        self.shear_design_error(step).or_else(|| {
-            self.steel_limit_checks
-                .iter()
-                .find(|record| record.step <= step && record.prevents_adoption)
-                .map(|record| {
-                    ConfirmedResponseError::member(
-                        record.check.member,
-                        format!(
-                            "鋼部材の別途照査: 部材ID {} step {}（{}）。このstep以降は参考結果です",
-                            record.check.member.0, record.step, record.check.detail
-                        ),
-                    )
-                })
-        })
-    }
-
-    /// RC線材のせん断耐力または適用条件で、指定stepを設計に採用できない理由を返す。
-    pub fn shear_design_unavailable_at(&self, step: u32) -> Option<String> {
-        self.shear_design_error(step).map(|error| error.reason)
-    }
-
-    fn shear_design_error(&self, step: u32) -> Option<ConfirmedResponseError> {
-        let reached = self
-            .shear_yields
-            .iter()
-            .filter_map(|event| {
-                let detail = event.detail.filter(|detail| detail.is_rc)?;
-                let reached_n = detail.shear_n[0].hypot(detail.shear_n[1]);
-                let exact = detail.exactly_at_limit
-                    && detail.limit_n.is_finite()
-                    && detail.limit_n > 0.0
-                    && reached_n.is_finite()
-                    && (reached_n - detail.limit_n).abs()
-                        <= crate::common::newton::STATIC_NEWTON.tol * detail.limit_n;
-                (event.step < step || event.step == step && !exact).then_some((event, detail))
-            })
-            .min_by_key(|(event, _)| event.step);
-        let unconfirmed = self
-            .shear_diagnostics
-            .iter()
-            .filter(|diagnostic| diagnostic.is_rc && diagnostic.step <= step)
-            .min_by_key(|diagnostic| (diagnostic.step, diagnostic.at_i.is_none()));
-        if let Some(diagnostic) =
-            unconfirmed.filter(|d| reached.is_none_or(|(e, _)| d.step <= e.step))
-        {
-            return Some(ConfirmedResponseError::member(diagnostic.elem, format!(
-                "RC線材せん断適用範囲外: 部材ID {} {} step {}（{}）。このstep以降は設計に採用できません",
-                diagnostic.elem.0,
-                diagnostic.location(),
-                diagnostic.step,
-                diagnostic.reason,
-            )));
-        }
-        reached.map(|(event, detail)| {
-            ConfirmedResponseError::member(
-                event.elem,
-                format!(
-                "RC線材の終局せん断耐力Quに到達: 部材ID {} {}端 step {}。指定step {}は参考結果です",
-                event.elem.0,
-                if detail.at_i { "i" } else { "j" },
-                event.step,
-                step,
-            ),
-            )
-        })
-    }
-
     /// 終了目標で停止したときのQu評価step。先行する破壊など他の終了理由ではNone。
     /// 水平加力後の許容範囲内の確定点がない場合や記録が不整合の場合はエラー。
     pub fn target_qu_step(&self, model: &Model) -> Result<Option<u32>, String> {
@@ -433,7 +350,7 @@ impl PushoverResult {
         Err(invalid())
     }
 
-    /// 設計採用の可否にかかわらず、終了目標による候補stepと直後の超過確定点を説明する。
+    /// 終了目標によるQu評価点の候補と直後の超過確定点を返す。
     pub fn target_qu_selection(&self, model: &Model) -> Result<Option<(u32, String)>, String> {
         let Some(step) = self.target_qu_step(model)? else {
             return Ok(None);
@@ -486,7 +403,7 @@ impl PushoverResult {
         Ok(())
     }
 
-    /// 明示した採用点を作る。終了理由から法的な評価点を自動推定しない。
+    /// 明示した採用候補を作る。設計側が検定条件を確認してから採用する。
     pub fn evaluation_point(
         &self,
         purpose: EvaluationPurpose,
@@ -511,47 +428,10 @@ impl PushoverResult {
             selection_reason: reason,
             member_capacities_n: vec![],
         };
-        self.confirmed_response(&point, purpose)?;
+        self.reference_response(direction, step)?;
         Ok(point)
     }
-    pub fn confirmed_response(
-        &self,
-        point: &EvaluationPoint,
-        purpose: EvaluationPurpose,
-    ) -> Result<&ConfirmedStepResponse, ConfirmedResponseError> {
-        if let Some(reason) = &self.steel_design_issue {
-            return Err(ConfirmedResponseError::unresolved(reason.clone()));
-        }
-        let run = self.wall_run.as_ref().ok_or_else(|| {
-            ConfirmedResponseError::unresolved(
-                "confirmed_run_missing: 解析runの入力識別情報がありません",
-            )
-        })?;
-        let point_mismatch = if point.purpose != purpose {
-            Some("confirmed_purpose_mismatch")
-        } else if point.selection_reason.trim().is_empty() {
-            Some("confirmed_selection_reason_missing")
-        } else if point.run_id != run.run_id {
-            Some("confirmed_run_mismatch")
-        } else if Some(&point.input_generation) != run.input_generation.as_ref() {
-            Some("confirmed_generation_mismatch")
-        } else {
-            None
-        };
-        if let Some(cause) = point_mismatch {
-            return Err(ConfirmedResponseError::unresolved(format!(
-                "{cause}: 評価目的・run・入力世代・選定理由が不整合です"
-            )));
-        }
-        let record = self.reference_response(point.direction, point.step)?;
-        if let Some(reason) = self.member_design_error(point.step) {
-            return Err(reason);
-        }
-        Ok(record)
-    }
-
     /// 同一 run・入力世代・方向・確定 step の応答を参照する。欠落・重複・不整合なら理由を返す。
-    /// 設計への採用可否は判定しない。保有耐力比較・Ds 判定には `confirmed_response` を用いる。
     pub fn reference_response(
         &self,
         direction: SeismicDir,
@@ -635,37 +515,75 @@ impl PushoverResult {
         point: &EvaluationPoint,
         model: &Model,
     ) -> Result<super::MechanismType, String> {
-        let state = self.confirmed_response(point, EvaluationPurpose::Ds)?;
-        Ok(super::mechanism::mechanism_at_step(
-            &self.hinges,
-            model,
-            point.direction,
-            state,
-        ))
+        let record = self.reference_response(point.direction, point.step)?;
+        self.mechanism_for_record(record, model)
     }
+    /// 保存・指定した評価点と一致する確定切断面から層力を求める。
     pub fn evaluate_stories(
         &self,
         point: &EvaluationPoint,
         purpose: EvaluationPurpose,
     ) -> Result<Vec<StoryForceEvaluation>, String> {
-        self.confirmed_story_cuts(point, purpose)?
-            .iter()
+        let record = self.point_record(point, purpose)?;
+        self.evaluate_story_record(record)
+    }
+
+    fn evaluate_story_record(
+        &self,
+        record: &ConfirmedStepResponse,
+    ) -> Result<Vec<StoryForceEvaluation>, String> {
+        let cuts = validated_record_cuts(record)?;
+        cuts.iter()
             .map(|cut| {
                 cut.evaluate()
-                    .map_err(|reason| story_evaluation_diagnostic(point, &reason))
+                    .map_err(|reason| story_evaluation_diagnostic(record, &reason))
             })
             .collect()
     }
 
-    /// 全層の切断面力の釣合いを確認し、指定した 0 始まりの層番号順に Qu・βu を返す。
-    /// βu の適用条件は指定層で確認する。層番号の重複・範囲外は Err。
-    pub fn evaluate_stories_in_layers(
+    fn point_record(
         &self,
         point: &EvaluationPoint,
         purpose: EvaluationPurpose,
+    ) -> Result<&ConfirmedStepResponse, String> {
+        let run = self
+            .wall_run
+            .as_ref()
+            .ok_or_else(|| "confirmed_run_missing: 解析runの入力識別情報がありません".to_owned())?;
+        let mismatch = if point.purpose != purpose {
+            Some("confirmed_purpose_mismatch")
+        } else if point.selection_reason.trim().is_empty() {
+            Some("confirmed_selection_reason_missing")
+        } else if point.run_id != run.run_id {
+            Some("confirmed_run_mismatch")
+        } else if Some(&point.input_generation) != run.input_generation.as_ref() {
+            Some("confirmed_generation_mismatch")
+        } else {
+            None
+        };
+        if let Some(cause) = mismatch {
+            return Err(format!(
+                "{cause}: 評価目的・run・入力世代・選定理由が不整合です member=unresolved"
+            ));
+        }
+        self.reference_response(point.direction, point.step)
+            .map_err(|error| {
+                format!(
+                    "{} member={}",
+                    error.reason,
+                    error
+                        .member
+                        .map_or_else(|| "unresolved".into(), |id| id.0.to_string())
+                )
+            })
+    }
+    /// 確定応答の層切断面を照合し、指定した 0 始まりの層番号順に層力を返す。
+    pub fn evaluate_story_layers_for_record(
+        &self,
+        record: &ConfirmedStepResponse,
         layers: &[usize],
     ) -> Result<Vec<StoryForceEvaluation>, String> {
-        let results = self.evaluate_stories_by_layer(point, purpose)?;
+        let results = self.evaluate_record_by_layer(record)?;
         let mut selected = std::collections::HashSet::new();
         layers
             .iter()
@@ -680,6 +598,42 @@ impl PushoverResult {
             })
             .collect()
     }
+    /// 確定応答の指定層について、釣合いを確認した層力を返す。
+    pub fn evaluate_story_forces_for_record(
+        &self,
+        record: &ConfirmedStepResponse,
+        layer: usize,
+    ) -> Result<StoryForceEvaluation, String> {
+        self.evaluate_story_layers_for_record(record, &[layer])?
+            .into_iter()
+            .next()
+            .ok_or_else(|| "層番号が範囲外です".into())
+    }
+    /// 確定応答の方向・stepと保存した塑性履歴から崩壊機構を分類する。
+    pub fn mechanism_for_record(
+        &self,
+        record: &ConfirmedStepResponse,
+        model: &Model,
+    ) -> Result<super::MechanismType, String> {
+        Ok(super::mechanism::mechanism_at_step(
+            &self.hinges,
+            model,
+            record.direction,
+            record,
+        ))
+    }
+
+    /// 全層の切断面力の釣合いを確認し、指定した 0 始まりの層番号順に Qu・βu を返す。
+    /// βu の適用条件は指定層で確認する。層番号の重複・範囲外は Err。
+    pub fn evaluate_stories_in_layers(
+        &self,
+        point: &EvaluationPoint,
+        purpose: EvaluationPurpose,
+        layers: &[usize],
+    ) -> Result<Vec<StoryForceEvaluation>, String> {
+        let record = self.point_record(point, purpose)?;
+        self.evaluate_story_layers_for_record(record, layers)
+    }
 
     /// 全層の確定状態・釣合いが成立した場合に限り、下階から順に層力とβuを返す。
     /// βuを評価できない場合は該当層の結果だけをエラーとする。
@@ -688,11 +642,19 @@ impl PushoverResult {
         point: &EvaluationPoint,
         purpose: EvaluationPurpose,
     ) -> Result<Vec<Result<StoryForceEvaluation, String>>, String> {
-        let cuts = self.confirmed_story_cuts(point, purpose)?;
+        let record = self.point_record(point, purpose)?;
+        self.evaluate_record_by_layer(record)
+    }
+
+    fn evaluate_record_by_layer(
+        &self,
+        record: &ConfirmedStepResponse,
+    ) -> Result<Vec<Result<StoryForceEvaluation, String>>, String> {
+        let cuts = validated_record_cuts(record)?;
         if self
             .capacity_curve
             .iter()
-            .find(|state| state.step == point.step)
+            .find(|state| state.step == record.step)
             .is_none_or(|state| state.story_shear.len() != cuts.len())
         {
             return Err("採用 step の層数と層切断面の記録件数が一致しません".into());
@@ -701,34 +663,30 @@ impl PushoverResult {
             .map(|cut| {
                 let balanced = cut
                     .check_balance()
-                    .map_err(|reason| story_evaluation_diagnostic(point, &reason))?;
+                    .map_err(|reason| story_evaluation_diagnostic(record, &reason))?;
                 Ok(balanced
                     .evaluate()
-                    .map_err(|reason| story_evaluation_diagnostic(point, &reason)))
+                    .map_err(|reason| story_evaluation_diagnostic(record, &reason)))
             })
             .collect()
     }
-
-    fn confirmed_story_cuts(
-        &self,
-        point: &EvaluationPoint,
-        purpose: EvaluationPurpose,
-    ) -> Result<&[StoryCut], String> {
-        let cuts = &self.confirmed_response(point, purpose)?.cuts;
-        if cuts.is_empty() {
-            return Err("層切断面の確定履歴がありません".into());
-        }
-        if cuts.iter().enumerate().any(|(i, cut)| cut.layer != i) {
-            return Err("層切断面の順序・層識別が不整合です".into());
-        }
-        Ok(cuts)
-    }
 }
 
-fn story_evaluation_diagnostic(point: &EvaluationPoint, reason: &str) -> String {
+fn validated_record_cuts(record: &ConfirmedStepResponse) -> Result<&[StoryCut], String> {
+    let cuts = &record.cuts;
+    if cuts.is_empty() {
+        return Err("層切断面の確定履歴がありません".into());
+    }
+    if cuts.iter().enumerate().any(|(i, cut)| cut.layer != i) {
+        return Err("層切断面の順序・層識別が不整合です".into());
+    }
+    Ok(cuts)
+}
+
+fn story_evaluation_diagnostic(record: &ConfirmedStepResponse, reason: &str) -> String {
     format!(
-        "purpose={:?} run={} direction={:?} step={} reason={}: {reason}",
-        point.purpose, point.run_id, point.direction, point.step, point.selection_reason
+        "run={} direction={:?} step={} {reason}",
+        record.run_id, record.direction, record.step,
     )
 }
 
@@ -1048,85 +1006,6 @@ mod tests {
     }
 
     #[test]
-    fn rc_shear_reference_steps_cannot_be_adopted_for_design() {
-        use super::super::{MemberShearYield, ShearYieldEvent};
-
-        let mut po = result("A", SeismicDir::X, vec![vec![cut(0, 150.0, 90.0)]; 3]);
-        let purposes = [EvaluationPurpose::HoldingCapacity, EvaluationPurpose::Ds];
-        let points =
-            purposes.map(|purpose| [0, 1, 2].map(|step| point(&po, purpose, SeismicDir::X, step)));
-        for (is_rc, exactly_at_limit, shear_n, expected) in [
-            (true, true, 120.0, [true, true, false]),
-            (true, false, 120.1, [true, false, false]),
-            (true, true, 120.1, [true, false, false]),
-            (false, false, 120.1, [true, true, true]),
-        ] {
-            po.shear_yields = vec![ShearYieldEvent {
-                step: 1,
-                elem: ElemId(7),
-                detail: Some(MemberShearYield {
-                    at_i: false,
-                    is_rc,
-                    shear_n: [shear_n, 0.0],
-                    limit_n: 120.0,
-                    governing_axis: Some(0),
-                    exactly_at_limit,
-                }),
-            }];
-            for (purpose, points) in purposes.iter().zip(&points) {
-                for (point, accepted) in points.iter().zip(expected) {
-                    let evaluation = po.evaluate_stories(point, *purpose);
-                    assert_eq!(evaluation.is_ok(), accepted);
-                    if let Err(reason) = evaluation {
-                        assert!(reason.contains("部材ID 7 j端 step 1"));
-                    }
-                }
-            }
-            assert_eq!(po.capacity_curve.len(), 3);
-        }
-    }
-
-    #[test]
-    fn exploratory_steel_run_keeps_capacity_curve_without_accepting_design_points() {
-        let mut po = result("A", SeismicDir::X, vec![vec![cut(0, 150.0, 90.0)]]);
-        let purposes = [EvaluationPurpose::HoldingCapacity, EvaluationPurpose::Ds];
-        let points = purposes.map(|purpose| point(&po, purpose, SeismicDir::X, 0));
-        po.steel_design_issue = Some("部材 ID 0 の鋼材「試験材」: 対応リスト外".into());
-        for (purpose, point) in purposes.into_iter().zip(&points) {
-            assert!(po
-                .confirmed_response(point, purpose)
-                .unwrap_err()
-                .reason
-                .contains("試験材"));
-        }
-        assert_eq!(po.capacity_curve[0].base_shear, 150.0);
-    }
-
-    #[test]
-    fn rc_shear_applicability_diagnostic_preserves_preceding_design_step() {
-        use super::super::MemberShearDiagnostic;
-
-        let mut po = result("A", SeismicDir::X, vec![vec![cut(0, 150.0, 90.0)]; 3]);
-        po.shear_diagnostics.push(MemberShearDiagnostic {
-            step: 1,
-            elem: ElemId(4),
-            at_i: Some(true),
-            is_rc: true,
-            reason: "柱の軸力が引張域です".into(),
-        });
-        let purpose = EvaluationPurpose::HoldingCapacity;
-        assert_eq!(point(&po, purpose, SeismicDir::X, 0).step, 0);
-        for step in [1, 2] {
-            let error = po
-                .evaluation_point(purpose, SeismicDir::X, step, "利用者指定".into())
-                .unwrap_err();
-            assert!(error.contains("せん断適用範囲外"));
-            assert!(error.contains("部材ID 4 i端 step 1"));
-            assert!(error.contains("引張域"));
-        }
-    }
-
-    #[test]
     fn 二層外力100と50壁90と30は同時点で両層06() {
         let po = result(
             "A",
@@ -1176,7 +1055,7 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [(2, 50.0, 0.4), (1, 150.0, 0.6)]
             );
-            let confirmed = po.confirmed_response(&point, purpose).unwrap();
+            let confirmed = po.reference_response(point.direction, point.step).unwrap();
             assert_eq!(confirmed.cuts[0].external_n, qu);
             assert_eq!(confirmed.cuts[0].forces[0].force_n, wall);
             assert!(po
@@ -1332,48 +1211,6 @@ mod tests {
             .contains("確定履歴がありません"));
     }
     #[test]
-    fn unverified_steel_interaction_prevents_adoption_from_its_first_confirmed_step() {
-        use crate::nonlinear::pushover::{SteelLimitCheck, SteelLimitKind, SteelLimitRecord};
-
-        let mut po = result("A", SeismicDir::X, vec![vec![cut(0, 150.0, 90.0)]; 3]);
-        let purpose = EvaluationPurpose::HoldingCapacity;
-        let [before, first, after] = [0, 1, 2].map(|step| point(&po, purpose, SeismicDir::X, step));
-        let unsupported = SteelLimitCheck {
-            at_i: None,
-            member: ElemId(7),
-            interval_mm: None,
-            kind: SteelLimitKind::ShearWithBending,
-            ratio: None,
-            detail: "二方向せん断を伴う曲げ耐力は未算定です".into(),
-            stop_at_capacity: false,
-            ends: [false; 2],
-        };
-        po.steel_limit_checks = vec![
-            SteelLimitRecord {
-                step: 0,
-                prevents_adoption: false,
-                check: SteelLimitCheck {
-                    kind: SteelLimitKind::ShearGuidelineRatio,
-                    ratio: Some(1.1),
-                    detail: "曲げ耐力の低減係数 0.8".into(),
-                    ..unsupported.clone()
-                },
-            },
-            SteelLimitRecord {
-                step: 1,
-                prevents_adoption: true,
-                check: unsupported,
-            },
-        ];
-        assert!(po.confirmed_response(&before, purpose).is_ok());
-        for step in [first, after] {
-            let error = po.confirmed_response(&step, purpose).unwrap_err();
-            assert_eq!(error.member, Some(ElemId(7)));
-            assert!(error.reason.contains("部材ID 7 step 1"), "{error:?}");
-        }
-    }
-
-    #[test]
     fn 非有限と重複の確定応答は該当する部材を識別する() {
         let mut po = result("A", SeismicDir::X, vec![vec![cut(0, 150.0, 90.0)]]);
         let p = point(&po, EvaluationPurpose::Ds, SeismicDir::X, 0);
@@ -1398,9 +1235,7 @@ mod tests {
         let mut invalid = member(17);
         invalid.axial = f64::NAN;
         po.confirmed_history.as_mut().unwrap()[0].members = vec![member(3), invalid];
-        let error = po
-            .confirmed_response(&p, EvaluationPurpose::Ds)
-            .unwrap_err();
+        let error = po.reference_response(p.direction, p.step).unwrap_err();
         assert_eq!(error.member, Some(ElemId(17)));
         assert!(
             error.reason.starts_with("confirmed_member_nonfinite:"),
@@ -1408,9 +1243,7 @@ mod tests {
         );
         assert!(error.reason.contains("確定部材応答が非有限です"));
         po.confirmed_history.as_mut().unwrap()[0].members = vec![member(3), member(17), member(17)];
-        let error = po
-            .confirmed_response(&p, EvaluationPurpose::Ds)
-            .unwrap_err();
+        let error = po.reference_response(p.direction, p.step).unwrap_err();
         assert_eq!(error.member, Some(ElemId(17)));
         assert!(
             error.reason.starts_with("confirmed_member_duplicate:"),

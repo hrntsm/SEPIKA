@@ -163,7 +163,10 @@ fn isolated_rc_beam_without_axial_load_can_be_adopted_after_initial_gravity() {
     let mut app = adopted(model(false));
     let run = stored_run(&mut app);
     for step in [0, 1] {
-        assert_eq!(run.shear_design_unavailable_at(step), None);
+        assert_eq!(
+            sepika_design_jp::secondary::holding_capacity::design_unavailable_at(run, step),
+            None
+        );
         let member = run.confirmed_history.as_ref().unwrap()[step as usize]
             .members
             .iter()
@@ -196,7 +199,8 @@ fn actual_axial_load_on_rc_beam_keeps_the_shear_adoption_restriction() {
         .find(|member| member.elem == ElemId(1))
         .unwrap();
     close(beam.axial, 1_000.0);
-    let reason = run.shear_design_unavailable_at(1).unwrap();
+    let reason =
+        sepika_design_jp::secondary::holding_capacity::design_unavailable_at(run, 1).unwrap();
     assert!(reason.contains("RC梁に軸力が作用"), "{reason}");
 }
 
@@ -251,7 +255,9 @@ fn shear_capacity_reached_by_an_axially_free_rc_beam_prevents_adoption() {
     let detail = event.detail.unwrap();
     assert!(detail.is_rc);
     close(detail.shear_n[0].abs(), 800e3);
-    let reason = run.shear_design_unavailable_at(event.step + 1).unwrap();
+    let reason =
+        sepika_design_jp::secondary::holding_capacity::design_unavailable_at(run, event.step + 1)
+            .unwrap();
     assert!(reason.contains("終局せん断耐力Quに到達"), "{reason}");
 }
 
@@ -279,9 +285,13 @@ fn a_weak_axis_member_load_never_becomes_a_verified_uniaxial_beam() {
         MemberLoadKind::Point { a: 500.0, p: 500.0 },
     ));
     let mut app = pushed(input);
-    assert!(stored_run(&mut app)
-        .shear_design_unavailable_at(1)
-        .is_some());
+    assert!(
+        sepika_design_jp::secondary::holding_capacity::design_unavailable_at(
+            stored_run(&mut app),
+            1
+        )
+        .is_some()
+    );
     for row in reference_checks(&mut app)
         .iter()
         .filter(|row| row.elem != ElemId(0))

@@ -90,7 +90,7 @@ impl PreparationResult {
     pub fn base_shear_coefficient(&self) -> Option<f64> {
         let weight_n = self.summary.total_seismic_weight;
         let seismic = self.seismic.as_ref()?;
-        (weight_n > 0.0).then(|| seismic.base_shear / weight_n)
+        (weight_n > 0.0).then_some(seismic.base_shear / weight_n)
     }
 
     /// 大梁ごとの躯体・スラブ重複・立上り・重複控除後の合計 [N]。

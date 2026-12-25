@@ -77,7 +77,12 @@ impl App {
         };
         let earlier = saved.earlier_other_collapse(&model, failure_step)?;
         if let Some(other) = earlier {
-            run.confirmed_response(&other.point, EvaluationPurpose::Ds)?;
+            sepika_design_jp::secondary::holding_capacity::confirmed_response(
+                run,
+                &other.point,
+                EvaluationPurpose::Ds,
+            )
+            .map_err(|error| error.reason)?;
         }
         Ok(earlier)
     }
@@ -106,8 +111,11 @@ impl App {
         if point.direction != self.core.scoped.pushover_view_dir {
             return None;
         }
-        run.evaluate_stories_in_layers(&point, EvaluationPurpose::Ds, &failure.layers)
-            .ok()?;
+        run.evaluate_story_layers_for_record(
+            run.reference_response(point.direction, point.step).ok()?,
+            &failure.layers,
+        )
+        .ok()?;
         Some(run)
     }
 
@@ -207,6 +215,28 @@ mod tests {
         let review = app.holding_review();
         assert!(review.needs_analysis);
         assert!(review.calculation.is_err());
+    }
+
+    #[test]
+    fn missing_capacity_history_with_a_separate_saved_ds_run_requires_analysis() {
+        let mut app = ready();
+        app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+        app.core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .pushover_x
+            .as_mut()
+            .unwrap()
+            .confirmed_history = None;
+        let review = app.holding_review();
+        let reason = match review.calculation {
+            Err(reason) => reason,
+            Ok(_) => panic!("Qu履歴欠落"),
+        };
+        assert!(reason.contains("confirmed_history_missing"), "{reason}");
+        assert!(review.needs_analysis);
     }
 
     #[test]
@@ -324,8 +354,11 @@ mod tests {
                 } else {
                     vec![]
                 };
+                let confirmed = po.reference_response(point.direction, point.step).unwrap();
                 assert_eq!(
-                    std::mem::discriminant(&po.mechanism_at(point, &app.core.model).unwrap()),
+                    std::mem::discriminant(
+                        &po.mechanism_for_record(confirmed, &app.core.model).unwrap()
+                    ),
                     std::mem::discriminant(&mechanism),
                 );
                 for point in [&mut po.ds_evaluation, &mut po.capacity_evaluation]

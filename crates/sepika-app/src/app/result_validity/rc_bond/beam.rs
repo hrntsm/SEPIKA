@@ -1,7 +1,5 @@
 use super::*;
-use sepika_design_jp::ultimate::{
-    RcBeamCutoffBond, RcUltimateBeamThroughBondCheck, RcUltimateBondDemand,
-};
+use sepika_design_jp::ultimate::{RcBeamCutoffBond, RcUltimateBondDemand};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct BeamRecord {
@@ -24,13 +22,6 @@ impl RcBondAdoptions<'_> {
             .iter()
             .find(|r| r.digest == self.beam_digest(id, &r.input))
             .map(|r| &r.input)
-    }
-
-    pub(super) fn beam_check(
-        &self,
-        id: ElemId,
-    ) -> Option<Result<RcUltimateBeamThroughBondCheck, &'static str>> {
-        Some(self.beam_input(id)?.check(&self.app.core.model, id))
     }
 
     pub(crate) fn apply_beam_demand(

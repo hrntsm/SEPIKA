@@ -28,7 +28,4 @@ impl SteelEvaluation for Mechanics {
     fn stop_reason(&self, _: &[Box<dyn ElementBehavior>], _: &[SteelLimitCheck]) -> Option<String> {
         None
     }
-    fn prevents_adoption(&self, _: &SteelLimitCheck) -> bool {
-        unreachable!()
-    }
 }

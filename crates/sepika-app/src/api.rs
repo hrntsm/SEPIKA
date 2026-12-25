@@ -84,6 +84,7 @@ pub mod design {
     pub use sepika_design_jp::secondary::holding_capacity::{FrameType, MemberRank};
     pub use sepika_design_jp::secondary::rc_column_cutoff::RcColumnCutoffLayout;
     pub use sepika_design_jp::secondary::story_metrics::opening_piers;
+    pub use sepika_design_jp::steel::limits::SteelLimitCriteria;
     pub use sepika_design_jp::steel::{is_steel_girder, is_symmetric_h_column};
     pub use sepika_design_jp::steel_route_two::PositionCheck;
     pub use sepika_design_jp::ultimate::{
@@ -135,6 +136,7 @@ pub mod edit {
     };
 }
 pub mod analysis {
+    pub use sepika_design_jp::secondary::holding_capacity::design_unavailable_at;
     pub use sepika_element::behavior::{
         FiberSectionState, FiberStateSample, FiberYieldState, RcBeamEndState,
     };

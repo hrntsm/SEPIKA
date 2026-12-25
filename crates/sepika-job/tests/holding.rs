@@ -61,7 +61,7 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
                     event.check.member.0 == member
                         && event.check.kind == kind
                         && event.check.width_thickness_warning().is_some()
-                        && !event.prevents_adoption
+                        && !event.check.prevents_design_adoption()
                 }),
                 "部材 {member} の幅厚比"
             );
@@ -69,7 +69,6 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
     };
     verify_width(&concentrated);
     {
-        use sepika_design_jp::steel::limits::SteelLimitCriteria;
         use sepika_solver::dynamic::lumped_mass::reduction::IdentificationSource;
         use sepika_solver::nonlinear::pushover::{PushoverTarget, SteelLimitKind};
         let points = &concentrated.capacity_curve;
@@ -89,12 +88,16 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
             .unwrap();
         unavailable.step = points[1].step;
         unavailable.check.ratio = None;
-        unavailable.prevents_adoption = unavailable.check.prevents_design_adoption();
-        let reason = IdentificationSource::new(&model, &concentrated)
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(reason.contains("鋼部材の別途照査"), "{reason}");
+        assert!(IdentificationSource::new(&model, &concentrated).is_ok());
+        assert_eq!(
+            sepika_design_jp::secondary::holding_capacity::design_unavailable_at(
+                &concentrated,
+                points[1].step
+            )
+            .as_deref()
+            .map(|reason| reason.contains("鋼部材の別途照査")),
+            Some(true)
+        );
     }
     model.elements[2].force_regime = sepika_core::model::ForceRegime::Fiber;
     let seismic = |d| {

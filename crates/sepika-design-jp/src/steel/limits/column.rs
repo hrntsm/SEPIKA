@@ -738,11 +738,16 @@ mod tests {
                 .check;
             if let Some(axis) = out_of_range {
                 assert_eq!(strength.ratio, None);
-                let reason = result.member_design_unavailable_at(0).unwrap();
-                assert!(reason.contains(&format!("曲げ座屈細長比が{axis}で2.0を超え")));
+                assert!(strength
+                    .detail
+                    .contains(&format!("曲げ座屈細長比が{axis}で2.0を超え")));
+                assert!(result
+                    .steel_limit_checks
+                    .iter()
+                    .any(|record| { record.step == 0 && record.check.prevents_design_adoption() }));
             } else {
                 assert!(strength.ratio.is_some_and(|ratio| ratio < 1.0));
-                assert!(result.member_design_unavailable_at(0).is_none());
+                assert!(!strength.prevents_design_adoption());
             }
         }
     }

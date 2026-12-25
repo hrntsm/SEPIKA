@@ -298,6 +298,7 @@ impl Default for StressAnalysisCfg {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod rigid_zone_switch_tests {
     use super::*;
 

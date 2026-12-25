@@ -218,8 +218,16 @@ impl App {
                 "ultimate_direction_mismatch: 採用方向が不一致です",
             ));
         }
-        po.validate_target_qu_step(&self.core.model, point.step)?;
-        let response = po.confirmed_response(point, EvaluationPurpose::HoldingCapacity)?;
+        sepika_design_jp::secondary::holding_capacity::validate_target_qu_step(
+            po,
+            &self.core.model,
+            point.step,
+        )?;
+        let response = sepika_design_jp::secondary::holding_capacity::confirmed_response(
+            po,
+            point,
+            EvaluationPurpose::HoldingCapacity,
+        )?;
         if point.input_generation
             != self
                 .result_input_with_settings(&ResultInputKey::Pushover(dir), self.core.analysis_cfg)

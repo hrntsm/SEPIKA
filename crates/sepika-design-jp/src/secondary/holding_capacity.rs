@@ -145,8 +145,156 @@ impl StoryShape {
     }
 }
 
-use sepika_solver::nonlinear::pushover::PushoverResult;
+use crate::steel::limits::SteelLimitCriteria;
+use sepika_core::model::Model;
+use sepika_solver::nonlinear::pushover::story_response::{
+    ConfirmedResponseError, ConfirmedStepResponse, EvaluationPoint, EvaluationPurpose,
+};
+use sepika_solver::nonlinear::pushover::{PushoverResult, PushoverTermination};
 
+fn wall_selection_issue(run: &PushoverResult) -> Option<String> {
+    run.rc_wall_selection()
+        .filter(|s| s.coverage.trim().is_empty())
+        .map(|_| "指定範囲の確認根拠がないため、未指定部材の先行破壊を除外できません".into())
+}
+
+/// 指定した確定ステップを、確認済み応答として設計に採用できない理由。
+pub fn design_unavailable_at(pushover: &PushoverResult, step: u32) -> Option<String> {
+    design_unavailable_error(pushover, step).map(|error| error.reason)
+}
+
+fn design_unavailable_error(
+    pushover: &PushoverResult,
+    step: u32,
+) -> Option<ConfirmedResponseError> {
+    if let Some(reason) = wall_selection_issue(pushover) {
+        return Some(ConfirmedResponseError::unresolved(reason));
+    }
+    if let Some(error) = rc_line_shear_design_error(pushover, step) {
+        return Some(error);
+    }
+    pushover
+        .steel_limit_checks
+        .iter()
+        .find(|record| record.step <= step && record.check.prevents_design_adoption())
+        .map(|record| {
+            ConfirmedResponseError::member(
+                record.check.member,
+                format!(
+                    "鋼部材の別途照査: 部材ID {} step {}（{}）。このstep以降は参考結果です",
+                    record.check.member.0, record.step, record.check.detail
+                ),
+            )
+        })
+}
+
+fn rc_line_shear_design_error(
+    pushover: &PushoverResult,
+    step: u32,
+) -> Option<ConfirmedResponseError> {
+    let reached = pushover
+        .shear_yields
+        .iter()
+        .filter(|event| event.step <= step && event.detail.is_some_and(|detail| detail.is_rc))
+        .filter_map(|event| {
+            let detail = event.detail?;
+            let reached_n = detail.shear_n[0].hypot(detail.shear_n[1]);
+            let exact = detail.exactly_at_limit
+                && detail.limit_n.is_finite()
+                && detail.limit_n > 0.0
+                && reached_n.is_finite()
+                && (reached_n - detail.limit_n).abs()
+                    <= sepika_solver::common::newton::STATIC_NEWTON.tol * detail.limit_n;
+            (event.step < step || event.step == step && !exact).then_some((event, detail))
+        })
+        .min_by_key(|(event, _)| event.step);
+    let unconfirmed = pushover
+        .shear_diagnostics
+        .iter()
+        .filter(|d| d.is_rc && d.step <= step)
+        .min_by_key(|diagnostic| (diagnostic.step, diagnostic.at_i.is_none()));
+    if let Some(diagnostic) = unconfirmed.filter(|d| reached.is_none_or(|(e, _)| d.step <= e.step))
+    {
+        return Some(ConfirmedResponseError::member(
+            diagnostic.elem,
+            format!(
+                "RC線材せん断適用範囲外: 部材ID {} {} step {}（{}）。このstep以降は設計に採用できません",
+                diagnostic.elem.0,
+                diagnostic.location(),
+                diagnostic.step,
+                diagnostic.reason,
+            ),
+        ));
+    }
+    reached.map(|(event, detail)| {
+        ConfirmedResponseError::member(
+            event.elem,
+            format!(
+                "RC線材の終局せん断耐力Quに到達: 部材ID {} {}端 step {}。指定step {}は参考結果です",
+                event.elem.0,
+                if detail.at_i { "i" } else { "j" },
+                event.step,
+                step,
+            ),
+        )
+    })
+}
+
+/// 設計評価点の識別と確定応答・部材の採用条件を照合する。終了目標との一致は別途確認する。
+pub fn confirmed_response<'a>(
+    run: &'a PushoverResult,
+    point: &EvaluationPoint,
+    purpose: EvaluationPurpose,
+) -> Result<&'a ConfirmedStepResponse, ConfirmedResponseError> {
+    if let Some(reason) = &run.steel_design_issue {
+        return Err(ConfirmedResponseError::unresolved(reason.clone()));
+    }
+    let identity = run.wall_run.as_ref().ok_or_else(|| {
+        ConfirmedResponseError::unresolved(
+            "confirmed_run_missing: 解析runの入力識別情報がありません",
+        )
+    })?;
+    let mismatch = if point.purpose != purpose {
+        Some("confirmed_purpose_mismatch")
+    } else if point.selection_reason.trim().is_empty() {
+        Some("confirmed_selection_reason_missing")
+    } else if point.run_id != identity.run_id {
+        Some("confirmed_run_mismatch")
+    } else if Some(&point.input_generation) != identity.input_generation.as_ref() {
+        Some("confirmed_generation_mismatch")
+    } else {
+        None
+    };
+    if let Some(cause) = mismatch {
+        return Err(ConfirmedResponseError::unresolved(format!(
+            "{cause}: 評価目的・run・入力世代・選定理由が不整合です"
+        )));
+    }
+    let record = run.reference_response(point.direction, point.step)?;
+    if let Some(error) = design_unavailable_error(run, point.step) {
+        return Err(error);
+    }
+    Ok(record)
+}
+
+/// 耐力壁の破壊時点が未確定なら、設計採用を保留する理由。
+pub fn wall_shear_limit_reason(run: &PushoverResult) -> Option<String> {
+    let PushoverTermination::RcWallShearLimit { reason, .. } = &run.termination else {
+        return None;
+    };
+    Some(format!(
+        "RC耐力壁のせん断終局が未確定です。Ds・保有耐力の採用を保留します。{reason}"
+    ))
+}
+
+/// 終了目標で決まる保有耐力比較点と指定ステップの一致を検査する。
+pub fn validate_target_qu_step(
+    run: &PushoverResult,
+    model: &Model,
+    step: u32,
+) -> Result<(), String> {
+    run.validate_target_qu_step(model, step)
+}
 /// 二次設計（保有水平耐力）の層チェックを統合する。
 /// 判定は `ok = (Qu ≥ Qun)`、`Qun = Ds·Fes·Qud`。
 pub fn check_holding_capacity(
@@ -160,14 +308,13 @@ pub fn check_holding_capacity(
     if let Some(reason) = &pushover.steel_design_issue {
         return Err(reason.clone());
     }
-    let last_point = pushover
-        .capacity_curve
-        .last()
-        .ok_or("保有耐力: 性能曲線がありません")?;
     let usable = pushover
         .capacity_curve
         .iter()
-        .filter(|point| pushover.member_design_unavailable_at(point.step).is_none());
+        .filter(|point| design_unavailable_at(pushover, point.step).is_none());
+    let Some(last_point) = pushover.capacity_curve.last() else {
+        return Err("保有耐力: 性能曲線がありません".into());
+    };
     let n = qud_by_story.len();
     let mut qu = vec![0.0_f64; n];
     let mut last_usable = None;
@@ -181,8 +328,7 @@ pub fn check_holding_capacity(
         last_usable = Some(point);
     }
     let last_usable = last_usable.ok_or_else(|| {
-        pushover
-            .member_design_unavailable_at(last_point.step)
+        design_unavailable_at(pushover, last_point.step)
             .unwrap_or_else(|| "保有耐力: 採用可能な性能曲線がありません".into())
     })?;
     check_holding_capacity_at_state(
@@ -703,5 +849,109 @@ mod tests {
         .unwrap();
         assert_eq!(result.member_ranks.len(), 2);
         assert_eq!(result.member_ranks[1].1, MemberRank::FC);
+    }
+
+    #[test]
+    fn rc_shear_adoption_boundary_keeps_the_reached_member_and_step() {
+        use sepika_solver::nonlinear::pushover::{MemberShearYield, ShearYieldEvent};
+
+        for (is_rc, exactly_at_limit, shear_n, expected) in [
+            (true, true, 120.0, [true, true, false]),
+            (true, false, 120.1, [true, false, false]),
+            (true, true, 120.1, [true, false, false]),
+            (false, false, 120.1, [true, true, true]),
+        ] {
+            let mut pushover = pushover_with_qu(vec![150.0], vec![5.0]);
+            pushover.shear_yields.push(ShearYieldEvent {
+                step: 1,
+                elem: ElemId(7),
+                detail: Some(MemberShearYield {
+                    at_i: false,
+                    is_rc,
+                    shear_n: [shear_n, 0.0],
+                    limit_n: 120.0,
+                    governing_axis: Some(0),
+                    exactly_at_limit,
+                }),
+            });
+            for (step, accepted) in [0, 1, 2].into_iter().zip(expected) {
+                let error = design_unavailable_error(&pushover, step);
+                assert_eq!(
+                    error.is_none(),
+                    accepted,
+                    "{is_rc} {exactly_at_limit} {shear_n} step {step}"
+                );
+                if let Some(error) = error {
+                    assert_eq!(error.member, Some(ElemId(7)));
+                    assert!(
+                        error.reason.contains("部材ID 7 j端 step 1"),
+                        "{}",
+                        error.reason
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rc_shear_diagnostic_blocks_its_step_and_later_but_not_earlier_steps() {
+        use sepika_solver::nonlinear::pushover::MemberShearDiagnostic;
+
+        let mut pushover = pushover_with_qu(vec![150.0], vec![5.0]);
+        pushover.shear_diagnostics.push(MemberShearDiagnostic {
+            step: 1,
+            elem: ElemId(4),
+            at_i: Some(true),
+            is_rc: true,
+            reason: "柱の軸力が引張域です".into(),
+        });
+        assert!(design_unavailable_at(&pushover, 0).is_none());
+        for step in [1, 2] {
+            let error = design_unavailable_error(&pushover, step).unwrap();
+            assert_eq!(error.member, Some(ElemId(4)));
+            for text in ["せん断適用範囲外", "部材ID 4 i端 step 1", "引張域"] {
+                assert!(error.reason.contains(text), "{}", error.reason);
+            }
+        }
+    }
+
+    #[test]
+    fn steel_limit_blocks_adoption_from_its_recorded_step_and_keeps_the_member() {
+        use sepika_solver::nonlinear::pushover::{
+            SteelLimitCheck, SteelLimitKind, SteelLimitRecord,
+        };
+
+        let unsupported = SteelLimitCheck {
+            at_i: None,
+            member: ElemId(7),
+            interval_mm: None,
+            kind: SteelLimitKind::ShearWithBending,
+            ratio: None,
+            detail: "二方向せん断を伴う曲げ耐力は未算定です".into(),
+            stop_at_capacity: false,
+            ends: [false; 2],
+        };
+        let mut pushover = pushover_with_qu(vec![150.0], vec![5.0]);
+        pushover.steel_limit_checks = vec![
+            SteelLimitRecord {
+                step: 0,
+                check: SteelLimitCheck {
+                    kind: SteelLimitKind::ShearGuidelineRatio,
+                    ratio: Some(1.1),
+                    detail: "曲げ耐力の低減係数 0.8".into(),
+                    ..unsupported.clone()
+                },
+            },
+            SteelLimitRecord {
+                step: 1,
+                check: unsupported,
+            },
+        ];
+        assert!(design_unavailable_at(&pushover, 0).is_none());
+        for step in [1, 2] {
+            let error = design_unavailable_error(&pushover, step).unwrap();
+            assert_eq!(error.member, Some(ElemId(7)));
+            assert!(error.reason.contains("部材ID 7 step 1"), "{}", error.reason);
+        }
     }
 }
