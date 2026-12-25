@@ -1026,6 +1026,22 @@ mod tests {
     }
 
     #[test]
+    fn holding_report_outputs_story_forces_for_every_above_ground_layer_without_wall_break() {
+        let mut app = wall_shear_app_with_layers(0.1, true, 2);
+        let run = app.displayed_pushover().unwrap();
+        assert!(run.rc_wall_shear_break().is_none());
+        assert!(!run.has_brittle_break());
+        app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+        app.adopt_holding_evaluation(EvaluationPurpose::HoldingCapacity)
+            .unwrap();
+        let csv = crate::summary::build_report_csv(&app);
+        for layer in 1..=2 {
+            let label = format!("層{layer} 符号付き層切断面力[N]");
+            assert!(csv.lines().any(|line| line.contains(&label)), "{csv}");
+        }
+    }
+
+    #[test]
     fn column_bond_needs_both_axes_and_both_points_and_ng_overrides_omission() {
         use super::holding_clear_span::rc_rank_portal;
         use crate::app::rc_wall_side_column_tests::fixture::expanded_model;

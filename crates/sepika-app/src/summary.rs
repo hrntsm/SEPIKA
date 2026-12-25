@@ -1849,9 +1849,11 @@ fn holding_evaluation_rows(
         if has_wall_break {
             continue;
         }
-        match po.evaluate_story_forces_for_record(record, above_ground_indices[0]) {
+        match po.evaluate_story_layers_for_record(record, &above_ground_indices) {
             Ok(stories) => {
-                rows.push((format!("{label} 層{} 符号付き層切断面力[N]", stories.layer+1), format!("Qu={} Wall={} Brace={} Frame={} βu={} 上層外力={} 基準外力={} 上側支持抵抗={} 残差={} 許容差={}", stories.qu_n, stories.wall_n, stories.brace_n, stories.frame_n, stories.beta_u, stories.external_n, stories.reference_n, stories.support_n, stories.residual_n, stories.tolerance_n)));
+                for story in stories {
+                    rows.push((format!("{label} 層{} 符号付き層切断面力[N]", story.layer+1), format!("Qu={} Wall={} Brace={} Frame={} βu={} 上層外力={} 基準外力={} 上側支持抵抗={} 残差={} 許容差={}", story.qu_n, story.wall_n, story.brace_n, story.frame_n, story.beta_u, story.external_n, story.reference_n, story.support_n, story.residual_n, story.tolerance_n)));
+                }
             }
             Err(reason) => rows.push((format!("{label}集計不能"), reason)),
         }
