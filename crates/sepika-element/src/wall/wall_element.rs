@@ -1203,7 +1203,7 @@ impl ElementBehavior for WallElement {
                     }
                     let (_, spring_tangent) = spring.probe(d);
                     let ratio = 1.0 - spring_tangent / self.shear_k0;
-                    let tangent = spring_tangent + k_s * ratio;
+                    let tangent = self.slip_tangent_n_per_mm(k_s, spring_tangent);
                     if tangent.is_finite() && tangent > 0.0 {
                         ratio * k_s / tangent
                     } else {
@@ -1679,35 +1679,120 @@ mod tests {
         s
     }
 
-    #[test]
-    fn 連成壁は反転後に耐力が変わっても既往のせん断変位をまたいで釣り合う() {
-        let (model, data) = make_wall_model();
-        let ctx = Ctx { model: &model };
-        let mut wall = WallElement::try_new(&data, &model)
+    fn coupled_wall(model: &Model, data: &ElementData) -> WallElement {
+        let mut wall = WallElement::try_new(data, model)
             .unwrap()
             .with_shear_capacity([3000.; 2])
             .with_shear_hysteresis(HysteresisModel::MaxPointOriented)
             .with_fiber_flexure(
-                &data,
-                &model,
+                data,
+                model,
                 crate::factory::StrengthBasis::MaterialStrength,
                 sepika_core::model::AnalysisKind::Incremental,
             )
             .unwrap();
         wall.enable_coupled_rc_wall_shear(1000., 0.2).unwrap();
-        let k0_n_per_mm = wall.shear_k0;
-        let mut advance = |increment_mm: f64, capacity_n: f64| {
+        wall
+    }
+
+    fn coupled_trial(
+        wall: &mut WallElement,
+        ctx: &Ctx,
+        increment_mm: f64,
+        capacity_n: f64,
+    ) -> (f64, f64) {
+        let mut du = LocalVec {
+            data: smallvec::smallvec![0.; 24],
+        };
+        du.data[12] = increment_mm;
+        du.data[18] = increment_mm;
+        wall.update_state(&du, false, ctx).unwrap();
+        wall.update_coupled_rc_wall_shear(ctx, &mut |_| Ok(capacity_n))
+            .unwrap();
+        let force = wall.internal_force(ctx);
+        let q_n = force.data[12] + force.data[18];
+        let d_mm = wall.trial_slip + q_n / wall.shear_k0;
+        let spring_n = wall.shear_spring.as_ref().unwrap().probe(d_mm).0;
+        assert!((q_n - spring_n).abs() < 1e-9 * capacity_n);
+        (d_mm, q_n)
+    }
+
+    #[test]
+    fn 連成壁は耐力低下後の負勾配区間で釣り合い壁全体の接線と力の増分が一致する() {
+        let (model, data) = make_wall_model();
+        let ctx = Ctx { model: &model };
+        for sign in [-1., 1.] {
+            let mut wall = coupled_wall(&model, &data);
+            let (peak_mm, _) = coupled_trial(&mut wall, &ctx, sign * 0.005, 4000.);
+            wall.commit_state();
+            coupled_trial(&mut wall, &ctx, -sign * 0.005, 4000.);
+            wall.commit_state();
+            let (mut d_mm, mut q_n) = coupled_trial(&mut wall, &ctx, sign * 0.0049, 4000.);
+            wall.commit_state();
+            let mut negative_steps = 0;
+            for _ in 0..100 {
+                let increment_mm = sign * 1e-6;
+                let (next_mm, next_n) = coupled_trial(&mut wall, &ctx, increment_mm, 3000.);
+                let tangent = wall.shear_mode_stiffness(&wall.tangent_stiffness(&ctx)).1;
+                assert!(sign * (next_mm - d_mm) > 0.);
+                if next_mm.abs() < peak_mm.abs() {
+                    negative_steps += 1;
+                    assert!(tangent < 0.);
+                    assert!(((next_n - q_n) / increment_mm / tangent - 1.).abs() < 1e-5);
+                } else {
+                    assert!(tangent > 0.);
+                }
+                wall.commit_state();
+                (d_mm, q_n) = (next_mm, next_n);
+            }
+            assert!(negative_steps > 0 && d_mm.abs() > peak_mm.abs());
+        }
+    }
+
+    #[test]
+    fn 連成壁は内部の釣合いの接線が非正なら試行を復元し小さい増分で再試行できる() {
+        let (model, data) = make_wall_model();
+        let ctx = Ctx { model: &model };
+        let mut wall = coupled_wall(&model, &data);
+        for du in [0.005, -0.005] {
+            coupled_trial(&mut wall, &ctx, du, 4000.);
+            wall.commit_state();
+        }
+        let (_, previous_n) = coupled_trial(&mut wall, &ctx, 0.00499, 4000.);
+        wall.commit_state();
+        let check_rejection = |wall: &mut WallElement, increment_mm: f64| {
             let mut du = LocalVec {
                 data: smallvec::smallvec![0.; 24],
             };
             du.data[12] = increment_mm;
             du.data[18] = increment_mm;
             wall.update_state(&du, false, &ctx).unwrap();
-            wall.update_coupled_rc_wall_shear(&ctx, &mut |_| Ok(capacity_n))
-                .unwrap();
-            let force = wall.internal_force(&ctx);
-            let q_n = force.data[12] + force.data[18];
-            let d_mm = wall.trial_slip + q_n / wall.shear_k0;
+            let before = wall.serialize_checkpoint();
+            let error = wall
+                .update_coupled_rc_wall_shear(&ctx, &mut |_| Ok(3000.))
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("接線が正でありません"),
+                "{error}"
+            );
+            assert_eq!(before, wall.serialize_checkpoint());
+            wall.revert_state();
+        };
+        check_rejection(&mut wall, 1e-6);
+        let (_, q_n) = coupled_trial(&mut wall, &ctx, 0.5e-6, 3500.);
+        assert!(q_n < previous_n);
+        wall.commit_state();
+        check_rejection(&mut wall, 0.5e-6);
+    }
+
+    #[test]
+    fn 連成壁は反転後に耐力が変わっても既往のせん断変位をまたいで釣り合う() {
+        let (model, data) = make_wall_model();
+        let ctx = Ctx { model: &model };
+        let mut wall = coupled_wall(&model, &data);
+        let k0_n_per_mm = wall.shear_k0;
+        let mut advance = |increment_mm: f64, capacity_n: f64| {
+            let (d_mm, q_n) = coupled_trial(&mut wall, &ctx, increment_mm, capacity_n);
             wall.commit_state();
             (d_mm, q_n)
         };

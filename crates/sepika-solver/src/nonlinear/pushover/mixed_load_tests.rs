@@ -90,6 +90,121 @@ fn close(actual: f64, expected: f64) {
 }
 
 #[test]
+fn 連成壁の正負繰返しで壁脚応力と終局耐力が各確定荷重に追従する() {
+    use super::super::rc_wall_shear::tests::{cantilever_capacity_n, cantilever_model};
+    let model = cantilever_model();
+    let map = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &map);
+    let [ex, ey] = crate::nonlinear::seismic_cases(&model).unwrap();
+    let terms = &model.combinations[0].terms;
+    let capacities = crate::nonlinear::wall_reference::resolve_with_gravity_terms(
+        &model,
+        terms,
+        StrengthBasis::MaterialStrength,
+        [&ex, &ey],
+    )
+    .unwrap();
+    let loads = PhysicalPushoverLoads::new(&model, terms, ex).unwrap();
+    let prepared = prepare_nonlinear_elements(
+        &model,
+        sepika_core::model::AnalysisKind::Incremental,
+        StrengthBasis::MaterialStrength,
+    )
+    .unwrap();
+    for count in [16, 32, 64] {
+        let mut elements = prepared.build(&capacities);
+        let mut state = SolverState::new(map.n_active(), reducer.n_indep);
+        state.rc_wall = RcWallShearSystem::new(
+            &model,
+            &mut elements,
+            &loads.gravity,
+            &loads.reference,
+            &capacities,
+        );
+        state.solver = make_solver(crate::common::tangent::tangent_solver_backend(&elements));
+        let mut disp = vec![0.; map.n_active()];
+        let mut external = vec![0.; map.n_active()];
+        let member_loads = vec![Vec::new(); elements.len()];
+        let top = map.active(12).unwrap() as usize;
+        let mut previous = (0., 3e6);
+        for target in [
+            previous,
+            (1.6e6, 3e6),
+            (-1.6e6, 4e6),
+            (1.7e6, 2e6),
+            (-1.7e6, 3e6),
+            (1.8e6, 4e6),
+        ] {
+            let steps = if target.0 == 0. { 1 } else { count };
+            for step in 1..=steps {
+                let end = f64::from(step) / f64::from(steps);
+                let mut fraction = end;
+                let mut start = f64::from(step - 1) / f64::from(steps);
+                loop {
+                    let horizontal_n = previous.0 + fraction * (target.0 - previous.0);
+                    let compression_n = previous.1 + fraction * (target.1 - previous.1);
+                    for node in [2, 3] {
+                        external[map.active(node * 6).unwrap() as usize] = horizontal_n / 2.;
+                        external[map.active(node * 6 + 2).unwrap() as usize] = -compression_n / 2.;
+                    }
+                    let outcome = try_load_step(
+                        &model,
+                        &map,
+                        &reducer,
+                        &mut elements,
+                        &external,
+                        &member_loads,
+                        "連成壁の正負繰返し",
+                        &mut disp,
+                        &mut state,
+                        None,
+                        None,
+                    )
+                    .unwrap();
+                    if matches!(outcome, LoadStepOutcome::NotConverged) {
+                        assert!(
+                            fraction - start > 1. / (16. * f64::from(steps)),
+                            "{horizontal_n}"
+                        );
+                        fraction = start.midpoint(fraction);
+                        continue;
+                    }
+                    assert!(
+                        matches!(outcome, LoadStepOutcome::Confirmed(_, None)),
+                        "{horizontal_n}"
+                    );
+                    if target.0 == 0. {
+                        break;
+                    }
+                    let [check] = state.rc_wall.trial.as_slice() else {
+                        panic!("壁脚応力がありません")
+                    };
+                    let shear_n = horizontal_n - 24_000. * disp[top];
+                    assert!((check.compression_n - compression_n).abs() < 20.);
+                    assert!((check.shear_n - shear_n).abs() < 20.);
+                    assert!((check.moment_nmm - shear_n * 5300.).abs() < 120_000.);
+                    // ゼロ近傍は M/Q に微小な残差が拡大して現れる。折返し点では外力だけでも照合する。
+                    let span_mm = (check.moment_nmm / check.shear_n).abs();
+                    let expected_n = cantilever_capacity_n(compression_n, span_mm);
+                    assert!((check.ultimate_n - expected_n).abs() < 2.);
+                    if fraction == 1. {
+                        let limit_n = cantilever_capacity_n(compression_n, 5300.);
+                        assert!((check.ultimate_n - limit_n).abs() < 20.);
+                        assert!(shear_n.abs() > 788_759.1 && shear_n.abs() < limit_n);
+                    }
+                    if fraction == end {
+                        break;
+                    }
+                    start = fraction;
+                    fraction = end;
+                }
+            }
+            previous = target;
+        }
+    }
+}
+
+#[test]
 fn mixed_gravity_and_confirmed_pushover_keep_all_member_load_paths_consistent() {
     let kind = ElementKind::Beam;
     let model = mixed_model(kind);

@@ -8,6 +8,10 @@ pub(super) struct CoupledShear {
 }
 
 impl WallElement {
+    pub(super) fn slip_tangent_n_per_mm(&self, wall_n_per_mm: f64, spring_n_per_mm: f64) -> f64 {
+        wall_n_per_mm + spring_n_per_mm * (1.0 - wall_n_per_mm / self.shear_k0)
+    }
+
     pub(super) fn enable_coupled_shear(&mut self, crack_n: f64, beta_s: f64) -> Result<(), String> {
         let stiffness = self.column.g * self.column.as_y / self.column.length;
         if self.fiber_column.is_none()
@@ -48,6 +52,9 @@ impl WallElement {
             .coupled_shear
             .ok_or_else(|| other("RC壁のせん断連成は未設定です"))?;
         let mut slip = self.trial_slip;
+        let mut lower_mm = f64::NEG_INFINITY;
+        let mut upper_mm = f64::INFINITY;
+        let mut previous: Option<(f64, f64)> = None;
         for _ in 0..40 {
             let u_effective: [f64; 24] =
                 std::array::from_fn(|i| self.trial_disp[i] - slip * self.shear_mode[i]);
@@ -83,26 +90,45 @@ impl WallElement {
             let rule = trial_rule(&spring.rule, parameters, self.shear_k0, ultimate_n, d)
                 .map_err(ElementUpdateError::Other)?;
             spring.replace_symmetric_rule(rule);
-            let (target_n, tangent_n_per_mm) = spring.probe(d);
+            let (target_n, tangent_n_per_mm) = spring.trial(d);
             let residual = q - target_n;
-            if residual.abs() <= 1e-9 * ultimate_n.max(1.0) {
-                self.trial_slip = slip;
-                spring.trial(d);
-                return Ok(());
-            }
-            let elastic = self.stiffness_24(ctx);
-            let kp = Self::mat_vec(&elastic, &self.shear_mode);
-            let k_s = self
-                .shear_mode
-                .iter()
-                .zip(kp)
-                .map(|(p, v)| p * v)
-                .sum::<f64>();
-            let tangent = k_s + tangent_n_per_mm * (1.0 - k_s / self.shear_k0);
-            if !tangent.is_finite() || tangent <= 0.0 || !residual.is_finite() {
+            let (_, k_s) = self.shear_mode_stiffness(&self.stiffness_24(ctx));
+            let tangent = self.slip_tangent_n_per_mm(k_s, tangent_n_per_mm);
+            if !tangent.is_finite() || !residual.is_finite() {
                 break;
             }
-            slip += residual / tangent;
+            if tangent <= 0.0 {
+                return Err(other(
+                    "RC壁のせん断すべりに対する釣合いの接線が正でありません",
+                ));
+            }
+            if residual.abs() <= 1e-9 * ultimate_n.max(1.0) {
+                self.trial_slip = slip;
+                return Ok(());
+            }
+            // せん断力がゼロに近いと、耐力を固定した接線だけでは同じ区間を往復する。
+            if residual > 0.0 {
+                lower_mm = slip;
+            } else {
+                upper_mm = slip;
+            }
+            let slope_n_per_mm = previous
+                .map(|(previous_mm, previous_n)| (previous_n - residual) / (slip - previous_mm))
+                .filter(|v| v.is_finite() && *v > 0.)
+                .unwrap_or(tangent);
+            previous = Some((slip, residual));
+            let next_mm = slip + residual / slope_n_per_mm;
+            slip = if lower_mm.is_finite()
+                && upper_mm.is_finite()
+                && (next_mm <= lower_mm || next_mm >= upper_mm)
+            {
+                lower_mm.midpoint(upper_mm)
+            } else {
+                next_mm
+            };
+            if !slip.is_finite() {
+                break;
+            }
         }
         Err(other("RC壁の試行せん断力と復元力の釣合いが収束しません"))
     }
