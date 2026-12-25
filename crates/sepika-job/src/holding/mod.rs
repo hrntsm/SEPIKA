@@ -6,14 +6,16 @@ pub mod rc_column;
 
 use crate::AnalysisSettings;
 use points::{
-    holding_point_at_wall_failure, rc_wall_shear_limit_reason, validated_shear_step,
-    HoldingCapacitySource, OtherCollapseConfirmation,
+    holding_point_at_wall_failure, validated_shear_step, HoldingCapacitySource,
+    OtherCollapseConfirmation,
 };
 use sepika_core::{
     ids::ElemId, model::Model, structure_kind::member_structure_kind,
     wall_expand::WallExpansionIndex,
 };
-use sepika_design_jp::secondary::holding_capacity::{FrameType, HoldingCapacityResult, MemberRank};
+use sepika_design_jp::secondary::holding_capacity::{
+    self as design, FrameType, HoldingCapacityResult, MemberRank,
+};
 use sepika_design_jp::secondary::holding_ds::{CapacityLayer, DsInput};
 use sepika_design_jp::ultimate::RcBondAdoption;
 
@@ -197,7 +199,7 @@ impl HoldingDemand<'_> {
         let po = ds.run;
         let capacity = input.capacity;
         output.needs_analysis = po.confirmed_history.as_ref().is_none_or(Vec::is_empty);
-        if let Some(reason) = rc_wall_shear_limit_reason(po) {
+        if let Some(reason) = design::wall_shear_limit_reason(po) {
             return Err(reason);
         }
         let wall_break = po.validated_rc_wall_shear_break(evaluation_model)?;
@@ -282,7 +284,7 @@ impl HoldingDemand<'_> {
                 .unwrap_or_else(|| "Ds判定用の評価点を明示してください".to_owned())
         })?;
         let ds_selection = if let Some(other) = earlier_other_collapse {
-            po.confirmed_response(selected_ds_point, EvaluationPurpose::Ds)?;
+            design::confirmed_response(po, selected_ds_point, EvaluationPurpose::Ds)?;
             let mut point = other.point.clone();
             point
                 .member_capacities_n
@@ -308,7 +310,7 @@ impl HoldingDemand<'_> {
                 "対象方向・符号の保有耐力比較用増分解析結果がありません"
             })?;
             let run = capacity.run;
-            if let Some(reason) = rc_wall_shear_limit_reason(run) {
+            if let Some(reason) = design::wall_shear_limit_reason(run) {
                 return Err(reason);
             }
             if run.has_brittle_break() {
@@ -327,7 +329,13 @@ impl HoldingDemand<'_> {
         };
         let capacity_po = capacity.run;
         let capacity_point = capacity_selection.as_ref();
-        capacity_po.validate_target_qu_step(evaluation_model, capacity_point.step)?;
+        design::validate_target_qu_step(capacity_po, evaluation_model, capacity_point.step)?;
+        design::confirmed_response(
+            capacity_po,
+            capacity_point,
+            EvaluationPurpose::HoldingCapacity,
+        )
+        .map_err(|error| error.reason)?;
         for (point, expected) in [
             (ds_point, ds.expected_generation),
             (capacity_point, capacity.expected_generation),
@@ -342,6 +350,30 @@ impl HoldingDemand<'_> {
         let layer_forces = po
             .evaluate_stories_by_layer(ds_point, EvaluationPurpose::Ds)
             .inspect_err(|_| output.needs_analysis = true)?;
+        let capacity_layer_forces = capacity_po
+            .evaluate_stories_by_layer(capacity_point, EvaluationPurpose::HoldingCapacity)
+            .inspect_err(|_| output.needs_analysis = true)?;
+        let capacity_record = design::confirmed_response(
+            capacity_po,
+            capacity_point,
+            EvaluationPurpose::HoldingCapacity,
+        )
+        .map_err(|e| e.reason)?;
+        let capacity_curve = capacity_po
+            .capacity_curve
+            .iter()
+            .find(|p| p.step == capacity_record.step)
+            .ok_or("比較評価点の変形履歴がありません")?;
+        if capacity_curve.story_drift.len() != n_stories {
+            return Err("評価点の層力・層間変位の層数が現在モデルと一致しません".into());
+        }
+        if capacity_curve
+            .story_drift
+            .iter()
+            .any(|drift| !drift.is_finite())
+        {
+            return Err("選定状態の層間変位が非有限です".into());
+        }
         if let Err(reason) = points::validate_story_records(
             evaluation_model,
             n_stories,
@@ -359,22 +391,9 @@ impl HoldingDemand<'_> {
             output.needs_analysis = true;
             return Err(reason);
         }
-        let mechanism = po.mechanism_at(ds_point, evaluation_model)?;
-        let capacity_curve = capacity_po
-            .capacity_curve
-            .iter()
-            .find(|p| p.step == capacity_point.step)
-            .ok_or("比較評価点の変形履歴がありません")?;
-        if capacity_curve.story_drift.len() != n_stories {
-            return Err("評価点の層力・層間変位の層数が現在モデルと一致しません".into());
-        }
-        if capacity_curve
-            .story_drift
-            .iter()
-            .any(|drift| !drift.is_finite())
-        {
-            return Err("選定状態の層間変位が非有限です".into());
-        }
+        let ds_record = design::confirmed_response(po, ds_point, EvaluationPurpose::Ds)
+            .map_err(|e| e.reason)?;
+        let mechanism = po.mechanism_for_record(ds_record, evaluation_model)?;
         let ds_step = ds_point.step;
 
         let mut evaluated = DsInput {
@@ -436,16 +455,13 @@ impl HoldingDemand<'_> {
                 })
                 .collect::<Result<Vec<_>, String>>()
         };
-        let capacity_layers = capacity_po
-            .evaluate_stories_by_layer(capacity_point, EvaluationPurpose::HoldingCapacity)
-            .inspect_err(|_| output.needs_analysis = true)?;
         let assessment = evaluated.compare_layers(
             above_ground.iter().map(|layer| {
                 let i = layer.index;
                 CapacityLayer {
                     index: i,
                     shape: metrics[i].shape.clone(),
-                    qu_n: capacity_layers
+                    qu_n: capacity_layer_forces
                         .get(i)
                         .ok_or_else(|| "評価点の層数が現在モデルと一致しません".to_string())
                         .and_then(|force| force.as_ref().map(|f| f.qu_n).map_err(Clone::clone)),
@@ -462,7 +478,7 @@ impl HoldingDemand<'_> {
         output.shortfalls = assessment.shortfalls;
         let (mut result, story_ranks) = assessment.result?;
         let ds_forces = forces_at_selected_layers(&layer_forces)?;
-        let capacity_forces = forces_at_selected_layers(&capacity_layers)?;
+        let capacity_forces = forces_at_selected_layers(&capacity_layer_forces)?;
         for (story, layer) in result.stories.iter_mut().zip(&above_ground) {
             story.story = layer.top;
         }

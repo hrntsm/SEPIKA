@@ -450,7 +450,7 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
         recorder
             .record(0.0, model, dofmap, &behaviors, &total_disp)
             .map_err(PushoverError::Analysis)?;
-        recorder.record_steel_checks(checks, &steel_limits);
+        recorder.record_steel_checks(checks);
         st.rc_wall.commit(&mut recorder);
         if let Some((selection, check)) = brittle {
             let ratios = check(model, recorder.last_members(), selection)
@@ -581,7 +581,7 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
                     let response = recorder
                         .record(current_lambda, model, dofmap, &behaviors, &total_disp)
                         .map_err(PushoverError::Analysis)?;
-                    recorder.record_steel_checks(checks, &steel_limits);
+                    recorder.record_steel_checks(checks);
                     lambda = current_lambda;
                     st.rc_wall.commit(&mut recorder);
                     if let Some(wall_break) = wall_break {
@@ -778,11 +778,7 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
             .initial_checks()
             .iter()
             .cloned()
-            .map(|check| super::types::SteelLimitRecord {
-                step: 0,
-                prevents_adoption: steel_limits.prevents_adoption(&check),
-                check,
-            }),
+            .map(|check| super::types::SteelLimitRecord { step: 0, check }),
     );
     let last = recorded.confirmed_history.last().ok_or_else(|| {
         PushoverError::Analysis("最終確定ステップの部材別応答がありません".into())

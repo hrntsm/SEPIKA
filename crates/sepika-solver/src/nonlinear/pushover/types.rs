@@ -332,16 +332,9 @@ impl MemberShearDiagnostic {
     }
 }
 
-fn unverified_steel_limit() -> bool {
-    true
-}
-
 /// 確定ステップと同じ断面力による鋼部材の耐力・塑性回転の照査。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SteelLimitRecord {
-    /// 照査側がこのステップ以降の設計採用を制限するときに真。
-    #[serde(default = "unverified_steel_limit")]
-    pub prevents_adoption: bool,
     pub step: u32,
     pub check: super::steel_limits::SteelLimitCheck,
 }
@@ -654,7 +647,7 @@ pub struct PushoverResult {
     /// 線材せん断ばねの適用条件を確認できなかった確定ステップ。
     #[serde(default)]
     pub shear_diagnostics: Vec<MemberShearDiagnostic>,
-    /// 確定ステップごとの鋼部材の照査。
+    /// 確定ステップごとの鋼部材の照査。設計採用の可否は記録に含めない。
     #[serde(default)]
     pub steel_limit_checks: Vec<SteelLimitRecord>,
     /// 材種・実板厚の確認により保有水平耐力や保証設計に採用できない場合の理由。

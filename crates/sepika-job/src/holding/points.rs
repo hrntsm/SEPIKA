@@ -2,6 +2,7 @@
 
 use crate::AnalysisSettings;
 use sepika_core::{ids::ElemId, model::Model};
+use sepika_design_jp::secondary::holding_capacity as design;
 use sepika_design_jp::secondary::story_metrics::is_above_ground;
 use sepika_solver::nonlinear::pushover::{
     story_response::{EvaluationPoint, EvaluationPurpose},
@@ -143,7 +144,7 @@ impl OtherCollapseConfirmation {
         {
             return Err("別途確認した崩壊の根拠資料または確定ステップの識別が不整合です".into());
         }
-        let record = run.confirmed_response(&self.point, EvaluationPurpose::Ds)?;
+        let record = design::confirmed_response(run, &self.point, EvaluationPurpose::Ds)?;
         if !has_horizontal_load(run.steps[self.point.step as usize].load_factor) {
             return Err("別途確認した崩壊には水平加力後の確定ステップを指定してください".into());
         }
@@ -202,13 +203,13 @@ pub fn holding_point_at_wall_failure<'a>(
     point: &'a EvaluationPoint,
     purpose: EvaluationPurpose,
 ) -> Result<std::borrow::Cow<'a, EvaluationPoint>, String> {
-    if let Some(reason) = rc_wall_shear_limit_reason(run) {
+    if let Some(reason) = design::wall_shear_limit_reason(run) {
         return Err(reason);
     }
     if purpose == EvaluationPurpose::HoldingCapacity {
-        run.validate_target_qu_step(model, point.step)?;
+        design::validate_target_qu_step(run, model, point.step)?;
     }
-    run.confirmed_response(point, purpose)?;
+    design::confirmed_response(run, point, purpose)?;
     if run.has_brittle_break() {
         let step = validated_shear_step(model, run, point.direction)?
             .ok_or("指定部材の初到達時点を確認できません")?;
@@ -252,17 +253,7 @@ pub fn validated_shear_step(
     Ok(run.validated_rc_wall_shear_break(model)?.map(|w| w.step))
 }
 
-pub fn rc_wall_shear_limit_reason(run: &PushoverResult) -> Option<String> {
-    let sepika_solver::nonlinear::pushover::PushoverTermination::RcWallShearLimit {
-        reason, ..
-    } = &run.termination
-    else {
-        return None;
-    };
-    Some(format!(
-        "RC耐力壁のせん断終局が未確定です。Ds・保有耐力の採用を保留します。{reason}"
-    ))
-}
+pub use sepika_design_jp::secondary::holding_capacity::wall_shear_limit_reason as rc_wall_shear_limit_reason;
 
 pub fn holding_analysis_model(
     model: &sepika_core::model::Model,
@@ -296,7 +287,7 @@ pub(super) fn validate_story_records(
     capacity: (&EvaluationPoint, &PushoverResult),
 ) -> Result<(), String> {
     for (point, run) in [ds, capacity] {
-        let record = run.confirmed_response(point, point.purpose)?;
+        let record = design::confirmed_response(run, point, point.purpose)?;
         if record.cuts.len() != n_stories {
             return Err("評価点の層数が現在モデルと一致しません".into());
         }

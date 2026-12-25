@@ -73,5 +73,4 @@ pub trait SteelEvaluation {
         behaviors: &[Box<dyn ElementBehavior>],
         checks: &[SteelLimitCheck],
     ) -> Option<String>;
-    fn prevents_adoption(&self, check: &SteelLimitCheck) -> bool;
 }

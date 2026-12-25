@@ -118,6 +118,11 @@ pub struct BrittleQu {
 }
 
 impl PushoverResult {
+    /// 指定RC線材の確認範囲とその根拠。
+    pub fn rc_wall_selection(&self) -> Option<&sepika_core::model::RcBrittleSelection> {
+        self.rc_wall_shear.as_ref()?.selection.as_deref()
+    }
+
     pub fn has_brittle_break(&self) -> bool {
         matches!(self.termination, PushoverTermination::RcBrittleBreak { .. })
             || self
@@ -230,9 +235,7 @@ impl PushoverResult {
             }
             forces_n.push((layer, q));
         }
-        let mut restriction = self
-            .member_design_unavailable_at(step)
-            .or_else(|| self.steel_design_issue.clone());
+        let mut restriction = None;
         if record.cuts.len() != model.layers().len()
             || record
                 .cuts
@@ -405,7 +408,7 @@ impl PushoverResult {
             selection_reason: "RC耐力壁のせん断照査".into(),
             member_capacities_n: Vec::new(),
         };
-        let confirmed = self.confirmed_response(&point, point.purpose)?;
+        let confirmed = self.reference_response(point.direction, point.step)?;
         if rows.next().is_some() || row.sign != confirmed.sign || !row.checks_unique() {
             return Err(
                 "RC耐力壁のせん断照査と確定履歴のrun・入力・加力方向・stepが不整合です".into(),

@@ -98,10 +98,11 @@ pub struct HoldingPointDraft<'a> {
 
 impl HoldingPointDraft<'_> {
     pub fn member_design_warning(&self) -> Option<String> {
-        self.run
-            .capacity_curve
-            .last()
-            .and_then(|last| self.run.member_design_unavailable_at(last.step))
+        self.run.capacity_curve.last().and_then(|last| {
+            sepika_design_jp::secondary::holding_capacity::design_unavailable_at(
+                self.run, last.step,
+            )
+        })
     }
 
     pub fn has_brittle_break(&self) -> bool {
@@ -950,6 +951,81 @@ mod tests {
     }
 
     #[test]
+    fn held_qu_source_does_not_promote_ds_column_bond_to_confirmed() {
+        use super::holding_clear_span::rc_rank_portal;
+        use crate::app::rc_wall_side_column_tests::fixture::expanded_model;
+        use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
+        use sepika_solver::nonlinear::pushover::SteelLimitKind;
+        let mut model = expanded_model();
+        let SectionShape::RcColumnRect { rebar, .. } = model.sections[0].shape.as_mut().unwrap()
+        else {
+            unreachable!();
+        };
+        rebar.main_dia = RebarSize::Standard(StandardRebar::D22);
+        rebar.x = vec![2];
+        rebar.y = vec![2];
+        let mut app = rc_rank_portal(model, false, 3000.0);
+        let column = ElemId(0);
+        let qu_step = {
+            let run = app
+                .core
+                .scoped
+                .results
+                .as_mut()
+                .unwrap()
+                .pushover_x
+                .as_mut()
+                .unwrap();
+            let qu_step = run.capacity_evaluation.as_ref().unwrap().step;
+            assert!(qu_step > 0);
+            let ds = run.ds_evaluation.as_mut().unwrap();
+            ds.step = 0;
+            ds.selection_reason = "Ds側の確定点".into();
+            qu_step
+        };
+        let adoption = |app: &App| {
+            app.rc_bond_adoptions(SeismicDir::X, app.core.analysis_cfg.push_sign)
+                .for_member(column)
+        };
+        app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+        assert!(matches!(adoption(&app), RcBondAdoption::Pending(_)));
+        app.adopt_holding_evaluation(EvaluationPurpose::HoldingCapacity)
+            .unwrap();
+        assert_eq!(adoption(&app), RcBondAdoption::Confirmed);
+        let mut held = crate::app::tests::steel_width_record(qu_step, column.0, true, 1.2);
+        held.check.kind = SteelLimitKind::MemberUse;
+        app.core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations
+            .iter_mut()
+            .find(|input| input.point.purpose == EvaluationPurpose::HoldingCapacity)
+            .unwrap()
+            .run
+            .steel_limit_checks
+            .push(held);
+        assert!(
+            sepika_design_jp::secondary::holding_capacity::design_unavailable_at(
+                &app.core
+                    .scoped
+                    .results
+                    .as_ref()
+                    .unwrap()
+                    .holding_evaluations
+                    .iter()
+                    .find(|input| input.point.purpose == EvaluationPurpose::HoldingCapacity)
+                    .unwrap()
+                    .run,
+                qu_step,
+            )
+            .is_some()
+        );
+        assert!(matches!(adoption(&app), RcBondAdoption::Pending(_)));
+    }
+
+    #[test]
     fn column_bond_needs_both_axes_and_both_points_and_ng_overrides_omission() {
         use super::holding_clear_span::rc_rank_portal;
         use crate::app::rc_wall_side_column_tests::fixture::expanded_model;
@@ -1283,7 +1359,7 @@ mod tests {
             .details
             .iter()
             .any(|line| line.contains("j端・断面 柱頭")));
-        let record = run.confirmed_response(point, point.purpose).unwrap();
+        let record = run.reference_response(point.direction, point.step).unwrap();
         let mut response = *record.members.iter().find(|r| r.elem == ElemId(2)).unwrap();
         let beam = &model.elements[2];
         assert_eq!(
@@ -2568,7 +2644,10 @@ mod tests {
         assert!(run.steps[0].load_factor > 0.0);
         let failure = run.rc_wall_shear_break().expect("壁のせん断破壊");
         assert!(failure.step > 0);
-        assert_eq!(run.shear_design_unavailable_at(failure.step), None);
+        assert_eq!(
+            sepika_design_jp::secondary::holding_capacity::design_unavailable_at(run, failure.step),
+            None
+        );
         app.adopt_holding_evaluation(Ds).unwrap();
         app.set_other_collapse(
             0,

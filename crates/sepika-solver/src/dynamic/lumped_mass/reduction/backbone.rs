@@ -56,17 +56,6 @@ impl<'a> IdentificationSource<'a> {
                 "元増分解析の終了目標が不正です".into(),
             ));
         }
-        let require_admissible = |step| {
-            if let Some(reason) = po.member_design_unavailable_at(step) {
-                return Err(SolveError::InvalidInput(format!(
-                    "元増分解析のstep {step}を同定に採用できません。{reason}"
-                )));
-            }
-            Ok(())
-        };
-        if let Some(first) = po.capacity_curve.first() {
-            require_admissible(first.step)?;
-        }
         if po.steps.len() < 2 {
             return Err(SolveError::InvalidInput(
                 "元増分解析の確定ステップと性能曲線が不足・不整合です".into(),
@@ -75,7 +64,6 @@ impl<'a> IdentificationSource<'a> {
         for i in 1..po.steps.len() {
             let p = &po.capacity_curve[i - 1];
             let n = &po.capacity_curve[i];
-            require_admissible(n.step)?;
             if p.story_drift.len() != layers.len() || n.story_drift.len() != layers.len() {
                 return Err(SolveError::InvalidInput(
                     "元増分解析の層間変位の数が不整合です".into(),

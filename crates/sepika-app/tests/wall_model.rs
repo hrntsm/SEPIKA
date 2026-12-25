@@ -1396,7 +1396,12 @@ fn snapshot_wall_response_and_ds_hold() {
     assert!(ds_forces[0].beta_u > 0.7);
     let expanded = sepika_core::wall_expand::expand_wall_elements(&app.core.model).0;
     assert!(matches!(
-        po.mechanism_at(ds_point, &expanded).unwrap(),
+        po.mechanism_for_record(
+            po.reference_response(ds_point.direction, ds_point.step)
+                .unwrap(),
+            &expanded,
+        )
+        .unwrap(),
         sepika_solver::nonlinear::pushover::MechanismType::Partial
     ));
     let metrics = sepika_app::summary::seismic_story_metrics_for_dir(&app, SeismicDir::X);

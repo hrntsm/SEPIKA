@@ -278,11 +278,13 @@ impl RcBondAdoptions<'_> {
     }
 
     pub fn for_member(&self, id: ElemId) -> RcBondAdoption {
-        let beam = self.beam_check(id).map(RcBondAdoption::from_beam_check);
-        RcBondAdoption::resolve(
+        let beam = self
+            .beam_input(id)
+            .map(|input| input.check(&self.app.core.model, id));
+        RcBondAdoption::decide_design(
             self.columns.get(&id).cloned(),
             beam,
-            self.elastic_record(id).map(|r| r.summary.bond_adoption()),
+            self.elastic_record(id).map(|r| r.summary),
             self.current(id)
                 .and_then(|e| Some((e.finding?, e.description()))),
             self.app.core.ultimate_include_bond,

@@ -111,7 +111,7 @@ impl App {
                         );
                     });
                     let step = input.step;
-                    if let Some(issue) = run.member_design_unavailable_at(step) {
+                    if let Some(issue) = sepika_app::analysis::design_unavailable_at(run, step) {
                         ui.colored_label(
                             crate::theme::SECONDARY_AMBER,
                             format!("保有耐力比較への採用不可：{issue}"),

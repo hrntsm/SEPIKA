@@ -9,5 +9,18 @@ pub fn brittle_qu(
     run: &PushoverResult,
     dir: SeismicDir,
 ) -> Result<Option<sepika_solver::nonlinear::pushover::BrittleQu>, String> {
-    run.brittle_qu(model, dir, sepika_design_jp::ultimate::brittle_shear_ratios)
+    let mut event = run.brittle_qu(model, dir, sepika_design_jp::ultimate::brittle_shear_ratios)?;
+    if let Some(event) = &mut event {
+        let step = event.step;
+        for reason in [
+            sepika_design_jp::secondary::holding_capacity::design_unavailable_at(run, step),
+            run.steel_design_issue.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            event.restriction.get_or_insert(reason);
+        }
+    }
+    Ok(event)
 }

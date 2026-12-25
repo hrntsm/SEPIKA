@@ -41,8 +41,7 @@ mod tests {
     use super::*;
     use sepika_core::ids::ElemId;
     use sepika_solver::nonlinear::pushover::{
-        CapacityPoint, MemberShearDiagnostic, MemberShearYield, PushoverStep, PushoverTarget,
-        ShearYieldEvent,
+        CapacityPoint, MemberShearYield, PushoverStep, PushoverTarget, ShearYieldEvent,
     };
 
     fn source_limit(po: &PushoverResult) -> Result<(usize, f64), sepika_math::solver::SolveError> {
@@ -133,7 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn source_target_excludes_interpolation_from_an_rc_reference_step() {
+    fn source_target_retains_rc_reference_step_as_mechanical_response() {
         let mut po = three_step_source();
         po.shear_yields.push(ShearYieldEvent {
             step: 2,
@@ -147,32 +146,11 @@ mod tests {
                 exactly_at_limit: false,
             }),
         });
-        let target = |max_disp| PushoverTarget {
-            max_disp: Some(max_disp),
+        po.target = Some(PushoverTarget {
+            max_disp: Some(20.0),
             max_drift_angle: None,
             min_stiffness_ratio: None,
-        };
-        po.target = Some(target(20.0));
-        assert_eq!(source_limit(&po).unwrap(), (1, 1.0));
-        po.target = Some(target(30.0));
-        let failure = source_limit(&po).unwrap_err().to_string();
-        assert!(failure.contains("部材ID 4 i端 step 2"));
-        assert!(failure.contains("参考結果"));
-
-        let detail = po.shear_yields[0].detail.as_mut().unwrap();
-        detail.shear_n = [100.0, 0.0];
-        detail.exactly_at_limit = true;
-        assert_eq!(source_limit(&po).unwrap(), (2, 0.5));
-
-        po.shear_diagnostics.push(MemberShearDiagnostic {
-            step: 0,
-            elem: ElemId(9),
-            at_i: None,
-            is_rc: true,
-            reason: "内点のせん断耐力が未確認".into(),
         });
-        let failure = source_limit(&po).unwrap_err().to_string();
-        assert!(failure.contains("部材ID 9 可撓部区間 step 0"));
-        assert!(failure.contains("内点のせん断耐力が未確認"));
+        assert_eq!(source_limit(&po).unwrap(), (1, 1.0));
     }
 }

@@ -4,6 +4,16 @@ use PushoverSign::{Negative, Positive};
 use RcBondAdoption::{Confirmed, Failed, Pending};
 use SeismicDir::{X, Y};
 
+impl RcBondAdoptions<'_> {
+    fn beam_check(
+        &self,
+        id: ElemId,
+    ) -> Option<Result<sepika_design_jp::ultimate::RcUltimateBeamThroughBondCheck, &'static str>>
+    {
+        Some(self.beam_input(id)?.check(&self.app.core.model, id))
+    }
+}
+
 fn evidence(finding: Finding) -> Evidence {
     Evidence {
         finding: Some(finding),
@@ -581,16 +591,22 @@ fn rc_frame_faces_reach_ultimate_checks_for_both_force_regimes() {
             .unwrap();
         assert!(point.step > 0 && point.base_shear > 0.);
         if regime == ForceRegime::Fiber {
-            let reason = app
-                .displayed_pushover()
-                .unwrap()
+            let run = app.displayed_pushover().unwrap();
+            let adopted = run
                 .evaluation_point(
                     EvaluationPurpose::HoldingCapacity,
                     X,
                     point.step,
                     "フェース距離の照合".into(),
                 )
-                .unwrap_err();
+                .unwrap();
+            let reason = sepika_design_jp::secondary::holding_capacity::confirmed_response(
+                run,
+                &adopted,
+                EvaluationPurpose::HoldingCapacity,
+            )
+            .unwrap_err()
+            .reason;
             assert!(
                 reason.contains("部材ID 2") && reason.contains("RC梁に軸力"),
                 "{reason}"

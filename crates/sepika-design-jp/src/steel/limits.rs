@@ -108,9 +108,6 @@ impl SteelEvaluation for SteelLimits {
     fn material_issue(&self, model: &Model) -> Option<String> {
         super::scope::steel_holding_material_issue(model)
     }
-    fn prevents_adoption(&self, check: &SteelLimitCheck) -> bool {
-        check.prevents_design_adoption()
-    }
     fn evaluate_step(
         &self,
         model: &Model,
@@ -850,6 +847,11 @@ mod tests {
         let confirmed = result.confirmed_history.as_ref().unwrap().last().unwrap();
         assert_eq!(checks.step, confirmed.step);
         assert_eq!(result.steps.len(), result.capacity_curve.len());
+        assert_eq!(
+            crate::secondary::holding_capacity::design_unavailable_at(&result, checks.step)
+                .is_some(),
+            checks.check.prevents_design_adoption()
+        );
     }
 
     #[test]
