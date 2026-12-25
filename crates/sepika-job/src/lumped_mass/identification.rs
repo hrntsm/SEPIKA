@@ -23,6 +23,7 @@ fn fit_inner(
             JobError::InvalidInput(e.to_string())
         ))
     })?;
+    check_source_design(po, dir, &source).map_err(JobError::InvalidInput)?;
     let elastic = static_of(inp, dir)?;
     source
         .identify(
@@ -36,12 +37,31 @@ fn fit_inner(
         .map_err(|error| JobError::InvalidInput(error.to_string()))
 }
 
+fn check_source_design(
+    po: &PushoverResult,
+    dir: SeismicDir,
+    source: &IdentificationSource<'_>,
+) -> Result<(), String> {
+    let (last, _) = source.limit();
+    let limit_step = po.capacity_curve[last].step;
+    if let Some(reason) =
+        sepika_design_jp::secondary::holding_capacity::design_unavailable_at(po, limit_step)
+    {
+        return Err(format!(
+            "{dir:?}方向全層: 同定上限step {limit_step}の応答は骨格曲線の参照に採用できません。{reason}"
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use sepika_core::ids::ElemId;
+    use sepika_design_jp::steel::limits::SteelLimitCriteria;
     use sepika_solver::nonlinear::pushover::{
         CapacityPoint, MemberShearYield, PushoverStep, PushoverTarget, ShearYieldEvent,
+        SteelLimitCheck, SteelLimitKind, SteelLimitRecord,
     };
 
     fn source_limit(po: &PushoverResult) -> Result<(usize, f64), sepika_math::solver::SolveError> {
@@ -152,5 +172,37 @@ mod tests {
             min_stiffness_ratio: None,
         });
         assert_eq!(source_limit(&po).unwrap(), (1, 1.0));
+    }
+
+    #[test]
+    fn source_limit_accepts_width_warning_and_rejects_uncomputed_steel() {
+        let mut model = super::super::bending_shear_model::two_story_column_model();
+        model.stories[2].elevation = Some(7000.0);
+        model.nodes[2].coord[2] = 7000.0;
+        let mut po = three_step_source();
+        po.target = Some(PushoverTarget::from_max_disp(20.0));
+        let check = SteelLimitCheck {
+            at_i: None,
+            member: ElemId(2),
+            interval_mm: None,
+            kind: SteelLimitKind::BeamWidthThickness,
+            ratio: Some(1.2),
+            detail: "幅厚比超過の警告".into(),
+            stop_at_capacity: false,
+            ends: [false; 2],
+        };
+        assert!(!check.prevents_design_adoption());
+        po.steel_limit_checks = vec![SteelLimitRecord { step: 1, check }];
+        let source = IdentificationSource::new(&model, &po).unwrap();
+        assert_eq!(source.limit().0, 1);
+        assert!(check_source_design(&po, SeismicDir::X, &source).is_ok());
+
+        let mut rejected = po.clone();
+        rejected.steel_limit_checks[0].check.ratio = None;
+        let source = IdentificationSource::new(&model, &rejected).unwrap();
+        let reason = check_source_design(&rejected, SeismicDir::X, &source).unwrap_err();
+        assert!(reason.contains("鋼部材の別途照査"), "{reason}");
+        assert!(reason.contains("部材ID 2"), "{reason}");
+        assert!(reason.contains("同定上限step 1"), "{reason}");
     }
 }
