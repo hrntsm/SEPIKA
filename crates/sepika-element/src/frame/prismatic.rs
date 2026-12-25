@@ -446,6 +446,7 @@ pub(super) fn timoshenko_shape_functions(s: f64, l: f64, phi: f64) -> ([f64; 4],
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     #[test]
     fn consistent_mass_rigid_rotation_matches_integrated_translational_and_rotary_energy() {

@@ -287,7 +287,7 @@ impl ShearBucklingSpans {
 
 fn unit_transverse_direction([y, z]: [f64; 2]) -> Option<[f64; 2]> {
     let length = y.hypot(z);
-    (length.is_finite() && length > DIRECTION_TOLERANCE).then(|| [y / length, z / length])
+    (length.is_finite() && length > DIRECTION_TOLERANCE).then_some([y / length, z / length])
 }
 
 fn supports_transverse_direction(directions: [[f64; 2]; 3], shear: [f64; 2]) -> bool {

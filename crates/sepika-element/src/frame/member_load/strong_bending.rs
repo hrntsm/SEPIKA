@@ -746,7 +746,7 @@ impl LoadedFrameSection {
 /// 有限で積がオーバーフローしない係数に対する `a·x² + b·x + c = 0` の実根を返す。
 pub fn quadratic_roots(a: f64, b: f64, c: f64) -> [Option<f64>; 2] {
     if a == 0.0 {
-        return [(b != 0.0).then(|| -c / b), None];
+        return [(b != 0.0).then_some(-c / b), None];
     }
     let discriminant = b.mul_add(b, -4.0 * a * c);
     if discriminant < 0.0 {
