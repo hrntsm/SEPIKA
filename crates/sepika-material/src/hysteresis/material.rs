@@ -102,22 +102,27 @@ impl HysteresisMaterial {
         }
     }
 
-    /// 反対側の目標点。経験がなければ降伏点。
     fn opposite_target(&self, dir: f64) -> (f64, f64) {
-        let ty = self.rule_for(dir).yield_deformation();
-        let my = self.rule_for(dir).yield_strength();
-        if dir > 0.0 {
-            if self.committed.max_pos.0.abs() > 1e-15 {
-                (self.committed.max_pos.0, self.committed.max_pos.1)
-            } else {
-                (ty, my)
-            }
+        let peak = if dir > 0.0 {
+            self.committed.max_pos
         } else {
-            if self.committed.max_neg.0.abs() > 1e-15 {
-                (self.committed.max_neg.0, self.committed.max_neg.1)
-            } else {
-                (-ty, -my)
-            }
+            self.committed.max_neg
+        };
+        let rule = self.rule_for(dir);
+        let (force, deformation) = match rule {
+            HysteresisRule::MaxPointOriented { crack, .. } if !self.has_yielded() => *crack,
+            _ => rule.yield_point(),
+        };
+        let threshold = if rule.is_max_point_oriented() {
+            deformation
+        } else {
+            // 連成壁では試行骨格の降伏点が移動しても、既に記録した再載荷目標を使う。
+            1e-15
+        };
+        if peak.0.abs() > threshold {
+            peak
+        } else {
+            (dir * deformation, dir * force)
         }
     }
 
@@ -173,7 +178,7 @@ impl HysteresisMaterial {
                     reversal: (c.theta, c.m),
                 };
             } else if self.rule.is_max_point_oriented() {
-                s.branch = if yielded {
+                s.branch = if c.max_pos.0 > 0.0 || c.max_neg.0 < 0.0 {
                     Branch::PeakOriented {
                         origin: (c.theta, c.m),
                         target: self.opposite_target(dir_new),
@@ -216,11 +221,14 @@ impl HysteresisMaterial {
         s.branch = branch_out;
 
         if matches!(s.branch, Branch::Skeleton) {
-            let ty = self.rule_for(theta).yield_deformation();
-            if theta > c.max_pos.0 && theta > ty {
+            let threshold = match self.rule_for(theta) {
+                HysteresisRule::MaxPointOriented { crack, .. } => crack.1,
+                rule => rule.yield_deformation(),
+            };
+            if theta > c.max_pos.0 && theta > threshold {
                 s.max_pos = (theta, m);
             }
-            if theta < c.max_neg.0 && theta < -ty {
+            if theta < c.max_neg.0 && theta < -threshold {
                 s.max_neg = (theta, m);
             }
         }
@@ -807,6 +815,56 @@ mod tests {
             "Masing loop should carry negative force at θ=0, got {}",
             m_zero
         );
+    }
+
+    #[test]
+    fn 最大点指向型は第1折点を超えてから反対側のひび割れ点と経験点を指向する() {
+        for sign in [-1., 1.] {
+            let mut mat = HysteresisMaterial::new(max_point());
+            mat.trial(sign * 0.002);
+            mat.commit();
+            assert_eq!(mat.probe(0.), (0., 20000.));
+            mat.trial(sign * 0.006);
+            mat.commit();
+            mat.trial(-sign * 0.03);
+            mat.revert();
+            for (x, force, stiffness) in [
+                (0., -12.5, 13750.),
+                (-0.001, -26.25, 13750.),
+                (0.002, 15., 13750.),
+                (-0.004, -55., 7500.),
+                (0., -5., 12500.),
+                (0.006, 70., 7500.),
+                (0.008, 85., 7500.),
+            ] {
+                let (q, k) = mat.trial(sign * x);
+                assert_relative_eq!(q, sign * force, epsilon = 1e-9);
+                assert_relative_eq!(k, stiffness, epsilon = 1e-9);
+                mat.commit();
+            }
+        }
+    }
+
+    #[test]
+    fn 最大点指向型は非対称な第1折点を使い降伏後は第2折点を目標の下限とする() {
+        let mut mat = HysteresisMaterial::new(max_point()).with_negative_rule(
+            HysteresisRule::MaxPointOriented {
+                crack: (80., 0.004),
+                yield_point: (110., 0.01),
+                ultimate: (130., 0.05),
+            },
+        );
+        mat.trial(0.006);
+        mat.commit();
+        let (q, k) = mat.probe(0.);
+        assert_relative_eq!(q, -20., epsilon = 1e-9);
+        assert_relative_eq!(k, 15000., epsilon = 1e-9);
+        mat.trial(-0.006);
+        mat.commit();
+        assert_relative_eq!(mat.probe(0.).0, -10., epsilon = 1e-9);
+        mat.trial(0.03);
+        mat.commit();
+        assert_relative_eq!(mat.probe(0.).0, -55., epsilon = 1e-9);
     }
 
     #[test]
