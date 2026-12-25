@@ -43,7 +43,12 @@ impl App {
         let point = self
             .earlier_other_collapse_for_run(run)?
             .map_or(selected.as_ref(), |other| &other.point);
-        let record = run.confirmed_response(point, EvaluationPurpose::Ds)?;
+        let record = sepika_design_jp::secondary::holding_capacity::confirmed_response(
+            run,
+            point,
+            EvaluationPurpose::Ds,
+        )
+        .map_err(|e| e.reason)?;
         let sign = if record.sign == PushoverSign::Positive {
             1.0
         } else {

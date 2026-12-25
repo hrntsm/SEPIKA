@@ -480,9 +480,12 @@ impl DsInput<'_> {
         above_ground_indices: &[usize],
         layer_forces: &[Result<StoryForceEvaluation, String>],
     ) -> Result<DsEvaluation, String> {
-        let ds_response = self
-            .run
-            .confirmed_response(self.point, EvaluationPurpose::Ds)?;
+        let ds_response = super::holding_capacity::confirmed_response(
+            self.run,
+            self.point,
+            EvaluationPurpose::Ds,
+        )
+        .map_err(|error| error.reason)?;
         if !matching_story_order(layers, &ds_response.cuts, layer_forces) {
             return Err("Ds判定の層切断面と層力が現在モデルと一致しません".into());
         }

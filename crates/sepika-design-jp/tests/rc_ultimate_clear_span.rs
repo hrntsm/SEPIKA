@@ -97,7 +97,7 @@ fn confirmed_faces_supply_the_same_demands_and_capacities_as_the_equivalent_clea
                     "{}",
                     faced.detail
                 );
-                let expected_qmu = demand.shear.unwrap_or_else(|| 2.0 * faced.mu / span_mm);
+                let expected_qmu = demand.shear.unwrap_or(2.0 * faced.mu / span_mm);
                 assert!((faced.qmu - expected_qmu).abs() < 1e-6);
                 if kind == MemberKind::Column {
                     assert_eq!(faced.weak_shear_margin, clear.weak_shear_margin);

@@ -931,9 +931,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sepika_solver::nonlinear::pushover::{
-        PushoverTermination, SteelLimitCheck, SteelLimitKind, SteelLimitRecord,
-    };
+    use sepika_solver::nonlinear::pushover::PushoverTermination;
 
     #[test]
     fn 固有値と線形非線形時刻歴を別々に保持し未収束回数は対象ケースだけに示す() {
@@ -1084,9 +1082,9 @@ mod tests {
         let mut app = portal();
         let mut run = app.displayed_pushover().unwrap().clone();
         run.steel_limit_checks = vec![
-            warning(1, 2, true, 1.2),
-            warning(2, 2, true, 1.3),
-            warning(7, 2, true, 1.1),
+            crate::app::tests::steel_width_record(1, 2, true, 1.2),
+            crate::app::tests::steel_width_record(2, 2, true, 1.3),
+            crate::app::tests::steel_width_record(7, 2, true, 1.1),
         ];
         app.apply_job_result(JobResult::Pushover(Box::new(Ok(run))));
         app.calculation_error(DiagnosticScope::Modal, "=1+2,\"試験\"\n<script>");
@@ -1123,31 +1121,24 @@ mod tests {
         }
     }
 
-    fn warning(step: u32, id: u32, at_i: bool, ratio: f64) -> SteelLimitRecord {
-        SteelLimitRecord {
-            step,
-            prevents_adoption: false,
-            check: SteelLimitCheck {
-                member: ElemId(id),
-                at_i: Some(at_i),
-                interval_mm: None,
-                kind: SteelLimitKind::BeamWidthThickness,
-                ratio: Some(ratio),
-                detail: format!("照査 {step}"),
-                stop_at_capacity: false,
-                ends: [false; 2],
-            },
-        }
-    }
     #[test]
     fn 部材と材端ごとに発生回数と最大比の位置を保存結果から復元する() {
         let mut app = portal();
         let mut run = app.displayed_pushover().unwrap().clone();
         run.steel_limit_checks = (1..=100)
-            .map(|step| warning(step, 2, true, if step == 43 { 1.5 } else { 1.1 }))
+            .map(|step| {
+                crate::app::tests::steel_width_record(
+                    step,
+                    2,
+                    true,
+                    if step == 43 { 1.5 } else { 1.1 },
+                )
+            })
             .collect();
-        run.steel_limit_checks.push(warning(40, 2, false, 1.2));
-        run.steel_limit_checks.push(warning(50, 1, true, 1.3));
+        run.steel_limit_checks
+            .push(crate::app::tests::steel_width_record(40, 2, false, 1.2));
+        run.steel_limit_checks
+            .push(crate::app::tests::steel_width_record(50, 1, true, 1.3));
         app.apply_job_result(JobResult::Pushover(Box::new(Ok(run))));
         let path = crate::app::tests::test_tmp().join("diagnostics.ovika");
         app.save_project_to(path.clone());

@@ -147,10 +147,11 @@ impl App {
         if let Some(reason) = sepika_job::holding::points::rc_wall_shear_limit_reason(run) {
             return Err(reason);
         }
+        use sepika_design_jp::steel::limits::SteelLimitCriteria;
         if let Some(limit) = run
             .steel_limit_checks
             .iter()
-            .find(|event| event.step <= selected_step && event.prevents_adoption)
+            .find(|event| event.step <= selected_step && event.check.prevents_design_adoption())
         {
             return Err(format!(
                 "鋼部材 ID {}：{}",

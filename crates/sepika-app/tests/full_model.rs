@@ -2152,6 +2152,7 @@ fn select_holding_points(app: &mut App) -> u32 {
 
 #[test]
 fn steel_portal_uniform_bracing_allows_evaluation_and_preserves_response_and_imported_rc_checks() {
+    use sepika_design_jp::steel::limits::SteelLimitCriteria;
     let mut app = prepared_steel_portal(true);
     app.run_static_all();
     assert_no_error(&app, "鋼構造サンプルの静的解析");
@@ -2176,10 +2177,16 @@ fn steel_portal_uniform_bracing_allows_evaluation_and_preserves_response_and_imp
 
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
     for purpose in [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity] {
-        po.evaluation_point(purpose, SeismicDir::X, 1, "水平加力の初回".into())
-            .expect("均等配置で補剛された分布荷重区間を持つ鋼梁の評価点");
-        po.evaluation_point(purpose, SeismicDir::X, last.step, "終端確定step".into())
-            .expect("中間荷重のある強軸曲げのH形大梁で式(3.6.1)を満たす終端の評価点");
+        for (step, reason) in [(1, "水平加力の初回"), (last.step, "終端確定step")] {
+            let point = po
+                .evaluation_point(purpose, SeismicDir::X, step, reason.into())
+                .expect("採用候補の確定応答");
+            let response = sepika_design_jp::secondary::holding_capacity::confirmed_response(
+                po, &point, purpose,
+            )
+            .expect("均等配置で補剛された分布荷重区間の鋼梁の設計採用点");
+            assert_eq!(response.step, step);
+        }
     }
     let warning = sepika_app::summary::first_short_shear_span_warning(po)
         .expect("途中のステップで短いシアスパンを警告");
@@ -2192,7 +2199,7 @@ fn steel_portal_uniform_bracing_allows_evaluation_and_preserves_response_and_imp
         event.check.kind == sepika_solver::nonlinear::pushover::SteelLimitKind::BeamBracedByLayout
             && event.check.ratio.is_none()
             && event.check.detail.contains("作用高さ")
-            && !event.prevents_adoption
+            && !event.check.prevents_design_adoption()
     }));
     assert!(po.ds_evaluation.is_none());
     assert_eq!(po.capacity_evaluation.as_ref().unwrap().step, last.step);
@@ -4343,7 +4350,9 @@ fn gui_basement_depth_edit_rejects_conflicting_ground_in_all_standard_results() 
         .as_ref()
         .unwrap();
     let last_step = push.capacity_curve.last().unwrap().step;
-    let reason = push.shear_design_unavailable_at(last_step).unwrap();
+    let reason =
+        sepika_design_jp::secondary::holding_capacity::design_unavailable_at(push, last_step)
+            .unwrap();
     assert!(reason.contains("RC線材せん断適用範囲外"), "{reason}");
 
     assert!(app.core.scoped.undo.run(

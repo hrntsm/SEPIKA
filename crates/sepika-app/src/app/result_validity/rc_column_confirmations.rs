@@ -149,7 +149,11 @@ impl HoldingEvaluationInput {
         model: &'a Model,
         point: &EvaluationPoint,
     ) -> Vec<(ElemId, &'a str, &'a SectionShape)> {
-        let Ok(record) = self.run.confirmed_response(point, self.point.purpose) else {
+        let Ok(record) = sepika_design_jp::secondary::holding_capacity::confirmed_response(
+            &self.run,
+            point,
+            self.point.purpose,
+        ) else {
             return Vec::new();
         };
         record

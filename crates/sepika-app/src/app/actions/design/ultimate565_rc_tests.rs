@@ -355,10 +355,9 @@ fn actual_rc_beam_shear_uses_a_valid_physical_span_even_if_legacy_span_is_negati
         let members = &mut run.confirmed_history.as_mut().unwrap()[1].members;
         members.clone_from(&confirmed_members);
         let beam = members.iter().position(|m| m.elem == ElemId(1)).unwrap();
-        if cause == "confirmed_member_duplicate" {
-            members.push(members[beam]);
-        } else {
-            members[beam].rp = f64::NAN;
+        match cause {
+            "confirmed_member_duplicate" => members.push(members[beam]),
+            _ => members[beam].rp = f64::NAN,
         }
         let error = app.compute_ultimate_checks().unwrap_err();
         assert!(error.contains(cause), "{error}");

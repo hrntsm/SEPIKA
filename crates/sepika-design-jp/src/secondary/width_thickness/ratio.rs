@@ -67,7 +67,7 @@ pub fn max_width_thickness(shape: &SectionShape) -> Option<f64> {
         } => ratio(leg_a.max(leg_b), thick),
         SectionShape::SteelPipe { outer_dia, thick } => {
             (outer_dia.is_finite() && thick > 0.0 && outer_dia > 2.0 * thick)
-                .then(|| outer_dia / thick)
+                .then_some(outer_dia / thick)
         }
         SectionShape::SteelFlatBar { .. }
         | SectionShape::SteelRoundBar { .. }

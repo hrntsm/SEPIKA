@@ -2044,7 +2044,6 @@ fn steel_h_web_shear_limit_and_out_of_scope_weak_shear_are_both_recorded() {
             && diagnostic.step <= event.step
             && diagnostic.reason.contains("弱軸せん断")
     }));
-    assert!(result.shear_design_unavailable_at(event.step).is_none());
     assert!(result
         .confirmed_history
         .as_ref()
@@ -2135,12 +2134,7 @@ fn rc_column_shear_limit_keeps_later_pushover_response_as_reference() {
         .find(|event| event.detail.is_some_and(|detail| detail.is_rc))
         .expect("RC柱が終局せん断耐力に到達");
     assert!(event.step > 0);
-    assert!(result.shear_design_unavailable_at(event.step - 1).is_none());
     assert!(result.capacity_curve.last().unwrap().step > event.step);
-    assert!(result
-        .shear_design_unavailable_at(event.step + 1)
-        .unwrap()
-        .contains("終局せん断耐力Qu"));
 }
 
 #[test]
