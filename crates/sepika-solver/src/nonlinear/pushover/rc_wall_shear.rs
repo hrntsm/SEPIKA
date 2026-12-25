@@ -865,7 +865,7 @@ impl RcWallShearSystem {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::common::constraint::Reducer;
     use crate::nonlinear::pushover::story_response::ForceGroup;
@@ -982,7 +982,7 @@ mod tests {
         }
     }
 
-    fn cantilever_model() -> Model {
+    pub(in crate::nonlinear::pushover) fn cantilever_model() -> Model {
         let mut model = fixture::expanded_model();
         for node in &mut model.nodes[2..] {
             node.coord[2] = 5600.0;
@@ -1048,6 +1048,18 @@ mod tests {
         result
     }
 
+    pub(in crate::nonlinear::pushover) fn cantilever_capacity_n(
+        compression_n: f64,
+        span_mm: f64,
+    ) -> f64 {
+        let p_te = 100.0 * 10.0 * std::f64::consts::PI * 17.5_f64.powi(2) / (270.0 * 4300.0);
+        (0.053 * p_te.powf(0.23) * 42.0 / (span_mm / 4600.0 + 0.12)
+            + 0.85 * (295.0_f64 * 0.004 * 180.0 / 270.0).sqrt()
+            + 0.1 * compression_n / 1_332_000.0)
+            * 270.0
+            * (4300.0 * 7.0 / 8.0)
+    }
+
     #[test]
     fn wall_face_actions_and_capacity_match_cantilever_equilibrium_with_gravity() {
         let model = cantilever_model();
@@ -1066,13 +1078,7 @@ mod tests {
             let expected_story_n = sign.factor() * 4_000_000.0 * state.load_factor;
             let expected_shear_n = expected_story_n - 24_000.0 * state.top_disp;
             let expected_moment_nmm = expected_shear_n * 5300.0;
-            // 53/46 は壁脚から上端の腕長を全断面せいで除した値。
-            let p_te = 100.0 * 10.0 * std::f64::consts::PI * 17.5_f64.powi(2) / (270.0 * 4300.0);
-            let expected_ultimate_n = (0.053 * p_te.powf(0.23) * 42.0 / (53.0 / 46.0 + 0.12)
-                + 0.85 * (295.0_f64 * 0.004 * 180.0 / 270.0).sqrt()
-                + 0.1 * expected_compression_n / 1_332_000.0)
-                * 270.0
-                * (4300.0 * 7.0 / 8.0);
+            let expected_ultimate_n = cantilever_capacity_n(expected_compression_n, 5300.);
             assert!(
                 (check.compression_n - expected_compression_n).abs() < 20.0,
                 "{check:?}"

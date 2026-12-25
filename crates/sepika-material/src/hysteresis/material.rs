@@ -102,22 +102,27 @@ impl HysteresisMaterial {
         }
     }
 
-    /// 反対側の目標点。経験がなければ降伏点。
     fn opposite_target(&self, dir: f64) -> (f64, f64) {
-        let ty = self.rule_for(dir).yield_deformation();
-        let my = self.rule_for(dir).yield_strength();
-        if dir > 0.0 {
-            if self.committed.max_pos.0.abs() > 1e-15 {
-                (self.committed.max_pos.0, self.committed.max_pos.1)
-            } else {
-                (ty, my)
-            }
+        let peak = if dir > 0.0 {
+            self.committed.max_pos
         } else {
-            if self.committed.max_neg.0.abs() > 1e-15 {
-                (self.committed.max_neg.0, self.committed.max_neg.1)
-            } else {
-                (-ty, -my)
-            }
+            self.committed.max_neg
+        };
+        let rule = self.rule_for(dir);
+        let (force, deformation) = match rule {
+            HysteresisRule::MaxPointOriented { crack, .. } if !self.has_yielded() => *crack,
+            _ => rule.yield_point(),
+        };
+        let threshold = if rule.is_max_point_oriented() {
+            deformation
+        } else {
+            // 連成壁では試行骨格の降伏点が移動しても、既に記録した再載荷目標を使う。
+            1e-15
+        };
+        if peak.0.abs() > threshold {
+            peak
+        } else {
+            (dir * deformation, dir * force)
         }
     }
 
@@ -173,7 +178,7 @@ impl HysteresisMaterial {
                     reversal: (c.theta, c.m),
                 };
             } else if self.rule.is_max_point_oriented() {
-                s.branch = if yielded {
+                s.branch = if c.max_pos.0 > 0.0 || c.max_neg.0 < 0.0 {
                     Branch::PeakOriented {
                         origin: (c.theta, c.m),
                         target: self.opposite_target(dir_new),
@@ -216,11 +221,14 @@ impl HysteresisMaterial {
         s.branch = branch_out;
 
         if matches!(s.branch, Branch::Skeleton) {
-            let ty = self.rule_for(theta).yield_deformation();
-            if theta > c.max_pos.0 && theta > ty {
+            let threshold = match self.rule_for(theta) {
+                HysteresisRule::MaxPointOriented { crack, .. } => crack.1,
+                rule => rule.yield_deformation(),
+            };
+            if theta > c.max_pos.0 && theta > threshold {
                 s.max_pos = (theta, m);
             }
-            if theta < c.max_neg.0 && theta < -ty {
+            if theta < c.max_neg.0 && theta < -threshold {
                 s.max_neg = (theta, m);
             }
         }
@@ -347,7 +355,10 @@ impl HysteresisMaterial {
                     (q, g_tan.max(1e-9), Branch::Masing { reversal })
                 }
             }
-            Branch::PeakOriented { origin, target } => {
+            Branch::PeakOriented {
+                mut origin,
+                mut target,
+            } => {
                 let reached = if target.0 >= origin.0 {
                     theta >= target.0
                 } else {
@@ -357,14 +368,14 @@ impl HysteresisMaterial {
                     let (m, k) = self.rule_for(theta).skeleton(theta);
                     (m, k, Branch::Skeleton)
                 } else {
-                    let dt = target.0 - origin.0;
-                    if dt.abs() < 1e-15 {
-                        (origin.1, 1e-9, Branch::PeakOriented { origin, target })
-                    } else {
-                        let k = (target.1 - origin.1) / dt;
-                        let m = origin.1 + k * (theta - origin.0);
-                        (m, k.max(1e-9), Branch::PeakOriented { origin, target })
+                    let force = self.rule_for(target.0).skeleton(target.0).0;
+                    if force != target.1 {
+                        // 反転点から引き直すと、骨格更新の直前に確定した力から跳ぶ。
+                        origin = (self.committed.theta, self.committed.m);
+                        target.1 = force;
                     }
+                    let (m, k) = reload_line(origin, target, theta);
+                    (m, k, Branch::PeakOriented { origin, target })
                 }
             }
         }
@@ -807,6 +818,79 @@ mod tests {
             "Masing loop should carry negative force at θ=0, got {}",
             m_zero
         );
+    }
+
+    #[test]
+    fn 最大点指向型は第1折点を超えてから反対側のひび割れ点と経験点を指向する() {
+        for sign in [-1., 1.] {
+            let mut mat = HysteresisMaterial::new(max_point());
+            mat.trial(sign * 0.002);
+            mat.commit();
+            assert_eq!(mat.probe(0.), (0., 20000.));
+            mat.trial(sign * 0.006);
+            mat.commit();
+            mat.trial(-sign * 0.03);
+            mat.revert();
+            for (x, force, stiffness) in [
+                (0., -12.5, 13750.),
+                (-0.001, -26.25, 13750.),
+                (0.002, 15., 13750.),
+                (-0.004, -55., 7500.),
+                (0., -5., 12500.),
+                (0.006, 70., 7500.),
+                (0.008, 85., 7500.),
+            ] {
+                let (q, k) = mat.trial(sign * x);
+                assert_relative_eq!(q, sign * force, epsilon = 1e-9);
+                assert_relative_eq!(k, stiffness, epsilon = 1e-9);
+                mat.commit();
+            }
+        }
+    }
+
+    #[test]
+    fn 最大点指向型は目標力が確定力を下回るときも再載荷直線の接線を返す() {
+        let rule = |yield_point| HysteresisRule::MaxPointOriented {
+            crack: (10., 1.),
+            yield_point,
+            ultimate: (20., 15.),
+        };
+        let mut spring = HysteresisMaterial::new(rule((18., 9.)));
+        for x in [4., 0., 3.9] {
+            spring.trial(x);
+            spring.commit();
+        }
+        assert_relative_eq!(spring.probe(3.9).0, 12.54, epsilon = 1e-12);
+        spring.replace_symmetric_rule(rule((14., 7.)));
+        // (3.9, 12.54) と新しい骨格の (4, 12) の中点。
+        let (q, k) = spring.trial(3.95);
+        assert_relative_eq!(q, 12.27, epsilon = 1e-12);
+        assert_relative_eq!(k, -5.4, epsilon = 1e-12);
+        spring.revert();
+        spring.replace_symmetric_rule(rule((18., 9.)));
+        assert_relative_eq!(spring.probe(3.95).0, 12.77, epsilon = 1e-12);
+    }
+
+    #[test]
+    fn 最大点指向型は非対称な第1折点を使い降伏後は第2折点を目標の下限とする() {
+        let mut mat = HysteresisMaterial::new(max_point()).with_negative_rule(
+            HysteresisRule::MaxPointOriented {
+                crack: (80., 0.004),
+                yield_point: (110., 0.01),
+                ultimate: (130., 0.05),
+            },
+        );
+        mat.trial(0.006);
+        mat.commit();
+        let (q, k) = mat.probe(0.);
+        assert_relative_eq!(q, -20., epsilon = 1e-9);
+        assert_relative_eq!(k, 15000., epsilon = 1e-9);
+        mat.trial(-0.006);
+        mat.commit();
+        assert_relative_eq!(mat.probe(0.).0, -10., epsilon = 1e-9);
+        mat.trial(0.03);
+        mat.commit();
+        assert_relative_eq!(mat.probe(0.).0, -55., epsilon = 1e-9);
     }
 
     #[test]

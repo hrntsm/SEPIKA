@@ -207,6 +207,20 @@ mod tests {
     }
 
     #[test]
+    fn 降伏前の反転で反対側の第1折点を指向する一質点応答() {
+        let lm = LumpedMassModel::from_stories(
+            LumpedMassType::EquivalentShear,
+            vec![stick(1., 8., 1., 3., 12., 4., 13.)],
+        );
+        // 変位 0, 2, 0 mm に対し、相対加速度は 0, 8, −32 mm/s²、復元力は 0, 10, −2 N。
+        let response = lumped_mass_time_history(&lm, &[0., -18., 34.], 1., 0.).unwrap();
+        assert_eq!(response.non_converged_steps, 0);
+        assert!((response.roof_disp[1] - 2.).abs() < 1e-9);
+        assert!(response.roof_disp[2].abs() < 1e-9);
+        assert!((response.story_peak_shear[0] - 10.).abs() < 1e-9);
+    }
+
+    #[test]
     fn zero_increment_planar_story_spring_preserves_negative_peak_and_next_response() {
         use sepika_material::UniaxialMaterial;
         let sk = StoryTrilinear {
