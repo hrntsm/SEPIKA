@@ -1680,6 +1680,55 @@ mod tests {
     }
 
     #[test]
+    fn 連成壁は反転後に耐力が変わっても既往のせん断変位をまたいで釣り合う() {
+        let (model, data) = make_wall_model();
+        let ctx = Ctx { model: &model };
+        let mut wall = WallElement::try_new(&data, &model)
+            .unwrap()
+            .with_shear_capacity([3000.; 2])
+            .with_shear_hysteresis(HysteresisModel::MaxPointOriented)
+            .with_fiber_flexure(
+                &data,
+                &model,
+                crate::factory::StrengthBasis::MaterialStrength,
+                sepika_core::model::AnalysisKind::Incremental,
+            )
+            .unwrap();
+        wall.enable_coupled_rc_wall_shear(1000., 0.2).unwrap();
+        let k0_n_per_mm = wall.shear_k0;
+        let mut advance = |increment_mm: f64, capacity_n: f64| {
+            let mut du = LocalVec {
+                data: smallvec::smallvec![0.; 24],
+            };
+            du.data[12] = increment_mm;
+            du.data[18] = increment_mm;
+            wall.update_state(&du, false, &ctx).unwrap();
+            wall.update_coupled_rc_wall_shear(&ctx, &mut |_| Ok(capacity_n))
+                .unwrap();
+            let force = wall.internal_force(&ctx);
+            let q_n = force.data[12] + force.data[18];
+            let d_mm = wall.trial_slip + q_n / wall.shear_k0;
+            wall.commit_state();
+            (d_mm, q_n)
+        };
+        let (peak_mm, peak_n) = advance(0.005, 3000.);
+        assert!(peak_n > 1000. && peak_n < 3000., "{peak_n}");
+        let (mut d_mm, mut q_n) = advance(-0.005, 3000.);
+        assert!(d_mm < peak_mm);
+        for _ in 0..120 {
+            let (next_mm, next_n) = advance(0.00005, 4000.);
+            if next_mm >= peak_mm {
+                assert!(next_n > peak_n && next_n < 4000.);
+                let increment_n = next_n - q_n;
+                assert!(increment_n > 0. && increment_n < k0_n_per_mm * (next_mm - d_mm));
+                return;
+            }
+            (d_mm, q_n) = (next_mm, next_n);
+        }
+        panic!("既往変位 {peak_mm} mm に未到達、最終変位 {d_mm} mm");
+    }
+
+    #[test]
     fn failed_internal_fiber_trial_restores_entire_wall_and_allows_retry() {
         let (model, data) = make_wall_model();
         let ctx = Ctx { model: &model };

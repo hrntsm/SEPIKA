@@ -166,6 +166,47 @@ fn trial_rule(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sepika_material::HysteresisMaterial;
+
+    #[test]
+    fn 連成壁の最大点指向型は耐力更新後も正負の最大経験変位で骨格に連続して戻る() {
+        let parameters = CoupledShear {
+            crack_n: 10.,
+            beta_s: 0.2,
+        };
+        let initial = HysteresisRule::MaxPointOriented {
+            crack: (10., 1.),
+            yield_point: (14., 7.),
+            ultimate: (14., 14.),
+        };
+        let envelope = |capacity_n| trial_rule(&initial, parameters, 10., capacity_n, 4.).unwrap();
+        // (1 mm, 10 N) から (7 mm, 14 N) または (9 mm, 18 N) へ向かう骨格。
+        for (old_n, new_n, old_peak_n, new_peak_n) in [(14., 18., 12., 13.), (18., 14., 13., 12.)] {
+            for sign in [-1., 1.] {
+                for update_during_reload in [false, true] {
+                    let mut spring = HysteresisMaterial::new(envelope(old_n));
+                    assert_eq!(spring.trial(sign * 4.).0, sign * old_peak_n);
+                    spring.commit();
+                    let mut start_n = spring.trial(0.).0;
+                    spring.commit();
+                    if update_during_reload {
+                        start_n = spring.trial(sign * 2.).0;
+                        spring.commit();
+                    }
+                    spring.replace_symmetric_rule(envelope(new_n));
+                    let start_mm = if update_during_reload { 2. } else { 0. };
+                    let near_start_n = spring.probe(sign * (start_mm + 1e-8)).0;
+                    assert!((near_start_n - start_n).abs() < 1e-7);
+                    let before_n = spring.probe(sign * (4. - 1e-8)).0;
+                    let at_n = spring.trial(sign * 4.).0;
+                    let after_n = spring.probe(sign * (4. + 1e-8)).0;
+                    assert_eq!(at_n, sign * new_peak_n);
+                    assert!((before_n - at_n).abs() < 1e-7, "{before_n} → {at_n}");
+                    assert!((after_n - at_n).abs() < 1e-7, "{at_n} → {after_n}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn operating_envelope_uses_independent_crack_and_ultimate_points() {

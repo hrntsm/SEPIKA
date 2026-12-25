@@ -355,7 +355,10 @@ impl HysteresisMaterial {
                     (q, g_tan.max(1e-9), Branch::Masing { reversal })
                 }
             }
-            Branch::PeakOriented { origin, target } => {
+            Branch::PeakOriented {
+                mut origin,
+                mut target,
+            } => {
                 let reached = if target.0 >= origin.0 {
                     theta >= target.0
                 } else {
@@ -365,14 +368,14 @@ impl HysteresisMaterial {
                     let (m, k) = self.rule_for(theta).skeleton(theta);
                     (m, k, Branch::Skeleton)
                 } else {
-                    let dt = target.0 - origin.0;
-                    if dt.abs() < 1e-15 {
-                        (origin.1, 1e-9, Branch::PeakOriented { origin, target })
-                    } else {
-                        let k = (target.1 - origin.1) / dt;
-                        let m = origin.1 + k * (theta - origin.0);
-                        (m, k.max(1e-9), Branch::PeakOriented { origin, target })
+                    let force = self.rule_for(target.0).skeleton(target.0).0;
+                    if force != target.1 {
+                        // 反転点から引き直すと、骨格更新の直前に確定した力から跳ぶ。
+                        origin = (self.committed.theta, self.committed.m);
+                        target.1 = force;
                     }
+                    let (m, k) = reload_line(origin, target, theta);
+                    (m, k, Branch::PeakOriented { origin, target })
                 }
             }
         }
@@ -843,6 +846,29 @@ mod tests {
                 mat.commit();
             }
         }
+    }
+
+    #[test]
+    fn 最大点指向型は目標力が確定力を下回るときも再載荷直線の接線を返す() {
+        let rule = |yield_point| HysteresisRule::MaxPointOriented {
+            crack: (10., 1.),
+            yield_point,
+            ultimate: (20., 15.),
+        };
+        let mut spring = HysteresisMaterial::new(rule((18., 9.)));
+        for x in [4., 0., 3.9] {
+            spring.trial(x);
+            spring.commit();
+        }
+        assert_relative_eq!(spring.probe(3.9).0, 12.54, epsilon = 1e-12);
+        spring.replace_symmetric_rule(rule((14., 7.)));
+        // (3.9, 12.54) と新しい骨格の (4, 12) の中点。
+        let (q, k) = spring.trial(3.95);
+        assert_relative_eq!(q, 12.27, epsilon = 1e-12);
+        assert_relative_eq!(k, -5.4, epsilon = 1e-12);
+        spring.revert();
+        spring.replace_symmetric_rule(rule((18., 9.)));
+        assert_relative_eq!(spring.probe(3.95).0, 12.77, epsilon = 1e-12);
     }
 
     #[test]
