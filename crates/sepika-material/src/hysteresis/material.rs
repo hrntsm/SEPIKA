@@ -109,20 +109,24 @@ impl HysteresisMaterial {
             self.committed.max_neg
         };
         let rule = self.rule_for(dir);
-        let (force, deformation) = match rule {
-            HysteresisRule::MaxPointOriented { crack, .. } => *crack,
-            _ => rule.yield_point(),
-        };
-        let threshold = if rule.is_max_point_oriented() {
-            deformation
-        } else {
-            // 連成壁では試行骨格の降伏点が移動しても、既に記録した再載荷目標を使う。
-            1e-15
-        };
-        if peak.0.abs() > threshold {
+        let (fy, dy) = rule.yield_point();
+        if let HysteresisRule::MaxPointOriented { crack, .. } = rule {
+            let target = peak.0.abs().max(crack.1);
+            if target < dy && self.has_yielded() {
+                // 第2勾配上の候補と降伏点は同一直線上にある。降伏点で比較すると、
+                // 補正後に候補変位を通り過ぎて再反転しても、候補までの距離で割らずに済む。
+                let k2 = rule.skeleton(dy).1;
+                if fy - dir * self.committed.m < k2 * (dy - dir * self.committed.theta) {
+                    return (dir * dy, dir * fy);
+                }
+            }
+            return (dir * target, rule.skeleton(dir * target).0);
+        }
+        // 連成壁では試行骨格の降伏点が移動しても、既に記録した再載荷目標を使う。
+        if peak.0.abs() > 1e-15 {
             peak
         } else {
-            (dir * deformation, dir * force)
+            (dir * dy, dir * fy)
         }
     }
 
@@ -900,18 +904,53 @@ mod tests {
     }
 
     #[test]
-    fn 最大点指向型は降伏点到達以降も未経験側の第1折点を指向する() {
+    fn 最大点指向型は未経験側の第1折点への勾配が第2勾配を下回ると降伏点を指向する() {
         for sign in [-1., 1.] {
-            for (peak_rad, zero_nmm, stiffness_nmm_per_rad) in
-                [(0.01, -50. / 3., 35_000. / 3.), (0.03, -30.625, 4687.5)]
-            {
+            for (peak_rad, zero_nmm, stiffness_nmm_per_rad, at_crack_nmm) in [
+                (0.01, -50. / 3., 35_000. / 3., -40.),
+                (0.03, -47.5, 5250., -58.),
+            ] {
                 let mut mat = HysteresisMaterial::new(max_point());
                 mat.trial(sign * peak_rad);
                 mat.commit();
                 let (q, k) = mat.probe(0.);
                 assert_relative_eq!(q, sign * zero_nmm, epsilon = 1e-9);
                 assert_relative_eq!(k, stiffness_nmm_per_rad, epsilon = 1e-9);
-                assert_relative_eq!(mat.probe(-sign * 0.002).0, -sign * 40., epsilon = 1e-9);
+                assert_relative_eq!(
+                    mat.probe(-sign * 0.002).0,
+                    sign * at_crack_nmm,
+                    epsilon = 1e-9
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn 最大点指向型は第2勾配と等しければ経験点で骨格に戻り降伏済みの経験点を縮めない() {
+        let rule = HysteresisRule::MaxPointOriented {
+            crack: (8., 1.),
+            yield_point: (12., 3.),
+            ultimate: (12., 20.),
+        };
+        for sign in [-1., 1.] {
+            for (prior_mm, peak_mm, zero_n, k_n_per_mm, target_mm) in [
+                (-2., 8., -5.6, 2.2, -2.),
+                (-2., 9., -6., 2., -2.),
+                (-2., 10., -84. / 13., 24. / 13., -3.),
+                (-5., 10., -4., 1.6, -5.),
+            ] {
+                let mut mat = HysteresisMaterial::new(rule.clone());
+                for d_mm in [prior_mm, peak_mm] {
+                    mat.trial(sign * d_mm);
+                    mat.commit();
+                }
+                let (q_n, k) = mat.trial(0.);
+                assert_relative_eq!(q_n, sign * zero_n, epsilon = 1e-10);
+                assert_relative_eq!(k, k_n_per_mm, epsilon = 1e-10);
+                mat.commit();
+                let at_n = mat.trial(sign * target_mm).0;
+                assert_eq!(mat.trial.branch, Branch::Skeleton);
+                assert!((mat.probe(sign * (target_mm + 1e-8)).0 - at_n).abs() < 3e-8);
             }
         }
     }

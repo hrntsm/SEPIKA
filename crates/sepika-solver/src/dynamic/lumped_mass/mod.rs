@@ -236,6 +236,22 @@ mod tests {
     }
 
     #[test]
+    fn 降伏後に経験点への勾配が第2勾配を下回る一質点は降伏点を指向する() {
+        let lm = LumpedMassModel::from_stories(
+            LumpedMassType::EquivalentShear,
+            vec![stick(1., 8., 1., 3., 12., 17., 14.)],
+        );
+        // (10 mm, 13 N) から (−3 mm, −12 N) へ戻ると変位ゼロで −81/13 N、相対加速度 −224 mm/s²。
+        let response =
+            lumped_mass_time_history(&lm, &[0., 18., -85., 2993. / 13.], 1., 0.).unwrap();
+        assert_eq!(response.non_converged_steps, 0);
+        assert!((response.roof_disp[1] + 2.).abs() < 1e-9);
+        assert!((response.roof_disp[2] - 10.).abs() < 1e-9);
+        assert!(response.roof_disp[3].abs() < 1e-9);
+        assert!((response.story_peak_shear[0] - 13.).abs() < 1e-9);
+    }
+
+    #[test]
     fn zero_increment_planar_story_spring_preserves_negative_peak_and_next_response() {
         use sepika_material::UniaxialMaterial;
         let sk = StoryTrilinear {
