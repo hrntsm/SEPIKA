@@ -218,6 +218,28 @@ mod tests {
     }
 
     #[test]
+    fn missing_capacity_history_with_a_separate_saved_ds_run_requires_analysis() {
+        let mut app = ready();
+        app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+        app.core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .pushover_x
+            .as_mut()
+            .unwrap()
+            .confirmed_history = None;
+        let review = app.holding_review();
+        let reason = match review.calculation {
+            Err(reason) => reason,
+            Ok(_) => panic!("Qu履歴欠落"),
+        };
+        assert!(reason.contains("confirmed_history_missing"), "{reason}");
+        assert!(review.needs_analysis);
+    }
+
+    #[test]
     fn public_entry_keeps_run_mixing_rejection_before_adoption_check() {
         let mut app = ready();
         app.core

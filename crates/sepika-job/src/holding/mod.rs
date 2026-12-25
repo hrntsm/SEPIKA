@@ -330,12 +330,6 @@ impl HoldingDemand<'_> {
         let capacity_po = capacity.run;
         let capacity_point = capacity_selection.as_ref();
         design::validate_target_qu_step(capacity_po, evaluation_model, capacity_point.step)?;
-        design::confirmed_response(
-            capacity_po,
-            capacity_point,
-            EvaluationPurpose::HoldingCapacity,
-        )
-        .map_err(|error| error.reason)?;
         for (point, expected) in [
             (ds_point, ds.expected_generation),
             (capacity_point, capacity.expected_generation),
