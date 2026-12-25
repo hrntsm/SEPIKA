@@ -235,6 +235,36 @@ mod tests {
     }
 
     #[test]
+    fn 連成壁の終局点から耐力低下後の反対側の最大経験変位へ戻る() {
+        let initial = HysteresisRule::MaxPointOriented {
+            crack: (10., 1.),
+            yield_point: (18., 9.),
+            ultimate: (18., 18.),
+        };
+        let parameters = CoupledShear {
+            crack_n: 10.,
+            beta_s: 0.2,
+        };
+        let reduced = trial_rule(&initial, parameters, 10., 14., 4.).unwrap();
+        for sign in [-1., 1.] {
+            let mut spring = HysteresisMaterial::new(initial.clone());
+            for (d_mm, q_n) in [(-4., -13.), (9., 18.)] {
+                assert_eq!(spring.trial(sign * d_mm).0, sign * q_n);
+                spring.commit();
+            }
+            spring.replace_symmetric_rule(reduced.clone());
+            // (9 mm, 18 N) と更新後の (−4 mm, −12 N) の中点。
+            let (q_n, k_n_per_mm) = spring.trial(sign * 2.5);
+            assert!((q_n - sign * 3.).abs() < 1e-10);
+            assert!((k_n_per_mm - 30. / 13.).abs() < 1e-10);
+            spring.commit();
+            for d_mm in [-4. + 1e-8, -4., -4. - 1e-8] {
+                assert!((spring.probe(sign * d_mm).0 + sign * 12.).abs() < 1e-7);
+            }
+        }
+    }
+
+    #[test]
     fn operating_envelope_uses_independent_crack_and_ultimate_points() {
         let initial = HysteresisRule::MaxPointOriented {
             crack: (1.0, 1.0),

@@ -221,6 +221,21 @@ mod tests {
     }
 
     #[test]
+    fn 降伏後に反対側の降伏前の経験点を指向する一質点応答() {
+        let lm = LumpedMassModel::from_stories(
+            LumpedMassType::EquivalentShear,
+            vec![stick(1., 8., 1., 3., 12., 10., 19.)],
+        );
+        // 相対加速度 0, −8, 48, −128 mm/s² と復元力 0, −10, 13, −7/3 N の釣合い。
+        let response = lumped_mass_time_history(&lm, &[0., 18., -61., 391. / 3.], 1., 0.).unwrap();
+        assert_eq!(response.non_converged_steps, 0);
+        assert!((response.roof_disp[1] + 2.).abs() < 1e-9);
+        assert!((response.roof_disp[2] - 4.).abs() < 1e-9);
+        assert!(response.roof_disp[3].abs() < 1e-9);
+        assert!((response.story_peak_shear[0] - 13.).abs() < 1e-9);
+    }
+
+    #[test]
     fn zero_increment_planar_story_spring_preserves_negative_peak_and_next_response() {
         use sepika_material::UniaxialMaterial;
         let sk = StoryTrilinear {

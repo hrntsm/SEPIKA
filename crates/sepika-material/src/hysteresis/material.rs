@@ -110,7 +110,7 @@ impl HysteresisMaterial {
         };
         let rule = self.rule_for(dir);
         let (force, deformation) = match rule {
-            HysteresisRule::MaxPointOriented { crack, .. } if !self.has_yielded() => *crack,
+            HysteresisRule::MaxPointOriented { crack, .. } => *crack,
             _ => rule.yield_point(),
         };
         let threshold = if rule.is_max_point_oriented() {
@@ -872,7 +872,7 @@ mod tests {
     }
 
     #[test]
-    fn 最大点指向型は非対称な第1折点を使い降伏後は第2折点を目標の下限とする() {
+    fn 最大点指向型は非対称骨格で降伏後も反対側の降伏前の経験点を指向する() {
         let mut mat = HysteresisMaterial::new(max_point()).with_negative_rule(
             HysteresisRule::MaxPointOriented {
                 crack: (80., 0.004),
@@ -890,7 +890,30 @@ mod tests {
         assert_relative_eq!(mat.probe(0.).0, -10., epsilon = 1e-9);
         mat.trial(0.03);
         mat.commit();
-        assert_relative_eq!(mat.probe(0.).0, -55., epsilon = 1e-9);
+        // (0.03, 110) から (−0.006, −90) への直線。
+        let (q, k) = mat.trial(0.);
+        assert_relative_eq!(q, -170. / 3., epsilon = 1e-9);
+        assert_relative_eq!(k, 50_000. / 9., epsilon = 1e-9);
+        mat.commit();
+        assert_relative_eq!(mat.probe(-0.006).0, -90., epsilon = 1e-9);
+        assert_relative_eq!(mat.probe(-0.008).0, -100., epsilon = 1e-9);
+    }
+
+    #[test]
+    fn 最大点指向型は降伏点到達以降も未経験側の第1折点を指向する() {
+        for sign in [-1., 1.] {
+            for (peak_rad, zero_nmm, stiffness_nmm_per_rad) in
+                [(0.01, -50. / 3., 35_000. / 3.), (0.03, -30.625, 4687.5)]
+            {
+                let mut mat = HysteresisMaterial::new(max_point());
+                mat.trial(sign * peak_rad);
+                mat.commit();
+                let (q, k) = mat.probe(0.);
+                assert_relative_eq!(q, sign * zero_nmm, epsilon = 1e-9);
+                assert_relative_eq!(k, stiffness_nmm_per_rad, epsilon = 1e-9);
+                assert_relative_eq!(mat.probe(-sign * 0.002).0, -sign * 40., epsilon = 1e-9);
+            }
+        }
     }
 
     #[test]
