@@ -299,7 +299,24 @@ pub(super) fn response_with_modes(
                 damping.resolve(omega1, &k_init, tangent.as_ref().unwrap_or(&k_init), |k| {
                     super::modal_stiffness(k, mode)
                 });
-            let cv = k_matvec(k_damp, &v_tr, nd, a1);
+            let mut k_damp = std::borrow::Cow::Borrowed(k_damp.as_slice());
+            if tangent.is_some() {
+                for (i, story) in lm.spatial.iter().enumerate() {
+                    for (axis, (k1, kt)) in [
+                        (story.skeleton_x.k1, kt_x[i]),
+                        (story.skeleton_y.k1, kt_y[i]),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if let Some(delta) = super::damping_delta_n_per_mm(k1, kt) {
+                            let b = rigidity_translation_coefficients(&lm.spatial, i, axis, 3);
+                            super::add_outer(k_damp.to_mut(), nd, &b, delta);
+                        }
+                    }
+                }
+            }
+            let cv = k_matvec(&k_damp, &v_tr, nd, a1);
             let ma: Vec<_> = mass.iter().zip(&a_tr).map(|(m, a)| m * a).collect();
             let (r, converged) =
                 super::dynamic_residual(&p, &ma, &cv, &f_int, &mut peak_force_scale);
@@ -390,6 +407,75 @@ mod tests {
         }
         assert!((relative_at_rigidity(&u, 0, &spatial)[0] - 2.0).abs() < 1e-8);
         assert!((relative_at_rigidity(&u, 1, &spatial)[0] - 0.5).abs() < 1e-8);
+    }
+
+    #[test]
+    fn 偏心の向きで重心変位を保ち降伏と反転を通じてねじりの符号が変わる() {
+        let sk = StoryTrilinear {
+            k1: 40000.,
+            d1: 1.,
+            q1: 40000.,
+            d2: 8.5,
+            q2: 100000.,
+            d3: 48.5,
+            q3: 101600.,
+        };
+        let mut lm = LumpedMassModel::from_stories(
+            LumpedMassType::EquivalentShear,
+            vec![StoryStick {
+                story: sepika_core::ids::StoryId(1),
+                mass: 100.,
+                height: 4000.,
+                skeleton: sk,
+            }],
+        );
+        lm.dim = StickDim::Spatial;
+        let mut wave = [0.; 10];
+        wave[2] = -4500.;
+        wave[4] = 4500.;
+        for sign in [1., -1.] {
+            lm.spatial = vec![StorySpatial {
+                j: 3e8,
+                mass_xy: [0.; 2],
+                rigidity_xy: [0., sign * 1000.],
+                kr: 1.6e11,
+                k1_x: sk.k1,
+                k1_y: 80000.,
+                skeleton_x: sk,
+                skeleton_y: StoryTrilinear::elastic(80000.),
+            }];
+            // 75 t と 25 t の 2 質点を独立に解き、重心変位と 4 m 離れた 2 点間の回転に換算した値。
+            for (basis, q3_n, expected) in [
+                (
+                    StiffnessKind::Initial,
+                    101600.,
+                    [(12.1835021, 0.0010188862), (-11.4411637, -0.0012388555)],
+                ),
+                (
+                    StiffnessKind::Tangent,
+                    101600.,
+                    [(13.7737701, 0.0008178791), (-13.0871031, -0.0012760665)],
+                ),
+                (
+                    StiffnessKind::Tangent,
+                    20000.,
+                    [(13.85042421, 0.00080098468), (-12.18396868, -0.00118562370)],
+                ),
+            ] {
+                lm.stories[0].skeleton.q3 = q3_n;
+                lm.spatial[0].skeleton_x.q3 = q3_n;
+                let (_, r) =
+                    response_with_modes(&lm, 1, &wave, 0.05, StiffnessDamping { h: 0.05, basis })
+                        .unwrap();
+                assert_eq!(r.non_converged_steps, 0);
+                for (step, (u_mm, theta_rad)) in [4, 9].into_iter().zip(expected) {
+                    let [x, y, rz] = r.floor_disp[step][0];
+                    assert!((x - u_mm).abs() < 4e-6);
+                    assert_eq!(y, 0.);
+                    assert!((rz - sign * theta_rad).abs() < 6e-10);
+                }
+            }
+        }
     }
 
     #[test]

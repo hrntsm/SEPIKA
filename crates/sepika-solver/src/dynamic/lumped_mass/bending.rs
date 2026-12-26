@@ -1,5 +1,6 @@
 //! 弾性曲げ要素と履歴せん断ばねの直列接続。
 
+use super::add_outer;
 use super::model::{LumpedMassModel, StickDim, StoryTrilinear};
 use super::time_history::{
     dir_ductility, story_spring, StickDirPeaks, StickResponse, STICK_NEWTON,
@@ -145,13 +146,6 @@ fn mass(lm: &LumpedMassModel) -> Result<Vec<f64>, SolveError> {
     Ok(m)
 }
 
-fn add_outer(k: &mut [f64], nd: usize, b: &[(usize, f64)], c: f64) {
-    for &(i, x) in b {
-        for &(j, y) in b {
-            k[i * nd + j] += c * x * y;
-        }
-    }
-}
 fn dot(b: &[(usize, f64)], u: &[f64]) -> f64 {
     b.iter().map(|&(i, x)| x * u[i]).sum()
 }
@@ -165,6 +159,7 @@ struct Axis {
     spring: HysteresisMaterial,
     shear: f64,
     deformation: f64,
+    damping_delta_n_per_mm: Option<f64>,
 }
 fn axes(lm: &LumpedMassModel) -> Result<Vec<Axis>, SolveError> {
     let ns = stride(lm);
@@ -226,6 +221,7 @@ fn axes(lm: &LumpedMassModel) -> Result<Vec<Axis>, SolveError> {
                 spring: story_spring(&sk),
                 shear: 0.0,
                 deformation: 0.0,
+                damping_delta_n_per_mm: None,
             });
         }
     }
@@ -244,6 +240,7 @@ fn restoring(
     for (index, a) in axes.iter_mut().enumerate() {
         let d = dot(&a.b, u);
         let kb = 12.0 * a.ei / a.h.powi(3);
+        let initial_n_per_mm = 1.0 / (1.0 / kb + 1.0 / a.sk.k1);
         let (q, kt, s) = if nonlinear {
             let mut s = a.deformation;
             let mut converged = false;
@@ -272,9 +269,10 @@ fn restoring(
             }
             (q, kb * tangent / (kb + tangent), s)
         } else {
-            let kt = 1.0 / (1.0 / kb + 1.0 / a.sk.k1);
+            let kt = initial_n_per_mm;
             (kt * d, kt, kt * d / a.sk.k1)
         };
+        a.damping_delta_n_per_mm = super::damping_delta_n_per_mm(initial_n_per_mm, kt);
         a.shear = q;
         a.deformation = s;
         let moment = a.ei / a.h * dot(&a.r, u);
@@ -479,7 +477,15 @@ pub(super) fn response_with_modes(
             let ma = mul(&mass, &at);
             let (k_damp, cc) =
                 damping.resolve(omega1, &ki, &kt, |k| super::modal_stiffness(k, &mode));
-            let cv: Vec<_> = mul(k_damp, &vt).into_iter().map(|x| cc * x).collect();
+            let mut k_damp = std::borrow::Cow::Borrowed(k_damp.as_slice());
+            if !damping.basis.is_initial() {
+                for axis in &ax {
+                    if let Some(delta) = axis.damping_delta_n_per_mm {
+                        add_outer(k_damp.to_mut(), nd, &axis.b, delta);
+                    }
+                }
+            }
+            let cv: Vec<_> = mul(&k_damp, &vt).into_iter().map(|x| cc * x).collect();
             let (r, step_converged) = super::dynamic_residual(&p, &ma, &cv, &f, &mut peak_scale);
             if step_converged {
                 converged = true;
@@ -656,6 +662,45 @@ mod tests {
                 .unwrap();
                 near(r.roof_disp[1], u);
                 near(r.bending_rotations[1][0][1], theta);
+            }
+        }
+    }
+
+    #[test]
+    fn 水平な第三勾配で直列合成した並進の減衰だけを補正する() {
+        use crate::dynamic::damping::StiffnessKind::*;
+        let sk = StoryTrilinear {
+            k1: 3.,
+            d1: 1.,
+            q1: 3.,
+            d2: 9.,
+            q2: 9.,
+            d3: 19.,
+            q3: 9.,
+        };
+        for spatial in [false, true] {
+            let mut lm = model(spatial);
+            lm.nonlinear = true;
+            lm.stories[0].skeleton = sk;
+            if spatial {
+                lm.spatial[0].skeleton_x = sk;
+                lm.bending[0].inertia[2] = 0.;
+            }
+            // せん断力 9 N、回転剛性 4 N·mm/rad、減衰用並進剛性 0.00024 N/mm の 2 自由度の釣合い。
+            for (basis, u_mm, theta_rad) in [
+                (Tangent, 18.874847700225565, 0.42658318387885424),
+                (TangentConstantH, 18.874821639134773, 0.4228239781549181),
+            ] {
+                let r = bending_shear_time_history(
+                    &lm,
+                    &[0., -80.],
+                    1.,
+                    StiffnessDamping { h: 0.05, basis },
+                )
+                .unwrap();
+                assert_eq!(r.non_converged_steps, 0);
+                near(r.roof_disp[1], u_mm);
+                near(r.bending_rotations[1][0][1], theta_rad);
             }
         }
     }

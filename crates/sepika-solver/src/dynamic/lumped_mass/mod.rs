@@ -31,6 +31,19 @@ fn shear_row(i: usize, current: f64, above: f64) -> [f64; 3] {
     [if i == 0 { 0.0 } else { -current }, current + above, -above]
 }
 
+/// 質点系の減衰専用の補正量 [N/mm]。正の接線は微小でも変えない。
+fn damping_delta_n_per_mm(initial: f64, tangent: f64) -> Option<f64> {
+    (tangent <= 0.0).then_some(1e-4 * initial - tangent)
+}
+
+fn add_outer(k: &mut [f64], nd: usize, b: &[(usize, f64)], c: f64) {
+    for &(i, x) in b {
+        for &(j, y) in b {
+            k[i * nd + j] += c * x * y;
+        }
+    }
+}
+
 fn modal_stiffness(k: &[f64], mode: &[f64]) -> f64 {
     k.chunks_exact(mode.len())
         .zip(mode)
@@ -312,6 +325,30 @@ mod tests {
                 d3,
                 q3,
             },
+        }
+    }
+
+    #[test]
+    fn 第三勾配が非正のときだけ減衰を補正して反転後に解除する() {
+        use crate::dynamic::damping::{StiffnessDamping, StiffnessKind};
+        let wave = [0., 0., -4500., 0., 4500., 0.];
+        // 独立した 1 質点解析の 0.15、0.20、0.25 秒の変位 [mm]。
+        for (q3_n, expected) in [
+            (20000., [9.24275350, 13.88382912, 10.81448980]),
+            (100000., [9.23346914, 13.77939340, 10.44037659]),
+            (100016., [9.23348684, 13.77945207, 10.44045668]),
+        ] {
+            let story = stick(100., 40000., 1., 8.5, 100000., 48.5, q3_n);
+            let lm = LumpedMassModel::from_stories(LumpedMassType::EquivalentShear, vec![story]);
+            let damping = StiffnessDamping {
+                h: 0.05,
+                basis: StiffnessKind::Tangent,
+            };
+            let r = lumped_mass_time_history(&lm, &wave, 0.05, damping).unwrap();
+            assert_eq!(r.non_converged_steps, 0);
+            for (&u_mm, ref_mm) in r.roof_disp[3..=5].iter().zip(expected) {
+                assert!((u_mm - ref_mm).abs() < 4e-6, "{q3_n}: {u_mm} != {ref_mm}");
+            }
         }
     }
 

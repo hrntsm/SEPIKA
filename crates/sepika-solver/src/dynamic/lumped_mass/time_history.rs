@@ -353,7 +353,15 @@ pub fn lumped_mass_response_with_modes(
                     .map(|(i, ki)| ki * drift(mode, i).powi(2))
                     .sum()
             });
-            let cv = tridiag_stiffness_matvec(k_damp, &v_tr, a1);
+            let mut k_damp = std::borrow::Cow::Borrowed(k_damp.as_slice());
+            if !damping.basis.is_initial() {
+                for (i, (&initial, &tangent)) in k_init.iter().zip(&kt).enumerate() {
+                    if let Some(delta) = super::damping_delta_n_per_mm(initial, tangent) {
+                        k_damp.to_mut()[i] += delta;
+                    }
+                }
+            }
+            let cv = tridiag_stiffness_matvec(&k_damp, &v_tr, a1);
             let ma: Vec<_> = mass.iter().zip(&a_tr).map(|(m, a)| m * a).collect();
             let (r, converged) =
                 super::dynamic_residual(&p, &ma, &cv, &f_int, &mut peak_force_scale);
@@ -362,7 +370,7 @@ pub fn lumped_mass_response_with_modes(
                 break;
             }
             let (low, diag, up) =
-                effective_tridiagonal(&mass, &kt, k_damp, a1, newmark.c1, newmark.c2);
+                effective_tridiagonal(&mass, &kt, &k_damp, a1, newmark.c1, newmark.c2);
             let du = solve_tridiagonal(&low, &diag, &up, &r);
             for i in 0..n {
                 u_tr[i] += du[i];
