@@ -307,6 +307,34 @@ mod tests {
     }
 
     #[test]
+    fn initial_qu_reference_rejects_zero_face_shear_even_when_moment_is_zero() {
+        let model = fixture::expanded_model();
+        let no_lateral = LoadCase {
+            origin: Default::default(),
+            id: LoadCaseId(0),
+            name: "零水平参照".into(),
+            kind: LoadCaseKind::Seismic,
+            nodal: Vec::new(),
+            member: Vec::new(),
+        };
+        for method in [
+            sepika_core::model::RcWallShearMethod::ArakawaMin,
+            sepika_core::model::RcWallShearMethod::ArakawaMean,
+        ] {
+            let mut model = model.clone();
+            model.stress_cfg.rc_wall_shear_method = method;
+            let error = resolve_reference(
+                &model,
+                false,
+                StrengthBasis::Nominal,
+                Some([&no_lateral, &no_lateral]),
+            )
+            .unwrap_err();
+            assert!(error.contains("Q=0でM/(QD)が未解決"), "{method:?}: {error}");
+        }
+    }
+
+    #[test]
     fn public_pushover_preparation_saves_capped_capacity_and_rejects_unknown_vertical_ratio() {
         use crate::common::constraint::Reducer;
         use crate::nonlinear::pushover::{

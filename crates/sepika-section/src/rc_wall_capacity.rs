@@ -34,6 +34,9 @@ pub fn wall_shear_dimensions_mm(
 }
 
 /// 壁の終局せん断耐力に用いるせん断スパン比を 1〜3 に制限します。
+///
+/// 呼出側は有限な非負値を渡します。負値・非有限値の適用可否は
+/// [`wall_shear_ultimate`] が検査します。
 pub fn wall_shear_span_ratio(ratio: f64) -> f64 {
     ratio.clamp(1.0, 3.0)
 }
@@ -93,7 +96,8 @@ pub struct RcWallShearInput {
     pub pwv_ratio: f64,
     /// 全断面積に対する平均軸方向応力度 σ0 = N/A [N/mm²]（圧縮正）。
     pub sigma_0: f64,
-    /// せん断スパン比 M/(Q·D)。有限値は0を含め1.0〜3.0に制限する。適用可否は呼出側で検査。
+    /// せん断スパン比 M/(Q·D)。耐力式は有限な非負値（0を含む）を1.0〜3.0に制限する。
+    /// 負値・非有限値は拒否する。
     pub shear_span_ratio: f64,
     /// 開口（`(l0, h0, h, lw)`。l0・h0: 開口幅・高さ、h: 壁の上下梁中心間高さ、
     /// lw: 付帯柱中心間距離）。`None` は無開口（r=1）。
@@ -134,12 +138,17 @@ pub fn wall_opening_reduction_stiffness(r0: f64) -> f64 {
 }
 
 /// 指定方式によるRC壁の終局せん断耐力 Qu `[N]`。
+/// せん断スパン比は有限な非負値（0を含む）を1.0〜3.0に制限して用いる。
 /// 横筋比は等価壁厚換算後、1.2%と実壁厚基準の壁板縦筋比の2倍以下に制限する。
 /// 両側柱付き壁が前提で、圧縮側柱せいが非有限・非正ならエラー。
+/// せん断スパン比が負値または非有限ならエラー。
 /// Fc・te・D・主筋面積・有効せいが非正の場合は `Ok(0)`。他の適用条件は呼出側で検査する。
 pub fn wall_shear_ultimate(inp: &RcWallShearInput) -> Result<f64, String> {
     if !inp.dc_compression.is_finite() || inp.dc_compression <= 0.0 {
         return Err("両側柱付きRC壁の耐力には有限正値の圧縮側柱せいが必要です".into());
+    }
+    if !inp.shear_span_ratio.is_finite() || inp.shear_span_ratio < 0.0 {
+        return Err("せん断スパン比 M/(QD) は有限の非負値が必要です".into());
     }
     let d = inp.d_wall - inp.dc_compression / 2.0;
     if inp.fc <= 0.0
@@ -473,6 +482,25 @@ mod tests {
             input.shear_span_ratio = 0.0;
             assert!(lower_bound.is_finite() && lower_bound > 0.0);
             assert_eq!(wall_shear_ultimate(&input).unwrap(), lower_bound);
+        }
+    }
+
+    #[test]
+    fn shear_span_ratio_rejects_negative_and_nonfinite_values_for_both_methods() {
+        for method in [
+            RcWallShearMethod::ArakawaMin,
+            RcWallShearMethod::ArakawaMean,
+        ] {
+            for ratio in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let mut input = sample();
+                input.method = method;
+                input.shear_span_ratio = ratio;
+                assert!(
+                    matches!(wall_shear_ultimate(&input), Err(reason)
+                        if reason.contains("せん断スパン比") && reason.contains("有限の非負")),
+                    "{method:?}, {ratio}"
+                );
+            }
         }
     }
 
