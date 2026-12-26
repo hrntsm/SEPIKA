@@ -1,5 +1,7 @@
 //! 静的応答と増分解析の確定点から、層別の Ds・Qu・Qun を評価する。
 mod conditions;
+mod history;
+pub use history::{HoldingHistory, ResponseSeries, ResponseStep, StoryResponse};
 pub mod confirmation;
 pub mod points;
 pub mod rc_column;
@@ -79,6 +81,8 @@ impl PointRecord {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct HoldingEvidence {
+    #[serde(default)]
+    pub history: Option<HoldingHistory>,
     pub ds: PointRecord,
     pub capacity: PointRecord,
     pub ds_mechanism: MechanismType,
@@ -129,6 +133,8 @@ pub struct HoldingRun<'a> {
 
 /// Ds と Qu は別々の確定点を指定できる。せん断破壊時は同じ崩壊点を使う。
 pub struct HoldingInput<'a> {
+    /// 判定の記録時だけ、評価に使った解析の全ステップの応答を保持する。
+    pub record_history: bool,
     pub ds: HoldingRun<'a>,
     pub capacity: Option<HoldingRun<'a>>,
     pub other_collapse: Option<&'a OtherCollapseConfirmation>,
@@ -524,6 +530,13 @@ impl HoldingDemand<'_> {
                 == sepika_solver::nonlinear::pushover::PushoverTermination::TargetReached,
         );
         let evidence = output.evidence.insert(HoldingEvidence {
+            history: input.record_history.then(|| {
+                HoldingHistory::collect(
+                    evaluation_model,
+                    &layers,
+                    [(po, ds_point), (capacity_po, capacity_point)],
+                )
+            }),
             ds: PointRecord::selected(ds, ds_point, ds_record, layer_forces),
             capacity: PointRecord::selected(
                 capacity,

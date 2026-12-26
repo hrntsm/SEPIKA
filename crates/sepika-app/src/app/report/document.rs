@@ -174,11 +174,13 @@ impl Report<'_> {
         if self.options.drift {
             let mut c = chapter!("10_層間変形角", "10　層間変形角", "drift");
             self.drifts(&mut c);
+            self.drift_drawings(&mut c);
             chapters.push(c);
         }
         if self.options.metrics {
             let mut c = chapter!("11_剛性率・偏心率等", "11　剛性率・偏心率等", "metrics");
             self.story_metrics(&mut c);
+            self.metric_drawings(&mut c);
             chapters.push(c);
         }
         if self.options.holding {

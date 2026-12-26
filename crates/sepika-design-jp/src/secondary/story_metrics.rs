@@ -15,6 +15,15 @@ use sepika_solver::statics::linear::StaticOnce;
 
 const STORY_DRIFT_LIMIT: f64 = 1.0 / 200.0;
 
+/// 剛床応答による偏心率の算定に用いた全体座標と結果。連成層の参考値を区別する。
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RigidFloorCenters {
+    pub gravity_mm: [f64; 2],
+    pub center_mm: [f64; 2],
+    pub eccentricity: super::eccentricity::Eccentricity,
+    pub reference: bool,
+}
+
 /// 層ごとの二次設計指標（層間変形角・剛性率・偏心率・Fes）。
 #[derive(Clone, Debug)]
 pub struct StoryMetric {
@@ -32,6 +41,7 @@ pub struct StoryMetric {
     pub rs: Result<f64, String>,
     /// 雑壁無視・考慮それぞれの全階を母集団とした剛性率。
     pub rs_cases: Option<[f64; 2]>,
+    pub rigid_floor: Option<RigidFloorCenters>,
     pub rigidity_cases: Option<RigidityCases>,
     /// Rs ≥ 0.6 か（令82条の6）。算定不能時は `None`。
     pub rs_ok: Option<bool>,
@@ -363,6 +373,10 @@ pub fn compute_story_metrics(
         .map(|(l, eccentricity)| {
             let above_ground = is_above_ground(l);
             let rigidity_cases = eccentricity.as_ref().ok().and_then(|v| v.cases.clone());
+            let rigid_floor = eccentricity
+                .as_ref()
+                .ok()
+                .and_then(|v| v.rigid_floor.clone());
             let mut rs_cases = None;
             let (rs, re, re_reference) = if above_ground {
                 let rs = rs_all
@@ -438,6 +452,7 @@ pub fn compute_story_metrics(
                 rs,
                 rs_cases,
                 rigidity_cases,
+                rigid_floor,
                 rs_ok,
                 re,
                 re_ok,

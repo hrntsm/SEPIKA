@@ -17,6 +17,8 @@ Phase 1 で定めた全体版の受入条件。数値は帳票の検証用に与
 
 2026-12-26、Windows 上の実装 `286f17c52` で `cargo test --locked -p sepika-app -p sepika-design-jp -p sepika-gui -p sepika-io --lib` を実行。上記に対応する app の6件と io の1件はすべて成功。4クレート全体では1,822件成功、失敗0件、既定の除外4件。画面での保存ダイアログ操作と外部の Markdown ビューアーでの見た目は未確認。
 
+形式版6では[計算書の試験](../../crates/sepika-app/src/app/report/tests.rs)と[保有水平耐力の採用保留の試験](../../crates/sepika-app/src/app/actions/design/holding.rs)で、未算定層・地階境界での線の分断、評価点の目的と実行の対応、層別不足と全体の採用保留の併記を確認する。帳票の試験では保存値を置き換え、出力中に再算定・再選定されないことを確認する。性能曲線の符号付き角は[増分解析の試験](../../crates/sepika-solver/src/nonlinear/pushover/tests.rs)で階高 3,000 mm、変位 −15 mm の期待値 −0.005 rad と欠測を照合する。
+
 ## 照合方法
 
 1. 施行規則の原表と各様式から、対象ごとの必要な項目・図・例外を試験用に別途列挙する。出力処理の対象列挙や集計を期待値生成に使わない。適用日、法令版、構造種別、棟、方向、採用経路を試験に固定する。

@@ -422,6 +422,8 @@ pub(super) struct MetricValues {
     pub rs: Result<f64, String>,
     pub rs_cases: Option<[f64; 2]>,
     pub rs_ok: Option<bool>,
+    #[serde(default)]
+    pub rigid_floor: Option<sepika_design_jp::secondary::story_metrics::RigidFloorCenters>,
     pub rigidity_cases: Option<sepika_design_jp::secondary::story_metrics::RigidityCases>,
     pub re: Result<f64, String>,
     pub re_ok: Option<bool>,
@@ -489,6 +491,7 @@ impl App {
                         rs_cases: metric.rs_cases,
                         rs_ok: metric.rs_ok,
                         rigidity_cases: metric.rigidity_cases,
+                        rigid_floor: metric.rigid_floor,
                         re: metric.re,
                         re_ok: metric.re_ok,
                         re_reference: metric.re_reference,

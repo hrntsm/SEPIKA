@@ -374,6 +374,10 @@ fn 片方向の不足と抜粋対象外を区別し全形式から同じ章を�
             .unwrap()
     };
     assert_eq!(row("C27")["x"]["status"], "抜粋対象外");
+    assert!(files.keys().any(|k| k.starts_with("figures/drift/")));
+    assert!(!files
+        .keys()
+        .any(|k| k.starts_with("figures/metrics/") || k.starts_with("figures/holding/")));
     assert!(!files.keys().any(|k| [
         "figures/forces/",
         "figures/reactions/",
@@ -418,6 +422,21 @@ fn 剛性率と偏心率は静的解析時の記録を出力し再算定しな�
         .collect::<BTreeMap<_, _>>();
     let md = &files["markdown/11_剛性率・偏心率等.md"];
     assert!(md.contains("0.5123|基準外"));
+    let idx: Value = serde_json::from_str(&files["data/figures.json"]).unwrap();
+    let plots = idx["figures"].as_array().unwrap();
+    let rs = plots
+        .iter()
+        .find(|f| f["plot"]["x"] == "剛性率 Rs")
+        .unwrap();
+    assert_eq!(
+        rs["plot"]["samples"][0]["xy"],
+        serde_json::json!([0.5123, 3500.0])
+    );
+    assert_eq!(rs["items"][0]["ink"], "Fail");
+    assert!(plots.iter().any(
+        |f| f["title"].as_str().unwrap().contains("重心・剛心位置図")
+            && f["items"][0]["point_mm"] == serde_json::json!([3000., 0.])
+    ));
     let data: Value = serde_json::from_str(&files["data/metrics.json"]).unwrap();
     assert_eq!(data["rows"][0]["metric"]["rs"]["Ok"], 0.5123);
     assert!(md.contains(data["rows"][0]["evidence_id"].as_str().unwrap()));
@@ -440,6 +459,183 @@ fn 根拠の重複と失われた実行と未定義の方法を保存前に拒�
     assert!(report.validate().is_err());
 }
 
+#[test]
+fn 層指標は未算定階をまたがず地階と参考値を分ける() {
+    let mut app = portal();
+    app.run_seismic(SeismicDir::Y);
+    let mut report = Report::collect(&app).unwrap();
+    let mut rows = Vec::new();
+    let template = report.metrics.rows[0];
+    let snapshot = report
+        .sources
+        .iter()
+        .find(|s| s.kind == ResultInputKey::Static(StaticCaseKey::Seismic(SeismicDir::X)))
+        .unwrap()
+        .snapshot_id
+        .clone();
+    let stories = &mut report.inputs.get_mut(&snapshot).unwrap().model.stories;
+    for i in 0..5u32 {
+        if i > 0 {
+            let mut floor = stories[1].clone();
+            floor.id = StoryId(i + 1);
+            floor.elevation = Some(3500. * f64::from(i + 1));
+            stories.push(floor);
+        }
+        let mut row = template.clone();
+        row.evidence_id = format!("metric-test-{i}");
+        row.bottom = StoryId(i);
+        row.top = StoryId(i + 1);
+        row.metric.above_ground = i > 0;
+        row.metric.re = if i == 2 {
+            Err("測定記録なし".into())
+        } else {
+            Ok(0.125)
+        };
+        row.metric.re_ok = if i == 0 || i == 2 { None } else { Some(true) };
+        row.metric.re_reference = Some(0.551);
+        rows.push(row);
+    }
+    report.metrics.rows = rows.iter().collect();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let index: Value = serde_json::from_str(&files["data/figures.json"]).unwrap();
+    let fig = index["figures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["plot"]["x"] == "偏心率 Re")
+        .unwrap();
+    let pts = &fig["plot"]["samples"];
+    assert_eq!(pts[1]["xy"], serde_json::json!([0.125, 7000.0]));
+    assert!(pts[2]["xy"].is_null());
+    assert_eq!(pts[1]["join"], false);
+    assert_eq!(pts[3]["join"], false);
+    assert_eq!(pts[4]["join"], true);
+    let svg = &files[fig["file"].as_str().unwrap()];
+    assert!(
+        svg.contains("地下・参考") && svg.contains("参考Re 0.551") && svg.contains("測定記録なし")
+    );
+}
+
+fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecord) {
+    use sepika_solver::nonlinear::pushover::{HingeEvent, HingeLevel};
+    let mut saved = record.clone();
+    let e = saved.details.evaluation.as_mut().unwrap();
+    let history = e.history.as_mut().unwrap();
+    assert_eq!(history.series.len(), 1);
+    let run = &mut history.series[0];
+    assert_eq!(run.steps.len(), 7);
+    assert!(run.missing_steps.is_empty());
+    assert_eq!(run.steps[0].stories[0].angle_rad, Some(0.));
+    e.ds.step = 1;
+    e.ds.hinges = vec![HingeEvent {
+        step: 1,
+        elem: ElemId(0),
+        pos: 1.,
+        level: HingeLevel::Yield,
+        ductility: 3.125,
+    }];
+    e.capacity.hinges.clear();
+    e.capacity.members[0].axial = -1234.25;
+    e.capacity.run_id = "別の増分解析".into();
+    let mut another = run.clone();
+    another.run_id.clone_from(&e.capacity.run_id);
+    another.steps[2].stories[0].angle_rad = None;
+    another.steps[3].stories[0].angle_rad = Some(-0.015625);
+    another.steps[3].stories[0].shear_n = Some(-12345.);
+    history.series.push(another);
+    let mut report = Report::collect(app).unwrap();
+    report.holding[0].record = Some(&saved);
+    report.validate().unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let index: Value = serde_json::from_str(&files["data/figures.json"]).unwrap();
+    let figures = index["figures"].as_array().unwrap();
+    let find = |name: &str| {
+        figures
+            .iter()
+            .find(|f| f["title"].as_str().unwrap().starts_with(name))
+            .unwrap()
+    };
+    let ds = find("ヒンジ図　Ds判定用");
+    let qu = find("ヒンジ図　保有耐力比較用");
+    assert_eq!(ds["evaluations"][0]["step"], 1);
+    assert_eq!(ds["items"][0]["label"], "降伏");
+    assert_eq!(qu["items"][0]["label"], "事象なし");
+    assert!(files[ds["file"].as_str().unwrap()].contains("塑性率 3.125"));
+    assert!(files[find("部材応力図 N (N)　保有耐力比較用")["file"]
+        .as_str()
+        .unwrap()]
+    .contains("-1234.25"));
+    let trace = figures
+        .iter()
+        .find(|f| {
+            f["plot"]["y"] == "層せん断力 (N)" && f["evaluations"][0]["run_id"] == "別の増分解析"
+        })
+        .unwrap();
+    let samples = &trace["plot"]["samples"];
+    assert_eq!(samples[3]["xy"], serde_json::json!([-0.015625, -12345.0]));
+    assert_eq!(samples[3]["join"], false);
+    assert_eq!(samples[1]["marked"], false);
+    assert_eq!(samples[6]["marked"], true);
+    let mut old = record.clone();
+    old.details.evaluation.as_mut().unwrap().history = None;
+    report.holding[0].record = Some(&old);
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    assert!(files["markdown/12_保有水平耐力.md"].contains("部材座標が未記録"));
+    assert!(!files["data/figures.json"].contains("ヒンジ図"));
+    assert!(files["data/figures.json"].contains("必要保有水平耐力 Qun"));
+    let mut bad = record.clone();
+    bad.details
+        .evaluation
+        .as_mut()
+        .unwrap()
+        .history
+        .as_mut()
+        .unwrap()
+        .series[0]
+        .run_id = "不一致".into();
+    report.holding[0].record = Some(&bad);
+    assert!(report.validate().is_err());
+}
+
+pub(in crate::app) fn assert_negative_history(app: &App, run: &str, step: u32) {
+    let report = Report::collect(app).unwrap();
+    report.validate().unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let index: Value = serde_json::from_str(&files["data/figures.json"]).unwrap();
+    let f = index["figures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| {
+            f["plot"]["y"] == "ベースシア (N)"
+                && f["title"].as_str().unwrap().contains("X方向 負加力")
+        })
+        .unwrap_or_else(|| panic!("{:?}", report.gaps));
+    assert_eq!(f["evaluations"][0]["run_id"], run);
+    assert_eq!(f["evaluations"][1]["step"], step);
+    assert!(f["plot"]["samples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["marked"] == true && p["xy"][1].as_f64().is_some_and(|v| v < 0.)));
+}
+
 pub(in crate::app) fn assert_held_shortfall(app: &App) {
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
     let report = Report::collect(app).unwrap();
@@ -449,6 +645,7 @@ pub(in crate::app) fn assert_held_shortfall(app: &App) {
         .record
         .unwrap_or_else(|| panic!("{:?}", report.gaps));
     assert!(record.reason.as_ref().unwrap().contains("付着未確認"));
+    assert_holding_drawings(app, record);
     let e = record.details.evaluation.as_ref().unwrap();
     assert_eq!(e.ds.purpose, EvaluationPurpose::Ds);
     assert_eq!(e.capacity.purpose, EvaluationPurpose::HoldingCapacity);
@@ -609,8 +806,8 @@ fn 既存の章と計算記録を保って全章から同じ版を参照する()
         .collect::<BTreeMap<_, _>>();
     let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
     assert_eq!(manifest["report_id"], report.id);
-    assert_eq!(manifest["schema_version"], 5);
-    assert!(files["index.html"].contains("形式版 5"));
+    assert_eq!(manifest["schema_version"], 6);
+    assert!(files["index.html"].contains("形式版 6"));
     assert!(files["index.html"].contains(&report.id));
     assert_eq!(
         files["data/checks.json"],

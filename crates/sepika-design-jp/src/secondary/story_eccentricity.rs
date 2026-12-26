@@ -14,6 +14,7 @@ use super::eccentricity_analysis::{
     check_cancellation, column_drift_mm, validate_rigidity_column_sections,
 };
 use super::story_columns::story_layer;
+use super::story_metrics::RigidFloorCenters;
 use super::story_rigidity::{
     coupling_reason, evaluation_master, story_rigidity_for_eccentricity, EccentricityMethod,
     RigidFloorStoryRigidity, ROUND_OFF,
@@ -31,6 +32,7 @@ pub struct ReferenceEccentricity {
 pub struct StoryEccentricityEvaluation {
     /// 雑壁を指定した場合は加算後。不利側の採用は層指標で方向別に行う。
     pub design: Result<Eccentricity, String>,
+    pub rigid_floor: Option<RigidFloorCenters>,
     pub cases: Option<RigidityCases>,
     pub reference: Option<ReferenceEccentricity>,
 }
@@ -63,6 +65,7 @@ pub(super) fn evaluate_with_walls(
     walls: &[sepika_core::model::AdditionalWall],
 ) -> StoryEccentricityEvaluation {
     let mut cases = None;
+    let mut rigid_floor = None;
     let settings = &model.stress_cfg.irregularity;
     let design = match story_rigidity_for_eccentricity(response, model, story, ordinary) {
         Err(reason) => Err(reason),
@@ -72,18 +75,27 @@ pub(super) fn evaluate_with_walls(
             Err("通常解析または雑壁加算は方向別剛性が分離できる直交架構に限ります".into())
         }
         Ok(EccentricityMethod::RigidFloor(rigidity)) => {
+            let centers = |eccentricity, reference| RigidFloorCenters {
+                gravity_mm: load_resultant_xy_mm,
+                center_mm: rigidity.center_xy_mm,
+                eccentricity,
+                reference,
+            };
             if let Some(reason) = coupling_reason(story, rigidity) {
                 let design = Err(format!("Re: {reason}。設計用偏心率は別途照査してください"));
                 let reference = evaluation_master(&with_wall_elements(model), story)
                     .and_then(|_| reference_eccentricity(rigidity, load_resultant_xy_mm))
                     .ok();
+                let (reference, rigid_floor) = reference.unzip();
                 return StoryEccentricityEvaluation {
+                    rigid_floor: rigid_floor.map(|e| centers(e, true)),
                     design,
                     reference,
                     cases,
                 };
             }
             independent_rigid_floor_eccentricity(model, story, rigidity, load_resultant_xy_mm)
+                .inspect(|e| rigid_floor = Some(centers(e.clone(), false)))
         }
         Ok(method) => orthogonal_eccentricity(
             model,
@@ -103,6 +115,7 @@ pub(super) fn evaluate_with_walls(
     StoryEccentricityEvaluation {
         design,
         reference: None,
+        rigid_floor,
         cases,
     }
 }
@@ -130,7 +143,7 @@ fn independent_rigid_floor_eccentricity(
 fn reference_eccentricity(
     rigidity: RigidFloorStoryRigidity,
     load_resultant_xy_mm: [f64; 2],
-) -> Result<ReferenceEccentricity, String> {
+) -> Result<(ReferenceEccentricity, Eccentricity), String> {
     let [kx, kxy, ky] = rigidity.translational_stiffness_n_per_mm;
     let coupling = super::story_rigidity::coupling_ratio(kx, ky, kxy);
     let schur_factor = (1.0 - coupling) * (1.0 + coupling);
@@ -140,10 +153,13 @@ fn reference_eccentricity(
         [kx * schur_factor, ky * schur_factor],
         rigidity.torsional_stiffness_nmm,
     )?;
-    Ok(ReferenceEccentricity {
-        re_x: reference.re_x?,
-        re_y: reference.re_y?,
-    })
+    Ok((
+        ReferenceEccentricity {
+            re_x: reference.re_x.clone()?,
+            re_y: reference.re_y.clone()?,
+        },
+        reference,
+    ))
 }
 
 type LayerElementForces = [(ElemId, [f64; 2])];

@@ -1,0 +1,258 @@
+use super::*;
+use crate::app::{report::Source, ResultInputKey, StaticCaseKey};
+use sepika_solver::statics::analysis::SeismicDir;
+
+struct Level<'a> {
+    value: Option<f64>,
+    above: Option<bool>,
+    ok: Option<bool>,
+    id: &'a str,
+    note: String,
+}
+
+fn profile<'a>(
+    mut f: Figure,
+    c: &mut Chapter,
+    model: &Model,
+    axis: &'static str,
+    mut level: impl FnMut(&sepika_core::model::Story, &sepika_core::model::Story) -> Option<Level<'a>>,
+) {
+    f.axes(axis, "上端階 FL (mm)");
+    let mut previous = None;
+    for pair in model.stories.windows(2) {
+        let (lower, upper) = (&pair[0], &pair[1]);
+        if let Some(y) = upper.fl_mm() {
+            f.level(y);
+        }
+        let Some(row) = level(lower, upper) else {
+            f.gaps.push(format!("{}　層の記録なし", lower.name));
+            previous = None;
+            continue;
+        };
+        let xy = row.value.zip(upper.fl_mm()).map(|(x, y)| [x, y]);
+        let (ink, state) = match (row.above, row.ok) {
+            (Some(false), _) => (Ink::Reference, "地下・参考"),
+            (_, Some(false)) => (Ink::Fail, "× 基準外"),
+            (_, Some(true)) => (Ink::Pass, "○ 基準内"),
+            _ => (Ink::Unknown, "判定なし"),
+        };
+        let number = row.value.map_or_else(|| "未算定".into(), |v| v.to_string());
+        if upper.fl_mm().is_none() {
+            f.gaps.push(format!("{}　FL未記録", upper.name));
+        }
+        let detail = format!("{state}　{axis}　{number}　{}", row.note);
+        let join = previous.is_some() && previous == row.above && xy.is_some();
+        f.sample(
+            xy,
+            join,
+            row.ok == Some(false),
+            ink,
+            (lower.name.clone(), detail),
+            row.id,
+        );
+        previous = xy.and(row.above);
+    }
+    if !f.items.is_empty() {
+        c.add_figure(f);
+    }
+}
+
+impl Report<'_> {
+    fn seismic_source(&self, dir: SeismicDir) -> Option<(&Source, &Model)> {
+        let s = self
+            .sources
+            .iter()
+            .find(|s| s.kind == ResultInputKey::Static(StaticCaseKey::Seismic(dir)))?;
+        Some((s, &self.inputs.get(&s.snapshot_id)?.model))
+    }
+
+    pub(in crate::app::report) fn drift_drawings(&self, c: &mut Chapter) {
+        for (n, dir) in [SeismicDir::X, SeismicDir::Y].into_iter().enumerate() {
+            let Some((s, model)) = self.seismic_source(dir) else {
+                continue;
+            };
+            let mut f = Figure::new(
+                "drift",
+                n + 1,
+                c,
+                format!("層間変形角の高さ方向分布　{dir:?}方向"),
+                &s.snapshot_id,
+                "○ 基準内　× 基準外　灰 地下参考　欠測と地上・地下の境界では線を切る",
+            );
+            f.sources.push(s.id.clone());
+            profile(f, c, model, "層間変形角 (rad)", |lower, upper| {
+                let d = self.drift.iter().find(|d| {
+                    d.source_id.as_deref() == Some(&s.id)
+                        && d.bottom == lower.id
+                        && d.top == upper.id
+                })?;
+                Some(Level {
+                    value: d.angle,
+                    above: d.above_ground,
+                    ok: d.ok,
+                    id: &d.evidence_id,
+                    note: format!(
+                        "{}　{}",
+                        d.reason.as_deref().unwrap_or(""),
+                        d.separate_checks.join("、")
+                    ),
+                })
+            });
+        }
+    }
+
+    pub(in crate::app::report) fn metric_drawings(&self, c: &mut Chapter) {
+        let mut n = 0;
+        for dir in [SeismicDir::X, SeismicDir::Y] {
+            let Some((s, model)) = self.seismic_source(dir) else {
+                continue;
+            };
+            if !self.metrics.sources.contains(&s.id) {
+                continue;
+            }
+            let mut figure = |c: &Chapter, title: String, legend| {
+                n += 1;
+                let mut f = Figure::new(
+                    "metrics",
+                    n,
+                    c,
+                    format!("{title}　{dir:?}方向"),
+                    &s.snapshot_id,
+                    legend,
+                );
+                f.sources.clone_from(&self.metrics.sources);
+                f
+            };
+            for (rs, axis) in [(true, "剛性率 Rs"), (false, "偏心率 Re")] {
+                let f = figure(
+                    c,
+                    format!("{axis} の高さ方向分布"),
+                    "○ 基準内　× 基準外　無視・考慮は雑壁の条件　参考Reは設計値と区別",
+                );
+                profile(f, c, model, axis, |lower, upper| {
+                    let r = self.metrics.rows.iter().find(|r| {
+                        r.direction == dir && r.bottom == lower.id && r.top == upper.id
+                    })?;
+                    let m = &r.metric;
+                    let (v, ok) = if rs {
+                        (&m.rs, m.rs_ok)
+                    } else {
+                        (&m.re, m.re_ok)
+                    };
+                    let mut note = v.as_ref().err().cloned().unwrap_or_default();
+                    if rs {
+                        if let Some([bare, added]) = m.rs_cases {
+                            note += &format!("　無視 {bare}　考慮 {added}");
+                        }
+                    } else {
+                        if let Some(re) = m.re_reference {
+                            note += &format!("　参考Re {re}");
+                        }
+                        if let Some(cases) = &m.rigidity_cases {
+                            for (name, case) in [("無視", &cases.bare), ("考慮", &cases.added)]
+                            {
+                                let e = &case.eccentricity;
+                                let re = if dir == SeismicDir::X {
+                                    &e.re_x
+                                } else {
+                                    &e.re_y
+                                };
+                                note += &format!(
+                                    "　{name} {}",
+                                    re.as_ref()
+                                        .map(ToString::to_string)
+                                        .unwrap_or_else(Clone::clone)
+                                );
+                            }
+                        }
+                    }
+                    if let Ok(fes) = m.fes {
+                        note += &format!("　Fes {fes}");
+                    }
+                    Some(Level {
+                        value: v.as_ref().ok().copied(),
+                        above: Some(m.above_ground),
+                        ok,
+                        id: &r.evidence_id,
+                        note,
+                    })
+                });
+            }
+            let (views, _) = frames::frames(model, &[]);
+            for row in self
+                .metrics
+                .rows
+                .iter()
+                .filter(|r| r.direction == dir && r.metric.above_ground)
+            {
+                let m = &row.metric;
+                let mut f = figure(
+                    c,
+                    format!("重心・剛心位置図　{}　X → ／ Y ↑", m.name),
+                    "G 重心　S 剛心　全体座標 (mm)　Kr ねじり剛性 (N·mm/rad)　距離・弾力半径 (mm)",
+                );
+                if let Some((_, view)) = model
+                    .stories
+                    .iter()
+                    .zip(&views)
+                    .find(|(l, _)| l.id == row.top)
+                {
+                    view.draw(&mut f, model, false);
+                }
+                let target = || Some(row.evidence_id.clone());
+                let mut center = |name: &str, p: Point, ink, detail: String| {
+                    f.shapes.push(Shape::Circle(p, 0., ink));
+                    f.item(
+                        Some(p),
+                        ink,
+                        name.into(),
+                        format!("X {}　Y {}　{detail}", p[0], p[1]),
+                        target(),
+                    );
+                };
+                if let Some(cases) = &m.rigidity_cases {
+                    center("G", cases.gravity_mm, Ink::Positive, String::new());
+                    for (name, case, ink) in [
+                        ("S 雑壁無視", &cases.bare, Ink::Brace),
+                        ("S 雑壁考慮", &cases.added, Ink::Displaced),
+                    ] {
+                        let e = &case.eccentricity;
+                        center(
+                            name,
+                            case.center_mm,
+                            ink,
+                            format!(
+                                "ex {}　ey {}　rex {}　rey {}　Kr {}",
+                                e.ex, e.ey, e.rex, e.rey, e.kr
+                            ),
+                        );
+                    }
+                } else if let Some(floor) = &m.rigid_floor {
+                    center("G", floor.gravity_mm, Ink::Positive, String::new());
+                    let e = &floor.eccentricity;
+                    center(
+                        if floor.reference {
+                            "S 参考"
+                        } else {
+                            "S 剛床"
+                        },
+                        floor.center_mm,
+                        if floor.reference {
+                            Ink::Reference
+                        } else {
+                            Ink::Displaced
+                        },
+                        format!(
+                            "ex {}　ey {}　rex {}　rey {}　Kr {}",
+                            e.ex, e.ey, e.rex, e.rey, e.kr
+                        ),
+                    );
+                } else {
+                    c.note(format!("{} {dir:?}方向　重心・剛心座標の記録なし", m.name));
+                    continue;
+                }
+                c.add_figure(f);
+            }
+        }
+    }
+}

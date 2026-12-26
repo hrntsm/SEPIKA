@@ -76,6 +76,22 @@ pub(crate) fn story_heights(model: &Model) -> Vec<f64> {
     model.layers().iter().map(|l| l.height.max(0.0)).collect()
 }
 
+fn drift_angle_rad(drift_mm: f64, height_mm: f64) -> f64 {
+    drift_mm / height_mm
+}
+
+impl super::CapacityPoint {
+    /// 代表節点の符号付き層間変形角 [rad]。層番号は下から0始まり。欠測・無効階高は None。
+    pub fn story_angle_rad(&self, layer: &sepika_core::model::Layer) -> Option<f64> {
+        let drift_mm = *self.story_drift.get(layer.index)?;
+        if !layer.height.is_finite() || layer.height <= 0. {
+            return None;
+        }
+        let angle = drift_angle_rad(drift_mm, layer.height);
+        angle.is_finite().then_some(angle)
+    }
+}
+
 /// 全層の最大層間変形角 [rad]（|層間変位| / 階高 の最大値）。
 /// 階高 0 以下の層（標高の逆転・重複入力）は判定対象外とする。
 pub(crate) fn max_story_drift_angle(drifts: &[f64], heights: &[f64]) -> f64 {
@@ -83,7 +99,7 @@ pub(crate) fn max_story_drift_angle(drifts: &[f64], heights: &[f64]) -> f64 {
         .iter()
         .zip(heights.iter())
         .filter(|(_, &h)| h > 0.0)
-        .map(|(&d, &h)| d.abs() / h)
+        .map(|(&d, &h)| drift_angle_rad(d, h).abs())
         .fold(0.0_f64, f64::max)
 }
 

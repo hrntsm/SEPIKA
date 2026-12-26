@@ -140,6 +140,11 @@ impl StoryShape {
         })
     }
 
+    /// Fes の算定に使った剛性率・偏心率の順。
+    pub fn ratios(self) -> [f64; 2] {
+        [self.rs, self.re]
+    }
+
     pub fn fes(self) -> f64 {
         self.fes
     }
