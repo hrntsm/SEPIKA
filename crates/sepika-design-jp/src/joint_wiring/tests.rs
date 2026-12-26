@@ -3947,6 +3947,44 @@ fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state
         .collect::<Vec<_>>()
     };
 
+    // 一方の切断側には強軸だけ、他方には弱軸だけが作用する。両者の最大値は同時に生じない。
+    let mut different_sides = [
+        column_cut(0, 2710.0, (0.0, 100e3), (0.0, 0.0)),
+        column_cut(1, 290.0, (0.0, 0.0), (0.0, 0.0)),
+    ];
+    different_sides[0].forces[1] = Ok([0.0, 0.0, 100e3, 0.0, 0.0, 0.0]);
+    let mut unloaded = girders.clone();
+    for (_, ends) in &mut unloaded {
+        for end in ends.iter_mut().flatten() {
+            end.forces = Ok([0.0; 6]);
+        }
+    }
+    let report = run_member_design_checks_from_saved_response(
+        &model,
+        &member_forces,
+        &[],
+        &MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            steel_panel_column_face_forces: &different_sides,
+            rc_beam_qd1_face_forces: &unloaded,
+            load: MemberLoadSource::Response(&terms),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let ratios: Vec<_> = report
+        .joint_checks
+        .into_iter()
+        .filter(|row| {
+            row.node == NodeId(0) && matches!(row.kind, JointKind::Panel { axis: Some(_), .. })
+        })
+        .map(|row| row.outcome.unwrap_checked().ratio())
+        .collect();
+    assert_eq!(ratios.len(), 2, "{ratios:?}");
+    for ratio in ratios {
+        assert!((ratio - 0.03373914627858674).abs() < 1e-12);
+    }
+
     // 最大曲げモーメント843.5 kN·mを与える組と、検定比が最大になる組が異なる。
     let governing = checks(&model, &columns, &girders, &[]);
     panel_758_assert_demands(&governing, [785.5e6]);
@@ -3996,7 +4034,7 @@ fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state
 }
 
 #[test]
-fn panel_758_square_tube_uses_standard_yield_for_aligned_loads_only() {
+fn panel_758_square_tube_combines_rotated_ratios_in_the_same_load_state() {
     let forces = [
         [0.0; 6],
         [0.0; 6],
@@ -4011,13 +4049,26 @@ fn panel_758_square_tube_uses_standard_yield_for_aligned_loads_only() {
             assert!((result.clone().unwrap_checked().ratio() - ratio).abs() < 1e-12);
         }
         for angle in [17.0, 45.0] {
-            let rejected = panel_758_collect(&panel_758_model(angle), &forces, direct);
-            assert!(rejected.iter().any(|(_, label, outcome)| label == "仕口パネル（S） 適用範囲"
-                    && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("二方向同時作用"))));
-            assert!(!rejected
-                .iter()
-                .any(|(_, label, outcome)| label.starts_with("パネルゾーン(S)")
-                    && matches!(outcome, CheckOutcome::Checked(_))));
+            let mut rotated = panel_758_model(angle);
+            let ratios = |m: &Model| {
+                panel_758_checks(m, &forces, direct)
+                    .into_iter()
+                    .map(|o| o.unwrap_checked().ratio())
+                    .collect::<Vec<_>>()
+            };
+            let vector = ratios(&rotated);
+            assert_eq!(vector.len(), 3);
+            assert!((vector[2] - 0.3490256511577938).abs() < 1e-12);
+            rotated.stress_cfg.steel_shear_combination =
+                sepika_core::model::SteelShearCombination::AbsoluteSum;
+            let sum = ratios(&rotated);
+            assert_eq!(sum[..2], vector[..2]);
+            let expected = if angle == 45.0 {
+                0.4935968094835
+            } else {
+                0.4358201147763
+            };
+            assert!((sum[2] - expected).abs() < 1e-10, "{sum:?}");
         }
     }
 }
@@ -4229,8 +4280,8 @@ fn panel_758_inclined_steel_columns_do_not_produce_standard_checks() {
         assert!(checks
             .iter()
             .all(|o| matches!(o, CheckOutcome::Skipped { .. })));
-        assert!(checks.iter().any(
-            |o| matches!(o, CheckOutcome::Skipped { reason } if reason.contains("曲げ回転軸が水平でない"))
+        assert!(checks.iter().all(
+            |o| matches!(o, CheckOutcome::Skipped { reason } if !reason.contains("曲げ回転軸が水平でない"))
         ), "{checks:?}");
         // 解析MS応答による傾斜柱の検定は本判断で拡張しない。
         let ms = Some([200e6 * nz, 100e6]);

@@ -400,6 +400,7 @@ fn duplicated_beam_source_preserves_the_steel_column_bending_distribution() {
             lateral_brace_count: None,
             lk_y_direct: None,
             lk_z_direct: None,
+            shear_areas_mm2: [None; 2],
         });
     app.run_linear_static(input::DEAD);
     let column_rows = |app: &App| {
@@ -457,6 +458,7 @@ fn beam_with_obsolete_zero_span_input(mut model: sepika_core::model::Model) -> A
             lateral_brace_count: None,
             lk_y_direct: None,
             lk_z_direct: None,
+            shear_areas_mm2: [None; 2],
             column_lateral_buckling_end_supports: None,
         });
     let mut app = App::default();

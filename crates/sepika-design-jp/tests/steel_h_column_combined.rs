@@ -909,6 +909,7 @@ fn batch_effective_section_requires_matching_full_section_properties() {
             lateral_brace_count: None,
             lk_y_direct: Some(6000.0),
             lk_z_direct: Some(6000.0),
+            shear_areas_mm2: [None; 2],
             column_lateral_buckling_end_supports: None,
         });
     let check = |model: &Model, axial_n| {
@@ -1609,6 +1610,7 @@ fn column_context(model: &Model, term: LoadTerm) -> DesignCtx {
             column_lateral_buckling_end_supports: None,
             lk_y_direct: None,
             lk_z_direct: None,
+            shear_areas_mm2: [None; 2],
         }),
         ..Default::default()
     }
@@ -1703,13 +1705,13 @@ fn tension_and_strong_bending_keep_lateral_support_limits() {
 }
 
 #[test]
-fn simultaneous_strong_bending_and_weak_shear_leave_combination_unchecked_for_h_shapes() {
+fn strong_bending_with_weak_shear_requires_known_flange_dimensions() {
     let model = issue_model();
     let rolled = &model.sections[0];
     let mut from_name = rolled.clone();
     from_name.shape = None;
     from_name.property_basis.j = PropertyBasis::Supplied;
-    for section in [rolled, &from_name] {
+    for section in [&from_name] {
         for term in [LoadTerm::Long, LoadTerm::Short] {
             for (n, condition) in [
                 (77_000.0, "引張軸力が同時に作用"),
@@ -1740,7 +1742,7 @@ fn simultaneous_strong_bending_and_weak_shear_leave_combination_unchecked_for_h_
 }
 
 #[test]
-fn compression_and_zero_axial_counterexamples_stay_unchecked() {
+fn weak_shear_envelope_detects_flange_overstress_with_compression_or_zero_axial_force() {
     let model = issue_model();
     let section = &model.sections[0];
     // N=-77 kN では圧縮座屈込みの短期 fc=183.0658305530364 N/mm²。
@@ -1765,10 +1767,20 @@ fn compression_and_zero_axial_counterexamples_stay_unchecked() {
             LoadTerm::Short,
             MemberKind::Column,
         );
-        assert!(
-            matches!(&outcome, CheckOutcome::Skipped { reason } if reason.contains(UNAVAILABLE)),
-            "{outcome:?}"
-        );
+        let CheckOutcome::Checked(result) = outcome else {
+            panic!("{outcome:?}")
+        };
+        let shear = result
+            .components
+            .iter()
+            .find(|c| c.kind == CheckKind::Shear)
+            .unwrap();
+        let expected_envelope = if n == 0.0 {
+            1.01611051987348
+        } else {
+            1.0180097018
+        };
+        assert!((shear.ratio - expected_envelope).abs() < 1e-8, "{shear:?}");
         let axial_only = check(
             &model,
             section,
@@ -1787,7 +1799,7 @@ fn compression_and_zero_axial_counterexamples_stay_unchecked() {
 }
 
 #[test]
-fn confirmed_axial_bending_and_slenderness_failures_keep_the_unavailable_reason() {
+fn confirmed_axial_bending_and_slenderness_failures_are_preserved_with_flange_shear() {
     let model = issue_model();
     let section = &model.sections[0];
     for n in [-77_000.0, 0.0] {
@@ -1807,12 +1819,17 @@ fn confirmed_axial_bending_and_slenderness_failures_keep_the_unavailable_reason(
             panic!("{outcome:?}")
         };
         assert!(!result.ok());
-        assert!(result.basis.contains(UNAVAILABLE), "{result:?}");
-        assert_eq!(result.components.len(), 1);
+        assert!(result
+            .components
+            .iter()
+            .any(|c| c.kind == CheckKind::Shear && c.ratio > 1.0));
         assert_eq!(result.components[0].kind, CheckKind::AxialBending);
         let expected =
             n.abs() / 8192.0 / 183.0658305530364 + 250e6 / 1148243.413333333 / 192.39178419675545;
-        assert!((result.ratio() - expected).abs() < 1e-12, "{result:?}");
+        assert!(
+            (result.components[0].ratio - expected).abs() < 1e-12,
+            "{result:?}"
+        );
     }
 
     let outcome = SteelDesign.check(
@@ -1831,7 +1848,7 @@ fn confirmed_axial_bending_and_slenderness_failures_keep_the_unavailable_reason(
         panic!("{outcome:?}")
     };
     assert!(!result.ok());
-    assert!(result.basis.contains(UNAVAILABLE), "{result:?}");
+    assert!(!result.basis.contains(UNAVAILABLE), "{result:?}");
     assert_eq!(result.components.len(), 1);
     assert_eq!(result.components[0].kind, CheckKind::Provision);
     assert!(

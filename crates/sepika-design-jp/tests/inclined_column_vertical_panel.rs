@@ -134,6 +134,10 @@ fn inclined_model(beam_offset_mm: f64) -> Model {
 }
 
 fn strong_check(response: &StaticOnce, model: &Model) -> Result<JointCheck, String> {
+    axis_check(response, model, PanelAxis::Strong)
+}
+
+fn axis_check(response: &StaticOnce, model: &Model, axis: PanelAxis) -> Result<JointCheck, String> {
     let terms = [(LoadCaseId(1), 1.0)];
     let report = run_member_design_checks_from_saved_response(
         model,
@@ -147,6 +151,21 @@ fn strong_check(response: &StaticOnce, model: &Model) -> Result<JointCheck, Stri
             ..Default::default()
         },
     )?;
+    if matches!(model.sections[0].shape, Some(SectionShape::SteelBox { .. })) {
+        let info: Vec<_> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "D07045")
+            .collect();
+        assert_eq!(info.len(), 1);
+        assert_eq!(
+            info[0].severity,
+            sepika_core::diagnostic::DiagSeverity::Info
+        );
+        assert!(info[0]
+            .message
+            .contains(model.stress_cfg.steel_shear_combination.label()));
+    }
     let mut rows: Vec<_> = report
         .joint_checks
         .into_iter()
@@ -155,15 +174,15 @@ fn strong_check(response: &StaticOnce, model: &Model) -> Result<JointCheck, Stri
                 && matches!(
                     row.kind,
                     JointKind::Panel {
-                        axis: Some(PanelAxis::Strong),
+                        axis: Some(actual),
                         ..
-                    }
+                    } if actual == axis
                 )
         })
         .collect();
     let row = rows
         .pop()
-        .ok_or_else(|| "強軸の検定結果がありません".to_string())?;
+        .ok_or_else(|| format!("{axis:?}の検定結果がありません"))?;
     match row.outcome {
         CheckOutcome::Checked(_) => Ok(row),
         CheckOutcome::Skipped { reason } => Err(reason),
@@ -222,6 +241,39 @@ fn inclined_column_pure_axial_force_has_no_spurious_panel_moment() {
     assert!(check.detail.contains("鉛直と仮定"), "{}", check.detail);
     close(pm(&check), 0.0, 1e-3);
     assert!(check.ratio() < 1e-12, "{}", check.ratio());
+}
+
+#[test]
+fn inclined_square_panel_recovers_transverse_load_and_combines_both_ratios() {
+    let mut model = inclined_model(0.0);
+    model.sections[0] = h_section(
+        0,
+        SectionShape::SteelBox {
+            height: 400.,
+            width: 400.,
+            thick: 16.,
+            horizontal_thick: 16.,
+            corner_r: Some(0.),
+        },
+        FrameSectionUse::Column,
+    );
+    model.load_cases[0].nodal = vec![NodalLoad::manual(
+        NodeId(2),
+        [16_000., 50_000., -12_000., 0., 0., 0.],
+    )];
+    let response = linear_static_once(&model, LoadCaseId(1)).unwrap();
+    let ratio = |m: &Model, axis| checked(axis_check(&response, m, axis)).ratio();
+    let first = ratio(&model, PanelAxis::Strong);
+    let second = ratio(&model, PanelAxis::Weak);
+    // 構面内20 kNの腕は725 mm、構面外50 kNの水平軸まわりの腕は580 mm。軸力は零。
+    close(first, 0.01686957313929337, 1e-9);
+    close(second, 0.03373914627858674, 1e-9);
+    let vector = ratio(&model, PanelAxis::Combined);
+    close(vector, 0.037721512290864505, 1e-9);
+    model.stress_cfg.steel_shear_combination =
+        sepika_core::model::SteelShearCombination::AbsoluteSum;
+    let sum = ratio(&model, PanelAxis::Combined);
+    close(sum, 0.05060871941788011, 1e-9);
 }
 
 #[test]

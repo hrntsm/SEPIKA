@@ -484,7 +484,18 @@ impl App {
                     self.apply_model_edit(Box::new(sepika_app::edit::SetRcColumnShearMethod(method)));
                 }
                 ui.add_space(6.0);
-                use sepika_app::model::BoxShearArea;
+                use sepika_app::model::{BoxShearArea, SteelShearCombination};
+                let current = self.session.state().model.stress_cfg.steel_shear_combination;
+                let mut method = current;
+                ui.label("鋼柱・鋼梁と接合部パネルの二方向せん断");
+                for value in [SteelShearCombination::Vector, SteelShearCombination::AbsoluteSum] {
+                    ui.radio_value(&mut method, value, value.label());
+                }
+                ui.small("対称H形鋼・角形鋼管・一般断面の柱と梁、正方形等厚の接合部パネルに適用します。ベクトル和では局部のせん断応力度を過小評価する場合があります。");
+                if method != current {
+                    self.apply_model_edit(Box::new(sepika_app::edit::SetSteelShearCombination(method)));
+                }
+                ui.add_space(6.0);
                 let current = self.session.state().model.stress_cfg.box_shear_area;
                 let mut method=current;
                 ui.label("角形鋼管の許容せん断用断面");

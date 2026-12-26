@@ -461,6 +461,22 @@ pub fn panel_column_moment_axes(model: &Model, column: &ElementData) -> Option<[
         .then_some(axes)
 }
 
+/// 上向きの柱材軸を鉛直へ最短回転したときの、水平な強軸・弱軸を返す。
+/// 断面主軸が不正、または柱の上下を判別できない場合は `None`。
+pub fn vertical_panel_moment_axes(model: &Model, column: &ElementData) -> Option<[[f64; 3]; 2]> {
+    let axes = panel_column_moment_axes(model, column)?;
+    let axis = member_unit_axis(model, column)?;
+    if axis[2].abs() <= PANEL_DIRECTION_TOL {
+        return None;
+    }
+    let up = axis.map(|v| v * axis[2].signum());
+    // 各主軸を独立に水平投影すると、二方向に傾いた柱では直交性が失われる。
+    Some(axes.map(|a| {
+        let k = a[2] / (1.0 + up[2]);
+        [a[0] - k * up[0], a[1] - k * up[1], 0.0]
+    }))
+}
+
 /// 既存の仕口パネル式を適用できる水平・鉛直材かを判定する。
 pub fn is_horizontal_or_vertical_member(model: &Model, elem: &ElementData) -> bool {
     let Some(axis) = member_unit_axis(model, elem) else {
@@ -1850,6 +1866,23 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn vertical_panel_axes_undo_two_direction_tilt_and_follow_column_reversal() {
+        let model = Model {
+            nodes: vec![node(0, [0.; 3]), node(1, [1080., 1440., 2400.])],
+            ..Default::default()
+        };
+        let mut column = member(0, 0, 1, 1);
+        column.local_axis.ref_vector = [0.928, -0.096, -0.36];
+        for sign in [1., -1.] {
+            let [strong, weak] = vertical_panel_moment_axes(&model, &column).unwrap();
+            assert!(strong[0].abs() < 1e-12 && (strong[1] - sign).abs() < 1e-12);
+            assert!(weak[1].abs() < 1e-12 && (weak[0] - 1.).abs() < 1e-12);
+            assert_eq!([strong[2], weak[2]], [0., 0.]);
+            column.nodes.reverse();
+        }
+    }
 
     #[test]
     fn column_panel_moment_axes_follow_section_depth_and_width() {

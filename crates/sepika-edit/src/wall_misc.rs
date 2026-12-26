@@ -124,6 +124,21 @@ impl EditCommand for SetRcColumnShearMethod {
     }
 }
 
+pub struct SetSteelShearCombination(pub sepika_core::model::SteelShearCombination);
+
+impl EditCommand for SetSteelShearCombination {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        Box::new(Self(std::mem::replace(
+            &mut model.stress_cfg.steel_shear_combination,
+            self.0,
+        )))
+    }
+
+    fn label(&self) -> &str {
+        "鋼部材と接合部パネルの二方向せん断の合成方法を変更"
+    }
+}
+
 pub struct SetBoxShearArea(pub sepika_core::model::BoxShearArea);
 
 impl EditCommand for SetBoxShearArea {

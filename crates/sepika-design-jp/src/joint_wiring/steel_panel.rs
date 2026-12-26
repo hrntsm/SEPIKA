@@ -27,7 +27,21 @@ pub(crate) struct PanelFaceInputs<'a> {
     pub terms: Option<&'a [(LoadCaseId, f64)]>,
 }
 
-type PanelAction = Result<(f64, f64), String>;
+#[derive(Clone, Copy, Default)]
+struct CutSides {
+    lower: (f64, usize),
+    upper: (f64, usize),
+}
+
+impl CutSides {
+    fn compatible(self, other: Self) -> bool {
+        // 同じ切断面の集中荷重の両側は、二方向で同じ側を使う。
+        (self.lower.0 != other.lower.0 || self.lower.1 == other.lower.1)
+            && (self.upper.0 != other.upper.0 || self.upper.1 == other.upper.1)
+    }
+}
+
+type PanelAction = Result<(f64, f64, CutSides), String>;
 type ColumnFaceAction = Result<([f64; 2], f64), String>;
 type HorizontalPointLoads = HashMap<ElemId, Vec<f64>>;
 pub(super) type PanelInputs<'a> = (
@@ -244,13 +258,17 @@ pub(super) fn check_s_panel(
     let Some(column) = model.element(seed.column) else {
         return;
     };
-    let axes = panel_column_moment_axes(model, column);
     let geometry = model
         .member_section_at_node(column, nid)
         .and_then(PanelGeometry::from_column_axes);
     let inclined = panel_column_is_inclined(model, column);
     let circular = geometry.is_some_and(|directions| directions[0].kind == PanelShapeKind::Pipe);
     let square = geometry.is_some_and(|directions| directions[0].kind == PanelShapeKind::SquareBox);
+    let axes = if inclined && square {
+        sepika_core::panel_zone::vertical_panel_moment_axes(model, column)
+    } else {
+        panel_column_moment_axes(model, column)
+    };
     if geometry.is_some_and(|directions| !supported_steel_panel_yield(directions[0])) {
         if has_panel_action(panel_moment, cols, beams, nid) {
             append_scope_diagnostic(nid, "標準形式の対象断面ではありません", out);
@@ -311,6 +329,7 @@ pub(super) fn check_s_panel(
     };
     let mut demands = [0.0; 2];
     let mut axis_results = Vec::new();
+    let mut square_ratios = [Vec::new(), Vec::new()];
     for index in 0..if circular { 1 } else { 2 } {
         let unsupported_axis =
             geometry.is_some_and(|directions| !supported_steel_panel_yield(directions[index]));
@@ -467,12 +486,12 @@ pub(super) fn check_s_panel(
                 } else {
                     mean_panel_axial_n(column_cuts()?, cols, faces.columns)?.abs()
                 };
-                vec![Ok((demand, axial_n))]
+                vec![Ok((demand, axial_n, CutSides::default()))]
             };
             demands[index] = actions
                 .iter()
                 .filter_map(|action| action.as_ref().ok())
-                .map(|(demand, _)| demand.abs())
+                .map(|(demand, _, _)| demand.abs())
                 .fold(0.0, f64::max);
             if unsupported_axis {
                 if let Some(Err(reason)) = actions.into_iter().find(Result::is_err) {
@@ -521,7 +540,7 @@ pub(super) fn check_s_panel(
             let mut best: Option<CheckResult> = None;
             let mut missing = None;
             for action in actions {
-                let result = action.and_then(|(demand, axial_n)| {
+                let result = action.and_then(|(demand, axial_n, sides)| {
                     let axial_ratio = axial_n / axial_capacity_n;
                     if !axial_ratio.is_finite() || (axial_n > 0.0 && axial_ratio == 0.0) {
                         return Err("パネルの軸力比N/(F×A)を有限の正値で表現できません".into());
@@ -538,6 +557,9 @@ pub(super) fn check_s_panel(
                         col_shear_lower: 0.0,
                         design_moment: Some(demand),
                     })?;
+                    if square && demand != 0.0 {
+                        square_ratios[index].push((sides, result.ratio()));
+                    }
                     if inclined {
                         result.basis.push_str("（傾斜柱・鉛直パネル仮定）");
                     }
@@ -619,17 +641,29 @@ pub(super) fn check_s_panel(
             outcome,
         ));
     }
-    let combined_demand = panel_moment
-        .and_then(|moment| axes.and_then(|axes| principal_moments(moment, axes).ok()))
-        .unwrap_or(demands);
-    let tolerance = moment_roundoff(combined_demand);
-    if square && combined_demand.iter().all(|value| value.abs() > tolerance) {
-        axis_results.retain(|check| matches!(check.outcome, CheckOutcome::Skipped { .. }));
-        append_scope_diagnostic(
-            nid,
-            "正方形等厚鋼管の45度または二方向同時作用に対する初降伏検定は標準形式の対象外です",
-            out,
-        );
+    if square {
+        let method = model.stress_cfg.steel_shear_combination;
+        if let Some(mut combined) = crate::steel::panel_zone::combined_square_check(
+            method,
+            square_ratios[0].iter().flat_map(|&(side, first)| {
+                square_ratios[1].iter().filter_map(move |&(other, second)| {
+                    side.compatible(other).then_some([first, second])
+                })
+            }),
+        ) {
+            if inclined {
+                combined.basis.push_str("（傾斜柱・鉛直パネル仮定）");
+            }
+            axis_results.push(JointCheck::new(
+                nid,
+                JointKind::Panel {
+                    axis: Some(PanelAxis::Combined),
+                    issue: None,
+                },
+                "パネルゾーン(S) 合成",
+                CheckOutcome::Checked(combined),
+            ));
+        }
     }
     out.extend(axis_results);
     append_input_diagnostics(nid, &plane_errors, out);
@@ -780,23 +814,21 @@ fn face_actions(
                     .iter()
                     .find(|row| row.element == cut.element && row.position_mm == cut.position_mm)
                     .ok_or("柱の仕口フランジ面の保存応力が未取得")?;
-                let mut sides: Vec<_> = row
+                let sides: Vec<_> = row
                     .forces
                     .iter()
                     .map(|side| side.as_ref().map_err(Clone::clone).and_then(convert))
                     .collect();
-                sides.dedup();
                 Ok(sides)
             }
             None => {
                 let position = cut.position_mm / cut.length_mm;
-                let mut sides = member
+                let sides = member
                     .forces
                     .iter()
                     .filter(|(xi, _)| *xi == position)
                     .map(|(_, values)| convert(values))
                     .collect::<Vec<_>>();
-                sides.dedup();
                 if sides.is_empty() {
                     return Err("柱の仕口フランジ面の検定用応力が未取得".into());
                 }
@@ -808,8 +840,8 @@ fn face_actions(
     let upper = column_actions(cuts[1])?;
     let mut actions = Vec::with_capacity(lower.len() * upper.len());
     actions.extend(incomplete_beam.map(Err));
-    for low in &lower {
-        for up in &upper {
+    for (i, low) in lower.iter().enumerate() {
+        for (j, up) in upper.iter().enumerate() {
             actions.push((|| {
                 let (low_q, low_n) = low.as_ref().map_err(Clone::clone)?;
                 let (up_q, up_n) = up.as_ref().map_err(Clone::clone)?;
@@ -821,7 +853,14 @@ fn face_actions(
                     moment[0]
                 };
                 let mean = mean_axial_n(*low_n, *up_n)?;
-                Ok((demand, mean.abs()))
+                Ok((
+                    demand,
+                    mean.abs(),
+                    CutSides {
+                        lower: (cuts[0].position_mm, i),
+                        upper: (cuts[1].position_mm, j),
+                    },
+                ))
             })());
         }
     }

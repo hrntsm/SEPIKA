@@ -101,6 +101,23 @@ impl RcFrameStiffness {
     }
 }
 
+/// 鋼部材と接合部パネルの同一荷重状態での二方向せん断の合成方法。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SteelShearCombination {
+    #[default]
+    Vector,
+    AbsoluteSum,
+}
+
+impl SteelShearCombination {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Vector => "ベクトル和（二乗和平方根）",
+            Self::AbsoluteSum => "絶対値和",
+        }
+    }
+}
+
 /// 角形鋼管の許容応力度検定で各方向に用いる二面の範囲。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BoxShearArea {
@@ -252,6 +269,8 @@ pub struct StressAnalysisCfg {
     pub wall_shear_area_method: WallShearAreaMethod,
     #[serde(default)]
     pub box_shear_area: BoxShearArea,
+    #[serde(default)]
+    pub steel_shear_combination: SteelShearCombination,
     /// 長期応力解析でブレース（`ElementKind::Brace`）に軸力を負担させない。
     pub no_long_axial_brace: bool,
     /// 長期応力解析で柱（鉛直な `ElementKind::Beam`）に軸力を負担させない。
@@ -288,6 +307,7 @@ impl Default for StressAnalysisCfg {
             rc_wall_shear_method: RcWallShearMethod::default(),
             wall_shear_area_method: WallShearAreaMethod::default(),
             box_shear_area: Default::default(),
+            steel_shear_combination: Default::default(),
             no_long_axial_brace: false,
             no_long_axial_column: false,
             rigid_zone_consider_walls: default_rigid_zone_consider_walls(),

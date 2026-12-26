@@ -260,6 +260,18 @@ pub(crate) fn joist_web_shear(
     Ok((Some(component), issue))
 }
 
+pub(crate) fn combine_shear(
+    method: sepika_core::model::SteelShearCombination,
+    first: f64,
+    second: f64,
+) -> f64 {
+    use sepika_core::model::SteelShearCombination;
+    match method {
+        SteelShearCombination::Vector => first.hypot(second),
+        SteelShearCombination::AbsoluteSum => first.abs() + second.abs(),
+    }
+}
+
 fn box_shear_mpa(
     sec: &Section,
     ctx: &DesignCtx,
@@ -292,7 +304,63 @@ fn box_shear_mpa(
     }
     let y = web_stress_mpa(qy_n, height - 2. * horizontal_thick.max(r), 2. * thick)?;
     let z = web_stress_mpa(qz_n, width - 2. * thick.max(r), 2. * horizontal_thick)?;
-    Some((y.hypot(z), basis))
+    Some((combine_shear(ctx.steel_shear_combination, y, z), basis))
+}
+
+pub(crate) fn is_general_steel_section(sec: &Section) -> bool {
+    sec.shape.is_none() && classify_shape(&sec.name) == ShapeCategory::Other
+}
+
+fn general_shear_areas(sec: &Section, ctx: &DesignCtx) -> [Option<(f64, &'static str)>; 2] {
+    let direct = ctx
+        .steel_attr
+        .as_ref()
+        .map(|a| a.shear_areas_mm2)
+        .unwrap_or_default();
+    let stiffness = [
+        (sec.as_z, sec.property_basis.as_z, "剛性用Asz"),
+        (sec.as_y, sec.property_basis.as_y, "剛性用Asy"),
+    ];
+    std::array::from_fn(|i| {
+        let (area, basis, source) = stiffness[i];
+        let (value, origin) = match direct[i] {
+            Some(a) => (a, "直接指定"),
+            None if basis != sepika_core::model::PropertyBasis::PendingShape => (area, source),
+            None => return None,
+        };
+        (value.is_finite() && value > 0.0).then_some((value, origin))
+    })
+}
+
+fn h_shear_mpa(
+    sec: &Section,
+    ctx: &DesignCtx,
+    qy_n: f64,
+    qz_n: f64,
+) -> Option<(f64, &'static str)> {
+    let (height_mm, clear_mm, web_mm) = symmetric_h_web(sec)?;
+    let depth_mm = if ctx.kind == MemberKind::Girder {
+        height_mm
+    } else {
+        clear_mm
+    };
+    let web_mpa = web_stress_mpa(qy_n, depth_mm, web_mm)?;
+    if qz_n == 0.0 {
+        return Some((web_mpa, "H形鋼のウェブ面内せん断"));
+    }
+    let Some(SectionShape::SteelH {
+        width,
+        flange_thick,
+        ..
+    }) = sec.shape
+    else {
+        return None;
+    };
+    let flange_mpa = web_stress_mpa(qz_n, width, 2.0 * flange_thick / 1.5)?;
+    Some((
+        combine_shear(ctx.steel_shear_combination, web_mpa, flange_mpa),
+        "H形鋼の二方向せん断（弱軸は上下フランジ総面積を1.5で除す）",
+    ))
 }
 
 fn shear_component(
@@ -301,20 +369,41 @@ fn shear_component(
     ctx: &DesignCtx,
     fs_mpa: f64,
 ) -> Option<CheckComponent> {
+    let general_detail;
     let (tau_mpa, basis) = match symmetric_h_web(sec) {
-        Some((height, web_depth, web_thick))
-            if (forces.qy.is_some_and(|qy| qy != 0.0) || forces.qz == Some(0.0)) =>
-        {
-            let web_depth_mm = if ctx.kind == MemberKind::Girder {
-                height
-            } else {
-                web_depth
+        _ if is_general_steel_section(sec) => {
+            if forces.qy == Some(0.0) && forces.qz == Some(0.0) {
+                return None;
+            }
+            let [ay, az] = general_shear_areas(sec, ctx);
+            let stress = |q: f64, area: Option<(f64, &str)>| {
+                if q == 0.0 {
+                    Some(0.0)
+                } else {
+                    Some(q.abs() / area?.0)
+                }
             };
+            let describe = |area: Option<(f64, &str)>| {
+                area.map_or_else(
+                    || "作用なし".to_owned(),
+                    |(v, source)| format!("{v} mm²（{source}）"),
+                )
+            };
+            general_detail = format!(
+                "一般断面の二方向せん断 Ay={}、Az={}",
+                describe(ay),
+                describe(az)
+            );
             (
-                web_stress_mpa(forces.qy?, web_depth_mm, web_thick)?,
-                "H形鋼のウェブ面内せん断",
+                combine_shear(
+                    ctx.steel_shear_combination,
+                    stress(forces.qy?, ay)?,
+                    stress(forces.qz?, az)?,
+                ),
+                general_detail.as_str(),
             )
         }
+        Some(_) => h_shear_mpa(sec, ctx, forces.qy?, forces.qz?)?,
         _ if matches!(sec.shape, Some(SectionShape::SteelBox { .. })) => {
             box_shear_mpa(sec, ctx, forces.qy?, forces.qz?)?
         }
@@ -330,6 +419,15 @@ fn shear_component(
         _ => return None,
     };
     let mut component = shear_stress_component(tau_mpa, fs_mpa, basis);
+    if is_general_steel_section(sec)
+        || matches!(sec.shape, Some(SectionShape::SteelBox { .. }))
+        || (symmetric_h_web(sec).is_some() && forces.qz != Some(0.0))
+    {
+        component.detail.push_str("。二方向合成は");
+        component
+            .detail
+            .push_str(ctx.steel_shear_combination.label());
+    }
     component.section = crate::SectionCheck::at(
         forces,
         crate::SectionComparison::SteelStress {
@@ -369,7 +467,16 @@ fn independent_h_web_shear_failure(
         return None;
     }
     let f = sepika_core::material_grade::resolve_steel_f(Some(mat), Some(web_thick_mm)).ok()?;
-    let mut component = shear_component(forces, sec, ctx, steel_fs(f, ctx.term))?;
+    let (tau_mpa, _) = h_shear_mpa(sec, ctx, forces.qy?, 0.0)?;
+    let fs_mpa = steel_fs(f, ctx.term);
+    let mut component = shear_stress_component(tau_mpa, fs_mpa, "H形鋼のウェブ面内せん断");
+    component.section = crate::SectionCheck::at(
+        forces,
+        crate::SectionComparison::SteelStress {
+            demand_mpa: tau_mpa,
+            allowable_mpa: fs_mpa,
+        },
+    );
     if !component.ratio.is_finite() || component.ratio <= 1.0 {
         return None;
     }
@@ -465,10 +572,12 @@ fn check_same_point_shear(
     {
         return None;
     }
-    if forces.qz.is_some_and(|qz| qz != 0.0) && symmetric_h_web(sec).is_some() {
-        return Some(WEAK_H_SHEAR_UNAVAILABLE);
-    }
     let Some(shear) = shear else {
+        if is_general_steel_section(sec) {
+            return Some(
+                "一般断面の作用方向に有限な正の検定用せん断面積または剛性用せん断面積が必要です",
+            );
+        }
         return Some("作用するせん断力の断面形状・方向に対応する照査条件を確定できません");
     };
     if !shear.ratio.is_finite() {
@@ -480,18 +589,30 @@ fn check_same_point_shear(
     if n == 0.0 && my == 0.0 && mz == 0.0 {
         return None;
     }
-    let stresses = if let Some(SectionShape::SteelBox { height, width, .. }) = sec.shape {
-        shear
-            .detail
-            .push_str("。外縁の最大垂直応力度と二軸平均せん断の包絡");
-        box_shear_mpa(sec, ctx, qy, qz).map(|(tau, _)| {
-            (
-                n.abs() / sec.area
-                    + mz.abs() / sec.iy * (height / 2.)
-                    + my.abs() / sec.iz * (width / 2.),
-                tau,
-            )
-        })
+    let envelope = is_general_steel_section(sec)
+        || matches!(sec.shape, Some(SectionShape::SteelBox { .. }))
+        || (qz != 0.0 && symmetric_h_web(sec).is_some());
+    let stresses = if envelope {
+        if effective.is_some() {
+            return Some("有効断面での弱軸せん断と垂直応力度の包絡は未算定です");
+        }
+        let (height, width) = match sec.shape {
+            Some(
+                SectionShape::SteelBox { height, width, .. }
+                | SectionShape::SteelH { height, width, .. },
+            ) => (height, width),
+            _ => (sec.depth, sec.width),
+        };
+        if (mz != 0.0 && !(height.is_finite() && height > 0.0))
+            || (my != 0.0 && !(width.is_finite() && width > 0.0))
+        {
+            return Some("外縁応力度の算定に必要な断面せいまたは幅が未確定です");
+        }
+        let tau_mpa = match shear.section.as_ref().map(|s| &s.comparison) {
+            Some(crate::SectionComparison::SteelStress { demand_mpa, .. }) => *demand_mpa,
+            _ => return Some("合成せん断応力度を確定できません"),
+        };
+        exterior_normal_mpa(forces, sec, height, width).map(|sigma| (sigma, tau_mpa))
     } else if let Some(SectionShape::SteelPipe { .. }) = sec.shape {
         (my == 0.0 && mz == 0.0).then(|| (n.abs() / sec.area, qy.hypot(qz) / (sec.area / 2.0)))
     } else if let Some(effective) = effective {
@@ -539,8 +660,13 @@ fn check_same_point_shear(
                     },
                 );
             }
+            let formula = if envelope {
+                "式(5.24)を準用した外縁の最大垂直応力度と合成せん断応力度の包絡"
+            } else {
+                SAME_POINT_SHEAR_FORMULA
+            };
             shear.detail.push_str(&format!(
-                "。{SAME_POINT_SHEAR_FORMULA} σ={sigma:.4} N/mm², τ={tau:.4} N/mm², 組合せ応力度比={ratio:.4}"
+                "。{formula} σ={sigma:.4} N/mm², τ={tau:.4} N/mm², 組合せ応力度比={ratio:.4}"
             ));
             return None;
         }
@@ -554,6 +680,16 @@ fn static_column_web_stresses(forces: &MemberForcesAt, sec: &Section) -> Option<
     }
     let (_, web_depth_mm, tw) = symmetric_h_web(sec)?;
     sec.shape.as_ref()?.validate_surface_radius().ok()?;
+    let sigma = exterior_normal_mpa(forces, sec, web_depth_mm, tw)?;
+    Some((sigma, forces.qy?.abs() / (web_depth_mm * tw)))
+}
+
+fn exterior_normal_mpa(
+    forces: &MemberForcesAt,
+    sec: &Section,
+    height_mm: f64,
+    width_mm: f64,
+) -> Option<f64> {
     let sigma_axial = if forces.n == Some(0.0) {
         0.0
     } else {
@@ -574,9 +710,9 @@ fn static_column_web_stresses(forces: &MemberForcesAt, sec: &Section) -> Option<
     };
     let basis = sec.property_basis;
     let sigma = sigma_axial
-        + normal(forces.mz?, sec.iy, basis.iy)? * (web_depth_mm / 2.0)
-        + normal(forces.my?, sec.iz, basis.iz)? * (tw / 2.0);
-    Some((sigma, forces.qy?.abs() / (web_depth_mm * tw)))
+        + normal(forces.mz?, sec.iy, basis.iy)? * (height_mm / 2.0)
+        + normal(forces.my?, sec.iz, basis.iz)? * (width_mm / 2.0);
+    Some(sigma)
 }
 
 fn static_column_same_point_failure(
@@ -908,7 +1044,7 @@ fn compression_slenderness_failure(
 /// 鋼部材の許容応力度検定。
 /// 平鋼の柱・大梁で片方向でもせん断力が非零なら、理由付きの未算定とする。
 ///
-/// H形鋼柱で弱軸せん断と強軸曲げが同時に作用する位置は理由付きで未算定とする。
+/// 対称H形鋼の弱軸せん断と垂直応力度は外縁で包絡し、実寸が不明な場合は未算定とする。
 /// 圧縮・軸力なしでは確認済みの不適合を保持し、組合せの未算定理由を併記する。
 ///
 /// 材軸ねじりとそれを含む組合せは検定対象外とし、独立に確定した不適合を保持する。
@@ -1907,6 +2043,7 @@ fn h_column_weak_shear_combination_reason(
         && forces.n.is_some()
         && forces.qz.is_some_and(|qz| qz != 0.0)
         && forces.mz.is_some_and(|mz| mz != 0.0)
+        && symmetric_h_web(sec).is_none()
         && shape_of(sec).0 == ShapeCategory::H)
     .then_some(if forces.n.is_some_and(|n| n > 0.0) {
         "H形鋼柱に弱軸せん断・強軸曲げ・引張軸力が同時に作用しています。弱軸せん断に対するフランジ内の設計用公称応力度の分布を規準から確定できず、同一点の組合せ応力度は未算定です"

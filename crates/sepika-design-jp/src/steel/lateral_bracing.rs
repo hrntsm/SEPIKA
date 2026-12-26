@@ -619,6 +619,7 @@ mod tests {
                 lb_direct: Some((0.0, 0.0, 0.0)),
                 lk_y_direct: None,
                 lk_z_direct: None,
+                shear_areas_mm2: [None; 2],
             });
         let forces = vec![(
             ElemId(0),

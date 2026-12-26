@@ -188,7 +188,7 @@ impl WallAttr {
     }
 }
 
-/// S 造部材の座屈長さと横補剛の検定用属性。
+/// S造部材の座屈長さ・横補剛と一般断面のせん断検定用属性。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SteelDesignAttr {
@@ -205,19 +205,23 @@ pub struct SteelDesignAttr {
     /// 弱軸まわり座屈長さの直接入力 lk_z `[mm]`（正の有限値。None は未指定）
     #[serde(default)]
     pub lk_z_direct: Option<f64>,
+    /// 一般断面の検定用面積 [mm²]。局所y・z順で、未指定方向には剛性用面積を使う。
+    #[serde(default)]
+    pub shear_areas_mm2: [Option<f64>; 2],
     /// 一般H形鋼柱の両実材端支持と中間横補剛なしを確認したときの入力条件。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_lateral_buckling_end_supports: Option<super::ColumnEndSupports>,
 }
 
 impl SteelDesignAttr {
-    /// 座屈長さ・横補剛に関する指定がないかを返す。
+    /// 検定用の指定がないかを返す。
     pub fn is_empty(&self) -> bool {
         self.lb_direct.is_none()
             && self.lateral_brace_count.is_none()
             && self.column_lateral_buckling_end_supports.is_none()
             && self.lk_y_direct.is_none()
             && self.lk_z_direct.is_none()
+            && self.shear_areas_mm2 == [None; 2]
     }
 }
 

@@ -19,7 +19,7 @@ pub(super) fn design_table_contains(shape: &egui::epaint::Shape, needle: &str) -
 include!("../../../sepika-app/tests/support/shear_area_acceptance_fixtures.rs");
 
 #[test]
-fn h_girder_web_failure_and_incomplete_weak_shear_survive_report_and_save() {
+fn h_girder_combined_shear_failure_survives_report_and_save() {
     let section = SectionShape::SteelH {
         height: 400.0,
         width: 200.0,
@@ -40,17 +40,12 @@ fn h_girder_web_failure_and_incomplete_weak_shear_survive_report_and_save() {
     std::fs::remove_file(path).unwrap();
     for run in [&app, &reopened] {
         let rows = &run.current_design_results().unwrap().member_checks[0].positions;
-        let (pairs, remainder) = rows.as_chunks::<2>();
-        assert_eq!(pairs.len(), 3, "{rows:?}");
-        assert!(remainder.is_empty(), "{rows:?}");
-        for (xi, [failure, incomplete]) in [0.0, 0.5, 1.0].into_iter().zip(pairs) {
-            assert_eq!(failure.xi, xi);
-            assert_eq!(incomplete.xi, xi);
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        for (xi, position) in [0.0, 0.5, 1.0].into_iter().zip(rows) {
+            assert_eq!(position.xi, xi);
             assert!(
-                matches!(&failure.outcome, CheckOutcome::Checked(r) if r.components.iter().any(|c| c.kind == sepika_design_jp::CheckKind::Shear && c.ratio > 1.0))
-            );
-            assert!(
-                matches!(&incomplete.outcome, CheckOutcome::Skipped { reason } if reason.contains("弱軸せん断力Qz"))
+                matches!(&position.outcome, CheckOutcome::Checked(r) if r.components.iter().any(|c| c.kind == sepika_design_jp::CheckKind::Shear && c.ratio > 1.0 && c.detail.contains("ベクトル和"))),
+                "{position:?}"
             );
         }
         let csv = crate::summary::build_report_csv(run);
@@ -59,21 +54,17 @@ fn h_girder_web_failure_and_incomplete_weak_shear_survive_report_and_save() {
                 .any(|line| line.starts_with("0,") && line.contains(",NG,")),
             "{csv}"
         );
-        assert!(
-            csv.lines()
-                .any(|line| line.contains(",検定不能,") && line.contains("弱軸せん断力Qz")),
-            "{csv}"
-        );
+        assert!(!csv.contains("弱軸せん断力Qz"), "{csv}");
     }
     {
         let mut reopened = reopened;
         let rendered = egui::Context::default().run_ui(Default::default(), |ui| {
             crate::design_view::design_table(ui, &mut reopened)
         });
-        assert!(rendered
-            .shapes
-            .iter()
-            .any(|shape| design_table_contains(&shape.shape, "弱軸せん断力Qz")));
+        assert!(rendered.shapes.iter().any(|shape| design_table_contains(
+            &shape.shape,
+            "検定済み 3 件、検定不能 0 件、NG 3 件"
+        )));
     }
 }
 
@@ -178,7 +169,7 @@ fn flat_bar_shear_reason_reaches_report_gui_and_saved_project() {
 }
 
 #[test]
-fn h_column_combination_reason_reaches_design_table_report_and_saved_project() {
+fn h_column_envelope_reaches_design_table_report_and_saved_project() {
     check_h_column_combination_report(77_000.0, 60e6, 2_000.0, "1454");
     check_h_column_combination_report(-77_000.0, 50e6, 2_000.0, "1483");
 }
@@ -221,7 +212,7 @@ fn check_h_column_combination_report(
         app.session.core.scoped.last_error
     );
 
-    let assert_unchecked = |app: &App| {
+    let assert_checked = |app: &App| {
         let results = app.current_design_results().unwrap();
         assert_eq!(
             results.design_contract_version,
@@ -240,29 +231,53 @@ fn check_h_column_combination_report(
             .zip(&member.positions)
         {
             assert_eq!(position.xi, xi);
-            let CheckOutcome::Skipped { reason } = &position.outcome else {
-                panic!("{:?}", position.outcome);
+            if let CheckOutcome::Skipped { reason } = &position.outcome {
+                assert!(
+                    axial_n > 0.0 && reason.contains("単一補剛区間の強軸曲げ・横座屈は未算定"),
+                    "{reason}"
+                );
+                assert!(!reason.contains("フランジ内の設計用公称応力度"), "{reason}");
+                assert!(reason.contains(&format!("x={x_mm:.6} mm")), "{reason}");
+                assert!(
+                    rows.contains(&[
+                        "0",
+                        &format!("{xi:.3}"),
+                        "-",
+                        "検定不能",
+                        &reason.replace(',', ";")
+                    ]),
+                    "{rows:?}"
+                );
+                continue;
+            }
+            let CheckOutcome::Checked(result) = &position.outcome else {
+                panic!("{position:?}")
             };
             assert!(
-                reason.contains("フランジ内の設計用公称応力度の分布を規準から確定できず"),
-                "{reason}"
+                result
+                    .components
+                    .iter()
+                    .any(|c| c.kind == CheckKind::Shear && c.detail.contains("包絡")),
+                "{result:?}"
             );
-            assert!(reason.contains(&format!("x={x_mm:.6} mm")), "{reason}");
-            assert!(reason.contains("補剛区間 [0, 3000.000] mm"), "{reason}");
+            assert!(
+                result.detail.contains(&format!("x={x_mm:.6} mm")),
+                "{result:?}"
+            );
             assert!(
                 rows.contains(&[
                     "0",
                     &format!("{xi:.3}"),
-                    "-",
-                    "検定不能",
-                    &reason.replace(',', ";"),
+                    &format!("{:.4}", result.ratio()),
+                    if result.ok() { "OK" } else { "NG" },
+                    &result.basis.replace(',', ";")
                 ]),
                 "{rows:?}"
             );
         }
         rmp_serde::to_vec_named(&results.member_checks).unwrap()
     };
-    let expected = assert_unchecked(&app);
+    let expected = assert_checked(&app);
     let path = std::env::temp_dir().join(format!(
         "sepika-{issue}-h-column-{}.ovika",
         std::process::id()
@@ -273,25 +288,22 @@ fn check_h_column_combination_report(
     reopened.open_project_from(path.clone());
     assert!(reopened.session.core.scoped.last_error.is_none());
     std::fs::remove_file(path).unwrap();
-    assert_eq!(assert_unchecked(&reopened), expected);
+    assert_eq!(assert_checked(&reopened), expected);
 
     {
         let context = egui::Context::default();
         let rendered = context.run_ui(Default::default(), |ui| {
             crate::design_view::design_table(ui, &mut reopened)
         });
-        for needle in [
-            "検定済み 0 件、検定不能 3 件",
-            "フランジ内の設計用公称応力度",
-        ] {
-            assert!(
-                rendered
-                    .shapes
-                    .iter()
-                    .any(|shape| design_table_contains(&shape.shape, needle)),
-                "{needle}"
-            );
-        }
+        let expected = if axial_n > 0.0 {
+            "単一補剛区間の強軸曲げ・横座屈は未算定"
+        } else {
+            "検定済み 3 件、検定不能 0 件"
+        };
+        assert!(rendered
+            .shapes
+            .iter()
+            .any(|shape| design_table_contains(&shape.shape, expected)));
     }
 
     let legacy_basis = "旧版のH形鋼柱の合成応力検定";
@@ -328,11 +340,11 @@ fn check_h_column_combination_report(
     assert!(old.current_design_results().is_none());
     assert!(!crate::summary::build_report_csv(&old).contains(legacy_basis));
     old.run_design_check();
-    assert_eq!(assert_unchecked(&old), expected);
+    assert_eq!(assert_checked(&old), expected);
 }
 
 #[test]
-fn h_column_combination_report_keeps_confirmed_axial_bending_ng_and_reason() {
+fn h_column_combination_report_keeps_axial_bending_ng_and_envelope() {
     use sepika_core::result_contract::{ANALYSIS_CONTRACT_VERSION, DESIGN_CONTRACT_VERSION};
     use sepika_design_jp::CheckKind;
 
@@ -346,12 +358,12 @@ fn h_column_combination_report_keeps_confirmed_axial_bending_ng_and_reason() {
             lateral_brace_count: None,
             lk_y_direct: Some(3600.0),
             lk_z_direct: Some(3000.0),
+            shear_areas_mm2: [None; 2],
             column_lateral_buckling_end_supports: None,
         });
     assert!(app.load_model(model));
     app.run_linear_static(LoadCaseId(0));
-    const UNAVAILABLE: &str = "同一点の組合せ応力度は未算定";
-    let assert_ng_and_unavailable = |app: &App| {
+    let assert_ng_and_envelope = |app: &App| {
         let results = app.current_design_results().unwrap();
         assert_eq!(
             results.design_contract_version,
@@ -363,8 +375,8 @@ fn h_column_combination_report_keeps_confirmed_axial_bending_ng_and_reason() {
         assert_eq!(member.elem, ElemId(0));
         let csv = crate::summary::build_report_csv(app);
         let rows = member_check_csv_rows(&csv);
-        assert_eq!(member.positions.len(), 6, "{:?}", member.positions);
-        assert_eq!(rows.len(), 6, "{rows:?}");
+        assert_eq!(member.positions.len(), 3, "{:?}", member.positions);
+        assert_eq!(rows.len(), 3, "{rows:?}");
         for (xi, x_mm, expected_ratio) in [
             (0.0, 0.0, 43.758_177_024_842_86),
             (0.5, 1500.0, 23.615_100_756_150_28),
@@ -376,16 +388,21 @@ fn h_column_combination_report_keeps_confirmed_axial_bending_ng_and_reason() {
                 .filter(|position| position.xi == xi)
                 .map(|position| &position.outcome)
                 .collect();
-            let (result, reason) = match at.as_slice() {
-                [CheckOutcome::Checked(result), CheckOutcome::Skipped { reason }]
-                | [CheckOutcome::Skipped { reason }, CheckOutcome::Checked(result)] => {
-                    (result, reason)
-                }
-                _ => panic!("x={x_mm}: {at:?}"),
+            let [CheckOutcome::Checked(result)] = at.as_slice() else {
+                panic!("x={x_mm}: {at:?}")
             };
-            let [axial_bending] = result.components.as_slice() else {
-                panic!("{result:?}");
-            };
+            let axial_bending = result
+                .components
+                .iter()
+                .find(|c| c.kind == CheckKind::AxialBending)
+                .unwrap();
+            assert!(
+                result
+                    .components
+                    .iter()
+                    .any(|c| c.kind == CheckKind::Shear && c.detail.contains("包絡")),
+                "{result:?}"
+            );
             assert_eq!(axial_bending.kind, CheckKind::AxialBending);
             assert!(!result.ok(), "{result:?}");
             assert!(
@@ -394,28 +411,21 @@ fn h_column_combination_report_keeps_confirmed_axial_bending_ng_and_reason() {
             );
             let location = format!("x={x_mm:.6} mm。N=-77.000000 kN, Mz=500.000000 kN·m");
             assert!(result.detail.contains(&location), "{result:?}");
-            assert!(reason.contains(UNAVAILABLE), "{reason}");
-            assert!(reason.contains(&location), "{reason}");
-            assert!(reason.contains("補剛区間 [0, 3000.000] mm"), "{reason}");
             let xi = format!("{xi:.3}");
             assert!(
                 rows.contains(&[
                     "0",
                     &xi,
-                    &format!("{expected_ratio:.4}"),
+                    &format!("{:.4}", result.ratio()),
                     "NG",
                     &result.basis.replace(',', ";"),
                 ]),
                 "{rows:?}"
             );
-            assert!(
-                rows.contains(&["0", &xi, "-", "検定不能", &reason.replace(',', ";")]),
-                "{rows:?}"
-            );
         }
         rmp_serde::to_vec_named(&results.member_checks).unwrap()
     };
-    let expected = assert_ng_and_unavailable(&app);
+    let expected = assert_ng_and_envelope(&app);
     let path = std::env::temp_dir().join(format!(
         "sepika-h-column-combination-axial-bending-ng-{}.ovika",
         std::process::id()
@@ -426,22 +436,17 @@ fn h_column_combination_report_keeps_confirmed_axial_bending_ng_and_reason() {
     reopened.open_project_from(path.clone());
     assert!(reopened.session.core.scoped.last_error.is_none());
     std::fs::remove_file(path).unwrap();
-    assert_eq!(assert_ng_and_unavailable(&reopened), expected);
+    assert_eq!(assert_ng_and_envelope(&reopened), expected);
 
     {
         let context = egui::Context::default();
         let rendered = context.run_ui(Default::default(), |ui| {
             crate::design_view::design_table(ui, &mut reopened)
         });
-        for needle in ["検定済み 3 件、検定不能 3 件、NG 3 件", UNAVAILABLE] {
-            assert!(
-                rendered
-                    .shapes
-                    .iter()
-                    .any(|shape| design_table_contains(&shape.shape, needle)),
-                "{needle}"
-            );
-        }
+        assert!(rendered.shapes.iter().any(|shape| design_table_contains(
+            &shape.shape,
+            "検定済み 3 件、検定不能 0 件、NG 3 件"
+        )));
     }
 
     let (mut old, path) = super::result_contract_tests::restore(
@@ -458,5 +463,5 @@ fn h_column_combination_report_keeps_confirmed_axial_bending_ng_and_reason() {
     );
     assert!(!crate::summary::build_report_csv(&old).contains("[部材検定]"));
     old.run_design_check();
-    assert_eq!(assert_ng_and_unavailable(&old), expected);
+    assert_eq!(assert_ng_and_envelope(&old), expected);
 }

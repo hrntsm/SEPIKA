@@ -36,7 +36,7 @@ pub struct SPanelInput {
 
 /// 上下フランジ位置が一致する標準形式の検定。
 /// S造はH形強軸・正方形等厚角形鋼管・円形鋼管を対象とする。
-/// 正方形等厚は主軸一方向、円形は同じ応力状態の合成モーメントを入力する。
+/// 正方形等厚は検定軸ごとのモーメント、円形は同じ応力状態の合成モーメントを入力する。
 pub fn s_panel_zone_check(inp: &SPanelInput) -> Result<CheckResult, String> {
     if !supported_steel_panel_yield(inp.geometry) {
         return Err(
@@ -110,6 +110,32 @@ pub fn s_panel_zone_check(inp: &SPanelInput) -> Result<CheckResult, String> {
             detail: format!(
                 "Ve={:.1} mm3, kappa={:.4}, n={:.4}, pM={:.1} N*mm, pMy={:.1} N*mm, ratio={:.4}",
                 ve, kappa, n, p_m, p_my, ratio
+            ),
+        }],
+    })
+}
+
+pub(crate) fn combined_square_check(
+    method: sepika_core::model::SteelShearCombination,
+    pairs: impl Iterator<Item = [f64; 2]>,
+) -> Option<CheckResult> {
+    let ([first, second], ratio) = pairs
+        .filter(|[a, b]| *a > 0.0 && *b > 0.0)
+        .map(|r| (r, super::combine_shear(method, r[0], r[1])))
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    Some(CheckResult {
+        basis: format!(
+            "正方形等厚角形鋼管の接合部パネル初降伏検定（SEPIKAの{}）",
+            method.label()
+        ),
+        detail: "同一荷重状態の方向別検定比を合成".into(),
+        components: vec![CheckComponent {
+            section: None,
+            kind: CheckKind::Shear,
+            ratio,
+            detail: format!(
+                "強軸比={first:.6}、弱軸比={second:.6}、{}={ratio:.6}",
+                method.label()
             ),
         }],
     })

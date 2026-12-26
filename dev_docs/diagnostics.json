@@ -982,6 +982,13 @@
       "retired": false
     },
     {
+      "code": "D07045",
+      "key": "鋼部材と接合部パネルの二方向せん断の合成方法",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
       "code": "D08000",
       "key": "階未定義による地震力生成不可",
       "issued_by": "job",

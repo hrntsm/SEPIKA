@@ -1133,6 +1133,7 @@ fn run_member_design_checks_impl(
     let mut unavailable_beam_ids = HashSet::new();
     let mut unavailable_steel_column_ids = HashSet::new();
     let mut unavailable_frame_ids = HashSet::new();
+    let mut shear_method_reported = false;
     for elem in model
         .elements
         .iter()
@@ -1142,6 +1143,23 @@ fn run_member_design_checks_impl(
         let mat = model.element_material(elem);
         let structure = structure_kind_of(sec, mat.map(|material| material.category));
         let kind = MemberKind::try_of_element(elem, model);
+        if !shear_method_reported
+            && structure == StructureKind::S
+            && matches!(kind, Ok(MemberKind::Column | MemberKind::Girder))
+            && sec.is_some_and(|s| {
+                crate::steel::is_general_steel_section(s)
+                    || matches!(
+                        s.shape,
+                        Some(SectionShape::SteelBox { .. } | SectionShape::SteelH { .. })
+                    )
+            })
+        {
+            use sepika_core::diagnostic::{DiagSeverity, Diagnostic};
+            let method = model.stress_cfg.steel_shear_combination;
+            diagnostics.push(Diagnostic::new("D07045", DiagSeverity::Info,
+                format!("鋼柱・鋼梁と正方形等厚の接合部パネルの二方向せん断には{}を使用します。既定のベクトル和は絶対値和に変更できます。ベクトル和では局部のせん断応力度を過小評価する場合があります。対称H形鋼の弱軸は上下フランジ総面積を1.5で除し、軸力・曲げとの組合せは外縁の最大垂直応力度と合成せん断応力度で包絡します。一般断面は検定用面積の指定がない方向に剛性用面積を用います。", method.label())));
+            shear_method_reported = true;
+        }
         if let Some(reason) = sec.zip(mat).and_then(|(sec, mat)| {
             (structure == StructureKind::S)
                 .then(|| crate::steel::scope::steel_design_scope_issue(sec, mat))
@@ -1351,6 +1369,7 @@ fn run_member_design_checks_impl(
                     crate::steel::frame_buckling_lengths(model, elem, kind, steel_attr);
                 let ctx = DesignCtx {
                     box_shear_area: model.stress_cfg.box_shear_area,
+                    steel_shear_combination: model.stress_cfg.steel_shear_combination,
                     kind,
                     length,
                     term,
@@ -1664,6 +1683,7 @@ fn run_member_design_checks_impl(
             });
         let mut ctx = DesignCtx {
             box_shear_area: model.stress_cfg.box_shear_area,
+            steel_shear_combination: model.stress_cfg.steel_shear_combination,
             rebar_material: rebar_material.cloned(),
             shear_rebar_material: shear_rebar_material.cloned(),
             term,

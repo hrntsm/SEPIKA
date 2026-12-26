@@ -380,14 +380,10 @@ fn girder_and_column_use_their_web_shear_definitions() {
 }
 
 #[test]
-fn unverified_pure_shear_has_no_overall_pass_for_h_or_round_bar() {
-    let h = h_section(400.0, 200.0, 8.0, 13.0);
+fn round_bar_shear_remains_unchecked() {
     let round = SectionShape::SteelRoundBar { dia: 100.0 }.to_section(SectionId(0), "丸鋼".into());
-    for (section, qy, qz) in [
-        (&h, 0.0, 10_000.0),
-        (&h, 20_000.0, 10_000.0),
-        (&round, 0.0, 10_000.0),
-    ] {
+    let (section, qy, qz) = (&round, 0.0, 10_000.0);
+    {
         for kind in [MemberKind::Girder, MemberKind::Column] {
             let outcome = SteelDesign.check(
                 &MemberForcesAt {
@@ -414,7 +410,7 @@ fn unverified_pure_shear_has_no_overall_pass_for_h_or_round_bar() {
 }
 
 #[test]
-fn h_beam_and_column_keep_confirmed_web_failure_and_incomplete_direction() {
+fn h_beam_and_column_combine_web_and_flange_shear() {
     let section = h_section(400.0, 200.0, 8.0, 13.0);
     let forces = MemberForcesAt {
         pos: 0.5,
@@ -423,7 +419,7 @@ fn h_beam_and_column_keep_confirmed_web_failure_and_incomplete_direction() {
         qz: Some(10_000.0),
         mx: Some(0.0),
         my: Some(0.0),
-        mz: Some(1.0e6),
+        mz: Some(0.0),
     };
     for kind in [MemberKind::Girder, MemberKind::Column] {
         let rows = SteelDesign
@@ -439,14 +435,18 @@ fn h_beam_and_column_keep_confirmed_web_failure_and_incomplete_direction() {
                 },
             )
             .collect::<Vec<_>>();
-        let [CheckOutcome::Checked(failure), CheckOutcome::Skipped { reason }] = rows.as_slice()
-        else {
+        let [CheckOutcome::Checked(result)] = rows.as_slice() else {
             panic!("{rows:?}")
         };
-        assert_eq!(failure.components.len(), 1);
-        assert_eq!(failure.components[0].kind, CheckKind::Shear);
-        assert!(!failure.ok());
-        assert!(reason.contains("弱軸せん断"), "{reason}");
+        let shear = result
+            .components
+            .iter()
+            .find(|c| c.kind == CheckKind::Shear)
+            .unwrap();
+        assert!(shear.ratio > 1.0);
+        assert!(shear.detail.contains("ベクトル和"));
+        let flange = shear_ratio(&section, 0.0, 365_000.0, kind).unwrap();
+        assert!((flange - 105.28846153846153 * 3.0_f64.sqrt() / 235.).abs() < 1e-12);
     }
 }
 
@@ -583,7 +583,7 @@ fn h_web_bending_and_shear_uses_the_interior_web_edge() {
 }
 
 #[test]
-fn h_column_keeps_confirmed_tension_bending_failure_with_unknown_weak_shear_interaction() {
+fn h_column_checks_tension_bending_and_weak_shear_envelope() {
     let result = SteelDesign
         .check(
             &MemberForcesAt {
@@ -607,7 +607,10 @@ fn h_column_keeps_confirmed_tension_bending_failure_with_unknown_weak_shear_inte
         .unwrap_checked();
     assert!(!result.ok());
     assert_eq!(result.components[0].kind, CheckKind::AxialBending);
-    assert!(result.basis.contains("同一点の組合せ応力度は未算定"));
+    assert!(result
+        .components
+        .iter()
+        .any(|c| c.kind == CheckKind::Shear && c.detail.contains("包絡")));
 }
 
 #[test]
@@ -671,6 +674,115 @@ fn axial_brace_does_not_require_unrelated_shear_and_bending_components() {
 }
 
 #[test]
+fn general_sections_use_local_shear_area_overrides_and_keep_stiffness_areas() {
+    use sepika_core::model::{SteelDesignAttr, SteelShearCombination};
+    let mut sec = super::test_support::rect_section(200., 300., "一般断面");
+    sec.as_y = 3000.;
+    sec.as_z = 5000.;
+    let forces = MemberForcesAt::from_local(0.5, [0., -15000., 12000., 0., 0., 0.]).unwrap();
+    let mut ctx = DesignCtx::default();
+    let stress = |ctx: &DesignCtx| super::shear_component(&forces, &sec, ctx, 1.).map(|s| s.ratio);
+    assert_eq!(stress(&ctx), Some(5.));
+    let mut attr = SteelDesignAttr {
+        elem: sepika_core::ids::ElemId(0),
+        lk_y_direct: None,
+        lk_z_direct: None,
+        lb_direct: None,
+        lateral_brace_count: None,
+        column_lateral_buckling_end_supports: None,
+        shear_areas_mm2: [Some(2500.), None],
+    };
+    assert!(!attr.is_empty());
+    ctx.steel_shear_combination = SteelShearCombination::AbsoluteSum;
+    for (areas, expected) in [
+        ([Some(2500.), None], Some(10.)),
+        ([None, Some(6000.)], Some(5.)),
+        ([Some(2500.), Some(6000.)], Some(8.)),
+        ([Some(0.), None], None),
+        ([None, Some(f64::NAN)], None),
+    ] {
+        attr.shear_areas_mm2 = areas;
+        ctx.steel_attr = Some(attr.clone());
+        assert_eq!(stress(&ctx), expected);
+    }
+    sec.thickness = Some(12.);
+    attr.shear_areas_mm2 = [Some(2500.), Some(6000.)];
+    ctx.steel_attr = Some(attr);
+    ctx.term = LoadTerm::Short;
+    ctx.length = 3000.;
+    let combined =
+        MemberForcesAt::from_local(0.5, [600000., -15000., 12000., 0., 20e6, 30e6]).unwrap();
+    for kind in [MemberKind::Column, MemberKind::Girder] {
+        ctx.kind = kind;
+        let result = SteelDesign
+            .check(&combined, &sec, &mat("SN400B"), &ctx)
+            .unwrap_checked();
+        let shear = result
+            .components
+            .iter()
+            .find(|c| c.kind == CheckKind::Shear)
+            .unwrap();
+        // 軸力と二軸曲げは各10 N/mm²、せん断は絶対値和で8 N/mm²。
+        assert!(
+            (shear.ratio - 0.14061882248390045).abs() < 1e-12,
+            "{shear:?}"
+        );
+        assert!(shear.detail.contains("Ay=2500 mm²（直接指定）"));
+        assert!(shear.detail.contains("Az=6000 mm²（直接指定）"));
+    }
+    assert_eq!([sec.as_y, sec.as_z], [3000., 5000.]);
+}
+
+#[test]
+fn box_steel_beams_and_columns_use_the_selected_combination_for_shear_and_normal_stress() {
+    use sepika_core::model::SteelShearCombination::{AbsoluteSum, Vector};
+    let section = SectionShape::SteelBox {
+        height: 300.,
+        width: 200.,
+        thick: 10.,
+        horizontal_thick: 10.,
+        corner_r: Some(25.),
+    }
+    .to_section(SectionId(0), "BOX".into());
+    for kind in [MemberKind::Column, MemberKind::Girder] {
+        for (method, tau_mpa) in [(Vector, 5.0), (AbsoluteSum, 7.0)] {
+            for normal_mpa in [0.0_f64, 10.0] {
+                let forces = MemberForcesAt {
+                    pos: 0.5,
+                    n: Some(normal_mpa * section.area),
+                    qy: Some(-15000.),
+                    qz: Some(12000.),
+                    mx: Some(0.),
+                    my: Some(0.),
+                    mz: Some(0.),
+                };
+                let ctx = DesignCtx {
+                    kind,
+                    term: LoadTerm::Short,
+                    length: 3000.,
+                    steel_shear_combination: method,
+                    ..Default::default()
+                };
+                let result = SteelDesign
+                    .check(&forces, &section, &mat("SN400B"), &ctx)
+                    .unwrap_checked();
+                let shear = result
+                    .components
+                    .iter()
+                    .find(|c| c.kind == CheckKind::Shear)
+                    .unwrap();
+                let expected = (normal_mpa.powi(2) + 3.0 * tau_mpa * tau_mpa).sqrt() / 235.0;
+                assert!(
+                    (shear.ratio - expected).abs() < 1e-12,
+                    "{kind:?} {method:?} {shear:?}"
+                );
+                assert!(shear.detail.contains(method.label()));
+            }
+        }
+    }
+}
+
+#[test]
 fn 角形鋼管の直線二面と内法二面を方向別の板厚で評価する() {
     use sepika_core::model::BoxShearArea;
     let section = SectionShape::SteelBox {
@@ -690,6 +802,12 @@ fn 角形鋼管の直線二面と内法二面を方向別の板厚で評価す�
         assert_eq!(ctx.box_shear_area, method);
         let (tau, _) = super::box_shear_mpa(&section, &ctx, qy, qz).unwrap();
         assert_eq!(tau, 5.);
+        let sum = DesignCtx {
+            steel_shear_combination: sepika_core::model::SteelShearCombination::AbsoluteSum,
+            box_shear_area: method,
+            ..Default::default()
+        };
+        assert_eq!(super::box_shear_mpa(&section, &sum, qy, qz).unwrap().0, 7.);
         ctx.box_shear_area = BoxShearArea::Clear;
     }
 }

@@ -4,6 +4,32 @@ use result_validity::ResultInputKey;
 include!("../../tests/support/design_input_fixtures.rs");
 
 #[test]
+fn steel_shear_combination_is_undoable_and_restored_per_project() {
+    use sepika_core::model::SteelShearCombination::{AbsoluteSum, Vector};
+    use sepika_edit::SetSteelShearCombination;
+    let mut app = App::default();
+    let method = |app: &App| app.core.model.stress_cfg.steel_shear_combination;
+    assert_eq!(method(&app), Vector);
+    assert!(app.apply_model_edit(Box::new(SetSteelShearCombination(AbsoluteSum))));
+    app.undo_action();
+    assert_eq!(method(&app), Vector);
+    app.redo_action();
+    assert_eq!(method(&app), AbsoluteSum);
+    let path =
+        std::env::temp_dir().join(format!("sepika-shear-method-{}.ovika", std::process::id()));
+    for _ in 0..2 {
+        app.save_project_to(path.clone());
+        assert!(app.core.scoped.last_error.is_none());
+        assert!(app.load_model(sepika_core::model::Model::default()));
+        assert_eq!(method(&app), Vector);
+        app.open_project_from(path.clone());
+        assert!(app.core.scoped.last_error.is_none());
+        assert_eq!(method(&app), AbsoluteSum);
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn steel_compression_method_is_restored_per_project_and_defaults_on_model_replacement() {
     use sepika_design_jp::SteelCompressionMethod;
     let mut app = App::default();

@@ -1991,10 +1991,9 @@ fn weak_shear_elsewhere_does_not_hide_the_local_zero_shear_limit_ng() {
             1.039_515_670_123_936,
         );
         assert!(
-            result
-                .iter()
-                .any(|(_, row)| matches!(row, CheckOutcome::Skipped { reason }
-            if reason.contains("弱軸せん断"))),
+            checked(&result, 1.0)
+                .flat_map(|r| &r.components)
+                .any(|c| c.detail.contains("包絡")),
             "{result:?}"
         );
     }
@@ -2171,6 +2170,9 @@ fn the_same_point_shear_check_includes_the_continuous_zero_shear_peak() {
             for xi in [0.0, 1.0] {
                 assert!(at(xi).unwrap().ratio < 1.0, "{result:?}");
             }
+        } else if weak_qz_n != 0.0 {
+            let peak = at(0.5).unwrap_or_else(|| panic!("{result:?}"));
+            assert!(peak.detail.contains("包絡") && peak.ratio > 1.0, "{peak:?}");
         } else {
             for xi in [0.0, 0.5, 1.0] {
                 assert!(at(xi).is_none(), "{result:?}");
@@ -3043,6 +3045,7 @@ fn issue_1998_normal_design_full_tension_ignores_unknown_lateral_support_but_com
             column_lateral_buckling_end_supports: None,
             lk_y_direct: None,
             lk_z_direct: None,
+            shear_areas_mm2: [None; 2],
         });
     };
     let mut tension_model = combined_column::cantilever(400_000.0, -44e6, 0.0);
