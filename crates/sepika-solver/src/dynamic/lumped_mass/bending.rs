@@ -5,6 +5,7 @@ use super::time_history::{
     dir_ductility, story_spring, StickDirPeaks, StickResponse, STICK_NEWTON,
 };
 use super::LumpedMassModal;
+use crate::dynamic::damping::StiffnessDamping;
 use crate::statics::analysis::SeismicDir;
 use faer::Side;
 use sepika_material::{HysteresisMaterial, UniaxialMaterial};
@@ -337,7 +338,7 @@ pub(crate) fn eigen(lm: &LumpedMassModel, n_modes: usize) -> Result<LumpedMassMo
         return Ok(LumpedMassModal::default());
     }
     let (_, k) = restoring(lm, &mut axes(lm)?, &vec![0.0; nd], false)?;
-    eigen_from_matrices(lm, n_modes, &mass, &k)
+    eigen_from_matrices(lm, n_modes, &mass, &k).map(|(m, _)| m)
 }
 
 fn eigen_from_matrices(
@@ -345,7 +346,7 @@ fn eigen_from_matrices(
     n_modes: usize,
     mass: &[f64],
     k: &[f64],
-) -> Result<LumpedMassModal, SolveError> {
+) -> Result<(LumpedMassModal, Vec<f64>), SolveError> {
     let ns = stride(lm);
     let n = lm.stories.len();
     let nd = n * ns;
@@ -405,7 +406,8 @@ fn eigen_from_matrices(
         result.shapes_xyz.push(xyz);
         result.bending_rotations.push(rotations);
     }
-    Ok(result)
+    let mode = (0..nd).map(|i| modes[(i, 0)]).collect();
+    Ok((result, mode))
 }
 
 /// 曲げせん断型の時刻歴。地動加速度 [mm/s²]、dt `[s]`。不正入力・未収束はエラー。
@@ -413,14 +415,14 @@ pub fn bending_shear_time_history(
     lm: &LumpedMassModel,
     accel: &[f64],
     dt: f64,
-    damping: f64,
+    damping: impl Into<StiffnessDamping>,
 ) -> Result<StickResponse, SolveError> {
     if lm.model_type != super::model::LumpedMassType::EquivalentBendingShear {
         return Err(invalid(
             "曲げせん断時刻歴には曲げせん断型の質点系を指定してください",
         ));
     }
-    response_with_modes(lm, 1, accel, dt, damping).map(|(_, response)| response)
+    super::lumped_mass_response_with_modes(lm, 1, accel, dt, damping).map(|(_, response)| response)
 }
 
 pub(super) fn response_with_modes(
@@ -428,7 +430,7 @@ pub(super) fn response_with_modes(
     n_modes: usize,
     accel: &[f64],
     dt: f64,
-    damping: f64,
+    damping: StiffnessDamping,
 ) -> Result<(LumpedMassModal, StickResponse), SolveError> {
     use crate::dynamic::timehistory::{NewmarkCfg, NewmarkCoeffs};
     let mass = mass(lm)?;
@@ -440,20 +442,15 @@ pub(super) fn response_with_modes(
         || accel.iter().any(|x| !x.is_finite())
         || !dt.is_finite()
         || dt <= 0.0
-        || !damping.is_finite()
-        || damping < 0.0
     {
         return Err(invalid(
-            "曲げせん断時刻歴の質点数・加速度・時間刻み・減衰が不正です",
+            "曲げせん断時刻歴の質点数・加速度・時間刻みが不正です",
         ));
     }
     let mut ax = axes(lm)?;
     let (_, ki) = restoring(lm, &mut ax, &vec![0.0; nd], false)?;
-    let modal = eigen_from_matrices(lm, n_modes, &mass, &ki)?;
-    let cc = crate::dynamic::damping::stiffness_proportional_coefficient(
-        damping,
-        modal.omega2[0].sqrt(),
-    );
+    let (modal, mode) = eigen_from_matrices(lm, n_modes, &mass, &ki)?;
+    let omega1 = modal.omega2[0].sqrt();
     let newmark = NewmarkCoeffs::new(&NewmarkCfg::average_accel(), dt);
     let mut influence = vec![0.0; nd];
     for i in 0..n {
@@ -480,14 +477,16 @@ pub(super) fn response_with_modes(
             let (f, kt) = restoring(lm, &mut ax, &trial, lm.nonlinear)?;
             let (at, vt) = newmark.update_kinematics(&u, &v, &a, &trial);
             let ma = mul(&mass, &at);
-            let cv: Vec<_> = mul(&ki, &vt).into_iter().map(|x| cc * x).collect();
+            let (k_damp, cc) =
+                damping.resolve(omega1, &ki, &kt, |k| super::modal_stiffness(k, &mode));
+            let cv: Vec<_> = mul(k_damp, &vt).into_iter().map(|x| cc * x).collect();
             let (r, step_converged) = super::dynamic_residual(&p, &ma, &cv, &f, &mut peak_scale);
             if step_converged {
                 converged = true;
                 break;
             }
             let ke: Vec<_> = (0..nd * nd)
-                .map(|i| kt[i] + newmark.c1 * mass[i] + newmark.c2 * cc * ki[i])
+                .map(|i| kt[i] + newmark.c1 * mass[i] + newmark.c2 * cc * k_damp[i])
                 .collect();
             let du = solve(&ke, &r)?;
             for i in 0..nd {
@@ -620,6 +619,45 @@ mod tests {
     }
     fn near(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-9 * b.abs().max(1.0), "{a} != {b}");
+    }
+
+    #[test]
+    fn 曲げせん断型のひび割れ後の減衰に曲げ回転を含める() {
+        use crate::dynamic::damping::StiffnessKind::*;
+        let sk = StoryTrilinear {
+            k1: 3.,
+            d1: 1.,
+            q1: 3.,
+            d2: 9.,
+            q2: 9.,
+            d3: 19.,
+            q3: 10.,
+        };
+        for spatial in [false, true] {
+            let mut lm = model(spatial);
+            lm.nonlinear = true;
+            lm.stories[0].skeleton = sk;
+            if spatial {
+                lm.spatial[0].skeleton_x = sk;
+                lm.bending[0].inertia[2] = 0.;
+            }
+            // 並進と回転の 2 自由度。せん断力 Q=(12(u-θ)+36)/17 と曲げモーメント 4θ-Q の釣合い。
+            for (basis, u, theta) in [
+                (Initial, 2.37106427833399, 0.238450743652409),
+                (Tangent, 2.478646495884137, 0.197662696647137),
+                (TangentConstantH, 2.47318855420708, 0.198573898889706),
+            ] {
+                let r = bending_shear_time_history(
+                    &lm,
+                    &[0., -12.],
+                    1.,
+                    StiffnessDamping { h: 0.05, basis },
+                )
+                .unwrap();
+                near(r.roof_disp[1], u);
+                near(r.bending_rotations[1][0][1], theta);
+            }
+        }
     }
 
     #[test]

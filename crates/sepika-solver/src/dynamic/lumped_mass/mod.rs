@@ -24,8 +24,18 @@ pub use time_history::{
 
 /// 下層から並ぶ層剛性のせん断型剛性行列の第 i 行を [下対角, 主対角, 上対角] で返す。
 fn shear_stiffness_row(k: &[f64], i: usize) -> [f64; 3] {
-    let above = k.get(i + 1).copied().unwrap_or(0.0);
-    [if i == 0 { 0.0 } else { -k[i] }, k[i] + above, -above]
+    shear_row(i, k[i], k.get(i + 1).copied().unwrap_or(0.0))
+}
+
+fn shear_row(i: usize, current: f64, above: f64) -> [f64; 3] {
+    [if i == 0 { 0.0 } else { -current }, current + above, -above]
+}
+
+fn modal_stiffness(k: &[f64], mode: &[f64]) -> f64 {
+    k.chunks_exact(mode.len())
+        .zip(mode)
+        .map(|(row, u)| u * row.iter().zip(mode).map(|(k, v)| k * v).sum::<f64>())
+        .sum()
 }
 
 fn dynamic_residual(
@@ -302,6 +312,63 @@ mod tests {
                 d3,
                 q3,
             },
+        }
+    }
+
+    #[test]
+    fn せん断型のひび割れをまたぐステップで減衰を更新し反転後も追従する() {
+        use crate::dynamic::damping::{StiffnessDamping, StiffnessKind::*};
+        let story = stick(100., 40000., 1., 8.5, 100000., 1008.5, 140000.);
+        let mut lm = LumpedMassModel::from_stories(LumpedMassType::EquivalentShear, vec![story]);
+        lm.nonlinear = true;
+        let mut wave = [0.; 21];
+        wave[2] = -3000.;
+        wave[4] = 3000.;
+        for dim in [StickDim::Planar, StickDim::Spatial] {
+            lm.dim = dim;
+            for dir in [SeismicDir::X, SeismicDir::Y] {
+                lm.dir = dir;
+                if dim == StickDim::Spatial {
+                    // 水平の重根では初期 1 次モードが加振方向に定まらない。
+                    let other = StoryTrilinear::elastic(60000.);
+                    let (x, y) = if dir == SeismicDir::X {
+                        (story.skeleton, other)
+                    } else {
+                        (other, story.skeleton)
+                    };
+                    lm.spatial = vec![StorySpatial {
+                        j: 100.,
+                        mass_xy: [0.; 2],
+                        rigidity_xy: [0.; 2],
+                        k1_x: x.k1,
+                        k1_y: y.k1,
+                        kr: 80000.,
+                        skeleton_x: x,
+                        skeleton_y: y,
+                    }];
+                }
+                // 初回の釣合いは (1680 + 40 C/m) u = 2680。以降は SNAP 8 の節点変位。
+                for (basis, expected) in [
+                    (Initial, 1.52272727272727),
+                    (Tangent, 1.58018867924528),
+                    (TangentConstantH, 1.56197446585924),
+                ] {
+                    let damping = StiffnessDamping { h: 0.05, basis };
+                    let r = lumped_mass_time_history(&lm, &wave, 0.05, damping).unwrap();
+                    assert_eq!(r.non_converged_steps, 0);
+                    assert!(
+                        (r.roof_disp[2] - expected).abs() < 1e-10,
+                        "{dim:?} {dir:?} {basis:?} {:?}",
+                        r.roof_disp
+                    );
+                    if basis == Tangent {
+                        for (step, expected) in [(5, 4.69560036), (9, -10.27809177), (15, 7.76543)]
+                        {
+                            assert!((r.roof_disp[step] - expected).abs() < 5e-6);
+                        }
+                    }
+                }
+            }
         }
     }
 

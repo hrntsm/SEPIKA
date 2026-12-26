@@ -3,7 +3,7 @@
 use super::eigen::{validate_story_mass, LumpedMassModal};
 use super::model::{LumpedMassModel, StorySpatial};
 use super::time_history::{dir_ductility, story_spring, StickResponse, STICK_NEWTON};
-use crate::dynamic::damping::stiffness_proportional_coefficient;
+use crate::dynamic::damping::{StiffnessDamping, StiffnessKind};
 use crate::dynamic::timehistory::{NewmarkCfg, NewmarkCoeffs};
 use sepika_material::{HysteresisMaterial, UniaxialMaterial};
 use sepika_math::solver::SolveError;
@@ -227,7 +227,7 @@ pub(super) fn response_with_modes(
     n_modes: usize,
     accel: &[f64],
     dt: f64,
-    h: f64,
+    damping: StiffnessDamping,
 ) -> Result<(LumpedMassModal, StickResponse), SolveError> {
     let n = lm.stories.len();
     let mass = mass_diag(lm)?;
@@ -246,7 +246,7 @@ pub(super) fn response_with_modes(
 
     let modal = eigen_from_matrices(&mass, &k_init, n_modes)?;
     let omega1 = super::eigen::damping_omega(lm, &modal);
-    let a1 = stiffness_proportional_coefficient(h, omega1);
+    let mode = modal.shapes_xyz[0].as_flattened();
     let newmark = NewmarkCoeffs::new(&NewmarkCfg::average_accel(), dt);
     let dir_idx = lm.dir.horizontal_index();
 
@@ -278,13 +278,28 @@ pub(super) fn response_with_modes(
                 let rel = relative_at_rigidity(&u_tr, i, &lm.spatial);
                 let (qx, kx) = springs_x[i].trial(rel[0]);
                 let (qy, ky) = springs_y[i].trial(rel[1]);
-                kt_x[i] = kx.max(1e-6);
-                kt_y[i] = ky.max(1e-6);
+                kt_x[i] = kx;
+                kt_y[i] = ky;
                 let mz = lm.spatial[i].kr.max(0.0) * rel[2];
                 add_story_force(&mut f_int, i, &lm.spatial, qx, qy, mz);
             }
             let (a_tr, v_tr) = newmark.update_kinematics(u_prev, v_prev, a_prev, &u_tr);
-            let cv = k_matvec(&k_init, &v_tr, nd, a1);
+            let assemble = |for_solve: bool| {
+                assemble_spatial_k(&lm.spatial, |i, c| {
+                    let (k, k1) = match c {
+                        0 => (kt_x[i], lm.spatial[i].skeleton_x.k1),
+                        1 => (kt_y[i], lm.spatial[i].skeleton_y.k1),
+                        _ => return 1.0,
+                    };
+                    (if for_solve { k.max(1e-6) } else { k }) / k1.max(1e-9)
+                })
+            };
+            let tangent = (damping.basis != StiffnessKind::Initial).then(|| assemble(false));
+            let (k_damp, a1) =
+                damping.resolve(omega1, &k_init, tangent.as_ref().unwrap_or(&k_init), |k| {
+                    super::modal_stiffness(k, mode)
+                });
+            let cv = k_matvec(k_damp, &v_tr, nd, a1);
             let ma: Vec<_> = mass.iter().zip(&a_tr).map(|(m, a)| m * a).collect();
             let (r, converged) =
                 super::dynamic_residual(&p, &ma, &cv, &f_int, &mut peak_force_scale);
@@ -292,16 +307,15 @@ pub(super) fn response_with_modes(
                 step_converged = true;
                 break;
             }
-            let kt = assemble_spatial_k(&lm.spatial, |i, c| match c {
-                0 => kt_x[i] / lm.spatial[i].skeleton_x.k1.max(1e-9),
-                1 => kt_y[i] / lm.spatial[i].skeleton_y.k1.max(1e-9),
-                _ => 1.0,
-            });
+            let kt = match &tangent {
+                Some(k) if kt_x.iter().chain(&kt_y).all(|&k| k >= 1e-6) => k,
+                _ => &assemble(true),
+            };
             let mut keff = vec![0.0; nd * nd];
             let cd = newmark.c2 * a1;
             for i in 0..nd {
                 for j in 0..nd {
-                    keff[i * nd + j] = kt[i * nd + j] + cd * k_init[i * nd + j];
+                    keff[i * nd + j] = kt[i * nd + j] + cd * k_damp[i * nd + j];
                 }
                 keff[i * nd + i] += newmark.c1 * mass[i];
             }

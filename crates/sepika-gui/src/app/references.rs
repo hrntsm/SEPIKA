@@ -1106,7 +1106,8 @@ impl App {
                         cfg.lumped_n_modes
                     ));
                     ui.label(format!(
-                        "質点系減衰 {} / 刻み {} s / 継続時間 {} s / 周期 {} s / 振幅 {} mm/s²",
+                        "質点系減衰 {} / h {} / 刻み {} s / 継続時間 {} s / 周期 {} s / 振幅 {} mm/s²",
+                        cfg.lumped_damping_basis.label(),
                         cfg.lumped_th_damping,
                         cfg.lumped_th_dt,
                         cfg.lumped_th_duration,

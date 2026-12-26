@@ -548,7 +548,7 @@ impl App {
                 ThDampingModel::TangentH1,
                 "接線(h1一定)",
             )
-            .on_hover_text("瞬間剛性比例。ω1 を毎ステップ更新し減衰比 h1 を保つ");
+            .on_hover_text("瞬間剛性比例。初期 1 次モードの剛性比から ω1 を近似更新");
             ui.separator();
             ui.label(match cfg.th_damping_model {
                 ThDampingModel::StiffnessProportional
@@ -867,6 +867,17 @@ impl App {
 
         ui.separator();
         ui.label("時刻歴（立体時刻歴とは独立）");
+        ui.horizontal_wrapped(|ui| {
+            use sepika_app::analysis::StiffnessKind;
+            ui.label("減衰方式");
+            for basis in [
+                StiffnessKind::Initial,
+                StiffnessKind::Tangent,
+                StiffnessKind::TangentConstantH,
+            ] {
+                ui.selectable_value(&mut cfg.lumped_damping_basis, basis, basis.label());
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.label("減衰比 h:");
             ui.add(

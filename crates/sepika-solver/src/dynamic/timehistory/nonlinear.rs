@@ -305,7 +305,13 @@ fn run_nonlinear_time_history(
 
     let mut f_damp = sparse_matvec(&c_red, &v);
 
-    let u_mode1: Vec<f64> = if matches!(damping, Damping::TangentStiffnessConstantH { .. }) {
+    let u_mode1: Vec<f64> = if matches!(
+        damping,
+        Damping::StiffnessProportional {
+            basis: crate::dynamic::damping::StiffnessKind::TangentConstantH,
+            ..
+        }
+    ) {
         crate::dynamic::eigen::solve_eigen(model, dofmap, reducer, 1)
             .ok()
             .and_then(|modal| modal.shapes.into_iter().next())

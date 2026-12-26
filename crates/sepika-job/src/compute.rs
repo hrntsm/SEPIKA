@@ -324,7 +324,8 @@ impl AnalysisSettings {
         match self.th_damping_model {
             ThDampingModel::StiffnessProportional => Some(StiffnessKind::Initial),
             ThDampingModel::TangentAlpha1 => Some(StiffnessKind::Tangent),
-            ThDampingModel::Rayleigh | ThDampingModel::Modal | ThDampingModel::TangentH1 => None,
+            ThDampingModel::TangentH1 => Some(StiffnessKind::TangentConstantH),
+            ThDampingModel::Rayleigh | ThDampingModel::Modal => None,
         }
     }
 
@@ -339,7 +340,9 @@ pub(crate) fn time_history_damping(
     cfg: AnalysisSettings,
 ) -> JobResult<sepika_solver::dynamic::damping::Damping> {
     Ok(match cfg.th_damping_model {
-        ThDampingModel::StiffnessProportional | ThDampingModel::TangentAlpha1 => {
+        ThDampingModel::StiffnessProportional
+        | ThDampingModel::TangentAlpha1
+        | ThDampingModel::TangentH1 => {
             let omega1 = first_angular_frequency(analysis)?;
             sepika_solver::dynamic::damping::Damping::StiffnessProportional {
                 h: cfg.th_damping,
@@ -388,12 +391,6 @@ pub(crate) fn time_history_damping(
                 .collect();
             let ratios = vec![cfg.th_damping; modal.shapes.len()];
             sepika_solver::dynamic::damping::Damping::modal(&modal.shapes, &omegas, &ratios)
-        }
-        ThDampingModel::TangentH1 => {
-            sepika_solver::dynamic::damping::Damping::TangentStiffnessConstantH {
-                h1: cfg.th_damping,
-                omega1e: first_angular_frequency(analysis)?,
-            }
         }
     })
 }
@@ -491,7 +488,10 @@ pub fn compute_lumped_mass(
             n_modes,
             a,
             cfg.lumped_th_dt,
-            cfg.lumped_th_damping,
+            sepika_solver::dynamic::damping::StiffnessDamping {
+                h: cfg.lumped_th_damping,
+                basis: cfg.lumped_damping_basis,
+            },
         )
         .map_err(|e| JobError::Solve(e.to_string()))?;
         if !lm.stories.is_empty() && resp.time.is_empty() {

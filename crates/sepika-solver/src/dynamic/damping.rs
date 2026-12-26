@@ -32,18 +32,61 @@ pub enum Damping {
     /// モード別減衰。各モードに独立の減衰比 h_i を与える。
     /// C = Σ_i 2·h_i·ω_i·(M φ_i)(M φ_i)ᵀ（質量正規化モード）。
     Modal { modes: Vec<ModalDampingMode> },
-    /// 瞬間剛性比例・h1 一定。C = 2·h1/ω1·`[S]`。
-    /// 非線形解析では ω1 を毎ステップ更新する。
-    TangentStiffnessConstantH { h1: f64, omega1e: f64 },
 }
 
 /// 剛性比例減衰がどの剛性を基準にするか。
-#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub enum StiffnessKind {
     /// 初期剛性比例（`[C]`=α1`[Se]`、α1=2h/ω）。
+    #[default]
     Initial,
     /// 瞬間（接線）剛性比例（α1 一定。`[C]`=α1`[S]`）。
     Tangent,
+    /// 瞬間剛性比例・h1 一定。初期 1 次モードの剛性比から円振動数を近似する。
+    TangentConstantH,
+}
+
+/// 剛性比例減衰の指定。減衰比だけを渡す場合は初期剛性比例。
+#[derive(Clone, Copy, Debug)]
+pub struct StiffnessDamping {
+    pub h: f64,
+    pub basis: StiffnessKind,
+}
+
+impl From<f64> for StiffnessDamping {
+    fn from(h: f64) -> Self {
+        Self {
+            h,
+            basis: StiffnessKind::Initial,
+        }
+    }
+}
+
+impl StiffnessDamping {
+    /// 反復時の減衰に使う剛性と比例係数 [s]。二次形式は初期 1 次モードで評価する。
+    pub(super) fn resolve<'a, K: ?Sized>(
+        self,
+        omega1e: f64,
+        initial: &'a K,
+        tangent: &'a K,
+        modal_stiffness: impl Fn(&K) -> f64,
+    ) -> (&'a K, f64) {
+        let (k, omega) = match self.basis {
+            StiffnessKind::Initial => (initial, omega1e),
+            StiffnessKind::Tangent => (tangent, omega1e),
+            StiffnessKind::TangentConstantH => {
+                let num = modal_stiffness(tangent);
+                let den = modal_stiffness(initial);
+                let omega = if den > 0.0 && num > 0.0 {
+                    omega1e * (num / den).sqrt()
+                } else {
+                    omega1e
+                };
+                (tangent, omega)
+            }
+        };
+        (k, stiffness_proportional_coefficient(self.h, omega))
+    }
 }
 
 /// 減衰力の評価方式（累積型・非累積型）。
@@ -76,10 +119,6 @@ impl Damping {
                 weighted_sum_csc(n, &[(a0, m), (a1, k)])
             }
             Damping::Modal { modes } => modal_c(m, modes),
-            Damping::TangentStiffnessConstantH { h1, omega1e } => {
-                let a1 = stiffness_proportional_coefficient(*h1, *omega1e);
-                weighted_sum_csc(n, &[(a1, k)])
-            }
         }
     }
 
@@ -88,13 +127,13 @@ impl Damping {
         matches!(
             self,
             Damping::StiffnessProportional {
-                basis: StiffnessKind::Tangent,
+                basis: StiffnessKind::Tangent | StiffnessKind::TangentConstantH,
                 ..
-            } | Damping::TangentStiffnessConstantH { .. }
+            }
         )
     }
 
-    /// 瞬間剛性 `k_t`・初期剛性 `k_e`・現在変位 `u` から接線減衰行列 C を再構成する。
+    /// 瞬間剛性 `k_t`・初期剛性 `k_e`・初期 1 次モード `u` から接線減衰行列 C を再構成する。
     /// 接線比例でない場合は初期 C を返す。
     pub fn assemble_c_tangent(
         &self,
@@ -104,24 +143,13 @@ impl Damping {
         u: &[f64],
     ) -> SparseMat {
         match self {
-            Damping::StiffnessProportional {
-                h,
-                omega,
-                basis: StiffnessKind::Tangent,
-            } => {
-                let a1 = stiffness_proportional_coefficient(*h, *omega);
-                scale_csc(k_t, a1)
-            }
-            Damping::TangentStiffnessConstantH { h1, omega1e } => {
-                let num = quad_form(k_t, u);
-                let den = quad_form(k_e, u);
-                let omega1 = if den > 0.0 && num > 0.0 {
-                    omega1e * (num / den).sqrt()
-                } else {
-                    *omega1e
+            Damping::StiffnessProportional { h, omega, basis } if self.is_tangent_based() => {
+                let damping = StiffnessDamping {
+                    h: *h,
+                    basis: *basis,
                 };
-                let a1 = stiffness_proportional_coefficient(*h1, omega1);
-                scale_csc(k_t, a1)
+                let (k, a1) = damping.resolve(*omega, k_e, k_t, |k| quad_form(k, u));
+                scale_csc(k, a1)
             }
             _ => self.assemble_c(m, k_e),
         }
@@ -162,7 +190,7 @@ impl Damping {
     }
 }
 
-pub(crate) fn stiffness_proportional_coefficient(h: f64, omega: f64) -> f64 {
+fn stiffness_proportional_coefficient(h: f64, omega: f64) -> f64 {
     if omega > 0.0 {
         2.0 * h / omega
     } else {
@@ -216,6 +244,18 @@ fn quad_form(a: &SparseMat, u: &[f64]) -> f64 {
 }
 
 impl StiffnessKind {
+    pub fn is_initial(&self) -> bool {
+        *self == Self::Initial
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Initial => "初期剛性比例",
+            Self::Tangent => "瞬間剛性比例（α1一定）",
+            Self::TangentConstantH => "瞬間剛性比例（h1一定）",
+        }
+    }
+
     /// 非線形解析での初期剛性比例減衰の注意。h は無次元の減衰比。
     pub fn diagnostic(
         self,
@@ -407,9 +447,10 @@ mod tests {
         let m = diag_csc(2, &[1.0, 1.0]);
         let ke = diag_csc(2, &[1000.0, 2000.0]);
         let kt = diag_csc(2, &[250.0, 500.0]);
-        let d = Damping::TangentStiffnessConstantH {
-            h1: 0.05,
-            omega1e: 10.0,
+        let d = Damping::StiffnessProportional {
+            basis: StiffnessKind::TangentConstantH,
+            h: 0.05,
+            omega: 10.0,
         };
         assert!(d.is_tangent_based());
         let u = vec![1.0, 0.0];

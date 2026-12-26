@@ -565,20 +565,26 @@ fn test_nonlinear_time_history_extended_damping_models_run() {
         dt,
     };
 
-    let dampings = vec![
+    let dampings = [
+        Damping::StiffnessProportional {
+            h: 0.05,
+            omega,
+            basis: StiffnessKind::Initial,
+        },
         Damping::StiffnessProportional {
             h: 0.05,
             omega,
             basis: StiffnessKind::Tangent,
         },
-        Damping::TangentStiffnessConstantH {
-            h1: 0.05,
-            omega1e: omega,
+        Damping::StiffnessProportional {
+            basis: StiffnessKind::TangentConstantH,
+            h: 0.05,
+            omega,
         },
         Damping::modal(&[vec![1.0 / m_val.sqrt()]], &[omega], &[0.05]),
     ];
 
-    for damping in &dampings {
+    for (index, damping) in dampings.iter().enumerate() {
         let result = nonlinear_time_history_analysis(
             &base,
             &dofmap0,
@@ -592,6 +598,15 @@ fn test_nonlinear_time_history_extended_damping_models_run() {
             NonlinearThCfg::new(20, 1e-6),
         )
         .expect("extended damping nonlinear TH should converge");
+        // 減衰則の共通化前の立体架構で、30 ステップ後に得た節点変位 [mm] とベースシア [N]。
+        let (disp_mm, shear_n) = [
+            (43.106726628535, 10290.082527),
+            (43.106414639348, 10300.579727),
+            (43.106570576906, 10295.343048),
+            (43.106726628535, 10290.082527),
+        ][index];
+        assert!((result.history.node_disp[n_steps] - disp_mm).abs() < 1e-7);
+        assert!((result.history.base_shear[n_steps] - shear_n).abs() < 1e-3);
         assert_eq!(result.time.len(), n_steps + 1);
         assert_eq!(result.history.node_disp.len(), n_steps + 1);
         assert!(result.peak_disp[1][0].is_finite() && result.peak_disp[1][0] >= 1.0);

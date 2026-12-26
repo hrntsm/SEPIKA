@@ -269,7 +269,7 @@ fn lumped_time_history_ownership_tracks_converted_acceleration_and_settings() {
             .period,
         vec![0.31]
     );
-    for variant in 0..3 {
+    for variant in 0..5 {
         let mut next = accel.clone();
         if variant == 0 {
             next[1] = -21.0;
@@ -281,6 +281,13 @@ fn lumped_time_history_ownership_tracks_converted_acceleration_and_settings() {
             app.core.analysis_cfg.lumped_th_dt = 0.02;
             next.iter_mut().for_each(|v| *v *= 2.0);
         }
+        use sepika_solver::dynamic::damping::StiffnessKind;
+        if variant == 3 {
+            app.core.analysis_cfg.lumped_damping_basis = StiffnessKind::Tangent;
+        }
+        if variant == 4 {
+            app.core.analysis_cfg.lumped_damping_basis = StiffnessKind::TangentConstantH;
+        }
         let input = app.lumped_time_history_input(next, "B.csv".into());
         assert_ne!(input.source.identity, identity);
         assert!(input.source.target.is_none());
@@ -289,7 +296,7 @@ fn lumped_time_history_ownership_tracks_converted_acceleration_and_settings() {
             Some(input.source),
         );
     }
-    assert_eq!(app.core.model.lumped_vibration_cases.len(), 4);
+    assert_eq!(app.core.model.lumped_vibration_cases.len(), 6);
 }
 
 #[test]
@@ -578,6 +585,18 @@ fn lumped_model_type_separates_cases_and_survives_project_reload() {
             .target,
         Some(bending_id.0)
     );
+    use sepika_solver::dynamic::damping::StiffnessKind;
+    let frame_input = crate::app::vibration::vibration_identity(
+        &crate::app::vibration::vibration_settings(app.core.analysis_cfg, false),
+    );
+    app.core.analysis_cfg.lumped_damping_basis = StiffnessKind::TangentConstantH;
+    assert_eq!(
+        frame_input,
+        crate::app::vibration::vibration_identity(&crate::app::vibration::vibration_settings(
+            app.core.analysis_cfg,
+            false
+        ))
+    );
     let path = test_tmp().join("issue834-bending-ownership.ovika");
     app.save_project_to(path.clone());
     assert!(
@@ -595,6 +614,10 @@ fn lumped_model_type_separates_cases_and_survives_project_reload() {
     assert_eq!(
         loaded.core.analysis_cfg.lumped_mass_type,
         LumpedMassType::EquivalentBendingShear
+    );
+    assert_eq!(
+        loaded.core.analysis_cfg.lumped_damping_basis,
+        StiffnessKind::TangentConstantH
     );
     let bundle = loaded.core.scoped.results.as_ref().unwrap();
     assert_eq!(

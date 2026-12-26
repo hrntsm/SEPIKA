@@ -152,6 +152,7 @@ pub mod analysis {
     pub use sepika_job::prepare::{PreparedFrameAnalysis, PreparedFrameIssue, PreparedFrameMethod};
     pub use sepika_job::settings::{AnalysisSettings, SoilClass, ThDampingModel, ThDir};
     pub use sepika_section::mn_surface::{MThetaCurves, MnSurface, StrengthParams, YieldModelKind};
+    pub use sepika_solver::dynamic::damping::StiffnessKind;
     pub use sepika_solver::dynamic::lumped_mass::{
         LumpedMassResult, LumpedMassType, LumpedStiffnessSource, StickDim,
     };
