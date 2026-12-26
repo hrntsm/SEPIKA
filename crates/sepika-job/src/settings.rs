@@ -45,8 +45,9 @@ pub struct AnalysisSettings {
     pub lumped_target_drift_angle: f64,
     /// 時刻歴: 減衰比
     pub th_damping: f64,
-    /// 時刻歴サンプル波: 刻み `[s]`・継続時間 `[s]`・周期 `[s]`・振幅 [mm/s²]
+    /// 立体時刻歴の入力間隔 `[s]`（CSV・サンプル波）。
     pub th_dt: f64,
+    /// サンプル波の継続時間 `[s]`・周期 `[s]`・振幅 [mm/s²]
     pub th_duration: f64,
     pub th_period: f64,
     pub th_amp: f64,
@@ -116,7 +117,7 @@ pub struct AnalysisSettings {
     /// 質点系時刻歴の減衰比（既定 0.02）。
     #[serde(default = "default_lumped_th_damping")]
     pub lumped_th_damping: f64,
-    /// 質点系時刻歴のサンプル波刻み `[s]`（既定 0.01）。
+    /// 質点系時刻歴の入力間隔 `[s]`（CSV・サンプル波、既定 0.01）。
     #[serde(default = "default_lumped_th_dt")]
     pub lumped_th_dt: f64,
     /// 質点系時刻歴のサンプル波継続時間 `[s]`（既定 10）。
@@ -143,6 +144,24 @@ pub struct AnalysisSettings {
         skip_serializing_if = "sepika_solver::dynamic::timehistory::NewmarkMethod::is_average"
     )]
     pub th_method: sepika_solver::dynamic::timehistory::NewmarkMethod,
+    /// 立体架構と質点系に共通の入力1区間あたりの積分回数（既定 1）。
+    #[serde(default = "default_substeps", skip_serializing_if = "no_subdivision")]
+    pub th_substeps: std::num::NonZeroU16,
+}
+
+fn default_substeps() -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::MIN
+}
+
+fn no_subdivision(n: &std::num::NonZeroU16) -> bool {
+    *n == default_substeps()
+}
+
+impl AnalysisSettings {
+    /// 入力間隔 [s] に対応する積分刻み [s]。
+    pub fn integration_dt_s(&self, sample_dt_s: f64) -> f64 {
+        sample_dt_s / f64::from(self.th_substeps.get())
+    }
 }
 
 fn default_lumped_n_modes() -> usize {
@@ -294,6 +313,7 @@ impl Default for AnalysisSettings {
             lumped_n_modes: 3,
             lumped_damping_basis: Default::default(),
             th_method: Default::default(),
+            th_substeps: default_substeps(),
             lumped_th_damping: 0.02,
             lumped_th_dt: 0.01,
             lumped_th_duration: 10.0,

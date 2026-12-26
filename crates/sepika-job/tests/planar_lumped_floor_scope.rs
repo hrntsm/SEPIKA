@@ -52,6 +52,47 @@ fn prepare_comparison_mass(model: &mut Model) {
 }
 
 #[test]
+fn lumped_subdivision_matches_explicit_intermediate_accelerations() {
+    let mut model = model_with_two_diaphragms();
+    model.constraints.remove(0);
+    model.constraints[0] = Constraint::rigid_diaphragm(TOP, HEADS[0], HEADS[1..].to_vec());
+    model.constraints.push(Constraint::rigid_diaphragm(
+        StoryId(0),
+        NodeId(0),
+        vec![NodeId(2), NodeId(4), NodeId(6)],
+    ));
+    prepare_comparison_mass(&mut model);
+    let case = add_head_load_case(&mut model, "一様並進", uniform_displacement_reactions()[0]);
+    let response = compute_linear_static(model.clone(), case).unwrap();
+    let solve = |dt, n: u16, input: &[f64]| {
+        let cfg = AnalysisSettings {
+            lumped_th_dt: dt,
+            th_substeps: n.try_into().unwrap(),
+            ..Default::default()
+        };
+        compute_lumped_mass(
+            model.clone(),
+            cfg,
+            Some(response.clone()),
+            None,
+            None,
+            None,
+            Some(input),
+        )
+        .unwrap()
+        .response
+        .unwrap()
+    };
+    let actual = solve(0.02, 4, &[10., -30., 50.]);
+    let expected = solve(0.005, 1, &[10., 0., -10., -20., -30., -10., 10., 30., 50.]);
+    assert_eq!(actual.time.len(), 9);
+    assert_eq!(actual.time[8], 0.04);
+    assert_eq!(actual.time, expected.time);
+    assert_eq!(actual.floor_disp, expected.floor_disp);
+    assert_eq!(actual.story_peak_shear, expected.story_peak_shear);
+}
+
+#[test]
 fn planar_auto_generation_rejects_nonrigid_floors_without_changing_spatial_static_response() {
     let [uniform_x, _] = uniform_displacement_reactions();
     let shear_n = uniform_x.iter().map(|load| load[0]).sum::<f64>();

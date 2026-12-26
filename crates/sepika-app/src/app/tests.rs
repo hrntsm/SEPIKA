@@ -765,8 +765,11 @@ fn time_history_sample_and_csv_entries_preserve_instantaneous_sample_times() {
         .unwrap();
     assert_eq!(th.time, vec![0.0, 0.02, 0.04, 0.06]);
     assert_eq!(th.recording.as_ref().unwrap().frame_time, th.time);
+    app.core.analysis_cfg.th_substeps = 4_u16.try_into().unwrap();
     let cfg = app.core.analysis_cfg;
     let wave = app.ground_motion_or_report(&cfg, "10\n0\n").unwrap();
+    assert_eq!(wave.dt, 0.02);
+    assert_eq!(wave.accel_x.len(), 2);
     app.run_time_history(wave);
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -782,7 +785,7 @@ fn time_history_sample_and_csv_entries_preserve_instantaneous_sample_times() {
         .time_history
         .as_ref()
         .unwrap();
-    assert_eq!(th.time, vec![0.0, 0.02]);
+    assert_eq!(th.time, vec![0.0, 0.005, 0.01, 0.015, 0.02]);
     assert!(th.recording.as_ref().unwrap().node_disp[0]
         .iter()
         .all(|d| *d == [0.0; 6]));

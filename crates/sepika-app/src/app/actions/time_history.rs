@@ -107,6 +107,7 @@ impl App {
         if !self.begin_analysis() {
             return;
         }
+        input.source.cfg.th_dt = input.data.dt;
         self.bind_time_history_source(&mut input.source, false);
         self.accept_time_history_reference(&input.source, false);
         let res = sepika_job::compute::compute_time_history(
@@ -141,6 +142,7 @@ impl App {
             data: wave,
             mut source,
         } = input;
+        source.cfg.th_dt = wave.dt;
         self.bind_time_history_source(&mut source, false);
         self.accept_time_history_reference(&source, false);
         let model = self.core.model.clone();
