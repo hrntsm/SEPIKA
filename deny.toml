@@ -42,6 +42,11 @@ allow = [
 ]
 confidence-threshold = 0.8
 
+# Typst 経由で psm がビルド時に使う。更新時にライセンスを再確認する。
+[[licenses.exceptions]]
+crate = "ar_archive_writer@=0.5.5"
+allow = ["Apache-2.0 WITH LLVM-exception"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "allow"
