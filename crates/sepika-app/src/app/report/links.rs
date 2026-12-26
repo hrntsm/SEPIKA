@@ -79,10 +79,14 @@ impl<'a> Index<'a> {
             }
         }
         for row in chapters.iter().flat_map(Chapter::rows) {
-            if let (Some(target), Some(path)) = (&row.target, &row.figure) {
+            if let Some(path) = &row.figure {
                 if !files.contains(path) {
                     return Err(format!("記載事項の掲載図がありません　{path}"));
                 }
+                let target = row
+                    .target
+                    .as_ref()
+                    .ok_or_else(|| format!("掲載図の参照元がありません　{path}"))?;
                 locations
                     .get_mut(target.id.as_str())
                     .unwrap()

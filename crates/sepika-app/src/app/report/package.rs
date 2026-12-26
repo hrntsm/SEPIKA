@@ -96,7 +96,7 @@ impl Report<'_> {
         let mut paths: Vec<_> = files.iter().map(|f| f.0.as_str()).collect();
         paths.push("manifest.json");
         files.push(("manifest.json".into(),json_text(json!({
-            "schema":"report.schema.json","schema_version":SCHEMA_VERSION,"entry":"index.html","references":"data/references.json","figures":"data/figures.json","catalog_version":coverage::CATALOG_VERSION,"options":self.options,"report_id":self.id,"revision":1,"generated_unix_ms":self.generated_unix_ms,"timezone":"UTC",
+            "schema":"report.schema.json","schema_version":SCHEMA_VERSION,"entry":"index.html","references":"data/references.json","figures":"data/figures.json","catalog_version":coverage::CATALOG_VERSION,"options":self.options,"report_id":self.id,"revision":REVISION,"generated_unix_ms":self.generated_unix_ms,"timezone":"UTC",
             "program":"SEPIKA","version":env!("CARGO_PKG_VERSION"),"input":self.input,"scope":"excerpt","files":paths,
             "legal_review":"unverified","designer_review":"unreviewed","building":null,
             "gaps":self.gaps,"chapters":contents

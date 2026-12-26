@@ -18,11 +18,13 @@ mod links;
 mod markdown;
 mod markup;
 mod package;
+mod pdf;
 mod svg;
 mod validate;
 
 pub use coverage::{ReportCoverage, ReportDetail, ReportRequirement};
 
+const REVISION: u32 = 1;
 const SCHEMA_VERSION: u32 = 7;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -248,6 +250,23 @@ struct Component<'a> {
 }
 
 impl App {
+    /// 既定の章を含む計算書抜粋を単独の PDF に保存する。
+    pub fn save_calculation_pdf(&self, path: &std::path::Path) -> Result<(), String> {
+        self.save_calculation_pdf_with_options(path, ReportOptions::default())
+    }
+
+    /// 選択した章を記録済みの内容から組版する。組版失敗時は保存先を変更しない。
+    pub fn save_calculation_pdf_with_options(
+        &self,
+        path: &std::path::Path,
+        options: ReportOptions,
+    ) -> Result<(), String> {
+        let report = Report::collect_with(self, options)?;
+        report.validate()?;
+        let bytes = report.pdf()?;
+        sepika_io::report::save_report_pdf(path, &bytes).map_err(|e| e.to_string())
+    }
+
     /// 指定した抜粋を保存する場合の記載状況を、呼出時の記録から返す。
     pub fn preview_calculation_report(
         &self,

@@ -8,6 +8,7 @@ license = "MIT"
 test-support = []
 
 [dependencies]
+sepika-pdf = { path = "../sepika-pdf" }
 sepika-section = { path = "../sepika-section" }
 sepika-core = { path = "../sepika-core" }
 sepika-element = { path = "../sepika-element" }
