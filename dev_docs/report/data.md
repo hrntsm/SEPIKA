@@ -4,13 +4,13 @@
 
 【独自提案】Phase 1 で定めた全体版の論理構造と不変条件。以下の名前は説明用。[計算時入力と根拠の閲覧](../../docs/guide/results/view-help/references.md)、[保存結果の有効性](../../docs/guide/files/formats/project/results.md)を引き継ぐ。
 
-Phase 4.6 の[抜粋版](../../docs/guide/preparation/11_出力と保存.md)は[形式版10のスキーマ](../../crates/sepika-app/src/app/report/report.schema.json)と[方法・単位](../../crates/sepika-app/src/app/report/methods.json)を同梱する。[記載事項](requirements.md)の65行を[照合用定義](../../crates/sepika-app/src/app/report/requirements.tsv)に収め、方向別の指定ルートと掲載状況を照合する。個別の適用条件の自動判定、計算書全体の設計者確認、資料本体の添付、改訂間の追跡は対象外。計算時の記録がない既存データから判定を作り直さない。
+Phase 4.7 の[抜粋版](../../docs/guide/preparation/11_出力と保存.md)は[形式版11のスキーマ](../../crates/sepika-app/src/app/report/report.schema.json)と[方法・単位](../../crates/sepika-app/src/app/report/methods.json)を同梱する。[記載事項](requirements.md)の65行を[照合用定義](../../crates/sepika-app/src/app/report/requirements.tsv)に収め、方向別の指定ルートと掲載状況を照合する。個別の適用条件の自動判定、計算書全体の設計者確認、資料本体の添付、改訂間の追跡は対象外。計算時の記録がない既存データから判定を作り直さない。
 
-形式版10では `manifest.json` の `entry` が HTML の目次、`references` が根拠索引を示す。章と表と図を一度組み立て、Markdown と HTML で共有する。索引の `locations` は改訂内の ID をキーに、HTML の掲載章（行のアンカーはキーと同じ）、Markdown の掲載章、JSON のファイルと JSON Pointer を持つ。`related` は関連する行、`backlinks` はその逆引きで、計算の依存関係には使わない。入力内の ID は生成時と計算時の入力版で区別する。
+形式版11では `manifest.json` の `entry` が HTML の目次、`references` が根拠索引を示す。章と表と図を一度組み立て、Markdown と HTML で共有する。索引の `locations` は改訂内の ID をキーに、HTML の掲載章（行のアンカーはキーと同じ）、Markdown の掲載章、JSON のファイルと JSON Pointer を持つ。`related` は関連する行、`backlinks` はその逆引きで、計算の依存関係には使わない。入力内の ID は生成時と計算時の入力版で区別する。
 
 `manifest.json` の `figures` が図面索引 `data/figures.json` を指す。図ごとに識別子、掲載章、SVG の相対パス、入力版、実行 ID、凡例、明細と配置できない理由を持つ。明細の `target` は根拠索引のキーで、同索引の `figures` が掲載図のパスを持つ。生成時入力は `current`、解析時・検定時入力は各実行の `snapshot_id` を使う。座標の投影・寸法線・文字の配置は描画に限る。
 
-形式版10では、章と図を組み立ててから `data/coverage.json` の65項目を照合する。各項目の `x`・`y` が方向別の概要、`details` が対象別の掲載状況である。`target` は対象の表示名、`element` は必要要素、`status` と `reason` は記録の状態と理由、`figure` は同梱図の相対パス、`evidence_id` は掲載した行の根拠 ID を示す。図と根拠 ID は該当しない場合に null とする。抜粋対象外・指定ルート外には掲載先を持たせない。対象別の行は根拠索引から JSON Pointer で参照できる。図の欠落と設計上の超過は別に扱う。
+形式版11では、章と図を組み立ててから `data/coverage.json` の65項目を照合する。各項目の `x`・`y` が方向別の概要、`details` が対象別の掲載状況である。`target` は対象の表示名、`element` は必要要素、`status` と `reason` は記録の状態と理由、`figure` は同梱図の相対パス、`evidence_id` は掲載した行の根拠 ID を示す。図と根拠 ID は該当しない場合に null とする。抜粋対象外・指定ルート外には掲載先を持たせない。対象別の行は根拠索引から JSON Pointer で参照できる。図の欠落と設計上の超過は別に扱う。
 
 第12章の外力分布は Ds 判定用と保有耐力比較用の評価点ごとに、保存済みの `forces` の `external_n`（上層外力）と `reference_n`（基準外力）を示す。層せん断力から各階の作用力を復元しない。荷重係数 `load_factor`、部材群別の切断面記録 `cuts` と設計入力 `member_capacities_n` を区別する。局所断面力 `member_section_forces` は i 端・中央・j 端の順で、軸力は引張正。評価時の `hinges` と過去の事象 `earlier_hinges` は計算記録の組立時に分ける。旧記録の null と発生なしの空配列を区別する。
 
@@ -25,6 +25,14 @@ Phase 4.6 の[抜粋版](../../docs/guide/preparation/11_出力と保存.md)は[
 第10〜12章のグラフは `figures.json` の `plot.x`・`plot.y` に軸と単位、`levels` に記録した標高または層番号の目盛を持つ。`samples` は `items` と同順で、`xy` は各軸の値、`join` は前点への接続、`marked` は強調を示す。欠測時の `xy` は null。図上のモデル座標 `point_mm` と区別する。
 
 第11章では直交架構の `rigidity_cases` と剛床応答の `rigid_floor` を区別する。第12章では `holding.json` の `details.evaluation.history` が壁展開後の部材座標、層の上下 FL、実行別の確定応答を持つ。図の `snapshot` は評価時の `settings_id`、`sources` は地震静的の実行、`evaluations` は増分解析の実行 ID・目的・ステップ。図と数値表は同じ判定記録に結び付く。
+
+## 形式版11の記録
+
+- `report_info.load_bases` は荷重ケースIDをキーとする。設計者が確認したケースの直列化結果の SHA-256 を `case_digest` に記録する。IDと内容が一致したケースだけを関連付ける。モデル全体の同一性や資料の正当性を証明する値ではない。荷重図の対象は生成時の入力で、計算時の入力と混同しない。
+- `coverage` の明細は掲載状況 `status`、計算記録の状態 `calculation`、採否 `adoption`、判定 `verdict` を別に持つ。状態がないときは null。方向別の適用条件は `applicability` に残す。別量で比較・不使用は参考等。別途照査と未検定は不足等。
+- `checks` の `section_check.comparison` には方式ごとの単位付きの比較量、`unused_limit` には不使用の理由を残す。`additional.outcome` は未検定理由を含む。`loads[].route_two_stories` は検定用荷重別の階・全体と筋かいの水平力（N）・割増率。`seismic_scope` は検定位置・接合部・壁の適用範囲。
+- 床板の `basis` と小梁の `transfer`・`deflection_limit_denom` は検定時の記録。端0・1の反力（N）と伝達先は同順。材軸距離は mm。旧記録から支持・端部荷重・許容値を復元しない。
+- `holding[].record.details.evaluation.groups` は層別の所属部材、柱梁群、壁・筋かい群、代表種別とDs候補または理由、付着確認の残件。採用の可否は方向・符号ごとの判定記録と層別の比較を参照する。
 
 ## 一式と版
 
@@ -45,7 +53,7 @@ Phase 4.6 の[抜粋版](../../docs/guide/preparation/11_出力と保存.md)は[
 
 版は独立に管理する。プログラム版が同じでも解析・検定の各計算契約版の一致を要求する。記載事項版が変われば適用と掲載の照合を更新する。過去版を新しい法令版や入力で書き換えない。データ形式版は [OVIKA のスキーマ版](../adr/0014-schema-compatibility.md)と別に扱う。
 
-形式版10の `report_info.json` の `reviews` は記載事項 ID ごとに X、Y の順で判断根拠・確認者・確認日・該当なしの選択・確認時の改訂を保持する。`coverage.json` の `applicability` は設計者判断の記録、`summary` は明細行の記録数・不足等・参考等・NG 内数。採否や法的充足を表さない。確認欄はモデルや結果に結び付いた電子署名ではない。
+形式版11の `report_info.json` の `reviews` は記載事項 ID ごとに X、Y の順で判断根拠・確認者・確認日・該当なしの選択・確認時の改訂を保持する。`coverage.json` の `applicability` は設計者判断の記録、`summary` は明細行の記録数・不足等・参考等・NG 内数。採否や法的充足を表さない。確認欄はモデルや結果に結び付いた電子署名ではない。
 
 `metrics.json` と `holding.json` の `factors` は設計時の Fs、Fe の順で、旧記録では null。`holding.json` の `evaluation.member_ranks` は地上層の部材種別候補、`manual_rank` は手動指定。層の比較・保留理由とは別に読む。層別の比較に至らない場合も記録済みの部材を残す。
 
