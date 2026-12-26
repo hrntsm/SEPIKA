@@ -318,7 +318,7 @@ fn 方向別のルート照合で全65項目を保持し未指定を推定しな
 }
 
 #[test]
-fn 片方向の不足と抜粋対象外を区別し両形式から同じ章を除外する() {
+fn 片方向の不足と抜粋対象外を区別し全形式から同じ章を除外する() {
     let app = portal();
     let options = ReportOptions {
         route_x: ReportRoute::Route3,
@@ -335,7 +335,12 @@ fn 片方向の不足と抜粋対象外を区別し両形式から同じ章を�
         .unwrap()
         .into_iter()
         .collect::<BTreeMap<_, _>>();
+    assert!(files["index.html"].contains("X ルート3　／　Y ルート2"));
     for path in [
+        "html/07_断面検定.html",
+        "html/08_床板・二次部材.html",
+        "html/11_剛性率・偏心率等.html",
+        "html/12_保有水平耐力.html",
         "data/checks.json",
         "data/metrics.json",
         "data/holding.json",
@@ -346,6 +351,7 @@ fn 片方向の不足と抜粋対象外を区別し両形式から同じ章を�
     ] {
         assert!(!files.contains_key(path));
         assert!(!files["README.md"].contains(path));
+        assert!(!files["index.html"].contains(path));
     }
     let coverage: Value = serde_json::from_str(&files["data/coverage.json"]).unwrap();
     let row = |id: &str| {
@@ -581,6 +587,9 @@ fn 既存の章と計算記録を保って全章から同じ版を参照する()
         .collect::<BTreeMap<_, _>>();
     let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
     assert_eq!(manifest["report_id"], report.id);
+    assert_eq!(manifest["schema_version"], 3);
+    assert!(files["index.html"].contains("形式版 3"));
+    assert!(files["index.html"].contains(&report.id));
     assert_eq!(
         files["data/checks.json"],
         serde_json::to_string_pretty(&report.checks).unwrap() + "\n"

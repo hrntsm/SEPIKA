@@ -17,6 +17,8 @@ mod markdown;
 mod package;
 mod validate;
 
+const SCHEMA_VERSION: u32 = 3;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub enum ReportRoute {
     #[default]

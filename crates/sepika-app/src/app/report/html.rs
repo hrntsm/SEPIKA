@@ -1,7 +1,7 @@
 use super::{
     document::{Block, Chapter, Row, Table},
     links::Index,
-    Report,
+    SCHEMA_VERSION,
 };
 use std::fmt::Write;
 
@@ -22,8 +22,14 @@ fn escape(s: &str) -> String {
     out
 }
 
+pub(super) struct Header {
+    pub generation: u64,
+    pub route_x: &'static str,
+    pub route_y: &'static str,
+}
+
 pub(super) fn page(
-    report: &Report<'_>,
+    header: &Header,
     chapters: &[Chapter],
     active: Option<&Chapter>,
     index: &Index<'_>,
@@ -56,12 +62,12 @@ pub(super) fn page(
     }
     write!(
         out,
-        r#"</nav><footer>SEPIKA {}<br>形式版 3 ・ 初版</footer></aside>
+        r#"</nav><footer>SEPIKA {}<br>形式版 {SCHEMA_VERSION} ・ 初版</footer></aside>
 <main id="main"><header><div class="eyebrow">構造計算書　／　抜粋</div>
 <h1>{title}</h1><div class="meta">計算書ID　{}　・　編集世代 {}</div>"#,
         env!("CARGO_PKG_VERSION"),
-        escape(&report.id),
-        report.input.generation
+        escape(index.report_id),
+        header.generation
     )
     .unwrap();
     if let Some(c) = active {
@@ -79,7 +85,7 @@ pub(super) fn page(
 <p>照合用ルート　X {}　／　Y {}</p>
 <p>記録の有無と検定の判定は別々に確認してください。ルートの成立・提出図書の充足・設計者の確認は未確認です。</p>
 <div class="actions"><a href="{}">記録の不足・既知の超過</a><a href="html/記載事項一覧.html">記載事項一覧</a><a href="html/13_計算診断.html">計算診断</a></div></section>
-<h2>収録した章</h2><div class="cards">"#,report.options.route_x.label(),report.options.route_y.label(),chapters[0].html).unwrap();
+<h2>収録した章</h2><div class="cards">"#,escape(header.route_x),escape(header.route_y),chapters[0].html).unwrap();
         for c in chapters {
             write!(out,r#"<a class="card" href="{}"><strong>{}</strong><span aria-hidden="true">↗</span></a>"#,c.html,c.title).unwrap();
         }
