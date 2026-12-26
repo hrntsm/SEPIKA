@@ -363,6 +363,8 @@ fn eigen_from_matrices(
         .map_err(|e| SolveError::NonConvergence(format!("曲げせん断固有値: {e:?}")))?;
     let modes = &t * eig.U();
     let mut result = LumpedMassModal::default();
+    let planar_axis = [lm.dir.horizontal_index()];
+    let directions: &[usize] = if ns == 2 { &planar_axis } else { &[0, 1] };
     for j in 0..n_modes.min(nd) {
         let w2 = eig.S()[j];
         let period = super::super::period_s(w2)
@@ -377,24 +379,29 @@ fn eigen_from_matrices(
         } else {
             (0..nd).map(|i| modes[(i, j)].abs()).fold(0.0, f64::max)
         };
+        let phi: Vec<_> = (0..nd).map(|i| modes[(i, j)] / scale).collect();
+        super::eigen::record_participation(
+            &mut result.participation,
+            directions,
+            ns,
+            &phi,
+            &mul(mass, &phi),
+            lm.total_mass_t(),
+        )?;
         let mut xyz = vec![[0.0; 3]; n];
         let mut rotations = vec![[0.0; 2]; n];
         let mut shape = vec![0.0; n];
         for i in 0..n {
             if ns == 2 {
                 let axis = lm.dir.horizontal_index();
-                xyz[i][axis] = modes[(i * ns, j)] / scale;
-                rotations[i][1 - axis] =
-                    modes[(i * ns + 1, j)] / scale * if axis == 1 { -1.0 } else { 1.0 };
+                xyz[i][axis] = phi[i * ns];
+                rotations[i][1 - axis] = phi[i * ns + 1] * if axis == 1 { -1.0 } else { 1.0 };
                 shape[i] = xyz[i][axis];
             } else {
                 for c in 0..3 {
-                    xyz[i][c] = modes[(i * ns + c, j)] / scale;
+                    xyz[i][c] = phi[i * ns + c];
                 }
-                rotations[i] = [
-                    modes[(i * ns + 3, j)] / scale,
-                    modes[(i * ns + 4, j)] / scale,
-                ];
+                rotations[i] = [phi[i * ns + 3], phi[i * ns + 4]];
                 shape[i] = xyz[i][0].hypot(xyz[i][1]);
             }
         }
@@ -930,6 +937,9 @@ mod tests {
         assert_eq!(modal.period.len(), 2);
         near(modal.omega2[0], (2.8 - 3.04_f64.sqrt()) / 2.0);
         near(modal.omega2[1], (2.8 + 3.04_f64.sqrt()) / 2.0);
+        near(modal.participation[0][1].cumulative_mass_ratio, 1.);
+        assert!(modal.participation[0][0].effective_mass_t < 2.);
+        assert!(modal.participation[1].is_empty());
         let (_, k) = restoring(&lm, &mut axes(&lm).unwrap(), &[0.0; 2], false).unwrap();
         for i in 0..2 {
             let u = modal.shapes[i][0];
@@ -961,6 +971,13 @@ mod tests {
         near(u[4], 1.5);
         let modes = eigen(&lm, 5).unwrap();
         assert_eq!(modes.period.len(), 5);
+        for axis in 0..2 {
+            near(modes.participation[axis][4].cumulative_mass_ratio, 1.);
+            for c in 0..2 {
+                let sum: f64 = (0..5).map(|j| modes.stimulus(axis, j, 0).unwrap()[c]).sum();
+                near(sum, if axis == c { 1. } else { 0. });
+            }
+        }
         for j in 0..5 {
             let v = modes.shapes_xyz[j][0];
             let r = modes.bending_rotations[j][0];

@@ -753,6 +753,86 @@ impl App {
                     });
                 },
             );
+            for (axis, modes) in modal.participation.iter().enumerate() {
+                if modes.is_empty() {
+                    continue;
+                }
+                ui.push_id(("lumped_participation", axis), |ui| {
+                    let dir = ["X", "Y"][axis];
+                    ui.label(format!("{dir} 方向入力の刺激係数と有効質量"));
+                    crate::table_util::standard_table(
+                        ui,
+                        "participation",
+                        &[
+                            Col::label("次数"),
+                            Col::num("刺激係数").hover("上表のモード形状の正規化に対応します。"),
+                            Col::num("有効質量 [t]"),
+                            Col::num("有効質量比 [%]"),
+                            Col::num("累積有効質量比 [%]")
+                                .hover("全質量を分母とし、表示次数までを累積します。"),
+                        ],
+                        modes.len(),
+                        |row| {
+                            let j = row.index();
+                            let p = modes[j];
+                            row.col(|ui| {
+                                ui.label((j + 1).to_string());
+                            });
+                            for value in [
+                                p.factor,
+                                p.effective_mass_t,
+                                100.0 * p.mass_ratio,
+                                100.0 * p.cumulative_mass_ratio,
+                            ] {
+                                row.col(|ui| {
+                                    crate::table_util::text_cell(ui, &format!("{value:.6}"))
+                                });
+                            }
+                        },
+                    );
+                    ui.collapsing(format!("{dir} 方向入力の水平刺激関数"), |ui| {
+                        let id = ui.id().with("mode");
+                        let mut j = ui
+                            .data(|d| d.get_temp::<usize>(id))
+                            .unwrap_or(0)
+                            .min(modes.len() - 1);
+                        egui::ComboBox::from_id_salt("order").show_index(
+                            ui,
+                            &mut j,
+                            modes.len(),
+                            |k| format!("第 {} 次", k + 1),
+                        );
+                        ui.data_mut(|d| d.insert_temp(id, j));
+                        crate::table_util::standard_table(
+                            ui,
+                            "stimulus",
+                            &[Col::label("階"), Col::num("X 成分"), Col::num("Y 成分")],
+                            lm.stories.len(),
+                            |row| {
+                                let i = lm.stories.len() - 1 - row.index();
+                                let floor = self
+                                    .session
+                                    .state()
+                                    .model
+                                    .stories
+                                    .get(i + 1)
+                                    .map_or("-", |s| s.name.as_str());
+                                row.col(|ui| crate::table_util::text_cell(ui, floor));
+                                if let Some(v) = modal.stimulus(axis, j, i) {
+                                    for component in v {
+                                        row.col(|ui| {
+                                            crate::table_util::text_cell(
+                                                ui,
+                                                &format!("{component:.6}"),
+                                            )
+                                        });
+                                    }
+                                }
+                            },
+                        );
+                    });
+                });
+            }
         }
 
         ui.separator();

@@ -487,6 +487,11 @@ fn gevd_jacobi(k_in: &[f64], m_in: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
     (sorted_vals, sorted_vecs)
 }
 
+/// 一般化質量 φᵀMφ（正）と φᵀMr から刺激係数と有効質量 [t] を返す。
+pub(super) fn participation_and_mass(generalized: f64, coupling: f64) -> (f64, f64) {
+    (coupling / generalized, coupling * coupling / generalized)
+}
+
 /// [`compute_participation`] の戻り値
 /// （刺激係数・有効質量・節点単位のモード形状のタプル）。
 type ParticipationResult = (Vec<[f64; 3]>, Vec<[f64; 3]>, Vec<Vec<[f64; 6]>>);
@@ -534,8 +539,10 @@ fn compute_participation(
                 for a in 0..n_free {
                     phi_m_r += m_phi[a] * r[a];
                 }
-                participation[m_idx][dir_idx] = phi_m_r / phi_m_phi;
-                effective_mass[m_idx][dir_idx] = phi_m_r * phi_m_r / phi_m_phi;
+                (
+                    participation[m_idx][dir_idx],
+                    effective_mass[m_idx][dir_idx],
+                ) = participation_and_mass(phi_m_phi, phi_m_r);
             }
         }
 
