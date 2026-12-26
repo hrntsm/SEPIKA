@@ -10,7 +10,7 @@ use sepika_element::factory::{
     build_hinge_view, ensure_nonlinear_input, nonlinear_input_issues_for_kind, AnalysisHingeModel,
     HingeView, StrengthBasis,
 };
-use sepika_job::compute::{compute_linear_static, compute_pushover};
+use sepika_job::compute::{compute_linear_static, compute_pushover, compute_time_history};
 use sepika_job::error::JobError;
 use sepika_job::{prepare_model_for_analysis, AnalysisSettings};
 use sepika_math::solver::SolveError;
@@ -21,15 +21,22 @@ use sepika_solver::statics::linear::linear_static_once;
 
 const DL: LoadCaseId = LoadCaseId(0);
 
-fn cantilever(material: Material, damper_weight: bool) -> Model {
-    let mut section = SectionShape::SteelH {
+fn h_section() -> SectionShape {
+    SectionShape::SteelH {
         height: 400.0,
         width: 200.0,
         web_thick: 8.0,
         flange_thick: 12.0,
         root_r: Some(0.0),
     }
-    .to_section(SectionId(0), "C1".into());
+}
+
+fn cantilever(material: Material, damper_weight: bool) -> Model {
+    cantilever_with_shape(material, damper_weight, h_section())
+}
+
+fn cantilever_with_shape(material: Material, damper_weight: bool, shape: SectionShape) -> Model {
+    let mut section = shape.to_section(SectionId(0), "C1".into());
     section.material = Some(material.id);
     section.frame_use = Some(FrameSectionUse::Column);
     Model {
@@ -234,62 +241,129 @@ fn assert_material_mismatch(reason: &str, material: &Material) {
     assert!(!reason.contains("降伏強度"), "{reason}");
 }
 
+fn steel_shapes() -> Vec<SectionShape> {
+    vec![
+        h_section(),
+        SectionShape::SteelBox {
+            height: 300.0,
+            width: 300.0,
+            thick: 10.0,
+            horizontal_thick: 10.0,
+            corner_r: Some(0.0),
+        },
+        SectionShape::SteelPipe {
+            outer_dia: 300.0,
+            thick: 10.0,
+        },
+        SectionShape::SteelChannel {
+            height: 150.0,
+            width: 75.0,
+            web_thick: 6.0,
+            flange_thick: 8.0,
+        },
+        SectionShape::SteelAngle {
+            leg_a: 100.0,
+            leg_b: 100.0,
+            thick: 10.0,
+        },
+        SectionShape::SteelTee {
+            height: 300.0,
+            width: 200.0,
+            web_thick: 8.0,
+            flange_thick: 12.0,
+        },
+        SectionShape::SteelFlatBar {
+            width: 100.0,
+            thick: 12.0,
+        },
+        SectionShape::SteelRoundBar { dia: 50.0 },
+    ]
+}
+
 #[test]
 fn 鋼断面と主材料の区分不一致は自重方式とfyによらず診断する() {
-    for damper_weight in [false, true] {
-        for material in [rebar(), concrete(None), concrete(Some(100.0))] {
-            let mut model = cantilever(material.clone(), damper_weight);
-            model.validate().unwrap();
+    for shape in steel_shapes() {
+        for damper_weight in [false, true] {
+            for material in [rebar(), concrete(None), concrete(Some(100.0))] {
+                let mut model =
+                    cantilever_with_shape(material.clone(), damper_weight, shape.clone());
+                model.validate().unwrap();
 
-            let error = prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None)
-                .err()
-                .unwrap();
-            let JobError::InvalidInput(reason) = error else {
-                panic!("{error}");
-            };
-            assert_material_mismatch(&reason, &material);
-
-            let error = compute_linear_static(model.clone(), DL).unwrap_err();
-            let JobError::Prepare(reason) = error else {
-                panic!("{error}");
-            };
-            assert_material_mismatch(&reason, &material);
-
-            for error in [
-                Analysis::prepare(&model).err().unwrap(),
-                linear_static_once(&model, DL).unwrap_err(),
-            ] {
-                let SolveError::InvalidInput(reason) = error else {
+                let error =
+                    prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None)
+                        .err()
+                        .unwrap();
+                let JobError::InvalidInput(reason) = error else {
                     panic!("{error}");
                 };
                 assert_material_mismatch(&reason, &material);
-            }
-            let dofmap = DofMap::build(&model);
-            let reducer = Reducer::build(&model, &dofmap);
-            assert_material_mismatch(
-                &pushover_analysis::<sepika_design_jp::steel::limits::SteelLimits>(
-                    &model,
-                    &dofmap,
-                    &reducer,
-                    SeismicDir::X,
-                    24,
-                    5.0,
-                    &[],
-                )
-                .unwrap_err(),
-                &material,
-            );
 
-            assert_material_mismatch(&ensure_nonlinear_input(&model).unwrap_err(), &material);
-            for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
-                let issues = nonlinear_input_issues_for_kind(&model, kind);
-                assert_eq!(issues.len(), 1, "{issues:?}");
-                assert_material_mismatch(&issues[0], &material);
+                let error = compute_linear_static(model.clone(), DL).unwrap_err();
+                let JobError::Prepare(reason) = error else {
+                    panic!("{error}");
+                };
+                assert_material_mismatch(&reason, &material);
+
+                for error in [
+                    Analysis::prepare(&model).err().unwrap(),
+                    linear_static_once(&model, DL).unwrap_err(),
+                ] {
+                    let SolveError::InvalidInput(reason) = error else {
+                        panic!("{error}");
+                    };
+                    assert_material_mismatch(&reason, &material);
+                }
+                let dofmap = DofMap::build(&model);
+                let reducer = Reducer::build(&model, &dofmap);
+                assert_material_mismatch(
+                    &pushover_analysis::<sepika_design_jp::steel::limits::SteelLimits>(
+                        &model,
+                        &dofmap,
+                        &reducer,
+                        SeismicDir::X,
+                        24,
+                        5.0,
+                        &[],
+                    )
+                    .unwrap_err(),
+                    &material,
+                );
+
+                let error = compute_pushover(model.clone(), AnalysisSettings::default())
+                    .unwrap_err()
+                    .to_string();
+                assert_material_mismatch(&error, &material);
+
+                for th_nonlinear in [false, true] {
+                    let settings = AnalysisSettings {
+                        th_nonlinear,
+                        ..Default::default()
+                    };
+                    let error = compute_time_history(
+                        model.clone(),
+                        settings,
+                        sepika_solver::dynamic::timehistory::GroundMotion {
+                            dt: 0.01,
+                            accel_x: vec![0.0, 0.0],
+                            accel_y: None,
+                        },
+                    )
+                    .unwrap_err()
+                    .to_string();
+                    assert_material_mismatch(&error, &material);
+                }
+
+                assert_material_mismatch(&ensure_nonlinear_input(&model).unwrap_err(), &material);
+                for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
+                    let issues = nonlinear_input_issues_for_kind(&model, kind);
+                    assert_eq!(issues.len(), 1, "{issues:?}");
+                    assert_material_mismatch(&issues[0], &material);
+                }
+                let view = hinge_view(&model);
+                assert!(matches!(view.model, AnalysisHingeModel::ConcentratedSpring));
+                assert!(view.backbone.is_none() && view.total_backbone.is_none());
+                assert_material_mismatch(&view.unavailability_reason.unwrap(), &material);
             }
-            let view = hinge_view(&model);
-            assert!(matches!(view.model, AnalysisHingeModel::ConcentratedSpring));
-            assert!(view.backbone.is_none() && view.total_backbone.is_none());
-            assert_material_mismatch(&view.unavailability_reason.unwrap(), &material);
         }
     }
 }
