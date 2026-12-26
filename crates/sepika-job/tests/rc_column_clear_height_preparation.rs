@@ -1,5 +1,6 @@
-use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
-use sepika_core::model::{FrameSectionUse, Model, PanelZoneMode, Section};
+use sepika_core::diagnostic::{DiagSeverity, DiagTarget};
+use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId};
+use sepika_core::model::{FrameSectionUse, MaterialCategory, Model, PanelZoneMode, Section};
 use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RebarSize, SectionShape};
 
 #[path = "../../sepika-design-jp/tests/fixtures/rc_column_axial_boundary_model.rs"]
@@ -59,6 +60,32 @@ fn model_with_top_girder(depth_mm: f64) -> Model {
     model
 }
 
+fn add_h_girder(model: &mut Model, end: NodeId, offset_mm: [f64; 3]) -> ElemId {
+    let z_mm = model.node(end).unwrap().coord[2];
+    let id = add_girder(model, end, [0.0, 3000.0, z_mm], 600.0);
+    let mut steel = model.materials[1].clone();
+    steel.id = MaterialId(model.materials.len() as u32);
+    steel.name = "SN400B".into();
+    steel.category = MaterialCategory::Steel;
+    steel.fy = None;
+    let girder = &mut model.elements[id.index()];
+    girder.end_offsets_mm = [offset_mm; 2];
+    let sid = girder.section.unwrap();
+    let mut section = SectionShape::SteelH {
+        height: 600.0,
+        width: 200.0,
+        web_thick: 11.0,
+        flange_thick: 20.0,
+        root_r: Some(0.0),
+    }
+    .to_section(sid, "H-600×200×11×20".into());
+    section.frame_use = Some(FrameSectionUse::Girder);
+    section.material = Some(steel.id);
+    model.materials.push(steel);
+    model.sections[sid.index()] = section;
+    id
+}
+
 fn preparation_error(model: &mut Model) -> String {
     let before = bincode::serialize(model).unwrap();
     let error = sepika_job::prepare_model_for_analysis(model, &Default::default(), None)
@@ -78,6 +105,7 @@ fn confirmed_girder_face_supplies_the_rc_column_clear_height_to_preparation() {
     let report = sepika_job::prepare_model_for_analysis(&mut model, &Default::default(), None)
         .expect("接続大梁の実面から内法高さを確認できる");
     assert!(report.panels.is_empty());
+    assert!(report.notices.iter().all(|d| d.code != "D07044"));
     // 柱脚は直交部材がなく距離ゼロを確認、柱頭は梁せい600の内側面まで300。
     assert_eq!(model.elements[0].rigid_zone.face_i, Some(0.0));
     assert_eq!(model.elements[0].rigid_zone.face_j, Some(300.0));
@@ -91,6 +119,85 @@ fn confirmed_girder_face_supplies_the_rc_column_clear_height_to_preparation() {
         sepika_design_jp::rc::rc_member_clear_span(&model.elements[0], &model).unwrap(),
         2700.0
     );
+}
+
+#[test]
+fn h_girder_warns_at_each_column_end_and_recovers_the_outer_flange_forces() {
+    for circle in [false, true] {
+        let mut model = input::column_model(circle, -100_000.0);
+        model.panel_zone = PanelZoneMode::None;
+        model.girder_torsion = sepika_core::model::GirderTorsionMode::Keep;
+        add_h_girder(&mut model, NodeId(0), [0.0; 3]);
+        add_h_girder(&mut model, NodeId(1), [0.0, 0.0, 50.0]);
+        let report =
+            sepika_job::prepare_model_for_analysis(&mut model, &Default::default(), None).unwrap();
+        let warnings: Vec<_> = report
+            .notices
+            .iter()
+            .filter(|d| d.code == "D07044")
+            .collect();
+        assert_eq!(warnings.len(), 2);
+        for (d, end, beam) in [
+            (warnings[0], "i端", "大梁 ID 1"),
+            (warnings[1], "j端", "大梁 ID 2"),
+        ] {
+            assert_eq!(d.severity, DiagSeverity::Warning);
+            assert_eq!(d.target, Some(DiagTarget::Member(ElemId(0))));
+            assert_eq!(d.position.as_deref(), Some(end));
+            for text in [
+                beam,
+                "RC柱梁",
+                "フランジ外面",
+                "仮定",
+                "2450.0 mm",
+                "接合詳細",
+            ] {
+                assert!(d.contains(text), "{d:?}");
+            }
+        }
+        let response =
+            sepika_solver::statics::linear::linear_static_once(&model, LoadCaseId(0)).unwrap();
+        let (column, faces) = &response.rc_column_face_forces[0];
+        assert_eq!(*column, ElemId(0));
+        for (face, expected_mm) in faces.iter().zip([300.0, 2750.0]) {
+            let row = face.as_ref().unwrap().as_ref().unwrap();
+            assert_eq!(row.face.position_mm, expected_mm);
+            assert!(row.forces.as_ref().unwrap().iter().all(Result::is_ok));
+        }
+    }
+}
+
+#[test]
+fn steel_at_base_does_not_hide_disconnected_rc_girder_at_top() {
+    let mut model = model_with_top_girder(600.0);
+    model.elements[1].end_offsets_mm[0] = [0.0, 1000.0, 0.0];
+    add_h_girder(&mut model, NodeId(0), [0.0; 3]);
+    let error = preparation_error(&mut model);
+    assert!(
+        error.contains("j端") && error.contains("大梁 ID 1") && error.contains("接触しません"),
+        "{error}"
+    );
+}
+
+#[test]
+fn missing_contact_or_sideways_h_flange_stops_preparation() {
+    for (offset, reference, reason) in [
+        ([1000.0, 0.0, 0.0], [0.0, 0.0, 1.0], "接触しません"),
+        (
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            "接合境界を一つの断面位置で表せません",
+        ),
+    ] {
+        let mut model = model_with_top_girder(600.0);
+        let beam = add_h_girder(&mut model, NodeId(0), offset);
+        model.elements[beam.index()].local_axis.ref_vector = reference;
+        let error = preparation_error(&mut model);
+        assert!(
+            error.contains("i端") && error.contains("大梁 ID 2") && error.contains(reason),
+            "{error}"
+        );
+    }
 }
 
 #[test]

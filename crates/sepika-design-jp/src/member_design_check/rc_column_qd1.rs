@@ -258,6 +258,7 @@ mod tests {
             ends: [Some(Ok(face)), Some(Ok(face))],
             has_positive_span: true,
             outer_mm: [None, None],
+            h_girders: Default::default(),
         };
         let empty = FaceResponses::new();
         let input = input(

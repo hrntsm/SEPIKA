@@ -1,8 +1,8 @@
 use sepika_core::adjacency::NodeAdjacency;
+use sepika_core::diagnostic::Diagnostic;
 use sepika_core::face_distance::{rc_column_check_faces, RcColumnGirderFace, RcColumnGirderFaces};
 use sepika_core::geom::vec3::dist;
-use sepika_core::ids::ElemId;
-use sepika_core::model::{ElementData, ElementKind, FrameSectionUse, Model};
+use sepika_core::model::{ElementData, FrameSectionUse, Model};
 use sepika_core::structure_kind::{structure_kind_of, StructureKind};
 use std::fmt;
 
@@ -132,25 +132,31 @@ pub(crate) fn rc_column_height_from_ends(
     Ok(height_mm)
 }
 
-fn rc_column_clear_height_mm(
+fn check_column_height(
     model: &Model,
     elem: &ElementData,
     adjacency: &NodeAdjacency,
-) -> Result<f64, String> {
+    notices: &mut Vec<Diagnostic>,
+) -> Result<(), String> {
+    rc_member_clear_span(elem, model)
+        .map_err(|error| format!("終局検定に用いる内法長さ: {error}"))?;
     let length_mm = model.member_length(elem);
-    let geometry = rc_column_check_faces(model, elem, adjacency);
-    if !length_mm.is_finite()
-        || length_mm <= 0.0
-        || geometry
-            .as_ref()
-            .is_some_and(|geometry| !geometry.has_positive_span)
-    {
+    let geometry =
+        rc_column_check_faces(model, elem, adjacency).ok_or("柱の実材端面を確認できません")?;
+    if !length_mm.is_finite() || length_mm <= 0.0 || !geometry.has_positive_span {
         return Err("有限で正の内法高さを持つ柱区間が成立しません".into());
     }
-    rc_column_height_from_ends(
-        length_mm,
-        &rc_column_end_faces(elem, length_mm, geometry.as_ref()),
-    )
+    let ends = rc_column_end_faces(elem, length_mm, Some(&geometry));
+    let height_mm = rc_column_height_from_ends(length_mm, &ends)?;
+    for (end, girders) in ["i端", "j端"].into_iter().zip(geometry.h_girders) {
+        for girder in girders {
+            notices.push(Diagnostic::warning("D07044", format!(
+                "RC柱 ID {} の{end}では、RC柱梁の内法の考え方をH形鋼大梁 ID {} にも適用し、柱の内法側のフランジ外面を境界と仮定しています（内法高さ {height_mm:.1} mm）。実際の拘束位置と異なると設計用せん断力を過小評価するおそれがあります。接合詳細を確認してください。",
+                elem.id.0, girder.0,
+            )).member(elem.id).at(end));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn is_rc_column_target(model: &Model, elem: &ElementData) -> bool {
@@ -174,44 +180,27 @@ pub(crate) fn is_rc_column_target(model: &Model, elem: &ElementData) -> bool {
     })
 }
 
-fn rc_column_girder_faces_apply(
-    model: &Model,
-    elem: &ElementData,
-    adjacency: &NodeAdjacency,
-) -> bool {
-    elem.nodes.iter().all(|&node| {
-        adjacency.elements_at(model, node).all(|other| {
-            other.id == elem.id
-                || other.kind != ElementKind::Beam
-                || model
-                    .element_section(other)
-                    .is_some_and(|sec| sec.frame_use == Some(FrameSectionUse::Column))
-                || model.element_section(other).is_some_and(|sec| {
-                    model.element_material(other).is_some_and(|material| {
-                        structure_kind_of(Some(sec), Some(material.category)) == StructureKind::Rc
-                    })
-                })
-        })
-    })
-}
-
-/// 準備計算後のモデルで内法高さを確認できないRC柱と、その理由。
-/// 終局検定が用いる準備済みフェース距離の内法長さを確認し、接続する直交部材が
-/// すべてRC造の柱では接続大梁の実面から求める内法高さも確認する。
-pub fn rc_column_clear_height_issues(model: &Model) -> Vec<(ElemId, String)> {
+/// 準備済みフェース距離と接続大梁の実面を全RC柱で確認し、内法に関する注意を返す。
+/// 内法を確認できない場合は該当する全部材のIDと理由を返す。
+pub fn check_rc_column_clear_heights(model: &Model) -> Result<Vec<Diagnostic>, String> {
     let adjacency = NodeAdjacency::primary_frame(model);
-    model
+    let mut notices = Vec::new();
+    let mut issues = Vec::new();
+    for elem in model
         .elements
         .iter()
         .filter(|elem| is_rc_column_target(model, elem))
-        .filter_map(|elem| {
-            if let Err(error) = rc_member_clear_span(elem, model) {
-                return Some((elem.id, format!("終局検定に用いる内法長さ: {error}")));
-            }
-            rc_column_girder_faces_apply(model, elem, &adjacency)
-                .then(|| rc_column_clear_height_mm(model, elem, &adjacency))
-                .and_then(Result::err)
-                .map(|reason| (elem.id, reason))
-        })
-        .collect()
+    {
+        if let Err(reason) = check_column_height(model, elem, &adjacency, &mut notices) {
+            issues.push(format!("部材 ID {}: {reason}", elem.id.0));
+        }
+    }
+    if issues.is_empty() {
+        Ok(notices)
+    } else {
+        Err(format!(
+            "RC柱の内法高さを確認できません。{}",
+            issues.join("。")
+        ))
+    }
 }

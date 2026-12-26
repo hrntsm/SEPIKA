@@ -23,6 +23,8 @@ pub struct RcColumnGirderFaces {
     pub has_positive_span: bool,
     /// 検定時に段差がある端の外側の面 [mm]。i端からの位置。
     pub outer_mm: [Option<f64>; 2],
+    /// i/j端ごとに、フランジ外面を確認したH形鋼大梁のID。
+    pub h_girders: [Vec<ElemId>; 2],
 }
 
 impl RcColumnGirderFaces {
@@ -60,7 +62,7 @@ pub fn rc_column_check_faces(
     Some(faces)
 }
 
-/// 柱軸に直交する外面を持つ矩形大梁の実配置と、その面に垂直な局所軸の添字。
+/// 柱軸に直交するRC矩形大梁の外面またはH形鋼大梁のフランジ外面の実配置と法線軸の添字。
 /// `inward` は柱区間へ向く単位ベクトル。
 pub fn aligned_girder(
     model: &Model,
@@ -78,16 +80,22 @@ fn girder_normal(
     inward: [f64; 3],
     girder: ElemId,
 ) -> Result<usize, String> {
-    if matches!(shape, SectionShape::RcBeamRect { .. }) {
-        if let Some(normal) = (1..=2).find(|&i| norm(cross(axes[i], inward)) <= 32.0 * f64::EPSILON)
-        {
-            return Ok(normal);
-        }
-    }
-    Err(format!(
-        "大梁 ID {} と柱の接合境界を一つの断面位置で表せません",
-        girder.0
-    ))
+    let normals: &[usize] = match shape {
+        SectionShape::RcBeamRect { .. } => &[1, 2],
+        // 幅方向の外縁には上下フランジ間の空隙がある。
+        SectionShape::SteelH { .. } => &[1],
+        _ => &[],
+    };
+    normals
+        .iter()
+        .copied()
+        .find(|&i| norm(cross(axes[i], inward)) <= 32.0 * f64::EPSILON)
+        .ok_or_else(|| {
+            format!(
+                "大梁 ID {} と柱の接合境界を一つの断面位置で表せません",
+                girder.0
+            )
+        })
 }
 
 /// 通常RC柱検定の接続大梁で決まる実材端面。剛域距離や材中央での切り詰めは用いない。
@@ -159,6 +167,7 @@ fn girder_faces(
             ends: std::array::from_fn(|_| Some(Err(reason.into()))),
             has_positive_span: false,
             outer_mm: [None; 2],
+            h_girders: Default::default(),
         })
     };
     let &[i, j] = elem.nodes.as_slice() else {
@@ -197,6 +206,7 @@ fn girder_faces(
         ))
     })();
     let nodes = [i, j];
+    let mut h_girders: [Vec<ElemId>; 2] = Default::default();
     let mut faces = std::array::from_fn(|side| {
         let joint = adjacency.elements_at(model, nodes[side]).filter(|other| {
             other.id != elem.id
@@ -206,7 +216,7 @@ fn girder_faces(
         });
         let mut face_at_joint: Option<FaceAtJoint> = None;
         for other in joint {
-            let resolve = || {
+            let mut resolve = || {
                 let (axes, _, column_axis, zero_normal_components, declared_direction) =
                     axes_at_ends.as_ref().map_err(Clone::clone)?;
                 if model
@@ -328,6 +338,9 @@ fn girder_faces(
                         }),
                     },
                 )?;
+                if matches!(beam.section_shape, SectionShape::SteelH { .. }) {
+                    h_girders[side].push(other.id);
+                }
                 Ok(Some(face))
             };
             match resolve() {
@@ -384,6 +397,7 @@ fn girder_faces(
         ends: faces,
         has_positive_span,
         outer_mm: [None; 2],
+        h_girders,
     })
 }
 
@@ -488,6 +502,7 @@ fn contact_distance(
 ) -> Result<FaceAtJoint, String> {
     let (b, d) = match girder.beam.section_shape {
         SectionShape::RcBeamRect { b, d, .. } => (b, d),
+        SectionShape::SteelH { width, height, .. } => (width, height),
         _ => unreachable!(),
     };
     let beam_half = [girder.length_mm / 2.0, d / 2.0, b / 2.0];
