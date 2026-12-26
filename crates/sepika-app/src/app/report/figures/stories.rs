@@ -15,6 +15,7 @@ fn profile<'a>(
     c: &mut Chapter,
     model: &Model,
     axis: &'static str,
+    listing: (&'static str, SeismicDir, &'static str),
     mut level: impl FnMut(&sepika_core::model::Story, &sepika_core::model::Story) -> Option<Level<'a>>,
 ) {
     f.axes(axis, "上端階 FL (mm)");
@@ -53,6 +54,7 @@ fn profile<'a>(
         previous = xy.and(row.above);
     }
     if !f.items.is_empty() {
+        c.listed_figure(listing.0, Some(listing.1), listing.2, &f);
         c.add_figure(f);
     }
 }
@@ -80,24 +82,31 @@ impl Report<'_> {
                 "○ 基準内　× 基準外　灰 地下参考　欠測と地上・地下の境界では線を切る",
             );
             f.sources.push(s.id.clone());
-            profile(f, c, model, "層間変形角 (rad)", |lower, upper| {
-                let d = self.drift.iter().find(|d| {
-                    d.source_id.as_deref() == Some(&s.id)
-                        && d.bottom == lower.id
-                        && d.top == upper.id
-                })?;
-                Some(Level {
-                    value: d.angle,
-                    above: d.above_ground,
-                    ok: d.ok,
-                    id: &d.evidence_id,
-                    note: format!(
-                        "{}　{}",
-                        d.reason.as_deref().unwrap_or(""),
-                        d.separate_checks.join("、")
-                    ),
-                })
-            });
+            profile(
+                f,
+                c,
+                model,
+                "層間変形角 (rad)",
+                ("D04", dir, "層間変形角分布図"),
+                |lower, upper| {
+                    let d = self.drift.iter().find(|d| {
+                        d.source_id.as_deref() == Some(&s.id)
+                            && d.bottom == lower.id
+                            && d.top == upper.id
+                    })?;
+                    Some(Level {
+                        value: d.angle,
+                        above: d.above_ground,
+                        ok: d.ok,
+                        id: &d.evidence_id,
+                        note: format!(
+                            "{}　{}",
+                            d.reason.as_deref().unwrap_or(""),
+                            d.separate_checks.join("、")
+                        ),
+                    })
+                },
+            );
         }
     }
 
@@ -129,54 +138,61 @@ impl Report<'_> {
                     format!("{axis} の高さ方向分布"),
                     "○ 基準内　× 基準外　無視・考慮は雑壁の条件　参考Reは設計値と区別",
                 );
-                profile(f, c, model, axis, |lower, upper| {
-                    let r = self.metrics.rows.iter().find(|r| {
-                        r.direction == dir && r.bottom == lower.id && r.top == upper.id
-                    })?;
-                    let m = &r.metric;
-                    let (v, ok) = if rs {
-                        (&m.rs, m.rs_ok)
-                    } else {
-                        (&m.re, m.re_ok)
-                    };
-                    let mut note = v.as_ref().err().cloned().unwrap_or_default();
-                    if rs {
-                        if let Some([bare, added]) = m.rs_cases {
-                            note += &format!("　無視 {bare}　考慮 {added}");
-                        }
-                    } else {
-                        if let Some(re) = m.re_reference {
-                            note += &format!("　参考Re {re}");
-                        }
-                        if let Some(cases) = &m.rigidity_cases {
-                            for (name, case) in [("無視", &cases.bare), ("考慮", &cases.added)]
-                            {
-                                let e = &case.eccentricity;
-                                let re = if dir == SeismicDir::X {
-                                    &e.re_x
-                                } else {
-                                    &e.re_y
-                                };
-                                note += &format!(
-                                    "　{name} {}",
-                                    re.as_ref()
-                                        .map(ToString::to_string)
-                                        .unwrap_or_else(Clone::clone)
-                                );
+                profile(
+                    f,
+                    c,
+                    model,
+                    axis,
+                    (if rs { "R02" } else { "R04" }, dir, axis),
+                    |lower, upper| {
+                        let r = self.metrics.rows.iter().find(|r| {
+                            r.direction == dir && r.bottom == lower.id && r.top == upper.id
+                        })?;
+                        let m = &r.metric;
+                        let (v, ok) = if rs {
+                            (&m.rs, m.rs_ok)
+                        } else {
+                            (&m.re, m.re_ok)
+                        };
+                        let mut note = v.as_ref().err().cloned().unwrap_or_default();
+                        if rs {
+                            if let Some([bare, added]) = m.rs_cases {
+                                note += &format!("　無視 {bare}　考慮 {added}");
+                            }
+                        } else {
+                            if let Some(re) = m.re_reference {
+                                note += &format!("　参考Re {re}");
+                            }
+                            if let Some(cases) = &m.rigidity_cases {
+                                for (name, case) in [("無視", &cases.bare), ("考慮", &cases.added)]
+                                {
+                                    let e = &case.eccentricity;
+                                    let re = if dir == SeismicDir::X {
+                                        &e.re_x
+                                    } else {
+                                        &e.re_y
+                                    };
+                                    note += &format!(
+                                        "　{name} {}",
+                                        re.as_ref()
+                                            .map(ToString::to_string)
+                                            .unwrap_or_else(Clone::clone)
+                                    );
+                                }
                             }
                         }
-                    }
-                    if let Ok(fes) = m.fes {
-                        note += &format!("　Fes {fes}");
-                    }
-                    Some(Level {
-                        value: v.as_ref().ok().copied(),
-                        above: Some(m.above_ground),
-                        ok,
-                        id: &r.evidence_id,
-                        note,
-                    })
-                });
+                        if let Ok(fes) = m.fes {
+                            note += &format!("　Fes {fes}");
+                        }
+                        Some(Level {
+                            value: v.as_ref().ok().copied(),
+                            above: Some(m.above_ground),
+                            ok,
+                            id: &r.evidence_id,
+                            note,
+                        })
+                    },
+                );
             }
             let (views, _) = frames::frames(model, &[]);
             for row in self
@@ -248,8 +264,23 @@ impl Report<'_> {
                         ),
                     );
                 } else {
+                    c.listing(
+                        "R03",
+                        Some(dir),
+                        &m.name,
+                        "重心・剛心位置図",
+                        "図面未作成",
+                        "座標の記録なし",
+                    )
+                    .evidence_id = target();
                     c.note(format!("{} {dir:?}方向　重心・剛心座標の記録なし", m.name));
                     continue;
+                }
+                let d = c.listed_figure("R03", Some(dir), "重心・剛心位置図", &f);
+                d.evidence_id = target();
+                if m.rigidity_cases.is_none() {
+                    d.status = "一部不足";
+                    d.reason.push_str("　雑壁無視・考慮の算定記録なし");
                 }
                 c.add_figure(f);
             }

@@ -261,6 +261,23 @@ pub(super) fn draw(
                 }
             }
         }
+        let d = c.listed_figure("C16", None, "断面図・符号・使用箇所", &f);
+        d.evidence_id = Some(format!("section-{key}-{}", s.id.0));
+        let members = m
+            .elements
+            .iter()
+            .filter(|e| {
+                m.element_section(e)
+                    .is_some_and(|section| section.id == s.id)
+            })
+            .map(|e| format!("#{}", e.id.0))
+            .collect::<Vec<_>>();
+        if members.is_empty() || s.name.trim().is_empty() {
+            d.status = "一部不足";
+            d.reason.push_str("　部材との対応または符号を確認");
+        } else {
+            d.target.push_str(&format!("　部材 {}", members.join("・")));
+        }
         c.add_figure(f);
     }
 }

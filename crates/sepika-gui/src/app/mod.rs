@@ -313,6 +313,7 @@ pub struct UiState {
 /// ここへ置く。[`App::load_model`] が `Default::default()` の代入で丸ごと破棄する。
 pub struct UiModelScoped {
     report_options: ReportOptions,
+    report_preview: Option<Vec<ReportRequirement>>,
     diagnostic_cache: diagnostic_panel::Cache,
     pub(crate) modeling_analysis: crate::viewer::ModelingAnalysis,
     pub(crate) search: search::Search,
@@ -426,6 +427,7 @@ impl Default for UiModelScoped {
     fn default() -> Self {
         Self {
             report_options: Default::default(),
+            report_preview: None,
             diagnostic_cache: Default::default(),
             modeling_analysis: Default::default(),
             search: Default::default(),

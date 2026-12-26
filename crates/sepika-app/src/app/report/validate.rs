@@ -166,6 +166,11 @@ impl Report<'_> {
                                     || !(0.0..=1.0).contains(&h.pos)
                                     || !h.ductility.is_finite()
                             })
+                            || p.forces.iter().flatten().any(|v| {
+                                !v.external_n.is_finite()
+                                    || !v.reference_n.is_finite()
+                                    || v.layer == usize::MAX
+                            })
                             || p.members.iter().any(|m| {
                                 [m.axial, m.shear_strong, m.shear_weak, m.m_strong, m.m_weak]
                                     .iter()

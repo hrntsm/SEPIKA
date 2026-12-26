@@ -102,8 +102,81 @@ impl HoldingRecord {
                 ),
             }
         }
+        c.listed_figure("U09", Some(self.direction), "Qu・Qun 比較図", &f)
+            .evidence_id = Some(self.evidence_id.clone());
         c.add_figure(f);
-        let Some(history) = &e.history else { return };
+        for (field, name, p) in [
+            ("ds", "Ds判定用", &e.ds),
+            ("capacity", "保有耐力比較用", &e.capacity),
+        ] {
+            let title = format!("外力分布図　{name} step {}", p.step);
+            let target = format!("{field}-{}", self.evidence_id);
+            if !p.forces.iter().any(Result::is_ok) {
+                c.listing(
+                    "U07",
+                    Some(self.direction),
+                    format!("{title}　{label}"),
+                    "上層外力分布",
+                    "図面未作成",
+                    "層別外力の記録なし",
+                )
+                .evidence_id = Some(target);
+                continue;
+            }
+            let mut f = figure(
+                c,
+                title,
+                "各層の切断面より上の外力合計（符号付き）。各階への作用力とは異なります。",
+            );
+            f.axes("上層外力 (N)", "層番号（下から）");
+            f.evaluations.push(p.into());
+            let mut previous = None;
+            for (j, v) in p.forces.iter().enumerate() {
+                let Ok(force) = v else {
+                    f.gaps.push(format!("記録 {}　外力未算定", j + 1));
+                    previous = None;
+                    continue;
+                };
+                let layer = force.layer + 1;
+                f.level(layer as f64);
+                f.sample(
+                    Some([force.external_n, layer as f64]),
+                    previous == Some(force.layer),
+                    false,
+                    Ink::Positive,
+                    (
+                        format!("層{layer}"),
+                        format!(
+                            "上層外力 {} N　基準外力 {} N",
+                            force.external_n, force.reference_n
+                        ),
+                    ),
+                    &format!("{target}-external-{j}"),
+                );
+                previous = Some(layer);
+            }
+            c.listed_figure("U07", Some(self.direction), "上層外力分布", &f)
+                .evidence_id = Some(target);
+            c.add_figure(f);
+        }
+        let Some(history) = &e.history else {
+            for (id, element) in [
+                ("U10", "Ds判定用の部材応力図・ヒンジ図"),
+                ("U12", "保有耐力比較用の部材応力図・ヒンジ図"),
+                ("U13", "層せん断力－層間変形角"),
+            ] {
+                c.listing(
+                    id,
+                    Some(self.direction),
+                    &label,
+                    element,
+                    "図面未作成",
+                    "履歴・評価時の部材座標が未記録",
+                )
+                .evidence_id = Some(self.evidence_id.clone());
+            }
+            return;
+        };
         for (i, run) in history.series.iter().enumerate() {
             let points = [("Ds", &e.ds), ("Qu", &e.capacity)];
             let scope = points
@@ -174,6 +247,10 @@ impl HoldingRecord {
                             .push(format!("{name} step {} の応答は未記録", p.step));
                     }
                 }
+                if layer.is_some() {
+                    c.listed_figure("U13", Some(self.direction), "層せん断力－層間変形角", &f)
+                        .evidence_id = Some(self.evidence_id.clone());
+                }
                 c.add_figure(f);
             }
         }
@@ -182,6 +259,7 @@ impl HoldingRecord {
             ("ds", "Ds判定用", &e.ds),
             ("capacity", "保有耐力比較用", &e.capacity),
         ] {
+            let id = if field == "ds" { "U10" } else { "U12" };
             let target = format!("{field}-{}", self.evidence_id);
             let mut view = |c: &Chapter, title: &str, legend| {
                 let mut f = figure(c, format!("{title}　{name} step {}", p.step), legend);
@@ -195,6 +273,8 @@ impl HoldingRecord {
             {
                 let mut forces = view(c,&format!("部材応力図 {axis}"),"加力方向への全体投影（重なりあり）　N は圧縮正の代表値　Q・M は両端の最大絶対値");
                 projection.forces(&mut forces, p, &target, i, axis);
+                c.listed_figure(id, Some(self.direction), "部材応力図", &forces)
+                    .evidence_id = Some(target.clone());
                 c.add_figure(forces);
             }
             let mut hinges = view(
@@ -203,6 +283,8 @@ impl HoldingRecord {
                 "加力方向への全体投影　ひび割れ・降伏・終局は当該ステップで記録したヒンジレベル",
             );
             projection.hinges(&mut hinges, p, &target);
+            c.listed_figure(id, Some(self.direction), "ヒンジ図", &hinges)
+                .evidence_id = Some(target.clone());
             c.add_figure(hinges);
             if field == "ds" {
                 let mechanism = match e.ds_mechanism {
@@ -230,6 +312,8 @@ impl HoldingRecord {
                     Some(target.clone()),
                 );
                 projection.hinges(&mut f, p, &target);
+                c.listed_figure("U08", Some(self.direction), "崩壊形図", &f)
+                    .evidence_id = Some(target.clone());
                 c.add_figure(f);
             }
         }
@@ -269,6 +353,9 @@ impl Projection {
         }
         for (j, m) in p.members.iter().enumerate() {
             let pos = self.position(m.elem, 0.5);
+            if pos.is_none() {
+                f.gaps.push(format!("部材 #{}　配置外", m.elem.0));
+            }
             let prefix = if pos.is_none() { "配置外　" } else { "" };
             let value = [m.axial, m.shear_strong, m.shear_weak, m.m_weak, m.m_strong][component];
             f.item(
@@ -297,6 +384,9 @@ impl Projection {
                 HingeLevel::Ultimate => ("終局", Ink::Fail),
             };
             let pos = self.position(h.elem, h.pos);
+            if pos.is_none() {
+                f.gaps.push(format!("部材 #{}　ヒンジ配置外", h.elem.0));
+            }
             let prefix = if pos.is_none() { "配置外　" } else { "" };
             f.item(
                 pos,

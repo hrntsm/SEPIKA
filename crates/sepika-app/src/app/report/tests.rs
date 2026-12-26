@@ -282,7 +282,7 @@ fn 記録した判定を再検定せず実行の差し替えと契約不一致�
 fn 方向別のルート照合で全65項目を保持し未指定を推定しない() {
     let app = App::default();
     let report = Report::collect(&app).unwrap();
-    let rows = report.coverage();
+    let (_, rows) = report.chapters().unwrap();
     assert_eq!(rows.len(), 65);
     assert!(rows
         .iter()
@@ -307,7 +307,7 @@ fn 方向別のルート照合で全65項目を保持し未指定を推定しな
             },
         )
         .unwrap();
-        let rows = report.coverage();
+        let (_, rows) = report.chapters().unwrap();
         assert_eq!(
             rows.iter().filter(|r| r.x.in_route == Some(true)).count(),
             count
@@ -318,7 +318,7 @@ fn 方向別のルート照合で全65項目を保持し未指定を推定しな
         );
         assert_eq!(
             rows.iter().find(|r| r.id == "R07").unwrap().y.status,
-            "未収録"
+            "設計者確認待ち"
         );
     }
 }
@@ -540,6 +540,13 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
     }];
     e.capacity.hinges.clear();
     e.capacity.members[0].axial = -1234.25;
+    e.capacity
+        .forces
+        .iter_mut()
+        .flatten()
+        .next()
+        .unwrap()
+        .external_n = -4321.25;
     e.capacity.run_id = "別の増分解析".into();
     let mut another = run.clone();
     another.run_id.clone_from(&e.capacity.run_id);
@@ -563,8 +570,35 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
             .find(|f| f["title"].as_str().unwrap().starts_with(name))
             .unwrap()
     };
+    let distribution = find("外力分布図　保有耐力比較用");
+    assert_eq!(distribution["plot"]["samples"][0]["xy"][0], -4321.25);
+    assert_eq!(distribution["evaluations"][0]["run_id"], "別の増分解析");
+    assert!(files[distribution["file"].as_str().unwrap()].contains("-4321.25"));
+    assert!(files["markdown/12_保有水平耐力.md"].contains("-4321.25"));
+    assert!(files["html/12_保有水平耐力.html"].contains("-4321.25"));
+    let coverage: Value = serde_json::from_str(&files["data/coverage.json"]).unwrap();
+    let details = |id: &str| {
+        coverage
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()["x"]["details"]
+            .as_array()
+            .unwrap()
+    };
+    assert!(details("U07")
+        .iter()
+        .any(|d| d["figure"] == distribution["file"]));
+    assert!(details("U13")
+        .iter()
+        .any(|d| d["status"] == "一部不足" && d["reason"].as_str().unwrap().contains("欠測")));
     let ds = find("ヒンジ図　Ds判定用");
     let qu = find("ヒンジ図　保有耐力比較用");
+    for (id, expected, wrong) in [("U10", ds, qu), ("U12", qu, ds)] {
+        assert!(details(id).iter().any(|d| d["figure"] == expected["file"]));
+        assert!(!details(id).iter().any(|d| d["figure"] == wrong["file"]));
+    }
     assert_eq!(ds["evaluations"][0]["step"], 1);
     assert_eq!(ds["items"][0]["label"], "降伏");
     assert_eq!(qu["items"][0]["label"], "事象なし");
@@ -594,6 +628,7 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
         .collect::<BTreeMap<_, _>>();
     assert!(files["markdown/12_保有水平耐力.md"].contains("部材座標が未記録"));
     assert!(!files["data/figures.json"].contains("ヒンジ図"));
+    assert!(files["markdown/記載事項一覧.md"].contains("履歴・評価時の部材座標が未記録"));
     assert!(files["data/figures.json"].contains("必要保有水平耐力 Qun"));
     let mut bad = record.clone();
     bad.details
@@ -646,6 +681,7 @@ pub(in crate::app) fn assert_held_shortfall(app: &App) {
         .unwrap_or_else(|| panic!("{:?}", report.gaps));
     assert!(record.reason.as_ref().unwrap().contains("付着未確認"));
     assert_holding_drawings(app, record);
+
     let e = record.details.evaluation.as_ref().unwrap();
     assert_eq!(e.ds.purpose, EvaluationPurpose::Ds);
     assert_eq!(e.capacity.purpose, EvaluationPurpose::HoldingCapacity);
@@ -806,8 +842,8 @@ fn 既存の章と計算記録を保って全章から同じ版を参照する()
         .collect::<BTreeMap<_, _>>();
     let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
     assert_eq!(manifest["report_id"], report.id);
-    assert_eq!(manifest["schema_version"], 6);
-    assert!(files["index.html"].contains("形式版 6"));
+    assert_eq!(manifest["schema_version"], 7);
+    assert!(files["index.html"].contains("形式版 7"));
     assert!(files["index.html"].contains(&report.id));
     assert_eq!(
         files["data/checks.json"],
@@ -1016,11 +1052,11 @@ fn 本文と参照ラベルは入力文字列を命令として解釈しない()
 fn 重複した掲載先と抜粋で失われた参照を拒む() {
     let app = beam();
     let report = Report::collect(&app).unwrap();
-    let mut chapters = report.chapters(&report.coverage()).unwrap();
-    let duplicate = report.chapters(&report.coverage()).unwrap().pop().unwrap();
+    let mut chapters = report.chapters().unwrap().0;
+    let duplicate = report.chapters().unwrap().0.pop().unwrap();
     chapters.push(duplicate);
     assert!(links::Index::build(&report.id, &chapters).is_err());
-    let mut chapters = report.chapters(&report.coverage()).unwrap();
+    let mut chapters = report.chapters().unwrap().0;
     chapters.retain(|c| c.data != "data/methods.json");
     assert!(links::Index::build(&report.id, &chapters).is_err());
 }
@@ -1338,6 +1374,17 @@ fn 組合せは読込時に復元し未合成のままなら出力時に合成�
         .gaps
         .iter()
         .any(|g| g.contains("組合せ応答の記録なし")));
+    let rows = loaded
+        .preview_calculation_report(ReportOptions::default())
+        .unwrap();
+    let c27 = rows.iter().find(|r| r.id == "C27").unwrap();
+    assert!(c27
+        .x
+        .details
+        .iter()
+        .any(|d| d.target.contains(&format!("組合せ #{}", id.0))
+            && d.status == "図面未作成"
+            && d.figure.is_none()));
     report.files().unwrap();
     assert!(loaded.core.scoped.results.as_ref().unwrap().combos[0]
         .1
@@ -1469,7 +1516,7 @@ fn 壁開口は上下階の略伏図で同じ位置に投影する() {
         finish_intensity: 0.,
     });
     let report = Report::collect(&app).unwrap();
-    let chapters = report.chapters(&report.coverage()).unwrap();
+    let chapters = report.chapters().unwrap().0;
     let mut count = 0;
     for f in chapters.iter().flat_map(document::Chapter::figures) {
         for shape in &f.shapes {
@@ -1480,4 +1527,77 @@ fn 壁開口は上下階の略伏図で同じ位置に投影する() {
         }
     }
     assert_eq!(count, 2);
+}
+
+#[test]
+fn 記載状況は確認と保存で一致し通り別に欠落と掲載図を区別する() {
+    let mut app = portal_with_axes();
+    let b = app.core.scoped.results.as_mut().unwrap();
+    let layout = &mut b.calculation_records.layouts[0];
+    let mut empty = layout.axes[1].axes[1].clone();
+    empty.name = "X3".into();
+    empty.nodes.clear();
+    layout.axes[1].axes.push(empty);
+    let options = ReportOptions {
+        route_x: ReportRoute::Route3,
+        route_y: ReportRoute::Route2,
+        ..Default::default()
+    };
+    let preview = app.preview_calculation_report(options).unwrap();
+    let files = Report::collect_with(&app, options)
+        .unwrap()
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let data: Value = serde_json::from_str(&files["data/coverage.json"]).unwrap();
+    assert_eq!(serde_json::to_value(&preview).unwrap(), data);
+    let item = |id: &str| preview.iter().find(|r| r.id == id).unwrap();
+    assert_eq!(item("C14").x.details.len(), 2);
+    assert_eq!(item("C15").x.details.len(), 3);
+    assert!(item("C16")
+        .x
+        .details
+        .iter()
+        .any(|d| d.target.contains("部材 #")));
+    let rows = &item("C27").x.details;
+    for axis in ["X1通り", "X2通り"] {
+        let f = rows
+            .iter()
+            .find(|d| d.element == "応力図" && d.target.contains(axis))
+            .unwrap();
+        assert_eq!(f.status, "記録あり");
+        let path = f.figure.as_ref().unwrap();
+        assert!(files[path].contains(axis));
+        for name in ["html/記載事項一覧.html", "markdown/記載事項一覧.md"] {
+            assert!(files[name].contains(path));
+            assert!(files[name].contains("X3通り"));
+        }
+    }
+    assert!(rows
+        .iter()
+        .any(|d| d.target.contains("X3通り") && d.status == "図面未作成" && d.figure.is_none()));
+    assert!(rows
+        .iter()
+        .any(|d| d.element == "支点反力図" && d.figure.is_some()));
+    assert!(item("U10").y.details.is_empty());
+    assert!(item("R03").x.details.is_empty());
+    assert!(item("C32")
+        .x
+        .details
+        .iter()
+        .any(|d| d.target.contains("短期")));
+}
+
+#[test]
+fn 記載図が章から消えたら根拠索引を確定しない() {
+    let app = portal_with_axes();
+    let report = Report::collect(&app).unwrap();
+    let (mut chapters, _) = report.chapters().unwrap();
+    for chapter in &mut chapters {
+        chapter
+            .blocks
+            .retain(|block| !matches!(block,document::Block::Figure(f) if f.id=="plans-001"));
+    }
+    assert!(links::Index::build(&report.id, &chapters).is_err_and(|s| s.contains("掲載図")));
 }
