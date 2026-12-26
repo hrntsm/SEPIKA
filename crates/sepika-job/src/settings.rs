@@ -137,6 +137,12 @@ pub struct AnalysisSettings {
         skip_serializing_if = "sepika_solver::dynamic::damping::StiffnessKind::is_initial"
     )]
     pub lumped_damping_basis: sepika_solver::dynamic::damping::StiffnessKind,
+    /// 立体架構と質点系の時刻歴に共通の積分法。
+    #[serde(
+        default,
+        skip_serializing_if = "sepika_solver::dynamic::timehistory::NewmarkMethod::is_average"
+    )]
+    pub th_method: sepika_solver::dynamic::timehistory::NewmarkMethod,
 }
 
 fn default_lumped_n_modes() -> usize {
@@ -287,6 +293,7 @@ impl Default for AnalysisSettings {
             lumped_dir: SeismicDir::X,
             lumped_n_modes: 3,
             lumped_damping_basis: Default::default(),
+            th_method: Default::default(),
             lumped_th_damping: 0.02,
             lumped_th_dt: 0.01,
             lumped_th_duration: 10.0,

@@ -7,6 +7,7 @@ use super::time_history::{
 };
 use super::LumpedMassModal;
 use crate::dynamic::damping::StiffnessDamping;
+use crate::dynamic::timehistory::{NewmarkCoeffs, NewmarkMethod};
 use crate::statics::analysis::SeismicDir;
 use faer::Side;
 use sepika_material::{HysteresisMaterial, UniaxialMaterial};
@@ -407,7 +408,7 @@ fn eigen_from_matrices(
     Ok((result, mode))
 }
 
-/// 曲げせん断型の時刻歴。地動加速度 [mm/s²]、dt `[s]`。不正入力・未収束はエラー。
+/// 曲げせん断型の時刻歴（平均加速度法）。地動加速度 [mm/s²]、dt `[s]`。不正入力・未収束はエラー。
 pub fn bending_shear_time_history(
     lm: &LumpedMassModel,
     accel: &[f64],
@@ -419,7 +420,8 @@ pub fn bending_shear_time_history(
             "曲げせん断時刻歴には曲げせん断型の質点系を指定してください",
         ));
     }
-    super::lumped_mass_response_with_modes(lm, 1, accel, dt, damping).map(|(_, response)| response)
+    super::lumped_mass_response_with_modes(lm, 1, accel, dt, NewmarkMethod::Average, damping)
+        .map(|(_, response)| response)
 }
 
 pub(super) fn response_with_modes(
@@ -427,9 +429,9 @@ pub(super) fn response_with_modes(
     n_modes: usize,
     accel: &[f64],
     dt: f64,
+    method: NewmarkMethod,
     damping: StiffnessDamping,
 ) -> Result<(LumpedMassModal, StickResponse), SolveError> {
-    use crate::dynamic::timehistory::{NewmarkCfg, NewmarkCoeffs};
     let mass = mass(lm)?;
     let ns = stride(lm);
     let n = lm.stories.len();
@@ -448,7 +450,7 @@ pub(super) fn response_with_modes(
     let (_, ki) = restoring(lm, &mut ax, &vec![0.0; nd], false)?;
     let (modal, mode) = eigen_from_matrices(lm, n_modes, &mass, &ki)?;
     let omega1 = modal.omega2[0].sqrt();
-    let newmark = NewmarkCoeffs::new(&NewmarkCfg::average_accel(), dt);
+    let newmark = NewmarkCoeffs::new(&method.config(), dt);
     let mut influence = vec![0.0; nd];
     for i in 0..n {
         influence[i * ns
@@ -624,6 +626,26 @@ mod tests {
     }
     fn near(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-9 * b.abs().max(1.0), "{a} != {b}");
+    }
+
+    #[test]
+    fn 線形加速度法で平面と立体の曲げせん断型の並進と回転を解く() {
+        // 初回の有効剛性 [14.4, -2.4; -2.4, 30.4] と外力 [270, 0]。
+        for spatial in [false, true] {
+            let mut lm = model(spatial);
+            lm.bending[0].inertia[2] = 0.;
+            let (_, r) = super::super::lumped_mass_response_with_modes(
+                &lm,
+                1,
+                &[0., -135.],
+                1.,
+                NewmarkMethod::Linear,
+                0.,
+            )
+            .unwrap();
+            near(r.roof_disp[1], 19.);
+            near(r.bending_rotations[1][0][1], 1.5);
+        }
     }
 
     #[test]

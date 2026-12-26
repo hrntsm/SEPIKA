@@ -156,6 +156,7 @@ pub mod analysis {
     pub use sepika_solver::dynamic::lumped_mass::{
         LumpedMassResult, LumpedMassType, LumpedStiffnessSource, StickDim,
     };
+    pub use sepika_solver::dynamic::timehistory::NewmarkMethod;
     pub use sepika_solver::dynamic::timehistory::{
         member_axis_endpoints, HistoryChannel, MemberAxisEndpoints, ResponseResult, ThRecording,
     };

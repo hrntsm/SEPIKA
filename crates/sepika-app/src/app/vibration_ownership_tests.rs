@@ -597,6 +597,8 @@ fn lumped_model_type_separates_cases_and_survives_project_reload() {
             false
         ))
     );
+    use sepika_solver::dynamic::timehistory::NewmarkMethod;
+    app.core.analysis_cfg.th_method = NewmarkMethod::Linear;
     let path = test_tmp().join("issue834-bending-ownership.ovika");
     app.save_project_to(path.clone());
     assert!(
@@ -615,6 +617,7 @@ fn lumped_model_type_separates_cases_and_survives_project_reload() {
         loaded.core.analysis_cfg.lumped_mass_type,
         LumpedMassType::EquivalentBendingShear
     );
+    assert_eq!(loaded.core.analysis_cfg.th_method, NewmarkMethod::Linear);
     assert_eq!(
         loaded.core.analysis_cfg.lumped_damping_basis,
         StiffnessKind::TangentConstantH
@@ -718,4 +721,29 @@ fn removed_multi_spring_in_saved_inputs_keeps_the_main_model_and_unaffected_resu
         .time_history_for(retired)
         .is_none());
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn vibration_identity_uses_method_and_damping_independently() {
+    use crate::app::vibration::{vibration_identity, vibration_settings};
+    use sepika_solver::dynamic::{damping::StiffnessKind, timehistory::NewmarkMethod};
+    let mut cfg = App::default().core.analysis_cfg;
+    assert_eq!(cfg.th_method, NewmarkMethod::Average);
+    let mut frames = std::collections::HashSet::new();
+    let mut lumped = std::collections::HashSet::new();
+    for method in [NewmarkMethod::Average, NewmarkMethod::Linear] {
+        cfg.th_method = method;
+        assert!(frames.insert(vibration_identity(&vibration_settings(cfg, false))));
+        for basis in [
+            StiffnessKind::Initial,
+            StiffnessKind::Tangent,
+            StiffnessKind::TangentConstantH,
+        ] {
+            cfg.lumped_damping_basis = basis;
+            assert!(
+                lumped.insert(vibration_identity(&vibration_settings(cfg, true))),
+                "{method:?} {basis:?}"
+            );
+        }
+    }
 }

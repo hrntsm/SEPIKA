@@ -1091,6 +1091,7 @@ impl App {
                 ui.label(format!("計算モデルと実波形の組の識別: {identity}"));
                 if let Some(cfg) = cfg {
                     Self::recorded_analysis_settings_ui(ui, cfg);
+                    ui.label(format!("積分法　{}", cfg.th_method.label()));
                     ui.label(format!("時刻歴方向: {:?} / 非線形: {} / 時間刻み [s]: {} / 質点系方向: {:?} / 質点系非線形: {}", cfg.th_dir, cfg.th_nonlinear, cfg.th_dt, cfg.lumped_dir, cfg.lumped_nonlinear));
                     ui.label(format!("減衰モデル: {:?} / 減衰定数: {} / 第2減衰定数: {} / 長期荷重: {} / 最大反復: {} / 許容誤差: {} / 記録間隔: {}", cfg.th_damping_model, cfg.th_damping, cfg.th_h2, cfg.th_apply_long_term, cfg.th_max_iter, cfg.th_tol, cfg.th_record_every));
                     ui.label(format!(

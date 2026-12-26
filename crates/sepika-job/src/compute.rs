@@ -311,7 +311,7 @@ pub fn compute_time_history(
         compute_nonlinear_time_history(&model, cfg, wave, damping)
     } else {
         let record_every = (cfg.th_record_every > 0).then_some(cfg.th_record_every);
-        let newmark = sepika_solver::dynamic::timehistory::NewmarkCfg::average_accel();
+        let newmark = cfg.th_method.config();
         analysis
             .time_history(&wave, newmark, damping, record_every)
             .map_err(dynamic_solve_error)
@@ -415,7 +415,7 @@ fn compute_nonlinear_time_history(
     let reducer = sepika_solver::common::constraint::Reducer::build(model, &dofmap);
     let n_indep = reducer.n_indep;
     let init = vec![0.0; n_indep];
-    let newmark = sepika_solver::dynamic::timehistory::NewmarkCfg::average_accel();
+    let newmark = cfg.th_method.config();
     let record_every = (cfg.th_record_every > 0).then_some(cfg.th_record_every);
     let nl_cfg = sepika_solver::dynamic::timehistory::NonlinearThCfg {
         newton: sepika_solver::common::newton::NewtonCriteria::new(cfg.th_max_iter, cfg.th_tol),
@@ -488,6 +488,7 @@ pub fn compute_lumped_mass(
             n_modes,
             a,
             cfg.lumped_th_dt,
+            cfg.th_method,
             sepika_solver::dynamic::damping::StiffnessDamping {
                 h: cfg.lumped_th_damping,
                 basis: cfg.lumped_damping_basis,

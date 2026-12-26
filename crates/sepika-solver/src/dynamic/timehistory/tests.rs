@@ -125,6 +125,51 @@ fn sdof_analytical(t: f64, omega: f64, zeta: f64) -> f64 {
 }
 
 #[test]
+fn 線形加速度法は線形と非線形の両経路で同じ弾性応答になる() {
+    let model = sdof_model();
+    let map = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &map);
+    let mut wave = zero_wave(0.02, 2);
+    wave.accel_x[1] = -16000.;
+    let method = NewmarkMethod::Linear.config();
+    let damping = Damping::StiffnessProportional {
+        h: 0.,
+        omega: 10.,
+        basis: StiffnessKind::Initial,
+    };
+    let linear = linear_time_history_analysis(
+        &model,
+        &map,
+        &reducer,
+        &wave,
+        &method,
+        &damping,
+        &[0.],
+        &[0.],
+        None,
+    )
+    .unwrap();
+    let nonlinear = nonlinear_time_history_analysis(
+        &model,
+        &map,
+        &reducer,
+        &wave,
+        &method,
+        &damping,
+        DampingAccumulation::NonCumulative,
+        &[],
+        &[],
+        NonlinearThCfg::new(20, 1e-8),
+    )
+    .unwrap();
+    // t=0.02 s で変位 1 mm、速度 150 mm/s、加速度 15000 mm/s²。
+    for response in [linear.history, nonlinear.history] {
+        assert!((response.node_disp[1] - 1.).abs() < 1e-10);
+        assert!((response.node_disp[2] - 5.625).abs() < 1e-10);
+    }
+}
+
+#[test]
 fn test_sdof_free_vibration_matches_analytical() {
     let model = sdof_model();
     let dofmap = DofMap::build(&model);

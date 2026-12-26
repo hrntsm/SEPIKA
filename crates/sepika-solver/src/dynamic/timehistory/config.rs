@@ -3,6 +3,36 @@
 //! - [`NewmarkCfg`] — Newmark-β 法のパラメータ
 //! - [`GroundMotion`] — 地動加速度入力（基盤一様加振）
 
+/// 立体架構・質点系の時刻歴で共通の積分法。既定は平均加速度法。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+// 既定値を省略する減衰方式と、位置形式の入力識別でも区別する。
+#[serde(tag = "newmark")]
+pub enum NewmarkMethod {
+    #[default]
+    Average,
+    Linear,
+}
+
+impl NewmarkMethod {
+    pub fn config(self) -> NewmarkCfg {
+        match self {
+            Self::Average => NewmarkCfg::average_accel(),
+            Self::Linear => NewmarkCfg::linear_accel(),
+        }
+    }
+
+    pub fn is_average(&self) -> bool {
+        *self == Self::Average
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Average => "平均加速度法",
+            Self::Linear => "線形加速度法",
+        }
+    }
+}
+
 /// Newmark-β 法のパラメータ。
 pub struct NewmarkCfg {
     pub beta: f64,

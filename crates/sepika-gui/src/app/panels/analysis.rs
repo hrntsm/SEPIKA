@@ -462,6 +462,20 @@ impl App {
         });
     }
 
+    fn time_integration_ui(ui: &mut egui::Ui, method: &mut sepika_app::analysis::NewmarkMethod) {
+        use sepika_app::analysis::NewmarkMethod;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("積分法（立体架構・質点系共通）");
+            for choice in [NewmarkMethod::Average, NewmarkMethod::Linear] {
+                ui.selectable_value(method, choice, choice.label());
+            }
+        });
+        if *method == NewmarkMethod::Linear {
+            ui.colored_label(crate::theme::WARN_TEXT,
+                "線形加速度法は条件付き安定です。高次モードを含む最短周期に対して時間刻みが十分小さいことを確認してください。");
+        }
+    }
+
     /// 時刻歴応答解析（線形／非線形）。
     fn time_history_section(&mut self, ui: &mut egui::Ui, running: bool) {
         let mut cfg = self.session.state().analysis_cfg;
@@ -478,6 +492,7 @@ impl App {
                          各時刻ステップを Newton 反復で解く時刻歴応答解析。",
                 );
         });
+        Self::time_integration_ui(ui, &mut cfg.th_method);
         if cfg.th_nonlinear {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Newton反復: 最大回数");
@@ -866,7 +881,8 @@ impl App {
         }
 
         ui.separator();
-        ui.label("時刻歴（立体時刻歴とは独立）");
+        ui.label("時刻歴");
+        Self::time_integration_ui(ui, &mut cfg.th_method);
         ui.horizontal_wrapped(|ui| {
             use sepika_app::analysis::StiffnessKind;
             ui.label("減衰方式");

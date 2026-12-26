@@ -1,6 +1,6 @@
 //! 質点系（串団子）時刻歴応答（せん断型多質点系、構造力学）。
 //!
-//! 各層トリリニアの最大点指向型履歴で、Newmark-β 平均加速度法・Newton-Raphson により
+//! 各層トリリニアの最大点指向型履歴で、Newmark-β 法・Newton-Raphson により
 //! 非線形時刻歴応答を解く。減衰は初期または瞬間剛性比例。
 //!
 //! - [`StickResponse`] — 質点系（せん断型）時刻歴応答解析の結果。
@@ -10,7 +10,7 @@
 use super::model::{LumpedMassModel, StoryTrilinear};
 use crate::common::newton::NewtonCriteria;
 use crate::dynamic::damping::StiffnessDamping;
-use crate::dynamic::timehistory::{NewmarkCfg, NewmarkCoeffs};
+use crate::dynamic::timehistory::{NewmarkCoeffs, NewmarkMethod};
 use sepika_material::{HysteresisMaterial, HysteresisRule, UniaxialMaterial};
 
 /// 層ピークの方向内訳（下層→上層）。長さは層数。
@@ -259,7 +259,7 @@ pub(crate) fn story_spring(sk: &StoryTrilinear) -> HysteresisMaterial {
     })
 }
 
-/// せん断型の時刻歴。地動加速度 [mm/s²]、刻み [s]。減衰比だけの指定は初期剛性比例。
+/// せん断型の時刻歴（平均加速度法）。地動加速度 [mm/s²]、刻み [s]。減衰比だけの指定は初期剛性比例。
 pub fn lumped_mass_time_history(
     lm: &LumpedMassModel,
     accel: &[f64],
@@ -271,7 +271,8 @@ pub fn lumped_mass_time_history(
             "せん断型時刻歴にはせん断型の質点系を指定してください".into(),
         ));
     }
-    lumped_mass_response_with_modes(lm, 1, accel, dt, damping).map(|(_, response)| response)
+    lumped_mass_response_with_modes(lm, 1, accel, dt, NewmarkMethod::Average, damping)
+        .map(|(_, response)| response)
 }
 
 /// 地動加速度 [mm/s²] と刻み [s] から時刻歴と減衰算定に使う固有モード（最低1次）を返す。
@@ -280,6 +281,7 @@ pub fn lumped_mass_response_with_modes(
     n_modes: usize,
     accel: &[f64],
     dt: f64,
+    method: NewmarkMethod,
     damping: impl Into<StiffnessDamping>,
 ) -> Result<(super::LumpedMassModal, StickResponse), sepika_math::solver::SolveError> {
     let damping = damping.into();
@@ -290,7 +292,7 @@ pub fn lumped_mass_response_with_modes(
     }
     let n_modes = n_modes.max(1);
     if lm.model_type == super::model::LumpedMassType::EquivalentBendingShear {
-        return super::bending::response_with_modes(lm, n_modes, accel, dt, damping);
+        return super::bending::response_with_modes(lm, n_modes, accel, dt, method, damping);
     }
     let n = lm.stories.len();
     if n == 0 || !dt.is_finite() || dt <= 0.0 || accel.is_empty() {
@@ -300,7 +302,7 @@ pub fn lumped_mass_response_with_modes(
         ));
     }
     if lm.dim == super::StickDim::Spatial {
-        return super::spatial::response_with_modes(lm, n_modes, accel, dt, damping);
+        return super::spatial::response_with_modes(lm, n_modes, accel, dt, method, damping);
     }
     let modal = super::lumped_mass_eigen(lm, n_modes)?;
     let mass: Vec<_> = lm.stories.iter().map(|s| s.mass).collect();
@@ -314,7 +316,7 @@ pub fn lumped_mass_response_with_modes(
     let omega1 = super::eigen::damping_omega(lm, &modal);
     let mode = &modal.shapes[0];
 
-    let newmark = NewmarkCoeffs::new(&NewmarkCfg::average_accel(), dt);
+    let newmark = NewmarkCoeffs::new(&method.config(), dt);
     let axis = lm.dir.horizontal_index();
 
     let mut u = vec![0.0; n];

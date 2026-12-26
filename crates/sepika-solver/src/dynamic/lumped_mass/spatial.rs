@@ -4,7 +4,7 @@ use super::eigen::{validate_story_mass, LumpedMassModal};
 use super::model::{LumpedMassModel, StorySpatial};
 use super::time_history::{dir_ductility, story_spring, StickResponse, STICK_NEWTON};
 use crate::dynamic::damping::{StiffnessDamping, StiffnessKind};
-use crate::dynamic::timehistory::{NewmarkCfg, NewmarkCoeffs};
+use crate::dynamic::timehistory::{NewmarkCoeffs, NewmarkMethod};
 use sepika_material::{HysteresisMaterial, UniaxialMaterial};
 use sepika_math::solver::SolveError;
 
@@ -227,6 +227,7 @@ pub(super) fn response_with_modes(
     n_modes: usize,
     accel: &[f64],
     dt: f64,
+    method: NewmarkMethod,
     damping: StiffnessDamping,
 ) -> Result<(LumpedMassModal, StickResponse), SolveError> {
     let n = lm.stories.len();
@@ -247,7 +248,7 @@ pub(super) fn response_with_modes(
     let modal = eigen_from_matrices(&mass, &k_init, n_modes)?;
     let omega1 = super::eigen::damping_omega(lm, &modal);
     let mode = modal.shapes_xyz[0].as_flattened();
-    let newmark = NewmarkCoeffs::new(&NewmarkCfg::average_accel(), dt);
+    let newmark = NewmarkCoeffs::new(&method.config(), dt);
     let dir_idx = lm.dir.horizontal_index();
 
     let mut u = vec![0.0; nd];
@@ -458,9 +459,15 @@ mod tests {
             ] {
                 lm.stories[0].skeleton.q3 = q3_n;
                 lm.spatial[0].skeleton_x.q3 = q3_n;
-                let (_, r) =
-                    response_with_modes(&lm, 1, &wave, 0.05, StiffnessDamping { h: 0.05, basis })
-                        .unwrap();
+                let (_, r) = response_with_modes(
+                    &lm,
+                    1,
+                    &wave,
+                    0.05,
+                    NewmarkMethod::Average,
+                    StiffnessDamping { h: 0.05, basis },
+                )
+                .unwrap();
                 assert_eq!(r.non_converged_steps, 0);
                 for (step, (u_mm, theta_rad)) in [4, 9].into_iter().zip(expected) {
                     let [x, y, rz] = r.floor_disp[step][0];
@@ -514,8 +521,15 @@ mod tests {
         for (g, want) in modal.period.iter().zip(expected.iter()) {
             assert!((g - want).abs() / want < 1e-6, "period {g} vs {want}");
         }
-        let (modes, response) =
-            super::super::lumped_mass_response_with_modes(&lm, 3, &[0., 1.], 0.01, 0.02).unwrap();
+        let (modes, response) = super::super::lumped_mass_response_with_modes(
+            &lm,
+            3,
+            &[0., 1.],
+            0.01,
+            NewmarkMethod::Average,
+            0.02,
+        )
+        .unwrap();
         assert_eq!(modes.period, modal.period);
         assert_eq!(response.time.len(), 2);
         let mut lm = lm;

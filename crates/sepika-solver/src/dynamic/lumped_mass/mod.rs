@@ -194,6 +194,22 @@ mod tests {
                         skeleton_y: StoryTrilinear::elastic(40.0),
                     }];
                 }
+                // m=1、k=40、刻み0.1秒、線形加速度法の初回の有効剛性は640 N/mm。
+                let (_, linear) = lumped_mass_response_with_modes(
+                    &lm,
+                    1,
+                    &[0., 640., 0.],
+                    0.1,
+                    crate::dynamic::timehistory::NewmarkMethod::Linear,
+                    0.,
+                )
+                .unwrap();
+                for (actual, expected) in linear.roof_disp.iter().zip([0., -1., -5.625]) {
+                    assert!(
+                        (actual - expected).abs() < 1e-10,
+                        "{dim:?}/{dir:?}: {actual}"
+                    );
+                }
                 for (input, expected) in [
                     (
                         vec![0.0, 100.0, 0.0],
