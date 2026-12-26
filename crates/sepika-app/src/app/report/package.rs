@@ -65,11 +65,13 @@ fn json_text(data: impl Serialize) -> Result<String, String> {
 
 impl Report<'_> {
     #[cfg(test)]
-    pub(super) fn files(&self) -> Result<Vec<(String, String)>, String> {
+    pub(super) fn files(&self) -> Result<BTreeMap<String, String>, String> {
         Ok(self
             .snapshot(ReportFormat::Electronic, PrintOptions::default())?
             .generate()?
-            .files)
+            .files
+            .into_iter()
+            .collect())
     }
 
     fn snapshot(
