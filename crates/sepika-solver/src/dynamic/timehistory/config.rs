@@ -37,6 +37,7 @@ impl NewmarkMethod {
 pub struct NewmarkCfg {
     pub beta: f64,
     pub gamma: f64,
+    /// 積分刻み [s]。0 は入力間隔を使用。正値は入力間隔を整数等分する値に限る。
     pub dt: f64,
 }
 

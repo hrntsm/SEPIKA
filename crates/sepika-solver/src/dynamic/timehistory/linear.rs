@@ -3,8 +3,8 @@
 //! - [`linear_time_history_analysis`] — 線形時刻歴応答解析
 
 use super::common::{
-    empty_response, reduced_vec_from, resolve_dt, solve_initial_accel, sparse_matvec_into,
-    GroundInfluence, NewmarkCoeffs,
+    empty_response, reduced_vec_from, solve_initial_accel, sparse_matvec_into, GroundInfluence,
+    NewmarkCoeffs,
 };
 use super::config::{GroundMotion, NewmarkCfg};
 use super::recording::{confirmed_full_span, member_forces_linear, ThRecorder};
@@ -71,7 +71,9 @@ pub fn linear_time_history_with_force_observer(
     let mass = ValidatedMassAssembly::for_linear_dynamics(model, "線形時刻歴解析")?;
     sepika_math::parallelism::apply_to_faer();
 
-    let dt = resolve_dt(newmark.dt, wave)?;
+    let input = wave.for_integration(newmark.dt)?;
+    let wave = input.as_ref();
+    let dt = wave.dt;
     let n_indep = reducer.n_indep;
     if n_indep == 0 {
         return Ok(empty_response(model, false, false));

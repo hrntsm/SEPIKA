@@ -38,6 +38,7 @@ pub fn vibration_identity(value: &impl serde::Serialize) -> String {
 pub(crate) fn vibration_settings(cfg: AnalysisSettings, lumped: bool) -> AnalysisSettings {
     let mut relevant = AnalysisSettings {
         th_method: cfg.th_method,
+        th_substeps: cfg.th_substeps,
         ..Default::default()
     };
     if lumped {

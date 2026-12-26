@@ -4,7 +4,6 @@
 //! - [`solve_initial_accel`] — 初期加速度 `M·a₀ = rhs` の求解
 //! - [`sparse_matvec_into`] — `sepika_math::sparse::sparse_matvec_into` の再エクスポート
 //! - [`accel_xy_at`] — 水平 2 方向の地動加速度 `(ẍg_x, ẍg_y)` の取得
-//! - [`resolve_dt`] — 時間刻みの解決（設定値と波形の刻みの優先順）
 //! - [`NewmarkCoeffs`] — Newmark-β の積分係数 c1〜c6
 //! - [`GroundInfluence`] — 影響ベクトル束 `M·r` と等価地震力 `p = −M·r·ẍg`
 //! - [`empty_response`] — 独立自由度が無い退化ケースの応答
@@ -90,17 +89,6 @@ pub(crate) fn solve_initial_accel(
     Err(SolveError::InvalidInput(
         "質量行列が特異で初期加速度を計算できません。地震波の先頭を 0 から始めるか、全自由度に質量を与えてください。".into(),
     ))
-}
-
-/// 時刻歴の時間刻み [s] を決める。設定値が正ならそれを、さもなくば波形の刻みを使う。
-pub(crate) fn resolve_dt(cfg_dt: f64, wave: &GroundMotion) -> Result<f64, SolveError> {
-    let dt = if cfg_dt > 0.0 { cfg_dt } else { wave.dt };
-    if !dt.is_finite() || dt <= 0.0 || wave.accel_x.is_empty() {
-        return Err(SolveError::Backend(
-            "時刻歴には正の有限な時間刻みと1点以上の入力が必要です。".into(),
-        ));
-    }
-    Ok(dt)
 }
 
 /// Newmark-β の積分係数（構造動力学の標準形）。
