@@ -2,6 +2,7 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0306](../0306-shared-stiffness-damping.md) | 立体架構と質点系の剛性比例減衰の共用範囲 | — |
 | [0305](../0305-peak-reversal-slope.md) | 最大点指向型で降伏後の目標を第2勾配で判定する条件 | — |
 | [0304](../0304-post-yield-peak.md) | 最大点指向型の降伏後の目標候補 | [0305](../0305-peak-reversal-slope.md) |
 | [0303](../0303-peak-reversal-after-cracking.md) | 最大点指向型の降伏前の反転と目標点 | — |
