@@ -543,6 +543,27 @@ fn 層指標は未算定階をまたがず地階と参考値を分ける() {
     assert!(
         svg.contains("地下・参考") && svg.contains("参考Re 0.551") && svg.contains("測定記録なし")
     );
+    let (chapters, _) = report.chapters().unwrap();
+    let print = report.print_document(&chapters).unwrap();
+    let figure_id = fig["id"].as_str().unwrap();
+    let items = print
+        .chapters
+        .iter()
+        .flat_map(|c| &c.blocks)
+        .find_map(|block| match block {
+            sepika_pdf::Block::Figure { id, items, .. } if *id == figure_id => Some(items),
+            _ => None,
+        })
+        .unwrap();
+    assert!(items.iter().any(|i| i.detail.contains("参考Re 0.551")));
+    if let Some(dir) = std::env::var_os("SEPIKA_REPORT_FIXTURES") {
+        let layout = sepika_pdf::layout(&print).unwrap();
+        let page = layout.figure_page(figure_id).unwrap();
+        let path =
+            std::path::PathBuf::from(dir).join(format!("metrics-{}.pdf", uuid::Uuid::new_v4()));
+        std::fs::write(&path, layout.pdf(1).unwrap()).unwrap();
+        eprintln!("偏心率図　{}　{page} 頁", path.display());
+    }
 }
 
 fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecord) {
