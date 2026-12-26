@@ -153,9 +153,6 @@ fn validate_inclined_panel_column_design(
         if fy_for(column)? != fy {
             return Err("上下柱の基準強度Fが一致しません".into());
         }
-        if column.end_offsets_mm != [[0.0; 3]; 2] {
-            return Err("柱に偏心があり実材軸とフランジ中心面の交点を確定できません".into());
-        }
         if geometry[0].kind != PanelShapeKind::Pipe {
             let axes = panel_column_moment_axes(model, column).ok_or("柱の主軸が不正です")?;
             if sepika_core::geom::vec3::norm(sepika_core::geom::vec3::cross(
@@ -943,6 +940,11 @@ fn panel_interior_load(
                 continue;
             };
             let cuts = if inclined {
+                if validate_inclined_panel_column_design(model, node, adopted_column, attached)
+                    .is_err()
+                {
+                    continue;
+                }
                 inclined_panel_column_sections(
                     model,
                     node,

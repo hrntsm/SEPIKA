@@ -513,3 +513,69 @@ fn inclined_column_analysis_panel_moment_path_stays_out_of_scope() {
         "{checks:?}"
     );
 }
+
+#[test]
+fn inclined_column_design_applicability_is_checked_after_solver_recovers_response() {
+    let n = [NX, 0.0, NZ];
+    let mut base = inclined_model(50.0);
+    base.load_cases[0].nodal = vec![NodalLoad::manual(
+        NodeId(2),
+        [100_000.0 * n[0], 0.0, 100_000.0 * n[2], 0.0, 0.0, 0.0],
+    )];
+    let assert_reason = |model: &Model, expected: &str| {
+        let response = linear_static_once(model, LoadCaseId(1)).unwrap();
+        for id in [ElemId(0), ElemId(1)] {
+            assert!(
+                response
+                    .steel_panel_column_face_forces
+                    .iter()
+                    .any(|row| row.element == id),
+                "{expected}: solver did not recover {id:?}"
+            );
+        }
+        let reason = strong_check(&response, model).unwrap_err();
+        assert!(reason.contains(expected), "{expected}: {reason}");
+    };
+
+    let mut thickness = base.clone();
+    thickness.sections[0].panel_thickness = Some(13.0);
+    assert_reason(&thickness, "有効パネル板厚");
+
+    let mut grades = base.clone();
+    let mut high_grade = grades.materials[0].clone();
+    high_grade.id = MaterialId(1);
+    high_grade.name = "SN490B".into();
+    grades.materials.push(high_grade);
+    let mut upper_section = grades.sections[0].clone();
+    upper_section.id = SectionId(2);
+    upper_section.material = Some(MaterialId(1));
+    grades.sections.push(upper_section);
+    grades.elements[1].section = Some(SectionId(2));
+    assert_reason(&grades, "上下柱の基準強度Fが一致しません");
+
+    let mut axes = base.clone();
+    axes.elements[1].local_axis.ref_vector = [0.99, 0.1, 0.0];
+    assert_reason(&axes, "上下柱のパネル主軸が一致しません");
+}
+
+#[test]
+fn inclined_column_eccentric_axis_is_rejected_by_solver_geometry() {
+    let n = [NX, 0.0, NZ];
+    let mut model = inclined_model(50.0);
+    model.load_cases[0].nodal = vec![NodalLoad::manual(
+        NodeId(2),
+        [100_000.0 * n[0], 0.0, 100_000.0 * n[2], 0.0, 0.0, 0.0],
+    )];
+    model.elements[0].end_offsets_mm[0] = [0.0, 0.0, 1.0];
+    let response = linear_static_once(&model, LoadCaseId(1)).unwrap();
+    assert!(
+        response
+            .steel_panel_column_face_forces
+            .iter()
+            .all(|row| row.element != ElemId(0) && row.element != ElemId(1)),
+        "{:?}",
+        response.steel_panel_column_face_forces
+    );
+    let reason = strong_check(&response, &model).unwrap_err();
+    assert!(reason.contains("検定結果がありません"), "{reason}");
+}

@@ -291,6 +291,9 @@ pub fn inclined_panel_column_sections<'a>(
         return Err("鉛直パネル仮定の断面位置には鉛直成分を持つ柱が必要です".into());
     }
     let resolve = |column: &ElementData| -> Result<(bool, PanelColumnSection), String> {
+        if column.end_offsets_mm != [[0.0; 3]; 2] {
+            return Err("柱に偏心があり実材軸とフランジ中心面の交点を確定できません".into());
+        }
         let axis = member_unit_axis(model, column).ok_or("柱材軸が不正です")?;
         if axis.iter().any(|value| !value.is_finite()) || axis[2].abs() <= PANEL_DIRECTION_TOL {
             return Err("鉛直パネル仮定では上下を特定できる柱材軸が必要です".into());
@@ -3538,6 +3541,20 @@ mod tests {
             resolve_vertical_panel_joint(&near_vertical, NodeId(0), &near_vertical.elements)
                 .is_ok()
         );
+        let mut eccentric = near_vertical.clone();
+        eccentric.elements[0].end_offsets_mm[0] = [0.0, 0.0, 1.0];
+        let reason = inclined_panel_column_sections(
+            &eccentric,
+            NodeId(0),
+            ElemId(1),
+            BeamFlangePositions {
+                upper: 290.0,
+                lower: -290.0,
+            },
+            &eccentric.elements,
+        )
+        .unwrap_err();
+        assert!(reason.contains("偏心"), "{reason}");
     }
 
     fn resolve_panel_joint_placeholder(model: &Model) -> bool {
