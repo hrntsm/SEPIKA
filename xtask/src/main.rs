@@ -1,5 +1,5 @@
 mod check_deps;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 mod build_docs;
 mod check_docs;
@@ -26,8 +26,8 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn run_check_docs() -> anyhow::Result<()> {
-    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let report = check_docs::check_at(workspace_root)?;
+    let workspace_root = workspace_root()?;
+    let report = check_docs::check_at(&workspace_root)?;
     if !report.errors.is_empty() {
         for error in &report.errors {
             eprintln!("{}", error);
@@ -42,4 +42,20 @@ fn run_check_docs() -> anyhow::Result<()> {
         report.summary_links, report.doc_links, report.impl_refs
     );
     Ok(())
+}
+
+fn workspace_root() -> anyhow::Result<PathBuf> {
+    let output = std::process::Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    metadata["workspace_root"]
+        .as_str()
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("cargo metadata に workspace_root がありません"))
 }

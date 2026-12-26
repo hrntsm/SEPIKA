@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use std::path::PathBuf;
 use std::process::Command;
 
 mod diagnostics;
@@ -8,6 +9,7 @@ mod responsibilities;
 #[derive(Deserialize)]
 struct Metadata {
     packages: Vec<Package>,
+    workspace_root: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -132,7 +134,6 @@ fn check(packages: &[Package]) -> anyhow::Result<usize> {
 
 pub fn run() -> anyhow::Result<()> {
     let output = Command::new(env!("CARGO"))
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["metadata", "--format-version", "1", "--locked", "--no-deps"])
         .output()?;
     anyhow::ensure!(
@@ -141,13 +142,9 @@ pub fn run() -> anyhow::Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let metadata: Metadata = serde_json::from_slice(&output.stdout)?;
+    let root = &metadata.workspace_root;
     let count = check(&metadata.packages)?;
-    exports::check(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/sepika-app/src"),
-    )?;
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap();
+    exports::check(&root.join("crates/sepika-app/src"))?;
     let ledger = diagnostics::load(root)?;
     responsibilities::check(&root.join("crates"), &ledger)?;
     println!(
@@ -212,6 +209,7 @@ mod tests {
     fn gui_cannot_hide_solver_behind_a_conditional_alias() {
         let metadata: Metadata = serde_json::from_str(
             r#"{
+            "workspace_root": ".",
             "packages": [{"name":"sepika-gui","dependencies":[{
                 "name":"sepika-solver","rename":"analysis","kind":null,
                 "optional":true,"target":"cfg(windows)"
@@ -227,6 +225,7 @@ mod tests {
     fn gui_test_support_is_dev_only_even_for_other_targets() {
         let mut metadata: Metadata = serde_json::from_str(
             r#"{
+            "workspace_root": ".",
             "packages": [{"name":"sepika-gui","dependencies":[{
                 "name":"sepika-app","rename":"api","kind":null,
                 "features":["test-support"],"target":"cfg(windows)"

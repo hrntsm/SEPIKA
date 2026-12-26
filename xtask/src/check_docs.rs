@@ -2,6 +2,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use percent_encoding::percent_decode_str;
+use scraper::{Html, Selector};
 
 mod adr;
 
@@ -17,6 +19,179 @@ pub struct Report {
     pub doc_links: usize,
     pub impl_refs: usize,
     pub errors: Vec<String>,
+}
+
+#[derive(Default)]
+struct HtmlPage {
+    anchors: BTreeSet<String>,
+    links: Vec<String>,
+    base: Option<String>,
+    redirect: Option<String>,
+}
+
+/// 生成 HTML のページ内・ページ間アンカーとローカルなリダイレクト先を確認する。
+pub fn check_html_anchors(root: &Path, files: &[PathBuf]) -> anyhow::Result<usize> {
+    let mut pages = HashMap::new();
+    for file in files {
+        let html = std::fs::read_to_string(file)
+            .with_context(|| format!("HTML を読み取れません: {}", file.display()))?;
+        pages.insert(file.clone(), html_page(&html));
+    }
+
+    let mut checked = 0;
+    let mut errors = Vec::new();
+    for (source, page) in &pages {
+        for href in &page.links {
+            let Some((target, Some(fragment))) =
+                local_html_target(root, source, page.base.as_deref(), href)
+            else {
+                continue;
+            };
+            if fragment.is_empty() {
+                continue;
+            }
+            checked += 1;
+            if let Err(error) = check_html_anchor(root, &pages, source, href, target, fragment) {
+                errors.push(error);
+            }
+        }
+    }
+    anyhow::ensure!(errors.is_empty(), "{}", errors.join("\n"));
+    Ok(checked)
+}
+
+fn html_page(html: &str) -> HtmlPage {
+    let document = Html::parse_document(html);
+    let mut page = HtmlPage::default();
+    for element in document.select(&Selector::parse("[id], a[name]").unwrap()) {
+        if let Some(id) = element.value().attr("id") {
+            page.anchors.insert(id.to_owned());
+        }
+        if let Some(name) = element.value().attr("name") {
+            page.anchors.insert(name.to_owned());
+        }
+    }
+    for link in document.select(&Selector::parse("a[href]").unwrap()) {
+        if let Some(href) = link.value().attr("href") {
+            page.links.push(href.to_owned());
+        }
+    }
+    for base in document.select(&Selector::parse("base[href]").unwrap()) {
+        page.base = base.value().attr("href").map(str::to_owned);
+    }
+    for meta in document.select(&Selector::parse("meta[http-equiv]").unwrap()) {
+        let attributes = meta.value();
+        if attributes
+            .attr("http-equiv")
+            .is_some_and(|value| value.eq_ignore_ascii_case("refresh"))
+        {
+            page.redirect = attributes.attr("content").and_then(meta_refresh_target);
+        }
+    }
+    page
+}
+
+fn meta_refresh_target(content: &str) -> Option<String> {
+    content.split(';').find_map(|part| {
+        let (name, value) = part.split_once('=')?;
+        name.trim()
+            .eq_ignore_ascii_case("url")
+            .then(|| value.trim().trim_matches(['\'', '"']).to_owned())
+    })
+}
+
+fn local_html_target(
+    root: &Path,
+    source: &Path,
+    base: Option<&str>,
+    target: &str,
+) -> Option<(PathBuf, Option<String>)> {
+    let target = target.trim();
+    if target.is_empty() || is_external_html_target(target) {
+        return None;
+    }
+    let base_target = match base {
+        Some(base) => html_base_target(root, source, base)?,
+        None => source.to_path_buf(),
+    };
+    let (path, fragment) = target
+        .split_once('#')
+        .map_or((target, None), |(path, fragment)| (path, Some(fragment)));
+    let path = path.split('?').next().unwrap_or(path);
+    let decoded_path = percent_decode_str(path).decode_utf8_lossy();
+    let mut destination = if decoded_path.is_empty() {
+        base_target
+    } else if let Some(path) = decoded_path.strip_prefix('/') {
+        root.join(path)
+    } else {
+        resolve_link(base_target.parent().unwrap_or(root), &decoded_path)
+    };
+    if decoded_path.ends_with('/') || destination.is_dir() {
+        destination.push("index.html");
+    }
+    let fragment = fragment.map(|value| percent_decode_str(value).decode_utf8_lossy().into_owned());
+    Some((destination, fragment))
+}
+
+fn is_external_html_target(target: &str) -> bool {
+    target.starts_with("//")
+        || target.contains("://")
+        || ["mailto:", "data:", "javascript:"]
+            .iter()
+            .any(|scheme| target.starts_with(scheme))
+}
+
+fn html_base_target(root: &Path, source: &Path, base: &str) -> Option<PathBuf> {
+    let base = base.trim();
+    if base.is_empty() {
+        return Some(source.to_path_buf());
+    }
+    if is_external_html_target(base) {
+        return None;
+    }
+    let decoded = percent_decode_str(base).decode_utf8_lossy();
+    let mut target = if let Some(path) = decoded.strip_prefix('/') {
+        root.join(path)
+    } else {
+        resolve_link(source.parent().unwrap_or(root), &decoded)
+    };
+    if decoded.ends_with('/') || target.is_dir() {
+        target.push("index.html");
+    }
+    Some(target)
+}
+
+fn check_html_anchor(
+    root: &Path,
+    pages: &HashMap<PathBuf, HtmlPage>,
+    source: &Path,
+    href: &str,
+    mut target: PathBuf,
+    mut fragment: String,
+) -> Result<(), String> {
+    let source = rel_display(root, source);
+    for _ in 0..8 {
+        let Some(page) = pages.get(&target) else {
+            return Err(format!("BROKEN HTML LINK: {source} -> {href}"));
+        };
+        if let Some(redirect) = &page.redirect {
+            let Some((next, next_fragment)) =
+                local_html_target(root, &target, page.base.as_deref(), redirect)
+            else {
+                return Ok(());
+            };
+            target = next;
+            if let Some(next_fragment) = next_fragment {
+                fragment = next_fragment;
+            }
+            continue;
+        }
+        if !page.anchors.contains(&fragment) {
+            return Err(format!("BROKEN HTML ANCHOR: {source} -> {href}"));
+        }
+        return Ok(());
+    }
+    Err(format!("BROKEN HTML REDIRECT: {source} -> {href}"))
 }
 
 /// 製品・開発文書のリンクと実装参照の向きを確認する。検査対象を読めない場合は失敗する。
@@ -789,6 +964,85 @@ const EXAMPLE: &str = "docs/floor.md";
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn html_anchors_accept_japanese_explicit_ids_and_local_redirects() {
+        let root = temp_root("html_anchors");
+        std::fs::create_dir_all(&root).unwrap();
+        let index = root.join("index.html");
+        let other = root.join("other.html");
+        let redirect = root.join("redirect.html");
+        std::fs::write(
+            &index,
+            r##"<h2 id="梁の検定">梁</h2><a id="旧形式"></a>
+               <a href="#梁の検定">同じ頁</a>
+               <a href="other.html#%E6%A2%81%E3%81%AE%E6%A4%9C%E5%AE%9A">別頁</a>
+               <a href="other.html#%E6%97%A7%E5%BD%A2%E5%BC%8F">明示アンカー</a>
+               <a href="redirect.html#梁の検定">転送</a>
+               <a href="https://example.org/#missing">外部</a>"##,
+        )
+        .unwrap();
+        std::fs::write(&other, r#"<h2 id="梁の検定"></h2><a name="旧形式"></a>"#).unwrap();
+        std::fs::write(
+            &redirect,
+            r#"<meta http-equiv="refresh" content="0; url=other.html">"#,
+        )
+        .unwrap();
+
+        let checked = check_html_anchors(&root, &[index, other, redirect]).unwrap();
+        assert_eq!(checked, 4);
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn html_anchors_report_the_source_and_missing_target() {
+        let root = temp_root("html_missing_anchor");
+        std::fs::create_dir_all(&root).unwrap();
+        let index = root.join("index.html");
+        let other = root.join("other.html");
+        std::fs::write(
+            &index,
+            r##"<a href="other.html#存在しない">壊れた参照</a>"##,
+        )
+        .unwrap();
+        std::fs::write(&other, r#"<h2 id="別の見出し"></h2>"#).unwrap();
+
+        let error = check_html_anchors(&root, &[index, other]).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("BROKEN HTML ANCHOR: index.html -> other.html#存在しない"),
+            "{error}"
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn html_anchors_resolve_against_the_document_base() {
+        let root = temp_root("html_document_base");
+        std::fs::create_dir_all(root.join("guide")).unwrap();
+        let index = root.join("index.html");
+        let error_page = root.join("guide/404.html");
+        std::fs::write(&index, r#"<h2 id="ルート"></h2>"#).unwrap();
+        std::fs::write(
+            &error_page,
+            r##"<base href="/"><a href="#ルート">有効</a><a href="#存在しない">無効</a>"##,
+        )
+        .unwrap();
+
+        let error = check_html_anchors(&root, &[index, error_page]).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("BROKEN HTML ANCHOR: guide/404.html -> #存在しない"),
+            "{error}"
+        );
+        assert!(!error.to_string().contains("#ルート"), "{error}");
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     fn temp_root(name: &str) -> PathBuf {
