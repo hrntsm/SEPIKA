@@ -223,9 +223,12 @@ pub(crate) fn collect_joint_checks_impl(
 
     let members = member_infos(model, member_forces);
     let adjacency = (term == LoadTerm::Short).then(|| NodeAdjacency::primary_frame(model));
-    let panel_loads = adjacency
-        .as_ref()
-        .map(|_| steel_panel::horizontal_point_loads(model, steel_panel_faces.terms));
+    let panel_loads = adjacency.as_ref().map(|_| {
+        (
+            steel_panel::horizontal_point_loads(model, steel_panel_faces.terms),
+            steel_panel::all_point_loads(model, steel_panel_faces.terms),
+        )
+    });
 
     for node in &model.nodes {
         let nid = node.id;
@@ -279,7 +282,10 @@ pub(crate) fn collect_joint_checks_impl(
             panel_moment,
             (
                 &steel_panel_faces,
-                adjacency.as_ref().zip(panel_loads.as_ref()),
+                adjacency
+                    .as_ref()
+                    .zip(panel_loads.as_ref())
+                    .map(|(adjacency, (horizontal, all))| (adjacency, horizontal, all)),
             ),
             &mut out,
         );

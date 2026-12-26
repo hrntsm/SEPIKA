@@ -3,8 +3,9 @@ use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::ids::ElemId;
 use sepika_core::model::Model;
 use sepika_core::panel_zone::{
-    member_orientation, panel_joint_planes, select_panel_column, steel_panel_column_sections,
-    MemberOrientation, PanelColumnSection, PanelStrengthBasis,
+    member_orientation, member_unit_axis, panel_joint_planes, select_panel_column,
+    steel_panel_column_sections, vertical_panel_inclined_column_sections, MemberOrientation,
+    PanelColumnSection, PanelStrengthBasis,
 };
 use sepika_core::structure_kind::{member_structure_kind, StructureKind};
 use sepika_element::frame::member_load::LoadedFrameSection;
@@ -47,19 +48,38 @@ pub(super) fn recovery_sections(
             continue;
         };
         let planes = panel_joint_planes(model, node.id, members());
+        let inclined = member_unit_axis(model, adopted).is_some_and(|axis| {
+            axis.iter().all(|value| value.is_finite())
+                && (axis[0] != 0.0 || axis[1] != 0.0)
+                && axis[2].abs() > sepika_core::panel_zone::PANEL_DIRECTION_TOL
+        });
         for flange in planes
             .iter()
             .flat_map(|plane| &plane.beams)
             .filter_map(|beam| beam.flanges.as_ref().ok())
         {
-            let Ok(cuts) = steel_panel_column_sections(
-                model,
-                node.id,
-                adopted.id,
-                *flange,
-                PanelStrengthBasis::Nominal,
-                members(),
-            ) else {
+            // 鉛直柱は従来の共通幾何・解析MS用の断面位置をそのまま使う。傾斜柱だけ、
+            // 鉛直パネル仮定の材端力経路が使う実境界断面力を同じ荷重状態で回収する。
+            let cuts = if inclined {
+                vertical_panel_inclined_column_sections(
+                    model,
+                    node.id,
+                    adopted.id,
+                    *flange,
+                    PanelStrengthBasis::Nominal,
+                    members(),
+                )
+            } else {
+                steel_panel_column_sections(
+                    model,
+                    node.id,
+                    adopted.id,
+                    *flange,
+                    PanelStrengthBasis::Nominal,
+                    members(),
+                )
+            };
+            let Ok(cuts) = cuts else {
                 continue;
             };
             for cut in cuts {

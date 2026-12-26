@@ -4223,13 +4223,29 @@ fn panel_758_inclined_steel_columns_do_not_produce_standard_checks() {
         let nx = (1.0 - nz * nz).sqrt();
         model.nodes[1].coord = [-3000.0 * nx, 0.0, 3000.0 - 3000.0 * nz];
         model.nodes[2].coord = [3000.0 * nx, 0.0, 3000.0 + 3000.0 * nz];
-        for ms in [None, Some([200e6 * nz, 100e6])] {
-            let checks = panel_758_checks(&model, &forces, ms);
-            assert_eq!(checks.len(), 2);
-            assert!(checks.iter().all(
-                |o| matches!(o,CheckOutcome::Skipped{reason} if reason.contains("同一の鉛直材軸"))
-            ));
-        }
+        // 人工断面力だけでは傾斜柱の実境界断面力を補わないため、材端力経路も未算定。
+        let checks = panel_758_checks(&model, &forces, None);
+        assert_eq!(checks.len(), 2);
+        assert!(checks
+            .iter()
+            .all(|o| matches!(o, CheckOutcome::Skipped { .. })));
+        assert!(checks.iter().any(
+            |o| matches!(o, CheckOutcome::Skipped { reason } if reason.contains("曲げ回転軸が水平でない"))
+        ), "{checks:?}");
+        // 解析MS応答による傾斜柱の検定は本判断で拡張しない。
+        let ms = Some([200e6 * nz, 100e6]);
+        let outcomes = panel_758_collect(&model, &forces, ms);
+        assert!(
+            outcomes.iter().any(|(_, label, outcome)| {
+                label == "仕口パネル（S） 適用範囲"
+                    && matches!(outcome, CheckOutcome::Skipped { reason }
+                    if reason.contains("解析MS") && reason.contains("未対応"))
+            }),
+            "{outcomes:?}"
+        );
+        assert!(!outcomes.iter().any(|(_, label, outcome)| {
+            label.starts_with("パネルゾーン(S)") && matches!(outcome, CheckOutcome::Checked(_))
+        }));
     }
 }
 
@@ -4441,10 +4457,10 @@ fn panel_758_tiny_vertical_component_rejects_standard_yield_even_with_ms() {
     model.nodes[1].coord = [-3000.0, 0.0, 3000.0 - 1e-9];
     model.nodes[2].coord = [3000.0, 0.0, 3000.0 + 1e-9];
     let checks = panel_758_checks(&model, &[[0.0; 6]; 4], Some([100e6, 200e6]));
-    assert_eq!(checks.len(), 2);
+    assert_eq!(checks.len(), 1);
     assert!(checks
         .iter()
-        .all(|o| matches!(o,CheckOutcome::Skipped{reason} if reason.contains("同一の鉛直材軸"))));
+        .all(|o| matches!(o,CheckOutcome::Skipped{reason} if reason.contains("鉛直成分"))));
 }
 
 #[test]
