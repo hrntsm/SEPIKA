@@ -76,7 +76,7 @@ H形の強軸Zpは下記の独立算術から1,213,952 mm³なので、主材料
 
 ### 実装の入口
 
-[鋼断面の主材料診断](../../crates/sepika-element/src/factory/input_check.rs) が、線材の鋼断面形状に鋼材以外の主材料が割り当てられている場合に、部材ID・断面名・断面ID・主材料名・材料区分と訂正方法を返す。[準備計算](../../crates/sepika-job/src/prepare.rs) は重量や自重を生成する前に、[弾性剛性の入力診断](../../crates/sepika-element/src/factory/input_check.rs) と[非線形の共通診断](../../crates/sepika-element/src/factory/input_check.rs) は要素生成の前に、[ヒンジビュー](../../crates/sepika-element/src/factory/hinge_view.rs) は骨格や曲面を返す前に、この診断を使う。
+[鋼断面の主材料診断](../../crates/sepika-core/src/model/section.rs) が、線材の鋼断面形状に鋼材以外の主材料が割り当てられている場合に、部材ID・断面名・断面ID・主材料名・材料区分と訂正方法を返す。[準備計算](../../crates/sepika-job/src/prepare.rs) は重量や自重を生成する前に、[弾性剛性の入力診断](../../crates/sepika-element/src/factory/input_check.rs) と[非線形の共通診断](../../crates/sepika-element/src/factory/input_check.rs) は要素生成の前に、[ヒンジビュー](../../crates/sepika-element/src/factory/hinge_view.rs) は骨格や曲面を返す前に、この診断を使う。
 
 公開ジョブの[増分解析](../../crates/sepika-job/src/compute.rs) は修正前、主材料の不一致より先に標準地震荷重の生成で「EX の Ai 地震力を再生成できません: B の地震用重量が未設定です」と返す場合があった。増分解析と時刻歴応答解析の公開ジョブは、重量・地震力の生成より前に同じ主材料診断を行い、不一致を理由付きで返す。受理される正常なモデルの解析結果は変えない。
 

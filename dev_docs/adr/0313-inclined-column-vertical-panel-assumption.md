@@ -1,6 +1,6 @@
 # 傾斜柱の仕口パネルは鉛直パネルと仮定して材端力から検定する
 
-Status: accepted
+Status: partially superseded by ADR-0319（上下柱の同軸性・断面の一致と採用柱）
 
 ## 背景
 
