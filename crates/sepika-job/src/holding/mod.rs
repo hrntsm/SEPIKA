@@ -49,6 +49,13 @@ pub struct PointRecord {
     pub forces: Vec<Result<StoryForceEvaluation, String>>,
     pub members: Vec<sepika_solver::nonlinear::pushover::PushoverMemberResponse>,
     pub hinges: Vec<sepika_solver::nonlinear::pushover::HingeEvent>,
+    /// 評価ステップより前の発生事象。過去の記録で履歴がない場合は None。
+    #[serde(default)]
+    pub earlier_hinges: Option<Vec<sepika_solver::nonlinear::pushover::HingeEvent>>,
+    #[serde(default)]
+    pub load_factor: Option<f64>,
+    #[serde(default)]
+    pub cuts: Option<Vec<sepika_solver::nonlinear::pushover::story_response::StoryCut>>,
 }
 
 impl PointRecord {
@@ -68,6 +75,20 @@ impl PointRecord {
             termination: run.run.termination.clone(),
             forces,
             members: response.members.clone(),
+            load_factor: run
+                .run
+                .steps
+                .get(point.step as usize)
+                .map(|s| s.load_factor),
+            cuts: Some(response.cuts.clone()),
+            earlier_hinges: Some(
+                run.run
+                    .hinges
+                    .iter()
+                    .filter(|h| h.step < point.step)
+                    .cloned()
+                    .collect(),
+            ),
             hinges: run
                 .run
                 .hinges

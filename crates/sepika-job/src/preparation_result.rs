@@ -62,6 +62,8 @@ pub struct PreparationResult {
     pub load_cases: Vec<PrepLoadCaseRow>,
     /// 矩形RC大梁の梁本体・床板実重複控除 `[N]`。仕上げ・付加重量・嵩上げは含まない。
     pub girder_self_weights: Vec<sepika_load::self_weight::GirderSelfWeightBreakdown>,
+    #[serde(default)]
+    pub slab_loads: Vec<PrepSlabLoad>,
     /// 床板ID・採用材料・左右・作用区間別の嵩上げ設計重量と物理質量。
     pub beam_upstands: Vec<sepika_load::self_weight::BeamUpstandSegment>,
     /// モデル整合性チェックのエラー件数。
@@ -174,6 +176,16 @@ pub struct PrepStoryRow {
     pub cumulative_weight: f64,
     pub structure: StoryStructure,
     pub level_kind: StoryLevelKind,
+}
+
+/// 床板ごとの準備計算時の面荷重 [N/mm²]。版の自重が未解決、または用途が未設定なら該当欄は None。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct PrepSlabLoad {
+    pub slab: sepika_core::ids::SlabId,
+    pub self_weight_n_per_mm2: Option<f64>,
+    pub finish_n_per_mm2: f64,
+    /// 床・小梁・架構・地震用の順。
+    pub live_n_per_mm2: Option<[f64; 4]>,
 }
 
 /// 地震力（Ai 分布）の算定諸元と層ごとの結果。
@@ -477,7 +489,26 @@ pub fn build_preparation_result(
         }
     }
     let torsion_skipped = build_prep_torsion_skipped(model);
+    use sepika_core::model::LoadPurpose;
     Ok(PreparationResult {
+        slab_loads: model
+            .slabs
+            .iter()
+            .map(|s| PrepSlabLoad {
+                slab: s.id,
+                self_weight_n_per_mm2: model.slab_self_weight_intensity(s),
+                finish_n_per_mm2: s.plate.finish_intensity(),
+                live_n_per_mm2: s.plate.usage.map(|u| {
+                    [
+                        LoadPurpose::Floor,
+                        LoadPurpose::Beam,
+                        LoadPurpose::Frame,
+                        LoadPurpose::Seismic,
+                    ]
+                    .map(|purpose| u.live_load(purpose))
+                }),
+            })
+            .collect(),
         beam_upstands: sepika_load::self_weight::all_beam_upstand_segments(model)?,
         girder_self_weights: model
             .elements

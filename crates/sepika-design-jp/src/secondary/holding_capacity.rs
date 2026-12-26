@@ -29,6 +29,25 @@ pub struct HoldingCapacityResult {
 /// 下層から上層の階高・重心位置の層間変位 `[mm]` から剛性率を返す。
 /// 同数の有限な正値が必要。空入力・ゼロ変位・演算不能は Err。
 pub fn stiffness_ratios(story_heights: &[f64], story_drifts: &[f64]) -> Result<Vec<f64>, String> {
+    Ok(stiffness_records(story_heights, story_drifts)?
+        .into_iter()
+        .map(|v| v.rs)
+        .collect())
+}
+
+/// 各層で用いた変位、階高を変位で除した相対剛性、全対象層の平均と剛性率。
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct StiffnessRecord {
+    pub displacement_mm: f64,
+    pub relative: f64,
+    pub mean: f64,
+    pub rs: f64,
+}
+
+pub(super) fn stiffness_records(
+    story_heights: &[f64],
+    story_drifts: &[f64],
+) -> Result<Vec<StiffnessRecord>, String> {
     if story_heights.is_empty() || story_heights.len() != story_drifts.len() {
         return Err("Rs: 階高と層間変位の層数が不一致又は空です".into());
     }
@@ -67,7 +86,12 @@ pub fn stiffness_ratios(story_heights: &[f64], story_drifts: &[f64]) -> Result<V
             if !rs.is_finite() || rs <= 0.0 {
                 Err(format!("Rs: 下から{}層の剛性率を算定できません", i + 1))
             } else {
-                Ok(rs)
+                Ok(StiffnessRecord {
+                    displacement_mm: story_drifts[i],
+                    relative: k,
+                    mean,
+                    rs,
+                })
             }
         })
         .collect()
@@ -547,6 +571,16 @@ mod tests {
         for (r, expected) in rs.iter().zip([1.0, 0.75, 1.25].iter()) {
             assert!((r - expected).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn 剛性率に使った層間変位と全層平均を残す() {
+        let records = stiffness_records(&[3000., 4000.], &[10., 40.]).unwrap();
+        assert_eq!(records[0].displacement_mm, 10.);
+        assert_eq!(records[0].relative, 300.);
+        assert_eq!(records[1].mean, 200.);
+        assert_eq!(records[0].rs, 1.5);
+        assert_eq!(records[1].rs, 0.5);
     }
 
     #[test]
