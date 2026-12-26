@@ -496,7 +496,7 @@ impl App {
             return HoldingOutput::default();
         }
         let mut report = HoldingReport::default();
-        let candidate = self.evaluate_holding(&mut report);
+        let candidate = self.evaluate_holding(&mut report, false);
         if let Err(reason) = candidate {
             if steel_report {
                 report
@@ -533,7 +533,7 @@ impl App {
         use crate::app::diagnostics::{DiagnosticSection, Status};
         let dir = self.core.scoped.pushover_view_dir;
         let sign = self.core.analysis_cfg.push_sign;
-        let (review, diagnostics, evidence) = self.holding_evaluation(preparation);
+        let (review, diagnostics, evidence) = self.holding_evaluation(preparation, true);
         let mut row = DiagnosticSection::new(DiagnosticScope::Holding(dir, sign), Status::Current);
         for diagnostic in diagnostics {
             row.add(diagnostic);
@@ -553,19 +553,21 @@ impl App {
     }
 
     fn review_holding(&self, preparation: Result<(), String>) -> HoldingReview {
-        self.holding_evaluation(preparation).0
+        self.holding_evaluation(preparation, false).0
     }
 
     fn holding_evaluation(
         &self,
         preparation: Result<(), String>,
+        record_history: bool,
     ) -> (
         HoldingReview,
         Vec<Diagnostic>,
         crate::app::calculation_records::HoldingDetails,
     ) {
         let mut report = HoldingReport::default();
-        let candidate = preparation.and_then(|()| self.evaluate_holding(&mut report));
+        let candidate =
+            preparation.and_then(|()| self.evaluate_holding(&mut report, record_history));
         let (mut calculation, collapse_details) = self.holding_verdict(candidate, &mut report);
         let mut diagnostics = report.output.noncollapsed_diagnostics();
         let shortfalls = report.output.shortfalls;
@@ -689,7 +691,7 @@ impl App {
     /// 部分・局部崩壊後の追加水平力を仮定しないため、Ds・Qunを過小評価する場合がある。
     pub fn noncollapsed_story_design_ds(&self) -> Result<Vec<NoncollapsedStoryDs>, String> {
         let mut report = HoldingReport::default();
-        let candidate = self.evaluate_holding(&mut report);
+        let candidate = self.evaluate_holding(&mut report, false);
         if report.output.noncollapsed.is_empty() {
             candidate?;
         }
@@ -701,7 +703,7 @@ impl App {
         let mut report = HoldingReport::default();
         let candidate = self
             .apply_rigid_zones_for_analysis()
-            .and_then(|()| self.evaluate_holding(&mut report));
+            .and_then(|()| self.evaluate_holding(&mut report, false));
         let scoped = &mut self.core.scoped;
         scoped.holding_capacity_source = report.output.source;
         scoped.ds_wall_details = report.output.wall_details;
@@ -709,7 +711,11 @@ impl App {
         candidate
     }
 
-    fn evaluate_holding(&self, report: &mut HoldingReport) -> HoldingCalculation {
+    fn evaluate_holding(
+        &self,
+        report: &mut HoldingReport,
+        record_history: bool,
+    ) -> HoldingCalculation {
         use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
 
         let view_dir = self.core.scoped.pushover_view_dir;
@@ -782,6 +788,7 @@ impl App {
         let capacity_generation = (saved_ds.is_some() || saved_capacity.is_some())
             .then(|| self.result_input_with_settings(&key, capacity_conditions));
         let input = HoldingInput {
+            record_history,
             ds: HoldingRun {
                 run: po,
                 point: saved_ds.map(|e| &e.point).or(po.ds_evaluation.as_ref()),

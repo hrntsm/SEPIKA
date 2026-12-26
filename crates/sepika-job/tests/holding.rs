@@ -129,7 +129,7 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
             "最終".into(),
         )
         .unwrap();
-    let evaluate = |generation: &[u8]| {
+    let evaluate = |generation: &[u8], record_history| {
         let source = HoldingRun {
             run: &run,
             point: Some(&ds),
@@ -140,6 +140,7 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
             .demand(&cfg, dir)
             .unwrap()
             .evaluate(HoldingInput {
+                record_history,
                 ds: source,
                 capacity: Some(HoldingRun {
                     point: Some(&qu),
@@ -161,8 +162,11 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
                 bond_for: &|_| panic!("鋼部材のみ"),
             })
     };
-    let (result, output) = evaluate(&[42]);
+    let (preview, temporary) = evaluate(&[42], false);
+    assert!(temporary.evidence.unwrap().history.is_none());
+    let (result, output) = evaluate(&[42], true);
     let (result, ranks) = result.unwrap();
+    assert_eq!(preview.unwrap().0.stories[0].qu, result.stories[0].qu);
     assert_eq!(ranks, [MemberRank::FA]);
     assert!((result.stories[0].qud - 20_000.0).abs() < 1e-6);
     assert!((result.stories[0].qu - 4000.0).abs() < 1e-5);
@@ -180,7 +184,7 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
     let source = output.source.unwrap();
     assert_eq!(source.ds_point.step, ds.step);
     assert_eq!(source.capacity_point.step, qu.step);
-    let (invalid, output) = evaluate(&[43]);
+    let (invalid, output) = evaluate(&[43], true);
     assert!(invalid.is_err_and(|e| e.contains("生成入力")));
     assert!(output.source.is_none());
     assert!(output.evidence.is_none());
