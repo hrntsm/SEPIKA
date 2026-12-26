@@ -888,6 +888,39 @@ fn 図面と掲載章と根拠の逆引きが同じ計算書内で閉じる() {
 }
 
 #[test]
+fn 表と図は検定時に記録した期間別最大の支配未確定を保つ() {
+    let mut app = beam();
+    let design = app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .calculation_records
+        .design
+        .as_mut()
+        .unwrap();
+    let peak = design
+        .positions
+        .iter_mut()
+        .find_map(|p| p.duration_peak.as_mut())
+        .unwrap();
+    peak.incomplete = true;
+
+    let files = Report::collect(&app)
+        .unwrap()
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let label = "期間別算定済み最大・支配未確定";
+    assert!(files["markdown/07_断面検定.md"].contains(label));
+    assert!(files
+        .iter()
+        .any(|(path, svg)| path.starts_with("figures/checks/") && svg.contains(label)));
+}
+
+#[test]
 fn 検定比図は丸め前の判定と期間別最大の記録を使い未記録の配筋位置を補わない() {
     let mut app = beam();
     let design = app

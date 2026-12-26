@@ -119,6 +119,14 @@ macro_rules! cells {
 pub(super) mod inputs;
 mod results;
 
+pub(super) fn duration_peak_label(peak: calculation_records::DurationPeak) -> &'static str {
+    if peak.incomplete {
+        "期間別算定済み最大・支配未確定"
+    } else {
+        "期間別最大"
+    }
+}
+
 macro_rules! chapter {
     ($name:literal, $title:literal, $data:literal) => {
         Chapter {

@@ -365,14 +365,7 @@ impl Report<'_> {
                     _ => "",
                 };
                 let mark = if let Some(peak) = p.duration_peak.filter(|peak| peak.component == j) {
-                    format!(
-                        "{mark}　期間別{}",
-                        if peak.incomplete {
-                            "算定済み最大・支配未確定"
-                        } else {
-                            "最大"
-                        }
-                    )
+                    format!("{mark}　{}", duration_peak_label(peak))
                 } else {
                     mark.into()
                 };

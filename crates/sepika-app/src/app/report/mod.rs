@@ -15,6 +15,7 @@ mod figures;
 mod html;
 mod links;
 mod markdown;
+mod markup;
 mod package;
 mod svg;
 mod validate;

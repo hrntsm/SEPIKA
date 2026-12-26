@@ -1,8 +1,8 @@
 //! 配置済みの図形と注記をスタンドアロン・章内共通の SVG にする。
 use super::{
     figures::{Figure, Ink, Point, Shape},
-    html::escape,
     links::Index,
+    markup::escape,
 };
 use std::fmt::Write;
 

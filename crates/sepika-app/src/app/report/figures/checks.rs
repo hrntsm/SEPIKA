@@ -2,7 +2,10 @@ use super::frames::{center, Frame};
 use super::*;
 use crate::app::{
     references::DesignCheckKey,
-    report::{document::inputs::load_label, Checks},
+    report::{
+        document::{duration_peak_label, inputs::load_label},
+        Checks,
+    },
 };
 use sepika_core::ids::{ElemId, NodeId, WallPlateId};
 use sepika_design_jp::{design_load::LoadDuration, CheckAssessment};
@@ -91,13 +94,9 @@ pub(super) fn draw(c: &mut Chapter, key: &str, model: &Model, checks: &Checks<'_
         for p in checks.positions.iter().filter(|p| Some(&p.load) == target) {
             let mut name = format!("部材 #{}　ξ={}", p.member.0, p.xi);
             if let Some(peak) = p.duration_peak {
-                let mark = if peak.incomplete {
-                    "算定済み最大・支配未確定"
-                } else {
-                    "最大"
-                };
+                let mark = duration_peak_label(peak);
                 if let Some(v) = p.components.get(peak.component) {
-                    name.push_str(&format!("　期間別{mark} {}", v.kind.label()));
+                    name.push_str(&format!("　{mark} {}", v.kind.label()));
                     if v.ratio != p.ratio {
                         name.push_str(&format!(
                             "（成分 {}）",
