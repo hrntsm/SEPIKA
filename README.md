@@ -32,4 +32,4 @@ SEPIKA（セピカ）は、Rust で開発する日本の建築構造計算一貫
 
 ## ライセンス
 
-[MIT License](LICENSE)。LAPACK由来部分の著作権・利用条件は[第三者ライセンス](crates/sepika-math/LICENSE-LAPACK)を参照してください。バイナリを再配布する場合も、この第三者ライセンスを同梱してください
+[MIT License](LICENSE)。LAPACK 由来部分には[第三者ライセンス](crates/sepika-math/LICENSE-LAPACK)、計算書 PDF 用の BIZ UDPゴシックには [SIL Open Font License 1.1](crates/sepika-pdf/fonts/OFL.txt) が適用されます。バイナリの再配布時にも両方のライセンスを同梱してください。

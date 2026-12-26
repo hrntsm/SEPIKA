@@ -363,6 +363,8 @@ fn eigen_from_matrices(
         .map_err(|e| SolveError::NonConvergence(format!("曲げせん断固有値: {e:?}")))?;
     let modes = &t * eig.U();
     let mut result = LumpedMassModal::default();
+    let planar_axis = [lm.dir.horizontal_index()];
+    let directions: &[usize] = if ns == 2 { &planar_axis } else { &[0, 1] };
     for j in 0..n_modes.min(nd) {
         let w2 = eig.S()[j];
         let period = super::super::period_s(w2)
@@ -377,24 +379,29 @@ fn eigen_from_matrices(
         } else {
             (0..nd).map(|i| modes[(i, j)].abs()).fold(0.0, f64::max)
         };
+        let phi: Vec<_> = (0..nd).map(|i| modes[(i, j)] / scale).collect();
+        super::eigen::record_participation(
+            &mut result.participation,
+            directions,
+            ns,
+            &phi,
+            &mul(mass, &phi),
+            lm.total_mass_t(),
+        )?;
         let mut xyz = vec![[0.0; 3]; n];
         let mut rotations = vec![[0.0; 2]; n];
         let mut shape = vec![0.0; n];
         for i in 0..n {
             if ns == 2 {
                 let axis = lm.dir.horizontal_index();
-                xyz[i][axis] = modes[(i * ns, j)] / scale;
-                rotations[i][1 - axis] =
-                    modes[(i * ns + 1, j)] / scale * if axis == 1 { -1.0 } else { 1.0 };
+                xyz[i][axis] = phi[i * ns];
+                rotations[i][1 - axis] = phi[i * ns + 1] * if axis == 1 { -1.0 } else { 1.0 };
                 shape[i] = xyz[i][axis];
             } else {
                 for c in 0..3 {
-                    xyz[i][c] = modes[(i * ns + c, j)] / scale;
+                    xyz[i][c] = phi[i * ns + c];
                 }
-                rotations[i] = [
-                    modes[(i * ns + 3, j)] / scale,
-                    modes[(i * ns + 4, j)] / scale,
-                ];
+                rotations[i] = [phi[i * ns + 3], phi[i * ns + 4]];
                 shape[i] = xyz[i][0].hypot(xyz[i][1]);
             }
         }
@@ -464,7 +471,8 @@ pub(super) fn response_with_modes(
     let mut u = vec![0.0; nd];
     let mut v = u.clone();
     let mut a: Vec<_> = influence.iter().map(|r| -r * accel[0]).collect();
-    let mut out = StickResponse::with_initial_frame(n, accel.len());
+    let mut out = StickResponse::with_initial_frame(lm, accel.len(), &modal, damping.h);
+    let mut work = super::energy::Work::new(mg.iter().map(|m| -m * accel[0]).collect());
     out.bending_rotations.push(vec![[0.0; 2]; n]);
     let mut shear_drift = StickDirPeaks::zeros(n);
     let mut peak_scale = 0.0_f64;
@@ -505,6 +513,24 @@ pub(super) fn response_with_modes(
             let (balanced, tolerance) =
                 super::check_residual(&r, &p, &ma, &cv, &mut peak_scale, step, dt)?;
             if balanced {
+                let kinetic_n_mm = 0.5
+                    * mul(&mass, &vt)
+                        .iter()
+                        .zip(&vt)
+                        .map(|(mv, v)| mv * v)
+                        .sum::<f64>();
+                work.record(
+                    &mut out,
+                    super::energy::Step {
+                        previous: &u,
+                        displacement: &trial,
+                        input: &p,
+                        damping: &cv,
+                        restoring: &f,
+                        kinetic_n_mm,
+                    },
+                    ax.iter().filter(|_| lm.nonlinear).map(|x| &x.spring),
+                )?;
                 converged = true;
                 break;
             }
@@ -568,7 +594,7 @@ pub(super) fn response_with_modes(
             out.record_story_peaks(i, [dx, dy], [qx, qy]);
             shear_drift.accumulate(i, sx, sy);
         }
-        out.record_frame(step as f64 * dt, frame, lm.dir.horizontal_index());
+        out.record_frame(lm, step as f64 * dt, frame, &v, &a, ag)?;
         out.bending_rotations.push(rot);
     }
     let mut dyx = vec![f64::INFINITY; n];
@@ -669,6 +695,23 @@ mod tests {
             .unwrap();
             near(r.roof_disp[1], 19.);
             near(r.bending_rotations[1][0][1], 1.5);
+            // 質量 2、回転慣性 4、速度 57、回転速度 4.5。内力は [42,−36]。
+            let energy = r.energy[1];
+            near(energy.input_n_mm, 2565.);
+            near(energy.kinetic_n_mm, 3289.5);
+            near(energy.elastic_n_mm.unwrap(), 372.);
+            near(energy.hysteretic_n_mm().unwrap(), 0.);
+            near(energy.residual_n_mm(), -1096.5);
+            let x = &r.directional[0][0];
+            near(x.samples[1].velocity_mm_s, 57.);
+            near(x.samples[1].absolute_accel_mm_s2, -21.);
+            near(x.inertia_shear_n.magnitude, 42.);
+            near(x.restoring_shear_n.magnitude, 42.);
+            near(x.overturning_n_mm.magnitude, 84.);
+            near(x.drift_angle_rad.magnitude, 9.5);
+            if spatial {
+                near(r.directional[1][0].absolute_accel_mm_s2.magnitude, 0.);
+            }
         }
     }
 
@@ -745,6 +788,16 @@ mod tests {
                 .unwrap();
                 near(r.roof_disp[1], u);
                 near(r.bending_rotations[1][0][1], theta);
+                // せん断ばねは (−1,−3) へ除荷。直列曲げ剛性 12 と回転剛性 4 は弾性。
+                let q = (12. * (u - theta) + 36.) / 17.;
+                let s = u - theta - q / 12.;
+                let e = r.energy[1];
+                near(
+                    e.elastic_n_mm.unwrap(),
+                    q * q * (s + 1.) / (2. * (q + 3.)) + q * q / 24. + 2. * theta * theta,
+                );
+                near(e.kinetic_n_mm, 4. * u * u + 8. * theta * theta);
+                near(e.residual_n_mm(), 0.);
             }
         }
     }
@@ -920,6 +973,9 @@ mod tests {
         assert_eq!(modal.period.len(), 2);
         near(modal.omega2[0], (2.8 - 3.04_f64.sqrt()) / 2.0);
         near(modal.omega2[1], (2.8 + 3.04_f64.sqrt()) / 2.0);
+        near(modal.participation[0][1].cumulative_mass_ratio, 1.);
+        assert!(modal.participation[0][0].effective_mass_t < 2.);
+        assert!(modal.participation[1].is_empty());
         let (_, k) = restoring(&lm, &mut axes(&lm).unwrap(), &[0.0; 2], false).unwrap();
         for i in 0..2 {
             let u = modal.shapes[i][0];
@@ -951,6 +1007,13 @@ mod tests {
         near(u[4], 1.5);
         let modes = eigen(&lm, 5).unwrap();
         assert_eq!(modes.period.len(), 5);
+        for axis in 0..2 {
+            near(modes.participation[axis][4].cumulative_mass_ratio, 1.);
+            for c in 0..2 {
+                let sum: f64 = (0..5).map(|j| modes.stimulus(axis, j, 0).unwrap()[c]).sum();
+                near(sum, if axis == c { 1. } else { 0. });
+            }
+        }
         for j in 0..5 {
             let v = modes.shapes_xyz[j][0];
             let r = modes.bending_rotations[j][0];

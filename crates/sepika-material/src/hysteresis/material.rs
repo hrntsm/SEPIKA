@@ -96,21 +96,21 @@ impl HysteresisMaterial {
         }
     }
 
-    fn opposite_target(&self, dir: f64) -> (f64, f64) {
+    fn opposite_target(&self, state: &HystState, dir: f64) -> (f64, f64) {
         let peak = if dir > 0.0 {
-            self.committed.max_pos
+            state.max_pos
         } else {
-            self.committed.max_neg
+            state.max_neg
         };
         let rule = self.rule_for(dir);
         let (fy, dy) = rule.yield_point();
         let (_, dx) = rule.crack_point().expect("最大点指向型の第1折点");
         let target = peak.0.abs().max(dx);
-        if target < dy && self.has_yielded() {
+        if target < dy && self.has_yielded(state) {
             // 第2勾配上の候補と降伏点は同一直線上にある。降伏点で比較すると、
             // 補正後に候補変位を通り過ぎて再反転しても、候補までの距離で割らずに済む。
             let k2 = rule.skeleton(dy).1;
-            if fy - dir * self.committed.m < k2 * (dy - dir * self.committed.theta) {
+            if fy - dir * state.m < k2 * (dy - dir * state.theta) {
                 return (dir * dy, dir * fy);
             }
         }
@@ -118,10 +118,36 @@ impl HysteresisMaterial {
     }
 
     /// 降伏したか。
-    fn has_yielded(&self) -> bool {
+    fn has_yielded(&self, state: &HystState) -> bool {
         let ty = self.rule.yield_deformation();
-        self.committed.max_pos.0.abs() >= ty
-            || self.committed.max_neg.0.abs() >= self.rule_for(-1.0).yield_deformation()
+        state.max_pos.0.abs() >= ty
+            || state.max_neg.0.abs() >= self.rule_for(-1.0).yield_deformation()
+    }
+
+    /// 最大点指向型の試行点の力と、除荷で初めて力がゼロになる変形（入力と同単位）。
+    /// 他の履歴則、または除荷直線上でゼロに達しないときは None。履歴は進めない。
+    pub fn trial_peak_unloading(&self) -> Option<(f64, f64)> {
+        if !self.rule.is_max_point_oriented() {
+            return None;
+        }
+        let s = &self.trial;
+        if s.m == 0.0 {
+            return Some((0.0, s.theta));
+        }
+        if s.max_pos.0 == 0.0 && s.max_neg.0 == 0.0 {
+            return Some((s.m, 0.0));
+        }
+        let dir = -s.m.signum();
+        // 既に除荷中なら枝を引き直さず、現在の目標点までの直線を使う。
+        let (u, f) = match &s.branch {
+            Branch::PeakOriented { target, .. } if dir == s.dir => *target,
+            _ => self.opposite_target(s, dir),
+        };
+        if dir * (u - s.theta) <= 0.0 || dir * f < 0.0 {
+            return None;
+        }
+        let zero = s.theta + (u - s.theta) * (s.m / (s.m - f));
+        zero.is_finite().then_some((s.m, zero))
     }
 
     fn origin_response(&self, theta: f64, dir: f64) -> (f64, f64) {
@@ -181,7 +207,7 @@ impl HysteresisMaterial {
                 s.branch = if c.max_pos.0 > 0.0 || c.max_neg.0 < 0.0 {
                     Branch::PeakOriented {
                         origin: (c.theta, c.m),
-                        target: self.opposite_target(dir_new),
+                        target: self.opposite_target(c, dir_new),
                     }
                 } else {
                     Branch::Skeleton
@@ -331,6 +357,38 @@ mod tests {
     use super::*;
     use crate::hysteresis::rule::{max_point, retrograde, standard, takeda};
     use approx::assert_relative_eq;
+
+    #[test]
+    fn 最大点指向の反転時と除荷途中で同じゼロ点を保つ() {
+        let mut m = HysteresisMaterial::new(HysteresisRule::MaxPointOriented {
+            crack: (10., 1.),
+            yield_point: (20., 3.),
+            ultimate: (30., 7.),
+        });
+        assert_eq!(m.trial_peak_unloading(), Some((0., 0.)));
+        m.trial(1.);
+        assert_eq!(m.trial_peak_unloading(), Some((10., 0.)));
+        m.commit();
+        m.trial(3.);
+        // (3,20) と (−1,−10) を結ぶ直線のゼロ点は 1/3。
+        assert_relative_eq!(
+            m.trial_peak_unloading().unwrap().1,
+            1. / 3.,
+            epsilon = 1e-12
+        );
+        m.commit();
+        assert_relative_eq!(m.trial(1.).0, 5.);
+        assert_relative_eq!(
+            m.trial_peak_unloading().unwrap().1,
+            1. / 3.,
+            epsilon = 1e-12
+        );
+        m.commit();
+        assert_relative_eq!(m.probe(1. / 3.).0, 0., epsilon = 1e-12);
+        assert!(HysteresisMaterial::new(standard())
+            .trial_peak_unloading()
+            .is_none());
+    }
 
     fn zero_increment_rule() -> HysteresisRule {
         HysteresisRule::Takeda {

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::table_util::Col;
-use sepika_app::units::to_display::{force_kn, stiffness_kn_per_mm};
+use sepika_app::units::to_display::{force_kn, moment_kn_m, stiffness_kn_per_mm};
 
 impl App {
     /// 結果タブ：3Dビューア と 時刻歴グラフを切替。
@@ -714,6 +714,11 @@ impl App {
                 identification.source_target.max_disp, identification.source_target.max_drift_angle
             ));
         }
+        let response =
+            lm_res
+                .response
+                .as_ref()
+                .or(self.session.state().scoped.stick_response.as_ref());
         ui.label("固有値");
         if modal.period.is_empty() {
             ui.colored_label(crate::theme::UI_MUTED, "モードがありません。");
@@ -724,6 +729,7 @@ impl App {
                 &[
                     Col::label("次数"),
                     Col::num("周期 T[s]"),
+                    Col::num("初期減衰比 [%]").hover("時刻歴で指定した1次減衰比と初期固有周期から算定。塑性化後の減衰比は表しません。"),
                     Col::wide_num("モード形状（下層→上層）"),
                 ],
                 modal.period.len(),
@@ -734,6 +740,10 @@ impl App {
                     });
                     row.col(|ui| {
                         ui.label(format!("{:.4}", modal.period[j]));
+                    });
+                    row.col(|ui| {
+                        let ratio = response.and_then(|r| r.initial_modal_damping.get(j));
+                        ui.label(ratio.map_or_else(|| "—".to_owned(), |h|format!("{:.4}",100.*h)));
                     });
                     row.col(|ui| {
                         let shape = if spatial && j < modal.shapes_xyz.len() {
@@ -753,15 +763,90 @@ impl App {
                     });
                 },
             );
+            for (axis, modes) in modal.participation.iter().enumerate() {
+                if modes.is_empty() {
+                    continue;
+                }
+                ui.push_id(("lumped_participation", axis), |ui| {
+                    let dir = ["X", "Y"][axis];
+                    ui.label(format!("{dir} 方向入力の刺激係数と有効質量"));
+                    crate::table_util::standard_table(
+                        ui,
+                        "participation",
+                        &[
+                            Col::label("次数"),
+                            Col::num("刺激係数").hover("上表のモード形状の正規化に対応します。"),
+                            Col::num("有効質量 [t]"),
+                            Col::num("有効質量比 [%]"),
+                            Col::num("累積有効質量比 [%]")
+                                .hover("全質量を分母とし、表示次数までを累積します。"),
+                        ],
+                        modes.len(),
+                        |row| {
+                            let j = row.index();
+                            let p = modes[j];
+                            row.col(|ui| {
+                                ui.label((j + 1).to_string());
+                            });
+                            for value in [
+                                p.factor,
+                                p.effective_mass_t,
+                                100.0 * p.mass_ratio,
+                                100.0 * p.cumulative_mass_ratio,
+                            ] {
+                                row.col(|ui| {
+                                    crate::table_util::text_cell(ui, &format!("{value:.6}"))
+                                });
+                            }
+                        },
+                    );
+                    ui.collapsing(format!("{dir} 方向入力の水平刺激関数"), |ui| {
+                        let id = ui.id().with("mode");
+                        let mut j = ui
+                            .data(|d| d.get_temp::<usize>(id))
+                            .unwrap_or(0)
+                            .min(modes.len() - 1);
+                        egui::ComboBox::from_id_salt("order").show_index(
+                            ui,
+                            &mut j,
+                            modes.len(),
+                            |k| format!("第 {} 次", k + 1),
+                        );
+                        ui.data_mut(|d| d.insert_temp(id, j));
+                        crate::table_util::standard_table(
+                            ui,
+                            "stimulus",
+                            &[Col::label("階"), Col::num("X 成分"), Col::num("Y 成分")],
+                            lm.stories.len(),
+                            |row| {
+                                let i = lm.stories.len() - 1 - row.index();
+                                let floor = self
+                                    .session
+                                    .state()
+                                    .model
+                                    .stories
+                                    .get(i + 1)
+                                    .map_or("-", |s| s.name.as_str());
+                                row.col(|ui| crate::table_util::text_cell(ui, floor));
+                                if let Some(v) = modal.stimulus(axis, j, i) {
+                                    for component in v {
+                                        row.col(|ui| {
+                                            crate::table_util::text_cell(
+                                                ui,
+                                                &format!("{component:.6}"),
+                                            )
+                                        });
+                                    }
+                                }
+                            },
+                        );
+                    });
+                });
+            }
         }
 
         ui.separator();
-        if let Some(res) =
-            lm_res
-                .response
-                .as_ref()
-                .or(self.session.state().scoped.stick_response.as_ref())
-        {
+        if let Some(res) = response {
             let names: Vec<String> = (0..res.story_peak_drift.len())
                 .map(|i| {
                     layers
@@ -801,6 +886,12 @@ impl App {
                 ui.colored_label(crate::theme::SECONDARY_AMBER, message);
             }
             let order: Vec<usize> = (0..res.story_peak_drift.len()).rev().collect();
+            let stories = &self.session.state().model.stories;
+            let floor_names: Vec<_> = (0..names.len())
+                .map(|i| stories.get(i + 1).map_or("-", |s| s.name.as_str()))
+                .collect();
+            lumped_energy_table(ui, res);
+            lumped_response_tables(ui, res, &names, &floor_names);
             if res.drift_dir.has_values() {
                 lumped_dir_peak_table(
                     ui,
@@ -911,6 +1002,223 @@ impl App {
             );
         }
     }
+}
+
+fn lumped_energy_table(ui: &mut egui::Ui, res: &sepika_app::analysis::StickResponse) {
+    if res.energy.is_empty() || res.energy.len() != res.time.len() {
+        return;
+    }
+    ui.collapsing("系全体のエネルギー収支 [kJ]", |ui| {
+        let ratio = res.energy_residual_ratio().map_or_else(
+            || "算定不可（入力仕事ゼロ）".to_owned(),
+            |v| format!("{:.6e} %", 100. * v)
+        );
+        ui.label(format!("最大絶対残差 / 最大絶対入力仕事　{ratio}"));
+        ui.label("相対運動に対する累積仕事と各時刻のエネルギー。履歴吸収は復元力仕事から除荷で回収できる分を除いた値です。");
+        ui.label("収支には時間離散化の影響を含みます。除荷のゼロ点が定まらない場合は「—」で示します。");
+        crate::table_util::standard_table(
+            ui,
+            "lumped_energy",
+            &[
+                Col::num("時刻 [s]"),
+                Col::num("地震入力"),
+                Col::num("運動"),
+                Col::num("減衰吸収"),
+                Col::num("復元力仕事"),
+                Col::num("弾性ひずみ"),
+                Col::num("履歴吸収"),
+                Col::num("収支残差")
+            ],
+            res.energy.len(),
+            |row| {
+                let i = row.index();
+                let e = res.energy[i];
+                row.col(|ui| crate::table_util::text_cell(ui, &format!("{:.6}", res.time[i])));
+                for value in [
+                    Some(e.input_n_mm),
+                    Some(e.kinetic_n_mm),
+                    Some(e.damping_n_mm),
+                    Some(e.restoring_n_mm),
+                    e.elastic_n_mm,
+                    e.hysteretic_n_mm(),
+                    Some(e.residual_n_mm())
+                ] {
+                    row.col(|ui| {
+                        let text = value.map_or_else(|| "—".to_owned(), |v| format!("{:.6e}", v / 1e6));
+                        crate::table_util::text_cell(ui, &text);
+                    });
+                }
+            }
+        );
+    });
+}
+
+fn lumped_response_tables(
+    ui: &mut egui::Ui,
+    res: &sepika_app::analysis::StickResponse,
+    names: &[String],
+    floor_names: &[&str],
+) {
+    for (axis, rows) in res.directional.iter().enumerate() {
+        if rows.is_empty() {
+            continue;
+        }
+        ui.push_id(("stick_response", axis), |ui| {
+            let dir = ["X", "Y"][axis];
+            ui.separator();
+            ui.label(format!("{dir} 方向の最大応答（絶対値）と初回発生時刻 [s]"));
+            ui.label("重心の階応答 / 括弧内は発生時刻");
+            crate::table_util::standard_table(
+                ui,
+                "floor_peaks",
+                &[
+                    Col::label("階"),
+                    Col::text("絶対加速度 [mm/s²]"),
+                    Col::text("相対速度 [mm/s]"),
+                    Col::text("相対変位 [mm]"),
+                ],
+                rows.len(),
+                |row| {
+                    let i = rows.len() - 1 - row.index();
+                    let r = &rows[i];
+                    row.col(|ui| crate::table_util::text_cell(ui, floor_names[i]));
+                    for p in [r.absolute_accel_mm_s2, r.velocity_mm_s, r.displacement_mm] {
+                        row.col(|ui| {
+                            crate::table_util::text_cell(
+                                ui,
+                                &format!("{:.3} ({:.6})", p.magnitude, p.time_s),
+                            );
+                        });
+                    }
+                },
+            );
+            ui.label("層応答 / 係数と転倒モーメントは層復元力から算定");
+            crate::table_util::standard_table(
+                ui,
+                "story_peaks",
+                &[
+                    Col::label("層"),
+                    Col::text("復元力 [kN]"),
+                    Col::text("層せん断力係数")
+                        .hover("層復元力を当該層以上の質量相当重量で除した値"),
+                    Col::text("慣性力集計 [kN]")
+                        .hover("当該層以上の慣性力の和。粘性減衰の寄与を含みます。"),
+                    Col::text("層間変位 [mm]"),
+                    Col::text("層間変形角 [rad]"),
+                    Col::text("転倒モーメント [kN·m]")
+                        .hover("同時刻の層復元力×階高の上層からの和。減衰力・回転慣性は除きます。"),
+                ],
+                rows.len(),
+                |row| {
+                    let i = rows.len() - 1 - row.index();
+                    let r = &rows[i];
+                    row.col(|ui| crate::table_util::text_cell(ui, &names[i]));
+                    for (p, value, digits) in [
+                        (
+                            r.restoring_shear_n,
+                            force_kn(r.restoring_shear_n.magnitude),
+                            3,
+                        ),
+                        (r.shear_coefficient, r.shear_coefficient.magnitude, 5),
+                        (r.inertia_shear_n, force_kn(r.inertia_shear_n.magnitude), 3),
+                        (r.drift_mm, r.drift_mm.magnitude, 3),
+                        (r.drift_angle_rad, r.drift_angle_rad.magnitude, 6),
+                        (
+                            r.overturning_n_mm,
+                            moment_kn_m(r.overturning_n_mm.magnitude),
+                            3,
+                        ),
+                    ] {
+                        row.col(|ui| {
+                            crate::table_util::text_cell(
+                                ui,
+                                &format!("{value:.digits$} ({:.6})", p.time_s),
+                            );
+                        });
+                    }
+                },
+            );
+            lumped_response_plot(ui, res, names, floor_names, axis);
+        });
+    }
+}
+
+fn lumped_response_plot(
+    ui: &mut egui::Ui,
+    res: &sepika_app::analysis::StickResponse,
+    names: &[String],
+    floor_names: &[&str],
+    axis: usize,
+) {
+    let dir = ["X", "Y"][axis];
+    let rows = &res.directional[axis];
+    ui.collapsing(format!("{dir} 方向の階・層応答時刻歴"), |ui| {
+        let id = ui.id().with("story_plot_selection");
+        let (mut floor, mut channel) = ui
+            .data_mut(|d| d.get_temp::<(usize, usize)>(id))
+            .unwrap_or((rows.len() - 1, 0));
+        floor = floor.min(rows.len() - 1);
+        let labels = [
+            "絶対加速度 [mm/s²]",
+            "相対速度 [mm/s]",
+            "相対変位 [mm]",
+            "層間変位 [mm]",
+            "層復元力 [kN]",
+            "慣性力集計 [kN]",
+            "転倒モーメント [kN·m]",
+        ];
+        ui.horizontal_wrapped(|ui| {
+            egui::ComboBox::from_id_salt("response").show_index(
+                ui,
+                &mut channel,
+                labels.len(),
+                |i| labels[i],
+            );
+            let name = |i: usize| {
+                if channel < 3 {
+                    floor_names[i]
+                } else {
+                    names[i].as_str()
+                }
+            };
+            ui.label(if channel < 3 { "階" } else { "層" });
+            egui::ComboBox::from_id_salt("floor")
+                .selected_text(name(floor))
+                .show_ui(ui, |ui| {
+                    for i in (0..rows.len()).rev() {
+                        ui.selectable_value(&mut floor, i, name(i));
+                    }
+                });
+        });
+        ui.data_mut(|d| d.insert_temp(id, (floor, channel)));
+        let pts: Vec<[f64; 2]> = res
+            .time
+            .iter()
+            .zip(&rows[floor].samples)
+            .enumerate()
+            .map(|(i, (&t, s))| {
+                let y = match channel {
+                    0 => s.absolute_accel_mm_s2,
+                    1 => s.velocity_mm_s,
+                    2 => res.floor_disp[i][floor][axis],
+                    3 => s.drift_mm,
+                    4 => force_kn(s.restoring_shear_n),
+                    5 => force_kn(s.inertia_shear_n),
+                    _ => moment_kn_m(s.overturning_n_mm),
+                };
+                [t, y]
+            })
+            .collect();
+        egui_plot::Plot::new(("stick_history", floor, channel))
+            .height(180.0)
+            .x_axis_label("時間 [s]")
+            .y_axis_label(labels[channel])
+            .show(ui, |plot| {
+                plot.line(
+                    egui_plot::Line::new(labels[channel], pts).color(crate::theme::DATA_BLUE),
+                );
+            });
+    });
 }
 
 fn lumped_dir_peak_table(

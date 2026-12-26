@@ -43,6 +43,13 @@ fn 同名組合せを区別して詳細選択を無視し編集後の検定を�
     assert_ne!(loads[0].source_id, loads[1].source_id);
     assert_eq!(loads[2].status, "excluded");
     assert!(loads[2].source_id.is_none());
+    let (_, rows) = before.chapters().unwrap();
+    let c32 = rows.iter().find(|r| r.id == "C32").unwrap();
+    assert!(c32
+        .x
+        .details
+        .iter()
+        .any(|d| d.target.contains("組合せ #2") && d.status == "参考・対象外"));
     for load in &loads[..2] {
         assert!(before.checks.positions.iter().any(|p| p.load == load.key));
         let source = before.sources.iter().find(|s| s.kind == load.key).unwrap();
@@ -282,7 +289,7 @@ fn 記録した判定を再検定せず実行の差し替えと契約不一致�
 fn 方向別のルート照合で全65項目を保持し未指定を推定しない() {
     let app = App::default();
     let report = Report::collect(&app).unwrap();
-    let rows = report.coverage();
+    let (_, rows) = report.chapters().unwrap();
     assert_eq!(rows.len(), 65);
     assert!(rows
         .iter()
@@ -307,7 +314,7 @@ fn 方向別のルート照合で全65項目を保持し未指定を推定しな
             },
         )
         .unwrap();
-        let rows = report.coverage();
+        let (_, rows) = report.chapters().unwrap();
         assert_eq!(
             rows.iter().filter(|r| r.x.in_route == Some(true)).count(),
             count
@@ -318,7 +325,7 @@ fn 方向別のルート照合で全65項目を保持し未指定を推定しな
         );
         assert_eq!(
             rows.iter().find(|r| r.id == "R07").unwrap().y.status,
-            "未収録"
+            "設計者確認待ち"
         );
     }
 }
@@ -342,6 +349,24 @@ fn 片方向の不足と抜粋対象外を区別し全形式から同じ章を�
         .unwrap()
         .into_iter()
         .collect::<BTreeMap<_, _>>();
+    let (chapters, _) = report.chapters().unwrap();
+    let print = report.print_document(&chapters).unwrap();
+    assert_eq!(print.omitted, ["06", "07・08", "11", "12"]);
+    assert_eq!((print.route_x, print.route_y), ("ルート3", "ルート2"));
+    assert_eq!(
+        print.chapters.iter().map(|c| c.title).collect::<Vec<_>>(),
+        [
+            "00　計算概要",
+            "計算書情報・設計者記述",
+            "02　使用構造材料",
+            "04　構造計算モデル",
+            "05　荷重・外力",
+            "10　層間変形角",
+            "13　計算診断",
+            "記載事項一覧",
+            "算出方法と単位"
+        ]
+    );
     assert!(!files.keys().any(|path| path.starts_with("figures/checks/")));
     assert!(files["index.html"].contains("X ルート3　／　Y ルート2"));
     for path in [
@@ -540,6 +565,13 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
     }];
     e.capacity.hinges.clear();
     e.capacity.members[0].axial = -1234.25;
+    e.capacity
+        .forces
+        .iter_mut()
+        .flatten()
+        .next()
+        .unwrap()
+        .external_n = -4321.25;
     e.capacity.run_id = "別の増分解析".into();
     let mut another = run.clone();
     another.run_id.clone_from(&e.capacity.run_id);
@@ -563,8 +595,35 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
             .find(|f| f["title"].as_str().unwrap().starts_with(name))
             .unwrap()
     };
+    let distribution = find("外力分布図　保有耐力比較用");
+    assert_eq!(distribution["plot"]["samples"][0]["xy"][0], -4321.25);
+    assert_eq!(distribution["evaluations"][0]["run_id"], "別の増分解析");
+    assert!(files[distribution["file"].as_str().unwrap()].contains("-4321.25"));
+    assert!(files["markdown/12_保有水平耐力.md"].contains("-4321.25"));
+    assert!(files["html/12_保有水平耐力.html"].contains("-4321.25"));
+    let coverage: Value = serde_json::from_str(&files["data/coverage.json"]).unwrap();
+    let details = |id: &str| {
+        coverage
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()["x"]["details"]
+            .as_array()
+            .unwrap()
+    };
+    assert!(details("U07")
+        .iter()
+        .any(|d| d["figure"] == distribution["file"]));
+    assert!(details("U13")
+        .iter()
+        .any(|d| d["status"] == "一部不足" && d["reason"].as_str().unwrap().contains("欠測")));
     let ds = find("ヒンジ図　Ds判定用");
     let qu = find("ヒンジ図　保有耐力比較用");
+    for (id, expected, wrong) in [("U10", ds, qu), ("U12", qu, ds)] {
+        assert!(details(id).iter().any(|d| d["figure"] == expected["file"]));
+        assert!(!details(id).iter().any(|d| d["figure"] == wrong["file"]));
+    }
     assert_eq!(ds["evaluations"][0]["step"], 1);
     assert_eq!(ds["items"][0]["label"], "降伏");
     assert_eq!(qu["items"][0]["label"], "事象なし");
@@ -594,6 +653,7 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
         .collect::<BTreeMap<_, _>>();
     assert!(files["markdown/12_保有水平耐力.md"].contains("部材座標が未記録"));
     assert!(!files["data/figures.json"].contains("ヒンジ図"));
+    assert!(files["markdown/記載事項一覧.md"].contains("履歴・評価時の部材座標が未記録"));
     assert!(files["data/figures.json"].contains("必要保有水平耐力 Qun"));
     let mut bad = record.clone();
     bad.details
@@ -646,6 +706,7 @@ pub(in crate::app) fn assert_held_shortfall(app: &App) {
         .unwrap_or_else(|| panic!("{:?}", report.gaps));
     assert!(record.reason.as_ref().unwrap().contains("付着未確認"));
     assert_holding_drawings(app, record);
+
     let e = record.details.evaluation.as_ref().unwrap();
     assert_eq!(e.ds.purpose, EvaluationPurpose::Ds);
     assert_eq!(e.capacity.purpose, EvaluationPurpose::HoldingCapacity);
@@ -806,8 +867,8 @@ fn 既存の章と計算記録を保って全章から同じ版を参照する()
         .collect::<BTreeMap<_, _>>();
     let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
     assert_eq!(manifest["report_id"], report.id);
-    assert_eq!(manifest["schema_version"], 6);
-    assert!(files["index.html"].contains("形式版 6"));
+    assert_eq!(manifest["schema_version"], 8);
+    assert!(files["index.html"].contains("形式版 8"));
     assert!(files["index.html"].contains(&report.id));
     assert_eq!(
         files["data/checks.json"],
@@ -1016,11 +1077,11 @@ fn 本文と参照ラベルは入力文字列を命令として解釈しない()
 fn 重複した掲載先と抜粋で失われた参照を拒む() {
     let app = beam();
     let report = Report::collect(&app).unwrap();
-    let mut chapters = report.chapters(&report.coverage()).unwrap();
-    let duplicate = report.chapters(&report.coverage()).unwrap().pop().unwrap();
+    let mut chapters = report.chapters().unwrap().0;
+    let duplicate = report.chapters().unwrap().0.pop().unwrap();
     chapters.push(duplicate);
     assert!(links::Index::build(&report.id, &chapters).is_err());
-    let mut chapters = report.chapters(&report.coverage()).unwrap();
+    let mut chapters = report.chapters().unwrap().0;
     chapters.retain(|c| c.data != "data/methods.json");
     assert!(links::Index::build(&report.id, &chapters).is_err());
 }
@@ -1169,6 +1230,16 @@ fn 検定比図は丸め前の判定と期間別最大の記録を使い未記�
     assert!(index.contains("× 1.000"));
     assert!(index.contains("1.0004　超過"));
     assert!(index.contains("0.5　未検定"));
+    let preview = app
+        .preview_calculation_report(ReportOptions::default())
+        .unwrap();
+    let c32 = preview.iter().find(|r| r.id == "C32").unwrap();
+    assert!(c32.needs_review());
+    assert!(c32
+        .x
+        .details
+        .iter()
+        .any(|d| d.status == "未検定" && d.figure.is_some()));
     assert!(!index.contains("期間別最大"));
     assert!(index.contains("主筋中心の検定時記録なし"));
 }
@@ -1239,6 +1310,15 @@ fn 記録値を再集計せず欠落した反力を補完しない() {
         .into_iter()
         .collect::<BTreeMap<_, _>>();
     let md = &files["markdown/06_応力解析.md"];
+    let (chapters, _) = report.chapters().unwrap();
+    let print = report.print_document(&chapters).unwrap();
+    let analysis = print
+        .chapters
+        .iter()
+        .find(|c| c.title == "06　応力解析")
+        .unwrap();
+    assert!(analysis.blocks.iter().any(|b|matches!(b,sepika_pdf::Block::Table{rows,..} if rows.iter().any(|r|r.cells.iter().any(|c|c.contains("123456.75"))))));
+    assert!(analysis.blocks.iter().any(|b|matches!(b,sepika_pdf::Block::Figure{svg,items,..} if !svg.is_empty() && !svg.contains("href=") && items.iter().any(|i|i.detail.contains("X 0.125")))));
     assert!(md.contains("123456.75"));
     assert!(!md.contains("編集後"));
     for (name, expected) in [
@@ -1270,6 +1350,10 @@ fn 記録値を再集計せず欠落した反力を補完しない() {
         .unwrap()
         .into_iter()
         .collect::<BTreeMap<_, _>>();
+    let (chapters, _) = report.chapters().unwrap();
+    let print = serde_json::to_string(&report.print_document(&chapters).unwrap()).unwrap();
+    assert!(print.contains("支点反力の記録なし"));
+    assert!(!print.contains("123456.75"));
     assert!(files["markdown/06_応力解析.md"].contains("支点反力の記録なし"));
     assert!(!files.keys().any(|p| p.starts_with("figures/reactions/")));
     assert!(files["data/analysis.json"].contains("\"reactions\": null"));
@@ -1338,6 +1422,22 @@ fn 組合せは読込時に復元し未合成のままなら出力時に合成�
         .gaps
         .iter()
         .any(|g| g.contains("組合せ応答の記録なし")));
+    let (chapters, _) = report.chapters().unwrap();
+    let print = report.print_document(&chapters).unwrap();
+    assert!(serde_json::to_string(&print)
+        .unwrap()
+        .contains("組合せ応答の記録なし"));
+    let rows = loaded
+        .preview_calculation_report(ReportOptions::default())
+        .unwrap();
+    let c27 = rows.iter().find(|r| r.id == "C27").unwrap();
+    assert!(c27
+        .x
+        .details
+        .iter()
+        .any(|d| d.target.contains(&format!("組合せ #{}", id.0))
+            && d.status == "図面未作成"
+            && d.figure.is_none()));
     report.files().unwrap();
     assert!(loaded.core.scoped.results.as_ref().unwrap().combos[0]
         .1
@@ -1469,7 +1569,7 @@ fn 壁開口は上下階の略伏図で同じ位置に投影する() {
         finish_intensity: 0.,
     });
     let report = Report::collect(&app).unwrap();
-    let chapters = report.chapters(&report.coverage()).unwrap();
+    let chapters = report.chapters().unwrap().0;
     let mut count = 0;
     for f in chapters.iter().flat_map(document::Chapter::figures) {
         for shape in &f.shapes {
@@ -1480,4 +1580,372 @@ fn 壁開口は上下階の略伏図で同じ位置に投影する() {
         }
     }
     assert_eq!(count, 2);
+}
+
+#[test]
+fn 記載状況は確認と保存で一致し通り別に欠落と掲載図を区別する() {
+    let mut app = portal_with_axes();
+    let b = app.core.scoped.results.as_mut().unwrap();
+    let layout = &mut b.calculation_records.layouts[0];
+    let mut empty = layout.axes[1].axes[1].clone();
+    empty.name = "X3".into();
+    empty.nodes.clear();
+    layout.axes[1].axes.push(empty);
+    let options = ReportOptions {
+        route_x: ReportRoute::Route3,
+        route_y: ReportRoute::Route2,
+        ..Default::default()
+    };
+    let preview = app.preview_calculation_report(options).unwrap();
+    let files = Report::collect_with(&app, options)
+        .unwrap()
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let data: Value = serde_json::from_str(&files["data/coverage.json"]).unwrap();
+    assert_eq!(serde_json::to_value(&preview).unwrap(), data);
+    let item = |id: &str| preview.iter().find(|r| r.id == id).unwrap();
+    assert_eq!(item("C14").x.details.len(), 2);
+    assert_eq!(item("C15").x.details.len(), 3);
+    assert!(item("C16")
+        .x
+        .details
+        .iter()
+        .any(|d| d.target.contains("部材 #")));
+    let rows = &item("C27").x.details;
+    for axis in ["X1通り", "X2通り"] {
+        let f = rows
+            .iter()
+            .find(|d| d.element == "応力図" && d.target.contains(axis))
+            .unwrap();
+        assert_eq!(f.status, "記録あり");
+        let path = f.figure.as_ref().unwrap();
+        assert!(files[path].contains(axis));
+        for name in ["html/記載事項一覧.html", "markdown/記載事項一覧.md"] {
+            assert!(files[name].contains(path));
+            assert!(files[name].contains("X3通り"));
+        }
+    }
+    assert!(rows
+        .iter()
+        .any(|d| d.target.contains("X3通り") && d.status == "図面未作成" && d.figure.is_none()));
+    assert!(rows
+        .iter()
+        .any(|d| d.element == "支点反力図" && d.figure.is_some()));
+    assert!(item("U10").y.details.is_empty());
+    assert!(item("R03").x.details.is_empty());
+    assert!(item("C32")
+        .x
+        .details
+        .iter()
+        .any(|d| d.target.contains("短期")));
+}
+
+#[test]
+fn 記載図が章から消えたら根拠索引を確定しない() {
+    let app = portal_with_axes();
+    let report = Report::collect(&app).unwrap();
+    let (mut chapters, _) = report.chapters().unwrap();
+    for chapter in &mut chapters {
+        chapter
+            .blocks
+            .retain(|block| !matches!(block,document::Block::Figure(f) if f.id=="plans-001"));
+    }
+    assert!(links::Index::build(&report.id, &chapters).is_err_and(|s| s.contains("掲載図")));
+}
+
+#[test]
+fn 記載事項から掲載図と支点の記録を往復できる印刷用参照を作る() {
+    use sepika_pdf::Block;
+    let app = portal_with_axes();
+    let report = Report::collect(&app).unwrap();
+    let (chapters, _) = report.chapters().unwrap();
+    let print = report.print_document(&chapters).unwrap();
+    let blocks = print.chapters.iter().flat_map(|c| &c.blocks);
+    let rows = blocks
+        .clone()
+        .filter_map(|b| match b {
+            Block::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .flatten();
+    let requirement = rows
+        .clone()
+        .find(|r| r.target == Some("requirement-C27"))
+        .unwrap();
+    let detail = rows
+        .clone()
+        .find(|r| {
+            r.figures.iter().any(|id| id.starts_with("reactions-"))
+                && r.related.iter().any(|link| link.id == "requirement-C27")
+        })
+        .unwrap();
+    assert!(requirement
+        .backlinks
+        .iter()
+        .any(|link| Some(link.id) == detail.target));
+    let (figure, id) = blocks
+        .clone()
+        .find_map(|b| match b {
+            Block::Figure { id, items, .. }
+                if detail.figures.contains(id) && id.starts_with("reactions-") =>
+            {
+                Some((*id, items[0].target.unwrap()))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(rows
+        .clone()
+        .any(|r| r.target == Some(id) && r.figures.contains(&figure)));
+    assert!(rows.clone().any(|r| r
+        .jumps
+        .iter()
+        .any(|(_, id)| rows.clone().any(|dest| dest.target == Some(id.as_str())))));
+}
+
+#[test]
+fn 印刷枠に収まらない記号は値を切らず全明細に残し図番号の重複を拒む() {
+    let app = portal_with_axes();
+    let report = Report::collect(&app).unwrap();
+    let (mut chapters, _) = report.chapters().unwrap();
+    let mut figures = chapters
+        .iter_mut()
+        .flat_map(|c| &mut c.blocks)
+        .filter_map(|b| match b {
+            document::Block::Figure(f) => Some(f),
+            _ => None,
+        });
+    let f = figures
+        .find(|f| f.items.iter().any(|i| i.point_mm.is_some()))
+        .unwrap();
+    let name = "長い記号を省略しないことを確認する";
+    f.items
+        .iter_mut()
+        .find(|i| i.point_mm.is_some())
+        .unwrap()
+        .label = name.into();
+    let id = f.id.clone();
+    let print = report.print_document(&chapters).unwrap();
+    assert!(print.chapters.iter().flat_map(|c|&c.blocks).any(|b|matches!(b,
+        sepika_pdf::Block::Figure{id:current,svg,items,unplaced,..} if *current==id && *unplaced>0
+            && !svg.contains(name) && items.iter().any(|i|i.label==name)
+    )));
+    let second = chapters
+        .iter_mut()
+        .flat_map(|c| &mut c.blocks)
+        .find_map(|b| match b {
+            document::Block::Figure(f) if f.id != id => Some(f),
+            _ => None,
+        })
+        .unwrap();
+    second.id = id;
+    assert!(report
+        .print_document(&chapters)
+        .is_err_and(|e| e.contains("図面の重複")));
+}
+
+#[test]
+fn 全章の計算書抜粋を図付きで単独のファイルに保存する() {
+    let app = portal_with_axes();
+    let path = std::env::temp_dir().join(format!("{}.pdf", uuid::Uuid::new_v4()));
+    app.save_calculation_pdf(&path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+}
+
+#[test]
+fn 印刷できない文字があれば保存先と未実行の状態を保持する() {
+    let mut app = App::default();
+    app.calculation_error(Scope::Design, "記録\u{10ffff}".to_owned());
+    let path = std::env::temp_dir().join(format!("{}.pdf", uuid::Uuid::new_v4()));
+    std::fs::write(&path, b"previous").unwrap();
+    let error = app.save_calculation_pdf(&path).unwrap_err();
+    let before = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(error.contains("U+10FFFF"), "{error}");
+    assert_eq!(before, b"previous");
+    assert!(app.core.scoped.results.is_none());
+}
+
+#[test]
+#[ignore = "全ケースの PDF 出力時間と紙面を手元で確認する"]
+fn 門形架構の全ケースを計算した後に単独の出力時間を計測する() {
+    let mut app = portal_with_axes();
+    app.run_static_all();
+    let path = std::env::temp_dir().join(format!("sepika-{}.pdf", uuid::Uuid::new_v4()));
+    let started = std::time::Instant::now();
+    app.save_calculation_pdf(&path).unwrap();
+    let elapsed = started.elapsed();
+    let size = std::fs::metadata(&path).unwrap().len();
+    eprintln!("保存 {elapsed:?}　{size} バイト　{}", path.display());
+}
+
+fn example_info() -> ReportInfo {
+    ReportInfo {
+        project: "門形架構の検証工事".into(),
+        building: "試験棟".into(),
+        site: "試験敷地".into(),
+        designer: "設計担当".into(),
+        office: "検証設計事務所".into(),
+        date: "2026年12月26日".into(),
+        revision: 3,
+        scope: "上部構造の抜粋".into(),
+        notes: BTreeMap::from([("C07".into(), "検証用の記述です。\n<script>|[例]".into())]),
+        materials: vec![ReportMaterial {
+            requirement: "C07".into(),
+            title: "別紙の検討".into(),
+            edition: "2".into(),
+            author: "担当者".into(),
+            location: "別冊 第5頁".into(),
+            reviewed: true,
+        }],
+    }
+}
+
+#[test]
+fn 表紙と記述を変更し再読込しても計算時の入力と検定の記録を維持する() {
+    let mut app = beam();
+    let input = app.input_reference();
+    let report = Report::collect(&app).unwrap();
+    let sources = serde_json::to_value(&report.sources).unwrap();
+    let checks = serde_json::to_value(&report.checks).unwrap();
+    assert!(!report.checks.positions.is_empty());
+    app.core.scoped.staleness.unsaved_changes = false;
+    app.set_calculation_report_info(example_info()).unwrap();
+    assert_eq!(app.input_reference(), input);
+    assert!(app.core.scoped.staleness.unsaved_changes);
+    let mut invalid = example_info();
+    invalid.notes.insert("C99".into(), "項目なし".into());
+    assert!(app.set_calculation_report_info(invalid).is_err());
+    assert_eq!(app.calculation_report_info(), &example_info());
+    let path = std::env::temp_dir().join(format!("{}.ovika", uuid::Uuid::new_v4()));
+    app.save_project_to(path.clone());
+    app.set_calculation_report_info(example_info()).unwrap();
+    assert!(!app.core.scoped.staleness.unsaved_changes);
+    let mut restored = App::default();
+    restored.open_project_from(path.clone());
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(restored.calculation_report_info(), &example_info());
+    for session in [&app, &restored] {
+        let report = Report::collect(session).unwrap();
+        assert_eq!(serde_json::to_value(&report.checks).unwrap(), checks);
+        assert_eq!(serde_json::to_value(&report.sources).unwrap(), sources);
+    }
+    restored.load_model(crate::sample::portal_frame());
+    assert_eq!(restored.calculation_report_info(), &ReportInfo::default());
+}
+
+#[test]
+fn 出力開始時の記述と記載事項の掲載頁を分冊と一式で共有する() {
+    let mut app = App::default();
+    app.set_calculation_report_info(example_info()).unwrap();
+    let snapshot = app
+        .report_snapshot(
+            ReportOptions::default(),
+            ReportFormat::Combined,
+            PrintOptions {
+                pages_per_volume: std::num::NonZeroUsize::new(4),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    app.set_calculation_report_info(ReportInfo::default())
+        .unwrap();
+    let output = snapshot.generate().unwrap();
+    assert!(output.page_count() > 4);
+    assert!(output.preview_svg(0).is_none());
+    assert!(output.preview_svg(1).unwrap().contains("<svg"));
+    assert!(output.preview_svg(output.page_count() + 1).is_none());
+    let path = std::env::temp_dir().join(format!("{}.zip", uuid::Uuid::new_v4()));
+    output.save(&path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut read = |file: &str| {
+        let mut body = String::new();
+        archive
+            .by_name(file)
+            .unwrap()
+            .read_to_string(&mut body)
+            .unwrap();
+        body
+    };
+    let manifest: Value = serde_json::from_str(&read("manifest.json")).unwrap();
+    let pages: Value = serde_json::from_str(&read("data/pages.json")).unwrap();
+    let refs: Value = serde_json::from_str(&read("data/references.json")).unwrap();
+    let info: Value = serde_json::from_str(&read("data/report_info.json")).unwrap();
+    let coverage: Value = serde_json::from_str(&read("data/coverage.json")).unwrap();
+    assert_eq!(coverage[6]["id"], "C07");
+    assert_eq!(coverage[6]["x"]["status"], "設計者確認待ち");
+    assert_eq!(manifest["designer_review"], "unreviewed");
+    assert_eq!(manifest["revision"], 3);
+    assert_eq!(manifest["report_id"], pages["report_id"]);
+    assert_eq!(refs["report_id"], pages["report_id"]);
+    assert_eq!(info, serde_json::to_value(example_info()).unwrap());
+    assert_eq!(refs["locations"]["note-C07"]["pointer"], "/notes/C07");
+    assert_eq!(
+        refs["locations"]["material-index-0"]["related"][0],
+        "requirement-C07"
+    );
+    assert_eq!(
+        refs["locations"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        pages["locations"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>()
+    );
+    let html = read("html/計算書情報.html");
+    assert!(html.contains("&lt;script&gt;") && !html.contains("<script>"));
+    assert!(read("markdown/計算書情報.md").contains("別紙の検討"));
+    let loc = &pages["locations"]["requirement-C07"][0];
+    let docs = pages["documents"].as_array().unwrap();
+    assert_eq!(docs[0]["page_count"], 4);
+    assert_eq!(docs[1]["first_page"], 5);
+    let dest = docs.iter().find(|d| d["id"] == loc["document"]).unwrap();
+    assert_ne!(dest["id"], "volume-01");
+    assert!(read("html/記載事項一覧.html").contains(&format!(
+        "{}#page={}",
+        dest["file"].as_str().unwrap(),
+        loc["page"]
+    )));
+    assert_eq!(manifest["files"].as_array().unwrap().len(), archive.len());
+    for doc in docs {
+        let mut signature = [0; 5];
+        archive
+            .by_name(doc["file"].as_str().unwrap())
+            .unwrap()
+            .read_exact(&mut signature)
+            .unwrap();
+        assert_eq!(&signature, b"%PDF-");
+    }
+    assert!(app.core.scoped.results.is_none());
+}
+
+#[test]
+#[ignore = "全ケースの分冊と掲載ページ索引を手元で照合する"]
+fn 門形架構の一式を分冊で保存する() {
+    let mut app = portal_with_axes();
+    app.run_static_all();
+    app.set_calculation_report_info(example_info()).unwrap();
+    let path = std::env::temp_dir().join(format!("sepika-{}.zip", uuid::Uuid::new_v4()));
+    let snapshot = app
+        .report_snapshot(
+            ReportOptions::default(),
+            ReportFormat::Combined,
+            PrintOptions {
+                pages_per_volume: std::num::NonZeroUsize::new(80),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    snapshot.generate().unwrap().save(&path).unwrap();
+    eprintln!("出力先　{}", path.display());
 }

@@ -145,7 +145,7 @@ impl History {
         let yield_point = (dir * dy, dir * fy);
         // 規則6の途中では、骨格へ戻る前にひび割れ荷重を超えることがある。
         let cracked = peak.0 != 0. || dest.via.is_some_and(|p| p.1.abs() > fc);
-        if !cracked && mat.has_yielded() {
+        if !cracked && mat.has_yielded(&mat.committed) {
             // 未ひび割れ側では、ひび割れ変位でなくひび割れ荷重まで除荷直線を延ばす。
             dest.via = Some((zero + dir * fc / ku, dir * fc));
             dest.target = Some(yield_point);

@@ -12,6 +12,7 @@ pub(crate) mod draw_tools;
 pub(crate) mod inspector;
 mod navigator;
 mod preparation;
+pub(super) mod report;
 mod results;
 mod status_bar;
 
@@ -240,7 +241,14 @@ impl App {
     /// 計算書と診断の保存、CSV のプレビューと保存。
     pub(crate) fn report_tab_panel(&mut self, ui: &mut egui::Ui) {
         crate::theme::panel_heading(ui, "レポート", "条件・実行結果");
+        egui::ScrollArea::vertical()
+            .id_salt("report_panel")
+            .show(ui, |ui| self.report_contents(ui));
+    }
+
+    fn report_contents(&mut self, ui: &mut egui::Ui) {
         let options = &mut self.ui.scoped.report_options;
+        let before = *options;
         ui.collapsing("計算書の出力条件", |ui| {
             use sepika_app::app::ReportRoute::*;
             ui.label("記載事項の照合用。ルートの成立や法令への適合は判定しません。");
@@ -270,26 +278,30 @@ impl App {
             });
             ui.label("保有水平耐力は設計画面で判定して記録した方向・符号を収録します。");
         });
-        if ui
-            .button("計算書の抜粋を保存…（HTML・JSON・Markdown）")
-            .clicked()
-        {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("計算書", &["zip"])
-                .set_file_name("calculation-report.zip")
-                .save_file()
-            {
-                if let Err(reason) = self
-                    .session
-                    .save_calculation_report_with_options(&path, *options)
-                {
+        let preview = &mut self.ui.scoped.report_preview;
+        if before != *options {
+            *preview = None;
+        }
+        if ui.button("記載状況を確認・更新").clicked() {
+            match self.session.preview_calculation_report(*options) {
+                Ok(rows) => *preview = Some(rows),
+                Err(reason) => {
+                    *preview = None;
                     self.session
-                        .report_error(format!("計算書の保存に失敗しました　{reason}"));
+                        .report_error(format!("記載事項の照合に失敗しました　{reason}"));
                 }
             }
-            return;
         }
-        ui.label("記録済みの結果を ZIP に保存します。展開後に index.html を開いてください。未算定・未検定の項目は補いません。");
+        if let Some(rows) = preview {
+            report::preview(ui, rows);
+            if ui.button("確認結果を閉じる").clicked() {
+                *preview = None;
+            }
+        }
+        self.ui
+            .scoped
+            .report_export
+            .controls(ui, &mut self.session, *options);
         ui.horizontal(|ui| {
             for (title, ext) in [("診断CSVを保存…", "csv"), ("計算書の診断章を保存…", "html")]
             {
@@ -333,13 +345,11 @@ impl App {
                 }
             });
             ui.separator();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut csv.as_str())
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(f32::INFINITY),
-                );
-            });
+            ui.add(
+                egui::TextEdit::multiline(&mut csv.as_str())
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(f32::INFINITY),
+            );
         });
     }
 }

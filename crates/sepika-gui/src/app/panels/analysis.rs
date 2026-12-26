@@ -462,8 +462,38 @@ impl App {
         });
     }
 
-    fn time_integration_ui(ui: &mut egui::Ui, method: &mut sepika_app::analysis::NewmarkMethod) {
+    fn time_integration_ui(
+        ui: &mut egui::Ui,
+        cfg: &mut sepika_app::analysis::AnalysisSettings,
+        lumped: bool,
+    ) {
         use sepika_app::analysis::NewmarkMethod;
+        ui.horizontal_wrapped(|ui| {
+            let dt = if lumped {
+                &mut cfg.lumped_th_dt
+            } else {
+                &mut cfg.th_dt
+            };
+            ui.label("入力間隔 [s]");
+            ui.add(
+                egui::DragValue::new(&mut *dt)
+                    .speed(0.001)
+                    .range(0.001..=0.1),
+            )
+            .on_hover_text(
+                "CSV・サンプル波の隣り合う加速度の時間間隔です。CSV の時間列は使用しません。",
+            );
+            let sample_dt_s = *dt;
+            ui.label("積分分割数（立体架構・質点系共通）");
+            let mut n = cfg.th_substeps.get();
+            ui.add(egui::DragValue::new(&mut n).range(1..=u16::MAX))
+                .on_hover_text(
+                    "入力の各区間を等分し、加速度を線形補間します。波形の継続時間は変わりません。",
+                );
+            cfg.th_substeps = std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
+            ui.label(format!("積分刻み {} s", cfg.integration_dt_s(sample_dt_s)));
+        });
+        let method = &mut cfg.th_method;
         ui.horizontal_wrapped(|ui| {
             ui.label("積分法（立体架構・質点系共通）");
             for choice in [NewmarkMethod::Average, NewmarkMethod::Linear] {
@@ -492,7 +522,7 @@ impl App {
                          各時刻ステップを Newton 反復で解く時刻歴応答解析。",
                 );
         });
-        Self::time_integration_ui(ui, &mut cfg.th_method);
+        Self::time_integration_ui(ui, &mut cfg, false);
         if cfg.th_nonlinear {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Newton反復: 最大回数");
@@ -510,7 +540,7 @@ impl App {
             ui.add(egui::DragValue::new(&mut cfg.th_record_every).range(0..=100000))
                 .on_hover_text(
                     "3D アニメーション・層応答グラフ・部材履歴用の詳細記録\
-                         （ThRecording）を N ステップごとに 1 フレーム記録します。\
+                         （ThRecording）を N 積分ステップごとに 1 フレーム記録します。\
                          0 なら記録フレーム数が概ね 1000 になるよう自動決定します\
                          （線形・非線形のどちらの経路でも共通）。\
                          ピーク値（最大変位・最大内力・層せん断力係数の最大値）は\
@@ -587,13 +617,7 @@ impl App {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label("サンプル波: dt[s]");
-            ui.add(
-                egui::DragValue::new(&mut cfg.th_dt)
-                    .speed(0.001)
-                    .range(0.001..=0.1),
-            );
-            ui.label("継続[s]");
+            ui.label("サンプル波: 継続[s]");
             ui.add(
                 egui::DragValue::new(&mut cfg.th_duration)
                     .speed(0.5)
@@ -882,7 +906,7 @@ impl App {
 
         ui.separator();
         ui.label("時刻歴");
-        Self::time_integration_ui(ui, &mut cfg.th_method);
+        Self::time_integration_ui(ui, &mut cfg, true);
         ui.horizontal_wrapped(|ui| {
             use sepika_app::analysis::StiffnessKind;
             ui.label("減衰方式");
@@ -901,13 +925,7 @@ impl App {
                     .speed(0.005)
                     .range(0.0..=0.2),
             );
-            ui.label("dt[s]");
-            ui.add(
-                egui::DragValue::new(&mut cfg.lumped_th_dt)
-                    .speed(0.001)
-                    .range(0.001..=0.1),
-            );
-            ui.label("継続[s]");
+            ui.label("サンプル波: 継続[s]");
             ui.add(
                 egui::DragValue::new(&mut cfg.lumped_th_duration)
                     .speed(0.5)

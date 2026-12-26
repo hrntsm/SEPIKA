@@ -1,11 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SEPIKA 電子計算書の抜粋（第6版）",
+  "title": "SEPIKA 電子計算書の抜粋（第8版）",
   "description": "ルートは manifest.json。data/ 内の各 JSON は拡張子を除いたファイル名の $defs を参照。",
   "type": "object",
-  "required": ["entry", "figures", "references", "schema_version", "options", "catalog_version", "report_id", "revision", "generated_unix_ms", "timezone", "program", "version", "input", "scope", "chapters", "files", "gaps"],
+  "required": ["entry", "report_info", "figures", "references", "schema_version", "options", "catalog_version", "report_id", "revision", "generated_unix_ms", "timezone", "program", "version", "input", "scope", "chapters", "files", "gaps"],
   "properties": {
-    "schema_version": {"const": 6},
+    "schema_version": {"const": 8},
+    "report_info": {"const":"data/report_info.json"},
+    "pages": {"const":"data/pages.json"},
     "figures": {"const":"data/figures.json"},
     "entry": {"const":"index.html"},
     "references": {"const":"data/references.json"},
@@ -21,6 +23,26 @@
     "gaps": {"type": "array", "items": {"type": "string"}}
   },
   "$defs": {
+    "report_info": {
+      "type":"object","required":["project","building","site","designer","office","date","revision","scope","notes","materials"],
+      "properties":{
+        "project":{"type":"string"},"building":{"type":"string"},"site":{"type":"string"},"designer":{"type":"string"},
+        "office":{"type":"string"},"date":{"type":"string"},"revision":{"type":"integer","minimum":1},"scope":{"type":"string"},
+        "notes":{"type":"object","additionalProperties":{"type":"string"}},
+        "materials":{"type":"array","items":{"type":"object","required":["requirement","title","edition","author","location","reviewed"],
+          "properties":{"requirement":{"type":"string"},"title":{"type":"string"},"edition":{"type":"string"},"author":{"type":"string"},"location":{"type":"string"},"reviewed":{"type":"boolean"}}}}
+      }
+    },
+    "page":{"type":"object","required":["document","page","printed_page"],"properties":{"document":{"type":"string"},"page":{"type":"integer","minimum":1},"printed_page":{"type":"string","pattern":"^[1-9][0-9]*$"}}},
+    "pages":{
+      "type":"object","required":["report_id","documents","locations","figures"],
+      "properties":{
+        "report_id":{"type":"string","format":"uuid"},
+        "documents":{"type":"array","minItems":1,"items":{"type":"object","required":["id","file","page_count","first_page"],"properties":{"id":{"type":"string"},"file":{"type":"string"},"page_count":{"type":"integer","minimum":1},"first_page":{"type":"integer","minimum":1}}}},
+        "locations":{"type":"object","additionalProperties":{"type":"array","minItems":1,"items":{"$ref":"#/$defs/page"}}},
+        "figures":{"type":"object","additionalProperties":{"$ref":"#/$defs/page"}}
+      }
+    },
     "input": {"type": "object", "required": ["project", "generation", "input"]},
     "analysis": {
       "type":"array","items":{
@@ -124,7 +146,13 @@
     "holding": {"type":"array","items":{"type":"object","required":["method_id","direction","sign","record","missing"],
       "properties":{"record":{"type":["object","null"],"required":["evidence_id","sources","direction","sign","details","reason"]}}
     }},
-    "coverage": {"type":"array","minItems":65,"maxItems":65,"items":{"type":"object","required":["id","description","section","origin","x","y"]}},
+    "coverage": {"type":"array","minItems":65,"maxItems":65,"items":{"type":"object","required":["id","description","section","origin","x","y"],"properties":{"x":{"$ref":"#/$defs/directionCoverage"},"y":{"$ref":"#/$defs/directionCoverage"}}}},
+    "directionCoverage":{"type":"object","required":["in_route","status","file","evidence_ids","gaps","details"],"properties":{
+      "details":{"type":"array","items":{"type":"object","required":["target","element","status","reason","figure","evidence_id"],"properties":{
+        "target":{"type":"string"},"element":{"type":"string"},"status":{"type":"string"},"reason":{"type":"string"},
+        "figure":{"type":["string","null"]},"evidence_id":{"type":["string","null"]}
+      }}}
+    }},
     "checks": {
       "type": "object",
       "required": ["source_id", "loads", "additional", "secondary_members", "slabs", "positions", "reference_only", "bars", "axes"],

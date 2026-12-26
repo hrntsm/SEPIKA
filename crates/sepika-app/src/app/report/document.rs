@@ -7,6 +7,7 @@ pub(super) struct Chapter {
     pub html: &'static str,
     pub data: &'static str,
     pub blocks: Vec<Block>,
+    pub listings: Vec<(&'static str, Option<SeismicDir>, ReportDetail)>,
 }
 
 pub(super) enum Block {
@@ -26,6 +27,7 @@ pub(super) struct Row {
     pub cells: Vec<String>,
     pub target: Option<Target>,
     pub links: Vec<String>,
+    pub figure: Option<String>,
     pub attention: bool,
     pub jumps: Vec<(usize, String)>,
     pub data: Option<&'static str>,
@@ -136,19 +138,20 @@ macro_rules! chapter {
             html: concat!("html/", $name, ".html"),
             data: concat!("data/", $data, ".json"),
             blocks: Vec::new(),
+            listings: Vec::new(),
         }
     };
 }
 
 impl Report<'_> {
-    pub(super) fn chapters(
-        &self,
-        coverage: &[coverage::Requirement<'_>],
-    ) -> Result<Vec<Chapter>, String> {
+    pub(super) fn chapters(&self) -> Result<(Vec<Chapter>, Vec<ReportRequirement>), String> {
         let mut chapters = Vec::new();
         let mut overview = chapter!("00_計算概要", "00　計算概要", "sources");
         self.overview(&mut overview);
         chapters.push(overview);
+        let mut info = chapter!("計算書情報", "計算書情報・設計者記述", "report_info");
+        self.descriptions(&mut info);
+        chapters.push(info);
         let mut materials = chapter!("02_使用構造材料", "02　使用構造材料", "model");
         let mut structure = chapter!("04_構造計算モデル", "04　構造計算モデル", "model");
         self.model_drawings(&mut structure);
@@ -192,7 +195,8 @@ impl Report<'_> {
         self.diagnoses(&mut diagnostics);
         chapters.push(diagnostics);
         let mut catalog = chapter!("記載事項一覧", "記載事項一覧", "coverage");
-        self.requirements(&mut catalog, coverage);
+        let coverage = self.coverage(&mut chapters);
+        self.requirements(&mut catalog, &coverage);
         chapters.push(catalog);
         let mut methods = chapter!("算出方法", "算出方法と単位", "methods");
         let data: serde_json::Value =
@@ -233,17 +237,92 @@ impl Report<'_> {
             table.row(cells![key, v.as_str().unwrap_or("—")]);
         }
         chapters.push(methods);
-        Ok(chapters)
+        Ok((chapters, coverage))
     }
 
-    fn requirements(&self, c: &mut Chapter, coverage: &[coverage::Requirement<'_>]) {
+    fn descriptions(&self, c: &mut Chapter) {
+        let fields = c.table("表紙情報", &["項目", "記載内容"]);
+        for (label, text) in self.info.cover() {
+            fields.row(cells![
+                label,
+                if text.trim().is_empty() {
+                    "未記入"
+                } else {
+                    text
+                }
+            ]);
+        }
+        c.note("以下は設計者の記述です。記載事項の充足や計算結果の適否を自動判定しません。");
+        if self.info.notes.is_empty() {
+            c.note("設計者記述は未記入です。");
+        } else {
+            let table = c.table("設計者記述", &["記載事項", "説明"]);
+            for (id, note) in &self.info.notes {
+                let requirement = format!("requirement-{id}");
+                table
+                    .row(cells![id, note])
+                    .at(
+                        format!("note-{id}"),
+                        format!("{id} 設計者記述"),
+                        format!("/notes/{id}"),
+                    )
+                    .jump(0, &requirement)
+                    .link(requirement);
+            }
+        }
+        c.note("別途資料は索引のみです。資料本体は未添付です。確認状況は資料ごとに入力された内容です。");
+        if self.info.materials.is_empty() {
+            c.note("別途資料は未登録です。");
+        } else {
+            let table = c.table(
+                "別途資料索引",
+                &["記載事項", "資料名", "版", "担当者", "掲載先", "確認状況"],
+            );
+            for (i, m) in self.info.materials.iter().enumerate() {
+                let field = |v: &str| {
+                    if v.trim().is_empty() {
+                        "未記入".to_owned()
+                    } else {
+                        v.to_owned()
+                    }
+                };
+                let row = table.row(cells![
+                    if m.requirement.is_empty() {
+                        "共通"
+                    } else {
+                        &m.requirement
+                    },
+                    field(&m.title),
+                    field(&m.edition),
+                    field(&m.author),
+                    field(&m.location),
+                    if m.reviewed {
+                        "確認済み"
+                    } else {
+                        "未確認"
+                    }
+                ]);
+                row.at(
+                    format!("material-index-{i}"),
+                    format!("別途資料 {}", i + 1),
+                    format!("/materials/{i}"),
+                );
+                if !m.requirement.is_empty() {
+                    let id = format!("requirement-{}", m.requirement);
+                    row.jump(0, &id).link(id);
+                }
+            }
+        }
+    }
+
+    fn requirements(&self, c: &mut Chapter, coverage: &[ReportRequirement]) {
         c.note(format!("記載事項版 {}　X {} ／ Y {}。適用条件と別途資料は設計者が確認してください。取得元は入＝入力、算＝計算、設＝設計者、別＝別途資料です。",coverage::CATALOG_VERSION,self.options.route_x.label(),self.options.route_y.label()));
         let table = c.table(
             "方向別の記載状況",
             &["ID", "明示事項", "節", "取得元", "X", "Y"],
         );
         for (i, item) in coverage.iter().enumerate() {
-            let status = |r: &coverage::Coverage<'_>| {
+            let status = |r: &ReportCoverage| {
                 format!(
                     "{}{}　{}",
                     if r.in_route.is_none() {
@@ -264,12 +343,49 @@ impl Report<'_> {
                 status(&item.y)
             ]);
             row.at(format!("requirement-{}", item.id), item.id, format!("/{i}"))
-                .flag(!item.x.gaps.is_empty() || !item.y.gaps.is_empty());
+                .flag(item.needs_review());
             let mut ids = std::collections::BTreeSet::new();
             for r in [&item.x, &item.y] {
                 row.data = row.data.or(r.file);
-                for &id in &r.evidence_ids {
+                for id in &r.evidence_ids {
                     if ids.insert(id) {
+                        row.link(id);
+                    }
+                }
+            }
+        }
+        c.note("記録ありは各対象の掲載を示します。別途資料・適用条件は設計者確認待ちです。");
+        let table = c.table(
+            "対象別の掲載状況",
+            &[
+                "ID",
+                "方向",
+                "対象",
+                "必要要素",
+                "掲載状況",
+                "不足・確認事項",
+            ],
+        );
+        for (i, item) in coverage.iter().enumerate() {
+            for (axis, r) in [("x", &item.x), ("y", &item.y)] {
+                for (j, d) in r.details.iter().enumerate() {
+                    let row = table.row(cells![
+                        item.id,
+                        axis.to_uppercase(),
+                        d.target,
+                        d.element,
+                        d.status,
+                        d.reason
+                    ]);
+                    row.at(
+                        format!("detail-{}-{axis}-{j}", item.id),
+                        format!("{} {axis} {}", item.id, d.element),
+                        format!("/{i}/{axis}/details/{j}"),
+                    )
+                    .link(format!("requirement-{}", item.id))
+                    .flag(d.status != "記録あり");
+                    row.figure.clone_from(&d.figure);
+                    if let Some(id) = &d.evidence_id {
                         row.link(id);
                     }
                 }

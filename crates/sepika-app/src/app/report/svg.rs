@@ -184,11 +184,9 @@ fn link(out: &mut String, id: &str, index: &Index<'_>, base: &str) {
 }
 
 pub(super) fn render(f: &Figure, index: &Index<'_>, base: &str) -> String {
-    let v = View::fit(f);
     let mut body = String::new();
     let title = escape(&f.title);
     let id = escape(index.report_id);
-    let mut top = 80;
     writeln!(
         body,
         r##"<title>{title}</title><rect width="1040" height="100%" fill="white"/>
@@ -200,67 +198,7 @@ pub(super) fn render(f: &Figure, index: &Index<'_>, base: &str) -> String {
         escape(&wrap(&f.title, 83)[0])
     )
     .unwrap();
-    if let Some(plot) = &f.plot {
-        plot::draw(&mut body, plot, &f.items, index, base);
-        top = 565;
-    }
-    if !f.shapes.is_empty() {
-        for s in &f.shapes {
-            let target = match s {
-                Shape::Path(_, _, Some(i)) => {
-                    f.items.get(*i).and_then(|item| item.target.as_deref())
-                }
-                _ => None,
-            };
-            if let Some(id) = target {
-                link(&mut body, id, index, base);
-            }
-            draw(&mut body, &v, s);
-            if target.is_some() {
-                body.push_str("</a>");
-            }
-        }
-        top = 565;
-    }
-    let mut badges = String::new();
-    let mut taken: Vec<(Point, f64)> = Vec::new();
-    for (i, item) in f.items.iter().enumerate() {
-        let Some(p) = item.point_mm else { continue };
-        let [x, y] = v.project(p);
-        let (color, _, width, dash) = paint(item.ink);
-        let width = width.min(2.5);
-        let label = escape(&item.label);
-        let w = (item
-            .label
-            .chars()
-            .map(|ch| if ch.is_ascii() { 9. } else { 16. })
-            .sum::<f64>()
-            + 20.)
-            .clamp(46., 180.);
-        let Some([a, b]) = (0..16)
-            .flat_map(|n| {
-                [1., -1.].map(move |sign| [x.clamp(105., 935.), y + sign * (22. + n as f64 * 28.)])
-            })
-            .find(|[a, b]| {
-                (115.0..505.0).contains(b)
-                    && taken.iter().all(|([u, t], other)| {
-                        (a - u).abs() > (w + other) / 2. + 5. || (b - t).abs() > 27.
-                    })
-            })
-        else {
-            continue;
-        };
-        taken.push(([a, b], w));
-        if let Some(key) = &item.target {
-            link(&mut badges, key, index, base);
-        }
-        writeln!(body,r##"<path stroke="{color}" d="M{x} {y}L{a} {b}"/><circle cx="{x}" cy="{y}" r="3" fill="{color}"/>"##).unwrap();
-        writeln!(badges,r##"<g transform="translate({a} {b})"><rect x="{}" y="-12" width="{w}" height="24" rx="5" stroke="{color}" stroke-dasharray="{dash}" stroke-width="{width}" fill="white"/><text text-anchor="middle" y="5" fill="{color}" font-weight="bold">{label}</text><title>{}　{}</title></g>"##,-w/2.,i+1,escape(&item.detail)).unwrap();
-        if item.target.is_some() {
-            badges.push_str("</a>");
-        }
-    }
-    body.push_str(&badges);
+    let (top, _) = graphic(&mut body, f, Some((index, base)));
     writeln!(body,r##"<rect x="32" y="{top}" width="976" height="38" rx="4" fill="#e4f1ef"/><text x="48" y="{}" fill="#14564e">{}</text>"##,top+24,escape(f.legend)).unwrap();
     let mut y = top + 65;
     for item in &f.items {
@@ -296,4 +234,106 @@ pub(super) fn render(f: &Figure, index: &Index<'_>, base: &str) -> String {
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 {h}" width="1040" height="{h}" font-family="sans-serif" font-size="15" fill="#17364d">{body}</svg>
 "##
     )
+}
+
+pub(super) fn print_graphic(f: &Figure) -> (String, usize) {
+    let mut body = String::new();
+    let (top, omitted) = graphic(&mut body, f, None);
+    if body.is_empty() {
+        return (body, omitted);
+    }
+    let height = top - 80;
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 80 1040 {height}" width="1040" height="{height}" font-family="BIZ UDPGothic" font-size="17" fill="#17364d">{body}</svg>"##
+    );
+    (svg, omitted)
+}
+
+fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> (usize, usize) {
+    let print = links.is_none();
+    let mut omitted = 0;
+    let v = View::fit(f);
+    let mut top = 80;
+    if let Some(plot) = &f.plot {
+        plot::draw(body, plot, &f.items, links);
+        top = 565;
+    }
+    if !f.shapes.is_empty() {
+        for s in &f.shapes {
+            let target = match s {
+                Shape::Path(_, _, Some(i)) => {
+                    f.items.get(*i).and_then(|item| item.target.as_deref())
+                }
+                _ => None,
+            };
+            if let Some((id, (index, base))) = target.zip(links) {
+                link(body, id, index, base);
+            }
+            draw(body, &v, s);
+            if links.is_some() && target.is_some() {
+                body.push_str("</a>");
+            }
+        }
+        top = 565;
+    }
+    let mut badges = String::new();
+    let mut taken: Vec<(Point, f64)> = Vec::new();
+    for (i, item) in f.items.iter().enumerate() {
+        let Some(p) = item.point_mm else { continue };
+        let [x, y] = v.project(p);
+        let (color, _, width, dash) = paint(item.ink);
+        let width = width.min(2.5);
+        let label = escape(&item.label);
+        let w = if print {
+            let width = 20.
+                + item
+                    .label
+                    .chars()
+                    .map(|ch| if ch.is_ascii_digit() { 12. } else { 18. })
+                    .sum::<f64>();
+            if width > 220. {
+                omitted += 1;
+                continue;
+            }
+            width.max(46.)
+        } else {
+            (20. + item
+                .label
+                .chars()
+                .map(|ch| if ch.is_ascii() { 9. } else { 16. })
+                .sum::<f64>())
+            .clamp(46., 180.)
+        };
+        let margin = if print { 112. + w / 2. } else { 105. };
+        let Some([a, b]) = (0..16)
+            .flat_map(|n| {
+                [1., -1.].map(move |sign| {
+                    [
+                        x.clamp(margin, 1040. - margin),
+                        y + sign * (22. + n as f64 * 28.),
+                    ]
+                })
+            })
+            .find(|[a, b]| {
+                (115.0..505.0).contains(b)
+                    && taken.iter().all(|([u, t], other)| {
+                        (a - u).abs() > (w + other) / 2. + 5. || (b - t).abs() > 27.
+                    })
+            })
+        else {
+            omitted += 1;
+            continue;
+        };
+        taken.push(([a, b], w));
+        if let Some((key, (index, base))) = item.target.as_ref().zip(links) {
+            link(&mut badges, key, index, base);
+        }
+        writeln!(body,r##"<path stroke="{color}" d="M{x} {y}L{a} {b}"/><circle cx="{x}" cy="{y}" r="3" fill="{color}"/>"##).unwrap();
+        writeln!(badges,r##"<g transform="translate({a} {b})"><rect x="{}" y="-12" width="{w}" height="24" rx="5" stroke="{color}" stroke-dasharray="{dash}" stroke-width="{width}" fill="white"/><text text-anchor="middle" y="5" fill="{color}" font-weight="bold">{label}</text><title>{}　{}</title></g>"##,-w/2.,i+1,escape(&item.detail)).unwrap();
+        if links.is_some() && item.target.is_some() {
+            badges.push_str("</a>");
+        }
+    }
+    body.push_str(&badges);
+    (top, omitted)
 }

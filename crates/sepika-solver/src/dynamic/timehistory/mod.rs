@@ -16,6 +16,7 @@ mod common;
 mod config;
 pub(super) mod gap;
 mod history;
+mod interpolation;
 mod linear;
 mod member;
 mod nonlinear;
@@ -24,6 +25,7 @@ mod result;
 
 pub(crate) use common::NewmarkCoeffs;
 pub use config::{GroundMotion, NewmarkCfg, NewmarkMethod};
+pub use interpolation::integration_accel;
 pub use linear::{linear_time_history_analysis, linear_time_history_with_force_observer};
 pub use member::{member_axis_endpoints, MemberAxisEndpoints};
 pub use nonlinear::{

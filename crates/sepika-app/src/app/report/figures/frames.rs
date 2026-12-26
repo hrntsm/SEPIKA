@@ -502,6 +502,20 @@ impl Frame<'_> {
 
 pub(super) fn model_drawings(c: &mut Chapter, model: &Model) {
     let (views, gaps) = frames(model, &model.axes);
+    for group in &model.axes {
+        if group.kind.offset_dir().is_none() {
+            for axis in &group.axes {
+                c.listing(
+                    "C15",
+                    None,
+                    format!("{}　{}通り", group.name, axis.name),
+                    "略軸組図",
+                    "図面未作成",
+                    "投影方向の記録なし",
+                );
+            }
+        }
+    }
     for (i, view) in views.iter().enumerate() {
         let mut f = Figure::new(
             if view.plan { "plans" } else { "elevations" },
@@ -512,6 +526,12 @@ pub(super) fn model_drawings(c: &mut Chapter, model: &Model) {
             "生成時入力　● 節点　◎ 拘束・支持ばね　□ 仕口パネル　実線 柱・梁　茶破線 ブレース　青破線 開口投影　寸法 mm",
         );
         view.draw(&mut f, model, true);
+        let (id, element) = if view.plan {
+            ("C14", "略伏図")
+        } else {
+            ("C15", "略軸組図")
+        };
+        c.listed_figure(id, None, element, &f);
         c.add_figure(f);
     }
     if !gaps.is_empty() {

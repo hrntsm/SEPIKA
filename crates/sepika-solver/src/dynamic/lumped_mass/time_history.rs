@@ -85,6 +85,12 @@ pub(crate) fn dir_ductility(drift: &StickDirPeaks, dyx: &[f64], dyy: &[f64]) -> 
 /// 質点系（せん断型）時刻歴応答解析の結果。
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct StickResponse {
+    /// 初期剛性に対する各次減衰比。1 次から表示次数まで、1 が 100 %。
+    pub initial_modal_damping: Vec<f64>,
+    /// 時刻列と同順の系全体のエネルギー。未収束ステップを含む解析は空。
+    pub energy: Vec<super::EnergySample>,
+    /// X・Y 順、各方向は下層から。平面では加振直交方向を空とする。
+    pub directional: [Vec<super::StoryResponse>; 2],
     /// 曲げせん断型の比較用・全層間変位基準の等価層塑性率。未同定時は None。
     pub total_ductility_dir: Option<StickDirPeaks>,
     pub story_total_ductility: Option<Vec<f64>>,
@@ -141,26 +147,52 @@ impl StickResponse {
         }
     }
 
-    pub(super) fn with_initial_frame(n: usize, sample_count: usize) -> Self {
+    pub(super) fn with_initial_frame(
+        lm: &LumpedMassModel,
+        sample_count: usize,
+        modal: &super::LumpedMassModal,
+        h: f64,
+    ) -> Self {
+        let n = lm.stories.len();
+        let alpha =
+            crate::dynamic::damping::stiffness_proportional_coefficient(h, modal.omega2[0].sqrt());
         let mut out = Self {
+            initial_modal_damping: modal
+                .omega2
+                .iter()
+                .map(|w2| 0.5 * alpha * w2.sqrt())
+                .collect(),
+            energy: Vec::with_capacity(sample_count),
+            directional: std::array::from_fn(|axis| {
+                if lm.is_spatial() || axis == lm.dir.horizontal_index() {
+                    (0..n)
+                        .map(|_| super::StoryResponse::initial(sample_count))
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }),
             time: Vec::with_capacity(sample_count),
             roof_disp: Vec::with_capacity(sample_count),
             floor_disp: Vec::with_capacity(sample_count),
             ..Self::empty(n)
         };
         out.time.push(0.0);
+        out.energy.push(super::EnergySample {
+            elastic_n_mm: Some(0.),
+            ..Default::default()
+        });
         out.roof_disp.push(0.0);
         out.floor_disp.push(vec![[0.0; 3]; n]);
         out
     }
 
-    pub(super) fn record_frame(&mut self, time: f64, frame: Vec<[f64; 3]>, roof_axis: usize) {
-        self.time.push(time);
-        self.roof_disp.push(frame[frame.len() - 1][roof_axis]);
-        self.floor_disp.push(frame);
-    }
-
     pub(super) fn record_story_peaks(&mut self, i: usize, [dx, dy]: [f64; 2], [qx, qy]: [f64; 2]) {
+        for (rows, (drift, shear)) in self.directional.iter_mut().zip([(dx, qx), (dy, qy)]) {
+            if let Some(row) = rows.get_mut(i) {
+                row.start_sample(drift, shear);
+            }
+        }
         self.story_peak_drift[i] =
             self.story_peak_drift[i].max(self.drift_dir.accumulate(i, dx, dy));
         self.story_peak_shear[i] =
@@ -303,6 +335,15 @@ pub fn lumped_mass_response_with_modes(
         ));
     }
     let n_modes = n_modes.max(1);
+    if lm
+        .stories
+        .iter()
+        .any(|s| !s.height.is_finite() || s.height <= 0.0)
+    {
+        return Err(sepika_math::solver::SolveError::InvalidInput(
+            "質点系の層間変形角・転倒モーメントには正の有限な階高が必要です。".into(),
+        ));
+    }
     if lm.model_type == super::model::LumpedMassType::EquivalentBendingShear {
         return super::bending::response_with_modes(lm, n_modes, accel, dt, method, damping);
     }
@@ -335,7 +376,8 @@ pub fn lumped_mass_response_with_modes(
     let mut v = vec![0.0; n];
     let mut a = vec![-accel[0]; n];
 
-    let mut out = StickResponse::with_initial_frame(n, accel.len());
+    let mut out = StickResponse::with_initial_frame(lm, accel.len(), &modal, damping.h);
+    let mut work = super::energy::Work::new(mass.iter().map(|m| -m * accel[0]).collect());
     let drift = |u: &[f64], i: usize| if i == 0 { u[0] } else { u[i] - u[i - 1] };
     let mut peak_force_scale = 0.0_f64;
 
@@ -393,6 +435,18 @@ pub fn lumped_mass_response_with_modes(
             let (balanced, tolerance) =
                 super::check_residual(&r, &p, &ma, &cv, &mut peak_force_scale, step, dt)?;
             if balanced {
+                work.record(
+                    &mut out,
+                    super::energy::Step {
+                        previous: u_prev,
+                        displacement: &u_tr,
+                        input: &p,
+                        damping: &cv,
+                        restoring: &f_int,
+                        kinetic_n_mm: super::energy::kinetic_diagonal(&mass, &v_tr),
+                    },
+                    springs.iter(),
+                )?;
                 step_converged = true;
                 break;
             }
@@ -417,6 +471,7 @@ pub fn lumped_mass_response_with_modes(
             (u_tr, springs) = state;
         }
         if !step_converged {
+            out.energy.clear();
             out.non_converged_steps += 1;
         }
         for s in springs.iter_mut() {
@@ -436,7 +491,7 @@ pub fn lumped_mass_response_with_modes(
             out.record_story_peaks(i, delta, shear);
             slot[axis] = u[i];
         }
-        out.record_frame(step as f64 * dt, frame, axis);
+        out.record_frame(lm, step as f64 * dt, frame, &v, &a, ag)?;
     }
 
     let mut yield_drifts = [Vec::new(), Vec::new()];

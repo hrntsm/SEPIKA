@@ -3,22 +3,41 @@ use super::*;
 pub(super) const CATALOG_VERSION: &str = "2026-12-26";
 
 #[derive(Serialize)]
-pub(super) struct Requirement<'a> {
+pub struct ReportRequirement {
     pub id: &'static str,
     pub description: &'static str,
     pub section: &'static str,
     pub origin: &'static str,
-    pub x: Coverage<'a>,
-    pub y: Coverage<'a>,
+    pub x: ReportCoverage,
+    pub y: ReportCoverage,
 }
 
 #[derive(Serialize)]
-pub(super) struct Coverage<'a> {
+pub struct ReportCoverage {
     pub in_route: Option<bool>,
     pub status: &'static str,
     pub file: Option<&'static str>,
-    pub evidence_ids: Vec<&'a str>,
+    pub evidence_ids: Vec<String>,
     pub gaps: Vec<String>,
+    pub details: Vec<ReportDetail>,
+}
+
+impl ReportRequirement {
+    /// 設計者の記述に指定できる記載事項 ID と明示事項を掲載順に返す。
+    pub fn catalog() -> impl Iterator<Item = (&'static str, &'static str)> {
+        catalog().map(|[id, description, ..]| (id, description))
+    }
+
+    pub fn needs_review(&self) -> bool {
+        !self.x.gaps.is_empty() || !self.y.gaps.is_empty()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CheckState {
+    Verdict(Option<bool>),
+    Reference,
+    Excluded,
 }
 
 impl ReportRoute {
@@ -42,32 +61,97 @@ impl ReportRoute {
     }
 }
 
+pub(super) fn catalog() -> impl Iterator<Item = [&'static str; 4]> {
+    include_str!("requirements.tsv").lines().map(|line| {
+        let mut fields = line.split('\t');
+        std::array::from_fn(|_| fields.next().expect("記載事項の定義"))
+    })
+}
+
 impl Report<'_> {
-    pub(super) fn coverage(&self) -> Vec<Requirement<'_>> {
-        include_str!("requirements.tsv")
-            .lines()
-            .map(|line| {
-                let mut fields = line.split('\t');
-                let id = fields.next().unwrap();
-                Requirement {
-                    id,
-                    description: fields.next().unwrap(),
-                    section: fields.next().unwrap(),
-                    origin: fields.next().unwrap(),
-                    x: self.coverage_for(id, SeismicDir::X, self.options.route_x),
-                    y: self.coverage_for(id, SeismicDir::Y, self.options.route_y),
-                }
+    pub(super) fn coverage(&self, chapters: &mut [document::Chapter]) -> Vec<ReportRequirement> {
+        let mut rows: Vec<_> = catalog()
+            .map(|[id, description, section, origin]| ReportRequirement {
+                id,
+                description,
+                section,
+                origin,
+                x: self.coverage_for(id, SeismicDir::X, self.options.route_x),
+                y: self.coverage_for(id, SeismicDir::Y, self.options.route_y),
             })
-            .collect()
+            .collect();
+        for (id, dir, detail) in chapters.iter_mut().flat_map(|c| c.listings.drain(..)) {
+            let item = rows.iter_mut().find(|r| r.id == id).expect("記載事項ID");
+            for (d, row) in [(SeismicDir::X, &mut item.x), (SeismicDir::Y, &mut item.y)] {
+                if dir.is_none_or(|v| v == d) && row.in_route != Some(false) {
+                    row.details.push(detail.clone());
+                }
+            }
+        }
+        for item in &mut rows {
+            for (dir, row) in [(SeismicDir::X, &mut item.x), (SeismicDir::Y, &mut item.y)] {
+                if item.id == "C32" && row.in_route != Some(false) && self.options.checks {
+                    use sepika_design_jp::design_load::LoadDuration;
+                    for (duration, name) in
+                        [(LoadDuration::Long, "長期"), (LoadDuration::Short, "短期")]
+                    {
+                        if !self.checks.loads.iter().any(|l| {
+                            l.status != "excluded"
+                                && l.state.is_some_and(|s| s.duration == duration)
+                                && self.load_direction(&l.key).is_none_or(|d| d == dir)
+                        }) {
+                            row.details.push(ReportDetail {
+                                target: name.into(),
+                                element: "断面検定比図",
+                                status: "未検定",
+                                reason: "該当期間の検定用荷重の記録なし".into(),
+                                figure: None,
+                                evidence_id: None,
+                            });
+                        }
+                    }
+                }
+                row.finish(item.id);
+                if row.status == "未収録"
+                    && row.details.is_empty()
+                    && item.origin.contains(['設', '別'])
+                {
+                    row.status = "設計者確認待ち";
+                }
+            }
+        }
+        rows
     }
 
-    fn coverage_for(&self, id: &str, dir: SeismicDir, route: ReportRoute) -> Coverage<'_> {
-        let mut row = Coverage {
+    pub(super) fn load_direction(&self, key: &ResultInputKey) -> Option<SeismicDir> {
+        if let ResultInputKey::Static(StaticCaseKey::Seismic(d)) = key {
+            return Some(*d);
+        }
+        if !matches!(key, ResultInputKey::Combo(_)) {
+            return None;
+        }
+        let mut dirs = self
+            .sources
+            .iter()
+            .find(|s| s.kind == *key)?
+            .terms
+            .iter()
+            .filter_map(|t| match t.case {
+                StaticCaseKey::Seismic(d) => Some(d),
+                _ => None,
+            });
+        let first = dirs.next()?;
+        dirs.all(|d| d == first).then_some(first)
+    }
+
+    fn coverage_for(&self, id: &str, dir: SeismicDir, route: ReportRoute) -> ReportCoverage {
+        let mut row = ReportCoverage {
             in_route: route.includes(id),
             status: "未収録",
             file: None,
             evidence_ids: Vec::new(),
             gaps: Vec::new(),
+            details: Vec::new(),
         };
         if row.in_route == Some(false) {
             row.status = "指定ルート外";
@@ -84,14 +168,17 @@ impl Report<'_> {
                 row.file = Some("model");
                 partial = Some("全階・全通りの対応を要確認");
             }
+            "C14" | "C15" => {}
+            "C26" => omitted = !self.options.analysis,
+            "C32" => omitted = !self.options.checks,
             "C25" | "C27" if self.options.analysis || id == "C27" => {
                 omitted = !self.options.analysis;
                 for a in &self.analysis {
-                    if matches!(a.key,ResultInputKey::Static(StaticCaseKey::Seismic(d)) if d!=dir) {
+                    if self.load_direction(&a.key).is_some_and(|d| d != dir) {
                         continue;
                     }
                     if !a.members.is_empty() || (id == "C27" && a.reactions.is_some()) {
-                        row.evidence_ids.push(&a.evidence_id);
+                        row.evidence_ids.push(a.evidence_id.clone());
                     }
                     for reason in &a.gaps {
                         row.gaps.push(format!("{}　{reason}", a.label));
@@ -105,19 +192,23 @@ impl Report<'_> {
             "C25" | "C28" | "C29" | "C30" | "C31" => {
                 omitted = !self.options.checks;
                 for l in &self.checks.loads {
-                    if l.status == "failed" {
+                    if l.status == "failed" && self.load_direction(&l.key).is_none_or(|d| d == dir)
+                    {
                         row.gaps.push(format!("荷重 {:?} の検定失敗", l.key));
                     }
                 }
                 for p in &self.checks.positions {
+                    if self.load_direction(&p.load).is_some_and(|d| d != dir) {
+                        continue;
+                    }
                     if id == "C28" {
-                        row.evidence_ids.push(&p.evidence_id);
+                        row.evidence_ids.push(p.evidence_id.clone());
                     } else {
                         use sepika_design_jp::SectionComparison::*;
                         for c in &p.components {
                             let has_value = match id {
-                                "C31" => c.ratio.is_some(),
                                 "C25" => c.section_check.is_some(),
+                                "C31" => c.ratio.is_some(),
                                 _ => matches!(
                                     c.section_check.map(|s| &s.comparison),
                                     Some(
@@ -130,7 +221,7 @@ impl Report<'_> {
                                 ),
                             };
                             if has_value {
-                                row.evidence_ids.push(&c.evidence_id);
+                                row.evidence_ids.push(c.evidence_id.clone());
                             }
                         }
                     }
@@ -142,8 +233,16 @@ impl Report<'_> {
                     }
                 }
                 for a in &self.checks.additional {
+                    if a.record
+                        .load
+                        .as_ref()
+                        .and_then(|key| self.load_direction(key))
+                        .is_some_and(|d| d != dir)
+                    {
+                        continue;
+                    }
                     if id == "C28" || (id == "C31" && a.record.ok.is_some()) {
-                        row.evidence_ids.push(&a.record.evidence_id);
+                        row.evidence_ids.push(a.record.evidence_id.clone());
                     }
                 }
                 if !row.evidence_ids.is_empty() {
@@ -200,7 +299,7 @@ impl Report<'_> {
                                 .map(|v| &v.evidence_id)
                         };
                         if let Some(e) = found {
-                            row.evidence_ids.push(e)
+                            row.evidence_ids.push(e.clone())
                         } else {
                             row.gaps.push(format!(
                                 "{}（階ID {}〜{}）の記録不足",
@@ -216,7 +315,8 @@ impl Report<'_> {
                     }
                 }
             }
-            "U01" | "U02" | "U03" | "U04" | "U05" | "U08" | "U09" | "U10" | "U11" | "U12" => {
+            "U01" | "U02" | "U03" | "U04" | "U05" | "U07" | "U08" | "U09" | "U10" | "U11"
+            | "U12" | "U13" => {
                 omitted = !self.options.holding;
                 for h in self.holding.iter().filter(|h| h.direction == dir) {
                     let sign = h.sign.label();
@@ -228,7 +328,7 @@ impl Report<'_> {
                             .push(format!("{sign} Ds判定用・耐力比較用の記録不足"));
                         continue;
                     };
-                    row.evidence_ids.push(&rec.evidence_id);
+                    row.evidence_ids.push(rec.evidence_id.clone());
                     if rec.reason.is_some() {
                         row.gaps.push(format!("{sign} 採用保留"));
                     }
@@ -257,7 +357,7 @@ impl Report<'_> {
                 }
             }
             "R01" | "R05" | "R07" => omitted = !self.options.metrics,
-            "U06" | "U07" | "U13" => omitted = !self.options.holding,
+            "U06" => omitted = !self.options.holding,
             _ => {}
         }
         if omitted {
@@ -271,9 +371,144 @@ impl Report<'_> {
             } else {
                 "一部不足"
             };
-        } else if row.gaps.is_empty() {
+        } else if row.gaps.is_empty() && !matches!(id, "C14" | "C15" | "C32") {
             row.gaps.push("該当条件と別途図書・記録を要確認".into());
         }
         row
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct ReportDetail {
+    pub target: String,
+    pub element: &'static str,
+    pub status: &'static str,
+    pub reason: String,
+    pub figure: Option<String>,
+    pub evidence_id: Option<String>,
+}
+
+impl document::Chapter {
+    pub(super) fn listing(
+        &mut self,
+        id: &'static str,
+        dir: Option<SeismicDir>,
+        target: impl Into<String>,
+        element: &'static str,
+        status: &'static str,
+        reason: impl Into<String>,
+    ) -> &mut ReportDetail {
+        self.listings.push((
+            id,
+            dir,
+            ReportDetail {
+                target: target.into(),
+                element,
+                status,
+                reason: reason.into(),
+                figure: None,
+                evidence_id: None,
+            },
+        ));
+        &mut self.listings.last_mut().unwrap().2
+    }
+
+    pub(super) fn list_checks(
+        &mut self,
+        dir: Option<SeismicDir>,
+        f: &figures::Figure,
+        excluded: bool,
+        states: &[CheckState],
+    ) {
+        let d = self.listed_figure("C32", dir, "断面検定比図", f);
+        if excluded
+            || (!states.is_empty()
+                && states
+                    .iter()
+                    .all(|s| matches!(s, CheckState::Reference | CheckState::Excluded)))
+        {
+            d.status = "参考・対象外";
+        } else if states.is_empty()
+            || states
+                .iter()
+                .any(|s| matches!(s, CheckState::Verdict(None)))
+        {
+            d.status = "未検定";
+            d.reason.push_str("　未検定の位置または荷重あり");
+        }
+    }
+
+    pub(super) fn listed_figure(
+        &mut self,
+        id: &'static str,
+        dir: Option<SeismicDir>,
+        element: &'static str,
+        f: &figures::Figure,
+    ) -> &mut ReportDetail {
+        let mut reasons = f.gaps.clone();
+        if f.plot
+            .as_ref()
+            .is_some_and(|p| p.samples.is_empty() || p.samples.iter().any(|s| s.xy.is_none()))
+        {
+            reasons.push("座標または応答の欠測あり".into());
+        }
+        let status = if reasons.is_empty() {
+            "記録あり"
+        } else {
+            "一部不足"
+        };
+        let d = self.listing(id, dir, &f.title, element, status, reasons.join("、"));
+        d.figure = Some(f.file.clone());
+        d
+    }
+}
+
+impl ReportCoverage {
+    fn finish(&mut self, id: &str) {
+        if self.in_route == Some(false) || self.status == "抜粋対象外" {
+            return;
+        }
+        if self.details.is_empty() {
+            let (element, status) = match id {
+                "C14" => ("略伏図", "図面未作成"),
+                "C15" => ("略軸組図", "図面未作成"),
+                "C16" => ("断面図", "図面未作成"),
+                "C25" if self.file == Some("checks") => ("部材応力表", "抜粋対象外"),
+                "C25" => ("部材応力表", "未算定"),
+                "C26" => ("せん断力・分担率", "未算定"),
+                "C27" => ("応力図・支点反力図", "図面未作成"),
+                "R03" => ("重心・剛心位置図", "図面未作成"),
+                "U07" => ("外力分布図", "図面未作成"),
+                "U10" | "U12" => ("部材応力図・ヒンジ図", "図面未作成"),
+                "U13" => ("層せん断力－層間変形角", "図面未作成"),
+                _ => return,
+            };
+            self.details.push(ReportDetail {
+                target: "対象記録なし".into(),
+                element,
+                status,
+                reason: "対応する入力・実行記録を確認してください".into(),
+                figure: None,
+                evidence_id: None,
+            });
+        }
+        let missing = self
+            .details
+            .iter()
+            .filter(|d| d.status != "記録あり")
+            .count();
+        if missing > 0 {
+            self.gaps.push(format!("対象別の不足・要確認 {missing} 件"));
+        }
+        if self.details.iter().any(|d| d.figure.is_some()) {
+            self.file.get_or_insert("figures");
+            if self.gaps.is_empty() && matches!(id, "C14" | "C15" | "C32") {
+                self.gaps
+                    .push("対象の網羅性・記載内容は設計者が確認".into());
+            }
+        }
+        if self.file.is_some() && !self.gaps.is_empty() {
+            self.status = "一部不足";
+        }
     }
 }

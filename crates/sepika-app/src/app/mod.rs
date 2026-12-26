@@ -756,6 +756,7 @@ pub struct ModelScoped {
     diagnostic_revision: u64,
     diagnostic_attempts: Vec<diagnostics::Attempt>,
     review_diagnostics: Vec<diagnostics::Review>,
+    report_info: ReportInfo,
     pub saved_diagnostics: Vec<diagnostics::DiagnosticSection>,
     preparation_diagnostics: Option<diagnostics::DiagnosticSection>,
     preparation_notices: Vec<Diagnostic>,
@@ -840,6 +841,7 @@ impl Default for ModelScoped {
             diagnostic_revision: 0,
             diagnostic_attempts: Vec::new(),
             review_diagnostics: Vec::new(),
+            report_info: ReportInfo::default(),
             saved_diagnostics: Vec::new(),
             preparation_diagnostics: None,
             preparation_notices: Vec::new(),
@@ -871,7 +873,10 @@ use sepika_core::model::{EX_CASE_NAME, EY_CASE_NAME};
 pub mod calculation_records;
 pub mod references;
 mod report;
-pub use report::{ReportOptions, ReportRoute};
+pub use report::{
+    PrintOptions, ReportCoverage, ReportDetail, ReportFormat, ReportInfo, ReportMaterial,
+    ReportOptions, ReportOutput, ReportRequirement, ReportRoute, ReportSnapshot,
+};
 pub mod result_validity;
 pub use result_validity::INVALID_CHECK_COMPONENTS;
 pub use result_validity::{rc_beam_confirmations, rc_bond, HoldingEvaluationInput, ResultInputKey};

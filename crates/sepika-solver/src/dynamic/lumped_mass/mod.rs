@@ -4,19 +4,23 @@
 
 mod bending;
 mod eigen;
+mod energy;
 mod identification;
 mod model;
 pub mod reduction;
+mod response;
 mod spatial;
 mod time_history;
 
 pub use bending::{bending_drifts, bending_shear_element, bending_shear_time_history};
-pub use eigen::{lumped_mass_eigen, LumpedMassModal};
+pub use eigen::{lumped_mass_eigen, LumpedMassModal, ModalParticipation};
+pub use energy::EnergySample;
 pub use identification::{identify_story_trilinear, StoryFit, StoryFitError, StoryFitOptions};
 pub use model::{
     build_lumped_mass_model, LumpedMassModel, LumpedMassType, LumpedStiffnessSource, StickDim,
     StoryBending, StoryIdentification, StorySpatial, StoryStick, StoryTrilinear,
 };
+pub use response::{ResponsePeak, StoryResponse, StorySample};
 pub use time_history::{
     lumped_mass_response_with_modes, lumped_mass_time_history, StickDirPeaks, StickResponse,
     STICK_NEWTON,
@@ -206,7 +210,7 @@ mod tests {
                     }];
                 }
                 // m=1、k=40、刻み0.1秒、線形加速度法の初回の有効剛性は640 N/mm。
-                let (_, linear) = lumped_mass_response_with_modes(
+                let (modes, linear) = lumped_mass_response_with_modes(
                     &lm,
                     1,
                     &[0., 640., 0.],
@@ -215,6 +219,32 @@ mod tests {
                     0.,
                 )
                 .unwrap();
+                let axis = dir.horizontal_index();
+                let first = linear.directional[axis][0].samples[1];
+                for (c, rows) in modes.participation.iter().enumerate() {
+                    if dim == StickDim::Planar && c != axis {
+                        assert!(rows.is_empty());
+                    } else if dim == StickDim::Planar {
+                        assert!((rows[0].factor - 1.).abs() < 1e-10);
+                    } else {
+                        let all = lumped_mass_eigen(&lm, 3).unwrap();
+                        assert!((all.participation[c][2].cumulative_mass_ratio - 1.).abs() < 1e-10);
+                        assert!(
+                            (all.participation[c][0].mass_ratio - rows[0].mass_ratio).abs() < 1e-10
+                        );
+                    }
+                }
+                assert!((first.velocity_mm_s + 30.).abs() < 1e-9);
+                assert!((first.absolute_accel_mm_s2 - 40.).abs() < 1e-9);
+                assert!((first.restoring_shear_n + 40.).abs() < 1e-9);
+                if dim == StickDim::Spatial {
+                    assert_eq!(
+                        linear.directional[1 - axis][0]
+                            .absolute_accel_mm_s2
+                            .magnitude,
+                        0.
+                    );
+                }
                 for (actual, expected) in linear.roof_disp.iter().zip([0., -1., -5.625]) {
                     assert!(
                         (actual - expected).abs() < 1e-10,
@@ -401,6 +431,8 @@ mod tests {
             )
             .unwrap();
             assert_eq!(r.non_converged_steps, 1, "{r:?}");
+            assert!(r.energy.is_empty());
+            assert_eq!(r.energy_residual_ratio(), None);
             assert_eq!(r.first_damping_gap_step, Some(2));
             assert!(r.damping_gap_message().unwrap().contains("時刻 2 s"));
             assert!((r.roof_disp[2] - 2.).abs() > 0.01);

@@ -1,12 +1,102 @@
 use super::*;
 use serde_json::json;
+use std::path::Path;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReportFormat {
+    #[default]
+    Electronic,
+    Pdf,
+    Combined,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct PrintOptions {
+    pub pages_per_volume: Option<std::num::NonZeroUsize>,
+    pub a3: bool,
+    pub binding_margin: bool,
+}
+
+impl ReportFormat {
+    pub fn is_zip(self, print: PrintOptions) -> bool {
+        self != Self::Pdf || print.pages_per_volume.is_some()
+    }
+}
+
+/// 出力開始時点の文書。編集中のモデル・結果への参照を保持しない。
+pub struct ReportSnapshot {
+    id: String,
+    generation: u64,
+    options: ReportOptions,
+    info: ReportInfo,
+    print: PrintOptions,
+    format: ReportFormat,
+    chapters: Vec<document::Chapter>,
+    electronic: Option<Electronic>,
+}
+
+struct Electronic {
+    files: Vec<(&'static str, String)>,
+    manifest: serde_json::Value,
+}
+
+pub struct ReportOutput {
+    files: Vec<(String, String)>,
+    layout: Option<sepika_pdf::Layout>,
+    pdf_names: Vec<String>,
+    zip: bool,
+}
+
+impl App {
+    pub fn report_snapshot(
+        &self,
+        options: ReportOptions,
+        format: ReportFormat,
+        print: PrintOptions,
+    ) -> Result<ReportSnapshot, String> {
+        let report = Report::collect_with(self, options)?;
+        report.validate()?;
+        report.snapshot(format, print)
+    }
+}
 
 fn json_text(data: impl Serialize) -> Result<String, String> {
     Ok(serde_json::to_string_pretty(&data).map_err(|e| e.to_string())? + "\n")
 }
 
 impl Report<'_> {
+    #[cfg(test)]
     pub(super) fn files(&self) -> Result<Vec<(String, String)>, String> {
+        Ok(self
+            .snapshot(ReportFormat::Electronic, PrintOptions::default())?
+            .generate()?
+            .files)
+    }
+
+    fn snapshot(
+        &self,
+        format: ReportFormat,
+        print: PrintOptions,
+    ) -> Result<ReportSnapshot, String> {
+        let (chapters, coverage) = self.chapters()?;
+        let electronic = if format == ReportFormat::Pdf {
+            None
+        } else {
+            Some(self.electronic(&coverage)?)
+        };
+        Ok(ReportSnapshot {
+            id: self.id.clone(),
+            generation: self.input.generation,
+            options: self.options,
+            info: self.info.clone(),
+            print,
+            format,
+            chapters,
+            electronic,
+        })
+    }
+
+    fn electronic(&self, coverage: &[ReportRequirement]) -> Result<Electronic, String> {
         #[derive(Serialize)]
         struct Models<'a> {
             #[serde(serialize_with = "serialize_model")]
@@ -37,8 +127,8 @@ impl Report<'_> {
                 )?,
             ),
         ];
-        let coverage = self.coverage();
-        files.push(("data/coverage.json", json_text(&coverage)?));
+        files.push(("data/report_info.json", json_text(self.info)?));
+        files.push(("data/coverage.json", json_text(coverage)?));
         if self.options.analysis {
             files.push(("data/analysis.json", json_text(&self.analysis)?));
         }
@@ -55,9 +145,80 @@ impl Report<'_> {
             files.push(("data/holding.json", json_text(&self.holding)?));
         }
 
-        let chapters = self.chapters(&coverage)?;
-        let index = links::Index::build(&self.id, &chapters)?;
-        files.push(("data/references.json", json_text(&index)?));
+        let manifest = json!({
+            "schema":"report.schema.json","schema_version":SCHEMA_VERSION,"entry":"index.html","references":"data/references.json","figures":"data/figures.json","report_info":"data/report_info.json",
+            "catalog_version":coverage::CATALOG_VERSION,"options":self.options,"report_id":self.id,"revision":self.info.revision,"generated_unix_ms":self.generated_unix_ms,"timezone":"UTC",
+            "program":"SEPIKA","version":env!("CARGO_PKG_VERSION"),"input":self.input,"scope":"excerpt",
+            "legal_review":"unverified","designer_review":"unreviewed","building":self.info.building,
+            "gaps":self.gaps
+        });
+        Ok(Electronic { files, manifest })
+    }
+}
+
+impl ReportSnapshot {
+    /// 組版・掲載先の照合が完了するまで保存先には触れない。
+    pub fn generate(self) -> Result<ReportOutput, String> {
+        let chapters = &self.chapters;
+        let index = links::Index::build(&self.id, chapters)?;
+        let layout = if self.format == ReportFormat::Electronic {
+            None
+        } else {
+            let document = pdf::print_document(
+                chapters,
+                &index,
+                self.generation,
+                self.options,
+                &self.info,
+                self.print,
+            );
+            Some(sepika_pdf::layout(&document)?)
+        };
+        let pages = layout
+            .as_ref()
+            .map(|l| pdf::Pages::build(l, &index))
+            .transpose()?;
+        let pdf_names = pages
+            .as_ref()
+            .map(|p| p.documents.iter().map(|d| d.file.clone()).collect())
+            .unwrap_or_default();
+        let zip = self.format.is_zip(self.print);
+        let files = if let Some(electronic) = self.electronic {
+            let header = html::Header {
+                generation: self.generation,
+                revision: self.info.revision,
+                route_x: self.options.route_x.label(),
+                route_y: self.options.route_y.label(),
+                pages: pages.as_ref(),
+            };
+            electronic.finish(chapters, &index, header, self.print)?
+        } else if zip {
+            vec![("data/pages.json".into(), json_text(&pages)?)]
+        } else {
+            Vec::new()
+        };
+        Ok(ReportOutput {
+            files,
+            layout,
+            pdf_names,
+            zip,
+        })
+    }
+}
+
+impl Electronic {
+    fn finish(
+        self,
+        chapters: &[document::Chapter],
+        index: &links::Index<'_>,
+        header: html::Header<'_>,
+        print: PrintOptions,
+    ) -> Result<Vec<(String, String)>, String> {
+        let Self {
+            mut files,
+            mut manifest,
+        } = self;
+        files.push(("data/references.json", json_text(index)?));
         files.push((
             "assets/report.css",
             include_str!("assets/report.css").replace("\r\n", "\n"),
@@ -66,42 +227,77 @@ impl Report<'_> {
             "assets/report.js",
             include_str!("assets/report.js").replace("\r\n", "\n"),
         ));
-        let header = html::Header {
-            generation: self.input.generation,
-            route_x: self.options.route_x.label(),
-            route_y: self.options.route_y.label(),
-        };
-        files.push(("index.html", html::page(&header, &chapters, None, &index)));
+        files.push(("index.html", html::page(&header, chapters, None, index)));
         let mut contents = Vec::new();
-        for c in &chapters {
-            files.push((c.markdown, markdown::render(c, &index)));
-            files.push((c.html, html::page(&header, &chapters, Some(c), &index)));
+        for c in chapters {
+            files.push((c.markdown, markdown::render(c, index)));
+            files.push((c.html, html::page(&header, chapters, Some(c), index)));
             contents.push(json!({"markdown":c.markdown,"html":c.html,"data":c.data}));
         }
-        files.push(("README.md", markdown::readme(&chapters)));
+        files.push(("README.md", markdown::readme(chapters)));
         let figures = chapters
             .iter()
             .flat_map(document::Chapter::figures)
             .collect::<Vec<_>>();
         files.push((
             "data/figures.json",
-            json_text(json!({"report_id":self.id,"unit":"mm","figures":figures}))?,
+            json_text(json!({"report_id":index.report_id,"unit":"mm","figures":figures}))?,
         ));
         let mut files = files
             .into_iter()
             .map(|(path, data)| (path.to_owned(), data))
             .collect::<Vec<_>>();
         for f in figures {
-            files.push((f.file.clone(), svg::render(f, &index, "../../")));
+            files.push((f.file.clone(), svg::render(f, index, "../../")));
+        }
+
+        manifest["chapters"] = contents.into();
+        if let Some(pages) = header.pages {
+            files.push(("data/pages.json".into(), json_text(pages)?));
+            manifest["pages"] = json!("data/pages.json");
+            manifest["print"] = json!(print);
         }
         let mut paths: Vec<_> = files.iter().map(|f| f.0.as_str()).collect();
+        if let Some(pages) = header.pages {
+            paths.extend(pages.documents.iter().map(|d| d.file.as_str()));
+        }
         paths.push("manifest.json");
-        files.push(("manifest.json".into(),json_text(json!({
-            "schema":"report.schema.json","schema_version":SCHEMA_VERSION,"entry":"index.html","references":"data/references.json","figures":"data/figures.json","catalog_version":coverage::CATALOG_VERSION,"options":self.options,"report_id":self.id,"revision":1,"generated_unix_ms":self.generated_unix_ms,"timezone":"UTC",
-            "program":"SEPIKA","version":env!("CARGO_PKG_VERSION"),"input":self.input,"scope":"excerpt","files":paths,
-            "legal_review":"unverified","designer_review":"unreviewed","building":null,
-            "gaps":self.gaps,"chapters":contents
-        }))?));
+        manifest["files"] = json!(paths);
+        files.push(("manifest.json".into(), json_text(manifest)?));
         Ok(files)
+    }
+}
+
+impl ReportOutput {
+    pub fn page_count(&self) -> usize {
+        self.layout
+            .as_ref()
+            .map_or(0, sepika_pdf::Layout::page_count)
+    }
+
+    /// 通し頁は 1 始まり。PDF を含まない場合と範囲外では None。
+    pub fn preview_svg(&self, page: usize) -> Option<String> {
+        self.layout.as_ref()?.preview(page)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let mut bytes = Vec::new();
+        if let Some(layout) = &self.layout {
+            for (i, name) in self.pdf_names.iter().enumerate() {
+                let data = layout.pdf(i + 1)?;
+                if !self.zip {
+                    return sepika_io::report::save_report_pdf(path, &data)
+                        .map_err(|e| e.to_string());
+                }
+                bytes.push((name, data));
+            }
+        }
+        let files = self
+            .files
+            .iter()
+            .map(|(path, data)| (path, data.as_bytes()))
+            .chain(bytes.iter().map(|(path, data)| (*path, data.as_slice())))
+            .collect::<Vec<_>>();
+        sepika_io::report::save_report_zip(path, &files).map_err(|e| e.to_string())
     }
 }

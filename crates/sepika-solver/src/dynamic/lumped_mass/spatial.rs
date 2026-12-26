@@ -112,6 +112,8 @@ fn eigen_from_matrices(
     })?;
     let mut shapes = Vec::with_capacity(raw_shapes.len());
     let mut shapes_xyz = Vec::with_capacity(raw_shapes.len());
+    let mut participation = Default::default();
+    let total_mass_t = mass.iter().step_by(3).sum();
     for raw in raw_shapes {
         let mut xyz = raw.as_chunks::<3>().0.to_vec();
         let top = xyz[n - 1];
@@ -128,6 +130,16 @@ fn eigen_from_matrices(
             v[1] /= scale;
             v[2] /= scale;
         }
+        let phi = xyz.as_flattened();
+        let m_phi: Vec<_> = mass.iter().zip(phi).map(|(m, u)| m * u).collect();
+        super::eigen::record_participation(
+            &mut participation,
+            &[0, 1],
+            3,
+            phi,
+            &m_phi,
+            total_mass_t,
+        )?;
         let planar: Vec<f64> = xyz
             .iter()
             .map(|v| (v[0] * v[0] + v[1] * v[1]).sqrt().copysign(v[0] + v[1]))
@@ -136,6 +148,7 @@ fn eigen_from_matrices(
         shapes_xyz.push(xyz);
     }
     Ok(LumpedMassModal {
+        participation,
         bending_rotations: Vec::new(),
         omega2,
         period,
@@ -257,7 +270,8 @@ pub(super) fn response_with_modes(
     for i in 0..n {
         a[3 * i + dir_idx] = -accel[0];
     }
-    let mut out = StickResponse::with_initial_frame(n, accel.len());
+    let mut out = StickResponse::with_initial_frame(lm, accel.len(), &modal, damping.h);
+    let mut work = super::energy::Work::new(mass.iter().zip(&a).map(|(m, a)| m * a).collect());
     let mut peak_force_scale = 0.0_f64;
 
     for (step, &ag) in accel.iter().enumerate().skip(1) {
@@ -329,6 +343,18 @@ pub(super) fn response_with_modes(
             let (balanced, tolerance) =
                 super::check_residual(&r, &p, &ma, &cv, &mut peak_force_scale, step, dt)?;
             if balanced {
+                work.record(
+                    &mut out,
+                    super::energy::Step {
+                        previous: u_prev,
+                        displacement: &u_tr,
+                        input: &p,
+                        damping: &cv,
+                        restoring: &f_int,
+                        kinetic_n_mm: super::energy::kinetic_diagonal(&mass, &v_tr),
+                    },
+                    springs_x.iter().chain(&springs_y),
+                )?;
                 step_converged = true;
                 break;
             }
@@ -362,6 +388,7 @@ pub(super) fn response_with_modes(
             (u_tr, springs_x, springs_y) = state;
         }
         if !step_converged {
+            out.energy.clear();
             out.non_converged_steps += 1;
         }
         for s in springs_x.iter_mut().chain(springs_y.iter_mut()) {
@@ -377,7 +404,7 @@ pub(super) fn response_with_modes(
             out.record_story_peaks(i, [dx, dy], [qx, qy]);
         }
         let frame = u.as_chunks::<3>().0.to_vec();
-        out.record_frame(step as f64 * dt, frame, dir_idx);
+        out.record_frame(lm, step as f64 * dt, frame, &v, &a, ag)?;
     }
 
     let dyx: Vec<f64> = lm.spatial.iter().map(|s| s.skeleton_x.d2).collect();
@@ -494,6 +521,8 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(r.non_converged_steps, 0);
+                assert_eq!(r.energy.len(), wave.len());
+                assert!(r.energy_residual_ratio().unwrap() < 1e-6);
                 for (step, (u_mm, theta_rad)) in [4, 9].into_iter().zip(expected) {
                     let [x, y, rz] = r.floor_disp[step][0];
                     assert!((x - u_mm).abs() < 4e-6);

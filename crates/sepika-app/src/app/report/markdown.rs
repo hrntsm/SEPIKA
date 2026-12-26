@@ -53,6 +53,9 @@ pub(super) fn render(c: &Chapter, index: &Index<'_>) -> String {
                         write!(md, "|{}", text(cell)).unwrap();
                     }
                     md.push('|');
+                    if let Some(file) = &row.figure {
+                        write!(md, "[掲載図](../{file}) ").unwrap();
+                    }
                     if let Some(file) = row.data {
                         write!(md, "[記録データ](../data/{file}.json) ").unwrap();
                     }

@@ -141,6 +141,92 @@ fn instantaneous_samples_match_independent_newmark_displacements_and_initial_equ
 }
 
 #[test]
+fn subdivision_preserves_knots_duration_and_peaks_between_recorded_frames() {
+    let model = model();
+    let map = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &map);
+    let input = GroundMotion {
+        dt: 0.2,
+        ..wave(&[0., 200., -800.])
+    };
+    let cfg = NewmarkCfg {
+        dt: 0.1,
+        ..NewmarkCfg::average_accel()
+    };
+    let linear = linear_time_history_analysis(
+        &model,
+        &map,
+        &reducer,
+        &input,
+        &cfg,
+        &damping(),
+        &[0.0],
+        &[0.0],
+        Some(2),
+    )
+    .unwrap();
+    let nonlinear = nonlinear_time_history_analysis(
+        &model,
+        &map,
+        &reducer,
+        &input,
+        &cfg,
+        &damping(),
+        DampingAccumulation::Cumulative,
+        &[0.0],
+        &[0.0],
+        NonlinearThCfg {
+            apply_long_term: false,
+            record_every: Some(2),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // m=1、k=40、減衰なし。入力 [0, 100, 200, −300, −800] に対する変位の差分方程式の解。
+    for result in [linear, nonlinear] {
+        assert_eq!(result.non_converged_steps, 0);
+        assert_eq!(result.time.len(), 5);
+        assert_eq!(result.time[4], 0.4);
+        let rec = result.recording.unwrap();
+        assert_eq!(rec.frame_time, [0., 0.2, 0.4]);
+        for (actual, expected) in result.history.node_disp.iter().zip([
+            0.0,
+            -0.22727272727272727,
+            -1.28099173553719,
+            -2.323441021788129,
+            0.20627006352025215,
+        ]) {
+            assert!((actual - expected).abs() < 1e-9);
+        }
+        assert!((rec.story_x.peak_floor_disp[0] - 2.323441021788129).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn subdivision_interpolates_both_axes_without_extending_single_samples() {
+    let input = GroundMotion {
+        accel_y: Some(vec![4., 0., 8.]),
+        ..wave(&[0., -4., 4.])
+    };
+    let fine = input.for_integration(0.025).unwrap();
+    assert_eq!(fine.accel_x, [0., -1., -2., -3., -4., -2., 0., 2., 4.]);
+    assert_eq!(
+        fine.accel_y.as_deref().unwrap(),
+        &[4., 3., 2., 1., 0., 2., 4., 6., 8.]
+    );
+    assert_eq!(wave(&[1.]).for_integration(0.01).unwrap().accel_x, [1.]);
+    let uneven = GroundMotion {
+        accel_y: Some(vec![0.]),
+        ..input
+    };
+    assert!(uneven.for_integration(0.05).is_err());
+    for dt_s in [-0.1, 0.03, 0.2, f64::INFINITY, f64::NAN] {
+        assert!(wave(&[1., 2.]).for_integration(dt_s).is_err());
+    }
+    assert!(wave(&[0., f64::NAN]).for_integration(0.05).is_err());
+}
+
+#[test]
 fn empty_input_is_rejected_by_both_spatial_solvers() {
     let model = model();
     let dofmap = DofMap::build(&model);

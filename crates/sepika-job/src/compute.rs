@@ -319,11 +319,17 @@ pub fn compute_time_history(
     }
     let analysis = Analysis::prepare(&model).map_err(|e| JobError::Prepare(e.to_string()))?;
     let damping = time_history_damping(&analysis, cfg)?;
+    let mut newmark = cfg.th_method.config();
+    newmark.dt = cfg.integration_dt_s(wave.dt);
+    if newmark.dt == 0.0 {
+        return Err(JobError::InvalidInput(
+            "積分刻みには正の値が必要です。".into(),
+        ));
+    }
     if cfg.th_nonlinear {
-        compute_nonlinear_time_history(&model, cfg, wave, damping)
+        compute_nonlinear_time_history(&model, cfg, wave, newmark, damping)
     } else {
         let record_every = (cfg.th_record_every > 0).then_some(cfg.th_record_every);
-        let newmark = cfg.th_method.config();
         analysis
             .time_history(&wave, newmark, damping, record_every)
             .map_err(dynamic_solve_error)
@@ -413,6 +419,7 @@ fn compute_nonlinear_time_history(
     model: &sepika_core::model::Model,
     cfg: AnalysisSettings,
     wave: sepika_solver::dynamic::timehistory::GroundMotion,
+    newmark: sepika_solver::dynamic::timehistory::NewmarkCfg,
     damping: sepika_solver::dynamic::damping::Damping,
 ) -> JobResult<sepika_solver::dynamic::timehistory::ResponseResult> {
     let elements = sepika_element::factory::prepare_nonlinear_elements(
@@ -427,7 +434,6 @@ fn compute_nonlinear_time_history(
     let reducer = sepika_solver::common::constraint::Reducer::build(model, &dofmap);
     let n_indep = reducer.n_indep;
     let init = vec![0.0; n_indep];
-    let newmark = cfg.th_method.config();
     let record_every = (cfg.th_record_every > 0).then_some(cfg.th_record_every);
     let nl_cfg = sepika_solver::dynamic::timehistory::NonlinearThCfg {
         newton: sepika_solver::common::newton::NewtonCriteria::new(cfg.th_max_iter, cfg.th_tol),
@@ -485,21 +491,15 @@ pub fn compute_lumped_mass(
     })?;
     let n_modes = cfg.lumped_n_modes.max(1);
     let (modal, response) = if let Some(a) = accel {
-        if a.is_empty() {
-            return Err(JobError::InvalidInput(
-                "質点系時刻歴の地動加速度が空です".into(),
-            ));
-        }
-        if !cfg.lumped_th_dt.is_finite() || cfg.lumped_th_dt <= 0.0 {
-            return Err(JobError::InvalidInput(
-                "質点系時刻歴の時間刻み dt には正の有限値を指定してください".into(),
-            ));
-        }
+        let dt_s = cfg.integration_dt_s(cfg.lumped_th_dt);
+        let accel =
+            sepika_solver::dynamic::timehistory::integration_accel(a, cfg.lumped_th_dt, dt_s)
+                .map_err(dynamic_solve_error)?;
         let (modal, resp) = sepika_solver::dynamic::lumped_mass::lumped_mass_response_with_modes(
             &lm,
             n_modes,
-            a,
-            cfg.lumped_th_dt,
+            &accel,
+            dt_s,
             cfg.th_method,
             sepika_solver::dynamic::damping::StiffnessDamping {
                 h: cfg.lumped_th_damping,

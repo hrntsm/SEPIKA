@@ -4,11 +4,15 @@
 
 【独自提案】Phase 1 で定めた全体版の論理構造と不変条件。以下の名前は説明用。[計算時入力と根拠の閲覧](../../docs/guide/results/view-help/references.md)、[保存結果の有効性](../../docs/guide/files/formats/project/results.md)を引き継ぐ。
 
-Phase 3 の[抜粋版](../../docs/guide/preparation/11_出力と保存.md)は[形式版6のスキーマ](../../crates/sepika-app/src/app/report/report.schema.json)と[方法・単位](../../crates/sepika-app/src/app/report/methods.json)を同梱する。[記載事項](requirements.md)の65行を[照合用定義](../../crates/sepika-app/src/app/report/requirements.tsv)に収め、方向別の指定ルートと掲載状況を照合する。個別の適用条件、設計者の記述・確認、添付、改訂間の追跡は対象外。計算時の記録がない既存データから判定を作り直さない。
+Phase 4 の[抜粋版](../../docs/guide/preparation/11_出力と保存.md)は[形式版8のスキーマ](../../crates/sepika-app/src/app/report/report.schema.json)と[方法・単位](../../crates/sepika-app/src/app/report/methods.json)を同梱する。[記載事項](requirements.md)の65行を[照合用定義](../../crates/sepika-app/src/app/report/requirements.tsv)に収め、方向別の指定ルートと掲載状況を照合する。個別の適用条件、計算書全体の設計者確認、資料本体の添付、改訂間の追跡は対象外。計算時の記録がない既存データから判定を作り直さない。
 
-形式版6では `manifest.json` の `entry` が HTML の目次、`references` が根拠索引を示す。章と表と図を一度組み立て、Markdown と HTML で共有する。索引の `locations` は改訂内の ID をキーに、HTML の掲載章（行のアンカーはキーと同じ）、Markdown の掲載章、JSON のファイルと JSON Pointer を持つ。`related` は関連する行、`backlinks` はその逆引きで、計算の依存関係には使わない。入力内の ID は生成時と計算時の入力版で区別する。
+形式版8では `manifest.json` の `entry` が HTML の目次、`references` が根拠索引を示す。章と表と図を一度組み立て、Markdown と HTML で共有する。索引の `locations` は改訂内の ID をキーに、HTML の掲載章（行のアンカーはキーと同じ）、Markdown の掲載章、JSON のファイルと JSON Pointer を持つ。`related` は関連する行、`backlinks` はその逆引きで、計算の依存関係には使わない。入力内の ID は生成時と計算時の入力版で区別する。
 
 `manifest.json` の `figures` が図面索引 `data/figures.json` を指す。図ごとに識別子、掲載章、SVG の相対パス、入力版、実行 ID、凡例、明細と配置できない理由を持つ。明細の `target` は根拠索引のキーで、同索引の `figures` が掲載図のパスを持つ。生成時入力は `current`、解析時・検定時入力は各実行の `snapshot_id` を使う。座標の投影・寸法線・文字の配置は描画に限る。
+
+形式版8では、章と図を組み立ててから `data/coverage.json` の65項目を照合する。各項目の `x`・`y` が方向別の概要、`details` が対象別の掲載状況である。`target` は対象の表示名、`element` は必要要素、`status` と `reason` は記録の状態と理由、`figure` は同梱図の相対パス、`evidence_id` は掲載した行の根拠 ID を示す。図と根拠 ID は該当しない場合に null とする。抜粋対象外・指定ルート外には掲載先を持たせない。対象別の行は根拠索引から JSON Pointer で参照できる。図の欠落と設計上の超過は別に扱う。
+
+第12章の外力分布は Ds 判定用と保有耐力比較用の評価点ごとに、保存済みの `forces` の `external_n`（上層外力）と `reference_n`（基準外力）を示す。層せん断力から各階の作用力を復元しない。C26 の水平力分担率は未収録。
 
 計算モデルから除かれる通りの名称・方向・所属節点は検定時に `checks.json` の `axes` 用に別に記録し、計算契約の照合には使用しない。検定記録の `bars` は検定時の断面に対応する主筋中心座標（mm）で、図示専用。位置別の `duration_peak` は長期または短期の部材別最大に該当する成分の添字と支配未確定の有無を記録する。どちらも検定結果の記録時に固定し、未記録の旧結果から再構成しない。
 
@@ -104,6 +108,14 @@ D05 の対象判定もこの方向では保留する。図表・JSON・Markdown 
 
 ## 責務と現在の制約
 
-[ADR 0257](../adr/0257-crate-dependencies.md) に従い、荷重・力学量・規準の適用や採否は各担当層で記録し、job は計算を組み立てる。app 内で結果の有効性、記載事項、設計者記述、文書を対応付ける。io はファイル入出力、gui は操作・表示を担う。新たなクレートや外部 AI 接続は前提にしない。
+[ADR 0257](../adr/0257-crate-dependencies.md) に従い、荷重・力学量・規準の適用や採否は各担当層で記録し、job は計算を組み立てる。app 内で結果の有効性、記載事項、設計者記述、文書を対応付ける。io はファイル入出力、gui は操作・表示を担う。外部 AI 接続は前提にしない。
+
+PDF では [app の変換](../../crates/sepika-app/src/app/report/pdf.rs)で HTML・Markdown と同じ章の並び、注記、表の見出しとセル、注意表示、図番号、略図、凡例、明細、不足理由を印刷用に取り出す。[組版](../../crates/sepika-pdf/src/lib.rs)にモデルや解析結果を渡さない。文字列と図はメモリ内で渡し、固定テンプレートだけを実行する。[保存](../../crates/sepika-io/src/report.rs)では生成済みのバイト列を一時ファイルに書き、同期に成功した後に置き換える。[一式](../../crates/sepika-app/src/app/report/package.rs)は一回の収集で固定した章と計算書 ID を共有する。プレビューは同じ組版結果の指定頁を SVG に描画する。PDF の生成は電子版だけを選んだ場合には行わない。
+
+`manifest.json` の `report_info` は `data/report_info.json` を指す。[表紙情報](../../crates/sepika-app/src/app/report/info.rs)には手動指定の改訂番号、記載事項 ID ごとの説明 `notes` と別途資料の配列 `materials` を含む。各資料の `requirement` が空なら共通資料とする。`location` は文字列として表示し、外部ファイルを読み込まない。記載事項と説明・資料の対応は根拠索引にも収める。計算時入力の識別や失効判定には使わない。
+
+PDF 同梱時は `manifest.json` に `pages` と `print` を加える。`data/pages.json` の `locations` は根拠索引の各 ID に対応する掲載先配列で、現在は元の行の先頭一件を収める。`figures` は図番号から図題の掲載先を引く。`document` は `documents` の巻 ID、`page` は巻内頁、`printed_page` は全体の通し頁の文字列。巻ごとにファイル名、先頭の通し頁、頁数を示す。巻番号・頁とも 1 始まりで、行・図の掲載先を取得できなければ保存しない。分冊だけを指定した PDF 出力では、ZIP 内に各巻と `data/pages.json` だけを収める。
+
+[共通の根拠索引](../../crates/sepika-app/src/app/report/links.rs)で行・セルの参照先、参照元、掲載図を照合する。図の相対パスから図番号への対応は組版前の照合用で、JSON の形式は変えない。PDF 内では行の参照 ID と図番号を区別し、表番号・行番号・通し頁は [テンプレート](../../crates/sepika-pdf/src/report.typ)で解決する。印刷上の位置を計算根拠の識別に使わない。
 
 照合元は [共通参照](../../crates/sepika-app/src/app/references.rs)、[有効性](../../crates/sepika-app/src/app/result_validity.rs)、[診断](../../crates/sepika-app/src/app/diagnostics.rs)と[診断出力](../../crates/sepika-app/src/app/diagnostics/output.rs)。保存時の診断から現在の成功を復元しない。[ルートの適用範囲](../../docs/design/seismic/horizontal-capacity/rc-routes.md)や[保有水平耐力の採用保留](../../docs/design/seismic/01_保有水平耐力の判定.md)を維持し、記録が不足する量は計算側の記録追加又は別途照査の対象に残す。

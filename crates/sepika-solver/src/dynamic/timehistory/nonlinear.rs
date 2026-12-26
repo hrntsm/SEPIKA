@@ -4,8 +4,8 @@
 //! - [`nonlinear_time_history_analysis`] — 非線形時刻歴応答解析
 
 use super::common::{
-    empty_response, reduced_vec_from, resolve_dt, solve_initial_accel, sparse_matvec_into,
-    GroundInfluence, NewmarkCoeffs,
+    empty_response, reduced_vec_from, solve_initial_accel, sparse_matvec_into, GroundInfluence,
+    NewmarkCoeffs,
 };
 use super::config::{GroundMotion, NewmarkCfg};
 use super::gap::{GapCheck, GAP_MESSAGE};
@@ -207,7 +207,9 @@ fn run_nonlinear_time_history(
     sepika_element::factory::ensure_rc_beam_reference_loads(model, &active_cases)
         .map_err(SolveError::InvalidInput)?;
 
-    let dt = resolve_dt(newmark.dt, wave)?;
+    let input = wave.for_integration(newmark.dt)?;
+    let wave = input.as_ref();
+    let dt = wave.dt;
 
     let n_indep = reducer.n_indep;
     if model.nodes.is_empty() && model.elements.is_empty() {

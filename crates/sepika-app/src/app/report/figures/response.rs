@@ -45,8 +45,48 @@ fn segment<'a>(view: &'a Frame<'_>, id: ElemId, model: &Model) -> Option<&'a [Po
 }
 
 impl Analysis<'_> {
-    pub(in crate::app::report) fn draw(&self, c: &mut Chapter, model: &Model, number: &mut usize) {
+    pub(in crate::app::report) fn draw(
+        &self,
+        c: &mut Chapter,
+        model: &Model,
+        number: &mut usize,
+        dir: Option<sepika_solver::statics::analysis::SeismicDir>,
+    ) {
         let (mut views, _) = frames::frames(model, self.axes);
+        if self.reactions.as_ref().is_none_or(|r| r.nodes.is_empty()) {
+            c.listing(
+                "C27",
+                dir,
+                &self.label,
+                "支点反力図",
+                "図面未作成",
+                "支点別の反力記録なし",
+            );
+        }
+        if self.axes.iter().all(|g| g.axes.is_empty()) {
+            c.listing(
+                "C27",
+                dir,
+                &self.label,
+                "通り別応力図",
+                "図面未作成",
+                "解析時の通りの記録なし",
+            );
+        }
+        for group in self.axes {
+            if group.kind.offset_dir().is_none() {
+                for axis in &group.axes {
+                    c.listing(
+                        "C27",
+                        dir,
+                        format!("{}　{}　{}通り", self.label, group.name, axis.name),
+                        "応力図",
+                        "図面未作成",
+                        "投影方向の記録なし",
+                    );
+                }
+            }
+        }
         let unplaced = self.members.iter().any(|(id, _)| {
             model.element(*id).is_some_and(|e| e.nodes.len() == 2)
                 && !views.iter().any(|v| segment(v, *id, model).is_some())
@@ -67,6 +107,14 @@ impl Analysis<'_> {
         let mut placed = std::collections::HashSet::new();
         for view in &views {
             if view.nodes.is_empty() {
+                c.listing(
+                    "C27",
+                    dir,
+                    format!("{}　{}", self.label, view.name),
+                    "応力図",
+                    "図面未作成",
+                    "所属する節点なし",
+                );
                 continue;
             }
             let mut figure = |c: &Chapter, kind: &str, title: &str, legend| {
@@ -118,6 +166,8 @@ impl Analysis<'_> {
                         format!("合計 (N)　Fx {x}　Fy {y}　Fz {z}"),
                         Some(self.evidence_id.clone()),
                     );
+                    c.listed_figure("C27", dir, "支点反力図", &f).evidence_id =
+                        Some(self.evidence_id.clone());
                     c.add_figure(f);
                 }
             }
@@ -174,6 +224,15 @@ impl Analysis<'_> {
                 .filter_map(|(id, m)| Some((*id, m, segment(view, *id, model)?)))
                 .collect();
             if lines.iter().all(|(_, m, _)| m.at.is_empty()) {
+                c.listing(
+                    "C27",
+                    dir,
+                    format!("{}　{}", self.label, view.name),
+                    "応力図",
+                    "図面未作成",
+                    "投影できる部材の評価点なし",
+                )
+                .evidence_id = Some(self.evidence_id.clone());
                 continue;
             }
             for component in ForceComponent::ALL {
@@ -212,6 +271,12 @@ impl Analysis<'_> {
                         );
                     }
                 }
+                let detail = c.listed_figure("C27", dir, "応力図", &f);
+                detail.evidence_id = Some(self.evidence_id.clone());
+                if lines.iter().any(|(_, m, _)| m.at.is_empty()) {
+                    detail.status = "一部不足";
+                    detail.reason.push_str("　評価点が未記録の部材あり");
+                }
                 c.add_figure(f);
             }
         }
@@ -235,6 +300,14 @@ impl Analysis<'_> {
             }
         }
         for gap in missing {
+            c.listing(
+                "C27",
+                dir,
+                &self.label,
+                "応力図・支点反力図",
+                "一部不足",
+                &gap,
+            );
             c.note(gap);
         }
     }
