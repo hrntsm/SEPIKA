@@ -6,6 +6,8 @@ use crate::uniaxial::UniaxialMaterial;
 use super::rule::HysteresisRule;
 
 mod takeda;
+#[cfg(test)]
+mod takeda_energy;
 
 /// 履歴則の内部状態。
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
