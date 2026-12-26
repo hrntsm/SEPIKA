@@ -83,6 +83,20 @@ fn analyze(model: &mut Model) -> StaticOnce {
         .unwrap()
 }
 
+fn assert_preparation_rejects_clear_height(model: &mut Model, expected: &str) {
+    let error = match sepika_job::prepare_model_for_analysis(model, &Default::default(), None) {
+        Ok(_) => panic!("RC柱の内法高さを確認できないモデルは準備計算で停止する"),
+        Err(error) => error,
+    };
+    let message = format!("{error:?}");
+    assert!(
+        message.contains("RC柱の内法高さを確認できません"),
+        "{message}"
+    );
+    assert!(message.contains("部材 ID 0"), "{message}");
+    assert!(message.contains(expected), "{message}");
+}
+
 fn check(model: &Model, solved: &StaticOnce) -> Vec<(f64, CheckOutcome)> {
     column_section_checks(check_report(model, solved))
 }
@@ -443,15 +457,8 @@ fn 柱頭の実配置と解析材軸が一致しない場合は集中荷重の�
     model.load_cases[0].member = vec![load(2699.999875)];
     let mut translated = model.clone();
     translate_z(&mut translated, 2_f64.powi(43));
-    let response = analyze(&mut translated);
     let reason = "実配置で求めた柱の材軸と解析材軸の一致を確認できません";
-    assert!(matches!(saved_column_face(&response, 1), Err(detail) if detail.contains(reason)));
-    let rows = check(&translated, &response);
-    assert!(rows.iter().any(|(_, outcome)|
-        matches!(outcome, CheckOutcome::Skipped { reason: detail } if detail.contains(reason))), "{rows:?}");
-    assert!(rows
-        .iter()
-        .any(|(xi, outcome)| *xi == 0.5 && matches!(outcome, CheckOutcome::Checked(_))));
+    assert_preparation_rejects_clear_height(&mut translated, reason);
 
     let mut n = Vec::new();
     for a in [2699.999875, 2700.000125] {
@@ -1027,8 +1034,12 @@ fn 平行移動しても柱軸方向の微小な隙間を真の接触と区別�
             translate_z(&mut model, translate_mm);
             model.elements[0].end_offsets_mm = [[0.0, 0.0, column_z_mm]; 2];
             model.elements[1].end_offsets_mm = [[0.0, 0.0, beam_z_mm]; 2];
-            let solved = analyze(&mut model);
-            assert_ordinary_foot(&model, &solved, expected_face_mm.ok_or("接触しません"));
+            if let Some(distance_mm) = expected_face_mm {
+                let solved = analyze(&mut model);
+                assert_ordinary_foot(&model, &solved, Ok(distance_mm));
+            } else {
+                assert_preparation_rejects_clear_height(&mut model, "接触しません");
+            }
         }
     }
 }
@@ -1556,10 +1567,7 @@ fn 斜めの梁断面で材端フェースを特定できない場合は未算�
     let mut model = model(false, false);
     model.elements[1].local_axis.ref_vector = [0.0, 1.0, 1.0];
     specify_oblique_joint_zones(&mut model);
-    let solved = analyze(&mut model);
-    assert!(check(&model, &solved).iter().any(|(_, outcome)| matches!(
-        outcome, CheckOutcome::Skipped { reason } if reason.contains("接合境界を一つの断面位置で表せません")
-    )));
+    assert_preparation_rejects_clear_height(&mut model, "接合境界を一つの断面位置で表せません");
 }
 
 #[test]
@@ -1612,13 +1620,15 @@ fn 大梁面が丸めで同じmm表示になる場合も共通面とみなさな
             girder.end_offsets_mm = [[0.0, 0.0, beam_offset_mm]; 2];
             model.elements.push(girder);
             translate_z(&mut model, translate_z_mm);
-            let solved = analyze(&mut model);
-            let direction = if beam_offset_mm == 0.0 || beam_offset_mm == 25.0 {
-                Ok(300.0 + beam_offset_mm)
+            if beam_offset_mm == 1e-14 {
+                assert_preparation_rejects_clear_height(
+                    &mut model,
+                    "接続大梁によって材端フェースの位置が異なります",
+                );
             } else {
-                Err("接続大梁によって材端フェースの位置が異なります")
-            };
-            assert_ordinary_foot(&model, &solved, direction);
+                let solved = analyze(&mut model);
+                assert_ordinary_foot(&model, &solved, Ok(300.0 + beam_offset_mm));
+            }
         }
     }
 }
@@ -1670,8 +1680,13 @@ fn 傾斜柱の共通面は法線への寄与がゼロと分かる梁の偏心�
         beam.nodes = [NodeId(0), NodeId(3)].into_iter().collect();
         beam.end_offsets_mm = [offset_mm; 2];
         model.elements.push(beam);
-        let response = analyze(&mut model);
-        assert_ordinary_foot(&model, &response, expected);
+        match expected {
+            Ok(distance_mm) => {
+                let response = analyze(&mut model);
+                assert_ordinary_foot(&model, &response, Ok(distance_mm));
+            }
+            Err(reason) => assert_preparation_rejects_clear_height(&mut model, reason),
+        }
     }
 }
 
@@ -1718,8 +1733,13 @@ fn 梁軸が直交でも断面を微小回転させると実面を確定しな�
     ] {
         let mut model = model(false, false);
         model.elements[1].local_axis.ref_vector = reference;
-        let response = analyze(&mut model);
-        assert_ordinary_foot(&model, &response, expected);
+        match expected {
+            Ok(distance_mm) => {
+                let response = analyze(&mut model);
+                assert_ordinary_foot(&model, &response, Ok(distance_mm));
+            }
+            Err(reason) => assert_preparation_rejects_clear_height(&mut model, reason),
+        }
     }
 }
 
@@ -1747,11 +1767,13 @@ fn 傾斜柱の直交と微小斜交は柱と梁に共通する偏心で変わ�
                     p: -30_000.0,
                 },
             )];
-            let response = analyze(&mut model);
-            assert_ordinary_foot(&model, &response, expected);
-            if expected.is_ok() {
+            if let Ok(distance_mm) = expected {
+                let response = analyze(&mut model);
+                assert_ordinary_foot(&model, &response, Ok(distance_mm));
                 let face = saved_column_face(&response, 0).as_ref().unwrap();
                 assert!(face.forces.as_ref().unwrap()[0].is_ok());
+            } else {
+                assert_preparation_rejects_clear_height(&mut model, reason);
             }
         }
     }
@@ -1812,12 +1834,14 @@ fn 平面内で斜めの梁でも参照の材軸方向成分は面上の荷重�
                 p: -30_000.0,
             },
         )];
-        let response = analyze(&mut model);
-        assert_ordinary_foot(&model, &response, expected);
-        if expected.is_ok() {
+        if let Ok(distance_mm) = expected {
+            let response = analyze(&mut model);
+            assert_ordinary_foot(&model, &response, Ok(distance_mm));
             let face = saved_column_face(&response, 0).as_ref().unwrap();
             let axial_n = *face.forces.as_ref().unwrap()[0].as_ref().unwrap();
             assert_close(axial_n, -8_472.946, 0.2);
+        } else {
+            assert_preparation_rejects_clear_height(&mut model, reason);
         }
     }
 }
@@ -1865,12 +1889,14 @@ fn 高さに偏心がある梁でも証明済みの310mm面と一致する集中
                 p: -30_000.0,
             },
         )];
-        let response = analyze(&mut model);
-        assert_ordinary_foot(&model, &response, expected);
-        if expected.is_ok() {
+        if let Ok(distance_mm) = expected {
+            let response = analyze(&mut model);
+            assert_ordinary_foot(&model, &response, Ok(distance_mm));
             let face = saved_column_face(&response, 0).as_ref().unwrap();
             let axial_n = *face.forces.as_ref().unwrap()[0].as_ref().unwrap();
             assert_close(axial_n, -8_472.946, 0.2);
+        } else {
+            assert_preparation_rejects_clear_height(&mut model, "断面の外面が柱軸に直交しない");
         }
     }
 }
@@ -1882,13 +1908,15 @@ fn 梁遠端だけが柱軸方向に微小偏心する場合は直交面とみ�
             let mut model = model(false, false);
             translate_z(&mut model, z_shift_mm);
             model.elements[1].end_offsets_mm[1][2] = offset_mm;
-            let response = analyze(&mut model);
-            let expected = if offset_mm == 0.0 {
-                Ok(300.0)
+            if offset_mm == 0.0 {
+                let response = analyze(&mut model);
+                assert_ordinary_foot(&model, &response, Ok(300.0));
             } else {
-                Err("大梁 ID 1 の材軸が柱軸に直交しない")
-            };
-            assert_ordinary_foot(&model, &response, expected);
+                assert_preparation_rejects_clear_height(
+                    &mut model,
+                    "大梁 ID 1 の材軸が柱軸に直交しない",
+                );
+            }
         }
     }
 }
@@ -1905,19 +1933,14 @@ fn 同軸でも柱区間と重なる接続柱がある場合は柱脚を検定�
         column.id = ElemId(2);
         column.nodes = [NodeId(0), NodeId(3)].into_iter().collect();
         model.elements.push(column);
-        let solved = analyze(&mut model);
-        let rows = check(&model, &solved);
-        assert_eq!(rows.len(), 3);
-        let (_, outcome) = &rows[0];
-        {
-            if overlaps {
-                assert!(
-                    matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("柱の材軸が連続しない接合"))
-                );
-            } else {
-                let component = shear(outcome);
-                assert_close(component.ratio, 14_700.0 / 138_097.8, 1e-7);
-            }
+        if overlaps {
+            assert_preparation_rejects_clear_height(&mut model, "柱の材軸が連続しない接合");
+        } else {
+            let solved = analyze(&mut model);
+            let rows = check(&model, &solved);
+            assert_eq!(rows.len(), 3);
+            let component = shear(&rows[0].1);
+            assert_close(component.ratio, 14_700.0 / 138_097.8, 1e-7);
         }
     }
 }
@@ -1937,13 +1960,12 @@ fn 接続柱の偏心差による微小な離隔は平行移動後も連続と�
             column.end_offsets_mm[1][2] = z_offset_mm;
             model.elements.push(column);
             translate_z(&mut model, translate_z_mm);
-            let solved = analyze(&mut model);
-            let expected = if z_offset_mm == 0.0 {
-                Ok(300.0)
+            if z_offset_mm == 0.0 {
+                let solved = analyze(&mut model);
+                assert_ordinary_foot(&model, &solved, Ok(300.0));
             } else {
-                Err("柱の材軸が連続しない接合")
-            };
-            assert_ordinary_foot(&model, &solved, expected);
+                assert_preparation_rejects_clear_height(&mut model, "柱の材軸が連続しない接合");
+            }
         }
     }
 }
@@ -1957,13 +1979,12 @@ fn 平面内の大きな平行移動でも梁側面との重なりと離隔を�
             for node in &mut model.nodes {
                 node.coord[1] += translate_y_mm;
             }
-            let solved = analyze(&mut model);
-            let expected = if offset_y_mm < 350.0 {
-                Ok(300.0)
+            if offset_y_mm < 350.0 {
+                let solved = analyze(&mut model);
+                assert_ordinary_foot(&model, &solved, Ok(300.0));
             } else {
-                Err("正の面積で接触")
-            };
-            assert_ordinary_foot(&model, &solved, expected);
+                assert_preparation_rejects_clear_height(&mut model, "正の面積で接触");
+            }
         }
     }
 }
@@ -2015,21 +2036,15 @@ fn 節点芯と実面が一致する場合は採用し隙間がある場合は�
     for beam_offset_z_mm in [-300.0, -320.0] {
         let mut model = model(false, false);
         model.elements[1].end_offsets_mm = [[0.0, 0.0, beam_offset_z_mm]; 2];
-        let solved = analyze(&mut model);
-        let rows = check(&model, &solved);
-        assert_eq!(rows.len(), 3);
-        let (_, outcome) = &rows[0];
-        {
-            if beam_offset_z_mm == -300.0 {
-                let component = shear(outcome);
-                assert_close(component.ratio, 15_000.0 / 138_097.8, 1e-7);
-                println!("{}", component.detail);
-            } else {
-                assert!(
-                    matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("実配置と柱の接合境界を確認できません")
-                        || reason.contains("正の面積で接触しません"))
-                );
-            }
+        if beam_offset_z_mm == -300.0 {
+            let solved = analyze(&mut model);
+            let rows = check(&model, &solved);
+            assert_eq!(rows.len(), 3);
+            let component = shear(&rows[0].1);
+            assert_close(component.ratio, 15_000.0 / 138_097.8, 1e-7);
+            println!("{}", component.detail);
+        } else {
+            assert_preparation_rejects_clear_height(&mut model, "正の面積で接触しません");
         }
     }
 }
