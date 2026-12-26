@@ -9,14 +9,14 @@ use sepika_core::geom::vec3::{cross, dot};
 use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
 use sepika_core::model::{ElementData, ElementKind, MemberLoadKind, Model};
 use sepika_core::panel_zone::{
-    member_orientation, member_unit_axis, panel_column_moment_axes, panel_joint_planes,
-    resolve_panel_design_joint, standard_flange_differences, steel_panel_column_sections,
-    vertical_panel_inclined_column_sections, BeamFlangePositions, MemberOrientation,
-    PanelColumnSection, PanelGeometry, PanelPlane, PanelShapeKind, PanelStrengthBasis,
-    PANEL_DIRECTION_TOL,
+    inclined_panel_column_sections, member_orientation, panel_column_is_inclined,
+    panel_column_moment_axes, panel_joint_planes, resolve_vertical_panel_joint,
+    standard_flange_differences, steel_panel_column_sections, BeamFlangePositions,
+    MemberOrientation, PanelColumnSection, PanelGeometry, PanelPlane, PanelShapeKind,
+    PanelStrengthBasis, PANEL_DIRECTION_TOL,
 };
 use sepika_core::section_shape::SectionShape;
-use sepika_core::structure_kind::member_structure_kind;
+use sepika_core::structure_kind::{member_structure_kind, StructureKind};
 use sepika_solver::statics::linear::{GirderColumnFaceEnds, SteelPanelColumnFaceForce};
 use std::collections::HashMap;
 
@@ -58,6 +58,118 @@ impl From<&str> for PanelCheckError {
     }
 }
 
+/// 鉛直パネル仮定の傾斜柱に、標準形式の断面・材料・基準強度の適用条件を確認する。
+fn validate_inclined_panel_column_design(
+    model: &Model,
+    node: NodeId,
+    adopted_id: ElemId,
+    members: &[&ElementData],
+) -> Result<(), String> {
+    let columns: Vec<_> = members
+        .iter()
+        .copied()
+        .filter(|element| {
+            element.nodes.iter().take(2).any(|id| *id == node)
+                && member_orientation(model, element) == Some(MemberOrientation::Column)
+        })
+        .collect();
+    let [first, second] = columns.as_slice() else {
+        return Err("鉛直パネル仮定の検定には上下柱が1本ずつ必要です".into());
+    };
+    let adopted = model.element(adopted_id).ok_or("採用柱がありません")?;
+    let adopted_section = model
+        .member_section_at_node(adopted, node)
+        .ok_or("採用柱断面がありません")?;
+    let geometry =
+        PanelGeometry::from_column_axes(adopted_section).ok_or("採用柱のパネル断面がありません")?;
+    if !matches!(
+        geometry[0].kind,
+        PanelShapeKind::H { .. } | PanelShapeKind::SquareBox | PanelShapeKind::Pipe
+    ) {
+        return Err("H形強軸・正方形等厚・円形のS造標準形式が必要です".into());
+    }
+    let directions = if matches!(geometry[0].kind, PanelShapeKind::H { .. }) {
+        1
+    } else {
+        2
+    };
+    let area = adopted_section.resolved_area()?;
+    let adopted_axes = panel_column_moment_axes(model, adopted).ok_or("採用柱の主軸が不正です")?;
+    let fy_for = |column: &ElementData| -> Result<f64, String> {
+        let section = model
+            .member_section_at_node(column, node)
+            .ok_or("柱断面がありません")?;
+        let material = section
+            .material
+            .and_then(|id| model.materials.get(id.index()));
+        if let Some(reason) = material.and_then(|mat| {
+            sepika_core::material_grade::steel_product_shape_issue(
+                &mat.name,
+                section.shape.as_ref(),
+            )
+        }) {
+            return Err(reason);
+        }
+        let thicknesses = match section.shape.as_ref() {
+            Some(SectionShape::SteelH {
+                web_thick,
+                flange_thick,
+                ..
+            }) => [*web_thick, *flange_thick],
+            Some(SectionShape::SteelBox {
+                thick,
+                horizontal_thick,
+                ..
+            }) => [*thick, *horizontal_thick],
+            Some(SectionShape::SteelPipe { thick, .. }) => [*thick; 2],
+            _ => return Err("S造標準形式の柱断面が必要です".into()),
+        };
+        if let Some(tp) = section.panel_thickness.filter(|tp| *tp != thicknesses[0]) {
+            return Err(format!(
+                "柱 ID {} の有効パネル板厚 {tp} mm が実板厚 {} mm と異なり、標準形式の軸耐力を確定できません",
+                column.id.0, thicknesses[0]
+            ));
+        }
+        let first = sepika_core::material_grade::resolve_steel_f(material, Some(thicknesses[0]))?;
+        let second = sepika_core::material_grade::resolve_steel_f(material, Some(thicknesses[1]))?;
+        if first != second {
+            return Err("柱断面の抵抗板の基準強度Fが一致しません".into());
+        }
+        Ok(first)
+    };
+    let fy = fy_for(adopted)?;
+    for column in [first, second] {
+        let section = model
+            .member_section_at_node(column, node)
+            .ok_or("柱断面がありません")?;
+        if member_structure_kind(model, column) != StructureKind::S
+            || section.shape != adopted_section.shape
+            || PanelGeometry::from_column_axes(section)
+                .is_none_or(|other| other[..directions] != geometry[..directions])
+            || section.resolved_area()? != area
+        {
+            return Err("上下柱のパネル断面が同じ標準形式ではありません".into());
+        }
+        if fy_for(column)? != fy {
+            return Err("上下柱の基準強度Fが一致しません".into());
+        }
+        if column.end_offsets_mm != [[0.0; 3]; 2] {
+            return Err("柱に偏心があり実材軸とフランジ中心面の交点を確定できません".into());
+        }
+        if geometry[0].kind != PanelShapeKind::Pipe {
+            let axes = panel_column_moment_axes(model, column).ok_or("柱の主軸が不正です")?;
+            if sepika_core::geom::vec3::norm(sepika_core::geom::vec3::cross(
+                adopted_axes[0],
+                axes[0],
+            )) > PANEL_DIRECTION_TOL
+            {
+                return Err("上下柱のパネル主軸が一致しません".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 元の梁構面の標準形式を確認し、柱の強軸・弱軸で検定する。
 pub(super) fn check_s_panel(
     model: &Model,
@@ -85,7 +197,7 @@ pub(super) fn check_s_panel(
     };
     let joints = planes
         .iter()
-        .map(|plane| resolve_panel_design_joint(model, nid, plane_members(plane)))
+        .map(|plane| resolve_vertical_panel_joint(model, nid, plane_members(plane)))
         .collect::<Vec<_>>();
     let plane_errors = planes
         .iter()
@@ -139,12 +251,7 @@ pub(super) fn check_s_panel(
     let geometry = model
         .member_section_at_node(column, nid)
         .and_then(PanelGeometry::from_column_axes);
-    let column_axis = member_unit_axis(model, column);
-    let inclined = column_axis.is_some_and(|axis| {
-        axis.iter().all(|value| value.is_finite())
-            && (axis[0].abs() > PANEL_DIRECTION_TOL || axis[1].abs() > PANEL_DIRECTION_TOL)
-            && axis[2].abs() > PANEL_DIRECTION_TOL
-    });
+    let inclined = panel_column_is_inclined(model, column);
     let circular = geometry.is_some_and(|directions| directions[0].kind == PanelShapeKind::Pipe);
     let square = geometry.is_some_and(|directions| directions[0].kind == PanelShapeKind::SquareBox);
     if geometry.is_some_and(|directions| !supported_steel_panel_yield(directions[0])) {
@@ -286,12 +393,12 @@ pub(super) fn check_s_panel(
             let col = cols.iter().find(|c| c.elem.id == seed.column);
             let column_cuts = || {
                 let cuts = if inclined {
-                    vertical_panel_inclined_column_sections(
+                    validate_inclined_panel_column_design(model, nid, seed.column, &attached)?;
+                    inclined_panel_column_sections(
                         model,
                         nid,
                         seed.column,
                         flange,
-                        PanelStrengthBasis::Design,
                         attached.iter().copied(),
                     )?
                 } else {
@@ -836,12 +943,11 @@ fn panel_interior_load(
                 continue;
             };
             let cuts = if inclined {
-                vertical_panel_inclined_column_sections(
+                inclined_panel_column_sections(
                     model,
                     node,
                     adopted_column,
                     flanges,
-                    PanelStrengthBasis::Design,
                     attached.iter().copied(),
                 )
             } else {

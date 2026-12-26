@@ -17,7 +17,7 @@
 
 ### 実境界断面の位置
 
-傾斜柱の実材軸と水平な上下フランジ中心面の交点を、材軸に沿う実距離で求める。対象柱の i→j 単位材軸を `n`、鉛直成分を `n_z`、接合節点からのフランジ中心面の鉛直位置を `z_u=flange.upper`、`z_l=flange.lower` とする。上柱・下柱の交点は `r_u=(z_u/n_z)n`、`r_l=(z_l/n_z)n` で、材軸に沿う節点からの距離は `|z_c|/|n_z|` である。i/j 反転、接合節点が柱の上端か下端か、材軸の向きが上下どちらかを一つの符号にそろえ、断面位置は実材軸の i端からの距離 `[mm]` と実材軸長 `[mm]` で表す。実装は `sepika_core::panel_zone::vertical_panel_inclined_column_sections`（`crates/sepika-core/src/panel_zone.rs`）。既存の鉛直柱用 `steel_panel_column_sections` は変更しない。
+傾斜柱の実材軸と水平な上下フランジ中心面の交点を、材軸に沿う実距離で求める。対象柱の i→j 単位材軸を `n`、鉛直成分を `n_z`、接合節点からのフランジ中心面の鉛直位置を `z_u=flange.upper`、`z_l=flange.lower` とする。上柱・下柱の交点は `r_u=(z_u/n_z)n`、`r_l=(z_l/n_z)n` で、材軸に沿う節点からの距離は `|z_c|/|n_z|` である。i/j 反転、接合節点が柱の上端か下端か、材軸の向きが上下どちらかを一つの符号にそろえ、断面位置は実材軸の i端からの距離 `[mm]` と実材軸長 `[mm]` で表す。実装は `sepika_core::panel_zone::inclined_panel_column_sections`（`crates/sepika-core/src/panel_zone.rs`）。core は断面位置と符号だけを返し、標準形式・材料・基準強度の設計適用は `crates/sepika-design-jp/src/joint_wiring/steel_panel.rs` の `validate_inclined_panel_column_design` が確認する。傾斜柱の判定は `sepika_core::panel_zone::panel_column_is_inclined` を solver と design-jp で共有する。既存の鉛直柱用 `steel_panel_column_sections` は変更しない。
 
 ### 実境界断面力
 
@@ -76,6 +76,14 @@
 統合レビューで、左右の水平梁の実材軸が中央節点 `O` を通る代表モデルを追加した。柱の上下分割位置が接合節点と一致するため、従来の実柱面判定は片側の柱要素の端面で梁が終わり、側面出口を求めて未算定にしていた。接合節点で分割された同一直線上の上下柱を一つの連続した柱として扱い、梁が実際に交差する側面を求めるよう `sepika_core::model::beam_placement::BeamPlacement::girder_exit_at_column_face_mm` を修正した。上下柱の断面形状と参照方向が一致し、材軸が同一直線上で接合節点を共有する場合だけ連続区間へ含める。
 
 追加した `inclined_column_with_centered_beam_calculates_vertical_panel_demand` は、梁の鉛直偏心を0、フランジ中心を `z_u=+290 mm`、`z_l=-290 mm`、`db=580 mm` とし、純軸力 `100 kN` と横せん断 `V=20000 N` を同時に作用させる。独立期待値 `pM=-(db/n_z)V=-14500000 N·mm` に対し、実ソルバー応答と公開通常検定入口が `Checked` で一致した。あわせて傾斜柱統合試験10件、coreの `beam_placement` 単体試験9件、solverの `panel_zone` 統合試験25件が成功した。既存の鉛直柱・解析MS・保存結果不足の試験結果は変わらない。
+
+### 責務境界の整理
+
+傾斜柱の断面位置計算を core の純粋な幾何へ限定し、材料・板厚・基準強度・上下柱の標準形式一致の判定を design-jp へ移した。solver は `Nominal` の設計適用判定を持たず、応力回収に必要な実材軸上の断面位置だけを core から受け取る。鉛直パネル仮定の接合部解決関数は `resolve_vertical_panel_joint` とし、設計経路専用の名称を避けた。傾斜の定義は水平成分と鉛直成分を `PANEL_DIRECTION_TOL` で判定する一関数に統一し、数値ノイズで solver の回収位置と design-jp の評価位置が分かれないようにした。
+
+連続柱として大梁の実柱面を定める規則は core の汎用幾何にあるため、鋼製パネル検定だけでなく RC 梁の実柱面にも適用される。接合節点で分割した傾斜鋼柱と中央を通る大梁の回帰を `sepika_core::face_distance::tests` に追加し、左右の大梁が同じ連続柱から柱面位置を得ることを確認した。
+
+整理後の確認は、core の `panel_zone` 56件・`face_distance` 16件、solver の `panel_zone` 25件、design-jp の単体584件・傾斜柱統合10件・RC終局15件、job の準備計算5件・長期せん断50件、section の壁耐力17件が成功した。計算式、耐力、需要の値は整理前と変えていない。
 
 ## 残る限界
 

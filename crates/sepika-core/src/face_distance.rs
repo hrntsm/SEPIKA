@@ -1349,4 +1349,55 @@ mod tests {
         model.elements.push(elem(2, ElementKind::Beam, 0, 1, 1));
         assert_eq!(face_distances(&model)[0], [4999.5, 0.0]);
     }
+
+    #[test]
+    fn 接合節点で分割した傾斜柱は連続柱として大梁の実柱面を定める() {
+        let mut column = section(1, 400.0);
+        column.width = 300.0;
+        column.frame_use = Some(FrameSectionUse::Column);
+        column.shape = Some(crate::section_shape::SectionShape::SteelH {
+            height: 400.0,
+            width: 300.0,
+            web_thick: 12.0,
+            flange_thick: 40.0,
+            root_r: Some(0.0),
+        });
+        let mut girder = section(0, 600.0);
+        girder.width = 200.0;
+        girder.frame_use = Some(FrameSectionUse::Girder);
+        girder.shape = Some(crate::section_shape::SectionShape::SteelH {
+            height: 600.0,
+            width: 200.0,
+            web_thick: 11.0,
+            flange_thick: 20.0,
+            root_r: Some(0.0),
+        });
+        let mut model = Model {
+            nodes: vec![
+                node(0, [0.0, 0.0, 3000.0]),
+                node(1, [-1800.0, 0.0, 600.0]),
+                node(2, [1800.0, 0.0, 5400.0]),
+                node(3, [-6000.0, 0.0, 3000.0]),
+                node(4, [6000.0, 0.0, 3000.0]),
+            ],
+            elements: vec![
+                elem(0, ElementKind::Beam, 1, 0, 1),
+                elem(1, ElementKind::Beam, 0, 2, 1),
+                elem(2, ElementKind::Beam, 3, 0, 0),
+                elem(3, ElementKind::Beam, 0, 4, 0),
+            ],
+            sections: vec![girder, column],
+            ..Default::default()
+        };
+        for column in &mut model.elements[..2] {
+            column.local_axis.ref_vector = [1.0, 0.0, 0.0];
+        }
+        let adjacency = NodeAdjacency::primary_frame(&model);
+        let left = girder_column_faces(&model, &model.elements[2], &adjacency).unwrap();
+        assert!((left[1].as_ref().unwrap().position_mm - 5750.0).abs() < 1e-9);
+        assert_eq!(left[1].as_ref().unwrap().columns, [ElemId(0), ElemId(1)]);
+        let right = girder_column_faces(&model, &model.elements[3], &adjacency).unwrap();
+        assert!((right[0].as_ref().unwrap().position_mm - 250.0).abs() < 1e-9);
+        assert_eq!(right[0].as_ref().unwrap().columns, [ElemId(0), ElemId(1)]);
+    }
 }
