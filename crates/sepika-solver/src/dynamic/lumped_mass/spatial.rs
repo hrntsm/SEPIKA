@@ -257,7 +257,7 @@ pub(super) fn response_with_modes(
     for i in 0..n {
         a[3 * i + dir_idx] = -accel[0];
     }
-    let mut out = StickResponse::with_initial_frame(n, accel.len());
+    let mut out = StickResponse::with_initial_frame(lm, accel.len());
     let mut peak_force_scale = 0.0_f64;
 
     for (step, &ag) in accel.iter().enumerate().skip(1) {
@@ -377,7 +377,7 @@ pub(super) fn response_with_modes(
             out.record_story_peaks(i, [dx, dy], [qx, qy]);
         }
         let frame = u.as_chunks::<3>().0.to_vec();
-        out.record_frame(step as f64 * dt, frame, dir_idx);
+        out.record_frame(lm, step as f64 * dt, frame, &v, &a, ag)?;
     }
 
     let dyx: Vec<f64> = lm.spatial.iter().map(|s| s.skeleton_x.d2).collect();
