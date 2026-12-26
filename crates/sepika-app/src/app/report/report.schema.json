@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SEPIKA 電子計算書の抜粋（第1版）",
+  "description": "ルートは manifest.json。data/ 内の各 JSON は拡張子を除いたファイル名の $defs を参照。",
+  "type": "object",
+  "required": ["schema_version", "report_id", "revision", "generated_unix_ms", "timezone", "program", "version", "input", "scope", "chapters", "files", "gaps"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "report_id": {"type": "string", "format": "uuid"},
+    "revision": {"type": "integer", "minimum": 1},
+    "generated_unix_ms": {"type": "integer"},
+    "timezone": {"const": "UTC"},
+    "scope": {"const": "excerpt"},
+    "input": {"$ref": "#/$defs/input"},
+    "chapters": {"type": "array", "items": {"type": "object", "required": ["markdown", "data"]}},
+    "files": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "gaps": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "input": {"type": "object", "required": ["project", "generation", "input"]},
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "input", "kind", "calculation_input", "snapshot_id", "contract", "upstream", "terms"],
+        "properties": {
+          "id": {"type": "string"},
+          "input": {"$ref": "#/$defs/input"},
+          "upstream": {"type": "array", "items": {"type": "string"}},
+          "terms": {"type": "array", "items": {"type": "object", "required": ["case", "factor", "source_id"]}}
+        }
+      }
+    },
+    "model": {
+      "type": "object",
+      "required": ["current", "calculation_inputs"],
+      "properties": {
+        "current": {"$ref": "#/$defs/structure"},
+        "calculation_inputs": {"type": "object", "additionalProperties": {
+          "type": "object", "required": ["settings", "model"], "properties": {"model": {"$ref": "#/$defs/structure"}}
+        }}
+      }
+    },
+    "structure": {"type": "object", "required": ["stories", "nodes", "members", "sections", "materials", "axes", "constraints", "load_cases", "combinations"]},
+    "methods": {"type": "object", "required": ["version", "units", "methods", "section_check"]},
+    "diagnostics": {"type": "object", "required": ["current", "at_project_save"]},
+    "assessment": {
+      "type": "object",
+      "required": ["evidence_id", "ok", "reason"],
+      "properties": {
+        "evidence_id": {"type": "string", "minLength": 1},
+        "ok": {"type": ["boolean", "null"]},
+        "reason": {"type": ["string", "null"]},
+        "ratio": {"type": ["number", "null"]}
+      },
+      "if": {"properties": {"ok": {"type": "null"}}},
+      "then": {"properties": {"reason": {"type": "string", "minLength": 1}}}
+    },
+    "drift": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/assessment",
+        "required": ["source_id", "method_id", "direction", "bottom", "top", "height_mm", "displacement_mm", "angle", "limit", "separate_checks"],
+        "properties": {"angle": {"type": ["number", "null"]}, "direction": {"enum": ["X", "Y"]}}
+      }
+    },
+    "checks": {
+      "type": "object",
+      "required": ["source_id", "loads", "positions", "reference_only"],
+      "properties": {
+        "loads": {"type": "array", "items": {"type": "object", "required": ["key", "status", "source_id", "state", "reason"]}},
+        "positions": {"type": "array", "items": {
+          "$ref": "#/$defs/assessment",
+          "required": ["member", "section", "xi", "ratio", "load", "components", "envelope_incomplete"],
+          "properties": {
+            "components": {"type": "array", "items": {
+              "$ref": "#/$defs/assessment",
+              "required": ["method_id", "kind", "ratio", "governing", "section_check"]
+            }}
+          }
+        }},
+        "reference_only": {"type": "array", "items": {"type": "object", "required": ["load", "member", "xi", "check"]}}
+      }
+    }
+  }
+}

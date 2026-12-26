@@ -55,13 +55,96 @@ impl StoryMetric {
 }
 
 /// 柱または壁端の水平方向の変位差とFL間高さによる最大層間変形角。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct StoryDrift {
     pub member: MemberDrift,
     /// 上下階FL間高さ `[mm]`。
     pub height_mm: f64,
     /// 水平変位差の絶対値 / FL間高さ（無次元）。
     pub angle: f64,
+}
+
+/// 地震静的解析時点の層間変形角。対象なし、算定不能、別途照査を区別する。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct DriftRecord {
+    pub bottom: StoryId,
+    pub top: StoryId,
+    pub above_ground: bool,
+    pub height_mm: f64,
+    pub limit: f64,
+    pub drift: Result<Option<StoryDrift>, String>,
+    pub drift_separate_checks: Vec<String>,
+    pub drift_ok: Option<bool>,
+}
+
+/// 標準地震ケースの応答から、下層順に記録する。
+pub fn story_drifts(model: &Model, dir: SeismicDir, seismic: &StaticOnce) -> Vec<DriftRecord> {
+    let layers = model.layers();
+    let expanded = with_wall_elements(model);
+    layers
+        .iter()
+        .map(|layer| evaluate_drift(&expanded, layer, dir, Some(seismic), None))
+        .collect()
+}
+
+fn evaluate_drift(
+    evaluation_model: &Model,
+    l: &Layer,
+    dir: SeismicDir,
+    seismic: Option<&StaticOnce>,
+    error: Option<&String>,
+) -> DriftRecord {
+    let d = match dir {
+        SeismicDir::X => 0,
+        SeismicDir::Y => 1,
+    };
+    let metric_disp = seismic.map(|s| s.disp.as_slice()).unwrap_or(&[]);
+    let mut drift_separate_checks = Vec::new();
+    let drift = if let Some(reason) = error {
+        Err(format!("内部不整合: {reason}"))
+    } else if seismic.is_none() {
+        Err(format!("未計算: 地震静的 {dir:?} の解析結果がありません"))
+    } else if !l.height.is_finite() || l.height <= 0.0 {
+        Err("内部不整合: FL間高さが正の有限値ではありません".into())
+    } else {
+        max_story_drift(evaluation_model, metric_disp, d, l.top)
+            .and_then(|result| {
+                drift_separate_checks = result.separate_checks;
+                result
+                    .maximum
+                    .map(|member| {
+                        let angle = member.drift / l.height;
+                        if !angle.is_finite() {
+                            return Err(format!(
+                                "{}の層間変形角が非有限です",
+                                drift_target_text(&member.target)
+                            ));
+                        }
+                        Ok(StoryDrift {
+                            member,
+                            height_mm: l.height,
+                            angle,
+                        })
+                    })
+                    .transpose()
+            })
+            .map_err(|reason| format!("内部不整合: {reason}"))
+    };
+    let drift_ok = drift.as_ref().ok().and_then(|v| v.as_ref()).and_then(|v| {
+        let within_limit = v.angle <= STORY_DRIFT_LIMIT;
+        (!within_limit || drift_separate_checks.is_empty()).then_some(within_limit)
+    });
+
+    DriftRecord {
+        bottom: l.bottom,
+        top: l.top,
+        above_ground: is_above_ground(l),
+        height_mm: l.height,
+        limit: STORY_DRIFT_LIMIT,
+        drift,
+        drift_separate_checks,
+        drift_ok,
+    }
 }
 
 /// 層指標に使用する方向別の地震静的結果とその入力の照合結果。
@@ -210,7 +293,7 @@ pub fn compute_story_metrics(
         SeismicDir::X => ctx.seismic_x,
         SeismicDir::Y => ctx.seismic_y,
     };
-    let metric_disp = seismic.map(|s| s.disp.as_slice()).unwrap_or(&[]);
+
     let settings = &model.stress_cfg.irregularity;
     let re_inputs = if let Some(reason) = &ctx.re_error {
         Err(reason.clone())
@@ -339,41 +422,12 @@ pub fn compute_story_metrics(
             };
             let rs_ok = rs.as_ref().ok().map(|rs| *rs >= 0.6);
             let re_ok = re.as_ref().ok().map(|re| *re <= 0.15);
-            let mut drift_separate_checks = Vec::new();
-            let drift = if let Some(reason) = &ctx.drift_error {
-                Err(format!("内部不整合: {reason}"))
-            } else if seismic.is_none() {
-                Err(format!("未計算: 地震静的 {dir:?} の解析結果がありません"))
-            } else if !l.height.is_finite() || l.height <= 0.0 {
-                Err("内部不整合: FL間高さが正の有限値ではありません".into())
-            } else {
-                max_story_drift(evaluation_model, metric_disp, d, l.top)
-                    .and_then(|result| {
-                        drift_separate_checks = result.separate_checks;
-                        result
-                            .maximum
-                            .map(|member| {
-                                let angle = member.drift / l.height;
-                                if !angle.is_finite() {
-                                    return Err(format!(
-                                        "{}の層間変形角が非有限です",
-                                        drift_target_text(&member.target)
-                                    ));
-                                }
-                                Ok(StoryDrift {
-                                    member,
-                                    height_mm: l.height,
-                                    angle,
-                                })
-                            })
-                            .transpose()
-                    })
-                    .map_err(|reason| format!("内部不整合: {reason}"))
-            };
-            let drift_ok = drift.as_ref().ok().and_then(|v| v.as_ref()).and_then(|v| {
-                let within_limit = v.angle <= STORY_DRIFT_LIMIT;
-                (!within_limit || drift_separate_checks.is_empty()).then_some(within_limit)
-            });
+            let DriftRecord {
+                drift,
+                drift_ok,
+                drift_separate_checks,
+                ..
+            } = evaluate_drift(evaluation_model, l, dir, seismic, ctx.drift_error.as_ref());
             StoryMetric {
                 name: l.name.clone(),
                 above_ground,

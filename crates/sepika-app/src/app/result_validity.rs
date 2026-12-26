@@ -105,6 +105,50 @@ pub(super) fn decode_recorded_input(
     decode_bundle_input(key, bytes, vibration_cfg, None, None)
 }
 
+type DesignInput = (
+    DesignModel,
+    bool,
+    bool,
+    sepika_design_jp::QdMethod,
+    [sepika_design_jp::RcShearAmplification; 2],
+    sepika_design_jp::RcBeamChecks,
+    sepika_design_jp::RcColumnChecks,
+    bool,
+    bool,
+    sepika_design_jp::SteelCompressionMethod,
+    bool,
+    sepika_design_jp::wall_check::WallSafetySettings,
+    Vec<Option<(ResultInputKey, Option<String>)>>,
+);
+pub(super) fn design_snapshot(
+    bundle: &ResultsBundle,
+) -> Result<(sepika_core::model::Model, serde_json::Value), String> {
+    let (
+        model,
+        _,
+        rc_damage_control,
+        qd_method,
+        rc_shear_amplification,
+        rc_beam_checks,
+        rc_column_checks,
+        heavy_snow_zone,
+        rc_attached_shear,
+        steel_compression_method,
+        steel_route_two,
+        wall_safety,
+        _,
+    ): DesignInput = rmp_serde::from_slice(bundle.unique_input(&ResultInputKey::Design)?)
+        .map_err(|e| e.to_string())?;
+    Ok((
+        model.restore(Some(bundle))?,
+        serde_json::json!({
+            "rc_damage_control":rc_damage_control,"qd_method":qd_method,"rc_shear_amplification":rc_shear_amplification,
+            "rc_beam_checks":rc_beam_checks,"rc_column_checks":rc_column_checks,"heavy_snow_zone":heavy_snow_zone,
+            "rc_attached_shear":rc_attached_shear,"steel_compression_method":steel_compression_method,"steel_route_two":steel_route_two,"wall_safety":wall_safety
+        }),
+    ))
+}
+
 pub(super) fn decode_bundle_input(
     key: &ResultInputKey,
     bytes: &[u8],
@@ -117,21 +161,6 @@ pub(super) fn decode_bundle_input(
         |_| "保存された計算条件は取得不能です。現在の設定で補完しません。".to_string();
     match key {
         ResultInputKey::Design => {
-            type DesignInput = (
-                DesignModel,
-                bool,
-                bool,
-                sepika_design_jp::QdMethod,
-                [sepika_design_jp::RcShearAmplification; 2],
-                sepika_design_jp::RcBeamChecks,
-                sepika_design_jp::RcColumnChecks,
-                bool,
-                bool,
-                sepika_design_jp::SteelCompressionMethod,
-                bool,
-                sepika_design_jp::wall_check::WallSafetySettings,
-                Vec<Option<(ResultInputKey, Option<String>)>>,
-            );
             let (
                 model,
                 short_term,
@@ -357,6 +386,7 @@ impl ResultsBundle {
     }
 
     pub(super) fn remove_inputs(&mut self, remove: impl Fn(&ResultInputKey) -> bool) {
+        self.calculation_records.remove(&remove);
         self.input_records.retain(|(key, _)| !remove(key));
         self.reference_runs.retain(|(key, _)| !remove(key));
         self.reference_sources.retain(|(key, _)| !remove(key));
@@ -1058,7 +1088,7 @@ impl App {
         }
     }
 
-    fn design_input(&self, bundle: &ResultsBundle) -> Vec<u8> {
+    pub(super) fn design_input(&self, bundle: &ResultsBundle) -> Vec<u8> {
         let term = !bundle.check_all_combinations
             && bundle.design_rows.first().and_then(DesignCheck::term) == Some(LoadTerm::Short);
         let mut seismic_combination = false;
@@ -1142,6 +1172,7 @@ impl App {
         if let Some(bundle) = self.core.scoped.results.as_mut() {
             bundle.record_scoped_input(ResultInputKey::Design, input, reference_source);
         }
+        self.record_design_assessments();
     }
 
     #[cfg(any(test, feature = "test-support"))]

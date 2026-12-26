@@ -18,6 +18,7 @@ sepika-io = { path = "../sepika-io" }
 sepika-job = { path = "../sepika-job" }
 bincode = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 sha2 = { workspace = true }
 uuid = { version = "1.23.3", features = ["v4"] }
 rmp-serde = { workspace = true }
@@ -26,6 +27,5 @@ rmp-serde = { workspace = true }
 sepika-app = { path = ".", features = ["test-support"] }
 sepika-load = { path = "../sepika-load" }
 smallvec = { workspace = true }
-serde_json = { workspace = true }
 zip = { workspace = true }
 insta = { workspace = true }

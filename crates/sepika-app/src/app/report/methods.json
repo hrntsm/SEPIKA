@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "units": {
+    "coord": "mm",
+    "elevation": "mm",
+    "width": "mm",
+    "depth": "mm",
+    "area": "mm²",
+    "seismic_weight": "N",
+    "young": "N/mm²",
+    "fc": "N/mm²",
+    "fy": "N/mm²",
+    "ratio": "1",
+    "xi": "1",
+    "factor": "1",
+    "angle": "1",
+    "limit": "1",
+    "position_mm": "mm",
+    "displacement_mm": "mm",
+    "height_mm": "mm",
+    "demand_n": "N",
+    "allowable_n": "N",
+    "gravity_n": "N",
+    "demand_nmm": "N·mm",
+    "allowable_nmm": "N·mm",
+    "reference_nmm": "N·mm",
+    "demand_mpa": "N/mm²",
+    "allowable_mpa": "N/mm²"
+  },
+  "section_check": {
+    "coordinates": "部材局所座標系",
+    "forces": [
+      "N [N]",
+      "Qy [N]",
+      "Qz [N]",
+      "Mx [N·mm]",
+      "My [N·mm]",
+      "Mz [N·mm]"
+    ],
+    "amplified_forces": "割増し後。forces と同順、同単位。記録がある場合のみ",
+    "side": {
+      "I": "集中荷重の左側",
+      "J": "集中荷重の右側",
+      "Continuous": "連続断面"
+    }
+  },
+  "methods": {
+    "story-drift": {
+      "chapter": "10.3",
+      "expression": "θ = δ / h",
+      "symbols": {
+        "δ": "displacement_mm",
+        "h": "height_mm",
+        "θ": "angle"
+      },
+      "comparison": "angle ≤ limit",
+      "condition": "標準地震ケース。上下SL節点の水平変位差の絶対値とFL間高さ。別途照査を含む場合は記録された判定を参照"
+    },
+    "rc-bending": {
+      "chapter": "7.5",
+      "quantity": "曲げ",
+      "comparison": "RcBeamBending",
+      "symbols": {
+        "M": "demand_nmm",
+        "Ma": "allowable_nmm"
+      },
+      "reference": "reference_nmm は参考値"
+    },
+    "rc-shear": {
+      "chapter": "7.5",
+      "quantity": "せん断",
+      "comparison": "RcShear",
+      "symbols": {
+        "QD": "demand_n",
+        "Qa": "allowable_n"
+      },
+      "axes": [
+        "y",
+        "z"
+      ],
+      "selection": "method"
+    },
+    "rc-bond": {
+      "chapter": "7.5",
+      "quantity": "付着",
+      "comparison": "RcBond",
+      "symbols": {
+        "τ": "demand_mpa",
+        "τa": "allowable_mpa"
+      }
+    },
+    "rc-component": {
+      "chapter": "7.5",
+      "quantity": "その他の検定成分",
+      "reference": "kind と detail を参照"
+    }
+  },
+  "check_rule": "有効な検定比の比較は 1 以下。位置別判定と算定済み最大は検定時の記録。未検定を含む場合は支配未確定。",
+  "limitations": "式・規準版・条項・中間値は basis、detail、section_check に記録された範囲。null は未記録・未算定または適用なし。補間しない。"
+}

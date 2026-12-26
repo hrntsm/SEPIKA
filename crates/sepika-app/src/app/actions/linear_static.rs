@@ -162,6 +162,7 @@ impl App {
                 self.clear_attempt(&DiagnosticScope::Static(key));
                 let mut bundle = self.take_results_for_analysis();
                 bundle.record_scoped_input(input_key, input, self.result_source_reference());
+                bundle.record_drift(&self.core.model, key, &res);
 
                 let statics = bundle.statics_mut();
                 statics.retain(|(id, _)| *id != key);
@@ -510,13 +511,14 @@ impl App {
         let reference = self.result_source_reference();
         let last_case = cases.last().map(|(key, _, _)| *key);
         if !cases.is_empty() {
-            for (key, input, _) in &cases {
+            for (key, input, response) in &cases {
                 self.clear_attempt(&DiagnosticScope::Static(*key));
                 bundle.record_scoped_input(
                     ResultInputKey::Static(*key),
                     input.clone(),
                     reference.clone(),
                 );
+                bundle.record_drift(&self.core.model, *key, response);
             }
             let statics = bundle.statics_mut();
             statics.retain(|(key, _)| !cases.iter().any(|(k, _, _)| k == key));
@@ -566,6 +568,7 @@ impl App {
         self.core.scoped.staleness.mark_fresh();
         if select_case {
             self.run_all_design_checks();
+            let mut changed = false;
             if let Some(bundle) = self.core.scoped.results.as_mut() {
                 for row in &mut bundle.design_rows {
                     let sepika_design_jp::design_load::DesignLoad::Combination(id) = row.source
@@ -576,8 +579,12 @@ impl App {
                         (&mut row.status, failure_reasons.remove(&id))
                     {
                         *reason = error;
+                        changed = true;
                     }
                 }
+            }
+            if changed {
+                self.record_design_assessments();
             }
         } else {
             self.run_design_check_using_single();
