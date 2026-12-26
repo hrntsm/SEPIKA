@@ -21,6 +21,17 @@ pub struct WallShare {
     pub total_n: f64,
     pub wall_n: f64,
     pub ratio: f64,
+    #[serde(default)]
+    pub members: Vec<MemberShearShare>,
+}
+
+/// 層切断面上側の符号付き水平力 [N] と Ai 層せん断力に対する比。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct MemberShearShare {
+    pub element: sepika_core::ids::ElemId,
+    pub wall_group: bool,
+    pub shear_n: f64,
+    pub ratio: f64,
 }
 
 /// 加力方向の耐力壁とその端部柱。要素順で返す。
@@ -251,6 +262,7 @@ fn share_at(
     }
     let support = state.support_on(axis, &above);
     let (mut wall_n, mut other_n, mut force_scale) = (0.0, 0.0, 0.0);
+    let mut members = Vec::new();
     for ((elem, nodal), &is_wall) in model
         .elements
         .iter()
@@ -261,6 +273,12 @@ fn share_at(
             continue;
         }
         let force = story_cut_force(nodal, axis, &above);
+        members.push(MemberShearShare {
+            element: elem.id,
+            wall_group: is_wall,
+            shear_n: force,
+            ratio: force / total_n,
+        });
         if is_wall {
             wall_n += force;
         } else {
@@ -280,6 +298,7 @@ fn share_at(
         total_n,
         wall_n,
         ratio,
+        members,
     })
 }
 

@@ -287,6 +287,18 @@ fn standard_seismic_wall_share_counts_the_wall_across_a_skip_floor() {
         close(lower.total_n, 400_000.0, 1e-7);
         close(upper.total_n, expected_q2, 1e-7);
         if direction == SeismicDir::X {
+            let column = lower
+                .members
+                .iter()
+                .find(|m| m.element == ElemId(5))
+                .unwrap();
+            assert!(!column.wall_group);
+            close(column.shear_n, 171_870.351_926_982, 1e-7);
+            close(column.ratio, 0.429675879817455, 1e-10);
+            assert!(upper
+                .members
+                .iter()
+                .all(|m| m.wall_group && m.element != ElemId(5)));
             close(lower.wall_n, expected_q2, 1e-7);
             close(lower.ratio, expected_q2 / 400_000.0, 1e-10);
             close(upper.wall_n, expected_q2, 1e-7);

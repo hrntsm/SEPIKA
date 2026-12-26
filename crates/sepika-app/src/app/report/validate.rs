@@ -57,6 +57,47 @@ impl Report<'_> {
             Ok(())
         };
         if let Some(p) = self.preparation {
+            for w in &p.stories {
+                finite(
+                    &w.name,
+                    &[
+                        Some(w.elevation),
+                        Some(w.height),
+                        Some(w.weight),
+                        w.calculated_weight,
+                        Some(w.cumulative_weight),
+                    ],
+                )?;
+                for wall in &w.wall_weights {
+                    finite(
+                        &w.name,
+                        &[
+                            wall.total.design_n,
+                            wall.band.design_n,
+                            wall.center_xy_mm[0],
+                            wall.center_xy_mm[1],
+                        ]
+                        .map(Some),
+                    )?;
+                }
+            }
+            for w in &p.load_cases {
+                finite(&w.name, &w.sum_force.map(Some))?;
+            }
+            for w in &p.beam_upstands {
+                finite(
+                    "梁の嵩上げ",
+                    &[
+                        w.interval_mm[0],
+                        w.interval_mm[1],
+                        w.width_mm,
+                        w.volume_mm3,
+                        w.design_unit_weight_n_per_mm3,
+                        w.design_weight_n,
+                    ]
+                    .map(Some),
+                )?;
+            }
             for w in &p.slab_loads {
                 finite(
                     "床板の固定荷重",
@@ -99,6 +140,16 @@ impl Report<'_> {
                 finite(&a.evidence_id, &[Some(w.bottom_sl_mm)])?;
                 if let Ok(v) = &w.result {
                     finite(&a.evidence_id, &[v.total_n, v.wall_n, v.ratio].map(Some))?;
+                    let mut elements = HashSet::new();
+                    for member in &v.members {
+                        finite(&a.evidence_id, &[Some(member.shear_n), Some(member.ratio)])?;
+                        if !elements.insert(member.element) {
+                            return Err(format!(
+                                "{} 層内の分担部材が重複しています",
+                                a.evidence_id
+                            ));
+                        }
+                    }
                 }
             }
             evidence(&a.evidence_id, None)?;
@@ -143,6 +194,9 @@ impl Report<'_> {
                     m.fes.as_ref().ok().copied(),
                 ],
             )?;
+            if let Some(factors) = m.factors {
+                finite(&row.evidence_id, &factors.map(Some))?;
+            }
             if let Some(b) = &m.rs_basis {
                 for v in &b.cases {
                     finite(
@@ -197,6 +251,9 @@ impl Report<'_> {
                     }
                     for l in &e.layers {
                         if let Ok((_, c)) = &l.comparison {
+                            if let Some(factors) = c.shape.factors {
+                                finite(&r.evidence_id, &factors.map(Some))?;
+                            }
                             finite(
                                 &r.evidence_id,
                                 &[

@@ -117,6 +117,11 @@ pub struct CapacityAssessment {
 }
 
 impl DsEvaluation {
+    /// Ds 評価での地上層の部材種別。鋼柱は部材群の補正後、採用保留時も候補を含む。
+    pub fn member_ranks(&self) -> &[(ElemId, MemberRank)] {
+        &self.member_ranks
+    }
+
     pub fn noncollapsed_demand(
         &self,
         layer: usize,

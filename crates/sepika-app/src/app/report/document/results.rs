@@ -12,9 +12,12 @@ fn comparison(section: Option<&SectionCheck>) -> String {
             demand_nmm,
             allowable_nmm,
             reference_nmm,
-            ..
+            lever_arm
         } => {
             let mut row = format!("M {} / Ma {} N·mm", demand_nmm, value(*allowable_nmm));
+            if let Some(used) = lever_arm {
+                row.push_str(if *used {"（応力中心距離による算定）"} else {"（応力中心距離による略算なし）"});
+            }
             if let Some(reference) = reference_nmm {
                 write!(row, "（参考 {reference} N·mm）").unwrap();
             }
@@ -24,14 +27,15 @@ fn comparison(section: Option<&SectionCheck>) -> String {
             demand_n,
             allowable_n,
             method,
-            ..
+            gravity_n
         } => ["y", "z"]
             .iter()
             .enumerate()
             .map(|(i, axis)| {
                 let method = method[i].map_or_else(String::new, |m| format!(" {m:?}"));
                 format!(
-                    "{axis}{method}　QD {} / Qa {} N",
+                    "{axis}{method}　鉛直荷重時 {} N、QD {} / Qa {} N",
+                    value(gravity_n[i]),
                     value(demand_n[i]),
                     value(allowable_n[i])
                 )
@@ -41,15 +45,15 @@ fn comparison(section: Option<&SectionCheck>) -> String {
         SectionComparison::RcBond {
             demand_mpa,
             allowable_mpa,
-            ..
-        } => format!("τ {} / τa {} N/mm²", demand_mpa, value(*allowable_mpa)),
+            long_term,
+        } => format!("{} τ {} / τa {} N/mm²", if *long_term {"長期"} else {"短期"},demand_mpa, value(*allowable_mpa)),
         SectionComparison::RcAxial { compression_n, allowable_n, factor } => {
             format!("圧縮 {compression_n} / {allowable_n} N、係数 {factor}")
         }
         SectionComparison::RcBiaxial {
-            concrete_mpa, concrete_limit_mpa, steel_compression_mpa, steel_tension_mpa, steel_limit_mpa, ..
+            concrete_mpa, concrete_limit_mpa, steel_compression_mpa, steel_tension_mpa, steel_limit_mpa, wall_ratio, factor
         } => format!(
-            "コンクリート {concrete_mpa} / {concrete_limit_mpa}、鉄筋 圧縮 {steel_compression_mpa}・引張 {steel_tension_mpa} / {steel_limit_mpa} N/mm²"
+            "コンクリート {concrete_mpa} / {concrete_limit_mpa}、鉄筋 圧縮 {steel_compression_mpa}・引張 {steel_tension_mpa} / {steel_limit_mpa} N/mm²、壁の検定比 {wall_ratio}、係数 {factor}"
         ),
         SectionComparison::RcMomentBounds { limits_nmm } => {
             format!("曲げ限界 {}、{} N·mm", limits_nmm[0], limits_nmm[1])
@@ -72,6 +76,13 @@ fn comparison(section: Option<&SectionCheck>) -> String {
         } => format!(
             "垂直 {normal_mpa} / {normal_limit_mpa}、せん断 {shear_mpa} / {shear_limit_mpa} N/mm²"
         ),
+    }
+}
+
+fn shape_factors(factors: Option<[f64; 2]>, fes: impl std::fmt::Display) -> String {
+    match factors {
+        Some([fs, fe]) => format!("{fs} / {fe} / {fes}"),
+        None => format!("— / — / {fes}"),
     }
 }
 
@@ -722,7 +733,7 @@ impl Report<'_> {
                 "Re",
                 "Reの比較",
                 "参考Re",
-                "Fes",
+                "Fs / Fe / Fes",
                 "根拠ID",
             ],
         );
@@ -745,7 +756,7 @@ impl Report<'_> {
                 number(&m.re),
                 criterion(m.re_ok),
                 value(m.re_reference),
-                number(&m.fes),
+                shape_factors(m.factors, number(&m.fes)),
                 r.evidence_id
             ]);
             row.at(
@@ -1123,6 +1134,35 @@ impl Report<'_> {
                     }
                 }
                 c.note(format!("Ds判定用の崩壊形　{:?}", e.ds_mechanism));
+                if let Some(rank) = e.manual_rank {
+                    c.note(format!("Ds判定用の指定部材種別　{rank:?}"));
+                }
+                if !e.member_ranks.is_empty() {
+                    let t = c.table(
+                        "Ds判定用の部材種別（採用保留を含む）",
+                        &["解析部材", "部材種別", "評価ステップ"],
+                    );
+                    for (j, (id, rank)) in e.member_ranks.iter().enumerate() {
+                        t.row(cells![id.0, format!("{rank:?}"), e.ds.step])
+                            .at(
+                                format!("rank-{}-{j}", r.evidence_id),
+                                format!("{label} 部材 #{} 種別", id.0),
+                                format!("/{i}/record/details/evaluation/member_ranks/{j}"),
+                            )
+                            .link(&r.evidence_id);
+                    }
+                    for (j, (id, _)) in e.member_ranks.iter().enumerate() {
+                        c.listing(
+                            "U11",
+                            Some(h.direction),
+                            format!("{label} 部材 #{}", id.0),
+                            "Ds判定用の部材種別",
+                            "記録あり",
+                            "採否は層別の比較を参照",
+                        )
+                        .evidence_id = Some(format!("rank-{}-{j}", r.evidence_id));
+                    }
+                }
                 let t = c.table(
                     "層別の比較",
                     &[
@@ -1130,7 +1170,7 @@ impl Report<'_> {
                         "種別",
                         "Ds",
                         "Rs / Re",
-                        "Fes",
+                        "Fs / Fe / Fes",
                         "Qu (N)",
                         "Qud (N)",
                         "Qun (N)",
@@ -1145,7 +1185,7 @@ impl Report<'_> {
                                 format!("{rank:?}"),
                                 v.ds,
                                 format!("{} / {}", v.shape.ratios()[0], v.shape.ratios()[1]),
-                                v.shape.fes(),
+                                shape_factors(v.shape.factors, v.shape.fes()),
                                 v.qu_n,
                                 v.qud_n,
                                 v.qun_n,

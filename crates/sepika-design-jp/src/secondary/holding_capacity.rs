@@ -134,7 +134,7 @@ pub fn fe(re: f64) -> Result<f64, String> {
 
 /// 有限な非負の Rs・Re から形状係数 Fes を返す。不正値は Err。
 pub fn fes(rs: f64, re: f64) -> Result<f64, String> {
-    Ok(fs(rs)? * fe(re)?)
+    Ok(StoryShape::new(rs, re)?.fes())
 }
 
 /// 架構種別。
@@ -151,16 +151,20 @@ pub enum FrameType {
 pub struct StoryShape {
     rs: f64,
     re: f64,
+    #[serde(default)]
+    pub factors: Option<[f64; 2]>,
     fes: f64,
 }
 
 impl StoryShape {
     /// Rs・Re が非有限または負なら Err。
     pub fn new(rs: f64, re: f64) -> Result<Self, String> {
+        let factors = [fs(rs)?, fe(re)?];
         Ok(Self {
             rs,
             re,
-            fes: fes(rs, re)?,
+            factors: Some(factors),
+            fes: factors[0] * factors[1],
         })
     }
 
@@ -484,7 +488,7 @@ pub(super) fn finish_capacity(
     }
     let mut stories = Vec::with_capacity(n);
     for (i, layer) in layers.into_iter().enumerate() {
-        let StoryShape { rs, re, fes } = layer.shape;
+        let StoryShape { rs, re, fes, .. } = layer.shape;
         let drift_angle = story_drifts_mm[i] / heights_mm[i];
         if !drift_angle.is_finite() {
             return Err(format!(
@@ -630,6 +634,9 @@ mod tests {
 
     #[test]
     fn test_fes_product_and_cap() {
+        let shape = StoryShape::new(0.3, 0.30).unwrap();
+        assert_eq!(shape.factors, Some([1.5, 1.5]));
+        assert_eq!(shape.fes(), 2.25);
         assert!((fes(0.8, 0.1).unwrap() - 1.0).abs() < 1e-9);
         assert!((fes(0.3, 0.30).unwrap() - 2.25).abs() < 1e-9);
     }

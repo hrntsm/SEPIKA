@@ -86,7 +86,7 @@ impl Report<'_> {
             let direction = self.load_direction(&a.key);
             a.list_tables(c, model, direction);
             if !a.wall_shares.is_empty() {
-                c.note("耐力壁側は加力方向の耐力壁と端部柱を含みます。柱・筋かい別の分担率と暴風時の検討範囲は別途確認してください。");
+                c.note("耐力壁側は加力方向の耐力壁と端部柱を含みます。分担率は符号付きの切断面水平力を Ai 層せん断力で除した計算時の値です。暴風時の検討要否は別途確認してください。");
                 let t = c.table(
                     "層別の耐力壁負担割合",
                     &[
@@ -130,6 +130,63 @@ impl Report<'_> {
                         w.result.as_ref().err().cloned().unwrap_or_default(),
                     )
                     .evidence_id = Some(format!("wall-share-{i}-{j}"));
+                    let Ok(share) = &w.result else { continue };
+                    if share.members.is_empty() {
+                        c.listing(
+                            "C26",
+                            direction,
+                            format!("{}　{}", a.label, w.layer_name),
+                            "部材別の水平力分担",
+                            "未記録",
+                            "部材別の切断面記録なし",
+                        );
+                        continue;
+                    }
+                    let t = c.table(
+                        "層切断面の部材別水平力分担",
+                        &[
+                            "層",
+                            "解析部材",
+                            "区分",
+                            "水平力 (N)",
+                            "Ai 層せん断力 (N)",
+                            "分担率",
+                        ],
+                    );
+                    for (k, m) in share.members.iter().enumerate() {
+                        t.row(cells![
+                            w.layer_name,
+                            m.element.0,
+                            if m.wall_group {
+                                "耐力壁側"
+                            } else {
+                                "その他"
+                            },
+                            m.shear_n,
+                            share.total_n,
+                            m.ratio
+                        ])
+                        .at(
+                            format!("share-{i}-{j}-{k}"),
+                            format!(
+                                "{} {} 部材 #{} 水平力分担",
+                                a.label, w.layer_name, m.element.0
+                            ),
+                            format!("/{i}/wall_shares/{j}/result/Ok/members/{k}"),
+                        )
+                        .link(format!("wall-share-{i}-{j}"));
+                    }
+                    for (k, m) in share.members.iter().enumerate() {
+                        c.listing(
+                            "C26",
+                            direction,
+                            format!("{}　{}　部材 #{}", a.label, w.layer_name, m.element.0),
+                            "部材別の水平力分担",
+                            "記録あり",
+                            "",
+                        )
+                        .evidence_id = Some(format!("share-{i}-{j}-{k}"));
+                    }
                 }
             }
             a.draw(c, model, &mut number, direction);
@@ -242,6 +299,12 @@ impl Analysis<'_> {
         }
         if matches!(self.key, ResultInputKey::Static(StaticCaseKey::Seismic(_))) {
             use sepika_core::model::{ElementKind, FrameSectionUse};
+            let recorded: std::collections::HashSet<_> = self
+                .wall_shares
+                .iter()
+                .filter_map(|w| w.result.as_ref().ok())
+                .flat_map(|v| v.members.iter().map(|m| m.element))
+                .collect();
             for e in &model.elements {
                 if matches!(e.kind, ElementKind::Brace | ElementKind::Wall)
                     || (e.kind == ElementKind::Beam
@@ -250,13 +313,16 @@ impl Analysis<'_> {
                             Some(FrameSectionUse::Girder | FrameSectionUse::Beam)
                         ))
                 {
+                    if recorded.contains(&e.id) {
+                        continue;
+                    }
                     c.listing(
                         "C26",
                         dir,
                         format!("{}　部材 #{}", self.label, e.id.0),
                         "水平力分担",
                         "未算定",
-                        "部材別の水平力分担率は未収録。対象部材・風荷重との関係は要確認",
+                        "該当する切断面の記録なし。対象部材・風荷重との関係は要確認",
                     );
                 }
             }

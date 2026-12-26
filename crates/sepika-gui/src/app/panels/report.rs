@@ -87,6 +87,44 @@ fn edit_info(ui: &mut egui::Ui, session: &mut Session, selected: &mut String) {
         if note.is_empty() {
             info.notes.remove(selected);
         }
+        ui.strong("適用条件の確認記録");
+        ui.label(
+            "適用条件の判断だけを記録します。入力・結果・ルートの変更後は再確認してください。",
+        );
+        let reviews = info.reviews.entry(selected.clone()).or_default();
+        for (axis, v) in ["X", "Y"].into_iter().zip(reviews.iter_mut()) {
+            ui.push_id((selected.as_str(), axis), |ui| {
+                ui.strong(format!("{axis}方向"));
+                let before = v.clone();
+                ui.checkbox(&mut v.outside, "この計画では該当なし");
+                for (name, field) in [
+                    ("判断根拠", &mut v.reason),
+                    ("確認者", &mut v.reviewer),
+                    ("確認日", &mut v.date),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.label(name);
+                        ui.text_edit_singleline(field);
+                    });
+                }
+                if *v != before {
+                    v.revision = None;
+                }
+                let mut checked = v.revision == Some(info.revision) && v.complete();
+                if ui
+                    .add_enabled(
+                        v.complete(),
+                        egui::Checkbox::new(&mut checked, "この改訂の適用条件を確認"),
+                    )
+                    .changed()
+                {
+                    v.revision = checked.then_some(info.revision);
+                }
+            });
+        }
+        if reviews.iter().all(|r| *r == RequirementReview::default()) {
+            info.reviews.remove(selected);
+        }
         ui.strong("別途資料索引");
         ui.label("資料本体は添付されません。確認済みは資料の確認状況だけを示します。");
         let mut remove = None;
@@ -385,7 +423,7 @@ pub(super) fn preview(ui: &mut egui::Ui, rows: &[ReportRequirement]) {
     ui.label("確認時点の記録です。入力・結果の変更後は再度確認してください。保存には保存時点の記録を使います。");
     let missing = rows.iter().filter(|r| r.needs_review()).count();
     ui.label(format!(
-        "記載事項 {} 項目　不足・要確認 {missing} 項目（適用条件は設計者確認待ち）",
+        "記載事項 {} 項目　不足・判定NG・要確認 {missing} 項目",
         rows.iter().filter(|r| r.in_scope).count()
     ));
     egui::ScrollArea::vertical()
@@ -395,7 +433,10 @@ pub(super) fn preview(ui: &mut egui::Ui, rows: &[ReportRequirement]) {
             for item in rows.iter().filter(|r| r.in_scope) {
                 let title = format!(
                     "{}　X {} ／ Y {}　{}",
-                    item.id, item.x.status, item.y.status, item.description
+                    item.id,
+                    item.x.description(),
+                    item.y.description(),
+                    item.description
                 );
                 egui::CollapsingHeader::new(title)
                     .id_salt(item.id)
@@ -407,7 +448,7 @@ pub(super) fn preview(ui: &mut egui::Ui, rows: &[ReportRequirement]) {
                             } else {
                                 ""
                             };
-                            ui.strong(format!("{dir}方向　{route}{}", row.status));
+                            ui.strong(format!("{dir}方向　{route}{}", row.description()));
                             for gap in &row.gaps {
                                 ui.label(gap);
                             }

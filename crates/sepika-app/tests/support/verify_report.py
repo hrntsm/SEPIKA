@@ -1,16 +1,13 @@
-"""テストで保存した計算書一式を、生成側と独立した PDF 読取器で照合する。"""
+"""電子計算書を JSON と対照し、一式は独立した PDF 読取器でも照合する。"""
 
 import html
 import io
 import json
 import re
 import sys
-from decimal import Decimal
 from functools import cache
 from zipfile import ZipFile
 
-import pypdfium2 as pdfium
-from pypdf import PdfReader
 
 
 def compact(text):
@@ -26,6 +23,9 @@ def unescape_md(text):
 
 
 def pdf_pages(archive, documents, chapters):
+    import pypdfium2 as pdfium
+    from pypdf import PdfReader
+
     total = sum(d["page_count"] for d in documents)
     texts = []
     links = set()
@@ -86,10 +86,10 @@ def pdf_pages(archive, documents, chapters):
     return texts
 
 
-def number(value):
-    if value is None:
-        return "—"
-    return format(Decimal(str(value)), "f").removesuffix(".0")
+def same_values(cells, values):
+    # Rust と Python は同じ二進浮動小数点数の末尾を別の十進表記で出すことがある。
+    return all(cell == "—" if value is None else float(cell).hex() == float(value).hex()
+               for cell, value in zip(cells, values, strict=True))
 
 
 def recorded(data, ref, key, cells):
@@ -100,18 +100,31 @@ def recorded(data, ref, key, cells):
     if re.fullmatch(r"/positions/\d+", ref["pointer"]):
         assert value["evidence_id"] == key
         verdict = {True: "許容値以下", False: "超過", None: "判定なし"}[value["ok"]]
-        assert cells[2:4] == [number(value["ratio"]), verdict], key
+        assert same_values(cells[2:3], [value["ratio"]]) and cells[3] == verdict, key
+    elif re.fullmatch(r"/positions/\d+/components/\d+", ref["pointer"]):
+        assert key == value["evidence_id"] == cells[5], key
+        assert same_values(cells[1:2], [value["ratio"]]), key
+        assert value["detail"].replace("\n", " ") == cells[6], key
+    elif re.fullmatch(r"/\d+/record/details/evaluation/member_ranks/\d+", ref["pointer"]):
+        assert cells[:2] == [str(value[0]), value[1]], key
     elif ref["data"] == "data/analysis.json" and re.fullmatch(r"/\d+", ref["pointer"]):
         assert value["evidence_id"] == key
         if value["reactions"]:
-            assert cells[3] == " / ".join(map(number, value["reactions"]["total_n"])), key
+            assert same_values(cells[3].split(" / "), value["reactions"]["total_n"]), key
     elif "/displacements/" in ref["pointer"]:
-        assert cells[1:] == list(map(number, value)), key
+        assert same_values(cells[1:], value), key
     elif "/reactions/nodes/" in ref["pointer"]:
-        assert cells == [str(value[0]), *map(number, value[1])], key
+        assert cells[0] == str(value[0]) and same_values(cells[1:], value[1]), key
+    elif "/wall_shares/" in ref["pointer"] and "/members/" in ref["pointer"]:
+        assert cells[1] == str(value["element"]), key
+        assert cells[2] == ("耐力壁側" if value["wall_group"] else "その他"), key
+        assert same_values([cells[3], cells[5]], [value["shear_n"], value["ratio"]]), key
+    elif re.fullmatch(r"/preparation/stories/\d+", ref["pointer"]):
+        assert same_values(cells[1:], [value[k] for k in (
+            "elevation", "height", "calculated_weight", "weight", "cumulative_weight")]), key
     elif ref["data"] == "data/analysis.json" and "/members/" in ref["pointer"]:
         forces = value[1] if "/at/" in ref["pointer"] else value[1]["at"][0][1]
-        assert cells[2:] == list(map(number, forces)), key
+        assert same_values(cells[2:], forces), key
     elif ref["data"] == "data/coverage.json":
         if "/details/" in ref["pointer"]:
             reason = value["reason"]
@@ -121,7 +134,39 @@ def recorded(data, ref, key, cells):
         else:
             for axis, cell in zip(("x", "y"), cells[4:], strict=True):
                 assert value[axis]["status"] in cell, (key, axis)
+                assert value[axis]["applicability"] in cell, (key, axis)
                 assert all(gap in cell for gap in value[axis]["gaps"]), (key, axis)
+
+
+def check_coverage(rows, locations, figures, options):
+    expected = {f"{p}{i:02}" for p, count in (("C", 40), ("D", 5), ("R", 7), ("U", 13))
+                for i in range(1, count + 1)}
+    excluded = {f"C{i:02}" for i in (*range(8, 14), *range(35, 41))}
+    assert len(rows) == 65 and {r["id"] for r in rows} == expected
+    assert {r["id"] for r in rows if not r["in_scope"]} == excluded
+    drawings = {f["file"] for f in figures}
+    for item in rows:
+        key = item["id"]
+        assert "requirement-" + key in locations
+        for axis in ("x", "y"):
+            side = item[axis]
+            route = options["route_" + axis]
+            groups = {"Route1": "C", "Route2": "CDR", "Route3": "CDU"}
+            assert side["in_route"] == (None if route == "Unspecified" else key[0] in groups[route])
+            if key in excluded or side["in_route"] is False or side["status"] == "抜粋対象外":
+                assert not any(side[k] for k in ("details", "gaps", "evidence_ids", "applicability")), key
+            details = side["details"]
+            assert set(side["evidence_ids"]) <= locations.keys(), key
+            for d in details:
+                if d["figure"]:
+                    assert d["figure"] in drawings, key
+                if d["evidence_id"]:
+                    assert d["evidence_id"] in locations, key
+            summary = side["summary"]
+            assert summary["recorded"] == sum(d["status"] == "記録あり" for d in details), key
+            assert summary["reference"] == sum(d["status"] in ("参考・対象外", "抜粋対象外") for d in details), key
+            assert summary["failed"] == sum(d["verdict"] is False for d in details), key
+            assert sum(summary[k] for k in ("recorded", "missing", "reference")) == len(details), key
 
 
 def verify(archive):
@@ -134,18 +179,24 @@ def verify(archive):
     manifest = data["manifest.json"]
     assert sorted(manifest["files"]) == sorted(archive.namelist())
     refs = data[manifest["references"]]
-    pages = data[manifest["pages"]]
-    assert pages["report_id"] == manifest["report_id"] == refs["report_id"]
-    assert pages["locations"].keys() == refs["locations"].keys()
+    assert manifest["report_id"] == refs["report_id"] == data[manifest["figures"]]["report_id"]
+    pages = data.get(manifest.get("pages"))
     figures = data[manifest["figures"]]["figures"]
-    assert sorted(pages["figures"]) == sorted(f["id"] for f in figures)
-    docs = {d["id"]: d for d in pages["documents"]}
+    assert sorted(f["file"] for f in figures) == sorted(k for k in files if k.endswith(".svg"))
+    assert bool(pages) == any(k.endswith(".pdf") for k in archive.namelist())
+    docs = {}
+    if pages:
+        assert pages["report_id"] == manifest["report_id"]
+        assert pages["locations"].keys() == refs["locations"].keys()
+        assert sorted(pages["figures"]) == sorted(f["id"] for f in figures)
+        docs = {d["id"]: d for d in pages["documents"]}
+    check_coverage(data["data/coverage.json"], refs["locations"], figures, manifest["options"])
     chapters = [
         compact(body.splitlines()[0].removeprefix("# "))
         for name, body in files.items()
         if name.startswith("markdown/")
     ]
-    texts = pdf_pages(archive, pages["documents"], chapters)
+    texts = pdf_pages(archive, pages["documents"], chapters) if pages else []
 
     def location(loc):
         doc = docs[loc["document"]]
@@ -175,14 +226,17 @@ def verify(archive):
                     assert (name, target) not in rows
                     rows[name, target] = [unescape_md(s) for s in line.split("|")[1:-2]]
     for key, ref in refs["locations"].items():
-        (loc,) = pages["locations"][key]
-        n, link = location(loc)
         row = files[ref["html"]].split(f' id="{key}"', 1)[1].split("</tr>", 1)[0]
-        assert f'href="{link}"' in row, key
+        if pages:
+            (loc,) = pages["locations"][key]
+            n, link = location(loc)
+            assert f'href="{link}"' in row, key
         body = row.split('<td class="refs">')[0]
         cells = [plain(c) for c in re.findall(r"<td[^>]*>(.*?)</td>", body, re.S)]
         assert cells and cells == rows.pop((ref["markdown"], ref["html"] + "#" + key)), key
         recorded(data, ref, key, cells)
+        if not pages:
+            continue
         body = table_body(n)
         if re.fullmatch(r"/positions/\d+", ref["pointer"]):
             assert f"検定比{cells[2]}／判定{cells[3]}" in body, (key, n)
@@ -193,26 +247,28 @@ def verify(archive):
 
     paper = "".join(texts)
     captions = {}
-    for fig in figures:
+    for fig in figures if pages else []:
         key = fig["id"]
         caption = "図" + key + compact(fig["title"])
         n, _ = location(pages["figures"][key])
         assert caption in texts[n - 1], (key, n)
         captions[key] = paper.index(caption)
-    ordered = sorted(figures, key=lambda f: captions[f["id"]])
+    ordered = sorted(figures, key=lambda f: captions[f["id"]]) if pages else figures
     for index, fig in enumerate(ordered):
         key = fig["id"]
-        n, link = location(pages["figures"][key])
         chapter = fig["chapter"]
         before, after = files[chapter].split(f'<details class="figure" id="{key}">', 1)
-        assert f'href="{link}"' in before.rsplit("<a ", 1)[1], key
+        if pages:
+            n, link = location(pages["figures"][key])
+            assert f'href="{link}"' in before.rsplit("<a ", 1)[1], key
         inline = after.split("</details>", 1)[0]
         source = files[fig["file"]]
         svg = compact(plain(source))
         md = files[chapter.replace("html/", "markdown/").replace(".html", ".md")]
         block = md.split(f'](../{fig["file"]})', 1)[1].split("\n- [", 1)[0]
-        end = captions[ordered[index + 1]["id"]] if index + 1 < len(ordered) else len(paper)
-        area = paper[captions[key]:end]
+        if pages:
+            end = captions[ordered[index + 1]["id"]] if index + 1 < len(ordered) else len(paper)
+            area = paper[captions[key]:end]
         for gap in fig["gaps"]:
             assert gap in unescape_md(block), (key, gap)
         values = list(fig["gaps"])
@@ -225,13 +281,48 @@ def verify(archive):
             values.extend((item["label"], item["detail"]))
         embedded = compact(plain(inline))
         for value in map(compact, values):
-            assert value in svg and value in embedded and value in area, (key, n, value[:60])
-    print(f"{len(docs)} 巻　{len(texts)} 頁　根拠 {len(pages['locations'])} 件　図 {len(figures)} 件")
+            assert value in svg and value in embedded and (not pages or value in area), (key, value[:60])
+    print(f"{len(docs)} 巻　{len(texts)} 頁　根拠 {len(refs['locations'])} 件　図 {len(figures)} 件")
+
+
+def compare_pair(electronic, combined):
+    """同じ入力・実行・出力条件から連続生成した電子版と一式を比較する。"""
+    def normalized(archive):
+        manifest = json.loads(archive.read("manifest.json"))
+        names = {k for k in archive.namelist() if k.startswith(("data/", "markdown/", "figures/"))}
+        names.discard("data/pages.json")
+        contents = {}
+        for name in names:
+            raw = archive.read(name).decode()
+            if name.endswith(".json"):
+                value = json.loads(raw)
+                if isinstance(value, dict):
+                    value.pop("report_id", None)
+                contents[name] = value
+            else:
+                contents[name] = raw.replace(manifest["report_id"], "<ID>").replace(
+                    str(manifest["generated_unix_ms"]), "<ms>")
+        return contents
+
+    assert "pages" not in json.loads(electronic.read("manifest.json"))
+    assert "pages" in json.loads(combined.read("manifest.json"))
+    left, right = normalized(electronic), normalized(combined)
+    assert left.keys() == right.keys()
+    for name, content in left.items():
+        assert content == right[name], name
 
 
 if __name__ == "__main__":
     if not __debug__ or len(sys.argv) < 2:
-        sys.exit("python verify_report.py 計算書一式.zip … （-O は使用不可）")
-    for path in sys.argv[1:]:
-        with ZipFile(path) as archive:
-            verify(archive)
+        sys.exit("python verify_report.py 電子計算書.zip 計算書一式.zip … （-O は使用不可）")
+    if sys.argv[1] == "--pair":
+        if len(sys.argv) != 4:
+            sys.exit("python verify_report.py --pair 電子計算書.zip 計算書一式.zip")
+        with ZipFile(sys.argv[2]) as electronic, ZipFile(sys.argv[3]) as combined:
+            compare_pair(electronic, combined)
+            verify(electronic)
+            verify(combined)
+    else:
+        for path in sys.argv[1:]:
+            with ZipFile(path) as archive:
+                verify(archive)

@@ -434,6 +434,7 @@ fn 剛性率と偏心率は静的解析時の記録を出力し再算定しな�
     let saved = b.calculation_records.metrics.as_mut().unwrap();
     assert_eq!(saved.rows[0].metric.rs, Ok(1.0));
     assert_eq!(saved.rows[0].metric.re, Ok(0.0));
+    saved.rows[0].metric.factors = Some([1.13, 1.21]);
     saved.rows[0].metric.rs = Ok(0.5123);
     saved.rows[0].metric.rs_ok = Some(false);
     b.statics_mut()[0].1.disp.fill([0.; 6]);
@@ -448,6 +449,7 @@ fn 剛性率と偏心率は静的解析時の記録を出力し再算定しな�
         .collect::<BTreeMap<_, _>>();
     let md = &files["markdown/11_剛性率・偏心率等.md"];
     assert!(md.contains("0.5123|基準外"));
+    assert!(md.contains("1.13 / 1.21 / 1"));
     let idx: Value = serde_json::from_str(&files["data/figures.json"]).unwrap();
     let plots = idx["figures"].as_array().unwrap();
     let rs = plots
@@ -912,8 +914,8 @@ fn 既存の章と計算記録を保って全章から同じ版を参照する()
         .collect::<BTreeMap<_, _>>();
     let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
     assert_eq!(manifest["report_id"], report.id);
-    assert_eq!(manifest["schema_version"], 9);
-    assert!(files["index.html"].contains("形式版 9"));
+    assert_eq!(manifest["schema_version"], 10);
+    assert!(files["index.html"].contains("形式版 10"));
     assert!(files["index.html"].contains(&report.id));
     assert_eq!(
         files["data/checks.json"],
@@ -1853,6 +1855,19 @@ fn example_info() -> ReportInfo {
         scope: "上部構造の抜粋".into(),
         outline: BTreeMap::from([("usage".into(), "試験施設".into())]),
         notes: BTreeMap::from([("C07".into(), "検証用の記述です。\n<script>|[例]".into())]),
+        reviews: BTreeMap::from([(
+            "C07".into(),
+            [
+                RequirementReview {
+                    reviewer: "確認者".into(),
+                    date: "2026-12-26".into(),
+                    reason: "適用範囲の照合".into(),
+                    outside: false,
+                    revision: Some(3),
+                },
+                RequirementReview::default(),
+            ],
+        )]),
         materials: vec![ReportMaterial {
             requirement: "C07".into(),
             title: "別紙の検討".into(),
@@ -2182,4 +2197,168 @@ fn 生成時に準備計算を更新せず古い記録を使わない() {
         );
         assert_eq!(app.core.scoped.staleness.preparation_stale, stale);
     }
+}
+
+#[test]
+#[ignore = "RC造・S造の方向別照合と電子版・印刷版の対照用"]
+fn 代表架構の計算書を保存する() {
+    use crate::app::{
+        rc_wall_side_column_tests::fixture::expanded_model,
+        tests::holding_clear_span::rc_rank_portal_input,
+    };
+    let rc = rc_rank_portal_input(expanded_model(), false, 3000.0, |_| {});
+    for (name, mut app) in [("rc", rc), ("steel", portal_with_axes())] {
+        use sepika_core::ids::LoadCombinationId;
+        use sepika_core::model::{LoadCaseKind, LoadCombination};
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+        if name == "steel" {
+            let load = &mut app.core.model.load_cases[1];
+            load.kind = LoadCaseKind::Live;
+            load.name = "架構用P".into();
+            load.nodal.clear();
+            app.core.model.combinations = vec![LoadCombination {
+                id: LoadCombinationId(0),
+                name: "G+P".into(),
+                terms: vec![(LoadCaseId(0), 1.), (LoadCaseId(1), 1.)],
+                display_only: false,
+            }];
+        }
+        app.run_preparation();
+        app.sync_seismic_load_cases_action();
+        for dir in [SeismicDir::X, SeismicDir::Y] {
+            let id = app.seismic_case_id(dir).unwrap();
+            let mut combo = app.core.model.combinations[0].clone();
+            combo.id = LoadCombinationId(app.core.model.combinations.len() as u32);
+            combo.name = format!("G+P+E{dir:?}");
+            combo.terms.push((id, 1.));
+            app.core.model.combinations.push(combo);
+        }
+        app.run_static_all();
+        if name == "rc" {
+            app.run_pushover();
+            app.core.design_rank_auto = true;
+            let step = app
+                .core
+                .scoped
+                .results
+                .as_ref()
+                .unwrap()
+                .pushover_x
+                .as_ref()
+                .unwrap()
+                .capacity_curve
+                .last()
+                .unwrap()
+                .step;
+            for purpose in [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity] {
+                app.start_holding_point(purpose);
+                app.set_holding_point(purpose, step, "出力照合用の終端ステップ".into());
+            }
+            let _ = app.run_holding_review();
+        }
+        let report = Report::collect(&app).unwrap();
+        assert!(
+            report
+                .checks
+                .positions
+                .iter()
+                .any(|p| !p.components.is_empty()),
+            "{name} {:?}",
+            report.gaps
+        );
+        assert_eq!(report.checks.loads.len(), 3);
+        if name == "rc" {
+            assert!(report
+                .holding
+                .iter()
+                .any(|h| h.record.is_some_and(|r| r.details.evaluation.is_some())));
+        }
+        assert!(
+            report.analysis.iter().any(|a| !a.wall_shares.is_empty()),
+            "{name} {:?}",
+            report.gaps
+        );
+        for (suffix, format) in [
+            ("combined", ReportFormat::Combined),
+            ("electronic", ReportFormat::Electronic),
+        ] {
+            let snapshot = app
+                .report_snapshot(
+                    ReportOptions {
+                        route_x: ReportRoute::Route3,
+                        route_y: ReportRoute::Route2,
+                        ..Default::default()
+                    },
+                    format,
+                    PrintOptions {
+                        pages_per_volume: std::num::NonZeroUsize::new(80),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            save_fixture(&snapshot.generate().unwrap(), &format!("{name}-{suffix}"));
+        }
+    }
+}
+
+#[test]
+fn 確認と該当なしは方向別に記録し不足と判定を保持する() {
+    let mut app = beam_with_recorded_verdicts();
+    let mut info = example_info();
+    let review = RequirementReview {
+        reviewer: "担当".into(),
+        date: "2026-12-26".into(),
+        reason: "対象部位を照合".into(),
+        outside: true,
+        revision: Some(3),
+    };
+    info.reviews
+        .insert("C28".into(), [review, Default::default()]);
+    app.set_calculation_report_info(info.clone()).unwrap();
+    let report = Report::collect(&app).unwrap();
+    let (_, rows) = report.chapters().unwrap();
+    let item = rows.iter().find(|r| r.id == "C28").unwrap();
+    assert_eq!(item.x.applicability, "設計者判断で該当なし");
+    assert_eq!(item.y.applicability, "未確認");
+    assert!(item.needs_review() && item.x.summary.failed > 0 && !item.x.gaps.is_empty());
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    assert!(files["data/references.json"].contains("review-C28-0"));
+    assert!(files["markdown/計算書情報.md"].contains("対象部位を照合"));
+    info.revision += 1;
+    app.set_calculation_report_info(info).unwrap();
+    let rows = app.preview_calculation_report(Default::default()).unwrap();
+    assert_eq!(
+        rows.iter().find(|r| r.id == "C28").unwrap().x.applicability,
+        "再確認"
+    );
+}
+
+#[test]
+fn 分担率は解析記録を使い欠落した部材を再集計しない() {
+    let mut app = portal();
+    let bundle = app.core.scoped.results.as_mut().unwrap();
+    let v = bundle.statics_mut()[0].1.wall_shares[0]
+        .result
+        .as_mut()
+        .unwrap();
+    v.members[0].ratio = -0.125;
+    v.members.pop().unwrap();
+    let report = Report::collect(&app).unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    assert!(files["markdown/06_応力解析.md"].contains("-0.125"));
+    let (_, rows) = report.chapters().unwrap();
+    let x = &rows.iter().find(|r| r.id == "C26").unwrap().x;
+    assert!(x.details.iter().any(|d| d.status == "未算定"));
+    assert!(x
+        .details
+        .iter()
+        .any(|d| d.status == "記録あり" && d.element == "部材別の水平力分担"));
 }

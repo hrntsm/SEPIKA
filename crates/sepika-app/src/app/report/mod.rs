@@ -25,9 +25,9 @@ mod validate;
 
 pub use coverage::{ReportCoverage, ReportDetail, ReportRequirement};
 
-pub use info::{ReportInfo, ReportMaterial};
+pub use info::{ReportInfo, ReportMaterial, RequirementReview};
 pub use package::{PrintOptions, ReportFormat, ReportOutput, ReportSnapshot};
-const SCHEMA_VERSION: u32 = 9;
+const SCHEMA_VERSION: u32 = 10;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub enum ReportRoute {

@@ -114,17 +114,36 @@ fn escape(value: &str) -> String {
 
 /// ブラウザーで印刷可能な計算書の診断章。外部資源は読み込まない。
 pub fn diagnostic_chapter(sections: &[DiagnosticSection]) -> String {
+    chapter(sections, &[])
+}
+
+fn chapter(current: &[DiagnosticSection], saved: &[DiagnosticSection]) -> String {
     let mut text = String::from(
         r#"<!doctype html><html lang="ja"><meta charset="utf-8"><title>SEPIKA 構造計算書　計算診断</title>
 <style>
-@page{size:A4;margin:16mm}body{margin:auto;padding:1em;max-width:66em;font:10pt/1.6 sans-serif;color:#193245}h1{border-bottom:3px solid}h2{font-size:12pt;background:#edf3f6;border-left:4px solid #396381;padding:.3em;break-after:avoid}table{width:100%;border-collapse:collapse;table-layout:fixed}td,th{vertical-align:top;border-bottom:1px solid #bccad3;padding:.4em;text-align:left;overflow-wrap:anywhere;white-space:pre-wrap}tr{break-inside:avoid}.ERROR{color:#941c19}.WARN{color:#854700}small{font-size:9pt}
+@page{size:A4;margin:16mm}body{margin:auto;padding:1em;max-width:66em;font:10pt/1.6 sans-serif;color:#193245}h1{border-bottom:3px solid}h3{font-size:12pt;background:#edf3f6;border-left:4px solid #396381;padding:.3em;break-after:avoid}table{width:100%;border-collapse:collapse;table-layout:fixed}td,th{vertical-align:top;border-bottom:1px solid #bccad3;padding:.4em;text-align:left;overflow-wrap:anywhere;white-space:pre-wrap}tr{break-inside:avoid}.ERROR{color:#941c19}.WARN{color:#854700}small{font-size:9pt}
 </style><body><header>SEPIKA　構造計算書</header><h1>計算診断</h1>
 <p>実行済みは合格を意味しません。今回失敗と前回結果を区別し、未算定・採用制限を各工程の結果と照合してください。</p>"#,
     );
+    for (heading, sections) in [
+        ("現在の記録", current),
+        ("プロジェクト保存時の記録（履歴）", saved),
+    ] {
+        write!(text, "<h2>{heading}</h2>").unwrap();
+        if sections.is_empty() {
+            text.push_str("<p>記録なし</p>");
+        }
+        section_tables(&mut text, sections);
+    }
+    text.push_str("</body></html>");
+    text
+}
+
+fn section_tables(text: &mut String, sections: &[DiagnosticSection]) {
     for section in sections {
         write!(
             text,
-            "<h2>{} {}　{}　{}件</h2>",
+            "<h3>{} {}　{}　{}件</h3>",
             section.stage.label(),
             escape(&section.label),
             section.status.label(),
@@ -148,8 +167,6 @@ pub fn diagnostic_chapter(sections: &[DiagnosticSection]) -> String {
         }
         text.push_str("</tbody></table>");
     }
-    text.push_str("</body></html>");
-    text
 }
 
 impl App {
@@ -157,6 +174,9 @@ impl App {
         diagnostic_csv(&self.diagnostic_report())
     }
     pub fn diagnostic_chapter(&self) -> String {
-        diagnostic_chapter(&self.diagnostic_report())
+        chapter(
+            &self.recorded_diagnostics(),
+            &self.core.scoped.saved_diagnostics,
+        )
     }
 }

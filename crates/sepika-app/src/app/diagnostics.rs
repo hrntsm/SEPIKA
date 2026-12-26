@@ -1192,6 +1192,20 @@ mod tests {
     }
 
     #[test]
+    fn 診断章は入力を再確認せず現在と保存時を分ける() {
+        let mut app = App::default();
+        app.calculation_error(DiagnosticScope::Modal, "保存時のエラー");
+        app.core.scoped.saved_diagnostics = app.recorded_diagnostics();
+        app.clear_attempt(&DiagnosticScope::Modal);
+        app.core.scoped.staleness.diagnostics_stale = true;
+        let html = app.diagnostic_chapter();
+        let (current, saved) = html.split_once("プロジェクト保存時の記録（履歴）").unwrap();
+        assert!(current.contains(Status::Stale.label()));
+        assert!(!current.contains("保存時のエラー"));
+        assert!(saved.contains("保存時のエラー"));
+    }
+
+    #[test]
     fn 出力は文字を保護し飛び飛びの発生箇所と最大比を保持する() {
         let mut app = portal();
         let mut run = app.displayed_pushover().unwrap().clone();

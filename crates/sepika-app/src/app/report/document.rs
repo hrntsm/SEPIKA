@@ -324,6 +324,43 @@ impl Report<'_> {
                     .link(requirement);
             }
         }
+        if !self.info.reviews.is_empty() {
+            let t = c.table(
+                "適用条件の確認記録",
+                &[
+                    "ID",
+                    "方向",
+                    "確認時の改訂",
+                    "設計者判断",
+                    "確認者",
+                    "確認日",
+                    "判断根拠",
+                ],
+            );
+            for (id, pair) in &self.info.reviews {
+                for (axis, v) in pair.iter().enumerate() {
+                    if *v == RequirementReview::default() {
+                        continue;
+                    }
+                    let dir = ["X", "Y"][axis];
+                    t.row(cells![
+                        id,
+                        dir,
+                        value(v.revision),
+                        v.label(self.info.revision),
+                        v.reviewer,
+                        v.date,
+                        v.reason
+                    ])
+                    .at(
+                        format!("review-{id}-{axis}"),
+                        format!("{id} {dir} 適用条件"),
+                        format!("/reviews/{id}/{axis}"),
+                    )
+                    .link(format!("requirement-{id}"));
+                }
+            }
+        }
         c.note("別途資料は索引のみです。資料本体は未添付です。確認状況は資料ごとに入力された内容です。");
         if self.info.materials.is_empty() {
             c.note("別途資料は未登録です。");
@@ -386,12 +423,12 @@ impl Report<'_> {
             let status = |r: &ReportCoverage| {
                 format!(
                     "{}{}　{}",
-                    if r.in_route.is_none() {
+                    if item.in_scope && r.in_route.is_none() {
                         "適用未確認・"
                     } else {
                         ""
                     },
-                    r.status,
+                    r.description(),
                     r.gaps.join("、")
                 )
             };
@@ -415,7 +452,7 @@ impl Report<'_> {
                 }
             }
         }
-        c.note("記録ありは各対象の掲載を示します。別途資料・適用条件は設計者確認待ちです。");
+        c.note("件数は対象別の掲載行数です。判定NGは内数です。適用条件の確認は設計者が記録した時点の判断です。入力・結果・ルートの変更後は再確認してください。別途資料の確認や記録の不足、判定結果は独立して示します。");
         let table = c.table(
             "対象別の掲載状況",
             &[

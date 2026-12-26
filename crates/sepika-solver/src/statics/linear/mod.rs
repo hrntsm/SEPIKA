@@ -269,7 +269,7 @@ mod wall_shares;
 pub use rc_column_faces::{
     superpose_rc_column_faces, RcColumnFaceEnds, RcColumnFaceForce, RcColumnSectionForces,
 };
-pub use wall_shares::{wall_group_flags, StoryWallShare, WallShare};
+pub use wall_shares::{wall_group_flags, MemberShearShare, StoryWallShare, WallShare};
 mod steel_panel_faces;
 pub use steel_panel_faces::SteelPanelColumnFaceForce;
 

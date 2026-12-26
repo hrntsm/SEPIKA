@@ -430,6 +430,8 @@ pub(super) struct MetricValues {
     pub re: Result<f64, String>,
     pub re_ok: Option<bool>,
     pub re_reference: Option<f64>,
+    #[serde(default)]
+    pub factors: Option<[f64; 2]>,
     pub fes: Result<f64, String>,
 }
 
@@ -485,6 +487,7 @@ impl App {
                     bottom: layer.bottom,
                     top: layer.top,
                     metric: MetricValues {
+                        factors: metric.shape.as_ref().ok().and_then(|s| s.factors),
                         fes: metric.fes(),
                         name: metric.name,
                         above_ground: metric.above_ground,
