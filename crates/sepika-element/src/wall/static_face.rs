@@ -652,6 +652,30 @@ mod tests {
     }
 
     #[test]
+    fn zero_shear_leaves_span_ratio_unresolved_and_zero_moment_with_shear_is_zero() {
+        let state = WallFaceForces {
+            compression_n: 0.0,
+            shear_n: 0.0,
+            moment_nmm: 0.0,
+            physical_area_mm2: 1_332_000.0,
+            depth_mm: 4600.0,
+        };
+        assert_eq!(state.shear_span_ratio(), None);
+        assert_eq!(
+            WallFaceForces {
+                moment_nmm: 1.29e9,
+                ..state
+            }
+            .shear_span_ratio(),
+            None
+        );
+        for shear_n in [200_000.0, -200_000.0] {
+            let at_inflection = WallFaceForces { shear_n, ..state };
+            assert_eq!(at_inflection.shear_span_ratio(), Some(0.0));
+        }
+    }
+
+    #[test]
     fn rotation_end_order_and_sign_changes_preserve_physical_state() {
         for rotation in [false, true] {
             for reversed in [false, true] {

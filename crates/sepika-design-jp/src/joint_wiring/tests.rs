@@ -926,7 +926,7 @@ fn wall_with_side_columns_emits_reference_skeleton_and_missing_columns_are_skipp
 }
 
 #[test]
-fn wall_reference_entry_limits_zero_face_moment_before_skeleton_validation() {
+fn wall_reference_entry_evaluates_zero_face_moment_at_lower_bound_for_both_methods() {
     let mut model = wall_with_columns_model();
     let columns = [(0.1, [-500_000.0, 0.0, 0.0, 0.0, 0.0, 0.0])];
     for method in [
@@ -965,6 +965,12 @@ fn wall_reference_entry_limits_zero_face_moment_before_skeleton_validation() {
                     panic!("{outcome:?}");
                 };
                 assert!(result.ratio().is_finite());
+                assert_eq!(
+                    result.components[0].detail.contains("設計採用は未確認"),
+                    state.moment_nmm == 0.0,
+                    "{}",
+                    result.components[0].detail
+                );
                 (state, skeletons.remove(&ElemId(0)).unwrap())
             };
             let (zero, zero_skeleton) = reference(-shear_n * 300.0);
@@ -972,6 +978,44 @@ fn wall_reference_entry_limits_zero_face_moment_before_skeleton_validation() {
             assert_eq!(zero.shear_n, shear_n);
             let (_, lower_bound_skeleton) = reference(shear_n * (4600.0 - 300.0));
             assert_eq!(zero_skeleton, lower_bound_skeleton);
+        }
+    }
+}
+
+#[test]
+fn wall_reference_entry_rejects_zero_face_shear_regardless_of_moment() {
+    let model = wall_with_columns_model();
+    let columns = [(0.1, [-500_000.0, 0.0, 0.0, 0.0, 0.0, 0.0])];
+    for method in [
+        sepika_core::model::RcWallShearMethod::ArakawaMin,
+        sepika_core::model::RcWallShearMethod::ArakawaMean,
+    ] {
+        let mut model = model.clone();
+        model.stress_cfg.rc_wall_shear_method = method;
+        for moment_nmm in [0.0, 1.0e9] {
+            let wall = [(0.0, [-1_000_000.0, 0.0, 0.0, 0.0, 0.0, moment_nmm])];
+            let batch = [
+                (ElemId(0), wall.as_slice()),
+                (ElemId(3), columns.as_slice()),
+                (ElemId(4), columns.as_slice()),
+            ];
+            let mut checks = Vec::new();
+            let skeletons = wall::check_walls(
+                &wall::WallCheckContext::new(&model, LoadTerm::Short, None),
+                &batch,
+                &batch,
+                &mut checks,
+            );
+            assert!(skeletons.is_empty());
+            let outcome = checks
+                .into_iter()
+                .find(|(_, label, _)| label == "耐震壁(RC)せん断非線形")
+                .unwrap()
+                .2;
+            assert!(
+                matches!(&outcome, CheckOutcome::Skipped { reason } if reason.contains("Q=0")),
+                "{method:?}, M={moment_nmm}: {outcome:?}"
+            );
         }
     }
 }

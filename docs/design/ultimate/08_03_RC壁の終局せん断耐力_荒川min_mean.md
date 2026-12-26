@@ -34,9 +34,11 @@
 
 \\( M_{face} \\) はN·mm、\\( Q \\) はN、\\( D \\) はmm、両方の \\( \lambda \\) は無次元です。\\( Q\ne0 \\) かつ \\( \lambda_{raw} \\) が0を含む有限非負値の場合に1〜3の制限を適用します。分母を有効せい \\( d \\) へ変更しません。非有限・不足・計算時入力との不一致も理由付き未算定または解析開始拒否です。他方式への切替や0耐力で補完しません。
 
-壁脚フェイスでM=0かつQ≠0の場合、初期Quと静的参考骨格はせん断スパン比を1として評価します。初期Quの正負は上辺伝達力の符号で対応付け、参考骨格は左右同一の柱せい・主筋量で評価します。初期耐力には左右の配筋に応じて方向別の引張側主筋量を使います。参考骨格は左右で配筋が異なる場合には算定できません。
+壁脚フェイスでM=0かつQ≠0の場合、初期Quと静的参考骨格はせん断スパン比を1として評価します。これは耐力式へ渡す比の算定上の取扱いであり、壁全体の耐力としての設計採用を意味しません。初期Quの正負は上辺伝達力の符号で対応付け、参考骨格は左右同一の柱せい・主筋量で評価します。初期耐力には左右の配筋に応じて方向別の引張側主筋量を使います。参考骨格は左右で配筋が異なる場合には算定できません。
 
-この境界で壁全体の終局せん断耐力を評価するための危険断面、引張側・圧縮側の物理的な判定、軸力や端部拘束に対応する適用範囲は未確定です。反曲点が壁脚フェイスにあるときは、部材内の曲げ分布と拘束条件を含めて設計上の適用を別途確認してください。
+算定は現行どおり維持します。一方、この境界で壁全体の終局せん断耐力を評価するための危険断面、引張側・圧縮側の物理的な判定、軸力や端部拘束に対応する適用範囲は未確定です。反曲点が壁脚フェイスにあるときは、部材内の曲げ分布と拘束条件を含めて壁全体の耐力としての設計上の適用を別途確認してください。初期Quや参考骨格が有限値を返すことは、その断面を設計上の耐力評価に採用できることを保証しません。
+
+壁脚フェイスでM=0かつQ≠0として参考骨格を算定した場合、結果詳細にはせん断スパン比1で算定したことと、壁全体の耐力としての設計採用が未確認であることを表示します。
 
 ### 荒川min／meanの終局せん断耐力
 
@@ -93,7 +95,7 @@ p.716の横筋比上限には1.2%に加えて壁板の鉛直せん断補強筋�
 
 <div class="impl-ref">
 
-**実装参照**：耐力式は `sepika_section::rc_wall_capacity::wall_shear_ultimate`（`crates/sepika-section/src/rc_wall_capacity.rs`）、壁脚内力と初期耐力の参照は `sepika_element::wall::static_face`・`sepika_solver::nonlinear::wall_reference`（`crates/sepika-solver/src/nonlinear/wall_reference.rs`）。
+**実装参照**：耐力式は `sepika_section::rc_wall_capacity::wall_shear_ultimate`（`crates/sepika-section/src/rc_wall_capacity.rs`）、参考骨格は `sepika_design_jp::rc::wall_nonlinear::wall_shear_trilinear`（`crates/sepika-design-jp/src/rc/wall_nonlinear.rs`）、壁脚内力と初期耐力の参照は `sepika_element::wall::static_face`・`sepika_solver::nonlinear::wall_reference`（`crates/sepika-solver/src/nonlinear/wall_reference.rs`）。
 
 </div>
 
