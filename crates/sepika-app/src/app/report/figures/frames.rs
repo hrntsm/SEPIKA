@@ -9,6 +9,7 @@ pub(super) struct Frame<'a> {
     axes: &'a [AxisGroup],
     pub name: String,
     pub plan: bool,
+    pub horizontal: Point,
     pub nodes: BTreeMap<NodeId, Point>,
     pub members: BTreeMap<ElemId, Vec<Point>>,
     pub plates: BTreeMap<sepika_core::ids::WallPlateId, Vec<Point>>,
@@ -67,6 +68,7 @@ pub(super) fn frames<'a>(model: &Model, axes: &'a [AxisGroup]) -> (Vec<Frame<'a>
             axes,
             name: format!("{}　略伏図　X → ／ Y ↑", story.name),
             plan: true,
+            horizontal: [1., 0.],
             nodes,
             members,
             plates: BTreeMap::new(),
@@ -111,6 +113,7 @@ pub(super) fn frames<'a>(model: &Model, axes: &'a [AxisGroup]) -> (Vec<Frame<'a>
                 axes,
                 name: format!("{}　{}通り　略軸組図　Z ↑", group.name, axis.name),
                 plan: false,
+                horizontal: [dx, dy],
                 nodes,
                 members,
                 plates: BTreeMap::new(),
@@ -241,6 +244,40 @@ fn openings(
 }
 
 impl Frame<'_> {
+    pub(super) fn overview(model: &Model, horizontal: Point, name: &str) -> Self {
+        let nodes: BTreeMap<_, _> = model
+            .nodes
+            .iter()
+            .filter(|n| n.coord.iter().all(|v| v.is_finite()))
+            .map(|n| {
+                let [x, y, z] = n.coord;
+                (n.id, [horizontal[0] * x + horizontal[1] * y, z])
+            })
+            .collect();
+        let members = model
+            .elements
+            .iter()
+            .filter_map(|e| {
+                let ids = if e.kind == ElementKind::PanelZone {
+                    e.nodes.get(..1)?
+                } else {
+                    &e.nodes
+                };
+                Some((e.id, projected(ids, &nodes)?))
+            })
+            .collect();
+        Self {
+            axes: &[],
+            name: name.into(),
+            plan: false,
+            horizontal,
+            nodes,
+            members,
+            plates: BTreeMap::new(),
+            ticks: [vec![], vec![]],
+        }
+    }
+
     pub(super) fn draw(&self, f: &mut Figure, model: &Model, labels: bool) {
         for (i, ticks) in self.ticks.iter().enumerate() {
             f.grid(i, ticks.clone());

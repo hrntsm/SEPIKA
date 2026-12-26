@@ -31,6 +31,7 @@ impl Report<'_> {
                     .filter_map(|l| l.source_id.as_ref()),
             )
             .chain(self.drift.iter().filter_map(|r| r.source_id.as_ref()))
+            .chain(self.analysis.iter().map(|a| &a.source_id))
             .chain(&self.metrics.sources)
             .chain(
                 self.holding
@@ -55,6 +56,30 @@ impl Report<'_> {
             }
             Ok(())
         };
+        for a in &self.analysis {
+            evidence(&a.evidence_id, None)?;
+            let mut nodes = HashSet::new();
+            let mut ids = HashSet::new();
+            if a.displacements.iter().flatten().any(|v| !v.is_finite())
+                || a.members.iter().any(|(id, m)| {
+                    !ids.insert(id)
+                        || m.at
+                            .iter()
+                            .any(|(xi, v)| !xi.is_finite() || v.iter().any(|v| !v.is_finite()))
+                })
+                || a.peaks.iter().flatten().any(|v| !v.is_finite())
+                || a.reactions.as_ref().is_some_and(|r| {
+                    r.total_n.iter().any(|v| !v.is_finite())
+                        || r.nodes.iter().any(|(id, row)| {
+                            !nodes.insert(id)
+                                || id.index() >= a.displacements.len()
+                                || row.iter().any(|v| !v.is_finite())
+                        })
+                })
+            {
+                return Err(format!("応力解析 {} の節点・部材・数値が不正です", a.label));
+            }
+        }
         for row in &self.drift {
             finite(
                 &row.evidence_id,

@@ -142,6 +142,11 @@ fn 地震の両方向を保持し解析入力変更で現在値から除外す�
     app.run_seismic(SeismicDir::Y);
     let report = Report::collect(&app).unwrap();
     assert!(report.drift.iter().all(|d| d.source_id.is_some()));
+    for dir in [SeismicDir::X, SeismicDir::Y] {
+        assert!(report.analysis.iter().any(|a| a.key
+            == ResultInputKey::Static(StaticCaseKey::Seismic(dir))
+            && a.reactions.is_some()));
+    }
     assert_ne!(report.drift[0].source_id, report.drift[1].source_id);
     app.core.model.nodes[2].coord[0] += 10.;
     let stale = Report::collect(&app).unwrap();
@@ -150,6 +155,7 @@ fn 地震の両方向を保持し解析入力変更で現在値から除外す�
         .iter()
         .all(|d| d.angle.is_none() && d.reason.is_some()));
     assert!(stale.diagnostics.iter().any(|d| d.status == Status::Stale));
+    assert!(stale.analysis.is_empty());
 }
 
 #[test]
@@ -323,6 +329,7 @@ fn 片方向の不足と抜粋対象外を区別し全形式から同じ章を�
     let options = ReportOptions {
         route_x: ReportRoute::Route3,
         route_y: ReportRoute::Route2,
+        analysis: false,
         checks: false,
         metrics: false,
         holding: false,
@@ -338,6 +345,9 @@ fn 片方向の不足と抜粋対象外を区別し全形式から同じ章を�
     assert!(!files.keys().any(|path| path.starts_with("figures/checks/")));
     assert!(files["index.html"].contains("X ルート3　／　Y ルート2"));
     for path in [
+        "html/06_応力解析.html",
+        "markdown/06_応力解析.md",
+        "data/analysis.json",
         "html/07_断面検定.html",
         "html/08_床板・二次部材.html",
         "html/11_剛性率・偏心率等.html",
@@ -363,6 +373,14 @@ fn 片方向の不足と抜粋対象外を区別し全形式から同じ章を�
             .find(|r| r["id"] == id)
             .unwrap()
     };
+    assert_eq!(row("C27")["x"]["status"], "抜粋対象外");
+    assert!(!files.keys().any(|k| [
+        "figures/forces/",
+        "figures/reactions/",
+        "figures/deformations/"
+    ]
+    .iter()
+    .any(|prefix| k.starts_with(prefix))));
     assert_eq!(row("R06")["y"]["status"], "抜粋対象外");
     assert_eq!(row("R06")["x"]["status"], "指定ルート外");
     assert_eq!(row("D04")["x"]["status"], "数値記録あり");
@@ -591,8 +609,8 @@ fn 既存の章と計算記録を保って全章から同じ版を参照する()
         .collect::<BTreeMap<_, _>>();
     let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
     assert_eq!(manifest["report_id"], report.id);
-    assert_eq!(manifest["schema_version"], 4);
-    assert!(files["index.html"].contains("形式版 4"));
+    assert_eq!(manifest["schema_version"], 5);
+    assert!(files["index.html"].contains("形式版 5"));
     assert!(files["index.html"].contains(&report.id));
     assert_eq!(
         files["data/checks.json"],
@@ -611,6 +629,7 @@ fn 既存の章と計算記録を保って全章から同じ版を参照する()
         "02_使用構造材料",
         "04_構造計算モデル",
         "05_荷重・外力",
+        "06_応力解析",
         "07_断面検定",
         "08_床板・二次部材",
         "10_層間変形角",
@@ -955,6 +974,178 @@ fn 検定比図は丸め前の判定と期間別最大の記録を使い未記�
     assert!(index.contains("0.5　未検定"));
     assert!(!index.contains("期間別最大"));
     assert!(index.contains("主筋中心の検定時記録なし"));
+}
+
+#[test]
+fn 上階の支点反力と反力モーメントを全支点合計と区別して出力する() {
+    use sepika_core::{dof::Dof, ids::NodeId, model::NodalLoad};
+    let mut model = crate::sample::portal_frame();
+    model.nodes[2].restraint.set_fixed(Dof::Uz);
+    model.nodes[2].restraint.set_fixed(Dof::Ry);
+    model.load_cases[0].member.clear();
+    model.load_cases[0].nodal = vec![NodalLoad::manual(
+        NodeId(2),
+        [0., 0., -12345., 0., -3200., 0.],
+    )];
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    app.generate_stories_action();
+    app.run_linear_static(LoadCaseId(0));
+    let report = Report::collect(&app).unwrap();
+    report.validate().unwrap();
+    assert_eq!(report.analysis.len(), 1, "{:?}", report.gaps);
+    let a = &report.analysis[0];
+    let reactions = a.reactions.as_ref().unwrap();
+    assert_eq!(
+        reactions
+            .nodes
+            .iter()
+            .find(|(node, _)| *node == NodeId(2))
+            .unwrap()
+            .1,
+        [0., 0., 12345., 0., 3200., 0.]
+    );
+    assert_eq!(reactions.total_n, [0., 0., 12345.]);
+    assert_eq!(reactions.nodes.len(), 3);
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let svg = files
+        .iter()
+        .find(|(path, body)| path.starts_with("figures/reactions/") && body.contains("2F　略伏図"))
+        .unwrap()
+        .1;
+    assert!(
+        svg.contains("支点反力図")
+            && svg.contains("支点 #2")
+            && svg.contains("Fz 12345")
+            && svg.contains("My 3200")
+    );
+    assert!(svg.contains(&format!("06_応力解析.html#{}", a.reaction_id(2))));
+    assert!(!svg.contains("支点 #0"));
+}
+
+#[test]
+fn 記録値を再集計せず欠落した反力を補完しない() {
+    let mut app = portal_with_axes();
+    let result = &mut app.core.scoped.results.as_mut().unwrap().statics_mut()[0].1;
+    result.support_reactions.as_mut().unwrap().total_n[2] = 123456.75;
+    result.member_forces[0].1.at[0].1 = [17., -23., 31., -40., 56., -67.];
+    result.disp[2][0] = 0.125;
+    app.core.model.axes[0].axes[0].name = "編集後".into();
+    let report = Report::collect(&app).unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let md = &files["markdown/06_応力解析.md"];
+    assert!(md.contains("123456.75"));
+    assert!(!md.contains("編集後"));
+    for (name, expected) in [
+        ("N", "17"),
+        ("Qy", "-23"),
+        ("Qz", "31"),
+        ("Mx", "-40"),
+        ("My", "56"),
+        ("Mz", "-67"),
+    ] {
+        assert!(
+            files
+                .iter()
+                .any(|(path, svg)| path.starts_with("figures/forces/")
+                    && svg.contains("Y1通り")
+                    && svg.contains(&format!("{name} {expected} "))),
+            "{name}"
+        );
+    }
+    assert!(files
+        .iter()
+        .any(|(path, svg)| path.starts_with("figures/deformations/") && svg.contains("X 0.125")));
+    let b = app.core.scoped.results.as_mut().unwrap();
+    b.statics_mut()[0].1.support_reactions = None;
+    b.calculation_records.layouts.clear();
+    let report = Report::collect(&app).unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    assert!(files["markdown/06_応力解析.md"].contains("支点反力の記録なし"));
+    assert!(!files.keys().any(|p| p.starts_with("figures/reactions/")));
+    assert!(files["data/analysis.json"].contains("\"reactions\": null"));
+}
+
+#[test]
+fn 組合せは読込時に復元し未合成のままなら出力時に合成しない() {
+    let mut app = App::default();
+    assert!(app.load_model(input::model(true)));
+    app.run_static_all();
+    let before = Report::collect(&app).unwrap();
+    assert!(
+        before
+            .analysis
+            .iter()
+            .any(|a| matches!(a.key, ResultInputKey::Combo(_)) && a.reactions.is_some()),
+        "{:?}",
+        before.gaps
+    );
+    let data = serde_json::to_value(&before.analysis).unwrap();
+    assert!(app.select_displayed_result(StaticKey::Case(
+        app.core.scoped.results.as_ref().unwrap().statics[0].0
+    )));
+    assert_eq!(
+        serde_json::to_value(&Report::collect(&app).unwrap().analysis).unwrap(),
+        data
+    );
+    let path = std::env::temp_dir().join(format!("{}.ovika", uuid::Uuid::new_v4()));
+    app.save_project_to(path.clone());
+    let mut loaded = App::default();
+    loaded.open_project_from(path.clone());
+    std::fs::remove_file(path).unwrap();
+    let restored = Report::collect(&loaded).unwrap();
+    assert_eq!(serde_json::to_value(&restored.analysis).unwrap(), data);
+    let b = loaded.core.scoped.results.as_mut().unwrap();
+    let id = b.combos[0].1.id;
+    let key = ResultInputKey::Combo(id);
+    let saved = b
+        .calculation_records
+        .layouts
+        .iter_mut()
+        .find(|r| r.key == key)
+        .unwrap();
+    let run = std::mem::replace(&mut saved.terms[0].2, "別実行".into());
+    let mismatch = Report::collect(&loaded).unwrap();
+    assert!(!mismatch.analysis.iter().any(|a| a.key == key));
+    assert!(mismatch
+        .gaps
+        .iter()
+        .any(|g| g.contains("構成ケース・実効係数・実行IDが一致しません")));
+    let b = loaded.core.scoped.results.as_mut().unwrap();
+    b.calculation_records
+        .layouts
+        .iter_mut()
+        .find(|r| r.key == key)
+        .unwrap()
+        .terms[0]
+        .2 = run;
+    b.combos[0].1.clear();
+    let report = Report::collect(&loaded).unwrap();
+    assert!(!report
+        .analysis
+        .iter()
+        .any(|a| a.key == ResultInputKey::Combo(id)));
+    assert!(report
+        .gaps
+        .iter()
+        .any(|g| g.contains("組合せ応答の記録なし")));
+    report.files().unwrap();
+    assert!(loaded.core.scoped.results.as_ref().unwrap().combos[0]
+        .1
+        .cached_response()
+        .is_none());
 }
 
 fn portal_with_axes() -> App {

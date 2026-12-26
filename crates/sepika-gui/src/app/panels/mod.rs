@@ -262,6 +262,7 @@ impl App {
             }
             ui.label("概要・入力・実行記録・計算診断・記載事項一覧は常に収録します。");
             ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut options.analysis, "応力解析・支点反力図");
                 ui.checkbox(&mut options.checks, "断面検定・床板等");
                 ui.checkbox(&mut options.drift, "層間変形角");
                 ui.checkbox(&mut options.metrics, "剛性率・偏心率等");

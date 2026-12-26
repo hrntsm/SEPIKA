@@ -27,6 +27,7 @@ impl<'a> Report<'a> {
             saved_diagnostics: &app.core.scoped.saved_diagnostics,
             inputs: BTreeMap::new(),
             sources: Vec::new(),
+            analysis: Vec::new(),
             checks: Checks::default(),
             drift: Vec::new(),
             gaps: Vec::new(),
@@ -40,6 +41,16 @@ impl<'a> Report<'a> {
         if options.metrics || options.holding {
             report.secondary_rows(app, bundle);
         }
+        if options.analysis {
+            if let Some(b) = bundle {
+                report.analysis_rows(app, b);
+            }
+            if report.analysis.is_empty() {
+                report
+                    .gaps
+                    .push("応力解析　出力可能な静的解析結果なし".into());
+            }
+        }
         if options.checks {
             if let Err(reason) = report.design_rows(app, bundle) {
                 report.checks = Checks::default();
@@ -49,7 +60,7 @@ impl<'a> Report<'a> {
         Ok(report)
     }
 
-    fn source(
+    pub(super) fn source(
         &mut self,
         app: &App,
         b: &ResultsBundle,

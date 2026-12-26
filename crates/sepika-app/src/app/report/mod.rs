@@ -8,6 +8,7 @@ use sepika_design_jp::{CheckKind, SectionCheck};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+mod analysis;
 mod collect;
 mod coverage;
 mod document;
@@ -20,7 +21,7 @@ mod package;
 mod svg;
 mod validate;
 
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub enum ReportRoute {
@@ -36,6 +37,7 @@ pub enum ReportRoute {
 pub struct ReportOptions {
     pub route_x: ReportRoute,
     pub route_y: ReportRoute,
+    pub analysis: bool,
     pub checks: bool,
     pub drift: bool,
     pub metrics: bool,
@@ -47,6 +49,7 @@ impl Default for ReportOptions {
         Self {
             route_x: ReportRoute::Unspecified,
             route_y: ReportRoute::Unspecified,
+            analysis: true,
             checks: true,
             drift: true,
             metrics: true,
@@ -86,6 +89,7 @@ struct Report<'a> {
     metrics: Metrics<'a>,
     holding: Vec<Holding<'a>>,
     drift: Vec<Drift>,
+    analysis: Vec<analysis::Analysis<'a>>,
     checks: Checks<'a>,
     gaps: Vec<String>,
 }

@@ -1,0 +1,241 @@
+use super::*;
+use crate::app::report::analysis::Analysis;
+
+impl Report<'_> {
+    pub(super) fn static_chapter(&self, c: &mut Chapter) {
+        c.note("線形静的解析の存在応力です。検定時の設計応力や割増しは第7章で確認してください。部材局所軸の軸力は引張正、材軸比 ξ は i 端から j 端へ向かいます。");
+        c.note("支点反力は支持ばねを含み、構造物に作用する向きを全体軸で表示します。合計は全支点の並進3成分です。変位は全体座標系です。");
+        for gap in &self.gaps {
+            if gap.starts_with("応力解析　") {
+                c.note(gap.clone());
+            }
+        }
+        let t = c.table(
+            "解析時の荷重状態",
+            &[
+                "荷重・実効係数",
+                "実行ID",
+                "入力版",
+                "全支点の合計 Fx / Fy / Fz (N)",
+                "記録の不足",
+            ],
+        );
+        for (i, a) in self.analysis.iter().enumerate() {
+            let sum = a
+                .reactions
+                .as_ref()
+                .map(|r| format!("{} / {} / {}", r.total_n[0], r.total_n[1], r.total_n[2]));
+            t.row(cells![
+                a.label,
+                a.source_id,
+                inputs::short(&a.snapshot_id),
+                value(sum),
+                a.gaps.join("、")
+            ])
+            .at(&a.evidence_id, &a.label, format!("/{i}"))
+            .source(Some(&a.source_id))
+            .flag(!a.gaps.is_empty());
+        }
+        let mut number = 0;
+        for (i, a) in self.analysis.iter().enumerate() {
+            let model = &self.inputs[&a.snapshot_id].model;
+            c.note(format!(
+                "{}　入力版 {}",
+                a.label,
+                inputs::short(&a.snapshot_id)
+            ));
+            a.draw(c, model, &mut number);
+            if let Some(reactions) = &a.reactions {
+                let t = c.table(
+                    "支点反力・全体座標系",
+                    &[
+                        "節点",
+                        "Fx (N)",
+                        "Fy (N)",
+                        "Fz (N)",
+                        "Mx (N·mm)",
+                        "My (N·mm)",
+                        "Mz (N·mm)",
+                    ],
+                );
+                for (j, (node, [x, y, z, mx, my, mz])) in reactions.nodes.iter().enumerate() {
+                    t.row(cells![node.0, x, y, z, mx, my, mz])
+                        .at(
+                            a.reaction_id(node.index()),
+                            format!("{} 支点 #{}", a.label, node.0),
+                            format!("/{i}/reactions/nodes/{j}"),
+                        )
+                        .link(&a.evidence_id)
+                        .link(a.displacement_id(node.index()));
+                }
+            }
+            let t = c.table(
+                "節点変位・全体座標系",
+                &[
+                    "節点", "X (mm)", "Y (mm)", "Z (mm)", "Rx (rad)", "Ry (rad)", "Rz (rad)",
+                ],
+            );
+            for (j, [x, y, z, mx, my, mz]) in a.displacements.iter().enumerate() {
+                t.row(cells![j, x, y, z, mx, my, mz])
+                    .at(
+                        a.displacement_id(j),
+                        format!("{} 節点 #{j}", a.label),
+                        format!("/{i}/displacements/{j}"),
+                    )
+                    .link(&a.evidence_id);
+            }
+            let t = c.table(
+                "解析断面力・部材局所座標系",
+                &[
+                    "部材",
+                    "位置",
+                    "N (N)",
+                    "Qy (N)",
+                    "Qz (N)",
+                    "Mx (N·mm)",
+                    "My (N·mm)",
+                    "Mz (N·mm)",
+                ],
+            );
+            for (j, (id, m)) in a.members.iter().enumerate() {
+                let member = a.member_id(*id);
+                for (k, (xi, [n, qy, qz, mx, my, mz])) in m.at.iter().enumerate() {
+                    let pos = match *xi {
+                        0. => "i端".to_string(),
+                        1. => "j端".to_string(),
+                        _ => format!("ξ={xi}"),
+                    };
+                    let row = t.row(cells![id.0, pos, n, qy, qz, mx, my, mz]);
+                    let label = format!("{} 部材 #{}", a.label, id.0);
+                    if k == 0 {
+                        row.at(&member, label, format!("/{i}/members/{j}"))
+                            .link(&a.evidence_id);
+                    } else {
+                        row.at(
+                            format!("{member}-{k}"),
+                            format!("{label} ξ={xi}"),
+                            format!("/{i}/members/{j}/1/at/{k}"),
+                        )
+                        .link(&member);
+                    }
+                }
+            }
+            a.faces(c, i);
+        }
+    }
+}
+
+fn face_values(v: &[f64; 6]) -> String {
+    v.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+impl Analysis<'_> {
+    fn faces(&self, c: &mut Chapter, i: usize) {
+        if self.girder_faces.is_empty()
+            && self.column_faces.is_empty()
+            && self.panel_faces.is_empty()
+        {
+            return;
+        }
+        let t = c.table(
+            "フェイス位置の解析断面力・局所 N / Qy / Qz / Mx / My / Mz (N、N·mm)",
+            &["部材", "評価面", "i端から (mm)", "断面力・理由", "反対側"],
+        );
+        let mut add = |id: sepika_core::ids::ElemId,
+                       kind: &str,
+                       j: usize,
+                       k: usize,
+                       name: &str,
+                       pos: Option<f64>,
+                       force: String,
+                       other: Option<String>| {
+            let row = t.row(cells![id.0, name, value(pos), force, value(other)]);
+            let path = if kind == "panel_faces" {
+                format!("/{i}/{kind}/{j}")
+            } else {
+                format!("/{i}/{kind}/{j}/1/{k}")
+            };
+            row.at(
+                format!("{}-{kind}-{j}-{k}", self.evidence_id),
+                format!("部材 #{} {name}", id.0),
+                path,
+            )
+            .link(&self.evidence_id);
+        };
+        for (j, (id, ends)) in self.girder_faces.iter().enumerate() {
+            for (k, r) in ends.iter().enumerate() {
+                let name = ["大梁 i端柱面", "大梁 j端柱面"][k];
+                let f = r.as_ref().map_err(Clone::clone);
+                add(
+                    *id,
+                    "girder_faces",
+                    j,
+                    k,
+                    name,
+                    f.as_ref().ok().map(|s| s.face.position_mm),
+                    f.and_then(|s| s.forces.clone())
+                        .as_ref()
+                        .map(face_values)
+                        .unwrap_or_else(Clone::clone),
+                    r.as_ref()
+                        .ok()
+                        .and_then(|s| s.opposite.as_ref())
+                        .map(|v| v.as_ref().map(face_values).unwrap_or_else(Clone::clone)),
+                );
+            }
+        }
+        for (j, (id, ends)) in self.column_faces.iter().enumerate() {
+            for (k, r) in ends.iter().enumerate() {
+                let Some(r) = r else { continue };
+                let name = ["RC柱 i端大梁面", "RC柱 j端大梁面"][k];
+                let render = |result: &Result<
+                    sepika_solver::statics::linear::RcColumnSectionForces,
+                    String,
+                >| match result {
+                    Ok(v) => v
+                        .iter()
+                        .map(|v| {
+                            v.as_ref()
+                                .map(ToString::to_string)
+                                .unwrap_or_else(Clone::clone)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" / "),
+                    Err(reason) => reason.clone(),
+                };
+                match r {
+                    Ok(s) => add(
+                        *id,
+                        "column_faces",
+                        j,
+                        k,
+                        name,
+                        Some(s.face.position_mm),
+                        render(&s.forces),
+                        s.opposite.as_ref().map(render),
+                    ),
+                    Err(reason) => add(*id, "column_faces", j, k, name, None, reason.clone(), None),
+                }
+            }
+        }
+        for (j, s) in self.panel_faces.iter().enumerate() {
+            let [left, right] = s
+                .forces
+                .each_ref()
+                .map(|v| v.as_ref().map(face_values).unwrap_or_else(Clone::clone));
+            add(
+                s.element,
+                "panel_faces",
+                j,
+                0,
+                "S造仕口フランジ面 i側 / j側",
+                Some(s.position_mm),
+                left,
+                Some(right),
+            );
+        }
+    }
+}

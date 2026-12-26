@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CalculationRecords {
     #[serde(default)]
+    pub(super) layouts: Vec<StaticLayout>,
+    #[serde(default)]
     pub(super) metrics: Option<MetricRecord>,
     #[serde(default)]
     pub(super) holding: Vec<HoldingRecord>,
@@ -26,6 +28,15 @@ pub struct CalculationRecords {
     )>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct StaticLayout {
+    pub peaks: Option<[f64; 6]>,
+    pub key: ResultInputKey,
+    pub run: String,
+    pub axes: Vec<sepika_core::model::AxisGroup>,
+    pub terms: Vec<(StaticCaseKey, f64, String)>,
+}
+
 impl CalculationRecords {
     pub(super) fn forget_holding(&mut self, dir: SeismicDir, sign: PushoverSign) {
         self.holding
@@ -33,6 +44,7 @@ impl CalculationRecords {
     }
 
     pub(super) fn remove(&mut self, remove: &impl Fn(&ResultInputKey) -> bool) {
+        self.layouts.retain(|r| !remove(&r.key));
         if [SeismicDir::X, SeismicDir::Y]
             .into_iter()
             .any(|d| remove(&ResultInputKey::Static(StaticCaseKey::Seismic(d))))
@@ -175,12 +187,40 @@ impl ResultsBundle {
         Ok(run)
     }
 
-    pub(super) fn record_drift(
+    pub(super) fn record_layout(
+        &mut self,
+        model: &Model,
+        key: ResultInputKey,
+        terms: &[(StaticCaseKey, f64)],
+        response: Option<&sepika_solver::statics::linear::StaticOnce>,
+    ) {
+        self.calculation_records.layouts.retain(|r| r.key != key);
+        let Ok(run) = self.run_id(&key) else { return };
+        let terms = terms
+            .iter()
+            .map(|&(case, factor)| {
+                self.run_id(&ResultInputKey::Static(case))
+                    .map(|id| (case, factor, id.to_owned()))
+            })
+            .collect::<Result<Vec<_>, _>>();
+        if let Ok(terms) = terms {
+            self.calculation_records.layouts.push(StaticLayout {
+                peaks: response.map(|r| crate::diagram_view::force_peaks(&r.member_forces)),
+                key,
+                run: run.to_owned(),
+                axes: model.axes.clone(),
+                terms,
+            });
+        }
+    }
+
+    pub(super) fn record_static_case(
         &mut self,
         model: &Model,
         key: StaticCaseKey,
         response: &sepika_solver::statics::linear::StaticOnce,
     ) {
+        self.record_layout(model, ResultInputKey::Static(key), &[], Some(response));
         let StaticCaseKey::Seismic(dir) = key else {
             return;
         };
