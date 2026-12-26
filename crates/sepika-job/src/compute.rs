@@ -184,9 +184,11 @@ fn sync_standard_seismic_cases(
 
 /// 鋼断面形状に鋼材以外の主材料を割り当てた線材は、重量や地震力の生成より前に停止する。
 fn ensure_steel_section_primary_materials(model: &sepika_core::model::Model) -> JobResult<()> {
-    if let Some(reason) = model.elements.iter().find_map(|element| {
-        sepika_element::factory::steel_section_primary_material_issue(element, model)
-    }) {
+    if let Some(reason) = model
+        .elements
+        .iter()
+        .find_map(|element| model.steel_section_primary_material_issue(element))
+    {
         return Err(JobError::InvalidInput(reason));
     }
     Ok(())

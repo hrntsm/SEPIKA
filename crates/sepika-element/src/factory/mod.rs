@@ -35,8 +35,7 @@ pub use input_check::{
     ensure_nonlinear_input_with_basis, ensure_rc_beam_reference_loads,
     ensure_wall_side_column_analysis, nonlinear_frame_analysis_decision, nonlinear_input_issues,
     nonlinear_input_issues_for_kind, prepare_nonlinear_elements, rc_beam_reference_input_issue,
-    rc_beam_reference_load_issues, steel_section_primary_material_issue,
-    time_history_long_term_cases, wall_side_column_input_issue,
+    rc_beam_reference_load_issues, time_history_long_term_cases, wall_side_column_input_issue,
     wall_side_column_input_issue_with_index, wall_side_column_issue_message,
     MissingMemberAssignment,
 };

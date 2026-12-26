@@ -316,7 +316,7 @@ fn inspect_nonlinear_inputs(
             continue;
         }
         accept(None);
-        if let Some(issue) = steel_section_primary_material_issue(elem, model) {
+        if let Some(issue) = model.steel_section_primary_material_issue(elem) {
             issues.push(issue);
             continue;
         }
@@ -443,7 +443,7 @@ pub(super) fn frame_decision(
 ) -> Option<Result<FrameDecision, String>> {
     let method = frame_analysis_method(data, model, Some(kind))?;
     Some((|| {
-        if let Some(issue) = steel_section_primary_material_issue(data, model) {
+        if let Some(issue) = model.steel_section_primary_material_issue(data) {
             return Err(issue);
         }
         let wall_normal = wall_side_column_normal(data, model, Some(kind), index, || Some(method))?;
@@ -457,7 +457,8 @@ pub(super) fn frame_decision(
                 if member.section == data.section {
                     continue;
                 }
-                let issue = steel_section_primary_material_issue(&member, model)
+                let issue = model
+                    .steel_section_primary_material_issue(&member)
                     .or_else(|| {
                         if method == FrameAnalysisMethod::Elastic {
                             None
@@ -727,25 +728,6 @@ pub(crate) fn member_rebar_material_strength_issue(
         "部材 ID {} の主筋の材料 ID {}「{}」の保有水平耐力計算用の入力を確認してください。{reason}",
         data.id.0, material.id.0, material.name
     ))
-}
-
-/// 鋼断面の線材の主材料が鉄筋またはコンクリートの場合に、部材・断面・材料を特定する。
-pub fn steel_section_primary_material_issue(data: &ElementData, model: &Model) -> Option<String> {
-    if !data.kind.is_primary_frame_support() && !matches!(data.kind, ElementKind::Brace) {
-        return None;
-    }
-    let section = model.element_section(data)?;
-    if !section.shape.as_ref().is_some_and(SectionShape::is_steel) {
-        return None;
-    }
-    let material = model.element_material(data)?;
-    (material.category != MaterialCategory::Steel).then(|| {
-        format!(
-            "部材 ID {} の鋼材断面「{}」（断面 ID {}）の主材料「{}」は区分が{}で、鋼材ではありません。\
-             断面の主材料に鋼材を割り当ててください。",
-            data.id.0, section.name, section.id.0, material.name, material.category.label()
-        )
-    })
 }
 
 /// 材料の区分が断面形状と矛盾する場合に、その内容を返す。
@@ -1078,7 +1060,7 @@ pub fn time_history_long_term_cases(
 pub fn elastic_stiffness_input_issue(data: &ElementData, model: &Model) -> Option<String> {
     use crate::frame::beam::BeamPropertyError;
 
-    if let Some(reason) = steel_section_primary_material_issue(data, model) {
+    if let Some(reason) = model.steel_section_primary_material_issue(data) {
         return Some(reason);
     }
     if matches!(data.kind, ElementKind::Brace) {

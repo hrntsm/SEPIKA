@@ -506,9 +506,11 @@ fn prepare_work_model(
     design_period: Option<f64>,
     initialize_stories: bool,
 ) -> Result<PrepareReport, JobError> {
-    if let Some(reason) = model.elements.iter().find_map(|element| {
-        sepika_element::factory::steel_section_primary_material_issue(element, model)
-    }) {
+    if let Some(reason) = model
+        .elements
+        .iter()
+        .find_map(|element| model.steel_section_primary_material_issue(element))
+    {
         return Err(JobError::InvalidInput(reason));
     }
     sepika_load::floor::validate_one_way_directions(model)
