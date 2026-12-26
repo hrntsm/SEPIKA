@@ -2125,6 +2125,14 @@ pub fn collect_rc_ultimate_checks_with_cutoffs(
             )));
         }
         let span_mm = clear_span_mm(model, elem, &hinge_adjacency);
+        if kind == MemberKind::Column {
+            if let Err(reason) = &span_mm {
+                return Err(diagnose(format!(
+                    "ultimate_column_clear_span: RC柱 ID {} の内法高さを確認できません（{reason}）",
+                    elem.id.0
+                )));
+            }
+        }
         let mut check = if model.has_member_end_sections(elem) {
             positioned_check(
                 elem,

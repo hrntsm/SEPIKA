@@ -553,6 +553,17 @@ fn prepare_work_model(
         }
     }
     let panels = apply_rigid_zones_and_panels(model).map_err(JobError::InvalidInput)?;
+    let column_issues = sepika_design_jp::rc::rc_column_clear_height_issues(model);
+    if !column_issues.is_empty() {
+        let reasons = column_issues
+            .into_iter()
+            .map(|(id, reason)| format!("部材 ID {}: {reason}", id.0))
+            .collect::<Vec<_>>()
+            .join("。");
+        return Err(JobError::InvalidInput(format!(
+            "RC柱の内法高さを確認できません。{reasons}"
+        )));
+    }
     let gravity = compute_gravity_auto_load_cases(model)?;
     apply_auto_load_cases(model, &gravity.cases);
     let mut notices = gravity.notices;
