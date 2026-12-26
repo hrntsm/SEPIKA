@@ -77,7 +77,9 @@ impl TrussElement {
         let sec = get_section(model, data.section);
         let mat = get_material(model, sec_material(model, data));
         let a = sec.resolved_area()?;
-        let mass_per_length = model.element_mass_properties(data)?.mass_per_length;
+        let mass_per_length = model
+            .analysis_element_mass_properties(data)?
+            .mass_per_length;
         if !len.is_finite()
             || len <= 0.0
             || !mass_per_length.is_finite()

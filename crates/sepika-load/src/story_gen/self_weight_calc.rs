@@ -29,10 +29,11 @@ fn node_adjacency(model: &Model) -> HashMap<NodeId, Vec<usize>> {
 }
 
 /// 解析の質量行列が線材へ与える単位長さ当たり質量 [t/mm]。
-/// 質量行列の組み立てと同じ [`Model::element_mass_properties`] から求める。
+/// 質量行列の組み立てと同じ [`Model::analysis_element_mass_properties`] から求める。
+/// 鉄骨重量割増率はここで一度だけ掛かっており、呼び出し側で再度掛けない。
 fn analysis_mass_per_length(model: &Model, elem: &ElementData) -> Result<f64, String> {
     model
-        .element_mass_properties(elem)
+        .analysis_element_mass_properties(elem)
         .map(|properties| properties.mass_per_length)
 }
 
@@ -68,13 +69,12 @@ pub(crate) enum SelfWeightItem {
     /// - `extra_bottom_load` は下端節点だけへ加算する設計重量 [N]（通常部の外側。
     ///   柱以外・S 柱・下階柱ありは 0）。
     /// - `mass_equiv` は通常部の物理質量相当の重量 [N]。躯体分は解析の質量行列と同じ
-    ///   幾何（総断面・節点間長）で物理密度（×g）により算定し、鉄骨重量割増 `factor` を
-    ///   乗じる。
-    ///   付加重量（仕上げ・付加線重量）はそのまま残す。
+    ///   幾何（総断面・節点間長）・同じ有効質量特性（鉄骨重量割増を一度だけ適用）で
+    ///   算定する。付加重量（仕上げ・付加線重量）はそのまま残す。
     /// - `extra_bottom_mass_equiv` は `extra_bottom_load` に対応する物理質量相当 [N]。
-    /// - `matrix_mass_equiv` は通常部のうち解析の質量行列（部材密度質量）が受け持つ分 [N]。
-    ///   付加重量・下端付加分は質量行列に対応物がないため含めない。躯体分
-    ///   の割増増分と付加重量が `mass_equiv − matrix_mass_equiv` に残る。
+    /// - `matrix_mass_equiv` は通常部のうち解析の質量行列が受け持つ躯体分 [N]。
+    ///   付加重量・下端付加分は質量行列に対応物がないため含めない。躯体分は
+    ///   `mass_equiv` と同じ有効質量特性から求めるため、両者の差は付加重量だけになる。
     /// - `is_column` は 2 節点の鉛直 Beam（ブレースは false）。
     Line {
         elem_idx: usize,
@@ -353,12 +353,9 @@ pub(crate) fn enumerate_self_weight(
                 let matrix_mass_per_length = analysis_mass_per_length(model, elem)?;
                 let matrix_mass_equiv =
                     sepika_core::units::to_internal::mass_to_weight_n(matrix_mass_per_length * len);
-                let factored_mass_per_length = matrix_mass_per_length * factor;
-                let mass_equiv = sepika_core::units::to_internal::mass_to_weight_n(
-                    factored_mass_per_length * len,
-                ) + extras_per_length * eff_len;
+                let mass_equiv = matrix_mass_equiv + extras_per_length * eff_len;
                 let physical_per_length =
-                    sepika_core::units::to_internal::mass_to_weight_n(factored_mass_per_length)
+                    sepika_core::units::to_internal::mass_to_weight_n(matrix_mass_per_length)
                         + extras_per_length;
 
                 let extra_bottom_load = design_per_length * base_extension_mm;

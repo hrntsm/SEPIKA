@@ -790,6 +790,58 @@ impl Model {
             self.element_shear_rebar_material(elem),
         )
     }
+
+    /// 解析の分布質量に使う断面質量特性。
+    ///
+    /// [`Self::element_mass_properties`] の物理質量特性へ、線材（梁・ブレース）の
+    /// 鋼材には有効な鉄骨重量割増率を掛ける。コンクリート材（`fc` あり）と線材以外は
+    /// 倍率を掛けない。並進質量と断面回転慣性へ同じ倍率を一度だけ適用し、倍率適用後の
+    /// 値が有限な非負値でなければエラーとする。
+    pub fn analysis_element_mass_properties(
+        &self,
+        elem: &ElementData,
+    ) -> Result<SectionMassProperties, String> {
+        let physical = self.element_mass_properties(elem)?;
+        let steel_factor = if matches!(
+            elem.kind,
+            super::ElementKind::Beam | super::ElementKind::Brace
+        ) && self
+            .element_material(elem)
+            .is_some_and(|material| material.fc.is_none())
+        {
+            let raw = self
+                .load_cfg
+                .as_ref()
+                .map_or(1.0, |cfg| cfg.steel_weight_factor);
+            if raw.is_nan() {
+                return Err(format!(
+                    "要素 {} の鉄骨重量割増率が非有限（NaN）です",
+                    elem.id.0
+                ));
+            }
+            self.load_cfg
+                .as_ref()
+                .map_or(1.0, |cfg| cfg.effective_steel_factor())
+        } else {
+            1.0
+        };
+        if steel_factor == 1.0 {
+            return Ok(physical);
+        }
+        let scaled = SectionMassProperties {
+            mass_per_length: physical.mass_per_length * steel_factor,
+            rotary_inertia_y_per_length: physical.rotary_inertia_y_per_length * steel_factor,
+            rotary_inertia_z_per_length: physical.rotary_inertia_z_per_length * steel_factor,
+        };
+        if valid_mass_properties(scaled) {
+            Ok(scaled)
+        } else {
+            Err(format!(
+                "要素 {} の鉄骨重量割増率 {steel_factor} を適用した質量特性が有限な非負値ではありません",
+                elem.id.0
+            ))
+        }
+    }
 }
 
 fn shaped_mass(shape: &SectionShape, main: Option<&Material>) -> SectionMassProperties {
