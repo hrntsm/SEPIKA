@@ -15,11 +15,19 @@ pub use checks::{
 };
 
 use sepika_core::model::{BeamSupport, Material, SecondaryBeamBoltConnection, Section};
+pub use sepika_load::cascade::{PrimaryReceiver, SupportAt};
 use sepika_load::floor::BeamExtremes;
 
 /// 小梁（単純梁・片持ち梁）の設計結果。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BeamDesignResult {
+    /// 検定時の小梁の支持と端部反力。旧記録・未算定・間柱では None。
+    #[serde(default)]
+    pub transfer: Option<Box<BeamTransfer>>,
+    #[serde(default)]
+    pub unchecked_reason: Option<String>,
+    #[serde(default)]
+    pub deflection_limit_denom: Option<f64>,
     #[serde(default)]
     pub bolts: Option<crate::floor_bolt::BeamBoltResult>,
     #[serde(default)]
@@ -55,6 +63,18 @@ pub struct BeamDesignResult {
     /// 部材力や必要な接合検定が不足している場合は総合未検定。
     #[serde(default)]
     pub unchecked: bool,
+}
+
+/// 荷重伝達計算時の端番号順。反力は下向き荷重を正とする。
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BeamTransfer {
+    pub primary: [Option<PrimaryReceiver>; 2],
+    pub member_loads: Vec<sepika_core::model::MemberLoadKind>,
+    pub support: sepika_core::model::BeamSupport,
+    pub supports: [SupportAt; 2],
+    pub reactions_n: [f64; 2],
+    pub endpoints_mm: [[f64; 3]; 2],
+    pub section: sepika_core::ids::SectionId,
 }
 
 pub(super) fn deflection_span_ratio(deflection_mm: f64, span_mm: f64) -> f64 {
@@ -198,6 +218,9 @@ fn check_bending_and_deflection(
     }
     let ratio = bending_ratio.max(deflection_ratio);
     Ok(BeamDesignResult {
+        transfer: None,
+        unchecked_reason: None,
+        deflection_limit_denom: Some(defl_limit_denom),
         bolts: None,
         web_shear: None,
         web_shear_issue: None,
@@ -221,6 +244,9 @@ fn check_bending_and_deflection(
 /// 分配結果が無く断面検定できない小梁の表行（判定は「未」。OK と誤認しない）。
 pub fn beam_unchecked(span: f64) -> BeamDesignResult {
     BeamDesignResult {
+        transfer: None,
+        unchecked_reason: None,
+        deflection_limit_denom: None,
         bolts: None,
         web_shear: None,
         web_shear_issue: None,
@@ -244,6 +270,8 @@ pub fn beam_unchecked(span: f64) -> BeamDesignResult {
 /// スラブ（一方向）の設計結果。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SlabDesignResult {
+    #[serde(default)]
+    pub basis: Option<SlabBasis>,
     /// 設計スパン（短辺）`[mm]`。
     pub span: f64,
     /// 面荷重 w [N/mm²]。
@@ -258,6 +286,15 @@ pub struct SlabDesignResult {
     pub as_req_per_mm: f64,
     /// 1m あたり必要引張鉄筋量 As [mm²/m]（表示用）。
     pub as_req_per_m: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SlabBasis {
+    pub moment_coef: f64,
+    pub cover_mm: f64,
+    pub ft_rebar_mpa: f64,
+    pub j_ratio: f64,
+    pub reinforcement_available: bool,
 }
 
 /// スラブを一方向版として設計し、設計曲げモーメントと必要鉄筋量を算定する。
@@ -281,12 +318,20 @@ pub fn design_slab_oneway(
     let coef = if moment_coef > 0.0 { moment_coef } else { 8.0 };
     let moment = w * span * span / coef;
     let d = (thickness - cover).max(0.0);
-    let as_req_per_mm = if ft_rebar > 0.0 && j_ratio > 0.0 && d > 0.0 {
+    let reinforcement_available = ft_rebar > 0.0 && j_ratio > 0.0 && d > 0.0;
+    let as_req_per_mm = if reinforcement_available {
         moment / (ft_rebar * j_ratio * d)
     } else {
         0.0
     };
     SlabDesignResult {
+        basis: Some(SlabBasis {
+            moment_coef: coef,
+            cover_mm: cover,
+            ft_rebar_mpa: ft_rebar,
+            j_ratio,
+            reinforcement_available,
+        }),
         span,
         w,
         moment,

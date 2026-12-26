@@ -28,6 +28,7 @@ pub struct SteelRouteTwoDemand {
     pub direction_issue: Option<String>,
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SteelRouteTwoStory {
     pub top: StoryId,
     pub total_n: f64,

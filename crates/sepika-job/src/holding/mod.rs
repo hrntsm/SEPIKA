@@ -103,6 +103,8 @@ impl PointRecord {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct HoldingEvidence {
     #[serde(default)]
+    pub groups: Vec<sepika_design_jp::secondary::holding_ds::DsGroupRecord>,
+    #[serde(default)]
     pub history: Option<HoldingHistory>,
     pub ds: PointRecord,
     pub capacity: PointRecord,
@@ -534,6 +536,7 @@ impl HoldingDemand<'_> {
                 })
                 .collect::<Result<Vec<_>, String>>()
         };
+        let groups = std::mem::take(&mut evaluated.groups);
         let member_ranks = evaluated.member_ranks().to_vec();
         let assessment = evaluated.compare_layers(
             above_ground.iter().map(|layer| {
@@ -556,6 +559,7 @@ impl HoldingDemand<'_> {
                 == sepika_solver::nonlinear::pushover::PushoverTermination::TargetReached,
         );
         let evidence = output.evidence.insert(HoldingEvidence {
+            groups,
             history: input.record_history.then(|| {
                 HoldingHistory::collect(
                     evaluation_model,

@@ -250,6 +250,7 @@ pub struct MemberDesignCheckReport<Members = Vec<(ElemId, f64, CheckOutcome)>> {
     /// 部材断面検定（危険断面位置を含む）。
     /// 材軸ねじりとそれを含む組合せを含まない。
     pub member_checks: Members,
+    pub route_two_stories: Vec<crate::steel_route_two::SteelRouteTwoStory>,
     pub diagnostics: Vec<sepika_core::diagnostic::Diagnostic>,
     /// 一部未算定のRC断面で確定した曲げ・せん断。総合判定には含めない。
     pub rc_section_references: Vec<(ElemId, f64, CheckResult)>,
@@ -565,6 +566,7 @@ fn cut_sides_govern_each_component_independently() {
                 side,
                 forces: [None, Some(shear), None, None, None, Some(moment)],
                 amplified_forces: None,
+                unused_limit: None,
                 comparison,
             })),
         };
@@ -3339,6 +3341,7 @@ fn run_member_design_checks_impl(
         Vec::new()
     };
     Ok(MemberDesignCheckReport {
+        route_two_stories: Vec::new(),
         diagnostics,
         member_checks,
         rc_section_references,

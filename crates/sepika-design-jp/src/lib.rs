@@ -300,7 +300,7 @@ pub const MEMBER_TORSION_CHECK_SCOPE: &str = "材軸ねじりとそれを含む�
 pub(crate) const RC_COLUMN_SLENDERNESS_REVIEW: &str = "細長さは別途照査";
 
 mod section_check;
-pub use section_check::{CutSide, SectionCheck, SectionComparison};
+pub use section_check::{CutSide, SectionCheck, SectionComparison, UnusedLimit};
 mod check_ratio;
 pub mod design_batch;
 pub mod design_load;

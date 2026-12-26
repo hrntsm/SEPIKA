@@ -85,6 +85,7 @@ pub fn check_frames<'a>(
             });
             match result {
                 Ok(report) => CheckStatus::Checked(FrameChecks {
+                    route_two_stories: report.route_two_stories,
                     member_checks: group_member_checks(report.member_checks),
                     diagnostics: report.diagnostics,
                     rc_column_ductility_advisories: report.rc_column_ductility_advisories,

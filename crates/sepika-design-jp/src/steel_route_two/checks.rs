@@ -87,6 +87,7 @@ impl From<MemberDesignCheckReport> for ScopedReport {
                     )
                 })
                 .collect(),
+            route_two_stories: report.route_two_stories,
             joint_checks: report.joint_checks,
             wall_checks: report.wall_checks,
             diagnostics: report.diagnostics,
@@ -155,6 +156,7 @@ pub fn apply_steel_route_two(
             return report;
         }
     };
+    report.route_two_stories.clone_from(&demand.stories);
     if let Some(direction_issue) = &demand.direction_issue {
         report.member_checks = ordinary
             .into_iter()

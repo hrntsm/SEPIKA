@@ -46,7 +46,27 @@ pub struct DsInput<'a> {
     pub bond_for: &'a dyn Fn(ElemId) -> RcBondAdoption,
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub enum DsCandidateState {
+    Candidate,
+    Held(Vec<String>),
+    Unavailable,
+}
+
+/// 層ごとの群種別と採用判定前の候補。層番号は下から0始まり。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct DsGroupRecord {
+    pub layer: usize,
+    pub members: Vec<(ElemId, Option<ForceGroup>)>,
+    pub frame: Option<GroupType>,
+    pub wall_or_brace: Option<GroupType>,
+    pub candidate: Result<(MemberRank, f64), String>,
+    pub state: DsCandidateState,
+    pub noncollapsed: bool,
+}
+
 pub struct DsEvaluation {
+    pub groups: Vec<DsGroupRecord>,
     stories: Vec<StoryDs>,
     member_ranks: Vec<(ElemId, MemberRank)>,
     pub wall_details: Vec<String>,
@@ -212,6 +232,7 @@ impl DsEvaluation {
 
 #[derive(Default)]
 struct StoryMembers {
+    ids: Vec<(ElemId, Option<ForceGroup>)>,
     ranks: Vec<MemberRank>,
     steel_ids: Vec<ElemId>,
     steel_group: Option<GroupType>,
@@ -602,6 +623,7 @@ impl DsInput<'_> {
                                 group: Option<ForceGroup>,
                                 story: &mut StoryMembers|
              -> Result<(), String> {
+                story.ids.push((elem.id, group));
                 let steel_member = steel_frame(self.frame)
                     && group == Some(ForceGroup::Frame)
                     && member_structure_kind(model, elem).is_steel_like();
@@ -715,19 +737,39 @@ impl DsInput<'_> {
                 }
             }
         }
+        let mut groups = Vec::with_capacity(stories.len());
         let stories = stories
             .iter()
             .enumerate()
             .map(|(i, members)| {
                 let noncollapsed = include_noncollapsed && !above_ground_indices.contains(&i);
                 let bond_pending = !members.bond_pending.is_empty();
+                let mut kinds = None;
                 let candidate = members.rank(self.manual_rank).and_then(|rank| {
                     if noncollapsed && bond_pending {
                         return Err(members.bond_pending.join("\n"));
                     }
                     let force = layer_forces[i].as_ref().map_err(Clone::clone)?;
                     self.story_ds(&ds_response.cuts[i], members, rank, force, noncollapsed)
-                        .map(|ds| (rank, ds))
+                        .map(|(ds, frame, wall)| {
+                            kinds = Some((frame, wall));
+                            (rank, ds)
+                        })
+                });
+                groups.push(DsGroupRecord {
+                    layer: i,
+                    members: members.ids.clone(),
+                    frame: kinds.map(|k| k.0),
+                    wall_or_brace: kinds.map(|k| k.1),
+                    candidate: candidate.clone(),
+                    state: if candidate.is_err() {
+                        DsCandidateState::Unavailable
+                    } else if bond_pending {
+                        DsCandidateState::Held(members.bond_pending.clone())
+                    } else {
+                        DsCandidateState::Candidate
+                    },
+                    noncollapsed,
                 });
                 StoryDs {
                     candidate,
@@ -736,6 +778,7 @@ impl DsInput<'_> {
             })
             .collect();
         Ok(DsEvaluation {
+            groups,
             stories,
             member_ranks,
             wall_details,
@@ -752,7 +795,7 @@ impl DsInput<'_> {
         rep_rank: MemberRank,
         force: &StoryForceEvaluation,
         noncollapsed: bool,
-    ) -> Result<f64, String> {
+    ) -> Result<(f64, GroupType, GroupType), String> {
         let i = cut.layer;
         let evaluation_model = self.model;
         let beta_u = force.beta_u;
@@ -819,9 +862,9 @@ impl DsInput<'_> {
             explicit_group(rep_rank)
         };
         if matches!(self.frame, FrameType::RcFrame | FrameType::RcWall) {
-            Ok(ds_rc(wall_group, beta_u, cb_group))
+            Ok((ds_rc(wall_group, beta_u, cb_group), cb_group, wall_group))
         } else {
-            Ok(ds_steel(wall_group, beta_u, cb_group))
+            Ok((ds_steel(wall_group, beta_u, cb_group), cb_group, wall_group))
         }
     }
 }
@@ -834,6 +877,7 @@ mod tests {
     fn 算定不能層の上下にかかわらず比較できた層の不足を残す() {
         for missing in [0, 1] {
             let evaluated = DsEvaluation {
+                groups: vec![],
                 stories: (0..2)
                     .map(|i| StoryDs {
                         candidate: if i == missing {

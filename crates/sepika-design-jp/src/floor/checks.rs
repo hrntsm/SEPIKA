@@ -228,6 +228,11 @@ fn design_secondary_beam_checks(
         };
 
         let target = BeamCheckTarget::SecondaryBeam { member: sm.id };
+        let unchecked = |reason: String| {
+            let mut result = super::beam_unchecked(span);
+            result.unchecked_reason = Some(reason);
+            result
+        };
         let entry = transfer.members.get(&sm.id);
         let region = model.floor_region_of_beam(sm.id);
         let region_slab = region.and_then(|r| r.slab_ids.first().copied());
@@ -239,7 +244,7 @@ fn design_secondary_beam_checks(
             .and_then(|(sec, mat)| crate::steel::scope::steel_design_scope_issue(sec, mat))
         {
             support_errors.push(format!("小梁 {} の検定未算定: {reason}", sm.id.0));
-            beam_checks.push((slab_id, target, super::beam_unchecked(span)));
+            beam_checks.push((slab_id, target, unchecked(reason.to_string())));
             continue;
         }
 
@@ -248,22 +253,37 @@ fn design_secondary_beam_checks(
             None => sm.is_cantilever(),
         };
         if !on_single_diaphragm || sm.section.is_none() {
-            beam_checks.push((slab_id, target, super::beam_unchecked(span)));
+            beam_checks.push((
+                slab_id,
+                target,
+                unchecked(
+                    if sm.section.is_none() {
+                        "断面未設定"
+                    } else {
+                        "同一剛床内の支持を確認できません"
+                    }
+                    .into(),
+                ),
+            ));
             continue;
         }
         if let Some(reason) = transfer.member_support_error(sm.id) {
             support_errors.push(format!("小梁 {} の荷重伝達が未確定: {reason}", sm.id.0));
-            beam_checks.push((slab_id, target, super::beam_unchecked(span)));
+            beam_checks.push((slab_id, target, unchecked(reason.to_string())));
             continue;
         }
 
         let Some(entry) = entry.filter(|e| e.distribution_ready) else {
-            beam_checks.push((slab_id, target, super::beam_unchecked(span)));
+            beam_checks.push((slab_id, target, unchecked("荷重分配未確定".into())));
             continue;
         };
 
         let Some((sec, e, _)) = super::secondary_beam_steel_e_and_ft(model, sm)? else {
-            beam_checks.push((slab_id, target, super::beam_unchecked(span)));
+            beam_checks.push((
+                slab_id,
+                target,
+                unchecked("鋼材・断面性能の記録不足".into()),
+            ));
             continue;
         };
         let cantilever = sm.is_cantilever();
@@ -280,14 +300,14 @@ fn design_secondary_beam_checks(
             && ex.q_max <= 1e-9
             && entry.reactions.iter().all(|r| r.abs() <= 1e-9)
         {
-            beam_checks.push((slab_id, target, super::beam_unchecked(span)));
+            beam_checks.push((slab_id, target, unchecked("対象荷重・応答なし".into())));
             continue;
         }
 
         let mat = model
             .secondary_material(sm)
             .ok_or_else(|| format!("小梁 {}: 鋼材が未割当です", sm.id.0))?;
-        let r = super::design_beam_from_forces(
+        let mut r = super::design_beam_from_forces(
             sec,
             mat,
             model.secondary_beam_bolts.get(&sec.name),
@@ -297,6 +317,15 @@ fn design_secondary_beam_checks(
             entry.reactions,
         )
         .map_err(|reason| format!("小梁 {}: {reason}", sm.id.0))?;
+        r.transfer = Some(Box::new(super::BeamTransfer {
+            primary: transfer.primary_receivers(sm.id),
+            member_loads: entry.member_loads.clone(),
+            support,
+            supports: entry.supports,
+            reactions_n: entry.reactions,
+            endpoints_mm: entry.end_points,
+            section: sec.id,
+        }));
         beam_checks.push((slab_id, target, r));
     }
     Ok(())
