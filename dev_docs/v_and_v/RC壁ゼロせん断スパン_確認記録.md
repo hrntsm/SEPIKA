@@ -1,19 +1,24 @@
 # RC壁のゼロせん断スパンと計算経路（#1288）
 
-先行の[#1389](https://github.com/hrntsm/SEPIKA/pull/1389)は基点 `d251cdc1` を用いた限定Verification。本追補は `c47f7b59` の製品経路と原典を照合した。状態🔶。[#1288](https://github.com/hrntsm/SEPIKA/issues/1288)は未完了で、受理条件を拡張・縮小せず、算定動作は変更しない。現在仕様の正本は[壁脚内力と初期耐力](../../docs/design/ultimate/08_RC壁の壁脚内力と初期耐力.md#平均圧縮応力度とせん断スパン比)と[参考骨格](../../docs/theory/nonlinear/rc-backbones/wall-shear.md#耐力骨格点単位)に置く。
+[#1288](https://github.com/hrntsm/SEPIKA/issues/1288)の確定方針に従い、製品の数値結果は維持したまま、初期Quと静的参考骨格ではM=0かつQ≠0のときせん断スパン比を1として算定する契約へそろえた。下位骨格APIは有限な非負の比（0を含む）を受理し、耐力式が一貫して1〜3に制限する。負値・非有限値とQ=0は理由付きで拒否する。状態🔶。壁脚の反曲点断面を壁全体の耐力評価に用いる設計上の適用は未確認であり、算定できることと設計採用できることを区別する。現在仕様の正本は[終局せん断耐力の方式と入力](../../docs/design/ultimate/08_03_RC壁の終局せん断耐力_荒川min_mean.md#平均圧縮応力度とせん断スパン比)と[参考骨格](../../docs/theory/nonlinear/rc-backbones/wall-shear.md#耐力骨格点単位)に置く。判断は[ADR 0312](../adr/0312-rc-wall-zero-shear-span-contract.md)による。先行の[#1389](https://github.com/hrntsm/SEPIKA/pull/1389)は基点 `d251cdc1` の限定Verificationであり、当時の下位APIが比0を拒否していた記録は履歴として残す。
 
 ## 経路ごとの観測
 
 | 入口・試験 | 入力・観測結果 | 実証の限界 |
 | --- | --- | --- |
-| core `zero_shear_span_has_same_capacity_as_lower_bound_for_both_methods` | min/meanとも比0と1のQuが一致 | 比の直接入力。壁内力の発生・採用条件を検証しない |
-| element `selected_method_reaches_both_directions_with_real_area_and_limited_te` | min/meanの正負枝へ比 `[0,1]` を渡すと同じQu | 初期Qu用の下位入口。製品参照求解ではない |
-| design-jp `zero_span_capacity_is_available_but_not_a_reference_skeleton_input` | 下位Quは比0で有限、骨格一括APIは理由付き拒否 | 骨格APIへ渡す比の契約 |
-| design-jp `wall_reference_entry_limits_zero_face_moment_before_skeleton_validation` | 人工内力バッチの厳密Mface=0・Q=±800000 Nを製品共通の静的参考骨格入口へ渡す。min/meanとも比1と同じ骨格 | 実解析で発生した応答ではない。入口が先に1〜3へ制限してから骨格APIへ渡すことを観測 |
+| core `zero_shear_span_has_same_capacity_as_lower_bound_for_both_methods` | min/meanとも比0と1のQuが一致し、有限正値 | 比の直接入力。壁内力の発生・採用条件を検証しない |
+| core `shear_span_ratio_rejects_negative_and_nonfinite_values_for_both_methods` | min/meanとも負値・NaN・正負の∞を理由付きで拒否 | 耐力式へ渡す比の直接入力 |
+| element `selected_method_reaches_both_directions_with_real_area_and_limited_te` | min/meanの正負枝へ比 `[0,1]` を渡すと同じQu。負値・NaN・∞は拒否 | 初期Qu用の下位入口。製品参照求解ではない |
+| element `zero_shear_leaves_span_ratio_unresolved_and_zero_moment_with_shear_is_zero` | Q=0ならM=0でも非零でも比を返さず、Q=±200000 N・M=0なら比0を返す | 回収済み壁脚内力に対する比の算定。製品入口の拒否は別試験 |
+| design-jp `zero_span_skeleton_matches_lower_bound_for_both_methods` | min/meanとも下位骨格APIへ比0を渡すとQc・Qu・βsが比1の骨格と一致 | 骨格APIへの直接入力。実解析応答ではない |
+| design-jp `skeleton_rejects_negative_and_nonfinite_ratio_and_limits_finite_values` | 負値・NaN・正負の∞を理由付きで拒否。比0.5は1、比9は3と同じQu | 骨格APIへ渡す比の契約。負の∞も含む |
+| design-jp `wall_reference_entry_evaluates_zero_face_moment_at_lower_bound_for_both_methods` | 人工内力バッチの厳密Mface=0・Q=±800000 Nを製品共通の静的参考骨格入口へ渡す。min/meanとも比1と同じ骨格。結果詳細に設計採用が未確認である旨を表示 | 実解析で発生した応答ではない。入口は比を前処理せず下位骨格APIへ渡す |
+| design-jp `wall_reference_entry_rejects_zero_face_shear_regardless_of_moment` | Qface=0をMface=0と非零の両方でmin/meanへ渡すと、骨格を返さず理由付き未算定 | 人工内力バッチ。実解析のQ=0発生は別問題 |
 | solver `restrained_wall_ai_reference_can_approach_zero_face_moment_with_nonzero_shear` | 実Ai正負求解でQ=±200000 N、\(\lambda_{raw}<10^{-12}\)。同じモデルの初期Qu参照解決が成功し比1と同じQu | 恒久試験は公差付き近ゼロ。全プラットフォームの厳密0を保証しない |
+| solver `initial_qu_reference_rejects_zero_face_shear_even_when_moment_is_zero` | 水平参照を零としたモデルでmin/meanともQ=0の理由付きエラー | 人工の零参照。実建物のQ=0発生を検証しない |
 | job `preparation_and_pushover_accept_wall_with_reference_moment_near_zero` | 未展開壁版を公開準備→壁展開→Ai実静的解析へ接続して近ゼロを確認し、公開増分計算が有限正の初期Quを保持 | 自動剛床・荷重を含む準備後の受理。GUI手入力の一連操作と実建物Validationは未確認 |
 
-製品の静的参考骨格入口が下限1へ制限するため、下位骨格APIの0拒否を製品のMface=0拒否と同一視できない。初期Qu参照もQ=0は拒否するが、Q≠0かつ比が有限なら0を下位へ渡せる。下位APIの受理だけから、任意の製品入力でその状態が発生したとは判断しない。
+1〜3への制限は耐力式 `wall_shear_ultimate` が一つの責務として行う。下位骨格API `wall_shear_trilinear` は有限な非負の比を検証してそのまま渡し、製品入口の静的参考骨格と増分解析の試行耐力も比を先に制限しない。負値・非有限値は下位骨格APIと耐力式が理由付きで拒否する。Q=0は分母が零なので比を定めず、製品入口と初期Qu参照が理由付きで拒否する。下位APIが比0を受理することは、製品がQ=0や未解決の比を受理することを意味しない。初期Quと静的参考骨格の既存の数値結果は変えない。
 
 ## 反曲点を壁脚フェイスへ置く独立釣合い
 
@@ -47,9 +52,11 @@ jobの初回試行は上側の壁面外水平まで拘束したため、自動�
 
 ## 原典の評価断面と下限1
 
+原典は原画像を直接確認済みである。下表に確認した箇所と、#1288の設計採用に対して確定できない範囲を保持する。
+
 | 原典 | 原画像で確認した箇所 | #1288に対する確認限界 |
 | --- | --- | --- |
-| 『2025年版 建築物の構造関係技術基準解説書』第2版第1刷、付録1-3.1(3)⑥b)、pp.715–716、式(付1.3-32)・(付1.3-33) | 無開口耐力壁の推定式。両式で \(M/(QD)<1\) の場合は1。I形では引張側柱の全主筋面積と、圧縮側柱のせい \(D_c\) を引いた \(d=D-D_c/2\) を用いる。平均軸応力度は全断面積を基準とする。 | 式に入力できる比の扱いは確認できる。壁脚に反曲点がある場合にその断面を壁全体の耐力評価断面とする条件や、\(M=0\) で引張側を特定する規則は該当箇所に示されていない。 |
+| 『2025年版 建築物の構造関係技術基準解説書』第2版第1刷、付録1-3.1(3)⑥b)、pp.715–716、式(付1.3-32)・(付1.3-33) | 無開口耐力壁の推定式。両式で \(M/(QD)<1\) の場合は1、\(M/(QD)>3\) の場合は3。I形では引張側柱の全主筋面積と、圧縮側柱のせい \(D_c\) を引いた \(d=D-D_c/2\) を用いる。平均軸応力度は全断面積を基準とする。 | 式に入力できる比の扱いは確認できる。壁脚に反曲点がある場合にその断面を壁全体の耐力評価断面とする条件や、\(M=0\) で引張側を特定する規則は該当箇所に示されていない。 |
 | 同書pp.713–714、付図1.3-10・11、式(付1.3-28)・(付1.3-29) | 一本柱・三本柱置換のばね配置と剛性低下率の記載。p.716の中間枠梁と主筋の記載は連層壁についてのもの。 | 置換図、剛性低下率用の壁筋比・周辺柱寸法、連層壁の中間枠梁条件は、壁脚反曲点での終局強度式の適用条件を与えない。 |
 | 日本建築学会『鉄筋コンクリート構造計算規準・同解説』2024年、第10版第1刷、19条解説3(2)、pp.313–316、式(解19.9)、解説図19.9–19.12 | mean系の慣用式を示し、\(0.068\)を\(0.053\)にして分母の根号を外す形にも言及する。pp.313–314では原式のスパン比の分母に全せい \(l\) を置き、\(\sigma_0=N/(t_ej_e)\) を用いる。別の扱いとして、有効せいを分母に用いることや、比を1〜3に制限することがあると述べる。p.314は、柱面積を中央に振り替える等価長方形化が、せん断ひび割れ強度や純せん断応力状態で耐力を過大評価し得ると説明する。曲げせん断応力状態でも柱幅が広い場合には同じ評価は保証されない。 | 2025年版の式と軸応力度の分母が異なる。幅の広い柱に対する資料中の有効柱幅の仮定や、縦横筋比を大きく変えたときの資料不足は、現行の反曲点断面での安全性を保証しない。 |
 | 日本建築学会『建築耐震設計における保有耐力と変形性能』1981年、第1版第1刷、RC編3.2、pp.164–165、図3.5・式(3.10.a)・(3.10.b) | 旧単位系の式。\(M,Q\) は危険断面の作用力、I形では引張側柱主筋と圧縮側柱せいを用いる。p.165の1以下を1、3以上を3とする記述は式(3.10.b)を指す。 | 1981年版の記載を2025年版p.756文献6の1990年版へ移さない。危険断面を任意の反曲点に置く規則や \(M=0\) の側柱選択はpp.164–165から確定できない。 |
@@ -86,7 +93,7 @@ jobの初回試行は上側の壁面外水平まで拘束したため、自動�
 
 ## 採用判断と残る確認
 
-本調査の結果、現行の算定・診断を維持し、設計採用判断を保留する。次の条件を確認するまで[#1288](https://github.com/hrntsm/SEPIKA/issues/1288)は未完了とする。
+確定方針により、製品の数値結果は現行どおり維持し、初期Quと静的参考骨格はM=0かつQ≠0のとき比1で算定する。下位骨格APIの受理条件を耐力式へそろえたことは算定契約の整合であり、壁脚の反曲点断面を壁全体の耐力評価に用いる設計上の適用を確認したものではない。設計採用は未確認であり、次の条件を確認するまで算定結果を設計採用の根拠にしない。
 
 - 壁脚に反曲点があるI形無開口壁について、壁全体の危険断面を選ぶ根拠、せん断力と曲げの分布、上下端反力・端部拘束の条件。危険断面の比が下限1より小さい範囲で、比0を含めた採用を評価できるか。
 - 反曲点断面で \(a_t,D_c\) を選ぶ根拠。左右対称で算術上同値となる範囲でも、側柱・壁板への応力伝達と圧縮領域の拘束を確認する。
@@ -96,15 +103,23 @@ jobの初回試行は上側の壁面外水平まで拘束したため、自動�
 
 ## 本追補のローカル検証
 
-Windows、共通target、dev/testのデバッグ情報0で確認した。
+Windows、rustc 1.100.1、cargo 1.100.1、clippy 0.1.100で実行した。このworktree内の既定 `target` を使用し、共有 `CARGO_TARGET_DIR` は使っていない。
 
-- リポジトリ外の一時プログラムで対称壁のフェイス解決成功、右柱変更後の共通フェイス拒否、下位方向別Quの両方式・両枝・軸力2条件を確認した。Pythonの40桁十進計算から得た期待値との差は各結果で \(10^{-8}\) kN未満。加えて各枝の比0と1の同値、および下位入口の引張軸力拒否を確認した。
-- `cargo run -p xtask --locked -- check-docs` は成功（summary 142、links 1055、impl refs 509）。`mdbook build docs` は共有targetに出力して成功し、変更節の生成HTML内の文面・アンカーとV&Vの関連リンクを確認した。`git diff --check` は成功。
-- Chromeのヘッドレス起動は終了コード−36863で停止した。今回の製品文書は説明文のみの変更で、式の組版は先行確認の範囲に留まる。
+| 実行 | 結果 |
+| --- | --- |
+| `cargo test -p sepika-section -p sepika-design-jp -p sepika-solver --lib --locked --no-fail-fast` | section 76件、design-jp 584件、solver 403件が成功。失敗・ignoredとも0件 |
+| `cargo test -p sepika-element --lib --locked` | 654件成功、失敗・ignoredとも0件 |
+| `cargo test -p sepika-job --test rc_wall_zero_span --locked` | 2件成功。壁側柱の適用外理由と近ゼロ実解析の公開増分経路を含む |
+| `cargo clippy -p sepika-section -p sepika-design-jp -p sepika-solver -p sepika-job -p sepika-element --all-targets --locked -- -D warnings` | 成功 |
+| `cargo fmt --all -- --check`・`git diff --check` | 成功 |
+| `cargo run -p xtask --locked -- check-deps` | 成功。直接依存49件と再公開・層の責務・診断台帳を確認 |
+| `cargo run -p xtask --locked -- check-docs` | 成功。summary 565、links 7186、impl refs 621 |
 
-## 先行調査 #1389 のローカル検証
+上記のとおり、下位耐力式・下位骨格API・方向別初期耐力の下位入口と人工内力による製品の静的参考骨格入口では、比0と比1の同値、負値・非有限値の拒否、Q=0の拒否を確認した。実Aiの初期Qu参照と公開準備から増分計算までの経路では、近ゼロの実解析回帰で同じ数値の維持を確認した。製品の既存数値結果を変えないことは、既存の独立算術回帰が引き続き成功することで確認した。本追補では `mdbook build`、GUIの手操作、MCP外部接続、実験Validationを実施していない。文書は `check-docs` が確認した範囲に限る。
 
-Windows、stable 1.100、clippy 0.1.100で実行。dev/testのデバッグ情報は0、共通targetを使用した。
+## 先行調査 #1389 のローカル検証（当時）
+
+以下は当時の記録であり、現在の受理条件と検証結果は上記本追補による。Windows、stable 1.100、clippy 0.1.100で実行。dev/testのデバッグ情報は0、共通targetを使用した。
 
 | 実行 | 結果 |
 | --- | --- |
