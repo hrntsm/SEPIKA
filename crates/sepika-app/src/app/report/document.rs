@@ -116,6 +116,7 @@ macro_rules! cells {
     ($($value:expr),+ $(,)?) => {vec![$(($value).to_string()),+]};
 }
 
+mod analysis_rows;
 pub(super) mod inputs;
 mod results;
 
@@ -156,6 +157,11 @@ impl Report<'_> {
         let mut loads = chapter!("05_荷重・外力", "05　荷重・外力", "model");
         self.loads(&mut loads);
         chapters.push(loads);
+        if self.options.analysis {
+            let mut c = chapter!("06_応力解析", "06　応力解析", "analysis");
+            self.static_chapter(&mut c);
+            chapters.push(c);
+        }
         if self.options.checks {
             let mut checks = chapter!("07_断面検定", "07　断面検定", "checks");
             self.check_drawings(&mut checks);

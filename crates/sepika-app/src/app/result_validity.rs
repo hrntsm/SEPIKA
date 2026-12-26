@@ -478,6 +478,9 @@ impl App {
         self.core.scoped.staleness.design_stale = false;
         self.reject_result_contracts();
         self.reject_unsupported_panel_results(true);
+        if let Some(bundle) = &self.core.scoped.results {
+            bundle.prepare_combination_responses();
+        }
         if let Some(key) = self.core.scoped.last_static {
             if let Err(reason) = self.require_selected_static_input() {
                 let diagnostics = self

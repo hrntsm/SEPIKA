@@ -7,6 +7,7 @@ use serde::Serialize;
 
 mod checks;
 mod frames;
+mod response;
 mod sections;
 
 pub(super) type Point = [f64; 2];
@@ -14,6 +15,9 @@ pub(super) type Point = [f64; 2];
 #[derive(Clone, Copy, Serialize)]
 pub(super) enum Ink {
     Member,
+    Positive,
+    Negative,
+    Displaced,
     Axis,
     Brace,
     Wall,
@@ -61,6 +65,7 @@ pub(super) struct Figure {
 pub(super) enum Shape {
     Path(Vec<Point>, Ink, Option<usize>),
     Circle(Point, f64, Ink),
+    Ordinate(Point, Point, Ink),
     Grid(usize, f64, String),
     Dimension(usize, f64, f64),
 }

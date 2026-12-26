@@ -43,6 +43,15 @@ struct Combined {
     display_error: Option<String>,
 }
 
+impl Combined {
+    fn for_display(&self) -> Result<&StaticOnce, String> {
+        if let Some(reason) = &self.display_error {
+            return Err(reason.clone());
+        }
+        Ok(&self.response)
+    }
+}
+
 /// 組合せの構成ケースと実効係数。合成した応答は保存対象外。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct StoredCombination {
@@ -92,6 +101,20 @@ impl StoredCombination {
             .as_deref()
             .map_err(Clone::clone)
     }
+    pub(super) fn prepare_response(&self, bundle: &ResultsBundle) -> Option<&StaticOnce> {
+        self.get(bundle).ok().map(|c| &c.response)
+    }
+
+    pub(super) fn recorded_response(&self) -> Result<&StaticOnce, String> {
+        let combined = self
+            .response
+            .get()
+            .ok_or("組合せ応答の記録なし")?
+            .as_deref()
+            .map_err(Clone::clone)?;
+        combined.for_display()
+    }
+
     pub(super) fn cached_response(&self) -> Option<&StaticOnce> {
         Some(&self.response.get()?.as_ref().ok()?.response)
     }
@@ -110,6 +133,13 @@ impl StoredCombination {
 }
 
 impl ResultsBundle {
+    pub(super) fn prepare_combination_responses(&self) {
+        // 表示待ちの組合せも計算書の対象。未合成・失敗の別は既存のキャッシュに残す。
+        for (_, combo) in &self.combos {
+            let _ = combo.get(self);
+        }
+    }
+
     pub(super) fn combined(&self, index: usize) -> Result<&StaticOnce, String> {
         let (name, combo) = self
             .combos
@@ -125,13 +155,10 @@ impl ResultsBundle {
             .combos
             .get(index)
             .ok_or("選択組合せの解析結果がありません")?;
-        let result = combo
+        combo
             .get(self)
-            .map_err(|err| format!("荷重組合せ「{name}」: {err}"))?;
-        if let Some(reason) = &result.display_error {
-            return Err(format!("荷重組合せ「{name}」: {reason}"));
-        }
-        Ok(&result.response)
+            .and_then(Combined::for_display)
+            .map_err(|err| format!("荷重組合せ「{name}」: {err}"))
     }
     /// 表示対象の組合せの応答。構成ケース不足・合成不能・非有限の部材力は表示しない。
     pub fn combo_response(&self, index: usize) -> Option<&StaticOnce> {

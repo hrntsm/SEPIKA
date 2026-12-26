@@ -408,7 +408,12 @@ fn ordinary_fixed_udl_reactions_balance_original_force_and_moment() {
         .map(|(id, b, g)| (*id, b.as_ref(), g.as_slice()))
         .collect();
     let ledger = PhysicalLoadLedger::new(&model, &model.load_cases[0]).unwrap();
-    let (_, reactions) = recover_static(&model, &map, &[], &ledger, &entries).unwrap();
+    let (response, reactions) = recover_static(&model, &map, &[], &ledger, &entries).unwrap();
+    let supports = response.support_reactions.unwrap();
+    assert_eq!(supports.nodes.len(), 2);
+    assert!((supports.nodes[0].1[5] + 3e6).abs() < 1e-7);
+    assert!((supports.nodes[1].1[5] - 3e6).abs() < 1e-7);
+    assert!((supports.total_n[1] + 6000.).abs() < 1e-8);
     for reaction in &reactions {
         assert!((reaction[1] + 3000.0).abs() < 1e-8);
     }
@@ -1631,6 +1636,31 @@ fn scalar_axial_model(kind: ElementKind, column: bool) -> Model {
         model.load_cases[0].nodal[0].values = [-1000.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     }
     model
+}
+
+#[test]
+fn 上階の支持ばねと柱脚の反力を記録し未記録ケースをゼロと扱わない() {
+    let model = scalar_axial_model(ElementKind::Beam, true);
+    let r = linear_static_once(&model, model.load_cases[0].id).unwrap();
+    let support = r.support_reactions.as_ref().unwrap();
+    assert_eq!(support.nodes.len(), 2);
+    // 柱と節点ばねは同じ鉛直剛性。
+    assert!((support.nodes[0].1[2] - 500.).abs() < 1e-7);
+    assert_eq!(support.nodes[1].0, NodeId(1));
+    assert!((support.nodes[1].1[2] - 500.).abs() < 1e-7);
+    assert!((support.total_n[2] - 1000.).abs() < 1e-7);
+    let combined = superpose_static(&[(&r, 0.5), (&r, -2.)])
+        .unwrap()
+        .support_reactions
+        .unwrap();
+    assert!((combined.nodes[1].1[2] + 750.).abs() < 1e-7);
+    assert!((combined.total_n[2] + 1500.).abs() < 1e-7);
+    let mut old = r.clone();
+    old.support_reactions = None;
+    assert!(superpose_static(&[(&r, 1.), (&old, 1.)])
+        .unwrap()
+        .support_reactions
+        .is_none());
 }
 
 fn assert_scalar_response(result: &StaticOnce, force: f64, factor: f64) {

@@ -137,7 +137,60 @@ pub struct ParallelSeismicResponse {
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SupportReactions {
+    /// 節点ごとの全体座標系 [Fx, Fy, Fz, Mx, My, Mz] [N, N·mm]。構造物に作用する向き。
+    pub nodes: Vec<(sepika_core::ids::NodeId, [f64; 6])>,
+    /// 全支点の並進反力の合計 [N]。全体 X, Y, Z 順。
+    pub total_n: [f64; 3],
+}
+
+impl SupportReactions {
+    fn from_nodes(nodes: Vec<(sepika_core::ids::NodeId, [f64; 6])>) -> Option<Self> {
+        let mut total_n = [0.; 3];
+        for (_, row) in &nodes {
+            if !row.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            add_scaled_components(&mut total_n, &row[..3], 1.);
+        }
+        total_n
+            .iter()
+            .all(|v| v.is_finite())
+            .then_some(Self { nodes, total_n })
+    }
+
+    fn superpose(first: &StaticOnce, terms: &[(&StaticOnce, f64)]) -> Option<Self> {
+        let mut nodes: Vec<_> = first
+            .support_reactions
+            .as_ref()?
+            .nodes
+            .iter()
+            .map(|(id, _)| (*id, [0.; 6]))
+            .collect();
+        for &(r, factor) in terms {
+            if factor == 0. {
+                continue;
+            }
+            let rows = &r.support_reactions.as_ref()?.nodes;
+            if rows.len() != nodes.len() {
+                return None;
+            }
+            for ((id, dst), (source, src)) in nodes.iter_mut().zip(rows) {
+                if id != source {
+                    return None;
+                }
+                add_scaled_components(dst, src, factor);
+            }
+        }
+        Self::from_nodes(nodes)
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct StaticOnce {
+    /// 固定自由度・支持ばねの支点反力。未記録の場合は None。
+    #[serde(default)]
+    pub support_reactions: Option<SupportReactions>,
     /// 標準 EX/EY 単独の応答で保持する。
     #[serde(default)]
     pub seismic_forces: Option<Box<SeismicForces>>,
@@ -189,6 +242,7 @@ impl StaticOnce {
 
     pub(super) fn empty() -> Self {
         Self {
+            support_reactions: None,
             story_shears: None,
             story_rigidity: Vec::new(),
             wall_shares: Vec::new(),
@@ -350,6 +404,7 @@ pub fn superpose_recorded_responses(
         }
     }
     let result = StaticOnce {
+        support_reactions: SupportReactions::superpose(first, terms),
         story_shears,
         story_rigidity: Vec::new(),
         wall_shares: Vec::new(),
@@ -884,6 +939,7 @@ fn recover_static(
     ]);
     Ok((
         StaticOnce {
+            support_reactions: SupportReactions::from_nodes(state.support_rows(model)),
             story_shears,
             story_rigidity: Vec::new(),
             wall_shares,

@@ -17,6 +17,12 @@ fn store_combination(
         return None;
     };
     bundle.record_scoped_input(ResultInputKey::Combo(id), input, reference);
+    bundle.record_layout(
+        model,
+        ResultInputKey::Combo(id),
+        &res.terms,
+        res.prepare_response(bundle),
+    );
     let mut label = combo.name.clone();
     res.update_label(&mut label, crate::app::combination_label(model, combo));
     let pos = match bundle.combos.iter().position(|(_, c)| c.id == id) {
@@ -123,6 +129,7 @@ impl App {
             }
             store_combination(bundle, &self.core.model, row, input, reference.clone());
         }
+        bundle.prepare_combination_responses();
         true
     }
 
@@ -162,11 +169,12 @@ impl App {
                 self.clear_attempt(&DiagnosticScope::Static(key));
                 let mut bundle = self.take_results_for_analysis();
                 bundle.record_scoped_input(input_key, input, self.result_source_reference());
-                bundle.record_drift(&self.core.model, key, &res);
+                bundle.record_static_case(&self.core.model, key, &res);
 
                 let statics = bundle.statics_mut();
                 statics.retain(|(id, _)| *id != key);
                 statics.push((key, res));
+                bundle.prepare_combination_responses();
                 self.core.scoped.results = Some(bundle);
                 if matches!(key, StaticCaseKey::Seismic(_)) {
                     self.record_story_metrics();
@@ -524,7 +532,7 @@ impl App {
                     input.clone(),
                     reference.clone(),
                 );
-                bundle.record_drift(&self.core.model, *key, response);
+                bundle.record_static_case(&self.core.model, *key, response);
             }
             let statics = bundle.statics_mut();
             statics.retain(|(key, _)| !cases.iter().any(|(k, _, _)| k == key));
@@ -541,6 +549,7 @@ impl App {
             last_combo = Some(pos);
         }
 
+        bundle.prepare_combination_responses();
         let display = match last_combo {
             Some(pos) => Some(StaticKey::Combo(pos)),
             None if select_case => last_case.map(StaticKey::Case),
@@ -646,6 +655,7 @@ impl App {
             .retain(|(key, _)| !excluded.0.contains(key));
         bundle.combos.retain(|(_, c)| !excluded.1.contains(&c.id));
         bundle.remove_inputs(excluded_input);
+        bundle.prepare_combination_responses();
         if invalid_design || invalid_display && bundle.design_rows.is_empty() {
             bundle.clear_design_results();
         }
@@ -715,11 +725,6 @@ impl App {
         self.core.scoped.last_static = Some(key);
         self.notify(Change::StaticSelected(key));
         if let Some(bundle) = self.core.scoped.results.as_mut() {
-            for (i, (_, combo)) in bundle.combos.iter_mut().enumerate() {
-                if key != StaticKey::Combo(i) {
-                    combo.clear();
-                }
-            }
             if let (true, StaticKey::Combo(i)) = (bundle.check_all_combinations, key) {
                 let id = bundle.combos[i].1.id;
                 if let Some(index) = bundle.design_rows.iter().position(|r| {

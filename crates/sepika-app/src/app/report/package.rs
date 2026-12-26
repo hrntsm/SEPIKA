@@ -39,6 +39,9 @@ impl Report<'_> {
         ];
         let coverage = self.coverage();
         files.push(("data/coverage.json", json_text(&coverage)?));
+        if self.options.analysis {
+            files.push(("data/analysis.json", json_text(&self.analysis)?));
+        }
         if self.options.checks {
             files.push(("data/checks.json", json_text(&self.checks)?));
         }

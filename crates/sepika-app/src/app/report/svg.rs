@@ -34,7 +34,7 @@ impl View {
                     include(1, y + r);
                 }
                 Shape::Grid(axis, v, _) => include(*axis, *v),
-                Shape::Dimension(..) => {}
+                Shape::Dimension(..) | Shape::Ordinate(..) => {}
             }
         }
         let mut center = [0.; 2];
@@ -61,6 +61,9 @@ impl View {
 fn paint(ink: Ink) -> (&'static str, &'static str, f64, &'static str) {
     use Ink::*;
     match ink {
+        Positive => ("#1259a2", "none", 2.5, "none"),
+        Negative => ("#ad4331", "none", 2.5, "none"),
+        Displaced => ("#00796b", "none", 3., "8 3"),
         Axis => ("#829ba8", "none", 1., "7 5"),
         Member => ("#21465e", "none", 5., "none"),
         Brace => ("#784c17", "none", 4., "10 4"),
@@ -92,6 +95,11 @@ fn draw(out: &mut String, v: &View, s: &Shape) {
                 write!(out, "{x:.2},{y:.2} ").unwrap();
             }
             out.push_str("\"/>\n");
+        }
+        Shape::Ordinate(p, [dx, dy], ink) => {
+            let [x, y] = v.project(*p);
+            let (stroke, _, width, _) = paint(*ink);
+            writeln!(out,r#"<path d="M{x:.2} {y:.2}l{:.2} {:.2}" stroke="{stroke}" stroke-width="{width}"/>"#,dx*34.,-dy*34.).unwrap();
         }
         Shape::Circle(p, r, ink) => {
             let (stroke, fill, width, _) = paint(*ink);

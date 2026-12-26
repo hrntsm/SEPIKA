@@ -1,0 +1,241 @@
+use super::{
+    frames::{self, Frame},
+    *,
+};
+use crate::{app::report::analysis::Analysis, diagram_view::ForceComponent};
+use sepika_core::{ids::ElemId, model::ElementKind};
+
+fn compact(v: f64) -> String {
+    if v == 0. {
+        return "0".into();
+    }
+    if v.abs() < 0.001 || v.abs() >= 1e5 {
+        format!("{v:.5e}")
+    } else {
+        format!("{v:.6}")
+    }
+}
+
+fn label(value: f64) -> String {
+    if value != 0. && !(0.001..1e6).contains(&value.abs()) {
+        format!("{value:+.3e}")
+    } else {
+        format!("{value:+.3}")
+    }
+}
+
+fn ink(v: f64) -> Ink {
+    if v < 0. {
+        Ink::Negative
+    } else {
+        Ink::Positive
+    }
+}
+
+fn segment<'a>(view: &'a Frame<'_>, id: ElemId, model: &Model) -> Option<&'a [Point]> {
+    let points = view.members.get(&id)?;
+    let e = model.element(id)?;
+    (matches!(
+        e.kind,
+        ElementKind::Beam | ElementKind::Brace | ElementKind::Damper
+    ) && e.nodes.len() == 2
+        && points.len() == 2
+        && points[0] != points[1])
+        .then_some(points.as_slice())
+}
+
+impl Analysis<'_> {
+    pub(in crate::app::report) fn draw(&self, c: &mut Chapter, model: &Model, number: &mut usize) {
+        let (mut views, _) = frames::frames(model, self.axes);
+        let unplaced = self.members.iter().any(|(id, _)| {
+            model.element(*id).is_some_and(|e| e.nodes.len() == 2)
+                && !views.iter().any(|v| segment(v, *id, model).is_some())
+        });
+        if unplaced
+            || model
+                .nodes
+                .iter()
+                .any(|n| !views.iter().any(|v| v.nodes.contains_key(&n.id)))
+        {
+            for (dir, caption) in [
+                ([1., 0.], "全体 XZ 投影（重なりあり）"),
+                ([0., 1.], "全体 YZ 投影（重なりあり）"),
+            ] {
+                views.push(Frame::overview(model, dir, caption));
+            }
+        }
+        let mut placed = std::collections::HashSet::new();
+        for view in &views {
+            if view.nodes.is_empty() {
+                continue;
+            }
+            let mut figure = |c: &Chapter, kind: &str, title: &str, legend| {
+                *number += 1;
+                let mut f = Figure::new(
+                    kind,
+                    *number,
+                    c,
+                    format!("{title}　{}　{}", view.name, self.label),
+                    &self.snapshot_id,
+                    legend,
+                );
+                f.sources.push(self.source_id.clone());
+                view.draw(&mut f, model, false);
+                f
+            };
+            if let Some(support) = &self.reactions {
+                if support
+                    .nodes
+                    .iter()
+                    .any(|(id, _)| view.nodes.contains_key(id))
+                {
+                    let mut f = figure(
+                        c,
+                        "reactions",
+                        "支点反力図",
+                        "全体軸　図中は Fz (N)　青 ＋ ／ 赤 −　力 N・モーメント N·mm　合計は全支点",
+                    );
+                    for &(id, [x, y, z, mx, my, mz]) in &support.nodes {
+                        let Some(&p) = view.nodes.get(&id) else {
+                            continue;
+                        };
+                        f.item(
+                            Some(p),
+                            ink(z),
+                            label(z),
+                            format!(
+                                "支点 #{}　Fx {x}　Fy {y}　Fz {z}　Mx {mx}　My {my}　Mz {mz}",
+                                id.0
+                            ),
+                            Some(self.reaction_id(id.index())),
+                        );
+                    }
+                    let [x, y, z] = support.total_n;
+                    f.item(
+                        None,
+                        Ink::Member,
+                        "全支点".into(),
+                        format!("合計 (N)　Fx {x}　Fy {y}　Fz {z}"),
+                        Some(self.evidence_id.clone()),
+                    );
+                    c.add_figure(f);
+                }
+            }
+            let mut f = figure(
+                c,
+                "deformations",
+                "変形図",
+                "実線 変形前　緑破線 節点変位100倍・節点間は直線　全体変位 mm　回転 rad",
+            );
+            let shifted = |id: &sepika_core::ids::NodeId| {
+                let [x, y] = view.nodes.get(id)?;
+                let [u, v, w, ..] = *self.displacements.get(id.index())?;
+                let [dx, dy] = view.horizontal;
+                let [a, b] = if view.plan {
+                    [u, v]
+                } else {
+                    [u * dx + v * dy, w]
+                };
+                Some([x + 100. * a, y + 100. * b])
+            };
+            for id in view.members.keys() {
+                if segment(view, *id, model).is_none() {
+                    continue;
+                }
+                if let Some(points) = model
+                    .element(*id)
+                    .and_then(|e| e.nodes.iter().map(shifted).collect::<Option<Vec<_>>>())
+                {
+                    f.path(points, Ink::Displaced);
+                }
+            }
+            for id in view.nodes.keys() {
+                let [x, y, z, rx, ry, rz] = self.displacements[id.index()];
+                f.item(
+                    shifted(id),
+                    Ink::Displaced,
+                    format!("N{}", id.0),
+                    format!(
+                        "X {}　Y {}　Z {}　Rx {}　Ry {}　Rz {}",
+                        compact(x),
+                        compact(y),
+                        compact(z),
+                        compact(rx),
+                        compact(ry),
+                        compact(rz)
+                    ),
+                    Some(self.displacement_id(id.index())),
+                );
+            }
+            c.add_figure(f);
+            let lines: Vec<_> = self
+                .members
+                .iter()
+                .filter_map(|(id, m)| Some((*id, m, segment(view, *id, model)?)))
+                .collect();
+            if lines.iter().all(|(_, m, _)| m.at.is_empty()) {
+                continue;
+            }
+            for component in ForceComponent::ALL {
+                let i = component.force_index();
+                let unit = if component.is_moment() { "N·mm" } else { "N" };
+                let name = component.label();
+                let mut f=figure(c,"forces",&format!("応力図 {name} ({unit})"),"局所軸　青 ＋ ／ 赤 −　N 引張正　棒は記録点の値・点間補間なし　材軸比 ξ は i → j");
+                for &(id, m, pts) in &lines {
+                    placed.insert(id);
+                    let [a, b] = [pts[0], pts[1]];
+                    let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+                    let length = dx.hypot(dy);
+                    for (k, (xi, values)) in m.at.iter().enumerate() {
+                        let v = values[i];
+                        let p = [a[0] + dx * xi, a[1] + dy * xi];
+                        if let Some(peak) = self.peaks.map(|r| r[i]).filter(|p| *p > 0.) {
+                            let scale = v / peak;
+                            f.shapes.push(Shape::Ordinate(
+                                p,
+                                [-dy / length * scale, dx / length * scale],
+                                ink(v),
+                            ));
+                        }
+                        let member = self.member_id(id);
+                        let target = if k == 0 {
+                            member
+                        } else {
+                            format!("{member}-{k}")
+                        };
+                        f.item(
+                            Some(p),
+                            ink(v),
+                            label(v),
+                            format!("部材 #{}　ξ={xi}　{name} {v} {unit}", id.0),
+                            Some(target),
+                        );
+                    }
+                }
+                c.add_figure(f);
+            }
+        }
+        let mut missing = Vec::new();
+        for (id, _) in self.members {
+            if !placed.contains(id) {
+                missing.push(format!(
+                    "部材 #{}　材軸を特定できないため数値表を参照",
+                    id.0
+                ));
+            }
+        }
+        if let Some(support) = &self.reactions {
+            for (node, _) in &support.nodes {
+                if !views.iter().any(|v| v.nodes.contains_key(node)) {
+                    missing.push(format!(
+                        "支点 #{}　図示用座標がないため支点反力表を参照",
+                        node.0
+                    ));
+                }
+            }
+        }
+        for gap in missing {
+            c.note(gap);
+        }
+    }
+}

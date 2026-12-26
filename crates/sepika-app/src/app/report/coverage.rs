@@ -84,6 +84,24 @@ impl Report<'_> {
                 row.file = Some("model");
                 partial = Some("全階・全通りの対応を要確認");
             }
+            "C25" | "C27" if self.options.analysis || id == "C27" => {
+                omitted = !self.options.analysis;
+                for a in &self.analysis {
+                    if matches!(a.key,ResultInputKey::Static(StaticCaseKey::Seismic(d)) if d!=dir) {
+                        continue;
+                    }
+                    if !a.members.is_empty() || (id == "C27" && a.reactions.is_some()) {
+                        row.evidence_ids.push(&a.evidence_id);
+                    }
+                    for reason in &a.gaps {
+                        row.gaps.push(format!("{}　{reason}", a.label));
+                    }
+                }
+                if !row.evidence_ids.is_empty() {
+                    row.file = Some("analysis");
+                    partial = Some("全荷重・全架構の対応と記載内容は要確認");
+                }
+            }
             "C25" | "C28" | "C29" | "C30" | "C31" => {
                 omitted = !self.options.checks;
                 for l in &self.checks.loads {

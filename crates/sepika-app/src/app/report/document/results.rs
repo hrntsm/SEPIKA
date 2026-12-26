@@ -331,6 +331,14 @@ impl Report<'_> {
                 .source(self.checks.source_id.as_ref())
                 .source(self.load_source(&p.load))
                 .flag(p.ok != Some(true) || p.reason.is_some());
+            if let Some(a) = self.analysis.iter().find(|a| a.key == p.load) {
+                if a.members
+                    .iter()
+                    .any(|(id, m)| *id == p.member && !m.at.is_empty())
+                {
+                    row.link(a.member_id(p.member));
+                }
+            }
             if let Some(first) = p.components.first() {
                 row.jump(2, &first.evidence_id);
             }
