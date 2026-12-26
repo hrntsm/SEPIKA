@@ -9,7 +9,7 @@ use sepika_element::frame::member_load::{
 use super::{combine_incomplete_reasons, retain_governing_section_checks, strength_outcomes};
 use crate::steel::{
     check_h_column_local_buckling_applicability, column_span_parameters, StaticColumnSectionCheck,
-    SAME_POINT_SHEAR_FORMULA,
+    SymmetricHFullTension, SAME_POINT_SHEAR_FORMULA,
 };
 use crate::{
     CheckComponent, CheckKind, CheckOutcome, CheckResult, DesignCtx, MemberForcesAt, SteelDesign,
@@ -81,6 +81,7 @@ pub(super) fn check(
         return false;
     }
     let mut span_reason = None;
+    let mut span_reason_is_lateral_support = false;
     let mut span_description = None;
     let mut saved_parameters = None;
     let mut assumed_c = false;
@@ -93,7 +94,9 @@ pub(super) fn check(
         Ok((span, axes)) => {
             let length_mm = dist(axes[0], axes[1]);
             let interval = format!("実材軸の補剛区間 [0, {length_mm:.3}] mm");
-            let verified = support_interval(model, elem, ctx, *axes, length_mm).and_then(|()| {
+            let support = support_interval(model, elem, ctx, *axes, length_mm);
+            let lateral_support_unconfirmed = support.is_err();
+            let verified = support.and_then(|()| {
                 if let Some(parameters) = column_span_parameters(
                     span.interior_maximum,
                     span.monotonic,
@@ -128,10 +131,14 @@ pub(super) fn check(
                 }
                 Err(reason) => {
                     span_reason = Some(reason.to_owned());
+                    span_reason_is_lateral_support = lateral_support_unconfirmed;
                     format!("実材軸 [0, {length_mm:.3}] mm")
                 }
             });
             if partial_recovery {
+                if span.combination_issue.is_some() {
+                    span_reason_is_lateral_support = false;
+                }
                 span_reason = combine_incomplete_reasons(span_reason, span.combination_issue);
             }
             verified.ok()
@@ -170,6 +177,7 @@ pub(super) fn check(
         let section_issue =
             combine_incomplete_reasons(section_issue.map(str::to_owned), local_issue);
         let f = MemberForcesAt::from_available(xi, force);
+        let full_tension = SymmetricHFullTension::resolve(&f, sec).is_some();
         let parameters = if f.n.is_some_and(|n| n > 0.0) && f.my.is_some_and(|my| my != 0.0) {
             None
         } else {
@@ -267,7 +275,15 @@ pub(super) fn check(
                 format!("{reason}。{detail}")
             }
         });
-        let incomplete = combine_incomplete_reasons(section_reason, span_reason.as_deref());
+        let lateral_support_only = full_tension && span_reason_is_lateral_support;
+        let incomplete = combine_incomplete_reasons(
+            section_reason,
+            if lateral_support_only {
+                None
+            } else {
+                span_reason.as_deref()
+            },
+        );
         strength_outcomes(outcome, incomplete.as_deref()).collect()
     };
     let check_same_cut =

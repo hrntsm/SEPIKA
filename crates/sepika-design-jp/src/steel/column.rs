@@ -122,6 +122,68 @@ impl ColumnLateralBuckling {
     }
 }
 
+/// 上下対称H形鋼柱で全断面が引張となる応力度。
+///
+/// 最大引張応力度は σt+σby+σbz、最小応力度は σt-(σby+σbz)。
+/// 最小応力度が0以上なら全断面が引張となる。
+/// 二軸曲げを含むため、この判定は柱の通常検定と単一補剛区間の検定で共有する。
+#[derive(Clone, Copy)]
+pub(crate) struct SymmetricHFullTension {
+    pub(crate) sigma_t_mpa: f64,
+    pub(crate) strong_bending_mpa: f64,
+    pub(crate) weak_bending_mpa: f64,
+}
+
+impl SymmetricHFullTension {
+    pub(crate) fn resolve(forces: &MemberForcesAt, sec: &Section) -> Option<Self> {
+        super::symmetric_h_web(sec)?;
+        let positive = |value: f64| value.is_finite() && value > 0.0;
+        if !positive(sec.area) {
+            return None;
+        }
+        let (n, my, mz) = (forces.n?, forces.my?, forces.mz?);
+        if !n.is_finite() || n <= 0.0 {
+            return None;
+        }
+        let sigma_t_mpa = n / nonzero(sec.area);
+        let strong_bending_mpa = if mz == 0.0 {
+            0.0
+        } else {
+            if !positive(sec.iy) || !positive(sec.depth) {
+                return None;
+            }
+            mz.abs() / nonzero(section_modulus(sec.iy, sec.depth / 2.0))
+        };
+        let weak_bending_mpa = if my == 0.0 {
+            0.0
+        } else {
+            if !positive(sec.iz) || !positive(sec.width) {
+                return None;
+            }
+            my.abs() / nonzero(section_modulus(sec.iz, sec.width / 2.0))
+        };
+        if ![sigma_t_mpa, strong_bending_mpa, weak_bending_mpa]
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            return None;
+        }
+        (sigma_t_mpa >= strong_bending_mpa + weak_bending_mpa).then_some(Self {
+            sigma_t_mpa,
+            strong_bending_mpa,
+            weak_bending_mpa,
+        })
+    }
+
+    pub(crate) fn ratio(self, ft_mpa: f64) -> f64 {
+        (self.sigma_t_mpa + self.strong_bending_mpa + self.weak_bending_mpa) / safe_denom(ft_mpa)
+    }
+
+    pub(crate) fn minimum_mpa(self) -> f64 {
+        self.sigma_t_mpa - (self.strong_bending_mpa + self.weak_bending_mpa)
+    }
+}
+
 pub(crate) fn check_symmetric_h_plate_slenderness(
     forces: &MemberForcesAt,
     sec: &Section,
@@ -554,6 +616,9 @@ pub(super) fn check_column(
     } = a;
     let bending = super::BendingStresses::new(mz, my, z_strong, z_weak);
     let (sigma_bx, sigma_by) = (bending.strong, bending.weak);
+    let full_tension = (!matches!(lateral_buckling, ColumnLateralBuckling::OutsideScope))
+        .then(|| SymmetricHFullTension::resolve(forces, sec))
+        .flatten();
     let buckling_note =
         if ctx.lk_y.unwrap_or(ctx.length) == 0.0 && ctx.lk_z.unwrap_or(ctx.length) == 0.0 {
             "（座屈長さ0のため座屈無視 λ=0）"
@@ -581,31 +646,48 @@ pub(super) fn check_column(
             tension,
         )
     });
-    let (axial_stress, ratio_axial_bend, axial_basis) =
-        if let Some((axial_mpa, _, _, compression, tension)) = effective_ratios {
-            (
-                axial_mpa,
-                compression.max(tension),
-                "9.1(3)の有効断面による圧縮+強軸曲げ: 式(6.1)・(6.2)",
-            )
-        } else if n < 0.0 {
-            let sigma_c = n.abs() / area;
-            let ratio = combined_ratio(sigma_c / safe_denom(fc_val));
-            (sigma_c, ratio, "圧縮+曲げ: σc/fc(座屈考慮)+ΣσB/fb")
-        } else if let Some(ratios) = &tension_bending {
-            (
-                sigma_t,
-                ratios.governing(),
-                if mz == 0.0 {
-                    "引張: σt/ft"
-                } else {
-                    "引張+強軸曲げ: 式(6.3)・(6.4)"
-                },
-            )
+    let (axial_stress, ratio_axial_bend, axial_basis) = if let Some((
+        axial_mpa,
+        _,
+        _,
+        compression,
+        tension,
+    )) = effective_ratios
+    {
+        (
+            axial_mpa,
+            compression.max(tension),
+            "9.1(3)の有効断面による圧縮+強軸曲げ: 式(6.1)・(6.2)",
+        )
+    } else if n < 0.0 {
+        let sigma_c = n.abs() / area;
+        let ratio = combined_ratio(sigma_c / safe_denom(fc_val));
+        (sigma_c, ratio, "圧縮+曲げ: σc/fc(座屈考慮)+ΣσB/fb")
+    } else if let Some(full) = full_tension {
+        let basis = if full.strong_bending_mpa == 0.0 && full.weak_bending_mpa == 0.0 {
+            "引張: σt/ft"
+        } else if full.weak_bending_mpa == 0.0 {
+            "引張+強軸曲げ: 式(6.3) Rt=(σt+σby)/ft（全断面引張のため横座屈を考慮しない）"
+        } else if full.strong_bending_mpa == 0.0 {
+            "引張+弱軸曲げ: Rt=(σt+σbz)/ft（全断面引張）"
         } else {
-            let ratio = combined_ratio(sigma_t / safe_denom(ft_val));
-            (sigma_t, ratio, "引張+曲げ: σt/ft+ΣσB/fb")
+            "引張+二軸曲げ（全断面引張）: Rt=(σt+σby+σbz)/ft（二軸への準用、横座屈を考慮しない）"
         };
+        (full.sigma_t_mpa, full.ratio(ft_val), basis)
+    } else if let Some(ratios) = &tension_bending {
+        (
+            sigma_t,
+            ratios.governing(),
+            if mz == 0.0 {
+                "引張: σt/ft"
+            } else {
+                "引張+強軸曲げ: 式(6.3)・(6.4)"
+            },
+        )
+    } else {
+        let ratio = combined_ratio(sigma_t / safe_denom(ft_val));
+        (sigma_t, ratio, "引張+曲げ: σt/ft+ΣσB/fb")
+    };
 
     let term_label = match ctx.term {
         LoadTerm::Long => "長期",
@@ -617,37 +699,45 @@ pub(super) fn check_column(
         basis.push_str("。許容圧縮応力度は");
         basis.push_str(ctx.steel_compression_method.label());
     }
-    let (fb_strong_detail, ratio_label) = match lateral_buckling {
-        ColumnLateralBuckling::Unconfirmed(_) => {
-            (format!("fbX上限={fb_strong:.4} N/mm²"), "軸曲げ比の下限")
+    let (fb_strong_detail, ratio_label) = if full_tension.is_some() {
+        ("fbX=対象外（全断面引張）".into(), "軸曲げ比")
+    } else {
+        match lateral_buckling {
+            ColumnLateralBuckling::Unconfirmed(_) => {
+                (format!("fbX上限={fb_strong:.4} N/mm²"), "軸曲げ比の下限")
+            }
+            ColumnLateralBuckling::NoStrongAxisBending => {
+                ("fbX=対象外（強軸曲げなし）".into(), "軸曲げ比")
+            }
+            _ => (format!("fbX={fb_strong:.4} N/mm²"), "軸曲げ比"),
         }
-        ColumnLateralBuckling::NoStrongAxisBending => {
-            ("fbX=対象外（強軸曲げなし）".into(), "軸曲げ比")
-        }
-        _ => (format!("fbX={fb_strong:.4} N/mm²"), "軸曲げ比"),
     };
-    let lateral_detail = match *lateral_buckling {
-        ColumnLateralBuckling::Confirmed(length_mm) => {
-            let mut detail = format!("採用横座屈長さ lb={length_mm} mm");
-            if ctx
-                .steel_attr
-                .as_ref()
-                .is_some_and(|a| a.column_lateral_buckling_end_supports.is_some())
-            {
-                detail.push_str("（両実材端で横移動・ねじれを拘束し、中間横補剛なしを確認）");
-            } else if ctx.node_span_mm == Some(length_mm) {
-                detail.push_str("（節点間距離の既定値）");
+    let lateral_detail = if full_tension.is_some() {
+        String::new()
+    } else {
+        match *lateral_buckling {
+            ColumnLateralBuckling::Confirmed(length_mm) => {
+                let mut detail = format!("採用横座屈長さ lb={length_mm} mm");
+                if ctx
+                    .steel_attr
+                    .as_ref()
+                    .is_some_and(|a| a.column_lateral_buckling_end_supports.is_some())
+                {
+                    detail.push_str("（両実材端で横移動・ねじれを拘束し、中間横補剛なしを確認）");
+                } else if ctx.node_span_mm == Some(length_mm) {
+                    detail.push_str("（節点間距離の既定値）");
+                }
+                if ctx
+                    .steel_attr
+                    .as_ref()
+                    .is_some_and(|a| a.lb_direct.is_some())
+                {
+                    detail.push_str("。梁用のlb直接入力は不使用");
+                }
+                detail
             }
-            if ctx
-                .steel_attr
-                .as_ref()
-                .is_some_and(|a| a.lb_direct.is_some())
-            {
-                detail.push_str("。梁用のlb直接入力は不使用");
-            }
-            detail
+            _ => String::new(),
         }
-        _ => String::new(),
     };
     let axial_bending = CheckComponent {
         section: crate::SectionCheck::at(
@@ -658,11 +748,12 @@ pub(super) fn check_column(
                 weak_mpa: sigma_by,
                 compression_limit_mpa: (n < 0.0).then_some(fc_val),
                 tension_limit_mpa: ft_val,
-                strong_limit_mpa: (!matches!(
-                    lateral_buckling,
-                    ColumnLateralBuckling::NoStrongAxisBending
-                ))
-                .then_some(fb_strong),
+                strong_limit_mpa: if let Some(full) = full_tension {
+                    (full.strong_bending_mpa != 0.0).then_some(ft_val)
+                } else {
+                    (!matches!(lateral_buckling, ColumnLateralBuckling::NoStrongAxisBending))
+                        .then_some(fb_strong)
+                },
                 weak_limit_mpa: fb_weak,
                 effective_edges_mpa: effective_ratios
                     .map(|(_, compression, tension, _, _)| [compression, tension]),
@@ -678,6 +769,16 @@ pub(super) fn check_column(
             format!(
                 "{}。σc={axial_mpa:.4} N/mm², 圧縮側曲げ={compressive_bending_mpa:.4} N/mm², 引張側曲げ={tensile_bending_mpa:.4} N/mm², fc={fc_val:.4} N/mm², {fb_strong_detail}, ft={ft_val:.4} N/mm², 式(6.1) 圧縮側={compression:.4}, 式(6.2) 引張側={tension:.4}, {ratio_label}={ratio_axial_bend:.4}",
                 effective.detail(n, mz),
+            )
+        } else if let Some(full) = full_tension {
+            format!(
+                "全断面引張: A_N={area:.4} mm², σt={sigma_t:.4} N/mm², \
+                 σby(強軸)={:.4} N/mm², σbz(弱軸)={:.4} N/mm², ft={ft_val:.4} N/mm², \
+                 最小応力度 σt-(σby+σbz)={:.4} N/mm², Rt=(σt+σby+σbz)/ft={ratio_axial_bend:.4}, \
+                 {fb_strong_detail}, {ratio_label}={ratio_axial_bend:.4}",
+                full.strong_bending_mpa,
+                full.weak_bending_mpa,
+                full.minimum_mpa(),
             )
         } else if let Some(ratios) = tension_bending {
             if mz == 0.0 {

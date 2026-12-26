@@ -31,4 +31,4 @@ H-400×200×8×7、R=0、圧縮500 kN、My=2 kN·m、両軸の座屈長さ3,000 
 
 ## 確認範囲外
 
-有効断面を用いる局部座屈の照査、せん断座屈、上下非対称断面、GUI、実験による妥当性確認は対象外。 [断面欠損と弱軸曲げ（#1911）](https://github.com/hrntsm/SEPIKA/issues/1911)、[断面形状を指定していないH形鋼（#1947）](https://github.com/hrntsm/SEPIKA/issues/1947)、[二軸曲げと引張の組合せ照査（#1998）](https://github.com/hrntsm/SEPIKA/issues/1998)、[時刻歴の弱軸曲げ幅厚比（#2000）](https://github.com/hrntsm/SEPIKA/issues/2000)、[弱軸曲げがない圧縮時の断面性能の不整合（#2001）](https://github.com/hrntsm/SEPIKA/issues/2001) はそれぞれ別に追跡する。
+有効断面を用いる局部座屈の照査、せん断座屈、上下非対称断面、GUI、実験による妥当性確認は対象外。 [断面欠損と弱軸曲げ（#1911）](https://github.com/hrntsm/SEPIKA/issues/1911)、[断面形状を指定していないH形鋼（#1947）](https://github.com/hrntsm/SEPIKA/issues/1947)、[時刻歴の弱軸曲げ幅厚比（#2000）](https://github.com/hrntsm/SEPIKA/issues/2000)、[弱軸曲げがない圧縮時の断面性能の不整合（#2001）](https://github.com/hrntsm/SEPIKA/issues/2001) はそれぞれ別に追跡する。[二軸曲げと引張の組合せ照査（#1998）](https://github.com/hrntsm/SEPIKA/issues/1998) のうち全断面引張は[確認記録](対称H形鋼柱の二軸曲げと全断面引張_Issue1998_確認記録.md)で確定し、圧縮が残る二軸曲げの圧縮側は保留である。
