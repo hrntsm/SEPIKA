@@ -312,6 +312,7 @@ pub struct UiState {
 /// ドラフト・詳細ウィンドウの選択部材とそのキャッシュ・作成モードの選択節点）を
 /// ここへ置く。[`App::load_model`] が `Default::default()` の代入で丸ごと破棄する。
 pub struct UiModelScoped {
+    report_options: ReportOptions,
     diagnostic_cache: diagnostic_panel::Cache,
     pub(crate) modeling_analysis: crate::viewer::ModelingAnalysis,
     pub(crate) search: search::Search,
@@ -424,6 +425,7 @@ pub struct UiModelScoped {
 impl Default for UiModelScoped {
     fn default() -> Self {
         Self {
+            report_options: Default::default(),
             diagnostic_cache: Default::default(),
             modeling_analysis: Default::default(),
             search: Default::default(),

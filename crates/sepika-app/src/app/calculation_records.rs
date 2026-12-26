@@ -1,13 +1,20 @@
 //! 実行時に確定した評価と、その実行に使った応力源。
 use super::diagnostics::DiagnosticSection;
 use super::*;
+use references::DesignCheckKey;
 use sepika_core::model::Model;
+use sepika_core::result_contract::DESIGN_CONTRACT_VERSION;
 use sepika_design_jp::secondary::story_metrics::{story_drifts, DriftRecord};
 use sepika_design_jp::{CheckOutcome, CheckRatioFilter};
+use sepika_solver::nonlinear::pushover::PushoverSign;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CalculationRecords {
+    #[serde(default)]
+    pub(super) metrics: Option<MetricRecord>,
+    #[serde(default)]
+    pub(super) holding: Vec<HoldingRecord>,
     #[serde(default)]
     pub(super) damping: Vec<(VibrationCaseId, sepika_core::diagnostic::Diagnostic)>,
     pub(super) drift: Vec<(SeismicDir, String, Vec<DriftRecord>)>,
@@ -20,7 +27,21 @@ pub struct CalculationRecords {
 }
 
 impl CalculationRecords {
+    pub(super) fn forget_holding(&mut self, dir: SeismicDir, sign: PushoverSign) {
+        self.holding
+            .retain(|r| (r.direction, r.sign) != (dir, sign));
+    }
+
     pub(super) fn remove(&mut self, remove: &impl Fn(&ResultInputKey) -> bool) {
+        if [SeismicDir::X, SeismicDir::Y]
+            .into_iter()
+            .any(|d| remove(&ResultInputKey::Static(StaticCaseKey::Seismic(d))))
+        {
+            self.metrics = None;
+            self.holding.clear();
+        }
+        self.holding
+            .retain(|r| !remove(&ResultInputKey::Pushover(r.direction)));
         self.damping
             .retain(|(id, _)| !remove(&ResultInputKey::TimeHistory(*id)));
         if remove(&ResultInputKey::Design) {
@@ -37,6 +58,8 @@ pub(super) struct DesignRecord {
     pub run: String,
     pub upstream: Vec<(ResultInputKey, String, String)>,
     pub positions: Vec<PositionRecord>,
+    #[serde(default)]
+    pub additional: Vec<AdditionalRecord>,
     pub diagnostics: Vec<DiagnosticSection>,
 }
 
@@ -54,7 +77,56 @@ pub(super) struct PositionRecord {
     pub incomplete: bool,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct AdditionalRecord {
+    pub evidence_id: String,
+    pub load: Option<ResultInputKey>,
+    pub target: DesignCheckKey,
+    pub label: String,
+    pub assessment: Option<sepika_design_jp::CheckAssessment>,
+    pub ratio: Option<f64>,
+    pub ok: Option<bool>,
+}
+
 impl ResultsBundle {
+    pub(super) fn checked_frames(
+        &self,
+    ) -> impl Iterator<Item = (Option<ResultInputKey>, &FrameChecks)> {
+        self.design_rows
+            .iter()
+            .filter_map(|r| Some((Some(r.source.into()), r.checks()?)))
+            .chain([(None, &self.unassigned)])
+    }
+
+    fn additional_records(&self) -> Vec<AdditionalRecord> {
+        let mut records = Vec::new();
+        for (load, frame) in self.checked_frames() {
+            let mut push =
+                |target, label, assessment: Option<sepika_design_jp::CheckAssessment>| {
+                    records.push(AdditionalRecord {
+                        evidence_id: format!("check-{}", uuid::Uuid::new_v4()),
+                        load: load.clone(),
+                        target,
+                        label,
+                        assessment,
+                        ratio: assessment.and_then(|a| a.ratio()),
+                        ok: assessment.and_then(|a| a.verdict()),
+                    });
+                };
+            for j in &frame.joint_checks {
+                push(
+                    DesignCheckKey::Joint(j.node, j.kind.clone()),
+                    j.label.clone(),
+                    Some(j.assessment()),
+                );
+            }
+            for w in &frame.wall_checks {
+                push(DesignCheckKey::wall(w), w.label(), w.assessment());
+            }
+        }
+        records
+    }
+
     pub(super) fn run_id(&self, key: &ResultInputKey) -> Result<&str, String> {
         let mut runs = self.reference_runs.iter().filter(|(k, _)| k == key);
         let run = &runs.next().ok_or("実行IDがありません")?.1;
@@ -105,21 +177,12 @@ impl ResultsBundle {
         Ok(sources)
     }
 
-    fn position_records(&self, model: &Model) -> Vec<PositionRecord> {
+    fn position_records(&self) -> Vec<PositionRecord> {
         let envelope = self.envelope(CheckScope::All, CheckRatioFilter::Max);
         let mut records = Vec::new();
         for row in &self.design_rows {
             let Some(frame) = row.checks() else { continue };
             for member in &frame.member_checks {
-                let section = model
-                    .element(member.elem)
-                    .and_then(|e| model.element_section(e));
-                if !matches!(
-                    section.and_then(|s| s.shape.as_ref()),
-                    Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. })
-                ) {
-                    continue;
-                }
                 let maximum = envelope
                     .targets
                     .get(&design_batch::CheckTarget::Member(member.elem));
@@ -213,7 +276,8 @@ impl App {
                 .expect("記録直後の実行ID")
                 .to_owned(),
             upstream,
-            positions: bundle.position_records(&self.core.model),
+            positions: bundle.position_records(),
+            additional: bundle.additional_records(),
             diagnostics,
         });
         self.core
@@ -223,5 +287,158 @@ impl App {
             .unwrap()
             .calculation_records
             .design = record;
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct MetricRecord {
+    pub contract: u32,
+    pub sources: Vec<String>,
+    pub rows: Vec<MetricRow>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct MetricRow {
+    pub evidence_id: String,
+    pub direction: SeismicDir,
+    pub bottom: sepika_core::ids::StoryId,
+    pub top: sepika_core::ids::StoryId,
+    pub metric: MetricValues,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct MetricValues {
+    pub name: String,
+    pub above_ground: bool,
+    pub height_mm: f64,
+    pub rs: Result<f64, String>,
+    pub rs_cases: Option<[f64; 2]>,
+    pub rs_ok: Option<bool>,
+    pub rigidity_cases: Option<sepika_design_jp::secondary::story_metrics::RigidityCases>,
+    pub re: Result<f64, String>,
+    pub re_ok: Option<bool>,
+    pub re_reference: Option<f64>,
+    pub fes: Result<f64, String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct HoldingDetails {
+    pub evaluation: Option<sepika_job::holding::HoldingEvidence>,
+    pub noncollapsed: Vec<sepika_job::holding::NoncollapsedStoryDs>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct HoldingRecord {
+    pub evidence_id: String,
+    pub direction: SeismicDir,
+    pub sign: PushoverSign,
+    pub contract: u32,
+    pub sources: Vec<String>,
+    pub input: references::InputReference,
+    pub settings_id: String,
+    pub details: HoldingDetails,
+    pub reason: Option<String>,
+    pub notes: Vec<String>,
+}
+
+impl ResultsBundle {
+    pub(super) fn seismic_runs(&self) -> Result<Vec<String>, String> {
+        [SeismicDir::X, SeismicDir::Y]
+            .into_iter()
+            .filter(|&dir| self.seismic(dir).is_some())
+            .map(|dir| {
+                self.run_id(&ResultInputKey::Static(StaticCaseKey::Seismic(dir)))
+                    .map(str::to_owned)
+            })
+            .collect()
+    }
+}
+
+impl App {
+    pub(super) fn record_story_metrics(&mut self) {
+        let Some(bundle) = &self.core.scoped.results else {
+            return;
+        };
+        let layers = self.core.model.layers();
+        let mut rows = Vec::new();
+        for direction in [SeismicDir::X, SeismicDir::Y] {
+            if bundle.seismic(direction).is_none() {
+                continue;
+            }
+            let metrics = crate::summary::seismic_story_metrics_for_dir(self, direction);
+            for (layer, metric) in layers.iter().zip(metrics) {
+                rows.push(MetricRow {
+                    evidence_id: format!("metric-{}", uuid::Uuid::new_v4()),
+                    direction,
+                    bottom: layer.bottom,
+                    top: layer.top,
+                    metric: MetricValues {
+                        fes: metric.fes(),
+                        name: metric.name,
+                        above_ground: metric.above_ground,
+                        height_mm: metric.height,
+                        rs: metric.rs,
+                        rs_cases: metric.rs_cases,
+                        rs_ok: metric.rs_ok,
+                        rigidity_cases: metric.rigidity_cases,
+                        re: metric.re,
+                        re_ok: metric.re_ok,
+                        re_reference: metric.re_reference,
+                    },
+                });
+            }
+        }
+        let record = bundle.seismic_runs().ok().map(|sources| MetricRecord {
+            contract: DESIGN_CONTRACT_VERSION,
+            sources,
+            rows,
+        });
+        self.core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .calculation_records
+            .metrics = record;
+    }
+
+    pub(super) fn holding_settings_id(&self, direction: SeismicDir, sign: PushoverSign) -> String {
+        let settings = self.review_settings(&DiagnosticScope::Holding(direction, sign));
+        let cfg = AnalysisSettings {
+            push_sign: sign,
+            ..self.core.analysis_cfg
+        };
+        let model = self.input_model_before_auto_loads(&ResultInputKey::Pushover(direction), cfg);
+        references::digest(&rmp_serde::to_vec(&(settings, model)).expect("保有水平耐力の記録条件"))
+    }
+
+    pub(super) fn record_holding_evidence(
+        &mut self,
+        direction: SeismicDir,
+        sign: PushoverSign,
+        details: HoldingDetails,
+        reason: Option<String>,
+        notes: Vec<String>,
+    ) {
+        let Some(bundle) = &self.core.scoped.results else {
+            return;
+        };
+        let record = bundle.seismic_runs().ok().map(|sources| HoldingRecord {
+            evidence_id: format!("holding-{}", uuid::Uuid::new_v4()),
+            direction,
+            sign,
+            sources,
+            contract: DESIGN_CONTRACT_VERSION,
+            input: self.input_reference(),
+            settings_id: self.holding_settings_id(direction, sign),
+            details,
+            reason,
+            notes,
+        });
+        let scoped = &mut self.core.scoped;
+        let records = &mut scoped.results.as_mut().unwrap().calculation_records;
+        records.forget_holding(direction, sign);
+        records.holding.extend(record);
+        scoped.staleness.unsaved_changes = true;
     }
 }

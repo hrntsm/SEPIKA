@@ -91,7 +91,7 @@ fn center_from_totals(
 }
 
 /// 偏心率の算定結果（X 加力・Y 加力）。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Eccentricity {
     /// 偏心距離 ex = |Xg − Xs| `[mm]`。
     pub ex: f64,

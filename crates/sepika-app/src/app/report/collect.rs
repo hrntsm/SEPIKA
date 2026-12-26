@@ -2,8 +2,20 @@ use super::*;
 use sepika_design_jp::{CheckOutcome, SectionComparison};
 
 impl<'a> Report<'a> {
+    #[cfg(test)]
     pub(super) fn collect(app: &'a App) -> Result<Self, String> {
+        Self::collect_with(app, ReportOptions::default())
+    }
+
+    pub(super) fn collect_with(app: &'a App, options: ReportOptions) -> Result<Self, String> {
         let mut report = Self {
+            options,
+            metrics: Metrics {
+                method_id: "story-metrics",
+                sources: Vec::new(),
+                rows: Vec::new(),
+            },
+            holding: Vec::new(),
             id: uuid::Uuid::new_v4().to_string(),
             generated_unix_ms: SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -21,11 +33,18 @@ impl<'a> Report<'a> {
         };
         let bundle = app.core.scoped.results.as_ref();
         for dir in [SeismicDir::X, SeismicDir::Y] {
-            report.drift_rows(app, bundle, dir);
+            if options.drift {
+                report.drift_rows(app, bundle, dir);
+            }
         }
-        if let Err(reason) = report.design_rows(app, bundle) {
-            report.checks = Checks::default();
-            report.gaps.push(format!("RC大梁の断面検定　{reason}"));
+        if options.metrics || options.holding {
+            report.secondary_rows(app, bundle);
+        }
+        if options.checks {
+            if let Err(reason) = report.design_rows(app, bundle) {
+                report.checks = Checks::default();
+                report.gaps.push(format!("断面検定　{reason}"));
+            }
         }
         Ok(report)
     }
@@ -144,6 +163,87 @@ impl<'a> Report<'a> {
         Ok(id)
     }
 
+    fn secondary_rows(&mut self, app: &App, bundle: Option<&'a ResultsBundle>) {
+        use sepika_core::result_contract::DESIGN_CONTRACT_VERSION;
+        use sepika_solver::nonlinear::pushover::PushoverSign;
+        let runs = (|| {
+            let b = bundle.ok_or("地震静的解析結果がありません")?;
+            let runs = b.seismic_runs()?;
+            for dir in [SeismicDir::X, SeismicDir::Y] {
+                if b.seismic(dir).is_some() {
+                    self.source(app, b, ResultInputKey::Static(StaticCaseKey::Seismic(dir)))?;
+                }
+            }
+            Ok::<_, String>(runs)
+        })();
+        if self.options.metrics {
+            if let Some(record) = bundle
+                .and_then(|b| b.calculation_records.metrics.as_ref())
+                .filter(|r| {
+                    r.contract == DESIGN_CONTRACT_VERSION && runs.as_ref() == Ok(&r.sources)
+                })
+            {
+                self.metrics.sources.clone_from(&record.sources);
+                self.metrics.rows.extend(&record.rows);
+            }
+            for dir in [SeismicDir::X, SeismicDir::Y] {
+                if !self.metrics.rows.iter().any(|r| r.direction == dir) {
+                    self.gaps.push(format!(
+                        "剛性率・偏心率 {dir:?}　{}",
+                        runs.as_deref()
+                            .err()
+                            .map_or("現在の実行に対応する記録がありません", String::as_str)
+                    ));
+                }
+            }
+        }
+        if !self.options.holding {
+            return;
+        }
+        for direction in [SeismicDir::X, SeismicDir::Y] {
+            for sign in [PushoverSign::Positive, PushoverSign::Negative] {
+                let record = bundle.and_then(|b| {
+                    b.calculation_records
+                        .holding
+                        .iter()
+                        .find(|r| r.direction == direction && r.sign == sign)
+                });
+                let missing = match record {
+                    None => Some("判定の実行記録がありません".to_owned()),
+                    Some(r)
+                        if r.contract != DESIGN_CONTRACT_VERSION
+                            || r.input.project != self.input.project
+                            || r.settings_id != app.holding_settings_id(direction, sign)
+                            || runs.as_ref() != Ok(&r.sources)
+                            || self.diagnostics.iter().any(|s| {
+                                s.scope == Some(Scope::Pushover(direction, sign))
+                                    && matches!(s.status, Status::Previous | Status::Failed)
+                            }) =>
+                    {
+                        Some("現在の入力・契約版・解析実行と一致しません".to_owned())
+                    }
+                    _ => None,
+                };
+                if let Some(reason) = missing
+                    .as_ref()
+                    .or_else(|| record.and_then(|r| r.reason.as_ref()))
+                {
+                    self.gaps.push(format!(
+                        "保有水平耐力 {direction:?}{}　{reason}",
+                        sign.label()
+                    ));
+                }
+                self.holding.push(Holding {
+                    method_id: "holding",
+                    direction,
+                    sign,
+                    record: record.filter(|_| missing.is_none()),
+                    missing,
+                });
+            }
+        }
+    }
+
     fn drift_rows(&mut self, app: &App, bundle: Option<&ResultsBundle>, dir: SeismicDir) {
         use sepika_design_jp::secondary::story_metrics::drift_target_text;
         let source = (|| {
@@ -240,6 +340,37 @@ impl<'a> Report<'a> {
             .snapshot_id]
             .model;
         self.checks.source_id = Some(run);
+        self.checks.slabs = &b.slab_checks;
+        self.checks.secondary_members = &b.beam_checks;
+        let mut additional = record.additional.iter();
+        for (load, frame) in b.checked_frames() {
+            use references::DesignCheckKey;
+            let joints = frame.joint_checks.iter().map(|j| {
+                (
+                    DesignCheckKey::Joint(j.node, j.kind.clone()),
+                    "joint",
+                    &j.outcome,
+                )
+            });
+            let walls = frame
+                .wall_checks
+                .iter()
+                .map(|w| (DesignCheckKey::wall(w), "wall", &w.outcome));
+            for (target, method_id, outcome) in joints.chain(walls) {
+                let record = additional
+                    .next()
+                    .filter(|r| r.load == load && r.target == target)
+                    .ok_or("接合部・耐力壁の判定記録が不足または不一致です")?;
+                self.checks.additional.push(Additional {
+                    method_id,
+                    record,
+                    outcome,
+                });
+            }
+        }
+        if additional.next().is_some() {
+            return Err("対応する接合部・耐力壁がない判定記録があります".into());
+        }
         let mut positions = record.positions.iter();
         for row in &b.design_rows {
             let key = ResultInputKey::from(row.source);
@@ -268,32 +399,18 @@ impl<'a> Report<'a> {
             });
             let Some(frame) = row.checks() else { continue };
             for (member, xi, check) in &frame.rc_section_references {
-                if matches!(
-                    model
-                        .element(*member)
-                        .and_then(|e| model.element_section(e))
-                        .and_then(|s| s.shape.as_ref()),
-                    Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. })
-                ) {
-                    self.checks.reference_only.push(Reference {
-                        load: key.clone(),
-                        member: *member,
-                        xi: *xi,
-                        check,
-                    });
-                }
+                self.checks.reference_only.push(Reference {
+                    load: key.clone(),
+                    member: *member,
+                    xi: *xi,
+                    check,
+                });
             }
             for m in &frame.member_checks {
-                let Some(section) = model.element(m.elem).and_then(|e| model.element_section(e))
-                else {
-                    continue;
-                };
-                if !matches!(
-                    section.shape,
-                    Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. })
-                ) {
-                    continue;
-                }
+                let section = model
+                    .element(m.elem)
+                    .and_then(|e| model.element_section(e))
+                    .map(|s| s.id);
                 if m.positions.is_empty() {
                     self.gaps
                         .push(format!("部材 #{} の検定位置がありません", m.elem.0))
@@ -303,7 +420,7 @@ impl<'a> Report<'a> {
                         .next()
                         .filter(|a| a.load == key && a.member == m.elem && a.xi == p.xi)
                         .ok_or("位置別の判定記録が一致しません")?;
-                    let evidence_id = format!("beam-{}", assessment.id);
+                    let evidence_id = format!("member-{}", assessment.id);
                     let mut components = Vec::new();
                     let (basis, detail) = match &p.outcome {
                         CheckOutcome::Skipped { .. } => ("", ""),
@@ -317,7 +434,18 @@ impl<'a> Report<'a> {
                                     Some(SectionComparison::RcBeamBending { .. }) => "rc-bending",
                                     Some(SectionComparison::RcShear { .. }) => "rc-shear",
                                     Some(SectionComparison::RcBond { .. }) => "rc-bond",
-                                    _ => "rc-component",
+                                    Some(
+                                        SectionComparison::RcAxial { .. }
+                                        | SectionComparison::RcBiaxial { .. }
+                                        | SectionComparison::RcMomentBounds { .. },
+                                    ) => "rc-column",
+                                    Some(
+                                        SectionComparison::SteelInteraction { .. }
+                                        | SectionComparison::SteelSlenderness { .. }
+                                        | SectionComparison::SteelStress { .. }
+                                        | SectionComparison::SteelCombinedShear { .. },
+                                    ) => "steel",
+                                    None => "component",
                                 };
                                 let ok = assessment.components[i];
                                 components.push(Component {
@@ -339,7 +467,7 @@ impl<'a> Report<'a> {
                         evidence_id,
                         load: key.clone(),
                         member: m.elem,
-                        section: section.id,
+                        section,
                         xi: p.xi,
                         ratio: assessment.ratio,
                         ok: assessment.ok,
@@ -356,7 +484,7 @@ impl<'a> Report<'a> {
             return Err("対応する検定位置のない判定記録があります".into());
         }
         if self.checks.positions.is_empty() {
-            self.gaps.push("RC大梁の位置別検定記録はありません".into())
+            self.gaps.push("部材の位置別検定記録はありません".into())
         }
         Ok(())
     }

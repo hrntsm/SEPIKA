@@ -533,7 +533,7 @@ impl App {
         use crate::app::diagnostics::{DiagnosticSection, Status};
         let dir = self.core.scoped.pushover_view_dir;
         let sign = self.core.analysis_cfg.push_sign;
-        let (review, diagnostics) = self.holding_evaluation(preparation);
+        let (review, diagnostics, evidence) = self.holding_evaluation(preparation);
         let mut row = DiagnosticSection::new(DiagnosticScope::Holding(dir, sign), Status::Current);
         for diagnostic in diagnostics {
             row.add(diagnostic);
@@ -541,6 +541,13 @@ impl App {
         if review.calculation.is_err() {
             row.status = Status::Failed;
         }
+        self.record_holding_evidence(
+            dir,
+            sign,
+            evidence,
+            review.calculation.as_ref().err().cloned(),
+            review.collapse_details.clone(),
+        );
         self.record_review(row);
         review
     }
@@ -552,7 +559,11 @@ impl App {
     fn holding_evaluation(
         &self,
         preparation: Result<(), String>,
-    ) -> (HoldingReview, Vec<Diagnostic>) {
+    ) -> (
+        HoldingReview,
+        Vec<Diagnostic>,
+        crate::app::calculation_records::HoldingDetails,
+    ) {
         let mut report = HoldingReport::default();
         let candidate = preparation.and_then(|()| self.evaluate_holding(&mut report));
         let (mut calculation, collapse_details) = self.holding_verdict(candidate, &mut report);
@@ -582,6 +593,10 @@ impl App {
                 needs_analysis: report.needs_analysis || report.output.needs_analysis,
             },
             diagnostics,
+            crate::app::calculation_records::HoldingDetails {
+                evaluation: report.output.evidence,
+                noncollapsed: report.output.noncollapsed,
+            },
         )
     }
 
@@ -1199,6 +1214,7 @@ mod tests {
                 .map(|r| r.diagnostic.position.as_deref())
                 .collect();
             assert_eq!(deficits, [Some("第2層")]);
+            crate::app::report::tests::assert_held_shortfall(&app);
             assert!(rows.iter().any(|r| r.diagnostic.code == "D08012"
                 && !r.diagnostic.message.contains("層2 許容変形量で耐力不足")));
             for text in [reason, crate::summary::build_report_csv(&app)] {

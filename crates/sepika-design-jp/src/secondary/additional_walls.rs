@@ -5,7 +5,7 @@ use sepika_core::model::{
     WallStiffnessBasis,
 };
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RigidityCase {
     pub center_mm: [f64; 2],
     pub stiffness_n_per_mm: [f64; 2],
@@ -26,7 +26,7 @@ impl RigidityCase {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RigidityCases {
     pub gravity_mm: [f64; 2],
     pub bare: RigidityCase,

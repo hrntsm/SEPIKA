@@ -68,9 +68,34 @@ fn comparison(section: Option<&SectionCheck>) -> String {
             allowable_mpa,
             ..
         } => format!("τ {} / τa {} N/mm²", demand_mpa, value(*allowable_mpa)),
-        _ => "数値根拠を参照".into(),
+        SectionComparison::RcAxial {compression_n,allowable_n,factor}=>format!("圧縮 {compression_n} / {allowable_n} N、係数 {factor}"),
+        SectionComparison::RcBiaxial{concrete_mpa,concrete_limit_mpa,steel_compression_mpa,steel_tension_mpa,steel_limit_mpa,..}=>format!("コンクリート {concrete_mpa} / {concrete_limit_mpa}、鉄筋 圧縮 {steel_compression_mpa}・引張 {steel_tension_mpa} / {steel_limit_mpa} N/mm²"),
+        SectionComparison::RcMomentBounds{limits_nmm}=>format!("曲げ限界 {}、{} N·mm",limits_nmm[0],limits_nmm[1]),
+        SectionComparison::SteelSlenderness{lambda,limit,lower_bound}=>format!("細長比 {lambda}、{} {limit}",if *lower_bound {"下限"}else{"上限"}),
+        SectionComparison::SteelStress{demand_mpa,allowable_mpa}=>format!("{demand_mpa} / {allowable_mpa} N/mm²"),
+        SectionComparison::SteelInteraction{axial_mpa,strong_mpa,weak_mpa,strong_limit_mpa,weak_limit_mpa,..}=>format!("軸 {axial_mpa}、強軸 {strong_mpa} / {}、弱軸 {weak_mpa} / {weak_limit_mpa} N/mm²",value(*strong_limit_mpa)),
+        SectionComparison::SteelCombinedShear{normal_mpa,shear_mpa,normal_limit_mpa,shear_limit_mpa}=>format!("垂直 {normal_mpa} / {normal_limit_mpa}、せん断 {shear_mpa} / {shear_limit_mpa} N/mm²"),
     }
 }
+fn criterion(ok: Option<bool>) -> &'static str {
+    match ok {
+        Some(true) => "基準内",
+        Some(false) => "基準外",
+        None => "判定なし",
+    }
+}
+fn assessment(a: Option<sepika_design_jp::CheckAssessment>) -> &'static str {
+    use sepika_design_jp::CheckAssessment::*;
+    match a {
+        None => "対象外",
+        Some(Checked(_)) => "検定済み",
+        Some(KnownNg(_)) => "未検定あり・既知の超過",
+        Some(Unchecked) => "未検定",
+        Some(Reference(_)) => "参考",
+        Some(Recommendation) => "推奨",
+    }
+}
+
 fn verdict(ok: Option<bool>) -> &'static str {
     match ok {
         Some(true) => "許容値以下",
@@ -107,8 +132,6 @@ impl Report<'_> {
                 "data/methods.json",
                 include_str!("methods.json").replace("\r\n", "\n"),
             ),
-            ("data/checks.json", json_text(&self.checks)?),
-            ("data/drift.json", json_text(&self.drift)?),
             (
                 "data/diagnostics.json",
                 json_text(
@@ -116,6 +139,20 @@ impl Report<'_> {
                 )?,
             ),
         ];
+        let coverage = self.coverage();
+        files.push(("data/coverage.json", json_text(&coverage)?));
+        if self.options.checks {
+            files.push(("data/checks.json", json_text(&self.checks)?));
+        }
+        if self.options.drift {
+            files.push(("data/drift.json", json_text(&self.drift)?));
+        }
+        if self.options.metrics {
+            files.push(("data/metrics.json", json_text(&self.metrics)?));
+        }
+        if self.options.holding {
+            files.push(("data/holding.json", json_text(&self.holding)?));
+        }
         let mut readme="# SEPIKA　電子計算書（抜粋）\n\n[版情報と収録範囲](manifest.json) ・ [算出方法と単位](data/methods.json)\n\n".to_string();
         let mut chapters = Vec::new();
         for (path, data, write_chapter) in [
@@ -127,10 +164,23 @@ impl Report<'_> {
             ("markdown/02_使用構造材料.md", "model", Self::materials),
             ("markdown/04_構造計算モデル.md", "model", Self::structure),
             ("markdown/05_荷重・外力.md", "model", Self::loads),
-            ("markdown/07_RC大梁検定.md", "checks", Self::beams),
+            ("markdown/07_断面検定.md", "checks", Self::sections),
+            ("markdown/08_床板・二次部材.md", "checks", Self::floor),
             ("markdown/10_層間変形角.md", "drift", Self::drifts),
+            (
+                "markdown/11_剛性率・偏心率等.md",
+                "metrics",
+                Self::story_metrics,
+            ),
+            ("markdown/12_保有水平耐力.md", "holding", Self::capacity),
             ("markdown/13_計算診断.md", "diagnostics", Self::diagnoses),
         ] {
+            if !files
+                .iter()
+                .any(|(file, _)| *file == format!("data/{data}.json"))
+            {
+                continue;
+            }
             let title = path
                 .trim_start_matches("markdown/")
                 .trim_end_matches(".md")
@@ -141,21 +191,58 @@ impl Report<'_> {
             chapters.push(json!({"markdown":path,"data":format!("data/{data}.json")}));
             files.push((path, chapter));
         }
-        readme.push_str("\n申請図書の充足・計算ルート・設計者確認は未確認です。第1・3・6・8・9・11・12章、図面、添付資料と他部材の検定は収録していません。\n\n入力は生成時と計算時を分けています。根拠IDから同じ章のJSONへ進み、source_id → sources.id → snapshot_id → model.calculation_inputs の順で参照します。検定は検定時の断面・配筋を使用し、荷重別の応力源は load → loads.key → source_id で参照します。部材・断面・材料のIDは各入力内で照合します。記号 — は記録なし、未算定または適用なしです。\n");
+        let path = "markdown/記載事項一覧.md";
+        let mut table=format!("# 記載事項一覧　{}\n\n[目次](../README.md) ・ [JSON](../data/coverage.json)\n\nX {} ／ Y {}。適用条件と別途資料は設計者が確認してください。数値の記録状況と検定の合否は独立しています。取得元は入＝入力、算＝計算、設＝設計者、別＝別途資料です。\n\n|ID|明示事項|節|取得元|X|Y|\n|---|---|---|---|---|---|\n",coverage::CATALOG_VERSION,self.options.route_x.label(),self.options.route_y.label());
+        for item in &coverage {
+            let cell = |r: &coverage::Coverage<'_>| {
+                let mut result = String::new();
+                if r.in_route.is_none() {
+                    result.push_str("適用未確認・");
+                }
+                if let Some(file) = r.file {
+                    write!(result, "[{}](../data/{file}.json)", r.status).unwrap();
+                } else {
+                    result.push_str(r.status);
+                }
+                if !r.gaps.is_empty() {
+                    write!(result, "　{}", text(&r.gaps.join("、"))).unwrap();
+                }
+                result
+            };
+            writeln!(
+                table,
+                "|{}|{}|{}|{}|{}|{}|",
+                item.id,
+                text(item.description),
+                item.section,
+                item.origin,
+                cell(&item.x),
+                cell(&item.y)
+            )
+            .unwrap();
+        }
+        files.push((path, table));
+        chapters.push(json!({"markdown":path,"data":"data/coverage.json"}));
+        writeln!(
+            readme,
+            "- [記載事項一覧]({path}) ・ [JSON](data/coverage.json)"
+        )
+        .unwrap();
+        readme.push_str("\n申請図書の充足・計算ルートの成立・設計者確認は未確認です。図面、添付資料と抜粋対象外の章は収録していません。\n\n入力は生成時と計算時を分けています。根拠IDから同じ章のJSONへ進み、source_id → sources.id → snapshot_id → model.calculation_inputs の順で参照します。検定は検定時の断面・配筋を使用し、荷重別の応力源は load → loads.key → source_id で参照します。部材・断面・材料のIDは各入力内で照合します。記号 — は記録なし、未算定または適用なしです。\n");
         files.push(("README.md", readme));
         let mut paths: Vec<_> = files.iter().map(|f| f.0).collect();
         paths.push("manifest.json");
         files.push(("manifest.json",json_text(json!({
-            "schema":"report.schema.json","schema_version":1,"report_id":self.id,"revision":1,"generated_unix_ms":self.generated_unix_ms,"timezone":"UTC",
+            "schema":"report.schema.json","schema_version":2,"catalog_version":coverage::CATALOG_VERSION,"options":self.options,"report_id":self.id,"revision":1,"generated_unix_ms":self.generated_unix_ms,"timezone":"UTC",
             "program":"SEPIKA","version":env!("CARGO_PKG_VERSION"),"input":self.input,"scope":"excerpt","files":paths,
-            "legal_review":"unverified","designer_review":"unreviewed","route":null,"building":null,
+            "legal_review":"unverified","designer_review":"unreviewed","building":null,
             "gaps":self.gaps,"chapters":chapters
         }))?));
         Ok(files)
     }
 
     fn overview(&self, out: &mut String) {
-        writeln!(out,"計算書ID {}　初版　SEPIKA {}\n\nプロジェクト {}　編集世代 {}\n\n法令適用・設計者確認は未確認です。物件名・設計者・計算ルートは未収録です。\n\n|工程|範囲|状態|診断件数|\n|---|---|---|---:|",self.id,env!("CARGO_PKG_VERSION"),text(&self.input.project),self.input.generation).unwrap();
+        writeln!(out,"計算書ID {}　初版　SEPIKA {}\n\nプロジェクト {}　編集世代 {}\n\n法令適用・設計者確認は未確認です。物件名・設計者は未収録です。\n\n|工程|範囲|状態|診断件数|\n|---|---|---|---:|",self.id,env!("CARGO_PKG_VERSION"),text(&self.input.project),self.input.generation).unwrap();
         for s in &self.diagnostics {
             writeln!(
                 out,
@@ -166,6 +253,23 @@ impl Report<'_> {
                 s.rows.len()
             )
             .unwrap();
+        }
+        writeln!(
+            out,
+            "\n[記載事項一覧](記載事項一覧.md)　照合用ルート X {} ／ Y {}",
+            self.options.route_x.label(),
+            self.options.route_y.label()
+        )
+        .unwrap();
+        for (selected, label) in [
+            (self.options.checks, "断面検定・床板等"),
+            (self.options.drift, "層間変形角"),
+            (self.options.metrics, "剛性率・偏心率等"),
+            (self.options.holding, "保有水平耐力"),
+        ] {
+            if !selected {
+                writeln!(out, "\n抜粋対象外　{label}").unwrap();
+            }
         }
         out.push_str("\n## 記録の不足と既知の超過\n\n");
         for gap in &self.gaps {
@@ -189,7 +293,7 @@ impl Report<'_> {
             if let Some(reason) = &load.reason {
                 writeln!(
                     out,
-                    "- [検定 {}](07_RC大梁検定.md)　{}",
+                    "- [検定 {}](07_断面検定.md)　{}",
                     text(&load.name),
                     text(reason)
                 )
@@ -200,7 +304,7 @@ impl Report<'_> {
             if p.reason.is_some() || p.ok == Some(false) {
                 writeln!(
                     out,
-                    "- [RC大梁 #{} ξ={}](07_RC大梁検定.md)　{} {}　{}",
+                    "- [部材 #{} ξ={}](07_断面検定.md)　{} {}　{}",
                     p.member.0,
                     p.xi,
                     verdict(p.ok),
@@ -208,6 +312,42 @@ impl Report<'_> {
                     p.evidence_id
                 )
                 .unwrap();
+            }
+        }
+        for c in &self.checks.additional {
+            if c.record.ok != Some(true) {
+                writeln!(
+                    out,
+                    "- [{}](07_断面検定.md)　{}　{}",
+                    text(&c.record.label),
+                    assessment(c.record.assessment),
+                    c.record.evidence_id
+                )
+                .unwrap();
+            }
+        }
+        for r in &self.metrics.rows {
+            if r.metric.rs_ok != Some(true) || r.metric.re_ok != Some(true) {
+                writeln!(
+                    out,
+                    "- [{} {:?}](11_剛性率・偏心率等.md)　Rs {}、Re {}",
+                    text(&r.metric.name),
+                    r.direction,
+                    criterion(r.metric.rs_ok),
+                    criterion(r.metric.re_ok)
+                )
+                .unwrap();
+            }
+        }
+        for r in self.holding.iter().filter_map(|h| h.record) {
+            if let Some(e) = &r.details.evaluation {
+                for l in &e.layers {
+                    if let Ok((_, c)) = &l.comparison {
+                        if !c.ok {
+                            writeln!(out,"- [{:?}{} 層{}](12_保有水平耐力.md)　評価点で耐力不足　Qu {} N、Qun {} N",r.direction,r.sign.label(),l.layer+1,c.qu_n,c.qun_n).unwrap();
+                        }
+                    }
+                }
             }
         }
         out.push_str("\n[全診断](13_計算診断.md)に各工程の状態と発生箇所を示します。記載がない場合も全体の適合を意味しません。\n");
@@ -361,7 +501,7 @@ impl Report<'_> {
             out.push_str("\n上下階を特定できません。\n");
         }
     }
-    fn beams(&self, out: &mut String) {
+    fn sections(&self, out: &mut String) {
         out.push_str("[検定時の断面・配筋・材料](../data/model.json) ・ [荷重](05_荷重・外力.md)\n\n|荷重|名称|荷重状態|記録|理由|\n|---|---|---|---|---|\n");
         for l in &self.checks.loads {
             let state = l.state.map_or_else(
@@ -423,7 +563,10 @@ impl Report<'_> {
             writeln!(
                 out,
                 "\n## 部材 #{}　断面 #{}　ξ={}　{:?}",
-                p.member.0, p.section.0, p.xi, p.load
+                p.member.0,
+                value(p.section.map(|s| s.0)),
+                p.xi,
+                p.load
             )
             .unwrap();
             writeln!(
@@ -458,7 +601,148 @@ impl Report<'_> {
                 .unwrap();
             }
         }
+        out.push_str("\n## 接合部・耐力壁\n\n|荷重|対象|検定比|判定|根拠・理由|根拠ID|\n|---|---|---:|---|---|---|\n");
+        for item in &self.checks.additional {
+            let r = item.record;
+            let detail = match item.outcome {
+                sepika_design_jp::CheckOutcome::Skipped { reason } => reason.clone(),
+                sepika_design_jp::CheckOutcome::Checked(v) => format!("{}　{}", v.basis, v.detail),
+            };
+            writeln!(
+                out,
+                "|{}|{}|{}|{} {}|{}|{}|",
+                r.load
+                    .as_ref()
+                    .map_or_else(|| "荷重指定なし".into(), |l| format!("{l:?}")),
+                text(&r.label),
+                value(r.ratio),
+                assessment(r.assessment),
+                criterion(r.ok),
+                text(&detail),
+                r.evidence_id
+            )
+            .unwrap();
+        }
     }
+
+    fn floor(&self, out: &mut String) {
+        out.push_str("床板・小梁・間柱の記録。荷重と支持条件は個別に確認してください。\n\n");
+        for (id, s) in self.checks.slabs {
+            writeln!(
+                out,
+                "- 床板 #{}　スパン {} mm、設計曲げモーメント {} N·mm/mm、必要鉄筋量 {} mm²/m",
+                id.0, s.span, s.moment, s.as_req_per_m
+            )
+            .unwrap();
+        }
+        for (_, target, s) in self.checks.secondary_members {
+            writeln!(
+                out,
+                "- {target:?}　スパン {} mm、曲げ {} N·mm、せん断 {} N、曲げ検定比 {}　{}",
+                s.span,
+                s.m_max,
+                s.q_max,
+                s.bending_ratio,
+                if s.unchecked { "未検定あり" } else { "" }
+            )
+            .unwrap();
+        }
+        if self.checks.secondary_members.is_empty() && self.checks.slabs.is_empty() {
+            out.push_str("記録なし\n");
+        }
+    }
+
+    fn story_metrics(&self, out: &mut String) {
+        out.push_str("標準地震ケース。Rs・Re の判定は計算時の比較結果です。参考値は判定に使いません。\n\n|階|方向|範囲|Rs|Rsの比較|Re|Reの比較|参考Re|Fes|根拠ID|\n|---|---|---|---|---|---|---|---|---|---|\n");
+        let number = |v: &Result<f64, String>| match v {
+            Ok(x) => x.to_string(),
+            Err(e) => text(e),
+        };
+        for r in &self.metrics.rows {
+            let m = &r.metric;
+            writeln!(
+                out,
+                "|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|",
+                text(&m.name),
+                r.direction,
+                if m.above_ground {
+                    "地上"
+                } else {
+                    "地下・参考"
+                },
+                number(&m.rs),
+                criterion(m.rs_ok),
+                number(&m.re),
+                criterion(m.re_ok),
+                value(m.re_reference),
+                number(&m.fes),
+                r.evidence_id
+            )
+            .unwrap();
+        }
+        if self.metrics.rows.is_empty() {
+            out.push_str("\n記録なし\n");
+        }
+    }
+
+    fn capacity(&self, out: &mut String) {
+        out.push_str("層番号は下から1始まり（JSONの layer は0始まり）。評価点の比較結果と設計採用を分けて示します。\n");
+        for h in &self.holding {
+            writeln!(out, "\n## {:?}方向 {}\n", h.direction, h.sign.label()).unwrap();
+            let Some(r) = h.record else {
+                writeln!(out, "{}", text(h.missing.as_deref().unwrap_or("記録なし"))).unwrap();
+                continue;
+            };
+            let status = r.reason.as_ref().map_or_else(
+                || "採用".to_owned(),
+                |reason| format!("採用保留・算定不能　{}", text(reason)),
+            );
+            writeln!(out, "{}　{}\n", r.evidence_id, status).unwrap();
+            if let Some(e) = &r.details.evaluation {
+                for (name, p) in [("Ds判定用", &e.ds), ("保有耐力比較用", &e.capacity)] {
+                    writeln!(
+                        out,
+                        "- {name}　実行 {}　step {}　{}　部材応答 {} 件・ヒンジ事象 {} 件",
+                        text(&p.run_id),
+                        p.step,
+                        text(&p.selection_reason),
+                        p.members.len(),
+                        p.hinges.len()
+                    )
+                    .unwrap();
+                }
+                writeln!(out, "\nDs判定用の崩壊形　{:?}\n", e.ds_mechanism).unwrap();
+                out.push_str("|層|種別|Ds|Fes|Qu (N)|Qud (N)|Qun (N)|評価点の比較|\n|---|---|---|---|---|---|---|---|\n");
+                for l in &e.layers {
+                    match &l.comparison {
+                        Ok((rank, c)) => writeln!(
+                            out,
+                            "|{}|{rank:?}|{}|{}|{}|{}|{}|{}|",
+                            l.layer + 1,
+                            c.ds,
+                            c.shape.fes(),
+                            c.qu_n,
+                            c.qud_n,
+                            c.qun_n,
+                            if c.ok {
+                                "必要耐力以上"
+                            } else {
+                                "耐力不足"
+                            }
+                        ),
+                        Err(reason) => {
+                            writeln!(out, "|{}|—|—|—|—|—|—|{}|", l.layer + 1, text(reason))
+                        }
+                    }
+                    .unwrap();
+                }
+            }
+            for note in &r.notes {
+                writeln!(out, "\n- {}", text(note)).unwrap();
+            }
+        }
+    }
+
     fn diagnoses(&self, out: &mut String) {
         for (label, sections) in [
             ("現在の記録", self.diagnostics.as_slice()),

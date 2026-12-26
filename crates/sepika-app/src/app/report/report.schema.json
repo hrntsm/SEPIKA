@@ -1,11 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SEPIKA 電子計算書の抜粋（第1版）",
+  "title": "SEPIKA 電子計算書の抜粋（第2版）",
   "description": "ルートは manifest.json。data/ 内の各 JSON は拡張子を除いたファイル名の $defs を参照。",
   "type": "object",
-  "required": ["schema_version", "report_id", "revision", "generated_unix_ms", "timezone", "program", "version", "input", "scope", "chapters", "files", "gaps"],
+  "required": ["schema_version", "options", "catalog_version", "report_id", "revision", "generated_unix_ms", "timezone", "program", "version", "input", "scope", "chapters", "files", "gaps"],
   "properties": {
-    "schema_version": {"const": 1},
+    "schema_version": {"const": 2},
+    "options": {"type":"object", "required":["route_x","route_y","checks","drift","metrics","holding"]},
     "report_id": {"type": "string", "format": "uuid"},
     "revision": {"type": "integer", "minimum": 1},
     "generated_unix_ms": {"type": "integer"},
@@ -41,7 +42,7 @@
         }}
       }
     },
-    "structure": {"type": "object", "required": ["stories", "nodes", "members", "sections", "materials", "axes", "constraints", "load_cases", "combinations"]},
+    "structure": {"type": "object", "required": ["stories", "nodes", "members", "sections", "materials", "axes", "constraints", "load_cases", "combinations", "wall_plates", "wall_regions", "floor_regions", "slabs", "post_design_inputs", "steel_design_attrs", "stress_cfg"]},
     "methods": {"type": "object", "required": ["version", "units", "methods", "section_check"]},
     "diagnostics": {"type": "object", "required": ["current", "at_project_save"]},
     "assessment": {
@@ -64,10 +65,18 @@
         "properties": {"angle": {"type": ["number", "null"]}, "direction": {"enum": ["X", "Y"]}}
       }
     },
+    "metrics": {"type":"object","required":["method_id","sources","rows"],"properties":{
+      "rows":{"type":"array","items":{"type":"object","required":["evidence_id","direction","bottom","top","metric"]}}
+    }},
+    "holding": {"type":"array","items":{"type":"object","required":["method_id","direction","sign","record","missing"],
+      "properties":{"record":{"type":["object","null"],"required":["evidence_id","sources","direction","sign","details","reason"]}}
+    }},
+    "coverage": {"type":"array","minItems":65,"maxItems":65,"items":{"type":"object","required":["id","description","section","origin","x","y"]}},
     "checks": {
       "type": "object",
-      "required": ["source_id", "loads", "positions", "reference_only"],
+      "required": ["source_id", "loads", "additional", "secondary_members", "slabs", "positions", "reference_only"],
       "properties": {
+        "additional": {"type":"array","items":{"type":"object","required":["evidence_id","target","method_id","load","label","assessment","ratio","ok","outcome"]}},
         "loads": {"type": "array", "items": {"type": "object", "required": ["key", "status", "source_id", "state", "reason"]}},
         "positions": {"type": "array", "items": {
           "$ref": "#/$defs/assessment",

@@ -240,13 +240,45 @@ impl App {
     /// 計算書と診断の保存、CSV のプレビューと保存。
     pub(crate) fn report_tab_panel(&mut self, ui: &mut egui::Ui) {
         crate::theme::panel_heading(ui, "レポート", "条件・実行結果");
+        let options = &mut self.ui.scoped.report_options;
+        ui.collapsing("計算書の出力条件", |ui| {
+            use sepika_app::app::ReportRoute::*;
+            ui.label("記載事項の照合用。ルートの成立や法令への適合は判定しません。");
+            for (label, route) in [
+                ("X方向", &mut options.route_x),
+                ("Y方向", &mut options.route_y),
+            ] {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(label);
+                    for (v, name) in [
+                        (Unspecified, "未指定"),
+                        (Route1, "ルート1"),
+                        (Route2, "ルート2"),
+                        (Route3, "ルート3"),
+                    ] {
+                        ui.selectable_value(route, v, name);
+                    }
+                });
+            }
+            ui.label("概要・入力・実行記録・計算診断・記載事項一覧は常に収録します。");
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut options.checks, "断面検定・床板等");
+                ui.checkbox(&mut options.drift, "層間変形角");
+                ui.checkbox(&mut options.metrics, "剛性率・偏心率等");
+                ui.checkbox(&mut options.holding, "保有水平耐力");
+            });
+            ui.label("保有水平耐力は設計画面で判定して記録した方向・符号を収録します。");
+        });
         if ui.button("計算書の抜粋を保存…（JSON・Markdown）").clicked() {
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter("計算書", &["zip"])
                 .set_file_name("calculation-report.zip")
                 .save_file()
             {
-                if let Err(reason) = self.session.save_calculation_report(&path) {
+                if let Err(reason) = self
+                    .session
+                    .save_calculation_report_with_options(&path, *options)
+                {
                     self.session
                         .report_error(format!("計算書の保存に失敗しました　{reason}"));
                 }
