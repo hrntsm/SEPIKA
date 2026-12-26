@@ -57,6 +57,38 @@ a { color: var(--link); }
 .books strong { display: block; font-size: 1.3rem; }
 .books span { display: block; margin-top: 0.35rem; color: CanvasText; }
 
+.example {
+    display: flex;
+    align-items: center;
+    gap: clamp(1rem, 5vw, 4rem);
+    margin: 0 0 2.75rem;
+    padding: clamp(1.25rem, 3vw, 2rem);
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+    background: var(--panel);
+}
+
+.example svg { width: 26%; color: var(--link); }
+.example h2 { margin: 0; }
+.example p { margin: 0.35rem 0; }
+.example .open-report {
+    display: inline-block;
+    margin: 0.7rem 0;
+    border-radius: 0.35rem;
+    padding: 0.55rem 1rem;
+    background: var(--link);
+    color: var(--panel);
+    font-weight: bold;
+    text-decoration: none;
+}
+.open-report:hover, .open-report:focus-visible { text-decoration: underline; }
+.downloads { display: flex; gap: 0.25rem 1rem; flex-wrap: wrap; font-size: 0.94rem; }
+
+@media (max-width: 38rem) {
+    .example { flex-direction: column; }
+    .example svg { width: 9rem; }
+}
+
 .site-info {
     max-width: 48rem;
     margin: 0 0 2rem;
