@@ -5,6 +5,8 @@ use crate::uniaxial::UniaxialMaterial;
 
 use super::rule::HysteresisRule;
 
+mod takeda;
+
 /// 履歴則の内部状態。
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct HystState {
@@ -26,21 +28,11 @@ struct HystState {
 enum Branch {
     #[default]
     Skeleton,
-    /// 降伏後の除荷枝。
-    Unloading { ku: f64 },
-    /// 再載荷枝。
-    Reloading {
-        origin: (f64, f64),
-        target: (f64, f64),
+    Takeda(Box<takeda::History>),
+    /// 拡張 Masing 則の未完了の反転点。外側から順に変形と力を保持する。
+    Masing {
+        reversals: Vec<(f64, f64)>,
     },
-    /// 内側ループ枝（武田の規則）。
-    InnerLoop {
-        origin: (f64, f64),
-        target: (f64, f64),
-        outer_target: (f64, f64),
-    },
-    /// 標準型（Masing 則）の除荷・再載荷枝。
-    Masing { reversal: (f64, f64) },
     /// 最大点指向型のピーク指向枝。
     PeakOriented {
         origin: (f64, f64),
@@ -110,24 +102,17 @@ impl HysteresisMaterial {
         };
         let rule = self.rule_for(dir);
         let (fy, dy) = rule.yield_point();
-        if let HysteresisRule::MaxPointOriented { crack, .. } = rule {
-            let target = peak.0.abs().max(crack.1);
-            if target < dy && self.has_yielded() {
-                // 第2勾配上の候補と降伏点は同一直線上にある。降伏点で比較すると、
-                // 補正後に候補変位を通り過ぎて再反転しても、候補までの距離で割らずに済む。
-                let k2 = rule.skeleton(dy).1;
-                if fy - dir * self.committed.m < k2 * (dy - dir * self.committed.theta) {
-                    return (dir * dy, dir * fy);
-                }
+        let (_, dx) = rule.crack_point().expect("最大点指向型の第1折点");
+        let target = peak.0.abs().max(dx);
+        if target < dy && self.has_yielded() {
+            // 第2勾配上の候補と降伏点は同一直線上にある。降伏点で比較すると、
+            // 補正後に候補変位を通り過ぎて再反転しても、候補までの距離で割らずに済む。
+            let k2 = rule.skeleton(dy).1;
+            if fy - dir * self.committed.m < k2 * (dy - dir * self.committed.theta) {
+                return (dir * dy, dir * fy);
             }
-            return (dir * target, rule.skeleton(dir * target).0);
         }
-        // 連成壁では試行骨格の降伏点が移動しても、既に記録した再載荷目標を使う。
-        if peak.0.abs() > 1e-15 {
-            peak
-        } else {
-            (dir * dy, dir * fy)
-        }
+        (dir * target, rule.skeleton(dir * target).0)
     }
 
     /// 降伏したか。
@@ -137,13 +122,20 @@ impl HysteresisMaterial {
             || self.committed.max_neg.0.abs() >= self.rule_for(-1.0).yield_deformation()
     }
 
-    /// 最大経験変形（絶対値）。
-    fn max_deformation(&self) -> f64 {
-        self.committed
-            .max_pos
-            .0
-            .abs()
-            .max(self.committed.max_neg.0.abs())
+    fn origin_response(&self, theta: f64, dir: f64) -> (f64, f64) {
+        let side = if theta == 0. { dir } else { theta };
+        let peak = if side > 0. {
+            self.committed.max_pos
+        } else {
+            self.committed.max_neg
+        };
+        let rule = self.rule_for(side);
+        if theta.abs() < peak.0.abs() {
+            let k = rule.skeleton(peak.0).0 / peak.0;
+            (theta * k, k)
+        } else {
+            rule.skeleton(theta)
+        }
     }
 
     /// 与えた θ での trial 状態を計算する。
@@ -175,12 +167,14 @@ impl HysteresisMaterial {
         let reversed = c.dir != 0.0 && dir_new != c.dir;
         if reversed {
             s.reversal = (c.theta, c.m);
-            let ty = self.rule_for(c.theta).yield_deformation();
-            let yielded = c.theta.abs() >= ty || self.has_yielded();
             if self.rule.is_standard() {
-                s.branch = Branch::Masing {
-                    reversal: (c.theta, c.m),
-                };
+                if let Branch::Masing { reversals } = &mut s.branch {
+                    reversals.push(s.reversal);
+                } else {
+                    s.branch = Branch::Masing {
+                        reversals: vec![s.reversal],
+                    };
+                }
             } else if self.rule.is_max_point_oriented() {
                 s.branch = if c.max_pos.0 > 0.0 || c.max_neg.0 < 0.0 {
                     Branch::PeakOriented {
@@ -190,43 +184,27 @@ impl HysteresisMaterial {
                 } else {
                     Branch::Skeleton
                 };
-            } else if yielded && c.m.abs() < 1e-12 {
-                let target = self.opposite_target(dir_new);
-                s.branch = Branch::Reloading {
-                    origin: (c.theta, c.m),
-                    target,
-                };
-            } else if matches!(c.branch, Branch::Reloading { .. })
-                || matches!(c.branch, Branch::InnerLoop { .. })
+            } else if self.rule.is_takeda()
+                && matches!(s.branch, Branch::Skeleton)
+                && (c.max_pos.0 > 0. || c.max_neg.0 < 0.)
             {
-                let prev_origin = match c.branch {
-                    Branch::Reloading { origin, .. } => origin,
-                    Branch::InnerLoop { origin, .. } => origin,
-                    _ => (0.0, 0.0),
-                };
-                s.branch = Branch::InnerLoop {
-                    origin: (c.theta, c.m),
-                    target: prev_origin,
-                    outer_target: self.opposite_target(dir_new),
-                };
-            } else if yielded {
-                let ku = self.unloading_slope(c.theta, c.m);
-                s.branch = Branch::Unloading { ku };
-            } else {
-                s.branch = Branch::Skeleton;
+                s.branch = Branch::Takeda(Box::default());
             }
         }
         s.dir = dir_new;
 
-        let (m, kt, branch_out) = self.eval_on_branch(theta, &s);
+        let (m, kt, branch_out) = self.eval_on_branch(theta, &mut s);
         s.theta = theta;
         s.m = m;
         s.kt = kt;
         s.branch = branch_out;
 
-        if matches!(s.branch, Branch::Skeleton) {
+        if matches!(s.branch, Branch::Skeleton)
+            || matches!(&s.branch, Branch::Takeda(h) if h.on_skeleton())
+        {
             let threshold = match self.rule_for(theta) {
-                HysteresisRule::MaxPointOriented { crack, .. } => crack.1,
+                HysteresisRule::MaxPointOriented { crack, .. }
+                | HysteresisRule::Takeda { crack, .. } => crack.1,
                 rule => rule.yield_deformation(),
             };
             if theta > c.max_pos.0 && theta > threshold {
@@ -240,125 +218,22 @@ impl HysteresisMaterial {
         s
     }
 
-    /// 反転点からの除荷剛性。
-    fn unloading_slope(&self, tr: f64, mr: f64) -> f64 {
-        let ty = self.rule_for(tr).yield_deformation();
-        let my = self.rule_for(tr).yield_strength();
-        if tr.abs() < 1e-15 {
-            return my / ty;
-        }
-        if self.rule_for(tr).is_takeda() {
-            let ku = self
-                .rule_for(tr)
-                .unloading_stiffness(self.max_deformation())
-                .unwrap_or(mr / tr);
-            let k1 = self
-                .rule_for(tr)
-                .crack_point()
-                .map(|(mc, tc)| mc / tc)
-                .unwrap_or(my / ty);
-            ku.min(k1)
-        } else {
-            (mr / tr).abs()
-        }
-    }
-
-    fn reload_response(
-        &self,
-        origin: (f64, f64),
-        target: (f64, f64),
-        theta: f64,
-    ) -> (f64, f64, Branch) {
-        let reached = if target.0 >= origin.0 {
-            theta >= target.0
-        } else {
-            theta <= target.0
-        };
-        if reached {
-            let (m, k) = self.rule_for(theta).skeleton(theta);
-            (m, k, Branch::Skeleton)
-        } else {
-            let (m, k) = reload_line(origin, target, theta);
-            (m, k, Branch::Reloading { origin, target })
-        }
-    }
-
     /// 現在の branch 上で θ を評価する。
-    fn eval_on_branch(&self, theta: f64, s: &HystState) -> (f64, f64, Branch) {
-        match s.branch {
+    fn eval_on_branch(&self, theta: f64, s: &mut HystState) -> (f64, f64, Branch) {
+        match std::mem::take(&mut s.branch) {
             Branch::Skeleton => {
-                let (m, k) = self.rule_for(theta).skeleton(theta);
+                let (m, k) = if matches!(self.rule, HysteresisRule::OriginOriented { .. }) {
+                    self.origin_response(theta, s.dir)
+                } else {
+                    self.rule_for(theta).skeleton(theta)
+                };
                 (m, k, Branch::Skeleton)
             }
-            Branch::Unloading { ku } => {
-                let (tr, mr) = s.reversal;
-                let m = mr + ku * (theta - tr);
-                let crossed_zero = (mr > 0.0 && m <= 0.0) || (mr < 0.0 && m >= 0.0);
-                if crossed_zero {
-                    let theta_zero = tr - mr / ku;
-                    let origin = (theta_zero, 0.0);
-                    let target = self.opposite_target(s.dir);
-                    self.reload_response(origin, target, theta)
-                } else {
-                    (m, ku, Branch::Unloading { ku })
-                }
+            Branch::Takeda(mut history) => {
+                let (m, k) = history.advance(self, theta, s.dir);
+                (m, k, Branch::Takeda(history))
             }
-            Branch::Reloading { origin, target } => self.reload_response(origin, target, theta),
-            Branch::InnerLoop {
-                origin,
-                target,
-                outer_target,
-            } => {
-                let reached_target = if target.0 >= origin.0 {
-                    theta >= target.0
-                } else {
-                    theta <= target.0
-                };
-                if reached_target {
-                    if s.dir * (theta - outer_target.0) >= 0.0 {
-                        let (m, k) = self.rule_for(theta).skeleton(theta);
-                        return (m, k, Branch::Skeleton);
-                    }
-                    let (m, k) = reload_line(target, outer_target, theta);
-                    (
-                        m,
-                        k,
-                        Branch::Reloading {
-                            origin: target,
-                            target: outer_target,
-                        },
-                    )
-                } else {
-                    let (m, k) = reload_line(origin, target, theta);
-                    (
-                        m,
-                        k,
-                        Branch::InnerLoop {
-                            origin,
-                            target,
-                            outer_target,
-                        },
-                    )
-                }
-            }
-            Branch::Masing { reversal } => {
-                let (tr, qr) = reversal;
-                let rule = self.rule_for(s.dir);
-                let scale = (self.rule.yield_strength() + self.rule_for(-1.0).yield_strength())
-                    / rule.yield_strength();
-                let arg = (tr - theta).abs() / scale;
-                let (g_mag, g_tan) = rule.skeleton(arg);
-                let q = qr - (tr - theta).signum() * scale * g_mag;
-                let opposite_peak =
-                    tr.abs() * rule.yield_deformation() / self.rule_for(tr).yield_deformation();
-                let rejoined = s.dir * theta >= opposite_peak;
-                if rejoined {
-                    let (m, k) = self.rule_for(theta).skeleton(theta);
-                    (m, k, Branch::Skeleton)
-                } else {
-                    (q, g_tan.max(1e-9), Branch::Masing { reversal })
-                }
-            }
+            Branch::Masing { reversals } => self.masing_response(theta, s.dir, reversals),
             Branch::PeakOriented {
                 mut origin,
                 mut target,
@@ -383,6 +258,40 @@ impl HysteresisMaterial {
                 }
             }
         }
+    }
+
+    fn masing_response(
+        &self,
+        theta: f64,
+        dir: f64,
+        mut reversals: Vec<(f64, f64)>,
+    ) -> (f64, f64, Branch) {
+        let rule = self.rule_for(dir);
+        // 一増分で複数のループを閉じる場合も、残った外側の枝で接線を求める。
+        while let [.., (target, _), _] = reversals.as_slice() {
+            if dir * (theta - target) < 0.0 {
+                break;
+            }
+            reversals.truncate(reversals.len() - 2);
+        }
+        if let [(tr, _)] = reversals.as_slice() {
+            let ratio = rule.yield_deformation() / self.rule_for(*tr).yield_deformation();
+            if dir * theta >= tr.abs() * ratio {
+                reversals.clear();
+            }
+        }
+        let Some(&(tr, qr)) = reversals.last() else {
+            let (m, k) = self.rule_for(theta).skeleton(theta);
+            return (m, k, Branch::Skeleton);
+        };
+        let scale = (self.rule.yield_strength() + self.rule_for(-1.0).yield_strength())
+            / rule.yield_strength();
+        let (g, tangent) = rule.skeleton((theta - tr).abs() / scale);
+        (
+            qr + dir * scale * g,
+            tangent.max(1e-9),
+            Branch::Masing { reversals },
+        )
     }
 }
 
@@ -511,7 +420,7 @@ mod tests {
         assert_relative_eq!(reversal.trial(-0.029).0, -24.0, epsilon = 1e-12);
         assert_eq!(reversal.trial.kt, 1000.0);
         assert_eq!(reversal.trial.dir, 1.0);
-        assert_eq!(reversal.trial.branch, Branch::Unloading { ku: 1000.0 });
+        assert!(matches!(&reversal.trial.branch, Branch::Takeda(h) if !h.on_skeleton()));
         assert_eq!(reversal.trial.reversal, (-0.03, -25.0));
         assert_eq!(reversal.trial.max_neg, (-0.03, -25.0));
         assert_eq!(reversal.trial.max_pos, (0.0, 0.0));
@@ -701,20 +610,13 @@ mod tests {
         let mut mat = HysteresisMaterial::new(takeda());
         mat.trial(0.03);
         mat.commit();
-        let (m_r, _) = mat.trial(0.029);
+        let (m_r, tangent) = mat.trial(0.029);
         let (m2, _) = mat.trial(0.028);
         let ku = (m_r - m2) / (0.029 - 0.028);
-        // 武田モデル: Kd+ = K0·|δmax/δy2|^(−ν), K0 = Mc/θc（初期勾配）, δy2 = θy, ν = α。
-        let k0 = 40.0 / 0.002;
-        let expected_ku: f64 = k0 * (0.03_f64 / 0.01).powf(-0.4);
-        let k1 = 40.0 / 0.002;
-        assert!(
-            ku < k1,
-            "unloading stiffness ({}) must be below elastic K1 ({})",
-            ku,
-            k1
-        );
-        assert_relative_eq!(ku, expected_ku.min(k1), epsilon = expected_ku * 0.05);
+        // 降伏点 (0.01, 100) と反対側のひび割れ点 (−0.002, −40) を結ぶ。
+        let expected_ku = 7517.930175;
+        assert_relative_eq!(ku, expected_ku, epsilon = 1e-6);
+        assert_relative_eq!(tangent, expected_ku, epsilon = 1e-6);
     }
 
     #[test]
@@ -730,6 +632,335 @@ mod tests {
             "cyclic reload should return near positive peak, got M={}",
             m
         );
+    }
+
+    #[test]
+    fn 同じ二折線でも移動硬化と原点指向型では除荷時の残留変形が異なる() {
+        let mut moving = crate::Bilinear::new(10_000., 300_000., 0.01);
+        let mut origin = HysteresisMaterial::new(HysteresisRule::OriginOriented {
+            yield_point: (300_000., 30.),
+            ultimate: (327_000., 300.),
+        });
+        // 60 mm で 303 kN。移動硬化のゼロ力点は 29.7 mm、原点指向型は 0 mm。
+        for (drift_mm, moving_n, origin_n) in [
+            (30., 300_000., 300_000.),
+            (60., 303_000., 303_000.),
+            (30., 3_000., 151_500.),
+            (29.7, 0., 149_985.),
+            (0., -297_000., 0.),
+            (-30., -300_000., -300_000.),
+        ] {
+            assert_relative_eq!(moving.trial(drift_mm).0, moving_n, epsilon = 1e-7);
+            assert_relative_eq!(origin.trial(drift_mm).0, origin_n, epsilon = 1e-7);
+            moving.commit();
+            origin.commit();
+        }
+    }
+
+    fn standard_story_spring() -> HysteresisMaterial {
+        HysteresisMaterial::new(HysteresisRule::Standard {
+            crack: (100_000., 10.),
+            yield_point: (300_000., 50.),
+            ultimate: (325_000., 300.),
+        })
+    }
+
+    #[test]
+    fn 標準型は再反転後も力が連続しループが閉じると外側の接線に戻る() {
+        let mut standard = standard_story_spring();
+        // 同じ単調骨格を持つ独立な二つの移動硬化ばねは、各々の塑性変形を保持する。
+        let mut first = crate::Bilinear::new(5_000., 50_000., 0.);
+        let mut second = crate::Bilinear::new(5_000., 250_000., 0.02);
+        for (drift_mm, expected_n, expected_n_per_mm) in [
+            (-12., -110_000., 5_000.),
+            (6., 70_000., 10_000.),
+            (-5.999, -49_990., 10_000.),
+            (-6., -50_000., 10_000.),
+            (-6.001, -50_010., 10_000.),
+            (-11.999, -109_990., 10_000.),
+            (-12., -110_000., 5_000.),
+            (-12.001, -110_005., 5_000.),
+        ] {
+            let sum_n = first.trial(drift_mm).0 + second.trial(drift_mm).0;
+            let (force_n, tangent_n_per_mm) = standard.trial(drift_mm);
+            assert_relative_eq!(force_n, expected_n, epsilon = 1e-7);
+            assert_relative_eq!(tangent_n_per_mm, expected_n_per_mm, epsilon = 1e-7);
+            assert_relative_eq!(sum_n, expected_n, epsilon = 1e-7);
+            standard.commit();
+            first.commit();
+            second.commit();
+        }
+    }
+
+    #[test]
+    fn 標準型は一度に複数のループを越えても途中の反転点を順に通る場合と一致する() {
+        for sign in [-1., 1.] {
+            let mut spring = standard_story_spring();
+            for (drift_mm, force_n) in [
+                (80., 303_000.),
+                (0., -197_000.),
+                (60., 203_000.),
+                (20., -97_000.),
+                (45., 128_000.),
+                (30., -22_000.),
+            ] {
+                assert_eq!(spring.trial(sign * drift_mm).0, sign * force_n);
+                spring.commit();
+            }
+            let snapshot = spring.serialize_state();
+            assert_eq!(spring.probe(-sign * 90.), (-sign * 304_000., 100.));
+            assert_eq!(spring.trial(sign * 90.), (sign * 304_000., 100.));
+            spring.revert();
+            assert_eq!(spring.serialize_state(), snapshot);
+            let mut restored = standard_story_spring();
+            restored.deserialize_state(&snapshot).unwrap();
+            for (drift_mm, force_n, tangent_n_per_mm) in [
+                (45., 128_000., 5_000.),
+                (60., 203_000., 5_000.),
+                (70., 253_000., 5_000.),
+                (80., 303_000., 100.),
+                (90., 304_000., 100.),
+            ] {
+                let expected = (sign * force_n, tangent_n_per_mm);
+                assert_eq!(spring.probe(sign * drift_mm), expected);
+                assert_eq!(restored.trial(sign * drift_mm), expected);
+                restored.commit();
+            }
+        }
+    }
+
+    #[test]
+    fn 標準型は正負の降伏変位が異なっても内側では実際の反転点に戻る() {
+        let wall = |yield_n: f64| HysteresisRule::Standard {
+            crack: (yield_n / 2., yield_n / 20.),
+            yield_point: (yield_n, yield_n / 10.),
+            ultimate: (yield_n, 300.),
+        };
+        let mut spring = HysteresisMaterial::new(wall(100.)).with_negative_rule(wall(200.));
+        // 初期剛性 10 N/mm、正負の耐力は +100 N と −200 N。逆降伏までの移動量は 30 mm。
+        for (drift_mm, force_n) in [
+            (15., 100.),
+            (-3., -80.),
+            (4., -10.),
+            (-3., -80.),
+            (-14., -190.),
+            (-15., -200.),
+            (-30., -200.),
+            (15., 100.),
+        ] {
+            assert_relative_eq!(spring.trial(drift_mm).0, force_n, epsilon = 1e-10);
+            spring.commit();
+        }
+    }
+
+    #[test]
+    fn 再反転で元のピークを通過したら両モデルとも骨格へ戻る() {
+        for sign in [-1., 1.] {
+            for (rule, peak_mm, peak_n, next_n) in [
+                (origin_story(), 60., 303_000., 304_000.),
+                (takeda_story(), 100., 305_000., 306_000.),
+            ] {
+                let mut spring = HysteresisMaterial::new(rule);
+                spring.trial(sign * peak_mm);
+                spring.commit();
+                spring.trial(sign * (peak_mm - 10.));
+                spring.commit();
+                assert_relative_eq!(
+                    spring.probe(sign * peak_mm).0,
+                    sign * peak_n,
+                    epsilon = 1e-7
+                );
+                let (force, tangent) = spring.trial(sign * (peak_mm + 10.));
+                assert_relative_eq!(force, sign * next_n, epsilon = 1e-7);
+                assert_eq!(tangent, 100.);
+            }
+        }
+    }
+
+    fn origin_story() -> HysteresisRule {
+        HysteresisRule::OriginOriented {
+            yield_point: (300_000., 30.),
+            ultimate: (327_000., 300.),
+        }
+    }
+
+    fn takeda_story() -> HysteresisRule {
+        HysteresisRule::Takeda {
+            crack: (100_000., 10.),
+            yield_point: (300_000., 50.),
+            ultimate: (325_000., 300.),
+            alpha: 0.4,
+        }
+    }
+
+    #[test]
+    fn 原点指向型は内側で何度反転しても原点と正負別の既往点を結ぶ() {
+        for sign in [-1., 1.] {
+            let mut spring = HysteresisMaterial::new(origin_story());
+            for (drift_mm, force_n) in [
+                (60., 303_000.),
+                (-40., -301_000.),
+                (30., 151_500.),
+                (15., 75_750.),
+                (35., 176_750.),
+                (0., 0.),
+                (-1., -7_525.),
+                (-45., -301_500.),
+            ] {
+                assert_relative_eq!(
+                    spring.trial(sign * drift_mm).0,
+                    sign * force_n,
+                    epsilon = 1e-7
+                );
+                spring.commit();
+            }
+        }
+    }
+
+    #[test]
+    fn 武田型は初ひび割れ後の反転から未経験側のひび割れ点を指向する() {
+        let mut spring = HysteresisMaterial::new(takeda_story());
+        spring.trial(20.);
+        spring.commit();
+        assert_relative_eq!(spring.probe(15.).0, 108_333.333_333, epsilon = 1e-6);
+        assert_relative_eq!(spring.probe(0.).0, -16_666.666_667, epsilon = 1e-6);
+        assert_eq!(spring.probe(-11.), (-105_000., 5_000.));
+    }
+
+    #[test]
+    fn 武田型は降伏後の初回除荷を反対側のひび割れ荷重まで延長して降伏点へ向かう() {
+        let mut spring = HysteresisMaterial::new(takeda_story());
+        for (drift_mm, force_n, stiffness_n_per_mm) in [
+            (100., 305_000., 100.),
+            (90., 254_476.114_450, 5_052.388_555),
+            (30., -48_667.198_852, 5_052.388_555),
+            (0., -156815.362008, 2863.692760),
+            (-60., -301_000., 100.),
+        ] {
+            let (force, tangent) = spring.trial(drift_mm);
+            assert_relative_eq!(force, force_n, epsilon = 1e-6);
+            assert_relative_eq!(tangent, stiffness_n_per_mm, epsilon = 1e-6);
+            spring.commit();
+        }
+    }
+
+    #[test]
+    fn 武田型は直前の反対側より小さい荷重で反転すると平行に戻り大きいと割線を更新する() {
+        for (turn_mm, force_n, stiffness) in [
+            (-15., -116_666.666_667, 8_333.333_333),
+            (-30., -192_500., 7_500.),
+        ] {
+            let mut spring = HysteresisMaterial::new(takeda_story());
+            for x in [20., turn_mm] {
+                spring.trial(x);
+                spring.commit();
+            }
+            let (force, tangent) = spring.trial(turn_mm + 1.);
+            assert_relative_eq!(force, force_n, epsilon = 1e-6);
+            assert_relative_eq!(tangent, stiffness, epsilon = 1e-6);
+        }
+    }
+
+    fn flat_takeda() -> HysteresisRule {
+        HysteresisRule::Takeda {
+            crack: (10., 1.),
+            yield_point: (30., 5.),
+            ultimate: (30., 30.),
+            alpha: 0.,
+        }
+    }
+
+    #[test]
+    fn 武田型は降伏前の目標への勾配だけを降伏点への勾配と比較する() {
+        for (previous_mm, expected_n) in [(2., 22.142_857_142_857), (10., 15.)] {
+            let mut spring = HysteresisMaterial::new(flat_takeda());
+            for x in [previous_mm, -10.] {
+                spring.trial(x);
+                spring.commit();
+            }
+            // −5.5 mm から +5 mm または +10 mm へ向かう。
+            assert_relative_eq!(spring.probe(2.25).0, expected_n, epsilon = 1e-9);
+        }
+    }
+
+    #[test]
+    fn 武田型は内側で除荷剛性を七割にし既往点を経て外側の枝に復帰する() {
+        let mut spring = HysteresisMaterial::new(flat_takeda());
+        for x in [10., -10., 2.25] {
+            spring.trial(x);
+            spring.commit();
+        }
+        // (2.25, 15) から勾配 14/3 で戻る。載荷中の勾配は 60/31。
+        let (force, tangent) = spring.trial(0.75);
+        assert_relative_eq!(force, 8., epsilon = 1e-10);
+        assert_relative_eq!(tangent, 14. / 3., epsilon = 1e-10);
+        spring.commit();
+        assert_relative_eq!(spring.probe(3.8).0, 18., epsilon = 1e-10);
+        spring.trial(-5.);
+        spring.commit();
+        let saved = spring.serialize_state();
+        let mut restored = HysteresisMaterial::new(flat_takeda());
+        restored.deserialize_state(&saved).unwrap();
+        for (x, q) in [(2.25, 15.), (3.8, 18.), (10., 30.)] {
+            assert_relative_eq!(spring.probe(x).0, q, epsilon = 1e-10);
+            assert_relative_eq!(restored.trial(x).0, q, epsilon = 1e-10);
+            restored.commit();
+        }
+    }
+
+    #[test]
+    fn 武田型は未経験側へ向かう途中の除荷を直前の載荷勾配より緩くしない() {
+        let mut spring = HysteresisMaterial::new(flat_takeda());
+        for x in [2., -0.4] {
+            spring.trial(x);
+            spring.commit();
+        }
+        assert_relative_eq!(spring.probe(-0.2).1, 25. / 3., epsilon = 1e-10);
+    }
+
+    #[test]
+    fn 武田型は反対側のひび割れ点と除荷側だけの塑性率を使う() {
+        let negative = HysteresisRule::Takeda {
+            crack: (50_000., 5.),
+            yield_point: (200_000., 40.),
+            ultimate: (200_000., 300.),
+            alpha: 0.4,
+        };
+        let mut spring = HysteresisMaterial::new(takeda_story()).with_negative_rule(negative);
+        for x in [-200., 100.] {
+            spring.trial(x);
+            spring.commit();
+        }
+        assert_relative_eq!(spring.probe(99.).1, 4822.734530, epsilon = 1e-6);
+    }
+
+    #[test]
+    fn 原点指向型の並列ばねは原点通過後に未経験側の降伏点へ向かう() {
+        let mut first = HysteresisMaterial::new(HysteresisRule::OriginOriented {
+            yield_point: (50_000., 10.),
+            ultimate: (50_000., 300.),
+        });
+        let mut second = HysteresisMaterial::new(HysteresisRule::OriginOriented {
+            yield_point: (250_000., 50.),
+            ultimate: (275_000., 300.),
+        });
+        // 20 mm では第1ばねだけが降伏。除荷時は 2.5 + 5、負側は 5 + 5 kN/mm。
+        for (drift_mm, force_n, stiffness_n_per_mm) in [
+            (20., 150_000., 5_000.),
+            (10., 75_000., 7_500.),
+            (-5., -50_000., 10_000.),
+        ] {
+            let (q1_n, k1_n_per_mm) = first.trial(drift_mm);
+            let (q2_n, k2_n_per_mm) = second.trial(drift_mm);
+            assert_relative_eq!(q1_n + q2_n, force_n, epsilon = 1e-7);
+            assert_relative_eq!(
+                k1_n_per_mm + k2_n_per_mm,
+                stiffness_n_per_mm,
+                epsilon = 1e-7
+            );
+            first.commit();
+            second.commit();
+        }
     }
 
     #[test]

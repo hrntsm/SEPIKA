@@ -107,28 +107,26 @@ impl HysteresisRule {
         }
     }
 
-    /// 除荷剛性（降伏後、武田モデル）。
-    /// Kd+ = K0 · |δmax / δy2|^(−ν)。K0 = ひび割れ勾配、ν = `alpha`。
+    /// 対称な武田型の降伏後の除荷剛性。最大変形は除荷を始める側の絶対値。
     pub fn unloading_stiffness(&self, max_deformation: f64) -> Option<f64> {
-        match *self {
-            HysteresisRule::Takeda {
-                crack: (mc, tc),
-                yield_point: (_my, theta_y),
-                alpha,
-                ..
-            } => {
-                if theta_y.abs() < 1e-15 || tc.abs() < 1e-15 {
-                    return None;
-                }
-                let k0 = mc / tc;
-                let ratio = (max_deformation.abs() / theta_y).max(1.0);
-                Some(k0 * ratio.powf(-alpha))
-            }
-            HysteresisRule::OriginOriented { .. }
-            | HysteresisRule::Retrograde { .. }
-            | HysteresisRule::Standard { .. }
-            | HysteresisRule::MaxPointOriented { .. } => None,
+        self.takeda_unloading(self, max_deformation)
+    }
+
+    pub(super) fn takeda_unloading(&self, opposite: &Self, peak: f64) -> Option<f64> {
+        let Self::Takeda {
+            yield_point: (fy, dy),
+            alpha,
+            ..
+        } = *self
+        else {
+            return None;
+        };
+        let (fc, dc) = opposite.crack_point()?;
+        if dy <= 0. || dc <= 0. {
+            return None;
         }
+        let ky = (fy + fc) / (dy + dc);
+        Some(ky * (peak.abs() / dy).max(1.).powf(-alpha))
     }
 
     pub(crate) fn is_takeda(&self) -> bool {
