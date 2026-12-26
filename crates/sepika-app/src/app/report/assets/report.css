@@ -62,3 +62,8 @@ main {margin:0;padding:0}
 table {font-size:8pt}
 td,th,td:not(.refs)>a,.number,.refs {min-width:0;max-width:none;white-space:normal;padding:3pt}
 }
+.figure {margin:.6rem 0;padding:.9rem 1rem;border:1px solid var(--line);border-radius:.5rem;background:white}
+.figure summary {font-weight:600}
+.figure[open] summary {margin-bottom:.6rem}
+.figure svg {display:block;width:100%;height:auto;min-width:850px}
+.figure .scroll {margin-top:.7rem}

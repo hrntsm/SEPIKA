@@ -1,7 +1,7 @@
 use super::*;
 
 impl Report<'_> {
-    pub(super) fn design_input_record(&self) -> Option<(&str, &Model)> {
+    pub(in crate::app::report) fn design_input_record(&self) -> Option<(&str, &Model)> {
         let run = self.checks.source_id.as_ref()?;
         let key = &self.sources.iter().find(|s| &s.id == run)?.snapshot_id;
         Some((key, &self.inputs.get(key)?.model))
@@ -282,7 +282,7 @@ pub(super) fn case_label(case: &StaticCaseKey) -> String {
     }
 }
 
-pub(super) fn load_label(key: &ResultInputKey) -> String {
+pub(in crate::app::report) fn load_label(key: &ResultInputKey) -> String {
     match key {
         ResultInputKey::Static(case) => case_label(case),
         ResultInputKey::Combo(id) => format!("組合せ #{}", id.0),

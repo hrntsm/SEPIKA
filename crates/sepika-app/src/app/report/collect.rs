@@ -340,6 +340,8 @@ impl<'a> Report<'a> {
             .snapshot_id]
             .model;
         self.checks.source_id = Some(run);
+        self.checks.bars = &record.bars;
+        self.checks.axes = &record.axes;
         self.checks.slabs = &b.slab_checks;
         self.checks.secondary_members = &b.beam_checks;
         let mut additional = record.additional.iter();
@@ -473,6 +475,7 @@ impl<'a> Report<'a> {
                         ok: assessment.ok,
                         reason: assessment.reason.as_deref(),
                         envelope_incomplete: assessment.incomplete,
+                        duration_peak: assessment.duration_peak,
                         basis,
                         detail,
                         components,

@@ -11,13 +11,15 @@ use std::collections::BTreeMap;
 mod collect;
 mod coverage;
 mod document;
+mod figures;
 mod html;
 mod links;
 mod markdown;
 mod package;
+mod svg;
 mod validate;
 
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub enum ReportRoute {
@@ -126,7 +128,7 @@ struct CalculationInput {
 
 fn serialize_model<S: serde::Serializer>(model: &Model, serializer: S) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeStruct;
-    let mut s = serializer.serialize_struct("Model", 16)?;
+    let mut s = serializer.serialize_struct("Model", 17)?;
     s.serialize_field("stories", &model.stories)?;
     s.serialize_field("nodes", &model.nodes)?;
     s.serialize_field("members", &model.elements)?;
@@ -136,6 +138,7 @@ fn serialize_model<S: serde::Serializer>(model: &Model, serializer: S) -> Result
     s.serialize_field("constraints", &model.constraints)?;
     s.serialize_field("load_cases", &model.load_cases)?;
     s.serialize_field("combinations", &model.combinations)?;
+    s.serialize_field("wall_attrs", &model.wall_attrs)?;
     s.serialize_field("wall_plates", &model.wall_plates)?;
     s.serialize_field("wall_regions", &model.wall_regions)?;
     s.serialize_field("slabs", &model.slabs)?;
@@ -177,6 +180,8 @@ struct Checks<'a> {
     slabs: &'a [SlabCheck],
     positions: Vec<Position<'a>>,
     reference_only: Vec<Reference<'a>>,
+    bars: &'a [calculation_records::SectionBars],
+    axes: &'a [sepika_core::model::AxisGroup],
 }
 
 #[derive(Serialize)]
@@ -216,6 +221,7 @@ struct Position<'a> {
     ok: Option<bool>,
     reason: Option<&'a str>,
     envelope_incomplete: bool,
+    duration_peak: Option<calculation_records::DurationPeak>,
     basis: &'a str,
     detail: &'a str,
     components: Vec<Component<'a>>,

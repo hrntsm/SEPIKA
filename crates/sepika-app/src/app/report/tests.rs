@@ -335,6 +335,7 @@ fn 片方向の不足と抜粋対象外を区別し全形式から同じ章を�
         .unwrap()
         .into_iter()
         .collect::<BTreeMap<_, _>>();
+    assert!(!files.keys().any(|path| path.starts_with("figures/checks/")));
     assert!(files["index.html"].contains("X ルート3　／　Y ルート2"));
     for path in [
         "html/07_断面検定.html",
@@ -519,8 +520,11 @@ fn 柱の数値根拠と接合部の未検定と耐力壁の対象外を区別�
     let md = &files["markdown/07_断面検定.md"];
     for a in extra {
         assert!(md.contains(&a.record.evidence_id));
+        assert!(files["data/figures.json"].contains(&a.record.evidence_id));
     }
     assert!(md.contains("詳細未確認") && md.contains("対象外"));
+    assert!(files["data/figures.json"].contains("対象外"));
+    assert!(files["data/figures.json"].contains("未検定"));
 }
 
 #[test]
@@ -587,8 +591,8 @@ fn 既存の章と計算記録を保って全章から同じ版を参照する()
         .collect::<BTreeMap<_, _>>();
     let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
     assert_eq!(manifest["report_id"], report.id);
-    assert_eq!(manifest["schema_version"], 3);
-    assert!(files["index.html"].contains("形式版 3"));
+    assert_eq!(manifest["schema_version"], 4);
+    assert!(files["index.html"].contains("形式版 4"));
     assert!(files["index.html"].contains(&report.id));
     assert_eq!(
         files["data/checks.json"],
@@ -728,7 +732,7 @@ fn 全章と抜粋でリンクと根拠索引の掲載先が同梱ファイル�
         let data: BTreeMap<_, Value> = files
             .iter()
             .filter(|(k, _)| k.ends_with(".json"))
-            .map(|(&k, v)| (k, serde_json::from_str(v).unwrap()))
+            .map(|(k, v)| (k.as_str(), serde_json::from_str(v).unwrap()))
             .collect();
         for (id, dest) in index["locations"].as_object().unwrap() {
             let page = &files[dest["html"].as_str().unwrap()];
@@ -738,7 +742,8 @@ fn 全章と抜粋でリンクと根拠索引の掲載先が同梱ファイル�
             let ptr = dest["pointer"].as_str().unwrap();
             assert!(target.pointer(ptr).is_some(), "{id} {ptr}");
         }
-        for (&path, body) in &files {
+        for (path, body) in &files {
+            let path = path.as_str();
             if !path.ends_with(".html") {
                 continue;
             }
@@ -802,4 +807,256 @@ fn 重複した掲載先と抜粋で失われた参照を拒む() {
     let mut chapters = report.chapters(&report.coverage()).unwrap();
     chapters.retain(|c| c.data != "data/methods.json");
     assert!(links::Index::build(&report.id, &chapters).is_err());
+}
+
+#[test]
+fn 略図は階と通りへの所属を守り特殊文字をそのまま描画命令にしない() {
+    use sepika_core::ids::NodeId;
+    use sepika_core::model::{Axis, AxisGroup, AxisGroupKind, AxisSource};
+    let mut m = crate::sample::portal_frame();
+    for n in &mut m.nodes {
+        n.story = Some(StoryId(if n.id.0 < 2 { 0 } else { 1 }));
+    }
+    m.axes = vec![AxisGroup {
+        name: "A".into(),
+        kind: AxisGroupKind::Parallel {
+            origin: [0., 0.],
+            angle_deg: 0.,
+        },
+        axes: vec![Axis {
+            name: "Y1</text><script>".into(),
+            distance: Some(0.),
+            source: AxisSource::Manual,
+            nodes: vec![NodeId(0), NodeId(2)],
+        }],
+    }];
+    let mut app = App::default();
+    assert!(app.load_model(m));
+    let files = Report::collect(&app)
+        .unwrap()
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let elev = files
+        .iter()
+        .find(|(p, _)| p.starts_with("figures/elevations/"))
+        .unwrap()
+        .1;
+    assert!(!elev.contains("<script>"));
+    assert!(elev.contains("Y1&lt;/text&gt;&lt;script&gt;"));
+    assert!(elev.contains("section-current-0"));
+    assert!(!elev.contains("section-current-1"));
+    assert!(elev.contains("3500"));
+    assert!(files["data/figures.json"].contains("部材 #2　全節点が所属する投影可能な通りなし"));
+    assert!(files["html/04_構造計算モデル.html"].contains("2F　略伏図"));
+}
+
+#[test]
+fn 図面と掲載章と根拠の逆引きが同じ計算書内で閉じる() {
+    let app = beam();
+    let report = Report::collect(&app).unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let doc: Value = serde_json::from_str(&files["data/figures.json"]).unwrap();
+    let idx: Value = serde_json::from_str(&files["data/references.json"]).unwrap();
+    assert_eq!(doc["report_id"], report.id);
+    let mut checked = false;
+    for f in doc["figures"].as_array().unwrap() {
+        let path = f["file"].as_str().unwrap();
+        let svg = &files[path];
+        assert!(svg.starts_with("<svg ") && svg.ends_with("</svg>\n"));
+        assert!(svg.contains(&report.id));
+        assert!(files[f["chapter"].as_str().unwrap()].contains(path));
+        assert!(!svg.contains("NaN") && !svg.contains("<script"));
+        if path.starts_with("figures/checks/") {
+            checked = true;
+            assert_ne!(f["snapshot"], "current");
+        }
+        for item in f["items"].as_array().unwrap() {
+            if let Some(id) = item["target"].as_str() {
+                let loc = &idx["locations"][id];
+                assert!(loc["figures"].as_array().unwrap().iter().any(|p| p == path));
+                assert!(svg.contains(&format!("../../{}#{id}", loc["html"].as_str().unwrap())));
+            }
+        }
+    }
+    assert!(checked);
+}
+
+#[test]
+fn 検定比図は丸め前の判定と期間別最大の記録を使い未記録の配筋位置を補わない() {
+    let mut app = beam();
+    let design = app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .calculation_records
+        .design
+        .as_mut()
+        .unwrap();
+    assert!(design.bars.iter().any(|s| !s.centers_mm.is_empty()));
+    assert!(design.positions.iter().any(|p| p.duration_peak.is_some()));
+    design.bars.clear();
+    for p in &mut design.positions {
+        p.duration_peak = None;
+    }
+    design.positions[0].ratio = Some(1.0004);
+    design.positions[0].ok = Some(false);
+    design.positions[1].ratio = Some(0.5);
+    design.positions[1].ok = None;
+    let files = Report::collect(&app)
+        .unwrap()
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let index = &files["data/figures.json"];
+    assert!(index.contains("× 1.000"));
+    assert!(index.contains("1.0004　超過"));
+    assert!(index.contains("0.5　未検定"));
+    assert!(!index.contains("期間別最大"));
+    assert!(index.contains("主筋中心の検定時記録なし"));
+}
+
+fn portal_with_axes() -> App {
+    use sepika_core::ids::NodeId;
+    use sepika_core::model::{Axis, AxisGroup, AxisGroupKind, AxisSource};
+    let mut m = crate::sample::portal_frame();
+    m.axes = vec![
+        AxisGroup {
+            name: "Y".into(),
+            kind: AxisGroupKind::Parallel {
+                origin: [0., 0.],
+                angle_deg: 0.,
+            },
+            axes: vec![Axis {
+                name: "Y1".into(),
+                distance: Some(0.),
+                source: AxisSource::Manual,
+                nodes: vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
+            }],
+        },
+        AxisGroup {
+            name: "X".into(),
+            kind: AxisGroupKind::Parallel {
+                origin: [0., 0.],
+                angle_deg: -90.,
+            },
+            axes: vec![
+                Axis {
+                    name: "X1".into(),
+                    distance: Some(0.),
+                    source: AxisSource::Manual,
+                    nodes: vec![NodeId(0), NodeId(2)],
+                },
+                Axis {
+                    name: "X2".into(),
+                    distance: Some(6000.),
+                    source: AxisSource::Manual,
+                    nodes: vec![NodeId(1), NodeId(3)],
+                },
+            ],
+        },
+    ];
+    let mut app = App::default();
+    assert!(app.load_model(m));
+    app.generate_stories_action();
+    app.run_linear_static(LoadCaseId(0));
+    app
+}
+
+#[test]
+fn 検定時の通りで図示し通り名の編集と旧記録を混同しない() {
+    let mut app = portal_with_axes();
+    app.core.model.axes[0].axes[0].name = "更新後".into();
+    let files = Report::collect(&app)
+        .unwrap()
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let elevation = &files["figures/elevations/elevations-003.svg"];
+    assert_eq!(elevation.matches("<polyline ").count(), 3);
+    assert!(elevation.contains("接合節点 #2"));
+    assert!(files["html/04_構造計算モデル.html"].contains("更新後通り"));
+    let page = &files["html/07_断面検定.html"];
+    assert!(!page.contains("更新後"));
+    assert!(page.contains("Y1通り　略軸組図"));
+    assert!(files
+        .iter()
+        .any(|(path, svg)| path.starts_with("figures/checks/")
+            && svg.contains("Y1通り")
+            && svg.contains("部材 #0")
+            && svg.contains("部材 #2")));
+    app.core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .calculation_records
+        .design
+        .as_mut()
+        .unwrap()
+        .axes
+        .clear();
+    let files = Report::collect(&app)
+        .unwrap()
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let page = &files["html/07_断面検定.html"];
+    assert!(!page.contains("略軸組図"));
+    assert!(page.contains("配置外・記録状況"));
+}
+
+#[test]
+fn 壁開口は上下階の略伏図で同じ位置に投影する() {
+    use figures::{Ink, Shape};
+    use sepika_core::{
+        ids::{ElemId, NodeId},
+        model::{ElementKind, WallAttr, WallOpening},
+    };
+    let mut app = portal_with_axes();
+    let m = &mut app.core.model;
+    let mut wall = m.elements[0].clone();
+    let id = ElemId(m.elements.len() as u32);
+    wall.id = id;
+    wall.kind = ElementKind::Wall;
+    wall.nodes = [NodeId(0), NodeId(1), NodeId(3), NodeId(2)]
+        .into_iter()
+        .collect();
+    wall.section = None;
+    m.elements.push(wall);
+    m.wall_attrs.push(WallAttr {
+        elem: id,
+        opening_area: 0.,
+        opening_weight: 0.,
+        slit: Default::default(),
+        openings: vec![WallOpening {
+            reinforcement: None,
+            width: 1000.,
+            height: 2000.,
+            offset: Some([500., 200.]),
+        }],
+        finish_intensity: 0.,
+    });
+    let report = Report::collect(&app).unwrap();
+    let chapters = report.chapters(&report.coverage()).unwrap();
+    let mut count = 0;
+    for f in chapters.iter().flat_map(document::Chapter::figures) {
+        for shape in &f.shapes {
+            if let Shape::Path(pts, Ink::OpeningPlan, _) = shape {
+                assert_eq!(pts.as_slice(), &[[500., 0.], [1500., 0.]]);
+                count += 1;
+            }
+        }
+    }
+    assert_eq!(count, 2);
 }
