@@ -6,7 +6,7 @@ fn json_text(data: impl Serialize) -> Result<String, String> {
 }
 
 impl Report<'_> {
-    pub(super) fn files(&self) -> Result<Vec<(&'static str, String)>, String> {
+    pub(super) fn files(&self) -> Result<Vec<(String, String)>, String> {
         #[derive(Serialize)]
         struct Models<'a> {
             #[serde(serialize_with = "serialize_model")]
@@ -76,10 +76,25 @@ impl Report<'_> {
             contents.push(json!({"markdown":c.markdown,"html":c.html,"data":c.data}));
         }
         files.push(("README.md", markdown::readme(&chapters)));
-        let mut paths: Vec<_> = files.iter().map(|f| f.0).collect();
+        let figures = chapters
+            .iter()
+            .flat_map(document::Chapter::figures)
+            .collect::<Vec<_>>();
+        files.push((
+            "data/figures.json",
+            json_text(json!({"report_id":self.id,"unit":"mm","figures":figures}))?,
+        ));
+        let mut files = files
+            .into_iter()
+            .map(|(path, data)| (path.to_owned(), data))
+            .collect::<Vec<_>>();
+        for f in figures {
+            files.push((f.file.clone(), svg::render(f, &index, "../../")));
+        }
+        let mut paths: Vec<_> = files.iter().map(|f| f.0.as_str()).collect();
         paths.push("manifest.json");
-        files.push(("manifest.json",json_text(json!({
-            "schema":"report.schema.json","schema_version":SCHEMA_VERSION,"entry":"index.html","references":"data/references.json","catalog_version":coverage::CATALOG_VERSION,"options":self.options,"report_id":self.id,"revision":1,"generated_unix_ms":self.generated_unix_ms,"timezone":"UTC",
+        files.push(("manifest.json".into(),json_text(json!({
+            "schema":"report.schema.json","schema_version":SCHEMA_VERSION,"entry":"index.html","references":"data/references.json","figures":"data/figures.json","catalog_version":coverage::CATALOG_VERSION,"options":self.options,"report_id":self.id,"revision":1,"generated_unix_ms":self.generated_unix_ms,"timezone":"UTC",
             "program":"SEPIKA","version":env!("CARGO_PKG_VERSION"),"input":self.input,"scope":"excerpt","files":paths,
             "legal_review":"unverified","designer_review":"unreviewed","building":null,
             "gaps":self.gaps,"chapters":contents

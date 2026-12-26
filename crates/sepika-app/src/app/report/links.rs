@@ -16,6 +16,7 @@ pub(super) struct Location<'a> {
     pub pointer: &'a str,
     pub related: &'a [String],
     pub backlinks: Vec<&'a str>,
+    pub figures: Vec<&'a str>,
 }
 
 impl<'a> Index<'a> {
@@ -40,6 +41,7 @@ impl<'a> Index<'a> {
                         pointer: &t.pointer,
                         related: &row.links,
                         backlinks: Vec::new(),
+                        figures: Vec::new(),
                     };
                     if locations.insert(t.id.as_str(), location).is_some() {
                         return Err(format!("文書内の参照IDが重複しています　{}", t.id));
@@ -59,6 +61,20 @@ impl<'a> Index<'a> {
                     .ok_or_else(|| format!("掲載先のない参照です　{id}"))?;
                 if let Some(t) = &row.target {
                     dest.backlinks.push(&t.id);
+                }
+            }
+        }
+        let mut files = std::collections::HashSet::new();
+        for f in chapters.iter().flat_map(Chapter::figures) {
+            if !files.insert(&f.file) {
+                return Err(format!("図面の重複　{}", f.file));
+            }
+            for id in f.items.iter().filter_map(|item| item.target.as_deref()) {
+                let loc = locations
+                    .get_mut(id)
+                    .ok_or_else(|| format!("図面 {} の参照先がありません　{id}", f.id))?;
+                if loc.figures.last().copied() != Some(f.file.as_str()) {
+                    loc.figures.push(&f.file);
                 }
             }
         }

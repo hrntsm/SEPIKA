@@ -284,6 +284,15 @@ mod tests {
             }),
             status: CheckStatus::Failed("解析失敗".into()),
         });
+        let duration_peaks: Vec<_> = bundle
+            .position_records()
+            .iter()
+            .filter_map(|p| {
+                let peak = p.duration_peak?;
+                Some((p.ratio?, p.xi, peak.component, peak.incomplete))
+            })
+            .collect();
+        assert_eq!(duration_peaks, [(0.85, 0.5, 0, true), (1.02, 1., 0, false)]);
         let (env, rows) = batch_summary(&bundle.design_rows);
         assert_eq!(
             rows.iter().map(|row| row.displayed()).collect::<Vec<_>>(),

@@ -1,0 +1,169 @@
+//! 入力版別の図と根拠を構成する。作図座標の単位は mm。
+use super::{
+    document::{Block, Chapter},
+    Model, Report,
+};
+use serde::Serialize;
+
+mod checks;
+mod frames;
+mod sections;
+
+pub(super) type Point = [f64; 2];
+
+#[derive(Clone, Copy, Serialize)]
+pub(super) enum Ink {
+    Member,
+    Axis,
+    Brace,
+    Wall,
+    Node,
+    Support,
+    Panel,
+    Column,
+    Opening,
+    OpeningPlan,
+    Steel,
+    Concrete,
+    Rebar,
+    Hoop,
+    Pass,
+    Fail,
+    Unknown,
+    Reference,
+    Excluded,
+}
+
+#[derive(Serialize)]
+pub(super) struct Item {
+    pub label: String,
+    pub detail: String,
+    pub target: Option<String>,
+    pub ink: Ink,
+    pub point_mm: Option<Point>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Figure {
+    pub id: String,
+    pub file: String,
+    pub title: String,
+    pub chapter: &'static str,
+    pub snapshot: String,
+    pub sources: Vec<String>,
+    pub legend: &'static str,
+    pub items: Vec<Item>,
+    pub gaps: Vec<String>,
+    #[serde(skip)]
+    pub shapes: Vec<Shape>,
+}
+
+pub(super) enum Shape {
+    Path(Vec<Point>, Ink, Option<usize>),
+    Circle(Point, f64, Ink),
+    Grid(usize, f64, String),
+    Dimension(usize, f64, f64),
+}
+
+impl Figure {
+    fn new(
+        kind: &str,
+        number: usize,
+        chapter: &Chapter,
+        title: String,
+        snapshot: &str,
+        legend: &'static str,
+    ) -> Self {
+        let id = format!("{kind}-{number:03}");
+        Self {
+            id: id.clone(),
+            file: format!("figures/{kind}/{id}.svg"),
+            title,
+            chapter: chapter.html,
+            snapshot: snapshot.into(),
+            sources: Vec::new(),
+            legend,
+            shapes: Vec::new(),
+            items: Vec::new(),
+            gaps: Vec::new(),
+        }
+    }
+
+    fn item(
+        &mut self,
+        p: Option<Point>,
+        ink: Ink,
+        label: String,
+        detail: String,
+        target: Option<String>,
+    ) {
+        self.items.push(Item {
+            label,
+            detail,
+            target,
+            point_mm: p,
+            ink,
+        });
+    }
+
+    fn path(&mut self, points: Vec<Point>, ink: Ink) {
+        self.shapes.push(Shape::Path(points, ink, None));
+    }
+    fn rect(&mut self, [x, y]: Point, w: f64, h: f64, ink: Ink) {
+        self.path(
+            vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]],
+            ink,
+        );
+    }
+    fn grid(&mut self, axis: usize, mut ticks: Vec<(f64, String)>) {
+        ticks.retain(|(x, _)| x.is_finite());
+        ticks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for pair in ticks.windows(2) {
+            if pair[0].0 != pair[1].0 {
+                self.shapes
+                    .push(Shape::Dimension(axis, pair[0].0, pair[1].0));
+            }
+        }
+        for (v, name) in ticks {
+            self.shapes.push(Shape::Grid(axis, v, name));
+        }
+    }
+}
+
+impl Chapter {
+    fn add_figure(&mut self, fig: Figure) {
+        self.blocks.push(Block::Figure(Box::new(fig)));
+    }
+    pub(super) fn figures(&self) -> impl Iterator<Item = &Figure> {
+        self.blocks.iter().filter_map(|b| {
+            if let Block::Figure(f) = b {
+                Some(f.as_ref())
+            } else {
+                None
+            }
+        })
+    }
+}
+
+impl Report<'_> {
+    pub(super) fn model_drawings(&self, c: &mut Chapter) {
+        frames::model_drawings(c, self.model);
+        sections::draw(c, "current", self.model, &[], None);
+        if let Some((key, model)) = self.design_input_record() {
+            sections::draw(
+                c,
+                key,
+                model,
+                self.checks.bars,
+                self.checks.source_id.as_deref(),
+            );
+        }
+    }
+    pub(super) fn check_drawings(&self, c: &mut Chapter) {
+        if let Some((key, model)) = self.design_input_record() {
+            checks::draw(c, key, model, &self.checks);
+        } else {
+            c.note("検定時入力に対応する記録がないため断面検定比図はありません。");
+        }
+    }
+}

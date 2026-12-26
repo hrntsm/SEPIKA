@@ -61,6 +61,43 @@ pub(super) struct DesignRecord {
     #[serde(default)]
     pub additional: Vec<AdditionalRecord>,
     pub diagnostics: Vec<DiagnosticSection>,
+    #[serde(default)]
+    pub bars: Vec<SectionBars>,
+    #[serde(default)]
+    pub axes: Vec<sepika_core::model::AxisGroup>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct SectionBars {
+    pub section: SectionId,
+    pub centers_mm: Vec<[f64; 2]>,
+}
+
+fn section_bars(model: &Model) -> Vec<SectionBars> {
+    use sepika_core::section_shape::SectionShape::*;
+    model
+        .sections
+        .iter()
+        .filter_map(|s| {
+            let points = match s.shape.as_ref()? {
+                RcBeamRect { b, d, rebar } => rebar.bar_positions(*b, *d),
+                RcColumnRect { b, d, rebar } => rebar.bar_positions(*b, *d),
+                RcColumnCircle { d, rebar } => rebar.bar_positions(*d),
+                _ => return None,
+            }
+            .ok()?;
+            Some(SectionBars {
+                section: s.id,
+                centers_mm: points.iter().map(|p| [p.x, p.y]).collect(),
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(super) struct DurationPeak {
+    pub component: usize,
+    pub incomplete: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,6 +112,8 @@ pub(super) struct PositionRecord {
     pub components: Vec<Option<bool>>,
     pub governing_component: Option<usize>,
     pub incomplete: bool,
+    #[serde(default)]
+    pub duration_peak: Option<DurationPeak>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -177,8 +216,14 @@ impl ResultsBundle {
         Ok(sources)
     }
 
-    fn position_records(&self) -> Vec<PositionRecord> {
+    pub(super) fn position_records(&self) -> Vec<PositionRecord> {
         let envelope = self.envelope(CheckScope::All, CheckRatioFilter::Max);
+        let by_duration = self.check_all_combinations.then(|| {
+            [
+                self.envelope(CheckScope::Long, CheckRatioFilter::Max),
+                self.envelope(CheckScope::Short, CheckRatioFilter::Max),
+            ]
+        });
         let mut records = Vec::new();
         for row in &self.design_rows {
             let Some(frame) = row.checks() else { continue };
@@ -187,6 +232,17 @@ impl ResultsBundle {
                     .targets
                     .get(&design_batch::CheckTarget::Member(member.elem));
                 let governing = maximum.and_then(|m| m.governing);
+                let period = row.state.and_then(|state| {
+                    let scope = match state.duration {
+                        sepika_design_jp::design_load::LoadDuration::Long => 0,
+                        sepika_design_jp::design_load::LoadDuration::Short => 1,
+                    };
+                    by_duration
+                        .as_ref()
+                        .map_or(&envelope, |group| &group[scope])
+                        .targets
+                        .get(&design_batch::CheckTarget::Member(member.elem))
+                });
                 for (p, evidence) in references::position_evidence(&member.positions) {
                     let (ratio, ok, reason) = match evidence {
                         references::CheckEvidence::Complete { ratio, ok, .. } => {
@@ -200,6 +256,7 @@ impl ResultsBundle {
                         }
                     };
                     let mut governing_component = None;
+                    let mut duration_peak = None;
                     let components = match &p.outcome {
                         CheckOutcome::Skipped { .. } => Vec::new(),
                         CheckOutcome::Checked(c) => c
@@ -209,6 +266,14 @@ impl ResultsBundle {
                             .map(|(i, c)| {
                                 if governing.is_some_and(|g| std::ptr::eq(g.component, c)) {
                                     governing_component = Some(i);
+                                }
+                                if let Some(m) = period.filter(|m| {
+                                    m.governing.is_some_and(|g| std::ptr::eq(g.component, c))
+                                }) {
+                                    duration_peak = Some(DurationPeak {
+                                        component: i,
+                                        incomplete: m.incomplete,
+                                    });
                                 }
                                 sepika_design_jp::ratio_verdict(c.ratio)
                             })
@@ -224,6 +289,7 @@ impl ResultsBundle {
                         reason,
                         components,
                         governing_component,
+                        duration_peak,
                         incomplete: envelope.failed > 0 || maximum.is_none_or(|m| m.incomplete),
                     });
                 }
@@ -278,6 +344,8 @@ impl App {
             upstream,
             positions: bundle.position_records(),
             additional: bundle.additional_records(),
+            bars: section_bars(&self.core.model),
+            axes: self.core.model.axes.clone(),
             diagnostics,
         });
         self.core

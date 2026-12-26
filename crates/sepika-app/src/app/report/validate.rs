@@ -111,6 +111,14 @@ impl Report<'_> {
             }
         }
         for p in &self.checks.positions {
+            if p.duration_peak
+                .is_some_and(|peak| peak.component >= p.components.len())
+            {
+                return Err(format!(
+                    "荷重期間別の最大検定項目がありません　{}",
+                    p.evidence_id
+                ));
+            }
             finite(&p.evidence_id, &[Some(p.xi), p.ratio])?;
             evidence(&p.evidence_id, None)?;
             for c in &p.components {

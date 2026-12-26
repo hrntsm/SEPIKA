@@ -2,12 +2,13 @@ use std::io::{self, Write};
 use std::path::Path;
 
 /// UTF-8 の文書を ZIP に格納する。全ファイルを書き終えるまで既存の保存先を変更しない。
-pub fn save_report_zip(path: &Path, files: &[(&str, String)]) -> io::Result<()> {
+pub fn save_report_zip(path: &Path, files: &[(impl AsRef<str>, String)]) -> io::Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
     let mut archive = zip::ZipWriter::new(temp.as_file_mut());
     let options = zip::write::FileOptions::<()>::default()
         .compression_method(zip::CompressionMethod::Deflated);
-    for &(name, ref body) in files {
+    for (name, body) in files {
+        let name = name.as_ref();
         if name.contains(['\\', ':']) || name.split('/').any(|s| matches!(s, "" | "." | "..")) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

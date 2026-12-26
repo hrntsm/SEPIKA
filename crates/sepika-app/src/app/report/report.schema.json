@@ -1,11 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SEPIKA 電子計算書の抜粋（第3版）",
+  "title": "SEPIKA 電子計算書の抜粋（第4版）",
   "description": "ルートは manifest.json。data/ 内の各 JSON は拡張子を除いたファイル名の $defs を参照。",
   "type": "object",
-  "required": ["entry", "references", "schema_version", "options", "catalog_version", "report_id", "revision", "generated_unix_ms", "timezone", "program", "version", "input", "scope", "chapters", "files", "gaps"],
+  "required": ["entry", "figures", "references", "schema_version", "options", "catalog_version", "report_id", "revision", "generated_unix_ms", "timezone", "program", "version", "input", "scope", "chapters", "files", "gaps"],
   "properties": {
-    "schema_version": {"const": 3},
+    "schema_version": {"const": 4},
+    "figures": {"const":"data/figures.json"},
     "entry": {"const":"index.html"},
     "references": {"const":"data/references.json"},
     "options": {"type":"object", "required":["route_x","route_y","checks","drift","metrics","holding"]},
@@ -21,13 +22,29 @@
   },
   "$defs": {
     "input": {"type": "object", "required": ["project", "generation", "input"]},
+    "figures": {
+      "type":"object","required":["report_id","unit","figures"],
+      "properties":{
+        "unit":{"const":"mm"},
+        "figures":{"type":"array","items":{
+          "type":"object","required":["id","file","chapter","title","snapshot","sources","items","legend","gaps"],
+          "properties":{
+            "file":{"type":"string","pattern":"^figures/(plans|elevations|sections|checks)/[a-z]+-[0-9]+[.]svg$"},
+            "items":{"type":"array","items":{"type":"object","required":["label","detail","target","ink","point_mm"]}},
+            "sources":{"type":"array","items":{"type":"string"}},
+            "gaps":{"type":"array","items":{"type":"string"}}
+          }
+        }}
+      }
+    },
     "references": {
       "type":"object","required":["report_id","locations"],
       "properties":{"locations":{"type":"object","additionalProperties":{
-        "type":"object","required":["label","html","markdown","data","pointer","related","backlinks"],
+        "type":"object","required":["label","html","markdown","data","pointer","related","backlinks","figures"],
         "properties":{
           "pointer":{"type":"string","pattern":"^/"},
           "related":{"type":"array","items":{"type":"string"}},
+          "figures":{"type":"array","items":{"type":"string"}},
           "backlinks":{"type":"array","items":{"type":"string"}}
         }
       }}}
@@ -87,13 +104,13 @@
     "coverage": {"type":"array","minItems":65,"maxItems":65,"items":{"type":"object","required":["id","description","section","origin","x","y"]}},
     "checks": {
       "type": "object",
-      "required": ["source_id", "loads", "additional", "secondary_members", "slabs", "positions", "reference_only"],
+      "required": ["source_id", "loads", "additional", "secondary_members", "slabs", "positions", "reference_only", "bars", "axes"],
       "properties": {
         "additional": {"type":"array","items":{"type":"object","required":["evidence_id","target","method_id","load","label","assessment","ratio","ok","outcome"]}},
         "loads": {"type": "array", "items": {"type": "object", "required": ["key", "status", "source_id", "state", "reason"]}},
         "positions": {"type": "array", "items": {
           "$ref": "#/$defs/assessment",
-          "required": ["member", "section", "xi", "ratio", "load", "components", "envelope_incomplete"],
+          "required": ["member", "section", "xi", "ratio", "load", "components", "envelope_incomplete", "duration_peak"],
           "properties": {
             "components": {"type": "array", "items": {
               "$ref": "#/$defs/assessment",

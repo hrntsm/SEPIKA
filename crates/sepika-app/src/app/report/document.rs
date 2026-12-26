@@ -12,6 +12,7 @@ pub(super) struct Chapter {
 pub(super) enum Block {
     Note(String),
     Table(Table),
+    Figure(Box<figures::Figure>),
 }
 
 pub(super) struct Table {
@@ -37,7 +38,7 @@ pub(super) struct Target {
 }
 
 impl Chapter {
-    fn note(&mut self, text: impl Into<String>) {
+    pub(super) fn note(&mut self, text: impl Into<String>) {
         self.blocks.push(Block::Note(text.into()));
     }
 
@@ -56,7 +57,7 @@ impl Chapter {
     pub(super) fn rows(&self) -> impl Iterator<Item = &Row> {
         self.blocks.iter().flat_map(|block| match block {
             Block::Table(table) => table.rows.as_slice(),
-            Block::Note(_) => &[],
+            Block::Note(_) | Block::Figure(_) => &[],
         })
     }
 }
@@ -115,8 +116,16 @@ macro_rules! cells {
     ($($value:expr),+ $(,)?) => {vec![$(($value).to_string()),+]};
 }
 
-mod inputs;
+pub(super) mod inputs;
 mod results;
+
+pub(super) fn duration_peak_label(peak: calculation_records::DurationPeak) -> &'static str {
+    if peak.incomplete {
+        "期間別算定済み最大・支配未確定"
+    } else {
+        "期間別最大"
+    }
+}
 
 macro_rules! chapter {
     ($name:literal, $title:literal, $data:literal) => {
@@ -141,6 +150,7 @@ impl Report<'_> {
         chapters.push(overview);
         let mut materials = chapter!("02_使用構造材料", "02　使用構造材料", "model");
         let mut structure = chapter!("04_構造計算モデル", "04　構造計算モデル", "model");
+        self.model_drawings(&mut structure);
         self.inputs(&mut materials, &mut structure);
         chapters.extend([materials, structure]);
         let mut loads = chapter!("05_荷重・外力", "05　荷重・外力", "model");
@@ -148,6 +158,7 @@ impl Report<'_> {
         chapters.push(loads);
         if self.options.checks {
             let mut checks = chapter!("07_断面検定", "07　断面検定", "checks");
+            self.check_drawings(&mut checks);
             self.sections(&mut checks);
             chapters.push(checks);
             let mut floor = chapter!("08_床板・二次部材", "08　床板・二次部材", "checks");

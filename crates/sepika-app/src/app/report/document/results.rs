@@ -285,8 +285,8 @@ impl Report<'_> {
                 "参考検定比（総合判定には使用しません）",
                 &["荷重", "部材ID", "ξ", "項目", "参考値", "数値根拠"],
             );
-            for r in &self.checks.reference_only {
-                for v in &r.check.components {
+            for (i, r) in self.checks.reference_only.iter().enumerate() {
+                for (j, v) in r.check.components.iter().enumerate() {
                     t.row(cells![
                         inputs::load_label(&r.load),
                         r.member.0,
@@ -295,6 +295,11 @@ impl Report<'_> {
                         v.ratio,
                         v.detail
                     ])
+                    .at(
+                        format!("reference-{i}-{j}"),
+                        format!("部材 #{} 参考 {}", r.member.0, v.kind.label()),
+                        format!("/reference_only/{i}/check/components/{j}"),
+                    )
                     .source(self.load_source(&r.load));
                 }
             }
@@ -358,6 +363,11 @@ impl Report<'_> {
                     (true, true) => "算定済み最大・支配未確定",
                     (true, false) => "支配",
                     _ => "",
+                };
+                let mark = if let Some(peak) = p.duration_peak.filter(|peak| peak.component == j) {
+                    format!("{mark}　{}", duration_peak_label(peak))
+                } else {
+                    mark.into()
                 };
                 let row = t.row(cells![
                     v.kind.label(),
