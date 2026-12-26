@@ -202,7 +202,7 @@ fn static_panel_face_combination_preserves_each_side_of_a_concentrated_force() {
 }
 
 #[test]
-fn standard_panel_face_recovery_and_nonlinear_validation_use_the_same_column_requirements() {
+fn face_recovery_is_independent_of_nonlinear_panel_eligibility() {
     use sepika_core::model::AnalysisKind;
     use sepika_element::factory::{ensure_nonlinear_input_with_basis, StrengthBasis};
     use sepika_solver::statics::linear::linear_static_once;
@@ -230,7 +230,7 @@ fn standard_panel_face_recovery_and_nonlinear_validation_use_the_same_column_req
             }
         }
         let response = linear_static_once(&model, LoadCaseId(1)).unwrap();
-        assert!(response.steel_panel_column_face_forces.is_empty());
+        assert_eq!(response.steel_panel_column_face_forces.len(), 2);
         assert_eq!(response.panel_moments.len(), 1);
         let error = ensure_nonlinear_input_with_basis(
             &model,
@@ -267,10 +267,7 @@ fn h_and_round_panel_thickness_overrides_still_work_for_linear_stiffness_only() 
             let valid = selected_thickness == physical_thickness;
             let response = linear_static_once(&model, LoadCaseId(1)).unwrap();
             assert_eq!(response.panel_moments.len(), 1);
-            assert_eq!(
-                response.steel_panel_column_face_forces.len(),
-                if valid { 2 } else { 0 }
-            );
+            assert_eq!(response.steel_panel_column_face_forces.len(), 2);
             let result = ensure_nonlinear_input_with_basis(
                 &model,
                 AnalysisKind::Incremental,

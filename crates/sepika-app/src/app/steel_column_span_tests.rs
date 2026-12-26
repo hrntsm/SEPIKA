@@ -26,6 +26,7 @@ fn named_h_column_keeps_independent_slenderness_failure_without_plate_geometry()
             lateral_brace_count: None,
             lk_y_direct: Some(100_000.0),
             lk_z_direct: Some(100_000.0),
+            shear_areas_mm2: [None; 2],
             column_lateral_buckling_end_supports: None,
         });
 
@@ -65,6 +66,7 @@ fn named_h_column_keeps_independent_compression_failure_without_plate_geometry()
             lateral_brace_count: None,
             lk_y_direct: Some(3000.0),
             lk_z_direct: Some(3000.0),
+            shear_areas_mm2: [None; 2],
             column_lateral_buckling_end_supports: None,
         });
 

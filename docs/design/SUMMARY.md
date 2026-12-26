@@ -51,7 +51,7 @@
             - [算定式（柱・ブレース）](allowable/steel-column-brace/formulas.md)
             - [対称H形鋼柱の純強軸曲げと軸圧縮](allowable/steel-column-brace/compression.md)
             - [対称H形鋼柱で弱軸曲げを含む場合の幅厚比](allowable/steel-column-brace/width-thickness.md)
-            - [対称H形鋼柱の引張と強軸曲げ](allowable/steel-column-brace/tension.md)
+            - [対称H形鋼柱の引張と曲げ](allowable/steel-column-brace/tension.md)
             - [一般H形鋼柱の横座屈長さ](allowable/steel-column-brace/buckling.md)
             - [ブレースの設計用軸力](allowable/steel-column-brace/brace.md)
         - [鋼部材の座屈長さ・有効細長比](allowable/03_06_鋼部材の座屈長さ_有効細長比.md)

@@ -11,6 +11,12 @@ pub(super) fn deserialize_end_offsets<'de, D: serde::Deserializer<'de>>(
 }
 
 use super::*;
+
+#[derive(Clone, Copy)]
+pub(crate) enum ColumnFaceReference<'a> {
+    Actual(&'a ElementData),
+    VerticalPanel,
+}
 use crate::geom::vec3::{add, dist, dot, local_frame_axes, local_frame_axes_with_fallback, sub};
 use crate::section_shape::face_geometry::{Primitive, SectionGeometry};
 use crate::section_shape::SectionShape;
@@ -161,7 +167,7 @@ impl Model {
     /// 梁実材端からの側面出口距離 `[mm]`。側面を横切らないことが確定する場合は None、採用面を解決できない場合はエラー。
     pub(crate) fn girder_exit_at_column_face_mm(
         &self,
-        girder: &ElementData,
+        reference: ColumnFaceReference<'_>,
         column: &ElementData,
         node: NodeId,
         origin_mm: [f64; 3],
@@ -183,10 +189,15 @@ impl Model {
         let reference_ends = [a, b];
         let [mut a, mut b] = actual_beam_axis_ends(reference_ends, column.end_offsets_mm)
             .map_err(|reason| fail(&reason))?;
-        if a[..2] == b[..2] && a[2] != b[2] && inward[2] == 0. && origin_mm[2] > a[2].max(b[2]) {
-            let head = if a[2] > b[2] { &mut a } else { &mut b };
-            if let Some(top_mm) = self.roof_joint_top_mm(girder, column, node, origin_mm, head[2]) {
-                head[2] = top_mm;
+        if let ColumnFaceReference::Actual(girder) = reference {
+            if a[..2] == b[..2] && a[2] != b[2] && inward[2] == 0. && origin_mm[2] > a[2].max(b[2])
+            {
+                let head = if a[2] > b[2] { &mut a } else { &mut b };
+                if let Some(top_mm) =
+                    self.roof_joint_top_mm(girder, column, node, origin_mm, head[2])
+                {
+                    head[2] = top_mm;
+                }
             }
         }
         let length_mm = dist(a, b);
@@ -201,7 +212,9 @@ impl Model {
             return Err(fail("柱の有限な材軸区間を解決できません"));
         }
         let tol_mm = 32.0 * f64::EPSILON * length_mm.max(girder_length_mm).max(1.0);
-        if start_mm.max(end_mm) < -tol_mm || start_mm.min(end_mm) > length_mm + tol_mm {
+        if matches!(reference, ColumnFaceReference::Actual(_))
+            && (start_mm.max(end_mm) < -tol_mm || start_mm.min(end_mm) > length_mm + tol_mm)
+        {
             return Ok(None);
         }
         let section = self
@@ -223,7 +236,15 @@ impl Model {
         {
             return Err(fail("断面の向きを解決できません"));
         }
-        let p = axes.map(|axis| dot(sub(origin_mm, a), axis));
+        let (axes, center_mm) = match reference {
+            ColumnFaceReference::Actual(_) => (axes, a),
+            ColumnFaceReference::VerticalPanel => {
+                let [strong, weak] = crate::panel_zone::vertical_panel_moment_axes(self, column)
+                    .ok_or_else(|| fail("下柱の鉛直化した断面主軸を解決できません"))?;
+                ([[0., 0., 1.], weak, strong], if *i == node { a } else { b })
+            }
+        };
+        let p = axes.map(|axis| dot(sub(origin_mm, center_mm), axis));
         let v = axes.map(|axis| dot(inward, axis));
         if ![length_mm, p[0], p[1], p[2], v[0], v[1], v[2]]
             .iter()
@@ -235,8 +256,69 @@ impl Model {
         let resolve = || {
             shape.validate_surface_radius()?;
             let mut cap = [f64::NEG_INFINITY, f64::INFINITY];
-            if v[0].abs() > 32.0 * f64::EPSILON {
+            if matches!(reference, ColumnFaceReference::Actual(_))
+                && v[0].abs() > 32.0 * f64::EPSILON
+            {
                 clip(&mut cap, p[0], v[0], [0.0, length_mm])?;
+                let joint_mm = if *i == node { a } else { b };
+                // 梁端が分割面から離れていれば、柱端面からの出入りを各柱で区別できる。
+                if dot(sub(origin_mm, joint_mm), axis).abs() <= tol_mm {
+                    let outward = if *i == node { axis } else { axis.map(|v| -v) };
+                    for other in &self.elements {
+                        if other.id == column.id
+                            || !other.kind.is_primary_frame_support()
+                            || !other.nodes.contains(&node)
+                            || other.local_axis.ref_vector != column.local_axis.ref_vector
+                            || self.member_section_at_node(other, node).is_none_or(|s| {
+                                s.shape != section.shape
+                                    || s.frame_use != Some(FrameSectionUse::Column)
+                            })
+                        {
+                            continue;
+                        }
+                        let [oi, oj] = other.nodes.as_slice() else {
+                            continue;
+                        };
+                        let (Some(oi_node), Some(oj_node)) = (self.node(*oi), self.node(*oj))
+                        else {
+                            continue;
+                        };
+                        let Ok([oa, ob]) = actual_beam_axis_ends(
+                            [oi_node.coord, oj_node.coord],
+                            other.end_offsets_mm,
+                        ) else {
+                            continue;
+                        };
+                        let (near, far) = if *oi == node { (oa, ob) } else { (ob, oa) };
+                        let other_length_mm = dist(near, far);
+                        if !other_length_mm.is_finite()
+                            || other_length_mm <= 0.0
+                            || dist(joint_mm, near) > tol_mm
+                        {
+                            continue;
+                        }
+                        let other_axis = sub(far, near).map(|v| v / other_length_mm);
+                        if dist(outward, other_axis.map(|v| -v))
+                            > crate::panel_zone::PANEL_DIRECTION_TOL
+                        {
+                            continue;
+                        }
+                        let mut other_cap = [f64::NEG_INFINITY, f64::INFINITY];
+                        if !clip(
+                            &mut other_cap,
+                            dot(sub(origin_mm, near), other_axis),
+                            dot(inward, other_axis),
+                            [0.0, other_length_mm],
+                        )? || !other_cap.iter().all(|value| value.is_finite())
+                        {
+                            continue;
+                        }
+                        if other_cap[1] >= cap[0] - tol_mm && other_cap[0] <= cap[1] + tol_mm {
+                            cap[0] = cap[0].min(other_cap[0]);
+                            cap[1] = cap[1].max(other_cap[1]);
+                        }
+                    }
+                }
             }
             let finite_span = [
                 cap[0].max(0.0) - tol_mm,

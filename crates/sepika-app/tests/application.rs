@@ -78,6 +78,7 @@ fn project_persists_one_model_and_one_set_of_analysis_settings() {
                 "manifest.json",
                 "model.msgpack",
                 "preparation.msgpack",
+                "report_info.msgpack",
                 "results.msgpack"
             ]
         );

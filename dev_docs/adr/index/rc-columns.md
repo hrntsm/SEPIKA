@@ -4,6 +4,7 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0310](../0310-rc-column-clear-height-preparation.md) | RC柱の内法高さを準備計算で確認し、不明・不成立なら部材 ID と理由を示して解析と検定へ進めない | — |
 | [0281](../0281-rc-column-automatic-rank.md) | 矩形RC柱の通し筋・袖壁の圧縮・引張経路と設計用FD | — |
 | [0280](../0280-rc-column-shear-fd.md) | RC柱のせん断余裕不足とFD、袖壁の終局せん断、一次応力の照合 | [0281](../0281-rc-column-automatic-rank.md) |
 | [0279](../0279-rc-wing-column-shear.md) | 袖壁付き柱の平均せん断応力度と弾性せん断有効断面積による参考値 | — |
@@ -15,5 +16,5 @@
 | [0215](../0215-rc-column-qd2-signed-load-combination.md) | RC柱のQD2は荷重組合せごとに符号付きで合成する | — |
 | [0213](../0213-rc-column-qd1-gravity-shear-review.md) | RC柱のQD1で大きな常時せん断力は設計者が別途照査する | — |
 | [0207](../0207-manual-wall-frame-column-check.md) | 標準地震ケースと耐力壁負担割合の集計 | [0276](../0276-rc-column-wall-frame.md) |
-| [0192](../0192-rc-column-qd1-clear-height.md) | RC柱の短期地震時QD1は確認できた内法高さを使う | — |
+| [0192](../0192-rc-column-qd1-clear-height.md) | RC柱の短期地震時QD1は確認できた内法高さを使う | [0310](../0310-rc-column-clear-height-preparation.md) |
 | [0153](../0153-rc-column-ductility-advisory.md) | RC柱の短期圧縮靱性推奨は設計者の適用判断と独立した付記で扱う | — |

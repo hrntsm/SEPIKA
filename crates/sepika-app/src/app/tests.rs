@@ -7572,6 +7572,7 @@ fn load_state_gui_contract_model() -> sepika_core::model::Model {
             elem: ElemId(0),
             lk_y_direct: Some(6000.0),
             lk_z_direct: Some(6000.0),
+            shear_areas_mm2: [None; 2],
             lb_direct: None,
             lateral_brace_count: None,
             column_lateral_buckling_end_supports: None,

@@ -189,12 +189,14 @@ pub struct MemberDesignCheckOptions<'a> {
     pub load: MemberLoadSource<'a>,
     /// 検定条件（長期/短期）。
     pub term: LoadTerm,
-    /// 同じ保存応答の実柱面内力。RC梁の実材端検定とS仕口パネルの短期検定に使う。
+    /// 同じ保存応答の実柱面内力。RC梁の実材端検定に使う。
     pub rc_beam_qd1_face_forces: &'a [(ElemId, GirderColumnFaceEnds)],
     /// 上記と同じ実柱面の重力参照内力。保存位置を推定して補わない。
     pub rc_beam_qd1_gravity_faces: &'a [(ElemId, GirderColumnFaceEnds)],
     /// 同じ解析結果のS造仕口フランジ位置における切断側別の柱断面力。
     pub steel_panel_column_face_forces: &'a [SteelPanelColumnFaceForce],
+    /// 接合部パネル用に、鉛直化した下柱の側面で求めた梁端力。
+    pub steel_panel_girder_face_forces: &'a [(ElemId, GirderColumnFaceEnds)],
     /// 壁展開時の元壁版と生成要素の対応。壁版のない要素fixtureではNoneを許す。
     pub wall_index: Option<&'a sepika_core::wall_expand::WallExpansionIndex>,
     /// 検定する荷重ケース・組合せの既存キー。
@@ -390,17 +392,7 @@ pub(crate) fn is_steel_input_target(
 }
 
 fn is_rc_column_target(model: &Model, elem: &ElementData) -> bool {
-    elem.kind.is_primary_frame_support()
-        && model.element_section(elem).is_some_and(|sec| {
-            sec.frame_use == Some(sepika_core::model::FrameSectionUse::Column)
-                && matches!(
-                    sec.shape,
-                    Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. })
-                )
-                && model.element_material(elem).is_some_and(|material| {
-                    structure_kind_of(Some(sec), Some(material.category)) == StructureKind::Rc
-                })
-        })
+    crate::rc::is_rc_column_target(model, elem)
 }
 
 fn frame_check_target(elem: &ElementData) -> bool {
@@ -814,6 +806,7 @@ pub fn run_confirmed_static_member_design_checks(
         rc_column_face_forces: &result.rc_column_face_forces,
         rc_beam_qd1_face_forces: &result.girder_column_face_forces,
         steel_panel_column_face_forces: &result.steel_panel_column_face_forces,
+        steel_panel_girder_face_forces: &result.steel_panel_girder_face_forces,
         rc_deflection_combination: match solved.source() {
             sepika_solver::statics::analysis::ConfirmedStaticSource::Combination(id) => Some(*id),
             sepika_solver::statics::analysis::ConfirmedStaticSource::Case(_) => None,
@@ -1143,6 +1136,7 @@ fn run_member_design_checks_impl(
     let mut unavailable_beam_ids = HashSet::new();
     let mut unavailable_steel_column_ids = HashSet::new();
     let mut unavailable_frame_ids = HashSet::new();
+    let mut shear_method_reported = false;
     for elem in model
         .elements
         .iter()
@@ -1152,6 +1146,23 @@ fn run_member_design_checks_impl(
         let mat = model.element_material(elem);
         let structure = structure_kind_of(sec, mat.map(|material| material.category));
         let kind = MemberKind::try_of_element(elem, model);
+        if !shear_method_reported
+            && structure == StructureKind::S
+            && matches!(kind, Ok(MemberKind::Column | MemberKind::Girder))
+            && sec.is_some_and(|s| {
+                crate::steel::is_general_steel_section(s)
+                    || matches!(
+                        s.shape,
+                        Some(SectionShape::SteelBox { .. } | SectionShape::SteelH { .. })
+                    )
+            })
+        {
+            use sepika_core::diagnostic::{DiagSeverity, Diagnostic};
+            let method = model.stress_cfg.steel_shear_combination;
+            diagnostics.push(Diagnostic::new("D07045", DiagSeverity::Info,
+                format!("鋼柱・鋼梁と正方形等厚の接合部パネルの二方向せん断には{}を使用します。既定のベクトル和は絶対値和に変更できます。ベクトル和では局部のせん断応力度を過小評価する場合があります。対称H形鋼の弱軸は上下フランジ総面積を1.5で除し、軸力・曲げとの組合せは外縁の最大垂直応力度と合成せん断応力度で包絡します。一般断面は検定用面積の指定がない方向に剛性用面積を用います。", method.label())));
+            shear_method_reported = true;
+        }
         if let Some(reason) = sec.zip(mat).and_then(|(sec, mat)| {
             (structure == StructureKind::S)
                 .then(|| crate::steel::scope::steel_design_scope_issue(sec, mat))
@@ -1361,6 +1372,7 @@ fn run_member_design_checks_impl(
                     crate::steel::frame_buckling_lengths(model, elem, kind, steel_attr);
                 let ctx = DesignCtx {
                     box_shear_area: model.stress_cfg.box_shear_area,
+                    steel_shear_combination: model.stress_cfg.steel_shear_combination,
                     kind,
                     length,
                     term,
@@ -1674,6 +1686,7 @@ fn run_member_design_checks_impl(
             });
         let mut ctx = DesignCtx {
             box_shear_area: model.stress_cfg.box_shear_area,
+            steel_shear_combination: model.stress_cfg.steel_shear_combination,
             rebar_material: rebar_material.cloned(),
             shear_rebar_material: shear_rebar_material.cloned(),
             term,
@@ -3296,10 +3309,11 @@ fn run_member_design_checks_impl(
         panel_moments,
         crate::joint_wiring::PanelFaceInputs {
             columns: Some(options.steel_panel_column_face_forces),
-            girders: Some(options.rc_beam_qd1_face_forces),
+            girders: Some(options.steel_panel_girder_face_forces),
             terms: response_terms,
         },
         term,
+        &mut diagnostics,
     );
 
     let wall_checks = crate::joint_wiring::collect_wall_design_checks_for_case(

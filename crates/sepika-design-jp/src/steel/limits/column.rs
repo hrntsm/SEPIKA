@@ -712,6 +712,7 @@ mod tests {
                 lateral_brace_count: None,
                 lk_y_direct: Some(strong),
                 lk_z_direct: Some(weak),
+                shear_areas_mm2: [None; 2],
                 column_lateral_buckling_end_supports: None,
             }];
             let map = DofMap::build(&model);

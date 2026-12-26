@@ -279,7 +279,8 @@ pub fn build_hinge_view_at_end(
         ),
         None => {
             let mut view = HingeView::none(AnalysisHingeModel::Other);
-            view.unavailability_reason = super::steel_section_primary_material_issue(data, model)
+            view.unavailability_reason = model
+                .steel_section_primary_material_issue(data)
                 .or_else(|| super::input_check::rc_reference_target_diagnostic(data, model, false));
             Ok(view)
         }

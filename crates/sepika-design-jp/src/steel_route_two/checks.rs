@@ -172,6 +172,7 @@ pub fn apply_steel_route_two(
         let route_options = MemberDesignCheckOptions {
             steel_beam_span_source_error: Some(Ok(&beam_errors)),
             steel_panel_column_face_forces: &[],
+            steel_panel_girder_face_forces: &[],
             rc_column_face_forces: &[],
             rc_beam_qd1_face_forces: &[],
             ..options.clone()

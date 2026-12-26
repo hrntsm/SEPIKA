@@ -41,10 +41,10 @@ pub mod model {
         SecondaryBeamBoltConnection, SecondaryLineWeight, SecondaryMember, SecondaryMemberAnchor,
         SecondaryMemberEnds, SecondaryMemberKind, SecondaryParent, Section, Slab, SlabAttachment,
         SlabPlate, SlabStraightBar, SlabTopReinforcement, SlabUsage, SlitStiffness,
-        StandardFloorLoad, SteelDesignAttr, Story, StoryLevelKind, StoryStructure, SupportMemberId,
-        VibrationThDir, WallDlSupport, WallOpening, WallPlate, WallShearAreaMethod,
-        WallSideColumnIndex, WallSlit, WallStiffnessBasis, ZoneSource, EX_CASE_NAME, EY_CASE_NAME,
-        RC_COLUMN_SPRING_LABEL, STEEL_NM_END_SPRING_LABEL,
+        StandardFloorLoad, SteelDesignAttr, SteelShearCombination, Story, StoryLevelKind,
+        StoryStructure, SupportMemberId, VibrationThDir, WallDlSupport, WallOpening, WallPlate,
+        WallShearAreaMethod, WallSideColumnIndex, WallSlit, WallStiffnessBasis, ZoneSource,
+        EX_CASE_NAME, EY_CASE_NAME, RC_COLUMN_SPRING_LABEL, STEEL_NM_END_SPRING_LABEL,
     };
     pub use sepika_core::section_shape::face_geometry::SectionGeometry;
     pub use sepika_core::section_shape::{
@@ -129,10 +129,11 @@ pub mod edit {
         SetSecondaryMemberEndSupport, SetSecondaryMemberSection, SetSectionField,
         SetSectionMaterial, SetSectionName, SetSectionSurfaceRadius, SetSlabAttachment,
         SetSlabOneWay, SetSlabPlacement, SetSlabSection, SetSlabTopReinforcement, SetSlabUsage,
-        SetSlitFactors, SetStandardFloorLoad, SetSteelDesignAttr, SetStoryFireproof, SetStoryLevel,
-        SetStoryLevelKind, SetStoryWeight, SetUltimateGravityCombination, SetWallPlateAttrs,
-        SetWallPlateRegionNoPlate, SetWallPlateSection, SetWallShearAreaMethod,
-        UnsetFloorPlateRegion, UnsetWallPlateRegion, UpdateDamperDef,
+        SetSlitFactors, SetStandardFloorLoad, SetSteelDesignAttr, SetSteelShearCombination,
+        SetStoryFireproof, SetStoryLevel, SetStoryLevelKind, SetStoryWeight,
+        SetUltimateGravityCombination, SetWallPlateAttrs, SetWallPlateRegionNoPlate,
+        SetWallPlateSection, SetWallShearAreaMethod, UnsetFloorPlateRegion, UnsetWallPlateRegion,
+        UpdateDamperDef,
     };
 }
 pub mod analysis {

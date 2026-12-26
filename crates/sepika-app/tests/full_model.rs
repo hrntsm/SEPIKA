@@ -3288,6 +3288,15 @@ fn assert_panel_505_fixture_geometry_and_states(app: &App) {
         .collect();
     let mut skipped = Vec::new();
     let mut ms_depth_skipped = Vec::new();
+    let mut combined = Vec::new();
+    for check in &checks {
+        if check.label == "パネルゾーン(S) 合成" {
+            assert!(matches!(check.outcome, CheckOutcome::Checked(_)));
+            combined.push(check.node.0);
+        }
+    }
+    combined.sort_unstable();
+    assert_eq!(combined, [12, 15, 18, 21, 24, 27, 30, 33, 42, 46]);
     for id in standard.into_iter().chain(staggered) {
         let pair: Vec<_> = checks
             .iter()
@@ -3409,9 +3418,7 @@ fn assert_panel_505_fixture_geometry_and_states(app: &App) {
                 );
             }
         }
-        let two_direction_scope = scope.is_some_and(|scope| {
-            matches!(&scope.outcome, CheckOutcome::Skipped { reason } if reason.contains("二方向同時作用"))
-        });
+        assert!(scope.is_none(), "節点{id}の適用範囲診断: {scope:?}");
         let strong = pair.iter().find(|c| c.label == "パネルゾーン(S) 強軸");
         let weak = pair.iter().find(|c| c.label == "パネルゾーン(S) 弱軸");
         if unequal_ms_depth.contains(&id) {
@@ -3424,7 +3431,7 @@ fn assert_panel_505_fixture_geometry_and_states(app: &App) {
                 weak.outcome
             );
             ms_depth_skipped.push(id);
-        } else if !two_direction_scope {
+        } else {
             let weak = weak.unwrap_or_else(|| panic!("節点{id}弱軸の結果がありません"));
             assert!(
                 matches!(weak.outcome, CheckOutcome::Checked(_)),
@@ -3446,18 +3453,11 @@ fn assert_panel_505_fixture_geometry_and_states(app: &App) {
                 "{reason}"
             );
             skipped.push(id);
-        } else if !two_direction_scope {
+        } else {
             let strong = strong.unwrap_or_else(|| panic!("節点{id}強軸の結果がありません"));
             assert!(
                 matches!(strong.outcome, CheckOutcome::Checked(_)),
                 "節点{id}標準X面"
-            );
-        }
-        if two_direction_scope {
-            assert!(
-                pair.iter()
-                    .all(|check| matches!(check.outcome, CheckOutcome::Skipped { .. })),
-                "節点{id}"
             );
         }
     }

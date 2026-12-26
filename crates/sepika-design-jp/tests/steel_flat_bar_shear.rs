@@ -151,24 +151,40 @@ fn statutory_slenderness_failure_takes_precedence_for_flat_bar_in_compression() 
 }
 
 #[test]
-fn unverified_shape_does_not_get_a_shear_ratio_from_stiffness_areas() {
-    let mut name_only = section(FLAT_BAR);
-    name_only.shape = None;
-    name_only.thickness = Some(10.0);
-    name_only.property_basis.as_y = PropertyBasis::Supplied;
-    name_only.property_basis.as_z = PropertyBasis::Supplied;
-    name_only.as_y = 4000.0;
-    name_only.as_z = 6000.0;
-    for section in [
-        section(SectionShape::SteelRoundBar { dia: 40.0 }),
-        name_only,
-    ] {
-        for f in [forces(SHEAR_N, 0.0), forces(0.0, SHEAR_N)] {
-            for kind in [MemberKind::Girder, MemberKind::Column] {
-                assert!(
-                    matches!(check(&section, &f, kind, 0.0), CheckOutcome::Skipped { reason } if reason.contains("せん断力の断面形状・方向"))
-                );
-            }
+fn round_bar_does_not_get_a_shear_ratio_from_stiffness_areas() {
+    let round = section(SectionShape::SteelRoundBar { dia: 40.0 });
+    for f in [forces(SHEAR_N, 0.0), forces(0.0, SHEAR_N)] {
+        for kind in [MemberKind::Girder, MemberKind::Column] {
+            let outcome = check(&round, &f, kind, 0.0);
+            assert!(
+                matches!(&outcome, CheckOutcome::Skipped { reason } if reason.contains("せん断力の断面形状・方向")),
+                "{outcome:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn general_section_uses_supplied_stiffness_areas_when_check_areas_are_omitted() {
+    let mut general = section(FLAT_BAR);
+    general.shape = None;
+    general.thickness = Some(10.0);
+    general.property_basis.as_y = PropertyBasis::Supplied;
+    general.property_basis.as_z = PropertyBasis::Supplied;
+    general.as_y = 4000.0;
+    general.as_z = 6000.0;
+    for (f, expected_mpa) in [(forces(60_000.0, 0.0), 10.0), (forces(0.0, 60_000.0), 15.0)] {
+        for kind in [MemberKind::Girder, MemberKind::Column] {
+            let result = checked(check(&general, &f, kind, 0.0));
+            let shear = result
+                .components
+                .iter()
+                .find(|c| c.kind == CheckKind::Shear)
+                .unwrap();
+            assert!(
+                (shear.ratio * FS_MPA - expected_mpa).abs() < 1e-10,
+                "{result:?}"
+            );
         }
     }
 }

@@ -219,6 +219,7 @@ impl DesignRun<'_> {
             rc_beam_qd1_face_forces: &selected_response.girder_column_face_forces,
             rc_beam_qd1_gravity_faces: gravity.map_or(&[], |g| g.beam.as_slice()),
             steel_panel_column_face_forces: &selected_response.steel_panel_column_face_forces,
+            steel_panel_girder_face_forces: &selected_response.steel_panel_girder_face_forces,
             wall_index,
             wall_case,
             rc_column_face_forces: &selected_response.rc_column_face_forces,

@@ -317,11 +317,9 @@ fn slab_qd1_inputs_and_checked_warning_round_trip_in_ovika_without_changing_anal
         .contains("過小評価"));
 }
 
-#[test]
-fn eccentric_beam_static_check_uses_saved_rotated_column_face_for_both_response_and_ql() {
-    use sepika_core::ids::{ElemId, StoryId};
+fn eccentric_beam_frame() -> sepika_core::model::Model {
+    use sepika_core::ids::StoryId;
     use sepika_core::model::Story;
-    use sepika_design_jp::{CheckKind, CheckOutcome, QdMethod};
     let mut model = rc_beam_qd1_model::model();
     rc_beam_qd1_model::add_columns_at_outer_nodes(&mut model, [0.0, 1.0, 0.0]);
     model.elements[0].end_offsets_mm = [[0.0, 0.0, 1000.0], [0.0, 0.0, -500.0]];
@@ -345,6 +343,44 @@ fn eccentric_beam_static_check_uses_saved_rotated_column_face_for_both_response_
     let source = fixture::model();
     model.load_cases = source.load_cases;
     model.combinations = source.combinations;
+    model
+}
+
+#[test]
+fn inclined_beam_without_a_single_rc_column_end_face_stops_preparation() {
+    let mut app = App::default();
+    assert!(app.load_model(eccentric_beam_frame()));
+    app.run_preparation();
+    let error = app.core.scoped.last_error.as_deref().unwrap();
+    assert!(
+        error.contains("RC柱の内法高さ") && error.contains("大梁 ID 0 の材軸が柱軸に直交しない"),
+        "{error}"
+    );
+    assert!(app.current_static().is_none());
+}
+
+#[test]
+fn eccentric_beam_static_check_uses_saved_rotated_column_face_for_both_response_and_ql() {
+    use sepika_core::ids::{ElemId, MaterialId, SectionId};
+    use sepika_core::model::{FrameSectionUse, MaterialCategory};
+    use sepika_core::section_shape::SectionShape;
+    use sepika_design_jp::{CheckKind, CheckOutcome, QdMethod};
+    let mut model = eccentric_beam_frame();
+    // 傾斜梁ではRC柱の内法を確定できないため、同じ外形の角形鋼管柱で梁の実柱面を検証する。
+    let mut steel = asymmetric::material("SN400B", MaterialCategory::Steel);
+    steel.id = MaterialId(model.materials.len() as u32);
+    let mut column = SectionShape::SteelBox {
+        height: 500.0,
+        width: 500.0,
+        thick: 20.0,
+        horizontal_thick: 20.0,
+        corner_r: Some(0.0),
+    }
+    .to_section(SectionId(1), "C1".into());
+    column.frame_use = Some(FrameSectionUse::Column);
+    column.material = Some(steel.id);
+    model.materials.push(steel);
+    model.sections[1] = column;
     let xi = 1.0 - 250.0 * std::f64::consts::SQRT_2 / 4500.0;
     let length_mm = f64::hypot(4500.0, 1500.0);
     let span_mm = xi * length_mm;

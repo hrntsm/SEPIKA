@@ -546,6 +546,29 @@ impl Model {
         self.materials.get(section.material?.index())
     }
 
+    /// 鋼断面の線材の主材料が鉄筋またはコンクリートの場合に、部材・断面・材料を特定する。
+    pub fn steel_section_primary_material_issue(&self, data: &ElementData) -> Option<String> {
+        if !data.kind.is_primary_frame_support() && !matches!(data.kind, ElementKind::Brace) {
+            return None;
+        }
+        let section = self.element_section(data)?;
+        if !section
+            .shape
+            .as_ref()
+            .is_some_and(crate::section_shape::SectionShape::is_steel)
+        {
+            return None;
+        }
+        let material = self.element_material(data)?;
+        (material.category != MaterialCategory::Steel).then(|| {
+            format!(
+                "部材 ID {} の鋼材断面「{}」（断面 ID {}）の主材料「{}」は区分が{}で、鋼材ではありません。\
+                 断面の主材料に鋼材を割り当ててください。",
+                data.id.0, section.name, section.id.0, material.name, material.category.label()
+            )
+        })
+    }
+
     /// 二次部材（小梁・間柱）の主材料（自重算定に用いる）。
     /// 規約は [`Model::element_material`] と同じ。
     pub fn secondary_material(&self, sm: &SecondaryMember) -> Option<&Material> {

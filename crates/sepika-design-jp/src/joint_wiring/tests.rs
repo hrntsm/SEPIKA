@@ -926,7 +926,7 @@ fn wall_with_side_columns_emits_reference_skeleton_and_missing_columns_are_skipp
 }
 
 #[test]
-fn wall_reference_entry_limits_zero_face_moment_before_skeleton_validation() {
+fn wall_reference_entry_evaluates_zero_face_moment_at_lower_bound_for_both_methods() {
     let mut model = wall_with_columns_model();
     let columns = [(0.1, [-500_000.0, 0.0, 0.0, 0.0, 0.0, 0.0])];
     for method in [
@@ -965,6 +965,12 @@ fn wall_reference_entry_limits_zero_face_moment_before_skeleton_validation() {
                     panic!("{outcome:?}");
                 };
                 assert!(result.ratio().is_finite());
+                assert_eq!(
+                    result.components[0].detail.contains("設計採用は未確認"),
+                    state.moment_nmm == 0.0,
+                    "{}",
+                    result.components[0].detail
+                );
                 (state, skeletons.remove(&ElemId(0)).unwrap())
             };
             let (zero, zero_skeleton) = reference(-shear_n * 300.0);
@@ -972,6 +978,44 @@ fn wall_reference_entry_limits_zero_face_moment_before_skeleton_validation() {
             assert_eq!(zero.shear_n, shear_n);
             let (_, lower_bound_skeleton) = reference(shear_n * (4600.0 - 300.0));
             assert_eq!(zero_skeleton, lower_bound_skeleton);
+        }
+    }
+}
+
+#[test]
+fn wall_reference_entry_rejects_zero_face_shear_regardless_of_moment() {
+    let model = wall_with_columns_model();
+    let columns = [(0.1, [-500_000.0, 0.0, 0.0, 0.0, 0.0, 0.0])];
+    for method in [
+        sepika_core::model::RcWallShearMethod::ArakawaMin,
+        sepika_core::model::RcWallShearMethod::ArakawaMean,
+    ] {
+        let mut model = model.clone();
+        model.stress_cfg.rc_wall_shear_method = method;
+        for moment_nmm in [0.0, 1.0e9] {
+            let wall = [(0.0, [-1_000_000.0, 0.0, 0.0, 0.0, 0.0, moment_nmm])];
+            let batch = [
+                (ElemId(0), wall.as_slice()),
+                (ElemId(3), columns.as_slice()),
+                (ElemId(4), columns.as_slice()),
+            ];
+            let mut checks = Vec::new();
+            let skeletons = wall::check_walls(
+                &wall::WallCheckContext::new(&model, LoadTerm::Short, None),
+                &batch,
+                &batch,
+                &mut checks,
+            );
+            assert!(skeletons.is_empty());
+            let outcome = checks
+                .into_iter()
+                .find(|(_, label, _)| label == "耐震壁(RC)せん断非線形")
+                .unwrap()
+                .2;
+            assert!(
+                matches!(&outcome, CheckOutcome::Skipped { reason } if reason.contains("Q=0")),
+                "{method:?}, M={moment_nmm}: {outcome:?}"
+            );
         }
     }
 }
@@ -3749,12 +3793,12 @@ fn panel_758_collect(
 }
 
 fn add_panel_face_fixture_points(model: &Model, rows: &mut [Vec<(f64, [f64; 6])>]) {
-    use sepika_core::face_distance::girder_column_faces;
+    use sepika_core::face_distance::vertical_panel_girder_faces;
     use sepika_core::panel_zone::{panel_joint_planes, steel_panel_column_sections};
     let adjacency = NodeAdjacency::primary_frame(model);
     for elem in &model.elements {
         if let (Some([i, j]), Some(row)) = (
-            girder_column_faces(model, elem, &adjacency),
+            vertical_panel_girder_faces(model, elem, &adjacency),
             rows.get_mut(elem.id.index()),
         ) {
             for (side, face) in [i, j].into_iter().enumerate() {
@@ -3765,22 +3809,12 @@ fn add_panel_face_fixture_points(model: &Model, rows: &mut [Vec<(f64, [f64; 6])>
         }
     }
     let node = NodeId(0);
-    let Some(adopted) = model.element(ElemId(0)) else {
-        return;
-    };
     for flange in panel_joint_planes(model, node, &model.elements)
         .into_iter()
         .flat_map(|plane| plane.beams)
         .filter_map(|beam| beam.flanges.ok())
     {
-        let Ok(cuts) = steel_panel_column_sections(
-            model,
-            node,
-            adopted.id,
-            flange,
-            sepika_core::panel_zone::PanelStrengthBasis::Design,
-            &model.elements,
-        ) else {
+        let Ok(cuts) = steel_panel_column_sections(model, node, flange, &model.elements) else {
             continue;
         };
         for cut in cuts {
@@ -3815,7 +3849,7 @@ fn panel_758_assert_demands<const N: usize>(checks: &[CheckOutcome], expected: [
 #[test]
 fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state() {
     use crate::{run_member_design_checks_from_saved_response, MemberDesignCheckOptions};
-    use sepika_core::face_distance::girder_column_faces;
+    use sepika_core::face_distance::vertical_panel_girder_faces;
     use sepika_core::ids::LoadCaseId;
     use sepika_core::model::{LoadCase, MemberLoad, MemberLoadKind, NodalLoad};
     use sepika_element::frame::beam::MemberForces;
@@ -3847,7 +3881,7 @@ fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state
     let adjacency = NodeAdjacency::primary_frame(&model);
     let mut girders =
         [(-400e6, &model.elements[2]), (400e6, &model.elements[3])].map(|(moment, beam)| {
-            let ends = girder_column_faces(&model, beam, &adjacency).unwrap();
+            let ends = vertical_panel_girder_faces(&model, beam, &adjacency).unwrap();
             let values = [0.0, 0.0, 0.0, 0.0, 0.0, moment];
             (
                 beam.id,
@@ -3880,7 +3914,7 @@ fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state
             &MemberDesignCheckOptions {
                 term: LoadTerm::Short,
                 steel_panel_column_face_forces: columns,
-                rc_beam_qd1_face_forces: girders,
+                steel_panel_girder_face_forces: girders,
                 load: MemberLoadSource::Response(&terms),
                 ..Default::default()
             },
@@ -3902,6 +3936,44 @@ fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state
         .map(|row| row.outcome)
         .collect::<Vec<_>>()
     };
+
+    // 一方の切断側には強軸だけ、他方には弱軸だけが作用する。両者の最大値は同時に生じない。
+    let mut different_sides = [
+        column_cut(0, 2710.0, (0.0, 100e3), (0.0, 0.0)),
+        column_cut(1, 290.0, (0.0, 0.0), (0.0, 0.0)),
+    ];
+    different_sides[0].forces[1] = Ok([0.0, 0.0, 100e3, 0.0, 0.0, 0.0]);
+    let mut unloaded = girders.clone();
+    for (_, ends) in &mut unloaded {
+        for end in ends.iter_mut().flatten() {
+            end.forces = Ok([0.0; 6]);
+        }
+    }
+    let report = run_member_design_checks_from_saved_response(
+        &model,
+        &member_forces,
+        &[],
+        &MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            steel_panel_column_face_forces: &different_sides,
+            steel_panel_girder_face_forces: &unloaded,
+            load: MemberLoadSource::Response(&terms),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let ratios: Vec<_> = report
+        .joint_checks
+        .into_iter()
+        .filter(|row| {
+            row.node == NodeId(0) && matches!(row.kind, JointKind::Panel { axis: Some(_), .. })
+        })
+        .map(|row| row.outcome.unwrap_checked().ratio())
+        .collect();
+    assert_eq!(ratios.len(), 2, "{ratios:?}");
+    for ratio in ratios {
+        assert!((ratio - 0.03373914627858674).abs() < 1e-12);
+    }
 
     // 最大曲げモーメント843.5 kN·mを与える組と、検定比が最大になる組が異なる。
     let governing = checks(&model, &columns, &girders, &[]);
@@ -3952,7 +4024,7 @@ fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state
 }
 
 #[test]
-fn panel_758_square_tube_uses_standard_yield_for_aligned_loads_only() {
+fn panel_758_square_tube_combines_rotated_ratios_in_the_same_load_state() {
     let forces = [
         [0.0; 6],
         [0.0; 6],
@@ -3967,13 +4039,26 @@ fn panel_758_square_tube_uses_standard_yield_for_aligned_loads_only() {
             assert!((result.clone().unwrap_checked().ratio() - ratio).abs() < 1e-12);
         }
         for angle in [17.0, 45.0] {
-            let rejected = panel_758_collect(&panel_758_model(angle), &forces, direct);
-            assert!(rejected.iter().any(|(_, label, outcome)| label == "仕口パネル（S） 適用範囲"
-                    && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("二方向同時作用"))));
-            assert!(!rejected
-                .iter()
-                .any(|(_, label, outcome)| label.starts_with("パネルゾーン(S)")
-                    && matches!(outcome, CheckOutcome::Checked(_))));
+            let mut rotated = panel_758_model(angle);
+            let ratios = |m: &Model| {
+                panel_758_checks(m, &forces, direct)
+                    .into_iter()
+                    .map(|o| o.unwrap_checked().ratio())
+                    .collect::<Vec<_>>()
+            };
+            let vector = ratios(&rotated);
+            assert_eq!(vector.len(), 3);
+            assert!((vector[2] - 0.3490256511577938).abs() < 1e-12);
+            rotated.stress_cfg.steel_shear_combination =
+                sepika_core::model::SteelShearCombination::AbsoluteSum;
+            let sum = ratios(&rotated);
+            assert_eq!(sum[..2], vector[..2]);
+            let expected = if angle == 45.0 {
+                0.4935968094835
+            } else {
+                0.4358201147763
+            };
+            assert!((sum[2] - expected).abs() < 1e-10, "{sum:?}");
         }
     }
 }
@@ -4172,20 +4257,30 @@ fn panel_758_different_depths_are_independent_only_on_separate_column_axes() {
 }
 
 #[test]
-fn panel_758_inclined_steel_columns_do_not_produce_standard_checks() {
+fn panel_758_inclined_steel_columns_use_face_forces_only() {
     let forces = [[0.0; 6]; 4];
     for nz in [0.8_f64, 0.1] {
         let mut model = panel_758_model(0.0);
         let nx = (1.0 - nz * nz).sqrt();
         model.nodes[1].coord = [-3000.0 * nx, 0.0, 3000.0 - 3000.0 * nz];
         model.nodes[2].coord = [3000.0 * nx, 0.0, 3000.0 + 3000.0 * nz];
-        for ms in [None, Some([200e6 * nz, 100e6])] {
-            let checks = panel_758_checks(&model, &forces, ms);
-            assert_eq!(checks.len(), 2);
-            assert!(checks.iter().all(
-                |o| matches!(o,CheckOutcome::Skipped{reason} if reason.contains("同一の鉛直材軸"))
-            ));
-        }
+        let checks = panel_758_checks(&model, &forces, None);
+        assert_eq!(checks.len(), 2);
+        assert!(checks.iter().all(|o| matches!(o, CheckOutcome::Checked(result) if result.basis.contains("鉛直パネル仮定"))), "{checks:?}");
+        // 解析MS応答による傾斜柱の検定は本判断で拡張しない。
+        let ms = Some([200e6 * nz, 100e6]);
+        let outcomes = panel_758_collect(&model, &forces, ms);
+        assert!(
+            outcomes.iter().any(|(_, label, outcome)| {
+                label == "仕口パネル（S） 適用範囲"
+                    && matches!(outcome, CheckOutcome::Skipped { reason }
+                    if reason.contains("解析MS") && reason.contains("未対応"))
+            }),
+            "{outcomes:?}"
+        );
+        assert!(!outcomes.iter().any(|(_, label, outcome)| {
+            label.starts_with("パネルゾーン(S)") && matches!(outcome, CheckOutcome::Checked(_))
+        }));
     }
 }
 
@@ -4312,16 +4407,24 @@ fn steel_h_and_round_panel_yield_require_the_resistance_plates_actual_thickness(
 }
 
 #[test]
-fn panel_758_nonvertical_upper_column_blocks_members_and_ms_paths() {
+fn panel_758_inclined_upper_column_uses_vertical_lower_column_but_rejects_ms() {
     let mut model = panel_758_model(0.0);
     model.nodes[2].coord = [3000.0, 0.0, 4500.0];
-    for ms in [None, Some([0.0, 300e6])] {
-        let checks = panel_758_checks(&model, &[[0.0; 6]; 4], ms);
-        assert_eq!(checks.len(), 2);
-        assert!(checks.iter().all(
-            |o| matches!(o,CheckOutcome::Skipped{reason} if reason.contains("同一の鉛直材軸"))
-        ));
-    }
+    let checks = panel_758_checks(&model, &[[0.0; 6]; 4], None);
+    assert_eq!(checks.len(), 2);
+    assert!(
+        checks
+            .iter()
+            .all(|o| matches!(o,CheckOutcome::Checked(r) if r.detail.contains("材軸方向"))),
+        "{checks:?}"
+    );
+    let ms = panel_758_collect(&model, &[[0.; 6]; 4], Some([0., 300e6]));
+    assert!(
+        ms.iter().any(
+            |(_, _, o)| matches!(o,CheckOutcome::Skipped{reason} if reason.contains("解析MS"))
+        ),
+        "{ms:?}"
+    );
 }
 
 #[test]
@@ -4397,10 +4500,10 @@ fn panel_758_tiny_vertical_component_rejects_standard_yield_even_with_ms() {
     model.nodes[1].coord = [-3000.0, 0.0, 3000.0 - 1e-9];
     model.nodes[2].coord = [3000.0, 0.0, 3000.0 + 1e-9];
     let checks = panel_758_checks(&model, &[[0.0; 6]; 4], Some([100e6, 200e6]));
-    assert_eq!(checks.len(), 2);
+    assert_eq!(checks.len(), 1);
     assert!(checks
         .iter()
-        .all(|o| matches!(o,CheckOutcome::Skipped{reason} if reason.contains("同一の鉛直材軸"))));
+        .all(|o| matches!(o,CheckOutcome::Skipped{reason} if reason.contains("鉛直成分"))));
 }
 
 #[test]

@@ -599,6 +599,43 @@ fn generate_stories_impl(
         }
     }
 
+    // 補正質点方式では、節点の物理質量相当重量から要素質量行列の負担分を差し引いた
+    // 残りを代表質点へ置く。差を0へ切り上げると、負差の分だけ公称総質量が増える。
+    // 負差・非有限は質量として配置せず、節点と内訳を示して停止する。
+    let node_correction: Option<Vec<f64>> = if mass_method == MassMethod::CorrectedLumped {
+        let mut corrections = Vec::with_capacity(model.nodes.len());
+        for idx in 0..model.nodes.len() {
+            let physical = node_mass_equiv[idx];
+            let matrix = node_matrix_mass_equiv[idx];
+            let correction = physical - matrix;
+            if !physical.is_finite() || !matrix.is_finite() || !correction.is_finite() {
+                return Err(format!(
+                    "節点 {} の補正質量相当重量が非有限です（物理質量相当 {physical} N、\
+                     要素質量行列負担 {matrix} N、差 {correction} N）",
+                    model.nodes[idx].id.0
+                ));
+            }
+            // 躯体分は同じ有効質量特性から求めるが、複数項の加算と減算の丸めで
+            // 数 ulp の負差が生じ得る。減算の誤差上限 |fl(a-b)-(a-b)| は
+            // ε(|a|+|b|) 程度なので、余裕をみた上限を超える負差だけを実質的な負値とみなす。
+            // 上限内の負差は数学上の非負値が丸めで負になったものとして0にする。
+            let roundoff = 64.0 * f64::EPSILON * (physical.abs() + matrix.abs()).max(1.0);
+            if correction < -roundoff {
+                return Err(format!(
+                    "節点 {} の補正質量相当重量が負になります（物理質量相当 {physical} N、\
+                     要素質量行列負担 {matrix} N、差 {correction} N）。\
+                     付加線重量・仕上げ面重量など質量行列に含まれない重量の負値や、\
+                     自重同期した重力ケースの不足を確認してください",
+                    model.nodes[idx].id.0
+                ));
+            }
+            corrections.push(if correction < 0.0 { 0.0 } else { correction });
+        }
+        Some(corrections)
+    } else {
+        None
+    };
+
     let mut stories = Vec::new();
     let mut node_story = vec![None; model.nodes.len()];
     let mut calculated_weights = Vec::new();
@@ -865,9 +902,9 @@ fn generate_stories_impl(
             };
             let net_i = |idx: usize| -> f64 {
                 match mass_method {
-                    MassMethod::CorrectedLumped => {
-                        (node_mass_equiv[idx] - node_matrix_mass_equiv[idx]).max(0.0)
-                    }
+                    MassMethod::CorrectedLumped => node_correction
+                        .as_ref()
+                        .expect("補正質点方式では節点ごとの補正質量を算定済み")[idx],
                     MassMethod::LumpedOnly => node_mass_equiv[idx],
                 }
             };

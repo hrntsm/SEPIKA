@@ -12,7 +12,8 @@ pub struct WallShearTrilinearInput {
     pub wall_height_mm: f64,
     /// 壁長さ（側柱中心間）[mm]。
     pub wall_length_mm: f64,
-    /// 断面耐力の入力。参考骨格には無開口かつ有限正のせん断スパン比が必要。
+    /// 断面耐力の入力。参考骨格には無開口かつ有限な非負のせん断スパン比が必要。
+    /// 比0は耐力式で1として扱う。負値・非有限値は拒否する。
     pub capacity: RcWallShearInput,
 }
 
@@ -94,6 +95,7 @@ pub fn wall_shear_beta_s(inp: &WallShearTrilinearInput) -> Result<f64, String> {
 }
 
 /// 無開口壁の Qc・βs・Qu を算定する。不正入力・Qc≥Qu はエラー。
+/// せん断スパン比は有限な非負値（0を含む）を受理し、耐力式で1〜3に制限する。
 pub fn wall_shear_trilinear(inp: &WallShearTrilinearInput) -> Result<WallShearTrilinear, String> {
     let qc = wall_shear_crack(inp)?;
     let beta_s = wall_shear_beta_s(inp)?;
@@ -115,9 +117,6 @@ pub fn wall_shear_trilinear(inp: &WallShearTrilinearInput) -> Result<WallShearTr
         || !inp.capacity.sigma_0.is_finite()
     {
         return Err("せん断耐力の断面・材料入力が有限の有効値ではありません".into());
-    }
-    if !inp.capacity.shear_span_ratio.is_finite() || inp.capacity.shear_span_ratio <= 0.0 {
-        return Err("せん断スパン比 M/(QD) が有限の正値ではありません".into());
     }
     if !inp.capacity.pwv_ratio.is_finite() || inp.capacity.pwv_ratio < 0.0 {
         return Err("縦筋比 pwv_ratio は有限の非負値が必要です".into());
@@ -375,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_span_capacity_is_available_but_not_a_reference_skeleton_input() {
+    fn zero_span_skeleton_matches_lower_bound_for_both_methods() {
         for method in [
             sepika_core::model::RcWallShearMethod::ArakawaMin,
             sepika_core::model::RcWallShearMethod::ArakawaMean,
@@ -388,29 +387,37 @@ mod tests {
             input.capacity.shear_span_ratio = 1.0;
             let accepted = wall_shear_trilinear(&input).unwrap();
             input.capacity.shear_span_ratio = 0.0;
-            assert_eq!(wall_shear_ultimate(&input.capacity).unwrap(), accepted.qu);
-            assert!(
-                matches!(wall_shear_trilinear(&input), Err(reason) if reason.contains("せん断スパン比"))
-            );
+            let at_zero = wall_shear_trilinear(&input).unwrap();
+            assert!(at_zero.qc.is_finite() && at_zero.qc > 0.0);
+            assert!(at_zero.qu.is_finite() && at_zero.qu > 0.0);
+            assert_eq!(at_zero.qc, accepted.qc);
+            assert_eq!(at_zero.qu, accepted.qu);
+            assert_eq!(at_zero.beta_s, accepted.beta_s);
+            assert_eq!(at_zero.r_opening, accepted.r_opening);
         }
     }
 
     #[test]
-    fn skeleton_requires_finite_positive_shear_span_ratio() {
+    fn skeleton_rejects_negative_and_nonfinite_ratio_and_limits_finite_values() {
         let mut input = base_input();
         input.capacity.fc = 17.0;
         input.capacity.te = 270.0;
         input.capacity.pwh_ratio = 0.015;
         assert!(wall_shear_trilinear(&input).is_ok());
-        for ratio in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        for ratio in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             input.capacity.shear_span_ratio = ratio;
             assert!(matches!(wall_shear_trilinear(&input), Err(reason)
-                if reason.contains("せん断スパン比") && reason.contains("有限の正値")));
+                if reason.contains("せん断スパン比") && reason.contains("有限の非負")));
         }
         input.capacity.shear_span_ratio = 0.5;
         let below_range = wall_shear_trilinear(&input).unwrap();
         input.capacity.shear_span_ratio = 1.0;
         let lower_bound = wall_shear_trilinear(&input).unwrap();
         assert_eq!(below_range.qu, lower_bound.qu);
+        input.capacity.shear_span_ratio = 9.0;
+        let above_range = wall_shear_trilinear(&input).unwrap();
+        input.capacity.shear_span_ratio = 3.0;
+        let upper_bound = wall_shear_trilinear(&input).unwrap();
+        assert_eq!(above_range.qu, upper_bound.qu);
     }
 }

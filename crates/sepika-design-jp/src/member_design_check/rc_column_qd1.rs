@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use sepika_core::face_distance::{RcColumnGirderFace, RcColumnGirderFaces};
+use sepika_core::face_distance::RcColumnGirderFaces;
 use sepika_core::ids::{ElemId, WallPlateId};
 use sepika_core::model::{ElementData, MemberLoadKind, Model, SupportMemberId};
 use sepika_element::frame::beam::MemberForces;
@@ -152,7 +152,6 @@ pub(super) fn input(
     {
         return held("有限で正の内法高さを持つ柱区間が成立しません".into(), false);
     }
-    let distances = [elem.rigid_zone.face_i, elem.rigid_zone.face_j];
     if let Some(wall) = connected_wall {
         return held(
             format!(
@@ -162,21 +161,7 @@ pub(super) fn input(
             true,
         );
     }
-    let ends = [0, 1].map(|side| {
-        if let Some(face) = geometry.and_then(|geometry| geometry.ends[side].as_ref()) {
-            face.as_ref().map_err(Clone::clone).and_then(|face| {
-                (face.length_mm == length_mm
-                    && face.position_mm.is_finite()
-                    && (0.0..=length_mm).contains(&face.position_mm))
-                .then_some(Some(*face))
-                .ok_or_else(|| "実材端面が柱の解析材軸と一致しません".into())
-            })
-        } else if distances[side] == Some(0.0) {
-            Ok(None)
-        } else {
-            Err("実材端面の位置を確認できません".into())
-        }
-    });
+    let ends = crate::rc::rc_column_end_faces(elem, length_mm, geometry);
     let mut end_axials = [[0.0; 2]; 2];
     let mut height_issue = None;
     let mut axial_issue = None;
@@ -227,18 +212,75 @@ pub(super) fn input(
             may_use_qd2,
         );
     }
-    let positions = ends.map(|end: Result<Option<RcColumnGirderFace>, String>| {
-        end.unwrap().map(|face| face.position_mm)
-    });
-    let height_mm = positions[1].unwrap_or(length_mm) - positions[0].unwrap_or(0.0);
-    if !height_mm.is_finite() || height_mm <= 0.0 {
-        return held("有限で正の内法高さを持つ柱区間が成立しません".into(), false);
-    }
+    let height_mm = match crate::rc::rc_column_height_from_ends(length_mm, &ends) {
+        Ok(height_mm) => height_mm,
+        Err(reason) => return held(reason, false),
+    };
     if let Some(reason) = axial_issue {
         return held(reason, false);
     }
     Input::Ready {
         height_mm,
         end_axials,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sepika_core::face_distance::RcColumnGirderFace;
+    use sepika_core::ids::NodeId;
+    use sepika_core::model::{EndCondition, ForceRegime, LocalAxis, RigidZone};
+
+    #[test]
+    fn nonpositive_clear_height_keeps_only_height_reason_even_if_axial_forces_are_missing() {
+        let model = Model::default();
+        let elem = ElementData {
+            id: ElemId(0),
+            kind: sepika_core::model::ElementKind::Beam,
+            nodes: [NodeId(0), NodeId(1)].into_iter().collect(),
+            section: None,
+            local_axis: LocalAxis {
+                ref_vector: [0.0, 0.0, 1.0],
+            },
+            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
+            force_regime: ForceRegime::default(),
+            rigid_zone: RigidZone::default(),
+            end_offsets_mm: [[0.0; 3]; 2],
+            plastic_zone: None,
+            spring: None,
+        };
+        let face = RcColumnGirderFace {
+            position_mm: 600.0,
+            length_mm: 1000.0,
+        };
+        let faces = RcColumnGirderFaces {
+            ends: [Some(Ok(face)), Some(Ok(face))],
+            has_positive_span: true,
+            outer_mm: [None, None],
+            h_girders: Default::default(),
+        };
+        let empty = FaceResponses::new();
+        let input = input(
+            &model,
+            &elem,
+            1000.0,
+            Some(&faces),
+            None,
+            None,
+            None,
+            &empty,
+            &empty,
+        );
+        let Input::Held {
+            reason,
+            may_use_qd2,
+        } = input
+        else {
+            panic!("QD1 should be held");
+        };
+        assert!(!may_use_qd2);
+        assert!(reason.contains("有限で正の内法高さ"), "{reason}");
+        assert!(!reason.contains("軸力"), "{reason}");
     }
 }

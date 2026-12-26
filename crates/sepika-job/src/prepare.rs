@@ -506,9 +506,11 @@ fn prepare_work_model(
     design_period: Option<f64>,
     initialize_stories: bool,
 ) -> Result<PrepareReport, JobError> {
-    if let Some(reason) = model.elements.iter().find_map(|element| {
-        sepika_element::factory::steel_section_primary_material_issue(element, model)
-    }) {
+    if let Some(reason) = model
+        .elements
+        .iter()
+        .find_map(|element| model.steel_section_primary_material_issue(element))
+    {
         return Err(JobError::InvalidInput(reason));
     }
     sepika_load::floor::validate_one_way_directions(model)
@@ -553,10 +555,13 @@ fn prepare_work_model(
         }
     }
     let panels = apply_rigid_zones_and_panels(model).map_err(JobError::InvalidInput)?;
+    let column_notices = sepika_design_jp::rc::check_rc_column_clear_heights(model)
+        .map_err(JobError::InvalidInput)?;
     let gravity = compute_gravity_auto_load_cases(model)?;
     apply_auto_load_cases(model, &gravity.cases);
     let mut notices = gravity.notices;
     notices.extend(panel_notices);
+    notices.extend(column_notices);
     let mut weight_preparation_failure = None;
     if (!model.stories.is_empty() || initialize_stories)
         && !crate::weight_preparation::weights_are_current(model, settings.mass_method)

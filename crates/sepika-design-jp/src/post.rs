@@ -545,6 +545,7 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                 .map_err(|e| format!("鉛直荷重応答: {e}"))?;
             let ctx = DesignCtx {
                 box_shear_area: model.stress_cfg.box_shear_area,
+                steel_shear_combination: model.stress_cfg.steel_shear_combination,
                 kind: MemberKind::Column,
                 term: if short {
                     LoadTerm::Short

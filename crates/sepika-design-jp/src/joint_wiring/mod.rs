@@ -209,6 +209,7 @@ pub fn collect_frame_joint_checks(
         panel_moments,
         Default::default(),
         term,
+        &mut Vec::new(),
     )
 }
 
@@ -218,14 +219,18 @@ pub(crate) fn collect_joint_checks_impl(
     panel_moments: &[(NodeId, [f64; 2])],
     steel_panel_faces: steel_panel::PanelFaceInputs<'_>,
     term: LoadTerm,
+    diagnostics: &mut Vec<sepika_core::diagnostic::Diagnostic>,
 ) -> Vec<JointCheck> {
     let mut out = Vec::new();
 
     let members = member_infos(model, member_forces);
     let adjacency = (term == LoadTerm::Short).then(|| NodeAdjacency::primary_frame(model));
-    let panel_loads = adjacency
-        .as_ref()
-        .map(|_| steel_panel::horizontal_point_loads(model, steel_panel_faces.terms));
+    let panel_loads = adjacency.as_ref().map(|_| {
+        (
+            steel_panel::horizontal_point_loads(model, steel_panel_faces.terms),
+            steel_panel::all_point_loads(model, steel_panel_faces.terms),
+        )
+    });
 
     for node in &model.nodes {
         let nid = node.id;
@@ -279,9 +284,12 @@ pub(crate) fn collect_joint_checks_impl(
             panel_moment,
             (
                 &steel_panel_faces,
-                adjacency.as_ref().zip(panel_loads.as_ref()),
+                adjacency
+                    .as_ref()
+                    .zip(panel_loads.as_ref())
+                    .map(|(adjacency, (horizontal, all))| (adjacency, horizontal, all)),
             ),
-            &mut out,
+            (&mut out, diagnostics),
         );
     }
 
@@ -307,7 +315,7 @@ fn member_infos<'a>(
         }
         let sec = model.element_section(elem);
         let mat = model.element_material(elem);
-        let (Some(sec), Some(mat)) = (sec, mat) else {
+        let (Some(sec), Some(_)) = (sec, mat) else {
             continue;
         };
         let length = model.member_length(elem);
@@ -320,7 +328,6 @@ fn member_infos<'a>(
         members.push(MemberInfo {
             elem,
             sec,
-            mat,
             forces,
             member_kind,
         });

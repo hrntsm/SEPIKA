@@ -975,6 +975,27 @@
       "retired": false
     },
     {
+      "code": "D07044",
+      "key": "RC柱の内法境界にH形鋼大梁のフランジ外面を仮定",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07045",
+      "key": "鋼部材と接合部パネルの二方向せん断の合成方法",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
+      "code": "D07046",
+      "key": "上下柱の相違と接合部パネルの下柱断面の採用",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
       "code": "D08000",
       "key": "階未定義による地震力生成不可",
       "issued_by": "job",

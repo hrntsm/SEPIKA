@@ -503,7 +503,7 @@ fn check_walls_selected(
                 })?;
                 Ok((state, ratio))
             })();
-            let (state, ratio) = match resolved {
+            let (state, raw_ratio) = match resolved {
                 Ok(state) => state,
                 Err(reason) => {
                     out.push((elem.nodes[0], WallCheckKind::ReferenceSkeleton, Err(reason)));
@@ -524,7 +524,6 @@ fn check_walls_selected(
                 ));
                 continue;
             }
-            let shear_span_ratio = sepika_section::rc_wall_capacity::wall_shear_span_ratio(ratio);
             let tri_inp = WallShearTrilinearInput {
                 wall_height_mm: h,
                 wall_length_mm: l,
@@ -540,7 +539,7 @@ fn check_walls_selected(
                     pwh_ratio,
                     pwv_ratio,
                     sigma_0,
-                    shear_span_ratio,
+                    shear_span_ratio: raw_ratio,
                     opening,
                 },
             };
@@ -593,9 +592,14 @@ fn check_walls_selected(
                     second_stiffness_n_per_mm,
                 },
             );
+            let inflection_note = if raw_ratio == 0.0 {
+                "。Mface=0かつQface≠0のためせん断スパン比1で算定。壁全体の耐力としての設計採用は未確認"
+            } else {
+                ""
+            };
             let ratio = q_design / tri.qu;
             let detail = format!(
-                "Qc={:.1} kN, βs={:.3}, Qu={:.1} kN, r={:.3}, QD={:.1} kN, δc={:.4} mm, δu={:.4} mm（純せん断の参考骨格）, Nface={:.1} kN, Mface={:.1} kNm, Qface={:.1} kN, A={:.1} mm²",
+                "Qc={:.1} kN, βs={:.3}, Qu={:.1} kN, r={:.3}, QD={:.1} kN, δc={:.4} mm, δu={:.4} mm（純せん断の参考骨格）, Nface={:.1} kN, Mface={:.1} kNm, Qface={:.1} kN, A={:.1} mm²{}",
                 tri.qc / 1000.0,
                 tri.beta_s,
                 tri.qu / 1000.0,
@@ -603,7 +607,8 @@ fn check_walls_selected(
                 q_design / 1000.0,
                 points[1].0,
                 points[2].0,
-                state.compression_n / 1000.0, state.moment_nmm / 1e6, state.shear_n / 1000.0, state.physical_area_mm2
+                state.compression_n / 1000.0, state.moment_nmm / 1e6, state.shear_n / 1000.0, state.physical_area_mm2,
+                inflection_note
             );
             out.push((
                 elem.nodes[0],

@@ -3510,6 +3510,7 @@ fn test_set_steel_design_attr_add_replace_and_remove_roundtrip() {
         column_lateral_buckling_end_supports: None,
         lk_y_direct: None,
         lk_z_direct: None,
+        shear_areas_mm2: [None; 2],
     };
     stack.run(
         &mut model,
@@ -3532,6 +3533,7 @@ fn test_set_steel_design_attr_add_replace_and_remove_roundtrip() {
         column_lateral_buckling_end_supports: None,
         lk_y_direct: Some(3500.0),
         lk_z_direct: Some(1750.0),
+        shear_areas_mm2: [None; 2],
     };
     stack.run(
         &mut model,

@@ -11,6 +11,59 @@ pub fn rc_rank_portal(model: Model, circular_column: bool, story_height_mm: f64)
 }
 
 pub fn rc_rank_portal_with_sections(
+    model: Model,
+    circular_column: bool,
+    story_height_mm: f64,
+    set_sections: impl FnOnce(&mut Model),
+) -> App {
+    let mut app = rc_rank_portal_input(model, circular_column, story_height_mm, set_sections);
+    app.run_preparation();
+    app.run_seismic(SeismicDir::X);
+    app.run_seismic(SeismicDir::Y);
+    app.run_pushover();
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "高さ {story_height_mm} mm・円柱 {circular_column}: {:?}",
+        app.core.scoped.last_error
+    );
+    app.core.design_rank_auto = true;
+    let po = app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .pushover_x
+        .as_mut()
+        .unwrap();
+    let step = po.capacity_curve.last().unwrap().step;
+    let mut ds = po
+        .evaluation_point(
+            EvaluationPurpose::Ds,
+            SeismicDir::X,
+            step,
+            "終端確定ステップ".into(),
+        )
+        .unwrap();
+    ds.member_capacities_n = po
+        .member_response
+        .iter()
+        .map(|member| (member.elem, 1_000_000.0))
+        .collect();
+    po.ds_evaluation = Some(ds);
+    po.capacity_evaluation = Some(
+        po.evaluation_point(
+            EvaluationPurpose::HoldingCapacity,
+            SeismicDir::X,
+            step,
+            "終端確定ステップ".into(),
+        )
+        .unwrap(),
+    );
+    app
+}
+
+pub fn rc_rank_portal_input(
     mut model: Model,
     circular_column: bool,
     story_height_mm: f64,
@@ -104,48 +157,5 @@ pub fn rc_rank_portal_with_sections(
     app.core.analysis_cfg.push_steps = 2;
     app.core.analysis_cfg.push_use_max_disp = false;
     app.core.analysis_cfg.push_use_drift_angle = false;
-    app.run_preparation();
-    app.run_seismic(SeismicDir::X);
-    app.run_seismic(SeismicDir::Y);
-    app.run_pushover();
-    assert!(
-        app.core.scoped.last_error.is_none(),
-        "高さ {story_height_mm} mm・円柱 {circular_column}: {:?}",
-        app.core.scoped.last_error
-    );
-    app.core.design_rank_auto = true;
-    let po = app
-        .core
-        .scoped
-        .results
-        .as_mut()
-        .unwrap()
-        .pushover_x
-        .as_mut()
-        .unwrap();
-    let step = po.capacity_curve.last().unwrap().step;
-    let mut ds = po
-        .evaluation_point(
-            EvaluationPurpose::Ds,
-            SeismicDir::X,
-            step,
-            "終端確定ステップ".into(),
-        )
-        .unwrap();
-    ds.member_capacities_n = po
-        .member_response
-        .iter()
-        .map(|member| (member.elem, 1_000_000.0))
-        .collect();
-    po.ds_evaluation = Some(ds);
-    po.capacity_evaluation = Some(
-        po.evaluation_point(
-            EvaluationPurpose::HoldingCapacity,
-            SeismicDir::X,
-            step,
-            "終端確定ステップ".into(),
-        )
-        .unwrap(),
-    );
     app
 }

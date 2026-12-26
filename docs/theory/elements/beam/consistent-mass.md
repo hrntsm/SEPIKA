@@ -26,6 +26,7 @@
 \\( \\mu I\_y \\) という積そのものの単位は [t·mm³] であり、質量二次モーメントではありません。\\( A \\) で除すことで [t·mm] になります。長さ \\( \\ell \\) [mm] の一様な区間の総質量は \\( \\mu\\ell \\) [t]、断面回転による y 軸まわりの慣性は \\( J\_{\\rho,y}\\ell \\) [t·mm²] です。
 
 - 質量は**節点間の全長 \\( L \\)** で組みます。剛域を含む部材は、可撓部の質量を剛体アームで変換し、剛域の分布質量を加えることで全長の質量を保存します。
+- 鋼材線材（梁・ブレース）の解析質量は、物理密度から求めた単位長さ質量と断面回転慣性 y・z へ、有効な鉄骨重量割増率を一度だけ掛けます。倍率は1未満でも採用し、コンクリート材（`fc` あり）と線材以外には掛けません。設計重量と物理質量の分離は[ADR 0033](../../../../dev_docs/adr/0033-steel-design-weight-vs-physical-mass.md)、分布質量への適用は[ADR 0309](../../../../dev_docs/adr/0309-steel-mass-reduction-applies-to-distributed-mass.md)に従います。
 - RCは総断面にγRCから得た密度を適用します。鋼断面形状から質量を求める場合は、主材料が鋼材であることを確認し、その密度を用います。形状付き RC は コンクリート強度 が未設定または不正なら 材料の密度 へフォールバックせず入力エラーとします。
 - RC の主筋・せん断補強筋の材料は質量計算では参照しません。これらの未設定や区分不正は、耐力・剛性側の材料検証で扱います。
 - 材軸まわりの回転慣性は \\( J\_{\rho,p} = J\_{\rho,y} + J\_{\rho,z} \\) とします。ねじり剛性 \\( GJ/L \\) のねじり定数 J は質量用の回転慣性へ流用しません。
@@ -75,7 +76,7 @@ m=\\mu L=0.06\\ \\mathrm{t} \\]
 
 <div class="impl-ref">
 
-**実装参照**：質量は `sepika_element::frame::prismatic`（`crates/sepika-element/src/frame/prismatic.rs`）、材料領域の質量特性は `sepika_core::model::Model::element_mass_properties` です。せん断変形係数は同モジュールの `bending_shear_factor` です。
+**実装参照**：質量は `sepika_element::frame::prismatic`（`crates/sepika-element/src/frame/prismatic.rs`）、材料領域の物理質量特性は `sepika_core::model::Model::element_mass_properties`、鉄骨重量割増率を適用した解析の質量特性は `sepika_core::model::Model::analysis_element_mass_properties` です。せん断変形係数は同モジュールの `bending_shear_factor` です。
 
 </div>
 

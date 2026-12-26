@@ -1,6 +1,6 @@
 # 鋼柱・鋼梁の二方向せん断は方向別検定比の和を採用する
 
-- Status: accepted
+Status: partially superseded by ADR-0318（鋼柱・鋼梁の二方向せん断の既定と選択）
 - Date: 2026-10-18
 - Related: [#417](https://github.com/hrntsm/SEPIKA/issues/417)、[#692](https://github.com/hrntsm/SEPIKA/issues/692)
 

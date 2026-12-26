@@ -33,7 +33,40 @@ pub fn girder_column_faces(
     elem: &ElementData,
     adjacency: &NodeAdjacency,
 ) -> Option<[Result<GirderColumnFace, String>; 2]> {
-    let faces = girder_column_face_candidates(model, elem, adjacency)?;
+    checked_girder_faces(elem, girder_column_face_candidates(model, elem, adjacency)?)
+}
+
+/// S造接合部パネル用の梁の断面位置。鉛直化した下柱の側面を使い、梁自体の実柱面とは区別する。
+pub fn vertical_panel_girder_faces(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+) -> Option<[Result<GirderColumnFace, String>; 2]> {
+    if !elem.nodes.iter().take(2).any(|node| {
+        matches!(
+            model
+                .member_section_at_node(elem, *node)
+                .and_then(|s| s.shape.as_ref()),
+            Some(crate::section_shape::SectionShape::SteelH { .. })
+        )
+    }) {
+        return None;
+    }
+    checked_girder_faces(
+        elem,
+        girder_face_candidates(
+            model,
+            elem,
+            adjacency,
+            crate::model::ColumnFaceReference::VerticalPanel,
+        )?,
+    )
+}
+
+fn checked_girder_faces(
+    elem: &ElementData,
+    faces: [Result<GirderColumnFace, String>; 2],
+) -> Option<[Result<GirderColumnFace, String>; 2]> {
     if let [Ok(i), Ok(j)] = &faces {
         if i.position_mm >= j.position_mm {
             let reason = format!(
@@ -137,6 +170,20 @@ pub fn girder_column_face_candidates(
     elem: &ElementData,
     adjacency: &NodeAdjacency,
 ) -> Option<[Result<GirderColumnFace, String>; 2]> {
+    girder_face_candidates(
+        model,
+        elem,
+        adjacency,
+        crate::model::ColumnFaceReference::Actual(elem),
+    )
+}
+
+fn girder_face_candidates(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+    reference: crate::model::ColumnFaceReference<'_>,
+) -> Option<[Result<GirderColumnFace, String>; 2]> {
     if !elem.kind.is_primary_frame_support()
         || !model
             .element_section(elem)
@@ -171,10 +218,22 @@ pub fn girder_column_face_candidates(
             if connected.peek().is_none() {
                 return Err("接続柱がありません".into());
             }
-            let mut candidates = connected.filter_map(|col| {
+            let lower = if matches!(reference, crate::model::ColumnFaceReference::VerticalPanel) {
+                let columns = connected.by_ref().collect::<Vec<_>>();
+                if columns.len() != 2 {
+                    return Err("上下に柱が1本ずつ必要です".into());
+                }
+                let lower =
+                    crate::panel_zone::select_panel_column(model, elem.nodes[side], &columns)
+                        .map_err(|reason| reason.to_string())?;
+                Some(lower)
+            } else {
+                None
+            };
+            let mut candidates = lower.into_iter().chain(connected).filter_map(|col| {
                 model
                     .girder_exit_at_column_face_mm(
-                        elem,
+                        reference,
                         col,
                         elem.nodes[side],
                         ends[side],
@@ -261,7 +320,7 @@ pub fn girder_column_face_misses_due_to_offset(
                 reference.columns.contains(&col.id)
                     && matches!(
                         model.girder_exit_at_column_face_mm(
-                            elem,
+                            crate::model::ColumnFaceReference::Actual(elem),
                             col,
                             elem.nodes[side],
                             ends[side],
@@ -1348,5 +1407,56 @@ mod tests {
 
         model.elements.push(elem(2, ElementKind::Beam, 0, 1, 1));
         assert_eq!(face_distances(&model)[0], [4999.5, 0.0]);
+    }
+
+    #[test]
+    fn 接合節点で分割した傾斜柱は連続柱として大梁の実柱面を定める() {
+        let mut column = section(1, 400.0);
+        column.width = 300.0;
+        column.frame_use = Some(FrameSectionUse::Column);
+        column.shape = Some(crate::section_shape::SectionShape::SteelH {
+            height: 400.0,
+            width: 300.0,
+            web_thick: 12.0,
+            flange_thick: 40.0,
+            root_r: Some(0.0),
+        });
+        let mut girder = section(0, 600.0);
+        girder.width = 200.0;
+        girder.frame_use = Some(FrameSectionUse::Girder);
+        girder.shape = Some(crate::section_shape::SectionShape::SteelH {
+            height: 600.0,
+            width: 200.0,
+            web_thick: 11.0,
+            flange_thick: 20.0,
+            root_r: Some(0.0),
+        });
+        let mut model = Model {
+            nodes: vec![
+                node(0, [0.0, 0.0, 3000.0]),
+                node(1, [-1800.0, 0.0, 600.0]),
+                node(2, [1800.0, 0.0, 5400.0]),
+                node(3, [-6000.0, 0.0, 3000.0]),
+                node(4, [6000.0, 0.0, 3000.0]),
+            ],
+            elements: vec![
+                elem(0, ElementKind::Beam, 1, 0, 1),
+                elem(1, ElementKind::Beam, 0, 2, 1),
+                elem(2, ElementKind::Beam, 3, 0, 0),
+                elem(3, ElementKind::Beam, 0, 4, 0),
+            ],
+            sections: vec![girder, column],
+            ..Default::default()
+        };
+        for column in &mut model.elements[..2] {
+            column.local_axis.ref_vector = [1.0, 0.0, 0.0];
+        }
+        let adjacency = NodeAdjacency::primary_frame(&model);
+        let left = girder_column_faces(&model, &model.elements[2], &adjacency).unwrap();
+        assert!((left[1].as_ref().unwrap().position_mm - 5750.0).abs() < 1e-9);
+        assert_eq!(left[1].as_ref().unwrap().columns, [ElemId(0), ElemId(1)]);
+        let right = girder_column_faces(&model, &model.elements[3], &adjacency).unwrap();
+        assert!((right[0].as_ref().unwrap().position_mm - 250.0).abs() < 1e-9);
+        assert_eq!(right[0].as_ref().unwrap().columns, [ElemId(0), ElemId(1)]);
     }
 }

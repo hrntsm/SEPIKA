@@ -120,6 +120,7 @@ fn issue901_calculated() -> App {
             column_lateral_buckling_end_supports: None,
             lk_y_direct: Some(1000000.0),
             lk_z_direct: Some(1000000.0),
+            shear_areas_mm2: [None; 2],
         })
         .collect();
     let mut app = App::default();

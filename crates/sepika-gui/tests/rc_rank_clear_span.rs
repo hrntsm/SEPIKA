@@ -8,24 +8,32 @@ use holding_clear_span::rc_rank_portal;
 mod rc_fixture;
 
 #[test]
-fn rc_rank_and_ds_are_held_when_clear_span_is_unconfirmed() {
+fn nonpositive_rc_clear_span_stops_preparation_and_shows_the_reason_in_the_member_table() {
     for (circular, height_mm) in [(false, 600.0), (true, 400.0)] {
         let mut app = sepika_gui::app::App {
-            session: rc_rank_portal(rc_fixture::expanded_model(), circular, height_mm),
+            session: holding_clear_span::rc_rank_portal_input(
+                rc_fixture::expanded_model(),
+                circular,
+                height_mm,
+                |_| {},
+            ),
             ..Default::default()
         };
-        let error = app.session.compute_holding_capacity().err().expect("保留");
-        assert!(error.contains("部材 ID 0・断面 S0（ID 0）"), "{error}");
-        assert!(
-            error.lines().any(|line| line.contains("柱 ID 0・断面 S0")
-                && line.contains("両大梁面の間に正の長さの柱区間がありません")),
-            "{error}"
-        );
-        assert!(
-            error.contains("自動部材種別・Ds・必要保有水平耐力・合否を保留します"),
-            "{error}"
-        );
-        assert!(app.session.core.scoped.holding_capacity_source.is_none());
+        app.run_preparation();
+        let error = app
+            .session
+            .prepared_frame_analysis()
+            .err()
+            .expect("内法高さが正でない柱は準備計算で停止")
+            .to_owned();
+        for expected in [
+            "RC柱の内法高さを確認できません",
+            "部材 ID 0",
+            &format!("材軸長 {height_mm} mm"),
+            "正の内法長さが成立しません",
+        ] {
+            assert!(error.contains(expected), "{error}");
+        }
 
         {
             let output = egui::Context::default().run_ui(
@@ -36,7 +44,7 @@ fn rc_rank_and_ds_are_held_when_clear_span_is_unconfirmed() {
                     )),
                     ..Default::default()
                 },
-                |ui| sepika_gui::design_view::design_table(ui, &mut app),
+                |ui| sepika_gui::tables::members::members_table(ui, &mut app),
             );
             let visible = output.shapes.iter().any(
                 |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == error),
@@ -44,12 +52,21 @@ fn rc_rank_and_ds_are_held_when_clear_span_is_unconfirmed() {
             assert!(visible, "{error}");
         }
 
-        app.session.core.design_rank_auto = false;
-        let error = app.session.compute_holding_capacity().err().expect("保留");
-        assert!(
-            error.contains("全体・部分・局部崩壊形は採用保留"),
-            "{error}"
-        );
+        for auto in [true, false] {
+            app.session.core.design_rank_auto = auto;
+            app.session.run_pushover();
+            let reason = app
+                .session
+                .core
+                .scoped
+                .last_error
+                .as_deref()
+                .expect("増分解析を開始できない");
+            assert!(reason.contains("正の内法長さが成立しません"), "{reason}");
+            assert!(app.session.core.scoped.results.is_none());
+            assert!(app.session.compute_holding_capacity().is_err());
+            assert!(app.session.core.scoped.holding_capacity_source.is_none());
+        }
     }
 }
 

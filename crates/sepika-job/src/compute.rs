@@ -182,6 +182,18 @@ fn sync_standard_seismic_cases(
     Ok(())
 }
 
+/// 鋼断面形状に鋼材以外の主材料を割り当てた線材は、重量や地震力の生成より前に停止する。
+fn ensure_steel_section_primary_materials(model: &sepika_core::model::Model) -> JobResult<()> {
+    if let Some(reason) = model
+        .elements
+        .iter()
+        .find_map(|element| model.steel_section_primary_material_issue(element))
+    {
+        return Err(JobError::InvalidInput(reason));
+    }
+    Ok(())
+}
+
 /// 増分解析（プッシュオーバー）。モデルは呼び出し側で複製したものを渡すこと。
 /// 剛域・仕口パネルは [`crate::prepare`] で適用済みのモデルを渡すこと。
 pub fn compute_pushover(
@@ -202,6 +214,7 @@ pub fn compute_pushover_signed(
     model
         .validate_load_case_ids()
         .map_err(JobError::InvalidInput)?;
+    ensure_steel_section_primary_materials(&model)?;
     model
         .validate_member_end_section_refs()
         .map_err(|e| JobError::InvalidInput(e.to_string()))?;
@@ -271,6 +284,7 @@ pub fn compute_time_history(
     model
         .validate_load_case_ids()
         .map_err(JobError::InvalidInput)?;
+    ensure_steel_section_primary_materials(&model)?;
     if cfg.th_nonlinear {
         model
             .validate_member_end_section_refs()

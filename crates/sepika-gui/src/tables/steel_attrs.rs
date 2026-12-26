@@ -32,6 +32,7 @@ pub struct SteelAttrDraft {
     pub lk_y_direct: String,
     /// 弱軸まわり座屈長さ lk_z の直接入力 `[mm]`（空欄は未指定）。
     pub lk_z_direct: String,
+    pub shear_areas_mm2: [String; 2],
 }
 
 impl SteelAttrDraft {
@@ -59,6 +60,9 @@ impl SteelAttrDraft {
         self.column_lateral_buckling_end_supports =
             attr.column_lateral_buckling_end_supports.clone();
         self.lk_y_direct = attr.lk_y_direct.map(|v| v.to_string()).unwrap_or_default();
+        self.shear_areas_mm2 = attr
+            .shear_areas_mm2
+            .map(|v| v.map(|x| x.to_string()).unwrap_or_default());
         self.lk_z_direct = attr.lk_z_direct.map(|v| v.to_string()).unwrap_or_default();
     }
 }
@@ -104,7 +108,7 @@ fn parse_brace_count(s: &str) -> Result<Option<u32>, String> {
 
 /// 座屈長さ lk_y/lk_z の直接入力をパースする。空欄は `None`（未指定）、
 /// 入力があれば有限な正値を要求する。
-fn parse_lk_direct(s: &str, label: &str) -> Result<Option<f64>, String> {
+fn parse_positive_input(s: &str, label: &str) -> Result<Option<f64>, String> {
     let s = s.trim();
     if s.is_empty() {
         return Ok(None);
@@ -191,6 +195,11 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
                         opt_count_desc(attr.lateral_brace_count),
                     ));
                 }
+                for (axis, area) in ["y", "z"].into_iter().zip(attr.shear_areas_mm2) {
+                    if let Some(area) = area {
+                        ui.label(format!("検定用A{axis}={area} mm²"));
+                    }
+                }
                 if attr.column_lateral_buckling_end_supports.is_some() {
                     ui.label("柱の両実材端支持の確認記録あり");
                 }
@@ -263,6 +272,7 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
                 column_lateral_buckling_end_supports: None,
                 lk_y_direct: None,
                 lk_z_direct: None,
+                shear_areas_mm2: [None; 2],
             });
             app.ui.scoped.steel_attr_draft.sync_from(&attr);
         }
@@ -359,6 +369,19 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
     .response
     .on_hover_text(STEEL_BUCKLING_GUIDANCE);
 
+    let areas = &mut app.ui.scoped.steel_attr_draft.shear_areas_mm2;
+    ui.horizontal(|ui| {
+        ui.label("一般断面の検定用せん断面積 [mm²]");
+        for (axis, area) in ["Ay", "Az"].into_iter().zip(areas.iter_mut()) {
+            ui.label(axis);
+            ui.add(egui::TextEdit::singleline(area).desired_width(78.0));
+        }
+    });
+    ui.small(
+        "一般断面の局所y・z方向に適用します。空欄は断面表の剛性用Asz・Asyをそれぞれ使用します。",
+    );
+    let parsed_ay = parse_positive_input(&areas[0], "Ay");
+    let parsed_az = parse_positive_input(&areas[1], "Az");
     let (parsed_lb, parsed_brace_count) = if uses_geometry_bracing {
         (Ok(None), Ok(None))
     } else {
@@ -368,14 +391,16 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
             parse_brace_count(&draft.lateral_brace_count),
         )
     };
-    let parsed_lk_y = parse_lk_direct(&app.ui.scoped.steel_attr_draft.lk_y_direct, "lk_y");
-    let parsed_lk_z = parse_lk_direct(&app.ui.scoped.steel_attr_draft.lk_z_direct, "lk_z");
+    let parsed_lk_y = parse_positive_input(&app.ui.scoped.steel_attr_draft.lk_y_direct, "lk_y");
+    let parsed_lk_z = parse_positive_input(&app.ui.scoped.steel_attr_draft.lk_z_direct, "lk_z");
 
     for (label, r) in [
         ("lb", parsed_lb.as_ref().err()),
         ("横補剛本数", parsed_brace_count.as_ref().err()),
         ("lk_y", parsed_lk_y.as_ref().err()),
         ("lk_z", parsed_lk_z.as_ref().err()),
+        ("Ay", parsed_ay.as_ref().err()),
+        ("Az", parsed_az.as_ref().err()),
     ] {
         if let Some(e) = r {
             ui.colored_label(crate::theme::ERROR_RED, format!("{label}の入力エラー: {e}"));
@@ -386,7 +411,9 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
         && parsed_lb.is_ok()
         && parsed_brace_count.is_ok()
         && parsed_lk_y.is_ok()
-        && parsed_lk_z.is_ok();
+        && parsed_lk_z.is_ok()
+        && parsed_ay.is_ok()
+        && parsed_az.is_ok();
     ui.horizontal(|ui| {
         if ui
             .add_enabled(can_apply, egui::Button::new("✔ 適用"))
@@ -401,12 +428,16 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
                 Ok(lateral_brace_count),
                 Ok(lk_y_direct),
                 Ok(lk_z_direct),
+                Ok(ay),
+                Ok(az),
             ) = (
                 app.ui.scoped.steel_attr_draft.elem,
                 parsed_lb,
                 parsed_brace_count,
                 parsed_lk_y,
                 parsed_lk_z,
+                parsed_ay,
+                parsed_az,
             ) {
                 let attr = SteelDesignAttr {
                     elem,
@@ -420,6 +451,7 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
                         .clone(),
                     lk_y_direct,
                     lk_z_direct,
+                    shear_areas_mm2: [ay, az],
                 };
                 if attr.is_empty() {
                     app.apply_model_edit(Box::new(RemoveSteelDesignAttr { elem }));
@@ -666,6 +698,7 @@ mod tests {
                 column_lateral_buckling_end_supports: None,
                 lk_y_direct: None,
                 lk_z_direct: None,
+                shear_areas_mm2: [Some(245.25), None],
             };
             model.steel_design_attrs = vec![attr.clone()];
             let mut app = App::default();
@@ -712,21 +745,21 @@ mod tests {
 
     #[test]
     fn test_parse_lk_direct_empty_is_none() {
-        assert_eq!(parse_lk_direct("", "lk_y").unwrap(), None);
+        assert_eq!(parse_positive_input("", "lk_y").unwrap(), None);
     }
 
     #[test]
     fn test_parse_lk_direct_valid() {
-        assert_eq!(parse_lk_direct("3500", "lk_y").unwrap(), Some(3500.0));
+        assert_eq!(parse_positive_input("3500", "lk_y").unwrap(), Some(3500.0));
     }
 
     #[test]
     fn test_parse_lk_direct_rejects_non_positive_or_invalid() {
-        assert!(parse_lk_direct("0", "lk_y").is_err());
-        assert!(parse_lk_direct("-100", "lk_y").is_err());
-        assert!(parse_lk_direct("abc", "lk_y").is_err());
-        assert!(parse_lk_direct("NaN", "lk_y").is_err());
-        assert!(parse_lk_direct("inf", "lk_z").is_err());
+        assert!(parse_positive_input("0", "lk_y").is_err());
+        assert!(parse_positive_input("-100", "lk_y").is_err());
+        assert!(parse_positive_input("abc", "lk_y").is_err());
+        assert!(parse_positive_input("NaN", "lk_y").is_err());
+        assert!(parse_positive_input("inf", "lk_z").is_err());
     }
 
     #[test]

@@ -42,7 +42,11 @@ fn issue_1484_uses_the_larger_of_tension_and_lateral_buckling_checks() {
             77_000.0,
             215e6,
             0.924_379_983_999_517_2,
-            [
+            &[
+                "A_N=8192.0000",
+                "Zt=Zc=1148243.4133",
+                "式(6.3)",
+                "式(6.4)",
                 "ft=235.0000",
                 "fbX=192.3918",
                 "引張側=0.8368",
@@ -54,7 +58,11 @@ fn issue_1484_uses_the_larger_of_tension_and_lateral_buckling_checks() {
             77_000.0,
             215e6,
             1.386_569_975_999_275_8,
-            [
+            &[
+                "A_N=8192.0000",
+                "Zt=Zc=1148243.4133",
+                "式(6.3)",
+                "式(6.4)",
                 "ft=156.6667",
                 "fbX=128.2612",
                 "引張側=1.2552",
@@ -66,11 +74,15 @@ fn issue_1484_uses_the_larger_of_tension_and_lateral_buckling_checks() {
             400_000.0,
             -44e6,
             0.370_840_536_907_217_36,
-            [
-                "ft=235.0000",
-                "fbX=192.3918",
-                "引張側=0.3708",
-                "曲げ圧縮側=-0.0546",
+            &[
+                "全断面引張",
+                "A_N=8192.0000",
+                "σt=48.8281",
+                "σby(強軸)=38.3194",
+                "σbz(弱軸)=0.0000",
+                "最小応力度 σt-(σby+σbz)=10.5087",
+                "Rt=(σt+σby+σbz)/ft=0.3708",
+                "fbX=対象外（全断面引張）",
             ],
         ),
     ] {
@@ -93,13 +105,214 @@ fn issue_1484_uses_the_larger_of_tension_and_lateral_buckling_checks() {
         assert_eq!(component.kind, CheckKind::AxialBending);
         assert!((component.ratio - expected).abs() < 1e-12, "{result:?}");
         assert_eq!(result.ok(), expected <= 1.0, "{result:?}");
-        for detail in ["A_N=8192.0000", "Zt=Zc=1148243.4133", "式(6.3)", "式(6.4)"]
-            .into_iter()
-            .chain(details)
-        {
+        for detail in details {
             assert!(component.detail.contains(detail), "{component:?}");
         }
     }
+}
+
+#[test]
+fn issue_1998_biaxial_full_tension_uses_the_tension_ratio_for_both_terms_and_signs() {
+    let model = issue_model();
+    // A=8192 mm²、Zz=229648682.66666666/200、Zy=17349290.666666668/100 mm³。
+    for (term, expected) in [
+        (LoadTerm::Short, 0.407_631_543_790_674_1),
+        (LoadTerm::Long, 0.611_447_315_686_011_1),
+    ] {
+        for (mz, my) in [
+            (44e6, 1.5e6),
+            (-44e6, 1.5e6),
+            (44e6, -1.5e6),
+            (-44e6, -1.5e6),
+        ] {
+            let forces = with_forces(
+                &issue_forces(),
+                issue_forces().position(),
+                [(0, 400_000.0), (4, my), (5, mz), (2, 0.0)],
+            );
+            let outcome = check(
+                &model,
+                &model.sections[0],
+                &forces,
+                term,
+                MemberKind::Column,
+            );
+            let CheckOutcome::Checked(result) = outcome else {
+                panic!("{outcome:?}");
+            };
+            assert!(result.ok(), "{result:?}");
+            let component = &result.components[0];
+            assert!((component.ratio - expected).abs() < 1e-12, "{result:?}");
+            assert!(result.basis.contains("全断面引張"), "{result:?}");
+            assert!(result.basis.contains("Rt=(σt+σby+σbz)/ft"), "{result:?}");
+            assert!(result.basis.contains("二軸への準用"), "{result:?}");
+            for detail in [
+                "全断面引張",
+                "σt=48.8281",
+                "σby(強軸)=38.3194",
+                "σbz(弱軸)=8.6459",
+                "最小応力度 σt-(σby+σbz)=1.8628",
+                "Rt=(σt+σby+σbz)/ft=",
+                "fbX=対象外（全断面引張）",
+            ] {
+                assert!(component.detail.contains(detail), "{component:?}");
+            }
+            assert!(!component.detail.contains("式(6.4)"), "{component:?}");
+        }
+    }
+}
+
+#[test]
+fn issue_1998_uniaxial_full_tension_ignores_unknown_lateral_length_in_both_terms() {
+    let model = issue_model();
+    for (term, expected) in [
+        (LoadTerm::Short, 0.370_840_536_907_217_36),
+        (LoadTerm::Long, 0.556_260_805_360_826),
+    ] {
+        let forces = with_forces(
+            &issue_forces(),
+            issue_forces().position(),
+            [(0, 400_000.0), (4, 0.0), (5, -44e6), (2, 0.0)],
+        );
+        let mut ctx = column_context(&model, term);
+        ctx.column_lateral_buckling_length = Some(Err("横座屈長さは未算定です"));
+        let outcome = SteelDesign.check(&forces, &model.sections[0], &model.materials[0], &ctx);
+        let CheckOutcome::Checked(result) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert!(result.ok(), "{result:?}");
+        assert!((result.ratio() - expected).abs() < 1e-12, "{result:?}");
+        assert!(result.basis.contains("全断面引張"), "{result:?}");
+        assert!(!result.basis.contains("未算定"), "{result:?}");
+        assert!(
+            result.components[0]
+                .detail
+                .contains("Rt=(σt+σby+σbz)/ft=0."),
+            "{result:?}"
+        );
+        assert!(!result.detail.contains("採用横座屈長さ"), "{result:?}");
+    }
+}
+
+#[test]
+fn issue_1998_zero_minimum_stress_is_full_tension_and_tiny_compression_keeps_the_old_biaxial_formula(
+) {
+    let model = issue_model();
+    let section = &model.sections[0];
+    let area = section.area;
+    let z_strong = section.iy / (section.depth / 2.0);
+    let z_weak = section.iz / (section.width / 2.0);
+    let mz = 44e6;
+    let my = 1.5e6;
+    let strong_mpa = mz / z_strong;
+    let weak_mpa = my / z_weak;
+    let boundary_n = area * (strong_mpa + weak_mpa);
+    // 短期 ft=235、既存の二軸曲げ式が使う短期 fb=192.39178419675545 N/mm²。
+    for (n, is_full_tension) in [
+        (boundary_n, true),
+        (boundary_n + 1.0, true),
+        (boundary_n - 1.0, false),
+    ] {
+        let forces = with_forces(
+            &issue_forces(),
+            issue_forces().position(),
+            [(0, n), (4, my), (5, mz), (2, 0.0)],
+        );
+        let outcome = check(
+            &model,
+            section,
+            &forces,
+            LoadTerm::Short,
+            MemberKind::Column,
+        );
+        let CheckOutcome::Checked(result) = outcome else {
+            panic!("{outcome:?}");
+        };
+        let sigma_t = n / area;
+        if is_full_tension {
+            let expected = (sigma_t + strong_mpa + weak_mpa) / 235.0;
+            assert!(result.ok(), "{result:?}");
+            assert!((result.ratio() - expected).abs() < 1e-12, "{result:?}");
+            assert!(result.basis.contains("全断面引張"), "{result:?}");
+            assert!(result.components[0].detail.contains("Rt="), "{result:?}");
+        } else {
+            let expected = sigma_t / 235.0 + strong_mpa / 192.391_784_196_755_45 + weak_mpa / 235.0;
+            assert!((result.ratio() - expected).abs() < 1e-12, "{result:?}");
+            assert!(
+                result.basis.contains("引張+曲げ: σt/ft+ΣσB/fb"),
+                "{result:?}"
+            );
+            assert!(!result.basis.contains("全断面引張"), "{result:?}");
+            assert!(!result.components[0].detail.contains("Rt="), "{result:?}");
+        }
+    }
+}
+
+#[test]
+fn issue_1998_compression_remaining_biaxial_tension_keeps_the_existing_formula_and_unavailability()
+{
+    let model = issue_model();
+    let forces = with_forces(
+        &issue_forces(),
+        issue_forces().position(),
+        [(0, 100_000.0), (4, 1e6), (5, 100e6), (2, 0.0)],
+    );
+    // N/A=12.2070、強軸曲げ=87.0912、弱軸曲げ=5.7639 N/mm²。最小応力度は負で圧縮が残る。
+    let outcome = check(
+        &model,
+        &model.sections[0],
+        &forces,
+        LoadTerm::Short,
+        MemberKind::Column,
+    );
+    let CheckOutcome::Checked(result) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let expected = 12.207_031_25 / 235.0
+        + 87.089_548_120_900_18 / 192.391_784_196_755_45
+        + 5.763_924_411_741_559 / 235.0;
+    assert!((result.ratio() - expected).abs() < 1e-12, "{result:?}");
+    assert!(
+        result.basis.contains("引張+曲げ: σt/ft+ΣσB/fb"),
+        "{result:?}"
+    );
+    assert!(!result.basis.contains("全断面引張"), "{result:?}");
+
+    let mut ctx = column_context(&model, LoadTerm::Short);
+    ctx.column_lateral_buckling_length = Some(Err("横座屈長さは未算定です"));
+    let outcome = SteelDesign.check(&forces, &model.sections[0], &model.materials[0], &ctx);
+    assert!(
+        matches!(&outcome, CheckOutcome::Skipped { reason } if reason.contains("横座屈長さは未算定です")),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn issue_1998_slender_web_with_biaxial_full_tension_has_no_compressed_plate_to_limit() {
+    let model = issue_model();
+    let section = rolled_h(200.0, 2.0, 0.0);
+    let forces = with_forces(
+        &issue_forces(),
+        issue_forces().position(),
+        [(0, 400_000.0), (4, 1e6), (5, 44e6), (2, 0.0)],
+    );
+    let outcome = check(
+        &model,
+        &section,
+        &forces,
+        LoadTerm::Short,
+        MemberKind::Column,
+    );
+    let CheckOutcome::Checked(result) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(result.ok(), "{result:?}");
+    // A=5948 mm²、Zz=203491870.66666666/200、Zy=17333582.666666668/100 mm³。
+    assert!(
+        (result.ratio() - 0.494_738_783_771_852).abs() < 1e-12,
+        "{result:?}"
+    );
+    assert!(result.basis.contains("全断面引張"), "{result:?}");
 }
 
 fn rolled_h(width: f64, web_thick: f64, root_r: f64) -> Section {
@@ -696,6 +909,7 @@ fn batch_effective_section_requires_matching_full_section_properties() {
             lateral_brace_count: None,
             lk_y_direct: Some(6000.0),
             lk_z_direct: Some(6000.0),
+            shear_areas_mm2: [None; 2],
             column_lateral_buckling_end_supports: None,
         });
     let check = |model: &Model, axial_n| {
@@ -1396,6 +1610,7 @@ fn column_context(model: &Model, term: LoadTerm) -> DesignCtx {
             column_lateral_buckling_end_supports: None,
             lk_y_direct: None,
             lk_z_direct: None,
+            shear_areas_mm2: [None; 2],
         }),
         ..Default::default()
     }
@@ -1490,13 +1705,13 @@ fn tension_and_strong_bending_keep_lateral_support_limits() {
 }
 
 #[test]
-fn simultaneous_strong_bending_and_weak_shear_leave_combination_unchecked_for_h_shapes() {
+fn strong_bending_with_weak_shear_requires_known_flange_dimensions() {
     let model = issue_model();
     let rolled = &model.sections[0];
     let mut from_name = rolled.clone();
     from_name.shape = None;
     from_name.property_basis.j = PropertyBasis::Supplied;
-    for section in [rolled, &from_name] {
+    for section in [&from_name] {
         for term in [LoadTerm::Long, LoadTerm::Short] {
             for (n, condition) in [
                 (77_000.0, "引張軸力が同時に作用"),
@@ -1527,7 +1742,7 @@ fn simultaneous_strong_bending_and_weak_shear_leave_combination_unchecked_for_h_
 }
 
 #[test]
-fn compression_and_zero_axial_counterexamples_stay_unchecked() {
+fn weak_shear_envelope_detects_flange_overstress_with_compression_or_zero_axial_force() {
     let model = issue_model();
     let section = &model.sections[0];
     // N=-77 kN では圧縮座屈込みの短期 fc=183.0658305530364 N/mm²。
@@ -1552,10 +1767,20 @@ fn compression_and_zero_axial_counterexamples_stay_unchecked() {
             LoadTerm::Short,
             MemberKind::Column,
         );
-        assert!(
-            matches!(&outcome, CheckOutcome::Skipped { reason } if reason.contains(UNAVAILABLE)),
-            "{outcome:?}"
-        );
+        let CheckOutcome::Checked(result) = outcome else {
+            panic!("{outcome:?}")
+        };
+        let shear = result
+            .components
+            .iter()
+            .find(|c| c.kind == CheckKind::Shear)
+            .unwrap();
+        let expected_envelope = if n == 0.0 {
+            1.01611051987348
+        } else {
+            1.0180097018
+        };
+        assert!((shear.ratio - expected_envelope).abs() < 1e-8, "{shear:?}");
         let axial_only = check(
             &model,
             section,
@@ -1574,7 +1799,7 @@ fn compression_and_zero_axial_counterexamples_stay_unchecked() {
 }
 
 #[test]
-fn confirmed_axial_bending_and_slenderness_failures_keep_the_unavailable_reason() {
+fn confirmed_axial_bending_and_slenderness_failures_are_preserved_with_flange_shear() {
     let model = issue_model();
     let section = &model.sections[0];
     for n in [-77_000.0, 0.0] {
@@ -1594,12 +1819,17 @@ fn confirmed_axial_bending_and_slenderness_failures_keep_the_unavailable_reason(
             panic!("{outcome:?}")
         };
         assert!(!result.ok());
-        assert!(result.basis.contains(UNAVAILABLE), "{result:?}");
-        assert_eq!(result.components.len(), 1);
+        assert!(result
+            .components
+            .iter()
+            .any(|c| c.kind == CheckKind::Shear && c.ratio > 1.0));
         assert_eq!(result.components[0].kind, CheckKind::AxialBending);
         let expected =
             n.abs() / 8192.0 / 183.0658305530364 + 250e6 / 1148243.413333333 / 192.39178419675545;
-        assert!((result.ratio() - expected).abs() < 1e-12, "{result:?}");
+        assert!(
+            (result.components[0].ratio - expected).abs() < 1e-12,
+            "{result:?}"
+        );
     }
 
     let outcome = SteelDesign.check(
@@ -1618,7 +1848,7 @@ fn confirmed_axial_bending_and_slenderness_failures_keep_the_unavailable_reason(
         panic!("{outcome:?}")
     };
     assert!(!result.ok());
-    assert!(result.basis.contains(UNAVAILABLE), "{result:?}");
+    assert!(!result.basis.contains(UNAVAILABLE), "{result:?}");
     assert_eq!(result.components.len(), 1);
     assert_eq!(result.components[0].kind, CheckKind::Provision);
     assert!(

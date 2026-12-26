@@ -91,27 +91,74 @@ fn panel_yield_stress_mpa(
     }
 }
 
-/// 標準形式の柱の同軸性・断面と採用強度を確認し、下・上の順に断面位置を返す。
-pub fn steel_panel_column_sections<'a>(
+/// 柱の強軸・弱軸に対応する抵抗板の実板厚 [mm]。円形鋼管では両方向とも管厚。
+pub fn panel_plate_thicknesses_mm(section: &Section) -> Result<[f64; 2], String> {
+    match section.shape.as_ref() {
+        Some(
+            SectionShape::SteelH { .. }
+            | SectionShape::SteelBox { .. }
+            | SectionShape::SteelPipe { .. },
+        ) => {
+            let [first, second] = crate::material_grade::steel_product_thicknesses(section);
+            let first = first.ok_or("抵抗板の実板厚が未解決です")?;
+            Ok([first, second.unwrap_or(first)])
+        }
+        _ => Err("S造標準形式の柱断面が必要です".into()),
+    }
+}
+
+/// 抵抗板が同じ強度で、実板厚と有効板厚が一致する柱の強度 [N/mm²]。
+pub fn panel_column_strength_mpa(
     model: &Model,
     node: NodeId,
-    adopted: ElemId,
-    flanges: BeamFlangePositions,
+    column: &ElementData,
     strength_basis: PanelStrengthBasis,
-    members: impl IntoIterator<Item = &'a ElementData>,
-) -> Result<[PanelColumnSection; 2], String> {
-    let columns: Vec<_> = members
-        .into_iter()
-        .filter(|element| {
-            element.nodes.iter().take(2).any(|id| *id == node)
-                && member_orientation(model, element) == Some(MemberOrientation::Column)
-        })
-        .collect();
-    let [first, second] = columns.as_slice() else {
-        return Err("標準形式には上下柱が1本ずつ必要です".into());
-    };
-    let center = model.node(node).ok_or("接合節点がありません")?;
-    let adopted = model.element(adopted).ok_or("採用柱がありません")?;
+) -> Result<f64, String> {
+    let section = model
+        .member_section_at_node(column, node)
+        .ok_or("柱断面がありません")?;
+    let material = section
+        .material
+        .and_then(|id| model.materials.get(id.index()));
+    if strength_basis == PanelStrengthBasis::Design {
+        if let Some(reason) = material.and_then(|mat| {
+            crate::material_grade::steel_product_shape_issue(&mat.name, section.shape.as_ref())
+        }) {
+            return Err(reason);
+        }
+    }
+    let thicknesses = panel_plate_thicknesses_mm(section)?;
+    if let Some(tp) = section.panel_thickness.filter(|tp| *tp != thicknesses[0]) {
+        return Err(format!(
+                "柱 ID {} の有効パネル板厚 {tp} mm が実板厚 {} mm と異なり、標準形式の軸耐力を確定できません",
+                column.id.0, thicknesses[0]
+            ));
+    }
+    let first = panel_yield_stress_mpa(material, thicknesses[0], strength_basis)?;
+    let second = panel_yield_stress_mpa(material, thicknesses[1], strength_basis)?;
+    if first != second {
+        return Err("柱断面の抵抗板の基準強度Fが一致しません".into());
+    }
+    Ok(first)
+}
+
+/// 解析の仕口パネルとその応答を用いる場合に、同じ断面・主軸・強度の鉛直柱かを確認する。
+pub fn uniform_vertical_panel_strength_mpa(
+    model: &Model,
+    node: NodeId,
+    cuts: &[PanelColumnSection; 2],
+    basis: PanelStrengthBasis,
+) -> Result<f64, String> {
+    let [lower, upper] = cuts
+        .each_ref()
+        .map(|cut| &model.elements[cut.element_position]);
+    if [lower, upper]
+        .iter()
+        .any(|col| panel_column_is_inclined(model, col))
+    {
+        return Err("上下柱は同一の鉛直材軸上に必要です".into());
+    }
+    let adopted = lower;
     let adopted_section = model
         .member_section_at_node(adopted, node)
         .ok_or("採用柱断面がありません")?;
@@ -130,91 +177,102 @@ pub fn steel_panel_column_sections<'a>(
     };
     let area = adopted_section.resolved_area()?;
     let adopted_axes = panel_column_moment_axes(model, adopted).ok_or("採用柱の主軸が不正です")?;
-    let fy_for = |column: &ElementData| -> Result<f64, String> {
-        let section = model
-            .member_section_at_node(column, node)
-            .ok_or("柱断面がありません")?;
-        let material = section
-            .material
-            .and_then(|id| model.materials.get(id.index()));
-        if strength_basis == PanelStrengthBasis::Design {
-            if let Some(reason) = material.and_then(|mat| {
-                crate::material_grade::steel_product_shape_issue(&mat.name, section.shape.as_ref())
-            }) {
-                return Err(reason);
-            }
+
+    let fy = panel_column_strength_mpa(model, node, adopted, basis)?;
+    let column = upper;
+    let section = model
+        .member_section_at_node(column, node)
+        .ok_or("柱断面がありません")?;
+    let column_fy = panel_column_strength_mpa(model, node, column, basis)?;
+    if member_structure_kind(model, column) != StructureKind::S
+        || section.shape != adopted_section.shape
+        || PanelGeometry::from_column_axes(section)
+            .is_none_or(|other| other[..directions] != geometry[..directions])
+        || section.resolved_area()? != area
+    {
+        return Err("上下柱のパネル断面が同じ標準形式ではありません".into());
+    }
+    if column_fy != fy {
+        return Err("上下柱の基準強度Fが一致しません".into());
+    }
+    if geometry[0].kind != PanelShapeKind::Pipe {
+        let axes = panel_column_moment_axes(model, column).ok_or("柱の主軸が不正です")?;
+        if geom::vec3::norm(geom::vec3::cross(adopted_axes[0], axes[0])) > PANEL_DIRECTION_TOL {
+            return Err("上下柱のパネル主軸が一致しません".into());
         }
-        let thicknesses = match section.shape.as_ref() {
-            Some(SectionShape::SteelH {
-                web_thick,
-                flange_thick,
-                ..
-            }) => [*web_thick, *flange_thick],
-            Some(SectionShape::SteelBox {
-                thick,
-                horizontal_thick,
-                ..
-            }) => [*thick, *horizontal_thick],
-            Some(SectionShape::SteelPipe { thick, .. }) => [*thick; 2],
-            _ => return Err("S造標準形式の柱断面が必要です".into()),
-        };
-        if let Some(tp) = section.panel_thickness.filter(|tp| *tp != thicknesses[0]) {
-            return Err(format!(
-                "柱 ID {} の有効パネル板厚 {tp} mm が実板厚 {} mm と異なり、標準形式の軸耐力を確定できません",
-                column.id.0, thicknesses[0]
-            ));
-        }
-        let first = panel_yield_stress_mpa(material, thicknesses[0], strength_basis)?;
-        let second = panel_yield_stress_mpa(material, thicknesses[1], strength_basis)?;
-        if first != second {
-            return Err("柱断面の抵抗板の基準強度Fが一致しません".into());
-        }
-        Ok(first)
+    }
+
+    Ok(fy)
+}
+
+/// 上下柱それぞれの実材軸と梁フランジ中心面との交点を下・上の順に返す。
+/// 距離 [mm] は i 端起点。偏心や実材軸区間外の交点はエラー。
+pub fn steel_panel_column_sections<'a>(
+    model: &Model,
+    node: NodeId,
+    flanges: BeamFlangePositions,
+    members: impl IntoIterator<Item = &'a ElementData>,
+) -> Result<[PanelColumnSection; 2], String> {
+    let columns: Vec<_> = members
+        .into_iter()
+        .filter(|element| {
+            element.nodes.iter().take(2).any(|id| *id == node)
+                && member_orientation(model, element) == Some(MemberOrientation::Column)
+        })
+        .collect();
+    let [first, second] = columns.as_slice() else {
+        return Err("鉛直パネル仮定の断面位置には上下柱が1本ずつ必要です".into());
     };
-    let fy = fy_for(adopted)?;
+    let center = model.node(node).ok_or("接合節点がありません")?;
     let resolve = |column: &ElementData| -> Result<(bool, PanelColumnSection), String> {
-        let section = model
-            .member_section_at_node(column, node)
-            .ok_or("柱断面がありません")?;
-        let column_fy = fy_for(column)?;
-        if member_structure_kind(model, column) != StructureKind::S
-            || section.shape != adopted_section.shape
-            || PanelGeometry::from_column_axes(section)
-                .is_none_or(|other| other[..directions] != geometry[..directions])
-            || section.resolved_area()? != area
-        {
-            return Err("上下柱のパネル断面が同じ標準形式ではありません".into());
-        }
-        if column_fy != fy {
-            return Err("上下柱の基準強度Fが一致しません".into());
-        }
         if column.end_offsets_mm != [[0.0; 3]; 2] {
-            return Err("上下柱に偏心があり同一の鉛直材軸を確認できません".into());
+            return Err("柱に偏心があり実材軸とフランジ中心面の交点を確定できません".into());
         }
         let axis = member_unit_axis(model, column).ok_or("柱材軸が不正です")?;
-        if axis[0] != 0.0 || axis[1] != 0.0 {
-            return Err("上下柱は同一の鉛直材軸上に必要です".into());
-        }
-        if geometry[0].kind != PanelShapeKind::Pipe {
-            let axes = panel_column_moment_axes(model, column).ok_or("柱の主軸が不正です")?;
-            if geom::vec3::norm(geom::vec3::cross(adopted_axes[0], axes[0])) > PANEL_DIRECTION_TOL {
-                return Err("上下柱のパネル主軸が一致しません".into());
-            }
+        if axis.iter().any(|value| !value.is_finite()) || axis[2].abs() <= PANEL_DIRECTION_TOL {
+            return Err("鉛直パネル仮定では上下を特定できる柱材軸が必要です".into());
         }
         let i_end = column.nodes[0] == node;
         let far = model
             .node(column.nodes[usize::from(i_end)])
             .ok_or("柱材軸の節点がありません")?;
         let dz = far.coord[2] - center.coord[2];
+        if !dz.is_finite() || dz == 0.0 {
+            return Err("接合部に対する上下を特定できません".into());
+        }
         let is_upper = dz > 0.0;
-        let distance_mm = if is_upper {
+        let vertical_distance_mm = if is_upper {
             flanges.upper
         } else {
             -flanges.lower
         };
-        let length_mm = dz.abs();
-        if !(0.0 < distance_mm && distance_mm < length_mm && length_mm.is_finite()) {
-            return Err("上下フランジ面が対応する柱の実材軸区間内にありません".into());
+        if !vertical_distance_mm.is_finite() || vertical_distance_mm <= 0.0 {
+            return Err("上下フランジ中心面が接合節点の上下位置と整合しません".into());
+        }
+        let length_mm = model.member_length(column);
+        if !length_mm.is_finite() || length_mm <= 0.0 {
+            return Err("柱の実材軸長が不正です".into());
+        }
+        // 接合節点から柱の他端へ向かう向きと、節点からフランジ中心面への鉛直変位で
+        // 実材軸に沿う距離を定める。i/j・上下・材軸の向きをこの一つの符号にそろえる。
+        let toward_far_axis_z = if i_end { axis[2] } else { -axis[2] };
+        let delta_z = if is_upper {
+            vertical_distance_mm
+        } else {
+            -vertical_distance_mm
+        };
+        let toward_far = delta_z / toward_far_axis_z;
+        let position_mm = if i_end {
+            toward_far
+        } else {
+            length_mm - toward_far
+        };
+        if !position_mm.is_finite()
+            || !toward_far.is_finite()
+            || toward_far <= 0.0
+            || !(0.0 < position_mm && position_mm < length_mm)
+        {
+            return Err("上下フランジ中心面が対応する柱の実材軸区間内にありません".into());
         }
         let element_position = if model
             .elements
@@ -234,11 +292,7 @@ pub fn steel_panel_column_sections<'a>(
             PanelColumnSection {
                 element: column.id,
                 element_position,
-                position_mm: if i_end {
-                    distance_mm
-                } else {
-                    length_mm - distance_mm
-                },
+                position_mm,
                 length_mm,
                 axis,
             },
@@ -247,7 +301,7 @@ pub fn steel_panel_column_sections<'a>(
     let (first_upper, first) = resolve(first)?;
     let (second_upper, second) = resolve(second)?;
     if first_upper == second_upper {
-        return Err("標準形式には上下柱が1本ずつ必要です".into());
+        return Err("鉛直パネル仮定の断面位置には上下柱が1本ずつ必要です".into());
     }
     Ok(if first_upper {
         [second, first]
@@ -281,6 +335,16 @@ pub fn member_unit_axis(model: &Model, elem: &ElementData) -> Option<[f64; 3]> {
         .flatten()
         .unwrap_or([p0, p1]);
     geom::vec3::unit_from(p0, p1)
+}
+
+/// 柱が鉛直パネル仮定の傾斜柱か。有限で鉛直成分を持ち、水平成分が公差を超える場合だけ傾斜とする。
+pub fn panel_column_is_inclined(model: &Model, elem: &ElementData) -> bool {
+    let Some(axis) = member_unit_axis(model, elem) else {
+        return false;
+    };
+    axis.iter().all(|value| value.is_finite())
+        && axis[0].hypot(axis[1]) > PANEL_DIRECTION_TOL
+        && axis[2].abs() > PANEL_DIRECTION_TOL
 }
 
 /// 採用柱の強軸・弱軸の順で、曲げ回転軸の全体座標単位ベクトルを返す。
@@ -326,6 +390,22 @@ pub fn panel_column_moment_axes(model: &Model, column: &ElementData) -> Option<[
         && vec3::dot(ex, axes[1]).abs() <= 1e-12
         && vec3::dot(axes[0], axes[1]).abs() <= 1e-12)
         .then_some(axes)
+}
+
+/// 上向きの柱材軸を鉛直へ最短回転したときの、水平な強軸・弱軸を返す。
+/// 断面主軸が不正、または柱の上下を判別できない場合は `None`。
+pub fn vertical_panel_moment_axes(model: &Model, column: &ElementData) -> Option<[[f64; 3]; 2]> {
+    let axes = panel_column_moment_axes(model, column)?;
+    let axis = member_unit_axis(model, column)?;
+    if axis[2].abs() <= PANEL_DIRECTION_TOL {
+        return None;
+    }
+    let up = axis.map(|v| v * axis[2].signum());
+    // 各主軸を独立に水平投影すると、二方向に傾いた柱では直交性が失われる。
+    Some(axes.map(|a| {
+        let k = a[2] / (1.0 + up[2]);
+        [a[0] - k * up[0], a[1] - k * up[1], 0.0]
+    }))
 }
 
 /// 既存の仕口パネル式を適用できる水平・鉛直材かを判定する。
@@ -1116,7 +1196,20 @@ pub fn resolve_panel_joint<'a>(
     node: NodeId,
     members: impl IntoIterator<Item = &'a ElementData>,
 ) -> Result<Option<PanelJoint>, PanelJointError> {
-    resolve_panel_joint_impl(model, node, members, false)
+    resolve_panel_joint_impl(model, node, members, false, false)
+}
+
+/// 鉛直パネル仮定の材端力経路で使える、傾斜柱を含む接合部諸元を返す。
+///
+/// 傾斜柱では接合部パネルを鉛直と仮定する。耐力・剛性の高さは梁フランジ板厚中心間の
+/// 鉛直距離 `db` のままとし、需要は実柱材軸と水平フランジ中心面の交点で回収する
+/// 実境界断面力から求める。解析MS・モデル化の適用範囲はこの関数で拡張しない。
+pub fn resolve_vertical_panel_joint<'a>(
+    model: &Model,
+    node: NodeId,
+    members: impl IntoIterator<Item = &'a ElementData>,
+) -> Result<Option<PanelJoint>, PanelJointError> {
+    resolve_panel_joint_impl(model, node, members, false, true)
 }
 
 /// 明示パネルの参照柱を要求し、解析対象の両方向の寸法・材料・剛性・基準降伏耐力を検証する。
@@ -1126,7 +1219,7 @@ pub fn resolve_explicit_panel_joint<'a>(
     node: NodeId,
     members: impl IntoIterator<Item = &'a ElementData>,
 ) -> Result<Option<PanelJoint>, PanelJointError> {
-    let joint = resolve_panel_joint_impl(model, node, members, true)?;
+    let joint = resolve_panel_joint_impl(model, node, members, true, false)?;
     if let Some(joint) = &joint {
         panel_analysis_joint(model, node, joint, PanelValidation::Analysis)?;
     }
@@ -1140,7 +1233,7 @@ pub fn resolve_panel_analysis_joint<'a>(
     node: NodeId,
     members: impl IntoIterator<Item = &'a ElementData>,
 ) -> Result<Option<PanelAnalysisJoint>, PanelJointError> {
-    resolve_panel_joint_impl(model, node, members, false)?
+    resolve_panel_joint_impl(model, node, members, false, false)?
         .map(|joint| panel_analysis_joint(model, node, &joint, PanelValidation::Analysis))
         .transpose()
 }
@@ -1161,7 +1254,7 @@ fn resolve_explicit_panel_analysis_joint_impl<'a>(
     members: impl IntoIterator<Item = &'a ElementData>,
     validation: PanelValidation,
 ) -> Result<Option<PanelAnalysisJoint>, PanelJointError> {
-    resolve_panel_joint_impl(model, node, members, true)?
+    resolve_panel_joint_impl(model, node, members, true, false)?
         .map(|joint| panel_analysis_joint(model, node, &joint, validation))
         .transpose()
 }
@@ -1189,20 +1282,7 @@ fn panel_analysis_joint(
     let geometries = PanelGeometry::from_column_axes(section)
         .ok_or_else(|| invalid("強軸・弱軸のパネル諸元に未対応です".into()))?;
     let shape = section.shape.as_ref().unwrap();
-    let product_thicknesses = match shape {
-        SectionShape::SteelH {
-            web_thick,
-            flange_thick,
-            ..
-        } => [*web_thick, *flange_thick],
-        SectionShape::SteelBox {
-            thick,
-            horizontal_thick,
-            ..
-        } => [*thick, *horizontal_thick],
-        SectionShape::SteelPipe { thick, .. } => [*thick; 2],
-        _ => return Err(invalid("抵抗板の実板厚を解決できません".into())),
-    };
+    let product_thicknesses = panel_plate_thicknesses_mm(section).map_err(invalid)?;
     let g = material.shear_modulus();
     if !g.is_finite() || g <= 0.0 {
         return Err(invalid("せん断弾性係数 G は有限の正値が必要です".into()));
@@ -1394,6 +1474,7 @@ fn resolve_panel_joint_impl<'a>(
     node: NodeId,
     members: impl IntoIterator<Item = &'a ElementData>,
     explicit_panel: bool,
+    allow_inclined_column: bool,
 ) -> Result<Option<PanelJoint>, PanelJointError> {
     let mut columns: Vec<&ElementData> = Vec::new();
     let mut beams: Vec<&ElementData> = Vec::new();
@@ -1467,11 +1548,24 @@ fn resolve_panel_joint_impl<'a>(
         return Ok(None);
     }
 
-    if !is_horizontal_or_vertical_member(model, selected) {
-        return Err(invalid_column(format!(
-            "柱 ID {}: 斜め柱のパネル式は未対応",
-            selected.id.0
-        )));
+    if !is_horizontal_or_vertical_member(model, selected) || allow_inclined_column {
+        let axis = member_unit_axis(model, selected).ok_or_else(|| {
+            invalid_column(format!("柱 ID {}: 有限の非零材軸が必要です", selected.id.0))
+        })?;
+        let vertical = axis[0].hypot(axis[1]) <= PANEL_DIRECTION_TOL;
+        let inclined = panel_column_is_inclined(model, selected);
+        if !is_horizontal_or_vertical_member(model, selected) && !allow_inclined_column {
+            return Err(invalid_column(format!(
+                "柱 ID {}: 斜め柱のパネル式は未対応",
+                selected.id.0
+            )));
+        }
+        if allow_inclined_column && !vertical && !inclined {
+            return Err(invalid_column(format!(
+                "柱 ID {}: 鉛直パネル仮定の材端力検定には鉛直成分を持つ柱が必要です",
+                selected.id.0
+            )));
+        }
     }
     let geometry = PanelGeometry::from_column(selected_section).ok_or_else(|| {
         invalid_column(format!(
@@ -1690,6 +1784,23 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn vertical_panel_axes_undo_two_direction_tilt_and_follow_column_reversal() {
+        let model = Model {
+            nodes: vec![node(0, [0.; 3]), node(1, [1080., 1440., 2400.])],
+            ..Default::default()
+        };
+        let mut column = member(0, 0, 1, 1);
+        column.local_axis.ref_vector = [0.928, -0.096, -0.36];
+        for sign in [1., -1.] {
+            let [strong, weak] = vertical_panel_moment_axes(&model, &column).unwrap();
+            assert!(strong[0].abs() < 1e-12 && (strong[1] - sign).abs() < 1e-12);
+            assert!(weak[1].abs() < 1e-12 && (weak[0] - 1.).abs() < 1e-12);
+            assert_eq!([strong[2], weak[2]], [0., 0.]);
+            column.nodes.reverse();
+        }
+    }
 
     #[test]
     fn column_panel_moment_axes_follow_section_depth_and_width() {
@@ -3289,5 +3400,113 @@ mod tests {
         );
         model.elements[1].end_offsets_mm = [[0.0; 3]; 2];
         assert!(resolve_panel_joint(&model, NodeId(0), &model.elements).is_ok());
+    }
+
+    #[test]
+    fn inclined_vertical_panel_cuts_follow_real_axis_for_every_end_orientation_and_flange_level() {
+        let mut model = joint_model(h_beam(), 600.0, h_col());
+        model.nodes = vec![
+            node(0, [0.0, 0.0, 3000.0]),
+            node(1, [-1800.0, 0.0, 600.0]),
+            node(2, [1800.0, 0.0, 5400.0]),
+            node(3, [-6000.0, 0.0, 3000.0]),
+            node(4, [6000.0, 0.0, 3000.0]),
+        ];
+        // 下柱は i端が遠端・j端が接合節点、上柱は i端が接合節点・j端が遠端。
+        model.elements = vec![
+            member(0, 1, 0, 1),
+            member(1, 0, 2, 1),
+            member(2, 3, 0, 0),
+            member(3, 0, 4, 0),
+        ];
+        assert!(resolve_vertical_panel_joint(&model, NodeId(0), &model.elements).is_ok());
+        // 既存の解析MS・モデル化用の解決は、より傾斜した柱を対象外のまま維持する。
+        let mut steeper = model.clone();
+        steeper.nodes[1].coord = [-2400.0, 0.0, 1200.0];
+        steeper.nodes[2].coord = [2400.0, 0.0, 4800.0];
+        assert!(resolve_panel_joint_placeholder(&steeper));
+        assert!(resolve_vertical_panel_joint(&steeper, NodeId(0), &steeper.elements).is_ok());
+        let cuts = |model: &Model, upper, lower| {
+            steel_panel_column_sections(
+                model,
+                NodeId(0),
+                BeamFlangePositions { upper, lower },
+                &model.elements,
+            )
+            .unwrap()
+        };
+        let symmetric = cuts(&model, 290.0, -290.0);
+        assert_eq!(
+            (symmetric[0].element, symmetric[1].element),
+            (ElemId(0), ElemId(1))
+        );
+        assert!((symmetric[0].position_mm - 2637.5).abs() < 1e-12);
+        assert!((symmetric[1].position_mm - 362.5).abs() < 1e-12);
+        assert!((symmetric[0].length_mm - 3000.0).abs() < 1e-12);
+        let asymmetric = cuts(&model, 340.0, -240.0);
+        assert!((asymmetric[0].position_mm - 2700.0).abs() < 1e-12);
+        assert!((asymmetric[1].position_mm - 425.0).abs() < 1e-12);
+        // 上下柱とも i/j を反転すると、材軸も逆転し、同じ物理交点が i端からの位置で表される。
+        for element in &mut model.elements {
+            element.nodes.reverse();
+        }
+        let reversed = cuts(&model, 290.0, -290.0);
+        assert_eq!(
+            (reversed[0].element, reversed[1].element),
+            (ElemId(0), ElemId(1))
+        );
+        assert!((reversed[0].position_mm - 362.5).abs() < 1e-12);
+        assert!((reversed[1].position_mm - 2637.5).abs() < 1e-12);
+        assert!(reversed[0].axis[2] < 0.0 && reversed[1].axis[2] < 0.0);
+        let reversed_asymmetric = cuts(&model, 340.0, -240.0);
+        assert!((reversed_asymmetric[0].position_mm - 300.0).abs() < 1e-12);
+        assert!((reversed_asymmetric[1].position_mm - 2575.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn panel_column_inclination_uses_the_shared_direction_tolerance() {
+        let mut model = joint_model(h_beam(), 600.0, h_col());
+        model.nodes = vec![
+            node(0, [0.0, 0.0, 3000.0]),
+            node(1, [-1800.0, 0.0, 600.0]),
+            node(2, [1800.0, 0.0, 5400.0]),
+            node(3, [-6000.0, 0.0, 3000.0]),
+            node(4, [6000.0, 0.0, 3000.0]),
+        ];
+        model.elements = vec![
+            member(0, 1, 0, 1),
+            member(1, 0, 2, 1),
+            member(2, 3, 0, 0),
+            member(3, 0, 4, 0),
+        ];
+        assert!(panel_column_is_inclined(&model, &model.elements[1]));
+        let mut near_vertical = model.clone();
+        near_vertical.nodes[1].coord[0] = -1e-15;
+        near_vertical.nodes[2].coord[0] = 1e-15;
+        assert!(!panel_column_is_inclined(
+            &near_vertical,
+            &near_vertical.elements[1]
+        ));
+        assert!(
+            resolve_vertical_panel_joint(&near_vertical, NodeId(0), &near_vertical.elements)
+                .is_ok()
+        );
+        let mut eccentric = near_vertical.clone();
+        eccentric.elements[0].end_offsets_mm[0] = [0.0, 0.0, 1.0];
+        let reason = steel_panel_column_sections(
+            &eccentric,
+            NodeId(0),
+            BeamFlangePositions {
+                upper: 290.0,
+                lower: -290.0,
+            },
+            &eccentric.elements,
+        )
+        .unwrap_err();
+        assert!(reason.contains("偏心"), "{reason}");
+    }
+
+    fn resolve_panel_joint_placeholder(model: &Model) -> bool {
+        resolve_panel_joint(model, NodeId(0), &model.elements).is_err()
     }
 }
