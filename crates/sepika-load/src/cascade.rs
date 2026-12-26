@@ -55,7 +55,7 @@ impl SupportIssues {
 }
 
 /// 二次部材の端部が載る先。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SupportAt {
     /// 主架構（要素が接続する節点、または大梁のスパン上）。逐次伝達の終端。
     Primary,
@@ -110,8 +110,8 @@ pub struct SecondaryTransfer {
     primary_receivers: HashMap<SecondaryKey, [Option<PrimaryReceiver>; 2]>,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum PrimaryReceiver {
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum PrimaryReceiver {
     Node {
         node: NodeId,
         anchor_member: Option<sepika_core::ids::ElemId>,
@@ -124,6 +124,14 @@ enum PrimaryReceiver {
 }
 
 impl SecondaryTransfer {
+    /// 各端が直接載る主架構の節点または材間位置。二次部材への伝達・自由端は None。
+    pub fn primary_receivers(&self, key: SecondaryKey) -> [Option<PrimaryReceiver>; 2] {
+        self.primary_receivers
+            .get(&key)
+            .copied()
+            .unwrap_or_default()
+    }
+
     /// 伝達先が未解決の非零反力・支持の循環・不正な端部負担率を報告する。
     pub fn validate_resolved_reactions(&self) -> Result<(), String> {
         if !self.cyclic.is_empty() {

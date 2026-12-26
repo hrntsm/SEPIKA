@@ -125,6 +125,66 @@ fn edit_info(ui: &mut egui::Ui, session: &mut Session, selected: &mut String) {
         if reviews.iter().all(|r| *r == RequirementReview::default()) {
             info.reviews.remove(selected);
         }
+        ui.collapsing("荷重ケース別の採用根拠", |ui| {
+            use sepika_app::app::LoadBasis;
+            let cases = &session.state().model.load_cases;
+            for case in cases {
+                let id = case.id.0;
+                ui.push_id(id, |ui| {
+                    ui.strong(format!("#{} {}", id, case.name));
+                    let mut b = info.load_bases.get(&id).cloned().unwrap_or_default();
+                    let stale = !b.case_digest.is_empty() && !b.matches(case);
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, field, choices) in [
+                            ("由来", &mut b.origin, LoadBasis::ORIGINS),
+                            ("その他荷重の区分", &mut b.category, LoadBasis::CATEGORIES),
+                        ] {
+                            egui::ComboBox::from_label(label)
+                                .selected_text(field.as_str())
+                                .show_ui(ui, |ui| {
+                                    for &choice in choices {
+                                        ui.selectable_value(
+                                            field,
+                                            choice.into(),
+                                            if choice.is_empty() {
+                                                "未指定"
+                                            } else {
+                                                choice
+                                            },
+                                        );
+                                    }
+                                });
+                        }
+                    });
+                    ui.label("採用条件・算出方法");
+                    ui.text_edit_multiline(&mut b.condition);
+                    ui.label("出典・資料名・参照箇所");
+                    ui.text_edit_singleline(&mut b.source);
+                    if b.origin.is_empty()
+                        && b.category.is_empty()
+                        && b.condition.is_empty()
+                        && b.source.is_empty()
+                    {
+                        info.load_bases.remove(&id);
+                    } else {
+                        if !stale
+                            || ui
+                                .button("荷重変更あり・現在の明細で根拠を再確認")
+                                .clicked()
+                        {
+                            b.confirm(case);
+                        }
+                        info.load_bases.insert(id, b);
+                    }
+                });
+            }
+            info.load_bases.retain(|id, b| {
+                cases.iter().any(|l| l.id.0 == *id)
+                    || !ui
+                        .button(format!("対応ケースなし #{} {} の記述を削除", id, b.source))
+                        .clicked()
+            });
+        });
         ui.strong("別途資料索引");
         ui.label("資料本体は添付されません。確認済みは資料の確認状況だけを示します。");
         let mut remove = None;

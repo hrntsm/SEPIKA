@@ -23,7 +23,9 @@ pub(super) fn group_capacity_n(
 /// 部材群としての種別（告示「部材群としての種別」表）。
 ///
 /// 柱及びはりの部材群としての種別は A〜D、耐力壁・筋かいの部材群としての種別は A〜C。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum GroupType {
     A,
     B,

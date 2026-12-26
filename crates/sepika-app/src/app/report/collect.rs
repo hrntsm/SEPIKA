@@ -371,18 +371,24 @@ impl<'a> Report<'a> {
                     DesignCheckKey::Joint(j.node, j.kind.clone()),
                     "joint",
                     &j.outcome,
+                    j.seismic_scope.as_ref(),
                 )
             });
-            let walls = frame
-                .wall_checks
-                .iter()
-                .map(|w| (DesignCheckKey::wall(w), "wall", &w.outcome));
-            for (target, method_id, outcome) in joints.chain(walls) {
+            let walls = frame.wall_checks.iter().map(|w| {
+                (
+                    DesignCheckKey::wall(w),
+                    "wall",
+                    &w.outcome,
+                    w.seismic_scope.as_ref(),
+                )
+            });
+            for (target, method_id, outcome, seismic_scope) in joints.chain(walls) {
                 let record = additional
                     .next()
                     .filter(|r| r.load == load && r.target == target)
                     .ok_or("接合部・耐力壁の判定記録が不足または不一致です")?;
                 self.checks.additional.push(Additional {
+                    seismic_scope,
                     method_id,
                     record,
                     outcome,
@@ -411,6 +417,10 @@ impl<'a> Report<'a> {
                 CheckStatus::Checked(_) => ("checked", None),
             };
             self.checks.loads.push(Load {
+                route_two_stories: row
+                    .checks()
+                    .map(|f| f.route_two_stories.clone())
+                    .unwrap_or_default(),
                 key: key.clone(),
                 name,
                 state: row.state,
@@ -485,6 +495,7 @@ impl<'a> Report<'a> {
                         }
                     };
                     self.checks.positions.push(Position {
+                        seismic_scope: p.seismic_scope.as_ref(),
                         evidence_id,
                         load: key.clone(),
                         member: m.elem,

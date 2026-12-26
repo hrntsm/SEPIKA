@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const CATALOG_VERSION: &str = "2026-12-26.2";
+pub(super) const CATALOG_VERSION: &str = "2026-12-26.3";
 
 #[derive(Serialize)]
 pub struct ReportRequirement {
@@ -165,6 +165,8 @@ impl Report<'_> {
                                 status: "未検定",
                                 reason: "該当期間の検定用荷重の記録なし".into(),
                                 verdict: None,
+                                calculation: None,
+                                adoption: None,
                                 figure: None,
                                 evidence_id: None,
                             });
@@ -267,6 +269,13 @@ impl Report<'_> {
             );
             d.evidence_id = Some(p.evidence_id.clone());
             d.verdict = p.ok;
+            d.calculation = Some(if p.envelope_incomplete {
+                "一部未検定"
+            } else if p.ok.is_some() {
+                "検定済み"
+            } else {
+                "判定なし"
+            });
             for component in &p.components {
                 let target = format!("{label} {}", component.kind.label());
                 for (id, element) in [
@@ -275,24 +284,67 @@ impl Report<'_> {
                     ("C31", "検定比"),
                 ] {
                     if matches!(id, "C29" | "C30") {
+                        if let Some((quantity, available)) = component.other_quantity(id) {
+                            let unused = if !available && id == "C30" {
+                                component.unused_reason(quantity)
+                            } else {
+                                None
+                            };
+                            let d = c.listing(
+                                id,
+                                dir,
+                                &target,
+                                quantity,
+                                if available {
+                                    "別量で比較"
+                                } else if unused.is_some() {
+                                    "不使用"
+                                } else {
+                                    "未収録"
+                                },
+                                unused.map_or_else(
+                                    || document::results::comparison(component.section_check),
+                                    str::to_owned,
+                                ),
+                            );
+                            d.calculation = Some(if component.ok.is_some() {
+                                "検定済み"
+                            } else {
+                                "判定なし"
+                            });
+                            d.evidence_id = Some(component.evidence_id.clone());
+                            continue;
+                        }
                         let parts = component.stress_parts(id);
                         if !parts.is_empty() {
                             for (part, stress) in parts {
+                                let unused = if id == "C30" && stress.is_none() {
+                                    component.unused_reason(part)
+                                } else {
+                                    None
+                                };
                                 let d = c.listing(
                                     id,
                                     dir,
                                     format!("{target}　{part}"),
                                     element,
-                                    if stress.is_some() {
+                                    if unused.is_some() {
+                                        "不使用"
+                                    } else if stress.is_some() {
                                         "記録あり"
                                     } else {
                                         "未収録"
                                     },
                                     stress.map_or_else(
-                                        || "該当条件と許容値の記録を確認".into(),
+                                        || unused.unwrap_or("該当条件と許容値の記録を確認").into(),
                                         |v| format!("{v} N/mm²"),
                                     ),
                                 );
+                                d.calculation = Some(if component.ok.is_some() {
+                                    "検定済み"
+                                } else {
+                                    "判定なし"
+                                });
                                 d.evidence_id = Some(component.evidence_id.clone());
                             }
                             continue;
@@ -314,6 +366,11 @@ impl Report<'_> {
                         if present { "記録あり" } else { "未収録" },
                         reason,
                     );
+                    d.calculation = Some(if component.ok.is_some() {
+                        "検定済み"
+                    } else {
+                        "判定なし"
+                    });
                     d.evidence_id = Some(component.evidence_id.clone());
                     d.verdict = component.ok;
                 }
@@ -329,24 +386,26 @@ impl Report<'_> {
                     .map_or_else(|| "荷重指定なし".into(), document::inputs::load_label),
                 r.label
             );
-            let d = c.listing(
-                "C31",
-                dir,
-                label,
-                "接合部・耐力壁の検定比",
-                if r.ratio.is_some() {
-                    "記録あり"
-                } else {
-                    "未収録"
-                },
-                if r.ratio.is_some() {
-                    ""
-                } else {
-                    "判定から比を復元できません"
-                },
-            );
+            let (status, reason) = match a.outcome {
+                sepika_design_jp::CheckOutcome::Skipped { reason } => ("未検定", reason.clone()),
+                sepika_design_jp::CheckOutcome::Checked(v) => (
+                    if r.ratio.is_some() {
+                        "記録あり"
+                    } else if r.assessment.is_none() {
+                        "別途照査"
+                    } else {
+                        "未収録"
+                    },
+                    format!("{}　{}", v.basis, v.detail),
+                ),
+            };
+            let d = c.listing("C31", dir, label, "接合部・耐力壁の検定比", status, reason);
             d.evidence_id = Some(r.evidence_id.clone());
             d.verdict = r.ok;
+            d.calculation = Some(match a.outcome {
+                sepika_design_jp::CheckOutcome::Skipped { .. } => "未検定",
+                _ => document::results::assessment(r.assessment),
+            });
         }
     }
 
@@ -586,6 +645,9 @@ impl Report<'_> {
                     if rec.reason.is_some() {
                         row.gaps.push(format!("{sign} 採用保留"));
                     }
+                    if matches!(id, "U03" | "U11") && e.groups.is_empty() {
+                        row.gaps.push(format!("{sign} 群種別の記録なし"));
+                    }
                     if id == "U11" && e.member_ranks.is_empty() {
                         row.gaps.push(format!(
                             "{sign} 個別部材の種別記録なし。指定条件・部材群を確認"
@@ -624,7 +686,24 @@ impl Report<'_> {
                         .push("緩和の適用条件と損傷の検証資料を設計者が確認".into());
                 }
             }
-            "R05" | "R07" => omitted = !self.options.metrics,
+            "R05" | "R07" => {
+                omitted = !self.options.checks;
+                for (i, l) in self
+                    .checks
+                    .loads
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| self.load_direction(&l.key) == Some(dir))
+                {
+                    for j in 0..l.route_two_stories.len() {
+                        row.evidence_ids.push(format!("route-two-{i}-{j}"));
+                    }
+                }
+                if !row.evidence_ids.is_empty() {
+                    row.file = Some("checks");
+                    partial = Some("S造の地震時割増しのみ。その他の適用条件・告示基準の確認が必要");
+                }
+            }
             "U06" => omitted = !self.options.holding,
             _ => {}
         }
@@ -653,16 +732,26 @@ pub struct ReportDetail {
     pub status: &'static str,
     pub reason: String,
     pub verdict: Option<bool>,
+    pub calculation: Option<&'static str>,
+    pub adoption: Option<&'static str>,
     pub figure: Option<String>,
     pub evidence_id: Option<String>,
 }
 
 impl ReportDetail {
     pub fn description(&self) -> String {
-        match self.verdict {
-            Some(ok) => format!("判定 {}　{}", if ok { "OK" } else { "NG" }, self.reason),
-            None => self.reason.clone(),
+        let mut parts = Vec::new();
+        if let Some(state) = self.calculation {
+            parts.push(state.to_string());
         }
+        if let Some(state) = self.adoption {
+            parts.push(format!("採否 {state}"));
+        }
+        if let Some(ok) = self.verdict {
+            parts.push(format!("判定 {}", if ok { "OK" } else { "NG" }));
+        }
+        parts.push(self.reason.clone());
+        parts.join("　")
     }
 }
 
@@ -685,6 +774,8 @@ impl document::Chapter {
                 status,
                 reason: reason.into(),
                 verdict: None,
+                calculation: None,
+                adoption: None,
                 figure: None,
                 evidence_id: None,
             },
@@ -743,12 +834,72 @@ impl document::Chapter {
 }
 
 impl Component<'_> {
+    fn unused_reason(&self, part: &str) -> Option<&'static str> {
+        use sepika_design_jp::UnusedLimit::*;
+        match (part, self.section_check?.unused_limit?) {
+            (
+                "強軸曲げ",
+                SteelInteraction {
+                    strong_bending: true,
+                    ..
+                },
+            ) => Some("強軸曲げの許容値を使用しない検定"),
+            (
+                "軸圧縮",
+                SteelInteraction {
+                    compression: true, ..
+                },
+            ) => Some("軸圧縮の許容値を使用しない検定"),
+            ("曲げモーメント N·mm", BeamZeroMoment) => {
+                Some("強軸曲げ需要がゼロのため許容曲げモーメント不使用")
+            }
+            ("付着", BondZeroMoment) => Some("曲げモーメントがゼロのため許容値不使用"),
+            ("付着", BondZeroMomentAndShear) => {
+                Some("曲げモーメントとせん断力がゼロのため許容値不使用")
+            }
+            _ => None,
+        }
+    }
+
+    fn other_quantity(&self, id: &str) -> Option<(&'static str, bool)> {
+        use sepika_design_jp::SectionComparison::*;
+        let demand = id == "C29";
+        Some(match &self.section_check?.comparison {
+            RcBeamBending { allowable_nmm, .. } => {
+                ("曲げモーメント N·mm", demand || allowable_nmm.is_some())
+            }
+            RcShear {
+                demand_n,
+                allowable_n,
+                ..
+            } => (
+                "せん断力 N",
+                if demand { demand_n } else { allowable_n }
+                    .iter()
+                    .any(Option::is_some)
+                    && (demand
+                        || demand_n
+                            .iter()
+                            .zip(allowable_n)
+                            .all(|(q, a)| q.is_none() || a.is_some())),
+            ),
+            RcAxial { .. } => ("圧縮軸力 N", true),
+            RcMomentBounds { .. } => ("曲げ限界 N·mm", true),
+            SteelSlenderness { .. } => ("細長比（無次元）", true),
+            _ => return None,
+        })
+    }
+
     fn stress_parts(&self, id: &str) -> Vec<(&'static str, Option<f64>)> {
         use sepika_design_jp::SectionComparison::*;
         let Some(section) = self.section_check else {
             return vec![];
         };
         match (&section.comparison, id) {
+            (RcBond { demand_mpa, .. }, "C29") => vec![("付着", Some(*demand_mpa))],
+            (RcBond { allowable_mpa, .. }, "C30") => vec![("付着", *allowable_mpa)],
+            (SteelStress { demand_mpa, .. }, "C29") => vec![("応力度", Some(*demand_mpa))],
+            (SteelStress { allowable_mpa, .. }, "C30") => vec![("応力度", Some(*allowable_mpa))],
             (
                 SteelInteraction {
                     axial_mpa,
@@ -845,7 +996,9 @@ impl Component<'_> {
             | RcShear { .. }
             | RcAxial { .. }
             | RcMomentBounds { .. }
-            | SteelSlenderness { .. } => false,
+            | SteelSlenderness { .. } => {
+                self.other_quantity(id).is_some_and(|(_, present)| present)
+            }
         }
     }
 }
@@ -861,7 +1014,7 @@ impl ReportCoverage {
             })
         {
             self.file = match id {
-                "C17" | "C18" | "C20" | "C21" | "C22" => Some("model"),
+                "C17" | "C18" | "C19" | "C20" | "C21" | "C22" | "C23" => Some("model"),
                 "C26" => Some("analysis"),
                 "D05" => Some("drift"),
                 _ => None,
@@ -871,7 +1024,9 @@ impl ReportCoverage {
         for d in &self.details {
             match d.status {
                 "記録あり" => self.summary.recorded += 1,
-                "参考・対象外" | "抜粋対象外" => self.summary.reference += 1,
+                "参考・対象外" | "抜粋対象外" | "不使用" | "別量で比較" => {
+                    self.summary.reference += 1
+                }
                 _ => self.summary.missing += 1,
             }
             if d.verdict == Some(false) {
@@ -881,6 +1036,10 @@ impl ReportCoverage {
         let missing = self.summary.missing;
         if missing > 0 {
             self.gaps.push(format!("対象別の不足・要確認 {missing} 件"));
+        }
+        if id == "C26" {
+            self.gaps
+                .push("暴風時の水平力分担は出力対象外。適用条件を確認".into());
         }
         if self.details.iter().any(|d| d.figure.is_some()) {
             self.file.get_or_insert("figures");
@@ -918,6 +1077,8 @@ impl ReportCoverage {
                 status,
                 reason: "対応する入力・実行記録を確認してください".into(),
                 verdict: None,
+                calculation: None,
+                adoption: None,
                 figure: None,
                 evidence_id: None,
             });

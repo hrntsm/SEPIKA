@@ -25,9 +25,9 @@ mod validate;
 
 pub use coverage::{ReportCoverage, ReportDetail, ReportRequirement};
 
-pub use info::{ReportInfo, ReportMaterial, RequirementReview};
+pub use info::{LoadBasis, ReportInfo, ReportMaterial, RequirementReview};
 pub use package::{PrintOptions, ReportFormat, ReportOutput, ReportSnapshot};
-const SCHEMA_VERSION: u32 = 10;
+const SCHEMA_VERSION: u32 = 11;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub enum ReportRoute {
@@ -200,6 +200,7 @@ struct Checks<'a> {
 
 #[derive(Serialize)]
 struct Additional<'a> {
+    seismic_scope: Option<&'a sepika_design_jp::steel_route_two::SeismicScope>,
     method_id: &'static str,
     #[serde(flatten)]
     record: &'a calculation_records::AdditionalRecord,
@@ -216,6 +217,7 @@ struct Reference<'a> {
 
 #[derive(Serialize)]
 struct Load {
+    route_two_stories: Vec<sepika_design_jp::steel_route_two::SteelRouteTwoStory>,
     key: ResultInputKey,
     name: String,
     state: Option<sepika_design_jp::design_load::DesignLoadState>,
@@ -226,6 +228,7 @@ struct Load {
 
 #[derive(Serialize)]
 struct Position<'a> {
+    seismic_scope: Option<&'a sepika_design_jp::steel_route_two::SeismicScope>,
     evidence_id: String,
     load: ResultInputKey,
     member: ElemId,

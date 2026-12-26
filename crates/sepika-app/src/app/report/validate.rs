@@ -249,6 +249,11 @@ impl Report<'_> {
                         validate_history(e, history)
                             .map_err(|reason| format!("{reason}　{}", r.evidence_id))?;
                     }
+                    for group in &e.groups {
+                        if let Ok((_, ds)) = group.candidate {
+                            finite(&r.evidence_id, &[Some(ds)])?;
+                        }
+                    }
                     for l in &e.layers {
                         if let Ok((_, c)) = &l.comparison {
                             if let Some(factors) = c.shape.factors {
@@ -325,7 +330,18 @@ impl Report<'_> {
                 }
             }
         }
+        for l in &self.checks.loads {
+            for s in &l.route_two_stories {
+                finite("ルート2割増し", &[s.total_n, s.brace_n, s.factor].map(Some))?;
+            }
+        }
         for (_, s) in self.checks.slabs {
+            if let Some(b) = &s.basis {
+                finite(
+                    "床板の検定条件",
+                    &[b.moment_coef, b.cover_mm, b.ft_rebar_mpa, b.j_ratio].map(Some),
+                )?;
+            }
             finite(
                 "床板",
                 &[
@@ -340,6 +356,13 @@ impl Report<'_> {
             )?;
         }
         for (_, _, s) in self.checks.secondary_members {
+            if let Some(t) = &s.transfer {
+                finite("小梁反力", &t.reactions_n.map(Some))?;
+                for p in t.endpoints_mm {
+                    finite("小梁端部", &p.map(Some))?;
+                }
+            }
+            finite("たわみ制限", &[s.deflection_limit_denom])?;
             if s.forces_available() && s.post.is_none() {
                 finite(
                     "小梁",

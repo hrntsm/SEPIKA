@@ -41,6 +41,8 @@ pub fn group_member_checks(flat: Vec<(ElemId, PositionCheck)>) -> Vec<MemberChec
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FrameChecks {
     #[serde(default)]
+    pub route_two_stories: Vec<crate::steel_route_two::SteelRouteTwoStory>,
+    #[serde(default)]
     pub diagnostics: Vec<sepika_core::diagnostic::Diagnostic>,
     pub member_checks: Vec<MemberChecks>,
     #[serde(default)]

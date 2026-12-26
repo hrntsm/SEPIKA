@@ -107,6 +107,17 @@ def recorded(data, ref, key, cells):
         assert value["detail"].replace("\n", " ") == cells[6], key
     elif re.fullmatch(r"/\d+/record/details/evaluation/member_ranks/\d+", ref["pointer"]):
         assert cells[:2] == [str(value[0]), value[1]], key
+    elif re.fullmatch(r"/secondary_members/\d+/2/transfer/reactions_n/[01]", ref["pointer"]):
+        assert same_values(cells[2:3], [value]), key
+    elif re.fullmatch(r"/loads/\d+/route_two_stories/\d+", ref["pointer"]):
+        assert same_values(cells[1:], [value[k] for k in ("total_n", "brace_n", "factor")]), key
+    elif re.fullmatch(r"/\d+/record/details/evaluation/groups/\d+", ref["pointer"]):
+        assert cells[1:3] == [value[k] or "—" for k in ("frame", "wall_or_brace")], key
+        if "Ok" in value["candidate"]:
+            rank, ds = value["candidate"]["Ok"]
+            assert cells[4].split()[0] == rank and float(cells[4].split()[1]) == ds, key
+    elif ref["pointer"].startswith("/load_bases/"):
+        assert cells[1:5] == [value[k].replace("\n", " ") for k in ("origin", "category", "condition", "source")], key
     elif ref["data"] == "data/analysis.json" and re.fullmatch(r"/\d+", ref["pointer"]):
         assert value["evidence_id"] == key
         if value["reactions"]:
@@ -127,9 +138,13 @@ def recorded(data, ref, key, cells):
         assert same_values(cells[2:], forces), key
     elif ref["data"] == "data/coverage.json":
         if "/details/" in ref["pointer"]:
-            reason = value["reason"]
+            reason = value["reason"].replace("\n", " ")
             if value["verdict"] is not None:
                 reason = "判定 " + ("OK" if value["verdict"] else "NG") + "　" + reason
+            if value["adoption"]:
+                reason = "採否 " + value["adoption"] + "　" + reason
+            if value["calculation"]:
+                reason = value["calculation"] + "　" + reason
             assert cells[2:] == [value["target"], value["element"], value["status"], reason], key
         else:
             for axis, cell in zip(("x", "y"), cells[4:], strict=True):
@@ -164,7 +179,7 @@ def check_coverage(rows, locations, figures, options):
                     assert d["evidence_id"] in locations, key
             summary = side["summary"]
             assert summary["recorded"] == sum(d["status"] == "記録あり" for d in details), key
-            assert summary["reference"] == sum(d["status"] in ("参考・対象外", "抜粋対象外") for d in details), key
+            assert summary["reference"] == sum(d["status"] in ("参考・対象外", "抜粋対象外", "不使用", "別量で比較") for d in details), key
             assert summary["failed"] == sum(d["verdict"] is False for d in details), key
             assert sum(summary[k] for k in ("recorded", "missing", "reference")) == len(details), key
 

@@ -171,6 +171,15 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
     assert!((result.stories[0].qud - 20_000.0).abs() < 1e-6);
     assert!((result.stories[0].qu - 4000.0).abs() < 1e-5);
     let e = output.evidence.unwrap();
+    assert_eq!(e.groups.len(), 1);
+    let group = &e.groups[0];
+    assert_eq!(group.layer, 0);
+    assert_eq!(group.candidate.as_ref().unwrap().0, MemberRank::FA);
+    assert!(group.members.is_empty());
+    assert!(matches!(
+        group.state,
+        sepika_design_jp::secondary::holding_ds::DsCandidateState::Candidate
+    ));
     assert_eq!(e.ds.step, 0);
     assert_eq!(e.capacity.step, 2);
     let history = e.history.unwrap();

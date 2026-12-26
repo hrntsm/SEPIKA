@@ -630,13 +630,10 @@ pub(super) fn flexural_check(
             kind: CheckKind::FlexuralBond,
             ratio: 0.,
             detail: "曲げ付着・曲げとせん断力がともに0".into(),
-            section: crate::SectionCheck::at(
+            section: crate::SectionCheck::zero_bond(
                 forces,
-                crate::SectionComparison::RcBond {
-                    demand_mpa: 0.,
-                    allowable_mpa: None,
-                    long_term,
-                },
+                long_term,
+                crate::UnusedLimit::BondZeroMomentAndShear,
             ),
         });
     }
@@ -721,13 +718,10 @@ pub(super) fn check(
     );
     if moment_nmm == 0.0 {
         return Ok(CheckComponent {
-            section: crate::SectionCheck::at(
+            section: crate::SectionCheck::zero_bond(
                 forces,
-                crate::SectionComparison::RcBond {
-                    demand_mpa: 0.0,
-                    allowable_mpa: None,
-                    long_term,
-                },
+                long_term,
+                crate::UnusedLimit::BondZeroMoment,
             ),
             kind: CheckKind::Bond,
             ratio: 0.0,

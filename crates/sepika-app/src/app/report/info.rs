@@ -13,6 +13,8 @@ pub struct ReportInfo {
     pub scope: String,
     #[serde(default)]
     pub outline: BTreeMap<String, String>,
+    #[serde(default)]
+    pub load_bases: BTreeMap<u32, LoadBasis>,
     pub notes: BTreeMap<String, String>,
     pub materials: Vec<ReportMaterial>,
     /// 記載事項 ID ごとの適用条件の確認記録。X、Y の順。
@@ -62,6 +64,43 @@ pub struct ReportMaterial {
     pub reviewed: bool,
 }
 
+/// 設計者が入力したケース別の根拠。荷重明細を変更すると再確認が必要。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadBasis {
+    pub origin: String,
+    pub category: String,
+    pub condition: String,
+    pub source: String,
+    pub case_digest: String,
+}
+
+impl LoadBasis {
+    pub const ORIGINS: &[&str] = &["", "自動生成", "直接入力", "外部資料", "混在"];
+    pub const CATEGORIES: &[&str] = &["", "特殊荷重", "土圧・水圧等"];
+
+    fn digest(case: &sepika_core::model::LoadCase) -> String {
+        use sha2::{Digest, Sha256};
+        format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(case).expect("荷重ケースの直列化"))
+        )
+    }
+
+    pub fn confirm(&mut self, case: &sepika_core::model::LoadCase) {
+        self.case_digest = Self::digest(case);
+    }
+
+    pub fn matches(&self, case: &sepika_core::model::LoadCase) -> bool {
+        self.case_digest == Self::digest(case)
+    }
+
+    pub(super) fn complete(&self) -> bool {
+        !self.origin.is_empty()
+            && !self.condition.trim().is_empty()
+            && !self.source.trim().is_empty()
+    }
+}
+
 impl Default for ReportInfo {
     fn default() -> Self {
         Self {
@@ -74,6 +113,7 @@ impl Default for ReportInfo {
             revision: 1,
             scope: String::new(),
             outline: BTreeMap::new(),
+            load_bases: BTreeMap::new(),
             notes: BTreeMap::new(),
             materials: Vec::new(),
             reviews: BTreeMap::new(),
@@ -147,7 +187,7 @@ impl ReportInfo {
             "土圧・水圧等の範囲・条件・分布・値・根拠",
         ),
         ("C24", "layout", "特殊荷重IDと略伏図の対応・掲載先"),
-        ("C26", "share", "暴風時の要否と分担率の検討範囲"),
+        ("C26", "share", "地震時の水平力分担に関する補足（任意）"),
         ("C27", "signs", "応力図の対象架構・省略範囲と理由"),
         ("C32", "ratios", "断面検定比図の対象・省略範囲と理由"),
         ("C33", "other", "床板・小梁等の支持・荷重・仕様と別途検討先"),
@@ -200,6 +240,13 @@ impl ReportInfo {
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.revision == 0 {
             return Err("改訂番号は 1 以上で指定してください".into());
+        }
+        for b in self.load_bases.values() {
+            if !LoadBasis::ORIGINS.contains(&b.origin.as_str())
+                || !LoadBasis::CATEGORIES.contains(&b.category.as_str())
+            {
+                return Err("荷重根拠の区分が不正です".into());
+            }
         }
         for key in self.outline.keys() {
             if !Self::FIELDS.iter().any(|(_, k, _)| k == key) {

@@ -8,6 +8,7 @@ use serde::Serialize;
 mod checks;
 mod frames;
 mod holding;
+mod loads;
 mod response;
 mod sections;
 mod stories;

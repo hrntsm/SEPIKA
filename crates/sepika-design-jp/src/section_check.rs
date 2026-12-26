@@ -27,6 +27,20 @@ pub struct SectionCheck {
     pub amplified_forces: Option<[Option<f64>; 6]>,
     pub side: CutSide,
     pub comparison: SectionComparison,
+    /// 検定時に許容値を使用しなかった理由。旧記録の欠落と区別する。
+    #[serde(default)]
+    pub unused_limit: Option<UnusedLimit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UnusedLimit {
+    SteelInteraction {
+        compression: bool,
+        strong_bending: bool,
+    },
+    BeamZeroMoment,
+    BondZeroMoment,
+    BondZeroMomentAndShear,
 }
 
 /// 検定式に使用した数値。応力度は N/mm²、せん断は局所 y, z 順。未算定の値は None。
@@ -96,7 +110,26 @@ pub enum SectionComparison {
 
 impl SectionCheck {
     pub(crate) fn at(forces: &MemberForcesAt, comparison: SectionComparison) -> Option<Box<Self>> {
+        let unused_limit = match &comparison {
+            SectionComparison::SteelInteraction {
+                compression_limit_mpa,
+                strong_limit_mpa,
+                ..
+            } if compression_limit_mpa.is_none() || strong_limit_mpa.is_none() => {
+                Some(UnusedLimit::SteelInteraction {
+                    compression: compression_limit_mpa.is_none(),
+                    strong_bending: strong_limit_mpa.is_none(),
+                })
+            }
+            SectionComparison::RcBeamBending {
+                demand_nmm: 0.0,
+                allowable_nmm: None,
+                ..
+            } => Some(UnusedLimit::BeamZeroMoment),
+            _ => None,
+        };
         Some(Box::new(Self {
+            unused_limit,
             forces: forces.components(),
             amplified_forces: None,
             side: match forces.pos {
@@ -106,6 +139,23 @@ impl SectionCheck {
             },
             comparison,
         }))
+    }
+
+    pub(crate) fn zero_bond(
+        forces: &MemberForcesAt,
+        long_term: bool,
+        reason: UnusedLimit,
+    ) -> Option<Box<Self>> {
+        let mut section = Self::at(
+            forces,
+            SectionComparison::RcBond {
+                demand_mpa: 0.,
+                allowable_mpa: None,
+                long_term,
+            },
+        )?;
+        section.unused_limit = Some(reason);
+        Some(section)
     }
 
     pub(crate) fn rc_shear(
