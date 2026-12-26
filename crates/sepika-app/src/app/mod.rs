@@ -266,6 +266,8 @@ pub struct SavedAnalysisSettings {
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ResultsBundle {
     #[serde(default)]
+    pub calculation_records: calculation_records::CalculationRecords,
+    #[serde(default)]
     pub reference_vibration_settings: Vec<(result_validity::ResultInputKey, AnalysisSettings)>,
     #[serde(default)]
     pub reference_runs: Vec<(result_validity::ResultInputKey, String)>,
@@ -755,6 +757,7 @@ pub struct ModelScoped {
     diagnostic_attempts: Vec<diagnostics::Attempt>,
     review_diagnostics: Vec<diagnostics::Review>,
     pub saved_diagnostics: Vec<diagnostics::DiagnosticSection>,
+    preparation_diagnostics: Option<diagnostics::DiagnosticSection>,
     preparation_notices: Vec<Diagnostic>,
     /// 準備計算（解析前の前処理）の結果。解析前に階の分布・剛域・Ai 分布・
     /// 荷重集計を確認するために保持する。`run_preparation`／
@@ -838,6 +841,7 @@ impl Default for ModelScoped {
             diagnostic_attempts: Vec::new(),
             review_diagnostics: Vec::new(),
             saved_diagnostics: Vec::new(),
+            preparation_diagnostics: None,
             preparation_notices: Vec::new(),
             preparation: None,
             prepared_frame_analysis: None,
@@ -864,7 +868,9 @@ impl Default for ModelScoped {
 #[cfg(test)]
 use sepika_core::model::{EX_CASE_NAME, EY_CASE_NAME};
 
+pub mod calculation_records;
 pub mod references;
+mod report;
 pub mod result_validity;
 pub use result_validity::INVALID_CHECK_COMPONENTS;
 pub use result_validity::{rc_beam_confirmations, rc_bond, HoldingEvaluationInput, ResultInputKey};

@@ -178,6 +178,7 @@ impl App {
                 self.core.scoped.results = Some(bundle);
                 self.core.scoped.pushover_view_dir = dir;
                 self.core.scoped.staleness.mark_fresh();
+                self.record_pushover_diagnostics();
                 self.core.scoped.last_error = None;
             }
             Err(e) => self.calculation_error(scope, e),

@@ -1,6 +1,7 @@
 pub mod manifest;
 pub mod ovika;
 pub mod preferences;
+pub mod report;
 #[cfg(feature = "parquet")]
 pub mod results;
 pub mod wave_csv;

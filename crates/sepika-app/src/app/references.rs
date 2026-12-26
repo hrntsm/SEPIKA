@@ -1117,7 +1117,11 @@ impl App {
 }
 
 impl super::ResultsBundle {
-    fn reference_digest(&self, key: &ResultInputKey, bytes: &[u8]) -> Result<String, String> {
+    pub(super) fn reference_digest(
+        &self,
+        key: &ResultInputKey,
+        bytes: &[u8],
+    ) -> Result<String, String> {
         if let ResultInputKey::Combo(id) = key {
             let (name, combo) = self.recorded_combination(*id)?;
             Ok(digest(

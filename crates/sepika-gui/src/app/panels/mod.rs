@@ -237,9 +237,23 @@ impl App {
             DesignView::MnSurface => crate::mn_view::mn_surface_panel(ui, self),
         }
     }
-    /// レポートタブ：CSV レポートのプレビューとエクスポート。
+    /// 計算書と診断の保存、CSV のプレビューと保存。
     pub(crate) fn report_tab_panel(&mut self, ui: &mut egui::Ui) {
         crate::theme::panel_heading(ui, "レポート", "条件・実行結果");
+        if ui.button("計算書の抜粋を保存…（JSON・Markdown）").clicked() {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("計算書", &["zip"])
+                .set_file_name("calculation-report.zip")
+                .save_file()
+            {
+                if let Err(reason) = self.session.save_calculation_report(&path) {
+                    self.session
+                        .report_error(format!("計算書の保存に失敗しました　{reason}"));
+                }
+            }
+            return;
+        }
+        ui.label("記録済みの結果を ZIP に保存します。未算定・未検定の項目は補いません。");
         ui.horizontal(|ui| {
             for (title, ext) in [("診断CSVを保存…", "csv"), ("計算書の診断章を保存…", "html")]
             {
@@ -262,32 +276,34 @@ impl App {
         if !crate::summary::has_report_content(&self.session.state().scoped.results) {
             ui.colored_label(
                 crate::theme::UI_MUTED,
-                "解析結果がありません。解析タブから実行するとレポートを生成できます。",
+                "解析結果がありません。入力と診断を計算書の抜粋として保存できます。",
             );
             return;
         }
-        let csv = crate::summary::build_report_csv(self);
-        ui.horizontal(|ui| {
-            if ui.button("💾 CSV エクスポート…").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("CSV", &["csv"])
-                    .set_file_name("report.csv")
-                    .save_file()
-                {
-                    self.update_session(|session| session.save_report_csv(&path, &csv));
+        ui.collapsing("解析結果の CSV プレビュー・保存", |ui| {
+            let csv = crate::summary::build_report_csv(self);
+            ui.horizontal(|ui| {
+                if ui.button("💾 CSV エクスポート…").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("CSV", &["csv"])
+                        .set_file_name("report.csv")
+                        .save_file()
+                    {
+                        self.update_session(|session| session.save_report_csv(&path, &csv));
+                    }
                 }
-            }
-            if ui.button("📋 クリップボードへコピー").clicked() {
-                ui.ctx().copy_text(csv.clone());
-            }
-        });
-        ui.separator();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::multiline(&mut csv.as_str())
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(f32::INFINITY),
-            );
+                if ui.button("📋 クリップボードへコピー").clicked() {
+                    ui.ctx().copy_text(csv.clone());
+                }
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut csv.as_str())
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(f32::INFINITY),
+                );
+            });
         });
     }
 }

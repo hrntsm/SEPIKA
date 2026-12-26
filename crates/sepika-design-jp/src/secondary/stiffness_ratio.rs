@@ -80,7 +80,7 @@ pub fn max_column_drift(
 }
 
 /// 最大層間変位を与える柱または耐震壁端。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DriftTarget {
     Column(ElemId),
     /// 壁要素・生成元の壁版と、壁要素の幾何で対応付けた辺の番号（0・1）。
@@ -92,7 +92,7 @@ pub enum DriftTarget {
 }
 
 /// 最大層間変位と同じ対象の位置およびID。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MemberDrift {
     pub target: DriftTarget,
     /// 上端節点の平面位置 (x, y) `[mm]`。
