@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "units": {
     "coord": "mm",
     "elevation": "mm",
@@ -25,7 +25,25 @@
     "allowable_nmm": "N·mm",
     "reference_nmm": "N·mm",
     "demand_mpa": "N/mm²",
-    "allowable_mpa": "N/mm²"
+    "allowable_mpa": "N/mm²",
+    "qu_n": "N",
+    "qud_n": "N",
+    "qun_n": "N",
+    "beta_u": "1",
+    "ds": "1",
+    "rs": "1",
+    "re": "1",
+    "fes": "1",
+    "kr": "N·mm/rad",
+    "ex": "mm",
+    "ey": "mm",
+    "rex": "mm",
+    "rey": "mm",
+    "stiffness_n_per_mm": "N/mm",
+    "center_mm": "mm",
+    "gravity_mm": "mm",
+    "compression_n": "N",
+    "limits_nmm": "N·mm"
   },
   "section_check": {
     "coordinates": "部材局所座標系",
@@ -89,12 +107,67 @@
         "τa": "allowable_mpa"
       }
     },
-    "rc-component": {
-      "chapter": "7.5",
+    "component": {
+      "chapter": "7",
       "quantity": "その他の検定成分",
       "reference": "kind と detail を参照"
+    },
+    "rc-column": {
+      "chapter": "7.6",
+      "comparison": [
+        "RcAxial",
+        "RcBiaxial",
+        "RcMomentBounds"
+      ],
+      "reference": "軸力、二軸曲げの応力度または曲げ限界。係数は factor"
+    },
+    "steel": {
+      "chapter": "7",
+      "comparison": [
+        "SteelInteraction",
+        "SteelSlenderness",
+        "SteelStress",
+        "SteelCombinedShear"
+      ],
+      "reference": "部材の組合せ応力、細長比、応力度、組合せせん断。許容値・限界値は各比較の limit 欄"
+    },
+    "wall": {
+      "chapter": "7.7",
+      "reference": "壁版・要素・節点、種別と方式別。対象外は assessment が null"
+    },
+    "joint": {
+      "chapter": "7.9〜11",
+      "reference": "節点・項目別。参考値・推奨・未検定は合否に含めない"
+    },
+    "story-metrics": {
+      "chapter": "11",
+      "comparison": "Rs ≥ 0.6、Re ≤ 0.15 の記録。参考偏心率は別欄",
+      "expression": "Fes = Fs × Fe",
+      "reference": "rs_cases は雑壁無視・考慮の順。rigidity_cases は重心、剛心、剛性、偏心距離と弾力半径。shape に採用した Rs、Re、Fes"
+    },
+    "holding": {
+      "chapter": "12",
+      "expression": "Qun = Ds × Fes × Qud",
+      "comparison": "Qu ≥ Qun",
+      "reference": "ds は Ds 判定用、capacity は耐力比較用。layer は下から0始まり。比較と設計採用の保留を区別。非崩壊階の Qu と合否は別途確認",
+      "members": "軸力 axial は圧縮正 [N]。member_section_forces は引張正、断面力の成分順は section_check と同じ。m_strong、m_weak は N·mm、shear_strong、shear_weak、horizontal_force は N、rp は rad。hinges は当該ステップのヒンジ事象"
     }
   },
   "check_rule": "有効な検定比の比較は 1 以下。位置別判定と算定済み最大は検定時の記録。未検定を含む場合は支配未確定。",
-  "limitations": "式・規準版・条項・中間値は basis、detail、section_check に記録された範囲。null は未記録・未算定または適用なし。補間しない。"
+  "limitations": "式・規準版・条項・中間値は basis、detail、section_check に記録された範囲。null は未記録・未算定または適用なし。補間しない。",
+  "suffix_units": {
+    "_n": "N",
+    "_nmm": "N·mm",
+    "_mpa": "N/mm²",
+    "_mm": "mm"
+  },
+  "floor": {
+    "span": "mm",
+    "m_max": "N·mm",
+    "q_max": "N",
+    "moment": "N·mm/mm",
+    "as_req_per_m": "mm²/m",
+    "secondary_members": "床板ID、対象、小梁または間柱の結果",
+    "slabs": "床板ID、床板の結果"
+  }
 }

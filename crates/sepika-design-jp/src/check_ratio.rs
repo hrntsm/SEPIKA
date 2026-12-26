@@ -24,7 +24,7 @@ impl CheckEvaluation {
 }
 
 /// 1 位置または接合部 1 項目の判定。未評価が残る場合でも確認できた超過を区別する。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CheckAssessment {
     Checked(f64),
     KnownNg(f64),

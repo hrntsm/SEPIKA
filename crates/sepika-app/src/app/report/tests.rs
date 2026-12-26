@@ -258,3 +258,301 @@ fn 記録した判定を再検定せず実行の差し替えと契約不一致�
         .design_contract_version = None;
     assert!(Report::collect(&other).unwrap().checks.positions.is_empty());
 }
+
+#[test]
+fn 方向別のルート照合で全65項目を保持し未指定を推定しない() {
+    let app = App::default();
+    let report = Report::collect(&app).unwrap();
+    let rows = report.coverage();
+    assert_eq!(rows.len(), 65);
+    assert!(rows
+        .iter()
+        .all(|r| r.x.in_route.is_none() && r.y.in_route.is_none()));
+    let ids: std::collections::HashSet<_> = rows.iter().map(|r| r.id).collect();
+    for (prefix, n) in [('C', 40), ('D', 5), ('R', 7), ('U', 13)] {
+        for i in 1..=n {
+            assert!(ids.contains(format!("{prefix}{i:02}").as_str()));
+        }
+    }
+    for (route_x, count) in [
+        (ReportRoute::Route1, 40),
+        (ReportRoute::Route2, 52),
+        (ReportRoute::Route3, 58),
+    ] {
+        let report = Report::collect_with(
+            &app,
+            ReportOptions {
+                route_x,
+                route_y: ReportRoute::Route2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let rows = report.coverage();
+        assert_eq!(
+            rows.iter().filter(|r| r.x.in_route == Some(true)).count(),
+            count
+        );
+        assert_eq!(
+            rows.iter().filter(|r| r.y.in_route == Some(true)).count(),
+            52
+        );
+        assert_eq!(
+            rows.iter().find(|r| r.id == "R07").unwrap().y.status,
+            "未収録"
+        );
+    }
+}
+
+#[test]
+fn 片方向の不足と抜粋対象外を区別し両形式から同じ章を除外する() {
+    let app = portal();
+    let options = ReportOptions {
+        route_x: ReportRoute::Route3,
+        route_y: ReportRoute::Route2,
+        checks: false,
+        metrics: false,
+        holding: false,
+        drift: true,
+    };
+    let report = Report::collect_with(&app, options).unwrap();
+    report.validate().unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    for path in [
+        "data/checks.json",
+        "data/metrics.json",
+        "data/holding.json",
+        "markdown/07_断面検定.md",
+        "markdown/08_床板・二次部材.md",
+        "markdown/11_剛性率・偏心率等.md",
+        "markdown/12_保有水平耐力.md",
+    ] {
+        assert!(!files.contains_key(path));
+        assert!(!files["README.md"].contains(path));
+    }
+    let coverage: Value = serde_json::from_str(&files["data/coverage.json"]).unwrap();
+    let row = |id: &str| {
+        coverage
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()
+    };
+    assert_eq!(row("R06")["y"]["status"], "抜粋対象外");
+    assert_eq!(row("R06")["x"]["status"], "指定ルート外");
+    assert_eq!(row("D04")["x"]["status"], "数値記録あり");
+    assert_eq!(row("D04")["y"]["status"], "未収録");
+    let id = row("D04")["x"]["evidence_ids"][0].as_str().unwrap();
+    assert!(files["markdown/10_層間変形角.md"].contains(id));
+    assert!(files["data/drift.json"].contains(id));
+    let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
+    for ch in manifest["chapters"].as_array().unwrap() {
+        for key in ["markdown", "data"] {
+            assert!(files.contains_key(ch[key].as_str().unwrap()));
+        }
+    }
+}
+
+#[test]
+fn 剛性率と偏心率は静的解析時の記録を出力し再算定しない() {
+    let mut app = portal();
+    app.run_seismic(SeismicDir::Y);
+    let b = app.core.scoped.results.as_mut().unwrap();
+    let saved = b.calculation_records.metrics.as_mut().unwrap();
+    assert_eq!(saved.rows[0].metric.rs, Ok(1.0));
+    assert_eq!(saved.rows[0].metric.re, Ok(0.0));
+    saved.rows[0].metric.rs = Ok(0.5123);
+    saved.rows[0].metric.rs_ok = Some(false);
+    b.statics_mut()[0].1.disp.fill([0.; 6]);
+    let report = Report::collect(&app).unwrap();
+    report.validate().unwrap();
+    assert_eq!(report.metrics.rows.len(), 2, "{:?}", report.gaps);
+    assert_eq!(report.metrics.sources.len(), 2);
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let md = &files["markdown/11_剛性率・偏心率等.md"];
+    assert!(md.contains("0.5123|基準外"));
+    let data: Value = serde_json::from_str(&files["data/metrics.json"]).unwrap();
+    assert_eq!(data["rows"][0]["metric"]["rs"]["Ok"], 0.5123);
+    assert!(md.contains(data["rows"][0]["evidence_id"].as_str().unwrap()));
+    app.core.model.nodes[2].coord[0] += 1.;
+    assert!(Report::collect(&app).unwrap().metrics.rows.is_empty());
+}
+
+#[test]
+fn 根拠の重複と失われた実行と未定義の方法を保存前に拒む() {
+    let app = beam();
+    let mut report = Report::collect(&app).unwrap();
+    report.validate().unwrap();
+    report.checks.positions[1].evidence_id = report.checks.positions[0].evidence_id.clone();
+    assert!(report.validate().is_err());
+    let mut report = Report::collect(&app).unwrap();
+    report.sources[0].upstream.push("unknown".into());
+    assert!(report.validate().is_err());
+    let mut report = Report::collect(&app).unwrap();
+    report.checks.positions[0].components[0].method_id = "unknown";
+    assert!(report.validate().is_err());
+}
+
+pub(in crate::app) fn assert_held_shortfall(app: &App) {
+    use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+    let report = Report::collect(app).unwrap();
+    report.validate().unwrap();
+    assert_eq!(report.holding.len(), 4);
+    let record = report.holding[0]
+        .record
+        .unwrap_or_else(|| panic!("{:?}", report.gaps));
+    assert!(record.reason.as_ref().unwrap().contains("付着未確認"));
+    let e = record.details.evaluation.as_ref().unwrap();
+    assert_eq!(e.ds.purpose, EvaluationPurpose::Ds);
+    assert_eq!(e.capacity.purpose, EvaluationPurpose::HoldingCapacity);
+    assert!(e.layers[0].comparison.is_err());
+    assert!(!e.layers[1].comparison.as_ref().unwrap().1.ok);
+    assert!(report.holding[1..].iter().all(|r| r.record.is_none()));
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let md = &files["markdown/12_保有水平耐力.md"];
+    assert!(md.contains("採用保留") && md.contains("耐力不足"));
+    for p in [&e.ds, &e.capacity] {
+        assert!(md.contains(&format!("step {}", p.step)));
+        assert!(p.hinges.iter().all(|h| h.step == p.step));
+    }
+    assert!(files["markdown/00_計算概要.md"].contains("層2"));
+    let data: Value = serde_json::from_str(&files["data/holding.json"]).unwrap();
+    assert_eq!(
+        data[0]["record"]["details"]["evaluation"]["layers"][1]["comparison"]["Ok"][1]["ok"],
+        false
+    );
+}
+
+#[test]
+fn 柱の数値根拠と接合部の未検定と耐力壁の対象外を区別する() {
+    use sepika_design_jp::{
+        joint_wiring::{JointCheck, JointKind},
+        wall_check::{WallCheck, WallCheckKind},
+        CheckOutcome,
+    };
+    let mut app = App::default();
+    use crate::app::rc_column_boundary_tests::{input as column, reference};
+    let mut model = column::column_model(false, 1.01 * reference::axial_limit_n(false));
+    model.load_cases[0].nodal[0].values[0] = 1_000_000.;
+    assert!(app.load_model(model));
+    app.run_preparation();
+    app.run_linear_static(LoadCaseId(0));
+    let b = app.core.scoped.results.as_mut().unwrap();
+    let skipped = CheckOutcome::Skipped {
+        reason: "詳細未確認".to_string(),
+    };
+    b.unassigned.joint_checks.push(JointCheck::new(
+        sepika_core::ids::NodeId(0),
+        JointKind::RcInput,
+        "柱梁接合部",
+        skipped.clone(),
+    ));
+    b.unassigned.wall_checks.push(WallCheck {
+        plate: None,
+        elem: Some(ElemId(0)),
+        node: None,
+        case: "長期".into(),
+        kind: WallCheckKind::AllowableShear,
+        shear_method: None,
+        seismic_target: false,
+        seismic_scope: None,
+        skip_kind: None,
+        outcome: skipped,
+        reference_skeleton: None,
+    });
+    app.record_design_assessments();
+    let report = Report::collect(&app).unwrap();
+    report.validate().unwrap();
+    assert!(
+        report
+            .checks
+            .positions
+            .iter()
+            .flat_map(|p| &p.components)
+            .any(|c| c.method_id == "rc-column" && c.ok == Some(false)),
+        "{:?}",
+        report.gaps
+    );
+    let extra = &report.checks.additional;
+    assert!(extra.iter().any(|a| a.method_id == "joint"
+        && a.record.assessment == Some(sepika_design_jp::CheckAssessment::Unchecked)));
+    assert!(extra
+        .iter()
+        .any(|a| a.method_id == "wall" && a.record.assessment.is_none()));
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let md = &files["markdown/07_断面検定.md"];
+    for a in extra {
+        assert!(md.contains(&a.record.evidence_id));
+    }
+    assert!(md.contains("詳細未確認") && md.contains("対象外"));
+}
+
+#[test]
+fn 鉄骨門形架構の柱梁と層指標がプロジェクト再読込後も同じ根拠を指す() {
+    let mut app = portal();
+    app.run_seismic(SeismicDir::Y);
+    app.run_linear_static(LoadCaseId(0));
+    let before = Report::collect(&app).unwrap();
+    before.validate().unwrap();
+    for id in [0, 1, 2] {
+        assert!(
+            before
+                .checks
+                .positions
+                .iter()
+                .any(|p| p.member == ElemId(id)),
+            "{:?}",
+            before.gaps
+        );
+    }
+    let c = before
+        .checks
+        .positions
+        .iter()
+        .flat_map(|p| &p.components)
+        .find(|c| c.method_id == "steel")
+        .unwrap();
+    let files = before
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    assert!(files["markdown/07_断面検定.md"].contains(&c.evidence_id));
+    let path = std::env::temp_dir().join(format!("{}.ovika", uuid::Uuid::new_v4()));
+    app.save_project_to(path.clone());
+    let mut restored = App::default();
+    restored.open_project_from(path.clone());
+    std::fs::remove_file(path).unwrap();
+    let after = Report::collect(&restored).unwrap();
+    after.validate().unwrap();
+    let saved = after
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    for key in [
+        "data/metrics.json",
+        "data/checks.json",
+        "markdown/07_断面検定.md",
+        "markdown/11_剛性率・偏心率等.md",
+    ] {
+        assert_eq!(files[key], saved[key], "{key} {:?}", after.gaps);
+    }
+}

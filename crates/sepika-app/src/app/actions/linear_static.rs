@@ -168,6 +168,9 @@ impl App {
                 statics.retain(|(id, _)| *id != key);
                 statics.push((key, res));
                 self.core.scoped.results = Some(bundle);
+                if matches!(key, StaticCaseKey::Seismic(_)) {
+                    self.record_story_metrics();
+                }
                 self.core.scoped.last_static = Some(StaticKey::Case(key));
                 self.notify(Change::StaticSelected(StaticKey::Case(key)));
                 self.core.scoped.staleness.mark_fresh();
@@ -509,6 +512,9 @@ impl App {
             self.take_results_for_analysis()
         };
         let reference = self.result_source_reference();
+        let seismic_changed = cases
+            .iter()
+            .any(|(k, _, _)| matches!(k, StaticCaseKey::Seismic(_)));
         let last_case = cases.last().map(|(key, _, _)| *key);
         if !cases.is_empty() {
             for (key, input, response) in &cases {
@@ -563,6 +569,9 @@ impl App {
             }
         }
         self.core.scoped.results = Some(bundle);
+        if seismic_changed {
+            self.record_story_metrics();
+        }
         self.core.scoped.last_static = Some(display);
         self.notify(Change::StaticSelected(display));
         self.core.scoped.staleness.mark_fresh();

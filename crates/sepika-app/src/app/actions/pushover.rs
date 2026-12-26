@@ -146,6 +146,9 @@ impl App {
                 }
                 self.invalidate_directional_reviews(dir);
                 let mut bundle = self.take_results_for_analysis();
+                bundle
+                    .calculation_records
+                    .forget_holding(dir, self.core.analysis_cfg.push_sign);
                 bundle.record_scoped_input(input_key, input, self.result_source_reference());
                 let previous = match dir {
                     SeismicDir::X => bundle.pushover_x.replace(result),

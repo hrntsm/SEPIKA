@@ -62,7 +62,7 @@ struct StoryDs {
 }
 
 /// 非崩壊階の設計用Dsと必要保有水平耐力。層番号は下から0始まり。
-#[derive(Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct NoncollapsedStoryDs {
     pub layer: usize,
     pub step: u32,
@@ -73,7 +73,7 @@ pub struct NoncollapsedStoryDs {
     pub design: Result<StoryDsDemand, String>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct StoryDsDemand {
     pub beta_u: f64,
     pub ds: f64,
@@ -103,7 +103,15 @@ pub struct CapacityLayer {
     pub height_mm: f64,
 }
 
+/// 採用可否と独立した評価点での層別比較。層番号は下から0始まり。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct LayerComparison {
+    pub layer: usize,
+    pub comparison: Result<(MemberRank, LayerCapacity), String>,
+}
+
 pub struct CapacityAssessment {
+    pub layers: Vec<LayerComparison>,
     pub shortfalls: Vec<Diagnostic>,
     pub result: Result<(HoldingCapacityResult, Vec<MemberRank>), String>,
 }
@@ -142,6 +150,7 @@ impl DsEvaluation {
         target_reached: bool,
     ) -> CapacityAssessment {
         let mut shortfalls = Vec::new();
+        let mut records = Vec::new();
         let mut reasons = self.qu_holds;
         let mut ranks = Vec::new();
         let mut comparisons = Vec::new();
@@ -163,7 +172,14 @@ impl DsEvaluation {
                 let capacity = LayerCapacity::compare(qu_n, layer.qud_n, ds, shape)?;
                 Ok(Some((rank, capacity)))
             };
-            match compare() {
+            let result = compare();
+            records.push(LayerComparison {
+                layer: i,
+                comparison: result
+                    .clone()
+                    .and_then(|v| v.ok_or_else(|| "付着照査が未確認のため比較保留".into())),
+            });
+            match result {
                 Ok(Some((rank, capacity))) => {
                     shortfalls.extend(capacity.shortfall(i, step, direction, target_reached));
                     ranks.push(rank);
@@ -181,7 +197,11 @@ impl DsEvaluation {
         } else {
             Err(reasons.join("\n"))
         };
-        CapacityAssessment { shortfalls, result }
+        CapacityAssessment {
+            layers: records,
+            shortfalls,
+            result,
+        }
     }
 }
 
