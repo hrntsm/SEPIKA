@@ -56,7 +56,51 @@ impl Report<'_> {
             }
             Ok(())
         };
+        if let Some(p) = self.preparation {
+            for w in &p.slab_loads {
+                finite(
+                    "床板の固定荷重",
+                    &[w.self_weight_n_per_mm2, Some(w.finish_n_per_mm2)],
+                )?;
+                if let Some(live) = w.live_n_per_mm2 {
+                    finite("床板の積載荷重", &live.map(Some))?;
+                }
+            }
+            for w in &p.girder_self_weights {
+                finite(
+                    "梁自重",
+                    &[Some(w.body_weight_n), Some(w.slab_overlap_weight_n)],
+                )?;
+            }
+            if let Some(s) = &p.seismic {
+                finite(
+                    "準備計算の地震力",
+                    &[s.t, s.tc, s.rt, s.z, s.c0, s.base_shear].map(Some),
+                )?;
+                for v in &s.rows {
+                    finite(
+                        &v.name,
+                        &[
+                            v.weight,
+                            v.cumulative_weight,
+                            v.alpha,
+                            v.ai,
+                            v.ci,
+                            v.qi,
+                            v.pi,
+                        ]
+                        .map(Some),
+                    )?;
+                }
+            }
+        }
         for a in &self.analysis {
+            for w in a.wall_shares {
+                finite(&a.evidence_id, &[Some(w.bottom_sl_mm)])?;
+                if let Ok(v) = &w.result {
+                    finite(&a.evidence_id, &[v.total_n, v.wall_n, v.ratio].map(Some))?;
+                }
+            }
             evidence(&a.evidence_id, None)?;
             let mut nodes = HashSet::new();
             let mut ids = HashSet::new();
@@ -92,12 +136,21 @@ impl Report<'_> {
             finite(
                 &row.evidence_id,
                 &[
+                    Some(m.height_mm),
                     m.rs.as_ref().ok().copied(),
                     m.re.as_ref().ok().copied(),
                     m.re_reference,
                     m.fes.as_ref().ok().copied(),
                 ],
             )?;
+            if let Some(b) = &m.rs_basis {
+                for v in &b.cases {
+                    finite(
+                        &row.evidence_id,
+                        &[v.displacement_mm, v.relative, v.mean, v.rs].map(Some),
+                    )?;
+                }
+            }
             if m.rs_cases.iter().flatten().any(|v| !v.is_finite()) {
                 return Err(format!("雑壁条件別の剛性率が不正です　{}", row.evidence_id));
             }
@@ -124,6 +177,7 @@ impl Report<'_> {
                 };
             if let Some(cases) = &m.rigidity_cases {
                 for case in [&cases.bare, &cases.added] {
+                    finite(&row.evidence_id, &case.stiffness_n_per_mm.map(Some))?;
                     check_center(cases.gravity_mm, case.center_mm, &case.eccentricity)?;
                 }
             }
@@ -161,20 +215,49 @@ impl Report<'_> {
                     ] {
                         if p.purpose != purpose
                             || p.run_id.is_empty()
+                            || p.load_factor.is_some_and(|v| !v.is_finite())
+                            || p.cuts.iter().flatten().any(|cut| {
+                                cut.layer == usize::MAX
+                                    || !cut.elevation_mm.is_finite()
+                                    || cut.forces.iter().any(|f| !f.force_n.is_finite())
+                            })
+                            || p.member_capacities_n.iter().any(|(_, v)| !v.is_finite())
                             || p.hinges.iter().any(|h| {
                                 h.step != p.step
                                     || !(0.0..=1.0).contains(&h.pos)
                                     || !h.ductility.is_finite()
                             })
+                            || p.earlier_hinges.iter().flatten().any(|h| {
+                                h.step >= p.step
+                                    || !(0.0..=1.0).contains(&h.pos)
+                                    || !h.ductility.is_finite()
+                            })
                             || p.forces.iter().flatten().any(|v| {
-                                !v.external_n.is_finite()
+                                [
+                                    v.qu_n,
+                                    v.wall_n,
+                                    v.brace_n,
+                                    v.frame_n,
+                                    v.support_n,
+                                    v.residual_n,
+                                    v.tolerance_n,
+                                    v.beta_u,
+                                ]
+                                .iter()
+                                .any(|x| !x.is_finite())
+                                    || !v.external_n.is_finite()
                                     || !v.reference_n.is_finite()
                                     || v.layer == usize::MAX
                             })
                             || p.members.iter().any(|m| {
-                                [m.axial, m.shear_strong, m.shear_weak, m.m_strong, m.m_weak]
+                                m.member_section_forces
                                     .iter()
+                                    .flatten()
+                                    .flatten()
                                     .any(|v| !v.is_finite())
+                                    || [m.axial, m.shear_strong, m.shear_weak, m.m_strong, m.m_weak]
+                                        .iter()
+                                        .any(|v| !v.is_finite())
                             })
                             || p.conditions.push_sign != row.sign
                             || p.conditions.push_dir != row.direction
@@ -183,6 +266,40 @@ impl Report<'_> {
                         }
                     }
                 }
+            }
+        }
+        for (_, s) in self.checks.slabs {
+            finite(
+                "床板",
+                &[
+                    s.span,
+                    s.w,
+                    s.thickness,
+                    s.effective_depth,
+                    s.moment,
+                    s.as_req_per_m,
+                ]
+                .map(Some),
+            )?;
+        }
+        for (_, _, s) in self.checks.secondary_members {
+            if s.forces_available() && s.post.is_none() {
+                finite(
+                    "小梁",
+                    &[
+                        s.span,
+                        s.w,
+                        s.m_max,
+                        s.q_max,
+                        s.sigma,
+                        s.sigma_allow,
+                        s.deflection,
+                        s.deflection_span_ratio,
+                        s.deflection_ratio,
+                        s.bending_ratio,
+                    ]
+                    .map(Some),
+                )?;
             }
         }
         for p in &self.checks.positions {

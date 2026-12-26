@@ -62,6 +62,9 @@ fn analysis_design_and_saved_result_validity_use_only_the_public_api() {
 fn project_persists_one_model_and_one_set_of_analysis_settings() {
     let mut app = frame();
     app.core.ultimate_upper_factor = 1.37;
+    let mut info = app.calculation_report_info().clone();
+    info.outline.insert("usage".into(), "事務所".into());
+    app.set_calculation_report_info(info.clone()).unwrap();
     app.run_static_all();
     let path = std::env::temp_dir().join(format!("{}.ovika", uuid::Uuid::new_v4()));
     app.save_project_to(path.clone());
@@ -78,6 +81,7 @@ fn project_persists_one_model_and_one_set_of_analysis_settings() {
                 "manifest.json",
                 "model.msgpack",
                 "preparation.msgpack",
+                "report_info.msgpack",
                 "results.msgpack"
             ]
         );
@@ -93,6 +97,7 @@ fn project_persists_one_model_and_one_set_of_analysis_settings() {
     restored.open_project_from(path.clone());
     std::fs::remove_file(path).unwrap();
     assert_eq!(restored.core.ultimate_upper_factor, 1.37);
+    assert_eq!(restored.calculation_report_info(), &info);
     assert_eq!(restored.diagnostic_csv(), app.diagnostic_csv());
     assert!(restored.current_design_results().is_some());
 }

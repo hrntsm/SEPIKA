@@ -24,6 +24,11 @@ impl<'a> Report<'a> {
                 .as_millis() as u64,
             input: app.input_reference(),
             model: &app.core.model,
+            preparation: app.core.scoped.preparation.as_ref().filter(|p| {
+                !app.core.scoped.staleness.preparation_stale
+                    && app.core.model.mass_method == app.core.analysis_cfg.mass_method
+                    && p.is_current_contract()
+            }),
             diagnostics: app.recorded_diagnostics(),
             saved_diagnostics: &app.core.scoped.saved_diagnostics,
             inputs: BTreeMap::new(),
@@ -294,6 +299,7 @@ impl<'a> Report<'a> {
                 displacement_mm: None,
                 angle: None,
                 limit: None,
+                within_one_over_120: None,
                 ok: None,
                 reason: None,
                 separate_checks: Vec::new(),
@@ -315,6 +321,7 @@ impl<'a> Report<'a> {
                                 row.displacement_mm = Some(v.member.drift);
                                 row.angle = Some(v.angle);
                                 row.ok = r.drift_ok;
+                                row.within_one_over_120 = r.within_one_over_120;
                                 if row.ok.is_none() {
                                     row.reason = Some("別途照査が必要です".into())
                                 }

@@ -114,7 +114,10 @@ def recorded(data, ref, key, cells):
         assert cells[2:] == list(map(number, forces)), key
     elif ref["data"] == "data/coverage.json":
         if "/details/" in ref["pointer"]:
-            assert cells[2:] == [value[k] for k in ("target", "element", "status", "reason")], key
+            reason = value["reason"]
+            if value["verdict"] is not None:
+                reason = "判定 " + ("OK" if value["verdict"] else "NG") + "　" + reason
+            assert cells[2:] == [value["target"], value["element"], value["status"], reason], key
         else:
             for axis, cell in zip(("x", "y"), cells[4:], strict=True):
                 assert value[axis]["status"] in cell, (key, axis)

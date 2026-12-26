@@ -101,6 +101,7 @@ impl Report<'_> {
         struct Models<'a> {
             #[serde(serialize_with = "serialize_model")]
             current: &'a Model,
+            preparation: Option<&'a sepika_job::preparation_result::PreparationResult>,
             calculation_inputs: &'a BTreeMap<String, CalculationInput>,
         }
         let mut files = vec![
@@ -113,6 +114,7 @@ impl Report<'_> {
                 "data/model.json",
                 json_text(Models {
                     current: self.model,
+                    preparation: self.preparation,
                     calculation_inputs: &self.inputs,
                 })?,
             ),

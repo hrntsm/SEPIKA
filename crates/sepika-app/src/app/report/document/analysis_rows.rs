@@ -85,6 +85,53 @@ impl Report<'_> {
             ));
             let direction = self.load_direction(&a.key);
             a.list_tables(c, model, direction);
+            if !a.wall_shares.is_empty() {
+                c.note("耐力壁側は加力方向の耐力壁と端部柱を含みます。柱・筋かい別の分担率と暴風時の検討範囲は別途確認してください。");
+                let t = c.table(
+                    "層別の耐力壁負担割合",
+                    &[
+                        "層",
+                        "下端SL (mm)",
+                        "層せん断力 (N)",
+                        "耐力壁側 (N)",
+                        "負担割合",
+                        "未算定理由",
+                    ],
+                );
+                for (j, w) in a.wall_shares.iter().enumerate() {
+                    let v = w.result.as_ref().ok();
+                    t.row(cells![
+                        w.layer_name,
+                        w.bottom_sl_mm,
+                        value(v.map(|s| s.total_n)),
+                        value(v.map(|s| s.wall_n)),
+                        value(v.map(|s| s.ratio)),
+                        w.result.as_ref().err().map_or("", String::as_str)
+                    ])
+                    .at(
+                        format!("wall-share-{i}-{j}"),
+                        format!("{} {} 耐力壁負担割合", a.label, w.layer_name),
+                        format!("/{i}/wall_shares/{j}"),
+                    )
+                    .link(&a.evidence_id)
+                    .flag(v.is_none());
+                }
+                for (j, w) in a.wall_shares.iter().enumerate() {
+                    c.listing(
+                        "C26",
+                        direction,
+                        format!("{}　{}", a.label, w.layer_name),
+                        "耐力壁負担割合",
+                        if w.result.is_ok() {
+                            "記録あり"
+                        } else {
+                            "未算定"
+                        },
+                        w.result.as_ref().err().cloned().unwrap_or_default(),
+                    )
+                    .evidence_id = Some(format!("wall-share-{i}-{j}"));
+                }
+            }
             a.draw(c, model, &mut number, direction);
             if let Some(reactions) = &a.reactions {
                 let t = c.table(
