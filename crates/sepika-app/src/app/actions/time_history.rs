@@ -68,6 +68,16 @@ impl App {
                     .reference_vibration_settings
                     .retain(|(saved, _)| *saved != key);
                 bundle.reference_vibration_settings.push((key, source.cfg));
+                bundle
+                    .calculation_records
+                    .damping
+                    .retain(|(id, _)| *id != case_id);
+                if let Some(diagnostic) = source.cfg.damping_diagnostic() {
+                    bundle
+                        .calculation_records
+                        .damping
+                        .push((case_id, diagnostic));
+                }
                 bundle.record_scoped_input(
                     ResultInputKey::TimeHistory(case_id),
                     input,

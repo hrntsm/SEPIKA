@@ -173,7 +173,7 @@ impl App {
         self.unique_case(key)
     }
 
-    fn unique_case(&self, key: StaticCaseKey) -> Result<&StaticOnce, String> {
+    pub(in crate::app) fn unique_case(&self, key: StaticCaseKey) -> Result<&StaticOnce, String> {
         let bundle = self
             .core
             .scoped

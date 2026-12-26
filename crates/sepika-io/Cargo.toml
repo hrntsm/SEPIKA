@@ -6,7 +6,7 @@ license = "MIT"
 
 [features]
 default = []
-parquet = ["dep:arrow", "dep:bincode", "dep:parquet", "dep:tempfile"]
+parquet = ["dep:arrow", "dep:bincode", "dep:parquet"]
 
 [dependencies]
 serde      = { workspace = true }
@@ -18,7 +18,7 @@ bincode    = { workspace = true, optional = true }
 thiserror  = { workspace = true }
 arrow      = { workspace = true, optional = true }
 parquet    = { workspace = true, optional = true }
-tempfile   = { version = "3", optional = true }
+tempfile   = "3"
 dirs        = { workspace = true }
 sepika-core    = { path = "../sepika-core" }
 

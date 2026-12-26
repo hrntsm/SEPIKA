@@ -135,6 +135,7 @@ impl App {
             }
         }
         self.core.scoped.staleness.preparation_stale = false;
+        self.core.scoped.preparation_diagnostics = Some(self.preparation_section());
     }
 
     fn build_preparation_result(&self) -> Result<PreparationResult, String> {

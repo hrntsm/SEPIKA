@@ -152,6 +152,7 @@ pub(super) struct Review {
 }
 
 pub(super) struct Attempt {
+    settings: Vec<u8>,
     scope: DiagnosticScope,
     generation: u64,
     diagnostic: Diagnostic,
@@ -498,6 +499,7 @@ impl App {
             .diagnostic_attempts
             .retain(|a| a.generation == generation);
         self.core.scoped.diagnostic_attempts.push(Attempt {
+            settings: rmp_serde::to_vec(&self.core.analysis_cfg).expect("解析設定の直列化"),
             scope,
             generation,
             diagnostic: d,
@@ -523,7 +525,7 @@ impl App {
         section
     }
 
-    fn preparation_section(&self) -> DiagnosticSection {
+    pub(super) fn preparation_section(&self) -> DiagnosticSection {
         let state = &self.core.scoped;
         let mut prep = DiagnosticSection::new(DiagnosticScope::Preparation, Status::NotRun);
         if let Some(p) = &state.preparation {
@@ -645,7 +647,12 @@ impl App {
             sections.push(row);
         }
     }
-    fn dynamic_sections(&self, b: &ResultsBundle, sections: &mut Vec<DiagnosticSection>) {
+    fn dynamic_sections(
+        &self,
+        b: &ResultsBundle,
+        sections: &mut Vec<DiagnosticSection>,
+        recorded: bool,
+    ) {
         use DiagnosticScope as Scope;
         for case in &self.core.model.vibration_cases {
             let Some((_, response)) = b.time_histories.iter().find(|(id, _)| *id == case.id) else {
@@ -663,12 +670,19 @@ impl App {
             row.label.push_str(&format!(" ID {}", case.id.0));
             if row.status == Status::Current {
                 row.history(response.non_converged_steps, false, None);
-                if let Some(d) = b
-                    .reference_vibration_settings
-                    .iter()
-                    .find(|(key, _)| *key == ResultInputKey::TimeHistory(case.id))
-                    .and_then(|(_, cfg)| cfg.damping_diagnostic())
-                {
+                let damping = if recorded {
+                    b.calculation_records
+                        .damping
+                        .iter()
+                        .find(|(id, _)| *id == case.id)
+                        .map(|(_, d)| d.clone())
+                } else {
+                    b.reference_vibration_settings
+                        .iter()
+                        .find(|(key, _)| *key == ResultInputKey::TimeHistory(case.id))
+                        .and_then(|(_, cfg)| cfg.damping_diagnostic())
+                };
+                if let Some(d) = damping {
                     row.add(d);
                 }
             }
@@ -712,7 +726,7 @@ impl App {
             sections.push(row);
         }
     }
-    fn design_sections(&self, b: &ResultsBundle, sections: &mut Vec<DiagnosticSection>) {
+    pub(super) fn design_sections(&self, b: &ResultsBundle, sections: &mut Vec<DiagnosticSection>) {
         use DiagnosticScope as Scope;
         if !b.design_rows.is_empty()
             || b.input_records
@@ -774,12 +788,17 @@ impl App {
             }
         }
     }
-    fn apply_attempts(&self, sections: &mut Vec<DiagnosticSection>) {
+    fn apply_attempts(&self, sections: &mut Vec<DiagnosticSection>, recorded: bool) {
         use DiagnosticScope as Scope;
         let state = &self.core.scoped;
         for attempt in &state.diagnostic_attempts {
             if attempt.generation != self.input_generation()
-                || attempt.input != self.diagnostic_input(&attempt.scope)
+                || if recorded && matches!(attempt.scope, Scope::Pushover(..) | Scope::Lumped) {
+                    Some(&attempt.settings)
+                        != rmp_serde::to_vec(&self.core.analysis_cfg).ok().as_ref()
+                } else {
+                    attempt.input != self.diagnostic_input(&attempt.scope)
+                }
             {
                 continue;
             }
@@ -880,18 +899,70 @@ impl App {
     }
     /// 入力確認、準備計算、解析、検定の順。失敗時に保持した前回結果は独立して返す。
     pub fn diagnostic_report(&self) -> Vec<DiagnosticSection> {
+        self.collect_diagnostics(false)
+    }
+
+    pub(super) fn recorded_diagnostics(&self) -> Vec<DiagnosticSection> {
+        self.collect_diagnostics(true)
+    }
+
+    pub(super) fn record_pushover_diagnostics(&mut self) {
+        let mut rows = Vec::new();
+        self.pushover_sections(self.core.scoped.results.as_ref().unwrap(), &mut rows);
+        let id = self.input_reference();
+        let cfg = self.core.analysis_cfg;
+        self.core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .calculation_records
+            .pushover = rows
+            .into_iter()
+            .filter_map(|row| {
+                let Some(DiagnosticScope::Pushover(dir, sign)) = row.scope else {
+                    return None;
+                };
+                let mut settings = Self::relevant_settings(&ResultInputKey::Pushover(dir), cfg);
+                settings.push_sign = sign;
+                Some((id.clone(), settings, row))
+            })
+            .collect();
+    }
+
+    fn collect_diagnostics(&self, recorded: bool) -> Vec<DiagnosticSection> {
         use DiagnosticScope as Scope;
         let state = &self.core.scoped;
         let mut sections = Vec::new();
         let mut input = DiagnosticSection::new(Scope::Input, Status::Current);
-        let issues = if state.staleness.diagnostics_stale {
+        let issues = if recorded && state.staleness.diagnostics_stale {
+            input.status = Status::Stale;
+            Vec::new()
+        } else if state.staleness.diagnostics_stale {
             self.input_diagnostics()
         } else {
             state.diagnostics.clone()
         };
         input.rows = issues.into_iter().map(Into::into).collect();
         sections.push(input);
-        sections.push(self.preparation_section());
+        sections.push(if !recorded {
+            self.preparation_section()
+        } else if let Some(Err((_, reason))) = self.current_frame_preparation() {
+            let mut failed = DiagnosticSection::new(Scope::Preparation, Status::Failed);
+            failed.add(Diagnostic::new("D08002", DiagSeverity::Error, reason));
+            failed
+        } else if state.preparation.is_none() {
+            DiagnosticSection::new(Scope::Preparation, Status::NotRun)
+        } else if state.staleness.preparation_stale
+            || self.core.model.mass_method != self.core.analysis_cfg.mass_method
+        {
+            DiagnosticSection::new(Scope::Preparation, Status::Stale)
+        } else {
+            state
+                .preparation_diagnostics
+                .clone()
+                .unwrap_or_else(|| DiagnosticSection::new(Scope::Preparation, Status::Stale))
+        });
         if let Some(b) = &state.results {
             for (key, _) in b.statics.iter() {
                 sections.push(self.diagnostic_section(
@@ -902,7 +973,11 @@ impl App {
             for (name, combo) in &b.combos {
                 let mut row = self.diagnostic_section(
                     Scope::Combo(combo.id),
-                    self.require_result_input(ResultInputKey::Combo(combo.id)),
+                    if recorded {
+                        self.require_input_record(ResultInputKey::Combo(combo.id))
+                    } else {
+                        self.require_result_input(ResultInputKey::Combo(combo.id))
+                    },
                 );
                 row.label.push_str(&format!(" {name}"));
                 sections.push(row);
@@ -913,9 +988,38 @@ impl App {
                     self.require_result_input(ResultInputKey::Modal),
                 ));
             }
-            self.pushover_sections(b, &mut sections);
-            self.dynamic_sections(b, &mut sections);
-            self.design_sections(b, &mut sections);
+            if recorded {
+                for (input, settings, row) in &b.calculation_records.pushover {
+                    let Some(Scope::Pushover(dir, sign)) = row.scope else {
+                        continue;
+                    };
+                    let mut cfg = Self::relevant_settings(
+                        &ResultInputKey::Pushover(dir),
+                        self.core.analysis_cfg,
+                    );
+                    cfg.push_sign = sign;
+                    let mut row = row.clone();
+                    if *input != self.input_reference()
+                        || rmp_serde::to_vec(&cfg).ok() != rmp_serde::to_vec(settings).ok()
+                    {
+                        row.status = Status::Stale;
+                        row.rows.clear();
+                    }
+                    sections.push(row);
+                }
+                if b.has_design_results() {
+                    match self.recorded_design(b) {
+                        Ok(record) => sections.extend(record.diagnostics.iter().cloned()),
+                        Err(reason) => {
+                            sections.push(self.diagnostic_section(Scope::Design, Err(reason)))
+                        }
+                    }
+                }
+            } else {
+                self.pushover_sections(b, &mut sections);
+                self.design_sections(b, &mut sections);
+            }
+            self.dynamic_sections(b, &mut sections, recorded);
         }
         for review in &state.review_diagnostics {
             let mut section = review.section.clone();
@@ -928,7 +1032,7 @@ impl App {
             }
             sections.push(section);
         }
-        self.apply_attempts(&mut sections);
+        self.apply_attempts(&mut sections, recorded);
         self.include_unexecuted(&mut sections);
         sections.sort_by_key(|row| (row.stage, row.status != Status::Failed));
         sections

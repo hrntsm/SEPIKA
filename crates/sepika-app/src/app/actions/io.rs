@@ -166,6 +166,11 @@ impl App {
                                 .cloned()
                                 .collect(),
                             unassigned: bundle.unassigned.clone(),
+                            calculation_records:
+                                crate::app::calculation_records::CalculationRecords {
+                                    design: bundle.calculation_records.design.clone(),
+                                    ..Default::default()
+                                },
                             beam_checks: bundle.beam_checks.clone(),
                             slab_checks: bundle.slab_checks.clone(),
                             design_contract_version: bundle.design_contract_version,
@@ -383,6 +388,7 @@ impl App {
                     } else {
                         self.core.scoped.preparation = Some(prep);
                         self.core.scoped.staleness.preparation_stale = false;
+                        self.core.scoped.preparation_diagnostics = Some(self.preparation_section());
                     }
                 }
                 if let Some(saved) =
