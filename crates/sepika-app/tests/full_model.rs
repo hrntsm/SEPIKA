@@ -3288,6 +3288,15 @@ fn assert_panel_505_fixture_geometry_and_states(app: &App) {
         .collect();
     let mut skipped = Vec::new();
     let mut ms_depth_skipped = Vec::new();
+    let mut combined = Vec::new();
+    for check in &checks {
+        if check.label == "パネルゾーン(S) 合成" {
+            assert!(matches!(check.outcome, CheckOutcome::Checked(_)));
+            combined.push(check.node.0);
+        }
+    }
+    combined.sort_unstable();
+    assert_eq!(combined, [12, 15, 18, 21, 24, 27, 30, 33, 42, 46]);
     for id in standard.into_iter().chain(staggered) {
         let pair: Vec<_> = checks
             .iter()
