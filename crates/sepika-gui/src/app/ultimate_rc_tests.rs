@@ -237,7 +237,7 @@ fn rc_ultimate_table_and_bond_hover_distinguish_disabled_and_unavailable_bond() 
 }
 
 #[test]
-fn rc_column_with_no_clear_span_keeps_its_unchecked_reason_in_the_ultimate_table() {
+fn rc_column_with_no_clear_span_stops_preparation_before_analysis_and_ultimate_check() {
     use sepika_core::model::{GirderTorsionMode, PanelZoneMode, ZoneSource};
 
     let mut model = beam_model(&[3], &[3]);
@@ -256,50 +256,31 @@ fn rc_column_with_no_clear_span_keeps_its_unchecked_reason_in_the_ultimate_table
         NodeId(2),
         [0.0, 0.0, 0.0, 0.0, 10e6, 0.0],
     ));
-    let mut app = solve_beam_model(model);
-    let checks = app.session.compute_ultimate_checks().unwrap();
-    let column = checks.iter().find(|check| check.elem == ElemId(0)).unwrap();
-    let beam = checks.iter().find(|check| check.elem == ElemId(1)).unwrap();
-    assert!(beam
-        .unchecked_reason
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    app.session_mut().core.analysis_cfg.threads = 1;
+    app.run_linear_static(sepika_core::ids::LoadCaseId(0));
+    let error = app
+        .session
+        .core
+        .scoped
+        .last_error
         .as_deref()
-        .is_some_and(|reason| reason.contains("ultimate_beam_hinge_free_end:")));
-    assert!(beam.qsu.is_nan());
-    assert!(!column.ok);
-    assert!(column.qsu.is_nan() && column.bond_margin.is_nan());
-    let reason = column.unchecked_reason.as_deref().unwrap();
+        .expect("内法高さを確認できないRC柱は準備計算で拒否する");
     let cause = [
-        "ultimate_clear_span_invalid:",
+        "RC柱の内法高さを確認できません",
+        "部材 ID 0",
         "材軸長 200 mm",
         "j端フェース距離 300 mm",
+        "正の内法長さが成立しません",
     ];
-    for expected in cause.into_iter().chain(["member=0"]) {
-        assert!(reason.contains(expected), "{reason}");
+    for expected in cause {
+        assert!(error.contains(expected), "{error}");
     }
-    {
-        ultimate_table_hover(&mut app, "未検定", 0, reason);
-        for (include_bond, status, count) in [(false, "無効", 8), (true, "未算定", 8)] {
-            app.session.core.ultimate_include_bond = include_bond;
-            let labels = ultimate_table_labels(&mut app);
-            assert_eq!(
-                labels.iter().filter(|&label| label == status).count(),
-                count,
-                "{labels:?}"
-            );
-            let detail = if include_bond {
-                ultimate_table_hover(&mut app, status, 3, "ultimate_clear_span_invalid:")
-            } else {
-                ultimate_table_hover(&mut app, "0", 0, "τD=")
-            };
-            for expected in cause {
-                assert!(detail.contains(expected), "{expected}: {detail}");
-            }
-            assert!(
-                detail.contains(&format!("τD={status}, Kfb={status}, 付着余裕度={status}")),
-                "{detail}"
-            );
-        }
-    }
+    assert!(app.session.core.scoped.results.is_none());
+    assert!(app.session.core.scoped.last_static.is_none());
+    assert!(app.session.prepared_frame_analysis().is_err());
+    assert!(app.session.compute_ultimate_checks().is_err());
 }
 
 #[test]
