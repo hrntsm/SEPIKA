@@ -4,11 +4,15 @@
 
 【独自提案】Phase 1 で定めた全体版の論理構造と不変条件。以下の名前は説明用。[計算時入力と根拠の閲覧](../../docs/guide/results/view-help/references.md)、[保存結果の有効性](../../docs/guide/files/formats/project/results.md)を引き継ぐ。
 
-Phase 3 の[抜粋版](../../docs/guide/preparation/11_出力と保存.md)は[形式版6のスキーマ](../../crates/sepika-app/src/app/report/report.schema.json)と[方法・単位](../../crates/sepika-app/src/app/report/methods.json)を同梱する。[記載事項](requirements.md)の65行を[照合用定義](../../crates/sepika-app/src/app/report/requirements.tsv)に収め、方向別の指定ルートと掲載状況を照合する。個別の適用条件、設計者の記述・確認、添付、改訂間の追跡は対象外。計算時の記録がない既存データから判定を作り直さない。
+Phase 3 の[抜粋版](../../docs/guide/preparation/11_出力と保存.md)は[形式版7のスキーマ](../../crates/sepika-app/src/app/report/report.schema.json)と[方法・単位](../../crates/sepika-app/src/app/report/methods.json)を同梱する。[記載事項](requirements.md)の65行を[照合用定義](../../crates/sepika-app/src/app/report/requirements.tsv)に収め、方向別の指定ルートと掲載状況を照合する。個別の適用条件、設計者の記述・確認、添付、改訂間の追跡は対象外。計算時の記録がない既存データから判定を作り直さない。
 
-形式版6では `manifest.json` の `entry` が HTML の目次、`references` が根拠索引を示す。章と表と図を一度組み立て、Markdown と HTML で共有する。索引の `locations` は改訂内の ID をキーに、HTML の掲載章（行のアンカーはキーと同じ）、Markdown の掲載章、JSON のファイルと JSON Pointer を持つ。`related` は関連する行、`backlinks` はその逆引きで、計算の依存関係には使わない。入力内の ID は生成時と計算時の入力版で区別する。
+形式版7では `manifest.json` の `entry` が HTML の目次、`references` が根拠索引を示す。章と表と図を一度組み立て、Markdown と HTML で共有する。索引の `locations` は改訂内の ID をキーに、HTML の掲載章（行のアンカーはキーと同じ）、Markdown の掲載章、JSON のファイルと JSON Pointer を持つ。`related` は関連する行、`backlinks` はその逆引きで、計算の依存関係には使わない。入力内の ID は生成時と計算時の入力版で区別する。
 
 `manifest.json` の `figures` が図面索引 `data/figures.json` を指す。図ごとに識別子、掲載章、SVG の相対パス、入力版、実行 ID、凡例、明細と配置できない理由を持つ。明細の `target` は根拠索引のキーで、同索引の `figures` が掲載図のパスを持つ。生成時入力は `current`、解析時・検定時入力は各実行の `snapshot_id` を使う。座標の投影・寸法線・文字の配置は描画に限る。
+
+形式版7では、章と図を組み立ててから `data/coverage.json` の65項目を照合する。各項目の `x`・`y` が方向別の概要、`details` が対象別の掲載状況である。`target` は対象の表示名、`element` は必要要素、`status` と `reason` は記録の状態と理由、`figure` は同梱図の相対パス、`evidence_id` は掲載した行の根拠 ID を示す。図と根拠 ID は該当しない場合に null とする。抜粋対象外・指定ルート外には掲載先を持たせない。対象別の行は根拠索引から JSON Pointer で参照できる。図の欠落と設計上の超過は別に扱う。
+
+第12章の外力分布は Ds 判定用と保有耐力比較用の評価点ごとに、保存済みの `forces` の `external_n`（上層外力）と `reference_n`（基準外力）を示す。層せん断力から各階の作用力を復元しない。C26 の水平力分担率は未収録。
 
 計算モデルから除かれる通りの名称・方向・所属節点は検定時に `checks.json` の `axes` 用に別に記録し、計算契約の照合には使用しない。検定記録の `bars` は検定時の断面に対応する主筋中心座標（mm）で、図示専用。位置別の `duration_peak` は長期または短期の部材別最大に該当する成分の添字と支配未確定の有無を記録する。どちらも検定結果の記録時に固定し、未記録の旧結果から再構成しない。
 
