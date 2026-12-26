@@ -120,9 +120,24 @@ type DesignInput = (
     sepika_design_jp::wall_check::WallSafetySettings,
     Vec<Option<(ResultInputKey, Option<String>)>>,
 );
+
+#[derive(serde::Serialize)]
+pub(super) struct RecordedDesignSettings {
+    rc_damage_control: bool,
+    qd_method: sepika_design_jp::QdMethod,
+    rc_shear_amplification: [sepika_design_jp::RcShearAmplification; 2],
+    rc_beam_checks: sepika_design_jp::RcBeamChecks,
+    rc_column_checks: sepika_design_jp::RcColumnChecks,
+    heavy_snow_zone: bool,
+    rc_attached_shear: bool,
+    steel_compression_method: sepika_design_jp::SteelCompressionMethod,
+    steel_route_two: bool,
+    wall_safety: sepika_design_jp::wall_check::WallSafetySettings,
+}
+
 pub(super) fn design_snapshot(
     bundle: &ResultsBundle,
-) -> Result<(sepika_core::model::Model, serde_json::Value), String> {
+) -> Result<(sepika_core::model::Model, RecordedDesignSettings), String> {
     let (
         model,
         _,
@@ -141,11 +156,18 @@ pub(super) fn design_snapshot(
         .map_err(|e| e.to_string())?;
     Ok((
         model.restore(Some(bundle))?,
-        serde_json::json!({
-            "rc_damage_control":rc_damage_control,"qd_method":qd_method,"rc_shear_amplification":rc_shear_amplification,
-            "rc_beam_checks":rc_beam_checks,"rc_column_checks":rc_column_checks,"heavy_snow_zone":heavy_snow_zone,
-            "rc_attached_shear":rc_attached_shear,"steel_compression_method":steel_compression_method,"steel_route_two":steel_route_two,"wall_safety":wall_safety
-        }),
+        RecordedDesignSettings {
+            rc_damage_control,
+            qd_method,
+            rc_shear_amplification,
+            rc_beam_checks,
+            rc_column_checks,
+            heavy_snow_zone,
+            rc_attached_shear,
+            steel_compression_method,
+            steel_route_two,
+            wall_safety,
+        },
     ))
 }
 

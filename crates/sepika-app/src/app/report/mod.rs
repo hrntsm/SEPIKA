@@ -6,7 +6,6 @@ use sepika_core::ids::StoryId;
 use sepika_core::model::Model;
 use sepika_design_jp::{CheckKind, SectionCheck};
 use serde::Serialize;
-use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 mod collect;
@@ -49,8 +48,18 @@ struct Term {
 }
 
 #[derive(Serialize)]
+#[serde(untagged)]
+enum CalculationSettings {
+    Analysis {
+        analysis: Box<AnalysisSettings>,
+        period_s: Option<f64>,
+    },
+    Design(Box<result_validity::RecordedDesignSettings>),
+}
+
+#[derive(Serialize)]
 struct CalculationInput {
-    settings: Value,
+    settings: CalculationSettings,
     #[serde(serialize_with = "serialize_model")]
     model: Model,
 }

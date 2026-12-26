@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::rc_beam_asymmetric_tests::input;
+use serde_json::Value;
 use std::io::Read;
 
 fn beam() -> App {
@@ -192,6 +193,20 @@ fn 大梁の数値根拠から検定時配筋と応力源へ辿れ保存読込�
         .into_iter()
         .collect::<BTreeMap<_, _>>();
     let model: Value = serde_json::from_str(&files["data/model.json"]).unwrap();
+    let inputs = &model["calculation_inputs"];
+    let settings = &inputs[&design.snapshot_id]["settings"];
+    assert!(settings["heavy_snow_zone"].is_boolean());
+    assert!(settings["rc_damage_control"].is_boolean());
+    assert!(settings.get("analysis").is_none());
+    let upstream = report
+        .sources
+        .iter()
+        .find(|s| s.id == design.upstream[0])
+        .unwrap();
+    let analysis = &inputs[&upstream.snapshot_id]["settings"];
+    assert!(analysis["analysis"].is_object());
+    assert!(analysis.get("period_s").is_some());
+    assert!(analysis.get("rc_beam_checks").is_none());
     let m = &model["calculation_inputs"][&design.snapshot_id]["model"];
     assert_eq!(m["sections"][0]["name"], "G1");
     assert!(m["sections"][0]["shape"].to_string().contains("stirrup"));

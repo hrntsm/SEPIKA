@@ -70,6 +70,7 @@ impl<'a> Report<'a> {
                     upstream.push(self.source(app, b, source.clone())?);
                 }
                 let (model, settings) = result_validity::design_snapshot(b)?;
+                let settings = CalculationSettings::Design(Box::new(settings));
                 self.inputs
                     .insert(snapshot_id.clone(), CalculationInput { model, settings });
                 b.design_contract_version
@@ -110,7 +111,10 @@ impl<'a> Report<'a> {
                         snapshot_id.clone(),
                         CalculationInput {
                             model: recorded.model,
-                            settings: json!({"analysis":cfg,"period_s":period_s}),
+                            settings: CalculationSettings::Analysis {
+                                analysis: cfg,
+                                period_s,
+                            },
                         },
                     );
                 }
