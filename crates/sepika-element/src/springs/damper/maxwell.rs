@@ -168,15 +168,9 @@ impl ElementBehavior for MaxwellDamperElement {
         _ctx: &Ctx,
     ) -> Result<(), crate::behavior::ElementUpdateError> {
         crate::behavior::validate_trial_increment(du, self.n_dof())?;
-        let delong = axial_increment(&self.axis, du);
+        self.trial_elong += axial_increment(&self.axis, du);
         if commit {
-            let elong = self.committed_elong + delong;
-            self.committed_force = self.axial_force(elong);
-            self.committed_ud = self.solve_ud(elong);
-            self.committed_elong = elong;
-            self.trial_elong = elong;
-        } else {
-            self.trial_elong = self.committed_elong + delong;
+            self.commit_state();
         }
         Ok(())
     }
@@ -370,6 +364,25 @@ mod tests {
             (fk - fc).abs() < 1e-6 * fk.abs().max(1.0),
             "fk={fk}, fc={fc}"
         );
+    }
+
+    #[test]
+    fn 反復中は伸びだけを加算し連結点変位の緩和は一度だけ進める() {
+        let mut d = damper(100., 10., 1., 0.1);
+        let ctx = Ctx {
+            model: &Model::default(),
+        };
+        let mut du = LocalVec {
+            data: SmallVec::from_elem(0., 12),
+        };
+        du.data[6] = 3.;
+        d.update_state(&du, false, &ctx).unwrap();
+        du.data[6] = -1.;
+        d.update_state(&du, false, &ctx).unwrap();
+        assert!((d.internal_force(&ctx).data[6] - 100.).abs() < 1e-9);
+        d.commit_state();
+        assert!((d.committed_ud - 1.).abs() < 1e-10);
+        assert!((d.committed_force - 100.).abs() < 1e-9);
     }
 
     #[test]

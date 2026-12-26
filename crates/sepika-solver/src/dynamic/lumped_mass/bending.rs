@@ -1,10 +1,13 @@
 //! 弾性曲げ要素と履歴せん断ばねの直列接続。
 
+use super::add_outer;
 use super::model::{LumpedMassModel, StickDim, StoryTrilinear};
 use super::time_history::{
     dir_ductility, story_spring, StickDirPeaks, StickResponse, STICK_NEWTON,
 };
 use super::LumpedMassModal;
+use crate::dynamic::damping::StiffnessDamping;
+use crate::dynamic::timehistory::{gap::GapCheck, NewmarkCoeffs, NewmarkMethod};
 use crate::statics::analysis::SeismicDir;
 use faer::Side;
 use sepika_material::{HysteresisMaterial, UniaxialMaterial};
@@ -144,13 +147,6 @@ fn mass(lm: &LumpedMassModel) -> Result<Vec<f64>, SolveError> {
     Ok(m)
 }
 
-fn add_outer(k: &mut [f64], nd: usize, b: &[(usize, f64)], c: f64) {
-    for &(i, x) in b {
-        for &(j, y) in b {
-            k[i * nd + j] += c * x * y;
-        }
-    }
-}
 fn dot(b: &[(usize, f64)], u: &[f64]) -> f64 {
     b.iter().map(|&(i, x)| x * u[i]).sum()
 }
@@ -164,6 +160,7 @@ struct Axis {
     spring: HysteresisMaterial,
     shear: f64,
     deformation: f64,
+    damping_delta_n_per_mm: Option<f64>,
 }
 fn axes(lm: &LumpedMassModel) -> Result<Vec<Axis>, SolveError> {
     let ns = stride(lm);
@@ -225,6 +222,7 @@ fn axes(lm: &LumpedMassModel) -> Result<Vec<Axis>, SolveError> {
                 spring: story_spring(&sk),
                 shear: 0.0,
                 deformation: 0.0,
+                damping_delta_n_per_mm: None,
             });
         }
     }
@@ -274,6 +272,7 @@ fn restoring(
             let kt = 1.0 / (1.0 / kb + 1.0 / a.sk.k1);
             (kt * d, kt, kt * d / a.sk.k1)
         };
+        a.damping_delta_n_per_mm = crate::dynamic::damping::stiffness_delta(kt);
         a.shear = q;
         a.deformation = s;
         let moment = a.ei / a.h * dot(&a.r, u);
@@ -337,7 +336,7 @@ pub(crate) fn eigen(lm: &LumpedMassModel, n_modes: usize) -> Result<LumpedMassMo
         return Ok(LumpedMassModal::default());
     }
     let (_, k) = restoring(lm, &mut axes(lm)?, &vec![0.0; nd], false)?;
-    eigen_from_matrices(lm, n_modes, &mass, &k)
+    eigen_from_matrices(lm, n_modes, &mass, &k).map(|(m, _)| m)
 }
 
 fn eigen_from_matrices(
@@ -345,7 +344,7 @@ fn eigen_from_matrices(
     n_modes: usize,
     mass: &[f64],
     k: &[f64],
-) -> Result<LumpedMassModal, SolveError> {
+) -> Result<(LumpedMassModal, Vec<f64>), SolveError> {
     let ns = stride(lm);
     let n = lm.stories.len();
     let nd = n * ns;
@@ -405,22 +404,24 @@ fn eigen_from_matrices(
         result.shapes_xyz.push(xyz);
         result.bending_rotations.push(rotations);
     }
-    Ok(result)
+    let mode = (0..nd).map(|i| modes[(i, 0)]).collect();
+    Ok((result, mode))
 }
 
-/// 曲げせん断型の時刻歴。地動加速度 [mm/s²]、dt `[s]`。不正入力・未収束はエラー。
+/// 曲げせん断型の時刻歴（平均加速度法）。地動加速度 [mm/s²]、dt `[s]`。不正入力・未収束はエラー。
 pub fn bending_shear_time_history(
     lm: &LumpedMassModel,
     accel: &[f64],
     dt: f64,
-    damping: f64,
+    damping: impl Into<StiffnessDamping>,
 ) -> Result<StickResponse, SolveError> {
     if lm.model_type != super::model::LumpedMassType::EquivalentBendingShear {
         return Err(invalid(
             "曲げせん断時刻歴には曲げせん断型の質点系を指定してください",
         ));
     }
-    response_with_modes(lm, 1, accel, dt, damping).map(|(_, response)| response)
+    super::lumped_mass_response_with_modes(lm, 1, accel, dt, NewmarkMethod::Average, damping)
+        .map(|(_, response)| response)
 }
 
 pub(super) fn response_with_modes(
@@ -428,9 +429,9 @@ pub(super) fn response_with_modes(
     n_modes: usize,
     accel: &[f64],
     dt: f64,
-    damping: f64,
+    method: NewmarkMethod,
+    damping: StiffnessDamping,
 ) -> Result<(LumpedMassModal, StickResponse), SolveError> {
-    use crate::dynamic::timehistory::{NewmarkCfg, NewmarkCoeffs};
     let mass = mass(lm)?;
     let ns = stride(lm);
     let n = lm.stories.len();
@@ -440,21 +441,16 @@ pub(super) fn response_with_modes(
         || accel.iter().any(|x| !x.is_finite())
         || !dt.is_finite()
         || dt <= 0.0
-        || !damping.is_finite()
-        || damping < 0.0
     {
         return Err(invalid(
-            "曲げせん断時刻歴の質点数・加速度・時間刻み・減衰が不正です",
+            "曲げせん断時刻歴の質点数・加速度・時間刻みが不正です",
         ));
     }
     let mut ax = axes(lm)?;
     let (_, ki) = restoring(lm, &mut ax, &vec![0.0; nd], false)?;
-    let modal = eigen_from_matrices(lm, n_modes, &mass, &ki)?;
-    let cc = crate::dynamic::damping::stiffness_proportional_coefficient(
-        damping,
-        modal.omega2[0].sqrt(),
-    );
-    let newmark = NewmarkCoeffs::new(&NewmarkCfg::average_accel(), dt);
+    let (modal, mode) = eigen_from_matrices(lm, n_modes, &mass, &ki)?;
+    let omega1 = modal.omega2[0].sqrt();
+    let newmark = NewmarkCoeffs::new(&method.config(), dt);
     let mut influence = vec![0.0; nd];
     for i in 0..n {
         influence[i * ns
@@ -476,28 +472,62 @@ pub(super) fn response_with_modes(
         let p: Vec<_> = mg.iter().map(|m| -m * ag).collect();
         let mut trial = u.clone();
         let mut converged = false;
-        for _ in STICK_NEWTON.iters() {
-            let (f, kt) = restoring(lm, &mut ax, &trial, lm.nonlinear)?;
+        let mut gap: Option<GapCheck> = None;
+        let mut iterations = STICK_NEWTON.iters();
+        let mut detected = false;
+        while iterations.next().is_some() || gap.is_some() {
+            let (f, kt) = match restoring(lm, &mut ax, &trial, lm.nonlinear) {
+                Ok(state) => state,
+                Err(_) if gap.is_some() => break,
+                Err(error) => return Err(error),
+            };
             let (at, vt) = newmark.update_kinematics(&u, &v, &a, &trial);
             let ma = mul(&mass, &at);
-            let cv: Vec<_> = mul(&ki, &vt).into_iter().map(|x| cc * x).collect();
-            let (r, step_converged) = super::dynamic_residual(&p, &ma, &cv, &f, &mut peak_scale);
-            if step_converged {
+            let (k_damp, cc) =
+                damping.resolve(omega1, &ki, &kt, |k| super::modal_stiffness(k, &mode));
+            let mut k_damp = std::borrow::Cow::Borrowed(k_damp.as_slice());
+            if !damping.basis.is_initial() {
+                for axis in &ax {
+                    if let Some(delta) = axis.damping_delta_n_per_mm {
+                        add_outer(k_damp.to_mut(), nd, &axis.b, delta);
+                    }
+                }
+            }
+            let cv: Vec<_> = mul(&k_damp, &vt).into_iter().map(|x| cc * x).collect();
+            let r = super::dynamic_residual(&p, &ma, &cv, &f);
+            if let Some(check) = &mut gap {
+                if let Some(found) = check.observe(&mut trial, &r, &cv) {
+                    detected = found;
+                    break;
+                }
+                continue;
+            }
+            let (balanced, tolerance) =
+                super::check_residual(&r, &p, &ma, &cv, &mut peak_scale, step, dt)?;
+            if balanced {
                 converged = true;
                 break;
             }
             let ke: Vec<_> = (0..nd * nd)
-                .map(|i| kt[i] + newmark.c1 * mass[i] + newmark.c2 * cc * ki[i])
+                .map(|i| kt[i] + newmark.c1 * mass[i] + newmark.c2 * cc * k_damp[i])
                 .collect();
             let du = solve(&ke, &r)?;
+            if iterations.is_empty() && !damping.basis.is_initial() {
+                gap = GapCheck::new(&trial, &du, &r, &cv, tolerance);
+            }
             for i in 0..nd {
                 trial[i] += du[i];
             }
         }
         if !converged {
             return Err(SolveError::NonConvergence(format!(
-                "曲げせん断時刻歴 t={} s の釣合いが未収束です",
-                step as f64 * dt
+                "曲げせん断時刻歴 step {step}・t={} s の釣合いが未収束です。{}",
+                step as f64 * dt,
+                if detected {
+                    crate::dynamic::timehistory::gap::GAP_MESSAGE
+                } else {
+                    ""
+                }
             )));
         }
         (a, v) = newmark.update_kinematics(&u, &v, &a, &trial);
@@ -620,6 +650,142 @@ mod tests {
     }
     fn near(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-9 * b.abs().max(1.0), "{a} != {b}");
+    }
+
+    #[test]
+    fn 線形加速度法で平面と立体の曲げせん断型の並進と回転を解く() {
+        // 初回の有効剛性 [14.4, -2.4; -2.4, 30.4] と外力 [270, 0]。
+        for spatial in [false, true] {
+            let mut lm = model(spatial);
+            lm.bending[0].inertia[2] = 0.;
+            let (_, r) = super::super::lumped_mass_response_with_modes(
+                &lm,
+                1,
+                &[0., -135.],
+                1.,
+                NewmarkMethod::Linear,
+                0.,
+            )
+            .unwrap();
+            near(r.roof_disp[1], 19.);
+            near(r.bending_rotations[1][0][1], 1.5);
+        }
+    }
+
+    #[test]
+    fn 曲げせん断型は降伏境界の残差の飛びを時刻とともに報告する() {
+        let sk = StoryTrilinear {
+            k1: 3.,
+            d1: 1.,
+            q1: 3.,
+            d2: 2.,
+            q2: 4.,
+            d3: 3.,
+            q3: 4.1,
+        };
+        for spatial in [false, true] {
+            let mut lm = model(spatial);
+            lm.nonlinear = true;
+            lm.stories[0].skeleton = sk;
+            lm.bending[0].inertia[2] = 0.;
+            if spatial {
+                lm.spatial[0].skeleton_x = sk;
+            }
+            // 2秒の降伏境界 u-θ=7/3 で、回転を消去した加速度は 17.916 と 17.525 mm/s²。
+            let error = bending_shear_time_history(
+                &lm,
+                &[0., -10.207805029048625, 17.7],
+                1.,
+                StiffnessDamping {
+                    h: 0.1,
+                    basis: crate::dynamic::damping::StiffnessKind::Tangent,
+                },
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                error.contains("減衰力が不連続") && error.contains("t=2 s"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn 曲げせん断型のひび割れ後の減衰に曲げ回転を含める() {
+        use crate::dynamic::damping::StiffnessKind::*;
+        let sk = StoryTrilinear {
+            k1: 3.,
+            d1: 1.,
+            q1: 3.,
+            d2: 9.,
+            q2: 9.,
+            d3: 19.,
+            q3: 10.,
+        };
+        for spatial in [false, true] {
+            let mut lm = model(spatial);
+            lm.nonlinear = true;
+            lm.stories[0].skeleton = sk;
+            if spatial {
+                lm.spatial[0].skeleton_x = sk;
+                lm.bending[0].inertia[2] = 0.;
+            }
+            // 並進と回転の 2 自由度。せん断力 Q=(12(u-θ)+36)/17 と曲げモーメント 4θ-Q の釣合い。
+            for (basis, u, theta) in [
+                (Initial, 2.37106427833399, 0.238450743652409),
+                (Tangent, 2.478646495884137, 0.197662696647137),
+                (TangentConstantH, 2.47318855420708, 0.198573898889706),
+            ] {
+                let r = bending_shear_time_history(
+                    &lm,
+                    &[0., -12.],
+                    1.,
+                    StiffnessDamping { h: 0.05, basis },
+                )
+                .unwrap();
+                near(r.roof_disp[1], u);
+                near(r.bending_rotations[1][0][1], theta);
+            }
+        }
+    }
+
+    #[test]
+    fn 水平な第三勾配で並進の減衰をゼロにし曲げ回転の減衰を維持する() {
+        use crate::dynamic::damping::StiffnessKind::*;
+        let sk = StoryTrilinear {
+            k1: 3.,
+            d1: 1.,
+            q1: 3.,
+            d2: 9.,
+            q2: 9.,
+            d3: 19.,
+            q3: 9.,
+        };
+        for spatial in [false, true] {
+            let mut lm = model(spatial);
+            lm.nonlinear = true;
+            lm.stories[0].skeleton = sk;
+            if spatial {
+                lm.spatial[0].skeleton_x = sk;
+                lm.bending[0].inertia[2] = 0.;
+            }
+            // せん断力 9 N、回転剛性 4 N·mm/rad、減衰用並進剛性 0 N/mm の 2 自由度の釣合い。
+            for (basis, u_mm, theta_rad) in [
+                (Tangent, 18.875, 0.4265254418978846),
+                (TangentConstantH, 18.875, 0.42275695300298927),
+            ] {
+                let r = bending_shear_time_history(
+                    &lm,
+                    &[0., -80.],
+                    1.,
+                    StiffnessDamping { h: 0.05, basis },
+                )
+                .unwrap();
+                assert_eq!(r.non_converged_steps, 0);
+                near(r.roof_disp[1], u_mm);
+                near(r.bending_rotations[1][0][1], theta_rad);
+            }
+        }
     }
 
     #[test]

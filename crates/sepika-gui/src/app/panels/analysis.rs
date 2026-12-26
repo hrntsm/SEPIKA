@@ -462,6 +462,20 @@ impl App {
         });
     }
 
+    fn time_integration_ui(ui: &mut egui::Ui, method: &mut sepika_app::analysis::NewmarkMethod) {
+        use sepika_app::analysis::NewmarkMethod;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("積分法（立体架構・質点系共通）");
+            for choice in [NewmarkMethod::Average, NewmarkMethod::Linear] {
+                ui.selectable_value(method, choice, choice.label());
+            }
+        });
+        if *method == NewmarkMethod::Linear {
+            ui.colored_label(crate::theme::WARN_TEXT,
+                "線形加速度法は条件付き安定です。高次モードを含む最短周期に対して時間刻みが十分小さいことを確認してください。");
+        }
+    }
+
     /// 時刻歴応答解析（線形／非線形）。
     fn time_history_section(&mut self, ui: &mut egui::Ui, running: bool) {
         let mut cfg = self.session.state().analysis_cfg;
@@ -478,6 +492,7 @@ impl App {
                          各時刻ステップを Newton 反復で解く時刻歴応答解析。",
                 );
         });
+        Self::time_integration_ui(ui, &mut cfg.th_method);
         if cfg.th_nonlinear {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Newton反復: 最大回数");
@@ -548,7 +563,7 @@ impl App {
                 ThDampingModel::TangentH1,
                 "接線(h1一定)",
             )
-            .on_hover_text("瞬間剛性比例。ω1 を毎ステップ更新し減衰比 h1 を保つ");
+            .on_hover_text("瞬間剛性比例。初期 1 次モードの剛性比から ω1 を近似更新");
             ui.separator();
             ui.label(match cfg.th_damping_model {
                 ThDampingModel::StiffnessProportional
@@ -866,7 +881,19 @@ impl App {
         }
 
         ui.separator();
-        ui.label("時刻歴（立体時刻歴とは独立）");
+        ui.label("時刻歴");
+        Self::time_integration_ui(ui, &mut cfg.th_method);
+        ui.horizontal_wrapped(|ui| {
+            use sepika_app::analysis::StiffnessKind;
+            ui.label("減衰方式");
+            for basis in [
+                StiffnessKind::Initial,
+                StiffnessKind::Tangent,
+                StiffnessKind::TangentConstantH,
+            ] {
+                ui.selectable_value(&mut cfg.lumped_damping_basis, basis, basis.label());
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.label("減衰比 h:");
             ui.add(

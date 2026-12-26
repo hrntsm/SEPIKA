@@ -36,7 +36,10 @@ pub fn vibration_identity(value: &impl serde::Serialize) -> String {
 }
 
 pub(crate) fn vibration_settings(cfg: AnalysisSettings, lumped: bool) -> AnalysisSettings {
-    let mut relevant = AnalysisSettings::default();
+    let mut relevant = AnalysisSettings {
+        th_method: cfg.th_method,
+        ..Default::default()
+    };
     if lumped {
         relevant.lumped_mass_type = cfg.lumped_mass_type;
         relevant.lumped_dim = cfg.lumped_dim;
@@ -47,6 +50,7 @@ pub(crate) fn vibration_settings(cfg: AnalysisSettings, lumped: bool) -> Analysi
         relevant.lumped_target_drift_angle = cfg.lumped_target_drift_angle;
         relevant.lumped_n_modes = cfg.lumped_n_modes;
         relevant.lumped_th_dt = cfg.lumped_th_dt;
+        relevant.lumped_damping_basis = cfg.lumped_damping_basis;
         relevant.lumped_th_damping = cfg.lumped_th_damping;
     } else {
         relevant.th_dir = cfg.th_dir;

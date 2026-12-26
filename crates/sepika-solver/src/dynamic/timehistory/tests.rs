@@ -125,6 +125,51 @@ fn sdof_analytical(t: f64, omega: f64, zeta: f64) -> f64 {
 }
 
 #[test]
+fn 線形加速度法は線形と非線形の両経路で同じ弾性応答になる() {
+    let model = sdof_model();
+    let map = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &map);
+    let mut wave = zero_wave(0.02, 2);
+    wave.accel_x[1] = -16000.;
+    let method = NewmarkMethod::Linear.config();
+    let damping = Damping::StiffnessProportional {
+        h: 0.,
+        omega: 10.,
+        basis: StiffnessKind::Initial,
+    };
+    let linear = linear_time_history_analysis(
+        &model,
+        &map,
+        &reducer,
+        &wave,
+        &method,
+        &damping,
+        &[0.],
+        &[0.],
+        None,
+    )
+    .unwrap();
+    let nonlinear = nonlinear_time_history_analysis(
+        &model,
+        &map,
+        &reducer,
+        &wave,
+        &method,
+        &damping,
+        DampingAccumulation::NonCumulative,
+        &[],
+        &[],
+        NonlinearThCfg::new(20, 1e-8),
+    )
+    .unwrap();
+    // t=0.02 s で変位 1 mm、速度 150 mm/s、加速度 15000 mm/s²。
+    for response in [linear.history, nonlinear.history] {
+        assert!((response.node_disp[1] - 1.).abs() < 1e-10);
+        assert!((response.node_disp[2] - 5.625).abs() < 1e-10);
+    }
+}
+
+#[test]
 fn test_sdof_free_vibration_matches_analytical() {
     let model = sdof_model();
     let dofmap = DofMap::build(&model);
@@ -565,20 +610,26 @@ fn test_nonlinear_time_history_extended_damping_models_run() {
         dt,
     };
 
-    let dampings = vec![
+    let dampings = [
+        Damping::StiffnessProportional {
+            h: 0.05,
+            omega,
+            basis: StiffnessKind::Initial,
+        },
         Damping::StiffnessProportional {
             h: 0.05,
             omega,
             basis: StiffnessKind::Tangent,
         },
-        Damping::TangentStiffnessConstantH {
-            h1: 0.05,
-            omega1e: omega,
+        Damping::StiffnessProportional {
+            basis: StiffnessKind::TangentConstantH,
+            h: 0.05,
+            omega,
         },
         Damping::modal(&[vec![1.0 / m_val.sqrt()]], &[omega], &[0.05]),
     ];
 
-    for damping in &dampings {
+    for (index, damping) in dampings.iter().enumerate() {
         let result = nonlinear_time_history_analysis(
             &base,
             &dofmap0,
@@ -592,6 +643,15 @@ fn test_nonlinear_time_history_extended_damping_models_run() {
             NonlinearThCfg::new(20, 1e-6),
         )
         .expect("extended damping nonlinear TH should converge");
+        // 減衰則の共通化前の立体架構で、30 ステップ後に得た節点変位 [mm] とベースシア [N]。
+        let (disp_mm, shear_n) = [
+            (43.106726628535, 10290.082527),
+            (43.106414639348, 10300.579727),
+            (43.106570576906, 10295.343048),
+            (43.106726628535, 10290.082527),
+        ][index];
+        assert!((result.history.node_disp[n_steps] - disp_mm).abs() < 1e-7);
+        assert!((result.history.base_shear[n_steps] - shear_n).abs() < 1e-3);
         assert_eq!(result.time.len(), n_steps + 1);
         assert_eq!(result.history.node_disp.len(), n_steps + 1);
         assert!(result.peak_disp[1][0].is_finite() && result.peak_disp[1][0] >= 1.0);
@@ -729,6 +789,137 @@ fn test_nonlinear_time_history_convergence() {
     assert!(error.contains("時刻 0.001 s"), "{error}");
     assert!(error.contains("反復上限 1 回"), "{error}");
     assert!(!error.contains("非有限"), "{error}");
+}
+
+fn parallel_damper_model() -> Model {
+    use sepika_core::model::{DamperAttr, DamperKind, DamperProps, DamperSpec, LoadCfg};
+    let mut model = sdof_model();
+    let elem = ElemId(2);
+    model.elements.push(ElementData {
+        id: elem,
+        kind: ElementKind::Damper,
+        section: None,
+        force_regime: ForceRegime::default(),
+        ..model.elements[0].clone()
+    });
+    model.load_cfg = Some(LoadCfg {
+        dampers: vec![DamperSpec {
+            elem,
+            total_weight: 0.,
+        }],
+        ..Default::default()
+    });
+    model.damper_attrs.push(DamperAttr {
+        elem,
+        props: DamperProps {
+            kind: DamperKind::HystereticBilinear,
+            kd: 1000.,
+            qy: 1000.,
+            k2_ratio: 0.,
+            ..Default::default()
+        },
+    });
+    model
+}
+
+#[test]
+fn 降伏境界で減衰力が切り替わる三条件を区別し積分法を自動変更しない() {
+    use DampingAccumulation::*;
+    use StiffnessKind::*;
+    let model = parallel_damper_model();
+    let map = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &map);
+    for (basis, acc, div, stop, peak_mm) in [
+        (Tangent, Cumulative, 2, 13, 15.46141770),
+        (TangentConstantH, NonCumulative, 2, 33, 15.05337021),
+        (TangentConstantH, Cumulative, 1, 7, 14.72328189),
+    ] {
+        let mut wave = zero_wave(0.02 / div as f64, 100 * div);
+        for (n, a) in wave.accel_x.iter_mut().enumerate() {
+            let t = n as f64 / div as f64;
+            *a = 40000. * ((1. - (t - 3.).abs()).max(0.) - (1. - (t - 1.).abs()).max(0.));
+        }
+        let run = |method: NewmarkMethod| {
+            nonlinear_time_history_analysis(
+                &model,
+                &map,
+                &reducer,
+                &wave,
+                &method.config(),
+                &Damping::StiffnessProportional {
+                    h: 0.05,
+                    omega: 10.,
+                    basis,
+                },
+                acc,
+                &[],
+                &[],
+                NonlinearThCfg::new(20, 1e-8),
+            )
+        };
+        let msg = run(NewmarkMethod::Average).err().unwrap().to_string();
+        assert!(
+            msg.contains(&format!("step {stop}・")) && msg.contains("減衰力が不連続"),
+            "{msg}"
+        );
+        let result = run(NewmarkMethod::Linear).unwrap();
+        assert_eq!(result.time.len(), 100 * div + 1);
+        let peak = result
+            .history
+            .node_disp
+            .iter()
+            .map(|u| u.abs())
+            .fold(0., f64::max);
+        assert!((peak - peak_mm).abs() < 1e-7, "{peak}");
+    }
+}
+
+#[test]
+fn 並列の履歴型ダンパーが降伏した後は弾性部材だけに剛性比例減衰が残る() {
+    let model = parallel_damper_model();
+    let map = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &map);
+    let mut wave = zero_wave(0.02, 1);
+    wave.accel_x[1] = -40000.;
+    // 1 t、初回の釣合いは (11000+100C)u=39000。C は順に 20、10、10√2 N·s/mm。
+    for (basis, expected_mm) in [
+        (StiffnessKind::Initial, 3.),
+        (StiffnessKind::Tangent, 3.25),
+        (StiffnessKind::TangentConstantH, 3.1415602610710023),
+    ] {
+        for acc in [
+            DampingAccumulation::NonCumulative,
+            DampingAccumulation::Cumulative,
+        ] {
+            let r = nonlinear_time_history_analysis(
+                &model,
+                &map,
+                &reducer,
+                &wave,
+                &NewmarkCfg {
+                    beta: 0.25,
+                    gamma: 0.5,
+                    dt: 0.02,
+                },
+                &Damping::StiffnessProportional {
+                    h: 0.05,
+                    omega: 10.,
+                    basis,
+                },
+                acc,
+                &[],
+                &[],
+                NonlinearThCfg::new(20, 1e-10),
+            )
+            .unwrap();
+            assert_eq!(r.non_converged_steps, 0);
+            assert!(
+                (r.history.node_disp[1] - expected_mm).abs() < 1e-9,
+                "{basis:?} {acc:?} {:?}",
+                r.history.node_disp
+            );
+        }
+    }
 }
 
 #[test]

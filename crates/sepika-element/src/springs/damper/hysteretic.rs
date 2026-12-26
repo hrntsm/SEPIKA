@@ -75,7 +75,7 @@ impl ElementBehavior for HystereticDamperElement {
     ) -> Result<(), crate::behavior::ElementUpdateError> {
         crate::behavior::validate_trial_increment(du, self.n_dof())?;
         let delong = axial_increment(&self.axis, du);
-        self.trial_elong = self.committed_elong + delong;
+        self.trial_elong += delong;
         let _ = self.mat.trial(self.trial_elong);
         if commit {
             self.mat.commit();
@@ -179,6 +179,25 @@ mod tests {
         du.data[6] = elong - prev;
         let ctx = Ctx { model };
         d.update_state(&du, true, &ctx).unwrap();
+    }
+
+    #[test]
+    fn 反復中の伸びを加算して降伏を判定し試行を破棄できる() {
+        let mut d = hyst_damper(1000., 100., 0.);
+        let ctx = Ctx {
+            model: &Model::default(),
+        };
+        let mut du = LocalVec {
+            data: SmallVec::from_elem(0., 12),
+        };
+        du.data[6] = 0.06;
+        d.update_state(&du, false, &ctx).unwrap();
+        d.update_state(&du, false, &ctx).unwrap();
+        assert!((d.internal_force(&ctx).data[6] - 100.).abs() < 1e-10);
+        assert_eq!(d.tangent_stiffness(&ctx).get(6, 6), 0.);
+        d.revert_state();
+        d.update_state(&du, true, &ctx).unwrap();
+        assert!((d.internal_force(&ctx).data[6] - 60.).abs() < 1e-10);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! 質点系（串団子）時刻歴応答（せん断型多質点系、構造力学）。
 //!
-//! 各層トリリニアの最大点指向型履歴で、Newmark-β 平均加速度法・Newton-Raphson により
-//! 非線形時刻歴応答を解く。減衰は初期剛性比例。
+//! 各層トリリニアの最大点指向型履歴で、Newmark-β 法・Newton-Raphson により
+//! 非線形時刻歴応答を解く。減衰は初期または瞬間剛性比例。
 //!
 //! - [`StickResponse`] — 質点系（せん断型）時刻歴応答解析の結果。
 //! - [`StickDirPeaks`] — 層ピークの方向内訳（X / Y / 45°）。
@@ -9,8 +9,8 @@
 
 use super::model::{LumpedMassModel, StoryTrilinear};
 use crate::common::newton::NewtonCriteria;
-use crate::dynamic::damping::stiffness_proportional_coefficient;
-use crate::dynamic::timehistory::{NewmarkCfg, NewmarkCoeffs};
+use crate::dynamic::damping::StiffnessDamping;
+use crate::dynamic::timehistory::{gap::GapCheck, NewmarkCoeffs, NewmarkMethod};
 use sepika_material::{HysteresisMaterial, HysteresisRule, UniaxialMaterial};
 
 /// 層ピークの方向内訳（下層→上層）。長さは層数。
@@ -100,6 +100,9 @@ pub struct StickResponse {
     pub story_ductility: Vec<f64>,
     /// Newton 反復が上限（[`STICK_NEWTON`]）内に収束しなかった時刻ステップ数。
     pub non_converged_steps: usize,
+    /// 減衰力の切替で釣合い残差がゼロを飛び越えた最初のステップ（初期点は 0）。
+    #[serde(default)]
+    pub first_damping_gap_step: Option<usize>,
     /// 各時刻の層変位 [Ux, Uy, θz]（下層→上層）。3D 再生と 2D の加力方向変位に使う。
     #[serde(default)]
     pub floor_disp: Vec<Vec<[f64; 3]>>,
@@ -117,6 +120,15 @@ pub struct StickResponse {
 }
 
 impl StickResponse {
+    pub fn damping_gap_message(&self) -> Option<String> {
+        let step = self.first_damping_gap_step?;
+        let time_s = self.time.get(step)?;
+        Some(format!(
+            "step {step}・時刻 {time_s} s　{}",
+            crate::dynamic::timehistory::gap::GAP_MESSAGE
+        ))
+    }
+
     pub(crate) fn empty(n: usize) -> Self {
         Self {
             story_peak_drift: vec![0.0; n],
@@ -259,27 +271,20 @@ pub(crate) fn story_spring(sk: &StoryTrilinear) -> HysteresisMaterial {
     })
 }
 
-/// せん断型以外のモデルはエラー。
-/// 質点系（せん断型）モデルの非線形時刻歴応答解析（Newmark-β 平均加速度法・
-/// Newton-Raphson）。せん断型多質点系の復元力特性（各層トリリニア、構造力学）。
-///
-/// - `lm`: 串団子モデル（各層の質量・トリリニア骨格）。
-/// - `accel`: 地動加速度 [mm/s²]。`dt`: 刻み `[s]`。`h`: 減衰定数（初期剛性比例）。
-///
-/// 各層の復元力は最大点指向型トリリニア。減衰は初期剛性比例
-/// `C=(2h/ω1)·K_init`（ω1=1 次固有円振動数）。
+/// せん断型の時刻歴（平均加速度法）。地動加速度 [mm/s²]、刻み [s]。減衰比だけの指定は初期剛性比例。
 pub fn lumped_mass_time_history(
     lm: &LumpedMassModel,
     accel: &[f64],
     dt: f64,
-    h: f64,
+    damping: impl Into<StiffnessDamping>,
 ) -> Result<StickResponse, sepika_math::solver::SolveError> {
     if lm.model_type != super::model::LumpedMassType::EquivalentShear {
         return Err(sepika_math::solver::SolveError::InvalidInput(
             "せん断型時刻歴にはせん断型の質点系を指定してください".into(),
         ));
     }
-    lumped_mass_response_with_modes(lm, 1, accel, dt, h).map(|(_, response)| response)
+    lumped_mass_response_with_modes(lm, 1, accel, dt, NewmarkMethod::Average, damping)
+        .map(|(_, response)| response)
 }
 
 /// 地動加速度 [mm/s²] と刻み [s] から時刻歴と減衰算定に使う固有モード（最低1次）を返す。
@@ -288,11 +293,18 @@ pub fn lumped_mass_response_with_modes(
     n_modes: usize,
     accel: &[f64],
     dt: f64,
-    h: f64,
+    method: NewmarkMethod,
+    damping: impl Into<StiffnessDamping>,
 ) -> Result<(super::LumpedMassModal, StickResponse), sepika_math::solver::SolveError> {
+    let damping = damping.into();
+    if !damping.h.is_finite() || damping.h < 0.0 {
+        return Err(sepika_math::solver::SolveError::InvalidInput(
+            "質点系の減衰比には 0 以上の有限値を指定してください".into(),
+        ));
+    }
     let n_modes = n_modes.max(1);
     if lm.model_type == super::model::LumpedMassType::EquivalentBendingShear {
-        return super::bending::response_with_modes(lm, n_modes, accel, dt, h);
+        return super::bending::response_with_modes(lm, n_modes, accel, dt, method, damping);
     }
     let n = lm.stories.len();
     if n == 0 || !dt.is_finite() || dt <= 0.0 || accel.is_empty() {
@@ -302,7 +314,7 @@ pub fn lumped_mass_response_with_modes(
         ));
     }
     if lm.dim == super::StickDim::Spatial {
-        return super::spatial::response_with_modes(lm, n_modes, accel, dt, h);
+        return super::spatial::response_with_modes(lm, n_modes, accel, dt, method, damping);
     }
     let modal = super::lumped_mass_eigen(lm, n_modes)?;
     let mass: Vec<_> = lm.stories.iter().map(|s| s.mass).collect();
@@ -314,9 +326,9 @@ pub fn lumped_mass_response_with_modes(
         .collect();
 
     let omega1 = super::eigen::damping_omega(lm, &modal);
-    let a1 = stiffness_proportional_coefficient(h, omega1);
+    let mode = &modal.shapes[0];
 
-    let newmark = NewmarkCoeffs::new(&NewmarkCfg::average_accel(), dt);
+    let newmark = NewmarkCoeffs::new(&method.config(), dt);
     let axis = lm.dir.horizontal_index();
 
     let mut u = vec![0.0; n];
@@ -335,13 +347,16 @@ pub fn lumped_mass_response_with_modes(
         let mut u_tr = u.clone();
         let mut step_converged = false;
 
-        for _iter in STICK_NEWTON.iters() {
+        let mut gap: Option<GapCheck> = None;
+        let mut iterations = STICK_NEWTON.iters();
+        let mut saved = None;
+        while iterations.next().is_some() || gap.is_some() {
             let mut q = vec![0.0; n];
             let mut kt = vec![0.0; n];
             for i in 0..n {
                 let (qi, ki) = springs[i].trial(drift(&u_tr, i));
                 q[i] = qi;
-                kt[i] = ki.max(1e-6);
+                kt[i] = ki;
             }
             let mut f_int = vec![0.0; n];
             for i in 0..n {
@@ -349,22 +364,58 @@ pub fn lumped_mass_response_with_modes(
                 f_int[i] = q[i] - q_above;
             }
             let (a_tr, v_tr) = newmark.update_kinematics(u_prev, v_prev, a_prev, &u_tr);
-            let cv = tridiag_stiffness_matvec(&k_init, &v_tr, a1);
+            let (k_damp, a1) = damping.resolve(omega1, &k_init, &kt, |k| {
+                k.iter()
+                    .enumerate()
+                    .map(|(i, ki)| ki * drift(mode, i).powi(2))
+                    .sum()
+            });
+            let mut k_damp = std::borrow::Cow::Borrowed(k_damp.as_slice());
+            if !damping.basis.is_initial() {
+                for (i, &tangent) in kt.iter().enumerate() {
+                    if let Some(delta) = crate::dynamic::damping::stiffness_delta(tangent) {
+                        k_damp.to_mut()[i] += delta;
+                    }
+                }
+            }
+            let cv = tridiag_stiffness_matvec(&k_damp, &v_tr, a1);
             let ma: Vec<_> = mass.iter().zip(&a_tr).map(|(m, a)| m * a).collect();
-            let (r, converged) =
-                super::dynamic_residual(&p, &ma, &cv, &f_int, &mut peak_force_scale);
-            if converged {
+            let r = super::dynamic_residual(&p, &ma, &cv, &f_int);
+            if let Some(check) = &mut gap {
+                if let Some(found) = check.observe(&mut u_tr, &r, &cv) {
+                    if found {
+                        out.first_damping_gap_step = Some(step);
+                    }
+                    break;
+                }
+                continue;
+            }
+            let (balanced, tolerance) =
+                super::check_residual(&r, &p, &ma, &cv, &mut peak_force_scale, step, dt)?;
+            if balanced {
                 step_converged = true;
                 break;
             }
             let (low, diag, up) =
-                effective_tridiagonal(&mass, &kt, &k_init, a1, newmark.c1, newmark.c2);
+                effective_tridiagonal(&mass, &kt, &k_damp, a1, newmark.c1, newmark.c2);
             let du = solve_tridiagonal(&low, &diag, &up, &r);
+            if iterations.is_empty()
+                && !damping.basis.is_initial()
+                && out.first_damping_gap_step.is_none()
+            {
+                gap = GapCheck::new(&u_tr, &du, &r, &cv, tolerance);
+            }
             for i in 0..n {
                 u_tr[i] += du[i];
             }
+            if gap.is_some() {
+                saved = Some((u_tr.clone(), springs.clone()));
+            }
         }
 
+        if let Some(state) = saved {
+            (u_tr, springs) = state;
+        }
         if !step_converged {
             out.non_converged_steps += 1;
         }
@@ -417,7 +468,7 @@ fn tridiag_stiffness_matvec(kt: &[f64], x: &[f64], scale: f64) -> Vec<f64> {
 }
 
 /// 有効接線 `Keff = c1·M + c2·C + K_t` の三重対角成分（下・主・上）。
-/// 接線剛性 `kt` は復元力 K_t に、初期剛性 `k_damp` は減衰 `C=a1·K_init` に用いる。
+/// 反復用の剛性下限を減衰力には適用しない。
 fn effective_tridiagonal(
     mass: &[f64],
     kt: &[f64],
@@ -432,7 +483,9 @@ fn effective_tridiagonal(
     let mut up = vec![0.0; n];
     let cd = c2 * a1;
     for i in 0..n {
-        let [l, d, u] = super::shear_stiffness_row(kt, i);
+        let ki = kt[i].max(1e-6);
+        let above = kt.get(i + 1).map_or(0.0, |k| k.max(1e-6));
+        let [l, d, u] = super::shear_row(i, ki, above);
         let [dl, dd, du] = super::shear_stiffness_row(k_damp, i);
         low[i] = l + cd * dl;
         diag[i] = c1 * mass[i] + d + cd * dd;

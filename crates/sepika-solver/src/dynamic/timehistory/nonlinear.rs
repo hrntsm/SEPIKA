@@ -8,6 +8,7 @@ use super::common::{
     GroundInfluence, NewmarkCoeffs,
 };
 use super::config::{GroundMotion, NewmarkCfg};
+use super::gap::{GapCheck, GAP_MESSAGE};
 use super::recording::{member_forces_nonlinear, NonlinearMemberResponse, ThRecorder};
 use super::result::ResponseResult;
 use super::CommittedMemberForcesObserver;
@@ -19,10 +20,11 @@ use crate::common::elem_loop::apply_du_trial_with_member_loads;
 use crate::common::linear_load::prepare_nonlinear_loads;
 use crate::common::newton::{l2_norm, NewtonCriteria, STATIC_NEWTON};
 use crate::common::tangent::{
-    add_support_spring_f_int, assemble_k, assemble_k_cached_ref, compute_f_int,
+    add_support_spring_f_int, assemble_k, assemble_k_cached_ref, assemble_k_with_elements,
+    compute_f_int,
 };
 use crate::common::transaction::StateSnapshot;
-use crate::dynamic::damping::{Damping, DampingAccumulation};
+use crate::dynamic::damping::{Damping, DampingAccumulation, ElementStiffness};
 use sepika_core::dof::DofMap;
 use sepika_core::model::Model;
 use sepika_element::behavior::ElementBehavior;
@@ -30,7 +32,7 @@ use sepika_element::factory::{
     prepare_nonlinear_elements, PreparedNonlinearElements, StrengthBasis,
 };
 use sepika_math::solver::{make_solver, LinearSolver, SolveError, SolverBackend};
-use sepika_math::sparse::{sparse_matvec, Triplet};
+use sepika_math::sparse::{assemble_csc, sparse_matvec, Triplet};
 
 /// 非線形時刻歴応答解析の設定（Newton 収束条件・長期荷重初期化・記録間引き）。
 #[derive(Clone, Copy, Debug)]
@@ -271,7 +273,16 @@ fn run_nonlinear_time_history(
     let f0_red = reducer.reduce_f(&f0_free);
     let has_long_term = !gravity_case.nodal.is_empty() || !gravity_case.member.is_empty();
 
-    let k_initial_free = assemble_k(model, dofmap, &behaviors);
+    let (k_initial_free, initial_elements) = if damping.is_tangent_based() {
+        let mut triplets = Vec::new();
+        let elements =
+            assemble_k_with_elements(model, dofmap, &behaviors, &mut triplets, |_, k, _| {
+                ElementStiffness::new(k)
+            });
+        (assemble_csc(n_free, triplets), Some(elements))
+    } else {
+        (assemble_k(model, dofmap, &behaviors), None)
+    };
     let k_initial_red = reducer.reduce_k(&k_initial_free);
     let c_red = damping.assemble_c(&m_red, &k_initial_red);
 
@@ -305,7 +316,13 @@ fn run_nonlinear_time_history(
 
     let mut f_damp = sparse_matvec(&c_red, &v);
 
-    let u_mode1: Vec<f64> = if matches!(damping, Damping::TangentStiffnessConstantH { .. }) {
+    let u_mode1: Vec<f64> = if matches!(
+        damping,
+        Damping::StiffnessProportional {
+            basis: crate::dynamic::damping::StiffnessKind::TangentConstantH,
+            ..
+        }
+    ) {
         crate::dynamic::eigen::solve_eigen(model, dofmap, reducer, 1)
             .ok()
             .and_then(|modal| modal.shapes.into_iter().next())
@@ -408,21 +425,46 @@ fn run_nonlinear_time_history(
         let mut du_total = vec![0.0; n_indep];
         let mut converged = false;
 
-        for _iter in cfg.newton.iters() {
-            let (c_tan, k_t_red_precomputed) = if damping.is_tangent_based() {
-                let k_t_free = assemble_k_cached_ref(
+        let mut gap: Option<GapCheck> = None;
+        let mut detected = false;
+        let mut iterations = cfg.newton.iters();
+        while iterations.next().is_some() || gap.is_some() {
+            let (c_tan, k_t_red_precomputed) = if let Some(initial) = &initial_elements {
+                let changes = assemble_k_with_elements(
                     model,
                     dofmap,
                     &behaviors,
-                    &mut k_t_free_cache,
                     &mut k_t_free_triplets_buf,
+                    |i, k, dofs| {
+                        initial[i]
+                            .delta(&k)
+                            .map(|dk| dk.map(|a| a.to_triplets(dofs)))
+                            .map_err(|reason| format!("要素 {:?}: {reason}", model.elements[i].id))
+                    },
                 );
+                let mut extra = Vec::new();
+                for change in changes {
+                    if let Some(dk) = change.map_err(|reason| {
+                        rollback_failed_step(&mut behaviors, &step_snapshot, n + 1, t_next, &reason)
+                    })? {
+                        extra.extend(dk);
+                    }
+                }
+                let delta =
+                    (!extra.is_empty()).then(|| reducer.reduce_k(&assemble_csc(n_free, extra)));
+                let k_t_free = k_t_free_cache.assemble_ref(n_free, &k_t_free_triplets_buf);
                 let k_t_red = reducer.reduce_k_cached_ref(
                     k_t_free,
                     &mut k_t_red_cache,
                     &mut k_t_red_triplets_buf,
                 );
-                let c = damping.assemble_c_tangent(&m_red, k_t_red, &k_initial_red, &u_mode1);
+                let c = damping.assemble_c_with_delta(
+                    &m_red,
+                    k_t_red,
+                    &k_initial_red,
+                    &u_mode1,
+                    delta.as_ref(),
+                );
                 (Some(c), Some(k_t_red))
             } else {
                 (None, None)
@@ -463,6 +505,22 @@ fn run_nonlinear_time_history(
             }
             let r_red = &r_red_buf;
 
+            if let Some(check) = &mut gap {
+                if let Some(found) = check.observe(&mut du_total, r_red, c_v_red) {
+                    detected = found;
+                    break;
+                }
+                step_snapshot.restore(&mut behaviors);
+                reducer.expand_u_into(&du_total, &mut du_free_buf);
+                if apply_du_trial(model, dofmap, &mut behaviors, &du_free_buf).is_err() {
+                    break;
+                }
+                for i in 0..n_indep {
+                    a_trial[i] = c1 * du_total[i] - c3 * v[i] - c4 * a[i];
+                    v_trial[i] = c2 * du_total[i] - c5 * v[i] - c6 * a[i];
+                }
+                continue;
+            }
             let r_norm = l2_norm(r_red);
             let scale = crate::common::newton::dynamic_force_scale(p_dyn_red, m_a_red, c_v_red);
             peak_force_scale = peak_force_scale.max(scale);
@@ -528,6 +586,9 @@ fn run_nonlinear_time_history(
                     )
                 })?;
             let du_red = &du_red_buf;
+            if iterations.is_empty() && damping.is_tangent_based() {
+                gap = GapCheck::new(&du_total, du_red, r_red, c_v_red, cfg.newton.tol * ref_norm);
+            }
             reducer.expand_u_into(du_red, &mut du_free_buf);
             let du_free = &du_free_buf;
 
@@ -556,8 +617,9 @@ fn run_nonlinear_time_history(
                 .all(|v| v.is_finite());
             let reason = if finite {
                 format!(
-                    "全体釣合いが反復上限 {} 回までに収束しません",
-                    cfg.newton.max_iter
+                    "全体釣合いが反復上限 {} 回までに収束しません。{}",
+                    cfg.newton.max_iter,
+                    if detected { GAP_MESSAGE } else { "" }
                 )
             } else {
                 "応答に非有限値があり、全体釣合いが収束しません".to_owned()

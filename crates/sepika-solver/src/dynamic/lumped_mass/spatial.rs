@@ -3,8 +3,8 @@
 use super::eigen::{validate_story_mass, LumpedMassModal};
 use super::model::{LumpedMassModel, StorySpatial};
 use super::time_history::{dir_ductility, story_spring, StickResponse, STICK_NEWTON};
-use crate::dynamic::damping::stiffness_proportional_coefficient;
-use crate::dynamic::timehistory::{NewmarkCfg, NewmarkCoeffs};
+use crate::dynamic::damping::{StiffnessDamping, StiffnessKind};
+use crate::dynamic::timehistory::{gap::GapCheck, NewmarkCoeffs, NewmarkMethod};
 use sepika_material::{HysteresisMaterial, UniaxialMaterial};
 use sepika_math::solver::SolveError;
 
@@ -227,7 +227,8 @@ pub(super) fn response_with_modes(
     n_modes: usize,
     accel: &[f64],
     dt: f64,
-    h: f64,
+    method: NewmarkMethod,
+    damping: StiffnessDamping,
 ) -> Result<(LumpedMassModal, StickResponse), SolveError> {
     let n = lm.stories.len();
     let mass = mass_diag(lm)?;
@@ -246,8 +247,8 @@ pub(super) fn response_with_modes(
 
     let modal = eigen_from_matrices(&mass, &k_init, n_modes)?;
     let omega1 = super::eigen::damping_omega(lm, &modal);
-    let a1 = stiffness_proportional_coefficient(h, omega1);
-    let newmark = NewmarkCoeffs::new(&NewmarkCfg::average_accel(), dt);
+    let mode = modal.shapes_xyz[0].as_flattened();
+    let newmark = NewmarkCoeffs::new(&method.config(), dt);
     let dir_idx = lm.dir.horizontal_index();
 
     let mut u = vec![0.0; nd];
@@ -270,7 +271,10 @@ pub(super) fn response_with_modes(
         let mut u_tr = u.clone();
         let mut step_converged = false;
 
-        for _iter in STICK_NEWTON.iters() {
+        let mut gap: Option<GapCheck> = None;
+        let mut iterations = STICK_NEWTON.iters();
+        let mut saved = None;
+        while iterations.next().is_some() || gap.is_some() {
             let mut f_int = vec![0.0; nd];
             let mut kt_x = vec![0.0; n];
             let mut kt_y = vec![0.0; n];
@@ -278,37 +282,84 @@ pub(super) fn response_with_modes(
                 let rel = relative_at_rigidity(&u_tr, i, &lm.spatial);
                 let (qx, kx) = springs_x[i].trial(rel[0]);
                 let (qy, ky) = springs_y[i].trial(rel[1]);
-                kt_x[i] = kx.max(1e-6);
-                kt_y[i] = ky.max(1e-6);
+                kt_x[i] = kx;
+                kt_y[i] = ky;
                 let mz = lm.spatial[i].kr.max(0.0) * rel[2];
                 add_story_force(&mut f_int, i, &lm.spatial, qx, qy, mz);
             }
             let (a_tr, v_tr) = newmark.update_kinematics(u_prev, v_prev, a_prev, &u_tr);
-            let cv = k_matvec(&k_init, &v_tr, nd, a1);
+            let assemble = |for_solve: bool| {
+                assemble_spatial_k(&lm.spatial, |i, c| {
+                    let (k, k1) = match c {
+                        0 => (kt_x[i], lm.spatial[i].skeleton_x.k1),
+                        1 => (kt_y[i], lm.spatial[i].skeleton_y.k1),
+                        _ => return 1.0,
+                    };
+                    (if for_solve { k.max(1e-6) } else { k }) / k1.max(1e-9)
+                })
+            };
+            let tangent = (damping.basis != StiffnessKind::Initial).then(|| assemble(false));
+            let (k_damp, a1) =
+                damping.resolve(omega1, &k_init, tangent.as_ref().unwrap_or(&k_init), |k| {
+                    super::modal_stiffness(k, mode)
+                });
+            let mut k_damp = std::borrow::Cow::Borrowed(k_damp.as_slice());
+            if tangent.is_some() {
+                for i in 0..n {
+                    for (axis, kt) in [kt_x[i], kt_y[i]].into_iter().enumerate() {
+                        if let Some(delta) = crate::dynamic::damping::stiffness_delta(kt) {
+                            let b = rigidity_translation_coefficients(&lm.spatial, i, axis, 3);
+                            super::add_outer(k_damp.to_mut(), nd, &b, delta);
+                        }
+                    }
+                }
+            }
+            let cv = k_matvec(&k_damp, &v_tr, nd, a1);
             let ma: Vec<_> = mass.iter().zip(&a_tr).map(|(m, a)| m * a).collect();
-            let (r, converged) =
-                super::dynamic_residual(&p, &ma, &cv, &f_int, &mut peak_force_scale);
-            if converged {
+            let r = super::dynamic_residual(&p, &ma, &cv, &f_int);
+            if let Some(check) = &mut gap {
+                if let Some(found) = check.observe(&mut u_tr, &r, &cv) {
+                    if found {
+                        out.first_damping_gap_step = Some(step);
+                    }
+                    break;
+                }
+                continue;
+            }
+            let (balanced, tolerance) =
+                super::check_residual(&r, &p, &ma, &cv, &mut peak_force_scale, step, dt)?;
+            if balanced {
                 step_converged = true;
                 break;
             }
-            let kt = assemble_spatial_k(&lm.spatial, |i, c| match c {
-                0 => kt_x[i] / lm.spatial[i].skeleton_x.k1.max(1e-9),
-                1 => kt_y[i] / lm.spatial[i].skeleton_y.k1.max(1e-9),
-                _ => 1.0,
-            });
+            let kt = match &tangent {
+                Some(k) if kt_x.iter().chain(&kt_y).all(|&k| k >= 1e-6) => k,
+                _ => &assemble(true),
+            };
             let mut keff = vec![0.0; nd * nd];
             let cd = newmark.c2 * a1;
             for i in 0..nd {
                 for j in 0..nd {
-                    keff[i * nd + j] = kt[i * nd + j] + cd * k_init[i * nd + j];
+                    keff[i * nd + j] = kt[i * nd + j] + cd * k_damp[i * nd + j];
                 }
                 keff[i * nd + i] += newmark.c1 * mass[i];
             }
             let du = solve_dense(&keff, &r, nd);
+            if iterations.is_empty()
+                && !damping.basis.is_initial()
+                && out.first_damping_gap_step.is_none()
+            {
+                gap = GapCheck::new(&u_tr, &du, &r, &cv, tolerance);
+            }
             for i in 0..nd {
                 u_tr[i] += du[i];
             }
+            if gap.is_some() {
+                saved = Some((u_tr.clone(), springs_x.clone(), springs_y.clone()));
+            }
+        }
+        if let Some(state) = saved {
+            (u_tr, springs_x, springs_y) = state;
         }
         if !step_converged {
             out.non_converged_steps += 1;
@@ -379,6 +430,81 @@ mod tests {
     }
 
     #[test]
+    fn 偏心の向きで重心変位を保ち降伏と反転を通じてねじりの符号が変わる() {
+        let sk = StoryTrilinear {
+            k1: 40000.,
+            d1: 1.,
+            q1: 40000.,
+            d2: 8.5,
+            q2: 100000.,
+            d3: 48.5,
+            q3: 101600.,
+        };
+        let mut lm = LumpedMassModel::from_stories(
+            LumpedMassType::EquivalentShear,
+            vec![StoryStick {
+                story: sepika_core::ids::StoryId(1),
+                mass: 100.,
+                height: 4000.,
+                skeleton: sk,
+            }],
+        );
+        lm.dim = StickDim::Spatial;
+        let mut wave = [0.; 10];
+        wave[2] = -4500.;
+        wave[4] = 4500.;
+        for sign in [1., -1.] {
+            lm.spatial = vec![StorySpatial {
+                j: 3e8,
+                mass_xy: [0.; 2],
+                rigidity_xy: [0., sign * 1000.],
+                kr: 1.6e11,
+                k1_x: sk.k1,
+                k1_y: 80000.,
+                skeleton_x: sk,
+                skeleton_y: StoryTrilinear::elastic(80000.),
+            }];
+            // 75 t と 25 t の 2 質点を独立に解き、重心変位と 4 m 離れた 2 点間の回転に換算した値。
+            for (basis, q3_n, expected) in [
+                (
+                    StiffnessKind::Initial,
+                    101600.,
+                    [(12.1835021, 0.0010188862), (-11.4411637, -0.0012388555)],
+                ),
+                (
+                    StiffnessKind::Tangent,
+                    101600.,
+                    [(13.7737701, 0.0008178791), (-13.0871031, -0.0012760665)],
+                ),
+                (
+                    StiffnessKind::Tangent,
+                    20000.,
+                    [(13.85052825, 0.00080096638), (-12.18375984, -0.00118560710)],
+                ),
+            ] {
+                lm.stories[0].skeleton.q3 = q3_n;
+                lm.spatial[0].skeleton_x.q3 = q3_n;
+                let (_, r) = response_with_modes(
+                    &lm,
+                    1,
+                    &wave,
+                    0.05,
+                    NewmarkMethod::Average,
+                    StiffnessDamping { h: 0.05, basis },
+                )
+                .unwrap();
+                assert_eq!(r.non_converged_steps, 0);
+                for (step, (u_mm, theta_rad)) in [4, 9].into_iter().zip(expected) {
+                    let [x, y, rz] = r.floor_disp[step][0];
+                    assert!((x - u_mm).abs() < 4e-6);
+                    assert_eq!(y, 0.);
+                    assert!((rz - sign * theta_rad).abs() < 6e-10);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn spatial_eigen_uses_skeleton_k1_not_stale_field() {
         let mass = 10.0;
         let kx = 100.0;
@@ -420,8 +546,15 @@ mod tests {
         for (g, want) in modal.period.iter().zip(expected.iter()) {
             assert!((g - want).abs() / want < 1e-6, "period {g} vs {want}");
         }
-        let (modes, response) =
-            super::super::lumped_mass_response_with_modes(&lm, 3, &[0., 1.], 0.01, 0.02).unwrap();
+        let (modes, response) = super::super::lumped_mass_response_with_modes(
+            &lm,
+            3,
+            &[0., 1.],
+            0.01,
+            NewmarkMethod::Average,
+            0.02,
+        )
+        .unwrap();
         assert_eq!(modes.period, modal.period);
         assert_eq!(response.time.len(), 2);
         let mut lm = lm;

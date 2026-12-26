@@ -24,26 +24,55 @@ pub use time_history::{
 
 /// 下層から並ぶ層剛性のせん断型剛性行列の第 i 行を [下対角, 主対角, 上対角] で返す。
 fn shear_stiffness_row(k: &[f64], i: usize) -> [f64; 3] {
-    let above = k.get(i + 1).copied().unwrap_or(0.0);
-    [if i == 0 { 0.0 } else { -k[i] }, k[i] + above, -above]
+    shear_row(i, k[i], k.get(i + 1).copied().unwrap_or(0.0))
 }
 
-fn dynamic_residual(
+fn shear_row(i: usize, current: f64, above: f64) -> [f64; 3] {
+    [if i == 0 { 0.0 } else { -current }, current + above, -above]
+}
+
+fn add_outer(k: &mut [f64], nd: usize, b: &[(usize, f64)], c: f64) {
+    for &(i, x) in b {
+        for &(j, y) in b {
+            k[i * nd + j] += c * x * y;
+        }
+    }
+}
+
+fn modal_stiffness(k: &[f64], mode: &[f64]) -> f64 {
+    k.chunks_exact(mode.len())
+        .zip(mode)
+        .map(|(row, u)| u * row.iter().zip(mode).map(|(k, v)| k * v).sum::<f64>())
+        .sum()
+}
+
+fn dynamic_residual(p: &[f64], ma: &[f64], cv: &[f64], internal: &[f64]) -> Vec<f64> {
+    (0..p.len())
+        .map(|i| p[i] - ma[i] - cv[i] - internal[i])
+        .collect()
+}
+
+fn check_residual(
+    r: &[f64],
     p: &[f64],
     ma: &[f64],
     cv: &[f64],
-    internal: &[f64],
     peak_scale: &mut f64,
-) -> (Vec<f64>, bool) {
+    step: usize,
+    dt: f64,
+) -> Result<(bool, f64), sepika_math::solver::SolveError> {
     use crate::common::newton::{dynamic_force_scale, dynamic_reference_norm};
-    let r: Vec<_> = (0..p.len())
-        .map(|i| p[i] - ma[i] - cv[i] - internal[i])
-        .collect();
     let scale = dynamic_force_scale(p, ma, cv);
     *peak_scale = peak_scale.max(scale);
     let reference = dynamic_reference_norm(scale, *peak_scale);
-    let norm = r.iter().map(|v| v * v).sum::<f64>().sqrt();
-    (r, STICK_NEWTON.converged(norm, reference))
+    let norm = crate::common::newton::l2_norm(r);
+    if !norm.is_finite() || !reference.is_finite() {
+        return Err(sepika_math::solver::SolveError::NonConvergence(format!("質点系時刻歴 step {step}・時刻 {} s の釣合い残差または基準値が非有限です。積分法と時間刻みを確認してください。", step as f64*dt)));
+    }
+    Ok((
+        STICK_NEWTON.converged(norm, reference),
+        STICK_NEWTON.tol * reference,
+    ))
 }
 
 /// 質点系解析の保存用結果（モデル・固有値・時刻歴）。
@@ -176,6 +205,22 @@ mod tests {
                         skeleton_y: StoryTrilinear::elastic(40.0),
                     }];
                 }
+                // m=1、k=40、刻み0.1秒、線形加速度法の初回の有効剛性は640 N/mm。
+                let (_, linear) = lumped_mass_response_with_modes(
+                    &lm,
+                    1,
+                    &[0., 640., 0.],
+                    0.1,
+                    crate::dynamic::timehistory::NewmarkMethod::Linear,
+                    0.,
+                )
+                .unwrap();
+                for (actual, expected) in linear.roof_disp.iter().zip([0., -1., -5.625]) {
+                    assert!(
+                        (actual - expected).abs() < 1e-10,
+                        "{dim:?}/{dir:?}: {actual}"
+                    );
+                }
                 for (input, expected) in [
                     (
                         vec![0.0, 100.0, 0.0],
@@ -302,6 +347,144 @@ mod tests {
                 d3,
                 q3,
             },
+        }
+    }
+
+    #[test]
+    fn 線形加速度法で非有限の残差を未収束の参考値として返さない() {
+        let lm = LumpedMassModel::from_stories(
+            LumpedMassType::EquivalentShear,
+            vec![stick(1., 4., 1., 2., 5., 3., 5.1)],
+        );
+        let err = lumped_mass_response_with_modes(
+            &lm,
+            1,
+            &[0., 1e200],
+            0.1,
+            crate::dynamic::timehistory::NewmarkMethod::Linear,
+            0.,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("非有限") && err.contains("step 1"), "{err}");
+    }
+
+    #[test]
+    fn せん断型は降伏をまたぐ未収束の時刻を記録し診断点を採用しない() {
+        use crate::dynamic::damping::{StiffnessDamping, StiffnessKind};
+        let story = stick(1., 4., 1., 2., 5., 3., 5.1);
+        let mut lm = LumpedMassModel::from_stories(LumpedMassType::EquivalentShear, vec![story]);
+        lm.nonlinear = true;
+        for dim in [StickDim::Planar, StickDim::Spatial] {
+            lm.dim = dim;
+            if dim == StickDim::Spatial {
+                lm.spatial = vec![StorySpatial {
+                    j: 1.,
+                    mass_xy: [0.; 2],
+                    rigidity_xy: [0.; 2],
+                    k1_x: 4.,
+                    k1_y: 4.,
+                    kr: 8.,
+                    skeleton_x: story.skeleton,
+                    skeleton_y: story.skeleton,
+                }];
+            }
+            // 初回 u=1.5、v=3。次の u=2 で v=-2、必要外力は -11.20 N と -11.02 N。
+            let r = lumped_mass_time_history(
+                &lm,
+                &[0., -10.8, 11.1],
+                1.,
+                StiffnessDamping {
+                    h: 0.1,
+                    basis: StiffnessKind::Tangent,
+                },
+            )
+            .unwrap();
+            assert_eq!(r.non_converged_steps, 1, "{r:?}");
+            assert_eq!(r.first_damping_gap_step, Some(2));
+            assert!(r.damping_gap_message().unwrap().contains("時刻 2 s"));
+            assert!((r.roof_disp[2] - 2.).abs() > 0.01);
+        }
+    }
+
+    #[test]
+    fn 第三勾配が非正のとき減衰をゼロにし反転後は正の接線に戻す() {
+        use crate::dynamic::damping::{StiffnessDamping, StiffnessKind};
+        let wave = [0., 0., -4500., 0., 4500., 0.];
+        // 独立した 1 質点解析の 0.15、0.20、0.25 秒の変位 [mm]。
+        for (q3_n, expected) in [
+            (20000., [9.24277526, 13.88391888, 10.81466946]),
+            (100000., [9.23349057, 13.77948113, 10.44054687]),
+            (100016., [9.23348658, 13.77945187, 10.44045668]),
+        ] {
+            let story = stick(100., 40000., 1., 8.5, 100000., 48.5, q3_n);
+            let lm = LumpedMassModel::from_stories(LumpedMassType::EquivalentShear, vec![story]);
+            let damping = StiffnessDamping {
+                h: 0.05,
+                basis: StiffnessKind::Tangent,
+            };
+            let r = lumped_mass_time_history(&lm, &wave, 0.05, damping).unwrap();
+            assert_eq!(r.non_converged_steps, 0);
+            for (&u_mm, ref_mm) in r.roof_disp[3..=5].iter().zip(expected) {
+                assert!((u_mm - ref_mm).abs() < 4e-6, "{q3_n}: {u_mm} != {ref_mm}");
+            }
+        }
+    }
+
+    #[test]
+    fn せん断型のひび割れをまたぐステップで減衰を更新し反転後も追従する() {
+        use crate::dynamic::damping::{StiffnessDamping, StiffnessKind::*};
+        let story = stick(100., 40000., 1., 8.5, 100000., 1008.5, 140000.);
+        let mut lm = LumpedMassModel::from_stories(LumpedMassType::EquivalentShear, vec![story]);
+        lm.nonlinear = true;
+        let mut wave = [0.; 21];
+        wave[2] = -3000.;
+        wave[4] = 3000.;
+        for dim in [StickDim::Planar, StickDim::Spatial] {
+            lm.dim = dim;
+            for dir in [SeismicDir::X, SeismicDir::Y] {
+                lm.dir = dir;
+                if dim == StickDim::Spatial {
+                    // 水平の重根では初期 1 次モードが加振方向に定まらない。
+                    let other = StoryTrilinear::elastic(60000.);
+                    let (x, y) = if dir == SeismicDir::X {
+                        (story.skeleton, other)
+                    } else {
+                        (other, story.skeleton)
+                    };
+                    lm.spatial = vec![StorySpatial {
+                        j: 100.,
+                        mass_xy: [0.; 2],
+                        rigidity_xy: [0.; 2],
+                        k1_x: x.k1,
+                        k1_y: y.k1,
+                        kr: 80000.,
+                        skeleton_x: x,
+                        skeleton_y: y,
+                    }];
+                }
+                // 初回の釣合いは (1680 + 40 C/m) u = 2680。以降の期待値は外部解析で得た節点変位。
+                for (basis, expected) in [
+                    (Initial, 1.52272727272727),
+                    (Tangent, 1.58018867924528),
+                    (TangentConstantH, 1.56197446585924),
+                ] {
+                    let damping = StiffnessDamping { h: 0.05, basis };
+                    let r = lumped_mass_time_history(&lm, &wave, 0.05, damping).unwrap();
+                    assert_eq!(r.non_converged_steps, 0);
+                    assert!(
+                        (r.roof_disp[2] - expected).abs() < 1e-10,
+                        "{dim:?} {dir:?} {basis:?} {:?}",
+                        r.roof_disp
+                    );
+                    if basis == Tangent {
+                        for (step, expected) in [(5, 4.69560036), (9, -10.27809177), (15, 7.76543)]
+                        {
+                            assert!((r.roof_disp[step] - expected).abs() < 5e-6);
+                        }
+                    }
+                }
+            }
         }
     }
 
