@@ -2,7 +2,9 @@
 
 [設計判断](../adr/0307-calculation-report.md) ｜ [記載事項](requirements.md) ｜ [標準章構成](chapters.md) ｜ [検証仕様](../v_and_v/report-spec.md)
 
-【独自提案】Phase 1 で定める論理構造と不変条件。以下の名前は説明用で、公開 Rust API やファイル形式は未確定。現在の[計算時入力と根拠の閲覧](../../docs/guide/results/view-help/references.md)、[保存結果の有効性](../../docs/guide/files/formats/project/results.md)を引き継ぐ。
+【独自提案】Phase 1 で定めた全体版の論理構造と不変条件。以下の名前は説明用。[計算時入力と根拠の閲覧](../../docs/guide/results/view-help/references.md)、[保存結果の有効性](../../docs/guide/files/formats/project/results.md)を引き継ぐ。
+
+Phase 2 の[抜粋版](../../docs/guide/preparation/11_出力と保存.md)は[形式版1のスキーマ](../../crates/sepika-app/src/app/report/report.schema.json)と[方法・単位](../../crates/sepika-app/src/app/report/methods.json)を同梱する。法令の記載事項の自動照合、設計者の記述・確認、添付、改訂間の追跡は含めない。計算時の記録がない既存データから判定を作り直さない。
 
 ## 一式と版
 
