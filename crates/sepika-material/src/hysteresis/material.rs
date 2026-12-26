@@ -733,6 +733,108 @@ mod tests {
     }
 
     #[test]
+    fn 同じ二折線でも移動硬化と原点指向型では除荷時の残留変形が異なる() {
+        let mut moving = crate::Bilinear::new(10_000., 300_000., 0.01);
+        let mut origin = HysteresisMaterial::new(HysteresisRule::OriginOriented {
+            yield_point: (300_000., 30.),
+            ultimate: (327_000., 300.),
+        });
+        // 60 mm で 303 kN。移動硬化のゼロ力点は 29.7 mm、原点指向型は 0 mm。
+        for (drift_mm, moving_n, origin_n) in [
+            (30., 300_000., 300_000.),
+            (60., 303_000., 303_000.),
+            (30., 3_000., 151_500.),
+            (29.7, 0., 149_985.),
+            (0., -297_000., 0.),
+            (-30., -300_000., -300_000.),
+        ] {
+            assert_relative_eq!(moving.trial(drift_mm).0, moving_n, epsilon = 1e-7);
+            assert_relative_eq!(origin.trial(drift_mm).0, origin_n, epsilon = 1e-7);
+            moving.commit();
+            origin.commit();
+        }
+    }
+
+    #[test]
+    fn 標準型は内側で再反転すると直近の反転振幅で骨格に戻る() {
+        let mut standard = HysteresisMaterial::new(HysteresisRule::Standard {
+            crack: (100_000., 10.),
+            yield_point: (300_000., 50.),
+            ultimate: (325_000., 300.),
+        });
+        // 同じ単調骨格を持つ独立な二つの移動硬化ばねは、各々の塑性変形を保持する。
+        let mut first = crate::Bilinear::new(5_000., 50_000., 0.);
+        let mut second = crate::Bilinear::new(5_000., 250_000., 0.02);
+        for (drift_mm, standard_n, parallel_n) in [
+            (-12., -110_000., -110_000.),
+            (6., 70_000., 70_000.),
+            (-5., -40_000., -40_000.),
+            (-6., -60_000., -50_000.),
+            (-12., -110_000., -110_000.),
+        ] {
+            let sum_n = first.trial(drift_mm).0 + second.trial(drift_mm).0;
+            assert_relative_eq!(standard.trial(drift_mm).0, standard_n, epsilon = 1e-7);
+            assert_relative_eq!(sum_n, parallel_n, epsilon = 1e-7);
+            standard.commit();
+            first.commit();
+            second.commit();
+        }
+    }
+
+    #[test]
+    fn 武田型は降伏前は骨格を逆行し降伏後は経験振幅に応じて除荷剛性が低下する() {
+        let mut spring = HysteresisMaterial::new(HysteresisRule::Takeda {
+            crack: (100_000., 10.),
+            yield_point: (300_000., 50.),
+            ultimate: (325_000., 300.),
+            alpha: 0.4,
+        });
+        // 塑性率 2 の除荷直線は 59.755009 mm で力がゼロになり、負側の降伏点を指向する。
+        for (drift_mm, force_n, stiffness_n_per_mm) in [
+            (20., 150_000., 5_000.),
+            (15., 125_000., 5_000.),
+            (100., 305_000., 100.),
+            (90., 229_214.171_674, 7_578.582_833),
+            (0., -163_331.977_513, 2_733.360_450),
+            (-60., -301_000., 100.),
+        ] {
+            let (force, tangent) = spring.trial(drift_mm);
+            assert_relative_eq!(force, force_n, epsilon = 1e-6);
+            assert_relative_eq!(tangent, stiffness_n_per_mm, epsilon = 1e-6);
+            spring.commit();
+        }
+    }
+
+    #[test]
+    fn 原点指向型の並列ばねは原点通過後に未経験側の降伏点へ向かう() {
+        let mut first = HysteresisMaterial::new(HysteresisRule::OriginOriented {
+            yield_point: (50_000., 10.),
+            ultimate: (50_000., 300.),
+        });
+        let mut second = HysteresisMaterial::new(HysteresisRule::OriginOriented {
+            yield_point: (250_000., 50.),
+            ultimate: (275_000., 300.),
+        });
+        // 20 mm では第1ばねだけが降伏。除荷時は 2.5 + 5、負側は 5 + 5 kN/mm。
+        for (drift_mm, force_n, stiffness_n_per_mm) in [
+            (20., 150_000., 5_000.),
+            (10., 75_000., 7_500.),
+            (-5., -50_000., 10_000.),
+        ] {
+            let (q1_n, k1_n_per_mm) = first.trial(drift_mm);
+            let (q2_n, k2_n_per_mm) = second.trial(drift_mm);
+            assert_relative_eq!(q1_n + q2_n, force_n, epsilon = 1e-7);
+            assert_relative_eq!(
+                k1_n_per_mm + k2_n_per_mm,
+                stiffness_n_per_mm,
+                epsilon = 1e-7
+            );
+            first.commit();
+            second.commit();
+        }
+    }
+
+    #[test]
     fn test_origin_oriented_unloads_to_origin() {
         let rule = HysteresisRule::OriginOriented {
             yield_point: (100.0, 0.01),
