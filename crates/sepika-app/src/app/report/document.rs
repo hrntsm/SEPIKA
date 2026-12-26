@@ -1,0 +1,264 @@
+//! 表示形式を決める前に、収録する章・表と各行の参照先を固定する。
+use super::*;
+
+pub(super) struct Chapter {
+    pub title: &'static str,
+    pub markdown: &'static str,
+    pub html: &'static str,
+    pub data: &'static str,
+    pub blocks: Vec<Block>,
+}
+
+pub(super) enum Block {
+    Note(String),
+    Table(Table),
+}
+
+pub(super) struct Table {
+    pub title: String,
+    pub columns: &'static [&'static str],
+    pub rows: Vec<Row>,
+}
+
+#[derive(Default)]
+pub(super) struct Row {
+    pub cells: Vec<String>,
+    pub target: Option<Target>,
+    pub links: Vec<String>,
+    pub attention: bool,
+    pub jumps: Vec<(usize, String)>,
+    pub data: Option<&'static str>,
+}
+
+pub(super) struct Target {
+    pub id: String,
+    pub label: String,
+    pub pointer: String,
+}
+
+impl Chapter {
+    fn note(&mut self, text: impl Into<String>) {
+        self.blocks.push(Block::Note(text.into()));
+    }
+
+    fn table(&mut self, title: impl Into<String>, columns: &'static [&'static str]) -> &mut Table {
+        self.blocks.push(Block::Table(Table {
+            title: title.into(),
+            columns,
+            rows: Vec::new(),
+        }));
+        let Some(Block::Table(table)) = self.blocks.last_mut() else {
+            unreachable!()
+        };
+        table
+    }
+
+    pub(super) fn rows(&self) -> impl Iterator<Item = &Row> {
+        self.blocks.iter().flat_map(|block| match block {
+            Block::Table(table) => table.rows.as_slice(),
+            Block::Note(_) => &[],
+        })
+    }
+}
+
+impl Table {
+    fn row(&mut self, cells: Vec<String>) -> &mut Row {
+        debug_assert_eq!(cells.len(), self.columns.len(), "{}", self.title);
+        self.rows.push(Row {
+            cells,
+            ..Default::default()
+        });
+        self.rows.last_mut().unwrap()
+    }
+}
+
+impl Row {
+    fn at(
+        &mut self,
+        id: impl Into<String>,
+        label: impl Into<String>,
+        pointer: impl Into<String>,
+    ) -> &mut Self {
+        self.target = Some(Target {
+            id: id.into(),
+            label: label.into(),
+            pointer: pointer.into(),
+        });
+        self
+    }
+
+    fn link(&mut self, id: impl Into<String>) -> &mut Self {
+        self.links.push(id.into());
+        self
+    }
+
+    fn jump(&mut self, column: usize, id: impl Into<String>) -> &mut Self {
+        debug_assert!(column < self.cells.len());
+        self.jumps.push((column, id.into()));
+        self
+    }
+
+    fn source(&mut self, id: Option<&String>) -> &mut Self {
+        if let Some(id) = id {
+            self.link(format!("run-{id}"));
+        }
+        self
+    }
+
+    fn flag(&mut self, attention: bool) -> &mut Self {
+        self.attention = attention;
+        self
+    }
+}
+
+macro_rules! cells {
+    ($($value:expr),+ $(,)?) => {vec![$(($value).to_string()),+]};
+}
+
+mod inputs;
+mod results;
+
+macro_rules! chapter {
+    ($name:literal, $title:literal, $data:literal) => {
+        Chapter {
+            title: $title,
+            markdown: concat!("markdown/", $name, ".md"),
+            html: concat!("html/", $name, ".html"),
+            data: concat!("data/", $data, ".json"),
+            blocks: Vec::new(),
+        }
+    };
+}
+
+impl Report<'_> {
+    pub(super) fn chapters(
+        &self,
+        coverage: &[coverage::Requirement<'_>],
+    ) -> Result<Vec<Chapter>, String> {
+        let mut chapters = Vec::new();
+        let mut overview = chapter!("00_計算概要", "00　計算概要", "sources");
+        self.overview(&mut overview);
+        chapters.push(overview);
+        let mut materials = chapter!("02_使用構造材料", "02　使用構造材料", "model");
+        let mut structure = chapter!("04_構造計算モデル", "04　構造計算モデル", "model");
+        self.inputs(&mut materials, &mut structure);
+        chapters.extend([materials, structure]);
+        let mut loads = chapter!("05_荷重・外力", "05　荷重・外力", "model");
+        self.loads(&mut loads);
+        chapters.push(loads);
+        if self.options.checks {
+            let mut checks = chapter!("07_断面検定", "07　断面検定", "checks");
+            self.sections(&mut checks);
+            chapters.push(checks);
+            let mut floor = chapter!("08_床板・二次部材", "08　床板・二次部材", "checks");
+            self.floor(&mut floor);
+            chapters.push(floor);
+        }
+        if self.options.drift {
+            let mut c = chapter!("10_層間変形角", "10　層間変形角", "drift");
+            self.drifts(&mut c);
+            chapters.push(c);
+        }
+        if self.options.metrics {
+            let mut c = chapter!("11_剛性率・偏心率等", "11　剛性率・偏心率等", "metrics");
+            self.story_metrics(&mut c);
+            chapters.push(c);
+        }
+        if self.options.holding {
+            let mut c = chapter!("12_保有水平耐力", "12　保有水平耐力", "holding");
+            self.capacity(&mut c);
+            chapters.push(c);
+        }
+        let mut diagnostics = chapter!("13_計算診断", "13　計算診断", "diagnostics");
+        self.diagnoses(&mut diagnostics);
+        chapters.push(diagnostics);
+        let mut catalog = chapter!("記載事項一覧", "記載事項一覧", "coverage");
+        self.requirements(&mut catalog, coverage);
+        chapters.push(catalog);
+        let mut methods = chapter!("算出方法", "算出方法と単位", "methods");
+        let data: serde_json::Value =
+            serde_json::from_str(include_str!("methods.json")).map_err(|e| e.to_string())?;
+        methods.note(data["limitations"].as_str().unwrap_or_default());
+        let table = methods.table("方法の定義", &["方法ID", "掲載節", "記録内容"]);
+        for (id, method) in data["methods"]
+            .as_object()
+            .ok_or("算出方法の定義がありません")?
+        {
+            let detail = method
+                .as_object()
+                .ok_or("算出方法の定義が不正です")?
+                .iter()
+                .filter(|(key, _)| *key != "chapter")
+                .map(|(key, v)| {
+                    format!(
+                        "{key}　{}",
+                        v.as_str().map_or_else(|| v.to_string(), str::to_owned)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ／ ");
+            table
+                .row(cells![
+                    id,
+                    method["chapter"].as_str().unwrap_or("—"),
+                    detail
+                ])
+                .at(
+                    format!("method-{id}"),
+                    format!("方法 {id}"),
+                    format!("/methods/{id}"),
+                );
+        }
+        let table = methods.table("単位", &["項目", "単位"]);
+        for (key, v) in data["units"].as_object().ok_or("単位がありません")? {
+            table.row(cells![key, v.as_str().unwrap_or("—")]);
+        }
+        chapters.push(methods);
+        Ok(chapters)
+    }
+
+    fn requirements(&self, c: &mut Chapter, coverage: &[coverage::Requirement<'_>]) {
+        c.note(format!("記載事項版 {}　X {} ／ Y {}。適用条件と別途資料は設計者が確認してください。取得元は入＝入力、算＝計算、設＝設計者、別＝別途資料です。",coverage::CATALOG_VERSION,self.options.route_x.label(),self.options.route_y.label()));
+        let table = c.table(
+            "方向別の記載状況",
+            &["ID", "明示事項", "節", "取得元", "X", "Y"],
+        );
+        for (i, item) in coverage.iter().enumerate() {
+            let status = |r: &coverage::Coverage<'_>| {
+                format!(
+                    "{}{}　{}",
+                    if r.in_route.is_none() {
+                        "適用未確認・"
+                    } else {
+                        ""
+                    },
+                    r.status,
+                    r.gaps.join("、")
+                )
+            };
+            let row = table.row(cells![
+                item.id,
+                item.description,
+                item.section,
+                item.origin,
+                status(&item.x),
+                status(&item.y)
+            ]);
+            row.at(format!("requirement-{}", item.id), item.id, format!("/{i}"))
+                .flag(!item.x.gaps.is_empty() || !item.y.gaps.is_empty());
+            let mut ids = std::collections::BTreeSet::new();
+            for r in [&item.x, &item.y] {
+                row.data = row.data.or(r.file);
+                for &id in &r.evidence_ids {
+                    if ids.insert(id) {
+                        row.link(id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn value<T: std::fmt::Display>(v: Option<T>) -> String {
+    v.map_or_else(|| "—".into(), |v| v.to_string())
+}

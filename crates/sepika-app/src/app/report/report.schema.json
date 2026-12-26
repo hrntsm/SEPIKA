@@ -1,11 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SEPIKA 電子計算書の抜粋（第2版）",
+  "title": "SEPIKA 電子計算書の抜粋（第3版）",
   "description": "ルートは manifest.json。data/ 内の各 JSON は拡張子を除いたファイル名の $defs を参照。",
   "type": "object",
-  "required": ["schema_version", "options", "catalog_version", "report_id", "revision", "generated_unix_ms", "timezone", "program", "version", "input", "scope", "chapters", "files", "gaps"],
+  "required": ["entry", "references", "schema_version", "options", "catalog_version", "report_id", "revision", "generated_unix_ms", "timezone", "program", "version", "input", "scope", "chapters", "files", "gaps"],
   "properties": {
-    "schema_version": {"const": 2},
+    "schema_version": {"const": 3},
+    "entry": {"const":"index.html"},
+    "references": {"const":"data/references.json"},
     "options": {"type":"object", "required":["route_x","route_y","checks","drift","metrics","holding"]},
     "report_id": {"type": "string", "format": "uuid"},
     "revision": {"type": "integer", "minimum": 1},
@@ -13,12 +15,23 @@
     "timezone": {"const": "UTC"},
     "scope": {"const": "excerpt"},
     "input": {"$ref": "#/$defs/input"},
-    "chapters": {"type": "array", "items": {"type": "object", "required": ["markdown", "data"]}},
+    "chapters": {"type": "array", "items": {"type": "object", "required": ["markdown", "html", "data"]}},
     "files": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
     "gaps": {"type": "array", "items": {"type": "string"}}
   },
   "$defs": {
     "input": {"type": "object", "required": ["project", "generation", "input"]},
+    "references": {
+      "type":"object","required":["report_id","locations"],
+      "properties":{"locations":{"type":"object","additionalProperties":{
+        "type":"object","required":["label","html","markdown","data","pointer","related","backlinks"],
+        "properties":{
+          "pointer":{"type":"string","pattern":"^/"},
+          "related":{"type":"array","items":{"type":"string"}},
+          "backlinks":{"type":"array","items":{"type":"string"}}
+        }
+      }}}
+    },
     "sources": {
       "type": "array",
       "items": {
