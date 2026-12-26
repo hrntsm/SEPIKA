@@ -118,9 +118,6 @@ pub fn wall_shear_trilinear(inp: &WallShearTrilinearInput) -> Result<WallShearTr
     {
         return Err("せん断耐力の断面・材料入力が有限の有効値ではありません".into());
     }
-    if !inp.capacity.shear_span_ratio.is_finite() || inp.capacity.shear_span_ratio < 0.0 {
-        return Err("せん断スパン比 M/(QD) が有限の非負値ではありません".into());
-    }
     if !inp.capacity.pwv_ratio.is_finite() || inp.capacity.pwv_ratio < 0.0 {
         return Err("縦筋比 pwv_ratio は有限の非負値が必要です".into());
     }
