@@ -78,6 +78,18 @@ impl<'a> Index<'a> {
                 }
             }
         }
+        for row in chapters.iter().flat_map(Chapter::rows) {
+            if let (Some(target), Some(path)) = (&row.target, &row.figure) {
+                if !files.contains(path) {
+                    return Err(format!("記載事項の掲載図がありません　{path}"));
+                }
+                locations
+                    .get_mut(target.id.as_str())
+                    .unwrap()
+                    .figures
+                    .push(path);
+            }
+        }
         Ok(Self {
             report_id,
             locations,

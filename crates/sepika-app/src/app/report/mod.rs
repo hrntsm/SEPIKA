@@ -21,7 +21,9 @@ mod package;
 mod svg;
 mod validate;
 
-const SCHEMA_VERSION: u32 = 6;
+pub use coverage::{ReportCoverage, ReportDetail, ReportRequirement};
+
+const SCHEMA_VERSION: u32 = 7;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub enum ReportRoute {
@@ -33,7 +35,7 @@ pub enum ReportRoute {
 }
 
 /// ルートは記載事項の照合用。設計条件・解析結果を変更しない。
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct ReportOptions {
     pub route_x: ReportRoute,
     pub route_y: ReportRoute,
@@ -246,6 +248,18 @@ struct Component<'a> {
 }
 
 impl App {
+    /// 指定した抜粋を保存する場合の記載状況を、呼出時の記録から返す。
+    pub fn preview_calculation_report(
+        &self,
+        options: ReportOptions,
+    ) -> Result<Vec<ReportRequirement>, String> {
+        let report = Report::collect_with(self, options)?;
+        report.validate()?;
+        let (chapters, coverage) = report.chapters()?;
+        links::Index::build(&report.id, &chapters)?;
+        Ok(coverage)
+    }
+
     /// 記録済みの計算書抜粋を保存する。記録が不足する場合は理由を収録する。
     pub fn save_calculation_report(&self, path: &std::path::Path) -> Result<(), String> {
         self.save_calculation_report_with_options(path, ReportOptions::default())

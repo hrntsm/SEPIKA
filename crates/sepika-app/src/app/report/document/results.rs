@@ -632,6 +632,26 @@ impl Report<'_> {
         let mut number = 0;
         for (i, h) in self.holding.iter().enumerate() {
             let label = format!("{:?}方向 {}", h.direction, h.sign.label());
+            if h.record
+                .and_then(|r| r.details.evaluation.as_ref())
+                .is_none()
+            {
+                for (id, element) in [
+                    ("U07", "上層外力分布"),
+                    ("U10", "Ds判定用の部材応力図・ヒンジ図"),
+                    ("U12", "保有耐力比較用の部材応力図・ヒンジ図"),
+                    ("U13", "層せん断力－層間変形角"),
+                ] {
+                    c.listing(
+                        id,
+                        Some(h.direction),
+                        &label,
+                        element,
+                        "図面未作成",
+                        h.missing.as_deref().unwrap_or("評価点の記録なし"),
+                    );
+                }
+            }
             let Some(r) = h.record else {
                 c.note(format!(
                     "{label}　{}",
@@ -692,6 +712,22 @@ impl Report<'_> {
                 ] {
                     let id = format!("{field}-{}", r.evidence_id);
                     let path = format!("/{i}/record/details/evaluation/{field}");
+                    let t = c.table(
+                        format!("{label}　{name} step {}　切断面より上の外力", p.step),
+                        &["層", "上層外力 (N)", "基準外力 (N)", "未算定理由"],
+                    );
+                    for (j, force) in p.forces.iter().enumerate() {
+                        let row = match force {
+                            Ok(v) => t.row(cells![v.layer + 1, v.external_n, v.reference_n, "—"]),
+                            Err(reason) => t.row(cells!["—", "—", "—", reason]).flag(true),
+                        };
+                        row.at(
+                            format!("{id}-external-{j}"),
+                            format!("{label} {name} 外力 {}", j + 1),
+                            format!("{path}/forces/{j}"),
+                        )
+                        .link(&id);
+                    }
                     let t = c.table(
                         format!(
                             "{label}　{name} step {}　部材応答（Q・M は両端の最大絶対値）",

@@ -10,6 +10,45 @@ impl Report<'_> {
                 c.note(gap.clone());
             }
         }
+        let inputs = self
+            .model
+            .load_cases
+            .iter()
+            .map(|l| {
+                let case = SeismicDir::from_standard_case(l)
+                    .map(StaticCaseKey::Seismic)
+                    .filter(|case| case.recorded_id(self.model) == Some(l.id))
+                    .unwrap_or(StaticCaseKey::User(l.id));
+                (ResultInputKey::Static(case), &l.name)
+            })
+            .chain(
+                self.model
+                    .combinations
+                    .iter()
+                    .filter(|l| !l.display_only)
+                    .map(|l| (ResultInputKey::Combo(l.id), &l.name)),
+            );
+        for (key, name) in inputs {
+            if self.analysis.iter().any(|a| a.key == key) {
+                continue;
+            }
+            let dir = self.load_direction(&key);
+            let label = format!("{}　{name}", inputs::load_label(&key));
+            for (id, element, status) in [
+                ("C25", "部材応力表", "未算定"),
+                ("C27", "応力図", "図面未作成"),
+                ("C27", "支点反力図", "図面未作成"),
+            ] {
+                c.listing(
+                    id,
+                    dir,
+                    &label,
+                    element,
+                    status,
+                    "生成時の荷重に対応する解析記録なし。適用は要確認",
+                );
+            }
+        }
         let t = c.table(
             "解析時の荷重状態",
             &[
@@ -44,7 +83,9 @@ impl Report<'_> {
                 a.label,
                 inputs::short(&a.snapshot_id)
             ));
-            a.draw(c, model, &mut number);
+            let direction = self.load_direction(&a.key);
+            a.list_tables(c, model, direction);
+            a.draw(c, model, &mut number, direction);
             if let Some(reactions) = &a.reactions {
                 let t = c.table(
                     "支点反力・全体座標系",
@@ -133,6 +174,47 @@ fn face_values(v: &[f64; 6]) -> String {
 }
 
 impl Analysis<'_> {
+    fn list_tables(&self, c: &mut Chapter, model: &Model, dir: Option<SeismicDir>) {
+        for (id, m) in self.members {
+            let status = if m.at.is_empty() {
+                "未算定"
+            } else {
+                "記録あり"
+            };
+            let d = c.listing(
+                "C25",
+                dir,
+                format!("{}　部材 #{}", self.label, id.0),
+                "部材応力表",
+                status,
+                "",
+            );
+            if !m.at.is_empty() {
+                d.evidence_id = Some(self.member_id(*id));
+            }
+        }
+        if matches!(self.key, ResultInputKey::Static(StaticCaseKey::Seismic(_))) {
+            use sepika_core::model::{ElementKind, FrameSectionUse};
+            for e in &model.elements {
+                if matches!(e.kind, ElementKind::Brace | ElementKind::Wall)
+                    || (e.kind == ElementKind::Beam
+                        && !matches!(
+                            model.element_section(e).and_then(|s| s.frame_use),
+                            Some(FrameSectionUse::Girder | FrameSectionUse::Beam)
+                        ))
+                {
+                    c.listing(
+                        "C26",
+                        dir,
+                        format!("{}　部材 #{}", self.label, e.id.0),
+                        "水平力分担",
+                        "未算定",
+                        "部材別の水平力分担率は未収録。対象部材・風荷重との関係は要確認",
+                    );
+                }
+            }
+        }
+    }
     fn faces(&self, c: &mut Chapter, i: usize) {
         if self.girder_faces.is_empty()
             && self.column_faces.is_empty()

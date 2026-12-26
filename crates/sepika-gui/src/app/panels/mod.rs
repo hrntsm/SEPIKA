@@ -12,6 +12,7 @@ pub(crate) mod draw_tools;
 pub(crate) mod inspector;
 mod navigator;
 mod preparation;
+mod report;
 mod results;
 mod status_bar;
 
@@ -241,6 +242,7 @@ impl App {
     pub(crate) fn report_tab_panel(&mut self, ui: &mut egui::Ui) {
         crate::theme::panel_heading(ui, "レポート", "条件・実行結果");
         let options = &mut self.ui.scoped.report_options;
+        let before = *options;
         ui.collapsing("計算書の出力条件", |ui| {
             use sepika_app::app::ReportRoute::*;
             ui.label("記載事項の照合用。ルートの成立や法令への適合は判定しません。");
@@ -270,8 +272,28 @@ impl App {
             });
             ui.label("保有水平耐力は設計画面で判定して記録した方向・符号を収録します。");
         });
+        let preview = &mut self.ui.scoped.report_preview;
+        if before != *options {
+            *preview = None;
+        }
+        if ui.button("記載状況を確認・更新").clicked() {
+            match self.session.preview_calculation_report(*options) {
+                Ok(rows) => *preview = Some(rows),
+                Err(reason) => {
+                    *preview = None;
+                    self.session
+                        .report_error(format!("記載事項の照合に失敗しました　{reason}"));
+                }
+            }
+        }
+        if let Some(rows) = preview {
+            report::preview(ui, rows);
+            if ui.button("確認結果を閉じる").clicked() {
+                *preview = None;
+            }
+        }
         if ui
-            .button("計算書の抜粋を保存…（HTML・JSON・Markdown）")
+            .button("計算書の抜粋を保存…（HTML・SVG・JSON・Markdown）")
             .clicked()
         {
             if let Some(path) = rfd::FileDialog::new()

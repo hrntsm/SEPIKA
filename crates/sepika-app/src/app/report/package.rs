@@ -37,7 +37,7 @@ impl Report<'_> {
                 )?,
             ),
         ];
-        let coverage = self.coverage();
+        let (chapters, coverage) = self.chapters()?;
         files.push(("data/coverage.json", json_text(&coverage)?));
         if self.options.analysis {
             files.push(("data/analysis.json", json_text(&self.analysis)?));
@@ -55,7 +55,6 @@ impl Report<'_> {
             files.push(("data/holding.json", json_text(&self.holding)?));
         }
 
-        let chapters = self.chapters(&coverage)?;
         let index = links::Index::build(&self.id, &chapters)?;
         files.push(("data/references.json", json_text(&index)?));
         files.push((

@@ -226,7 +226,7 @@ impl Report<'_> {
     }
     pub(super) fn check_drawings(&self, c: &mut Chapter) {
         if let Some((key, model)) = self.design_input_record() {
-            checks::draw(c, key, model, &self.checks);
+            checks::draw(c, key, model, self);
         } else {
             c.note("検定時入力に対応する記録がないため断面検定比図はありません。");
         }
