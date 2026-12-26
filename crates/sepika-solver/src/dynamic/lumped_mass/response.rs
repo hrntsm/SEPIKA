@@ -373,7 +373,8 @@ mod tests {
             LumpedMassType::EquivalentShear,
             vec![story(0, 1., 3000., 1.), story(1, 1., 4000., 1.)],
         );
-        let mut r = StickResponse::with_initial_frame(&lm, 4);
+        let modal = super::super::lumped_mass_eigen(&lm, 1).unwrap();
+        let mut r = StickResponse::with_initial_frame(&lm, 4, &modal, 0.);
         for (i, [a, b]) in [[100., -50.], [20., 60.], [-20., -60.]]
             .into_iter()
             .enumerate()

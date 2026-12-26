@@ -714,6 +714,11 @@ impl App {
                 identification.source_target.max_disp, identification.source_target.max_drift_angle
             ));
         }
+        let response =
+            lm_res
+                .response
+                .as_ref()
+                .or(self.session.state().scoped.stick_response.as_ref());
         ui.label("固有値");
         if modal.period.is_empty() {
             ui.colored_label(crate::theme::UI_MUTED, "モードがありません。");
@@ -724,6 +729,7 @@ impl App {
                 &[
                     Col::label("次数"),
                     Col::num("周期 T[s]"),
+                    Col::num("初期減衰比 [%]").hover("時刻歴で指定した1次減衰比と初期固有周期から算定。塑性化後の減衰比は表しません。"),
                     Col::wide_num("モード形状（下層→上層）"),
                 ],
                 modal.period.len(),
@@ -734,6 +740,10 @@ impl App {
                     });
                     row.col(|ui| {
                         ui.label(format!("{:.4}", modal.period[j]));
+                    });
+                    row.col(|ui| {
+                        let ratio = response.and_then(|r| r.initial_modal_damping.get(j));
+                        ui.label(ratio.map_or_else(|| "—".to_owned(), |h|format!("{:.4}",100.*h)));
                     });
                     row.col(|ui| {
                         let shape = if spatial && j < modal.shapes_xyz.len() {
@@ -836,12 +846,7 @@ impl App {
         }
 
         ui.separator();
-        if let Some(res) =
-            lm_res
-                .response
-                .as_ref()
-                .or(self.session.state().scoped.stick_response.as_ref())
-        {
+        if let Some(res) = response {
             let names: Vec<String> = (0..res.story_peak_drift.len())
                 .map(|i| {
                     layers
@@ -885,6 +890,7 @@ impl App {
             let floor_names: Vec<_> = (0..names.len())
                 .map(|i| stories.get(i + 1).map_or("-", |s| s.name.as_str()))
                 .collect();
+            lumped_energy_table(ui, res);
             lumped_response_tables(ui, res, &names, &floor_names);
             if res.drift_dir.has_values() {
                 lumped_dir_peak_table(
@@ -996,6 +1002,55 @@ impl App {
             );
         }
     }
+}
+
+fn lumped_energy_table(ui: &mut egui::Ui, res: &sepika_app::analysis::StickResponse) {
+    if res.energy.is_empty() || res.energy.len() != res.time.len() {
+        return;
+    }
+    ui.collapsing("系全体のエネルギー収支 [kJ]", |ui| {
+        let ratio = res.energy_residual_ratio().map_or_else(
+            || "算定不可（入力仕事ゼロ）".to_owned(),
+            |v| format!("{:.6e} %", 100. * v)
+        );
+        ui.label(format!("最大絶対残差 / 最大絶対入力仕事　{ratio}"));
+        ui.label("相対運動に対する累積仕事と各時刻のエネルギー。履歴吸収は復元力仕事から除荷で回収できる分を除いた値です。");
+        ui.label("収支には時間離散化の影響を含みます。除荷のゼロ点が定まらない場合は「—」で示します。");
+        crate::table_util::standard_table(
+            ui,
+            "lumped_energy",
+            &[
+                Col::num("時刻 [s]"),
+                Col::num("地震入力"),
+                Col::num("運動"),
+                Col::num("減衰吸収"),
+                Col::num("復元力仕事"),
+                Col::num("弾性ひずみ"),
+                Col::num("履歴吸収"),
+                Col::num("収支残差")
+            ],
+            res.energy.len(),
+            |row| {
+                let i = row.index();
+                let e = res.energy[i];
+                row.col(|ui| crate::table_util::text_cell(ui, &format!("{:.6}", res.time[i])));
+                for value in [
+                    Some(e.input_n_mm),
+                    Some(e.kinetic_n_mm),
+                    Some(e.damping_n_mm),
+                    Some(e.restoring_n_mm),
+                    e.elastic_n_mm,
+                    e.hysteretic_n_mm(),
+                    Some(e.residual_n_mm())
+                ] {
+                    row.col(|ui| {
+                        let text = value.map_or_else(|| "—".to_owned(), |v| format!("{:.6e}", v / 1e6));
+                        crate::table_util::text_cell(ui, &text);
+                    });
+                }
+            }
+        );
+    });
 }
 
 fn lumped_response_tables(
