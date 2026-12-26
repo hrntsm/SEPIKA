@@ -1317,7 +1317,7 @@ fn 記録値を再集計せず欠落した反力を補完しない() {
         .find(|c| c.title == "06　応力解析")
         .unwrap();
     assert!(analysis.blocks.iter().any(|b|matches!(b,sepika_pdf::Block::Table{rows,..} if rows.iter().any(|r|r.cells.iter().any(|c|c.contains("123456.75"))))));
-    assert!(analysis.blocks.iter().any(|b|matches!(b,sepika_pdf::Block::Figure{svg,items,..} if !svg.is_empty() && !svg.contains("href=") && items.iter().any(|(_,detail)|detail.contains("X 0.125")))));
+    assert!(analysis.blocks.iter().any(|b|matches!(b,sepika_pdf::Block::Figure{svg,items,..} if !svg.is_empty() && !svg.contains("href=") && items.iter().any(|i|i.detail.contains("X 0.125")))));
     assert!(md.contains("123456.75"));
     assert!(!md.contains("編集後"));
     for (name, expected) in [
@@ -1652,6 +1652,97 @@ fn 記載図が章から消えたら根拠索引を確定しない() {
             .retain(|block| !matches!(block,document::Block::Figure(f) if f.id=="plans-001"));
     }
     assert!(links::Index::build(&report.id, &chapters).is_err_and(|s| s.contains("掲載図")));
+}
+
+#[test]
+fn 記載事項から掲載図と支点の記録を往復できる印刷用参照を作る() {
+    use sepika_pdf::Block;
+    let app = portal_with_axes();
+    let report = Report::collect(&app).unwrap();
+    let (chapters, _) = report.chapters().unwrap();
+    let print = report.print_document(&chapters).unwrap();
+    let blocks = print.chapters.iter().flat_map(|c| &c.blocks);
+    let rows = blocks
+        .clone()
+        .filter_map(|b| match b {
+            Block::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .flatten();
+    let requirement = rows
+        .clone()
+        .find(|r| r.target == Some("requirement-C27"))
+        .unwrap();
+    let detail = rows
+        .clone()
+        .find(|r| {
+            r.figures.iter().any(|id| id.starts_with("reactions-"))
+                && r.related.iter().any(|link| link.id == "requirement-C27")
+        })
+        .unwrap();
+    assert!(requirement
+        .backlinks
+        .iter()
+        .any(|link| Some(link.id) == detail.target));
+    let (figure, id) = blocks
+        .clone()
+        .find_map(|b| match b {
+            Block::Figure { id, items, .. }
+                if detail.figures.contains(id) && id.starts_with("reactions-") =>
+            {
+                Some((*id, items[0].target.unwrap()))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(rows
+        .clone()
+        .any(|r| r.target == Some(id) && r.figures.contains(&figure)));
+    assert!(rows.clone().any(|r| r
+        .jumps
+        .iter()
+        .any(|(_, id)| rows.clone().any(|dest| dest.target == Some(id.as_str())))));
+}
+
+#[test]
+fn 印刷枠に収まらない記号は値を切らず全明細に残し図番号の重複を拒む() {
+    let app = portal_with_axes();
+    let report = Report::collect(&app).unwrap();
+    let (mut chapters, _) = report.chapters().unwrap();
+    let mut figures = chapters
+        .iter_mut()
+        .flat_map(|c| &mut c.blocks)
+        .filter_map(|b| match b {
+            document::Block::Figure(f) => Some(f),
+            _ => None,
+        });
+    let f = figures
+        .find(|f| f.items.iter().any(|i| i.point_mm.is_some()))
+        .unwrap();
+    let name = "長い記号を省略しないことを確認する";
+    f.items
+        .iter_mut()
+        .find(|i| i.point_mm.is_some())
+        .unwrap()
+        .label = name.into();
+    let id = f.id.clone();
+    let print = report.print_document(&chapters).unwrap();
+    assert!(print.chapters.iter().flat_map(|c|&c.blocks).any(|b|matches!(b,
+        sepika_pdf::Block::Figure{id:current,svg,items,unplaced,..} if *current==id && *unplaced>0
+            && !svg.contains(name) && items.iter().any(|i|i.label==name)
+    )));
+    let second = chapters
+        .iter_mut()
+        .flat_map(|c| &mut c.blocks)
+        .find_map(|b| match b {
+            document::Block::Figure(f) if f.id != id => Some(f),
+            _ => None,
+        })
+        .unwrap();
+    second.id = id;
+    assert!(report
+        .print_document(&chapters)
+        .is_err_and(|e| e.contains("図面の重複")));
 }
 
 #[test]

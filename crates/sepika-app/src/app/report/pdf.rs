@@ -1,6 +1,6 @@
 //! 選択・検証済みの章から印刷に使う文字列と図だけを渡す。
 use super::{document, links, svg, Report, REVISION};
-use sepika_pdf::{Block, Chapter, PrintDocument, Row};
+use sepika_pdf::{Block, Chapter, Item, PrintDocument, Reference, Row};
 
 impl Report<'_> {
     pub(super) fn pdf(&self) -> Result<Vec<u8>, String> {
@@ -13,12 +13,32 @@ impl Report<'_> {
         &'a self,
         chapters: &'a [document::Chapter],
     ) -> Result<PrintDocument<'a>, String> {
-        links::Index::build(&self.id, chapters)?;
-        let figure_ids = chapters
-            .iter()
-            .flat_map(document::Chapter::figures)
-            .map(|f| (f.file.as_str(), f.id.as_str()))
-            .collect::<std::collections::BTreeMap<_, _>>();
+        let index = links::Index::build(&self.id, chapters)?;
+        let reference = |id: &'a str| Reference {
+            id,
+            label: index.locations[id].label,
+        };
+        let row = |r: &'a document::Row| {
+            let target = r.target.as_ref().map(|t| t.id.as_str());
+            let location = target.map(|id| &index.locations[id]);
+            Row {
+                cells: &r.cells,
+                attention: r.attention,
+                target,
+                jumps: &r.jumps,
+                related: r.links.iter().map(|id| reference(id)).collect(),
+                backlinks: location
+                    .into_iter()
+                    .flat_map(|l| &l.backlinks)
+                    .map(|id| reference(id))
+                    .collect(),
+                figures: location
+                    .into_iter()
+                    .flat_map(|l| &l.figures)
+                    .map(|path| index.figure_ids[path])
+                    .collect(),
+            }
+        };
         let o = self.options;
         let omitted = [
             (o.analysis, "06"),
@@ -42,29 +62,29 @@ impl Report<'_> {
                         document::Block::Table(t) => Block::Table {
                             title: &t.title,
                             columns: t.columns,
-                            rows: t
-                                .rows
-                                .iter()
-                                .map(|r| Row {
-                                    cells: &r.cells,
-                                    attention: r.attention,
-                                    figure: r.figure.as_deref().map(|path| figure_ids[path]),
-                                })
-                                .collect(),
+                            rows: t.rows.iter().map(row).collect(),
                         },
-                        document::Block::Figure(f) => Block::Figure {
-                            id: &f.id,
-                            title: &f.title,
-                            snapshot: &f.snapshot,
-                            legend: f.legend,
-                            svg: svg::print_graphic(f),
-                            items: f
-                                .items
-                                .iter()
-                                .map(|i| (i.label.as_str(), i.detail.as_str()))
-                                .collect(),
-                            gaps: &f.gaps,
-                        },
+                        document::Block::Figure(f) => {
+                            let (svg, unplaced) = svg::print_graphic(f);
+                            Block::Figure {
+                                id: &f.id,
+                                title: &f.title,
+                                snapshot: &f.snapshot,
+                                legend: f.legend,
+                                svg,
+                                unplaced,
+                                items: f
+                                    .items
+                                    .iter()
+                                    .map(|i| Item {
+                                        label: &i.label,
+                                        detail: &i.detail,
+                                        target: i.target.as_deref(),
+                                    })
+                                    .collect(),
+                                gaps: &f.gaps,
+                            }
+                        }
                     })
                     .collect(),
             })
