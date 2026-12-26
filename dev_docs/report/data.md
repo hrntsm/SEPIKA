@@ -4,7 +4,9 @@
 
 【独自提案】Phase 1 で定めた全体版の論理構造と不変条件。以下の名前は説明用。[計算時入力と根拠の閲覧](../../docs/guide/results/view-help/references.md)、[保存結果の有効性](../../docs/guide/files/formats/project/results.md)を引き継ぐ。
 
-Phase 2 の[抜粋版](../../docs/guide/preparation/11_出力と保存.md)は[形式版2のスキーマ](../../crates/sepika-app/src/app/report/report.schema.json)と[方法・単位](../../crates/sepika-app/src/app/report/methods.json)を同梱する。[記載事項](requirements.md)の65行を[照合用定義](../../crates/sepika-app/src/app/report/requirements.tsv)に収め、方向別の指定ルートと掲載状況を照合する。個別の適用条件、設計者の記述・確認、添付、改訂間の追跡は対象外。計算時の記録がない既存データから判定を作り直さない。
+Phase 3 の[抜粋版](../../docs/guide/preparation/11_出力と保存.md)は[形式版3のスキーマ](../../crates/sepika-app/src/app/report/report.schema.json)と[方法・単位](../../crates/sepika-app/src/app/report/methods.json)を同梱する。[記載事項](requirements.md)の65行を[照合用定義](../../crates/sepika-app/src/app/report/requirements.tsv)に収め、方向別の指定ルートと掲載状況を照合する。個別の適用条件、設計者の記述・確認、添付、改訂間の追跡は対象外。計算時の記録がない既存データから判定を作り直さない。
+
+形式版3では `manifest.json` の `entry` が HTML の目次、`references` が根拠索引を示す。章と表を一度組み立て、Markdown と HTML で共有する。索引の `locations` は改訂内の ID をキーに、HTML の掲載章（行のアンカーはキーと同じ）、Markdown の掲載章、JSON のファイルと JSON Pointer を持つ。`related` は関連する行、`backlinks` はその逆引きで、計算の依存関係には使わない。入力内の ID は生成時と計算時の入力版で区別する。
 
 ## 一式と版
 
