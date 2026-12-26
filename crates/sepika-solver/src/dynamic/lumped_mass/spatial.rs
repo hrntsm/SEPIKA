@@ -112,6 +112,8 @@ fn eigen_from_matrices(
     })?;
     let mut shapes = Vec::with_capacity(raw_shapes.len());
     let mut shapes_xyz = Vec::with_capacity(raw_shapes.len());
+    let mut participation = Default::default();
+    let total_mass_t = mass.iter().step_by(3).sum();
     for raw in raw_shapes {
         let mut xyz = raw.as_chunks::<3>().0.to_vec();
         let top = xyz[n - 1];
@@ -128,6 +130,16 @@ fn eigen_from_matrices(
             v[1] /= scale;
             v[2] /= scale;
         }
+        let phi = xyz.as_flattened();
+        let m_phi: Vec<_> = mass.iter().zip(phi).map(|(m, u)| m * u).collect();
+        super::eigen::record_participation(
+            &mut participation,
+            &[0, 1],
+            3,
+            phi,
+            &m_phi,
+            total_mass_t,
+        )?;
         let planar: Vec<f64> = xyz
             .iter()
             .map(|v| (v[0] * v[0] + v[1] * v[1]).sqrt().copysign(v[0] + v[1]))
@@ -136,6 +148,7 @@ fn eigen_from_matrices(
         shapes_xyz.push(xyz);
     }
     Ok(LumpedMassModal {
+        participation,
         bending_rotations: Vec::new(),
         omega2,
         period,
