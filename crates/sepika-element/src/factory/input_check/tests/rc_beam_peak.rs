@@ -144,7 +144,7 @@ fn 最大点指向型のrc梁は降伏前後の反転で両端のモーメント
 }
 
 #[test]
-fn rc梁の降伏前に節点回転を戻したとき最大点指向型だけに曲げが残る() {
+fn rc梁のひび割れ後の初回除荷で武田型と最大点指向型は同じ残留曲げになる() {
     use HysteresisModel::{Auto, MaxPointOriented, Retrograde, Takeda};
     for rule in [Auto, Takeda, Retrograde, MaxPointOriented] {
         let mut model = explicit_rc_reference_fixture();
@@ -170,7 +170,7 @@ fn rc梁の降伏前に節点回転を戻したとき最大点指向型だけに
             .unwrap()
             .unwrap()
             .flex_face_force_local;
-        let expected_nmm = if rule == MaxPointOriented {
+        let expected_nmm = if rule != Retrograde {
             -30_300_061.234
         } else {
             0.
