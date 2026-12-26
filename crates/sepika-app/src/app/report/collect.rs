@@ -11,6 +11,7 @@ impl<'a> Report<'a> {
         let mut report = Self {
             options,
             info: app.calculation_report_info(),
+            methods: serde_json::from_str(METHODS_JSON).map_err(|e| e.to_string())?,
             metrics: Metrics {
                 method_id: "story-metrics",
                 sources: Vec::new(),
@@ -419,7 +420,7 @@ impl<'a> Report<'a> {
             self.checks.loads.push(Load {
                 route_two_stories: row
                     .checks()
-                    .map(|f| f.route_two_stories.clone())
+                    .map(|f| f.route_two_stories.as_slice())
                     .unwrap_or_default(),
                 key: key.clone(),
                 name,

@@ -44,14 +44,12 @@ impl Report<'_> {
                 return Err(format!("実行記録 {id} がありません"));
             }
         }
-        let methods: serde_json::Value =
-            serde_json::from_str(include_str!("methods.json")).map_err(|e| e.to_string())?;
         let mut ids = HashSet::new();
         let mut evidence = |id: &str, method: Option<&str>| {
             if id.is_empty() || !ids.insert(id.to_owned()) {
                 return Err(format!("根拠IDが空または重複しています　{id}"));
             }
-            if method.is_some_and(|m| !methods["methods"][m].is_object()) {
+            if method.is_some_and(|m| !self.methods["methods"][m].is_object()) {
                 return Err(format!("根拠 {id} の方法が未定義です"));
             }
             Ok(())
@@ -331,7 +329,7 @@ impl Report<'_> {
             }
         }
         for l in &self.checks.loads {
-            for s in &l.route_two_stories {
+            for s in l.route_two_stories {
                 finite("ルート2割増し", &[s.total_n, s.brace_n, s.factor].map(Some))?;
             }
         }

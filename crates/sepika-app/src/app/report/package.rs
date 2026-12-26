@@ -55,7 +55,6 @@ impl App {
         print: PrintOptions,
     ) -> Result<ReportSnapshot, String> {
         let report = Report::collect_with(self, options)?;
-        report.validate()?;
         report.snapshot(format, print)
     }
 }
@@ -118,10 +117,7 @@ impl Report<'_> {
                     calculation_inputs: &self.inputs,
                 })?,
             ),
-            (
-                "data/methods.json",
-                include_str!("methods.json").replace("\r\n", "\n"),
-            ),
+            ("data/methods.json", METHODS_JSON.replace("\r\n", "\n")),
             (
                 "data/diagnostics.json",
                 json_text(

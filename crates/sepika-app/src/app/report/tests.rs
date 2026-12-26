@@ -476,15 +476,15 @@ fn 剛性率と偏心率は静的解析時の記録を出力し再算定しな�
 fn 根拠の重複と失われた実行と未定義の方法を保存前に拒む() {
     let app = beam();
     let mut report = Report::collect(&app).unwrap();
-    report.validate().unwrap();
+    report.chapters().unwrap();
     report.checks.positions[1].evidence_id = report.checks.positions[0].evidence_id.clone();
-    assert!(report.validate().is_err());
+    assert!(report.chapters().is_err());
     let mut report = Report::collect(&app).unwrap();
     report.sources[0].upstream.push("unknown".into());
-    assert!(report.validate().is_err());
+    assert!(report.chapters().is_err());
     let mut report = Report::collect(&app).unwrap();
     report.checks.positions[0].components[0].method_id = "unknown";
-    assert!(report.validate().is_err());
+    assert!(report.chapters().is_err());
 }
 
 #[test]
