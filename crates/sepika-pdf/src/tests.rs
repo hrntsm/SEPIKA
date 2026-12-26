@@ -265,3 +265,71 @@ fn 先頭の表紙と目次を含む通し頁から巻ごとの掲載先を得�
     assert!(layout.pdf(3).is_err());
     assert!(layout.pdf(2).unwrap().starts_with(b"%PDF-"));
 }
+
+fn measure_pages(count: usize) {
+    let ids: Vec<_> = (1..=count - 2).map(|n| format!("F{n:04}")).collect();
+    let cells = ["支点 A".to_owned(), "反力の記録".to_owned()];
+    let mut blocks = vec![Block::Table {
+        title: "記録",
+        columns: &["記号", "内容"],
+        rows: vec![Row {
+            cells: &cells,
+            target: Some("reaction"),
+            ..Row::default()
+        }],
+    }];
+    for id in &ids {
+        blocks.push(Block::Figure {
+            id,
+            title: "支点反力図",
+            snapshot: "7",
+            legend: "反力　全体座標系　N",
+            unplaced: 0,
+            svg: r#"<svg xmlns="http://www.w3.org/2000/svg" width="500" height="390"><path d="M50 350V60H450V350M50 350v-60l-5 10m5-10l5 10M450 350v-60l5 10m-5-10l-5 10" fill="none" stroke="black"/></svg>"#.into(),
+            items: ["支点 A", "支点 B"]
+                .into_iter()
+                .map(|label| Item {
+                    label,
+                    detail: "X -12.5　Y 0　Z 12345.75",
+                    target: Some("reaction"),
+                })
+                .collect(),
+            gaps: &[],
+        });
+    }
+    let doc = sample(vec![Chapter {
+        title: "06　応力解析",
+        blocks,
+    }]);
+    let started = std::time::Instant::now();
+    let layout = layout(&doc).unwrap();
+    let composed = started.elapsed();
+    assert_eq!(layout.page_count(), count);
+    assert_eq!(layout.row_page("reaction").unwrap(), 3);
+    for (i, id) in ids.iter().enumerate() {
+        assert_eq!(layout.figure_page(id).unwrap(), i + 3, "{id}");
+    }
+    let pdf = layout.pdf(1).unwrap();
+    let elapsed = started.elapsed();
+    assert!(pdf.starts_with(b"%PDF-") && pdf.windows(5).any(|b| b == b"%%EOF"));
+    eprintln!(
+        "{count} 頁　組版 {composed:?}　掲載先照合と PDF 生成を含む合計 {elapsed:?}　{} バイト",
+        pdf.len()
+    );
+}
+
+#[test]
+fn 各図の開始頁は表紙と目次に続いて一頁ずつ進む() {
+    measure_pages(5);
+}
+
+#[test]
+#[ignore = "組版と PDF 生成の規模別計測。頁数ごとにプロセスを分ける"]
+fn 計算書の頁数別に組版と出力を計測する() {
+    let count = std::env::var("SEPIKA_REPORT_PAGES")
+        .unwrap_or_else(|_| "100".into())
+        .parse()
+        .unwrap();
+    assert!(matches!(count, 100 | 500 | 1000 | 3000));
+    measure_pages(count);
+}
