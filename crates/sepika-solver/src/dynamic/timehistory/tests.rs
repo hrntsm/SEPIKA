@@ -791,8 +791,7 @@ fn test_nonlinear_time_history_convergence() {
     assert!(!error.contains("非有限"), "{error}");
 }
 
-#[test]
-fn 並列の履歴型ダンパーが降伏した後は弾性部材だけに剛性比例減衰が残る() {
+fn parallel_damper_model() -> Model {
     use sepika_core::model::{DamperAttr, DamperKind, DamperProps, DamperSpec, LoadCfg};
     let mut model = sdof_model();
     let elem = ElemId(2);
@@ -820,6 +819,64 @@ fn 並列の履歴型ダンパーが降伏した後は弾性部材だけに剛�
             ..Default::default()
         },
     });
+    model
+}
+
+#[test]
+fn 降伏境界で減衰力が切り替わる三条件を区別し積分法を自動変更しない() {
+    use DampingAccumulation::*;
+    use StiffnessKind::*;
+    let model = parallel_damper_model();
+    let map = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &map);
+    for (basis, acc, div, stop, peak_mm) in [
+        (Tangent, Cumulative, 2, 13, 15.46141770),
+        (TangentConstantH, NonCumulative, 2, 33, 15.05337021),
+        (TangentConstantH, Cumulative, 1, 7, 14.72328189),
+    ] {
+        let mut wave = zero_wave(0.02 / div as f64, 100 * div);
+        for (n, a) in wave.accel_x.iter_mut().enumerate() {
+            let t = n as f64 / div as f64;
+            *a = 40000. * ((1. - (t - 3.).abs()).max(0.) - (1. - (t - 1.).abs()).max(0.));
+        }
+        let run = |method: NewmarkMethod| {
+            nonlinear_time_history_analysis(
+                &model,
+                &map,
+                &reducer,
+                &wave,
+                &method.config(),
+                &Damping::StiffnessProportional {
+                    h: 0.05,
+                    omega: 10.,
+                    basis,
+                },
+                acc,
+                &[],
+                &[],
+                NonlinearThCfg::new(20, 1e-8),
+            )
+        };
+        let msg = run(NewmarkMethod::Average).err().unwrap().to_string();
+        assert!(
+            msg.contains(&format!("step {stop}・")) && msg.contains("減衰力が不連続"),
+            "{msg}"
+        );
+        let result = run(NewmarkMethod::Linear).unwrap();
+        assert_eq!(result.time.len(), 100 * div + 1);
+        let peak = result
+            .history
+            .node_disp
+            .iter()
+            .map(|u| u.abs())
+            .fold(0., f64::max);
+        assert!((peak - peak_mm).abs() < 1e-7, "{peak}");
+    }
+}
+
+#[test]
+fn 並列の履歴型ダンパーが降伏した後は弾性部材だけに剛性比例減衰が残る() {
+    let model = parallel_damper_model();
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
     let mut wave = zero_wave(0.02, 1);

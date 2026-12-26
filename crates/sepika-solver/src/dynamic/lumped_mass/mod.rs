@@ -46,22 +46,33 @@ fn modal_stiffness(k: &[f64], mode: &[f64]) -> f64 {
         .sum()
 }
 
-fn dynamic_residual(
+fn dynamic_residual(p: &[f64], ma: &[f64], cv: &[f64], internal: &[f64]) -> Vec<f64> {
+    (0..p.len())
+        .map(|i| p[i] - ma[i] - cv[i] - internal[i])
+        .collect()
+}
+
+fn check_residual(
+    r: &[f64],
     p: &[f64],
     ma: &[f64],
     cv: &[f64],
-    internal: &[f64],
     peak_scale: &mut f64,
-) -> (Vec<f64>, bool) {
+    step: usize,
+    dt: f64,
+) -> Result<(bool, f64), sepika_math::solver::SolveError> {
     use crate::common::newton::{dynamic_force_scale, dynamic_reference_norm};
-    let r: Vec<_> = (0..p.len())
-        .map(|i| p[i] - ma[i] - cv[i] - internal[i])
-        .collect();
     let scale = dynamic_force_scale(p, ma, cv);
     *peak_scale = peak_scale.max(scale);
     let reference = dynamic_reference_norm(scale, *peak_scale);
-    let norm = r.iter().map(|v| v * v).sum::<f64>().sqrt();
-    (r, STICK_NEWTON.converged(norm, reference))
+    let norm = crate::common::newton::l2_norm(r);
+    if !norm.is_finite() || !reference.is_finite() {
+        return Err(sepika_math::solver::SolveError::NonConvergence(format!("質点系時刻歴 step {step}・時刻 {} s の釣合い残差または基準値が非有限です。積分法と時間刻みを確認してください。", step as f64*dt)));
+    }
+    Ok((
+        STICK_NEWTON.converged(norm, reference),
+        STICK_NEWTON.tol * reference,
+    ))
 }
 
 /// 質点系解析の保存用結果（モデル・固有値・時刻歴）。
@@ -336,6 +347,63 @@ mod tests {
                 d3,
                 q3,
             },
+        }
+    }
+
+    #[test]
+    fn 線形加速度法で非有限の残差を未収束の参考値として返さない() {
+        let lm = LumpedMassModel::from_stories(
+            LumpedMassType::EquivalentShear,
+            vec![stick(1., 4., 1., 2., 5., 3., 5.1)],
+        );
+        let err = lumped_mass_response_with_modes(
+            &lm,
+            1,
+            &[0., 1e200],
+            0.1,
+            crate::dynamic::timehistory::NewmarkMethod::Linear,
+            0.,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("非有限") && err.contains("step 1"), "{err}");
+    }
+
+    #[test]
+    fn せん断型は降伏をまたぐ未収束の時刻を記録し診断点を採用しない() {
+        use crate::dynamic::damping::{StiffnessDamping, StiffnessKind};
+        let story = stick(1., 4., 1., 2., 5., 3., 5.1);
+        let mut lm = LumpedMassModel::from_stories(LumpedMassType::EquivalentShear, vec![story]);
+        lm.nonlinear = true;
+        for dim in [StickDim::Planar, StickDim::Spatial] {
+            lm.dim = dim;
+            if dim == StickDim::Spatial {
+                lm.spatial = vec![StorySpatial {
+                    j: 1.,
+                    mass_xy: [0.; 2],
+                    rigidity_xy: [0.; 2],
+                    k1_x: 4.,
+                    k1_y: 4.,
+                    kr: 8.,
+                    skeleton_x: story.skeleton,
+                    skeleton_y: story.skeleton,
+                }];
+            }
+            // 初回 u=1.5、v=3。次の u=2 で v=-2、必要外力は -11.20 N と -11.02 N。
+            let r = lumped_mass_time_history(
+                &lm,
+                &[0., -10.8, 11.1],
+                1.,
+                StiffnessDamping {
+                    h: 0.1,
+                    basis: StiffnessKind::Tangent,
+                },
+            )
+            .unwrap();
+            assert_eq!(r.non_converged_steps, 1, "{r:?}");
+            assert_eq!(r.first_damping_gap_step, Some(2));
+            assert!(r.damping_gap_message().unwrap().contains("時刻 2 s"));
+            assert!((r.roof_disp[2] - 2.).abs() > 0.01);
         }
     }
 

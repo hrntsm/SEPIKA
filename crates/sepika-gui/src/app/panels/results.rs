@@ -797,6 +797,9 @@ impl App {
                     ),
                 );
             }
+            if let Some(message) = res.damping_gap_message() {
+                ui.colored_label(crate::theme::SECONDARY_AMBER, message);
+            }
             let order: Vec<usize> = (0..res.story_peak_drift.len()).rev().collect();
             if res.drift_dir.has_values() {
                 lumped_dir_peak_table(

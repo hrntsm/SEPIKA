@@ -225,12 +225,15 @@ impl DiagnosticSection {
     pub(in crate::app) fn add(&mut self, d: Diagnostic) {
         self.rows.push(d.into());
     }
-    fn history(&mut self, count: usize, lumped: bool) {
+    fn history(&mut self, count: usize, lumped: bool, detail: Option<String>) {
         if count > 0 {
             let code = if lumped { "D06057" } else { "D06056" };
             let mut row = DiagnosticGroup::from(Diagnostic::warning(
                 code,
-                "反復が収束しなかった時刻ステップがあります",
+                detail.map_or_else(
+                    || "反復が収束しなかった時刻ステップがあります".to_owned(),
+                    |message| format!("反復が収束しなかった時刻ステップがあります。{message}"),
+                ),
             ));
             row.occurrences = count;
             self.rows.push(row);
@@ -659,7 +662,7 @@ impl App {
             );
             row.label.push_str(&format!(" ID {}", case.id.0));
             if row.status == Status::Current {
-                row.history(response.non_converged_steps, false);
+                row.history(response.non_converged_steps, false, None);
                 if let Some(d) = b
                     .reference_vibration_settings
                     .iter()
@@ -700,7 +703,11 @@ impl App {
                 .as_ref()
                 .filter(|_| row.status == Status::Current)
             {
-                row.history(response.non_converged_steps, true);
+                row.history(
+                    response.non_converged_steps,
+                    true,
+                    response.damping_gap_message(),
+                );
             }
             sections.push(row);
         }

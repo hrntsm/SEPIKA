@@ -7,7 +7,7 @@ use super::time_history::{
 };
 use super::LumpedMassModal;
 use crate::dynamic::damping::StiffnessDamping;
-use crate::dynamic::timehistory::{NewmarkCoeffs, NewmarkMethod};
+use crate::dynamic::timehistory::{gap::GapCheck, NewmarkCoeffs, NewmarkMethod};
 use crate::statics::analysis::SeismicDir;
 use faer::Side;
 use sepika_material::{HysteresisMaterial, UniaxialMaterial};
@@ -472,8 +472,15 @@ pub(super) fn response_with_modes(
         let p: Vec<_> = mg.iter().map(|m| -m * ag).collect();
         let mut trial = u.clone();
         let mut converged = false;
-        for _ in STICK_NEWTON.iters() {
-            let (f, kt) = restoring(lm, &mut ax, &trial, lm.nonlinear)?;
+        let mut gap: Option<GapCheck> = None;
+        let mut iterations = STICK_NEWTON.iters();
+        let mut detected = false;
+        while iterations.next().is_some() || gap.is_some() {
+            let (f, kt) = match restoring(lm, &mut ax, &trial, lm.nonlinear) {
+                Ok(state) => state,
+                Err(_) if gap.is_some() => break,
+                Err(error) => return Err(error),
+            };
             let (at, vt) = newmark.update_kinematics(&u, &v, &a, &trial);
             let ma = mul(&mass, &at);
             let (k_damp, cc) =
@@ -487,8 +494,17 @@ pub(super) fn response_with_modes(
                 }
             }
             let cv: Vec<_> = mul(&k_damp, &vt).into_iter().map(|x| cc * x).collect();
-            let (r, step_converged) = super::dynamic_residual(&p, &ma, &cv, &f, &mut peak_scale);
-            if step_converged {
+            let r = super::dynamic_residual(&p, &ma, &cv, &f);
+            if let Some(check) = &mut gap {
+                if let Some(found) = check.observe(&mut trial, &r, &cv) {
+                    detected = found;
+                    break;
+                }
+                continue;
+            }
+            let (balanced, tolerance) =
+                super::check_residual(&r, &p, &ma, &cv, &mut peak_scale, step, dt)?;
+            if balanced {
                 converged = true;
                 break;
             }
@@ -496,14 +512,22 @@ pub(super) fn response_with_modes(
                 .map(|i| kt[i] + newmark.c1 * mass[i] + newmark.c2 * cc * k_damp[i])
                 .collect();
             let du = solve(&ke, &r)?;
+            if iterations.is_empty() && !damping.basis.is_initial() {
+                gap = GapCheck::new(&trial, &du, &r, &cv, tolerance);
+            }
             for i in 0..nd {
                 trial[i] += du[i];
             }
         }
         if !converged {
             return Err(SolveError::NonConvergence(format!(
-                "曲げせん断時刻歴 t={} s の釣合いが未収束です",
-                step as f64 * dt
+                "曲げせん断時刻歴 step {step}・t={} s の釣合いが未収束です。{}",
+                step as f64 * dt,
+                if detected {
+                    crate::dynamic::timehistory::gap::GAP_MESSAGE
+                } else {
+                    ""
+                }
             )));
         }
         (a, v) = newmark.update_kinematics(&u, &v, &a, &trial);
@@ -645,6 +669,44 @@ mod tests {
             .unwrap();
             near(r.roof_disp[1], 19.);
             near(r.bending_rotations[1][0][1], 1.5);
+        }
+    }
+
+    #[test]
+    fn 曲げせん断型は降伏境界の残差の飛びを時刻とともに報告する() {
+        let sk = StoryTrilinear {
+            k1: 3.,
+            d1: 1.,
+            q1: 3.,
+            d2: 2.,
+            q2: 4.,
+            d3: 3.,
+            q3: 4.1,
+        };
+        for spatial in [false, true] {
+            let mut lm = model(spatial);
+            lm.nonlinear = true;
+            lm.stories[0].skeleton = sk;
+            lm.bending[0].inertia[2] = 0.;
+            if spatial {
+                lm.spatial[0].skeleton_x = sk;
+            }
+            // 2秒の降伏境界 u-θ=7/3 で、回転を消去した加速度は 17.916 と 17.525 mm/s²。
+            let error = bending_shear_time_history(
+                &lm,
+                &[0., -10.207805029048625, 17.7],
+                1.,
+                StiffnessDamping {
+                    h: 0.1,
+                    basis: crate::dynamic::damping::StiffnessKind::Tangent,
+                },
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                error.contains("減衰力が不連続") && error.contains("t=2 s"),
+                "{error}"
+            );
         }
     }
 

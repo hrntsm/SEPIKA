@@ -14,6 +14,7 @@
 
 mod common;
 mod config;
+pub(super) mod gap;
 mod history;
 mod linear;
 mod member;

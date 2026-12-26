@@ -4,7 +4,7 @@ use super::eigen::{validate_story_mass, LumpedMassModal};
 use super::model::{LumpedMassModel, StorySpatial};
 use super::time_history::{dir_ductility, story_spring, StickResponse, STICK_NEWTON};
 use crate::dynamic::damping::{StiffnessDamping, StiffnessKind};
-use crate::dynamic::timehistory::{NewmarkCoeffs, NewmarkMethod};
+use crate::dynamic::timehistory::{gap::GapCheck, NewmarkCoeffs, NewmarkMethod};
 use sepika_material::{HysteresisMaterial, UniaxialMaterial};
 use sepika_math::solver::SolveError;
 
@@ -271,7 +271,10 @@ pub(super) fn response_with_modes(
         let mut u_tr = u.clone();
         let mut step_converged = false;
 
-        for _iter in STICK_NEWTON.iters() {
+        let mut gap: Option<GapCheck> = None;
+        let mut iterations = STICK_NEWTON.iters();
+        let mut saved = None;
+        while iterations.next().is_some() || gap.is_some() {
             let mut f_int = vec![0.0; nd];
             let mut kt_x = vec![0.0; n];
             let mut kt_y = vec![0.0; n];
@@ -313,9 +316,19 @@ pub(super) fn response_with_modes(
             }
             let cv = k_matvec(&k_damp, &v_tr, nd, a1);
             let ma: Vec<_> = mass.iter().zip(&a_tr).map(|(m, a)| m * a).collect();
-            let (r, converged) =
-                super::dynamic_residual(&p, &ma, &cv, &f_int, &mut peak_force_scale);
-            if converged {
+            let r = super::dynamic_residual(&p, &ma, &cv, &f_int);
+            if let Some(check) = &mut gap {
+                if let Some(found) = check.observe(&mut u_tr, &r, &cv) {
+                    if found {
+                        out.first_damping_gap_step = Some(step);
+                    }
+                    break;
+                }
+                continue;
+            }
+            let (balanced, tolerance) =
+                super::check_residual(&r, &p, &ma, &cv, &mut peak_force_scale, step, dt)?;
+            if balanced {
                 step_converged = true;
                 break;
             }
@@ -332,9 +345,21 @@ pub(super) fn response_with_modes(
                 keff[i * nd + i] += newmark.c1 * mass[i];
             }
             let du = solve_dense(&keff, &r, nd);
+            if iterations.is_empty()
+                && !damping.basis.is_initial()
+                && out.first_damping_gap_step.is_none()
+            {
+                gap = GapCheck::new(&u_tr, &du, &r, &cv, tolerance);
+            }
             for i in 0..nd {
                 u_tr[i] += du[i];
             }
+            if gap.is_some() {
+                saved = Some((u_tr.clone(), springs_x.clone(), springs_y.clone()));
+            }
+        }
+        if let Some(state) = saved {
+            (u_tr, springs_x, springs_y) = state;
         }
         if !step_converged {
             out.non_converged_steps += 1;

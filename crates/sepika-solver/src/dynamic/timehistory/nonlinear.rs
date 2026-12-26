@@ -8,6 +8,7 @@ use super::common::{
     GroundInfluence, NewmarkCoeffs,
 };
 use super::config::{GroundMotion, NewmarkCfg};
+use super::gap::{GapCheck, GAP_MESSAGE};
 use super::recording::{member_forces_nonlinear, NonlinearMemberResponse, ThRecorder};
 use super::result::ResponseResult;
 use super::CommittedMemberForcesObserver;
@@ -424,7 +425,10 @@ fn run_nonlinear_time_history(
         let mut du_total = vec![0.0; n_indep];
         let mut converged = false;
 
-        for _iter in cfg.newton.iters() {
+        let mut gap: Option<GapCheck> = None;
+        let mut detected = false;
+        let mut iterations = cfg.newton.iters();
+        while iterations.next().is_some() || gap.is_some() {
             let (c_tan, k_t_red_precomputed) = if let Some(initial) = &initial_elements {
                 let changes = assemble_k_with_elements(
                     model,
@@ -501,6 +505,22 @@ fn run_nonlinear_time_history(
             }
             let r_red = &r_red_buf;
 
+            if let Some(check) = &mut gap {
+                if let Some(found) = check.observe(&mut du_total, r_red, c_v_red) {
+                    detected = found;
+                    break;
+                }
+                step_snapshot.restore(&mut behaviors);
+                reducer.expand_u_into(&du_total, &mut du_free_buf);
+                if apply_du_trial(model, dofmap, &mut behaviors, &du_free_buf).is_err() {
+                    break;
+                }
+                for i in 0..n_indep {
+                    a_trial[i] = c1 * du_total[i] - c3 * v[i] - c4 * a[i];
+                    v_trial[i] = c2 * du_total[i] - c5 * v[i] - c6 * a[i];
+                }
+                continue;
+            }
             let r_norm = l2_norm(r_red);
             let scale = crate::common::newton::dynamic_force_scale(p_dyn_red, m_a_red, c_v_red);
             peak_force_scale = peak_force_scale.max(scale);
@@ -566,6 +586,9 @@ fn run_nonlinear_time_history(
                     )
                 })?;
             let du_red = &du_red_buf;
+            if iterations.is_empty() && damping.is_tangent_based() {
+                gap = GapCheck::new(&du_total, du_red, r_red, c_v_red, cfg.newton.tol * ref_norm);
+            }
             reducer.expand_u_into(du_red, &mut du_free_buf);
             let du_free = &du_free_buf;
 
@@ -594,8 +617,9 @@ fn run_nonlinear_time_history(
                 .all(|v| v.is_finite());
             let reason = if finite {
                 format!(
-                    "全体釣合いが反復上限 {} 回までに収束しません",
-                    cfg.newton.max_iter
+                    "全体釣合いが反復上限 {} 回までに収束しません。{}",
+                    cfg.newton.max_iter,
+                    if detected { GAP_MESSAGE } else { "" }
                 )
             } else {
                 "応答に非有限値があり、全体釣合いが収束しません".to_owned()

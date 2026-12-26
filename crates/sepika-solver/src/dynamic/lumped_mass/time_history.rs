@@ -10,7 +10,7 @@
 use super::model::{LumpedMassModel, StoryTrilinear};
 use crate::common::newton::NewtonCriteria;
 use crate::dynamic::damping::StiffnessDamping;
-use crate::dynamic::timehistory::{NewmarkCoeffs, NewmarkMethod};
+use crate::dynamic::timehistory::{gap::GapCheck, NewmarkCoeffs, NewmarkMethod};
 use sepika_material::{HysteresisMaterial, HysteresisRule, UniaxialMaterial};
 
 /// 層ピークの方向内訳（下層→上層）。長さは層数。
@@ -100,6 +100,9 @@ pub struct StickResponse {
     pub story_ductility: Vec<f64>,
     /// Newton 反復が上限（[`STICK_NEWTON`]）内に収束しなかった時刻ステップ数。
     pub non_converged_steps: usize,
+    /// 減衰力の切替で釣合い残差がゼロを飛び越えた最初のステップ（初期点は 0）。
+    #[serde(default)]
+    pub first_damping_gap_step: Option<usize>,
     /// 各時刻の層変位 [Ux, Uy, θz]（下層→上層）。3D 再生と 2D の加力方向変位に使う。
     #[serde(default)]
     pub floor_disp: Vec<Vec<[f64; 3]>>,
@@ -117,6 +120,15 @@ pub struct StickResponse {
 }
 
 impl StickResponse {
+    pub fn damping_gap_message(&self) -> Option<String> {
+        let step = self.first_damping_gap_step?;
+        let time_s = self.time.get(step)?;
+        Some(format!(
+            "step {step}・時刻 {time_s} s　{}",
+            crate::dynamic::timehistory::gap::GAP_MESSAGE
+        ))
+    }
+
     pub(crate) fn empty(n: usize) -> Self {
         Self {
             story_peak_drift: vec![0.0; n],
@@ -335,7 +347,10 @@ pub fn lumped_mass_response_with_modes(
         let mut u_tr = u.clone();
         let mut step_converged = false;
 
-        for _iter in STICK_NEWTON.iters() {
+        let mut gap: Option<GapCheck> = None;
+        let mut iterations = STICK_NEWTON.iters();
+        let mut saved = None;
+        while iterations.next().is_some() || gap.is_some() {
             let mut q = vec![0.0; n];
             let mut kt = vec![0.0; n];
             for i in 0..n {
@@ -365,20 +380,42 @@ pub fn lumped_mass_response_with_modes(
             }
             let cv = tridiag_stiffness_matvec(&k_damp, &v_tr, a1);
             let ma: Vec<_> = mass.iter().zip(&a_tr).map(|(m, a)| m * a).collect();
-            let (r, converged) =
-                super::dynamic_residual(&p, &ma, &cv, &f_int, &mut peak_force_scale);
-            if converged {
+            let r = super::dynamic_residual(&p, &ma, &cv, &f_int);
+            if let Some(check) = &mut gap {
+                if let Some(found) = check.observe(&mut u_tr, &r, &cv) {
+                    if found {
+                        out.first_damping_gap_step = Some(step);
+                    }
+                    break;
+                }
+                continue;
+            }
+            let (balanced, tolerance) =
+                super::check_residual(&r, &p, &ma, &cv, &mut peak_force_scale, step, dt)?;
+            if balanced {
                 step_converged = true;
                 break;
             }
             let (low, diag, up) =
                 effective_tridiagonal(&mass, &kt, &k_damp, a1, newmark.c1, newmark.c2);
             let du = solve_tridiagonal(&low, &diag, &up, &r);
+            if iterations.is_empty()
+                && !damping.basis.is_initial()
+                && out.first_damping_gap_step.is_none()
+            {
+                gap = GapCheck::new(&u_tr, &du, &r, &cv, tolerance);
+            }
             for i in 0..n {
                 u_tr[i] += du[i];
             }
+            if gap.is_some() {
+                saved = Some((u_tr.clone(), springs.clone()));
+            }
         }
 
+        if let Some(state) = saved {
+            (u_tr, springs) = state;
+        }
         if !step_converged {
             out.non_converged_steps += 1;
         }
