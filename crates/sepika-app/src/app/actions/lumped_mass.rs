@@ -488,6 +488,8 @@ mod tests {
         let expected_main = response.story_ductility.clone();
         let expected_response = response.directional.clone();
         let expected_modes = modal.participation.clone();
+        let expected_energy = response.energy.clone();
+        let expected_damping = response.initial_modal_damping.clone();
         let expected_total = response.story_total_ductility.clone().unwrap();
         let mut app = App::default();
         let building = sepika_core::model::Model {
@@ -555,6 +557,8 @@ mod tests {
         assert_eq!(response.story_ductility, expected_main);
         assert_eq!(response.directional, expected_response);
         assert_eq!(result.modal.participation, expected_modes);
+        assert_eq!(response.energy, expected_energy);
+        assert_eq!(response.initial_modal_damping, expected_damping);
         assert_eq!(
             response.story_total_ductility.as_ref().unwrap(),
             &expected_total

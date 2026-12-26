@@ -232,7 +232,7 @@ impl Damping {
     }
 }
 
-fn stiffness_proportional_coefficient(h: f64, omega: f64) -> f64 {
+pub(super) fn stiffness_proportional_coefficient(h: f64, omega: f64) -> f64 {
     if omega > 0.0 {
         2.0 * h / omega
     } else {

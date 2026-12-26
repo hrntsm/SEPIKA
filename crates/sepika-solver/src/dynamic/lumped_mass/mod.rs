@@ -4,6 +4,7 @@
 
 mod bending;
 mod eigen;
+mod energy;
 mod identification;
 mod model;
 pub mod reduction;
@@ -13,6 +14,7 @@ mod time_history;
 
 pub use bending::{bending_drifts, bending_shear_element, bending_shear_time_history};
 pub use eigen::{lumped_mass_eigen, LumpedMassModal, ModalParticipation};
+pub use energy::EnergySample;
 pub use identification::{identify_story_trilinear, StoryFit, StoryFitError, StoryFitOptions};
 pub use model::{
     build_lumped_mass_model, LumpedMassModel, LumpedMassType, LumpedStiffnessSource, StickDim,
@@ -429,6 +431,8 @@ mod tests {
             )
             .unwrap();
             assert_eq!(r.non_converged_steps, 1, "{r:?}");
+            assert!(r.energy.is_empty());
+            assert_eq!(r.energy_residual_ratio(), None);
             assert_eq!(r.first_damping_gap_step, Some(2));
             assert!(r.damping_gap_message().unwrap().contains("時刻 2 s"));
             assert!((r.roof_disp[2] - 2.).abs() > 0.01);

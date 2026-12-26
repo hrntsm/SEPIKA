@@ -270,7 +270,8 @@ pub(super) fn response_with_modes(
     for i in 0..n {
         a[3 * i + dir_idx] = -accel[0];
     }
-    let mut out = StickResponse::with_initial_frame(lm, accel.len());
+    let mut out = StickResponse::with_initial_frame(lm, accel.len(), &modal, damping.h);
+    let mut work = super::energy::Work::new(mass.iter().zip(&a).map(|(m, a)| m * a).collect());
     let mut peak_force_scale = 0.0_f64;
 
     for (step, &ag) in accel.iter().enumerate().skip(1) {
@@ -342,6 +343,18 @@ pub(super) fn response_with_modes(
             let (balanced, tolerance) =
                 super::check_residual(&r, &p, &ma, &cv, &mut peak_force_scale, step, dt)?;
             if balanced {
+                work.record(
+                    &mut out,
+                    super::energy::Step {
+                        previous: u_prev,
+                        displacement: &u_tr,
+                        input: &p,
+                        damping: &cv,
+                        restoring: &f_int,
+                        kinetic_n_mm: super::energy::kinetic_diagonal(&mass, &v_tr),
+                    },
+                    springs_x.iter().chain(&springs_y),
+                )?;
                 step_converged = true;
                 break;
             }
@@ -375,6 +388,7 @@ pub(super) fn response_with_modes(
             (u_tr, springs_x, springs_y) = state;
         }
         if !step_converged {
+            out.energy.clear();
             out.non_converged_steps += 1;
         }
         for s in springs_x.iter_mut().chain(springs_y.iter_mut()) {
@@ -507,6 +521,8 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(r.non_converged_steps, 0);
+                assert_eq!(r.energy.len(), wave.len());
+                assert!(r.energy_residual_ratio().unwrap() < 1e-6);
                 for (step, (u_mm, theta_rad)) in [4, 9].into_iter().zip(expected) {
                     let [x, y, rz] = r.floor_disp[step][0];
                     assert!((x - u_mm).abs() < 4e-6);
