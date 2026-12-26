@@ -104,25 +104,13 @@ pub(crate) fn rc_column_end_faces(
 }
 
 /// RC柱の内法高さ [mm]。接続大梁の実面と、大梁のない端の確認済みゼロ距離から求める。
-fn rc_column_clear_height_mm(
-    model: &Model,
-    elem: &ElementData,
-    adjacency: &NodeAdjacency,
+pub(crate) fn rc_column_height_from_ends(
+    length_mm: f64,
+    ends: &[Result<Option<RcColumnGirderFace>, String>; 2],
 ) -> Result<f64, String> {
-    let length_mm = model.member_length(elem);
-    let geometry = rc_column_check_faces(model, elem, adjacency);
-    if !length_mm.is_finite()
-        || length_mm <= 0.0
-        || geometry
-            .as_ref()
-            .is_some_and(|geometry| !geometry.has_positive_span)
-    {
-        return Err("有限で正の内法高さを持つ柱区間が成立しません".into());
-    }
-    let ends = rc_column_end_faces(elem, length_mm, geometry.as_ref());
     let mut issue: Option<String> = None;
     let mut positions = [None; 2];
-    for (side, end) in ends.into_iter().enumerate() {
+    for (side, end) in ends.iter().enumerate() {
         match end {
             Ok(face) => positions[side] = face.map(|face| face.position_mm),
             Err(reason) => {
@@ -144,11 +132,32 @@ fn rc_column_clear_height_mm(
     Ok(height_mm)
 }
 
-fn is_rc_column_member(model: &Model, elem: &ElementData) -> bool {
+fn rc_column_clear_height_mm(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+) -> Result<f64, String> {
+    let length_mm = model.member_length(elem);
+    let geometry = rc_column_check_faces(model, elem, adjacency);
+    if !length_mm.is_finite()
+        || length_mm <= 0.0
+        || geometry
+            .as_ref()
+            .is_some_and(|geometry| !geometry.has_positive_span)
+    {
+        return Err("有限で正の内法高さを持つ柱区間が成立しません".into());
+    }
+    rc_column_height_from_ends(
+        length_mm,
+        &rc_column_end_faces(elem, length_mm, geometry.as_ref()),
+    )
+}
+
+pub(crate) fn is_rc_column_target(model: &Model, elem: &ElementData) -> bool {
     let Some(sec) = model.element_section(elem) else {
         return false;
     };
-    if elem.kind != ElementKind::Beam
+    if !elem.kind.is_primary_frame_support()
         || sec.frame_use != Some(FrameSectionUse::Column)
         || !matches!(
             sec.shape,
@@ -194,7 +203,7 @@ pub fn rc_column_clear_height_issues(model: &Model) -> Vec<(ElemId, String)> {
     model
         .elements
         .iter()
-        .filter(|elem| is_rc_column_member(model, elem))
+        .filter(|elem| is_rc_column_target(model, elem))
         .filter_map(|elem| {
             if let Err(error) = rc_member_clear_span(elem, model) {
                 return Some((elem.id, format!("終局検定に用いる内法長さ: {error}")));

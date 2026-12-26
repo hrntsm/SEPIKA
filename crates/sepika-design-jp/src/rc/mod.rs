@@ -48,7 +48,7 @@ pub(crate) use beam_slab_qd1::beam_qd1_slab_contribution;
 pub use beam_slab_qd1::beam_qd1_slab_end_moments;
 pub(crate) use bond::column_bond_scope;
 pub use bond::RcBeamBondSpan;
-pub(crate) use clear_span::rc_column_end_faces;
+pub(crate) use clear_span::{is_rc_column_target, rc_column_end_faces, rc_column_height_from_ends};
 pub use clear_span::{rc_column_clear_height_issues, rc_member_clear_span, RcClearSpanError};
 pub(crate) use column_mechanism::compute_column_mechanism;
 pub use column_mechanism::{

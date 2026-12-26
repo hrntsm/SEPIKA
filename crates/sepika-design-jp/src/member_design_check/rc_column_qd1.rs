@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use sepika_core::face_distance::{RcColumnGirderFace, RcColumnGirderFaces};
+use sepika_core::face_distance::RcColumnGirderFaces;
 use sepika_core::ids::{ElemId, WallPlateId};
 use sepika_core::model::{ElementData, MemberLoadKind, Model, SupportMemberId};
 use sepika_element::frame::beam::MemberForces;
@@ -212,13 +212,15 @@ pub(super) fn input(
             may_use_qd2,
         );
     }
-    let positions = ends.map(|end: Result<Option<RcColumnGirderFace>, String>| {
-        end.unwrap().map(|face| face.position_mm)
-    });
-    let height_mm = positions[1].unwrap_or(length_mm) - positions[0].unwrap_or(0.0);
-    if !height_mm.is_finite() || height_mm <= 0.0 {
-        return held("有限で正の内法高さを持つ柱区間が成立しません".into(), false);
-    }
+    let height_mm = match crate::rc::rc_column_height_from_ends(length_mm, &ends) {
+        Ok(height_mm) => height_mm,
+        Err(reason) => {
+            return held(
+                combine_incomplete_reasons(Some(reason), axial_issue.as_deref()).unwrap(),
+                false,
+            );
+        }
+    };
     if let Some(reason) = axial_issue {
         return held(reason, false);
     }

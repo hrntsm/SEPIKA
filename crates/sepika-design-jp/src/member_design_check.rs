@@ -390,17 +390,7 @@ pub(crate) fn is_steel_input_target(
 }
 
 fn is_rc_column_target(model: &Model, elem: &ElementData) -> bool {
-    elem.kind.is_primary_frame_support()
-        && model.element_section(elem).is_some_and(|sec| {
-            sec.frame_use == Some(sepika_core::model::FrameSectionUse::Column)
-                && matches!(
-                    sec.shape,
-                    Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. })
-                )
-                && model.element_material(elem).is_some_and(|material| {
-                    structure_kind_of(Some(sec), Some(material.category)) == StructureKind::Rc
-                })
-        })
+    crate::rc::is_rc_column_target(model, elem)
 }
 
 fn frame_check_target(elem: &ElementData) -> bool {
