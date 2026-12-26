@@ -1,32 +1,60 @@
 use std::io::{self, Write};
 use std::path::Path;
 
-/// UTF-8 の文書を ZIP に格納する。全ファイルを書き終えるまで既存の保存先を変更しない。
-pub fn save_report_zip(path: &Path, files: &[(impl AsRef<str>, String)]) -> io::Result<()> {
+fn save(path: &Path, write: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
-    let mut archive = zip::ZipWriter::new(temp.as_file_mut());
-    let options = zip::write::FileOptions::<()>::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for (name, body) in files {
-        let name = name.as_ref();
-        if name.contains(['\\', ':']) || name.split('/').any(|s| matches!(s, "" | "." | "..")) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "計算書内の相対パスが不正です",
-            ));
-        }
-        archive.start_file(name, options)?;
-        archive.write_all(body.as_bytes())?;
-    }
-    archive.finish()?.sync_all()?;
+    write(temp.as_file_mut())?;
+    temp.as_file().sync_all()?;
     temp.persist(path)?;
     Ok(())
+}
+
+/// 組版済み PDF の全バイトを書き終えてから保存先を置き換える。
+pub fn save_report_pdf(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    save(path, |file| file.write_all(bytes))
+}
+
+/// UTF-8 の文書を ZIP に格納する。全ファイルを書き終えるまで既存の保存先を変更しない。
+pub fn save_report_zip(path: &Path, files: &[(impl AsRef<str>, String)]) -> io::Result<()> {
+    save(path, |file| {
+        let mut archive = zip::ZipWriter::new(file);
+        let options = zip::write::FileOptions::<()>::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, body) in files {
+            let name = name.as_ref();
+            if name.contains(['\\', ':']) || name.split('/').any(|s| matches!(s, "" | "." | "..")) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "計算書内の相対パスが不正です",
+                ));
+            }
+            archive.start_file(name, options)?;
+            archive.write_all(body.as_bytes())?;
+        }
+        archive.finish()?;
+        Ok(())
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn バイナリを変換せず途中の書込失敗では既存の計算書を残す() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("計算書.pdf");
+        let bytes = b"%PDF-1.7\n%\xFF\xFE\n%%EOF";
+        save_report_pdf(&path, bytes).unwrap();
+        let error = save(&path, |file| {
+            file.write_all(b"%PDF-")?;
+            Err(io::Error::other("書き込み中断"))
+        });
+        assert!(error.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
 
     #[test]
     fn 途中で失敗しても既存ファイルを壊さず成功時だけ置換する() {

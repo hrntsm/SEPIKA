@@ -349,6 +349,23 @@ fn 片方向の不足と抜粋対象外を区別し全形式から同じ章を�
         .unwrap()
         .into_iter()
         .collect::<BTreeMap<_, _>>();
+    let (chapters, _) = report.chapters().unwrap();
+    let print = report.print_document(&chapters).unwrap();
+    assert_eq!(print.omitted, ["06", "07・08", "11", "12"]);
+    assert_eq!((print.route_x, print.route_y), ("ルート3", "ルート2"));
+    assert_eq!(
+        print.chapters.iter().map(|c| c.title).collect::<Vec<_>>(),
+        [
+            "00　計算概要",
+            "02　使用構造材料",
+            "04　構造計算モデル",
+            "05　荷重・外力",
+            "10　層間変形角",
+            "13　計算診断",
+            "記載事項一覧",
+            "算出方法と単位"
+        ]
+    );
     assert!(!files.keys().any(|path| path.starts_with("figures/checks/")));
     assert!(files["index.html"].contains("X ルート3　／　Y ルート2"));
     for path in [
@@ -1292,6 +1309,15 @@ fn 記録値を再集計せず欠落した反力を補完しない() {
         .into_iter()
         .collect::<BTreeMap<_, _>>();
     let md = &files["markdown/06_応力解析.md"];
+    let (chapters, _) = report.chapters().unwrap();
+    let print = report.print_document(&chapters).unwrap();
+    let analysis = print
+        .chapters
+        .iter()
+        .find(|c| c.title == "06　応力解析")
+        .unwrap();
+    assert!(analysis.blocks.iter().any(|b|matches!(b,sepika_pdf::Block::Table{rows,..} if rows.iter().any(|r|r.cells.iter().any(|c|c.contains("123456.75"))))));
+    assert!(analysis.blocks.iter().any(|b|matches!(b,sepika_pdf::Block::Figure{svg,items,..} if !svg.is_empty() && !svg.contains("href=") && items.iter().any(|(_,detail)|detail.contains("X 0.125")))));
     assert!(md.contains("123456.75"));
     assert!(!md.contains("編集後"));
     for (name, expected) in [
@@ -1323,6 +1349,10 @@ fn 記録値を再集計せず欠落した反力を補完しない() {
         .unwrap()
         .into_iter()
         .collect::<BTreeMap<_, _>>();
+    let (chapters, _) = report.chapters().unwrap();
+    let print = serde_json::to_string(&report.print_document(&chapters).unwrap()).unwrap();
+    assert!(print.contains("支点反力の記録なし"));
+    assert!(!print.contains("123456.75"));
     assert!(files["markdown/06_応力解析.md"].contains("支点反力の記録なし"));
     assert!(!files.keys().any(|p| p.starts_with("figures/reactions/")));
     assert!(files["data/analysis.json"].contains("\"reactions\": null"));
@@ -1391,6 +1421,11 @@ fn 組合せは読込時に復元し未合成のままなら出力時に合成�
         .gaps
         .iter()
         .any(|g| g.contains("組合せ応答の記録なし")));
+    let (chapters, _) = report.chapters().unwrap();
+    let print = report.print_document(&chapters).unwrap();
+    assert!(serde_json::to_string(&print)
+        .unwrap()
+        .contains("組合せ応答の記録なし"));
     let rows = loaded
         .preview_calculation_report(ReportOptions::default())
         .unwrap();
@@ -1617,4 +1652,41 @@ fn 記載図が章から消えたら根拠索引を確定しない() {
             .retain(|block| !matches!(block,document::Block::Figure(f) if f.id=="plans-001"));
     }
     assert!(links::Index::build(&report.id, &chapters).is_err_and(|s| s.contains("掲載図")));
+}
+
+#[test]
+fn 全章の計算書抜粋を図付きで単独のファイルに保存する() {
+    let app = portal_with_axes();
+    let path = std::env::temp_dir().join(format!("{}.pdf", uuid::Uuid::new_v4()));
+    app.save_calculation_pdf(&path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+}
+
+#[test]
+fn 印刷できない文字があれば保存先と未実行の状態を保持する() {
+    let mut app = App::default();
+    app.calculation_error(Scope::Design, "記録\u{10ffff}".to_owned());
+    let path = std::env::temp_dir().join(format!("{}.pdf", uuid::Uuid::new_v4()));
+    std::fs::write(&path, b"previous").unwrap();
+    let error = app.save_calculation_pdf(&path).unwrap_err();
+    let before = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(error.contains("U+10FFFF"), "{error}");
+    assert_eq!(before, b"previous");
+    assert!(app.core.scoped.results.is_none());
+}
+
+#[test]
+#[ignore = "全ケースの PDF 出力時間と紙面を手元で確認する"]
+fn 門形架構の全ケースを計算した後に単独の出力時間を計測する() {
+    let mut app = portal_with_axes();
+    app.run_static_all();
+    let path = std::env::temp_dir().join(format!("sepika-{}.pdf", uuid::Uuid::new_v4()));
+    let started = std::time::Instant::now();
+    app.save_calculation_pdf(&path).unwrap();
+    let elapsed = started.elapsed();
+    let size = std::fs::metadata(&path).unwrap().len();
+    eprintln!("保存 {elapsed:?}　{size} バイト　{}", path.display());
 }

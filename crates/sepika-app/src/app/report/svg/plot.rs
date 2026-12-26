@@ -14,7 +14,12 @@ fn tick(v: f64) -> String {
         .into()
 }
 
-pub(super) fn draw(out: &mut String, plot: &Plot, items: &[Item], index: &Index<'_>, base: &str) {
+pub(super) fn draw(
+    out: &mut String,
+    plot: &Plot,
+    items: &[Item],
+    links: Option<(&Index<'_>, &str)>,
+) {
     let mut lo = [0_f64; 2];
     let mut hi = [0_f64; 2];
     for p in plot.samples.iter().filter_map(|s| s.xy) {
@@ -87,7 +92,7 @@ pub(super) fn draw(out: &mut String, plot: &Plot, items: &[Item], index: &Index<
         let Some([x, y]) = s.xy.map(project) else {
             continue;
         };
-        if let Some(id) = &item.target {
+        if let Some((id, (index, base))) = item.target.as_ref().zip(links) {
             link(out, id, index, base);
         }
         let color = paint(item.ink).0;
@@ -95,7 +100,7 @@ pub(super) fn draw(out: &mut String, plot: &Plot, items: &[Item], index: &Index<
             writeln!(out,r#"<circle cx="{x}" cy="{y}" r="10" fill="none" stroke="{color}" stroke-width="2"/>"#).unwrap();
         }
         writeln!(out,r#"<circle cx="{x}" cy="{y}" r="5" fill="{color}" stroke="white"><title>{}　{}</title></circle>"#,escape(&item.label),escape(&item.detail)).unwrap();
-        if item.target.is_some() {
+        if links.is_some() && item.target.is_some() {
             out.push_str("</a>");
         }
     }

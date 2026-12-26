@@ -26,7 +26,7 @@ struct Dependency {
 
 fn allowed(package: &str) -> anyhow::Result<&'static [&'static str]> {
     Ok(match package {
-        "core" | "math" | "material" | "xtask" => &[],
+        "core" | "math" | "material" | "pdf" | "xtask" => &[],
         "section" => &["core", "material"],
         "edit" | "io" | "load" => &["core"],
         "element" => &["core", "material", "math", "section"],
@@ -40,6 +40,7 @@ fn allowed(package: &str) -> anyhow::Result<&'static [&'static str]> {
             "element",
             "io",
             "job",
+            "pdf",
             "section",
             "solver",
         ],
@@ -64,6 +65,12 @@ fn check(packages: &[Package]) -> anyhow::Result<usize> {
                     dep.name != "sepika-app" || !dep.features.iter().any(|f| f == "test-support"),
                     "{} の通常依存で sepika-app/test-support を有効にできません",
                     package.name
+                );
+                anyhow::ensure!(
+                    from == "pdf" || !matches!(dep.name.as_str(), "typst" | "typst-pdf"),
+                    "PDF 組版ライブラリは sepika-pdf のみが使用できます: {} → {}",
+                    package.name,
+                    dep.name
                 );
                 anyhow::ensure!(
                     from == "gui"
@@ -188,6 +195,14 @@ mod tests {
     }
 
     #[test]
+    fn pdf_receives_documents_from_app_without_domain_dependencies() {
+        assert_eq!(edge("app", "pdf", None).unwrap(), 1);
+        for name in ["app", "io", "core", "job", "solver", "design-jp", "gui"] {
+            assert!(edge("pdf", name, None).is_err());
+        }
+    }
+
+    #[test]
     fn app_self_dependency_is_test_only() {
         assert_eq!(edge("app", "app", Some("dev")).unwrap(), 1);
         assert!(edge("app", "app", None).is_err());
@@ -237,6 +252,8 @@ mod tests {
                 }],
             }])
         };
+        assert!(external("app", "typst", None).is_err());
+        assert!(external("pdf", "typst-pdf", None).is_ok());
         assert!(external("gui", "eframe", None).is_ok());
         assert!(external("app", "eframe", None).is_err());
         assert!(external("solver", "egui", None).is_err());
