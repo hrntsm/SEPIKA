@@ -39,8 +39,8 @@ enum Branch {
         target: (f64, f64),
         outer_target: (f64, f64),
     },
-    /// 標準型（Masing 則）の除荷・再載荷枝。
-    Masing { reversal: (f64, f64) },
+    /// 拡張 Masing 則の未完了の反転点。外側から順に変形と力を保持する。
+    Masing { reversals: Vec<(f64, f64)> },
     /// 最大点指向型のピーク指向枝。
     PeakOriented {
         origin: (f64, f64),
@@ -178,9 +178,13 @@ impl HysteresisMaterial {
             let ty = self.rule_for(c.theta).yield_deformation();
             let yielded = c.theta.abs() >= ty || self.has_yielded();
             if self.rule.is_standard() {
-                s.branch = Branch::Masing {
-                    reversal: (c.theta, c.m),
-                };
+                if let Branch::Masing { reversals } = &mut s.branch {
+                    reversals.push(s.reversal);
+                } else {
+                    s.branch = Branch::Masing {
+                        reversals: vec![s.reversal],
+                    };
+                }
             } else if self.rule.is_max_point_oriented() {
                 s.branch = if c.max_pos.0 > 0.0 || c.max_neg.0 < 0.0 {
                     Branch::PeakOriented {
@@ -218,7 +222,7 @@ impl HysteresisMaterial {
         }
         s.dir = dir_new;
 
-        let (m, kt, branch_out) = self.eval_on_branch(theta, &s);
+        let (m, kt, branch_out) = self.eval_on_branch(theta, &mut s);
         s.theta = theta;
         s.m = m;
         s.kt = kt;
@@ -284,8 +288,8 @@ impl HysteresisMaterial {
     }
 
     /// 現在の branch 上で θ を評価する。
-    fn eval_on_branch(&self, theta: f64, s: &HystState) -> (f64, f64, Branch) {
-        match s.branch {
+    fn eval_on_branch(&self, theta: f64, s: &mut HystState) -> (f64, f64, Branch) {
+        match std::mem::take(&mut s.branch) {
             Branch::Skeleton => {
                 let (m, k) = self.rule_for(theta).skeleton(theta);
                 (m, k, Branch::Skeleton)
@@ -341,24 +345,7 @@ impl HysteresisMaterial {
                     )
                 }
             }
-            Branch::Masing { reversal } => {
-                let (tr, qr) = reversal;
-                let rule = self.rule_for(s.dir);
-                let scale = (self.rule.yield_strength() + self.rule_for(-1.0).yield_strength())
-                    / rule.yield_strength();
-                let arg = (tr - theta).abs() / scale;
-                let (g_mag, g_tan) = rule.skeleton(arg);
-                let q = qr - (tr - theta).signum() * scale * g_mag;
-                let opposite_peak =
-                    tr.abs() * rule.yield_deformation() / self.rule_for(tr).yield_deformation();
-                let rejoined = s.dir * theta >= opposite_peak;
-                if rejoined {
-                    let (m, k) = self.rule_for(theta).skeleton(theta);
-                    (m, k, Branch::Skeleton)
-                } else {
-                    (q, g_tan.max(1e-9), Branch::Masing { reversal })
-                }
-            }
+            Branch::Masing { reversals } => self.masing_response(theta, s.dir, reversals),
             Branch::PeakOriented {
                 mut origin,
                 mut target,
@@ -383,6 +370,40 @@ impl HysteresisMaterial {
                 }
             }
         }
+    }
+
+    fn masing_response(
+        &self,
+        theta: f64,
+        dir: f64,
+        mut reversals: Vec<(f64, f64)>,
+    ) -> (f64, f64, Branch) {
+        let rule = self.rule_for(dir);
+        // 一増分で複数のループを閉じる場合も、残った外側の枝で接線を求める。
+        while let [.., (target, _), _] = reversals.as_slice() {
+            if dir * (theta - target) < 0.0 {
+                break;
+            }
+            reversals.truncate(reversals.len() - 2);
+        }
+        if let [(tr, _)] = reversals.as_slice() {
+            let ratio = rule.yield_deformation() / self.rule_for(*tr).yield_deformation();
+            if dir * theta >= tr.abs() * ratio {
+                reversals.clear();
+            }
+        }
+        let Some(&(tr, qr)) = reversals.last() else {
+            let (m, k) = self.rule_for(theta).skeleton(theta);
+            return (m, k, Branch::Skeleton);
+        };
+        let scale = (self.rule.yield_strength() + self.rule_for(-1.0).yield_strength())
+            / rule.yield_strength();
+        let (g, tangent) = rule.skeleton((theta - tr).abs() / scale);
+        (
+            qr + dir * scale * g,
+            tangent.max(1e-9),
+            Branch::Masing { reversals },
+        )
     }
 }
 
@@ -755,29 +776,99 @@ mod tests {
         }
     }
 
-    #[test]
-    fn 標準型は内側で再反転すると直近の反転振幅で骨格に戻る() {
-        let mut standard = HysteresisMaterial::new(HysteresisRule::Standard {
+    fn standard_story_spring() -> HysteresisMaterial {
+        HysteresisMaterial::new(HysteresisRule::Standard {
             crack: (100_000., 10.),
             yield_point: (300_000., 50.),
             ultimate: (325_000., 300.),
-        });
+        })
+    }
+
+    #[test]
+    fn 標準型は再反転後も力が連続しループが閉じると外側の接線に戻る() {
+        let mut standard = standard_story_spring();
         // 同じ単調骨格を持つ独立な二つの移動硬化ばねは、各々の塑性変形を保持する。
         let mut first = crate::Bilinear::new(5_000., 50_000., 0.);
         let mut second = crate::Bilinear::new(5_000., 250_000., 0.02);
-        for (drift_mm, standard_n, parallel_n) in [
-            (-12., -110_000., -110_000.),
-            (6., 70_000., 70_000.),
-            (-5., -40_000., -40_000.),
-            (-6., -60_000., -50_000.),
-            (-12., -110_000., -110_000.),
+        for (drift_mm, expected_n, expected_n_per_mm) in [
+            (-12., -110_000., 5_000.),
+            (6., 70_000., 10_000.),
+            (-5.999, -49_990., 10_000.),
+            (-6., -50_000., 10_000.),
+            (-6.001, -50_010., 10_000.),
+            (-11.999, -109_990., 10_000.),
+            (-12., -110_000., 5_000.),
+            (-12.001, -110_005., 5_000.),
         ] {
             let sum_n = first.trial(drift_mm).0 + second.trial(drift_mm).0;
-            assert_relative_eq!(standard.trial(drift_mm).0, standard_n, epsilon = 1e-7);
-            assert_relative_eq!(sum_n, parallel_n, epsilon = 1e-7);
+            let (force_n, tangent_n_per_mm) = standard.trial(drift_mm);
+            assert_relative_eq!(force_n, expected_n, epsilon = 1e-7);
+            assert_relative_eq!(tangent_n_per_mm, expected_n_per_mm, epsilon = 1e-7);
+            assert_relative_eq!(sum_n, expected_n, epsilon = 1e-7);
             standard.commit();
             first.commit();
             second.commit();
+        }
+    }
+
+    #[test]
+    fn 標準型は一度に複数のループを越えても途中の反転点を順に通る場合と一致する() {
+        for sign in [-1., 1.] {
+            let mut spring = standard_story_spring();
+            for (drift_mm, force_n) in [
+                (80., 303_000.),
+                (0., -197_000.),
+                (60., 203_000.),
+                (20., -97_000.),
+                (45., 128_000.),
+                (30., -22_000.),
+            ] {
+                assert_eq!(spring.trial(sign * drift_mm).0, sign * force_n);
+                spring.commit();
+            }
+            let snapshot = spring.serialize_state();
+            assert_eq!(spring.probe(-sign * 90.), (-sign * 304_000., 100.));
+            assert_eq!(spring.trial(sign * 90.), (sign * 304_000., 100.));
+            spring.revert();
+            assert_eq!(spring.serialize_state(), snapshot);
+            let mut restored = standard_story_spring();
+            restored.deserialize_state(&snapshot).unwrap();
+            for (drift_mm, force_n, tangent_n_per_mm) in [
+                (45., 128_000., 5_000.),
+                (60., 203_000., 5_000.),
+                (70., 253_000., 5_000.),
+                (80., 303_000., 100.),
+                (90., 304_000., 100.),
+            ] {
+                let expected = (sign * force_n, tangent_n_per_mm);
+                assert_eq!(spring.probe(sign * drift_mm), expected);
+                assert_eq!(restored.trial(sign * drift_mm), expected);
+                restored.commit();
+            }
+        }
+    }
+
+    #[test]
+    fn 標準型は正負の降伏変位が異なっても内側では実際の反転点に戻る() {
+        let wall = |yield_n: f64| HysteresisRule::Standard {
+            crack: (yield_n / 2., yield_n / 20.),
+            yield_point: (yield_n, yield_n / 10.),
+            ultimate: (yield_n, 300.),
+        };
+        let mut spring = HysteresisMaterial::new(wall(100.)).with_negative_rule(wall(200.));
+        // 初期剛性 10 N/mm、正負の耐力は +100 N と −200 N。逆降伏までの移動量は 30 mm。
+        for (drift_mm, force_n) in [
+            (15., 100.),
+            (-3., -80.),
+            (4., -10.),
+            (-3., -80.),
+            (-14., -190.),
+            (-15., -200.),
+            (-30., -200.),
+            (15., 100.),
+        ] {
+            assert_relative_eq!(spring.trial(drift_mm).0, force_n, epsilon = 1e-10);
+            spring.commit();
         }
     }
 
