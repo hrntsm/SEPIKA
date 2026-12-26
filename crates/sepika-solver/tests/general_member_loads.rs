@@ -593,7 +593,7 @@ fn concentrated_transverse_public_time_history_records_udl_and_point_equilibrium
 }
 
 #[test]
-fn 梁両端の負勾配を保ち減衰だけに初期の一万分の一を使う() {
+fn 梁両端の負勾配を保ちその方向の粘性減衰をゼロにする() {
     use sepika_element::behavior::{ElementBehavior, LocalMat};
     use sepika_element::frame::{beam::BeamElement, concentrated::ConcentratedSpringBeam};
     use sepika_material::{HysteresisMaterial, HysteresisRule};
@@ -643,8 +643,7 @@ fn 梁両端の負勾配を保ち減衰だけに初期の一万分の一を使�
             .assemble_c_tangent(&assemble_csc(12, vec![]), &kt, &initial, &v)
             .unwrap();
         let f = sparse_matvec(&c, &v);
-        // 梁とばねの初期直列剛性 13,482,407,102.93 N·mm/rad、両端での散逸仕事率 [N·mm/s]。
-        close((f[5] - f[11]) * 0.001, 0.02696481420585);
+        assert!(f[5].abs() < 1e-7 && f[11].abs() < 1e-7);
         assert!(sparse_matvec(&c, &rigid).iter().all(|f| f.abs() < 1e-8));
     }
     close(beam.internal_force(&ctx).data[5], 9_600_000.);

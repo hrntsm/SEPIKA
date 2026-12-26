@@ -240,7 +240,6 @@ fn restoring(
     for (index, a) in axes.iter_mut().enumerate() {
         let d = dot(&a.b, u);
         let kb = 12.0 * a.ei / a.h.powi(3);
-        let initial_n_per_mm = 1.0 / (1.0 / kb + 1.0 / a.sk.k1);
         let (q, kt, s) = if nonlinear {
             let mut s = a.deformation;
             let mut converged = false;
@@ -269,10 +268,10 @@ fn restoring(
             }
             (q, kb * tangent / (kb + tangent), s)
         } else {
-            let kt = initial_n_per_mm;
+            let kt = 1.0 / (1.0 / kb + 1.0 / a.sk.k1);
             (kt * d, kt, kt * d / a.sk.k1)
         };
-        a.damping_delta_n_per_mm = crate::dynamic::damping::stiffness_delta(initial_n_per_mm, kt);
+        a.damping_delta_n_per_mm = crate::dynamic::damping::stiffness_delta(kt);
         a.shear = q;
         a.deformation = s;
         let moment = a.ei / a.h * dot(&a.r, u);
@@ -667,7 +666,7 @@ mod tests {
     }
 
     #[test]
-    fn 水平な第三勾配で直列合成した並進の減衰だけを補正する() {
+    fn 水平な第三勾配で並進の減衰をゼロにし曲げ回転の減衰を維持する() {
         use crate::dynamic::damping::StiffnessKind::*;
         let sk = StoryTrilinear {
             k1: 3.,
@@ -686,10 +685,10 @@ mod tests {
                 lm.spatial[0].skeleton_x = sk;
                 lm.bending[0].inertia[2] = 0.;
             }
-            // せん断力 9 N、回転剛性 4 N·mm/rad、減衰用並進剛性 0.00024 N/mm の 2 自由度の釣合い。
+            // せん断力 9 N、回転剛性 4 N·mm/rad、減衰用並進剛性 0 N/mm の 2 自由度の釣合い。
             for (basis, u_mm, theta_rad) in [
-                (Tangent, 18.874847700225565, 0.42658318387885424),
-                (TangentConstantH, 18.874821639134773, 0.4228239781549181),
+                (Tangent, 18.875, 0.4265254418978846),
+                (TangentConstantH, 18.875, 0.42275695300298927),
             ] {
                 let r = bending_shear_time_history(
                     &lm,

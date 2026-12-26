@@ -747,7 +747,7 @@ fn test_nonlinear_time_history_convergence() {
 }
 
 #[test]
-fn 並列の弾性部材に隠れる降伏後のゼロ勾配を要素ごとに減衰へ反映する() {
+fn 並列の履歴型ダンパーが降伏した後は弾性部材だけに剛性比例減衰が残る() {
     use sepika_core::model::{DamperAttr, DamperKind, DamperProps, DamperSpec, LoadCfg};
     let mut model = sdof_model();
     let elem = ElemId(2);
@@ -779,11 +779,11 @@ fn 並列の弾性部材に隠れる降伏後のゼロ勾配を要素ごとに�
     let reducer = Reducer::build(&model, &map);
     let mut wave = zero_wave(0.02, 1);
     wave.accel_x[1] = -40000.;
-    // 1 t、初回の釣合いは (11000+100C)u=39000。C は順に 20、10.001、10.001√2 N·s/mm。
+    // 1 t、初回の釣合いは (11000+100C)u=39000。C は順に 20、10、10√2 N·s/mm。
     for (basis, expected_mm) in [
         (StiffnessKind::Initial, 3.),
-        (StiffnessKind::Tangent, 3.249972916892359),
-        (StiffnessKind::TangentConstantH, 3.1415244731695444),
+        (StiffnessKind::Tangent, 3.25),
+        (StiffnessKind::TangentConstantH, 3.1415602610710023),
     ] {
         for acc in [
             DampingAccumulation::NonCumulative,

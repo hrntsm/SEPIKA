@@ -4,9 +4,9 @@ use sepika_math::sparse::{assemble_csc, scale_csc, sparse_matvec, weighted_sum_c
 mod element;
 pub(super) use element::ElementStiffness;
 
-/// 初期と接線を同じ単位で与え、瞬間剛性比例の減衰だけに加える剛性差を返す。
-pub(super) fn stiffness_delta(initial: f64, tangent: f64) -> Option<f64> {
-    (tangent <= 0.0).then_some(1e-4 * initial - tangent)
+/// 各変形方向で減衰用剛性を非負にするための加算量。ゼロ・正勾配のときは補正不要。
+pub(super) fn stiffness_delta(tangent: f64) -> Option<f64> {
+    (tangent < 0.0).then_some(-tangent)
 }
 
 type SparseMat = SparseColMat<usize, f64>;
@@ -468,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn 正の対角成分に隠れた非正勾配だけを補正し微小な正勾配を維持する() {
+    fn 正の対角成分に隠れた負勾配の減衰をゼロにし微小な正勾配を維持する() {
         // 下層 k、上層 100 N/mm。等速並進で下層のみ、上階だけの運動で上層のみが変形。
         let k = |lower| {
             assemble_csc(
@@ -503,7 +503,7 @@ mod tests {
             omega: 10.,
             basis: StiffnessKind::Tangent,
         };
-        for (lower, expected) in [(-20., 0.0002), (0., 0.0002), (0.002, 0.00002), (20., 0.2)] {
+        for (lower, expected) in [(-20., 0.), (0., 0.), (0.002, 0.00002), (20., 0.2)] {
             let c = d.assemble_c_tangent(&m, &k(lower), &k(200.), &[]).unwrap();
             assert!(
                 (quad_form(&c, &[1., 1.]) - expected).abs() < 1e-12,
@@ -515,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn 斜めの軸ばねのゼロ勾配を補正し解放方向を維持する() {
+    fn 斜めの軸ばねのゼロ勾配と解放方向には減衰を付加しない() {
         let m = diag_csc(3, &[1., 1., 1.]);
         let d = Damping::StiffnessProportional {
             h: 0.05,
@@ -546,7 +546,7 @@ mod tests {
             };
             let c = d.assemble_c_tangent(&m, &k(0.), &k(300.), &[]).unwrap();
             assert!(
-                (quad_form(&c, &a) - 0.0003).abs() < 1e-12,
+                quad_form(&c, &a).abs() < 1e-12,
                 "{x} {y} {}",
                 quad_form(&c, &a)
             );

@@ -81,34 +81,13 @@ impl Basis {
         let eig = relative
             .self_adjoint_eigen(Side::Lower)
             .map_err(|e| format!("減衰用の接線剛性の分解失敗: {e:?}"))?;
-        let spectral_scale = (0..z.ncols()).map(|i| eig.S()[i].abs()).fold(0., f64::max);
         let mut delta = None;
         for j in 0..z.ncols() {
             let ratio = eig.S()[j];
             if !ratio.is_finite() {
                 return Err("減衰用の接線剛性比が非有限です".into());
             }
-            // 回転したゼロ勾配は固有値の丸めで正にもなる。正の微小剛性を一律にゼロとみなさない。
-            let ratio = if ratio.abs() <= n as f64 * f64::EPSILON * spectral_scale {
-                let v = z * eig.U().col(j);
-                let mut work = 0.;
-                let mut magnitude = 0.;
-                for a in 0..n {
-                    for b in 0..n {
-                        let term = v[a] * k[(a, b)] * v[b];
-                        work += term;
-                        magnitude += term.abs();
-                    }
-                }
-                if work.abs() <= (n * n) as f64 * f64::EPSILON * magnitude {
-                    0.
-                } else {
-                    work
-                }
-            } else {
-                ratio
-            };
-            let Some(change) = super::stiffness_delta(1., ratio) else {
+            let Some(change) = super::stiffness_delta(ratio) else {
                 continue;
             };
             let f = &self.force * eig.U().col(j);

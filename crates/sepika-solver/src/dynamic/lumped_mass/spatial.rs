@@ -301,15 +301,9 @@ pub(super) fn response_with_modes(
                 });
             let mut k_damp = std::borrow::Cow::Borrowed(k_damp.as_slice());
             if tangent.is_some() {
-                for (i, story) in lm.spatial.iter().enumerate() {
-                    for (axis, (k1, kt)) in [
-                        (story.skeleton_x.k1, kt_x[i]),
-                        (story.skeleton_y.k1, kt_y[i]),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        if let Some(delta) = crate::dynamic::damping::stiffness_delta(k1, kt) {
+                for i in 0..n {
+                    for (axis, kt) in [kt_x[i], kt_y[i]].into_iter().enumerate() {
+                        if let Some(delta) = crate::dynamic::damping::stiffness_delta(kt) {
                             let b = rigidity_translation_coefficients(&lm.spatial, i, axis, 3);
                             super::add_outer(k_damp.to_mut(), nd, &b, delta);
                         }
@@ -459,7 +453,7 @@ mod tests {
                 (
                     StiffnessKind::Tangent,
                     20000.,
-                    [(13.85042421, 0.00080098468), (-12.18396868, -0.00118562370)],
+                    [(13.85052825, 0.00080096638), (-12.18375984, -0.00118560710)],
                 ),
             ] {
                 lm.stories[0].skeleton.q3 = q3_n;
