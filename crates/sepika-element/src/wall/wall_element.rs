@@ -1786,6 +1786,29 @@ mod tests {
     }
 
     #[test]
+    fn 連成壁は耐力低下で終局変位を超えた反転点から反対側の経験点へ向かう() {
+        let (model, data) = make_wall_model();
+        let ctx = Ctx { model: &model };
+        for sign in [-1., 1.] {
+            let mut wall = coupled_wall(&model, &data);
+            let crack_mm = 1000. / wall.shear_k0;
+            let (negative_mm, _) = coupled_trial(&mut wall, &ctx, -sign * 4. * crack_mm, 4000.);
+            wall.commit_state();
+            let (peak_mm, peak_n) = coupled_trial(&mut wall, &ctx, sign * 19. * crack_mm, 4000.);
+            wall.commit_state();
+            // 終局変位はひび割れ変位の20倍から10倍に低下する。
+            let ratio = -sign * negative_mm / crack_mm;
+            assert!((1.0..10.).contains(&ratio));
+            assert!((10.0..20.).contains(&(sign * peak_mm / crack_mm)));
+            let target_n = -sign * (1000. + (ratio - 1.) * 1000. / 9.);
+            let (d_mm, q_n) = coupled_trial(&mut wall, &ctx, -sign * 6. * crack_mm, 2000.);
+            assert!(sign * (d_mm - negative_mm) > 0. && sign * (peak_mm - d_mm) > 0.);
+            let fraction = (d_mm - peak_mm) / (negative_mm - peak_mm);
+            assert!((q_n - peak_n - fraction * (target_n - peak_n)).abs() < 1e-5);
+        }
+    }
+
+    #[test]
     fn 連成壁は反転後に耐力が変わっても既往のせん断変位をまたいで釣り合う() {
         let (model, data) = make_wall_model();
         let ctx = Ctx { model: &model };

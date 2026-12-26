@@ -235,6 +235,69 @@ mod tests {
     }
 
     #[test]
+    fn 連成壁の終局点から耐力低下後の反対側の最大経験変位へ戻る() {
+        let initial = HysteresisRule::MaxPointOriented {
+            crack: (10., 1.),
+            yield_point: (18., 9.),
+            ultimate: (18., 18.),
+        };
+        let parameters = CoupledShear {
+            crack_n: 10.,
+            beta_s: 0.2,
+        };
+        let reduced = trial_rule(&initial, parameters, 10., 14., 4.).unwrap();
+        for sign in [-1., 1.] {
+            let mut spring = HysteresisMaterial::new(initial.clone());
+            for (d_mm, q_n) in [(-4., -13.), (9., 18.)] {
+                assert_eq!(spring.trial(sign * d_mm).0, sign * q_n);
+                spring.commit();
+            }
+            spring.replace_symmetric_rule(reduced.clone());
+            // (9 mm, 18 N) と更新後の (−4 mm, −12 N) の中点。
+            let (q_n, k_n_per_mm) = spring.trial(sign * 2.5);
+            assert!((q_n - sign * 3.).abs() < 1e-10);
+            assert!((k_n_per_mm - 30. / 13.).abs() < 1e-10);
+            spring.commit();
+            for d_mm in [-4. + 1e-8, -4., -4. - 1e-8] {
+                assert!((spring.probe(sign * d_mm).0 + sign * 12.).abs() < 1e-7);
+            }
+        }
+    }
+
+    #[test]
+    fn 連成壁の反転では更新後の第2勾配と比較し再載荷中は目標変位を保つ() {
+        let initial = HysteresisRule::MaxPointOriented {
+            crack: (10., 1.),
+            yield_point: (14., 7.),
+            ultimate: (14., 14.),
+        };
+        let parameters = CoupledShear {
+            crack_n: 10.,
+            beta_s: 0.2,
+        };
+        let envelope = |capacity_n| trial_rule(&initial, parameters, 10., capacity_n, 64.).unwrap();
+        for sign in [-1., 1.] {
+            let mut spring = HysteresisMaterial::new(envelope(14.));
+            // 終局点を超えた試行用の延長線で、骨格更新前後の第2勾配を区別する。
+            for (d_mm, q_n) in [(-4., -12.), (64., 52.)] {
+                assert_eq!(spring.trial(sign * d_mm).0, sign * q_n);
+                spring.commit();
+            }
+            spring.replace_symmetric_rule(envelope(18.));
+            let (q_n, k) = spring.trial(sign * 27.5);
+            assert!((q_n - sign * 17.).abs() < 1e-10);
+            assert!((k - 70. / 73.).abs() < 1e-10);
+            spring.commit();
+            spring.replace_symmetric_rule(envelope(14.));
+            // 目標変位は −9 mm のまま、目標力は −46/3 N へ変わる。
+            assert!((spring.probe(sign * 9.25).0 - sign * 5. / 6.).abs() < 1e-10);
+            for d_mm in [-9. + 1e-8, -9., -9. - 1e-8] {
+                assert!((spring.probe(sign * d_mm).0 + sign * 46. / 3.).abs() < 1e-7);
+            }
+        }
+    }
+
+    #[test]
     fn operating_envelope_uses_independent_crack_and_ultimate_points() {
         let initial = HysteresisRule::MaxPointOriented {
             crack: (1.0, 1.0),

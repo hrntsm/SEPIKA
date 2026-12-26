@@ -2,6 +2,8 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0305](../0305-peak-reversal-slope.md) | 最大点指向型で降伏後の目標を第2勾配で判定する条件 | — |
+| [0304](../0304-post-yield-peak.md) | 最大点指向型の降伏後の目標候補 | [0305](../0305-peak-reversal-slope.md) |
 | [0303](../0303-peak-reversal-after-cracking.md) | 最大点指向型の降伏前の反転と目標点 | — |
 | [0297](../0297-member-defaults-axial-brace.md) | 部材用途別の非線形解析方式と鋼ブレースの軸ばね | — |
 | [0296](../0296-rc-column-yield-rotation.md) | 矩形RC柱の材端集中ばねで用いる限界時の曲げ部材角 | — |
