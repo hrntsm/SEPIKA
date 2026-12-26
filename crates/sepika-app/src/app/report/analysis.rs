@@ -23,6 +23,7 @@ pub(super) struct Analysis<'a> {
     pub girder_faces: &'a [(ElemId, GirderColumnFaceEnds)],
     pub column_faces: &'a [(ElemId, RcColumnFaceEnds)],
     pub panel_faces: &'a [SteelPanelColumnFaceForce],
+    pub wall_shares: &'a [sepika_solver::statics::linear::StoryWallShare],
     pub reactions: Option<SupportReactions>,
     pub gaps: Vec<String>,
 }
@@ -160,6 +161,7 @@ impl<'a> Report<'a> {
             girder_faces: &result.girder_column_face_forces,
             column_faces: &result.rc_column_face_forces,
             panel_faces: &result.steel_panel_column_face_forces,
+            wall_shares: &result.wall_shares,
             reactions: result.support_reactions.as_ref().map(|record| {
                 let mut rows = record.clone();
                 // 剛床主節点の未使用自由度の自動拘束を支点に見せない。実反力があれば必ず残す。

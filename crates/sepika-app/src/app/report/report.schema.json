@@ -5,7 +5,7 @@
   "type": "object",
   "required": ["entry", "report_info", "figures", "references", "schema_version", "options", "catalog_version", "report_id", "revision", "generated_unix_ms", "timezone", "program", "version", "input", "scope", "chapters", "files", "gaps"],
   "properties": {
-    "schema_version": {"const": 8},
+    "schema_version": {"const": 9},
     "report_info": {"const":"data/report_info.json"},
     "pages": {"const":"data/pages.json"},
     "figures": {"const":"data/figures.json"},
@@ -24,13 +24,14 @@
   },
   "$defs": {
     "report_info": {
-      "type":"object","required":["project","building","site","designer","office","date","revision","scope","notes","materials"],
+      "type":"object","required":["project","building","site","designer","office","date","revision","scope","outline","notes","materials"],
       "properties":{
         "project":{"type":"string"},"building":{"type":"string"},"site":{"type":"string"},"designer":{"type":"string"},
         "office":{"type":"string"},"date":{"type":"string"},"revision":{"type":"integer","minimum":1},"scope":{"type":"string"},
+        "outline":{"type":"object","additionalProperties":{"type":"string"}},
         "notes":{"type":"object","additionalProperties":{"type":"string"}},
-        "materials":{"type":"array","items":{"type":"object","required":["requirement","title","edition","author","location","reviewed"],
-          "properties":{"requirement":{"type":"string"},"title":{"type":"string"},"edition":{"type":"string"},"author":{"type":"string"},"location":{"type":"string"},"reviewed":{"type":"boolean"}}}}
+        "materials":{"type":"array","items":{"type":"object","required":["requirement","title","edition","author","location","target","reviewer","reviewed_on","reviewed"],
+          "properties":{"requirement":{"type":"string"},"title":{"type":"string"},"edition":{"type":"string"},"author":{"type":"string"},"location":{"type":"string"},"target":{"type":"string"},"reviewer":{"type":"string"},"reviewed_on":{"type":"string"},"reviewed":{"type":"boolean"}}}}
       }
     },
     "page":{"type":"object","required":["document","page","printed_page"],"properties":{"document":{"type":"string"},"page":{"type":"integer","minimum":1},"printed_page":{"type":"string","pattern":"^[1-9][0-9]*$"}}},
@@ -46,8 +47,9 @@
     "input": {"type": "object", "required": ["project", "generation", "input"]},
     "analysis": {
       "type":"array","items":{
-        "type":"object","required":["source_id","snapshot_id","key","evidence_id","label","peaks","axes","members","displacements","reactions","girder_faces","column_faces","panel_faces","gaps"],
+        "type":"object","required":["source_id","snapshot_id","key","evidence_id","label","peaks","axes","members","displacements","reactions","girder_faces","column_faces","panel_faces","wall_shares","gaps"],
         "properties":{
+          "wall_shares":{"type":"array","items":{"type":"object","required":["layer_name","bottom_sl_mm","result"]}},
           "peaks":{"description":"図示用に記録した6成分ごとの絶対値最大","anyOf":[{"type":"null"},{"$ref":"#/$defs/six"}]},
           "members":{"type":"array","description":"部材IDと材軸比別の局所断面力 [N,Qy,Qz,Mx,My,Mz]（N、N·mm）"},
           "displacements":{"type":"array","description":"節点ID順の全体変位 [X,Y,Z,Rx,Ry,Rz]（mm、rad）","items":{"$ref":"#/$defs/six"}},
@@ -109,9 +111,10 @@
     },
     "model": {
       "type": "object",
-      "required": ["current", "calculation_inputs"],
+      "required": ["current", "preparation", "calculation_inputs"],
       "properties": {
         "current": {"$ref": "#/$defs/structure"},
+        "preparation":{"type":["object","null"],"required":["stories","seismic","girder_self_weights","slab_loads"]},
         "calculation_inputs": {"type": "object", "additionalProperties": {
           "type": "object", "required": ["settings", "model"], "properties": {"model": {"$ref": "#/$defs/structure"}}
         }}
@@ -136,8 +139,8 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/assessment",
-        "required": ["source_id", "method_id", "direction", "bottom", "top", "height_mm", "displacement_mm", "angle", "limit", "separate_checks"],
-        "properties": {"angle": {"type": ["number", "null"]}, "direction": {"enum": ["X", "Y"]}}
+        "required": ["source_id", "method_id", "direction", "bottom", "top", "height_mm", "displacement_mm", "angle", "limit", "within_one_over_120", "separate_checks"],
+        "properties": {"within_one_over_120":{"type":["boolean","null"]},"angle": {"type": ["number", "null"]}, "direction": {"enum": ["X", "Y"]}}
       }
     },
     "metrics": {"type":"object","required":["method_id","sources","rows"],"properties":{
@@ -146,10 +149,10 @@
     "holding": {"type":"array","items":{"type":"object","required":["method_id","direction","sign","record","missing"],
       "properties":{"record":{"type":["object","null"],"required":["evidence_id","sources","direction","sign","details","reason"]}}
     }},
-    "coverage": {"type":"array","minItems":65,"maxItems":65,"items":{"type":"object","required":["id","description","section","origin","x","y"],"properties":{"x":{"$ref":"#/$defs/directionCoverage"},"y":{"$ref":"#/$defs/directionCoverage"}}}},
+    "coverage": {"type":"array","minItems":65,"maxItems":65,"items":{"type":"object","required":["id","description","section","origin","in_scope","review","x","y"],"properties":{"in_scope":{"type":"boolean"},"review":{"type":"string"},"x":{"$ref":"#/$defs/directionCoverage"},"y":{"$ref":"#/$defs/directionCoverage"}}}},
     "directionCoverage":{"type":"object","required":["in_route","status","file","evidence_ids","gaps","details"],"properties":{
-      "details":{"type":"array","items":{"type":"object","required":["target","element","status","reason","figure","evidence_id"],"properties":{
-        "target":{"type":"string"},"element":{"type":"string"},"status":{"type":"string"},"reason":{"type":"string"},
+      "details":{"type":"array","items":{"type":"object","required":["target","element","status","reason","verdict","figure","evidence_id"],"properties":{
+        "verdict":{"type":["boolean","null"]},"target":{"type":"string"},"element":{"type":"string"},"status":{"type":"string"},"reason":{"type":"string"},
         "figure":{"type":["string","null"]},"evidence_id":{"type":["string","null"]}
       }}}
     }},

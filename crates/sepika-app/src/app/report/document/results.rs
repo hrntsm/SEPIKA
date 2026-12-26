@@ -62,10 +62,10 @@ fn comparison(section: Option<&SectionCheck>) -> String {
             format!("{demand_mpa} / {allowable_mpa} N/mm²")
         }
         SectionComparison::SteelInteraction {
-            axial_mpa, strong_mpa, weak_mpa, strong_limit_mpa, weak_limit_mpa, ..
+            axial_mpa, strong_mpa, weak_mpa, strong_limit_mpa, weak_limit_mpa, compression_limit_mpa,tension_limit_mpa,effective_edges_mpa
         } => format!(
-            "軸 {axial_mpa}、強軸 {strong_mpa} / {}、弱軸 {weak_mpa} / {weak_limit_mpa} N/mm²",
-            value(*strong_limit_mpa)
+            "軸 {axial_mpa} / 圧縮 {}・引張 {tension_limit_mpa}、強軸 {strong_mpa} / {}、弱軸 {weak_mpa} / {weak_limit_mpa} N/mm²。有効断面の縁応力度 {} N/mm²",
+            value(*compression_limit_mpa),value(*strong_limit_mpa),value(effective_edges_mpa.map(|[a,b]|format!("{a} / {b}")))
         ),
         SectionComparison::SteelCombinedShear {
             normal_mpa, shear_mpa, normal_limit_mpa, shear_limit_mpa
@@ -492,13 +492,29 @@ impl Report<'_> {
             &[
                 "床板ID",
                 "スパン (mm)",
+                "面荷重 (N/mm²)",
+                "厚さ (mm)",
+                "有効せい (mm)",
                 "設計曲げモーメント (N·mm/mm)",
                 "必要鉄筋量 (mm²/m)",
             ],
         );
-        for (id, s) in self.checks.slabs {
-            t.row(cells![id.0, s.span, s.moment, s.as_req_per_m])
-                .source(self.checks.source_id.as_ref());
+        for (i, (id, s)) in self.checks.slabs.iter().enumerate() {
+            t.row(cells![
+                id.0,
+                s.span,
+                s.w,
+                s.thickness,
+                s.effective_depth,
+                s.moment,
+                s.as_req_per_m
+            ])
+            .at(
+                format!("floor-slab-{i}"),
+                format!("床板 #{}", id.0),
+                format!("/slabs/{i}"),
+            )
+            .source(self.checks.source_id.as_ref());
         }
         let t = c.table(
             "二次部材",
@@ -511,17 +527,94 @@ impl Report<'_> {
                 "記録",
             ],
         );
-        for (_, target, s) in self.checks.secondary_members {
+        for (i, (_, target, s)) in self.checks.secondary_members.iter().enumerate() {
+            let available = s.forces_available();
             t.row(cells![
                 format!("{target:?}"),
                 s.span,
-                s.m_max,
-                s.q_max,
-                s.bending_ratio,
-                if s.unchecked { "未検定あり" } else { "" }
+                value(available.then_some(s.m_max)),
+                value(available.then_some(s.q_max)),
+                value(available.then_some(s.bending_ratio)),
+                if s.unchecked || !available {
+                    "未検定あり"
+                } else if s.ok {
+                    "総合OK"
+                } else {
+                    "総合NG"
+                }
             ])
+            .at(
+                format!("secondary-{i}"),
+                format!("{target:?}"),
+                format!("/secondary_members/{i}"),
+            )
             .source(self.checks.source_id.as_ref())
-            .flag(s.unchecked);
+            .flag(!s.ok || s.unchecked);
+        }
+        c.note("代表等分布荷重は表示用です。たわみ検定比だけでは使用上の支障の検討対象・変形増大係数・制限値を確認できません。");
+        let t = c.table(
+            "小梁の応力度・たわみ",
+            &[
+                "部材",
+                "代表荷重 (N/mm)",
+                "曲げ応力度 (N/mm²)",
+                "許容値 (N/mm²)",
+                "たわみ (mm)",
+                "δ/L",
+                "たわみ検定比",
+            ],
+        );
+        for (i, (_, target, s)) in self.checks.secondary_members.iter().enumerate() {
+            if s.post.is_none() && s.forces_available() {
+                t.row(cells![
+                    format!("{target:?}"),
+                    s.w,
+                    s.sigma,
+                    s.sigma_allow,
+                    s.deflection,
+                    s.deflection_span_ratio,
+                    s.deflection_ratio
+                ])
+                .link(format!("secondary-{i}"));
+            }
+        }
+        for (i, (id, _)) in self.checks.slabs.iter().enumerate() {
+            c.listing(
+                "C33",
+                None,
+                format!("床板 #{}", id.0),
+                "床板の配筋計算",
+                "記録あり",
+                "支持・採用配筋は別途確認",
+            )
+            .evidence_id = Some(format!("floor-slab-{i}"));
+        }
+        for (i, (_, target, s)) in self.checks.secondary_members.iter().enumerate() {
+            let d = c.listing(
+                "C33",
+                None,
+                format!("{target:?}"),
+                "二次部材",
+                if s.unchecked || !s.forces_available() {
+                    "未検定"
+                } else {
+                    "記録あり"
+                },
+                "接合部・支持条件は要確認",
+            );
+            d.verdict = (!s.unchecked && s.forces_available()).then_some(s.ok);
+            d.evidence_id = Some(format!("secondary-{i}"));
+            if s.post.is_none() && s.forces_available() {
+                c.listing(
+                    "C34",
+                    None,
+                    format!("{target:?}"),
+                    "たわみ・検定比",
+                    "記録あり",
+                    "適用条件・増大係数を別途確認",
+                )
+                .evidence_id = Some(format!("secondary-{i}"));
+            }
         }
     }
 
@@ -574,6 +667,42 @@ impl Report<'_> {
             .link(format!("method-{}", d.method_id))
             .source(d.source_id.as_ref())
             .flag(d.ok != Some(true));
+        }
+        for d in &self.drift {
+            let detail = c.listing(
+                "D04",
+                Some(d.direction),
+                &d.story,
+                "層間変形角",
+                if d.angle.is_some() {
+                    "記録あり"
+                } else {
+                    "未算定"
+                },
+                d.reason.as_deref().unwrap_or(""),
+            );
+            detail.evidence_id = Some(d.evidence_id.clone());
+            detail.verdict = d.ok;
+            if d.above_ground == Some(true) {
+                let (status, reason) = match (d.ok, d.within_one_over_120) {
+                    (Some(true), _) => ("記録あり", "1/200以下"),
+                    (Some(false), Some(true)) => (
+                        "設計者確認待ち",
+                        "1/200超・1/120以下。緩和の採否・損傷のおそれを別途確認",
+                    ),
+                    (Some(false), Some(false)) => ("記録あり", "1/120超。緩和範囲を超過"),
+                    _ => ("未確認", "比較または別途照査の記録不足"),
+                };
+                c.listing(
+                    "D05",
+                    Some(d.direction),
+                    &d.story,
+                    "緩和範囲の比較",
+                    status,
+                    reason,
+                )
+                .evidence_id = Some(d.evidence_id.clone());
+            }
         }
         if self.drift.is_empty() {
             c.note("上下階を特定できません。");
@@ -630,10 +759,136 @@ impl Report<'_> {
                 row.source(Some(id));
             }
         }
+        let t = c.table(
+            "層別の算定条件",
+            &[
+                "階",
+                "方向",
+                "階高 (mm)",
+                "雑壁無視 Rs",
+                "雑壁考慮 Rs",
+                "剛床重心 (mm)",
+                "剛床剛心 (mm)",
+            ],
+        );
+        for r in &self.metrics.rows {
+            let m = &r.metric;
+            t.row(cells![
+                m.name,
+                format!("{:?}", r.direction),
+                m.height_mm,
+                value(m.rs_cases.map(|p| p[0])),
+                value(m.rs_cases.map(|p| p[1])),
+                value(
+                    m.rigid_floor
+                        .as_ref()
+                        .map(|v| format!("{:?}", v.gravity_mm))
+                ),
+                value(m.rigid_floor.as_ref().map(|v| format!("{:?}", v.center_mm)))
+            ])
+            .link(&r.evidence_id);
+        }
+        let t = c.table(
+            "剛性率に使用した層間変位・相対剛性",
+            &[
+                "階・方向",
+                "変位の算定",
+                "採用条件",
+                "雑壁",
+                "変位 (mm)",
+                "階高 / 変位",
+                "地上層平均",
+                "Rs",
+            ],
+        );
+        for (i, r) in self.metrics.rows.iter().enumerate() {
+            if let Some(b) = &r.metric.rs_basis {
+                for (j, v) in b.cases.iter().enumerate() {
+                    t.row(cells![
+                        format!("{} {:?}", r.metric.name, r.direction),
+                        if b.mean_column_drift {
+                            "柱変位の絶対値平均"
+                        } else {
+                            "並進架構"
+                        },
+                        if b.use_added_only {
+                            "雑壁考慮"
+                        } else {
+                            "両条件の小さい方"
+                        },
+                        if j == 0 { "無視" } else { "考慮" },
+                        v.displacement_mm,
+                        v.relative,
+                        v.mean,
+                        v.rs
+                    ])
+                    .at(
+                        format!("rs-basis-{i}-{j}"),
+                        format!("{} {:?} 剛性率", r.metric.name, r.direction),
+                        format!("/rows/{i}/metric/rs_basis/cases/{j}"),
+                    )
+                    .link(&r.evidence_id);
+                }
+            }
+        }
+        let t = c.table(
+            "雑壁条件別の剛性・偏心",
+            &[
+                "階・方向",
+                "条件",
+                "重心 (mm)",
+                "剛心 (mm)",
+                "X・Y剛性 (N/mm)",
+                "ねじり剛性 (N·mm/rad)",
+                "ex / ey (mm)",
+                "弾力半径 X / Y (mm)",
+            ],
+        );
+        for r in &self.metrics.rows {
+            let Some(cases) = &r.metric.rigidity_cases else {
+                continue;
+            };
+            for (name, v) in [("無視", &cases.bare), ("考慮", &cases.added)] {
+                let e = &v.eccentricity;
+                t.row(cells![
+                    format!("{} {:?}", r.metric.name, r.direction),
+                    name,
+                    format!("{:?}", cases.gravity_mm),
+                    format!("{:?}", v.center_mm),
+                    format!("{:?}", v.stiffness_n_per_mm),
+                    e.kr,
+                    format!("{} / {}", e.ex, e.ey),
+                    format!("{} / {}", e.rex, e.rey)
+                ])
+                .link(&r.evidence_id);
+            }
+        }
+        for r in &self.metrics.rows {
+            for (name, result, ok) in [
+                ("剛性率", &r.metric.rs, r.metric.rs_ok),
+                ("偏心率", &r.metric.re, r.metric.re_ok),
+            ] {
+                let d = c.listing(
+                    "R06",
+                    Some(r.direction),
+                    &r.metric.name,
+                    name,
+                    if result.is_ok() {
+                        "記録あり"
+                    } else {
+                        "未算定"
+                    },
+                    result.as_ref().err().cloned().unwrap_or_default(),
+                );
+                d.verdict = ok;
+                d.evidence_id = Some(r.evidence_id.clone());
+            }
+        }
     }
 
     pub(super) fn capacity(&self, c: &mut Chapter) {
         c.note("層番号は下から1始まり（JSONの layer は0始まり）。評価点の比較結果と設計採用を分けて示します。");
+        c.note("上層外力は切断面より上の合計です。各階の載荷値とは区別してください。ヒンジ図は当該ステップの事象です。同じ材端が複数の確定ステップで閾値を超える場合があります。過去の発生履歴から評価点の塑性状態を推定しません。");
         let mut number = 0;
         for (i, h) in self.holding.iter().enumerate() {
             let label = format!("{:?}方向 {}", h.direction, h.sign.label());
@@ -688,6 +943,8 @@ impl Report<'_> {
                         "実行ID",
                         "ステップ",
                         "選定理由",
+                        "荷重係数",
+                        "解析終了理由",
                         "部材応答",
                         "ヒンジ事象",
                     ],
@@ -701,6 +958,8 @@ impl Report<'_> {
                         p.run_id,
                         format!("step {}", p.step),
                         p.selection_reason,
+                        value(p.load_factor),
+                        p.termination.describe(),
                         p.members.len(),
                         p.hinges.len()
                     ])
@@ -733,6 +992,85 @@ impl Report<'_> {
                         )
                         .link(&id);
                     }
+                    let t = c.table(
+                        format!("{label}　{name}　切断面の内訳"),
+                        &[
+                            "層",
+                            "Qu (N)",
+                            "壁 (N)",
+                            "筋かい (N)",
+                            "架構 (N)",
+                            "支点 (N)",
+                            "残差 (N)",
+                            "許容差 (N)",
+                            "βu",
+                        ],
+                    );
+                    for (j, force) in p.forces.iter().enumerate() {
+                        if let Ok(v) = force {
+                            t.row(cells![
+                                v.layer + 1,
+                                v.qu_n,
+                                v.wall_n,
+                                v.brace_n,
+                                v.frame_n,
+                                v.support_n,
+                                v.residual_n,
+                                v.tolerance_n,
+                                v.beta_u
+                            ])
+                            .link(format!("{id}-external-{j}"));
+                        }
+                    }
+                    let requirement = if field == "ds" { "U10" } else { "U12" };
+                    holding_members(
+                        c,
+                        p,
+                        &id,
+                        &path,
+                        &format!("{label}　{name}"),
+                        h.direction,
+                        requirement,
+                    );
+                    let status = match &p.earlier_hinges {
+                        Some(events) => {
+                            if !events.is_empty() {
+                                let t = c.table(
+                                    format!("{label}　{name}　評価ステップより前のヒンジ事象"),
+                                    &["ステップ", "部材", "位置 ξ", "レベル", "塑性率"],
+                                );
+                                for (j, h) in events.iter().enumerate() {
+                                    t.row(cells![
+                                        h.step,
+                                        h.elem.0,
+                                        h.pos,
+                                        format!("{:?}", h.level),
+                                        h.ductility
+                                    ])
+                                    .at(
+                                        format!("{id}-earlier-{j}"),
+                                        format!(
+                                            "{label} {name} step {} 部材 #{}",
+                                            h.step, h.elem.0
+                                        ),
+                                        format!("{path}/earlier_hinges/{j}"),
+                                    )
+                                    .link(&id);
+                                }
+                            }
+                            "記録あり"
+                        }
+                        None => "未収録",
+                    };
+                    c.listing(
+                        requirement,
+                        Some(h.direction),
+                        format!("{label} step {}", p.step),
+                        "過去のヒンジ事象",
+                        status,
+                        "評価点の塑性状態は要確認",
+                    )
+                    .evidence_id = Some(id.clone());
                     let t = c.table(
                         format!(
                             "{label}　{name} step {}　部材応答（Q・M は両端の最大絶対値）",
@@ -839,6 +1177,22 @@ impl Report<'_> {
                     )
                     .link(&r.evidence_id);
                 }
+                for (j, l) in e.layers.iter().enumerate() {
+                    let d = c.listing(
+                        "U09",
+                        Some(h.direction),
+                        format!("{label} 層{}", l.layer + 1),
+                        "Qu・Ds・Fes・Qun",
+                        if l.comparison.is_ok() {
+                            "記録あり"
+                        } else {
+                            "未算定"
+                        },
+                        l.comparison.as_ref().err().cloned().unwrap_or_default(),
+                    );
+                    d.evidence_id = Some(format!("comparison-{}-{j}", r.evidence_id));
+                    d.verdict = l.comparison.as_ref().ok().map(|(_, v)| v.ok);
+                }
                 if let Some(history) = &e.history {
                     for (run, series) in history.series.iter().enumerate() {
                         let t = c.table(
@@ -892,4 +1246,111 @@ fn position_label(p: &Position<'_>) -> String {
         p.xi,
         inputs::load_label(&p.load)
     )
+}
+
+fn holding_members(
+    c: &mut Chapter,
+    p: &sepika_job::holding::PointRecord,
+    id: &str,
+    path: &str,
+    title: &str,
+    dir: SeismicDir,
+    requirement: &'static str,
+) {
+    use sepika_solver::nonlinear::pushover::story_response::ForceGroup;
+    if let Some(cuts) = &p.cuts {
+        let t = c.table(
+            format!("{title}　切断位置と部材別の符号付き負担力"),
+            &[
+                "層",
+                "高さ (mm)",
+                "部材",
+                "群",
+                "切断面力 (N)",
+                "未算定理由",
+            ],
+        );
+        for (j, cut) in cuts.iter().enumerate() {
+            for (k, f) in cut.forces.iter().enumerate() {
+                let group = match f.group {
+                    ForceGroup::Wall => "壁",
+                    ForceGroup::Frame => "架構",
+                    ForceGroup::Brace => "筋かい",
+                };
+                t.row(cells![
+                    cut.layer + 1,
+                    cut.elevation_mm,
+                    f.elem.0,
+                    group,
+                    f.force_n,
+                    cut.unavailable.as_deref().unwrap_or("")
+                ])
+                .at(
+                    format!("{id}-cut-{j}-{k}"),
+                    format!("{title} 層{} 部材 #{}", cut.layer + 1, f.elem.0),
+                    format!("{path}/cuts/{j}/forces/{k}"),
+                )
+                .link(id)
+                .flag(cut.unavailable.is_some());
+            }
+        }
+    }
+    if !p.member_capacities_n.is_empty() {
+        let t = c.table(
+            format!("{title}　部材群判定用の設計入力"),
+            &["部材", "耐力 (N)"],
+        );
+        for (j, (elem, capacity)) in p.member_capacities_n.iter().enumerate() {
+            t.row(cells![elem.0, capacity])
+                .at(
+                    format!("{id}-capacity-{j}"),
+                    format!("{title} 部材 #{} 耐力", elem.0),
+                    format!("{path}/member_capacities_n/{j}"),
+                )
+                .link(id);
+        }
+    }
+    let t = c.table(
+        format!("{title}　局所断面力（軸力は引張正）"),
+        &[
+            "部材",
+            "位置",
+            "N (N)",
+            "Qy (N)",
+            "Qz (N)",
+            "Mx (N·mm)",
+            "My (N·mm)",
+            "Mz (N·mm)",
+        ],
+    );
+    for (j, m) in p.members.iter().enumerate() {
+        if let Some(forces) = &m.member_section_forces {
+            for (k, v) in forces.iter().enumerate() {
+                let pos = ["i端", "中央", "j端"][k];
+                t.row(cells![m.elem.0, pos, v[0], v[1], v[2], v[3], v[4], v[5]])
+                    .at(
+                        format!("{id}-local-{j}-{k}"),
+                        format!("{title} 部材 #{} {pos}", m.elem.0),
+                        format!("{path}/members/{j}/member_section_forces/{k}"),
+                    )
+                    .link(format!("{id}-member-{j}"));
+            }
+        }
+    }
+    for (j, m) in p.members.iter().enumerate() {
+        let present = m.member_section_forces.is_some();
+        c.listing(
+            requirement,
+            Some(dir),
+            format!("{title} 部材 #{}", m.elem.0),
+            "局所断面力",
+            if present { "記録あり" } else { "未収録" },
+            if present {
+                "i端・中央・j端"
+            } else {
+                "代表値から端別の符号を復元できません"
+            },
+        )
+        .evidence_id = Some(format!("{id}-member-{j}"));
+    }
 }

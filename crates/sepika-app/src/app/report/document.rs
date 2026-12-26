@@ -152,6 +152,9 @@ impl Report<'_> {
         let mut info = chapter!("計算書情報", "計算書情報・設計者記述", "report_info");
         self.descriptions(&mut info);
         chapters.push(info);
+        let mut outline = chapter!("01_建築物概要", "01　建築物概要・計算方針", "report_info");
+        self.outline(&mut outline);
+        chapters.push(outline);
         let mut materials = chapter!("02_使用構造材料", "02　使用構造材料", "model");
         let mut structure = chapter!("04_構造計算モデル", "04　構造計算モデル", "model");
         self.model_drawings(&mut structure);
@@ -169,6 +172,7 @@ impl Report<'_> {
             let mut checks = chapter!("07_断面検定", "07　断面検定", "checks");
             self.check_drawings(&mut checks);
             self.sections(&mut checks);
+            self.check_listings(&mut checks);
             chapters.push(checks);
             let mut floor = chapter!("08_床板・二次部材", "08　床板・二次部材", "checks");
             self.floor(&mut floor);
@@ -240,6 +244,56 @@ impl Report<'_> {
         Ok((chapters, coverage))
     }
 
+    fn outline(&self, c: &mut Chapter) {
+        c.note(format!("SEPIKA {}　照合ルート X {} ／ Y {}。使用条件と建物との対照は設計者の記述です。未記入は該当なしを意味しません。",env!("CARGO_PKG_VERSION"),self.options.route_x.label(), self.options.route_y.label()));
+        for (title, range) in [
+            ("建築物概要・プログラムの使用条件", "C01"..="C01"),
+            ("材料・工法・計算の仮定", "C02"..="C07"),
+            ("荷重・検討根拠の補足", "C17"..="U13"),
+        ] {
+            let t = c.table(title, &["ID", "項目", "設計者記述"]);
+            for &(id, key, label) in ReportInfo::FIELDS
+                .iter()
+                .filter(|(id, _, _)| range.contains(id))
+            {
+                let value = self.info.outline.get(key).filter(|v| !v.trim().is_empty());
+                let row = t.row(cells![id, label, value.map_or("未記入", String::as_str)]);
+                let req = format!("requirement-{id}");
+                row.jump(0, &req).link(req);
+                if value.is_some() {
+                    row.at(format!("outline-{key}"), label, format!("/outline/{key}"));
+                }
+            }
+        }
+        for &(id, key, label) in ReportInfo::FIELDS {
+            let present = self
+                .info
+                .outline
+                .get(key)
+                .is_some_and(|v| !v.trim().is_empty());
+            let dir = match key {
+                "route_x" => Some(SeismicDir::X),
+                "route_y" => Some(SeismicDir::Y),
+                _ => None,
+            };
+            let detail = c.listing(
+                id,
+                dir,
+                label,
+                "設計者記述",
+                if present { "記録あり" } else { "未記入" },
+                if present {
+                    "適用条件・内容は要確認"
+                } else {
+                    "該当の有無と根拠を記入"
+                },
+            );
+            if present {
+                detail.evidence_id = Some(format!("outline-{key}"));
+            }
+        }
+    }
+
     fn descriptions(&self, c: &mut Chapter) {
         let fields = c.table("表紙情報", &["項目", "記載内容"]);
         for (label, text) in self.info.cover() {
@@ -296,11 +350,17 @@ impl Report<'_> {
                     field(&m.edition),
                     field(&m.author),
                     field(&m.location),
-                    if m.reviewed {
-                        "確認済み"
-                    } else {
-                        "未確認"
-                    }
+                    format!(
+                        "{}　対象 {}　確認者 {}　確認日 {}",
+                        if m.reviewed {
+                            "確認済み"
+                        } else {
+                            "未確認"
+                        },
+                        field(&m.target),
+                        field(&m.reviewer),
+                        field(&m.reviewed_on)
+                    )
                 ]);
                 row.at(
                     format!("material-index-{i}"),
@@ -317,6 +377,7 @@ impl Report<'_> {
 
     fn requirements(&self, c: &mut Chapter, coverage: &[ReportRequirement]) {
         c.note(format!("記載事項版 {}　X {} ／ Y {}。適用条件と別途資料は設計者が確認してください。取得元は入＝入力、算＝計算、設＝設計者、別＝別途資料です。",coverage::CATALOG_VERSION,self.options.route_x.label(),self.options.route_y.label()));
+        c.note("基礎・地盤、屋根ふき材・外装材・帳壁はSEPIKA対象外です。C33は床板・小梁等に限定します。法令上の適用は個別に確認してください。");
         let table = c.table(
             "方向別の記載状況",
             &["ID", "明示事項", "節", "取得元", "X", "Y"],
@@ -338,7 +399,7 @@ impl Report<'_> {
                 item.id,
                 item.description,
                 item.section,
-                item.origin,
+                format!("{}　{}", item.origin, item.review),
                 status(&item.x),
                 status(&item.y)
             ]);
@@ -375,7 +436,7 @@ impl Report<'_> {
                         d.target,
                         d.element,
                         d.status,
-                        d.reason
+                        d.description()
                     ]);
                     row.at(
                         format!("detail-{}-{axis}-{j}", item.id),
@@ -383,7 +444,7 @@ impl Report<'_> {
                         format!("/{i}/{axis}/details/{j}"),
                     )
                     .link(format!("requirement-{}", item.id))
-                    .flag(d.status != "記録あり");
+                    .flag(d.status != "記録あり" || d.verdict == Some(false));
                     row.figure.clone_from(&d.figure);
                     if let Some(id) = &d.evidence_id {
                         row.link(id);

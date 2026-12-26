@@ -160,8 +160,12 @@
     fill: (x, y) => if y == 1 { pale } else if calc.odd(y) { rgb("#f5f8fa") },
     table.header(
       table.cell(colspan: cols.len(), inset: 0pt, stroke: none, context {
+        // ページを参照する前後で行高を変えると、先頭行が次頁との間を往復する。
+        let continuation = block(width: 100%, inset: (y: 5pt), jump(tag, [#wrap(title)　（続き）]))
         if here().page() > counter(page).at(label(tag)).first() {
-          block(width: 100%, inset: (y: 5pt), jump(tag, [#wrap(title)　（続き）]))
+          continuation
+        } else {
+          hide(continuation)
         }
       }),
       ..cols.map(s => text(weight: "bold", s)),

@@ -358,6 +358,7 @@ fn 片方向の不足と抜粋対象外を区別し全形式から同じ章を�
         [
             "00　計算概要",
             "計算書情報・設計者記述",
+            "01　建築物概要・計算方針",
             "02　使用構造材料",
             "04　構造計算モデル",
             "05　荷重・外力",
@@ -577,6 +578,13 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
     assert!(run.missing_steps.is_empty());
     assert_eq!(run.steps[0].stories[0].angle_rad, Some(0.));
     e.ds.step = 1;
+    e.ds.earlier_hinges = Some(vec![HingeEvent {
+        step: 0,
+        elem: ElemId(0),
+        pos: 0.,
+        level: HingeLevel::Crack,
+        ductility: 2.4375,
+    }]);
     e.ds.hinges = vec![HingeEvent {
         step: 1,
         elem: ElemId(0),
@@ -586,6 +594,9 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
     }];
     e.capacity.hinges.clear();
     e.capacity.members[0].axial = -1234.25;
+    let mut sections = [[0.; 6]; 3];
+    sections[2][5] = -23456.125;
+    e.capacity.members[0].member_section_forces = Some(sections);
     e.capacity
         .forces
         .iter_mut()
@@ -616,6 +627,9 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
             .find(|f| f["title"].as_str().unwrap().starts_with(name))
             .unwrap()
     };
+    assert!(files["markdown/12_保有水平耐力.md"].contains("2.4375"));
+    assert!(files["markdown/12_保有水平耐力.md"].contains("-23456.125"));
+    assert!(files["data/references.json"].contains("/capacity/members/0/member_section_forces/2"));
     let distribution = find("外力分布図　保有耐力比較用");
     assert_eq!(distribution["plot"]["samples"][0]["xy"][0], -4321.25);
     assert_eq!(distribution["evaluations"][0]["run_id"], "別の増分解析");
@@ -898,8 +912,8 @@ fn 既存の章と計算記録を保って全章から同じ版を参照する()
         .collect::<BTreeMap<_, _>>();
     let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
     assert_eq!(manifest["report_id"], report.id);
-    assert_eq!(manifest["schema_version"], 8);
-    assert!(files["index.html"].contains("形式版 8"));
+    assert_eq!(manifest["schema_version"], 9);
+    assert!(files["index.html"].contains("形式版 9"));
     assert!(files["index.html"].contains(&report.id));
     assert_eq!(
         files["data/checks.json"],
@@ -915,6 +929,7 @@ fn 既存の章と計算記録を保って全章から同じ版を参照する()
     );
     for title in [
         "00_計算概要",
+        "01_建築物概要",
         "02_使用構造材料",
         "04_構造計算モデル",
         "05_荷重・外力",
@@ -999,11 +1014,18 @@ fn 検定成分から算出方法と計算時の材料をたどり材料から�
         .unwrap()
         .contains("/calculation_inputs/"));
     let current = &loc["material-current-0"]["backlinks"];
+    assert!(current.as_array().unwrap().iter().all(|id| {
+        let id = id.as_str().unwrap();
+        id.starts_with("section-current-")
+            || id.starts_with("use-current-")
+            || id == "requirement-C03"
+            || (id.starts_with("detail-C02-") && loc[id]["data"] == "data/coverage.json")
+    }));
     assert!(current
         .as_array()
         .unwrap()
         .iter()
-        .all(|id| id.as_str().unwrap().starts_with("section-current-")));
+        .any(|id| id.as_str().unwrap().starts_with("use-current-")));
     let page = &files["html/07_断面検定.html"];
     assert!(page.contains("1.1355"));
     assert!(page.contains(&format!(
@@ -1829,6 +1851,7 @@ fn example_info() -> ReportInfo {
         date: "2026年12月26日".into(),
         revision: 3,
         scope: "上部構造の抜粋".into(),
+        outline: BTreeMap::from([("usage".into(), "試験施設".into())]),
         notes: BTreeMap::from([("C07".into(), "検証用の記述です。\n<script>|[例]".into())]),
         materials: vec![ReportMaterial {
             requirement: "C07".into(),
@@ -1836,6 +1859,9 @@ fn example_info() -> ReportInfo {
             edition: "2".into(),
             author: "担当者".into(),
             location: "別冊 第5頁".into(),
+            target: "上部構造".into(),
+            reviewer: "確認者".into(),
+            reviewed_on: "2026-12-26".into(),
             reviewed: true,
         }],
     }
@@ -1921,6 +1947,11 @@ fn 出力開始時の記述と記載事項の掲載頁を分冊と一式で共�
     assert_eq!(manifest["report_id"], pages["report_id"]);
     assert_eq!(refs["report_id"], pages["report_id"]);
     assert_eq!(info, serde_json::to_value(example_info()).unwrap());
+    assert_eq!(
+        refs["locations"]["outline-usage"]["pointer"],
+        "/outline/usage"
+    );
+    assert_eq!(coverage[6]["review"], "登録資料確認済み");
     assert_eq!(refs["locations"]["note-C07"]["pointer"], "/notes/C07");
     assert_eq!(
         refs["locations"]["material-index-0"]["related"][0],
@@ -2064,4 +2095,91 @@ fn 別モデル読込後も出力開始時の記録値と判定と不足を一�
     assert!(svg.contains("× 1.000") && svg.contains("1.0004　超過"));
     assert!(read("data/coverage.json").contains("未検定"));
     assert!(app.core.scoped.results.is_none());
+}
+
+#[test]
+fn 対象外の十二項目を不足に含めず床板と二次部材を残す() {
+    let app = App::default();
+    let preview = app
+        .preview_calculation_report(ReportOptions::default())
+        .unwrap();
+    let excluded: Vec<_> = preview
+        .iter()
+        .filter(|r| !r.in_scope)
+        .map(|r| {
+            assert!(!r.needs_review());
+            assert_eq!(r.x.status, "SEPIKA対象外");
+            assert_eq!(r.y.status, "SEPIKA対象外");
+            assert!(r.x.in_route.is_none());
+            r.id
+        })
+        .collect();
+    assert_eq!(
+        excluded,
+        ["C08", "C09", "C10", "C11", "C12", "C13", "C35", "C36", "C37", "C38", "C39", "C40"]
+    );
+    assert!(preview
+        .iter()
+        .any(|r| r.id == "C33" && r.in_scope && r.needs_review()));
+}
+
+#[test]
+fn 建物概要と資料確認が計算結果や方向別の不足を書き換えない() {
+    let mut app = beam_with_recorded_verdicts();
+    let mut info = example_info();
+    info.outline.insert("unknown".into(), "入力".into());
+    assert!(app.set_calculation_report_info(info).is_err());
+    let mut info = example_info();
+    info.materials[0].reviewer.clear();
+    info.outline.insert("route_x".into(), "Xの根拠".into());
+    app.set_calculation_report_info(info).unwrap();
+    let rows = app
+        .preview_calculation_report(ReportOptions::default())
+        .unwrap();
+    let item = |id| rows.iter().find(|r| r.id == id).unwrap();
+    assert_eq!(item("C07").review, "登録資料要確認");
+    assert!(item("C07").needs_review());
+    assert!(item("C01")
+        .x
+        .details
+        .iter()
+        .any(|d| d.evidence_id.as_deref() == Some("outline-route_x")));
+    assert!(!item("C01")
+        .y
+        .details
+        .iter()
+        .any(|d| d.evidence_id.as_deref() == Some("outline-route_x")));
+    assert!(item("C28")
+        .x
+        .details
+        .iter()
+        .any(|d| d.status == "記録あり" && d.verdict == Some(false)));
+    assert!(item("C29").x.details.iter().any(|d| d.status == "未収録"));
+}
+
+#[test]
+fn 生成時に準備計算を更新せず古い記録を使わない() {
+    let mut app = beam();
+    let before = serde_json::to_vec(&app.core.scoped.preparation).unwrap();
+    let expected: Value = serde_json::from_slice(&before).unwrap();
+    assert!(expected.is_object());
+    for stale in [false, true] {
+        app.core.scoped.staleness.preparation_stale = stale;
+        let report = Report::collect(&app).unwrap();
+        let files = report
+            .files()
+            .unwrap()
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let model: Value = serde_json::from_str(&files["data/model.json"]).unwrap();
+        assert_eq!(
+            model["preparation"],
+            if stale { Value::Null } else { expected.clone() }
+        );
+        assert_eq!(
+            serde_json::to_vec(&app.core.scoped.preparation).unwrap(),
+            before
+        );
+        assert_eq!(app.core.scoped.staleness.preparation_stale, stale);
+    }
 }

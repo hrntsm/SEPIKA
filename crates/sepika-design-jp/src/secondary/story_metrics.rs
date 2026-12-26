@@ -1,7 +1,7 @@
 //! 方向別の地震応答に基づく層指標と主軸角。
 
 pub use super::additional_walls::{validate_additional_walls, RigidityCase, RigidityCases};
-use super::holding_capacity::{stiffness_ratios, StoryShape};
+use super::holding_capacity::{stiffness_records, StiffnessRecord, StoryShape};
 pub use super::opening_piers::{opening_piers, OpeningPier};
 use super::stiffness_ratio::{max_story_drift, DriftTarget, MemberDrift};
 use super::StoryEccentricityEvaluation;
@@ -41,6 +41,7 @@ pub struct StoryMetric {
     pub rs: Result<f64, String>,
     /// 雑壁無視・考慮それぞれの全階を母集団とした剛性率。
     pub rs_cases: Option<[f64; 2]>,
+    pub rs_basis: Option<StiffnessBasis>,
     pub rigid_floor: Option<RigidFloorCenters>,
     pub rigidity_cases: Option<RigidityCases>,
     /// Rs ≥ 0.6 か（令82条の6）。算定不能時は `None`。
@@ -74,6 +75,14 @@ pub struct StoryDrift {
     pub angle: f64,
 }
 
+/// 剛性率用の変位経路と雑壁無視・考慮の順の算定記録。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct StiffnessBasis {
+    pub mean_column_drift: bool,
+    pub use_added_only: bool,
+    pub cases: [StiffnessRecord; 2],
+}
+
 /// 地震静的解析時点の層間変形角。対象なし、算定不能、別途照査を区別する。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DriftRecord {
@@ -82,6 +91,9 @@ pub struct DriftRecord {
     pub above_ground: bool,
     pub height_mm: f64,
     pub limit: f64,
+    /// 地上階の記録値についての上限比較。緩和の採否を含まない。
+    #[serde(default)]
+    pub within_one_over_120: Option<bool>,
     pub drift: Result<Option<StoryDrift>, String>,
     pub drift_separate_checks: Vec<String>,
     pub drift_ok: Option<bool>,
@@ -151,6 +163,12 @@ fn evaluate_drift(
         above_ground: is_above_ground(l),
         height_mm: l.height,
         limit: STORY_DRIFT_LIMIT,
+        within_one_over_120: drift
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .filter(|_| is_above_ground(l))
+            .map(|v| v.angle <= 1.0 / 120.0),
         drift,
         drift_separate_checks,
         drift_ok,
@@ -182,7 +200,7 @@ fn story_stiffness_ratios(
     seismic: Option<&StaticOnce>,
     evaluations: &[Result<StoryEccentricityEvaluation, String>],
     walls: &[sepika_core::model::AdditionalWall],
-) -> Result<Vec<(StoryId, [f64; 2])>, String> {
+) -> Result<Vec<(StoryId, [StiffnessRecord; 2])>, String> {
     let result = seismic.ok_or_else(|| format!("地震静的 {dir:?} の解析結果がありません"))?;
     let axis = match dir {
         SeismicDir::X => 0,
@@ -232,11 +250,11 @@ fn story_stiffness_ratios(
         bare.push(drift);
         added.push(corrected);
     }
-    let a = stiffness_ratios(&heights, &bare)?;
+    let a = stiffness_records(&heights, &bare)?;
     let b = if bare == added {
         a.clone()
     } else {
-        stiffness_ratios(&heights, &added)?
+        stiffness_records(&heights, &added)?
     };
     Ok(stories
         .into_iter()
@@ -378,6 +396,7 @@ pub fn compute_story_metrics(
                 .ok()
                 .and_then(|v| v.rigid_floor.clone());
             let mut rs_cases = None;
+            let mut rs_basis = None;
             let (rs, re, re_reference) = if above_ground {
                 let rs = rs_all
                     .as_ref()
@@ -387,7 +406,13 @@ pub fn compute_story_metrics(
                             .iter()
                             .find(|(story, _)| *story == l.top)
                             .map(|(_, pair)| {
-                                rs_cases = Some(*pair);
+                                rs_basis = Some(StiffnessBasis {
+                                    mean_column_drift: settings.mean_column_drift,
+                                    use_added_only: settings.use_added_only,
+                                    cases: *pair,
+                                });
+                                let pair = pair.map(|v| v.rs);
+                                rs_cases = Some(pair);
                                 if settings.use_added_only {
                                     pair[1]
                                 } else {
@@ -451,6 +476,7 @@ pub fn compute_story_metrics(
                 drift_ok,
                 rs,
                 rs_cases,
+                rs_basis,
                 rigidity_cases,
                 rigid_floor,
                 rs_ok,

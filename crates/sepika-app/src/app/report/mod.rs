@@ -27,7 +27,7 @@ pub use coverage::{ReportCoverage, ReportDetail, ReportRequirement};
 
 pub use info::{ReportInfo, ReportMaterial};
 pub use package::{PrintOptions, ReportFormat, ReportOutput, ReportSnapshot};
-const SCHEMA_VERSION: u32 = 8;
+const SCHEMA_VERSION: u32 = 9;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub enum ReportRoute {
@@ -88,6 +88,7 @@ struct Report<'a> {
     generated_unix_ms: u64,
     input: InputReference,
     model: &'a Model,
+    preparation: Option<&'a sepika_job::preparation_result::PreparationResult>,
     sources: Vec<Source>,
     inputs: BTreeMap<String, CalculationInput>,
     diagnostics: Vec<DiagnosticSection>,
@@ -178,6 +179,7 @@ struct Drift {
     displacement_mm: Option<f64>,
     angle: Option<f64>,
     limit: Option<f64>,
+    within_one_over_120: Option<bool>,
     ok: Option<bool>,
     reason: Option<String>,
     separate_checks: Vec<String>,

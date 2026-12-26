@@ -42,6 +42,20 @@ fn edit_info(ui: &mut egui::Ui, session: &mut Session, selected: &mut String) {
                 ui.add(egui::DragValue::new(&mut info.revision).range(1..=u32::MAX));
                 ui.end_row();
             });
+        ui.collapsing("建築物概要・計算方針・検討根拠", |ui| {
+            for &(id, key, label) in sepika_app::app::ReportInfo::FIELDS {
+                ui.label(format!("{id}　{label}"));
+                let field = info.outline.entry(key.into()).or_default();
+                ui.add(
+                    egui::TextEdit::multiline(field)
+                        .desired_rows(1)
+                        .desired_width(f32::INFINITY),
+                );
+                if field.is_empty() {
+                    info.outline.remove(key);
+                }
+            }
+        });
         ui.strong("設計者記述");
         if selected.is_empty() {
             *selected = "C01".into();
@@ -49,7 +63,9 @@ fn edit_info(ui: &mut egui::Ui, session: &mut Session, selected: &mut String) {
         egui::ComboBox::from_id_salt("report_requirement")
             .selected_text(selected.as_str())
             .show_ui(ui, |ui| {
-                for (id, label) in ReportRequirement::catalog() {
+                for (id, label) in
+                    ReportRequirement::catalog().filter(|(id, _)| ReportRequirement::in_scope(id))
+                {
                     let mark = if info.notes.contains_key(id) {
                         "記入済み　"
                     } else {
@@ -75,6 +91,7 @@ fn edit_info(ui: &mut egui::Ui, session: &mut Session, selected: &mut String) {
         ui.label("資料本体は添付されません。確認済みは資料の確認状況だけを示します。");
         let mut remove = None;
         for (i, m) in info.materials.iter_mut().enumerate() {
+            let before = m.clone();
             ui.push_id(i, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!("資料 {}", i + 1));
@@ -86,7 +103,9 @@ fn edit_info(ui: &mut egui::Ui, session: &mut Session, selected: &mut String) {
                         })
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut m.requirement, String::new(), "共通");
-                            for (id, label) in ReportRequirement::catalog() {
+                            for (id, label) in ReportRequirement::catalog()
+                                .filter(|(id, _)| ReportRequirement::in_scope(id))
+                            {
                                 ui.selectable_value(
                                     &mut m.requirement,
                                     id.to_string(),
@@ -106,12 +125,18 @@ fn edit_info(ui: &mut egui::Ui, session: &mut Session, selected: &mut String) {
                             ("版", &mut m.edition),
                             ("担当者", &mut m.author),
                             ("掲載先", &mut m.location),
+                            ("対象部位・荷重・方向", &mut m.target),
+                            ("確認者", &mut m.reviewer),
+                            ("確認日", &mut m.reviewed_on),
                         ] {
                             ui.label(label);
                             ui.text_edit_singleline(field);
                             ui.end_row();
                         }
                     });
+                if before != *m {
+                    m.reviewed = false;
+                }
                 ui.checkbox(&mut m.reviewed, "確認済み");
             });
         }
@@ -361,13 +386,13 @@ pub(super) fn preview(ui: &mut egui::Ui, rows: &[ReportRequirement]) {
     let missing = rows.iter().filter(|r| r.needs_review()).count();
     ui.label(format!(
         "記載事項 {} 項目　不足・要確認 {missing} 項目（適用条件は設計者確認待ち）",
-        rows.len()
+        rows.iter().filter(|r| r.in_scope).count()
     ));
     egui::ScrollArea::vertical()
         .id_salt("report_requirements")
         .max_height(280.)
         .show(ui, |ui| {
-            for item in rows {
+            for item in rows.iter().filter(|r| r.in_scope) {
                 let title = format!(
                     "{}　X {} ／ Y {}　{}",
                     item.id, item.x.status, item.y.status, item.description
@@ -375,6 +400,7 @@ pub(super) fn preview(ui: &mut egui::Ui, rows: &[ReportRequirement]) {
                 egui::CollapsingHeader::new(title)
                     .id_salt(item.id)
                     .show(ui, |ui| {
+                        ui.label(item.review);
                         for (dir, row) in [("X", &item.x), ("Y", &item.y)] {
                             let route = if row.in_route.is_none() {
                                 "適用未確認　"
@@ -388,7 +414,10 @@ pub(super) fn preview(ui: &mut egui::Ui, rows: &[ReportRequirement]) {
                             for d in &row.details {
                                 ui.label(format!(
                                     "{}　{}　{}　{}",
-                                    d.status, d.target, d.element, d.reason
+                                    d.status,
+                                    d.target,
+                                    d.element,
+                                    d.description()
                                 ));
                             }
                         }
@@ -439,7 +468,15 @@ fn 記載状況を確認しても未実行のモデルに解析結果を作ら�
     let rows = app.ui.scoped.report_preview.as_ref().unwrap();
     assert_eq!(rows.len(), 65);
     assert_eq!(
-        rows.iter().find(|r| r.id == "C32").unwrap().x.details[0].status,
+        rows.iter()
+            .find(|r| r.id == "C32")
+            .unwrap()
+            .x
+            .details
+            .iter()
+            .find(|d| d.element == "断面検定比図")
+            .unwrap()
+            .status,
         "未検定"
     );
     assert!(app.session.state().scoped.results.is_none());
