@@ -265,7 +265,7 @@ impl Report<'_> {
                 status(&item.y)
             ]);
             row.at(format!("requirement-{}", item.id), item.id, format!("/{i}"))
-                .flag(!item.x.gaps.is_empty() || !item.y.gaps.is_empty());
+                .flag(item.needs_review());
             let mut ids = std::collections::BTreeSet::new();
             for r in [&item.x, &item.y] {
                 row.data = row.data.or(r.file);

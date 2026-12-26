@@ -2,7 +2,10 @@ use super::frames::{center, Frame};
 use super::*;
 use crate::app::{
     references::DesignCheckKey,
-    report::document::{duration_peak_label, inputs::load_label},
+    report::{
+        coverage::CheckState,
+        document::{duration_peak_label, inputs::load_label},
+    },
 };
 use sepika_core::ids::{ElemId, NodeId, WallPlateId};
 use sepika_design_jp::{design_load::LoadDuration, CheckAssessment};
@@ -39,7 +42,7 @@ struct Entry<'a> {
     key: String,
     name: String,
     ratio: Option<f64>,
-    status: Ink,
+    status: CheckState,
     note: &'a str,
     incomplete: bool,
 }
@@ -49,12 +52,12 @@ impl Entry<'_> {
         if self.incomplete {
             f.gaps.push(format!("{}　未検定あり", self.name));
         }
-        let (symbol, state) = match self.status {
-            Ink::Pass => ("○", "基準内"),
-            Ink::Fail => ("×", "超過"),
-            Ink::Reference => ("参", "参考"),
-            Ink::Excluded => ("―", "対象外"),
-            _ => ("？", "未検定"),
+        let (ink, symbol, state) = match self.status {
+            CheckState::Verdict(Some(true)) => (Ink::Pass, "○", "基準内"),
+            CheckState::Verdict(Some(false)) => (Ink::Fail, "×", "超過"),
+            CheckState::Reference => (Ink::Reference, "参", "参考"),
+            CheckState::Excluded => (Ink::Excluded, "―", "対象外"),
+            CheckState::Verdict(None) => (Ink::Unknown, "？", "未検定"),
         };
         let value = self.ratio.map_or_else(|| "—".into(), |v| v.to_string());
         let label = self.ratio.map_or_else(
@@ -70,19 +73,11 @@ impl Entry<'_> {
         );
         f.item(
             point,
-            self.status,
+            ink,
             label,
             format!("{}　{value}　{state}　{}", self.name, self.note),
             Some(self.key.clone()),
         );
-    }
-}
-
-fn verdict(ok: Option<bool>) -> Ink {
-    match ok {
-        Some(true) => Ink::Pass,
-        Some(false) => Ink::Fail,
-        None => Ink::Unknown,
     }
 }
 
@@ -115,7 +110,7 @@ pub(super) fn draw(c: &mut Chapter, key: &str, model: &Model, report: &Report<'_
                 key: p.evidence_id.clone(),
                 name,
                 ratio: p.ratio,
-                status: verdict(p.ok),
+                status: CheckState::Verdict(p.ok),
                 note: p.reason.unwrap_or(""),
                 incomplete: p.reason.is_some() || p.duration_peak.is_some_and(|v| v.incomplete),
             });
@@ -133,11 +128,13 @@ pub(super) fn draw(c: &mut Chapter, key: &str, model: &Model, report: &Report<'_
                 } => Target::Wall(*plate, *elem, *node),
             };
             let (status, note) = match a.assessment {
-                None => (Ink::Excluded, ""),
-                Some(CheckAssessment::Reference(_)) => (Ink::Reference, ""),
-                Some(CheckAssessment::Recommendation) => (Ink::Reference, "推奨"),
-                Some(CheckAssessment::KnownNg(_)) => (Ink::Fail, "未検定あり・既知の超過"),
-                _ => (verdict(a.ok), ""),
+                None => (CheckState::Excluded, ""),
+                Some(CheckAssessment::Reference(_)) => (CheckState::Reference, ""),
+                Some(CheckAssessment::Recommendation) => (CheckState::Reference, "推奨"),
+                Some(CheckAssessment::KnownNg(_)) => {
+                    (CheckState::Verdict(Some(false)), "未検定あり・既知の超過")
+                }
+                _ => (CheckState::Verdict(a.ok), ""),
             };
             let note = match add.outcome {
                 sepika_design_jp::CheckOutcome::Skipped { reason } if note.is_empty() => {
@@ -167,7 +164,7 @@ pub(super) fn draw(c: &mut Chapter, key: &str, model: &Model, report: &Report<'_
                     key: format!("reference-{i}-{j}"),
                     name: format!("部材 #{}　ξ={}　{}", r.member.0, r.xi, v.kind.label()),
                     ratio: Some(v.ratio),
-                    status: Ink::Reference,
+                    status: CheckState::Reference,
                     note: "総合判定には使用しません",
                     incomplete: false,
                 });
@@ -197,18 +194,22 @@ pub(super) fn draw(c: &mut Chapter, key: &str, model: &Model, report: &Report<'_
             f
         };
         let mut placed = vec![false; entries.len()];
-        let mut drawings = Vec::new();
+        let excluded = load.is_some_and(|l| l.status == "excluded");
+        let mut states = Vec::new();
         for v in &views {
+            states.clear();
             let mut f = new_figure(c, &v.name);
             for (i, entry) in entries.iter().enumerate() {
                 if let Some(p) = entry.target.point(v) {
                     entry.add(&mut f, Some(p));
+                    states.push(entry.status);
                     placed[i] = true;
                 }
             }
-            if !f.items.is_empty() {
+            if !states.is_empty() {
                 v.draw(&mut f, model, false);
-                drawings.push(f);
+                c.list_checks(direction, &f, excluded, &states);
+                c.add_figure(f);
             } else if load.is_some_and(|l| l.status != "excluded") && !v.members.is_empty() {
                 c.listing(
                     "C32",
@@ -221,6 +222,7 @@ pub(super) fn draw(c: &mut Chapter, key: &str, model: &Model, report: &Report<'_
             }
         }
         if placed.contains(&false) || (entries.is_empty() && load.is_some()) {
+            states.clear();
             let mut f = new_figure(c, "配置外・記録状況");
             if entries.is_empty() {
                 f.gaps.push(
@@ -234,27 +236,11 @@ pub(super) fn draw(c: &mut Chapter, key: &str, model: &Model, report: &Report<'_
                 for (i, entry) in entries.iter().enumerate() {
                     if !placed[i] {
                         entry.add(&mut f, None);
+                        states.push(entry.status);
                     }
                 }
             }
-            drawings.push(f);
-        }
-        for f in drawings {
-            let d = c.listed_figure("C32", direction, "断面検定比図", &f);
-            if load.is_some_and(|l| l.status == "excluded") {
-                d.status = "参考・対象外";
-            } else if f.items.is_empty()
-                || f.items.iter().any(|item| matches!(item.ink, Ink::Unknown))
-            {
-                d.status = "未検定";
-                d.reason.push_str("　未検定の位置または荷重あり");
-            } else if f
-                .items
-                .iter()
-                .all(|item| matches!(item.ink, Ink::Excluded | Ink::Reference))
-            {
-                d.status = "参考・対象外";
-            }
+            c.list_checks(direction, &f, excluded, &states);
             c.add_figure(f);
         }
     }

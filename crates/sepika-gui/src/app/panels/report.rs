@@ -2,10 +2,7 @@ use super::ReportRequirement;
 
 pub(super) fn preview(ui: &mut egui::Ui, rows: &[ReportRequirement]) {
     ui.label("確認時点の記録です。入力・結果の変更後は再度確認してください。保存には保存時点の記録を使います。");
-    let missing = rows
-        .iter()
-        .filter(|r| !r.x.gaps.is_empty() || !r.y.gaps.is_empty())
-        .count();
+    let missing = rows.iter().filter(|r| r.needs_review()).count();
     ui.label(format!(
         "記載事項 {} 項目　不足・要確認 {missing} 項目（適用条件は設計者確認待ち）",
         rows.len()

@@ -22,6 +22,19 @@ pub struct ReportCoverage {
     pub details: Vec<ReportDetail>,
 }
 
+impl ReportRequirement {
+    pub fn needs_review(&self) -> bool {
+        !self.x.gaps.is_empty() || !self.y.gaps.is_empty()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CheckState {
+    Verdict(Option<bool>),
+    Reference,
+    Excluded,
+}
+
 impl ReportRoute {
     fn includes(self, id: &str) -> Option<bool> {
         use ReportRoute::*;
@@ -391,6 +404,31 @@ impl document::Chapter {
             },
         ));
         &mut self.listings.last_mut().unwrap().2
+    }
+
+    pub(super) fn list_checks(
+        &mut self,
+        dir: Option<SeismicDir>,
+        f: &figures::Figure,
+        excluded: bool,
+        states: &[CheckState],
+    ) {
+        let d = self.listed_figure("C32", dir, "断面検定比図", f);
+        if excluded
+            || (!states.is_empty()
+                && states
+                    .iter()
+                    .all(|s| matches!(s, CheckState::Reference | CheckState::Excluded)))
+        {
+            d.status = "参考・対象外";
+        } else if states.is_empty()
+            || states
+                .iter()
+                .any(|s| matches!(s, CheckState::Verdict(None)))
+        {
+            d.status = "未検定";
+            d.reason.push_str("　未検定の位置または荷重あり");
+        }
     }
 
     pub(super) fn listed_figure(

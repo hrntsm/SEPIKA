@@ -43,6 +43,13 @@ fn 同名組合せを区別して詳細選択を無視し編集後の検定を�
     assert_ne!(loads[0].source_id, loads[1].source_id);
     assert_eq!(loads[2].status, "excluded");
     assert!(loads[2].source_id.is_none());
+    let (_, rows) = before.chapters().unwrap();
+    let c32 = rows.iter().find(|r| r.id == "C32").unwrap();
+    assert!(c32
+        .x
+        .details
+        .iter()
+        .any(|d| d.target.contains("組合せ #2") && d.status == "参考・対象外"));
     for load in &loads[..2] {
         assert!(before.checks.positions.iter().any(|p| p.load == load.key));
         let source = before.sources.iter().find(|s| s.kind == load.key).unwrap();
@@ -1205,6 +1212,16 @@ fn 検定比図は丸め前の判定と期間別最大の記録を使い未記�
     assert!(index.contains("× 1.000"));
     assert!(index.contains("1.0004　超過"));
     assert!(index.contains("0.5　未検定"));
+    let preview = app
+        .preview_calculation_report(ReportOptions::default())
+        .unwrap();
+    let c32 = preview.iter().find(|r| r.id == "C32").unwrap();
+    assert!(c32.needs_review());
+    assert!(c32
+        .x
+        .details
+        .iter()
+        .any(|d| d.status == "未検定" && d.figure.is_some()));
     assert!(!index.contains("期間別最大"));
     assert!(index.contains("主筋中心の検定時記録なし"));
 }
