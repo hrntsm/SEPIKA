@@ -543,6 +543,27 @@ fn 層指標は未算定階をまたがず地階と参考値を分ける() {
     assert!(
         svg.contains("地下・参考") && svg.contains("参考Re 0.551") && svg.contains("測定記録なし")
     );
+    let (chapters, _) = report.chapters().unwrap();
+    let print = report.print_document(&chapters).unwrap();
+    let figure_id = fig["id"].as_str().unwrap();
+    let items = print
+        .chapters
+        .iter()
+        .flat_map(|c| &c.blocks)
+        .find_map(|block| match block {
+            sepika_pdf::Block::Figure { id, items, .. } if *id == figure_id => Some(items),
+            _ => None,
+        })
+        .unwrap();
+    assert!(items.iter().any(|i| i.detail.contains("参考Re 0.551")));
+    if let Some(dir) = std::env::var_os("SEPIKA_REPORT_FIXTURES") {
+        let layout = sepika_pdf::layout(&print).unwrap();
+        let page = layout.figure_page(figure_id).unwrap();
+        let path =
+            std::path::PathBuf::from(dir).join(format!("metrics-{}.pdf", uuid::Uuid::new_v4()));
+        std::fs::write(&path, layout.pdf(1).unwrap()).unwrap();
+        eprintln!("偏心率図　{}　{page} 頁", path.display());
+    }
 }
 
 fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecord) {
@@ -705,6 +726,16 @@ pub(in crate::app) fn assert_held_shortfall(app: &App) {
         .record
         .unwrap_or_else(|| panic!("{:?}", report.gaps));
     assert!(record.reason.as_ref().unwrap().contains("付着未確認"));
+    if app.core.design_rank_auto && std::env::var_os("SEPIKA_REPORT_FIXTURES").is_some() {
+        let snapshot = app
+            .report_snapshot(
+                ReportOptions::default(),
+                ReportFormat::Combined,
+                PrintOptions::default(),
+            )
+            .unwrap();
+        save_fixture(&snapshot.generate().unwrap(), "holding");
+    }
     assert_holding_drawings(app, record);
 
     let e = record.details.evaluation.as_ref().unwrap();
@@ -1197,8 +1228,7 @@ fn 表と図は検定時に記録した期間別最大の支配未確定を保�
         .any(|(path, svg)| path.starts_with("figures/checks/") && svg.contains(label)));
 }
 
-#[test]
-fn 検定比図は丸め前の判定と期間別最大の記録を使い未記録の配筋位置を補わない() {
+fn beam_with_recorded_verdicts() -> App {
     let mut app = beam();
     let design = app
         .core
@@ -1220,6 +1250,12 @@ fn 検定比図は丸め前の判定と期間別最大の記録を使い未記�
     design.positions[0].ok = Some(false);
     design.positions[1].ratio = Some(0.5);
     design.positions[1].ok = None;
+    app
+}
+
+#[test]
+fn 検定比図は丸め前の判定と期間別最大の記録を使い未記録の配筋位置を補わない() {
+    let app = beam_with_recorded_verdicts();
     let files = Report::collect(&app)
         .unwrap()
         .files()
@@ -1935,7 +1971,6 @@ fn 門形架構の一式を分冊で保存する() {
     let mut app = portal_with_axes();
     app.run_static_all();
     app.set_calculation_report_info(example_info()).unwrap();
-    let path = std::env::temp_dir().join(format!("sepika-{}.zip", uuid::Uuid::new_v4()));
     let snapshot = app
         .report_snapshot(
             ReportOptions::default(),
@@ -1946,6 +1981,87 @@ fn 門形架構の一式を分冊で保存する() {
             },
         )
         .unwrap();
-    snapshot.generate().unwrap().save(&path).unwrap();
+    save_fixture(&snapshot.generate().unwrap(), "portal");
+}
+
+fn save_fixture(output: &ReportOutput, name: &str) -> std::path::PathBuf {
+    let dir = std::env::var_os("SEPIKA_REPORT_FIXTURES")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let path = dir.join(format!("{name}-{}.zip", uuid::Uuid::new_v4()));
+    output.save(&path).unwrap();
     eprintln!("出力先　{}", path.display());
+    path
+}
+
+#[test]
+fn 別モデル読込後も出力開始時の記録値と判定と不足を一式に保持する() {
+    let mut app = beam_with_recorded_verdicts();
+    let result = &mut app.core.scoped.results.as_mut().unwrap().statics_mut()[0].1;
+    result.support_reactions.as_mut().unwrap().total_n[2] = -123456.75;
+    let snapshot = app
+        .report_snapshot(
+            ReportOptions::default(),
+            ReportFormat::Combined,
+            PrintOptions::default(),
+        )
+        .unwrap();
+    assert!(app.load_model(crate::sample::portal_frame()));
+    assert!(app.core.scoped.results.is_none());
+    let output = snapshot.generate().unwrap();
+    let path = save_fixture(&output, "beam");
+    let bytes = std::fs::read(&path).unwrap();
+    if std::env::var_os("SEPIKA_REPORT_FIXTURES").is_none() {
+        std::fs::remove_file(path).unwrap();
+    }
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut read = |name: &str| std::io::read_to_string(archive.by_name(name).unwrap()).unwrap();
+    let checks: Value = serde_json::from_str(&read("data/checks.json")).unwrap();
+    let pages: Value = serde_json::from_str(&read("data/pages.json")).unwrap();
+    let md = read("markdown/07_断面検定.md");
+    let html = read("html/07_断面検定.html");
+    for (i, ratio, ok, status) in [(0, 1.0004, Some(false), "超過"), (1, 0.5, None, "判定なし")]
+    {
+        let position = &checks["positions"][i];
+        let id = position["evidence_id"].as_str().unwrap();
+        assert_eq!(position["ratio"], ratio);
+        assert_eq!(position["ok"].as_bool(), ok);
+        let row = md
+            .lines()
+            .find(|row| row.ends_with(&format!("#{id})|")))
+            .unwrap();
+        assert!(row.contains(&format!("|{ratio}|{status}|")), "{row}");
+        let row = html
+            .split_once(&format!(" id=\"{id}\""))
+            .unwrap()
+            .1
+            .split_once("</tr>")
+            .unwrap()
+            .0;
+        assert!(
+            row.contains(&format!(">{ratio}</a></td><td>{status}</td>")),
+            "{row}"
+        );
+        let page = pages["locations"][id][0]["page"].as_u64().unwrap();
+        assert!(row.contains(&format!("#page={page}\"")));
+    }
+    for name in [
+        "data/analysis.json",
+        "html/06_応力解析.html",
+        "markdown/06_応力解析.md",
+    ] {
+        assert!(read(name).contains("-123456.75"), "{name}");
+    }
+    let figures: Value = serde_json::from_str(&read("data/figures.json")).unwrap();
+    let fig = figures["figures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["items"].to_string().contains("1.0004　超過"))
+        .unwrap();
+    assert!(pages["figures"][fig["id"].as_str().unwrap()]["page"].is_number());
+    let svg = read(fig["file"].as_str().unwrap());
+    assert!(svg.contains("× 1.000") && svg.contains("1.0004　超過"));
+    assert!(read("data/coverage.json").contains("未検定"));
+    assert!(app.core.scoped.results.is_none());
 }
