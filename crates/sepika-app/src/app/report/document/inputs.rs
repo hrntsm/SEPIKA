@@ -465,6 +465,149 @@ impl Report<'_> {
         c.note(
             "準備計算の記録です。方向別に解析で採用した値は各実行の計算時入力を参照してください。",
         );
+        if !p.stories.is_empty() {
+            c.note("地震用重量の未設定は準備計算で 0 と記録されます。自動算定欄の — は算定記録がないことを示します。");
+            let t = c.table(
+                "階別の地震用重量（準備計算）",
+                &[
+                    "階",
+                    "床レベル (mm)",
+                    "階高 (mm)",
+                    "自動算定 (N)",
+                    "地震用重量 (N)",
+                    "累積重量 (N)",
+                ],
+            );
+            for (j, w) in p.stories.iter().enumerate() {
+                t.row(cells![
+                    w.name,
+                    w.elevation,
+                    w.height,
+                    value(w.calculated_weight),
+                    w.weight,
+                    w.cumulative_weight
+                ])
+                .at(
+                    format!("prep-weight-{j}"),
+                    format!("{} 地震用重量", w.name),
+                    format!("/preparation/stories/{j}"),
+                );
+            }
+            for (j, w) in p.stories.iter().enumerate() {
+                c.listing(
+                    "C22",
+                    None,
+                    &w.name,
+                    "階別の地震用重量",
+                    "記録あり",
+                    "準備計算。未設定と直接指定の有無は入力を確認",
+                )
+                .evidence_id = Some(format!("prep-weight-{j}"));
+                if w.wall_weights.is_empty() {
+                    continue;
+                }
+                let t = c.table(
+                    "壁版の設計用重量と階への配分",
+                    &["階", "壁版", "総重量 (N)", "階帯内 (N)", "重心 X / Y (mm)"],
+                );
+                for (k, wall) in w.wall_weights.iter().enumerate() {
+                    t.row(cells![
+                        w.name,
+                        wall.plate.0,
+                        wall.total.design_n,
+                        wall.band.design_n,
+                        format!("{} / {}", wall.center_xy_mm[0], wall.center_xy_mm[1])
+                    ])
+                    .at(
+                        format!("prep-wall-{j}-{k}"),
+                        format!("{} 壁版 #{} 重量", w.name, wall.plate.0),
+                        format!("/preparation/stories/{j}/wall_weights/{k}"),
+                    )
+                    .link(format!("prep-weight-{j}"));
+                }
+                for (k, wall) in w.wall_weights.iter().enumerate() {
+                    c.listing(
+                        "C17",
+                        None,
+                        format!("{} 壁版 #{}", w.name, wall.plate.0),
+                        "壁版重量",
+                        "記録あり",
+                        "準備計算",
+                    )
+                    .evidence_id = Some(format!("prep-wall-{j}-{k}"));
+                }
+            }
+        }
+        if !p.beam_upstands.is_empty() {
+            let t = c.table(
+                "梁の嵩上げ重量",
+                &[
+                    "支持部材",
+                    "床板",
+                    "区間 (mm)",
+                    "幅 (mm)",
+                    "体積 (mm³)",
+                    "単位重量 (N/mm³)",
+                    "設計用重量 (N)",
+                ],
+            );
+            for (j, w) in p.beam_upstands.iter().enumerate() {
+                t.row(cells![
+                    format!("{:?}", w.beam),
+                    w.slab.0,
+                    format!("{} ～ {}", w.interval_mm[0], w.interval_mm[1]),
+                    w.width_mm,
+                    w.volume_mm3,
+                    w.design_unit_weight_n_per_mm3,
+                    w.design_weight_n
+                ])
+                .at(
+                    format!("prep-upstand-{j}"),
+                    format!("嵩上げ {:?} 床板 #{}", w.beam, w.slab.0),
+                    format!("/preparation/beam_upstands/{j}"),
+                );
+            }
+            for (j, w) in p.beam_upstands.iter().enumerate() {
+                c.listing(
+                    "C17",
+                    None,
+                    format!("{:?} 床板 #{}", w.beam, w.slab.0),
+                    "嵩上げ重量",
+                    "記録あり",
+                    "準備計算",
+                )
+                .evidence_id = Some(format!("prep-upstand-{j}"));
+            }
+        }
+        if !p.load_cases.is_empty() {
+            let t = c.table(
+                "荷重ケース別の外力合計（準備計算・全体座標系）",
+                &[
+                    "名称",
+                    "種類",
+                    "節点荷重数 / 部材荷重数",
+                    "X (N)",
+                    "Y (N)",
+                    "Z (N)",
+                ],
+            );
+            for (j, w) in p.load_cases.iter().enumerate() {
+                let [x, y, z] = w.sum_force;
+                t.row(cells![
+                    w.name,
+                    format!("{:?}", w.kind),
+                    format!("{} / {}", w.n_nodal, w.n_member),
+                    x,
+                    y,
+                    z
+                ])
+                .at(
+                    format!("prep-load-{j}"),
+                    format!("{} 外力合計", w.name),
+                    format!("/preparation/load_cases/{j}"),
+                );
+            }
+        }
         if !p.slab_loads.is_empty() {
             let t = c.table(
                 "床板の面荷重（準備計算、N/mm²）",

@@ -875,7 +875,7 @@ pub mod references;
 mod report;
 pub use report::{
     PrintOptions, ReportCoverage, ReportDetail, ReportFormat, ReportInfo, ReportMaterial,
-    ReportOptions, ReportOutput, ReportRequirement, ReportRoute, ReportSnapshot,
+    ReportOptions, ReportOutput, ReportRequirement, ReportRoute, ReportSnapshot, RequirementReview,
 };
 pub mod result_validity;
 pub use result_validity::INVALID_CHECK_COMPONENTS;

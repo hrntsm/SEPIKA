@@ -15,6 +15,35 @@ pub struct ReportInfo {
     pub outline: BTreeMap<String, String>,
     pub notes: BTreeMap<String, String>,
     pub materials: Vec<ReportMaterial>,
+    /// 記載事項 ID ごとの適用条件の確認記録。X、Y の順。
+    #[serde(default)]
+    pub reviews: BTreeMap<String, [RequirementReview; 2]>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequirementReview {
+    pub reviewer: String,
+    pub date: String,
+    pub reason: String,
+    pub outside: bool,
+    pub revision: Option<u32>,
+}
+
+impl RequirementReview {
+    pub fn complete(&self) -> bool {
+        [&self.reviewer, &self.date, &self.reason]
+            .iter()
+            .all(|s| !s.trim().is_empty())
+    }
+
+    pub(super) fn label(&self, revision: u32) -> &'static str {
+        match self.revision {
+            None => "未確認",
+            Some(n) if n != revision || !self.complete() => "再確認",
+            Some(_) if self.outside => "設計者判断で該当なし",
+            Some(_) => "適用条件確認済み",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +76,7 @@ impl Default for ReportInfo {
             outline: BTreeMap::new(),
             notes: BTreeMap::new(),
             materials: Vec::new(),
+            reviews: BTreeMap::new(),
         }
     }
 }
@@ -176,7 +206,12 @@ impl ReportInfo {
                 return Err(format!("不明な設計者記述欄　{key}"));
             }
         }
-        for id in self.notes.keys().chain(
+        for id in self.reviews.keys() {
+            if !ReportRequirement::in_scope(id) {
+                return Err(format!("対象外の記載事項 ID　{id}"));
+            }
+        }
+        for id in self.notes.keys().chain(self.reviews.keys()).chain(
             self.materials
                 .iter()
                 .map(|m| &m.requirement)

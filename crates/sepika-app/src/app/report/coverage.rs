@@ -18,10 +18,37 @@ pub struct ReportRequirement {
 pub struct ReportCoverage {
     pub in_route: Option<bool>,
     pub status: &'static str,
+    pub applicability: &'static str,
+    pub summary: DetailSummary,
     pub file: Option<&'static str>,
     pub evidence_ids: Vec<String>,
     pub gaps: Vec<String>,
     pub details: Vec<ReportDetail>,
+}
+
+#[derive(Default, Serialize)]
+pub struct DetailSummary {
+    pub recorded: usize,
+    pub missing: usize,
+    pub reference: usize,
+    pub failed: usize,
+}
+
+impl ReportCoverage {
+    pub fn description(&self) -> String {
+        let mut label = self.status.to_string();
+        if !self.applicability.is_empty() {
+            label.push_str(&format!("　{}", self.applicability));
+        }
+        if !self.details.is_empty() {
+            let s = &self.summary;
+            label.push_str(&format!(
+                "　記録 {}・不足等 {}・参考等 {}・判定NG {}",
+                s.recorded, s.missing, s.reference, s.failed
+            ));
+        }
+        label
+    }
 }
 
 impl ReportRequirement {
@@ -49,7 +76,11 @@ impl ReportRequirement {
     }
 
     pub fn needs_review(&self) -> bool {
-        !self.x.gaps.is_empty() || !self.y.gaps.is_empty()
+        [&self.x, &self.y].iter().any(|r| {
+            !r.gaps.is_empty()
+                || r.summary.failed > 0
+                || matches!(r.applicability, "未確認" | "再確認")
+        })
     }
 }
 
@@ -159,6 +190,20 @@ impl Report<'_> {
                         row.evidence_ids.push(format!("material-index-{i}"));
                     }
                 }
+                if row.status != "抜粋対象外" {
+                    let axis = usize::from(dir == SeismicDir::Y);
+                    row.applicability = "未確認";
+                    if let Some(review) = self
+                        .info
+                        .reviews
+                        .get(item.id)
+                        .map(|r| &r[axis])
+                        .filter(|r| **r != RequirementReview::default())
+                    {
+                        row.applicability = review.label(self.info.revision);
+                        row.evidence_ids.push(format!("review-{}-{axis}", item.id));
+                    }
+                }
                 row.finish(item.id);
                 if row.status == "未収録"
                     && row.details.iter().all(|d| d.element == "設計者記述")
@@ -229,6 +274,30 @@ impl Report<'_> {
                     ("C30", "許容応力度"),
                     ("C31", "検定比"),
                 ] {
+                    if matches!(id, "C29" | "C30") {
+                        let parts = component.stress_parts(id);
+                        if !parts.is_empty() {
+                            for (part, stress) in parts {
+                                let d = c.listing(
+                                    id,
+                                    dir,
+                                    format!("{target}　{part}"),
+                                    element,
+                                    if stress.is_some() {
+                                        "記録あり"
+                                    } else {
+                                        "未収録"
+                                    },
+                                    stress.map_or_else(
+                                        || "該当条件と許容値の記録を確認".into(),
+                                        |v| format!("{v} N/mm²"),
+                                    ),
+                                );
+                                d.evidence_id = Some(component.evidence_id.clone());
+                            }
+                            continue;
+                        }
+                    }
                     let present = component.records(id);
                     let reason = if present {
                         component.reason.unwrap_or("")
@@ -306,6 +375,8 @@ impl Report<'_> {
         let mut row = ReportCoverage {
             in_route: route.includes(id),
             status: "未収録",
+            applicability: "",
+            summary: DetailSummary::default(),
             file: None,
             evidence_ids: Vec::new(),
             gaps: Vec::new(),
@@ -515,7 +586,21 @@ impl Report<'_> {
                     if rec.reason.is_some() {
                         row.gaps.push(format!("{sign} 採用保留"));
                     }
+                    if id == "U11" && e.member_ranks.is_empty() {
+                        row.gaps.push(format!(
+                            "{sign} 個別部材の種別記録なし。指定条件・部材群を確認"
+                        ));
+                    }
                     for layer in &e.layers {
+                        if id == "U04"
+                            && layer
+                                .comparison
+                                .as_ref()
+                                .is_ok_and(|(_, v)| v.shape.factors.is_none())
+                        {
+                            row.gaps
+                                .push(format!("{sign} 層{} Fs・Feの記録なし", layer.layer + 1));
+                        }
                         if let Err(reason) = &layer.comparison {
                             row.gaps
                                 .push(format!("{sign} 層{} {reason}", layer.layer + 1));
@@ -658,6 +743,87 @@ impl document::Chapter {
 }
 
 impl Component<'_> {
+    fn stress_parts(&self, id: &str) -> Vec<(&'static str, Option<f64>)> {
+        use sepika_design_jp::SectionComparison::*;
+        let Some(section) = self.section_check else {
+            return vec![];
+        };
+        match (&section.comparison, id) {
+            (
+                SteelInteraction {
+                    axial_mpa,
+                    strong_mpa,
+                    weak_mpa,
+                    ..
+                },
+                "C29",
+            ) => vec![
+                ("軸方向", Some(*axial_mpa)),
+                ("強軸曲げ", Some(*strong_mpa)),
+                ("弱軸曲げ", Some(*weak_mpa)),
+            ],
+            (
+                SteelInteraction {
+                    compression_limit_mpa,
+                    tension_limit_mpa,
+                    strong_limit_mpa,
+                    weak_limit_mpa,
+                    ..
+                },
+                "C30",
+            ) => vec![
+                ("軸圧縮", *compression_limit_mpa),
+                ("軸引張", Some(*tension_limit_mpa)),
+                ("強軸曲げ", *strong_limit_mpa),
+                ("弱軸曲げ", Some(*weak_limit_mpa)),
+            ],
+            (
+                SteelCombinedShear {
+                    normal_mpa,
+                    shear_mpa,
+                    ..
+                },
+                "C29",
+            ) => vec![("垂直", Some(*normal_mpa)), ("せん断", Some(*shear_mpa))],
+            (
+                SteelCombinedShear {
+                    normal_limit_mpa,
+                    shear_limit_mpa,
+                    ..
+                },
+                "C30",
+            ) => vec![
+                ("垂直", Some(*normal_limit_mpa)),
+                ("せん断", Some(*shear_limit_mpa)),
+            ],
+            (
+                RcBiaxial {
+                    concrete_mpa,
+                    steel_compression_mpa,
+                    steel_tension_mpa,
+                    ..
+                },
+                "C29",
+            ) => vec![
+                ("コンクリート", Some(*concrete_mpa)),
+                ("鉄筋圧縮", Some(*steel_compression_mpa)),
+                ("鉄筋引張", Some(*steel_tension_mpa)),
+            ],
+            (
+                RcBiaxial {
+                    concrete_limit_mpa,
+                    steel_limit_mpa,
+                    ..
+                },
+                "C30",
+            ) => vec![
+                ("コンクリート", Some(*concrete_limit_mpa)),
+                ("鉄筋", Some(*steel_limit_mpa)),
+            ],
+            _ => vec![],
+        }
+    }
+
     fn records(&self, id: &str) -> bool {
         use sepika_design_jp::SectionComparison::*;
         if id == "C31" {
@@ -671,12 +837,10 @@ impl Component<'_> {
         }
         match &section.comparison {
             RcBond { allowable_mpa, .. } => id == "C29" || allowable_mpa.is_some(),
-            SteelInteraction {
-                compression_limit_mpa,
-                strong_limit_mpa,
-                ..
-            } => id == "C29" || (compression_limit_mpa.is_some() && strong_limit_mpa.is_some()),
-            RcBiaxial { .. } | SteelStress { .. } | SteelCombinedShear { .. } => true,
+            SteelInteraction { .. } | RcBiaxial { .. } | SteelCombinedShear { .. } => {
+                self.stress_parts(id).iter().any(|(_, v)| v.is_some())
+            }
+            SteelStress { .. } => true,
             RcBeamBending { .. }
             | RcShear { .. }
             | RcAxial { .. }
@@ -703,6 +867,36 @@ impl ReportCoverage {
                 _ => None,
             };
         }
+        self.add_missing_listing(id);
+        for d in &self.details {
+            match d.status {
+                "記録あり" => self.summary.recorded += 1,
+                "参考・対象外" | "抜粋対象外" => self.summary.reference += 1,
+                _ => self.summary.missing += 1,
+            }
+            if d.verdict == Some(false) {
+                self.summary.failed += 1;
+            }
+        }
+        let missing = self.summary.missing;
+        if missing > 0 {
+            self.gaps.push(format!("対象別の不足・要確認 {missing} 件"));
+        }
+        if self.details.iter().any(|d| d.figure.is_some()) {
+            self.file.get_or_insert("figures");
+            if self.gaps.is_empty() && matches!(id, "C14" | "C15" | "C32") {
+                self.gaps
+                    .push("対象の網羅性・記載内容は設計者が確認".into());
+            }
+        }
+        if self.file.is_some() && !self.gaps.is_empty() {
+            self.status = "一部不足";
+        } else if self.file.is_some() && self.status == "未収録" {
+            self.status = "記録あり";
+        }
+    }
+
+    fn add_missing_listing(&mut self, id: &str) {
         if self.details.iter().all(|d| d.element == "設計者記述") {
             let (element, status) = match id {
                 "C14" => ("略伏図", "図面未作成"),
@@ -727,24 +921,6 @@ impl ReportCoverage {
                 figure: None,
                 evidence_id: None,
             });
-        }
-        let missing = self
-            .details
-            .iter()
-            .filter(|d| d.status != "記録あり")
-            .count();
-        if missing > 0 {
-            self.gaps.push(format!("対象別の不足・要確認 {missing} 件"));
-        }
-        if self.details.iter().any(|d| d.figure.is_some()) {
-            self.file.get_or_insert("figures");
-            if self.gaps.is_empty() && matches!(id, "C14" | "C15" | "C32") {
-                self.gaps
-                    .push("対象の網羅性・記載内容は設計者が確認".into());
-            }
-        }
-        if self.file.is_some() && !self.gaps.is_empty() {
-            self.status = "一部不足";
         }
     }
 }
