@@ -142,6 +142,11 @@ fn 地震の両方向を保持し解析入力変更で現在値から除外す�
     app.run_seismic(SeismicDir::Y);
     let report = Report::collect(&app).unwrap();
     assert!(report.drift.iter().all(|d| d.source_id.is_some()));
+    for dir in [SeismicDir::X, SeismicDir::Y] {
+        assert!(report.analysis.iter().any(|a| a.key
+            == ResultInputKey::Static(StaticCaseKey::Seismic(dir))
+            && a.reactions.is_some()));
+    }
     assert_ne!(report.drift[0].source_id, report.drift[1].source_id);
     app.core.model.nodes[2].coord[0] += 10.;
     let stale = Report::collect(&app).unwrap();
@@ -150,6 +155,7 @@ fn 地震の両方向を保持し解析入力変更で現在値から除外す�
         .iter()
         .all(|d| d.angle.is_none() && d.reason.is_some()));
     assert!(stale.diagnostics.iter().any(|d| d.status == Status::Stale));
+    assert!(stale.analysis.is_empty());
 }
 
 #[test]
@@ -241,6 +247,19 @@ fn 記録した判定を再検定せず実行の差し替えと契約不一致�
     let report = Report::collect(&app).unwrap();
     assert_eq!(report.checks.positions[0].ratio, Some(1.0004));
     assert_eq!(report.checks.positions[0].ok, Some(false));
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    for path in [
+        "html/07_断面検定.html",
+        "markdown/07_断面検定.md",
+        "data/checks.json",
+    ] {
+        assert!(files[path].contains("1.0004"));
+        assert!(files[path].contains("既知の超過・未検定あり"));
+    }
     let b = app.core.scoped.results.as_mut().unwrap();
     b.reference_runs
         .iter_mut()
@@ -257,4 +276,1208 @@ fn 記録した判定を再検定せず実行の差し替えと契約不一致�
         .unwrap()
         .design_contract_version = None;
     assert!(Report::collect(&other).unwrap().checks.positions.is_empty());
+}
+
+#[test]
+fn 方向別のルート照合で全65項目を保持し未指定を推定しない() {
+    let app = App::default();
+    let report = Report::collect(&app).unwrap();
+    let rows = report.coverage();
+    assert_eq!(rows.len(), 65);
+    assert!(rows
+        .iter()
+        .all(|r| r.x.in_route.is_none() && r.y.in_route.is_none()));
+    let ids: std::collections::HashSet<_> = rows.iter().map(|r| r.id).collect();
+    for (prefix, n) in [('C', 40), ('D', 5), ('R', 7), ('U', 13)] {
+        for i in 1..=n {
+            assert!(ids.contains(format!("{prefix}{i:02}").as_str()));
+        }
+    }
+    for (route_x, count) in [
+        (ReportRoute::Route1, 40),
+        (ReportRoute::Route2, 52),
+        (ReportRoute::Route3, 58),
+    ] {
+        let report = Report::collect_with(
+            &app,
+            ReportOptions {
+                route_x,
+                route_y: ReportRoute::Route2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let rows = report.coverage();
+        assert_eq!(
+            rows.iter().filter(|r| r.x.in_route == Some(true)).count(),
+            count
+        );
+        assert_eq!(
+            rows.iter().filter(|r| r.y.in_route == Some(true)).count(),
+            52
+        );
+        assert_eq!(
+            rows.iter().find(|r| r.id == "R07").unwrap().y.status,
+            "未収録"
+        );
+    }
+}
+
+#[test]
+fn 片方向の不足と抜粋対象外を区別し全形式から同じ章を除外する() {
+    let app = portal();
+    let options = ReportOptions {
+        route_x: ReportRoute::Route3,
+        route_y: ReportRoute::Route2,
+        analysis: false,
+        checks: false,
+        metrics: false,
+        holding: false,
+        drift: true,
+    };
+    let report = Report::collect_with(&app, options).unwrap();
+    report.validate().unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    assert!(!files.keys().any(|path| path.starts_with("figures/checks/")));
+    assert!(files["index.html"].contains("X ルート3　／　Y ルート2"));
+    for path in [
+        "html/06_応力解析.html",
+        "markdown/06_応力解析.md",
+        "data/analysis.json",
+        "html/07_断面検定.html",
+        "html/08_床板・二次部材.html",
+        "html/11_剛性率・偏心率等.html",
+        "html/12_保有水平耐力.html",
+        "data/checks.json",
+        "data/metrics.json",
+        "data/holding.json",
+        "markdown/07_断面検定.md",
+        "markdown/08_床板・二次部材.md",
+        "markdown/11_剛性率・偏心率等.md",
+        "markdown/12_保有水平耐力.md",
+    ] {
+        assert!(!files.contains_key(path));
+        assert!(!files["README.md"].contains(path));
+        assert!(!files["index.html"].contains(path));
+    }
+    let coverage: Value = serde_json::from_str(&files["data/coverage.json"]).unwrap();
+    let row = |id: &str| {
+        coverage
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()
+    };
+    assert_eq!(row("C27")["x"]["status"], "抜粋対象外");
+    assert!(files.keys().any(|k| k.starts_with("figures/drift/")));
+    assert!(!files
+        .keys()
+        .any(|k| k.starts_with("figures/metrics/") || k.starts_with("figures/holding/")));
+    assert!(!files.keys().any(|k| [
+        "figures/forces/",
+        "figures/reactions/",
+        "figures/deformations/"
+    ]
+    .iter()
+    .any(|prefix| k.starts_with(prefix))));
+    assert_eq!(row("R06")["y"]["status"], "抜粋対象外");
+    assert_eq!(row("R06")["x"]["status"], "指定ルート外");
+    assert_eq!(row("D04")["x"]["status"], "数値記録あり");
+    assert_eq!(row("D04")["y"]["status"], "未収録");
+    let id = row("D04")["x"]["evidence_ids"][0].as_str().unwrap();
+    assert!(files["markdown/10_層間変形角.md"].contains(id));
+    assert!(files["data/drift.json"].contains(id));
+    let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
+    for ch in manifest["chapters"].as_array().unwrap() {
+        for key in ["markdown", "data"] {
+            assert!(files.contains_key(ch[key].as_str().unwrap()));
+        }
+    }
+}
+
+#[test]
+fn 剛性率と偏心率は静的解析時の記録を出力し再算定しない() {
+    let mut app = portal();
+    app.run_seismic(SeismicDir::Y);
+    let b = app.core.scoped.results.as_mut().unwrap();
+    let saved = b.calculation_records.metrics.as_mut().unwrap();
+    assert_eq!(saved.rows[0].metric.rs, Ok(1.0));
+    assert_eq!(saved.rows[0].metric.re, Ok(0.0));
+    saved.rows[0].metric.rs = Ok(0.5123);
+    saved.rows[0].metric.rs_ok = Some(false);
+    b.statics_mut()[0].1.disp.fill([0.; 6]);
+    let report = Report::collect(&app).unwrap();
+    report.validate().unwrap();
+    assert_eq!(report.metrics.rows.len(), 2, "{:?}", report.gaps);
+    assert_eq!(report.metrics.sources.len(), 2);
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let md = &files["markdown/11_剛性率・偏心率等.md"];
+    assert!(md.contains("0.5123|基準外"));
+    let idx: Value = serde_json::from_str(&files["data/figures.json"]).unwrap();
+    let plots = idx["figures"].as_array().unwrap();
+    let rs = plots
+        .iter()
+        .find(|f| f["plot"]["x"] == "剛性率 Rs")
+        .unwrap();
+    assert_eq!(
+        rs["plot"]["samples"][0]["xy"],
+        serde_json::json!([0.5123, 3500.0])
+    );
+    assert_eq!(rs["items"][0]["ink"], "Fail");
+    assert!(plots.iter().any(
+        |f| f["title"].as_str().unwrap().contains("重心・剛心位置図")
+            && f["items"][0]["point_mm"] == serde_json::json!([3000., 0.])
+    ));
+    let data: Value = serde_json::from_str(&files["data/metrics.json"]).unwrap();
+    assert_eq!(data["rows"][0]["metric"]["rs"]["Ok"], 0.5123);
+    assert!(md.contains(data["rows"][0]["evidence_id"].as_str().unwrap()));
+    app.core.model.nodes[2].coord[0] += 1.;
+    assert!(Report::collect(&app).unwrap().metrics.rows.is_empty());
+}
+
+#[test]
+fn 根拠の重複と失われた実行と未定義の方法を保存前に拒む() {
+    let app = beam();
+    let mut report = Report::collect(&app).unwrap();
+    report.validate().unwrap();
+    report.checks.positions[1].evidence_id = report.checks.positions[0].evidence_id.clone();
+    assert!(report.validate().is_err());
+    let mut report = Report::collect(&app).unwrap();
+    report.sources[0].upstream.push("unknown".into());
+    assert!(report.validate().is_err());
+    let mut report = Report::collect(&app).unwrap();
+    report.checks.positions[0].components[0].method_id = "unknown";
+    assert!(report.validate().is_err());
+}
+
+#[test]
+fn 層指標は未算定階をまたがず地階と参考値を分ける() {
+    let mut app = portal();
+    app.run_seismic(SeismicDir::Y);
+    let mut report = Report::collect(&app).unwrap();
+    let mut rows = Vec::new();
+    let template = report.metrics.rows[0];
+    let snapshot = report
+        .sources
+        .iter()
+        .find(|s| s.kind == ResultInputKey::Static(StaticCaseKey::Seismic(SeismicDir::X)))
+        .unwrap()
+        .snapshot_id
+        .clone();
+    let stories = &mut report.inputs.get_mut(&snapshot).unwrap().model.stories;
+    for i in 0..5u32 {
+        if i > 0 {
+            let mut floor = stories[1].clone();
+            floor.id = StoryId(i + 1);
+            floor.elevation = Some(3500. * f64::from(i + 1));
+            stories.push(floor);
+        }
+        let mut row = template.clone();
+        row.evidence_id = format!("metric-test-{i}");
+        row.bottom = StoryId(i);
+        row.top = StoryId(i + 1);
+        row.metric.above_ground = i > 0;
+        row.metric.re = if i == 2 {
+            Err("測定記録なし".into())
+        } else {
+            Ok(0.125)
+        };
+        row.metric.re_ok = if i == 0 || i == 2 { None } else { Some(true) };
+        row.metric.re_reference = Some(0.551);
+        rows.push(row);
+    }
+    report.metrics.rows = rows.iter().collect();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let index: Value = serde_json::from_str(&files["data/figures.json"]).unwrap();
+    let fig = index["figures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["plot"]["x"] == "偏心率 Re")
+        .unwrap();
+    let pts = &fig["plot"]["samples"];
+    assert_eq!(pts[1]["xy"], serde_json::json!([0.125, 7000.0]));
+    assert!(pts[2]["xy"].is_null());
+    assert_eq!(pts[1]["join"], false);
+    assert_eq!(pts[3]["join"], false);
+    assert_eq!(pts[4]["join"], true);
+    let svg = &files[fig["file"].as_str().unwrap()];
+    assert!(
+        svg.contains("地下・参考") && svg.contains("参考Re 0.551") && svg.contains("測定記録なし")
+    );
+}
+
+fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecord) {
+    use sepika_solver::nonlinear::pushover::{HingeEvent, HingeLevel};
+    let mut saved = record.clone();
+    let e = saved.details.evaluation.as_mut().unwrap();
+    let history = e.history.as_mut().unwrap();
+    assert_eq!(history.series.len(), 1);
+    let run = &mut history.series[0];
+    assert_eq!(run.steps.len(), 7);
+    assert!(run.missing_steps.is_empty());
+    assert_eq!(run.steps[0].stories[0].angle_rad, Some(0.));
+    e.ds.step = 1;
+    e.ds.hinges = vec![HingeEvent {
+        step: 1,
+        elem: ElemId(0),
+        pos: 1.,
+        level: HingeLevel::Yield,
+        ductility: 3.125,
+    }];
+    e.capacity.hinges.clear();
+    e.capacity.members[0].axial = -1234.25;
+    e.capacity.run_id = "別の増分解析".into();
+    let mut another = run.clone();
+    another.run_id.clone_from(&e.capacity.run_id);
+    another.steps[2].stories[0].angle_rad = None;
+    another.steps[3].stories[0].angle_rad = Some(-0.015625);
+    another.steps[3].stories[0].shear_n = Some(-12345.);
+    history.series.push(another);
+    let mut report = Report::collect(app).unwrap();
+    report.holding[0].record = Some(&saved);
+    report.validate().unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let index: Value = serde_json::from_str(&files["data/figures.json"]).unwrap();
+    let figures = index["figures"].as_array().unwrap();
+    let find = |name: &str| {
+        figures
+            .iter()
+            .find(|f| f["title"].as_str().unwrap().starts_with(name))
+            .unwrap()
+    };
+    let ds = find("ヒンジ図　Ds判定用");
+    let qu = find("ヒンジ図　保有耐力比較用");
+    assert_eq!(ds["evaluations"][0]["step"], 1);
+    assert_eq!(ds["items"][0]["label"], "降伏");
+    assert_eq!(qu["items"][0]["label"], "事象なし");
+    assert!(files[ds["file"].as_str().unwrap()].contains("塑性率 3.125"));
+    assert!(files[find("部材応力図 N (N)　保有耐力比較用")["file"]
+        .as_str()
+        .unwrap()]
+    .contains("-1234.25"));
+    let trace = figures
+        .iter()
+        .find(|f| {
+            f["plot"]["y"] == "層せん断力 (N)" && f["evaluations"][0]["run_id"] == "別の増分解析"
+        })
+        .unwrap();
+    let samples = &trace["plot"]["samples"];
+    assert_eq!(samples[3]["xy"], serde_json::json!([-0.015625, -12345.0]));
+    assert_eq!(samples[3]["join"], false);
+    assert_eq!(samples[1]["marked"], false);
+    assert_eq!(samples[6]["marked"], true);
+    let mut old = record.clone();
+    old.details.evaluation.as_mut().unwrap().history = None;
+    report.holding[0].record = Some(&old);
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    assert!(files["markdown/12_保有水平耐力.md"].contains("部材座標が未記録"));
+    assert!(!files["data/figures.json"].contains("ヒンジ図"));
+    assert!(files["data/figures.json"].contains("必要保有水平耐力 Qun"));
+    let mut bad = record.clone();
+    bad.details
+        .evaluation
+        .as_mut()
+        .unwrap()
+        .history
+        .as_mut()
+        .unwrap()
+        .series[0]
+        .run_id = "不一致".into();
+    report.holding[0].record = Some(&bad);
+    assert!(report.validate().is_err());
+}
+
+pub(in crate::app) fn assert_negative_history(app: &App, run: &str, step: u32) {
+    let report = Report::collect(app).unwrap();
+    report.validate().unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let index: Value = serde_json::from_str(&files["data/figures.json"]).unwrap();
+    let f = index["figures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| {
+            f["plot"]["y"] == "ベースシア (N)"
+                && f["title"].as_str().unwrap().contains("X方向 負加力")
+        })
+        .unwrap_or_else(|| panic!("{:?}", report.gaps));
+    assert_eq!(f["evaluations"][0]["run_id"], run);
+    assert_eq!(f["evaluations"][1]["step"], step);
+    assert!(f["plot"]["samples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["marked"] == true && p["xy"][1].as_f64().is_some_and(|v| v < 0.)));
+}
+
+pub(in crate::app) fn assert_held_shortfall(app: &App) {
+    use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+    let report = Report::collect(app).unwrap();
+    report.validate().unwrap();
+    assert_eq!(report.holding.len(), 4);
+    let record = report.holding[0]
+        .record
+        .unwrap_or_else(|| panic!("{:?}", report.gaps));
+    assert!(record.reason.as_ref().unwrap().contains("付着未確認"));
+    assert_holding_drawings(app, record);
+    let e = record.details.evaluation.as_ref().unwrap();
+    assert_eq!(e.ds.purpose, EvaluationPurpose::Ds);
+    assert_eq!(e.capacity.purpose, EvaluationPurpose::HoldingCapacity);
+    assert!(e.layers[0].comparison.is_err());
+    assert!(!e.layers[1].comparison.as_ref().unwrap().1.ok);
+    assert!(report.holding[1..].iter().all(|r| r.record.is_none()));
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let md = &files["markdown/12_保有水平耐力.md"];
+    assert!(md.contains("採用保留") && md.contains("耐力不足"));
+    for p in [&e.ds, &e.capacity] {
+        assert!(md.contains(&format!("step {}", p.step)));
+        assert!(p.hinges.iter().all(|h| h.step == p.step));
+    }
+    assert!(files["markdown/00_計算概要.md"].contains("層2"));
+    let data: Value = serde_json::from_str(&files["data/holding.json"]).unwrap();
+    assert_eq!(
+        data[0]["record"]["details"]["evaluation"]["layers"][1]["comparison"]["Ok"][1]["ok"],
+        false
+    );
+}
+
+#[test]
+fn 柱の数値根拠と接合部の未検定と耐力壁の対象外を区別する() {
+    use sepika_design_jp::{
+        joint_wiring::{JointCheck, JointKind},
+        wall_check::{WallCheck, WallCheckKind},
+        CheckOutcome,
+    };
+    let mut app = App::default();
+    use crate::app::rc_column_boundary_tests::{input as column, reference};
+    let mut model = column::column_model(false, 1.01 * reference::axial_limit_n(false));
+    model.load_cases[0].nodal[0].values[0] = 1_000_000.;
+    assert!(app.load_model(model));
+    app.run_preparation();
+    app.run_linear_static(LoadCaseId(0));
+    let b = app.core.scoped.results.as_mut().unwrap();
+    let skipped = CheckOutcome::Skipped {
+        reason: "詳細未確認".to_string(),
+    };
+    b.unassigned.joint_checks.push(JointCheck::new(
+        sepika_core::ids::NodeId(0),
+        JointKind::RcInput,
+        "柱梁接合部",
+        skipped.clone(),
+    ));
+    b.unassigned.wall_checks.push(WallCheck {
+        plate: None,
+        elem: Some(ElemId(0)),
+        node: None,
+        case: "長期".into(),
+        kind: WallCheckKind::AllowableShear,
+        shear_method: None,
+        seismic_target: false,
+        seismic_scope: None,
+        skip_kind: None,
+        outcome: skipped,
+        reference_skeleton: None,
+    });
+    app.record_design_assessments();
+    let report = Report::collect(&app).unwrap();
+    report.validate().unwrap();
+    assert!(
+        report
+            .checks
+            .positions
+            .iter()
+            .flat_map(|p| &p.components)
+            .any(|c| c.method_id == "rc-column" && c.ok == Some(false)),
+        "{:?}",
+        report.gaps
+    );
+    let extra = &report.checks.additional;
+    assert!(extra.iter().any(|a| a.method_id == "joint"
+        && a.record.assessment == Some(sepika_design_jp::CheckAssessment::Unchecked)));
+    assert!(extra
+        .iter()
+        .any(|a| a.method_id == "wall" && a.record.assessment.is_none()));
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let md = &files["markdown/07_断面検定.md"];
+    for a in extra {
+        assert!(md.contains(&a.record.evidence_id));
+        assert!(files["data/figures.json"].contains(&a.record.evidence_id));
+    }
+    assert!(md.contains("詳細未確認") && md.contains("対象外"));
+    assert!(files["data/figures.json"].contains("対象外"));
+    assert!(files["data/figures.json"].contains("未検定"));
+}
+
+#[test]
+fn 鉄骨門形架構の柱梁と層指標がプロジェクト再読込後も同じ根拠を指す() {
+    let mut app = portal();
+    app.run_seismic(SeismicDir::Y);
+    app.run_linear_static(LoadCaseId(0));
+    let before = Report::collect(&app).unwrap();
+    before.validate().unwrap();
+    for id in [0, 1, 2] {
+        assert!(
+            before
+                .checks
+                .positions
+                .iter()
+                .any(|p| p.member == ElemId(id)),
+            "{:?}",
+            before.gaps
+        );
+    }
+    let c = before
+        .checks
+        .positions
+        .iter()
+        .flat_map(|p| &p.components)
+        .find(|c| c.method_id == "steel")
+        .unwrap();
+    let files = before
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    assert!(files["markdown/07_断面検定.md"].contains(&c.evidence_id));
+    let path = std::env::temp_dir().join(format!("{}.ovika", uuid::Uuid::new_v4()));
+    app.save_project_to(path.clone());
+    let mut restored = App::default();
+    restored.open_project_from(path.clone());
+    std::fs::remove_file(path).unwrap();
+    let after = Report::collect(&restored).unwrap();
+    after.validate().unwrap();
+    let saved = after
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    for key in [
+        "data/metrics.json",
+        "data/checks.json",
+        "markdown/07_断面検定.md",
+        "markdown/11_剛性率・偏心率等.md",
+    ] {
+        assert_eq!(files[key], saved[key], "{key} {:?}", after.gaps);
+    }
+}
+
+#[test]
+fn 既存の章と計算記録を保って全章から同じ版を参照する() {
+    let app = beam();
+    let report = Report::collect(&app).unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
+    assert_eq!(manifest["report_id"], report.id);
+    assert_eq!(manifest["schema_version"], 6);
+    assert!(files["index.html"].contains("形式版 6"));
+    assert!(files["index.html"].contains(&report.id));
+    assert_eq!(
+        files["data/checks.json"],
+        serde_json::to_string_pretty(&report.checks).unwrap() + "\n"
+    );
+    assert_eq!(
+        files["data/sources.json"],
+        serde_json::to_string_pretty(&report.sources).unwrap() + "\n"
+    );
+    assert_eq!(
+        files["data/drift.json"],
+        serde_json::to_string_pretty(&report.drift).unwrap() + "\n"
+    );
+    for title in [
+        "00_計算概要",
+        "02_使用構造材料",
+        "04_構造計算モデル",
+        "05_荷重・外力",
+        "06_応力解析",
+        "07_断面検定",
+        "08_床板・二次部材",
+        "10_層間変形角",
+        "11_剛性率・偏心率等",
+        "12_保有水平耐力",
+        "13_計算診断",
+        "記載事項一覧",
+    ] {
+        let html = format!("html/{title}.html");
+        let md = format!("markdown/{title}.md");
+        assert!(files["index.html"].contains(&html));
+        assert!(files[html.as_str()].contains(&report.id));
+        assert!(files["README.md"].contains(&md));
+        assert!(manifest["chapters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|ch| ch["html"] == html && ch["markdown"] == md));
+    }
+}
+
+#[test]
+fn 検定成分から算出方法と計算時の材料をたどり材料から逆引きできる() {
+    let app = beam();
+    let report = Report::collect(&app).unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let index: Value = serde_json::from_str(&files["data/references.json"]).unwrap();
+    assert_eq!(index["report_id"], report.id);
+    let loc = &index["locations"];
+    let p = &report.checks.positions[0];
+    let c = p
+        .components
+        .iter()
+        .find(|c| c.method_id == "rc-bending")
+        .unwrap();
+    let snapshot = &report
+        .sources
+        .iter()
+        .find(|s| s.kind == ResultInputKey::Design)
+        .unwrap()
+        .snapshot_id;
+    let section = format!("section-{snapshot}-{}", p.section.unwrap().0);
+    let material = format!("material-{snapshot}-0");
+    let linked = |from: &str, to: &str| {
+        assert!(
+            loc[from]["related"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == to),
+            "{from} → {to}"
+        );
+        assert!(
+            loc[to]["backlinks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == from),
+            "{to} → {from}"
+        );
+    };
+    linked(&section, &material);
+    linked(&p.evidence_id, &section);
+    linked(&c.evidence_id, &p.evidence_id);
+    linked(&c.evidence_id, "method-rc-bending");
+    linked(
+        &c.evidence_id,
+        &format!("run-{}", report.checks.loads[0].source_id.as_ref().unwrap()),
+    );
+    linked(&format!("forces-{}", c.evidence_id), &c.evidence_id);
+    linked("requirement-C31", &c.evidence_id);
+    assert!(loc[&material]["pointer"]
+        .as_str()
+        .unwrap()
+        .contains("/calculation_inputs/"));
+    let current = &loc["material-current-0"]["backlinks"];
+    assert!(current
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|id| id.as_str().unwrap().starts_with("section-current-")));
+    let page = &files["html/07_断面検定.html"];
+    assert!(page.contains("1.1355"));
+    assert!(page.contains(&format!(
+        r#"<td><a href="../html/07_断面検定.html#forces-{}""#,
+        c.evidence_id
+    )));
+    assert!(page.contains(&format!(
+        r#"<td><a href="../html/04_構造計算モデル.html#{section}""#
+    )));
+    assert!(files["html/02_使用構造材料.html"]
+        .contains(&format!("html/04_構造計算モデル.html#{section}")));
+}
+
+#[test]
+fn 全章と抜粋でリンクと根拠索引の掲載先が同梱ファイル内で解決する() {
+    let app = portal();
+    for options in [
+        ReportOptions::default(),
+        ReportOptions {
+            checks: false,
+            metrics: false,
+            drift: false,
+            holding: false,
+            ..Default::default()
+        },
+    ] {
+        let report = Report::collect_with(&app, options).unwrap();
+        let files = report
+            .files()
+            .unwrap()
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let index: Value = serde_json::from_str(&files["data/references.json"]).unwrap();
+        let data: BTreeMap<_, Value> = files
+            .iter()
+            .filter(|(k, _)| k.ends_with(".json"))
+            .map(|(k, v)| (k.as_str(), serde_json::from_str(v).unwrap()))
+            .collect();
+        for (id, dest) in index["locations"].as_object().unwrap() {
+            let page = &files[dest["html"].as_str().unwrap()];
+            assert_eq!(page.matches(&format!(" id=\"{id}\"")).count(), 1);
+            assert!(files.contains_key(dest["markdown"].as_str().unwrap()));
+            let target = &data[dest["data"].as_str().unwrap()];
+            let ptr = dest["pointer"].as_str().unwrap();
+            assert!(target.pointer(ptr).is_some(), "{id} {ptr}");
+        }
+        for (path, body) in &files {
+            let path = path.as_str();
+            if !path.ends_with(".html") {
+                continue;
+            }
+            for attribute in ["href=\"", "src=\""] {
+                for part in body.split(attribute).skip(1) {
+                    let url = part.split('"').next().unwrap();
+                    let (relative, fragment) = url.split_once('#').unwrap_or((url, ""));
+                    let target = if relative.is_empty() {
+                        path
+                    } else if path == "index.html" {
+                        relative
+                    } else {
+                        relative.strip_prefix("../").unwrap()
+                    };
+                    assert!(files.contains_key(target), "{path} → {url}");
+                    if !fragment.is_empty() {
+                        assert!(
+                            files[target].contains(&format!(" id=\"{fragment}\"")),
+                            "{path} → {url}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(files.contains_key("html/07_断面検定.html"), options.checks);
+        assert_eq!(
+            files.contains_key("html/11_剛性率・偏心率等.html"),
+            options.metrics
+        );
+    }
+}
+
+#[test]
+fn 本文と参照ラベルは入力文字列を命令として解釈しない() {
+    let mut app = App::default();
+    let mut model = input::model(true);
+    model.materials[0].name = "材料</td><script>alert('x')</script>&\"".into();
+    assert!(app.load_model(model));
+    let report = Report::collect(&app).unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    for path in ["html/02_使用構造材料.html", "html/04_構造計算モデル.html"] {
+        assert!(files[path].contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;&amp;&quot;"));
+        assert!(!files[path].contains("<script>alert"));
+    }
+    assert!(!files["assets/report.js"].contains("fetch("));
+    assert!(files["html/04_構造計算モデル.html"].contains("G1"));
+}
+
+#[test]
+fn 重複した掲載先と抜粋で失われた参照を拒む() {
+    let app = beam();
+    let report = Report::collect(&app).unwrap();
+    let mut chapters = report.chapters(&report.coverage()).unwrap();
+    let duplicate = report.chapters(&report.coverage()).unwrap().pop().unwrap();
+    chapters.push(duplicate);
+    assert!(links::Index::build(&report.id, &chapters).is_err());
+    let mut chapters = report.chapters(&report.coverage()).unwrap();
+    chapters.retain(|c| c.data != "data/methods.json");
+    assert!(links::Index::build(&report.id, &chapters).is_err());
+}
+
+#[test]
+fn 略図は階と通りへの所属を守り特殊文字をそのまま描画命令にしない() {
+    use sepika_core::ids::NodeId;
+    use sepika_core::model::{Axis, AxisGroup, AxisGroupKind, AxisSource};
+    let mut m = crate::sample::portal_frame();
+    for n in &mut m.nodes {
+        n.story = Some(StoryId(if n.id.0 < 2 { 0 } else { 1 }));
+    }
+    m.axes = vec![AxisGroup {
+        name: "A".into(),
+        kind: AxisGroupKind::Parallel {
+            origin: [0., 0.],
+            angle_deg: 0.,
+        },
+        axes: vec![Axis {
+            name: "Y1</text><script>".into(),
+            distance: Some(0.),
+            source: AxisSource::Manual,
+            nodes: vec![NodeId(0), NodeId(2)],
+        }],
+    }];
+    let mut app = App::default();
+    assert!(app.load_model(m));
+    let files = Report::collect(&app)
+        .unwrap()
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let elev = files
+        .iter()
+        .find(|(p, _)| p.starts_with("figures/elevations/"))
+        .unwrap()
+        .1;
+    assert!(!elev.contains("<script>"));
+    assert!(elev.contains("Y1&lt;/text&gt;&lt;script&gt;"));
+    assert!(elev.contains("section-current-0"));
+    assert!(!elev.contains("section-current-1"));
+    assert!(elev.contains("3500"));
+    assert!(files["data/figures.json"].contains("部材 #2　全節点が所属する投影可能な通りなし"));
+    assert!(files["html/04_構造計算モデル.html"].contains("2F　略伏図"));
+}
+
+#[test]
+fn 図面と掲載章と根拠の逆引きが同じ計算書内で閉じる() {
+    let app = beam();
+    let report = Report::collect(&app).unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let doc: Value = serde_json::from_str(&files["data/figures.json"]).unwrap();
+    let idx: Value = serde_json::from_str(&files["data/references.json"]).unwrap();
+    assert_eq!(doc["report_id"], report.id);
+    let mut checked = false;
+    for f in doc["figures"].as_array().unwrap() {
+        let path = f["file"].as_str().unwrap();
+        let svg = &files[path];
+        assert!(svg.starts_with("<svg ") && svg.ends_with("</svg>\n"));
+        assert!(svg.contains(&report.id));
+        assert!(files[f["chapter"].as_str().unwrap()].contains(path));
+        assert!(!svg.contains("NaN") && !svg.contains("<script"));
+        if path.starts_with("figures/checks/") {
+            checked = true;
+            assert_ne!(f["snapshot"], "current");
+        }
+        for item in f["items"].as_array().unwrap() {
+            if let Some(id) = item["target"].as_str() {
+                let loc = &idx["locations"][id];
+                assert!(loc["figures"].as_array().unwrap().iter().any(|p| p == path));
+                assert!(svg.contains(&format!("../../{}#{id}", loc["html"].as_str().unwrap())));
+            }
+        }
+    }
+    assert!(checked);
+}
+
+#[test]
+fn 表と図は検定時に記録した期間別最大の支配未確定を保つ() {
+    let mut app = beam();
+    let design = app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .calculation_records
+        .design
+        .as_mut()
+        .unwrap();
+    let peak = design
+        .positions
+        .iter_mut()
+        .find_map(|p| p.duration_peak.as_mut())
+        .unwrap();
+    peak.incomplete = true;
+
+    let files = Report::collect(&app)
+        .unwrap()
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let label = "期間別算定済み最大・支配未確定";
+    assert!(files["markdown/07_断面検定.md"].contains(label));
+    assert!(files
+        .iter()
+        .any(|(path, svg)| path.starts_with("figures/checks/") && svg.contains(label)));
+}
+
+#[test]
+fn 検定比図は丸め前の判定と期間別最大の記録を使い未記録の配筋位置を補わない() {
+    let mut app = beam();
+    let design = app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .calculation_records
+        .design
+        .as_mut()
+        .unwrap();
+    assert!(design.bars.iter().any(|s| !s.centers_mm.is_empty()));
+    assert!(design.positions.iter().any(|p| p.duration_peak.is_some()));
+    design.bars.clear();
+    for p in &mut design.positions {
+        p.duration_peak = None;
+    }
+    design.positions[0].ratio = Some(1.0004);
+    design.positions[0].ok = Some(false);
+    design.positions[1].ratio = Some(0.5);
+    design.positions[1].ok = None;
+    let files = Report::collect(&app)
+        .unwrap()
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let index = &files["data/figures.json"];
+    assert!(index.contains("× 1.000"));
+    assert!(index.contains("1.0004　超過"));
+    assert!(index.contains("0.5　未検定"));
+    assert!(!index.contains("期間別最大"));
+    assert!(index.contains("主筋中心の検定時記録なし"));
+}
+
+#[test]
+fn 上階の支点反力と反力モーメントを全支点合計と区別して出力する() {
+    use sepika_core::{dof::Dof, ids::NodeId, model::NodalLoad};
+    let mut model = crate::sample::portal_frame();
+    model.nodes[2].restraint.set_fixed(Dof::Uz);
+    model.nodes[2].restraint.set_fixed(Dof::Ry);
+    model.load_cases[0].member.clear();
+    model.load_cases[0].nodal = vec![NodalLoad::manual(
+        NodeId(2),
+        [0., 0., -12345., 0., -3200., 0.],
+    )];
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    app.generate_stories_action();
+    app.run_linear_static(LoadCaseId(0));
+    let report = Report::collect(&app).unwrap();
+    report.validate().unwrap();
+    assert_eq!(report.analysis.len(), 1, "{:?}", report.gaps);
+    let a = &report.analysis[0];
+    let reactions = a.reactions.as_ref().unwrap();
+    assert_eq!(
+        reactions
+            .nodes
+            .iter()
+            .find(|(node, _)| *node == NodeId(2))
+            .unwrap()
+            .1,
+        [0., 0., 12345., 0., 3200., 0.]
+    );
+    assert_eq!(reactions.total_n, [0., 0., 12345.]);
+    assert_eq!(reactions.nodes.len(), 3);
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let svg = files
+        .iter()
+        .find(|(path, body)| path.starts_with("figures/reactions/") && body.contains("2F　略伏図"))
+        .unwrap()
+        .1;
+    assert!(
+        svg.contains("支点反力図")
+            && svg.contains("支点 #2")
+            && svg.contains("Fz 12345")
+            && svg.contains("My 3200")
+    );
+    assert!(svg.contains(&format!("06_応力解析.html#{}", a.reaction_id(2))));
+    assert!(!svg.contains("支点 #0"));
+}
+
+#[test]
+fn 記録値を再集計せず欠落した反力を補完しない() {
+    let mut app = portal_with_axes();
+    let result = &mut app.core.scoped.results.as_mut().unwrap().statics_mut()[0].1;
+    result.support_reactions.as_mut().unwrap().total_n[2] = 123456.75;
+    result.member_forces[0].1.at[0].1 = [17., -23., 31., -40., 56., -67.];
+    result.disp[2][0] = 0.125;
+    app.core.model.axes[0].axes[0].name = "編集後".into();
+    let report = Report::collect(&app).unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let md = &files["markdown/06_応力解析.md"];
+    assert!(md.contains("123456.75"));
+    assert!(!md.contains("編集後"));
+    for (name, expected) in [
+        ("N", "17"),
+        ("Qy", "-23"),
+        ("Qz", "31"),
+        ("Mx", "-40"),
+        ("My", "56"),
+        ("Mz", "-67"),
+    ] {
+        assert!(
+            files
+                .iter()
+                .any(|(path, svg)| path.starts_with("figures/forces/")
+                    && svg.contains("Y1通り")
+                    && svg.contains(&format!("{name} {expected} "))),
+            "{name}"
+        );
+    }
+    assert!(files
+        .iter()
+        .any(|(path, svg)| path.starts_with("figures/deformations/") && svg.contains("X 0.125")));
+    let b = app.core.scoped.results.as_mut().unwrap();
+    b.statics_mut()[0].1.support_reactions = None;
+    b.calculation_records.layouts.clear();
+    let report = Report::collect(&app).unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    assert!(files["markdown/06_応力解析.md"].contains("支点反力の記録なし"));
+    assert!(!files.keys().any(|p| p.starts_with("figures/reactions/")));
+    assert!(files["data/analysis.json"].contains("\"reactions\": null"));
+}
+
+#[test]
+fn 組合せは読込時に復元し未合成のままなら出力時に合成しない() {
+    let mut app = App::default();
+    assert!(app.load_model(input::model(true)));
+    app.run_static_all();
+    let before = Report::collect(&app).unwrap();
+    assert!(
+        before
+            .analysis
+            .iter()
+            .any(|a| matches!(a.key, ResultInputKey::Combo(_)) && a.reactions.is_some()),
+        "{:?}",
+        before.gaps
+    );
+    let data = serde_json::to_value(&before.analysis).unwrap();
+    assert!(app.select_displayed_result(StaticKey::Case(
+        app.core.scoped.results.as_ref().unwrap().statics[0].0
+    )));
+    assert_eq!(
+        serde_json::to_value(&Report::collect(&app).unwrap().analysis).unwrap(),
+        data
+    );
+    let path = std::env::temp_dir().join(format!("{}.ovika", uuid::Uuid::new_v4()));
+    app.save_project_to(path.clone());
+    let mut loaded = App::default();
+    loaded.open_project_from(path.clone());
+    std::fs::remove_file(path).unwrap();
+    let restored = Report::collect(&loaded).unwrap();
+    assert_eq!(serde_json::to_value(&restored.analysis).unwrap(), data);
+    let b = loaded.core.scoped.results.as_mut().unwrap();
+    let id = b.combos[0].1.id;
+    let key = ResultInputKey::Combo(id);
+    let saved = b
+        .calculation_records
+        .layouts
+        .iter_mut()
+        .find(|r| r.key == key)
+        .unwrap();
+    let run = std::mem::replace(&mut saved.terms[0].2, "別実行".into());
+    let mismatch = Report::collect(&loaded).unwrap();
+    assert!(!mismatch.analysis.iter().any(|a| a.key == key));
+    assert!(mismatch
+        .gaps
+        .iter()
+        .any(|g| g.contains("構成ケース・実効係数・実行IDが一致しません")));
+    let b = loaded.core.scoped.results.as_mut().unwrap();
+    b.calculation_records
+        .layouts
+        .iter_mut()
+        .find(|r| r.key == key)
+        .unwrap()
+        .terms[0]
+        .2 = run;
+    b.combos[0].1.clear();
+    let report = Report::collect(&loaded).unwrap();
+    assert!(!report
+        .analysis
+        .iter()
+        .any(|a| a.key == ResultInputKey::Combo(id)));
+    assert!(report
+        .gaps
+        .iter()
+        .any(|g| g.contains("組合せ応答の記録なし")));
+    report.files().unwrap();
+    assert!(loaded.core.scoped.results.as_ref().unwrap().combos[0]
+        .1
+        .cached_response()
+        .is_none());
+}
+
+fn portal_with_axes() -> App {
+    use sepika_core::ids::NodeId;
+    use sepika_core::model::{Axis, AxisGroup, AxisGroupKind, AxisSource};
+    let mut m = crate::sample::portal_frame();
+    m.axes = vec![
+        AxisGroup {
+            name: "Y".into(),
+            kind: AxisGroupKind::Parallel {
+                origin: [0., 0.],
+                angle_deg: 0.,
+            },
+            axes: vec![Axis {
+                name: "Y1".into(),
+                distance: Some(0.),
+                source: AxisSource::Manual,
+                nodes: vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
+            }],
+        },
+        AxisGroup {
+            name: "X".into(),
+            kind: AxisGroupKind::Parallel {
+                origin: [0., 0.],
+                angle_deg: -90.,
+            },
+            axes: vec![
+                Axis {
+                    name: "X1".into(),
+                    distance: Some(0.),
+                    source: AxisSource::Manual,
+                    nodes: vec![NodeId(0), NodeId(2)],
+                },
+                Axis {
+                    name: "X2".into(),
+                    distance: Some(6000.),
+                    source: AxisSource::Manual,
+                    nodes: vec![NodeId(1), NodeId(3)],
+                },
+            ],
+        },
+    ];
+    let mut app = App::default();
+    assert!(app.load_model(m));
+    app.generate_stories_action();
+    app.run_linear_static(LoadCaseId(0));
+    app
+}
+
+#[test]
+fn 検定時の通りで図示し通り名の編集と旧記録を混同しない() {
+    let mut app = portal_with_axes();
+    app.core.model.axes[0].axes[0].name = "更新後".into();
+    let files = Report::collect(&app)
+        .unwrap()
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let elevation = &files["figures/elevations/elevations-003.svg"];
+    assert_eq!(elevation.matches("<polyline ").count(), 3);
+    assert!(elevation.contains("接合節点 #2"));
+    assert!(files["html/04_構造計算モデル.html"].contains("更新後通り"));
+    let page = &files["html/07_断面検定.html"];
+    assert!(!page.contains("更新後"));
+    assert!(page.contains("Y1通り　略軸組図"));
+    assert!(files
+        .iter()
+        .any(|(path, svg)| path.starts_with("figures/checks/")
+            && svg.contains("Y1通り")
+            && svg.contains("部材 #0")
+            && svg.contains("部材 #2")));
+    app.core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .calculation_records
+        .design
+        .as_mut()
+        .unwrap()
+        .axes
+        .clear();
+    let files = Report::collect(&app)
+        .unwrap()
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let page = &files["html/07_断面検定.html"];
+    assert!(!page.contains("略軸組図"));
+    assert!(page.contains("配置外・記録状況"));
+}
+
+#[test]
+fn 壁開口は上下階の略伏図で同じ位置に投影する() {
+    use figures::{Ink, Shape};
+    use sepika_core::{
+        ids::{ElemId, NodeId},
+        model::{ElementKind, WallAttr, WallOpening},
+    };
+    let mut app = portal_with_axes();
+    let m = &mut app.core.model;
+    let mut wall = m.elements[0].clone();
+    let id = ElemId(m.elements.len() as u32);
+    wall.id = id;
+    wall.kind = ElementKind::Wall;
+    wall.nodes = [NodeId(0), NodeId(1), NodeId(3), NodeId(2)]
+        .into_iter()
+        .collect();
+    wall.section = None;
+    m.elements.push(wall);
+    m.wall_attrs.push(WallAttr {
+        elem: id,
+        opening_area: 0.,
+        opening_weight: 0.,
+        slit: Default::default(),
+        openings: vec![WallOpening {
+            reinforcement: None,
+            width: 1000.,
+            height: 2000.,
+            offset: Some([500., 200.]),
+        }],
+        finish_intensity: 0.,
+    });
+    let report = Report::collect(&app).unwrap();
+    let chapters = report.chapters(&report.coverage()).unwrap();
+    let mut count = 0;
+    for f in chapters.iter().flat_map(document::Chapter::figures) {
+        for shape in &f.shapes {
+            if let Shape::Path(pts, Ink::OpeningPlan, _) = shape {
+                assert_eq!(pts.as_slice(), &[[500., 0.], [1500., 0.]]);
+                count += 1;
+            }
+        }
+    }
+    assert_eq!(count, 2);
 }

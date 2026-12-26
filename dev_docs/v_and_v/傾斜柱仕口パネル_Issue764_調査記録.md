@@ -21,7 +21,7 @@
 
 ### 実境界断面力
 
-ソルバーは線形静的応答の `steel_panel_column_face_forces` に、傾斜柱でも同じ荷重状態の実境界断面の局所 `[N,Qy,Qz,Mx,My,Mz]` を i端側・j端側の順で保持する。荷重込み断面力は `LoadedFrameSection::at_girder_check_end_mm` で回収するため、評価断面より内側の分布荷重と、集中部材荷重の両切断側を区別する。荷重組合せは既存の `superpose` が節点・断面位置ごとに係数付きで合成する。欠落・評価位置不一致・非有限値は理由付きエラーを保持する。実装は `crates/sepika-solver/src/statics/linear/steel_panel_faces.rs`。解析結果の契約が変わるため `ANALYSIS_CONTRACT_VERSION` を176から177へ更新した。
+ソルバーは線形静的応答の `steel_panel_column_face_forces` に、傾斜柱でも同じ荷重状態の実境界断面の局所 `[N,Qy,Qz,Mx,My,Mz]` を i端側・j端側の順で保持する。荷重込み断面力は `LoadedFrameSection::at_girder_check_end_mm` で回収するため、評価断面より内側の分布荷重と、集中部材荷重の両切断側を区別する。荷重組合せは既存の `superpose` が節点・断面位置ごとに係数付きで合成する。欠落・評価位置不一致・非有限値は理由付きエラーを保持する。実装は `crates/sepika-solver/src/statics/linear/steel_panel_faces.rs`。解析結果の契約が変わるため、分岐時点の176から177へ更新した。最新mainが解析契約を178へ更新していたため、統合後は178を維持し、検定契約は194から195とした。
 
 ### 設計用パネルモーメント
 

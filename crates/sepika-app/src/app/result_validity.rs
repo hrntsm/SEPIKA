@@ -478,6 +478,9 @@ impl App {
         self.core.scoped.staleness.design_stale = false;
         self.reject_result_contracts();
         self.reject_unsupported_panel_results(true);
+        if let Some(bundle) = &self.core.scoped.results {
+            bundle.prepare_combination_responses();
+        }
         if let Some(key) = self.core.scoped.last_static {
             if let Err(reason) = self.require_selected_static_input() {
                 let diagnostics = self
@@ -966,12 +969,11 @@ impl App {
         relevant
     }
 
-    pub(super) fn result_input_with_settings(
+    pub(super) fn input_model_before_auto_loads(
         &self,
         key: &ResultInputKey,
         cfg: AnalysisSettings,
-    ) -> Vec<u8> {
-        let relevant = Self::relevant_settings(key, cfg);
+    ) -> sepika_core::model::Model {
         let mut model = self.calculation_model();
         if matches!(key, ResultInputKey::Static(_) | ResultInputKey::Combo(_)) {
             CombinationInputs::take(&mut model);
@@ -996,6 +998,16 @@ impl App {
         if !matches!(key, ResultInputKey::LumpedTimeHistory(_)) {
             model.lumped_skeleton_intervals.clear();
         }
+        model
+    }
+
+    pub(super) fn result_input_with_settings(
+        &self,
+        key: &ResultInputKey,
+        cfg: AnalysisSettings,
+    ) -> Vec<u8> {
+        let relevant = Self::relevant_settings(key, cfg);
+        let mut model = self.input_model_before_auto_loads(key, cfg);
         if matches!(key, ResultInputKey::Pushover(_)) {
             let generated = sepika_job::auto_loads::compute_seismic_auto_load_cases(
                 &model,

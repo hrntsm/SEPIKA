@@ -304,7 +304,7 @@ pub struct DiagnosticStamp {
     held: usize,
 }
 impl App {
-    fn review_settings(&self, scope: &DiagnosticScope) -> Vec<u8> {
+    pub(super) fn review_settings(&self, scope: &DiagnosticScope) -> Vec<u8> {
         let mut cfg = self.core.analysis_cfg;
         match *scope {
             DiagnosticScope::Holding(dir, sign) => {
@@ -368,6 +368,9 @@ impl App {
     ) {
         let uses_bond = self.has_beam_inputs(dir, sign);
         let scoped = &mut self.core.scoped;
+        if let Some(bundle) = &mut scoped.results {
+            bundle.calculation_records.forget_holding(dir, sign);
+        }
         scoped.review_diagnostics.retain(|r| match r.section.scope {
             Some(DiagnosticScope::Holding(d, s)) => (d, s) != (dir, sign),
             Some(DiagnosticScope::Ultimate(d, s, pushover)) => {

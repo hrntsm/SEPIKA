@@ -123,7 +123,7 @@ pub enum FrameType {
 }
 
 /// 同じ層・方向の剛性率、偏心率とそれらから求めた形状係数。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StoryShape {
     rs: f64,
     re: f64,
@@ -138,6 +138,11 @@ impl StoryShape {
             re,
             fes: fes(rs, re)?,
         })
+    }
+
+    /// Fes の算定に使った剛性率・偏心率の順。
+    pub fn ratios(self) -> [f64; 2] {
+        [self.rs, self.re]
     }
 
     pub fn fes(self) -> f64 {
@@ -386,13 +391,14 @@ pub fn check_holding_capacity_at_state(
 }
 
 /// 採用保留の有無とは独立した一層の比較。耐力は [N]。
-pub(super) struct LayerCapacity {
-    shape: StoryShape,
-    ds: f64,
-    qu_n: f64,
-    qud_n: f64,
-    qun_n: f64,
-    ok: bool,
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct LayerCapacity {
+    pub shape: StoryShape,
+    pub ds: f64,
+    pub qu_n: f64,
+    pub qud_n: f64,
+    pub qun_n: f64,
+    pub ok: bool,
 }
 
 impl LayerCapacity {

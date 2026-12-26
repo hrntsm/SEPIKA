@@ -712,7 +712,7 @@ fn explicit_total_reference_preserves_takeda_unloading_values() {
     let du = |theta| LocalVec {
         data: smallvec::smallvec![0.0, 0.0, 0.0, 0.0, 0.0, theta, 0.0, 0.0, 0.0, 0.0, 0.0, theta],
     };
-    // 2Ryまで載荷した武田型の除荷勾配 Ku=S*(Rmax/Ry)^(-.4)。
+    // 降伏点と反対側ひび割れ点を結ぶ勾配は 1.25 MN·mm / 0.00425 rad。
     element.update_state(&du(0.008), true, &ctx).unwrap();
     assert_relative_eq!(
         element.internal_force(&ctx).data[5],
@@ -722,18 +722,18 @@ fn explicit_total_reference_preserves_takeda_unloading_values() {
     element.update_state(&du(-0.0001), true, &ctx).unwrap();
     assert_relative_eq!(
         element.internal_force(&ctx).data[5],
-        957_547.505_007_813_4,
+        1_011_043.383_825_827_4,
         max_relative = 1e-10
     );
     assert_relative_eq!(
         element.end_spring_rotations().unwrap()[0],
-        0.006_942_452_494_992_187,
+        0.006_888_956_616_174_173,
         epsilon = 1e-12
     );
     let tangent = element.tangent_stiffness(&ctx);
     assert_relative_eq!(
         tangent.get(5, 5) + tangent.get(5, 11),
-        757_858_283.255_199,
+        222_899_495.075_058_52,
         max_relative = 1e-10
     );
 }

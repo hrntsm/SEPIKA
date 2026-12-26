@@ -1,4 +1,4 @@
-//! 計算書の抜粋。組立時に確定した同じ記録を両形式で参照する。
+//! 計算書の抜粋。組立時に確定した同じ記録を各形式で参照する。
 use super::diagnostics::{DiagnosticScope as Scope, DiagnosticSection, Status};
 use super::references::{InputReference, RecordedSettings};
 use super::*;
@@ -8,10 +8,73 @@ use sepika_design_jp::{CheckKind, SectionCheck};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+mod analysis;
 mod collect;
-mod render;
+mod coverage;
+mod document;
+mod figures;
+mod html;
+mod links;
+mod markdown;
+mod markup;
+mod package;
+mod svg;
+mod validate;
+
+const SCHEMA_VERSION: u32 = 6;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub enum ReportRoute {
+    #[default]
+    Unspecified,
+    Route1,
+    Route2,
+    Route3,
+}
+
+/// ルートは記載事項の照合用。設計条件・解析結果を変更しない。
+#[derive(Clone, Copy, Serialize)]
+pub struct ReportOptions {
+    pub route_x: ReportRoute,
+    pub route_y: ReportRoute,
+    pub analysis: bool,
+    pub checks: bool,
+    pub drift: bool,
+    pub metrics: bool,
+    pub holding: bool,
+}
+
+impl Default for ReportOptions {
+    fn default() -> Self {
+        Self {
+            route_x: ReportRoute::Unspecified,
+            route_y: ReportRoute::Unspecified,
+            analysis: true,
+            checks: true,
+            drift: true,
+            metrics: true,
+            holding: true,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Metrics<'a> {
+    method_id: &'static str,
+    sources: Vec<String>,
+    rows: Vec<&'a calculation_records::MetricRow>,
+}
+
+#[derive(Serialize)]
+struct Holding<'a> {
+    method_id: &'static str,
+    direction: SeismicDir,
+    sign: sepika_solver::nonlinear::pushover::PushoverSign,
+    record: Option<&'a calculation_records::HoldingRecord>,
+    missing: Option<String>,
+}
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 struct Report<'a> {
     id: String,
@@ -22,7 +85,11 @@ struct Report<'a> {
     inputs: BTreeMap<String, CalculationInput>,
     diagnostics: Vec<DiagnosticSection>,
     saved_diagnostics: &'a [DiagnosticSection],
+    options: ReportOptions,
+    metrics: Metrics<'a>,
+    holding: Vec<Holding<'a>>,
     drift: Vec<Drift>,
+    analysis: Vec<analysis::Analysis<'a>>,
     checks: Checks<'a>,
     gaps: Vec<String>,
 }
@@ -66,7 +133,7 @@ struct CalculationInput {
 
 fn serialize_model<S: serde::Serializer>(model: &Model, serializer: S) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeStruct;
-    let mut s = serializer.serialize_struct("Model", 9)?;
+    let mut s = serializer.serialize_struct("Model", 17)?;
     s.serialize_field("stories", &model.stories)?;
     s.serialize_field("nodes", &model.nodes)?;
     s.serialize_field("members", &model.elements)?;
@@ -76,6 +143,14 @@ fn serialize_model<S: serde::Serializer>(model: &Model, serializer: S) -> Result
     s.serialize_field("constraints", &model.constraints)?;
     s.serialize_field("load_cases", &model.load_cases)?;
     s.serialize_field("combinations", &model.combinations)?;
+    s.serialize_field("wall_attrs", &model.wall_attrs)?;
+    s.serialize_field("wall_plates", &model.wall_plates)?;
+    s.serialize_field("wall_regions", &model.wall_regions)?;
+    s.serialize_field("slabs", &model.slabs)?;
+    s.serialize_field("floor_regions", &model.floor_regions)?;
+    s.serialize_field("post_design_inputs", &model.post_design_inputs)?;
+    s.serialize_field("steel_design_attrs", &model.steel_design_attrs)?;
+    s.serialize_field("stress_cfg", &model.stress_cfg)?;
     s.end()
 }
 
@@ -105,8 +180,21 @@ struct Drift {
 struct Checks<'a> {
     source_id: Option<String>,
     loads: Vec<Load>,
+    additional: Vec<Additional<'a>>,
+    secondary_members: &'a [BeamCheck],
+    slabs: &'a [SlabCheck],
     positions: Vec<Position<'a>>,
     reference_only: Vec<Reference<'a>>,
+    bars: &'a [calculation_records::SectionBars],
+    axes: &'a [sepika_core::model::AxisGroup],
+}
+
+#[derive(Serialize)]
+struct Additional<'a> {
+    method_id: &'static str,
+    #[serde(flatten)]
+    record: &'a calculation_records::AdditionalRecord,
+    outcome: &'a sepika_design_jp::CheckOutcome,
 }
 
 #[derive(Serialize)]
@@ -132,12 +220,13 @@ struct Position<'a> {
     evidence_id: String,
     load: ResultInputKey,
     member: ElemId,
-    section: SectionId,
+    section: Option<SectionId>,
     xi: f64,
     ratio: Option<f64>,
     ok: Option<bool>,
     reason: Option<&'a str>,
     envelope_incomplete: bool,
+    duration_peak: Option<calculation_records::DurationPeak>,
     basis: &'a str,
     detail: &'a str,
     components: Vec<Component<'a>>,
@@ -159,8 +248,18 @@ struct Component<'a> {
 impl App {
     /// 記録済みの計算書抜粋を保存する。記録が不足する場合は理由を収録する。
     pub fn save_calculation_report(&self, path: &std::path::Path) -> Result<(), String> {
-        let report = Report::collect(self)?;
-        let files = report.files().map_err(|e| e.to_string())?;
+        self.save_calculation_report_with_options(path, ReportOptions::default())
+    }
+
+    /// 選択した章と、共通の入力・診断・記載事項一覧を保存する。
+    pub fn save_calculation_report_with_options(
+        &self,
+        path: &std::path::Path,
+        options: ReportOptions,
+    ) -> Result<(), String> {
+        let report = Report::collect_with(self, options)?;
+        report.validate()?;
+        let files = report.files()?;
         sepika_io::report::save_report_zip(path, &files).map_err(|e| e.to_string())
     }
 }

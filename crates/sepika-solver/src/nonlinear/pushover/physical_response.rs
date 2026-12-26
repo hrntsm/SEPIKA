@@ -189,6 +189,20 @@ impl PhysicalStep {
         })
     }
 
+    pub(crate) fn support_rows(&self, model: &Model) -> Vec<(sepika_core::ids::NodeId, [f64; 6])> {
+        let structural = sepika_core::dof::structural_nodes(model);
+        model
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| {
+                let spring = n.support_spring.is_some_and(|k| k.iter().any(|v| *v != 0.));
+                (structural[i] && (self.fixed_dofs[i].contains(&true) || spring))
+                    .then_some((n.id, self.support[i]))
+            })
+            .collect()
+    }
+
     pub(super) fn support_above(&self, model: &Model, z: f64, d: usize) -> f64 {
         self.support_on(d, |node| model.nodes[node].coord[2] > z)
     }

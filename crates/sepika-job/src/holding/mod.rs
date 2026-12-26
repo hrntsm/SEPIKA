@@ -1,5 +1,7 @@
 //! 静的応答と増分解析の確定点から、層別の Ds・Qu・Qun を評価する。
 mod conditions;
+mod history;
+pub use history::{HoldingHistory, ResponseSeries, ResponseStep, StoryResponse};
 pub mod confirmation;
 pub mod points;
 pub mod rc_column;
@@ -29,8 +31,67 @@ pub use sepika_design_jp::secondary::holding_ds::{NoncollapsedStoryDs, StoryDsDe
 
 pub type HoldingCalculation = Result<(HoldingCapacityResult, Vec<MemberRank>), String>;
 
+use sepika_solver::nonlinear::pushover::{
+    story_response::{EvaluationPurpose, StoryForceEvaluation},
+    MechanismType, PushoverTermination,
+};
+
+/// 同じ増分解析でも目的別に確定した評価点と切断面力を保持する。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct PointRecord {
+    pub purpose: EvaluationPurpose,
+    pub run_id: String,
+    pub step: u32,
+    pub selection_reason: String,
+    pub member_capacities_n: Vec<(ElemId, f64)>,
+    pub conditions: AnalysisSettings,
+    pub termination: PushoverTermination,
+    pub forces: Vec<Result<StoryForceEvaluation, String>>,
+    pub members: Vec<sepika_solver::nonlinear::pushover::PushoverMemberResponse>,
+    pub hinges: Vec<sepika_solver::nonlinear::pushover::HingeEvent>,
+}
+
+impl PointRecord {
+    fn selected(
+        run: HoldingRun<'_>,
+        point: &EvaluationPoint,
+        response: &sepika_solver::nonlinear::pushover::story_response::ConfirmedStepResponse,
+        forces: Vec<Result<StoryForceEvaluation, String>>,
+    ) -> Self {
+        Self {
+            purpose: point.purpose,
+            run_id: point.run_id.clone(),
+            step: point.step,
+            selection_reason: point.selection_reason.clone(),
+            member_capacities_n: point.member_capacities_n.clone(),
+            conditions: run.conditions,
+            termination: run.run.termination.clone(),
+            forces,
+            members: response.members.clone(),
+            hinges: run
+                .run
+                .hinges
+                .iter()
+                .filter(|h| h.step == point.step)
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct HoldingEvidence {
+    #[serde(default)]
+    pub history: Option<HoldingHistory>,
+    pub ds: PointRecord,
+    pub capacity: PointRecord,
+    pub ds_mechanism: MechanismType,
+    pub layers: Vec<sepika_design_jp::secondary::holding_ds::LayerComparison>,
+}
+
 #[derive(Default)]
 pub struct HoldingOutput {
+    pub evidence: Option<HoldingEvidence>,
     pub needs_analysis: bool,
     pub source: Option<HoldingCapacitySource>,
     pub shortfalls: Vec<sepika_core::diagnostic::Diagnostic>,
@@ -72,6 +133,8 @@ pub struct HoldingRun<'a> {
 
 /// Ds と Qu は別々の確定点を指定できる。せん断破壊時は同じ崩壊点を使う。
 pub struct HoldingInput<'a> {
+    /// 判定の記録時だけ、評価に使った解析の全ステップの応答を保持する。
+    pub record_history: bool,
     pub ds: HoldingRun<'a>,
     pub capacity: Option<HoldingRun<'a>>,
     pub other_collapse: Option<&'a OtherCollapseConfirmation>,
@@ -184,8 +247,6 @@ impl HoldingDemand<'_> {
     }
 
     fn calculate(self, input: HoldingInput<'_>, output: &mut HoldingOutput) -> HoldingCalculation {
-        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
-
         let HoldingDemand {
             model: holding,
             qud,
@@ -437,7 +498,6 @@ impl HoldingDemand<'_> {
             }
         }
 
-        use sepika_solver::nonlinear::pushover::story_response::StoryForceEvaluation;
         let forces_at_selected_layers = |forces: &[Result<StoryForceEvaluation, String>]| {
             above_ground_indices
                 .iter()
@@ -469,10 +529,28 @@ impl HoldingDemand<'_> {
             capacity_po.termination
                 == sepika_solver::nonlinear::pushover::PushoverTermination::TargetReached,
         );
+        let evidence = output.evidence.insert(HoldingEvidence {
+            history: input.record_history.then(|| {
+                HoldingHistory::collect(
+                    evaluation_model,
+                    &layers,
+                    [(po, ds_point), (capacity_po, capacity_point)],
+                )
+            }),
+            ds: PointRecord::selected(ds, ds_point, ds_record, layer_forces),
+            capacity: PointRecord::selected(
+                capacity,
+                capacity_point,
+                capacity_record,
+                capacity_layer_forces,
+            ),
+            ds_mechanism: mechanism.clone(),
+            layers: assessment.layers,
+        });
         output.shortfalls = assessment.shortfalls;
         let (mut result, story_ranks) = assessment.result?;
-        let ds_forces = forces_at_selected_layers(&layer_forces)?;
-        let capacity_forces = forces_at_selected_layers(&capacity_layer_forces)?;
+        let ds_forces = forces_at_selected_layers(&evidence.ds.forces)?;
+        let capacity_forces = forces_at_selected_layers(&evidence.capacity.forces)?;
         for (story, layer) in result.stories.iter_mut().zip(&above_ground) {
             story.story = layer.top;
         }
