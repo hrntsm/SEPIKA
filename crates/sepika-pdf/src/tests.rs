@@ -10,6 +10,10 @@ fn sample(chapters: Vec<Chapter<'_>>) -> PrintDocument<'_> {
         report_id: "sample",
         version: "1",
         revision: 1,
+        cover: vec![],
+        a3: false,
+        binding_margin: false,
+        pages_per_volume: None,
         generation: 7,
         route_x: "未指定",
         route_y: "ルート２",
@@ -40,7 +44,7 @@ fn diagram(count: usize) -> Block<'static> {
 
 fn render_note(note: &str) -> Result<Vec<u8>, String> {
     let cells = ["支点反力".into(), "記録なし".into()];
-    render(&sample(vec![Chapter {
+    layout(&sample(vec![Chapter {
         title: "06　応力解析",
         blocks: vec![
             Block::Note { text: note },
@@ -57,7 +61,8 @@ fn render_note(note: &str) -> Result<Vec<u8>, String> {
             },
             diagram(1),
         ],
-    }]))
+    }]))?
+    .pdf(1)
 }
 
 #[test]
@@ -228,4 +233,35 @@ fn 参照の多い行と一頁より長い行でも掲載先と末尾を保持�
     assert!(pages[2].links.contains(&last));
     assert!(pages[2].text.contains(&format!("表1行9p.{last}")));
     assert!(pages.last().unwrap().text.contains("長表（続き）"));
+}
+
+#[test]
+fn 先頭の表紙と目次を含む通し頁から巻ごとの掲載先を得る() {
+    let cells = ["反力".to_owned()];
+    let mut doc = sample(vec![Chapter {
+        title: "06　解析",
+        blocks: vec![
+            Block::Table {
+                title: "支点",
+                columns: &["記録"],
+                rows: vec![Row {
+                    cells: &cells,
+                    target: Some("reaction"),
+                    ..Default::default()
+                }],
+            },
+            diagram(1),
+        ],
+    }]);
+    doc.pages_per_volume = std::num::NonZeroUsize::new(2);
+    doc.a3 = true;
+    doc.binding_margin = true;
+    let layout = layout(&doc).unwrap();
+    assert_eq!(layout.volumes().collect::<Vec<_>>(), [1..=2, 3..=3]);
+    assert_eq!(layout.row_page("reaction").unwrap(), 3);
+    assert_eq!(layout.figure_page("F01").unwrap(), 3);
+    assert!(layout.row_page("F01").is_err());
+    assert!(layout.pdf(0).is_err());
+    assert!(layout.pdf(3).is_err());
+    assert!(layout.pdf(2).unwrap().starts_with(b"%PDF-"));
 }

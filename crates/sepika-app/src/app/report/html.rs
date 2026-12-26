@@ -6,14 +6,16 @@ use super::{
 };
 use std::fmt::Write;
 
-pub(super) struct Header {
+pub(super) struct Header<'a> {
+    pub revision: u32,
+    pub pages: Option<&'a super::pdf::Pages<'a>>,
     pub generation: u64,
     pub route_x: &'static str,
     pub route_y: &'static str,
 }
 
 pub(super) fn page(
-    header: &Header,
+    header: &Header<'_>,
     chapters: &[Chapter],
     active: Option<&Chapter>,
     index: &Index<'_>,
@@ -46,24 +48,39 @@ pub(super) fn page(
     }
     write!(
         out,
-        r#"</nav><footer>SEPIKA {}<br>形式版 {SCHEMA_VERSION} ・ 初版</footer></aside>
+        r#"</nav><footer>SEPIKA {}<br>形式版 {SCHEMA_VERSION} ・ 改訂 {}</footer></aside>
 <main id="main"><header><div class="eyebrow">構造計算書　／　抜粋</div>
 <h1>{title}</h1><div class="meta">計算書ID　{}　・　編集世代 {}</div>"#,
         env!("CARGO_PKG_VERSION"),
+        header.revision,
         escape(index.report_id),
         header.generation
     )
     .unwrap();
+    if let Some(pages) = header.pages {
+        write!(
+            out,
+            r#"<div class="actions"><a href="{base}data/pages.json">掲載ページ索引</a>"#
+        )
+        .unwrap();
+        for doc in &pages.documents {
+            write!(out, r#"<a href="{base}{0}">{0}</a>"#, doc.file).unwrap();
+        }
+        out.push_str("</div>");
+    }
     if let Some(c) = active {
         write!(out,r#"<div class="actions"><a href="../{}">Markdown</a><a href="../{}">JSON</a><a href="../data/references.json">根拠索引</a></div></header>
 <div class="tools" hidden><label>章内検索 <input type="search" placeholder="部材・荷重・根拠IDなど"></label><label><input type="checkbox"> 要確認の行のみ</label><span role="status"></span></div>"#,c.markdown,c.data).unwrap();
         for block in &c.blocks {
             match block {
                 Block::Figure(f) => {
+                    if let Some(pages) = header.pages {
+                        pdf_link(&mut out, pages, &pages.figures[f.id.as_str()]);
+                    }
                     writeln!(out,r#"<details class="figure" id="{}"><summary>{}　{}</summary><a href="../{}">SVGを開く</a>　<a href="../data/figures.json">図面索引</a><div class="scroll">{}</div></details>"#,f.id,f.id,escape(&f.title),f.file,super::svg::render(f,index,"../")).unwrap();
                 }
                 Block::Note(s) => writeln!(out, "<p>{}</p>", escape(s)).unwrap(),
-                Block::Table(t) => table(&mut out, t, index),
+                Block::Table(t) => table(&mut out, t, index, header.pages),
             }
         }
     } else {
@@ -82,7 +99,17 @@ pub(super) fn page(
     out
 }
 
-fn table(out: &mut String, t: &Table, index: &Index<'_>) {
+fn pdf_link(out: &mut String, pages: &super::pdf::Pages<'_>, loc: &super::pdf::Location) {
+    let file = &pages.documents[loc.volume - 1].file;
+    write!(
+        out,
+        r#"<a href="../{file}#page={}">PDF 第{}巻 p.{}</a>"#,
+        loc.page, loc.volume, loc.printed_page
+    )
+    .unwrap();
+}
+
+fn table(out: &mut String, t: &Table, index: &Index<'_>, pages: Option<&super::pdf::Pages<'_>>) {
     writeln!(
         out,
         "<section class=\"block\"><h2>{}</h2>",
@@ -129,6 +156,9 @@ fn table(out: &mut String, t: &Table, index: &Index<'_>) {
             }
         }
         out.push_str("<td class=\"refs\">");
+        if let (Some(pages), Some(target)) = (pages, &row.target) {
+            pdf_link(out, pages, &pages.locations[target.id.as_str()][0]);
+        }
         row_links(out, row, index);
         out.push_str("</td></tr>\n");
     }

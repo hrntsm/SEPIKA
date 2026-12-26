@@ -7,33 +7,36 @@
 #set document(title: "構造計算書（抜粋）", author: "SEPIKA", date: none)
 #set text(lang: "ja", font: "BIZ UDPGothic", size: 10pt, fill: ink)
 #set par(leading: 0.68em)
+#let volume(n) = if doc.pages_per_volume != none { "第" + str(calc.quo(n - 1,doc.pages_per_volume)+1) + "巻 " } else { "" }
 #set page(
-  paper: "a4", margin: (x: 17mm, top: 22mm, bottom: 20mm),
+  paper: if doc.a3 { "a3" } else { "a4" }, margin: (left: if doc.binding_margin { 25mm } else { 17mm }, right: 17mm, top: 22mm, bottom: 20mm),
   header: context if here().page() > 1 {
     set text(size: 8pt)
-    [#link(<contents>, text(accent, weight: "bold")[SEPIKA　目次])　 構造計算書（抜粋）#h(1fr)入力版 #doc.generation　／　改訂 #doc.revision]
+    [#link(<contents>, text(accent, weight: "bold")[SEPIKA　#volume(counter(page).at(<contents>).first())目次])　 構造計算書（抜粋）#h(1fr)入力版 #doc.generation　／　改訂 #doc.revision]
     line(length: 100%, stroke: rule)
   },
   footer: context {
     set text(size: 8pt)
     line(length: 100%, stroke: rule)
-    [計算書 #doc.report_id #h(1fr)#counter(page).get().first()　/　#counter(page).final().first()]
+    [計算書 #doc.report_id #h(1fr)#volume(here().page())#counter(page).get().first()　/　#counter(page).final().first()]
   },
 )
 #show heading.where(level: 1): it => block(width: 100%, inset: (left: 10pt, y: 4pt),
   stroke: (left: 4pt + accent), below: 16pt, text(size: 17pt, it.body))
 
+#let wrap(s) = s.replace(regex("[!-~]{9,}"), m => m.text.clusters().join("\u{200b}"))
 #text(accent, weight: "bold", size: 17pt)[SEPIKA]
-#v(36mm)
+#v(12mm)
 #line(length: 22mm, stroke: 3pt + accent)
 #v(4mm)
 #text(size: 30pt, weight: "bold")[構造計算書]
 #v(3mm)
 #text(accent, size: 14pt, weight: "bold")[抜粋　／　確認用]
-#v(18mm)
+#v(10mm)
 #table(
-  columns: (36mm, 1fr), stroke: (bottom: rule), inset: 9pt,
+  columns: (36mm, 1fr), stroke: (bottom: rule), inset: 6pt,
   fill: (x, y) => if x == 0 { pale },
+  ..doc.cover.map(field => (field.first(), wrap(field.last()))).flatten(),
   [計算書 ID], doc.report_id,
   [改訂], str(doc.revision),
   [入力版], str(doc.generation),
@@ -47,7 +50,6 @@
   記載事項一覧と各章の不足理由を確認してください。
 ]
 
-#let wrap(s) = s.replace(regex("[!-~]{9,}"), m => m.text.clusters().join("\u{200b}"))
 
 #pagebreak()
 #heading(level: 1, outlined: false, bookmarked: true)[目次] <contents>
@@ -64,8 +66,14 @@
   }
 ]
 #text(size: 9pt)[
-  章名を選ぶと本文に移動します。各ページ上部の「目次」でここに戻れます。\
-  青字は参照先へのリンクです。紙面では表番号・行番号・図番号と通し頁（p.）を使ってください。
+  #if doc.pages_per_volume == none [
+    章名を選ぶと本文に移動します。各ページ上部の「目次」でここに戻れます。\
+    青字は参照先へのリンクです。
+  ] else [
+    1巻あたり最大 #doc.pages_per_volume 頁です。同じ巻の章名と青字から掲載先へ移動できます。\
+    巻をまたぐ参照は巻番号と通し頁で照合してください。
+  ]
+  紙面では表番号・行番号・図番号と通し頁（p.）を使ってください。
 ]
 
 #show heading.where(level: 2): it => block(sticky: true, above: 12pt, below: 6pt,
@@ -74,15 +82,15 @@
   #heading(level: 2, outlined: false, bookmarked: true, wrap(title))#label(tag)
 ]
 #let jump(tag, body) = link(label(tag), text(rgb("#145987"), body))
-#let cite(tag, body) = jump(tag, [#body #box(width: 28pt, context {
+#let cite(tag, body) = jump(tag, [#body #box(width: if doc.pages_per_volume == none { 28pt } else { 68pt }, context {
   text(size: 8pt, "p." + str(counter(page).at(label(tag)).first()))
 })])
 #let cite-row(id, body) = {
   let tag = "row-" + id
-  jump(tag, [#body #box(width: 86pt, context {
+  jump(tag, [#body #box(width: if doc.pages_per_volume == none { 86pt } else { 104pt }, context {
     let dest = query(label(tag)).first()
     let page = counter(page).at(dest.location()).first()
-    text(size: 8pt, dest.value + " p." + str(page))
+    text(size: 8pt, dest.value + " " + volume(page) + "p." + str(page))
   })])
 }
 #let ref-count(row) = row.related.len() + row.backlinks.len() + row.figures.len()
@@ -186,7 +194,7 @@
   block(width: 100%, breakable: false, {
     text(size: 8pt)[入力版 #wrap(b.snapshot)]
     if b.svg != "" {
-      image(bytes(b.svg), format: "svg", width: 100%, alt: b.title)
+      align(center, image(bytes(b.svg), format: "svg", width: 100%, alt: b.title))
     }
     block(width: 100%, fill: pale, inset: 6pt, text(size: 9pt)[略図・縮尺任意　／　#b.legend])
     if b.unplaced > 0 {

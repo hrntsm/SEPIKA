@@ -149,6 +149,9 @@ impl Report<'_> {
         let mut overview = chapter!("00_計算概要", "00　計算概要", "sources");
         self.overview(&mut overview);
         chapters.push(overview);
+        let mut info = chapter!("計算書情報", "計算書情報・設計者記述", "report_info");
+        self.descriptions(&mut info);
+        chapters.push(info);
         let mut materials = chapter!("02_使用構造材料", "02　使用構造材料", "model");
         let mut structure = chapter!("04_構造計算モデル", "04　構造計算モデル", "model");
         self.model_drawings(&mut structure);
@@ -235,6 +238,81 @@ impl Report<'_> {
         }
         chapters.push(methods);
         Ok((chapters, coverage))
+    }
+
+    fn descriptions(&self, c: &mut Chapter) {
+        let fields = c.table("表紙情報", &["項目", "記載内容"]);
+        for (label, text) in self.info.cover() {
+            fields.row(cells![
+                label,
+                if text.trim().is_empty() {
+                    "未記入"
+                } else {
+                    text
+                }
+            ]);
+        }
+        c.note("以下は設計者の記述です。記載事項の充足や計算結果の適否を自動判定しません。");
+        if self.info.notes.is_empty() {
+            c.note("設計者記述は未記入です。");
+        } else {
+            let table = c.table("設計者記述", &["記載事項", "説明"]);
+            for (id, note) in &self.info.notes {
+                let requirement = format!("requirement-{id}");
+                table
+                    .row(cells![id, note])
+                    .at(
+                        format!("note-{id}"),
+                        format!("{id} 設計者記述"),
+                        format!("/notes/{id}"),
+                    )
+                    .jump(0, &requirement)
+                    .link(requirement);
+            }
+        }
+        c.note("別途資料は索引のみです。資料本体は未添付です。確認状況は資料ごとに入力された内容です。");
+        if self.info.materials.is_empty() {
+            c.note("別途資料は未登録です。");
+        } else {
+            let table = c.table(
+                "別途資料索引",
+                &["記載事項", "資料名", "版", "担当者", "掲載先", "確認状況"],
+            );
+            for (i, m) in self.info.materials.iter().enumerate() {
+                let field = |v: &str| {
+                    if v.trim().is_empty() {
+                        "未記入".to_owned()
+                    } else {
+                        v.to_owned()
+                    }
+                };
+                let row = table.row(cells![
+                    if m.requirement.is_empty() {
+                        "共通"
+                    } else {
+                        &m.requirement
+                    },
+                    field(&m.title),
+                    field(&m.edition),
+                    field(&m.author),
+                    field(&m.location),
+                    if m.reviewed {
+                        "確認済み"
+                    } else {
+                        "未確認"
+                    }
+                ]);
+                row.at(
+                    format!("material-index-{i}"),
+                    format!("別途資料 {}", i + 1),
+                    format!("/materials/{i}"),
+                );
+                if !m.requirement.is_empty() {
+                    let id = format!("requirement-{}", m.requirement);
+                    row.jump(0, &id).link(id);
+                }
+            }
+        }
     }
 
     fn requirements(&self, c: &mut Chapter, coverage: &[ReportRequirement]) {

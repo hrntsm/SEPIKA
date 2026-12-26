@@ -357,6 +357,7 @@ fn 片方向の不足と抜粋対象外を区別し全形式から同じ章を�
         print.chapters.iter().map(|c| c.title).collect::<Vec<_>>(),
         [
             "00　計算概要",
+            "計算書情報・設計者記述",
             "02　使用構造材料",
             "04　構造計算モデル",
             "05　荷重・外力",
@@ -866,8 +867,8 @@ fn 既存の章と計算記録を保って全章から同じ版を参照する()
         .collect::<BTreeMap<_, _>>();
     let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
     assert_eq!(manifest["report_id"], report.id);
-    assert_eq!(manifest["schema_version"], 7);
-    assert!(files["index.html"].contains("形式版 7"));
+    assert_eq!(manifest["schema_version"], 8);
+    assert!(files["index.html"].contains("形式版 8"));
     assert!(files["index.html"].contains(&report.id));
     assert_eq!(
         files["data/checks.json"],
@@ -1780,4 +1781,171 @@ fn 門形架構の全ケースを計算した後に単独の出力時間を計�
     let elapsed = started.elapsed();
     let size = std::fs::metadata(&path).unwrap().len();
     eprintln!("保存 {elapsed:?}　{size} バイト　{}", path.display());
+}
+
+fn example_info() -> ReportInfo {
+    ReportInfo {
+        project: "門形架構の検証工事".into(),
+        building: "試験棟".into(),
+        site: "試験敷地".into(),
+        designer: "設計担当".into(),
+        office: "検証設計事務所".into(),
+        date: "2026年12月26日".into(),
+        revision: 3,
+        scope: "上部構造の抜粋".into(),
+        notes: BTreeMap::from([("C07".into(), "検証用の記述です。\n<script>|[例]".into())]),
+        materials: vec![ReportMaterial {
+            requirement: "C07".into(),
+            title: "別紙の検討".into(),
+            edition: "2".into(),
+            author: "担当者".into(),
+            location: "別冊 第5頁".into(),
+            reviewed: true,
+        }],
+    }
+}
+
+#[test]
+fn 表紙と記述を変更し再読込しても計算時の入力と検定の記録を維持する() {
+    let mut app = beam();
+    let input = app.input_reference();
+    let report = Report::collect(&app).unwrap();
+    let sources = serde_json::to_value(&report.sources).unwrap();
+    let checks = serde_json::to_value(&report.checks).unwrap();
+    assert!(!report.checks.positions.is_empty());
+    app.core.scoped.staleness.unsaved_changes = false;
+    app.set_calculation_report_info(example_info()).unwrap();
+    assert_eq!(app.input_reference(), input);
+    assert!(app.core.scoped.staleness.unsaved_changes);
+    let mut invalid = example_info();
+    invalid.notes.insert("C99".into(), "項目なし".into());
+    assert!(app.set_calculation_report_info(invalid).is_err());
+    assert_eq!(app.calculation_report_info(), &example_info());
+    let path = std::env::temp_dir().join(format!("{}.ovika", uuid::Uuid::new_v4()));
+    app.save_project_to(path.clone());
+    app.set_calculation_report_info(example_info()).unwrap();
+    assert!(!app.core.scoped.staleness.unsaved_changes);
+    let mut restored = App::default();
+    restored.open_project_from(path.clone());
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(restored.calculation_report_info(), &example_info());
+    for session in [&app, &restored] {
+        let report = Report::collect(session).unwrap();
+        assert_eq!(serde_json::to_value(&report.checks).unwrap(), checks);
+        assert_eq!(serde_json::to_value(&report.sources).unwrap(), sources);
+    }
+    restored.load_model(crate::sample::portal_frame());
+    assert_eq!(restored.calculation_report_info(), &ReportInfo::default());
+}
+
+#[test]
+fn 出力開始時の記述と記載事項の掲載頁を分冊と一式で共有する() {
+    let mut app = App::default();
+    app.set_calculation_report_info(example_info()).unwrap();
+    let snapshot = app
+        .report_snapshot(
+            ReportOptions::default(),
+            ReportFormat::Combined,
+            PrintOptions {
+                pages_per_volume: std::num::NonZeroUsize::new(4),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    app.set_calculation_report_info(ReportInfo::default())
+        .unwrap();
+    let output = snapshot.generate().unwrap();
+    assert!(output.page_count() > 4);
+    assert!(output.preview_svg(0).is_none());
+    assert!(output.preview_svg(1).unwrap().contains("<svg"));
+    assert!(output.preview_svg(output.page_count() + 1).is_none());
+    let path = std::env::temp_dir().join(format!("{}.zip", uuid::Uuid::new_v4()));
+    output.save(&path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut read = |file: &str| {
+        let mut body = String::new();
+        archive
+            .by_name(file)
+            .unwrap()
+            .read_to_string(&mut body)
+            .unwrap();
+        body
+    };
+    let manifest: Value = serde_json::from_str(&read("manifest.json")).unwrap();
+    let pages: Value = serde_json::from_str(&read("data/pages.json")).unwrap();
+    let refs: Value = serde_json::from_str(&read("data/references.json")).unwrap();
+    let info: Value = serde_json::from_str(&read("data/report_info.json")).unwrap();
+    let coverage: Value = serde_json::from_str(&read("data/coverage.json")).unwrap();
+    assert_eq!(coverage[6]["id"], "C07");
+    assert_eq!(coverage[6]["x"]["status"], "設計者確認待ち");
+    assert_eq!(manifest["designer_review"], "unreviewed");
+    assert_eq!(manifest["revision"], 3);
+    assert_eq!(manifest["report_id"], pages["report_id"]);
+    assert_eq!(refs["report_id"], pages["report_id"]);
+    assert_eq!(info, serde_json::to_value(example_info()).unwrap());
+    assert_eq!(refs["locations"]["note-C07"]["pointer"], "/notes/C07");
+    assert_eq!(
+        refs["locations"]["material-index-0"]["related"][0],
+        "requirement-C07"
+    );
+    assert_eq!(
+        refs["locations"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        pages["locations"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>()
+    );
+    let html = read("html/計算書情報.html");
+    assert!(html.contains("&lt;script&gt;") && !html.contains("<script>"));
+    assert!(read("markdown/計算書情報.md").contains("別紙の検討"));
+    let loc = &pages["locations"]["requirement-C07"][0];
+    let docs = pages["documents"].as_array().unwrap();
+    assert_eq!(docs[0]["page_count"], 4);
+    assert_eq!(docs[1]["first_page"], 5);
+    let dest = docs.iter().find(|d| d["id"] == loc["document"]).unwrap();
+    assert_ne!(dest["id"], "volume-01");
+    assert!(read("html/記載事項一覧.html").contains(&format!(
+        "{}#page={}",
+        dest["file"].as_str().unwrap(),
+        loc["page"]
+    )));
+    assert_eq!(manifest["files"].as_array().unwrap().len(), archive.len());
+    for doc in docs {
+        let mut signature = [0; 5];
+        archive
+            .by_name(doc["file"].as_str().unwrap())
+            .unwrap()
+            .read_exact(&mut signature)
+            .unwrap();
+        assert_eq!(&signature, b"%PDF-");
+    }
+    assert!(app.core.scoped.results.is_none());
+}
+
+#[test]
+#[ignore = "全ケースの分冊と掲載ページ索引を手元で照合する"]
+fn 門形架構の一式を分冊で保存する() {
+    let mut app = portal_with_axes();
+    app.run_static_all();
+    app.set_calculation_report_info(example_info()).unwrap();
+    let path = std::env::temp_dir().join(format!("sepika-{}.zip", uuid::Uuid::new_v4()));
+    let snapshot = app
+        .report_snapshot(
+            ReportOptions::default(),
+            ReportFormat::Combined,
+            PrintOptions {
+                pages_per_volume: std::num::NonZeroUsize::new(80),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    snapshot.generate().unwrap().save(&path).unwrap();
+    eprintln!("出力先　{}", path.display());
 }

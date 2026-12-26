@@ -14,6 +14,7 @@ mod coverage;
 mod document;
 mod figures;
 mod html;
+mod info;
 mod links;
 mod markdown;
 mod markup;
@@ -24,8 +25,9 @@ mod validate;
 
 pub use coverage::{ReportCoverage, ReportDetail, ReportRequirement};
 
-const REVISION: u32 = 1;
-const SCHEMA_VERSION: u32 = 7;
+pub use info::{ReportInfo, ReportMaterial};
+pub use package::{PrintOptions, ReportFormat, ReportOutput, ReportSnapshot};
+const SCHEMA_VERSION: u32 = 8;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub enum ReportRoute {
@@ -82,6 +84,7 @@ pub(super) mod tests;
 
 struct Report<'a> {
     id: String,
+    info: &'a ReportInfo,
     generated_unix_ms: u64,
     input: InputReference,
     model: &'a Model,
@@ -261,10 +264,9 @@ impl App {
         path: &std::path::Path,
         options: ReportOptions,
     ) -> Result<(), String> {
-        let report = Report::collect_with(self, options)?;
-        report.validate()?;
-        let bytes = report.pdf()?;
-        sepika_io::report::save_report_pdf(path, &bytes).map_err(|e| e.to_string())
+        self.report_snapshot(options, ReportFormat::Pdf, PrintOptions::default())?
+            .generate()?
+            .save(path)
     }
 
     /// 指定した抜粋を保存する場合の記載状況を、呼出時の記録から返す。
@@ -290,9 +292,8 @@ impl App {
         path: &std::path::Path,
         options: ReportOptions,
     ) -> Result<(), String> {
-        let report = Report::collect_with(self, options)?;
-        report.validate()?;
-        let files = report.files()?;
-        sepika_io::report::save_report_zip(path, &files).map_err(|e| e.to_string())
+        self.report_snapshot(options, ReportFormat::Electronic, PrintOptions::default())?
+            .generate()?
+            .save(path)
     }
 }

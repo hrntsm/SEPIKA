@@ -5568,7 +5568,9 @@ dependencies = [
  "serde",
  "serde_json",
  "typst",
+ "typst-layout",
  "typst-pdf",
+ "typst-svg",
 ]
 
 [[package]]

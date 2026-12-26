@@ -23,6 +23,11 @@ pub struct ReportCoverage {
 }
 
 impl ReportRequirement {
+    /// 設計者の記述に指定できる記載事項 ID と明示事項を掲載順に返す。
+    pub fn catalog() -> impl Iterator<Item = (&'static str, &'static str)> {
+        catalog().map(|[id, description, ..]| (id, description))
+    }
+
     pub fn needs_review(&self) -> bool {
         !self.x.gaps.is_empty() || !self.y.gaps.is_empty()
     }
@@ -56,21 +61,23 @@ impl ReportRoute {
     }
 }
 
+pub(super) fn catalog() -> impl Iterator<Item = [&'static str; 4]> {
+    include_str!("requirements.tsv").lines().map(|line| {
+        let mut fields = line.split('\t');
+        std::array::from_fn(|_| fields.next().expect("記載事項の定義"))
+    })
+}
+
 impl Report<'_> {
     pub(super) fn coverage(&self, chapters: &mut [document::Chapter]) -> Vec<ReportRequirement> {
-        let mut rows: Vec<_> = include_str!("requirements.tsv")
-            .lines()
-            .map(|line| {
-                let mut fields = line.split('\t');
-                let id = fields.next().unwrap();
-                ReportRequirement {
-                    id,
-                    description: fields.next().unwrap(),
-                    section: fields.next().unwrap(),
-                    origin: fields.next().unwrap(),
-                    x: self.coverage_for(id, SeismicDir::X, self.options.route_x),
-                    y: self.coverage_for(id, SeismicDir::Y, self.options.route_y),
-                }
+        let mut rows: Vec<_> = catalog()
+            .map(|[id, description, section, origin]| ReportRequirement {
+                id,
+                description,
+                section,
+                origin,
+                x: self.coverage_for(id, SeismicDir::X, self.options.route_x),
+                y: self.coverage_for(id, SeismicDir::Y, self.options.route_y),
             })
             .collect();
         for (id, dir, detail) in chapters.iter_mut().flat_map(|c| c.listings.drain(..)) {
