@@ -11,6 +11,7 @@ OVIKAはZIPコンテナです。各項目は次の名前で格納します。
 | `model.msgpack` | 必須 | 入力モデル |
 | `preparation.msgpack` | 任意 | 準備計算結果 |
 | `results.msgpack` | 任意 | 解析・検定結果 |
+| `report_info.msgpack` | 任意 | 表紙情報・改訂番号・記載事項別の設計者記述・別途資料索引 |
 | `diagnostics.msgpack` | 任意 | 保存時の診断一覧と直近の実行失敗などの記録 |
 | `analysis_settings.msgpack` | 任意 | 解析・検定設定、波形の選択、プロジェクト識別と固定参照 |
 
