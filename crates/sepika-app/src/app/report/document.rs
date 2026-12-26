@@ -120,7 +120,7 @@ macro_rules! cells {
 
 mod analysis_rows;
 pub(super) mod inputs;
-mod results;
+pub(super) mod results;
 
 pub(super) fn duration_peak_label(peak: calculation_records::DurationPeak) -> &'static str {
     if peak.incomplete {
@@ -153,6 +153,7 @@ impl Report<'_> {
         self.descriptions(&mut info);
         chapters.push(info);
         let mut outline = chapter!("01_建築物概要", "01　建築物概要・計算方針", "report_info");
+        outline.note("水平力分担の出力範囲は地震時です。暴風時の水平力分担は対象外で、風圧力の入力・荷重分布は別に示します。");
         self.outline(&mut outline);
         chapters.push(outline);
         let mut materials = chapter!("02_使用構造材料", "02　使用構造材料", "model");
@@ -271,6 +272,9 @@ impl Report<'_> {
                 .outline
                 .get(key)
                 .is_some_and(|v| !v.trim().is_empty());
+            if key == "share" && !present {
+                continue;
+            }
             let dir = match key {
                 "route_x" => Some(SeismicDir::X),
                 "route_y" => Some(SeismicDir::Y),
@@ -295,6 +299,50 @@ impl Report<'_> {
     }
 
     fn descriptions(&self, c: &mut Chapter) {
+        if !self.info.load_bases.is_empty() {
+            let t = c.table(
+                "荷重ケース別の採用根拠（設計者記述）",
+                &[
+                    "ケースID",
+                    "由来",
+                    "区分",
+                    "採用条件・算出方法",
+                    "出典・参照箇所",
+                    "記録",
+                ],
+            );
+            for (id, b) in &self.info.load_bases {
+                let current = self
+                    .model
+                    .load_cases
+                    .iter()
+                    .enumerate()
+                    .find(|(_, l)| l.id.0 == *id && b.matches(l));
+                let status = if current.is_none() {
+                    "変更・削除につき再確認"
+                } else if b.complete() {
+                    "記述あり"
+                } else {
+                    "記入途中"
+                };
+                let row = t.row(cells![
+                    id,
+                    b.origin,
+                    b.category,
+                    b.condition,
+                    b.source,
+                    status
+                ]);
+                row.at(
+                    format!("load-basis-{id}"),
+                    format!("荷重 #{id} の根拠"),
+                    format!("/load_bases/{id}"),
+                );
+                if let Some((i, _)) = current {
+                    row.link(format!("load-case-{i}"));
+                }
+            }
+        }
         let fields = c.table("表紙情報", &["項目", "記載内容"]);
         for (label, text) in self.info.cover() {
             fields.row(cells![

@@ -281,15 +281,36 @@ impl Report<'_> {
             use sepika_core::model::{LoadCaseKind, MemberLoadKind};
             let case = format!("load-case-{i}");
             let label = format!("荷重 #{} {}", l.id.0, l.name);
+            let basis = self.info.load_bases.get(&l.id.0).filter(|b| b.matches(l));
             let id = match l.kind {
                 LoadCaseKind::Dead => Some("C17"),
                 LoadCaseKind::Live | LoadCaseKind::LiveSeismic => Some("C18"),
                 LoadCaseKind::Snow => Some("C20"),
                 LoadCaseKind::Wind => Some("C21"),
                 LoadCaseKind::Seismic => Some("C22"),
-                LoadCaseKind::Other => None,
+                LoadCaseKind::Other => match basis.map(|b| b.category.as_str()) {
+                    Some("特殊荷重") => Some("C19"),
+                    Some("土圧・水圧等") => Some("C23"),
+                    _ => None,
+                },
             };
             if let Some(id) = id {
+                let d = c.listing(
+                    id,
+                    SeismicDir::from_standard_case(l),
+                    &label,
+                    "ケース別の採用根拠",
+                    if basis.is_some_and(LoadBasis::complete) {
+                        "記録あり"
+                    } else {
+                        "要確認"
+                    },
+                    basis.map_or_else(
+                        || "記述なし・荷重変更。算出方法と出典を確認".into(),
+                        |b| format!("{}　{}　{}", b.origin, b.condition, b.source),
+                    ),
+                );
+                d.evidence_id = basis.map(|_| format!("load-basis-{}", l.id.0));
                 let empty = l.nodal.is_empty() && l.member.is_empty();
                 c.listing(
                     id,
@@ -361,6 +382,7 @@ impl Report<'_> {
                 }
             }
         }
+        self.load_drawings(c);
         if !self.model.slabs.is_empty() {
             let t = c.table(
                 "床板の用途・荷重分配（生成時）",

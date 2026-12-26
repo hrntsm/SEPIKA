@@ -3,7 +3,7 @@ use sepika_design_jp::design_load::{LoadAction, LoadDuration};
 use sepika_design_jp::SectionComparison;
 use std::fmt::Write;
 
-fn comparison(section: Option<&SectionCheck>) -> String {
+pub(in crate::app::report) fn comparison(section: Option<&SectionCheck>) -> String {
     let Some(section) = section else {
         return "—".into();
     };
@@ -93,7 +93,9 @@ fn criterion(ok: Option<bool>) -> &'static str {
         None => "判定なし",
     }
 }
-fn assessment(a: Option<sepika_design_jp::CheckAssessment>) -> &'static str {
+pub(in crate::app::report) fn assessment(
+    a: Option<sepika_design_jp::CheckAssessment>,
+) -> &'static str {
     use sepika_design_jp::CheckAssessment::*;
     match a {
         None => "対象外",
@@ -256,6 +258,41 @@ impl Report<'_> {
     }
 
     pub(super) fn sections(&self, c: &mut Chapter) {
+        for (i, l) in self.checks.loads.iter().enumerate() {
+            let Some(dir) = self.load_direction(&l.key) else {
+                continue;
+            };
+            for (j, s) in l.route_two_stories.iter().enumerate() {
+                let key = format!("route-two-{i}-{j}");
+                let label = format!("{}　階 #{}", inputs::load_label(&l.key), s.top.0);
+                c.table(
+                    "S造ルート2・地震時の割増し",
+                    &["荷重・上階", "全体 N", "筋かい N", "割増率"],
+                )
+                .row(cells![label, s.total_n, s.brace_n, s.factor])
+                .at(&key, &label, format!("/loads/{i}/route_two_stories/{j}"))
+                .source(self.checks.source_id.as_ref())
+                .source(l.source_id.as_ref());
+                for (id, status, reason) in [
+                    ("R05", "記録あり", "割増率と対象範囲は各検定位置を参照"),
+                    (
+                        "R07",
+                        "別途照査",
+                        "割増しの記録のみ。告示基準全体の適否は未確認",
+                    ),
+                ] {
+                    c.listing(
+                        id,
+                        Some(dir),
+                        &label,
+                        "S造ルート2・地震時の割増し",
+                        status,
+                        reason,
+                    )
+                    .evidence_id = Some(key.clone());
+                }
+            }
+        }
         let t = c.table(
             "検定時の荷重",
             &["荷重", "名称", "荷重状態", "記録", "理由"],
@@ -371,7 +408,12 @@ impl Report<'_> {
         for (i, p) in self.checks.positions.iter().enumerate() {
             let label = position_label(p);
             let t = c.table(
-                format!("{label}　{}　{}", p.basis, p.detail),
+                format!(
+                    "{label}　{}　{}　{}",
+                    p.basis,
+                    p.detail,
+                    p.seismic_scope.map_or("", |s| s.description())
+                ),
                 &[
                     "検定項目",
                     "検定比",
@@ -476,7 +518,10 @@ impl Report<'_> {
                 r.label,
                 value(r.ratio),
                 format!("{} {}", assessment(r.assessment), criterion(r.ok)),
-                detail,
+                format!(
+                    "{detail}　{}",
+                    item.seismic_scope.map_or("", |s| s.description())
+                ),
                 r.evidence_id
             ])
             .at(&r.evidence_id, &r.label, format!("/additional/{i}"))
@@ -497,7 +542,8 @@ impl Report<'_> {
     }
 
     pub(super) fn floor(&self, c: &mut Chapter) {
-        c.note("床板・小梁・間柱の記録。荷重と支持条件は個別に確認してください。");
+        c.note("床板・小梁・間柱の検定時の記録。床板IDは所属領域の代表または分配代表です。端部反力は下向き荷重に対して正です。");
+        self.floor_evidence(c);
         let t = c.table(
             "床板",
             &[
@@ -518,7 +564,12 @@ impl Report<'_> {
                 s.thickness,
                 s.effective_depth,
                 s.moment,
-                s.as_req_per_m
+                value(
+                    s.basis
+                        .as_ref()
+                        .filter(|b| b.reinforcement_available)
+                        .map(|_| s.as_req_per_m)
+                )
             ])
             .at(
                 format!("floor-slab-{i}"),
@@ -539,7 +590,8 @@ impl Report<'_> {
             ],
         );
         for (i, (_, target, s)) in self.checks.secondary_members.iter().enumerate() {
-            let available = s.forces_available();
+            let available =
+                s.forces_available() && (s.post.is_some() || s.deflection_limit_denom.is_some());
             t.row(cells![
                 format!("{target:?}"),
                 s.span,
@@ -576,7 +628,7 @@ impl Report<'_> {
             ],
         );
         for (i, (_, target, s)) in self.checks.secondary_members.iter().enumerate() {
-            if s.post.is_none() && s.forces_available() {
+            if s.post.is_none() && s.deflection_limit_denom.is_some() {
                 t.row(cells![
                     format!("{target:?}"),
                     s.w,
@@ -589,13 +641,17 @@ impl Report<'_> {
                 .link(format!("secondary-{i}"));
             }
         }
-        for (i, (id, _)) in self.checks.slabs.iter().enumerate() {
+        for (i, (id, s)) in self.checks.slabs.iter().enumerate() {
             c.listing(
                 "C33",
                 None,
                 format!("床板 #{}", id.0),
                 "床板の配筋計算",
-                "記録あり",
+                if s.basis.as_ref().is_some_and(|b| b.reinforcement_available) {
+                    "記録あり"
+                } else {
+                    "未算定・根拠不足"
+                },
                 "支持・採用配筋は別途確認",
             )
             .evidence_id = Some(format!("floor-slab-{i}"));
@@ -611,11 +667,13 @@ impl Report<'_> {
                 } else {
                     "記録あり"
                 },
-                "接合部・支持条件は要確認",
+                s.unchecked_reason
+                    .as_deref()
+                    .unwrap_or("接合部・支持条件は要確認"),
             );
             d.verdict = (!s.unchecked && s.forces_available()).then_some(s.ok);
             d.evidence_id = Some(format!("secondary-{i}"));
-            if s.post.is_none() && s.forces_available() {
+            if s.post.is_none() && s.deflection_limit_denom.is_some() {
                 c.listing(
                     "C34",
                     None,
@@ -625,6 +683,182 @@ impl Report<'_> {
                     "適用条件・増大係数を別途確認",
                 )
                 .evidence_id = Some(format!("secondary-{i}"));
+            }
+        }
+    }
+
+    fn floor_evidence(&self, c: &mut Chapter) {
+        use sepika_design_jp::floor::BeamCheckTarget;
+        use sepika_design_jp::floor::{PrimaryReceiver, SupportAt};
+        for (i, (id, s)) in self.checks.slabs.iter().enumerate() {
+            if let Some(b) = &s.basis {
+                c.table(
+                    "床板の算定条件",
+                    &[
+                        "床板",
+                        "曲げ係数",
+                        "かぶり mm",
+                        "鉄筋許容引張 N/mm²",
+                        "応力中心距離比",
+                        "必要鉄筋量",
+                    ],
+                )
+                .row(cells![
+                    id.0,
+                    b.moment_coef,
+                    b.cover_mm,
+                    b.ft_rebar_mpa,
+                    b.j_ratio,
+                    if b.reinforcement_available {
+                        "算定"
+                    } else {
+                        "算定不能"
+                    }
+                ])
+                .link(format!("floor-slab-{i}"));
+            } else {
+                c.note(format!("床板 #{} 算定条件の記録なし", id.0));
+            }
+        }
+        for (i, (slab, target, s)) in self.checks.secondary_members.iter().enumerate() {
+            let BeamCheckTarget::SecondaryBeam { member } = target else {
+                continue;
+            };
+            let key = format!("secondary-{i}");
+            let Some(t) = &s.transfer else {
+                c.note(format!(
+                    "小梁 #{}　{}",
+                    member.0,
+                    s.unchecked_reason
+                        .as_deref()
+                        .unwrap_or("伝達経路の記録なし")
+                ));
+                c.listing(
+                    "C34",
+                    None,
+                    format!("小梁 #{}", member.0),
+                    "たわみ制限",
+                    "未収録",
+                    s.unchecked_reason
+                        .as_deref()
+                        .unwrap_or("算定条件の記録なし"),
+                )
+                .evidence_id = Some(key);
+                continue;
+            };
+            let label = format!("小梁 #{}", member.0);
+            let row = c
+                .table(
+                    format!("{label}　荷重伝達とたわみ制限"),
+                    &[
+                        "代表床板",
+                        "断面ID",
+                        "支持",
+                        "制限 L/n の n",
+                        "ウェブせん断",
+                    ],
+                )
+                .row(cells![
+                    value(slab.map(|id| id.0)),
+                    t.section.0,
+                    format!("{:?}", t.support),
+                    value(s.deflection_limit_denom),
+                    s.web_shear_issue.as_deref().map_or_else(
+                        || s.web_shear.as_ref().map_or_else(
+                            || "記録なし".into(),
+                            |w| format!("{}　比 {}", w.detail, w.ratio)
+                        ),
+                        str::to_owned
+                    )
+                ]);
+            row.link(&key);
+            if let Some(j) = self
+                .checks
+                .slabs
+                .iter()
+                .position(|(id, _)| Some(*id) == *slab)
+            {
+                row.link(format!("floor-slab-{j}"));
+            }
+            if let Some((k, model)) = self.design_input_record() {
+                if model.section(t.section).is_some() {
+                    row.link(format!("section-{k}-{}", t.section.0));
+                }
+            }
+            let table = c.table(
+                format!("{label}　端部反力"),
+                &[
+                    "端",
+                    "座標 mm",
+                    "反力 N",
+                    "伝達先",
+                    "接合部の許容せん断力 N・比",
+                ],
+            );
+            for end in 0..2 {
+                let mut receiver = None;
+                let destination = match t.supports[end] {
+                    SupportAt::Primary => match t.primary[end] {
+                        Some(PrimaryReceiver::Node { node, .. }) => format!("節点 #{}", node.0),
+                        Some(PrimaryReceiver::Span { elem, a, .. }) => {
+                            if let Some((k, m)) = self.design_input_record() {
+                                if m.element(elem).is_some() {
+                                    receiver = Some(format!("member-{k}-{}", elem.0));
+                                }
+                            }
+                            format!("主架構 #{}　{a} mm", elem.0)
+                        }
+                        None => "主架構（詳細未記録）".into(),
+                    },
+                    SupportAt::Secondary { key, a } => {
+                        receiver=self.checks.secondary_members.iter().position(|(_,target,_)|matches!(target,BeamCheckTarget::SecondaryBeam{member} if *member==key)).map(|j|format!("secondary-{j}"));
+                        format!("小梁 #{}　{a} mm", key.0)
+                    }
+                    SupportAt::Free => "自由端".into(),
+                    SupportAt::Unresolved => "未確定".into(),
+                };
+                let bolt = s.bolts.as_ref().map_or_else(
+                    || "記録なし".into(),
+                    |b| {
+                        format!(
+                            "{}　{} / 比 {}　{}",
+                            b.symbol,
+                            value(b.qa_n),
+                            value(b.ratios[end]),
+                            b.reasons.join("、")
+                        )
+                    },
+                );
+                let row = table.row(cells![
+                    end,
+                    format!("{:?}", t.endpoints_mm[end]),
+                    t.reactions_n[end],
+                    destination,
+                    bolt
+                ]);
+                row.at(
+                    format!("{key}-reaction-{end}"),
+                    format!("{label} 端{end} 反力"),
+                    format!("/secondary_members/{i}/2/transfer/reactions_n/{end}"),
+                )
+                .link(&key);
+                if let Some(id) = receiver {
+                    row.link(id);
+                }
+            }
+            let table = c.table(
+                format!("{label}　材軸上の荷重"),
+                &["端0からの距離 mm", "集中荷重 N・分布荷重 N/mm"],
+            );
+            for load in &t.member_loads {
+                use sepika_core::model::MemberLoadKind;
+                let cells = match load {
+                    MemberLoadKind::Point { a, p } => cells![a, format!("{p} N")],
+                    MemberLoadKind::Distributed { a, b, w1, w2 } => {
+                        cells![format!("{a}～{b}"), format!("{w1}→{w2} N/mm")]
+                    }
+                };
+                table.row(cells).link(&key);
             }
         }
     }
@@ -1137,6 +1371,91 @@ impl Report<'_> {
                 if let Some(rank) = e.manual_rank {
                     c.note(format!("Ds判定用の指定部材種別　{rank:?}"));
                 }
+                for (j, g) in e.groups.iter().enumerate() {
+                    let id = format!("ds-group-{}-{j}", r.evidence_id);
+                    let target = format!(
+                        "{label} 層{}{}",
+                        g.layer + 1,
+                        if g.noncollapsed {
+                            "（非崩壊）"
+                        } else {
+                            ""
+                        }
+                    );
+                    let members = g
+                        .members
+                        .iter()
+                        .map(|(id, group)| {
+                            format!(
+                                "#{} {}",
+                                id.0,
+                                group.map_or_else(|| "群なし".into(), |v| format!("{v:?}"))
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    let candidate = match &g.candidate {
+                        Ok((rank, ds)) => format!("{rank:?}　{ds}"),
+                        Err(reason) => format!("算定不能　{reason}"),
+                    };
+                    use sepika_design_jp::secondary::holding_ds::DsCandidateState;
+                    let (state, calculation, adoption, reason) = match &g.state {
+                        DsCandidateState::Unavailable => {
+                            ("算定不能", "算定不能", None, "候補なし".into())
+                        }
+                        DsCandidateState::Held(reasons) => {
+                            ("採用保留", "候補算定済み", Some("保留"), reasons.join("、"))
+                        }
+                        DsCandidateState::Candidate => (
+                            "記録あり",
+                            "候補算定済み",
+                            Some("候補"),
+                            "採否は層別の比較を参照".into(),
+                        ),
+                    };
+                    c.table(
+                        "Ds判定用の群種別と候補",
+                        &[
+                            "方向・層",
+                            "柱梁群",
+                            "壁・筋かい群",
+                            "部材と所属",
+                            "代表種別・Ds候補",
+                            "確認事項",
+                        ],
+                    )
+                    .row(cells![
+                        target,
+                        value(g.frame.map(|v| format!("{v:?}"))),
+                        value(g.wall_or_brace.map(|v| format!("{v:?}"))),
+                        if members.is_empty() {
+                            "個別記録なし"
+                        } else {
+                            &members
+                        },
+                        candidate,
+                        reason
+                    ])
+                    .at(
+                        &id,
+                        &target,
+                        format!("/{i}/record/details/evaluation/groups/{j}"),
+                    )
+                    .link(&r.evidence_id);
+                    for req in ["U03", "U11"] {
+                        let d = c.listing(
+                            req,
+                            Some(h.direction),
+                            &target,
+                            "群種別・Ds候補",
+                            state,
+                            format!("{candidate}　{reason}"),
+                        );
+                        d.calculation = Some(calculation);
+                        d.adoption = adoption;
+                        d.evidence_id = Some(id.clone());
+                    }
+                }
                 if !e.member_ranks.is_empty() {
                     let t = c.table(
                         "Ds判定用の部材種別（採用保留を含む）",
@@ -1231,6 +1550,16 @@ impl Report<'_> {
                         l.comparison.as_ref().err().cloned().unwrap_or_default(),
                     );
                     d.evidence_id = Some(format!("comparison-{}-{j}", r.evidence_id));
+                    d.calculation = Some(if l.comparison.is_ok() {
+                        "比較済み"
+                    } else {
+                        "比較記録なし"
+                    });
+                    d.adoption = Some(if r.reason.is_some() {
+                        "保留"
+                    } else {
+                        "採用"
+                    });
                     d.verdict = l.comparison.as_ref().ok().map(|(_, v)| v.ok);
                 }
                 if let Some(history) = &e.history {

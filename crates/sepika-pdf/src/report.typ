@@ -82,14 +82,15 @@
   #heading(level: 2, outlined: false, bookmarked: true, wrap(title))#label(tag)
 ]
 #let jump(tag, body) = link(label(tag), text(rgb("#145987"), body))
-#let cite(tag, body) = jump(tag, [#body #box(width: if doc.pages_per_volume == none { 28pt } else { 68pt }, context {
-  text(size: 8pt, "p." + str(counter(page).at(label(tag)).first()))
+// 参照未解決の初回も同じ行高を確保し、参照先の改頁で本文が移動するのを防ぐ。
+#let cite(tag, body) = jump(tag, [#body #box(height: 10pt, baseline: 2pt, width: if doc.pages_per_volume == none { 28pt } else { 68pt }, context {
+  text(size: 8pt, "p." + str(query(label(tag)).first().location().page()))
 })])
 #let cite-row(id, body) = {
   let tag = "row-" + id
-  jump(tag, [#body #box(width: if doc.pages_per_volume == none { 86pt } else { 104pt }, context {
+  jump(tag, [#body #box(height: 10pt, baseline: 2pt, width: if doc.pages_per_volume == none { 86pt } else { 104pt }, context {
     let dest = query(label(tag)).first()
-    let page = counter(page).at(dest.location()).first()
+    let page = dest.location().page()
     text(size: 8pt, dest.value + " " + volume(page) + "p." + str(page))
   })])
 }

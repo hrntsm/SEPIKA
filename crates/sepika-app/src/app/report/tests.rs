@@ -914,8 +914,8 @@ fn 既存の章と計算記録を保って全章から同じ版を参照する()
         .collect::<BTreeMap<_, _>>();
     let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
     assert_eq!(manifest["report_id"], report.id);
-    assert_eq!(manifest["schema_version"], 10);
-    assert!(files["index.html"].contains("形式版 10"));
+    assert_eq!(manifest["schema_version"], 11);
+    assert!(files["index.html"].contains("形式版 11"));
     assert!(files["index.html"].contains(&report.id));
     assert_eq!(
         files["data/checks.json"],
@@ -1600,6 +1600,22 @@ fn 検定時の通りで図示し通り名の編集と旧記録を混同しな�
 #[test]
 fn 壁開口は上下階の略伏図で同じ位置に投影する() {
     use figures::{Ink, Shape};
+    let app = portal_with_opening();
+    let report = Report::collect(&app).unwrap();
+    let chapters = report.chapters().unwrap().0;
+    let mut count = 0;
+    for f in chapters.iter().flat_map(document::Chapter::figures) {
+        for shape in &f.shapes {
+            if let Shape::Path(pts, Ink::OpeningPlan, _) = shape {
+                assert_eq!(pts.as_slice(), &[[500., 0.], [1500., 0.]]);
+                count += 1;
+            }
+        }
+    }
+    assert_eq!(count, 2);
+}
+
+fn portal_with_opening() -> App {
     use sepika_core::{
         ids::{ElemId, NodeId},
         model::{ElementKind, WallAttr, WallOpening},
@@ -1628,18 +1644,7 @@ fn 壁開口は上下階の略伏図で同じ位置に投影する() {
         }],
         finish_intensity: 0.,
     });
-    let report = Report::collect(&app).unwrap();
-    let chapters = report.chapters().unwrap().0;
-    let mut count = 0;
-    for f in chapters.iter().flat_map(document::Chapter::figures) {
-        for shape in &f.shapes {
-            if let Shape::Path(pts, Ink::OpeningPlan, _) = shape {
-                assert_eq!(pts.as_slice(), &[[500., 0.], [1500., 0.]]);
-                count += 1;
-            }
-        }
-    }
-    assert_eq!(count, 2);
+    app
 }
 
 #[test]
@@ -1853,6 +1858,7 @@ fn example_info() -> ReportInfo {
         date: "2026年12月26日".into(),
         revision: 3,
         scope: "上部構造の抜粋".into(),
+        load_bases: BTreeMap::new(),
         outline: BTreeMap::from([("usage".into(), "試験施設".into())]),
         notes: BTreeMap::from([("C07".into(), "検証用の記述です。\n<script>|[例]".into())]),
         reviews: BTreeMap::from([(
@@ -2169,7 +2175,11 @@ fn 建物概要と資料確認が計算結果や方向別の不足を書き換�
         .details
         .iter()
         .any(|d| d.status == "記録あり" && d.verdict == Some(false)));
-    assert!(item("C29").x.details.iter().any(|d| d.status == "未収録"));
+    assert!(item("C29")
+        .x
+        .details
+        .iter()
+        .any(|d| d.status == "別量で比較"));
 }
 
 #[test]
@@ -2196,6 +2206,241 @@ fn 生成時に準備計算を更新せず古い記録を使わない() {
             before
         );
         assert_eq!(app.core.scoped.staleness.preparation_stale, stale);
+    }
+}
+
+#[test]
+fn ゼロ応力でも許容値不使用の記録がなければ欠落を示す() {
+    let app = beam_with_recorded_verdicts();
+    for (unused, expected) in [
+        (None, "未収録"),
+        (
+            Some(sepika_design_jp::UnusedLimit::BondZeroMoment),
+            "不使用",
+        ),
+    ] {
+        let check: SectionCheck = serde_json::from_value(serde_json::json!({
+            "forces":[0.,0.,0.,0.,0.,0.],"side":"Continuous",
+            "comparison":{"RcBond":{"demand_mpa":0.,"allowable_mpa":null,"long_term":true}},
+            "unused_limit":unused
+        }))
+        .unwrap();
+        let mut report = Report::collect(&app).unwrap();
+        let c = report
+            .checks
+            .positions
+            .iter_mut()
+            .flat_map(|p| &mut p.components)
+            .next()
+            .unwrap();
+        c.section_check = Some(&check);
+        let id = c.evidence_id.clone();
+        let (_, rows) = report.chapters().unwrap();
+        let d = rows
+            .iter()
+            .find(|r| r.id == "C30")
+            .unwrap()
+            .x
+            .details
+            .iter()
+            .find(|d| d.evidence_id.as_ref() == Some(&id))
+            .unwrap();
+        assert_eq!(d.status, expected);
+        assert!(d.verdict.is_none());
+    }
+}
+
+fn load_example() -> App {
+    use sepika_core::{
+        ids::{ElemId, NodeId},
+        model::{LoadCase, LoadCaseKind::*, MemberLoad, MemberLoadKind, NodalLoad},
+    };
+    let mut app = portal_with_opening();
+    let mut info = example_info();
+    for (name, kind, category) in [
+        ("積載", Live, ""),
+        ("積雪", Snow, ""),
+        ("風圧", Wind, ""),
+        ("設備", Other, "特殊荷重"),
+        ("水圧", Other, "土圧・水圧等"),
+    ] {
+        let id = app.core.model.load_cases.len() as u32;
+        let case = LoadCase {
+            id: LoadCaseId(id),
+            name: name.into(),
+            kind,
+            origin: Default::default(),
+            nodal: vec![NodalLoad::manual(NodeId(2), [0., 0., -1250., 0., 0., 0.])],
+            member: vec![MemberLoad::manual(
+                ElemId(2),
+                [0., 0., -1.],
+                MemberLoadKind::Distributed {
+                    a: 500.,
+                    b: 1500.,
+                    w1: 2.,
+                    w2: 3.,
+                },
+            )],
+        };
+        let mut b = LoadBasis {
+            origin: "直接入力".into(),
+            category: category.into(),
+            condition: format!("{name}の検証用入力"),
+            source: "照合用荷重表".into(),
+            ..Default::default()
+        };
+        b.confirm(&case);
+        info.load_bases.insert(id, b);
+        app.core.model.load_cases.push(case);
+    }
+    app.set_calculation_report_info(info).unwrap();
+    app
+}
+
+#[test]
+fn 荷重分布は明細を参照し変更後の特殊荷重には以前の根拠を適用しない() {
+    let mut app = load_example();
+    let rows = app
+        .preview_calculation_report(ReportOptions::default())
+        .unwrap();
+    for id in ["C18", "C20", "C21", "C23", "C24"] {
+        assert!(
+            rows.iter()
+                .find(|r| r.id == id)
+                .unwrap()
+                .x
+                .details
+                .iter()
+                .any(|d| d
+                    .figure
+                    .as_deref()
+                    .is_some_and(|f| f.starts_with("figures/loads/"))),
+            "{id}"
+        );
+    }
+    let l = app
+        .core
+        .model
+        .load_cases
+        .iter_mut()
+        .find(|l| l.name == "設備")
+        .unwrap();
+    l.nodal[0].values[2] = -1300.;
+    let rows = app
+        .preview_calculation_report(ReportOptions::default())
+        .unwrap();
+    assert!(rows
+        .iter()
+        .find(|r| r.id == "C24")
+        .unwrap()
+        .x
+        .details
+        .iter()
+        .all(|d| d.figure.is_none()));
+}
+
+mod route_two {
+    use crate::app::App;
+    use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId};
+    use sepika_core::model::{
+        ElementKind, EndCondition, FrameSectionUse, LoadCase, LoadCaseKind, LoadCombination, Model,
+    };
+    use sepika_core::section_shape::SectionShape;
+    include!("../../../tests/support/signed_earthquake.rs");
+
+    pub(super) fn example() -> App {
+        let mut app = route_two_input();
+        app.run_combination(0);
+        app.core.analysis_cfg.steel_route_two = true;
+        app.run_design_check();
+        app
+    }
+}
+
+#[test]
+fn ルート二の割増し記録だけで告示全体を適合としない() {
+    let app = route_two::example();
+    let report = Report::collect(&app).unwrap();
+    assert!(report
+        .checks
+        .loads
+        .iter()
+        .any(|l| !l.route_two_stories.is_empty()));
+    let rows = app
+        .preview_calculation_report(ReportOptions::default())
+        .unwrap();
+    let r = rows.iter().find(|r| r.id == "R07").unwrap();
+    assert!(r
+        .x
+        .details
+        .iter()
+        .any(|d| d.status == "別途照査" && d.verdict.is_none()));
+    assert!(!r.y.details.iter().any(|d| d.element.contains("割増し")));
+}
+
+fn floor_example() -> App {
+    let mut app = crate::app::result_contract_tests::direct_secondary_beam_app();
+    app.run_design_check();
+    app
+}
+
+#[test]
+fn 床板と小梁の検定時の値を再算定せず出力する() {
+    let mut app = floor_example();
+    let results = app.core.scoped.results.as_mut().unwrap();
+    let b = &mut results.beam_checks[0].2;
+    assert_eq!(b.deflection_limit_denom, Some(300.));
+    let t = b.transfer.as_mut().unwrap();
+    assert!(t.primary.iter().all(Option::is_some));
+    t.reactions_n[0] = 12345.67;
+    assert!(
+        results.slab_checks[0]
+            .1
+            .basis
+            .as_ref()
+            .unwrap()
+            .reinforcement_available
+    );
+    let report = Report::collect(&app).unwrap();
+    assert_eq!(
+        report.checks.secondary_members[0]
+            .2
+            .transfer
+            .as_ref()
+            .unwrap()
+            .reactions_n[0],
+        12345.67
+    );
+    let rows = app
+        .preview_calculation_report(ReportOptions::default())
+        .unwrap();
+    assert!(rows
+        .iter()
+        .find(|r| r.id == "C34")
+        .unwrap()
+        .x
+        .details
+        .iter()
+        .any(|d| d.status == "記録あり"));
+}
+
+#[test]
+#[ignore = "床板・二次部材、開口・荷重の電子版と印刷版の対照用"]
+fn 代表架構の計算書に床と荷重の照合例を保存する() {
+    for (name, app) in [
+        ("floor", floor_example()),
+        ("loads", load_example()),
+        ("route", route_two::example()),
+    ] {
+        for (suffix, format) in [
+            ("combined", ReportFormat::Combined),
+            ("electronic", ReportFormat::Electronic),
+        ] {
+            let snapshot = app
+                .report_snapshot(ReportOptions::default(), format, PrintOptions::default())
+                .unwrap();
+            save_fixture(&snapshot.generate().unwrap(), &format!("{name}-{suffix}"));
+        }
     }
 }
 

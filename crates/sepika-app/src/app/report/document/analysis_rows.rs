@@ -86,7 +86,7 @@ impl Report<'_> {
             let direction = self.load_direction(&a.key);
             a.list_tables(c, model, direction);
             if !a.wall_shares.is_empty() {
-                c.note("耐力壁側は加力方向の耐力壁と端部柱を含みます。分担率は符号付きの切断面水平力を Ai 層せん断力で除した計算時の値です。暴風時の検討要否は別途確認してください。");
+                c.note("耐力壁側は加力方向の耐力壁と端部柱を含みます。分担率は符号付きの切断面水平力を Ai 層せん断力で除した計算時の値です。暴風時の水平力分担は出力対象外です。");
                 let t = c.table(
                     "層別の耐力壁負担割合",
                     &[

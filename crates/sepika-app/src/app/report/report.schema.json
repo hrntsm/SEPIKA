@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SEPIKA 電子計算書の抜粋（第10版）",
+  "title": "SEPIKA 電子計算書の抜粋（第11版）",
   "description": "ルートは manifest.json。data/ 内の各 JSON は拡張子を除いたファイル名の $defs を参照。",
   "type": "object",
   "required": ["entry", "report_info", "figures", "references", "schema_version", "options", "catalog_version", "report_id", "revision", "generated_unix_ms", "timezone", "program", "version", "input", "scope", "chapters", "files", "gaps"],
   "properties": {
-    "schema_version": {"const": 10},
+    "schema_version": {"const": 11},
     "report_info": {"const":"data/report_info.json"},
     "pages": {"const":"data/pages.json"},
     "figures": {"const":"data/figures.json"},
@@ -24,10 +24,11 @@
   },
   "$defs": {
     "report_info": {
-      "type":"object","required":["project","building","site","designer","office","date","revision","scope","outline","notes","materials","reviews"],
+      "type":"object","required":["project","building","site","designer","office","date","revision","scope","outline","load_bases","notes","materials","reviews"],
       "properties":{
         "project":{"type":"string"},"building":{"type":"string"},"site":{"type":"string"},"designer":{"type":"string"},
         "office":{"type":"string"},"date":{"type":"string"},"revision":{"type":"integer","minimum":1},"scope":{"type":"string"},
+        "load_bases":{"type":"object","additionalProperties":{"type":"object","required":["origin","category","condition","source","case_digest"],"properties":{"origin":{"enum":["","自動生成","直接入力","外部資料","混在"]},"category":{"enum":["","特殊荷重","土圧・水圧等"]},"source":{"type":"string"},"condition":{"type":"string"},"case_digest":{"type":"string"}}}},
         "outline":{"type":"object","additionalProperties":{"type":"string"}},
         "reviews":{"type":"object","additionalProperties":{"type":"array","minItems":2,"maxItems":2,"items":{
           "type":"object","required":["reviewer","date","reason","outside","revision"],
@@ -71,7 +72,7 @@
         "figures":{"type":"array","items":{
           "type":"object","required":["id","file","chapter","title","snapshot","sources","items","legend","gaps"],
           "properties":{
-            "file":{"type":"string","pattern":"^figures/(plans|elevations|sections|checks|forces|reactions|deformations|drift|metrics|holding)/[a-z]+-[0-9]+[.]svg$"},
+            "file":{"type":"string","pattern":"^figures/(plans|loads|elevations|sections|checks|forces|reactions|deformations|drift|metrics|holding)/[a-z]+-[0-9]+[.]svg$"},
             "evaluations":{"type":"array","items":{"type":"object","required":["purpose","step","run_id"]}},
             "plot":{"type":"object","required":["x","y","samples","levels"],"properties":{
               "x":{"type":"string"},"y":{"type":"string"},"levels":{"type":"array","items":{"type":"number"}},
@@ -155,8 +156,8 @@
     "coverage": {"type":"array","minItems":65,"maxItems":65,"items":{"type":"object","required":["id","description","section","origin","in_scope","review","x","y"],"properties":{"in_scope":{"type":"boolean"},"review":{"type":"string"},"x":{"$ref":"#/$defs/directionCoverage"},"y":{"$ref":"#/$defs/directionCoverage"}}}},
     "directionCoverage":{"type":"object","required":["in_route","status","file","evidence_ids","gaps","details","applicability","summary"],"properties":{
       "applicability":{"type":"string"},"summary":{"type":"object","required":["recorded","missing","reference","failed"],"additionalProperties":{"type":"integer","minimum":0}},
-      "details":{"type":"array","items":{"type":"object","required":["target","element","status","reason","verdict","figure","evidence_id"],"properties":{
-        "verdict":{"type":["boolean","null"]},"target":{"type":"string"},"element":{"type":"string"},"status":{"type":"string"},"reason":{"type":"string"},
+      "details":{"type":"array","items":{"type":"object","required":["target","element","status","reason","calculation","adoption","verdict","figure","evidence_id"],"properties":{
+        "calculation":{"type":["string","null"]},"adoption":{"type":["string","null"]},"verdict":{"type":["boolean","null"]},"target":{"type":"string"},"element":{"type":"string"},"status":{"type":"string"},"reason":{"type":"string"},
         "figure":{"type":["string","null"]},"evidence_id":{"type":["string","null"]}
       }}}
     }},
@@ -164,11 +165,11 @@
       "type": "object",
       "required": ["source_id", "loads", "additional", "secondary_members", "slabs", "positions", "reference_only", "bars", "axes"],
       "properties": {
-        "additional": {"type":"array","items":{"type":"object","required":["evidence_id","target","method_id","load","label","assessment","ratio","ok","outcome"]}},
-        "loads": {"type": "array", "items": {"type": "object", "required": ["key", "status", "source_id", "state", "reason"]}},
+        "additional": {"type":"array","items":{"type":"object","required":["evidence_id","target","method_id","load","label","assessment","ratio","ok","outcome","seismic_scope"]}},
+        "loads": {"type": "array", "items": {"type": "object", "required": ["key", "route_two_stories", "status", "source_id", "state", "reason"]}},
         "positions": {"type": "array", "items": {
           "$ref": "#/$defs/assessment",
-          "required": ["member", "section", "xi", "ratio", "load", "components", "envelope_incomplete", "duration_peak"],
+          "required": ["member", "section", "xi", "ratio", "load", "seismic_scope", "components", "envelope_incomplete", "duration_peak"],
           "properties": {
             "components": {"type": "array", "items": {
               "$ref": "#/$defs/assessment",
