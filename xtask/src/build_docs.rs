@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use anyhow::Context;
@@ -22,10 +22,10 @@ const PATH_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'~');
 
 pub fn run(output: Option<PathBuf>, with_api: bool) -> anyhow::Result<()> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let root = crate::workspace_root()?;
     let source = root.join("docs");
     let output = match output {
-        Some(path) => std::env::current_dir()?.join(path),
+        Some(path) => root.join(path),
         None => root.join("book"),
     };
 
@@ -47,6 +47,7 @@ pub fn run(output: Option<PathBuf>, with_api: bool) -> anyhow::Result<()> {
         fs::copy(source.join(asset), &destination)
             .with_context(|| format!("{} を配置できません", destination.display()))?;
     }
+    let product_pages = pages.clone();
     if with_api {
         collect_files(&output.join("api"), "html", &mut pages)?;
     }
@@ -64,6 +65,8 @@ pub fn run(output: Option<PathBuf>, with_api: bool) -> anyhow::Result<()> {
             .with_context(|| format!("ページのメタデータを設定できません: {path}"))?;
         fs::write(page, result)?;
     }
+    let anchors = crate::check_docs::check_html_anchors(&output, &product_pages)?;
+    println!("HTML のアンカー {anchors} 件を確認しました");
     Ok(())
 }
 
@@ -78,6 +81,11 @@ fn social_preview(logo: &RgbaImage) -> RgbaImage {
 fn with_metadata(html: &str, path: &str) -> Option<String> {
     let (head, body) = html.split_once("</head>")?;
     let mut head = head.to_owned();
+    let error_page = path == "404.html" || path.ends_with("/404.html");
+    if error_page {
+        // mdBook の 404 ページでは base がページ内アンカーもルートへ変えるため、生成後は除去する。
+        head = head.replace("<base href=\"/\">", "");
+    }
     for rel in ["icon", "shortcut icon", "alternate icon"] {
         let prefix = format!(r#"<link rel="{rel}""#);
         while let Some(start) = head.find(&prefix) {
@@ -85,8 +93,7 @@ fn with_metadata(html: &str, path: &str) -> Option<String> {
             head.replace_range(start..=end, "");
         }
     }
-    // mdBook の 404 ページでは base 要素が相対 URL の基準を変える。
-    let root = if head.contains("<base ") {
+    let root = if error_page {
         SITE.to_owned()
     } else {
         "../".repeat(path.matches('/').count())
@@ -182,6 +189,7 @@ mod tests {
         let html = r#"<head><title>404</title><base href="/"></head>"#;
         let page = with_metadata(html, "guide/404.html").unwrap();
         assert!(page.contains(r#"href="https://hrntsm.github.io/SEPIKA/favicon.png""#));
+        assert!(!page.contains("<base "));
     }
 
     #[test]

@@ -45,6 +45,22 @@ cargo test -p <changed-crate> --locked
 cargo clippy -p <changed-crate> --all-targets --locked -- -D warnings
 ```
 
+複数の Git worktree を使う場合は、Cargo のビルド先を worktree ごとに分けます。同名 package のテスト成果物を共有すると、現在のソースとは別の worktree のテストを実行する場合があります。
+
+PowerShell では、各 worktree のルートで次のように設定します。
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path (git rev-parse --show-toplevel) "target"
+```
+
+Bash では次のように設定します。
+
+```bash
+export CARGO_TARGET_DIR="$(git rev-parse --show-toplevel)/target"
+```
+
+既存の `CARGO_TARGET_DIR` が別の Worktree を指す場合は、この設定で上書きします。共有のビルド先を指定したまま `cargo test` を実行しないでください。
+
 | 変更内容 | 検証範囲の選び方 |
 | --- | --- |
 | 単一クレート内の Rust コード | 上記の整形確認・テスト・静的解析を対象クレートで実行 |
