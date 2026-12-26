@@ -464,7 +464,7 @@ pub(super) fn response_with_modes(
     let mut u = vec![0.0; nd];
     let mut v = u.clone();
     let mut a: Vec<_> = influence.iter().map(|r| -r * accel[0]).collect();
-    let mut out = StickResponse::with_initial_frame(n, accel.len());
+    let mut out = StickResponse::with_initial_frame(lm, accel.len());
     out.bending_rotations.push(vec![[0.0; 2]; n]);
     let mut shear_drift = StickDirPeaks::zeros(n);
     let mut peak_scale = 0.0_f64;
@@ -568,7 +568,7 @@ pub(super) fn response_with_modes(
             out.record_story_peaks(i, [dx, dy], [qx, qy]);
             shear_drift.accumulate(i, sx, sy);
         }
-        out.record_frame(step as f64 * dt, frame, lm.dir.horizontal_index());
+        out.record_frame(lm, step as f64 * dt, frame, &v, &a, ag)?;
         out.bending_rotations.push(rot);
     }
     let mut dyx = vec![f64::INFINITY; n];
@@ -669,6 +669,16 @@ mod tests {
             .unwrap();
             near(r.roof_disp[1], 19.);
             near(r.bending_rotations[1][0][1], 1.5);
+            let x = &r.directional[0][0];
+            near(x.samples[1].velocity_mm_s, 57.);
+            near(x.samples[1].absolute_accel_mm_s2, -21.);
+            near(x.inertia_shear_n.magnitude, 42.);
+            near(x.restoring_shear_n.magnitude, 42.);
+            near(x.overturning_n_mm.magnitude, 84.);
+            near(x.drift_angle_rad.magnitude, 9.5);
+            if spatial {
+                near(r.directional[1][0].absolute_accel_mm_s2.magnitude, 0.);
+            }
         }
     }
 

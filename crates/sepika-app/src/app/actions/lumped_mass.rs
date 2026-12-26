@@ -486,6 +486,7 @@ mod tests {
         let acceleration = vec![0.0, 10.0, -10.0, 0.0];
         let response = bending_shear_time_history(&model, &acceleration, 0.01, 0.02).unwrap();
         let expected_main = response.story_ductility.clone();
+        let expected_response = response.directional.clone();
         let expected_total = response.story_total_ductility.clone().unwrap();
         let mut app = App::default();
         let building = sepika_core::model::Model {
@@ -551,6 +552,7 @@ mod tests {
         );
         let response = result.response.as_ref().unwrap();
         assert_eq!(response.story_ductility, expected_main);
+        assert_eq!(response.directional, expected_response);
         assert_eq!(
             response.story_total_ductility.as_ref().unwrap(),
             &expected_total

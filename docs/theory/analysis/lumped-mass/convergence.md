@@ -2,7 +2,9 @@
 
 両モデルとも立体架構と共通の [Newmark-β 法](../time-history/linear.md)（既定は平均加速度法、線形加速度法は条件付き安定）と Newton 反復を用います。入力間隔を積分分割数で等分し、地動加速度を線形補間します。立体時刻歴の記録間引き設定は適用しません。初期点と各積分時刻の頂部変位・各階変位を記録し、全時刻から層間変位・層せん断力・塑性率のピークを求めます。曲げせん断型は曲げ回転も記録します。
 
-**実装参照**：`StickResponse`（`crates/sepika-solver/src/dynamic/lumped_mass/time_history.rs`）が両モデルの変位時刻歴と層ピークを集計します。
+各積分点の[階・層の応答と発生時刻](peaks.md)も記録します。正の有限な階高が必要です。積分分割数を増やすと記録点数に応じてメモリ使用量と保存容量が増えます。
+
+**実装参照**　`StickResponse`（`crates/sepika-solver/src/dynamic/lumped_mass/time_history.rs`、同ディレクトリの `response.rs`）が両モデルの時刻歴とピークを集計します。
 
 全体の Newton 反復は最大 30 回、収束は \\( \lVert r\rVert<10^{-6}r\_{\mathrm{ref}} \\) です。基準は動的外力・慣性力・減衰力のノルムと、解析中の最大力スケールの 1%、最低値 1 の最大です（[立体時刻歴の収束式](../time-history/nonlinear.md)）。
 

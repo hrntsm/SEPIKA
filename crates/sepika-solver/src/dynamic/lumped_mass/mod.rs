@@ -7,6 +7,7 @@ mod eigen;
 mod identification;
 mod model;
 pub mod reduction;
+mod response;
 mod spatial;
 mod time_history;
 
@@ -17,6 +18,7 @@ pub use model::{
     build_lumped_mass_model, LumpedMassModel, LumpedMassType, LumpedStiffnessSource, StickDim,
     StoryBending, StoryIdentification, StorySpatial, StoryStick, StoryTrilinear,
 };
+pub use response::{ResponsePeak, StoryResponse, StorySample};
 pub use time_history::{
     lumped_mass_response_with_modes, lumped_mass_time_history, StickDirPeaks, StickResponse,
     STICK_NEWTON,
@@ -215,6 +217,19 @@ mod tests {
                     0.,
                 )
                 .unwrap();
+                let axis = dir.horizontal_index();
+                let first = linear.directional[axis][0].samples[1];
+                assert!((first.velocity_mm_s + 30.).abs() < 1e-9);
+                assert!((first.absolute_accel_mm_s2 - 40.).abs() < 1e-9);
+                assert!((first.restoring_shear_n + 40.).abs() < 1e-9);
+                if dim == StickDim::Spatial {
+                    assert_eq!(
+                        linear.directional[1 - axis][0]
+                            .absolute_accel_mm_s2
+                            .magnitude,
+                        0.
+                    );
+                }
                 for (actual, expected) in linear.roof_disp.iter().zip([0., -1., -5.625]) {
                     assert!(
                         (actual - expected).abs() < 1e-10,
