@@ -147,6 +147,7 @@ fn axis_check(response: &StaticOnce, model: &Model, axis: PanelAxis) -> Result<J
             term: LoadTerm::Short,
             load: MemberLoadSource::Response(&terms),
             steel_panel_column_face_forces: &response.steel_panel_column_face_forces,
+            steel_panel_girder_face_forces: &response.steel_panel_girder_face_forces,
             rc_beam_qd1_face_forces: &response.girder_column_face_forces,
             ..Default::default()
         },
@@ -603,11 +604,13 @@ fn inclined_column_design_applicability_is_checked_after_solver_recovers_respons
     upper_section.material = Some(MaterialId(1));
     grades.sections.push(upper_section);
     grades.elements[1].section = Some(SectionId(2));
-    assert_reason(&grades, "上下柱の基準強度Fが一致しません");
+    assert!(solve_and_check(&grades).detail.contains("材料が異なります"));
 
     let mut axes = base.clone();
     axes.elements[1].local_axis.ref_vector = [0.99, 0.1, 0.0];
-    assert_reason(&axes, "上下柱のパネル主軸が一致しません");
+    assert!(solve_and_check(&axes)
+        .detail
+        .contains("断面の向きが異なります"));
 }
 
 #[test]
@@ -630,4 +633,189 @@ fn inclined_column_eccentric_axis_is_rejected_by_solver_geometry() {
     );
     let reason = strong_check(&response, &model).unwrap_err();
     assert!(reason.contains("検定結果がありません"), "{reason}");
+}
+
+#[test]
+fn inclined_pipe_uses_both_horizontal_moments_independently_of_reference_direction() {
+    let mut model = inclined_model(0.0);
+    model.sections[0] = h_section(
+        0,
+        SectionShape::SteelPipe {
+            outer_dia: 400.,
+            thick: 16.,
+        },
+        FrameSectionUse::Column,
+    );
+    for reference in [[1., 0., 0.], [0., 1., 0.], [1., 1., 0.]] {
+        for column in &mut model.elements[..2] {
+            column.local_axis.ref_vector = reference;
+        }
+        for (qy, expected) in [(0., 14_500_000.), (50_000., 32_422_985.67374695)] {
+            model.load_cases[0].nodal = vec![NodalLoad::manual(
+                NodeId(2),
+                [76_000., qy, 68_000., 0., 0., 0.],
+            )];
+            let response = linear_static_once(&model, LoadCaseId(1)).unwrap();
+            let check = checked(axis_check(&response, &model, PanelAxis::Combined));
+            // 直交する水平軸まわりの偶力は14.5 kN·mと0または29 kN·m。
+            close(pm(&check), expected, 1.0);
+            assert!(check.basis.contains("傾斜柱・鉛直パネル仮定"));
+        }
+    }
+}
+
+fn right_face(model: &Model) -> Result<f64, String> {
+    let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(model);
+    let [face, _] =
+        sepika_core::face_distance::girder_column_faces(model, &model.elements[3], &adjacency)
+            .unwrap();
+    face.map(|face| face.position_mm)
+}
+
+#[test]
+fn parallel_columns_require_a_shared_physical_end_and_opposite_directions() {
+    let mut model = inclined_model(0.);
+    close(right_face(&model).unwrap(), 250., 1e-9);
+    model.elements[1].end_offsets_mm = [[0., 1000., 0.]; 2];
+    assert!(right_face(&model).is_err());
+    model.elements[1].end_offsets_mm = [[0.; 3]; 2];
+    model.nodes[2].coord = model.nodes[1].coord;
+    assert!(right_face(&model).is_err());
+}
+
+#[test]
+fn projected_column_end_is_not_the_intersection_with_the_column_end_plane() {
+    let mut model = inclined_model(0.);
+    model.nodes[1].coord = [-260., 0., 2376.];
+    model.nodes[2].coord = [260., 0., 3624.];
+    model.sections[0] = h_section(
+        0,
+        SectionShape::SteelH {
+            height: 480.,
+            width: 300.,
+            web_thick: 12.,
+            flange_thick: 40.,
+            root_r: Some(0.),
+        },
+        FrameSectionUse::Column,
+    );
+    // 側面交点の柱軸方向距離は100 mmで、柱長676 mmの内側。
+    for index in [0, 1] {
+        close(right_face(&model).unwrap(), 260., 1e-9);
+        model.elements[index].nodes.reverse();
+    }
+    close(right_face(&model).unwrap(), 260., 1e-9);
+}
+
+#[test]
+fn vertical_within_tolerance_recovers_both_cuts_and_preserves_the_check() {
+    let mut model = inclined_model(0.);
+    model.load_cases[0].nodal = vec![NodalLoad::manual(
+        NodeId(2),
+        [76_000., 0., 68_000., 0., 0., 0.],
+    )];
+    for dx_mm in [0., 1e-15, 1e-9, 1e-7] {
+        model.nodes[1].coord[0] = -dx_mm;
+        model.nodes[2].coord[0] = dx_mm;
+        let response = linear_static_once(&model, LoadCaseId(1)).unwrap();
+        assert_eq!(response.steel_panel_column_face_forces.len(), 2);
+        let result = checked(strong_check(&response, &model));
+        close(pm(&result).abs(), 44_080_000., 1.);
+        assert_eq!(result.basis.contains("傾斜柱"), dx_mm > 1e-9);
+    }
+}
+
+#[test]
+fn panel_beam_cut_is_independent_of_the_physical_column_face_and_survives_superposition() {
+    let mut model = inclined_model(0.);
+    model.load_cases[0].nodal = vec![NodalLoad::manual(NodeId(4), [0., 0., -10_000., 0., 0., 0.])];
+    let response = linear_static_once(&model, LoadCaseId(1)).unwrap();
+    let combined = superpose_static(&[(&response, 2.), (&response, -0.5)]).unwrap();
+    for (state, scale) in [(&response, 1.), (&combined, 1.5)] {
+        for (rows, x, m) in [
+            (&state.girder_column_face_forces, 250., 57_500_000.),
+            (&state.steel_panel_girder_face_forces, 200., 58_000_000.),
+        ] {
+            let face = rows.iter().find(|(id, _)| *id == ElemId(3)).unwrap().1[0]
+                .as_ref()
+                .unwrap();
+            close(face.face.position_mm, x, 1e-9);
+            close(face.forces.as_ref().unwrap()[5].abs(), m * scale, 0.1);
+        }
+        let result = checked(strong_check(state, &model));
+        assert!(result.detail.contains("下柱"));
+    }
+    let mut missing = response;
+    missing.steel_panel_girder_face_forces.clear();
+    assert!(strong_check(&missing, &model)
+        .unwrap_err()
+        .contains("未取得"));
+}
+
+#[test]
+fn different_upper_column_warns_once_and_keeps_lower_column_strength_and_face() {
+    for (lower_x, upper_x) in [(0., 0.), (0., 1800.), (-1800., 0.)] {
+        let mut model = inclined_model(0.);
+        model.nodes[1].coord[0] = lower_x;
+        model.nodes[2].coord[0] = upper_x;
+        model.load_cases[0].nodal = vec![NodalLoad::manual(
+            NodeId(2),
+            [16_000., 0., -12_000., 0., 0., 0.],
+        )];
+        let reference = solve_and_check(&model);
+        let mut material = material();
+        material.id = MaterialId(1);
+        material.name = "SN490B".into();
+        model.materials.push(material);
+        let mut upper = h_section(
+            2,
+            SectionShape::SteelH {
+                height: 300.,
+                width: 200.,
+                web_thick: 8.,
+                flange_thick: 12.,
+                root_r: Some(0.),
+            },
+            FrameSectionUse::Column,
+        );
+        upper.material = Some(MaterialId(1));
+        model.sections.push(upper);
+        model.elements[1].section = Some(SectionId(2));
+        let response = linear_static_once(&model, LoadCaseId(1)).unwrap();
+        let result = checked(strong_check(&response, &model));
+        close(result.ratio(), reference.ratio(), 1e-9);
+        let terms = [(LoadCaseId(1), 1.)];
+        let report = run_member_design_checks_from_saved_response(
+            &model,
+            &response.member_forces,
+            &response.panel_moments,
+            &MemberDesignCheckOptions {
+                term: LoadTerm::Short,
+                load: MemberLoadSource::Response(&terms),
+                steel_panel_column_face_forces: &response.steel_panel_column_face_forces,
+                steel_panel_girder_face_forces: &response.steel_panel_girder_face_forces,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let notices = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "D07046")
+            .collect::<Vec<_>>();
+        assert_eq!(notices.len(), 1);
+        let notice = notices[0];
+        assert_eq!(
+            notice.severity,
+            sepika_core::diagnostic::DiagSeverity::Warning
+        );
+        for expected in ["下柱 ID 0", "上柱 ID 1", "断面・板厚・材料", "下柱の断面"]
+        {
+            assert!(notice.message.contains(expected), "{notice:?}");
+        }
+        assert_eq!(
+            notice.message.contains("材軸方向"),
+            lower_x != 0. || upper_x != 0.
+        );
+    }
 }

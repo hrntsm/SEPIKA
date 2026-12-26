@@ -33,7 +33,40 @@ pub fn girder_column_faces(
     elem: &ElementData,
     adjacency: &NodeAdjacency,
 ) -> Option<[Result<GirderColumnFace, String>; 2]> {
-    let faces = girder_column_face_candidates(model, elem, adjacency)?;
+    checked_girder_faces(elem, girder_column_face_candidates(model, elem, adjacency)?)
+}
+
+/// S造接合部パネル用の梁の断面位置。鉛直化した下柱の側面を使い、梁自体の実柱面とは区別する。
+pub fn vertical_panel_girder_faces(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+) -> Option<[Result<GirderColumnFace, String>; 2]> {
+    if !elem.nodes.iter().take(2).any(|node| {
+        matches!(
+            model
+                .member_section_at_node(elem, *node)
+                .and_then(|s| s.shape.as_ref()),
+            Some(crate::section_shape::SectionShape::SteelH { .. })
+        )
+    }) {
+        return None;
+    }
+    checked_girder_faces(
+        elem,
+        girder_face_candidates(
+            model,
+            elem,
+            adjacency,
+            crate::model::ColumnFaceReference::VerticalPanel,
+        )?,
+    )
+}
+
+fn checked_girder_faces(
+    elem: &ElementData,
+    faces: [Result<GirderColumnFace, String>; 2],
+) -> Option<[Result<GirderColumnFace, String>; 2]> {
     if let [Ok(i), Ok(j)] = &faces {
         if i.position_mm >= j.position_mm {
             let reason = format!(
@@ -137,6 +170,20 @@ pub fn girder_column_face_candidates(
     elem: &ElementData,
     adjacency: &NodeAdjacency,
 ) -> Option<[Result<GirderColumnFace, String>; 2]> {
+    girder_face_candidates(
+        model,
+        elem,
+        adjacency,
+        crate::model::ColumnFaceReference::Actual(elem),
+    )
+}
+
+fn girder_face_candidates(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+    reference: crate::model::ColumnFaceReference<'_>,
+) -> Option<[Result<GirderColumnFace, String>; 2]> {
     if !elem.kind.is_primary_frame_support()
         || !model
             .element_section(elem)
@@ -171,10 +218,22 @@ pub fn girder_column_face_candidates(
             if connected.peek().is_none() {
                 return Err("接続柱がありません".into());
             }
-            let mut candidates = connected.filter_map(|col| {
+            let lower = if matches!(reference, crate::model::ColumnFaceReference::VerticalPanel) {
+                let columns = connected.by_ref().collect::<Vec<_>>();
+                if columns.len() != 2 {
+                    return Err("上下に柱が1本ずつ必要です".into());
+                }
+                let lower =
+                    crate::panel_zone::select_panel_column(model, elem.nodes[side], &columns)
+                        .map_err(|reason| reason.to_string())?;
+                Some(lower)
+            } else {
+                None
+            };
+            let mut candidates = lower.into_iter().chain(connected).filter_map(|col| {
                 model
                     .girder_exit_at_column_face_mm(
-                        elem,
+                        reference,
                         col,
                         elem.nodes[side],
                         ends[side],
@@ -261,7 +320,7 @@ pub fn girder_column_face_misses_due_to_offset(
                 reference.columns.contains(&col.id)
                     && matches!(
                         model.girder_exit_at_column_face_mm(
-                            elem,
+                            crate::model::ColumnFaceReference::Actual(elem),
                             col,
                             elem.nodes[side],
                             ends[side],

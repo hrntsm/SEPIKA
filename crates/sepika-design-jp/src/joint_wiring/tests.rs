@@ -3793,12 +3793,12 @@ fn panel_758_collect(
 }
 
 fn add_panel_face_fixture_points(model: &Model, rows: &mut [Vec<(f64, [f64; 6])>]) {
-    use sepika_core::face_distance::girder_column_faces;
+    use sepika_core::face_distance::vertical_panel_girder_faces;
     use sepika_core::panel_zone::{panel_joint_planes, steel_panel_column_sections};
     let adjacency = NodeAdjacency::primary_frame(model);
     for elem in &model.elements {
         if let (Some([i, j]), Some(row)) = (
-            girder_column_faces(model, elem, &adjacency),
+            vertical_panel_girder_faces(model, elem, &adjacency),
             rows.get_mut(elem.id.index()),
         ) {
             for (side, face) in [i, j].into_iter().enumerate() {
@@ -3809,22 +3809,12 @@ fn add_panel_face_fixture_points(model: &Model, rows: &mut [Vec<(f64, [f64; 6])>
         }
     }
     let node = NodeId(0);
-    let Some(adopted) = model.element(ElemId(0)) else {
-        return;
-    };
     for flange in panel_joint_planes(model, node, &model.elements)
         .into_iter()
         .flat_map(|plane| plane.beams)
         .filter_map(|beam| beam.flanges.ok())
     {
-        let Ok(cuts) = steel_panel_column_sections(
-            model,
-            node,
-            adopted.id,
-            flange,
-            sepika_core::panel_zone::PanelStrengthBasis::Design,
-            &model.elements,
-        ) else {
+        let Ok(cuts) = steel_panel_column_sections(model, node, flange, &model.elements) else {
             continue;
         };
         for cut in cuts {
@@ -3859,7 +3849,7 @@ fn panel_758_assert_demands<const N: usize>(checks: &[CheckOutcome], expected: [
 #[test]
 fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state() {
     use crate::{run_member_design_checks_from_saved_response, MemberDesignCheckOptions};
-    use sepika_core::face_distance::girder_column_faces;
+    use sepika_core::face_distance::vertical_panel_girder_faces;
     use sepika_core::ids::LoadCaseId;
     use sepika_core::model::{LoadCase, MemberLoad, MemberLoadKind, NodalLoad};
     use sepika_element::frame::beam::MemberForces;
@@ -3891,7 +3881,7 @@ fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state
     let adjacency = NodeAdjacency::primary_frame(&model);
     let mut girders =
         [(-400e6, &model.elements[2]), (400e6, &model.elements[3])].map(|(moment, beam)| {
-            let ends = girder_column_faces(&model, beam, &adjacency).unwrap();
+            let ends = vertical_panel_girder_faces(&model, beam, &adjacency).unwrap();
             let values = [0.0, 0.0, 0.0, 0.0, 0.0, moment];
             (
                 beam.id,
@@ -3924,7 +3914,7 @@ fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state
             &MemberDesignCheckOptions {
                 term: LoadTerm::Short,
                 steel_panel_column_face_forces: columns,
-                rc_beam_qd1_face_forces: girders,
+                steel_panel_girder_face_forces: girders,
                 load: MemberLoadSource::Response(&terms),
                 ..Default::default()
             },
@@ -3966,7 +3956,7 @@ fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state
         &MemberDesignCheckOptions {
             term: LoadTerm::Short,
             steel_panel_column_face_forces: &different_sides,
-            rc_beam_qd1_face_forces: &unloaded,
+            steel_panel_girder_face_forces: &unloaded,
             load: MemberLoadSource::Response(&terms),
             ..Default::default()
         },
@@ -4267,22 +4257,16 @@ fn panel_758_different_depths_are_independent_only_on_separate_column_axes() {
 }
 
 #[test]
-fn panel_758_inclined_steel_columns_do_not_produce_standard_checks() {
+fn panel_758_inclined_steel_columns_use_face_forces_only() {
     let forces = [[0.0; 6]; 4];
     for nz in [0.8_f64, 0.1] {
         let mut model = panel_758_model(0.0);
         let nx = (1.0 - nz * nz).sqrt();
         model.nodes[1].coord = [-3000.0 * nx, 0.0, 3000.0 - 3000.0 * nz];
         model.nodes[2].coord = [3000.0 * nx, 0.0, 3000.0 + 3000.0 * nz];
-        // 人工断面力だけでは傾斜柱の実境界断面力を補わないため、材端力経路も未算定。
         let checks = panel_758_checks(&model, &forces, None);
         assert_eq!(checks.len(), 2);
-        assert!(checks
-            .iter()
-            .all(|o| matches!(o, CheckOutcome::Skipped { .. })));
-        assert!(checks.iter().all(
-            |o| matches!(o, CheckOutcome::Skipped { reason } if !reason.contains("曲げ回転軸が水平でない"))
-        ), "{checks:?}");
+        assert!(checks.iter().all(|o| matches!(o, CheckOutcome::Checked(result) if result.basis.contains("鉛直パネル仮定"))), "{checks:?}");
         // 解析MS応答による傾斜柱の検定は本判断で拡張しない。
         let ms = Some([200e6 * nz, 100e6]);
         let outcomes = panel_758_collect(&model, &forces, ms);
@@ -4423,16 +4407,24 @@ fn steel_h_and_round_panel_yield_require_the_resistance_plates_actual_thickness(
 }
 
 #[test]
-fn panel_758_nonvertical_upper_column_blocks_members_and_ms_paths() {
+fn panel_758_inclined_upper_column_uses_vertical_lower_column_but_rejects_ms() {
     let mut model = panel_758_model(0.0);
     model.nodes[2].coord = [3000.0, 0.0, 4500.0];
-    for ms in [None, Some([0.0, 300e6])] {
-        let checks = panel_758_checks(&model, &[[0.0; 6]; 4], ms);
-        assert_eq!(checks.len(), 2);
-        assert!(checks.iter().all(
-            |o| matches!(o,CheckOutcome::Skipped{reason} if reason.contains("同一の鉛直材軸"))
-        ));
-    }
+    let checks = panel_758_checks(&model, &[[0.0; 6]; 4], None);
+    assert_eq!(checks.len(), 2);
+    assert!(
+        checks
+            .iter()
+            .all(|o| matches!(o,CheckOutcome::Checked(r) if r.detail.contains("材軸方向"))),
+        "{checks:?}"
+    );
+    let ms = panel_758_collect(&model, &[[0.; 6]; 4], Some([0., 300e6]));
+    assert!(
+        ms.iter().any(
+            |(_, _, o)| matches!(o,CheckOutcome::Skipped{reason} if reason.contains("解析MS"))
+        ),
+        "{ms:?}"
+    );
 }
 
 #[test]

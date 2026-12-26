@@ -123,13 +123,13 @@ impl NonlinearPanel {
         } else {
             PanelStrengthBasis::Nominal
         };
-        let columns = steel_panel_column_sections(
+        let columns = steel_panel_column_sections(model, node, positions, &model.elements)
+            .map_err(|reason| invalid(&reason))?;
+        sepika_core::panel_zone::uniform_vertical_panel_strength_mpa(
             model,
             node,
-            joint.column,
-            positions,
+            &columns,
             strength_basis,
-            &model.elements,
         )
         .map_err(|reason| invalid(&reason))?;
         let area_mm2 = adopted.resolved_area().map_err(|reason| invalid(&reason))?;

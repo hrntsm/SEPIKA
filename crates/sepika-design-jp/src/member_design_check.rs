@@ -189,12 +189,14 @@ pub struct MemberDesignCheckOptions<'a> {
     pub load: MemberLoadSource<'a>,
     /// 検定条件（長期/短期）。
     pub term: LoadTerm,
-    /// 同じ保存応答の実柱面内力。RC梁の実材端検定とS仕口パネルの短期検定に使う。
+    /// 同じ保存応答の実柱面内力。RC梁の実材端検定に使う。
     pub rc_beam_qd1_face_forces: &'a [(ElemId, GirderColumnFaceEnds)],
     /// 上記と同じ実柱面の重力参照内力。保存位置を推定して補わない。
     pub rc_beam_qd1_gravity_faces: &'a [(ElemId, GirderColumnFaceEnds)],
     /// 同じ解析結果のS造仕口フランジ位置における切断側別の柱断面力。
     pub steel_panel_column_face_forces: &'a [SteelPanelColumnFaceForce],
+    /// 接合部パネル用に、鉛直化した下柱の側面で求めた梁端力。
+    pub steel_panel_girder_face_forces: &'a [(ElemId, GirderColumnFaceEnds)],
     /// 壁展開時の元壁版と生成要素の対応。壁版のない要素fixtureではNoneを許す。
     pub wall_index: Option<&'a sepika_core::wall_expand::WallExpansionIndex>,
     /// 検定する荷重ケース・組合せの既存キー。
@@ -804,6 +806,7 @@ pub fn run_confirmed_static_member_design_checks(
         rc_column_face_forces: &result.rc_column_face_forces,
         rc_beam_qd1_face_forces: &result.girder_column_face_forces,
         steel_panel_column_face_forces: &result.steel_panel_column_face_forces,
+        steel_panel_girder_face_forces: &result.steel_panel_girder_face_forces,
         rc_deflection_combination: match solved.source() {
             sepika_solver::statics::analysis::ConfirmedStaticSource::Combination(id) => Some(*id),
             sepika_solver::statics::analysis::ConfirmedStaticSource::Case(_) => None,
@@ -3306,10 +3309,11 @@ fn run_member_design_checks_impl(
         panel_moments,
         crate::joint_wiring::PanelFaceInputs {
             columns: Some(options.steel_panel_column_face_forces),
-            girders: Some(options.rc_beam_qd1_face_forces),
+            girders: Some(options.steel_panel_girder_face_forces),
             terms: response_terms,
         },
         term,
+        &mut diagnostics,
     );
 
     let wall_checks = crate::joint_wiring::collect_wall_design_checks_for_case(

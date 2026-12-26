@@ -209,6 +209,7 @@ pub fn collect_frame_joint_checks(
         panel_moments,
         Default::default(),
         term,
+        &mut Vec::new(),
     )
 }
 
@@ -218,6 +219,7 @@ pub(crate) fn collect_joint_checks_impl(
     panel_moments: &[(NodeId, [f64; 2])],
     steel_panel_faces: steel_panel::PanelFaceInputs<'_>,
     term: LoadTerm,
+    diagnostics: &mut Vec<sepika_core::diagnostic::Diagnostic>,
 ) -> Vec<JointCheck> {
     let mut out = Vec::new();
 
@@ -287,7 +289,7 @@ pub(crate) fn collect_joint_checks_impl(
                     .zip(panel_loads.as_ref())
                     .map(|(adjacency, (horizontal, all))| (adjacency, horizontal, all)),
             ),
-            &mut out,
+            (&mut out, diagnostics),
         );
     }
 
@@ -313,7 +315,7 @@ fn member_infos<'a>(
         }
         let sec = model.element_section(elem);
         let mat = model.element_material(elem);
-        let (Some(sec), Some(mat)) = (sec, mat) else {
+        let (Some(sec), Some(_)) = (sec, mat) else {
             continue;
         };
         let length = model.member_length(elem);
@@ -326,7 +328,6 @@ fn member_infos<'a>(
         members.push(MemberInfo {
             elem,
             sec,
-            mat,
             forces,
             member_kind,
         });

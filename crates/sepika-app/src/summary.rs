@@ -2452,6 +2452,7 @@ mod tests {
                 rc_column_face_forces: Vec::new(),
                 support_reactions: None,
                 steel_panel_column_face_forces: Vec::new(),
+                steel_panel_girder_face_forces: Vec::new(),
                 column_end_axial_forces: Vec::new(),
                 column_end_horizontal_forces: Vec::new(),
             },

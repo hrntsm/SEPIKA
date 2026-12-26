@@ -224,6 +224,9 @@ pub struct StaticOnce {
     pub girder_column_face_forces: Vec<(ElemId, GirderColumnFaceEnds)>,
     /// S造仕口パネルの上下フランジ位置で回収した、荷重込みの柱材軸力。
     pub steel_panel_column_face_forces: Vec<SteelPanelColumnFaceForce>,
+    /// S造接合部パネル用の梁端力。鉛直化した下柱の側面で回収した i/j 端順。
+    #[serde(default)]
+    pub steel_panel_girder_face_forces: Vec<(ElemId, GirderColumnFaceEnds)>,
     /// 通常RC柱検定の大梁面の断面力。該当柱のみ、i/j端順。
     #[serde(default)]
     pub rc_column_face_forces: Vec<(ElemId, RcColumnFaceEnds)>,
@@ -256,6 +259,7 @@ impl StaticOnce {
             girder_column_face_forces: Vec::new(),
             rc_column_face_forces: Vec::new(),
             steel_panel_column_face_forces: Vec::new(),
+            steel_panel_girder_face_forces: Vec::new(),
         }
     }
 }
@@ -416,6 +420,9 @@ pub fn superpose_recorded_responses(
         girder_column_face_forces: superpose_girder_column_faces(terms)?,
         rc_column_face_forces: superpose_rc_column_faces(terms),
         steel_panel_column_face_forces: steel_panel_faces::superpose(terms)?,
+        steel_panel_girder_face_forces: superpose_faces(terms, |r| {
+            &r.steel_panel_girder_face_forces
+        })?,
         column_end_horizontal_forces: superpose_column_end_forces(
             terms,
             |res| &res.column_end_horizontal_forces,
@@ -511,13 +518,18 @@ fn superpose_column_end_forces<T: Copy + Default>(
 pub fn superpose_girder_column_faces(
     terms: &[(&StaticOnce, f64)],
 ) -> Result<Vec<(ElemId, GirderColumnFaceEnds)>, SolveError> {
+    superpose_faces(terms, |r| &r.girder_column_face_forces)
+}
+
+fn superpose_faces(
+    terms: &[(&StaticOnce, f64)],
+    faces: fn(&StaticOnce) -> &Vec<(ElemId, GirderColumnFaceEnds)>,
+) -> Result<Vec<(ElemId, GirderColumnFaceEnds)>, SolveError> {
     let nonzero = || terms.iter().filter(|(_, factor)| *factor != 0.0);
-    let base = nonzero().next().or_else(|| {
-        terms
-            .iter()
-            .find(|(res, _)| !res.girder_column_face_forces.is_empty())
-    });
-    let mut sum = base.map_or_else(Vec::new, |(res, _)| res.girder_column_face_forces.clone());
+    let base = nonzero()
+        .next()
+        .or_else(|| terms.iter().find(|(res, _)| !faces(res).is_empty()));
+    let mut sum = base.map_or_else(Vec::new, |(res, _)| faces(res).clone());
     for face in sum
         .iter_mut()
         .flat_map(|(_, ends)| ends.iter_mut().flatten())
@@ -526,13 +538,12 @@ pub fn superpose_girder_column_faces(
         face.opposite = None;
     }
     for (res, factor) in nonzero() {
-        if sum.len() != res.girder_column_face_forces.len() {
+        if sum.len() != faces(res).len() {
             return Err(SolveError::InvalidInput(
                 "合成する結果間で実柱面の大梁数が一致しません".into(),
             ));
         }
-        for ((id, dest), (source_id, source)) in sum.iter_mut().zip(&res.girder_column_face_forces)
-        {
+        for ((id, dest), (source_id, source)) in sum.iter_mut().zip(faces(res)) {
             if id != source_id {
                 return Err(SolveError::InvalidInput(format!(
                     "合成する結果間で実柱面の大梁IDが一致しません（{}と{}）",
@@ -595,8 +606,10 @@ fn recover_girder_column_faces(
     adjacency: &NodeAdjacency,
     section: Option<&LoadedFrameSection>,
     results: &mut Vec<(ElemId, GirderColumnFaceEnds)>,
+    panel_results: &mut Vec<(ElemId, GirderColumnFaceEnds)>,
 ) {
-    if let Some([i, j]) = girder_column_faces(model, elem, adjacency) {
+    let recover = |[i, j]: [Result<GirderColumnFace, String>; 2],
+                   results: &mut Vec<(ElemId, GirderColumnFaceEnds)>| {
         results.push((
             elem.id,
             [(0, i), (1, j)].map(|(side, face)| {
@@ -626,6 +639,14 @@ fn recover_girder_column_faces(
                 })
             }),
         ));
+    };
+    if let Some(faces) = girder_column_faces(model, elem, adjacency) {
+        recover(faces, results);
+        if let Some(faces) =
+            sepika_core::face_distance::vertical_panel_girder_faces(model, elem, adjacency)
+        {
+            recover(faces, panel_results);
+        }
     }
 }
 
@@ -753,6 +774,7 @@ fn recover_static(
     let mut rc_column_face_forces = Vec::new();
     let steel_panel_sections = steel_panel_faces::recovery_sections(model, &adjacency);
     let mut steel_panel_column_face_forces = Vec::new();
+    let mut steel_panel_girder_face_forces = Vec::new();
     let seismic_axis = sepika_core::model::standard_seismic_case_axis(&physical.source.name);
     let mut seismic_forces = seismic_axis.map(|_| {
         Box::new(SeismicForces {
@@ -824,6 +846,7 @@ fn recover_static(
                 &adjacency,
                 Some(&response.section),
                 &mut girder_column_face_forces,
+                &mut steel_panel_girder_face_forces,
             );
             steel_panel_faces::recover(
                 &steel_panel_sections[index],
@@ -845,6 +868,7 @@ fn recover_static(
                 &adjacency,
                 None,
                 &mut girder_column_face_forces,
+                &mut steel_panel_girder_face_forces,
             );
             steel_panel_faces::recover(
                 &steel_panel_sections[index],
@@ -951,6 +975,7 @@ fn recover_static(
             girder_column_face_forces,
             rc_column_face_forces,
             steel_panel_column_face_forces,
+            steel_panel_girder_face_forces,
             column_end_horizontal_forces,
             column_end_axial_forces,
         },
