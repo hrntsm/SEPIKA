@@ -4,6 +4,8 @@ use super::{document::Chapter, BTreeMap, Serialize};
 #[derive(Serialize)]
 pub(super) struct Index<'a> {
     pub report_id: &'a str,
+    #[serde(skip)]
+    pub figure_ids: BTreeMap<&'a str, &'a str>,
     pub locations: BTreeMap<&'a str, Location<'a>>,
 }
 
@@ -64,9 +66,10 @@ impl<'a> Index<'a> {
                 }
             }
         }
-        let mut files = std::collections::HashSet::new();
+        let mut figure_ids = BTreeMap::new();
+        let mut ids = std::collections::HashSet::new();
         for f in chapters.iter().flat_map(Chapter::figures) {
-            if !files.insert(&f.file) {
+            if figure_ids.insert(f.file.as_str(), f.id.as_str()).is_some() || !ids.insert(&f.id) {
                 return Err(format!("図面の重複　{}", f.file));
             }
             for id in f.items.iter().filter_map(|item| item.target.as_deref()) {
@@ -80,7 +83,7 @@ impl<'a> Index<'a> {
         }
         for row in chapters.iter().flat_map(Chapter::rows) {
             if let Some(path) = &row.figure {
-                if !files.contains(path) {
+                if !figure_ids.contains_key(path.as_str()) {
                     return Err(format!("記載事項の掲載図がありません　{path}"));
                 }
                 let target = row
@@ -96,6 +99,7 @@ impl<'a> Index<'a> {
         }
         Ok(Self {
             report_id,
+            figure_ids,
             locations,
         })
     }

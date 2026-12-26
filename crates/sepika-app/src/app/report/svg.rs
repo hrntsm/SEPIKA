@@ -198,7 +198,7 @@ pub(super) fn render(f: &Figure, index: &Index<'_>, base: &str) -> String {
         escape(&wrap(&f.title, 83)[0])
     )
     .unwrap();
-    let top = graphic(&mut body, f, Some((index, base)));
+    let (top, _) = graphic(&mut body, f, Some((index, base)));
     writeln!(body,r##"<rect x="32" y="{top}" width="976" height="38" rx="4" fill="#e4f1ef"/><text x="48" y="{}" fill="#14564e">{}</text>"##,top+24,escape(f.legend)).unwrap();
     let mut y = top + 65;
     for item in &f.items {
@@ -236,19 +236,22 @@ pub(super) fn render(f: &Figure, index: &Index<'_>, base: &str) -> String {
     )
 }
 
-pub(super) fn print_graphic(f: &Figure) -> String {
+pub(super) fn print_graphic(f: &Figure) -> (String, usize) {
     let mut body = String::new();
-    let top = graphic(&mut body, f, None);
+    let (top, omitted) = graphic(&mut body, f, None);
     if body.is_empty() {
-        return body;
+        return (body, omitted);
     }
     let height = top - 80;
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 80 1040 {height}" width="1040" height="{height}" font-family="BIZ UDPGothic" font-size="15" fill="#17364d">{body}</svg>"##
-    )
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 80 1040 {height}" width="1040" height="{height}" font-family="BIZ UDPGothic" font-size="17" fill="#17364d">{body}</svg>"##
+    );
+    (svg, omitted)
 }
 
-fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> usize {
+fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> (usize, usize) {
+    let print = links.is_none();
+    let mut omitted = 0;
     let v = View::fit(f);
     let mut top = 80;
     if let Some(plot) = &f.plot {
@@ -281,16 +284,35 @@ fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> 
         let (color, _, width, dash) = paint(item.ink);
         let width = width.min(2.5);
         let label = escape(&item.label);
-        let w = (item
-            .label
-            .chars()
-            .map(|ch| if ch.is_ascii() { 9. } else { 16. })
-            .sum::<f64>()
-            + 20.)
-            .clamp(46., 180.);
+        let w = if print {
+            let width = 20.
+                + item
+                    .label
+                    .chars()
+                    .map(|ch| if ch.is_ascii_digit() { 12. } else { 18. })
+                    .sum::<f64>();
+            if width > 220. {
+                omitted += 1;
+                continue;
+            }
+            width.max(46.)
+        } else {
+            (20. + item
+                .label
+                .chars()
+                .map(|ch| if ch.is_ascii() { 9. } else { 16. })
+                .sum::<f64>())
+            .clamp(46., 180.)
+        };
+        let margin = if print { 112. + w / 2. } else { 105. };
         let Some([a, b]) = (0..16)
             .flat_map(|n| {
-                [1., -1.].map(move |sign| [x.clamp(105., 935.), y + sign * (22. + n as f64 * 28.)])
+                [1., -1.].map(move |sign| {
+                    [
+                        x.clamp(margin, 1040. - margin),
+                        y + sign * (22. + n as f64 * 28.),
+                    ]
+                })
             })
             .find(|[a, b]| {
                 (115.0..505.0).contains(b)
@@ -299,6 +321,7 @@ fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> 
                     })
             })
         else {
+            omitted += 1;
             continue;
         };
         taken.push(([a, b], w));
@@ -312,5 +335,5 @@ fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> 
         }
     }
     body.push_str(&badges);
-    top
+    (top, omitted)
 }

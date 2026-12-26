@@ -110,6 +110,8 @@ D05 の対象判定もこの方向では保留する。図表・JSON・Markdown 
 
 [ADR 0257](../adr/0257-crate-dependencies.md) に従い、荷重・力学量・規準の適用や採否は各担当層で記録し、job は計算を組み立てる。app 内で結果の有効性、記載事項、設計者記述、文書を対応付ける。io はファイル入出力、gui は操作・表示を担う。外部 AI 接続は前提にしない。
 
-単独 PDF では [app の変換](../../crates/sepika-app/src/app/report/pdf.rs)で HTML・Markdown と同じ章の並び、注記、表の見出しとセル、注意表示、図番号、略図、凡例、明細、不足理由を印刷用に取り出す。[組版](../../crates/sepika-pdf/src/lib.rs)にモデルや解析結果を渡さない。文字列と図はメモリ内で渡し、固定テンプレートだけを実行する。[保存](../../crates/sepika-io/src/report.rs)では生成済みのバイト列を一時ファイルに書き、同期に成功した後に置き換える。現在の単独 PDF と ZIP は別の出力操作で、計算書 ID も別になる。ページ索引と ZIP への同梱は未対応。
+単独 PDF では [app の変換](../../crates/sepika-app/src/app/report/pdf.rs)で HTML・Markdown と同じ章の並び、注記、表の見出しとセル、注意表示、図番号、略図、凡例、明細、不足理由を印刷用に取り出す。[組版](../../crates/sepika-pdf/src/lib.rs)にモデルや解析結果を渡さない。文字列と図はメモリ内で渡し、固定テンプレートだけを実行する。[保存](../../crates/sepika-io/src/report.rs)では生成済みのバイト列を一時ファイルに書き、同期に成功した後に置き換える。現在の単独 PDF と ZIP は別の出力操作で、計算書 ID も別になる。ページ索引のファイル出力と ZIP への同梱は未対応。
+
+[共通の根拠索引](../../crates/sepika-app/src/app/report/links.rs)で行・セルの参照先、参照元、掲載図を照合する。図の相対パスから図番号への対応は組版前の照合用で、JSON の形式は変えない。PDF 内では行の参照 ID と図番号を区別し、表番号・行番号・通し頁は [テンプレート](../../crates/sepika-pdf/src/report.typ)で解決する。印刷上の位置を計算根拠の識別に使わない。
 
 照合元は [共通参照](../../crates/sepika-app/src/app/references.rs)、[有効性](../../crates/sepika-app/src/app/result_validity.rs)、[診断](../../crates/sepika-app/src/app/diagnostics.rs)と[診断出力](../../crates/sepika-app/src/app/diagnostics/output.rs)。保存時の診断から現在の成功を復元しない。[ルートの適用範囲](../../docs/design/seismic/horizontal-capacity/rc-routes.md)や[保有水平耐力の採用保留](../../docs/design/seismic/01_保有水平耐力の判定.md)を維持し、記録が不足する量は計算側の記録追加又は別途照査の対象に残す。

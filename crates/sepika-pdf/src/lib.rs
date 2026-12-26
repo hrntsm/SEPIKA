@@ -47,16 +47,34 @@ pub enum Block<'a> {
         snapshot: &'a str,
         legend: &'a str,
         svg: String,
-        items: Vec<(&'a str, &'a str)>,
+        unplaced: usize,
+        items: Vec<Item<'a>>,
         gaps: &'a [String],
     },
 }
 
 #[derive(Serialize)]
+pub struct Item<'a> {
+    pub label: &'a str,
+    pub detail: &'a str,
+    pub target: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+pub struct Reference<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
+}
+
+#[derive(Default, Serialize)]
 pub struct Row<'a> {
     pub cells: &'a [String],
     pub attention: bool,
-    pub figure: Option<&'a str>,
+    pub target: Option<&'a str>,
+    pub jumps: &'a [(usize, String)],
+    pub related: Vec<Reference<'a>>,
+    pub backlinks: Vec<Reference<'a>>,
+    pub figures: Vec<&'a str>,
 }
 
 struct ReportWorld {
@@ -115,7 +133,7 @@ pub fn render(document: &PrintDocument<'_>) -> Result<Vec<u8>, String> {
     result
 }
 
-fn typeset(document: &PrintDocument<'_>) -> Result<Vec<u8>, String> {
+fn world(document: &PrintDocument<'_>) -> Result<ReportWorld, String> {
     let fonts = [
         &include_bytes!("../fonts/BIZUDPGothic-Regular.ttf")[..],
         &include_bytes!("../fonts/BIZUDPGothic-Bold.ttf")[..],
@@ -133,14 +151,17 @@ fn typeset(document: &PrintDocument<'_>) -> Result<Vec<u8>, String> {
             c as u32
         ));
     }
-    let world = ReportWorld {
+    Ok(ReportWorld {
         library: LazyHash::new(Library::default()),
         book: LazyHash::new(FontBook::from_fonts(&fonts)),
         fonts,
         source: Source::detached(include_str!("report.typ")),
         data: Bytes::new(json.into_bytes()),
-    };
-    let result = typst::compile(&world);
+    })
+}
+
+fn typeset(document: &PrintDocument<'_>) -> Result<Vec<u8>, String> {
+    let result = typst::compile(&world(document)?);
     let pages = result
         .output
         .map_err(|e| format!("PDF 組版に失敗しました　{}", diagnostic(&e)))?;
@@ -150,34 +171,6 @@ fn typeset(document: &PrintDocument<'_>) -> Result<Vec<u8>, String> {
     typst_pdf::pdf(&pages, &Default::default())
         .map_err(|e| format!("PDF 生成に失敗しました　{}", diagnostic(&e)))
 }
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn render_note(note: &str) -> Result<Vec<u8>, String> {
-        let cells = ["支点反力".into(), "記録なし".into()];
-        render(&PrintDocument{
-            report_id:"sample",version:"1",revision:1,generation:7,route_x:"未指定",route_y:"ルート２",
-            omitted:vec!["12"],
-            chapters:vec![Chapter{title:"06　応力解析",blocks:vec![
-                Block::Note{text:note},
-                Block::Table{title:"記録",columns:&["項目","内容"],rows:vec![Row{cells:&cells,attention:true,figure:Some("F01")}]},
-                Block::Figure{id:"F01",title:"略図",snapshot:"7",legend:"凡例",
-                    svg:r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50"><path d="M0 0L100 40" stroke="black"/></svg>"#.into(),
-                    items:vec![("A","記録なし")],gaps:&["応答の記録なし".into()]},
-            ]}]
-        })
-    }
-
-    #[test]
-    fn 日本語と図表を組版し入力を命令として実行しない() {
-        let pdf = render_note(r#"#panic("失敗") #read("秘密") [日本語] <> &"#).unwrap();
-        assert!(pdf.starts_with(b"%PDF-"));
-        assert!(pdf.windows(5).any(|s| s == b"%%EOF"));
-    }
-
-    #[test]
-    fn 同梱フォントにない文字はコード位置を示して中止する() {
-        assert!(render_note("\u{10ffff}").unwrap_err().contains("U+10FFFF"));
-    }
-}
+mod tests;
