@@ -225,6 +225,28 @@ fn inclined_column_pure_axial_force_has_no_spurious_panel_moment() {
 }
 
 #[test]
+fn inclined_column_with_centered_beam_calculates_vertical_panel_demand() {
+    let n = [NX, 0.0, NZ];
+    let e = [NZ, 0.0, -NX];
+    let v = 20_000.0;
+    let mut model = inclined_model(0.0);
+    model.load_cases[0].nodal = vec![NodalLoad::manual(
+        NodeId(2),
+        [
+            100_000.0 * n[0] + v * e[0],
+            0.0,
+            100_000.0 * n[2] + v * e[2],
+            0.0,
+            0.0,
+            0.0,
+        ],
+    )];
+    let check = solve_and_check(&model);
+    let expected = -(DB / NZ) * v;
+    close(pm(&check), expected, 1e-3 * expected.abs());
+}
+
+#[test]
 fn inclined_column_transverse_shear_and_bending_follow_actual_arm() {
     for v in [20_000.0, -35_000.0, 80_000.0] {
         let mut model = inclined_model(50.0);

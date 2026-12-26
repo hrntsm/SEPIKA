@@ -237,6 +237,54 @@ impl Model {
             let mut cap = [f64::NEG_INFINITY, f64::INFINITY];
             if v[0].abs() > 32.0 * f64::EPSILON {
                 clip(&mut cap, p[0], v[0], [0.0, length_mm])?;
+                // 接合節点で分割した同一直線上の柱は、実柱面の判定では連続した
+                // 柱として扱う。梁が接合節点を通る傾斜柱では、片側の要素だけを
+                // 見ると梁材軸が端面で終わり、側面の出口を失う。
+                for other in &self.elements {
+                    if other.id == column.id
+                        || !other.nodes.contains(&node)
+                        || !other.kind.is_primary_frame_support()
+                        || self
+                            .member_section_at_node(other, node)
+                            .is_none_or(|other_section| {
+                                other_section.shape != section.shape
+                                    || other_section.frame_use != Some(FrameSectionUse::Column)
+                            })
+                        || other.local_axis.ref_vector != column.local_axis.ref_vector
+                    {
+                        continue;
+                    }
+                    let Some(other_reference) = other.nodes.get(0..2).and_then(|ids| {
+                        Some([
+                            self.node(*ids.first()?)?.coord,
+                            self.node(*ids.get(1)?)?.coord,
+                        ])
+                    }) else {
+                        continue;
+                    };
+                    let Ok([other_a, other_b]) =
+                        actual_beam_axis_ends(other_reference, other.end_offsets_mm)
+                    else {
+                        continue;
+                    };
+                    let other_length = dist(other_a, other_b);
+                    if !other_length.is_finite() || other_length <= 0.0 {
+                        continue;
+                    }
+                    let other_axis =
+                        sub(other_b, other_a).map(|component| component / other_length);
+                    if dot(axis, other_axis).abs() < 1.0 - 32.0 * f64::EPSILON {
+                        continue;
+                    }
+                    let t_a = dot(sub(other_a, origin_mm), inward);
+                    let t_b = dot(sub(other_b, origin_mm), inward);
+                    let lo = t_a.min(t_b);
+                    let hi = t_a.max(t_b);
+                    if hi >= cap[0] - tol_mm && lo <= cap[1] + tol_mm {
+                        cap[0] = cap[0].min(lo);
+                        cap[1] = cap[1].max(hi);
+                    }
+                }
             }
             let finite_span = [
                 cap[0].max(0.0) - tol_mm,
