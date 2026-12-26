@@ -45,4 +45,4 @@
 
 低レベル収集の早期エラーを除去し、RC柱・RC大梁ともに対象部材だけを理由付き未検定として返す既存契約へ戻した。`rc_ultimate_beam_hinge_shear` 12件と `rc_ultimate_clear_span` 3件を再実行して全件成功した。`rc_column_long_term_shear` は、確認できる幾何では従来どおり長期せん断を検定し、内法を確認できない14ケースでは公開準備計算が部材IDと理由付きで停止することを確認する回帰へ更新した。再実行は50 passed、0 failedだった。
 
-影響7クレートの Clippy は警告なしで成功し、`check-deps` は直接依存49件と責務・診断台帳を確認した。`check-docs` は文書リンクと索引を確認して成功した。
+影響7クレートの全試験を最終差分で再実行し、終了コード0で完了した。影響7クレートの Clippy は警告なしで成功し、`check-deps` は直接依存49件と責務・診断台帳を確認した。`check-docs` は文書リンクと索引を確認して成功した。GUI単体試験 `rc_column_with_no_clear_span_stops_preparation_before_analysis_and_ultimate_check` は1 passed、0 failedで、内法不明のRC柱が解析・終局検定へ進まないことを確認した。アプリ・GUIの全試験と `mdbook build` は未実行である。
