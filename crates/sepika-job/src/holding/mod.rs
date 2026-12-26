@@ -107,6 +107,10 @@ pub struct HoldingEvidence {
     pub ds: PointRecord,
     pub capacity: PointRecord,
     pub ds_mechanism: MechanismType,
+    #[serde(default)]
+    pub member_ranks: Vec<(ElemId, MemberRank)>,
+    #[serde(default)]
+    pub manual_rank: Option<MemberRank>,
     pub layers: Vec<sepika_design_jp::secondary::holding_ds::LayerComparison>,
 }
 
@@ -530,6 +534,7 @@ impl HoldingDemand<'_> {
                 })
                 .collect::<Result<Vec<_>, String>>()
         };
+        let member_ranks = evaluated.member_ranks().to_vec();
         let assessment = evaluated.compare_layers(
             above_ground.iter().map(|layer| {
                 let i = layer.index;
@@ -566,6 +571,8 @@ impl HoldingDemand<'_> {
                 capacity_layer_forces,
             ),
             ds_mechanism: mechanism.clone(),
+            member_ranks,
+            manual_rank: input.manual_rank,
             layers: assessment.layers,
         });
         output.shortfalls = assessment.shortfalls;
