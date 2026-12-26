@@ -47,7 +47,7 @@ pub fn run(output: Option<PathBuf>, with_api: bool) -> anyhow::Result<()> {
         fs::copy(source.join(asset), &destination)
             .with_context(|| format!("{} を配置できません", destination.display()))?;
     }
-    let product_pages = pages.clone();
+    let mut product_pages = pages.clone();
     if with_api {
         collect_files(&output.join("api"), "html", &mut pages)?;
     }
@@ -65,6 +65,23 @@ pub fn run(output: Option<PathBuf>, with_api: bool) -> anyhow::Result<()> {
             .with_context(|| format!("ページのメタデータを設定できません: {path}"))?;
         fs::write(page, result)?;
     }
+    let example = output.join("guide/examples/office");
+    let status = Command::new(env!("CARGO"))
+        .current_dir(&root)
+        .args([
+            "run",
+            "--locked",
+            "-p",
+            "sepika-app",
+            "--example",
+            "report_office",
+            "--",
+        ])
+        .arg(&example)
+        .status()
+        .context("計算書の例題を起動できません")?;
+    anyhow::ensure!(status.success(), "計算書の例題を生成できません");
+    collect_files(&example, "html", &mut product_pages)?;
     let anchors = crate::check_docs::check_html_anchors(&output, &product_pages)?;
     println!("HTML のアンカー {anchors} 件を確認しました");
     Ok(())
