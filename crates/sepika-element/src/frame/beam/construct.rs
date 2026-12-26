@@ -437,10 +437,11 @@ impl BeamElement {
             }
         }
 
-        let (mass_properties, mass_properties_error) = match model.element_mass_properties(data) {
-            Ok(properties) => (properties, None),
-            Err(error) => (Default::default(), Some(error)),
-        };
+        let (mass_properties, mass_properties_error) =
+            match model.analysis_element_mass_properties(data) {
+                Ok(properties) => (properties, None),
+                Err(error) => (Default::default(), Some(error)),
+            };
 
         let beam = Self {
             id: data.id,

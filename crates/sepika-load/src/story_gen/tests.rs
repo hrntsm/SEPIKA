@@ -1014,8 +1014,8 @@ fn test_dynamic_mass_inertia_about_mass_center_3d() {
 }
 
 /// `model` の主架構線材（ダンパー要素を除く）が解析の質量行列へ与える総質量相当の
-/// 重量 [N]。実装（`analysis_mass_per_length`）と同じ [`Model::element_mass_properties`]
-/// から求める。
+/// 重量 [N]。実装（`analysis_mass_per_length`）と同じ
+/// [`Model::analysis_element_mass_properties`] から求める。
 fn main_frame_matrix_mass_equiv(model: &Model) -> f64 {
     let load_cfg = model.load_cfg.clone().unwrap_or_default();
     model
@@ -1030,7 +1030,7 @@ fn main_frame_matrix_mass_equiv(model: &Model) -> f64 {
         })
         .map(|e| {
             model
-                .element_mass_properties(e)
+                .analysis_element_mass_properties(e)
                 .unwrap()
                 .total_mass(model.member_length(e))
                 * GRAVITY_MM_S2
@@ -1041,9 +1041,9 @@ fn main_frame_matrix_mass_equiv(model: &Model) -> f64 {
 /// 両 MassMethod の公称並進総動的質量が一致することを確認する。
 /// `CorrectedLumped` は「質点質量合計＋主架構の質量行列総和」、`LumpedOnly` は
 /// 「質点質量合計」で総和が等しくなる。質量行列総和は実装と同じ
-/// [`Model::element_mass_properties`] から求める。合計が一致することは、各節点で
-/// クランプ `max(0, mass_equiv − matrix)` が発生していないことも意味する
-/// （負の差が 1 つでもあれば合計は一致しない）。
+/// [`Model::analysis_element_mass_properties`] から求める。補正質点方式は負の差を
+/// 切り上げず、負差・非有限なら生成を停止するため、生成成功時は補正質量が
+/// 付加重量だけになることをこの一致が確認する。
 fn generate_and_check_mass_methods(model: &Model) -> (StoryGenResult, StoryGenResult) {
     let corrected =
         generate_stories_with_opts(model, &[], true, MassMethod::CorrectedLumped).unwrap();
@@ -1227,7 +1227,7 @@ fn test_line_finish_and_extra_weight_survive_corrected_lumped() {
 }
 
 #[test]
-fn test_steel_weight_factor_increment_is_physical_based_in_corrected_lumped() {
+fn test_steel_weight_factor_scales_matrix_mass_and_stays_consistent() {
     let (len, area) = (4000.0, 90000.0);
     let cfg = LoadCfg {
         steel_weight_factor: 1.3,
@@ -1235,14 +1235,23 @@ fn test_steel_weight_factor_increment_is_physical_based_in_corrected_lumped() {
     };
     let model = single_beam_model(len, 7.85e-9, area, None, RigidZone::default(), Some(cfg));
     let (gen, lumped) = generate_and_check_mass_methods(&model);
-    let top = gen.rep_nodes[1].mass.expect("割増増分が質点に残る");
-    // 質点 = 質量行列（物理密度×g）× (factor − 1) の上端半分。
-    let body_physical = 7.85e-9 * area * len * GRAVITY_MM_S2;
-    let increment = body_physical * (1.3 - 1.0) / 2.0;
+    // 割増は要素分布質量へ一度だけ掛かり、躯体分の補正質点は残らない。
+    let analysis = model
+        .analysis_element_mass_properties(&model.elements[0])
+        .unwrap();
+    let body_mass = 7.85e-9 * area * len;
     assert!(
-        (top[0] - increment / GRAVITY_MM_S2).abs() < 1e-9 * (increment / GRAVITY_MM_S2),
-        "割増増分が物理質量ベースでない: {}",
-        top[0]
+        (analysis.mass_per_length * len - body_mass * 1.3).abs() < 1e-12,
+        "要素分布質量に割増が掛かっていない: {}",
+        analysis.mass_per_length * len
+    );
+    assert!(
+        gen.rep_nodes.iter().all(|node| node.mass.is_none()),
+        "躯体分の割増を補正質点へ二重計上している: {:?}",
+        gen.rep_nodes
+            .iter()
+            .map(|node| node.mass)
+            .collect::<Vec<_>>()
     );
     let m = lumped.rep_nodes[1].mass.expect("質点質量");
     let physical_half = 7.85e-9 * area * len * GRAVITY_MM_S2 * 1.3 / 2.0;
@@ -2431,6 +2440,41 @@ fn test_wall_finish_load_included_in_weight_and_corrected_lumped_mass() {
         m1 - m0,
         dw / GRAVITY_MM_S2
     );
+}
+
+#[test]
+fn test_steel_factor_below_unity_does_not_change_rc_wall_or_boundary_members() {
+    let reference_model = wall_model();
+    for factor in [0.25, 0.5, 0.980665, 1.5] {
+        let mut model = wall_model();
+        model.load_cfg = Some(LoadCfg {
+            steel_weight_factor: factor,
+            ..Default::default()
+        });
+        for element in &model.elements {
+            let raw = model.element_mass_properties(element).unwrap();
+            assert_eq!(
+                model.analysis_element_mass_properties(element).unwrap(),
+                raw,
+                "RC の壁周辺材へ鋼材倍率を掛けてはいけない: factor={factor}, elem={}",
+                element.id.0
+            );
+        }
+        for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
+            let reference =
+                generate_stories_with_opts(&reference_model, &[], true, method).unwrap();
+            let generated = generate_stories_with_opts(&model, &[], true, method).unwrap();
+            for (actual, expected) in generated.stories.iter().zip(&reference.stories) {
+                let actual_mass = actual.dynamic_mass.unwrap();
+                let expected_mass = expected.dynamic_mass.unwrap();
+                assert_eq!(actual_mass, expected_mass, "factor={factor}, {method:?}");
+                assert_eq!(actual.seismic_weight, expected.seismic_weight);
+            }
+            for (actual, expected) in generated.rep_nodes.iter().zip(&reference.rep_nodes) {
+                assert_eq!(actual.mass, expected.mass, "factor={factor}, {method:?}");
+            }
+        }
+    }
 }
 
 #[test]

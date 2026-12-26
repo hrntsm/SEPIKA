@@ -1007,7 +1007,7 @@ fn elastic_member_input_issue(data: &ElementData, model: &Model) -> Option<Strin
         ));
     }
     model
-        .element_mass_properties(data)
+        .analysis_element_mass_properties(data)
         .err()
         .map(|reason| format!("部材 ID {} の質量入力が不正です: {reason}", data.id.0))
 }

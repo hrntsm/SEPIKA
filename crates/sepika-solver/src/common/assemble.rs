@@ -124,12 +124,14 @@ fn validate_mass_inputs(
                 elem.kind,
                 ElementKind::Wall | ElementKind::Beam | ElementKind::Brace
             ) {
-                model.element_mass_properties(elem).map_err(|reason| {
-                    sepika_math::solver::SolveError::InvalidInput(format!(
-                        "要素 ID {} の質量特性: {reason}",
-                        elem.id.0
-                    ))
-                })?;
+                model
+                    .analysis_element_mass_properties(elem)
+                    .map_err(|reason| {
+                        sepika_math::solver::SolveError::InvalidInput(format!(
+                            "要素 ID {} の質量特性: {reason}",
+                            elem.id.0
+                        ))
+                    })?;
             }
         }
     }

@@ -826,47 +826,49 @@ fn beam_on_girders_terminates_at_primary() {
 
 #[test]
 fn beam_mass_equiv_applies_steel_weight_factor() {
-    let mut m = base_model();
-    m.load_cfg = Some(LoadCfg {
-        steel_weight_factor: 1.3,
-        ..Default::default()
-    });
-    for (i, c) in [
-        [0.0, 0.0, 0.0],
-        [6000.0, 0.0, 0.0],
-        [0.0, 4000.0, 0.0],
-        [6000.0, 4000.0, 0.0],
-        [3000.0, 0.0, 0.0],
-        [3000.0, 4000.0, 0.0],
-    ]
-    .iter()
-    .enumerate()
-    {
-        m.nodes.push(node(i as u32, c[0], c[1], c[2]));
-    }
-    m.elements.push(element_beam(0, 0, 1));
-    m.elements.push(element_beam(1, 2, 3));
-    m.unassigned_beams.push(secondary_beam(&m, 4, 5, "SB1"));
-    m.anchorize_secondary_members();
+    for factor in [0.25, 0.5, 0.980665, 1.3] {
+        let mut m = base_model();
+        m.load_cfg = Some(LoadCfg {
+            steel_weight_factor: factor,
+            ..Default::default()
+        });
+        for (i, c) in [
+            [0.0, 0.0, 0.0],
+            [6000.0, 0.0, 0.0],
+            [0.0, 4000.0, 0.0],
+            [6000.0, 4000.0, 0.0],
+            [3000.0, 0.0, 0.0],
+            [3000.0, 4000.0, 0.0],
+        ]
+        .iter()
+        .enumerate()
+        {
+            m.nodes.push(node(i as u32, c[0], c[1], c[2]));
+        }
+        m.elements.push(element_beam(0, 0, 1));
+        m.elements.push(element_beam(1, 2, 3));
+        m.unassigned_beams.push(secondary_beam(&m, 4, 5, "SB1"));
+        m.anchorize_secondary_members();
 
-    let design = solve_with_basis(&m, |_| 0.0, true, SelfWeightBasis::Design).unwrap();
-    let mass = solve_with_basis(&m, |_| 0.0, true, SelfWeightBasis::MassEquiv).unwrap();
-    let key = sepika_core::ids::SecondaryMemberId(4);
-    let rd = design.members.get(&key).expect("設計の小梁").reactions;
-    let rm = mass.members.get(&key).expect("物理質量の小梁").reactions;
-    let factor = 1.3;
-    let expect_d = DESIGN_UNIT_WEIGHT_N_PER_MM3 * AREA * factor * 3800.0 / 2.0;
-    let expect_m = DENSITY * 80000.0 * sepika_core::units::GRAVITY_MM_S2 * factor * 3800.0 / 2.0;
-    assert!(
-        (rd[0] - expect_d).abs() / expect_d < 1e-9,
-        "設計反力 {}",
-        rd[0]
-    );
-    assert!(
-        (rm[0] - expect_m).abs() / expect_m < 1e-9,
-        "物理反力 {}",
-        rm[0]
-    );
+        let design = solve_with_basis(&m, |_| 0.0, true, SelfWeightBasis::Design).unwrap();
+        let mass = solve_with_basis(&m, |_| 0.0, true, SelfWeightBasis::MassEquiv).unwrap();
+        let key = sepika_core::ids::SecondaryMemberId(4);
+        let rd = design.members.get(&key).expect("設計の小梁").reactions;
+        let rm = mass.members.get(&key).expect("物理質量の小梁").reactions;
+        let expect_d = DESIGN_UNIT_WEIGHT_N_PER_MM3 * AREA * factor * 3800.0 / 2.0;
+        let expect_m =
+            DENSITY * 80000.0 * sepika_core::units::GRAVITY_MM_S2 * factor * 3800.0 / 2.0;
+        assert!(
+            (rd[0] - expect_d).abs() / expect_d < 1e-9,
+            "設計反力 {} factor={factor}",
+            rd[0]
+        );
+        assert!(
+            (rm[0] - expect_m).abs() / expect_m < 1e-9,
+            "物理反力 {} factor={factor}",
+            rm[0]
+        );
+    }
 }
 
 #[test]
