@@ -214,12 +214,7 @@ pub(super) fn input(
     }
     let height_mm = match crate::rc::rc_column_height_from_ends(length_mm, &ends) {
         Ok(height_mm) => height_mm,
-        Err(reason) => {
-            return held(
-                combine_incomplete_reasons(Some(reason), axial_issue.as_deref()).unwrap(),
-                false,
-            );
-        }
+        Err(reason) => return held(reason, false),
     };
     if let Some(reason) = axial_issue {
         return held(reason, false);
@@ -227,5 +222,64 @@ pub(super) fn input(
     Input::Ready {
         height_mm,
         end_axials,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sepika_core::face_distance::RcColumnGirderFace;
+    use sepika_core::ids::NodeId;
+    use sepika_core::model::{EndCondition, ForceRegime, LocalAxis, RigidZone};
+
+    #[test]
+    fn nonpositive_clear_height_keeps_only_height_reason_even_if_axial_forces_are_missing() {
+        let model = Model::default();
+        let elem = ElementData {
+            id: ElemId(0),
+            kind: sepika_core::model::ElementKind::Beam,
+            nodes: [NodeId(0), NodeId(1)].into_iter().collect(),
+            section: None,
+            local_axis: LocalAxis {
+                ref_vector: [0.0, 0.0, 1.0],
+            },
+            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
+            force_regime: ForceRegime::default(),
+            rigid_zone: RigidZone::default(),
+            end_offsets_mm: [[0.0; 3]; 2],
+            plastic_zone: None,
+            spring: None,
+        };
+        let face = RcColumnGirderFace {
+            position_mm: 600.0,
+            length_mm: 1000.0,
+        };
+        let faces = RcColumnGirderFaces {
+            ends: [Some(Ok(face)), Some(Ok(face))],
+            has_positive_span: true,
+            outer_mm: [None, None],
+        };
+        let empty = FaceResponses::new();
+        let input = input(
+            &model,
+            &elem,
+            1000.0,
+            Some(&faces),
+            None,
+            None,
+            None,
+            &empty,
+            &empty,
+        );
+        let Input::Held {
+            reason,
+            may_use_qd2,
+        } = input
+        else {
+            panic!("QD1 should be held");
+        };
+        assert!(!may_use_qd2);
+        assert!(reason.contains("有限で正の内法高さ"), "{reason}");
+        assert!(!reason.contains("軸力"), "{reason}");
     }
 }
