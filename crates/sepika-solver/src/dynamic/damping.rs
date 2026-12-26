@@ -1,6 +1,14 @@
 use faer::sparse::SparseColMat;
 use sepika_math::sparse::{assemble_csc, scale_csc, sparse_matvec, weighted_sum_csc, Triplet};
 
+mod element;
+pub(super) use element::ElementStiffness;
+
+/// 初期と接線を同じ単位で与え、瞬間剛性比例の減衰だけに加える剛性差を返す。
+pub(super) fn stiffness_delta(initial: f64, tangent: f64) -> Option<f64> {
+    (tangent <= 0.0).then_some(1e-4 * initial - tangent)
+}
+
 type SparseMat = SparseColMat<usize, f64>;
 
 /// モード別減衰の 1 モード分（モード別減衰、構造動力学）。
@@ -133,14 +141,45 @@ impl Damping {
         )
     }
 
-    /// 瞬間剛性 `k_t`・初期剛性 `k_e`・初期 1 次モード `u` から接線減衰行列 C を再構成する。
-    /// 接線比例でない場合は初期 C を返す。
+    /// 単一の要素・部分系の減衰行列。初期と接線は同じ自由度順。剛性の分解に失敗するとエラー。
+    /// 対象の行列を密行列として分解する。立体架構の時刻歴では組立前の各要素で補正する。
     pub fn assemble_c_tangent(
         &self,
         m: &SparseMat,
         k_t: &SparseMat,
         k_e: &SparseMat,
         u: &[f64],
+    ) -> Result<SparseMat, sepika_math::solver::SolveError> {
+        if !self.is_tangent_based() {
+            return Ok(self.assemble_c(m, k_e));
+        }
+        let n = k_e.ncols();
+        let local = |k: &SparseMat| {
+            let mut a = sepika_element::behavior::LocalMat::zeros(n);
+            for t in sepika_math::sparse::sparse_to_triplets(k) {
+                a.set(t.row, t.col, t.val);
+            }
+            a
+        };
+        if k_e.nrows() != n || k_t.ncols() != n || k_t.nrows() != n {
+            return Err(sepika_math::solver::SolveError::InvalidInput(
+                "初期剛性と接線剛性の次元が一致しません".into(),
+            ));
+        }
+        let delta = ElementStiffness::new(local(k_e))
+            .delta(&local(k_t))
+            .map_err(sepika_math::solver::SolveError::Backend)?
+            .map(|a| assemble_csc(n, a.to_triplets(&(0..n).collect::<Vec<_>>())));
+        Ok(self.assemble_c_with_delta(m, k_t, k_e, u, delta.as_ref()))
+    }
+
+    pub(super) fn assemble_c_with_delta(
+        &self,
+        m: &SparseMat,
+        k_t: &SparseMat,
+        k_e: &SparseMat,
+        u: &[f64],
+        delta: Option<&SparseMat>,
     ) -> SparseMat {
         match self {
             Damping::StiffnessProportional { h, omega, basis } if self.is_tangent_based() => {
@@ -149,7 +188,10 @@ impl Damping {
                     basis: *basis,
                 };
                 let (k, a1) = damping.resolve(*omega, k_e, k_t, |k| quad_form(k, u));
-                scale_csc(k, a1)
+                match delta {
+                    Some(dk) => weighted_sum_csc(k.ncols(), &[(a1, k), (a1, dk)]),
+                    None => scale_csc(k, a1),
+                }
             }
             _ => self.assemble_c(m, k_e),
         }
@@ -426,6 +468,94 @@ mod tests {
     }
 
     #[test]
+    fn 正の対角成分に隠れた非正勾配だけを補正し微小な正勾配を維持する() {
+        // 下層 k、上層 100 N/mm。等速並進で下層のみ、上階だけの運動で上層のみが変形。
+        let k = |lower| {
+            assemble_csc(
+                2,
+                vec![
+                    Triplet {
+                        row: 0,
+                        col: 0,
+                        val: lower + 100.,
+                    },
+                    Triplet {
+                        row: 0,
+                        col: 1,
+                        val: -100.,
+                    },
+                    Triplet {
+                        row: 1,
+                        col: 0,
+                        val: -100.,
+                    },
+                    Triplet {
+                        row: 1,
+                        col: 1,
+                        val: 100.,
+                    },
+                ],
+            )
+        };
+        let m = diag_csc(2, &[1., 1.]);
+        let d = Damping::StiffnessProportional {
+            h: 0.05,
+            omega: 10.,
+            basis: StiffnessKind::Tangent,
+        };
+        for (lower, expected) in [(-20., 0.0002), (0., 0.0002), (0.002, 0.00002), (20., 0.2)] {
+            let c = d.assemble_c_tangent(&m, &k(lower), &k(200.), &[]).unwrap();
+            assert!(
+                (quad_form(&c, &[1., 1.]) - expected).abs() < 1e-12,
+                "{lower} {}",
+                quad_form(&c, &[1., 1.])
+            );
+            assert!((quad_form(&c, &[0., 1.]) - 1.).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn 斜めの軸ばねのゼロ勾配を補正し解放方向を維持する() {
+        let m = diag_csc(3, &[1., 1., 1.]);
+        let d = Damping::StiffnessProportional {
+            h: 0.05,
+            omega: 10.,
+            basis: StiffnessKind::Tangent,
+        };
+        let tiny = diag_csc(3, &[1e-16, 1., 0.]);
+        let c = d
+            .assemble_c_tangent(&m, &tiny, &diag_csc(3, &[1., 1., 0.]), &[])
+            .unwrap();
+        assert!((quad_form(&c, &[1., 0., 0.]) - 1e-18).abs() < 1e-30);
+        for deg in 0..90 {
+            let (x, y) = (deg as f64).to_radians().sin_cos();
+            let a = [x, y, 0.];
+            let b = [-y, x, 0.];
+            let k = |ka| {
+                let mut t = Vec::new();
+                for i in 0..3 {
+                    for j in 0..3 {
+                        t.push(Triplet {
+                            row: i,
+                            col: j,
+                            val: ka * a[i] * a[j] + 40. * b[i] * b[j],
+                        });
+                    }
+                }
+                assemble_csc(3, t)
+            };
+            let c = d.assemble_c_tangent(&m, &k(0.), &k(300.), &[]).unwrap();
+            assert!(
+                (quad_form(&c, &a) - 0.0003).abs() < 1e-12,
+                "{x} {y} {}",
+                quad_form(&c, &a)
+            );
+            assert!((quad_form(&c, &b) - 0.4).abs() < 1e-12);
+            assert_eq!(quad_form(&c, &[0., 0., 1.]), 0.);
+        }
+    }
+
+    #[test]
     fn test_tangent_stiffness_constant_alpha1() {
         let m = diag_csc(2, &[1.0, 1.0]);
         let ke = diag_csc(2, &[1000.0, 2000.0]);
@@ -436,7 +566,7 @@ mod tests {
             basis: StiffnessKind::Tangent,
         };
         assert!(d.is_tangent_based());
-        let c = d.assemble_c_tangent(&m, &kt, &ke, &[1.0, 0.0]);
+        let c = d.assemble_c_tangent(&m, &kt, &ke, &[1.0, 0.0]).unwrap();
         let a1 = 2.0 * 0.05 / 10.0;
         assert!((*c.get(0, 0).unwrap_or(&0.0) - a1 * 500.0).abs() < 1e-9);
         assert!((*c.get(1, 1).unwrap_or(&0.0) - a1 * 1000.0).abs() < 1e-9);
@@ -455,7 +585,7 @@ mod tests {
         assert!(d.is_tangent_based());
         let u = vec![1.0, 0.0];
         // uᵀKt u=250, uᵀKe u=1000 → ω1=10·√0.25=5。C=2·0.05/5·Kt=0.02·Kt。
-        let c = d.assemble_c_tangent(&m, &kt, &ke, &u);
+        let c = d.assemble_c_tangent(&m, &kt, &ke, &u).unwrap();
         assert!((*c.get(0, 0).unwrap_or(&0.0) - 0.02 * 250.0).abs() < 1e-9);
     }
 }

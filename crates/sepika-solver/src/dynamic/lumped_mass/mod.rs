@@ -31,11 +31,6 @@ fn shear_row(i: usize, current: f64, above: f64) -> [f64; 3] {
     [if i == 0 { 0.0 } else { -current }, current + above, -above]
 }
 
-/// 質点系の減衰専用の補正量 [N/mm]。正の接線は微小でも変えない。
-fn damping_delta_n_per_mm(initial: f64, tangent: f64) -> Option<f64> {
-    (tangent <= 0.0).then_some(1e-4 * initial - tangent)
-}
-
 fn add_outer(k: &mut [f64], nd: usize, b: &[(usize, f64)], c: f64) {
     for &(i, x) in b {
         for &(j, y) in b {

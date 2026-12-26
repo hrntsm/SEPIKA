@@ -593,6 +593,65 @@ fn concentrated_transverse_public_time_history_records_udl_and_point_equilibrium
 }
 
 #[test]
+fn 梁両端の負勾配を保ち減衰だけに初期の一万分の一を使う() {
+    use sepika_element::behavior::{ElementBehavior, LocalMat};
+    use sepika_element::frame::{beam::BeamElement, concentrated::ConcentratedSpringBeam};
+    use sepika_material::{HysteresisMaterial, HysteresisRule};
+    use sepika_math::sparse::{assemble_csc, sparse_matvec};
+    let mut model = model(ElementKind::Beam, false);
+    model.nodes[1].coord[0] = 3000.;
+    model.sections[0].iy = 1e8;
+    model.sections[0].iz = 1e8;
+    let ctx = Ctx { model: &model };
+    let spring = || {
+        Box::new(HysteresisMaterial::new(HysteresisRule::MaxPointOriented {
+            crack: (1e6, 1e-6),
+            yield_point: (1e7, 1e-4),
+            ultimate: (9e6, 0.0011),
+        }))
+    };
+    let mut beam = ConcentratedSpringBeam::new(
+        BeamElement::new(&model.elements[0], &model),
+        spring(),
+        spring(),
+    );
+    let matrix = |a: LocalMat| assemble_csc(12, a.to_triplets(&(0..12).collect::<Vec<_>>()));
+    let initial = matrix(beam.tangent_stiffness(&ctx));
+    let step_rad = (0.0005 + 9.6e6 / (2. * 205000. * 1e8 / 3000.)) / 100.;
+    for _ in 0..100 {
+        let du = LocalVec {
+            data: smallvec::smallvec![0., 0., 0., 0., 0., step_rad, 0., 0., 0., 0., 0., -step_rad],
+        };
+        beam.update_state(&du, false, &ctx).unwrap();
+        beam.commit_state();
+    }
+    let kt = matrix(beam.tangent_stiffness(&ctx));
+    let mut v = [0.; 12];
+    v[5] = 0.001;
+    v[11] = -0.001;
+    close(sparse_matvec(&kt, &v)[5], -1_078_947.3684210528);
+    let mut rigid = [0.; 12];
+    rigid[1] = 1.;
+    rigid[7] = 1.;
+    for basis in [StiffnessKind::Tangent, StiffnessKind::TangentConstantH] {
+        let damping = Damping::StiffnessProportional {
+            h: 0.05,
+            omega: 10.,
+            basis,
+        };
+        let c = damping
+            .assemble_c_tangent(&assemble_csc(12, vec![]), &kt, &initial, &v)
+            .unwrap();
+        let f = sparse_matvec(&c, &v);
+        // 梁とばねの初期直列剛性 13,482,407,102.93 N·mm/rad、両端での散逸仕事率 [N·mm/s]。
+        close((f[5] - f[11]) * 0.001, 0.02696481420585);
+        assert!(sparse_matvec(&c, &rigid).iter().all(|f| f.abs() < 1e-8));
+    }
+    close(beam.internal_force(&ctx).data[5], 9_600_000.);
+    close(beam.internal_force(&ctx).data[11], -9_600_000.);
+}
+
+#[test]
 fn committed_bilinear_end_springs_propagate_into_tangent_damping_matrix() {
     use sepika_element::behavior::ElementBehavior;
     use sepika_element::frame::beam::BeamElement;
@@ -637,12 +696,16 @@ fn committed_bilinear_end_springs_propagate_into_tangent_damping_matrix() {
     let mass = scalar(1.0);
     let before = member.tangent_stiffness(&ctx);
     let before_k = before.get(5, 5) - before.get(5, 11);
-    let before_c = damping.assemble_c_tangent(&mass, &scalar(before_k), &scalar(before_k), &[1.0]);
+    let before_c = damping
+        .assemble_c_tangent(&mass, &scalar(before_k), &scalar(before_k), &[1.0])
+        .unwrap();
     let before_force = member.internal_force(&ctx).data[5];
     member.commit_state();
     let after = member.tangent_stiffness(&ctx);
     let after_k = after.get(5, 5) - after.get(5, 11);
-    let after_c = damping.assemble_c_tangent(&mass, &scalar(after_k), &scalar(before_k), &[1.0]);
+    let after_c = damping
+        .assemble_c_tangent(&mass, &scalar(after_k), &scalar(before_k), &[1.0])
+        .unwrap();
     let before_damping = sparse_matvec(&before_c, &[0.001])[0];
     let after_damping = sparse_matvec(&after_c, &[0.001])[0];
     println!("commit: K {before_k} -> {after_k}; C*v (v=0.001) {before_damping} -> {after_damping}; force {before_force} -> {}", member.internal_force(&ctx).data[5]);
@@ -657,8 +720,9 @@ fn committed_bilinear_end_springs_propagate_into_tangent_damping_matrix() {
     };
     // kbとばね剛性1e12の直列柔性から、初期モード剛性は13,482,407,102.92668。
     for tangent in [before_k, after_k] {
-        let c =
-            initial_damping.assemble_c_tangent(&mass, &scalar(tangent), &scalar(initial_k), &[1.0]);
+        let c = initial_damping
+            .assemble_c_tangent(&mass, &scalar(tangent), &scalar(initial_k), &[1.0])
+            .unwrap();
         close(sparse_matvec(&c, &[0.001])[0], 53_929.628_411_707_07);
     }
     member
@@ -671,12 +735,14 @@ fn committed_bilinear_end_springs_propagate_into_tangent_damping_matrix() {
         )
         .unwrap();
     let same = member.tangent_stiffness(&ctx);
-    let c = initial_damping.assemble_c_tangent(
-        &mass,
-        &scalar(same.get(5, 5) - same.get(5, 11)),
-        &scalar(initial_k),
-        &[1.0],
-    );
+    let c = initial_damping
+        .assemble_c_tangent(
+            &mass,
+            &scalar(same.get(5, 5) - same.get(5, 11)),
+            &scalar(initial_k),
+            &[1.0],
+        )
+        .unwrap();
     close(sparse_matvec(&c, &[0.001])[0], 53_929.628_411_707_07);
     let snapshot = member.snapshot_state();
     for (delta, expected_damping) in [
@@ -689,7 +755,9 @@ fn committed_bilinear_end_springs_propagate_into_tangent_damping_matrix() {
         member.update_state(&increment, false, &ctx).unwrap();
         let k = member.tangent_stiffness(&ctx);
         let k_mode = k.get(5, 5) - k.get(5, 11);
-        let c = damping.assemble_c_tangent(&mass, &scalar(k_mode), &scalar(before_k), &[1.0]);
+        let c = damping
+            .assemble_c_tangent(&mass, &scalar(k_mode), &scalar(before_k), &[1.0])
+            .unwrap();
         close(sparse_matvec(&c, &[0.001])[0], expected_damping);
         member.restore_state(snapshot.as_ref());
     }

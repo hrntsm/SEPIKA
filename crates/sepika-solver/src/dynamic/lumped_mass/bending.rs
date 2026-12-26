@@ -272,7 +272,7 @@ fn restoring(
             let kt = initial_n_per_mm;
             (kt * d, kt, kt * d / a.sk.k1)
         };
-        a.damping_delta_n_per_mm = super::damping_delta_n_per_mm(initial_n_per_mm, kt);
+        a.damping_delta_n_per_mm = crate::dynamic::damping::stiffness_delta(initial_n_per_mm, kt);
         a.shear = q;
         a.deformation = s;
         let moment = a.ei / a.h * dot(&a.r, u);

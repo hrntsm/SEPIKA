@@ -309,7 +309,7 @@ pub(super) fn response_with_modes(
                     .into_iter()
                     .enumerate()
                     {
-                        if let Some(delta) = super::damping_delta_n_per_mm(k1, kt) {
+                        if let Some(delta) = crate::dynamic::damping::stiffness_delta(k1, kt) {
                             let b = rigidity_translation_coefficients(&lm.spatial, i, axis, 3);
                             super::add_outer(k_damp.to_mut(), nd, &b, delta);
                         }

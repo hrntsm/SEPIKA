@@ -19,10 +19,11 @@ use crate::common::elem_loop::apply_du_trial_with_member_loads;
 use crate::common::linear_load::prepare_nonlinear_loads;
 use crate::common::newton::{l2_norm, NewtonCriteria, STATIC_NEWTON};
 use crate::common::tangent::{
-    add_support_spring_f_int, assemble_k, assemble_k_cached_ref, compute_f_int,
+    add_support_spring_f_int, assemble_k, assemble_k_cached_ref, assemble_k_with_elements,
+    compute_f_int,
 };
 use crate::common::transaction::StateSnapshot;
-use crate::dynamic::damping::{Damping, DampingAccumulation};
+use crate::dynamic::damping::{Damping, DampingAccumulation, ElementStiffness};
 use sepika_core::dof::DofMap;
 use sepika_core::model::Model;
 use sepika_element::behavior::ElementBehavior;
@@ -30,7 +31,7 @@ use sepika_element::factory::{
     prepare_nonlinear_elements, PreparedNonlinearElements, StrengthBasis,
 };
 use sepika_math::solver::{make_solver, LinearSolver, SolveError, SolverBackend};
-use sepika_math::sparse::{sparse_matvec, Triplet};
+use sepika_math::sparse::{assemble_csc, sparse_matvec, Triplet};
 
 /// 非線形時刻歴応答解析の設定（Newton 収束条件・長期荷重初期化・記録間引き）。
 #[derive(Clone, Copy, Debug)]
@@ -271,7 +272,16 @@ fn run_nonlinear_time_history(
     let f0_red = reducer.reduce_f(&f0_free);
     let has_long_term = !gravity_case.nodal.is_empty() || !gravity_case.member.is_empty();
 
-    let k_initial_free = assemble_k(model, dofmap, &behaviors);
+    let (k_initial_free, initial_elements) = if damping.is_tangent_based() {
+        let mut triplets = Vec::new();
+        let elements =
+            assemble_k_with_elements(model, dofmap, &behaviors, &mut triplets, |_, k, _| {
+                ElementStiffness::new(k)
+            });
+        (assemble_csc(n_free, triplets), Some(elements))
+    } else {
+        (assemble_k(model, dofmap, &behaviors), None)
+    };
     let k_initial_red = reducer.reduce_k(&k_initial_free);
     let c_red = damping.assemble_c(&m_red, &k_initial_red);
 
@@ -415,20 +425,42 @@ fn run_nonlinear_time_history(
         let mut converged = false;
 
         for _iter in cfg.newton.iters() {
-            let (c_tan, k_t_red_precomputed) = if damping.is_tangent_based() {
-                let k_t_free = assemble_k_cached_ref(
+            let (c_tan, k_t_red_precomputed) = if let Some(initial) = &initial_elements {
+                let changes = assemble_k_with_elements(
                     model,
                     dofmap,
                     &behaviors,
-                    &mut k_t_free_cache,
                     &mut k_t_free_triplets_buf,
+                    |i, k, dofs| {
+                        initial[i]
+                            .delta(&k)
+                            .map(|dk| dk.map(|a| a.to_triplets(dofs)))
+                            .map_err(|reason| format!("要素 {:?}: {reason}", model.elements[i].id))
+                    },
                 );
+                let mut extra = Vec::new();
+                for change in changes {
+                    if let Some(dk) = change.map_err(|reason| {
+                        rollback_failed_step(&mut behaviors, &step_snapshot, n + 1, t_next, &reason)
+                    })? {
+                        extra.extend(dk);
+                    }
+                }
+                let delta =
+                    (!extra.is_empty()).then(|| reducer.reduce_k(&assemble_csc(n_free, extra)));
+                let k_t_free = k_t_free_cache.assemble_ref(n_free, &k_t_free_triplets_buf);
                 let k_t_red = reducer.reduce_k_cached_ref(
                     k_t_free,
                     &mut k_t_red_cache,
                     &mut k_t_red_triplets_buf,
                 );
-                let c = damping.assemble_c_tangent(&m_red, k_t_red, &k_initial_red, &u_mode1);
+                let c = damping.assemble_c_with_delta(
+                    &m_red,
+                    k_t_red,
+                    &k_initial_red,
+                    &u_mode1,
+                    delta.as_ref(),
+                );
                 (Some(c), Some(k_t_red))
             } else {
                 (None, None)

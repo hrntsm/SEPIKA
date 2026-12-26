@@ -747,6 +747,80 @@ fn test_nonlinear_time_history_convergence() {
 }
 
 #[test]
+fn 並列の弾性部材に隠れる降伏後のゼロ勾配を要素ごとに減衰へ反映する() {
+    use sepika_core::model::{DamperAttr, DamperKind, DamperProps, DamperSpec, LoadCfg};
+    let mut model = sdof_model();
+    let elem = ElemId(2);
+    model.elements.push(ElementData {
+        id: elem,
+        kind: ElementKind::Damper,
+        section: None,
+        force_regime: ForceRegime::default(),
+        ..model.elements[0].clone()
+    });
+    model.load_cfg = Some(LoadCfg {
+        dampers: vec![DamperSpec {
+            elem,
+            total_weight: 0.,
+        }],
+        ..Default::default()
+    });
+    model.damper_attrs.push(DamperAttr {
+        elem,
+        props: DamperProps {
+            kind: DamperKind::HystereticBilinear,
+            kd: 1000.,
+            qy: 1000.,
+            k2_ratio: 0.,
+            ..Default::default()
+        },
+    });
+    let map = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &map);
+    let mut wave = zero_wave(0.02, 1);
+    wave.accel_x[1] = -40000.;
+    // 1 t、初回の釣合いは (11000+100C)u=39000。C は順に 20、10.001、10.001√2 N·s/mm。
+    for (basis, expected_mm) in [
+        (StiffnessKind::Initial, 3.),
+        (StiffnessKind::Tangent, 3.249972916892359),
+        (StiffnessKind::TangentConstantH, 3.1415244731695444),
+    ] {
+        for acc in [
+            DampingAccumulation::NonCumulative,
+            DampingAccumulation::Cumulative,
+        ] {
+            let r = nonlinear_time_history_analysis(
+                &model,
+                &map,
+                &reducer,
+                &wave,
+                &NewmarkCfg {
+                    beta: 0.25,
+                    gamma: 0.5,
+                    dt: 0.02,
+                },
+                &Damping::StiffnessProportional {
+                    h: 0.05,
+                    omega: 10.,
+                    basis,
+                },
+                acc,
+                &[],
+                &[],
+                NonlinearThCfg::new(20, 1e-10),
+            )
+            .unwrap();
+            assert_eq!(r.non_converged_steps, 0);
+            assert!(
+                (r.history.node_disp[1] - expected_mm).abs() < 1e-9,
+                "{basis:?} {acc:?} {:?}",
+                r.history.node_disp
+            );
+        }
+    }
+}
+
+#[test]
 fn test_maxwell_damper_reduces_free_vibration() {
     use sepika_core::model::{DamperAttr, DamperKind, DamperProps};
 

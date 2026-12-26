@@ -356,7 +356,8 @@ pub fn lumped_mass_response_with_modes(
             let mut k_damp = std::borrow::Cow::Borrowed(k_damp.as_slice());
             if !damping.basis.is_initial() {
                 for (i, (&initial, &tangent)) in k_init.iter().zip(&kt).enumerate() {
-                    if let Some(delta) = super::damping_delta_n_per_mm(initial, tangent) {
+                    if let Some(delta) = crate::dynamic::damping::stiffness_delta(initial, tangent)
+                    {
                         k_damp.to_mut()[i] += delta;
                     }
                 }

@@ -86,24 +86,39 @@ fn assemble_k_triplets_into(
     behaviors: &[Box<dyn ElementBehavior>],
     out: &mut Vec<sepika_math::sparse::Triplet>,
 ) {
+    assemble_k_with_elements(model, dofmap, behaviors, out, |_, _, _| ());
+}
+
+/// 接線を一度だけ求め、拘束・集約前の要素剛性に対する処理結果を要素順に返す。
+pub(crate) fn assemble_k_with_elements<T: Send>(
+    model: &Model,
+    dofmap: &DofMap,
+    behaviors: &[Box<dyn ElementBehavior>],
+    out: &mut Vec<sepika_math::sparse::Triplet>,
+    inspect: impl Fn(usize, sepika_element::behavior::LocalMat, &[usize]) -> T + Sync,
+) -> Vec<T> {
     out.clear();
     let ctx = Ctx { model };
-    let elem_triplets = |b: &dyn ElementBehavior| -> Vec<sepika_math::sparse::Triplet> {
-        let gdofs = b.global_dofs(dofmap);
-        let k = b.tangent_stiffness(&ctx);
-        let mut triplets = k.to_triplets(&gdofs);
-        triplets.extend(b.panel_coupled_tangent(dofmap));
-        triplets
-    };
+    let mut results = Vec::with_capacity(behaviors.len());
     crate::common::elem_loop::fold_behaviors_ordered(
         behaviors,
-        |i, b| match model.elements.get(i) {
-            Some(_) => elem_triplets(b),
-            None => Vec::new(),
+        |i, b| {
+            model.elements.get(i)?;
+            let gdofs = b.global_dofs(dofmap);
+            let k = b.tangent_stiffness(&ctx);
+            let mut triplets = k.to_triplets(&gdofs);
+            triplets.extend(b.panel_coupled_tangent(dofmap));
+            Some((triplets, inspect(i, k, &gdofs)))
         },
-        |triplets| out.extend(triplets),
+        |entry| {
+            if let Some((triplets, result)) = entry {
+                out.extend(triplets);
+                results.push(result);
+            }
+        },
     );
     add_support_spring_diag(model, dofmap, out);
+    results
 }
 
 pub(crate) fn compute_f_int(
