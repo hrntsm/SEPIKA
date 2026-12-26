@@ -152,7 +152,6 @@ pub(super) fn input(
     {
         return held("有限で正の内法高さを持つ柱区間が成立しません".into(), false);
     }
-    let distances = [elem.rigid_zone.face_i, elem.rigid_zone.face_j];
     if let Some(wall) = connected_wall {
         return held(
             format!(
@@ -162,21 +161,7 @@ pub(super) fn input(
             true,
         );
     }
-    let ends = [0, 1].map(|side| {
-        if let Some(face) = geometry.and_then(|geometry| geometry.ends[side].as_ref()) {
-            face.as_ref().map_err(Clone::clone).and_then(|face| {
-                (face.length_mm == length_mm
-                    && face.position_mm.is_finite()
-                    && (0.0..=length_mm).contains(&face.position_mm))
-                .then_some(Some(*face))
-                .ok_or_else(|| "実材端面が柱の解析材軸と一致しません".into())
-            })
-        } else if distances[side] == Some(0.0) {
-            Ok(None)
-        } else {
-            Err("実材端面の位置を確認できません".into())
-        }
-    });
+    let ends = crate::rc::rc_column_end_faces(elem, length_mm, geometry);
     let mut end_axials = [[0.0; 2]; 2];
     let mut height_issue = None;
     let mut axial_issue = None;

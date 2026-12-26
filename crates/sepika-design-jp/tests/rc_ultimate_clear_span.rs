@@ -108,7 +108,7 @@ fn confirmed_faces_supply_the_same_demands_and_capacities_as_the_equivalent_clea
 }
 
 #[test]
-fn missing_or_inconsistent_faces_leave_the_member_unchecked_in_both_modes() {
+fn missing_or_inconsistent_faces_leave_a_girder_unchecked_and_reject_an_rc_column() {
     let opts = UltimateShearOptions::default();
     for (kind, mut model) in members() {
         for (i, j, code, message) in [
@@ -145,8 +145,20 @@ fn missing_or_inconsistent_faces_leave_the_member_unchecked_in_both_modes() {
             model.elements[0].rigid_zone.face_i = i;
             model.elements[0].rigid_zone.face_j = j;
             for demand in demands() {
-                let checks =
-                    collect_rc_ultimate_checks(&model, &[(ElemId(0), demand)], &opts).unwrap();
+                let result = collect_rc_ultimate_checks(&model, &[(ElemId(0), demand)], &opts);
+                if kind == MemberKind::Column {
+                    let error = result.err().expect("RC柱の内法不明は終局検定の入力エラー");
+                    for expected in [
+                        "ultimate_column_clear_span:",
+                        message,
+                        "RC柱 ID 0",
+                        "member=0",
+                    ] {
+                        assert!(error.contains(expected), "{error}");
+                    }
+                    continue;
+                }
+                let checks = result.unwrap();
                 assert_eq!(checks.len(), 1);
                 let check = &checks[0];
                 assert_eq!(check.kind, kind);
@@ -164,17 +176,25 @@ fn missing_or_inconsistent_faces_leave_the_member_unchecked_in_both_modes() {
 }
 
 #[test]
-fn unresolved_actual_axis_leaves_the_member_unchecked_with_known_zero_faces() {
-    for (_, mut model) in members() {
+fn unresolved_actual_axis_leaves_a_girder_unchecked_and_rejects_an_rc_column_with_known_zero_faces()
+{
+    for (kind, mut model) in members() {
         model.elements[0].rigid_zone.face_i = Some(0.0);
         model.elements[0].rigid_zone.face_j = Some(0.0);
         model.elements[0].end_offsets_mm[1][0] = f64::NAN;
-        let checks = collect_rc_ultimate_checks(
+        let result = collect_rc_ultimate_checks(
             &model,
             &[(ElemId(0), demands()[0])],
             &UltimateShearOptions::default(),
-        )
-        .unwrap();
+        );
+        if kind == MemberKind::Column {
+            let error = result.err().expect("RC柱の材軸不明は終局検定の入力エラー");
+            assert!(error.contains("ultimate_column_clear_span:"), "{error}");
+            assert!(error.contains("j端のXYZ偏心が非有限"), "{error}");
+            assert!(error.contains("member=0"), "{error}");
+            continue;
+        }
+        let checks = result.unwrap();
         let reason = checks[0].unchecked_reason.as_deref().unwrap();
         assert!(reason.contains("ultimate_clear_span_invalid:"), "{reason}");
         assert!(reason.contains("j端のXYZ偏心が非有限"), "{reason}");
