@@ -108,6 +108,7 @@ pub struct OvikaContents {
     /// 解析タブの設定値（同梱がなければ `None`）。
     pub analysis_settings: Option<Vec<u8>>,
     pub diagnostics: Option<Vec<u8>>,
+    pub report_info: Option<Vec<u8>>,
 }
 
 fn validate_wall_inputs(model: &Model) -> Result<(), IoError> {
@@ -137,17 +138,20 @@ fn validate_wall_inputs(model: &Model) -> Result<(), IoError> {
 /// モデルと派生データを .ovika へ保存する。
 /// 不正な参照 ID・壁の主材料・断面性能は書込前に拒否する。
 pub fn save_ovika(path: &Path, model: &Model, extras: OvikaExtras<'_>) -> Result<(), IoError> {
-    save_ovika_with_diagnostics(path, model, extras, None)
+    save_ovika_with_records(path, model, extras, None, None)
 }
 
 pub const DIAGNOSTICS_ENTRY: &str = "diagnostics.msgpack";
 
-/// 診断の保存時点の記録も同じマニフェストで検証する。
-pub fn save_ovika_with_diagnostics(
+const REPORT_INFO_ENTRY: &str = "report_info.msgpack";
+
+/// 診断と計算書の記述も同じマニフェストで検証する。
+pub fn save_ovika_with_records(
     path: &Path,
     model: &Model,
     extras: OvikaExtras<'_>,
     diagnostics: Option<&[u8]>,
+    report_info: Option<&[u8]>,
 ) -> Result<(), IoError> {
     model
         .validate_wall_plate_openings()
@@ -188,6 +192,7 @@ pub fn save_ovika_with_diagnostics(
         (RESULTS_ENTRY, extras.results),
         (ANALYSIS_SETTINGS_ENTRY, extras.analysis_settings),
         (DIAGNOSTICS_ENTRY, diagnostics),
+        (REPORT_INFO_ENTRY, report_info),
     ];
     for (name, data) in extra_entries {
         if let Some(data) = data {
@@ -282,6 +287,7 @@ pub fn load_ovika(path: &Path) -> Result<OvikaContents, IoError> {
     let mut results = None;
     let mut analysis_settings = None;
     let mut diagnostics = None;
+    let mut report_info = None;
     for entry in &manifest.entries {
         let data = read_entry_capped(&mut archive, &entry.name, MAX_ENTRY_UNCOMPRESSED)?;
         let actual_hash = sha256_of(&data);
@@ -294,6 +300,7 @@ pub fn load_ovika(path: &Path) -> Result<OvikaContents, IoError> {
             RESULTS_ENTRY => results = Some(data),
             ANALYSIS_SETTINGS_ENTRY => analysis_settings = Some(data),
             DIAGNOSTICS_ENTRY => diagnostics = Some(data),
+            REPORT_INFO_ENTRY => report_info = Some(data),
             _ => {}
         }
     }
@@ -335,6 +342,7 @@ pub fn load_ovika(path: &Path) -> Result<OvikaContents, IoError> {
         results,
         analysis_settings,
         diagnostics,
+        report_info,
     })
 }
 
@@ -2309,7 +2317,7 @@ mod tests {
         let results = b"results payload".to_vec();
         let cfg = b"analysis settings payload".to_vec();
         let diag = b"diagnostic payload".to_vec();
-        save_ovika_with_diagnostics(
+        save_ovika_with_records(
             &path,
             &model,
             OvikaExtras {
@@ -2318,6 +2326,7 @@ mod tests {
                 analysis_settings: Some(&cfg),
             },
             Some(&diag),
+            Some(b"report"),
         )
         .unwrap();
 
@@ -2326,6 +2335,7 @@ mod tests {
         assert_eq!(loaded.preparation.as_deref(), Some(prep.as_slice()));
         assert_eq!(loaded.results.as_deref(), Some(results.as_slice()));
         assert_eq!(loaded.analysis_settings.as_deref(), Some(cfg.as_slice()));
+        assert_eq!(loaded.report_info.as_deref(), Some(b"report".as_slice()));
         assert_eq!(loaded.diagnostics.as_deref(), Some(diag.as_slice()));
 
         let manifest = read_manifest(&path);

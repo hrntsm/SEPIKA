@@ -14,8 +14,11 @@ pub fn save_report_pdf(path: &Path, bytes: &[u8]) -> io::Result<()> {
     save(path, |file| file.write_all(bytes))
 }
 
-/// UTF-8 の文書を ZIP に格納する。全ファイルを書き終えるまで既存の保存先を変更しない。
-pub fn save_report_zip(path: &Path, files: &[(impl AsRef<str>, String)]) -> io::Result<()> {
+/// 文書と PDFを ZIP に格納する。全ファイルを書き終えるまで既存の保存先を変更しない。
+pub fn save_report_zip(
+    path: &Path,
+    files: &[(impl AsRef<str>, impl AsRef<[u8]>)],
+) -> io::Result<()> {
     save(path, |file| {
         let mut archive = zip::ZipWriter::new(file);
         let options = zip::write::FileOptions::<()>::default()
@@ -29,7 +32,7 @@ pub fn save_report_zip(path: &Path, files: &[(impl AsRef<str>, String)]) -> io::
                 ));
             }
             archive.start_file(name, options)?;
-            archive.write_all(body.as_bytes())?;
+            archive.write_all(body.as_ref())?;
         }
         archive.finish()?;
         Ok(())

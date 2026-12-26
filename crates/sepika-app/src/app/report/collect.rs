@@ -10,6 +10,7 @@ impl<'a> Report<'a> {
     pub(super) fn collect_with(app: &'a App, options: ReportOptions) -> Result<Self, String> {
         let mut report = Self {
             options,
+            info: app.calculation_report_info(),
             metrics: Metrics {
                 method_id: "story-metrics",
                 sources: Vec::new(),

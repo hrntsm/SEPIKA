@@ -16,6 +16,10 @@ pub const FONT_LICENSE: &str = include_str!("../fonts/OFL.txt");
 pub struct PrintDocument<'a> {
     pub report_id: &'a str,
     pub revision: u32,
+    pub cover: Vec<(&'static str, &'a str)>,
+    pub pages_per_volume: Option<std::num::NonZeroUsize>,
+    pub a3: bool,
+    pub binding_margin: bool,
     pub version: &'a str,
     pub generation: u64,
     pub route_x: &'a str,
@@ -126,13 +130,6 @@ fn diagnostic(errors: &[SourceDiagnostic]) -> String {
         .join("、")
 }
 
-/// 日本語フォントを埋め込んだ PDF を返す。欠字や組版の失敗時は保存用のデータを返さない。
-pub fn render(document: &PrintDocument<'_>) -> Result<Vec<u8>, String> {
-    let result = typeset(document);
-    comemo::evict(0);
-    result
-}
-
 fn world(document: &PrintDocument<'_>) -> Result<ReportWorld, String> {
     let fonts = [
         &include_bytes!("../fonts/BIZUDPGothic-Regular.ttf")[..],
@@ -160,16 +157,93 @@ fn world(document: &PrintDocument<'_>) -> Result<ReportWorld, String> {
     })
 }
 
-fn typeset(document: &PrintDocument<'_>) -> Result<Vec<u8>, String> {
+/// 同じ確定紙面から巻ごとの PDF、プレビュー、掲載先を取得する。頁と巻は 1 始まり。
+pub struct Layout {
+    pages: typst_layout::PagedDocument,
+    per_volume: usize,
+}
+
+impl Layout {
+    pub fn page_count(&self) -> usize {
+        self.pages.pages().len()
+    }
+
+    pub fn volumes(&self) -> impl Iterator<Item = std::ops::RangeInclusive<usize>> + '_ {
+        (1..=self.page_count())
+            .step_by(self.per_volume)
+            .map(|start| {
+                start
+                    ..=start
+                        .saturating_add(self.per_volume - 1)
+                        .min(self.page_count())
+            })
+    }
+
+    pub fn preview(&self, page: usize) -> Option<String> {
+        self.pages
+            .pages()
+            .get(page.checked_sub(1)?)
+            .map(|p| typst_svg::svg(p, &Default::default()))
+    }
+
+    pub fn row_page(&self, id: &str) -> Result<usize, String> {
+        self.page(&format!("row-{id}"))
+    }
+    pub fn figure_page(&self, id: &str) -> Result<usize, String> {
+        self.page(&format!("fig-{id}"))
+    }
+
+    fn page(&self, tag: &str) -> Result<usize, String> {
+        use typst::introspection::Introspector;
+        let index = self.pages.introspector();
+        let invalid = || format!("PDF の掲載先が不明です　{tag}");
+        let label = typst::foundations::Label::new(typst::utils::PicoStr::intern(tag))
+            .ok_or_else(invalid)?;
+        let loc = index
+            .query_label(label)
+            .map_err(|_| invalid())?
+            .location()
+            .ok_or_else(invalid)?;
+        index
+            .page(loc)
+            .map(|p| p.get())
+            .filter(|n| *n <= self.page_count())
+            .ok_or_else(invalid)
+    }
+
+    pub fn pdf(&self, volume: usize) -> Result<Vec<u8>, String> {
+        let range = volume
+            .checked_sub(1)
+            .and_then(|i| self.volumes().nth(i))
+            .ok_or("PDF の巻番号が範囲外です")?;
+        let mut options = typst_pdf::PdfOptions::default();
+        if self.per_volume < self.page_count() {
+            // Typst は頁範囲を指定した PDF に文書構造タグを付けられない。
+            options.tagged = false;
+            options.page_ranges = Some(typst::layout::PageRanges::new(vec![
+                std::num::NonZeroUsize::new(*range.start())
+                    ..=std::num::NonZeroUsize::new(*range.end()),
+            ]));
+        }
+        typst_pdf::pdf(&self.pages, &options)
+            .map_err(|e| format!("PDF 生成に失敗しました　{}", diagnostic(&e)))
+    }
+}
+
+/// 欠字や組版の警告がある場合は保存用の紙面を返さない。
+pub fn layout(document: &PrintDocument<'_>) -> Result<Layout, String> {
     let result = typst::compile(&world(document)?);
-    let pages = result
+    comemo::evict(0);
+    let pages: typst_layout::PagedDocument = result
         .output
         .map_err(|e| format!("PDF 組版に失敗しました　{}", diagnostic(&e)))?;
     if !result.warnings.is_empty() {
         return Err(format!("PDF 組版の警告　{}", diagnostic(&result.warnings)));
     }
-    typst_pdf::pdf(&pages, &Default::default())
-        .map_err(|e| format!("PDF 生成に失敗しました　{}", diagnostic(&e)))
+    let per_volume = document
+        .pages_per_volume
+        .map_or(pages.pages().len(), |n| n.get());
+    Ok(Layout { pages, per_volume })
 }
 
 #[cfg(test)]

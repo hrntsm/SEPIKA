@@ -105,13 +105,18 @@ fn verdict(ok: Option<bool>) -> &'static str {
 impl Report<'_> {
     pub(super) fn overview(&self, c: &mut Chapter) {
         c.note(format!(
-            "計算書ID {}　初版　SEPIKA {}　プロジェクト {}　編集世代 {}",
+            "計算書ID {}　改訂 {}　SEPIKA {}　プロジェクト {}　編集世代 {}",
             self.id,
+            self.info.revision,
             env!("CARGO_PKG_VERSION"),
             self.input.project,
             self.input.generation
         ));
-        c.note(format!("照合用ルート X {} ／ Y {}。法令適用・設計者確認は未確認です。物件名・設計者は未収録です。",self.options.route_x.label(),self.options.route_y.label()));
+        c.note(format!(
+            "照合用ルート X {} ／ Y {}。法令適用・設計者確認は未確認です。",
+            self.options.route_x.label(),
+            self.options.route_y.label()
+        ));
         for (selected, label) in [
             (self.options.checks, "断面検定・床板等"),
             (self.options.drift, "層間変形角"),

@@ -254,6 +254,13 @@ impl App {
             results: results_bytes.as_deref(),
             analysis_settings: analysis_settings_bytes.as_deref(),
         };
+        let report_bytes = match rmp_serde::to_vec_named(self.calculation_report_info()) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.report_error(format!("計算書情報を保存できません　{e}"));
+                return;
+            }
+        };
         let taken_vibration_cases = if persist_results {
             None
         } else {
@@ -273,11 +280,12 @@ impl App {
             }
             model
         });
-        let save_result = sepika_io::ovika::save_ovika_with_diagnostics(
+        let save_result = sepika_io::ovika::save_ovika_with_records(
             &path,
             save_model.as_ref().unwrap_or(&self.core.model),
             extras,
             diagnostic_bytes.as_deref(),
+            Some(&report_bytes),
         );
         if let Some((spatial, lumped)) = taken_vibration_cases {
             self.core.model.vibration_cases = spatial;
@@ -354,9 +362,28 @@ impl App {
                     self.report_error(format!("読込モデルの検証エラー: {:?}", e));
                     return;
                 }
+                let info = contents
+                    .report_info
+                    .as_deref()
+                    .map(rmp_serde::from_slice::<ReportInfo>)
+                    .transpose()
+                    .map_err(|e| e.to_string())
+                    .and_then(|info| {
+                        let info = info.unwrap_or_default();
+                        info.validate()?;
+                        Ok(info)
+                    });
+                let info = match info {
+                    Ok(info) => info,
+                    Err(e) => {
+                        self.report_error(format!("計算書情報を読み込めません　{e}"));
+                        return;
+                    }
+                };
                 if !self.load_model(contents.model) {
                     return;
                 }
+                self.core.scoped.report_info = info;
                 if let Some(saved) = self
                     .decode_on_load::<SavedAnalysisSettings>(contents.analysis_settings, "解析設定")
                 {

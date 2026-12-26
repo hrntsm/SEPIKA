@@ -312,6 +312,7 @@ pub struct UiState {
 /// ドラフト・詳細ウィンドウの選択部材とそのキャッシュ・作成モードの選択節点）を
 /// ここへ置く。[`App::load_model`] が `Default::default()` の代入で丸ごと破棄する。
 pub struct UiModelScoped {
+    report_export: panels::report::Export,
     report_options: ReportOptions,
     report_preview: Option<Vec<ReportRequirement>>,
     diagnostic_cache: diagnostic_panel::Cache,
@@ -426,6 +427,7 @@ pub struct UiModelScoped {
 impl Default for UiModelScoped {
     fn default() -> Self {
         Self {
+            report_export: Default::default(),
             report_options: Default::default(),
             report_preview: None,
             diagnostic_cache: Default::default(),
@@ -699,6 +701,10 @@ impl eframe::App for App {
 
 impl App {
     fn app_ui(&mut self, ui: &mut egui::Ui) {
+        self.ui
+            .scoped
+            .report_export
+            .poll(&mut self.session, ui.ctx());
         if std::mem::take(&mut self.ui.scoped.search.resume_input) {
             if let Some(focus) = self.ui.scoped.search.previous_focus.take() {
                 ui.ctx().memory_mut(|memory| memory.request_focus(focus));

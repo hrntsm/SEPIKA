@@ -12,7 +12,7 @@ pub(crate) mod draw_tools;
 pub(crate) mod inspector;
 mod navigator;
 mod preparation;
-mod report;
+pub(super) mod report;
 mod results;
 mod status_bar;
 
@@ -241,6 +241,12 @@ impl App {
     /// 計算書と診断の保存、CSV のプレビューと保存。
     pub(crate) fn report_tab_panel(&mut self, ui: &mut egui::Ui) {
         crate::theme::panel_heading(ui, "レポート", "条件・実行結果");
+        egui::ScrollArea::vertical()
+            .id_salt("report_panel")
+            .show(ui, |ui| self.report_contents(ui));
+    }
+
+    fn report_contents(&mut self, ui: &mut egui::Ui) {
         let options = &mut self.ui.scoped.report_options;
         let before = *options;
         ui.collapsing("計算書の出力条件", |ui| {
@@ -292,26 +298,10 @@ impl App {
                 *preview = None;
             }
         }
-        if ui
-            .button("計算書の抜粋を保存…（HTML・SVG・JSON・Markdown）")
-            .clicked()
-        {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("計算書", &["zip"])
-                .set_file_name("calculation-report.zip")
-                .save_file()
-            {
-                if let Err(reason) = self
-                    .session
-                    .save_calculation_report_with_options(&path, *options)
-                {
-                    self.session
-                        .report_error(format!("計算書の保存に失敗しました　{reason}"));
-                }
-            }
-            return;
-        }
-        ui.label("記録済みの結果を ZIP に保存します。展開後に index.html を開いてください。未算定・未検定の項目は補いません。");
+        self.ui
+            .scoped
+            .report_export
+            .controls(ui, &mut self.session, *options);
         ui.horizontal(|ui| {
             for (title, ext) in [("診断CSVを保存…", "csv"), ("計算書の診断章を保存…", "html")]
             {
@@ -355,13 +345,11 @@ impl App {
                 }
             });
             ui.separator();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut csv.as_str())
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(f32::INFINITY),
-                );
-            });
+            ui.add(
+                egui::TextEdit::multiline(&mut csv.as_str())
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(f32::INFINITY),
+            );
         });
     }
 }

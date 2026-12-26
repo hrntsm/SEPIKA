@@ -7,6 +7,8 @@ license = "MIT"
 [dependencies]
 comemo = "0.5.1"
 typst = "0.15.1"
+typst-layout = "0.15.1"
+typst-svg = "0.15.1"
 typst-pdf = "0.15.1"
 serde = { workspace = true }
 serde_json = { workspace = true }
