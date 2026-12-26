@@ -160,6 +160,131 @@ mod tests {
     }
 
     #[test]
+    fn 線形加速度法は初期地動と自由振動と終端の荷重を別々に扱う() {
+        use crate::dynamic::timehistory::NewmarkMethod;
+        let lm = LumpedMassModel::from_stories(
+            LumpedMassType::EquivalentShear,
+            vec![story(0, 1., 3000., 100.)],
+        );
+        // m=1、k=100、dt=0.1 の変位更新式で初期相対加速度 700 と終端荷重 700 を区別する。
+        for (ag, u, v) in [
+            ([-700., 0., 0.], [0., 2., 23. / 7.], [0., 25., -10. / 7.]),
+            ([0., 0., -700.], [0., 0., 1.], [0., 0., 30.]),
+        ] {
+            let (_, r) = super::super::lumped_mass_response_with_modes(
+                &lm,
+                1,
+                &ag,
+                0.1,
+                NewmarkMethod::Linear,
+                0.0,
+            )
+            .unwrap();
+            assert_eq!(r.time, [0., 0.1, 0.2]);
+            for (i, s) in r.directional[0][0].samples.iter().enumerate() {
+                close(s.drift_mm, u[i]);
+                close(s.velocity_mm_s, v[i]);
+                close(s.absolute_accel_mm_s2, -100. * u[i]);
+            }
+        }
+    }
+
+    #[test]
+    fn 無減衰の正弦波共振は一周期で解析解に近づく() {
+        use crate::dynamic::timehistory::NewmarkMethod;
+        use std::f64::consts::PI;
+        let lm = LumpedMassModel::from_stories(
+            LumpedMassType::EquivalentShear,
+            vec![story(0, 1., 3000., 100.)],
+        );
+        // u'' + 100u = −100 sin(10t) の静止解は (10t cos(10t) − sin(10t))/2。
+        for method in [NewmarkMethod::Linear, NewmarkMethod::Average] {
+            let mut errors = Vec::new();
+            for n in [80, 320] {
+                let ag: Vec<_> = (0..=n)
+                    .map(|i| 100. * (2. * PI * i as f64 / n as f64).sin())
+                    .collect();
+                let (_, r) = super::super::lumped_mass_response_with_modes(
+                    &lm,
+                    1,
+                    &ag,
+                    PI / (5. * n as f64),
+                    method,
+                    0.0,
+                )
+                .unwrap();
+                assert_eq!(r.non_converged_steps, 0);
+                errors.push((r.roof_disp[n] - PI).abs());
+            }
+            assert!(
+                errors[1] < 0.001 && errors[1] < errors[0] / 10.,
+                "{errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn 不整形五層の一歩応答は一次だけを表示しても全層の釣合いを満たす() {
+        use crate::dynamic::timehistory::NewmarkMethod;
+        let lm = LumpedMassModel::from_stories(
+            LumpedMassType::EquivalentShear,
+            vec![
+                story(0, 1., 4800., 1900.),
+                story(1, 2., 3600., 5600.),
+                story(2, 1., 3100., 2400.),
+                story(3, 1., 3600., 1200.),
+                story(4, 1., 3100., 400.),
+            ],
+        );
+        // (K+400M)u = 3600M1 の解は下層から 4,5,6,7,8 mm。
+        for count in [1, 5] {
+            let (m, r) = super::super::lumped_mass_response_with_modes(
+                &lm,
+                count,
+                &[0., -3600.],
+                0.1,
+                NewmarkMethod::Average,
+                0.,
+            )
+            .unwrap();
+            assert_eq!(m.period.len(), count);
+            assert_eq!(r.non_converged_steps, 0);
+            for (i, q) in [7600., 5600., 2400., 1200., 400.].into_iter().enumerate() {
+                close(r.floor_disp[1][i][0], 4. + i as f64);
+                close(r.directional[0][i].samples[1].restoring_shear_n, q);
+                close(r.directional[0][i].samples[1].inertia_shear_n, q);
+            }
+            close(r.directional[0][0].overturning_n_mm.magnitude, 69640000.);
+        }
+    }
+
+    #[test]
+    fn 線形加速度法の減衰付き共振変位は二パーセントと五パーセントの解析解を区別する() {
+        use crate::dynamic::timehistory::NewmarkMethod;
+        use std::f64::consts::TAU;
+        let lm = LumpedMassModel::from_stories(
+            LumpedMassType::EquivalentShear,
+            vec![story(0, 1., 3000., 100.)],
+        );
+        let ag: Vec<_> = (0..=400)
+            .map(|i| 1000. * (TAU * i as f64 / 400.).sin())
+            .collect();
+        // 減衰付き一自由度系の正弦波強制振動解。初期静止から固有周期 1 周期後。
+        for (h, expected_mm) in [(0.02, 29.52787241666), (0.05, 26.99072289279)] {
+            let (_, r) = super::super::lumped_mass_response_with_modes(
+                &lm,
+                1,
+                &ag,
+                TAU / 4000.,
+                NewmarkMethod::Linear,
+                h,
+            )
+            .unwrap();
+            assert!((r.roof_disp[400] - expected_mm).abs() < 0.002);
+        }
+    }
+
+    #[test]
     fn 減衰力を層復元力と区別し速度と絶対加速度の符号と発生時刻を保つ() {
         let mut lm = LumpedMassModel::from_stories(
             LumpedMassType::EquivalentShear,
