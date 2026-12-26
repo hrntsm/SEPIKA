@@ -98,6 +98,38 @@ impl Report<'_> {
                     m.fes.as_ref().ok().copied(),
                 ],
             )?;
+            if m.rs_cases.iter().flatten().any(|v| !v.is_finite()) {
+                return Err(format!("雑壁条件別の剛性率が不正です　{}", row.evidence_id));
+            }
+            let check_center =
+                |gravity: [f64; 2],
+                 center: [f64; 2],
+                 e: &sepika_design_jp::secondary::eccentricity::Eccentricity| {
+                    finite(
+                        &row.evidence_id,
+                        &[
+                            Some(gravity[0]),
+                            Some(gravity[1]),
+                            Some(center[0]),
+                            Some(center[1]),
+                            Some(e.ex),
+                            Some(e.ey),
+                            Some(e.rex),
+                            Some(e.rey),
+                            Some(e.kr),
+                            e.re_x.as_ref().ok().copied(),
+                            e.re_y.as_ref().ok().copied(),
+                        ],
+                    )
+                };
+            if let Some(cases) = &m.rigidity_cases {
+                for case in [&cases.bare, &cases.added] {
+                    check_center(cases.gravity_mm, case.center_mm, &case.eccentricity)?;
+                }
+            }
+            if let Some(floor) = &m.rigid_floor {
+                check_center(floor.gravity_mm, floor.center_mm, &floor.eccentricity)?;
+            }
             evidence(&row.evidence_id, Some(self.metrics.method_id))?;
         }
         for row in &self.holding {
@@ -105,6 +137,10 @@ impl Report<'_> {
                 evidence(&r.evidence_id, Some(row.method_id))?;
                 if let Some(e) = &r.details.evaluation {
                     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+                    if let Some(history) = &e.history {
+                        validate_history(e, history)
+                            .map_err(|reason| format!("{reason}　{}", r.evidence_id))?;
+                    }
                     for l in &e.layers {
                         if let Ok((_, c)) = &l.comparison {
                             finite(
@@ -125,7 +161,16 @@ impl Report<'_> {
                     ] {
                         if p.purpose != purpose
                             || p.run_id.is_empty()
-                            || p.hinges.iter().any(|h| h.step != p.step)
+                            || p.hinges.iter().any(|h| {
+                                h.step != p.step
+                                    || !(0.0..=1.0).contains(&h.pos)
+                                    || !h.ductility.is_finite()
+                            })
+                            || p.members.iter().any(|m| {
+                                [m.axial, m.shear_strong, m.shear_weak, m.m_strong, m.m_weak]
+                                    .iter()
+                                    .any(|v| !v.is_finite())
+                            })
                             || p.conditions.push_sign != row.sign
                             || p.conditions.push_dir != row.direction
                         {
@@ -157,4 +202,47 @@ impl Report<'_> {
         }
         Ok(())
     }
+}
+
+fn validate_history(
+    e: &sepika_job::holding::HoldingEvidence,
+    h: &sepika_job::holding::HoldingHistory,
+) -> Result<(), &'static str> {
+    let mut members = HashSet::new();
+    if h.members_mm
+        .iter()
+        .any(|(id, points)| !members.insert(id) || points.iter().flatten().any(|v| !v.is_finite()))
+        || h.layers
+            .iter()
+            .any(|(_, levels)| levels.iter().any(|v| !v.is_finite()))
+    {
+        return Err("増分解析の部材・階の座標が不正です");
+    }
+    let mut runs = HashSet::from([&e.ds.run_id, &e.capacity.run_id]);
+    for series in &h.series {
+        if !runs.remove(&series.run_id) {
+            return Err("応答履歴の実行IDが評価点と不一致または重複しています");
+        }
+        let mut previous = None;
+        for step in &series.steps {
+            if previous.is_some_and(|p| p >= step.step)
+                || !step.roof_mm.is_finite()
+                || !step.base_n.is_finite()
+                || step.stories.len() != h.layers.len()
+                || step.stories.iter().any(|s| {
+                    [s.angle_rad, s.shear_n]
+                        .into_iter()
+                        .flatten()
+                        .any(|v| !v.is_finite())
+                })
+            {
+                return Err("確定ステップの順序・層数・応答が不正です");
+            }
+            previous = Some(step.step);
+        }
+    }
+    if !runs.is_empty() {
+        return Err("評価点と対応する実行が応答履歴にありません");
+    }
+    Ok(())
 }

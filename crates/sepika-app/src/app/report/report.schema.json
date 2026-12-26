@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SEPIKA 電子計算書の抜粋（第5版）",
+  "title": "SEPIKA 電子計算書の抜粋（第6版）",
   "description": "ルートは manifest.json。data/ 内の各 JSON は拡張子を除いたファイル名の $defs を参照。",
   "type": "object",
   "required": ["entry", "figures", "references", "schema_version", "options", "catalog_version", "report_id", "revision", "generated_unix_ms", "timezone", "program", "version", "input", "scope", "chapters", "files", "gaps"],
   "properties": {
-    "schema_version": {"const": 5},
+    "schema_version": {"const": 6},
     "figures": {"const":"data/figures.json"},
     "entry": {"const":"index.html"},
     "references": {"const":"data/references.json"},
@@ -44,7 +44,15 @@
         "figures":{"type":"array","items":{
           "type":"object","required":["id","file","chapter","title","snapshot","sources","items","legend","gaps"],
           "properties":{
-            "file":{"type":"string","pattern":"^figures/(plans|elevations|sections|checks|forces|reactions|deformations)/[a-z]+-[0-9]+[.]svg$"},
+            "file":{"type":"string","pattern":"^figures/(plans|elevations|sections|checks|forces|reactions|deformations|drift|metrics|holding)/[a-z]+-[0-9]+[.]svg$"},
+            "evaluations":{"type":"array","items":{"type":"object","required":["purpose","step","run_id"]}},
+            "plot":{"type":"object","required":["x","y","samples","levels"],"properties":{
+              "x":{"type":"string"},"y":{"type":"string"},"levels":{"type":"array","items":{"type":"number"}},
+              "samples":{"description":"items と同順。xy は軸ごとの表示単位。欠測は null。","type":"array","items":{"type":"object","required":["xy","join","marked"],"properties":{
+                "xy":{"type":["array","null"],"minItems":2,"maxItems":2,"items":{"type":"number"}},
+                "join":{"type":"boolean"},"marked":{"type":"boolean"}
+              }}}
+            }},
             "items":{"type":"array","items":{"type":"object","required":["label","detail","target","ink","point_mm"]}},
             "sources":{"type":"array","items":{"type":"string"}},
             "gaps":{"type":"array","items":{"type":"string"}}

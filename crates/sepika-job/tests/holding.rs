@@ -166,10 +166,22 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
     assert_eq!(ranks, [MemberRank::FA]);
     assert!((result.stories[0].qud - 20_000.0).abs() < 1e-6);
     assert!((result.stories[0].qu - 4000.0).abs() < 1e-5);
+    let e = output.evidence.unwrap();
+    assert_eq!(e.ds.step, 0);
+    assert_eq!(e.capacity.step, 2);
+    let history = e.history.unwrap();
+    assert_eq!(history.series.len(), 1);
+    let series = &history.series[0];
+    assert_eq!(series.run_id, ds.run_id);
+    assert!(series.missing_steps.is_empty());
+    assert_eq!(series.steps.len(), 3);
+    assert!((series.steps[2].base_n - 4000.).abs() < 1e-5);
+    assert!((series.steps[2].stories[0].shear_n.unwrap() - 4000.).abs() < 1e-5);
     let source = output.source.unwrap();
     assert_eq!(source.ds_point.step, ds.step);
     assert_eq!(source.capacity_point.step, qu.step);
     let (invalid, output) = evaluate(&[43]);
     assert!(invalid.is_err_and(|e| e.contains("生成入力")));
     assert!(output.source.is_none());
+    assert!(output.evidence.is_none());
 }

@@ -3030,6 +3030,15 @@ mod tests {
         assert_eq!(source.ds_point.step, step);
         assert!(source.ds_forces[0].qu_n < 0.0);
         assert_eq!(candidate.stories[0].qu, source.ds_forces[0].qu_n.abs());
+        let run_id = source.ds_point.run_id.clone();
+        let _ = app.run_holding_review();
+        crate::app::report::tests::assert_negative_history(&app, &run_id, step);
+        let path = std::env::temp_dir().join(format!("{}.ovika", uuid::Uuid::new_v4()));
+        app.save_project_to(path.clone());
+        let mut restored = App::default();
+        restored.open_project_from(path.clone());
+        std::fs::remove_file(path).unwrap();
+        crate::app::report::tests::assert_negative_history(&restored, &run_id, step);
     }
 
     #[test]

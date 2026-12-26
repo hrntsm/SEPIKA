@@ -629,6 +629,7 @@ impl Report<'_> {
 
     pub(super) fn capacity(&self, c: &mut Chapter) {
         c.note("層番号は下から1始まり（JSONの layer は0始まり）。評価点の比較結果と設計採用を分けて示します。");
+        let mut number = 0;
         for (i, h) in self.holding.iter().enumerate() {
             let label = format!("{:?}方向 {}", h.direction, h.sign.label());
             let Some(r) = h.record else {
@@ -685,6 +686,63 @@ impl Report<'_> {
                     )
                     .link(&r.evidence_id);
                 }
+                for (field, name, p) in [
+                    ("ds", "Ds判定用", &e.ds),
+                    ("capacity", "保有耐力比較用", &e.capacity),
+                ] {
+                    let id = format!("{field}-{}", r.evidence_id);
+                    let path = format!("/{i}/record/details/evaluation/{field}");
+                    let t = c.table(
+                        format!(
+                            "{label}　{name} step {}　部材応答（Q・M は両端の最大絶対値）",
+                            p.step
+                        ),
+                        &[
+                            "部材",
+                            "N 圧縮正 (N)",
+                            "Qy (N)",
+                            "Qz (N)",
+                            "My (N·mm)",
+                            "Mz (N·mm)",
+                        ],
+                    );
+                    for (j, m) in p.members.iter().enumerate() {
+                        t.row(cells![
+                            m.elem.0,
+                            m.axial,
+                            m.shear_strong,
+                            m.shear_weak,
+                            m.m_weak,
+                            m.m_strong
+                        ])
+                        .at(
+                            format!("{id}-member-{j}"),
+                            format!("{label} {name} 部材 #{}", m.elem.0),
+                            format!("{path}/members/{j}"),
+                        )
+                        .link(&id);
+                    }
+                    if !p.hinges.is_empty() {
+                        let t = c.table(
+                            format!("{label}　{name} step {}　ヒンジ事象", p.step),
+                            &["部材", "位置 ξ", "レベル", "塑性率"],
+                        );
+                        for (j, h) in p.hinges.iter().enumerate() {
+                            t.row(cells![
+                                h.elem.0,
+                                h.pos,
+                                format!("{:?}", h.level),
+                                h.ductility
+                            ])
+                            .at(
+                                format!("{id}-hinge-{j}"),
+                                format!("{label} {name} ヒンジ #{}", h.elem.0),
+                                format!("{path}/hinges/{j}"),
+                            )
+                            .link(&id);
+                        }
+                    }
+                }
                 c.note(format!("Ds判定用の崩壊形　{:?}", e.ds_mechanism));
                 let t = c.table(
                     "層別の比較",
@@ -692,6 +750,7 @@ impl Report<'_> {
                         "層",
                         "種別",
                         "Ds",
+                        "Rs / Re",
                         "Fes",
                         "Qu (N)",
                         "Qud (N)",
@@ -699,13 +758,14 @@ impl Report<'_> {
                         "評価点の比較",
                     ],
                 );
-                for l in &e.layers {
+                for (j, l) in e.layers.iter().enumerate() {
                     let row = match &l.comparison {
                         Ok((rank, v)) => t
                             .row(cells![
                                 l.layer + 1,
                                 format!("{rank:?}"),
                                 v.ds,
+                                format!("{} / {}", v.shape.ratios()[0], v.shape.ratios()[1]),
                                 v.shape.fes(),
                                 v.qu_n,
                                 v.qud_n,
@@ -718,11 +778,64 @@ impl Report<'_> {
                             ])
                             .flag(!v.ok),
                         Err(reason) => t
-                            .row(cells![l.layer + 1, "—", "—", "—", "—", "—", "—", reason])
+                            .row(cells![
+                                l.layer + 1,
+                                "—",
+                                "—",
+                                "—",
+                                "—",
+                                "—",
+                                "—",
+                                "—",
+                                reason
+                            ])
                             .flag(true),
                     };
-                    row.link(&r.evidence_id);
+                    row.at(
+                        format!("comparison-{}-{j}", r.evidence_id),
+                        format!("{label} 層{}", l.layer + 1),
+                        format!("/{i}/record/details/evaluation/layers/{j}"),
+                    )
+                    .link(&r.evidence_id);
                 }
+                if let Some(history) = &e.history {
+                    for (run, series) in history.series.iter().enumerate() {
+                        let t = c.table(
+                            format!("確定応答　{label}　実行 {}", series.run_id),
+                            &[
+                                "ステップ",
+                                "屋上変位 (mm)",
+                                "ベースシア (N)",
+                                "下層からの層間変形角 (rad) ／ 層せん断力 (N)",
+                            ],
+                        );
+                        for (k, p) in series.steps.iter().enumerate() {
+                            let stories = p
+                                .stories
+                                .iter()
+                                .map(|s| format!("{} ／ {}", value(s.angle_rad), value(s.shear_n)))
+                                .collect::<Vec<_>>()
+                                .join("、");
+                            let row = t.row(cells![p.step, p.roof_mm, p.base_n, stories]);
+                            row.at(
+                                format!("trace-{}-{run}-{k}", r.evidence_id),
+                                format!("{label} 実行 {} step {}", series.run_id, p.step),
+                                format!(
+                                    "/{i}/record/details/evaluation/history/series/{run}/steps/{k}"
+                                ),
+                            )
+                            .link(&r.evidence_id);
+                            for (field, point) in [("ds", &e.ds), ("capacity", &e.capacity)] {
+                                if point.run_id == series.run_id && point.step == p.step {
+                                    row.link(format!("{field}-{}", r.evidence_id));
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    c.note("応答履歴と評価時の部材座標が未記録です。");
+                }
+                r.holding_drawings(c, e, &mut number);
             }
             for note in &r.notes {
                 c.note(note);

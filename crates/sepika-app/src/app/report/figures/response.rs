@@ -5,7 +5,7 @@ use super::{
 use crate::{app::report::analysis::Analysis, diagram_view::ForceComponent};
 use sepika_core::{ids::ElemId, model::ElementKind};
 
-fn compact(v: f64) -> String {
+pub(super) fn compact(v: f64) -> String {
     if v == 0. {
         return "0".into();
     }

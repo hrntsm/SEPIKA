@@ -788,6 +788,22 @@ fn test_pushover_ductility_method_selection_changes_reference() {
     }
 }
 
+#[test]
+fn 性能曲線の層間変形角は符号を保ち欠測や無効な階高を補わない() {
+    let mut layers = two_story_model().layers();
+    let point = CapacityPoint {
+        step: 3,
+        roof_disp: -15.,
+        base_shear: -8000.,
+        story_shear: vec![-8000.],
+        story_drift: vec![-15.],
+    };
+    assert_eq!(point.story_angle_rad(&layers[0]), Some(-0.005));
+    assert_eq!(point.story_angle_rad(&layers[1]), None);
+    layers[0].height = 0.;
+    assert_eq!(point.story_angle_rad(&layers[0]), None);
+}
+
 /// determine_mechanism / hinge_story 用の2層・柱通り（基礎-1F-2F）モデル。
 /// node0=基礎(story None), node1=1F(story0), node2=2F(story1)。
 /// elem0=1F柱(0-1), elem1=2F柱(1-2)。

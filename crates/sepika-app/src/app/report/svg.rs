@@ -6,6 +6,8 @@ use super::{
 };
 use std::fmt::Write;
 
+mod plot;
+
 struct View {
     center: Point,
     scale: f64,
@@ -191,12 +193,17 @@ pub(super) fn render(f: &Figure, index: &Index<'_>, base: &str) -> String {
         body,
         r##"<title>{title}</title><rect width="1040" height="100%" fill="white"/>
 <path stroke="#006961" stroke-width="6" d="M32 27V64"/>
-<text x="50" y="36" font-weight="bold" fill="#006961">SEPIKA　／　{}　・　mm</text>
+<text x="50" y="36" font-weight="bold" fill="#006961">SEPIKA　／　{}　・　{}</text>
 <text x="50" y="62" font-size="20" font-weight="bold">{}</text>"##,
         f.id,
+        if f.plot.is_some() { "記録値" } else { "mm" },
         escape(&wrap(&f.title, 83)[0])
     )
     .unwrap();
+    if let Some(plot) = &f.plot {
+        plot::draw(&mut body, plot, &f.items, index, base);
+        top = 565;
+    }
     if !f.shapes.is_empty() {
         for s in &f.shapes {
             let target = match s {

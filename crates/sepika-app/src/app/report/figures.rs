@@ -7,8 +7,10 @@ use serde::Serialize;
 
 mod checks;
 mod frames;
+mod holding;
 mod response;
 mod sections;
+mod stories;
 
 pub(super) type Point = [f64; 2];
 
@@ -48,6 +50,28 @@ pub(super) struct Item {
 }
 
 #[derive(Serialize)]
+pub(super) struct Plot {
+    pub x: &'static str,
+    pub y: &'static str,
+    pub samples: Vec<Sample>,
+    pub levels: Vec<f64>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Sample {
+    pub xy: Option<Point>,
+    pub join: bool,
+    pub marked: bool,
+}
+
+#[derive(Serialize)]
+pub(super) struct Evaluation {
+    pub run_id: String,
+    pub purpose: sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose,
+    pub step: u32,
+}
+
+#[derive(Serialize)]
 pub(super) struct Figure {
     pub id: String,
     pub file: String,
@@ -55,11 +79,15 @@ pub(super) struct Figure {
     pub chapter: &'static str,
     pub snapshot: String,
     pub sources: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub evaluations: Vec<Evaluation>,
     pub legend: &'static str,
     pub items: Vec<Item>,
     pub gaps: Vec<String>,
     #[serde(skip)]
     pub shapes: Vec<Shape>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plot: Option<Plot>,
 }
 
 pub(super) enum Shape {
@@ -87,11 +115,43 @@ impl Figure {
             chapter: chapter.html,
             snapshot: snapshot.into(),
             sources: Vec::new(),
+            evaluations: Vec::new(),
             legend,
             shapes: Vec::new(),
+            plot: None,
             items: Vec::new(),
             gaps: Vec::new(),
         }
+    }
+
+    fn axes(&mut self, x: &'static str, y: &'static str) {
+        self.plot = Some(Plot {
+            x,
+            y,
+            samples: Vec::new(),
+            levels: Vec::new(),
+        });
+    }
+
+    fn level(&mut self, y: f64) {
+        self.plot.as_mut().unwrap().levels.push(y);
+    }
+
+    fn sample(
+        &mut self,
+        xy: Option<Point>,
+        join: bool,
+        marked: bool,
+        ink: Ink,
+        text: (String, String),
+        target: &str,
+    ) {
+        self.plot
+            .as_mut()
+            .unwrap()
+            .samples
+            .push(Sample { xy, join, marked });
+        self.item(None, ink, text.0, text.1, Some(target.into()));
     }
 
     fn item(
