@@ -22,6 +22,7 @@ pub(crate) mod circular_tube;
 mod column;
 pub(crate) use column::check_symmetric_h_plate_slenderness;
 pub(crate) use column::column_allowables;
+pub(crate) use column::SymmetricHFullTension;
 pub mod buckling_length;
 #[cfg(test)]
 mod compression_method_tests;
@@ -624,30 +625,42 @@ fn static_column_tension_edge_failure(
     mat: &Material,
     ctx: &DesignCtx,
 ) -> Option<CheckComponent> {
-    if !strong_axis_h_tension(forces, sec)
-        || forces.mx != Some(0.0)
-        || forces.mz.is_none()
-        || forces.mz == Some(0.0)
-        || [sec.property_basis.iy, sec.property_basis.depth].contains(&PropertyBasis::PendingShape)
-    {
+    if forces.mx != Some(0.0) {
         return None;
     }
-    check_symmetric_h_plate_slenderness(forces, sec, mat).ok()?;
-    let area_mm2 = sec.resolved_area().ok().filter(|a| *a > 0.0)?;
-    let z_mm3 = section_modulus(sec.iy, sec.depth / 2.0);
-    if !z_mm3.is_finite() || z_mm3 <= 0.0 {
-        return None;
-    }
-    let sigma_t_mpa = forces.n? / area_mm2;
-    let sigma_b_mpa = forces.mz?.abs() / z_mm3;
     let f = crate::material_strength::section_steel_f(sec, Some(mat)).ok()?;
     let ft_mpa = crate::material_strength::steel_ft(f, ctx.term);
-    let ratio = strong_axis_tension_edge_ratio(sigma_t_mpa, sigma_b_mpa, ft_mpa);
+    if strong_axis_h_tension(forces, sec)
+        && forces.mz.is_some_and(|mz| mz != 0.0)
+        && ![sec.property_basis.iy, sec.property_basis.depth].contains(&PropertyBasis::PendingShape)
+    {
+        check_symmetric_h_plate_slenderness(forces, sec, mat).ok()?;
+        let area_mm2 = sec.resolved_area().ok().filter(|a| *a > 0.0)?;
+        let z_mm3 = section_modulus(sec.iy, sec.depth / 2.0);
+        if !z_mm3.is_finite() || z_mm3 <= 0.0 {
+            return None;
+        }
+        let sigma_t_mpa = forces.n? / area_mm2;
+        let sigma_b_mpa = forces.mz?.abs() / z_mm3;
+        let ratio = strong_axis_tension_edge_ratio(sigma_t_mpa, sigma_b_mpa, ft_mpa);
+        return (ratio.is_finite() && ratio > 1.0).then(|| CheckComponent {
+            section: crate::SectionCheck::at(forces, crate::SectionComparison::SteelStress { demand_mpa: sigma_t_mpa + sigma_b_mpa, allowable_mpa: ft_mpa }),
+            kind: CheckKind::AxialBending,
+            ratio,
+            detail: format!("式(6.3) 引張側={ratio:.4}。σt={sigma_t_mpa:.4} N/mm², σbt={sigma_b_mpa:.4} N/mm², ft={ft_mpa:.4} N/mm²"),
+        });
+    }
+    if forces.my.is_none_or(|my| my == 0.0) {
+        return None;
+    }
+    let full = column::SymmetricHFullTension::resolve(forces, sec)?;
+    check_symmetric_h_plate_slenderness(forces, sec, mat).ok()?;
+    let ratio = full.ratio(ft_mpa);
     (ratio.is_finite() && ratio > 1.0).then(|| CheckComponent {
-        section: crate::SectionCheck::at(forces, crate::SectionComparison::SteelStress { demand_mpa: sigma_t_mpa + sigma_b_mpa, allowable_mpa: ft_mpa }),
+        section: crate::SectionCheck::at(forces, crate::SectionComparison::SteelStress { demand_mpa: full.sigma_t_mpa + full.strong_bending_mpa + full.weak_bending_mpa, allowable_mpa: ft_mpa }),
         kind: CheckKind::AxialBending,
         ratio,
-        detail: format!("式(6.3) 引張側={ratio:.4}。σt={sigma_t_mpa:.4} N/mm², σbt={sigma_b_mpa:.4} N/mm², ft={ft_mpa:.4} N/mm²"),
+        detail: format!("全断面引張の引張側 Rt=(σt+σby+σbz)/ft={ratio:.4}（二軸への準用）。σt={:.4} N/mm², σby(強軸)={:.4} N/mm², σbz(弱軸)={:.4} N/mm², ft={ft_mpa:.4} N/mm²", full.sigma_t_mpa, full.strong_bending_mpa, full.weak_bending_mpa),
     })
 }
 
@@ -1265,6 +1278,9 @@ impl SteelDesign {
         incomplete: &mut Option<String>,
     ) -> CheckOutcome {
         let secondary_post = matches!(scope, SteelCheckScope::SecondaryPost);
+        let full_tension = (!secondary_post && ctx.kind == MemberKind::Column)
+            .then(|| column::SymmetricHFullTension::resolve(forces, sec))
+            .flatten();
         let static_column = match scope {
             SteelCheckScope::StaticColumn(scope) => Some(scope),
             _ => None,
@@ -1284,7 +1300,9 @@ impl SteelDesign {
             column::ColumnLateralBuckling::resolve(ctx, buckling_section(ctx, sec), forces)
         };
         if let column::ColumnLateralBuckling::Unconfirmed(reason) = lateral_buckling {
-            *incomplete = Some(reason.to_owned());
+            if full_tension.is_none() {
+                *incomplete = Some(reason.to_owned());
+            }
         }
         let torsion_reason = crate::member_design_check::member_torsion_exclusion_reason(forces);
         let h_combined_reason = h_column_weak_shear_combination_reason(
@@ -1695,13 +1713,17 @@ impl SteelDesign {
                 ctx,
                 f,
                 fc_mpa,
-                lateral_buckling.length_mm(ctx.length).map(|length_mm| {
-                    let parameters = match scope {
-                        SteelCheckScope::StaticColumn(scope) => scope.parameters,
-                        _ => None,
-                    };
-                    (length_mm, parameters)
-                }),
+                if full_tension.is_some() {
+                    None
+                } else {
+                    lateral_buckling.length_mm(ctx.length).map(|length_mm| {
+                        let parameters = match scope {
+                            SteelCheckScope::StaticColumn(scope) => scope.parameters,
+                            _ => None,
+                        };
+                        (length_mm, parameters)
+                    })
+                },
                 effective.is_some(),
             )
             .map(|allowables| {

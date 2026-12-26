@@ -7,7 +7,7 @@ mod input;
 mod support_column;
 
 use sepika_core::ids::LoadCaseId;
-use sepika_core::model::{MemberLoad, MemberLoadKind, Model};
+use sepika_core::model::{MemberLoad, MemberLoadKind, Model, SteelDesignAttr};
 use sepika_design_jp::{
     run_member_design_checks_from_saved_response, CheckKind, CheckOutcome, CheckResult, LoadTerm,
     MemberDesignCheckOptions,
@@ -20,12 +20,21 @@ fn rows(
     forces: MemberForces,
     terms: Option<&[(LoadCaseId, f64)]>,
 ) -> Vec<(f64, CheckOutcome)> {
+    rows_for_term(model, forces, terms, LoadTerm::Short)
+}
+
+fn rows_for_term(
+    model: &Model,
+    forces: MemberForces,
+    terms: Option<&[(LoadCaseId, f64)]>,
+    term: LoadTerm,
+) -> Vec<(f64, CheckOutcome)> {
     run_member_design_checks_from_saved_response(
         model,
         &[(model.elements[0].id, forces)],
         &[],
         &MemberDesignCheckOptions {
-            term: LoadTerm::Short,
+            term,
             load: terms.map_or(MemberLoadSource::Unknown, MemberLoadSource::Response),
             ..Default::default()
         },
@@ -55,6 +64,17 @@ fn checked(rows: &[(f64, CheckOutcome)], xi: f64) -> impl Iterator<Item = &Check
 
 fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+}
+
+fn without_solver_roundoff(mut forces: MemberForces) -> MemberForces {
+    for (_, values) in &mut forces.at {
+        for value in values {
+            if value.abs() < 1e-9 {
+                *value = 0.0;
+            }
+        }
+    }
+    forces
 }
 
 fn assumed_at(results: &[(f64, CheckOutcome)], xi: f64) -> &CheckResult {
@@ -2967,4 +2987,103 @@ fn constant_weak_moment_and_compression_can_be_checked_when_distributed_loads_ca
     let result = checked(&results, 0.0).next().unwrap();
     // 同じ断面で圧縮12.2070、強軸104.5075、弱軸69.1670 N/mm²を照査する。
     assert!((ratio(result) - 0.834_3).abs() < 1e-3, "{result:?}");
+}
+
+#[test]
+fn issue_1998_normal_design_checks_full_section_biaxial_tension_by_rt_for_both_terms() {
+    for (term, expected) in [
+        (LoadTerm::Short, 0.407_631_543_790_674_1),
+        (LoadTerm::Long, 0.611_447_315_686_011_1),
+    ] {
+        let mut model = combined_column::cantilever(400_000.0, -44e6, 0.0);
+        model.load_cases[0].nodal[0].values[3] = 1.5e6;
+        let force = without_solver_roundoff(
+            linear_static_once(&model, input::CASE)
+                .unwrap()
+                .member_forces
+                .remove(0)
+                .1,
+        );
+        let results = rows_for_term(&model, force, Some(&[(input::CASE, 1.0)]), term);
+        assert!(!results.is_empty(), "{results:?}");
+        for (_, outcome) in &results {
+            let CheckOutcome::Checked(result) = outcome else {
+                panic!("{results:?}");
+            };
+            assert!(result.ok(), "{result:?}");
+            close(ratio(result), expected);
+            assert!(result.basis.contains("全断面引張"), "{result:?}");
+            let axial_bending = result
+                .components
+                .iter()
+                .find(|component| component.kind == CheckKind::AxialBending)
+                .unwrap();
+            assert!(
+                axial_bending
+                    .detail
+                    .contains("σby(強軸)=38.3194 N/mm², σbz(弱軸)=8.6459 N/mm²"),
+                "{result:?}"
+            );
+            assert!(
+                axial_bending.detail.contains("Rt=(σt+σby+σbz)/ft="),
+                "{result:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn issue_1998_normal_design_full_tension_ignores_unknown_lateral_support_but_compression_remains_unchecked(
+) {
+    let lateral_brace = |model: &mut Model| {
+        model.steel_design_attrs.push(SteelDesignAttr {
+            elem: model.elements[0].id,
+            lb_direct: None,
+            lateral_brace_count: Some(1),
+            column_lateral_buckling_end_supports: None,
+            lk_y_direct: None,
+            lk_z_direct: None,
+        });
+    };
+    let mut tension_model = combined_column::cantilever(400_000.0, -44e6, 0.0);
+    tension_model.load_cases[0].nodal[0].values[3] = 1.5e6;
+    lateral_brace(&mut tension_model);
+    let force = without_solver_roundoff(
+        linear_static_once(&tension_model, input::CASE)
+            .unwrap()
+            .member_forces
+            .remove(0)
+            .1,
+    );
+    let results = rows(&tension_model, force, Some(&[(input::CASE, 1.0)]));
+    assert!(!results.is_empty(), "{results:?}");
+    for (_, outcome) in &results {
+        let CheckOutcome::Checked(result) = outcome else {
+            panic!("{results:?}");
+        };
+        assert!(result.ok(), "{result:?}");
+        close(ratio(result), 0.407_631_543_790_674_1);
+        assert!(result.basis.contains("全断面引張"), "{result:?}");
+        assert!(!result.basis.contains("中間横補剛"), "{result:?}");
+    }
+
+    let mut compression_model = combined_column::cantilever(77_000.0, -44e6, 0.0);
+    compression_model.load_cases[0].nodal[0].values[3] = 1.5e6;
+    lateral_brace(&mut compression_model);
+    let force = without_solver_roundoff(
+        linear_static_once(&compression_model, input::CASE)
+            .unwrap()
+            .member_forces
+            .remove(0)
+            .1,
+    );
+    let results = rows(&compression_model, force, Some(&[(input::CASE, 1.0)]));
+    assert!(!results.is_empty(), "{results:?}");
+    assert!(
+        results.iter().all(
+            |(_, outcome)| matches!(outcome, CheckOutcome::Skipped { reason }
+            if reason.contains("中間横補剛"))
+        ),
+        "{results:?}"
+    );
 }
