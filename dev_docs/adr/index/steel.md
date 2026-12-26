@@ -2,6 +2,7 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0318](../0318-steel-shear-combination.md) | 対称H形鋼・角形鋼管・一般断面の柱と梁、正方形等厚の接合部パネルは二方向せん断をベクトル和で合成し、絶対値和も選択できる | — |
 | [0317](../0317-inclined-square-tube-panel-check-axes.md) | 傾斜した正方形等厚鋼管柱の短期検定では、鉛直と仮定した接合部パネルの水平な直交2軸について設計用モーメントを求める | — |
 | [0313](../0313-inclined-column-vertical-panel-assumption.md) | 傾斜柱の材端力経路は接合部パネルを鉛直と仮定し、梁フランジ中心間の鉛直dbと実境界断面力から設計用モーメントを算定する | — |
 | [0311](../0311-symmetric-h-column-full-tension.md) | 対称H形鋼柱の全断面引張は横座屈を考慮せず引張側の式で照査し、二軸曲げは準用。圧縮が残る二軸曲げの圧縮側は保留 | — |
@@ -25,9 +26,9 @@
 | [0210](../0210-steel-beam-code-lateral-buckling-factor.md) | 鋼梁の横座屈修正係数は補剛区間ごとに規準式で算定する | [0282](../0282-steel-frame-checks.md) |
 | [0196](../0196-steel-column-lateral-buckling-default-c.md) | H形鋼柱の横座屈修正係数が求まらない場合は C=1.0 で算定する | — |
 | [0148](../0148-steel-calculation-sources.md) | S造の算定根拠と座屈長さの既定値・RC増分解析のせん断到達点。SRC・CFT 固有の範囲を除く | [0183](../0183-remove-src-cft.md) |
-| [0115](../0115-h-column-weak-axis-combined-stress.md) | H形鋼柱の弱軸せん断と軸曲げの同一点評価を適用制限する | — |
+| [0115](../0115-h-column-weak-axis-combined-stress.md) | 実寸不明のH形鋼柱では弱軸せん断と軸曲げの組合せを未算定とする | [0318](../0318-steel-shear-combination.md) |
 | [0114](../0114-steel-buckling-length-defaults.md) | S部材の直接指定優先と梁・ブレースの既定値。時刻歴の断面検定を除く | [0180](../0180-remove-time-history-section-checks.md)、[0282](../0282-steel-frame-checks.md) |
 | [0112](../0112-flat-bar-shear-unresolved.md) | 平鋼の柱・大梁のせん断に検定不能を適用する | — |
 | [0102](../0102-secondary-beam-invalid-input.md) | 小梁の必要入力が不正な場合は検定全体をエラーにする | — |
 | [0097](../0097-secondary-steel-post-check.md) | 間柱検定と鉛直荷重伝達の分離。フィレット半径と検定位置は後続へ | [0186](../0186-unify-symmetric-h-section-shapes.md)、[0182](../0182-normal-design-check-sections.md) |
-| [0060](../0060-steel-directional-shear-ratio-sum.md) | 鋼柱・鋼梁の二方向せん断は方向別検定比の和を採用する | — |
+| [0060](../0060-steel-directional-shear-ratio-sum.md) | 方向別の面積と軸の対応を維持し、垂直応力度の重複算入を避ける | [0318](../0318-steel-shear-combination.md) |
