@@ -1,4 +1,4 @@
-//! 計算書の抜粋。組立時に確定した同じ記録を両形式で参照する。
+//! 計算書の抜粋。組立時に確定した同じ記録を各形式で参照する。
 use super::diagnostics::{DiagnosticScope as Scope, DiagnosticSection, Status};
 use super::references::{InputReference, RecordedSettings};
 use super::*;
@@ -10,8 +10,14 @@ use std::collections::BTreeMap;
 
 mod collect;
 mod coverage;
-mod render;
+mod document;
+mod html;
+mod links;
+mod markdown;
+mod package;
 mod validate;
+
+const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub enum ReportRoute {
@@ -242,7 +248,7 @@ impl App {
     ) -> Result<(), String> {
         let report = Report::collect_with(self, options)?;
         report.validate()?;
-        let files = report.files().map_err(|e| e.to_string())?;
+        let files = report.files()?;
         sepika_io::report::save_report_zip(path, &files).map_err(|e| e.to_string())
     }
 }

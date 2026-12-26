@@ -269,7 +269,10 @@ impl App {
             });
             ui.label("保有水平耐力は設計画面で判定して記録した方向・符号を収録します。");
         });
-        if ui.button("計算書の抜粋を保存…（JSON・Markdown）").clicked() {
+        if ui
+            .button("計算書の抜粋を保存…（HTML・JSON・Markdown）")
+            .clicked()
+        {
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter("計算書", &["zip"])
                 .set_file_name("calculation-report.zip")
@@ -285,7 +288,7 @@ impl App {
             }
             return;
         }
-        ui.label("記録済みの結果を ZIP に保存します。未算定・未検定の項目は補いません。");
+        ui.label("記録済みの結果を ZIP に保存します。展開後に index.html を開いてください。未算定・未検定の項目は補いません。");
         ui.horizontal(|ui| {
             for (title, ext) in [("診断CSVを保存…", "csv"), ("計算書の診断章を保存…", "html")]
             {

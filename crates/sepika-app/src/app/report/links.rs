@@ -1,0 +1,70 @@
+//! 文書内の参照・逆引き。計算の依存関係と分けて管理する。
+use super::{document::Chapter, BTreeMap, Serialize};
+
+#[derive(Serialize)]
+pub(super) struct Index<'a> {
+    pub report_id: &'a str,
+    pub locations: BTreeMap<&'a str, Location<'a>>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Location<'a> {
+    pub label: &'a str,
+    pub html: &'static str,
+    pub markdown: &'static str,
+    pub data: &'static str,
+    pub pointer: &'a str,
+    pub related: &'a [String],
+    pub backlinks: Vec<&'a str>,
+}
+
+impl<'a> Index<'a> {
+    pub fn build(report_id: &'a str, chapters: &'a [Chapter]) -> Result<Self, String> {
+        let mut locations = BTreeMap::new();
+        for c in chapters {
+            for row in c.rows() {
+                if let Some(t) = &row.target {
+                    if t.id.is_empty()
+                        || !t
+                            .id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+                    {
+                        return Err("文書内の参照IDが不正です".into());
+                    }
+                    let location = Location {
+                        label: &t.label,
+                        html: c.html,
+                        markdown: c.markdown,
+                        data: c.data,
+                        pointer: &t.pointer,
+                        related: &row.links,
+                        backlinks: Vec::new(),
+                    };
+                    if locations.insert(t.id.as_str(), location).is_some() {
+                        return Err(format!("文書内の参照IDが重複しています　{}", t.id));
+                    }
+                }
+            }
+        }
+        for row in chapters.iter().flat_map(Chapter::rows) {
+            for (_, id) in &row.jumps {
+                if !locations.contains_key(id.as_str()) {
+                    return Err(format!("掲載先のないセル参照です　{id}"));
+                }
+            }
+            for id in &row.links {
+                let dest = locations
+                    .get_mut(id.as_str())
+                    .ok_or_else(|| format!("掲載先のない参照です　{id}"))?;
+                if let Some(t) = &row.target {
+                    dest.backlinks.push(&t.id);
+                }
+            }
+        }
+        Ok(Self {
+            report_id,
+            locations,
+        })
+    }
+}

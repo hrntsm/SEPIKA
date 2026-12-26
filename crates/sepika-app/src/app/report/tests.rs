@@ -241,6 +241,19 @@ fn 記録した判定を再検定せず実行の差し替えと契約不一致�
     let report = Report::collect(&app).unwrap();
     assert_eq!(report.checks.positions[0].ratio, Some(1.0004));
     assert_eq!(report.checks.positions[0].ok, Some(false));
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    for path in [
+        "html/07_断面検定.html",
+        "markdown/07_断面検定.md",
+        "data/checks.json",
+    ] {
+        assert!(files[path].contains("1.0004"));
+        assert!(files[path].contains("既知の超過・未検定あり"));
+    }
     let b = app.core.scoped.results.as_mut().unwrap();
     b.reference_runs
         .iter_mut()
@@ -305,7 +318,7 @@ fn 方向別のルート照合で全65項目を保持し未指定を推定しな
 }
 
 #[test]
-fn 片方向の不足と抜粋対象外を区別し両形式から同じ章を除外する() {
+fn 片方向の不足と抜粋対象外を区別し全形式から同じ章を除外する() {
     let app = portal();
     let options = ReportOptions {
         route_x: ReportRoute::Route3,
@@ -322,7 +335,12 @@ fn 片方向の不足と抜粋対象外を区別し両形式から同じ章を�
         .unwrap()
         .into_iter()
         .collect::<BTreeMap<_, _>>();
+    assert!(files["index.html"].contains("X ルート3　／　Y ルート2"));
     for path in [
+        "html/07_断面検定.html",
+        "html/08_床板・二次部材.html",
+        "html/11_剛性率・偏心率等.html",
+        "html/12_保有水平耐力.html",
         "data/checks.json",
         "data/metrics.json",
         "data/holding.json",
@@ -333,6 +351,7 @@ fn 片方向の不足と抜粋対象外を区別し両形式から同じ章を�
     ] {
         assert!(!files.contains_key(path));
         assert!(!files["README.md"].contains(path));
+        assert!(!files["index.html"].contains(path));
     }
     let coverage: Value = serde_json::from_str(&files["data/coverage.json"]).unwrap();
     let row = |id: &str| {
@@ -555,4 +574,232 @@ fn 鉄骨門形架構の柱梁と層指標がプロジェクト再読込後も�
     ] {
         assert_eq!(files[key], saved[key], "{key} {:?}", after.gaps);
     }
+}
+
+#[test]
+fn 既存の章と計算記録を保って全章から同じ版を参照する() {
+    let app = beam();
+    let report = Report::collect(&app).unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
+    assert_eq!(manifest["report_id"], report.id);
+    assert_eq!(manifest["schema_version"], 3);
+    assert!(files["index.html"].contains("形式版 3"));
+    assert!(files["index.html"].contains(&report.id));
+    assert_eq!(
+        files["data/checks.json"],
+        serde_json::to_string_pretty(&report.checks).unwrap() + "\n"
+    );
+    assert_eq!(
+        files["data/sources.json"],
+        serde_json::to_string_pretty(&report.sources).unwrap() + "\n"
+    );
+    assert_eq!(
+        files["data/drift.json"],
+        serde_json::to_string_pretty(&report.drift).unwrap() + "\n"
+    );
+    for title in [
+        "00_計算概要",
+        "02_使用構造材料",
+        "04_構造計算モデル",
+        "05_荷重・外力",
+        "07_断面検定",
+        "08_床板・二次部材",
+        "10_層間変形角",
+        "11_剛性率・偏心率等",
+        "12_保有水平耐力",
+        "13_計算診断",
+        "記載事項一覧",
+    ] {
+        let html = format!("html/{title}.html");
+        let md = format!("markdown/{title}.md");
+        assert!(files["index.html"].contains(&html));
+        assert!(files[html.as_str()].contains(&report.id));
+        assert!(files["README.md"].contains(&md));
+        assert!(manifest["chapters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|ch| ch["html"] == html && ch["markdown"] == md));
+    }
+}
+
+#[test]
+fn 検定成分から算出方法と計算時の材料をたどり材料から逆引きできる() {
+    let app = beam();
+    let report = Report::collect(&app).unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let index: Value = serde_json::from_str(&files["data/references.json"]).unwrap();
+    assert_eq!(index["report_id"], report.id);
+    let loc = &index["locations"];
+    let p = &report.checks.positions[0];
+    let c = p
+        .components
+        .iter()
+        .find(|c| c.method_id == "rc-bending")
+        .unwrap();
+    let snapshot = &report
+        .sources
+        .iter()
+        .find(|s| s.kind == ResultInputKey::Design)
+        .unwrap()
+        .snapshot_id;
+    let section = format!("section-{snapshot}-{}", p.section.unwrap().0);
+    let material = format!("material-{snapshot}-0");
+    let linked = |from: &str, to: &str| {
+        assert!(
+            loc[from]["related"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == to),
+            "{from} → {to}"
+        );
+        assert!(
+            loc[to]["backlinks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == from),
+            "{to} → {from}"
+        );
+    };
+    linked(&section, &material);
+    linked(&p.evidence_id, &section);
+    linked(&c.evidence_id, &p.evidence_id);
+    linked(&c.evidence_id, "method-rc-bending");
+    linked(
+        &c.evidence_id,
+        &format!("run-{}", report.checks.loads[0].source_id.as_ref().unwrap()),
+    );
+    linked(&format!("forces-{}", c.evidence_id), &c.evidence_id);
+    linked("requirement-C31", &c.evidence_id);
+    assert!(loc[&material]["pointer"]
+        .as_str()
+        .unwrap()
+        .contains("/calculation_inputs/"));
+    let current = &loc["material-current-0"]["backlinks"];
+    assert!(current
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|id| id.as_str().unwrap().starts_with("section-current-")));
+    let page = &files["html/07_断面検定.html"];
+    assert!(page.contains("1.1355"));
+    assert!(page.contains(&format!(
+        r#"<td><a href="../html/07_断面検定.html#forces-{}""#,
+        c.evidence_id
+    )));
+    assert!(page.contains(&format!(
+        r#"<td><a href="../html/04_構造計算モデル.html#{section}""#
+    )));
+    assert!(files["html/02_使用構造材料.html"]
+        .contains(&format!("html/04_構造計算モデル.html#{section}")));
+}
+
+#[test]
+fn 全章と抜粋でリンクと根拠索引の掲載先が同梱ファイル内で解決する() {
+    let app = portal();
+    for options in [
+        ReportOptions::default(),
+        ReportOptions {
+            checks: false,
+            metrics: false,
+            drift: false,
+            holding: false,
+            ..Default::default()
+        },
+    ] {
+        let report = Report::collect_with(&app, options).unwrap();
+        let files = report
+            .files()
+            .unwrap()
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let index: Value = serde_json::from_str(&files["data/references.json"]).unwrap();
+        let data: BTreeMap<_, Value> = files
+            .iter()
+            .filter(|(k, _)| k.ends_with(".json"))
+            .map(|(&k, v)| (k, serde_json::from_str(v).unwrap()))
+            .collect();
+        for (id, dest) in index["locations"].as_object().unwrap() {
+            let page = &files[dest["html"].as_str().unwrap()];
+            assert_eq!(page.matches(&format!(" id=\"{id}\"")).count(), 1);
+            assert!(files.contains_key(dest["markdown"].as_str().unwrap()));
+            let target = &data[dest["data"].as_str().unwrap()];
+            let ptr = dest["pointer"].as_str().unwrap();
+            assert!(target.pointer(ptr).is_some(), "{id} {ptr}");
+        }
+        for (&path, body) in &files {
+            if !path.ends_with(".html") {
+                continue;
+            }
+            for attribute in ["href=\"", "src=\""] {
+                for part in body.split(attribute).skip(1) {
+                    let url = part.split('"').next().unwrap();
+                    let (relative, fragment) = url.split_once('#').unwrap_or((url, ""));
+                    let target = if relative.is_empty() {
+                        path
+                    } else if path == "index.html" {
+                        relative
+                    } else {
+                        relative.strip_prefix("../").unwrap()
+                    };
+                    assert!(files.contains_key(target), "{path} → {url}");
+                    if !fragment.is_empty() {
+                        assert!(
+                            files[target].contains(&format!(" id=\"{fragment}\"")),
+                            "{path} → {url}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(files.contains_key("html/07_断面検定.html"), options.checks);
+        assert_eq!(
+            files.contains_key("html/11_剛性率・偏心率等.html"),
+            options.metrics
+        );
+    }
+}
+
+#[test]
+fn 本文と参照ラベルは入力文字列を命令として解釈しない() {
+    let mut app = App::default();
+    let mut model = input::model(true);
+    model.materials[0].name = "材料</td><script>alert('x')</script>&\"".into();
+    assert!(app.load_model(model));
+    let report = Report::collect(&app).unwrap();
+    let files = report
+        .files()
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    for path in ["html/02_使用構造材料.html", "html/04_構造計算モデル.html"] {
+        assert!(files[path].contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;&amp;&quot;"));
+        assert!(!files[path].contains("<script>alert"));
+    }
+    assert!(!files["assets/report.js"].contains("fetch("));
+    assert!(files["html/04_構造計算モデル.html"].contains("G1"));
+}
+
+#[test]
+fn 重複した掲載先と抜粋で失われた参照を拒む() {
+    let app = beam();
+    let report = Report::collect(&app).unwrap();
+    let mut chapters = report.chapters(&report.coverage()).unwrap();
+    let duplicate = report.chapters(&report.coverage()).unwrap().pop().unwrap();
+    chapters.push(duplicate);
+    assert!(links::Index::build(&report.id, &chapters).is_err());
+    let mut chapters = report.chapters(&report.coverage()).unwrap();
+    chapters.retain(|c| c.data != "data/methods.json");
+    assert!(links::Index::build(&report.id, &chapters).is_err());
 }
