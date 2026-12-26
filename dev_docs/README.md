@@ -4,6 +4,7 @@
 | --- | --- |
 | 今の仕様・計算根拠 | [使い方](../docs/guide/SUMMARY.md)・[解析理論](../docs/theory/SUMMARY.md)・[設計](../docs/design/SUMMARY.md) |
 | 現在の設計判断と理由 | [分野別の ADR](adr/README.md#一覧) で該当する判断と有効範囲を確認する |
+| 電子計算書の設計（実装前） | [設計判断](adr/0307-calculation-report.md)・[記載事項](report/requirements.md)・[標準章構成](report/chapters.md)・[共通データ構造](report/data.md)・[検証仕様](v_and_v/report-spec.md) |
 | 試験・検証結果・未確認範囲 | [分野別の V&V](v_and_v/README.md) から必要な列を選ぶ |
 | 当時の判断・試験結果 | [整理前の ADR 一覧（過去の判断を含む）](https://github.com/hrntsm/SEPIKA/blob/6c7fff1fc8b12ecd9b78f021e2b5e3f5ae8bbb71/dev_docs/adr/README.md)・[検証レポート目録](v_and_v/レポート目録.md) |
 
