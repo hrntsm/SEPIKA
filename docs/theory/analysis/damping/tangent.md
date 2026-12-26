@@ -15,7 +15,9 @@
 
 以下の \\( h_1 \\) は入力した減衰比、\\( \alpha_1 \\) は剛性比例係数です。
 
-\\[ C=\alpha_1 K_t \\]
+\\[ C=\alpha_1 K_d \\]
+
+立体架構では \\(K_d=K_t\\) です。[質点系](../lumped-mass/backbone.md)では、接線剛性がゼロ又は負の方向に限り、減衰用の \\(K_d\\) を組み立てる際にその方向の初期剛性の 0.0001 倍を使います。h1 一定の剛性比は補正前の \\(K_t\\) で評価します。
 
 **α1 一定**では、初期の 1 次固有円振動数から定めた係数を固定し、\\( K_t \\) と \\( C \\) を更新します。
 
@@ -28,12 +30,12 @@
 
 \\[ \widehat\omega_1=\omega_{1e}\sqrt{\frac{q_t}{q_e}} \qquad (q_t>0,\ q_e>0) \\]
 
-\\[ \alpha_1=\frac{2h_1}{\widehat\omega_1}, \qquad C=\alpha_1 K_t \\]
+\\[ \alpha_1=\frac{2h_1}{\widehat\omega_1}, \qquad C=\alpha_1 K_d \\]
 
 \\( q_t \\) 又は \\( q_e \\) が正でない場合は \\( \widehat\omega_1=\omega_{1e} \\) として係数を求めます。
 初期 1 次モードの変位形が得られない場合も、同じく初期の円振動数を用います。
 係数算定に用いる円振動数が正でない場合、剛性比例係数は 0 とします。
-この切替でも減衰用の剛性は \\( K_t \\) であり、\\( K_e \\) へ戻すものではありません。
+この切替では係数だけを変更し、減衰用の \\( K_d \\) は上記の方法で求めます。
 
 1 自由度で質量が一定、接線剛性が初期の 0.25 倍となる例では、円振動数は初期の 0.5 倍です。
 初期剛性比例の減衰行列は初期のままで、その時点の減衰比は入力値の 2 倍です。
@@ -43,6 +45,6 @@ h1 一定では係数が 2 倍、減衰行列が初期の 0.5 倍となり、こ
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_solver::dynamic::damping`（`crates/sepika-solver/src/dynamic/damping.rs`）が算定し、非線形時刻歴への適用は `crates/sepika-solver/src/dynamic/timehistory/nonlinear.rs` で行います。
+**実装参照**：`sepika_solver::dynamic::damping`（`crates/sepika-solver/src/dynamic/damping.rs`）が算定し、立体架構への適用は `crates/sepika-solver/src/dynamic/timehistory/nonlinear.rs`、質点系の補正は `crates/sepika-solver/src/dynamic/lumped_mass/mod.rs` で行います。
 
 </div>
