@@ -260,58 +260,63 @@ impl Model {
                 && v[0].abs() > 32.0 * f64::EPSILON
             {
                 clip(&mut cap, p[0], v[0], [0.0, length_mm])?;
-                // 接合端を共有し、そこから逆向きに延びる同一直線上の柱だけが端面を越えて続く。
                 let joint_mm = if *i == node { a } else { b };
-                let outward = if *i == node { axis } else { axis.map(|v| -v) };
-                for other in &self.elements {
-                    if other.id == column.id
-                        || !other.kind.is_primary_frame_support()
-                        || !other.nodes.contains(&node)
-                        || other.local_axis.ref_vector != column.local_axis.ref_vector
-                        || self.member_section_at_node(other, node).is_none_or(|s| {
-                            s.shape != section.shape || s.frame_use != Some(FrameSectionUse::Column)
-                        })
-                    {
-                        continue;
-                    }
-                    let [oi, oj] = other.nodes.as_slice() else {
-                        continue;
-                    };
-                    let (Some(oi_node), Some(oj_node)) = (self.node(*oi), self.node(*oj)) else {
-                        continue;
-                    };
-                    let Ok([oa, ob]) =
-                        actual_beam_axis_ends([oi_node.coord, oj_node.coord], other.end_offsets_mm)
-                    else {
-                        continue;
-                    };
-                    let (near, far) = if *oi == node { (oa, ob) } else { (ob, oa) };
-                    let other_length_mm = dist(near, far);
-                    if !other_length_mm.is_finite()
-                        || other_length_mm <= 0.0
-                        || dist(joint_mm, near) > tol_mm
-                    {
-                        continue;
-                    }
-                    let other_axis = sub(far, near).map(|v| v / other_length_mm);
-                    if dist(outward, other_axis.map(|v| -v))
-                        > crate::panel_zone::PANEL_DIRECTION_TOL
-                    {
-                        continue;
-                    }
-                    let mut other_cap = [f64::NEG_INFINITY, f64::INFINITY];
-                    if !clip(
-                        &mut other_cap,
-                        dot(sub(origin_mm, near), other_axis),
-                        dot(inward, other_axis),
-                        [0.0, other_length_mm],
-                    )? || !other_cap.iter().all(|value| value.is_finite())
-                    {
-                        continue;
-                    }
-                    if other_cap[1] >= cap[0] - tol_mm && other_cap[0] <= cap[1] + tol_mm {
-                        cap[0] = cap[0].min(other_cap[0]);
-                        cap[1] = cap[1].max(other_cap[1]);
+                // 梁端が分割面から離れていれば、柱端面からの出入りを各柱で区別できる。
+                if dot(sub(origin_mm, joint_mm), axis).abs() <= tol_mm {
+                    let outward = if *i == node { axis } else { axis.map(|v| -v) };
+                    for other in &self.elements {
+                        if other.id == column.id
+                            || !other.kind.is_primary_frame_support()
+                            || !other.nodes.contains(&node)
+                            || other.local_axis.ref_vector != column.local_axis.ref_vector
+                            || self.member_section_at_node(other, node).is_none_or(|s| {
+                                s.shape != section.shape
+                                    || s.frame_use != Some(FrameSectionUse::Column)
+                            })
+                        {
+                            continue;
+                        }
+                        let [oi, oj] = other.nodes.as_slice() else {
+                            continue;
+                        };
+                        let (Some(oi_node), Some(oj_node)) = (self.node(*oi), self.node(*oj))
+                        else {
+                            continue;
+                        };
+                        let Ok([oa, ob]) = actual_beam_axis_ends(
+                            [oi_node.coord, oj_node.coord],
+                            other.end_offsets_mm,
+                        ) else {
+                            continue;
+                        };
+                        let (near, far) = if *oi == node { (oa, ob) } else { (ob, oa) };
+                        let other_length_mm = dist(near, far);
+                        if !other_length_mm.is_finite()
+                            || other_length_mm <= 0.0
+                            || dist(joint_mm, near) > tol_mm
+                        {
+                            continue;
+                        }
+                        let other_axis = sub(far, near).map(|v| v / other_length_mm);
+                        if dist(outward, other_axis.map(|v| -v))
+                            > crate::panel_zone::PANEL_DIRECTION_TOL
+                        {
+                            continue;
+                        }
+                        let mut other_cap = [f64::NEG_INFINITY, f64::INFINITY];
+                        if !clip(
+                            &mut other_cap,
+                            dot(sub(origin_mm, near), other_axis),
+                            dot(inward, other_axis),
+                            [0.0, other_length_mm],
+                        )? || !other_cap.iter().all(|value| value.is_finite())
+                        {
+                            continue;
+                        }
+                        if other_cap[1] >= cap[0] - tol_mm && other_cap[0] <= cap[1] + tol_mm {
+                            cap[0] = cap[0].min(other_cap[0]);
+                            cap[1] = cap[1].max(other_cap[1]);
+                        }
                     }
                 }
             }
