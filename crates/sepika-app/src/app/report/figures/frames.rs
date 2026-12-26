@@ -500,8 +500,12 @@ impl Frame<'_> {
     }
 }
 
-pub(super) fn model_drawings(c: &mut Chapter, model: &Model) {
-    let (views, gaps) = frames(model, &model.axes);
+pub(super) fn model_drawings(
+    c: &mut Chapter,
+    model: &Model,
+    views: &[Frame<'_>],
+    gaps: Vec<String>,
+) {
     for group in &model.axes {
         if group.kind.offset_dir().is_none() {
             for axis in &group.axes {

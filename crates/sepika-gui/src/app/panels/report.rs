@@ -132,8 +132,7 @@ fn edit_info(ui: &mut egui::Ui, session: &mut Session, selected: &mut String) {
                 let id = case.id.0;
                 ui.push_id(id, |ui| {
                     ui.strong(format!("#{} {}", id, case.name));
-                    let mut b = info.load_bases.get(&id).cloned().unwrap_or_default();
-                    let stale = !b.case_digest.is_empty() && !b.matches(case);
+                    let b = info.load_bases.entry(id).or_default();
                     ui.horizontal_wrapped(|ui| {
                         for (label, field, choices) in [
                             ("由来", &mut b.origin, LoadBasis::ORIGINS),
@@ -166,15 +165,13 @@ fn edit_info(ui: &mut egui::Ui, session: &mut Session, selected: &mut String) {
                         && b.source.is_empty()
                     {
                         info.load_bases.remove(&id);
-                    } else {
-                        if !stale
-                            || ui
+                    } else if b.case_digest.is_empty()
+                        || (!b.matches(case)
+                            && ui
                                 .button("荷重変更あり・現在の明細で根拠を再確認")
-                                .clicked()
-                        {
-                            b.confirm(case);
-                        }
-                        info.load_bases.insert(id, b);
+                                .clicked())
+                    {
+                        b.confirm(case);
                     }
                 });
             }

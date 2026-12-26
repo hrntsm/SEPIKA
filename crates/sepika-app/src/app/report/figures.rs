@@ -1,6 +1,6 @@
 //! 入力版別の図と根拠を構成する。作図座標の単位は mm。
 use super::{
-    document::{Block, Chapter},
+    document::{Block, Chapter, ReportLoad},
     Model, Report,
 };
 use serde::Serialize;
@@ -212,8 +212,16 @@ impl Chapter {
 }
 
 impl Report<'_> {
-    pub(super) fn model_drawings(&self, c: &mut Chapter) {
-        frames::model_drawings(c, self.model);
+    pub(super) fn input_drawings(
+        &self,
+        c: &mut Chapter,
+        loads: &mut Chapter,
+        cases: &[ReportLoad<'_>],
+    ) {
+        let (mut views, gaps) = frames::frames(self.model, &self.model.axes);
+        frames::model_drawings(c, self.model, &views, gaps);
+        views.retain(|v| v.plan);
+        self.load_drawings(loads, cases, &views);
         sections::draw(c, "current", self.model, &[], None);
         if let Some((key, model)) = self.design_input_record() {
             sections::draw(

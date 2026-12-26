@@ -35,6 +35,10 @@ pub struct DetailSummary {
 }
 
 impl ReportCoverage {
+    fn included(&self) -> bool {
+        self.in_route != Some(false) && self.status != "抜粋対象外"
+    }
+
     pub fn description(&self) -> String {
         let mut label = self.status.to_string();
         if !self.applicability.is_empty() {
@@ -136,17 +140,14 @@ impl Report<'_> {
         for (id, dir, detail) in chapters.iter_mut().flat_map(|c| c.listings.drain(..)) {
             let item = rows.iter_mut().find(|r| r.id == id).expect("記載事項ID");
             for (d, row) in [(SeismicDir::X, &mut item.x), (SeismicDir::Y, &mut item.y)] {
-                if dir.is_none_or(|v| v == d)
-                    && row.in_route != Some(false)
-                    && row.status != "抜粋対象外"
-                {
+                if dir.is_none_or(|v| v == d) && row.included() {
                     row.details.push(detail.clone());
                 }
             }
         }
         for item in &mut rows {
             for (dir, row) in [(SeismicDir::X, &mut item.x), (SeismicDir::Y, &mut item.y)] {
-                if !item.in_scope || row.in_route == Some(false) {
+                if !item.in_scope || !row.included() {
                     continue;
                 }
                 if item.id == "C32" && self.options.checks {
@@ -173,38 +174,34 @@ impl Report<'_> {
                         }
                     }
                 }
-                if row.status != "抜粋対象外" {
-                    if self
-                        .info
-                        .notes
-                        .get(item.id)
-                        .is_some_and(|n| !n.trim().is_empty())
-                    {
-                        row.evidence_ids.push(format!("note-{}", item.id));
-                    }
-                    for (i, _) in self
-                        .info
-                        .materials
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, m)| m.requirement == item.id)
-                    {
-                        row.evidence_ids.push(format!("material-index-{i}"));
-                    }
+                if self
+                    .info
+                    .notes
+                    .get(item.id)
+                    .is_some_and(|n| !n.trim().is_empty())
+                {
+                    row.evidence_ids.push(format!("note-{}", item.id));
                 }
-                if row.status != "抜粋対象外" {
-                    let axis = usize::from(dir == SeismicDir::Y);
-                    row.applicability = "未確認";
-                    if let Some(review) = self
-                        .info
-                        .reviews
-                        .get(item.id)
-                        .map(|r| &r[axis])
-                        .filter(|r| **r != RequirementReview::default())
-                    {
-                        row.applicability = review.label(self.info.revision);
-                        row.evidence_ids.push(format!("review-{}-{axis}", item.id));
-                    }
+                for (i, _) in self
+                    .info
+                    .materials
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| m.requirement == item.id)
+                {
+                    row.evidence_ids.push(format!("material-index-{i}"));
+                }
+                let axis = usize::from(dir == SeismicDir::Y);
+                row.applicability = "未確認";
+                if let Some(review) = self
+                    .info
+                    .reviews
+                    .get(item.id)
+                    .map(|r| &r[axis])
+                    .filter(|r| **r != RequirementReview::default())
+                {
+                    row.applicability = review.label(self.info.revision);
+                    row.evidence_ids.push(format!("review-{}-{axis}", item.id));
                 }
                 row.finish(item.id);
                 if row.status == "未収録"
@@ -278,102 +275,7 @@ impl Report<'_> {
             });
             for component in &p.components {
                 let target = format!("{label} {}", component.kind.label());
-                for (id, element) in [
-                    ("C29", "発生応力度"),
-                    ("C30", "許容応力度"),
-                    ("C31", "検定比"),
-                ] {
-                    if matches!(id, "C29" | "C30") {
-                        if let Some((quantity, available)) = component.other_quantity(id) {
-                            let unused = if !available && id == "C30" {
-                                component.unused_reason(quantity)
-                            } else {
-                                None
-                            };
-                            let d = c.listing(
-                                id,
-                                dir,
-                                &target,
-                                quantity,
-                                if available {
-                                    "別量で比較"
-                                } else if unused.is_some() {
-                                    "不使用"
-                                } else {
-                                    "未収録"
-                                },
-                                unused.map_or_else(
-                                    || document::results::comparison(component.section_check),
-                                    str::to_owned,
-                                ),
-                            );
-                            d.calculation = Some(if component.ok.is_some() {
-                                "検定済み"
-                            } else {
-                                "判定なし"
-                            });
-                            d.evidence_id = Some(component.evidence_id.clone());
-                            continue;
-                        }
-                        let parts = component.stress_parts(id);
-                        if !parts.is_empty() {
-                            for (part, stress) in parts {
-                                let unused = if id == "C30" && stress.is_none() {
-                                    component.unused_reason(part)
-                                } else {
-                                    None
-                                };
-                                let d = c.listing(
-                                    id,
-                                    dir,
-                                    format!("{target}　{part}"),
-                                    element,
-                                    if unused.is_some() {
-                                        "不使用"
-                                    } else if stress.is_some() {
-                                        "記録あり"
-                                    } else {
-                                        "未収録"
-                                    },
-                                    stress.map_or_else(
-                                        || unused.unwrap_or("該当条件と許容値の記録を確認").into(),
-                                        |v| format!("{v} N/mm²"),
-                                    ),
-                                );
-                                d.calculation = Some(if component.ok.is_some() {
-                                    "検定済み"
-                                } else {
-                                    "判定なし"
-                                });
-                                d.evidence_id = Some(component.evidence_id.clone());
-                            }
-                            continue;
-                        }
-                    }
-                    let present = component.records(id);
-                    let reason = if present {
-                        component.reason.unwrap_or("")
-                    } else if id == "C31" {
-                        "比の記録なし"
-                    } else {
-                        "応力度の記録なし。耐力式等の適用を個別確認"
-                    };
-                    let d = c.listing(
-                        id,
-                        dir,
-                        &target,
-                        element,
-                        if present { "記録あり" } else { "未収録" },
-                        reason,
-                    );
-                    d.calculation = Some(if component.ok.is_some() {
-                        "検定済み"
-                    } else {
-                        "判定なし"
-                    });
-                    d.evidence_id = Some(component.evidence_id.clone());
-                    d.verdict = component.ok;
-                }
+                component.list(c, dir, &target);
             }
         }
         for a in &self.checks.additional {
@@ -834,6 +736,91 @@ impl document::Chapter {
 }
 
 impl Component<'_> {
+    fn list(&self, c: &mut document::Chapter, dir: Option<SeismicDir>, target: &str) {
+        let attach = |d: &mut ReportDetail| {
+            d.calculation = Some(if self.ok.is_some() {
+                "検定済み"
+            } else {
+                "判定なし"
+            });
+            d.evidence_id = Some(self.evidence_id.clone());
+        };
+        for (id, element) in [("C29", "発生応力度"), ("C30", "許容応力度")] {
+            if let Some((quantity, available)) = self.other_quantity(id) {
+                let unused = if !available && id == "C30" {
+                    self.unused_reason(quantity)
+                } else {
+                    None
+                };
+                let d = c.listing(
+                    id,
+                    dir,
+                    target,
+                    quantity,
+                    if available {
+                        "別量で比較"
+                    } else if unused.is_some() {
+                        "不使用"
+                    } else {
+                        "未収録"
+                    },
+                    unused.map_or_else(
+                        || document::results::comparison(self.section_check),
+                        str::to_owned,
+                    ),
+                );
+                attach(d);
+                continue;
+            }
+            let parts = self.stress_parts(id);
+            if parts.is_empty() {
+                let d = c.listing(
+                    id,
+                    dir,
+                    target,
+                    element,
+                    "未収録",
+                    "応力度の記録なし。耐力式等の適用を個別確認",
+                );
+                d.verdict = self.ok;
+                attach(d);
+            }
+            for (part, stress) in parts {
+                let unused = if id == "C30" && stress.is_none() {
+                    self.unused_reason(part)
+                } else {
+                    None
+                };
+                let d = c.listing(
+                    id,
+                    dir,
+                    format!("{target}　{part}"),
+                    element,
+                    if unused.is_some() {
+                        "不使用"
+                    } else if stress.is_some() {
+                        "記録あり"
+                    } else {
+                        "未収録"
+                    },
+                    stress.map_or_else(
+                        || unused.unwrap_or("該当条件と許容値の記録を確認").into(),
+                        |v| format!("{v} N/mm²"),
+                    ),
+                );
+                attach(d);
+            }
+        }
+        let (status, reason) = if self.ratio.is_some() {
+            ("記録あり", self.reason.unwrap_or(""))
+        } else {
+            ("未収録", "比の記録なし")
+        };
+        let d = c.listing("C31", dir, target, "検定比", status, reason);
+        d.verdict = self.ok;
+        attach(d);
+    }
+
     fn unused_reason(&self, part: &str) -> Option<&'static str> {
         use sepika_design_jp::UnusedLimit::*;
         match (part, self.section_check?.unused_limit?) {
@@ -1005,9 +992,6 @@ impl Component<'_> {
 
 impl ReportCoverage {
     fn finish(&mut self, id: &str) {
-        if self.in_route == Some(false) || self.status == "抜粋対象外" {
-            return;
-        }
         if self.file.is_none()
             && self.details.iter().any(|d| {
                 d.status == "記録あり" && d.element != "設計者記述" && d.evidence_id.is_some()

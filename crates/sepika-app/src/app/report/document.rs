@@ -1,6 +1,13 @@
 //! 表示形式を決める前に、収録する章・表と各行の参照先を固定する。
 use super::*;
 
+pub(super) struct ReportLoad<'a> {
+    pub case: &'a sepika_core::model::LoadCase,
+    pub basis: Option<&'a LoadBasis>,
+    pub requirement: Option<&'static str>,
+    pub distribution: Option<&'static str>,
+}
+
 pub(super) struct Chapter {
     pub title: &'static str,
     pub markdown: &'static str,
@@ -145,12 +152,14 @@ macro_rules! chapter {
 
 impl Report<'_> {
     pub(super) fn chapters(&self) -> Result<(Vec<Chapter>, Vec<ReportRequirement>), String> {
+        self.validate()?;
         let mut chapters = Vec::new();
         let mut overview = chapter!("00_計算概要", "00　計算概要", "sources");
         self.overview(&mut overview);
         chapters.push(overview);
         let mut info = chapter!("計算書情報", "計算書情報・設計者記述", "report_info");
-        self.descriptions(&mut info);
+        let cases = self.report_loads();
+        self.descriptions(&mut info, &cases);
         chapters.push(info);
         let mut outline = chapter!("01_建築物概要", "01　建築物概要・計算方針", "report_info");
         outline.note("水平力分担の出力範囲は地震時です。暴風時の水平力分担は対象外で、風圧力の入力・荷重分布は別に示します。");
@@ -158,11 +167,12 @@ impl Report<'_> {
         chapters.push(outline);
         let mut materials = chapter!("02_使用構造材料", "02　使用構造材料", "model");
         let mut structure = chapter!("04_構造計算モデル", "04　構造計算モデル", "model");
-        self.model_drawings(&mut structure);
+        let mut loads = chapter!("05_荷重・外力", "05　荷重・外力", "model");
+        self.load_cases(&mut loads, &cases);
+        self.input_drawings(&mut structure, &mut loads, &cases);
         self.inputs(&mut materials, &mut structure);
         chapters.extend([materials, structure]);
-        let mut loads = chapter!("05_荷重・外力", "05　荷重・外力", "model");
-        self.loads(&mut loads);
+        self.floor_loads(&mut loads);
         chapters.push(loads);
         if self.options.analysis {
             let mut c = chapter!("06_応力解析", "06　応力解析", "analysis");
@@ -204,8 +214,7 @@ impl Report<'_> {
         self.requirements(&mut catalog, &coverage);
         chapters.push(catalog);
         let mut methods = chapter!("算出方法", "算出方法と単位", "methods");
-        let data: serde_json::Value =
-            serde_json::from_str(include_str!("methods.json")).map_err(|e| e.to_string())?;
+        let data = &self.methods;
         methods.note(data["limitations"].as_str().unwrap_or_default());
         let table = methods.table("方法の定義", &["方法ID", "掲載節", "記録内容"]);
         for (id, method) in data["methods"]
@@ -298,7 +307,7 @@ impl Report<'_> {
         }
     }
 
-    fn descriptions(&self, c: &mut Chapter) {
+    fn descriptions(&self, c: &mut Chapter, cases: &[ReportLoad<'_>]) {
         if !self.info.load_bases.is_empty() {
             let t = c.table(
                 "荷重ケース別の採用根拠（設計者記述）",
@@ -312,12 +321,9 @@ impl Report<'_> {
                 ],
             );
             for (id, b) in &self.info.load_bases {
-                let current = self
-                    .model
-                    .load_cases
+                let current = cases
                     .iter()
-                    .enumerate()
-                    .find(|(_, l)| l.id.0 == *id && b.matches(l));
+                    .position(|l| l.case.id.0 == *id && l.basis.is_some());
                 let status = if current.is_none() {
                     "変更・削除につき再確認"
                 } else if b.complete() {
@@ -338,7 +344,7 @@ impl Report<'_> {
                     format!("荷重 #{id} の根拠"),
                     format!("/load_bases/{id}"),
                 );
-                if let Some((i, _)) = current {
+                if let Some(i) = current {
                     row.link(format!("load-case-{i}"));
                 }
             }

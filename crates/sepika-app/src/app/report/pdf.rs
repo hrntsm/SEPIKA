@@ -161,7 +161,9 @@ impl<'a> Pages<'a> {
             .enumerate()
             .map(|(i, range)| {
                 let n = i + 1;
-                let file = if range.clone().count() == layout.page_count() {
+                let first_page = *range.start();
+                let page_count = range.count();
+                let file = if page_count == layout.page_count() {
                     "構造計算書.pdf".to_owned()
                 } else {
                     format!("構造計算書-{n:02}.pdf")
@@ -169,8 +171,8 @@ impl<'a> Pages<'a> {
                 Volume {
                     id: format!("volume-{n:02}"),
                     file,
-                    first_page: *range.start(),
-                    page_count: range.count(),
+                    first_page,
+                    page_count,
                 }
             })
             .collect();

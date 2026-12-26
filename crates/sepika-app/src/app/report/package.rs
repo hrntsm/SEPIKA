@@ -55,7 +55,6 @@ impl App {
         print: PrintOptions,
     ) -> Result<ReportSnapshot, String> {
         let report = Report::collect_with(self, options)?;
-        report.validate()?;
         report.snapshot(format, print)
     }
 }
@@ -66,11 +65,13 @@ fn json_text(data: impl Serialize) -> Result<String, String> {
 
 impl Report<'_> {
     #[cfg(test)]
-    pub(super) fn files(&self) -> Result<Vec<(String, String)>, String> {
+    pub(super) fn files(&self) -> Result<BTreeMap<String, String>, String> {
         Ok(self
             .snapshot(ReportFormat::Electronic, PrintOptions::default())?
             .generate()?
-            .files)
+            .files
+            .into_iter()
+            .collect())
     }
 
     fn snapshot(
@@ -118,10 +119,7 @@ impl Report<'_> {
                     calculation_inputs: &self.inputs,
                 })?,
             ),
-            (
-                "data/methods.json",
-                include_str!("methods.json").replace("\r\n", "\n"),
-            ),
+            ("data/methods.json", METHODS_JSON.replace("\r\n", "\n")),
             (
                 "data/diagnostics.json",
                 json_text(

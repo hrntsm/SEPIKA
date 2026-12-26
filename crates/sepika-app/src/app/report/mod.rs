@@ -82,7 +82,10 @@ struct Holding<'a> {
 #[cfg(test)]
 pub(super) mod tests;
 
+const METHODS_JSON: &str = include_str!("methods.json");
+
 struct Report<'a> {
+    methods: serde_json::Value,
     id: String,
     info: &'a ReportInfo,
     generated_unix_ms: u64,
@@ -188,7 +191,7 @@ struct Drift {
 #[derive(Serialize, Default)]
 struct Checks<'a> {
     source_id: Option<String>,
-    loads: Vec<Load>,
+    loads: Vec<Load<'a>>,
     additional: Vec<Additional<'a>>,
     secondary_members: &'a [BeamCheck],
     slabs: &'a [SlabCheck],
@@ -216,8 +219,8 @@ struct Reference<'a> {
 }
 
 #[derive(Serialize)]
-struct Load {
-    route_two_stories: Vec<sepika_design_jp::steel_route_two::SteelRouteTwoStory>,
+struct Load<'a> {
+    route_two_stories: &'a [sepika_design_jp::steel_route_two::SteelRouteTwoStory],
     key: ResultInputKey,
     name: String,
     state: Option<sepika_design_jp::design_load::DesignLoadState>,
@@ -280,7 +283,6 @@ impl App {
         options: ReportOptions,
     ) -> Result<Vec<ReportRequirement>, String> {
         let report = Report::collect_with(self, options)?;
-        report.validate()?;
         let (chapters, coverage) = report.chapters()?;
         links::Index::build(&report.id, &chapters)?;
         Ok(coverage)

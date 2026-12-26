@@ -257,13 +257,48 @@ impl Report<'_> {
         }
     }
 
-    pub(super) fn loads(&self, c: &mut Chapter) {
+    pub(super) fn report_loads(&self) -> Vec<ReportLoad<'_>> {
+        use sepika_core::model::LoadCaseKind;
+        self.model
+            .load_cases
+            .iter()
+            .map(|case| {
+                let basis = self
+                    .info
+                    .load_bases
+                    .get(&case.id.0)
+                    .filter(|b| b.matches(case));
+                let (requirement, distribution) = match case.kind {
+                    LoadCaseKind::Dead => (Some("C17"), None),
+                    LoadCaseKind::Live | LoadCaseKind::LiveSeismic => (Some("C18"), Some("C18")),
+                    LoadCaseKind::Snow => (Some("C20"), Some("C20")),
+                    LoadCaseKind::Wind => (Some("C21"), Some("C21")),
+                    LoadCaseKind::Seismic => (Some("C22"), None),
+                    LoadCaseKind::Other => match basis.map(|b| b.category.as_str()) {
+                        Some("特殊荷重") => (Some("C19"), Some("C24")),
+                        Some("土圧・水圧等") => (Some("C23"), Some("C23")),
+                        _ => (None, None),
+                    },
+                };
+                ReportLoad {
+                    case,
+                    basis,
+                    requirement,
+                    distribution,
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn load_cases(&self, c: &mut Chapter, cases: &[ReportLoad<'_>]) {
+        use sepika_core::model::MemberLoadKind;
         c.note("生成時の入力係数と計算時の実効係数を分けて示します。Manual は手入力、Auto は準備計算、WallSelfWeight は壁版自重、SeismicAi は載荷階を記録した自動地震力です。");
         let t = c.table(
             "荷重ケース（生成時）",
             &["ケースID", "名称", "種類", "節点荷重数", "部材荷重数"],
         );
-        for (i, l) in self.model.load_cases.iter().enumerate() {
+        for (i, entry) in cases.iter().enumerate() {
+            let l = entry.case;
             t.row(cells![
                 l.id.0,
                 l.name,
@@ -277,24 +312,12 @@ impl Report<'_> {
                 format!("/current/load_cases/{i}"),
             );
         }
-        for (i, l) in self.model.load_cases.iter().enumerate() {
-            use sepika_core::model::{LoadCaseKind, MemberLoadKind};
+        for (i, entry) in cases.iter().enumerate() {
+            let l = entry.case;
+            let basis = entry.basis;
             let case = format!("load-case-{i}");
             let label = format!("荷重 #{} {}", l.id.0, l.name);
-            let basis = self.info.load_bases.get(&l.id.0).filter(|b| b.matches(l));
-            let id = match l.kind {
-                LoadCaseKind::Dead => Some("C17"),
-                LoadCaseKind::Live | LoadCaseKind::LiveSeismic => Some("C18"),
-                LoadCaseKind::Snow => Some("C20"),
-                LoadCaseKind::Wind => Some("C21"),
-                LoadCaseKind::Seismic => Some("C22"),
-                LoadCaseKind::Other => match basis.map(|b| b.category.as_str()) {
-                    Some("特殊荷重") => Some("C19"),
-                    Some("土圧・水圧等") => Some("C23"),
-                    _ => None,
-                },
-            };
-            if let Some(id) = id {
+            if let Some(id) = entry.requirement {
                 let d = c.listing(
                     id,
                     SeismicDir::from_standard_case(l),
@@ -382,7 +405,9 @@ impl Report<'_> {
                 }
             }
         }
-        self.load_drawings(c);
+    }
+
+    pub(super) fn floor_loads(&self, c: &mut Chapter) {
         if !self.model.slabs.is_empty() {
             let t = c.table(
                 "床板の用途・荷重分配（生成時）",
