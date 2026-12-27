@@ -53,6 +53,7 @@ pub struct Project {
     pub members: Vec<Member>,
     pub axes: Vec<Axis>,
     pub warnings: Vec<String>,
+    pub splice_mm: std::collections::BTreeMap<sepika_app::ids::ElemId, Result<Vec<f64>, String>>,
     pub topology: sepika_app::model::FrameTopology,
     pub profiles: std::collections::BTreeMap<
         sepika_app::ids::ElemId,
@@ -297,6 +298,7 @@ impl Project {
             warnings: vec![],
             topology: Default::default(),
             profiles: Default::default(),
+            splice_mm: Default::default(),
             analysis_stop: None,
             linear: None,
             ratios: None,
@@ -524,7 +526,14 @@ impl Project {
             Default::default()
         });
         let stop = model.linear_frame_topology().err();
+        let splice_mm = model.splice_distances_mm(&model.member_splices);
+        for (id, result) in &splice_mm {
+            if let Err(message) = result {
+                warnings.push(format!("継手 #{}　{message}", id.0));
+            }
+        }
         self.profiles = model.resolve_girder_profiles().unwrap_or_default();
+        self.splice_mm = splice_mm;
         self.topology = topology;
         self.analysis_stop = stop;
         self.members = members;

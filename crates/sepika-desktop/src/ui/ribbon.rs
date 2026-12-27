@@ -142,6 +142,7 @@ impl Controls<'_, '_> {
                 ("ブレース", "brace"),
                 ("床板", "plane"),
                 ("壁", "plane"),
+                ("継手", "joint"),
                 ("移動", "node"),
                 ("複製", "stack"),
                 ("削除", "minus"),
@@ -209,7 +210,12 @@ impl Controls<'_, '_> {
                 .child(spacer())
                 .child(tile("断面", "sect", Action::Tab(1), false))
                 .child(tile("検定範囲", "dim", Action::Tab(2), false))
-                .child(tile("継手", "joint", Action::Tool("継手"), false))
+                .child(tile(
+                    "継手",
+                    "joint",
+                    Action::Build(Build::Begin(Tool::Splice)),
+                    false,
+                ))
                 .child(tile("全体表示", "reset", Action::Fit, false));
             return at(0., 0., w, HEADER).child(brand).child(tabs).child(strip);
         }
@@ -294,6 +300,7 @@ impl Controls<'_, '_> {
                 "選択" => Action::Pick,
                 "柱" => Action::Build(Build::Begin(Tool::Column)),
                 "大梁" => Action::Build(Build::Begin(Tool::Girder)),
+                "継手" => Action::Build(Build::Begin(Tool::Splice)),
                 "小梁" => Action::Build(Build::Begin(Tool::Beam)),
                 "間柱" => Action::Build(Build::Begin(Tool::Post)),
                 "床板" => Action::Build(Build::Begin(Tool::Slab)),

@@ -11,6 +11,7 @@ const RC_BEAM_LONG_SHEAR_CRACKING_LABEL: &str = "RC梁の長期せん断ひび�
 const MEMBER_HYSTERESIS_ATTR_LABEL: &str = "部材の履歴則指定";
 const GIRDER_SLAB_LABEL: &str = "大梁のスラブ取付き";
 const MEMBER_END_SECTION_LABEL: &str = "部材の端部断面";
+const SPLICE_LABEL: &str = "鉄骨部材の継手位置";
 const RC_MEMBER_CUTOFF_LABEL: &str = "RC部材の打切り長さ";
 const SLIT_FACTORS_LABEL: &str = "完全スリット付き部材の剛性倍率";
 const DAMPER_ATTR_LABEL: &str = "制振ダンパー属性";
@@ -27,6 +28,7 @@ macro_rules! for_each_elem_attr_collection {
         $visit!(member_hysteresis_attrs, elem, MEMBER_HYSTERESIS_ATTR_LABEL);
         $visit!(girder_slabs, elem, GIRDER_SLAB_LABEL);
         $visit!(member_end_sections, elem, MEMBER_END_SECTION_LABEL);
+        $visit!(member_splices, elem, SPLICE_LABEL);
         $visit!(rc_member_cutoffs, elem, RC_MEMBER_CUTOFF_LABEL);
         $visit!(slit_factors, elem, SLIT_FACTORS_LABEL);
         $visit!(damper_attrs, elem, DAMPER_ATTR_LABEL);
@@ -91,6 +93,7 @@ pub struct ElemAttrs {
     pub girder_slabs: Vec<(usize, GirderSlabSetting)>,
     /// 元の配列位置と両端の断面指定。
     pub end_sections: Vec<(usize, MemberEndSections)>,
+    pub splices: Vec<(usize, MemberSplices)>,
     pub rc_member_cutoffs: Vec<(usize, RcMemberCutoff)>,
     pub slit_factors: Vec<(usize, SlitFactors)>,
     /// 元の配列位置と制振ダンパー属性。
@@ -188,6 +191,10 @@ pub struct Model {
     /// 階・大梁符号ごとの端部等断面とハンチの作図条件。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub girder_profiles: Vec<GirderEndProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub section_splices: Vec<SectionSplice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_splices: Vec<MemberSplices>,
     /// RC柱・大梁の主筋打切り長さの明示指定 [mm]。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rc_member_cutoffs: Vec<RcMemberCutoff>,
@@ -365,6 +372,8 @@ impl Model {
     pub fn validate_reference_ids(&self) -> Result<(), crate::error::CoreError> {
         use crate::error::CoreError;
 
+        self.validate_splice_refs()
+            .map_err(CoreError::InvalidInput)?;
         self.validate_load_case_ids()
             .map_err(CoreError::DuplicateId)?;
         check_id_consistency(&self.nodes, "nodes", "NodeId", |n| n.id.index(), |n| n.id.0)?;
@@ -1181,6 +1190,11 @@ impl Model {
             slab.plate.top_reinforcement = None;
         }
         model.vibration_cases.clear();
+        model.section_splices.clear();
+        model.member_splices.clear();
+        for rule in &mut model.girder_profiles {
+            rule.splice = None;
+        }
         model.lumped_vibration_cases.clear();
         model
     }
@@ -1223,6 +1237,8 @@ impl Model {
             && self.member_hysteresis_attrs == other.member_hysteresis_attrs
             && self.member_end_sections == other.member_end_sections
             && self.girder_profiles == other.girder_profiles
+            && self.member_splices == other.member_splices
+            && self.section_splices == other.section_splices
             && self.rc_member_cutoffs == other.rc_member_cutoffs
             && self.slit_factors == other.slit_factors
             && self.damper_attrs == other.damper_attrs
@@ -1398,6 +1414,9 @@ impl Model {
     /// モデル内の全ての `SectionId` 参照（断面自身の ID を含む）へ `f` を適用する
     /// （[`Model::visit_node_ids`] と同じ規約）。
     pub fn visit_section_ids(&mut self, mut f: impl FnMut(&mut crate::ids::SectionId)) {
+        for row in &mut self.section_splices {
+            f(&mut row.section);
+        }
         for sec in &mut self.sections {
             f(&mut sec.id);
         }
@@ -1745,6 +1764,9 @@ impl Model {
             end_sections: take_ordered(&mut self.member_end_sections, |attr| {
                 (attr.elem == elem).then_some(*attr)
             }),
+            splices: take_ordered(&mut self.member_splices, |attr| {
+                (attr.elem == elem).then(|| attr.clone())
+            }),
             rc_member_cutoffs: take_ordered(&mut self.rc_member_cutoffs, |attr| {
                 (attr.elem == elem).then_some(*attr)
             }),
@@ -1792,6 +1814,11 @@ impl Model {
             attr.elem = elem;
             let entries = &mut self.member_end_sections;
             entries.insert(index.min(entries.len()), attr);
+        }
+        for (index, mut attr) in attrs.splices {
+            attr.elem = elem;
+            self.member_splices
+                .insert(index.min(self.member_splices.len()), attr);
         }
         for (index, mut attr) in attrs.rc_member_cutoffs {
             attr.elem = elem;

@@ -49,6 +49,9 @@ pub struct GirderEndProfile {
     pub end: GirderEnd,
     /// 未指定時はその端の割当断面に従う。指定時は符号を変えず寸法を保持する。
     pub shape: Option<SectionShape>,
+    /// 端部寸法を直接指定した場合の継手仕様。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub splice: Option<String>,
     pub from_face: bool,
     pub constant: ProfileLength,
     pub haunch: ProfileLength,

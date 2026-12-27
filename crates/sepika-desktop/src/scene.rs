@@ -40,6 +40,7 @@ fn project_point([x, y]: Point, [a, b]: Point, [c, d]: Point) -> Option<(f32, f3
 pub(crate) mod results;
 
 pub struct Note {
+    pub splice: bool,
     pub point: Point,
     pub name: String,
     pub member: Option<usize>,
@@ -193,6 +194,7 @@ impl Sheet {
     }
     pub fn note(&mut self, p: Point, name: impl Into<String>, axis: bool, member: Option<usize>) {
         self.notes.push(Note {
+            splice: false,
             point: p,
             name: name.into(),
             axis,
@@ -322,6 +324,53 @@ impl Sheet {
             }
             if s.profiles && s.layer != 1 {
                 sheet.profile(s, m, &proj, color)
+            }
+            if s.layer != 1
+                && let Some(sepika_app::model::SupportMemberId::Primary(id)) = m.support
+                && let Some(Ok(xs)) = s.project.splice_mm.get(&id)
+                && let [a, b] = m.actual[..]
+            {
+                let len = sepika_app::geometry::vec3::dist(a, b);
+                let [u, v] = proj.map(a);
+                let [r, t] = proj.map(b);
+                let dl = (r - u).hypot(t - v);
+                if dl > 1. {
+                    let (dx, dy) = ((r - u) / dl, (t - v) / dl);
+                    for &x in xs {
+                        let f = (x / len) as f32;
+                        let (px, py) = (u + (r - u) * f, v + (t - v) * f);
+                        for step in [-2.2, 2.2] {
+                            let (cx, cy) = (px + step * dx, py + step * dy);
+                            sheet.line(
+                                [cx - 6. * dy, cy + 6. * dx],
+                                [cx + 6. * dy, cy - 6. * dx],
+                                2.,
+                                0xb65c2e,
+                                1.,
+                            );
+                        }
+                        if s.labels && view != View::Orbit {
+                            let label = crate::editing::splice::label(&s.project, m, x);
+                            for side in [1., -1.] {
+                                let at = [px + dy * 18. * side, py - dx * 18. * side];
+                                if labels.iter().any(|q| {
+                                    (at[0] - q[0]).abs() < 62. && (at[1] - q[1]).abs() < 19.
+                                }) {
+                                    continue;
+                                }
+                                sheet.notes.push(Note {
+                                    point: at,
+                                    name: format!("継 {label}"),
+                                    axis: false,
+                                    member: Some(shape.id),
+                                    splice: true,
+                                });
+                                labels.push(at);
+                                break;
+                            }
+                        }
+                    }
+                }
             }
             if s.layer == 2 {
                 for pair in m.reference.windows(2) {

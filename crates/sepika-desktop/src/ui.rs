@@ -299,6 +299,7 @@ impl Shell {
             self.editor.tool,
             Some(
                 Tool::Profile
+                    | Tool::Splice
                     | Tool::Repair
                     | Tool::Attribute(_)
                     | Tool::Crossing
@@ -944,6 +945,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "sections" | "断面リスト" => Action::Dock(Dock::Sections),
         "drawing" | "断面図" => Action::SectionView(true),
         "haunch" | "ハンチ" => Action::Build(Build::Begin(Tool::Profile)),
+        "splice" | "継手" => Action::Build(Build::Begin(Tool::Splice)),
         "size" | "断面寸法" => Action::Build(Build::Begin(Tool::Resize)),
         "sizeall" | "共有寸法" => Action::Build(Build::SharedResize),
         "help" | "?" => Action::Dock(Dock::Help),

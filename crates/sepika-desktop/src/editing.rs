@@ -13,6 +13,7 @@ use sepika_app::{
 pub mod attributes;
 pub mod connections;
 pub mod profile;
+pub mod splice;
 use attributes::Property;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -31,6 +32,7 @@ pub enum Tool {
     Assign,
     Resize,
     Profile,
+    Splice,
     Duplicate,
     Ends,
     Offset,
@@ -56,6 +58,7 @@ impl Tool {
             Self::Assign => "断面割当",
             Self::Resize => "断面寸法",
             Self::Profile => "端部断面・ハンチ",
+            Self::Splice => "鉄骨の継手",
             Self::Duplicate => "符号を分ける",
             Self::Ends => "端部断面",
             Self::Offset => "材端偏心",

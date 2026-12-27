@@ -550,6 +550,7 @@ mod tests {
             story: m.stories[0].id,
             symbol: "S2".into(),
             end,
+            splice: None,
             from_face: false,
             shape: Some(SectionShape::SteelH {
                 height: 600.,

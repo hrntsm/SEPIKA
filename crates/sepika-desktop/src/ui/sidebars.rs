@@ -414,6 +414,23 @@ impl Controls<'_, '_> {
                 }),
             ),
         );
+        if (s.selection.len() == 1 || m.kind == "柱")
+            && crate::editing::splice::primary(&s.project, m).is_ok()
+        {
+            box_ = box_.child(
+                self.button(
+                    if s.selection.len() > 1 {
+                        "柱の節・継手位置"
+                    } else {
+                        "継手位置・仕様"
+                    },
+                    Action::Build(Build::Begin(Tool::Splice)),
+                    false,
+                )
+                .w_full()
+                .bg(rgb(c.rail)),
+            );
+        }
         if s.selection.len() == 1 {
             if m.kind == "大梁" {
                 box_ = box_.child(

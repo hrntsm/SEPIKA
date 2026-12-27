@@ -148,7 +148,12 @@ pub fn edit(
             "寸法はカンマ区切りで指定してください"
         );
         for end in ends.iter().cloned() {
+            let splice = before
+                .iter()
+                .find(|r| matches(r) && r.end == end && r.shape == shape)
+                .and_then(|r| r.splice.clone());
             rules.push(GirderEndProfile {
+                splice,
                 story,
                 symbol: symbol.to_owned(),
                 end,
@@ -214,6 +219,19 @@ pub fn edit(
             "自重は実形状・弾性剛性は中央断面"
         }
     );
+    if p.model().girder_profiles.iter().any(|r| {
+        matches(r)
+            && r.splice.is_some()
+            && !rules.iter().any(|new| {
+                new.story == r.story
+                    && new.symbol == r.symbol
+                    && new.end == r.end
+                    && new.splice == r.splice
+            })
+    }) {
+        d.text
+            .push_str("　端部寸法の変更により、その端部の継手仕様も解除します");
+    }
     d.ops.push(Box::new(SetGirderProfiles(rules.clone())));
     Ok((
         d,

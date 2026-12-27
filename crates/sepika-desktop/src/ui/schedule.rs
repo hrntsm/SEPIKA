@@ -193,6 +193,7 @@ pub(super) fn drawing(
     let m = &p.members[i];
     let n = p.members.len();
     let girder = m.kind == "大梁";
+    let show_splices = preview.is_none() && crate::editing::splice::primary(p, m).is_ok();
     let (ends, rules) = preview.map_or_else(
         || (p.profile_ends(m), &p.model().girder_profiles),
         |v| (v.ends, &v.rules),
@@ -304,14 +305,24 @@ pub(super) fn drawing(
                         })
                         .child(bold(size)),
                 )
+                .when(show_splices, |d| {
+                    let spec = crate::editing::splice::specification(p, m, j).unwrap_or("未設定");
+                    d.child(row().justify_center().child(button(
+                        &format!("継手　{spec}"),
+                        Action::Build(Build::SpliceSpec(j)),
+                    )))
+                })
                 .child(div().text_size(px(12.)).text_center().child(description)),
         );
     }
     let ink = if preview.is_some() { HOT } else { c.beam };
+    let caption_height = if show_splices { 112. } else { 86. };
     div()
         .bg(rgb(c.paper))
         .child(bar)
-        .child(diagram(cuts, ends, align, length_mm, c, ink).h(px((height - 86.).max(22.))))
+        .child(
+            diagram(cuts, ends, align, length_mm, c, ink).h(px((height - caption_height).max(22.))),
+        )
         .child(captions)
 }
 

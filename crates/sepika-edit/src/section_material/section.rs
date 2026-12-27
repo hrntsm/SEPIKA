@@ -525,6 +525,13 @@ impl DeleteSection {
     /// 参照中で削除できない場合は理由を返す。参照がなければ `None` を返す。
     /// 断面 ID の実在は検証しない。
     pub fn blocked_reason(&self, model: &Model) -> Option<&'static str> {
+        if model
+            .section_splices
+            .iter()
+            .any(|row| row.section == self.id)
+        {
+            return Some("継手仕様を解除してください");
+        }
         let member = model.elements.iter().any(|e| e.section == Some(self.id))
             || model
                 .member_end_sections

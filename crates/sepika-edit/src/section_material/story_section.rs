@@ -5,6 +5,32 @@ use sepika_core::model::{FrameSectionUse, Model};
 use sepika_core::section_shape::SectionShape;
 use std::collections::HashSet;
 
+pub struct SetMemberSplices(pub Vec<sepika_core::model::MemberSplices>);
+pub struct SetSectionSplices(pub Vec<sepika_core::model::SectionSplice>);
+
+macro_rules! splice_command {
+    ($command:ident, $rows:ident, $name:literal) => {
+        impl EditCommand for $command {
+            fn label(&self) -> &str {
+                $name
+            }
+            fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+                if self.0 == model.$rows {
+                    return Box::new(crate::Noop);
+                }
+                let old = std::mem::replace(&mut model.$rows, self.0.clone());
+                if let Err(reason) = model.validate_splice_refs() {
+                    model.$rows = old;
+                    return Box::new(crate::RejectedEdit(reason));
+                }
+                Box::new(Self(old))
+            }
+        }
+    };
+}
+splice_command!(SetMemberSplices, member_splices, "鉄骨部材の継手位置");
+splice_command!(SetSectionSplices, section_splices, "鉄骨断面の継手仕様");
+
 /// 断面リストの端部条件を一度に確定する。
 pub struct SetGirderProfiles(pub Vec<sepika_core::model::GirderEndProfile>);
 

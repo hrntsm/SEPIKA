@@ -15,8 +15,10 @@ pub(super) enum Command {
     Begin(Tool),
     SharedResize,
     ProfileEnd(usize),
+    SpliceSpec(usize),
+    SpliceOrigin(&'static str),
     ProfileField(usize),
-    RemoveProfile,
+    RemoveSetting,
     Save(bool),
     History(bool),
     Section(Option<SectionId>),
@@ -437,13 +439,27 @@ impl Shell {
                 self.editor.mode = mode;
                 return Ok("割当断面を選んでください".into());
             }
+            SpliceOrigin(prefix) => {
+                if self.command == "clear" {
+                    self.command.clear();
+                }
+                if !self.command.is_empty() && !self.command.ends_with(' ') {
+                    self.command.push(' ');
+                }
+                self.command.push_str(prefix);
+            }
+            SpliceSpec(pos) => {
+                self.build_action(Begin(Tool::Splice), cx)?;
+                self.build_action(Choice(pos + 1), cx)?;
+                return Ok("継手仕様を入力してください".into());
+            }
             ProfileField(index) => {
                 if self.command == "clear" {
                     self.command.clear()
                 }
                 self.editor.profile_field = Some((index, true));
             }
-            RemoveProfile => {
+            RemoveSetting => {
                 self.editor.profile_field = None;
                 self.command = "clear".into();
             }
@@ -517,6 +533,14 @@ impl Shell {
                     editor.mode = usize::from(editing::story_resize_member(s).is_some());
                     self.command = editing::dimensions(s)?.2
                 }
+                if t == Tool::Splice {
+                    editor.mode = if s.selection.len() > 1 {
+                        editing::splice::GROUP
+                    } else {
+                        0
+                    };
+                    self.command = editing::splice::fields(s, editor.mode)?;
+                }
                 if t == Tool::Profile {
                     self.command = editor.load_profile(s, 0)?;
                     if !self.detached {
@@ -551,6 +575,9 @@ impl Shell {
             }
             Section(id) => self.editor.section = id,
             Choice(i) => {
+                if self.editor.tool == Some(Tool::Splice) {
+                    self.command = editing::splice::fields(&self.state, i)?;
+                }
                 if self.editor.tool == Some(Tool::Profile) {
                     self.command = self.editor.load_profile(&self.state, i)?;
                 }
@@ -653,6 +680,8 @@ impl Shell {
                 connections::change_attachment(&self.state, index, &self.command, e.mode == 1)?
             } else if let Tool::Attribute(a) = t {
                 attributes::edit(&self.state, a, e.mode, e.fields.checked, &self.command)?
+            } else if t == Tool::Splice {
+                editing::splice::edit(&self.state, e.mode, &self.command)?
             } else if t == Tool::Profile {
                 let (d, preview) = editing::profile::edit(
                     &self.state,
@@ -943,6 +972,15 @@ impl Controls<'_, '_> {
         }
         let t = e.tool.unwrap();
         let help = match t {
+            Tool::Splice if e.mode == editing::splice::GROUP => {
+                "柱の節の下端から材軸に沿った距離を mm で入力。選択した柱の継手位置を一括更新します。例 900 8100"
+            }
+            Tool::Splice if e.mode == 0 => {
+                "位置をまとめて入力（mm）。材端 i900 j900、柱フェース fi600 fj600、中央 mid、中央から j 側 mid+300。空白で区切ります。"
+            }
+            Tool::Splice => {
+                "断面を共有する部材に継手仕様を登録します。例 SP1 M22 2x4。部材ごとの位置は「位置」で入力します。"
+            }
             Tool::Repair => {
                 "探索距離（mm）を入力。選択材の単独端から、柱・梁途中の候補が一つだけのものを示します。"
             }
@@ -997,6 +1035,60 @@ impl Controls<'_, '_> {
                     .map(|(i, n)| btn(n, Choice(i), i == e.mode).flex_1()),
             )
         };
+        if t == Tool::Splice {
+            if e.mode != editing::splice::GROUP {
+                box_ = box_.child(choices(&["位置", "i 端", "中央", "j 端"]));
+                if let Some(i) = s.selected {
+                    let m = &s.project.members[i];
+                    if e.mode == 0 {
+                        box_ = box_.child(
+                            row()
+                                .child(btn("i 端から", SpliceOrigin("i"), false).flex_1())
+                                .child(btn("中央", SpliceOrigin("mid"), false).flex_1())
+                                .child(btn("j 端から", SpliceOrigin("j"), false).flex_1()),
+                        );
+                        if m.kind == "大梁" {
+                            box_ = box_.child(
+                                row()
+                                    .child(btn("i 柱面から", SpliceOrigin("fi"), false).flex_1())
+                                    .child(btn("j 柱面から", SpliceOrigin("fj"), false).flex_1()),
+                            );
+                        }
+                    }
+                    if e.mode > 0 {
+                        box_ = box_.child(bold(format!(
+                            "{}　{}　継手仕様",
+                            s.project.mark(m),
+                            s.project.size(m, e.mode - 1)
+                        )));
+                    } else if let Ok(id) = editing::splice::primary(&s.project, m)
+                        && let Some(row) = s.project.splice_mm.get(&id)
+                    {
+                        match row {
+                            Ok(values) => {
+                                for &x in values {
+                                    box_ = box_.child(tip(&format!(
+                                        "i + {x:.1} mm　{}",
+                                        editing::splice::description(&s.project, m, x)
+                                    )));
+                                }
+                            }
+                            Err(message) => box_ = box_.child(tip(message)),
+                        }
+                    }
+                }
+            }
+            box_ = box_
+                .child(tip(input))
+                .child(row().child(btn("入力を消去", Clear, false)).child(btn(
+                    "登録を解除",
+                    RemoveSetting,
+                    input == "clear",
+                )))
+                .child(tip(
+                    "作図用です。継手耐力・異断面間の仕様選定は未検定です。",
+                ));
+        }
         if let Tool::Attribute(a) = t {
             box_ = box_.child(tip(&e.fields.caption));
             if matches!(a, Property::Slit | Property::Support(_)) {
@@ -1194,7 +1286,7 @@ impl Controls<'_, '_> {
             }
             box_ = box_.child(row().child(btn("入力を消去", Clear, false)).child(btn(
                 "条件解除",
-                RemoveProfile,
+                RemoveSetting,
                 input == "clear",
             )));
         }

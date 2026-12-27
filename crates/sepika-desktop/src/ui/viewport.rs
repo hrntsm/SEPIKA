@@ -121,6 +121,8 @@ impl Controls<'_, '_> {
             let selected = note.member.is_some_and(|id| s.selection.contains(&id));
             let w = if note.axis {
                 (note.name.chars().count() as f32 * 8. + 7.).max(24.)
+            } else if note.splice {
+                (note.name.chars().count() as f32 * 11. + 8.).clamp(60., 130.)
             } else if selected {
                 42.
             } else {
@@ -138,6 +140,9 @@ impl Controls<'_, '_> {
                 .items_center()
                 .justify_center()
                 .text_size(px(11.5))
+                .when(note.splice, |d| {
+                    d.rounded(px(5.)).bg(rgb(c.paper)).text_color(rgb(0xb65c2e))
+                })
                 .when(selected, |d| {
                     d.rounded(px(5.)).bg(rgb(ORANGE)).text_color(rgb(WHITE))
                 })
