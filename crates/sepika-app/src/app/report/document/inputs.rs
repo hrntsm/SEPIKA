@@ -101,7 +101,14 @@ impl Report<'_> {
         }
         let t = structure.table(
             "階",
-            &["階ID", "階名", "FL (mm)", "SL−FL (mm)", "地震用重量 (kN)"],
+            &[
+                "階ID",
+                "階名",
+                "FL (mm)",
+                "SL−FL (mm)",
+                "SL (mm)",
+                "地震用重量 (kN)",
+            ],
         );
         for s in &self.model.stories {
             t.row(cells![
@@ -109,6 +116,7 @@ impl Report<'_> {
                 s.name,
                 value(s.elevation),
                 value(s.sl_offset_mm),
+                value(s.sl_mm()),
                 value(s.seismic_weight.map(display::force))
             ]);
         }

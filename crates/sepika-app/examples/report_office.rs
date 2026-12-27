@@ -24,8 +24,15 @@ use sepika_core::{
 use sepika_edit::{DeleteMember, DeleteNode, EditCommand};
 use std::{error::Error, fs, path::PathBuf};
 
-const SECOND_MM: f64 = 3500.;
-const ROOF_MM: f64 = SECOND_MM + 3200.;
+const SECOND_FL_MM: f64 = 3500.;
+const ROOF_FL_MM: f64 = SECOND_FL_MM + 3200.;
+const SLAB_MM: f64 = 150.;
+const RC_DEPTH_MM: f64 = 650.;
+const ROOF_DEPTH_MM: f64 = 400.;
+const SECONDARY_DEPTH_MM: f64 = 300.;
+const FIRST_SL_MM: f64 = -RC_DEPTH_MM / 2.;
+const SECOND_SL_MM: f64 = SECOND_FL_MM - RC_DEPTH_MM / 2.;
+const ROOF_SL_MM: f64 = ROOF_FL_MM - SLAB_MM - ROOF_DEPTH_MM / 2.;
 const BAY_MM: f64 = 6000.;
 const CORE_MM: f64 = 4500.;
 const FRONT_MM: f64 = 3600.;
@@ -60,13 +67,17 @@ fn office() -> Result<Model, String> {
     let mut model = frame_model(&FrameSpec {
         x_spans: vec![BAY_MM, CORE_MM, BAY_MM],
         y_spans: vec![FRONT_MM, DEPTH_MM, DEPTH_MM],
-        story_heights: vec![SECOND_MM, ROOF_MM - SECOND_MM],
+        story_heights: vec![SECOND_FL_MM, ROOF_FL_MM - SECOND_FL_MM],
         story_names: vec!["1F".into(), "2F".into(), "RF".into()],
-        sl_offsets_mm: vec![Some(0.); 3],
+        sl_offsets_mm: vec![
+            Some(FIRST_SL_MM),
+            Some(SECOND_SL_MM - SECOND_FL_MM),
+            Some(ROOF_SL_MM - ROOF_FL_MM),
+        ],
         base_support: BaseSupport::Pinned,
         slab_usage: Some(SlabUsage::Office),
         slab_concrete: "Fc24".into(),
-        slab_thickness: 150.,
+        slab_thickness: SLAB_MM,
         ..Default::default()
     })?;
     let slab_template = model.slabs[0].clone();
@@ -77,7 +88,7 @@ fn office() -> Result<Model, String> {
         .nodes
         .iter()
         .rev()
-        .filter(|n| n.coord[2] == ROOF_MM && n.coord[1] == 0. && n.coord[0] > BAY_MM)
+        .filter(|n| n.coord[2] == ROOF_SL_MM && n.coord[1] == 0. && n.coord[0] > BAY_MM)
         .map(|n| n.id)
         .collect();
     let removed: Vec<_> = model
@@ -143,7 +154,7 @@ fn office() -> Result<Model, String> {
         concrete,
         SectionShape::RcBeamRect {
             b: 350.,
-            d: 650.,
+            d: RC_DEPTH_MM,
             rebar: RcBeamRebar {
                 main_dia: Standard(D22),
                 top: vec![4],
@@ -187,7 +198,7 @@ fn office() -> Result<Model, String> {
         FrameSectionUse::Girder,
         steel,
         SectionShape::SteelH {
-            height: 400.,
+            height: ROOF_DEPTH_MM,
             width: 200.,
             web_thick: 8.,
             flange_thick: 13.,
@@ -199,7 +210,7 @@ fn office() -> Result<Model, String> {
         FrameSectionUse::Beam,
         steel,
         SectionShape::SteelH {
-            height: 300.,
+            height: SECONDARY_DEPTH_MM,
             width: 150.,
             web_thick: 6.5,
             flange_thick: 9.,
@@ -220,12 +231,11 @@ fn office() -> Result<Model, String> {
     );
     for e in &mut model.elements {
         let [a, b] = [e.nodes[0], e.nodes[1]].map(|id| model.nodes[id.index()].coord[2]);
-        e.section = Some(if a == b && a == ROOF_MM {
+        e.section = Some(if a == b && a == ROOF_SL_MM {
             roof_girder
         } else if a == b {
-            e.end_offsets_mm = [[0., 0., -model.sections[girder.index()].depth / 2.]; 2];
             girder
-        } else if a.min(b) == 0. {
+        } else if a.min(b) == FIRST_SL_MM {
             column
         } else {
             model.steel_design_attrs.push(SteelDesignAttr {
@@ -278,8 +288,8 @@ fn add_walls_and_braces(
         diagonal.section = Some(brace);
         diagonal.kind = ElementKind::Brace;
         diagonal.nodes = [
-            node(model, x, y, SECOND_MM)?,
-            node(model, top_x, top_y, ROOF_MM)?,
+            node(model, x, y, SECOND_SL_MM)?,
+            node(model, top_x, top_y, ROOF_SL_MM)?,
         ]
         .into_iter()
         .collect();
@@ -302,10 +312,10 @@ fn add_walls_and_braces(
         ),
     ] {
         let boundary = [
-            node(model, x, y, 0.)?,
-            node(model, end_x, end_y, 0.)?,
-            node(model, end_x, end_y, SECOND_MM)?,
-            node(model, x, y, SECOND_MM)?,
+            node(model, x, y, FIRST_SL_MM)?,
+            node(model, end_x, end_y, FIRST_SL_MM)?,
+            node(model, end_x, end_y, SECOND_SL_MM)?,
+            node(model, x, y, SECOND_SL_MM)?,
         ];
         model
             .assign_enclosed_wall_plate_to_matching_region(
@@ -350,7 +360,7 @@ fn add_floor_beams(
             };
             let e = &model.elements[id.index()];
             let [a, b] = [e.nodes[0], e.nodes[1]].map(|id| model.nodes[id.index()].coord);
-            if a[2] > 0. && a[1] == b[1] {
+            if a[2] > FIRST_SL_MM && a[1] == b[1] {
                 supports.push(edge.support);
             }
         }
@@ -364,6 +374,15 @@ fn add_floor_beams(
             support,
             position: 0.5,
         });
+        let sl_mm = model
+            .floor_assignment_region_coords(region.id)
+            .ok_or("小梁の階が不明です")?[0][2];
+        let fl_mm = match sl_mm {
+            SECOND_SL_MM => SECOND_FL_MM,
+            ROOF_SL_MM => ROOF_FL_MM,
+            _ => return Err("小梁の階が不明です".into()),
+        };
+        let dz_mm = fl_mm - SLAB_MM - SECONDARY_DEPTH_MM / 2. - sl_mm;
         model.unassigned_beams.push(SecondaryMember {
             id: SecondaryMemberId(model.unassigned_beams.len() as u32),
             kind: SecondaryMemberKind::Beam,
@@ -371,7 +390,7 @@ fn add_floor_beams(
             section: Some(beam),
             name: String::new(),
             display_local_axis: None,
-            end_offsets_mm: [[0.; 3]; 2],
+            end_offsets_mm: [[0., 0., dz_mm]; 2],
             gravity_end_shares: None,
             lateral_bracing_exclusions: None,
         });
@@ -387,14 +406,14 @@ fn add_floor_beams(
         let mut slab = template.clone();
         slab.id = SlabId(i as u32);
         slab.reference_story = Some(match coords[0][2] {
-            0. => StoryId(0),
-            SECOND_MM => {
+            FIRST_SL_MM => StoryId(0),
+            SECOND_SL_MM => {
                 if coords.iter().all(|p| p[0] >= BAY_MM && p[1] <= FRONT_MM) {
                     slab.plate.usage = Some(SlabUsage::RoofResidential);
                 }
                 StoryId(1)
             }
-            ROOF_MM => {
+            ROOF_SL_MM => {
                 slab.plate.usage = Some(SlabUsage::RoofUnused);
                 StoryId(2)
             }
@@ -432,7 +451,7 @@ fn report_info(model: &Model) -> ReportInfo {
             ),
             (
                 "assumptions",
-                "柱脚はピン支持（並進3方向を拘束、回転3方向は自由）、ブレース両端ピン。SC1の座屈長さは両軸とも例題の指定値6.4 m。階高は1階3.5 m、2階3.2 m。",
+                "柱脚はピン支持（並進3方向を拘束、回転3方向は自由）、ブレース両端ピン。SC1の座屈長さは両軸とも例題の指定値6.4 m。階高（FL間）は1階3.5 m、2階3.2 m。床板上面をFLとし、節点は大梁芯のSLに置く。1F・2FはFL−325 mm、RFはFL−350 mm。鉄骨梁の上端は床板下面にそろえる。",
             ),
             (
                 "specifications",
@@ -440,7 +459,7 @@ fn report_info(model: &Model) -> ReportInfo {
             ),
             (
                 "limits",
-                "閲覧用に設定した架空の建物。基礎梁は梁芯が柱下端より325 mm低く、柱側面と交差しないため長期たわみ計算の要否は未判定。判定には支持位置と曲げ変形区間の両端の一致を確認する必要がある。RC造とS造の接合部・鉄骨小梁のRC大梁への定着の詳細設計、敷地条件・外装・設備・基礎の検討は含まない。",
+                "閲覧用に設定した架空の建物。RC造とS造の接合部・鉄骨小梁のRC大梁への定着の詳細設計、敷地条件・外装・設備・基礎の検討は含まない。",
             ),
         ]
         .into_iter()
@@ -524,6 +543,55 @@ fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を�
     app.run_static_all();
     check(&app).unwrap();
     let model = &app.state().model;
+    for (story, (fl_mm, sl_mm)) in
+        model
+            .stories
+            .iter()
+            .zip([(0., -325.), (3500., 3175.), (6700., 6350.)])
+    {
+        assert_eq!(story.fl_mm(), Some(fl_mm));
+        assert_eq!(story.sl_mm(), Some(sl_mm));
+        assert!(story
+            .node_ids
+            .iter()
+            .all(|&id| model.node(id).unwrap().coord[2] == sl_mm));
+    }
+    for slab in &model.slabs {
+        let placement = model.resolved_slab_placement(slab.id).unwrap();
+        assert_eq!(
+            placement.top_z_mm,
+            [0., 3500., 6700.][placement.reference_story.index()]
+        );
+    }
+    for beam in model.beams() {
+        let placement = model
+            .beam_placement(sepika_core::model::SupportMemberId::Secondary(beam.id))
+            .unwrap();
+        for [_, _, z] in placement.actual_ends {
+            assert!(matches!(z, 3200. | 6400.));
+        }
+    }
+    let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(model);
+    let mut rc_count = 0;
+    for girder in model.elements.iter().filter(|e| {
+        model
+            .element_section(e)
+            .is_some_and(|s| s.frame_use == Some(FrameSectionUse::Girder))
+    }) {
+        assert_eq!(girder.end_offsets_mm, [[0.; 3]; 2]);
+        if model.element_section(girder).unwrap().name == "G1" {
+            if model.node(girder.nodes[0]).unwrap().coord[2] == -325. {
+                let [i, j] =
+                    sepika_core::face_distance::girder_column_faces(model, girder, &adjacency)
+                        .unwrap()
+                        .map(Result::unwrap);
+                assert_eq!(i.position_mm, 300.);
+                assert_eq!(j.length_mm - j.position_mm, 300.);
+            }
+            rc_count += 1;
+        }
+    }
+    assert_eq!(rc_count, 48);
     let roof = &model.stories[2].node_ids;
     assert_eq!(roof.len(), 14);
     let mut front: Vec<_> = roof
@@ -558,7 +626,7 @@ fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を�
     let supports: Vec<_> = model
         .nodes
         .iter()
-        .filter(|n| n.coord[2] == 0. && !model.is_automatic_seismic_master_restraint(n.id))
+        .filter(|n| n.coord[2] == -325. && !model.is_automatic_seismic_master_restraint(n.id))
         .collect();
     assert_eq!(supports.len(), 16);
     assert!(supports
