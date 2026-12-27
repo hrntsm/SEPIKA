@@ -904,9 +904,12 @@ impl Report<'_> {
     }
 
     pub(super) fn drifts(&self, c: &mut Chapter) {
-        c.note("標準地震ケース。θ = δ / h。δ は上下SL節点の水平変位差の絶対値、h はFL間高さです。層間変形角の分母は整数に丸めています。1/200 rad との比較は解析時の記録です。");
+        let method = &self.methods["methods"]["story-drift"];
+        c.note(method["condition"].as_str().unwrap_or_default());
+        c.note(method["selection"].as_str().unwrap_or_default());
+        c.note("層間変形角の分母は整数に丸めています。1/200 rad との比較は解析時の記録です。別途照査の有無は理由欄で確認してください。");
         let t = c.table(
-            "層間変形角",
+            "層間変形角（柱・耐震壁端の最大値）",
             &[
                 "階",
                 "方向",
@@ -995,7 +998,12 @@ impl Report<'_> {
     }
 
     pub(super) fn story_metrics(&self, c: &mut Chapter) {
-        c.note("標準地震ケース。Rs・Re の判定は計算時の比較結果です。参考値は判定に使いません。");
+        c.note(
+            self.methods["methods"]["story-metrics"]["drift"]
+                .as_str()
+                .unwrap_or_default(),
+        );
+        c.note("Rs・Re の判定は計算時の比較結果です。参考値は判定に使いません。");
         let t = c.table(
             "層指標",
             &[
@@ -1092,7 +1100,7 @@ impl Report<'_> {
                     t.row(cells![
                         format!("{} {:?}", r.metric.name, r.direction),
                         if b.mean_column_drift {
-                            "柱変位の絶対値平均"
+                            "柱平均"
                         } else {
                             "並進架構"
                         },
@@ -1172,6 +1180,11 @@ impl Report<'_> {
     }
 
     pub(super) fn capacity(&self, c: &mut Chapter) {
+        c.note(
+            self.methods["methods"]["holding"]["drift"]
+                .as_str()
+                .unwrap_or_default(),
+        );
         c.note("層番号は下から1始まり（JSONの layer は0始まり）。評価点の比較結果と設計採用を分けて示します。");
         c.note("上層外力は切断面より上の合計です。各階の載荷値とは区別してください。ヒンジ図は当該ステップの事象です。同じ材端が複数の確定ステップで閾値を超える場合があります。過去の発生履歴から評価点の塑性状態を推定しません。");
         let mut number = 0;

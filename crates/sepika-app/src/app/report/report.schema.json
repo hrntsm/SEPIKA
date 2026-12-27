@@ -124,7 +124,25 @@
         }}
       }
     },
-    "structure": {"type": "object", "required": ["stories", "nodes", "members", "sections", "materials", "axes", "constraints", "load_cases", "combinations", "wall_plates", "wall_regions", "floor_regions", "slabs", "post_design_inputs", "steel_design_attrs", "stress_cfg"]},
+    "structure": {"type": "object", "required": ["stories", "nodes", "members", "sections", "materials", "axes", "constraints", "load_cases", "combinations", "wall_plates", "wall_regions", "floor_regions", "slabs", "post_design_inputs", "steel_design_attrs", "stress_cfg"],
+      "properties": {
+        "materials": {"type":"array","items":{"type":"object","properties":{
+          "incremental_strength_factors": {
+            "description":"増分解析の材料強度倍率。材料の入力条件であり、解析の実施や個別の部材の適用可否を示さない。shear はせん断補強筋と壁横筋。",
+            "type":"object",
+            "required":["category"],
+            "properties":{
+              "category":{"enum":["concrete","steel","rebar"]},
+              "factor":{"type":"number"},
+              "nominal_fy":{"type":"boolean"},
+              "main":{"type":"number"},
+              "wall_vertical":{"type":"number"},
+              "shear":{"type":"number"}
+            }
+          }
+        }}}
+      }
+    },
     "methods": {"type": "object", "required": ["version", "units", "methods", "section_check"]},
     "diagnostics": {"type": "object", "required": ["current", "at_project_save"]},
     "assessment": {

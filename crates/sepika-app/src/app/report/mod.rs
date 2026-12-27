@@ -19,6 +19,7 @@ mod info;
 mod links;
 mod markdown;
 mod markup;
+mod material;
 mod package;
 mod pdf;
 mod svg;
@@ -150,7 +151,12 @@ fn serialize_model<S: serde::Serializer>(model: &Model, serializer: S) -> Result
     s.serialize_field("nodes", &model.nodes)?;
     s.serialize_field("members", &model.elements)?;
     s.serialize_field("sections", &model.sections)?;
-    s.serialize_field("materials", &model.materials)?;
+    let materials: Vec<_> = model
+        .materials
+        .iter()
+        .map(material::ReportMaterial::from)
+        .collect();
+    s.serialize_field("materials", &materials)?;
     s.serialize_field("axes", &model.axes)?;
     s.serialize_field("constraints", &model.constraints)?;
     s.serialize_field("load_cases", &model.load_cases)?;

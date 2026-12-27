@@ -62,6 +62,47 @@ fn 使用材料は部位ごとにまとめ材端断面を含めて未使用断�
 }
 
 #[test]
+fn 増分時の強度倍率は材種と用途で区別し入力欄を上書きしない() {
+    use sepika_core::{ids::MaterialId, model::MaterialCategory};
+    let mut app = App::default();
+    assert!(app.load_model(crate::sample::portal_frame()));
+    let model = &mut app.core.model;
+    for (name, category, factor) in [
+        ("SA440", MaterialCategory::Steel, None),
+        ("任意鋼材", MaterialCategory::Steel, None),
+        ("SD345", MaterialCategory::Rebar, Some(1.075)),
+        ("SD490", MaterialCategory::Rebar, None),
+        ("任意鉄筋", MaterialCategory::Rebar, None),
+    ] {
+        let mut m = model.materials[0].clone();
+        m.id = MaterialId(model.materials.len() as u32);
+        m.name = name.into();
+        m.category = category;
+        m.strength_factor = factor;
+        model.materials.push(m);
+    }
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    let data: Value = serde_json::from_str(&files["data/model.json"]).unwrap();
+    let materials = &data["current"]["materials"];
+    let factors = |i: usize| &materials[i]["incremental_strength_factors"];
+    assert_eq!(factors(0)["factor"], 1.1);
+    assert_eq!(factors(1)["factor"], 1.05);
+    assert_eq!(factors(2)["nominal_fy"], true);
+    assert_eq!(factors(2)["factor"], 1.0);
+    assert_eq!(factors(3)["main"], 1.075);
+    assert_eq!(factors(3)["wall_vertical"], 1.075);
+    assert_eq!(factors(3)["shear"], 1.0);
+    assert_eq!(factors(4)["main"], 1.0);
+    assert_eq!(factors(5)["main"], 1.0);
+    assert_eq!(factors(5)["wall_vertical"], 1.1);
+    assert_eq!(materials[3]["strength_factor"], 1.075);
+    assert!(materials[5]["strength_factor"].is_null());
+    let md = &files["markdown/02_使用構造材料.md"];
+    assert!(md.contains("F ×1.05") && md.contains("公称fy ×1.0"));
+    assert!(md.contains("主筋・壁縦筋 ×1.075、補強筋・壁横筋 ×1.0"));
+}
+
+#[test]
 fn 断面性能は保存値をセンチメートル系で表示し未算定を補わない() {
     let mut app = App::default();
     assert!(app.load_model(crate::sample::portal_frame()));
@@ -188,6 +229,9 @@ fn 変位を再集計せず方向ごとに記録と不足を出す() {
     let files = report.files().unwrap();
     let md = &files["markdown/10_層間変形角.md"];
     assert!(md.contains(" rad|1/200 rad|") && md.contains("Y方向"));
+    assert!(md.contains("柱と耐震壁の両端") && md.contains("柱として一度だけ"));
+    assert!(md.contains("最大位置") && md.contains("FL間高さ"));
+    assert!(files["html/10_層間変形角.html"].contains("柱・耐震壁端の最大値"));
     let data: Value = serde_json::from_str(&files["data/drift.json"]).unwrap();
     assert_eq!(data[0]["angle"], recorded);
     app.core
@@ -703,6 +747,7 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
     let samples = &trace["plot"]["samples"];
     assert_eq!(samples[3]["xy"], serde_json::json!([-0.015625, -12.345]));
     assert!(files["markdown/12_保有水平耐力.md"].contains("-1/64 ／ -12.35"));
+    assert!(files["markdown/12_保有水平耐力.md"].contains("代表節点の加力方向変位の差"));
     assert!(files[trace["file"].as_str().unwrap()].contains("-1/64"));
     assert_eq!(samples[3]["join"], false);
     assert_eq!(samples[1]["marked"], false);

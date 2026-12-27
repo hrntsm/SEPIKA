@@ -59,10 +59,20 @@ fn material_uses(
                 add(label, id);
             }
             if let Some(id) = s.rebar_material {
-                add(format!("{name}主筋"), id);
+                let role = if part == Some(FrameSectionUse::Wall) {
+                    "縦筋"
+                } else {
+                    "主筋"
+                };
+                add(format!("{name}{role}"), id);
             }
             if let Some(id) = s.shear_rebar_material {
-                add(format!("{name}補強筋"), id);
+                let role = if part == Some(FrameSectionUse::Wall) {
+                    "横筋"
+                } else {
+                    "補強筋"
+                };
+                add(format!("{name}{role}"), id);
             }
         }
         rows.extend(groups);
@@ -78,7 +88,8 @@ impl Report<'_> {
     }
 
     pub(super) fn inputs(&self, materials: &mut Chapter, structure: &mut Chapter) {
-        materials.note("生成時と検定時の材料は入力版別に掲載します。部位ごとの材料名をまとめ、個別の割当は第4章の断面・配筋に示します。");
+        materials.note("生成時は計算書を出力した時点の入力、検定時は断面検定に使った入力です。検定結果から当時の材料を確認できるよう、内容が同じ場合も入力版別に掲載します。個別の割当は第4章の断面・配筋に示します。");
+        materials.note("増分時の強度倍率は材料ごとの入力条件です。鋼材の F は板厚に応じた基準強度、鉄筋の基準は fy です。倍率は増分解析の実施や個別の部材への適用を示すものではありません。");
         structure
             .note("全体座標系。拘束条件・部材端・配筋の詳細は各入力版のJSONを参照してください。");
         let t = structure.table("計算時入力", &["入力版", "区分", "設定の参照先"]);
@@ -170,6 +181,7 @@ impl Report<'_> {
                     "ν",
                     "Fc (N/mm²)",
                     "fy (N/mm²)",
+                    "増分時の強度倍率",
                 ],
             );
             for (i, m) in model.materials.iter().enumerate() {
@@ -180,7 +192,10 @@ impl Report<'_> {
                     display::compact(m.young, 2),
                     m.poisson,
                     value(m.fc),
-                    value(m.fy)
+                    value(m.fy),
+                    material::ReportMaterial::from(m)
+                        .incremental_strength_factors
+                        .label()
                 ])
                 .at(
                     format!("material-{key}-{}", m.id.0),
