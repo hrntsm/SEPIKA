@@ -170,6 +170,12 @@ impl LoadedFrameSection {
         self.verify_load_projections()?;
 
         let mut breaks = vec![lo, hi];
+        breaks.extend(
+            self.moment_jumps
+                .iter()
+                .map(|j| j.x_mm)
+                .filter(|&x| lo < x && x < hi),
+        );
         let mut distributed = [vec![], vec![], vec![]];
         for load in &self.map.loads {
             let edges = match load.kind {
@@ -196,6 +202,11 @@ impl LoadedFrameSection {
             let mut start = self.at_mm(a)?;
             for (force, jump) in start.iter_mut().zip(self.point_load_jump(a)) {
                 *force += jump;
+            }
+            if let Some(jump) = self.moment_jumps.iter().find(|jump| jump.x_mm == a) {
+                for (m, delta) in start[3..].iter_mut().zip(jump.delta_nmm) {
+                    *m += delta;
+                }
             }
             let mut coefficients_n = [[0.0; 3]; 3];
             for (axis, spans) in distributed.iter().enumerate() {

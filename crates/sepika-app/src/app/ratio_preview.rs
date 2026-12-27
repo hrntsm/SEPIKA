@@ -6,6 +6,7 @@ use super::{
 };
 use sepika_core::{ids::ElemId, model::Model};
 use sepika_design_jp::{CheckOutcome, CheckRatioFilter, CutSide};
+use sepika_job::member_design::GirderCuts;
 use std::collections::BTreeMap;
 
 #[derive(Debug)]
@@ -46,6 +47,8 @@ pub struct Reading {
     pub item: &'static str,
     pub detail: String,
     pub xi: Option<f64>,
+    /// 取付点の組合せ別の局所 [Mx, My, Mz] [N·mm]。i 端側、j 端側の順。
+    pub moment_sides_nmm: Option<[[f64; 3]; 2]>,
 }
 
 impl Reading {
@@ -60,6 +63,7 @@ impl Reading {
             item: "",
             detail: String::new(),
             xi: None,
+            moment_sides_nmm: None,
         };
         if let Some(g) = best {
             result.combination = g.index.map_or_else(String::new, |i| names[i].clone());
@@ -82,6 +86,7 @@ impl PeriodChecks {
         labels: &CheckPositionLabels<'_>,
         names: &[String],
         scope: CheckScope,
+        cuts: &GirderCuts,
     ) -> Self {
         let env = bundle.envelope(scope, CheckRatioFilter::Max);
         let mut members = BTreeMap::new();
@@ -142,6 +147,11 @@ impl PeriodChecks {
                     if let Some(&peak) = positions.get(&station.xi.to_bits()) {
                         let mut reading = Reading::from_maximum(peak, names);
                         reading.combination.clone_from(name);
+                        reading.moment_sides_nmm = cuts
+                            .get(&id)
+                            .and_then(|members| members.get(&elem))
+                            .and_then(|points| points.iter().find(|p| p.xi == station.xi))
+                            .map(|p| [p.i_nmm, p.j_nmm]);
                         station.cases.push(reading);
                     }
                 }
@@ -160,7 +170,10 @@ impl PeriodChecks {
                                 .and_then(|s| s.cases.last_mut())
                                 .filter(|c| c.combination == *name)
                             {
-                                case.detail.clone_from(reason);
+                                if !case.detail.is_empty() {
+                                    case.detail.push('　');
+                                }
+                                case.detail.push_str(reason);
                             }
                         }
                     }
@@ -231,7 +244,8 @@ impl App {
                     check_all_combinations: true,
                     ..Default::default()
                 };
-                let mut preview = RatioPreview::from_batch(&run.prepared, &bundle, run.notices);
+                let mut preview =
+                    RatioPreview::with_cuts(&run.prepared, &bundle, run.notices, &run.cuts);
                 for period in [&mut preview.long, &mut preview.short] {
                     for (id, points) in &run.attachments {
                         let Some(member) = period.members.get_mut(id) else {
@@ -289,13 +303,22 @@ impl App {
 
 impl RatioPreview {
     pub(super) fn from_batch(model: &Model, bundle: &ResultsBundle, notices: Vec<String>) -> Self {
+        Self::with_cuts(model, bundle, notices, &GirderCuts::new())
+    }
+
+    fn with_cuts(
+        model: &Model,
+        bundle: &ResultsBundle,
+        notices: Vec<String>,
+        cuts: &GirderCuts,
+    ) -> Self {
         let names = model
             .combinations
             .iter()
             .map(|combo| combination_label(model, combo).into_owned())
             .collect::<Vec<_>>();
         let labels = CheckPositionLabels::new(model);
-        let period = |scope| PeriodChecks::collect(bundle, &labels, &names, scope);
+        let period = |scope| PeriodChecks::collect(bundle, &labels, &names, scope, cuts);
         Self {
             long: period(CheckScope::Long),
             short: period(CheckScope::Short),

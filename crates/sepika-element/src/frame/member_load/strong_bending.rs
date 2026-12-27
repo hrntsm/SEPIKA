@@ -256,8 +256,39 @@ pub fn verified_frame_section_response(
     loads: &[(f64, &MemberLoad)],
     forces: &MemberForces,
 ) -> Result<LoadedFrameSection, String> {
+    verified_girder_section_response(frame, length_mm, loads, forces, &[])
+}
+
+/// 元材の荷重と取付点での断面力差を用いて全6成分を照合する。取付位置は材内、昇順、重複なし。
+pub fn verified_girder_section_response(
+    frame: &LocalFrame,
+    length_mm: f64,
+    loads: &[(f64, &MemberLoad)],
+    forces: &MemberForces,
+    jumps: &[super::MomentJump],
+) -> Result<LoadedFrameSection, String> {
     let stations = bending_stations_mm(length_mm, forces)?;
-    verified_frame_bending_response_mm(frame, length_mm, loads, &stations)
+    verified_girder_response_mm(frame, length_mm, loads, &stations, jumps)
+}
+
+fn verified_girder_response_mm(
+    frame: &LocalFrame,
+    length_mm: f64,
+    loads: &[(f64, &MemberLoad)],
+    stations: &[(f64, [f64; 6])],
+    jumps: &[super::MomentJump],
+) -> Result<LoadedFrameSection, String> {
+    if jumps
+        .iter()
+        .any(|j| !(0. < j.x_mm && j.x_mm < length_mm) || !j.delta_nmm.iter().all(|v| v.is_finite()))
+        || jumps.windows(2).any(|p| p[0].x_mm >= p[1].x_mm)
+    {
+        return Err("取付点の位置または伝達モーメントが不正です".into());
+    }
+    let mut response = frame_bending_response_mm(frame, length_mm, loads, stations)?;
+    response.moment_jumps.extend_from_slice(jumps);
+    verify_bending_stations(&response, stations)?;
+    Ok(response)
 }
 
 /// 実材軸の荷重と保存したQy・Mz [N, N·mm] の釣合いを照合し、その2成分を使うための部材内応答を返す。
@@ -287,6 +318,27 @@ pub fn frame_strong_bending_intervals(
     loads: &[(f64, &MemberLoad)],
     forces: &MemberForces,
 ) -> Result<Vec<FrameStrongBendingSpan>, String> {
+    girder_bending_intervals(
+        frame,
+        length_mm,
+        demand_extent_mm,
+        boundaries_mm,
+        loads,
+        forces,
+        &[],
+    )
+}
+
+/// 元材の補剛区間ごとに、集中モーメント前後と区間内の曲げ分布を確認する。距離は i 端起点 [mm]。
+pub fn girder_bending_intervals(
+    frame: &LocalFrame,
+    length_mm: f64,
+    demand_extent_mm: [f64; 2],
+    boundaries_mm: &[f64],
+    loads: &[(f64, &MemberLoad)],
+    forces: &MemberForces,
+    jumps: &[super::MomentJump],
+) -> Result<Vec<FrameStrongBendingSpan>, String> {
     let [lo, hi] = demand_extent_mm;
     if !(0.0 <= lo && lo < hi && hi <= length_mm)
         || boundaries_mm.len() < 2
@@ -296,7 +348,7 @@ pub fn frame_strong_bending_intervals(
         return Err("補剛区間の境界または需要範囲が不正です".into());
     }
     let stations = bending_stations_mm(length_mm, forces)?;
-    let response = verified_frame_bending_response_mm(frame, length_mm, loads, &stations)?;
+    let response = verified_girder_response_mm(frame, length_mm, loads, &stations, jumps)?;
     let bending = StrongBendingResponse::new(frame, length_mm, &response, &stations);
     boundaries_mm
         .windows(2)
@@ -345,7 +397,7 @@ impl<'a> StrongBendingResponse<'a> {
             .iter()
             .filter_map(|load| resolve(load, frame)[1])
             .collect();
-        let mut breaks = vec![];
+        let mut breaks: Vec<_> = response.moment_jumps.iter().map(|j| j.x_mm).collect();
         for load in loads {
             match load.kind {
                 MemberLoadKind::Point { a, .. } => breaks.push(a),
@@ -393,20 +445,41 @@ impl<'a> StrongBendingResponse<'a> {
             return Err("強軸曲げの需要を評価する区間が不正です".into());
         }
         let response = self.response;
+        let right_mz = |x_mm: f64, left_nmm: f64| -> Result<f64, String> {
+            if response
+                .moment_jumps
+                .iter()
+                .any(|j| j.x_mm == x_mm && j.delta_nmm[2] != 0.)
+            {
+                Ok(response.at_girder_check_end_mm(x_mm, self.length_mm, true)?[5])
+            } else {
+                Ok(left_nmm)
+            }
+        };
         let start = response.at_mm(span_lo)?;
+        let start_mz = right_mz(span_lo, start[5])?;
         let end = response.at_mm(span_hi)?;
         // 保存点は左極限なので、集中荷重を跨ぐ場合はそのままi端の区間内側と比較できない。
         let i_jump_n = response.point_load_jump(span_lo)[1];
         let boundary_shear_conflicts = include_ends
             && !(self.observed_shear_sign_matches(span_lo, i_jump_n, start[1] + i_jump_n)
                 && self.observed_shear_sign_matches(span_hi, 0.0, end[1]));
+        let i = response.at_mm(demand_lo)?;
+        let j = response.at_mm(demand_hi)?;
         let mut candidates = vec![
-            (demand_lo, response.at_mm(demand_lo)?),
-            (demand_hi, response.at_mm(demand_hi)?),
+            (demand_lo, i, right_mz(demand_lo, i[5])?.abs()),
+            (demand_hi, j, j[5].abs()),
         ];
-        let end_abs = start[5].abs().max(end[5].abs());
-        let mut has_positive_shear = false;
-        let mut has_negative_shear = false;
+        let end_abs = start_mz.abs().max(end[5].abs());
+        // 区間内の Mz は Qy を積分した変化と、取付点での跳びの両方で単調性が決まる。
+        let mut increasing = false;
+        let mut decreasing = false;
+        for jump in &response.moment_jumps {
+            if span_lo < jump.x_mm && jump.x_mm < span_hi {
+                increasing |= jump.delta_nmm[2] > 0.;
+                decreasing |= jump.delta_nmm[2] < 0.;
+            }
+        }
         let mut uncertain_shear_sign = false;
         let mut interior_maximum = false;
         let mut unverified_flat_maximum_nmm = None::<f64>;
@@ -415,11 +488,11 @@ impl<'a> StrongBendingResponse<'a> {
                 return Ok(());
             }
             let force = response.at_mm(x_mm)?;
-            let abs = force[5].abs();
+            let abs = force[5].abs().max(right_mz(x_mm, force[5])?.abs());
             let discernible = 64.0 * f64::EPSILON * abs.max(end_abs);
             interior_maximum |= abs - end_abs > discernible || (on_plateau && abs == end_abs);
             if !on_plateau && demand_lo < x_mm && x_mm < demand_hi {
-                candidates.push((x_mm, force));
+                candidates.push((x_mm, force, abs));
             }
             Ok::<_, String>(())
         };
@@ -481,8 +554,8 @@ impl<'a> StrongBendingResponse<'a> {
             .flatten()
             {
                 let q = (a * t).mul_add(t, b.mul_add(t, c));
-                has_positive_shear |= q > 0.0;
-                has_negative_shear |= q < 0.0;
+                increasing |= q > 0.0;
+                decreasing |= q < 0.0;
                 let magnitude = (a * t * t).abs() + (b * t).abs() + c.abs();
                 let confirmed_zero = t == 1.0
                     && q == 0.0
@@ -503,23 +576,23 @@ impl<'a> StrongBendingResponse<'a> {
             lo = hi;
         }
 
-        let maximum = candidates
-            .iter()
-            .map(|(_, force)| force[5].abs())
-            .fold(0.0, f64::max);
+        let maximum = candidates.iter().map(|p| p.2).fold(0., f64::max);
         let tolerance = 64.0 * f64::EPSILON * maximum;
-        candidates.sort_by(|(x, _), (y, _)| x.total_cmp(y));
-        candidates.dedup_by(|(x, _), (y, _)| *x == *y);
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        candidates.dedup_by(|a, b| a.0 == b.0);
         let demand_peaks = candidates
             .into_iter()
-            .filter(|(x, force)| {
-                maximum - force[5].abs() <= tolerance
-                    || include_ends && (*x == demand_lo || *x == demand_hi)
+            .filter(|(x, _, abs)| {
+                maximum - abs <= tolerance || include_ends && (*x == demand_lo || *x == demand_hi)
             })
-            .map(|(x, left)| {
+            .map(|(x, left, _)| {
                 let right = if x < demand_hi {
                     let jump = response.point_load_jump(x);
-                    if jump == [0.0; 3] {
+                    if response.moment_jumps.iter().any(|j| j.x_mm == x) {
+                        response
+                            .at_girder_check_end_mm(x, self.length_mm, true)
+                            .map(Some)
+                    } else if jump == [0.0; 3] {
                         Ok(None)
                     } else {
                         let mut right = left;
@@ -546,10 +619,10 @@ impl<'a> StrongBendingResponse<'a> {
             })
             .collect();
         Ok(FrameStrongBendingSpan {
-            end_moments_nmm: [start[5], end[5]],
+            end_moments_nmm: [start_mz, end[5]],
             monotonic: !(boundary_shear_conflicts
                 || uncertain_shear_sign
-                || has_positive_shear && has_negative_shear),
+                || increasing && decreasing),
             interior_maximum: !boundary_shear_conflicts && interior_maximum,
             unverified_maximum_plateau: maximum > 0.0
                 && unverified_flat_maximum_nmm.is_some_and(|mz| maximum - mz <= tolerance),
@@ -604,9 +677,7 @@ fn verified_frame_bending_response_mm(
     loads: &[(f64, &MemberLoad)],
     stations_mm: &[(f64, [f64; 6])],
 ) -> Result<LoadedFrameSection, String> {
-    let response = frame_bending_response_mm(frame, length_mm, loads, stations_mm)?;
-    verify_bending_stations(&response, stations_mm)?;
-    Ok(response)
+    verified_girder_response_mm(frame, length_mm, loads, stations_mm, &[])
 }
 
 fn frame_bending_response_mm(
@@ -715,6 +786,9 @@ impl LoadedFrameSection {
         verify_bending_stations(self, &stations)?;
         let response =
             StrongBendingResponse::new(self.map.frame(), response_length, self, &stations);
+        if !self.moment_jumps.is_empty() {
+            return response.span([0., response_length], [0., response_length], false);
+        }
         match response.exact_full_span() {
             Ok(bending) => Ok(bending),
             Err(ExactSpanError::VaryingStrongLoad) => Ok(response
@@ -782,6 +856,44 @@ pub fn quadratic_roots(a: f64, b: f64, c: f64) -> [Option<f64>; 2] {
 mod tests {
     use super::*;
     use sepika_core::ids::ElemId;
+
+    #[test]
+    fn 取付点の集中曲げを跨ぐ最大値と補剛区間内側の曲げを区別する() {
+        let frame = LocalFrame::from_nodes([0.; 3], [6000., 0., 0.], [0., 1., 0.]).unwrap();
+        let forces = MemberForces {
+            at: vec![
+                (0., [0., 1000., 0., 0., 0., 0.]),
+                (2. / 3., [0., 1000., 0., 0., 0., 4e6]),
+                (1., [0., 1000., 0., 2e6, 3e6, 1e6]),
+            ],
+        };
+        let jumps = [super::super::MomentJump {
+            x_mm: 4000.,
+            delta_nmm: [2e6, 3e6, -5e6],
+        }];
+        let evaluate = |cuts: &[f64]| {
+            girder_bending_intervals(&frame, 6000., [0., 6000.], cuts, &[], &forces, &jumps)
+                .unwrap()
+        };
+        let whole = evaluate(&[0., 6000.]);
+        assert!(!whole[0].monotonic && whole[0].interior_maximum);
+        let split = evaluate(&[0., 4000., 6000.]);
+        assert!(split
+            .iter()
+            .all(|span| span.monotonic && !span.interior_maximum));
+        assert_eq!(split[0].end_moments_nmm, [0., 4e6]);
+        assert_eq!(split[1].end_moments_nmm, [-1e6, 1e6]);
+        let response =
+            verified_girder_section_response(&frame, 6000., &[], &forces, &jumps).unwrap();
+        let ranges = response
+            .section_force_ranges_mm([0., 6000.], 6000.)
+            .unwrap();
+        assert_eq!(ranges[3..], [[0., 2e6], [0., 3e6], [-1e6, 4e6]]);
+        let (_, q0) = response.simple_strong_span([500., 5500.]).unwrap();
+        assert_eq!(q0, 1000.);
+        assert!(response.simple_strong_span([0., 3500.]).is_err());
+        assert!(verified_girder_section_response(&frame, 6000., &[], &forces, &[]).is_err());
+    }
 
     #[test]
     fn static_shear_can_reverse_twice_with_the_same_sign_at_both_ends() {

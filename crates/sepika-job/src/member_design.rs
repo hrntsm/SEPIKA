@@ -2,11 +2,13 @@
 
 use crate::AnalysisSettings;
 use sepika_core::ids::LoadCaseId;
+use sepika_core::ids::LoadCombinationId;
 use sepika_core::model::Model;
 pub use sepika_design_jp::design_load::{DesignLoad, MemberDesignLoad};
 use sepika_design_jp::steel_route_two::{
     apply_steel_route_two, document_ordinary_seismic_scope, ScopedReport,
 };
+use sepika_solver::common::member_response::GirderMoments;
 use sepika_solver::statics::linear::StaticOnce;
 
 use sepika_core::ids::ElemId;
@@ -34,6 +36,16 @@ pub struct GirderChecks {
     pub rows: Vec<DesignCheck>,
     pub notices: Vec<String>,
     pub attachments: HashMap<ElemId, Vec<f64>>,
+    pub cuts: GirderCuts,
+}
+
+pub type GirderCuts = HashMap<LoadCombinationId, HashMap<ElemId, Vec<GirderCut>>>;
+
+/// 同じ荷重組合せ・元材の取付点の局所 Mx・My・Mz [N·mm]。
+pub struct GirderCut {
+    pub xi: f64,
+    pub i_nmm: [f64; 3],
+    pub j_nmm: [f64; 3],
 }
 
 /// 線形区間応答から、元材ごとに長期・短期の検定を行う。検定用の荷重・応答は保存しない。
@@ -48,6 +60,8 @@ pub fn check_girders(input: &Model, settings: &AnalysisSettings) -> Result<Girde
     let stations = sepika_design_jp::design_position::girder_attachments(&work)?;
     let mut cases = Vec::new();
     let mut failures = HashMap::new();
+    let mut moments = GirderMoments::default();
+    let mut cuts = HashMap::new();
     let results = SegmentSolver::girder_cases(&work, &stations).map_err(|e| format!("{e:?}"))?;
     let counts: Vec<_> = work
         .load_cases
@@ -57,6 +71,7 @@ pub fn check_girders(input: &Model, settings: &AnalysisSettings) -> Result<Girde
     for (case, (id, result)) in work.load_cases.iter_mut().zip(results) {
         match result {
             Ok(run) => {
+                moments.0.insert(id, run.moments);
                 case.member.extend(run.transfers);
                 cases.push((id, run.response));
             }
@@ -69,7 +84,7 @@ pub fn check_girders(input: &Model, settings: &AnalysisSettings) -> Result<Girde
         &work,
         settings,
         DesignTargets::All,
-        stations.clone(),
+        Some((stations.clone(), &moments)),
         |source, terms| {
             let DesignLoad::Combination(id) = source else {
                 return Err("荷重組合せが必要です".into());
@@ -84,6 +99,30 @@ pub fn check_girders(input: &Model, settings: &AnalysisSettings) -> Result<Girde
             }
             let selected =
                 compose_response(terms, &cases, || Err("構成ケースがありません".into()))?;
+            let jumps = moments.combine(terms)?;
+            let mut members = HashMap::new();
+            for (member, mf) in &selected.member_forces {
+                let Some(points) = jumps.get(member) else {
+                    continue;
+                };
+                let length_mm = work.member_length(&work.elements[member.index()]);
+                let mut pairs = Vec::new();
+                for point in points {
+                    let &(xi, left) = mf
+                        .at
+                        .iter()
+                        .find(|(xi, _)| xi * length_mm == point.x_mm)
+                        .ok_or("取付点の断面力がありません")?;
+                    let i_nmm = [left[3], left[4], left[5]];
+                    let j_nmm = std::array::from_fn(|k| i_nmm[k] + point.delta_nmm[k]);
+                    if j_nmm.iter().any(|m| !m.is_finite()) {
+                        return Err("取付点の断面力が非有限です".into());
+                    }
+                    pairs.push(GirderCut { xi, i_nmm, j_nmm });
+                }
+                members.insert(*member, pairs);
+            }
+            cuts.insert(id, members);
             Ok(VerifiedFrame {
                 selected: std::borrow::Cow::Owned(selected),
                 cases: cases.iter().map(|(id, r)| (*id, r)).collect(),
@@ -94,6 +133,7 @@ pub fn check_girders(input: &Model, settings: &AnalysisSettings) -> Result<Girde
         case.member.truncate(count);
     }
     Ok(GirderChecks {
+        cuts,
         prepared: work,
         rows,
         notices,
@@ -124,21 +164,24 @@ pub fn check_frames<'a>(
     targets: DesignTargets,
     response: impl FnMut(DesignLoad, &[(LoadCaseId, f64)]) -> Result<VerifiedFrame<'a>, String>,
 ) -> Vec<DesignCheck> {
-    check_frames_at(model, settings, targets, HashMap::new(), response)
+    check_frames_at(model, settings, targets, None, response)
 }
 
 fn check_frames_at<'a>(
     model: &Model,
     settings: &AnalysisSettings,
     targets: DesignTargets,
-    attachments: HashMap<ElemId, Vec<f64>>,
+    attachments: Option<(HashMap<ElemId, Vec<f64>>, &GirderMoments)>,
     mut response: impl FnMut(DesignLoad, &[(LoadCaseId, f64)]) -> Result<VerifiedFrame<'a>, String>,
 ) -> Vec<DesignCheck> {
     let (expanded, wall_index) = sepika_core::wall_expand::with_wall_index(model);
     let mut run = DesignRun {
         settings,
         wall_index: wall_index.as_ref(),
-        prepared: PreparedMemberDesign::new(&expanded).map(|p| p.with_attachments(attachments)),
+        prepared: PreparedMemberDesign::new(&expanded).map(|p| match attachments {
+            Some((stations, moments)) => p.with_attachments(stations, moments),
+            None => p,
+        }),
         requirements: sepika_design_jp::design_load::GravityRequirements::new(
             &expanded,
             settings.rc_damage_control,

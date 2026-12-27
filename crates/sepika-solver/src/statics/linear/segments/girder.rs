@@ -1,17 +1,19 @@
 use super::*;
 use crate::statics::linear::{recover_girder_column_faces, MemberForces, NodeAdjacency};
+use sepika_element::frame::member_load::{verified_girder_section_response, MomentJump};
 
 /// 元材の検定専用。取付点の伝達力は応力回復だけに使い、再載荷しない。
 pub struct GirderCase {
     pub response: StaticOnce,
     pub transfers: Vec<MemberLoad>,
+    pub moments: HashMap<ElemId, Vec<MomentJump>>,
 }
 
 type CaseResults = Vec<(LoadCaseId, Result<GirderCase, String>)>;
 
 impl SegmentSolver {
     /// 同じ準備済みモデルで各ケースを解き、指定した全長比で元材の応力を返す。
-    /// 元材の部材荷重と取付点の集中力で全区間の6成分を再現できないケースはエラー。
+    /// 元材の部材荷重と取付点の集中力・モーメントで全区間の6成分を再現できないケースはエラー。
     pub fn girder_cases(
         input: &Model,
         positions: &HashMap<ElemId, Vec<f64>>,
@@ -41,6 +43,7 @@ impl SegmentSolver {
             .remove(&case.id)
             .ok_or("荷重ケースの区間応答がありません")?;
         let mut transfers = Vec::new();
+        let mut moments = HashMap::new();
         let mut forces: HashMap<_, _> = std::mem::take(&mut response.member_forces)
             .into_iter()
             .collect();
@@ -75,7 +78,8 @@ impl SegmentSolver {
             stations.dedup();
             let mut at = Vec::new();
             let mut right_cuts = Vec::new();
-            let mut previous = None;
+            let mut previous: Option<[f64; 6]> = None;
+            let mut jumps = Vec::new();
             let start = transfers.len();
             let (axis, _) = self.frames.get(&id).ok_or("大梁の実材軸がありません")?;
             for part in parts {
@@ -107,6 +111,10 @@ impl SegmentSolver {
                 if let Some(left) = previous {
                     let right = local.at(0.)?;
                     add_transfer(&mut transfers, id, axis, x_mm, left, right);
+                    jumps.push(MomentJump {
+                        x_mm,
+                        delta_nmm: std::array::from_fn(|k| right[3 + k] - left[3 + k]),
+                    });
                 }
                 // 元からある集中荷重は手前の区間に載っている。荷重通過後との差だけが節点からの伝達分。
                 previous = Some(local.at_girder_check_end_mm(*size_mm, *size_mm, true)?);
@@ -128,12 +136,15 @@ impl SegmentSolver {
             let mut all = original.remove(&id).unwrap_or_default();
             all.extend(transfers[start..].iter().map(|load| (1., load)));
             right_cuts.push((length_mm, previous.ok_or("大梁のj端の応力がありません")?));
-            let full = verified_frame_section_response(axis,length_mm,&all,&mf)
+            let full = verified_girder_section_response(axis, length_mm, &all, &mf, &jumps)
                 .and_then(|section| {
                     section.verify_right_cuts_mm(&right_cuts)?;
                     Ok(section)
                 })
-                .map_err(|e| format!("大梁 #{} の全長の釣合いを確認できません。取付点の集中モーメントには未対応です。{e}", id.0))?;
+                .map_err(|e| format!("大梁 #{} の全長の釣合いを確認できません。{e}", id.0))?;
+            if !jumps.is_empty() {
+                moments.insert(id, jumps);
+            }
             recover_girder_column_faces(
                 input,
                 elem,
@@ -149,6 +160,7 @@ impl SegmentSolver {
         Ok(GirderCase {
             response,
             transfers,
+            moments,
         })
     }
 }

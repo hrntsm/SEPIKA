@@ -339,6 +339,22 @@ impl Controls<'_, '_> {
                     .child(case.item)
                     .child(value(case).w(px(66.)).text_right()),
             );
+            if let Some(sides) = case.moment_sides_nmm {
+                let line = |label: &'static str, values: [String; 3]| {
+                    row()
+                        .px(px(6.))
+                        .text_size(px(12.))
+                        .child(div().w(px(82.)).child(label))
+                        .children(values.map(|v| div().flex_1().text_right().child(v)))
+                };
+                panel = panel.child(line(
+                    "割増前 kN·m",
+                    ["Mx ねじり", "My", "Mz"].map(String::from),
+                ));
+                for (label, moments) in ["i端側", "j端側"].into_iter().zip(sides) {
+                    panel = panel.child(line(label, moments.map(|m| detail::reading(m / 1e6))));
+                }
+            }
             if case.incomplete && !case.detail.is_empty() {
                 panel = panel.child(
                     div()

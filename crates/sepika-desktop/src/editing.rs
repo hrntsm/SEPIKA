@@ -1146,11 +1146,82 @@ mod tests {
     }
 
     #[test]
-    fn 剛接した直交大梁の集中モーメントを無視して短い独立材として検定しない() {
-        let (s, _, _, _) = branch_without_plates();
+    fn 剛接した直交大梁の取付点でねじりを伝達し元材の検定を総合合格にしない() {
+        let (s, host, child, _) = branch_without_plates();
         let v = s.project.session.ratio_preview_task()().unwrap();
-        assert!(v.long.failures.iter().any(|e| e.contains("全長の釣合い")));
-        assert!(v.long.members.is_empty());
+        for period in [&v.long, &v.short] {
+            assert!(period.failures.is_empty(), "{:?}", period.failures);
+            let member = &period.members[&host];
+            assert_eq!(
+                member.stations.iter().map(|p| p.xi).collect::<Vec<_>>(),
+                [0., 2400. / 9000., 0.5, 1.]
+            );
+            assert!(member.peak.incomplete, "{member:?}");
+            assert_ne!(member.peak.verdict, "OK");
+            let cut = &member.stations[1];
+            assert_eq!(cut.cases.len(), period.combinations.len());
+            for case in &cut.cases {
+                let [i, j] = case.moment_sides_nmm.unwrap();
+                let preview = s
+                    .project
+                    .session
+                    .linear_preview_task(case.combination.clone())()
+                .unwrap();
+                let result = &preview.single.response;
+                let at = result.member_cut_mm(host, 2400.).unwrap();
+                let child_mz_nmm = result.member_cut_mm(child, 0.).unwrap().forces[5];
+                assert!(
+                    (i[0] - j[0] - child_mz_nmm).abs() < 1e-4,
+                    "{case:?} {child_mz_nmm}"
+                );
+                for k in 0..3 {
+                    assert!((i[k] - at.forces[3 + k]).abs() < 1e-4);
+                    assert!((j[k] - at.j_side.unwrap()[3 + k]).abs() < 1e-4);
+                }
+                assert!((j[0] - i[0]).abs() > 1., "{case:?}");
+                assert!(
+                    case.incomplete && case.detail.contains("ねじり"),
+                    "{case:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn 取付点の集中曲げによる超過とねじりの未検定理由を併記する() {
+        let (mut s, host, _, node) = branch_without_plates();
+        let lc = s
+            .project
+            .model()
+            .load_cases
+            .iter()
+            .find(|c| c.kind == LoadCaseKind::Live)
+            .unwrap()
+            .id;
+        s.project
+            .commit(
+                vec![Box::new(EditManualLoad {
+                    lc,
+                    target: LoadEditTarget::New,
+                    name: "取付点の集中曲げ".into(),
+                    input: ManualLoadInput::Nodal {
+                        node,
+                        values: [0., 0., 0., 0., 5e9, 0.],
+                    },
+                })],
+                "集中曲げ",
+            )
+            .unwrap();
+        let v = s.project.session.ratio_preview_task()().unwrap();
+        let member = &v.long.members[&host];
+        let cut = &member.stations[1].cases[0];
+        assert_eq!(member.peak.verdict, "NG（未検定あり）", "{member:?}");
+        assert!(
+            cut.ratio.is_some_and(|r| r > 1.) && cut.detail.contains("ねじり"),
+            "{cut:?}"
+        );
+        let [i, j] = cut.moment_sides_nmm.unwrap();
+        assert!((i[2] - j[2]).abs() > 4e9);
     }
 
     #[test]

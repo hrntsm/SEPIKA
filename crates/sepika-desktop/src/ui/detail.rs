@@ -29,7 +29,7 @@ fn components(weak: bool) -> [ForceComponent; 3] {
     if weak { [My, Qz, N] } else { [Mz, Qy, N] }
 }
 
-fn reading(v: f64) -> String {
+pub(super) fn reading(v: f64) -> String {
     if v != 0. && (v.abs() < 0.0005 || v.abs() >= 100000.) {
         format!("{v:.2e}")
     } else {

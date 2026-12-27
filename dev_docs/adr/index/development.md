@@ -6,7 +6,8 @@
 | [0325](../0325-frame-topology.md) | 建物の入力材から解析用の節点と区間を再生成する | [0326](../0326-linear-frame-segments.md) |
 | [0326](../0326-linear-frame-segments.md) | 元材での準備計算と区間ごとの線形静的応答 | [0327](../0327-segment-combinations.md) |
 | [0327](../0327-segment-combinations.md) | 解析区間のケース別応答から長期・短期の応力図を表示する | [0328](../0328-girder-attachments.md) |
-| [0328](../0328-girder-attachments.md) | 取付点で分割した大梁を元の一本として断面検定する | — |
+| [0328](../0328-girder-attachments.md) | 取付点で分割した大梁を元の一本として断面検定する | [0329](../0329-girder-moment-transfer.md) |
+| [0329](../0329-girder-moment-transfer.md) | 大梁の取付点で局所三軸のモーメントを伝達する | — |
 | [0307](../0307-calculation-report.md) | 電子計算書の根拠・記載事項・章構成の分離、版の固定と PDF 組版 | — |
 | [0302](../0302-diagnostic-report.md) | 診断の工程別集計と現在の診断・保存時の記録の区別 | — |
 | [0301](../0301-diagnostic-codes.md) | 診断コードの発番元・担当の区別と番号の維持 | — |

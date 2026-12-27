@@ -15,10 +15,11 @@ mod strong_bending;
 pub(super) use shear_span::ShearSpan;
 pub use strong_bending::{
     frame_static_strong_bending, frame_strong_bending_intervals, frame_strong_bending_span,
-    frame_strong_bending_span_mm, quadratic_roots, verified_frame_section_response,
-    verified_frame_strong_section_response, verify_frame_bending_stations_mm,
-    FrameStaticBendingError, FrameStaticBendingSection, FrameStaticStrongBending,
-    FrameStrongBendingPeak, FrameStrongBendingSpan,
+    frame_strong_bending_span_mm, girder_bending_intervals, quadratic_roots,
+    verified_frame_section_response, verified_frame_strong_section_response,
+    verified_girder_section_response, verify_frame_bending_stations_mm, FrameStaticBendingError,
+    FrameStaticBendingSection, FrameStaticStrongBending, FrameStrongBendingPeak,
+    FrameStrongBendingSpan,
 };
 
 /// 材軸長 [mm] と実効部材荷重から、記録と検定位置の全候補が同じ切断側（荷重点では左極限）かを確認する。
@@ -367,11 +368,19 @@ impl FrameDeadLoadMap {
     }
 }
 
+/// 元材 i 端からの取付位置と、局所断面力の j 端側から i 端側を引いた差。順に Mx・My・Mz。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MomentJump {
+    pub x_mm: f64,
+    pub delta_nmm: [f64; 3],
+}
+
 /// 全長座標の実荷重と元節点端力から断面力 [N, Nmm] を回復する。
 #[derive(Clone, Debug)]
 pub struct LoadedFrameSection {
     map: FrameDeadLoadMap,
     node_force_local: [f64; 12],
+    moment_jumps: Vec<MomentJump>,
 }
 
 /// 強軸せん断を評価する内法区間に模擬支点を置けない理由。
@@ -404,12 +413,13 @@ impl LoadedFrameSection {
         Self {
             map,
             node_force_local,
+            moment_jumps: Vec::new(),
         }
     }
 
     /// 部材荷重を持たないとき true。
     pub fn is_unloaded(&self) -> bool {
-        self.map.loads.is_empty()
+        self.map.loads.is_empty() && self.moment_jumps.is_empty()
     }
 
     /// 実材軸に沿う両節点端力の最大圧縮成分 [N]。引張のみは0、非有限なら `None`。
@@ -544,7 +554,20 @@ impl LoadedFrameSection {
         let loads = strong_span_loads(&self.map.loads, self.frame(), [lo, hi])?;
         let map = FrameDeadLoadMap::new(&loads, self.frame(), hi - lo, 0.0, 0.0)
             .map_err(StrongSpanIssue::Unconfirmed)?;
-        let simple = LoadedFrameSection::new(map, [0.0; 12])
+        let mut simple = LoadedFrameSection::new(map, [0.0; 12]);
+        for jump in &self.moment_jumps {
+            if jump.delta_nmm[2] == 0.0 {
+                continue;
+            }
+            if !(lo < jump.x_mm && jump.x_mm < hi) {
+                return Err(StrongSpanIssue::ExteriorLoadTransfer);
+            }
+            simple.moment_jumps.push(MomentJump {
+                x_mm: jump.x_mm - lo,
+                delta_nmm: [0., 0., jump.delta_nmm[2]],
+            });
+        }
+        let simple = simple
             .with_strong_end_moments([0.0; 2])
             .map_err(StrongSpanIssue::Unconfirmed)?;
         let i = simple.forces_at_mm(0.0, true)[1];
@@ -587,12 +610,15 @@ impl LoadedFrameSection {
         )
     }
 
-    /// 実材軸i端からの距離 [mm] に非零の集中部材荷重があるか。近傍は含まない。
+    /// 実材軸i端からの距離 [mm] に非零の集中荷重または伝達モーメントがあるか。近傍は含まない。
     pub fn has_point_load_at(&self, position_mm: f64) -> bool {
-        self.map.loads.iter().any(|load| {
-            matches!(load.kind, MemberLoadKind::Point { a, p }
+        self.moment_jumps
+            .iter()
+            .any(|j| j.x_mm == position_mm && j.delta_nmm != [0.; 3])
+            || self.map.loads.iter().any(|load| {
+                matches!(load.kind, MemberLoadKind::Point { a, p }
                 if p != 0.0 && a == position_mm)
-        })
+            })
     }
 
     /// 実材軸i端からの距離 `[mm]` を指定して `[N,Qy,Qz,Mx,My,Mz]` を返す。
@@ -704,14 +730,22 @@ impl LoadedFrameSection {
             }
         }
         let g = &self.node_force_local;
-        [
+        let mut result = [
             -g[0] - force[0],
             g[1] + force[1],
             g[2] + force[2],
             -g[3],
             -g[4] - g[2] * x - moment[2],
             -g[5] + g[1] * x + moment[1],
-        ]
+        ];
+        for jump in &self.moment_jumps {
+            if jump.x_mm < x || (right && jump.x_mm == x) {
+                for (m, delta) in result[3..].iter_mut().zip(jump.delta_nmm) {
+                    *m += delta;
+                }
+            }
+        }
+        result
     }
 
     /// 指定された全長比の順で荷重込み断面力を返す。

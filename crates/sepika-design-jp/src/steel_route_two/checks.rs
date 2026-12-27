@@ -189,18 +189,18 @@ pub fn apply_steel_route_two(
             )
             .map(|report| report.member_checks)
         };
-        let members = demand.factor_by_member.keys().copied().collect();
-        let base = evaluate(&demand.member_forces, &members)?;
+        let base = evaluate(&demand.member_forces, &demand.factor_by_member)?;
         let transferred = if demand.column_transfer.is_empty() {
             Vec::new()
         } else {
-            let columns = demand.column_transfer.iter().map(|(id, _)| *id).collect();
+            let columns = demand
+                .column_transfer
+                .iter()
+                .map(|(id, _)| (*id, demand.factor_by_member[id]))
+                .collect();
             evaluate(&demand.column_transfer, &columns)?
         };
-        let loads = sepika_solver::common::member_response::StaticMemberLoads::from_terms(
-            model,
-            options.load.response_terms(),
-        );
+        let loads = prepared.member_loads(options.load.response_terms(), None);
         let original: HashMap<_, _> = unamplified.iter().map(|(id, row)| (*id, row)).collect();
         let before_amplification = |id, pos, side| {
             let loads = loads.as_ref().ok()?;

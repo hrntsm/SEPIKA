@@ -7,9 +7,9 @@ use sepika_core::model::{ElementData, MemberLoad, MemberLoadKind, Model, RigidZo
 use sepika_element::behavior::LoadedFrameResponse;
 use sepika_element::frame::beam::MemberForces;
 use sepika_element::frame::member_load::{
-    confirm_frame_recorded_section_cut, frame_point_load_right_forces,
-    frame_strong_bending_intervals, frame_strong_bending_span,
-    verified_frame_strong_section_response, FrameStrongBendingSpan, LoadedFrameSection,
+    confirm_frame_recorded_section_cut, frame_point_load_right_forces, frame_strong_bending_span,
+    girder_bending_intervals, verified_frame_strong_section_response,
+    verified_girder_section_response, FrameStrongBendingSpan, LoadedFrameSection, MomentJump,
 };
 use sepika_element::transform::LocalFrame;
 
@@ -122,8 +122,73 @@ impl ConfirmedMemberResponse<'_> {
     }
 }
 
+/// 同じ準備済み架構に対する単独ケースごとの取付位置と局所モーメント差。
+#[derive(Default)]
+pub struct GirderMoments(pub HashMap<LoadCaseId, HashMap<ElemId, Vec<MomentJump>>>);
+
+impl GirderMoments {
+    pub fn combine(
+        &self,
+        terms: &[(LoadCaseId, f64)],
+    ) -> Result<HashMap<ElemId, Vec<MomentJump>>, &'static str> {
+        self.combine_with(terms, |_, _| 1.)
+    }
+
+    fn combine_with(
+        &self,
+        terms: &[(LoadCaseId, f64)],
+        multiplier: impl Fn(LoadCaseId, ElemId) -> f64,
+    ) -> Result<HashMap<ElemId, Vec<MomentJump>>, &'static str> {
+        let mut combined = HashMap::<ElemId, Vec<MomentJump>>::new();
+        let mut count = None;
+        for &(case, factor) in terms {
+            if factor == 0. || self.0.is_empty() {
+                continue;
+            }
+            let rows = self
+                .0
+                .get(&case)
+                .ok_or("構成ケースの伝達モーメントがありません")?;
+            if *count.get_or_insert(rows.len()) != rows.len() {
+                return Err("構成ケース間で取付部材が一致しません");
+            }
+            for (&id, points) in rows {
+                let factor = factor * multiplier(case, id);
+                let values = combined.entry(id).or_insert_with(|| {
+                    points
+                        .iter()
+                        .map(|p| MomentJump {
+                            x_mm: p.x_mm,
+                            delta_nmm: [0.; 3],
+                        })
+                        .collect()
+                });
+                if values.len() != points.len() {
+                    return Err("構成ケース間で取付点数が一致しません");
+                }
+                for (sum, p) in values.iter_mut().zip(points) {
+                    if sum.x_mm != p.x_mm {
+                        return Err("構成ケース間で取付位置が一致しません");
+                    }
+                    for (v, m) in sum.delta_nmm.iter_mut().zip(p.delta_nmm) {
+                        *v += factor * m;
+                        if !v.is_finite() {
+                            return Err("伝達モーメントが非有限です");
+                        }
+                    }
+                }
+            }
+            if rows.len() != combined.len() {
+                return Err("構成ケース間で取付部材が一致しません");
+            }
+        }
+        Ok(combined)
+    }
+}
+
 /// 線形静的解析の荷重ケース・荷重係数による部材荷重の索引。
 pub struct StaticMemberLoads<'a> {
+    moments: HashMap<ElemId, Vec<MomentJump>>,
     attachment_cuts: Option<&'a HashMap<ElemId, Vec<f64>>>,
     model: &'a Model,
     terms: &'a [(LoadCaseId, f64)],
@@ -153,6 +218,23 @@ fn available_section_components(local: [f64; 6]) -> [Option<f64>; 6] {
 }
 
 impl<'a> StaticMemberLoads<'a> {
+    /// 部材ごとの追加倍率を部材荷重と取付点の伝達分に共通適用する。
+    pub fn for_girders(
+        model: &'a Model,
+        terms: Option<&'a [(LoadCaseId, f64)]>,
+        cases: &GirderMoments,
+        multiplier: impl Fn(LoadCaseId, ElemId) -> f64,
+    ) -> Result<Self, &'static str> {
+        let terms = Self::required_terms(terms)?;
+        let mut loads = Self::from_effective_terms(model, terms, &multiplier)?;
+        loads.moments = cases.combine_with(terms, multiplier)?;
+        Ok(loads)
+    }
+
+    pub fn moment_jumps(&self, id: ElemId) -> &[MomentJump] {
+        self.moments.get(&id).map_or(&[], Vec::as_slice)
+    }
+
     /// 区間応答から全長比×材長の左極限を直接回収し、釣合いを照合した取付断面だけを指定する。
     pub fn with_attachment_cuts(mut self, cuts: &'a HashMap<ElemId, Vec<f64>>) -> Self {
         self.attachment_cuts = Some(cuts);
@@ -164,15 +246,21 @@ impl<'a> StaticMemberLoads<'a> {
         model: &'a Model,
         terms: Option<&'a [(LoadCaseId, f64)]>,
     ) -> Result<Self, &'static str> {
-        let terms = terms
+        Self::from_effective_terms(model, Self::required_terms(terms)?, |_, _| 1.)
+    }
+
+    fn required_terms(
+        terms: Option<&'a [(LoadCaseId, f64)]>,
+    ) -> Result<&'a [(LoadCaseId, f64)], &'static str> {
+        terms
             .filter(|terms| !terms.is_empty())
-            .ok_or("解析応答と同じ荷重ケース・荷重組合せの由来が未確認です")?;
-        Self::from_effective_terms(model, terms)
+            .ok_or("解析応答と同じ荷重ケース・荷重組合せの由来が未確認です")
     }
 
     fn from_effective_terms(
         model: &'a Model,
         terms: &'a [(LoadCaseId, f64)],
+        multiplier: impl Fn(LoadCaseId, ElemId) -> f64,
     ) -> Result<Self, &'static str> {
         let mut by_member = HashMap::<_, Vec<_>>::new();
         for &(id, factor) in terms {
@@ -183,6 +271,10 @@ impl<'a> StaticMemberLoads<'a> {
             }
             if factor != 0.0 {
                 for load in &case.member {
+                    let factor = factor * multiplier(id, load.elem);
+                    if !factor.is_finite() {
+                        return Err("部材荷重の倍率が非有限です");
+                    }
                     by_member.entry(load.elem).or_default().push((factor, load));
                 }
             }
@@ -192,6 +284,7 @@ impl<'a> StaticMemberLoads<'a> {
             terms,
             by_member,
             attachment_cuts: None,
+            moments: HashMap::new(),
         })
     }
 
@@ -207,6 +300,15 @@ impl<'a> StaticMemberLoads<'a> {
     ) -> Result<LoadedFrameSection, String> {
         let length_mm = self.model.member_length(elem);
         let frame = self.frame(elem, length_mm)?;
+        if let Some(jumps) = self.moments.get(&elem.id) {
+            return verified_girder_section_response(
+                &frame,
+                length_mm,
+                self.for_member(elem.id),
+                forces,
+                jumps,
+            );
+        }
         verified_frame_strong_section_response(&frame, length_mm, self.for_member(elem.id), forces)
     }
 
@@ -221,7 +323,11 @@ impl<'a> StaticMemberLoads<'a> {
         let length_mm = self.model.member_length(elem);
         let loads = self.for_member(elem.id);
         let position_mm = xi * length_mm;
-        if !loads.iter().any(|(_, load)| {
+        let moment = self
+            .moment_jumps(elem.id)
+            .iter()
+            .find(|j| j.x_mm == position_mm && j.delta_nmm != [0.; 3]);
+        if moment.is_none() && !loads.iter().any(|(_, load)| {
             matches!(load.kind, MemberLoadKind::Point { a, p } if a == position_mm && p != 0.0)
         }) {
             return Ok(None);
@@ -230,7 +336,21 @@ impl<'a> StaticMemberLoads<'a> {
         let frame = self
             .frame(elem, length_mm)
             .map_err(|_| "部材の実材軸を確認できません")?;
-        frame_point_load_right_forces(&frame, position_mm, loads.iter().copied(), left)
+        let forces =
+            frame_point_load_right_forces(&frame, position_mm, loads.iter().copied(), left)?;
+        let Some(jump) = moment else {
+            return Ok(forces);
+        };
+        let mut right = forces.unwrap_or(left);
+        for (v, delta) in right[3..].iter_mut().zip(jump.delta_nmm) {
+            if let Some(m) = v {
+                *m += delta;
+                if !m.is_finite() {
+                    return Err("取付点のj端側モーメントが非有限です");
+                }
+            }
+        }
+        Ok(Some(right))
     }
 
     /// 同じ部材・荷重状態と照合済みの断面力から評価位置 ξ の局所断面力 [N, N·mm] を取得する。
@@ -318,6 +438,19 @@ impl<'a> StaticMemberLoads<'a> {
         forces: &MemberForces,
     ) -> Result<FrameStrongBendingSpan, String> {
         let frame = self.frame(elem, length_mm)?;
+        if let Some(jumps) = self.moments.get(&elem.id) {
+            return girder_bending_intervals(
+                &frame,
+                length_mm,
+                check_mm,
+                &[0., length_mm],
+                self.for_member(elem.id),
+                forces,
+                jumps,
+            )?
+            .pop()
+            .ok_or_else(|| "大梁の補剛区間がありません".into());
+        }
         frame_strong_bending_span(
             &frame,
             length_mm,
@@ -337,13 +470,14 @@ impl<'a> StaticMemberLoads<'a> {
     ) -> Result<Vec<FrameStrongBendingSpan>, String> {
         let &length_mm = boundaries_mm.last().ok_or("補剛区間の境界がありません")?;
         let frame = self.frame(elem, length_mm)?;
-        frame_strong_bending_intervals(
+        girder_bending_intervals(
             &frame,
             length_mm,
             check_mm,
             boundaries_mm,
             self.for_member(elem.id),
             forces,
+            self.moment_jumps(elem.id),
         )
     }
 
@@ -378,7 +512,7 @@ impl<'a> StaticMemberResponses<'a> {
         terms: &'a [(LoadCaseId, f64)],
         forces: &'a [(ElemId, MemberForces)],
     ) -> Result<Self, &'static str> {
-        let loads = StaticMemberLoads::from_effective_terms(model, terms)?;
+        let loads = StaticMemberLoads::from_effective_terms(model, terms, |_, _| 1.)?;
         let mut rows = HashMap::with_capacity(forces.len());
         for (id, mf) in forces {
             rows.entry(*id)

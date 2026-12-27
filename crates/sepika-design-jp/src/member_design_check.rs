@@ -23,7 +23,7 @@ use sepika_core::model::{ElementData, ElementKind, LoadCaseKind, Model};
 use sepika_core::section_shape::SectionShape;
 use sepika_core::structure_kind::{structure_kind_of, StructureKind};
 use sepika_element::frame::beam::MemberForces;
-use sepika_solver::common::member_response::StaticMemberLoads;
+use sepika_solver::common::member_response::{GirderMoments, StaticMemberLoads};
 use sepika_solver::statics::analysis::ConfirmedStaticResult;
 use sepika_solver::statics::linear::{
     GirderColumnFaceEnds, GirderColumnFaceForces, RcColumnFaceEnds, SteelPanelColumnFaceForce,
@@ -837,7 +837,7 @@ pub(crate) fn check_route_two_members(
     prepared: &PreparedMemberDesign<'_>,
     member_forces: &[(ElemId, MemberForces)],
     options: &MemberDesignCheckOptions<'_>,
-    targets: &HashSet<ElemId>,
+    targets: &HashMap<ElemId, f64>,
 ) -> Result<MemberDesignCheckReport, String> {
     run_member_design_checks_impl(
         prepared,
@@ -852,6 +852,7 @@ pub(crate) fn check_route_two_members(
 
 /// 同じ準備済みモデルで複数の荷重状態を検定するための部材・隣接・フェイス情報。
 pub struct PreparedMemberDesign<'a> {
+    moments: Option<&'a GirderMoments>,
     pub(crate) model: &'a Model,
     elem_by_id: HashMap<ElemId, &'a ElementData>,
     frame_adjacency: sepika_core::adjacency::NodeAdjacency,
@@ -894,14 +895,43 @@ impl<'a> PreparedMemberDesign<'a> {
             frame_adjacency,
             girder_bracing,
             attachments: HashMap::new(),
+            moments: None,
             rc_column_geometry,
         })
     }
 
     /// 取付断面を含む応答の検定用。横補剛の採否や区間長は変えない。
-    pub fn with_attachments(mut self, positions: HashMap<ElemId, Vec<f64>>) -> Self {
+    pub fn with_attachments(
+        mut self,
+        positions: HashMap<ElemId, Vec<f64>>,
+        moments: &'a GirderMoments,
+    ) -> Self {
         self.attachments = positions;
+        self.moments = Some(moments);
         self
+    }
+
+    pub(crate) fn member_loads<'b>(
+        &'b self,
+        terms: Option<&'b [(sepika_core::ids::LoadCaseId, f64)]>,
+        seismic_factors: Option<&HashMap<ElemId, f64>>,
+    ) -> Result<StaticMemberLoads<'b>, &'static str> {
+        let Some(cases) = self.moments else {
+            return StaticMemberLoads::from_terms(self.model, terms);
+        };
+        let multiplier = |case, elem| {
+            seismic_factors
+                .and_then(|f| f.get(&elem))
+                .filter(|_| {
+                    self.model
+                        .load_case(case)
+                        .is_some_and(|lc| lc.kind == LoadCaseKind::Seismic)
+                })
+                .copied()
+                .unwrap_or(1.)
+        };
+        StaticMemberLoads::for_girders(self.model, terms, cases, multiplier)
+            .map(|loads| loads.with_attachment_cuts(&self.attachments))
     }
 
     pub fn check_saved(
@@ -929,7 +959,7 @@ fn run_member_design_checks_impl(
     options: &MemberDesignCheckOptions<'_>,
     solved: Option<&ConfirmedStaticResult<'_>>,
     recover_rc_beam_response: bool,
-    route_targets: Option<&HashSet<ElemId>>,
+    route_targets: Option<&HashMap<ElemId, f64>>,
 ) -> Result<MemberDesignCheckReport, String> {
     let model = prepared.model;
     let verified = match options.load {
@@ -972,11 +1002,8 @@ fn run_member_design_checks_impl(
             m
         });
 
-    let member_loads = |terms| {
-        StaticMemberLoads::from_terms(model, terms)
-            .map(|loads| loads.with_attachment_cuts(&prepared.attachments))
-    };
-    let steel_column_loads = member_loads(response_terms);
+    let member_loads = |terms| prepared.member_loads(terms, None);
+    let steel_column_loads = prepared.member_loads(response_terms, route_targets);
     use crate::design_load::LoadAction;
     let action = verified
         .and_then(|load| load.state().ok())
@@ -1139,7 +1166,7 @@ fn run_member_design_checks_impl(
             || short_safety_qd_requested && is_rc_column_target(model, elem)
     };
     let column_wall_holds = column_qd1_requested.then(|| rc_column_qd1::wall_holds(model));
-    let included = |id: &ElemId| route_targets.is_none_or(|targets| targets.contains(id));
+    let included = |id: &ElemId| route_targets.is_none_or(|targets| targets.contains_key(id));
     let missing_column_rows: Vec<_> = model
         .elements
         .iter()
@@ -3210,7 +3237,16 @@ fn run_member_design_checks_impl(
             continue;
         }
         if structure == StructureKind::S {
-            let deflection = girder_deflection::maximum(model, elem, sec, mat, mf, selected_terms);
+            let deflection = if steel_column_loads.as_ref().is_ok_and(|loads| {
+                loads
+                    .moment_jumps(*elem_id)
+                    .iter()
+                    .any(|p| p.delta_nmm[2] != 0.)
+            }) {
+                Err("集中曲げを含む大梁のたわみは対象外です".into())
+            } else {
+                girder_deflection::maximum(model, elem, sec, mat, mf, selected_terms)
+            };
             let detail = match deflection {
                 Ok(value) => value.steel_detail(),
                 Err(reason) => format!("たわみ参考 未算定（{reason}）"),

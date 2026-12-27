@@ -64,6 +64,7 @@ fn 丸めて境界に見える検定比を超過側の表示と区別する() {
             item: "",
             detail: String::new(),
             xi: None,
+            moment_sides_nmm: None,
         };
         (ratio_text(&r), ratio_ink(&r))
     };

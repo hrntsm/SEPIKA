@@ -407,12 +407,13 @@ mod tests {
     }
 
     #[test]
-    fn 取付点の集中曲げを無視して全長の釣合いを確定しない() {
+    fn 片持梁に作用する三軸の集中モーメントを取付点の左右で一度だけ伝達する() {
+        use sepika_solver::common::member_response::{GirderMoments, StaticMemberLoads};
         let mut m = cantilever();
         let node = cut(&mut m, 2400.);
         m.load_cases[0]
             .nodal
-            .push(NodalLoad::manual(node, [0., 0., 0., 0., 2e6, 0.]));
+            .push(NodalLoad::manual(node, [0., 0., 0., 1e6, 2e6, 3e6]));
         let (work, _) = prepare_segments(&m, &AnalysisSettings::default()).unwrap();
         let points = sepika_design_jp::design_position::girder_attachments(&work).unwrap();
         let (_, case) = SegmentSolver::girder_cases(&work, &points)
@@ -420,7 +421,25 @@ mod tests {
             .into_iter()
             .find(|(id, _)| *id == LoadCaseId(0))
             .unwrap();
-        assert!(case.err().unwrap().contains("全長の釣合い"));
+        let case = case.unwrap();
+        let (id, forces) = &case.response.member_forces[0];
+        assert_eq!(*id, HOST);
+        let at = |xi| forces.at.iter().find(|(p, _)| *p == xi).unwrap().1;
+        let fixed_side = [0., 0., 0., 1e6, 3e6, -2e6];
+        six(at(0.), fixed_side, 1e-5);
+        six(at(0.4), fixed_side, 1e-5);
+        six(at(0.5), [0.; 6], 1e-5);
+        six(at(1.), [0.; 6], 1e-5);
+        let moments = GirderMoments([(LoadCaseId(0), case.moments)].into());
+        let terms = [(LoadCaseId(0), -1.)];
+        let loads = StaticMemberLoads::for_girders(&work, Some(&terms), &moments, |_, _| 1.5)
+            .unwrap()
+            .with_attachment_cuts(&points);
+        let right = loads
+            .point_load_right_forces(&work.elements[0], 0.4, at(0.4).map(|v| Some(-1.5 * v)))
+            .unwrap()
+            .unwrap();
+        six(right.map(Option::unwrap), [0.; 6], 1e-5);
     }
 
     #[test]
