@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 318" width="920" height="318" font-family="sans-serif" font-size="17" fill="#1c3548">
+  <title>大梁 ID 54　下柱の側面から求める内法（mm）</title>
+  <rect width="920" height="318" fill="white"/>
+  <text x="22" y="30" font-weight="bold">2F　大梁 G1</text>
+  <text x="894" y="30" text-anchor="end">単位 mm</text>
+  <g stroke="#476077" stroke-width="1.5">
+    <path fill="#bfd1df" d="M193 50V152.5H223V50M793 50V152.5H823V50"/>
+    <path fill="#dbe6ed" d="M178 257V152.5H238V257M778 257V152.5H838V257"/>
+    <path fill="#e1f2ee" d="M208 120H808V185H208Z"/>
+    <path stroke-dasharray="9 4" d="M149 120H878M208 41V285M808 41V285"/>
+    <path stroke="#09786a" stroke-dasharray="12 4 2 4" d="M149 152.5H878"/>
+    <path d="M223 72H271M238 207H271"/>
+    <path d="M208 286H808M202 292L214 280M802 292L814 280"/>
+  </g>
+  <text x="22" y="114">FL　3,500</text>
+  <text x="22" y="159" fill="#086c60">SL　3,175</text>
+  <text x="280" y="78">上柱 SC1　幅 300</text>
+  <text x="280" y="213" font-weight="bold" fill="#086c60">下柱 C1　幅 600</text>
+  <g stroke="#09786a" stroke-width="2.5" fill="none">
+    <path d="M238 144V257M778 144V257M238 240H778M232 246L244 234M772 246L784 234"/>
+  </g>
+  <text x="508" y="231" text-anchor="middle" font-weight="bold" fill="#086c60">内法 5,400</text>
+  <text x="508" y="276" text-anchor="middle">柱芯間 6,000</text>
+  <g fill="#086c60" stroke="white" stroke-width="1.5">
+    <circle cx="208" cy="152.5" r="6"/>
+    <circle cx="808" cy="152.5" r="6"/>
+  </g>
+</svg>

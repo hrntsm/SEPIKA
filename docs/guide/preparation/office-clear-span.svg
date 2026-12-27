@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 318" width="920" height="318" font-family="sans-serif" font-size="17" fill="#1c3548">
+  <title>大梁 ID 30　基礎梁の内法と節点高さ（mm）</title>
+  <rect width="920" height="318" fill="white"/>
+  <text x="22" y="30" font-weight="bold">1F　基礎梁 G1</text>
+  <text x="894" y="30" text-anchor="end">単位 mm</text>
+  <g stroke="#476077" stroke-width="1.5">
+    <path fill="#dbe6ed" d="M178 55V152.5H238V55M778 55V152.5H838V55"/>
+    <path fill="#e1f2ee" d="M208 120H808V185H208Z"/>
+    <path stroke-dasharray="9 4" d="M149 120H878M208 46V285M808 46V285"/>
+    <path stroke="#09786a" stroke-dasharray="12 4 2 4" d="M149 152.5H878"/>
+    <path fill="#fff" d="M208 152.5L193 173H223ZM808 152.5L793 173H823Z"/>
+    <path d="M188 173H228M788 173H828"/>
+  </g>
+  <text x="22" y="114">FL　±0</text>
+  <text x="22" y="159" fill="#086c60">SL　−325</text>
+  <g text-anchor="middle">
+    <text x="208" y="82" stroke="white" stroke-width="5" paint-order="stroke">600</text>
+    <text x="808" y="82" stroke="white" stroke-width="5" paint-order="stroke">600</text>
+    <text x="508" y="91">梁上端 ＝ 床上面</text>
+    <path d="M508 98V119" stroke="#476077"/>
+    <text x="508" y="176" fill="#086c60">梁芯・柱脚ピン</text>
+    <path d="M238 106V244M778 106V244" stroke="#09786a" stroke-width="2"/>
+    <path d="M238 230H778M232 236L244 224M772 236L784 224" stroke="#09786a" stroke-width="2"/>
+    <text x="508" y="220" font-weight="bold" fill="#086c60">内法 5,400</text>
+    <path d="M208 286H808M202 292L214 280M802 292L814 280M855 120V185M849 120H861M849 185H861" stroke="#476077" stroke-width="1.5"/>
+    <text x="508" y="276">柱芯間 6,000</text>
+    <text x="884" y="150">650</text>
+  </g>
+  <g fill="#086c60" stroke="white" stroke-width="1.5">
+    <circle cx="208" cy="152.5" r="6"/>
+    <circle cx="808" cy="152.5" r="6"/>
+  </g>
+</svg>

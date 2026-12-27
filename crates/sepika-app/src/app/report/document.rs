@@ -168,8 +168,8 @@ impl Report<'_> {
         let mut materials = chapter!("02_使用構造材料", "02　使用構造材料", "model");
         let mut structure = chapter!("04_構造計算モデル", "04　構造計算モデル", "model");
         let mut loads = chapter!("05_荷重・外力", "05　荷重・外力", "model");
-        self.load_cases(&mut loads, &cases);
         self.input_drawings(&mut structure, &mut loads, &cases);
+        self.load_cases(&mut loads, &cases);
         self.inputs(&mut materials, &mut structure);
         chapters.extend([materials, structure]);
         self.floor_loads(&mut loads);

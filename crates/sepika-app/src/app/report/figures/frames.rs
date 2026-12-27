@@ -482,7 +482,11 @@ impl Frame<'_> {
         for (&id, &point) in &self.nodes {
             let n = model.node(id).unwrap();
             let fixed = n.restraint.0 != 0 || n.support_spring.is_some();
-            if fixed {
+            if fixed
+                && (labels
+                    || n.support_spring.is_some()
+                    || !model.is_automatic_seismic_master_restraint(id))
+            {
                 f.shapes.push(Shape::Circle(point, 0., Ink::Support));
             }
             f.shapes.push(Shape::Circle(point, 0., Ink::Node));

@@ -3238,9 +3238,11 @@ fn run_member_design_checks_impl(
                     }
                     continue;
                 }
-                Ok(RcDeflection::Calculated(value)) => value.rc_component().ok_or_else(|| {
-                    RcDeflectionError::Calculation("検定比を有限な数値で算定できません".into())
-                }),
+                Ok(RcDeflection::Calculated(value, reference)) => {
+                    value.rc_component(reference).ok_or_else(|| {
+                        RcDeflectionError::Calculation("検定比を有限な数値で算定できません".into())
+                    })
+                }
                 Err(error) => Err(error),
             };
             let unchecked_center = center_rows.iter().position(|(_, pos, outcome)| {

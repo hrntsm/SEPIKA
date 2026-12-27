@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::report::figures::{Item, Plot};
+use crate::app::report::figures::{HorizontalAxis, Item, Plot};
 
 fn tick(v: f64) -> String {
     if v == 0. {
@@ -41,6 +41,11 @@ pub(super) fn draw(
             hi[i] = 1.;
         }
     }
+    let forces = matches!(plot.x, HorizontalAxis::Force(_));
+    if forces {
+        hi[1] += 0.5;
+        lo[1] = 0.5;
+    }
     let project = |[x, y]: Point| {
         [
             145. + 790. * ((x - lo[0]) / (hi[0] - lo[0])),
@@ -52,10 +57,14 @@ pub(super) fn draw(
         |axis: usize| (0..=5).map(move |i| lo[axis] + (hi[axis] - lo[axis]) * (i as f64 / 5.));
     for value in ticks(0) {
         let [x, _] = project([value, 0.]);
-        let label = plot.x.format(value, tick);
+        let label = if forces {
+            super::super::display::fixed(value, 2)
+        } else {
+            plot.x.format(value, tick)
+        };
         writeln!(out,r##"<path d="M{x} 135V490" stroke="#d1e1e7"/><text x="{x}" y="516" text-anchor="middle">{}</text>"##,label).unwrap();
     }
-    let levels = if plot.levels.is_empty() {
+    let levels = if plot.levels.is_empty() && !forces {
         ticks(1).collect()
     } else {
         plot.levels.clone()
@@ -75,7 +84,7 @@ pub(super) fn draw(
             previous = y;
         }
     }
-    let [x, y] = project([0., 0.]);
+    let [x, y] = project([0., lo[1].max(0.)]);
     writeln!(out,r##"<path d="M{x} 135V490M145 {y}H935" stroke="#658796" stroke-width="1.5" fill="none"/></g>"##).unwrap();
     let mut prev: Option<Point> = None;
     for s in &plot.samples {
@@ -89,18 +98,51 @@ pub(super) fn draw(
         }
         prev = point;
     }
-    for (s, item) in plot.samples.iter().zip(items) {
-        let Some([x, y]) = s.xy.map(project) else {
+    for (i, (s, item)) in plot.samples.iter().zip(items).enumerate() {
+        let Some(xy) = s.xy else {
             continue;
         };
+        let [x, y] = project(xy);
         if let Some((id, (index, base))) = item.target.as_ref().zip(links) {
             link(out, id, index, base);
         }
         let color = paint(item.ink).0;
+        if forces {
+            let zero = project([0., 0.])[0];
+            let dx = x - zero;
+            let head = dx.signum() * dx.abs().min(15.);
+            let outside = if x > 780. { -1. } else { 1. };
+            let anchor = if outside < 0. { "end" } else { "start" };
+            let value = super::super::display::fixed(xy[0], 2);
+            writeln!(
+                out,
+                r#"<g fill="{color}"><title>{}　{value} kN</title>
+<path d="M{zero} {y}H{}" stroke="{color}" stroke-width="6"/>
+<path d="M{x} {y}l{} -10v20Z"/></g>"#,
+                escape(&item.label),
+                x - head,
+                -head
+            )
+            .unwrap();
+            if i.is_multiple_of(plot.samples.len().div_ceil(10)) {
+                writeln!(
+                    out,
+                    r#"<text x="130" y="{}" text-anchor="end">{}</text>
+<text x="{}" y="{}" text-anchor="{anchor}" font-weight="bold" fill="{color}">{value} kN</text>"#,
+                    y + 5.,
+                    escape(&item.label),
+                    x + outside * 8.,
+                    y - 14.
+                )
+                .unwrap();
+            }
+        }
         if s.marked {
             writeln!(out,r#"<circle cx="{x}" cy="{y}" r="10" fill="none" stroke="{color}" stroke-width="2"/>"#).unwrap();
         }
-        writeln!(out,r#"<circle cx="{x}" cy="{y}" r="5" fill="{color}" stroke="white"><title>{}　{}</title></circle>"#,escape(&item.label),escape(&item.detail)).unwrap();
+        if !forces || xy[0] == 0. {
+            writeln!(out,r#"<circle cx="{x}" cy="{y}" r="5" fill="{color}" stroke="white"><title>{}　{}</title></circle>"#,escape(&item.label),escape(&item.detail)).unwrap();
+        }
         if links.is_some() && item.target.is_some() {
             out.push_str("</a>");
         }

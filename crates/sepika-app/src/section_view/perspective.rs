@@ -112,9 +112,12 @@ pub fn svg(model: &Model) -> Option<String> {
             .collect::<Option<Vec<_>>>()
     };
     for floor in &model.floor_regions {
-        if !floor.slab_ids.is_empty() && floor.boundary.len() >= 3 {
+        for &id in &floor.slab_ids {
+            let Ok(slab) = model.resolved_slab_placement(id) else {
+                continue;
+            };
             shapes.push(Shape {
-                points: coords(&floor.boundary)?,
+                points: slab.top_boundary,
                 style: r##"fill="#8ccfbe" fill-opacity=".29" stroke="#53877d" stroke-width=".3""##
                     .into(),
             });
