@@ -80,7 +80,8 @@ pub(super) fn page(
                     if let Some(pages) = header.pages {
                         pdf_link(&mut out, pages, &pages.figures[f.id.as_str()]);
                     }
-                    writeln!(out,r#"<details class="figure" id="{}"><summary>{}　{}</summary><a href="../{}">SVGを開く</a>　<a href="../data/figures.json">図面索引</a><div class="scroll">{}</div></details>"#,f.id,f.id,escape(&f.title),f.file,super::svg::render(f,index,"../")).unwrap();
+                    let open = if f.expanded { " open" } else { "" };
+                    writeln!(out,r#"<details class="figure" id="{}"{open}><summary>{}　{}</summary><a href="../{}">SVGを開く</a>　<a href="../data/figures.json">図面索引</a><div class="scroll">{}</div></details>"#,f.id,f.id,escape(&f.title),f.file,super::svg::render(f,index,"../")).unwrap();
                 }
                 Block::Note(s) => writeln!(out, "<p>{}</p>", escape(s)).unwrap(),
                 Block::Table(t) => table(&mut out, t, index, header.pages),

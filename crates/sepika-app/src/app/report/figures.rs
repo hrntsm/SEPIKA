@@ -40,6 +40,7 @@ pub(super) enum Ink {
     Unknown,
     Reference,
     Excluded,
+    FloorLoad(usize),
 }
 
 #[derive(Serialize)]
@@ -56,19 +57,20 @@ pub(super) struct Item {
 pub(super) enum HorizontalAxis {
     Number(&'static str),
     Drift(&'static str),
+    Force(&'static str),
 }
 
 impl HorizontalAxis {
     pub fn format(self, value: f64, number: fn(f64) -> String) -> String {
         match self {
             Self::Drift(_) => display::drift(value),
-            Self::Number(_) => number(value),
+            Self::Number(_) | Self::Force(_) => number(value),
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Number(label) | Self::Drift(label) => label,
+            Self::Number(label) | Self::Drift(label) | Self::Force(label) => label,
         }
     }
 }
@@ -97,6 +99,8 @@ pub(super) struct Evaluation {
 
 #[derive(Serialize)]
 pub(super) struct Figure {
+    #[serde(skip)]
+    pub expanded: bool,
     pub id: String,
     pub file: String,
     pub title: String,
@@ -133,6 +137,7 @@ impl Figure {
     ) -> Self {
         let id = format!("{kind}-{number:03}");
         Self {
+            expanded: false,
             id: id.clone(),
             file: format!("figures/{kind}/{id}.svg"),
             title,
@@ -241,9 +246,8 @@ impl Report<'_> {
         loads: &mut Chapter,
         cases: &[ReportLoad<'_>],
     ) {
-        let (mut views, gaps) = frames::frames(self.model, &self.model.axes);
+        let (views, gaps) = frames::frames(self.model, &self.model.axes);
         frames::model_drawings(c, self.model, &views, gaps);
-        views.retain(|v| v.plan);
         self.load_drawings(loads, cases, &views);
         sections::draw(
             c,

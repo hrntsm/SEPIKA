@@ -365,11 +365,11 @@ impl Report<'_> {
                     .get(&case.id.0)
                     .filter(|b| b.matches(case));
                 let (requirement, distribution) = match case.kind {
-                    LoadCaseKind::Dead => (Some("C17"), None),
+                    LoadCaseKind::Dead => (Some("C17"), Some("C17")),
                     LoadCaseKind::Live | LoadCaseKind::LiveSeismic => (Some("C18"), Some("C18")),
                     LoadCaseKind::Snow => (Some("C20"), Some("C20")),
                     LoadCaseKind::Wind => (Some("C21"), Some("C21")),
-                    LoadCaseKind::Seismic => (Some("C22"), None),
+                    LoadCaseKind::Seismic => (Some("C22"), Some("C22")),
                     LoadCaseKind::Other => match basis.map(|b| b.category.as_str()) {
                         Some("特殊荷重") => (Some("C19"), Some("C24")),
                         Some("土圧・水圧等") => (Some("C23"), Some("C23")),
@@ -773,13 +773,11 @@ impl Report<'_> {
                 ],
             );
             for (j, w) in p.slab_loads.iter().enumerate() {
-                let load =
-                    |v| display::fixed(sepika_core::units::to_display::area_load_kn_per_m2(v), 3);
-                let live = |i: usize| value(w.live_n_per_mm2.map(|v| load(v[i])));
+                let live = |i: usize| value(w.live_n_per_mm2.map(|v| display::area_load(v[i])));
                 t.row(cells![
                     w.slab.0,
-                    value(w.self_weight_n_per_mm2.map(load)),
-                    load(w.finish_n_per_mm2),
+                    value(w.self_weight_n_per_mm2.map(display::area_load)),
+                    display::area_load(w.finish_n_per_mm2),
                     live(0),
                     live(1),
                     live(2),

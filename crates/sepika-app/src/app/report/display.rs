@@ -13,6 +13,10 @@ pub(super) fn force(n: f64) -> String {
     fixed(to_display::force_kn(n), 2)
 }
 
+pub(super) fn area_load(n_per_mm2: f64) -> String {
+    fixed(to_display::area_load_kn_per_m2(n_per_mm2), 3)
+}
+
 pub(super) fn moment(nmm: f64) -> String {
     fixed(to_display::moment_kn_m(nmm), 2)
 }
