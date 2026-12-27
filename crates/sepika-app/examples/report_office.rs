@@ -1,129 +1,382 @@
-//! 使い方ガイドの鉄骨造2階建て事務所と電子計算書を生成する。
+//! 使い方ガイドの混構造2階建て事務所と電子計算書を生成する。
 use sepika_app::{
     app::{App, LoadBasis, ReportInfo, ReportOptions},
     geometry::{frame_model, BaseSupport, FrameSpec},
-    ids::{MaterialId, SectionId, StoryId},
+};
+use sepika_core::{
+    ids::{ElemId, MaterialId, NodeId, SecondaryMemberId, SectionId, SlabId, StoryId, WallPlateId},
+    material_grade::material_presets,
     model::{
-        material_presets, FrameSectionUse, LoadCaseKind, Material, Model, PlateAssignment,
-        SectionShape, SlabUsage,
+        ElementKind, EndCondition, FrameSectionUse, LoadCaseKind, Material, Model, PlateAssignment,
+        SecondaryBeamBoltConnection, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds,
+        SecondaryMemberKind, SlabUsage, SteelDesignAttr, WallDlSupport, WallPlate,
     },
+    region_rebuild::rebuild_floor_regions,
+    section_shape::{
+        BeamStirrup, RcBeamRebar, RcRectColumnRebar,
+        RebarSize::Standard,
+        RectColumnHoop, SectionShape,
+        StandardRebar::{D10, D13, D22, D25},
+        WallBar, WallBars,
+    },
+    wall_region_rebuild::rebuild_wall_regions,
 };
 use std::{error::Error, fs, path::PathBuf};
 
+const SECOND_MM: f64 = 3500.;
+const ROOF_MM: f64 = SECOND_MM + 3200.;
+const BAY_MM: f64 = 6000.;
+const DEPTH_MM: f64 = 5400.;
+
+fn add_material(model: &mut Model, grade: &str) -> Result<MaterialId, String> {
+    let preset = material_presets()
+        .into_iter()
+        .find(|m| m.name == grade)
+        .ok_or_else(|| format!("材料がありません　{grade}"))?;
+    let material = MaterialId(model.materials.len() as u32);
+    model.materials.push(Material {
+        id: material,
+        name: grade.into(),
+        category: preset.category,
+        young: preset.young,
+        poisson: preset.poisson,
+        density: preset.density,
+        shear: None,
+        fc: preset.fc,
+        fy: preset.fy,
+        concrete_class: Default::default(),
+        strength_factor: None,
+    });
+
+    Ok(material)
+}
+
 fn office() -> Result<Model, String> {
     let mut model = frame_model(&FrameSpec {
-        x_spans: vec![6000.],
-        y_spans: vec![4500.],
-        story_heights: vec![3500., 3200.],
+        x_spans: vec![BAY_MM; 2],
+        y_spans: vec![DEPTH_MM],
+        story_heights: vec![SECOND_MM, ROOF_MM - SECOND_MM],
         story_names: vec!["1F".into(), "2F".into(), "RF".into()],
         sl_offsets_mm: vec![Some(0.); 3],
         base_support: BaseSupport::Fixed,
         slab_usage: Some(SlabUsage::Office),
-        slab_concrete: "Fc21".into(),
+        slab_concrete: "Fc24".into(),
         slab_thickness: 150.,
         ..Default::default()
     })?;
-    for slab in &mut model.slabs {
-        if slab.reference_story == Some(StoryId(2)) {
-            slab.plate.usage = Some(SlabUsage::RoofUnused);
-        }
-    }
-    let column = SectionId(1);
-    let girder = SectionId(2);
-    let presets = material_presets();
-    for (id, name, usage, grade, shape) in [
-        (
-            column,
-            "C1",
-            FrameSectionUse::Column,
-            "BCR295",
-            SectionShape::SteelBox {
-                height: 300.,
-                width: 300.,
-                thick: 12.,
-                horizontal_thick: 12.,
-                corner_r: Some(30.),
-            },
-        ),
-        (
-            girder,
-            "G1",
-            FrameSectionUse::Girder,
-            "SN400",
-            SectionShape::SteelH {
-                height: 400.,
-                width: 200.,
-                web_thick: 8.,
-                flange_thick: 13.,
-                root_r: Some(13.),
-            },
-        ),
-    ] {
-        let preset = presets
-            .iter()
-            .find(|m| m.name == grade)
-            .ok_or_else(|| format!("材料がありません　{grade}"))?;
-        let material = MaterialId(model.materials.len() as u32);
-        model.materials.push(Material {
-            id: material,
-            name: grade.into(),
-            category: preset.category,
-            young: preset.young,
-            poisson: preset.poisson,
-            density: preset.density,
-            shear: None,
-            fc: preset.fc,
-            fy: preset.fy,
-            concrete_class: Default::default(),
-            strength_factor: None,
-        });
+    let concrete = model.sections[0].material.ok_or("床板の材料がありません")?;
+    let rebar = add_material(&mut model, "SD345")?;
+    let hoop = add_material(&mut model, "SD295")?;
+    let tube = add_material(&mut model, "BCR295")?;
+    let steel = add_material(&mut model, "SN400")?;
+    let mut add = |name: &str, usage, material, shape: SectionShape| {
+        let id = SectionId(model.sections.len() as u32);
         let mut section = shape.to_section(id, name.into());
         section.frame_use = Some(usage);
         section.material = Some(material);
+        if material == concrete {
+            section.rebar_material = Some(if usage == FrameSectionUse::Wall {
+                hoop
+            } else {
+                rebar
+            });
+            section.shear_rebar_material = Some(hoop);
+        }
         model.sections.push(section);
-    }
+        id
+    };
+    let column = add(
+        "C1",
+        FrameSectionUse::Column,
+        concrete,
+        SectionShape::RcColumnRect {
+            b: 600.,
+            d: 600.,
+            rebar: RcRectColumnRebar {
+                main_dia: Standard(D25),
+                x: vec![4],
+                y: vec![4],
+                cover: 45.,
+                hoop: RectColumnHoop {
+                    dia: Standard(D13),
+                    pitch: 100.,
+                    legs_x: 4,
+                    legs_y: 4,
+                },
+            },
+        },
+    );
+    let girder = add(
+        "G1",
+        FrameSectionUse::Girder,
+        concrete,
+        SectionShape::RcBeamRect {
+            b: 350.,
+            d: 650.,
+            rebar: RcBeamRebar {
+                main_dia: Standard(D22),
+                top: vec![4],
+                bottom: vec![4],
+                cover: 40.,
+                stirrup: BeamStirrup {
+                    dia: Standard(D13),
+                    pitch: 150.,
+                    legs: 2,
+                },
+            },
+        },
+    );
+    let wall = add(
+        "W1",
+        FrameSectionUse::Wall,
+        concrete,
+        SectionShape::RcWall {
+            thickness: 180.,
+            bars: WallBars::both(WallBar {
+                dia: D10,
+                pitch_mm: 200.,
+                double: true,
+            }),
+        },
+    );
+    let steel_column = add(
+        "SC1",
+        FrameSectionUse::Column,
+        tube,
+        SectionShape::SteelBox {
+            height: 300.,
+            width: 300.,
+            thick: 12.,
+            horizontal_thick: 12.,
+            corner_r: Some(30.),
+        },
+    );
+    let roof_girder = add(
+        "SG1",
+        FrameSectionUse::Girder,
+        steel,
+        SectionShape::SteelH {
+            height: 400.,
+            width: 200.,
+            web_thick: 8.,
+            flange_thick: 13.,
+            root_r: Some(13.),
+        },
+    );
+    let beam = add(
+        "SB1",
+        FrameSectionUse::Beam,
+        steel,
+        SectionShape::SteelH {
+            height: 300.,
+            width: 150.,
+            web_thick: 6.5,
+            flange_thick: 9.,
+            root_r: Some(13.),
+        },
+    );
+    let brace = add(
+        "V1",
+        FrameSectionUse::Brace,
+        tube,
+        SectionShape::SteelBox {
+            height: 175.,
+            width: 175.,
+            thick: 9.,
+            horizontal_thick: 9.,
+            corner_r: Some(22.5),
+        },
+    );
     for e in &mut model.elements {
-        let [a, b] = [e.nodes[0], e.nodes[1]].map(|id| model.nodes[id.0 as usize].coord[2]);
-        e.section = Some(if a == b { girder } else { column });
+        let [a, b] = [e.nodes[0], e.nodes[1]].map(|id| model.nodes[id.index()].coord[2]);
+        e.section = Some(if a == b && a == ROOF_MM {
+            roof_girder
+        } else if a == b {
+            e.end_offsets_mm = [[0., 0., -model.sections[girder.index()].depth / 2.]; 2];
+            girder
+        } else if a.min(b) == 0. {
+            column
+        } else {
+            model.steel_design_attrs.push(SteelDesignAttr {
+                elem: e.id,
+                lk_y_direct: Some(6400.),
+                lk_z_direct: Some(6400.),
+                lb_direct: None,
+                lateral_brace_count: None,
+                shear_areas_mm2: [None; 2],
+                column_lateral_buckling_end_supports: None,
+            });
+            steel_column
+        });
+    }
+    model.secondary_beam_bolts.insert(
+        "SB1".into(),
+        SecondaryBeamBoltConnection {
+            count: 3,
+            ..Default::default()
+        },
+    );
+    add_walls_and_braces(&mut model, wall, brace)?;
+    add_floor_beams(&mut model, beam)?;
+    Ok(model)
+}
+
+fn add_walls_and_braces(
+    model: &mut Model,
+    wall: SectionId,
+    brace: SectionId,
+) -> Result<(), String> {
+    let node = |model: &Model, x, y, z| -> Result<NodeId, String> {
+        model
+            .nodes
+            .iter()
+            .find(|n| n.coord == [x, y, z])
+            .map(|n| n.id)
+            .ok_or_else(|| format!("節点がありません ({x}, {y}, {z})"))
+    };
+    for x in [0., 2. * BAY_MM] {
+        for y in [0., DEPTH_MM] {
+            let mut diagonal = model.elements[0].clone();
+            diagonal.id = ElemId(model.elements.len() as u32);
+            diagonal.section = Some(brace);
+            diagonal.kind = ElementKind::Brace;
+            diagonal.nodes = [
+                node(model, x, y, SECOND_MM)?,
+                node(model, BAY_MM, y, ROOF_MM)?,
+            ]
+            .into_iter()
+            .collect();
+            diagonal.local_axis.ref_vector = [0., 1., 0.];
+            diagonal.end_cond = [EndCondition::Pinned; 2];
+            model.elements.push(diagonal);
+        }
     }
     model.rebuild_wall_assignment_regions();
-    for region in &mut model.wall_assignment_regions.regions {
-        region.assignment = PlateAssignment::NoPlate;
+    for x in [0., 2. * BAY_MM] {
+        let boundary = [
+            node(model, x, 0., 0.)?,
+            node(model, x, DEPTH_MM, 0.)?,
+            node(model, x, DEPTH_MM, SECOND_MM)?,
+            node(model, x, 0., SECOND_MM)?,
+        ];
+        model
+            .assign_enclosed_wall_plate_to_matching_region(
+                &boundary,
+                WallPlate {
+                    id: WallPlateId(0),
+                    section: Some(wall),
+                    opening_height_uses_beam_tops: false,
+                    dl_support: Some(WallDlSupport::HeightMidpoint),
+                    self_weight_shares: vec![],
+                    opening_weight: 0.,
+                    openings: vec![],
+                    loads: vec![],
+                    slit: Default::default(),
+                },
+            )
+            .ok_or("妻面に壁版を割り当てられません")?;
     }
-    Ok(model)
+    for region in &mut model.wall_assignment_regions.regions {
+        if region.assignment.is_unset() {
+            region.assignment = PlateAssignment::NoPlate;
+        }
+    }
+    if rebuild_wall_regions(model).wall_plates_assigned != 2 {
+        return Err("両妻面に壁版がありません".into());
+    }
+    Ok(())
+}
+
+fn add_floor_beams(model: &mut Model, beam: SectionId) -> Result<(), String> {
+    for slab in &model.slabs {
+        if slab.reference_story == Some(StoryId(0)) {
+            continue;
+        }
+        let boundary = &model
+            .slab_assignment_region(slab.id)
+            .ok_or("床板の境界がありません")?
+            .boundary;
+        let ends = [0, 2].map(|index| SecondaryMemberAnchor {
+            support: boundary[index].support,
+            position: 0.5,
+        });
+        model.unassigned_beams.push(SecondaryMember {
+            id: SecondaryMemberId(model.unassigned_beams.len() as u32),
+            kind: SecondaryMemberKind::Beam,
+            ends: SecondaryMemberEnds::Supported(ends),
+            section: Some(beam),
+            name: String::new(),
+            display_local_axis: None,
+            end_offsets_mm: [[0.; 3]; 2],
+            gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
+        });
+    }
+    let template = model.slabs[0].clone();
+    model.slabs.clear();
+    for floor in &mut model.floor_regions {
+        floor.slab_ids.clear();
+    }
+    model.floor_assignment_regions = Default::default();
+    if let Some(reason) = model.rebuild_floor_assignment_regions().rejection {
+        return Err(reason);
+    }
+    for i in 0..model.floor_assignment_regions.regions.len() {
+        let coords = model
+            .floor_assignment_region_coords(model.floor_assignment_regions.regions[i].id)
+            .ok_or("床板の頂点がありません")?;
+        let mut slab = template.clone();
+        slab.id = SlabId(i as u32);
+        slab.reference_story = Some(match coords[0][2] {
+            0. => StoryId(0),
+            SECOND_MM => StoryId(1),
+            ROOF_MM => {
+                slab.plate.usage = Some(SlabUsage::RoofUnused);
+                StoryId(2)
+            }
+            _ => return Err("床板の階が不明です".into()),
+        });
+        model.floor_assignment_regions.regions[i].assignment = PlateAssignment::Plate(slab.id);
+        model.slabs.push(slab);
+    }
+    let report = rebuild_floor_regions(model);
+    if report.slabs_assigned != 10 || report.unassigned_beams != 0 || model.beams().count() != 4 {
+        return Err(format!("床板・小梁の割当を確認してください {report:?}"));
+    }
+    Ok(())
 }
 
 fn report_info(model: &Model) -> ReportInfo {
     let mut info = ReportInfo {
         project: "青葉事務所　電子計算書の閲覧例".into(),
         building: "青葉事務所（架空）".into(),
-        scope: "鉄骨造2階建ての架構。入力・静的解析・断面検定の記録を読むための例。".into(),
+        scope: "1階RC造・2階S造の混構造。入力・静的解析・断面検定の記録を読むための例。".into(),
         outline: [
             ("usage", "1階・2階は事務室、屋上は非歩行用。"),
             (
                 "structure",
-                "鉄骨造ラーメン架構。X方向6.0 m、Y方向4.5 mの各1スパン。",
+                "1階RC造・2階S造、延べ129.6 m²。X方向6.0 m×2スパン、Y方向5.4 m×1スパン。",
             ),
             ("above", "2"),
             ("below", "0"),
             ("penthouse", "0"),
-            ("area", "27"),
-            ("floor_area", "54"),
+            ("area", "64.8"),
+            ("floor_area", "129.6"),
             (
                 "policy",
                 "固定荷重・積載荷重とX・Y方向の地震力による静的解析と断面検定。",
             ),
             (
                 "assumptions",
-                "柱脚固定、柱梁剛接、壁版なし。階高は1階3.5 m、2階3.2 m。",
+                "柱脚固定、ブレース両端ピン。SC1の座屈長さは両軸とも例題の指定値6.4 m。階高は1階3.5 m、2階3.2 m。",
             ),
             (
                 "specifications",
-                "柱C1はBCR295、梁G1はSN400。床板S15は厚さ150 mm、Fc21。",
+                "1階はRC柱C1・大梁G1、両妻面に壁W1（厚180 mm）。2階は角形鋼管柱SC1・H形鋼大梁SG1、長辺の両構面にブレースV1。2階床・屋根に鉄骨小梁SB1（各端F10T M20を3本）。床板は厚150 mm、Fc24。",
             ),
             (
                 "limits",
-                "閲覧用に設定した架空の建物。敷地条件・外装・設備・基礎などの検討は含まない。",
+                "閲覧用に設定した架空の建物。RC造とS造の接合部・鉄骨小梁のRC大梁への定着の詳細設計、敷地条件・外装・設備・基礎の検討は含まない。",
             ),
         ]
         .into_iter()
@@ -133,7 +386,7 @@ fn report_info(model: &Model) -> ReportInfo {
     };
     for case in &model.load_cases {
         let condition = match case.kind {
-            LoadCaseKind::Dead => "柱・梁と床板の自重",
+            LoadCaseKind::Dead => "柱・大梁・小梁・ブレース・壁版・床板の自重",
             LoadCaseKind::Live => "床の室用途に応じた架構用積載荷重",
             LoadCaseKind::LiveSeismic => "床の室用途に応じた地震用積載荷重",
             LoadCaseKind::Seismic => "各階の重量と地震荷重の設定による水平力",
@@ -193,4 +446,39 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     zip::ZipArchive::new(fs::File::open(zip)?)?.extract(dir.join("report"))?;
     Ok(())
+}
+
+#[test]
+fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を大梁へ伝える() {
+    let mut app = App::default();
+    assert!(app.load_model(office().unwrap()));
+    app.run_preparation();
+    check(&app).unwrap();
+    app.run_static_all();
+    check(&app).unwrap();
+    let model = &app.state().model;
+    assert_eq!(model.wall_plates.len(), 2);
+    assert_eq!(
+        model
+            .elements
+            .iter()
+            .filter(|e| e.kind == ElementKind::Brace)
+            .count(),
+        4
+    );
+    let results = app.state().scoped.results.as_ref().unwrap();
+    assert_eq!(results.slab_checks.len(), 10);
+    assert_eq!(results.beam_checks.len(), 4);
+    for (_, _, beam) in &results.beam_checks {
+        assert_eq!(beam.span, 5400.);
+        assert!(!beam.unchecked);
+        assert!(beam
+            .transfer
+            .as_ref()
+            .unwrap()
+            .primary
+            .iter()
+            .all(Option::is_some));
+        assert!(beam.bolts.as_ref().unwrap().q_n.iter().all(|q| *q > 0.));
+    }
 }
