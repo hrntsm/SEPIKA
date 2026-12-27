@@ -157,7 +157,7 @@ impl Controls<'_, '_> {
                 ("解析条件", "edit"),
             ],
             &[],
-            &[("断面", "sect"), ("検定範囲", "dim"), ("継手", "joint")],
+            &[],
             &[("計算書", "report"), ("図面", "plan")],
         ];
         let tile = |name: &'static str, ico: &str, a: Action, selected: bool| {
@@ -182,6 +182,37 @@ impl Controls<'_, '_> {
                 .child(icon(ico, 21.).text_color(rgb(if selected { HOT } else { c.accent })))
                 .child(name)
         };
+        if s.stage == 4 {
+            strip = strip
+                .child(tile("一括検定", "solver", Action::Check, false))
+                .child(bold("検定比図"))
+                .child(
+                    row()
+                        .bg(rgb(c.rail))
+                        .rounded(px(9.))
+                        .p(px(3.))
+                        .child(self.button("長期", Action::Period(false), !s.short_checks))
+                        .child(self.button("短期", Action::Period(true), s.short_checks)),
+                )
+                .child(self.button("数値", Action::PlotValues, s.plot_values));
+            if wide {
+                for (label, color) in crate::scene::results::RATIO_LEGEND {
+                    strip = strip.child(
+                        row()
+                            .child(div().size(px(10.)).rounded_full().bg(rgb(color)))
+                            .child(label)
+                            .text_size(px(12.)),
+                    );
+                }
+            }
+            strip = strip
+                .child(spacer())
+                .child(tile("断面", "sect", Action::Tab(1), false))
+                .child(tile("検定範囲", "dim", Action::Tab(2), false))
+                .child(tile("継手", "joint", Action::Tool("継手"), false))
+                .child(tile("全体表示", "reset", Action::Fit, false));
+            return at(0., 0., w, HEADER).child(brand).child(tabs).child(strip);
+        }
         if s.stage == 3 {
             use ForceComponent::{My, Mz, N, Qy, Qz};
             use Plot::{Deformation, Force, Reaction};

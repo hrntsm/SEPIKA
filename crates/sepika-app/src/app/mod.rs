@@ -1,6 +1,7 @@
 mod check_positions;
 mod combination;
 pub mod design_batch;
+pub mod ratio_preview;
 pub use design_batch::{CheckScope, CheckStatus, DesignCheck, FrameChecks};
 mod input_records;
 pub use check_positions::CheckPositionLabels;

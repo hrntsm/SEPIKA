@@ -5,13 +5,72 @@ use sepika_app::{
     model::ElementKind,
     units::to_display::{force_kn, moment_kn_m},
 };
+use sepika_app::{app::ratio_preview::Reading, check_view::RatioBand};
 
 pub(crate) const MAX_MIN: [u32; 2] = [PLUS, MINUS];
 const PLUS: u32 = 0x1764b4;
 const MINUS: u32 = 0xc04c34;
 const MOVED: u32 = 0x8341af;
+pub(crate) const RATIO_LEGEND: [(&str, u32); 4] = [
+    ("0.80 以下", 0x148366),
+    ("0.80 超～1.00", 0xb47609),
+    ("1.00 超", 0xc33c36),
+    ("未検定", 0x788491),
+];
+
+pub(crate) fn ratio_ink(r: &Reading) -> u32 {
+    RATIO_LEGEND[match r.ratio.map(RatioBand::for_ratio) {
+        Some(RatioBand::Good) => 0,
+        Some(RatioBand::Caution) => 1,
+        Some(RatioBand::Exceeded) => 2,
+        None => 3,
+    }]
+    .1
+}
+
+pub(crate) fn ratio_text(r: &Reading) -> String {
+    match r.ratio {
+        None => r.verdict.into(),
+        Some(v) => {
+            let mut text = if v >= 1000. || (v > 0. && v < 0.0005) {
+                format!("{v:.1e}")
+            } else {
+                format!("{v:.3}")
+            };
+            if (text == "1.000" && RatioBand::for_ratio(v) == RatioBand::Exceeded)
+                || (text == "0.800" && RatioBand::for_ratio(v) == RatioBand::Caution)
+            {
+                text.insert(0, '>');
+            }
+            if r.incomplete {
+                format!("{text}※")
+            } else {
+                text
+            }
+        }
+    }
+}
 pub(crate) fn color(v: f64) -> u32 {
     if v < 0. { MINUS } else { PLUS }
+}
+#[test]
+fn 丸めて境界に見える検定比を超過側の表示と区別する() {
+    let show = |ratio: f64| {
+        let r = Reading {
+            ratio: Some(ratio),
+            verdict: "",
+            incomplete: false,
+            combination: String::new(),
+            item: "",
+            detail: String::new(),
+            xi: None,
+        };
+        (ratio_text(&r), ratio_ink(&r))
+    };
+    assert_eq!(show(0.8), ("0.800".into(), RATIO_LEGEND[0].1));
+    assert_eq!(show(0.80001), (">0.800".into(), RATIO_LEGEND[1].1));
+    assert_eq!(show(1.), ("1.000".into(), RATIO_LEGEND[1].1));
+    assert_eq!(show(1.00001), (">1.000".into(), RATIO_LEGEND[2].1));
 }
 fn along(p: Point, dir: Point, t: f32) -> Point {
     [p[0] + dir[0] * t, p[1] + dir[1] * t]
@@ -45,6 +104,10 @@ impl Sheet {
     }
 
     fn value(&mut self, p: Point, v: f64, color: u32) {
+        self.value_text(p, number(v), color);
+    }
+
+    fn value_text(&mut self, p: Point, text: String, color: u32) {
         if self.values.len() >= 150
             || !self.rect.contains(p)
             || p[1] - self.rect.y < 35.
@@ -58,7 +121,48 @@ impl Sheet {
         {
             return;
         }
-        self.values.push((p, number(v), color));
+        self.values.push((p, text, color));
+    }
+
+    pub(super) fn draw_ratios(&mut self, s: &State, shapes: &[Shape]) {
+        let Some(period) = s.ratios() else { return };
+        self.legend = format!(
+            "{} 検定比　{}組　部材最大",
+            s.check_period(),
+            period.combinations.len()
+        );
+        for shape in shapes {
+            let Some(member) = s.member_ratios(shape.id) else {
+                continue;
+            };
+            let peak = &member.peak;
+            let ink = ratio_ink(peak);
+            self.stroke(shape, ink, if self.rect.w < 340. { -0.7 } else { 1.5 });
+            let [a, b] = shape.points[..] else { continue };
+            let middle = mix(a, b, 0.5);
+            let normal = unit(diff(b, a)).map(|[x, y]| [y, -x]);
+            let length = (a[0] - b[0]).hypot(a[1] - b[1]);
+            if length > 65. {
+                for station in &member.stations {
+                    let p = mix(a, b, station.xi as f32);
+                    self.line(
+                        [p[0] - 3., p[1]],
+                        [p[0] + 3., p[1]],
+                        6.,
+                        ratio_ink(&station.peak),
+                        1.,
+                    );
+                }
+            }
+            if s.plot_values && (length > 58. || (normal.is_none() && self.rect.w > 340.)) {
+                let dir = normal.unwrap_or([1., 0.]);
+                let distance = if dir[0].abs() > 0.6 { 36. } else { 15. };
+                let point = along(middle, dir, distance);
+                if point[0] >= self.rect.x + 29. && point[0] <= self.rect.x + self.rect.w - 29. {
+                    self.value_text(point, ratio_text(peak), ink);
+                }
+            }
+        }
     }
 
     pub(super) fn draw_results(

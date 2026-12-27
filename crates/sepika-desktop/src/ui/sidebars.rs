@@ -115,7 +115,13 @@ impl Controls<'_, '_> {
                     .child(format!("Error　解析停止　{msg}")),
             )
         }
-        if let Some(preview) = &s.project.linear {
+        if s.stage == 4 {
+            box_ = box_.child(
+                self.button("部材詳細図", Action::Detail(true), false)
+                    .bg(rgb(c.mint))
+                    .w_full(),
+            );
+        } else if let Some(preview) = &s.project.linear {
             let loads = &preview.single.response.loads;
             box_ = box_.child(div().bg(rgb(c.mint)).p(px(5.)).text_size(px(12.)).child(
                 if s.show_envelope() {
@@ -218,7 +224,8 @@ impl Controls<'_, '_> {
                     .child("i端基準・編集は元の一本に反映"),
             );
         }
-        if let (Some(preview), Some(el)) = (&p.linear, m.element)
+        if s.stage != 4
+            && let (Some(preview), Some(el)) = (&p.linear, m.element)
             && let Some(rows) = preview
                 .single
                 .response

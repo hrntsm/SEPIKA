@@ -55,7 +55,7 @@ impl Controls<'_, '_> {
             }
         }
         bar = bar.child(spacer());
-        if r.w > 255. && s.active_plot().is_none() {
+        if r.w > 255. && s.active_plot().is_none() && s.stage != 4 {
             bar = bar.child(self.button("実断面", Action::Profiles, s.profiles))
         }
         if r.w > 430. {
@@ -162,8 +162,10 @@ impl Controls<'_, '_> {
                     .child(text.clone()),
             );
         }
-        if s.stage == 3 {
-            let legend = if s.project.linear.is_none() {
+        if matches!(s.stage, 3 | 4) {
+            let legend = if s.stage == 4 && s.ratios().is_none() {
+                "検定比図　結果なし".to_owned()
+            } else if s.stage == 3 && s.project.linear.is_none() {
                 "未計算　DLを計算 または solve ケース名".to_owned()
             } else {
                 sheet.legend.clone()

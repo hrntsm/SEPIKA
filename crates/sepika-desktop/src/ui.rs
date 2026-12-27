@@ -76,6 +76,9 @@ enum Action {
     Nav,
     Inspector,
     Stage(usize),
+    Check,
+    Period(bool),
+    CheckPosition(f64),
     Plot(Plot),
     PlotScale(i8),
     PlotValues,
@@ -476,8 +479,34 @@ impl Shell {
                 s.expanded = !s.expanded;
                 "下部の表示領域を変更しました".into()
             }
+            Action::Check => {
+                self.check_members(cx);
+                return;
+            }
+            Action::Period(short) => {
+                s.short_checks = short;
+                s.stage = 4;
+                if s.project.ratios.is_none() {
+                    self.check_members(cx);
+                    return;
+                }
+                format!("{}　検定比図", s.check_period())
+            }
+            Action::CheckPosition(xi) => {
+                s.ratio_xi = Some(xi);
+                cx.notify();
+                return;
+            }
             Action::Stage(i) => {
                 s.stage = i;
+                if i == 4 {
+                    s.detail = true;
+                    s.inspect = true;
+                    if s.project.ratios.is_none() {
+                        self.check_members(cx);
+                        return;
+                    }
+                }
                 if i == 3 && s.project.linear.is_none() {
                     "「DLを計算」または solve ケース名 で線形応力解析を実行してください".into()
                 } else {
@@ -659,6 +688,9 @@ impl Shell {
             }
             Action::Tab(i) => {
                 s.inspect = true;
+                if s.stage == 4 {
+                    s.detail = false;
+                }
                 s.tab = i;
                 ["属性", "断面", "検定範囲"][i].into()
             }
@@ -870,6 +902,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "table" => Action::Dock(Dock::Members),
         "help" | "?" => Action::Dock(Dock::Help),
         "theme" => Action::Dock(Dock::Palette),
+        "check" | "断面算定" | "一括検定" => Action::Check,
         "triple" => Action::Layout(Layout::Triple),
         "open" => Action::Open,
         "save" => Action::Build(Build::Save(false)),
@@ -922,6 +955,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
 mod build;
 mod detail;
 mod dock;
+mod ratios;
 mod ribbon;
 mod sidebars;
 mod sources;

@@ -1071,6 +1071,11 @@ mod tests {
 
     fn branch_without_plates() -> (State, ElemId, ElemId, NodeId) {
         let (mut s, host, child, node) = branch();
+        omit_plates(&mut s);
+        (s, host, child, node)
+    }
+
+    fn omit_plates(s: &mut State) {
         let mut ops: Vec<Edit> = s
             .project
             .model()
@@ -1088,7 +1093,79 @@ mod tests {
                 .map(|r| Box::new(SetWallPlateRegionNoPlate { region: r.id }) as Edit),
         );
         s.project.commit(ops, "全階版なし").unwrap();
-        (s, host, child, node)
+    }
+
+    #[test]
+    fn 表示例だけ版なしで新規物件の未設定を勝手に確定しない() {
+        let s = State::default();
+        let v = s.project.session.ratio_preview_task()().unwrap();
+        assert_eq!(v.short.combinations.len(), 4);
+        let s = bay();
+        let error = s.project.session.ratio_preview_task()().unwrap_err();
+        assert!(error.contains("未設定"), "{error}");
+    }
+
+    #[test]
+    fn 分割した解析区間を短い独立材として検定しない() {
+        let (s, _, _, _) = branch_without_plates();
+        let reason = s.project.session.ratio_preview_task()().unwrap_err();
+        assert!(reason.contains("一本単位"), "{reason}");
+    }
+
+    #[test]
+    fn 長期短期の検定比図と部材詳細図は同じ部材を参照し編集後は残らない() {
+        use crate::{
+            scene::{Key, Sheet},
+            state::{Rect, Selection},
+        };
+        let mut s = bay();
+        omit_plates(&mut s);
+        s.stage = 4;
+        let result = s.project.session.ratio_preview_task()().unwrap();
+        assert_eq!(result.long.combinations.len(), 1);
+        assert_eq!(result.short.combinations.len(), 4);
+        s.project.ratios = Some(Ok(result));
+        let girder = s
+            .project
+            .members
+            .iter()
+            .position(|m| s.project.mark(m) == "G1")
+            .unwrap();
+        s.select([girder], Selection::Replace);
+        let area = Rect {
+            x: 0.,
+            y: 0.,
+            w: 850.,
+            h: 640.,
+        };
+        let long_key = Key::new(&s, View::Plan, area, 0);
+        for short in [false, true] {
+            s.short_checks = short;
+            let check = s.member_ratios(girder).unwrap();
+            assert!(check.stations.len() >= 3);
+            assert!(check.peak.ratio.is_some(), "{check:?}");
+            let p = check
+                .stations
+                .iter()
+                .find(|p| Some(p.xi) == check.peak.xi)
+                .unwrap();
+            assert_eq!(check.peak.combination, p.peak.combination);
+            assert_eq!(check.peak.item, p.peak.item);
+            assert_eq!(p.cases.len(), if short { 4 } else { 1 });
+            for view in [View::Plan, View::Orbit, View::Elevation] {
+                let key = Key::new(&s, view, area, 0);
+                if view == View::Plan {
+                    assert_eq!(key != long_key, short);
+                }
+                let sheet = Sheet::new(&s, key, 0);
+                assert!(sheet.legend.contains(s.check_period()));
+                if view == View::Plan {
+                    assert!(!sheet.values.is_empty());
+                }
+            }
+        }
+        s.project.history(false).unwrap();
+        assert!(s.ratios().is_none());
     }
 
     #[test]

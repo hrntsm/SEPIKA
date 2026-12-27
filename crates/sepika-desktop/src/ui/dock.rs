@@ -124,7 +124,22 @@ impl Controls<'_, '_> {
                         .child(bold("Warn").text_color(rgb(HOT)))
                         .child(w.clone())
                 }));
-                if let Some(preview) = &s.project.linear {
+                if s.stage == 4 {
+                    if let Some(Ok(report)) = &s.project.ratios {
+                        area = area
+                            .children(report.notices.iter().map(|msg| div().child(msg.clone())));
+                        if let Some(period) = s.ratios() {
+                            area = area.children(
+                                period
+                                    .failures
+                                    .iter()
+                                    .map(|msg| div().text_color(rgb(HOT)).child(msg.clone())),
+                            );
+                        }
+                    } else if let Some(Err(error)) = &s.project.ratios {
+                        area = area.child(div().text_color(rgb(HOT)).child(error.clone()));
+                    }
+                } else if let Some(preview) = &s.project.linear {
                     area = area
                         .child(bold(format!(
                             "{}　線形応力解析の準備計算",
@@ -147,6 +162,7 @@ impl Controls<'_, '_> {
             }
             Dock::Help => {
                 let help = [
+                    "断面算定 または check で一括検定。長期・短期を切り替え、部材を選んで各検定位置を確認。",
                     "解析 → 応力解析 で DL を計算。解析結果の「荷重」で単独・長期・短期を切替。solve LL や solve DL + LL + EX も使用可能。",
                     "右ドラッグ　平面は移動、立体は回転　／　Shift＋右　移動　／　Ctrl＋右・ホイール　ズーム",
                     "左ドラッグ　右へ完全包含、左へ交差　／　Shift 追加・Ctrl 除外・Ctrl＋Shift 個別区間　／　貫通で奥も選択",

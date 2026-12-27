@@ -103,6 +103,25 @@ Windows 用の新画面では、柱・大梁の途中に別の大梁やブレー
 
 取付条件は物件に保存されます。新画面で入力した接続条件を含む物件は、その条件に対応した版で開いてください。
 
+## 新画面で長期・短期の検定比を見る
+
+1. **断面算定** を開くと、初回は現在の入力・解析条件・設計条件を使い、静的解析から主架構の一括断面検定までを実行します。再実行は **一括検定** またはコマンド欄の `check` です。計算結果はこの画面で参照するためのもので、編集・取消・物件の切替で破棄します。物件に保存されている結果は書き換えません。
+2. **長期** または **短期** を選びます。伏図、立体図、軸組図は部材ごとの最大検定比を表示します。選択を解除すると、右側に全体の対象本数と検定比の上位20本が出ます。図上の数値は重なる場合や表示長が短い場合に間引きます。
+3. 部材を選ぶと **部材詳細図** に各検定位置の最大検定比、支配組合せと検定項目が出ます。最初は部材最大の位置を選びます。棒グラフ上でカーソルを動かすか、位置の行を押すと、選んだ断面の算定内容と各組合せの最大項目を比較できます。棒の横位置は i 端からの材軸比 ξ です。縦軸は部材ごとに変わります。検定比は記録された検定位置でのみ表示し、位置間の補間はしません。
+
+| 部材の色 | 読み方 |
+| --- | --- |
+| 緑 | 検定比が 0.80 以下 |
+| 黄土色 | 0.80 を超え 1.00 以下 |
+| 赤 | 1.00 超。未検定を含む場合、確認済みの超過値に ※ を付けます。 |
+| 灰色 | 未検定または検定記録なし。選択して状態を確認します。 |
+
+判定と最大値の比較には丸め前の値を使います。表示桁で境界値と区別できない超過は「>0.800」「>1.000」と表示します。同値のときは一括検定で先に採用した項目を示します。各組合せの同時応力を使い、応力図で選んだケースや短期包絡図の最大・最小から検定比を作ることはありません。表示専用の組合せは対象外です。
+
+荷重期間が判定できない検定対象は長期・短期の双方で未確定要因になります。未検定が残る範囲での支配組合せは未確定です。既知の超過は「NG（未検定あり）」として残ります。「診断」欄で一括検定のエラーを確認してください。この図で示すのは主架構部材の検定結果です。壁、接合部、床板、小梁などの別の照査や建物全体の判定は含みません。
+
+中間節点で分割を必要とする物件は、一本としての検定に対応するまで検定を停止します。短い解析区間を独立した部材として扱いません。操作確認用の「青葉事務所」は床・壁を設けない鉄骨架構の例です。新規物件や読込物件で床・壁が未設定の場合は、設計に合わせて割当を確定してください。
+
 ## この章の内容
 
 - [通り芯](01_通り芯.md)
@@ -121,6 +140,6 @@ Windows 用の新画面では、柱・大梁の途中に別の大梁やブレー
 
 <div class="impl-ref">
 
-**実装参照**　`crates/sepika-app/src/app/mod.rs`、`crates/sepika-core/src/model/frame_connections.rs`、`crates/sepika-job/src/prepare.rs`、`crates/sepika-job/src/segment_analysis.rs`、`crates/sepika-solver/src/statics/linear/segments.rs`、`crates/sepika-element/src/frame/member_load/section_extrema.rs`、`crates/sepika-app/src/diagram_view.rs`、`crates/sepika-app/src/envelope.rs`、`crates/sepika-app/src/deformation.rs`、`crates/sepika-desktop/src/scene/results.rs`、`crates/sepika-desktop/src/ui/sidebars.rs`、`crates/sepika-desktop/src/ui/detail.rs`、`crates/sepika-desktop/src/ui/sources.rs`、`crates/sepika-job/src/static_analysis.rs`、`crates/sepika-design-jp/src/design_load/combination.rs`、`crates/sepika-solver/src/statics/linear/mod.rs`、`crates/sepika-element/src/frame/member_load/strong_bending.rs`。
+**実装参照**　`crates/sepika-app/src/app/mod.rs`、`crates/sepika-core/src/model/frame_connections.rs`、`crates/sepika-job/src/prepare.rs`、`crates/sepika-job/src/segment_analysis.rs`、`crates/sepika-solver/src/statics/linear/segments.rs`、`crates/sepika-element/src/frame/member_load/section_extrema.rs`、`crates/sepika-app/src/diagram_view.rs`、`crates/sepika-app/src/envelope.rs`、`crates/sepika-app/src/app/ratio_preview.rs`、`crates/sepika-design-jp/src/design_batch.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/deformation.rs`、`crates/sepika-desktop/src/scene/results.rs`、`crates/sepika-desktop/src/ui/sidebars.rs`、`crates/sepika-desktop/src/ui/detail.rs`、`crates/sepika-desktop/src/ui/sources.rs`、`crates/sepika-job/src/static_analysis.rs`、`crates/sepika-design-jp/src/design_load/combination.rs`、`crates/sepika-solver/src/statics/linear/mod.rs`、`crates/sepika-element/src/frame/member_load/strong_bending.rs`。
 
 </div>

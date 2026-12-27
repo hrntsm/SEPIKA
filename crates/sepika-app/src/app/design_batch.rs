@@ -430,6 +430,64 @@ mod tests {
     }
 
     #[test]
+    fn 検定比図の期間と位置ごとに丸め前の支配項目を判定し未検定時は既知の超過だけを示す() {
+        let app = portal();
+        let mut bundle = ResultsBundle {
+            check_all_combinations: true,
+            design_rows: vec![
+                row("長期", LoadTerm::Long, [0.3, 0.9, 0.5]),
+                row("正", LoadTerm::Short, [0.7001, 0.3, 1.05]),
+                row("応力図", LoadTerm::Short, [2.; 3]),
+                row("負", LoadTerm::Short, [0.7002, 0.4, 0.8]),
+            ],
+            ..Default::default()
+        };
+        for (r, c) in bundle
+            .design_rows
+            .iter_mut()
+            .zip(&app.core.model.combinations)
+        {
+            r.source = DesignLoad::Combination(c.id);
+        }
+        bundle.design_rows[2].status = CheckStatus::DisplayOnly;
+        if let CheckStatus::Checked(f) = &mut bundle.design_rows[3].status {
+            if let CheckOutcome::Checked(r) = &mut f.member_checks[0].positions[0].outcome {
+                r.components[0].kind = CheckKind::Shear;
+            }
+        }
+        let report = |b: &ResultsBundle| {
+            super::super::ratio_preview::RatioPreview::from_batch(&app.core.model, b, vec![])
+        };
+        let v = report(&bundle);
+        let id = ElemId(1);
+        assert_eq!(v.long.members[&id].peak.ratio, Some(0.9));
+        let m = &v.short.members[&id];
+        assert_eq!(m.peak.ratio, Some(1.05));
+        assert_eq!(m.peak.combination, "正");
+        assert_eq!(m.stations[0].peak.item, "せん断");
+        assert_eq!(m.stations[0].peak.combination, "負");
+        assert_eq!(m.stations[0].cases.len(), 2);
+        bundle.design_rows[3].status = CheckStatus::Failed("未計算".into());
+        let v = report(&bundle);
+        let m = &v.short.members[&id];
+        assert_eq!(m.peak.verdict, "NG（未検定あり）");
+        assert!(m.stations[0].peak.ratio.is_none());
+        assert_eq!(m.stations[0].peak.verdict, "未検定");
+        assert_eq!(v.short.failures, ["負　未計算"]);
+    }
+
+    #[test]
+    fn 既存の一括断面検定を別の入力複製で実行し未保存物件の状態を保つ() {
+        let app = portal();
+        let v = app.ratio_preview_task()().unwrap();
+        assert_eq!(v.long.combinations, ["長期"]);
+        assert_eq!(v.short.combinations, ["正", "負"]);
+        assert!(!v.long.members.is_empty());
+        assert!(v.short.members.values().any(|m| m.stations.len() >= 3));
+        assert!(app.core.scoped.results.is_none());
+    }
+
+    #[test]
     fn same_label_keeps_distinct_signed_sources_after_individual_and_batch_analysis() {
         let mut app = portal();
         app.core.model.combinations[1].name = "地震".into();

@@ -55,6 +55,7 @@ pub struct Key {
     axis: usize,
     plot: Option<(Plot, i8, bool)>,
     source: Option<Option<usize>>,
+    checks: Option<(bool, bool)>,
     style: (usize, usize, bool, bool, bool, u32),
 }
 impl Key {
@@ -63,6 +64,7 @@ impl Key {
             view,
             rect,
             camera: s.cameras[view as usize],
+            checks: s.ratios().map(|_| (s.short_checks, s.plot_values)),
             level: if view == View::Plan { s.level } else { 0 },
             axis: if view == View::Elevation { s.axis } else { 0 },
             plot: s
@@ -149,12 +151,18 @@ impl Projection {
             max = [1.; 2];
         }
         let r = key.rect;
-        let margin = if key.plot.is_some() {
+        let margin = if key.checks.is_some() {
+            (r.w * 0.30).clamp(64., 128.)
+        } else if key.plot.is_some() {
             (r.h.min(r.w) * 0.36).clamp(70., 212.)
         } else {
             128.
         };
-        let header = if key.plot.is_some() { 44. } else { 10. };
+        let header = if key.plot.is_some() || key.checks.is_some() {
+            44.
+        } else {
+            10.
+        };
         let scale = (((r.w - margin).max(20.) as f64 / (max[0] - min[0]).max(1.))
             .min((r.h - margin - header).max(20.) as f64 / (max[1] - min[1]).max(1.)))
             * c.zoom() as f64;
@@ -292,6 +300,10 @@ impl Sheet {
             if shape.plate && view != View::Orbit {
                 sheet.hatch(shape, color);
             }
+            if sheet.key.checks.is_some() {
+                sheet.stroke(shape, 0xb5c4c0, -0.8);
+                continue;
+            }
             if sheet.key.plot.is_some() {
                 sheet.stroke(shape, 0x91aaa8, -0.8);
                 continue;
@@ -358,6 +370,9 @@ impl Sheet {
         }
         if let Some((plot, step, values)) = sheet.key.plot {
             sheet.draw_results(s, &shapes, plot, 2_f64.powi(step.into()) as f32, values);
+        }
+        if s.ratios().is_some() {
+            sheet.draw_ratios(s, &shapes);
         }
         sheet.shapes = shapes;
         sheet.base = sheet.lines.len();
@@ -561,6 +576,11 @@ impl Sheet {
             }
             if s.hover == Some(sh.id) {
                 self.stroke(sh, 0xe7aa27, 1.5)
+            }
+            if (s.hover == Some(sh.id) || s.selection.contains(&sh.id))
+                && let Some(check) = s.member_ratios(sh.id)
+            {
+                self.stroke(sh, results::ratio_ink(&check.peak), -0.8);
             }
         }
         self.shapes = shapes;

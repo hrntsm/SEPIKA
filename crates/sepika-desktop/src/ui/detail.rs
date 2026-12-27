@@ -141,6 +141,9 @@ fn chart(
 impl Controls<'_, '_> {
     pub(super) fn detail(&self, f: &Frame, w: f32) -> gpui::AnyElement {
         let s = self.s;
+        if s.stage == 4 && s.detail {
+            return self.ratio_detail(f, w).into_any_element();
+        }
         if !s.show_detail() {
             return self.inspector(f, w).into_any_element();
         }

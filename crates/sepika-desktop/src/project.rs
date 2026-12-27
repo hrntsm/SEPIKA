@@ -56,11 +56,12 @@ pub struct Project {
     pub topology: sepika_app::model::FrameTopology,
     pub analysis_stop: Option<String>,
     pub linear: Option<sepika_app::analysis::LinearPreview>,
+    pub ratios: Option<Result<sepika_app::app::ratio_preview::RatioPreview, String>>,
 }
 
 impl Project {
     pub fn example() -> Self {
-        let mut p = Self::create(
+        let mut model = Self::frame_input(
             FrameSpec {
                 x_spans: vec![6000., 9000., 6000.],
                 y_spans: vec![6000., 6000.],
@@ -72,11 +73,21 @@ impl Project {
             false,
         )
         .expect("表示例の架構");
-        p.title = "青葉事務所 新築工事".into();
+        for r in &mut model.floor_assignment_regions.regions {
+            r.assignment = sepika_app::model::PlateAssignment::NoPlate;
+        }
+        for r in &mut model.wall_assignment_regions.regions {
+            r.assignment = sepika_app::model::PlateAssignment::NoPlate;
+        }
+        let mut p = Self::from_frame(model).expect("表示例の鉄骨架構");
+        p.title = "青葉事務所（床・壁なし）".into();
         p.created = false;
         p
     }
     pub fn create(spec: FrameSpec, grid_only: bool) -> Result<Self> {
+        Self::from_frame(Self::frame_input(spec, grid_only)?)
+    }
+    fn frame_input(spec: FrameSpec, grid_only: bool) -> Result<Model> {
         use sepika_app::{
             ids::MaterialId,
             model::{FrameSectionUse, Material, SectionShape, material_presets},
@@ -216,6 +227,9 @@ impl Project {
         model
             .rebuild_assignment_regions()
             .map_err(anyhow::Error::msg)?;
+        Ok(model)
+    }
+    fn from_frame(model: Model) -> Result<Self> {
         let mut app = Box::<App>::default();
         if !app.load_model(model) {
             bail!(
@@ -280,6 +294,7 @@ impl Project {
             topology: Default::default(),
             analysis_stop: None,
             linear: None,
+            ratios: None,
         };
         p.refresh();
         p
@@ -308,6 +323,7 @@ impl Project {
     }
     pub fn refresh(&mut self) {
         self.linear = None;
+        self.ratios = None;
         let model = self.model();
         let mut members = vec![];
         let mut warnings = vec![];

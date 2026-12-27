@@ -172,6 +172,8 @@ pub struct State {
     pub expanded: bool,
     pub stage: usize,
     pub plot: Plot,
+    pub short_checks: bool,
+    pub ratio_xi: Option<f64>,
     pub plot_step: i8,
     pub plot_values: bool,
     pub sources_open: bool,
@@ -213,6 +215,8 @@ impl Default for State {
             dock: Dock::Command,
             expanded: false,
             stage: 0,
+            short_checks: false,
+            ratio_xi: None,
             plot: Plot::Force(ForceComponent::Mz),
             plot_step: 0,
             plot_values: true,
@@ -265,7 +269,7 @@ impl State {
         } else {
             0.
         };
-        let inspector = if self.inspect && self.show_detail() {
+        let inspector = if self.inspect && (self.show_detail() || self.stage == 4 && self.detail) {
             (w * 0.35).clamp(348., 540.)
         } else if self.inspect {
             if w >= 1160. { 233. } else { 208. }
@@ -339,8 +343,34 @@ impl State {
         }
     }
 
+    pub fn check_period(&self) -> &'static str {
+        if self.short_checks {
+            "短期"
+        } else {
+            "長期"
+        }
+    }
+    pub fn ratios(&self) -> Option<&sepika_app::app::ratio_preview::PeriodChecks> {
+        if self.stage != 4 {
+            return None;
+        }
+        let report = self.project.ratios.as_ref()?.as_ref().ok()?;
+        Some(if self.short_checks {
+            &report.short
+        } else {
+            &report.long
+        })
+    }
     pub fn active_plot(&self) -> Option<Plot> {
         (self.stage == 3 && self.project.linear.is_some()).then_some(self.plot)
+    }
+    pub fn member_ratios(
+        &self,
+        index: usize,
+    ) -> Option<&sepika_app::app::ratio_preview::MemberRatios> {
+        let period = self.ratios()?;
+        let elem = self.project.members[index].element?;
+        period.members.get(&self.project.model().elements[elem].id)
     }
     pub fn show_envelope(&self) -> bool {
         self.project
@@ -439,6 +469,7 @@ impl State {
     }
     pub fn select(&mut self, ids: impl IntoIterator<Item = usize>, mode: Selection) {
         self.cursor_mm = None;
+        self.ratio_xi = None;
         self.detail = true;
         self.segment = mode == Selection::Segment;
         self.part = 0;
@@ -457,7 +488,7 @@ impl State {
         if self.selected.is_some_and(|i| !self.selection.contains(&i)) {
             self.selected = self.selection.last().copied()
         }
-        if self.show_detail() {
+        if self.show_detail() || self.stage == 4 && self.selected.is_some() {
             self.inspect = true;
         }
     }

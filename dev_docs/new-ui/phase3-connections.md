@@ -68,6 +68,14 @@
 - 分割点と集中荷重による不連続点を左右ボタンで移動し、i 端側と j 端側を同時に読む。分割点では連続成分も併記する。5 論理 px 以内の最寄りの位置にスナップし、Alt で解除する。
 - [詳細図](../../crates/sepika-desktop/src/ui/detail.rs)は選択した一本の描画点と解析応答を利用する。カーソル移動で再求解や建物全体の描画キャッシュの更新を行わない。
 
+## 断面算定と検定比図
+
+新画面の「断面算定」は、物件の複製で既存の静的解析・一括検定を実行する。検定比図、部材詳細図、組合せ別の内訳は既存の検定結果を荷重期間と検定位置で参照する。応力の包絡図は検定入力に使わない。中間節点を含む物件の停止条件は [ADR 0326](../adr/0326-linear-frame-segments.md) の通り。
+
+三図は部材最大の色を共有し、部材詳細図は実際の検定位置にスナップする。未検定が残る範囲の支配は未確定とし、確認済みの超過を別に示す。起動時の表示例だけは床・壁を設けない鉄骨架構にした。
+
+[集約](../../crates/sepika-app/src/app/ratio_preview.rs)・[表示](../../crates/sepika-desktop/src/ui/ratios.rs)・[検証](../v_and_v/解析区間の線形応答.md)
+
 ## 実装参照
 
 - [準備と数値試験](../../crates/sepika-job/src/segment_analysis.rs)・[区間への配分と応答](../../crates/sepika-solver/src/statics/linear/segments.rs)・[従来の準備計算と検定への引渡しを止める試験](../../crates/sepika-job/src/prepare.rs)
