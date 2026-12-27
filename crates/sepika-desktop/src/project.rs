@@ -55,6 +55,7 @@ pub struct Project {
     pub axes: Vec<Axis>,
     pub warnings: Vec<String>,
     pub edges: Vec<sepika_app::model::EdgeShape>,
+    pub walls: Vec<sepika_app::wall_input::WallPreview>,
     pub splice_mm: std::collections::BTreeMap<sepika_app::ids::ElemId, Result<Vec<f64>, String>>,
     pub topology: sepika_app::model::FrameTopology,
     pub profiles: std::collections::BTreeMap<
@@ -190,6 +191,16 @@ impl Project {
                     WallBars::both(WallBar::single(StandardRebar::D10, 200.)),
                 ),
             ),
+            (
+                7,
+                "Fc21",
+                "W1",
+                FrameSectionUse::Wall,
+                SectionShape::rc_wall(
+                    150.,
+                    WallBars::both(WallBar::single(StandardRebar::D10, 200.)),
+                ),
+            ),
         ] {
             let mut register = |grade: &str| -> Result<MaterialId> {
                 if let Some(m) = model.materials.iter().find(|m| m.name == grade) {
@@ -301,6 +312,7 @@ impl Project {
             topology: Default::default(),
             profiles: Default::default(),
             edges: vec![],
+            walls: vec![],
             splice_mm: Default::default(),
             analysis_stop: None,
             linear: None,
@@ -499,8 +511,8 @@ impl Project {
         }
         for wall in &model.wall_plates {
             plate(
-                format!("W{}", wall.id.0),
-                "壁板",
+                format!("壁版 #{}", wall.id.0),
+                "壁版",
                 wall.boundary_coords(model),
                 wall.section,
                 wall_stories
@@ -510,6 +522,31 @@ impl Project {
                 None,
                 Some(wall.id),
             );
+        }
+        let walls = sepika_app::wall_input::preview(model);
+        for member in &mut members {
+            if let Some(id) = member.wall {
+                let info = &walls[id.index()];
+                if info.mismatch() {
+                    warnings.push(format!(
+                        "壁版 #{}　{} の設計意図と自動判定が異なります。自動判定は{}です",
+                        id.0,
+                        self.mark(member),
+                        if info.seismic == Some(true) {
+                            "耐震壁"
+                        } else {
+                            "雑壁等"
+                        }
+                    ));
+                }
+                if let Some(g) = &info.diagram {
+                    for pt in &mut member.actual {
+                        for (x, n) in pt.iter_mut().zip(g.normal) {
+                            *x += g.offset_mm * n;
+                        }
+                    }
+                }
+            }
         }
         let mut stop = model.linear_frame_topology().err();
         let edges = model.resolve_edge_slabs().unwrap_or_else(|reason| {
@@ -561,6 +598,7 @@ impl Project {
         self.profiles = model.resolve_girder_profiles().unwrap_or_default();
         self.splice_mm = splice_mm;
         self.edges = edges;
+        self.walls = walls;
         self.topology = topology;
         self.analysis_stop = stop;
         self.members = members;

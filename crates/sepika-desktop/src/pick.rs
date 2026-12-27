@@ -13,6 +13,7 @@ pub fn polygon_contains(points: &[Point], [x, y]: Point) -> bool {
 pub struct Shape {
     pub id: usize,
     pub points: Vec<Point>,
+    pub contours: Vec<[Point; 4]>,
     pub width: f32,
     pub depth: f64,
     pub plate: bool,
@@ -28,9 +29,23 @@ impl Shape {
             } else {
                 self.points.len()
             })
+            .chain(
+                self.contours
+                    .iter()
+                    .flat_map(|c| (0..4).map(move |i| (c[i], c[(i + 1) % 4]))),
+            )
+    }
+    pub fn vertices(&self) -> impl Iterator<Item = &Point> {
+        self.points.iter().chain(self.contours.iter().flatten())
     }
     fn inside(&self, p: Point) -> bool {
-        self.plate && polygon_contains(&self.points, p)
+        self.plate
+            && self
+                .contours
+                .iter()
+                .fold(polygon_contains(&self.points, p), |inside, c| {
+                    inside ^ polygon_contains(c, p)
+                })
     }
     fn touches(&self, p: Point, tol: f32) -> bool {
         self.edges().any(|(a, b)| {
@@ -95,8 +110,7 @@ pub fn rectangle(shapes: &[Shape], a: Point, b: Point, through: bool) -> BTreeSe
     };
     for s in shapes.iter().rev() {
         let include = crossing
-            || s.points
-                .iter()
+            || s.vertices()
                 .all(|&[x, y]| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
         let mut edges = s.edges().filter_map(|(a, b)| clip(a, b, r)).peekable();
         if edges.peek().is_none() && !s.inside(r.center()) {
@@ -152,16 +166,33 @@ mod tests {
         Shape {
             id,
             points: vec![[10., 10.], [60., 10.]],
+            contours: vec![],
             width: 3.,
             depth: 0.,
             plate: false,
         }
     }
     #[test]
+    fn 開口内部だけのクリックと交差窓は奥の部材を隠さない() {
+        let shapes = [Shape {
+            id: 3,
+            plate: true,
+            width: 1.,
+            depth: 0.,
+            points: vec![[0., 0.], [100., 0.], [100., 80.], [0., 80.]],
+            contours: vec![[[20., 20.], [80., 20.], [80., 60.], [20., 60.]]],
+        }];
+        assert!(point(&shapes, [50., 40.], false).is_empty());
+        assert!(rectangle(&shapes, [60., 30.], [40., 50.], true).is_empty());
+        assert_eq!(point(&shapes, [20., 40.], false), [3].into());
+        assert_eq!(point(&shapes, [10., 40.], false), [3].into());
+    }
+    #[test]
     fn 床板は内部のクリックと交差窓でも選べる() {
         let floor = |id| Shape {
             id,
             plate: true,
+            contours: vec![],
             points: vec![[0., 0.], [100., 0.], [100., 50.], [0., 50.]],
             width: 1.,
             depth: 0.,

@@ -18,6 +18,7 @@ pub(super) enum Command {
     SpliceSpec(usize),
     EdgeRow(usize),
     NewEdge(usize),
+    OpeningMark(usize, usize),
     SpliceOrigin(&'static str),
     ProfileField(usize),
     RemoveSetting,
@@ -465,6 +466,10 @@ impl Shell {
                 self.build_action(Choice(pos + 1), cx)?;
                 return Ok("継手仕様を入力してください".into());
             }
+            OpeningMark(row, index) => {
+                let mark = &self.state.project.model().wall_layouts[row].openings[index].mark;
+                self.command = format!("{mark} ");
+            }
             NewEdge(mode) => {
                 self.build_action(Begin(Tool::Edge), cx)?;
                 if self.editor.edge_row.is_none() {
@@ -607,8 +612,12 @@ impl Shell {
                 if self.editor.tool == Some(Tool::Profile) {
                     self.command = self.editor.load_profile(&self.state, i)?;
                 }
-                if self.editor.tool == Some(Tool::Attribute(Property::Opening)) {
-                    self.command = Property::Opening.fields(&self.state, i)?.input
+                if let Some(Tool::Attribute(
+                    a @ (Property::Opening | Property::Cuts | Property::Bars),
+                )) = self.editor.tool
+                {
+                    self.editor.fields = a.fields(&self.state, i)?;
+                    self.command = std::mem::take(&mut self.editor.fields.input);
                 }
                 self.editor.mode = i;
             }
@@ -1044,7 +1053,9 @@ impl Controls<'_, '_> {
             Tool::Beam => "伏図で閉じた四辺の床領域を選択。選んだ方向に等分配置します。",
             Tool::Post => "軸組図で上下の支持梁に囲まれた四辺の領域を選択。",
             Tool::Slab => "伏図で床領域を選択。再クリックで除外。版なしと未設定を区別します。",
-            Tool::Wall => "軸組図で壁領域を選択。割当済みの壁は断面だけを変更します。",
+            Tool::Wall => {
+                "軸組図で壁領域を選択。EW は耐震壁、W は雑壁等の想定です。配置後は壁を選択して自重支持・開口・スリットを設定します。"
+            }
             Tool::Resize => {
                 "符号を保って寸法を変更します。Ctrl＋A で寸法を消去し、下のコマンド欄に mm で入力。"
             }
@@ -1203,7 +1214,25 @@ impl Controls<'_, '_> {
         }
         if let Tool::Attribute(a) = t {
             box_ = box_.child(tip(&e.fields.caption));
-            if matches!(a, Property::Slit | Property::Support(_)) {
+            if a == Property::Cuts {
+                box_ = box_.child(
+                    row().flex_wrap().children(
+                        e.fields
+                            .labels
+                            .iter()
+                            .enumerate()
+                            .map(|(i, label)| btn(label, Choice(i), i == e.mode)),
+                    ),
+                );
+                for (j, pair) in editing::wall::CUTS.chunks(2).enumerate() {
+                    box_ = box_.child(row().my(px(2.)).children(pair.iter().enumerate().map(
+                        |(k, name)| {
+                            let i = j * 2 + k;
+                            btn(name, Check(i), e.fields.checked[i]).flex_1()
+                        },
+                    )));
+                }
+            } else if matches!(a, Property::Slit | Property::Support(_)) {
                 for (j, chunk) in e.fields.labels.chunks(2).enumerate() {
                     box_ = box_.child(row().my(px(2.)).children(chunk.iter().enumerate().map(
                         |(k, label)| {
@@ -1228,12 +1257,57 @@ impl Controls<'_, '_> {
                     )))
                 }
             }
-            if matches!(a, Property::Opening | Property::Support(_))
+            if a == Property::Opening {
+                let mut seen = std::collections::BTreeSet::new();
+                for (i, layout) in p.model().wall_layouts.iter().enumerate() {
+                    for (j, attr) in layout.openings.iter().enumerate() {
+                        if attr.mark.is_empty() || !seen.insert(&attr.mark) {
+                            continue;
+                        }
+                        if let Some(o) = p
+                            .model()
+                            .wall_plate(layout.id)
+                            .and_then(|w| w.openings.get(j))
+                        {
+                            box_ = box_.child(
+                                btn(
+                                    &format!("{}　{} × {} mm を使用", attr.mark, o.width, o.height),
+                                    OpeningMark(i, j),
+                                    false,
+                                )
+                                .w_full(),
+                            );
+                        }
+                    }
+                }
+            }
+            if matches!(
+                a,
+                Property::Opening
+                    | Property::Support(_)
+                    | Property::Bars
+                    | Property::Rectangles
+                    | Property::WallLoads
+            ) || (a == Property::Weight && e.mode == 4)
+                || (a == Property::Alignment && e.mode == 1)
                 || (a == Property::Zone && e.mode == 0)
             {
                 box_ = box_
                     .child(tip(input))
                     .child(btn("入力を消去", Clear, false));
+            }
+            if (a == Property::Opening && e.mode != 0)
+                || matches!(a, Property::Bars | Property::Rectangles)
+            {
+                box_ = box_.child(btn(
+                    match a {
+                        Property::Opening => "この開口と付属する補強筋・スリットを削除",
+                        Property::Bars => "補強筋を未指定に戻す",
+                        _ => "直接配置を解除",
+                    },
+                    RemoveSetting,
+                    input == "clear",
+                ));
             }
         }
         if t == Tool::Repair {
@@ -1532,6 +1606,13 @@ impl Controls<'_, '_> {
                 .filter(|sec| sec.frame_use == Some(u))
             {
                 let mark = sec.display_name();
+                let intent = if t == Tool::Wall && sec.name.starts_with("EW") {
+                    "耐震壁　"
+                } else if t == Tool::Wall && sec.name.starts_with('W') {
+                    "雑壁等　"
+                } else {
+                    ""
+                };
                 let size = sec
                     .shape
                     .as_ref()
@@ -1539,7 +1620,7 @@ impl Controls<'_, '_> {
                     .unwrap_or_else(|| format!("{}×{}", sec.depth, sec.width));
                 box_ = box_.child(
                     btn(
-                        &format!("{mark}　{size}"),
+                        &format!("{intent}{mark}　{size}"),
                         Section(Some(sec.id)),
                         e.section == Some(sec.id),
                     )

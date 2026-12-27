@@ -628,6 +628,7 @@ impl EditCommand for DeleteWallPlate {
         }
 
         let removed = model.wall_plates.remove(idx);
+        let layout = model.take_wall_layout(self.id);
         let target = self.id.0;
         model.visit_wall_plate_ids(|id| {
             if id.0 > target {
@@ -636,6 +637,7 @@ impl EditCommand for DeleteWallPlate {
         });
 
         Box::new(InsertWallPlate {
+            layout,
             index: idx,
             plate: removed,
             region_refs,
@@ -650,6 +652,7 @@ impl EditCommand for DeleteWallPlate {
 
 /// [`DeleteWallPlate`] の取り消し。
 pub struct InsertWallPlate {
+    pub layout: Option<sepika_core::model::WallLayout>,
     pub index: usize,
     pub plate: sepika_core::model::WallPlate,
     /// 削除時に壁領域から除去した参照の (壁領域添字, リスト内位置)。
@@ -675,6 +678,9 @@ impl EditCommand for InsertWallPlate {
         let mut plate = self.plate.clone();
         plate.id = id;
         model.wall_plates.insert(self.index, plate);
+        if let Some(row) = &self.layout {
+            model.put_wall_layout(row.clone());
+        }
 
         for &(ri, pos) in self.region_refs.iter().rev() {
             if let Some(region) = model.wall_regions.get_mut(ri) {
@@ -728,6 +734,7 @@ impl EditCommand for AssignWallPlateToRegion {
         }
         let new_id = WallPlateId(model.wall_plates.len() as u32);
         SetWallPlateRegionAssignment {
+            layout: None,
             region: self.region,
             assignment: sepika_core::model::PlateAssignment::Plate(new_id),
             plate: Some(sepika_core::model::WallPlate {
@@ -765,6 +772,7 @@ impl EditCommand for SetWallPlateRegionNoPlate {
             return Box::new(Noop);
         }
         SetWallPlateRegionAssignment {
+            layout: None,
             region: self.region,
             assignment: sepika_core::model::PlateAssignment::NoPlate,
             plate: None,
@@ -792,6 +800,7 @@ impl EditCommand for UnsetWallPlateRegion {
             return Box::new(Noop);
         }
         SetWallPlateRegionAssignment {
+            layout: None,
             region: self.region,
             assignment: sepika_core::model::PlateAssignment::Unset,
             plate: None,
@@ -812,6 +821,7 @@ impl EditCommand for UnsetWallPlateRegion {
 /// その所属位置を `region_refs` に控えて逆操作で戻す（直後の状態でも `WallRegion` と
 /// 割当領域が食い違わないようにする）。
 struct SetWallPlateRegionAssignment {
+    layout: Option<sepika_core::model::WallLayout>,
     region: WallPlateAssignmentRegionId,
     assignment: sepika_core::model::PlateAssignment<WallPlateId>,
     plate: Option<sepika_core::model::WallPlate>,
@@ -835,6 +845,9 @@ impl EditCommand for SetWallPlateRegionAssignment {
             (PlateAssignment::Unset | PlateAssignment::NoPlate, None) => {}
             _ => return Box::new(Noop),
         }
+        let layout = previous_plate
+            .as_ref()
+            .and_then(|p| model.take_wall_layout(p.id));
         let previous_refs = if let Some(previous) = &previous_plate {
             let previous_id = previous.id;
             let refs: Vec<(usize, usize)> = model
@@ -866,6 +879,9 @@ impl EditCommand for SetWallPlateRegionAssignment {
                 }
             });
             model.wall_plates.insert(insert_at, plate.clone());
+            if let Some(row) = &self.layout {
+                model.put_wall_layout(row.clone());
+            }
         }
         if let Some(region) = model.wall_assignment_regions.get_mut(self.region) {
             region.assignment = self.assignment;
@@ -879,6 +895,7 @@ impl EditCommand for SetWallPlateRegionAssignment {
             }
         }
         Box::new(SetWallPlateRegionAssignment {
+            layout,
             region: self.region,
             assignment: previous_assignment,
             plate: previous_plate,
@@ -938,6 +955,37 @@ pub struct SetWallPlateAttrs {
     pub slit: sepika_core::model::WallSlit,
 }
 
+pub struct SetWallInput {
+    pub plate: sepika_core::model::WallPlate,
+    pub layout: sepika_core::model::WallLayout,
+}
+
+impl EditCommand for SetWallInput {
+    fn label(&self) -> &str {
+        "壁版と開口の編集"
+    }
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let id = self.plate.id;
+        if self.layout.id != id || model.wall_plate(id).is_none() {
+            return Box::new(RejectedEdit("編集対象の壁版がありません".into()));
+        }
+        let previous = std::mem::replace(&mut model.wall_plates[id.index()], self.plate.clone());
+        let layout = model
+            .take_wall_layout(id)
+            .unwrap_or_else(|| sepika_core::model::WallLayout::new(id));
+        model.put_wall_layout(self.layout.clone());
+        if let Err(reason) = model.validate_wall_plate_openings() {
+            model.wall_plates[id.index()] = previous;
+            model.put_wall_layout(layout);
+            return Box::new(RejectedEdit(reason));
+        }
+        Box::new(Self {
+            plate: previous,
+            layout,
+        })
+    }
+}
+
 impl EditCommand for SetWallPlateAttrs {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         let idx = self.id.index();
@@ -948,6 +996,15 @@ impl EditCommand for SetWallPlateAttrs {
             if let Err(reason) = opening.validate() {
                 return Box::new(RejectedEdit(reason.into()));
             }
+        }
+        if model
+            .wall_layout(self.id)
+            .is_some_and(|row| !row.openings.is_empty())
+            && self.openings != model.wall_plates[idx].openings
+        {
+            return Box::new(RejectedEdit(
+                "開口符号・スリットの対応を確認できる新画面で変更してください".into(),
+            ));
         }
         let plate = &mut model.wall_plates[idx];
         let old = SetWallPlateAttrs {

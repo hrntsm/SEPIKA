@@ -234,6 +234,8 @@ pub struct Model {
     /// 壁版割当領域へ割り当てる版。フィールド無しは空。
     #[serde(default)]
     pub wall_plates: Vec<WallPlate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wall_layouts: Vec<WallLayout>,
     /// 床板割当領域。床領域を大梁・小梁で分割した閉領域で、床板 ID を参照する。
     /// フィールド無しは空として補完。
     #[serde(default)]
@@ -372,6 +374,18 @@ impl Model {
     /// 壁属性の参照先は壁要素に限る。二次部材 ID と荷重ケース番号は一意性だけを要求する。
     /// 未割当 `None`・断面用途・幾何・入力完成度は検査しない。
     pub fn validate_reference_ids(&self) -> Result<(), crate::error::CoreError> {
+        for row in &self.wall_layouts {
+            if self
+                .wall_plates
+                .get(row.id.index())
+                .is_none_or(|p| p.id != row.id)
+            {
+                return Err(crate::error::CoreError::DanglingRef(format!(
+                    "壁詳細 → 壁版 #{}",
+                    row.id.0
+                )));
+            }
+        }
         use crate::error::CoreError;
 
         for slab in &self.edge_slabs {
@@ -1239,6 +1253,7 @@ impl Model {
             && self.multi_opening_mode == other.multi_opening_mode
             && self.wall_attrs == other.wall_attrs
             && self.wall_plates == other.wall_plates
+            && self.wall_layouts == other.wall_layouts
             && self.stress_cfg == other.stress_cfg
             && self.steel_design_attrs == other.steel_design_attrs
             && self.girder_slabs == other.girder_slabs
@@ -2333,6 +2348,9 @@ impl Model {
     ///
     /// **`WallPlateId` を持つフィールドを `Model` へ追加したら必ずここへ追随すること**。
     pub fn visit_wall_plate_ids(&mut self, mut f: impl FnMut(&mut WallPlateId)) {
+        for row in &mut self.wall_layouts {
+            f(&mut row.id);
+        }
         for plate in &mut self.wall_plates {
             f(&mut plate.id);
         }
@@ -2420,6 +2438,14 @@ impl Model {
         }
 
         let mut i = 0usize;
+        self.wall_layouts.retain_mut(|row| {
+            if let Some(id) = remap.get(row.id.index()).copied().flatten() {
+                row.id = id;
+                true
+            } else {
+                false
+            }
+        });
         self.wall_plates.retain(|_| {
             let k = remap[i].is_some();
             i += 1;

@@ -15,6 +15,7 @@ pub mod connections;
 pub mod edge;
 pub mod profile;
 pub mod splice;
+pub mod wall;
 use attributes::Property;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -675,7 +676,7 @@ pub fn member_usage(p: &Project, m: &Member) -> Option<FrameSectionUse> {
             "間柱" => Some(U::Post),
             "ブレース" => Some(U::Brace),
             "床板" => Some(U::Slab),
-            "壁板" => Some(U::Wall),
+            "壁版" => Some(U::Wall),
             "柱・梁" if m.reference.len() == 2 => Some(
                 if (m.reference[0][0] - m.reference[1][0])
                     .hypot(m.reference[0][1] - m.reference[1][1])
@@ -1056,7 +1057,7 @@ mod tests {
         let p = Property::Support(0);
         let f = p.fields(&s, 0).unwrap();
         assert!(f.caption.contains(&format!("#{}", n.0)));
-        let mask = [true, true, false, false, false, false];
+        let mask = [true, true, false, false, false, false, false, false];
         assert!(attributes::edit(&s, p, 0, mask, "100,0,0,0,0,0").is_err());
         assert!(attributes::edit(&s, p, 0, mask, "0,0,-100,0,0,0").is_err());
         let d = attributes::edit(&s, p, 0, mask, "0,0,200,0,0,0").unwrap();
@@ -1078,7 +1079,7 @@ mod tests {
             .unwrap();
         s.select([i], crate::state::Selection::Replace);
         let element = s.project.members[i].element.unwrap();
-        let d = attributes::edit(&s, Property::Zone, 0, [false; 6], "150,120,210,180").unwrap();
+        let d = attributes::edit(&s, Property::Zone, 0, [false; 8], "150,120,210,180").unwrap();
         s.project.commit(d.ops, "剛域").unwrap();
         let zone = s.project.model().elements[element].rigid_zone;
         assert_eq!((zone.length_i, zone.length_j), (150., 120.));
@@ -1094,9 +1095,252 @@ mod tests {
             .position(|m| m.slab.is_some())
             .unwrap();
         s.select([i], crate::state::Selection::Replace);
-        let d = attributes::edit(&s, Property::Transfer, 2, [false; 6], "").unwrap();
+        let d = attributes::edit(&s, Property::Transfer, 2, [false; 8], "").unwrap();
         s.project.commit(d.ops, "床板").unwrap();
         assert_eq!(s.project.model().slabs[0].plate.one_way, Some(OneWayDir::Y));
+    }
+    fn wall_bay(section: u32) -> State {
+        let mut s = bay();
+        let r = regions(&s, View::Elevation).remove(0);
+        let op = plate(s.project.model(), &r, Some(SectionId(section)), 0).unwrap();
+        s.project.commit(vec![op], "壁").unwrap();
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.wall.is_some())
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        s
+    }
+    fn wall_edit(s: &mut State, p: Property, mode: usize, checked: &[usize], input: &str) {
+        let flags = std::array::from_fn(|i| checked.contains(&i));
+        let draft = attributes::edit(s, p, mode, flags, input).unwrap();
+        s.project.commit(draft.ops, p.name()).unwrap();
+    }
+
+    #[test]
+    fn 壁の開口重量は一度だけ加え仕上げは開口を控除して算入する() {
+        let mut s = wall_bay(6);
+        wall_edit(&mut s, Property::Opening, 0, &[], "OP1 2000,900,3000,1500");
+        wall_edit(&mut s, Property::Weight, 1, &[], "");
+        wall_edit(&mut s, Property::WallLoads, 1, &[], "0.8 0.3");
+        let model = s.project.model();
+        let plate = &model.wall_plates[0];
+        assert!(plate.opening_height_uses_beam_tops);
+        let weight = model.wall_weight(plate).unwrap();
+        assert!((weight.net_area_mm2 - 27000000.).abs() < 1.);
+        assert!((weight.opening_n - 800.).abs() < 1e-6);
+        assert!((weight.finish_n - 8100.).abs() < 1e-6);
+        assert!(attributes::edit(&s, Property::WallLoads, 0, [false; 8], "0.8").is_err());
+    }
+
+    #[test]
+    fn 開口際の上下を切ると腰壁と垂れ壁と左右の袖壁に分かれ保存できる() {
+        let mut s = wall_bay(7);
+        wall_edit(&mut s, Property::Opening, 0, &[], "OP1 2000,900,3000,1500");
+        wall_edit(&mut s, Property::Cuts, 0, &[0, 1, 2, 3], "");
+        let info = &s.project.walls[0];
+        let g = info.diagram.as_ref().unwrap();
+        assert_eq!(g.slits.len(), 4);
+        assert_eq!(g.parts.len(), 4);
+        let waist = g.parts.iter().find(|v| v.name == "腰壁").unwrap();
+        assert_eq!(waist.connected, [false, false, true, false]);
+        assert_eq!(waist.area_mm2, 2700000.);
+        let hanging = g.parts.iter().find(|v| v.name == "垂れ壁").unwrap();
+        assert_eq!(hanging.connected, [false, false, false, true]);
+        assert_eq!(hanging.area_mm2, 3300000.);
+        assert_eq!(
+            g.parts.iter().map(|part| part.area_mm2).sum::<f64>(),
+            27000000.
+        );
+        assert_eq!(info.seismic, None);
+        let model = s.project.model();
+        assert!(
+            model
+                .wall_weight(&model.wall_plates[0])
+                .unwrap_err()
+                .contains("開口際")
+        );
+        assert!(
+            s.project.session.linear_preview_task("DL".into())()
+                .err()
+                .unwrap()
+                .contains("開口際")
+        );
+        assert!(
+            s.project
+                .model()
+                .linear_frame_topology()
+                .unwrap_err()
+                .contains("開口際")
+        );
+        assert!(
+            attributes::edit(
+                &s,
+                Property::Slit,
+                0,
+                [false, false, true, false, false, false, false, false],
+                ""
+            )
+            .is_err()
+        );
+        let path = std::env::temp_dir().join(format!("sepika-cuts-{}.ovika", std::process::id()));
+        s.project.save(path.clone()).unwrap();
+        let restored = Project::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            restored.model().wall_layouts,
+            s.project.model().wall_layouts
+        );
+        assert_eq!(restored.walls[0].diagram.as_ref().unwrap().parts.len(), 4);
+        s.project
+            .commit(
+                vec![Box::new(DeleteWallPlate { id: WallPlateId(0) })],
+                "壁版削除",
+            )
+            .unwrap();
+        assert!(s.project.model().wall_layouts.is_empty());
+        s.project.history(false).unwrap();
+        assert_eq!(
+            restored.model().wall_layouts,
+            s.project.model().wall_layouts
+        );
+    }
+
+    #[test]
+    fn 同じ開口符号の間の水平スリットは次の開口で止まり補強筋を独立に保持する() {
+        let mut s = wall_bay(7);
+        wall_edit(&mut s, Property::Opening, 0, &[], "OP1 1000,900,2000,1500");
+        wall_edit(&mut s, Property::Opening, 0, &[], "OP1 5000,900");
+        assert!(
+            attributes::edit(
+                &s,
+                Property::Opening,
+                2,
+                [false; 8],
+                "OP1 5000,900,1000,1500"
+            )
+            .is_err()
+        );
+        wall_edit(
+            &mut s,
+            Property::Bars,
+            1,
+            &[],
+            "1 2-D13-SD295 - 2-D13-SD295",
+        );
+        // 開口間の上下を同時に切ると方立壁が孤立する。
+        let isolated = attributes::edit(
+            &s,
+            Property::Cuts,
+            0,
+            [false, false, false, false, false, false, true, true],
+            "",
+        );
+        assert!(
+            isolated
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("接続先のない壁")
+        );
+        wall_edit(&mut s, Property::Cuts, 0, &[6], "");
+        let g = s.project.walls[0].diagram.as_ref().unwrap();
+        assert_eq!(g.slits.len(), 1);
+        for &[a, b] in &g.slits {
+            assert_eq!(dist(a, b), 2000.);
+        }
+        assert!(
+            attributes::edit(
+                &s,
+                Property::Cuts,
+                1,
+                [false, false, false, false, true, false, false, false],
+                ""
+            )
+            .is_err()
+        );
+        wall_edit(&mut s, Property::Opening, 1, &[], "clear");
+        let wall = &s.project.model().wall_plates[0];
+        assert_eq!(wall.openings.len(), 1);
+        assert_eq!(wall.openings[0].width, 2000.);
+        assert!(wall.openings[0].reinforcement.is_some());
+        assert!(
+            s.project.walls[0]
+                .diagram
+                .as_ref()
+                .unwrap()
+                .slits
+                .is_empty()
+        );
+        assert!(!s.project.model().wall_layouts[0].divided());
+    }
+
+    #[test]
+    fn 壁符号は剛性を強制せず自重支持は外周の縁切りを守る() {
+        let mut s = wall_bay(7);
+        assert_eq!(s.project.walls[0].intended, Some(false));
+        assert_eq!(s.project.walls[0].seismic, Some(true));
+        assert!(s.project.walls[0].mismatch());
+        wall_edit(&mut s, Property::Weight, 4, &[], "0,0,70,30");
+        let info = &s.project.walls[0];
+        let g = info.diagram.as_ref().unwrap();
+        assert_eq!(
+            g.boundary_indices
+                .map(|i| info.support.as_ref().unwrap()[i]),
+            [0., 0., 0.7, 0.3]
+        );
+        wall_edit(&mut s, Property::Slit, 0, &[0, 1, 3], "");
+        assert_eq!(s.project.walls[0].seismic, Some(false));
+        assert!(!s.project.walls[0].mismatch());
+        assert!(s.project.walls[0].support.is_err());
+        assert!(attributes::edit(&s, Property::Weight, 2, [false; 8], "").is_err());
+        wall_edit(&mut s, Property::Weight, 1, &[], "");
+        assert!(s.project.walls[0].support.is_ok());
+        assert!(attributes::edit(&s, Property::Slit, 0, [true; 8], "").is_err());
+    }
+
+    #[test]
+    fn 壁面合わせと直接配置は未対応の解析を停止し解除できる() {
+        let mut s = wall_bay(7);
+        wall_edit(&mut s, Property::Alignment, 1, &[], "-125");
+        assert_eq!(
+            s.project.walls[0].diagram.as_ref().unwrap().offset_mm,
+            -125.
+        );
+        assert!(
+            s.project
+                .analysis_stop
+                .as_deref()
+                .unwrap()
+                .contains("剛体接続")
+        );
+        wall_edit(&mut s, Property::Alignment, 2, &[], "");
+        assert!(s.project.walls[0].diagram.as_ref().unwrap().offset_mm > 0.);
+        wall_edit(&mut s, Property::Alignment, 0, &[], "");
+        assert!(s.project.analysis_stop.is_none());
+        wall_edit(
+            &mut s,
+            Property::Rectangles,
+            0,
+            &[],
+            "1000,0,3000,900 1000,2900,3000,600",
+        );
+        assert_eq!(s.project.walls[0].diagram.as_ref().unwrap().parts.len(), 2);
+        assert!(
+            attributes::edit(
+                &s,
+                Property::Rectangles,
+                0,
+                [false; 8],
+                "0,0,3000,900 1000,0,3000,600"
+            )
+            .is_err()
+        );
+        assert!(attributes::edit(&s, Property::Opening, 0, [false; 8], "500,300,400,400").is_err());
+        wall_edit(&mut s, Property::Rectangles, 0, &[], "clear");
+        assert!(s.project.model().wall_layouts.is_empty());
     }
     #[test]
     fn 壁開口と外周スリットは互いの入力を保持する() {
@@ -1112,7 +1356,7 @@ mod tests {
             .unwrap();
         s.select([i], crate::state::Selection::Replace);
         let open =
-            |s: &State, input: &str| attributes::edit(s, Property::Opening, 0, [false; 6], input);
+            |s: &State, input: &str| attributes::edit(s, Property::Opening, 0, [false; 8], input);
         assert!(open(&s, "8800,200,400,1200").is_err());
         let d = open(&s, "500,300,1600,1200").unwrap();
         s.project.commit(d.ops, "開口").unwrap();
@@ -1121,7 +1365,7 @@ mod tests {
             &s,
             Property::Slit,
             0,
-            [true, false, false, true, false, false],
+            [true, false, false, true, false, false, false, false],
             "",
         )
         .unwrap();

@@ -177,6 +177,9 @@ impl Model {
     }
 
     fn wall_weight_inner(&self, plate: &WallPlate) -> Result<WallWeight, WallWeightError> {
+        if let Some(row) = self.wall_layout(plate.id) {
+            row.check_analysis(&self.wall_diagram(plate)?)?;
+        }
         scalar(plate.opening_weight, false, "開口部重量")?;
         for l in &plate.loads {
             scalar(l.value, false, "仕上げ・増打ち面荷重")?;
@@ -698,6 +701,7 @@ impl WallWeight {
 impl Model {
     /// 保存した階帯内訳が現在の壁実領域と一致するか。DL方式は比較対象外。
     pub fn validate_wall_weight_generation(&self) -> Result<(), String> {
+        self.check_wall_layout_analysis()?;
         if let Some(wall) = self.elements.iter().find(|e| {
             e.kind == super::ElementKind::Wall && !self.generated_wall_origins.contains_key(&e.id)
         }) {

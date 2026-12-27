@@ -36,7 +36,7 @@ pub mod model {
         KBraceWeightRule, LoadCase, LoadCaseKind, LoadCfg, LoadPurpose, LocalAxis,
         LumpedSkeletonInterval, LumpedVibrationDim, LumpedVibrationDir, MassMethod, Material,
         MaterialCategory, MemberLoad, MemberLoadExtent, MemberLoadKind, MemberPosition,
-        MiscWallBending, Model, MultiOpeningMode, NodalLoad, OneWayDir, OpeningBar,
+        MiscWallBending, Model, MultiOpeningMode, NodalLoad, OneWayDir, OpeningBar, OpeningLayout,
         OpeningReinforcement, PanelZoneMode, PerimeterMode, PerimeterSlab, PlateAssignment,
         PostDesignInput, PostLateralLoad, PropertyBasis, RcBeamReference, RcBrittleMember,
         RcBrittleSelection, RcColumnRankMethod, RcColumnShearMethod, RcCutoffLengths,
@@ -45,9 +45,10 @@ pub mod model {
         SecondaryMemberEnds, SecondaryMemberKind, SecondaryParent, Section, Slab, SlabAttachment,
         SlabPlate, SlabStraightBar, SlabTopReinforcement, SlabUsage, SlitStiffness,
         StandardFloorLoad, SteelDesignAttr, SteelShearCombination, Story, StoryLevelKind,
-        StoryStructure, SupportMemberId, VibrationThDir, WallDlSupport, WallOpening, WallPlate,
-        WallShearAreaMethod, WallSideColumnIndex, WallSlit, WallStiffnessBasis, ZoneSource,
-        EX_CASE_NAME, EY_CASE_NAME, RC_COLUMN_SPRING_LABEL, STEEL_NM_END_SPRING_LABEL,
+        StoryStructure, SupportMemberId, VibrationThDir, WallAlignment, WallDiagram, WallDlSupport,
+        WallLayout, WallOpening, WallPlate, WallShearAreaMethod, WallSideColumnIndex, WallSlit,
+        WallStiffnessBasis, ZoneSource, EX_CASE_NAME, EY_CASE_NAME, RC_COLUMN_SPRING_LABEL,
+        STEEL_NM_END_SPRING_LABEL,
     };
     pub use sepika_core::model::{
         GirderEnd, GirderEndProfile, MemberSplices, ProfileAlignment, ProfileLength,
@@ -140,9 +141,9 @@ pub mod edit {
         SetSlabAttachment, SetSlabOneWay, SetSlabPlacement, SetSlabSection,
         SetSlabTopReinforcement, SetSlabUsage, SetSlitFactors, SetStandardFloorLoad,
         SetSteelDesignAttr, SetSteelShearCombination, SetStoryFireproof, SetStoryLevel,
-        SetStoryLevelKind, SetStoryWeight, SetUltimateGravityCombination, SetWallPlateAttrs,
-        SetWallPlateRegionNoPlate, SetWallPlateSection, SetWallShearAreaMethod, StorySectionEdit,
-        UnsetFloorPlateRegion, UnsetWallPlateRegion, UpdateDamperDef,
+        SetStoryLevelKind, SetStoryWeight, SetUltimateGravityCombination, SetWallInput,
+        SetWallPlateAttrs, SetWallPlateRegionNoPlate, SetWallPlateSection, SetWallShearAreaMethod,
+        StorySectionEdit, UnsetFloorPlateRegion, UnsetWallPlateRegion, UpdateDamperDef,
     };
     pub use sepika_edit::{SetGirderProfiles, SetMemberSplices, SetSectionSplices};
 }

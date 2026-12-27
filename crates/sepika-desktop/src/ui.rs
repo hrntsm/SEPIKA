@@ -1,4 +1,4 @@
-use crate::editing::Tool;
+use crate::editing::{Tool, attributes::Property};
 use crate::{
     gpu::Renderer,
     icons::icon,
@@ -916,7 +916,7 @@ impl Shell {
                     .key_char
                     .as_ref()
                     .or_else(|| (k.key.len() == 1).then_some(&k.key))
-                    && self.command.len() < 224
+                    && self.command.len() < 2048
                     && !t.chars().any(char::is_control)
                 {
                     self.editor.input_changed();
@@ -980,7 +980,18 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "beam" | "joist" => Action::Build(Build::Begin(Tool::Beam)),
         "post" => Action::Build(Build::Begin(Tool::Post)),
         "slab" => Action::Build(Build::Begin(Tool::Slab)),
-        "wall" => Action::Build(Build::Begin(Tool::Wall)),
+        "wall" | "壁" => Action::Build(Build::Begin(Tool::Wall)),
+        "opening" | "壁開口" => Action::Build(Build::Begin(Tool::Attribute(Property::Opening))),
+        "slit" | "外周スリット" => {
+            Action::Build(Build::Begin(Tool::Attribute(Property::Slit)))
+        }
+        "cut" | "開口際スリット" => {
+            Action::Build(Build::Begin(Tool::Attribute(Property::Cuts)))
+        }
+        "walldl" | "壁自重" => Action::Build(Build::Begin(Tool::Attribute(Property::Weight))),
+        "walloffset" | "壁位置" => {
+            Action::Build(Build::Begin(Tool::Attribute(Property::Alignment)))
+        }
         "move" => Action::Build(Build::Begin(Tool::Move)),
         "delete" => Action::Build(Build::Begin(Tool::Delete)),
         "copy" => Action::Build(Build::Begin(Tool::Copy)),

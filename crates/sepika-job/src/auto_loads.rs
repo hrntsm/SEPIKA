@@ -133,6 +133,14 @@ pub fn compute_dl_beam_loads(
     Ok(loads)
 }
 
+/// 壁版の境界順の固定荷重負担率。支持先が解決できない場合は入力エラー。
+pub fn wall_support_ratios(
+    model: &Model,
+    plate: &sepika_core::model::WallPlate,
+) -> Result<Vec<f64>, JobError> {
+    sepika_load::wall_plate_load::dl_ratios(model, plate).map_err(JobError::InvalidInput)
+}
+
 /// 重力系（DL・LL(架構用)・LL(地震用)）の自動生成内容を計算する。
 pub fn compute_gravity_auto_load_cases(model: &Model) -> Result<AutoLoadComputeResult, JobError> {
     model
@@ -141,6 +149,9 @@ pub fn compute_gravity_auto_load_cases(model: &Model) -> Result<AutoLoadComputeR
     model
         .validate_member_weight_refs()
         .map_err(|error| crate::error::JobError::InvalidInput(error.to_string()))?;
+    model
+        .check_wall_layout_analysis()
+        .map_err(JobError::InvalidInput)?;
     for plate in &model.wall_plates {
         model
             .validate_wall_design_self_weight(plate)
@@ -148,7 +159,7 @@ pub fn compute_gravity_auto_load_cases(model: &Model) -> Result<AutoLoadComputeR
         model
             .wall_weight(plate)
             .map_err(crate::error::JobError::InvalidInput)?;
-        sepika_load::wall_plate_load::dl_ratios(model, plate).map_err(JobError::InvalidInput)?;
+        wall_support_ratios(model, plate)?;
     }
     let mut full = compute_gravity_auto_load_cases_impl(model)?;
     if model.wall_plates.is_empty()

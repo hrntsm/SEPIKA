@@ -175,6 +175,7 @@ impl WallPlate {
 impl Model {
     /// 不正な開口寸法・位置があれば壁版 ID と開口番号を含むエラーを返す。
     pub fn validate_wall_plate_openings(&self) -> Result<(), String> {
+        self.validate_wall_layouts()?;
         for plate in &self.wall_plates {
             for (i, opening) in plate.openings.iter().enumerate() {
                 opening.validate().map_err(|reason| {

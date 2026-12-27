@@ -7,6 +7,12 @@ pub enum Property {
     Transfer,
     Opening,
     Slit,
+    Cuts,
+    Weight,
+    WallLoads,
+    Alignment,
+    Bars,
+    Rectangles,
 }
 
 impl Property {
@@ -17,7 +23,13 @@ impl Property {
             Self::Zone => "剛域",
             Self::Transfer => "伝達方向",
             Self::Opening => "壁開口",
-            Self::Slit => "スリット",
+            Self::Slit => "外周スリット",
+            Self::Cuts => "開口際スリット",
+            Self::Weight => "自重支持",
+            Self::WallLoads => "開口重量・仕上げ",
+            Self::Alignment => "壁位置",
+            Self::Bars => "開口補強筋",
+            Self::Rectangles => "雑壁を直接配置",
         }
     }
     pub fn help(self) -> &'static str {
@@ -30,7 +42,25 @@ impl Property {
             }
             Self::Transfer => "床板の荷重伝達方向を選択してください。",
             Self::Opening => {
-                "壁始端からの距離, 下端からの高さ, 幅, 高さ（mm）。既存の補強筋は保持します。"
+                "始端距離,下端高さ,幅,高さ mm。例 OP1 500,300,1600,1200。登録済みは OP1 500,300。個別は符号を省略。"
+            }
+            Self::Cuts => {
+                "開口を選び、隅から次の開口または外周までの完全スリットを指定。左右は始端・終端側です。"
+            }
+            Self::WallLoads => {
+                "開口評価の壁高さ基準を選択。開口全体の重量 kN に続けて仕上げ等の面荷重 kN/m² を空白区切りで入力。例 0.8 0.3。不要な既存項目は 0 を指定。"
+            }
+            Self::Weight => {
+                "任意辺は始端柱,終端柱,下梁,上梁の順に％を入力。例 0,0,70,30。地震用の階配分は別設定です。"
+            }
+            Self::Alignment => {
+                "始端から終端を見て左が＋側。偏心は mm。面合わせは始端柱の面に追従します。"
+            }
+            Self::Bars => {
+                "単層 1 または複層 2 に続けて 辺 斜め 隅 の順に指定。例 1 2-D13-SD295 - 2-D13-SD295。4か所の個別指定は / で区切ります。"
+            }
+            Self::Rectangles => {
+                "W 符号の壁に始端距離,下端高さ,幅,高さ mm を入力。複数は空白区切り。開口とは併用できません。"
             }
             Self::Slit => "完全スリットを設ける壁外周を選択。柱際は下端の節点番号で示します。",
         }
@@ -69,39 +99,7 @@ impl Property {
                 f.mode = DIRECTIONS.iter().position(|d| *d == dir).unwrap();
                 f.caption = format!("現在　{}", f.labels[f.mode]);
             }
-            Self::Slit | Self::Opening => {
-                let wall = wall(model, m)?;
-                let [a, b] = wall
-                    .column_face_nodes(model)
-                    .ok_or_else(|| anyhow!("四隅に節点のある壁を選択してください"))?;
-                if self == Self::Slit {
-                    f.labels = vec![
-                        format!("柱際 #{}", a.0),
-                        format!("柱際 #{}", b.0),
-                        "下梁際".into(),
-                        "上梁際".into(),
-                    ];
-                    f.checked[..2].copy_from_slice(&wall.slit.column_face);
-                    f.checked[2..4].copy_from_slice(&wall.slit.beam_face);
-                    f.caption = "外周の縁切り".into();
-                } else {
-                    f.caption = format!(
-                        "始端 #{} → #{}　既存 {} か所",
-                        a.0,
-                        b.0,
-                        wall.openings.len()
-                    );
-                    f.labels.push("追加".into());
-                    for (i, o) in wall.openings.iter().enumerate() {
-                        f.labels.push(format!("開口 {}", i + 1));
-                        if index == i + 1 {
-                            let [x, z] = o.offset.ok_or_else(|| anyhow!("開口位置が未入力です"))?;
-                            f.input = values([x, z, o.width, o.height]);
-                        }
-                    }
-                    f.mode = index;
-                }
-            }
+            property => return super::wall::fields(model, wall(model, m)?, property, index),
         }
         Ok(f)
     }
@@ -119,7 +117,7 @@ const DIRECTIONS: [Option<OneWayDir>; 4] = [
 
 #[derive(Default)]
 pub struct Fields {
-    pub checked: [bool; 6],
+    pub checked: [bool; 8],
     pub labels: Vec<String>,
     pub input: String,
     pub mode: usize,
@@ -145,35 +143,11 @@ fn wall<'a>(model: &'a Model, m: &Member) -> Result<&'a WallPlate> {
         .ok_or_else(|| anyhow!("壁版を選択してください"))
 }
 
-pub fn outline(model: &Model, wall: &WallPlate, o: &WallOpening) -> Option<Vec<Coord>> {
-    let [i, j] = wall.column_face_nodes(model)?;
-    let a = model.node(i)?.coord;
-    let b = model.node(j)?.coord;
-    let span = (a[0] - b[0]).hypot(a[1] - b[1]);
-    if span <= 0. || (a[2] - b[2]).abs() > 1e-6 {
-        return None;
-    }
-    let pt = |u: f64, v: f64| {
-        [
-            a[0] + (b[0] - a[0]) * u / span,
-            a[1] + (b[1] - a[1]) * u / span,
-            a[2] + v,
-        ]
-    };
-    let [x, z] = o.offset?;
-    Some(vec![
-        pt(x, z),
-        pt(x + o.width, z),
-        pt(x + o.width, z + o.height),
-        pt(x, z + o.height),
-    ])
-}
-
 pub fn edit(
     s: &State,
     property: Property,
     mode: usize,
-    flags: [bool; 6],
+    flags: [bool; 8],
     input: &str,
 ) -> Result<Draft> {
     let (model, m) = target(s)?;
@@ -260,85 +234,8 @@ pub fn edit(
             }));
             ["二方向", "X", "Y", "短辺"][mode].into()
         }
-        Property::Opening | Property::Slit => {
-            let w = wall(model, m)?;
-            let mut attr = SetWallPlateAttrs {
-                id: w.id,
-                opening_height_uses_beam_tops: w.opening_height_uses_beam_tops,
-                dl_support: w.dl_support,
-                self_weight_shares: w.self_weight_shares.clone(),
-                opening_weight: w.opening_weight,
-                openings: w.openings.clone(),
-                loads: w.loads.clone(),
-                slit: w.slit,
-            };
-            let text = if property == Property::Slit {
-                attr.slit = WallSlit {
-                    column_face: [flags[0], flags[1]],
-                    beam_face: [flags[2], flags[3]],
-                };
-                format!("外周 {} 辺", flags[..4].iter().filter(|x| **x).count())
-            } else {
-                let [x, z, width, height] = numbers::<4>(input)?;
-                let mut o = WallOpening {
-                    offset: Some([x, z]),
-                    width,
-                    height,
-                    reinforcement: None,
-                };
-                if mode > 0 {
-                    o.reinforcement = attr.openings[mode - 1].reinforcement.clone()
-                }
-                o.validate().map_err(anyhow::Error::msg)?;
-                let vertices = outline(model, w, &o)
-                    .ok_or_else(|| anyhow!("壁下端が水平な四辺形を選択してください"))?;
-                let [a, b] = w.column_face_nodes(model).unwrap();
-                let start = model.node(a).unwrap().coord;
-                let span = dist(start, model.node(b).unwrap().coord);
-                let top = m
-                    .reference
-                    .iter()
-                    .map(|p| p[2])
-                    .fold(f64::NEG_INFINITY, f64::max);
-                ensure!(
-                    m.reference.iter().all(|p| (p[2] - start[2]).abs() < 1e-6
-                        || ((p[2] - top).abs() < 1e-6
-                            && [a, b].iter().any(|id| {
-                                let q = model.node(*id).unwrap().coord;
-                                (p[0] - q[0]).hypot(p[1] - q[1]) < 1e-6
-                            }))),
-                    "矩形壁を選択してください"
-                );
-                ensure!(
-                    x >= 0. && z >= 0. && x + width <= span && z + height <= top - start[2],
-                    "開口が壁の外に出ています"
-                );
-                for (i, other) in attr.openings.iter().enumerate() {
-                    if mode == i + 1 {
-                        continue;
-                    }
-                    let [u, v] = other
-                        .offset
-                        .ok_or_else(|| anyhow!("既存開口の位置を確認してください"))?;
-                    ensure!(
-                        x + width <= u
-                            || u + other.width <= x
-                            || z + height <= v
-                            || v + other.height <= z,
-                        "開口 {} と重複します",
-                        i + 1
-                    );
-                }
-                d.lines = vec![vertices];
-                if mode == 0 {
-                    attr.openings.push(o)
-                } else {
-                    attr.openings[mode - 1] = o
-                }
-                format!("{}　{input} mm", if mode == 0 { "追加" } else { "変更" })
-            };
-            d.ops.push(Box::new(attr));
-            text
+        property => {
+            return super::wall::edit(model, m, wall(model, m)?, property, mode, flags, input);
         }
     };
     ensure!(!d.ops.is_empty(), "変更はありません");

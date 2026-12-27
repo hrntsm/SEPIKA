@@ -6,6 +6,13 @@ use crate::{
 use sepika_app::section_view::{section_inner_outline, section_outline};
 pub type Point = [f32; 2];
 pub const ORANGE: u32 = 0xd65b20;
+fn wall_layer(g: &sepika_app::model::WallDiagram, point: Coord, reference: bool) -> Coord {
+    if reference {
+        std::array::from_fn(|k| point[k] - g.offset_mm * g.normal[k])
+    } else {
+        point
+    }
+}
 pub struct Line(Point, Point, f32, u32, f32, bool);
 impl Line {
     pub fn vertices(&self, size: Point) -> [f32; 12] {
@@ -256,7 +263,25 @@ impl Sheet {
             } else {
                 &m.actual
             };
-            let points = coords.iter().map(|&p| proj.map(p)).collect::<Vec<_>>();
+            let mut points = coords.iter().map(|&p| proj.map(p)).collect::<Vec<_>>();
+            let mut contours = vec![];
+            if let Some(id) = m.wall
+                && let Some(g) = &s.project.walls[id.index()].diagram
+            {
+                let model = s.project.model();
+                let rectangle = |r| {
+                    g.rectangle(r)
+                        .map(|pt| proj.map(wall_layer(g, pt, s.layer == 1)))
+                };
+                if let Some(layout) = model.wall_layout(id)
+                    && let Some((first, rest)) = layout.rectangles_mm.split_first()
+                {
+                    points = rectangle(*first).to_vec();
+                    contours.extend(rest.iter().map(|&r| rectangle(r)));
+                } else if let Some(w) = model.wall_plate(id) {
+                    contours.extend(w.openings.iter().filter_map(|o| o.rect()).map(rectangle));
+                }
+            }
             let depth =
                 coords.iter().map(|&p| dot(p, proj.depth)).sum::<f64>() / coords.len() as f64;
             let width = if m.plate() {
@@ -271,6 +296,7 @@ impl Sheet {
             sheet.shapes.push(Shape {
                 id,
                 points,
+                contours,
                 width,
                 depth,
                 plate: m.plate(),
@@ -351,14 +377,44 @@ impl Sheet {
                     sheet.note(center, m.key.clone(), false, Some(shape.id));
                 }
             }
-            if view != View::Plan
-                && let Some(w) = m.wall.and_then(|id| s.project.model().wall_plate(id))
+            if let Some(id) = m.wall
+                && let Some(g) = &s.project.walls[id.index()].diagram
             {
-                for o in &w.openings {
-                    if let Some(points) =
-                        crate::editing::attributes::outline(s.project.model(), w, o)
-                    {
-                        sheet.trace(&points, 0x475d85, 2.);
+                let at = |pt| wall_layer(g, pt, s.layer == 1);
+                for slit in &g.slits {
+                    sheet.trace(&slit.map(at), ORANGE, 4.);
+                }
+                if view != View::Plan && s.labels {
+                    let model = s.project.model();
+                    for part in &g.parts {
+                        let mut text = s.project.mark(m).to_owned();
+                        if part.name != "壁版" {
+                            text.push_str(part.name);
+                        }
+                        sheet.note(proj.map(at(part.label)), text, false, Some(shape.id));
+                    }
+                    if let Some(w) = model.wall_plate(id) {
+                        for (i, o) in w.openings.iter().enumerate() {
+                            let Some([x, z, r, t]) = o.rect() else {
+                                continue;
+                            };
+                            let mark = model
+                                .wall_layout(id)
+                                .and_then(|l| l.openings.get(i))
+                                .map(|a| a.mark.as_str())
+                                .unwrap_or("");
+                            let label = if mark.is_empty() {
+                                format!("開口{}", i + 1)
+                            } else {
+                                mark.to_owned()
+                            };
+                            sheet.note(
+                                proj.map(at(g.point((x + r) / 2., (z + t) / 2.))),
+                                label,
+                                false,
+                                Some(shape.id),
+                            );
+                        }
                     }
                 }
             }
@@ -504,15 +560,13 @@ impl Sheet {
     }
     fn hatch(&mut self, shape: &Shape, color: u32) {
         let mut y = shape
-            .points
-            .iter()
+            .vertices()
             .map(|p| p[1])
             .fold(f32::INFINITY, f32::min)
             .max(self.rect.y)
             + 4.;
         let bottom = shape
-            .points
-            .iter()
+            .vertices()
             .map(|p| p[1])
             .fold(f32::NEG_INFINITY, f32::max)
             .min(self.rect.y + self.rect.h);

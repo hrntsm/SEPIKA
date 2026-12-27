@@ -458,8 +458,74 @@ impl Controls<'_, '_> {
             }
             use crate::editing::attributes::Property::*;
             let mut attrs = vec![];
-            if m.wall.is_some() {
-                attrs.extend([Opening, Slit])
+            if let Some(id) = m.wall {
+                use crate::editing::wall::{connected, ratio_text};
+                let report = &p.walls[id.index()];
+                let label = |v| match v {
+                    Some(true) => "耐震壁",
+                    Some(false) => "雑壁等",
+                    None => "未判定",
+                };
+                box_ = box_.child(bold(format!(
+                    "想定 {}　自動 {}",
+                    label(report.intended),
+                    label(report.seismic)
+                )));
+                if report.mismatch() {
+                    box_ = box_.child(
+                        div()
+                            .text_color(rgb(HOT))
+                            .child("Warn　符号と自動判定が異なります"),
+                    );
+                }
+                if let Some(issue) = &report.issue {
+                    box_ = box_.child(div().text_color(rgb(HOT)).child(format!("Error　{issue}")));
+                }
+                if let Some(g) = &report.diagram {
+                    box_ = box_.child(div().child(format!(
+                        "壁偏心 {:.1} mm　完全スリット {} 本",
+                        g.offset_mm,
+                        g.slits.len()
+                    )));
+                    if let Ok(ratios) = &report.support {
+                        box_ =
+                            box_.child(div().child(format!("自重支持　{}", ratio_text(g, ratios))));
+                    } else if let Err(reason) = &report.support {
+                        box_ = box_
+                            .child(div().text_color(rgb(HOT)).child(format!("Error　{reason}")));
+                    }
+                    if g.parts.len() > 1 || g.parts.first().is_some_and(|v| v.name != "壁版") {
+                        box_ = box_.child(bold("分割部分・軸基準面積・接続先"));
+                        for part in &g.parts {
+                            box_ = box_.child(div().child(format!(
+                                "{} {}　{:.2} m²　{}",
+                                p.mark(m),
+                                part.name,
+                                part.area_mm2 / 1e6,
+                                connected(part.connected)
+                            )));
+                        }
+                    }
+                }
+                for pair in [[Opening, Bars], [Slit, Cuts], [Weight, Alignment]] {
+                    box_ = box_.child(row().my(px(3.)).children(pair.map(|a| {
+                        self.button(
+                            a.name(),
+                            Action::Build(Build::Begin(Tool::Attribute(a))),
+                            false,
+                        )
+                        .flex_1()
+                        .bg(rgb(c.mint))
+                    })));
+                }
+                attrs.push(WallLoads);
+                if report.intended == Some(false)
+                    || p.model()
+                        .wall_layout(id)
+                        .is_some_and(|l| !l.rectangles_mm.is_empty())
+                {
+                    attrs.push(Rectangles);
+                }
             }
             if m.slab.is_some() {
                 attrs.push(Transfer)

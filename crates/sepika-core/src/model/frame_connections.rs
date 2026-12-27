@@ -300,6 +300,7 @@ impl Model {
 
     /// 分割区間を従来の独立部材として計算すると荷重・材端条件・検定長が変わるため止める。
     pub fn check_frame_analysis(&self) -> Result<(), String> {
+        self.check_wall_layout_analysis()?;
         if !self.edge_slabs.is_empty() {
             return Err(
                 "張出し床板を含む場合は新UIの区間対応の線形応力解析を使用してください".into(),
@@ -318,6 +319,7 @@ impl Model {
 
     /// 線形解析で共有する節点と区間。耐震壁周辺材の分割・交差部の座屈拘束は扱わない。
     pub fn linear_frame_topology(&self) -> Result<FrameTopology, String> {
+        self.check_wall_layout_analysis()?;
         self.resolve_girder_profiles()?;
         let topology = self.frame_topology()?;
         if self.frame_connections.iter().all(|c| {

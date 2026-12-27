@@ -32,8 +32,8 @@ pub mod weight_preparation;
 
 pub use auto_loads::{
     apply_auto_load_cases, compute_auto_load_cases, compute_dl_beam_loads,
-    compute_gravity_auto_load_cases, compute_seismic_auto_load_cases, AutoLoadCaseContent,
-    AutoLoadComputeResult,
+    compute_gravity_auto_load_cases, compute_seismic_auto_load_cases, wall_support_ratios,
+    AutoLoadCaseContent, AutoLoadComputeResult,
 };
 pub use design_q0::{
     gravity_case_ids_for_design, gravity_case_ids_for_seismic_weight,

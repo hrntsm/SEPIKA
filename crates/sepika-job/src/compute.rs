@@ -23,6 +23,9 @@ pub(crate) fn expand_walls(
         .validate_wall_primary_materials()
         .map_err(JobError::InvalidInput)?;
     model
+        .check_wall_layout_analysis()
+        .map_err(JobError::InvalidInput)?;
+    model
         .validate_wall_attr_refs()
         .map_err(|e| JobError::InvalidInput(e.to_string()))?;
     model
