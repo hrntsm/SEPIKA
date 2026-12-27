@@ -6,6 +6,15 @@ mod gpu;
 mod icons;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
+mod pick;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod prefs;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod project;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod scene;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -35,7 +44,7 @@ fn main() {
             ..Default::default()
         };
         if let Some(bar) = options.titlebar.as_mut() {
-            bar.title = Some("SEPIKA  |  建物入力プレビュー".into());
+            bar.title = Some("SEPIKA  |  建物入力・閲覧".into());
         }
         cx.open_window(options, |window, cx| {
             let main = window.window_handle().window_id();

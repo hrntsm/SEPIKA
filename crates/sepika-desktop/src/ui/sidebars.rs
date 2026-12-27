@@ -13,9 +13,15 @@ impl Controls<'_, '_> {
             .bg(rgb(c.rail))
             .border_r_1()
             .border_color(rgb(c.line))
-            .child(title("●　建物構成"))
-            .child(div().px(px(7.)).mb(px(6.)).child("⌄　青葉事務所"));
-        for i in (0..3).rev() {
+            .child(title("●　建物構成　FL"))
+            .child(
+                div()
+                    .px(px(7.))
+                    .mb(px(6.))
+                    .truncate()
+                    .child(s.project.title.clone()),
+            );
+        for i in (0..s.project.model.stories.len()).rev() {
             tree = tree.child(
                 self.button("", Action::Level(i), false)
                     .h(px(33.))
@@ -23,9 +29,14 @@ impl Controls<'_, '_> {
                         d.bg(rgb(c.mint)).border_1().border_color(rgb(c.line))
                     })
                     .child(icon("story", 17.).text_color(rgb(c.bar)))
-                    .child(bold(LEVELS[i]))
+                    .child(bold(s.project.level(i)))
                     .child(spacer())
-                    .child(["±0", "+3,600", "+7,200"][i]),
+                    .child(
+                        s.project.model.stories[i]
+                            .fl_mm()
+                            .map(|z| format!("{z:+.0}"))
+                            .unwrap_or_else(|| "—".to_owned()),
+                    ),
             );
         }
         tree = tree.child(
@@ -44,22 +55,20 @@ impl Controls<'_, '_> {
                     .child(v.title()),
             );
         }
+
         tree = tree.child(
-            title("●　大梁　X方向")
+            title("●　通り芯")
                 .border_t_1()
                 .border_color(rgb(c.line))
-                .pt(px(10.)),
+                .pt(px(8.)),
         );
-        for (i, axis) in AXES.iter().enumerate() {
+        for (i, a) in s.project.axes.iter().enumerate() {
             tree = tree.child(
-                self.button(
-                    format!("G1　{axis}"),
-                    Action::Select(i),
-                    s.selected == Some(i),
-                )
-                .h(px(31.))
-                .child(spacer())
-                .child(format!("#{}", s.member(i))),
+                self.button("", Action::Axis(i), false)
+                    .justify_start()
+                    .when(s.axis == i, |d| d.bg(rgb(c.mint)))
+                    .child(icon("brace", 16.))
+                    .child(a.name.clone()),
             );
         }
         tree
@@ -83,30 +92,32 @@ impl Controls<'_, '_> {
                     .child(self.button("閉じる", Action::Inspector, false)),
             );
         let Some(i) = s.selected else {
-            return box_.child(div().mt(px(20.)).child("図または部材表で G1 を選択"));
+            return box_
+                .child(div().my(px(20.)).child("図または部材表で対象を選択"))
+                .child(div().text_size(px(12.)).child("Shift で追加、Ctrl で除外"))
+                .child(div().child("右へドラッグで完全包含"))
+                .child(div().child("左へドラッグで交差選択"));
         };
+        let p = &s.project;
+        let m = &p.members[i];
         box_ = box_
             .child(
                 row()
-                    .my(px(4.))
-                    .child(bold("G1　大梁").text_size(px(17.)))
+                    .my(px(8.))
+                    .child(bold(format!("{}　{}", p.mark(m), m.kind)).text_size(px(17.)))
                     .child(spacer())
-                    .child(format!("#{}", s.member(i))),
+                    .child(m.key.clone()),
             )
-            .child(format!("{}　X2–X3　{}", LEVELS[s.level], AXES[i]))
             .child(
                 row()
-                    .my(px(7.))
-                    .rounded(px(10.))
-                    .bg(rgb(c.rail))
-                    .p(px(3.))
-                    .children(["全体", "区間 A", "区間 B"].into_iter().enumerate().map(
-                        |(i, t)| {
-                            self.button(t, Action::Part(i), i == s.part)
-                                .flex_1()
-                                .px(px(1.))
-                        },
-                    )),
+                    .my(px(5.))
+                    .p(px(6.))
+                    .rounded(px(8.))
+                    .bg(rgb(PEACH))
+                    .text_color(rgb(HOT))
+                    .child(bold(format!("{} 件選択", s.selection.len())))
+                    .child(spacer())
+                    .child(if s.segment { "個別区間" } else { "全体" }),
             )
             .child(
                 row().mb(px(6.)).children(
@@ -115,68 +126,62 @@ impl Controls<'_, '_> {
                         .enumerate()
                         .map(|(i, t)| {
                             self.button(t, Action::Tab(i), i == s.tab)
+                                .px(px(2.))
                                 .flex_1()
-                                .px(px(1.))
                         }),
                 ),
             );
-        let fields = match s.tab {
+        let grid = p.grid(m);
+        let mut fields = match s.tab {
             0 => vec![
-                ("種別", "鉄骨大梁"),
-                ("符号", "G1"),
-                ("階", LEVELS[s.level]),
-                ("通り", AXES[i]),
-                ("長さ", "9,000 mm"),
-                ("方向", "X2 → X3"),
+                ("種別", m.kind.to_owned()),
+                ("符号", p.mark(m).to_owned()),
+                ("階", p.story(m).to_owned()),
+                ("通り", if grid.is_empty() { "—".into() } else { grid }),
+                ("長さ mm", m.length()),
+                ("材料", p.material(m).into()),
+                ("断面 mm", p.size(m, 1)),
             ],
             1 => {
-                box_ = box_.child(
-                    row()
-                        .gap(px(15.))
-                        .px(px(8.))
-                        .py(px(6.))
-                        .child(icon("sect", 46.).text_color(rgb(c.accent)))
-                        .child(
-                            div()
-                                .child(bold("H-500×200").text_size(px(14.)))
-                                .child("×10×16　SN490B"),
-                        ),
-                );
-                vec![
-                    ("中央", "H-500×200"),
-                    ("X2端", "H-600×200"),
-                    ("端部断面長", "1,200 mm"),
-                    ("ハンチ長", "900 mm"),
-                    ("継手仕様", "断面に従う"),
-                ]
+                let mut rows = vec![("材料", p.material(m).to_owned())];
+                for (pos, label) in ["i 端", "中央", "j 端"].into_iter().enumerate() {
+                    if m.plate() && pos != 1 {
+                        continue;
+                    }
+                    let mark = p.section(m, pos).map_or("—", |s| &s.name);
+                    rows.push((
+                        if m.plate() { "板厚" } else { label },
+                        format!("{}　{}", mark, p.size(m, pos)),
+                    ));
+                }
+                rows
             }
-            _ => vec![
-                ("検定対象", "G1 全長"),
-                ("区間 A", "0 – 4,500"),
-                ("区間 B", "4,500 – 9,000"),
-                ("単位", "mm"),
-                ("検定状態", "未検定"),
-            ],
+            _ => vec![("入力 ID", m.key.clone()), ("検定範囲", "未接続".into())],
         };
+        if s.tab == 0
+            && let [a, b] = m.actual[..]
+        {
+            for (label, pt) in [("i 端", a), ("j 端", b)] {
+                fields.push((label, format!("{:.0}, {:.0}, {:.0}", pt[0], pt[1], pt[2])));
+            }
+        }
         for (k, v) in fields {
             box_ = box_.child(
                 row()
                     .h(px(28.))
                     .border_b_1()
                     .border_color(rgb(c.line))
-                    .child(div().w(px(90.)).p(px(4.)).bg(rgb(c.rail)).child(k))
+                    .child(div().w(px(64.)).p(px(4.)).bg(rgb(c.rail)).child(k))
                     .child(spacer())
-                    .child(bold(v)),
+                    .child(bold(v).truncate()),
             );
-            if k == "X2端" {
-                let diagram=br#"<svg xmlns="http://www.w3.org/2000/svg" width="180" height="36" viewBox="0 0 180 36"><path d="M2 5H178V19H80L46 29H2Z M46 5V34 M80 5V29" fill="none" stroke="black" stroke-width="2"/></svg>"#;
+        }
+        if s.selection.len() > 1 {
+            box_ = box_.child(div().mt(px(8.)).child("選択中の部材"));
+            for &j in s.selection.iter().take(30) {
                 box_ = box_.child(
-                    svg()
-                        .data(diagram)
-                        .w_full()
-                        .h(px(36.))
-                        .mt(px(3.))
-                        .text_color(rgb(c.accent)),
+                    self.button(s.describe(j), Action::Select(j), j == i)
+                        .justify_start(),
                 );
             }
         }

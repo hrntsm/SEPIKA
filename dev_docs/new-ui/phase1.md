@@ -1,5 +1,7 @@
 # Phase 1　Windows用メイン画面
 
+以下は Phase 1 完了時の記録。現在の読込・表示・選択と試し方は [Phase 2](phase2.md) を参照する。
+
 [設計記録に戻る](README.md) · [採用した構成](../adr/0321-new-ui-rendering.md) · [建物入力の合意](building.md)
 
 ## 起動

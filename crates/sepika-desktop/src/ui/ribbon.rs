@@ -33,18 +33,32 @@ impl Controls<'_, '_> {
                     .border_l_1()
                     .border_color(rgb(c.mint))
                     .text_size(px(14.))
-                    .child("青葉事務所 新築工事"),
+                    .max_w(px(w * 0.29))
+                    .truncate()
+                    .child(s.project.title.clone()),
             )
-            .child("鉄骨造　地上3階")
+            .child(format!(
+                "{} 階層　{} 件",
+                s.project.model.stories.len(),
+                s.project.members.len()
+            ))
             .child(
                 div()
                     .rounded(px(7.))
                     .px(px(8.))
                     .bg(rgb(c.mint))
                     .text_color(rgb(c.bar))
-                    .child("表示例"),
+                    .child(if s.project.path.is_some() {
+                        "読取専用"
+                    } else {
+                        "表示例"
+                    }),
             )
             .child(spacer())
+            .child(
+                self.button("開く　Ctrl＋O", Action::Open, false)
+                    .bg(rgb(c.mint)),
+            )
             .child(
                 self.button("?　操作ガイド", Action::Dock(Dock::Help), false)
                     .bg(rgb(c.mint)),
@@ -78,18 +92,23 @@ impl Controls<'_, '_> {
         }
         tabs = tabs.child(spacer()).child(
             row().rounded(px(15.)).p(px(3.)).bg(rgb(WHITE)).children(
-                [Layout::Standard, Layout::Orbit, Layout::Pair]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, l)| {
-                        self.button("", Action::Layout(l), s.layout == l)
-                            .rounded(px(13.))
-                            .child(
-                                icon(["plan", "cube", "split"][i], 15.)
-                                    .text_color(rgb(if s.layout == l { WHITE } else { c.bar })),
-                            )
-                            .child(["標準", "立体図", "二図＋表"][i])
-                    }),
+                [
+                    Layout::Standard,
+                    Layout::Orbit,
+                    Layout::Pair,
+                    Layout::Triple,
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    self.button("", Action::Layout(l), s.layout == l)
+                        .rounded(px(13.))
+                        .child(
+                            icon(["plan", "cube", "split", "split"][i], 15.)
+                                .text_color(rgb(if s.layout == l { WHITE } else { c.bar })),
+                        )
+                        .child(["標準", "立体図", "二図＋表", "三図"][i])
+                }),
             ),
         );
         let mut strip = row()
@@ -180,7 +199,7 @@ impl Controls<'_, '_> {
                 Action::Dock(Dock::Palette),
                 s.dock == Dock::Palette,
             ))
-            .child(tile("二図", "split", Action::Split, s.dual))
+            .child(tile("貫通", "pick", Action::Through, s.through))
             .child(tile("全体表示", "reset", Action::Fit, false));
         at(0., 0., w, HEADER).child(brand).child(tabs).child(strip)
     }

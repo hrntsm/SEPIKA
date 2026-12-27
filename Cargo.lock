@@ -7434,6 +7434,9 @@ dependencies = [
  "gpui_platform",
  "pollster",
  "raw-window-handle",
+ "sepika-app",
+ "serde",
+ "serde_json",
  "wgpu 29.0.3",
  "windows 0.62.2",
 ]

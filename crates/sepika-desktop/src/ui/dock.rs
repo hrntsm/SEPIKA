@@ -45,27 +45,48 @@ impl Controls<'_, '_> {
         match s.dock {
             Dock::Command => {
                 area = area.children(shell.history.iter().map(|msg| {
+                    let (label, body) = msg
+                        .split_once('　')
+                        .filter(|(l, _)| matches!(*l, "Error" | "Warn"))
+                        .unwrap_or(("Info", msg.as_str()));
                     row()
-                        .h(px(32.))
-                        .child(bold("Info").rounded(px(9.)).bg(rgb(c.mint)).px(px(8.)))
-                        .child(msg.clone())
+                        .min_h(px(32.))
+                        .child(
+                            bold(label)
+                                .rounded(px(9.))
+                                .bg(rgb(if label == "Info" { c.mint } else { PEACH }))
+                                .px(px(8.)),
+                        )
+                        .child(body.to_owned())
                 }));
             }
             Dock::Members | Dock::Sections => {
-                area = area.child(table::contents(s, s.dock, self.cx.entity()));
+                area = area.child(table::contents(
+                    s,
+                    s.dock,
+                    self.cx.entity(),
+                    h - f.bottom - DOCK_TAB - FOOT,
+                    &shell.table_scroll,
+                ));
             }
             Dock::Messages => {
+                area = area.children(s.project.warnings.iter().map(|w| {
+                    row()
+                        .my(px(3.))
+                        .child(bold("Warn").text_color(rgb(HOT)))
+                        .child(w.clone())
+                }));
                 area = area.child(
                     div()
                         .pt(px(12.))
-                        .child("準備計算は未実行です。表示例には解析結果がありません。"),
+                        .child("この画面では準備計算を実行していません。"),
                 );
             }
             Dock::Help => {
                 let help = [
-                    "右ドラッグ　平面は移動、立体は回転　／　Shift＋右　移動　／　ホイール　ズーム　／　Ctrl＋Shift＋クリック　G1 の区間選択",
-                    "コマンド　plan ・ 3d ・ front ・ split ・ fit ・ 1f ～ 3f ・ #301 ・ table ・ theme　　Enter で確定、Esc で取消",
-                    "表示例では G1 の選択と表示の変更ができます。物件の編集や計算は行いません。",
+                    "右ドラッグ　平面は移動、立体は回転　／　Shift＋右　移動　／　Ctrl＋右・ホイール　ズーム",
+                    "左ドラッグ　右へ完全包含、左へ交差　／　Shift 追加・Ctrl 除外・Ctrl＋Shift 個別区間　／　貫通で奥も選択",
+                    "open ・ plan ・ 3d ・ front ・ triple ・ fit ・ 階名 ・ 通り名 ・ 部材番号 ・ table ・ theme　　Enter 確定、Esc 取消",
                 ];
                 area = area.children(help.into_iter().map(|line| div().mt(px(7.)).child(line)));
             }
@@ -110,27 +131,25 @@ impl Controls<'_, '_> {
                 area = area.child(colors).child(grid);
             }
         }
-        let input =
-            row()
-                .h(px(33.))
-                .px(px(12.))
-                .w_full()
-                .border_t_1()
-                .border_color(rgb(c.line))
-                .child(icon("cmd", 16.).text_color(rgb(c.accent)))
-                .child(bold("コマンド"))
-                .child(div().ml(px(10.)).text_color(rgb(c.bar)).child(
-                    if shell.command.is_empty() {
-                        format!(
-                            "コマンドを入力　　plan  /  3d  /  front  /  fit  /  #{}",
-                            s.member(0)
-                        )
-                    } else {
-                        format!("{}│", shell.command)
-                    },
-                ))
-                .child(spacer())
-                .child(self.button("↵", Action::Submit, false).bg(rgb(c.rail)));
+        let input = row()
+            .h(px(33.))
+            .px(px(12.))
+            .w_full()
+            .border_t_1()
+            .border_color(rgb(c.line))
+            .child(icon("cmd", 16.).text_color(rgb(c.accent)))
+            .child(bold("コマンド"))
+            .child(div().ml(px(10.)).text_color(rgb(c.bar)).child(
+                if shell.command.is_empty() && shell.before_pick.is_some() {
+                    "選択中　　Enter・右クリックで確定　／　Esc で元の選択に戻す".into()
+                } else if shell.command.is_empty() {
+                    "コマンドを入力　　open  /  plan  /  3d  /  front  /  fit  /  部材番号".into()
+                } else {
+                    format!("{}│", shell.command)
+                },
+            ))
+            .child(spacer())
+            .child(self.button("↵", Action::Submit, false).bg(rgb(c.rail)));
         let status = row()
             .h(px(25.))
             .w_full()
@@ -138,19 +157,23 @@ impl Controls<'_, '_> {
             .text_color(rgb(WHITE))
             .px(px(12.))
             .gap(px(14.))
-            .child(format!("{} SL", LEVELS[s.level]))
-            .child("表示例")
+            .child(s.project.level(s.level).to_owned())
+            .child(s.project.axis(s.axis).to_owned())
+            .child(if shell.loading {
+                "読込中…"
+            } else if s.through {
+                "貫通選択"
+            } else {
+                "通常選択"
+            })
             .child(STAGES[s.stage])
             .child(spacer())
-            .child(if let Some(i) = s.selected {
-                format!(
-                    "G1　#{}　{}",
-                    s.member(i),
-                    ["全体", "区間 A", "区間 B"][s.part]
-                )
-            } else {
-                "未選択".into()
-            })
+            .child(
+                s.hover
+                    .map(|i| format!("候補　{}", s.describe(i)))
+                    .unwrap_or_default(),
+            )
+            .child(s.summary())
             .child("mm");
         at(0., f.bottom, w, h - f.bottom)
             .bg(rgb(WHITE))

@@ -1,13 +1,15 @@
 use crate::{
     gpu::Renderer,
     icons::icon,
-    scene::{AXES, ORANGE, Sheet},
+    scene::{Key, ORANGE, Sheet},
     state::*,
 };
+use crate::{pick, project::Project};
 use gpui::{
     Context, Div, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Render, ScrollDelta, ScrollEvent, Window, div, prelude::*, px, rgb, svg,
 };
+use std::path::PathBuf;
 
 #[derive(Clone, Copy)]
 struct Colors {
@@ -76,7 +78,10 @@ enum Action {
     View(View),
     Layer(usize),
     Select(usize),
-    Part(usize),
+    Axis(usize),
+    Open,
+    Through,
+    Profiles,
     Tab(usize),
     Theme(usize),
     Paper(usize),
@@ -99,7 +104,28 @@ struct Drag {
     moved: bool,
 }
 
+struct SavedSelection {
+    ids: std::collections::BTreeSet<usize>,
+    current: Option<usize>,
+    segment: bool,
+}
+struct WindowPick {
+    view: View,
+    start: [f32; 2],
+    end: [f32; 2],
+    mode: Selection,
+}
+impl WindowPick {
+    fn moved(&self) -> bool {
+        let d = offset(self.end, self.start);
+        d[0].hypot(d[1]) > 3.
+    }
+}
 pub struct Shell {
+    picking: Option<WindowPick>,
+    before_pick: Option<SavedSelection>,
+    loading: bool,
+    table_scroll: gpui::UniformListScrollHandle,
     focus: FocusHandle,
     renderer: Result<Renderer, String>,
     state: State,
@@ -118,7 +144,15 @@ impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self {
+        cx.on_release(|shell, _| {
+            let _ = crate::prefs::save(&shell.state);
+        })
+        .detach();
+        let mut shell = Self {
+            picking: None,
+            before_pick: None,
+            loading: false,
+            table_scroll: Default::default(),
             focus,
             renderer: Renderer::new(window).map_err(|e| format!("{e:#}")),
             state: State::default(),
@@ -126,12 +160,115 @@ impl Shell {
             drag: None,
             command: String::new(),
             previous: String::new(),
-            history: vec!["表示例　3階　G1 #301　全体を選択".into()],
+            history: vec!["表示例　Ctrl＋O で SEPIKA の物件（.ovika）を開けます".into()],
             started: false,
             dirty: true,
             detached: false,
             last: None,
+        };
+        if let Some(path) = std::env::args_os().nth(1) {
+            shell.open(path.into(), cx)
         }
+        shell
+    }
+    fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.log(format!("読込中　{}", path.display()));
+        let task = cx
+            .background_executor()
+            .spawn(async move { Project::open(path) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.loading = false;
+                match result {
+                    Ok(p) => {
+                        shell.log(format!(
+                            "{}　{} 件を読み込みました",
+                            p.title,
+                            p.members.len()
+                        ));
+                        for warning in &p.warnings {
+                            shell.log(format!("Warn　{warning}"))
+                        }
+                        shell.drag = None;
+                        shell.picking = None;
+                        shell.before_pick = None;
+                        shell.command.clear();
+                        shell.previous.clear();
+                        if let Err(e) = crate::prefs::save(&shell.state) {
+                            shell.log(format!("Warn　配置の保存に失敗しました　{e}"))
+                        }
+                        shell.state.load(p);
+                        crate::prefs::restore(&mut shell.state);
+                        shell.table_scroll = Default::default();
+                        shell.sheets.clear();
+                        shell.dirty = true;
+                    }
+                    Err(e) => {
+                        shell.state.dock = Dock::Command;
+                        shell.dirty = true;
+                        shell.log(format!("Error　{name}　{e}"))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn choose(&mut self, i: usize, mode: Selection, cx: &mut Context<Self>) {
+        if i >= self.state.project.members.len() {
+            return;
+        }
+        self.state.hover = None;
+        self.state.select([i], mode);
+        if mode != Selection::Remove {
+            self.state.locate(i);
+        }
+        self.changed(cx);
+    }
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(i) = self.state.selected {
+            self.table_scroll
+                .scroll_to_item(i, gpui::ScrollStrategy::Center)
+        }
+        self.log(self.state.summary());
+        self.dirty = true;
+        cx.notify();
+    }
+    fn finish_pick(&mut self, p: [f32; 2], cx: &mut Context<Self>) {
+        let Some(mut drag) = self.picking.take() else {
+            return;
+        };
+        let Some(sheet) = self.sheets.iter().find(|sh| sh.rect.contains(drag.start)) else {
+            return;
+        };
+        drag.end = p;
+        let r = sheet.rect;
+        let b = [p[0].clamp(r.x, r.x + r.w), p[1].clamp(r.y, r.y + r.h)];
+        let ids = if drag.moved() {
+            pick::rectangle(&sheet.shapes, drag.start, b, self.state.through)
+        } else {
+            pick::point(&sheet.shapes, drag.start, self.state.through)
+        };
+        self.state.select(ids, drag.mode);
+        if self.state.selection.len() == 1
+            && matches!(drag.mode, Selection::Replace | Selection::Segment)
+            && let Some(i) = self.state.selected
+        {
+            self.state.locate(i);
+        }
+        self.state.hover = None;
+        self.changed(cx);
     }
     fn log(&mut self, msg: String) {
         self.history.insert(0, msg);
@@ -142,7 +279,10 @@ impl Shell {
         let msg = match a {
             Action::Layout(l) => {
                 s.set_layout(l);
-                format!("画面配置　{}", ["標準", "立体図", "二図＋表"][l as usize])
+                format!(
+                    "画面配置　{}",
+                    ["標準", "立体図", "二図＋表", "三図"][l as usize]
+                )
             }
             Action::Dock(d) => {
                 s.dock = if s.dock == d && matches!(d, Dock::Help | Dock::Palette) {
@@ -173,8 +313,12 @@ impl Shell {
                 format!("{}　画面プレビュー", STAGES[i])
             }
             Action::Level(i) => {
-                s.level = i;
-                format!("{} に移動", LEVELS[i])
+                s.set_level(i);
+                if !s.dual || s.view == View::Elevation {
+                    s.view = View::Plan
+                }
+                s.expanded = false;
+                format!("{} に移動", s.project.level(i))
             }
             Action::View(v) => {
                 s.view = v;
@@ -183,20 +327,65 @@ impl Shell {
             }
             Action::Layer(i) => {
                 s.layer = i;
-                format!("表示例　{}", ["建物", "解析", "重ね表示"][i])
+                ["建物", "節点間", "重ね表示"][i].to_string()
             }
             Action::Select(i) => {
-                s.select(Some(i));
-                format!(
-                    "{}　G1 #{}　{} を選択",
-                    LEVELS[s.level],
-                    s.member(i),
-                    AXES[i]
-                )
+                self.choose(i, Selection::Replace, cx);
+                return;
             }
-            Action::Part(i) => {
-                s.part = i;
-                ["全体", "区間 A", "区間 B"][i].into()
+            Action::Open => {
+                if self.loading {
+                    return;
+                }
+                let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some("SEPIKA 物件（.ovika）を開く".into()),
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = paths.await;
+                    let _ = this.update(cx, |shell, cx| match result {
+                        Ok(Ok(Some(mut paths))) => {
+                            if let Some(path) = paths.pop() {
+                                shell.open(path, cx)
+                            }
+                        }
+                        Ok(Ok(None)) => {}
+                        _ => {
+                            shell.log("Error　ファイル選択に失敗しました".into());
+                            cx.notify()
+                        }
+                    });
+                })
+                .detach();
+                return;
+            }
+            Action::Axis(i) => {
+                s.set_axis(i);
+                if s.layout != Layout::Triple {
+                    s.view = View::Elevation
+                }
+                s.expanded = false;
+                format!("{} 通り", s.project.axis(i))
+            }
+            Action::Through => {
+                s.through = !s.through;
+                if s.through {
+                    "貫通選択"
+                } else {
+                    "通常選択"
+                }
+                .into()
+            }
+            Action::Profiles => {
+                s.profiles = !s.profiles;
+                if s.profiles {
+                    "実断面の輪郭"
+                } else {
+                    "軸線表示"
+                }
+                .into()
             }
             Action::Tab(i) => {
                 s.inspect = true;
@@ -221,6 +410,11 @@ impl Shell {
             }
             Action::Split => {
                 s.dual = !s.dual;
+                s.layout = if s.dual {
+                    Layout::Pair
+                } else {
+                    Layout::Standard
+                };
                 s.expanded = false;
                 "図の分割を切り替えました".into()
             }
@@ -250,26 +444,46 @@ impl Shell {
                 s.expanded = false;
                 s.inspect = true;
                 s.tab = if t == "断面" { 1 } else { 0 };
-                format!("{t}　表示例です。モデル編集は未接続です")
+                format!("{t}　閲覧中です。モデル編集は未接続です")
             }
             Action::Pick => {
+                self.before_pick.get_or_insert_with(|| SavedSelection {
+                    ids: s.selection.clone(),
+                    current: s.selected,
+                    segment: s.segment,
+                });
                 s.expanded = false;
                 s.dock = Dock::Command;
                 self.command.clear();
-                "図面の G1 を選択　Ctrl＋Shift で区間選択".into()
+                "部材を選択　Shift で追加、Ctrl で除外、Ctrl＋Shift で個別区間".into()
             }
             Action::Cancel => {
-                if self.drag.take().is_none() && self.command.is_empty() {
-                    if s.expanded {
+                if self.picking.take().is_none()
+                    && self.drag.take().is_none()
+                    && self.command.is_empty()
+                {
+                    if let Some(old) = self.before_pick.take() {
+                        s.selection = old.ids;
+                        if let Some(i) = old.current {
+                            self.table_scroll
+                                .scroll_to_item(i, gpui::ScrollStrategy::Center)
+                        }
+                        s.selected = old.current;
+                        s.segment = old.segment;
+                    } else if s.expanded {
                         s.expanded = false;
                     } else if s.dock != Dock::Command {
                         s.dock = Dock::Command;
                     } else {
-                        s.select(None);
+                        s.select([], Selection::Replace);
                     }
                 }
                 self.command.clear();
                 "取消".into()
+            }
+            Action::Submit if self.command.is_empty() && self.before_pick.is_some() => {
+                self.before_pick = None;
+                format!("確定　{}", s.summary())
             }
             Action::Submit => {
                 let cmd = if self.command.is_empty() {
@@ -280,7 +494,7 @@ impl Shell {
                 if cmd.is_empty() {
                     return;
                 }
-                if let Some(a) = parse(&cmd, s.level) {
+                if let Some(a) = parse(&cmd, &s.project) {
                     self.previous = cmd;
                     self.run(a, cx);
                     return;
@@ -289,12 +503,17 @@ impl Shell {
                 format!("コマンドを確認してください　{cmd}　F1 で操作ガイド")
             }
         };
+        self.state.hover = None;
         self.log(msg);
         self.dirty = true;
         cx.notify();
     }
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        if k.modifiers.control && k.key == "o" {
+            self.run(Action::Open, cx);
+            return;
+        }
         if k.modifiers.control || k.modifiers.alt {
             return;
         }
@@ -322,7 +541,7 @@ impl Shell {
     }
 }
 
-fn parse(raw: &str, level: usize) -> Option<Action> {
+fn parse(raw: &str, project: &Project) -> Option<Action> {
     Some(match raw.trim().to_lowercase().as_str() {
         "plan" | "top" | "伏図" => Action::View(View::Plan),
         "3d" | "perspective" | "立体図" => Action::View(View::Orbit),
@@ -332,12 +551,37 @@ fn parse(raw: &str, level: usize) -> Option<Action> {
         "table" => Action::Dock(Dock::Members),
         "help" | "?" => Action::Dock(Dock::Help),
         "theme" => Action::Dock(Dock::Palette),
-        "1f" => Action::Level(0),
-        "2f" => Action::Level(1),
-        "3f" => Action::Level(2),
+        "triple" => Action::Layout(Layout::Triple),
+        "open" => Action::Open,
+        "through" => Action::Through,
+        "profile" => Action::Profiles,
+        "select" => Action::Pick,
         id => {
-            let id = id.strip_prefix('#').unwrap_or(id).parse::<usize>().ok()?;
-            Action::Select((0..3).find(|i| (level + 1) * 100 + i * 3 + 1 == id)?)
+            if let Some(i) = project
+                .model
+                .stories
+                .iter()
+                .position(|s| s.name.eq_ignore_ascii_case(id))
+            {
+                Action::Level(i)
+            } else if let Some(i) = id
+                .strip_suffix('f')
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|n| n.checked_sub(1))
+                .filter(|&i| i < project.model.stories.len())
+            {
+                Action::Level(i)
+            } else if let Some(i) = project
+                .axes
+                .iter()
+                .position(|a| a.name.eq_ignore_ascii_case(id))
+            {
+                Action::Axis(i)
+            } else {
+                Action::Select(project.members.iter().position(|m| {
+                    m.key.eq_ignore_ascii_case(id) || m.key.strip_prefix('#') == Some(id)
+                })?)
+            }
         }
     })
 }
@@ -355,7 +599,7 @@ struct Controls<'a, 'b> {
 impl Controls<'_, '_> {
     fn button(&self, label: impl Into<String>, a: Action, on: bool) -> Div {
         let c = self.c;
-        let warm = matches!(a, Action::Select(_) | Action::Part(_));
+        let warm = matches!(a, Action::Select(_));
         let fg = if on {
             if warm { HOT } else { WHITE }
         } else {
@@ -395,10 +639,20 @@ impl Render for Shell {
             window.request_animation_frame();
         } else if self.dirty || self.last != Some(([w, h], scale)) {
             self.last = Some(([w, h], scale));
+            let mut old = std::mem::take(&mut self.sheets);
             self.sheets = f
                 .panes
                 .iter()
-                .map(|&(view, r)| Sheet::new(&self.state, view, r, c.beam))
+                .map(|&(view, r)| {
+                    let key = Key::new(&self.state, view, r, c.beam);
+                    let mut sheet = if let Some(i) = old.iter().position(|sh| sh.key == key) {
+                        old.swap_remove(i)
+                    } else {
+                        Sheet::new(&self.state, key, c.beam)
+                    };
+                    sheet.highlight(&self.state);
+                    sheet
+                })
                 .collect();
             if let Ok(gpu) = &mut self.renderer {
                 match gpu.draw(&self.sheets, [w, h], scale) {
@@ -420,6 +674,28 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|shell, e: &MouseMoveEvent, _, cx| {
+                let p = xy(e.position);
+                if let Some(pick) = &mut shell.picking {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        pick.end = p
+                    } else {
+                        shell.picking = None
+                    }
+                    cx.notify();
+                    return;
+                }
+                if shell.drag.is_none() {
+                    let id = shell
+                        .sheets
+                        .iter()
+                        .find(|sh| sh.rect.contains(p))
+                        .and_then(|sh| pick::point(&sh.shapes, p, false).first().copied());
+                    if shell.state.hover != id {
+                        shell.state.hover = id;
+                        shell.dirty = true;
+                        cx.notify()
+                    }
+                }
                 if let Some(d) = shell.drag.as_mut() {
                     if e.pressed_button != Some(MouseButton::Right) {
                         shell.drag = None;
@@ -442,6 +718,10 @@ impl Render for Shell {
                     }
                 }
             }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|shell, e: &MouseUpEvent, _, cx| shell.finish_pick(xy(e.position), cx)),
+            )
             .on_mouse_up(
                 MouseButton::Right,
                 cx.listener(|shell, _: &MouseUpEvent, _, cx| {
@@ -468,7 +748,7 @@ impl Render for Shell {
                 root = root.child(controls.inspector(&f, w));
             }
             for ((v, _), sheet) in f.panes.iter().zip(&self.sheets) {
-                root = root.child(controls.plane(*v, sheet));
+                root = root.child(controls.plane(*v, sheet, self.picking.as_ref()));
             }
             if let Err(e) = &self.renderer {
                 root = root.child(
@@ -492,16 +772,13 @@ impl Render for Shell {
 mod tests {
     use super::*;
     #[test]
-    fn 表示階の部材番号だけを選択する() {
-        assert!(parse(" #304 ", 2) == Some(Action::Select(1)));
-        assert!(parse("#304", 1).is_none());
-        assert!(parse("##304", 2).is_none());
-    }
-    #[test]
-    fn 表示コマンドは大文字と小文字を区別しない() {
-        assert!(parse("FRONT", 0) == Some(Action::View(View::Elevation)));
-        assert!(parse("3D", 0) == Some(Action::View(View::Orbit)));
-        assert!(parse("Top", 0) == Some(Action::View(View::Plan)));
-        assert!(parse("table", 0) == Some(Action::Dock(Dock::Members)));
+    fn コマンドは実在する階と番号に限定する() {
+        let p = Project::example();
+        assert!(parse(" #0 ", &p) == Some(Action::Select(0)));
+        assert!(parse("#9000", &p).is_none());
+        assert!(parse("5f", &p).is_none());
+        assert!(parse("2F", &p) == Some(Action::Level(1)));
+        assert!(parse("y1", &p) == Some(Action::Axis(4)));
+        assert!(parse("FRONT", &p) == Some(Action::View(View::Elevation)));
     }
 }

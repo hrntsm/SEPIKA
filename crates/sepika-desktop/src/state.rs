@@ -1,4 +1,7 @@
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+use crate::project::{Member, Project};
+use sepika_app::geometry::Frame as Slice;
+use std::collections::BTreeSet;
+#[derive(Clone, Copy, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Camera {
     pub pan: [f32; 2],
     pub turn: f32,
@@ -33,7 +36,7 @@ impl Camera {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum View {
     Plan,
     Orbit,
@@ -46,13 +49,14 @@ impl View {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Layout {
     Standard,
     Orbit,
     Pair,
+    Triple,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Dock {
     Command,
     Members,
@@ -91,12 +95,37 @@ pub const SHEET_HEADER: f32 = 38.;
 pub const HEADER: f32 = 148.;
 pub const FOOT: f32 = 58.;
 pub const DOCK_TAB: f32 = 32.;
-pub const LEVELS: [&str; 3] = ["1階", "2階", "3階"];
 pub const THEMES: [&str; 3] = ["若葉", "藍", "胡桃"];
 pub const STAGES: [&str; 6] = ["建物入力", "荷重", "解析", "解析結果", "断面算定", "出力"];
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection {
+    Replace,
+    Add,
+    Remove,
+    Segment,
+}
+impl Selection {
+    pub fn modifiers(shift: bool, ctrl: bool) -> Self {
+        match (shift, ctrl) {
+            (true, true) => Self::Segment,
+            (true, false) => Self::Add,
+            (false, true) => Self::Remove,
+            _ => Self::Replace,
+        }
+    }
+}
+
 pub struct State {
+    pub project: Project,
+    pub axis: usize,
+    pub plan: Option<Slice>,
+    pub elevation: Option<Slice>,
+    pub selection: BTreeSet<usize>,
+    pub hover: Option<usize>,
+    pub through: bool,
+    pub profiles: bool,
+    pub segment: bool,
     pub theme: usize,
     pub paper: usize,
     pub grid: usize,
@@ -113,7 +142,6 @@ pub struct State {
     pub layer: usize,
     pub cameras: [Camera; 3],
     pub selected: Option<usize>,
-    pub part: usize,
     pub tab: usize,
     pub labels: bool,
     pub dimensions: bool,
@@ -121,7 +149,17 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self {
+        let project = Project::example();
+        let mut s = Self {
+            plan: project.plan(2),
+            elevation: project.elevation(6),
+            axis: 6,
+            project,
+            selection: Default::default(),
+            hover: None,
+            through: false,
+            profiles: false,
+            segment: false,
             theme: 0,
             paper: 0,
             grid: 0,
@@ -137,12 +175,20 @@ impl Default for State {
             level: 2,
             layer: 0,
             cameras: [Camera::default(); 3],
-            selected: Some(0),
-            part: 0,
-            tab: 1,
+            selected: None,
+            tab: 0,
             labels: true,
             dimensions: true,
+        };
+        if let Some(i) = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.reference == [[6000., 12000., 7200.], [15000., 12000., 7200.]])
+        {
+            s.select([i], Selection::Replace);
         }
+        s
     }
 }
 
@@ -154,11 +200,11 @@ impl State {
         } else {
             View::Plan
         };
-        self.dual = l == Layout::Pair;
+        self.dual = matches!(l, Layout::Pair | Layout::Triple);
         self.nav = l != Layout::Orbit;
         self.inspect = true;
         self.expanded = false;
-        self.dock = if self.dual {
+        self.dock = if l == Layout::Pair {
             Dock::Members
         } else {
             Dock::Command
@@ -190,7 +236,14 @@ impl State {
         };
         let mut panes = Vec::new();
         if !self.expanded {
-            let width = (w - nav - inspector) / if self.dual { 2. } else { 1. };
+            let count = if self.layout == Layout::Triple {
+                3
+            } else if self.dual {
+                2
+            } else {
+                1
+            };
+            let width = (w - nav - inspector) / count as f32;
             let rect = Rect {
                 x: nav + 1.,
                 y: HEADER + SHEET_HEADER,
@@ -198,7 +251,21 @@ impl State {
                 h: bottom - HEADER - SHEET_HEADER,
             };
             panes.push((self.view, rect));
-            if self.dual {
+            if count == 3 {
+                for (j, v) in View::ALL
+                    .into_iter()
+                    .filter(|&v| v != self.view)
+                    .enumerate()
+                {
+                    panes.push((
+                        v,
+                        Rect {
+                            x: rect.x + (j + 1) as f32 * width,
+                            ..rect
+                        },
+                    ));
+                }
+            } else if count == 2 {
                 let other = if self.view == View::Orbit {
                     View::Plan
                 } else {
@@ -222,18 +289,224 @@ impl State {
         }
     }
 
-    pub fn member(&self, row: usize) -> usize {
-        (self.level + 1) * 100 + row * 3 + 1
+    pub fn load(&mut self, p: Project) {
+        self.project = p;
+        self.cameras = Default::default();
+        self.hover = None;
+        self.select([], Selection::Replace);
+        self.set_level(1.min(self.project.model.stories.len().saturating_sub(1)));
+        self.set_layout(Layout::Standard);
+        if !self
+            .project
+            .members
+            .iter()
+            .any(|m| self.visible(m, View::Plan))
+            && let Some(level) = self
+                .project
+                .model
+                .stories
+                .iter()
+                .position(|s| self.project.members.iter().any(|m| m.story == Some(s.id)))
+        {
+            self.set_level(level)
+        }
+        self.set_axis(0);
+        if !self
+            .project
+            .members
+            .iter()
+            .any(|m| self.visible(m, View::Elevation))
+            && let Some(i) = self.project.axes.iter().position(|a| {
+                self.project
+                    .members
+                    .iter()
+                    .any(|m| self.project.on_axis(m, a))
+            })
+        {
+            self.set_axis(i)
+        }
+        self.expanded = false;
     }
-    pub fn select(&mut self, row: Option<usize>) {
-        self.selected = row;
-        self.part = 0;
+    pub fn set_level(&mut self, i: usize) {
+        self.level = i;
+        self.plan = self.project.plan(i);
+    }
+    pub fn set_axis(&mut self, i: usize) {
+        self.axis = i;
+        self.elevation = self.project.elevation(i);
+    }
+    pub fn visible(&self, m: &Member, view: View) -> bool {
+        let frame = match view {
+            View::Plan => &self.plan,
+            View::Elevation => &self.elevation,
+            View::Orbit => return true,
+        };
+        let Some(f) = frame else { return true };
+        if let Some(i) = m.element {
+            return f.elem_on[i];
+        }
+        if view == View::Plan {
+            return m.story == Some(self.project.model.stories[self.level].id);
+        }
+        m.reference
+            .iter()
+            .all(|&p| self.project.axes[self.axis].contains(p))
+    }
+    pub fn select(&mut self, ids: impl IntoIterator<Item = usize>, mode: Selection) {
+        self.segment = mode == Selection::Segment;
+        if matches!(mode, Selection::Replace | Selection::Segment) {
+            self.selection.clear();
+            self.selected = None
+        }
+        for i in ids {
+            if mode == Selection::Remove {
+                self.selection.remove(&i);
+            } else {
+                self.selection.insert(i);
+                self.selected = Some(i);
+            }
+        }
+        if self.selected.is_some_and(|i| !self.selection.contains(&i)) {
+            self.selected = self.selection.last().copied()
+        }
+    }
+    pub fn describe(&self, i: usize) -> String {
+        let p = &self.project;
+        let m = &p.members[i];
+        format!("{}　{} {}　{}", p.story(m), m.kind, p.mark(m), m.key)
+    }
+    pub fn summary(&self) -> String {
+        match self.selected {
+            Some(i) if self.selection.len() == 1 => format!(
+                "{}　{}",
+                self.describe(i),
+                if self.segment {
+                    "個別区間"
+                } else {
+                    "全体"
+                }
+            ),
+            Some(i) => format!("{} 件選択　{}", self.selection.len(), self.describe(i)),
+            None => "未選択".into(),
+        }
+    }
+    pub fn locate(&mut self, i: usize) {
+        let m = &self.project.members[i];
+        let level = self
+            .project
+            .model
+            .stories
+            .iter()
+            .position(|s| Some(s.id) == m.story);
+        let axis = self
+            .project
+            .axes
+            .iter()
+            .position(|a| self.project.on_axis(m, a));
+        if let Some(j) = level
+            && j != self.level
+            && !self.visible(m, View::Plan)
+        {
+            self.set_level(j)
+        }
+        if let Some(j) = axis
+            && j != self.axis
+            && !self.visible(&self.project.members[i], View::Elevation)
+        {
+            self.set_axis(j)
+        }
+        if !self.dual && !self.visible(&self.project.members[i], self.view) {
+            self.view = View::Orbit;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn 選択の追加と除外は最後の有効な対象を残す() {
+        let mut s = State::default();
+        s.select([2, 3], Selection::Replace);
+        s.select([3, 4], Selection::modifiers(true, false));
+        assert_eq!(s.selection, [2, 3, 4].into());
+        s.select([3, 4], Selection::modifiers(false, true));
+        assert_eq!(s.selection, [2].into());
+        assert_eq!(s.selected, Some(2));
+        s.select([1], Selection::modifiers(true, true));
+        assert!(s.segment);
+        assert_eq!(s.selection, [1].into());
+        s.select([], Selection::Replace);
+        assert!(s.selected.is_none());
+    }
+    #[test]
+    fn 物件を切り替えて梁を選ぶと三図が同じ梁を指す() {
+        let mut s = State::default();
+        let p = Project::open(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../sepika-app/tests/fixtures/full_model.ovika"),
+        )
+        .unwrap();
+        s.load(p);
+        assert!(s.selection.is_empty());
+        assert!(
+            s.project
+                .members
+                .iter()
+                .any(|m| s.visible(m, View::Elevation))
+        );
+        s.set_layout(Layout::Triple);
+        s.set_level(0);
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.key == "#58")
+            .unwrap();
+        s.locate(i);
+        s.select([i], Selection::Replace);
+        assert_eq!(
+            (s.project.level(s.level), s.project.axis(s.axis)),
+            ("2FL", "Y3")
+        );
+        let f = s.frame(1280., 822.);
+        assert_eq!(f.panes.len(), 3);
+        for (view, rect) in f.panes {
+            use crate::scene::{Key, Sheet};
+            let key = Key::new(&s, view, rect, 0);
+            let mut sheet = Sheet::new(&s, key, 0);
+            let n = sheet.lines.len();
+            sheet.highlight(&s);
+            assert!(sheet.shapes.iter().any(|sh| sh.id == i));
+            assert!(sheet.lines.len() > n);
+            s.cameras[View::Plan as usize].pan = [100., 10.];
+            assert_eq!(sheet.key == Key::new(&s, view, rect, 0), view != View::Plan);
+        }
+        s.set_level(0);
+        assert!(!s.visible(&s.project.members[i], View::Plan));
+        assert_eq!(s.selected, Some(i));
+    }
+    #[test]
+    fn 伏図の柱芯で梁と重なる柱を選べる() {
+        use crate::{
+            pick,
+            scene::{Key, Sheet},
+        };
+        let s = State::default();
+        let (view, r) = s.frame(1280., 822.).panes[0];
+        let sheet = Sheet::new(&s, Key::new(&s, view, r, 0), 0);
+        let column = sheet
+            .shapes
+            .iter()
+            .find(|shape| s.project.members[shape.id].kind == "柱")
+            .unwrap();
+        let center = column.points[0];
+        assert_eq!(
+            pick::point(&sheet.shapes, center, false),
+            [column.id].into()
+        );
+        assert!(pick::point(&sheet.shapes, center, true).len() >= 3);
+    }
     #[test]
     fn 最小画面でも二図が重ならず部材表が収まる() {
         let mut s = State::default();
