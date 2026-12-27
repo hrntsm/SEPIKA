@@ -61,6 +61,15 @@ pub fn perimeter_beam_loads(
     model: &Model,
     purpose: Option<LoadPurpose>,
 ) -> Result<Vec<BeamLoad>, String> {
+    let edges = model.resolve_edge_slabs()?;
+    remaining_perimeter_loads(model, purpose, &edges)
+}
+
+pub fn remaining_perimeter_loads(
+    model: &Model,
+    purpose: Option<LoadPurpose>,
+    edges: &[sepika_core::model::EdgeShape],
+) -> Result<Vec<BeamLoad>, String> {
     let mut loads = Vec::new();
     for slab in
         sepika_core::model::perimeter_slabs_for_load(model, purpose).map_err(|e| e.to_string())?
@@ -87,20 +96,37 @@ pub fn perimeter_beam_loads(
             .ok_or_else(|| invalid("大梁用途を確認できません（断面なし）".into()))?
             .require_use(sepika_core::model::FrameSectionUse::Girder)
             .map_err(invalid)?;
-        loads.push(BeamLoad {
-            elem: slab.beam,
-            target: LoadTarget::Span {
-                nodes: [beam.nodes[0], beam.nodes[1]],
-                t: slab.span,
-            },
-            shape: LoadShape::Uniform { w },
-            cmq: floor::Cmq {
-                c_i: 0.0,
-                c_j: 0.0,
-                q_i: 0.0,
-                q_j: 0.0,
-            },
-        });
+        let len = model.member_length(beam);
+        let mut spans = vec![slab.span];
+        for [start, end] in edges
+            .iter()
+            .flat_map(|s| &s.supports)
+            .filter(|s| s.beam == slab.beam)
+            .flat_map(|s| &s.replaced_mm)
+        {
+            let (a, b) = (start / len, end / len);
+            spans = spans
+                .into_iter()
+                .flat_map(|[lo, hi]| [[lo, hi.min(a)], [lo.max(b), hi]])
+                .filter(|[u, v]| v > u)
+                .collect();
+        }
+        for span in spans {
+            loads.push(BeamLoad {
+                elem: slab.beam,
+                target: LoadTarget::Span {
+                    nodes: [beam.nodes[0], beam.nodes[1]],
+                    t: span,
+                },
+                shape: LoadShape::Uniform { w },
+                cmq: floor::Cmq {
+                    c_i: 0.0,
+                    c_j: 0.0,
+                    q_i: 0.0,
+                    q_j: 0.0,
+                },
+            });
+        }
     }
     Ok(loads)
 }
@@ -141,6 +167,7 @@ pub fn floor_load_receiving_members(model: &Model) -> Result<HashSet<ElemId>, St
     }
     let (_, member_loads) = slab_load_case_content(model, &loads);
     members.extend(member_loads.into_iter().map(|load| load.elem));
+    members.extend(model.edge_slabs.iter().flat_map(|s| s.supports()));
     Ok(members)
 }
 
@@ -530,8 +557,14 @@ pub(crate) fn accumulate_synced_self_weight(
     )
     .map_err(|e| e.to_string())?;
     let physical_loads = physical_self_weight_loads(model).map_err(|e| e.to_string())?;
-    for (loads, target) in [(&design_loads, design), (&physical_loads, physical)] {
-        let (nodal, member) = slab_load_case_content(model, loads);
+    let edges = model.resolve_edge_slabs()?;
+    use crate::edge_slab::{member_loads, EdgeCase};
+    for (loads, target, case) in [
+        (&design_loads, design, EdgeCase::Dead),
+        (&physical_loads, physical, EdgeCase::Physical),
+    ] {
+        let (nodal, mut member) = slab_load_case_content(model, loads);
+        member.extend(member_loads(model, &edges, case)?);
         for load in nodal {
             target[load.node.index()] -= load.values[2];
         }
@@ -555,6 +588,59 @@ mod perimeter_tests {
     use sepika_core::model::{
         ElementData, EndCondition, ForceRegime, LocalAxis, Node, Section, StandardFloorLoad, Story,
     };
+
+    fn check_partial_replacement(mut model: Model) {
+        use sepika_core::ids::MaterialId;
+        use sepika_core::model::{
+            EdgeContinuity, EdgePlan, EdgeSlab, EdgeTip, FrameSectionUse, Material,
+            MaterialCategory,
+        };
+        model.materials.push(Material {
+            id: MaterialId(0),
+            name: "Fc21".into(),
+            category: MaterialCategory::Concrete,
+            young: 21000.,
+            poisson: 0.2,
+            density: 2.4e-9,
+            shear: None,
+            fc: Some(21.),
+            fy: None,
+            concrete_class: Default::default(),
+            strength_factor: None,
+        });
+        let mut section = Section::zero(SectionId(2), "S1".into());
+        section.frame_use = Some(FrameSectionUse::Slab);
+        section.thickness = Some(150.);
+        section.material = Some(MaterialId(0));
+        model.sections.push(section);
+        let strip = |depth_mm| EdgePlan::Strip {
+            left: false,
+            balcony: true,
+            profile_mm: vec![[1500., depth_mm], [4500., depth_mm]],
+        };
+        model.edge_slabs.push(EdgeSlab {
+            beam: ElemId(0),
+            section: SectionId(2),
+            plan: strip(1800.),
+            finish_n_mm2: 0.,
+            frame_n_mm2: 0.0018,
+            seismic_n_mm2: 0.0006,
+            tip: EdgeTip::LineNPerMm(0.),
+            continuity: EdgeContinuity::Auto,
+            replace_perimeter: false,
+        });
+        let loads = |m: &Model| perimeter_beam_loads(m, Some(LoadPurpose::Frame));
+        assert!(loads(&model).unwrap_err().contains("重複"));
+        model.edge_slabs[0].replace_perimeter = true;
+        let remaining = loads(&model).unwrap();
+        assert_eq!(remaining.len(), 2);
+        for (load, span) in remaining.iter().zip([[0., 0.25], [0.75, 1.]]) {
+            assert!(matches!(load.target, LoadTarget::Span {t,..} if t == span));
+            assert!(matches!(load.shape, LoadShape::Uniform { w } if (w-1.8).abs()<1e-12));
+        }
+        model.edge_slabs[0].plan = strip(100.);
+        assert!(loads(&model).unwrap_err().contains("出より小さい"));
+    }
 
     #[test]
     #[allow(clippy::field_reassign_with_default)]
@@ -648,6 +734,7 @@ mod perimeter_tests {
             }
         ));
         assert!(matches!(loads[0].shape, LoadShape::Uniform { w } if (w - 1.8).abs() < 1e-12));
+        check_partial_replacement(model.clone());
         let mut other = model.elements[1].clone();
         other.id = ElemId(6);
         other.section = Some(SectionId(0));

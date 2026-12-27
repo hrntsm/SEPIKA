@@ -19,6 +19,7 @@ pub mod geometry {
     pub use sepika_core::wall_expand::{with_wall_elements, with_wall_index};
 }
 pub mod model {
+    pub use sepika_core::diagnostic::DiagSeverity;
     pub use sepika_core::dof::{structural_nodes, Dof, Dof6Mask};
     pub use sepika_core::error::RebarGeometryError;
     pub use sepika_core::material_grade::{
@@ -28,12 +29,13 @@ pub mod model {
         default_story_name, perimeter_slabs, section_key_taken, standard_seismic_case_axis,
         AdditionalWall, AnalysisKind, AreaLoad, AttachmentPosition, AxisGroupKind, AxisSource,
         BeamSupport, BoxShearArea, ColumnEndSupports, Constraint, DamperDef, DamperKind,
-        DamperProps, DamperSpec, DistributionMethod, ElementData, ElementKind, EndCondition,
-        EndSupport, FireproofKind, ForceRegime, FrameConnection, FrameSectionUse, FrameSegment,
-        FrameTopology, GirderTorsionMode, GravityCenter, HighStrengthBolt, HysteresisModel,
-        IrregularitySettings, KBraceWeightRule, LoadCase, LoadCaseKind, LoadCfg, LoadPurpose,
-        LocalAxis, LumpedSkeletonInterval, LumpedVibrationDim, LumpedVibrationDir, MassMethod,
-        Material, MaterialCategory, MemberLoad, MemberLoadExtent, MemberLoadKind, MemberPosition,
+        DamperProps, DamperSpec, DistributionMethod, EdgeContinuity, EdgePlan, EdgeShape, EdgeSlab,
+        EdgeSupport, EdgeTip, ElementData, ElementKind, EndCondition, EndSupport, FireproofKind,
+        ForceRegime, FrameConnection, FrameSectionUse, FrameSegment, FrameTopology,
+        GirderTorsionMode, GravityCenter, HighStrengthBolt, HysteresisModel, IrregularitySettings,
+        KBraceWeightRule, LoadCase, LoadCaseKind, LoadCfg, LoadPurpose, LocalAxis,
+        LumpedSkeletonInterval, LumpedVibrationDim, LumpedVibrationDir, MassMethod, Material,
+        MaterialCategory, MemberLoad, MemberLoadExtent, MemberLoadKind, MemberPosition,
         MiscWallBending, Model, MultiOpeningMode, NodalLoad, OneWayDir, OpeningBar,
         OpeningReinforcement, PanelZoneMode, PerimeterMode, PerimeterSlab, PlateAssignment,
         PostDesignInput, PostLateralLoad, PropertyBasis, RcBeamReference, RcBrittleMember,
@@ -112,6 +114,7 @@ pub mod design {
 }
 pub mod edit {
     pub use sepika_edit::grid_member::{beam_command, SnapPoint};
+    pub use sepika_edit::SetEdgeSlabs;
     pub use sepika_edit::{
         AddCatalogSection, AddDamper, AddDamperDef, AddMaterial, AddMember, AddNode,
         AddSectionShape, AddStory, AssignSlabToFloorPlateRegion, AssignWallPlateToRegion,

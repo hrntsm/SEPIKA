@@ -9,9 +9,10 @@ use sepika_core::model::{
     LoadCase, LoadCaseKind, LoadPurpose, MemberLoad, MemberLoadKind, Model, NodalLoad,
     DL_CASE_NAME, EX_CASE_NAME, EY_CASE_NAME, LL_FRAME_CASE_NAME, LL_SEISMIC_CASE_NAME,
 };
+use sepika_load::edge_slab::{member_loads, EdgeCase};
 use sepika_load::floor::BeamLoad;
 use sepika_load::secondary::{resolve_nodal_to_primary, SPAN_TOL_MM};
-use sepika_load::slab_load::perimeter_beam_loads;
+use sepika_load::slab_load::remaining_perimeter_loads;
 use sepika_solver::statics::analysis::{self, SeismicDir};
 
 use crate::error::JobError;
@@ -258,9 +259,12 @@ fn compute_gravity_auto_load_cases_impl(model: &Model) -> Result<AutoLoadCompute
         .map_err(crate::error::JobError::InvalidInput)?;
     let mut dl_beam_loads =
         compute_dl_beam_loads(model).map_err(|error| JobError::InvalidInput(error.to_string()))?;
-    dl_beam_loads.extend(perimeter_beam_loads(model, None).map_err(JobError::InvalidInput)?);
+    let edges = model.resolve_edge_slabs().map_err(JobError::InvalidInput)?;
+    dl_beam_loads
+        .extend(remaining_perimeter_loads(model, None, &edges).map_err(JobError::InvalidInput)?);
 
     let (mut dl_nodal, mut dl_member) = slab_load_case_content(model, &dl_beam_loads);
+    dl_member.extend(member_loads(model, &edges, EdgeCase::Dead).map_err(JobError::InvalidInput)?);
     let load_cfg = model.load_cfg.clone().unwrap_or_default();
     let initialized =
         if model.stories.is_empty() && model.elements.iter().any(|e| model.is_rc_column(e)) {
@@ -309,18 +313,25 @@ fn compute_gravity_auto_load_cases_impl(model: &Model) -> Result<AutoLoadCompute
         nodal: dl_nodal,
         member: dl_member,
     }];
-    for live in compute_live_auto_load_cases(model) {
+    for live in compute_live_auto_load_cases(model, &edges) {
         cases.push(live?);
     }
-    Ok(AutoLoadComputeResult {
-        cases,
-        notices: Vec::new(),
-    })
+    let mut notices = Vec::new();
+    for support in edges.iter().flat_map(|s| &s.supports) {
+        for message in support.warnings() {
+            notices.push(
+                sepika_core::diagnostic::Diagnostic::warning("D08013", message)
+                    .member(support.beam),
+            );
+        }
+    }
+    Ok(AutoLoadComputeResult { cases, notices })
 }
 
-fn compute_live_auto_load_cases(
-    model: &Model,
-) -> impl Iterator<Item = Result<AutoLoadCaseContent, JobError>> + '_ {
+fn compute_live_auto_load_cases<'a>(
+    model: &'a Model,
+    edges: &'a [sepika_core::model::EdgeShape],
+) -> impl Iterator<Item = Result<AutoLoadCaseContent, JobError>> + 'a {
     let beam_map = beam_elem_map(model);
     [
         (LoadPurpose::Frame, LL_FRAME_CASE_NAME, LoadCaseKind::Live),
@@ -335,8 +346,17 @@ fn compute_live_auto_load_cases(
         let mut loads =
             slab_beam_loads_with(model, |slab| slab.live_intensity(purpose), false, &beam_map)
                 .map_err(|error| JobError::InvalidInput(error.to_string()))?;
-        loads.extend(perimeter_beam_loads(model, Some(purpose)).map_err(JobError::InvalidInput)?);
-        let (nodal, member) = slab_load_case_content(model, &loads);
+        loads.extend(
+            remaining_perimeter_loads(model, Some(purpose), edges)
+                .map_err(JobError::InvalidInput)?,
+        );
+        let (nodal, mut member) = slab_load_case_content(model, &loads);
+        let case = if purpose == LoadPurpose::Frame {
+            EdgeCase::Frame
+        } else {
+            EdgeCase::Seismic
+        };
+        member.extend(member_loads(model, edges, case).map_err(JobError::InvalidInput)?);
         Ok(AutoLoadCaseContent {
             name,
             kind,
@@ -470,7 +490,7 @@ pub fn compute_auto_load_cases(
     clear_failed_seismic_cases(model, &mut seismic);
     Ok(AutoLoadComputeResult {
         cases: gravity.cases.into_iter().chain(seismic.cases).collect(),
-        notices: seismic.notices,
+        notices: gravity.notices.into_iter().chain(seismic.notices).collect(),
     })
 }
 
@@ -518,6 +538,7 @@ mod tests {
         AreaLoad, DistributionMethod, ElementData, ElementKind, EndCondition, FloorRegion,
         ForceRegime, FrameSectionUse, LocalAxis, Node,
     };
+    use sepika_core::model::{EdgeContinuity, EdgePlan, EdgeSlab, EdgeTip};
 
     #[test]
     fn only_the_first_standard_gravity_cases_receive_member_loads() {
@@ -691,6 +712,117 @@ mod tests {
             slab.vertical_eccentricity_mm = Some(0.);
             slab.plate.section = Some(section_id);
         }
+    }
+
+    fn edging() -> Model {
+        let mut m = make_square_slab_model();
+        resolve_massless_slab_sections(&mut m);
+        m.edge_slabs.push(EdgeSlab {
+            beam: ElemId(0),
+            section: m.slabs[0].section().unwrap(),
+            plan: EdgePlan::Strip {
+                left: false,
+                balcony: true,
+                profile_mm: vec![[0., 1000.], [4000., 4000.]],
+            },
+            finish_n_mm2: 0.006,
+            frame_n_mm2: 0.0018,
+            seismic_n_mm2: 0.0006,
+            tip: EdgeTip::LineNPerMm(2.),
+            continuity: EdgeContinuity::Auto,
+            replace_perimeter: false,
+        });
+        m
+    }
+
+    fn reactions(loads: &[MemberLoad], beam: u32) -> [f64; 2] {
+        loads
+            .iter()
+            .filter(|l| l.elem == ElemId(beam))
+            .fold([0., 0.], |[a, b], l| {
+                assert_eq!(l.dir, [0., 0., -1.]);
+                let (x, y) = sepika_load::floor::simple_reactions(&l.kind, 4000.).unwrap();
+                [a + x, b + y]
+            })
+    }
+
+    #[test]
+    fn 床板と立上りの実体積に設計重量と物理重量を使い分ける() {
+        let mut m = edging();
+        let id = m
+            .section(m.edge_slabs[0].section)
+            .unwrap()
+            .material
+            .unwrap();
+        m.materials[id.index()].density = 7.85e-9;
+        m.edge_slabs[0].tip = EdgeTip::Upstand {
+            width_mm: 120.,
+            height_mm: 900.,
+        };
+        let shapes = m.resolve_edge_slabs().unwrap();
+        // 鋼材の試験用断面。床1 m³、立上り0.54 m³、仕上げ60 kN。
+        for (case, expected_n) in [
+            (EdgeCase::Dead, 180890.),
+            (EdgeCase::Physical, 178552.59185),
+        ] {
+            let loads = member_loads(&m, &shapes, case).unwrap();
+            let total_n: f64 = reactions(&loads, 0).iter().sum();
+            assert!((total_n - expected_n).abs() < 1e-6, "{total_n}");
+        }
+        m.materials[id.index()].density = -1.;
+        assert!(m.resolve_edge_slabs().is_err());
+    }
+
+    #[test]
+    fn 斜めの先端五メートルの線荷重と変化する出を別々に積算する() {
+        let mut m = edging();
+        let shapes = m.resolve_edge_slabs().unwrap();
+        assert!(shapes[0].supports[0].gaps_mm.is_empty());
+        let dl = member_loads(&m, &shapes, EdgeCase::Dead).unwrap();
+        // 面積10 m²、先端5 m。台形の両端強度は8.5、26.5 kN/m。
+        assert_eq!(reactions(&dl, 0), [29000., 41000.]);
+        let result = compute_gravity_auto_load_cases(&m).unwrap();
+        assert!(result.notices.is_empty());
+        for (case, expected) in result.cases.iter().zip([90000., 18000., 6000.]) {
+            // 内側の4 m角の床からは固定荷重20 kNのみ。
+            let total_n: f64 = reactions(&case.member, 0).iter().sum();
+            assert!((total_n - expected).abs() < 1e-6, "{total_n}");
+        }
+        m.edge_slabs[0].continuity = EdgeContinuity::Disconnected;
+        let warned = compute_gravity_auto_load_cases(&m).unwrap();
+        assert_eq!(warned.notices.len(), 1);
+        assert!(warned.notices[0].message.contains("ねじり"));
+        assert_eq!(warned.cases[0].member, result.cases[0].member);
+        m.edge_slabs[0].plan = EdgePlan::Strip {
+            left: true,
+            balcony: false,
+            profile_mm: vec![[0., 1000.], [4000., 1000.]],
+        };
+        assert!(m.resolve_edge_slabs().unwrap_err().contains("重なって"));
+    }
+
+    #[test]
+    fn 出隅の二辺は四十五度分配し逆順の支持梁も作用位置を保つ() {
+        let mut m = edging();
+        m.floor_assignment_regions.regions[0].assignment =
+            sepika_core::model::PlateAssignment::NoPlate;
+        m.slabs.clear();
+        m.floor_regions[0].slab_ids.clear();
+        m.edge_slabs[0].plan = EdgePlan::Corner {
+            other: ElemId(3),
+            sides_mm: [3000., 2000.],
+        };
+        let shapes = m.resolve_edge_slabs().unwrap();
+        let loads = member_loads(&m, &shapes, EdgeCase::Dead).unwrap();
+        // 支持辺の負担面積4・2 m²。先端負担3・2 m。隅まわりの一次モーメント63・24 kN·m。
+        assert_eq!(reactions(&loads, 0), [14250., 15750.]);
+        assert_eq!(reactions(&loads, 3), [6000., 10000.]);
+        assert!(loads.iter().all(|l| [0, 3].contains(&l.elem.0)));
+        m.edge_slabs[0].plan = EdgePlan::Corner {
+            other: ElemId(2),
+            sides_mm: [3000., 2000.],
+        };
+        assert!(m.resolve_edge_slabs().is_err());
     }
 
     fn make_square_slab_model() -> Model {

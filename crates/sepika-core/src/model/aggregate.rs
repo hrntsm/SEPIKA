@@ -195,6 +195,8 @@ pub struct Model {
     pub section_splices: Vec<SectionSplice>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub member_splices: Vec<MemberSplices>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edge_slabs: Vec<EdgeSlab>,
     /// RC柱・大梁の主筋打切り長さの明示指定 [mm]。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rc_member_cutoffs: Vec<RcMemberCutoff>,
@@ -372,6 +374,16 @@ impl Model {
     pub fn validate_reference_ids(&self) -> Result<(), crate::error::CoreError> {
         use crate::error::CoreError;
 
+        for slab in &self.edge_slabs {
+            if self.section(slab.section).is_none()
+                || slab.supports().any(|id| self.element(id).is_none())
+            {
+                return Err(CoreError::DanglingRef(format!(
+                    "張出し床板 #{} の支持梁または床断面",
+                    slab.beam.0
+                )));
+            }
+        }
         self.validate_splice_refs()
             .map_err(CoreError::InvalidInput)?;
         self.validate_load_case_ids()
@@ -1238,6 +1250,7 @@ impl Model {
             && self.member_end_sections == other.member_end_sections
             && self.girder_profiles == other.girder_profiles
             && self.member_splices == other.member_splices
+            && self.edge_slabs == other.edge_slabs
             && self.section_splices == other.section_splices
             && self.rc_member_cutoffs == other.rc_member_cutoffs
             && self.slit_factors == other.slit_factors
@@ -1414,6 +1427,9 @@ impl Model {
     /// モデル内の全ての `SectionId` 参照（断面自身の ID を含む）へ `f` を適用する
     /// （[`Model::visit_node_ids`] と同じ規約）。
     pub fn visit_section_ids(&mut self, mut f: impl FnMut(&mut crate::ids::SectionId)) {
+        for slab in &mut self.edge_slabs {
+            f(&mut slab.section);
+        }
         for row in &mut self.section_splices {
             f(&mut row.section);
         }
@@ -1488,6 +1504,12 @@ impl Model {
     /// モデル内の全ての `ElemId` 参照（要素自身の ID・部材荷重・部材別重量・側テーブル属性・
     /// 二次部材の主架構アンカー）へ `f` を適用する（[`Model::visit_node_ids`] と同じ規約）。
     pub fn visit_elem_ids(&mut self, mut f: impl FnMut(&mut ElemId)) {
+        for slab in &mut self.edge_slabs {
+            f(&mut slab.beam);
+            if let EdgePlan::Corner { other, .. } = &mut slab.plan {
+                f(other);
+            }
+        }
         for c in &mut self.frame_connections {
             match c {
                 FrameConnection::Attachment { host, .. } => f(host),

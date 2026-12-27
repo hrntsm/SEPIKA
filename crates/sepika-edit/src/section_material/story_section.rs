@@ -5,6 +5,25 @@ use sepika_core::model::{FrameSectionUse, Model};
 use sepika_core::section_shape::SectionShape;
 use std::collections::HashSet;
 
+pub struct SetEdgeSlabs(pub Vec<sepika_core::model::EdgeSlab>);
+
+impl EditCommand for SetEdgeSlabs {
+    fn label(&self) -> &str {
+        "張出し床板"
+    }
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        if self.0 == model.edge_slabs {
+            return Box::new(crate::Noop);
+        }
+        let old = std::mem::replace(&mut model.edge_slabs, self.0.clone());
+        if let Err(reason) = model.resolve_edge_slabs() {
+            model.edge_slabs = old;
+            return Box::new(crate::RejectedEdit(reason));
+        }
+        Box::new(Self(old))
+    }
+}
+
 pub struct SetMemberSplices(pub Vec<sepika_core::model::MemberSplices>);
 pub struct SetSectionSplices(pub Vec<sepika_core::model::SectionSplice>);
 

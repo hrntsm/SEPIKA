@@ -228,6 +228,7 @@ impl Mesh {
         let mut model = input.clone();
         let profiles = model.prepare_girder_profiles()?;
         model.girder_profiles.clear();
+        model.edge_slabs.clear();
         model.frame_connections.clear();
         for &coord in &topology.nodes_mm[input.nodes.len()..] {
             model.nodes.push(Node {

@@ -47,7 +47,7 @@ impl Controls<'_, '_> {
                 area = area.children(shell.history.iter().map(|msg| {
                     let (label, body) = msg
                         .split_once('　')
-                        .filter(|(l, _)| matches!(*l, "Error" | "Warn"))
+                        .filter(|(l, _)| matches!(*l, "Error" | "Warn" | "Info"))
                         .unwrap_or(("Info", msg.as_str()));
                     row()
                         .min_h(px(32.))
@@ -119,6 +119,10 @@ impl Controls<'_, '_> {
                             }),
                     );
                 }
+                let shown: std::collections::HashSet<_> =
+                    s.project.warnings.iter().map(String::as_str).collect();
+                let unseen =
+                    |level, msg: &str| level != DiagSeverity::Warning || !shown.contains(msg);
                 area = area.children(s.project.warnings.iter().map(|w| {
                     row()
                         .my(px(3.))
@@ -127,18 +131,21 @@ impl Controls<'_, '_> {
                 }));
                 if s.stage == 4 {
                     if let Some(Ok(report)) = &s.project.ratios {
-                        area = area
-                            .children(report.notices.iter().map(|msg| div().child(msg.clone())));
+                        area = area.children(
+                            report
+                                .notices
+                                .iter()
+                                .filter(|(level, msg)| unseen(*level, msg))
+                                .map(|(level, msg)| div().child(diagnostic_text(*level, msg))),
+                        );
                         if let Some(period) = s.ratios() {
-                            area = area.children(
-                                period
-                                    .failures
-                                    .iter()
-                                    .map(|msg| div().text_color(rgb(HOT)).child(msg.clone())),
-                            );
+                            area = area.children(period.failures.iter().map(|msg| {
+                                div().text_color(rgb(HOT)).child(format!("Error　{msg}"))
+                            }));
                         }
                     } else if let Some(Err(error)) = &s.project.ratios {
-                        area = area.child(div().text_color(rgb(HOT)).child(error.clone()));
+                        area =
+                            area.child(div().text_color(rgb(HOT)).child(format!("Error　{error}")));
                     }
                 } else if let Some(preview) = &s.project.linear {
                     area = area
@@ -151,7 +158,10 @@ impl Controls<'_, '_> {
                                 .single
                                 .notices
                                 .iter()
-                                .map(|notice| div().child(format!("Warn　{}", notice.message))),
+                                .filter(|n| unseen(n.severity, &n.message))
+                                .map(|notice| {
+                                    div().child(diagnostic_text(notice.severity, &notice.message))
+                                }),
                         );
                 } else {
                     area = area.child(
@@ -168,6 +178,7 @@ impl Controls<'_, '_> {
                     "sections 断面リスト　行をダブルクリックで寸法変更。柱・大梁・ブレースは size 選択階のみ、sizeall 共有先すべて",
                     "drawing 断面図　haunch 大梁の端部断面長・ハンチ長　例 900 600 650,200,10,16,13",
                     "splice 鉄骨の継手　例 fi600 mid j900　複数階の柱は節の下端からの距離を入力",
+                    "cantilever 片持ちスラブ・バルコニー・出隅　大梁を選択して張出し側と面荷重・先端荷重を入力",
                     "解析 → 応力解析 で DL を計算。解析結果の「荷重」で単独・長期・短期を切替。solve LL や solve DL + LL + EX も使用可能。",
                     "右ドラッグ　平面は移動、立体は回転　／　Shift＋右　移動　／　Ctrl＋右・ホイール　ズーム",
                     "左ドラッグ　右へ完全包含、左へ交差　／　Shift 追加・Ctrl 除外・Ctrl＋Shift 個別区間　／　貫通で奥も選択",

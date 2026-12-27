@@ -20,6 +20,7 @@ pub struct Member {
     pub support: Option<SupportMemberId>,
     pub slab: Option<SlabId>,
     pub wall: Option<WallPlateId>,
+    pub edge: Option<usize>,
 }
 impl Member {
     pub fn length(&self) -> String {
@@ -53,6 +54,7 @@ pub struct Project {
     pub members: Vec<Member>,
     pub axes: Vec<Axis>,
     pub warnings: Vec<String>,
+    pub edges: Vec<sepika_app::model::EdgeShape>,
     pub splice_mm: std::collections::BTreeMap<sepika_app::ids::ElemId, Result<Vec<f64>, String>>,
     pub topology: sepika_app::model::FrameTopology,
     pub profiles: std::collections::BTreeMap<
@@ -298,6 +300,7 @@ impl Project {
             warnings: vec![],
             topology: Default::default(),
             profiles: Default::default(),
+            edges: vec![],
             splice_mm: Default::default(),
             analysis_stop: None,
             linear: None,
@@ -393,6 +396,7 @@ impl Project {
                 slab: None,
                 wall: None,
                 support: Some(SupportMemberId::Primary(e.id)),
+                edge: None,
             });
         }
         // SL 未入力でも境界節点に明示された所属階は有効。入力モデルに階を補記しない。
@@ -452,6 +456,7 @@ impl Project {
                 slab: None,
                 wall: None,
                 support: Some(SupportMemberId::Secondary(m.id)),
+                edge: None,
             });
         }
         let mut plate = |key: String,
@@ -473,6 +478,7 @@ impl Project {
                     support: None,
                     slab,
                     wall,
+                    edge: None,
                 });
             } else {
                 warnings.push(format!("{key} の外周を取得できません"))
@@ -505,6 +511,27 @@ impl Project {
                 Some(wall.id),
             );
         }
+        let mut stop = model.linear_frame_topology().err();
+        let edges = model.resolve_edge_slabs().unwrap_or_else(|reason| {
+            stop = Some(reason);
+            vec![]
+        });
+        for (index, (slab, shape)) in model.edge_slabs.iter().zip(&edges).enumerate() {
+            warnings.extend(shape.supports.iter().flat_map(|s| s.warnings()));
+            members.push(Member {
+                key: format!("CS{}", index + 1),
+                kind: slab.name(),
+                story: model.input_member_story(&model.elements[slab.beam.index()], &stories),
+                sections: [Some(slab.section); 3],
+                actual: shape.outline.clone(),
+                reference: shape.outline.clone(),
+                element: None,
+                support: None,
+                slab: None,
+                wall: None,
+                edge: Some(index),
+            });
+        }
         let mut axes = vec![];
         for (group, g) in model.axes.iter().enumerate() {
             for (index, a) in g.axes.iter().enumerate() {
@@ -522,10 +549,9 @@ impl Project {
             }
         }
         let topology = model.frame_topology().unwrap_or_else(|reason| {
-            warnings.push(reason);
+            stop.get_or_insert(reason);
             Default::default()
         });
-        let stop = model.linear_frame_topology().err();
         let splice_mm = model.splice_distances_mm(&model.member_splices);
         for (id, result) in &splice_mm {
             if let Err(message) = result {
@@ -534,6 +560,7 @@ impl Project {
         }
         self.profiles = model.resolve_girder_profiles().unwrap_or_default();
         self.splice_mm = splice_mm;
+        self.edges = edges;
         self.topology = topology;
         self.analysis_stop = stop;
         self.members = members;

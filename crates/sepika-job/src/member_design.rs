@@ -34,7 +34,8 @@ pub enum DesignTargets {
 pub struct GirderChecks {
     pub prepared: Model,
     pub rows: Vec<DesignCheck>,
-    pub notices: Vec<String>,
+    pub notices: Vec<sepika_core::diagnostic::Diagnostic>,
+    pub support_errors: Vec<String>,
     pub attachments: HashMap<ElemId, Vec<f64>>,
     pub cuts: GirderCuts,
 }
@@ -54,9 +55,7 @@ pub fn check_girders(input: &Model, settings: &AnalysisSettings) -> Result<Girde
     use sepika_solver::statics::linear::segments::SegmentSolver;
     let (mut work, report) =
         crate::segment_analysis::prepare_segments(input, settings).map_err(|e| e.to_string())?;
-    let mut notices: Vec<_> = report.notices.into_iter().map(|d| d.message).collect();
     let (_, _, support_errors) = check_floor(&work)?;
-    notices.extend(support_errors);
     let stations = sepika_design_jp::design_position::girder_attachments(&work)?;
     let mut cases = Vec::new();
     let mut failures = HashMap::new();
@@ -136,7 +135,8 @@ pub fn check_girders(input: &Model, settings: &AnalysisSettings) -> Result<Girde
         cuts,
         prepared: work,
         rows,
-        notices,
+        notices: report.notices,
+        support_errors,
         attachments: stations,
     })
 }

@@ -16,6 +16,8 @@ pub(super) enum Command {
     SharedResize,
     ProfileEnd(usize),
     SpliceSpec(usize),
+    EdgeRow(usize),
+    NewEdge(usize),
     SpliceOrigin(&'static str),
     ProfileField(usize),
     RemoveSetting,
@@ -61,10 +63,20 @@ pub(super) struct Editor {
     draft: Draft,
     pub(super) profile_preview: Option<editing::profile::Preview>,
     profile_field: Option<(usize, bool)>,
+    edge_row: Option<usize>,
     repairs: Vec<connections::Repair>,
     fields: Fields,
 }
 impl Editor {
+    fn edge_fields(&mut self, form: editing::edge::Form) -> String {
+        self.edge_row = form.row;
+        self.mode = form.mode;
+        self.target = form.continuity;
+        self.targets[0] = form.replace;
+        self.y_direction = form.left;
+        self.section = form.section;
+        form.input
+    }
     pub(super) fn edit_field(&mut self, command: &mut String, key: &str) -> bool {
         let Some((index, replace)) = self.profile_field else {
             return false;
@@ -453,6 +465,17 @@ impl Shell {
                 self.build_action(Choice(pos + 1), cx)?;
                 return Ok("継手仕様を入力してください".into());
             }
+            NewEdge(mode) => {
+                self.build_action(Begin(Tool::Edge), cx)?;
+                if self.editor.edge_row.is_none() {
+                    self.editor.mode = mode;
+                }
+            }
+            EdgeRow(i) => {
+                self.command = self
+                    .editor
+                    .edge_fields(editing::edge::fields(&self.state, Some(i))?);
+            }
             ProfileField(index) => {
                 if self.command == "clear" {
                     self.command.clear()
@@ -487,10 +510,13 @@ impl Shell {
                 {
                     s.view = View::Elevation
                 }
-                if matches!(t, Tool::Slab | Tool::Beam) && s.layout != Layout::Triple {
+                if matches!(t, Tool::Slab | Tool::Beam | Tool::Edge) && s.layout != Layout::Triple {
                     s.view = View::Plan
                 }
                 editor.set_section_for_story(s);
+                if t == Tool::Edge {
+                    self.command = editor.edge_fields(editing::edge::fields(s, None)?);
+                }
                 if matches!(t, Tool::Beam | Tool::Post) {
                     editor.mode = 2
                 }
@@ -680,6 +706,19 @@ impl Shell {
                 connections::change_attachment(&self.state, index, &self.command, e.mode == 1)?
             } else if let Tool::Attribute(a) = t {
                 attributes::edit(&self.state, a, e.mode, e.fields.checked, &self.command)?
+            } else if t == Tool::Edge {
+                editing::edge::edit(
+                    &self.state,
+                    &editing::edge::Form {
+                        row: e.edge_row,
+                        mode: e.mode,
+                        continuity: e.target,
+                        replace: e.targets[0],
+                        left: e.y_direction,
+                        section: e.section,
+                        input: self.command.clone(),
+                    },
+                )?
             } else if t == Tool::Splice {
                 editing::splice::edit(&self.state, e.mode, &self.command)?
             } else if t == Tool::Profile {
@@ -972,6 +1011,9 @@ impl Controls<'_, '_> {
         }
         let t = e.tool.unwrap();
         let help = match t {
+            Tool::Edge => {
+                "平面形状、仕上げ、積載（大梁用・地震用）、先端を順に入力します。床板の自重は選択断面から自動計算します。"
+            }
             Tool::Splice if e.mode == editing::splice::GROUP => {
                 "柱の節の下端から材軸に沿った距離を mm で入力。選択した柱の継手位置を一括更新します。例 900 8100"
             }
@@ -1035,6 +1077,76 @@ impl Controls<'_, '_> {
                     .map(|(i, n)| btn(n, Choice(i), i == e.mode).flex_1()),
             )
         };
+        if t == Tool::Edge {
+            if e.edge_row.is_none() {
+                for (i, r) in p.model().edge_slabs.iter().enumerate() {
+                    if r.supports().any(|id| {
+                        s.selection
+                            .iter()
+                            .any(|&k| p.members[k].element == Some(id.index()))
+                    }) {
+                        box_ = box_.child(
+                            btn(
+                                &format!("CS{} {}を編集", i + 1, r.name()),
+                                EdgeRow(i),
+                                false,
+                            )
+                            .w_full(),
+                        );
+                    }
+                }
+            }
+            box_ = box_
+                .child(bold(e.edge_row.map_or_else(
+                    || "新規配置".into(),
+                    |i| format!("CS{} を編集", i + 1),
+                )))
+                .child(choices(&["片持ち", "バルコニー", "出隅"]));
+            if e.mode == 2 {
+                let ids = if let Some(row) = e.edge_row {
+                    p.model().edge_slabs[row]
+                        .supports()
+                        .map(|id| id.0.to_string())
+                        .collect::<Vec<_>>()
+                } else {
+                    s.selection
+                        .iter()
+                        .filter_map(|&k| p.members[k].element.map(|id| id.to_string()))
+                        .collect()
+                };
+                box_ = box_.child(tip(&format!(
+                    "共有節点からの支持長 mm　#{} の順　例 3000,2000",
+                    ids.join(" → #")
+                )));
+            } else {
+                box_ = box_
+                    .child(bold("i 端から j 端を見た張出し側"))
+                    .child(
+                        row()
+                            .child(btn("左", Direction(true), e.y_direction).flex_1())
+                            .child(btn("右", Direction(false), !e.y_direction).flex_1()),
+                    )
+                    .child(tip(
+                        "出 mm または i端からの距離:出　例 0:1500,3000:1900,6000:1500",
+                    ));
+            }
+            let continuity = ["自動", "連続", "非連続"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, text)| btn(text, Target(i), e.target == i).flex_1());
+            let example = if e.mode == 2 { "3000,2000" } else { "1800" };
+            box_ = box_
+                .child(tip("仕上げ・大梁用積載・地震用積載は kN/m²。先端は kN/m または立上り幅×高さ mm（床と同材）"))
+                .child(tip(&format!("例 {example} 0.6 1.8 0.6 120x900")))
+                .child(tip(input))
+                .child(btn("入力を消去", Clear, false))
+                .child(bold("内側床板の連続"))
+                .child(row().children(continuity))
+                .child(btn("重複区間の外周スラブを置換", Toggle(0), e.targets[0]).w_full());
+            if e.edge_row.is_some() {
+                box_ = box_.child(btn("この床板を解除", RemoveSetting, input == "clear"));
+            }
+        }
         if t == Tool::Splice {
             if e.mode != editing::splice::GROUP {
                 box_ = box_.child(choices(&["位置", "i 端", "中央", "j 端"]));
@@ -1399,7 +1511,7 @@ impl Controls<'_, '_> {
             && !(matches!(t, Tool::Slab | Tool::Wall) && e.mode != 0)
         {
             box_ = box_.child(bold("断面・符号").mt(px(7.)).mb(px(5.)));
-            if !matches!(t, Tool::Slab | Tool::Wall) {
+            if !matches!(t, Tool::Slab | Tool::Wall | Tool::Edge) {
                 box_ = box_.child(
                     btn(
                         if t == Tool::Ends {

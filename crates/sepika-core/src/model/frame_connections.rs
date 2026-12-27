@@ -300,6 +300,11 @@ impl Model {
 
     /// 分割区間を従来の独立部材として計算すると荷重・材端条件・検定長が変わるため止める。
     pub fn check_frame_analysis(&self) -> Result<(), String> {
+        if !self.edge_slabs.is_empty() {
+            return Err(
+                "張出し床板を含む場合は新UIの区間対応の線形応力解析を使用してください".into(),
+            );
+        }
         self.check_girder_profiles_for_analysis()?;
         if self.frame_connections.is_empty() {
             return Ok(());

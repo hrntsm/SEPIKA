@@ -24,8 +24,20 @@ impl Shell {
                 match &result {
                     Err(e) => shell.log(format!("Error　断面算定　{e}")),
                     Ok(v) => {
-                        for msg in &v.notices {
-                            shell.log(format!("Warn　{msg}"));
+                        for (level, msg) in &v.notices {
+                            shell.log(diagnostic_text(*level, msg));
+                        }
+                        for (name, period) in [("長期", &v.long), ("短期", &v.short)] {
+                            if let Some(reason) = period.failures.first() {
+                                let count = period.failures.len();
+                                shell.log(format!("Error　{name}　未検定の組合せ {count} 件　{reason}"));
+                            }
+                            let count = period.members.values().filter(|m| m.peak.incomplete).count();
+                            if count > 0 {
+                                shell.log(format!(
+                                    "Error　{name}　未検定項目を含む部材 {count} 本　部材詳細で確認してください"
+                                ));
+                            }
                         }
                         shell.log(format!(
                             "断面算定　長期 {}組・短期 {}組　部材を選択して検定位置を確認",
@@ -184,13 +196,9 @@ impl Controls<'_, '_> {
                 .child(format!("{} 組合せ", period.combinations.len())),
         );
         if !period.failures.is_empty() {
-            panel = panel.child(
-                div()
-                    .bg(rgb(PEACH))
-                    .p(px(6.))
-                    .text_color(rgb(HOT))
-                    .child(format!("未検定あり　{}　詳細は診断欄", period.failures[0])),
-            );
+            panel = panel.child(div().bg(rgb(PEACH)).p(px(6.)).text_color(rgb(HOT)).child(
+                format!("Error　未検定あり　{}　詳細は診断欄", period.failures[0]),
+            ));
         }
         if period.combinations.is_empty() {
             return panel.child("対象となる荷重組合せがありません");
@@ -360,7 +368,7 @@ impl Controls<'_, '_> {
                     div()
                         .text_size(px(12.))
                         .text_color(rgb(HOT))
-                        .child(case.detail.clone()),
+                        .child(format!("Error　{}", case.detail)),
                 );
             }
         }

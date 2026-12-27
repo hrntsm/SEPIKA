@@ -757,6 +757,15 @@ impl EditCommand for DeleteMember {
         if let Err(error) = model.validate_damper_attr_refs() {
             return Box::new(RejectedEdit(error.to_string()));
         }
+        if model
+            .edge_slabs
+            .iter()
+            .any(|slab| slab.supports().any(|id| id == self.id))
+        {
+            return Box::new(RejectedEdit(
+                "支持梁を削除する前に張出し床板を解除してください".into(),
+            ));
+        }
         let detached = match detached_secondary_ends(model, self.id) {
             Ok(detached) => detached,
             Err(reason) => return Box::new(RejectedEdit(reason)),

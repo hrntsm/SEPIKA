@@ -311,6 +311,46 @@ impl Sheet {
                 continue;
             }
             sheet.stroke(shape, color, 0.);
+            if let Some(index) = m.edge {
+                let edge = &s.project.edges[index];
+                let slab = &s.project.model().edge_slabs[index];
+                sheet.trace(&edge.free_tip, 0x207594, 2.5);
+                for support in &edge.supports {
+                    let model = s.project.model();
+                    let elem = &model.elements[support.beam.index()];
+                    let Ok([a, b]) = model.member_axis_coords(elem) else {
+                        continue;
+                    };
+                    let point = |x: f64| -> Coord {
+                        std::array::from_fn(|k| {
+                            a[k] + (b[k] - a[k]) * x / model.member_length(elem)
+                        })
+                    };
+                    sheet.trace(&support.range_mm.map(point), 0x27856f, 4.);
+                    for gap in &support.gaps_mm {
+                        sheet.trace(&gap.map(point), ORANGE, 4.5);
+                    }
+                }
+                if view == View::Orbit
+                    && let sepika_app::model::EdgeTip::Upstand { height_mm, .. } = slab.tip
+                {
+                    let top: Vec<_> = edge
+                        .free_tip
+                        .iter()
+                        .map(|&[x, y, z]| [x, y, z + height_mm])
+                        .collect();
+                    sheet.trace(&top, 0x207594, 2.5);
+                    for (&base, &end) in edge.free_tip.iter().zip(&top) {
+                        sheet.trace(&[base, end], 0x207594, 1.5);
+                    }
+                }
+                if s.labels {
+                    let center = std::array::from_fn(|k| {
+                        shape.points.iter().map(|p| p[k]).sum::<f32>() / shape.points.len() as f32
+                    });
+                    sheet.note(center, m.key.clone(), false, Some(shape.id));
+                }
+            }
             if view != View::Plan
                 && let Some(w) = m.wall.and_then(|id| s.project.model().wall_plate(id))
             {

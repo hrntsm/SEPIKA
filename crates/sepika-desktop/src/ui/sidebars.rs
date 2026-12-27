@@ -395,7 +395,9 @@ impl Controls<'_, '_> {
         }
         box_ = box_.child(
             row().mb(px(6.)).children(
-                if m.plate() {
+                if m.edge.is_some() {
+                    vec![("張出し床板を編集", Tool::Edge), ("削除", Tool::Delete)]
+                } else if m.plate() {
                     vec![("割当", Tool::Assign), ("削除", Tool::Delete)]
                 } else {
                     vec![
@@ -414,6 +416,17 @@ impl Controls<'_, '_> {
                 }),
             ),
         );
+        if m.kind == "大梁" {
+            box_ = box_.child(
+                self.button(
+                    "片持ちスラブ・バルコニー・出隅",
+                    Action::Build(Build::Begin(Tool::Edge)),
+                    false,
+                )
+                .w_full()
+                .bg(rgb(c.rail)),
+            );
+        }
         if (s.selection.len() == 1 || m.kind == "柱")
             && crate::editing::splice::primary(&s.project, m).is_ok()
         {

@@ -11,7 +11,17 @@ use gpui::{
     Context, Div, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Render, ScrollDelta, ScrollEvent, Window, div, prelude::*, px, rgb, svg,
 };
+use sepika_app::model::DiagSeverity;
 use std::path::PathBuf;
+
+fn diagnostic_text(level: DiagSeverity, message: &str) -> String {
+    let label = match level {
+        DiagSeverity::Info => "Info",
+        DiagSeverity::Warning => "Warn",
+        DiagSeverity::Error => "Error",
+    };
+    format!("{label}　{message}")
+}
 
 #[derive(Clone, Copy)]
 struct Colors {
@@ -300,6 +310,7 @@ impl Shell {
             Some(
                 Tool::Profile
                     | Tool::Splice
+                    | Tool::Edge
                     | Tool::Repair
                     | Tool::Attribute(_)
                     | Tool::Crossing
@@ -376,7 +387,7 @@ impl Shell {
                     Err(e) => shell.log(format!("Error　{e}")),
                     Ok(preview) => {
                         for notice in &preview.single.notices {
-                            shell.log(format!("Warn　{}", notice.message));
+                            shell.log(diagnostic_text(notice.severity, &notice.message));
                         }
                         let r = &preview.single.response;
                         let count = r.members.values().map(Vec::len).sum::<usize>();
@@ -946,6 +957,11 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "drawing" | "断面図" => Action::SectionView(true),
         "haunch" | "ハンチ" => Action::Build(Build::Begin(Tool::Profile)),
         "splice" | "継手" => Action::Build(Build::Begin(Tool::Splice)),
+        "cantilever" | "張出し床板" | "片持ちスラブ" => {
+            Action::Build(Build::Begin(Tool::Edge))
+        }
+        "balcony" | "バルコニー" => Action::Build(Build::NewEdge(1)),
+        "corner" | "出隅" => Action::Build(Build::NewEdge(2)),
         "size" | "断面寸法" => Action::Build(Build::Begin(Tool::Resize)),
         "sizeall" | "共有寸法" => Action::Build(Build::SharedResize),
         "help" | "?" => Action::Dock(Dock::Help),

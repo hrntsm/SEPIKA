@@ -12,6 +12,7 @@ use sepika_app::{
 
 pub mod attributes;
 pub mod connections;
+pub mod edge;
 pub mod profile;
 pub mod splice;
 use attributes::Property;
@@ -28,6 +29,7 @@ pub enum Tool {
     Beam,
     Post,
     Slab,
+    Edge,
     Wall,
     Assign,
     Resize,
@@ -54,6 +56,7 @@ impl Tool {
             Self::Beam => "小梁",
             Self::Post => "間柱",
             Self::Slab => "床板",
+            Self::Edge => "張出し床板",
             Self::Wall => "壁",
             Self::Assign => "断面割当",
             Self::Resize => "断面寸法",
@@ -76,7 +79,7 @@ impl Tool {
             Self::Beam => U::Beam,
             Self::Brace => U::Brace,
             Self::Post => U::Post,
-            Self::Slab => U::Slab,
+            Self::Slab | Self::Edge => U::Slab,
             Self::Wall => U::Wall,
             _ => return None,
         })
@@ -870,6 +873,20 @@ pub fn selected(
     let p = &s.project;
     let model = p.model();
     ensure!(!s.selection.is_empty(), "対象の部材を選択してください");
+    if tool == Tool::Delete && s.selection.iter().any(|&i| p.members[i].edge.is_some()) {
+        let mut rows = model.edge_slabs.clone();
+        for &i in s.selection.iter().rev() {
+            let index = p.members[i]
+                .edge
+                .ok_or_else(|| anyhow!("張出し床板は他の部材と分けて削除してください"))?;
+            rows.remove(index);
+        }
+        return Ok(Draft {
+            ops: vec![Box::new(SetEdgeSlabs(rows))],
+            text: format!("張出し床板 {} 枚を解除", s.selection.len()),
+            ..Default::default()
+        });
+    }
     let mut d = Draft::default();
     for &i in s.selection.iter().rev() {
         let m = &p.members[i];
@@ -2064,6 +2081,113 @@ mod tests {
         let i = s.project.axes.iter().position(|a| a.name == "Y1").unwrap();
         s.set_axis(i);
         s
+    }
+
+    #[test]
+    fn バルコニー先端線荷重の鉛直反力と内側版なしの警告を保存後も保つ() {
+        use crate::state::Selection;
+        let mut s = bay();
+        omit_plates(&mut s);
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.kind == "大梁" && m.reference.iter().all(|p| p[1] == 0. && p[2] > 0.))
+            .unwrap();
+        s.select([i], Selection::Replace);
+        let id = ElemId(s.project.members[i].element.unwrap() as u32);
+        let mut form = edge::fields(&s, None).unwrap();
+        form.mode = 1;
+        form.input = "1500 0.6 1.8 0.6 0".into();
+        let draft = edge::edit(&s, &form).unwrap();
+        assert!(draft.text.contains("Warn"));
+        s.project.commit(draft.ops, "バルコニー").unwrap();
+        let reaction = |p: &Project| {
+            let run = p.session.linear_preview_task("DL".into())().unwrap();
+            assert!(run.single.notices.iter().any(|n| n.code == "D08013"
+                && n.severity == sepika_app::model::DiagSeverity::Warning
+                && n.message.contains("ねじり")));
+            run.single.response.support_reactions.unwrap().total_n[2]
+        };
+        let base = reaction(&s.project);
+        assert!(edge::edit(&s, &form).is_err());
+        let index = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.edge == Some(0))
+            .unwrap();
+        s.select([index], Selection::Replace);
+        let mut form = edge::fields(&s, None).unwrap();
+        // 内側に実際の床板がなければ「連続」を選んでも注意は消えない。
+        form.continuity = 1;
+        form.input = "1500 0.6 1.8 0.6 2.1".into();
+        let draft = edge::edit(&s, &form).unwrap();
+        s.project.commit(draft.ops, "先端").unwrap();
+        assert!((reaction(&s.project) - base - 18900.).abs() < 1e-4);
+        let ratios = s.project.session.ratio_preview_task()().unwrap();
+        assert!(ratios.notices.iter().any(|(severity, text)| {
+            *severity == sepika_app::model::DiagSeverity::Warning && text.contains("ねじり")
+        }));
+        assert!(ratios.long.members[&id].peak.ratio.is_some());
+        assert!(!ratios.long.members[&id].peak.incomplete);
+        let path = std::env::temp_dir().join(format!("sepika-edge-{}.ovika", std::process::id()));
+        s.project.save(path.clone()).unwrap();
+        let loaded = Project::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(loaded.model().edge_slabs, s.project.model().edge_slabs);
+        assert!((reaction(&loaded) - base - 18900.).abs() < 1e-4);
+        assert!(
+            s.project
+                .commit(vec![Box::new(DeleteMember { id })], "支持梁の削除")
+                .is_err()
+        );
+        let draft = selected(&s, Tool::Delete, None, 0, "").unwrap();
+        s.project.commit(draft.ops, "解除").unwrap();
+        assert!(s.project.edges.is_empty());
+        s.project.history(false).unwrap();
+        assert_eq!(s.project.edges.len(), 1);
+        s.project.history(true).unwrap();
+        assert!(s.project.edges.is_empty());
+    }
+
+    #[test]
+    fn 出隅を直交する二本で作成し負担面積や支持の二重指定を拒否する() {
+        use crate::state::Selection;
+        let mut s = bay();
+        omit_plates(&mut s);
+        let ids: Vec<_> = s
+            .project
+            .members
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                (m.kind == "大梁"
+                    && m.reference
+                        .iter()
+                        .any(|p| p[0] == 0. && p[1] == 0. && p[2] > 0.))
+                .then_some(i)
+            })
+            .collect();
+        assert_eq!(ids.len(), 2);
+        s.select(ids, Selection::Replace);
+        let mut form = edge::fields(&s, None).unwrap();
+        form.mode = 2;
+        form.input = "3000,2000 0.5 1.8 0.6 120x900".into();
+        let draft = edge::edit(&s, &form).unwrap();
+        s.project.commit(draft.ops, "出隅").unwrap();
+        assert_eq!(s.project.edges[0].supports.len(), 2);
+        assert!(edge::edit(&s, &form).is_err());
+        let run = s.project.session.linear_preview_task("DL".into())().unwrap();
+        assert!(run.single.response.support_reactions.unwrap().total_n[2] > 0.);
+        assert_eq!(
+            run.single
+                .notices
+                .iter()
+                .filter(|n| n.message.contains("内側床板"))
+                .count(),
+            2
+        );
     }
     #[test]
     fn 軸組の壁と間柱の分割を別々に確認する() {

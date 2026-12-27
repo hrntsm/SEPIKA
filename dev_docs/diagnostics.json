@@ -1060,6 +1060,13 @@
       "retired": false
     },
     {
+      "code": "D08013",
+      "key": "張出し床板の内側の連続未確認による支持梁のねじり注意",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
       "code": "D09000",
       "key": "組合せが水平力のないケースを参照",
       "issued_by": "app",

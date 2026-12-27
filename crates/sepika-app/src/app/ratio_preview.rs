@@ -4,6 +4,7 @@ use super::{
     design_batch::{CheckTarget, Maximum},
     App, CheckPositionLabels, CheckScope, CheckStatus, DesignSettings, ResultsBundle,
 };
+use sepika_core::diagnostic::DiagSeverity;
 use sepika_core::{ids::ElemId, model::Model};
 use sepika_design_jp::{CheckOutcome, CheckRatioFilter, CutSide};
 use sepika_job::member_design::GirderCuts;
@@ -13,7 +14,7 @@ use std::collections::BTreeMap;
 pub struct RatioPreview {
     pub long: PeriodChecks,
     pub short: PeriodChecks,
-    pub notices: Vec<String>,
+    pub notices: Vec<(DiagSeverity, String)>,
 }
 
 #[derive(Debug)]
@@ -231,6 +232,7 @@ impl App {
                     .values()
                     .any(|parts| parts.len() > 1);
             if split
+                || !model.edge_slabs.is_empty()
                 || !model.resolve_girder_profiles()?.is_empty()
                 || (model.beams().next().is_some()
                     && model.wall_plates.is_empty()
@@ -245,8 +247,18 @@ impl App {
                     check_all_combinations: true,
                     ..Default::default()
                 };
+                let notices = run
+                    .notices
+                    .into_iter()
+                    .map(|d| (d.severity, d.message))
+                    .chain(
+                        run.support_errors
+                            .into_iter()
+                            .map(|msg| (DiagSeverity::Error, msg)),
+                    )
+                    .collect();
                 let mut preview =
-                    RatioPreview::with_cuts(&run.prepared, &bundle, run.notices, &run.cuts);
+                    RatioPreview::with_cuts(&run.prepared, &bundle, notices, &run.cuts);
                 for period in [&mut preview.long, &mut preview.short] {
                     for (id, points) in &run.attachments {
                         let Some(member) = period.members.get_mut(id) else {
@@ -294,8 +306,15 @@ impl App {
                 scoped
                     .last_error
                     .iter()
-                    .chain(&scoped.last_notice)
                     .cloned()
+                    .map(|msg| (DiagSeverity::Error, msg))
+                    .chain(
+                        scoped
+                            .last_notice
+                            .iter()
+                            .cloned()
+                            .map(|msg| (DiagSeverity::Warning, msg)),
+                    )
                     .collect(),
             ))
         }
@@ -303,14 +322,18 @@ impl App {
 }
 
 impl RatioPreview {
-    pub(super) fn from_batch(model: &Model, bundle: &ResultsBundle, notices: Vec<String>) -> Self {
+    pub(super) fn from_batch(
+        model: &Model,
+        bundle: &ResultsBundle,
+        notices: Vec<(DiagSeverity, String)>,
+    ) -> Self {
         Self::with_cuts(model, bundle, notices, &GirderCuts::new())
     }
 
     fn with_cuts(
         model: &Model,
         bundle: &ResultsBundle,
-        notices: Vec<String>,
+        notices: Vec<(DiagSeverity, String)>,
         cuts: &GirderCuts,
     ) -> Self {
         let names = model
