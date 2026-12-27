@@ -162,13 +162,14 @@ impl Report<'_> {
                 c.note(format!("抜粋対象外　{label}"));
             }
         }
+        let grouped = notices::Grouped::new(&self.checks);
         let t = c.table("工程別の記録", &["工程", "範囲", "状態", "個別診断件数"]);
         for s in &self.diagnostics {
             t.row(cells![
                 s.stage.label(),
                 s.label,
                 s.status.label(),
-                individual_diagnostics(s).count()
+                grouped.individual(s).count()
             ]);
         }
         if self
@@ -196,6 +197,7 @@ impl Report<'_> {
         {
             c.note("保存時の静的検定ではRC柱梁接合部の終局検定は対象外です。");
         }
+        grouped.routes(c);
         let t = c.table("記録の不足と既知の超過・参考値", &["対象", "記録"]);
         t.is_findings = true;
         for gap in &self.gaps {
@@ -237,7 +239,7 @@ impl Report<'_> {
         }
         for (_, a) in self.checks.individual_additional() {
             let r = a.record;
-            if r.ok != Some(true) {
+            if r.ok != Some(true) && !grouped.shows_plane(a) {
                 let status = format!("{}　{}", assessment(r.assessment), criterion(r.ok));
                 let (target, mut record) = match &r.target {
                     crate::app::references::DesignCheckKey::Joint(node, _) => {
@@ -251,6 +253,9 @@ impl Report<'_> {
                 };
                 if let sepika_design_jp::CheckOutcome::Skipped { reason } = a.outcome {
                     write!(record, "\n{reason}").unwrap();
+                }
+                if let Some(ratio) = r.ratio {
+                    write!(record, "\n検定比 {}", display::ratio(ratio)).unwrap();
                 }
                 t.row(cells![target, record])
                     .link(&r.evidence_id)
@@ -288,6 +293,7 @@ impl Report<'_> {
                 }
             }
         }
+        grouped.joints(c);
         c.note(
             "第13章に各工程の状態と発生箇所を示します。記載がない場合も全体の適合を意味しません。",
         );
@@ -328,7 +334,14 @@ impl Report<'_> {
                 &crate::check_view::COLUMN_BEAM_HEADINGS,
             );
             for (j, row) in load.column_beam_ratios.iter().enumerate() {
-                t.row(crate::check_view::column_beam_cells(row).into())
+                let mut cells = crate::check_view::column_beam_cells(row);
+                if notices::missing_route(row) {
+                    cells[8] = "概要参照".into();
+                    if row.result.is_ok() {
+                        cells[11].clone_from(&row.detail);
+                    }
+                }
+                t.row(cells.into())
                     .at(
                         format!("column-beam-{i}-{j}"),
                         &load.name,
@@ -592,6 +605,9 @@ impl Report<'_> {
             let r = item.record;
             let detail = match item.outcome {
                 sepika_design_jp::CheckOutcome::Skipped { reason } => reason.clone(),
+                sepika_design_jp::CheckOutcome::Checked(v) if item.joint_plane() => {
+                    notices::plane_detail(v)
+                }
                 sepika_design_jp::CheckOutcome::Checked(v) => format!("{}　{}", v.basis, v.detail),
             };
 
@@ -600,8 +616,8 @@ impl Report<'_> {
                 .as_ref()
                 .map_or_else(|| "荷重指定なし".into(), inputs::load_label);
             t.row(cells![
-                load,
-                r.label,
+                &load,
+                notices::target_label(r),
                 value(r.ratio.map(display::ratio)),
                 format!("{} {}", assessment(r.assessment), criterion(r.ok)),
                 format!(
@@ -610,7 +626,11 @@ impl Report<'_> {
                 ),
                 r.evidence_id
             ])
-            .at(&r.evidence_id, &r.label, format!("/additional/{i}"))
+            .at(
+                &r.evidence_id,
+                format!("{load}　{}", r.label),
+                format!("/additional/{i}"),
+            )
             .link(format!("method-{}", item.method_id))
             .source(self.checks.source_id.as_ref())
             .source(r.load.as_ref().and_then(|l| self.load_source(l)))

@@ -239,7 +239,7 @@ impl<'a> Checks<'a> {
         self.additional
             .iter()
             .enumerate()
-            .filter(|(_, a)| !a.is_static_ultimate_notice())
+            .filter(|(_, a)| !a.is_static_ultimate_notice() && a.summary_notice().is_none())
     }
 }
 

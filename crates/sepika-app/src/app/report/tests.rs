@@ -866,6 +866,58 @@ pub(in crate::app) fn assert_held_shortfall(app: &App) {
 }
 
 #[test]
+fn 接合部の推奨と二軸の別途照査は集約し同じ節点の算定不能を残す() {
+    use sepika_core::ids::NodeId;
+    use sepika_design_jp::joint_wiring::{JointCheck, RcJointRole, RC_JOINT_BIAXIAL_NOTE};
+    use sepika_design_jp::CheckOutcome;
+    let mut app = beam();
+    let b = app.core.scoped.results.as_mut().unwrap();
+    let note = "接合部帯筋 D10、間隔 150 mm 以下";
+    let other = "柱の材料が不明です";
+    let mut add = |n, kind, reason: &str| {
+        b.unassigned.joint_checks.push(JointCheck::new(
+            NodeId(n),
+            kind,
+            "接合部(RC)",
+            CheckOutcome::Skipped {
+                reason: reason.into(),
+            },
+        ))
+    };
+    for node in [0, 1] {
+        add(node, JointKind::RcHoopRecommendation, note);
+        add(node, JointKind::RcBiaxial, RC_JOINT_BIAXIAL_NOTE);
+    }
+    add(
+        1,
+        JointKind::RcShear {
+            axis: 0,
+            positive_side: None,
+            role: RcJointRole::SeparateReview,
+        },
+        &format!("{RC_JOINT_BIAXIAL_NOTE}。壁の応力伝達を確認"),
+    );
+    add(1, JointKind::RcInput, other);
+    app.record_design_assessments();
+    app.core.scoped.saved_diagnostics = app.recorded_diagnostics();
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    let summary = &files["html/00_計算概要.html"];
+    assert_eq!(summary.matches(note).count(), 1);
+    assert_eq!(summary.matches(RC_JOINT_BIAXIAL_NOTE).count(), 2);
+    assert_eq!(summary.matches("壁の応力伝達を確認").count(), 1);
+    for key in ["html/13_計算診断.html", "markdown/07_断面検定.md"] {
+        assert!(!files[key].contains(RC_JOINT_BIAXIAL_NOTE));
+        assert!(files[key].contains(other));
+    }
+    assert_eq!(
+        files["data/checks.json"]
+            .matches(RC_JOINT_BIAXIAL_NOTE)
+            .count(),
+        3
+    );
+}
+
+#[test]
 fn 静的検定の接合部終局の共通案内だけを一度示し同じ種別の個別未検定は残す() {
     use sepika_core::ids::NodeId;
     use sepika_design_jp::{joint_wiring::JointCheck, CheckOutcome};

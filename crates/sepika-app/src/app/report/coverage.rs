@@ -294,7 +294,14 @@ impl Report<'_> {
                     } else {
                         "未収録"
                     },
-                    format!("{}　{}", v.basis, v.detail),
+                    if a.joint_plane() {
+                        format!(
+                            "{}　面内せん断の算定根拠は第7章、別途照査の有無は第0章を参照",
+                            v.basis.split('。').next().unwrap_or_default()
+                        )
+                    } else {
+                        format!("{}　{}", v.basis, v.detail)
+                    },
                 ),
             };
             let d = c.listing("C31", dir, label, "接合部・耐力壁の検定比", status, reason);

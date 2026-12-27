@@ -1,20 +1,9 @@
 //! 表示形式を決める前に、収録する章・表と各行の参照先を固定する。
 use super::*;
 
-fn individual_diagnostics(
-    s: &DiagnosticSection,
-) -> impl Iterator<Item = &diagnostics::DiagnosticGroup> {
-    s.rows.iter().filter(|g| {
-        let d = &g.diagnostic;
-        !(s.stage == diagnostics::Stage::Design
-            && d.code == "D07027"
-            && d.severity == sepika_core::diagnostic::DiagSeverity::Warning
-            && d.message == RC_JOINT_ULTIMATE_STATIC_NOTICE)
-    })
-}
-
 fn has_static_ultimate_notice(s: &DiagnosticSection) -> bool {
-    individual_diagnostics(s).count() != s.rows.len()
+    s.stage == diagnostics::Stage::Design
+        && s.rows.iter().any(|g| notices::static_notice(&g.diagnostic))
 }
 
 pub(super) struct ReportLoad<'a> {
@@ -145,6 +134,7 @@ macro_rules! cells {
 
 mod analysis_rows;
 pub(super) mod inputs;
+mod notices;
 pub(super) mod results;
 
 pub(super) fn duration_peak_label(peak: calculation_records::DurationPeak) -> &'static str {

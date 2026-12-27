@@ -930,6 +930,7 @@ impl Report<'_> {
     }
 
     pub(super) fn diagnoses(&self, c: &mut Chapter) {
+        let grouped = notices::Grouped::new(&self.checks);
         for (label, sections) in [
             ("現在の記録", self.diagnostics.as_slice()),
             ("プロジェクト保存時の記録（履歴）", self.saved_diagnostics),
@@ -952,7 +953,7 @@ impl Report<'_> {
                         "最大比",
                     ],
                 );
-                for g in individual_diagnostics(s) {
+                for g in grouped.individual(s) {
                     let d = &g.diagnostic;
                     t.row(cells![
                         g.level(),
