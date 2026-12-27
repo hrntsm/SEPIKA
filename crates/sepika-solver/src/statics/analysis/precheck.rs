@@ -1070,6 +1070,9 @@ fn node_reference_issues(model: &Model) -> Vec<ModelIssue> {
 /// 解析前のモデル静的検証。よくあるモデリングミスを特異行列エラーの前に検出し、
 /// 「何をすれば直るか」を含むメッセージで返す。
 pub(super) fn precheck_model(model: &Model) -> Result<(), SolveError> {
+    model
+        .check_frame_analysis()
+        .map_err(SolveError::InvalidInput)?;
     match model_issues(model)
         .into_iter()
         .find(|i| i.severity == IssueSeverity::Error)

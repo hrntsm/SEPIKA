@@ -11,6 +11,8 @@ mod column_end_supports;
 pub use beam_bolt::*;
 mod constraint;
 mod element;
+mod frame_connections;
+pub use frame_connections::*;
 mod hysteresis;
 mod load;
 mod mass;

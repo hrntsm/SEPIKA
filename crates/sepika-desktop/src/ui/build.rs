@@ -1,7 +1,9 @@
 use super::*;
 use crate::editing::attributes::{self, Fields, Property};
+use crate::editing::connections;
 use crate::editing::{self, Draft, RegionId, Snap, Tool};
 use anyhow::{Result, anyhow, bail, ensure};
+use sepika_app::model::FrameConnection;
 use sepika_app::{
     edit::{CopyStory, CopyTargets, SnapPoint},
     ids::{NodeId, SectionId},
@@ -24,6 +26,7 @@ pub(super) enum Command {
     Clear,
     Toggle(usize),
     Check(usize),
+    RepairRow(usize),
 }
 pub(super) enum Guard {
     Close,
@@ -38,6 +41,8 @@ pub(super) struct Editor {
     pub guard: Option<Guard>,
     section: Option<SectionId>,
     first: Option<Snap>,
+    binding: Option<connections::Binding>,
+    first_brace: Option<sepika_app::ids::ElemId>,
     end: Option<Snap>,
     pub hover: Option<Snap>,
     source: Option<View>,
@@ -48,11 +53,13 @@ pub(super) struct Editor {
     targets: [bool; 4],
     target: usize,
     draft: Draft,
+    repairs: Vec<connections::Repair>,
     fields: Fields,
 }
 impl Editor {
     pub(super) fn reset_draft(&mut self) {
         self.first = None;
+        self.binding = None;
         self.end = None;
         self.hover = None;
         self.source = None;
@@ -60,6 +67,7 @@ impl Editor {
         self.draft = Draft::default();
     }
     pub(super) fn input_changed(&mut self) {
+        self.repairs.clear();
         if !self.draft.ops.is_empty() {
             self.reset_draft()
         }
@@ -192,6 +200,18 @@ impl Editor {
                             },
                         );
                     }
+                }
+            }
+        }
+        if t == Tool::Repair {
+            for r in &self.repairs {
+                if view == View::Orbit
+                    || s.project
+                        .members
+                        .iter()
+                        .any(|m| m.element == Some(r.source.index()) && s.visible(m, view))
+                {
+                    sheet.marker(r.new_mm, 10., if r.checked { ORANGE } else { 0x207594 });
                 }
             }
         }
@@ -385,6 +405,33 @@ impl Shell {
                 if t == Tool::Offset {
                     editor.mode = 2
                 }
+                if t == Tool::Brace {
+                    editor.targets = [false; 4];
+                    if s.selection.len() == 1
+                        && let Some(i) = s.selected
+                        && s.project.members[i].kind == "ブレース"
+                    {
+                        editor.first_brace = s.project.members[i]
+                            .element
+                            .map(|j| sepika_app::ids::ElemId(j as u32));
+                    }
+                }
+                if t == Tool::Crossing {
+                    let ids = connections::selected_pair(s)?;
+                    editor.targets = [false; 4];
+                    for c in &s.project.model().frame_connections {
+                        if let FrameConnection::Crossing {
+                            members,
+                            transfer,
+                            buckling_restraint,
+                        } = c
+                            && ids.iter().all(|m| members.contains(m))
+                        {
+                            editor.targets[0] = *transfer;
+                            editor.targets[1] = *buckling_restraint;
+                        }
+                    }
+                }
                 if let Tool::Attribute(a) = t {
                     editor.fields = a.fields(s, 0)?;
                     editor.mode = editor.fields.mode;
@@ -408,7 +455,11 @@ impl Shell {
                 self.editor = editor;
                 return Ok(format!("{}　設定を確認して入力してください", t.name()));
             }
+            RepairRow(i) => {
+                self.editor.repairs[i].checked = !self.editor.repairs[i].checked;
+            }
             Clear => {
+                self.editor.repairs.clear();
                 self.editor.reset_draft();
                 self.command.clear();
                 return Ok("入力点を解除しました".into());
@@ -450,6 +501,11 @@ impl Shell {
         if t.line() && !self.command.is_empty() {
             let model = self.state.project.model();
             let raw = self.command.trim();
+            if raw.contains(':') && matches!(t, Tool::Girder | Tool::Brace) {
+                let (q, binding) = connections::reference(model, raw)?;
+                self.command.clear();
+                return self.draw_point(q, self.state.view, Some(binding));
+            }
             let q = if let Some(id) = raw.strip_prefix('#') {
                 let id = NodeId(id.parse()?);
                 let n = model
@@ -474,12 +530,25 @@ impl Shell {
                 editing::point_at(model, mm)?
             };
             self.command.clear();
-            return self.draw_point(q, self.state.view);
+            return self.draw_point(q, self.state.view, None);
         }
         if self.editor.draft.ops.is_empty() {
+            if t == Tool::Repair && self.editor.repairs.is_empty() {
+                self.editor.repairs = connections::candidates(&self.state, &self.command)?;
+                return Ok(format!(
+                    "修正候補 {} 件　修正する行を選択してください",
+                    self.editor.repairs.len()
+                ));
+            }
             let e = &self.editor;
             ensure!(!t.line() && !t.area(), "図面で配置位置を指定してください");
-            let draft = if let Tool::Attribute(a) = t {
+            let draft = if t == Tool::Repair {
+                connections::repair(self.state.project.model(), &e.repairs)?
+            } else if t == Tool::Crossing {
+                connections::crossing(&self.state, e.targets[0], e.targets[1], e.mode == 1)?
+            } else if let Tool::Attachment(index) = t {
+                connections::change_attachment(&self.state, index, &self.command, e.mode == 1)?
+            } else if let Tool::Attribute(a) = t {
                 attributes::edit(&self.state, a, e.mode, e.fields.checked, &self.command)?
             } else if t == Tool::Resize {
                 editing::resize(&self.state, &self.command)?
@@ -552,7 +621,12 @@ impl Shell {
         Ok(format!("確定　{}", draft.text))
     }
 
-    pub(super) fn draw_point(&mut self, q: Snap, view: View) -> Result<String> {
+    pub(super) fn draw_point(
+        &mut self,
+        q: Snap,
+        view: View,
+        binding: Option<connections::Binding>,
+    ) -> Result<String> {
         let e = &mut self.editor;
         let t = e.tool.unwrap();
         ensure!(
@@ -565,14 +639,30 @@ impl Shell {
             (a, q)
         } else {
             e.first = Some(q);
+            e.binding = binding;
             e.source = Some(view);
             return Ok("始点を指定しました。終点を選択してください".into());
         };
-        e.draft = if t == Tool::Girder && e.mode == 1 {
+        let mut draft = if t == Tool::Girder && e.mode == 1 {
             editing::girder_row(&self.state.project, a, b, e.section)?
         } else {
-            editing::line(&self.state.project, t, a, b, e.section)?
+            editing::line_at(
+                &self.state.project,
+                t,
+                a,
+                b,
+                e.section,
+                [e.binding.clone(), binding],
+            )?
         };
+        if t == Tool::Brace
+            && e.mode == 1
+            && let Some(first) = e.first_brace
+        {
+            connections::pair_new_brace(self.state.project.model(), &mut draft, first, e.targets)?;
+            e.continuous = false;
+        }
+        e.draft = draft;
         e.first = Some(a);
         e.end = Some(b);
         e.source = Some(view);
@@ -588,8 +678,9 @@ impl Shell {
         if t.line() {
             let snap = sheet
                 .snap(pos)
+                .or_else(|| sheet.member_snap(&self.state, pos, t))
                 .ok_or_else(|| anyhow!("節点・格子点を指定するか座標を入力してください"))?;
-            return self.draw_point(snap, view);
+            return self.draw_point(snap, view, None);
         }
         let floor = matches!(t, Tool::Beam | Tool::Slab);
         ensure!(
@@ -736,13 +827,24 @@ impl Controls<'_, '_> {
         }
         let t = e.tool.unwrap();
         let help = match t {
+            Tool::Repair => {
+                "探索距離（mm）を入力。選択材の単独端から、柱・梁途中の候補が一つだけのものを示します。"
+            }
+            Tool::Crossing => {
+                "投影の重なりを除き、空間内の交点に設定します。X形の力の伝達と座屈拘束は独立です。"
+            }
+            Tool::Attachment(_) => {
+                "i2400、j900、1/3、mid（中央）、X2、fix（座標保持）のいずれかを入力。解除時は節点を残します。"
+            }
             Tool::Attribute(a) => a.help(),
             Tool::New => {
                 "下のコマンド欄に Xスパン / Yスパン / 階高 を mm で入力。複数はカンマ区切り。Ctrl＋A で入力を消去。"
             }
             Tool::Column => "伏図で上端を指定。軸組図・立体図は上下の2点を指定。",
             Tool::Girder => "節点または格子点を始点、終点の順に指定。",
-            Tool::Brace => "斜材の両端を既存節点で指定。交差点は接続しません。",
+            Tool::Brace => {
+                "既存節点・柱梁途中を指定。X形は1本目を選んでから作図、または2本を選んで交差部を設定。"
+            }
             Tool::Beam => "伏図で閉じた四辺の床領域を選択。選んだ方向に等分配置します。",
             Tool::Post => "軸組図で上下の支持梁に囲まれた四辺の領域を選択。",
             Tool::Slab => "伏図で床領域を選択。再クリックで除外。版なしと未設定を区別します。",
@@ -810,6 +912,68 @@ impl Controls<'_, '_> {
                     .child(tip(input))
                     .child(btn("入力を消去", Clear, false));
             }
+        }
+        if t == Tool::Repair {
+            for (i, r) in e.repairs.iter().enumerate() {
+                box_ = box_.child(
+                    btn(
+                        &format!(
+                            "#{} 節点{} → #{}　{:.2} mm",
+                            r.source.0,
+                            r.node.0,
+                            r.host.0,
+                            sepika_app::geometry::vec3::dist(r.old_mm, r.new_mm)
+                        ),
+                        RepairRow(i),
+                        r.checked,
+                    )
+                    .w_full()
+                    .text_size(px(12.)),
+                );
+            }
+        }
+        if t == Tool::Brace
+            && let Some(first) = e.first_brace
+        {
+            box_ = box_.child(choices(&["単独", &format!("#{} とX形", first.0)]));
+        }
+        if t == Tool::Crossing {
+            box_ = box_.child(choices(&["組を設定", "組を解除"]))
+        }
+        if (t == Tool::Crossing && e.mode == 0) || (t == Tool::Brace && e.mode == 1) {
+            box_ = box_.child(
+                btn(
+                    if e.targets[0] {
+                        "力の伝達　接続"
+                    } else {
+                        "力の伝達　非接続"
+                    },
+                    Toggle(0),
+                    e.targets[0],
+                )
+                .w_full(),
+            );
+            if t == Tool::Brace || s.selection.iter().all(|&i| p.members[i].kind == "ブレース")
+            {
+                box_ = box_.child(
+                    btn(
+                        if e.targets[1] {
+                            "座屈拘束　あり"
+                        } else {
+                            "座屈拘束　なし"
+                        },
+                        Toggle(1),
+                        e.targets[1],
+                    )
+                    .w_full(),
+                );
+            }
+        }
+        if matches!(t, Tool::Attachment(_)) {
+            box_ = box_.child(choices(&["位置を変更", "接続を解除"]))
+        }
+        if matches!(t, Tool::Girder | Tool::Brace) {
+            box_ = box_.child(tip("材内は比率を保持。例 #12:i2400 ／ #12:1/3 ／ #12:X2"));
         }
         if t == Tool::Girder {
             box_ = box_.child(choices(&["単独", "通り一括"]));
@@ -924,7 +1088,9 @@ impl Controls<'_, '_> {
         if !e.draft.text.is_empty() {
             box_ = box_.child(tip(&e.draft.text).bg(rgb(PEACH)).text_color(rgb(HOT)))
         }
-        let caption = if t == Tool::New {
+        let caption = if t == Tool::Repair && e.repairs.is_empty() {
+            "候補を検索"
+        } else if t == Tool::New {
             "作成"
         } else if e.draft.ops.is_empty() {
             "プレビュー"

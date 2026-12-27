@@ -119,6 +119,7 @@ pub fn prepare_design(
     check_frame: bool,
 ) -> Result<Vec<sepika_element::springs::panel_gen::GeneratedPanel>, String> {
     if check_frame {
+        model.check_frame_analysis()?;
         model.validate_local_frames()?;
         sepika_design_jp::validate_model_steel_inputs(model)?;
     }

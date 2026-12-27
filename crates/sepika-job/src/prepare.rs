@@ -334,6 +334,7 @@ enum ValidationScope {
 }
 
 fn validate_inputs(model: &Model, scope: ValidationScope) -> Result<(), String> {
+    model.check_frame_analysis()?;
     sepika_design_jp::floor_bolt::validate_beam_bolt_inputs(model)?;
     if matches!(scope, ValidationScope::Analysis) {
         model.validate_wall_plate_openings()?;
@@ -754,6 +755,35 @@ mod tests {
     use sepika_core::section_shape::SectionShape;
 
     use super::steel_panel_fixture::steel_panel_model;
+
+    #[test]
+    fn 中間節点を含む大梁を未分割のまま準備計算や検定に渡さない() {
+        use sepika_core::model::{AttachmentPosition, FrameConnection};
+        let mut model = steel_panel_model();
+        let mut point = model.nodes[0].clone();
+        point.coord = [2400., 0., 3000.];
+        point.id = NodeId(4);
+        model.nodes.push(point);
+        model.frame_connections.push(FrameConnection::Attachment {
+            host: ElemId(2),
+            node: NodeId(4),
+            position: AttachmentPosition::FromI(2400.),
+            generated: true,
+        });
+        let reason = validate_load_sync_inputs(&model).unwrap_err();
+        assert!(reason.contains("未検証"));
+        assert_eq!(
+            crate::member_design::prepare_design(&mut model, true).unwrap_err(),
+            reason
+        );
+        let err = prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None);
+        assert!(matches!(err,Err(JobError::InvalidInput(s)) if s==reason));
+        assert_eq!((model.elements.len(), model.nodes.len()), (3, 5));
+        assert_eq!(
+            model.frame_topology().unwrap().segments[&ElemId(2)][1].range_mm,
+            [2400., 6000.]
+        );
+    }
 
     #[test]
     fn load_sync_tracks_manual_and_generated_loads_and_only_uses_the_precise_period() {

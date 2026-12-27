@@ -59,7 +59,7 @@ impl Controls<'_, '_> {
             bar = bar.child(self.button("実断面", Action::Profiles, s.profiles))
         }
         if r.w > 430. {
-            for (i, name) in ["建物", "節点間", "重ね"].into_iter().enumerate() {
+            for (i, name) in ["建物", "解析モデル", "重ね"].into_iter().enumerate() {
                 bar = bar.child(self.button(name, Action::Layer(i), s.layer == i));
             }
         }

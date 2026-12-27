@@ -11,10 +11,14 @@ use sepika_app::{
 };
 
 pub mod attributes;
+pub mod connections;
 use attributes::Property;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tool {
+    Repair,
+    Crossing,
+    Attachment(usize),
     Attribute(Property),
     Column,
     Girder,
@@ -37,6 +41,9 @@ impl Tool {
     pub fn name(self) -> &'static str {
         match self {
             Self::Attribute(p) => p.name(),
+            Self::Crossing => "交差部の接続",
+            Self::Attachment(_) => "取付位置",
+            Self::Repair => "未接続端の修正",
             Self::Column => "柱",
             Self::Girder => "大梁",
             Self::Brace => "ブレース",
@@ -170,12 +177,23 @@ impl Project {
     }
 }
 
+#[cfg(test)]
 pub fn line(
     p: &Project,
     tool: Tool,
     a: Snap,
     b: Snap,
     section: Option<SectionId>,
+) -> Result<Draft> {
+    line_at(p, tool, a, b, section, [None, None])
+}
+pub fn line_at(
+    p: &Project,
+    tool: Tool,
+    a: Snap,
+    b: Snap,
+    section: Option<SectionId>,
+    bindings: [Option<connections::Binding>; 2],
 ) -> Result<Draft> {
     let model = p.model();
     let len = dist(a.mm, b.mm);
@@ -207,13 +225,14 @@ pub fn line(
         return Ok(d);
     }
     validate_span(p, tool, a, b)?;
+    let (ids, connections) = connections::prepare_ends(model, tool, [a, b], bindings, &mut d)?;
     let id = ElemId(model.elements.len() as u32);
     if tool == Tool::Brace {
         d.ops.push(horizontal_member(
             id,
             ElementKind::Brace,
-            a.node_id()?,
-            b.node_id()?,
+            ids[0],
+            ids[1],
             section,
         ));
     } else {
@@ -224,6 +243,9 @@ pub fn line(
             d.ops
                 .push(Box::new(SetElementSection { elem: id, section }))
         }
+    }
+    if connections != model.frame_connections {
+        d.ops.push(Box::new(SetFrameConnections(connections)));
     }
     d.select.push(format!("#{}", id.0));
     Ok(d)
@@ -269,7 +291,7 @@ fn validate_span(p: &Project, tool: Tool, a: Snap, b: Snap) -> Result<()> {
                 "{} と重複します",
                 m.key
             );
-            if m.element.is_some() && m.kind != "ブレース" {
+            if tool == Tool::Column && m.element.is_some() && m.kind != "ブレース" {
                 for q in [a.mm, b.mm] {
                     let du = dist(q, u);
                     let dv = dist(q, v);
@@ -1020,6 +1042,374 @@ mod tests {
         assert!(girder_row(&p, b, a, None).is_err());
         p.history(false).unwrap();
         assert_eq!(p.members.len(), initial);
+    }
+    fn branch() -> (State, ElemId, ElemId, NodeId) {
+        let mut s = bay();
+        let m = s.project.model();
+        let a = point_at(m, [2400., 0., 3500.]).unwrap();
+        let b = point_at(m, [2400., 6000., 3500.]).unwrap();
+        let host = m
+            .elements
+            .iter()
+            .find(|e| m.interior_fraction(e.id, a.mm).is_some())
+            .unwrap()
+            .id;
+        let child = ElemId(m.elements.len() as u32);
+        let node = NodeId(m.nodes.len() as u32);
+        let d = line_at(
+            &s.project,
+            Tool::Girder,
+            a,
+            b,
+            Some(SectionId(0)),
+            [Some((host, AttachmentPosition::FromI(2400.))), None],
+        )
+        .unwrap();
+        s.project.commit(d.ops, "取付").unwrap();
+        (s, host, child, node)
+    }
+
+    #[test]
+    fn 取付梁と解析区間は同一節点を共有し元の一本と材端を保存する() {
+        let (s, host, child, node) = branch();
+        let p = &s.project;
+        let parts = &p.topology.segments[&host];
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].range_mm, [0., 2400.]);
+        assert_eq!(parts[1].range_mm, [2400., 9000.]);
+        assert_eq!(parts[0].original_ends, [true, false]);
+        assert_eq!(parts[1].original_ends, [false, true]);
+        assert_eq!(parts[0].nodes[1], node);
+        assert_eq!(parts[1].nodes[0], node);
+        assert_eq!(p.topology.segments[&child][0].nodes[0], node);
+        assert_eq!(p.model().element(host).unwrap().nodes.len(), 2);
+        assert!(p.analysis_stop.is_some());
+    }
+
+    #[test]
+    fn 取付材の削除で自動節点だけを消し取消再実行しても節点番号を壊さない() {
+        let (mut s, host, child, node) = branch();
+        let p = &mut s.project;
+        let n = p.model().nodes.len();
+        p.commit(
+            vec![Box::new(AddNode {
+                coord: [10000., 0., 0.],
+                restraint: Dof6Mask::FREE,
+            })],
+            "独立節点",
+        )
+        .unwrap();
+        p.commit(vec![Box::new(DeleteMember { id: child })], "削除")
+            .unwrap();
+        assert_eq!(p.model().nodes.len(), n - 1);
+        assert_eq!(p.model().nodes.last().unwrap().coord, [10000., 0., 0.]);
+        assert_eq!(p.topology.segments[&host].len(), 1);
+        p.history(false).unwrap();
+        assert_eq!(p.topology.segments[&host][0].nodes[1], node);
+        assert_eq!(
+            p.model().elements[child.index()].nodes.as_slice(),
+            [node, NodeId(node.0 + 1)].as_slice()
+        );
+        p.history(true).unwrap();
+        assert_eq!(p.model().nodes.len(), n - 1);
+        assert_eq!(p.model().nodes.last().unwrap().coord, [10000., 0., 0.]);
+    }
+
+    #[test]
+    fn 支点が残る取付位置は部材削除後も残す() {
+        let (mut s, host, child, node) = branch();
+        let p = &mut s.project;
+        p.commit(
+            vec![Box::new(SetNodeRestraint {
+                node,
+                restraint: Dof6Mask::PINNED,
+            })],
+            "拘束",
+        )
+        .unwrap();
+        p.commit(vec![Box::new(DeleteMember { id: child })], "削除")
+            .unwrap();
+        assert_eq!(p.model().node(node).unwrap().restraint, Dof6Mask::PINNED);
+        assert_eq!(p.topology.segments[&host].len(), 2);
+    }
+
+    #[test]
+    fn 距離指定と中央指定はスパン変更に別々に追従し材外なら拒否する() {
+        let (mut s, host, _, node) = branch();
+        let j = s.project.model().element(host).unwrap().nodes[1];
+        let move_to = |x| {
+            Box::new(SetNodeCoord {
+                node: j,
+                coord: [x, 0., 3500.],
+            }) as Edit
+        };
+        s.project.commit(vec![move_to(7000.)], "スパン").unwrap();
+        assert_eq!(
+            s.project.model().node(node).unwrap().coord,
+            [2400., 0., 3500.]
+        );
+        assert!(s.project.commit(vec![move_to(2000.)], "材外").is_err());
+        assert_eq!(s.project.model().node(j).unwrap().coord[0], 7000.);
+        let d = connections::change_attachment(&s, 0, "mid", false).unwrap();
+        s.project.commit(d.ops, "中央").unwrap();
+        assert_eq!(s.project.model().node(node).unwrap().coord[0], 3500.);
+        s.project.commit(vec![move_to(6000.)], "変更").unwrap();
+        assert_eq!(s.project.model().node(node).unwrap().coord[0], 3000.);
+        s.project.history(false).unwrap();
+        assert_eq!(s.project.model().node(node).unwrap().coord[0], 3500.);
+    }
+
+    #[test]
+    fn 取付位置を保存して再読込すると同じ区間と取付先を再生成する() {
+        let (mut s, host, _, node) = branch();
+        let path = std::env::temp_dir().join(format!("sepika-branch-{}.ovika", std::process::id()));
+        s.project.save(path.clone()).unwrap();
+        let p = Project::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            p.model().frame_connections,
+            s.project.model().frame_connections
+        );
+        assert_eq!(p.topology.segments[&host][0].nodes[1], node);
+        assert_eq!(p.topology.segments[&host][1].range_mm, [2400., 9000.]);
+    }
+
+    #[test]
+    fn ブレース交差の接続と座屈拘束を独立させる() {
+        let mut s = bay();
+        let mut ids = vec![];
+        for (a, b) in [
+            ([0., 0., 0.], [9000., 0., 3500.]),
+            ([9000., 0., 0.], [0., 0., 3500.]),
+        ] {
+            let m = s.project.model();
+            let d = line(
+                &s.project,
+                Tool::Brace,
+                point_at(m, a).unwrap(),
+                point_at(m, b).unwrap(),
+                Some(SectionId(4)),
+            )
+            .unwrap();
+            ids.push(m.elements.len());
+            s.project.commit(d.ops, "斜材").unwrap();
+        }
+        s.select(ids, crate::state::Selection::Replace);
+        let pair = connections::selected_pair(&s).unwrap();
+        let count = s.project.model().nodes.len();
+        for (transfer, restraint) in [(false, true), (true, false), (false, false)] {
+            let d = connections::crossing(&s, transfer, restraint, false).unwrap();
+            s.project.commit(d.ops, "交差").unwrap();
+            assert_eq!(s.project.model().nodes.len(), count);
+            let graph = &s.project.topology;
+            assert_eq!(graph.nodes_mm.len(), count + usize::from(transfer));
+            assert_eq!(graph.segments[&pair[0]].len(), if transfer { 2 } else { 1 });
+            if transfer {
+                assert_eq!(graph.nodes_mm[count], [4500., 0., 1750.]);
+                assert_eq!(
+                    graph.segments[&pair[0]][0].nodes[1],
+                    graph.segments[&pair[1]][1].nodes[0]
+                );
+            }
+            assert_eq!(s.project.analysis_stop.is_some(), transfer || restraint);
+        }
+    }
+    #[test]
+    fn 未接続端は指定した行だけを修正し取消で座標も戻す() {
+        let mut s = bay();
+        let m = s.project.model();
+        let a = point_at(m, [2400., 3., 3500.]).unwrap();
+        let b = point_at(m, [2400., 5997., 3500.]).unwrap();
+        let d = line(&s.project, Tool::Girder, a, b, Some(SectionId(0))).unwrap();
+        s.project.commit(d.ops, "追加").unwrap();
+        let i = s.project.members.len() - 1;
+        s.select([i], crate::state::Selection::Replace);
+        assert!(connections::candidates(&s, "2").is_err());
+        let mut rows = connections::candidates(&s, "4").unwrap();
+        assert_eq!(rows.len(), 2);
+        rows[0].checked = true;
+        let d = connections::repair(s.project.model(), &rows).unwrap();
+        s.project.commit(d.ops, "修正").unwrap();
+        assert_eq!(
+            s.project.members[i].reference,
+            [[2400., 0., 3500.], [2400., 5997., 3500.]]
+        );
+        s.project.history(false).unwrap();
+        assert_eq!(s.project.members[i].reference, [a.mm, b.mm]);
+        assert!(s.project.model().frame_connections.is_empty());
+        s.project
+            .commit(
+                vec![Box::new(SetNodeSupportSpring {
+                    node: rows[0].node,
+                    spring: Some([1.; 6]),
+                })],
+                "ばね",
+            )
+            .unwrap();
+        let remaining = connections::candidates(&s, "4").unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].node, rows[1].node);
+    }
+
+    #[test]
+    fn 斜材作図中の交差設定を保存し投影だけの交点は接続しない() {
+        let mut s = bay();
+        let mut first = ElemId(0);
+        for (i, (a, b)) in [
+            ([0., 0., 0.], [9000., 0., 3500.]),
+            ([9000., 0., 0.], [0., 0., 3500.]),
+            ([9000., 6000., 0.], [0., 6000., 3500.]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let m = s.project.model();
+            let mut d = line(
+                &s.project,
+                Tool::Brace,
+                point_at(m, a).unwrap(),
+                point_at(m, b).unwrap(),
+                Some(SectionId(4)),
+            )
+            .unwrap();
+            match i {
+                0 => first = ElemId(m.elements.len() as u32),
+                1 => connections::pair_new_brace(m, &mut d, first, [true, false, false, false])
+                    .unwrap(),
+                _ => {
+                    assert!(
+                        connections::pair_new_brace(m, &mut d, first, [true, true, false, false])
+                            .is_err()
+                    );
+                    continue;
+                }
+            }
+            s.project.commit(d.ops, "X形").unwrap();
+        }
+        let path = std::env::temp_dir().join(format!("sepika-braces-{}.ovika", std::process::id()));
+        s.project.save(path.clone()).unwrap();
+        let p = Project::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(matches!(
+            p.model().frame_connections.as_slice(),
+            [FrameConnection::Crossing {
+                transfer: true,
+                buckling_restraint: false,
+                ..
+            }]
+        ));
+        assert_eq!(p.topology.nodes_mm.last().unwrap(), &[4500., 0., 1750.]);
+    }
+
+    #[test]
+    fn 柱途中の取付で下端からの距離を保存し斜材端を共有する() {
+        let mut s = bay();
+        let m = s.project.model();
+        let col = m
+            .elements
+            .iter()
+            .find(|e| m.interior_fraction(e.id, [0., 0., 1200.]).is_some())
+            .unwrap()
+            .id;
+        let (snap, binding) = connections::reference(m, &format!("#{}:i1200", col.0)).unwrap();
+        let b = point_at(m, [9000., 0., 3500.]).unwrap();
+        let id = ElemId(m.elements.len() as u32);
+        let d = line_at(
+            &s.project,
+            Tool::Brace,
+            snap,
+            b,
+            Some(SectionId(4)),
+            [Some(binding), None],
+        )
+        .unwrap();
+        s.project.commit(d.ops, "ブレース").unwrap();
+        let graph = &s.project.topology;
+        assert_eq!(graph.segments[&col][0].range_mm, [0., 1200.]);
+        assert_eq!(
+            graph.segments[&col][1].nodes[0],
+            graph.segments[&id][0].nodes[0]
+        );
+        assert_eq!(graph.segments[&col][1].range_mm, [1200., 3500.]);
+    }
+
+    #[test]
+    fn 寸法と通りの参照は端部への丸めをせず交点を求める() {
+        let p = frame("3000,6000 / 4000 / 3500", 2).unwrap();
+        let mut m = p.model().clone();
+        let a = point_at(&m, [0., 0., 3500.]).unwrap();
+        let b = point_at(&m, [9000., 0., 3500.]).unwrap();
+        let (cmd, id) = beam_command(&m, a.point, b.point).unwrap();
+        assert!(cmd.apply(&mut m).rejection().is_none());
+        assert_eq!(
+            m.attachment_point(id, &AttachmentPosition::Axis("X2".into()), [0.; 3])
+                .unwrap(),
+            [3000., 0., 3500.]
+        );
+        assert_eq!(
+            m.attachment_point(id, &AttachmentPosition::FromJ(1400.), [0.; 3])
+                .unwrap(),
+            [7600., 0., 3500.]
+        );
+        assert!(
+            m.attachment_point(id, &AttachmentPosition::FromI(9000.), [0.; 3])
+                .is_err()
+        );
+    }
+    #[test]
+    fn 周辺の梁に中間節点がある場合の停止理由は耐震壁とスリット壁で異なる() {
+        let mut s = bay();
+        let r = regions(&s, View::Elevation).remove(0);
+        let op = plate(s.project.model(), &r, Some(SectionId(6)), 0).unwrap();
+        s.project.commit(vec![op], "壁").unwrap();
+        let a = point_at(s.project.model(), [2400., 0., 3500.]).unwrap();
+        let b = point_at(s.project.model(), [2400., 6000., 3500.]).unwrap();
+        let d = line(&s.project, Tool::Girder, a, b, Some(SectionId(0))).unwrap();
+        s.project.commit(d.ops, "取付").unwrap();
+        let msg = s.project.model().check_frame_analysis().unwrap_err();
+        assert!(
+            msg.contains("耐震壁 W0") && msg.contains("2400.0 mm"),
+            "{msg}"
+        );
+        let mut model = s.project.model().clone();
+        model.wall_plates[0].slit.column_face[1] = true;
+        let msg = model.check_frame_analysis().unwrap_err();
+        assert!(!msg.contains("耐震壁") && msg.contains("未検証"), "{msg}");
+    }
+
+    #[test]
+    fn 材内同士の交差は明示時だけ分割して同じ解析節点を使う() {
+        let mut s = bay();
+        let mut ids = vec![];
+        for (a, b) in [
+            ([0., 0., 3500.], [9000., 6000., 3500.]),
+            ([9000., 0., 3500.], [0., 6000., 3500.]),
+        ] {
+            let m = s.project.model();
+            let d = line(
+                &s.project,
+                Tool::Girder,
+                point_at(m, a).unwrap(),
+                point_at(m, b).unwrap(),
+                Some(SectionId(0)),
+            )
+            .unwrap();
+            ids.push(m.elements.len());
+            s.project.commit(d.ops, "大梁").unwrap();
+        }
+        s.select(ids, crate::state::Selection::Replace);
+        let pair = connections::selected_pair(&s).unwrap();
+        assert_eq!(s.project.topology.segments[&pair[0]].len(), 1);
+        let d = connections::crossing(&s, true, false, false).unwrap();
+        s.project.commit(d.ops, "接続").unwrap();
+        let g = &s.project.topology;
+        assert_eq!(g.nodes_mm.last().unwrap(), &[4500., 3000., 3500.]);
+        assert_eq!(
+            g.segments[&pair[0]][0].nodes[1],
+            g.segments[&pair[1]][1].nodes[0]
+        );
+        s.project.history(false).unwrap();
+        assert_eq!(s.project.topology.segments[&pair[0]].len(), 1);
     }
     fn bay() -> State {
         let mut s = State::default();

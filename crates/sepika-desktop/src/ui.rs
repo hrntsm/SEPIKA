@@ -80,6 +80,8 @@ enum Action {
     View(View),
     Layer(usize),
     Select(usize),
+    Part(usize, usize),
+    Connection(usize),
     Axis(usize),
     Open,
     Build(Build),
@@ -281,7 +283,10 @@ impl Shell {
         self.changed(cx);
     }
     fn changed(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.editor.tool, Some(Tool::Attribute(_))) {
+        if matches!(
+            self.editor.tool,
+            Some(Tool::Repair | Tool::Attribute(_) | Tool::Crossing | Tool::Attachment(_))
+        ) {
             self.editor = Editor::default();
             self.command.clear()
         }
@@ -319,6 +324,9 @@ impl Shell {
             && matches!(drag.mode, Selection::Replace | Selection::Segment)
             && let Some(i) = self.state.selected
         {
+            if drag.mode == Selection::Segment && !drag.moved() {
+                self.state.part = sheet.nearest_part(&self.state, i, drag.start);
+            }
             self.state.locate(i);
         }
         self.state.hover = None;
@@ -418,7 +426,59 @@ impl Shell {
             }
             Action::Layer(i) => {
                 s.layer = i;
-                ["建物", "節点間", "重ね表示"][i].to_string()
+                if i != 0
+                    && let Some(stop) = &s.project.analysis_stop
+                {
+                    format!("Error　{stop}")
+                } else {
+                    ["建物", "解析モデル（未計算）", "重ね表示"][i].to_string()
+                }
+            }
+            Action::Connection(index) => {
+                use sepika_app::model::FrameConnection;
+                let p = &s.project;
+                let Some(connection) = p.model().frame_connections.get(index) else {
+                    return;
+                };
+                let ids = p
+                    .members
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, m)| {
+                        let id = m.element?;
+                        let e = &p.model().elements[id];
+                        let hit = match connection {
+                            FrameConnection::Attachment { node, host, .. } => {
+                                e.id == *host || e.nodes.contains(node)
+                            }
+                            FrameConnection::Crossing { members, .. } => members.contains(&e.id),
+                        };
+                        hit.then_some(i)
+                    })
+                    .collect::<Vec<_>>();
+                if let Some(&i) = ids.first() {
+                    s.select(ids, Selection::Replace);
+                    s.locate(i);
+                    s.expanded = false;
+                    s.inspect = true;
+                    self.editor = Editor::default();
+                    self.command.clear();
+                    self.changed(cx);
+                }
+                return;
+            }
+            Action::Part(i, part) => {
+                let Some(m) = s.project.members.get(i) else {
+                    return;
+                };
+                if part >= s.project.segments(m).len() {
+                    return;
+                }
+                s.select([i], Selection::Segment);
+                s.part = part;
+                s.locate(i);
+                self.changed(cx);
+                return;
             }
             Action::Select(i) => {
                 self.choose(i, Selection::Replace, cx);
@@ -718,7 +778,7 @@ struct Controls<'a, 'b> {
 impl Controls<'_, '_> {
     fn button(&self, label: impl Into<String>, a: Action, on: bool) -> Div {
         let c = self.c;
-        let warm = matches!(a, Action::Select(_));
+        let warm = matches!(a, Action::Select(_) | Action::Part(..));
         let fg = if on {
             if warm { HOT } else { WHITE }
         } else {
@@ -809,7 +869,10 @@ impl Render for Shell {
                         .sheets
                         .iter()
                         .find(|sh| sh.rect.contains(p))
-                        .and_then(|sh| sh.snap(p));
+                        .and_then(|sh| {
+                            sh.snap(p)
+                                .or_else(|| sh.member_snap(&shell.state, p, shell.editor.tool?))
+                        });
                     if shell.editor.hover.map(|a| a.mm) != snap.map(|a| a.mm) {
                         shell.editor.hover = snap;
                         shell.dirty = true;

@@ -91,6 +91,16 @@ impl Controls<'_, '_> {
                     .child(spacer())
                     .child(self.button("閉じる", Action::Inspector, false)),
             );
+        if let Some(msg) = &s.project.analysis_stop {
+            box_ = box_.child(
+                div()
+                    .bg(rgb(PEACH))
+                    .text_color(rgb(HOT))
+                    .text_size(px(12.))
+                    .p(px(5.))
+                    .child(format!("Error　解析停止　{msg}")),
+            )
+        }
         let Some(i) = s.selected else {
             return box_
                 .child(div().my(px(20.)).child("図または部材表で対象を選択"))
@@ -131,6 +141,110 @@ impl Controls<'_, '_> {
                         }),
                 ),
             );
+        if s.selection.len() == 2 && s.selection.iter().all(|&j| p.members[j].element.is_some()) {
+            box_ = box_.child(
+                self.button(
+                    if s.selection.iter().all(|&j| p.members[j].kind == "ブレース") {
+                        "X形交差部"
+                    } else {
+                        "交差部の接続"
+                    },
+                    Action::Build(Build::Begin(Tool::Crossing)),
+                    false,
+                )
+                .bg(rgb(c.mint))
+                .w_full(),
+            )
+        }
+        if m.element.is_some() {
+            box_ = box_.child(
+                self.button(
+                    "未接続端を確認",
+                    Action::Build(Build::Begin(Tool::Repair)),
+                    false,
+                )
+                .w_full()
+                .bg(rgb(c.rail)),
+            );
+        }
+        let segments = p.segments(m);
+        if segments.len() > 1 {
+            box_ = box_.child(bold(format!("建物 1本 ／ 解析 {} 区間", segments.len())));
+            for (j, part) in segments.iter().enumerate() {
+                let [a, b] = part.range_mm;
+                box_ = box_.child(
+                    self.button(
+                        format!("区間 {}　{a:.1} ～ {b:.1} mm", j + 1),
+                        Action::Part(i, j),
+                        s.segment && s.part == j,
+                    )
+                    .text_size(px(12.))
+                    .w_full()
+                    .justify_start(),
+                );
+            }
+            box_ = box_.child(
+                div()
+                    .text_size(px(12.))
+                    .child("i端基準・編集は元の一本に反映"),
+            );
+        }
+        if s.selection.len() == 1
+            && let Some(el) = m.element
+        {
+            use sepika_app::model::FrameConnection;
+            for (idx, link) in p.model().frame_connections.iter().enumerate() {
+                match link {
+                    FrameConnection::Attachment {
+                        host,
+                        node,
+                        position,
+                        ..
+                    } if host.index() == el || p.model().elements[el].nodes.contains(node) => {
+                        box_ = box_.child(
+                            self.button(
+                                format!(
+                                    "節点 #{}　{}",
+                                    node.0,
+                                    crate::editing::connections::position_name(position)
+                                ),
+                                Action::Build(Build::Begin(Tool::Attachment(idx))),
+                                false,
+                            )
+                            .bg(rgb(c.mint))
+                            .w_full(),
+                        );
+                    }
+                    FrameConnection::Crossing {
+                        members,
+                        transfer,
+                        buckling_restraint,
+                    } if members.iter().any(|id| id.index() == el) => {
+                        if !crate::editing::connections::is_brace_pair(p.model(), *members) {
+                            box_ = box_.child(format!(
+                                "交差 #{}・#{}　{}",
+                                members[0].0,
+                                members[1].0,
+                                if *transfer { "接続" } else { "非接続" }
+                            ));
+                            continue;
+                        }
+                        box_ = box_.child(div().text_size(px(12.)).child(format!(
+                            "X形 #{}・#{}　{}　座屈拘束{}",
+                            members[0].0,
+                            members[1].0,
+                            if *transfer { "接続" } else { "非接続" },
+                            if *buckling_restraint {
+                                "あり"
+                            } else {
+                                "なし"
+                            }
+                        )));
+                    }
+                    _ => {}
+                }
+            }
+        }
         box_ = box_.child(
             row().mb(px(6.)).children(
                 if m.plate() {
@@ -227,7 +341,18 @@ impl Controls<'_, '_> {
                 }
                 rows
             }
-            _ => vec![("入力 ID", m.key.clone()), ("検定範囲", "未接続".into())],
+            _ => vec![
+                ("入力 ID", m.key.clone()),
+                (
+                    "検定範囲",
+                    if segments.len() > 1 {
+                        "元の一本（未検定）"
+                    } else {
+                        "未検定"
+                    }
+                    .into(),
+                ),
+            ],
         };
         if s.tab == 0
             && let [a, b] = m.actual[..]

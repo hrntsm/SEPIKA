@@ -1,0 +1,371 @@
+//! 建物の入力材を保持したまま、接続条件から節点と区間の対応を生成する。
+use super::*;
+use crate::geom::vec3::{add, cross, dist, dot, scale, sub};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+const EPS_MM: f64 = 1e-6;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum AttachmentPosition {
+    Ratio(f64),
+    FromI(f64),
+    FromJ(f64),
+    Axis(String),
+    /// 既存節点または直接指定した座標を動かさない。
+    Fixed,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum FrameConnection {
+    Attachment {
+        host: ElemId,
+        node: NodeId,
+        position: AttachmentPosition,
+        generated: bool,
+    },
+    Crossing {
+        members: [ElemId; 2],
+        transfer: bool,
+        buckling_restraint: bool,
+    },
+}
+
+/// 建物の一本に対する i 端からの区間。内部端に元材の端部条件を引き継がない。
+#[derive(Clone, Debug)]
+pub struct FrameSegment {
+    pub member: ElemId,
+    pub nodes: [NodeId; 2],
+    pub range_mm: [f64; 2],
+    pub original_ends: [bool; 2],
+}
+
+/// 節点番号は入力節点に続いて交差節点を採番。区間は元材の i 端からの順。
+#[derive(Default, Debug)]
+pub struct FrameTopology {
+    pub nodes_mm: Vec<[f64; 3]>,
+    pub segments: BTreeMap<ElemId, Vec<FrameSegment>>,
+}
+
+fn fraction(a: [f64; 3], b: [f64; 3], q: [f64; 3]) -> Option<f64> {
+    let v = sub(b, a);
+    let t = dot(sub(q, a), v) / dot(v, v);
+    let l = dist(a, b);
+    (t * l > EPS_MM && (1. - t) * l > EPS_MM && dist(add(a, scale(v, t)), q) <= EPS_MM).then_some(t)
+}
+
+impl Model {
+    fn input_line(&self, id: ElemId, kind: ElementKind) -> Result<[[f64; 3]; 2], String> {
+        let err = || format!("接続先 #{} の種別または両端節点が不正です", id.0);
+        let e = self
+            .element(id)
+            .filter(|e| e.kind == kind && e.nodes.len() == 2)
+            .ok_or_else(err)?;
+        let a = self.node(e.nodes[0]).ok_or_else(err)?.coord;
+        let b = self.node(e.nodes[1]).ok_or_else(err)?.coord;
+        if !dist(a, b).is_finite() || dist(a, b) <= EPS_MM {
+            return Err(err());
+        }
+        Ok([a, b])
+    }
+
+    /// 基準線上の内部点だけを対象とする。実断面の接触・表示座標は用いない。
+    pub fn interior_fraction(&self, host: ElemId, mm: [f64; 3]) -> Option<f64> {
+        let [a, b] = self.input_line(host, ElementKind::Beam).ok()?;
+        fraction(a, b, mm)
+    }
+
+    pub fn attachment_point(
+        &self,
+        host: ElemId,
+        position: &AttachmentPosition,
+        fixed_mm: [f64; 3],
+    ) -> Result<[f64; 3], String> {
+        let [a, b] = self.input_line(host, ElementKind::Beam)?;
+        let len = dist(a, b);
+        let invalid = || {
+            format!(
+                "部材 #{} の取付位置が材内にありません。位置を再指定するか移動を取り消してください",
+                host.0
+            )
+        };
+        let t = match position {
+            AttachmentPosition::Ratio(t) => *t,
+            AttachmentPosition::FromI(mm) => mm / len,
+            AttachmentPosition::FromJ(mm) => 1. - mm / len,
+            AttachmentPosition::Fixed => {
+                return fraction(a, b, fixed_mm)
+                    .map(|_| fixed_mm)
+                    .ok_or_else(invalid)
+            }
+            AttachmentPosition::Axis(name) => {
+                let mut axes = self.axes.iter().flat_map(|g| {
+                    g.axes
+                        .iter()
+                        .filter(|axis| &axis.name == name)
+                        .map(move |axis| (&g.kind, axis))
+                });
+                let err = || format!("通り {name} と部材 #{} の交点が一意に定まりません", host.0);
+                let (kind, axis) = axes.next().ok_or_else(err)?;
+                if axes.next().is_some() {
+                    return Err(err());
+                }
+                let da = kind.distance_of(a[0], a[1]).ok_or_else(err)?;
+                let db = kind.distance_of(b[0], b[1]).ok_or_else(err)?;
+                (axis.distance.ok_or_else(err)? - da) / (db - da)
+            }
+        };
+        if !t.is_finite() || t * len <= EPS_MM || (1. - t) * len <= EPS_MM {
+            return Err(invalid());
+        }
+        Ok(add(a, scale(sub(b, a), t)))
+    }
+
+    /// 2本の入力材の基準線が三次元で材内交差するときのみ返す。
+    pub fn member_intersection(&self, members: [ElemId; 2]) -> Result<[f64; 3], String> {
+        let line = |id| match self.element(id).map(|e| e.kind) {
+            Some(k @ (ElementKind::Beam | ElementKind::Brace)) => self.input_line(id, k),
+            _ => Err("交差部は柱・梁・ブレースを選択してください".into()),
+        };
+        let [a, b] = line(members[0])?;
+        let [c, d] = line(members[1])?;
+        let u = sub(b, a);
+        let v = sub(d, c);
+        let normal = cross(u, v);
+        let t = dot(cross(sub(c, a), v), normal) / dot(normal, normal);
+        let q = add(a, scale(u, t));
+        if fraction(a, b, q).is_none() || fraction(c, d, q).is_none() {
+            return Err(format!(
+                "部材 #{} と #{} は空間内の一点で材内交差していません",
+                members[0].0, members[1].0
+            ));
+        }
+        Ok(q)
+    }
+
+    /// 取付きの依存順に座標を更新し、変更前の座標を返す。編集候補に対して使う。
+    pub fn follow_attachments(&mut self) -> Result<Vec<(NodeId, [f64; 3])>, String> {
+        let mut pending = BTreeMap::new();
+        for c in &self.frame_connections {
+            let FrameConnection::Attachment {
+                host,
+                node,
+                position,
+                ..
+            } = c
+            else {
+                continue;
+            };
+            if pending.insert(*node, (*host, position.clone())).is_some() {
+                return Err(format!("節点 #{} の取付基準が競合しています", node.0));
+            }
+        }
+        let mut changed = Vec::new();
+        while !pending.is_empty() {
+            let before = pending.len();
+            let keys = pending.keys().copied().collect::<Vec<_>>();
+            for n in keys {
+                let (host, pos) = &pending[&n];
+                if self
+                    .element(*host)
+                    .is_some_and(|e| e.nodes.iter().any(|id| pending.contains_key(id)))
+                {
+                    continue;
+                }
+                let old = self.node(n).ok_or("取付節点がありません")?.coord;
+                let next = self.attachment_point(*host, pos, old)?;
+                if dist(old, next) > EPS_MM {
+                    changed.push((n, old));
+                    self.nodes[n.index()].coord = next;
+                }
+                pending.remove(&n);
+            }
+            if before == pending.len() {
+                return Err("取付位置の参照が循環しています".into());
+            }
+        }
+        Ok(changed)
+    }
+
+    /// 建物を変更せずに、入力節点と交差節点を共有する線材の接続関係を返す。
+    pub fn frame_topology(&self) -> Result<FrameTopology, String> {
+        let mut result = FrameTopology {
+            nodes_mm: self.nodes.iter().map(|n| n.coord).collect(),
+            ..Default::default()
+        };
+        let mut cuts: BTreeMap<ElemId, Vec<NodeId>> = BTreeMap::new();
+        let mut paired = BTreeSet::new();
+        let mut pairs = BTreeSet::new();
+        let mut attached = BTreeSet::new();
+        for c in &self.frame_connections {
+            match c {
+                FrameConnection::Attachment {
+                    host,
+                    node,
+                    position,
+                    ..
+                } => {
+                    if !attached.insert(*node) {
+                        return Err(format!("節点 #{} の取付先が重複しています", node.0));
+                    }
+                    let q = self.node(*node).ok_or("取付節点がありません")?.coord;
+                    let requested = self.attachment_point(*host, position, q)?;
+                    if dist(q, requested) > EPS_MM || self.interior_fraction(*host, q).is_none() {
+                        return Err(format!(
+                            "節点 #{} と部材 #{} の取付位置が一致しません",
+                            node.0, host.0
+                        ));
+                    }
+                    cuts.entry(*host).or_default().push(*node);
+                }
+                FrameConnection::Crossing {
+                    members,
+                    transfer,
+                    buckling_restraint,
+                } => {
+                    let q = self.member_intersection(*members)?;
+                    let mut pair = *members;
+                    pair.sort();
+                    if !pairs.insert(pair) {
+                        return Err("同じ組の交差部指定が重複しています".into());
+                    }
+                    if members.iter().all(|&m| {
+                        self.element(m)
+                            .is_some_and(|e| e.kind == ElementKind::Brace)
+                    }) {
+                        for &m in members {
+                            if !paired.insert(m) {
+                                return Err(format!("ブレース #{} の組が重複しています", m.0));
+                            }
+                        }
+                    } else if *buckling_restraint {
+                        return Err("交差部の座屈拘束はX形ブレースに指定してください".into());
+                    }
+                    if *transfer {
+                        let id = NodeId(result.nodes_mm.len() as u32);
+                        result.nodes_mm.push(q);
+                        for &m in members {
+                            cuts.entry(m).or_default().push(id)
+                        }
+                    }
+                }
+            }
+        }
+        for e in &self.elements {
+            if !matches!(e.kind, ElementKind::Beam | ElementKind::Brace) || e.nodes.len() != 2 {
+                continue;
+            }
+            let [i, j] = [e.nodes[0], e.nodes[1]];
+            let a = self.node(i).ok_or("始端節点がありません")?.coord;
+            let mut ids = cuts.remove(&e.id).unwrap_or_default();
+            ids.push(i);
+            ids.push(j);
+            let at = |n: NodeId| {
+                result
+                    .nodes_mm
+                    .get(n.index())
+                    .map(|&p| dist(a, p))
+                    .unwrap_or(f64::NAN)
+            };
+            ids.sort_by(|&l, &r| at(l).total_cmp(&at(r)));
+            let mut parts = Vec::new();
+            for span in ids.windows(2) {
+                let [first, last] = [span[0], span[1]];
+                let range_mm = [at(first), at(last)];
+                if !range_mm[1].is_finite() || range_mm[1] - range_mm[0] <= EPS_MM {
+                    return Err(format!(
+                        "部材 #{} に重複した分割点または零長の区間があります",
+                        e.id.0
+                    ));
+                }
+                parts.push(FrameSegment {
+                    member: e.id,
+                    nodes: [first, last],
+                    range_mm,
+                    original_ends: [first == i, last == j],
+                });
+            }
+            result.segments.insert(e.id, parts);
+        }
+        Ok(result)
+    }
+
+    pub fn validate_frame_connections(&self) -> Result<(), String> {
+        if self.frame_connections.is_empty() {
+            return Ok(());
+        }
+        self.frame_topology().map(|_| ())
+    }
+
+    /// 分割区間を従来の独立部材として計算すると荷重・材端条件・検定長が変わるため止める。
+    pub fn check_frame_analysis(&self) -> Result<(), String> {
+        if self.frame_connections.is_empty() {
+            return Ok(());
+        }
+        let topology = self.frame_topology()?;
+        if self.frame_connections.iter().all(|c| {
+            matches!(
+                c,
+                FrameConnection::Crossing {
+                    transfer: false,
+                    buckling_restraint: false,
+                    ..
+                }
+            )
+        }) {
+            return Ok(());
+        }
+        // 入力直後は壁版の割当だけがあり、壁領域の所属は準備計算前のことがある。
+        let mut work;
+        let source = if !self.wall_plates.is_empty() && self.generated_wall_origins.is_empty() {
+            work = self.clone();
+            crate::wall_region_rebuild::rebuild_wall_regions(&mut work);
+            &work
+        } else {
+            self
+        };
+        let (expanded, index) = crate::wall_expand::with_wall_index(source);
+        let seismic = index
+            .iter()
+            .flat_map(|idx| {
+                idx.generated_elem_ids().filter_map(|id| {
+                    let e = expanded.element(id)?;
+                    if wall_is_seismic(e, &expanded) {
+                        idx.plate_of(id)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect::<BTreeSet<_>>();
+        for (&host, parts) in &topology.segments {
+            if parts.len() < 2 {
+                continue;
+            }
+            let e = self.element(host).ok_or("取付先がありません")?;
+            for w in &self.wall_plates {
+                if !seismic.contains(&w.id) {
+                    continue;
+                }
+                if w.boundary_nodes(self).is_some_and(|ns| {
+                    (0..ns.len()).any(|i| {
+                        e.nodes.contains(&ns[i]) && e.nodes.contains(&ns[(i + 1) % ns.len()])
+                    })
+                }) {
+                    let node = parts[0].nodes[1];
+                    let sources = topology
+                        .segments
+                        .iter()
+                        .filter(|(id, spans)| {
+                            **id != host && spans.iter().any(|s| s.nodes.contains(&node))
+                        })
+                        .map(|(id, _)| format!("#{}", id.0))
+                        .collect::<Vec<_>>()
+                        .join("・");
+                    return Err(format!("耐震壁 W{} の周辺部材 #{} に中間節点 #{}（i端から {:.1} mm、取付材 {}）があり、四隅の壁エレメントに接続できません",w.id.0,host.0,node.0,parts[0].range_mm[1],sources));
+                }
+            }
+        }
+        Err("中間節点またはブレース交差部の拘束を含むモデルは、元の一本に対する荷重・応力・検定範囲の対応が未検証のため解析できません".into())
+    }
+}

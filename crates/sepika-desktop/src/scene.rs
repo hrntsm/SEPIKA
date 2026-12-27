@@ -27,6 +27,16 @@ impl Line {
         ]
     }
 }
+fn project_point([x, y]: Point, [a, b]: Point, [c, d]: Point) -> Option<(f32, f32)> {
+    let (u, v) = (c - a, d - b);
+    let den = u * u + v * v;
+    if den < 1. {
+        return None;
+    }
+    let t = (((x - a) * u + (y - b) * v) / den).clamp(0., 1.);
+    Some(((x - a - t * u).hypot(y - b - t * v), t))
+}
+
 pub struct Note {
     pub point: Point,
     pub name: String,
@@ -401,6 +411,52 @@ impl Sheet {
     pub fn map(&self, p: Coord) -> Point {
         self.projection.map(p)
     }
+    pub fn member_snap(
+        &self,
+        s: &State,
+        p: Point,
+        t: crate::editing::Tool,
+    ) -> Option<crate::editing::Snap> {
+        use crate::editing::Tool;
+        if !matches!(t, Tool::Girder | Tool::Brace) {
+            return None;
+        }
+        self.shapes
+            .iter()
+            .rev()
+            .filter_map(|shape| {
+                let m = &s.project.members[shape.id];
+                let e = &s.project.model().elements[m.element?];
+                if e.kind != sepika_app::model::ElementKind::Beam {
+                    return None;
+                }
+                let [a, b] = m.reference[..] else { return None };
+                let (distance, mut t) = project_point(p, self.map(a), self.map(b))?;
+                if distance > 8. || t <= 0. || t >= 1. {
+                    return None;
+                }
+                let [x, y] = self.map(a);
+                let [u, v] = self.map(b);
+                if (t - 0.5).abs() * (x - u).hypot(y - v) < 6. {
+                    t = 0.5
+                }
+                let mm = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * f64::from(t));
+                Some((distance, mm))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .and_then(|(_, mm)| crate::editing::point_at(s.project.model(), mm).ok())
+    }
+    pub fn nearest_part(&self, s: &State, index: usize, p: Point) -> usize {
+        let m = &s.project.members[index];
+        (0..s.project.segments(m).len())
+            .filter_map(|i| {
+                let [a, b] = s.project.segment_line(m, i, s.layer != 1)?;
+                let (distance, _) = project_point(p, self.map(a), self.map(b))?;
+                Some((distance, i))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(0, |(_, i)| i)
+    }
     pub fn snap(&self, p: Point) -> Option<crate::editing::Snap> {
         self.sites
             .iter()
@@ -446,8 +502,32 @@ impl Sheet {
         self.notes.truncate(self.base_notes);
         let shapes = std::mem::take(&mut self.shapes);
         for sh in &shapes {
+            let m = &s.project.members[sh.id];
+            let parts = s.project.segments(m);
             if s.selection.contains(&sh.id) {
-                self.stroke(sh, ORANGE, 3.)
+                if s.segment
+                    && s.selection.len() == 1
+                    && parts.len() > 1
+                    && let Some(line) = s.project.segment_line(m, s.part, s.layer != 1)
+                {
+                    self.trace(&line, ORANGE, sh.width + 3.);
+                } else {
+                    self.stroke(sh, ORANGE, 3.)
+                }
+            }
+            if parts.len() > 1 {
+                for part in &parts[1..] {
+                    let n = part.nodes[0];
+                    self.marker(s.project.topology.nodes_mm[n.index()], 9., 0x0b6bba);
+                }
+            }
+            if s.layer != 0
+                && !parts.is_empty()
+                && let [a, b] = m.reference[..]
+            {
+                for q in [a, b] {
+                    self.marker(q, 5., 0x506fa3)
+                }
             }
             if s.hover == Some(sh.id) {
                 self.stroke(sh, 0xe7aa27, 1.5)

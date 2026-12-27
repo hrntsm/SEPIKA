@@ -70,6 +70,54 @@ impl Controls<'_, '_> {
                 ));
             }
             Dock::Messages => {
+                if let Some(msg) = &s.project.analysis_stop {
+                    area = area.child(div().text_color(rgb(HOT)).child(format!("Error　{msg}")))
+                }
+                for (idx, link) in s.project.model().frame_connections.iter().enumerate() {
+                    use sepika_app::model::FrameConnection;
+                    let (label, edit) = match link {
+                        FrameConnection::Attachment {
+                            node,
+                            host,
+                            position,
+                            ..
+                        } => (
+                            format!(
+                                "節点 #{}　取付先 #{}　{}",
+                                node.0,
+                                host.0,
+                                crate::editing::connections::position_name(position)
+                            ),
+                            Some(Tool::Attachment(idx)),
+                        ),
+                        FrameConnection::Crossing {
+                            members, transfer, ..
+                        } => (
+                            format!(
+                                "#{}・#{}　交差部 {}",
+                                members[0].0,
+                                members[1].0,
+                                if *transfer { "接続" } else { "非接続" }
+                            ),
+                            None,
+                        ),
+                    };
+                    area = area.child(
+                        row()
+                            .my(px(3.))
+                            .child(
+                                self.button(label, Action::Connection(idx), false)
+                                    .bg(rgb(c.rail)),
+                            )
+                            .when_some(edit, |d, t| {
+                                d.child(self.button(
+                                    "取付位置を変更",
+                                    Action::Build(Build::Begin(t)),
+                                    false,
+                                ))
+                            }),
+                    );
+                }
                 area = area.children(s.project.warnings.iter().map(|w| {
                     row()
                         .my(px(3.))

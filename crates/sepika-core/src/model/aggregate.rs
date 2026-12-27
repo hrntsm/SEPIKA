@@ -106,6 +106,9 @@ pub struct ElemAttrs {
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
+    /// 建物部材の取付条件。解析用の区間と交差節点は保存しない。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_connections: Vec<FrameConnection>,
     /// 断面符号ごとの小梁端部接合条件。未登録の符号は接合部未検定。
     #[serde(default)]
     pub secondary_beam_bolts: std::collections::BTreeMap<String, SecondaryBeamBoltConnection>,
@@ -1251,6 +1254,11 @@ impl Model {
     /// **`NodeId` を持つフィールドを `Model` へ追加したら必ずここへ追随すること**
     /// （`validate`・`eq_ignoring_dofmap` と同様）。
     pub fn visit_node_ids(&mut self, mut f: impl FnMut(&mut NodeId)) {
+        for c in &mut self.frame_connections {
+            if let FrameConnection::Attachment { node, .. } = c {
+                f(node);
+            }
+        }
         for node in &mut self.nodes {
             f(&mut node.id);
         }
@@ -1448,6 +1456,12 @@ impl Model {
     /// モデル内の全ての `ElemId` 参照（要素自身の ID・部材荷重・部材別重量・側テーブル属性・
     /// 二次部材の主架構アンカー）へ `f` を適用する（[`Model::visit_node_ids`] と同じ規約）。
     pub fn visit_elem_ids(&mut self, mut f: impl FnMut(&mut ElemId)) {
+        for c in &mut self.frame_connections {
+            match c {
+                FrameConnection::Attachment { host, .. } => f(host),
+                FrameConnection::Crossing { members, .. } => members.iter_mut().for_each(&mut f),
+            }
+        }
         for element in self.stress_cfg.irregularity.reference_columns_mut() {
             f(element);
         }

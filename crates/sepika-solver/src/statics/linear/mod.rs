@@ -678,6 +678,9 @@ pub fn linear_static_once(model: &Model, lc: LoadCaseId) -> Result<StaticOnce, S
         .validate_member_load_directions()
         .map_err(SolveError::InvalidInput)?;
     model
+        .check_frame_analysis()
+        .map_err(SolveError::InvalidInput)?;
+    model
         .validate_frame_node_counts()
         .map_err(|e| SolveError::InvalidInput(e.to_string()))?;
     model

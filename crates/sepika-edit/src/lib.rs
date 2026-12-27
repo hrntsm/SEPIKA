@@ -227,6 +227,9 @@ impl UndoStack {
             .validate_assignment_region_identity()
             .map_err(|reason| format!("{identity_prefix}{reason}"))?;
         candidate
+            .validate_frame_connections()
+            .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
+        candidate
             .validate_wall_primary_materials()
             .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
         candidate

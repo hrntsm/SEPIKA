@@ -126,6 +126,7 @@ pub struct State {
     pub through: bool,
     pub profiles: bool,
     pub segment: bool,
+    pub part: usize,
     pub theme: usize,
     pub paper: usize,
     pub grid: usize,
@@ -160,6 +161,7 @@ impl Default for State {
             through: false,
             profiles: false,
             segment: false,
+            part: 0,
             theme: 0,
             paper: 0,
             grid: 0,
@@ -354,6 +356,7 @@ impl State {
     }
     pub fn select(&mut self, ids: impl IntoIterator<Item = usize>, mode: Selection) {
         self.segment = mode == Selection::Segment;
+        self.part = 0;
         if matches!(mode, Selection::Replace | Selection::Segment) {
             self.selection.clear();
             self.selected = None
@@ -381,9 +384,9 @@ impl State {
                 "{}　{}",
                 self.describe(i),
                 if self.segment {
-                    "個別区間"
+                    format!("区間 {}", self.part + 1)
                 } else {
-                    "全体"
+                    "全体".into()
                 }
             ),
             Some(i) => format!("{} 件選択　{}", self.selection.len(), self.describe(i)),

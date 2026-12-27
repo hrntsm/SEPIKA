@@ -53,6 +53,8 @@ pub struct Project {
     pub members: Vec<Member>,
     pub axes: Vec<Axis>,
     pub warnings: Vec<String>,
+    pub topology: sepika_app::model::FrameTopology,
+    pub analysis_stop: Option<String>,
 }
 
 impl Project {
@@ -274,9 +276,33 @@ impl Project {
             members: vec![],
             axes: vec![],
             warnings: vec![],
+            topology: Default::default(),
+            analysis_stop: None,
         };
         p.refresh();
         p
+    }
+    pub fn segments(&self, m: &Member) -> &[sepika_app::model::FrameSegment] {
+        m.element
+            .and_then(|i| {
+                self.topology
+                    .segments
+                    .get(&sepika_app::ids::ElemId(i as u32))
+            })
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+    pub fn segment_line(&self, m: &Member, index: usize, actual: bool) -> Option<[Coord; 2]> {
+        let part = self.segments(m).get(index)?;
+        let mm = part.nodes.map(|n| self.topology.nodes_mm[n.index()]);
+        if actual && let ([a, b], [u, v]) = (m.reference.as_slice(), m.actual.as_slice()) {
+            let length = dist(*a, *b);
+            return Some(
+                part.range_mm
+                    .map(|s| std::array::from_fn(|k| u[k] + (v[k] - u[k]) * s / length)),
+            );
+        }
+        Some(mm)
     }
     pub fn refresh(&mut self) {
         let model = self.model();
@@ -474,6 +500,13 @@ impl Project {
                 });
             }
         }
+        let topology = model.frame_topology().unwrap_or_else(|reason| {
+            warnings.push(reason);
+            Default::default()
+        });
+        let stop = model.check_frame_analysis().err();
+        self.topology = topology;
+        self.analysis_stop = stop;
         self.members = members;
         self.axes = axes;
         self.warnings = warnings;

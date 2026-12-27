@@ -110,6 +110,9 @@ fn validate_mass_inputs(
     model
         .validate_wall_weight_generation()
         .map_err(sepika_math::solver::SolveError::InvalidInput)?;
+    model
+        .check_frame_analysis()
+        .map_err(sepika_math::solver::SolveError::InvalidInput)?;
     if uses_element_frames {
         model
             .validate_local_frames()
