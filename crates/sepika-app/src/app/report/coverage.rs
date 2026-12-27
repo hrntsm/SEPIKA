@@ -274,7 +274,7 @@ impl Report<'_> {
                 component.list(c, dir, &target);
             }
         }
-        for a in &self.checks.additional {
+        for (_, a) in self.checks.individual_additional() {
             let r = a.record;
             let dir = r.load.as_ref().and_then(|k| self.load_direction(k));
             let label = format!(
@@ -421,7 +421,7 @@ impl Report<'_> {
                         ));
                     }
                 }
-                for a in &self.checks.additional {
+                for (_, a) in self.checks.individual_additional() {
                     if a.record
                         .load
                         .as_ref()

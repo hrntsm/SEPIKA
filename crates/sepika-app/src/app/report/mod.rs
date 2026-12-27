@@ -4,6 +4,7 @@ use super::references::{InputReference, RecordedSettings};
 use super::*;
 use sepika_core::ids::StoryId;
 use sepika_core::model::Model;
+use sepika_design_jp::joint_wiring::{JointKind, RC_JOINT_ULTIMATE_STATIC_NOTICE};
 use sepika_design_jp::{CheckKind, SectionCheck};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -217,6 +218,29 @@ struct Additional<'a> {
     #[serde(flatten)]
     record: &'a calculation_records::AdditionalRecord,
     outcome: &'a sepika_design_jp::CheckOutcome,
+}
+
+impl Additional<'_> {
+    fn is_static_ultimate_notice(&self) -> bool {
+        matches!(
+            self.record.target,
+            references::DesignCheckKey::Joint(_, JointKind::RcUltimate)
+        ) && self.record.assessment == Some(sepika_design_jp::CheckAssessment::Unchecked)
+            && self.record.ok.is_none()
+            && self.record.ratio.is_none()
+            && matches!(self.outcome, sepika_design_jp::CheckOutcome::Skipped { reason }
+                if reason == RC_JOINT_ULTIMATE_STATIC_NOTICE)
+    }
+}
+
+impl<'a> Checks<'a> {
+    fn individual_additional(&self) -> impl Iterator<Item = (usize, &Additional<'a>)> {
+        // 根拠へのポインタには、共通の案内も保持するJSONの添字を使う。
+        self.additional
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| !a.is_static_ultimate_notice())
+    }
 }
 
 #[derive(Serialize)]

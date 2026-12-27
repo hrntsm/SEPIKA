@@ -162,14 +162,39 @@ impl Report<'_> {
                 c.note(format!("抜粋対象外　{label}"));
             }
         }
-        let t = c.table("工程別の記録", &["工程", "範囲", "状態", "診断件数"]);
+        let t = c.table("工程別の記録", &["工程", "範囲", "状態", "個別診断件数"]);
         for s in &self.diagnostics {
             t.row(cells![
                 s.stage.label(),
                 s.label,
                 s.status.label(),
-                s.rows.len()
+                individual_diagnostics(s).count()
             ]);
+        }
+        if self
+            .checks
+            .additional
+            .iter()
+            .any(Additional::is_static_ultimate_notice)
+            || self.diagnostics.iter().any(has_static_ultimate_notice)
+        {
+            let mut runs = self
+                .diagnostics
+                .iter()
+                .filter(|s| s.stage == diagnostics::Stage::Pushover)
+                .peekable();
+            let status = if runs.peek().is_some() && runs.all(|s| s.status == Status::NotRun) {
+                "増分解析が未実行のため未算定です"
+            } else {
+                "静的検定の対象外です"
+            };
+            c.note(format!("RC柱梁接合部の終局検定は{status}。Ds算定時の保証設計は保有水平耐力の検討で確認してください。"));
+        } else if self
+            .saved_diagnostics
+            .iter()
+            .any(has_static_ultimate_notice)
+        {
+            c.note("保存時の静的検定ではRC柱梁接合部の終局検定は対象外です。");
         }
         let t = c.table("記録の不足と既知の超過・参考値", &["対象", "記録"]);
         t.is_findings = true;
@@ -210,7 +235,7 @@ impl Report<'_> {
                 .flag(true);
             }
         }
-        for a in &self.checks.additional {
+        for (_, a) in self.checks.individual_additional() {
             let r = a.record;
             if r.ok != Some(true) {
                 let status = format!("{}　{}", assessment(r.assessment), criterion(r.ok));
@@ -563,7 +588,7 @@ impl Report<'_> {
             "接合部・耐力壁",
             &["荷重", "対象", "検定比", "判定", "根拠・理由", "根拠ID"],
         );
-        for (i, item) in self.checks.additional.iter().enumerate() {
+        for (i, item) in self.checks.individual_additional() {
             let r = item.record;
             let detail = match item.outcome {
                 sepika_design_jp::CheckOutcome::Skipped { reason } => reason.clone(),

@@ -866,6 +866,77 @@ pub(in crate::app) fn assert_held_shortfall(app: &App) {
 }
 
 #[test]
+fn 静的検定の接合部終局の共通案内だけを一度示し同じ種別の個別未検定は残す() {
+    use sepika_core::ids::NodeId;
+    use sepika_design_jp::{joint_wiring::JointCheck, CheckOutcome};
+
+    let mut app = beam();
+    let b = app.core.scoped.results.as_mut().unwrap();
+    let individual = "接合部の定着長さが未指定です";
+    for (node, reason) in [
+        (0, RC_JOINT_ULTIMATE_STATIC_NOTICE),
+        (1, RC_JOINT_ULTIMATE_STATIC_NOTICE),
+        (0, individual),
+    ] {
+        b.unassigned.joint_checks.push(JointCheck::new(
+            NodeId(node),
+            JointKind::RcUltimate,
+            "接合部終局(RC)",
+            CheckOutcome::Skipped {
+                reason: reason.into(),
+            },
+        ));
+    }
+    app.record_design_assessments();
+    app.core.scoped.saved_diagnostics = app.recorded_diagnostics();
+    let mut report = Report::collect(&app).unwrap();
+    let files = report.files().unwrap();
+    let summary = &files["html/00_計算概要.html"];
+    assert_eq!(summary.matches("増分解析が未実行のため未算定").count(), 1);
+    for key in [
+        "html/00_計算概要.html",
+        "markdown/07_断面検定.md",
+        "html/13_計算診断.html",
+        "data/figures.json",
+        "data/coverage.json",
+    ] {
+        assert!(
+            !files[key].contains(RC_JOINT_ULTIMATE_STATIC_NOTICE),
+            "{key}"
+        );
+        assert!(files[key].contains(individual), "{key}");
+    }
+    assert_eq!(
+        files["data/checks.json"]
+            .matches(RC_JOINT_ULTIMATE_STATIC_NOTICE)
+            .count(),
+        2
+    );
+    assert_eq!(
+        files["data/diagnostics.json"]
+            .matches(RC_JOINT_ULTIMATE_STATIC_NOTICE)
+            .count(),
+        4
+    );
+    let refs: Value = serde_json::from_str(&files["data/references.json"]).unwrap();
+    let last = report.checks.additional.last().unwrap();
+    assert_eq!(
+        refs["locations"][&last.record.evidence_id]["pointer"],
+        "/additional/2"
+    );
+
+    report
+        .diagnostics
+        .iter_mut()
+        .find(|s| s.stage == diagnostics::Stage::Pushover)
+        .unwrap()
+        .status = Status::Current;
+    let files = report.files().unwrap();
+    assert!(!files["html/00_計算概要.html"].contains("増分解析が未実行"));
+    assert!(files["html/00_計算概要.html"].contains("終局検定は静的検定の対象外"));
+}
+
+#[test]
 fn 柱の数値根拠と接合部の未検定と耐力壁の対象外を区別する() {
     use sepika_design_jp::{
         joint_wiring::{JointCheck, JointKind},

@@ -115,10 +115,9 @@ pub(super) fn draw(c: &mut Chapter, key: &str, model: &Model, report: &Report<'_
                 incomplete: p.reason.is_some() || p.duration_peak.is_some_and(|v| v.incomplete),
             });
         }
-        for add in checks
-            .additional
-            .iter()
-            .filter(|a| a.record.load.as_ref() == target)
+        for (_, add) in checks
+            .individual_additional()
+            .filter(|(_, a)| a.record.load.as_ref() == target)
         {
             let a = add.record;
             let target = match &a.target {

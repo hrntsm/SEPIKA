@@ -952,7 +952,7 @@ impl Report<'_> {
                         "最大比",
                     ],
                 );
-                for g in &s.rows {
+                for g in individual_diagnostics(s) {
                     let d = &g.diagnostic;
                     t.row(cells![
                         g.level(),

@@ -995,8 +995,13 @@ pub(super) fn check_rc_joint_ultimate(
         }
     }
     if has_column && has_beam {
-        out.push(JointCheck::new(nid, JointKind::RcUltimate,"接合部終局(RC)", CheckOutcome::Skipped {
-            reason: "静的検定では接合部終局を判定しません。Ds算定時の保証設計は保有水平耐力の検討で確認してください。静的応力だけでは検討目的・設計状態、検討方向別の梁降伏型、上下柱せん断力と材料・配筋・定着の成立を確認できません。".to_string(),
-        }));
+        out.push(JointCheck::new(
+            nid,
+            JointKind::RcUltimate,
+            "接合部終局(RC)",
+            CheckOutcome::Skipped {
+                reason: super::RC_JOINT_ULTIMATE_STATIC_NOTICE.into(),
+            },
+        ));
     }
 }
