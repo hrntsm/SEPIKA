@@ -51,7 +51,12 @@ footer {margin:2rem .8rem;font-size:.82rem}
 .overview h2 {margin:0;font-size:1.55rem}
 .overview dl,.overview dd,.overview figure {margin:0}
 .overview dt {margin-top:.8em;color:var(--teal);font-weight:bold}
-.overview svg {display:block;width:100%;max-height:24rem;background:#f4f9f9}
+.overview svg {display:block;width:100%;max-height:33rem;background:#f4f9f9}
+.overview figure {text-align:right}
+.overview label {font-size:.9rem;cursor:pointer}
+#show-axes:checked ~ svg .profile {display:none}
+#show-axes:checked ~ svg .member-axis {display:inline}
+@media(min-width:1100px){.overview {grid-template-columns:2fr 3fr}}
 .overview figcaption {text-align:center;font-size:.85rem;margin-top:.5rem}
 @media(max-width:850px){
 .overview figure {grid-row:1}

@@ -5,5 +5,6 @@ pub mod check_view;
 pub mod deformation;
 pub mod diagram_view;
 pub mod sample;
+pub mod section_view;
 pub mod story_response;
 pub mod summary;

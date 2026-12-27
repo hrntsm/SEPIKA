@@ -847,6 +847,8 @@ fn 表紙は生成時の門形架構とエスケープした建物名を示す()
     let files = Report::collect(&app).unwrap().files().unwrap();
     assert!(files["index.html"].contains("A&lt;棟&gt;"));
     assert_eq!(files["index.html"].matches("<polyline ").count(), 3);
+    assert!(files["index.html"].contains("線図で見る"));
+    assert!(files["index.html"].contains(r#"class="profile""#));
     assert!(!files["html/04_構造計算モデル.html"].contains("架構パース"));
     assert!(html::cover(&Model::default(), &info).is_empty());
 }
