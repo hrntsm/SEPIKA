@@ -836,6 +836,22 @@ fn 鉄骨門形架構の柱梁と層指標がプロジェクト再読込後も�
 }
 
 #[test]
+fn 表紙は生成時の門形架構とエスケープした建物名を示す() {
+    let mut app = App::default();
+    assert!(app.load_model(crate::sample::portal_frame()));
+    let info = ReportInfo {
+        building: "A<棟>".into(),
+        ..Default::default()
+    };
+    app.set_calculation_report_info(info.clone()).unwrap();
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    assert!(files["index.html"].contains("A&lt;棟&gt;"));
+    assert_eq!(files["index.html"].matches("<polyline ").count(), 3);
+    assert!(!files["html/04_構造計算モデル.html"].contains("架構パース"));
+    assert!(html::cover(&Model::default(), &info).is_empty());
+}
+
+#[test]
 fn 全章と図面が同じ版の計算記録を参照し根拠を逆引きできる() {
     let app = beam();
     let report = Report::collect(&app).unwrap();
