@@ -128,7 +128,7 @@ impl Controls<'_, '_> {
                     area = area
                         .child(bold(format!(
                             "{}　線形応力解析の準備計算",
-                            preview.response.loads.name
+                            s.result_label()
                         )))
                         .children(
                             preview
@@ -146,7 +146,7 @@ impl Controls<'_, '_> {
             }
             Dock::Help => {
                 let help = [
-                    "解析 → 応力解析 または solve で DL を計算。solve LL などでケースを指定し、部材・区間を選んで結果を確認。",
+                    "解析 → 応力解析 で DL を計算。解析結果の「荷重」で単独・長期・短期を切替。solve LL や solve DL + LL + EX も使用可能。",
                     "右ドラッグ　平面は移動、立体は回転　／　Shift＋右　移動　／　Ctrl＋右・ホイール　ズーム",
                     "左ドラッグ　右へ完全包含、左へ交差　／　Shift 追加・Ctrl 除外・Ctrl＋Shift 個別区間　／　貫通で奥も選択",
                     "open ・ plan ・ 3d ・ front ・ triple ・ fit ・ 階名 ・ 通り名 ・ 部材番号 ・ table ・ theme　　Enter 確定、Esc 取消",

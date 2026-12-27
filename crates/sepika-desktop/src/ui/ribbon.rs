@@ -225,7 +225,7 @@ impl Controls<'_, '_> {
             if !choices.is_empty() {
                 strip = strip.child(group);
             }
-            if let Some(preview) = &s.project.linear {
+            if s.project.linear.is_some() {
                 let gain = 2_f64.powi(s.plot_step.into());
                 strip = strip
                     .child(
@@ -239,17 +239,15 @@ impl Controls<'_, '_> {
                     )
                     .child(self.button("数値", Action::PlotValues, s.plot_values))
                     .child(spacer());
-                if wide {
-                    strip = strip.child(
-                        bold(format!(
-                            "{}　{}  ({})",
-                            preview.response.loads.name,
-                            s.plot.label(),
-                            s.plot.unit()
-                        ))
-                        .text_color(rgb(c.bar)),
-                    );
-                }
+                strip = strip.child(
+                    self.button("", Action::Sources, s.sources_open)
+                        .bg(rgb(if s.sources_open { c.accent } else { c.mint }))
+                        .h(px(36.))
+                        .max_w(px(if wide { 325. } else { 196. }))
+                        .child(bold("荷重"))
+                        .child(div().truncate().child(s.result_label()))
+                        .child("▼"),
+                );
             } else {
                 strip = strip.child(spacer()).child(self.button(
                     "DLを計算",

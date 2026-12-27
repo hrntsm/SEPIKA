@@ -1,6 +1,6 @@
 # 入力材の準備計算と解析区間の線形応答を分ける
 
-Status: accepted
+Status: partially superseded by [ADR 0327](0327-segment-combinations.md)（静的地震力と荷重組合せの区間応答）
 
 [ADR 0325](0325-frame-topology.md) の解析停止条件のうち、単独の非地震荷重ケースについて、対応する線材の線形応答だけを開放する。既存の準備計算・検定・非線形解析に分割した要素を入力材として渡すことは引き続き禁止する。
 

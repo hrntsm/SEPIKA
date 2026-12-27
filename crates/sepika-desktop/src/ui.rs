@@ -82,6 +82,8 @@ enum Action {
     Detail(bool),
     DetailAxis(bool),
     Station(f64),
+    Sources,
+    Source(usize),
     Level(usize),
     View(View),
     Layer(usize),
@@ -343,6 +345,7 @@ impl Shell {
         self.history.truncate(30);
     }
     fn solve(&mut self, name: String, cx: &mut Context<Self>) {
+        self.state.sources_open = false;
         self.state.dock = Dock::Command;
         self.state.inspect = true;
         self.state.project.linear = None;
@@ -379,9 +382,7 @@ impl Shell {
                             r.loads.name
                         ));
                         shell.state.project.linear = Some(preview);
-                        if shell.state.stage == 2 {
-                            shell.state.stage = 3;
-                        }
+                        shell.state.stage = 3;
                         shell.sheets.clear();
                         shell.dirty = true;
                     }
@@ -430,7 +431,20 @@ impl Shell {
             self.command.clear();
         }
         let s = &mut self.state;
+        if a != Action::Sources && std::mem::take(&mut s.sources_open) && a == Action::Cancel {
+            cx.notify();
+            return;
+        }
         let msg = match a {
+            Action::Sources => {
+                s.sources_open = !s.sources_open;
+                cx.notify();
+                return;
+            }
+            Action::Source(index) => {
+                self.switch_source(index, cx);
+                return;
+            }
             Action::Layout(l) => {
                 s.set_layout(l);
                 format!(
@@ -902,6 +916,7 @@ mod detail;
 mod dock;
 mod ribbon;
 mod sidebars;
+mod sources;
 mod table;
 mod viewport;
 struct Controls<'a, 'b> {
@@ -990,6 +1005,9 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|shell, e: &MouseMoveEvent, _, cx| {
+                if shell.state.sources_open || shell.loading {
+                    return;
+                }
                 let p = xy(e.position);
                 if let Some(pick) = &mut shell.picking {
                     if e.pressed_button == Some(MouseButton::Left) {
@@ -1101,6 +1119,12 @@ impl Render for Shell {
                     .child(format!("Error　図面を表示できません　{e}")),
                 );
             }
+        }
+        if self.state.sources_open
+            && self.state.stage == 3
+            && let Some(menu) = controls.sources(w, h)
+        {
+            root = root.child(menu);
         }
         root
     }

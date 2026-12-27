@@ -54,6 +54,7 @@ pub struct Key {
     level: usize,
     axis: usize,
     plot: Option<(Plot, i8, bool)>,
+    source: Option<usize>,
     style: (usize, usize, bool, bool, bool, u32),
 }
 impl Key {
@@ -67,6 +68,9 @@ impl Key {
             plot: s
                 .active_plot()
                 .map(|plot| (plot, s.plot_step, s.plot_values)),
+            source: s
+                .active_plot()
+                .and_then(|_| s.project.linear.as_ref().map(|p| p.active)),
             style: (s.grid, s.layer, s.labels, s.dimensions, s.profiles, beam),
         }
     }

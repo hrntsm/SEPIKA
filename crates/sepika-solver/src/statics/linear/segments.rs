@@ -1,14 +1,20 @@
 //! 線形応答専用の区間展開。解析要素の番号を検定や建物編集へ渡さない。
-use super::{solve_static_case, DofMap, Reducer, StaticStiffness, SupportReactions};
+use super::{
+    solve_static_case, superpose_static, DofMap, Reducer, StaticOnce, StaticStiffness,
+    SupportReactions,
+};
 use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
+use sepika_core::model::NodalLoad;
 use sepika_core::model::{
     ElementData, ElementKind, EndCondition, FrameSegment, LoadCase, MemberLoad, MemberLoadKind,
     Model, Node, ZoneSource,
 };
+use sepika_element::frame::member_load::verified_frame_section_response;
 use sepika_element::frame::{
     beam::BeamElement,
     member_load::{clip_distributed, LoadedFrameSection},
 };
+use sepika_element::transform::LocalFrame;
 use sepika_math::solver::SolveError;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -42,9 +48,16 @@ pub struct MemberCut {
 }
 
 #[derive(Debug)]
+pub struct SegmentLoads {
+    pub name: String,
+    pub nodal: Vec<NodalLoad>,
+    pub member: Vec<MemberLoad>,
+}
+
+#[derive(Debug)]
 pub struct SegmentAnalysis {
     /// 求解に使用した節点荷重と解析要素別の部材荷重。
-    pub loads: LoadCase,
+    pub loads: SegmentLoads,
     pub support_reactions: Option<SupportReactions>,
     /// 節点番号順の変位 [mm, rad]。末尾に解析専用の交差節点を含む。
     pub disp: Vec<[f64; 6]>,
@@ -309,89 +322,185 @@ impl Mesh {
     }
 }
 
-/// 準備済みの建物から1ケースを解く。荷重生成・剛域算定は元の一本に対して済ませる。
-pub fn solve_segments(input: &Model, case_id: LoadCaseId) -> Result<SegmentAnalysis, SolveError> {
-    input
-        .validate_load_case_ids()
-        .map_err(SolveError::InvalidInput)?;
-    if input.load_case(case_id).is_some_and(|case| {
-        case.kind == sepika_core::model::LoadCaseKind::Seismic
-            || sepika_core::model::standard_seismic_case_axis(&case.name).is_some()
-    }) {
-        return Err(SolveError::InvalidInput(
-            "区間解析では地震荷重を扱えません".into(),
-        ));
+/// 一つの準備済みモデルに限り、区間への展開と単独ケースの応答を共有する。
+pub struct SegmentSolver {
+    mesh: Mesh,
+    cases: HashMap<LoadCaseId, StaticOnce>,
+    frames: HashMap<ElemId, (LocalFrame, f64)>,
+}
+
+impl std::fmt::Debug for SegmentSolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SegmentSolver")
+            .field("cases", &self.cases.keys())
+            .finish_non_exhaustive()
     }
-    let Mesh {
-        model,
-        parts,
-        parents,
-    } = Mesh::build(input).map_err(SolveError::InvalidInput)?;
-    let case = model.load_case(case_id).ok_or_else(|| {
+}
+
+impl SegmentSolver {
+    pub fn new(input: &Model) -> Result<Self, SolveError> {
+        input
+            .validate_load_case_ids()
+            .map_err(SolveError::InvalidInput)?;
+        let mesh = Mesh::build(input).map_err(SolveError::InvalidInput)?;
+        sepika_math::parallelism::apply_to_faer();
+        crate::statics::analysis::precheck::precheck_model(&mesh.model)?;
+        Ok(Self {
+            mesh,
+            cases: HashMap::new(),
+            frames: HashMap::new(),
+        })
+    }
+
+    /// 同一ケースを集約済みの実効係数順に合成する。未定義のケースや非有限の応答はエラー。
+    pub fn response(
+        &mut self,
+        name: &str,
+        terms: &[(LoadCaseId, f64)],
+    ) -> Result<SegmentAnalysis, SolveError> {
+        let Mesh {
+            model,
+            parts,
+            parents,
+        } = &self.mesh;
+        let mut stiffness = [None, None];
+        let mut system = None;
+        let mut loads = None;
+        for &(id, factor) in terms {
+            let case = model.load_case(id).ok_or_else(|| {
+                SolveError::InvalidInput(format!("荷重ケース {} がありません", id.0))
+            })?;
+            if !factor.is_finite() {
+                return Err(SolveError::InvalidInput("荷重係数が非有限です".into()));
+            }
+            if crate::statics::analysis::is_empty_lateral_case(case) {
+                return Err(SolveError::InvalidInput(format!(
+                    "荷重ケース「{}」に水平力がありません",
+                    case.name
+                )));
+            }
+            let combined = loads.get_or_insert_with(|| LoadCase {
+                nodal: Vec::new(),
+                member: Vec::new(),
+                name: name.into(),
+                kind: case.kind,
+                origin: case.origin,
+                id: case.id,
+            });
+            if factor != 0. {
+                combined.append_scaled_loads(case, factor);
+            }
+            if self.cases.contains_key(&id) {
+                continue;
+            }
+            let (dofmap, reducer) = system.get_or_insert_with(|| {
+                let map = DofMap::build(model);
+                let reducer = Reducer::build(model, &map);
+                (map, reducer)
+            });
+            let long = super::uses_long_axial_stiffness(model, case.kind);
+            let fixed = &mut stiffness[usize::from(long)];
+            if fixed.is_none() {
+                *fixed = Some(StaticStiffness::build_with_segments(
+                    model, dofmap, reducer, long, parents,
+                )?);
+            }
+            let mut sections = HashMap::new();
+            let result = solve_static_case(
+                model,
+                dofmap,
+                reducer,
+                case,
+                fixed.as_ref(),
+                self.cases.is_empty().then_some(&mut sections),
+            )?;
+            self.frames.extend(
+                sections
+                    .into_iter()
+                    .map(|(id, s)| (id, (*s.frame(), s.length_mm()))),
+            );
+            self.cases.insert(id, result);
+        }
+        let loads =
+            loads.ok_or_else(|| SolveError::InvalidInput("荷重組合せに項がありません".into()))?;
+        let sources = terms
+            .iter()
+            .map(|(id, k)| (&self.cases[id], *k))
+            .collect::<Vec<_>>();
+        let response = superpose_static(&sources)?;
+        if response.support_reactions.is_none() {
+            return Err(SolveError::InvalidInput("支点反力を合成できません".into()));
+        }
+        let mut by_element = HashMap::<_, Vec<_>>::new();
+        for load in &loads.member {
+            by_element.entry(load.elem).or_default().push((1., load));
+        }
+        let mut forces: HashMap<_, _> = response.member_forces.into_iter().collect();
+        let mut members = BTreeMap::new();
+        for (&member, rows) in parts {
+            let mut spans = Vec::new();
+            for part in rows {
+                let id = part.id;
+                let segment = part.segment.clone();
+                let [lo, hi] = segment.range_mm;
+                let f = forces.remove(&id).ok_or_else(|| {
+                    SolveError::InvalidInput(format!("解析区間 #{} の応力がありません", id.0))
+                })?;
+                let section = self
+                    .frames
+                    .get(&id)
+                    .map(|(frame, length_mm)| {
+                        let loads = by_element.get(&id).map_or(&[][..], Vec::as_slice);
+                        verified_frame_section_response(frame, *length_mm, loads, &f)
+                            .map(Box::new)
+                            .map_err(|reason| super::element_error(id, reason))
+                    })
+                    .transpose()?;
+                let samples = if let Some(section) = &section {
+                    let length_mm = section.length_mm();
+                    section
+                        .section_force_samples_mm(16)
+                        .map_err(|reason| super::element_error(id, reason))?
+                        .into_iter()
+                        .map(|(x_mm, v)| (x_mm / length_mm, v))
+                        .collect()
+                } else {
+                    f.at.clone()
+                };
+                let forces =
+                    f.at.into_iter()
+                        .map(|(xi, values)| {
+                            let x_mm = if xi == 1. { hi } else { lo + xi * (hi - lo) };
+                            (x_mm, values)
+                        })
+                        .collect();
+                spans.push(SegmentResponse {
+                    section,
+                    samples,
+                    segment,
+                    element: id,
+                    forces,
+                });
+            }
+            members.insert(member, spans);
+        }
+        Ok(SegmentAnalysis {
+            loads: SegmentLoads {
+                name: loads.name,
+                nodal: loads.nodal,
+                member: loads.member,
+            },
+            support_reactions: response.support_reactions,
+            disp: response.disp,
+            members,
+        })
+    }
+}
+
+/// 準備済みモデルで単独ケースの区間応答を計算する。
+pub fn solve_segments(input: &Model, case_id: LoadCaseId) -> Result<SegmentAnalysis, SolveError> {
+    let case = input.load_case(case_id).ok_or_else(|| {
         SolveError::InvalidInput(format!("荷重ケース {} がありません", case_id.0))
     })?;
-    sepika_math::parallelism::apply_to_faer();
-    crate::statics::analysis::precheck::precheck_model(&model)?;
-    let dofmap = DofMap::build(&model);
-    let reducer = Reducer::build(&model, &dofmap);
-    let stiffness = StaticStiffness::build_with_segments(
-        &model,
-        &dofmap,
-        &reducer,
-        case.kind.is_long_term(),
-        &parents,
-    )?;
-    let mut sections = HashMap::new();
-    let response = solve_static_case(
-        &model,
-        &dofmap,
-        &reducer,
-        case,
-        Some(&stiffness),
-        Some(&mut sections),
-    )?;
-    let mut forces: HashMap<_, _> = response.member_forces.into_iter().collect();
-    let mut members = BTreeMap::new();
-    for (member, rows) in parts {
-        let mut spans = Vec::new();
-        for Part { id, segment, .. } in rows {
-            let [lo, hi] = segment.range_mm;
-            let f = forces.remove(&id).ok_or_else(|| {
-                SolveError::InvalidInput(format!("解析区間 #{} の応力がありません", id.0))
-            })?;
-            let section = sections.remove(&id).map(Box::new);
-            let samples = if let Some(section) = &section {
-                let length_mm = section.length_mm();
-                section
-                    .section_force_samples_mm(16)
-                    .map_err(|reason| super::element_error(id, reason))?
-                    .into_iter()
-                    .map(|(x_mm, v)| (x_mm / length_mm, v))
-                    .collect()
-            } else {
-                f.at.clone()
-            };
-            let forces =
-                f.at.into_iter()
-                    .map(|(xi, values)| {
-                        let x_mm = if xi == 1. { hi } else { lo + xi * (hi - lo) };
-                        (x_mm, values)
-                    })
-                    .collect();
-            spans.push(SegmentResponse {
-                section,
-                samples,
-                segment,
-                element: id,
-                forces,
-            });
-        }
-        members.insert(member, spans);
-    }
-    Ok(SegmentAnalysis {
-        loads: case.clone(),
-        support_reactions: response.support_reactions,
-        disp: response.disp,
-        members,
-    })
+    SegmentSolver::new(input)?.response(&case.name, &[(case_id, 1.)])
 }

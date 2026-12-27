@@ -15,9 +15,10 @@ mod strong_bending;
 pub(super) use shear_span::ShearSpan;
 pub use strong_bending::{
     frame_static_strong_bending, frame_strong_bending_intervals, frame_strong_bending_span,
-    frame_strong_bending_span_mm, quadratic_roots, verified_frame_strong_section_response,
-    verify_frame_bending_stations_mm, FrameStaticBendingError, FrameStaticBendingSection,
-    FrameStaticStrongBending, FrameStrongBendingPeak, FrameStrongBendingSpan,
+    frame_strong_bending_span_mm, quadratic_roots, verified_frame_section_response,
+    verified_frame_strong_section_response, verify_frame_bending_stations_mm,
+    FrameStaticBendingError, FrameStaticBendingSection, FrameStaticStrongBending,
+    FrameStrongBendingPeak, FrameStrongBendingSpan,
 };
 
 /// 材軸長 [mm] と実効部材荷重から、記録と検定位置の全候補が同じ切断側（荷重点では左極限）かを確認する。

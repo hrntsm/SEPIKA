@@ -16,6 +16,25 @@ use super::config::{AiMode, SeismicCfg, SeismicDir};
 use super::Analysis;
 use crate::statics::linear::StaticOnce;
 
+/// 標準 EX/EY に再生成済みの正の水平力が欠けているか。
+pub fn missing_seismic_horizontal_load(case: &LoadCase) -> bool {
+    let Some(axis) = standard_seismic_case_axis(&case.name) else {
+        return false;
+    };
+    !case
+        .nodal
+        .iter()
+        .any(|load| load.source.is_seismic_auto() && load.values[axis] > 0.0)
+}
+
+/// 地震・風で荷重が空、または標準 EX/EY の自動水平力が欠けているか。
+pub fn is_empty_lateral_case(case: &LoadCase) -> bool {
+    (matches!(case.kind, LoadCaseKind::Seismic | LoadCaseKind::Wind)
+        && case.nodal.is_empty()
+        && case.member.is_empty())
+        || missing_seismic_horizontal_load(case)
+}
+
 /// 建物高さと鋼造高さ比から求める地震力用の略算周期 [s]。
 pub fn approximate_period_s(model: &Model) -> f64 {
     sepika_load::ai::approx_t(

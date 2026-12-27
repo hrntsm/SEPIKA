@@ -249,6 +249,17 @@ fn bending_stations_mm(
         .collect())
 }
 
+/// 同じ実材軸 [mm] の係数付き荷重と全6成分の記録 [N, N·mm] を照合し、断面力分布を復元する。
+pub fn verified_frame_section_response(
+    frame: &LocalFrame,
+    length_mm: f64,
+    loads: &[(f64, &MemberLoad)],
+    forces: &MemberForces,
+) -> Result<LoadedFrameSection, String> {
+    let stations = bending_stations_mm(length_mm, forces)?;
+    verified_frame_bending_response_mm(frame, length_mm, loads, &stations)
+}
+
 /// 実材軸の荷重と保存したQy・Mz [N, N·mm] の釣合いを照合し、その2成分を使うための部材内応答を返す。
 /// 材軸長は [mm]。両実材端の断面力を要し、集中荷重点の保存断面力は左極限。
 pub fn verified_frame_strong_section_response(

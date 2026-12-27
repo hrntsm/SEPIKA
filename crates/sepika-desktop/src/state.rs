@@ -174,6 +174,7 @@ pub struct State {
     pub plot: Plot,
     pub plot_step: i8,
     pub plot_values: bool,
+    pub sources_open: bool,
     pub detail: bool,
     pub cursor_mm: Option<f64>,
     pub weak_axis: bool,
@@ -215,6 +216,7 @@ impl Default for State {
             plot: Plot::Force(ForceComponent::Mz),
             plot_step: 0,
             plot_values: true,
+            sources_open: false,
             detail: true,
             cursor_mm: None,
             weak_axis: false,
@@ -340,6 +342,13 @@ impl State {
     pub fn active_plot(&self) -> Option<Plot> {
         (self.stage == 3 && self.project.linear.is_some()).then_some(self.plot)
     }
+    pub fn result_label(&self) -> String {
+        let Some(preview) = &self.project.linear else {
+            return String::new();
+        };
+        let item = &preview.sources[preview.active];
+        format!("{}　{}", duration_label(item.duration), item.name)
+    }
     pub fn show_detail(&self) -> bool {
         self.detail
             && self.active_plot().is_some()
@@ -354,6 +363,7 @@ impl State {
             })
     }
     pub fn load(&mut self, p: Project) {
+        self.sources_open = false;
         self.stage = 0;
         self.plot_step = 0;
         self.project = p;
@@ -490,6 +500,15 @@ impl State {
         if !self.dual && !self.visible(&self.project.members[i], self.view) {
             self.view = View::Orbit;
         }
+    }
+}
+
+fn duration_label(duration: Option<sepika_app::design::LoadDuration>) -> &'static str {
+    use sepika_app::design::LoadDuration;
+    match duration {
+        Some(LoadDuration::Long) => "長期",
+        Some(LoadDuration::Short) => "短期",
+        None => "未判定",
     }
 }
 

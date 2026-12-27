@@ -72,7 +72,7 @@ impl Sheet {
             return;
         };
         let response = &preview.response;
-        let title = format!("{}　{}", response.loads.name, plot.label());
+        let title = format!("{}　{}", s.result_label(), plot.label());
         let size = (self.rect.w.min(self.rect.h) * 0.095).clamp(20., 60.) * gain;
         if let Plot::Reaction(axis) = plot {
             let Some(supports) = &response.support_reactions else {

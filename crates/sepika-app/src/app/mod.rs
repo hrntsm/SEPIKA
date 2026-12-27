@@ -529,7 +529,7 @@ pub struct App {
 }
 
 impl App {
-    /// 現在の建物と解析設定を複製し、指定ケースの区間応答を別スレッドで計算できるようにする。
+    /// 現在の建物と解析設定を複製し、指定ケース・組合せの区間応答を別スレッドで求める。
     pub fn linear_preview_task(
         &self,
         case_name: String,
@@ -539,6 +539,18 @@ impl App {
         move || {
             sepika_job::segment_analysis::analyze_segments(&model, &settings, &case_name)
                 .map_err(|error| error.to_string())
+        }
+    }
+
+    /// 同じ準備計算の候補を選択する。失敗時は元の応答と理由を返す。
+    pub fn linear_selection_task(
+        mut preview: crate::analysis::LinearPreview,
+        index: usize,
+    ) -> impl FnOnce() -> (crate::analysis::LinearPreview, Result<(), String>) + Send + 'static
+    {
+        move || {
+            let status = preview.select(index).map_err(|error| error.to_string());
+            (preview, status)
         }
     }
 

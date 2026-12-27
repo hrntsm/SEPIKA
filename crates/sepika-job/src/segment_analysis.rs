@@ -2,18 +2,144 @@
 use crate::{prepare_model_for_analysis, AnalysisSettings, JobError, JobResult};
 use sepika_core::{
     diagnostic::Diagnostic,
-    model::{standard_seismic_case_axis, LoadCaseKind, Model},
+    ids::LoadCaseId,
+    model::{LoadCaseKind, Model, LL_FRAME_CASE_NAME},
 };
 pub use sepika_solver::statics::linear::segments::{SegmentAnalysis, SegmentResponse};
+
+use crate::static_analysis::{combination_terms, is_empty_lateral_case};
+use sepika_design_jp::design_load::{case_design_state, effective_design_state, LoadDuration};
+use sepika_solver::statics::linear::segments::SegmentSolver;
+
+#[derive(Debug)]
+pub struct PreviewSource {
+    pub name: String,
+    pub combination: bool,
+    pub duration: Option<LoadDuration>,
+    pub formula: String,
+    terms: Result<Vec<(LoadCaseId, f64)>, String>,
+}
+
+impl PreviewSource {
+    pub fn unavailable(&self) -> Option<&str> {
+        self.terms.as_ref().err().map(String::as_str)
+    }
+}
 
 #[derive(Debug)]
 pub struct LinearPreview {
     pub response: SegmentAnalysis,
     pub notices: Vec<Diagnostic>,
+    pub sources: Vec<PreviewSource>,
+    pub active: usize,
+    solver: SegmentSolver,
 }
 
-/// 元の一本で自動荷重・剛域・仕口パネルを準備し、指定名の単独ケースを解析する。
-/// 地震荷重・組合せ・検定は対象外。建物と保存結果は変更しない。
+impl LinearPreview {
+    /// 同じ準備計算の候補番号で切り替える。失敗時は表示中の応答を保持する。
+    pub fn select(&mut self, index: usize) -> JobResult<()> {
+        let source = self
+            .sources
+            .get(index)
+            .ok_or_else(|| JobError::InvalidInput("荷重の選択範囲外です".into()))?;
+        if index != self.active {
+            self.response = calculate(&mut self.solver, source)?;
+            self.active = index;
+        }
+        Ok(())
+    }
+}
+
+fn calculate(solver: &mut SegmentSolver, source: &PreviewSource) -> JobResult<SegmentAnalysis> {
+    let terms = source
+        .terms
+        .as_ref()
+        .map_err(|e| JobError::InvalidInput(e.clone()))?;
+    solver
+        .response(&source.name, terms)
+        .map_err(crate::compute::dynamic_solve_error)
+}
+
+fn sources(work: &Model) -> Vec<PreviewSource> {
+    let cases = &work.load_cases;
+    let mut choices = cases
+        .iter()
+        .map(|case| {
+            let terms = if is_empty_lateral_case(case) {
+                Err(format!(
+                    "{} の水平力がありません。標準 EX/EY は Ai 地震力を確認してください",
+                    case.name
+                ))
+            } else if case.member.is_empty() && case.nodal.is_empty() {
+                Err(format!("荷重ケース「{}」に荷重がありません", case.name))
+            } else {
+                Ok(vec![(case.id, 1.)])
+            };
+            PreviewSource {
+                name: case.name.clone(),
+                combination: false,
+                duration: case_design_state(case.kind).ok().map(|s| s.duration),
+                formula: String::new(),
+                terms,
+            }
+        })
+        .collect::<Vec<_>>();
+    for combo in &work.combinations {
+        let terms = combination_terms(work, combo.id).and_then(|terms| {
+            if terms.is_empty() {
+                return Err("組合せに荷重ケースがありません".into());
+            }
+            for &(id, _) in &terms {
+                let c = work.load_case(id).unwrap();
+                if c.nodal.is_empty() && c.member.is_empty() && c.kind != LoadCaseKind::Live {
+                    return Err(format!("構成ケース「{}」に荷重がありません", c.name));
+                }
+            }
+            Ok(terms)
+        });
+        let mut formula = String::new();
+        let mut duration = None;
+        if let Ok(t) = &terms {
+            duration = effective_design_state(t, cases).ok().map(|s| s.duration);
+            for &(id, k) in t {
+                let c = work.load_case(id).unwrap();
+                if k < 0. {
+                    formula.push_str(" − ")
+                } else if !formula.is_empty() {
+                    formula.push_str(" ＋ ")
+                }
+                if k.abs() != 1. {
+                    formula.push_str(&format!("{}×", k.abs()))
+                }
+                formula.push_str(&c.name);
+                if c.nodal.is_empty() && c.member.is_empty() {
+                    formula.push_str("（荷重0）")
+                }
+            }
+        }
+        let name = if work
+            .combinations
+            .iter()
+            .filter(|other| other.name == combo.name)
+            .count()
+            > 1
+        {
+            format!("{} #{}", combo.name, combo.id.0)
+        } else {
+            combo.name.clone()
+        };
+        choices.push(PreviewSource {
+            name,
+            combination: true,
+            duration,
+            formula,
+            terms,
+        });
+    }
+    choices
+}
+
+/// 元の一本で自動荷重・剛域・仕口パネルを準備する。表示専用で保存結果や検定には使わない。
 pub fn analyze_segments(
     input: &Model,
     settings: &AnalysisSettings,
@@ -49,31 +175,34 @@ pub fn analyze_segments(
         ));
     }
     work.frame_connections = connections;
-    let mut cases = work
-        .load_cases
-        .iter()
-        .filter(|c| c.name.eq_ignore_ascii_case(name));
-    let case = cases
-        .next()
-        .ok_or_else(|| JobError::InvalidInput(format!("荷重ケース「{name}」がありません")))?;
-    if cases.next().is_some()
-        || case.kind == LoadCaseKind::Seismic
-        || standard_seismic_case_axis(&case.name).is_some()
+    let sources = sources(&work);
+    let lookup = if name.eq_ignore_ascii_case("LL")
+        && !sources.iter().any(|s| s.name.eq_ignore_ascii_case(name))
     {
-        return Err(JobError::InvalidInput(
-            "地震荷重以外の一意な荷重ケース名を指定してください".into(),
-        ));
-    }
-    if case.member.is_empty() && case.nodal.is_empty() {
+        LL_FRAME_CASE_NAME
+    } else {
+        name
+    };
+    let mut matches = sources
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.name.eq_ignore_ascii_case(lookup));
+    let (active, source) = matches.next().ok_or_else(|| {
+        JobError::InvalidInput(format!("荷重ケース・組合せ「{name}」がありません"))
+    })?;
+    if matches.next().is_some() {
         return Err(JobError::InvalidInput(format!(
-            "荷重ケース「{name}」に荷重がありません"
+            "荷重ケース・組合せ「{name}」を一意に特定できません"
         )));
     }
-    let response = sepika_solver::statics::linear::segments::solve_segments(&work, case.id)
-        .map_err(crate::compute::dynamic_solve_error)?;
+    let mut solver = SegmentSolver::new(&work).map_err(crate::compute::dynamic_solve_error)?;
+    let response = calculate(&mut solver, source)?;
     Ok(LinearPreview {
         response,
         notices: report.notices,
+        sources,
+        active,
+        solver,
     })
 }
 
@@ -472,6 +601,118 @@ mod tests {
             }
             assert_eq!(m.nodes.len(), 4);
         }
+    }
+
+    #[test]
+    fn 長期と正負の短期で分割点の両側と描画点間を元の一本で切り替える() {
+        use sepika_core::model::LoadCombination;
+        let mut m = cantilever();
+        cut(&mut m, 2400.);
+        let g = &mut m.load_cases[0];
+        g.name = "G".into();
+        g.kind = LoadCaseKind::Dead;
+        g.member
+            .push(MemberLoad::full_length_uniform(HOST, DOWN, 6000., 1.));
+        let mut p = g.clone();
+        p.id = LoadCaseId(1);
+        p.kind = LoadCaseKind::Live;
+        p.name = "P".into();
+        p.member = vec![MemberLoad::manual(
+            HOST,
+            DOWN,
+            MemberLoadKind::Point { a: 2400., p: 3000. },
+        )];
+        let mut e = p.clone();
+        e.id = LoadCaseId(2);
+        e.kind = LoadCaseKind::Seismic;
+        e.name = "水平".into();
+        e.member.clear();
+        e.nodal
+            .push(NodalLoad::manual(NodeId(1), [1000., 0., 0., 0., 0., 0.]));
+        let mut base = LoadCombination::frame_gravity(g.id, p.id);
+        base.name = "鉛直".into();
+        base.terms = vec![(g.id, 0.25), (p.id, 1.), (g.id, 0.75)];
+        m.combinations = vec![base.clone()];
+        base.append_signed_pair(&mut m.combinations, e.id, "水平");
+        m.load_cases.extend([p, e]);
+        let mut preview = analyze_segments(&m, &AnalysisSettings::default(), "鉛直").unwrap();
+        let ux = |p: &LinearPreview| p.response.disp[1][0];
+        let mut positive = 0.;
+        for (name, n, term) in [
+            ("鉛直", 0., LoadDuration::Long),
+            ("鉛直 + 水平", 1000., LoadDuration::Short),
+            ("鉛直 - 水平", -1000., LoadDuration::Short),
+            ("鉛直", 0., LoadDuration::Long),
+        ] {
+            let index = preview.sources.iter().position(|s| s.name == name).unwrap();
+            preview.select(index).unwrap();
+            assert_eq!(preview.sources[preview.active].duration, Some(term));
+            assert_eq!(preview.response.loads.name, name);
+            let at = preview.response.member_cut_mm(HOST, 2400.).unwrap();
+            six(at.forces, [n, 6600., 0., 0., 0., -6480000.], 1e-5);
+            six(at.j_side.unwrap(), [n, 3600., 0., 0., 0., -6480000.], 1e-5);
+            six(
+                preview.response.member_cut_mm(HOST, 3211.5).unwrap().forces,
+                [n, 2788.5, 0., 0., 0., -3887866.125],
+                1e-5,
+            );
+            six(
+                preview.response.support_reactions.as_ref().unwrap().nodes[0].1,
+                [-n, 0., 9000., 0., -25200000., 0.],
+                1e-5,
+            );
+            if n > 0. {
+                positive = ux(&preview);
+                assert!(positive > 0.);
+            } else if n < 0. {
+                close(ux(&preview), -positive, 1e-10);
+            } else {
+                close(ux(&preview), 0., 1e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn 同名組合せは識別子で選び標準外係数を長期に見せない() {
+        let mut m = cantilever();
+        m.load_cases[0].member.push(MemberLoad::manual(
+            HOST,
+            DOWN,
+            MemberLoadKind::Point { a: 3000., p: 8000. },
+        ));
+        for (id, k) in [(1, 0.5), (0, -1.5)] {
+            m.combinations.push(sepika_core::model::LoadCombination {
+                id: sepika_core::ids::LoadCombinationId(id),
+                name: "長期".into(),
+                display_only: true,
+                terms: vec![(LoadCaseId(0), k)],
+            });
+        }
+        let mut p = analyze_segments(&m, &AnalysisSettings::default(), "長期 #0").unwrap();
+        assert_eq!(p.sources[p.active].duration, None);
+        let q = |p: &LinearPreview| p.response.member_cut_mm(HOST, 3000.).unwrap().forces[1];
+        close(q(&p), -12000., 1e-5);
+        let i = p.sources.iter().position(|s| s.name == "長期 #1").unwrap();
+        p.select(i).unwrap();
+        close(q(&p), 4000., 1e-5);
+        assert_eq!(p.sources[i].formula, "0.5×P");
+    }
+
+    #[test]
+    fn 水平力の欠落時は短期を重力だけで表示せず元の応答を保つ() {
+        let mut m = cantilever();
+        m.load_cases = sepika_core::model::default_load_cases();
+        m.combinations = sepika_core::model::default_combinations();
+        let mut p = analyze_segments(&m, &AnalysisSettings::default(), "DL").unwrap();
+        let short = p
+            .sources
+            .iter()
+            .position(|s| s.name == "DL + LL - EX")
+            .unwrap();
+        assert!(p.select(short).unwrap_err().to_string().contains("水平力"));
+        assert_eq!(p.response.loads.name, "DL");
+        assert_eq!(p.sources[p.active].name, "DL");
+        assert!(p.select(usize::MAX).is_err());
     }
 
     #[test]

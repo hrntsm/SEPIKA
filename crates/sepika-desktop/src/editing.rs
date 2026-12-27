@@ -1069,8 +1069,7 @@ mod tests {
         (s, host, child, node)
     }
 
-    #[test]
-    fn 取付梁を入力した架構で自重を解く() {
+    fn branch_without_plates() -> (State, ElemId, ElemId, NodeId) {
         let (mut s, host, child, node) = branch();
         let mut ops: Vec<Edit> = s
             .project
@@ -1089,6 +1088,114 @@ mod tests {
                 .map(|r| Box::new(SetWallPlateRegionNoPlate { region: r.id }) as Edit),
         );
         s.project.commit(ops, "全階版なし").unwrap();
+        (s, host, child, node)
+    }
+
+    #[test]
+    fn 取付梁の同じ位置で積載と長期と正負の標準地震力を比較する() {
+        use crate::{
+            scene::{Key, Sheet},
+            state::{ForceComponent, Plot, Rect, Selection},
+        };
+        let (mut s, host, child, node) = branch_without_plates();
+        let ll = s
+            .project
+            .model()
+            .load_cases
+            .iter()
+            .find(|c| c.kind == LoadCaseKind::Live)
+            .unwrap()
+            .id;
+        s.project
+            .commit(
+                vec![Box::new(EditManualLoad {
+                    lc: ll,
+                    target: LoadEditTarget::New,
+                    name: "検証用積載".into(),
+                    input: ManualLoadInput::Member {
+                        elem: host,
+                        direction: MemberLoadDirection::Global([0., 0., -1.]),
+                        loading: MemberLoading::Fixed(MemberLoadKind::Point { a: 2400., p: 5000. }),
+                    },
+                })],
+                "取付位置の積載荷重",
+            )
+            .unwrap();
+        s.set_level(s.level);
+        s.set_axis(s.axis);
+        s.stage = 3;
+        s.project.linear = Some(s.project.session.linear_preview_task("LL".into())().unwrap());
+        let index = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.element == Some(host.index()))
+            .unwrap();
+        s.select([index], Selection::Replace);
+        s.cursor_mm = Some(2400.);
+        s.plot = Plot::Force(ForceComponent::Qy);
+        let rect = Rect {
+            x: 0.,
+            y: 0.,
+            w: 800.,
+            h: 600.,
+        };
+        let mut key = Key::new(&s, View::Plan, rect, 0);
+        let read = |s: &State| {
+            let r = &s.project.linear.as_ref().unwrap().response;
+            let at = r.member_cut_mm(host, s.cursor_mm.unwrap()).unwrap();
+            [
+                at.forces[5],
+                at.forces[1],
+                at.j_side.unwrap()[1],
+                r.support_reactions.as_ref().unwrap().total_n[0],
+                r.disp[node.index()][0],
+            ]
+        };
+        let live = read(&s);
+        let result = &s.project.linear.as_ref().unwrap().response;
+        let child_qy_n = result.member_cut_mm(child, 0.).unwrap().forces[1];
+        assert!((result.support_reactions.as_ref().unwrap().total_n[2] - 5000.).abs() < 1e-5);
+        assert!(
+            (live[1] - live[2] - child_qy_n - 5000.).abs() < 1e-5,
+            "{live:?} {child_qy_n}"
+        );
+        let mut select = |name: &str| {
+            let preview = s.project.linear.take().unwrap();
+            let i = preview.sources.iter().position(|v| v.name == name).unwrap();
+            let (next, status) = sepika_app::app::App::linear_selection_task(preview, i)();
+            status.unwrap();
+            s.project.linear = Some(next);
+            let current = Key::new(&s, View::Plan, rect, 0);
+            assert!(key != current);
+            assert_eq!(s.cursor_mm, Some(2400.));
+            assert_eq!(s.selected, Some(index));
+            assert!(s.show_detail());
+            let sheet = Sheet::new(&s, current, 0);
+            assert!(sheet.legend.contains(name));
+            key = sheet.key;
+            read(&s)
+        };
+        let dl = select("DL");
+        let long = select("DL + LL");
+        for i in 0..5 {
+            assert!((long[i] - dl[i] - live[i]).abs() < 1e-5);
+        }
+        for axis in ["EX", "EY"] {
+            let e = select(axis);
+            let plus = select(&format!("DL + LL + {axis}"));
+            let minus = select(&format!("DL + LL - {axis}"));
+            assert!(e[0].abs() > 1.);
+            for i in 0..5 {
+                assert!((plus[i] - long[i] - e[i]).abs() < 1e-5);
+                assert!((minus[i] - long[i] + e[i]).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn 取付梁を入力した架構で自重を解く() {
+        let (mut s, host, child, node) = branch_without_plates();
         let path = std::env::temp_dir().join(format!("sepika-linear-{}.ovika", std::process::id()));
         s.project.save(path.clone()).unwrap();
         let mut p = Project::open(path.clone()).unwrap();

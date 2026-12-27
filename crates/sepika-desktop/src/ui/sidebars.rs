@@ -124,7 +124,7 @@ impl Controls<'_, '_> {
                     .text_size(px(12.))
                     .child(format!(
                         "線形解析　{}　節点荷重 {}件・部材荷重 {}件",
-                        loads.name,
+                        s.result_label(),
                         loads.nodal.len(),
                         loads.member.len()
                     )),

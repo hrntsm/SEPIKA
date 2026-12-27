@@ -192,7 +192,7 @@ impl Controls<'_, '_> {
                             "　{}  {}　{}",
                             project.mark(m),
                             m.key,
-                            result.loads.name
+                            s.result_label()
                         ))
                         .flex_1()
                         .truncate(),
@@ -300,7 +300,7 @@ impl Controls<'_, '_> {
                 .justify_between()
                 .text_color(rgb(c.accent))
                 .child("i端")
-                .child("図上で読取り　Alt で吸着解除")
+                .child("図上で読取り　Alt でスナップ解除")
                 .child("j端"),
         );
         panel.into_any_element()
@@ -312,7 +312,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn 共通カーソルは近い分割点へ吸着し自由移動時は直近の材内も読める() {
+    fn 共通カーソルは近い分割点へスナップし自由移動時は直近の材内も読める() {
         let stops = [0., 2400., 2460., 9000.].map(|mm| Station { mm, name: "" });
         let at = |x, free| read_position(&stops, x, 300., free);
         assert_eq!(at(-8., false), 0.);

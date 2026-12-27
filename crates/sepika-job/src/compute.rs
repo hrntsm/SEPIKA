@@ -9,7 +9,7 @@
 use crate::error::{JobError, JobResult};
 use crate::settings::{AnalysisSettings, ThDampingModel};
 use sepika_core::ids::LoadCaseId;
-use sepika_core::model::{standard_seismic_case_axis, LoadCase, LoadCaseKind};
+use sepika_core::model::LoadCaseKind;
 use sepika_solver::statics::analysis::Analysis;
 
 /// 壁展開前に壁の主材料・壁属性・ダンパー特性の参照を検査する。
@@ -52,16 +52,7 @@ fn 動的solverの入力不備は公開ジョブでも入力不備の分類を�
     ));
 }
 
-/// 標準 EX/EY に再生成済みの Auto 水平力が欠けているか。
-pub fn missing_seismic_horizontal_load(case: &LoadCase) -> bool {
-    let Some(axis) = standard_seismic_case_axis(&case.name) else {
-        return false;
-    };
-    !case
-        .nodal
-        .iter()
-        .any(|load| load.source.is_seismic_auto() && load.values[axis] > 0.0)
-}
+pub use sepika_solver::statics::analysis::missing_seismic_horizontal_load;
 
 /// 線形静的解析。前処理を通したモデルを渡すこと。
 pub fn compute_linear_static(
