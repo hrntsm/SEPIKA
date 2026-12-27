@@ -71,7 +71,7 @@ impl NodeAdjacency {
         &'a self,
         model: &'a Model,
         node: NodeId,
-    ) -> impl Iterator<Item = &'a ElementData> + 'a {
+    ) -> impl Iterator<Item = &'a ElementData> + Clone + 'a {
         self.indices_at(node)
             .iter()
             .filter_map(move |&ei| model.elements.get(ei))

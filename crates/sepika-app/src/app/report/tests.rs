@@ -1670,16 +1670,23 @@ fn 壁開口は上下階の略伏図で同じ位置に投影する() {
     let app = portal_with_opening();
     let report = Report::collect(&app).unwrap();
     let chapters = report.chapters().unwrap().0;
-    let mut count = 0;
+    let mut model_plans = 0;
     for f in chapters.iter().flat_map(document::Chapter::figures) {
+        let mut count = 0;
         for shape in &f.shapes {
             if let Shape::Path(pts, Ink::OpeningPlan, _) = shape {
                 assert_eq!(pts.as_slice(), &[[500., 0.], [1500., 0.]]);
                 count += 1;
             }
         }
+        if f.id.starts_with("plans-") {
+            model_plans += 1;
+            assert_eq!(count, 1);
+        } else if f.id.starts_with("loads-") && f.title.contains("略伏図") {
+            assert_eq!(count, 1);
+        }
     }
-    assert_eq!(count, 2);
+    assert_eq!(model_plans, 2);
 }
 
 fn portal_with_opening() -> App {
@@ -2355,6 +2362,104 @@ fn load_example() -> App {
     }
     app.set_calculation_report_info(info).unwrap();
     app
+}
+
+#[test]
+fn 床荷重伏図を明細より先に開き床板から準備計算の値に戻れる() {
+    let mut app = crate::app::result_contract_tests::direct_secondary_beam_app();
+    for slab in &mut app.core.model.slabs {
+        slab.reference_story = Some(app.core.model.stories[0].id);
+        slab.plate.usage = Some(sepika_core::model::SlabUsage::Office);
+    }
+    app.run_preparation();
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    let page = &files["html/05_荷重・外力.html"];
+    let plan = page.find(r#"id="floor-loads-001" open"#).unwrap();
+    assert!(plan < page.find("<table>").unwrap());
+    let svg = &files["figures/floor-loads/floor-loads-001.svg"];
+    assert!(svg.contains("架構 1.800 ／ 地震 0.800"));
+    assert!(svg.contains("05_荷重・外力.html#slab-load-0"));
+    app.core.scoped.staleness.preparation_stale = true;
+    let stale = Report::collect(&app).unwrap().files().unwrap();
+    assert!(!stale["html/05_荷重・外力.html"].contains("floor-loads-"));
+}
+
+#[test]
+fn 地震力分布図で水平外力と層せん断力を区別して明細へリンクする() {
+    let mut app = portal();
+    let p = app.core.scoped.preparation.as_mut().unwrap();
+    let row = &mut p.seismic.as_mut().unwrap().rows[0];
+    row.pi = 12340.;
+    row.qi = 56780.;
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    let svg = &files["figures/seismic-loads/seismic-loads-001.svg"];
+    assert!(svg.contains(">12.34 kN</text>"));
+    assert!(svg.contains("層せん断力 Qi 56.78 kN"));
+    assert!(svg.contains("05_荷重・外力.html#prep-ai-0"));
+}
+
+#[test]
+fn 階をまたぐ斜材の荷重を伏図に重ねず通りの軸組図に示す() {
+    use sepika_core::ids::{ElemId, NodeId};
+    let mut app = load_example();
+    let model = &mut app.core.model;
+    let mut brace = model.elements[0].clone();
+    brace.id = ElemId(model.elements.len() as u32);
+    brace.kind = sepika_core::model::ElementKind::Brace;
+    brace.nodes = [NodeId(0), NodeId(3)].into_iter().collect();
+    let case = model
+        .load_cases
+        .iter_mut()
+        .find(|c| c.name == "積雪")
+        .unwrap();
+    case.member[0].elem = brace.id;
+    model.elements.push(brace);
+    let report = Report::collect(&app).unwrap();
+    let chapters = report.chapters().unwrap().0;
+    let views: Vec<_> = chapters
+        .iter()
+        .flat_map(document::Chapter::figures)
+        .filter(|f| f.title.contains("積雪") && f.items.iter().any(|i| i.label == "M1"))
+        .collect();
+    assert_eq!(views.len(), 1);
+    assert!(views[0].title.contains("Y1通り　略軸組図"));
+}
+
+#[test]
+fn 固定荷重と地震荷重は同じ部材に一つの記号を置き全明細への参照を残す() {
+    use sepika_core::model::LoadCaseKind;
+    let mut app = load_example();
+    for (name, kind, xy, arrow) in [
+        ("積雪", LoadCaseKind::Dead, [-2500., 0.], "← 2.50"),
+        ("風圧", LoadCaseKind::Seismic, [0., 4250.], "↑ 4.25"),
+    ] {
+        let case = app
+            .core
+            .model
+            .load_cases
+            .iter_mut()
+            .find(|l| l.name == name)
+            .unwrap();
+        case.kind = kind;
+        case.nodal[0].values[..2].copy_from_slice(&xy);
+        case.member.push(case.member[0].clone());
+        let report = Report::collect(&app).unwrap();
+        let chapters = report.chapters().unwrap().0;
+        let f = chapters
+            .iter()
+            .flat_map(document::Chapter::figures)
+            .find(|f| f.title.contains(name) && f.items.iter().any(|item| item.label == arrow))
+            .unwrap();
+        let members: Vec<_> = f
+            .items
+            .iter()
+            .filter(|item| item.label.starts_with('M'))
+            .collect();
+        assert_eq!(members.len(), 2);
+        assert!(members[0].point_mm.is_some());
+        assert!(members[1].point_mm.is_none());
+        assert!(members[1].target.as_deref().unwrap().ends_with("-member-1"));
+    }
 }
 
 #[test]

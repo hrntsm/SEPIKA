@@ -15,6 +15,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(crate) enum ColumnFaceReference<'a> {
     Actual(&'a ElementData),
+    ExtendedVertical,
     VerticalPanel,
 }
 use crate::geom::vec3::{add, dist, dot, local_frame_axes, local_frame_axes_with_fallback, sub};
@@ -238,6 +239,12 @@ impl Model {
         }
         let (axes, center_mm) = match reference {
             ColumnFaceReference::Actual(_) => (axes, a),
+            ColumnFaceReference::ExtendedVertical => {
+                if a[..2] != b[..2] || inward[2] != 0.0 {
+                    return Err(fail("側面の延長には鉛直柱と水平梁が必要です"));
+                }
+                (axes, a)
+            }
             ColumnFaceReference::VerticalPanel => {
                 let [strong, weak] = crate::panel_zone::vertical_panel_moment_axes(self, column)
                     .ok_or_else(|| fail("下柱の鉛直化した断面主軸を解決できません"))?;

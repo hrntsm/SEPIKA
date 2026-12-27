@@ -84,6 +84,16 @@ fn paint(ink: Ink) -> (&'static str, &'static str, f64, &'static str) {
         Fail => ("#aa251d", "none", 3., "none"),
         Unknown => ("#915100", "none", 2., "5 3"),
         Reference | Excluded => ("#505f69", "none", 1.5, "2 3"),
+        FloorLoad(group) => {
+            let colors = [
+                ("#00675d", "#bce8de"),
+                ("#944209", "#ffe0ab"),
+                ("#245796", "#c9def9"),
+                ("#693c8c", "#e8d3f6"),
+            ];
+            let (line, fill) = colors[group % colors.len()];
+            (line, fill, 1.6, "none")
+        }
     }
 }
 
@@ -202,6 +212,9 @@ pub(super) fn render(f: &Figure, index: &Index<'_>, base: &str) -> String {
     writeln!(body,r##"<rect x="32" y="{top}" width="976" height="38" rx="4" fill="#e4f1ef"/><text x="48" y="{}" fill="#14564e">{}</text>"##,top+24,escape(f.legend)).unwrap();
     let mut y = top + 65;
     for item in &f.items {
+        if matches!(item.ink, Ink::FloorLoad(_)) && item.point_mm.is_some() {
+            continue;
+        }
         let (color, _, _, dash) = paint(item.ink);
         if let Some(key) = &item.target {
             link(&mut body, key, index, base);
@@ -284,7 +297,10 @@ fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> 
         let (color, _, width, dash) = paint(item.ink);
         let width = width.min(2.5);
         let label = escape(&item.label);
-        let w = if print {
+        let floor = matches!(item.ink, Ink::FloorLoad(_));
+        let w = if floor {
+            18. + 10. * item.label.len() as f64
+        } else if print {
             let width = 20.
                 + item
                     .label
@@ -310,7 +326,7 @@ fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> 
                 [1., -1.].map(move |sign| {
                     [
                         x.clamp(margin, 1040. - margin),
-                        y + sign * (22. + n as f64 * 28.),
+                        y + sign * (if floor { 0. } else { 22. } + n as f64 * 28.),
                     ]
                 })
             })

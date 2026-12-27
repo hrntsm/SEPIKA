@@ -19,7 +19,7 @@ pub(crate) struct Deflection {
 }
 
 impl Deflection {
-    pub(crate) fn rc_component(&self) -> Option<CheckComponent> {
+    pub(crate) fn rc_component(&self, reference: &str) -> Option<CheckComponent> {
         let alpha = 8.0;
         let relative = alpha * (self.downward_mm.abs() / self.span_mm);
         let ratio = 250.0 * relative;
@@ -31,7 +31,7 @@ impl Deflection {
             kind: CheckKind::Deflection,
             ratio,
             detail: format!(
-                "長期たわみ計算が必要。δ={:.6} mm, v={:+.6} mm（下向き正）, x={:.3} mm（i端から）, L={:.3} mm, α={alpha:.0}, α·δ/L={relative:.6}, 制限 1/250, 検定比={ratio:.6}",
+                "長期たわみ計算が必要。δ={:.6} mm, v={:+.6} mm（下向き正）, x={:.3} mm（i端から）, L={:.3} mm{reference}, α={alpha:.0}, α·δ/L={relative:.6}, 制限 1/250, 検定比={ratio:.6}",
                 self.downward_mm.abs(), self.downward_mm, self.position_mm, self.span_mm,
             ),
         })
