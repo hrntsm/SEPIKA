@@ -121,6 +121,23 @@ fn overview(rows: Vec<ColumnBeamRatio>) -> &'static str {
 }
 
 #[test]
+fn 標準地震力を特定できないときはルートを限定せずに理由を返す() {
+    let mut model = joint("BCP325");
+    model.load_cases[2].name = "手入力".into();
+    let cfg = ColumnBeamSettings {
+        routes: [ColumnBeamRoute::Route3; 2],
+        ..Default::default()
+    };
+    let result = signed_ratio(&model, cfg, 0., 0.);
+    let [row] = result.as_slice() else {
+        panic!("{result:?}")
+    };
+    let reason = row.result.as_ref().unwrap_err();
+    assert!(reason.contains("EX・EY") && !reason.contains("ルート2"));
+    assert_eq!(overview(result), "未検定");
+}
+
+#[test]
 fn ルート二の節点比較は従来式で総合から除き未指定は検定を保留する() {
     use ColumnBeamRoute::*;
     let model = joint("BCP325");
@@ -271,7 +288,7 @@ fn 負加力で下柱の接合端だけが軸降伏し上柱は純曲げ耐力�
         result[0].result.as_ref().unwrap().columns_nmm,
         1_150_822_400.
     );
-    assert_eq!(result[0].result.as_ref().unwrap().comparison(), "下限未満");
+    assert_eq!(result[0].status(), "参考NG");
     for bad in [None, Some(&earthquake[..1]), Some(&earthquake[..])] {
         let missing = evaluate(
             &load,

@@ -1,7 +1,8 @@
 //! 冷間成形角形鋼管柱の柱梁耐力比と床位置ごとの耐力比較。
 
-use crate::design_load::{index_member_rows, LoadAction, MemberDesignLoad};
-use crate::steel_route_two::{amplified_member_forces, route_two_cases};
+use crate::design_load::{
+    amplified_member_forces, index_member_rows, LoadAction, MemberDesignLoad,
+};
 use crate::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
 use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::ids::{ElemId, LoadCaseId, NodeId, StoryId};
@@ -55,17 +56,6 @@ impl Default for ColumnBeamSettings {
             routes: [ColumnBeamRoute::Unspecified; 2],
             seismic_factor: 1.5,
         }
-    }
-}
-
-impl ColumnBeamSettings {
-    pub fn description(self) -> String {
-        format!(
-            "柱梁耐力比　X {}　Y {}　地震時軸力倍率 {}",
-            self.routes[0].label(),
-            self.routes[1].label(),
-            self.seismic_factor
-        )
     }
 }
 
@@ -291,14 +281,6 @@ impl Resistance {
     fn meets_limit(self) -> bool {
         self.columns_nmm >= self.lower_limit * self.denominator_nmm
     }
-
-    pub fn comparison(self) -> &'static str {
-        if self.meets_limit() {
-            "下限以上"
-        } else {
-            "下限未満"
-        }
-    }
 }
 
 #[derive(Default)]
@@ -480,19 +462,14 @@ pub fn evaluate<'a>(
     {
         return Vec::new();
     }
-    let cases = route_two_cases(load).and_then(|cases| {
-        if cases
-            .earthquake
-            .nodal
-            .iter()
-            .any(|n| n.values[cases.axis] > 0.0)
-        {
-            Ok(cases)
+    let cases = load.standard_earthquake().and_then(|(case, axis, sign)| {
+        if case.nodal.iter().any(|n| n.values[axis] > 0.0) {
+            Ok((case, axis, sign))
         } else {
             Err("標準地震力がありません".into())
         }
     });
-    let cases = match cases {
+    let (case, axis, sign) = match cases {
         Ok(cases) => cases,
         Err(reason) => {
             return vec![ColumnBeamRatio {
@@ -504,7 +481,7 @@ pub fn evaluate<'a>(
                 }),
                 node: None,
                 direction: "不明".into(),
-                scope: "ルート2・3".into(),
+                scope: "柱梁耐力比".into(),
                 result: Err(reason),
                 detail: String::new(),
             }]
@@ -512,7 +489,7 @@ pub fn evaluate<'a>(
     };
     let total = index_member_rows(total);
     let gravity = index_member_rows(gravity.unwrap_or_default());
-    let seismic = index_member_rows(earthquake(cases.earthquake.id).unwrap_or_default());
+    let seismic = index_member_rows(earthquake(case.id).unwrap_or_default());
     let amplified = |id: ElemId| {
         if !settings.seismic_factor.is_finite() || settings.seismic_factor <= 0.0 {
             return Err("地震時軸力倍率は正の有限値が必要です".into());
@@ -522,14 +499,14 @@ pub fn evaluate<'a>(
         else {
             return Err("組合せ・長期・地震の断面力に欠落または重複があります".into());
         };
-        amplified_member_forces(all, g, e, settings.seismic_factor, cases.sign)
+        amplified_member_forces(all, g, e, settings.seismic_factor, sign)
     };
     let direction = format!(
         "{}{}",
-        ["X", "Y"][cases.axis],
-        if cases.sign > 0.0 { "＋" } else { "－" }
+        ["X", "Y"][axis],
+        if sign > 0.0 { "＋" } else { "－" }
     );
-    collect(model, cases.axis, &direction, settings, amplified)
+    collect(model, axis, &direction, settings, amplified)
 }
 
 fn collect(
@@ -755,7 +732,7 @@ mod tests {
         let result = sum.finish().unwrap();
         assert_eq!(result.denominator_nmm, 280.);
         assert_eq!(result.ratio(), 1.);
-        assert_eq!(result.comparison(), "下限以上");
+        assert!(result.meets_limit());
     }
 
     #[test]
@@ -768,14 +745,8 @@ mod tests {
 
     #[test]
     fn 接合部の下限は丸めずに比較し分母ゼロは未算定() {
-        assert_eq!(
-            Resistance::new(150., 100., 1.5).unwrap().comparison(),
-            "下限以上"
-        );
-        assert_eq!(
-            Resistance::new(149.9999, 100., 1.5).unwrap().comparison(),
-            "下限未満"
-        );
+        assert!(Resistance::new(150., 100., 1.5).unwrap().meets_limit());
+        assert!(!Resistance::new(149.9999, 100., 1.5).unwrap().meets_limit());
         assert!(Resistance::new(100., 0., 1.5).is_err());
     }
 }

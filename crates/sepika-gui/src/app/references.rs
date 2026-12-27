@@ -1057,7 +1057,12 @@ impl App {
                     "鋼材の許容圧縮応力度 {}",
                     steel_compression_method.label()
                 ));
-                ui.label(column_beam.description());
+                ui.label(format!(
+                    "柱梁耐力比　X {}　Y {}　地震時軸力倍率 {}",
+                    column_beam.routes[0].label(),
+                    column_beam.routes[1].label(),
+                    column_beam.seismic_factor
+                ));
                 ui.label(if *steel_route_two {
                     "S造ルート2の応力割増しを指定"
                 } else {
