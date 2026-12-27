@@ -247,7 +247,7 @@ pub fn story_rigidity_requiring_coupled_analysis(
 }
 
 pub(super) enum EccentricityMethod {
-    OrthogonalFrame,
+    Directional(Option<String>),
     IndependentDirections,
     RigidFloor(RigidFloorStoryRigidity),
 }
@@ -260,11 +260,26 @@ pub(super) fn story_rigidity_for_eccentricity(
 ) -> Result<EccentricityMethod, String> {
     let recorded = checked_rigidity_record(model, story, responses.map(Some))?;
     let expanded = wall_expansion_with_checked_node_ids(model, story)?;
-    let indicator =
-        coupling_indicator_from_expanded(&expanded, story, RigidityPurpose::Eccentricity)?;
-    // 一般の剛床同定が適用外でも、直交架構の設計用Reには並進解析の層切断力を使える。
-    if matches!(indicator, CouplingIndicator::OrthogonalFrame) {
-        return Ok(EccentricityMethod::OrthogonalFrame);
+    let parallel = !model.stress_cfg.irregularity.ordinary_eccentricity
+        && responses.iter().any(|r| r.parallel_seismic.is_some());
+    let indicator = coupling_indicator_from_expanded(
+        &expanded,
+        story,
+        RigidityPurpose::Eccentricity { parallel },
+    )?;
+    // 並進時の方向別剛性には、自由回転時の剛床応答の同定を必要としない。
+    match &indicator {
+        CouplingIndicator::OrthogonalFrame => return Ok(EccentricityMethod::Directional(None)),
+        CouplingIndicator::Geometry(reason) if parallel => {
+            return Ok(EccentricityMethod::Directional(Some(reason.clone())));
+        }
+        CouplingIndicator::InclinedMember if parallel => {
+            return Ok(EccentricityMethod::Directional(Some(
+                "傾斜材があります".into(),
+            )));
+        }
+        CouplingIndicator::None if parallel => return Ok(EccentricityMethod::Directional(None)),
+        _ => {}
     }
     let method = |value: Option<RigidFloorStoryRigidity>| {
         value.map_or(
@@ -399,7 +414,7 @@ fn resolve_story_rigidity(
         Ok(master) => master,
         Err(reason) => {
             return match indicator {
-                CouplingIndicator::Candidate(cause) => {
+                CouplingIndicator::Candidate(cause) | CouplingIndicator::Geometry(cause) => {
                     Err(evaluation_error(story, format!("{cause}。{reason}")))
                 }
                 _ => Ok(None),
@@ -414,6 +429,7 @@ fn resolve_story_rigidity(
 
 enum CouplingIndicator {
     Candidate(String),
+    Geometry(String),
     InclinedMember,
     OrthogonalFrame,
     None,
@@ -423,7 +439,9 @@ pub(super) fn coupling_indicator(model: &Model, story: StoryId) -> Result<Option
     validate_rigidity_inputs(model, story)?;
     let model = wall_expansion_with_checked_node_ids(model, story)?;
     match coupling_indicator_from_expanded(&model, story, RigidityPurpose::General)? {
-        CouplingIndicator::Candidate(reason) => Ok(Some(reason)),
+        CouplingIndicator::Candidate(reason) | CouplingIndicator::Geometry(reason) => {
+            Ok(Some(reason))
+        }
         _ => Ok(None),
     }
 }
@@ -431,7 +449,7 @@ pub(super) fn coupling_indicator(model: &Model, story: StoryId) -> Result<Option
 #[derive(Clone, Copy)]
 enum RigidityPurpose {
     General,
-    Eccentricity,
+    Eccentricity { parallel: bool },
 }
 
 fn coupling_indicator_from_expanded(
@@ -484,36 +502,41 @@ fn coupling_indicator_from_expanded(
             node.id.0
         )));
     }
-    let significant = |x: f64| x.abs() > ROUND_OFF;
-    let mut orthogonal_frame = matches!(purpose, RigidityPurpose::Eccentricity);
-    let mut sloped: [Vec<&ElementData>; 2] = Default::default();
-    let mut horizontal: [Vec<&ElementData>; 2] = Default::default();
-    let mut planes: [Vec<PlaneMember<'_>>; 2] = Default::default();
-    for element in &model.elements {
-        let kind = element.kind;
-        if kind == ElementKind::PanelZone
-            || element.nodes.iter().all(|id| {
+    let active = |element: &&ElementData| {
+        element.kind != ElementKind::PanelZone
+            && !element.nodes.iter().all(|id| {
                 model
                     .node(*id)
                     .is_some_and(|node| node.restraint == Dof6Mask::FIXED)
             })
+    };
+    // 幾何形状の警告を先に返すと後続のばね・ダンパーを見落とす。
+    for element in model.elements.iter().filter(active) {
+        let kind = element.kind;
+        if matches!(kind, ElementKind::NodalSpring | ElementKind::Damper)
+            && affects_layer(&element.nodes)
         {
-            continue;
-        }
-        if matches!(kind, ElementKind::NodalSpring | ElementKind::Damper) {
-            if affects_layer(&element.nodes) {
-                if kind == ElementKind::NodalSpring {
-                    let independent = independent_horizontal_spring(model, element)
-                        .map_err(|reason| evaluation_error(story, reason))?;
-                    if independent {
-                        continue;
-                    }
+            if kind == ElementKind::NodalSpring {
+                let independent = independent_horizontal_spring(model, element)
+                    .map_err(|reason| evaluation_error(story, reason))?;
+                if independent {
+                    continue;
                 }
-                return Ok(CouplingIndicator::Candidate(format!(
-                    "接続する架構に部材{}の付加ばね・ダンパーがあります",
-                    element.id.0
-                )));
             }
+            return Ok(CouplingIndicator::Candidate(format!(
+                "接続する架構に部材{}の付加ばね・ダンパーがあります",
+                element.id.0
+            )));
+        }
+    }
+    let significant = |x: f64| x.abs() > ROUND_OFF;
+    let mut orthogonal_frame = matches!(purpose, RigidityPurpose::Eccentricity { .. });
+    let mut sloped: [Vec<&ElementData>; 2] = Default::default();
+    let mut horizontal: [Vec<&ElementData>; 2] = Default::default();
+    let mut planes: [Vec<PlaneMember<'_>>; 2] = Default::default();
+    for element in model.elements.iter().filter(active) {
+        let kind = element.kind;
+        if matches!(kind, ElementKind::NodalSpring | ElementKind::Damper) {
             continue;
         }
         let points = element
@@ -534,7 +557,7 @@ fn coupling_indicator_from_expanded(
                     spans_z |= point[2] != origin[2];
                 }
                 if spans_x && spans_y && affects_layer(&element.nodes) {
-                    return Ok(CouplingIndicator::Candidate(format!(
+                    return Ok(CouplingIndicator::Geometry(format!(
                         "面材{}がX/Y両方向にまたがる構面にあります",
                         element.id.0
                     )));
@@ -575,13 +598,22 @@ fn coupling_indicator_from_expanded(
                 .iter()
                 .any(|offset| offset[axis] != 0.0)
         });
+        if matches!(purpose, RigidityPurpose::Eccentricity { parallel: true })
+            && (offset_x || offset_y)
+            && affects_layer(&element.nodes)
+        {
+            return Ok(CouplingIndicator::Geometry(format!(
+                "部材{}に水平の端部偏心があります",
+                element.id.0
+            )));
+        }
         if (kind == ElementKind::Brace || offset_x || offset_y || (z_span && (x_span || y_span)))
             && affects_layer(&element.nodes)
         {
             orthogonal_frame = false;
         }
         if x_span && y_span && affects_layer(&element.nodes) {
-            return Ok(CouplingIndicator::Candidate(format!(
+            return Ok(CouplingIndicator::Geometry(format!(
                 "部材{}の実材軸がX/Y両方向に傾いています",
                 element.id.0
             )));
@@ -613,7 +645,7 @@ fn coupling_indicator_from_expanded(
             }
         }
         if (x_span || offset_x) && (y_span || offset_y) && affects_layer(&element.nodes) {
-            return Ok(CouplingIndicator::Candidate(format!(
+            return Ok(CouplingIndicator::Geometry(format!(
                 "部材{}の材軸・端部偏心がX/Y両方向にまたがります",
                 element.id.0
             )));
@@ -636,7 +668,7 @@ fn coupling_indicator_from_expanded(
                 || beam.as_y != beam.as_z
                 || wall_side_column_release(element, model).is_some()
             {
-                return Ok(CouplingIndicator::Candidate(format!(
+                return Ok(CouplingIndicator::Geometry(format!(
                     "部材{}の方向別断面剛性の軸が全体の直交軸と一致しません",
                     element.id.0
                 )));
@@ -653,7 +685,7 @@ fn coupling_indicator_from_expanded(
             .collect();
         for member in inclined {
             if let Some(other) = component(&member.nodes).and_then(|id| other_plane.get(&id)) {
-                return Ok(CouplingIndicator::Candidate(format!(
+                return Ok(CouplingIndicator::Geometry(format!(
                     "傾斜部材{}と直交側の構面材{}が変位を伝え得る同じ架構にあります",
                     member.id.0, other.0
                 )));
@@ -666,8 +698,15 @@ fn coupling_indicator_from_expanded(
                 .iter()
                 .any(|member| affects_layer(&member.element.nodes))
         });
-    if let Some(reason) = shared_plane_dof(model, story, planes, affects_layer, orthogonal_frame) {
-        return Ok(CouplingIndicator::Candidate(reason));
+    if let Some(reason) = shared_plane_dof(
+        model,
+        story,
+        planes,
+        affects_layer,
+        orthogonal_frame,
+        purpose,
+    ) {
+        return Ok(CouplingIndicator::Geometry(reason));
     }
     if orthogonal_frame {
         return Ok(CouplingIndicator::OrthogonalFrame);
@@ -745,6 +784,7 @@ fn shared_plane_dof(
     planes: [Vec<PlaneMember<'_>>; 2],
     affects_layer: impl Fn(&[NodeId]) -> bool,
     orthogonal_frame: bool,
+    purpose: RigidityPurpose,
 ) -> Option<String> {
     if planes.iter().any(Vec::is_empty) {
         return None;
@@ -789,6 +829,15 @@ fn shared_plane_dof(
             .into_iter()
             .find_map(|(component, first)| Some((first, *y.get(&component)?)))
         {
+            // 接続関係から選んだ代表部材だけが実際に連成したとは限らない。
+            if matches!(purpose, RigidityPurpose::Eccentricity { parallel: true }) {
+                let motion = if dof == Dof::Uz {
+                    "鉛直変位"
+                } else {
+                    "鉛直軸まわりの回転"
+                };
+                return Some(format!("直交する構面が節点の{motion}を共有し、X・Y方向の応答が連成する可能性があります"));
+            }
             return Some(format!(
                 "直交構面材{}・{}の節点{}・{}は自由な{dof:?}を介して変位を伝え得ます",
                 x.0, y.0, x_node.0, y_node.0

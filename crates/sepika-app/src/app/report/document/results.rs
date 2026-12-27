@@ -138,6 +138,17 @@ fn verdict(ok: Option<bool>) -> &'static str {
 }
 
 impl Report<'_> {
+    fn eccentricity_warning(&self, c: &mut Chapter) {
+        if let Some(warning) = crate::summary::eccentricity_warning(
+            self.metrics
+                .rows
+                .iter()
+                .map(|r| (r.metric.name.as_str(), r.metric.rigidity_cases.as_ref())),
+        ) {
+            c.note(warning);
+        }
+    }
+
     pub(super) fn overview(&self, c: &mut Chapter) {
         c.note(format!(
             "計算書ID {}　改訂 {}　SEPIKA {}　プロジェクト {}　編集世代 {}",
@@ -294,6 +305,7 @@ impl Report<'_> {
             }
         }
         grouped.joints(c);
+        self.eccentricity_warning(c);
         c.note(
             "第13章に各工程の状態と発生箇所を示します。記載がない場合も全体の適合を意味しません。",
         );
@@ -1071,6 +1083,7 @@ impl Report<'_> {
                 .unwrap_or_default(),
         );
         c.note("Rs・Re の判定は計算時の比較結果です。参考値は判定に使いません。");
+        self.eccentricity_warning(c);
         let t = c.table(
             "層指標",
             &[

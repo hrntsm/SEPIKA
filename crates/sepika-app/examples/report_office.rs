@@ -543,6 +543,40 @@ fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を�
     app.run_static_all();
     check(&app).unwrap();
     let model = &app.state().model;
+    use sepika_solver::statics::analysis::SeismicDir;
+    // 各構面の並進時せん断力を通りごとに別集計した値。
+    for (dir, expected) in [
+        (
+            SeismicDir::X,
+            [(0.131687263, 1.), (0.022062740, 1.079606486)],
+        ),
+        (
+            SeismicDir::Y,
+            [(0.033716350, 1.), (0.026303825, 1.483542113)],
+        ),
+    ] {
+        let metrics = sepika_app::summary::seismic_story_metrics_for_dir(&app, dir);
+        assert_eq!(metrics.len(), 2);
+        for (m, (re, fes)) in metrics.iter().zip(expected) {
+            assert!((m.re.as_ref().unwrap() - re).abs() < 1e-7);
+            assert_eq!(m.re_ok, Some(true));
+            assert!((m.fes().unwrap() - fes).abs() < 1e-7);
+            assert!(m
+                .rigidity_cases
+                .as_ref()
+                .unwrap()
+                .coupling_warning
+                .as_deref()
+                .unwrap()
+                .contains("鉛直変位"));
+        }
+    }
+    assert_eq!(
+        sepika_app::summary::build_report_csv(&app)
+            .matches("Warn　偏心率 Re")
+            .count(),
+        1
+    );
     for (story, (fl_mm, sl_mm)) in
         model
             .stories
