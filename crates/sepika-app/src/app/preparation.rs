@@ -256,6 +256,26 @@ mod tests {
     use sepika_core::model::PropertyBasis;
     use sepika_core::section_shape::SectionShape;
 
+    const SECTION_PERFORMANCE_HEADER: [&str; 17] = [
+        "断面ID",
+        "断面",
+        "形状",
+        "部材数",
+        "D[mm]",
+        "B[mm]",
+        "A[mm2]",
+        "Iy[mm4]",
+        "Iz[mm4]",
+        "J[mm4]",
+        "Asy[mm2]",
+        "Asz[mm2]",
+        "iy[mm]",
+        "iz[mm]",
+        "材料",
+        "E[N/mm2]",
+        "未算定理由",
+    ];
+
     fn section_app(shape: SectionShape) -> App {
         let mut model = crate::sample::portal_frame();
         let previous_material = model.sections[0].material;
@@ -268,6 +288,233 @@ mod tests {
         let mut app = App::default();
         assert!(app.load_model(model));
         app
+    }
+
+    fn parse_preparation_csv(csv_text: &str) -> Vec<csv::StringRecord> {
+        csv::ReaderBuilder::new()
+            .has_headers(false)
+            .flexible(true)
+            .from_reader(csv_text.as_bytes())
+            .records()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn assert_preparation_row(
+        records: &[csv::StringRecord],
+        header: &[&str],
+        expected_cells: &[(usize, &str)],
+    ) {
+        let header_index = records
+            .iter()
+            .position(|record| record.iter().eq(header.iter().copied()))
+            .unwrap_or_else(|| panic!("ヘッダが見つかりません: {header:?}"));
+        let header_record = &records[header_index];
+        let row = records
+            .get(header_index + 1)
+            .expect("ヘッダの直後にデータ行が必要です");
+        assert_eq!(
+            row.len(),
+            header_record.len(),
+            "列数が一致しません: {row:?}"
+        );
+        for &(index, expected) in expected_cells {
+            assert_eq!(row.get(index), Some(expected), "列 {index}: {row:?}");
+        }
+    }
+
+    #[test]
+    fn preparation_csv_restores_free_text_and_numeric_columns() {
+        const TEXT: &str = "名称,\"引用\",カンマ\n次行";
+
+        let mut app = App::default();
+        assert!(app.load_model(crate::sample::portal_frame()));
+        app.run_preparation();
+        let p = app.core.scoped.preparation.as_mut().unwrap();
+        for row in &mut p.stories {
+            row.name = TEXT.into();
+            row.elevation = 3500.0;
+            row.height = 3500.0;
+        }
+        for row in &mut p.seismic.as_mut().unwrap().rows {
+            row.name = TEXT.into();
+            row.weight = 1_000_000.0;
+            row.cumulative_weight = 2_000_000.0;
+            row.alpha = 0.5;
+            row.ai = 1.25;
+            row.ci = 0.2;
+            row.qi = 3_000_000.0;
+            row.pi = 4_000_000.0;
+        }
+        for row in &mut p.sections {
+            row.name = TEXT.into();
+            row.material = Some(TEXT.into());
+            row.unavailable_reason = Some(TEXT.into());
+            row.depth = 400.0;
+            row.width = 200.0;
+            row.area = Some(10_000.0);
+            row.iy = Some(100_000_000.0);
+        }
+        for row in &mut p.width_thickness {
+            row.section_name = TEXT.into();
+            row.material = TEXT.into();
+            row.reason = Some(TEXT.into());
+            row.n_elements = 3;
+            row.max_ratio = Some(12.5);
+        }
+        p.member_stiffness = vec![sepika_job::preparation_result::PrepMemberStiffnessRow {
+            elem: ElemId(7),
+            kind: sepika_design_jp::MemberKind::Girder,
+            section_name: TEXT.into(),
+            material: TEXT.into(),
+            slab_factor: 1.25,
+            wall_girder_axial_factor: 2.0,
+            wall_composite: false,
+            uses_weak_axis: false,
+            section_area: 10_000.0,
+            section_inertia: 200_000_000.0,
+            effective_inertia: Some(300_000_000.0),
+            effective_area: Some(12_000.0),
+            flexural_inertia_mm4: Some([300_000_000.0, 400_000_000.0]),
+            shear_areas_mm2: Some([5000.0, 6000.0]),
+        }];
+        for row in &mut p.load_cases {
+            row.name = TEXT.into();
+            row.n_nodal = 2;
+            row.n_member = 3;
+            row.sum_force = [1_000_000.0, 2_000_000.0, -3_000_000.0];
+        }
+
+        let records = parse_preparation_csv(&crate::summary::build_preparation_csv(&app));
+        assert_preparation_row(
+            &records,
+            &[
+                "階",
+                "床レベル[mm]",
+                "階高[mm]",
+                "節点数",
+                "剛床数",
+                "地震用重量Wi[kN]",
+                "累積ΣWj[kN]",
+                "構造",
+                "種別",
+            ],
+            &[(0, TEXT), (1, "3500"), (2, "3500")],
+        );
+        assert_preparation_row(
+            &records,
+            &[
+                "階", "Wi[kN]", "ΣWj[kN]", "αi", "Ai", "Ci", "Qi[kN]", "Pi[kN]", "種別",
+            ],
+            &[
+                (0, TEXT),
+                (1, "1000.00"),
+                (2, "2000.00"),
+                (3, "0.5000"),
+                (4, "1.2500"),
+                (5, "0.20000"),
+                (6, "3000.00"),
+                (7, "4000.00"),
+            ],
+        );
+        assert_preparation_row(
+            &records,
+            &SECTION_PERFORMANCE_HEADER,
+            &[
+                (1, TEXT),
+                (4, "400.0"),
+                (5, "200.0"),
+                (6, "10000.0"),
+                (7, "1.0000e8"),
+                (14, TEXT),
+                (16, TEXT),
+            ],
+        );
+        assert_preparation_row(
+            &records,
+            &[
+                "断面ID",
+                "断面",
+                "用途",
+                "材料",
+                "部材数",
+                "最大幅厚比",
+                "ランク",
+                "未算定理由",
+            ],
+            &[(1, TEXT), (3, TEXT), (4, "3"), (5, "12.50"), (7, TEXT)],
+        );
+        assert_preparation_row(
+            &records,
+            &[
+                "部材ID",
+                "種別",
+                "断面",
+                "材料",
+                "スラブ単独増大率",
+                "壁上下梁の軸倍率",
+                "曲げ軸",
+                "壁梁一体断面",
+                "元A[mm2]",
+                "元I[mm4]",
+                "実効A[mm2]",
+                "実効I[mm4]",
+                "総増大率",
+                "局所y変位I[mm4]",
+                "局所z変位I[mm4]",
+                "局所y変位As[mm2]",
+                "局所z変位As[mm2]",
+            ],
+            &[
+                (0, "7"),
+                (2, TEXT),
+                (3, TEXT),
+                (4, "1.2500"),
+                (5, "2.0"),
+                (8, "10000.0"),
+                (9, "2.0000e8"),
+                (10, "12000.0"),
+                (11, "3.0000e8"),
+                (12, "1.5000"),
+                (13, "300000000"),
+                (14, "400000000"),
+                (15, "5000"),
+                (16, "6000"),
+            ],
+        );
+        assert_preparation_row(
+            &records,
+            &[
+                "荷重ケース",
+                "種別",
+                "節点荷重数",
+                "部材荷重数",
+                "ΣFx[kN]",
+                "ΣFy[kN]",
+                "ΣFz[kN]",
+            ],
+            &[
+                (0, TEXT),
+                (2, "2"),
+                (3, "3"),
+                (4, "1000.00"),
+                (5, "2000.00"),
+                (6, "-3000.00"),
+            ],
+        );
+
+        let p = app.core.scoped.preparation.as_mut().unwrap();
+        p.seismic = None;
+        p.seismic_note = Some(TEXT.into());
+        let records = parse_preparation_csv(&crate::summary::build_preparation_csv(&app));
+        let section = records
+            .iter()
+            .position(|record| record.get(0) == Some("[地震力 (Ai分布)]"))
+            .unwrap();
+        let row = &records[section + 1];
+        assert_eq!(row.len(), 2);
+        assert_eq!(row.get(0), Some("算定不可"));
+        assert_eq!(row.get(1), Some(TEXT));
     }
 
     #[test]
@@ -521,11 +768,12 @@ mod tests {
         assert!((row.j.unwrap() - 453_213_215.442_827_4).abs() < 1e-6);
         assert_eq!(app.core.model.sections[0].j, 999_000_000.0);
         let csv = crate::summary::build_preparation_csv(&app);
-        let line = csv
-            .lines()
-            .find(|line| line.starts_with("0,J観測断面,"))
-            .unwrap();
-        assert_eq!(line.split(',').nth(9), Some("4.5321e8"));
+        let records = parse_preparation_csv(&csv);
+        assert_preparation_row(
+            &records,
+            &SECTION_PERFORMANCE_HEADER,
+            &[(1, "J観測断面"), (9, "4.5321e8")],
+        );
         app.core.model.sections[0].property_basis.j = PropertyBasis::Supplied;
         app.run_preparation();
         assert_eq!(
@@ -569,11 +817,12 @@ mod tests {
         let json = serde_json::to_value(section).unwrap();
         assert!(json["j"].is_null());
         let csv = crate::summary::build_preparation_csv(&app);
-        let line = csv
-            .lines()
-            .find(|line| line.starts_with("0,J観測断面,"))
-            .unwrap();
-        assert_eq!(line.split(',').nth(9), Some("未算定"));
+        let records = parse_preparation_csv(&csv);
+        assert_preparation_row(
+            &records,
+            &SECTION_PERFORMANCE_HEADER,
+            &[(1, "J観測断面"), (9, "未算定")],
+        );
     }
 
     #[test]

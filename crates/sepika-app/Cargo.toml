@@ -27,6 +27,7 @@ rmp-serde = { workspace = true }
 [dev-dependencies]
 sepika-app = { path = ".", features = ["test-support"] }
 sepika-load = { path = "../sepika-load" }
+csv = "1"
 smallvec = { workspace = true }
 zip = { workspace = true }
 insta = { workspace = true }
