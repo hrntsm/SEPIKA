@@ -5,6 +5,8 @@ use super::{
     SCHEMA_VERSION,
 };
 use std::fmt::Write;
+mod overview;
+pub(super) use overview::cover;
 
 pub(super) struct Header<'a> {
     pub revision: u32,
@@ -19,6 +21,7 @@ pub(super) fn page(
     chapters: &[Chapter],
     active: Option<&Chapter>,
     index: &Index<'_>,
+    cover: &str,
 ) -> String {
     let base = if active.is_some() { "../" } else { "" };
     let title = active.map_or("電子計算書", |c| c.title);
@@ -85,7 +88,7 @@ pub(super) fn page(
         }
     } else {
         write!(out,r#"<div class="actions"><a href="manifest.json">版情報</a><a href="data/references.json">根拠索引</a><a href="README.md">Markdown 目次</a></div></header>
-<section class="notice"><h2>確認を始める</h2>
+{cover}<section class="notice"><h2>確認を始める</h2>
 <p>照合用ルート　X {}　／　Y {}</p>
 <p>記録の有無と検定の判定は別々に確認してください。ルートの成立・提出図書の充足・設計者の確認は未確認です。</p>
 <div class="actions"><a href="{}">記録の不足・既知の超過</a><a href="html/記載事項一覧.html">記載事項一覧</a><a href="html/13_計算診断.html">計算診断</a></div></section>

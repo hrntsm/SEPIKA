@@ -36,6 +36,7 @@ pub struct ReportSnapshot {
 }
 
 struct Electronic {
+    cover: String,
     files: Vec<(&'static str, String)>,
     manifest: serde_json::Value,
 }
@@ -152,7 +153,11 @@ impl Report<'_> {
             "legal_review":"unverified","designer_review":"unreviewed","building":self.info.building,
             "gaps":self.gaps
         });
-        Ok(Electronic { files, manifest })
+        Ok(Electronic {
+            cover: html::cover(self.model, self.info),
+            files,
+            manifest,
+        })
     }
 }
 
@@ -215,6 +220,7 @@ impl Electronic {
         print: PrintOptions,
     ) -> Result<Vec<(String, String)>, String> {
         let Self {
+            cover,
             mut files,
             mut manifest,
         } = self;
@@ -227,11 +233,14 @@ impl Electronic {
             "assets/report.js",
             include_str!("assets/report.js").replace("\r\n", "\n"),
         ));
-        files.push(("index.html", html::page(&header, chapters, None, index)));
+        files.push((
+            "index.html",
+            html::page(&header, chapters, None, index, &cover),
+        ));
         let mut contents = Vec::new();
         for c in chapters {
             files.push((c.markdown, markdown::render(c, index)));
-            files.push((c.html, html::page(&header, chapters, Some(c), index)));
+            files.push((c.html, html::page(&header, chapters, Some(c), index, "")));
             contents.push(json!({"markdown":c.markdown,"html":c.html,"data":c.data}));
         }
         files.push(("README.md", markdown::readme(chapters)));
