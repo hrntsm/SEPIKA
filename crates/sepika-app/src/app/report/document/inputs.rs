@@ -1,4 +1,74 @@
 use super::*;
+use sepika_core::ids::{MaterialId, SectionId};
+use sepika_core::model::{FrameSectionUse, Material, MaterialCategory};
+use std::collections::{BTreeSet, HashSet};
+
+#[derive(Default)]
+struct MaterialUse {
+    materials: BTreeSet<MaterialId>,
+    sections: Vec<SectionId>,
+}
+
+fn material_uses(
+    model: &Model,
+    materials: &BTreeMap<MaterialId, &Material>,
+) -> Vec<(String, MaterialUse)> {
+    let assigned: HashSet<_> = model
+        .elements
+        .iter()
+        .map(|e| e.section)
+        .chain(model.member_end_sections.iter().flat_map(|e| e.sections))
+        .chain(
+            model
+                .floor_regions
+                .iter()
+                .flat_map(|r| &r.secondary_beams)
+                .map(|b| b.section),
+        )
+        .chain(
+            model
+                .wall_regions
+                .iter()
+                .flat_map(|r| &r.posts)
+                .map(|p| p.section),
+        )
+        .chain(model.wall_plates.iter().map(|w| w.section))
+        .chain(model.slabs.iter().map(|s| s.plate.section))
+        .flatten()
+        .collect();
+    let mut rows = Vec::new();
+    for part in FrameSectionUse::ALL.map(Some).into_iter().chain([None]) {
+        let name = part.map_or("用途未設定", FrameSectionUse::label);
+        let mut groups = BTreeMap::<_, MaterialUse>::new();
+        for s in model
+            .sections
+            .iter()
+            .filter(|s| s.frame_use == part && assigned.contains(&s.id))
+        {
+            let mut add = |label: String, id: MaterialId| {
+                let group = groups.entry(label).or_default();
+                group.materials.insert(id);
+                group.sections.push(s.id);
+            };
+            if let Some(id) = s.material {
+                let label = match materials.get(&id).map(|m| m.category) {
+                    Some(MaterialCategory::Steel) => format!("鉄骨{name}"),
+                    Some(MaterialCategory::Concrete) => format!("{name}コンクリート"),
+                    _ => format!("{name}主材料"),
+                };
+                add(label, id);
+            }
+            if let Some(id) = s.rebar_material {
+                add(format!("{name}主筋"), id);
+            }
+            if let Some(id) = s.shear_rebar_material {
+                add(format!("{name}補強筋"), id);
+            }
+        }
+        rows.extend(groups);
+    }
+    rows
+}
 
 impl Report<'_> {
     pub(in crate::app::report) fn design_input_record(&self) -> Option<(&str, &Model)> {
@@ -8,7 +78,7 @@ impl Report<'_> {
     }
 
     pub(super) fn inputs(&self, materials: &mut Chapter, structure: &mut Chapter) {
-        materials.note("生成時と検定時の材料は入力版別に掲載します。検定結果への逆引きには検定時の断面を使用してください。");
+        materials.note("生成時と検定時の材料は入力版別に掲載します。部位ごとの材料名をまとめ、個別の割当は第4章の断面・配筋に示します。");
         structure
             .note("全体座標系。拘束条件・部材端・配筋の詳細は各入力版のJSONを参照してください。");
         let t = structure.table("計算時入力", &["入力版", "区分", "設定の参照先"]);
@@ -120,42 +190,39 @@ impl Report<'_> {
             }
             let t = materials.table(
                 format!("材料の使用部位（{scope}）"),
-                &["材料ID", "区分", "部材ID", "断面符号"],
+                &["使用部位", "材料名"],
             );
-            let mut used = std::collections::HashSet::new();
-            let ids: std::collections::HashSet<_> = model.materials.iter().map(|m| m.id).collect();
-            for (index, e) in model.elements.iter().enumerate() {
-                let Some(s) = model.element_section(e) else {
-                    continue;
-                };
-                for (slot, (role, material)) in [
-                    ("主材料", s.material),
-                    ("主筋", s.rebar_material),
-                    ("補強筋", s.shear_rebar_material),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let Some(id) = material else { continue };
-                    let row = t.row(cells![id.0, role, e.id.0, s.name]);
-                    row.at(
-                        format!("use-{key}-{}-{slot}", e.id.0),
-                        format!("{scope} 部材 #{} {role}", e.id.0),
-                        format!("{ptr}/members/{index}"),
-                    );
-                    for (column, target) in [
-                        (2, format!("member-{key}-{}", e.id.0)),
-                        (3, format!("section-{key}-{}", s.id.0)),
-                    ] {
-                        row.jump(column, &target).link(target);
-                    }
-                    if ids.contains(&id) {
-                        let target = format!("material-{key}-{}", id.0);
-                        row.jump(0, &target).link(target);
+            let mut used = HashSet::new();
+            let by_id: BTreeMap<_, _> = model.materials.iter().map(|m| (m.id, m)).collect();
+            for (i, (label, group)) in material_uses(model, &by_id).into_iter().enumerate() {
+                let names = group
+                    .materials
+                    .iter()
+                    .map(|id| {
+                        by_id
+                            .get(id)
+                            .map_or_else(|| format!("未登録 #{}", id.0), |m| m.name.clone())
+                    })
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>()
+                    .join("、");
+                let row = t.row(cells![label, names]);
+                row.at(
+                    format!("use-{key}-{i}"),
+                    format!("{scope} {label}"),
+                    format!("{ptr}/sections"),
+                );
+                for id in group.materials {
+                    if by_id.contains_key(&id) {
+                        row.link(format!("material-{key}-{}", id.0));
                         used.insert(id);
                     } else {
                         row.flag(true);
                     }
+                }
+                for id in group.sections {
+                    row.link(format!("section-{key}-{}", id.0));
                 }
             }
             for m in &model.materials {
@@ -243,7 +310,7 @@ impl Report<'_> {
                 ] {
                     let Some(id) = id else { continue };
                     let target = format!("material-{key}-{}", id.0);
-                    if ids.contains(&id) {
+                    if by_id.contains_key(&id) {
                         row.jump(column, &target);
                         if !row.links.contains(&target) {
                             row.link(target);
@@ -268,7 +335,7 @@ impl Report<'_> {
                 ],
             );
             for (i, s) in model.sections.iter().enumerate() {
-                use sepika_core::model::{FrameSectionUse, PropertyBasis};
+                use sepika_core::model::PropertyBasis;
                 use sepika_core::units::to_display::{area_cm2, inertia_cm4};
                 if matches!(
                     s.frame_use,

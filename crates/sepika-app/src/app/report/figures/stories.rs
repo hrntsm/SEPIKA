@@ -14,7 +14,7 @@ fn profile<'a>(
     mut f: Figure,
     c: &mut Chapter,
     model: &Model,
-    axis: &'static str,
+    axis: HorizontalAxis,
     listing: (&'static str, SeismicDir, &'static str),
     mut level: impl FnMut(&sepika_core::model::Story, &sepika_core::model::Story) -> Option<Level<'a>>,
 ) {
@@ -37,13 +37,14 @@ fn profile<'a>(
             (_, Some(true)) => (Ink::Pass, "○ 基準内"),
             _ => (Ink::Unknown, "判定なし"),
         };
-        let number = row
-            .value
-            .map_or_else(|| "未算定".into(), |v| display::compact(v, 7));
+        let number = row.value.map_or_else(
+            || "未算定".into(),
+            |v| axis.format(v, |x| display::compact(x, 7)),
+        );
         if upper.fl_mm().is_none() {
             f.gaps.push(format!("{}　FL未記録", upper.name));
         }
-        let detail = format!("{state}　{axis}　{number}　{}", row.note);
+        let detail = format!("{state}　{}　{number}　{}", axis.label(), row.note);
         let join = previous.is_some() && previous == row.above && xy.is_some();
         f.sample(
             xy,
@@ -88,7 +89,7 @@ impl Report<'_> {
                 f,
                 c,
                 model,
-                "層間変形角 (rad)",
+                HorizontalAxis::Drift("層間変形角 (rad)"),
                 ("D04", dir, "層間変形角分布図"),
                 |lower, upper| {
                     let d = self.drift.iter().find(|d| {
@@ -144,7 +145,7 @@ impl Report<'_> {
                     f,
                     c,
                     model,
-                    axis,
+                    HorizontalAxis::Number(axis),
                     (if rs { "R02" } else { "R04" }, dir, axis),
                     |lower, upper| {
                         let r = self.metrics.rows.iter().find(|r| {

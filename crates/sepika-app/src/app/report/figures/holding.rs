@@ -53,7 +53,7 @@ impl HoldingRecord {
             "保有水平耐力 Qu・必要保有水平耐力 Qun".into(),
             "各層の評価点での比較　青 Qu　赤 Qu（耐力不足）　◎ Qun　判定は記録値",
         );
-        f.axes("水平耐力 (kN)", "層番号（下から）");
+        f.axes(HorizontalAxis::Number("水平耐力 (kN)"), "層番号（下から）");
         f.evaluations = vec![(&e.ds).into(), (&e.capacity).into()];
         for (j, l) in e.layers.iter().enumerate() {
             let id = format!("comparison-{}-{j}", self.evidence_id);
@@ -137,7 +137,7 @@ impl HoldingRecord {
                 title,
                 "各層の切断面より上の外力合計（符号付き）。各階への作用力とは異なります。",
             );
-            f.axes("上層外力 (kN)", "層番号（下から）");
+            f.axes(HorizontalAxis::Number("上層外力 (kN)"), "層番号（下から）");
             f.evaluations.push(p.into());
             let mut previous = None;
             for (j, v) in p.forces.iter().enumerate() {
@@ -202,11 +202,15 @@ impl HoldingRecord {
                 let (title, x, y) = if let Some(j) = layer {
                     (
                         format!("{}　層せん断力－層間変形角", history.layers[j].0),
-                        "代表節点の層間変形角 (rad)",
+                        HorizontalAxis::Drift("代表節点の層間変形角 (rad)"),
                         "層せん断力 (kN)",
                     )
                 } else {
-                    ("荷重変形関係".into(), "屋上変位 (mm)", "ベースシア (kN)")
+                    (
+                        "荷重変形関係".into(),
+                        HorizontalAxis::Number("屋上変位 (mm)"),
+                        "ベースシア (kN)",
+                    )
                 };
                 let mut f = figure(
                     c,
@@ -243,8 +247,9 @@ impl HoldingRecord {
                         || "層の応答が未記録".into(),
                         |[u, v]| {
                             format!(
-                                "{x} {}　{y} {}",
-                                display::fixed(u, if layer.is_some() { 6 } else { 3 }),
+                                "{} {}　{y} {}",
+                                x.label(),
+                                x.format(u, |v| display::fixed(v, 3)),
                                 display::fixed(v, 2)
                             )
                         },

@@ -51,9 +51,31 @@ pub(super) struct Item {
     pub point_mm: Option<Point>,
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(untagged)]
+pub(super) enum HorizontalAxis {
+    Number(&'static str),
+    Drift(&'static str),
+}
+
+impl HorizontalAxis {
+    pub fn format(self, value: f64, number: fn(f64) -> String) -> String {
+        match self {
+            Self::Drift(_) => display::drift(value),
+            Self::Number(_) => number(value),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Number(label) | Self::Drift(label) => label,
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub(super) struct Plot {
-    pub x: &'static str,
+    pub x: HorizontalAxis,
     pub y: &'static str,
     pub samples: Vec<Sample>,
     pub levels: Vec<f64>,
@@ -126,7 +148,7 @@ impl Figure {
         }
     }
 
-    fn axes(&mut self, x: &'static str, y: &'static str) {
+    fn axes(&mut self, x: HorizontalAxis, y: &'static str) {
         self.plot = Some(Plot {
             x,
             y,

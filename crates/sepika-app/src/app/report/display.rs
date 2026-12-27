@@ -42,6 +42,18 @@ pub(super) fn displacement(values: &[f64; 6]) -> [String; 6] {
     })
 }
 
+pub(super) fn drift(rad: f64) -> String {
+    if rad == 0.0 {
+        return "0".into();
+    }
+    let denominator = rad.abs().recip();
+    if !(1.0..1e9).contains(&denominator) {
+        return format!("{rad:.3e}");
+    }
+    let sign = if rad < 0.0 { "-" } else { "" };
+    format!("{sign}1/{denominator:.0}")
+}
+
 pub(super) fn position(xi: f64) -> String {
     compact(xi, 4)
 }
@@ -79,6 +91,15 @@ pub(super) fn property(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn 層間変形角は符号を保って分母を整数で示しゼロを区別する() {
+        assert_eq!(drift(1.0 / 180.0), "1/180");
+        assert_eq!(drift(-0.015625), "-1/64");
+        assert_eq!(drift(0.00004988111498498224), "1/20048");
+        assert_eq!(drift(-0.0), "0");
+        assert_eq!(drift(1e-15), "1.000e-15");
+    }
+
     #[test]
     fn 検定比は丸めで境界値と区別できなくなる場合に大小を示す() {
         assert_eq!(ratio(0.99999), "1未満");

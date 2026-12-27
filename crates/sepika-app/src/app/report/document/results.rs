@@ -904,7 +904,7 @@ impl Report<'_> {
     }
 
     pub(super) fn drifts(&self, c: &mut Chapter) {
-        c.note("標準地震ケース。θ = δ / h。δ は上下SL節点の水平変位差の絶対値、h はFL間高さです。1/200 との比較は解析時の記録です。");
+        c.note("標準地震ケース。θ = δ / h。δ は上下SL節点の水平変位差の絶対値、h はFL間高さです。層間変形角の分母は整数に丸めています。1/200 rad との比較は解析時の記録です。");
         let t = c.table(
             "層間変形角",
             &[
@@ -934,8 +934,8 @@ impl Report<'_> {
                 d.target_label.as_deref().unwrap_or("—"),
                 value(d.displacement_mm.map(|v| display::fixed(v, 3))),
                 value(d.height_mm),
-                value(d.angle.map(|v| display::fixed(v, 7))),
-                value(d.limit.map(|v| display::compact(v, 7))),
+                value(d.angle.map(|v| format!("{} rad", display::drift(v)))),
+                value(d.limit.map(|v| format!("{} rad", display::drift(v)))),
                 verdict(d.ok),
                 format!(
                     "{} {}",
@@ -1625,7 +1625,7 @@ impl Report<'_> {
                                 .map(|s| {
                                     format!(
                                         "{} ／ {}",
-                                        value(s.angle_rad.map(|a| display::fixed(a, 6))),
+                                        value(s.angle_rad.map(display::drift)),
                                         value(s.shear_n.map(display::force))
                                     )
                                 })

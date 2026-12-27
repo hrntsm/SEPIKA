@@ -25,6 +25,43 @@ fn portal() -> App {
 }
 
 #[test]
+fn 使用材料は部位ごとにまとめ材端断面を含めて未使用断面を除く() {
+    use sepika_core::ids::{MaterialId, SectionId};
+    let mut app = App::default();
+    assert!(app.load_model(crate::sample::portal_frame()));
+    let model = &mut app.core.model;
+    for name in ["SN490", "未使用の鋼材"] {
+        let mut material = model.materials[0].clone();
+        material.id = MaterialId(model.materials.len() as u32);
+        material.name = name.into();
+        let mut section = model.sections[0].clone();
+        section.id = SectionId(model.sections.len() as u32);
+        section.name = format!("柱 {name}");
+        section.material = Some(material.id);
+        model.materials.push(material);
+        model.sections.push(section);
+    }
+    model.set_member_end_sections(model.elements[0].id, [Some(SectionId(2)), None]);
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    let md = &files["markdown/02_使用構造材料.md"];
+    assert_eq!(md.matches("|鉄骨柱|").count(), 1);
+    assert!(md.contains("|鉄骨柱|SN400B、SN490|"));
+    assert!(md.contains("|鉄骨大梁|SN400B|"));
+    let refs: Value = serde_json::from_str(&files["data/references.json"]).unwrap();
+    let related = refs["locations"]["use-current-0"]["related"]
+        .as_array()
+        .unwrap();
+    for id in [
+        "section-current-0",
+        "section-current-2",
+        "material-current-0",
+        "material-current-1",
+    ] {
+        assert!(related.iter().any(|v| v == id), "{id}");
+    }
+}
+
+#[test]
 fn 断面性能は保存値をセンチメートル系で表示し未算定を補わない() {
     let mut app = App::default();
     assert!(app.load_model(crate::sample::portal_frame()));
@@ -150,7 +187,7 @@ fn 変位を再集計せず方向ごとに記録と不足を出す() {
     assert_eq!(report.drift[0].angle, Some(recorded));
     let files = report.files().unwrap();
     let md = &files["markdown/10_層間変形角.md"];
-    assert!(md.contains(&format!("|{recorded:.7}|")) && md.contains("Y方向"));
+    assert!(md.contains(" rad|1/200 rad|") && md.contains("Y方向"));
     let data: Value = serde_json::from_str(&files["data/drift.json"]).unwrap();
     assert_eq!(data[0]["angle"], recorded);
     app.core
@@ -665,6 +702,8 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
         .unwrap();
     let samples = &trace["plot"]["samples"];
     assert_eq!(samples[3]["xy"], serde_json::json!([-0.015625, -12.345]));
+    assert!(files["markdown/12_保有水平耐力.md"].contains("-1/64 ／ -12.35"));
+    assert!(files[trace["file"].as_str().unwrap()].contains("-1/64"));
     assert_eq!(samples[3]["join"], false);
     assert_eq!(samples[1]["marked"], false);
     assert_eq!(samples[6]["marked"], true);
