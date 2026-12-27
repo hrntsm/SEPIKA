@@ -1169,7 +1169,7 @@ fn rc_total_rotation_beam_adds_shear_deformation_at_the_same_force_after_qu() {
                 .flatten()
                 .any(|end| {
                     end.as_ref()
-                        .is_ok_and(|end| end.reached && end.utilization > 1.0001)
+                        .is_ok_and(|end| end.reached && (end.utilization - 1.).abs() < 1e-8)
                 })
                 .then_some((u, force_n))
         })

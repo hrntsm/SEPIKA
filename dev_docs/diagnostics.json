@@ -665,6 +665,14 @@
       "retired": false
     },
     {
+      "code": "D06063",
+      "owner_only": true,
+      "key": "屋上仕口パネルの二軸円形降伏面と下柱軸力全量の準用",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
       "code": "D07000",
       "key": "加算指定階に方立て壁なし",
       "issued_by": "design-jp",

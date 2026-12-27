@@ -104,6 +104,8 @@ pub struct ConfirmedStepResponse {
     /// 鋼ファイバーの材端指標（部材ID昇順、i・j端順）。回転増分は前確定点からの差。
     #[serde(default)]
     pub steel_fibers: Vec<(ElemId, [sepika_element::behavior::SteelFiberEnd; 2])>,
+    #[serde(default)]
+    pub roof_panels: Vec<sepika_element::behavior::RoofPanelResponse>,
     /// 同じ確定ステップにおける実梁面間の RC 柱断面力。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rc_column_force_profiles: Vec<(
@@ -975,6 +977,7 @@ mod tests {
                     step: step as u32,
                     members: vec![],
                     steel_fibers: vec![],
+                    roof_panels: vec![],
                     rc_column_force_profiles: vec![],
                     rc_wall_faces: None,
                     cuts,

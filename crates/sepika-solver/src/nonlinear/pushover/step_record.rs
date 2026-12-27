@@ -455,6 +455,10 @@ impl<'a> StepRecorder<'a> {
                 step,
                 members,
                 steel_fibers,
+                roof_panels: behaviors
+                    .iter()
+                    .filter_map(|b| b.roof_panel_response())
+                    .collect(),
                 rc_column_force_profiles,
                 rc_wall_faces: None,
                 cuts,

@@ -658,13 +658,13 @@ fn build_end_spring(
         let my = my.max(1.0);
         let backbone = FlexuralSpringBackbone {
             k_rot,
-            post_yield_stiffness: 0.01 * k_rot,
-            points: bilinear_backbone_points(k_rot, my, 0.01 * k_rot),
+            post_yield_stiffness: 0.0,
+            points: bilinear_backbone_points(k_rot, my, 0.0),
             mn: Some(MnInteraction::new(my, n_allow)),
             negative_points: None,
             kind: FlexuralBackboneKind::Bilinear,
         };
-        return (Box::new(Bilinear::new(k_rot, my, 0.01)), backbone);
+        return (Box::new(Bilinear::new(k_rot, my, 0.0)), backbone);
     }
     if rule == HysteresisModel::SteelBuckling {
         let template = SteelBuckling::with_defaults(k_rot, my, 1.1);

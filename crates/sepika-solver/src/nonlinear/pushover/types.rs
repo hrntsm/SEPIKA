@@ -711,6 +711,14 @@ impl PushoverResult {
         let mut rows = Vec::new();
         rows.push(Diagnostic::warning("D06061", "P–Δによる二次効果は適用範囲外です。圧縮軸力による変形・応力の増大や安定性の低下を過小評価するおそれがあります。"));
         if self
+            .confirmed_history
+            .iter()
+            .flatten()
+            .any(|step| !step.roof_panels.is_empty())
+        {
+            rows.push(Diagnostic::warning("D06063", "屋上の二軸仕口パネルは下柱軸力全量を使い、主軸の全塑性耐力を半径とする円形降伏面・二次勾配ゼロを仮定しました。方向別の耐力や剛性を過大評価し、崩壊順序が変わるおそれがあります。柱頭の補剛・ブレース接合部は別途照査してください。"));
+        }
+        if self
             .wall_run
             .as_ref()
             .is_some_and(|r| r.gravity_bending_omitted)

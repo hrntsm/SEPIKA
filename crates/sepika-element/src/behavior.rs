@@ -1,6 +1,17 @@
 use sepika_core::dof::{DofMap, DOF_PER_NODE, PANEL_DOF_PER_NODE};
 use sepika_core::model::Model;
 pub use sepika_core::panel_zone::PanelColumnSection;
+
+/// 屋上の二軸仕口パネル。モーメントは柱の強軸・弱軸順。軸力は引張正。
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct RoofPanelResponse {
+    pub node: sepika_core::ids::NodeId,
+    pub axial_n: f64,
+    pub moment_n_mm: [f64; 2],
+    pub yield_n_mm: f64,
+    pub plastic_n_mm: f64,
+    pub plastic_loading: bool,
+}
 use smallvec::SmallVec;
 use std::any::Any;
 
@@ -585,7 +596,11 @@ pub trait ElementBehavior: Send + Sync {
     }
 
     /// パネルの軸力試行に先行する柱の断面位置。
-    fn panel_column_sections(&self) -> Option<[PanelColumnSection; 2]> {
+    fn panel_column_sections(&self) -> Option<&[PanelColumnSection]> {
+        None
+    }
+
+    fn roof_panel_response(&self) -> Option<RoofPanelResponse> {
         None
     }
 
