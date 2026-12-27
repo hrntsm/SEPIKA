@@ -28,6 +28,8 @@ impl PreviewSource {
 
 #[derive(Debug)]
 pub struct LinearPreview {
+    /// 短期の水平作用を正負で比較できる組合せの候補番号。片側欠落時は理由を保持する。
+    pub signed_short: Result<Vec<usize>, String>,
     pub response: SegmentAnalysis,
     pub notices: Vec<Diagnostic>,
     pub sources: Vec<PreviewSource>,
@@ -36,6 +38,16 @@ pub struct LinearPreview {
 }
 
 impl LinearPreview {
+    /// 同じ準備計算の短期正負の組合せを登録順に解く。表示中の単独応答は変更しない。
+    pub fn short_responses(&mut self) -> JobResult<Vec<SegmentAnalysis>> {
+        self.signed_short
+            .as_ref()
+            .map_err(|e| JobError::InvalidInput(e.clone()))?
+            .iter()
+            .map(|&i| calculate(&mut self.solver, &self.sources[i]))
+            .collect()
+    }
+
     /// 同じ準備計算の候補番号で切り替える。失敗時は表示中の応答を保持する。
     pub fn select(&mut self, index: usize) -> JobResult<()> {
         let source = self
@@ -58,6 +70,45 @@ fn calculate(solver: &mut SegmentSolver, source: &PreviewSource) -> JobResult<Se
     solver
         .response(&source.name, terms)
         .map_err(crate::compute::dynamic_solve_error)
+}
+
+fn signed_short(work: &Model, sources: &[PreviewSource]) -> Result<Vec<usize>, String> {
+    let mut indices = Vec::new();
+    for (index, source) in sources.iter().enumerate().filter(|(_, s)| s.combination) {
+        let terms = source
+            .terms
+            .as_ref()
+            .map_err(|reason| format!("{}　{reason}", source.name))?;
+        if source.duration != Some(LoadDuration::Short) {
+            continue;
+        }
+        let mut opposite = terms.clone();
+        opposite.retain(|&(_, k)| k != 0.);
+        let Some((_, factor)) = opposite.iter_mut().find(|(id, _)| {
+            matches!(
+                work.load_case(*id).unwrap().kind,
+                LoadCaseKind::Seismic | LoadCaseKind::Wind
+            )
+        }) else {
+            continue;
+        };
+        *factor = -*factor;
+        if !sources.iter().any(|other| {
+            other.combination
+                && other.duration == Some(LoadDuration::Short)
+                && other.terms.as_ref().is_ok_and(|t| {
+                    t.iter().filter(|(_, k)| *k != 0.).count() == opposite.len()
+                        && opposite.iter().all(|term| t.contains(term))
+                })
+        }) {
+            return Err(format!("{} の逆方向の組合せがありません", source.name));
+        }
+        indices.push(index);
+    }
+    if indices.is_empty() {
+        return Err("短期の水平作用の正負の組合せがありません".into());
+    }
+    Ok(indices)
 }
 
 fn sources(work: &Model) -> Vec<PreviewSource> {
@@ -198,6 +249,7 @@ pub fn analyze_segments(
     let mut solver = SegmentSolver::new(&work).map_err(crate::compute::dynamic_solve_error)?;
     let response = calculate(&mut solver, source)?;
     Ok(LinearPreview {
+        signed_short: signed_short(&work, &sources),
         response,
         notices: report.notices,
         sources,
@@ -635,7 +687,25 @@ mod tests {
         m.combinations = vec![base.clone()];
         base.append_signed_pair(&mut m.combinations, e.id, "水平");
         m.load_cases.extend([p, e]);
+        m.combinations[2].terms.reverse();
         let mut preview = analyze_segments(&m, &AnalysisSettings::default(), "鉛直").unwrap();
+        let responses = preview.short_responses().unwrap();
+        assert_eq!(responses.len(), 2);
+        for (r, expected_n) in responses.iter().zip([1000., -1000.]) {
+            close(
+                r.member_cut_mm(HOST, 1234.).unwrap().forces[0],
+                expected_n,
+                1e-5,
+            );
+        }
+        m.combinations.pop();
+        let mut missing = analyze_segments(&m, &AnalysisSettings::default(), "鉛直").unwrap();
+        assert!(missing
+            .short_responses()
+            .unwrap_err()
+            .to_string()
+            .contains("逆方向"));
+        assert_eq!(missing.response.loads.name, "鉛直");
         let ux = |p: &LinearPreview| p.response.disp[1][0];
         let mut positive = 0.;
         for (name, n, term) in [
@@ -710,6 +780,11 @@ mod tests {
             .position(|s| s.name == "DL + LL - EX")
             .unwrap();
         assert!(p.select(short).unwrap_err().to_string().contains("水平力"));
+        assert!(p
+            .short_responses()
+            .unwrap_err()
+            .to_string()
+            .contains("水平力"));
         assert_eq!(p.response.loads.name, "DL");
         assert_eq!(p.sources[p.active].name, "DL");
         assert!(p.select(usize::MAX).is_err());

@@ -132,6 +132,7 @@ impl Controls<'_, '_> {
                         )))
                         .children(
                             preview
+                                .single
                                 .notices
                                 .iter()
                                 .map(|notice| div().child(format!("Warn　{}", notice.message))),

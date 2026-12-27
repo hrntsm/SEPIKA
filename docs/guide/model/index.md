@@ -75,6 +75,18 @@ Windows 用の新画面では、柱・大梁の途中に別の大梁やブレー
 
 応力図の青は正、朱は負です。部材の i 端から j 端に向けて、局所軸の投影を基準に画面上の材軸直角方向に図を張り出します。局所軸が面外を向くときは画面上の材軸に対して左側を基準にします。凡例はモデル全体の表示成分の絶対値の最大を示します。図上の応力値は区間ごとの絶対値最大位置の符号付きの値です。混み合う箇所では数値を間引きます。
 
+### 短期の最大・最小を重ねて見る
+
+「解析結果」の **荷重 → 短期 ± 包絡図** で、標準では DL + LL ± EX と DL + LL ± EY の4組を比較します。対象の組合せ名は荷重メニューに表示します。単独ケースや個別の荷重組合せを選ぶと通常の表示に戻ります。
+
+包絡図では **青が最大、朱が最小** です。各断面の符号付きの値を比較するので、両方とも負になることもあります。図上の数値は区間ごとの最大と最小です。表示倍率は2本の線で共通です。
+
+部材詳細図のカーソルを動かすと、同じ断面の曲げ・せん断・軸力について、それぞれの最大値・最小値と該当する組合せが分かります。分割点と集中荷重による不連続点では i 端側・j 端側を別々に比較します。丸め前に同値の組合せが複数ある場合は併記します。S1、S2 などの番号は部材詳細図の下の一覧に対応します。
+
+- 荷重種別と実効係数で短期と判定した水平作用の組合せを対象とします。地震または風の係数だけが反対符号で、他の項が同じ組を使います。単独ケース、長期、積雪だけによる短期、未判定は含みません。正負の片側が欠けている場合や計算できない場合は理由を示し、元の表示を保ちます。
+- 描画には各応答の荷重境界・極値位置と折れ線の交点を使います。曲線の交点付近では、図の線からの目測と数値に差が生じます。カーソルの値は指定位置で各組合せの応答を求めて比較します。
+- 成分や位置ごとに異なる荷重組合せが最大・最小になるため、これらの値を同時に作用する一組の断面力として使えません。検定比の支配組合せは別に確認します。変形図・反力図は個別の荷重を選んで確認してください。
+
 ### 部材詳細図で断面力を読む
 
 「解析結果」で図や部材表から部材を選ぶと、右側に曲げモーメント図、せん断力図、軸力図が上から順に並びます。各図は個別の縦倍率で、横軸は元の一本の i 端からの距離（mm）です。「Mz・Qy」と「My・Qz」で曲げとせん断の組を切り替えます。軸力 N は下段のままです。
@@ -109,6 +121,6 @@ Windows 用の新画面では、柱・大梁の途中に別の大梁やブレー
 
 <div class="impl-ref">
 
-**実装参照**　`crates/sepika-app/src/app/mod.rs`、`crates/sepika-core/src/model/frame_connections.rs`、`crates/sepika-job/src/prepare.rs`、`crates/sepika-job/src/segment_analysis.rs`、`crates/sepika-solver/src/statics/linear/segments.rs`、`crates/sepika-element/src/frame/member_load/section_extrema.rs`、`crates/sepika-app/src/diagram_view.rs`、`crates/sepika-app/src/deformation.rs`、`crates/sepika-desktop/src/scene/results.rs`、`crates/sepika-desktop/src/ui/sidebars.rs`、`crates/sepika-desktop/src/ui/detail.rs`、`crates/sepika-desktop/src/ui/sources.rs`、`crates/sepika-job/src/static_analysis.rs`、`crates/sepika-design-jp/src/design_load/combination.rs`、`crates/sepika-solver/src/statics/linear/mod.rs`、`crates/sepika-element/src/frame/member_load/strong_bending.rs`。
+**実装参照**　`crates/sepika-app/src/app/mod.rs`、`crates/sepika-core/src/model/frame_connections.rs`、`crates/sepika-job/src/prepare.rs`、`crates/sepika-job/src/segment_analysis.rs`、`crates/sepika-solver/src/statics/linear/segments.rs`、`crates/sepika-element/src/frame/member_load/section_extrema.rs`、`crates/sepika-app/src/diagram_view.rs`、`crates/sepika-app/src/envelope.rs`、`crates/sepika-app/src/deformation.rs`、`crates/sepika-desktop/src/scene/results.rs`、`crates/sepika-desktop/src/ui/sidebars.rs`、`crates/sepika-desktop/src/ui/detail.rs`、`crates/sepika-desktop/src/ui/sources.rs`、`crates/sepika-job/src/static_analysis.rs`、`crates/sepika-design-jp/src/design_load/combination.rs`、`crates/sepika-solver/src/statics/linear/mod.rs`、`crates/sepika-element/src/frame/member_load/strong_bending.rs`。
 
 </div>

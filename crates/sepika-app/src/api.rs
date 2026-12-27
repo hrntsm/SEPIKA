@@ -139,6 +139,7 @@ pub mod edit {
     };
 }
 pub mod analysis {
+    pub use crate::envelope::LinearPreview;
     pub use sepika_design_jp::secondary::holding_capacity::design_unavailable_at;
     pub use sepika_element::behavior::{
         FiberSectionState, FiberStateSample, FiberYieldState, RcBeamEndState,
@@ -153,7 +154,6 @@ pub mod analysis {
         AdoptedHysteresis, ModelClass,
     };
     pub use sepika_job::prepare::{PreparedFrameAnalysis, PreparedFrameIssue, PreparedFrameMethod};
-    pub use sepika_job::segment_analysis::LinearPreview;
     pub use sepika_job::settings::{AnalysisSettings, SoilClass, ThDampingModel, ThDir};
     pub use sepika_section::mn_surface::{MThetaCurves, MnSurface, StrengthParams, YieldModelKind};
     pub use sepika_solver::dynamic::damping::StiffnessKind;

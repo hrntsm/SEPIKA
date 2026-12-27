@@ -538,18 +538,19 @@ impl App {
         let settings = self.core.analysis_cfg;
         move || {
             sepika_job::segment_analysis::analyze_segments(&model, &settings, &case_name)
+                .map(crate::analysis::LinearPreview::new)
                 .map_err(|error| error.to_string())
         }
     }
 
-    /// 同じ準備計算の候補を選択する。失敗時は元の応答と理由を返す。
+    /// 候補番号の応答、または None で短期正負の包絡図を選択する。失敗時は元の表示を保つ。
     pub fn linear_selection_task(
         mut preview: crate::analysis::LinearPreview,
-        index: usize,
+        index: Option<usize>,
     ) -> impl FnOnce() -> (crate::analysis::LinearPreview, Result<(), String>) + Send + 'static
     {
         move || {
-            let status = preview.select(index).map_err(|error| error.to_string());
+            let status = preview.select(index);
             (preview, status)
         }
     }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::scene::results::color;
+use crate::scene::results::{MAX_MIN, color};
 use gpui::{PathBuilder, canvas, point};
 
 const MARGIN: f32 = 17.;
@@ -38,7 +38,7 @@ fn reading(v: f64) -> String {
 }
 
 fn chart(
-    samples: &[(f64, [f64; 6])],
+    samples: &[Vec<(f64, [f64; 6])>],
     stops: &[Station],
     cursor_mm: f64,
     component: ForceComponent,
@@ -47,14 +47,27 @@ fn chart(
 ) -> impl IntoElement + use<> {
     let length_mm = stops.last().unwrap().mm;
     let k = component.force_index();
-    let peak = samples.iter().map(|(_, f)| f[k].abs()).fold(0., f64::max);
+    let peak = samples
+        .iter()
+        .flatten()
+        .map(|(_, f)| f[k].abs())
+        .fold(0., f64::max);
     let scale = component.plot_sign() / peak.max(0.001 / component.display_scale());
     let data: Vec<_> = samples
         .iter()
-        .map(|&(mm, f)| (mm / length_mm, f[k]))
+        .map(|line| {
+            line.iter()
+                .map(|&(mm, f)| (mm / length_mm, f[k]))
+                .collect::<Vec<_>>()
+        })
         .collect();
     let guides: Vec<_> = stops.iter().map(|s| s.mm / length_mm).collect();
-    let dots: Vec<_> = readings.iter().map(|&v| (v * scale, color(v))).collect();
+    let envelope = samples.len() == 2;
+    let dots: Vec<_> = readings
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| (v * scale, if envelope { MAX_MIN[i % 2] } else { color(v) }))
+        .collect();
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -82,29 +95,33 @@ fn chart(
                 stroke(pos(t, -1.), pos(t, 1.), 1., c.line);
             }
             stroke(pos(0., 0.), pos(1., 0.), 1.2, 0x94aaa4);
-            for pair in data.windows(2) {
-                let [(ta, a), (tb, b)] = [pair[0], pair[1]];
-                let p = pos(ta, a * scale);
-                let q = pos(tb, b * scale);
-                if ta == tb {
-                    if a != b {
-                        stroke(p, q, 1.3, 0x96a4a0)
+            for (bound, line) in data.iter().enumerate() {
+                for pair in line.windows(2) {
+                    let [(ta, a), (tb, b)] = [pair[0], pair[1]];
+                    let p = pos(ta, a * scale);
+                    let q = pos(tb, b * scale);
+                    if envelope {
+                        stroke(p, q, if bound == 0 { 3. } else { 1.7 }, MAX_MIN[bound]);
+                    } else if ta == tb {
+                        if a != b {
+                            stroke(p, q, 1.3, 0x96a4a0)
+                        }
+                    } else if a * b < 0. {
+                        let z = pos(ta + (tb - ta) * a / (a - b), 0.);
+                        stroke(p, z, 2., color(a));
+                        stroke(z, q, 2., color(b));
+                    } else {
+                        stroke(
+                            p,
+                            q,
+                            2.,
+                            if a == 0. && b == 0. {
+                                c.beam
+                            } else {
+                                color(if a == 0. { b } else { a })
+                            },
+                        );
                     }
-                } else if a * b < 0. {
-                    let z = pos(ta + (tb - ta) * a / (a - b), 0.);
-                    stroke(p, z, 2., color(a));
-                    stroke(z, q, 2., color(b));
-                } else {
-                    stroke(
-                        p,
-                        q,
-                        2.,
-                        if a == 0. && b == 0. {
-                            c.beam
-                        } else {
-                            color(if a == 0. { b } else { a })
-                        },
-                    );
                 }
             }
             let t = cursor_mm / length_mm;
@@ -131,18 +148,24 @@ impl Controls<'_, '_> {
         let project = &s.project;
         let m = &project.members[s.selected.unwrap()];
         let id = project.model().elements[m.element.unwrap()].id;
-        let result = &project.linear.as_ref().unwrap().response;
+        let preview = project.linear.as_ref().unwrap();
+        let result = &preview.single.response;
         let rows = &result.members[&id];
-        let mut samples = Vec::new();
+        let mut samples = vec![Vec::new(); if s.show_envelope() { 2 } else { 1 }];
         let mut stops = Vec::new();
         for (i, r) in rows.iter().enumerate() {
             stops.push(Station {
                 mm: r.segment.range_mm[0],
                 name: if i == 0 { "i端" } else { "分割点" },
             });
-            let start = samples.len();
-            samples.extend(r.samples_mm());
-            for pair in samples[start..].windows(2) {
+            let start = samples[0].len();
+            let [lo, hi] = r.segment.range_mm;
+            for (line, trace) in samples.iter_mut().zip(preview.traces(id, i)) {
+                line.extend(trace.iter().map(|&(xi, values)| {
+                    (if xi == 1. { hi } else { lo + xi * (hi - lo) }, values)
+                }));
+            }
+            for pair in samples[0][start..].windows(2) {
                 if pair[0].0 == pair[1].0 {
                     stops.push(Station {
                         mm: pair[0].0,
@@ -174,7 +197,7 @@ impl Controls<'_, '_> {
         let left = w - f.inspector;
         let width = f.inspector - MARGIN * 2.;
         let height = f.bottom - f.top;
-        let step = ((height - 134.) / 3.).max(49.);
+        let step = ((height - 134.) / 3.).max(if s.show_envelope() { 112. } else { 49. });
         let mut panel = at(left, f.top, f.inspector, height)
             .id("member-detail")
             .overflow_y_scroll()
@@ -237,8 +260,12 @@ impl Controls<'_, '_> {
                         false,
                     )),
             );
-        let cut = match result.member_cut_mm(id, x_mm) {
-            Ok(cut) => cut,
+        let section = match &preview.envelope {
+            Some(env) => env.cut_mm(id, x_mm).map(|bounds| (None, Some(bounds))),
+            None => result.member_cut_mm(id, x_mm).map(|cut| (Some(cut), None)),
+        };
+        let (cut, bounds) = match section {
+            Ok(result) => result,
             Err(reason) => {
                 return panel
                     .child(at(10., 110., width, 50.).text_color(rgb(HOT)).child(reason))
@@ -262,10 +289,7 @@ impl Controls<'_, '_> {
         for (i, component) in components(s.weak_axis).into_iter().enumerate() {
             let y = step * i as f32;
             let title = ["曲げ", "せん断", "軸力"][i];
-            let values: Vec<_> = std::iter::once(cut.forces)
-                .chain(cut.j_side)
-                .map(|v| v[component.force_index()])
-                .collect();
+            let mut values = Vec::new();
             let mut heading = at(9., y, f.inspector - 18., 22.)
                 .flex()
                 .items_center()
@@ -277,19 +301,98 @@ impl Controls<'_, '_> {
                     component.unit()
                 )))
                 .child(spacer());
-            for (j, &value) in values.iter().enumerate() {
-                if values.len() == 2 {
-                    heading = heading.child(["i端側", "j端側"][j])
+            let mut graph_top = 23.;
+            if let Some(bounds) = &bounds {
+                graph_top = 64.;
+                let extremes = &bounds[component.force_index()];
+                let both = extremes.j.is_some();
+                let gap = if both { 24. } else { 0. };
+                let cell = (f.inspector - 58. - gap) / if both { 2. } else { 1. };
+                if both {
+                    graphs =
+                        graphs.child(at(49. + cell + gap * 0.5, y + 4., 1., 54.).bg(rgb(c.line)));
                 }
-                let n = value * component.display_scale();
-                heading = heading.child(bold(reading(n)).text_color(rgb(if n.abs() < 0.0005 {
-                    c.ink
-                } else {
-                    color(n)
-                })));
+                for (j, side) in std::iter::once(&extremes.i)
+                    .chain(extremes.j.as_ref())
+                    .enumerate()
+                {
+                    let x = 49. + j as f32 * (cell + gap);
+                    if both {
+                        graphs = graphs.child(
+                            at(x, y, cell, 21.)
+                                .text_center()
+                                .text_color(rgb(c.accent))
+                                .child(["i端側", "j端側"][j]),
+                        );
+                    }
+                    for (b, ex) in side.iter().enumerate() {
+                        let yy = y + 21. + b as f32 * 20.;
+                        let ink = rgb(MAX_MIN[b]);
+                        values.push(ex.value);
+                        if j == 0 {
+                            graphs = graphs.child(
+                                at(9., yy, 40., 20.)
+                                    .text_color(ink)
+                                    .child(bold(["最大", "最小"][b])),
+                            );
+                        }
+                        let names = ex.names.join("・");
+                        let label =
+                            if ex.names.len() == 1 && names.chars().count() <= 15 && cell >= 176. {
+                                names
+                            } else {
+                                let ids = preview.single.signed_short.as_ref().unwrap();
+                                if ex.names.len() == ids.len() {
+                                    "全組合せ".into()
+                                } else {
+                                    ids.iter()
+                                        .enumerate()
+                                        .filter(|(_, idx)| {
+                                            ex.names.contains(
+                                                &preview.single.sources[**idx].name.as_str(),
+                                            )
+                                        })
+                                        .map(|(n, _)| format!("S{}", n + 1))
+                                        .collect::<Vec<_>>()
+                                        .join("・")
+                                }
+                            };
+                        graphs = graphs.child(
+                            at(x, yy, cell, 20.)
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .text_size(px(if cell < 176. { 11. } else { 12. }))
+                                .child(
+                                    bold(reading(ex.value * component.display_scale()))
+                                        .text_color(ink),
+                                )
+                                .child(spacer())
+                                .child(div().truncate().child(label)),
+                        );
+                    }
+                }
+            } else if let Some(cut) = &cut {
+                values.extend(
+                    std::iter::once(cut.forces)
+                        .chain(cut.j_side)
+                        .map(|v| v[component.force_index()]),
+                );
+                for (j, &value) in values.iter().enumerate() {
+                    if values.len() == 2 {
+                        heading = heading.child(["i端側", "j端側"][j])
+                    }
+                    let n = value * component.display_scale();
+                    heading =
+                        heading.child(bold(reading(n)).text_color(rgb(if n.abs() < 0.0005 {
+                            c.ink
+                        } else {
+                            color(n)
+                        })));
+                }
             }
             graphs = graphs.child(heading).child(
-                at(MARGIN, y + 23., width, step - 26.)
+                at(MARGIN, y + graph_top, width, step - graph_top - 3.)
                     .child(chart(&samples, &stops, x_mm, component, &values, c)),
             );
         }
@@ -303,6 +406,26 @@ impl Controls<'_, '_> {
                 .child("図上で読取り　Alt でスナップ解除")
                 .child("j端"),
         );
+        if s.show_envelope()
+            && let Ok(ids) = &preview.single.signed_short
+        {
+            let mut key = at(
+                10.,
+                132. + step * 3.,
+                f.inspector - 20.,
+                ids.len() as f32 * 22.,
+            )
+            .flex()
+            .flex_col();
+            for (n, &index) in ids.iter().enumerate() {
+                key = key.child(div().child(format!(
+                    "S{}　{}",
+                    n + 1,
+                    preview.single.sources[index].name
+                )));
+            }
+            panel = panel.child(key);
+        }
         panel.into_any_element()
     }
 }

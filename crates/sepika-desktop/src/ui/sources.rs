@@ -2,26 +2,35 @@ use super::*;
 use sepika_app::{app::App, design::LoadDuration};
 
 impl Shell {
-    pub(super) fn switch_source(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn switch_source(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         let Some(current) = self.state.project.linear.as_ref() else {
             return;
         };
-        let Some(source) = current.sources.get(index) else {
-            return;
+        let (name, reason) = if let Some(i) = index {
+            let Some(source) = current.single.sources.get(i) else {
+                return;
+            };
+            (source.name.clone(), source.unavailable())
+        } else {
+            (
+                "短期 ± 包絡".into(),
+                current
+                    .single
+                    .signed_short
+                    .as_ref()
+                    .err()
+                    .map(String::as_str),
+            )
         };
-        if let Some(reason) = source.unavailable() {
-            self.log(format!(
-                "Error　{}　{reason}　表示を維持します",
-                source.name
-            ));
+        if let Some(reason) = reason {
+            self.log(format!("Error　{name}　{reason}　表示を維持します"));
             cx.notify();
             return;
         }
-        if index == current.active {
+        if index == current.envelope.is_none().then_some(current.single.active) {
             cx.notify();
             return;
         }
-        let name = source.name.clone();
         let preview = self.state.project.linear.take().unwrap();
         self.loading = true;
         self.sheets.clear();
@@ -33,6 +42,13 @@ impl Shell {
             let (preview, status) = task.await;
             let _ = this.update(cx, |shell, cx| {
                 shell.loading = false;
+                if preview.envelope.is_some() && !matches!(shell.state.plot, Plot::Force(_)) {
+                    shell.state.plot = Plot::Force(if shell.state.weak_axis {
+                        ForceComponent::My
+                    } else {
+                        ForceComponent::Mz
+                    });
+                }
                 shell.state.project.linear = Some(preview);
                 let label = shell.state.result_label();
                 shell.log(match status {
@@ -59,6 +75,36 @@ impl Controls<'_, '_> {
             .overflow_y_scroll()
             .max_h(px(h - HEADER - 52.))
             .p(px(8.));
+        let envelope = preview.envelope.is_some();
+        let preview = &preview.single;
+        let targets = match &preview.signed_short {
+            Ok(indices) => indices
+                .iter()
+                .map(|&i| preview.sources[i].name.as_str())
+                .collect::<Vec<_>>()
+                .join(" ／ "),
+            Err(reason) => format!("×　{reason}"),
+        };
+        list = list.child(
+            self.button("", Action::Source(None), envelope)
+                .h_auto()
+                .py(px(6.))
+                .flex_col()
+                .items_start()
+                .w_full()
+                .child(bold(if envelope {
+                    "✓ 短期 ± 包絡図　最大・最小"
+                } else {
+                    "短期 ± 包絡図　最大・最小"
+                }))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .whitespace_normal()
+                        .when(preview.signed_short.is_err(), |d| d.text_color(rgb(HOT)))
+                        .child(targets),
+                ),
+        );
         for (title, duration) in [
             ("長期", Some(LoadDuration::Long)),
             ("短期", Some(LoadDuration::Short)),
@@ -87,10 +133,10 @@ impl Controls<'_, '_> {
                             .text_size(px(12.)),
                         );
                     }
-                    let active = index == preview.active;
+                    let active = !envelope && index == preview.active;
                     let reason = item.unavailable();
                     let mut entry = self
-                        .button("", Action::Source(index), active)
+                        .button("", Action::Source(Some(index)), active)
                         .h_auto()
                         .py(px(5.))
                         .my(px(1.))

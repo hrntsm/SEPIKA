@@ -6,6 +6,7 @@ use sepika_app::{
     units::to_display::{force_kn, moment_kn_m},
 };
 
+pub(crate) const MAX_MIN: [u32; 2] = [PLUS, MINUS];
 const PLUS: u32 = 0x1764b4;
 const MINUS: u32 = 0xc04c34;
 const MOVED: u32 = 0x8341af;
@@ -71,7 +72,11 @@ impl Sheet {
         let Some(preview) = &s.project.linear else {
             return;
         };
-        let response = &preview.response;
+        let response = &preview.single.response;
+        let envelope = preview.envelope.is_some();
+        if envelope && !matches!(plot, Plot::Force(_)) {
+            return;
+        }
         let title = format!("{}　{}", s.result_label(), plot.label());
         let size = (self.rect.w.min(self.rect.h) * 0.095).clamp(20., 60.) * gain;
         if let Plot::Reaction(axis) = plot {
@@ -144,16 +149,22 @@ impl Sheet {
             Plot::Force(c) => {
                 let peak = response
                     .members
-                    .values()
+                    .iter()
+                    .flat_map(|(&id, rows)| {
+                        (0..rows.len()).flat_map(move |j| preview.traces(id, j))
+                    })
                     .flatten()
-                    .flat_map(|r| &r.samples)
                     .map(|(_, v)| v[c.force_index()].abs())
                     .fold(0., f64::max);
-                self.legend = format!(
-                    "{title} ({})　全体 |最大| {}　青 ＋　朱 −",
-                    plot.unit(),
-                    number(peak * c.display_scale())
-                );
+                self.legend = if envelope {
+                    format!("短期包絡 {} ({}) 青最大 朱最小", c.label(), plot.unit())
+                } else {
+                    format!(
+                        "{title} ({})　全体 |最大| {}　青 ＋　朱 −",
+                        plot.unit(),
+                        number(peak * c.display_scale())
+                    )
+                };
                 if peak == 0. {
                     return;
                 }
@@ -185,95 +196,108 @@ impl Sheet {
                 };
                 let [a, b] = ends.map(|q| self.map(q));
                 if let Plot::Force(c) = plot {
-                    let Some(axis) = unit(diff(b, a)) else {
-                        if c == ForceComponent::N
-                            && let Some(v) = row
-                                .samples
-                                .iter()
-                                .map(|(_, f)| f[0])
-                                .max_by(|a, b| a.abs().total_cmp(&b.abs()))
-                            && v != 0.
-                        {
-                            let label = self.component_marker(
-                                a,
-                                [0.; 2],
-                                v.signum() as f32,
-                                (v.abs() * scale) as f32,
-                                color(v),
-                                false,
-                            );
-                            if values {
-                                self.value(label, force_kn(v), color(v));
-                            }
-                        }
-                        continue;
-                    };
-                    let Some([u, v]) = s.project.segment_line(m, j, true) else {
-                        continue;
-                    };
-                    let Ok(frame) = LocalFrame::from_nodes(u, v, elem.local_axis.ref_vector) else {
-                        continue;
-                    };
-                    let out = self.vector(c.plane().axis(frame.rot));
-                    let normal = [axis[1], -axis[0]];
-                    let sense = if out[0] * normal[0] + out[1] * normal[1] < -1e-4 {
-                        -1.
-                    } else {
-                        1.
-                    };
-                    let dir = normal.map(|v| v * sense * c.plot_sign() as f32);
-                    let mut last: Option<(Point, f64)> = None;
-                    let mut largest = (a, 0., 0.);
-                    for &(xi, force) in &row.samples {
-                        let val = force[c.force_index()];
-                        let foot = mix(a, b, xi as f32);
-                        let tip = along(foot, dir, (val * scale) as f32);
-                        if val.abs() > f64::abs(largest.1) {
-                            largest = (tip, val, xi);
-                        }
-                        if let Some((prev, pv)) = last {
-                            if pv.is_sign_negative() != val.is_sign_negative()
-                                && pv != 0.
-                                && val != 0.
+                    for (bound, samples) in preview.traces(elem.id, j).iter().enumerate() {
+                        let ink = |v| if envelope { MAX_MIN[bound] } else { color(v) };
+                        let compare = |a: &f64, b: &f64| match (envelope, bound) {
+                            (true, 0) => a.total_cmp(b),
+                            (true, _) => b.total_cmp(a),
+                            _ => a.abs().total_cmp(&b.abs()),
+                        };
+                        let Some(axis) = unit(diff(b, a)) else {
+                            if c == ForceComponent::N
+                                && let Some(v) = samples.iter().map(|(_, f)| f[0]).max_by(compare)
+                                && v != 0.
                             {
-                                let zero = mix(prev, tip, (pv / (pv - val)) as f32);
-                                self.line(prev, zero, 2.2, color(pv), 1.);
-                                self.line(zero, tip, 2.2, color(val), 1.);
-                            } else if pv != 0. || val != 0. {
-                                self.line(
-                                    prev,
-                                    tip,
-                                    2.2,
-                                    color(if val == 0. { pv } else { val }),
-                                    1.,
+                                let label = self.component_marker(
+                                    a,
+                                    [0.; 2],
+                                    v.signum() as f32,
+                                    (v.abs() * scale) as f32,
+                                    ink(v),
+                                    false,
                                 );
+                                if values {
+                                    self.value(label, force_kn(v), ink(v));
+                                }
                             }
+                            continue;
+                        };
+                        let Some([u, v]) = s.project.segment_line(m, j, true) else {
+                            continue;
+                        };
+                        let Ok(frame) = LocalFrame::from_nodes(u, v, elem.local_axis.ref_vector)
+                        else {
+                            continue;
+                        };
+                        let out = self.vector(c.plane().axis(frame.rot));
+                        let normal = [axis[1], -axis[0]];
+                        let sense = if out[0] * normal[0] + out[1] * normal[1] < -1e-4 {
+                            -1.
+                        } else {
+                            1.
+                        };
+                        let dir = normal.map(|v| v * sense * c.plot_sign() as f32);
+                        let mut last: Option<(Point, f64)> = None;
+                        let mut largest = (a, 0., 0.);
+                        for &(xi, force) in samples {
+                            let val = force[c.force_index()];
+                            let foot = mix(a, b, xi as f32);
+                            let tip = along(foot, dir, (val * scale) as f32);
+                            if last.is_none() || compare(&val, &largest.1).is_gt() {
+                                largest = (tip, val, xi);
+                            }
+                            if let Some((prev, pv)) = last {
+                                if envelope {
+                                    self.line(
+                                        prev,
+                                        tip,
+                                        if bound == 0 { 3. } else { 1.8 },
+                                        ink(val),
+                                        1.,
+                                    );
+                                } else if pv.is_sign_negative() != val.is_sign_negative()
+                                    && pv != 0.
+                                    && val != 0.
+                                {
+                                    let zero = mix(prev, tip, (pv / (pv - val)) as f32);
+                                    self.line(prev, zero, 2.2, color(pv), 1.);
+                                    self.line(zero, tip, 2.2, color(val), 1.);
+                                } else if pv != 0. || val != 0. {
+                                    self.line(
+                                        prev,
+                                        tip,
+                                        2.2,
+                                        color(if val == 0. { pv } else { val }),
+                                        1.,
+                                    );
+                                }
+                            }
+                            self.line(
+                                foot,
+                                tip,
+                                if xi == 0. || xi == 1. { 1.6 } else { 1. },
+                                ink(val),
+                                if xi == 0. || xi == 1. { 0.92 } else { 0.25 },
+                            );
+                            last = Some((tip, val));
                         }
-                        self.line(
-                            foot,
-                            tip,
-                            if xi == 0. || xi == 1. { 1.6 } else { 1. },
-                            color(val),
-                            if xi == 0. || xi == 1. { 0.92 } else { 0.25 },
-                        );
-                        last = Some((tip, val));
-                    }
-                    if values && (largest.1 * scale).abs() > 1. {
-                        self.value(
-                            along(
-                                along(largest.0, dir, 13. * largest.1.signum() as f32),
-                                axis,
-                                if largest.2 == 0. {
-                                    24.
-                                } else if largest.2 == 1. {
-                                    -24.
-                                } else {
-                                    0.
-                                },
-                            ),
-                            largest.1 * c.display_scale(),
-                            color(largest.1),
-                        );
+                        if values && (largest.1 * scale).abs() > 1. {
+                            self.value(
+                                along(
+                                    along(largest.0, dir, 13. * largest.1.signum() as f32),
+                                    axis,
+                                    if largest.2 == 0. {
+                                        24.
+                                    } else if largest.2 == 1. {
+                                        -24.
+                                    } else {
+                                        0.
+                                    },
+                                ),
+                                largest.1 * c.display_scale(),
+                                ink(largest.1),
+                            );
+                        }
                     }
                 } else {
                     let mut part = elem.clone();

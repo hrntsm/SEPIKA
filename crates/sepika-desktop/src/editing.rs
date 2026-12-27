@@ -1142,7 +1142,7 @@ mod tests {
         };
         let mut key = Key::new(&s, View::Plan, rect, 0);
         let read = |s: &State| {
-            let r = &s.project.linear.as_ref().unwrap().response;
+            let r = &s.project.linear.as_ref().unwrap().single.response;
             let at = r.member_cut_mm(host, s.cursor_mm.unwrap()).unwrap();
             [
                 at.forces[5],
@@ -1153,7 +1153,7 @@ mod tests {
             ]
         };
         let live = read(&s);
-        let result = &s.project.linear.as_ref().unwrap().response;
+        let result = &s.project.linear.as_ref().unwrap().single.response;
         let child_qy_n = result.member_cut_mm(child, 0.).unwrap().forces[1];
         assert!((result.support_reactions.as_ref().unwrap().total_n[2] - 5000.).abs() < 1e-5);
         assert!(
@@ -1162,8 +1162,13 @@ mod tests {
         );
         let mut select = |name: &str| {
             let preview = s.project.linear.take().unwrap();
-            let i = preview.sources.iter().position(|v| v.name == name).unwrap();
-            let (next, status) = sepika_app::app::App::linear_selection_task(preview, i)();
+            let i = preview
+                .single
+                .sources
+                .iter()
+                .position(|v| v.name == name)
+                .unwrap();
+            let (next, status) = sepika_app::app::App::linear_selection_task(preview, Some(i))();
             status.unwrap();
             s.project.linear = Some(next);
             let current = Key::new(&s, View::Plan, rect, 0);
@@ -1181,16 +1186,63 @@ mod tests {
         for i in 0..5 {
             assert!((long[i] - dl[i] - live[i]).abs() < 1e-5);
         }
+        let mut directions = Vec::new();
         for axis in ["EX", "EY"] {
             let e = select(axis);
             let plus = select(&format!("DL + LL + {axis}"));
             let minus = select(&format!("DL + LL - {axis}"));
+            directions.push((axis, e));
             assert!(e[0].abs() > 1.);
             for i in 0..5 {
                 assert!((plus[i] - long[i] - e[i]).abs() < 1e-5);
                 assert!((minus[i] - long[i] + e[i]).abs() < 1e-5);
             }
         }
+        let preview = s.project.linear.take().unwrap();
+        let previous = preview.single.active;
+        let (preview, status) = sepika_app::app::App::linear_selection_task(preview, None)();
+        status.unwrap();
+        let env = preview.envelope.as_ref().unwrap();
+        let cut = env.cut_mm(host, 2400.).unwrap();
+        for (i, side) in [&cut[5].i, &cut[1].i, cut[1].j.as_ref().unwrap()]
+            .iter()
+            .enumerate()
+        {
+            let &(axis, e) = directions
+                .iter()
+                .max_by(|a, b| a.1[i].abs().total_cmp(&b.1[i].abs()))
+                .unwrap();
+            for (ex, sign) in side.iter().zip([1., -1.]) {
+                assert!((ex.value - (long[i] + sign * e[i].abs())).abs() < 1e-5);
+                let op = if sign * e[i] > 0. { "+" } else { "-" };
+                assert!(ex.names.contains(&format!("DL + LL {op} {axis}").as_str()));
+            }
+        }
+        assert_eq!(
+            preview.traces(host, 0)[0].last().unwrap().1[1],
+            cut[1].i[0].value
+        );
+        assert_eq!(
+            preview.traces(host, 1)[1][0].1[1],
+            cut[1].j.as_ref().unwrap()[1].value
+        );
+        assert!(env.cut_mm(host, 1234.56).unwrap()[1].j.is_none());
+        assert!(env.cut_mm(host, -1.).is_err());
+        s.project.linear = Some(preview);
+        for view in [View::Plan, View::Orbit, View::Elevation] {
+            let current = Key::new(&s, view, rect, 0);
+            assert!(key != current);
+            let sheet = Sheet::new(&s, current, 0);
+            assert!(sheet.legend.contains("包絡"));
+        }
+        assert!(s.show_detail());
+        assert_eq!(s.cursor_mm, Some(2400.));
+        let preview = s.project.linear.take().unwrap();
+        let (preview, status) =
+            sepika_app::app::App::linear_selection_task(preview, Some(previous))();
+        status.unwrap();
+        assert!(preview.envelope.is_none());
+        assert_eq!(preview.traces(host, 0).len(), 1);
     }
 
     #[test]
@@ -1202,7 +1254,7 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         let solve = p.session.linear_preview_task("DL".into());
         let preview = solve().unwrap();
-        let result = &preview.response;
+        let result = &preview.single.response;
         assert_eq!(result.members[&host].len(), 2);
         assert_eq!(result.members[&child][0].segment.nodes[0], node);
         assert!(result.disp[node.index()][2] < 0.);

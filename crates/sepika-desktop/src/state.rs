@@ -342,11 +342,20 @@ impl State {
     pub fn active_plot(&self) -> Option<Plot> {
         (self.stage == 3 && self.project.linear.is_some()).then_some(self.plot)
     }
+    pub fn show_envelope(&self) -> bool {
+        self.project
+            .linear
+            .as_ref()
+            .is_some_and(|p| p.envelope.is_some())
+    }
     pub fn result_label(&self) -> String {
         let Some(preview) = &self.project.linear else {
             return String::new();
         };
-        let item = &preview.sources[preview.active];
+        if self.show_envelope() {
+            return "短期 ± 包絡".into();
+        }
+        let item = &preview.single.sources[preview.single.active];
         format!("{}　{}", duration_label(item.duration), item.name)
     }
     pub fn show_detail(&self) -> bool {
@@ -358,7 +367,7 @@ impl State {
                     self.project
                         .linear
                         .as_ref()
-                        .is_some_and(|p| p.response.members.contains_key(&id))
+                        .is_some_and(|p| p.single.response.members.contains_key(&id))
                 })
             })
     }

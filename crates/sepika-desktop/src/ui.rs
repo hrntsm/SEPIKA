@@ -83,7 +83,7 @@ enum Action {
     DetailAxis(bool),
     Station(f64),
     Sources,
-    Source(usize),
+    Source(Option<usize>),
     Level(usize),
     View(View),
     Layer(usize),
@@ -364,10 +364,10 @@ impl Shell {
                 match result {
                     Err(e) => shell.log(format!("Error　{e}")),
                     Ok(preview) => {
-                        for notice in &preview.notices {
+                        for notice in &preview.single.notices {
                             shell.log(format!("Warn　{}", notice.message));
                         }
-                        let r = &preview.response;
+                        let r = &preview.single.response;
                         let count = r.members.values().map(Vec::len).sum::<usize>();
                         let reaction = r.support_reactions.as_ref().map_or_else(
                             || "反力未記録".to_owned(),
@@ -485,6 +485,14 @@ impl Shell {
                 }
             }
             Action::Plot(plot) => {
+                if !matches!(plot, Plot::Force(_)) && s.show_envelope() {
+                    self.log(
+                        "包絡図は断面力のみです。「荷重」で単独ケースか組合せを選んでください"
+                            .into(),
+                    );
+                    cx.notify();
+                    return;
+                }
                 use ForceComponent::{My, Mz, Qy, Qz};
                 match plot {
                     Plot::Force(My | Qz) => s.weak_axis = true,
