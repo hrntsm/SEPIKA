@@ -29,6 +29,78 @@ pub enum DesignTargets {
     Single(DesignLoad, LoadTerm),
 }
 
+pub struct GirderChecks {
+    pub prepared: Model,
+    pub rows: Vec<DesignCheck>,
+    pub notices: Vec<String>,
+    pub attachments: HashMap<ElemId, Vec<f64>>,
+}
+
+/// 線形区間応答から、元材ごとに長期・短期の検定を行う。検定用の荷重・応答は保存しない。
+pub fn check_girders(input: &Model, settings: &AnalysisSettings) -> Result<GirderChecks, String> {
+    use crate::static_analysis::{combination_terms, compose_response};
+    use sepika_solver::statics::linear::segments::SegmentSolver;
+    let (mut work, report) =
+        crate::segment_analysis::prepare_segments(input, settings).map_err(|e| e.to_string())?;
+    let mut notices: Vec<_> = report.notices.into_iter().map(|d| d.message).collect();
+    let (_, _, support_errors) = check_floor(&work)?;
+    notices.extend(support_errors);
+    let stations = sepika_design_jp::design_position::girder_attachments(&work)?;
+    let mut cases = Vec::new();
+    let mut failures = HashMap::new();
+    let results = SegmentSolver::girder_cases(&work, &stations).map_err(|e| format!("{e:?}"))?;
+    let counts: Vec<_> = work
+        .load_cases
+        .iter()
+        .map(|case| case.member.len())
+        .collect();
+    for (case, (id, result)) in work.load_cases.iter_mut().zip(results) {
+        match result {
+            Ok(run) => {
+                case.member.extend(run.transfers);
+                cases.push((id, run.response));
+            }
+            Err(e) => {
+                failures.insert(id, format!("{}　{e}", case.name));
+            }
+        }
+    }
+    let rows = check_frames_at(
+        &work,
+        settings,
+        DesignTargets::All,
+        stations.clone(),
+        |source, terms| {
+            let DesignLoad::Combination(id) = source else {
+                return Err("荷重組合せが必要です".into());
+            };
+            if combination_terms(&work, id)? != terms || terms.is_empty() {
+                return Err("検定用の荷重組合せを確認できません".into());
+            }
+            for (case, _) in terms {
+                if let Some(reason) = failures.get(case) {
+                    return Err(reason.clone());
+                }
+            }
+            let selected =
+                compose_response(terms, &cases, || Err("構成ケースがありません".into()))?;
+            Ok(VerifiedFrame {
+                selected: std::borrow::Cow::Owned(selected),
+                cases: cases.iter().map(|(id, r)| (*id, r)).collect(),
+            })
+        },
+    );
+    for (case, count) in work.load_cases.iter_mut().zip(counts) {
+        case.member.truncate(count);
+    }
+    Ok(GirderChecks {
+        prepared: work,
+        rows,
+        notices,
+        attachments: stations,
+    })
+}
+
 struct GravityResponse {
     forces: Result<Vec<(ElemId, sepika_element::frame::beam::MemberForces)>, String>,
     beam: Vec<(ElemId, GirderColumnFaceEnds)>,
@@ -50,13 +122,23 @@ pub fn check_frames<'a>(
     model: &Model,
     settings: &AnalysisSettings,
     targets: DesignTargets,
+    response: impl FnMut(DesignLoad, &[(LoadCaseId, f64)]) -> Result<VerifiedFrame<'a>, String>,
+) -> Vec<DesignCheck> {
+    check_frames_at(model, settings, targets, HashMap::new(), response)
+}
+
+fn check_frames_at<'a>(
+    model: &Model,
+    settings: &AnalysisSettings,
+    targets: DesignTargets,
+    attachments: HashMap<ElemId, Vec<f64>>,
     mut response: impl FnMut(DesignLoad, &[(LoadCaseId, f64)]) -> Result<VerifiedFrame<'a>, String>,
 ) -> Vec<DesignCheck> {
     let (expanded, wall_index) = sepika_core::wall_expand::with_wall_index(model);
     let mut run = DesignRun {
         settings,
         wall_index: wall_index.as_ref(),
-        prepared: PreparedMemberDesign::new(&expanded),
+        prepared: PreparedMemberDesign::new(&expanded).map(|p| p.with_attachments(attachments)),
         requirements: sepika_design_jp::design_load::GravityRequirements::new(
             &expanded,
             settings.rc_damage_control,

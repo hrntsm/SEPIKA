@@ -19,6 +19,9 @@ use sepika_math::solver::SolveError;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+mod girder;
+pub use girder::GirderCase;
+
 #[derive(Debug)]
 pub struct SegmentResponse {
     pub segment: FrameSegment,
@@ -352,17 +355,12 @@ impl SegmentSolver {
         })
     }
 
-    /// 同一ケースを集約済みの実効係数順に合成する。未定義のケースや非有限の応答はエラー。
-    pub fn response(
+    fn solve_cases(
         &mut self,
         name: &str,
         terms: &[(LoadCaseId, f64)],
-    ) -> Result<SegmentAnalysis, SolveError> {
-        let Mesh {
-            model,
-            parts,
-            parents,
-        } = &self.mesh;
+    ) -> Result<LoadCase, SolveError> {
+        let Mesh { model, parents, .. } = &self.mesh;
         let mut stiffness = [None, None];
         let mut system = None;
         let mut loads = None;
@@ -421,8 +419,17 @@ impl SegmentSolver {
             );
             self.cases.insert(id, result);
         }
-        let loads =
-            loads.ok_or_else(|| SolveError::InvalidInput("荷重組合せに項がありません".into()))?;
+        loads.ok_or_else(|| SolveError::InvalidInput("荷重組合せに項がありません".into()))
+    }
+
+    /// 同一ケースを集約済みの実効係数順に合成する。未定義のケースや非有限の応答はエラー。
+    pub fn response(
+        &mut self,
+        name: &str,
+        terms: &[(LoadCaseId, f64)],
+    ) -> Result<SegmentAnalysis, SolveError> {
+        let loads = self.solve_cases(name, terms)?;
+        let parts = &self.mesh.parts;
         let sources = terms
             .iter()
             .map(|(id, k)| (&self.cases[id], *k))

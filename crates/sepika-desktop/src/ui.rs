@@ -800,6 +800,18 @@ impl Shell {
                 if cmd.is_empty() {
                     return;
                 }
+                if cmd
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|w| w.eq_ignore_ascii_case("bolts"))
+                {
+                    let result = s.project.beam_bolts(&cmd);
+                    if result.is_ok() {
+                        self.refresh_after_edit(&[]);
+                    }
+                    self.note_build(result, cx);
+                    return;
+                }
                 if let Some(name) = solve_case(&cmd) {
                     self.previous = cmd.clone();
                     self.solve(name.to_owned(), cx);

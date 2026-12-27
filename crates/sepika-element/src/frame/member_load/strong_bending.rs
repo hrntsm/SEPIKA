@@ -685,6 +685,13 @@ fn verify_bending_components(
 }
 
 impl LoadedFrameSection {
+    /// i端からの実距離 [mm] と同じ荷重通過後の断面力 [N, N·mm] を全6成分で照合する。
+    pub fn verify_right_cuts_mm(&self, stations_mm: &[(f64, [f64; 6])]) -> Result<(), String> {
+        verify_bending_stations_with(stations_mm, |x_mm| {
+            self.at_girder_check_end_mm(x_mm, self.length_mm(), true)
+        })
+    }
+
     /// 同じ解析応答の全長で符号付き強軸曲げの分布と最大需要を返す。
     /// 指定した実材軸長 [mm] や記録断面力と対応しない場合は理由付きエラー。
     pub fn full_span_strong_bending(

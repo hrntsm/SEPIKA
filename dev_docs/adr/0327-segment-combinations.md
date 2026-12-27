@@ -1,6 +1,6 @@
 # 解析区間のケース別応答から長期・短期の応力図を表示する
 
-Status: accepted
+Status: partially superseded by [ADR 0328](0328-girder-attachments.md)（新UIでの大梁の一括検定）
 
 [ADR 0326](0326-linear-frame-segments.md) の表示用線形応答を、準備済みの静的地震力と物件に登録した荷重組合せにも適用する。壁版、非線形解析、検定、解析結果の永続化に関する制限は継続する。
 

@@ -124,6 +124,7 @@ impl ConfirmedMemberResponse<'_> {
 
 /// 線形静的解析の荷重ケース・荷重係数による部材荷重の索引。
 pub struct StaticMemberLoads<'a> {
+    attachment_cuts: Option<&'a HashMap<ElemId, Vec<f64>>>,
     model: &'a Model,
     terms: &'a [(LoadCaseId, f64)],
     by_member: HashMap<ElemId, Vec<(f64, &'a MemberLoad)>>,
@@ -152,6 +153,12 @@ fn available_section_components(local: [f64; 6]) -> [Option<f64>; 6] {
 }
 
 impl<'a> StaticMemberLoads<'a> {
+    /// 区間応答から全長比×材長の左極限を直接回収し、釣合いを照合した取付断面だけを指定する。
+    pub fn with_attachment_cuts(mut self, cuts: &'a HashMap<ElemId, Vec<f64>>) -> Self {
+        self.attachment_cuts = Some(cuts);
+        self
+    }
+
     /// `model` と `terms` は対象の解析と同じ入力を指定する。由来が不明ならエラー。
     pub fn from_terms(
         model: &'a Model,
@@ -184,6 +191,7 @@ impl<'a> StaticMemberLoads<'a> {
             model,
             terms,
             by_member,
+            attachment_cuts: None,
         })
     }
 
@@ -271,6 +279,20 @@ impl<'a> StaticMemberLoads<'a> {
             return Err("有効な材軸長を取得できません");
         }
         let loads = self.for_member(elem.id);
+        // 旧保存応答では任意位置の実距離が残らない。区間から直接回収した断面に限り切断側が既知。
+        if self
+            .attachment_cuts
+            .and_then(|cuts| cuts.get(&elem.id))
+            .is_some_and(|v| v.contains(&xi))
+            && !elem
+                .rigid_zone
+                .face_stations(length_mm)
+                .into_iter()
+                .flatten()
+                .any(|(x, _)| x == xi)
+        {
+            return Ok(());
+        }
         if !loads.is_empty() {
             let frame = self
                 .frame(elem, length_mm)

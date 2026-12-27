@@ -176,6 +176,30 @@ impl PeriodChecks {
 }
 
 impl App {
+    /// 使用中の小梁符号に標準摩擦面の高力ボルト条件を設定する編集。径・面数・片端本数を確認する。
+    pub fn beam_bolt_edit(
+        &self,
+        symbol: &str,
+        input: sepika_core::model::SecondaryBeamBoltConnection,
+    ) -> Result<sepika_edit::SetSecondaryBeamBolts, String> {
+        let model = &self.core.model;
+        if !model.beams().any(|b| {
+            b.section
+                .and_then(|id| model.section(id))
+                .is_some_and(|s| s.name == symbol)
+        }) {
+            return Err(format!("使用中の小梁符号「{symbol}」がありません"));
+        }
+        if input.count == 0 {
+            return Err("小梁端部の高力ボルトは片端1本以上を指定してください".into());
+        }
+        sepika_design_jp::floor_bolt::allowable_bolt_shear(&input)?;
+        Ok(sepika_edit::SetSecondaryBeamBolts {
+            symbol: symbol.into(),
+            input: Some(input),
+        })
+    }
+
     /// 現入力と解析・設計条件の複製で一括静的解析と断面検定を実行する。保存結果は更新しない。
     pub fn ratio_preview_task(
         &self,
@@ -184,10 +208,52 @@ impl App {
         let analysis = self.core.analysis_cfg;
         let settings = DesignSettings::capture(&self.core);
         move || {
-            model.check_frame_analysis()?;
             if !model.combinations.iter().any(|c| !c.display_only) {
                 return Err("断面検定の対象となる荷重組合せがありません".into());
             }
+            let split = !model.frame_connections.is_empty()
+                && model
+                    .linear_frame_topology()?
+                    .segments
+                    .values()
+                    .any(|parts| parts.len() > 1);
+            if split
+                || (model.beams().next().is_some()
+                    && model.wall_plates.is_empty()
+                    && !model
+                        .elements
+                        .iter()
+                        .any(|e| e.kind == sepika_core::model::ElementKind::Wall))
+            {
+                let run = sepika_job::member_design::check_girders(&model, &analysis)?;
+                let bundle = ResultsBundle {
+                    design_rows: run.rows,
+                    check_all_combinations: true,
+                    ..Default::default()
+                };
+                let mut preview = RatioPreview::from_batch(&run.prepared, &bundle, run.notices);
+                for period in [&mut preview.long, &mut preview.short] {
+                    for (id, points) in &run.attachments {
+                        let Some(member) = period.members.get_mut(id) else {
+                            continue;
+                        };
+                        let length_mm = run
+                            .prepared
+                            .member_length(&run.prepared.elements[id.index()]);
+                        for station in &mut member.stations {
+                            if points.contains(&station.xi) {
+                                station.label = if station.xi == 0.5 {
+                                    "中央・取付".into()
+                                } else {
+                                    format!("取付 {:.0} mm", station.xi * length_mm)
+                                };
+                            }
+                        }
+                    }
+                }
+                return Ok(preview);
+            }
+            model.check_frame_analysis()?;
             let mut app = Box::<App>::default();
             if !app.load_model(model) {
                 return Err(app

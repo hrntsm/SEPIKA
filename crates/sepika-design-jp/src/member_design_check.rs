@@ -856,6 +856,7 @@ pub struct PreparedMemberDesign<'a> {
     elem_by_id: HashMap<ElemId, &'a ElementData>,
     frame_adjacency: sepika_core::adjacency::NodeAdjacency,
     girder_bracing: HashMap<ElemId, Vec<f64>>,
+    attachments: HashMap<ElemId, Vec<f64>>,
     rc_column_geometry: HashMap<ElemId, sepika_core::face_distance::RcColumnGirderFaces>,
 }
 
@@ -892,8 +893,15 @@ impl<'a> PreparedMemberDesign<'a> {
             elem_by_id,
             frame_adjacency,
             girder_bracing,
+            attachments: HashMap::new(),
             rc_column_geometry,
         })
+    }
+
+    /// 取付断面を含む応答の検定用。横補剛の採否や区間長は変えない。
+    pub fn with_attachments(mut self, positions: HashMap<ElemId, Vec<f64>>) -> Self {
+        self.attachments = positions;
+        self
     }
 
     pub fn check_saved(
@@ -964,7 +972,11 @@ fn run_member_design_checks_impl(
             m
         });
 
-    let steel_column_loads = StaticMemberLoads::from_terms(model, response_terms);
+    let member_loads = |terms| {
+        StaticMemberLoads::from_terms(model, terms)
+            .map(|loads| loads.with_attachment_cuts(&prepared.attachments))
+    };
+    let steel_column_loads = member_loads(response_terms);
     use crate::design_load::LoadAction;
     let action = verified
         .and_then(|load| load.state().ok())
@@ -1039,7 +1051,7 @@ fn run_member_design_checks_impl(
             },
             |a| a == LoadAction::Seismic,
         );
-    let gravity_loads = StaticMemberLoads::from_terms(model, options.gravity_load_terms);
+    let gravity_loads = member_loads(options.gravity_load_terms);
     let confirmed_without_gravity = solved.is_some_and(|response| {
         response.effective_terms().iter().all(|&(id, factor)| {
             factor == 0.0
@@ -1070,9 +1082,8 @@ fn run_member_design_checks_impl(
     let amplified_loads = amplified_terms
         .as_deref()
         .map_err(|&reason| reason)
-        .and_then(|terms| StaticMemberLoads::from_terms(model, Some(terms)));
-    let saved_beam_loads =
-        steel_beam_only.map(|terms| StaticMemberLoads::from_terms(model, Some(terms)));
+        .and_then(|terms| member_loads(Some(terms)));
+    let saved_beam_loads = steel_beam_only.map(|terms| member_loads(Some(terms)));
     let beam_span_loads = saved_beam_loads.as_ref().unwrap_or(&steel_column_loads);
     let confirmed_responses = solved.map(ConfirmedStaticResult::member_responses);
     let prepared_sections =
@@ -1901,7 +1912,7 @@ fn run_member_design_checks_impl(
         let special_column_faces = column_geometry.filter(|geometry| {
             !geometry.has_positive_span || geometry.ends.iter().any(Option::is_some)
         });
-        let positions = if let Some(stations) = rc_stations {
+        let mut positions = if let Some(stations) = rc_stations {
             stations.to_vec()
         } else {
             match (special_column_faces, &qd1_positions) {
@@ -1940,6 +1951,11 @@ fn run_member_design_checks_impl(
                 _ => default_positions(),
             }
         };
+        if let Some(points) = prepared.attachments.get(elem_id) {
+            positions.extend(points);
+            positions.sort_by(f64::total_cmp);
+            positions.dedup();
+        }
         if require_prepared_faces {
             for (side, face) in nominal_faces.into_iter().enumerate() {
                 if face.is_some() {
@@ -1954,8 +1970,8 @@ fn run_member_design_checks_impl(
                 member_checks.push((*elem_id, xi, CheckOutcome::Skipped { reason }));
             }
         }
-        if let Some(positions) = &qd1_positions {
-            for &pos in positions {
+        if qd1_positions.is_some() {
+            for &pos in &positions {
                 if let Some(reason) = station_issue(pos, &mf.at) {
                     member_checks.push((
                         *elem_id,

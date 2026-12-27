@@ -139,6 +139,46 @@ pub fn frame(input: &str, mode: usize) -> Result<Project> {
     )
 }
 impl Project {
+    pub fn beam_bolts(&mut self, cmd: &str) -> Result<String> {
+        let fields = cmd.split_whitespace().collect::<Vec<_>>();
+        let [_, symbol, grade, diameter, faces, count] = fields.as_slice() else {
+            bail!("bolts 小梁符号 種類 径 摩擦面数 片端本数　例 bolts B1 F10T M20 1 3")
+        };
+        let bolt = match grade.to_ascii_uppercase().as_str() {
+            "F10T" => HighStrengthBolt::F10T,
+            "F8T" => HighStrengthBolt::F8TGalvanized,
+            _ => bail!("F10T または F8T（溶融亜鉛めっき）を指定してください"),
+        };
+        let input = SecondaryBeamBoltConnection {
+            bolt,
+            diameter_mm: diameter
+                .trim_start_matches(['M', 'm'])
+                .parse()
+                .map_err(|_| anyhow!("径を確認してください"))?,
+            friction_surfaces: faces
+                .parse()
+                .map_err(|_| anyhow!("摩擦面数を確認してください"))?,
+            count: count
+                .parse()
+                .map_err(|_| anyhow!("片端本数を確認してください"))?,
+            nonstandard_friction_surface: false,
+        };
+        let text = format!(
+            "{symbol}　{} M{}　{}面　片端{}本　{}",
+            bolt.label(),
+            input.diameter_mm,
+            input.friction_surfaces,
+            input.count,
+            input.friction_surface_label()
+        );
+        let op = self
+            .session
+            .beam_bolt_edit(symbol, input)
+            .map_err(anyhow::Error::msg)?;
+        self.commit(vec![Box::new(op)], "小梁端部の高力ボルト")?;
+        Ok(text)
+    }
+
     pub fn commit(&mut self, ops: Vec<Edit>, label: &str) -> Result<()> {
         ensure!(!ops.is_empty(), "変更対象がありません");
         let changed = self
@@ -1106,10 +1146,111 @@ mod tests {
     }
 
     #[test]
-    fn 分割した解析区間を短い独立材として検定しない() {
+    fn 剛接した直交大梁の集中モーメントを無視して短い独立材として検定しない() {
         let (s, _, _, _) = branch_without_plates();
-        let reason = s.project.session.ratio_preview_task()().unwrap_err();
-        assert!(reason.contains("一本単位"), "{reason}");
+        let v = s.project.session.ratio_preview_task()().unwrap();
+        assert!(v.long.failures.iter().any(|e| e.contains("全長の釣合い")));
+        assert!(v.long.members.is_empty());
+    }
+
+    #[test]
+    fn 小梁を三等分配置した大梁の検定に両取付点を含む() {
+        let mut s = bay();
+        let rs = regions(&s, View::Plan);
+        let d = divide(s.project.model(), &rs[0], Some(SectionId(2)), 3, false).unwrap();
+        s.project.commit(d.ops, "小梁").unwrap();
+        omit_plates(&mut s);
+        assert!(
+            s.project.session.ratio_preview_task()()
+                .unwrap_err()
+                .contains("高力ボルト")
+        );
+        assert!(s.project.beam_bolts("bolts B1 F10T M20 1 0").is_err());
+        assert!(s.project.beam_bolts("bolts B1 F10T M21 1 3").is_err());
+        s.project.beam_bolts("bolts B1 F10T M20 1 3").unwrap();
+        let v = s.project.session.ratio_preview_task()().unwrap();
+        for p in [&v.long, &v.short] {
+            assert!(p.failures.is_empty(), "{:?}", p.failures);
+            let hosts = p
+                .members
+                .values()
+                .filter(|m| m.stations.len() == 5)
+                .collect::<Vec<_>>();
+            assert_eq!(hosts.len(), 2, "{:?}", p.members.keys());
+            for m in hosts {
+                assert_eq!(
+                    m.stations.iter().map(|s| s.xi).collect::<Vec<_>>(),
+                    [0., 1. / 3., 0.5, 2. / 3., 1.]
+                );
+                assert!(m.peak.ratio.is_some(), "{m:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn ブレースを取り付けた大梁の全長と取付点の支配組合せを保つ() {
+        let mut s = bay();
+        let m = s.project.model();
+        let a = point_at(m, [0., 0., 0.]).unwrap();
+        let b = point_at(m, [3000., 0., 3500.]).unwrap();
+        let host = m
+            .elements
+            .iter()
+            .find(|e| m.interior_fraction(e.id, b.mm).is_some())
+            .unwrap()
+            .id;
+        let d = line_at(
+            &s.project,
+            Tool::Brace,
+            a,
+            b,
+            Some(SectionId(4)),
+            [None, Some((host, AttachmentPosition::FromI(3000.)))],
+        )
+        .unwrap();
+        s.project.commit(d.ops, "ブレース").unwrap();
+        omit_plates(&mut s);
+        let v = s.project.session.ratio_preview_task()().unwrap();
+        for p in [&v.long, &v.short] {
+            assert!(p.failures.is_empty(), "{:?}", p.failures);
+            let m = &p.members[&host];
+            assert_eq!(
+                m.stations.iter().map(|s| s.xi).collect::<Vec<_>>(),
+                [0., 1. / 3., 0.5, 1.]
+            );
+            let r = &m.stations[1];
+            assert_eq!(r.label, "取付 3000 mm");
+            assert!(
+                !r.peak.combination.is_empty() && r.peak.ratio.is_some(),
+                "{r:?}"
+            );
+            assert_eq!(r.cases.len(), p.combinations.len());
+            assert!(r.peak.detail.contains("lb=9000 mm"), "{r:?}");
+        }
+        let rs = regions(&s, View::Plan);
+        let d = divide(s.project.model(), &rs[0], Some(SectionId(2)), 3, false).unwrap();
+        s.project.commit(d.ops, "小梁").unwrap();
+        s.project.beam_bolts("bolts B1 F10T M20 1 3").unwrap();
+        omit_plates(&mut s);
+        let combined = s.project.session.ratio_preview_task()().unwrap();
+        for p in [&combined.long, &combined.short] {
+            assert!(p.failures.is_empty(), "{:?}", p.failures);
+            let m = &p.members[&host];
+            assert_eq!(
+                m.stations.iter().map(|s| s.xi).collect::<Vec<_>>(),
+                [0., 1. / 3., 0.5, 2. / 3., 1.]
+            );
+            assert!(m.stations[1].peak.ratio.is_some());
+            assert!(
+                m.stations
+                    .iter()
+                    .any(|row| row.peak.detail.contains("lb=3000 mm")),
+                "{m:?}"
+            );
+        }
+        let coincident = &combined.long.members[&host].stations[1].peak;
+        assert_eq!(coincident.item, "せん断");
+        assert!(coincident.detail.starts_with("j端側"));
     }
 
     #[test]

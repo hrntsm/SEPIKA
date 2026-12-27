@@ -308,7 +308,7 @@ impl Shell {
         self.drag = None;
         self.picking = None;
     }
-    fn refresh_after_edit(&mut self, keys: &[String]) {
+    pub(super) fn refresh_after_edit(&mut self, keys: &[String]) {
         let s = &mut self.state;
         s.set_level(s.level);
         s.set_axis(s.axis);
@@ -1023,6 +1023,9 @@ impl Controls<'_, '_> {
                 (2..=5).map(|n| btn(&format!("1/{n}"), Choice(n), e.mode == n).flex_1()),
             ));
             if t == Tool::Beam {
+                box_ = box_.child(tip(
+                    "配置後の高力ボルト入力　bolts 符号 種類 径 摩擦面数 片端本数",
+                ));
                 box_ = box_.child(
                     row()
                         .my(px(6.))

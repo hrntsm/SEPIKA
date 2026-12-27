@@ -196,36 +196,7 @@ pub fn analyze_segments(
     settings: &AnalysisSettings,
     name: &str,
 ) -> JobResult<LinearPreview> {
-    input
-        .validate_reference_ids()
-        .map_err(|e| JobError::InvalidInput(e.to_string()))?;
-    input
-        .linear_frame_topology()
-        .map_err(JobError::InvalidInput)?;
-    let mut work = input.clone();
-    let connections = std::mem::take(&mut work.frame_connections);
-    let report = prepare_model_for_analysis(&mut work, settings, None)?;
-    if report.nodes_renumbered
-        || input.nodes.len() > work.nodes.len()
-        || input
-            .nodes
-            .iter()
-            .zip(&work.nodes)
-            .any(|(a, b)| a.id != b.id || a.coord != b.coord)
-        || input
-            .elements
-            .iter()
-            .filter(|e| e.is_member_load_target())
-            .any(|e| {
-                work.element(e.id)
-                    .is_none_or(|w| e.nodes != w.nodes || e.kind != w.kind)
-            })
-    {
-        return Err(JobError::InvalidInput(
-            "準備計算で節点・部材の対応が変わったため区間を特定できません".into(),
-        ));
-    }
-    work.frame_connections = connections;
+    let (work, report) = prepare_segments(input, settings)?;
     let sources = sources(&work);
     let lookup = if name.eq_ignore_ascii_case("LL")
         && !sources.iter().any(|s| s.name.eq_ignore_ascii_case(name))
@@ -256,6 +227,43 @@ pub fn analyze_segments(
         active,
         solver,
     })
+}
+
+pub(crate) fn prepare_segments(
+    input: &Model,
+    settings: &AnalysisSettings,
+) -> JobResult<(Model, crate::PrepareReport)> {
+    input
+        .validate_reference_ids()
+        .map_err(|e| JobError::InvalidInput(e.to_string()))?;
+    input
+        .linear_frame_topology()
+        .map_err(JobError::InvalidInput)?;
+    let mut work = input.clone();
+    let connections = std::mem::take(&mut work.frame_connections);
+    let report = prepare_model_for_analysis(&mut work, settings, None)?;
+    if report.nodes_renumbered
+        || input.nodes.len() > work.nodes.len()
+        || input
+            .nodes
+            .iter()
+            .zip(&work.nodes)
+            .any(|(a, b)| a.id != b.id || a.coord != b.coord)
+        || input
+            .elements
+            .iter()
+            .filter(|e| e.is_member_load_target())
+            .any(|e| {
+                work.element(e.id)
+                    .is_none_or(|w| e.nodes != w.nodes || e.kind != w.kind)
+            })
+    {
+        return Err(JobError::InvalidInput(
+            "準備計算で節点・部材の対応が変わったため区間を特定できません".into(),
+        ));
+    }
+    work.frame_connections = connections;
+    Ok((work, report))
 }
 
 #[cfg(test)]
@@ -342,6 +350,77 @@ mod tests {
         for i in 0..2 {
             six(after.disp[i], before.disp[i], 1e-11);
         }
+    }
+
+    #[test]
+    fn 取付点で集中部材荷重と節点力が重なっても全長の検定用応力に一度だけ反映する() {
+        use sepika_solver::common::member_response::StaticMemberLoads;
+        let mut m = cantilever();
+        let node = cut(&mut m, 2400.);
+        cut(&mut m, 4800.);
+        m.load_cases[0].member.push(MemberLoad::manual(
+            HOST,
+            DOWN,
+            MemberLoadKind::Point {
+                a: 2400.,
+                p: 10000.,
+            },
+        ));
+        m.load_cases[0]
+            .nodal
+            .push(NodalLoad::manual(node, [1500., 0., -2000., 0., 0., 0.]));
+        m.load_cases[0]
+            .nodal
+            .push(NodalLoad::manual(NodeId(1), [0., 0., -3000., 0., 0., 0.]));
+        let (mut work, _) = prepare_segments(&m, &AnalysisSettings::default()).unwrap();
+        let points = sepika_design_jp::design_position::girder_attachments(&work).unwrap();
+        let (_, case) = SegmentSolver::girder_cases(&work, &points)
+            .unwrap()
+            .into_iter()
+            .find(|(id, _)| *id == LoadCaseId(0))
+            .unwrap();
+        let case = case.unwrap();
+        assert_eq!(case.response.member_forces.len(), 1);
+        let (id, forces) = &case.response.member_forces[0];
+        assert_eq!(*id, HOST);
+        let at = |xi| forces.at.iter().find(|(p, _)| *p == xi).unwrap().1;
+        six(at(0.), [1500., 15000., 0., 0., 0., -46.8e6], 1e-4);
+        six(at(0.4), [1500., 15000., 0., 0., 0., -10.8e6], 1e-4);
+        six(at(0.5), [0., 3000., 0., 0., 0., -9e6], 1e-4);
+        six(at(0.8), [0., 3000., 0., 0., 0., -3.6e6], 1e-4);
+        work.load_cases[0].member.extend(case.transfers);
+        let terms = [(LoadCaseId(0), 1.)];
+        let loads = StaticMemberLoads::from_terms(&work, Some(&terms)).unwrap();
+        assert!(loads
+            .point_load_right_forces(&work.elements[0], 0.4, at(0.4).map(Some))
+            .is_err());
+        let right = loads
+            .with_attachment_cuts(&points)
+            .point_load_right_forces(&work.elements[0], 0.4, at(0.4).map(Some))
+            .unwrap()
+            .unwrap();
+        six(
+            right.map(Option::unwrap),
+            [0., 3000., 0., 0., 0., -10.8e6],
+            1e-4,
+        );
+    }
+
+    #[test]
+    fn 取付点の集中曲げを無視して全長の釣合いを確定しない() {
+        let mut m = cantilever();
+        let node = cut(&mut m, 2400.);
+        m.load_cases[0]
+            .nodal
+            .push(NodalLoad::manual(node, [0., 0., 0., 0., 2e6, 0.]));
+        let (work, _) = prepare_segments(&m, &AnalysisSettings::default()).unwrap();
+        let points = sepika_design_jp::design_position::girder_attachments(&work).unwrap();
+        let (_, case) = SegmentSolver::girder_cases(&work, &points)
+            .unwrap()
+            .into_iter()
+            .find(|(id, _)| *id == LoadCaseId(0))
+            .unwrap();
+        assert!(case.err().unwrap().contains("全長の釣合い"));
     }
 
     #[test]
