@@ -227,7 +227,7 @@ pub(super) fn drawing(
             b.child(
                 div()
                     .text_color(rgb(HOT))
-                    .child("変断面の解析・検定は未対応"),
+                    .child("自重は実形状・弾性剛性は中央断面"),
             )
         })
         .when(girder, |b| {

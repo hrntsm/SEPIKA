@@ -367,6 +367,22 @@ fn generate_stories_impl(
     }
 
     let distribute = |target: &mut Vec<f64>, item: &SelfWeightItem, basis: Basis| match item {
+        SelfWeightItem::Girder {
+            elem_idx,
+            design,
+            physical,
+            body,
+        } => {
+            let elem = &model.elements[*elem_idx];
+            let load = match basis {
+                Basis::Load => design,
+                Basis::MassEquiv => physical,
+                Basis::Matrix => body,
+            };
+            let (i, j) = static_reactions(load, model.member_length(elem));
+            target[elem.nodes[0].index()] += i;
+            target[elem.nodes[1].index()] += j;
+        }
         SelfWeightItem::Upstand { elem_idx, segments } => {
             if basis != Basis::Matrix {
                 let elem = &model.elements[*elem_idx];

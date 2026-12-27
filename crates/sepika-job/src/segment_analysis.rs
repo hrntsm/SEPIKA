@@ -1,5 +1,5 @@
 //! 元材への準備計算と、区間単位の線形静的応答。
-use crate::{prepare_model_for_analysis, AnalysisSettings, JobError, JobResult};
+use crate::{AnalysisSettings, JobError, JobResult};
 use sepika_core::{
     diagnostic::Diagnostic,
     ids::LoadCaseId,
@@ -241,7 +241,7 @@ pub(crate) fn prepare_segments(
         .map_err(JobError::InvalidInput)?;
     let mut work = input.clone();
     let connections = std::mem::take(&mut work.frame_connections);
-    let report = prepare_model_for_analysis(&mut work, settings, None)?;
+    let report = crate::prepare::prepare_linear_members(&mut work, settings)?;
     if report.nodes_renumbered
         || input.nodes.len() > work.nodes.len()
         || input
@@ -529,6 +529,103 @@ mod tests {
         }
     }
 
+    fn haunched(end: sepika_core::model::GirderEnd) -> Model {
+        use sepika_core::model::{GirderEndProfile, ProfileAlignment, ProfileLength};
+        use sepika_core::section_shape::SectionShape;
+        let mut m = cantilever();
+        m.stories.push(sepika_core::model::Story::new(
+            sepika_core::ids::StoryId(0),
+            "梁階".into(),
+            Some(3000.),
+            Some(0.),
+        ));
+        m.stories.push(sepika_core::model::Story::new(
+            sepika_core::ids::StoryId(1),
+            "上階".into(),
+            Some(6000.),
+            Some(0.),
+        ));
+        m.load_cases = sepika_core::model::default_load_cases();
+        m.girder_profiles.push(GirderEndProfile {
+            story: m.stories[0].id,
+            symbol: "S2".into(),
+            end,
+            from_face: false,
+            shape: Some(SectionShape::SteelH {
+                height: 600.,
+                width: 400.,
+                web_thick: 13.,
+                flange_thick: 21.,
+                root_r: Some(0.),
+            }),
+            constant: ProfileLength::Mm(900.),
+            haunch: ProfileLength::Mm(600.),
+            alignment: ProfileAlignment::Top,
+        });
+        m
+    }
+
+    #[test]
+    fn ハンチ自重の合力と一次モーメントを左右で照合しハンチ内の分割でも保存する() {
+        use sepika_core::model::GirderEnd;
+        // ウェブ増分 2,600 mm²。矩形 900 mm と三角形 600 mm の図心は端から 450・1,100 mm。
+        for (end, x_mm, my_nmm) in [
+            (GirderEnd::I, 1200., -30464515.5),
+            (GirderEnd::J, 4800., -31634008.5),
+        ] {
+            let mut m = haunched(end);
+            let before = run(&m, "DL");
+            assert_eq!(before.loads.member.len(), 3);
+            cut(&mut m, x_mm);
+            let after = run(&m, "DL");
+            for run in [&before, &after] {
+                let reactions = &run.support_reactions.as_ref().unwrap().nodes;
+                assert!(reactions.iter().any(|(id, _)| *id == NodeId(0)));
+                for (id, values) in reactions {
+                    let expected = if *id == NodeId(0) {
+                        [0., 0., 10349.754, 0., my_nmm, 0.]
+                    } else {
+                        [0.; 6]
+                    };
+                    six(*values, expected, 1e-5);
+                }
+                six(
+                    run.member_cut_mm(HOST, 0.).unwrap().forces,
+                    [0., 10349.754, 0., 0., 0., my_nmm],
+                    1e-5,
+                );
+            }
+            six(before.disp[1], after.disp[1], 1e-10);
+            assert_eq!(after.loads.member.len(), 4);
+            let at = after.member_cut_mm(HOST, x_mm).unwrap();
+            six(at.forces, at.j_side.unwrap(), 1e-5);
+            assert_eq!(m.sections.len(), 3);
+            assert!(m.member_end_sections.is_empty());
+        }
+    }
+
+    #[test]
+    fn 端部を増厚しても同じ先端荷重に対する弾性変位は中央断面で決まる() {
+        use sepika_core::model::GirderEnd;
+        let mut m = haunched(GirderEnd::I);
+        m.load_cases = cantilever().load_cases;
+        m.load_cases[0]
+            .nodal
+            .push(NodalLoad::manual(NodeId(1), [0., 0., -10000., 0., 0., 0.]));
+        let (work, _) = prepare_segments(&m, &AnalysisSettings::default()).unwrap();
+        let elem = &work.elements[0];
+        use sepika_core::model::MemberPosition::*;
+        assert_eq!(
+            [I, Center, J].map(|pos| work.member_section_at(elem, pos).unwrap().depth),
+            [600., 400., 400.]
+        );
+        let actual = run(&m, "P");
+        m.girder_profiles.clear();
+        let reference = run(&m, "P");
+        assert!(reference.disp[1][2] < 0.);
+        six(actual.disp[1], reference.disp[1], 1e-11);
+    }
+
     #[test]
     fn 自重を一本で生成し二重計上せず分割する() {
         let mut m = cantilever();
@@ -631,7 +728,7 @@ mod tests {
         tail.nodes[0] = node;
         m.elements[0].nodes[1] = node;
         m.elements.push(tail);
-        prepare_model_for_analysis(&mut m, &AnalysisSettings::default(), None).unwrap();
+        crate::prepare_model_for_analysis(&mut m, &AnalysisSettings::default(), None).unwrap();
         let manual = crate::compute::compute_linear_static(m, LoadCaseId(0)).unwrap();
         assert_eq!(manual.disp.len(), auto.disp.len());
         for (a, b) in auto.disp.iter().zip(manual.disp) {

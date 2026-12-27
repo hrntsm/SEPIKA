@@ -52,6 +52,15 @@ pub fn self_weight_case_content(
 
     for item in enumerate_self_weight(model, load_cfg)? {
         match item {
+            SelfWeightItem::Girder {
+                elem_idx, design, ..
+            } => {
+                member.push(MemberLoad::auto(
+                    model.elements[elem_idx].id,
+                    DIR_DOWN,
+                    design,
+                ));
+            }
             SelfWeightItem::Upstand { elem_idx, segments } => {
                 member.extend(
                     segments
@@ -533,6 +542,15 @@ mod tests {
             .unwrap()
             .iter()
             .map(|item| match item {
+                SelfWeightItem::Girder {
+                    design, elem_idx, ..
+                } => {
+                    let (i, j) = crate::simple_beam::static_reactions(
+                        design,
+                        model.member_length(&model.elements[*elem_idx]),
+                    );
+                    i + j
+                }
                 SelfWeightItem::Upstand { segments, .. } => {
                     segments.iter().map(|s| s.design_weight_n).sum()
                 }

@@ -8,7 +8,8 @@
 | [0327](../0327-segment-combinations.md) | 解析区間のケース別応答から長期・短期の応力図を表示する | [0328](../0328-girder-attachments.md) |
 | [0328](../0328-girder-attachments.md) | 取付点で分割した大梁を元の一本として断面検定する | [0329](../0329-girder-moment-transfer.md) |
 | [0329](../0329-girder-moment-transfer.md) | 大梁の取付点で局所三軸のモーメントを伝達する | — |
-| [0330](../0330-girder-profiles.md) | 階・符号ごとに保持する大梁の端部断面長・ハンチ長と解析の適用境界 | — |
+| [0330](../0330-girder-profiles.md) | 階・符号ごとに保持する大梁の端部断面長・ハンチ長 | [0331](../0331-girder-profile-analysis.md) |
+| [0331](../0331-girder-profile-analysis.md) | 変断面大梁の区間別自重・中央断面剛性・一本の検定 | — |
 | [0307](../0307-calculation-report.md) | 電子計算書の根拠・記載事項・章構成の分離、版の固定と PDF 組版 | — |
 | [0302](../0302-diagnostic-report.md) | 診断の工程別集計と現在の診断・保存時の記録の区別 | — |
 | [0301](../0301-diagnostic-codes.md) | 診断コードの発番元・担当の区別と番号の維持 | — |

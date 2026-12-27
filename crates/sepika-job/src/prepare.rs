@@ -320,7 +320,33 @@ pub fn prepare_model(
     design_period: Option<f64>,
     initialize_stories: bool,
 ) -> Result<PrepareReport, JobError> {
-    prepare_model_for_load_sync(model, settings, design_period, initialize_stories, None).0
+    prepare_model_for_load_sync(
+        model,
+        settings,
+        design_period,
+        initialize_stories,
+        None,
+        ValidationScope::Analysis,
+    )
+    .0
+}
+
+pub(crate) fn prepare_linear_members(
+    model: &mut Model,
+    settings: &AnalysisSettings,
+) -> Result<PrepareReport, JobError> {
+    model
+        .prepare_girder_profiles()
+        .map_err(JobError::InvalidInput)?;
+    prepare_model_for_load_sync(
+        model,
+        settings,
+        None,
+        false,
+        None,
+        ValidationScope::Segments,
+    )
+    .0
 }
 
 /// 荷重同期で割当領域の再構築前に必要な入力を検証する。キャッシュ利用時も必要。
@@ -331,19 +357,24 @@ pub fn validate_load_sync_inputs(model: &Model) -> Result<(), String> {
 enum ValidationScope {
     LoadSync,
     Analysis,
+    Segments,
 }
 
 fn validate_inputs(model: &Model, scope: ValidationScope) -> Result<(), String> {
-    model.check_frame_analysis()?;
+    if matches!(scope, ValidationScope::Segments) {
+        model.linear_frame_topology()?;
+    } else {
+        model.check_frame_analysis()?;
+    }
     sepika_design_jp::floor_bolt::validate_beam_bolt_inputs(model)?;
-    if matches!(scope, ValidationScope::Analysis) {
+    if !matches!(scope, ValidationScope::LoadSync) {
         model.validate_wall_plate_openings()?;
         model.validate_load_case_ids()?;
         model.validate_standard_seismic_cases()?;
         model.validate_wall_primary_materials()?;
     }
     validate_panel_generation_references(model)?;
-    if matches!(scope, ValidationScope::Analysis) {
+    if !matches!(scope, ValidationScope::LoadSync) {
         model.validate_member_load_directions()?;
         model
             .validate_frame_node_counts()
@@ -351,7 +382,7 @@ fn validate_inputs(model: &Model, scope: ValidationScope) -> Result<(), String> 
         model.validate_section_uses().map_err(|e| e.to_string())?;
     }
     model.validate_local_frames()?;
-    if matches!(scope, ValidationScope::Analysis) {
+    if !matches!(scope, ValidationScope::LoadSync) {
         model
             .validate_section_properties()
             .map_err(|e| e.to_string())?;
@@ -436,6 +467,7 @@ impl<'a> LoadSync<'a> {
             design_period,
             initialize_stories,
             Some(self.assigned),
+            ValidationScope::Analysis,
         );
         LoadSyncResult {
             model,
@@ -464,10 +496,9 @@ fn prepare_model_for_load_sync(
     design_period: Option<f64>,
     initialize_stories: bool,
     assigned: Option<Model>,
+    scope: ValidationScope,
 ) -> (Result<PrepareReport, JobError>, Vec<(LoadCaseId, String)>) {
-    if let Err(error) =
-        validate_inputs(model, ValidationScope::Analysis).map_err(JobError::InvalidInput)
-    {
+    if let Err(error) = validate_inputs(model, scope).map_err(JobError::InvalidInput) {
         return (Err(error), Vec::new());
     }
     let story_inputs = if initialize_stories || !model.stories.is_empty() {

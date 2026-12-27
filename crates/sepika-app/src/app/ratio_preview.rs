@@ -231,6 +231,7 @@ impl App {
                     .values()
                     .any(|parts| parts.len() > 1);
             if split
+                || !model.resolve_girder_profiles()?.is_empty()
                 || (model.beams().next().is_some()
                     && model.wall_plates.is_empty()
                     && !model

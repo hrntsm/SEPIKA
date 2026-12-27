@@ -211,7 +211,7 @@ pub fn edit(
         if resolved.is_empty() {
             ""
         } else {
-            "変断面の解析・検定は対象外"
+            "自重は実形状・弾性剛性は中央断面"
         }
     );
     d.ops.push(Box::new(SetGirderProfiles(rules.clone())));
@@ -281,8 +281,19 @@ mod tests {
                 .unwrap_err()
                 .contains("変断面")
         );
-        assert!(p.session.linear_preview_task("DL".into())().is_err());
-        assert!(p.session.ratio_preview_task()().is_err());
+        let id = ElemId(p.members[i].element.unwrap() as u32);
+        let result = p.session.linear_preview_task("DL".into())().unwrap();
+        assert_eq!(result.single.response.members[&id].len(), 1);
+        let checks = p.session.ratio_preview_task()().unwrap();
+        for period in [&checks.long, &checks.short] {
+            assert!(period.failures.is_empty(), "{:?}", period.failures);
+            let beam = &period.members[&id];
+            assert_eq!(
+                beam.stations.iter().map(|s| s.xi).collect::<Vec<_>>(),
+                [0., 0.5, 1.]
+            );
+            assert!(beam.stations.iter().all(|s| s.peak.ratio.is_some()));
+        }
         let path =
             std::env::temp_dir().join(format!("sepika-profile-{}.ovika", std::process::id()));
         p.save(path.clone()).unwrap();

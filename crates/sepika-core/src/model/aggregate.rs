@@ -1170,7 +1170,13 @@ impl Model {
             };
             sm.display_local_axis = None;
         }
-        model.axes.clear();
+        if !model
+            .girder_profiles
+            .iter()
+            .any(|p| matches!(p.end, GirderEnd::Axis(_)))
+        {
+            model.axes.clear();
+        }
         for slab in &mut model.slabs {
             slab.plate.top_reinforcement = None;
         }

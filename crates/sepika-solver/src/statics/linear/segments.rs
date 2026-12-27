@@ -226,6 +226,8 @@ impl Mesh {
             return Err("区間対応の線形解析は壁版・壁要素を含むモデルに未対応です".into());
         }
         let mut model = input.clone();
+        let profiles = model.prepare_girder_profiles()?;
+        model.girder_profiles.clear();
         model.frame_connections.clear();
         for &coord in &topology.nodes_mm[input.nodes.len()..] {
             model.nodes.push(Node {
@@ -244,7 +246,7 @@ impl Mesh {
             let split = spans.len() > 1;
             if split
                 && (original.end_offsets_mm != [[0.; 3]; 2]
-                    || input.has_member_end_sections(original))
+                    || (input.has_member_end_sections(original) && !profiles.contains_key(&member)))
             {
                 return Err(format!(
                     "部材 #{} の端部偏心・端部別断面を含む分割は未対応です",
@@ -303,6 +305,11 @@ impl Mesh {
                     segment,
                     length_mm,
                 });
+            }
+            if split && profiles.contains_key(&member) {
+                let [i, j] = model.member_end_sections(member);
+                model.set_member_end_sections(member, [i, None]);
+                model.set_member_end_sections(rows.last().unwrap().id, [None, j]);
             }
             parts.insert(member, rows);
         }

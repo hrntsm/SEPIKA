@@ -3077,6 +3077,119 @@ fn fireproof_model(shape: SectionShape, usage: sepika_core::model::FrameSectionU
 }
 
 #[test]
+fn ハンチの鋼材と被覆と仕上げを個別に積算し割増は鋼材だけに適用する() {
+    use sepika_core::model::{
+        FireproofKind, GirderEnd, GirderEndProfile, ProfileAlignment, ProfileLength, StoryFireproof,
+    };
+    let shape = |height| SectionShape::SteelH {
+        height,
+        width: 200.,
+        web_thick: 10.,
+        flange_thick: 16.,
+        root_r: Some(0.),
+    };
+    let mut m = fireproof_model(shape(400.), FrameSectionUse::Girder);
+    m.nodes[0].coord = [0., 0., 3000.];
+    m.nodes[1].coord = [6000., 0., 3000.];
+    m.stories = explicit_stories(&[3000., 6000.]);
+    m.stories[0].fireproof = StoryFireproof {
+        steel_kind: FireproofKind::Board,
+        steel_beam_area_weight: 0.001,
+        steel_column_area_weight: 0.,
+    };
+    m.load_cfg.as_mut().unwrap().finish_area_weight = vec![(ElemId(0), 0.0001)];
+    m.girder_profiles.push(GirderEndProfile {
+        story: StoryId(0),
+        symbol: m.sections[0].name.clone(),
+        end: GirderEnd::I,
+        from_face: false,
+        shape: Some(shape(600.)),
+        constant: ProfileLength::Mm(1000.),
+        haunch: ProfileLength::Mm(1000.),
+        alignment: ProfileAlignment::Top,
+    });
+    let cfg = m.load_cfg.as_ref().unwrap();
+    let mut totals = [0.; 3];
+    for item in enumerate_self_weight(&m, cfg).unwrap() {
+        let SelfWeightItem::Girder {
+            design,
+            physical,
+            body,
+            ..
+        } = item
+        else {
+            panic!()
+        };
+        for (sum, load) in totals.iter_mut().zip([design, physical, body]) {
+            let (i, j) = static_reactions(&load, 6000.);
+            *sum += i + j;
+        }
+    }
+    // 鋼材 63,480,000 mm³。被覆 7,800 N、仕上げ 660 N、付加線重量 2,400 N。
+    for (value, expected) in totals
+        .into_iter()
+        .zip([20328.042, 20144.97740793, 9284.97740793])
+    {
+        assert!((value - expected).abs() < 1e-6, "{value} ≠ {expected}");
+    }
+    let mut unsupported = m.clone();
+    if let Some(SectionShape::SteelH { web_thick, .. }) = &mut unsupported.girder_profiles[0].shape
+    {
+        *web_thick = 12.;
+    }
+    assert!(enumerate_self_weight(&unsupported, cfg)
+        .err()
+        .unwrap()
+        .contains("板厚"));
+}
+
+#[test]
+fn 角形鋼管の幅とせいが変わるハンチと反対端の段差を自重に含める() {
+    use sepika_core::model::{GirderEnd, GirderEndProfile, ProfileAlignment, ProfileLength};
+    let shape = |height, width| SectionShape::SteelBox {
+        height,
+        width,
+        thick: 10.,
+        horizontal_thick: 10.,
+        corner_r: Some(30.),
+    };
+    let mut m = fireproof_model(shape(400., 200.), FrameSectionUse::Girder);
+    m.nodes[0].coord = [0., 0., 3000.];
+    m.nodes[1].coord = [6000., 0., 3000.];
+    m.stories = explicit_stories(&[3000., 6000.]);
+    let reactions = |model: &Model| {
+        let (nodes, loads) =
+            crate::self_weight::self_weight_case_content(model, model.load_cfg.as_ref().unwrap())
+                .unwrap();
+        assert!(nodes.is_empty());
+        loads.iter().fold((0., 0.), |(i, j), load| {
+            let (a, b) = static_reactions(&load.kind, 6000.);
+            (i + a, j + b)
+        })
+    };
+    let (i0, j0) = reactions(&m);
+    for (end, section, length_mm, haunch_mm) in [
+        (GirderEnd::I, shape(600., 300.), 1000., 1000.),
+        (GirderEnd::J, shape(500., 200.), 500., 0.),
+    ] {
+        m.girder_profiles.push(GirderEndProfile {
+            story: StoryId(0),
+            symbol: m.sections[0].name.clone(),
+            end,
+            from_face: false,
+            shape: Some(section),
+            constant: ProfileLength::Mm(length_mm),
+            haunch: ProfileLength::Mm(haunch_mm),
+            alignment: ProfileAlignment::Top,
+        });
+    }
+    let (i, j) = reactions(&m);
+    // 追加体積は順に 6、3、1 L。i 端まわりの体積一次モーメントは 12.75 L·m。
+    assert!((i + j - i0 - j0 - 1491.5).abs() < 1e-6);
+    assert!((j - j0 - 316.94375).abs() < 1e-6);
+}
+
+#[test]
 fn fireproof_shapes_roles_and_weight_paths_agree_without_steel_markup() {
     use sepika_core::model::{FireproofKind, FrameSectionUse, StoryFireproof};
     let pi = std::f64::consts::PI;

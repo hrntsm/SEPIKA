@@ -1204,6 +1204,33 @@ mod tests {
     }
 
     #[test]
+    fn ハンチ途中の剛接でも元の大梁の検定位置とねじり判定を保つ() {
+        let (mut s, host, _, _) = branch_without_plates();
+        let index = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.element == Some(host.index()))
+            .unwrap();
+        s.select([index], crate::state::Selection::Replace);
+        let (d, _) = profile::edit(&s, 0, false, 0, "1800 1200 650,200,10,16,13").unwrap();
+        s.project.commit(d.ops, "ハンチ").unwrap();
+        let linear = s.project.session.linear_preview_task("DL".into())().unwrap();
+        assert_eq!(linear.single.response.members[&host].len(), 2);
+        let v = s.project.session.ratio_preview_task()().unwrap();
+        for period in [&v.long, &v.short] {
+            assert!(period.failures.is_empty(), "{:?}", period.failures);
+            let member = &period.members[&host];
+            assert_eq!(
+                member.stations.iter().map(|p| p.xi).collect::<Vec<_>>(),
+                [0., 2400. / 9000., 0.5, 1.]
+            );
+            assert!(member.peak.incomplete);
+            assert_ne!(member.peak.verdict, "OK");
+        }
+    }
+
+    #[test]
     fn 剛接した直交大梁の取付点でねじりを伝達し元材の検定を総合合格にしない() {
         let (s, host, child, _) = branch_without_plates();
         let v = s.project.session.ratio_preview_task()().unwrap();

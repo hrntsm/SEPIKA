@@ -257,12 +257,120 @@ impl Model {
         Ok(result)
     }
 
+    /// 線形解析用の作業モデルに端部断面を展開する。中央断面、部材 ID、元材長を維持する。
+    /// エラー時は作業モデルを破棄すること。
+    pub fn prepare_girder_profiles(
+        &mut self,
+    ) -> Result<BTreeMap<ElemId, [Option<ResolvedGirderEnd>; 2]>, String> {
+        let profiles = self.resolve_girder_profiles()?;
+        let mut generated = HashMap::new();
+        for (&id, ends) in &profiles {
+            let elem = &self.elements[id.index()];
+            let center_id = elem.section.ok_or("大梁の中央断面が未指定です")?;
+            let mut ids = self.member_end_sections(id);
+            for (side, end) in ends.iter().enumerate() {
+                let Some(end) = end else { continue };
+                let center = &self.sections[center_id.index()];
+                let assigned = ids[side].unwrap_or(center_id);
+                let source = self.section(assigned).ok_or("大梁の端部断面がありません")?;
+                let rule = &self.girder_profiles[end.rule];
+                let label = format!(
+                    "大梁 {} #{} {}端",
+                    rule.symbol,
+                    id.0,
+                    if side == 0 { "i" } else { "j" }
+                );
+                if let Some(shape) = &rule.shape {
+                    if source.shape.as_ref() != Some(shape) || source.material != center.material {
+                        let key = (center_id, end.rule);
+                        let section = if let Some(&saved) = generated.get(&key) {
+                            saved
+                        } else {
+                            let next = SectionId(self.sections.len() as u32);
+                            let mut name = format!("{}（端部{}）", center.name, next.0);
+                            while self.sections.iter().any(|s| s.name == name) {
+                                name.push('′');
+                            }
+                            let mut sec = shape.input_section(next, name)?;
+                            sec.frame_use = center.frame_use;
+                            sec.material = center.material;
+                            sec.rebar_material = center.rebar_material;
+                            sec.shear_rebar_material = center.shear_rebar_material;
+                            self.sections.push(sec);
+                            generated.insert(key, next);
+                            next
+                        };
+                        ids[side] = Some(section);
+                    }
+                }
+                let center = &self.sections[center_id.index()];
+                let section = self
+                    .section(ids[side].unwrap_or(center_id))
+                    .ok_or("端部断面がありません")?;
+                section
+                    .ensure_properties_resolved()
+                    .map_err(|e| format!("{label}　{e}"))?;
+                if end.haunch_mm > 0. && !linear_weight_transition(center, section) {
+                    return Err(format!("{label} のハンチは同一材料で板厚とフィレット半径・角Rが共通のH形鋼または角形鋼管に限ります。断面積を直線補間できません"));
+                }
+            }
+            self.validate_member_end_sections(id, ids)
+                .map_err(|e| e.to_string())?;
+            self.set_member_end_sections(id, ids);
+        }
+        Ok(profiles)
+    }
+
     pub(super) fn check_girder_profiles_for_analysis(&self) -> Result<(), String> {
         let active = self.resolve_girder_profiles()?;
         if let Some((id, ends)) = active.first_key_value() {
             let rule = &self.girder_profiles[ends.iter().flatten().next().unwrap().rule];
-            return Err(format!("{} {} #{} など{}本に端部断面長・ハンチ長の指定があります。変断面の自重・剛性・断面算定は未対応のため解析できません",self.stories[rule.story.index()].name,rule.symbol,id.0,active.len()));
+            return Err(format!("{} {} #{} など{}本に変断面の指定があります。新UIの区間対応の線形応力解析・断面算定を使用してください",self.stories[rule.story.index()].name,rule.symbol,id.0,active.len()));
         }
         Ok(())
+    }
+}
+
+fn linear_weight_transition(center: &Section, end: &Section) -> bool {
+    if center.id == end.id {
+        return true;
+    }
+    if center.material != end.material {
+        return false;
+    }
+    match (&center.shape, &end.shape) {
+        (
+            Some(SectionShape::SteelH {
+                web_thick: a,
+                flange_thick: b,
+                root_r: c,
+                ..
+            }),
+            Some(SectionShape::SteelH {
+                web_thick: x,
+                flange_thick: y,
+                root_r: z,
+                ..
+            }),
+        ) => (a, b, c) == (x, y, z),
+        (
+            Some(SectionShape::SteelBox {
+                thick: a,
+                horizontal_thick: b,
+                corner_r: c,
+                ..
+            }),
+            Some(SectionShape::SteelBox {
+                thick: x,
+                horizontal_thick: y,
+                corner_r: z,
+                ..
+            }),
+        ) => (a, b, c) == (x, y, z),
+        (
+            Some(SectionShape::RcBeamRect { b, d, .. }),
+            Some(SectionShape::RcBeamRect { b: x, d: y, .. }),
+        ) => (b, d) == (x, y),
+        _ => false,
     }
 }
