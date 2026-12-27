@@ -63,7 +63,7 @@ fn office() -> Result<Model, String> {
         story_heights: vec![SECOND_MM, ROOF_MM - SECOND_MM],
         story_names: vec!["1F".into(), "2F".into(), "RF".into()],
         sl_offsets_mm: vec![Some(0.); 3],
-        base_support: BaseSupport::Fixed,
+        base_support: BaseSupport::Pinned,
         slab_usage: Some(SlabUsage::Office),
         slab_concrete: "Fc24".into(),
         slab_thickness: 150.,
@@ -432,7 +432,7 @@ fn report_info(model: &Model) -> ReportInfo {
             ),
             (
                 "assumptions",
-                "柱脚固定、ブレース両端ピン。SC1の座屈長さは両軸とも例題の指定値6.4 m。階高は1階3.5 m、2階3.2 m。",
+                "柱脚はピン支持（並進3方向を拘束、回転3方向は自由）、ブレース両端ピン。SC1の座屈長さは両軸とも例題の指定値6.4 m。階高は1階3.5 m、2階3.2 m。",
             ),
             (
                 "specifications",
@@ -440,7 +440,7 @@ fn report_info(model: &Model) -> ReportInfo {
             ),
             (
                 "limits",
-                "閲覧用に設定した架空の建物。RC造とS造の接合部・鉄骨小梁のRC大梁への定着の詳細設計、敷地条件・外装・設備・基礎の検討は含まない。",
+                "閲覧用に設定した架空の建物。基礎梁は梁芯が柱下端より325 mm低く、柱側面と交差しないため長期たわみ計算の要否は未判定。判定には支持位置と曲げ変形区間の両端の一致を確認する必要がある。RC造とS造の接合部・鉄骨小梁のRC大梁への定着の詳細設計、敷地条件・外装・設備・基礎の検討は含まない。",
             ),
         ]
         .into_iter()
@@ -555,6 +555,34 @@ fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を�
         6
     );
     let results = app.state().scoped.results.as_ref().unwrap();
+    let supports: Vec<_> = model
+        .nodes
+        .iter()
+        .filter(|n| n.coord[2] == 0. && !model.is_automatic_seismic_master_restraint(n.id))
+        .collect();
+    assert_eq!(supports.len(), 16);
+    assert!(supports
+        .iter()
+        .all(|n| n.restraint == sepika_core::dof::Dof6Mask::PINNED));
+    assert_eq!(results.statics.len(), 5);
+    assert_eq!(results.combos.len(), 5);
+    for response in results
+        .statics
+        .iter()
+        .map(|(_, r)| r)
+        .chain((0..results.combos.len()).map(|i| results.combo_response(i).unwrap()))
+    {
+        let reactions = &response.support_reactions.as_ref().unwrap().nodes;
+        for node in &supports {
+            let (_, forces) = reactions.iter().find(|(id, _)| *id == node.id).unwrap();
+            assert_eq!(forces[3..], [0.; 3]);
+        }
+    }
+    let base = model.element(ElemId(30)).unwrap();
+    assert_eq!(
+        model.primary_frame_axis_ends(base).unwrap().unwrap(),
+        [[0., 0., -325.], [6000., 0., -325.]]
+    );
     assert_eq!(results.slab_checks.len(), 41);
     assert_eq!(results.beam_checks.len(), 16);
     for (_, _, beam) in &results.beam_checks {
