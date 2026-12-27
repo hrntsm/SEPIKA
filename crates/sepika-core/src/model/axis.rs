@@ -190,11 +190,24 @@ impl Model {
     ///
     /// 節点が階に割り当てられていない場合は `None`。
     pub fn member_story(&self, elem: &ElementData) -> Option<crate::ids::StoryId> {
+        self.member_top_node(elem).and_then(|node| node.story)
+    }
+
+    /// 入力時の所属階。現在のモデルの node_stories の結果を節点 ID 順に渡す。
+    pub fn input_member_story(
+        &self,
+        elem: &ElementData,
+        stories: &[Option<crate::ids::StoryId>],
+    ) -> Option<crate::ids::StoryId> {
+        self.member_top_node(elem)
+            .and_then(|node| stories.get(node.id.index()).copied().flatten())
+    }
+
+    fn member_top_node(&self, elem: &ElementData) -> Option<&super::Node> {
         elem.nodes
             .iter()
             .filter_map(|nid| self.nodes.get(nid.index()))
             .max_by(|a, b| a.coord[2].total_cmp(&b.coord[2]))
-            .and_then(|n| n.story)
     }
 
     /// 通り芯に属する要素（すべての材端節点がその通りに属する要素）の ID を、

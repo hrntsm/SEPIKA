@@ -912,6 +912,9 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "fit" | "ze" | "全体表示" => Action::Fit,
         "split" => Action::Split,
         "table" => Action::Dock(Dock::Members),
+        "sections" | "断面リスト" => Action::Dock(Dock::Sections),
+        "size" | "断面寸法" => Action::Build(Build::Begin(Tool::Resize)),
+        "sizeall" | "共有寸法" => Action::Build(Build::SharedResize),
         "help" | "?" => Action::Dock(Dock::Help),
         "theme" => Action::Dock(Dock::Palette),
         "check" | "断面算定" | "一括検定" => Action::Check,
@@ -1196,6 +1199,9 @@ mod tests {
     #[test]
     fn コマンドは実在する階と番号に限定する() {
         let p = Project::example();
+        assert!(parse("sections", &p) == Some(Action::Dock(Dock::Sections)));
+        assert!(parse("SIZE", &p) == Some(Action::Build(Build::Begin(Tool::Resize))));
+        assert!(parse("共有寸法", &p) == Some(Action::Build(Build::SharedResize)));
         assert!(parse(" #0 ", &p) == Some(Action::Select(0)));
         assert!(parse("#9000", &p).is_none());
         assert!(parse("5f", &p).is_none());

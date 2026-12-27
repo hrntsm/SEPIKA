@@ -26,8 +26,8 @@ pub(super) fn contents(
     } else {
         [
             "部材番号",
-            "階",
-            "符号",
+            "所属階",
+            "符号（断面階）",
             "i 端 (mm)",
             "中央 (mm)",
             "j 端 (mm)",
@@ -72,7 +72,8 @@ pub(super) fn contents(
                                 vec![
                                     m.key.clone(),
                                     p.story(m).into(),
-                                    p.mark(m).into(),
+                                    p.section(m, 1)
+                                        .map_or_else(|| "—".to_string(), |sec| sec.display_name()),
                                     end(0),
                                     p.size(m, 1),
                                     end(2),
@@ -95,14 +96,21 @@ pub(super) fn contents(
                                         MouseButton::Left,
                                         move |e: &MouseDownEvent, _, cx| {
                                             owner.update(cx, |shell, cx| {
-                                                shell.choose(
-                                                    i,
-                                                    Selection::modifiers(
-                                                        e.modifiers.shift,
-                                                        e.modifiers.control,
-                                                    ),
-                                                    cx,
-                                                )
+                                                let mode = Selection::modifiers(
+                                                    e.modifiers.shift,
+                                                    e.modifiers.control,
+                                                );
+                                                shell.choose(i, mode, cx);
+                                                if dock == Dock::Sections
+                                                    && e.click_count == 2
+                                                    && mode == Selection::Replace
+                                                    && shell.state.selected == Some(i)
+                                                {
+                                                    shell.run(
+                                                        Action::Build(Build::Begin(Tool::Resize)),
+                                                        cx,
+                                                    )
+                                                }
                                             })
                                         },
                                     )

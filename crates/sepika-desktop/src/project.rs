@@ -347,12 +347,7 @@ impl Project {
                 warnings.push(format!("{key} の節点を取得できません"));
                 continue;
             }
-            let story = e
-                .nodes
-                .iter()
-                .zip(&reference)
-                .max_by(|(_, a), (_, b)| a[2].total_cmp(&b[2]))
-                .and_then(|(id, _)| stories[id.index()]);
+            let story = model.input_member_story(e, &stories);
             let kind = match e.kind {
                 ElementKind::Beam => model
                     .element_section(e)

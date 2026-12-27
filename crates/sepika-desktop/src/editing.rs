@@ -737,7 +737,19 @@ pub fn dimensions(s: &State) -> Result<(&Section, &'static str, String)> {
     };
     Ok((sec, help, v))
 }
-pub fn resize(s: &State, input: &str) -> Result<Draft> {
+pub fn story_resize_member(s: &State) -> Option<ElemId> {
+    let m = s.project.members.get(s.selected?)?;
+    let SupportMemberId::Primary(id) = m.support? else {
+        return None;
+    };
+    matches!(
+        s.project.section(m, 1)?.frame_use,
+        Some(FrameSectionUse::Girder | FrameSectionUse::Column | FrameSectionUse::Brace)
+    )
+    .then_some(id)
+}
+
+pub fn resize(s: &State, input: &str, story_only: bool) -> Result<Draft> {
     let (sec, _, _) = dimensions(s)?;
     let mut new_shape = sec.shape.clone().unwrap();
     match &mut new_shape {
@@ -777,6 +789,40 @@ pub fn resize(s: &State, input: &str) -> Result<Draft> {
         .input_section(sec.id, sec.name.clone())
         .map_err(anyhow::Error::msg)?;
     let mut d = Draft::default();
+    d.select
+        .push(s.project.members[s.selected.unwrap()].key.clone());
+    if story_only {
+        let id = story_resize_member(s)
+            .ok_or_else(|| anyhow!("柱・大梁・ブレースのいずれかを選んでください"))?;
+        let plan = StorySectionEdit::plan(s.project.model(), id, new_shape.clone())
+            .map_err(anyhow::Error::msg)?;
+        for m in &s.project.members {
+            if let Some(SupportMemberId::Primary(id)) = m.support
+                && plan.members.contains(&id)
+            {
+                d.lines.push(m.actual.clone());
+            }
+        }
+        ensure!(
+            d.lines.len() == plan.members.len(),
+            "変更対象の全てを図面で確認できません"
+        );
+        d.text = format!(
+            "{} の {}　{} 本のみ　{} → {}　{}",
+            plan.floor,
+            sec.name,
+            d.lines.len(),
+            sec.shape.as_ref().unwrap().dimension_label(),
+            new_shape.dimension_label(),
+            if plan.created {
+                "階別断面を作成"
+            } else {
+                "階別断面を更新"
+            }
+        );
+        d.ops.push(Box::new(plan.command));
+        return Ok(d);
+    }
     for m in &s.project.members {
         if m.sections.contains(&Some(sec.id)) {
             d.lines.push(m.actual.clone());
@@ -789,8 +835,6 @@ pub fn resize(s: &State, input: &str) -> Result<Draft> {
         new_shape.dimension_label(),
         d.lines.len()
     );
-    d.select
-        .push(s.project.members[s.selected.unwrap()].key.clone());
     d.ops.push(Box::new(EditSectionShape {
         section: sec.id,
         new_shape,
@@ -2055,6 +2099,189 @@ mod tests {
     }
 
     #[test]
+    fn 青葉事務所の三階だけ同じ符号で寸法を変更し保存と再検定に反映する() {
+        let mut s = State::default();
+        let p = &s.project;
+        let i = p
+            .members
+            .iter()
+            .position(|m| m.kind == "大梁" && p.story(m) == "3階")
+            .unwrap();
+        let count = p.model().sections.len();
+        let source = p.members[i].sections[1].unwrap();
+        let grade = p.model().section(source).unwrap().material;
+        s.set_level(1);
+        s.select([i], crate::state::Selection::Replace);
+        let id = story_resize_member(&s).unwrap();
+        let initial = s.project.session.ratio_preview_task()().unwrap();
+        s.project.ratios = Some(Ok(initial));
+        let draft = resize(&s, "600,200,10,16,13", true).unwrap();
+        assert_eq!(draft.lines.len(), 17);
+        assert!(draft.text.contains("3階") && draft.text.contains("作成"));
+        assert_eq!(s.project.model().sections.len(), count);
+        assert!(s.project.ratios.is_some());
+        s.project.commit(draft.ops, "階別寸法").unwrap();
+        assert!(s.project.ratios.is_none());
+        let check = |p: &Project, depth: f64| {
+            assert_eq!(p.model().sections.len(), count + 1);
+            for m in p.members.iter().filter(|m| m.kind == "大梁") {
+                let sec = p.section(m, 1).unwrap();
+                assert_eq!(sec.name, "G1");
+                assert_eq!(sec.material, grade);
+                if p.story(m) == "3階" {
+                    assert_eq!(sec.floor.as_deref(), Some("3階"));
+                    assert_eq!(sec.depth, depth);
+                } else {
+                    assert_eq!(sec.id, source);
+                    assert_eq!(sec.depth, 500.);
+                }
+            }
+        };
+        check(&s.project, 600.);
+        let d = resize(&s, "550,200,10,16,13", true).unwrap();
+        assert!(d.text.contains("更新"));
+        s.project.commit(d.ops, "階別再編集").unwrap();
+        check(&s.project, 550.);
+        s.project.history(false).unwrap();
+        check(&s.project, 600.);
+        s.project.history(false).unwrap();
+        assert_eq!(s.project.model().sections.len(), count);
+        assert!(
+            s.project
+                .members
+                .iter()
+                .filter(|m| m.kind == "大梁")
+                .all(|m| m.sections == [Some(source); 3])
+        );
+        s.project.history(true).unwrap();
+        check(&s.project, 600.);
+        let path =
+            std::env::temp_dir().join(format!("sepika-story-section-{}.ovika", std::process::id()));
+        s.project.save(path.clone()).unwrap();
+        let loaded = Project::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        check(&loaded, 600.);
+        let v = loaded.session.ratio_preview_task()().unwrap();
+        for period in [&v.long, &v.short] {
+            assert!(period.failures.is_empty(), "{:?}", period.failures);
+            assert!(period.members.contains_key(&id));
+        }
+    }
+
+    #[test]
+    fn 階別寸法は別符号の端を維持し他階からの端部参照を巻き込まない() {
+        let mut s = State::default();
+        let p = &s.project;
+        let beam = |floor: &str| {
+            p.members
+                .iter()
+                .position(|m| m.kind == "大梁" && p.story(m) == floor)
+                .unwrap()
+        };
+        let (i, j) = (beam("3階"), beam("2階"));
+        let id = ElemId(p.members[i].element.unwrap() as u32);
+        let other = ElemId(p.members[j].element.unwrap() as u32);
+        let shared = p.members[i].sections[1];
+        let alternate = SectionId(p.model().sections.len() as u32);
+        s.project
+            .commit(
+                vec![
+                    Box::new(DuplicateSectionForMember { member: other }),
+                    Box::new(SetMemberEndSections {
+                        elem: id,
+                        sections: [shared, Some(alternate)],
+                    }),
+                ],
+                "端部",
+            )
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        let d = resize(&s, "600,200,10,16,13", true).unwrap();
+        s.project.commit(d.ops, "階別寸法").unwrap();
+        let target = s.project.members[i].sections[1];
+        assert_ne!(target, shared);
+        assert_eq!(
+            s.project.model().member_end_sections(id),
+            [target, Some(alternate)]
+        );
+        assert_eq!(
+            s.project.section(&s.project.members[i], 2).unwrap().depth,
+            500.
+        );
+        s.project
+            .commit(
+                vec![Box::new(SetMemberEndSections {
+                    elem: other,
+                    sections: [target, None],
+                })],
+                "他階からの参照",
+            )
+            .unwrap();
+        assert!(
+            resize(&s, "650,200,10,16,13", true)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("対象外")
+        );
+        assert_eq!(
+            resize(&s, "650,200,10,16,13", false).unwrap().lines.len(),
+            18
+        );
+        s.project.history(false).unwrap();
+        s.project.history(false).unwrap();
+        assert_eq!(
+            s.project.model().member_end_sections(id),
+            [shared, Some(alternate)]
+        );
+    }
+
+    #[test]
+    fn 同じ階と符号に共有断面と階別断面が混在したらどちらからも上書きしない() {
+        let mut s = State::default();
+        let p = &s.project;
+        let mut beams = p
+            .members
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.kind == "大梁" && p.story(m) == "3階");
+        let (i, a) = beams.next().unwrap();
+        let (j, b) = beams.next().unwrap();
+        let shared = a.sections[1];
+        let elem = ElemId(b.element.unwrap() as u32);
+        s.select([i], crate::state::Selection::Replace);
+        let d = resize(&s, "600,200,10,16,13", true).unwrap();
+        s.project.commit(d.ops, "階別寸法").unwrap();
+        s.project
+            .commit(
+                vec![Box::new(SetElementSection {
+                    elem,
+                    section: shared,
+                })],
+                "別の割当",
+            )
+            .unwrap();
+        for (k, reason) in [(i, "混在"), (j, "登録済み")] {
+            s.select([k], crate::state::Selection::Replace);
+            assert!(
+                resize(&s, "550,200,10,16,13", true)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains(reason)
+            );
+        }
+        assert_eq!(
+            s.project.section(&s.project.members[i], 1).unwrap().depth,
+            600.
+        );
+        assert_eq!(
+            s.project.section(&s.project.members[j], 1).unwrap().depth,
+            500.
+        );
+    }
+
+    #[test]
     fn 断面の共有変更と個別の符号分離を区別する() {
         let mut s = bay();
         let i = s
@@ -2064,7 +2291,7 @@ mod tests {
             .position(|m| m.kind == "大梁")
             .unwrap();
         s.select([i], crate::state::Selection::Replace);
-        let d = resize(&s, "550,200,10,16,13").unwrap();
+        let d = resize(&s, "550,200,10,16,13", false).unwrap();
         assert!(d.lines.len() > 1);
         assert_eq!(s.project.model().sections[0].depth, 500.);
         s.project.commit(d.ops, "寸法").unwrap();
@@ -2073,7 +2300,7 @@ mod tests {
         let d = selected(&s, Tool::Duplicate, None, 0, "").unwrap();
         s.project.commit(d.ops, "分離").unwrap();
         assert_ne!(s.project.mark(&s.project.members[i]), "G1");
-        let d = resize(&s, "600,200,10,16,13").unwrap();
+        let d = resize(&s, "600,200,10,16,13", false).unwrap();
         assert_eq!(d.lines.len(), 1);
         s.project.commit(d.ops, "寸法").unwrap();
         assert_eq!(s.project.model().sections[0].depth, 550.);

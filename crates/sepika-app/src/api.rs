@@ -134,7 +134,7 @@ pub mod edit {
         SetSlabTopReinforcement, SetSlabUsage, SetSlitFactors, SetStandardFloorLoad,
         SetSteelDesignAttr, SetSteelShearCombination, SetStoryFireproof, SetStoryLevel,
         SetStoryLevelKind, SetStoryWeight, SetUltimateGravityCombination, SetWallPlateAttrs,
-        SetWallPlateRegionNoPlate, SetWallPlateSection, SetWallShearAreaMethod,
+        SetWallPlateRegionNoPlate, SetWallPlateSection, SetWallShearAreaMethod, StorySectionEdit,
         UnsetFloorPlateRegion, UnsetWallPlateRegion, UpdateDamperDef,
     };
 }

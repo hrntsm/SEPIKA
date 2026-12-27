@@ -481,7 +481,9 @@ impl Controls<'_, '_> {
                     if m.plate() && pos != 1 {
                         continue;
                     }
-                    let mark = p.section(m, pos).map_or("—", |s| &s.name);
+                    let mark = p
+                        .section(m, pos)
+                        .map_or_else(|| "—".to_string(), |s| s.display_name());
                     rows.push((
                         if m.plate() { "板厚" } else { label },
                         format!("{}　{}", mark, p.size(m, pos)),

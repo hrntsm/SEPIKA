@@ -13,6 +13,7 @@ use sepika_app::{
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Command {
     Begin(Tool),
+    SharedResize,
     Save(bool),
     History(bool),
     Section(Option<SectionId>),
@@ -88,6 +89,9 @@ impl Editor {
             )
         ) {
             self.reset_draft();
+            if self.tool == Some(Tool::Resize) {
+                self.mode = usize::from(editing::story_resize_member(s).is_some());
+            }
             self.section = if self.tool == Some(Tool::Assign) {
                 s.selected.and_then(|i| s.project.members[i].sections[1])
             } else {
@@ -376,6 +380,11 @@ impl Shell {
                 }
                 .into());
             }
+            SharedResize => {
+                self.build_action(Begin(Tool::Resize), cx)?;
+                self.editor.mode = 0;
+                return Ok("共有先すべての寸法を変更します。対象を確認してください".into());
+            }
             Begin(t) => {
                 self.state.stage = 0;
                 self.state.inspect = true;
@@ -438,6 +447,7 @@ impl Shell {
                     self.command = std::mem::take(&mut editor.fields.input);
                 }
                 if t == Tool::Resize {
+                    editor.mode = usize::from(editing::story_resize_member(s).is_some());
                     self.command = editing::dimensions(s)?.2
                 }
                 if editor.drawing() {
@@ -551,7 +561,7 @@ impl Shell {
             } else if let Tool::Attribute(a) = t {
                 attributes::edit(&self.state, a, e.mode, e.fields.checked, &self.command)?
             } else if t == Tool::Resize {
-                editing::resize(&self.state, &self.command)?
+                editing::resize(&self.state, &self.command, e.mode == 1)?
             } else if t == Tool::Copy {
                 let m = self.state.project.model();
                 let [sections, loads, slabs, secondary] = e.targets;
@@ -850,7 +860,7 @@ impl Controls<'_, '_> {
             Tool::Slab => "伏図で床領域を選択。再クリックで除外。版なしと未設定を区別します。",
             Tool::Wall => "軸組図で壁領域を選択。割当済みの壁は断面だけを変更します。",
             Tool::Resize => {
-                "符号を保ち、同じ断面を参照する部材をまとめて変更します。Ctrl＋A で寸法を消去し、下のコマンド欄に mm で入力。"
+                "符号を保って寸法を変更します。Ctrl＋A で寸法を消去し、下のコマンド欄に mm で入力。"
             }
             Tool::Duplicate => {
                 "選択した1部材の中央断面を別符号に複製します。他の部材の断面は維持されます。"
@@ -1012,8 +1022,21 @@ impl Controls<'_, '_> {
         if t == Tool::Resize
             && let Ok((sec, labels, _)) = editing::dimensions(s)
         {
+            if editing::story_resize_member(s).is_some() {
+                box_ = box_.child(choices(&["共有先すべて", "選択階のみ"]));
+            }
+            let scope = if e.mode == 1 {
+                format!(
+                    "{} の {} が対象です。別断面を指定した端部は維持します。",
+                    p.story(&p.members[s.selected.unwrap()]),
+                    sec.name
+                )
+            } else {
+                "階を問わず、この断面を使う部材と端部を変更します。".into()
+            };
             box_ = box_
                 .child(bold(sec.display_name()))
+                .child(tip(&scope))
                 .child(tip(labels))
                 .child(tip(input))
                 .child(btn("寸法を消去", Clear, false));
