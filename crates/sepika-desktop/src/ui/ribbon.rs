@@ -10,7 +10,7 @@ impl Controls<'_, '_> {
             .w_full()
             .h(px(40.))
             .px(px(14.))
-            .gap(px(12.))
+            .gap(px(if wide { 10. } else { 5. }))
             .bg(rgb(c.bar))
             .text_color(rgb(WHITE))
             .child(
@@ -33,13 +33,13 @@ impl Controls<'_, '_> {
                     .border_l_1()
                     .border_color(rgb(c.mint))
                     .text_size(px(14.))
-                    .max_w(px(w * 0.29))
+                    .max_w(px(w * 0.20))
                     .truncate()
                     .child(s.project.title.clone()),
             )
             .child(format!(
                 "{} 階層　{} 件",
-                s.project.model.stories.len(),
+                s.project.model().stories.len(),
                 s.project.members.len()
             ))
             .child(
@@ -48,20 +48,31 @@ impl Controls<'_, '_> {
                     .px(px(8.))
                     .bg(rgb(c.mint))
                     .text_color(rgb(c.bar))
-                    .child(if s.project.path.is_some() {
-                        "読取専用"
+                    .child(if s.project.unsaved() {
+                        "● 未保存"
+                    } else if s.project.path.is_some() {
+                        "保存済"
                     } else {
                         "表示例"
                     }),
             )
             .child(spacer())
-            .child(
-                self.button("開く　Ctrl＋O", Action::Open, false)
-                    .bg(rgb(c.mint)),
-            )
-            .child(
-                self.button("?　操作ガイド", Action::Dock(Dock::Help), false)
-                    .bg(rgb(c.mint)),
+            .children(
+                [
+                    ("新規", Action::Build(Build::Begin(Tool::New))),
+                    ("開く", Action::Open),
+                    ("保存", Action::Build(Build::Save(false))),
+                    ("別名保存", Action::Build(Build::Save(true))),
+                    ("元に戻す", Action::Build(Build::History(false))),
+                    ("やり直す", Action::Build(Build::History(true))),
+                    ("？", Action::Dock(Dock::Help)),
+                ]
+                .into_iter()
+                .map(|(name, a)| {
+                    self.button(name, a, false)
+                        .px(px(if wide { 8. } else { 5. }))
+                        .bg(rgb(c.mint))
+                }),
             );
         let mut tabs = row()
             .absolute()
@@ -118,16 +129,22 @@ impl Controls<'_, '_> {
             .h(px(65.))
             .bg(rgb(WHITE))
             .px(px(12.))
-            .gap(px(if wide { 9. } else { 5. }))
+            .gap(px(if wide { 6. } else { 3. }))
             .border_b_1()
             .border_color(rgb(c.line));
         let tools: [&[(&str, &str)]; 6] = [
             &[
                 ("選択", "pick"),
-                ("断面", "sect"),
-                ("継手", "joint"),
+                ("柱", "column"),
+                ("大梁", "girder"),
+                ("小梁", "girder"),
+                ("間柱", "column"),
                 ("ブレース", "brace"),
                 ("床板", "plane"),
+                ("壁", "plane"),
+                ("移動", "node"),
+                ("複製", "stack"),
+                ("削除", "minus"),
             ],
             &[
                 ("床荷重", "plane"),
@@ -148,8 +165,9 @@ impl Controls<'_, '_> {
                 .flex_col()
                 .gap(px(1.))
                 .h(px(50.))
-                .min_w(px(if wide { 57. } else { 50. }))
-                .px(px(7.))
+                .min_w(px(if wide { 51. } else { 40. }))
+                .px(px(if wide { 6. } else { 3. }))
+                .text_size(px(if wide { 13. } else { 12. }))
                 .border_1()
                 .border_color(rgb(if selected { 0xf2a268 } else { c.line }))
                 .shadow_sm()
@@ -167,11 +185,26 @@ impl Controls<'_, '_> {
         for &(name, ico) in tools[s.stage] {
             let a = match name {
                 "選択" => Action::Pick,
+                "柱" => Action::Build(Build::Begin(Tool::Column)),
+                "大梁" => Action::Build(Build::Begin(Tool::Girder)),
+                "小梁" => Action::Build(Build::Begin(Tool::Beam)),
+                "間柱" => Action::Build(Build::Begin(Tool::Post)),
+                "床板" => Action::Build(Build::Begin(Tool::Slab)),
+                "ブレース" => Action::Build(Build::Begin(Tool::Brace)),
+                "壁" => Action::Build(Build::Begin(Tool::Wall)),
+                "移動" => Action::Build(Build::Begin(Tool::Move)),
+                "複製" => Action::Build(Build::Begin(Tool::Copy)),
+                "削除" => Action::Build(Build::Begin(Tool::Delete)),
                 "断面" => Action::Tab(1),
                 "検定範囲" => Action::Tab(2),
                 _ => Action::Tool(name),
             };
-            strip = strip.child(tile(name, ico, a, name == "選択"));
+            let active = match a {
+                Action::Pick => self.editor.tool.is_none(),
+                Action::Build(Build::Begin(t)) => self.editor.tool == Some(t),
+                _ => false,
+            };
+            strip = strip.child(tile(name, ico, a, active));
         }
         strip = strip
             .child(

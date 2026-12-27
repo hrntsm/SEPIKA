@@ -21,7 +21,7 @@ impl Controls<'_, '_> {
                     .truncate()
                     .child(s.project.title.clone()),
             );
-        for i in (0..s.project.model.stories.len()).rev() {
+        for i in (0..s.project.model().stories.len()).rev() {
             tree = tree.child(
                 self.button("", Action::Level(i), false)
                     .h(px(33.))
@@ -32,7 +32,7 @@ impl Controls<'_, '_> {
                     .child(bold(s.project.level(i)))
                     .child(spacer())
                     .child(
-                        s.project.model.stories[i]
+                        s.project.model().stories[i]
                             .fl_mm()
                             .map(|z| format!("{z:+.0}"))
                             .unwrap_or_else(|| "—".to_owned()),
@@ -131,6 +131,77 @@ impl Controls<'_, '_> {
                         }),
                 ),
             );
+        box_ = box_.child(
+            row().mb(px(6.)).children(
+                if m.plate() {
+                    vec![("割当", Tool::Assign), ("削除", Tool::Delete)]
+                } else {
+                    vec![
+                        ("割当", Tool::Assign),
+                        ("端部", Tool::Ends),
+                        ("偏心", Tool::Offset),
+                        ("削除", Tool::Delete),
+                    ]
+                }
+                .into_iter()
+                .map(|(label, t)| {
+                    self.button(label, Action::Build(Build::Begin(t)), false)
+                        .px(px(2.))
+                        .bg(rgb(c.rail))
+                        .flex_1()
+                }),
+            ),
+        );
+        if s.selection.len() == 1 {
+            use crate::editing::attributes::Property::*;
+            let mut attrs = vec![];
+            if m.wall.is_some() {
+                attrs.extend([Opening, Slit])
+            }
+            if m.slab.is_some() {
+                attrs.push(Transfer)
+            }
+            if m.element.is_some() && m.reference.len() == 2 {
+                attrs.extend([Support(0), Support(1)]);
+                if matches!(m.kind, "柱" | "大梁") {
+                    attrs.push(Zone)
+                }
+            }
+            if !attrs.is_empty() {
+                box_ = box_.child(row().mb(px(6.)).children(attrs.into_iter().map(|a| {
+                    self.button(
+                        a.name(),
+                        Action::Build(Build::Begin(Tool::Attribute(a))),
+                        false,
+                    )
+                    .bg(rgb(c.rail))
+                    .flex_1()
+                    .px(px(2.))
+                })))
+            }
+            box_ = box_.child(
+                row()
+                    .mb(px(6.))
+                    .child(
+                        self.button("寸法変更", Action::Build(Build::Begin(Tool::Resize)), false)
+                            .bg(rgb(c.mint))
+                            .flex_1()
+                            .px(px(3.)),
+                    )
+                    .when(m.element.is_some() && m.sections[1].is_some(), |d| {
+                        d.child(
+                            self.button(
+                                "符号を分ける",
+                                Action::Build(Build::Begin(Tool::Duplicate)),
+                                false,
+                            )
+                            .bg(rgb(c.rail))
+                            .flex_1()
+                            .px(px(3.)),
+                        )
+                    }),
+            );
+        }
         let grid = p.grid(m);
         let mut fields = match s.tab {
             0 => vec![

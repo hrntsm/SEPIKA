@@ -25,7 +25,7 @@ impl Controls<'_, '_> {
         let steps = match view {
             View::Plan => Some((
                 s.level,
-                s.project.model.stories.len(),
+                s.project.model().stories.len(),
                 Action::Level as fn(usize) -> Action,
             )),
             View::Elevation => Some((
@@ -100,6 +100,14 @@ impl Controls<'_, '_> {
                 MouseButton::Left,
                 self.cx.listener(move |shell, e: &MouseDownEvent, _, cx| {
                     let start = xy(e.position);
+                    if shell.loading || shell.editor.guard.is_some() {
+                        return;
+                    }
+                    if shell.editor.drawing() {
+                        let result = shell.draw_click(view, start);
+                        shell.note_build(result, cx);
+                        return;
+                    }
                     shell.picking = Some(WindowPick {
                         view,
                         start,
@@ -171,7 +179,7 @@ impl Controls<'_, '_> {
                         )),
                 );
         }
-        if sheet.shapes.is_empty() {
+        if sheet.shapes.is_empty() && !self.editor.drawing() {
             canvas = canvas.child(
                 at(8., r.h / 2. - 12., r.w - 16., 24.)
                     .text_center()

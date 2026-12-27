@@ -1,3 +1,4 @@
+use crate::editing::Tool;
 use crate::{
     gpu::Renderer,
     icons::icon,
@@ -5,6 +6,7 @@ use crate::{
     state::*,
 };
 use crate::{pick, project::Project};
+use build::{Command as Build, Editor, Guard};
 use gpui::{
     Context, Div, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Render, ScrollDelta, ScrollEvent, Window, div, prelude::*, px, rgb, svg,
@@ -80,6 +82,7 @@ enum Action {
     Select(usize),
     Axis(usize),
     Open,
+    Build(Build),
     Through,
     Profiles,
     Tab(usize),
@@ -125,6 +128,7 @@ pub struct Shell {
     picking: Option<WindowPick>,
     before_pick: Option<SavedSelection>,
     loading: bool,
+    editor: Editor,
     table_scroll: gpui::UniformListScrollHandle,
     focus: FocusHandle,
     renderer: Result<Renderer, String>,
@@ -148,10 +152,24 @@ impl Shell {
             let _ = crate::prefs::save(&shell.state);
         })
         .detach();
+        let owner = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            owner
+                .update(cx, |shell, cx| {
+                    if shell.state.project.unsaved() {
+                        shell.ask(Guard::Close, cx);
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .unwrap_or(true)
+        });
         let mut shell = Self {
             picking: None,
             before_pick: None,
             loading: false,
+            editor: Editor::default(),
             table_scroll: Default::default(),
             focus,
             renderer: Renderer::new(window).map_err(|e| format!("{e:#}")),
@@ -170,6 +188,30 @@ impl Shell {
             shell.open(path.into(), cx)
         }
         shell
+    }
+    fn choose_file(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("SEPIKA 物件（.ovika）を開く".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = paths.await;
+            let _ = this.update(cx, |shell, cx| match result {
+                Ok(Ok(Some(mut paths))) => {
+                    if let Some(path) = paths.pop() {
+                        shell.open(path, cx)
+                    }
+                }
+                Ok(Ok(None)) => {}
+                _ => {
+                    shell.log("Error　ファイル選択に失敗しました".into());
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
     }
     fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.loading {
@@ -207,6 +249,7 @@ impl Shell {
                         if let Err(e) = crate::prefs::save(&shell.state) {
                             shell.log(format!("Warn　配置の保存に失敗しました　{e}"))
                         }
+                        shell.editor = Editor::default();
                         shell.state.load(p);
                         crate::prefs::restore(&mut shell.state);
                         shell.table_scroll = Default::default();
@@ -226,10 +269,11 @@ impl Shell {
         cx.notify();
     }
     fn choose(&mut self, i: usize, mode: Selection, cx: &mut Context<Self>) {
-        if i >= self.state.project.members.len() {
+        if self.loading || self.editor.guard.is_some() || i >= self.state.project.members.len() {
             return;
         }
         self.state.hover = None;
+        self.editor.reset_draft();
         self.state.select([i], mode);
         if mode != Selection::Remove {
             self.state.locate(i);
@@ -237,6 +281,16 @@ impl Shell {
         self.changed(cx);
     }
     fn changed(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.editor.tool, Some(Tool::Attribute(_))) {
+            self.editor = Editor::default();
+            self.command.clear()
+        }
+        self.editor.selection_changed(&self.state);
+        if self.editor.tool == Some(Tool::Resize) {
+            self.command = crate::editing::dimensions(&self.state)
+                .map(|d| d.2)
+                .unwrap_or_default()
+        }
         if let Some(i) = self.state.selected {
             self.table_scroll
                 .scroll_to_item(i, gpui::ScrollStrategy::Center)
@@ -275,6 +329,42 @@ impl Shell {
         self.history.truncate(30);
     }
     fn run(&mut self, a: Action, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        if self.editor.guard.is_some()
+            && !matches!(
+                a,
+                Action::Build(Build::Proceed | Build::Cancel) | Action::Cancel
+            )
+        {
+            return;
+        }
+        if matches!(a, Action::Cancel)
+            && (self.editor.guard.is_some() || self.editor.tool.is_some())
+        {
+            let cmd = if self.editor.guard.is_none() && self.editor.in_progress() {
+                Build::Clear
+            } else {
+                Build::Cancel
+            };
+            self.run(Action::Build(cmd), cx);
+            return;
+        }
+        if a == Action::Submit && self.editor.tool.is_some() {
+            self.run(Action::Build(Build::Apply), cx);
+            return;
+        }
+        if matches!(
+            a,
+            Action::Level(_) | Action::Axis(_) | Action::View(_) | Action::Layout(_)
+        ) {
+            self.editor.reset_draft()
+        }
+        if matches!(a, Action::Pick | Action::Stage(_) | Action::Tab(_)) {
+            self.editor = Editor::default();
+            self.command.clear();
+        }
         let s = &mut self.state;
         let msg = match a {
             Action::Layout(l) => {
@@ -314,6 +404,7 @@ impl Shell {
             }
             Action::Level(i) => {
                 s.set_level(i);
+                self.editor.set_section_for_story(s);
                 if !s.dual || s.view == View::Elevation {
                     s.view = View::Plan
                 }
@@ -334,31 +425,16 @@ impl Shell {
                 return;
             }
             Action::Open => {
-                if self.loading {
-                    return;
+                if s.project.unsaved() {
+                    self.ask(Guard::Open, cx)
+                } else {
+                    self.choose_file(cx)
                 }
-                let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-                    files: true,
-                    directories: false,
-                    multiple: false,
-                    prompt: Some("SEPIKA 物件（.ovika）を開く".into()),
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = paths.await;
-                    let _ = this.update(cx, |shell, cx| match result {
-                        Ok(Ok(Some(mut paths))) => {
-                            if let Some(path) = paths.pop() {
-                                shell.open(path, cx)
-                            }
-                        }
-                        Ok(Ok(None)) => {}
-                        _ => {
-                            shell.log("Error　ファイル選択に失敗しました".into());
-                            cx.notify()
-                        }
-                    });
-                })
-                .detach();
+                return;
+            }
+            Action::Build(cmd) => {
+                let result = self.build_action(cmd, cx);
+                self.note_build(result, cx);
                 return;
             }
             Action::Axis(i) => {
@@ -510,6 +586,24 @@ impl Shell {
     }
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        if k.modifiers.control {
+            let action = match k.key.as_str() {
+                "s" => Some(Build::Save(k.modifiers.shift)),
+                "n" => Some(Build::Begin(Tool::New)),
+                "z" => Some(Build::History(k.modifiers.shift)),
+                "y" => Some(Build::History(true)),
+                "a" if self.editor.tool.is_some() => Some(Build::Clear),
+                _ => None,
+            };
+            if let Some(cmd) = action {
+                self.run(Action::Build(cmd), cx);
+                return;
+            }
+        }
+        if k.key == "delete" && self.editor.tool.is_none() {
+            self.run(Action::Build(Build::Begin(Tool::Delete)), cx);
+            return;
+        }
         if k.modifiers.control && k.key == "o" {
             self.run(Action::Open, cx);
             return;
@@ -522,17 +616,25 @@ impl Shell {
             "escape" => self.run(Action::Cancel, cx),
             "f1" => self.run(Action::Dock(Dock::Help), cx),
             "backspace" => {
+                self.editor.input_changed();
+                self.dirty = true;
                 self.command.pop();
             }
-            "up" => self.command = self.previous.clone(),
+            "up" => {
+                self.editor.input_changed();
+                self.dirty = true;
+                self.command = self.previous.clone();
+            }
             _ => {
                 if let Some(t) = k
                     .key_char
                     .as_ref()
                     .or_else(|| (k.key.len() == 1).then_some(&k.key))
-                    && self.command.len() < 48
+                    && self.command.len() < 224
                     && !t.chars().any(char::is_control)
                 {
+                    self.editor.input_changed();
+                    self.dirty = true;
                     self.command.push_str(t);
                 }
             }
@@ -553,12 +655,27 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "theme" => Action::Dock(Dock::Palette),
         "triple" => Action::Layout(Layout::Triple),
         "open" => Action::Open,
+        "save" => Action::Build(Build::Save(false)),
+        "saveas" => Action::Build(Build::Save(true)),
+        "undo" => Action::Build(Build::History(false)),
+        "redo" => Action::Build(Build::History(true)),
+        "new" => Action::Build(Build::Begin(Tool::New)),
+        "column" => Action::Build(Build::Begin(Tool::Column)),
+        "girder" => Action::Build(Build::Begin(Tool::Girder)),
+        "brace" => Action::Build(Build::Begin(Tool::Brace)),
+        "beam" | "joist" => Action::Build(Build::Begin(Tool::Beam)),
+        "post" => Action::Build(Build::Begin(Tool::Post)),
+        "slab" => Action::Build(Build::Begin(Tool::Slab)),
+        "wall" => Action::Build(Build::Begin(Tool::Wall)),
+        "move" => Action::Build(Build::Begin(Tool::Move)),
+        "delete" => Action::Build(Build::Begin(Tool::Delete)),
+        "copy" => Action::Build(Build::Begin(Tool::Copy)),
         "through" => Action::Through,
         "profile" => Action::Profiles,
         "select" => Action::Pick,
         id => {
             if let Some(i) = project
-                .model
+                .model()
                 .stories
                 .iter()
                 .position(|s| s.name.eq_ignore_ascii_case(id))
@@ -568,7 +685,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
                 .strip_suffix('f')
                 .and_then(|n| n.parse::<usize>().ok())
                 .and_then(|n| n.checked_sub(1))
-                .filter(|&i| i < project.model.stories.len())
+                .filter(|&i| i < project.model().stories.len())
             {
                 Action::Level(i)
             } else if let Some(i) = project
@@ -585,6 +702,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         }
     })
 }
+mod build;
 mod dock;
 mod ribbon;
 mod sidebars;
@@ -593,6 +711,7 @@ mod viewport;
 struct Controls<'a, 'b> {
     c: Colors,
     s: &'a State,
+    editor: &'a Editor,
     cx: &'a Context<'b, Shell>,
 }
 
@@ -651,6 +770,7 @@ impl Render for Shell {
                         Sheet::new(&self.state, key, c.beam)
                     };
                     sheet.highlight(&self.state);
+                    self.editor.overlay(&self.state, view, &mut sheet);
                     sheet
                 })
                 .collect();
@@ -682,6 +802,19 @@ impl Render for Shell {
                         shell.picking = None
                     }
                     cx.notify();
+                    return;
+                }
+                if shell.drag.is_none() && shell.editor.drawing() {
+                    let snap = shell
+                        .sheets
+                        .iter()
+                        .find(|sh| sh.rect.contains(p))
+                        .and_then(|sh| sh.snap(p));
+                    if shell.editor.hover.map(|a| a.mm) != snap.map(|a| a.mm) {
+                        shell.editor.hover = snap;
+                        shell.dirty = true;
+                        cx.notify()
+                    }
                     return;
                 }
                 if shell.drag.is_none() {
@@ -735,6 +868,7 @@ impl Render for Shell {
         let controls = Controls {
             c,
             s: &self.state,
+            editor: &self.editor,
             cx,
         };
         root = root
@@ -745,7 +879,11 @@ impl Render for Shell {
                 root = root.child(controls.nav(&f));
             }
             if f.inspector > 0. {
-                root = root.child(controls.inspector(&f, w));
+                root = if self.editor.tool.is_some() || self.editor.guard.is_some() {
+                    root.child(controls.build_panel(&f, w, &self.command))
+                } else {
+                    root.child(controls.inspector(&f, w))
+                };
             }
             for ((v, _), sheet) in f.panes.iter().zip(&self.sheets) {
                 root = root.child(controls.plane(*v, sheet, self.picking.as_ref()));

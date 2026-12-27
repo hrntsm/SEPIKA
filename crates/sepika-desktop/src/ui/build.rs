@@ -1,0 +1,979 @@
+use super::*;
+use crate::editing::attributes::{self, Fields, Property};
+use crate::editing::{self, Draft, RegionId, Snap, Tool};
+use anyhow::{Result, anyhow, bail, ensure};
+use sepika_app::{
+    edit::{CopyStory, CopyTargets, SnapPoint},
+    ids::{NodeId, SectionId},
+    model::FrameSectionUse,
+};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Command {
+    Begin(Tool),
+    Save(bool),
+    History(bool),
+    Section(Option<SectionId>),
+    Choice(usize),
+    Direction(bool),
+    Continuous,
+    Target(usize),
+    Apply,
+    Cancel,
+    Proceed,
+    Clear,
+    Toggle(usize),
+    Check(usize),
+}
+pub(super) enum Guard {
+    Close,
+    Open,
+    New(Box<Project>),
+    Overwrite(PathBuf),
+}
+
+#[derive(Default)]
+pub(super) struct Editor {
+    pub tool: Option<Tool>,
+    pub guard: Option<Guard>,
+    section: Option<SectionId>,
+    first: Option<Snap>,
+    end: Option<Snap>,
+    pub hover: Option<Snap>,
+    source: Option<View>,
+    areas: Vec<RegionId>,
+    mode: usize,
+    continuous: bool,
+    y_direction: bool,
+    targets: [bool; 4],
+    target: usize,
+    draft: Draft,
+    fields: Fields,
+}
+impl Editor {
+    pub(super) fn reset_draft(&mut self) {
+        self.first = None;
+        self.end = None;
+        self.hover = None;
+        self.source = None;
+        self.areas.clear();
+        self.draft = Draft::default();
+    }
+    pub(super) fn input_changed(&mut self) {
+        if !self.draft.ops.is_empty() {
+            self.reset_draft()
+        }
+    }
+    pub(super) fn in_progress(&self) -> bool {
+        self.first.is_some() || !self.draft.ops.is_empty()
+    }
+    pub(super) fn selection_changed(&mut self, s: &State) {
+        if matches!(
+            self.tool,
+            Some(
+                Tool::Assign
+                    | Tool::Ends
+                    | Tool::Offset
+                    | Tool::Delete
+                    | Tool::Resize
+                    | Tool::Duplicate
+            )
+        ) {
+            self.reset_draft();
+            self.section = if self.tool == Some(Tool::Assign) {
+                s.selected.and_then(|i| s.project.members[i].sections[1])
+            } else {
+                None
+            };
+        }
+    }
+    pub(super) fn set_section_for_story(&mut self, s: &State) {
+        if !self.drawing() {
+            return;
+        }
+        if let Some(usage) = self.usage(s) {
+            let floor = s.project.level(s.level);
+            self.section = s
+                .project
+                .model()
+                .sections
+                .iter()
+                .filter(|sec| sec.frame_use == Some(usage))
+                .filter(|sec| sec.floor.as_deref().is_none_or(|name| name == floor))
+                .min_by_key(|sec| sec.floor.is_none())
+                .map(|s| s.id)
+        }
+    }
+    fn usage(&self, s: &State) -> Option<FrameSectionUse> {
+        let t = self.tool?;
+        if matches!(t, Tool::Assign | Tool::Ends) {
+            editing::member_usage(&s.project, &s.project.members[s.selected?])
+        } else {
+            t.usage()
+        }
+    }
+    pub(super) fn drawing(&self) -> bool {
+        self.tool.is_some_and(|t| t.line() || t.area())
+    }
+    pub(super) fn overlay(&self, s: &State, view: View, sheet: &mut Sheet) {
+        let Some(t) = self.tool else { return };
+        if t.line() {
+            for i in 0..sheet.sites.len() {
+                let a = sheet.sites[i];
+                sheet.marker(
+                    a.mm,
+                    if matches!(a.point, SnapPoint::Node(_)) {
+                        6.
+                    } else {
+                        3.
+                    },
+                    0x5393ad,
+                );
+            }
+            if let Some(a) = self.first {
+                sheet.marker(a.mm, 10., ORANGE);
+                if let Some(b) = self.hover
+                    && self.end.is_none()
+                {
+                    sheet.trace(&[a.mm, b.mm], 0x3381ca, 2.)
+                }
+            }
+            if let Some(a) = self.hover {
+                sheet.marker(a.mm, 9., 0x178bdd)
+            }
+        }
+        if t.area()
+            && ((matches!(t, Tool::Beam | Tool::Slab) && view == View::Plan)
+                || (matches!(t, Tool::Wall | Tool::Post) && view == View::Elevation))
+        {
+            for r in editing::regions(s, view) {
+                sheet.trace(
+                    &r.points,
+                    if r.state == "版なし" {
+                        0xba8049
+                    } else {
+                        0x5ba898
+                    },
+                    1.5,
+                );
+                if !r.points.is_empty() {
+                    let mid = std::array::from_fn(|k| {
+                        r.points.iter().map(|q| q[k]).sum::<f64>() / r.points.len() as f64
+                    });
+                    let [x, y] = sheet.map(mid);
+                    let polygon = r.points.iter().map(|&q| sheet.map(q)).collect::<Vec<_>>();
+                    if matches!(t, Tool::Slab | Tool::Wall)
+                        && let Some(pos) =
+                            [[x, y], [x, y - 24.], [x, y + 24.]]
+                                .into_iter()
+                                .find(|&pos| {
+                                    sheet.rect.contains(pos)
+                                        && crate::pick::polygon_contains(&polygon, pos)
+                                        && !sheet.notes.iter().any(|n| {
+                                            (pos[0] - n.point[0]).abs() < 42.
+                                                && (pos[1] - n.point[1]).abs() < 20.
+                                        })
+                                })
+                    {
+                        let name = if self.areas.contains(&r.id) {
+                            "選択中"
+                        } else {
+                            r.state
+                        };
+                        sheet.note(pos, name, false, None);
+                    } else {
+                        sheet.marker(
+                            mid,
+                            6.,
+                            if r.state == "割当済" {
+                                0x265d50
+                            } else {
+                                0x5e8acf
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        if self.source.is_none_or(|v| v == view) || view == View::Orbit {
+            for l in &self.draft.lines {
+                if let [pt] = l[..] {
+                    sheet.marker(pt, 14., ORANGE)
+                } else {
+                    sheet.trace(l, 0xe0641e, 4.5);
+                }
+            }
+        }
+    }
+}
+
+impl Shell {
+    pub(super) fn note_build(&mut self, result: Result<String>, cx: &mut Context<Self>) {
+        let msg = match result {
+            Ok(v) => v,
+            Err(e) => {
+                self.state.dock = Dock::Command;
+                format!("Error　{e}")
+            }
+        };
+        if !msg.is_empty() {
+            self.log(msg)
+        }
+        self.dirty = true;
+        cx.notify()
+    }
+    pub(super) fn ask(&mut self, guard: Guard, cx: &mut Context<Self>) {
+        self.editor.guard = Some(guard);
+        self.state.expanded = false;
+        self.state.inspect = true;
+        self.dirty = true;
+        cx.notify();
+    }
+    fn persist(&mut self, path: PathBuf) -> Result<String> {
+        self.state.project.save(path)?;
+        crate::prefs::save(&self.state)?;
+        Ok(format!("保存しました　{}", self.state.project.title))
+    }
+    fn request_save(&mut self, as_new: bool, cx: &mut Context<Self>) -> Result<String> {
+        let path = self.state.project.path.clone();
+        if !as_new && let Some(p) = path {
+            self.ask(Guard::Overwrite(p), cx);
+            return Ok(String::new());
+        }
+        let dir = path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        let prompt = cx.prompt_for_new_path(&dir, Some("建物.ovika"));
+        self.loading = true;
+        cx.spawn(async move |this, cx| {
+            let result = prompt.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.loading = false;
+                let msg = match result {
+                    Ok(Ok(Some(mut path))) => {
+                        if !path
+                            .extension()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("ovika"))
+                        {
+                            path.as_mut_os_string().push(".ovika")
+                        }
+                        if path.exists() {
+                            shell.ask(Guard::Overwrite(path), cx);
+                            Ok(String::new())
+                        } else {
+                            shell.persist(path)
+                        }
+                    }
+                    Ok(Ok(None)) => Ok("保存を取り消しました".into()),
+                    _ => Err(anyhow!("保存先を選択できません")),
+                };
+                shell.note_build(msg, cx)
+            });
+        })
+        .detach();
+        Ok(String::new())
+    }
+    fn install_new(&mut self, p: Project) {
+        let _ = crate::prefs::save(&self.state);
+        self.state.load(p);
+        self.state.stage = 0;
+        self.editor = Editor::default();
+        self.command.clear();
+        self.previous.clear();
+        self.before_pick = None;
+        self.table_scroll = Default::default();
+        self.sheets.clear();
+        self.drag = None;
+        self.picking = None;
+    }
+    fn refresh_after_edit(&mut self, keys: &[String]) {
+        let s = &mut self.state;
+        s.set_level(s.level);
+        s.set_axis(s.axis);
+        let ids = s
+            .project
+            .members
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| keys.contains(&m.key).then_some(i))
+            .collect::<Vec<_>>();
+        s.select(ids, Selection::Replace);
+        s.hover = None;
+        if let Some(i) = s.selected {
+            self.table_scroll
+                .scroll_to_item(i, gpui::ScrollStrategy::Center)
+        }
+        self.before_pick = None;
+        self.sheets.clear();
+        self.command.clear();
+        self.picking = None;
+    }
+    pub(super) fn build_action(
+        &mut self,
+        action: Command,
+        cx: &mut Context<Self>,
+    ) -> Result<String> {
+        use Command::*;
+        ensure!(!self.loading, "ファイル操作中です");
+        match action {
+            Proceed => match self.editor.guard.take() {
+                Some(Guard::Open) => {
+                    self.choose_file(cx);
+                    return Ok(String::new());
+                }
+                Some(Guard::New(p)) => {
+                    self.install_new(*p);
+                    return Ok("新規物件を作成しました".into());
+                }
+                Some(Guard::Overwrite(p)) => return self.persist(p),
+                _ => return Ok(String::new()),
+            },
+            Cancel => {
+                if self.editor.guard.take().is_none() {
+                    self.editor = Editor::default();
+                    self.command.clear();
+                }
+                return Ok("取消".into());
+            }
+            _ if self.editor.guard.is_some() => bail!("確認中の操作を完了してください"),
+            Save(as_new) => {
+                ensure!(
+                    !self.editor.in_progress(),
+                    "プレビューを確定または取消してから保存してください"
+                );
+                return self.request_save(as_new, cx);
+            }
+            History(redo) => {
+                self.state.project.history(redo)?;
+                self.editor = Editor::default();
+                self.refresh_after_edit(&[]);
+                return Ok(if redo {
+                    "やり直しました"
+                } else {
+                    "元に戻しました"
+                }
+                .into());
+            }
+            Begin(t) => {
+                self.state.stage = 0;
+                self.state.inspect = true;
+                self.state.expanded = false;
+                self.state.dock = Dock::Command;
+                self.command.clear();
+                self.before_pick = None;
+                self.state.hover = None;
+                let s = &mut self.state;
+                let mut editor = Editor {
+                    tool: Some(t),
+                    targets: [true, false, false, false],
+                    target: if s.level == 0 { 1 } else { s.level - 1 },
+                    ..Default::default()
+                };
+                if matches!(t, Tool::Wall | Tool::Post | Tool::Brace) && s.layout != Layout::Triple
+                {
+                    s.view = View::Elevation
+                }
+                if matches!(t, Tool::Slab | Tool::Beam) && s.layout != Layout::Triple {
+                    s.view = View::Plan
+                }
+                editor.set_section_for_story(s);
+                if matches!(t, Tool::Beam | Tool::Post) {
+                    editor.mode = 2
+                }
+                if t == Tool::Offset {
+                    editor.mode = 2
+                }
+                if let Tool::Attribute(a) = t {
+                    editor.fields = a.fields(s, 0)?;
+                    editor.mode = editor.fields.mode;
+                    self.command = std::mem::take(&mut editor.fields.input);
+                }
+                if t == Tool::Resize {
+                    self.command = editing::dimensions(s)?.2
+                }
+                if editor.drawing() {
+                    s.select([], Selection::Replace)
+                }
+                if t == Tool::Ends {
+                    editor.section = None
+                }
+                if t == Tool::Assign {
+                    editor.section = s.selected.and_then(|i| s.project.members[i].sections[1])
+                }
+                if t == Tool::New {
+                    self.command = "6000,9000,6000 / 6000,6000 / 3600,3600,3600".into()
+                }
+                self.editor = editor;
+                return Ok(format!("{}　設定を確認して入力してください", t.name()));
+            }
+            Clear => {
+                self.editor.reset_draft();
+                self.command.clear();
+                return Ok("入力点を解除しました".into());
+            }
+            Section(id) => self.editor.section = id,
+            Choice(i) => {
+                if self.editor.tool == Some(Tool::Attribute(Property::Opening)) {
+                    self.command = Property::Opening.fields(&self.state, i)?.input
+                }
+                self.editor.mode = i;
+            }
+            Check(i) => self.editor.fields.checked[i] = !self.editor.fields.checked[i],
+            Target(i) => self.editor.target = i,
+            Toggle(i) => self.editor.targets[i] = !self.editor.targets[i],
+            Direction(y) => self.editor.y_direction = y,
+            Continuous => {
+                self.editor.continuous = !self.editor.continuous;
+                return Ok("連続配置を切り替えました".into());
+            }
+            Apply => return self.submit_build(cx),
+        }
+        self.editor.reset_draft();
+        Ok("設定を変更しました".into())
+    }
+    fn submit_build(&mut self, cx: &mut Context<Self>) -> Result<String> {
+        let t = self
+            .editor
+            .tool
+            .ok_or_else(|| anyhow!("作業を選択してください"))?;
+        if t == Tool::New {
+            let p = editing::frame(&self.command, self.editor.mode)?;
+            if self.state.project.unsaved() {
+                self.ask(Guard::New(Box::new(p)), cx);
+                return Ok("未保存の変更があります".into());
+            }
+            self.install_new(p);
+            return Ok("新規物件を作成しました".into());
+        }
+        if t.line() && !self.command.is_empty() {
+            let model = self.state.project.model();
+            let raw = self.command.trim();
+            let q = if let Some(id) = raw.strip_prefix('#') {
+                let id = NodeId(id.parse()?);
+                let n = model
+                    .node(id)
+                    .ok_or_else(|| anyhow!("節点番号を確認してください"))?;
+                Snap {
+                    mm: n.coord,
+                    point: SnapPoint::Node(id),
+                }
+            } else {
+                let relative = raw.starts_with('@');
+                let mut mm = editing::numbers::<3>(raw.trim_start_matches('@'))?;
+                if relative {
+                    let a = self
+                        .editor
+                        .first
+                        .ok_or_else(|| anyhow!("先に始点を指定してください"))?;
+                    for (x, y) in mm.iter_mut().zip(a.mm) {
+                        *x += y
+                    }
+                }
+                editing::point_at(model, mm)?
+            };
+            self.command.clear();
+            return self.draw_point(q, self.state.view);
+        }
+        if self.editor.draft.ops.is_empty() {
+            let e = &self.editor;
+            ensure!(!t.line() && !t.area(), "図面で配置位置を指定してください");
+            let draft = if let Tool::Attribute(a) = t {
+                attributes::edit(&self.state, a, e.mode, e.fields.checked, &self.command)?
+            } else if t == Tool::Resize {
+                editing::resize(&self.state, &self.command)?
+            } else if t == Tool::Copy {
+                let m = self.state.project.model();
+                let [sections, loads, slabs, secondary] = e.targets;
+                let a = m
+                    .stories
+                    .get(self.state.level)
+                    .ok_or_else(|| anyhow!("複製元がありません"))?;
+                let b = m
+                    .stories
+                    .get(e.target)
+                    .ok_or_else(|| anyhow!("複製先を指定してください"))?;
+                ensure!(a.id != b.id, "異なる階を指定してください");
+                let op = CopyStory {
+                    from: a.id,
+                    to: vec![b.id],
+                    targets: CopyTargets {
+                        sections,
+                        loads,
+                        slabs,
+                        secondary,
+                    },
+                    overwrite: false,
+                };
+                let report = op.preview(m);
+                if let Some(reason) = report.rejection {
+                    bail!("{reason}")
+                }
+                ensure!(
+                    report.changed(),
+                    "複製できる対象がありません。既存の入力は保持します"
+                );
+                Draft {
+                    ops: vec![Box::new(op)],
+                    text: format!(
+                        "{} → {}　断面 {}　荷重 {}　床 {}　二次部材 {}　除外 {}",
+                        a.name,
+                        b.name,
+                        report.sections_assigned,
+                        report.loads_copied,
+                        report.slabs_created,
+                        report.secondary_created,
+                        report.skipped
+                    ),
+                    ..Default::default()
+                }
+            } else {
+                editing::selected(&self.state, t, e.section, e.mode, &self.command)?
+            };
+            let msg = format!("{}　確認後に Enter で確定", draft.text);
+            self.editor.draft = draft;
+            return Ok(msg);
+        }
+        let draft = std::mem::take(&mut self.editor.draft);
+        let proceed = self.editor.continuous;
+        let last = self.editor.end;
+        self.editor.reset_draft();
+        let result = self.state.project.commit(draft.ops, t.name());
+        result?;
+        self.refresh_after_edit(&draft.select);
+        if !proceed {
+            self.editor = Editor::default()
+        } else if matches!(t, Tool::Girder | Tool::Brace)
+            && let Some(end) = last
+        {
+            self.editor.first = Some(editing::point_at(self.state.project.model(), end.mm)?);
+        }
+        Ok(format!("確定　{}", draft.text))
+    }
+
+    pub(super) fn draw_point(&mut self, q: Snap, view: View) -> Result<String> {
+        let e = &mut self.editor;
+        let t = e.tool.unwrap();
+        ensure!(
+            e.draft.ops.is_empty(),
+            "Enter で確定するか、入力点を解除してください"
+        );
+        let (a, b) = if t == Tool::Column && view == View::Plan {
+            (editing::below(&self.state, q)?, q)
+        } else if let Some(a) = e.first {
+            (a, q)
+        } else {
+            e.first = Some(q);
+            e.source = Some(view);
+            return Ok("始点を指定しました。終点を選択してください".into());
+        };
+        e.draft = if t == Tool::Girder && e.mode == 1 {
+            editing::girder_row(&self.state.project, a, b, e.section)?
+        } else {
+            editing::line(&self.state.project, t, a, b, e.section)?
+        };
+        e.first = Some(a);
+        e.end = Some(b);
+        e.source = Some(view);
+        Ok(format!("{}　Enter で確定", e.draft.text))
+    }
+    pub(super) fn draw_click(&mut self, view: View, pos: [f32; 2]) -> Result<String> {
+        let sheet = self
+            .sheets
+            .iter()
+            .find(|sh| sh.rect.contains(pos))
+            .ok_or_else(|| anyhow!("図面上を指定してください"))?;
+        let t = self.editor.tool.unwrap();
+        if t.line() {
+            let snap = sheet
+                .snap(pos)
+                .ok_or_else(|| anyhow!("節点・格子点を指定するか座標を入力してください"))?;
+            return self.draw_point(snap, view);
+        }
+        let floor = matches!(t, Tool::Beam | Tool::Slab);
+        ensure!(
+            view == if floor { View::Plan } else { View::Elevation },
+            "{}の領域を指定してください",
+            if floor { "伏図" } else { "軸組図" }
+        );
+        let rs = editing::regions(&self.state, view);
+        let matches = rs
+            .iter()
+            .filter(|r| {
+                crate::pick::polygon_contains(
+                    &r.points.iter().map(|&q| sheet.map(q)).collect::<Vec<_>>(),
+                    pos,
+                )
+            })
+            .collect::<Vec<_>>();
+        ensure!(
+            matches.len() == 1,
+            "閉じた領域を一つ特定できる位置を指定してください"
+        );
+        let r = matches[0];
+        let e = &mut self.editor;
+        let m = self.state.project.model();
+        if matches!(t, Tool::Beam | Tool::Post) {
+            e.draft = editing::divide(m, r, e.section, e.mode, !e.y_direction)?;
+        } else {
+            let mut areas = e.areas.clone();
+            if let Some(i) = areas.iter().position(|&a| a == r.id) {
+                areas.remove(i);
+            } else {
+                areas.push(r.id)
+            }
+            let mut draft = Draft::default();
+            let mut assigned = 0;
+            for a in &areas {
+                let region = rs
+                    .iter()
+                    .find(|r| r.id == *a)
+                    .ok_or_else(|| anyhow!("表示領域が変わりました。選び直してください"))?;
+                draft
+                    .ops
+                    .push(editing::plate(m, region, e.section, e.mode)?);
+                assigned += usize::from(region.state == "割当済");
+                draft.lines.push(region.points.clone());
+            }
+            draft.text = format!(
+                "{}　{} 領域（割当済 {}）→ {}",
+                t.name(),
+                areas.len(),
+                assigned,
+                ["割当", "版なし", "未設定"][e.mode]
+            );
+            e.draft = draft;
+            e.areas = areas;
+            if e.areas.is_empty() {
+                e.reset_draft();
+                return Ok("領域の選択を解除しました".into());
+            }
+        }
+        e.source = Some(view);
+        Ok(format!("{}　Enter で確定", e.draft.text))
+    }
+}
+
+impl Controls<'_, '_> {
+    pub(super) fn build_panel(&self, f: &Frame, w: f32, input: &str) -> impl IntoElement + use<> {
+        use Command::*;
+        let s = self.s;
+        let e = self.editor;
+        let p = &s.project;
+        let c = self.c;
+        let btn = |label: &str, cmd, on| {
+            self.button(label, Action::Build(cmd), on)
+                .px(px(5.))
+                .min_h(px(27.))
+        };
+        let tip = |text: &str| {
+            div()
+                .my(px(5.))
+                .p(px(7.))
+                .rounded(px(8.))
+                .bg(rgb(c.rail))
+                .child(text.to_owned())
+        };
+        let mut box_ = at(w - f.inspector, f.top, f.inspector, f.bottom - f.top)
+            .id("build-panel")
+            .overflow_y_scroll()
+            .bg(rgb(WHITE))
+            .border_l_1()
+            .border_color(rgb(c.line))
+            .px(px(10.))
+            .py(px(8.));
+        if let Some(guard) = &e.guard {
+            let (title, desc, ok) = match guard {
+                Guard::Close => (
+                    "未保存の変更",
+                    "変更を保存する場合は、戻って保存してください。".into(),
+                    "破棄して閉じる",
+                ),
+                Guard::New(_) => (
+                    "未保存の変更",
+                    "現在の物件を閉じて、新規物件を作成しますか？".into(),
+                    "破棄して作成",
+                ),
+                Guard::Open => (
+                    "未保存の変更",
+                    "次の物件を開くと、現在の未保存の変更を破棄します。".into(),
+                    "開く",
+                ),
+                Guard::Overwrite(path) => (
+                    "上書き保存",
+                    format!(
+                        "{} を更新します。編集で古くなった解析結果は保存されません。",
+                        path.display()
+                    ),
+                    "上書きする",
+                ),
+            };
+            box_ = box_
+                .child(bold(title))
+                .child(tip(&desc))
+                .child(btn("戻る", Cancel, true).w_full().mb(px(8.)));
+            return if matches!(guard, Guard::Close) {
+                box_.child(
+                    row()
+                        .justify_center()
+                        .h(px(32.))
+                        .cursor_pointer()
+                        .bg(rgb(PEACH))
+                        .text_color(rgb(HOT))
+                        .rounded(px(8.))
+                        .child(ok)
+                        .on_mouse_down(MouseButton::Left, |_, w, _| w.remove_window()),
+                )
+            } else {
+                box_.child(
+                    btn(ok, Proceed, false)
+                        .w_full()
+                        .bg(rgb(PEACH))
+                        .text_color(rgb(HOT)),
+                )
+            };
+        }
+        let t = e.tool.unwrap();
+        let help = match t {
+            Tool::Attribute(a) => a.help(),
+            Tool::New => {
+                "下のコマンド欄に Xスパン / Yスパン / 階高 を mm で入力。複数はカンマ区切り。Ctrl＋A で入力を消去。"
+            }
+            Tool::Column => "伏図で上端を指定。軸組図・立体図は上下の2点を指定。",
+            Tool::Girder => "節点または格子点を始点、終点の順に指定。",
+            Tool::Brace => "斜材の両端を既存節点で指定。交差点は接続しません。",
+            Tool::Beam => "伏図で閉じた四辺の床領域を選択。選んだ方向に等分配置します。",
+            Tool::Post => "軸組図で上下の支持梁に囲まれた四辺の領域を選択。",
+            Tool::Slab => "伏図で床領域を選択。再クリックで除外。版なしと未設定を区別します。",
+            Tool::Wall => "軸組図で壁領域を選択。割当済みの壁は断面だけを変更します。",
+            Tool::Resize => {
+                "符号を保ち、同じ断面を参照する部材をまとめて変更します。Ctrl＋A で寸法を消去し、下のコマンド欄に mm で入力。"
+            }
+            Tool::Duplicate => {
+                "選択した1部材の中央断面を別符号に複製します。他の部材の断面は維持されます。"
+            }
+            Tool::Assign => "選択した部材に登録済みの符号を割り当てます。",
+            Tool::Ends => "i・j は部材の入力順です。指定を解除すると中央断面を使います。",
+            Tool::Offset => "コマンド欄に X,Y,Z 偏心量を mm で入力。現在値を置き換えます。",
+            Tool::Delete => "対象と支持関係を確認してください。削除は一度の Undo で戻せます。",
+            Tool::Move => "既存節点と移動先を指定。接続する部材も移動します。",
+            Tool::Copy => "表示階を複製元にして、複製先の空欄にだけ反映します。",
+        };
+        box_ = box_
+            .child(
+                row()
+                    .child(bold(t.name()).text_size(px(16.)).text_color(rgb(c.bar)))
+                    .child(spacer())
+                    .child(btn("終了", Cancel, false)),
+            )
+            .child(tip(help));
+        let choices = |items: &[&str]| {
+            row().my(px(4.)).children(
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| btn(n, Choice(i), i == e.mode).flex_1()),
+            )
+        };
+        if let Tool::Attribute(a) = t {
+            box_ = box_.child(tip(&e.fields.caption));
+            if matches!(a, Property::Slit | Property::Support(_)) {
+                for (j, chunk) in e.fields.labels.chunks(2).enumerate() {
+                    box_ = box_.child(row().my(px(2.)).children(chunk.iter().enumerate().map(
+                        |(k, label)| {
+                            let i = 2 * j + k;
+                            let checked = e.fields.checked[i];
+                            btn(
+                                &format!("{} {label}", if checked { "✓" } else { "　" }),
+                                Check(i),
+                                checked,
+                            )
+                            .flex_1()
+                        },
+                    )))
+                }
+            } else {
+                for (j, chunk) in e.fields.labels.chunks(2).enumerate() {
+                    box_ = box_.child(row().my(px(2.)).children(chunk.iter().enumerate().map(
+                        |(k, label)| {
+                            let i = 2 * j + k;
+                            btn(label, Choice(i), i == e.mode).flex_1()
+                        },
+                    )))
+                }
+            }
+            if matches!(a, Property::Opening | Property::Support(_))
+                || (a == Property::Zone && e.mode == 0)
+            {
+                box_ = box_
+                    .child(tip(input))
+                    .child(btn("入力を消去", Clear, false));
+            }
+        }
+        if t == Tool::Girder {
+            box_ = box_.child(choices(&["単独", "通り一括"]));
+            if e.mode == 1 {
+                box_ = box_.child(tip(
+                    "同じ高さの既存節点を2点指定。間にある各節点で区切り、別々の梁を作ります。",
+                ))
+            }
+        }
+        if t == Tool::New {
+            box_ = box_
+              .child(choices(&["柱＋梁", "柱のみ", "格子"]))
+              .child(bold("スパン・階高（mm）"))
+              .child(tip(input))
+              .child(btn("入力を消去",Clear,false))
+              .child(tip("各階 ΔSL 0 mm、最下階 FL 0 mm、最下階支点ピン。床・壁は未配置です。"))
+              .child(tip("見本断面は鋼材、S1（Fc21・150 mm）、EW1（Fc21・180 mm、縦横 SD295 D10@200 単筋）です。"));
+        }
+        if matches!(t, Tool::Slab | Tool::Wall) {
+            box_ = box_.child(choices(&["割当", "版なし", "未設定"]))
+        }
+        if matches!(t, Tool::Ends | Tool::Offset) {
+            box_ = box_.child(choices(&["i 端", "j 端", "両端"]));
+            if let Some(i) = s.selected
+                && let [a, b] = p.members[i].reference[..]
+            {
+                for (j, ax) in p.axes.iter().enumerate() {
+                    if ax.contains(a) != ax.contains(b) {
+                        box_ = box_.child(
+                            btn(&format!("{}端", ax.name), Choice(3 + j), e.mode == 3 + j).w_full(),
+                        )
+                    }
+                }
+            }
+        }
+        if t == Tool::Resize
+            && let Ok((sec, labels, _)) = editing::dimensions(s)
+        {
+            box_ = box_
+                .child(bold(sec.display_name()))
+                .child(tip(labels))
+                .child(tip(input))
+                .child(btn("寸法を消去", Clear, false));
+        }
+        if matches!(t, Tool::Beam | Tool::Post) {
+            box_ = box_.child(bold("等分数")).child(row().children(
+                (2..=5).map(|n| btn(&format!("1/{n}"), Choice(n), e.mode == n).flex_1()),
+            ));
+            if t == Tool::Beam {
+                box_ = box_.child(
+                    row()
+                        .my(px(6.))
+                        .child("架ける方向")
+                        .child(spacer())
+                        .child(
+                            btn("X", Direction(false), !e.y_direction)
+                                .when(!e.y_direction, |d| d.opacity(0.9)),
+                        )
+                        .child(btn("Y", Direction(true), e.y_direction)),
+                )
+            }
+        }
+        if t == Tool::Copy {
+            box_ = box_.child(bold(format!("{} から複製", p.level(s.level))));
+            for (i, label) in ["断面", "入力荷重", "床板", "小梁・間柱"]
+                .iter()
+                .enumerate()
+            {
+                box_ = box_.child(btn(label, Toggle(i), e.targets[i]).w_full().my(px(2.)))
+            }
+            box_ = box_.child(bold("複製先").mt(px(6.)));
+            for (i, story) in p.model().stories.iter().enumerate() {
+                if i != s.level {
+                    box_ = box_.child(btn(&story.name, Target(i), e.target == i).w_full())
+                }
+            }
+        }
+        if matches!(
+            t,
+            Tool::Assign
+                | Tool::Ends
+                | Tool::Offset
+                | Tool::Delete
+                | Tool::Resize
+                | Tool::Duplicate
+        ) {
+            box_ = box_.child(tip(&s.summary()))
+        }
+        if t.line() {
+            box_ = box_.child(
+                div()
+                    .text_size(px(12.))
+                    .child("座標 X,Y,Z　相対 @X,Y,Z　節点 #番号"),
+            );
+            for (name, q) in [("始点", e.first), ("終点", e.end.or(e.hover))] {
+                if let Some(q) = q {
+                    let [x, y, z] = q.mm;
+                    box_ = box_
+                        .child(bold(format!("{name}　{x:.1}, {y:.1}, {z:.1}")).text_size(px(12.)));
+                }
+            }
+        }
+        if t.line() || t.area() {
+            box_ = box_.child(
+                row()
+                    .my(px(6.))
+                    .child(btn("入力を解除", Clear, false))
+                    .child(spacer())
+                    .child(btn("連続", Continuous, e.continuous)),
+            );
+        }
+        if !e.draft.text.is_empty() {
+            box_ = box_.child(tip(&e.draft.text).bg(rgb(PEACH)).text_color(rgb(HOT)))
+        }
+        let caption = if t == Tool::New {
+            "作成"
+        } else if e.draft.ops.is_empty() {
+            "プレビュー"
+        } else {
+            "確定　Enter"
+        };
+        box_ = box_.child(btn(caption, Apply, true).w_full().h(px(32.)).my(px(5.)));
+        if let Some(u) = e.usage(s)
+            && !(matches!(t, Tool::Slab | Tool::Wall) && e.mode != 0)
+        {
+            box_ = box_.child(bold("断面・符号").mt(px(7.)).mb(px(5.)));
+            if !matches!(t, Tool::Slab | Tool::Wall) {
+                box_ = box_.child(
+                    btn(
+                        if t == Tool::Ends {
+                            "中央に従う"
+                        } else {
+                            "未割当"
+                        },
+                        Section(None),
+                        e.section.is_none(),
+                    )
+                    .w_full(),
+                )
+            }
+            for sec in p
+                .model()
+                .sections
+                .iter()
+                .filter(|sec| sec.frame_use == Some(u))
+            {
+                let mark = sec.display_name();
+                let size = sec
+                    .shape
+                    .as_ref()
+                    .map(|shape| shape.dimension_label())
+                    .unwrap_or_else(|| format!("{}×{}", sec.depth, sec.width));
+                box_ = box_.child(
+                    btn(
+                        &format!("{mark}　{size}"),
+                        Section(Some(sec.id)),
+                        e.section == Some(sec.id),
+                    )
+                    .w_full()
+                    .text_size(px(12.))
+                    .my(px(2.)),
+                )
+            }
+        }
+        box_
+    }
+}

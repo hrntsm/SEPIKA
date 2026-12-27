@@ -294,7 +294,7 @@ impl State {
         self.cameras = Default::default();
         self.hover = None;
         self.select([], Selection::Replace);
-        self.set_level(1.min(self.project.model.stories.len().saturating_sub(1)));
+        self.set_level(1.min(self.project.model().stories.len().saturating_sub(1)));
         self.set_layout(Layout::Standard);
         if !self
             .project
@@ -303,7 +303,7 @@ impl State {
             .any(|m| self.visible(m, View::Plan))
             && let Some(level) = self
                 .project
-                .model
+                .model()
                 .stories
                 .iter()
                 .position(|s| self.project.members.iter().any(|m| m.story == Some(s.id)))
@@ -346,7 +346,7 @@ impl State {
             return f.elem_on[i];
         }
         if view == View::Plan {
-            return m.story == Some(self.project.model.stories[self.level].id);
+            return m.story == Some(self.project.model().stories[self.level].id);
         }
         m.reference
             .iter()
@@ -394,7 +394,7 @@ impl State {
         let m = &self.project.members[i];
         let level = self
             .project
-            .model
+            .model()
             .stories
             .iter()
             .position(|s| Some(s.id) == m.story);

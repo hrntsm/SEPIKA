@@ -62,8 +62,12 @@ pub struct Sheet {
     pub notes: Vec<Note>,
     pub shapes: Vec<Shape>,
     base: usize,
+    base_notes: usize,
+    projection: Projection,
+    pub sites: Vec<crate::editing::Snap>,
 }
 
+#[derive(Clone, Copy)]
 struct Projection {
     horizontal: Coord,
     vertical: Coord,
@@ -101,7 +105,7 @@ impl Projection {
         };
         let mut min = [f64::INFINITY; 2];
         let mut max = [f64::NEG_INFINITY; 2];
-        for p in s.project.model.nodes.iter().map(|n| n.coord).chain(
+        for p in s.project.model().nodes.iter().map(|n| n.coord).chain(
             s.project
                 .members
                 .iter()
@@ -148,7 +152,7 @@ impl Sheet {
             self.lines.push(Line(a, b, w, c, alpha, false));
         }
     }
-    fn note(&mut self, p: Point, name: impl Into<String>, axis: bool, member: Option<usize>) {
+    pub fn note(&mut self, p: Point, name: impl Into<String>, axis: bool, member: Option<usize>) {
         self.notes.push(Note {
             point: p,
             name: name.into(),
@@ -168,6 +172,9 @@ impl Sheet {
             notes: vec![],
             shapes: vec![],
             base: 0,
+            base_notes: 0,
+            projection: proj,
+            sites: vec![],
         };
         let [_, cy] = rect.center();
         let guide = 0x86a29a;
@@ -249,7 +256,21 @@ impl Sheet {
             } else {
                 beam
             };
+            if shape.plate && view != View::Orbit {
+                sheet.hatch(shape, color);
+            }
             sheet.stroke(shape, color, 0.);
+            if view != View::Plan
+                && let Some(w) = m.wall.and_then(|id| s.project.model().wall_plate(id))
+            {
+                for o in &w.openings {
+                    if let Some(points) =
+                        crate::editing::attributes::outline(s.project.model(), w, o)
+                    {
+                        sheet.trace(&points, 0x475d85, 2.);
+                    }
+                }
+            }
             if s.profiles && s.layer != 1 {
                 sheet.profile(s, m, &proj, color)
             }
@@ -300,7 +321,71 @@ impl Sheet {
         }
         sheet.shapes = shapes;
         sheet.base = sheet.lines.len();
+        sheet.base_notes = sheet.notes.len();
+        let frame = match view {
+            View::Plan => &s.plan,
+            View::Elevation => &s.elevation,
+            View::Orbit => &None,
+        };
+        for (i, n) in s.project.model().nodes.iter().enumerate() {
+            if frame.as_ref().is_none_or(|f| f.node_on[i]) && rect.contains(proj.map(n.coord)) {
+                sheet.sites.push(crate::editing::Snap {
+                    point: sepika_app::edit::SnapPoint::Node(n.id),
+                    mm: n.coord,
+                });
+            }
+        }
+        if view != View::Orbit {
+            let grid = sepika_app::geometry::space_grid(s.project.model());
+            for q in grid.points() {
+                let on = if view == View::Plan {
+                    s.project
+                        .model()
+                        .stories
+                        .get(s.level)
+                        .and_then(|l| l.sl_mm())
+                        .is_some_and(|z| (z - q[2]).abs() < 1.)
+                } else {
+                    s.project.axes.get(s.axis).is_some_and(|a| a.contains(q))
+                };
+                if on && rect.contains(proj.map(q)) {
+                    sheet.sites.push(crate::editing::Snap {
+                        point: sepika_app::edit::SnapPoint::Grid(q),
+                        mm: q,
+                    });
+                }
+            }
+        }
         sheet
+    }
+    fn hatch(&mut self, shape: &Shape, color: u32) {
+        let mut y = shape
+            .points
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::INFINITY, f32::min)
+            .max(self.rect.y)
+            + 4.;
+        let bottom = shape
+            .points
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::NEG_INFINITY, f32::max)
+            .min(self.rect.y + self.rect.h);
+        let mut cuts = Vec::new();
+        while y < bottom {
+            cuts.clear();
+            for (a, b) in shape.edges() {
+                if (a[1] <= y) != (b[1] <= y) {
+                    cuts.push(a[0] + (b[0] - a[0]) * ((y - a[1]) / (b[1] - a[1])));
+                }
+            }
+            cuts.sort_by(f32::total_cmp);
+            for &[x1, x2] in cuts.as_chunks::<2>().0 {
+                self.line([x1, y], [x2, y], 1.6, color, 0.18);
+            }
+            y += 8.;
+        }
     }
     fn stroke(&mut self, shape: &Shape, color: u32, extra: f32) {
         for (a, b) in shape.edges() {
@@ -313,8 +398,52 @@ impl Sheet {
             }
         }
     }
+    pub fn map(&self, p: Coord) -> Point {
+        self.projection.map(p)
+    }
+    pub fn snap(&self, p: Point) -> Option<crate::editing::Snap> {
+        self.sites
+            .iter()
+            .filter_map(|&s| {
+                let [x, y] = self.map(s.mm);
+                let len = (x - p[0]).hypot(y - p[1]);
+                (len <= 10.).then_some((s, len))
+            })
+            .min_by(|(a, da), (b, db)| {
+                let grid = |s: &crate::editing::Snap| {
+                    matches!(s.point, sepika_app::edit::SnapPoint::Grid(_))
+                };
+                grid(a)
+                    .cmp(&grid(b))
+                    .then_with(|| da.total_cmp(db))
+                    .then_with(|| {
+                        dot(b.mm, self.projection.depth)
+                            .total_cmp(&dot(a.mm, self.projection.depth))
+                    })
+            })
+            .map(|(s, _)| s)
+    }
+    pub fn marker(&mut self, p: Coord, width: f32, color: u32) {
+        let [x, y] = self.map(p);
+        self.line([x - width / 2., y], [x + width / 2., y], width, color, 1.);
+    }
+    pub fn trace(&mut self, points: &[Coord], color: u32, width: f32) {
+        for pair in points.windows(2) {
+            self.line(self.map(pair[0]), self.map(pair[1]), width, color, 0.95)
+        }
+        if points.len() > 2 {
+            self.line(
+                self.map(points[0]),
+                self.map(*points.last().unwrap()),
+                width,
+                color,
+                0.95,
+            )
+        }
+    }
     pub fn highlight(&mut self, s: &State) {
         self.lines.truncate(self.base);
+        self.notes.truncate(self.base_notes);
         let shapes = std::mem::take(&mut self.shapes);
         for sh in &shapes {
             if s.selection.contains(&sh.id) {
@@ -327,7 +456,7 @@ impl Sheet {
         self.shapes = shapes;
     }
     fn profile(&mut self, s: &State, m: &Member, proj: &Projection, color: u32) {
-        let model = &s.project.model;
+        let model = s.project.model();
         let Some(support) = m.support else { return };
         let Some(sec) = s.project.section(m, 1) else {
             return;
@@ -358,12 +487,12 @@ impl Sheet {
     }
     fn guides(&mut self, s: &State, view: View, proj: &Projection) {
         let p = &s.project;
-        if p.model.nodes.is_empty() {
+        if p.model().nodes.is_empty() {
             return;
         }
         let mut lo = [f32::INFINITY; 2];
         let mut hi = [f32::NEG_INFINITY; 2];
-        for n in &p.model.nodes {
+        for n in &p.model().nodes {
             let pt = proj.map(n.coord);
             for i in 0..2 {
                 lo[i] = lo[i].min(pt[i]);
@@ -407,7 +536,7 @@ impl Sheet {
             }
         }
         if view == View::Elevation {
-            for story in &p.model.stories {
+            for story in &p.model().stories {
                 if let Some(z) = story.fl_mm() {
                     add(1, proj.map([0., 0., z])[1], &story.name)
                 }

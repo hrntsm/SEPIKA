@@ -1,6 +1,15 @@
 use crate::{scene::Point, state::Rect};
 use std::collections::BTreeSet;
 
+pub fn polygon_contains(points: &[Point], [x, y]: Point) -> bool {
+    points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .filter(|&(&[u, v], &[a, b])| (v > y) != (b > y) && x < u + (a - u) * (y - v) / (b - v))
+        .count()
+        % 2
+        == 1
+}
 pub struct Shape {
     pub id: usize,
     pub points: Vec<Point>,
@@ -20,16 +29,8 @@ impl Shape {
                 self.points.len()
             })
     }
-    fn inside(&self, [x, y]: Point) -> bool {
-        self.plate
-            && self
-                .edges()
-                .filter(|&([u, v], [a, b])| {
-                    (v > y) != (b > y) && x < u + (a - u) * (y - v) / (b - v)
-                })
-                .count()
-                % 2
-                == 1
+    fn inside(&self, p: Point) -> bool {
+        self.plate && polygon_contains(&self.points, p)
     }
     fn touches(&self, p: Point, tol: f32) -> bool {
         self.edges().any(|(a, b)| {

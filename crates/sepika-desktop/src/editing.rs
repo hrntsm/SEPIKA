@@ -1,0 +1,1150 @@
+use crate::{
+    project::{Coord, Member, Project},
+    state::{State, View},
+};
+use anyhow::{Result, anyhow, bail, ensure};
+use sepika_app::{
+    edit::*,
+    geometry::{FrameSpec, vec3::dist},
+    ids::*,
+    model::*,
+};
+
+pub mod attributes;
+use attributes::Property;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tool {
+    Attribute(Property),
+    Column,
+    Girder,
+    Brace,
+    Beam,
+    Post,
+    Slab,
+    Wall,
+    Assign,
+    Resize,
+    Duplicate,
+    Ends,
+    Offset,
+    Delete,
+    New,
+    Move,
+    Copy,
+}
+impl Tool {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Attribute(p) => p.name(),
+            Self::Column => "柱",
+            Self::Girder => "大梁",
+            Self::Brace => "ブレース",
+            Self::Beam => "小梁",
+            Self::Post => "間柱",
+            Self::Slab => "床板",
+            Self::Wall => "壁",
+            Self::Assign => "断面割当",
+            Self::Resize => "断面寸法",
+            Self::Duplicate => "符号を分ける",
+            Self::Ends => "端部断面",
+            Self::Offset => "材端偏心",
+            Self::Delete => "削除",
+            Self::New => "架構作成",
+            Self::Move => "節点移動",
+            Self::Copy => "階複製",
+        }
+    }
+    pub fn usage(self) -> Option<FrameSectionUse> {
+        use FrameSectionUse as U;
+        Some(match self {
+            Self::Column => U::Column,
+            Self::Girder => U::Girder,
+            Self::Beam => U::Beam,
+            Self::Brace => U::Brace,
+            Self::Post => U::Post,
+            Self::Slab => U::Slab,
+            Self::Wall => U::Wall,
+            _ => return None,
+        })
+    }
+    pub fn line(self) -> bool {
+        matches!(self, Self::Column | Self::Girder | Self::Brace | Self::Move)
+    }
+    pub fn area(self) -> bool {
+        matches!(self, Self::Beam | Self::Post | Self::Slab | Self::Wall)
+    }
+}
+pub type Edit = Box<dyn EditCommand>;
+#[derive(Default)]
+pub struct Draft {
+    pub ops: Vec<Edit>,
+    pub lines: Vec<Vec<Coord>>,
+    pub text: String,
+    pub select: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Snap {
+    pub point: SnapPoint,
+    pub mm: Coord,
+}
+impl Snap {
+    pub fn node_id(self) -> Result<NodeId> {
+        if let SnapPoint::Node(n) = self.point {
+            Ok(n)
+        } else {
+            bail!("既存節点を指定してください")
+        }
+    }
+}
+
+pub fn frame(input: &str, mode: usize) -> Result<Project> {
+    let mut fields = input.split('/');
+    let mut list = || -> Result<Vec<f64>> {
+        let v = fields
+            .next()
+            .ok_or_else(|| anyhow!("X / Y / 階高 を入力してください"))?
+            .split([',', '、', ' '])
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse::<f64>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| anyhow!("スパンと階高は mm で入力してください"))?;
+        ensure!(
+            !v.is_empty() && v.iter().all(|&x| x.is_finite() && x > 0.),
+            "正のスパンと階高を入力してください"
+        );
+        Ok(v)
+    };
+    let (x_spans, y_spans, story_heights) = (list()?, list()?, list()?);
+    ensure!(fields.next().is_none(), "入力は X / Y / 階高 の3項目です");
+    Project::create(
+        FrameSpec {
+            x_spans,
+            y_spans,
+            sl_offsets_mm: vec![Some(0.); story_heights.len() + 1],
+            story_heights,
+            with_girders: mode == 0,
+            with_slabs: false,
+            ..Default::default()
+        },
+        mode == 2,
+    )
+}
+impl Project {
+    pub fn commit(&mut self, ops: Vec<Edit>, label: &str) -> Result<()> {
+        ensure!(!ops.is_empty(), "変更対象がありません");
+        let changed = self
+            .session
+            .apply_edits_preserving_assignments(ops, label)
+            .map_err(anyhow::Error::msg)?;
+        ensure!(
+            changed,
+            "変更はありません。配置位置・支持先を確認してください"
+        );
+        self.refresh();
+        Ok(())
+    }
+    pub fn history(&mut self, redo: bool) -> Result<()> {
+        let stack = &self.session.state().scoped.undo;
+        ensure!(
+            if redo {
+                stack.can_redo()
+            } else {
+                stack.can_undo()
+            },
+            "操作履歴がありません"
+        );
+        let old = stack.revision();
+        if redo {
+            self.session.redo_action()
+        } else {
+            self.session.undo_action()
+        }
+        ensure!(
+            self.session.state().scoped.undo.revision() != old,
+            "履歴を反映できません"
+        );
+        self.refresh();
+        Ok(())
+    }
+}
+
+pub fn line(
+    p: &Project,
+    tool: Tool,
+    a: Snap,
+    b: Snap,
+    section: Option<SectionId>,
+) -> Result<Draft> {
+    let model = p.model();
+    let len = dist(a.mm, b.mm);
+    ensure!(len > 1., "始点と終点が一致しています");
+    let mut d = Draft {
+        lines: vec![vec![a.mm, b.mm]],
+        text: format!("{}　{len:.1} mm", tool.name()),
+        ..Default::default()
+    };
+    if tool == Tool::Move {
+        let node = a.node_id()?;
+        ensure!(
+            !model
+                .nodes
+                .iter()
+                .any(|n| n.id != node && dist(n.coord, b.mm) < 1.),
+            "移動先に節点があります。節点の統合は行いません"
+        );
+        d.ops.push(Box::new(SetNodeCoord { node, coord: b.mm }));
+        d.text = format!(
+            "節点 #{}　接続 {} 件　移動 {len:.1} mm",
+            node.0,
+            model
+                .elements
+                .iter()
+                .filter(|e| e.nodes.contains(&node))
+                .count()
+        );
+        return Ok(d);
+    }
+    validate_span(p, tool, a, b)?;
+    let id = ElemId(model.elements.len() as u32);
+    if tool == Tool::Brace {
+        d.ops.push(horizontal_member(
+            id,
+            ElementKind::Brace,
+            a.node_id()?,
+            b.node_id()?,
+            section,
+        ));
+    } else {
+        let (cmd, _) = beam_command(model, a.point, b.point)
+            .ok_or_else(|| anyhow!("同じ節点には配置できません"))?;
+        d.ops.extend(cmd.children);
+        if section.is_some() {
+            d.ops
+                .push(Box::new(SetElementSection { elem: id, section }))
+        }
+    }
+    d.select.push(format!("#{}", id.0));
+    Ok(d)
+}
+
+fn horizontal_member(
+    id: ElemId,
+    kind: ElementKind,
+    na: NodeId,
+    nb: NodeId,
+    section: Option<SectionId>,
+) -> Edit {
+    Box::new(AddMember {
+        elem: ElementData {
+            id,
+            kind,
+            nodes: [na, nb].into_iter().collect(),
+            section,
+            local_axis: LocalAxis {
+                ref_vector: [0., 0., 1.],
+            },
+            end_cond: [EndCondition::Fixed; 2],
+            force_regime: Default::default(),
+            rigid_zone: Default::default(),
+            end_offsets_mm: [[0.; 3]; 2],
+            plastic_zone: None,
+            spring: None,
+        },
+    })
+}
+
+fn validate_span(p: &Project, tool: Tool, a: Snap, b: Snap) -> Result<()> {
+    let vertical = (a.mm[0] - b.mm[0]).hypot(a.mm[1] - b.mm[1]) < 1.;
+    ensure!(
+        vertical == (tool == Tool::Column),
+        "柱は鉛直、大梁・ブレースは水平離れのある2点を指定してください"
+    );
+    for m in &p.members {
+        if let [u, v] = m.reference[..] {
+            ensure!(
+                !((dist(a.mm, u) < 1. && dist(b.mm, v) < 1.)
+                    || (dist(a.mm, v) < 1. && dist(b.mm, u) < 1.)),
+                "{} と重複します",
+                m.key
+            );
+            if m.element.is_some() && m.kind != "ブレース" {
+                for q in [a.mm, b.mm] {
+                    let du = dist(q, u);
+                    let dv = dist(q, v);
+                    ensure!(
+                        du < 1. || dv < 1. || (du + dv - dist(u, v)).abs() > 1e-6,
+                        "{} の途中への取付には部材分割が必要です。既存の端点を選んでください",
+                        m.key
+                    );
+                }
+            }
+        }
+    }
+
+    if tool != Tool::Brace {
+        ensure!(
+            !p.model().nodes.iter().any(|n| between(a.mm, n.coord, b.mm)),
+            "中間に節点があります。区間ごとに配置してください"
+        );
+    }
+    Ok(())
+}
+
+fn between(a: Coord, q: Coord, b: Coord) -> bool {
+    let u = dist(a, q);
+    let v = dist(b, q);
+    u >= 1. && v >= 1. && (u + v - dist(a, b)).abs() <= 1e-6
+}
+
+pub fn girder_row(p: &Project, a: Snap, b: Snap, section: Option<SectionId>) -> Result<Draft> {
+    a.node_id()?;
+    b.node_id()?;
+    ensure!(
+        (a.mm[2] - b.mm[2]).abs() <= 1e-6 && dist(a.mm, b.mm) > 1.,
+        "同じ高さの両端の節点を指定してください"
+    );
+    let model = p.model();
+    let mut sites = vec![a, b];
+    sites.extend(
+        model
+            .nodes
+            .iter()
+            .filter(|n| between(a.mm, n.coord, b.mm))
+            .map(|n| Snap {
+                point: SnapPoint::Node(n.id),
+                mm: n.coord,
+            }),
+    );
+    sites.sort_by(|x, y| dist(x.mm, a.mm).total_cmp(&dist(y.mm, a.mm)));
+    let mut d = Draft::default();
+    for pair in sites.windows(2) {
+        let (u, v) = (pair[0], pair[1]);
+        ensure!(dist(u.mm, v.mm) > 1., "近接する節点を確認してください");
+        validate_span(p, Tool::Girder, u, v)?;
+        let id = ElemId((model.elements.len() + d.ops.len()) as u32);
+        d.ops.push(horizontal_member(
+            id,
+            ElementKind::Beam,
+            u.node_id()?,
+            v.node_id()?,
+            section,
+        ));
+        d.lines.push(vec![u.mm, v.mm]);
+        d.select.push(format!("#{}", id.0));
+    }
+    d.text = format!(
+        "大梁　独立した {} 本　全長 {:.1} mm",
+        d.ops.len(),
+        dist(a.mm, b.mm)
+    );
+    Ok(d)
+}
+
+pub fn point_at(model: &Model, mm: Coord) -> Result<Snap> {
+    ensure!(
+        mm.iter().all(|x| x.is_finite()),
+        "有限の座標を指定してください"
+    );
+    let mut nodes = model.nodes.iter().filter(|n| dist(n.coord, mm) <= 1.);
+    if let Some(n) = nodes.next() {
+        ensure!(
+            nodes.next().is_none(),
+            "同位置に複数の節点があります。節点番号で指定してください"
+        );
+        Ok(Snap {
+            point: SnapPoint::Node(n.id),
+            mm: n.coord,
+        })
+    } else {
+        Ok(Snap {
+            point: SnapPoint::Grid(mm),
+            mm,
+        })
+    }
+}
+
+pub fn below(s: &State, at: Snap) -> Result<Snap> {
+    let model = s.project.model();
+    let level = s
+        .level
+        .checked_sub(1)
+        .ok_or_else(|| anyhow!("柱の上端となる階を選んでください"))?;
+    let mut q = at.mm;
+    q[2] = model.stories[level]
+        .sl_mm()
+        .ok_or_else(|| anyhow!("下階のSLが未設定です。軸組図で上下の節点を指定してください"))?;
+    point_at(model, q)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RegionId {
+    Floor(FloorPlateAssignmentRegionId),
+    Wall(WallPlateAssignmentRegionId),
+}
+pub struct Region {
+    pub id: RegionId,
+    pub points: Vec<Coord>,
+    pub state: &'static str,
+    pub edges: Vec<(SupportMemberId, [f64; 2])>,
+}
+pub fn regions(s: &State, view: View) -> Vec<Region> {
+    let m = s.project.model();
+    let mut items = vec![];
+    if view == View::Plan {
+        for r in &m.floor_assignment_regions.regions {
+            let Some(points) = m.floor_assignment_region_coords(r.id) else {
+                continue;
+            };
+            let upper = points.iter().map(|p| p[2]).max_by(f64::total_cmp);
+            let on = s.plan.as_ref().is_none_or(|f| {
+                r.boundary.iter().any(|b| match b.support {
+                    SupportMemberId::Primary(id) => {
+                        f.elem_on.get(id.index()).copied().unwrap_or(false)
+                    }
+                    SupportMemberId::Secondary(id) => s.project.members.iter().any(|mem| {
+                        mem.support == Some(SupportMemberId::Secondary(id)) && s.visible(mem, view)
+                    }),
+                }) || m.stories[s.level]
+                    .sl_mm()
+                    .zip(upper)
+                    .is_some_and(|(a, b)| (a - b).abs() < 1.)
+            });
+            if on {
+                items.push(Region {
+                    id: RegionId::Floor(r.id),
+                    points,
+                    state: assignment_label(&r.assignment),
+                    edges: r.boundary.iter().map(|b| (b.support, b.span)).collect(),
+                });
+            }
+        }
+    } else if view == View::Elevation {
+        for r in &m.wall_assignment_regions.regions {
+            let Some(points) = m.wall_assignment_region_coords(r.id) else {
+                continue;
+            };
+            if s.elevation.as_ref().is_none_or(|f| {
+                r.boundary.iter().all(|b| match b.support {
+                    SupportMemberId::Primary(id) => {
+                        f.elem_on.get(id.index()).copied().unwrap_or(false)
+                    }
+                    _ => points.iter().all(|&p| s.project.axes[s.axis].contains(p)),
+                })
+            }) {
+                items.push(Region {
+                    id: RegionId::Wall(r.id),
+                    points,
+                    state: assignment_label(&r.assignment),
+                    edges: r.boundary.iter().map(|b| (b.support, b.span)).collect(),
+                });
+            }
+        }
+    }
+    items
+}
+fn assignment_label<T>(a: &PlateAssignment<T>) -> &'static str {
+    match a {
+        PlateAssignment::Unset => "未設定",
+        PlateAssignment::NoPlate => "版なし",
+        PlateAssignment::Plate(_) => "割当済",
+    }
+}
+
+pub fn plate(model: &Model, r: &Region, section: Option<SectionId>, mode: usize) -> Result<Edit> {
+    let section = if mode == 0 {
+        Some(section.ok_or_else(|| anyhow!("断面を指定してください"))?)
+    } else {
+        None
+    };
+    Ok(match r.id {
+        RegionId::Floor(region) => match mode {
+            1 => Box::new(SetFloorPlateRegionNoPlate { region }),
+            2 => Box::new(UnsetFloorPlateRegion { region }),
+            _ => {
+                if let Some(id) = model
+                    .floor_assignment_region(region)
+                    .and_then(|r| r.assignment.plate())
+                {
+                    Box::new(SetSlabSection { id, section })
+                } else {
+                    Box::new(AssignSlabToFloorPlateRegion {
+                        region,
+                        plate: SlabPlate {
+                            section,
+                            ..Default::default()
+                        },
+                    })
+                }
+            }
+        },
+        RegionId::Wall(region) => match mode {
+            1 => Box::new(SetWallPlateRegionNoPlate { region }),
+            2 => Box::new(UnsetWallPlateRegion { region }),
+            _ => {
+                if let Some(id) = model
+                    .wall_assignment_region(region)
+                    .and_then(|r| r.assignment.plate())
+                {
+                    Box::new(SetWallPlateSection { id, section })
+                } else {
+                    Box::new(AssignWallPlateToRegion {
+                        region,
+                        section,
+                        opening_weight: 0.,
+                    })
+                }
+            }
+        },
+    })
+}
+
+pub fn divide(
+    m: &Model,
+    r: &Region,
+    section: Option<SectionId>,
+    divisions: usize,
+    x_direction: bool,
+) -> Result<Draft> {
+    ensure!((2..=12).contains(&divisions), "等分数を確認してください");
+    ensure!(
+        r.points.len() == 4 && r.edges.len() == 4,
+        "等分配置は四辺の領域を選択してください"
+    );
+    let post = matches!(r.id, RegionId::Wall(_));
+    let dir = if post {
+        2
+    } else if x_direction {
+        0
+    } else {
+        1
+    };
+    let along = |i: usize| {
+        (r.points[(i + 1) % 4][dir] - r.points[i][dir]).abs()
+            / dist(r.points[(i + 1) % 4], r.points[i]).max(1.)
+    };
+    let i = usize::from(along(0) > along(1));
+    ensure!(
+        (along(0) - along(1)).abs() > 1e-6,
+        "架ける方向を特定できません"
+    );
+    let j = i + 2;
+    let center = std::array::from_fn(|k| r.points.iter().map(|p| p[k]).sum::<f64>() / 4.);
+    let parent = if post {
+        m.wall_regions
+            .iter()
+            .map(|a| SecondaryParent::Wall(a.id))
+            .find(|p| p.contains_point(m, center))
+    } else {
+        m.floor_regions
+            .iter()
+            .map(|a| SecondaryParent::Floor(a.id))
+            .find(|p| p.contains_point(m, center))
+    }
+    .unwrap_or(SecondaryParent::Unassigned);
+    let anchor = |k: usize, t: f64| {
+        let (support, [a, b]) = r.edges[k];
+        SecondaryMemberAnchor {
+            support,
+            position: a + (b - a) * t,
+        }
+    };
+    let mut d = Draft::default();
+    for n in 1..divisions {
+        let t = n as f64 / divisions as f64;
+        let mut anchors = [anchor(i, t), anchor(j, 1. - t)];
+        let mut pts = vec![];
+        for a in anchors {
+            let (u, v) = m
+                .support_member_axis(a.support)
+                .ok_or_else(|| anyhow!("支持先を特定できません"))?;
+            pts.push(std::array::from_fn(|k| u[k] + a.position * (v[k] - u[k])));
+        }
+        if post && pts[0][2] > pts[1][2] {
+            anchors.reverse();
+            pts.reverse()
+        }
+        d.lines.push(pts);
+        d.ops.push(Box::new(PlaceSecondaryMember {
+            parent,
+            kind: if post {
+                SecondaryMemberKind::Post
+            } else {
+                SecondaryMemberKind::Beam
+            },
+            ends: SecondaryMemberEnds::Supported(anchors),
+            section,
+            name: String::new(),
+        }));
+    }
+    let support = |id| match id {
+        SupportMemberId::Primary(id) => format!("#{}", id.0),
+        SupportMemberId::Secondary(id) => format!("{}{}", if post { "P" } else { "B" }, id.0),
+    };
+    let length = dist(r.points[i], r.points[(i + 1) % 4]);
+    d.text = format!(
+        "1/{divisions} 等分　{} 本　支持 {}・{}　片側の間隔 {:.1} mm",
+        divisions - 1,
+        support(r.edges[i].0),
+        support(r.edges[j].0),
+        length / divisions as f64
+    );
+    Ok(d)
+}
+
+pub fn member_usage(p: &Project, m: &Member) -> Option<FrameSectionUse> {
+    use FrameSectionUse as U;
+    p.section(m, 1)
+        .and_then(|s| s.frame_use)
+        .or_else(|| match m.kind {
+            "柱" => Some(U::Column),
+            "大梁" => Some(U::Girder),
+            "小梁" => Some(U::Beam),
+            "間柱" => Some(U::Post),
+            "ブレース" => Some(U::Brace),
+            "床板" => Some(U::Slab),
+            "壁板" => Some(U::Wall),
+            "柱・梁" if m.reference.len() == 2 => Some(
+                if (m.reference[0][0] - m.reference[1][0])
+                    .hypot(m.reference[0][1] - m.reference[1][1])
+                    < 1.
+                {
+                    U::Column
+                } else {
+                    U::Girder
+                },
+            ),
+            _ => None,
+        })
+}
+pub fn numbers<const N: usize>(input: &str) -> Result<[f64; N]> {
+    let nums = input
+        .split([',', '、', ' '])
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<f64>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| anyhow!("数値をカンマで区切ってください"))?;
+    ensure!(
+        nums.iter().all(|x| x.is_finite()),
+        "有限の数値を指定してください"
+    );
+    nums.try_into()
+        .map_err(|_| anyhow!("数値を {N} 個入力してください"))
+}
+pub fn dimensions(s: &State) -> Result<(&Section, &'static str, String)> {
+    ensure!(s.selection.len() == 1, "一つの部材を選択してください");
+    let p = &s.project;
+    let sec = p
+        .section(&p.members[s.selected.unwrap()], 1)
+        .ok_or_else(|| anyhow!("先に断面を割り当ててください"))?;
+    let (help, v) = match &sec.shape {
+        Some(SectionShape::SteelH {
+            height,
+            width,
+            web_thick,
+            flange_thick,
+            root_r,
+        }) => (
+            "せい,幅,ウェブ厚,フランジ厚,フィレット半径",
+            format!(
+                "{height},{width},{web_thick},{flange_thick},{}",
+                root_r.map(|r| r.to_string()).unwrap_or_default()
+            ),
+        ),
+        Some(SectionShape::SteelBox {
+            height,
+            width,
+            thick,
+            horizontal_thick,
+            corner_r,
+        }) => (
+            "せい,幅,縦板厚,横板厚,角R",
+            format!(
+                "{height},{width},{thick},{horizontal_thick},{}",
+                corner_r.map(|r| r.to_string()).unwrap_or_default()
+            ),
+        ),
+        Some(SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. }) => {
+            ("幅,せい", format!("{b},{d}"))
+        }
+        Some(SectionShape::RcSlab { thickness } | SectionShape::RcWall { thickness, .. }) => {
+            ("板厚", thickness.to_string())
+        }
+        _ => bail!("この断面形状の寸法編集は未対応です"),
+    };
+    Ok((sec, help, v))
+}
+pub fn resize(s: &State, input: &str) -> Result<Draft> {
+    let (sec, _, _) = dimensions(s)?;
+    let mut new_shape = sec.shape.clone().unwrap();
+    match &mut new_shape {
+        SectionShape::SteelH {
+            height,
+            width,
+            web_thick,
+            flange_thick,
+            root_r,
+        } => {
+            let [h, b, w, f, r] = numbers(input)?;
+            (*height, *width, *web_thick, *flange_thick, *root_r) = (h, b, w, f, Some(r));
+        }
+        SectionShape::SteelBox {
+            height,
+            width,
+            thick,
+            horizontal_thick,
+            corner_r,
+        } => {
+            let [h, b, w, f, r] = numbers(input)?;
+            (*height, *width, *thick, *horizontal_thick, *corner_r) = (h, b, w, f, Some(r));
+        }
+        SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
+            [*b, *d] = numbers(input)?;
+        }
+        SectionShape::RcSlab { thickness } | SectionShape::RcWall { thickness, .. } => {
+            [*thickness] = numbers(input)?
+        }
+        _ => bail!("寸法を編集できません"),
+    }
+    ensure!(
+        sec.shape.as_ref() != Some(&new_shape),
+        "寸法に変更がありません"
+    );
+    new_shape
+        .input_section(sec.id, sec.name.clone())
+        .map_err(anyhow::Error::msg)?;
+    let mut d = Draft::default();
+    for m in &s.project.members {
+        if m.sections.contains(&Some(sec.id)) {
+            d.lines.push(m.actual.clone());
+        }
+    }
+    d.text = format!(
+        "{}　{} → {}　共有 {} 件",
+        sec.display_name(),
+        sec.shape.as_ref().unwrap().dimension_label(),
+        new_shape.dimension_label(),
+        d.lines.len()
+    );
+    d.select
+        .push(s.project.members[s.selected.unwrap()].key.clone());
+    d.ops.push(Box::new(EditSectionShape {
+        section: sec.id,
+        new_shape,
+        frame_use: sec.frame_use,
+    }));
+    Ok(d)
+}
+
+pub fn selected(
+    s: &State,
+    tool: Tool,
+    section: Option<SectionId>,
+    side: usize,
+    input: &str,
+) -> Result<Draft> {
+    let p = &s.project;
+    let model = p.model();
+    ensure!(!s.selection.is_empty(), "対象の部材を選択してください");
+    let mut d = Draft::default();
+    for &i in s.selection.iter().rev() {
+        let m = &p.members[i];
+        if matches!(tool, Tool::Assign | Tool::Ends)
+            && let Some(id) = section
+        {
+            ensure!(
+                model.section(id).and_then(|sec| sec.frame_use) == member_usage(p, m),
+                "{} の用途に合う断面を指定してください",
+                m.key
+            );
+        }
+        let side = if side >= 3 && matches!(tool, Tool::Ends | Tool::Offset) {
+            let a = p
+                .axes
+                .get(side - 3)
+                .ok_or_else(|| anyhow!("通りを確認してください"))?;
+            ensure!(
+                m.reference.len() == 2 && a.contains(m.reference[0]) != a.contains(m.reference[1]),
+                "{} の {} 端を特定できません",
+                m.key,
+                a.name
+            );
+            usize::from(a.contains(m.reference[1]))
+        } else {
+            side
+        };
+        let op: Edit = match (tool, m.support, m.slab, m.wall) {
+            (Tool::Duplicate, Some(SupportMemberId::Primary(member)), _, _) => {
+                ensure!(s.selection.len() == 1, "一つの部材を選択してください");
+                Box::new(DuplicateSectionForMember { member })
+            }
+            (Tool::Delete, Some(SupportMemberId::Primary(id)), _, _) => {
+                Box::new(DeleteMember { id })
+            }
+            (Tool::Delete, Some(SupportMemberId::Secondary(member)), _, _) => {
+                Box::new(DeleteSecondaryMember { member })
+            }
+            (Tool::Delete, _, Some(id), _) => Box::new(DeleteSlab { id }),
+            (Tool::Delete, _, _, Some(id)) => Box::new(DeleteWallPlate { id }),
+            (Tool::Assign, Some(SupportMemberId::Primary(elem)), _, _) => {
+                Box::new(SetElementSection { elem, section })
+            }
+            (Tool::Assign, Some(SupportMemberId::Secondary(member)), _, _) => {
+                Box::new(SetSecondaryMemberSection { member, section })
+            }
+            (Tool::Assign, _, Some(id), _) => Box::new(SetSlabSection { id, section }),
+            (Tool::Assign, _, _, Some(id)) => Box::new(SetWallPlateSection { id, section }),
+            (Tool::Ends, Some(SupportMemberId::Primary(elem)), _, _) => {
+                let mut sections = model.member_end_sections(elem);
+                for (j, value) in sections.iter_mut().enumerate() {
+                    if side == j || side == 2 {
+                        *value = section
+                    }
+                }
+                Box::new(SetMemberEndSections { elem, sections })
+            }
+            (Tool::Offset, Some(member), _, _) => {
+                let delta = numbers::<3>(input)?;
+                let mut value = match member {
+                    SupportMemberId::Primary(id) => model.elements[id.index()].end_offsets_mm,
+                    SupportMemberId::Secondary(id) => {
+                        model
+                            .secondary_member(id)
+                            .ok_or_else(|| anyhow!("支持先がありません"))?
+                            .end_offsets_mm
+                    }
+                };
+                for (j, v) in value.iter_mut().enumerate() {
+                    if side == j || side == 2 {
+                        *v = delta
+                    }
+                }
+                Box::new(SetMemberEndOffsets { member, value })
+            }
+            _ => bail!("{} は対象外です", m.key),
+        };
+        d.ops.push(op);
+        d.lines.push(m.actual.clone());
+        if tool != Tool::Delete {
+            d.select.push(m.key.clone())
+        }
+    }
+    let detail = if matches!(tool, Tool::Assign | Tool::Ends) {
+        section
+            .and_then(|id| model.section(id))
+            .map_or_else(|| "指定解除".to_string(), |sec| sec.display_name())
+    } else if tool == Tool::Offset {
+        format!("({input}) mm")
+    } else {
+        String::new()
+    };
+    d.text = format!("{}　{} 件　{detail}", tool.name(), d.ops.len());
+    Ok(d)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn 格子点から作成して取消と再実行後に保存できる() {
+        let mut p = frame("5000,6000 / 4000 / 3500", 2).unwrap();
+        let a = point_at(p.model(), [0., 0., 3500.]).unwrap();
+        let b = point_at(p.model(), [2500., 0., 3500.]).unwrap();
+        let d = line(&p, Tool::Girder, a, b, Some(SectionId(0))).unwrap();
+        p.commit(d.ops, "大梁").unwrap();
+        assert_eq!((p.members.len(), p.model().nodes.len()), (1, 13));
+        assert_eq!(p.mark(&p.members[0]), "G1");
+        assert!(line(&p, Tool::Girder, b, a, None).is_err());
+        p.history(false).unwrap();
+        assert_eq!((p.members.len(), p.model().nodes.len()), (0, 12));
+        p.history(true).unwrap();
+        assert!(p.unsaved());
+        let path =
+            std::env::temp_dir().join(format!("sepika-roundtrip-{}.ovika", std::process::id()));
+        p.save(path.clone()).unwrap();
+        assert!(!p.unsaved());
+        let opened = Project::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            opened.members[0].reference,
+            [[0., 0., 3500.], [2500., 0., 3500.]]
+        );
+        assert_eq!(opened.mark(&opened.members[0]), "G1");
+    }
+    #[test]
+    fn 床の三等分と床板を独立した履歴で扱う() {
+        let mut s = State::default();
+        s.load(frame("9000 / 6000 / 3500", 0).unwrap());
+        let rs = regions(&s, View::Plan);
+        assert_eq!(rs.len(), 1);
+        let d = divide(s.project.model(), &rs[0], Some(SectionId(2)), 3, false).unwrap();
+        s.project.commit(d.ops, "小梁").unwrap();
+        let mut xs: Vec<_> = s
+            .project
+            .members
+            .iter()
+            .filter(|m| m.kind == "小梁")
+            .map(|m| m.actual[0][0] as i32)
+            .collect();
+        xs.sort();
+        assert_eq!(xs, [3000, 6000]);
+        let rs = regions(&s, View::Plan);
+        assert_eq!(rs.len(), 3);
+        let op = plate(s.project.model(), &rs[0], Some(SectionId(5)), 0).unwrap();
+        s.project.commit(vec![op], "床板").unwrap();
+        assert_eq!(s.project.model().slabs.len(), 1);
+        s.project.history(false).unwrap();
+        assert_eq!(s.project.model().beams().count(), 2);
+        assert!(s.project.model().slabs.is_empty());
+        s.project.history(false).unwrap();
+        assert_eq!(s.project.model().beams().count(), 0);
+    }
+
+    #[test]
+    fn 支点の固定とばねは一括で取り消せて固定方向への重複指定は拒否する() {
+        let mut s = bay();
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.kind == "柱")
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        let element = s.project.members[i].element.unwrap();
+        let n = s.project.model().elements[element].nodes[0];
+        let before = s.project.model().node(n).unwrap().clone();
+        let p = Property::Support(0);
+        let f = p.fields(&s, 0).unwrap();
+        assert!(f.caption.contains(&format!("#{}", n.0)));
+        let mask = [true, true, false, false, false, false];
+        assert!(attributes::edit(&s, p, 0, mask, "100,0,0,0,0,0").is_err());
+        assert!(attributes::edit(&s, p, 0, mask, "0,0,-100,0,0,0").is_err());
+        let d = attributes::edit(&s, p, 0, mask, "0,0,200,0,0,0").unwrap();
+        s.project.commit(d.ops, "支点").unwrap();
+        let node = s.project.model().node(n).unwrap();
+        assert_eq!(node.restraint, Dof6Mask(3));
+        assert_eq!(node.support_spring, Some([0., 0., 200., 0., 0., 0.]));
+        s.project.history(false).unwrap();
+        assert_eq!(s.project.model().node(n).unwrap(), &before);
+    }
+    #[test]
+    fn 方向別剛域と床板の一方向伝達を入力する() {
+        let mut s = bay();
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.kind == "大梁")
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        let element = s.project.members[i].element.unwrap();
+        let d = attributes::edit(&s, Property::Zone, 0, [false; 6], "150,120,210,180").unwrap();
+        s.project.commit(d.ops, "剛域").unwrap();
+        let zone = s.project.model().elements[element].rigid_zone;
+        assert_eq!((zone.length_i, zone.length_j), (150., 120.));
+        assert_eq!(zone.local_z_mm, Some([210., 180.]));
+        assert_eq!(zone.source_j, ZoneSource::Manual);
+        let r = regions(&s, View::Plan).remove(0);
+        let op = plate(s.project.model(), &r, Some(SectionId(5)), 0).unwrap();
+        s.project.commit(vec![op], "床板").unwrap();
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.slab.is_some())
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        let d = attributes::edit(&s, Property::Transfer, 2, [false; 6], "").unwrap();
+        s.project.commit(d.ops, "床板").unwrap();
+        assert_eq!(s.project.model().slabs[0].plate.one_way, Some(OneWayDir::Y));
+    }
+    #[test]
+    fn 壁開口と外周スリットは互いの入力を保持する() {
+        let mut s = bay();
+        let r = regions(&s, View::Elevation).remove(0);
+        let op = plate(s.project.model(), &r, Some(SectionId(6)), 0).unwrap();
+        s.project.commit(vec![op], "壁").unwrap();
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.wall.is_some())
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        let open =
+            |s: &State, input: &str| attributes::edit(s, Property::Opening, 0, [false; 6], input);
+        assert!(open(&s, "8800,200,400,1200").is_err());
+        let d = open(&s, "500,300,1600,1200").unwrap();
+        s.project.commit(d.ops, "開口").unwrap();
+        assert!(open(&s, "1000,800,1200,1400").is_err());
+        let d = attributes::edit(
+            &s,
+            Property::Slit,
+            0,
+            [true, false, false, true, false, false],
+            "",
+        )
+        .unwrap();
+        s.project.commit(d.ops, "壁スリット").unwrap();
+        let w = &s.project.model().wall_plates[0];
+        assert_eq!(w.openings[0].offset, Some([500., 300.]));
+        assert_eq!(w.slit.column_face, [true, false]);
+        assert_eq!(w.slit.beam_face, [false, true]);
+        assert_eq!(
+            Property::Opening.fields(&s, 1).unwrap().input,
+            "500,300,1600,1200"
+        );
+    }
+    #[test]
+    fn 逆向きの通り一括配置でも途中節点を共有し元に戻せる() {
+        let mut p = frame("6000,9000,6000 / 4000 / 3500", 1).unwrap();
+        let a = point_at(p.model(), [21000., 0., 3500.]).unwrap();
+        let b = point_at(p.model(), [0., 0., 3500.]).unwrap();
+        let initial = p.members.len();
+        assert!(line(&p, Tool::Girder, a, b, Some(SectionId(0))).is_err());
+        let d = girder_row(&p, a, b, Some(SectionId(0))).unwrap();
+        assert_eq!(d.lines.len(), 3);
+        p.commit(d.ops, "大梁一括").unwrap();
+        let added = &p.model().elements[initial..];
+        assert_eq!(added.len(), 3);
+        assert_eq!(added[1].nodes[0], added[0].nodes[1]);
+        assert_eq!(added[1].nodes[1], added[2].nodes[0]);
+        assert_eq!(
+            p.model().node(added[1].nodes[0]).unwrap().coord,
+            [15000., 0., 3500.]
+        );
+        assert_eq!(
+            p.model().node(added[1].nodes[1]).unwrap().coord,
+            [6000., 0., 3500.]
+        );
+        assert!(girder_row(&p, b, a, None).is_err());
+        p.history(false).unwrap();
+        assert_eq!(p.members.len(), initial);
+    }
+    fn bay() -> State {
+        let mut s = State::default();
+        s.load(frame("9000 / 6000 / 3500", 0).unwrap());
+        let i = s.project.axes.iter().position(|a| a.name == "Y1").unwrap();
+        s.set_axis(i);
+        s
+    }
+    #[test]
+    fn 軸組の壁と間柱の分割を別々に確認する() {
+        let mut s = bay();
+        let rs = regions(&s, View::Elevation);
+        assert_eq!(rs.len(), 1);
+        let op = plate(s.project.model(), &rs[0], Some(SectionId(6)), 0).unwrap();
+        s.project.commit(vec![op], "壁").unwrap();
+        assert_eq!(s.project.model().wall_plates.len(), 1);
+        s.project.history(false).unwrap();
+        let d = divide(s.project.model(), &rs[0], Some(SectionId(3)), 2, false).unwrap();
+        s.project.commit(d.ops, "間柱").unwrap();
+        let post = s.project.members.iter().find(|m| m.kind == "間柱").unwrap();
+        assert_eq!(post.reference, [[4500., 0., 0.], [4500., 0., 3500.]]);
+    }
+
+    #[test]
+    fn ブレースは引き直しを拒否し削除を取り消せる() {
+        let mut s = bay();
+        let a = point_at(s.project.model(), [0., 0., 0.]).unwrap();
+        let b = point_at(s.project.model(), [9000., 0., 3500.]).unwrap();
+        let d = line(&s.project, Tool::Brace, a, b, Some(SectionId(4))).unwrap();
+        s.project.commit(d.ops, "ブレース").unwrap();
+        assert!(line(&s.project, Tool::Brace, a, b, None).is_err());
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.kind == "ブレース")
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        let d = selected(&s, Tool::Delete, None, 0, "").unwrap();
+        s.project.commit(d.ops, "削除").unwrap();
+        assert!(!s.project.members.iter().any(|m| m.kind == "ブレース"));
+        s.project.history(false).unwrap();
+        assert_eq!(s.project.mark(&s.project.members[i]), "BR1");
+    }
+    #[test]
+    fn 版なしと未設定を区別し小梁の追加で既存の床板を失わない() {
+        let mut s = bay();
+        let r = regions(&s, View::Plan).remove(0);
+        for (mode, label) in [(1, "版なし"), (2, "未設定"), (0, "割当済")] {
+            let op = plate(s.project.model(), &r, Some(SectionId(5)), mode).unwrap();
+            s.project.commit(vec![op], label).unwrap();
+            assert_eq!(regions(&s, View::Plan)[0].state, label);
+        }
+        let d = divide(s.project.model(), &r, Some(SectionId(2)), 2, true).unwrap();
+        let result = s.project.commit(d.ops, "小梁");
+        assert!(!s.project.model().slabs.is_empty());
+        if result.is_err() {
+            assert_eq!(s.project.model().beams().count(), 0)
+        }
+    }
+    #[test]
+    fn 既存の物件を別名保存してから入力を再度取得する() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../sepika-app/tests/fixtures/full_model.ovika");
+        let mut s = State::default();
+        s.load(Project::open(path).unwrap());
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.key == "#58")
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        let d = selected(&s, Tool::Offset, None, 2, "0,0,-270").unwrap();
+        s.project.commit(d.ops, "偏心").unwrap();
+        let path =
+            std::env::temp_dir().join(format!("sepika-existing-{}.ovika", std::process::id()));
+        s.project.save(path.clone()).unwrap();
+        let p = Project::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(p.model().elements[58].end_offsets_mm, [[0., 0., -270.]; 2]);
+        assert_eq!(p.members.len(), 253);
+        assert_eq!(p.model().slabs.len(), 82);
+    }
+
+    #[test]
+    fn 断面の共有変更と個別の符号分離を区別する() {
+        let mut s = bay();
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.kind == "大梁")
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        let d = resize(&s, "550,200,10,16,13").unwrap();
+        assert!(d.lines.len() > 1);
+        assert_eq!(s.project.model().sections[0].depth, 500.);
+        s.project.commit(d.ops, "寸法").unwrap();
+        assert_eq!(s.project.model().sections[0].depth, 550.);
+        assert_eq!(s.project.mark(&s.project.members[i]), "G1");
+        let d = selected(&s, Tool::Duplicate, None, 0, "").unwrap();
+        s.project.commit(d.ops, "分離").unwrap();
+        assert_ne!(s.project.mark(&s.project.members[i]), "G1");
+        let d = resize(&s, "600,200,10,16,13").unwrap();
+        assert_eq!(d.lines.len(), 1);
+        s.project.commit(d.ops, "寸法").unwrap();
+        assert_eq!(s.project.model().sections[0].depth, 550.);
+    }
+    #[test]
+    fn 軸名で梁の片端だけを指定できる() {
+        let mut s = bay();
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.reference == [[0., 0., 3500.], [9000., 0., 3500.]])
+            .unwrap();
+        let j = s.project.axes.iter().position(|a| a.name == "X2").unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        let d = selected(&s, Tool::Offset, None, 3 + j, "0,0,-50").unwrap();
+        s.project.commit(d.ops, "偏心").unwrap();
+        assert_eq!(
+            s.project.members[i].actual,
+            [[0., 0., 3500.], [9000., 0., 3450.]]
+        );
+    }
+}

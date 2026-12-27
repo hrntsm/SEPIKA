@@ -1,5 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod editing;
 #[cfg(windows)]
 mod gpu;
 #[cfg(windows)]
@@ -44,7 +47,7 @@ fn main() {
             ..Default::default()
         };
         if let Some(bar) = options.titlebar.as_mut() {
-            bar.title = Some("SEPIKA  |  建物入力・閲覧".into());
+            bar.title = Some("SEPIKA  |  建物入力".into());
         }
         cx.open_window(options, |window, cx| {
             let main = window.window_handle().window_id();

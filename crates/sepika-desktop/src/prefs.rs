@@ -66,7 +66,7 @@ impl Workspace {
         s.dock = self.dock;
         if let Some(i) = s
             .project
-            .model
+            .model()
             .stories
             .iter()
             .position(|v| v.name == self.level)

@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 use sepika_app::{
     app::App,
     geometry::{Frame, FrameSpec, FrameTarget, build_frame, frame_model, vec3::dist},
-    ids::{SectionId, StoryId},
+    ids::{SectionId, SlabId, StoryId, WallPlateId},
     model::{ElementKind, MemberPosition, Model, Section, SupportMemberId},
 };
 use std::path::PathBuf;
@@ -18,6 +18,8 @@ pub struct Member {
     pub actual: Vec<Coord>,
     pub element: Option<usize>,
     pub support: Option<SupportMemberId>,
+    pub slab: Option<SlabId>,
+    pub wall: Option<WallPlateId>,
 }
 impl Member {
     pub fn length(&self) -> String {
@@ -46,7 +48,8 @@ impl Axis {
 pub struct Project {
     pub path: Option<PathBuf>,
     pub title: String,
-    pub model: Model,
+    pub session: Box<App>,
+    pub created: bool,
     pub members: Vec<Member>,
     pub axes: Vec<Axis>,
     pub warnings: Vec<String>,
@@ -54,19 +57,34 @@ pub struct Project {
 
 impl Project {
     pub fn example() -> Self {
+        let mut p = Self::create(
+            FrameSpec {
+                x_spans: vec![6000., 9000., 6000.],
+                y_spans: vec![6000., 6000.],
+                story_heights: vec![3600.; 3],
+                story_names: ["1階", "2階", "3階", "R階"].map(String::from).to_vec(),
+                with_slabs: false,
+                ..Default::default()
+            },
+            false,
+        )
+        .expect("表示例の架構");
+        p.title = "青葉事務所 新築工事".into();
+        p.created = false;
+        p
+    }
+    pub fn create(spec: FrameSpec, grid_only: bool) -> Result<Self> {
         use sepika_app::{
             ids::MaterialId,
             model::{FrameSectionUse, Material, SectionShape, material_presets},
         };
-        let mut model = frame_model(&FrameSpec {
-            x_spans: vec![6000., 9000., 6000.],
-            y_spans: vec![6000., 6000.],
-            story_heights: vec![3600.; 3],
-            story_names: ["1階", "2階", "3階", "R階"].map(String::from).to_vec(),
-            with_slabs: false,
-            ..Default::default()
-        })
-        .expect("表示例の架構");
+
+        use sepika_app::model::{StandardRebar, WallBar, WallBars};
+        let mut model = frame_model(&spec).map_err(anyhow::Error::msg)?;
+        if grid_only {
+            model.elements.clear();
+        }
+
         let presets = material_presets();
         for (id, grade, mark, usage, shape) in [
             (
@@ -95,28 +113,96 @@ impl Project {
                     corner_r: Some(40.),
                 },
             ),
+            (
+                2,
+                "SN400",
+                "B1",
+                FrameSectionUse::Beam,
+                SectionShape::SteelH {
+                    height: 300.,
+                    width: 150.,
+                    web_thick: 6.5,
+                    flange_thick: 9.,
+                    root_r: Some(13.),
+                },
+            ),
+            (
+                3,
+                "STKR400",
+                "P1",
+                FrameSectionUse::Post,
+                SectionShape::SteelBox {
+                    height: 200.,
+                    width: 200.,
+                    thick: 9.,
+                    horizontal_thick: 9.,
+                    corner_r: Some(22.5),
+                },
+            ),
+            (
+                4,
+                "SS400",
+                "BR1",
+                FrameSectionUse::Brace,
+                SectionShape::SteelH {
+                    height: 200.,
+                    width: 100.,
+                    web_thick: 5.5,
+                    flange_thick: 8.,
+                    root_r: Some(11.),
+                },
+            ),
+            (
+                5,
+                "Fc21",
+                "S1",
+                FrameSectionUse::Slab,
+                SectionShape::RcSlab { thickness: 150. },
+            ),
+            (
+                6,
+                "Fc21",
+                "EW1",
+                FrameSectionUse::Wall,
+                SectionShape::rc_wall(
+                    180.,
+                    WallBars::both(WallBar::single(StandardRebar::D10, 200.)),
+                ),
+            ),
         ] {
-            let preset = presets
-                .iter()
-                .find(|p| p.name == grade)
-                .expect("表示例の鋼材");
-            model.materials.push(Material {
-                id: MaterialId(id),
-                name: grade.into(),
-                category: preset.category,
-                young: preset.young,
-                poisson: preset.poisson,
-                density: preset.density,
-                shear: None,
-                fc: preset.fc,
-                fy: preset.fy,
-                concrete_class: Default::default(),
-                strength_factor: None,
-            });
+            let mut register = |grade: &str| -> Result<MaterialId> {
+                if let Some(m) = model.materials.iter().find(|m| m.name == grade) {
+                    return Ok(m.id);
+                }
+                let id = MaterialId(model.materials.len() as u32);
+                let preset = presets
+                    .iter()
+                    .find(|p| p.name == grade)
+                    .ok_or_else(|| anyhow::anyhow!("標準材料 {grade} が見つかりません"))?;
+                model.materials.push(Material {
+                    id,
+                    name: grade.into(),
+                    category: preset.category,
+                    young: preset.young,
+                    poisson: preset.poisson,
+                    density: preset.density,
+                    shear: None,
+                    fc: preset.fc,
+                    fy: preset.fy,
+                    concrete_class: Default::default(),
+                    strength_factor: None,
+                });
+                Ok(id)
+            };
             let mut section = shape
                 .input_section(SectionId(id), mark.into())
-                .expect("表示例の断面");
-            section.material = Some(MaterialId(id));
+                .map_err(anyhow::Error::msg)?;
+            section.material = Some(register(grade)?);
+            if usage == FrameSectionUse::Wall {
+                let bar = register("SD295")?;
+                section.rebar_material = Some(bar);
+                section.shear_rebar_material = Some(bar);
+            }
             section.frame_use = Some(usage);
             model.sections.push(section);
         }
@@ -124,7 +210,23 @@ impl Project {
             let z = |i: usize| model.nodes[e.nodes[i].index()].coord[2];
             e.section = Some(SectionId(u32::from(z(0) != z(1))));
         }
-        Self::from_model(model, None)
+        model
+            .rebuild_assignment_regions()
+            .map_err(anyhow::Error::msg)?;
+        let mut app = Box::<App>::default();
+        if !app.load_model(model) {
+            bail!(
+                "{}",
+                app.state()
+                    .scoped
+                    .last_error
+                    .as_deref()
+                    .unwrap_or("架構を作成できません")
+            )
+        }
+        let mut p = Self::from_session(app, None);
+        p.created = true;
+        Ok(p)
     }
     pub fn open(path: PathBuf) -> Result<Self> {
         let mut app = Box::<App>::default();
@@ -133,18 +235,51 @@ impl Project {
         if let Some(e) = &state.scoped.last_error {
             bail!("{e}");
         }
-        let mut project = Self::from_model(state.model.clone(), Some(path));
-        if let Some(notice) = &state.scoped.last_notice {
-            project.warnings.push(notice.clone())
-        }
-        Ok(project)
+        let notice = state.scoped.last_notice.clone();
+        let mut p = Self::from_session(app, Some(path));
+        p.warnings.extend(notice);
+        Ok(p)
     }
-    fn from_model(model: Model, path: Option<PathBuf>) -> Self {
+    pub fn model(&self) -> &Model {
+        &self.session.state().model
+    }
+    pub fn unsaved(&self) -> bool {
+        self.created || self.session.state().scoped.staleness.unsaved_changes
+    }
+    pub fn save(&mut self, path: PathBuf) -> Result<()> {
+        self.session.save_project_to_opts(path.clone(), Some(true));
+        if let Some(e) = &self.session.state().scoped.last_error {
+            bail!("{e}")
+        }
+        self.created = false;
+        self.title = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.path = Some(path);
+        Ok(())
+    }
+    fn from_session(session: Box<App>, path: Option<PathBuf>) -> Self {
         let title = path
             .as_ref()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "青葉事務所 新築工事".into());
+            .unwrap_or_else(|| "新規物件".into());
+        let mut p = Self {
+            path,
+            title,
+            session,
+            created: false,
+            members: vec![],
+            axes: vec![],
+            warnings: vec![],
+        };
+        p.refresh();
+        p
+    }
+    pub fn refresh(&mut self) {
+        let model = self.model();
         let mut members = vec![];
         let mut warnings = vec![];
         let stories = model.node_stories();
@@ -208,6 +343,8 @@ impl Project {
                 reference,
                 actual,
                 element: Some(i),
+                slab: None,
+                wall: None,
                 support: Some(SupportMemberId::Primary(e.id)),
             });
         }
@@ -265,47 +402,60 @@ impl Project {
                 reference,
                 actual,
                 element: None,
+                slab: None,
+                wall: None,
                 support: Some(SupportMemberId::Secondary(m.id)),
             });
         }
-        let mut plate =
-            |key: String, kind, points: Option<Vec<Coord>>, section, story: Option<StoryId>| {
-                if let Some(reference) = points.filter(|p| p.len() >= 3) {
-                    members.push(Member {
-                        key,
-                        kind,
-                        story: story.or_else(|| top(&reference)),
-                        sections: [section; 3],
-                        actual: reference.clone(),
-                        reference,
-                        element: None,
-                        support: None,
-                    });
-                } else {
-                    warnings.push(format!("{key} の外周を取得できません"))
-                }
-            };
+        let mut plate = |key: String,
+                         kind,
+                         points: Option<Vec<Coord>>,
+                         section,
+                         story: Option<StoryId>,
+                         slab,
+                         wall| {
+            if let Some(reference) = points.filter(|p| p.len() >= 3) {
+                members.push(Member {
+                    key,
+                    kind,
+                    story: story.or_else(|| top(&reference)),
+                    sections: [section; 3],
+                    actual: reference.clone(),
+                    reference,
+                    element: None,
+                    support: None,
+                    slab,
+                    wall,
+                });
+            } else {
+                warnings.push(format!("{key} の外周を取得できません"))
+            }
+        };
         for slab in &model.slabs {
             plate(
                 format!("S{}", slab.id.0),
                 "床板",
-                slab.boundary_coords(&model),
+                slab.boundary_coords(model),
                 slab.plate.section,
                 slab.reference_story
                     .or_else(|| slab_stories.get(&slab.id).copied())
-                    .or_else(|| boundary_story(&slab.boundary_nodes(&model)?)),
+                    .or_else(|| boundary_story(&slab.boundary_nodes(model)?)),
+                Some(slab.id),
+                None,
             );
         }
         for wall in &model.wall_plates {
             plate(
                 format!("W{}", wall.id.0),
                 "壁板",
-                wall.boundary_coords(&model),
+                wall.boundary_coords(model),
                 wall.section,
                 wall_stories
                     .get(&wall.id)
                     .copied()
-                    .or_else(|| boundary_story(&wall.boundary_nodes(&model)?)),
+                    .or_else(|| boundary_story(&wall.boundary_nodes(model)?)),
+                None,
+                Some(wall.id),
             );
         }
         let mut axes = vec![];
@@ -324,25 +474,20 @@ impl Project {
                 });
             }
         }
-        Self {
-            path,
-            title,
-            model,
-            members,
-            axes,
-            warnings,
-        }
+        self.members = members;
+        self.axes = axes;
+        self.warnings = warnings;
     }
     pub fn plan(&self, index: usize) -> Option<Frame> {
         build_frame(
-            &self.model,
-            FrameTarget::Story(self.model.stories.get(index)?.id),
+            self.model(),
+            FrameTarget::Story(self.model().stories.get(index)?.id),
         )
     }
     pub fn elevation(&self, index: usize) -> Option<Frame> {
         let a = self.axes.get(index)?;
         build_frame(
-            &self.model,
+            self.model(),
             FrameTarget::Axis {
                 group: a.group,
                 axis: a.index,
@@ -350,7 +495,7 @@ impl Project {
         )
     }
     pub fn level(&self, index: usize) -> &str {
-        self.model
+        self.model()
             .stories
             .get(index)
             .map_or("全体投影", |s| &s.name)
@@ -359,14 +504,14 @@ impl Project {
         self.axes.get(index).map_or("全体投影", |a| &a.name)
     }
     pub fn story(&self, m: &Member) -> &str {
-        self.model
+        self.model()
             .stories
             .iter()
             .find(|s| Some(s.id) == m.story)
             .map_or("—", |s| &s.name)
     }
     pub fn section(&self, m: &Member, pos: usize) -> Option<&Section> {
-        self.model.section(m.sections[pos]?)
+        self.model().section(m.sections[pos]?)
     }
     pub fn mark(&self, m: &Member) -> &str {
         self.section(m, 1).map_or("—", |s| &s.name)
@@ -374,7 +519,7 @@ impl Project {
     pub fn material(&self, m: &Member) -> &str {
         self.section(m, 1)
             .and_then(|s| s.material)
-            .and_then(|id| self.model.materials.get(id.index()))
+            .and_then(|id| self.model().materials.get(id.index()))
             .map_or("—", |m| &m.name)
     }
     pub fn size(&self, m: &Member, pos: usize) -> String {
@@ -392,11 +537,11 @@ impl Project {
         }
     }
     pub fn on_axis(&self, m: &Member, a: &Axis) -> bool {
-        let listed = &self.model.axes[a.group].axes[a.index].nodes;
+        let listed = &self.model().axes[a.group].axes[a.index].nodes;
         m.reference.iter().enumerate().all(|(j, &p)| {
             a.contains(p)
                 || m.element
-                    .is_some_and(|i| listed.contains(&self.model.elements[i].nodes[j]))
+                    .is_some_and(|i| listed.contains(&self.model().elements[i].nodes[j]))
         })
     }
     pub fn grid(&self, m: &Member) -> String {
@@ -427,7 +572,7 @@ mod tests {
             "PHRFL"
         );
         assert_eq!(
-            (p.model.stories.len(), p.axes.len(), p.members.len()),
+            (p.model().stories.len(), p.axes.len(), p.members.len()),
             (5, 16, 253)
         );
         let beam = p.members.iter().find(|m| m.key == "#58").unwrap();

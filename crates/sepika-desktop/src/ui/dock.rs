@@ -138,16 +138,24 @@ impl Controls<'_, '_> {
             .border_t_1()
             .border_color(rgb(c.line))
             .child(icon("cmd", 16.).text_color(rgb(c.accent)))
-            .child(bold("コマンド"))
-            .child(div().ml(px(10.)).text_color(rgb(c.bar)).child(
-                if shell.command.is_empty() && shell.before_pick.is_some() {
-                    "選択中　　Enter・右クリックで確定　／　Esc で元の選択に戻す".into()
-                } else if shell.command.is_empty() {
-                    "コマンドを入力　　open  /  plan  /  3d  /  front  /  fit  /  部材番号".into()
-                } else {
-                    format!("{}│", shell.command)
-                },
-            ))
+            .child(bold(shell.editor.tool.map_or("コマンド", Tool::name)))
+            .child(
+                div()
+                    .ml(px(10.))
+                    .max_w(px(w - 186.))
+                    .truncate()
+                    .text_color(rgb(c.bar))
+                    .child(if shell.command.is_empty() && shell.before_pick.is_some() {
+                        "選択中　　Enter・右クリックで確定　／　Esc で元の選択に戻す".into()
+                    } else if shell.command.is_empty() && shell.editor.tool.is_some() {
+                        "Enter で確認・確定　／　Esc で取消".into()
+                    } else if shell.command.is_empty() {
+                        "コマンドを入力　　open  /  plan  /  3d  /  front  /  fit  /  部材番号"
+                            .into()
+                    } else {
+                        format!("{}│", shell.command)
+                    }),
+            )
             .child(spacer())
             .child(self.button("↵", Action::Submit, false).bg(rgb(c.rail)));
         let status = row()
@@ -160,7 +168,7 @@ impl Controls<'_, '_> {
             .child(s.project.level(s.level).to_owned())
             .child(s.project.axis(s.axis).to_owned())
             .child(if shell.loading {
-                "読込中…"
+                "処理中…"
             } else if s.through {
                 "貫通選択"
             } else {
