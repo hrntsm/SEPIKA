@@ -3,7 +3,7 @@ use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::ids::ElemId;
 use sepika_core::model::Model;
 use sepika_core::panel_zone::{
-    member_orientation, panel_joint_planes, steel_panel_column_sections, MemberOrientation,
+    member_orientation, panel_joint_planes, steel_panel_face_sections, MemberOrientation,
     PanelColumnSection,
 };
 use sepika_core::structure_kind::{member_structure_kind, StructureKind};
@@ -33,10 +33,10 @@ pub(super) fn recovery_sections(
     let mut sections = vec![Vec::<PanelColumnSection>::new(); model.elements.len()];
     for node in &model.nodes {
         let members = || adjacency.elements_at(model, node.id);
-        let columns: Vec<_> = members()
+        let columns = members()
             .filter(|element| member_orientation(model, element) == Some(MemberOrientation::Column))
-            .collect();
-        if columns.len() != 2
+            .count();
+        if !(1..=2).contains(&columns)
             || members()
                 .filter(|element| member_orientation(model, element).is_some())
                 .any(|element| member_structure_kind(model, element) != StructureKind::S)
@@ -49,7 +49,7 @@ pub(super) fn recovery_sections(
             .flat_map(|plane| &plane.beams)
             .filter_map(|beam| beam.flanges.as_ref().ok())
         {
-            let cuts = steel_panel_column_sections(model, node.id, *flange, members());
+            let cuts = steel_panel_face_sections(model, node.id, *flange, members());
             let Ok(cuts) = cuts else {
                 continue;
             };

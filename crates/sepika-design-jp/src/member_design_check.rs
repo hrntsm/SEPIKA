@@ -27,6 +27,7 @@ use sepika_solver::common::member_response::StaticMemberLoads;
 use sepika_solver::statics::analysis::ConfirmedStaticResult;
 use sepika_solver::statics::linear::{
     GirderColumnFaceEnds, GirderColumnFaceForces, RcColumnFaceEnds, SteelPanelColumnFaceForce,
+    SupportReactions,
 };
 
 mod rc_beam_provisions;
@@ -195,6 +196,8 @@ pub struct MemberDesignCheckOptions<'a> {
     pub rc_beam_qd1_gravity_faces: &'a [(ElemId, GirderColumnFaceEnds)],
     /// 同じ解析結果のS造仕口フランジ位置における切断側別の柱断面力。
     pub steel_panel_column_face_forces: &'a [SteelPanelColumnFaceForce],
+    /// 同じ荷重状態の支点反力。下柱のない鉛直支点で仕口パネルの軸力に使う。
+    pub support_reactions: Option<&'a SupportReactions>,
     /// 接合部パネル用に、鉛直化した下柱の側面で求めた梁端力。
     pub steel_panel_girder_face_forces: &'a [(ElemId, GirderColumnFaceEnds)],
     /// 壁展開時の元壁版と生成要素の対応。壁版のない要素fixtureではNoneを許す。
@@ -808,6 +811,7 @@ pub fn run_confirmed_static_member_design_checks(
         rc_column_face_forces: &result.rc_column_face_forces,
         rc_beam_qd1_face_forces: &result.girder_column_face_forces,
         steel_panel_column_face_forces: &result.steel_panel_column_face_forces,
+        support_reactions: result.support_reactions.as_ref(),
         steel_panel_girder_face_forces: &result.steel_panel_girder_face_forces,
         rc_deflection_combination: match solved.source() {
             sepika_solver::statics::analysis::ConfirmedStaticSource::Combination(id) => Some(*id),
@@ -3311,6 +3315,7 @@ fn run_member_design_checks_impl(
         panel_moments,
         crate::joint_wiring::PanelFaceInputs {
             columns: Some(options.steel_panel_column_face_forces),
+            reactions: options.support_reactions,
             girders: Some(options.steel_panel_girder_face_forces),
             terms: response_terms,
         },
