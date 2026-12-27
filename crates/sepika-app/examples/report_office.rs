@@ -21,12 +21,17 @@ use sepika_core::{
     },
     wall_region_rebuild::rebuild_wall_regions,
 };
+use sepika_edit::{DeleteMember, DeleteNode, EditCommand};
 use std::{error::Error, fs, path::PathBuf};
 
 const SECOND_MM: f64 = 3500.;
 const ROOF_MM: f64 = SECOND_MM + 3200.;
 const BAY_MM: f64 = 6000.;
+const CORE_MM: f64 = 4500.;
+const FRONT_MM: f64 = 3600.;
 const DEPTH_MM: f64 = 5400.;
+const RIGHT_MM: f64 = 2. * BAY_MM + CORE_MM;
+const BACK_MM: f64 = FRONT_MM + 2. * DEPTH_MM;
 
 fn add_material(model: &mut Model, grade: &str) -> Result<MaterialId, String> {
     let preset = material_presets()
@@ -53,8 +58,8 @@ fn add_material(model: &mut Model, grade: &str) -> Result<MaterialId, String> {
 
 fn office() -> Result<Model, String> {
     let mut model = frame_model(&FrameSpec {
-        x_spans: vec![BAY_MM; 2],
-        y_spans: vec![DEPTH_MM],
+        x_spans: vec![BAY_MM, CORE_MM, BAY_MM],
+        y_spans: vec![FRONT_MM, DEPTH_MM, DEPTH_MM],
         story_heights: vec![SECOND_MM, ROOF_MM - SECOND_MM],
         story_names: vec!["1F".into(), "2F".into(), "RF".into()],
         sl_offsets_mm: vec![Some(0.); 3],
@@ -64,6 +69,32 @@ fn office() -> Result<Model, String> {
         slab_thickness: 150.,
         ..Default::default()
     })?;
+    let slab_template = model.slabs[0].clone();
+    model.slabs.clear();
+    model.floor_regions.clear();
+    model.floor_assignment_regions = Default::default();
+    let setback: Vec<_> = model
+        .nodes
+        .iter()
+        .rev()
+        .filter(|n| n.coord[2] == ROOF_MM && n.coord[1] == 0. && n.coord[0] > BAY_MM)
+        .map(|n| n.id)
+        .collect();
+    let removed: Vec<_> = model
+        .elements
+        .iter()
+        .rev()
+        .filter(|e| e.nodes.iter().any(|id| setback.contains(id)))
+        .map(|e| e.id)
+        .collect();
+    for id in removed {
+        if let Some(reason) = (DeleteMember { id }).apply(&mut model).rejection() {
+            return Err(reason.to_string());
+        }
+    }
+    for id in setback {
+        (DeleteNode { id }).apply(&mut model);
+    }
     let concrete = model.sections[0].material.ok_or("床板の材料がありません")?;
     let rebar = add_material(&mut model, "SD345")?;
     let hoop = add_material(&mut model, "SD295")?;
@@ -217,7 +248,7 @@ fn office() -> Result<Model, String> {
         },
     );
     add_walls_and_braces(&mut model, wall, brace)?;
-    add_floor_beams(&mut model, beam)?;
+    add_floor_beams(&mut model, beam, slab_template)?;
     Ok(model)
 }
 
@@ -234,30 +265,47 @@ fn add_walls_and_braces(
             .map(|n| n.id)
             .ok_or_else(|| format!("節点がありません ({x}, {y}, {z})"))
     };
-    for x in [0., 2. * BAY_MM] {
-        for y in [0., DEPTH_MM] {
-            let mut diagonal = model.elements[0].clone();
-            diagonal.id = ElemId(model.elements.len() as u32);
-            diagonal.section = Some(brace);
-            diagonal.kind = ElementKind::Brace;
-            diagonal.nodes = [
-                node(model, x, y, SECOND_MM)?,
-                node(model, BAY_MM, y, ROOF_MM)?,
-            ]
-            .into_iter()
-            .collect();
-            diagonal.local_axis.ref_vector = [0., 1., 0.];
-            diagonal.end_cond = [EndCondition::Pinned; 2];
-            model.elements.push(diagonal);
-        }
+    for ([x, y], [top_x, top_y]) in [
+        ([0., 0.], [BAY_MM, 0.]),
+        ([RIGHT_MM, FRONT_MM], [RIGHT_MM - BAY_MM, FRONT_MM]),
+        ([0., BACK_MM], [BAY_MM, BACK_MM]),
+        ([RIGHT_MM, BACK_MM], [RIGHT_MM - BAY_MM, BACK_MM]),
+        ([0., BACK_MM], [0., BACK_MM - DEPTH_MM]),
+        ([RIGHT_MM, BACK_MM], [RIGHT_MM, BACK_MM - DEPTH_MM]),
+    ] {
+        let mut diagonal = model.elements[0].clone();
+        diagonal.id = ElemId(model.elements.len() as u32);
+        diagonal.section = Some(brace);
+        diagonal.kind = ElementKind::Brace;
+        diagonal.nodes = [
+            node(model, x, y, SECOND_MM)?,
+            node(model, top_x, top_y, ROOF_MM)?,
+        ]
+        .into_iter()
+        .collect();
+        diagonal.local_axis.ref_vector = if x == top_x {
+            [1., 0., 0.]
+        } else {
+            [0., 1., 0.]
+        };
+        diagonal.end_cond = [EndCondition::Pinned; 2];
+        model.elements.push(diagonal);
     }
     model.rebuild_wall_assignment_regions();
-    for x in [0., 2. * BAY_MM] {
+    for ([x, y], [end_x, end_y]) in [
+        ([0., FRONT_MM], [0., FRONT_MM + DEPTH_MM]),
+        ([RIGHT_MM, FRONT_MM], [RIGHT_MM, FRONT_MM + DEPTH_MM]),
+        ([BAY_MM, FRONT_MM], [BAY_MM + CORE_MM, FRONT_MM]),
+        (
+            [BAY_MM, FRONT_MM + DEPTH_MM],
+            [BAY_MM + CORE_MM, FRONT_MM + DEPTH_MM],
+        ),
+    ] {
         let boundary = [
-            node(model, x, 0., 0.)?,
-            node(model, x, DEPTH_MM, 0.)?,
-            node(model, x, DEPTH_MM, SECOND_MM)?,
-            node(model, x, 0., SECOND_MM)?,
+            node(model, x, y, 0.)?,
+            node(model, end_x, end_y, 0.)?,
+            node(model, end_x, end_y, SECOND_MM)?,
+            node(model, x, y, SECOND_MM)?,
         ];
         model
             .assign_enclosed_wall_plate_to_matching_region(
@@ -274,30 +322,46 @@ fn add_walls_and_braces(
                     slit: Default::default(),
                 },
             )
-            .ok_or("妻面に壁版を割り当てられません")?;
+            .ok_or("構面に壁版を割り当てられません")?;
     }
     for region in &mut model.wall_assignment_regions.regions {
         if region.assignment.is_unset() {
             region.assignment = PlateAssignment::NoPlate;
         }
     }
-    if rebuild_wall_regions(model).wall_plates_assigned != 2 {
-        return Err("両妻面に壁版がありません".into());
+    if rebuild_wall_regions(model).wall_plates_assigned != 4 {
+        return Err("壁版4枚の割当を確認してください".into());
     }
     Ok(())
 }
 
-fn add_floor_beams(model: &mut Model, beam: SectionId) -> Result<(), String> {
-    for slab in &model.slabs {
-        if slab.reference_story == Some(StoryId(0)) {
+fn add_floor_beams(
+    model: &mut Model,
+    beam: SectionId,
+    template: sepika_core::model::Slab,
+) -> Result<(), String> {
+    use sepika_core::model::SupportMemberId;
+    model.rebuild_floor_assignment_regions();
+    for region in &model.floor_assignment_regions.regions {
+        let mut supports = Vec::new();
+        for edge in &region.boundary {
+            let SupportMemberId::Primary(id) = edge.support else {
+                continue;
+            };
+            let e = &model.elements[id.index()];
+            let [a, b] = [e.nodes[0], e.nodes[1]].map(|id| model.nodes[id.index()].coord);
+            if a[2] > 0. && a[1] == b[1] {
+                supports.push(edge.support);
+            }
+        }
+        if supports.is_empty() {
             continue;
         }
-        let boundary = &model
-            .slab_assignment_region(slab.id)
-            .ok_or("床板の境界がありません")?
-            .boundary;
-        let ends = [0, 2].map(|index| SecondaryMemberAnchor {
-            support: boundary[index].support,
+        let pair: [SupportMemberId; 2] = supports
+            .try_into()
+            .map_err(|_| "小梁支持大梁の組がありません")?;
+        let ends = pair.map(|support| SecondaryMemberAnchor {
+            support,
             position: 0.5,
         });
         model.unassigned_beams.push(SecondaryMember {
@@ -312,11 +376,6 @@ fn add_floor_beams(model: &mut Model, beam: SectionId) -> Result<(), String> {
             lateral_bracing_exclusions: None,
         });
     }
-    let template = model.slabs[0].clone();
-    model.slabs.clear();
-    for floor in &mut model.floor_regions {
-        floor.slab_ids.clear();
-    }
     model.floor_assignment_regions = Default::default();
     if let Some(reason) = model.rebuild_floor_assignment_regions().rejection {
         return Err(reason);
@@ -329,7 +388,12 @@ fn add_floor_beams(model: &mut Model, beam: SectionId) -> Result<(), String> {
         slab.id = SlabId(i as u32);
         slab.reference_story = Some(match coords[0][2] {
             0. => StoryId(0),
-            SECOND_MM => StoryId(1),
+            SECOND_MM => {
+                if coords.iter().all(|p| p[0] >= BAY_MM && p[1] <= FRONT_MM) {
+                    slab.plate.usage = Some(SlabUsage::RoofResidential);
+                }
+                StoryId(1)
+            }
             ROOF_MM => {
                 slab.plate.usage = Some(SlabUsage::RoofUnused);
                 StoryId(2)
@@ -340,7 +404,7 @@ fn add_floor_beams(model: &mut Model, beam: SectionId) -> Result<(), String> {
         model.slabs.push(slab);
     }
     let report = rebuild_floor_regions(model);
-    if report.slabs_assigned != 10 || report.unassigned_beams != 0 || model.beams().count() != 4 {
+    if report.slabs_assigned != 41 || report.unassigned_beams != 0 || model.beams().count() != 16 {
         return Err(format!("床板・小梁の割当を確認してください {report:?}"));
     }
     Ok(())
@@ -352,16 +416,16 @@ fn report_info(model: &Model) -> ReportInfo {
         building: "青葉事務所（架空）".into(),
         scope: "1階RC造・2階S造の混構造。入力・静的解析・断面検定の記録を読むための例。".into(),
         outline: [
-            ("usage", "1階・2階は事務室、屋上は非歩行用。"),
+            ("usage", "1階・2階は事務室。2階の前面にテラス、屋上は非歩行用。"),
             (
                 "structure",
-                "1階RC造・2階S造、延べ129.6 m²。X方向6.0 m×2スパン、Y方向5.4 m×1スパン。",
+                "1階RC造・2階S造、延べ437.4 m²。16.5 m × 14.4 mの3×3スパン。2階は正面右側の2区画を3.6 m後退させたL形平面。",
             ),
             ("above", "2"),
             ("below", "0"),
             ("penthouse", "0"),
-            ("area", "64.8"),
-            ("floor_area", "129.6"),
+            ("area", "237.6"),
+            ("floor_area", "437.4"),
             (
                 "policy",
                 "固定荷重・積載荷重とX・Y方向の地震力による静的解析と断面検定。",
@@ -372,7 +436,7 @@ fn report_info(model: &Model) -> ReportInfo {
             ),
             (
                 "specifications",
-                "1階はRC柱C1・大梁G1、両妻面に壁W1（厚180 mm）。2階は角形鋼管柱SC1・H形鋼大梁SG1、長辺の両構面にブレースV1。2階床・屋根に鉄骨小梁SB1（各端F10T M20を3本）。床板は厚150 mm、Fc24。",
+                "1階はRC柱C1・大梁G1、中央と両側に壁W1（厚180 mm）。2階は角形鋼管柱SC1・H形鋼大梁SG1、X・Y方向にブレースV1。2階床・屋根に鉄骨小梁SB1（各端F10T M20を3本）。床板は厚150 mm、Fc24。",
             ),
             (
                 "limits",
@@ -436,6 +500,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     if app.state().scoped.results.is_none() {
         return Err("例題の解析結果を復元できません".into());
     }
+    let view = sepika_app::section_view::perspective::svg(&app.state().model)
+        .ok_or("架構パースを作成できません")?;
+    fs::write(dir.join("frame.svg"), view)?;
     let zip = dir.join("office.zip");
     app.save_calculation_report_with_options(
         &zip,
@@ -457,20 +524,41 @@ fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を�
     app.run_static_all();
     check(&app).unwrap();
     let model = &app.state().model;
-    assert_eq!(model.wall_plates.len(), 2);
+    let roof = &model.stories[2].node_ids;
+    assert_eq!(roof.len(), 14);
+    let mut front: Vec<_> = roof
+        .iter()
+        .map(|id| model.node(*id).unwrap().coord)
+        .filter(|p| p[1] == 0.)
+        .map(|p| p[0])
+        .collect();
+    front.sort_by(f64::total_cmp);
+    assert_eq!(front, [0., 6000.]);
+    assert_eq!(
+        model
+            .slabs
+            .iter()
+            .filter(|s| s.plate.usage == Some(SlabUsage::RoofResidential))
+            .count(),
+        4
+    );
+    let view = sepika_app::section_view::perspective::svg(model).unwrap();
+    assert!(view.contains(r#"class="profile""#));
+    assert!(!view.contains("unresolved"));
+    assert_eq!(model.wall_plates.len(), 4);
     assert_eq!(
         model
             .elements
             .iter()
             .filter(|e| e.kind == ElementKind::Brace)
             .count(),
-        4
+        6
     );
     let results = app.state().scoped.results.as_ref().unwrap();
-    assert_eq!(results.slab_checks.len(), 10);
-    assert_eq!(results.beam_checks.len(), 4);
+    assert_eq!(results.slab_checks.len(), 41);
+    assert_eq!(results.beam_checks.len(), 16);
     for (_, _, beam) in &results.beam_checks {
-        assert_eq!(beam.span, 5400.);
+        assert!(matches!(beam.span, 3600. | 5400.));
         assert!(!beam.unchecked);
         assert!(beam
             .transfer
