@@ -1,5 +1,6 @@
 //! 入力版別の図と根拠を構成する。作図座標の単位は mm。
 use super::{
+    display,
     document::{Block, Chapter, ReportLoad},
     Model, Report,
 };

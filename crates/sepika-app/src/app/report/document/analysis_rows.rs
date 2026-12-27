@@ -5,6 +5,7 @@ impl Report<'_> {
     pub(super) fn static_chapter(&self, c: &mut Chapter) {
         c.note("線形静的解析の存在応力です。検定時の設計応力や割増しは第7章で確認してください。部材局所軸の軸力は引張正、材軸比 ξ は i 端から j 端へ向かいます。");
         c.note("支点反力は支持ばねを含み、構造物に作用する向きを全体軸で表示します。合計は全支点の並進3成分です。変位は全体座標系です。");
+        c.note("力は kN、モーメントは kNm、変位は mm、回転は mrad です。丸めのため、表示値の和が合計と一致しない場合があります。丸め前の値は JSON に収録しています。");
         for gap in &self.gaps {
             if gap.starts_with("応力解析　") {
                 c.note(gap.clone());
@@ -55,7 +56,7 @@ impl Report<'_> {
                 "荷重・実効係数",
                 "実行ID",
                 "入力版",
-                "全支点の合計 Fx / Fy / Fz (N)",
+                "全支点の合計 Fx / Fy / Fz (kN)",
                 "記録の不足",
             ],
         );
@@ -63,7 +64,7 @@ impl Report<'_> {
             let sum = a
                 .reactions
                 .as_ref()
-                .map(|r| format!("{} / {} / {}", r.total_n[0], r.total_n[1], r.total_n[2]));
+                .map(|r| r.total_n.map(display::force).join(" / "));
             t.row(cells![
                 a.label,
                 a.source_id,
@@ -92,8 +93,8 @@ impl Report<'_> {
                     &[
                         "層",
                         "下端SL (mm)",
-                        "層せん断力 (N)",
-                        "耐力壁側 (N)",
+                        "層せん断力 (kN)",
+                        "耐力壁側 (kN)",
                         "負担割合",
                         "未算定理由",
                     ],
@@ -102,10 +103,10 @@ impl Report<'_> {
                     let v = w.result.as_ref().ok();
                     t.row(cells![
                         w.layer_name,
-                        w.bottom_sl_mm,
-                        value(v.map(|s| s.total_n)),
-                        value(v.map(|s| s.wall_n)),
-                        value(v.map(|s| s.ratio)),
+                        display::fixed(w.bottom_sl_mm, 1),
+                        value(v.map(|s| display::force(s.total_n))),
+                        value(v.map(|s| display::force(s.wall_n))),
+                        value(v.map(|s| display::fixed(s.ratio, 4))),
                         w.result.as_ref().err().map_or("", String::as_str)
                     ])
                     .at(
@@ -148,8 +149,8 @@ impl Report<'_> {
                             "層",
                             "解析部材",
                             "区分",
-                            "水平力 (N)",
-                            "Ai 層せん断力 (N)",
+                            "水平力 (kN)",
+                            "Ai 層せん断力 (kN)",
                             "分担率",
                         ],
                     );
@@ -162,9 +163,9 @@ impl Report<'_> {
                             } else {
                                 "その他"
                             },
-                            m.shear_n,
-                            share.total_n,
-                            m.ratio
+                            display::force(m.shear_n),
+                            display::force(share.total_n),
+                            display::fixed(m.ratio, 4)
                         ])
                         .at(
                             format!("share-{i}-{j}-{k}"),
@@ -194,16 +195,11 @@ impl Report<'_> {
                 let t = c.table(
                     "支点反力・全体座標系",
                     &[
-                        "節点",
-                        "Fx (N)",
-                        "Fy (N)",
-                        "Fz (N)",
-                        "Mx (N·mm)",
-                        "My (N·mm)",
-                        "Mz (N·mm)",
+                        "節点", "Fx (kN)", "Fy (kN)", "Fz (kN)", "Mx (kNm)", "My (kNm)", "Mz (kNm)",
                     ],
                 );
-                for (j, (node, [x, y, z, mx, my, mz])) in reactions.nodes.iter().enumerate() {
+                for (j, (node, forces)) in reactions.nodes.iter().enumerate() {
+                    let [x, y, z, mx, my, mz] = display::forces(forces);
                     t.row(cells![node.0, x, y, z, mx, my, mz])
                         .at(
                             a.reaction_id(node.index()),
@@ -217,10 +213,17 @@ impl Report<'_> {
             let t = c.table(
                 "節点変位・全体座標系",
                 &[
-                    "節点", "X (mm)", "Y (mm)", "Z (mm)", "Rx (rad)", "Ry (rad)", "Rz (rad)",
+                    "節点",
+                    "X (mm)",
+                    "Y (mm)",
+                    "Z (mm)",
+                    "Rx (mrad)",
+                    "Ry (mrad)",
+                    "Rz (mrad)",
                 ],
             );
-            for (j, [x, y, z, mx, my, mz]) in a.displacements.iter().enumerate() {
+            for (j, d) in a.displacements.iter().enumerate() {
+                let [x, y, z, mx, my, mz] = display::displacement(d);
                 t.row(cells![j, x, y, z, mx, my, mz])
                     .at(
                         a.displacement_id(j),
@@ -232,23 +235,18 @@ impl Report<'_> {
             let t = c.table(
                 "解析断面力・部材局所座標系",
                 &[
-                    "部材",
-                    "位置",
-                    "N (N)",
-                    "Qy (N)",
-                    "Qz (N)",
-                    "Mx (N·mm)",
-                    "My (N·mm)",
-                    "Mz (N·mm)",
+                    "部材", "位置", "N (kN)", "Qy (kN)", "Qz (kN)", "Mx (kNm)", "My (kNm)",
+                    "Mz (kNm)",
                 ],
             );
             for (j, (id, m)) in a.members.iter().enumerate() {
                 let member = a.member_id(*id);
-                for (k, (xi, [n, qy, qz, mx, my, mz])) in m.at.iter().enumerate() {
+                for (k, (xi, forces)) in m.at.iter().enumerate() {
+                    let [n, qy, qz, mx, my, mz] = display::forces(forces);
                     let pos = match *xi {
                         0. => "i端".to_string(),
                         1. => "j端".to_string(),
-                        _ => format!("ξ={xi}"),
+                        _ => format!("ξ={}", display::position(*xi)),
                     };
                     let row = t.row(cells![id.0, pos, n, qy, qz, mx, my, mz]);
                     let label = format!("{} 部材 #{}", a.label, id.0);
@@ -258,7 +256,7 @@ impl Report<'_> {
                     } else {
                         row.at(
                             format!("{member}-{k}"),
-                            format!("{label} ξ={xi}"),
+                            format!("{label} ξ={}", display::position(*xi)),
                             format!("/{i}/members/{j}/1/at/{k}"),
                         )
                         .link(&member);
@@ -271,10 +269,7 @@ impl Report<'_> {
 }
 
 fn face_values(v: &[f64; 6]) -> String {
-    v.iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(" / ")
+    display::forces(v).join(" / ")
 }
 
 impl Analysis<'_> {
@@ -336,7 +331,7 @@ impl Analysis<'_> {
             return;
         }
         let t = c.table(
-            "フェイス位置の解析断面力・局所 N / Qy / Qz / Mx / My / Mz (N、N·mm)",
+            "フェイス位置の解析断面力・局所 N / Qy / Qz / Mx / My / Mz (kN、kNm)",
             &["部材", "評価面", "i端から (mm)", "断面力・理由", "反対側"],
         );
         let mut add = |id: sepika_core::ids::ElemId,
@@ -347,7 +342,13 @@ impl Analysis<'_> {
                        pos: Option<f64>,
                        force: String,
                        other: Option<String>| {
-            let row = t.row(cells![id.0, name, value(pos), force, value(other)]);
+            let row = t.row(cells![
+                id.0,
+                name,
+                value(pos.map(|v| display::fixed(v, 2))),
+                force,
+                value(other)
+            ]);
             let path = if kind == "panel_faces" {
                 format!("/{i}/{kind}/{j}")
             } else {
@@ -392,9 +393,10 @@ impl Analysis<'_> {
                 >| match result {
                     Ok(v) => v
                         .iter()
-                        .map(|v| {
+                        .enumerate()
+                        .map(|(i, v)| {
                             v.as_ref()
-                                .map(ToString::to_string)
+                                .map(|n| display::component(i, *n))
                                 .unwrap_or_else(Clone::clone)
                         })
                         .collect::<Vec<_>>()

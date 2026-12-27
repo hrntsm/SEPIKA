@@ -25,6 +25,31 @@ fn portal() -> App {
 }
 
 #[test]
+fn 断面性能は保存値をセンチメートル系で表示し未算定を補わない() {
+    let mut app = App::default();
+    assert!(app.load_model(crate::sample::portal_frame()));
+    let s = &mut app.core.model.sections[0];
+    s.area = 12345.6;
+    s.iy = 123456789.;
+    s.iz = 3456789.;
+    s.property_basis.j = sepika_core::model::PropertyBasis::PendingShape;
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    let md = &files["markdown/04_構造計算モデル.md"];
+    assert!(md.contains("A (cm²)") && md.contains("Iy (cm⁴)"));
+    let row = md
+        .lines()
+        .find(|l| l.contains("#properties-current-0"))
+        .unwrap();
+    assert!(
+        row.contains("|123.46|") && row.contains("|12346|345.68|—|"),
+        "{row}"
+    );
+    let model: Value = serde_json::from_str(&files["data/model.json"]).unwrap();
+    assert_eq!(model["current"]["sections"][0]["area"], 12345.6);
+    assert_eq!(model["current"]["sections"][0]["iy"], 123456789.);
+}
+
+#[test]
 fn 同名組合せを区別して詳細選択を無視し編集後の検定を混ぜない() {
     let mut model = input::model(true);
     for id in [1, 2] {
@@ -125,7 +150,9 @@ fn 変位を再集計せず方向ごとに記録と不足を出す() {
     assert_eq!(report.drift[0].angle, Some(recorded));
     let files = report.files().unwrap();
     let md = &files["markdown/10_層間変形角.md"];
-    assert!(md.contains(&recorded.to_string()) && md.contains("Y方向"));
+    assert!(md.contains(&format!("|{recorded:.7}|")) && md.contains("Y方向"));
+    let data: Value = serde_json::from_str(&files["data/drift.json"]).unwrap();
+    assert_eq!(data[0]["angle"], recorded);
     app.core
         .scoped
         .results
@@ -591,14 +618,14 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
             .unwrap()
     };
     assert!(files["markdown/12_保有水平耐力.md"].contains("2.4375"));
-    assert!(files["markdown/12_保有水平耐力.md"].contains("-23456.125"));
+    assert!(files["markdown/12_保有水平耐力.md"].contains("-0.02"));
     assert!(files["data/references.json"].contains("/capacity/members/0/member_section_forces/2"));
     let distribution = find("外力分布図　保有耐力比較用");
-    assert_eq!(distribution["plot"]["samples"][0]["xy"][0], -4321.25);
+    assert_eq!(distribution["plot"]["samples"][0]["xy"][0], -4.32125);
     assert_eq!(distribution["evaluations"][0]["run_id"], "別の増分解析");
-    assert!(files[distribution["file"].as_str().unwrap()].contains("-4321.25"));
-    assert!(files["markdown/12_保有水平耐力.md"].contains("-4321.25"));
-    assert!(files["html/12_保有水平耐力.html"].contains("-4321.25"));
+    assert!(files[distribution["file"].as_str().unwrap()].contains("-4.32"));
+    assert!(files["markdown/12_保有水平耐力.md"].contains("-4.32"));
+    assert!(files["html/12_保有水平耐力.html"].contains("-4.32"));
     let coverage: Value = serde_json::from_str(&files["data/coverage.json"]).unwrap();
     let details = |id: &str| {
         coverage
@@ -626,18 +653,18 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
     assert_eq!(ds["items"][0]["label"], "降伏");
     assert_eq!(qu["items"][0]["label"], "事象なし");
     assert!(files[ds["file"].as_str().unwrap()].contains("塑性率 3.125"));
-    assert!(files[find("部材応力図 N (N)　保有耐力比較用")["file"]
+    assert!(files[find("部材応力図 N (kN)　保有耐力比較用")["file"]
         .as_str()
         .unwrap()]
-    .contains("-1234.25"));
+    .contains("-1.23"));
     let trace = figures
         .iter()
         .find(|f| {
-            f["plot"]["y"] == "層せん断力 (N)" && f["evaluations"][0]["run_id"] == "別の増分解析"
+            f["plot"]["y"] == "層せん断力 (kN)" && f["evaluations"][0]["run_id"] == "別の増分解析"
         })
         .unwrap();
     let samples = &trace["plot"]["samples"];
-    assert_eq!(samples[3]["xy"], serde_json::json!([-0.015625, -12345.0]));
+    assert_eq!(samples[3]["xy"], serde_json::json!([-0.015625, -12.345]));
     assert_eq!(samples[3]["join"], false);
     assert_eq!(samples[1]["marked"], false);
     assert_eq!(samples[6]["marked"], true);
@@ -672,7 +699,7 @@ pub(in crate::app) fn assert_negative_history(app: &App, run: &str, step: u32) {
         .unwrap()
         .iter()
         .find(|f| {
-            f["plot"]["y"] == "ベースシア (N)"
+            f["plot"]["y"] == "ベースシア (kN)"
                 && f["title"].as_str().unwrap().contains("X方向 負加力")
         })
         .unwrap_or_else(|| panic!("{:?}", report.gaps));
@@ -1224,7 +1251,7 @@ fn 上階の支点反力と反力モーメントを全支点合計と区別し�
     model.load_cases[0].member.clear();
     model.load_cases[0].nodal = vec![NodalLoad::manual(
         NodeId(2),
-        [0., 0., -12345., 0., -3200., 0.],
+        [0., 0., -12346., 0., -3200000., 0.],
     )];
     let mut app = App::default();
     assert!(app.load_model(model));
@@ -1241,9 +1268,9 @@ fn 上階の支点反力と反力モーメントを全支点合計と区別し�
             .find(|(node, _)| *node == NodeId(2))
             .unwrap()
             .1,
-        [0., 0., 12345., 0., 3200., 0.]
+        [0., 0., 12346., 0., 3200000., 0.]
     );
-    assert_eq!(reactions.total_n, [0., 0., 12345.]);
+    assert_eq!(reactions.total_n, [0., 0., 12346.]);
     assert_eq!(reactions.nodes.len(), 3);
     let files = report.files().unwrap();
     let svg = files
@@ -1254,8 +1281,9 @@ fn 上階の支点反力と反力モーメントを全支点合計と区別し�
     assert!(
         svg.contains("支点反力図")
             && svg.contains("支点 #2")
-            && svg.contains("Fz 12345")
-            && svg.contains("My 3200")
+            && svg.contains("Fz 12.35")
+            && svg.contains("My 3.20")
+            && svg.contains("kNm")
     );
     assert!(svg.contains(&format!("06_応力解析.html#{}", a.reaction_id(2))));
     assert!(!svg.contains("支点 #0"));
@@ -1266,8 +1294,8 @@ fn 記録値を再集計せず欠落した反力を補完しない() {
     let mut app = portal_with_axes();
     let result = &mut app.core.scoped.results.as_mut().unwrap().statics_mut()[0].1;
     result.support_reactions.as_mut().unwrap().total_n[2] = 123456.75;
-    result.member_forces[0].1.at[0].1 = [17., -23., 31., -40., 56., -67.];
-    result.disp[2][0] = 0.125;
+    result.member_forces[0].1.at[0].1 = [17654., -23000., 31000., -4030000., 5640000., -6750000.];
+    result.disp[2] = [0.125, -0.0000001, 0., 0.00123456, 0., 0.];
     app.core.model.axes[0].axes[0].name = "編集後".into();
     let report = Report::collect(&app).unwrap();
     let files = report.files().unwrap();
@@ -1279,17 +1307,24 @@ fn 記録値を再集計せず欠落した反力を補完しない() {
         .iter()
         .find(|c| c.title == "06　応力解析")
         .unwrap();
-    assert!(analysis.blocks.iter().any(|b|matches!(b,sepika_pdf::Block::Table{rows,..} if rows.iter().any(|r|r.cells.iter().any(|c|c.contains("123456.75"))))));
+    assert!(analysis.blocks.iter().any(|b|matches!(b,sepika_pdf::Block::Table{rows,..} if rows.iter().any(|r|r.cells.iter().any(|c|c.contains("123.46"))))));
     assert!(analysis.blocks.iter().any(|b|matches!(b,sepika_pdf::Block::Figure{svg,items,..} if !svg.is_empty() && !svg.contains("href=") && items.iter().any(|i|i.detail.contains("X 0.125")))));
-    assert!(md.contains("123456.75"));
+    assert!(md.contains("123.46"));
+    assert!(md.contains("|17.65|-23.00|31.00|-4.03|5.64|-6.75|"));
+    assert!(md.contains("|0.125|0.000|0.000|1.235|0.000|0.000|"));
+    assert!(files["html/06_応力解析.html"].contains("Rx (mrad)"));
+    let raw: Value = serde_json::from_str(&files["data/analysis.json"]).unwrap();
+    assert_eq!(raw[0]["reactions"]["total_n"][2], 123456.75);
+    assert_eq!(raw[0]["members"][0][1]["at"][0][1][3], -4030000.);
+    assert_eq!(raw[0]["displacements"][2][3], 0.00123456);
     assert!(!md.contains("編集後"));
     for (name, expected) in [
-        ("N", "17"),
-        ("Qy", "-23"),
-        ("Qz", "31"),
-        ("Mx", "-40"),
-        ("My", "56"),
-        ("Mz", "-67"),
+        ("N", "17.65"),
+        ("Qy", "-23.00"),
+        ("Qz", "31.00"),
+        ("Mx", "-4.03"),
+        ("My", "5.64"),
+        ("Mz", "-6.75"),
     ] {
         assert!(
             files
@@ -1311,7 +1346,7 @@ fn 記録値を再集計せず欠落した反力を補完しない() {
     let (chapters, _) = report.chapters().unwrap();
     let print = serde_json::to_string(&report.print_document(&chapters).unwrap()).unwrap();
     assert!(print.contains("支点反力の記録なし"));
-    assert!(!print.contains("123456.75"));
+    assert!(!print.contains("123.46"));
     assert!(files["markdown/06_応力解析.md"].contains("支点反力の記録なし"));
     assert!(!files.keys().any(|p| p.starts_with("figures/reactions/")));
     assert!(files["data/analysis.json"].contains("\"reactions\": null"));
@@ -2005,12 +2040,9 @@ fn 別モデル読込後も出力開始時の記録値と判定と不足を一�
         let page = pages["locations"][id][0]["page"].as_u64().unwrap();
         assert!(row.contains(&format!("#page={page}\"")));
     }
-    for name in [
-        "data/analysis.json",
-        "html/06_応力解析.html",
-        "markdown/06_応力解析.md",
-    ] {
-        assert!(read(name).contains("-123456.75"), "{name}");
+    assert!(read("data/analysis.json").contains("-123456.75"));
+    for name in ["html/06_応力解析.html", "markdown/06_応力解析.md"] {
+        assert!(read(name).contains("-123.46"), "{name}");
     }
     let figures: Value = serde_json::from_str(&read("data/figures.json")).unwrap();
     let fig = figures["figures"]

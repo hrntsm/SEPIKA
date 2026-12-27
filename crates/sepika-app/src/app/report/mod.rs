@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 mod analysis;
 mod collect;
 mod coverage;
+mod display;
 mod document;
 mod figures;
 mod html;

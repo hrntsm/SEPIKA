@@ -50,10 +50,10 @@ impl Report<'_> {
                             Ink::Positive,
                             format!("N{}", j + 1),
                             format!(
-                                "節点 #{}　力 {:?} N　モーメント {:?} N·mm",
+                                "節点 #{}　力 {} kN　モーメント {} kNm",
                                 n.node.0,
-                                &n.values[..3],
-                                &n.values[3..]
+                                display::vector(&n.values[..3], display::force),
+                                display::vector(&n.values[3..], display::moment)
                             ),
                             Some(format!("load-case-{i}-node-{j}")),
                         );
@@ -62,9 +62,11 @@ impl Report<'_> {
                 for (j, m) in l.member.iter().enumerate() {
                     if let Some(points) = v.members.get(&m.elem) {
                         let force = match m.kind {
-                            MemberLoadKind::Point { a, p } => format!("{a} mm　{p} N"),
+                            MemberLoadKind::Point { a, p } => {
+                                format!("{a:.2} mm　{} kN", display::force(p))
+                            }
                             MemberLoadKind::Distributed { a, b, w1, w2 } => {
-                                format!("{a}～{b} mm　{w1}→{w2} N/mm")
+                                format!("{a:.2}～{b:.2} mm　{w1:.3}→{w2:.3} kN/m")
                             }
                         };
                         f.item(

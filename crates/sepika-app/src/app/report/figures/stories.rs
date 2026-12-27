@@ -37,7 +37,9 @@ fn profile<'a>(
             (_, Some(true)) => (Ink::Pass, "○ 基準内"),
             _ => (Ink::Unknown, "判定なし"),
         };
-        let number = row.value.map_or_else(|| "未算定".into(), |v| v.to_string());
+        let number = row
+            .value
+            .map_or_else(|| "未算定".into(), |v| display::compact(v, 7));
         if upper.fl_mm().is_none() {
             f.gaps.push(format!("{}　FL未記録", upper.name));
         }
@@ -157,11 +159,11 @@ impl Report<'_> {
                         let mut note = v.as_ref().err().cloned().unwrap_or_default();
                         if rs {
                             if let Some([bare, added]) = m.rs_cases {
-                                note += &format!("　無視 {bare}　考慮 {added}");
+                                note += &format!("　無視 {bare:.4}　考慮 {added:.4}");
                             }
                         } else {
                             if let Some(re) = m.re_reference {
-                                note += &format!("　参考Re {re}");
+                                note += &format!("　参考Re {re:.4}");
                             }
                             if let Some(cases) = &m.rigidity_cases {
                                 for (name, case) in [("無視", &cases.bare), ("考慮", &cases.added)]
@@ -175,14 +177,14 @@ impl Report<'_> {
                                     note += &format!(
                                         "　{name} {}",
                                         re.as_ref()
-                                            .map(ToString::to_string)
+                                            .map(|v| display::compact(*v, 4))
                                             .unwrap_or_else(Clone::clone)
                                     );
                                 }
                             }
                         }
                         if let Ok(fes) = m.fes {
-                            note += &format!("　Fes {fes}");
+                            note += &format!("　Fes {fes:.4}");
                         }
                         Some(Level {
                             value: v.as_ref().ok().copied(),

@@ -92,6 +92,28 @@ def same_values(cells, values):
                for cell, value in zip(cells, values, strict=True))
 
 
+def shown(value, places=2):
+    text = f"{value:.{places}f}"
+    return text.lstrip("-") if float(text) == 0 else text
+
+
+def ratio(value):
+    if value is None:
+        return "—"
+    text = shown(value, 4).rstrip("0").rstrip(".")
+    if text == "1" and value != 1:
+        return "1超" if value > 1 else "1未満"
+    return text
+
+
+def force(n):
+    return "—" if n is None else shown(n / 1000)
+
+
+def display_forces(values):
+    return [force(n) for n in values[:3]] + [shown(m / 1e6) for m in values[3:]]
+
+
 def recorded(data, ref, key, cells):
     value = data[ref["data"]]
     for token in ref["pointer"].split("/")[1:]:
@@ -100,17 +122,18 @@ def recorded(data, ref, key, cells):
     if re.fullmatch(r"/positions/\d+", ref["pointer"]):
         assert value["evidence_id"] == key
         verdict = {True: "許容値以下", False: "超過", None: "判定なし"}[value["ok"]]
-        assert same_values(cells[2:3], [value["ratio"]]) and cells[3] == verdict, key
+        assert cells[2] == ratio(value["ratio"]) and cells[3] == verdict, key
     elif re.fullmatch(r"/positions/\d+/components/\d+", ref["pointer"]):
         assert key == value["evidence_id"] == cells[5], key
-        assert same_values(cells[1:2], [value["ratio"]]), key
+        assert cells[1] == ratio(value["ratio"]), key
         assert value["detail"].replace("\n", " ") == cells[6], key
     elif re.fullmatch(r"/\d+/record/details/evaluation/member_ranks/\d+", ref["pointer"]):
         assert cells[:2] == [str(value[0]), value[1]], key
     elif re.fullmatch(r"/secondary_members/\d+/2/transfer/reactions_n/[01]", ref["pointer"]):
-        assert same_values(cells[2:3], [value]), key
+        assert cells[2] == force(value), key
     elif re.fullmatch(r"/loads/\d+/route_two_stories/\d+", ref["pointer"]):
-        assert same_values(cells[1:], [value[k] for k in ("total_n", "brace_n", "factor")]), key
+        assert cells[1:3] == [force(value[k]) for k in ("total_n", "brace_n")], key
+        assert same_values(cells[3:], [value["factor"]]), key
     elif re.fullmatch(r"/\d+/record/details/evaluation/groups/\d+", ref["pointer"]):
         assert cells[1:3] == [value[k] or "—" for k in ("frame", "wall_or_brace")], key
         if "Ok" in value["candidate"]:
@@ -121,21 +144,21 @@ def recorded(data, ref, key, cells):
     elif ref["data"] == "data/analysis.json" and re.fullmatch(r"/\d+", ref["pointer"]):
         assert value["evidence_id"] == key
         if value["reactions"]:
-            assert same_values(cells[3].split(" / "), value["reactions"]["total_n"]), key
+            assert cells[3].split(" / ") == [force(n) for n in value["reactions"]["total_n"]], key
     elif "/displacements/" in ref["pointer"]:
-        assert same_values(cells[1:], value), key
+        assert cells[1:] == [shown(v if i < 3 else v * 1000, 3) for i, v in enumerate(value)], key
     elif "/reactions/nodes/" in ref["pointer"]:
-        assert cells[0] == str(value[0]) and same_values(cells[1:], value[1]), key
+        assert cells[0] == str(value[0]) and cells[1:] == display_forces(value[1]), key
     elif "/wall_shares/" in ref["pointer"] and "/members/" in ref["pointer"]:
         assert cells[1] == str(value["element"]), key
         assert cells[2] == ("耐力壁側" if value["wall_group"] else "その他"), key
-        assert same_values([cells[3], cells[5]], [value["shear_n"], value["ratio"]]), key
+        assert cells[3] == force(value["shear_n"]) and cells[5] == shown(value["ratio"], 4), key
     elif re.fullmatch(r"/preparation/stories/\d+", ref["pointer"]):
-        assert same_values(cells[1:], [value[k] for k in (
-            "elevation", "height", "calculated_weight", "weight", "cumulative_weight")]), key
+        assert same_values(cells[1:3], [value["elevation"], value["height"]]), key
+        assert cells[3:] == [force(value[k]) for k in ("calculated_weight", "weight", "cumulative_weight")], key
     elif ref["data"] == "data/analysis.json" and "/members/" in ref["pointer"]:
         forces = value[1] if "/at/" in ref["pointer"] else value[1]["at"][0][1]
-        assert same_values(cells[2:], forces), key
+        assert cells[2:] == display_forces(forces), key
     elif ref["data"] == "data/coverage.json":
         if "/details/" in ref["pointer"]:
             reason = value["reason"].replace("\n", " ")

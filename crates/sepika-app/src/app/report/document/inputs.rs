@@ -26,7 +26,7 @@ impl Report<'_> {
         }
         let t = structure.table(
             "階（生成時）",
-            &["階ID", "階名", "FL (mm)", "SL−FL (mm)", "地震用重量 (N)"],
+            &["階ID", "階名", "FL (mm)", "SL−FL (mm)", "地震用重量 (kN)"],
         );
         for s in &self.model.stories {
             t.row(cells![
@@ -34,7 +34,7 @@ impl Report<'_> {
                 s.name,
                 value(s.elevation),
                 value(s.sl_offset_mm),
-                value(s.seismic_weight)
+                value(s.seismic_weight.map(display::force))
             ]);
         }
         let t = structure.table(
@@ -42,7 +42,7 @@ impl Report<'_> {
             &["節点ID", "X (mm)", "Y (mm)", "Z (mm)", "階ID"],
         );
         for n in &self.model.nodes {
-            let [x, y, z] = n.coord;
+            let [x, y, z] = n.coord.map(|v| display::compact(v, 2));
             t.row(cells![n.id.0, x, y, z, value(n.story.map(|s| s.0))]);
         }
         for (id, input) in &self.inputs {
@@ -107,7 +107,7 @@ impl Report<'_> {
                     m.id.0,
                     m.name,
                     m.category.label(),
-                    m.young,
+                    display::compact(m.young, 2),
                     m.poisson,
                     value(m.fc),
                     value(m.fy)
@@ -254,6 +254,55 @@ impl Report<'_> {
                     row.link(format!("snapshot-{key}"));
                 }
             }
+            let t = structure.table(
+                format!("断面性能（{scope}）"),
+                &[
+                    "断面ID",
+                    "符号",
+                    "A (cm²)",
+                    "Asy (cm²)",
+                    "Asz (cm²)",
+                    "Iy (cm⁴)",
+                    "Iz (cm⁴)",
+                    "J (cm⁴)",
+                ],
+            );
+            for (i, s) in model.sections.iter().enumerate() {
+                use sepika_core::model::{FrameSectionUse, PropertyBasis};
+                use sepika_core::units::to_display::{area_cm2, inertia_cm4};
+                if matches!(
+                    s.frame_use,
+                    Some(FrameSectionUse::Wall | FrameSectionUse::Slab)
+                ) {
+                    continue;
+                }
+                let basis = s.property_basis;
+                let property = |value: f64, source| {
+                    if source == PropertyBasis::PendingShape || value <= 0. {
+                        "—".into()
+                    } else {
+                        display::property(value)
+                    }
+                };
+                let target = format!("section-{key}-{}", s.id.0);
+                t.row(cells![
+                    s.id.0,
+                    s.name,
+                    property(area_cm2(s.area), basis.area),
+                    property(area_cm2(s.as_y), basis.as_y),
+                    property(area_cm2(s.as_z), basis.as_z),
+                    property(inertia_cm4(s.iy), basis.iy),
+                    property(inertia_cm4(s.iz), basis.iz),
+                    property(inertia_cm4(s.j), basis.j)
+                ])
+                .at(
+                    format!("properties-{key}-{}", s.id.0),
+                    format!("{scope} 断面性能 #{} {}", s.id.0, s.name),
+                    format!("{ptr}/sections/{i}"),
+                )
+                .jump(1, &target)
+                .link(target);
+            }
         }
     }
 
@@ -356,8 +405,8 @@ impl Report<'_> {
                         "節点",
                         "名称",
                         "生成元",
-                        "Fx / Fy / Fz (N)",
-                        "Mx / My / Mz (N·mm)",
+                        "Fx / Fy / Fz (kN)",
+                        "Mx / My / Mz (kNm)",
                     ],
                 );
                 for (j, n) in l.nodal.iter().enumerate() {
@@ -365,8 +414,8 @@ impl Report<'_> {
                         n.node.0,
                         n.name,
                         format!("{:?}", n.source),
-                        format!("{:?}", &n.values[..3]),
-                        format!("{:?}", &n.values[3..])
+                        display::vector(&n.values[..3], display::force),
+                        display::vector(&n.values[3..], display::moment)
                     ])
                     .at(
                         format!("{case}-node-{j}"),
@@ -383,9 +432,11 @@ impl Report<'_> {
                 );
                 for (j, m) in l.member.iter().enumerate() {
                     let force = match m.kind {
-                        MemberLoadKind::Point { a, p } => format!("i端から{a} mm　{p} N"),
+                        MemberLoadKind::Point { a, p } => {
+                            format!("i端から{a:.2} mm　{} kN", display::force(p))
+                        }
                         MemberLoadKind::Distributed { a, b, w1, w2 } => {
-                            format!("{a}～{b} mm　{w1}→{w2} N/mm")
+                            format!("{a:.2}～{b:.2} mm　{w1:.3}→{w2:.3} kN/m")
                         }
                     };
                     t.row(cells![
@@ -520,9 +571,9 @@ impl Report<'_> {
                     "階",
                     "床レベル (mm)",
                     "階高 (mm)",
-                    "自動算定 (N)",
-                    "地震用重量 (N)",
-                    "累積重量 (N)",
+                    "自動算定 (kN)",
+                    "地震用重量 (kN)",
+                    "累積重量 (kN)",
                 ],
             );
             for (j, w) in p.stories.iter().enumerate() {
@@ -530,9 +581,9 @@ impl Report<'_> {
                     w.name,
                     w.elevation,
                     w.height,
-                    value(w.calculated_weight),
-                    w.weight,
-                    w.cumulative_weight
+                    value(w.calculated_weight.map(display::force)),
+                    display::force(w.weight),
+                    display::force(w.cumulative_weight)
                 ])
                 .at(
                     format!("prep-weight-{j}"),
@@ -555,15 +606,21 @@ impl Report<'_> {
                 }
                 let t = c.table(
                     "壁版の設計用重量と階への配分",
-                    &["階", "壁版", "総重量 (N)", "階帯内 (N)", "重心 X / Y (mm)"],
+                    &[
+                        "階",
+                        "壁版",
+                        "総重量 (kN)",
+                        "階帯内 (kN)",
+                        "重心 X / Y (mm)",
+                    ],
                 );
                 for (k, wall) in w.wall_weights.iter().enumerate() {
                     t.row(cells![
                         w.name,
                         wall.plate.0,
-                        wall.total.design_n,
-                        wall.band.design_n,
-                        format!("{} / {}", wall.center_xy_mm[0], wall.center_xy_mm[1])
+                        display::force(wall.total.design_n),
+                        display::force(wall.band.design_n),
+                        format!("{:.2} / {:.2}", wall.center_xy_mm[0], wall.center_xy_mm[1])
                     ])
                     .at(
                         format!("prep-wall-{j}-{k}"),
@@ -595,7 +652,7 @@ impl Report<'_> {
                     "幅 (mm)",
                     "体積 (mm³)",
                     "単位重量 (N/mm³)",
-                    "設計用重量 (N)",
+                    "設計用重量 (kN)",
                 ],
             );
             for (j, w) in p.beam_upstands.iter().enumerate() {
@@ -606,7 +663,7 @@ impl Report<'_> {
                     w.width_mm,
                     w.volume_mm3,
                     w.design_unit_weight_n_per_mm3,
-                    w.design_weight_n
+                    display::force(w.design_weight_n)
                 ])
                 .at(
                     format!("prep-upstand-{j}"),
@@ -633,13 +690,13 @@ impl Report<'_> {
                     "名称",
                     "種類",
                     "節点荷重数 / 部材荷重数",
-                    "X (N)",
-                    "Y (N)",
-                    "Z (N)",
+                    "X (kN)",
+                    "Y (kN)",
+                    "Z (kN)",
                 ],
             );
             for (j, w) in p.load_cases.iter().enumerate() {
-                let [x, y, z] = w.sum_force;
+                let [x, y, z] = w.sum_force.map(display::force);
                 t.row(cells![
                     w.name,
                     format!("{:?}", w.kind),
@@ -657,7 +714,7 @@ impl Report<'_> {
         }
         if !p.slab_loads.is_empty() {
             let t = c.table(
-                "床板の面荷重（準備計算、N/mm²）",
+                "床板の面荷重（準備計算、kN/m²）",
                 &[
                     "床板",
                     "版自重",
@@ -669,11 +726,13 @@ impl Report<'_> {
                 ],
             );
             for (j, w) in p.slab_loads.iter().enumerate() {
-                let live = |i: usize| value(w.live_n_per_mm2.map(|v| v[i]));
+                let load =
+                    |v| display::fixed(sepika_core::units::to_display::area_load_kn_per_m2(v), 3);
+                let live = |i: usize| value(w.live_n_per_mm2.map(|v| load(v[i])));
                 t.row(cells![
                     w.slab.0,
-                    value(w.self_weight_n_per_mm2),
-                    w.finish_n_per_mm2,
+                    value(w.self_weight_n_per_mm2.map(load)),
+                    load(w.finish_n_per_mm2),
                     live(0),
                     live(1),
                     live(2),
@@ -710,13 +769,13 @@ impl Report<'_> {
         if !p.girder_self_weights.is_empty() {
             let t = c.table(
                 "矩形RC大梁の自重（仕上げ・付加重量・嵩上げを除く）",
-                &["部材", "梁本体 (N)", "床板重複控除 (N)"],
+                &["部材", "梁本体 (kN)", "床板重複控除 (kN)"],
             );
             for (j, w) in p.girder_self_weights.iter().enumerate() {
                 t.row(cells![
                     w.element.0,
-                    w.body_weight_n,
-                    w.slab_overlap_weight_n
+                    display::force(w.body_weight_n),
+                    display::force(w.slab_overlap_weight_n)
                 ])
                 .at(
                     format!("weight-{j}"),
@@ -754,7 +813,7 @@ impl Report<'_> {
                 "Rt",
                 "Z",
                 "C0",
-                "基部せん断力 (N)",
+                "基部せん断力 (kN)",
             ],
         )
         .row(cells![
@@ -765,7 +824,7 @@ impl Report<'_> {
             s.rt,
             s.z,
             s.c0,
-            s.base_shear
+            display::force(s.base_shear)
         ])
         .at("prep-seismic", "準備計算 地震力", "/preparation/seismic");
         if s.clamped_negative_pi {
@@ -776,26 +835,26 @@ impl Report<'_> {
             &[
                 "階",
                 "区分",
-                "Wi (N)",
-                "ΣWj (N)",
+                "Wi (kN)",
+                "ΣWj (kN)",
                 "αi",
                 "Ai",
                 "Ci・震度",
-                "Qi (N)",
-                "Pi (N)",
+                "Qi (kN)",
+                "Pi (kN)",
             ],
         );
         for (i, v) in s.rows.iter().enumerate() {
             t.row(cells![
                 v.name,
                 format!("{:?}", v.level_kind),
-                v.weight,
-                v.cumulative_weight,
-                v.alpha,
-                v.ai,
-                v.ci,
-                v.qi,
-                v.pi
+                display::force(v.weight),
+                display::force(v.cumulative_weight),
+                display::fixed(v.alpha, 4),
+                display::fixed(v.ai, 4),
+                display::fixed(v.ci, 4),
+                display::force(v.qi),
+                display::force(v.pi)
             ])
             .at(
                 format!("prep-ai-{i}"),

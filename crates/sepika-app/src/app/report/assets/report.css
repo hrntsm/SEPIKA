@@ -35,14 +35,17 @@ input[type=search] {font:inherit;padding:.35rem .6rem;border-radius:.35rem;borde
 .scroll {overflow:auto;border:1px solid var(--line);border-radius:.5rem;background:white}
 table {border-collapse:collapse;width:100%;font-size:.88rem;text-align:left}
 td,th {padding:.7rem .85rem;border-bottom:1px solid var(--line);vertical-align:top;min-width:5rem;max-width:26rem}
-th {white-space:nowrap;background:#e5ecf0;font-weight:600}
+th {white-space:nowrap;min-width:4rem;background:#e5ecf0;font-weight:600}
 td {min-width:7.2rem;word-break:normal}
 td:not(.refs)>a,.number {white-space:nowrap}
 tr:nth-child(even) {background:#f9fbfc}
 tr.attention {background:#fff4e1}
 tr.attention td:first-child {box-shadow:inset 3px 0 #bc5c00}
 tr:target {background:#d2f3e9;outline:2px solid var(--teal);outline-offset:-2px;scroll-margin-top:6rem}
-.refs {min-width:11rem;font-size:.8rem}
+.number {text-align:right;min-width:4rem}
+.refs {min-width:7.5rem;font-size:.8rem}
+.refs summary {white-space:nowrap}
+.refs details[open] {min-width:11rem}
 .refs a {display:block}
 .permalink {color:#526c7a}
 summary {cursor:pointer;color:var(--teal)}

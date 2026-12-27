@@ -162,7 +162,13 @@ fn table(out: &mut String, t: &Table, index: &Index<'_>, pages: Option<&super::p
         if let (Some(pages), Some(target)) = (pages, &row.target) {
             pdf_link(out, pages, &pages.locations[target.id.as_str()][0]);
         }
-        row_links(out, row, index);
+        if row.target.is_some() {
+            out.push_str("<details><summary>根拠・逆引き</summary>");
+            row_links(out, row, index);
+            out.push_str("</details>");
+        } else {
+            row_links(out, row, index);
+        }
         out.push_str("</td></tr>\n");
     }
     out.push_str("</tbody></table></div></section>\n");

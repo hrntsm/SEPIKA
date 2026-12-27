@@ -246,12 +246,7 @@ impl Report<'_> {
         }
         for p in &self.checks.positions {
             let dir = self.load_direction(&p.load);
-            let label = format!(
-                "部材 #{} ξ={} {}",
-                p.member.0,
-                p.xi,
-                document::inputs::load_label(&p.load)
-            );
+            let label = document::results::position_label(p);
             let d = c.listing(
                 "C28",
                 dir,
@@ -422,7 +417,9 @@ impl Report<'_> {
                     if p.reason.is_some() || p.components.is_empty() {
                         row.gaps.push(format!(
                             "部材 #{} ξ={} {:?} の未検定を確認",
-                            p.member.0, p.xi, p.load
+                            p.member.0,
+                            display::position(p.xi),
+                            p.load
                         ));
                     }
                 }
@@ -805,7 +802,7 @@ impl Component<'_> {
                     },
                     stress.map_or_else(
                         || unused.unwrap_or("該当条件と許容値の記録を確認").into(),
-                        |v| format!("{v} N/mm²"),
+                        |v| format!("{v:.3} N/mm²"),
                     ),
                 );
                 attach(d);
@@ -837,7 +834,7 @@ impl Component<'_> {
                     compression: true, ..
                 },
             ) => Some("軸圧縮の許容値を使用しない検定"),
-            ("曲げモーメント N·mm", BeamZeroMoment) => {
+            ("曲げモーメント kNm", BeamZeroMoment) => {
                 Some("強軸曲げ需要がゼロのため許容曲げモーメント不使用")
             }
             ("付着", BondZeroMoment) => Some("曲げモーメントがゼロのため許容値不使用"),
@@ -853,14 +850,14 @@ impl Component<'_> {
         let demand = id == "C29";
         Some(match &self.section_check?.comparison {
             RcBeamBending { allowable_nmm, .. } => {
-                ("曲げモーメント N·mm", demand || allowable_nmm.is_some())
+                ("曲げモーメント kNm", demand || allowable_nmm.is_some())
             }
             RcShear {
                 demand_n,
                 allowable_n,
                 ..
             } => (
-                "せん断力 N",
+                "せん断力 kN",
                 if demand { demand_n } else { allowable_n }
                     .iter()
                     .any(Option::is_some)
@@ -870,8 +867,8 @@ impl Component<'_> {
                             .zip(allowable_n)
                             .all(|(q, a)| q.is_none() || a.is_some())),
             ),
-            RcAxial { .. } => ("圧縮軸力 N", true),
-            RcMomentBounds { .. } => ("曲げ限界 N·mm", true),
+            RcAxial { .. } => ("圧縮軸力 kN", true),
+            RcMomentBounds { .. } => ("曲げ限界 kNm", true),
             SteelSlenderness { .. } => ("細長比（無次元）", true),
             _ => return None,
         })
