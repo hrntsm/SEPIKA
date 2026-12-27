@@ -147,8 +147,8 @@ pub fn floating_slab_count(model: &Model) -> usize {
         .iter()
         .filter(|s| {
             let Some((cxy, z, _)) = s
-                .boundary_nodes(model)
-                .and_then(|b| boundary_centroid_area(model, &b))
+                .boundary_coords(model)
+                .and_then(|b| coords_centroid_area(&b))
             else {
                 return true;
             };
@@ -389,6 +389,43 @@ mod tests {
         push_enclosed(&mut model, &[0, 1, 4, 5], plate(Some(sid), Vec::new()));
         push_enclosed(&mut model, &[1, 2, 3, 4], plate(Some(sid), Vec::new()));
         model
+    }
+
+    #[test]
+    fn 大梁の途中に小梁を掛けて分割した床板は中間節点がなくても浮かない() {
+        use crate::model::{
+            PlateAssignment, SecondaryMemberAnchor, SecondaryMemberEnds, SupportMemberId,
+        };
+        let mut model = Model::default();
+        for (i, (x, y)) in [(0., 0.), (6000., 0.), (6000., 5400.), (0., 5400.)]
+            .into_iter()
+            .enumerate()
+        {
+            let id = i as u32;
+            model.nodes.push(node(id, x, y, 0.));
+            model.elements.push(element_beam(id, id, (id + 1) % 4));
+        }
+        let mut beam = secondary_beam(0, [[0.; 3]; 2]);
+        beam.ends = SecondaryMemberEnds::Supported([0, 2].map(|id| SecondaryMemberAnchor {
+            support: SupportMemberId::Primary(ElemId(id)),
+            position: 0.5,
+        }));
+        model.unassigned_beams.push(beam);
+        model.rebuild_floor_assignment_regions();
+        assert_eq!(model.floor_assignment_regions.regions.len(), 2);
+        for region in &mut model.floor_assignment_regions.regions {
+            let id = SlabId(model.slabs.len() as u32);
+            model.slabs.push(Slab {
+                id,
+                plate: plate(None, Vec::new()),
+                reference_story: None,
+                vertical_eccentricity_mm: None,
+            });
+            region.assignment = PlateAssignment::Plate(id);
+        }
+        assert_eq!(floating_slab_count(&model), 0);
+        model.unassigned_beams.clear();
+        assert_eq!(floating_slab_count(&model), 2);
     }
 
     #[test]

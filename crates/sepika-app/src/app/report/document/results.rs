@@ -14,12 +14,20 @@ pub(in crate::app::report) fn comparison(section: Option<&SectionCheck>) -> Stri
             reference_nmm,
             lever_arm
         } => {
-            let mut row = format!("M {} / Ma {} N·mm", demand_nmm, value(*allowable_nmm));
+            let mut row = format!(
+                "M {} / Ma {} kNm",
+                display::moment(*demand_nmm),
+                value(allowable_nmm.map(display::moment)),
+            );
             if let Some(used) = lever_arm {
-                row.push_str(if *used {"（応力中心距離による算定）"} else {"（応力中心距離による略算なし）"});
+                row.push_str(if *used {
+                    "（応力中心距離による算定）"
+                } else {
+                    "（応力中心距離による略算なし）"
+                });
             }
             if let Some(reference) = reference_nmm {
-                write!(row, "（参考 {reference} N·mm）").unwrap();
+                write!(row, "（参考 {} kNm）", display::moment(*reference)).unwrap();
             }
             row
         }
@@ -34,10 +42,10 @@ pub(in crate::app::report) fn comparison(section: Option<&SectionCheck>) -> Stri
             .map(|(i, axis)| {
                 let method = method[i].map_or_else(String::new, |m| format!(" {m:?}"));
                 format!(
-                    "{axis}{method}　鉛直荷重時 {} N、QD {} / Qa {} N",
-                    value(gravity_n[i]),
-                    value(demand_n[i]),
-                    value(allowable_n[i])
+                    "{axis}{method}　鉛直荷重時 {} kN、QD {} / Qa {} kN",
+                    value(gravity_n[i].map(display::force)),
+                    value(demand_n[i].map(display::force)),
+                    value(allowable_n[i].map(display::force))
                 )
             })
             .collect::<Vec<_>>()
@@ -46,35 +54,49 @@ pub(in crate::app::report) fn comparison(section: Option<&SectionCheck>) -> Stri
             demand_mpa,
             allowable_mpa,
             long_term,
-        } => format!("{} τ {} / τa {} N/mm²", if *long_term {"長期"} else {"短期"},demand_mpa, value(*allowable_mpa)),
+        } => format!(
+            "{} τ {demand_mpa:.3} / τa {} N/mm²",
+            if *long_term { "長期" } else { "短期" },
+            value(allowable_mpa.map(|x| display::fixed(x, 3)))
+        ),
         SectionComparison::RcAxial { compression_n, allowable_n, factor } => {
-            format!("圧縮 {compression_n} / {allowable_n} N、係数 {factor}")
+            format!(
+                "圧縮 {} / {} kN、係数 {factor}",
+                display::force(*compression_n),
+                display::force(*allowable_n)
+            )
         }
         SectionComparison::RcBiaxial {
             concrete_mpa, concrete_limit_mpa, steel_compression_mpa, steel_tension_mpa, steel_limit_mpa, wall_ratio, factor
         } => format!(
-            "コンクリート {concrete_mpa} / {concrete_limit_mpa}、鉄筋 圧縮 {steel_compression_mpa}・引張 {steel_tension_mpa} / {steel_limit_mpa} N/mm²、壁の検定比 {wall_ratio}、係数 {factor}"
+            "コンクリート {concrete_mpa:.3} / {concrete_limit_mpa:.3}、鉄筋 圧縮 {steel_compression_mpa:.3}・引張 {steel_tension_mpa:.3} / {steel_limit_mpa:.3} N/mm²、壁の検定比 {wall_ratio:.3}、係数 {factor}"
         ),
         SectionComparison::RcMomentBounds { limits_nmm } => {
-            format!("曲げ限界 {}、{} N·mm", limits_nmm[0], limits_nmm[1])
+            format!(
+                "曲げ限界 {}、{} kNm",
+                display::moment(limits_nmm[0]),
+                display::moment(limits_nmm[1])
+            )
         }
         SectionComparison::SteelSlenderness { lambda, limit, lower_bound } => {
             let bound = if *lower_bound { "下限" } else { "上限" };
-            format!("細長比 {lambda}、{bound} {limit}")
+            format!("細長比 {lambda:.3}、{bound} {limit}")
         }
         SectionComparison::SteelStress { demand_mpa, allowable_mpa } => {
-            format!("{demand_mpa} / {allowable_mpa} N/mm²")
+            format!("{demand_mpa:.3} / {allowable_mpa:.3} N/mm²")
         }
         SectionComparison::SteelInteraction {
-            axial_mpa, strong_mpa, weak_mpa, strong_limit_mpa, weak_limit_mpa, compression_limit_mpa,tension_limit_mpa,effective_edges_mpa
+            axial_mpa, strong_mpa, weak_mpa, strong_limit_mpa, weak_limit_mpa, compression_limit_mpa, tension_limit_mpa, effective_edges_mpa
         } => format!(
-            "軸 {axial_mpa} / 圧縮 {}・引張 {tension_limit_mpa}、強軸 {strong_mpa} / {}、弱軸 {weak_mpa} / {weak_limit_mpa} N/mm²。有効断面の縁応力度 {} N/mm²",
-            value(*compression_limit_mpa),value(*strong_limit_mpa),value(effective_edges_mpa.map(|[a,b]|format!("{a} / {b}")))
+            "軸 {axial_mpa:.3} / 圧縮 {}・引張 {tension_limit_mpa:.3}、強軸 {strong_mpa:.3} / {}、弱軸 {weak_mpa:.3} / {weak_limit_mpa:.3} N/mm²。有効断面の縁応力度 {} N/mm²",
+            value(compression_limit_mpa.map(|x| display::fixed(x, 3))),
+            value(strong_limit_mpa.map(|x| display::fixed(x, 3))),
+            value(effective_edges_mpa.map(|[a, b]| format!("{a:.3} / {b:.3}")))
         ),
         SectionComparison::SteelCombinedShear {
             normal_mpa, shear_mpa, normal_limit_mpa, shear_limit_mpa
         } => format!(
-            "垂直 {normal_mpa} / {normal_limit_mpa}、せん断 {shear_mpa} / {shear_limit_mpa} N/mm²"
+            "垂直 {normal_mpa:.3} / {normal_limit_mpa:.3}、せん断 {shear_mpa:.3} / {shear_limit_mpa:.3} N/mm²"
         ),
     }
 }
@@ -218,7 +240,11 @@ impl Report<'_> {
                         if !v.ok {
                             t.row(cells![
                                 format!("{:?}{} 層{}", r.direction, r.sign.label(), l.layer + 1),
-                                format!("評価点で耐力不足　Qu {} N、Qun {} N", v.qu_n, v.qun_n)
+                                format!(
+                                    "評価点で耐力不足　Qu {} kN、Qun {} kN",
+                                    display::force(v.qu_n),
+                                    display::force(v.qun_n)
+                                )
                             ])
                             .link(&r.evidence_id)
                             .flag(true);
@@ -286,9 +312,14 @@ impl Report<'_> {
                 let label = format!("{}　階 #{}", inputs::load_label(&l.key), s.top.0);
                 c.table(
                     "S造ルート2・地震時の割増し",
-                    &["荷重・上階", "全体 N", "筋かい N", "割増率"],
+                    &["荷重・上階", "全体 kN", "筋かい kN", "割増率"],
                 )
-                .row(cells![label, s.total_n, s.brace_n, s.factor])
+                .row(cells![
+                    label,
+                    display::force(s.total_n),
+                    display::force(s.brace_n),
+                    s.factor
+                ])
                 .at(&key, &label, format!("/loads/{i}/route_two_stories/{j}"))
                 .source(self.checks.source_id.as_ref())
                 .source(l.source_id.as_ref());
@@ -362,9 +393,9 @@ impl Report<'_> {
                     t.row(cells![
                         inputs::load_label(&r.load),
                         r.member.0,
-                        r.xi,
+                        display::position(r.xi),
                         v.kind.label(),
-                        v.ratio,
+                        display::ratio(v.ratio),
                         v.detail
                     ])
                     .at(
@@ -388,13 +419,12 @@ impl Report<'_> {
                 "根拠ID",
             ],
         );
-        let design = self.design_input_record();
         for (i, p) in self.checks.positions.iter().enumerate() {
             let label = position_label(p);
             let row = t.row(cells![
                 label,
                 value(p.section.map(|s| s.0)),
-                value(p.ratio),
+                value(p.ratio.map(display::ratio)),
                 verdict(p.ok),
                 p.reason.unwrap_or(""),
                 p.evidence_id
@@ -414,14 +444,12 @@ impl Report<'_> {
             if let Some(first) = p.components.first() {
                 row.jump(2, &first.evidence_id);
             }
-            if let Some((key, model)) = design {
-                if model.element(p.member).is_some() {
-                    row.link(format!("member-{key}-{}", p.member.0));
-                }
-                if let Some(id) = p.section {
-                    let target = format!("section-{key}-{}", id.0);
-                    row.jump(1, &target).link(target);
-                }
+            if self.model.element(p.member).is_some() {
+                row.link(format!("member-current-{}", p.member.0));
+            }
+            if let Some(id) = p.section {
+                let target = format!("section-current-{}", id.0);
+                row.jump(1, &target).link(target);
             }
         }
         for (i, p) in self.checks.positions.iter().enumerate() {
@@ -456,7 +484,7 @@ impl Report<'_> {
                 };
                 let row = t.row(cells![
                     v.kind.label(),
-                    value(v.ratio),
+                    value(v.ratio.map(display::ratio)),
                     v.reason.unwrap_or(verdict(v.ok)),
                     mark,
                     comparison(v.section_check),
@@ -484,12 +512,12 @@ impl Report<'_> {
             &[
                 "部材・検定項目",
                 "区分",
-                "N (N)",
-                "Qy (N)",
-                "Qz (N)",
-                "Mx (N·mm)",
-                "My (N·mm)",
-                "Mz (N·mm)",
+                "N (kN)",
+                "Qy (kN)",
+                "Qz (kN)",
+                "Mx (kNm)",
+                "My (kNm)",
+                "Mz (kNm)",
             ],
         );
         for (i, p) in self.checks.positions.iter().enumerate() {
@@ -504,7 +532,11 @@ impl Report<'_> {
                             format!("{} {}", position_label(p), v.kind.label()),
                             format!("{label}　{:?}", s.side)
                         ];
-                        cells.extend(f.iter().map(|x| value(*x)));
+                        cells.extend(
+                            f.iter()
+                                .enumerate()
+                                .map(|(i, x)| value(x.map(|v| display::component(i, v)))),
+                        );
                         t.row(cells)
                             .at(
                                 format!("{field}-{}", v.evidence_id),
@@ -535,7 +567,7 @@ impl Report<'_> {
             t.row(cells![
                 load,
                 r.label,
-                value(r.ratio),
+                value(r.ratio.map(display::ratio)),
                 format!("{} {}", assessment(r.assessment), criterion(r.ok)),
                 format!(
                     "{detail}　{}",
@@ -568,10 +600,10 @@ impl Report<'_> {
             &[
                 "床板ID",
                 "スパン (mm)",
-                "面荷重 (N/mm²)",
+                "面荷重 (kN/m²)",
                 "厚さ (mm)",
                 "有効せい (mm)",
-                "設計曲げモーメント (N·mm/mm)",
+                "設計曲げモーメント (kNm/m)",
                 "必要鉄筋量 (mm²/m)",
             ],
         );
@@ -579,15 +611,18 @@ impl Report<'_> {
             t.row(cells![
                 id.0,
                 s.span,
-                s.w,
+                display::fixed(sepika_core::units::to_display::area_load_kn_per_m2(s.w), 3),
                 s.thickness,
                 s.effective_depth,
-                s.moment,
+                display::fixed(
+                    sepika_core::units::to_display::moment_kn_m_per_m(s.moment),
+                    2
+                ),
                 value(
                     s.basis
                         .as_ref()
                         .filter(|b| b.reinforcement_available)
-                        .map(|_| s.as_req_per_m)
+                        .map(|_| display::fixed(s.as_req_per_m, 1))
                 )
             ])
             .at(
@@ -602,8 +637,8 @@ impl Report<'_> {
             &[
                 "対象",
                 "スパン (mm)",
-                "曲げ (N·mm)",
-                "せん断 (N)",
+                "曲げ (kNm)",
+                "せん断 (kN)",
                 "曲げ検定比",
                 "記録",
             ],
@@ -614,9 +649,9 @@ impl Report<'_> {
             t.row(cells![
                 format!("{target:?}"),
                 s.span,
-                value(available.then_some(s.m_max)),
-                value(available.then_some(s.q_max)),
-                value(available.then_some(s.bending_ratio)),
+                value(available.then(|| display::moment(s.m_max))),
+                value(available.then(|| display::force(s.q_max))),
+                value(available.then(|| display::fixed(s.bending_ratio, 4))),
                 if s.unchecked || !available {
                     "未検定あり"
                 } else if s.ok {
@@ -638,7 +673,7 @@ impl Report<'_> {
             "小梁の応力度・たわみ",
             &[
                 "部材",
-                "代表荷重 (N/mm)",
+                "代表荷重 (kN/m)",
                 "曲げ応力度 (N/mm²)",
                 "許容値 (N/mm²)",
                 "たわみ (mm)",
@@ -650,12 +685,12 @@ impl Report<'_> {
             if s.post.is_none() && s.deflection_limit_denom.is_some() {
                 t.row(cells![
                     format!("{target:?}"),
-                    s.w,
-                    s.sigma,
-                    s.sigma_allow,
-                    s.deflection,
-                    s.deflection_span_ratio,
-                    s.deflection_ratio
+                    display::fixed(s.w, 3),
+                    display::fixed(s.sigma, 2),
+                    display::fixed(s.sigma_allow, 2),
+                    display::fixed(s.deflection, 3),
+                    display::fixed(s.deflection_span_ratio, 6),
+                    display::fixed(s.deflection_ratio, 4)
                 ])
                 .link(format!("secondary-{i}"));
             }
@@ -785,7 +820,7 @@ impl Report<'_> {
                     s.web_shear_issue.as_deref().map_or_else(
                         || s.web_shear.as_ref().map_or_else(
                             || "記録なし".into(),
-                            |w| format!("{}　比 {}", w.detail, w.ratio)
+                            |w| format!("{}　比 {:.4}", w.detail, w.ratio)
                         ),
                         str::to_owned
                     )
@@ -799,19 +834,17 @@ impl Report<'_> {
             {
                 row.link(format!("floor-slab-{j}"));
             }
-            if let Some((k, model)) = self.design_input_record() {
-                if model.section(t.section).is_some() {
-                    row.link(format!("section-{k}-{}", t.section.0));
-                }
+            if self.model.section(t.section).is_some() {
+                row.link(format!("section-current-{}", t.section.0));
             }
             let table = c.table(
                 format!("{label}　端部反力"),
                 &[
                     "端",
                     "座標 mm",
-                    "反力 N",
+                    "反力 kN",
                     "伝達先",
-                    "接合部の許容せん断力 N・比",
+                    "接合部の許容せん断力 kN・比",
                 ],
             );
             for end in 0..2 {
@@ -820,10 +853,8 @@ impl Report<'_> {
                     SupportAt::Primary => match t.primary[end] {
                         Some(PrimaryReceiver::Node { node, .. }) => format!("節点 #{}", node.0),
                         Some(PrimaryReceiver::Span { elem, a, .. }) => {
-                            if let Some((k, m)) = self.design_input_record() {
-                                if m.element(elem).is_some() {
-                                    receiver = Some(format!("member-{k}-{}", elem.0));
-                                }
+                            if self.model.element(elem).is_some() {
+                                receiver = Some(format!("member-current-{}", elem.0));
                             }
                             format!("主架構 #{}　{a} mm", elem.0)
                         }
@@ -842,8 +873,8 @@ impl Report<'_> {
                         format!(
                             "{}　{} / 比 {}　{}",
                             b.symbol,
-                            value(b.qa_n),
-                            value(b.ratios[end]),
+                            value(b.qa_n.map(display::force)),
+                            value(b.ratios[end].map(|x| display::fixed(x, 4))),
                             b.reasons.join("、")
                         )
                     },
@@ -851,7 +882,7 @@ impl Report<'_> {
                 let row = table.row(cells![
                     end,
                     format!("{:?}", t.endpoints_mm[end]),
-                    t.reactions_n[end],
+                    display::force(t.reactions_n[end]),
                     destination,
                     bolt
                 ]);
@@ -867,14 +898,16 @@ impl Report<'_> {
             }
             let table = c.table(
                 format!("{label}　材軸上の荷重"),
-                &["端0からの距離 mm", "集中荷重 N・分布荷重 N/mm"],
+                &["端0からの距離 mm", "集中荷重 kN・分布荷重 kN/m"],
             );
             for load in &t.member_loads {
                 use sepika_core::model::MemberLoadKind;
                 let cells = match load {
-                    MemberLoadKind::Point { a, p } => cells![a, format!("{p} N")],
+                    MemberLoadKind::Point { a, p } => {
+                        cells![display::fixed(*a, 2), format!("{} kN", display::force(*p))]
+                    }
                     MemberLoadKind::Distributed { a, b, w1, w2 } => {
-                        cells![format!("{a}～{b}"), format!("{w1}→{w2} N/mm")]
+                        cells![format!("{a:.2}～{b:.2}"), format!("{w1:.3}→{w2:.3} kN/m")]
                     }
                 };
                 table.row(cells).link(&key);
@@ -883,9 +916,12 @@ impl Report<'_> {
     }
 
     pub(super) fn drifts(&self, c: &mut Chapter) {
-        c.note("標準地震ケース。θ = δ / h。δ は上下SL節点の水平変位差の絶対値、h はFL間高さです。1/200 との比較は解析時の記録です。");
+        let method = &self.methods["methods"]["story-drift"];
+        c.note(method["condition"].as_str().unwrap_or_default());
+        c.note(method["selection"].as_str().unwrap_or_default());
+        c.note("層間変形角の分母は整数に丸めています。1/200 rad との比較は解析時の記録です。別途照査の有無は理由欄で確認してください。");
         let t = c.table(
-            "層間変形角",
+            "層間変形角（柱・耐震壁端の最大値）",
             &[
                 "階",
                 "方向",
@@ -911,10 +947,10 @@ impl Report<'_> {
                 format!("{:?}", d.direction),
                 scope,
                 d.target_label.as_deref().unwrap_or("—"),
-                value(d.displacement_mm),
+                value(d.displacement_mm.map(|v| display::fixed(v, 3))),
                 value(d.height_mm),
-                value(d.angle),
-                value(d.limit),
+                value(d.angle.map(|v| format!("{} rad", display::drift(v)))),
+                value(d.limit.map(|v| format!("{} rad", display::drift(v)))),
                 verdict(d.ok),
                 format!(
                     "{} {}",
@@ -974,7 +1010,12 @@ impl Report<'_> {
     }
 
     pub(super) fn story_metrics(&self, c: &mut Chapter) {
-        c.note("標準地震ケース。Rs・Re の判定は計算時の比較結果です。参考値は判定に使いません。");
+        c.note(
+            self.methods["methods"]["story-metrics"]["drift"]
+                .as_str()
+                .unwrap_or_default(),
+        );
+        c.note("Rs・Re の判定は計算時の比較結果です。参考値は判定に使いません。");
         let t = c.table(
             "層指標",
             &[
@@ -991,7 +1032,7 @@ impl Report<'_> {
             ],
         );
         let number = |v: &Result<f64, String>| match v {
-            Ok(x) => x.to_string(),
+            Ok(x) => display::compact(*x, 4),
             Err(e) => e.clone(),
         };
         for (i, r) in self.metrics.rows.iter().enumerate() {
@@ -1008,7 +1049,7 @@ impl Report<'_> {
                 criterion(m.rs_ok),
                 number(&m.re),
                 criterion(m.re_ok),
-                value(m.re_reference),
+                value(m.re_reference.map(|v| display::compact(v, 4))),
                 shape_factors(m.factors, number(&m.fes)),
                 r.evidence_id
             ]);
@@ -1041,8 +1082,8 @@ impl Report<'_> {
                 m.name,
                 format!("{:?}", r.direction),
                 m.height_mm,
-                value(m.rs_cases.map(|p| p[0])),
-                value(m.rs_cases.map(|p| p[1])),
+                value(m.rs_cases.map(|p| display::compact(p[0], 4))),
+                value(m.rs_cases.map(|p| display::compact(p[1], 4))),
                 value(
                     m.rigid_floor
                         .as_ref()
@@ -1071,7 +1112,7 @@ impl Report<'_> {
                     t.row(cells![
                         format!("{} {:?}", r.metric.name, r.direction),
                         if b.mean_column_drift {
-                            "柱変位の絶対値平均"
+                            "柱平均"
                         } else {
                             "並進架構"
                         },
@@ -1081,10 +1122,10 @@ impl Report<'_> {
                             "両条件の小さい方"
                         },
                         if j == 0 { "無視" } else { "考慮" },
-                        v.displacement_mm,
-                        v.relative,
-                        v.mean,
-                        v.rs
+                        display::fixed(v.displacement_mm, 3),
+                        display::fixed(v.relative, 2),
+                        display::fixed(v.mean, 2),
+                        display::compact(v.rs, 4)
                     ])
                     .at(
                         format!("rs-basis-{i}-{j}"),
@@ -1151,6 +1192,11 @@ impl Report<'_> {
     }
 
     pub(super) fn capacity(&self, c: &mut Chapter) {
+        c.note(
+            self.methods["methods"]["holding"]["drift"]
+                .as_str()
+                .unwrap_or_default(),
+        );
         c.note("層番号は下から1始まり（JSONの layer は0始まり）。評価点の比較結果と設計採用を分けて示します。");
         c.note("上層外力は切断面より上の合計です。各階の載荷値とは区別してください。ヒンジ図は当該ステップの事象です。同じ材端が複数の確定ステップで閾値を超える場合があります。過去の発生履歴から評価点の塑性状態を推定しません。");
         let mut number = 0;
@@ -1242,11 +1288,16 @@ impl Report<'_> {
                     let path = format!("/{i}/record/details/evaluation/{field}");
                     let t = c.table(
                         format!("{label}　{name} step {}　切断面より上の外力", p.step),
-                        &["層", "上層外力 (N)", "基準外力 (N)", "未算定理由"],
+                        &["層", "上層外力 (kN)", "基準外力 (kN)", "未算定理由"],
                     );
                     for (j, force) in p.forces.iter().enumerate() {
                         let row = match force {
-                            Ok(v) => t.row(cells![v.layer + 1, v.external_n, v.reference_n, "—"]),
+                            Ok(v) => t.row(cells![
+                                v.layer + 1,
+                                display::force(v.external_n),
+                                display::force(v.reference_n),
+                                "—"
+                            ]),
                             Err(reason) => t.row(cells!["—", "—", "—", reason]).flag(true),
                         };
                         row.at(
@@ -1260,13 +1311,13 @@ impl Report<'_> {
                         format!("{label}　{name}　切断面の内訳"),
                         &[
                             "層",
-                            "Qu (N)",
-                            "壁 (N)",
-                            "筋かい (N)",
-                            "架構 (N)",
-                            "支点 (N)",
-                            "残差 (N)",
-                            "許容差 (N)",
+                            "Qu (kN)",
+                            "壁 (kN)",
+                            "筋かい (kN)",
+                            "架構 (kN)",
+                            "支点 (kN)",
+                            "残差 (kN)",
+                            "許容差 (kN)",
                             "βu",
                         ],
                     );
@@ -1274,13 +1325,13 @@ impl Report<'_> {
                         if let Ok(v) = force {
                             t.row(cells![
                                 v.layer + 1,
-                                v.qu_n,
-                                v.wall_n,
-                                v.brace_n,
-                                v.frame_n,
-                                v.support_n,
-                                v.residual_n,
-                                v.tolerance_n,
+                                display::force(v.qu_n),
+                                display::force(v.wall_n),
+                                display::force(v.brace_n),
+                                display::force(v.frame_n),
+                                display::force(v.support_n),
+                                display::force(v.residual_n),
+                                display::force(v.tolerance_n),
                                 v.beta_u
                             ])
                             .link(format!("{id}-external-{j}"));
@@ -1342,21 +1393,21 @@ impl Report<'_> {
                         ),
                         &[
                             "部材",
-                            "N 圧縮正 (N)",
-                            "Qy (N)",
-                            "Qz (N)",
-                            "My (N·mm)",
-                            "Mz (N·mm)",
+                            "N 圧縮正 (kN)",
+                            "Qy (kN)",
+                            "Qz (kN)",
+                            "My (kNm)",
+                            "Mz (kNm)",
                         ],
                     );
                     for (j, m) in p.members.iter().enumerate() {
                         t.row(cells![
                             m.elem.0,
-                            m.axial,
-                            m.shear_strong,
-                            m.shear_weak,
-                            m.m_weak,
-                            m.m_strong
+                            display::force(m.axial),
+                            display::force(m.shear_strong),
+                            display::force(m.shear_weak),
+                            display::moment(m.m_weak),
+                            display::moment(m.m_strong)
                         ])
                         .at(
                             format!("{id}-member-{j}"),
@@ -1509,9 +1560,9 @@ impl Report<'_> {
                         "Ds",
                         "Rs / Re",
                         "Fs / Fe / Fes",
-                        "Qu (N)",
-                        "Qud (N)",
-                        "Qun (N)",
+                        "Qu (kN)",
+                        "Qud (kN)",
+                        "Qun (kN)",
                         "評価点の比較",
                     ],
                 );
@@ -1524,9 +1575,9 @@ impl Report<'_> {
                                 v.ds,
                                 format!("{} / {}", v.shape.ratios()[0], v.shape.ratios()[1]),
                                 shape_factors(v.shape.factors, v.shape.fes()),
-                                v.qu_n,
-                                v.qud_n,
-                                v.qun_n,
+                                display::force(v.qu_n),
+                                display::force(v.qud_n),
+                                display::force(v.qun_n),
                                 if v.ok {
                                     "必要耐力以上"
                                 } else {
@@ -1588,18 +1639,29 @@ impl Report<'_> {
                             &[
                                 "ステップ",
                                 "屋上変位 (mm)",
-                                "ベースシア (N)",
-                                "下層からの層間変形角 (rad) ／ 層せん断力 (N)",
+                                "ベースシア (kN)",
+                                "下層からの層間変形角 (rad) ／ 層せん断力 (kN)",
                             ],
                         );
                         for (k, p) in series.steps.iter().enumerate() {
                             let stories = p
                                 .stories
                                 .iter()
-                                .map(|s| format!("{} ／ {}", value(s.angle_rad), value(s.shear_n)))
+                                .map(|s| {
+                                    format!(
+                                        "{} ／ {}",
+                                        value(s.angle_rad.map(display::drift)),
+                                        value(s.shear_n.map(display::force))
+                                    )
+                                })
                                 .collect::<Vec<_>>()
                                 .join("、");
-                            let row = t.row(cells![p.step, p.roof_mm, p.base_n, stories]);
+                            let row = t.row(cells![
+                                p.step,
+                                display::fixed(p.roof_mm, 3),
+                                display::force(p.base_n),
+                                stories
+                            ]);
                             row.at(
                                 format!("trace-{}-{run}-{k}", r.evidence_id),
                                 format!("{label} 実行 {} step {}", series.run_id, p.step),
@@ -1627,11 +1689,11 @@ impl Report<'_> {
     }
 }
 
-fn position_label(p: &Position<'_>) -> String {
+pub(in crate::app::report) fn position_label(p: &Position<'_>) -> String {
     format!(
         "部材 #{} ξ={} {}",
         p.member.0,
-        p.xi,
+        display::position(p.xi),
         inputs::load_label(&p.load)
     )
 }
@@ -1654,7 +1716,7 @@ fn holding_members(
                 "高さ (mm)",
                 "部材",
                 "群",
-                "切断面力 (N)",
+                "切断面力 (kN)",
                 "未算定理由",
             ],
         );
@@ -1670,7 +1732,7 @@ fn holding_members(
                     cut.elevation_mm,
                     f.elem.0,
                     group,
-                    f.force_n,
+                    display::force(f.force_n),
                     cut.unavailable.as_deref().unwrap_or("")
                 ])
                 .at(
@@ -1686,10 +1748,10 @@ fn holding_members(
     if !p.member_capacities_n.is_empty() {
         let t = c.table(
             format!("{title}　部材群判定用の設計入力"),
-            &["部材", "耐力 (N)"],
+            &["部材", "耐力 (kN)"],
         );
         for (j, (elem, capacity)) in p.member_capacities_n.iter().enumerate() {
-            t.row(cells![elem.0, capacity])
+            t.row(cells![elem.0, display::force(*capacity)])
                 .at(
                     format!("{id}-capacity-{j}"),
                     format!("{title} 部材 #{} 耐力", elem.0),
@@ -1701,21 +1763,16 @@ fn holding_members(
     let t = c.table(
         format!("{title}　局所断面力（軸力は引張正）"),
         &[
-            "部材",
-            "位置",
-            "N (N)",
-            "Qy (N)",
-            "Qz (N)",
-            "Mx (N·mm)",
-            "My (N·mm)",
-            "Mz (N·mm)",
+            "部材", "位置", "N (kN)", "Qy (kN)", "Qz (kN)", "Mx (kNm)", "My (kNm)", "Mz (kNm)",
         ],
     );
     for (j, m) in p.members.iter().enumerate() {
         if let Some(forces) = &m.member_section_forces {
             for (k, v) in forces.iter().enumerate() {
                 let pos = ["i端", "中央", "j端"][k];
-                t.row(cells![m.elem.0, pos, v[0], v[1], v[2], v[3], v[4], v[5]])
+                let mut cells = cells![m.elem.0, pos];
+                cells.extend(display::forces(v));
+                t.row(cells)
                     .at(
                         format!("{id}-local-{j}-{k}"),
                         format!("{title} 部材 #{} {pos}", m.elem.0),

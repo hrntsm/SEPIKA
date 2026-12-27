@@ -128,6 +128,18 @@ fn add_upper_panel_column(model: &mut Model) {
 }
 
 #[test]
+fn 片側柱では実在する柱のフランジ位置だけを回収する() {
+    let model = l_frame(true);
+    let response =
+        sepika_solver::statics::linear::linear_static_once(&model, LoadCaseId(1)).unwrap();
+    let faces = response.steel_panel_column_face_forces;
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].element, ElemId(1));
+    assert_eq!(faces[0].position_mm, 2708.5);
+    assert!(faces[0].axial_n.is_ok());
+}
+
+#[test]
 fn static_panel_face_axial_forces_include_column_loads_and_superpose_by_the_same_cut() {
     use sepika_core::model::{MemberLoad, MemberLoadKind};
     use sepika_solver::statics::linear::{linear_static_once, superpose_static};

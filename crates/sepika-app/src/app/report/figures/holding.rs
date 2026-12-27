@@ -53,7 +53,7 @@ impl HoldingRecord {
             "保有水平耐力 Qu・必要保有水平耐力 Qun".into(),
             "各層の評価点での比較　青 Qu　赤 Qu（耐力不足）　◎ Qun　判定は記録値",
         );
-        f.axes("水平耐力 (N)", "層番号（下から）");
+        f.axes(HorizontalAxis::Number("水平耐力 (kN)"), "層番号（下から）");
         f.evaluations = vec![(&e.ds).into(), (&e.capacity).into()];
         for (j, l) in e.layers.iter().enumerate() {
             let id = format!("comparison-{}-{j}", self.evidence_id);
@@ -68,23 +68,32 @@ impl HoldingRecord {
                         "耐力不足"
                     };
                     f.sample(
-                        Some([v.qu_n, layer as f64]),
+                        Some([
+                            sepika_core::units::to_display::force_kn(v.qu_n),
+                            layer as f64,
+                        ]),
                         false,
                         false,
                         if v.ok { Ink::Pass } else { Ink::Fail },
-                        (format!("層{layer} Qu"), format!("{} N　{state}", v.qu_n)),
+                        (
+                            format!("層{layer} Qu"),
+                            format!("{} kN　{state}", display::force(v.qu_n)),
+                        ),
                         &id,
                     );
                     f.sample(
-                        Some([v.qun_n, layer as f64]),
+                        Some([
+                            sepika_core::units::to_display::force_kn(v.qun_n),
+                            layer as f64,
+                        ]),
                         true,
                         true,
                         Ink::Displaced,
                         (
                             format!("層{layer} Qun"),
                             format!(
-                                "{} N　Ds {}　Rs {rs}　Re {re}　Fes {}",
-                                v.qun_n,
+                                "{} kN　Ds {}　Rs {rs}　Re {re}　Fes {}",
+                                display::force(v.qun_n),
                                 v.ds,
                                 v.shape.fes()
                             ),
@@ -128,7 +137,7 @@ impl HoldingRecord {
                 title,
                 "各層の切断面より上の外力合計（符号付き）。各階への作用力とは異なります。",
             );
-            f.axes("上層外力 (N)", "層番号（下から）");
+            f.axes(HorizontalAxis::Number("上層外力 (kN)"), "層番号（下から）");
             f.evaluations.push(p.into());
             let mut previous = None;
             for (j, v) in p.forces.iter().enumerate() {
@@ -140,15 +149,19 @@ impl HoldingRecord {
                 let layer = force.layer + 1;
                 f.level(layer as f64);
                 f.sample(
-                    Some([force.external_n, layer as f64]),
+                    Some([
+                        sepika_core::units::to_display::force_kn(force.external_n),
+                        layer as f64,
+                    ]),
                     previous == Some(force.layer),
                     false,
                     Ink::Positive,
                     (
                         format!("層{layer}"),
                         format!(
-                            "上層外力 {} N　基準外力 {} N",
-                            force.external_n, force.reference_n
+                            "上層外力 {} kN　基準外力 {} kN",
+                            display::force(force.external_n),
+                            display::force(force.reference_n)
                         ),
                     ),
                     &format!("{target}-external-{j}"),
@@ -189,11 +202,15 @@ impl HoldingRecord {
                 let (title, x, y) = if let Some(j) = layer {
                     (
                         format!("{}　層せん断力－層間変形角", history.layers[j].0),
-                        "代表節点の層間変形角 (rad)",
-                        "層せん断力 (N)",
+                        HorizontalAxis::Drift("代表節点の層間変形角 (rad)"),
+                        "層せん断力 (kN)",
                     )
                 } else {
-                    ("荷重変形関係".into(), "屋上変位 (mm)", "ベースシア (N)")
+                    (
+                        "荷重変形関係".into(),
+                        HorizontalAxis::Number("屋上変位 (mm)"),
+                        "ベースシア (kN)",
+                    )
                 };
                 let mut f = figure(
                     c,
@@ -224,10 +241,18 @@ impl HoldingRecord {
                             .stories
                             .get(j)
                             .and_then(|v| Some([v.angle_rad?, v.shear_n?])),
-                    };
+                    }
+                    .map(|[x, n]| [x, sepika_core::units::to_display::force_kn(n)]);
                     let detail = xy.map_or_else(
                         || "層の応答が未記録".into(),
-                        |[u, v]| format!("{x} {u}　{y} {v}"),
+                        |[u, v]| {
+                            format!(
+                                "{} {}　{y} {}",
+                                x.label(),
+                                x.format(u, |v| display::fixed(v, 3)),
+                                display::fixed(v, 2)
+                            )
+                        },
                     );
                     let marked = !marks.is_empty();
                     let join = previous == Some(s.step) && xy.is_some();
@@ -267,7 +292,7 @@ impl HoldingRecord {
                 projection.draw(&mut f);
                 f
             };
-            for (i, axis) in ["N (N)", "Qy (N)", "Qz (N)", "My (N·mm)", "Mz (N·mm)"]
+            for (i, axis) in ["N (kN)", "Qy (kN)", "Qz (kN)", "My (kNm)", "Mz (kNm)"]
                 .iter()
                 .enumerate()
             {
@@ -358,11 +383,12 @@ impl Projection {
             }
             let prefix = if pos.is_none() { "配置外　" } else { "" };
             let value = [m.axial, m.shear_strong, m.shear_weak, m.m_weak, m.m_strong][component];
+            let shown = display::component(component, value);
             f.item(
                 pos,
                 Ink::Positive,
-                super::response::compact(value),
-                format!("{prefix}部材 #{}　{axis}　{value}", m.elem.0),
+                shown.clone(),
+                format!("{prefix}部材 #{}　{axis}　{shown}", m.elem.0),
                 Some(format!("{target}-member-{j}")),
             );
         }

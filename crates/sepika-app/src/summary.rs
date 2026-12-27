@@ -3002,8 +3002,8 @@ mod tests {
             .any(|line| line.ends_with(",材軸ねじりとそれを含む組合せは検定対象外")));
         assert!(csv.contains("[接合部検定]"), "{csv}");
         assert!(
-            csv.lines().any(|line| line.contains("仕口パネル（S）")
-                && line.contains("上下に柱が1本ずつある標準形式の対象外")),
+            csv.lines().any(|line| line.contains("パネルゾーン(S) 強軸")
+                && line.contains("G+Pを含む保存組合せ")),
             "{csv}"
         );
         assert!(!csv.contains("[数量積算"));

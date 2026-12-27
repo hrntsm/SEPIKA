@@ -35,19 +35,34 @@ input[type=search] {font:inherit;padding:.35rem .6rem;border-radius:.35rem;borde
 .scroll {overflow:auto;border:1px solid var(--line);border-radius:.5rem;background:white}
 table {border-collapse:collapse;width:100%;font-size:.88rem;text-align:left}
 td,th {padding:.7rem .85rem;border-bottom:1px solid var(--line);vertical-align:top;min-width:5rem;max-width:26rem}
-th {white-space:nowrap;background:#e5ecf0;font-weight:600}
+th {white-space:nowrap;min-width:4rem;background:#e5ecf0;font-weight:600}
 td {min-width:7.2rem;word-break:normal}
 td:not(.refs)>a,.number {white-space:nowrap}
 tr:nth-child(even) {background:#f9fbfc}
 tr.attention {background:#fff4e1}
 tr.attention td:first-child {box-shadow:inset 3px 0 #bc5c00}
 tr:target {background:#d2f3e9;outline:2px solid var(--teal);outline-offset:-2px;scroll-margin-top:6rem}
-.refs {min-width:11rem;font-size:.8rem}
+.number {text-align:right;min-width:4rem}
+.refs {min-width:7.5rem;font-size:.8rem}
+.refs summary {white-space:nowrap}
+.refs details[open] {min-width:11rem}
 .refs a {display:block}
 .permalink {color:#526c7a}
 summary {cursor:pointer;color:var(--teal)}
 footer {margin:2rem .8rem;font-size:.82rem}
+.overview {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr));align-items:center;gap:1rem 2rem;padding:1.5rem;margin-bottom:1.5rem;border:1px solid var(--line);background:white}
+.overview h2 {margin:0;font-size:1.55rem}
+.overview dl,.overview dd,.overview figure {margin:0}
+.overview dt {margin-top:.8em;color:var(--teal);font-weight:bold}
+.overview svg {display:block;width:100%;max-height:33rem;background:#f4f9f9}
+.overview figure {text-align:right}
+.overview label {font-size:.9rem;cursor:pointer}
+#show-axes:checked ~ svg .profile {display:none}
+#show-axes:checked ~ svg .member-axis {display:inline}
+@media(min-width:1100px){.overview {grid-template-columns:2fr 3fr}}
+.overview figcaption {text-align:center;font-size:.85rem;margin-top:.5rem}
 @media(max-width:850px){
+.overview figure {grid-row:1}
 aside {position:static;width:100%;padding:1rem}
 nav {display:flex;overflow:auto;margin-top:.8rem}
 nav a {white-space:nowrap}

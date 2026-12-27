@@ -197,7 +197,9 @@
   let title = "図 " + b.id + "　" + b.title
   subtitle(tag, title)
   block(width: 100%, breakable: false, {
-    text(size: 8pt)[入力版 #wrap(b.snapshot)]
+    if b.snapshot != "current" {
+      text(size: 8pt)[条件ID #wrap(b.snapshot)]
+    }
     if b.svg != "" {
       align(center, image(bytes(b.svg), format: "svg", width: 100%, alt: b.title))
     }

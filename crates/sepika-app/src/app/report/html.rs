@@ -5,6 +5,8 @@ use super::{
     SCHEMA_VERSION,
 };
 use std::fmt::Write;
+mod overview;
+pub(super) use overview::cover;
 
 pub(super) struct Header<'a> {
     pub revision: u32,
@@ -19,6 +21,7 @@ pub(super) fn page(
     chapters: &[Chapter],
     active: Option<&Chapter>,
     index: &Index<'_>,
+    cover: &str,
 ) -> String {
     let base = if active.is_some() { "../" } else { "" };
     let title = active.map_or("電子計算書", |c| c.title);
@@ -85,7 +88,7 @@ pub(super) fn page(
         }
     } else {
         write!(out,r#"<div class="actions"><a href="manifest.json">版情報</a><a href="data/references.json">根拠索引</a><a href="README.md">Markdown 目次</a></div></header>
-<section class="notice"><h2>確認を始める</h2>
+{cover}<section class="notice"><h2>確認を始める</h2>
 <p>照合用ルート　X {}　／　Y {}</p>
 <p>記録の有無と検定の判定は別々に確認してください。ルートの成立・提出図書の充足・設計者の確認は未確認です。</p>
 <div class="actions"><a href="{}">記録の不足・既知の超過</a><a href="html/記載事項一覧.html">記載事項一覧</a><a href="html/13_計算診断.html">計算診断</a></div></section>
@@ -93,7 +96,7 @@ pub(super) fn page(
         for c in chapters {
             write!(out,r#"<a class="card" href="{}"><strong>{}</strong><span aria-hidden="true">↗</span></a>"#,c.html,c.title).unwrap();
         }
-        out.push_str("</div><h2>計算根拠のたどり方</h2><p>各表の「参照」から、関連する材料・断面・検定成分・実行記録へ移動できます。「参照元」で逆方向にたどれます。生成時入力と計算時入力は版を分けています。</p><p>記号 — は未記録・未算定または適用なしです。略図は入力版と記録のある範囲を表示します。添付資料は収録していません。</p>");
+        out.push_str("</div><h2>計算根拠のたどり方</h2><p>各表の「参照」から、関連する材料・断面・検定成分・実行記録へ移動できます。「参照元」で逆方向にたどれます。部材・断面・材料は各章で共通です。</p><p>記号 — は未記録・未算定または適用なしです。略図は記録のある範囲を表示します。添付資料は収録していません。</p>");
     }
     writeln!(out, r##"<footer><a href="#main">先頭に戻る ↑</a>　<a href="{base}index.html">目次</a></footer></main></body></html>"##).unwrap();
     out
@@ -159,7 +162,13 @@ fn table(out: &mut String, t: &Table, index: &Index<'_>, pages: Option<&super::p
         if let (Some(pages), Some(target)) = (pages, &row.target) {
             pdf_link(out, pages, &pages.locations[target.id.as_str()][0]);
         }
-        row_links(out, row, index);
+        if row.target.is_some() {
+            out.push_str("<details><summary>根拠・逆引き</summary>");
+            row_links(out, row, index);
+            out.push_str("</details>");
+        } else {
+            row_links(out, row, index);
+        }
         out.push_str("</td></tr>\n");
     }
     out.push_str("</tbody></table></div></section>\n");

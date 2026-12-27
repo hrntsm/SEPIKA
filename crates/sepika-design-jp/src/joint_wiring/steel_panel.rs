@@ -11,17 +11,20 @@ use sepika_core::model::{ElementData, ElementKind, MemberLoadKind, Model};
 use sepika_core::panel_zone::{
     member_orientation, panel_column_is_inclined, panel_column_moment_axes, panel_joint_planes,
     panel_plate_thicknesses_mm, resolve_vertical_panel_joint, standard_flange_differences,
-    steel_panel_column_sections, vertical_panel_moment_axes, BeamFlangePositions,
-    MemberOrientation, PanelColumnSection, PanelGeometry, PanelPlane, PanelShapeKind,
-    PanelStrengthBasis, PANEL_DIRECTION_TOL,
+    steel_panel_column_sections, steel_panel_face_sections, vertical_panel_moment_axes,
+    BeamFlangePositions, MemberOrientation, PanelColumnSection, PanelGeometry, PanelPlane,
+    PanelShapeKind, PanelStrengthBasis, PANEL_DIRECTION_TOL,
 };
 use sepika_core::section_shape::SectionShape;
 use sepika_core::structure_kind::member_structure_kind;
-use sepika_solver::statics::linear::{GirderColumnFaceEnds, SteelPanelColumnFaceForce};
+use sepika_solver::statics::linear::{
+    GirderColumnFaceEnds, SteelPanelColumnFaceForce, SupportReactions,
+};
 use std::collections::HashMap;
 
 #[derive(Default)]
 pub(crate) struct PanelFaceInputs<'a> {
+    pub reactions: Option<&'a SupportReactions>,
     pub columns: Option<&'a [SteelPanelColumnFaceForce]>,
     pub girders: Option<&'a [(ElemId, GirderColumnFaceEnds)]>,
     pub terms: Option<&'a [(LoadCaseId, f64)]>,
@@ -175,14 +178,21 @@ pub(super) fn check_s_panel(
     {
         return;
     }
-    if attached
+    let column_count = attached
         .iter()
         .filter(|e| member_orientation(model, e) == Some(MemberOrientation::Column))
-        .count()
-        != 2
-    {
+        .count();
+    if column_count != 2 && !(column_count == 1 && panel_moment.is_some()) {
         if has_panel_action(panel_moment, cols, beams, nid) {
-            append_scope_diagnostic(nid, "上下に柱が1本ずつある標準形式の対象外です", out);
+            append_scope_diagnostic(
+                nid,
+                if column_count == 1 {
+                    "片側柱の仕口パネル検定には同じ荷重状態の解析MS応答が必要です"
+                } else {
+                    "上下に柱が1本ずつある標準形式の対象外です"
+                },
+                out,
+            );
         }
         append_input_diagnostics(nid, &plane_errors, out);
         return;
@@ -193,13 +203,11 @@ pub(super) fn check_s_panel(
     let geometry = model
         .member_section_at_node(column, nid)
         .and_then(PanelGeometry::from_column_axes);
-    let Some(upper) = attached.iter().copied().find(|e| {
+    let upper = attached.iter().copied().find(|e| {
         e.id != column.id && member_orientation(model, e) == Some(MemberOrientation::Column)
-    }) else {
-        return;
-    };
-    let inclined =
-        panel_column_is_inclined(model, column) || panel_column_is_inclined(model, upper);
+    });
+    let inclined = panel_column_is_inclined(model, column)
+        || upper.is_some_and(|c| panel_column_is_inclined(model, c));
     let circular = geometry.is_some_and(|directions| directions[0].kind == PanelShapeKind::Pipe);
     let square = geometry.is_some_and(|directions| directions[0].kind == PanelShapeKind::SquareBox);
     let axes = if inclined {
@@ -263,7 +271,7 @@ pub(super) fn check_s_panel(
     } else {
         None
     };
-    let lower_notice = face_adjacency.and_then(|_| lower_column_notice(model, nid, column, upper));
+    let lower_notice = face_adjacency.and_then(|_| lower_column_notice(model, nid, column, upper?));
     let mut demands = [0.0; 2];
     let mut axis_results = Vec::new();
     let mut square_ratios = [Vec::new(), Vec::new()];
@@ -345,7 +353,7 @@ pub(super) fn check_s_panel(
             let db = flange.db();
             let col = cols.iter().find(|c| c.elem.id == seed.column);
             let cuts = if !unsupported_axis || face_adjacency.is_some() {
-                Some(steel_panel_column_sections(
+                Some(steel_panel_face_sections(
                     model,
                     nid,
                     flange,
@@ -354,8 +362,9 @@ pub(super) fn check_s_panel(
             } else {
                 None
             };
-            let fy = if let Some(cuts) = &cuts {
-                if face_adjacency.is_some() {
+            let cuts = cuts.as_deref();
+            let fy = if let Some(cuts) = cuts {
+                if face_adjacency.is_some() || cuts.len() == 1 {
                     sepika_core::panel_zone::panel_column_strength_mpa(
                         model,
                         nid,
@@ -366,7 +375,7 @@ pub(super) fn check_s_panel(
                     sepika_core::panel_zone::uniform_vertical_panel_strength_mpa(
                         model,
                         nid,
-                        cuts,
+                        cuts.try_into().map_err(|_| "上下柱の断面が未解決です")?,
                         PanelStrengthBasis::Design,
                     )?
                 }
@@ -378,6 +387,7 @@ pub(super) fn check_s_panel(
             } else {
                 std::slice::from_ref(&axis)
             };
+            let mut axial_note = String::new();
             let actions = if let Some((adjacency, inclined)) = face_adjacency {
                 face_actions(
                     model,
@@ -385,7 +395,8 @@ pub(super) fn check_s_panel(
                     &sources,
                     cols,
                     beams,
-                    cuts.ok_or("上下柱の断面が未解決です")?,
+                    cuts.and_then(|c| c.try_into().ok())
+                        .ok_or("上下柱の断面が未解決です")?,
                     axes_to_check,
                     db,
                     adjacency,
@@ -428,12 +439,14 @@ pub(super) fn check_s_panel(
                 let axial_n = if unsupported_axis {
                     0.0
                 } else {
-                    mean_panel_axial_n(
-                        cuts.ok_or("上下柱の断面が未解決です")?,
+                    let (value, note) = panel_axial_n(
+                        model.node(nid).ok_or("接合節点がありません")?,
+                        cuts.ok_or("柱の断面が未解決です")?,
                         cols,
-                        faces.columns,
-                    )?
-                    .abs()
+                        faces,
+                    )?;
+                    axial_note = note;
+                    value.abs()
                 };
                 vec![Ok((demand, axial_n, CutSides::default()))]
             };
@@ -504,6 +517,10 @@ pub(super) fn check_s_panel(
                     }
                     if face_adjacency.is_some() {
                         result.detail.push_str("。梁端力の評価位置は鉛直化した下柱の側面です");
+                    }
+                    if !axial_note.is_empty() {
+                        result.basis.push_str("（片側柱・準用）");
+                        result.detail.push_str(&axial_note);
                     }
                     if inclined {
                         let note = "接合部パネルは鉛直と仮定し、耐力・剛性の高さには梁フランジ板厚中心間の鉛直距離db、設計用モーメントには実柱材軸と上下フランジ中心面の交点で回収した実境界断面力を用いています（原典が傾斜柱へ直接適用を明記したものではありません）";
@@ -1008,11 +1025,12 @@ fn append_scope_diagnostic(node: NodeId, reason: &str, out: &mut Vec<JointCheck>
     ));
 }
 
-fn mean_panel_axial_n(
-    cuts: [PanelColumnSection; 2],
+fn panel_axial_n(
+    node: &sepika_core::model::Node,
+    cuts: &[PanelColumnSection],
     columns: &[&MemberInfo<'_>],
-    steel_panel_face_forces: Option<&[SteelPanelColumnFaceForce]>,
-) -> Result<f64, String> {
+    faces: &PanelFaceInputs<'_>,
+) -> Result<(f64, String), String> {
     let force = |cut: PanelColumnSection| {
         let missing = || {
             format!(
@@ -1020,7 +1038,7 @@ fn mean_panel_axial_n(
                 cut.element.0, cut.position_mm
             )
         };
-        let value = match steel_panel_face_forces {
+        let value = match faces.columns {
             Some(rows) => rows
                 .iter()
                 .find(|row| row.element == cut.element && row.position_mm == cut.position_mm)
@@ -1045,9 +1063,38 @@ fn mean_panel_axial_n(
         }
         Ok(value)
     };
-    let first = force(cuts[0])?;
-    let second = force(cuts[1])?;
-    mean_axial_n(first, second)
+    match *cuts {
+        [lower, upper] => Ok((mean_axial_n(force(lower)?, force(upper)?)?, String::new())),
+        [cut] => {
+            let axial_n = force(cut)?;
+            if cut.is_upper && node.has_support(sepika_core::dof::Dof::Uz) {
+                let mut rows = faces
+                    .reactions
+                    .into_iter()
+                    .flat_map(|r| &r.nodes)
+                    .filter(|(id, _)| *id == node.id);
+                let reaction_n = rows
+                    .next()
+                    .ok_or(
+                        "下柱に相当する鉛直支点反力が未取得です。対象の解析を再実行してください",
+                    )?
+                    .1[2];
+                if rows.next().is_some() || !reaction_n.is_finite() {
+                    return Err("鉛直支点反力が重複または非有限です".into());
+                }
+                // 上向き反力は下柱からの圧縮力。柱軸力は引張正で記録される。
+                let mean_n = mean_axial_n(axial_n, -reaction_n)?;
+                Ok((mean_n,format!("。上柱N={axial_n:.1} N、下柱相当の支点反力Rz={reaction_n:.1} N（上向き正）、平均軸力(N−Rz)/2={mean_n:.1} N（引張正）")))
+            } else {
+                let side = if cut.is_upper { "上柱" } else { "下柱" };
+                Ok((
+                    axial_n,
+                    format!("。{side}のみのため柱軸力全量N={axial_n:.1} N（引張正）を使用"),
+                ))
+            }
+        }
+        _ => Err("柱の断面が未解決です".into()),
+    }
 }
 
 fn mean_axial_n(first: f64, second: f64) -> Result<f64, String> {

@@ -1,17 +1,92 @@
 use super::*;
+use sepika_core::ids::{MaterialId, SectionId};
+use sepika_core::model::{FrameSectionUse, Material, MaterialCategory};
+use std::collections::{BTreeSet, HashSet};
+
+#[derive(Default)]
+struct MaterialUse {
+    materials: BTreeSet<MaterialId>,
+    sections: Vec<SectionId>,
+}
+
+fn material_uses(
+    model: &Model,
+    materials: &BTreeMap<MaterialId, &Material>,
+) -> Vec<(String, MaterialUse)> {
+    let assigned: HashSet<_> = model
+        .elements
+        .iter()
+        .map(|e| e.section)
+        .chain(model.member_end_sections.iter().flat_map(|e| e.sections))
+        .chain(
+            model
+                .floor_regions
+                .iter()
+                .flat_map(|r| &r.secondary_beams)
+                .map(|b| b.section),
+        )
+        .chain(
+            model
+                .wall_regions
+                .iter()
+                .flat_map(|r| &r.posts)
+                .map(|p| p.section),
+        )
+        .chain(model.wall_plates.iter().map(|w| w.section))
+        .chain(model.slabs.iter().map(|s| s.plate.section))
+        .flatten()
+        .collect();
+    let mut rows = Vec::new();
+    for part in FrameSectionUse::ALL.map(Some).into_iter().chain([None]) {
+        let name = part.map_or("用途未設定", FrameSectionUse::label);
+        let mut groups = BTreeMap::<_, MaterialUse>::new();
+        for s in model
+            .sections
+            .iter()
+            .filter(|s| s.frame_use == part && assigned.contains(&s.id))
+        {
+            let mut add = |label: String, id: MaterialId| {
+                let group = groups.entry(label).or_default();
+                group.materials.insert(id);
+                group.sections.push(s.id);
+            };
+            if let Some(id) = s.material {
+                let label = match materials.get(&id).map(|m| m.category) {
+                    Some(MaterialCategory::Steel) => format!("鉄骨{name}"),
+                    Some(MaterialCategory::Concrete) => format!("{name}コンクリート"),
+                    _ => format!("{name}主材料"),
+                };
+                add(label, id);
+            }
+            if let Some(id) = s.rebar_material {
+                let role = if part == Some(FrameSectionUse::Wall) {
+                    "縦筋"
+                } else {
+                    "主筋"
+                };
+                add(format!("{name}{role}"), id);
+            }
+            if let Some(id) = s.shear_rebar_material {
+                let role = if part == Some(FrameSectionUse::Wall) {
+                    "横筋"
+                } else {
+                    "補強筋"
+                };
+                add(format!("{name}{role}"), id);
+            }
+        }
+        rows.extend(groups);
+    }
+    rows
+}
 
 impl Report<'_> {
-    pub(in crate::app::report) fn design_input_record(&self) -> Option<(&str, &Model)> {
-        let run = self.checks.source_id.as_ref()?;
-        let key = &self.sources.iter().find(|s| &s.id == run)?.snapshot_id;
-        Some((key, &self.inputs.get(key)?.model))
-    }
-
     pub(super) fn inputs(&self, materials: &mut Chapter, structure: &mut Chapter) {
-        materials.note("生成時と検定時の材料は入力版別に掲載します。検定結果への逆引きには検定時の断面を使用してください。");
+        materials.note("使用材料を部位別にまとめ、個別の割当は第4章の断面・配筋に示します。");
+        materials.note("増分時の強度倍率は材料ごとの入力条件です。鋼材の F は板厚に応じた基準強度、鉄筋の基準は fy です。倍率は増分解析の実施や個別の部材への適用を示すものではありません。");
         structure
-            .note("全体座標系。拘束条件・部材端・配筋の詳細は各入力版のJSONを参照してください。");
-        let t = structure.table("計算時入力", &["入力版", "区分", "設定の参照先"]);
+            .note("全体座標系。拘束条件・部材端・配筋の詳細は data/model.json の current を参照してください。");
+        let t = structure.table("計算条件", &["条件ID", "区分", "設定の参照先"]);
         for (id, input) in &self.inputs {
             let kind = match input.settings {
                 CalculationSettings::Analysis { .. } => "解析",
@@ -20,13 +95,13 @@ impl Report<'_> {
             let ptr = format!("/calculation_inputs/{id}");
             t.row(cells![id, kind, format!("{ptr}/settings")]).at(
                 format!("snapshot-{id}"),
-                format!("{kind}入力 {}", short(id)),
+                format!("{kind}条件 {}", short(id)),
                 ptr,
             );
         }
         let t = structure.table(
-            "階（生成時）",
-            &["階ID", "階名", "FL (mm)", "SL−FL (mm)", "地震用重量 (N)"],
+            "階",
+            &["階ID", "階名", "FL (mm)", "SL−FL (mm)", "地震用重量 (kN)"],
         );
         for s in &self.model.stories {
             t.row(cells![
@@ -34,226 +109,247 @@ impl Report<'_> {
                 s.name,
                 value(s.elevation),
                 value(s.sl_offset_mm),
-                value(s.seismic_weight)
+                value(s.seismic_weight.map(display::force))
             ]);
         }
-        let t = structure.table(
-            "節点（生成時）",
-            &["節点ID", "X (mm)", "Y (mm)", "Z (mm)", "階ID"],
-        );
+        let t = structure.table("節点", &["節点ID", "X (mm)", "Y (mm)", "Z (mm)", "階ID"]);
         for n in &self.model.nodes {
-            let [x, y, z] = n.coord;
+            let [x, y, z] = n.coord.map(|v| display::compact(v, 2));
             t.row(cells![n.id.0, x, y, z, value(n.story.map(|s| s.0))]);
         }
-        for (id, input) in &self.inputs {
-            use sepika_core::dof::Dof::{Rx, Ry, Rz, Ux, Uy, Uz};
-            let t = structure.table(
-                format!("計算時の拘束・支点ばね　{}", short(id)),
-                &[
-                    "節点",
-                    "固定自由度",
-                    "ばね X・Y・Z (N/mm)",
-                    "回転ばね X・Y・Z (N·mm/rad)",
-                ],
+        let model = self.model;
+        use sepika_core::dof::Dof::{Rx, Ry, Rz, Ux, Uy, Uz};
+        let t = structure.table(
+            "拘束・支点ばね",
+            &[
+                "節点",
+                "固定自由度",
+                "ばね X・Y・Z (N/mm)",
+                "回転ばね X・Y・Z (N·mm/rad)",
+            ],
+        );
+        for (i, n) in model.nodes.iter().enumerate() {
+            let fixed = [Ux, Uy, Uz, Rx, Ry, Rz]
+                .into_iter()
+                .filter(|&d| n.restraint.is_fixed(d))
+                .map(|d| format!("{d:?}"))
+                .collect::<Vec<_>>();
+            if fixed.is_empty() && n.support_spring.is_none() {
+                continue;
+            }
+            t.row(cells![
+                n.id.0,
+                fixed.join("・"),
+                value(n.support_spring.map(|v| format!("{:?}", &v[..3]))),
+                value(n.support_spring.map(|v| format!("{:?}", &v[3..])))
+            ])
+            .at(
+                format!("restraint-{}", n.id.0),
+                format!("拘束 節点 #{}", n.id.0),
+                format!("/current/nodes/{i}"),
             );
-            for (i, n) in input.model.nodes.iter().enumerate() {
-                let fixed = [Ux, Uy, Uz, Rx, Ry, Rz]
-                    .into_iter()
-                    .filter(|&d| n.restraint.is_fixed(d))
-                    .map(|d| format!("{d:?}"))
-                    .collect::<Vec<_>>();
-                if fixed.is_empty() && n.support_spring.is_none() {
-                    continue;
+        }
+
+        let t = materials.table(
+            "材料一覧",
+            &[
+                "ID",
+                "名称",
+                "区分",
+                "E (N/mm²)",
+                "ν",
+                "Fc (N/mm²)",
+                "fy (N/mm²)",
+                "増分時の強度倍率",
+            ],
+        );
+        for (i, m) in model.materials.iter().enumerate() {
+            t.row(cells![
+                m.id.0,
+                m.name,
+                m.category.label(),
+                display::compact(m.young, 2),
+                m.poisson,
+                value(m.fc),
+                value(m.fy),
+                material::ReportMaterial::from(m)
+                    .incremental_strength_factors
+                    .label()
+            ])
+            .at(
+                format!("material-current-{}", m.id.0),
+                format!("材料 #{} {}", m.id.0, m.name),
+                format!("/current/materials/{i}"),
+            );
+        }
+        let t = materials.table("材料の使用部位", &["使用部位", "材料名"]);
+        let mut used = HashSet::new();
+        let by_id: BTreeMap<_, _> = model.materials.iter().map(|m| (m.id, m)).collect();
+        for (i, (label, group)) in material_uses(model, &by_id).into_iter().enumerate() {
+            let names = group
+                .materials
+                .iter()
+                .map(|id| {
+                    by_id
+                        .get(id)
+                        .map_or_else(|| format!("未登録 #{}", id.0), |m| m.name.clone())
+                })
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join("、");
+            let row = t.row(cells![label, names]);
+            row.at(format!("use-current-{i}"), label, "/current/sections");
+            for id in group.materials {
+                if by_id.contains_key(&id) {
+                    row.link(format!("material-current-{}", id.0));
+                    used.insert(id);
+                } else {
+                    row.flag(true);
                 }
-                t.row(cells![
-                    n.id.0,
-                    fixed.join("・"),
-                    value(n.support_spring.map(|v| format!("{:?}", &v[..3]))),
-                    value(n.support_spring.map(|v| format!("{:?}", &v[3..])))
-                ])
-                .at(
-                    format!("restraint-{id}-{}", n.id.0),
-                    format!("拘束 節点 #{}", n.id.0),
-                    format!("/calculation_inputs/{id}/model/nodes/{i}"),
-                )
-                .link(format!("snapshot-{id}"));
+            }
+            for id in group.sections {
+                row.link(format!("section-current-{}", id.0));
             }
         }
-        for (key, model) in
-            std::iter::once(("current", self.model)).chain(self.design_input_record())
-        {
-            let (scope, ptr) = if key == "current" {
-                ("生成時".to_owned(), "/current".to_owned())
-            } else {
-                (
-                    format!("検定時 {}", short(key)),
-                    format!("/calculation_inputs/{key}/model"),
-                )
-            };
-            let t = materials.table(
-                &scope,
-                &[
-                    "ID",
-                    "名称",
-                    "区分",
-                    "E (N/mm²)",
-                    "ν",
-                    "Fc (N/mm²)",
-                    "fy (N/mm²)",
-                ],
-            );
-            for (i, m) in model.materials.iter().enumerate() {
-                t.row(cells![
-                    m.id.0,
-                    m.name,
-                    m.category.label(),
-                    m.young,
-                    m.poisson,
-                    value(m.fc),
-                    value(m.fy)
-                ])
-                .at(
-                    format!("material-{key}-{}", m.id.0),
-                    format!("{scope} 材料 #{} {}", m.id.0, m.name),
-                    format!("{ptr}/materials/{i}"),
-                );
-            }
-            let t = materials.table(
-                format!("材料の使用部位（{scope}）"),
-                &["材料ID", "区分", "部材ID", "断面符号"],
-            );
-            let mut used = std::collections::HashSet::new();
-            let ids: std::collections::HashSet<_> = model.materials.iter().map(|m| m.id).collect();
-            for (index, e) in model.elements.iter().enumerate() {
-                let Some(s) = model.element_section(e) else {
-                    continue;
-                };
-                for (slot, (role, material)) in [
-                    ("主材料", s.material),
-                    ("主筋", s.rebar_material),
-                    ("補強筋", s.shear_rebar_material),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let Some(id) = material else { continue };
-                    let row = t.row(cells![id.0, role, e.id.0, s.name]);
-                    row.at(
-                        format!("use-{key}-{}-{slot}", e.id.0),
-                        format!("{scope} 部材 #{} {role}", e.id.0),
-                        format!("{ptr}/members/{index}"),
-                    );
-                    for (column, target) in [
-                        (2, format!("member-{key}-{}", e.id.0)),
-                        (3, format!("section-{key}-{}", s.id.0)),
-                    ] {
-                        row.jump(column, &target).link(target);
-                    }
-                    if ids.contains(&id) {
-                        let target = format!("material-{key}-{}", id.0);
-                        row.jump(0, &target).link(target);
-                        used.insert(id);
+        for m in &model.materials {
+            let found = used.contains(&m.id);
+            materials
+                .listing(
+                    "C02",
+                    None,
+                    format!("材料 #{} {}", m.id.0, m.name),
+                    "部材断面の使用部位",
+                    if found { "記録あり" } else { "未確認" },
+                    if found {
+                        "規格・接合部は別途確認"
                     } else {
-                        row.flag(true);
-                    }
-                }
-            }
-            for m in &model.materials {
-                let found = used.contains(&m.id);
-                materials
-                    .listing(
-                        "C02",
-                        None,
-                        format!("{scope} 材料 #{} {}", m.id.0, m.name),
-                        "部材断面の使用部位",
-                        if found { "記録あり" } else { "未確認" },
-                        if found {
-                            "規格・接合部は別途確認"
-                        } else {
-                            "部材断面から使用先を特定できません"
-                        },
-                    )
-                    .evidence_id = Some(format!("material-{key}-{}", m.id.0));
-            }
-            let t = structure.table(
-                format!("部材（{scope}）"),
-                &["部材ID", "種類", "節点ID", "断面ID"],
-            );
-            for (i, e) in model.elements.iter().enumerate() {
-                let row = t.row(cells![
-                    e.id.0,
-                    match e.kind {
-                        sepika_core::model::ElementKind::Beam => "柱・梁",
-                        sepika_core::model::ElementKind::Wall => "壁",
-                        sepika_core::model::ElementKind::Brace => "ブレース",
-                        sepika_core::model::ElementKind::PanelZone => "仕口パネル",
-                        sepika_core::model::ElementKind::NodalSpring => "節点バネ",
-                        sepika_core::model::ElementKind::Damper => "制振ダンパー",
+                        "部材断面から使用先を特定できません"
                     },
-                    format!("{:?}", e.nodes.iter().map(|n| n.0).collect::<Vec<_>>()),
-                    value(e.section.map(|s| s.0))
-                ]);
-                row.at(
-                    format!("member-{key}-{}", e.id.0),
-                    format!("{scope} 部材 #{}", e.id.0),
-                    format!("{ptr}/members/{i}"),
-                );
-                if let Some(s) = model.element_section(e) {
-                    let id = format!("section-{key}-{}", s.id.0);
-                    row.jump(3, &id).link(id);
-                }
-            }
-            let t = structure.table(
-                format!("断面・配筋（{scope}）"),
-                &[
-                    "断面ID",
-                    "符号",
-                    "幅 (mm)",
-                    "せい (mm)",
-                    "主材料ID",
-                    "主筋材料ID",
-                    "補強筋材料ID",
-                    "断面寸法 (mm)",
-                ],
+                )
+                .evidence_id = Some(format!("material-current-{}", m.id.0));
+        }
+        let t = structure.table("部材", &["部材ID", "種類", "節点ID", "断面ID"]);
+        for (i, e) in model.elements.iter().enumerate() {
+            let row = t.row(cells![
+                e.id.0,
+                match e.kind {
+                    sepika_core::model::ElementKind::Beam => "柱・梁",
+                    sepika_core::model::ElementKind::Wall => "壁",
+                    sepika_core::model::ElementKind::Brace => "ブレース",
+                    sepika_core::model::ElementKind::PanelZone => "仕口パネル",
+                    sepika_core::model::ElementKind::NodalSpring => "節点バネ",
+                    sepika_core::model::ElementKind::Damper => "制振ダンパー",
+                },
+                format!("{:?}", e.nodes.iter().map(|n| n.0).collect::<Vec<_>>()),
+                value(e.section.map(|s| s.0))
+            ]);
+            row.at(
+                format!("member-current-{}", e.id.0),
+                format!("部材 #{}", e.id.0),
+                format!("/current/members/{i}"),
             );
-            for (i, s) in model.sections.iter().enumerate() {
-                let shape = s
-                    .shape
-                    .as_ref()
-                    .map_or_else(|| "—".to_owned(), |v| v.dimension_label());
-                let row = t.row(cells![
-                    s.id.0,
-                    s.name,
-                    s.width,
-                    s.depth,
-                    value(s.material.map(|m| m.0)),
-                    value(s.rebar_material.map(|m| m.0)),
-                    value(s.shear_rebar_material.map(|m| m.0)),
-                    shape
-                ]);
-                row.at(
-                    format!("section-{key}-{}", s.id.0),
-                    format!("{scope} 断面 #{} {}", s.id.0, s.name),
-                    format!("{ptr}/sections/{i}"),
-                );
-                for (column, id) in [
-                    (4, s.material),
-                    (5, s.rebar_material),
-                    (6, s.shear_rebar_material),
-                ] {
-                    let Some(id) = id else { continue };
-                    let target = format!("material-{key}-{}", id.0);
-                    if ids.contains(&id) {
-                        row.jump(column, &target);
-                        if !row.links.contains(&target) {
-                            row.link(target);
-                        }
+            if let Some(s) = model.element_section(e) {
+                let id = format!("section-current-{}", s.id.0);
+                row.jump(3, &id).link(id);
+            }
+        }
+        let t = structure.table(
+            "断面・配筋",
+            &[
+                "断面ID",
+                "符号",
+                "幅 (mm)",
+                "せい (mm)",
+                "主材料ID",
+                "主筋材料ID",
+                "補強筋材料ID",
+                "断面寸法 (mm)",
+            ],
+        );
+        for (i, s) in model.sections.iter().enumerate() {
+            let shape = s
+                .shape
+                .as_ref()
+                .map_or_else(|| "—".to_owned(), |v| v.dimension_label());
+            let row = t.row(cells![
+                s.id.0,
+                s.name,
+                s.width,
+                s.depth,
+                value(s.material.map(|m| m.0)),
+                value(s.rebar_material.map(|m| m.0)),
+                value(s.shear_rebar_material.map(|m| m.0)),
+                shape
+            ]);
+            row.at(
+                format!("section-current-{}", s.id.0),
+                format!("断面 #{} {}", s.id.0, s.name),
+                format!("/current/sections/{i}"),
+            );
+            for (column, id) in [
+                (4, s.material),
+                (5, s.rebar_material),
+                (6, s.shear_rebar_material),
+            ] {
+                let Some(id) = id else { continue };
+                let target = format!("material-current-{}", id.0);
+                if by_id.contains_key(&id) {
+                    row.jump(column, &target);
+                    if !row.links.contains(&target) {
+                        row.link(target);
                     }
                 }
-                if key != "current" {
-                    row.link(format!("snapshot-{key}"));
-                }
             }
+        }
+        let t = structure.table(
+            "断面性能",
+            &[
+                "断面ID",
+                "符号",
+                "A (cm²)",
+                "Asy (cm²)",
+                "Asz (cm²)",
+                "Iy (cm⁴)",
+                "Iz (cm⁴)",
+                "J (cm⁴)",
+            ],
+        );
+        for (i, s) in model.sections.iter().enumerate() {
+            use sepika_core::model::PropertyBasis;
+            use sepika_core::units::to_display::{area_cm2, inertia_cm4};
+            if matches!(
+                s.frame_use,
+                Some(FrameSectionUse::Wall | FrameSectionUse::Slab)
+            ) {
+                continue;
+            }
+            let basis = s.property_basis;
+            let property = |value: f64, source| {
+                if source == PropertyBasis::PendingShape || value <= 0. {
+                    "—".into()
+                } else {
+                    display::property(value)
+                }
+            };
+            let target = format!("section-current-{}", s.id.0);
+            t.row(cells![
+                s.id.0,
+                s.name,
+                property(area_cm2(s.area), basis.area),
+                property(area_cm2(s.as_y), basis.as_y),
+                property(area_cm2(s.as_z), basis.as_z),
+                property(inertia_cm4(s.iy), basis.iy),
+                property(inertia_cm4(s.iz), basis.iz),
+                property(inertia_cm4(s.j), basis.j)
+            ])
+            .at(
+                format!("properties-current-{}", s.id.0),
+                format!("断面性能 #{} {}", s.id.0, s.name),
+                format!("/current/sections/{i}"),
+            )
+            .jump(1, &target)
+            .link(target);
         }
     }
 
@@ -292,9 +388,9 @@ impl Report<'_> {
 
     pub(super) fn load_cases(&self, c: &mut Chapter, cases: &[ReportLoad<'_>]) {
         use sepika_core::model::MemberLoadKind;
-        c.note("生成時の入力係数と計算時の実効係数を分けて示します。Manual は手入力、Auto は準備計算、WallSelfWeight は壁版自重、SeismicAi は載荷階を記録した自動地震力です。");
+        c.note("入力係数と計算時の実効係数を分けて示します。Manual は手入力、Auto は準備計算、WallSelfWeight は壁版自重、SeismicAi は載荷階を記録した自動地震力です。");
         let t = c.table(
-            "荷重ケース（生成時）",
+            "荷重ケース",
             &["ケースID", "名称", "種類", "節点荷重数", "部材荷重数"],
         );
         for (i, entry) in cases.iter().enumerate() {
@@ -339,7 +435,7 @@ impl Report<'_> {
                     id,
                     SeismicDir::from_standard_case(l),
                     &label,
-                    "生成時の荷重",
+                    "モデルの荷重",
                     if empty {
                         "明細なし"
                     } else {
@@ -356,8 +452,8 @@ impl Report<'_> {
                         "節点",
                         "名称",
                         "生成元",
-                        "Fx / Fy / Fz (N)",
-                        "Mx / My / Mz (N·mm)",
+                        "Fx / Fy / Fz (kN)",
+                        "Mx / My / Mz (kNm)",
                     ],
                 );
                 for (j, n) in l.nodal.iter().enumerate() {
@@ -365,8 +461,8 @@ impl Report<'_> {
                         n.node.0,
                         n.name,
                         format!("{:?}", n.source),
-                        format!("{:?}", &n.values[..3]),
-                        format!("{:?}", &n.values[3..])
+                        display::vector(&n.values[..3], display::force),
+                        display::vector(&n.values[3..], display::moment)
                     ])
                     .at(
                         format!("{case}-node-{j}"),
@@ -383,9 +479,11 @@ impl Report<'_> {
                 );
                 for (j, m) in l.member.iter().enumerate() {
                     let force = match m.kind {
-                        MemberLoadKind::Point { a, p } => format!("i端から{a} mm　{p} N"),
+                        MemberLoadKind::Point { a, p } => {
+                            format!("i端から{a:.2} mm　{} kN", display::force(p))
+                        }
                         MemberLoadKind::Distributed { a, b, w1, w2 } => {
-                            format!("{a}～{b} mm　{w1}→{w2} N/mm")
+                            format!("{a:.2}～{b:.2} mm　{w1:.3}→{w2:.3} kN/m")
                         }
                     };
                     t.row(cells![
@@ -410,7 +508,7 @@ impl Report<'_> {
     pub(super) fn floor_loads(&self, c: &mut Chapter) {
         if !self.model.slabs.is_empty() {
             let t = c.table(
-                "床板の用途・荷重分配（生成時）",
+                "床板の用途・荷重分配",
                 &[
                     "床板",
                     "基準階ID",
@@ -450,7 +548,7 @@ impl Report<'_> {
             .any(|s| s.standard_floor_load.is_some())
         {
             let t = c.table(
-                "外周スラブの標準床荷重（生成時、N/mm²）",
+                "外周スラブの標準床荷重（N/mm²）",
                 &["階", "固定", "床用", "小梁用", "架構用", "地震用"],
             );
             for (i, s) in self.model.stories.iter().enumerate() {
@@ -466,7 +564,7 @@ impl Report<'_> {
         }
         self.prepared_loads(c);
         let t = c.table(
-            "荷重組合せ（生成時）",
+            "荷重組合せ",
             &["組合せID", "名称", "ケースID × 入力係数", "用途"],
         );
         for l in &self.model.combinations {
@@ -510,7 +608,7 @@ impl Report<'_> {
             return;
         };
         c.note(
-            "準備計算の記録です。方向別に解析で採用した値は各実行の計算時入力を参照してください。",
+            "準備計算の記録です。解析で採用した方向別の値は第4章「計算条件」から各実行の設定を参照してください。",
         );
         if !p.stories.is_empty() {
             c.note("地震用重量の未設定は準備計算で 0 と記録されます。自動算定欄の — は算定記録がないことを示します。");
@@ -520,9 +618,9 @@ impl Report<'_> {
                     "階",
                     "床レベル (mm)",
                     "階高 (mm)",
-                    "自動算定 (N)",
-                    "地震用重量 (N)",
-                    "累積重量 (N)",
+                    "自動算定 (kN)",
+                    "地震用重量 (kN)",
+                    "累積重量 (kN)",
                 ],
             );
             for (j, w) in p.stories.iter().enumerate() {
@@ -530,9 +628,9 @@ impl Report<'_> {
                     w.name,
                     w.elevation,
                     w.height,
-                    value(w.calculated_weight),
-                    w.weight,
-                    w.cumulative_weight
+                    value(w.calculated_weight.map(display::force)),
+                    display::force(w.weight),
+                    display::force(w.cumulative_weight)
                 ])
                 .at(
                     format!("prep-weight-{j}"),
@@ -555,15 +653,21 @@ impl Report<'_> {
                 }
                 let t = c.table(
                     "壁版の設計用重量と階への配分",
-                    &["階", "壁版", "総重量 (N)", "階帯内 (N)", "重心 X / Y (mm)"],
+                    &[
+                        "階",
+                        "壁版",
+                        "総重量 (kN)",
+                        "階帯内 (kN)",
+                        "重心 X / Y (mm)",
+                    ],
                 );
                 for (k, wall) in w.wall_weights.iter().enumerate() {
                     t.row(cells![
                         w.name,
                         wall.plate.0,
-                        wall.total.design_n,
-                        wall.band.design_n,
-                        format!("{} / {}", wall.center_xy_mm[0], wall.center_xy_mm[1])
+                        display::force(wall.total.design_n),
+                        display::force(wall.band.design_n),
+                        format!("{:.2} / {:.2}", wall.center_xy_mm[0], wall.center_xy_mm[1])
                     ])
                     .at(
                         format!("prep-wall-{j}-{k}"),
@@ -595,7 +699,7 @@ impl Report<'_> {
                     "幅 (mm)",
                     "体積 (mm³)",
                     "単位重量 (N/mm³)",
-                    "設計用重量 (N)",
+                    "設計用重量 (kN)",
                 ],
             );
             for (j, w) in p.beam_upstands.iter().enumerate() {
@@ -606,7 +710,7 @@ impl Report<'_> {
                     w.width_mm,
                     w.volume_mm3,
                     w.design_unit_weight_n_per_mm3,
-                    w.design_weight_n
+                    display::force(w.design_weight_n)
                 ])
                 .at(
                     format!("prep-upstand-{j}"),
@@ -633,13 +737,13 @@ impl Report<'_> {
                     "名称",
                     "種類",
                     "節点荷重数 / 部材荷重数",
-                    "X (N)",
-                    "Y (N)",
-                    "Z (N)",
+                    "X (kN)",
+                    "Y (kN)",
+                    "Z (kN)",
                 ],
             );
             for (j, w) in p.load_cases.iter().enumerate() {
-                let [x, y, z] = w.sum_force;
+                let [x, y, z] = w.sum_force.map(display::force);
                 t.row(cells![
                     w.name,
                     format!("{:?}", w.kind),
@@ -657,7 +761,7 @@ impl Report<'_> {
         }
         if !p.slab_loads.is_empty() {
             let t = c.table(
-                "床板の面荷重（準備計算、N/mm²）",
+                "床板の面荷重（準備計算、kN/m²）",
                 &[
                     "床板",
                     "版自重",
@@ -669,11 +773,13 @@ impl Report<'_> {
                 ],
             );
             for (j, w) in p.slab_loads.iter().enumerate() {
-                let live = |i: usize| value(w.live_n_per_mm2.map(|v| v[i]));
+                let load =
+                    |v| display::fixed(sepika_core::units::to_display::area_load_kn_per_m2(v), 3);
+                let live = |i: usize| value(w.live_n_per_mm2.map(|v| load(v[i])));
                 t.row(cells![
                     w.slab.0,
-                    value(w.self_weight_n_per_mm2),
-                    w.finish_n_per_mm2,
+                    value(w.self_weight_n_per_mm2.map(load)),
+                    load(w.finish_n_per_mm2),
                     live(0),
                     live(1),
                     live(2),
@@ -710,13 +816,13 @@ impl Report<'_> {
         if !p.girder_self_weights.is_empty() {
             let t = c.table(
                 "矩形RC大梁の自重（仕上げ・付加重量・嵩上げを除く）",
-                &["部材", "梁本体 (N)", "床板重複控除 (N)"],
+                &["部材", "梁本体 (kN)", "床板重複控除 (kN)"],
             );
             for (j, w) in p.girder_self_weights.iter().enumerate() {
                 t.row(cells![
                     w.element.0,
-                    w.body_weight_n,
-                    w.slab_overlap_weight_n
+                    display::force(w.body_weight_n),
+                    display::force(w.slab_overlap_weight_n)
                 ])
                 .at(
                     format!("weight-{j}"),
@@ -754,7 +860,7 @@ impl Report<'_> {
                 "Rt",
                 "Z",
                 "C0",
-                "基部せん断力 (N)",
+                "基部せん断力 (kN)",
             ],
         )
         .row(cells![
@@ -765,7 +871,7 @@ impl Report<'_> {
             s.rt,
             s.z,
             s.c0,
-            s.base_shear
+            display::force(s.base_shear)
         ])
         .at("prep-seismic", "準備計算 地震力", "/preparation/seismic");
         if s.clamped_negative_pi {
@@ -776,26 +882,26 @@ impl Report<'_> {
             &[
                 "階",
                 "区分",
-                "Wi (N)",
-                "ΣWj (N)",
+                "Wi (kN)",
+                "ΣWj (kN)",
                 "αi",
                 "Ai",
                 "Ci・震度",
-                "Qi (N)",
-                "Pi (N)",
+                "Qi (kN)",
+                "Pi (kN)",
             ],
         );
         for (i, v) in s.rows.iter().enumerate() {
             t.row(cells![
                 v.name,
                 format!("{:?}", v.level_kind),
-                v.weight,
-                v.cumulative_weight,
-                v.alpha,
-                v.ai,
-                v.ci,
-                v.qi,
-                v.pi
+                display::force(v.weight),
+                display::force(v.cumulative_weight),
+                display::fixed(v.alpha, 4),
+                display::fixed(v.ai, 4),
+                display::fixed(v.ci, 4),
+                display::force(v.qi),
+                display::force(v.pi)
             ])
             .at(
                 format!("prep-ai-{i}"),

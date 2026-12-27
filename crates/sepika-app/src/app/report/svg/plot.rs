@@ -47,12 +47,13 @@ pub(super) fn draw(
             490. - 355. * ((y - lo[1]) / (hi[1] - lo[1])),
         ]
     };
-    writeln!(out,r##"<g fill="#315368"><text x="145" y="105">{}</text><text x="540" y="547" text-anchor="middle">{}</text>"##,escape(plot.y),escape(plot.x)).unwrap();
+    writeln!(out,r##"<g fill="#315368"><text x="145" y="105">{}</text><text x="540" y="547" text-anchor="middle">{}</text>"##,escape(plot.y),escape(plot.x.label())).unwrap();
     let ticks =
         |axis: usize| (0..=5).map(move |i| lo[axis] + (hi[axis] - lo[axis]) * (i as f64 / 5.));
     for value in ticks(0) {
         let [x, _] = project([value, 0.]);
-        writeln!(out,r##"<path d="M{x} 135V490" stroke="#d1e1e7"/><text x="{x}" y="516" text-anchor="middle">{}</text>"##,tick(value)).unwrap();
+        let label = plot.x.format(value, tick);
+        writeln!(out,r##"<path d="M{x} 135V490" stroke="#d1e1e7"/><text x="{x}" y="516" text-anchor="middle">{}</text>"##,label).unwrap();
     }
     let levels = if plot.levels.is_empty() {
         ticks(1).collect()

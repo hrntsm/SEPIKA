@@ -25,6 +25,109 @@ fn portal() -> App {
 }
 
 #[test]
+fn 使用材料は部位ごとにまとめ材端断面を含めて未使用断面を除く() {
+    use sepika_core::ids::{MaterialId, SectionId};
+    let mut app = App::default();
+    assert!(app.load_model(crate::sample::portal_frame()));
+    let model = &mut app.core.model;
+    for name in ["SN490", "未使用の鋼材"] {
+        let mut material = model.materials[0].clone();
+        material.id = MaterialId(model.materials.len() as u32);
+        material.name = name.into();
+        let mut section = model.sections[0].clone();
+        section.id = SectionId(model.sections.len() as u32);
+        section.name = format!("柱 {name}");
+        section.material = Some(material.id);
+        model.materials.push(material);
+        model.sections.push(section);
+    }
+    model.set_member_end_sections(model.elements[0].id, [Some(SectionId(2)), None]);
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    let md = &files["markdown/02_使用構造材料.md"];
+    assert_eq!(md.matches("|鉄骨柱|").count(), 1);
+    assert!(md.contains("|鉄骨柱|SN400B、SN490|"));
+    assert!(md.contains("|鉄骨大梁|SN400B|"));
+    let refs: Value = serde_json::from_str(&files["data/references.json"]).unwrap();
+    let related = refs["locations"]["use-current-0"]["related"]
+        .as_array()
+        .unwrap();
+    for id in [
+        "section-current-0",
+        "section-current-2",
+        "material-current-0",
+        "material-current-1",
+    ] {
+        assert!(related.iter().any(|v| v == id), "{id}");
+    }
+}
+
+#[test]
+fn 増分時の強度倍率は材種と用途で区別し入力欄を上書きしない() {
+    use sepika_core::{ids::MaterialId, model::MaterialCategory};
+    let mut app = App::default();
+    assert!(app.load_model(crate::sample::portal_frame()));
+    let model = &mut app.core.model;
+    for (name, category, factor) in [
+        ("SA440", MaterialCategory::Steel, None),
+        ("任意鋼材", MaterialCategory::Steel, None),
+        ("SD345", MaterialCategory::Rebar, Some(1.075)),
+        ("SD490", MaterialCategory::Rebar, None),
+        ("任意鉄筋", MaterialCategory::Rebar, None),
+    ] {
+        let mut m = model.materials[0].clone();
+        m.id = MaterialId(model.materials.len() as u32);
+        m.name = name.into();
+        m.category = category;
+        m.strength_factor = factor;
+        model.materials.push(m);
+    }
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    let data: Value = serde_json::from_str(&files["data/model.json"]).unwrap();
+    let materials = &data["current"]["materials"];
+    let factors = |i: usize| &materials[i]["incremental_strength_factors"];
+    assert_eq!(factors(0)["factor"], 1.1);
+    assert_eq!(factors(1)["factor"], 1.05);
+    assert_eq!(factors(2)["nominal_fy"], true);
+    assert_eq!(factors(2)["factor"], 1.0);
+    assert_eq!(factors(3)["main"], 1.075);
+    assert_eq!(factors(3)["wall_vertical"], 1.075);
+    assert_eq!(factors(3)["shear"], 1.0);
+    assert_eq!(factors(4)["main"], 1.0);
+    assert_eq!(factors(5)["main"], 1.0);
+    assert_eq!(factors(5)["wall_vertical"], 1.1);
+    assert_eq!(materials[3]["strength_factor"], 1.075);
+    assert!(materials[5]["strength_factor"].is_null());
+    let md = &files["markdown/02_使用構造材料.md"];
+    assert!(md.contains("F ×1.05") && md.contains("公称fy ×1.0"));
+    assert!(md.contains("主筋・壁縦筋 ×1.075、補強筋・壁横筋 ×1.0"));
+}
+
+#[test]
+fn 断面性能は保存値をセンチメートル系で表示し未算定を補わない() {
+    let mut app = App::default();
+    assert!(app.load_model(crate::sample::portal_frame()));
+    let s = &mut app.core.model.sections[0];
+    s.area = 12345.6;
+    s.iy = 123456789.;
+    s.iz = 3456789.;
+    s.property_basis.j = sepika_core::model::PropertyBasis::PendingShape;
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    let md = &files["markdown/04_構造計算モデル.md"];
+    assert!(md.contains("A (cm²)") && md.contains("Iy (cm⁴)"));
+    let row = md
+        .lines()
+        .find(|l| l.contains("#properties-current-0"))
+        .unwrap();
+    assert!(
+        row.contains("|123.46|") && row.contains("|12346|345.68|—|"),
+        "{row}"
+    );
+    let model: Value = serde_json::from_str(&files["data/model.json"]).unwrap();
+    assert_eq!(model["current"]["sections"][0]["area"], 12345.6);
+    assert_eq!(model["current"]["sections"][0]["iy"], 123456789.);
+}
+
+#[test]
 fn 同名組合せを区別して詳細選択を無視し編集後の検定を混ぜない() {
     let mut model = input::model(true);
     for id in [1, 2] {
@@ -125,7 +228,12 @@ fn 変位を再集計せず方向ごとに記録と不足を出す() {
     assert_eq!(report.drift[0].angle, Some(recorded));
     let files = report.files().unwrap();
     let md = &files["markdown/10_層間変形角.md"];
-    assert!(md.contains(&recorded.to_string()) && md.contains("Y方向"));
+    assert!(md.contains(" rad|1/200 rad|") && md.contains("Y方向"));
+    assert!(md.contains("柱と耐震壁の両端") && md.contains("柱として一度だけ"));
+    assert!(md.contains("最大位置") && md.contains("FL間高さ"));
+    assert!(files["html/10_層間変形角.html"].contains("柱・耐震壁端の最大値"));
+    let data: Value = serde_json::from_str(&files["data/drift.json"]).unwrap();
+    assert_eq!(data[0]["angle"], recorded);
     app.core
         .scoped
         .results
@@ -208,7 +316,12 @@ fn 大梁の数値根拠から検定時配筋と応力源へ辿れ保存読込�
     assert!(analysis["analysis"].is_object());
     assert!(analysis.get("period_s").is_some());
     assert!(analysis.get("rc_beam_checks").is_none());
-    let m = &model["calculation_inputs"][&design.snapshot_id]["model"];
+    assert!(inputs
+        .as_object()
+        .unwrap()
+        .values()
+        .all(|v| v.get("model").is_none()));
+    let m = &model["current"];
     assert_eq!(m["sections"][0]["name"], "G1");
     assert!(m["sections"][0]["shape"].to_string().contains("stirrup"));
     assert_eq!(m["materials"][0]["name"], "FC24");
@@ -591,14 +704,14 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
             .unwrap()
     };
     assert!(files["markdown/12_保有水平耐力.md"].contains("2.4375"));
-    assert!(files["markdown/12_保有水平耐力.md"].contains("-23456.125"));
+    assert!(files["markdown/12_保有水平耐力.md"].contains("-0.02"));
     assert!(files["data/references.json"].contains("/capacity/members/0/member_section_forces/2"));
     let distribution = find("外力分布図　保有耐力比較用");
-    assert_eq!(distribution["plot"]["samples"][0]["xy"][0], -4321.25);
+    assert_eq!(distribution["plot"]["samples"][0]["xy"][0], -4.32125);
     assert_eq!(distribution["evaluations"][0]["run_id"], "別の増分解析");
-    assert!(files[distribution["file"].as_str().unwrap()].contains("-4321.25"));
-    assert!(files["markdown/12_保有水平耐力.md"].contains("-4321.25"));
-    assert!(files["html/12_保有水平耐力.html"].contains("-4321.25"));
+    assert!(files[distribution["file"].as_str().unwrap()].contains("-4.32"));
+    assert!(files["markdown/12_保有水平耐力.md"].contains("-4.32"));
+    assert!(files["html/12_保有水平耐力.html"].contains("-4.32"));
     let coverage: Value = serde_json::from_str(&files["data/coverage.json"]).unwrap();
     let details = |id: &str| {
         coverage
@@ -626,18 +739,21 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
     assert_eq!(ds["items"][0]["label"], "降伏");
     assert_eq!(qu["items"][0]["label"], "事象なし");
     assert!(files[ds["file"].as_str().unwrap()].contains("塑性率 3.125"));
-    assert!(files[find("部材応力図 N (N)　保有耐力比較用")["file"]
+    assert!(files[find("部材応力図 N (kN)　保有耐力比較用")["file"]
         .as_str()
         .unwrap()]
-    .contains("-1234.25"));
+    .contains("-1.23"));
     let trace = figures
         .iter()
         .find(|f| {
-            f["plot"]["y"] == "層せん断力 (N)" && f["evaluations"][0]["run_id"] == "別の増分解析"
+            f["plot"]["y"] == "層せん断力 (kN)" && f["evaluations"][0]["run_id"] == "別の増分解析"
         })
         .unwrap();
     let samples = &trace["plot"]["samples"];
-    assert_eq!(samples[3]["xy"], serde_json::json!([-0.015625, -12345.0]));
+    assert_eq!(samples[3]["xy"], serde_json::json!([-0.015625, -12.345]));
+    assert!(files["markdown/12_保有水平耐力.md"].contains("-1/64 ／ -12.35"));
+    assert!(files["markdown/12_保有水平耐力.md"].contains("代表節点の加力方向変位の差"));
+    assert!(files[trace["file"].as_str().unwrap()].contains("-1/64"));
     assert_eq!(samples[3]["join"], false);
     assert_eq!(samples[1]["marked"], false);
     assert_eq!(samples[6]["marked"], true);
@@ -672,7 +788,7 @@ pub(in crate::app) fn assert_negative_history(app: &App, run: &str, step: u32) {
         .unwrap()
         .iter()
         .find(|f| {
-            f["plot"]["y"] == "ベースシア (N)"
+            f["plot"]["y"] == "ベースシア (kN)"
                 && f["title"].as_str().unwrap().contains("X方向 負加力")
         })
         .unwrap_or_else(|| panic!("{:?}", report.gaps));
@@ -836,14 +952,74 @@ fn 鉄骨門形架構の柱梁と層指標がプロジェクト再読込後も�
 }
 
 #[test]
+fn 表紙は門形架構とエスケープした建物名を示す() {
+    let mut app = App::default();
+    assert!(app.load_model(crate::sample::portal_frame()));
+    let info = ReportInfo {
+        building: "A<棟>".into(),
+        ..Default::default()
+    };
+    app.set_calculation_report_info(info.clone()).unwrap();
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    assert!(files["index.html"].contains("A&lt;棟&gt;"));
+    assert_eq!(files["index.html"].matches("<polyline ").count(), 3);
+    assert!(files["index.html"].contains("線図で見る"));
+    assert!(files["index.html"].contains(r#"class="profile""#));
+    assert!(!files["html/04_構造計算モデル.html"].contains("架構パース"));
+    assert!(html::cover(&Model::default(), &info).is_empty());
+}
+
+#[test]
+fn 計算書は解析と検定があっても建物モデルを一度だけ掲載する() {
+    let app = beam();
+    let report = Report::collect(&app).unwrap();
+    assert!(!report.checks.bars.is_empty());
+    assert!(report.inputs.len() >= 2);
+    let (chapters, _) = report.chapters().unwrap();
+    let model = chapters
+        .iter()
+        .find(|c| c.title == "04　構造計算モデル")
+        .unwrap();
+    let sections: Vec<_> = model
+        .figures()
+        .filter(|f| f.file.starts_with("figures/sections/"))
+        .collect();
+    assert_eq!(sections.len(), app.core.model.sections.len());
+    assert!(sections.iter().all(|f| !f
+        .gaps
+        .iter()
+        .any(|gap| gap.contains("主筋中心の検定時記録なし"))));
+    let files = report.files().unwrap();
+    for (chapter, tables) in [
+        ("02_使用構造材料", &["材料一覧", "材料の使用部位"][..]),
+        (
+            "04_構造計算モデル",
+            &["拘束・支点ばね", "部材", "断面・配筋", "断面性能"][..],
+        ),
+    ] {
+        let md = &files[&format!("markdown/{chapter}.md")];
+        let html = &files[&format!("html/{chapter}.html")];
+        for title in tables {
+            assert_eq!(md.matches(&format!("## {title}\n")).count(), 1, "{title}");
+            assert_eq!(
+                html.matches(&format!("<h2>{title}</h2>")).count(),
+                1,
+                "{title}"
+            );
+        }
+        assert!(!md.contains("生成時") && !md.contains("検定時入力"));
+    }
+}
+
+#[test]
 fn 全章と図面が同じ版の計算記録を参照し根拠を逆引きできる() {
     let app = beam();
     let report = Report::collect(&app).unwrap();
     let files = report.files().unwrap();
     let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
     assert_eq!(manifest["report_id"], report.id);
-    assert_eq!(manifest["schema_version"], 11);
-    assert!(files["index.html"].contains("形式版 11"));
+    assert_eq!(manifest["schema_version"], 12);
+    assert!(files["index.html"].contains("形式版 12"));
     assert!(files["index.html"].contains(&report.id));
     assert_eq!(
         files["data/checks.json"],
@@ -911,7 +1087,7 @@ fn 全章と図面が同じ版の計算記録を参照し根拠を逆引きで�
 }
 
 #[test]
-fn 検定成分から算出方法と計算時の材料をたどり材料から逆引きできる() {
+fn 検定成分から算出方法と共通の材料をたどり材料から逆引きできる() {
     let app = beam();
     let report = Report::collect(&app).unwrap();
     let files = report.files().unwrap();
@@ -924,14 +1100,8 @@ fn 検定成分から算出方法と計算時の材料をたどり材料から�
         .iter()
         .find(|c| c.method_id == "rc-bending")
         .unwrap();
-    let snapshot = &report
-        .sources
-        .iter()
-        .find(|s| s.kind == ResultInputKey::Design)
-        .unwrap()
-        .snapshot_id;
-    let section = format!("section-{snapshot}-{}", p.section.unwrap().0);
-    let material = format!("material-{snapshot}-0");
+    let section = format!("section-current-{}", p.section.unwrap().0);
+    let material = "material-current-0";
     let linked = |from: &str, to: &str| {
         assert!(
             loc[from]["related"]
@@ -950,7 +1120,7 @@ fn 検定成分から算出方法と計算時の材料をたどり材料から�
             "{to} → {from}"
         );
     };
-    linked(&section, &material);
+    linked(&section, material);
     linked(&p.evidence_id, &section);
     linked(&c.evidence_id, &p.evidence_id);
     linked(&c.evidence_id, "method-rc-bending");
@@ -960,10 +1130,7 @@ fn 検定成分から算出方法と計算時の材料をたどり材料から�
     );
     linked(&format!("forces-{}", c.evidence_id), &c.evidence_id);
     linked("requirement-C31", &c.evidence_id);
-    assert!(loc[&material]["pointer"]
-        .as_str()
-        .unwrap()
-        .contains("/calculation_inputs/"));
+    assert_eq!(loc[material]["pointer"], "/current/materials/0");
     let current = &loc["material-current-0"]["backlinks"];
     assert!(current.as_array().unwrap().iter().all(|id| {
         let id = id.as_str().unwrap();
@@ -1206,7 +1373,7 @@ fn 上階の支点反力と反力モーメントを全支点合計と区別し�
     model.load_cases[0].member.clear();
     model.load_cases[0].nodal = vec![NodalLoad::manual(
         NodeId(2),
-        [0., 0., -12345., 0., -3200., 0.],
+        [0., 0., -12346., 0., -3200000., 0.],
     )];
     let mut app = App::default();
     assert!(app.load_model(model));
@@ -1223,9 +1390,9 @@ fn 上階の支点反力と反力モーメントを全支点合計と区別し�
             .find(|(node, _)| *node == NodeId(2))
             .unwrap()
             .1,
-        [0., 0., 12345., 0., 3200., 0.]
+        [0., 0., 12346., 0., 3200000., 0.]
     );
-    assert_eq!(reactions.total_n, [0., 0., 12345.]);
+    assert_eq!(reactions.total_n, [0., 0., 12346.]);
     assert_eq!(reactions.nodes.len(), 3);
     let files = report.files().unwrap();
     let svg = files
@@ -1236,8 +1403,9 @@ fn 上階の支点反力と反力モーメントを全支点合計と区別し�
     assert!(
         svg.contains("支点反力図")
             && svg.contains("支点 #2")
-            && svg.contains("Fz 12345")
-            && svg.contains("My 3200")
+            && svg.contains("Fz 12.35")
+            && svg.contains("My 3.20")
+            && svg.contains("kNm")
     );
     assert!(svg.contains(&format!("06_応力解析.html#{}", a.reaction_id(2))));
     assert!(!svg.contains("支点 #0"));
@@ -1248,8 +1416,8 @@ fn 記録値を再集計せず欠落した反力を補完しない() {
     let mut app = portal_with_axes();
     let result = &mut app.core.scoped.results.as_mut().unwrap().statics_mut()[0].1;
     result.support_reactions.as_mut().unwrap().total_n[2] = 123456.75;
-    result.member_forces[0].1.at[0].1 = [17., -23., 31., -40., 56., -67.];
-    result.disp[2][0] = 0.125;
+    result.member_forces[0].1.at[0].1 = [17654., -23000., 31000., -4030000., 5640000., -6750000.];
+    result.disp[2] = [0.125, -0.0000001, 0., 0.00123456, 0., 0.];
     app.core.model.axes[0].axes[0].name = "編集後".into();
     let report = Report::collect(&app).unwrap();
     let files = report.files().unwrap();
@@ -1261,23 +1429,30 @@ fn 記録値を再集計せず欠落した反力を補完しない() {
         .iter()
         .find(|c| c.title == "06　応力解析")
         .unwrap();
-    assert!(analysis.blocks.iter().any(|b|matches!(b,sepika_pdf::Block::Table{rows,..} if rows.iter().any(|r|r.cells.iter().any(|c|c.contains("123456.75"))))));
+    assert!(analysis.blocks.iter().any(|b|matches!(b,sepika_pdf::Block::Table{rows,..} if rows.iter().any(|r|r.cells.iter().any(|c|c.contains("123.46"))))));
     assert!(analysis.blocks.iter().any(|b|matches!(b,sepika_pdf::Block::Figure{svg,items,..} if !svg.is_empty() && !svg.contains("href=") && items.iter().any(|i|i.detail.contains("X 0.125")))));
-    assert!(md.contains("123456.75"));
-    assert!(!md.contains("編集後"));
+    assert!(md.contains("123.46"));
+    assert!(md.contains("|17.65|-23.00|31.00|-4.03|5.64|-6.75|"));
+    assert!(md.contains("|0.125|0.000|0.000|1.235|0.000|0.000|"));
+    assert!(files["html/06_応力解析.html"].contains("Rx (mrad)"));
+    let raw: Value = serde_json::from_str(&files["data/analysis.json"]).unwrap();
+    assert_eq!(raw[0]["reactions"]["total_n"][2], 123456.75);
+    assert_eq!(raw[0]["members"][0][1]["at"][0][1][3], -4030000.);
+    assert_eq!(raw[0]["displacements"][2][3], 0.00123456);
+    assert!(md.contains("編集後通り"));
     for (name, expected) in [
-        ("N", "17"),
-        ("Qy", "-23"),
-        ("Qz", "31"),
-        ("Mx", "-40"),
-        ("My", "56"),
-        ("Mz", "-67"),
+        ("N", "17.65"),
+        ("Qy", "-23.00"),
+        ("Qz", "31.00"),
+        ("Mx", "-4.03"),
+        ("My", "5.64"),
+        ("Mz", "-6.75"),
     ] {
         assert!(
             files
                 .iter()
                 .any(|(path, svg)| path.starts_with("figures/forces/")
-                    && svg.contains("Y1通り")
+                    && svg.contains("編集後通り")
                     && svg.contains(&format!("{name} {expected} "))),
             "{name}"
         );
@@ -1293,7 +1468,7 @@ fn 記録値を再集計せず欠落した反力を補完しない() {
     let (chapters, _) = report.chapters().unwrap();
     let print = serde_json::to_string(&report.print_document(&chapters).unwrap()).unwrap();
     assert!(print.contains("支点反力の記録なし"));
-    assert!(!print.contains("123456.75"));
+    assert!(!print.contains("123.46"));
     assert!(files["markdown/06_応力解析.md"].contains("支点反力の記録なし"));
     assert!(!files.keys().any(|p| p.starts_with("figures/reactions/")));
     assert!(files["data/analysis.json"].contains("\"reactions\": null"));
@@ -1433,7 +1608,7 @@ fn portal_with_axes() -> App {
 }
 
 #[test]
-fn 検定時の通りで図示し通り名の編集と旧記録を混同しない() {
+fn 架構図と検定比図は同じ通り名を使い通りが未記録の検定は配置しない() {
     let mut app = portal_with_axes();
     app.core.model.axes[0].axes[0].name = "更新後".into();
     let files = Report::collect(&app).unwrap().files().unwrap();
@@ -1442,12 +1617,12 @@ fn 検定時の通りで図示し通り名の編集と旧記録を混同しな�
     assert!(elevation.contains("接合節点 #2"));
     assert!(files["html/04_構造計算モデル.html"].contains("更新後通り"));
     let page = &files["html/07_断面検定.html"];
-    assert!(!page.contains("更新後"));
-    assert!(page.contains("Y1通り　略軸組図"));
+    assert!(!page.contains("Y1通り"));
+    assert!(page.contains("更新後通り　略軸組図"));
     assert!(files
         .iter()
         .any(|(path, svg)| path.starts_with("figures/checks/")
-            && svg.contains("Y1通り")
+            && svg.contains("更新後通り")
             && svg.contains("部材 #0")
             && svg.contains("部材 #2")));
     app.core
@@ -1465,6 +1640,28 @@ fn 検定時の通りで図示し通り名の編集と旧記録を混同しな�
     let page = &files["html/07_断面検定.html"];
     assert!(!page.contains("略軸組図"));
     assert!(page.contains("配置外・記録状況"));
+}
+
+#[test]
+fn 大梁中点を結ぶ小梁を表紙と所属階の略伏図に描き断面へリンクする() {
+    let mut app = crate::app::result_contract_tests::direct_secondary_beam_app();
+    let model = &mut app.core.model;
+    for n in &mut model.nodes[..4] {
+        n.story = Some(model.stories[0].id);
+    }
+    let cover = html::cover(model, &ReportInfo::default());
+    assert_eq!(cover.matches("<polyline ").count(), 5);
+    let report = Report::collect(&app).unwrap();
+    let chapters = report.chapters().unwrap().0;
+    let beams: Vec<_> = chapters
+        .iter()
+        .flat_map(document::Chapter::figures)
+        .flat_map(|f| &f.items)
+        .filter(|i| i.detail.starts_with("小梁 #0　"))
+        .collect();
+    assert_eq!(beams.len(), 1);
+    assert_eq!(beams[0].point_mm, Some([2000., 2000.]));
+    assert_eq!(beams[0].target.as_deref(), Some("section-current-0"));
 }
 
 #[test]
@@ -1520,12 +1717,10 @@ fn portal_with_opening() -> App {
 #[test]
 fn 記載状況は確認と保存で一致し通り別に欠落と掲載図を区別する() {
     let mut app = portal_with_axes();
-    let b = app.core.scoped.results.as_mut().unwrap();
-    let layout = &mut b.calculation_records.layouts[0];
-    let mut empty = layout.axes[1].axes[1].clone();
+    let mut empty = app.core.model.axes[1].axes[1].clone();
     empty.name = "X3".into();
     empty.nodes.clear();
-    layout.axes[1].axes.push(empty);
+    app.core.model.axes[1].axes.push(empty);
     let options = ReportOptions {
         route_x: ReportRoute::Route3,
         route_y: ReportRoute::Route2,
@@ -1540,7 +1735,11 @@ fn 記載状況は確認と保存で一致し通り別に欠落と掲載図を�
     assert_eq!(serde_json::to_value(&preview).unwrap(), data);
     let item = |id: &str| preview.iter().find(|r| r.id == id).unwrap();
     assert_eq!(item("C14").x.details.len(), 2);
-    assert_eq!(item("C15").x.details.len(), 3);
+    let elevations = &item("C15").x.details;
+    assert_eq!(elevations.len(), 4);
+    assert!(elevations
+        .iter()
+        .any(|d| d.target.contains("X3通り") && d.status == "図面未作成" && d.figure.is_none()));
     assert!(item("C16")
         .x
         .details
@@ -1965,12 +2164,9 @@ fn 別モデル読込後も出力開始時の記録値と判定と不足を一�
         let page = pages["locations"][id][0]["page"].as_u64().unwrap();
         assert!(row.contains(&format!("#page={page}\"")));
     }
-    for name in [
-        "data/analysis.json",
-        "html/06_応力解析.html",
-        "markdown/06_応力解析.md",
-    ] {
-        assert!(read(name).contains("-123456.75"), "{name}");
+    assert!(read("data/analysis.json").contains("-123456.75"));
+    for name in ["html/06_応力解析.html", "markdown/06_応力解析.md"] {
+        assert!(read(name).contains("-123.46"), "{name}");
     }
     let figures: Value = serde_json::from_str(&read("data/figures.json")).unwrap();
     let fig = figures["figures"]

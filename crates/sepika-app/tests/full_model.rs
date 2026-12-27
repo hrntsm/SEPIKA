@@ -3418,7 +3418,10 @@ fn assert_panel_505_fixture_geometry_and_states(app: &App) {
         }
     }
     combined.sort_unstable();
-    assert_eq!(combined, [12, 15, 18, 21, 24, 27, 30, 33, 42, 46]);
+    assert_eq!(
+        combined,
+        [12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 43, 46, 47, 50, 51, 52, 53]
+    );
     for id in standard.into_iter().chain(staggered) {
         let pair: Vec<_> = checks
             .iter()
@@ -3498,27 +3501,20 @@ fn assert_panel_505_fixture_geometry_and_states(app: &App) {
                 .any(|(n, _)| *n == node.id),
             !staggered.contains(&id)
         );
-        if columns.len() != 2 {
+        if columns.len() == 1 && staggered.contains(&id) {
             assert!(pair.is_empty(), "節点{id}");
-            if staggered.contains(&id) {
-                assert!(checks.iter().any(|check| check.node == node.id
+            assert!(checks.iter().any(|check| check.node == node.id
                     && check.label.starts_with("パネルゾーン(S) 入力診断")
                     && matches!(&check.outcome, CheckOutcome::Skipped { reason } if reason.contains("段違い"))), "節点{id}の段違い診断");
-            }
-            if response.panel_moments.iter().any(|(joint, moment)| {
-                *joint == node.id && moment.iter().any(|component| *component != 0.0)
-            }) {
-                assert!(
-                    scope.is_some_and(|check| matches!(&check.outcome,
-                    CheckOutcome::Skipped { reason } if reason.contains("上下に柱が1本ずつ"))),
-                    "節点{id}の片側柱診断"
-                );
-            }
             continue;
         }
-        assert_eq!(columns[0].1.shape, columns[1].1.shape, "節点{id}");
-        assert_eq!(columns[0].1.area, columns[1].1.area, "節点{id}");
-        assert_eq!(columns[0].1.material, columns[1].1.material, "節点{id}");
+        if columns.len() == 1 {
+            assert!(pair.iter().any(|check|matches!(&check.outcome, CheckOutcome::Checked(r) if r.basis.contains("片側柱"))),"節点{id}");
+        } else {
+            assert_eq!(columns[0].1.shape, columns[1].1.shape, "節点{id}");
+            assert_eq!(columns[0].1.area, columns[1].1.area, "節点{id}");
+            assert_eq!(columns[0].1.material, columns[1].1.material, "節点{id}");
+        }
         for (member, _) in columns {
             let start = model.node(member.nodes[0]).unwrap().coord[2];
             let end = model.node(member.nodes[1]).unwrap().coord[2];
@@ -3586,7 +3582,7 @@ fn assert_panel_505_fixture_geometry_and_states(app: &App) {
     skipped.sort_unstable();
     assert_eq!(skipped, [13, 16, 19, 22, 25, 28, 31, 34]);
     ms_depth_skipped.sort_unstable();
-    assert_eq!(ms_depth_skipped, [14, 17, 20, 23, 26, 29, 32, 35]);
+    assert_eq!(ms_depth_skipped, unequal_ms_depth);
 }
 
 #[test]
