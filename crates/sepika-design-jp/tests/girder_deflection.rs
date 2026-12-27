@@ -283,6 +283,7 @@ fn rc_cantilever_uses_the_confirmed_fixed_end_on_either_side() {
 }
 
 fn add_rc_columns(model: &mut Model, size_mm: f64) {
+    let section = SectionId(model.sections.len() as u32);
     let mut column_section = SectionShape::RcColumnRect {
         b: size_mm,
         d: size_mm,
@@ -299,7 +300,7 @@ fn add_rc_columns(model: &mut Model, size_mm: f64) {
             },
         },
     }
-    .to_section(SectionId(3), "RC柱".into());
+    .to_section(section, "RC柱".into());
     column_section.material = Some(MaterialId(0));
     column_section.rebar_material = Some(MaterialId(1));
     column_section.shear_rebar_material = Some(MaterialId(1));
@@ -313,7 +314,7 @@ fn add_rc_columns(model: &mut Model, size_mm: f64) {
         base.restraint = Dof6Mask::FIXED;
         let mut column = beam.clone();
         column.id = ElemId(model.elements.len() as u32);
-        column.section = Some(SectionId(3));
+        column.section = Some(section);
         column.nodes = [base.id, top].into_iter().collect();
         column.local_axis.ref_vector = [0.0, 1.0, 0.0];
         model.nodes[top.index()].restraint.set_free(Dof::Uz);
@@ -427,6 +428,78 @@ fn 柱芯間6600で内法6000の単純梁は剛域ゼロで両柱面を結ぶ弦
     assert_abs_diff_eq!(deflection.ratio, 2.598586956521739 / 3.0, epsilon = 1e-10);
     assert!(deflection.detail.contains("L=6000.000 mm"));
     assert!(deflection.detail.contains("x=3300.000 mm"));
+}
+
+#[test]
+fn 上下柱の幅や登録順と材端の向きによらず下柱で長期たわみの内法を決める() {
+    use sepika_core::adjacency::NodeAdjacency;
+    use sepika_core::face_distance::{girder_clear_span_faces, girder_column_faces};
+    for (lower_mm, upper_mm, expected_mm) in
+        [(600., 1000., [300., 6300.]), (1000., 600., [500., 6100.])]
+    {
+        let mut model = floor_girder_loaded_only_through_secondary_beams([0.25, 0.75]);
+        for index in [1, 3] {
+            model.nodes[index].coord[0] = 6600.;
+        }
+        add_rc_columns(&mut model, upper_mm);
+        for index in [4, 5] {
+            model.nodes[index].coord[2] = 3000.;
+        }
+        add_rc_columns(&mut model, lower_mm);
+        model.elements[4].nodes.reverse();
+        model.elements[0].end_cond = [EndCondition::Pinned; 2];
+        model.stress_cfg.consider_rigid_zones = false;
+        model.load_cases[0].member = vec![MemberLoad::full_length_uniform(
+            ElemId(0),
+            [0., 0., -1.],
+            6600.,
+            15.,
+        )];
+        let adjacency = NodeAdjacency::primary_frame(&model);
+        let faces = |model: &Model| {
+            girder_clear_span_faces(model, &model.elements[0], &adjacency)
+                .unwrap()
+                .map(Result::unwrap)
+        };
+        let ends = faces(&model);
+        assert_eq!(ends[0].face.columns, [ElemId(4)]);
+        assert_eq!(ends[1].face.columns, [ElemId(5)]);
+        assert!(ends.iter().all(|f| !f.extended));
+        assert_eq!(ends.map(|f| f.face.position_mm), expected_mm);
+        assert!(girder_column_faces(&model, &model.elements[0], &adjacency)
+            .unwrap()
+            .iter()
+            .all(Result::is_err));
+        let report = analyze_long_combination(&model);
+        if lower_mm == 600. {
+            let component = beam_deflection(&report).unwrap_or_else(|| panic!("{report:?}"));
+            assert!(component.detail.contains("L=6000.000 mm"));
+            assert_abs_diff_eq!(component.ratio, 2.598586956521739 / 3., epsilon = 1e-10);
+        } else {
+            assert!(beam_deflection(&report).is_none());
+            assert!(
+                report.member_checks.iter().any(|(id, _, outcome)| {
+                    let detail = match outcome {
+                        CheckOutcome::Checked(result) => &result.detail,
+                        CheckOutcome::Skipped { reason } => reason,
+                    };
+                    *id == ElemId(0)
+                        && detail.contains("省略可")
+                        && detail.contains("L=5600.000 mm")
+                }),
+                "{report:?}"
+            );
+        }
+        model.elements[0].end_offsets_mm = [[0., 0., 100.]; 2];
+        let ends = faces(&model);
+        assert!(ends.iter().all(|f| f.extended));
+        assert_eq!(ends.map(|f| f.face.position_mm), expected_mm);
+        model.elements[0].end_offsets_mm = [[0., 0., 0.]; 2];
+        model.nodes[4].coord[2] = -3000.;
+        assert!(
+            girder_clear_span_faces(&model, &model.elements[0], &adjacency).unwrap()[0].is_err()
+        );
+    }
 }
 
 #[test]

@@ -180,7 +180,31 @@ pub fn girder_column_face_candidates(
     )
 }
 
-/// 内法用の各端の柱面位置 [mm]。実柱面との交差がない端のみ鉛直柱の側面を延長する。
+/// 接続節点から下方へ延びる柱用途の部材か。柱系の判定には節点間の軸を用いる。
+pub fn is_lower_column_at(model: &Model, column: &ElementData, node: crate::ids::NodeId) -> bool {
+    let [a, b] = column.nodes.as_slice() else {
+        return false;
+    };
+    let other = if *a == node {
+        *b
+    } else if *b == node {
+        *a
+    } else {
+        return false;
+    };
+    model
+        .element_section(column)
+        .is_some_and(|s| s.frame_use == Some(FrameSectionUse::Column))
+        && model
+            .node(node)
+            .zip(model.node(other))
+            .is_some_and(|(joint, far)| {
+                far.coord[2] < joint.coord[2]
+                    && crate::geom::is_vertical_axis(joint.coord, far.coord)
+            })
+}
+
+/// 内法用の各端の柱面位置 [mm]。下柱があれば下柱だけを使い、交差しない端のみ鉛直柱の側面を延長する。
 /// i/j順で、延長の有無を併記する。応力の評価位置には使用しない。
 pub fn girder_clear_span_faces(
     model: &Model,
@@ -218,7 +242,7 @@ fn girder_face_candidates(
     elem: &ElementData,
     adjacency: &NodeAdjacency,
     reference: ColumnFaceReference<'_>,
-    mut extension: Option<&mut [bool; 2]>,
+    mut clear_span_extension: Option<&mut [bool; 2]>,
 ) -> Option<[Result<GirderColumnFace, String>; 2]> {
     if !elem.kind.is_primary_frame_support()
         || !model
@@ -254,6 +278,9 @@ fn girder_face_candidates(
             if connected.peek().is_none() {
                 return Err("接続柱がありません".into());
             }
+            let is_lower =
+                |column: &ElementData| is_lower_column_at(model, column, elem.nodes[side]);
+            let use_lower = clear_span_extension.is_some() && connected.clone().any(is_lower);
             let lower = if matches!(reference, ColumnFaceReference::VerticalPanel) {
                 let columns = connected.by_ref().collect::<Vec<_>>();
                 if columns.len() != 2 {
@@ -266,7 +293,10 @@ fn girder_face_candidates(
             } else {
                 None
             };
-            let columns = lower.into_iter().chain(connected);
+            let columns = lower
+                .into_iter()
+                .chain(connected)
+                .filter(|col| !use_lower || is_lower(col));
             let resolve_columns = |reference| {
                 columns.clone().filter_map(move |col| {
                     model
@@ -283,7 +313,7 @@ fn girder_face_candidates(
                 })
             };
             let mut candidates = resolve_columns(reference).peekable();
-            if let Some(extended) = extension.as_deref_mut() {
+            if let Some(extended) = clear_span_extension.as_deref_mut() {
                 if candidates.peek().is_none() {
                     candidates = resolve_columns(ColumnFaceReference::ExtendedVertical).peekable();
                     extended[side] = true;

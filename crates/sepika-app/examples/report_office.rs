@@ -447,7 +447,7 @@ fn report_info(model: &Model) -> ReportInfo {
             ("floor_area", "437.4"),
             (
                 "policy",
-                "固定荷重・積載荷重とX・Y方向の地震力による静的解析と断面検定。",
+                "固定荷重・積載荷重とX・Y方向の地震力による静的解析と断面検定。2FのRC大梁の長期たわみは、梁を下から支えるRC柱C1の側面間を内法とする。",
             ),
             (
                 "assumptions",
@@ -580,14 +580,13 @@ fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を�
     }) {
         assert_eq!(girder.end_offsets_mm, [[0.; 3]; 2]);
         if model.element_section(girder).unwrap().name == "G1" {
-            if model.node(girder.nodes[0]).unwrap().coord[2] == -325. {
-                let [i, j] =
-                    sepika_core::face_distance::girder_column_faces(model, girder, &adjacency)
-                        .unwrap()
-                        .map(Result::unwrap);
-                assert_eq!(i.position_mm, 300.);
-                assert_eq!(j.length_mm - j.position_mm, 300.);
-            }
+            let [i, j] =
+                sepika_core::face_distance::girder_clear_span_faces(model, girder, &adjacency)
+                    .unwrap()
+                    .map(Result::unwrap);
+            assert!(!i.extended && !j.extended);
+            assert_eq!(i.face.position_mm, 300.);
+            assert_eq!(j.face.length_mm - j.face.position_mm, 300.);
             rc_count += 1;
         }
     }

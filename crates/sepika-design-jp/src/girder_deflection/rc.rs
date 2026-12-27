@@ -4,7 +4,9 @@ use crate::design_load::{DesignLoad, LoadDuration, MemberDesignLoad};
 use crate::LoadTerm;
 use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::dof::Dof;
-use sepika_core::face_distance::{girder_clear_span_faces, girder_column_faces, GirderSpanFace};
+use sepika_core::face_distance::{
+    girder_clear_span_faces, girder_column_faces, is_lower_column_at, GirderSpanFace,
+};
 use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
 use sepika_core::model::{
     Constraint, ElementData, ElementKind, EndCondition, FrameSectionUse, Model, PlateAssignment,
@@ -361,23 +363,9 @@ fn has_vertical_support(
         return false;
     };
     node.restraint.is_fixed(Dof::Uz)
-        || adjacency.elements_at(model, node_id).any(|element| {
-            element.id != member
-                && model
-                    .element_section(element)
-                    .is_some_and(|section| section.frame_use == Some(FrameSectionUse::Column))
-                && element
-                    .nodes
-                    .iter()
-                    .copied()
-                    .filter(|&id| id != node_id)
-                    .any(|other| {
-                        model.node(other).is_some_and(|other| {
-                            other.coord[2] < node.coord[2]
-                                && sepika_core::geom::is_vertical_axis(node.coord, other.coord)
-                        })
-                    })
-        })
+        || adjacency
+            .elements_at(model, node_id)
+            .any(|element| element.id != member && is_lower_column_at(model, element, node_id))
 }
 
 fn maximum(
