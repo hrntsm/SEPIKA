@@ -3761,6 +3761,8 @@ fn panel_758_model(angle_deg: f64) -> Model {
     model
 }
 
+mod column_beam_ratio;
+
 fn panel_758_checks(
     model: &Model,
     local_forces: &[[f64; 6]],

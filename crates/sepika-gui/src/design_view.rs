@@ -935,6 +935,37 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
         .map(|r| check_view::joint_rows(&r.joint_checks))
         .unwrap_or_default();
     if let Some(results) = current {
+        if !results.column_beam_ratios.is_empty() {
+            ui.add_space(12.0);
+            ui.strong("冷間成形角形鋼管の柱梁耐力比・階別比較（参考）");
+            ui.label("節点の分母は梁耐力の和、階計は接合部ごとの比較値の和です。総合判定・耐力低減には使用しません。");
+            let [floor, node, axis, scope, columns, denominator, ratio, limit, status, detail] =
+                check_view::COLUMN_BEAM_HEADINGS;
+            crate::table_util::standard_table(
+                ui,
+                "column_beam_ratios",
+                &[
+                    Col::label(floor),
+                    Col::label(node),
+                    Col::label(axis),
+                    Col::name(scope),
+                    Col::wide_num(columns),
+                    Col::wide_num(denominator),
+                    Col::num(ratio),
+                    Col::num(limit),
+                    Col::label(status),
+                    Col::text(detail),
+                ],
+                results.column_beam_ratios.len(),
+                |row| {
+                    for cell in
+                        check_view::column_beam_cells(&results.column_beam_ratios[row.index()])
+                    {
+                        row.col(|ui| crate::table_util::text_cell(ui, &cell));
+                    }
+                },
+            );
+        }
         floor_design_section(ui, app, results);
     }
     if let Some((elem, position)) = evidence {

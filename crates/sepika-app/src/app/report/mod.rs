@@ -220,6 +220,7 @@ struct Reference<'a> {
 
 #[derive(Serialize)]
 struct Load<'a> {
+    column_beam_ratios: &'a [sepika_design_jp::steel::column_beam::ColumnBeamRatio],
     route_two_stories: &'a [sepika_design_jp::steel_route_two::SteelRouteTwoStory],
     key: ResultInputKey,
     name: String,

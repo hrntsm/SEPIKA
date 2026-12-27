@@ -251,6 +251,7 @@ pub struct MemberDesignCheckReport<Members = Vec<(ElemId, f64, CheckOutcome)>> {
     /// 材軸ねじりとそれを含む組合せを含まない。
     pub member_checks: Members,
     pub route_two_stories: Vec<crate::steel_route_two::SteelRouteTwoStory>,
+    pub column_beam_ratios: Vec<crate::steel::column_beam::ColumnBeamRatio>,
     pub diagnostics: Vec<sepika_core::diagnostic::Diagnostic>,
     /// 一部未算定のRC断面で確定した曲げ・せん断。総合判定には含めない。
     pub rc_section_references: Vec<(ElemId, f64, CheckResult)>,
@@ -263,7 +264,7 @@ pub struct MemberDesignCheckReport<Members = Vec<(ElemId, f64, CheckOutcome)>> {
     )>,
     /// 鋼大梁の長期たわみの参考値または理由。検定比・合否には含めない。
     pub steel_deflection_references: Vec<(ElemId, String)>,
-    /// 節点単位検定（柱梁接合部・パネルゾーン・冷間成形耐力比）。
+    /// 節点単位検定（柱梁接合部・仕口パネル）。
     pub joint_checks: Vec<crate::joint_wiring::JointCheck>,
     /// 元壁版・生成要素・荷重キー・検定種別ごとの壁検定。
     pub wall_checks: Vec<crate::wall_check::WallCheck>,
@@ -3342,6 +3343,7 @@ fn run_member_design_checks_impl(
     };
     Ok(MemberDesignCheckReport {
         route_two_stories: Vec::new(),
+        column_beam_ratios: Vec::new(),
         diagnostics,
         member_checks,
         rc_section_references,

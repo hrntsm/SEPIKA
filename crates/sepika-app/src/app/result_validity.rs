@@ -391,6 +391,7 @@ impl ResultsBundle {
             || !self.member_checks.is_empty()
             || !self.rc_column_ductility_advisories.is_empty()
             || !self.rc_section_references.is_empty()
+            || !self.column_beam_ratios.is_empty()
             || !self.joint_checks.is_empty()
             || !self.wall_checks.is_empty()
             || !self.beam_checks.is_empty()

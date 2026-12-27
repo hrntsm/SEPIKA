@@ -39,7 +39,7 @@ pub struct SteelRouteTwoStory {
 pub struct RouteTwoCases<'a> {
     pub earthquake: &'a LoadCase,
     pub sign: f64,
-    axis: usize,
+    pub(crate) axis: usize,
 }
 
 pub fn route_two_cases<'a>(load: &MemberDesignLoad<'a>) -> Result<RouteTwoCases<'a>, String> {
@@ -332,7 +332,7 @@ fn required_response<'a>(
         .ok_or_else(|| format!("部材 {} の断面力がありません", id.0))
 }
 
-fn amplified_member_forces(
+pub(crate) fn amplified_member_forces(
     total: &MemberForces,
     gravity: &MemberForces,
     seismic: &MemberForces,

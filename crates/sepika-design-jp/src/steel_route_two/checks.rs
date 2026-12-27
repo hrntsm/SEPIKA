@@ -88,6 +88,7 @@ impl From<MemberDesignCheckReport> for ScopedReport {
                 })
                 .collect(),
             route_two_stories: report.route_two_stories,
+            column_beam_ratios: report.column_beam_ratios,
             joint_checks: report.joint_checks,
             wall_checks: report.wall_checks,
             diagnostics: report.diagnostics,

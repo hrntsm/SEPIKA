@@ -40,6 +40,9 @@ pub fn group_member_checks(flat: Vec<(ElemId, PositionCheck)>) -> Vec<MemberChec
 
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FrameChecks {
+    /// 柱梁耐力比の参考比較。最大検定比・総合判定には含めない。
+    #[serde(default)]
+    pub column_beam_ratios: Vec<crate::steel::column_beam::ColumnBeamRatio>,
     #[serde(default)]
     pub route_two_stories: Vec<crate::steel_route_two::SteelRouteTwoStory>,
     #[serde(default)]

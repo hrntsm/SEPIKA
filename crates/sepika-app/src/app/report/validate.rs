@@ -329,6 +329,14 @@ impl Report<'_> {
             }
         }
         for l in &self.checks.loads {
+            for row in l.column_beam_ratios {
+                if let Ok(v) = row.result {
+                    finite(
+                        "柱梁耐力比",
+                        &[v.columns_nmm, v.denominator_nmm, v.lower_limit, v.ratio()].map(Some),
+                    )?;
+                }
+            }
             for s in l.route_two_stories {
                 finite("ルート2割増し", &[s.total_n, s.brace_n, s.factor].map(Some))?;
             }

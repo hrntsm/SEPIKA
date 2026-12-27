@@ -85,6 +85,7 @@ pub fn check_frames<'a>(
             });
             match result {
                 Ok(report) => CheckStatus::Checked(FrameChecks {
+                    column_beam_ratios: report.column_beam_ratios,
                     route_two_stories: report.route_two_stories,
                     member_checks: group_member_checks(report.member_checks),
                     diagnostics: report.diagnostics,
@@ -262,6 +263,12 @@ impl DesignRun<'_> {
             report.skip_missing_frame_gravity(model, reason);
         }
         if is_seismic_combo {
+            report.column_beam_ratios = sepika_design_jp::steel::column_beam::evaluate(
+                &load,
+                member_forces,
+                gravity_forces,
+                |id| case_response(id).map(|r| r.member_forces.as_slice()),
+            );
             let wall_gravity = requirements.wall_gravity(gravity_forces, gravity_error.as_deref());
             report
                 .wall_checks

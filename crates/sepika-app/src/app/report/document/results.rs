@@ -258,6 +258,28 @@ impl Report<'_> {
     }
 
     pub(super) fn sections(&self, c: &mut Chapter) {
+        for (i, load) in self.checks.loads.iter().enumerate() {
+            if load.column_beam_ratios.is_empty() {
+                continue;
+            }
+            let t = c.table(
+                format!(
+                    "冷間成形角形鋼管の柱梁耐力比・階別比較（参考）　{}",
+                    load.name
+                ),
+                &crate::check_view::COLUMN_BEAM_HEADINGS,
+            );
+            for (j, row) in load.column_beam_ratios.iter().enumerate() {
+                t.row(crate::check_view::column_beam_cells(row).into())
+                    .at(
+                        format!("column-beam-{i}-{j}"),
+                        &load.name,
+                        format!("/loads/{i}/column_beam_ratios/{j}"),
+                    )
+                    .source(self.checks.source_id.as_ref())
+                    .source(load.source_id.as_ref());
+            }
+        }
         for (i, l) in self.checks.loads.iter().enumerate() {
             let Some(dir) = self.load_direction(&l.key) else {
                 continue;

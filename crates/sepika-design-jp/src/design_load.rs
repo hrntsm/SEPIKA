@@ -56,7 +56,7 @@ fn standard_cases(
         .filter(move |case| SeismicDir::from_standard_case(case) == Some(dir))
 }
 
-fn index_member_rows(
+pub(crate) fn index_member_rows(
     forces: &[(ElemId, MemberForces)],
 ) -> HashMap<ElemId, Option<&(ElemId, MemberForces)>> {
     let mut rows = HashMap::with_capacity(forces.len());
@@ -257,7 +257,7 @@ impl GravityRequirements {
         Self {
             frame: !damage_control || mixed_beam_positions || capture_rc_column_faces,
             wall: needs_wall_gravity,
-            steel: steel_route_two,
+            steel: steel_route_two || crate::steel::column_beam::has_target(design_model),
             beam_faces: capture_qd1_faces,
             column_faces: capture_rc_column_faces,
         }
