@@ -1,0 +1,5 @@
+# 新UIの描画と入力をWindows向けの画面に閉じる
+
+Status: accepted
+
+大規模架構の編集応答とRust中心の依存管理を優先し、新UIはWindowsでGPUIの操作面とwgpuの描画面をDirectCompositionで合成する。ブラウザとの画面共通化は初期の対象から外し、Linux側での解析や別のクライアントからの利用を妨げないよう、[ADR 0257](0257-crate-dependencies.md) のアプリケーションAPIを境界にする。この判断の対象は新UIの構成であり、既存GUIの廃止時期や解析方式の変更は含めない。
