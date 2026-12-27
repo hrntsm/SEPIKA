@@ -174,6 +174,9 @@ pub struct State {
     pub plot: Plot,
     pub plot_step: i8,
     pub plot_values: bool,
+    pub detail: bool,
+    pub cursor_mm: Option<f64>,
+    pub weak_axis: bool,
     pub level: usize,
     pub layer: usize,
     pub cameras: [Camera; 3],
@@ -212,6 +215,9 @@ impl Default for State {
             plot: Plot::Force(ForceComponent::Mz),
             plot_step: 0,
             plot_values: true,
+            detail: true,
+            cursor_mm: None,
+            weak_axis: false,
             level: 2,
             layer: 0,
             cameras: [Camera::default(); 3],
@@ -257,7 +263,9 @@ impl State {
         } else {
             0.
         };
-        let inspector = if self.inspect {
+        let inspector = if self.inspect && self.show_detail() {
+            (w * 0.35).clamp(348., 540.)
+        } else if self.inspect {
             if w >= 1160. { 233. } else { 208. }
         } else {
             0.
@@ -332,6 +340,19 @@ impl State {
     pub fn active_plot(&self) -> Option<Plot> {
         (self.stage == 3 && self.project.linear.is_some()).then_some(self.plot)
     }
+    pub fn show_detail(&self) -> bool {
+        self.detail
+            && self.active_plot().is_some()
+            && self.selected.is_some_and(|i| {
+                self.project.members[i].element.is_some_and(|index| {
+                    let id = self.project.model().elements[index].id;
+                    self.project
+                        .linear
+                        .as_ref()
+                        .is_some_and(|p| p.response.members.contains_key(&id))
+                })
+            })
+    }
     pub fn load(&mut self, p: Project) {
         self.stage = 0;
         self.plot_step = 0;
@@ -398,6 +419,8 @@ impl State {
             .all(|&p| self.project.axes[self.axis].contains(p))
     }
     pub fn select(&mut self, ids: impl IntoIterator<Item = usize>, mode: Selection) {
+        self.cursor_mm = None;
+        self.detail = true;
         self.segment = mode == Selection::Segment;
         self.part = 0;
         if matches!(mode, Selection::Replace | Selection::Segment) {
@@ -414,6 +437,9 @@ impl State {
         }
         if self.selected.is_some_and(|i| !self.selection.contains(&i)) {
             self.selected = self.selection.last().copied()
+        }
+        if self.show_detail() {
+            self.inspect = true;
         }
     }
     pub fn describe(&self, i: usize) -> String {

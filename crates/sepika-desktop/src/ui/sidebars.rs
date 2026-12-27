@@ -221,6 +221,13 @@ impl Controls<'_, '_> {
         if let (Some(preview), Some(el)) = (&p.linear, m.element)
             && let Some(rows) = preview.response.members.get(&p.model().elements[el].id)
         {
+            if s.active_plot().is_some() {
+                box_ = box_.child(
+                    self.button("部材詳細図", Action::Detail(true), false)
+                        .bg(rgb(c.mint))
+                        .w_full(),
+                );
+            }
             let nodes_only = matches!(s.active_plot(), Some(Plot::Reaction(_) | Plot::Deformation));
             if !nodes_only {
                 for (j, pair) in rows.windows(2).enumerate() {

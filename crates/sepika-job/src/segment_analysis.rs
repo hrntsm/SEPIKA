@@ -201,6 +201,53 @@ mod tests {
         assert_eq!(jump.len(), 2);
         six(jump[0].1, fi, 1e-5);
         six(jump[1].1, fj, 1e-5);
+        for result in [&before, &after] {
+            let cut = result.member_cut_mm(HOST, 2400.).unwrap();
+            six(cut.forces, [0., 10000., 0., 0., 0., 0.], 1e-5);
+            six(cut.j_side.unwrap(), [0.; 6], 1e-5);
+            for (x_mm, qy_n) in [(2399.99, 10000.), (2400.01, 0.)] {
+                let side = result.member_cut_mm(HOST, x_mm).unwrap();
+                close(side.forces[1], qy_n, 1e-5);
+                assert!(side.j_side.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn 材軸比を往復すると丸めが生じる集中荷重点でも両側を返す() {
+        let mut m = cantilever();
+        m.load_cases[0].member.push(MemberLoad::manual(
+            HOST,
+            DOWN,
+            MemberLoadKind::Point { a: 1505., p: 3500. },
+        ));
+        let response = run(&m, "P");
+        let at = response.member_cut_mm(HOST, 1505.).unwrap();
+        close(at.forces[1], 3500., 1e-5);
+        close(at.j_side.unwrap()[1], 0., 1e-5);
+    }
+
+    #[test]
+    fn 等分布荷重の描画点間と連続な分割点の断面力を元材の距離で求める() {
+        let mut m = cantilever();
+        m.load_cases[0]
+            .member
+            .push(MemberLoad::full_length_uniform(HOST, DOWN, 6000., 2.));
+        cut(&mut m, 2400.);
+        let response = run(&m, "P");
+        let probe = |x_mm| response.member_cut_mm(HOST, x_mm).unwrap();
+        let middle = probe(3211.5);
+        six(middle.forces, [0., 5577., 0., 0., 0., -7775732.25], 1e-5);
+        assert!(middle.j_side.is_none());
+        let split = probe(2400.);
+        for f in [split.forces, split.j_side.unwrap()] {
+            six(f, [0., 7200., 0., 0., 0., -12960000.], 1e-5);
+        }
+        six(probe(0.).forces, [0., 12000., 0., 0., 0., -36e6], 1e-5);
+        six(probe(6000.).forces, [0.; 6], 1e-5);
+        for x_mm in [f64::NAN, -0.1, 6000.1] {
+            assert!(response.member_cut_mm(HOST, x_mm).is_err());
+        }
     }
 
     #[test]

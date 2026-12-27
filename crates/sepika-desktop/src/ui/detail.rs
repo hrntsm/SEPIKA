@@ -1,0 +1,339 @@
+use super::*;
+use crate::scene::results::color;
+use gpui::{PathBuilder, canvas, point};
+
+const MARGIN: f32 = 17.;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Station {
+    mm: f64,
+    name: &'static str,
+}
+
+fn read_position(stops: &[Station], x: f32, width: f32, free: bool) -> f64 {
+    let length_mm = stops.last().unwrap().mm;
+    let x_mm = f64::from(x.clamp(0., width)) * length_mm / f64::from(width);
+    if !free
+        && let Some(stop) = stops
+            .iter()
+            .min_by(|a, b| (a.mm - x_mm).abs().total_cmp(&(b.mm - x_mm).abs()))
+        && (stop.mm - x_mm).abs() * f64::from(width) <= 5. * length_mm
+    {
+        return stop.mm;
+    }
+    x_mm.clamp(0., length_mm)
+}
+
+fn components(weak: bool) -> [ForceComponent; 3] {
+    use ForceComponent::*;
+    if weak { [My, Qz, N] } else { [Mz, Qy, N] }
+}
+
+fn reading(v: f64) -> String {
+    if v != 0. && (v.abs() < 0.0005 || v.abs() >= 100000.) {
+        format!("{v:.2e}")
+    } else {
+        sidebars::values([v], 3)
+    }
+}
+
+fn chart(
+    samples: &[(f64, [f64; 6])],
+    stops: &[Station],
+    cursor_mm: f64,
+    component: ForceComponent,
+    readings: &[f64],
+    c: Colors,
+) -> impl IntoElement + use<> {
+    let length_mm = stops.last().unwrap().mm;
+    let k = component.force_index();
+    let peak = samples.iter().map(|(_, f)| f[k].abs()).fold(0., f64::max);
+    let scale = component.plot_sign() / peak.max(0.001 / component.display_scale());
+    let data: Vec<_> = samples
+        .iter()
+        .map(|&(mm, f)| (mm / length_mm, f[k]))
+        .collect();
+    let guides: Vec<_> = stops.iter().map(|s| s.mm / length_mm).collect();
+    let dots: Vec<_> = readings.iter().map(|&v| (v * scale, color(v))).collect();
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let [x, y] = xy(bounds.origin);
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+            let pos = |t: f64, value: f64| {
+                point(
+                    px(x + t as f32 * w),
+                    px(y + h * 0.5 - value as f32 * (h * 0.5 - 5.)),
+                )
+            };
+            let mut stroke = |a, b, thick: f32, ink: u32| {
+                let mut path = PathBuilder::stroke(px(thick));
+                path.move_to(a);
+                path.line_to(b);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, rgb(ink))
+                }
+            };
+            for t in [0.25, 0.5, 0.75] {
+                stroke(pos(t, -1.), pos(t, 1.), 1., c.rail);
+            }
+            for t in guides {
+                stroke(pos(t, -1.), pos(t, 1.), 1., c.line);
+            }
+            stroke(pos(0., 0.), pos(1., 0.), 1.2, 0x94aaa4);
+            for pair in data.windows(2) {
+                let [(ta, a), (tb, b)] = [pair[0], pair[1]];
+                let p = pos(ta, a * scale);
+                let q = pos(tb, b * scale);
+                if ta == tb {
+                    if a != b {
+                        stroke(p, q, 1.3, 0x96a4a0)
+                    }
+                } else if a * b < 0. {
+                    let z = pos(ta + (tb - ta) * a / (a - b), 0.);
+                    stroke(p, z, 2., color(a));
+                    stroke(z, q, 2., color(b));
+                } else {
+                    stroke(
+                        p,
+                        q,
+                        2.,
+                        if a == 0. && b == 0. {
+                            c.beam
+                        } else {
+                            color(if a == 0. { b } else { a })
+                        },
+                    );
+                }
+            }
+            let t = cursor_mm / length_mm;
+            stroke(pos(t, -1.1), pos(t, 1.1), 1.5, ORANGE);
+            for (v, ink) in dots {
+                let center = pos(t, v);
+                let a = center - point(px(0.), px(3.5));
+                let b = center + point(px(0.), px(3.5));
+                stroke(a, b, 9., WHITE);
+                stroke(a, b, 6., ink);
+            }
+        },
+    )
+    .size_full()
+}
+
+impl Controls<'_, '_> {
+    pub(super) fn detail(&self, f: &Frame, w: f32) -> gpui::AnyElement {
+        let s = self.s;
+        if !s.show_detail() {
+            return self.inspector(f, w).into_any_element();
+        }
+        let c = self.c;
+        let project = &s.project;
+        let m = &project.members[s.selected.unwrap()];
+        let id = project.model().elements[m.element.unwrap()].id;
+        let result = &project.linear.as_ref().unwrap().response;
+        let rows = &result.members[&id];
+        let mut samples = Vec::new();
+        let mut stops = Vec::new();
+        for (i, r) in rows.iter().enumerate() {
+            stops.push(Station {
+                mm: r.segment.range_mm[0],
+                name: if i == 0 { "i端" } else { "分割点" },
+            });
+            let start = samples.len();
+            samples.extend(r.samples_mm());
+            for pair in samples[start..].windows(2) {
+                if pair[0].0 == pair[1].0 {
+                    stops.push(Station {
+                        mm: pair[0].0,
+                        name: "集中荷重",
+                    });
+                }
+            }
+        }
+        let Some(last) = rows.last().map(|r| r.segment.range_mm[1]) else {
+            return self.inspector(f, w).into_any_element();
+        };
+        stops.push(Station {
+            mm: last,
+            name: "j端",
+        });
+        let default_mm = if stops.len() > 2 {
+            stops[1].mm
+        } else {
+            last / 2.
+        };
+        let x_mm = s
+            .cursor_mm
+            .filter(|x| (0.0..=last).contains(x))
+            .unwrap_or(default_mm);
+        let label = stops
+            .iter()
+            .find(|v| v.mm == x_mm)
+            .map_or("材内", |s| s.name);
+        let left = w - f.inspector;
+        let width = f.inspector - MARGIN * 2.;
+        let height = f.bottom - f.top;
+        let step = ((height - 134.) / 3.).max(49.);
+        let mut panel = at(left, f.top, f.inspector, height)
+            .id("member-detail")
+            .overflow_y_scroll()
+            .bg(rgb(WHITE))
+            .text_size(px(12.))
+            .child(
+                at(0., 0., f.inspector, 36.)
+                    .flex()
+                    .items_center()
+                    .px(px(9.))
+                    .bg(rgb(c.mint))
+                    .child(bold("部材詳細図").text_size(px(14.)))
+                    .child(
+                        bold(format!(
+                            "　{}  {}　{}",
+                            project.mark(m),
+                            m.key,
+                            result.loads.name
+                        ))
+                        .flex_1()
+                        .truncate(),
+                    )
+                    .child(self.button("部材情報", Action::Detail(false), false))
+                    .child(self.button("閉じる", Action::Inspector, false)),
+            )
+            .child(
+                at(9., 40., f.inspector - 18., 28.)
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(self.button("Mz・Qy", Action::DetailAxis(false), !s.weak_axis))
+                    .child(self.button("My・Qz", Action::DetailAxis(true), s.weak_axis))
+                    .child(spacer())
+                    .child(format!("{} 区間　L = {last:.1} mm", rows.len())),
+            )
+            .child(
+                at(9., 73., f.inspector - 18., 29.)
+                    .rounded(px(7.))
+                    .bg(rgb(PEACH))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        self.button(
+                            "◀",
+                            Action::Station(
+                                stops
+                                    .iter()
+                                    .rev()
+                                    .find(|v| v.mm < x_mm)
+                                    .map_or(0., |v| v.mm),
+                            ),
+                            false,
+                        ),
+                    )
+                    .child(bold(format!("{label}　i端から {x_mm:.2} mm")).text_color(rgb(HOT)))
+                    .child(self.button(
+                        "▶",
+                        Action::Station(stops.iter().find(|v| v.mm > x_mm).map_or(last, |v| v.mm)),
+                        false,
+                    )),
+            );
+        let cut = match result.member_cut_mm(id, x_mm) {
+            Ok(cut) => cut,
+            Err(reason) => {
+                return panel
+                    .child(at(10., 110., width, 50.).text_color(rgb(HOT)).child(reason))
+                    .into_any_element();
+            }
+        };
+        let snap_stops = stops.clone();
+        let mut graphs = at(0., 106., f.inspector, step * 3.)
+            .cursor(gpui::CursorStyle::Crosshair)
+            .on_mouse_move(self.cx.listener(move |shell, e: &MouseMoveEvent, _, cx| {
+                if e.pressed_button.is_some() {
+                    return;
+                }
+                let x = xy(e.position)[0] - left - MARGIN;
+                let mm = read_position(&snap_stops, x, width, e.modifiers.alt);
+                if shell.state.cursor_mm != Some(mm) {
+                    shell.state.cursor_mm = Some(mm);
+                    cx.notify();
+                }
+            }));
+        for (i, component) in components(s.weak_axis).into_iter().enumerate() {
+            let y = step * i as f32;
+            let title = ["曲げ", "せん断", "軸力"][i];
+            let values: Vec<_> = std::iter::once(cut.forces)
+                .chain(cut.j_side)
+                .map(|v| v[component.force_index()])
+                .collect();
+            let mut heading = at(9., y, f.inspector - 18., 22.)
+                .flex()
+                .items_center()
+                .gap(px(if f.inspector < 390. { 4. } else { 8. }))
+                .text_size(px(if f.inspector < 390. { 11. } else { 13. }))
+                .child(bold(format!(
+                    "{title} {} ({})",
+                    component.label(),
+                    component.unit()
+                )))
+                .child(spacer());
+            for (j, &value) in values.iter().enumerate() {
+                if values.len() == 2 {
+                    heading = heading.child(["i端側", "j端側"][j])
+                }
+                let n = value * component.display_scale();
+                heading = heading.child(bold(reading(n)).text_color(rgb(if n.abs() < 0.0005 {
+                    c.ink
+                } else {
+                    color(n)
+                })));
+            }
+            graphs = graphs.child(heading).child(
+                at(MARGIN, y + 23., width, step - 26.)
+                    .child(chart(&samples, &stops, x_mm, component, &values, c)),
+            );
+        }
+        panel = panel.child(graphs).child(
+            at(10., 106. + step * 3., f.inspector - 20., 24.)
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_color(rgb(c.accent))
+                .child("i端")
+                .child("図上で読取り　Alt で吸着解除")
+                .child("j端"),
+        );
+        panel.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 共通カーソルは近い分割点へ吸着し自由移動時は直近の材内も読める() {
+        let stops = [0., 2400., 2460., 9000.].map(|mm| Station { mm, name: "" });
+        let at = |x, free| read_position(&stops, x, 300., free);
+        assert_eq!(at(-8., false), 0.);
+        assert_eq!(at(79., false), 2400.);
+        assert_eq!(at(81.9, false), 2460.);
+        assert_eq!(at(79., true), 2370.);
+        assert_eq!(at(145., false), 4350.);
+        assert_eq!(at(303., true), 9000.);
+    }
+
+    #[test]
+    fn 小数三桁でゼロに丸まる非零値は指数表示する() {
+        assert_eq!(reading(-0.00002), "-2.00e-5");
+        assert_eq!(reading(0.), "0.000");
+        assert_eq!(reading(-0.), "0.000");
+        assert_eq!(reading(3.85298), "3.853");
+    }
+
+    #[test]
+    fn 局所軸ごとに曲げとせん断を対にし軸力は下段に保つ() {
+        assert_eq!(components(false).map(|c| c.label()), ["Mz", "Qy", "N"]);
+        assert_eq!(components(true).map(|c| c.label()), ["My", "Qz", "N"]);
+    }
+}

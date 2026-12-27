@@ -5,7 +5,10 @@ use sepika_core::model::{
     ElementData, ElementKind, EndCondition, FrameSegment, LoadCase, MemberLoad, MemberLoadKind,
     Model, Node, ZoneSource,
 };
-use sepika_element::frame::{beam::BeamElement, member_load::clip_distributed};
+use sepika_element::frame::{
+    beam::BeamElement,
+    member_load::{clip_distributed, LoadedFrameSection},
+};
 use sepika_math::solver::SolveError;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -18,6 +21,24 @@ pub struct SegmentResponse {
     pub forces: Vec<(f64, [f64; 6])>,
     /// 区間内の材軸比と断面力 [N, N·mm]。集中荷重の前後は同じ材軸比になる。
     pub samples: Vec<(f64, [f64; 6])>,
+    section: Option<Box<LoadedFrameSection>>,
+}
+
+impl SegmentResponse {
+    /// 描画点の元材 i 端からの距離 [mm] と局所断面力 [N, N·mm]。分割点は両区間で同じ距離を使う。
+    pub fn samples_mm(&self) -> impl Iterator<Item = (f64, [f64; 6])> + '_ {
+        let [lo, hi] = self.segment.range_mm;
+        self.samples
+            .iter()
+            .map(move |&(xi, f)| (if xi == 1. { hi } else { lo + xi * (hi - lo) }, f))
+    }
+}
+
+pub struct MemberCut {
+    /// 通常位置の局所断面力 [N, N·mm]。境界では i 端側、元材端では材内側。
+    pub forces: [f64; 6],
+    /// 分割点または集中荷重による不連続点での j 端側 [N, N·mm]。
+    pub j_side: Option<[f64; 6]>,
 }
 
 #[derive(Debug)]
@@ -29,6 +50,63 @@ pub struct SegmentAnalysis {
     pub disp: Vec<[f64; 6]>,
     /// 建物の部材番号ごとに i 端から並べた区間。
     pub members: BTreeMap<ElemId, Vec<SegmentResponse>>,
+}
+
+impl SegmentAnalysis {
+    /// 元材 i 端からの距離 [mm] で N・Qy・Qz・Mx・My・Mz を返す。材外・未記録はエラー。
+    pub fn member_cut_mm(&self, member: ElemId, x_mm: f64) -> Result<MemberCut, String> {
+        let rows = self
+            .members
+            .get(&member)
+            .ok_or("部材の解析結果がありません")?;
+        let i = rows.partition_point(|r| r.segment.range_mm[1] < x_mm);
+        let row = rows.get(i).ok_or("部材の範囲外です")?;
+        let [lo, hi] = row.segment.range_mm;
+        if !(lo..=hi).contains(&x_mm) {
+            return Err("部材の範囲外です".into());
+        }
+        let mut points = row.samples_mm().filter(|(x, _)| *x == x_mm);
+        if let Some((_, forces)) = points.next() {
+            let j_side = if x_mm == hi && i + 1 < rows.len() {
+                Some(
+                    rows[i + 1]
+                        .samples
+                        .first()
+                        .ok_or("分割点の断面力がありません")?
+                        .1,
+                )
+            } else {
+                points.next().map(|(_, f)| f)
+            };
+            return Ok(MemberCut { forces, j_side });
+        }
+        let forces = if let Some(section) = &row.section {
+            // 距離を材軸比で往復すると、集中荷重の切断側が入れ替わることがある。
+            let local_mm = x_mm - lo;
+            if section.has_point_load_at(local_mm) {
+                let at = |right| -> Result<[f64; 6], String> {
+                    let [n, qy, qz, mx, my, mz] =
+                        section.at_section_face_mm(local_mm, section.length_mm(), right)?;
+                    Ok([n?, qy?, qz?, mx?, my?, mz?])
+                };
+                return Ok(MemberCut {
+                    forces: at(false)?,
+                    j_side: Some(at(true)?),
+                });
+            }
+            section.at((x_mm - lo) / (hi - lo))?
+        } else {
+            let &(_, f) = row.samples.first().ok_or("断面力がありません")?;
+            if !row.samples.iter().all(|(_, v)| *v == f) {
+                return Err("区間内の断面力を復元できません".into());
+            }
+            f
+        };
+        Ok(MemberCut {
+            forces,
+            j_side: None,
+        })
+    }
 }
 
 struct Part {
@@ -281,7 +359,8 @@ pub fn solve_segments(input: &Model, case_id: LoadCaseId) -> Result<SegmentAnaly
             let f = forces.remove(&id).ok_or_else(|| {
                 SolveError::InvalidInput(format!("解析区間 #{} の応力がありません", id.0))
             })?;
-            let samples = if let Some(section) = sections.remove(&id) {
+            let section = sections.remove(&id).map(Box::new);
+            let samples = if let Some(section) = &section {
                 let length_mm = section.length_mm();
                 section
                     .section_force_samples_mm(16)
@@ -300,6 +379,7 @@ pub fn solve_segments(input: &Model, case_id: LoadCaseId) -> Result<SegmentAnaly
                     })
                     .collect();
             spans.push(SegmentResponse {
+                section,
                 samples,
                 segment,
                 element: id,

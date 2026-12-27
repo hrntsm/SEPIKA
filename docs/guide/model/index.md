@@ -59,7 +59,17 @@ Windows 用の新画面では、柱・大梁の途中に別の大梁やブレー
 
 応力図の青は正、朱は負です。部材の i 端から j 端に向けて、局所軸の投影を基準に画面上の材軸直角方向に図を張り出します。局所軸が面外を向くときは画面上の材軸に対して左側を基準にします。凡例はモデル全体の表示成分の絶対値の最大を示します。図上の応力値は区間ごとの絶対値最大位置の符号付きの値です。混み合う箇所では数値を間引きます。
 
-**分割点の左右**は、部材を選択し、部材情報の「分割点」で確認します。左欄が元材の i 端側、右欄が j 端側です。画面での左右や見る方向によって順序は変わりません。選択した区間に接する分割点では、隣の区間の値も併記します。
+### 部材詳細図で断面力を読む
+
+「解析結果」で図や部材表から部材を選ぶと、右側に曲げモーメント図、せん断力図、軸力図が上から順に並びます。各図は個別の縦倍率で、横軸は元の一本の i 端からの距離（mm）です。「Mz・Qy」と「My・Qz」で曲げとせん断の組を切り替えます。軸力 N は下段のままです。
+
+どの図でもカーソルを左右に動かすと、同じ断面の数値を3段で読み取れます。梁・柱の数値は解析時の部材荷重を含む断面力です。描画点の間でも指定位置で評価します。初めは i 端から最初の分割点または集中荷重による不連続点を示し、どちらもなければ中央を示します。
+
+各図の縦軸は部材内の絶対値最大に合わせ、最小の表示範囲を曲げで ±0.001 kN·m、せん断と軸力で ±0.001 kN とします。小数第3位までの表示でゼロに丸まる微小な非零値は指数表記です。
+
+**分割点の左右**は「i端側」「j端側」の順です。画面での左右や見る方向によって順序は変わりません。集中荷重で値が跳ぶ位置でも両側を示します。材端では部材の内側の値を示します。
+
+材端、分割点、不連続点の近くではカーソルがその位置に吸着します。Alt を押しながら動かすと吸着を解除できます。距離欄の左右のボタンでこれらの位置を順にたどれます。「部材情報」で区間別の値や節点変位に戻り、「部材詳細図」で再表示できます。
 
 変形図は柱・梁では節点変位と回転から補間し、ブレースでは変形後の両端を直線で結びます。表示倍率と部材途中の曲線は表示専用です。部材荷重による固定端間のたわみや材端の解放を含む最大たわみの判定には使えません。
 
@@ -83,6 +93,6 @@ Windows 用の新画面では、柱・大梁の途中に別の大梁やブレー
 
 <div class="impl-ref">
 
-**実装参照**　`crates/sepika-app/src/app/mod.rs`、`crates/sepika-core/src/model/frame_connections.rs`、`crates/sepika-job/src/prepare.rs`、`crates/sepika-job/src/segment_analysis.rs`、`crates/sepika-solver/src/statics/linear/segments.rs`、`crates/sepika-element/src/frame/member_load/section_extrema.rs`、`crates/sepika-app/src/diagram_view.rs`、`crates/sepika-app/src/deformation.rs`、`crates/sepika-desktop/src/scene/results.rs`、`crates/sepika-desktop/src/ui/sidebars.rs`。
+**実装参照**　`crates/sepika-app/src/app/mod.rs`、`crates/sepika-core/src/model/frame_connections.rs`、`crates/sepika-job/src/prepare.rs`、`crates/sepika-job/src/segment_analysis.rs`、`crates/sepika-solver/src/statics/linear/segments.rs`、`crates/sepika-element/src/frame/member_load/section_extrema.rs`、`crates/sepika-app/src/diagram_view.rs`、`crates/sepika-app/src/deformation.rs`、`crates/sepika-desktop/src/scene/results.rs`、`crates/sepika-desktop/src/ui/sidebars.rs`、`crates/sepika-desktop/src/ui/detail.rs`。
 
 </div>

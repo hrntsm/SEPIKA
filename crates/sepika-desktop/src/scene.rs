@@ -37,7 +37,7 @@ fn project_point([x, y]: Point, [a, b]: Point, [c, d]: Point) -> Option<(f32, f3
     Some(((x - a - t * u).hypot(y - b - t * v), t))
 }
 
-mod results;
+pub(crate) mod results;
 
 pub struct Note {
     pub point: Point,

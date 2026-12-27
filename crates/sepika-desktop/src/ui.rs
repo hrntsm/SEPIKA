@@ -79,6 +79,9 @@ enum Action {
     Plot(Plot),
     PlotScale(i8),
     PlotValues,
+    Detail(bool),
+    DetailAxis(bool),
+    Station(f64),
     Level(usize),
     View(View),
     Layer(usize),
@@ -343,6 +346,8 @@ impl Shell {
         self.state.dock = Dock::Command;
         self.state.inspect = true;
         self.state.project.linear = None;
+        self.state.cursor_mm = None;
+        self.state.detail = true;
         self.sheets.clear();
         self.dirty = true;
         self.loading = true;
@@ -466,6 +471,12 @@ impl Shell {
                 }
             }
             Action::Plot(plot) => {
+                use ForceComponent::{My, Mz, Qy, Qz};
+                match plot {
+                    Plot::Force(My | Qz) => s.weak_axis = true,
+                    Plot::Force(Mz | Qy) => s.weak_axis = false,
+                    _ => {}
+                }
                 s.plot = plot;
                 s.stage = 3;
                 s.expanded = false;
@@ -474,6 +485,30 @@ impl Shell {
                 } else {
                     format!("解析結果　{}　{}", plot.label(), plot.unit())
                 }
+            }
+            Action::Detail(show) => {
+                s.detail = show;
+                if show {
+                    "部材詳細図"
+                } else {
+                    "部材情報"
+                }
+                .into()
+            }
+            Action::DetailAxis(weak) => {
+                use ForceComponent::{My, Mz, Qy, Qz};
+                s.weak_axis = weak;
+                s.plot = match s.plot {
+                    Plot::Force(My | Mz) => Plot::Force(if weak { My } else { Mz }),
+                    Plot::Force(Qy | Qz) => Plot::Force(if weak { Qz } else { Qy }),
+                    p => p,
+                };
+                if weak { "My・Qz" } else { "Mz・Qy" }.into()
+            }
+            Action::Station(x_mm) => {
+                s.cursor_mm = Some(x_mm);
+                cx.notify();
+                return;
             }
             Action::PlotScale(change) => {
                 s.plot_step = if change == 0 {
@@ -863,6 +898,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
     })
 }
 mod build;
+mod detail;
 mod dock;
 mod ribbon;
 mod sidebars;
@@ -1045,7 +1081,7 @@ impl Render for Shell {
                 root = if self.editor.tool.is_some() || self.editor.guard.is_some() {
                     root.child(controls.build_panel(&f, w, &self.command))
                 } else {
-                    root.child(controls.inspector(&f, w))
+                    root.child(controls.detail(&f, w))
                 };
             }
             for ((v, _), sheet) in f.panes.iter().zip(&self.sheets) {

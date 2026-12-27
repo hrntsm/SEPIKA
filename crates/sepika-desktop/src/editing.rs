@@ -1107,6 +1107,25 @@ mod tests {
             state::{ForceComponent, Plot, Rect},
         };
         s.stage = 3;
+        let host_index = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.element == Some(host.index()))
+            .unwrap();
+        assert!(!s.show_detail());
+        s.select([host_index], crate::state::Selection::Replace);
+        assert!(s.show_detail());
+        let detail_width = s.frame(960., 600.).inspector;
+        s.cursor_mm = Some(2400.);
+        s.detail = false;
+        assert!(detail_width > s.frame(960., 600.).inspector);
+        s.select([host_index], crate::state::Selection::Segment);
+        assert!(s.show_detail());
+        assert_eq!(s.cursor_mm, None);
+        s.stage = 0;
+        assert!(!s.show_detail());
+        s.stage = 3;
         let rect = Rect {
             x: 0.,
             y: 0.,

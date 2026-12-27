@@ -9,7 +9,7 @@ use sepika_app::{
 const PLUS: u32 = 0x1764b4;
 const MINUS: u32 = 0xc04c34;
 const MOVED: u32 = 0x8341af;
-fn color(v: f64) -> u32 {
+pub(crate) fn color(v: f64) -> u32 {
     if v < 0. { MINUS } else { PLUS }
 }
 fn along(p: Point, dir: Point, t: f32) -> Point {
