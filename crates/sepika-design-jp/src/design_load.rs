@@ -5,7 +5,9 @@ mod combination;
 mod standard;
 pub use combination::*;
 use sepika_core::load_combo::effective_combination_terms;
-use sepika_core::model::{LoadCaseKind, LoadCombination, Model};
+use sepika_core::model::{
+    standard_seismic_case_axis, LoadCase, LoadCaseKind, LoadCombination, Model,
+};
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::analysis::SeismicDir;
 use sepika_solver::statics::linear::StaticOnce;
@@ -56,7 +58,7 @@ fn standard_cases(
         .filter(move |case| SeismicDir::from_standard_case(case) == Some(dir))
 }
 
-fn index_member_rows(
+pub(crate) fn index_member_rows(
     forces: &[(ElemId, MemberForces)],
 ) -> HashMap<ElemId, Option<&(ElemId, MemberForces)>> {
     let mut rows = HashMap::with_capacity(forces.len());
@@ -66,6 +68,40 @@ fn index_member_rows(
             .or_insert(Some(row));
     }
     rows
+}
+
+/// 保存した組合せと成分の評価位置・断面力を照合し、地震成分だけに倍率を適用する。
+pub(crate) fn amplified_member_forces(
+    total: &MemberForces,
+    gravity: &MemberForces,
+    seismic: &MemberForces,
+    factor: f64,
+    sign: f64,
+) -> Result<MemberForces, String> {
+    if total.at.len() != gravity.at.len() || total.at.len() != seismic.at.len() {
+        return Err("組合せと成分の評価位置数が一致しません".into());
+    }
+    let mut at = Vec::with_capacity(total.at.len());
+    for (((pos, total), (g_pos, g)), (e_pos, e)) in
+        total.at.iter().zip(&gravity.at).zip(&seismic.at)
+    {
+        if pos != g_pos
+            || pos != e_pos
+            || (0..6).any(|d| {
+                let scale = total[d].abs().max(g[d].abs()).max(e[d].abs()).max(1.0);
+                let residual = (total[d] - g[d] - sign * e[d]).abs();
+                !residual.is_finite() || residual > scale * 1e-7
+            })
+        {
+            return Err("組合せ応力と保存した長期・地震応力の和が一致しません".into());
+        }
+        let forces = std::array::from_fn(|d| g[d] + factor * sign * e[d]);
+        if forces.iter().any(|value| !value.is_finite()) {
+            return Err("割増し後の応力が非有限です".into());
+        }
+        at.push((*pos, forces));
+    }
+    Ok(MemberForces { at })
 }
 
 /// 部材検定の荷重項と照合範囲。保存入力だけではRC梁の断面力との一致を保証しない。
@@ -127,6 +163,27 @@ impl<'a> MemberDesignLoad<'a> {
 
     pub fn terms(&self) -> &[(LoadCaseId, f64)] {
         self.terms.as_deref().unwrap_or_default()
+    }
+
+    /// 標準地震組合せの単独地震ケース、方向（X=0、Y=1）、加力符号。
+    pub(crate) fn standard_earthquake(&self) -> Result<(&'a LoadCase, usize, f64), String> {
+        self.model.validate_load_case_ids()?;
+        let state = self.state()?;
+        if !state.combination || state.action != LoadAction::Seismic {
+            return Err("長期を含む標準 EX・EY の地震組合せが必要です".into());
+        }
+        let (case, sign) = self
+            .terms()
+            .iter()
+            .find_map(|&(id, factor)| {
+                let case = self.model.load_case(id)?;
+                (case.kind == LoadCaseKind::Seismic && factor != 0.0).then_some((case, factor))
+            })
+            .ok_or("組合せの地震荷重を確認できません")?;
+        let axis = standard_seismic_case_axis(&case.name)
+            .ok_or("自動生成した Ai 地震力 EX・EY が必要です")?;
+        case.validate_standard_seismic_loads()?;
+        Ok((case, axis, sign))
     }
 
     /// 継続時間が未判定なら指定した期間を維持し、未判定理由を検定に引き継ぐ。
@@ -257,7 +314,7 @@ impl GravityRequirements {
         Self {
             frame: !damage_control || mixed_beam_positions || capture_rc_column_faces,
             wall: needs_wall_gravity,
-            steel: steel_route_two,
+            steel: steel_route_two || crate::steel::column_beam::has_target(design_model),
             beam_faces: capture_qd1_faces,
             column_faces: capture_rc_column_faces,
         }

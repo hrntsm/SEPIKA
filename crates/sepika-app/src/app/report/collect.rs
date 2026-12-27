@@ -426,6 +426,10 @@ impl<'a> Report<'a> {
                 CheckStatus::Checked(_) => ("checked", None),
             };
             self.checks.loads.push(Load {
+                column_beam_ratios: row
+                    .checks()
+                    .map(|f| f.column_beam_ratios.as_slice())
+                    .unwrap_or_default(),
                 route_two_stories: row
                     .checks()
                     .map(|f| f.route_two_stories.as_slice())

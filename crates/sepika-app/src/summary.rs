@@ -878,6 +878,34 @@ pub fn build_report_csv(app: &App) -> String {
         }
     }
 
+    if design_available {
+        let mut first = true;
+        for load in &results.design_rows {
+            let Some(frame) = load.checks() else { continue };
+            for row in &frame.column_beam_ratios {
+                if first {
+                    out.push_str("\n[冷間成形角形鋼管の柱梁耐力比・階別検定]\n組合せ,");
+                    out.push_str(&crate::check_view::COLUMN_BEAM_HEADINGS.join(","));
+                    out.push('\n');
+                    first = false;
+                }
+                let name = match load.source {
+                    sepika_design_jp::design_load::DesignLoad::Combination(id) => model
+                        .combinations
+                        .iter()
+                        .find(|c| c.id == id)
+                        .map(|c| c.name.as_str()),
+                    _ => None,
+                };
+                out.push_str(&csv_cell(name.unwrap_or("不明")));
+                for cell in crate::check_view::column_beam_cells(row) {
+                    out.push(',');
+                    out.push_str(&csv_cell(&cell));
+                }
+                out.push('\n');
+            }
+        }
+    }
     if !results.joint_checks.is_empty() {
         out.push_str("\n[接合部検定]\n節点,種別,検定比,判定,根拠,照査範囲\n");
         for j in &results.joint_checks {

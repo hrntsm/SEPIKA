@@ -6,12 +6,11 @@ pub use checks::{
 
 use std::collections::{HashMap, HashSet};
 
-use crate::design_load::{LoadAction, MemberDesignLoad};
+use crate::design_load::{amplified_member_forces, MemberDesignLoad};
 use sepika_core::dof::Dof;
 use sepika_core::ids::{ElemId, NodeId, StoryId};
 use sepika_core::model::{
-    standard_seismic_case_axis, ElementData, ElementKind, FrameSectionUse, Layer, LoadCase,
-    LoadCaseKind, Model, StoryLevelKind,
+    ElementData, ElementKind, FrameSectionUse, Layer, LoadCase, Model, StoryLevelKind,
 };
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::analysis::seismic_layer_resultants;
@@ -43,27 +42,7 @@ pub struct RouteTwoCases<'a> {
 }
 
 pub fn route_two_cases<'a>(load: &MemberDesignLoad<'a>) -> Result<RouteTwoCases<'a>, String> {
-    let model = load.model();
-    model.validate_load_case_ids()?;
-    let state = load.state()?;
-    if !state.combination || state.action != LoadAction::Seismic {
-        return Err("S造ルート2の応力検定には長期を含む標準 EX・EY の地震組合せが必要です".into());
-    }
-    let (case, sign) = load
-        .terms()
-        .iter()
-        .filter_map(|&(id, factor)| {
-            model
-                .load_cases
-                .iter()
-                .find(|case| case.id == id && case.kind == LoadCaseKind::Seismic && factor != 0.0)
-                .map(|case| (case, factor))
-        })
-        .next()
-        .ok_or("組合せの地震荷重を確認できません")?;
-    let axis = standard_seismic_case_axis(&case.name)
-        .ok_or("S造ルート2には自動生成した Ai 地震力 EX・EY が必要です")?;
-    case.validate_standard_seismic_loads()?;
+    let (case, axis, sign) = load.standard_earthquake()?;
     Ok(RouteTwoCases {
         earthquake: case,
         sign,
@@ -330,39 +309,6 @@ fn required_response<'a>(
         .copied()
         .filter(|force| !force.at.is_empty())
         .ok_or_else(|| format!("部材 {} の断面力がありません", id.0))
-}
-
-fn amplified_member_forces(
-    total: &MemberForces,
-    gravity: &MemberForces,
-    seismic: &MemberForces,
-    factor: f64,
-    sign: f64,
-) -> Result<MemberForces, String> {
-    if total.at.len() != gravity.at.len() || total.at.len() != seismic.at.len() {
-        return Err("組合せと成分の評価位置数が一致しません".into());
-    }
-    let mut at = Vec::with_capacity(total.at.len());
-    for (((pos, total), (g_pos, g)), (e_pos, e)) in
-        total.at.iter().zip(&gravity.at).zip(&seismic.at)
-    {
-        if pos != g_pos
-            || pos != e_pos
-            || (0..6).any(|d| {
-                let scale = total[d].abs().max(g[d].abs()).max(e[d].abs()).max(1.0);
-                let residual = (total[d] - g[d] - sign * e[d]).abs();
-                !residual.is_finite() || residual > scale * 1e-7
-            })
-        {
-            return Err("組合せ応力と保存した長期・地震応力の和が一致しません".into());
-        }
-        let forces = std::array::from_fn(|d| g[d] + factor * sign * e[d]);
-        if forces.iter().any(|value| !value.is_finite()) {
-            return Err("割増し後の応力が非有限です".into());
-        }
-        at.push((*pos, forces));
-    }
-    Ok(MemberForces { at })
 }
 
 #[derive(Default)]

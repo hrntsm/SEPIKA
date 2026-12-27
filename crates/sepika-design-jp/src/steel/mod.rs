@@ -20,6 +20,7 @@ mod beam;
 mod brace;
 pub(crate) mod circular_tube;
 mod column;
+pub mod column_beam;
 pub(crate) use column::check_symmetric_h_plate_slenderness;
 pub(crate) use column::column_allowables;
 pub(crate) use column::SymmetricHFullTension;
