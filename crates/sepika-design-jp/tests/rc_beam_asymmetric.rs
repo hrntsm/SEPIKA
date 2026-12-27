@@ -887,6 +887,112 @@ fn slab_transition_does_not_combine_flanges_from_different_sections() {
 }
 
 #[test]
+fn 平行な鉄骨小梁が床板下面を支えるときだけ上フランジ側面までの内法で曲げと付着を検定する() {
+    use sepika_core::ids::{MaterialId, SecondaryMemberId, SectionId};
+    use sepika_core::model::{
+        FrameSectionUse, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds,
+        SupportMemberId,
+    };
+    let mut model = slab_input::beam_with_recorded_continuous_slab_rebar();
+    let mut steel = material("SN400", MaterialCategory::Steel);
+    steel.id = MaterialId(model.materials.len() as u32);
+    let mut h = SectionShape::SteelH {
+        height: 300.,
+        width: 150.,
+        web_thick: 6.5,
+        flange_thick: 9.,
+        root_r: None,
+    }
+    .to_section(SectionId(model.sections.len() as u32), "SB1".into());
+    h.frame_use = Some(FrameSectionUse::Beam);
+    h.material = Some(steel.id);
+    model.materials.push(steel);
+    let supports = [0., 6500.].map(|x| {
+        let beam = model
+            .elements
+            .iter()
+            .find(|e| {
+                e.nodes
+                    .iter()
+                    .map(|&id| model.node(id).unwrap().coord)
+                    .eq([[x, 0., 0.], [x, 2000., 0.]])
+            })
+            .unwrap();
+        SecondaryMemberAnchor {
+            support: SupportMemberId::Primary(beam.id),
+            position: 0.5,
+        }
+    });
+    let id = SecondaryMemberId(0);
+    model.unassigned_beams.push(SecondaryMember {
+        id,
+        section: Some(h.id),
+        ends: SecondaryMemberEnds::Supported(supports),
+        ..Default::default()
+    });
+    model.sections.push(h);
+    let girder = SupportMemberId::Primary(ElemId(0));
+    let region = model
+        .floor_assignment_regions
+        .regions
+        .iter_mut()
+        .find(|r| r.boundary.iter().any(|e| e.support == girder))
+        .unwrap();
+    for edge in &mut region.boundary {
+        if supports.iter().any(|s| s.support == edge.support) {
+            edge.span = edge.span.map(|v| v * 0.5);
+        } else if edge.support != girder {
+            edge.support = SupportMemberId::Secondary(id);
+        }
+    }
+    let forces = [(
+        ElemId(0),
+        MemberForces {
+            at: vec![(0.5, [0., 10000., 0., 0., 0., 20e6])],
+        },
+    )];
+    for dz in [[0., 0.], [-1., -1.], [1., 1.], [0., -1.]] {
+        model.unassigned_beams[0].end_offsets_mm = dz.map(|z| [0., 0., z]);
+        let checks = run_member_design_checks(&model, &forces, &[], &Default::default())
+            .unwrap()
+            .member_checks;
+        let components: Vec<_> = checks
+            .iter()
+            .filter_map(|(_, _, row)| match row {
+                CheckOutcome::Checked(r) => Some(&r.components),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        if dz == [0., 0.] {
+            // 芯間1000、梁幅350、フランジ幅150より内法750 mm。連続梁のスパンは6500 mm。
+            assert!(
+                components
+                    .iter()
+                    .any(|c| c.kind == CheckKind::Bending
+                        && c.detail.contains("有効幅の和=323.1 mm")),
+                "{checks:?}"
+            );
+            assert!(
+                components.iter().any(|c| c.kind == CheckKind::Bond),
+                "{checks:?}"
+            );
+        } else {
+            assert!(
+                checks
+                    .iter()
+                    .any(|(_, _, row)| matches!(row, CheckOutcome::Skipped { reason }
+                if reason.contains("上フランジ上面と床板下面"))),
+                "{checks:?}"
+            );
+            assert!(components
+                .iter()
+                .all(|c| !matches!(c.kind, CheckKind::Bending | CheckKind::Bond)));
+        }
+    }
+}
+
+#[test]
 fn an_opposing_beam_separated_from_the_slab_cannot_define_t_section_width() {
     use sepika_element::frame::beam::{rc_girder_gross_inertia, stiffness_breakdown};
 

@@ -123,6 +123,9 @@ fn bending_component(
                     ", T形断面: 左右の有効幅の和={:.1} mm, スラブ厚={:.1} mm",
                     flange.extra_width_mm, flange.thickness_mm,
                 ));
+                if flange.steel_boundary {
+                    detail.push_str(", 鉄骨小梁は上フランジ側面までの内法にのみ使用");
+                }
             }
             if let Some(note) = note {
                 detail.push_str(", ");

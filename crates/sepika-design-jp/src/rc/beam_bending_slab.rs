@@ -5,8 +5,8 @@ use sepika_core::dof::Dof;
 use sepika_core::geom::vec3::{dist, dot, local_frame_axes, sub};
 use sepika_core::ids::SlabId;
 use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, FrameSectionUse, Material, Model, PlateAssignment,
-    SupportMemberId,
+    ElementData, ElementKind, EndCondition, FrameSectionUse, Material, MaterialCategory, Model,
+    PlateAssignment, SupportMemberId,
 };
 use sepika_core::section_shape::SectionShape;
 use sepika_element::frame::beam::{
@@ -20,6 +20,7 @@ const DISTANCE_TOL_MM: f64 = 1e-6;
 pub(crate) struct BeamFlange {
     pub extra_width_mm: f64,
     pub thickness_mm: f64,
+    pub steel_boundary: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -242,16 +243,24 @@ fn strip_flange(
                 )
             }
         };
-        if section.frame_use != Some(purpose) || !material.is_standard_concrete() {
+        if section.frame_use != Some(purpose) {
             return None;
         }
         let (placement, _) = model.slab_contact_placement(support).ok()?;
-        let SectionShape::RcBeamRect { d, .. } = placement.section_shape else {
-            return None;
+        let (depth_mm, steel_boundary) = match placement.section_shape {
+            SectionShape::RcBeamRect { d, .. } if material.is_standard_concrete() => (d, false),
+            SectionShape::SteelH { height, width, .. }
+                if purpose == FrameSectionUse::Beam
+                    && material.category == MaterialCategory::Steel
+                    && (width - section.width).abs() <= DISTANCE_TOL_MM =>
+            {
+                (height, true)
+            }
+            _ => return None,
         };
-        Some((placement, d))
+        Some((placement, depth_mm, steel_boundary))
     });
-    let Some((opposite, depth_mm)) = opposite_placement else {
+    let Some((opposite, depth_mm, steel_boundary)) = opposite_placement else {
         return Err("T形梁の対向梁側面またはスラブ自由縁までの幅を確定できません");
     };
     if strip.clear_width_mm <= 0.0 {
@@ -259,11 +268,13 @@ fn strip_flange(
     }
     let slab_top_mm =
         slab_top_mm(model, strip.slab).ok_or("T形梁を構成する床板の天端を確認できません")?;
+    let bottom = slab_top_mm - strip.thickness_mm;
     if opposite.axes[1][2] < 1.0 - POSITION_TOL
         || opposite.actual_ends.iter().any(|end| {
             let top = end[2] + depth_mm / 2.;
-            if matches!(opposite.member, SupportMemberId::Secondary(_)) {
-                let bottom = slab_top_mm - strip.thickness_mm;
+            if steel_boundary {
+                (top - bottom).abs() > DISTANCE_TOL_MM
+            } else if matches!(opposite.member, SupportMemberId::Secondary(_)) {
                 top > slab_top_mm + DISTANCE_TOL_MM
                     || top <= bottom + DISTANCE_TOL_MM
                     || top - depth_mm >= bottom - DISTANCE_TOL_MM
@@ -272,11 +283,16 @@ fn strip_flange(
             }
         })
     {
-        return Err("T形梁の対向梁と床板の取付き高さから一体性を確認できません");
+        return Err(if steel_boundary {
+            "T形梁の鉄骨小梁の上フランジ上面と床板下面が一致しません"
+        } else {
+            "T形梁の対向梁と床板の取付き高さから一体性を確認できません"
+        });
     }
     Ok(BeamFlange {
         extra_width_mm: span.side_width_mm(strip.clear_width_mm),
         thickness_mm: strip.thickness_mm,
+        steel_boundary,
     })
 }
 
@@ -312,19 +328,18 @@ fn resolve_flange(
     } else if 1.0 - position <= POSITION_TOL {
         on_side(true)?
     } else {
-        let before = on_side(true)?;
-        let after = on_side(false)?;
-        let same_side =
-            |(before, after): (Option<BeamFlange>, Option<BeamFlange>)| match (before, after) {
-                (None, None) => true,
-                (Some(a), Some(b)) => {
-                    (a.extra_width_mm - b.extra_width_mm).abs() <= DISTANCE_TOL_MM
-                        && (a.thickness_mm - b.thickness_mm).abs() <= DISTANCE_TOL_MM
+        let mut before = on_side(true)?;
+        for pair in before.iter_mut().zip(on_side(false)?) {
+            match pair {
+                (None, None) => {}
+                (Some(a), Some(b))
+                    if (a.extra_width_mm - b.extra_width_mm).abs() <= DISTANCE_TOL_MM
+                        && (a.thickness_mm - b.thickness_mm).abs() <= DISTANCE_TOL_MM =>
+                {
+                    a.steel_boundary |= b.steel_boundary;
                 }
-                _ => false,
-            };
-        if !before.into_iter().zip(after).all(same_side) {
-            return Err("T形梁の指定断面の前後で床板が異なり、切断側を特定できません");
+                _ => return Err("T形梁の指定断面の前後で床板が異なり、切断側を特定できません"),
+            }
         }
         before
     };
@@ -338,6 +353,7 @@ fn resolve_flange(
             Ok(SlabBending::Present(BeamFlange {
                 thickness_mm: left.thickness_mm,
                 extra_width_mm: left.extra_width_mm + right.extra_width_mm,
+                steel_boundary: left.steel_boundary || right.steel_boundary,
             }))
         }
     }
