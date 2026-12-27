@@ -1215,7 +1215,7 @@ pub fn build_preparation_csv(app: &App) -> String {
         for r in p.stories.iter().rev() {
             out.push_str(&format!(
                 "{},{:.0},{:.0},{},{},{:.2},{:.2},{},{}\n",
-                r.name,
+                csv_cell(&r.name),
                 r.elevation,
                 r.height,
                 r.n_nodes,
@@ -1248,7 +1248,7 @@ pub fn build_preparation_csv(app: &App) -> String {
             for r in sm.rows.iter().rev() {
                 out.push_str(&format!(
                     "{},{:.2},{:.2},{:.4},{:.4},{:.5},{:.2},{:.2},{}\n",
-                    r.name,
+                    csv_cell(&r.name),
                     kn(r.weight),
                     kn(r.cumulative_weight),
                     r.alpha,
@@ -1261,7 +1261,10 @@ pub fn build_preparation_csv(app: &App) -> String {
             }
         }
         (None, Some(note)) => {
-            out.push_str(&format!("\n[地震力 (Ai分布)]\n算定不可,{}\n", note));
+            out.push_str(&format!(
+                "\n[地震力 (Ai分布)]\n算定不可,{}\n",
+                csv_cell(note)
+            ));
         }
         (None, None) => {}
     }
@@ -1304,7 +1307,7 @@ pub fn build_preparation_csv(app: &App) -> String {
             out.push_str(&format!(
                 "{},{},{},{},{:.1},{:.1},{},{},{},{},{:.1},{:.1},{},{},{},{},{}\n",
                 r.section.0,
-                r.name,
+                csv_cell(&r.name),
                 r.shape_label.as_deref().unwrap_or("数値直入力"),
                 r.n_elements,
                 r.depth,
@@ -1324,9 +1327,9 @@ pub fn build_preparation_csv(app: &App) -> String {
                     .unwrap_or_else(|| "未算定".into()),
                 r.rz.map(|v| format!("{v:.2}"))
                     .unwrap_or_else(|| "未算定".into()),
-                r.material.as_deref().unwrap_or(""),
+                csv_cell(r.material.as_deref().unwrap_or("")),
                 r.young.map(|e| format!("{:.0}", e)).unwrap_or_default(),
-                r.unavailable_reason.as_deref().unwrap_or(""),
+                csv_cell(r.unavailable_reason.as_deref().unwrap_or("")),
             ));
         }
     }
@@ -1350,13 +1353,13 @@ pub fn build_preparation_csv(app: &App) -> String {
             out.push_str(&format!(
                 "{},{},{},{},{},{},{},{}\n",
                 r.section.0,
-                r.section_name,
+                csv_cell(&r.section_name),
                 steel_member_use_label(r.member_use),
-                r.material,
+                csv_cell(&r.material),
                 r.n_elements,
                 r.max_ratio.map(|v| format!("{:.2}", v)).unwrap_or_default(),
                 r.rank.map(member_rank_label).unwrap_or("判定不可"),
-                r.reason.as_deref().unwrap_or(""),
+                csv_cell(r.reason.as_deref().unwrap_or("")),
             ));
         }
     }
@@ -1392,8 +1395,8 @@ pub fn build_preparation_csv(app: &App) -> String {
                 "{},{},{},{},{:.4},{:.1},{},{},{:.1},{:.4e},{},{},{},{},{},{},{}\n",
                 r.elem.0,
                 member_kind_label(r.kind),
-                r.section_name,
-                r.material,
+                csv_cell(&r.section_name),
+                csv_cell(&r.material),
                 r.slab_factor,
                 r.wall_girder_axial_factor,
                 r.inertia_label(),
@@ -1469,7 +1472,7 @@ pub fn build_preparation_csv(app: &App) -> String {
         for r in &p.load_cases {
             out.push_str(&format!(
                 "{},{},{},{},{:.2},{:.2},{:.2}\n",
-                r.name,
+                csv_cell(&r.name),
                 load_case_kind_label(r.kind),
                 r.n_nodal,
                 r.n_member,
