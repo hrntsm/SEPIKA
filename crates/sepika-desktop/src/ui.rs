@@ -76,6 +76,9 @@ enum Action {
     Nav,
     Inspector,
     Stage(usize),
+    Plot(Plot),
+    PlotScale(i8),
+    PlotValues,
     Level(usize),
     View(View),
     Layer(usize),
@@ -340,6 +343,8 @@ impl Shell {
         self.state.dock = Dock::Command;
         self.state.inspect = true;
         self.state.project.linear = None;
+        self.sheets.clear();
+        self.dirty = true;
         self.loading = true;
         self.log(format!("線形応力解析　{name}　準備計算中"));
         let solve = self.state.project.session.linear_preview_task(name);
@@ -361,7 +366,7 @@ impl Shell {
                             |support| {
                                 let xyz =
                                     support.total_n.map(sepika_app::units::to_display::force_kn);
-                                format!("反力計 XYZ　{} kN", sidebars::values3(xyz, 3))
+                                format!("反力計 XYZ　{} kN", sidebars::values(xyz, 3))
                             },
                         );
                         shell.log(format!(
@@ -369,6 +374,11 @@ impl Shell {
                             r.loads.name
                         ));
                         shell.state.project.linear = Some(preview);
+                        if shell.state.stage == 2 {
+                            shell.state.stage = 3;
+                        }
+                        shell.sheets.clear();
+                        shell.dirty = true;
                     }
                 }
                 cx.notify();
@@ -449,7 +459,33 @@ impl Shell {
             }
             Action::Stage(i) => {
                 s.stage = i;
-                format!("{}　画面プレビュー", STAGES[i])
+                if i == 3 && s.project.linear.is_none() {
+                    "「DLを計算」または solve ケース名 で線形応力解析を実行してください".into()
+                } else {
+                    STAGES[i].into()
+                }
+            }
+            Action::Plot(plot) => {
+                s.plot = plot;
+                s.stage = 3;
+                s.expanded = false;
+                if s.project.linear.is_none() {
+                    "解析結果がありません。DLを計算 または solve ケース名 を実行してください".into()
+                } else {
+                    format!("解析結果　{}　{}", plot.label(), plot.unit())
+                }
+            }
+            Action::PlotScale(change) => {
+                s.plot_step = if change == 0 {
+                    0
+                } else {
+                    (s.plot_step + change).clamp(-3, 3)
+                };
+                format!("図の倍率　自動 × {}", 2_f64.powi(s.plot_step.into()))
+            }
+            Action::PlotValues => {
+                s.plot_values = !s.plot_values;
+                "図上の数値表示を切り替えました".into()
             }
             Action::Level(i) => {
                 s.set_level(i);

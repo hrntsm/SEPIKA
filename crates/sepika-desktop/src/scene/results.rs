@@ -1,0 +1,365 @@
+use super::*;
+use sepika_app::{
+    analysis::LocalFrame,
+    deformation::{beam_display_curve, max_translation_mm},
+    model::ElementKind,
+    units::to_display::{force_kn, moment_kn_m},
+};
+
+const PLUS: u32 = 0x1764b4;
+const MINUS: u32 = 0xc04c34;
+const MOVED: u32 = 0x8341af;
+fn color(v: f64) -> u32 {
+    if v < 0. { MINUS } else { PLUS }
+}
+fn along(p: Point, dir: Point, t: f32) -> Point {
+    [p[0] + dir[0] * t, p[1] + dir[1] * t]
+}
+fn diff(p: Point, q: Point) -> Point {
+    [p[0] - q[0], p[1] - q[1]]
+}
+fn unit(p: Point) -> Option<Point> {
+    let n = p[0].hypot(p[1]);
+    (n > 1e-4).then(|| p.map(|v| v / n))
+}
+fn mix(a: Point, b: Point, t: f32) -> Point {
+    along(a, diff(b, a), t)
+}
+fn number(v: f64) -> String {
+    if v == 0. {
+        "0".into()
+    } else if v.abs() < 0.005 || v.abs() >= 100000. {
+        format!("{v:.1e}")
+    } else {
+        format!("{v:.2}")
+    }
+}
+
+impl Sheet {
+    fn vector(&self, v: Coord) -> Point {
+        [
+            dot(v, self.projection.horizontal) as f32,
+            dot(v, self.projection.vertical) as f32,
+        ]
+    }
+
+    fn value(&mut self, p: Point, v: f64, color: u32) {
+        if self.values.len() >= 150
+            || !self.rect.contains(p)
+            || p[1] - self.rect.y < 35.
+            || self.notes.iter().any(|note| {
+                (p[0] - note.point[0]).abs() < 40. && (p[1] - note.point[1]).abs() < 20.
+            })
+            || self
+                .values
+                .iter()
+                .any(|(q, _, _)| (p[0] - q[0]).abs() < 57. && (p[1] - q[1]).abs() < 18.)
+        {
+            return;
+        }
+        self.values.push((p, number(v), color));
+    }
+
+    pub(super) fn draw_results(
+        &mut self,
+        s: &State,
+        shapes: &[Shape],
+        plot: Plot,
+        gain: f32,
+        values: bool,
+    ) {
+        let Some(preview) = &s.project.linear else {
+            return;
+        };
+        let response = &preview.response;
+        let title = format!("{}　{}", response.loads.name, plot.label());
+        let size = (self.rect.w.min(self.rect.h) * 0.095).clamp(20., 60.) * gain;
+        if let Plot::Reaction(axis) = plot {
+            let Some(supports) = &response.support_reactions else {
+                self.legend = format!("{title}　反力未記録");
+                return;
+            };
+            let convert = if axis < 3 { force_kn } else { moment_kn_m };
+            let peak = supports
+                .nodes
+                .iter()
+                .map(|(_, r)| r[axis].abs())
+                .fold(0., f64::max);
+            let frame = match self.key.view {
+                View::Plan => s.plan.as_ref(),
+                View::Elevation => s.elevation.as_ref(),
+                View::Orbit => None,
+            };
+            let mut count = 0;
+            let mut vector = [0.; 3];
+            vector[axis % 3] = 1.;
+            let projected = self.vector(vector);
+            for &(id, r) in &supports.nodes {
+                if frame.is_some_and(|f| !f.node_on.get(id.index()).copied().unwrap_or(false)) {
+                    continue;
+                }
+                let Some(n) = s.project.model().node(id) else {
+                    continue;
+                };
+                let p = self.map(n.coord);
+                let v = r[axis];
+                count += 1;
+                let ink = if v == 0. { 0x798b89 } else { color(v) };
+                let ratio = if peak > 0. {
+                    (v / peak).abs() as f32
+                } else {
+                    0.
+                };
+                let label = self.component_marker(
+                    p,
+                    projected,
+                    v.signum() as f32,
+                    size * ratio,
+                    ink,
+                    axis >= 3,
+                );
+                if values {
+                    self.value(label, convert(v), ink);
+                }
+            }
+            self.legend = if count == 0 {
+                format!("{title}　支点のある階・立体図で確認")
+            } else {
+                format!(
+                    "{title} ({})　{}支点　{}",
+                    plot.unit(),
+                    count,
+                    if axis >= 3 {
+                        "右ねじ正"
+                    } else if unit(projected).is_none() {
+                        "面外　符号で表示"
+                    } else {
+                        "全体座標"
+                    }
+                )
+            };
+            return;
+        }
+        let scale = match plot {
+            Plot::Force(c) => {
+                let peak = response
+                    .members
+                    .values()
+                    .flatten()
+                    .flat_map(|r| &r.samples)
+                    .map(|(_, v)| v[c.force_index()].abs())
+                    .fold(0., f64::max);
+                self.legend = format!(
+                    "{title} ({})　全体 |最大| {}　青 ＋　朱 −",
+                    plot.unit(),
+                    number(peak * c.display_scale())
+                );
+                if peak == 0. {
+                    return;
+                }
+                f64::from(size) / peak
+            }
+            Plot::Deformation => {
+                let peak = max_translation_mm(&response.disp);
+                let factor = if peak > 0. && self.projection.scale > 0. {
+                    f64::from(size) / (peak * self.projection.scale)
+                } else {
+                    f64::from(gain)
+                };
+                self.legend = format!("{title}　節点補間 ×{}　数値 Uz (mm)", number(factor));
+                factor
+            }
+            _ => unreachable!(),
+        };
+        let mut labelled = std::collections::HashSet::new();
+        for shape in shapes {
+            let m = &s.project.members[shape.id];
+            let Some(index) = m.element else { continue };
+            let elem = &s.project.model().elements[index];
+            let Some(rows) = response.members.get(&elem.id) else {
+                continue;
+            };
+            for (j, row) in rows.iter().enumerate() {
+                let Some(ends) = s.project.segment_line(m, j, s.layer != 1) else {
+                    continue;
+                };
+                let [a, b] = ends.map(|q| self.map(q));
+                if let Plot::Force(c) = plot {
+                    let Some(axis) = unit(diff(b, a)) else {
+                        if c == ForceComponent::N
+                            && let Some(v) = row
+                                .samples
+                                .iter()
+                                .map(|(_, f)| f[0])
+                                .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+                            && v != 0.
+                        {
+                            let label = self.component_marker(
+                                a,
+                                [0.; 2],
+                                v.signum() as f32,
+                                (v.abs() * scale) as f32,
+                                color(v),
+                                false,
+                            );
+                            if values {
+                                self.value(label, force_kn(v), color(v));
+                            }
+                        }
+                        continue;
+                    };
+                    let Some([u, v]) = s.project.segment_line(m, j, true) else {
+                        continue;
+                    };
+                    let Ok(frame) = LocalFrame::from_nodes(u, v, elem.local_axis.ref_vector) else {
+                        continue;
+                    };
+                    let out = self.vector(c.plane().axis(frame.rot));
+                    let normal = [axis[1], -axis[0]];
+                    let sense = if out[0] * normal[0] + out[1] * normal[1] < -1e-4 {
+                        -1.
+                    } else {
+                        1.
+                    };
+                    let dir = normal.map(|v| v * sense * c.plot_sign() as f32);
+                    let mut last: Option<(Point, f64)> = None;
+                    let mut largest = (a, 0., 0.);
+                    for &(xi, force) in &row.samples {
+                        let val = force[c.force_index()];
+                        let foot = mix(a, b, xi as f32);
+                        let tip = along(foot, dir, (val * scale) as f32);
+                        if val.abs() > f64::abs(largest.1) {
+                            largest = (tip, val, xi);
+                        }
+                        if let Some((prev, pv)) = last {
+                            if pv.is_sign_negative() != val.is_sign_negative()
+                                && pv != 0.
+                                && val != 0.
+                            {
+                                let zero = mix(prev, tip, (pv / (pv - val)) as f32);
+                                self.line(prev, zero, 2.2, color(pv), 1.);
+                                self.line(zero, tip, 2.2, color(val), 1.);
+                            } else if pv != 0. || val != 0. {
+                                self.line(
+                                    prev,
+                                    tip,
+                                    2.2,
+                                    color(if val == 0. { pv } else { val }),
+                                    1.,
+                                );
+                            }
+                        }
+                        self.line(
+                            foot,
+                            tip,
+                            if xi == 0. || xi == 1. { 1.6 } else { 1. },
+                            color(val),
+                            if xi == 0. || xi == 1. { 0.92 } else { 0.25 },
+                        );
+                        last = Some((tip, val));
+                    }
+                    if values && (largest.1 * scale).abs() > 1. {
+                        self.value(
+                            along(
+                                along(largest.0, dir, 13. * largest.1.signum() as f32),
+                                axis,
+                                if largest.2 == 0. {
+                                    24.
+                                } else if largest.2 == 1. {
+                                    -24.
+                                } else {
+                                    0.
+                                },
+                            ),
+                            largest.1 * c.display_scale(),
+                            color(largest.1),
+                        );
+                    }
+                } else {
+                    let mut part = elem.clone();
+                    part.nodes = row.segment.nodes.into_iter().collect();
+                    if s.layer == 1 {
+                        part.end_offsets_mm = [[0.; 3]; 2];
+                    }
+                    let Some(curve) = beam_display_curve(&part, ends, &response.disp) else {
+                        continue;
+                    };
+                    let points = curve.polyline(
+                        scale,
+                        if elem.kind == ElementKind::Beam {
+                            16
+                        } else {
+                            1
+                        },
+                    );
+                    for pair in points.windows(2) {
+                        self.line(self.map(pair[0]), self.map(pair[1]), 2.7, MOVED, 1.);
+                    }
+                    for (k, node) in row.segment.nodes.into_iter().enumerate() {
+                        if !labelled.insert(node) {
+                            continue;
+                        }
+                        let p = curve.point_at(k as f64, scale);
+                        self.line(self.map(ends[k]), self.map(p), 1., MOVED, 0.45);
+                        self.marker(p, 5., MOVED);
+                        if values {
+                            self.value(
+                                along(self.map(p), [1.9, 1.], 14.),
+                                response.disp[node.index()][2],
+                                MOVED,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn component_marker(
+        &mut self,
+        p: Point,
+        projected: Point,
+        sign: f32,
+        length: f32,
+        ink: u32,
+        moment: bool,
+    ) -> Point {
+        let radius = if moment {
+            8. + length * 0.28
+        } else {
+            6. + length * 0.15
+        };
+        if length > 0.
+            && !moment
+            && let Some(dir) = unit(projected)
+        {
+            let dir = dir.map(|v| v * sign);
+            let tip = along(p, dir, 10. + length);
+            self.line(p, tip, 2.6, ink, 1.);
+            for side in [-1., 1.] {
+                self.line(
+                    tip,
+                    along(along(tip, dir, -8.), [dir[1], -dir[0]], side * 4.),
+                    2.5,
+                    ink,
+                    1.,
+                );
+            }
+            return along(along(tip, dir, 14.), [dir[1], -dir[0]], 26.);
+        }
+        for i in 0..24 {
+            let vertex = |k: f32| {
+                let (y, x) = (k * std::f32::consts::TAU / 24.).sin_cos();
+                along(p, [x, y], radius)
+            };
+            self.line(vertex(i as f32), vertex(i as f32 + 1.), 2., ink, 1.);
+        }
+        if length > 0. {
+            self.line([p[0] - 4., p[1]], [p[0] + 4., p[1]], 2., ink, 1.);
+            if sign > 0. {
+                self.line([p[0], p[1] - 4.], [p[0], p[1] + 4.], 2., ink, 1.);
+            }
+        }
+        [p[0] + radius + 24., p[1] - 16.]
+    }
+}

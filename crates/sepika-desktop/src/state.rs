@@ -116,6 +116,38 @@ impl Selection {
     }
 }
 
+pub use sepika_app::diagram_view::ForceComponent;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Plot {
+    Force(ForceComponent),
+    Deformation,
+    Reaction(usize),
+}
+
+impl Plot {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Force(c) => c.label(),
+            Self::Deformation => "変形",
+            Self::Reaction(i) => ["Fx", "Fy", "Fz", "Mx", "My", "Mz"][i],
+        }
+    }
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::Force(c) => c.unit(),
+            Self::Deformation => "mm",
+            Self::Reaction(i) => {
+                if i < 3 {
+                    "kN"
+                } else {
+                    "kN·m"
+                }
+            }
+        }
+    }
+}
+
 pub struct State {
     pub project: Project,
     pub axis: usize,
@@ -139,6 +171,9 @@ pub struct State {
     pub dock: Dock,
     pub expanded: bool,
     pub stage: usize,
+    pub plot: Plot,
+    pub plot_step: i8,
+    pub plot_values: bool,
     pub level: usize,
     pub layer: usize,
     pub cameras: [Camera; 3],
@@ -174,6 +209,9 @@ impl Default for State {
             dock: Dock::Command,
             expanded: false,
             stage: 0,
+            plot: Plot::Force(ForceComponent::Mz),
+            plot_step: 0,
+            plot_values: true,
             level: 2,
             layer: 0,
             cameras: [Camera::default(); 3],
@@ -291,7 +329,12 @@ impl State {
         }
     }
 
+    pub fn active_plot(&self) -> Option<Plot> {
+        (self.stage == 3 && self.project.linear.is_some()).then_some(self.plot)
+    }
     pub fn load(&mut self, p: Project) {
+        self.stage = 0;
+        self.plot_step = 0;
         self.project = p;
         self.cameras = Default::default();
         self.hover = None;

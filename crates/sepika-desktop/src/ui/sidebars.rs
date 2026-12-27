@@ -1,7 +1,7 @@
 use super::*;
 use sepika_app::units::to_display::{force_kn, moment_kn_m};
 
-pub(super) fn values3(values: [f64; 3], precision: usize) -> String {
+pub(super) fn values<const N: usize>(values: [f64; N], precision: usize) -> String {
     values
         .map(|value| {
             let text = format!("{value:.precision$}");
@@ -221,23 +221,67 @@ impl Controls<'_, '_> {
         if let (Some(preview), Some(el)) = (&p.linear, m.element)
             && let Some(rows) = preview.response.members.get(&p.model().elements[el].id)
         {
+            let nodes_only = matches!(s.active_plot(), Some(Plot::Reaction(_) | Plot::Deformation));
+            if !nodes_only {
+                for (j, pair) in rows.windows(2).enumerate() {
+                    if s.segment && s.part != j && s.part != j + 1 {
+                        continue;
+                    }
+                    let Some((_, left)) = pair[0].samples.last() else {
+                        continue;
+                    };
+                    let Some((_, right)) = pair[1].samples.first() else {
+                        continue;
+                    };
+                    let x = pair[0].segment.range_mm[1];
+                    let mut cut = div()
+                        .text_size(px(12.))
+                        .bg(rgb(PEACH))
+                        .rounded(px(7.))
+                        .my(px(4.))
+                        .p(px(6.))
+                        .child(bold(format!(
+                            "分割点　{x:.1} mm　#{}",
+                            pair[0].segment.nodes[1].0
+                        )))
+                        .child("元材の i 端側 ／ j 端側");
+                    let components = match s.active_plot() {
+                        Some(Plot::Force(c)) => vec![c],
+                        _ => ForceComponent::ALL.to_vec(),
+                    };
+                    for c in components {
+                        let k = c.force_index();
+                        let (l, r) = (left[k] * c.display_scale(), right[k] * c.display_scale());
+                        cut = cut
+                            .child(div().child(format!("{} ({})", c.label(), c.unit())))
+                            .child(bold(values([l, r], 3)));
+                    }
+                    box_ = box_.child(cut);
+                }
+            }
             let mut results = div()
                 .text_size(px(12.))
                 .bg(rgb(c.mint))
                 .p(px(6.))
                 .my(px(6.))
-                .child(bold("局所断面力　kN・kN·m"))
-                .child("N / Vy / Vz　・　Mx / My / Mz");
+                .when(!nodes_only, |d| {
+                    d.child(bold("局所断面力　kN・kN·m"))
+                        .child("N / Qy / Qz　・　Mx / My / Mz")
+                });
             for (j, part) in rows.iter().enumerate() {
                 if s.segment && j != s.part {
                     continue;
                 }
-                results = results.child(bold(format!("区間 {}　i 端からの距離", j + 1)).mt(px(6.)));
-                for &(x, [n, vy, vz, mx, my, mz]) in &part.forces {
-                    results = results
-                        .child(div().mt(px(4.)).child(format!("{x:.1} mm")))
-                        .child(div().child(values3([n, vy, vz].map(force_kn), 3)))
-                        .child(div().child(values3([mx, my, mz].map(moment_kn_m), 3)));
+                let [lo, hi] = part.segment.range_mm;
+                results =
+                    results.child(bold(format!("区間 {}　{lo:.1}～{hi:.1} mm", j + 1)).mt(px(6.)));
+                if !nodes_only {
+                    for &(x, [n, vy, vz, mx, my, mz]) in &part.forces {
+                        results = results
+                            .child(div().mt(px(4.)).child(format!("{x:.1} mm")))
+                            .child(div().child(values([n, vy, vz].map(force_kn), 3)))
+                            .child(div().child(values([mx, my, mz].map(moment_kn_m), 3)));
+                    }
                 }
                 for node in part.segment.nodes {
                     let [x, y, z, ..] = preview.response.disp[node.index()];
@@ -247,24 +291,25 @@ impl Controls<'_, '_> {
                                 .mt(px(4.))
                                 .child(format!("節点 #{}　変位 XYZ (mm)", node.0)),
                         )
-                        .child(div().child(values3([x, y, z], 4)));
+                        .child(div().child(values([x, y, z], 4)));
                     if let Some((_, force)) = preview
                         .response
                         .support_reactions
                         .as_ref()
                         .and_then(|r| r.nodes.iter().find(|(id, _)| *id == node))
                     {
-                        results =
-                            results
-                                .child(div().child("反力 XYZ (kN・kN·m)"))
-                                .child(div().child(values3(
-                                    [force[0], force[1], force[2]].map(force_kn),
-                                    3,
-                                )))
-                                .child(div().child(values3(
+                        results = results
+                            .child(div().child("反力 XYZ (kN・kN·m)"))
+                            .child(
+                                div()
+                                    .child(values([force[0], force[1], force[2]].map(force_kn), 3)),
+                            )
+                            .child(
+                                div().child(values(
                                     [force[3], force[4], force[5]].map(moment_kn_m),
                                     3,
-                                )));
+                                )),
+                            );
                     }
                 }
             }

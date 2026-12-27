@@ -188,6 +188,19 @@ mod tests {
         assert_eq!((left.0, right.0), (2400., 2400.));
         six(left.1, [0., 10000., 0., 0., 0., 0.], 1e-5);
         six(right.1, [0.; 6], 1e-5);
+        let (xi_i, fi) = *spans[0].samples.last().unwrap();
+        let (xi_j, fj) = spans[1].samples[0];
+        assert_eq!((xi_i, xi_j), (1., 0.));
+        six(fi, left.1, 1e-5);
+        six(fj, right.1, 1e-5);
+        let jump: Vec<_> = before.members[&HOST][0]
+            .samples
+            .iter()
+            .filter(|(t, _)| *t == 0.4)
+            .collect();
+        assert_eq!(jump.len(), 2);
+        six(jump[0].1, fi, 1e-5);
+        six(jump[1].1, fj, 1e-5);
     }
 
     #[test]

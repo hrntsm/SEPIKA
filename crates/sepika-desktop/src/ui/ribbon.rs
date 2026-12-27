@@ -156,7 +156,7 @@ impl Controls<'_, '_> {
                 ("応力解析", "flow"),
                 ("解析条件", "edit"),
             ],
-            &[("応力図", "result"), ("変形図", "flow"), ("反力", "load")],
+            &[],
             &[("断面", "sect"), ("検定範囲", "dim"), ("継手", "joint")],
             &[("計算書", "report"), ("図面", "plan")],
         ];
@@ -182,6 +182,84 @@ impl Controls<'_, '_> {
                 .child(icon(ico, 21.).text_color(rgb(if selected { HOT } else { c.accent })))
                 .child(name)
         };
+        if s.stage == 3 {
+            use ForceComponent::{My, Mz, N, Qy, Qz};
+            use Plot::{Deformation, Force, Reaction};
+            let weak = matches!(s.plot, Force(My | Qz));
+            for (title, ico, plot, active) in [
+                (
+                    "曲げ",
+                    "result",
+                    Force(if weak { My } else { Mz }),
+                    matches!(s.plot, Force(My | Mz)),
+                ),
+                (
+                    "せん断",
+                    "flow",
+                    Force(if weak { Qz } else { Qy }),
+                    matches!(s.plot, Force(Qy | Qz)),
+                ),
+                ("軸力", "girder", Force(N), s.plot == Force(N)),
+                ("変形", "brace", Deformation, s.plot == Deformation),
+                ("反力", "load", Reaction(2), matches!(s.plot, Reaction(_))),
+            ] {
+                strip = strip.child(tile(title, ico, Action::Plot(plot), active));
+            }
+            let choices: &[Plot] = match s.plot {
+                Force(My | Mz) => &[Force(Mz), Force(My)],
+                Force(Qy | Qz) => &[Force(Qy), Force(Qz)],
+                Reaction(_) => &[
+                    Reaction(0),
+                    Reaction(1),
+                    Reaction(2),
+                    Reaction(3),
+                    Reaction(4),
+                    Reaction(5),
+                ],
+                _ => &[],
+            };
+            let mut group = row().rounded(px(10.)).bg(rgb(c.rail)).p(px(3.));
+            for &p in choices {
+                group = group.child(self.button(p.label(), Action::Plot(p), s.plot == p));
+            }
+            if !choices.is_empty() {
+                strip = strip.child(group);
+            }
+            if let Some(preview) = &s.project.linear {
+                let gain = 2_f64.powi(s.plot_step.into());
+                strip = strip
+                    .child(
+                        row()
+                            .child(self.button("−", Action::PlotScale(-1), false))
+                            .child(
+                                self.button(format!("×{gain}"), Action::PlotScale(0), false)
+                                    .bg(rgb(c.mint)),
+                            )
+                            .child(self.button("＋", Action::PlotScale(1), false)),
+                    )
+                    .child(self.button("数値", Action::PlotValues, s.plot_values))
+                    .child(spacer());
+                if wide {
+                    strip = strip.child(
+                        bold(format!(
+                            "{}　{}  ({})",
+                            preview.response.loads.name,
+                            s.plot.label(),
+                            s.plot.unit()
+                        ))
+                        .text_color(rgb(c.bar)),
+                    );
+                }
+            } else {
+                strip = strip.child(spacer()).child(self.button(
+                    "DLを計算",
+                    Action::Tool("応力解析"),
+                    true,
+                ));
+            }
+            strip = strip.child(tile("全体表示", "reset", Action::Fit, false));
+            return at(0., 0., w, HEADER).child(brand).child(tabs).child(strip);
+        }
         for &(name, ico) in tools[s.stage] {
             let a = match name {
                 "選択" => Action::Pick,

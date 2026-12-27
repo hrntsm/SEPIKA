@@ -45,6 +45,24 @@ Windows 用の新画面では、柱・大梁の途中に別の大梁やブレー
 
 この画面の結果は編集や再計算で消えます。物件への保存、検定への引渡しは行いません。分割を必要とする物件の従来の解析・検定は引き続き停止します。
 
+### 解析結果の見方
+
+「解析」からの計算に成功すると「解析結果」に移ります。別の作業中に `solve` で計算した場合は「解析結果」を開きます。伏図・軸組図・立体図で同じケースと成分を表示します。図の「−」「＋」で表示倍率を半分・2倍に変更し、中央の倍率ボタンで自動倍率に戻します。「数値」で図上の数値表示を切り替えます。
+
+| 図 | 成分と単位 | 読み方 |
+| --- | --- | --- |
+| 曲げ | Mz、My（kN·m） | 強軸・弱軸を選択します。My は曲げの張り出し方向を反転します。数値と色は元の符号です。 |
+| せん断 | Qy、Qz（kN） | Mz に対応するせん断は Qy、My に対応するせん断は Qz です。 |
+| 軸力 | N（kN） | 引張正、圧縮負。投影すると点になる部材は符号付きの円で表示します。 |
+| 変形 | 節点の並進変位（mm） | 紫が変形後の投影です。数値は全体 Z 方向変位です。伏図では鉛直変位が図形に現れないため、立体図か軸組図でも確認してください。 |
+| 反力 | 全体座標の Fx、Fy、Fz（kN）、Mx、My、Mz（kN·m） | 支点から構造物に作用する向きです。力は矢印、面外の力とモーメントは符号付きの円です。モーメントは各軸の右ねじ方向を正とします。 |
+
+応力図の青は正、朱は負です。部材の i 端から j 端に向けて、局所軸の投影を基準に画面上の材軸直角方向に図を張り出します。局所軸が面外を向くときは画面上の材軸に対して左側を基準にします。凡例はモデル全体の表示成分の絶対値の最大を示します。図上の応力値は区間ごとの絶対値最大位置の符号付きの値です。混み合う箇所では数値を間引きます。
+
+**分割点の左右**は、部材を選択し、部材情報の「分割点」で確認します。左欄が元材の i 端側、右欄が j 端側です。画面での左右や見る方向によって順序は変わりません。選択した区間に接する分割点では、隣の区間の値も併記します。
+
+変形図は柱・梁では節点変位と回転から補間し、ブレースでは変形後の両端を直線で結びます。表示倍率と部材途中の曲線は表示専用です。部材荷重による固定端間のたわみや材端の解放を含む最大たわみの判定には使えません。
+
 取付条件は物件に保存されます。新画面で入力した接続条件を含む物件は、その条件に対応した版で開いてください。
 
 ## この章の内容
@@ -65,6 +83,6 @@ Windows 用の新画面では、柱・大梁の途中に別の大梁やブレー
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-app/src/app/mod.rs`、`crates/sepika-core/src/model/frame_connections.rs`、`crates/sepika-job/src/prepare.rs`、`crates/sepika-job/src/segment_analysis.rs`、`crates/sepika-solver/src/statics/linear/segments.rs`、`crates/sepika-desktop/src/ui/sidebars.rs`。
+**実装参照**　`crates/sepika-app/src/app/mod.rs`、`crates/sepika-core/src/model/frame_connections.rs`、`crates/sepika-job/src/prepare.rs`、`crates/sepika-job/src/segment_analysis.rs`、`crates/sepika-solver/src/statics/linear/segments.rs`、`crates/sepika-element/src/frame/member_load/section_extrema.rs`、`crates/sepika-app/src/diagram_view.rs`、`crates/sepika-app/src/deformation.rs`、`crates/sepika-desktop/src/scene/results.rs`、`crates/sepika-desktop/src/ui/sidebars.rs`。
 
 </div>

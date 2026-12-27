@@ -132,7 +132,14 @@ impl<'m> Analysis<'m> {
         } else {
             Some(&self.reference_stiffness)
         };
-        solve_static_case(self.model, &self.dofmap, &self.reducer, load_case, fixed)
+        solve_static_case(
+            self.model,
+            &self.dofmap,
+            &self.reducer,
+            load_case,
+            fixed,
+            None,
+        )
     }
 
     /// 標準 EX/EY を解き、壁負担割合の代わりに各層下端を横切る要素の水平力を返す。

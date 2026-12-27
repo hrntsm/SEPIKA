@@ -37,6 +37,8 @@ fn project_point([x, y]: Point, [a, b]: Point, [c, d]: Point) -> Option<(f32, f3
     Some(((x - a - t * u).hypot(y - b - t * v), t))
 }
 
+mod results;
+
 pub struct Note {
     pub point: Point,
     pub name: String,
@@ -51,6 +53,7 @@ pub struct Key {
     camera: Camera,
     level: usize,
     axis: usize,
+    plot: Option<(Plot, i8, bool)>,
     style: (usize, usize, bool, bool, bool, u32),
 }
 impl Key {
@@ -61,6 +64,9 @@ impl Key {
             camera: s.cameras[view as usize],
             level: if view == View::Plan { s.level } else { 0 },
             axis: if view == View::Elevation { s.axis } else { 0 },
+            plot: s
+                .active_plot()
+                .map(|plot| (plot, s.plot_step, s.plot_values)),
             style: (s.grid, s.layer, s.labels, s.dimensions, s.profiles, beam),
         }
     }
@@ -70,6 +76,8 @@ pub struct Sheet {
     pub rect: Rect,
     pub lines: Vec<Line>,
     pub notes: Vec<Note>,
+    pub values: Vec<(Point, String, u32)>,
+    pub legend: String,
     pub shapes: Vec<Shape>,
     base: usize,
     base_notes: usize,
@@ -134,8 +142,14 @@ impl Projection {
             max = [1.; 2];
         }
         let r = key.rect;
-        let scale = (((r.w - 128.).max(20.) as f64 / (max[0] - min[0]).max(1.))
-            .min((r.h - 138.).max(20.) as f64 / (max[1] - min[1]).max(1.)))
+        let margin = if key.plot.is_some() {
+            (r.h.min(r.w) * 0.36).clamp(70., 212.)
+        } else {
+            128.
+        };
+        let header = if key.plot.is_some() { 44. } else { 10. };
+        let scale = (((r.w - margin).max(20.) as f64 / (max[0] - min[0]).max(1.))
+            .min((r.h - margin - header).max(20.) as f64 / (max[1] - min[1]).max(1.)))
             * c.zoom() as f64;
         let center = std::array::from_fn(|i| (min[i] + max[i]) * 0.5);
         let screen = std::array::from_fn(|i| r.center()[i] + c.pan[i]);
@@ -180,6 +194,8 @@ impl Sheet {
             rect,
             lines: vec![],
             notes: vec![],
+            values: Vec::new(),
+            legend: String::new(),
             shapes: vec![],
             base: 0,
             base_notes: 0,
@@ -269,6 +285,10 @@ impl Sheet {
             if shape.plate && view != View::Orbit {
                 sheet.hatch(shape, color);
             }
+            if sheet.key.plot.is_some() {
+                sheet.stroke(shape, 0x91aaa8, -0.8);
+                continue;
+            }
             sheet.stroke(shape, color, 0.);
             if view != View::Plan
                 && let Some(w) = m.wall.and_then(|id| s.project.model().wall_plate(id))
@@ -328,6 +348,9 @@ impl Sheet {
                     }
                 }
             }
+        }
+        if let Some((plot, step, values)) = sheet.key.plot {
+            sheet.draw_results(s, &shapes, plot, 2_f64.powi(step.into()) as f32, values);
         }
         sheet.shapes = shapes;
         sheet.base = sheet.lines.len();
@@ -579,6 +602,11 @@ impl Sheet {
                 hi[i] = hi[i].max(pt[i]);
             }
         }
+        let tick_gap = if self.key.plot.is_some() {
+            (self.rect.h.min(self.rect.w) * 0.135).clamp(36., 80.)
+        } else {
+            36.
+        };
         let mut ticks: [Vec<f32>; 2] = Default::default();
         let guide = 0x85a89c;
         let mut add = |i: usize, v: f32, name: &str| {
@@ -586,7 +614,7 @@ impl Sheet {
                 return;
             }
             let xy = |a, b| if i == 0 { [a, b] } else { [b, a] };
-            let start = xy(v, lo[1 - i] - 36.);
+            let start = xy(v, lo[1 - i] - tick_gap);
             self.line(start, xy(v, hi[1 - i] + 13.), 1., guide, 0.7);
             if !ticks[i].iter().any(|t| (t - v).abs() < 27.) {
                 self.note(start, name, true, None);
@@ -622,7 +650,7 @@ impl Sheet {
                 }
             }
         }
-        if !s.dimensions {
+        if !s.dimensions || self.key.plot.is_some() {
             return;
         }
         for (i, values) in ticks.iter_mut().enumerate() {

@@ -28,6 +28,42 @@ pub enum InnerSectionForceError {
 }
 
 impl LoadedFrameSection {
+    /// 部材荷重の境界と各成分の極値位置を含む断面力 [N, N·mm] を i 端からの距離 [mm] 順に返す。
+    /// 区間の内側を採り、集中荷重点では同一位置に i 端側・j 端側の順で記録する。
+    pub fn section_force_samples_mm(
+        &self,
+        divisions: usize,
+    ) -> Result<Vec<(f64, [f64; 6])>, String> {
+        let length_mm = self.length_mm();
+        let (profile, starts) = self.section_force_profile_mm([0., length_mm], length_mm)?;
+        let extrema = self.section_force_extrema(&profile, &starts, false, None)?;
+        let mut samples = Vec::new();
+        for (interval, start) in profile.intervals.iter().zip(starts) {
+            let [a, b] = interval.range_mm;
+            if samples.last() != Some(&(a, start)) {
+                samples.push((a, start));
+            }
+            if interval
+                .coefficients_n
+                .iter()
+                .any(|[_, l, q]| *l != 0. || *q != 0.)
+            {
+                let mut positions = (1..divisions)
+                    .map(|i| a + (b - a) * (i as f64 / divisions as f64))
+                    .chain(extrema.positions_mm.into_iter().flatten())
+                    .filter(|&x| a < x && x < b)
+                    .collect::<Vec<_>>();
+                positions.sort_by(f64::total_cmp);
+                positions.dedup();
+                for x in positions {
+                    samples.push((x, self.at_mm(x)?));
+                }
+            }
+            samples.push((b, self.at_mm(b)?));
+        }
+        Ok(samples)
+    }
+
     /// 実材軸i端からの指定区間 [mm] の内側に、相殺前の非零横方向部材荷重が作用するかを返す。
     pub fn has_transverse_member_load_on_interval(&self, interval_mm: [f64; 2]) -> bool {
         let [_, y, z] = self.interior_load_components(interval_mm);
@@ -397,6 +433,32 @@ mod tests {
         let mut nodal = [0.0; 12];
         nodal[1] = qy_i_n;
         LoadedFrameSection::new(map, nodal)
+    }
+
+    #[test]
+    fn 応力の記録点に等分位置以外の曲げ極値と分布荷重の境界を含む() {
+        let beam = section(
+            1000.,
+            3.,
+            [MemberLoadKind::Distributed {
+                a: 100.,
+                b: 900.,
+                w1: -0.01,
+                w2: -0.01,
+            }],
+        );
+        let points = beam.section_force_samples_mm(4).unwrap();
+        let force = |mm: f64| {
+            points
+                .iter()
+                .find(|(x, _)| (*x - mm).abs() < 1e-9)
+                .unwrap()
+                .1
+        };
+        assert_eq!(force(100.)[1], 3.);
+        assert_eq!(force(900.)[1], -5.);
+        assert!(force(400.)[1].abs() < 1e-9);
+        assert!((force(400.)[5] - 750.).abs() < 1e-8);
     }
 
     #[test]

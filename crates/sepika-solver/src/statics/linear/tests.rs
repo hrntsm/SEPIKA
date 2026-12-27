@@ -348,6 +348,7 @@ fn linear_rhs_rejects_inconsistent_element_entries() {
         &reducer,
         &model.load_cases[0],
         Some(&stiffness),
+        None,
     )
     .is_err());
 }
@@ -368,7 +369,7 @@ fn wall_normal_release_retains_loaded_support_balance_without_end_moments() {
     assert!(assemble_linear_rhs(&model, &map, &ledger, &entries)
         .unwrap()
         .is_empty());
-    let (result, reactions) = recover_static(&model, &map, &[], &ledger, &entries).unwrap();
+    let (result, reactions) = recover_static(&model, &map, &[], &ledger, &entries, None).unwrap();
     for reaction in &reactions {
         assert!((reaction[1] + 1000.0).abs() < 1e-8);
         assert!(reaction[5].abs() < 1e-7);
@@ -408,7 +409,7 @@ fn ordinary_fixed_udl_reactions_balance_original_force_and_moment() {
         .map(|(id, b, g)| (*id, b.as_ref(), g.as_slice()))
         .collect();
     let ledger = PhysicalLoadLedger::new(&model, &model.load_cases[0]).unwrap();
-    let (response, reactions) = recover_static(&model, &map, &[], &ledger, &entries).unwrap();
+    let (response, reactions) = recover_static(&model, &map, &[], &ledger, &entries, None).unwrap();
     let supports = response.support_reactions.unwrap();
     assert_eq!(supports.nodes.len(), 2);
     assert!((supports.nodes[0].1[5] + 3e6).abs() < 1e-7);
@@ -474,6 +475,7 @@ fn wall_physical_balance_preserves_normalized_node_order() {
             &u,
             &ledger,
             &[(ElemId(0), &behavior, gdofs.as_slice())],
+            None,
         )
         .unwrap();
         if let Some(expected) = &expected {
@@ -1908,7 +1910,7 @@ fn eccentric_member_load_reactions_keep_transfer_moment_after_end_releases_and_r
                             .collect();
                         let ledger = PhysicalLoadLedger::new(&model, &model.load_cases[0]).unwrap();
                         let (result, reactions) =
-                            recover_static(&model, &map, &[], &ledger, &entries).unwrap();
+                            recover_static(&model, &map, &[], &ledger, &entries, None).unwrap();
                         for reaction in reactions {
                             assert!((reaction[0] + 1000.0).abs() < 1e-7, "{reaction:?}");
                             assert!((reaction[4] + 1000.0 * e).abs() < 1e-7, "{reaction:?}");
@@ -2327,7 +2329,9 @@ fn timoshenko_point_load_matches_split_beam_reactions_and_support_rotations() {
                                 }
                             }
                         }
-                        recover_static(m, &map, &u, &ledger, &entries).unwrap().1
+                        recover_static(m, &map, &u, &ledger, &entries, None)
+                            .unwrap()
+                            .1
                     };
                     let actual_reactions = reactions(&one, &actual);
                     let expected = reactions(&split, &reference);

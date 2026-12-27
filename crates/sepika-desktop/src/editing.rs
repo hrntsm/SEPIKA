@@ -1101,8 +1101,64 @@ mod tests {
         assert!(result.disp[node.index()][2] < 0.);
         assert!(result.support_reactions.as_ref().unwrap().total_n[2] > 0.);
         p.linear = Some(preview);
-        p.refresh();
-        assert!(p.linear.is_none());
+        s.load(p);
+        use crate::{
+            scene::{Key, Sheet},
+            state::{ForceComponent, Plot, Rect},
+        };
+        s.stage = 3;
+        let rect = Rect {
+            x: 0.,
+            y: 0.,
+            w: 800.,
+            h: 600.,
+        };
+        let mut previous = None;
+        for plot in [
+            Plot::Force(ForceComponent::Mz),
+            Plot::Force(ForceComponent::Qy),
+            Plot::Force(ForceComponent::N),
+            Plot::Deformation,
+            Plot::Reaction(2),
+        ] {
+            s.plot = plot;
+            let key = Key::new(&s, View::Orbit, rect, 0);
+            assert!(previous.is_none_or(|old| old != key));
+            let mut sheet = Sheet::new(&s, key, 0);
+            assert!(sheet.legend.contains(plot.label()), "{}", sheet.legend);
+            assert!(!sheet.values.is_empty(), "{plot:?}");
+            sheet.highlight(&s);
+            assert!(
+                sheet
+                    .lines
+                    .iter()
+                    .all(|l| l.vertices([800., 600.]).into_iter().all(f32::is_finite))
+            );
+            previous = Some(sheet.key);
+        }
+        s.plot_values = false;
+        for plot in [
+            Plot::Force(ForceComponent::My),
+            Plot::Force(ForceComponent::Qz),
+            Plot::Reaction(0),
+            Plot::Reaction(1),
+            Plot::Reaction(3),
+            Plot::Reaction(4),
+            Plot::Reaction(5),
+        ] {
+            s.plot = plot;
+            for view in View::ALL {
+                let sheet = Sheet::new(&s, Key::new(&s, view, rect, 0), 0);
+                assert!(sheet.legend.contains(plot.label()));
+                assert!(sheet.values.is_empty());
+                s.plot_step = 1;
+                assert!(sheet.key != Key::new(&s, view, rect, 0));
+                s.plot_step = 0;
+            }
+        }
+        s.project.refresh();
+        assert!(s.project.linear.is_none());
+        assert!(s.active_plot().is_none());
     }
 
     #[test]

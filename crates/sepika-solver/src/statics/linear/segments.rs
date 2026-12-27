@@ -16,6 +16,8 @@ pub struct SegmentResponse {
     pub element: ElemId,
     /// 元材 i 端からの距離 [mm] と局所断面力 [N, N·mm]。境界は隣接区間と別に保持。
     pub forces: Vec<(f64, [f64; 6])>,
+    /// 区間内の材軸比と断面力 [N, N·mm]。集中荷重の前後は同じ材軸比になる。
+    pub samples: Vec<(f64, [f64; 6])>,
 }
 
 #[derive(Debug)]
@@ -261,7 +263,15 @@ pub fn solve_segments(input: &Model, case_id: LoadCaseId) -> Result<SegmentAnaly
         case.kind.is_long_term(),
         &parents,
     )?;
-    let response = solve_static_case(&model, &dofmap, &reducer, case, Some(&stiffness))?;
+    let mut sections = HashMap::new();
+    let response = solve_static_case(
+        &model,
+        &dofmap,
+        &reducer,
+        case,
+        Some(&stiffness),
+        Some(&mut sections),
+    )?;
     let mut forces: HashMap<_, _> = response.member_forces.into_iter().collect();
     let mut members = BTreeMap::new();
     for (member, rows) in parts {
@@ -271,6 +281,17 @@ pub fn solve_segments(input: &Model, case_id: LoadCaseId) -> Result<SegmentAnaly
             let f = forces.remove(&id).ok_or_else(|| {
                 SolveError::InvalidInput(format!("解析区間 #{} の応力がありません", id.0))
             })?;
+            let samples = if let Some(section) = sections.remove(&id) {
+                let length_mm = section.length_mm();
+                section
+                    .section_force_samples_mm(16)
+                    .map_err(|reason| super::element_error(id, reason))?
+                    .into_iter()
+                    .map(|(x_mm, v)| (x_mm / length_mm, v))
+                    .collect()
+            } else {
+                f.at.clone()
+            };
             let forces =
                 f.at.into_iter()
                     .map(|(xi, values)| {
@@ -279,6 +300,7 @@ pub fn solve_segments(input: &Model, case_id: LoadCaseId) -> Result<SegmentAnaly
                     })
                     .collect();
             spans.push(SegmentResponse {
+                samples,
                 segment,
                 element: id,
                 forces,

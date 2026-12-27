@@ -733,7 +733,7 @@ pub fn linear_static_once(model: &Model, lc: LoadCaseId) -> Result<StaticOnce, S
     sepika_math::parallelism::apply_to_faer();
     let dofmap = DofMap::build(model);
     let reducer = Reducer::build(model, &dofmap);
-    solve_static_case(model, &dofmap, &reducer, load_case, None)
+    solve_static_case(model, &dofmap, &reducer, load_case, None, None)
 }
 
 pub(crate) fn solve_static_case(
@@ -742,6 +742,7 @@ pub(crate) fn solve_static_case(
     reducer: &Reducer,
     load_case: &LoadCase,
     fixed: Option<&StaticStiffness>,
+    sections: Option<&mut HashMap<ElemId, LoadedFrameSection>>,
 ) -> Result<StaticOnce, SolveError> {
     load_case
         .validate_standard_seismic_loads()
@@ -774,7 +775,7 @@ pub(crate) fn solve_static_case(
     } else {
         reducer.expand_u(&stiffness.solver.solve(&reducer.reduce_f(&rhs))?)
     };
-    recover_static(model, dofmap, &u_free, &physical, &entries).map(|(result, _)| result)
+    recover_static(model, dofmap, &u_free, &physical, &entries, sections).map(|(result, _)| result)
 }
 
 /// 荷重ベクトルの組み立て時に検証済みの要素と自由度対応を受け取る。
@@ -784,6 +785,7 @@ fn recover_static(
     u_free: &[f64],
     physical: &PhysicalLoadLedger<'_>,
     entries: &[(ElemId, &dyn ElementBehavior, &[usize])],
+    mut sections: Option<&mut HashMap<ElemId, LoadedFrameSection>>,
 ) -> Result<(StaticOnce, Vec<[f64; 6]>), SolveError> {
     let full = dofmap.including_restrained_node_dofs();
     let mut reactions: Vec<_> = physical
@@ -883,6 +885,9 @@ fn recover_static(
                 for d in 0..6 {
                     add_nodal(node.index(), d, response.nodal_residual.data[i * 6 + d]);
                 }
+            }
+            if let Some(out) = sections.as_deref_mut() {
+                out.insert(elem.id, response.section);
             }
         } else {
             if let Some(faces) = rc_column_faces {

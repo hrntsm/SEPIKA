@@ -55,7 +55,7 @@ impl Controls<'_, '_> {
             }
         }
         bar = bar.child(spacer());
-        if r.w > 255. {
+        if r.w > 255. && s.active_plot().is_none() {
             bar = bar.child(self.button("実断面", Action::Profiles, s.profiles))
         }
         if r.w > 430. {
@@ -149,6 +149,34 @@ impl Controls<'_, '_> {
                 })
                 .truncate()
                 .child(note.name.clone()),
+            );
+        }
+        for (point, text, ink) in &sheet.values {
+            canvas = canvas.child(
+                at(point[0] - r.x - 29., point[1] - r.y - 9., 58., 18.)
+                    .text_size(px(11.))
+                    .text_center()
+                    .rounded(px(5.))
+                    .bg(rgb(WHITE))
+                    .text_color(rgb(*ink))
+                    .child(text.clone()),
+            );
+        }
+        if s.stage == 3 {
+            let legend = if s.project.linear.is_none() {
+                "未計算　DLを計算 または solve ケース名".to_owned()
+            } else {
+                sheet.legend.clone()
+            };
+            canvas = canvas.child(
+                at(8., 6., (r.w - 16.).clamp(1., 360.), 21.)
+                    .bg(rgb(c.mint))
+                    .text_color(rgb(c.bar))
+                    .text_size(px(11.5))
+                    .px(px(6.))
+                    .rounded(px(6.))
+                    .truncate()
+                    .child(legend),
             );
         }
         if let Some(d) = drag.filter(|d| d.view == view && d.moved()) {
