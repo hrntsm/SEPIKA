@@ -989,6 +989,46 @@ fn 静的検定の接合部終局の共通案内だけを一度示し同じ種�
 }
 
 #[test]
+fn ルート3の壁の共通案内だけを集約し個別の未検定は残す() {
+    use sepika_design_jp::wall_check::{WallCheck, WallCheckKind, WALL_ROUTE3_NOTICE};
+    let mut app = portal();
+    let b = app.core.scoped.results.as_mut().unwrap();
+    for (id, reason) in [WALL_ROUTE3_NOTICE, WALL_ROUTE3_NOTICE, "壁筋が未指定です"]
+        .into_iter()
+        .enumerate()
+    {
+        b.unassigned.wall_checks.push(WallCheck {
+            plate: None,
+            elem: Some(ElemId(id as u32)),
+            node: None,
+            case: "短期".into(),
+            kind: WallCheckKind::SafetyShear,
+            shear_method: None,
+            seismic_target: true,
+            seismic_scope: None,
+            skip_kind: None,
+            reference_skeleton: None,
+            outcome: sepika_design_jp::CheckOutcome::Skipped {
+                reason: format!("耐震壁 ID {id}: {reason}"),
+            },
+        });
+    }
+    app.record_design_assessments();
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    let overview = &files["markdown/00_計算概要.md"];
+    assert_eq!(overview.matches(WALL_ROUTE3_NOTICE).count(), 1);
+    assert!(overview.contains("RC壁の短期安全性照査（2件・未検定）"));
+    assert!(overview.contains("壁筋が未指定です"));
+    assert!(!files["markdown/07_断面検定.md"].contains(WALL_ROUTE3_NOTICE));
+    assert_eq!(
+        files["data/checks.json"]
+            .matches(WALL_ROUTE3_NOTICE)
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn 柱の数値根拠と接合部の未検定と耐力壁の対象外を区別する() {
     use sepika_design_jp::{
         joint_wiring::{JointCheck, JointKind},

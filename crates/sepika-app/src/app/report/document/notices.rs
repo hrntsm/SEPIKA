@@ -6,7 +6,7 @@ use sepika_design_jp::joint_wiring::{RcJointRole, RC_JOINT_BIAXIAL_NOTE};
 use sepika_design_jp::steel::column_beam::{
     ColumnBeamRatio, ColumnBeamRoute, COLUMN_BEAM_ROUTE_NOTICE,
 };
-use sepika_design_jp::wall_check::{WallCheckKind, WALL_ROUTE_NOTICE};
+use sepika_design_jp::wall_check::{WallCheckKind, WALL_ROUTE3_NOTICE, WALL_ROUTE_NOTICE};
 use sepika_design_jp::{CheckAssessment, CheckOutcome};
 use std::collections::BTreeSet;
 
@@ -23,7 +23,7 @@ pub(super) fn missing_route(row: &ColumnBeamRatio) -> bool {
 }
 
 pub(in crate::app::report) enum Notice<'a> {
-    Wall,
+    Wall(&'static str),
     Hoop(&'a str),
     Review(&'a str),
 }
@@ -45,9 +45,10 @@ impl Additional<'_> {
                     ..
                 },
                 CheckAssessment::Unchecked,
-            ) if *reason == format!("耐震壁 ID {}: {WALL_ROUTE_NOTICE}", id.0) => {
-                Some(Notice::Wall)
-            }
+            ) => [WALL_ROUTE_NOTICE, WALL_ROUTE3_NOTICE]
+                .into_iter()
+                .find(|notice| *reason == format!("耐震壁 ID {}: {notice}", id.0))
+                .map(Notice::Wall),
             (Joint(_, JointKind::RcHoopRecommendation), CheckAssessment::Recommendation) => {
                 Some(Notice::Hoop(reason))
             }
@@ -116,7 +117,7 @@ struct Reviews<'a> {
 pub(super) struct Grouped<'a> {
     warnings: BTreeSet<(&'static str, Option<NodeId>, String, &'a str)>,
     columns: usize,
-    walls: usize,
+    walls: BTreeMap<&'static str, usize>,
     hoops: BTreeMap<&'a str, BTreeMap<NodeId, BTreeSet<String>>>,
     reviews: BTreeMap<NodeId, Reviews<'a>>,
 }
@@ -153,8 +154,8 @@ impl<'a> Grouped<'a> {
                 .as_ref()
                 .map_or_else(|| "荷重指定なし".into(), inputs::load_label);
             match (notice, &r.target) {
-                (Notice::Wall, Wall { node, .. }) => {
-                    groups.walls += 1;
+                (Notice::Wall(notice), Wall { node, .. }) => {
+                    *groups.walls.entry(notice).or_default() += 1;
                     if let CheckOutcome::Skipped { reason } = a.outcome {
                         groups
                             .warnings
@@ -213,10 +214,9 @@ impl<'a> Grouped<'a> {
         if self.columns > 0 {
             c.note(format!("{COLUMN_BEAM_ROUTE_NOTICE}（{}件）。各階・方向の耐力と個別の未算定理由は第7章を参照してください。", self.columns));
         }
-        if self.walls > 0 {
+        for (notice, count) in &self.walls {
             c.note(format!(
-                "{WALL_ROUTE_NOTICE}（{}件）。安全性照査は未検定です。",
-                self.walls
+                "RC壁の短期安全性照査（{count}件・未検定）　{notice}。"
             ));
         }
     }
