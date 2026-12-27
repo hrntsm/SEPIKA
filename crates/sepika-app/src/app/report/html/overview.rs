@@ -36,10 +36,14 @@ fn perspective(model: &Model) -> Option<String> {
     let mut shapes = Vec::new();
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
-    let mut add = |nodes: &[NodeId], style: &'static str| -> Option<()> {
-        let mut points = Vec::new();
-        for &id in nodes {
-            let p = model.node(id)?.coord;
+    let coords = |nodes: &[NodeId]| {
+        nodes
+            .iter()
+            .map(|&id| model.node(id).map(|n| n.coord))
+            .collect::<Option<Vec<_>>>()
+    };
+    let mut add = |points: Vec<[f64; 3]>, style: &'static str| -> Option<()> {
+        for p in &points {
             for i in 0..3 {
                 if !p[i].is_finite() {
                     return None;
@@ -47,7 +51,6 @@ fn perspective(model: &Model) -> Option<String> {
                 min[i] = min[i].min(p[i]);
                 max[i] = max[i].max(p[i]);
             }
-            points.push(p);
         }
         shapes.push((points, style));
         Some(())
@@ -55,23 +58,34 @@ fn perspective(model: &Model) -> Option<String> {
     for floor in &model.floor_regions {
         if !floor.slab_ids.is_empty() && floor.boundary.len() >= 3 {
             add(
-                &floor.boundary,
+                coords(&floor.boundary)?,
                 r##"fill="#68c5b4" fill-opacity=".36" stroke="#238576""##,
             )?;
+        }
+        for beam in &floor.secondary_beams {
+            if let Some((a, b)) = model.secondary_member_end_points(beam) {
+                add(vec![a, b], r##"stroke="#006961" stroke-width="2.5""##)?;
+            }
         }
     }
     for wall in &model.wall_regions {
         if !wall.wall_plate_ids.is_empty() && wall.boundary.len() >= 3 {
             add(
-                &wall.boundary,
+                coords(&wall.boundary)?,
                 r##"fill="#90adca" fill-opacity=".55" stroke="#466584""##,
             )?;
         }
     }
     for e in &model.elements {
         match e.kind {
-            ElementKind::Beam => add(e.nodes.get(..2)?, r##"stroke="#1b4058" stroke-width="4""##)?,
-            ElementKind::Brace => add(e.nodes.get(..2)?, r##"stroke="#ad602e" stroke-width="2""##)?,
+            ElementKind::Beam => add(
+                coords(e.nodes.get(..2)?)?,
+                r##"stroke="#1b4058" stroke-width="4""##,
+            )?,
+            ElementKind::Brace => add(
+                coords(e.nodes.get(..2)?)?,
+                r##"stroke="#ad602e" stroke-width="3""##,
+            )?,
             _ => {}
         }
     }

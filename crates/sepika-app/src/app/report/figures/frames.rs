@@ -1,7 +1,7 @@
 use super::*;
 use sepika_core::{
     ids::{ElemId, NodeId},
-    model::{AxisGroup, AxisGroupKind, Constraint, ElementKind, WallOpening},
+    model::{AxisGroup, AxisGroupKind, Constraint, ElementKind, Section, WallOpening},
 };
 use std::collections::BTreeMap;
 
@@ -243,6 +243,13 @@ fn openings(
     }
 }
 
+fn section_label(section: Option<&Section>, fallback: impl FnOnce() -> String) -> String {
+    section
+        .map(|s| s.name.as_str())
+        .filter(|s| !s.is_empty() && s.chars().count() <= 9)
+        .map_or_else(fallback, str::to_owned)
+}
+
 impl Frame<'_> {
     pub(super) fn overview(model: &Model, horizontal: Point, name: &str) -> Self {
         let nodes: BTreeMap<_, _> = model
@@ -275,6 +282,37 @@ impl Frame<'_> {
             members,
             plates: BTreeMap::new(),
             ticks: [vec![], vec![]],
+        }
+    }
+
+    fn draw_floor_beams(&self, f: &mut Figure, model: &Model) {
+        for floor in &model.floor_regions {
+            if floor.boundary.is_empty()
+                || !floor.boundary.iter().all(|id| self.nodes.contains_key(id))
+            {
+                continue;
+            }
+            for beam in &floor.secondary_beams {
+                let name = format!("小梁 #{}", beam.id.0);
+                let Some((a, b)) = model.secondary_member_end_points(beam) else {
+                    f.gaps.push(format!("{name}　支持位置を特定できません"));
+                    continue;
+                };
+                let pts = [[a[0], a[1]], [b[0], b[1]]];
+                let section = beam.section.and_then(|id| model.section(id));
+                f.shapes
+                    .push(Shape::Path(pts.to_vec(), Ink::Member, Some(f.items.len())));
+                f.item(
+                    Some(center(&pts)),
+                    Ink::Member,
+                    section_label(section, || format!("B{}", beam.id.0)),
+                    format!(
+                        "{name}　{}",
+                        section.map_or("断面未割当", |s| s.name.as_str())
+                    ),
+                    section.map(|s| format!("section-current-{}", s.id.0)),
+                );
+            }
         }
     }
 
@@ -337,13 +375,11 @@ impl Frame<'_> {
                 openings(f, &name, pts, &p.openings, self.plan, base);
             }
             if labels {
-                let section = p
-                    .section
-                    .and_then(|id| model.sections.iter().find(|s| s.id == id));
+                let section = p.section.and_then(|id| model.section(id));
                 f.item(
                     Some(center(pts)),
                     Ink::Member,
-                    format!("W{}", p.id.0),
+                    section_label(section, || format!("W{}", p.id.0)),
                     format!(
                         "{name}　{}",
                         section.map_or("断面未割当", |s| s.name.as_str())
@@ -430,10 +466,7 @@ impl Frame<'_> {
                 if e.end_offsets_mm != [[0.; 3]; 2] {
                     detail.push_str("　材端偏心あり・図は節点間");
                 }
-                let symbol = s
-                    .map(|s| s.name.as_str())
-                    .filter(|s| !s.is_empty() && s.chars().count() <= 9)
-                    .map_or_else(|| format!("#{}", e.id.0), str::to_owned);
+                let symbol = section_label(s, || format!("#{}", e.id.0));
                 f.item(
                     Some(center(pts)),
                     Ink::Member,
@@ -527,9 +560,12 @@ pub(super) fn model_drawings(
             c,
             view.name.clone(),
             "current",
-            "生成時入力　● 節点　◎ 拘束・支持ばね　□ 仕口パネル　実線 柱・梁　茶破線 ブレース　青破線 開口投影　寸法 mm",
+            "生成時入力　● 節点　◎ 拘束・支持ばね　□ 仕口パネル　実線 柱・大梁・小梁　茶破線 ブレース　青破線 開口投影　寸法 mm",
         );
         view.draw(&mut f, model, true);
+        if view.plan {
+            view.draw_floor_beams(&mut f, model);
+        }
         let (id, element) = if view.plan {
             ("C14", "略伏図")
         } else {

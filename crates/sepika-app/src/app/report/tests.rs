@@ -1484,6 +1484,28 @@ fn 検定時の通りで図示し通り名の編集と旧記録を混同しな�
 }
 
 #[test]
+fn 大梁中点を結ぶ小梁を表紙と所属階の略伏図に描き断面へリンクする() {
+    let mut app = crate::app::result_contract_tests::direct_secondary_beam_app();
+    let model = &mut app.core.model;
+    for n in &mut model.nodes[..4] {
+        n.story = Some(model.stories[0].id);
+    }
+    let cover = html::cover(model, &ReportInfo::default());
+    assert_eq!(cover.matches("<polyline ").count(), 5);
+    let report = Report::collect(&app).unwrap();
+    let chapters = report.chapters().unwrap().0;
+    let beams: Vec<_> = chapters
+        .iter()
+        .flat_map(document::Chapter::figures)
+        .flat_map(|f| &f.items)
+        .filter(|i| i.detail.starts_with("小梁 #0　"))
+        .collect();
+    assert_eq!(beams.len(), 1);
+    assert_eq!(beams[0].point_mm, Some([2000., 2000.]));
+    assert_eq!(beams[0].target.as_deref(), Some("section-current-0"));
+}
+
+#[test]
 fn 壁開口は上下階の略伏図で同じ位置に投影する() {
     use figures::{Ink, Shape};
     let app = portal_with_opening();
