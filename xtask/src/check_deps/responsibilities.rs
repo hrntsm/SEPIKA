@@ -14,6 +14,7 @@ pub(super) fn check(crates: &Path, ledger: &Ledger) -> anyhow::Result<()> {
             .and_then(|n| n.to_str())
             .and_then(|n| n.strip_prefix("sepika-"))
         {
+            let layer = if layer == "desktop" { "gui" } else { layer };
             scan(layer, &dir.join("src"), ledger)?;
         }
     }

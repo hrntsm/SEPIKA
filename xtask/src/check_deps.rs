@@ -46,7 +46,7 @@ fn allowed(package: &str) -> anyhow::Result<&'static [&'static str]> {
             "section",
             "solver",
         ],
-        "gui" => &["app"],
+        "gui" | "desktop" => &["app"],
         _ => anyhow::bail!("依存先が未定義のクレート: {package}"),
     })
 }
@@ -75,17 +75,24 @@ fn check(packages: &[Package]) -> anyhow::Result<usize> {
                     dep.name
                 );
                 anyhow::ensure!(
-                    from == "gui"
+                    matches!(from, "gui" | "desktop")
                         || !matches!(
                             dep.name.as_str(),
-                            "egui" | "egui_extras" | "egui_plot" | "eframe" | "rfd"
+                            "egui"
+                                | "egui_extras"
+                                | "egui_plot"
+                                | "eframe"
+                                | "rfd"
+                                | "gpui"
+                                | "gpui_platform"
+                                | "wgpu"
                         ),
-                    "画面ライブラリは sepika-gui のみが使用できます: {} → {}",
+                    "画面ライブラリは sepika-gui と sepika-desktop のみが使用できます: {} → {}",
                     package.name,
                     dep.name
                 );
                 anyhow::ensure!(
-                    from != "gui"
+                    !matches!(from, "gui" | "desktop")
                         || !matches!(
                             dep.name.as_str(),
                             "rmp-serde" | "bincode" | "zip" | "parquet"
@@ -203,6 +210,13 @@ mod tests {
     fn app_self_dependency_is_test_only() {
         assert_eq!(edge("app", "app", Some("dev")).unwrap(), 1);
         assert!(edge("app", "app", None).is_err());
+    }
+
+    #[test]
+    fn desktop_uses_the_same_application_boundary_as_gui() {
+        assert_eq!(edge("desktop", "app", None).unwrap(), 1);
+        assert!(edge("desktop", "solver", None).is_err());
+        assert!(edge("desktop", "io", None).is_err());
     }
 
     #[test]
