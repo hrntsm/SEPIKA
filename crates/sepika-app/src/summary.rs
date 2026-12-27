@@ -884,7 +884,7 @@ pub fn build_report_csv(app: &App) -> String {
             let Some(frame) = load.checks() else { continue };
             for row in &frame.column_beam_ratios {
                 if first {
-                    out.push_str("\n[冷間成形角形鋼管の柱梁耐力比・階別比較（参考）]\n組合せ,");
+                    out.push_str("\n[冷間成形角形鋼管の柱梁耐力比・階別検定]\n組合せ,");
                     out.push_str(&crate::check_view::COLUMN_BEAM_HEADINGS.join(","));
                     out.push('\n');
                     first = false;

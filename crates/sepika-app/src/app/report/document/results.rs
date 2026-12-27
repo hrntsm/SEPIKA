@@ -263,10 +263,7 @@ impl Report<'_> {
                 continue;
             }
             let t = c.table(
-                format!(
-                    "冷間成形角形鋼管の柱梁耐力比・階別比較（参考）　{}",
-                    load.name
-                ),
+                format!("冷間成形角形鋼管の柱梁耐力比・階別検定　{}", load.name),
                 &crate::check_view::COLUMN_BEAM_HEADINGS,
             );
             for (j, row) in load.column_beam_ratios.iter().enumerate() {

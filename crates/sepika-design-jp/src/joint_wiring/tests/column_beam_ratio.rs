@@ -1,6 +1,6 @@
 use super::*;
 use crate::design_load::{DesignLoad, MemberDesignLoad};
-use crate::steel::column_beam::{evaluate, ColumnBeamRatio};
+use crate::steel::column_beam::{evaluate, ColumnBeamRatio, ColumnBeamRoute, ColumnBeamSettings};
 use sepika_core::ids::{LoadCaseId, LoadCombinationId, StoryId};
 use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination, NodalLoad, Story};
 use sepika_element::frame::beam::MemberForces;
@@ -79,7 +79,132 @@ fn rows(model: &Model) -> Vec<ColumnBeamRatio> {
         LoadTerm::Short,
     );
     let zero = response(0.);
-    evaluate(&load, &zero, Some(&zero), |_| Some(&zero))
+    evaluate(&load, Default::default(), &zero, Some(&zero), |_| {
+        Some(&zero)
+    })
+}
+
+fn signed_ratio(
+    model: &Model,
+    settings: ColumnBeamSettings,
+    gravity_n: f64,
+    seismic_n: f64,
+) -> Vec<ColumnBeamRatio> {
+    let load = MemberDesignLoad::resolve(
+        model,
+        Ok(DesignLoad::Combination(LoadCombinationId(0))),
+        LoadTerm::Short,
+    );
+    let both = |n| {
+        let mut rows = response(n);
+        rows[1].1.at[0].1[0] = n;
+        rows
+    };
+    let e = both(seismic_n);
+    evaluate(
+        &load,
+        settings,
+        &both(gravity_n + seismic_n),
+        Some(&both(gravity_n)),
+        |_| Some(&e),
+    )
+}
+
+fn overview(rows: Vec<ColumnBeamRatio>) -> &'static str {
+    let frame = crate::design_batch::FrameChecks {
+        column_beam_ratios: rows,
+        ..Default::default()
+    };
+    crate::design_batch::Envelope::for_frame(&frame, crate::CheckRatioFilter::Max)
+        .overall
+        .verdict()
+}
+
+#[test]
+fn ルート二の節点比較は従来式で総合から除き未指定は検定を保留する() {
+    use ColumnBeamRoute::*;
+    let model = joint("BCP325");
+    let mut cfg = ColumnBeamSettings::default();
+    assert_eq!(cfg.seismic_factor, 1.5);
+    let check = |settings| signed_ratio(&model, settings, -399360., -399360.);
+    assert_eq!(overview(check(cfg)), "未検定");
+    cfg.routes = [Route2, Route3];
+    let rows = check(cfg);
+    assert!((rows[0].result.as_ref().unwrap().ratio() - 1.5058182134722866).abs() < 1e-12);
+    assert_eq!(overview(rows), "対象外");
+    cfg.seismic_factor = 2.;
+    let rows = check(cfg);
+    assert!((rows[0].result.as_ref().unwrap().ratio() - 1.4913007694665648).abs() < 1e-12);
+    assert_eq!(rows[0].status(), "参考NG");
+    assert_eq!(overview(rows), "対象外");
+    cfg.routes.swap(0, 1);
+    assert_eq!(overview(check(cfg)), "OK");
+}
+
+#[test]
+fn ルート三の階検定は倍率で下限をまたぎ未算定の節点を除外しない() {
+    use ColumnBeamRoute::*;
+    let model = joint("BCP325");
+    let mut cfg = ColumnBeamSettings {
+        routes: [Route3, Route2],
+        ..Default::default()
+    };
+    let check = |settings| signed_ratio(&model, settings, -1_597_440., -998_400.);
+    let rows = check(cfg);
+    assert!((rows[1].result.as_ref().unwrap().columns_nmm - 1_840_836_330.666667).abs() < 0.01);
+    assert_eq!(rows[0].status(), "参考NG");
+    assert_eq!(rows[1].status(), "OK");
+    let frame = crate::design_batch::FrameChecks {
+        column_beam_ratios: rows,
+        ..Default::default()
+    };
+    let envelope = crate::design_batch::Envelope::for_frame(&frame, crate::CheckRatioFilter::Max);
+    let (ratio, ok) = envelope.overall.displayed().unwrap();
+    assert!(ok && (ratio - 0.9444089740381177).abs() < 1e-9);
+    cfg.seismic_factor = 2.;
+    let rows = check(cfg);
+    assert!((rows[1].result.as_ref().unwrap().columns_nmm - 1_680_200_704.).abs() < 0.01);
+    assert_eq!(rows[1].status(), "要再検討");
+    assert_eq!(overview(rows), "未検定");
+    for factor in [0., -1., f64::NAN, f64::INFINITY] {
+        cfg.seismic_factor = factor;
+        assert_eq!(overview(check(cfg)), "未検定");
+    }
+}
+
+#[test]
+fn ルート三の階不足と節点不足を区別し未算定は合格にしない() {
+    let cfg = ColumnBeamSettings {
+        routes: [ColumnBeamRoute::Route3; 2],
+        ..Default::default()
+    };
+    let mut model = joint("BCP325");
+    let rows = signed_ratio(&model, cfg, -3_993_600., 0.);
+    assert_eq!(rows[0].status(), "参考NG");
+    assert_eq!(rows[1].status(), "要再検討");
+    assert_eq!(overview(rows), "未検定");
+    model.sections[0].panel_thickness = Some(20.);
+    assert_eq!(overview(signed_ratio(&model, cfg, 0., 0.)), "未検定");
+    let stkr = joint("STKR400");
+    let rows = signed_ratio(&stkr, cfg, 0., 0.);
+    assert_eq!(rows[0].status(), "参考NG");
+    assert_eq!(overview(rows), "対象外");
+    let mut braced = joint("BCR295");
+    assert_eq!(overview(signed_ratio(&braced, cfg, 0., 0.)), "OK");
+    let mut inconsistent = braced.clone();
+    inconsistent.sections[0].property_basis.area = sepika_core::model::PropertyBasis::Supplied;
+    inconsistent.sections[0].area = 24_000.;
+    let rows = signed_ratio(&inconsistent, cfg, 0., 0.);
+    assert!(rows[1].result.as_ref().unwrap_err().contains("入力断面積"));
+    assert_eq!(overview(rows), "未検定");
+    let mut brace = braced.elements[2].clone();
+    brace.id = ElemId(4);
+    brace.kind = sepika_core::model::ElementKind::Brace;
+    braced.elements.push(brace);
+    let rows = signed_ratio(&braced, cfg, 0., 0.);
+    assert!(rows[0].result.is_ok());
+    assert_eq!(rows[1].status(), "未算定");
+    assert_eq!(overview(rows), "未検定");
 }
 
 #[test]
@@ -136,6 +261,7 @@ fn 負加力で下柱の接合端だけが軸降伏し上柱は純曲げ耐力�
     let earthquake = response(4_000_000.);
     let result = evaluate(
         &load,
+        Default::default(),
         &response(-5_987_200.),
         Some(&response(-1_987_200.)),
         |_| Some(&earthquake),
@@ -147,7 +273,13 @@ fn 負加力で下柱の接合端だけが軸降伏し上柱は純曲げ耐力�
     );
     assert_eq!(result[0].result.as_ref().unwrap().comparison(), "下限未満");
     for bad in [None, Some(&earthquake[..1]), Some(&earthquake[..])] {
-        let missing = evaluate(&load, &response(0.), Some(&response(0.)), |_| bad);
+        let missing = evaluate(
+            &load,
+            Default::default(),
+            &response(0.),
+            Some(&response(0.)),
+            |_| bad,
+        );
         assert!(missing.iter().all(|r| r.result.is_err()));
     }
 }

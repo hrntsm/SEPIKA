@@ -680,6 +680,34 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
         app.run_design_check();
         rechecked = true;
     }
+    ui.add_enabled_ui(app.session.state().scoped.job.is_none(), |ui| {
+        use sepika_app::design::{ColumnBeamRoute, ColumnBeamSettings};
+        let mut cfg = app.session.state().analysis_cfg;
+        let before = cfg.column_beam;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("冷間成形角形鋼管の柱梁耐力比");
+            for (axis, route) in ["X","Y"].into_iter().zip(&mut cfg.column_beam.routes) {
+                ui.label(axis);
+                egui::ComboBox::from_id_salt(("column_beam_route",axis))
+                    .selected_text(route.label())
+                    .show_ui(ui, |ui| {
+                        for option in [ColumnBeamRoute::Unspecified, ColumnBeamRoute::Route2, ColumnBeamRoute::Route3] {
+                            ui.selectable_value(route, option, option.label());
+                        }
+                    });
+            }
+            ui.label("地震時軸力倍率");
+            ui.add(egui::DragValue::new(&mut cfg.column_beam.seismic_factor).speed(0.05).min_decimals(1))
+                .on_hover_text("長期軸力＋倍率×符号付き地震時軸力。正の有限値を指定してください。倍率は設計条件に応じて確認してください。");
+            if ui.small_button("既定値に戻す").on_hover_text("地震時軸力倍率だけを戻す").clicked(){
+                cfg.column_beam.seismic_factor = ColumnBeamSettings::default().seismic_factor;
+            }
+        });
+        if before != cfg.column_beam && app.commit_analysis_settings(cfg) {
+            app.run_design_check();
+            rechecked = true;
+        }
+    });
     ui.horizontal(|ui| {
         use sepika_app::design::WallSafetyRoute;
         let mut cfg = app.session.state().analysis_cfg;
@@ -937,9 +965,9 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
     if let Some(results) = current {
         if !results.column_beam_ratios.is_empty() {
             ui.add_space(12.0);
-            ui.strong("冷間成形角形鋼管の柱梁耐力比・階別比較（参考）");
-            ui.label("節点の分母は梁耐力の和、階計は接合部ごとの比較値の和です。総合判定・耐力低減には使用しません。");
-            let [floor, node, axis, scope, columns, denominator, ratio, limit, status, detail] =
+            ui.strong("冷間成形角形鋼管の柱梁耐力比・階別検定");
+            ui.label("ルート3のBCP・BCRの階計を検定します。節点は参考比較、ルート未指定は未検定です。階計の下限未満は柱耐力低減による再検討が必要です。");
+            let [floor, node, axis, scope, columns, denominator, ratio, limit, route, utilization, status, detail] =
                 check_view::COLUMN_BEAM_HEADINGS;
             crate::table_util::standard_table(
                 ui,
@@ -953,6 +981,8 @@ pub(crate) fn design_table_with_input(ui: &mut egui::Ui, app: &mut App, state: R
                     Col::wide_num(denominator),
                     Col::num(ratio),
                     Col::num(limit),
+                    Col::name(route),
+                    Col::num(utilization),
                     Col::label(status),
                     Col::text(detail),
                 ],

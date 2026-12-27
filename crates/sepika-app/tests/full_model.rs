@@ -620,6 +620,11 @@ fn column_beam_ratios_follow_signed_combinations_and_survive_reopening() {
     }
     let mut app = App::default();
     assert!(app.load_model(model));
+    use sepika_app::design::ColumnBeamRoute::{Route2, Route3};
+    let mut cfg = app.core.analysis_cfg;
+    assert_eq!(cfg.column_beam.seismic_factor, 1.5);
+    cfg.column_beam.routes = [Route2, Route3];
+    assert!(app.commit_analysis_settings(cfg));
     let mut values = Vec::new();
     for (i, direction) in ["X＋", "X－"].into_iter().enumerate() {
         app.run_combination(i);
@@ -634,13 +639,30 @@ fn column_beam_ratios_follow_signed_combinations_and_survive_reopening() {
                 .all(|r| r.direction == direction && r.result.is_ok()),
             "{rows:?}"
         );
+        assert!(rows.iter().all(|row| row.outcome.is_none()));
         values.push(rows[0].result.as_ref().unwrap().ratio());
         let csv = sepika_app::summary::build_report_csv(&app);
-        assert!(csv.contains("柱梁耐力比・階別比較"));
+        assert!(csv.contains("柱梁耐力比・階別検定"));
         assert!(csv.contains("Mpp="));
         assert!(csv.contains(direction));
     }
     assert_ne!(values[0], values[1]);
+    cfg.column_beam.seismic_factor = 2.;
+    assert!(app.commit_analysis_settings(cfg));
+    assert!(app.current_design_results().is_none());
+    app.run_design_check();
+    assert_no_error(&app, "倍率を変更して再検定");
+    let changed = app.current_design_results().unwrap().column_beam_ratios[0]
+        .result
+        .as_ref()
+        .unwrap()
+        .ratio();
+    assert_ne!(changed, values[1]);
+    cfg.column_beam.routes.swap(0, 1);
+    assert!(app.commit_analysis_settings(cfg));
+    assert!(app.current_design_results().is_none());
+    app.run_design_check();
+    assert_no_error(&app, "検定ルートを変更");
     let path = test_tmp().join("column_beam.ovika");
     app.save_project_to(path.clone());
     assert_no_error(&app, "柱梁耐力比を保存");
@@ -650,7 +672,11 @@ fn column_beam_ratios_follow_signed_combinations_and_survive_reopening() {
         .current_design_results()
         .unwrap()
         .column_beam_ratios;
-    assert_eq!(rows[0].result.as_ref().unwrap().ratio(), values[1]);
+    assert_eq!(restored.core.analysis_cfg.column_beam, cfg.column_beam);
+    assert!(rows
+        .iter()
+        .all(|row| row.outcome.is_some() == row.node.is_none()));
+    assert_eq!(rows[0].result.as_ref().unwrap().ratio(), changed);
     assert_eq!(rows[0].direction, "X－");
     let path = test_tmp().join("column_beam.zip");
     restored.save_calculation_report(&path).unwrap();
@@ -662,7 +688,9 @@ fn column_beam_ratios_follow_signed_combinations_and_survive_reopening() {
         .iter()
         .any(|l| l["column_beam_ratios"][0]["direction"] == "X－"));
     let chapter = read("markdown/07_断面検定.md");
-    assert!(chapter.contains("柱梁耐力比・階別比較"));
+    assert!(chapter.contains("柱梁耐力比・階別検定"));
+    assert!(chapter.contains("地震時軸力倍率 2"));
+    assert!(chapter.contains("ルート3"));
     assert!(chapter.contains("階計への比較値="));
 }
 

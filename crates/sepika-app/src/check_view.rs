@@ -177,22 +177,24 @@ pub struct JointRow {
     pub detail: String,
 }
 
-pub const COLUMN_BEAM_HEADINGS: [&str; 10] = [
+pub const COLUMN_BEAM_HEADINGS: [&str; 12] = [
     "階",
     "節点",
     "方向",
     "対象",
     "柱計 [kN·m]",
     "分母 [kN·m]",
-    "比",
+    "耐力比",
     "下限",
-    "参考比較",
+    "選択ルート",
+    "検定比",
+    "判定",
     "内訳・未算定理由",
 ];
 
 pub fn column_beam_cells(
     row: &sepika_design_jp::steel::column_beam::ColumnBeamRatio,
-) -> [String; 10] {
+) -> [String; 12] {
     use sepika_core::units::to_display::moment_kn_m;
     let mut cells = [
         row.floor.clone(),
@@ -203,7 +205,9 @@ pub fn column_beam_cells(
         String::new(),
         String::new(),
         String::new(),
-        "未算定".into(),
+        row.route.label().into(),
+        String::new(),
+        row.status().into(),
         row.detail.clone(),
     ];
     match &row.result {
@@ -212,9 +216,17 @@ pub fn column_beam_cells(
             cells[5] = format!("{:.3}", moment_kn_m(value.denominator_nmm));
             cells[6] = format!("{:.5}", value.ratio());
             cells[7] = format!("{:.1}", value.lower_limit);
-            cells[8] = value.comparison().into();
+            match &row.outcome {
+                Some(sepika_design_jp::CheckOutcome::Checked(check)) => {
+                    cells[9] = format!("{:.5}", check.ratio());
+                }
+                Some(sepika_design_jp::CheckOutcome::Skipped { reason }) => {
+                    cells[11] = format!("{reason}　{}", row.detail)
+                }
+                None => {}
+            }
         }
-        Err(reason) => cells[9] = format!("{reason}　{}", row.detail),
+        Err(reason) => cells[11] = format!("{reason}　{}", row.detail),
     }
     cells
 }

@@ -265,6 +265,7 @@ impl DesignRun<'_> {
         if is_seismic_combo {
             report.column_beam_ratios = sepika_design_jp::steel::column_beam::evaluate(
                 &load,
+                settings.column_beam,
                 member_forces,
                 gravity_forces,
                 |id| case_response(id).map(|r| r.member_forces.as_slice()),

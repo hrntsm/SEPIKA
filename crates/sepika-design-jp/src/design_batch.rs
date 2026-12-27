@@ -40,7 +40,7 @@ pub fn group_member_checks(flat: Vec<(ElemId, PositionCheck)>) -> Vec<MemberChec
 
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FrameChecks {
-    /// 柱梁耐力比の参考比較。最大検定比・総合判定には含めない。
+    /// 柱梁耐力比。指定したルートの検定だけを集計する。
     #[serde(default)]
     pub column_beam_ratios: Vec<crate::steel::column_beam::ColumnBeamRatio>,
     #[serde(default)]
@@ -159,6 +159,14 @@ impl FrameChecks {
                 }
             }
         }
+        for row in &self.column_beam_ratios {
+            let mut diagnostic = match &row.outcome {
+                Some(CheckOutcome::Skipped { reason }) => Diagnostic::warning("D07047", reason),
+                _ => continue,
+            };
+            diagnostic.target = row.node.map(DiagTarget::Node);
+            rows.push(diagnostic.at(format!("柱梁耐力比　{}　{}", row.floor, row.direction)));
+        }
         for joint in self.joint_checks.iter().filter(|j| j.is_assessment()) {
             assessment_diagnostics(
                 &joint.outcome,
@@ -248,6 +256,7 @@ use std::collections::{BTreeMap, HashSet};
 pub enum CheckTarget {
     Member(ElemId),
     Joint(NodeId),
+    ColumnBeamFloor(Option<sepika_core::ids::StoryId>),
     Wall(
         Option<WallPlateId>,
         Option<ElemId>,
@@ -261,6 +270,10 @@ impl CheckTarget {
         match self {
             Self::Member(id) => format!("部材{}", id.0),
             Self::Joint(id) => format!("節点{}", id.0),
+            Self::ColumnBeamFloor(story) => story.map_or_else(
+                || "柱梁耐力比・階不明".into(),
+                |id| format!("柱梁耐力比・階ID{}", id.0),
+            ),
             Self::Wall(plate, elem, node, kind) => {
                 let id = plate
                     .map(|id| format!("壁版{}", id.0))
@@ -533,6 +546,14 @@ impl<'a> Envelope<'a> {
                     member_reviews.insert(m.elem);
                 }
                 self.add::<DETAILS>(index, target, Some(p), &p.outcome, filter);
+            }
+        }
+        for row in &frame.column_beam_ratios {
+            if let Some(outcome) = &row.outcome {
+                let target = row
+                    .node
+                    .map_or(CheckTarget::ColumnBeamFloor(row.story), CheckTarget::Joint);
+                self.add::<DETAILS>(index, target, None, outcome, filter);
             }
         }
         for j in &frame.joint_checks {

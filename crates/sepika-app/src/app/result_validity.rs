@@ -117,6 +117,7 @@ type DesignInput = (
     bool,
     sepika_design_jp::SteelCompressionMethod,
     bool,
+    sepika_design_jp::steel::column_beam::ColumnBeamSettings,
     sepika_design_jp::wall_check::WallSafetySettings,
     Vec<Option<(ResultInputKey, Option<String>)>>,
 );
@@ -132,6 +133,7 @@ pub(super) struct RecordedDesignSettings {
     rc_attached_shear: bool,
     steel_compression_method: sepika_design_jp::SteelCompressionMethod,
     steel_route_two: bool,
+    column_beam: sepika_design_jp::steel::column_beam::ColumnBeamSettings,
     wall_safety: sepika_design_jp::wall_check::WallSafetySettings,
 }
 
@@ -150,6 +152,7 @@ pub(super) fn design_snapshot(
         rc_attached_shear,
         steel_compression_method,
         steel_route_two,
+        column_beam,
         wall_safety,
         _,
     ): DesignInput = rmp_serde::from_slice(bundle.unique_input(&ResultInputKey::Design)?)
@@ -166,6 +169,7 @@ pub(super) fn design_snapshot(
             rc_attached_shear,
             steel_compression_method,
             steel_route_two,
+            column_beam,
             wall_safety,
         },
     ))
@@ -195,6 +199,7 @@ pub(super) fn decode_bundle_input(
                 rc_attached_shear,
                 steel_compression_method,
                 steel_route_two,
+                column_beam,
                 wall_safety,
                 sources,
             ): DesignInput = rmp_serde::from_slice(bytes).map_err(unavailable)?;
@@ -263,6 +268,7 @@ pub(super) fn decode_bundle_input(
                     rc_attached_shear,
                     steel_compression_method,
                     steel_route_two,
+                    column_beam,
                     wall_safety,
                     source,
                 },
@@ -1192,6 +1198,7 @@ impl App {
             self.core.analysis_cfg.rc_attached_shear,
             self.core.analysis_cfg.steel_compression_method,
             self.core.analysis_cfg.steel_route_two,
+            self.core.analysis_cfg.column_beam,
             self.core.analysis_cfg.rc_wall_safety,
             sources,
         ))
