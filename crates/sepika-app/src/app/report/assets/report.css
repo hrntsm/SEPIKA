@@ -47,6 +47,21 @@ tr:target {background:#d2f3e9;outline:2px solid var(--teal);outline-offset:-2px;
 .refs summary {white-space:nowrap}
 .refs details[open] {min-width:11rem}
 .refs a {display:block}
+.findings {table-layout:fixed}
+.findings th:first-child {width:13rem}
+.findings th:last-child {width:7rem}
+.findings td,.findings th {min-width:0;max-width:none}
+.findings td:nth-child(2) span {display:block;line-break:strict}
+.findings td:nth-child(2) span+span {margin-top:.25em}
+@media screen and (max-width:700px),screen and (min-width:851px) and (max-width:1024px){
+.findings thead {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.findings,.findings tbody {display:block}
+.findings tr {display:grid;grid-template-columns:1fr auto;border-bottom:1px solid var(--line)}
+.findings td {border:0}
+.findings td:first-child {font-weight:600}
+.findings td:nth-child(2) {grid-column:1/-1;grid-row:2;padding-top:0}
+.findings .refs {grid-column:2;grid-row:1}
+}
 .permalink {color:#526c7a}
 summary {cursor:pointer;color:var(--teal)}
 footer {margin:2rem .8rem;font-size:.82rem}
@@ -75,6 +90,8 @@ aside,.actions,.tools,footer,.skip {display:none}
 main {margin:0;padding:0}
 .scroll {overflow:visible}
 table {font-size:8pt}
+.findings th:first-child {width:22%}
+.findings th:last-child {width:14%}
 td,th,td:not(.refs)>a,.number,.refs {min-width:0;max-width:none;white-space:normal;padding:3pt}
 }
 .figure {margin:.6rem 0;padding:.9rem 1rem;border:1px solid var(--line);border-radius:.5rem;background:white}

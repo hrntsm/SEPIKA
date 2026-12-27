@@ -27,6 +27,7 @@ pub(super) struct Table {
     pub title: String,
     pub columns: &'static [&'static str],
     pub rows: Vec<Row>,
+    pub is_findings: bool,
 }
 
 #[derive(Default)]
@@ -56,6 +57,7 @@ impl Chapter {
             title: title.into(),
             columns,
             rows: Vec::new(),
+            is_findings: false,
         }));
         let Some(Block::Table(table)) = self.blocks.last_mut() else {
             unreachable!()

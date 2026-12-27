@@ -172,6 +172,7 @@ impl Report<'_> {
             ]);
         }
         let t = c.table("記録の不足と既知の超過・参考値", &["対象", "記録"]);
+        t.is_findings = true;
         for gap in &self.gaps {
             t.row(cells!["記録不足", gap]).flag(true);
         }
@@ -200,11 +201,9 @@ impl Report<'_> {
             if p.reason.is_some() || p.ok == Some(false) {
                 t.row(cells![
                     position_label(p),
-                    format!(
-                        "{} {}　{}",
-                        verdict(p.ok),
-                        p.reason.unwrap_or(""),
-                        p.evidence_id
+                    p.reason.map_or_else(
+                        || verdict(p.ok).to_owned(),
+                        |reason| format!("{}\n{reason}", verdict(p.ok))
                     )
                 ])
                 .link(&p.evidence_id)
@@ -214,12 +213,23 @@ impl Report<'_> {
         for a in &self.checks.additional {
             let r = a.record;
             if r.ok != Some(true) {
-                t.row(cells![
-                    r.label,
-                    format!("{}　{}", assessment(r.assessment), criterion(r.ok))
-                ])
-                .link(&r.evidence_id)
-                .flag(r.ok == Some(false));
+                let status = format!("{}　{}", assessment(r.assessment), criterion(r.ok));
+                let (target, mut record) = match &r.target {
+                    crate::app::references::DesignCheckKey::Joint(node, _) => {
+                        let load = r.load.as_ref().map_or_else(String::new, inputs::load_label);
+                        (
+                            format!("節点 #{} {load}", node.0),
+                            format!("{}　{status}", r.label),
+                        )
+                    }
+                    _ => (r.label.clone(), status),
+                };
+                if let sepika_design_jp::CheckOutcome::Skipped { reason } = a.outcome {
+                    write!(record, "\n{reason}").unwrap();
+                }
+                t.row(cells![target, record])
+                    .link(&r.evidence_id)
+                    .flag(r.ok == Some(false));
             }
         }
         for r in &self.metrics.rows {

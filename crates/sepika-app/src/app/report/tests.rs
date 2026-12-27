@@ -172,6 +172,29 @@ fn 同名組合せを区別して詳細選択を無視し編集後の検定を�
 }
 
 #[test]
+fn 計算概要では記録を文ごとに分けて部材の識別子は詳細リンクにだけ使う() {
+    let app = beam();
+    let mut report = Report::collect(&app).unwrap();
+    let p = &mut report.checks.positions[0];
+    p.ok = None;
+    p.reason = Some("曲げの記録がありません。参考値 0.0091。別途照査 <確認>");
+    let id = p.evidence_id.clone();
+    let files = report.files().unwrap();
+    let html = &files["html/00_計算概要.html"];
+    let findings = html
+        .split_once(r#"<table class="findings">"#)
+        .unwrap()
+        .1
+        .split_once("</table>")
+        .unwrap()
+        .0;
+    assert!(findings.contains("<span>判定なし</span><span>曲げの記録がありません。</span><span>参考値 0.0091。</span><span>別途照査 &lt;確認&gt;</span>"));
+    assert!(findings.contains(&format!(r#"href="../html/07_断面検定.html#{id}""#)));
+    assert!(findings.contains(">詳細を見る</a>"));
+    assert_eq!(findings.matches(&id).count(), 1);
+}
+
+#[test]
 fn 未実行でも一式が閉じて診断の文字列を表やリンクとして解釈しない() {
     let mut app = App::default();
     app.calculation_error(Scope::Design, "a|b\n<script>[x](file)".to_owned());
