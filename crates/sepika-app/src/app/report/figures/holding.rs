@@ -19,10 +19,118 @@ impl From<&PointRecord> for Evaluation {
 }
 
 impl HoldingRecord {
+    fn response_drawings(
+        &self,
+        c: &mut Chapter,
+        history: &HoldingHistory,
+        e: Option<&HoldingEvidence>,
+        figure: &mut impl FnMut(&Chapter, String, &'static str) -> Figure,
+    ) {
+        let points = e
+            .map(|e| vec![("Ds", &e.ds), ("Qu", &e.capacity)])
+            .unwrap_or_default();
+        for (i, run) in history.series.iter().enumerate() {
+            let scope = if points.is_empty() {
+                "確定履歴・評価点未選定".into()
+            } else {
+                points
+                    .iter()
+                    .filter(|(_, p)| p.run_id == run.run_id)
+                    .map(|(name, p)| format!("{name} step {}", p.step))
+                    .collect::<Vec<_>>()
+                    .join(" ／ ")
+            };
+            for layer in std::iter::once(None).chain((0..history.layers.len()).map(Some)) {
+                let (title, x, y) = if let Some(j) = layer {
+                    (
+                        format!("{}　層せん断力－層間変形角", history.layers[j].0),
+                        HorizontalAxis::Drift("代表節点の層間変形角 (rad)"),
+                        "層せん断力 (kN)",
+                    )
+                } else {
+                    (
+                        "荷重変形関係".into(),
+                        HorizontalAxis::Number("屋上変位 (mm)"),
+                        "ベースシア (kN)",
+                    )
+                };
+                let mut f = figure(
+                    c,
+                    format!("{title}　{scope}"),
+                    if points.is_empty() {
+                        "確定ステップ順　記録のない区間は接続しない"
+                    } else {
+                        "確定ステップ順　◎ 評価点（Ds判定用・Qu比較用）　記録のない区間は接続しない"
+                    },
+                );
+                f.axes(x, y);
+                f.evaluations = points
+                    .iter()
+                    .filter(|(_, p)| p.run_id == run.run_id)
+                    .map(|(_, p)| Evaluation::from(*p))
+                    .collect();
+                if !run.missing_steps.is_empty() {
+                    f.gaps
+                        .push(format!("確定履歴の照合不能　step {:?}", run.missing_steps));
+                }
+                let mut previous = None;
+                for (k, s) in run.steps.iter().enumerate() {
+                    let marks = points
+                        .iter()
+                        .filter(|(_, p)| p.run_id == run.run_id && p.step == s.step)
+                        .map(|(name, _)| *name)
+                        .collect::<Vec<_>>()
+                        .join("・");
+                    let xy = match layer {
+                        None => Some([s.roof_mm, s.base_n]),
+                        Some(j) => s
+                            .stories
+                            .get(j)
+                            .and_then(|v| Some([v.angle_rad?, v.shear_n?])),
+                    }
+                    .map(|[x, n]| [x, sepika_core::units::to_display::force_kn(n)]);
+                    let detail = xy.map_or_else(
+                        || "層の応答が未記録".into(),
+                        |[u, v]| {
+                            format!(
+                                "{} {}　{y} {}",
+                                x.label(),
+                                x.format(u, |v| display::fixed(v, 3)),
+                                display::fixed(v, 2)
+                            )
+                        },
+                    );
+                    let marked = !marks.is_empty();
+                    let join = previous == Some(s.step) && xy.is_some();
+                    f.sample(
+                        xy,
+                        join,
+                        marked,
+                        if marked { Ink::Brace } else { Ink::Positive },
+                        (format!("step {} {marks}", s.step), detail),
+                        &format!("trace-{}-{i}-{k}", self.evidence_id),
+                    );
+                    previous = xy.and_then(|_| s.step.checked_add(1));
+                }
+                for (name, p) in &points {
+                    if p.run_id == run.run_id && !run.steps.iter().any(|s| s.step == p.step) {
+                        f.gaps
+                            .push(format!("{name} step {} の応答は未記録", p.step));
+                    }
+                }
+                if layer.is_some() {
+                    c.listed_figure("U13", Some(self.direction), "層せん断力－層間変形角", &f)
+                        .evidence_id = Some(self.evidence_id.clone());
+                }
+                c.add_figure(f);
+            }
+        }
+    }
+
     pub(in crate::app::report) fn holding_drawings(
         &self,
         c: &mut Chapter,
-        e: &HoldingEvidence,
+        e: Option<&HoldingEvidence>,
         number: &mut usize,
     ) {
         let label = format!(
@@ -47,6 +155,12 @@ impl HoldingRecord {
             );
             f.sources.clone_from(&self.sources);
             f
+        };
+        let Some(e) = e else {
+            if let Some(history) = &self.details.unevaluated {
+                self.response_drawings(c, history, None, &mut figure);
+            }
+            return;
         };
         let mut f = figure(
             c,
@@ -190,95 +304,7 @@ impl HoldingRecord {
             }
             return;
         };
-        for (i, run) in history.series.iter().enumerate() {
-            let points = [("Ds", &e.ds), ("Qu", &e.capacity)];
-            let scope = points
-                .iter()
-                .filter(|(_, p)| p.run_id == run.run_id)
-                .map(|(name, p)| format!("{name} step {}", p.step))
-                .collect::<Vec<_>>()
-                .join(" ／ ");
-            for layer in std::iter::once(None).chain((0..history.layers.len()).map(Some)) {
-                let (title, x, y) = if let Some(j) = layer {
-                    (
-                        format!("{}　層せん断力－層間変形角", history.layers[j].0),
-                        HorizontalAxis::Drift("代表節点の層間変形角 (rad)"),
-                        "層せん断力 (kN)",
-                    )
-                } else {
-                    (
-                        "荷重変形関係".into(),
-                        HorizontalAxis::Number("屋上変位 (mm)"),
-                        "ベースシア (kN)",
-                    )
-                };
-                let mut f = figure(
-                    c,
-                    format!("{title}　{scope}"),
-                    "確定ステップ順　◎ 評価点（Ds判定用・Qu比較用）　記録のない区間は接続しない",
-                );
-                f.axes(x, y);
-                f.evaluations = points
-                    .iter()
-                    .filter(|(_, p)| p.run_id == run.run_id)
-                    .map(|(_, p)| Evaluation::from(*p))
-                    .collect();
-                if !run.missing_steps.is_empty() {
-                    f.gaps
-                        .push(format!("確定履歴の照合不能　step {:?}", run.missing_steps));
-                }
-                let mut previous = None;
-                for (k, s) in run.steps.iter().enumerate() {
-                    let marks = points
-                        .iter()
-                        .filter(|(_, p)| p.run_id == run.run_id && p.step == s.step)
-                        .map(|(name, _)| *name)
-                        .collect::<Vec<_>>()
-                        .join("・");
-                    let xy = match layer {
-                        None => Some([s.roof_mm, s.base_n]),
-                        Some(j) => s
-                            .stories
-                            .get(j)
-                            .and_then(|v| Some([v.angle_rad?, v.shear_n?])),
-                    }
-                    .map(|[x, n]| [x, sepika_core::units::to_display::force_kn(n)]);
-                    let detail = xy.map_or_else(
-                        || "層の応答が未記録".into(),
-                        |[u, v]| {
-                            format!(
-                                "{} {}　{y} {}",
-                                x.label(),
-                                x.format(u, |v| display::fixed(v, 3)),
-                                display::fixed(v, 2)
-                            )
-                        },
-                    );
-                    let marked = !marks.is_empty();
-                    let join = previous == Some(s.step) && xy.is_some();
-                    f.sample(
-                        xy,
-                        join,
-                        marked,
-                        if marked { Ink::Brace } else { Ink::Positive },
-                        (format!("step {} {marks}", s.step), detail),
-                        &format!("trace-{}-{i}-{k}", self.evidence_id),
-                    );
-                    previous = xy.and_then(|_| s.step.checked_add(1));
-                }
-                for (name, p) in points {
-                    if p.run_id == run.run_id && !run.steps.iter().any(|s| s.step == p.step) {
-                        f.gaps
-                            .push(format!("{name} step {} の応答は未記録", p.step));
-                    }
-                }
-                if layer.is_some() {
-                    c.listed_figure("U13", Some(self.direction), "層せん断力－層間変形角", &f)
-                        .evidence_id = Some(self.evidence_id.clone());
-                }
-                c.add_figure(f);
-            }
-        }
+        self.response_drawings(c, history, Some(e), &mut figure);
         let projection = Projection::new(history, self.direction);
         for (field, name, p) in [
             ("ds", "Ds判定用", &e.ds),

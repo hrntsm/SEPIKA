@@ -1280,6 +1280,9 @@ impl Report<'_> {
                     ("U12", "保有耐力比較用の部材応力図・ヒンジ図"),
                     ("U13", "層せん断力－層間変形角"),
                 ] {
+                    if id == "U13" && h.record.is_some_and(|r| r.details.unevaluated.is_some()) {
+                        continue;
+                    }
                     c.listing(
                         id,
                         Some(h.direction),
@@ -1700,56 +1703,117 @@ impl Report<'_> {
                     });
                     d.verdict = l.comparison.as_ref().ok().map(|(_, v)| v.ok);
                 }
-                if let Some(history) = &e.history {
-                    for (run, series) in history.series.iter().enumerate() {
+            }
+            let evaluation = r.details.evaluation.as_ref();
+            let (history, field) = if let Some(e) = evaluation {
+                (e.history.as_ref(), "evaluation/history")
+            } else {
+                (r.details.unevaluated.as_ref(), "unevaluated")
+            };
+            if let Some(history) = history {
+                for (run, series) in history.series.iter().enumerate() {
+                    if !series.termination.is_empty() {
+                        c.note(format!(
+                            "{label}　増分解析の終了理由　{}",
+                            series.termination
+                        ));
+                    }
+                    let peaks = series
+                        .steps
+                        .iter()
+                        .flat_map(|s| s.roof_panels.iter().map(move |p| (s.step, p)))
+                        .fold(std::collections::BTreeMap::new(), |mut peaks, (step, p)| {
+                            let m = p.moment_n_mm[0].hypot(p.moment_n_mm[1]);
+                            let ratio = m / p.yield_n_mm;
+                            let (peak, plastic) =
+                                peaks.entry(p.node.0).or_insert(((ratio, step, p), None));
+                            if ratio > peak.0 {
+                                *peak = (ratio, step, p);
+                            }
+                            if p.plastic_loading {
+                                plastic.get_or_insert(step);
+                            }
+                            peaks
+                        });
+                    if !peaks.is_empty() {
+                        c.note("屋上の二軸仕口パネルは下柱の軸力全量を用い、主軸の全塑性耐力を半径とする円形降伏面、二次勾配ゼロとしました。初降伏比は増分解析の材料強度による同一ステップの二軸モーメントの大きさを初降伏耐力で除した値です。全塑性の欄は塑性変形が進んだ最初のステップです。");
                         let t = c.table(
-                            format!("確定応答　{label}　実行 {}", series.run_id),
+                            format!("{label}　屋上仕口パネルの最大初降伏比と全塑性"),
                             &[
-                                "ステップ",
-                                "屋上変位 (mm)",
-                                "ベースシア (kN)",
-                                "下層からの層間変形角 (rad) ／ 層せん断力 (kN)",
+                                "節点",
+                                "最大時 step",
+                                "下柱軸力 (kN)",
+                                "強軸 (kN·m)",
+                                "弱軸 (kN·m)",
+                                "初降伏耐力 (kN·m)",
+                                "最大初降伏比",
+                                "全塑性耐力 (kN·m)",
+                                "全塑性",
                             ],
                         );
-                        for (k, p) in series.steps.iter().enumerate() {
-                            let stories = p
-                                .stories
-                                .iter()
-                                .map(|s| {
-                                    format!(
-                                        "{} ／ {}",
-                                        value(s.angle_rad.map(display::drift)),
-                                        value(s.shear_n.map(display::force))
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                                .join("、");
-                            let row = t.row(cells![
-                                p.step,
-                                display::fixed(p.roof_mm, 3),
-                                display::force(p.base_n),
-                                stories
-                            ]);
-                            row.at(
-                                format!("trace-{}-{run}-{k}", r.evidence_id),
-                                format!("{label} 実行 {} step {}", series.run_id, p.step),
-                                format!(
-                                    "/{i}/record/details/evaluation/history/series/{run}/steps/{k}"
-                                ),
-                            )
+                        for (node, ((ratio, step, p), plastic)) in peaks {
+                            t.row(cells![
+                                node,
+                                step,
+                                display::force(p.axial_n),
+                                display::moment(p.moment_n_mm[0]),
+                                display::moment(p.moment_n_mm[1]),
+                                display::moment(p.yield_n_mm),
+                                display::fixed(ratio, 4),
+                                display::moment(p.plastic_n_mm),
+                                plastic.map_or_else(|| "未到達".into(), |v| format!("step {v}"))
+                            ])
                             .link(&r.evidence_id);
-                            for (field, point) in [("ds", &e.ds), ("capacity", &e.capacity)] {
-                                if point.run_id == series.run_id && point.step == p.step {
-                                    row.link(format!("{field}-{}", r.evidence_id));
-                                }
+                        }
+                    }
+                    let t = c.table(
+                        format!("確定応答　{label}　実行 {}", series.run_id),
+                        &[
+                            "ステップ",
+                            "屋上変位 (mm)",
+                            "ベースシア (kN)",
+                            "下層からの層間変形角 (rad) ／ 層せん断力 (kN)",
+                        ],
+                    );
+                    for (k, p) in series.steps.iter().enumerate() {
+                        let stories = p
+                            .stories
+                            .iter()
+                            .map(|s| {
+                                format!(
+                                    "{} ／ {}",
+                                    value(s.angle_rad.map(display::drift)),
+                                    value(s.shear_n.map(display::force))
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("、");
+                        let row = t.row(cells![
+                            p.step,
+                            display::fixed(p.roof_mm, 3),
+                            display::force(p.base_n),
+                            stories
+                        ]);
+                        row.at(
+                            format!("trace-{}-{run}-{k}", r.evidence_id),
+                            format!("{label} 実行 {} step {}", series.run_id, p.step),
+                            format!("/{i}/record/details/{field}/series/{run}/steps/{k}"),
+                        )
+                        .link(&r.evidence_id);
+                        for (field, point) in evaluation
+                            .into_iter()
+                            .flat_map(|e| [("ds", &e.ds), ("capacity", &e.capacity)])
+                        {
+                            if point.run_id == series.run_id && point.step == p.step {
+                                row.link(format!("{field}-{}", r.evidence_id));
                             }
                         }
                     }
-                } else {
-                    c.note("応答履歴と評価時の部材座標が未記録です。");
                 }
-                r.holding_drawings(c, e, &mut number);
+            } else {
+                c.note("応答履歴と評価時の部材座標が未記録です。");
             }
+            r.holding_drawings(c, evaluation, &mut number);
             for note in &r.notes {
                 c.note(note);
             }

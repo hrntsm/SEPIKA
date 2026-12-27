@@ -596,6 +596,17 @@ impl App {
             },
             diagnostics,
             crate::app::calculation_records::HoldingDetails {
+                unevaluated: if record_history && report.output.evidence.is_none() {
+                    self.current_latest_holding_run().ok().and_then(|run| {
+                        sepika_job::holding::HoldingHistory::unevaluated(
+                            run,
+                            self.core.scoped.pushover_view_dir,
+                            &self.core.model.layers(),
+                        )
+                    })
+                } else {
+                    None
+                },
                 evaluation: report.output.evidence,
                 noncollapsed: report.output.noncollapsed,
             },

@@ -13,6 +13,8 @@ pub struct HoldingHistory {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ResponseSeries {
     pub run_id: String,
+    #[serde(default)]
+    pub termination: String,
     pub steps: Vec<ResponseStep>,
     pub missing_steps: Vec<u32>,
 }
@@ -20,6 +22,8 @@ pub struct ResponseSeries {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ResponseStep {
     pub step: u32,
+    #[serde(default)]
+    pub roof_panels: Vec<sepika_element::behavior::RoofPanelResponse>,
     pub roof_mm: f64,
     pub base_n: f64,
     pub stories: Vec<StoryResponse>,
@@ -31,7 +35,68 @@ pub struct StoryResponse {
     pub shear_n: Option<f64>,
 }
 
+impl ResponseSeries {
+    fn from_run(
+        run: &PushoverResult,
+        run_id: String,
+        direction: sepika_solver::statics::analysis::SeismicDir,
+        layers: &[Layer],
+    ) -> Self {
+        let mut missing_steps = Vec::new();
+        let steps = run
+            .capacity_curve
+            .iter()
+            .filter_map(|p| {
+                let Ok(response) = run.reference_response(direction, p.step) else {
+                    missing_steps.push(p.step);
+                    return None;
+                };
+                let stories = layers
+                    .iter()
+                    .map(|l| StoryResponse {
+                        angle_rad: p.story_angle_rad(l),
+                        shear_n: p.story_shear.get(l.index).copied(),
+                    })
+                    .collect();
+                Some(ResponseStep {
+                    step: p.step,
+                    roof_panels: response.roof_panels.clone(),
+                    roof_mm: p.roof_disp,
+                    base_n: p.base_shear,
+                    stories,
+                })
+            })
+            .collect();
+        Self {
+            termination: run.termination.describe().to_string(),
+            run_id,
+            steps,
+            missing_steps,
+        }
+    }
+}
 impl HoldingHistory {
+    /// 評価点が未選定でも、同じ解析実行の確定履歴だけを収録する。
+    pub fn unevaluated(
+        run: &PushoverResult,
+        direction: sepika_solver::statics::analysis::SeismicDir,
+        layers: &[Layer],
+    ) -> Option<Self> {
+        let series = ResponseSeries::from_run(
+            run,
+            run.wall_run.as_ref()?.run_id.clone(),
+            direction,
+            layers,
+        );
+        (!series.steps.is_empty()).then(|| Self {
+            members_mm: Vec::new(),
+            layers: layers
+                .iter()
+                .map(|l| (l.name.clone(), [l.bottom_elevation, l.top_elevation]))
+                .collect(),
+            series: vec![series],
+        })
+    }
     pub(super) fn collect(
         model: &Model,
         layers: &[Layer],
@@ -54,35 +119,12 @@ impl HoldingHistory {
             if series.iter().any(|s| s.run_id == point.run_id) {
                 continue;
             }
-            let mut missing_steps = Vec::new();
-            let steps = run
-                .capacity_curve
-                .iter()
-                .filter_map(|p| {
-                    if run.reference_response(point.direction, p.step).is_err() {
-                        missing_steps.push(p.step);
-                        return None;
-                    }
-                    let stories = layers
-                        .iter()
-                        .map(|l| StoryResponse {
-                            angle_rad: p.story_angle_rad(l),
-                            shear_n: p.story_shear.get(l.index).copied(),
-                        })
-                        .collect();
-                    Some(ResponseStep {
-                        step: p.step,
-                        roof_mm: p.roof_disp,
-                        base_n: p.base_shear,
-                        stories,
-                    })
-                })
-                .collect();
-            series.push(ResponseSeries {
-                run_id: point.run_id.clone(),
-                steps,
-                missing_steps,
-            });
+            series.push(ResponseSeries::from_run(
+                run,
+                point.run_id.clone(),
+                point.direction,
+                layers,
+            ));
         }
         Self {
             members_mm,
