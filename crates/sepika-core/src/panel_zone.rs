@@ -60,6 +60,8 @@ use crate::structure_kind::{member_structure_kind, StructureKind};
 /// 標準形式の仕口パネル上下における、実柱材軸上の断面位置。
 #[derive(Clone, Copy, Debug)]
 pub struct PanelColumnSection {
+    /// 接合節点から上に延びる柱なら真。部材の i・j 端の順序に依存しない。
+    pub is_upper: bool,
     pub element: ElemId,
     pub element_position: usize,
     pub position_mm: f64,
@@ -213,6 +215,18 @@ pub fn steel_panel_column_sections<'a>(
     flanges: BeamFlangePositions,
     members: impl IntoIterator<Item = &'a ElementData>,
 ) -> Result<[PanelColumnSection; 2], String> {
+    steel_panel_face_sections(model, node, flanges, members)?
+        .into_inner()
+        .map_err(|_| "鉛直パネル仮定の断面位置には上下柱が1本ずつ必要です".into())
+}
+
+/// 梁フランジ中心面と実在する柱の交点を下・上の順に返す。片側柱ではその1断面だけを返す。
+pub fn steel_panel_face_sections<'a>(
+    model: &Model,
+    node: NodeId,
+    flanges: BeamFlangePositions,
+    members: impl IntoIterator<Item = &'a ElementData>,
+) -> Result<smallvec::SmallVec<[PanelColumnSection; 2]>, String> {
     let columns: Vec<_> = members
         .into_iter()
         .filter(|element| {
@@ -220,11 +234,8 @@ pub fn steel_panel_column_sections<'a>(
                 && member_orientation(model, element) == Some(MemberOrientation::Column)
         })
         .collect();
-    let [first, second] = columns.as_slice() else {
-        return Err("鉛直パネル仮定の断面位置には上下柱が1本ずつ必要です".into());
-    };
     let center = model.node(node).ok_or("接合節点がありません")?;
-    let resolve = |column: &ElementData| -> Result<(bool, PanelColumnSection), String> {
+    let resolve = |column: &ElementData| -> Result<PanelColumnSection, String> {
         if column.end_offsets_mm != [[0.0; 3]; 2] {
             return Err("柱に偏心があり実材軸とフランジ中心面の交点を確定できません".into());
         }
@@ -287,27 +298,31 @@ pub fn steel_panel_column_sections<'a>(
                 .position(|element| std::ptr::eq(element, column))
                 .ok_or("上下柱の要素位置がありません")?
         };
-        Ok((
+        Ok(PanelColumnSection {
             is_upper,
-            PanelColumnSection {
-                element: column.id,
-                element_position,
-                position_mm,
-                length_mm,
-                axis,
-            },
-        ))
+            element: column.id,
+            element_position,
+            position_mm,
+            length_mm,
+            axis,
+        })
     };
-    let (first_upper, first) = resolve(first)?;
-    let (second_upper, second) = resolve(second)?;
-    if first_upper == second_upper {
+    let [first, second] = columns.as_slice() else {
+        if let [only] = columns.as_slice() {
+            return Ok(smallvec::smallvec![resolve(only)?]);
+        }
+        return Err("鉛直パネル仮定の断面位置には上下柱が1本ずつ必要です".into());
+    };
+    let first = resolve(first)?;
+    let second = resolve(second)?;
+    if first.is_upper == second.is_upper {
         return Err("鉛直パネル仮定の断面位置には上下柱が1本ずつ必要です".into());
     }
-    Ok(if first_upper {
+    Ok(smallvec::SmallVec::from_buf(if first.is_upper {
         [second, first]
     } else {
         [first, second]
-    })
+    }))
 }
 
 /// 仕口パネルに対する部材の向き。

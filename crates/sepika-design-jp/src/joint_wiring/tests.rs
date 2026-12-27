@@ -3794,7 +3794,7 @@ fn panel_758_collect(
 
 fn add_panel_face_fixture_points(model: &Model, rows: &mut [Vec<(f64, [f64; 6])>]) {
     use sepika_core::face_distance::vertical_panel_girder_faces;
-    use sepika_core::panel_zone::{panel_joint_planes, steel_panel_column_sections};
+    use sepika_core::panel_zone::{panel_joint_planes, steel_panel_face_sections};
     let adjacency = NodeAdjacency::primary_frame(model);
     for elem in &model.elements {
         if let (Some([i, j]), Some(row)) = (
@@ -3814,7 +3814,7 @@ fn add_panel_face_fixture_points(model: &Model, rows: &mut [Vec<(f64, [f64; 6])>
         .flat_map(|plane| plane.beams)
         .filter_map(|beam| beam.flanges.ok())
     {
-        let Ok(cuts) = steel_panel_column_sections(model, node, flange, &model.elements) else {
+        let Ok(cuts) = steel_panel_face_sections(model, node, flange, &model.elements) else {
             continue;
         };
         for cut in cuts {
@@ -4107,10 +4107,12 @@ fn circular_panel_does_not_adopt_a_certified_plate_grade() {
 }
 
 #[test]
-fn unsupported_steel_panel_with_shear_demand_adds_only_a_joint_scope_diagnostic() {
+fn 片側柱は解析msなしでは材端力だけで検定しない() {
     let mut model = panel_758_model(0.0);
     model.elements.retain(|element| element.id != ElemId(1));
-    let outcomes = panel_758_collect(&model, &[[0.0; 6]; 4], Some([0.0, 300e6]));
+    let mut forces = [[0.0; 6]; 4];
+    forces[2][5] = 300e6;
+    let outcomes = panel_758_collect(&model, &forces, None);
     let joint_outcomes: Vec<_> = outcomes
         .iter()
         .filter(|(node, _, _)| *node == NodeId(0))
@@ -4118,8 +4120,78 @@ fn unsupported_steel_panel_with_shear_demand_adds_only_a_joint_scope_diagnostic(
     assert!(matches!(
         joint_outcomes.as_slice(),
         [(_, label, CheckOutcome::Skipped { reason })]
-            if label == "仕口パネル（S） 適用範囲" && reason.contains("上下に柱が1本ずつ")
+            if label == "仕口パネル（S） 適用範囲" && reason.contains("解析MS応答")
     ));
+}
+
+#[test]
+fn 片側柱は軸力全量を使い下柱に代わる鉛直支点があれば反力と平均する() {
+    use sepika_solver::statics::linear::SupportReactions;
+    let mut model = panel_758_model(0.);
+    model.elements.remove(1);
+    let check = |model: &Model, rz: &[f64], missing: bool| {
+        let mut forces = vec![vec![(0., [0.; 6]), (1., [0.; 6])]; 4];
+        add_panel_face_fixture_points(model, &mut forces);
+        if missing {
+            forces[0].truncate(2);
+        } else {
+            forces[0][2].1[0] = -3_465_216.;
+        }
+        let rows = forces
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (ElemId(i as u32), r.as_slice()))
+            .collect::<Vec<_>>();
+        let reactions = SupportReactions {
+            nodes: rz
+                .iter()
+                .map(|z| (NodeId(0), [0., 0., *z, 0., 0., 0.]))
+                .collect(),
+            total_n: [0.; 3],
+        };
+        collect_joint_checks_impl(
+            model,
+            &rows,
+            &[(NodeId(0), [0., 300e6])],
+            PanelFaceInputs {
+                reactions: Some(&reactions),
+                ..Default::default()
+            },
+            LoadTerm::Short,
+            &mut vec![],
+        )
+        .into_iter()
+        .find(|row| row.node == NodeId(0) && row.label == "パネルゾーン(S) 強軸")
+        .unwrap()
+        .outcome
+    };
+    let ratio = |model: &Model, rz: &[f64]| {
+        let out = check(model, rz, false);
+        let CheckOutcome::Checked(result) = out else {
+            panic!("{out:?}")
+        };
+        result.ratio()
+    };
+    // 400角・板厚16 mm、断面積24576 mm²、F=235 N/mm²。実柱の軸力比0.6。
+    assert!((ratio(&model, &[]) - 0.436282064).abs() < 1e-8);
+    model.nodes[1].coord[2] = 6000.;
+    assert!((ratio(&model, &[]) - 0.436282064).abs() < 1e-8);
+    model.nodes[0].restraint = Dof6Mask::FIXED;
+    assert!((ratio(&model, &[1_155_072.]) - 0.380818206).abs() < 1e-8);
+    assert!((ratio(&model, &[-1_155_072.]) - 0.356222814).abs() < 1e-8);
+    assert!((ratio(&model, &[-3_465_216.]) - 0.349025651).abs() < 1e-8);
+    for rz in [&[][..], &[f64::NAN], &[1., 2.]] {
+        assert!(
+            matches!(check(&model,rz,false),CheckOutcome::Skipped{reason} if reason.contains("支点反力"))
+        );
+    }
+    assert!(
+        matches!(check(&model,&[1.],true),CheckOutcome::Skipped{reason} if reason.contains("軸力が未取得"))
+    );
+    model.nodes[0].restraint = Dof6Mask::FREE;
+    model.nodes[0].support_spring = Some([0., 0., 5000., 0., 0., 0.]);
+    model.elements[0].nodes.reverse();
+    assert!((ratio(&model, &[1_155_072.]) - 0.380818206).abs() < 1e-8);
 }
 
 #[test]
