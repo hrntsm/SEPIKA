@@ -14,6 +14,9 @@ use sepika_app::{
 pub(super) enum Command {
     Begin(Tool),
     SharedResize,
+    ProfileEnd(usize),
+    ProfileField(usize),
+    RemoveProfile,
     Save(bool),
     History(bool),
     Section(Option<SectionId>),
@@ -54,11 +57,43 @@ pub(super) struct Editor {
     targets: [bool; 4],
     target: usize,
     draft: Draft,
+    pub(super) profile_preview: Option<editing::profile::Preview>,
+    profile_field: Option<(usize, bool)>,
     repairs: Vec<connections::Repair>,
     fields: Fields,
 }
 impl Editor {
+    pub(super) fn edit_field(&mut self, command: &mut String, key: &str) -> bool {
+        let Some((index, replace)) = self.profile_field else {
+            return false;
+        };
+        let last = if self.target == 3 { 3 } else { 2 };
+        if key.trim().is_empty() && !key.is_empty() {
+            self.profile_field = Some(((index + 1) % (last + 1), true));
+            return true;
+        }
+        let mut values: Vec<_> = command.split_whitespace().map(str::to_owned).collect();
+        if values.len() <= index {
+            values.resize(index + 1, "…".into())
+        }
+        let field = &mut values[index];
+        if replace || field == "…" {
+            field.clear()
+        }
+        if key.is_empty() {
+            field.pop();
+        } else {
+            field.push_str(key)
+        }
+        if field.is_empty() && index != last {
+            field.push('…')
+        }
+        *command = values.join(" ").trim_end().to_owned();
+        self.profile_field = Some((index, false));
+        true
+    }
     pub(super) fn reset_draft(&mut self) {
+        self.profile_preview = None;
         self.first = None;
         self.binding = None;
         self.end = None;
@@ -72,6 +107,14 @@ impl Editor {
         if !self.draft.ops.is_empty() {
             self.reset_draft()
         }
+    }
+    fn load_profile(&mut self, s: &State, mode: usize) -> Result<String> {
+        let (input, face, alignment) = editing::profile::fields(s, mode)?;
+        self.profile_field = None;
+        self.mode = mode;
+        self.targets[0] = face;
+        self.target = alignment;
+        Ok(input)
     }
     pub(super) fn in_progress(&self) -> bool {
         self.first.is_some() || !self.draft.ops.is_empty()
@@ -380,6 +423,30 @@ impl Shell {
                 }
                 .into());
             }
+            ProfileEnd(mode) => {
+                if self
+                    .state
+                    .selected
+                    .is_some_and(|i| self.state.project.members[i].kind == "大梁")
+                {
+                    self.build_action(Begin(Tool::Profile), cx)?;
+                    self.command = self.editor.load_profile(&self.state, mode)?;
+                    return Ok("端部断面長とハンチ長を入力してください".into());
+                }
+                self.build_action(Begin(Tool::Ends), cx)?;
+                self.editor.mode = mode;
+                return Ok("割当断面を選んでください".into());
+            }
+            ProfileField(index) => {
+                if self.command == "clear" {
+                    self.command.clear()
+                }
+                self.editor.profile_field = Some((index, true));
+            }
+            RemoveProfile => {
+                self.editor.profile_field = None;
+                self.command = "clear".into();
+            }
             SharedResize => {
                 self.build_action(Begin(Tool::Resize), cx)?;
                 self.editor.mode = 0;
@@ -450,6 +517,13 @@ impl Shell {
                     editor.mode = usize::from(editing::story_resize_member(s).is_some());
                     self.command = editing::dimensions(s)?.2
                 }
+                if t == Tool::Profile {
+                    self.command = editor.load_profile(s, 0)?;
+                    if !self.detached {
+                        s.dock = Dock::Sections;
+                    }
+                    s.section_drawing = true;
+                }
                 if editor.drawing() {
                     s.select([], Selection::Replace)
                 }
@@ -469,6 +543,7 @@ impl Shell {
                 self.editor.repairs[i].checked = !self.editor.repairs[i].checked;
             }
             Clear => {
+                self.editor.profile_field = None;
                 self.editor.repairs.clear();
                 self.editor.reset_draft();
                 self.command.clear();
@@ -476,13 +551,31 @@ impl Shell {
             }
             Section(id) => self.editor.section = id,
             Choice(i) => {
+                if self.editor.tool == Some(Tool::Profile) {
+                    self.command = self.editor.load_profile(&self.state, i)?;
+                }
                 if self.editor.tool == Some(Tool::Attribute(Property::Opening)) {
                     self.command = Property::Opening.fields(&self.state, i)?.input
                 }
                 self.editor.mode = i;
             }
             Check(i) => self.editor.fields.checked[i] = !self.editor.fields.checked[i],
-            Target(i) => self.editor.target = i,
+            Target(i) => {
+                if self.editor.tool == Some(Tool::Profile) && (i == 3) != (self.editor.target == 3)
+                {
+                    self.editor.profile_field = None;
+                    let mut values: Vec<_> = self.command.split_whitespace().collect();
+                    if values.len() >= 3 {
+                        if i == 3 {
+                            values.insert(2, "0")
+                        } else {
+                            values.remove(2);
+                        }
+                        self.command = values.join(" ");
+                    }
+                }
+                self.editor.target = i;
+            }
             Toggle(i) => self.editor.targets[i] = !self.editor.targets[i],
             Direction(y) => self.editor.y_direction = y,
             Continuous => {
@@ -560,6 +653,19 @@ impl Shell {
                 connections::change_attachment(&self.state, index, &self.command, e.mode == 1)?
             } else if let Tool::Attribute(a) = t {
                 attributes::edit(&self.state, a, e.mode, e.fields.checked, &self.command)?
+            } else if t == Tool::Profile {
+                let (d, preview) = editing::profile::edit(
+                    &self.state,
+                    e.mode,
+                    e.targets[0],
+                    e.target,
+                    &self.command,
+                )?;
+                self.editor.profile_preview = Some(preview);
+                if !self.detached {
+                    self.state.dock = Dock::Sections;
+                }
+                d
             } else if t == Tool::Resize {
                 editing::resize(&self.state, &self.command, e.mode == 1)?
             } else if t == Tool::Copy {
@@ -867,6 +973,9 @@ impl Controls<'_, '_> {
             }
             Tool::Assign => "選択した部材に登録済みの符号を割り当てます。",
             Tool::Ends => "i・j は部材の入力順です。指定を解除すると中央断面を使います。",
+            Tool::Profile => {
+                "同じ階・符号の大梁に適用します。通り側の指定を優先します。長さを指定した大梁の解析・検定は未対応です。"
+            }
             Tool::Offset => "コマンド欄に X,Y,Z 偏心量を mm で入力。現在値を置き換えます。",
             Tool::Delete => "対象と支持関係を確認してください。削除は一度の Undo で戻せます。",
             Tool::Move => "既存節点と移動先を指定。接続する部材も移動します。",
@@ -1005,7 +1114,7 @@ impl Controls<'_, '_> {
         if matches!(t, Tool::Slab | Tool::Wall) {
             box_ = box_.child(choices(&["割当", "版なし", "未設定"]))
         }
-        if matches!(t, Tool::Ends | Tool::Offset) {
+        if matches!(t, Tool::Ends | Tool::Offset | Tool::Profile) {
             box_ = box_.child(choices(&["i 端", "j 端", "両端"]));
             if let Some(i) = s.selected
                 && let [a, b] = p.members[i].reference[..]
@@ -1018,6 +1127,76 @@ impl Controls<'_, '_> {
                     }
                 }
             }
+        }
+        if t == Tool::Profile {
+            let mut labels = vec!["端部断面長", "ハンチ長"];
+            if e.target == 3 {
+                labels.push("偏心量")
+            }
+            labels.push("端部寸法");
+            for (index, label) in labels.into_iter().enumerate() {
+                let value = if input == "clear" {
+                    None
+                } else {
+                    input.split_whitespace().nth(index)
+                };
+                let active = e.profile_field.is_some_and(|(at, _)| at == index);
+                box_ = box_.child(
+                    btn(
+                        &format!("{label}　{}", value.unwrap_or("…")),
+                        ProfileField(index),
+                        active,
+                    )
+                    .w_full()
+                    .my(px(1.))
+                    .text_size(px(12.)),
+                );
+            }
+            let face = e.targets[0];
+            box_ = box_
+                .child(bold("長さの起点"))
+                .child(
+                    btn(
+                        if face {
+                            "柱フェース"
+                        } else {
+                            "柱芯・材端"
+                        },
+                        Toggle(0),
+                        face,
+                    )
+                    .w_full(),
+                )
+                .child(bold("端部の揃え"))
+                .child(
+                    row().children(
+                        ["上端", "中心", "下端", "偏心"]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(n, label)| btn(label, Target(n), n == e.target).flex_1()),
+                    ),
+                )
+                .child(tip(if e.target == 3 {
+                    "端部断面長　ハンチ長　偏心量（上向き正 mm）　寸法"
+                } else {
+                    "端部断面長　ハンチ長　寸法（省略で割当断面）"
+                }))
+                .child(tip(
+                    "各欄をクリックして入力。Tab で次の欄へ。長さは mm・1/6・15% など。比率は全長基準。",
+                ))
+                .child(tip(if e.target == 3 {
+                    "例　900 600 -75"
+                } else {
+                    "例　900 600"
+                }));
+            if let Ok((_, labels, dims)) = editing::dimensions(s) {
+                box_ = box_.child(tip(&format!("寸法 mm　{labels}　中央 {dims}")));
+            }
+            box_ = box_.child(row().child(btn("入力を消去", Clear, false)).child(btn(
+                "条件解除",
+                RemoveProfile,
+                input == "clear",
+            )));
         }
         if t == Tool::Resize
             && let Ok((sec, labels, _)) = editing::dimensions(s)
@@ -1167,5 +1346,26 @@ impl Controls<'_, '_> {
             }
         }
         box_
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ハンチ長だけを再入力しても端部断面長と断面寸法を維持する() {
+        let mut editor = Editor {
+            tool: Some(Tool::Profile),
+            profile_field: Some((1, true)),
+            ..Default::default()
+        };
+        let mut command = "1/6 600 650,200,10,16,13".to_owned();
+        for key in ["7", "5", "0", "0", ""] {
+            assert!(editor.edit_field(&mut command, key));
+        }
+        assert_eq!(command, "1/6 750 650,200,10,16,13");
+        editor.edit_field(&mut command, " ");
+        editor.edit_field(&mut command, "");
+        assert_eq!(command, "1/6 750");
     }
 }

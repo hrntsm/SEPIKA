@@ -6,8 +6,12 @@ pub(super) fn contents(
     entity: Entity<Shell>,
     height: f32,
     scroll: &UniformListScrollHandle,
+    preview: Option<&crate::editing::profile::Preview>,
 ) -> Div {
     let c = Colors::new(s);
+    if dock == Dock::Sections && s.section_drawing {
+        return schedule::drawing(s, entity, height, preview);
+    }
     let cells = |values: Vec<String>| {
         values
             .into_iter()
@@ -39,7 +43,13 @@ pub(super) fn contents(
             row()
                 .h(px(26.))
                 .bg(rgb(c.rail))
-                .children(cells(headings.map(String::from).to_vec())),
+                .children(cells(headings.map(String::from).to_vec()))
+                .when(dock == Dock::Sections, |d| {
+                    d.child(
+                        schedule::control(&entity, "図面形式", Action::SectionView(true), c)
+                            .w(px(80.)),
+                    )
+                }),
         )
         .child(
             uniform_list(
@@ -114,7 +124,41 @@ pub(super) fn contents(
                                             })
                                         },
                                     )
-                                    .children(cells(data)),
+                                    .children(cells(data))
+                                    .when(dock == Dock::Sections, |d| {
+                                        let owner = entity.clone();
+                                        let mut cell = div().w(px(80.));
+                                        if m.kind == "大梁" {
+                                            let active = p.profile_ends(m) != [None; 2];
+                                            cell = cell
+                                                .text_color(rgb(if active {
+                                                    HOT
+                                                } else {
+                                                    c.accent
+                                                }))
+                                                .child(if active {
+                                                    "端部・編集"
+                                                } else {
+                                                    "端部長…"
+                                                })
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    move |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                        owner.update(cx, |shell, cx| {
+                                                            shell.choose(i, Selection::Replace, cx);
+                                                            shell.run(
+                                                                Action::Build(Build::Begin(
+                                                                    Tool::Profile,
+                                                                )),
+                                                                cx,
+                                                            );
+                                                        })
+                                                    },
+                                                );
+                                        }
+                                        d.child(cell)
+                                    }),
                             )
                         })
                         .collect()
@@ -131,7 +175,7 @@ pub(super) fn open(cx: &mut Context<Shell>, dock: Dock) {
     let mut options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(850.), px(254.)),
+            size(px(920.), px(392.)),
             cx,
         ))),
         window_min_size: Some(size(px(720.), px(180.))),
@@ -221,6 +265,7 @@ impl Render for Table {
                 self.entity.clone(),
                 f32::from(window.viewport_size().height) - 64.,
                 &self.scroll,
+                self.entity.read(cx).editor.profile_preview.as_ref(),
             )))
     }
 }

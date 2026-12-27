@@ -5,6 +5,26 @@ use sepika_core::model::{FrameSectionUse, Model};
 use sepika_core::section_shape::SectionShape;
 use std::collections::HashSet;
 
+/// 断面リストの端部条件を一度に確定する。
+pub struct SetGirderProfiles(pub Vec<sepika_core::model::GirderEndProfile>);
+
+impl EditCommand for SetGirderProfiles {
+    fn label(&self) -> &str {
+        "大梁の端部断面長・ハンチ長"
+    }
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        if self.0 == model.girder_profiles {
+            return Box::new(crate::Noop);
+        }
+        let old = std::mem::replace(&mut model.girder_profiles, self.0.clone());
+        if let Err(reason) = model.resolve_girder_profiles() {
+            model.girder_profiles = old;
+            return Box::new(crate::RejectedEdit(reason));
+        }
+        Box::new(Self(old))
+    }
+}
+
 /// 選択部材の所属階で同じ中央断面を使う主架構の寸法変更。入力を変えた場合は作り直す。
 pub struct StorySectionEdit {
     pub floor: String,

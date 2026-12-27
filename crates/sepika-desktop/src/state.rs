@@ -169,6 +169,7 @@ pub struct State {
     pub nav: bool,
     pub inspect: bool,
     pub dock: Dock,
+    pub section_drawing: bool,
     pub expanded: bool,
     pub stage: usize,
     pub plot: Plot,
@@ -213,6 +214,7 @@ impl Default for State {
             nav: true,
             inspect: true,
             dock: Dock::Command,
+            section_drawing: false,
             expanded: false,
             stage: 0,
             short_checks: false,
@@ -283,6 +285,7 @@ impl State {
                 - DOCK_TAB
                 - match self.dock {
                     Dock::Command => 32.,
+                    Dock::Sections if self.section_drawing => 232.,
                     Dock::Members | Dock::Sections => 110.,
                     Dock::Help | Dock::Palette => 88.,
                     Dock::Messages => 66.,

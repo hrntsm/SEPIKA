@@ -71,6 +71,7 @@ fn offset(p: [f32; 2], origin: [f32; 2]) -> [f32; 2] {
 enum Action {
     Layout(Layout),
     Dock(Dock),
+    SectionView(bool),
     Expand,
     Detach,
     Nav,
@@ -296,7 +297,13 @@ impl Shell {
     fn changed(&mut self, cx: &mut Context<Self>) {
         if matches!(
             self.editor.tool,
-            Some(Tool::Repair | Tool::Attribute(_) | Tool::Crossing | Tool::Attachment(_))
+            Some(
+                Tool::Profile
+                    | Tool::Repair
+                    | Tool::Attribute(_)
+                    | Tool::Crossing
+                    | Tool::Attachment(_)
+            )
         ) {
             self.editor = Editor::default();
             self.command.clear()
@@ -454,6 +461,19 @@ impl Shell {
                     "画面配置　{}",
                     ["標準", "立体図", "二図＋表", "三図"][l as usize]
                 )
+            }
+            Action::SectionView(drawing) => {
+                s.section_drawing = drawing;
+                if drawing
+                    && s.selected.is_none()
+                    && let Some(i) = s.project.members.iter().position(|m| m.kind == "大梁")
+                {
+                    s.select([i], Selection::Replace);
+                }
+                if !self.detached {
+                    s.dock = Dock::Sections;
+                }
+                "断面リストの表示を変更しました".into()
             }
             Action::Dock(d) => {
                 s.dock = if s.dock == d && matches!(d, Dock::Help | Dock::Palette) {
@@ -865,7 +885,14 @@ impl Shell {
             "backspace" => {
                 self.editor.input_changed();
                 self.dirty = true;
-                self.command.pop();
+                if !self.editor.edit_field(&mut self.command, "") {
+                    self.command.pop();
+                }
+            }
+            "tab" if self.editor.tool == Some(Tool::Profile) => {
+                if !self.editor.edit_field(&mut self.command, " ") {
+                    self.run(Action::Build(Build::ProfileField(0)), cx);
+                }
             }
             "up" => {
                 self.editor.input_changed();
@@ -882,7 +909,9 @@ impl Shell {
                 {
                     self.editor.input_changed();
                     self.dirty = true;
-                    self.command.push_str(t);
+                    if !self.editor.edit_field(&mut self.command, t) {
+                        self.command.push_str(t);
+                    }
                 }
             }
         }
@@ -913,6 +942,8 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "split" => Action::Split,
         "table" => Action::Dock(Dock::Members),
         "sections" | "断面リスト" => Action::Dock(Dock::Sections),
+        "drawing" | "断面図" => Action::SectionView(true),
+        "haunch" | "ハンチ" => Action::Build(Build::Begin(Tool::Profile)),
         "size" | "断面寸法" => Action::Build(Build::Begin(Tool::Resize)),
         "sizeall" | "共有寸法" => Action::Build(Build::SharedResize),
         "help" | "?" => Action::Dock(Dock::Help),
@@ -972,6 +1003,7 @@ mod detail;
 mod dock;
 mod ratios;
 mod ribbon;
+mod schedule;
 mod sidebars;
 mod sources;
 mod table;
@@ -1200,6 +1232,8 @@ mod tests {
     fn コマンドは実在する階と番号に限定する() {
         let p = Project::example();
         assert!(parse("sections", &p) == Some(Action::Dock(Dock::Sections)));
+        assert!(parse("断面図", &p) == Some(Action::SectionView(true)));
+        assert!(parse("haunch", &p) == Some(Action::Build(Build::Begin(Tool::Profile))));
         assert!(parse("SIZE", &p) == Some(Action::Build(Build::Begin(Tool::Resize))));
         assert!(parse("共有寸法", &p) == Some(Action::Build(Build::SharedResize)));
         assert!(parse(" #0 ", &p) == Some(Action::Select(0)));

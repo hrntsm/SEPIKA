@@ -12,6 +12,7 @@ use sepika_app::{
 
 pub mod attributes;
 pub mod connections;
+pub mod profile;
 use attributes::Property;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -29,6 +30,7 @@ pub enum Tool {
     Wall,
     Assign,
     Resize,
+    Profile,
     Duplicate,
     Ends,
     Offset,
@@ -53,6 +55,7 @@ impl Tool {
             Self::Wall => "壁",
             Self::Assign => "断面割当",
             Self::Resize => "断面寸法",
+            Self::Profile => "端部断面・ハンチ",
             Self::Duplicate => "符号を分ける",
             Self::Ends => "端部断面",
             Self::Offset => "材端偏心",
@@ -700,7 +703,11 @@ pub fn dimensions(s: &State) -> Result<(&Section, &'static str, String)> {
     let sec = p
         .section(&p.members[s.selected.unwrap()], 1)
         .ok_or_else(|| anyhow!("先に断面を割り当ててください"))?;
-    let (help, v) = match &sec.shape {
+    let (help, v) = shape_fields(sec.shape.as_ref())?;
+    Ok((sec, help, v))
+}
+fn shape_fields(shape: Option<&SectionShape>) -> Result<(&'static str, String)> {
+    let (help, v) = match shape {
         Some(SectionShape::SteelH {
             height,
             width,
@@ -735,7 +742,7 @@ pub fn dimensions(s: &State) -> Result<(&Section, &'static str, String)> {
         }
         _ => bail!("この断面形状の寸法編集は未対応です"),
     };
-    Ok((sec, help, v))
+    Ok((help, v))
 }
 pub fn story_resize_member(s: &State) -> Option<ElemId> {
     let m = s.project.members.get(s.selected?)?;
@@ -749,9 +756,11 @@ pub fn story_resize_member(s: &State) -> Option<ElemId> {
     .then_some(id)
 }
 
-pub fn resize(s: &State, input: &str, story_only: bool) -> Result<Draft> {
-    let (sec, _, _) = dimensions(s)?;
-    let mut new_shape = sec.shape.clone().unwrap();
+fn edited_shape(sec: &Section, input: &str) -> Result<SectionShape> {
+    let mut new_shape = sec
+        .shape
+        .clone()
+        .ok_or_else(|| anyhow!("断面形状がありません"))?;
     match &mut new_shape {
         SectionShape::SteelH {
             height,
@@ -781,13 +790,18 @@ pub fn resize(s: &State, input: &str, story_only: bool) -> Result<Draft> {
         }
         _ => bail!("寸法を編集できません"),
     }
+    new_shape
+        .input_section(sec.id, sec.name.clone())
+        .map_err(anyhow::Error::msg)?;
+    Ok(new_shape)
+}
+pub fn resize(s: &State, input: &str, story_only: bool) -> Result<Draft> {
+    let (sec, _, _) = dimensions(s)?;
+    let new_shape = edited_shape(sec, input)?;
     ensure!(
         sec.shape.as_ref() != Some(&new_shape),
         "寸法に変更がありません"
     );
-    new_shape
-        .input_section(sec.id, sec.name.clone())
-        .map_err(anyhow::Error::msg)?;
     let mut d = Draft::default();
     d.select
         .push(s.project.members[s.selected.unwrap()].key.clone());

@@ -185,6 +185,9 @@ pub struct Model {
     /// 柱・大梁の i 端・j 端断面。未指定端は中央断面を使う。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub member_end_sections: Vec<MemberEndSections>,
+    /// 階・大梁符号ごとの端部等断面とハンチの作図条件。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub girder_profiles: Vec<GirderEndProfile>,
     /// RC柱・大梁の主筋打切り長さの明示指定 [mm]。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rc_member_cutoffs: Vec<RcMemberCutoff>,
@@ -1213,6 +1216,7 @@ impl Model {
             && self.axes == other.axes
             && self.member_hysteresis_attrs == other.member_hysteresis_attrs
             && self.member_end_sections == other.member_end_sections
+            && self.girder_profiles == other.girder_profiles
             && self.rc_member_cutoffs == other.rc_member_cutoffs
             && self.slit_factors == other.slit_factors
             && self.damper_attrs == other.damper_attrs
@@ -1334,6 +1338,9 @@ impl Model {
     /// 階の追加・削除では「ID＝配列位置」の不変条件を保つために ID の繰り上げが
     /// 必要になる。参照箇所を呼び出し側へ散らさないよう、走査はここに集約する。
     pub fn visit_story_ids(&mut self, mut f: impl FnMut(&mut StoryId)) {
+        for rule in &mut self.girder_profiles {
+            f(&mut rule.story);
+        }
         let settings = &mut self.stress_cfg.irregularity;
         for wall in &mut settings.walls {
             f(&mut wall.story);

@@ -249,6 +249,15 @@ pub struct DeleteStory {
 
 impl EditCommand for DeleteStory {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        if model
+            .girder_profiles
+            .iter()
+            .any(|rule| rule.story == self.story)
+        {
+            return Box::new(crate::RejectedEdit(
+                "大梁の端部断面長・ハンチ長を指定した階は先に条件を解除してください".into(),
+            ));
+        }
         let idx = self.story.index();
         if idx >= model.stories.len() || model.stories[idx].id != self.story {
             return Box::new(crate::Noop);

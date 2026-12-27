@@ -415,6 +415,17 @@ impl Controls<'_, '_> {
             ),
         );
         if s.selection.len() == 1 {
+            if m.kind == "大梁" {
+                box_ = box_.child(
+                    self.button(
+                        "端部断面長・ハンチ",
+                        Action::Build(Build::Begin(Tool::Profile)),
+                        false,
+                    )
+                    .w_full()
+                    .bg(rgb(c.mint)),
+                );
+            }
             use crate::editing::attributes::Property::*;
             let mut attrs = vec![];
             if m.wall.is_some() {

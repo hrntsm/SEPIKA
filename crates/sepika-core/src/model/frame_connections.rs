@@ -291,6 +291,7 @@ impl Model {
     }
 
     pub fn validate_frame_connections(&self) -> Result<(), String> {
+        self.resolve_girder_profiles()?;
         if self.frame_connections.is_empty() {
             return Ok(());
         }
@@ -300,7 +301,7 @@ impl Model {
     /// 分割区間を従来の独立部材として計算すると荷重・材端条件・検定長が変わるため止める。
     pub fn check_frame_analysis(&self) -> Result<(), String> {
         if self.frame_connections.is_empty() {
-            return Ok(());
+            return self.check_girder_profiles_for_analysis();
         }
         let topology = self.linear_frame_topology()?;
         if topology.segments.values().any(|parts| parts.len() > 1) {
@@ -311,6 +312,7 @@ impl Model {
 
     /// 線形解析で共有する節点と区間。耐震壁周辺材の分割・交差部の座屈拘束は扱わない。
     pub fn linear_frame_topology(&self) -> Result<FrameTopology, String> {
+        self.check_girder_profiles_for_analysis()?;
         let topology = self.frame_topology()?;
         if self.frame_connections.iter().all(|c| {
             matches!(

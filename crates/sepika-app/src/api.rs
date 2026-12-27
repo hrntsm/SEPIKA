@@ -47,6 +47,9 @@ pub mod model {
         WallShearAreaMethod, WallSideColumnIndex, WallSlit, WallStiffnessBasis, ZoneSource,
         EX_CASE_NAME, EY_CASE_NAME, RC_COLUMN_SPRING_LABEL, STEEL_NM_END_SPRING_LABEL,
     };
+    pub use sepika_core::model::{
+        GirderEnd, GirderEndProfile, ProfileAlignment, ProfileLength, ResolvedGirderEnd,
+    };
     pub use sepika_core::section_shape::face_geometry::SectionGeometry;
     pub use sepika_core::section_shape::{
         BeamStirrup, CircleColumnHoop, CircleColumnHoopKind, RcBeamRebar, RcCircleColumnRebar,
@@ -108,6 +111,7 @@ pub mod design {
 }
 pub mod edit {
     pub use sepika_edit::grid_member::{beam_command, SnapPoint};
+    pub use sepika_edit::SetGirderProfiles;
     pub use sepika_edit::{
         AddCatalogSection, AddDamper, AddDamperDef, AddMaterial, AddMember, AddNode,
         AddSectionShape, AddStory, AssignSlabToFloorPlateRegion, AssignWallPlateToRegion,

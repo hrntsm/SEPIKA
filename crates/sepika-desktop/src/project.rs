@@ -54,6 +54,10 @@ pub struct Project {
     pub axes: Vec<Axis>,
     pub warnings: Vec<String>,
     pub topology: sepika_app::model::FrameTopology,
+    pub profiles: std::collections::BTreeMap<
+        sepika_app::ids::ElemId,
+        [Option<sepika_app::model::ResolvedGirderEnd>; 2],
+    >,
     pub analysis_stop: Option<String>,
     pub linear: Option<sepika_app::analysis::LinearPreview>,
     pub ratios: Option<Result<sepika_app::app::ratio_preview::RatioPreview, String>>,
@@ -292,6 +296,7 @@ impl Project {
             axes: vec![],
             warnings: vec![],
             topology: Default::default(),
+            profiles: Default::default(),
             analysis_stop: None,
             linear: None,
             ratios: None,
@@ -519,6 +524,7 @@ impl Project {
             Default::default()
         });
         let stop = model.linear_frame_topology().err();
+        self.profiles = model.resolve_girder_profiles().unwrap_or_default();
         self.topology = topology;
         self.analysis_stop = stop;
         self.members = members;
@@ -569,7 +575,21 @@ impl Project {
             .and_then(|id| self.model().materials.get(id.index()))
             .map_or("—", |m| &m.name)
     }
+    pub fn profile_ends(&self, m: &Member) -> crate::editing::profile::Ends {
+        match m.support {
+            Some(SupportMemberId::Primary(id)) => {
+                self.profiles.get(&id).copied().unwrap_or_default()
+            }
+            _ => [None; 2],
+        }
+    }
     pub fn size(&self, m: &Member, pos: usize) -> String {
+        if pos != 1
+            && let Some(end) = self.profile_ends(m)[pos / 2]
+            && let Some(shape) = &self.model().girder_profiles[end.rule].shape
+        {
+            return shape.dimension_label();
+        }
         let Some(s) = self.section(m, pos) else {
             return "—".into();
         };

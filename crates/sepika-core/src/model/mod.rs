@@ -13,6 +13,8 @@ mod constraint;
 mod element;
 mod frame_connections;
 pub use frame_connections::*;
+mod girder_profile;
+pub use girder_profile::*;
 mod hysteresis;
 mod load;
 mod mass;
