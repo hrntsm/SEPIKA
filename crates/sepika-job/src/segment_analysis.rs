@@ -1,0 +1,439 @@
+//! 元材への準備計算と、区間単位の線形静的応答。
+use crate::{prepare_model_for_analysis, AnalysisSettings, JobError, JobResult};
+use sepika_core::{
+    diagnostic::Diagnostic,
+    model::{standard_seismic_case_axis, LoadCaseKind, Model},
+};
+pub use sepika_solver::statics::linear::segments::{SegmentAnalysis, SegmentResponse};
+
+#[derive(Debug)]
+pub struct LinearPreview {
+    pub response: SegmentAnalysis,
+    pub notices: Vec<Diagnostic>,
+}
+
+/// 元の一本で自動荷重・剛域・仕口パネルを準備し、指定名の単独ケースを解析する。
+/// 地震荷重・組合せ・検定は対象外。建物と保存結果は変更しない。
+pub fn analyze_segments(
+    input: &Model,
+    settings: &AnalysisSettings,
+    name: &str,
+) -> JobResult<LinearPreview> {
+    input
+        .validate_reference_ids()
+        .map_err(|e| JobError::InvalidInput(e.to_string()))?;
+    input
+        .linear_frame_topology()
+        .map_err(JobError::InvalidInput)?;
+    let mut work = input.clone();
+    let connections = std::mem::take(&mut work.frame_connections);
+    let report = prepare_model_for_analysis(&mut work, settings, None)?;
+    if report.nodes_renumbered
+        || input.nodes.len() > work.nodes.len()
+        || input
+            .nodes
+            .iter()
+            .zip(&work.nodes)
+            .any(|(a, b)| a.id != b.id || a.coord != b.coord)
+        || input
+            .elements
+            .iter()
+            .filter(|e| e.is_member_load_target())
+            .any(|e| {
+                work.element(e.id)
+                    .is_none_or(|w| e.nodes != w.nodes || e.kind != w.kind)
+            })
+    {
+        return Err(JobError::InvalidInput(
+            "準備計算で節点・部材の対応が変わったため区間を特定できません".into(),
+        ));
+    }
+    work.frame_connections = connections;
+    let mut cases = work
+        .load_cases
+        .iter()
+        .filter(|c| c.name.eq_ignore_ascii_case(name));
+    let case = cases
+        .next()
+        .ok_or_else(|| JobError::InvalidInput(format!("荷重ケース「{name}」がありません")))?;
+    if cases.next().is_some()
+        || case.kind == LoadCaseKind::Seismic
+        || standard_seismic_case_axis(&case.name).is_some()
+    {
+        return Err(JobError::InvalidInput(
+            "地震荷重以外の一意な荷重ケース名を指定してください".into(),
+        ));
+    }
+    if case.member.is_empty() && case.nodal.is_empty() {
+        return Err(JobError::InvalidInput(format!(
+            "荷重ケース「{name}」に荷重がありません"
+        )));
+    }
+    let response = sepika_solver::statics::linear::segments::solve_segments(&work, case.id)
+        .map_err(crate::compute::dynamic_solve_error)?;
+    Ok(LinearPreview {
+        response,
+        notices: report.notices,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
+    use sepika_core::model::{
+        AttachmentPosition, FrameConnection, LoadCase, MemberLoad, MemberLoadKind, NodalLoad,
+        PanelZoneMode,
+    };
+    const HOST: ElemId = ElemId(0);
+    const DOWN: [f64; 3] = [0., 0., -1.];
+
+    fn cantilever() -> Model {
+        let mut m = crate::prepare::steel_panel_fixture::steel_panel_model();
+        m.stories.clear();
+        m.panel_zone = PanelZoneMode::None;
+        m.nodes.swap(1, 3);
+        m.nodes.truncate(2);
+        m.nodes[1].id = NodeId(1);
+        m.nodes[0].restraint = sepika_core::dof::Dof6Mask::FIXED;
+        let mut beam = m.elements.pop().unwrap();
+        beam.id = HOST;
+        beam.nodes[1] = NodeId(1);
+        m.elements = vec![beam];
+        m.load_cases.push(LoadCase {
+            id: LoadCaseId(0),
+            name: "P".into(),
+            kind: LoadCaseKind::Other,
+            origin: Default::default(),
+            nodal: vec![],
+            member: vec![],
+        });
+        m
+    }
+
+    fn cut(m: &mut Model, x_mm: f64) -> NodeId {
+        let mut point = m.nodes[1].clone();
+        point.restraint = sepika_core::dof::Dof6Mask::FREE;
+        point.id = NodeId(m.nodes.len() as u32);
+        point.coord[0] = x_mm;
+        let node = point.id;
+        m.nodes.push(point);
+        m.frame_connections.push(FrameConnection::Attachment {
+            host: HOST,
+            node,
+            position: AttachmentPosition::FromI(x_mm),
+            generated: true,
+        });
+        node
+    }
+
+    fn run(m: &Model, name: &str) -> SegmentAnalysis {
+        analyze_segments(m, &AnalysisSettings::default(), name)
+            .unwrap()
+            .response
+    }
+
+    fn close(actual: f64, expected: f64, abs: f64) {
+        assert!(
+            (actual - expected).abs() <= abs + 1e-9 * expected.abs(),
+            "{actual} ≠ {expected}"
+        );
+    }
+    fn six(actual: [f64; 6], expected: [f64; 6], abs: f64) {
+        for (a, b) in actual.into_iter().zip(expected) {
+            close(a, b, abs);
+        }
+    }
+    fn compare(before: &SegmentAnalysis, after: &SegmentAnalysis, z_n: f64, my_nmm: f64) {
+        for r in [before, after] {
+            let reactions = &r.support_reactions.as_ref().unwrap().nodes;
+            assert_eq!(reactions.len(), 1);
+            assert_eq!(reactions[0].0, NodeId(0));
+            six(reactions[0].1, [0., 0., z_n, 0., my_nmm, 0.], 1e-5);
+            let spans = &r.members[&HOST];
+            six(spans[0].forces[0].1, [0., z_n, 0., 0., 0., my_nmm], 1e-5);
+            six(
+                spans.last().unwrap().forces.last().unwrap().1,
+                before.members[&HOST][0].forces.last().unwrap().1,
+                1e-5,
+            );
+        }
+        for i in 0..2 {
+            six(after.disp[i], before.disp[i], 1e-11);
+        }
+    }
+
+    #[test]
+    fn 片持梁の分割点の集中荷重は一度だけ作用し同じ位置の左右でせん断力が異なる() {
+        let mut m = cantilever();
+        m.load_cases[0].member.push(MemberLoad::manual(
+            HOST,
+            DOWN,
+            MemberLoadKind::Point {
+                a: 2400.,
+                p: 10000.,
+            },
+        ));
+        let before = run(&m, "P");
+        cut(&mut m, 2400.);
+        let after = run(&m, "P");
+        compare(&before, &after, 10000., -24e6);
+        // 曲げとせん断の合計。I=653615871.333 mm⁴、As=5200 mm²、E=205000、G=79000 N/mm²。
+        close(after.disp[1][2], -1.176107483300032, 1e-11);
+        close(after.disp[2][2], -0.402325634139504, 1e-11);
+        assert_eq!(after.loads.member.len(), 1);
+        let spans = &after.members[&HOST];
+        let left = spans[0].forces.last().unwrap();
+        let right = &spans[1].forces[0];
+        assert_eq!((left.0, right.0), (2400., 2400.));
+        six(left.1, [0., 10000., 0., 0., 0., 0.], 1e-5);
+        six(right.1, [0.; 6], 1e-5);
+    }
+
+    #[test]
+    fn 自重を一本で生成し二重計上せず分割する() {
+        let mut m = cantilever();
+        m.load_cases = sepika_core::model::default_load_cases();
+        let before = run(&m, "DL");
+        cut(&mut m, 2400.);
+        let after = run(&m, "DL");
+        compare(&before, &after, 10104.834, -30314502.);
+        assert_eq!(after.loads.member.len(), 2);
+        for (load, length) in after.loads.member.iter().zip([2400., 3600.]) {
+            assert!(load.source.is_auto());
+            let MemberLoadKind::Distributed { a, b, w1, w2 } = load.kind else {
+                panic!()
+            };
+            assert_eq!((a, b), (0., length));
+            close(w1, 1.684139, 1e-10);
+            assert_eq!(w1, w2);
+        }
+        let spans = &after.members[&HOST];
+        six(
+            spans[0].forces.last().unwrap().1,
+            [0., 6062.9004, 0., 0., 0., -10913220.72],
+            1e-5,
+        );
+        six(
+            spans[1].forces[0].1,
+            spans[0].forces.last().unwrap().1,
+            1e-5,
+        );
+        assert!(m.load_cases[0].member.is_empty());
+        assert_eq!(m.elements.len(), 1);
+    }
+
+    #[test]
+    fn 部分台形と全長等分布と節点荷重を二箇所で分ける() {
+        let mut m = cantilever();
+        let case = &mut m.load_cases[0];
+        case.member.push(MemberLoad::manual(
+            HOST,
+            [0., 0., -3.],
+            MemberLoadKind::Distributed {
+                a: 1000.,
+                b: 5000.,
+                w1: 2.,
+                w2: 10.,
+            },
+        ));
+        case.member
+            .push(MemberLoad::full_length_uniform(HOST, DOWN, 6000., 1.));
+        case.nodal
+            .push(NodalLoad::manual(NodeId(1), [0., 0., -3000., 0., 0., 0.]));
+        let before = run(&m, "P");
+        cut(&mut m, 4000.);
+        cut(&mut m, 2000.);
+        let after = run(&m, "P");
+        compare(&before, &after, 33000., -118666666.66666667);
+        assert_eq!(after.loads.nodal, before.loads.nodal);
+        assert_eq!(after.loads.member.len(), 6);
+        for (index, [a, b, w1, w2]) in [
+            [1000., 2000., 2., 4.],
+            [0., 2000., 4., 8.],
+            [0., 1000., 8., 10.],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let load = &after.loads.member[index];
+            assert_eq!(load.elem, after.members[&HOST][index].element);
+            assert_eq!(load.kind, MemberLoadKind::Distributed { a, b, w1, w2 });
+        }
+        six(
+            after.members[&HOST][1].forces[1].1,
+            before.members[&HOST][0].forces[1].1,
+            1e-5,
+        );
+    }
+
+    #[test]
+    fn 取付梁の荷重を共有節点で伝達し手分割した従来の線形解析に一致する() {
+        use sepika_core::model::GirderTorsionMode;
+        let mut m = cantilever();
+        m.girder_torsion = GirderTorsionMode::Keep;
+        m.stress_cfg.consider_rigid_zones = false;
+        let node = cut(&mut m, 2400.);
+        let mut end = m.nodes[1].clone();
+        end.coord = [2400., 2000., 3000.];
+        end.id = NodeId(3);
+        m.nodes.push(end);
+        let mut branch = m.elements[0].clone();
+        branch.id = ElemId(1);
+        branch.nodes = [node, NodeId(3)].into_iter().collect();
+        m.elements.push(branch);
+        m.load_cases[0]
+            .nodal
+            .push(NodalLoad::manual(NodeId(3), [0., 0., -5000., 0., 0., 0.]));
+        let auto = run(&m, "P");
+        m.frame_connections.clear();
+        let mut tail = m.elements[0].clone();
+        tail.id = ElemId(2);
+        tail.nodes[0] = node;
+        m.elements[0].nodes[1] = node;
+        m.elements.push(tail);
+        prepare_model_for_analysis(&mut m, &AnalysisSettings::default(), None).unwrap();
+        let manual = crate::compute::compute_linear_static(m, LoadCaseId(0)).unwrap();
+        assert_eq!(manual.disp.len(), auto.disp.len());
+        for (a, b) in auto.disp.iter().zip(manual.disp) {
+            six(*a, b, 1e-11);
+        }
+        let reaction = auto.support_reactions.unwrap().nodes[0].1;
+        six(reaction, [0., 0., 5000., 10e6, -12e6, 0.], 1e-5);
+        six(reaction, manual.support_reactions.unwrap().nodes[0].1, 1e-5);
+        for (id, f) in manual.member_forces {
+            let row = match id.0 {
+                0 => &auto.members[&HOST][0],
+                1 => &auto.members[&ElemId(1)][0],
+                2 => &auto.members[&HOST][1],
+                _ => panic!(),
+            };
+            for xi in [0., 0.5, 1.] {
+                let expected = f.at.iter().find(|(t, _)| *t == xi).unwrap().1;
+                let x_mm = match id.0 {
+                    0 => 2400. * xi,
+                    1 => 2000. * xi,
+                    _ => 2400. + 3600. * xi,
+                };
+                six(
+                    row.forces.iter().find(|(x, _)| *x == x_mm).unwrap().1,
+                    expected,
+                    1e-5,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn 剛域と端部解放のある梁で分割前の中央を含めた断面力を比較する() {
+        use sepika_core::model::{EndCondition, ZoneSource};
+        let mut m = cantilever();
+        m.girder_torsion = sepika_core::model::GirderTorsionMode::Keep;
+        m.nodes[1].restraint = sepika_core::dof::Dof6Mask::FIXED;
+        m.stress_cfg.consider_rigid_zones = true;
+        let beam = &mut m.elements[0];
+        beam.end_cond[1] = EndCondition::Pinned;
+        beam.rigid_zone.length_i = 300.;
+        beam.rigid_zone.source_i = ZoneSource::Manual;
+        m.load_cases[0]
+            .member
+            .push(MemberLoad::full_length_uniform(HOST, DOWN, 6000., 3.));
+        let before = run(&m, "P");
+        cut(&mut m, 2400.);
+        let after = run(&m, "P");
+        let a = &after.support_reactions.as_ref().unwrap().nodes;
+        let b = &before.support_reactions.as_ref().unwrap().nodes;
+        assert_eq!((a.len(), b.len()), (2, 2));
+        for (l, r) in a.iter().zip(b) {
+            assert_eq!(l.0, r.0);
+            six(l.1, r.1, 1e-5);
+        }
+        close(a[0].1[2] + a[1].1[2], 18000., 1e-5);
+        close(a[1].1[4], 0., 1e-5);
+        // i端ねじれ解放とj端ピンを併用すると中間点が材軸まわりに自由になる。
+        m.girder_torsion = sepika_core::model::GirderTorsionMode::ReleaseIEnd;
+        let reason = analyze_segments(&m, &AnalysisSettings::default(), "P")
+            .unwrap_err()
+            .to_string();
+        assert!(reason.contains("特異"), "{reason}");
+        for (x_mm, f) in &before.members[&HOST][0].forces {
+            let (_, actual) = after.members[&HOST]
+                .iter()
+                .flat_map(|r| &r.forces)
+                .find(|(x, _)| (x - x_mm).abs() < 1e-8)
+                .unwrap();
+            six(*actual, *f, 1e-5);
+        }
+    }
+
+    #[test]
+    fn 交差点は接続指定時だけ二本に共有し荷重を直交材にも伝える() {
+        let mut m = cantilever();
+        for (i, y) in [(2, -3000.), (3, 3000.)] {
+            let mut n = m.nodes[0].clone();
+            n.id = NodeId(i);
+            n.coord = [3000., y, 3000.];
+            m.nodes.push(n);
+        }
+        m.nodes[1].restraint = sepika_core::dof::Dof6Mask::FIXED;
+        let mut other = m.elements[0].clone();
+        other.id = ElemId(1);
+        other.nodes = [NodeId(2), NodeId(3)].into_iter().collect();
+        m.elements.push(other);
+        m.load_cases[0].member.push(MemberLoad::manual(
+            HOST,
+            DOWN,
+            MemberLoadKind::Point { a: 3000., p: 8000. },
+        ));
+        for transfer in [false, true] {
+            m.frame_connections = vec![FrameConnection::Crossing {
+                members: [HOST, ElemId(1)],
+                transfer,
+                buckling_restraint: false,
+            }];
+            let result = run(&m, "P");
+            assert_eq!(result.disp.len(), if transfer { 5 } else { 4 });
+            let reactions = result.support_reactions.unwrap().nodes;
+            assert_eq!(reactions.len(), 4);
+            for (id, r) in reactions {
+                let expected = if transfer {
+                    2000.
+                } else if id.0 < 2 {
+                    4000.
+                } else {
+                    0.
+                };
+                close(r[2], expected, 1e-5);
+            }
+            if transfer {
+                for rows in result.members.values() {
+                    assert_eq!(rows[0].segment.nodes[1], NodeId(4));
+                }
+            }
+            assert_eq!(m.nodes.len(), 4);
+        }
+    }
+
+    #[test]
+    fn 範囲外の集中荷重と剛域内の接続を切り捨てずに拒否する() {
+        let mut m = cantilever();
+        cut(&mut m, 100.);
+        m.load_cases[0].member.push(MemberLoad::manual(
+            HOST,
+            DOWN,
+            MemberLoadKind::Point { a: 6001., p: 123. },
+        ));
+        let error = |m: &Model| {
+            analyze_segments(m, &AnalysisSettings::default(), "P")
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(error(&m).contains("6001"));
+        m.load_cases[0].member[0].kind = MemberLoadKind::Point { a: 1200., p: 123. };
+        m.stress_cfg.consider_rigid_zones = true;
+        m.elements[0].rigid_zone.length_i = 200.;
+        m.elements[0].rigid_zone.source_i = sepika_core::model::ZoneSource::Manual;
+        assert!(error(&m).contains("剛域"), "{}", error(&m));
+        assert_eq!(m.frame_connections.len(), 1);
+    }
+}

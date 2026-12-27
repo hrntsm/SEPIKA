@@ -136,9 +136,57 @@ fn build_elastic_beam(
     axial_factor: f64,
     wall_normal: Option<[f64; 3]>,
 ) -> Box<dyn ElementBehavior> {
-    use crate::wall::side_column::{release_axis_for_normal, InPlaneReleasedColumn};
+    let beam = crate::frame::beam::BeamElement::new(data, model);
+    connect_elastic_beam(beam, data, model, axial_factor, wall_normal)
+}
 
-    let mut beam = crate::frame::beam::BeamElement::new(data, model);
+/// 元材で解決した弾性特性を保持する。壁側柱・偏心材を除く直線材の解析区間用。
+pub fn build_elastic_segment(
+    parent: &crate::frame::beam::BeamElement,
+    data: &ElementData,
+    model: &Model,
+    axial_factor: f64,
+) -> Box<dyn ElementBehavior> {
+    let length = model.member_length(data);
+    let start_mm = sepika_core::geom::vec3::dist(
+        model.nodes[parent.nodes[0].index()].coord,
+        model.nodes[data.nodes[0].index()].coord,
+    );
+    let mut eval_sections = crate::frame::beam::eval_sections_of(data, length);
+    eval_sections.extend(
+        parent
+            .eval_sections
+            .iter()
+            .map(|xi| (xi * parent.length - start_mm) / length)
+            .filter(|xi| *xi > 0. && *xi < 1.),
+    );
+    eval_sections.sort_by(f64::total_cmp);
+    eval_sections.dedup();
+    let beam = crate::frame::beam::BeamElement {
+        id: data.id,
+        nodes: [data.nodes[0], data.nodes[1]],
+        length,
+        end_cond: data.end_cond,
+        rigid: model.analysis_rigid_zone(data),
+        torsion_release: [
+            parent.torsion_release[0] && data.nodes[0] == parent.nodes[0],
+            false,
+        ],
+        eval_sections,
+        local_stiffness_cache: Default::default(),
+        ..parent.clone()
+    };
+    connect_elastic_beam(beam, data, model, axial_factor, None)
+}
+
+fn connect_elastic_beam(
+    mut beam: crate::frame::beam::BeamElement,
+    data: &ElementData,
+    model: &Model,
+    axial_factor: f64,
+    wall_normal: Option<[f64; 3]>,
+) -> Box<dyn ElementBehavior> {
+    use crate::wall::side_column::{release_axis_for_normal, InPlaneReleasedColumn};
     beam.a *= axial_factor;
     let inner: Box<dyn ElementBehavior> = if let Some(axis) =
         wall_normal.and_then(|normal| release_axis_for_normal(data, model, normal))

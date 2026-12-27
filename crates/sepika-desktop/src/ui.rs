@@ -336,6 +336,47 @@ impl Shell {
         self.history.insert(0, msg);
         self.history.truncate(30);
     }
+    fn solve(&mut self, name: String, cx: &mut Context<Self>) {
+        self.state.dock = Dock::Command;
+        self.state.inspect = true;
+        self.state.project.linear = None;
+        self.loading = true;
+        self.log(format!("線形応力解析　{name}　準備計算中"));
+        let solve = self.state.project.session.linear_preview_task(name);
+        let task = cx.background_executor().spawn(async move { solve() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.loading = false;
+                match result {
+                    Err(e) => shell.log(format!("Error　{e}")),
+                    Ok(preview) => {
+                        for notice in &preview.notices {
+                            shell.log(format!("Warn　{}", notice.message));
+                        }
+                        let r = &preview.response;
+                        let count = r.members.values().map(Vec::len).sum::<usize>();
+                        let reaction = r.support_reactions.as_ref().map_or_else(
+                            || "反力未記録".to_owned(),
+                            |support| {
+                                let xyz =
+                                    support.total_n.map(sepika_app::units::to_display::force_kn);
+                                format!("反力計 XYZ　{} kN", sidebars::values3(xyz, 3))
+                            },
+                        );
+                        shell.log(format!(
+                            "線形応力解析　{}　{count} 区間　{reaction}　部材を選択して確認",
+                            r.loads.name
+                        ));
+                        shell.state.project.linear = Some(preview);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
     fn run(&mut self, a: Action, cx: &mut Context<Self>) {
         if self.loading {
             return;
@@ -431,7 +472,7 @@ impl Shell {
                 {
                     format!("Error　{stop}")
                 } else {
-                    ["建物", "解析モデル（未計算）", "重ね表示"][i].to_string()
+                    ["建物", "解析モデル", "重ね表示"][i].to_string()
                 }
             }
             Action::Connection(index) => {
@@ -575,6 +616,10 @@ impl Shell {
                 s.expanded = false;
                 "全体表示".into()
             }
+            Action::Tool("応力解析") => {
+                self.solve("DL".into(), cx);
+                return;
+            }
             Action::Tool(t) => {
                 s.dock = Dock::Command;
                 s.expanded = false;
@@ -628,6 +673,11 @@ impl Shell {
                     std::mem::take(&mut self.command)
                 };
                 if cmd.is_empty() {
+                    return;
+                }
+                if let Some(name) = solve_case(&cmd) {
+                    self.previous = cmd.clone();
+                    self.solve(name.to_owned(), cx);
                     return;
                 }
                 if let Some(a) = parse(&cmd, &s.project) {
@@ -701,6 +751,20 @@ impl Shell {
         }
         cx.notify();
     }
+}
+
+fn solve_case(raw: &str) -> Option<&str> {
+    let (verb, name) = raw
+        .trim()
+        .split_once(char::is_whitespace)
+        .unwrap_or((raw.trim(), ""));
+    verb.eq_ignore_ascii_case("solve").then(|| {
+        if name.trim().is_empty() {
+            "DL"
+        } else {
+            name.trim()
+        }
+    })
 }
 
 fn parse(raw: &str, project: &Project) -> Option<Action> {
@@ -972,6 +1036,13 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn 線形解析は省略時に固定荷重を選び明示したケース名を保持する() {
+        assert_eq!(solve_case("SOLVE"), Some("DL"));
+        assert_eq!(solve_case(" solve  P 2 "), Some("P 2"));
+        assert_eq!(solve_case("solver"), None);
+    }
+
     #[test]
     fn コマンドは実在する階と番号に限定する() {
         let p = Project::example();

@@ -153,6 +153,7 @@ pub mod analysis {
         AdoptedHysteresis, ModelClass,
     };
     pub use sepika_job::prepare::{PreparedFrameAnalysis, PreparedFrameIssue, PreparedFrameMethod};
+    pub use sepika_job::segment_analysis::LinearPreview;
     pub use sepika_job::settings::{AnalysisSettings, SoilClass, ThDampingModel, ThDir};
     pub use sepika_section::mn_surface::{MThetaCurves, MnSurface, StrengthParams, YieldModelKind};
     pub use sepika_solver::dynamic::damping::StiffnessKind;

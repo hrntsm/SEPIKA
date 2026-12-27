@@ -1,4 +1,18 @@
 use super::*;
+use sepika_app::units::to_display::{force_kn, moment_kn_m};
+
+pub(super) fn values3(values: [f64; 3], precision: usize) -> String {
+    values
+        .map(|value| {
+            let text = format!("{value:.precision$}");
+            if text.starts_with("-0.") && text[3..].bytes().all(|v| v == b'0') {
+                text[1..].to_owned()
+            } else {
+                text
+            }
+        })
+        .join(" / ")
+}
 
 impl Controls<'_, '_> {
     pub(super) fn nav(&self, f: &Frame) -> impl IntoElement + use<> {
@@ -101,6 +115,21 @@ impl Controls<'_, '_> {
                     .child(format!("Error　解析停止　{msg}")),
             )
         }
+        if let Some(preview) = &s.project.linear {
+            let loads = &preview.response.loads;
+            box_ = box_.child(
+                div()
+                    .bg(rgb(c.mint))
+                    .p(px(5.))
+                    .text_size(px(12.))
+                    .child(format!(
+                        "線形解析　{}　節点荷重 {}件・部材荷重 {}件",
+                        loads.name,
+                        loads.nodal.len(),
+                        loads.member.len()
+                    )),
+            );
+        }
         let Some(i) = s.selected else {
             return box_
                 .child(div().my(px(20.)).child("図または部材表で対象を選択"))
@@ -188,6 +217,58 @@ impl Controls<'_, '_> {
                     .text_size(px(12.))
                     .child("i端基準・編集は元の一本に反映"),
             );
+        }
+        if let (Some(preview), Some(el)) = (&p.linear, m.element)
+            && let Some(rows) = preview.response.members.get(&p.model().elements[el].id)
+        {
+            let mut results = div()
+                .text_size(px(12.))
+                .bg(rgb(c.mint))
+                .p(px(6.))
+                .my(px(6.))
+                .child(bold("局所断面力　kN・kN·m"))
+                .child("N / Vy / Vz　・　Mx / My / Mz");
+            for (j, part) in rows.iter().enumerate() {
+                if s.segment && j != s.part {
+                    continue;
+                }
+                results = results.child(bold(format!("区間 {}　i 端からの距離", j + 1)).mt(px(6.)));
+                for &(x, [n, vy, vz, mx, my, mz]) in &part.forces {
+                    results = results
+                        .child(div().mt(px(4.)).child(format!("{x:.1} mm")))
+                        .child(div().child(values3([n, vy, vz].map(force_kn), 3)))
+                        .child(div().child(values3([mx, my, mz].map(moment_kn_m), 3)));
+                }
+                for node in part.segment.nodes {
+                    let [x, y, z, ..] = preview.response.disp[node.index()];
+                    results = results
+                        .child(
+                            div()
+                                .mt(px(4.))
+                                .child(format!("節点 #{}　変位 XYZ (mm)", node.0)),
+                        )
+                        .child(div().child(values3([x, y, z], 4)));
+                    if let Some((_, force)) = preview
+                        .response
+                        .support_reactions
+                        .as_ref()
+                        .and_then(|r| r.nodes.iter().find(|(id, _)| *id == node))
+                    {
+                        results =
+                            results
+                                .child(div().child("反力 XYZ (kN・kN·m)"))
+                                .child(div().child(values3(
+                                    [force[0], force[1], force[2]].map(force_kn),
+                                    3,
+                                )))
+                                .child(div().child(values3(
+                                    [force[3], force[4], force[5]].map(moment_kn_m),
+                                    3,
+                                )));
+                    }
+                }
+            }
+            box_ = box_.child(results);
         }
         if s.selection.len() == 1
             && let Some(el) = m.element

@@ -952,7 +952,8 @@ fn comp_resultant(comp: &Comp, lo: f64, hi: f64) -> f64 {
     }
 }
 
-fn clip_distributed(a: f64, b: f64, w1: f64, w2: f64, lo: f64, hi: f64) -> Option<[f64; 4]> {
+/// 分布荷重と区間の共通部分の両端位置 [mm] と強度 [N/mm]。幅がなければ None。
+pub fn clip_distributed(a: f64, b: f64, w1: f64, w2: f64, lo: f64, hi: f64) -> Option<[f64; 4]> {
     let start = lo.max(a);
     let end = hi.min(b);
     (start < end).then(|| {

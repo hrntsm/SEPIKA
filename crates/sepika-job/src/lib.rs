@@ -23,6 +23,7 @@ pub use parallel_seismic::compute_story_metrics;
 pub mod preparation_result;
 pub mod prepare;
 pub mod sample_wave;
+pub mod segment_analysis;
 pub mod settings;
 pub mod static_analysis;
 pub mod steel_route_two;

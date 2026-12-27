@@ -18,6 +18,8 @@ use sepika_math::solver::{make_solver, LinearSolver, SolveError, SolverBackend};
 use sepika_math::sparse::assemble_csc;
 use std::collections::HashMap;
 
+pub mod segments;
+
 /// 長期軸力無効化（一貫構造計算プログラムの実務慣行）で断面積に乗じる縮小係数。
 const AXIAL_DISABLE_FACTOR: f64 = 1.0e-6;
 
@@ -73,11 +75,32 @@ impl StaticStiffness {
         reducer: &Reducer,
         apply_long_axial_settings: bool,
     ) -> Result<Self, SolveError> {
+        Self::build_with_segments(
+            model,
+            dofmap,
+            reducer,
+            apply_long_axial_settings,
+            &HashMap::new(),
+        )
+    }
+
+    fn build_with_segments(
+        model: &Model,
+        dofmap: &DofMap,
+        reducer: &Reducer,
+        apply_long_axial_settings: bool,
+        parents: &HashMap<ElemId, std::sync::Arc<sepika_element::frame::beam::BeamElement>>,
+    ) -> Result<Self, SolveError> {
         let mut behaviors = Vec::with_capacity(model.elements.len());
         let mut triplets = Vec::new();
         for elem in &model.elements {
             let factor = long_axial_factor(model, elem, apply_long_axial_settings);
-            let behavior = build_behavior_with_axial_factor(elem, model, factor);
+            let behavior = match parents.get(&elem.id) {
+                Some(parent) => {
+                    sepika_element::factory::build_elastic_segment(parent, elem, model, factor)
+                }
+                None => build_behavior_with_axial_factor(elem, model, factor),
+            };
             let gdofs = behavior.global_dofs(dofmap);
             triplets.extend(
                 behavior

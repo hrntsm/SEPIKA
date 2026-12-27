@@ -55,6 +55,7 @@ pub struct Project {
     pub warnings: Vec<String>,
     pub topology: sepika_app::model::FrameTopology,
     pub analysis_stop: Option<String>,
+    pub linear: Option<sepika_app::analysis::LinearPreview>,
 }
 
 impl Project {
@@ -278,6 +279,7 @@ impl Project {
             warnings: vec![],
             topology: Default::default(),
             analysis_stop: None,
+            linear: None,
         };
         p.refresh();
         p
@@ -305,6 +307,7 @@ impl Project {
         Some(mm)
     }
     pub fn refresh(&mut self) {
+        self.linear = None;
         let model = self.model();
         let mut members = vec![];
         let mut warnings = vec![];
@@ -504,7 +507,7 @@ impl Project {
             warnings.push(reason);
             Default::default()
         });
-        let stop = model.check_frame_analysis().err();
+        let stop = model.linear_frame_topology().err();
         self.topology = topology;
         self.analysis_stop = stop;
         self.members = members;

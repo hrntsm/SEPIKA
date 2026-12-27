@@ -529,6 +529,19 @@ pub struct App {
 }
 
 impl App {
+    /// 現在の建物と解析設定を複製し、指定ケースの区間応答を別スレッドで計算できるようにする。
+    pub fn linear_preview_task(
+        &self,
+        case_name: String,
+    ) -> impl FnOnce() -> Result<crate::analysis::LinearPreview, String> + Send + 'static {
+        let model = self.core.model.clone();
+        let settings = self.core.analysis_cfg;
+        move || {
+            sepika_job::segment_analysis::analyze_segments(&model, &settings, &case_name)
+                .map_err(|error| error.to_string())
+        }
+    }
+
     pub fn state(&self) -> &AppCore {
         &self.core
     }

@@ -124,14 +124,29 @@ impl Controls<'_, '_> {
                         .child(bold("Warn").text_color(rgb(HOT)))
                         .child(w.clone())
                 }));
-                area = area.child(
-                    div()
-                        .pt(px(12.))
-                        .child("この画面では準備計算を実行していません。"),
-                );
+                if let Some(preview) = &s.project.linear {
+                    area = area
+                        .child(bold(format!(
+                            "{}　線形応力解析の準備計算",
+                            preview.response.loads.name
+                        )))
+                        .children(
+                            preview
+                                .notices
+                                .iter()
+                                .map(|notice| div().child(format!("Warn　{}", notice.message))),
+                        );
+                } else {
+                    area = area.child(
+                        div()
+                            .pt(px(12.))
+                            .child("線形応力解析は solve ケース名 で実行できます。"),
+                    );
+                }
             }
             Dock::Help => {
                 let help = [
+                    "解析 → 応力解析 または solve で DL を計算。solve LL などでケースを指定し、部材・区間を選んで結果を確認。",
                     "右ドラッグ　平面は移動、立体は回転　／　Shift＋右　移動　／　Ctrl＋右・ホイール　ズーム",
                     "左ドラッグ　右へ完全包含、左へ交差　／　Shift 追加・Ctrl 除外・Ctrl＋Shift 個別区間　／　貫通で奥も選択",
                     "open ・ plan ・ 3d ・ front ・ triple ・ fit ・ 階名 ・ 通り名 ・ 部材番号 ・ table ・ theme　　Enter 確定、Esc 取消",

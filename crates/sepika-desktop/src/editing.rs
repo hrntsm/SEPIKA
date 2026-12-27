@@ -1070,6 +1070,42 @@ mod tests {
     }
 
     #[test]
+    fn 取付梁を入力した架構で自重を解く() {
+        let (mut s, host, child, node) = branch();
+        let mut ops: Vec<Edit> = s
+            .project
+            .model()
+            .floor_assignment_regions
+            .regions
+            .iter()
+            .map(|r| Box::new(SetFloorPlateRegionNoPlate { region: r.id }) as Edit)
+            .collect();
+        ops.extend(
+            s.project
+                .model()
+                .wall_assignment_regions
+                .regions
+                .iter()
+                .map(|r| Box::new(SetWallPlateRegionNoPlate { region: r.id }) as Edit),
+        );
+        s.project.commit(ops, "全階版なし").unwrap();
+        let path = std::env::temp_dir().join(format!("sepika-linear-{}.ovika", std::process::id()));
+        s.project.save(path.clone()).unwrap();
+        let mut p = Project::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let solve = p.session.linear_preview_task("DL".into());
+        let preview = solve().unwrap();
+        let result = &preview.response;
+        assert_eq!(result.members[&host].len(), 2);
+        assert_eq!(result.members[&child][0].segment.nodes[0], node);
+        assert!(result.disp[node.index()][2] < 0.);
+        assert!(result.support_reactions.as_ref().unwrap().total_n[2] > 0.);
+        p.linear = Some(preview);
+        p.refresh();
+        assert!(p.linear.is_none());
+    }
+
+    #[test]
     fn 取付梁と解析区間は同一節点を共有し元の一本と材端を保存する() {
         let (s, host, child, node) = branch();
         let p = &s.project;
@@ -1083,7 +1119,7 @@ mod tests {
         assert_eq!(parts[1].nodes[0], node);
         assert_eq!(p.topology.segments[&child][0].nodes[0], node);
         assert_eq!(p.model().element(host).unwrap().nodes.len(), 2);
-        assert!(p.analysis_stop.is_some());
+        assert!(p.analysis_stop.is_none());
     }
 
     #[test]
@@ -1211,7 +1247,7 @@ mod tests {
                     graph.segments[&pair[1]][1].nodes[0]
                 );
             }
-            assert_eq!(s.project.analysis_stop.is_some(), transfer || restraint);
+            assert_eq!(s.project.analysis_stop.is_some(), restraint);
         }
     }
     #[test]

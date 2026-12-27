@@ -742,7 +742,7 @@ pub fn clear_standard_seismic_auto(model: &mut Model) {
 
 #[cfg(test)]
 #[path = "../tests/fixtures/steel_panel_model.rs"]
-mod steel_panel_fixture;
+pub(crate) mod steel_panel_fixture;
 
 #[cfg(test)]
 mod tests {

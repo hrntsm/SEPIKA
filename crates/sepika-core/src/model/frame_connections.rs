@@ -302,6 +302,15 @@ impl Model {
         if self.frame_connections.is_empty() {
             return Ok(());
         }
+        let topology = self.linear_frame_topology()?;
+        if topology.segments.values().any(|parts| parts.len() > 1) {
+            return Err("中間節点を含むモデルは一本単位の検定・非線形応答が未検証です。区間対応の線形応力解析を使用してください".into());
+        }
+        Ok(())
+    }
+
+    /// 線形解析で共有する節点と区間。耐震壁周辺材の分割・交差部の座屈拘束は扱わない。
+    pub fn linear_frame_topology(&self) -> Result<FrameTopology, String> {
         let topology = self.frame_topology()?;
         if self.frame_connections.iter().all(|c| {
             matches!(
@@ -313,7 +322,7 @@ impl Model {
                 }
             )
         }) {
-            return Ok(());
+            return Ok(topology);
         }
         // 入力直後は壁版の割当だけがあり、壁領域の所属は準備計算前のことがある。
         let mut work;
@@ -366,6 +375,17 @@ impl Model {
                 }
             }
         }
-        Err("中間節点またはブレース交差部の拘束を含むモデルは、元の一本に対する荷重・応力・検定範囲の対応が未検証のため解析できません".into())
+        if self.frame_connections.iter().any(|c| {
+            matches!(
+                c,
+                FrameConnection::Crossing {
+                    buckling_restraint: true,
+                    ..
+                }
+            )
+        }) {
+            return Err("ブレース交差部の座屈拘束を含む解析は未検証です".into());
+        }
+        Ok(topology)
     }
 }
