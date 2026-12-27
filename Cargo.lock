@@ -5567,6 +5567,7 @@ name = "sepika-app"
 version = "0.0.1"
 dependencies = [
  "bincode",
+ "csv",
  "insta",
  "rmp-serde",
  "sepika-app",
