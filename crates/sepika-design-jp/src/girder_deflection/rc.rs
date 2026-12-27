@@ -4,7 +4,7 @@ use crate::design_load::{DesignLoad, LoadDuration, MemberDesignLoad};
 use crate::LoadTerm;
 use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::dof::Dof;
-use sepika_core::face_distance::girder_column_faces;
+use sepika_core::face_distance::{girder_clear_span_faces, girder_column_faces, GirderSpanFace};
 use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
 use sepika_core::model::{
     Constraint, ElementData, ElementKind, EndCondition, FrameSectionUse, Model, PlateAssignment,
@@ -21,7 +21,7 @@ use super::Deflection;
 
 pub(crate) enum RcDeflection {
     NotRequired(String),
-    Calculated(Deflection),
+    Calculated(Deflection, &'static str),
 }
 
 pub(crate) enum RcDeflectionError {
@@ -122,8 +122,19 @@ impl<'a> RcDeflectionLoads<'a> {
         let depth_span_ratio = d / span.length_mm();
         if depth_span_ratio > 0.1 {
             return Ok(RcDeflection::NotRequired(format!(
-                "長期たわみ計算は省略可（D/L={depth_span_ratio:.6} > 1/10, L={:.3} mm）",
+                "長期たわみ計算は省略可（D/L={depth_span_ratio:.6} > 1/10, L={:.3} mm{}）",
                 span.length_mm(),
+                span.reference(),
+            )));
+        }
+        let [lo, hi] = span.bounds_mm;
+        let start_mm = beam.rigid.rigid_length_i();
+        let end_mm = beam.length - beam.rigid.rigid_length_j();
+        let tol_mm = 32.0 * f64::EPSILON * beam.length.max(1.0);
+        if lo < start_mm - tol_mm || hi > end_mm + tol_mm {
+            return Err(Calculation(format!(
+                "内法（i端から{lo:.3}〜{hi:.3} mm{}）に剛域が含まれます。曲げ変形区間は{start_mm:.3}〜{end_mm:.3} mmです",
+                span.reference()
             )));
         }
         let inertia_mm4 = rc_girder_gross_inertia(model, member, b, d).map_err(Calculation)?;
@@ -157,7 +168,7 @@ impl<'a> RcDeflectionLoads<'a> {
             .recover_strong_section_response(member, forces)
             .map_err(Calculation)?;
         let value = maximum(&response, span, ei_n_mm2, ga_n).map_err(Calculation)?;
-        Ok(RcDeflection::Calculated(value))
+        Ok(RcDeflection::Calculated(value, span.reference()))
     }
 }
 
@@ -181,10 +192,20 @@ fn floor_girders(model: &Model) -> Result<HashSet<ElemId>, String> {
 struct Span {
     bounds_mm: [f64; 2],
     fixed_end: Option<usize>,
+    extended: [bool; 2],
     local_y_up: f64,
 }
 
 impl Span {
+    fn reference(self) -> &'static str {
+        match self.extended {
+            [true, true] => "、両端で柱側面を延長",
+            [true, false] => "、i端で柱側面を延長",
+            [false, true] => "、j端で柱側面を延長",
+            [false, false] => "",
+        }
+    }
+
     fn length_mm(self) -> f64 {
         self.bounds_mm[1] - self.bounds_mm[0]
     }
@@ -204,52 +225,6 @@ fn span(
     {
         return Err("水平で強軸曲げが鉛直変形となる単一の弾性梁が必要です".into());
     }
-    let rigid_i_mm = beam.rigid.rigid_length_i();
-    let rigid_j_mm = beam.rigid.rigid_length_j();
-    let flexible_mm = beam.rigid.flexible_length_from(length_mm);
-    let tol_mm = 32.0 * f64::EPSILON * length_mm.max(1.0);
-    let bounds_mm = if member.end_offsets_mm == [[0.0; 3]; 2]
-        && rigid_i_mm == 0.0
-        && rigid_j_mm == 0.0
-        && flexible_mm == length_mm
-    {
-        [0.0, length_mm]
-    } else {
-        let faces =
-            girder_column_faces(model, member, adjacency).ok_or("実柱面を確認できません")?;
-        let rigid_lengths_mm = [rigid_i_mm, rigid_j_mm];
-        let mut bounds = [0.0, length_mm];
-        for (side, face) in faces.into_iter().enumerate() {
-            match face {
-                Ok(face) if (face.length_mm - length_mm).abs() <= tol_mm => {
-                    bounds[side] = face.position_mm;
-                }
-                Ok(_) => return Err("実柱面の材軸長が解析の材軸長と一致しません".into()),
-                Err(_)
-                    if rigid_lengths_mm[side] == 0.0
-                        && member.end_offsets_mm[side] == [0.0; 3]
-                        && !adjacency
-                            .elements_at(model, beam.nodes[side])
-                            .any(|element| {
-                                model.element_section(element).is_some_and(|section| {
-                                    section.frame_use == Some(FrameSectionUse::Column)
-                                })
-                            }) => {}
-                Err(reason) => return Err(reason),
-            }
-        }
-        let [lo, hi] = bounds;
-        if hi <= lo
-            || (lo - rigid_i_mm).abs() > tol_mm
-            || (length_mm - hi - rigid_j_mm).abs() > tol_mm
-            || (hi - lo - flexible_mm).abs() > tol_mm
-        {
-            return Err(
-                "実柱面または節点の支持位置と解析の曲げ変形区間の境界が一致しません".into(),
-            );
-        }
-        bounds
-    };
     let [i, j] = beam.nodes;
     let supported = [i, j].map(|node| has_vertical_support(model, adjacency, member.id, node));
     let fixed_end = match supported {
@@ -313,8 +288,64 @@ fn span(
         }
         [false, false] => return Err("両端支持または固定端の支持条件を確認できません".into()),
     };
+    let rigid_lengths_mm = [beam.rigid.rigid_length_i(), beam.rigid.rigid_length_j()];
+    let tol_mm = 32.0 * f64::EPSILON * length_mm.max(1.0);
+    let mut bounds_mm = [0.0, length_mm];
+    let mut extended = [false; 2];
+    let no_offsets = member.end_offsets_mm == [[0.0; 3]; 2] && rigid_lengths_mm == [0.0; 2];
+    if fixed_end.is_none() || !no_offsets {
+        let faces = if fixed_end.is_none() {
+            girder_clear_span_faces(model, member, adjacency)
+        } else {
+            girder_column_faces(model, member, adjacency).map(|faces| {
+                faces.map(|face| {
+                    face.map(|face| GirderSpanFace {
+                        face,
+                        extended: false,
+                    })
+                })
+            })
+        }
+        .ok_or("柱面を確認できません")?;
+        for (side, face) in faces.into_iter().enumerate() {
+            match face {
+                Ok(GirderSpanFace {
+                    face,
+                    extended: used,
+                }) => {
+                    if (face.length_mm - length_mm).abs() > tol_mm {
+                        return Err("柱面の材軸長が解析の材軸長と一致しません".into());
+                    }
+                    bounds_mm[side] = face.position_mm;
+                    extended[side] = used;
+                }
+                Err(_)
+                    if rigid_lengths_mm[side] == 0.0
+                        && member.end_offsets_mm[side] == [0.0; 3]
+                        && !adjacency
+                            .elements_at(model, beam.nodes[side])
+                            .any(|element| {
+                                model.element_section(element).is_some_and(|section| {
+                                    section.frame_use == Some(FrameSectionUse::Column)
+                                })
+                            }) => {}
+                Err(reason) => return Err(reason),
+            }
+        }
+        let [lo, hi] = bounds_mm;
+        if hi <= lo {
+            return Err("柱面間に正の内法がありません".into());
+        }
+        if fixed_end.is_some()
+            && ((lo - rigid_lengths_mm[0]).abs() > tol_mm
+                || (length_mm - hi - rigid_lengths_mm[1]).abs() > tol_mm)
+        {
+            return Err("片持ち梁の支持位置と解析の曲げ変形区間の境界が一致しません".into());
+        }
+    }
     Ok(Span {
         bounds_mm,
+        extended,
         fixed_end,
         local_y_up,
     })

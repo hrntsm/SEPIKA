@@ -367,7 +367,7 @@ fn rc_girder_uses_the_confirmed_bending_span_for_deflection_and_exemption() {
 }
 
 #[test]
-fn rc_girder_with_column_faces_uses_supported_node_span_when_rigid_zones_are_off() {
+fn 両端支持の要否は剛域ゼロでも内法を使い剛域が内法に入るときだけたわみ量を保留する() {
     let mut model = floor_girder(girder(false, false, 0.0, 0.0));
     add_rc_columns(&mut model, 600.0);
     model.stress_cfg.consider_rigid_zones = false;
@@ -379,12 +379,11 @@ fn rc_girder_with_column_faces_uses_supported_node_span_when_rigid_zones_are_off
     zone.length_j = 150.0;
 
     let report = analyze_long_combination(&model);
-    let deflection = beam_deflection(&report).unwrap_or_else(|| panic!("{report:?}"));
-    // 600/6000は省略不可。曲げとせん断の独立解を合成した単純支持のたわみ。
-    assert_abs_diff_eq!(deflection.ratio, 1.416219310653579 / 3.0, epsilon = 1e-10);
-    assert!(deflection.detail.contains("L=6000.000 mm"));
-    assert!(deflection.detail.contains("x=3000.000 mm"));
-
+    assert!(beam_deflection(&report).is_none());
+    assert!(report.member_checks.iter().any(|(id, _, outcome)| {
+        *id == ElemId(0) && matches!(outcome,
+            CheckOutcome::Checked(result) if result.detail.contains("省略可") && result.detail.contains("L=5400.000 mm"))
+    }), "{report:?}");
     model.stress_cfg.consider_rigid_zones = true;
     for index in [1, 3, 5] {
         model.nodes[index].coord[0] = 6700.0;
@@ -402,9 +401,81 @@ fn rc_girder_with_column_faces_uses_supported_node_span_when_rigid_zones_are_off
             .iter()
             .any(|(id, _, outcome)| *id == ElemId(0)
                 && matches!(outcome, CheckOutcome::Skipped { reason }
-            if reason.contains("解析の曲げ変形区間の境界が一致しません"))),
+            if reason.contains("長期たわみ計算が必要") && reason.contains("内法") && reason.contains("剛域が含まれます"))),
         "{report:?}"
     );
+}
+
+#[test]
+fn 柱芯間6600で内法6000の単純梁は剛域ゼロで両柱面を結ぶ弦からのたわみを算定する() {
+    let mut model = floor_girder_loaded_only_through_secondary_beams([0.25, 0.75]);
+    for index in [1, 3] {
+        model.nodes[index].coord[0] = 6600.;
+    }
+    add_rc_columns(&mut model, 600.);
+    model.elements[0].end_cond = [EndCondition::Pinned; 2];
+    model.stress_cfg.consider_rigid_zones = false;
+    model.load_cases[0].member = vec![MemberLoad::full_length_uniform(
+        ElemId(0),
+        [0., 0., -1.],
+        6600.,
+        15.,
+    )];
+    // 単純支持の等分布荷重解（曲げ＋せん断）で中央3.040716848 mm、柱面0.442129891 mm。
+    let report = analyze_long_combination(&model);
+    let deflection = beam_deflection(&report).unwrap_or_else(|| panic!("{report:?}"));
+    assert_abs_diff_eq!(deflection.ratio, 2.598586956521739 / 3.0, epsilon = 1e-10);
+    assert!(deflection.detail.contains("L=6000.000 mm"));
+    assert!(deflection.detail.contains("x=3300.000 mm"));
+}
+
+#[test]
+fn 基礎梁の内法だけは鉛直柱を下へ延長し実柱面の検定位置は作らない() {
+    use sepika_core::adjacency::NodeAdjacency;
+    use sepika_core::face_distance::{girder_clear_span_faces, girder_column_faces};
+    let mut model = floor_girder(girder(false, false, 0., 0.));
+    add_rc_columns(&mut model, 600.);
+    for index in [0, 1] {
+        model.nodes[index].restraint = Dof6Mask::FIXED;
+        model.nodes[index + 4].coord[2] = 3000.;
+    }
+    model.elements[0].end_offsets_mm = [[0., 0., -325.]; 2];
+    let adjacency = NodeAdjacency::primary_frame(&model);
+    let beam = &model.elements[0];
+    assert!(girder_column_faces(&model, beam, &adjacency)
+        .unwrap()
+        .iter()
+        .all(Result::is_err));
+    let faces = girder_clear_span_faces(&model, beam, &adjacency)
+        .unwrap()
+        .map(Result::unwrap);
+    assert!(faces.iter().all(|f| f.extended));
+    assert_eq!(faces.map(|f| f.face.position_mm), [300., 5700.]);
+    let report = analyze_long_combination(&model);
+    assert!(
+        report.member_checks.iter().any(|(id, _, outcome)| {
+            let detail = match outcome {
+                CheckOutcome::Checked(result) => &result.detail,
+                CheckOutcome::Skipped { reason } => reason,
+            };
+            *id == ElemId(0)
+                && detail.contains("省略可")
+                && detail.contains("L=5400.000 mm")
+                && detail.contains("両端で柱側面を延長")
+        }),
+        "{report:?}"
+    );
+
+    model.elements[0].end_offsets_mm = [[0., 400., -325.]; 2];
+    assert!(
+        girder_clear_span_faces(&model, &model.elements[0], &adjacency)
+            .unwrap()
+            .iter()
+            .all(Result::is_err)
+    );
+    model.elements[0].end_offsets_mm = [[0., 0., -325.]; 2];
+    model.nodes[4].coord[0] += 100.;
+    assert!(girder_clear_span_faces(&model, &model.elements[0], &adjacency).unwrap()[0].is_err());
 }
 
 fn floor_girder_loaded_only_through_secondary_beams(x_stations: [f64; 2]) -> Model {

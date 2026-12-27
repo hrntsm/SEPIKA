@@ -4,8 +4,8 @@ use crate::adjacency::NodeAdjacency;
 use crate::geom::{element_axis as elem_axis, vec3, ORTHOGONAL_DOT_MAX};
 use crate::ids::ElemId;
 use crate::model::{
-    ElementData, FrameSectionUse, SecondaryMember, SecondaryMemberEnds, SecondaryMemberKind,
-    Section, SupportMemberId,
+    ColumnFaceReference, ElementData, FrameSectionUse, SecondaryMember, SecondaryMemberEnds,
+    SecondaryMemberKind, Section, SupportMemberId,
 };
 use crate::model::{ElementKind, Model};
 use crate::section_shape::face_geometry::SectionGeometry;
@@ -58,7 +58,8 @@ pub fn vertical_panel_girder_faces(
             model,
             elem,
             adjacency,
-            crate::model::ColumnFaceReference::VerticalPanel,
+            ColumnFaceReference::VerticalPanel,
+            None,
         )?,
     )
 }
@@ -174,15 +175,50 @@ pub fn girder_column_face_candidates(
         model,
         elem,
         adjacency,
-        crate::model::ColumnFaceReference::Actual(elem),
+        ColumnFaceReference::Actual(elem),
+        None,
     )
+}
+
+/// 内法用の各端の柱面位置 [mm]。実柱面との交差がない端のみ鉛直柱の側面を延長する。
+/// i/j順で、延長の有無を併記する。応力の評価位置には使用しない。
+pub fn girder_clear_span_faces(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+) -> Option<[Result<GirderSpanFace, String>; 2]> {
+    let mut extended = [false; 2];
+    let faces = girder_face_candidates(
+        model,
+        elem,
+        adjacency,
+        ColumnFaceReference::Actual(elem),
+        Some(&mut extended),
+    )?;
+    let [i, j] = checked_girder_faces(elem, faces)?;
+    Some([
+        i.map(|face| GirderSpanFace {
+            face,
+            extended: extended[0],
+        }),
+        j.map(|face| GirderSpanFace {
+            face,
+            extended: extended[1],
+        }),
+    ])
+}
+
+pub struct GirderSpanFace {
+    pub face: GirderColumnFace,
+    pub extended: bool,
 }
 
 fn girder_face_candidates(
     model: &Model,
     elem: &ElementData,
     adjacency: &NodeAdjacency,
-    reference: crate::model::ColumnFaceReference<'_>,
+    reference: ColumnFaceReference<'_>,
+    mut extension: Option<&mut [bool; 2]>,
 ) -> Option<[Result<GirderColumnFace, String>; 2]> {
     if !elem.kind.is_primary_frame_support()
         || !model
@@ -198,7 +234,7 @@ fn girder_face_candidates(
         Ok::<_, String>((ends, axis_direction(ends[0], ends[1])?))
     })();
     Some(std::array::from_fn(|side| {
-        let resolve = || {
+        let mut resolve = || {
             let (ends, forward) = geometry.as_ref().map_err(Clone::clone)?;
             let direction = if side == 0 {
                 *forward
@@ -218,7 +254,7 @@ fn girder_face_candidates(
             if connected.peek().is_none() {
                 return Err("接続柱がありません".into());
             }
-            let lower = if matches!(reference, crate::model::ColumnFaceReference::VerticalPanel) {
+            let lower = if matches!(reference, ColumnFaceReference::VerticalPanel) {
                 let columns = connected.by_ref().collect::<Vec<_>>();
                 if columns.len() != 2 {
                     return Err("上下に柱が1本ずつ必要です".into());
@@ -230,19 +266,29 @@ fn girder_face_candidates(
             } else {
                 None
             };
-            let mut candidates = lower.into_iter().chain(connected).filter_map(|col| {
-                model
-                    .girder_exit_at_column_face_mm(
-                        reference,
-                        col,
-                        elem.nodes[side],
-                        ends[side],
-                        direction,
-                        length_mm,
-                    )
-                    .map(|distance_mm| distance_mm.map(|distance_mm| (col.id, distance_mm)))
-                    .transpose()
-            });
+            let columns = lower.into_iter().chain(connected);
+            let resolve_columns = |reference| {
+                columns.clone().filter_map(move |col| {
+                    model
+                        .girder_exit_at_column_face_mm(
+                            reference,
+                            col,
+                            elem.nodes[side],
+                            ends[side],
+                            direction,
+                            length_mm,
+                        )
+                        .map(|distance_mm| distance_mm.map(|distance_mm| (col.id, distance_mm)))
+                        .transpose()
+                })
+            };
+            let mut candidates = resolve_columns(reference).peekable();
+            if let Some(extended) = extension.as_deref_mut() {
+                if candidates.peek().is_none() {
+                    candidates = resolve_columns(ColumnFaceReference::ExtendedVertical).peekable();
+                    extended[side] = true;
+                }
+            }
             let (first, distance_mm) = candidates
                 .next()
                 .ok_or("梁の実材軸が接続柱の側面を横切りません")??;
