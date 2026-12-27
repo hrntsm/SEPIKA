@@ -68,7 +68,7 @@ a { color: var(--link); }
     background: var(--panel);
 }
 
-.example svg { width: 26%; color: var(--link); }
+.example img { width: 38%; }
 .example h2 { margin: 0; }
 .example p { margin: 0.35rem 0; }
 .example .open-report {
@@ -86,7 +86,7 @@ a { color: var(--link); }
 
 @media (max-width: 38rem) {
     .example { flex-direction: column; }
-    .example svg { width: 9rem; }
+    .example img { width: min(100%, 22rem); }
 }
 
 .site-info {

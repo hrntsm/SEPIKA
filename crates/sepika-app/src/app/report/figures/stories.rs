@@ -14,7 +14,7 @@ fn profile<'a>(
     mut f: Figure,
     c: &mut Chapter,
     model: &Model,
-    axis: &'static str,
+    axis: HorizontalAxis,
     listing: (&'static str, SeismicDir, &'static str),
     mut level: impl FnMut(&sepika_core::model::Story, &sepika_core::model::Story) -> Option<Level<'a>>,
 ) {
@@ -37,11 +37,14 @@ fn profile<'a>(
             (_, Some(true)) => (Ink::Pass, "○ 基準内"),
             _ => (Ink::Unknown, "判定なし"),
         };
-        let number = row.value.map_or_else(|| "未算定".into(), |v| v.to_string());
+        let number = row.value.map_or_else(
+            || "未算定".into(),
+            |v| axis.format(v, |x| display::compact(x, 7)),
+        );
         if upper.fl_mm().is_none() {
             f.gaps.push(format!("{}　FL未記録", upper.name));
         }
-        let detail = format!("{state}　{axis}　{number}　{}", row.note);
+        let detail = format!("{state}　{}　{number}　{}", axis.label(), row.note);
         let join = previous.is_some() && previous == row.above && xy.is_some();
         f.sample(
             xy,
@@ -86,7 +89,7 @@ impl Report<'_> {
                 f,
                 c,
                 model,
-                "層間変形角 (rad)",
+                HorizontalAxis::Drift("層間変形角 (rad)"),
                 ("D04", dir, "層間変形角分布図"),
                 |lower, upper| {
                     let d = self.drift.iter().find(|d| {
@@ -142,7 +145,7 @@ impl Report<'_> {
                     f,
                     c,
                     model,
-                    axis,
+                    HorizontalAxis::Number(axis),
                     (if rs { "R02" } else { "R04" }, dir, axis),
                     |lower, upper| {
                         let r = self.metrics.rows.iter().find(|r| {
@@ -157,11 +160,11 @@ impl Report<'_> {
                         let mut note = v.as_ref().err().cloned().unwrap_or_default();
                         if rs {
                             if let Some([bare, added]) = m.rs_cases {
-                                note += &format!("　無視 {bare}　考慮 {added}");
+                                note += &format!("　無視 {bare:.4}　考慮 {added:.4}");
                             }
                         } else {
                             if let Some(re) = m.re_reference {
-                                note += &format!("　参考Re {re}");
+                                note += &format!("　参考Re {re:.4}");
                             }
                             if let Some(cases) = &m.rigidity_cases {
                                 for (name, case) in [("無視", &cases.bare), ("考慮", &cases.added)]
@@ -175,14 +178,14 @@ impl Report<'_> {
                                     note += &format!(
                                         "　{name} {}",
                                         re.as_ref()
-                                            .map(ToString::to_string)
+                                            .map(|v| display::compact(*v, 4))
                                             .unwrap_or_else(Clone::clone)
                                     );
                                 }
                             }
                         }
                         if let Ok(fes) = m.fes {
-                            note += &format!("　Fes {fes}");
+                            note += &format!("　Fes {fes:.4}");
                         }
                         Some(Level {
                             value: v.as_ref().ok().copied(),

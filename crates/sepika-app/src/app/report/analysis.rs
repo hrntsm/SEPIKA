@@ -17,6 +17,7 @@ pub(super) struct Analysis<'a> {
     pub key: ResultInputKey,
     pub label: String,
     pub peaks: Option<[f64; 6]>,
+    #[serde(skip)]
     pub axes: &'a [AxisGroup],
     pub displacements: &'a [[f64; 6]],
     pub members: &'a [(ElemId, MemberForces)],
@@ -135,7 +136,7 @@ impl<'a> Report<'a> {
         if result.disp.len() < model.nodes.len() {
             return Err("節点変位が不足しています".into());
         }
-        let axes = layout.map_or(&[][..], |r| r.axes.as_slice());
+        let axes = self.drawing_axes(layout.is_some_and(|r| !r.axes.is_empty()));
         if axes.is_empty() {
             gaps.push("解析時の通りの記録なし".into());
         }

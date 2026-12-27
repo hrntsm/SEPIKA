@@ -42,7 +42,7 @@ impl Report<'_> {
                     .evidence_id = Some(format!("load-case-{i}"));
             }
             for v in plans {
-                let mut f=Figure::new("loads",number+1,c,format!("{label}　{}",v.name),"current","生成時の入力。N は節点、M は載荷部材の識別位置。部材上の載荷範囲は明細の i 端距離を参照。鉛直材は両階に投影。");
+                let mut f=Figure::new("loads",number+1,c,format!("{label}　{}",v.name),"current","N は節点、M は載荷部材の識別位置。部材上の載荷範囲は明細の i 端距離を参照。鉛直材は両階に投影。");
                 for (j, n) in l.nodal.iter().enumerate() {
                     if let Some(p) = v.nodes.get(&n.node) {
                         f.item(
@@ -50,10 +50,10 @@ impl Report<'_> {
                             Ink::Positive,
                             format!("N{}", j + 1),
                             format!(
-                                "節点 #{}　力 {:?} N　モーメント {:?} N·mm",
+                                "節点 #{}　力 {} kN　モーメント {} kNm",
                                 n.node.0,
-                                &n.values[..3],
-                                &n.values[3..]
+                                display::vector(&n.values[..3], display::force),
+                                display::vector(&n.values[3..], display::moment)
                             ),
                             Some(format!("load-case-{i}-node-{j}")),
                         );
@@ -62,9 +62,11 @@ impl Report<'_> {
                 for (j, m) in l.member.iter().enumerate() {
                     if let Some(points) = v.members.get(&m.elem) {
                         let force = match m.kind {
-                            MemberLoadKind::Point { a, p } => format!("{a} mm　{p} N"),
+                            MemberLoadKind::Point { a, p } => {
+                                format!("{a:.2} mm　{} kN", display::force(p))
+                            }
                             MemberLoadKind::Distributed { a, b, w1, w2 } => {
-                                format!("{a}～{b} mm　{w1}→{w2} N/mm")
+                                format!("{a:.2}～{b:.2} mm　{w1:.3}→{w2:.3} kN/m")
                             }
                         };
                         f.item(

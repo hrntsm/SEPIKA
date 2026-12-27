@@ -72,7 +72,8 @@
         "θ": "angle"
       },
       "comparison": "angle ≤ limit",
-      "condition": "標準地震ケース。上下SL節点の水平変位差の絶対値とFL間高さ。別途照査を含む場合は記録された判定を参照"
+      "condition": "標準地震ケースの各階・各方向について、柱と耐震壁の両端を対象に、上下階のSL節点間の水平変位差の絶対値が最大となる位置を採用します。壁端と側柱の上下節点が同じ場合は柱として一度だけ扱います。",
+      "selection": "θ = max |u上 − u下| / h。u は加力方向の水平変位、h は上下階のFL間高さです。表の δ は最大位置の変位差の絶対値です。"
     },
     "rc-bending": {
       "chapter": "7.5",
@@ -143,11 +144,13 @@
       "chapter": "11",
       "comparison": "Rs ≥ 0.6、Re ≤ 0.15 の記録。参考偏心率は別欄",
       "expression": "Fes = Fs × Fe",
+      "drift": "剛性率 Rs の変位の算定欄で、並進架構は剛床の鉛直軸回りの回転を拘束した解析での上下階の並進変位差の絶対値、柱平均は通常解析での各柱の層間変位の絶対値の平均を示します。",
       "reference": "rs_cases は雑壁無視・考慮の順。rigidity_cases は重心、剛心、剛性、偏心距離と弾力半径。shape に採用した Rs、Re、Fes"
     },
     "holding": {
       "chapter": "12",
       "expression": "Qun = Ds × Fes × Qud",
+      "drift": "増分解析の層間変形角は、上下階の代表節点の加力方向変位の差（上階 − 下階）をFL間高さで割った符号付きの値です。剛床がある階は最初の剛床のマスター節点、それ以外は質量が最大の節点（同値なら最小ID）を使います。代表節点の変位が取得できない階は変位を0とします。",
       "comparison": "Qu ≥ Qun",
       "reference": "ds は Ds 判定用、capacity は耐力比較用。layer は下から0始まり。比較と設計採用の保留を区別。非崩壊階の Qu と合否は別途確認",
       "members": "軸力 axial は圧縮正 [N]。member_section_forces は引張正、断面力の成分順は section_check と同じ。m_strong、m_weak は N·mm、shear_strong、shear_weak、horizontal_force は N、rp は rad。hinges は当該ステップのヒンジ事象"

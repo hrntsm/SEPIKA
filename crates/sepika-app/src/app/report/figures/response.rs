@@ -5,25 +5,13 @@ use super::{
 use crate::{app::report::analysis::Analysis, diagram_view::ForceComponent};
 use sepika_core::{ids::ElemId, model::ElementKind};
 
-pub(super) fn compact(v: f64) -> String {
-    if v == 0. {
-        return "0".into();
-    }
-    if v.abs() < 0.001 || v.abs() >= 1e5 {
-        format!("{v:.5e}")
+fn label(value: &str) -> String {
+    if value.starts_with('-') || value == "0.00" {
+        value.to_owned()
     } else {
-        format!("{v:.6}")
+        format!("+{value}")
     }
 }
-
-fn label(value: f64) -> String {
-    if value != 0. && !(0.001..1e6).contains(&value.abs()) {
-        format!("{value:+.3e}")
-    } else {
-        format!("{value:+.3}")
-    }
-}
-
 fn ink(v: f64) -> Ink {
     if v < 0. {
         Ink::Negative
@@ -141,16 +129,17 @@ impl Analysis<'_> {
                         c,
                         "reactions",
                         "支点反力図",
-                        "全体軸　図中は Fz (N)　青 ＋ ／ 赤 −　力 N・モーメント N·mm　合計は全支点",
+                        "全体軸　図中は Fz (kN)　青 ＋ ／ 赤 −　力 kN・モーメント kNm　合計は全支点",
                     );
-                    for &(id, [x, y, z, mx, my, mz]) in &support.nodes {
-                        let Some(&p) = view.nodes.get(&id) else {
+                    for (id, forces) in &support.nodes {
+                        let Some(&p) = view.nodes.get(id) else {
                             continue;
                         };
+                        let [x, y, z, mx, my, mz] = display::forces(forces);
                         f.item(
                             Some(p),
-                            ink(z),
-                            label(z),
+                            ink(forces[2]),
+                            label(&z),
                             format!(
                                 "支点 #{}　Fx {x}　Fy {y}　Fz {z}　Mx {mx}　My {my}　Mz {mz}",
                                 id.0
@@ -158,12 +147,12 @@ impl Analysis<'_> {
                             Some(self.reaction_id(id.index())),
                         );
                     }
-                    let [x, y, z] = support.total_n;
+                    let [x, y, z] = support.total_n.map(display::force);
                     f.item(
                         None,
                         Ink::Member,
                         "全支点".into(),
-                        format!("合計 (N)　Fx {x}　Fy {y}　Fz {z}"),
+                        format!("合計 (kN)　Fx {x}　Fy {y}　Fz {z}"),
                         Some(self.evidence_id.clone()),
                     );
                     c.listed_figure("C27", dir, "支点反力図", &f).evidence_id =
@@ -175,7 +164,7 @@ impl Analysis<'_> {
                 c,
                 "deformations",
                 "変形図",
-                "実線 変形前　緑破線 節点変位100倍・節点間は直線　全体変位 mm　回転 rad",
+                "実線 変形前　緑破線 節点変位100倍・節点間は直線　全体変位 mm　回転 mrad",
             );
             let shifted = |id: &sepika_core::ids::NodeId| {
                 let [x, y] = view.nodes.get(id)?;
@@ -200,20 +189,12 @@ impl Analysis<'_> {
                 }
             }
             for id in view.nodes.keys() {
-                let [x, y, z, rx, ry, rz] = self.displacements[id.index()];
+                let [x, y, z, rx, ry, rz] = display::displacement(&self.displacements[id.index()]);
                 f.item(
                     shifted(id),
                     Ink::Displaced,
                     format!("N{}", id.0),
-                    format!(
-                        "X {}　Y {}　Z {}　Rx {}　Ry {}　Rz {}",
-                        compact(x),
-                        compact(y),
-                        compact(z),
-                        compact(rx),
-                        compact(ry),
-                        compact(rz)
-                    ),
+                    format!("X {x}　Y {y}　Z {z}　Rx {rx}　Ry {ry}　Rz {rz}"),
                     Some(self.displacement_id(id.index())),
                 );
             }
@@ -237,7 +218,7 @@ impl Analysis<'_> {
             }
             for component in ForceComponent::ALL {
                 let i = component.force_index();
-                let unit = if component.is_moment() { "N·mm" } else { "N" };
+                let unit = if component.is_moment() { "kNm" } else { "kN" };
                 let name = component.label();
                 let mut f=figure(c,"forces",&format!("応力図 {name} ({unit})"),"局所軸　青 ＋ ／ 赤 −　N 引張正　棒は記録点の値・点間補間なし　材軸比 ξ は i → j");
                 for &(id, m, pts) in &lines {
@@ -262,11 +243,16 @@ impl Analysis<'_> {
                         } else {
                             format!("{member}-{k}")
                         };
+                        let shown = display::component(i, v);
                         f.item(
                             Some(p),
                             ink(v),
-                            label(v),
-                            format!("部材 #{}　ξ={xi}　{name} {v} {unit}", id.0),
+                            label(&shown),
+                            format!(
+                                "部材 #{}　ξ={}　{name} {shown} {unit}",
+                                id.0,
+                                display::position(*xi)
+                            ),
                             Some(target),
                         );
                     }

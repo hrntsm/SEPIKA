@@ -205,21 +205,17 @@ fn outline(f: &mut Figure, shape: &SectionShape, record: Option<&SectionBars>) {
     f.shapes.push(Shape::Dimension(1, y, y + h));
 }
 
-pub(super) fn draw(
-    c: &mut Chapter,
-    key: &str,
-    m: &Model,
-    layouts: &[SectionBars],
-    run: Option<&str>,
-) {
+pub(super) fn draw(c: &mut Chapter, m: &Model, layouts: &[SectionBars], run: Option<&str>) {
     let first = c.figures().count() + 1;
     for (i, s) in m.sections.iter().enumerate() {
-        let scope = if run.is_some() {
-            "検定時"
-        } else {
-            "生成時"
-        };
-        let mut f=Figure::new("sections",first+i,c,format!("{scope}　断面 #{}　{}",s.id.0,s.name),key,"断面寸法 mm　鋼材の角部・フィレットと補強筋の中子筋は省略。主筋は記録のある位置のみ表示。");
+        let mut f = Figure::new(
+            "sections",
+            first + i,
+            c,
+            format!("断面 #{}　{}", s.id.0, s.name),
+            "current",
+            "断面寸法 mm　鋼材の角部・フィレットと補強筋の中子筋は省略。主筋は記録のある位置のみ表示。",
+        );
         if let Some(id) = run {
             f.sources.push(id.into());
         }
@@ -234,7 +230,7 @@ pub(super) fn draw(
                     .as_ref()
                     .map_or_else(|| "形状未記録".into(), SectionShape::dimension_label)
             ),
-            Some(format!("section-{key}-{}", s.id.0)),
+            Some(format!("section-current-{}", s.id.0)),
         );
         if let Some(shape) = &s.shape {
             outline(&mut f, shape, layouts.iter().find(|r| r.section == s.id));
@@ -254,7 +250,7 @@ pub(super) fn draw(
                         Ink::Member,
                         label.into(),
                         format!("#{}　{}", m.id.0, m.name),
-                        Some(format!("material-{key}-{}", m.id.0)),
+                        Some(format!("material-current-{}", m.id.0)),
                     );
                 } else {
                     f.gaps.push(format!("{label} #{} が見つかりません", id.0));
@@ -262,7 +258,7 @@ pub(super) fn draw(
             }
         }
         let d = c.listed_figure("C16", None, "断面図・符号・使用箇所", &f);
-        d.evidence_id = Some(format!("section-{key}-{}", s.id.0));
+        d.evidence_id = Some(format!("section-current-{}", s.id.0));
         let members = m
             .elements
             .iter()

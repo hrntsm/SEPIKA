@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SEPIKA 電子計算書の抜粋（第11版）",
+  "title": "SEPIKA 電子計算書の抜粋（第12版）",
   "description": "ルートは manifest.json。data/ 内の各 JSON は拡張子を除いたファイル名の $defs を参照。",
   "type": "object",
   "required": ["entry", "report_info", "figures", "references", "schema_version", "options", "catalog_version", "report_id", "revision", "generated_unix_ms", "timezone", "program", "version", "input", "scope", "chapters", "files", "gaps"],
   "properties": {
-    "schema_version": {"const": 11},
+    "schema_version": {"const": 12},
     "report_info": {"const":"data/report_info.json"},
     "pages": {"const":"data/pages.json"},
     "figures": {"const":"data/figures.json"},
@@ -51,7 +51,7 @@
     "input": {"type": "object", "required": ["project", "generation", "input"]},
     "analysis": {
       "type":"array","items":{
-        "type":"object","required":["source_id","snapshot_id","key","evidence_id","label","peaks","axes","members","displacements","reactions","girder_faces","column_faces","panel_faces","wall_shares","gaps"],
+        "type":"object","required":["source_id","snapshot_id","key","evidence_id","label","peaks","members","displacements","reactions","girder_faces","column_faces","panel_faces","wall_shares","gaps"],
         "properties":{
           "wall_shares":{"type":"array","items":{"type":"object","required":["layer_name","bottom_sl_mm","result"],"properties":{"result":{"oneOf":[{"type":"object","required":["Err"]},{"type":"object","required":["Ok"],"properties":{"Ok":{"type":"object","required":["total_n","wall_n","ratio","members"],"properties":{"members":{"type":"array","items":{"type":"object","required":["element","wall_group","shear_n","ratio"]}}}}}}]}}}},
           "peaks":{"description":"図示用に記録した6成分ごとの絶対値最大","anyOf":[{"type":"null"},{"$ref":"#/$defs/six"}]},
@@ -120,11 +120,29 @@
         "current": {"$ref": "#/$defs/structure"},
         "preparation":{"type":["object","null"],"required":["stories","seismic","girder_self_weights","slab_loads"]},
         "calculation_inputs": {"type": "object", "additionalProperties": {
-          "type": "object", "required": ["settings", "model"], "properties": {"model": {"$ref": "#/$defs/structure"}}
+          "type": "object", "required": ["settings"], "properties": {"settings": {"type":"object"}}, "additionalProperties": false
         }}
       }
     },
-    "structure": {"type": "object", "required": ["stories", "nodes", "members", "sections", "materials", "axes", "constraints", "load_cases", "combinations", "wall_plates", "wall_regions", "floor_regions", "slabs", "post_design_inputs", "steel_design_attrs", "stress_cfg"]},
+    "structure": {"type": "object", "required": ["stories", "nodes", "members", "member_end_sections", "sections", "materials", "axes", "constraints", "load_cases", "combinations", "wall_plates", "wall_regions", "floor_regions", "slabs", "post_design_inputs", "steel_design_attrs", "stress_cfg"],
+      "properties": {
+        "materials": {"type":"array","items":{"type":"object","properties":{
+          "incremental_strength_factors": {
+            "description":"増分解析の材料強度倍率。材料の入力条件であり、解析の実施や個別の部材の適用可否を示さない。shear はせん断補強筋と壁横筋。",
+            "type":"object",
+            "required":["category"],
+            "properties":{
+              "category":{"enum":["concrete","steel","rebar"]},
+              "factor":{"type":"number"},
+              "nominal_fy":{"type":"boolean"},
+              "main":{"type":"number"},
+              "wall_vertical":{"type":"number"},
+              "shear":{"type":"number"}
+            }
+          }
+        }}}
+      }
+    },
     "methods": {"type": "object", "required": ["version", "units", "methods", "section_check"]},
     "diagnostics": {"type": "object", "required": ["current", "at_project_save"]},
     "assessment": {
@@ -163,7 +181,7 @@
     }},
     "checks": {
       "type": "object",
-      "required": ["source_id", "loads", "additional", "secondary_members", "slabs", "positions", "reference_only", "bars", "axes"],
+      "required": ["source_id", "loads", "additional", "secondary_members", "slabs", "positions", "reference_only", "bars"],
       "properties": {
         "additional": {"type":"array","items":{"type":"object","required":["evidence_id","target","method_id","load","label","assessment","ratio","ok","outcome","seismic_scope"]}},
         "loads": {"type": "array", "items": {"type": "object", "required": ["key", "route_two_stories", "status", "source_id", "state", "reason"]}},

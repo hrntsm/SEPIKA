@@ -59,7 +59,7 @@ impl Entry<'_> {
             CheckState::Excluded => (Ink::Excluded, "―", "対象外"),
             CheckState::Verdict(None) => (Ink::Unknown, "？", "未検定"),
         };
-        let value = self.ratio.map_or_else(|| "—".into(), |v| v.to_string());
+        let value = self.ratio.map_or_else(|| "—".into(), display::ratio);
         let label = self.ratio.map_or_else(
             || state.to_owned(),
             |v| {
@@ -89,7 +89,7 @@ pub(super) fn draw(c: &mut Chapter, key: &str, model: &Model, report: &Report<'_
         let target = load.map(|l| &l.key);
         let mut entries = Vec::new();
         for p in checks.positions.iter().filter(|p| Some(&p.load) == target) {
-            let mut name = format!("部材 #{}　ξ={}", p.member.0, p.xi);
+            let mut name = format!("部材 #{}　ξ={}", p.member.0, display::position(p.xi));
             if let Some(peak) = p.duration_peak {
                 let mark = duration_peak_label(peak);
                 if let Some(v) = p.components.get(peak.component) {
@@ -97,7 +97,7 @@ pub(super) fn draw(c: &mut Chapter, key: &str, model: &Model, report: &Report<'_
                     if v.ratio != p.ratio {
                         name.push_str(&format!(
                             "（成分 {}）",
-                            v.ratio.map_or_else(|| "—".into(), |v| v.to_string())
+                            v.ratio.map_or_else(|| "—".into(), display::ratio)
                         ));
                     }
                 }
