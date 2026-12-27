@@ -95,6 +95,8 @@ pub struct AnalysisSettings {
     /// 選択した地震組合せの断面検定に S造ルート2の応力割増しを適用する。
     #[serde(default)]
     pub steel_route_two: bool,
+    #[serde(default)]
+    pub column_beam: sepika_design_jp::steel::column_beam::ColumnBeamSettings,
     /// 解析の並列スレッド数（0=自動(全コア)、1=単一スレッド(結果の完全再現性を保証)、n=固定）。
     pub threads: usize,
     /// 動的解析の質量モデルの方式（[`sepika_core::model::MassMethod`]）。
@@ -304,6 +306,7 @@ impl Default for AnalysisSettings {
             rc_attached_shear: false,
             steel_compression_method: sepika_design_jp::SteelCompressionMethod::default(),
             steel_route_two: false,
+            column_beam: Default::default(),
             threads: 0,
             mass_method: sepika_core::model::MassMethod::default(),
             lumped_dim: StickDim::default(),

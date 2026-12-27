@@ -177,6 +177,60 @@ pub struct JointRow {
     pub detail: String,
 }
 
+pub const COLUMN_BEAM_HEADINGS: [&str; 12] = [
+    "階",
+    "節点",
+    "方向",
+    "対象",
+    "柱計 [kN·m]",
+    "分母 [kN·m]",
+    "耐力比",
+    "下限",
+    "選択ルート",
+    "検定比",
+    "判定",
+    "内訳・未算定理由",
+];
+
+pub fn column_beam_cells(
+    row: &sepika_design_jp::steel::column_beam::ColumnBeamRatio,
+) -> [String; 12] {
+    use sepika_core::units::to_display::moment_kn_m;
+    let mut cells = [
+        row.floor.clone(),
+        row.node.map_or_else(|| "階計".into(), |n| n.0.to_string()),
+        row.direction.clone(),
+        row.scope.clone(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        row.route.label().into(),
+        String::new(),
+        row.status().into(),
+        row.detail.clone(),
+    ];
+    match &row.result {
+        Ok(value) => {
+            cells[4] = format!("{:.3}", moment_kn_m(value.columns_nmm));
+            cells[5] = format!("{:.3}", moment_kn_m(value.denominator_nmm));
+            cells[6] = format!("{:.5}", value.ratio());
+            cells[7] = format!("{:.1}", value.lower_limit);
+            match &row.outcome {
+                Some(sepika_design_jp::CheckOutcome::Checked(check)) => {
+                    cells[9] = format!("{:.5}", check.ratio());
+                }
+                Some(sepika_design_jp::CheckOutcome::Skipped { reason }) => {
+                    cells[11] = format!("{reason}　{}", row.detail)
+                }
+                None => {}
+            }
+        }
+        Err(reason) => cells[11] = format!("{reason}　{}", row.detail),
+    }
+    cells
+}
+
 pub fn joint_rows(joints: &[JointCheck]) -> (Vec<JointRow>, CheckCounts) {
     let rows: Vec<_> = joints
         .iter()

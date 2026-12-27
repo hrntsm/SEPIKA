@@ -394,6 +394,7 @@ pub enum RecordedSettings {
         rc_attached_shear: bool,
         steel_compression_method: sepika_design_jp::SteelCompressionMethod,
         steel_route_two: bool,
+        column_beam: sepika_design_jp::steel::column_beam::ColumnBeamSettings,
         wall_safety: sepika_design_jp::wall_check::WallSafetySettings,
         source: Option<(ResultInputKey, Option<Box<RecordedCalculationInput>>)>,
     },

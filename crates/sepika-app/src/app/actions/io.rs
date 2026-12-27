@@ -67,6 +67,7 @@ impl App {
         }
         self.core.model = model;
         self.core.analysis_cfg.steel_route_two = false;
+        self.core.analysis_cfg.column_beam = Default::default();
         self.core.analysis_cfg.steel_compression_method = Default::default();
         self.core.scoped = ModelScoped::default();
         self.notify(Change::ModelLoaded);

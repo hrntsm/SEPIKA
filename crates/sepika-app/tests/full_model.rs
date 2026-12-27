@@ -572,6 +572,128 @@ fn four_story_steel_portal() -> sepika_core::model::Model {
     model
 }
 
+#[test]
+fn column_beam_ratios_follow_signed_combinations_and_survive_reopening() {
+    use sepika_core::ids::{LoadCaseId, LoadCombinationId, MaterialId, StoryId};
+    use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination, NodalLoad};
+    use sepika_core::section_shape::SectionShape;
+    let mut model = four_story_steel_portal();
+    let mut steel = model.materials[0].clone();
+    steel.id = MaterialId(1);
+    steel.name = "BCP325".into();
+    steel.fy = Some(325.);
+    model.materials.push(steel);
+    let mut column = SectionShape::SteelBox {
+        height: 400.,
+        width: 400.,
+        thick: 16.,
+        horizontal_thick: 16.,
+        corner_r: Some(48.),
+    }
+    .to_section(SectionId(0), "C1".into());
+    column.material = Some(MaterialId(1));
+    column.frame_use = Some(FrameSectionUse::Column);
+    model.sections[0] = column;
+    model.load_cases[1].name = "EX".into();
+    for load in &mut model.load_cases[1].nodal {
+        *load = NodalLoad::seismic_ai(StoryId(load.node.0 / 2), load.node, load.values);
+    }
+    model.load_cases.push(LoadCase {
+        id: LoadCaseId(2),
+        name: "P".into(),
+        kind: LoadCaseKind::Live,
+        origin: Default::default(),
+        member: Vec::new(),
+        nodal: Vec::new(),
+    });
+    for (id, sign) in [(0, 1.), (1, -1.)] {
+        model.combinations.push(LoadCombination {
+            id: LoadCombinationId(id),
+            name: format!("G+P{sign:+}EX"),
+            display_only: false,
+            terms: vec![
+                (LoadCaseId(0), 1.),
+                (LoadCaseId(2), 1.),
+                (LoadCaseId(1), sign),
+            ],
+        });
+    }
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    use sepika_app::design::ColumnBeamRoute::{Route2, Route3};
+    let mut cfg = app.core.analysis_cfg;
+    assert_eq!(cfg.column_beam.seismic_factor, 1.5);
+    cfg.column_beam.routes = [Route2, Route3];
+    assert!(app.commit_analysis_settings(cfg));
+    let mut values = Vec::new();
+    for (i, direction) in ["X＋", "X－"].into_iter().enumerate() {
+        app.run_combination(i);
+        assert_no_error(&app, "地震組合せ");
+        app.run_design_check();
+        assert_no_error(&app, "柱梁耐力比");
+        let rows = &app.current_design_results().unwrap().column_beam_ratios;
+        assert_eq!(rows.len(), 9, "{rows:?}");
+        assert_eq!(rows.iter().filter(|r| r.node.is_none()).count(), 3);
+        assert!(
+            rows.iter()
+                .all(|r| r.direction == direction && r.result.is_ok()),
+            "{rows:?}"
+        );
+        assert!(rows.iter().all(|row| row.outcome.is_none()));
+        values.push(rows[0].result.as_ref().unwrap().ratio());
+        let csv = sepika_app::summary::build_report_csv(&app);
+        assert!(csv.contains("柱梁耐力比・階別検定"));
+        assert!(csv.contains("Mpp="));
+        assert!(csv.contains(direction));
+    }
+    assert_ne!(values[0], values[1]);
+    cfg.column_beam.seismic_factor = 2.;
+    assert!(app.commit_analysis_settings(cfg));
+    assert!(app.current_design_results().is_none());
+    app.run_design_check();
+    assert_no_error(&app, "倍率を変更して再検定");
+    let changed = app.current_design_results().unwrap().column_beam_ratios[0]
+        .result
+        .as_ref()
+        .unwrap()
+        .ratio();
+    assert_ne!(changed, values[1]);
+    cfg.column_beam.routes.swap(0, 1);
+    assert!(app.commit_analysis_settings(cfg));
+    assert!(app.current_design_results().is_none());
+    app.run_design_check();
+    assert_no_error(&app, "検定ルートを変更");
+    let path = test_tmp().join("column_beam.ovika");
+    app.save_project_to(path.clone());
+    assert_no_error(&app, "柱梁耐力比を保存");
+    let mut restored = App::default();
+    restored.open_project_from(path);
+    let rows = &restored
+        .current_design_results()
+        .unwrap()
+        .column_beam_ratios;
+    assert_eq!(restored.core.analysis_cfg.column_beam, cfg.column_beam);
+    assert!(rows
+        .iter()
+        .all(|row| row.outcome.is_some() == row.node.is_none()));
+    assert_eq!(rows[0].result.as_ref().unwrap().ratio(), changed);
+    assert_eq!(rows[0].direction, "X－");
+    let path = test_tmp().join("column_beam.zip");
+    restored.save_calculation_report(&path).unwrap();
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut read = |name: &str| std::io::read_to_string(archive.by_name(name).unwrap()).unwrap();
+    let checks: serde_json::Value = serde_json::from_str(&read("data/checks.json")).unwrap();
+    let loads = checks["loads"].as_array().unwrap();
+    assert!(loads
+        .iter()
+        .any(|l| l["column_beam_ratios"][0]["direction"] == "X－"));
+    let chapter = read("markdown/07_断面検定.md");
+    assert!(chapter.contains("柱梁耐力比・階別検定"));
+    assert!(chapter.contains("地震時軸力倍率 2"));
+    assert!(chapter.contains("ルート3"));
+    assert!(chapter.contains("階計への比較値="));
+}
+
 /// 床を持たない鋼構造の非線形解析用モデル。
 fn steel_portal_input(four_story: bool) -> App {
     let mut app = App::default();
