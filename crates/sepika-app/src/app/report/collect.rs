@@ -2,6 +2,14 @@ use super::*;
 use sepika_design_jp::{CheckOutcome, SectionComparison};
 
 impl<'a> Report<'a> {
+    pub(super) fn drawing_axes(&self, recorded: bool) -> &'a [sepika_core::model::AxisGroup] {
+        if recorded {
+            &self.model.axes
+        } else {
+            &[]
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn collect(app: &'a App) -> Result<Self, String> {
         Self::collect_with(app, ReportOptions::default())
@@ -361,7 +369,7 @@ impl<'a> Report<'a> {
             .model;
         self.checks.source_id = Some(run);
         self.checks.bars = &record.bars;
-        self.checks.axes = &record.axes;
+        self.checks.axes = self.drawing_axes(!record.axes.is_empty());
         self.checks.slabs = &b.slab_checks;
         self.checks.secondary_members = &b.beam_checks;
         let mut additional = record.additional.iter();

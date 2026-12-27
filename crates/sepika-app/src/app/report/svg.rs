@@ -228,7 +228,7 @@ pub(super) fn render(f: &Figure, index: &Index<'_>, base: &str) -> String {
             y += 22;
         }
     }
-    writeln!(body,r##"<text x="34" y="{y}" fill="#526578" font-size="13">計算書 {id}　／　入力版 {}　／　略図・縮尺任意</text>"##,escape(&f.snapshot)).unwrap();
+    writeln!(body,r##"<text x="34" y="{y}" fill="#526578" font-size="13">計算書 {id}　／　略図・縮尺任意</text>"##).unwrap();
     let h = y + 26;
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 {h}" width="1040" height="{h}" font-family="sans-serif" font-size="15" fill="#17364d">{body}</svg>

@@ -1,4 +1,4 @@
-//! 入力版別の図と根拠を構成する。作図座標の単位は mm。
+//! 計算書の図と根拠を構成する。作図座標の単位は mm。
 use super::{
     display,
     document::{Block, Chapter, ReportLoad},
@@ -245,22 +245,22 @@ impl Report<'_> {
         frames::model_drawings(c, self.model, &views, gaps);
         views.retain(|v| v.plan);
         self.load_drawings(loads, cases, &views);
-        sections::draw(c, "current", self.model, &[], None);
-        if let Some((key, model)) = self.design_input_record() {
-            sections::draw(
-                c,
-                key,
-                model,
-                self.checks.bars,
-                self.checks.source_id.as_deref(),
-            );
-        }
+        sections::draw(
+            c,
+            self.model,
+            self.checks.bars,
+            self.checks.source_id.as_deref(),
+        );
     }
     pub(super) fn check_drawings(&self, c: &mut Chapter) {
-        if let Some((key, model)) = self.design_input_record() {
-            checks::draw(c, key, model, self);
+        if let Some(source) = self
+            .sources
+            .iter()
+            .find(|s| Some(&s.id) == self.checks.source_id.as_ref())
+        {
+            checks::draw(c, &source.snapshot_id, self.model, self);
         } else {
-            c.note("検定時入力に対応する記録がないため断面検定比図はありません。");
+            c.note("このモデルに対応する検定記録がないため断面検定比図はありません。");
         }
     }
 }

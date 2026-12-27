@@ -554,13 +554,24 @@ pub(super) fn model_drawings(
         }
     }
     for (i, view) in views.iter().enumerate() {
+        if !view.plan && view.nodes.is_empty() {
+            c.listing(
+                "C15",
+                None,
+                &view.name,
+                "略軸組図",
+                "図面未作成",
+                "投影できる節点なし",
+            );
+            continue;
+        }
         let mut f = Figure::new(
             if view.plan { "plans" } else { "elevations" },
             i + 1,
             c,
             view.name.clone(),
             "current",
-            "生成時入力　● 節点　◎ 拘束・支持ばね　□ 仕口パネル　実線 柱・大梁・小梁　茶破線 ブレース　青破線 開口投影　寸法 mm",
+            "● 節点　◎ 拘束・支持ばね　□ 仕口パネル　実線 柱・大梁・小梁　茶破線 ブレース　青破線 開口投影　寸法 mm",
         );
         view.draw(&mut f, model, true);
         if view.plan {

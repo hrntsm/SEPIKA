@@ -46,7 +46,7 @@ impl Report<'_> {
                     &label,
                     element,
                     status,
-                    "生成時の荷重に対応する解析記録なし。適用は要確認",
+                    "モデルの荷重に対応する解析記録なし。適用は要確認",
                 );
             }
         }
@@ -55,7 +55,7 @@ impl Report<'_> {
             &[
                 "荷重・実効係数",
                 "実行ID",
-                "入力版",
+                "条件ID",
                 "全支点の合計 Fx / Fy / Fz (kN)",
                 "記録の不足",
             ],
@@ -80,7 +80,7 @@ impl Report<'_> {
         for (i, a) in self.analysis.iter().enumerate() {
             let model = &self.inputs[&a.snapshot_id].model;
             c.note(format!(
-                "{}　入力版 {}",
+                "{}　条件ID {}",
                 a.label,
                 inputs::short(&a.snapshot_id)
             ));

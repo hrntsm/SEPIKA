@@ -316,7 +316,12 @@ fn 大梁の数値根拠から検定時配筋と応力源へ辿れ保存読込�
     assert!(analysis["analysis"].is_object());
     assert!(analysis.get("period_s").is_some());
     assert!(analysis.get("rc_beam_checks").is_none());
-    let m = &model["calculation_inputs"][&design.snapshot_id]["model"];
+    assert!(inputs
+        .as_object()
+        .unwrap()
+        .values()
+        .all(|v| v.get("model").is_none()));
+    let m = &model["current"];
     assert_eq!(m["sections"][0]["name"], "G1");
     assert!(m["sections"][0]["shape"].to_string().contains("stirrup"));
     assert_eq!(m["materials"][0]["name"], "FC24");
@@ -947,7 +952,7 @@ fn 鉄骨門形架構の柱梁と層指標がプロジェクト再読込後も�
 }
 
 #[test]
-fn 表紙は生成時の門形架構とエスケープした建物名を示す() {
+fn 表紙は門形架構とエスケープした建物名を示す() {
     let mut app = App::default();
     assert!(app.load_model(crate::sample::portal_frame()));
     let info = ReportInfo {
@@ -965,14 +970,56 @@ fn 表紙は生成時の門形架構とエスケープした建物名を示す()
 }
 
 #[test]
+fn 計算書は解析と検定があっても建物モデルを一度だけ掲載する() {
+    let app = beam();
+    let report = Report::collect(&app).unwrap();
+    assert!(!report.checks.bars.is_empty());
+    assert!(report.inputs.len() >= 2);
+    let (chapters, _) = report.chapters().unwrap();
+    let model = chapters
+        .iter()
+        .find(|c| c.title == "04　構造計算モデル")
+        .unwrap();
+    let sections: Vec<_> = model
+        .figures()
+        .filter(|f| f.file.starts_with("figures/sections/"))
+        .collect();
+    assert_eq!(sections.len(), app.core.model.sections.len());
+    assert!(sections.iter().all(|f| !f
+        .gaps
+        .iter()
+        .any(|gap| gap.contains("主筋中心の検定時記録なし"))));
+    let files = report.files().unwrap();
+    for (chapter, tables) in [
+        ("02_使用構造材料", &["材料一覧", "材料の使用部位"][..]),
+        (
+            "04_構造計算モデル",
+            &["拘束・支点ばね", "部材", "断面・配筋", "断面性能"][..],
+        ),
+    ] {
+        let md = &files[&format!("markdown/{chapter}.md")];
+        let html = &files[&format!("html/{chapter}.html")];
+        for title in tables {
+            assert_eq!(md.matches(&format!("## {title}\n")).count(), 1, "{title}");
+            assert_eq!(
+                html.matches(&format!("<h2>{title}</h2>")).count(),
+                1,
+                "{title}"
+            );
+        }
+        assert!(!md.contains("生成時") && !md.contains("検定時入力"));
+    }
+}
+
+#[test]
 fn 全章と図面が同じ版の計算記録を参照し根拠を逆引きできる() {
     let app = beam();
     let report = Report::collect(&app).unwrap();
     let files = report.files().unwrap();
     let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
     assert_eq!(manifest["report_id"], report.id);
-    assert_eq!(manifest["schema_version"], 11);
-    assert!(files["index.html"].contains("形式版 11"));
+    assert_eq!(manifest["schema_version"], 12);
+    assert!(files["index.html"].contains("形式版 12"));
     assert!(files["index.html"].contains(&report.id));
     assert_eq!(
         files["data/checks.json"],
@@ -1040,7 +1087,7 @@ fn 全章と図面が同じ版の計算記録を参照し根拠を逆引きで�
 }
 
 #[test]
-fn 検定成分から算出方法と計算時の材料をたどり材料から逆引きできる() {
+fn 検定成分から算出方法と共通の材料をたどり材料から逆引きできる() {
     let app = beam();
     let report = Report::collect(&app).unwrap();
     let files = report.files().unwrap();
@@ -1053,14 +1100,8 @@ fn 検定成分から算出方法と計算時の材料をたどり材料から�
         .iter()
         .find(|c| c.method_id == "rc-bending")
         .unwrap();
-    let snapshot = &report
-        .sources
-        .iter()
-        .find(|s| s.kind == ResultInputKey::Design)
-        .unwrap()
-        .snapshot_id;
-    let section = format!("section-{snapshot}-{}", p.section.unwrap().0);
-    let material = format!("material-{snapshot}-0");
+    let section = format!("section-current-{}", p.section.unwrap().0);
+    let material = "material-current-0";
     let linked = |from: &str, to: &str| {
         assert!(
             loc[from]["related"]
@@ -1079,7 +1120,7 @@ fn 検定成分から算出方法と計算時の材料をたどり材料から�
             "{to} → {from}"
         );
     };
-    linked(&section, &material);
+    linked(&section, material);
     linked(&p.evidence_id, &section);
     linked(&c.evidence_id, &p.evidence_id);
     linked(&c.evidence_id, "method-rc-bending");
@@ -1089,10 +1130,7 @@ fn 検定成分から算出方法と計算時の材料をたどり材料から�
     );
     linked(&format!("forces-{}", c.evidence_id), &c.evidence_id);
     linked("requirement-C31", &c.evidence_id);
-    assert!(loc[&material]["pointer"]
-        .as_str()
-        .unwrap()
-        .contains("/calculation_inputs/"));
+    assert_eq!(loc[material]["pointer"], "/current/materials/0");
     let current = &loc["material-current-0"]["backlinks"];
     assert!(current.as_array().unwrap().iter().all(|id| {
         let id = id.as_str().unwrap();
@@ -1401,7 +1439,7 @@ fn 記録値を再集計せず欠落した反力を補完しない() {
     assert_eq!(raw[0]["reactions"]["total_n"][2], 123456.75);
     assert_eq!(raw[0]["members"][0][1]["at"][0][1][3], -4030000.);
     assert_eq!(raw[0]["displacements"][2][3], 0.00123456);
-    assert!(!md.contains("編集後"));
+    assert!(md.contains("編集後通り"));
     for (name, expected) in [
         ("N", "17.65"),
         ("Qy", "-23.00"),
@@ -1414,7 +1452,7 @@ fn 記録値を再集計せず欠落した反力を補完しない() {
             files
                 .iter()
                 .any(|(path, svg)| path.starts_with("figures/forces/")
-                    && svg.contains("Y1通り")
+                    && svg.contains("編集後通り")
                     && svg.contains(&format!("{name} {expected} "))),
             "{name}"
         );
@@ -1570,7 +1608,7 @@ fn portal_with_axes() -> App {
 }
 
 #[test]
-fn 検定時の通りで図示し通り名の編集と旧記録を混同しない() {
+fn 架構図と検定比図は同じ通り名を使い通りが未記録の検定は配置しない() {
     let mut app = portal_with_axes();
     app.core.model.axes[0].axes[0].name = "更新後".into();
     let files = Report::collect(&app).unwrap().files().unwrap();
@@ -1579,12 +1617,12 @@ fn 検定時の通りで図示し通り名の編集と旧記録を混同しな�
     assert!(elevation.contains("接合節点 #2"));
     assert!(files["html/04_構造計算モデル.html"].contains("更新後通り"));
     let page = &files["html/07_断面検定.html"];
-    assert!(!page.contains("更新後"));
-    assert!(page.contains("Y1通り　略軸組図"));
+    assert!(!page.contains("Y1通り"));
+    assert!(page.contains("更新後通り　略軸組図"));
     assert!(files
         .iter()
         .any(|(path, svg)| path.starts_with("figures/checks/")
-            && svg.contains("Y1通り")
+            && svg.contains("更新後通り")
             && svg.contains("部材 #0")
             && svg.contains("部材 #2")));
     app.core
@@ -1679,12 +1717,10 @@ fn portal_with_opening() -> App {
 #[test]
 fn 記載状況は確認と保存で一致し通り別に欠落と掲載図を区別する() {
     let mut app = portal_with_axes();
-    let b = app.core.scoped.results.as_mut().unwrap();
-    let layout = &mut b.calculation_records.layouts[0];
-    let mut empty = layout.axes[1].axes[1].clone();
+    let mut empty = app.core.model.axes[1].axes[1].clone();
     empty.name = "X3".into();
     empty.nodes.clear();
-    layout.axes[1].axes.push(empty);
+    app.core.model.axes[1].axes.push(empty);
     let options = ReportOptions {
         route_x: ReportRoute::Route3,
         route_y: ReportRoute::Route2,
@@ -1699,7 +1735,11 @@ fn 記載状況は確認と保存で一致し通り別に欠落と掲載図を�
     assert_eq!(serde_json::to_value(&preview).unwrap(), data);
     let item = |id: &str| preview.iter().find(|r| r.id == id).unwrap();
     assert_eq!(item("C14").x.details.len(), 2);
-    assert_eq!(item("C15").x.details.len(), 3);
+    let elevations = &item("C15").x.details;
+    assert_eq!(elevations.len(), 4);
+    assert!(elevations
+        .iter()
+        .any(|d| d.target.contains("X3通り") && d.status == "図面未作成" && d.figure.is_none()));
     assert!(item("C16")
         .x
         .details

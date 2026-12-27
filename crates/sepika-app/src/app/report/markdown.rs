@@ -86,6 +86,6 @@ pub(super) fn readme(chapters: &[Chapter]) -> String {
         )
         .unwrap();
     }
-    readme.push_str("\n申請図書の充足・計算ルートの成立・設計者確認は未確認です。添付資料と抜粋対象外の章は収録していません。\n\n入力は生成時と計算時を分けています。根拠IDから同じ章のJSONへ進み、source_id → sources.id → snapshot_id → model.calculation_inputs の順で参照します。検定は検定時の断面・配筋を使用し、荷重別の応力源は load → loads.key → source_id で参照します。部材・断面・材料のIDは各入力内で照合します。記号 — は記録なし、未算定または適用なしです。\n");
+    readme.push_str("\n申請図書の充足・計算ルートの成立・設計者確認は未確認です。添付資料と抜粋対象外の章は収録していません。\n\n建物モデルは data/model.json の current に収録します。部材・断面・材料のIDは各章で共通です。計算条件は source_id → sources.id → snapshot_id → model.calculation_inputs の順で参照します。荷重別の応力源は load → loads.key → source_id で確認します。記号 — は記録なし、未算定または適用なしです。\n");
     readme
 }

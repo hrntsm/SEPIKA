@@ -217,9 +217,10 @@ impl Report<'_> {
 
     pub(super) fn check_listings(&self, c: &mut document::Chapter) {
         use sepika_core::model::ElementKind;
-        let Some((_, model)) = self.design_input_record() else {
+        if self.checks.source_id.is_none() {
             return;
-        };
+        }
+        let model = self.model;
         for load in self.checks.loads.iter().filter(|l| l.status != "excluded") {
             let dir = self.load_direction(&load.key);
             let seen: std::collections::HashSet<_> = self
@@ -354,13 +355,10 @@ impl Report<'_> {
                 partial = Some("材料の規格・全使用部位を要確認");
             }
             "C03" => {
-                for (key, model) in
-                    std::iter::once(("current", self.model)).chain(self.design_input_record())
-                {
-                    for m in &model.materials {
-                        if m.fc.is_some() || m.fy.is_some() {
-                            row.evidence_ids.push(format!("material-{key}-{}", m.id.0));
-                        }
+                for m in &self.model.materials {
+                    if m.fc.is_some() || m.fy.is_some() {
+                        row.evidence_ids
+                            .push(format!("material-current-{}", m.id.0));
                     }
                 }
                 if !row.evidence_ids.is_empty() {

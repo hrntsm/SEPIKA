@@ -400,7 +400,6 @@ impl Report<'_> {
                 "根拠ID",
             ],
         );
-        let design = self.design_input_record();
         for (i, p) in self.checks.positions.iter().enumerate() {
             let label = position_label(p);
             let row = t.row(cells![
@@ -426,14 +425,12 @@ impl Report<'_> {
             if let Some(first) = p.components.first() {
                 row.jump(2, &first.evidence_id);
             }
-            if let Some((key, model)) = design {
-                if model.element(p.member).is_some() {
-                    row.link(format!("member-{key}-{}", p.member.0));
-                }
-                if let Some(id) = p.section {
-                    let target = format!("section-{key}-{}", id.0);
-                    row.jump(1, &target).link(target);
-                }
+            if self.model.element(p.member).is_some() {
+                row.link(format!("member-current-{}", p.member.0));
+            }
+            if let Some(id) = p.section {
+                let target = format!("section-current-{}", id.0);
+                row.jump(1, &target).link(target);
             }
         }
         for (i, p) in self.checks.positions.iter().enumerate() {
@@ -818,10 +815,8 @@ impl Report<'_> {
             {
                 row.link(format!("floor-slab-{j}"));
             }
-            if let Some((k, model)) = self.design_input_record() {
-                if model.section(t.section).is_some() {
-                    row.link(format!("section-{k}-{}", t.section.0));
-                }
+            if self.model.section(t.section).is_some() {
+                row.link(format!("section-current-{}", t.section.0));
             }
             let table = c.table(
                 format!("{label}　端部反力"),
@@ -839,10 +834,8 @@ impl Report<'_> {
                     SupportAt::Primary => match t.primary[end] {
                         Some(PrimaryReceiver::Node { node, .. }) => format!("節点 #{}", node.0),
                         Some(PrimaryReceiver::Span { elem, a, .. }) => {
-                            if let Some((k, m)) = self.design_input_record() {
-                                if m.element(elem).is_some() {
-                                    receiver = Some(format!("member-{k}-{}", elem.0));
-                                }
+                            if self.model.element(elem).is_some() {
+                                receiver = Some(format!("member-current-{}", elem.0));
                             }
                             format!("主架構 #{}　{a} mm", elem.0)
                         }

@@ -33,6 +33,6 @@ pub(in super::super) fn cover(model: &Model, info: &ReportInfo) -> String {
         );
     }
     out.push_str(&view);
-    out.push_str("<figcaption>架構パース　生成時の入力モデル</figcaption></figure></section>");
+    out.push_str("<figcaption>架構パース</figcaption></figure></section>");
     out
 }

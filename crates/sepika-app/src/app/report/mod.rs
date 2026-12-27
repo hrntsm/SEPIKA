@@ -29,7 +29,7 @@ pub use coverage::{ReportCoverage, ReportDetail, ReportRequirement};
 
 pub use info::{LoadBasis, ReportInfo, ReportMaterial, RequirementReview};
 pub use package::{PrintOptions, ReportFormat, ReportOutput, ReportSnapshot};
-const SCHEMA_VERSION: u32 = 11;
+const SCHEMA_VERSION: u32 = 12;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub enum ReportRoute {
@@ -140,16 +140,17 @@ enum CalculationSettings {
 #[derive(Serialize)]
 struct CalculationInput {
     settings: CalculationSettings,
-    #[serde(serialize_with = "serialize_model")]
+    #[serde(skip)]
     model: Model,
 }
 
 fn serialize_model<S: serde::Serializer>(model: &Model, serializer: S) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeStruct;
-    let mut s = serializer.serialize_struct("Model", 17)?;
+    let mut s = serializer.serialize_struct("Model", 18)?;
     s.serialize_field("stories", &model.stories)?;
     s.serialize_field("nodes", &model.nodes)?;
     s.serialize_field("members", &model.elements)?;
+    s.serialize_field("member_end_sections", &model.member_end_sections)?;
     s.serialize_field("sections", &model.sections)?;
     let materials: Vec<_> = model
         .materials
@@ -205,6 +206,7 @@ struct Checks<'a> {
     positions: Vec<Position<'a>>,
     reference_only: Vec<Reference<'a>>,
     bars: &'a [calculation_records::SectionBars],
+    #[serde(skip)]
     axes: &'a [sepika_core::model::AxisGroup],
 }
 
