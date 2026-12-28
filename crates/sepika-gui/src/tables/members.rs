@@ -888,6 +888,14 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     });
                 });
                 row.col(|ui| {
+                    if sepika_app::analysis::is_elastic_wall_girder(&view, elem) {
+                        table_util::muted_cell(
+                            ui,
+                            "対象外（壁上下の剛梁）",
+                            "壁上下の剛梁は弾性で扱うため、材端集中ばね専用のRC梁基準を適用しません。",
+                        );
+                        return;
+                    }
                     let enabled = generated_wall.is_none() && elem.kind == ElementKind::Beam && matches!(view.element_section(elem).and_then(|section| section.shape.as_ref()), Some(sepika_app::model::SectionShape::RcBeamRect { .. }));
                     use sepika_app::model::RcBeamReference;
                     let current = app.session.state().model.resolved_rc_beam_reference(elem.id);
@@ -1391,6 +1399,39 @@ mod tests {
             assert_eq!(
                 app.session.core.model.member_end_sections(ElemId(0)),
                 expected
+            );
+        }
+    }
+
+    #[test]
+    fn rc_beam_reference_table_excludes_only_elastic_wall_girders_before_preparation() {
+        let mut model = crate::app::rc_wall_side_column_tests::fixture::input_model();
+        let reference =
+            sepika_app::model::RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce;
+        model.set_member_rc_beam_reference(ElemId(2), Some(reference));
+        model.elements[3].force_regime = ForceRegime::ByRole;
+        let mut app = App::default();
+        let ctx = egui::Context::default();
+        for wall in [true, false] {
+            if !wall {
+                model.wall_plates.clear();
+                model.wall_regions.clear();
+            }
+            assert!(app.load_model(model.clone()));
+            let output = draw(&ctx, &mut app, vec![]);
+            let count = |label| {
+                output
+                    .shapes
+                    .iter()
+                    .filter(|shape| text_center(&shape.shape, label).is_some())
+                    .count()
+            };
+            assert_eq!(count("対象外（壁上下の剛梁）"), if wall { 2 } else { 0 });
+            assert_eq!(count("逆対称・同一半部材（軸力なし）"), usize::from(!wall));
+            assert_eq!(count("材端別（軸力なし）"), usize::from(!wall));
+            assert_eq!(
+                app.session.core.model.member_rc_beam_reference(ElemId(2)),
+                Some(reference)
             );
         }
     }

@@ -184,6 +184,14 @@
       "retired": false
     },
     {
+      "code": "D03011",
+      "owner_only": true,
+      "key": "壁上下の剛梁に明示したRC梁基準の未適用",
+      "issued_by": "element",
+      "owner": "element",
+      "retired": false
+    },
+    {
       "code": "D04000",
       "key": "一方向床の方向不正",
       "issued_by": "load",
