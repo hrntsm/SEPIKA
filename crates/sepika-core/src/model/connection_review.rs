@@ -2,7 +2,7 @@ use super::*;
 use crate::geom::vec3::{add, dist, dot, scale, sub};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EndCandidate {
     pub source: ElemId,
     pub node: NodeId,

@@ -209,6 +209,7 @@ pub fn edit(s: &State, f: &Form, input: &str) -> Result<Draft> {
             ));
         }
         d.text = format!("取付きを一括採用　{}本　{}", ids.len(), ids.join("、"));
+        d.preview(&s.project)?;
         return Ok(d);
     }
     if f.page == Page::Common {
@@ -251,6 +252,7 @@ pub fn edit(s: &State, f: &Form, input: &str) -> Result<Draft> {
             _ => unreachable!(),
         };
         d.ops.push(op);
+        d.preview(&s.project)?;
         return Ok(d);
     }
     let e = target(s)?;
@@ -349,14 +351,7 @@ pub fn edit(s: &State, f: &Form, input: &str) -> Result<Draft> {
         }
         Page::Common => unreachable!(),
     }
-    let mut next = m.clone();
-    for op in &d.ops {
-        op.apply(&mut next);
-    }
-    next.validate_elastic_members()
-        .map_err(anyhow::Error::msg)?;
-    next.validate_panel_overrides()
-        .map_err(anyhow::Error::msg)?;
+    let next = d.preview(&s.project)?;
     if matches!(f.page, Page::Zone | Page::Panels) {
         d.text.push('\n');
         d.text.push_str(

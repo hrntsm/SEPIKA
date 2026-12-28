@@ -367,11 +367,8 @@ pub fn edit(
                 .filter_map(|(label, on)| on.then_some(label))
                 .collect::<Vec<_>>()
                 .join("・");
-            let cmd = SetFrameConnections(links);
-            if let Some(reason) = cmd.apply_candidate(&mut model.clone()).rejection() {
-                bail!("{reason}")
-            }
-            d.ops.push(Box::new(cmd));
+            d.ops.push(Box::new(SetFrameConnections(links)));
+            d.preview(&s.project)?;
             format!("接続 {description}")
         }
         Property::PostShare => {

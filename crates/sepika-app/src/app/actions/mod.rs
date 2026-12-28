@@ -12,6 +12,7 @@
 
 use super::*;
 
+mod connections;
 pub(crate) mod design;
 mod eigen;
 mod io;
@@ -25,6 +26,12 @@ mod wave_library;
 pub(crate) use io::{needs_recording_confirm, SAVE_RECORDING_CONFIRM_BYTES};
 
 use sepika_job::static_analysis::{empty_lateral_case_in_combo, is_empty_lateral_case};
+
+/// 履歴に反映する前の候補と、確認後に改めて検査して適用する操作。
+pub struct EditPreview {
+    pub model: sepika_core::model::Model,
+    pub ops: Vec<Box<dyn sepika_edit::EditCommand>>,
+}
 
 const PENDING_PLATE_LOSS: &str = "版・入力荷重の変更について確認を待っています";
 
@@ -129,6 +136,46 @@ impl App {
             Ok(_) => {}
         }
         self.commit_model_edit(command, false)
+    }
+
+    /// モデル・履歴・解析結果を変更せず、版や入力荷重を保持できる編集結果を返す。
+    pub fn preview_edits_preserving_assignments(
+        &self,
+        children: Vec<Box<dyn sepika_edit::EditCommand>>,
+    ) -> Result<EditPreview, String> {
+        if self.core.scoped.pending_plate_loss_edit.is_some() {
+            return Err(PENDING_PLATE_LOSS.into());
+        }
+        let batch = sepika_edit::CompositeCommand {
+            label: "変更の確認".into(),
+            children,
+        };
+        let command: &dyn sepika_edit::EditCommand = match batch.children.as_slice() {
+            [single] => single.as_ref(),
+            _ => &batch,
+        };
+        let model = sepika_edit::preview_preserving_plate_assignments(&self.core.model, command)?;
+        Ok(EditPreview {
+            model,
+            ops: batch.children,
+        })
+    }
+
+    /// 表入力では全行の参照と、節点移動後の局所座標も検査する。
+    pub fn preview_table_edits(
+        &self,
+        ops: Vec<Box<dyn sepika_edit::EditCommand>>,
+        coordinates_changed: bool,
+    ) -> Result<EditPreview, String> {
+        let preview = self.preview_edits_preserving_assignments(ops)?;
+        preview
+            .model
+            .validate_reference_ids()
+            .map_err(|e| e.to_string())?;
+        if coordinates_changed {
+            preview.model.validate_local_frames()?;
+        }
+        Ok(preview)
     }
 
     /// 一括編集を一度の Undo で取り消せる単位として適用する。版や入力荷重を失う操作は拒否する。

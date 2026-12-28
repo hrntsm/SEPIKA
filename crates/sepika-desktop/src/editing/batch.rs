@@ -701,31 +701,13 @@ impl Sheet {
                 .collect();
             d.ops.push(Box::new(SetElasticMembers(entries)));
         }
-        let mut candidate = m.clone();
-        let batch = CompositeCommand {
-            label: "表入力".into(),
-            children: d.ops,
-        };
-        let inverse = batch.apply_in_transaction(m, &mut candidate);
-        if let Some(reason) = inverse.rejection() {
-            bail!("{reason}");
-        }
-        if batch.changes_assignment_boundaries() {
-            let loss = m.assignment_plate_loss(&candidate);
-            ensure!(
-                loss.is_empty(),
-                "版が失われるため変更できません。{}",
-                loss.description()
-            );
-        }
-        d.ops = batch.children;
-        candidate.validate_reference_ids()?;
-        candidate.validate_section_uses()?;
-        if self.page == Page::Nodes {
-            candidate
-                .validate_local_frames()
-                .map_err(anyhow::Error::msg)?;
-        }
+        let preview = s
+            .project
+            .session
+            .preview_table_edits(d.ops, self.page == Page::Nodes)
+            .map_err(anyhow::Error::msg)?;
+        let candidate = preview.model;
+        d.ops = preview.ops;
         if matches!(self.page, Page::Materials | Page::Rules) {
             for (old, new) in m.sections.iter().zip(&candidate.sections) {
                 if old.material != new.material {
@@ -738,9 +720,6 @@ impl Sheet {
                 }
             }
         }
-        candidate
-            .validate_frame_connections()
-            .map_err(anyhow::Error::msg)?;
         d.text = format!("{}　{} セルを変更　表示行のみ", self.page.name(), cells);
         self.changes = details;
         Ok(d)

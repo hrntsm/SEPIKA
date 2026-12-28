@@ -436,9 +436,9 @@ impl Editor {
                     || s.project
                         .members
                         .iter()
-                        .any(|m| m.element == Some(r.source.index()) && s.visible(m, view))
+                        .any(|m| m.element == Some(r.end.source.index()) && s.visible(m, view))
                 {
-                    sheet.marker(r.new_mm, 10., if r.checked { ORANGE } else { 0x207594 });
+                    sheet.marker(r.end.new_mm, 10., if r.checked { ORANGE } else { 0x207594 });
                 }
             }
         }
@@ -1002,7 +1002,7 @@ impl Shell {
             let e = &self.editor;
             ensure!(!t.line() && !t.area(), "図面で配置位置を指定してください");
             let draft = if t == Tool::Repair {
-                connections::repair(self.state.project.model(), &e.repairs)?
+                connections::repair(&self.state.project, &e.repairs)?
             } else if t == Tool::Crossing {
                 connections::crossing(&self.state, e.targets[0], e.targets[1], e.mode == 1)?
             } else if let Tool::Attachment(index) = t {
@@ -1996,10 +1996,10 @@ impl Controls<'_, '_> {
                     btn(
                         &format!(
                             "#{} 節点{} → #{}　{:.2} mm",
-                            r.source.0,
-                            r.node.0,
-                            r.host.0,
-                            sepika_app::geometry::vec3::dist(r.old_mm, r.new_mm)
+                            r.end.source.0,
+                            r.end.node.0,
+                            r.end.host.0,
+                            sepika_app::geometry::vec3::dist(r.end.old_mm, r.end.new_mm)
                         ),
                         RepairRow(i),
                         r.checked,

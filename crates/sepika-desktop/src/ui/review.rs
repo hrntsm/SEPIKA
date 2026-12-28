@@ -238,7 +238,7 @@ impl Shell {
         self.run(Action::Build(Build::Begin(Tool::Repair)), cx);
         self.command = mm.to_string();
         self.run(Action::Build(Build::Apply), cx);
-        self.editor.repairs.retain(|r| ends.contains(&r.node));
+        self.editor.repairs.retain(|r| ends.contains(&r.end.node));
         for r in &mut self.editor.repairs {
             r.checked = cmd != Cmd::Batch;
         }

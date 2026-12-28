@@ -132,6 +132,17 @@ pub struct Draft {
     pub select: Vec<String>,
 }
 
+impl Draft {
+    fn preview(&mut self, p: &Project) -> Result<Model> {
+        let preview = p
+            .session
+            .preview_edits_preserving_assignments(std::mem::take(&mut self.ops))
+            .map_err(anyhow::Error::msg)?;
+        self.ops = preview.ops;
+        Ok(preview.model)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Snap {
     pub point: SnapPoint,
@@ -2838,7 +2849,11 @@ mod tests {
         let mut rows = connections::candidates(&s, "4").unwrap();
         assert_eq!(rows.len(), 2);
         rows[0].checked = true;
-        let d = connections::repair(s.project.model(), &rows).unwrap();
+        let before = rows[0].end;
+        rows[0].end.new_mm[0] += 1.;
+        assert!(connections::repair(&s.project, &rows).is_err());
+        rows[0].end = before;
+        let d = connections::repair(&s.project, &rows).unwrap();
         s.project.commit(d.ops, "修正").unwrap();
         assert!(s.project.review.is_none());
         assert_eq!(
@@ -2851,7 +2866,7 @@ mod tests {
         s.project
             .commit(
                 vec![Box::new(SetNodeSupportSpring {
-                    node: rows[0].node,
+                    node: rows[0].end.node,
                     spring: Some([1.; 6]),
                 })],
                 "ばね",
@@ -2859,7 +2874,7 @@ mod tests {
             .unwrap();
         let remaining = connections::candidates(&s, "4").unwrap();
         assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].node, rows[1].node);
+        assert_eq!(remaining[0].end.node, rows[1].end.node);
     }
 
     #[test]
@@ -3432,6 +3447,47 @@ mod tests {
             let d = column_base::edit(s, f, input).unwrap();
             s.project.commit(d.ops, "柱脚").unwrap()
         }
+        #[test]
+        fn 柱下端の個別回転に標準柱脚ばねを重ねる操作はプレビューで拒否し履歴を保つ() {
+            let mut s = base();
+            let mut f = Form::begin(&s);
+            f.pick(s.project.model(), Pick::Field(Field::Product), "CB1")
+                .unwrap();
+            f.pick(
+                s.project.model(),
+                Pick::Source(BaseSpringSource::Manufacturer),
+                "メーカー 型式",
+            )
+            .unwrap();
+            apply(&mut s, &f, "1e9,2e9");
+            f.pick(s.project.model(), Pick::Row(0), "").unwrap();
+            f.mode = Mode::Standard;
+            let d = column_base::edit(&s, &f, "").unwrap();
+            let m = s.project.model();
+            let (id, side) = m
+                .elements
+                .iter()
+                .find_map(|e| m.column_foot(e).map(|(side, _)| (e.id, side)))
+                .unwrap();
+            let mut entry = ElasticMember::new(id);
+            entry.rotations[side][1] = Some(EndCondition::Pinned);
+            s.project
+                .commit(vec![Box::new(SetElasticMembers(vec![entry]))], "下端回転")
+                .unwrap();
+            s.project.linear = Some(s.project.session.linear_preview_task("DL".into())().unwrap());
+            let revision = batch::revision(&s);
+            let message = column_base::edit(&s, &f, "").err().unwrap().to_string();
+            assert!(message.contains("柱脚ばねと重複"), "{message}");
+            let err = s.project.commit(d.ops, "柱脚").unwrap_err();
+            assert!(err.to_string().contains(&message));
+            assert!(s.project.linear.is_some());
+            assert_eq!(batch::revision(&s), revision);
+            assert!(!s.project.model().has_column_base_springs());
+            s.project.history(false).unwrap();
+            assert!(s.project.model().elastic_members.is_empty());
+            assert!(column_base::edit(&s, &f, "").is_ok());
+        }
+
         #[test]
         fn 柱脚省略でも解析と検定ができ標準と個別指定を保存して支点を保つ() {
             let mut s = base();

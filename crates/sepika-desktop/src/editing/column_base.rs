@@ -355,6 +355,7 @@ pub fn edit(s: &State, f: &Form, input: &str) -> Result<Draft> {
             "{} 本の柱下端剛域を指定　局所 y {y} / z {z} mm。柱脚の割当とは独立",
             ids.len()
         );
+        d.preview(&s.project)?;
         return Ok(d);
     }
     if !f.mode.register() {
@@ -471,5 +472,6 @@ pub fn edit(s: &State, f: &Form, input: &str) -> Result<Draft> {
     }
     ensure!(data != SetColumnBases::from(m), "変更はありません");
     d.ops.push(Box::new(data));
+    d.preview(&s.project)?;
     Ok(d)
 }

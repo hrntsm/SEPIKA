@@ -172,7 +172,7 @@ pub fn crossing(
     }
     ensure!(items != m.frame_connections, "交差条件に変更がありません");
     let q = m.member_intersection(members).map_err(anyhow::Error::msg)?;
-    Ok(Draft {
+    let mut draft = Draft {
         ops: vec![Box::new(SetFrameConnections(items))],
         lines: vec![vec![q]],
         select: members.map(|id| format!("#{}", id.0)).to_vec(),
@@ -195,68 +195,55 @@ pub fn crossing(
                 }
             )
         },
-    })
+    };
+    draft.preview(&s.project)?;
+    Ok(draft)
 }
 
 pub fn change_attachment(s: &State, index: usize, input: &str, release: bool) -> Result<Draft> {
     let m = s.project.model();
-    let mut items = m.frame_connections.clone();
-    let Some(FrameConnection::Attachment {
-        host,
-        node,
-        generated,
-        ..
-    }) = items.get(index).cloned()
+    let Some(FrameConnection::Attachment { host, node, .. }) = m.frame_connections.get(index)
     else {
         bail!("取付位置を選択してください")
     };
-    let q = m
-        .node(node)
+    let old_mm = m
+        .node(*node)
         .ok_or_else(|| anyhow!("取付節点がありません"))?
         .coord;
-    let mut d = Draft::default();
-    items.remove(index);
-    d.ops.push(Box::new(SetFrameConnections(items.clone())));
-    d.select.push(format!("#{}", host.0));
-    if release {
-        d.lines.push(vec![q]);
-        d.text = format!("節点 #{} を残し #{} との接続を解除", node.0, host.0);
+    let position = if release {
+        None
+    } else if input.eq_ignore_ascii_case("fix") {
+        Some(AttachmentPosition::Fixed)
     } else {
-        let position = if input.eq_ignore_ascii_case("fix") {
-            AttachmentPosition::Fixed
-        } else {
-            parse_position(input)?
-        };
-        let next = m
-            .attachment_point(host, &position, q)
-            .map_err(anyhow::Error::msg)?;
-        ensure!(
-            !m.nodes
-                .iter()
-                .any(|n| n.id != node && dist(n.coord, next) <= 1.),
-            "移動先に別の節点があります"
-        );
-        if dist(next, q) > 1e-6 {
-            d.ops.push(Box::new(SetNodeCoord { node, coord: next }))
-        }
+        Some(parse_position(input)?)
+    };
+    let preview = s
+        .project
+        .session
+        .preview_attachment(index, position.clone())
+        .map_err(anyhow::Error::msg)?;
+    let mut d = Draft {
+        ops: preview.ops,
+        select: vec![format!("#{}", host.0)],
+        ..Default::default()
+    };
+    if let Some(position) = position {
+        let next = preview
+            .model
+            .node(*node)
+            .ok_or_else(|| anyhow!("取付節点がありません"))?
+            .coord;
         d.text = format!(
             "節点 #{}　{}　移動 {:.1} mm",
             node.0,
             position_name(&position),
-            dist(q, next)
+            dist(old_mm, next)
         );
-        d.lines.push(vec![q, next]);
+        d.lines.push(vec![old_mm, next]);
         d.lines.push(vec![next]);
-        items.insert(
-            index,
-            FrameConnection::Attachment {
-                host,
-                node,
-                position,
-                generated,
-            },
-        );
-        d.ops.push(Box::new(SetFrameConnections(items)));
+    } else {
+        d.lines.push(vec![old_mm]);
+        d.text = format!("節点 #{} を残し #{} との接続を解除", node.0, host.0);
     }
     Ok(d)
 }
@@ -314,12 +301,8 @@ pub(super) fn register_x(
     Ok(())
 }
 pub struct Repair {
-    pub source: ElemId,
-    pub node: NodeId,
-    pub host: ElemId,
-    pub old_mm: Coord,
-    pub new_mm: Coord,
-    pub ratio: f64,
+    pub end: EndCandidate,
+    search_mm: f64,
     pub checked: bool,
 }
 
@@ -341,12 +324,8 @@ pub fn candidates(s: &State, input: &str) -> Result<Vec<Repair>> {
         .iter()
         .filter(|item| item.exclusion.is_none())
         .map(|item| Repair {
-            source: item.source,
-            node: item.node,
-            host: item.host,
-            old_mm: item.old_mm,
-            new_mm: item.new_mm,
-            ratio: item.ratio,
+            end: *item,
+            search_mm: limit_mm,
             checked: false,
         })
         .collect::<Vec<_>>();
@@ -357,49 +336,27 @@ pub fn candidates(s: &State, input: &str) -> Result<Vec<Repair>> {
     Ok(found)
 }
 
-pub fn repair(model: &Model, rows: &[Repair]) -> Result<Draft> {
-    let mut d = Draft::default();
-    let mut links = model.frame_connections.clone();
-    let chosen = rows.iter().filter(|r| r.checked).collect::<Vec<_>>();
-    ensure!(!chosen.is_empty(), "修正する行を選択してください");
+pub fn repair(p: &Project, rows: &[Repair]) -> Result<Draft> {
+    let chosen = rows
+        .iter()
+        .filter(|r| r.checked)
+        .map(|r| r.end)
+        .collect::<Vec<_>>();
+    let search_mm = rows.first().map_or(0., |r| r.search_mm);
+    let preview = p
+        .session
+        .preview_end_repairs(&chosen, search_mm)
+        .map_err(anyhow::Error::msg)?;
+    let candidate = preview.model;
+    let mut d = Draft {
+        ops: preview.ops,
+        ..Default::default()
+    };
     for row in &chosen {
-        ensure!(
-            !chosen.iter().any(|other| other.source == row.host
-                || (other.node != row.node && dist(other.new_mm, row.new_mm) <= 1.)),
-            "移動先が競合しています。別の操作に分けてください"
-        );
-        if dist(row.old_mm, row.new_mm) > 1e-6 {
-            d.ops.push(Box::new(SetNodeCoord {
-                node: row.node,
-                coord: row.new_mm,
-            }));
-        }
-        links.push(FrameConnection::Attachment {
-            host: row.host,
-            node: row.node,
-            position: AttachmentPosition::Ratio(row.ratio),
-            generated: false,
-        });
         d.lines.push(vec![row.old_mm, row.new_mm]);
         d.lines.push(vec![row.new_mm]);
         d.select.push(format!("#{}", row.source.0));
     }
-    d.ops.push(Box::new(SetFrameConnections(links)));
-    let batch = CompositeCommand {
-        children: d.ops,
-        label: "未接続端の修正".into(),
-    };
-    let mut candidate = model.clone();
-    let undo = batch.apply_in_transaction(model, &mut candidate);
-    if let Some(reason) = undo.rejection() {
-        bail!("{reason}");
-    }
-    let loss = model.assignment_plate_loss(&candidate);
-    ensure!(
-        loss.is_empty(),
-        "版の割当を保持できません。{}",
-        loss.description()
-    );
     let topology = candidate.frame_topology().map_err(anyhow::Error::msg)?;
     d.text = format!("未接続端 {} 件を接続", chosen.len());
     for row in chosen {
@@ -424,6 +381,5 @@ pub fn repair(model: &Model, rows: &[Repair]) -> Result<Draft> {
         d.text
             .push_str(&format!("\nError　準備計算を停止　{issue}"));
     }
-    d.ops = batch.children;
     Ok(d)
 }

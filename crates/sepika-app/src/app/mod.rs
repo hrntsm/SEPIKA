@@ -915,6 +915,7 @@ pub mod diagnostics;
 pub use actions::design::{
     ColumnConfirmationView, HoldingInputs, HoldingPointDraft, HoldingReview,
 };
+pub use actions::EditPreview;
 use diagnostics::DiagnosticScope;
 mod preparation;
 
