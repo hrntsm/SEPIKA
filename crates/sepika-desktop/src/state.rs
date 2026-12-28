@@ -177,6 +177,7 @@ pub struct State {
     pub through: bool,
     pub profiles: bool,
     pub show_constraints: bool,
+    pub mpc: Option<usize>,
     pub segment: bool,
     pub part: usize,
     pub theme: usize,
@@ -223,6 +224,7 @@ impl Default for State {
             through: false,
             profiles: false,
             show_constraints: true,
+            mpc: None,
             segment: false,
             part: 0,
             theme: 0,
@@ -483,6 +485,30 @@ impl State {
             None
         }
     }
+    pub fn show_mpc(&mut self, index: usize) -> String {
+        let Some(frame) = self.project.prepared() else {
+            return "先に準備計算を実行してください".into();
+        };
+        let Some(row) = frame.mpcs.get(index) else {
+            return format!(
+                "多点拘束は {} 成分です。表示する番号を確認してください",
+                frame.mpcs.len()
+            );
+        };
+        let message = format!(
+            "多点拘束 {}　対象節点 #{} {:?}　青線は縮約後の参照先",
+            index + 1,
+            row.target.0,
+            row.dof
+        );
+        self.layer = Layer::Prepared;
+        self.stage = 2;
+        self.expanded = false;
+        self.inspect = true;
+        self.mpc = Some(index);
+        message
+    }
+
     pub fn view_layer(&self) -> Layer {
         if self.layer == Layer::Prepared && self.prepared().is_none() {
             Layer::Input
@@ -543,6 +569,7 @@ impl State {
         self.cursor_mm = None;
         self.ratio_xi = None;
         self.detail = true;
+        self.mpc = None;
         self.segment = mode == Selection::Segment;
         self.part = 0;
         if matches!(mode, Selection::Replace | Selection::Segment) {

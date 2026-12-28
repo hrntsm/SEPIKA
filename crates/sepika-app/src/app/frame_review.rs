@@ -5,7 +5,7 @@ use sepika_core::{
     ids::{ElemId, NodeId, WallPlateId},
     model::{FrameConnection, FrameInspection, Model},
 };
-pub use sepika_job::segment_analysis::{PreparedFrame, PreparedSegment};
+pub use sepika_job::segment_analysis::{MpcSource, PreparedFrame, PreparedMpc, PreparedSegment};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

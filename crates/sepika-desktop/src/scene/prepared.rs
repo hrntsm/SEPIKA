@@ -181,6 +181,78 @@ impl Sheet {
         }
     }
 
+    pub(super) fn highlight_mpc(
+        &mut self,
+        s: &State,
+        frame: &PreparedFrame,
+        row: &sepika_app::app::frame_review::PreparedMpc,
+    ) {
+        const BLUE: u32 = 0x1466bc;
+        let view = self.key.view;
+        let level = self.key.level;
+        let other = (view == View::Plan && level != s.level).then(|| s.project.plan(level));
+        let visible = |n: sepika_app::ids::NodeId| match view {
+            View::Orbit => true,
+            View::Elevation => s
+                .project
+                .axes
+                .get(s.axis)
+                .is_some_and(|axis| axis.contains(frame.nodes_mm[n.index()])),
+            View::Plan => {
+                if let Some(d) = frame.diaphragms.iter().find(|d| d.master == n) {
+                    return s
+                        .project
+                        .model()
+                        .stories
+                        .get(level)
+                        .is_some_and(|l| l.id == d.story);
+                }
+                other
+                    .as_ref()
+                    .unwrap_or(&s.plan)
+                    .as_ref()
+                    .is_some_and(|f| f.node_on.get(n.index()) == Some(&true))
+            }
+        };
+        if !visible(row.target) {
+            return;
+        }
+        let p = self.map(frame.nodes_mm[row.target.index()]);
+        let mut last = None;
+        for &(n, _, _) in &row.reduced {
+            if last == Some(n) || n == row.target || !visible(n) {
+                continue;
+            }
+            last = Some(n);
+            let q = frame.nodes_mm[n.index()];
+            let [x, y] = self.map(q);
+            self.line(p, [x, y], 2.8, BLUE, 0.95);
+            self.marker(q, 9., BLUE);
+            if s.labels && self.rect.contains([x, y]) {
+                self.note([x, y + 17.], format!("参照#{}", n.0), false, None);
+            }
+        }
+        let [x, y] = p;
+        let corners = [
+            [x - 7., y - 7.],
+            [x + 7., y - 7.],
+            [x + 7., y + 7.],
+            [x - 7., y + 7.],
+            [x - 7., y - 7.],
+        ];
+        for pair in corners.windows(2) {
+            self.line(pair[0], pair[1], 2.5, BLUE, 1.);
+        }
+        if self.rect.contains(p) {
+            self.note(
+                [x, y + 17.],
+                format!("対象#{} {:?}", row.target.0, row.dof),
+                false,
+                None,
+            );
+        }
+    }
+
     fn arm(&mut self, from: Coord, to: Coord) {
         if from != to {
             self.line(self.map(from), self.map(to), 3., LINK, 1.);

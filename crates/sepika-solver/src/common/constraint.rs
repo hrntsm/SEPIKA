@@ -7,6 +7,9 @@ use sepika_core::ids::NodeId;
 use sepika_core::model::{Constraint, Model};
 use sepika_math::sparse::{assemble_csc, Triplet};
 
+mod mpc;
+pub use mpc::{MpcSource, PreparedMpc};
+
 pub struct Reducer {
     pub t_rows: Vec<Vec<(usize, f64)>>,
     pub n_indep: usize,
@@ -32,7 +35,7 @@ impl Reducer {
     }
 
     pub fn build(model: &Model, dofmap: &DofMap) -> Self {
-        Self::build_observing_rows(model, dofmap, |_, _| {})
+        Self::build_observing_rows(model, dofmap, |_, _, _| {})
     }
 
     /// 採用された剛体リンク・多点拘束で、縮約後にも節点間の参照が残る節点を返す。
@@ -46,7 +49,7 @@ impl Reducer {
         }
         let dofmap = DofMap::build(model);
         let mut explicit_rows = HashMap::new();
-        let reducer = Self::build_observing_rows(model, &dofmap, |row, explicit_terms| {
+        let reducer = Self::build_observing_rows(model, &dofmap, |row, _, explicit_terms| {
             if let Some(terms) = explicit_terms {
                 explicit_rows.insert(row, terms.to_vec());
             } else {
@@ -108,13 +111,13 @@ impl Reducer {
     fn build_observing_rows(
         model: &Model,
         dofmap: &DofMap,
-        mut row_assigned: impl FnMut(usize, Option<&[(usize, f64)]>),
+        mut row_assigned: impl FnMut(usize, usize, Option<&[(usize, f64)]>),
     ) -> Self {
         let n_free = dofmap.n_active();
         let n_nodes = model.nodes.len();
         let mut t_rows: Vec<Vec<(usize, f64)>> = (0..n_free).map(|i| vec![(i, 1.0)]).collect();
 
-        for constraint in &model.constraints {
+        for (index, constraint) in model.constraints.iter().enumerate() {
             if let Constraint::Mpc { master, terms } = constraint {
                 let slave_node = master.index();
                 if slave_node >= n_nodes {
@@ -140,14 +143,14 @@ impl Reducer {
                         }
                         if has_term {
                             t_rows[s_idx] = row;
-                            row_assigned(s_idx, Some(&t_rows[s_idx]));
+                            row_assigned(s_idx, index, Some(&t_rows[s_idx]));
                         }
                     }
                 }
             }
         }
 
-        for constraint in &model.constraints {
+        for (index, constraint) in model.constraints.iter().enumerate() {
             if let Constraint::RigidLink {
                 master,
                 slaves,
@@ -189,7 +192,7 @@ impl Reducer {
                                     }
                                 }
                                 t_rows[s_idx] = row;
-                                row_assigned(s_idx, Some(&t_rows[s_idx]));
+                                row_assigned(s_idx, index, Some(&t_rows[s_idx]));
                             }
                         }
                     }
@@ -197,7 +200,7 @@ impl Reducer {
             }
         }
 
-        for constraint in &model.constraints {
+        for (index, constraint) in model.constraints.iter().enumerate() {
             if let Constraint::RigidDiaphragm { master, slaves, .. } = constraint {
                 let mi = master.index();
                 let Some(master) = model.nodes.get(mi) else {
@@ -229,13 +232,13 @@ impl Reducer {
                         }
                         let s_idx = slave_translation as usize;
                         t_rows[s_idx] = row;
-                        row_assigned(s_idx, None);
+                        row_assigned(s_idx, index, None);
                     }
                     let slave_rz = dofmap.active(si * DOF_PER_NODE + Dof::Rz as usize);
                     if let (Some(slave_rz), Some(master_rz)) = (slave_rz, master_rz) {
                         let s_idx = slave_rz as usize;
                         t_rows[s_idx] = vec![(master_rz as usize, 1.0)];
-                        row_assigned(s_idx, None);
+                        row_assigned(s_idx, index, None);
                     }
                 }
             }
@@ -541,6 +544,86 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn 多点拘束の指定項と連鎖展開後の係数を成分ごとに区別する() {
+        let mut m = make_3node_model();
+        m.nodes[0].restraint = Dof6Mask::FREE;
+        m.constraints = vec![
+            Constraint::Mpc {
+                master: NodeId(1),
+                terms: vec![(NodeId(0), Dof::Uz, -2.)],
+            },
+            Constraint::Mpc {
+                master: NodeId(2),
+                terms: vec![
+                    (NodeId(1), Dof::Uz, 0.25),
+                    (NodeId(0), Dof::Rx, 1.),
+                    (NodeId(0), Dof::Uz, 1.5),
+                    (NodeId(0), Dof::Rx, -1.),
+                ],
+            },
+        ];
+        let rows = Reducer::prepared_mpcs(&m);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1].target, NodeId(2));
+        assert_eq!(rows[1].dof, Dof::Uz);
+        assert_eq!(rows[1].specified, [(NodeId(1), 0.25), (NodeId(0), 1.5)]);
+        assert_eq!(rows[1].source, MpcSource::Specified);
+        assert_eq!(rows[1].reduced, [(NodeId(0), Dof::Uz, 1.)]);
+        assert_eq!(rows[2].dof, Dof::Rx);
+        assert_eq!(rows[2].source, MpcSource::Specified);
+        assert!(rows[2].reduced.is_empty());
+    }
+
+    #[test]
+    fn 対象の自由度なしと参照先固定によるゼロを区別する() {
+        let mut m = make_3node_model();
+        m.constraints = vec![
+            Constraint::Mpc {
+                master: NodeId(0),
+                terms: vec![(NodeId(1), Dof::Ux, 1.)],
+            },
+            Constraint::Mpc {
+                master: NodeId(2),
+                terms: vec![(NodeId(0), Dof::Ux, 0.5)],
+            },
+        ];
+        let rows = Reducer::prepared_mpcs(&m);
+        assert_eq!(rows[0].source, MpcSource::Inactive);
+        assert_eq!(rows[1].source, MpcSource::Specified);
+        assert!(rows[1].reduced.is_empty());
+    }
+
+    #[test]
+    fn 重複した多点拘束は最終指定と剛体連結と剛床による上書きを区別する() {
+        let mut m = make_3node_model();
+        let mpc = Constraint::Mpc {
+            master: NodeId(2),
+            terms: vec![(NodeId(1), Dof::Uy, -3.)],
+        };
+        m.constraints = vec![mpc.clone(), mpc];
+        assert_eq!(Reducer::prepared_mpcs(&m)[0].source, MpcSource::OtherMpc);
+        m.constraints.push(Constraint::RigidLink {
+            master: NodeId(1),
+            slaves: vec![NodeId(2)],
+            dofs: Dof6Mask::PINNED,
+        });
+        let rows = Reducer::prepared_mpcs(&m);
+        assert_eq!(rows[1].source, MpcSource::RigidLink);
+        assert_eq!(rows[1].reduced, [(NodeId(1), Dof::Uy, 1.)]);
+        m.constraints.push(Constraint::rigid_diaphragm(
+            StoryId(0),
+            NodeId(1),
+            vec![NodeId(2)],
+        ));
+        let rows = Reducer::prepared_mpcs(&m);
+        assert_eq!(rows[0].source, MpcSource::Diaphragm);
+        assert_eq!(
+            rows[1].reduced,
+            [(NodeId(1), Dof::Uy, 1.), (NodeId(1), Dof::Rz, 1000.)]
+        );
     }
 
     #[test]

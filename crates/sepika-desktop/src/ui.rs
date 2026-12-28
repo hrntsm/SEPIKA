@@ -111,6 +111,7 @@ enum Action {
     Through,
     Profiles,
     Constraints,
+    Mpc(Option<usize>),
     Tab(usize),
     Theme(usize),
     Paper(usize),
@@ -640,6 +641,7 @@ impl Shell {
                 } else if layer == Layer::Prepared && self.editor.tool.is_some() {
                     "編集中の操作を終了してから準備後のモデルを表示してください".into()
                 } else {
+                    s.mpc = None;
                     s.layer = layer;
                     if layer == Layer::Prepared {
                         s.stage = 2;
@@ -737,6 +739,14 @@ impl Shell {
                     "通常選択"
                 }
                 .into()
+            }
+            Action::Mpc(Some(_)) if self.editor.tool.is_some() => {
+                "編集中の操作を終了してから多点拘束を表示してください".into()
+            }
+            Action::Mpc(Some(index)) => s.show_mpc(index),
+            Action::Mpc(None) => {
+                s.mpc = None;
+                "多点拘束の強調を解除しました".into()
             }
             Action::Constraints => {
                 s.show_constraints = !s.show_constraints;
@@ -850,6 +860,8 @@ impl Shell {
                         }
                         s.selected = old.current;
                         s.segment = old.segment;
+                    } else if s.prepared().is_some() && s.mpc.is_some() {
+                        s.mpc = None;
                     } else if s.expanded {
                         s.expanded = false;
                     } else if s.dock != Dock::Command {
@@ -1017,6 +1029,9 @@ fn solve_case(raw: &str) -> Option<&str> {
 }
 
 fn parse(raw: &str, project: &Project) -> Option<Action> {
+    if let Some(action) = mpc::parse_command(raw) {
+        return Some(action);
+    }
     if let Some(cmd) = review::parse_command(raw) {
         return Some(Action::Review(cmd));
     }
@@ -1147,6 +1162,7 @@ mod batch;
 mod build;
 mod detail;
 mod dock;
+mod mpc;
 mod ratios;
 mod review;
 mod ribbon;

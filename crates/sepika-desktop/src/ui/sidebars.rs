@@ -170,7 +170,8 @@ impl Controls<'_, '_> {
                         )
                         .w_full(),
                     )
-                    .child(div().child("壁は四隅、床は剛床の拘束で表示")),
+                    .child(div().child("壁は四隅、床は剛床の拘束で表示"))
+                    .children(self.mpc_details(frame)),
             );
         } else if s.stage == 4 {
             box_ = box_.child(
@@ -327,6 +328,21 @@ impl Controls<'_, '_> {
                         .text_size(px(12.))
                         .child("要素番号は今回の準備計算内のみ有効"),
                 );
+                for (index, mpc) in frame.mpcs.iter().enumerate() {
+                    if nodes.contains(&mpc.target)
+                        || mpc.specified.iter().any(|(n, _)| nodes.contains(n))
+                        || mpc.reduced.iter().any(|(n, _, _)| nodes.contains(n))
+                    {
+                        box_ = box_.child(
+                            self.button(
+                                format!("多点拘束 {}　#{} {:?}", index + 1, mpc.target.0, mpc.dof),
+                                Action::Mpc(Some(index)),
+                                s.mpc == Some(index),
+                            )
+                            .w_full(),
+                        );
+                    }
+                }
                 for text in constraint_rows(frame, &nodes) {
                     box_ = box_.child(div().text_size(px(12.)).child(text));
                 }

@@ -850,6 +850,11 @@ impl Sheet {
             }
         }
         self.shapes = shapes;
+        if let (Some(frame), Some(index)) = (s.prepared(), s.mpc)
+            && let Some(row) = frame.mpcs.get(index)
+        {
+            self.highlight_mpc(s, frame, row);
+        }
     }
     fn profile(&mut self, s: &State, m: &Member, proj: &Projection, color: u32) {
         let model = s.project.model();

@@ -136,6 +136,7 @@ impl Shell {
                         ..Default::default()
                     };
                     shell.review.filter(&report);
+                    shell.state.mpc = None;
                     shell.state.project.review = Some(report);
                     shell.sheets.clear();
                 }

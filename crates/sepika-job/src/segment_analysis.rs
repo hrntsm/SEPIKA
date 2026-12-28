@@ -6,7 +6,7 @@ use sepika_core::{
     model::{FrameInspection, LoadCaseKind, Model, LL_FRAME_CASE_NAME},
 };
 pub use sepika_solver::statics::linear::segments::{
-    PreparedFrame, PreparedSegment, SegmentAnalysis, SegmentResponse,
+    MpcSource, PreparedFrame, PreparedMpc, PreparedSegment, SegmentAnalysis, SegmentResponse,
 };
 
 use crate::static_analysis::{combination_terms, is_empty_lateral_case};

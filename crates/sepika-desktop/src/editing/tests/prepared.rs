@@ -131,6 +131,66 @@ fn 準備後の壁は四隅の節点を保ち偏心した壁面から元の壁�
 }
 
 #[test]
+fn 多点拘束は縮約後の参照先だけを描き部材選択と図の切替で強調を残さない() {
+    use sepika_app::app::frame_review::MpcSource;
+    use sepika_app::model::{Constraint, Dof};
+    let mut s = bay();
+    omit_plates(&mut s);
+    let mut model = s.project.model().clone();
+    let [a, b, c] = [[0., 0., 3500.], [9000., 0., 3500.], [9000., 6000., 3500.]]
+        .map(|p| point_at(&model, p).unwrap().node_id().unwrap());
+    model.constraints.extend([
+        Constraint::Mpc {
+            master: b,
+            terms: vec![(a, Dof::Uz, -0.5)],
+        },
+        Constraint::Mpc {
+            master: c,
+            terms: vec![(b, Dof::Uz, 3.), (b, Dof::Ux, 2.)],
+        },
+    ]);
+    assert!(s.project.session.load_model(model));
+    s.project.refresh();
+    assert!(s.show_mpc(0).contains("準備計算"));
+    prepare(&mut s);
+    s.set_level(1);
+    let rows = &s.prepared().unwrap().mpcs;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].source, MpcSource::Diaphragm);
+    assert_eq!(rows[2].specified, [(b, 3.)]);
+    assert_eq!(rows[2].reduced, [(a, Dof::Uz, -1.5)]);
+    s.layer = Layer::Building;
+    s.show_mpc(2);
+    assert_eq!(s.mpc, Some(2));
+    assert!(s.prepared().is_some());
+    assert!(s.show_mpc(3).contains("番号"));
+    assert_eq!(s.mpc, Some(2));
+    let mut plan = Sheet::new(&s, Key::new(&s, View::Plan, RECT, 0), 0);
+    let count = plan.lines.len();
+    plan.highlight(&s);
+    let note = |sheet: &Sheet, name: &str| sheet.notes.iter().any(|n| n.name == name);
+    assert!(note(&plan, &format!("参照#{}", a.0)));
+    assert!(!note(&plan, &format!("参照#{}", b.0)));
+    assert!(note(&plan, &format!("対象#{} Uz", c.0)));
+    assert!(crate::pick::point(&plan.shapes, plan.map([4500., 3000., 3500.]), true).is_empty());
+    for view in [View::Orbit, View::Elevation] {
+        let mut sheet = Sheet::new(&s, Key::new(&s, view, RECT, 0), 0);
+        sheet.highlight(&s);
+        assert_eq!(note(&sheet, &format!("参照#{}", a.0)), view == View::Orbit);
+    }
+    s.set_level(0);
+    let mut lower = Sheet::new(&s, Key::new(&s, View::Plan, RECT, 0), 0);
+    lower.highlight(&s);
+    assert!(!note(&lower, &format!("対象#{} Uz", c.0)));
+    s.set_level(1);
+    s.select([], Selection::Replace);
+    plan.highlight(&s);
+    assert!(s.mpc.is_none());
+    assert_eq!(plan.lines.len(), count);
+    assert!(!note(&plan, &format!("参照#{}", a.0)));
+}
+
+#[test]
 fn 準備後の剛床は表示階の所属節点だけを結び対応線は選択されない() {
     let mut s = bay();
     omit_plates(&mut s);

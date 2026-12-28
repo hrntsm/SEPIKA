@@ -19,6 +19,7 @@ use sepika_math::solver::SolveError;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+pub use crate::common::constraint::{MpcSource, PreparedMpc};
 mod girder;
 pub use girder::GirderCase;
 
@@ -509,6 +510,7 @@ pub struct PreparedFrame {
     pub nodes_mm: Vec<[f64; 3]>,
     pub diaphragms: Vec<PreparedDiaphragm>,
     pub links: Vec<PreparedLink>,
+    pub mpcs: Vec<PreparedMpc>,
     pub walls: BTreeMap<WallPlateId, PreparedWall>,
     eccentric_ends_mm: HashMap<ElemId, [[f64; 3]; 2]>,
     parts: BTreeMap<ElemId, Vec<PreparedSegment>>,
@@ -565,6 +567,7 @@ impl SegmentSolver {
                 eccentric_ends_mm.insert(e.id, ends);
             }
         }
+        let mpcs = Reducer::prepared_mpcs(&model);
         let mut diaphragms = Vec::new();
         let mut links = Vec::new();
         for constraint in model.constraints {
@@ -598,6 +601,7 @@ impl SegmentSolver {
             nodes_mm: model.nodes.into_iter().map(|node| node.coord).collect(),
             diaphragms,
             links,
+            mpcs,
             walls,
             eccentric_ends_mm,
             segment_count: self.mesh.parts.values().map(Vec::len).sum(),
