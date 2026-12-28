@@ -613,7 +613,10 @@ impl Shell {
                     self.command = self.editor.load_profile(&self.state, i)?;
                 }
                 if let Some(Tool::Attribute(
-                    a @ (Property::Opening | Property::Cuts | Property::Bars),
+                    a @ (Property::Opening
+                    | Property::Cuts
+                    | Property::Bars
+                    | Property::SlitFactors),
                 )) = self.editor.tool
                 {
                     self.editor.fields = a.fields(&self.state, i)?;
@@ -1285,6 +1288,7 @@ impl Controls<'_, '_> {
                 a,
                 Property::Opening
                     | Property::Support(_)
+                    | Property::SlitFactors
                     | Property::Bars
                     | Property::Rectangles
                     | Property::WallLoads

@@ -113,6 +113,7 @@ pub fn remaining_perimeter_loads(
         }
         for span in spans {
             loads.push(BeamLoad {
+                wall_arm_mm: [0.; 3],
                 elem: slab.beam,
                 target: LoadTarget::Span {
                     nodes: [beam.nodes[0], beam.nodes[1]],
@@ -186,6 +187,7 @@ fn transfer_loads(
     let (nodal_reactions, member_reactions) = transfer.primary_loads(model);
     for (node, r) in nodal_reactions {
         beam_loads.push(BeamLoad {
+            wall_arm_mm: [0.; 3],
             elem: ElemId(u32::MAX),
             target: LoadTarget::Node(node),
             shape: LoadShape::Point { p: r, x: 0.0 },
@@ -455,6 +457,7 @@ pub fn slab_load_case_content(
                     let length = model.member_length(elem);
                     let a = t[0] * length;
                     let b = t[1] * length;
+                    let first = member.len();
                     emit_shape(
                         &mut member,
                         elem.id,
@@ -463,6 +466,9 @@ pub fn slab_load_case_content(
                         a > b,
                         &bl.shape,
                     );
+                    for load in &mut member[first..] {
+                        load.wall_arm_mm = bl.wall_arm_mm;
+                    }
                     continue;
                 }
                 let full = (t[0] - 0.0).abs() <= 1e-9 && (t[1] - 1.0).abs() <= 1e-9;

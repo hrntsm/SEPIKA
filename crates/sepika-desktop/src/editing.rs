@@ -1120,6 +1120,169 @@ mod tests {
     }
 
     #[test]
+    fn 分割壁の取付区間だけに倍率を入力し偏心自重と支点反力を照合する() {
+        let mut s = bay();
+        omit_plates(&mut s);
+        let baseline = s.project.session.linear_preview_task("DL".into())()
+            .unwrap()
+            .single
+            .response
+            .support_reactions
+            .unwrap()
+            .total_n[2];
+        let region = regions(&s, View::Elevation).remove(0);
+        let op = plate(s.project.model(), &region, Some(SectionId(7)), 0).unwrap();
+        s.project.commit(vec![op], "壁").unwrap();
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.wall.is_some())
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        wall_edit(&mut s, Property::Weight, 1, &[], "");
+        wall_edit(&mut s, Property::Alignment, 1, &[], "125");
+        let weight = |p: &Project| {
+            p.model()
+                .wall_weight(&p.model().wall_plates[0])
+                .unwrap()
+                .totals
+                .design_n
+        };
+
+        wall_edit(
+            &mut s,
+            Property::Rectangles,
+            0,
+            &[],
+            "1000,0,3000,900 1000,2900,3000,600",
+        );
+        let topology = s.project.model().frame_topology().unwrap();
+        let mut hosts = 0;
+        for (id, spans) in topology.segments {
+            if spans.len() == 1 {
+                continue;
+            }
+            hosts += 1;
+            assert_eq!(spans.len(), 3);
+            assert_eq!(spans[0].wall_planes, [false; 2]);
+            assert_eq!(spans[2].wall_planes, [false; 2]);
+            let k = spans[1].wall_planes.iter().position(|v| *v).unwrap();
+            let i = s
+                .project
+                .members
+                .iter()
+                .position(|m| m.element == Some(id.index()))
+                .unwrap();
+            s.select([i], crate::state::Selection::Replace);
+            let form = Property::SlitFactors.fields(&s, k).unwrap();
+            assert!(form.labels[k].contains("取付") && form.caption.contains("取付区間"));
+            assert!(attributes::edit(&s, Property::SlitFactors, k, [false; 8], "1,0").is_err());
+            wall_edit(&mut s, Property::SlitFactors, k, &[], "2,1.2");
+            assert_eq!(s.project.model().slit_factors(id)[k], Some([2., 1.2]));
+        }
+        assert_eq!(hosts, 2);
+        let run = s.project.session.linear_preview_task("DL".into())().unwrap();
+        let response = run.single.response;
+        assert!(
+            (response.support_reactions.unwrap().total_n[2] - baseline - weight(&s.project)).abs()
+                < 0.01
+        );
+        let loads = response
+            .loads
+            .member
+            .iter()
+            .filter(|m| m.wall_arm_mm != [0.; 3])
+            .collect::<Vec<_>>();
+        assert_eq!(loads.len(), 2);
+        for m in loads {
+            assert_eq!(m.wall_arm_mm, [0., 125., 0.]);
+            assert!(
+                matches!(m.kind,MemberLoadKind::Distributed{a,b,..} if a.abs()<1e-4&&(b-3000.).abs()<1e-4)
+            );
+        }
+    }
+
+    #[test]
+    fn 開口際で分けた四部分は負担する上下の梁だけに伝わる() {
+        let mut s = bay();
+        omit_plates(&mut s);
+        let baseline = s.project.session.linear_preview_task("DL".into())()
+            .unwrap()
+            .single
+            .response
+            .support_reactions
+            .unwrap()
+            .total_n[2];
+        let region = regions(&s, View::Elevation).remove(0);
+        let op = plate(s.project.model(), &region, Some(SectionId(7)), 0).unwrap();
+        s.project.commit(vec![op], "壁").unwrap();
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.wall.is_some())
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        wall_edit(&mut s, Property::Opening, 0, &[], "OP1 2000,900,3000,1500");
+        wall_edit(&mut s, Property::Cuts, 0, &[0, 1, 2, 3], "");
+        wall_edit(&mut s, Property::Weight, 1, &[], "");
+        wall_edit(&mut s, Property::Alignment, 1, &[], "-125");
+        let topology = s.project.model().frame_topology().unwrap();
+        let mut count = 0;
+        for (id, spans) in topology.segments {
+            let Some(k) = spans[0].wall_planes.iter().position(|v| *v) else {
+                continue;
+            };
+            count += 1;
+            let i = s
+                .project
+                .members
+                .iter()
+                .position(|m| m.element == Some(id.index()))
+                .unwrap();
+            s.select([i], crate::state::Selection::Replace);
+            wall_edit(&mut s, Property::SlitFactors, k, &[], "2,1.2");
+        }
+        assert_eq!(count, 4);
+        let model = s.project.model();
+        let weight = model.wall_weight(&model.wall_plates[0]).unwrap();
+        let run = s.project.session.linear_preview_task("DL".into())().unwrap();
+        let response = run.single.response;
+        assert!(
+            (response.support_reactions.unwrap().total_n[2] - baseline - weight.totals.design_n)
+                .abs()
+                < 0.01
+        );
+        let mut by_height = [0.; 2];
+        for load in response
+            .loads
+            .member
+            .iter()
+            .filter(|l| l.wall_arm_mm == [0., -125., 0.])
+        {
+            let segment = response
+                .members
+                .values()
+                .flatten()
+                .find(|s| s.element == load.elem)
+                .unwrap();
+            let host = &model.elements[segment.segment.member.index()];
+            let z = model.nodes[host.nodes[0].index()].coord[2];
+            let MemberLoadKind::Distributed { a, b, w1, w2 } = load.kind else {
+                panic!()
+            };
+            by_height[usize::from(z > 0.)] += (w1 + w2) * (b - a) / 2.;
+        }
+        for (actual, area) in by_height.into_iter().zip([23.7, 3.3]) {
+            assert!(
+                (actual - weight.totals.design_n * area / 27.).abs() < 0.01,
+                "{actual}"
+            );
+        }
+    }
+
+    #[test]
     fn 壁の開口重量は一度だけ加え仕上げは開口を控除して算入する() {
         let mut s = wall_bay(6);
         wall_edit(&mut s, Property::Opening, 0, &[], "OP1 2000,900,3000,1500");
@@ -1154,26 +1317,29 @@ mod tests {
             g.parts.iter().map(|part| part.area_mm2).sum::<f64>(),
             27000000.
         );
-        assert_eq!(info.seismic, None);
+        assert_eq!(info.seismic, Some(false));
         let model = s.project.model();
+        let weight = model.wall_weight(&model.wall_plates[0]).unwrap();
+        assert!((weight.net_area_mm2 - 27000000.).abs() < 1.);
         assert!(
             model
-                .wall_weight(&model.wall_plates[0])
-                .unwrap_err()
-                .contains("開口際")
-        );
-        assert!(
-            s.project.session.linear_preview_task("DL".into())()
-                .err()
-                .unwrap()
-                .contains("開口際")
-        );
-        assert!(
-            s.project
-                .model()
                 .linear_frame_topology()
                 .unwrap_err()
-                .contains("開口際")
+                .contains("EI・GA")
+        );
+        wall_edit(&mut s, Property::Weight, 1, &[], "");
+        let report = &s.project.walls[0];
+        let ratios = report.support.as_ref().unwrap();
+        let [l, r, b, t] = report
+            .diagram
+            .as_ref()
+            .unwrap()
+            .boundary_indices
+            .map(|i| ratios[i]);
+        assert_eq!([l, r], [0., 0.]);
+        assert!(
+            (b - 23.7 / 27.).abs() < 1e-6 && (t - 3.3 / 27.).abs() < 1e-6,
+            "{ratios:?}"
         );
         assert!(
             attributes::edit(
@@ -1302,20 +1468,14 @@ mod tests {
     }
 
     #[test]
-    fn 壁面合わせと直接配置は未対応の解析を停止し解除できる() {
+    fn 壁面合わせと直接配置は作用位置と実面積を更新し解除できる() {
         let mut s = wall_bay(7);
         wall_edit(&mut s, Property::Alignment, 1, &[], "-125");
         assert_eq!(
             s.project.walls[0].diagram.as_ref().unwrap().offset_mm,
             -125.
         );
-        assert!(
-            s.project
-                .analysis_stop
-                .as_deref()
-                .unwrap()
-                .contains("剛体接続")
-        );
+        assert!(s.project.analysis_stop.is_none());
         wall_edit(&mut s, Property::Alignment, 2, &[], "");
         assert!(s.project.walls[0].diagram.as_ref().unwrap().offset_mm > 0.);
         wall_edit(&mut s, Property::Alignment, 0, &[], "");
@@ -1328,6 +1488,12 @@ mod tests {
             "1000,0,3000,900 1000,2900,3000,600",
         );
         assert_eq!(s.project.walls[0].diagram.as_ref().unwrap().parts.len(), 2);
+        let model = s.project.model();
+        let w = model.wall_weight(&model.wall_plates[0]).unwrap();
+        assert!((w.net_area_mm2 - 4500000.).abs() < 1.);
+        let g = s.project.walls[0].diagram.as_ref().unwrap();
+        let ratios = s.project.walls[0].support.as_ref().unwrap();
+        assert!((ratios[g.boundary_indices[2]] - 0.6).abs() < 1e-6);
         assert!(
             attributes::edit(
                 &s,

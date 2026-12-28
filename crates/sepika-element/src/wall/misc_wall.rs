@@ -112,7 +112,8 @@ pub fn attached_opening_columns(
         .wall_plates
         .iter()
         .filter(|plate| {
-            !plate.openings.is_empty()
+            !model.wall_divided(plate.id)
+                && !plate.openings.is_empty()
                 && plate_is_rc_wall(plate, model)
                 && !plate.slit.beam_face.iter().all(|&cut| cut)
         })
@@ -232,6 +233,9 @@ fn collect_walls_where(
 ) -> Vec<InFrameMiscWallGeometry> {
     let mut out = Vec::new();
     for plate in &model.wall_plates {
+        if model.wall_divided(plate.id) {
+            continue;
+        }
         let Some(t) = model.wall_plate_thickness(plate) else {
             continue;
         };

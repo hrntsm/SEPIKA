@@ -151,28 +151,16 @@ pub fn self_weight_case_content(
         model.wall_weight(plate)?;
         crate::wall_plate_load::dl_ratios(model, plate)?;
     }
-    for load in crate::wall_plate_load::distribute_enclosed_wall_plates(model)?.primary {
-        let Some(elem) = model.element(load.elem) else {
-            continue;
-        };
-        let len = model.member_length(elem);
-        if let (crate::floor::LoadTarget::Span { t, .. }, crate::floor::LoadShape::Uniform { w }) =
-            (load.target, load.shape)
-        {
-            let mut wall_load = MemberLoad::auto(
-                elem.id,
-                DIR_DOWN,
-                MemberLoadKind::Distributed {
-                    a: t[0].min(t[1]) * len,
-                    b: t[0].max(t[1]) * len,
-                    w1: w,
-                    w2: w,
-                },
-            );
-            wall_load.source = sepika_core::model::LoadSource::WallSelfWeight;
-            member.push(wall_load);
-        }
+    let wall = crate::wall_plate_load::distribute_enclosed_wall_plates(model)?;
+    let (nodal_wall, mut members_wall) =
+        crate::slab_load::slab_load_case_content(model, &wall.primary);
+    if !nodal_wall.is_empty() || members_wall.len() != wall.primary.len() {
+        return Err("壁自重を支持部材の分布荷重へ変換できません".into());
     }
+    for load in &mut members_wall {
+        load.source = sepika_core::model::LoadSource::WallSelfWeight;
+    }
+    member.extend(members_wall);
 
     let nodal: Vec<NodalLoad> = node_force
         .iter()

@@ -118,6 +118,9 @@ pub enum MemberLoadExtent {
 /// 計算には有限成分と、有限かつ 1e-12 以上の平方和平方根ノルムが必要。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MemberLoad {
+    /// 支持材軸から壁自重の作用線までの全体座標差 [mm]。
+    #[serde(default)]
+    pub wall_arm_mm: [f64; 3],
     pub elem: ElemId,
     pub dir: [f64; 3],
     pub kind: MemberLoadKind,
@@ -134,6 +137,13 @@ impl MemberLoad {
     /// 全体座標の方向成分が有限で、平方和平方根のノルムが有限かつ 1e-12 以上か検証する。
     /// 強度によらず検査し、方向は書き換えない。
     pub fn validate_direction(&self) -> Result<(), String> {
+        if !self.wall_arm_mm.iter().all(|v| v.is_finite())
+            || (self.wall_arm_mm != [0.; 3]
+                && (!self.source.is_auto()
+                    || !matches!(self.kind, MemberLoadKind::Distributed { .. })))
+        {
+            return Err("壁自重の作用位置が不正です".into());
+        }
         if !self.dir.iter().all(|component| component.is_finite()) {
             return Err("部材荷重の作用方向に非有限成分があります".into());
         }
@@ -153,6 +163,7 @@ impl MemberLoad {
             elem,
             dir,
             kind,
+            wall_arm_mm: [0.; 3],
             extent: MemberLoadExtent::FixedDistance,
             name: String::new(),
             source: LoadSource::Manual,
@@ -218,6 +229,7 @@ impl MemberLoad {
             elem,
             dir,
             kind,
+            wall_arm_mm: [0.; 3],
             extent: MemberLoadExtent::FixedDistance,
             name: String::new(),
             source: LoadSource::Auto,

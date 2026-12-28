@@ -84,6 +84,21 @@ fn consistent_mass_does_not_replace_resolver_errors_with_zero_mass() {
     beam.mass_matrix(MassOption::Consistent);
 }
 
+#[test]
+fn 分割壁の部材別倍率は指定面の曲げとせん断だけに作用する() {
+    let (mut model, data) = rc_beam_for_slab_factor(None);
+    model.set_slit_factors(data.id, [Some([2., 1.5]), Some([3., 1.1])]);
+    let mut beam = BeamElement::try_new(&data, &model).unwrap();
+    let before = beam.clone();
+    beam.apply_wall_strips(&model, &data, [true, false], None)
+        .unwrap();
+    assert_eq!([beam.iz, beam.as_y], [before.iz * 2., before.as_y * 1.5]);
+    assert_eq!(
+        [beam.iy, beam.as_z, beam.a, beam.j],
+        [before.iy, before.as_z, before.a, before.j]
+    );
+}
+
 fn rc_beam_for_slab_factor(plate: Option<sepika_core::model::SlabPlate>) -> (Model, ElementData) {
     use sepika_core::dof::Dof6Mask;
     use sepika_core::ids::{FloorRegionId, MaterialId, SectionId, SlabId};

@@ -220,11 +220,8 @@ impl Mesh {
         input.validate().map_err(|e| e.to_string())?;
         input.validate_local_frames()?;
         input.validate_member_load_directions()?;
-        if !input.wall_plates.is_empty()
-            || input.elements.iter().any(|e| e.kind == ElementKind::Wall)
-        {
-            return Err("区間対応の線形解析は壁版・壁要素を含むモデルに未対応です".into());
-        }
+        let expanded = sepika_core::wall_expand::with_wall_elements(input);
+        let input = expanded.as_ref();
         let mut model = input.clone();
         let profiles = model.prepare_girder_profiles()?;
         model.girder_profiles.clear();
@@ -254,9 +251,15 @@ impl Mesh {
                     member.0
                 ));
             }
-            let parent = if split && original.kind == ElementKind::Beam {
+            let reinforced = input.stress_cfg.rc_frame_stiffness.slit
+                != sepika_core::model::SlitStiffness::WeightOnly
+                && spans.iter().any(|s| s.wall_planes.contains(&true));
+            let parent = if (split || reinforced) && original.kind == ElementKind::Beam {
                 let beam = BeamElement::try_new(original, input)?;
-                if beam.full_span_girder_loads && beam.rigid.bending_arms_mm() != [[0.; 2]; 2] {
+                if split
+                    && beam.full_span_girder_loads
+                    && beam.rigid.bending_arms_mm() != [[0.; 2]; 2]
+                {
                     return Err(format!(
                         "大梁 #{} の剛域と節点間全長の荷重換算を併用する分割は未対応です",
                         member.0
@@ -268,7 +271,20 @@ impl Mesh {
             };
             let mut rows = Vec::new();
             for mut segment in spans {
+                let mut parent = parent.clone();
+                if reinforced && segment.wall_planes.contains(&true) {
+                    let beam = Arc::make_mut(parent.as_mut().ok_or("分割壁の取付部材が不正です")?);
+                    beam.apply_wall_strips(
+                        input,
+                        original,
+                        segment.wall_planes,
+                        topology.full_strips_mm.get(&member).copied(),
+                    )?;
+                }
                 if !split {
+                    if let Some(beam) = parent {
+                        parents.insert(member, beam);
+                    }
                     let length_mm = input.member_length(original);
                     segment.range_mm = [0., length_mm];
                     rows.push(Part {
@@ -355,7 +371,7 @@ impl SegmentSolver {
             .map_err(SolveError::InvalidInput)?;
         let mesh = Mesh::build(input).map_err(SolveError::InvalidInput)?;
         sepika_math::parallelism::apply_to_faer();
-        crate::statics::analysis::precheck::precheck_model(&mesh.model)?;
+        crate::statics::analysis::precheck::precheck_assembled(&mesh.model, input)?;
         Ok(Self {
             mesh,
             cases: HashMap::new(),

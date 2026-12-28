@@ -106,8 +106,20 @@ pub fn member_load_direction_in_frame(direction: [f64; 3], frame: &LocalFrame) -
     })
 }
 
+fn wall_couples(load: &MemberLoad, frame: &LocalFrame) -> [Option<Comp>; 3] {
+    let arm = frame.rot.map(|axis| vec3::dot(axis, load.wall_arm_mm));
+    resolve_components(
+        load,
+        vec3::cross(arm, member_load_direction_in_frame(load.dir, frame)),
+    )
+}
+
 fn resolve(load: &MemberLoad, frame: &LocalFrame) -> [Option<Comp>; 3] {
-    member_load_direction_in_frame(load.dir, frame).map(|component| {
+    resolve_components(load, member_load_direction_in_frame(load.dir, frame))
+}
+
+fn resolve_components(load: &MemberLoad, direction: [f64; 3]) -> [Option<Comp>; 3] {
+    direction.map(|component| {
         if component == 0.0 {
             return None;
         }
@@ -258,6 +270,17 @@ impl FrameDeadLoadMap {
                     "部材 {:?}: 部材荷重の位置・区間・強度が不正です",
                     load.elem
                 ));
+            }
+            if load.wall_arm_mm != [0.; 3] {
+                add_wall_couples(
+                    &mut map.flex_load,
+                    &mut map.rigid_node_load,
+                    load,
+                    frame,
+                    length_mm,
+                    arms_mm,
+                    phi,
+                );
             }
             for (axis, comp) in resolve(load, frame).into_iter().enumerate() {
                 let Some(comp) = comp else { continue };
@@ -714,7 +737,15 @@ impl LoadedFrameSection {
     fn forces_at_mm(&self, x: f64, right: bool) -> [f64; 6] {
         let mut force = [0.0; 3];
         let mut moment = [0.0; 3];
+        let mut couples = [0.; 3];
         for load in &self.map.loads {
+            if load.wall_arm_mm != [0.; 3] {
+                for (sum, comp) in couples.iter_mut().zip(wall_couples(load, &self.map.frame)) {
+                    if let Some(c) = comp {
+                        *sum += comp_resultant(&c, 0., x);
+                    }
+                }
+            }
             for (axis, comp) in resolve(load, &self.map.frame).into_iter().enumerate() {
                 match comp {
                     Some(Comp::Point { a, p }) if a < x || right && a == x => {
@@ -734,9 +765,9 @@ impl LoadedFrameSection {
             -g[0] - force[0],
             g[1] + force[1],
             g[2] + force[2],
-            -g[3],
-            -g[4] - g[2] * x - moment[2],
-            -g[5] + g[1] * x + moment[1],
+            -g[3] - couples[0],
+            -g[4] - g[2] * x - moment[2] - couples[1],
+            -g[5] + g[1] * x + moment[1] - couples[2],
         ];
         for jump in &self.moment_jumps {
             if jump.x_mm < x || (right && jump.x_mm == x) {
@@ -851,6 +882,54 @@ fn strong_span_loads(
     Ok(translated)
 }
 
+fn add_wall_couples(
+    q: &mut [f64; 12],
+    rigid: &mut [f64; 12],
+    load: &MemberLoad,
+    frame: &LocalFrame,
+    length_mm: f64,
+    arms_mm: [[f64; 2]; 2],
+    phi: [f64; 2],
+) {
+    for (axis, c) in wall_couples(load, frame).into_iter().enumerate() {
+        let Some(c) = c else { continue };
+        if axis == 0 {
+            let mut ends = [0.; 12];
+            add_axial_consistent(&mut ends, &c, length_mm);
+            q[3] += ends[0];
+            q[9] += ends[6];
+            continue;
+        }
+        let (plane, dofs, sign) = if axis == 2 {
+            (0, [1, 5, 7, 11], 1.)
+        } else {
+            (1, [2, 4, 8, 10], -1.)
+        };
+        let [i, j] = arms_mm[plane];
+        let end = length_mm - j;
+        let flex_mm = end - i;
+        let Comp::Dist { a, b, w1, w2 } = c else {
+            continue;
+        };
+        rigid[3 + axis] += comp_resultant(&c, 0., i);
+        rigid[9 + axis] += comp_resultant(&c, end, length_mm);
+        if let Some([a, b, w1, w2]) = clip_distributed(a, b, w1, w2, i, end) {
+            for (k, dof) in dofs.into_iter().enumerate() {
+                let factor = if k % 2 == 0 { sign } else { 1. };
+                q[dof] += factor
+                    * gauss_dist(a, b, w1, w2, |x| {
+                        super::prismatic::timoshenko_shape_functions(
+                            (x - i) / flex_mm,
+                            flex_mm,
+                            phi[plane],
+                        )
+                        .1[k]
+                    });
+            }
+        }
+    }
+}
+
 fn add_flex_load(q: &mut [f64; 12], axis: usize, comp: &Comp, length: f64, phi: [f64; 2]) {
     if axis == 0 {
         add_axial_consistent(q, comp, length);
@@ -893,6 +972,9 @@ pub fn consistent_load_local(
     let l = length.max(1e-9);
     let mut q = [0.0; 12];
     for load in loads {
+        if load.wall_arm_mm != [0.; 3] {
+            add_wall_couples(&mut q, &mut [0.; 12], load, frame, l, [[0.; 2]; 2], [0.; 2]);
+        }
         let comps = resolve(load, frame);
         for (axis, comp) in comps.iter().enumerate() {
             let Some(comp) = comp else { continue };
@@ -1187,6 +1269,59 @@ mod tests {
             100.0,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn 偏心自重は等価節点トルクと任意位置のねじりの両方に効く() {
+        let mut load = MemberLoad::auto(
+            ElemId(0),
+            [0., 0., -1.],
+            MemberLoadKind::Distributed {
+                a: 0.,
+                b: 1000.,
+                w1: 2.,
+                w2: 2.,
+            },
+        );
+        load.wall_arm_mm = [0., 100., 0.];
+        let map = FrameDeadLoadMap::new(&[load], &canonical_frame(), 1000., 0., 0.).unwrap();
+        let q = *map.flex_load();
+        for k in [3, 9] {
+            assert!((q[k] + 100000.).abs() < 1e-7);
+        }
+        let section = LoadedFrameSection::new(map, q.map(|v| -v));
+        for (x, t) in [
+            (0., -100000.),
+            (250., -50000.),
+            (500., 0.),
+            (1000., 100000.),
+        ] {
+            assert!((section.at_mm(x).unwrap()[3] - t).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn 柱の偏心自重の分布曲げは剛域と可撓部を合わせて全区間でつり合う() {
+        let mut load = MemberLoad::auto(
+            ElemId(0),
+            [-1., 0., 0.],
+            MemberLoadKind::Distributed {
+                a: 0.,
+                b: 1000.,
+                w1: 2.,
+                w2: 2.,
+            },
+        );
+        load.wall_arm_mm = [0., 100., 0.];
+        let map = FrameDeadLoadMap::new(&[load], &canonical_frame(), 1000., 200., 100.).unwrap();
+        let q = map.flex_load();
+        let r = map.rigid_node_load();
+        assert!((r[5] - 40000.).abs() < 1e-6);
+        assert!((r[11] - 20000.).abs() < 1e-6);
+        assert!((q[1] + q[7]).abs() < 1e-6);
+        assert!((q[5] + q[11] + 700. * q[7] - 140000.).abs() < 1e-6);
+        let section = LoadedFrameSection::new(map, [0.; 12]);
+        assert!((section.at_mm(350.).unwrap()[5] + 70000.).abs() < 1e-6);
     }
 
     #[test]

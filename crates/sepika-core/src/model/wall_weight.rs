@@ -46,6 +46,61 @@ pub struct WallWeight {
     axis_xy: [f64; 2],
 }
 
+type WallRegionShapes = Vec<Vec<Vec<[f64; 2]>>>;
+fn clip_cells(
+    region: &WallRegionShapes,
+    cells: &[[f64; 4]],
+    base_mm: f64,
+) -> Vec<Vec<Vec<[f64; 2]>>> {
+    let clips = cells
+        .iter()
+        .map(|&[x, z, r, t]| {
+            vec![
+                [x, base_mm + z],
+                [r, base_mm + z],
+                [r, base_mm + t],
+                [x, base_mm + t],
+            ]
+        })
+        .collect::<Vec<_>>();
+    region.overlay(&clips, OverlayRule::Intersect, FillRule::NonZero)
+}
+
+impl WallWeight {
+    /// 壁全体の内法領域から取り出した各部分の自重。開口部重量は位置が定まらないため分割できない。
+    pub fn divided_weights(&self, g: &WallDiagram) -> Result<Vec<Self>, String> {
+        if let Some(reason) = &self.partition_issue {
+            return Err(format!("壁版 {}: 分割不可（{reason}）", self.plate.0));
+        }
+        let mut sum_mm2 = 0.;
+        let mut result = Vec::new();
+        for part in &g.parts {
+            let region = clip_cells(&self.region, &part.cells_mm, g.corners[0][2]);
+            let net_area_mm2 = shapes_area(&region);
+            scalar(net_area_mm2, true, "分割後の壁実面積")?;
+            sum_mm2 += net_area_mm2;
+            let ratio = net_area_mm2 / self.net_area_mm2;
+            result.push(Self {
+                region,
+                net_area_mm2,
+                totals: WallWeightTotals {
+                    design_n: self.totals.design_n * ratio,
+                    physical_n: self.totals.physical_n * ratio,
+                    matrix_n: self.totals.matrix_n * ratio,
+                },
+                design_body_n: self.design_body_n * ratio,
+                physical_body_n: self.physical_body_n * ratio,
+                finish_n: self.finish_n * ratio,
+                ..self.clone()
+            });
+        }
+        if (sum_mm2 - self.net_area_mm2).abs() > 1e-6 * self.net_area_mm2 {
+            return Err("分割前後の壁実面積が一致しません".into());
+        }
+        Ok(result)
+    }
+}
+
 fn shapes_area(shapes: &[Vec<Vec<[f64; 2]>>]) -> f64 {
     shapes
         .iter()
@@ -177,9 +232,7 @@ impl Model {
     }
 
     fn wall_weight_inner(&self, plate: &WallPlate) -> Result<WallWeight, WallWeightError> {
-        if let Some(row) = self.wall_layout(plate.id) {
-            row.check_analysis(&self.wall_diagram(plate)?)?;
-        }
+        let arm_mm = self.wall_arm_mm(plate.id)?;
         scalar(plate.opening_weight, false, "開口部重量")?;
         for l in &plate.loads {
             scalar(l.value, false, "仕上げ・増打ち面荷重")?;
@@ -207,6 +260,15 @@ impl Model {
         {
             return Err("壁が同一鉛直構面にありません".into());
         }
+        let (origin, axis) = if self.wall_divided(plate.id) {
+            let g = self.wall_diagram(plate)?;
+            (
+                crate::geom::vec3::sub(g.corners[0], arm_mm),
+                [g.normal[1], -g.normal[0]],
+            )
+        } else {
+            (origin, axis)
+        };
         let mut poly: Vec<_> = pts
             .iter()
             .map(|p| {
@@ -334,7 +396,16 @@ impl Model {
             }
             region = region.overlay(&r, OverlayRule::Difference, FillRule::NonZero);
         }
+        if let Some(row) = self
+            .wall_layout(plate.id)
+            .filter(|r| !r.rectangles_mm.is_empty())
+        {
+            region = clip_cells(&region, &row.rectangles_mm, z_range[0]);
+        }
         let net = shapes_area(&region);
+        if self.wall_divided(plate.id) {
+            scalar(net, true, "分割壁実面積")?;
+        }
         let (design, physical) = match (
             self.wall_plate_section(plate),
             self.wall_plate_material(plate),
@@ -416,7 +487,7 @@ impl Model {
             z_range_mm: clear_z_range,
             region,
             intensity,
-            origin_xy: [origin[0], origin[1]],
+            origin_xy: [origin[0] + arm_mm[0], origin[1] + arm_mm[1]],
             axis_xy: axis,
         })
     }
@@ -434,15 +505,27 @@ pub struct WallLoadStrip {
 }
 
 impl WallWeight {
-    /// 水平な支持材へ高さ帯の壁を鉛直投影する。支持区間外に実領域があれば失敗する。
+    /// 水平材には鉛直、鉛直材には水平に実領域を投影する。支持区間外に出ると失敗する。
     pub fn projected_strips(
         &self,
         band_mm: [f64; 2],
         axis: [[f64; 3]; 2],
         span: [f64; 2],
     ) -> Result<Vec<WallLoadStrip>, String> {
-        let band = self.band_region(band_mm[0], band_mm[1])?;
+        let mut band = self.band_region(band_mm[0], band_mm[1])?;
+        let vertical = (axis[1][2] - axis[0][2]).abs() > 1e-6;
+        if vertical {
+            if (axis[1][0] - axis[0][0]).hypot(axis[1][1] - axis[0][1]) > 1e-6 {
+                return Err("斜材への壁自重の投影には対応していません".into());
+            }
+            for p in band.region.iter_mut().flatten().flatten() {
+                p.swap(0, 1)
+            }
+        }
         let [start, end] = axis.map(|p| {
+            if vertical {
+                return p[2];
+            }
             (p[0] - self.origin_xy[0]) * self.axis_xy[0]
                 + (p[1] - self.origin_xy[1]) * self.axis_xy[1]
         });

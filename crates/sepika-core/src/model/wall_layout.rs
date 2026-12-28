@@ -34,18 +34,6 @@ pub struct WallLayout {
 }
 
 impl WallLayout {
-    pub fn check_analysis(&self, g: &WallDiagram) -> Result<(), String> {
-        let id = self.id.0;
-        if self.divided() {
-            return Err(format!("壁版 #{id} の開口際スリット・直接配置した分割壁は各部の荷重伝達と剛性が未対応です。解析できません"));
-        }
-        if g.offset_mm != 0. {
-            return Err(format!(
-                "壁版 #{id} の偏心に対する剛体接続が未対応です。解析できません"
-            ));
-        }
-        Ok(())
-    }
     pub fn new(id: WallPlateId) -> Self {
         Self {
             id,
@@ -71,6 +59,7 @@ pub struct WallPart {
     pub label: Point,
     /// 始端柱、終端柱、下梁、上梁の順。
     pub connected: [bool; 4],
+    pub(crate) cells_mm: Vec<Rect>,
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +75,34 @@ pub struct WallDiagram {
 }
 
 impl WallDiagram {
+    /// 外周との連続した取付区間。柱は下端、梁は始端柱を原点とする（mm）。
+    pub fn contacts_mm(&self, part: &WallPart, side: usize) -> Vec<[f64; 2]> {
+        if !part.connected.get(side).copied().unwrap_or(false) {
+            return vec![];
+        }
+        let mut spans = part
+            .cells_mm
+            .iter()
+            .filter_map(|&[x, z, r, t]| match side {
+                0 if x == 0. => Some([z, t]),
+                1 if r == self.width_mm => Some([z, t]),
+                2 if z == 0. => Some([x, r]),
+                3 if t == self.height_mm => Some([x, r]),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut merged: Vec<[f64; 2]> = vec![];
+        for [a, b] in spans {
+            if let Some(last) = merged.last_mut().filter(|s| s[1] == a) {
+                last[1] = b
+            } else {
+                merged.push([a, b])
+            }
+        }
+        merged
+    }
+
     pub fn point(&self, x_mm: f64, z_mm: f64) -> Point {
         let [a, b, _, _] = self.corners;
         [
@@ -145,6 +162,7 @@ impl WallDiagram {
             area_mm2,
             label,
             connected,
+            cells_mm: rects.to_vec(),
         }
     }
 }
@@ -166,12 +184,27 @@ impl Model {
     }
 
     pub fn validate_wall_layouts(&self) -> Result<(), String> {
-        self.validate_layouts(false)
+        self.check_wall_layout_analysis()
+    }
+    pub fn needs_wall_segments(&self) -> bool {
+        self.wall_layouts
+            .iter()
+            .any(|r| r.divided() || self.wall_arm_mm(r.id) != Ok([0.; 3]))
+    }
+    pub fn wall_divided(&self, id: WallPlateId) -> bool {
+        self.wall_layout(id).is_some_and(WallLayout::divided)
+    }
+    pub fn wall_arm_mm(&self, id: WallPlateId) -> Result<Point, String> {
+        if self
+            .wall_layout(id)
+            .is_none_or(|r| r.alignment == WallAlignment::Center)
+        {
+            return Ok([0.; 3]);
+        }
+        let g = self.wall_diagram(self.wall_plate(id).ok_or("壁版がありません")?)?;
+        Ok(g.normal.map(|v| v * g.offset_mm))
     }
     pub fn check_wall_layout_analysis(&self) -> Result<(), String> {
-        self.validate_layouts(true)
-    }
-    fn validate_layouts(&self, analysis: bool) -> Result<(), String> {
         let mut ids = std::collections::HashSet::new();
         let mut symbols = std::collections::HashMap::new();
         for row in &self.wall_layouts {
@@ -195,12 +228,8 @@ impl Model {
                     ));
                 }
             }
-            let diagram = self
-                .wall_diagram(p)
+            self.wall_diagram(p)
                 .map_err(|e| format!("壁版 #{}　{e}", p.id.0))?;
-            if analysis {
-                row.check_analysis(&diagram)?;
-            }
         }
         Ok(())
     }

@@ -56,11 +56,7 @@ pub fn preview(model: &Model) -> Vec<WallPreview> {
             });
             let diagram = model.wall_diagram(plate);
             let detail = model.wall_layout(plate.id);
-            let divided = detail.is_some_and(|d| d.divided());
-            let mut issue = detail.and_then(|row| match &diagram {
-                Ok(g) => row.check_analysis(g).err(),
-                Err(reason) => Some(reason.clone()),
-            });
+            let mut issue = detail.and_then(|_| diagram.as_ref().err().cloned());
             let seismic = if issue.is_some() || plate.section.is_none() {
                 None
             } else if let Some(e) = sources[plate.id.index()] {
@@ -69,11 +65,7 @@ pub fn preview(model: &Model) -> Vec<WallPreview> {
             } else {
                 Some(false)
             };
-            let support = if divided {
-                Err("各部分の接続先を確認してください".into())
-            } else {
-                support_ratios(model, plate)
-            };
+            let support = support_ratios(model, plate);
             WallPreview {
                 intended,
                 seismic,

@@ -315,7 +315,8 @@ impl Model {
     /// 3D ビューの壁版描画（要素として描かれる壁版を除くため）・
     /// モデルタブ「壁版」の「解析要素」列が同じ答えを見る。
     pub fn wall_plate_becomes_element(&self, plate: &WallPlate) -> bool {
-        self.wall_plate_covers_region(plate)
+        !self.wall_divided(plate.id)
+            && self.wall_plate_covers_region(plate)
             && plate.section.is_some()
             && !self.wall_plate_uses_steel(plate)
     }

@@ -533,7 +533,7 @@ impl Controls<'_, '_> {
             if m.element.is_some() && m.reference.len() == 2 {
                 attrs.extend([Support(0), Support(1)]);
                 if matches!(m.kind, "柱" | "大梁") {
-                    attrs.push(Zone)
+                    attrs.extend([Zone, SlitFactors])
                 }
             }
             if !attrs.is_empty() {

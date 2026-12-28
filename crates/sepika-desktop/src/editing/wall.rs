@@ -429,7 +429,7 @@ pub fn edit(
             w.finish_intensity() * 1000.
         ));
     }
-    if !layout.divided() {
+    {
         let support = sepika_app::wall_input::support_ratios(&candidate, &w);
         if p == Weight && mode != 0 {
             support.as_ref().map_err(|e| anyhow!("{e}"))?;

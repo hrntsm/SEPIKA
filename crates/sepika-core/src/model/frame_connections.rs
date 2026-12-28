@@ -38,6 +38,8 @@ pub struct FrameSegment {
     pub nodes: [NodeId; 2],
     pub range_mm: [f64; 2],
     pub original_ends: [bool; 2],
+    /// 分割壁が取り付く局所 y・z 方向。
+    pub wall_planes: [bool; 2],
 }
 
 /// 節点番号は入力節点に続いて交差節点を採番。区間は元材の i 端からの順。
@@ -45,6 +47,8 @@ pub struct FrameSegment {
 pub struct FrameTopology {
     pub nodes_mm: Vec<[f64; 3]>,
     pub segments: BTreeMap<ElemId, Vec<FrameSegment>>,
+    /// 全幅にわたって梁だけに取り付く矩形の腰壁・垂れ壁の軸基準高さ [mm]。
+    pub full_strips_mm: BTreeMap<ElemId, [f64; 2]>,
 }
 
 fn fraction(a: [f64; 3], b: [f64; 3], q: [f64; 3]) -> Option<f64> {
@@ -251,6 +255,100 @@ impl Model {
                 }
             }
         }
+        let mut attachments: BTreeMap<ElemId, Vec<(usize, [f64; 2])>> = BTreeMap::new();
+        for row in self.wall_layouts.iter().filter(|row| row.divided()) {
+            let plate = self.wall_plate(row.id).ok_or("壁版がありません")?;
+            let g = self.wall_diagram(plate)?;
+            let region = self
+                .wall_plate_assignment_region(row.id)
+                .ok_or("壁の割当先がありません")?;
+            for side in 0..4 {
+                let intervals = g
+                    .parts
+                    .iter()
+                    .flat_map(|p| g.contacts_mm(p, side))
+                    .collect::<Vec<_>>();
+                if intervals.is_empty() {
+                    continue;
+                }
+                let edge = region.boundary[g.boundary_indices[side]];
+                let SupportMemberId::Primary(id) = edge.support else {
+                    return Err(format!(
+                        "壁版 #{} の分割壁は柱・大梁へ取り付けてください",
+                        row.id.0
+                    ));
+                };
+                let [a, b] = self.input_line(id, ElementKind::Beam)?;
+                let e = self.element(id).ok_or("取付部材がありません")?;
+                let axes = crate::geom::vec3::local_frame_axes(a, b, e.local_axis.ref_vector)?;
+                let direction = if side < 2 {
+                    [g.normal[1], -g.normal[0], 0.]
+                } else {
+                    [0., 0., 1.]
+                };
+                let plane = (0..2)
+                    .find(|&k| dot(axes[1 + k], direction).abs() > 1. - 1e-10)
+                    .ok_or_else(|| {
+                        format!("部材 #{} の局所軸が分割壁の面内方向と一致しません", id.0)
+                    })?;
+                if side >= 2
+                    && plane == 0
+                    && g.offset_mm == 0.
+                    && intervals == [[0., g.width_mm]]
+                    && (dist(a, b) - g.width_mm).abs() < EPS_MM
+                    && e.end_offsets_mm == [[0.; 3]; 2]
+                    && self.element_section(e).is_some_and(|s| {
+                        matches!(
+                            s.shape,
+                            Some(crate::section_shape::SectionShape::RcBeamRect { .. })
+                        )
+                    })
+                {
+                    if let Some(part) = g.parts.iter().find(|p| {
+                        p.connected[side] && p.connected.iter().filter(|&&x| x).count() == 1
+                    }) {
+                        let height_mm = part
+                            .cells_mm
+                            .iter()
+                            .map(|&[_, z, _, t]| if side == 2 { t } else { g.height_mm - z })
+                            .fold(0., f64::max);
+                        if (height_mm * g.width_mm - part.area_mm2).abs() < EPS_MM {
+                            result.full_strips_mm.entry(id).or_default()[side - 2] = height_mm;
+                        }
+                    }
+                }
+                let base = g.corners[[0, 1, 0, 3][side]];
+                let base = sub(base, scale(g.normal, g.offset_mm));
+                let along = if side < 2 {
+                    [0., 0., 1.]
+                } else {
+                    [g.normal[1], -g.normal[0], 0.]
+                };
+                for span in intervals {
+                    let mut range = span.map(|v| dot(sub(add(base, scale(along, v)), a), axes[0]));
+                    range.sort_by(f64::total_cmp);
+                    attachments.entry(id).or_default().push((plane, range));
+                    for x in range {
+                        if x <= EPS_MM || x >= dist(a, b) - EPS_MM {
+                            continue;
+                        }
+                        let q = add(a, scale(axes[0], x));
+                        let ids = cuts.entry(id).or_default();
+                        if ids
+                            .iter()
+                            .any(|n| dist(result.nodes_mm[n.index()], q) <= EPS_MM)
+                        {
+                            continue;
+                        }
+                        ids.push(NodeId(result.nodes_mm.len() as u32));
+                        result.nodes_mm.push(q);
+                    }
+                }
+            }
+        }
+        result
+            .full_strips_mm
+            .retain(|id, h| attachments[id].len() == h.iter().filter(|&&v| v > 0.).count());
         for e in &self.elements {
             if !matches!(e.kind, ElementKind::Beam | ElementKind::Brace) || e.nodes.len() != 2 {
                 continue;
@@ -283,6 +381,13 @@ impl Model {
                     nodes: [first, last],
                     range_mm,
                     original_ends: [first == i, last == j],
+                    wall_planes: std::array::from_fn(|k| {
+                        attachments.get(&e.id).is_some_and(|rows| {
+                            rows.iter().any(|&(p, [a, b])| {
+                                p == k && a <= range_mm[0] + EPS_MM && b >= range_mm[1] - EPS_MM
+                            })
+                        })
+                    }),
                 });
             }
             result.segments.insert(e.id, parts);
@@ -301,6 +406,9 @@ impl Model {
     /// 分割区間を従来の独立部材として計算すると荷重・材端条件・検定長が変わるため止める。
     pub fn check_frame_analysis(&self) -> Result<(), String> {
         self.check_wall_layout_analysis()?;
+        if self.needs_wall_segments() {
+            return Err("分割壁・偏心壁は区間対応の線形応力解析を使用してください".into());
+        }
         if !self.edge_slabs.is_empty() {
             return Err(
                 "張出し床板を含む場合は新UIの区間対応の線形応力解析を使用してください".into(),
@@ -322,16 +430,33 @@ impl Model {
         self.check_wall_layout_analysis()?;
         self.resolve_girder_profiles()?;
         let topology = self.frame_topology()?;
-        if self.frame_connections.iter().all(|c| {
-            matches!(
-                c,
-                FrameConnection::Crossing {
-                    transfer: false,
-                    buckling_restraint: false,
-                    ..
+        if self.stress_cfg.rc_frame_stiffness.slit != SlitStiffness::WeightOnly {
+            for (&id, segments) in &topology.segments {
+                for (plane, axis) in ["y", "z"].into_iter().enumerate() {
+                    if segments.iter().any(|s| s.wall_planes[plane])
+                        && !(plane == 0
+                            && topology.full_strips_mm.contains_key(&id)
+                            && self.slit_factors(id)[plane].is_none())
+                        && self.slit_factors(id)[plane]
+                            .is_none_or(|v| v.iter().any(|x| !x.is_finite() || *x <= 0.))
+                    {
+                        return Err(format!("開口際・直接配置の分割壁　部材 #{} 局所{axis}方向のEI・GA倍率に正の有限値を指定してください",id.0));
+                    }
                 }
-            )
-        }) {
+            }
+        }
+        if !self.wall_layouts.iter().any(WallLayout::divided)
+            && self.frame_connections.iter().all(|c| {
+                matches!(
+                    c,
+                    FrameConnection::Crossing {
+                        transfer: false,
+                        buckling_restraint: false,
+                        ..
+                    }
+                )
+            })
+        {
             return Ok(topology);
         }
         // 入力直後は壁版の割当だけがあり、壁領域の所属は準備計算前のことがある。

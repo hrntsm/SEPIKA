@@ -210,6 +210,7 @@ pub fn compute_gravity_auto_load_cases(model: &Model) -> Result<AutoLoadComputeR
     for b in &base.member {
         let matched = wall_members.iter_mut().find(|w| {
             w.elem == b.elem
+                && w.wall_arm_mm == b.wall_arm_mm
                 && w.dir == b.dir
                 && match (&w.kind, &b.kind) {
                     (MemberLoadKind::Point { a, .. }, MemberLoadKind::Point { a: c, .. }) => a == c,
@@ -1377,6 +1378,7 @@ mod nodal_reaction_tests {
             ..Default::default()
         };
         let bl = sepika_load::floor::BeamLoad {
+            wall_arm_mm: [0.; 3],
             elem: ElemId(u32::MAX),
             target: LoadTarget::Span {
                 nodes: [NodeId(0), NodeId(2)],

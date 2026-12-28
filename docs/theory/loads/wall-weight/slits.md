@@ -35,8 +35,22 @@
 （[壁エレメントモデル](../../elements/05_壁エレメントモデル.md)）。
 切れた辺があると、壁が負担した面内せん断を周辺の柱梁へ伝えられないためです。
 
+## 開口際で分割した壁と直接配置した壁
+
+新デスクトップ版の完全スリットで分けた各部分について、外周の縁切り後に残る接続辺を求めます。接続が一辺だけならその辺に全量を伝えます。複数辺なら既存の上下梁方式または任意辺負担率を適用します。負担率が接続先と矛盾する場合は計算を停止します。
+
+開口を除いた各部分と壁の内法領域の共通部分に、躯体と仕上げの重量強度を乗じます。直接配置では配置した矩形だけを使います。柱には水平、梁には鉛直に投影して部材荷重を生成します。階高中央方式は上下の高さ帯を別々に投影します。投影先がその部分の取付区間から外れる場合は、支持辺を確認するよう Error を表示します。階重量は支持先への分配と独立に実領域で積分します。開口部重量は作用位置が定まらず分割先を特定できないため、分割壁では Error とします。
+
+分割した雑壁は四隅をつなぐ壁エレメントの生成対象から除きます。柱・大梁の取付区間だけに、局所変位方向別の EI・GA 倍率を一度適用します。部材別指定を優先します。自動評価は偏心がなく矩形の腰壁・垂れ壁が矩形 RC 大梁だけに全幅で取り付く場合に限り、[既存の適用条件](../../elements/beam/infill-wall.md)を確認します。部分取付に全幅の式を使うと剛性や応力分担を誤るおそれがあります。「重量のみ」では剛性を加算しません。
+
+## 壁偏心
+
+壁エレメントの各隅に対し、架構節点から壁芯までの位置ベクトルを **r** とします。壁側並進は節点並進に節点回転と **r** の外積を加えます。力を戻すときは **r** と作用力の外積を節点モーメントに加えます。剛域長は変更しません。壁自重も支持材軸からの偏心を保ち、分布モーメントを等価節点荷重と切断位置までのつり合いに含めます。
+
+分割壁・偏心壁の適用先は主架構の柱・大梁と区間対応の線形応力解析です。分割壁の倍率は支持材の面内剛性を表し、壁単独の面外変形や局部応力は求めません。ねじり耐力とねじりを含む組合せの検定は対象外です。
+
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-core/src/model/wall_plate.rs`、`crates/sepika-element/src/wall/misc_wall.rs`。
+**実装参照**：`crates/sepika-core/src/model/wall_plate.rs`、`crates/sepika-element/src/wall/misc_wall.rs`、`crates/sepika-core/src/model/wall_weight.rs`、`crates/sepika-load/src/wall_plate_load.rs`、`crates/sepika-core/src/model/frame_connections.rs`、`crates/sepika-element/src/frame/beam/slit.rs`、`crates/sepika-solver/src/statics/linear/segments.rs`、`crates/sepika-element/src/frame/member_load.rs`、`crates/sepika-element/src/wall/wall_element.rs`。
 
 </div>

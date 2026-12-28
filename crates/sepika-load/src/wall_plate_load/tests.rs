@@ -217,6 +217,43 @@ fn missing_clear_width_support_blocks_the_post_that_needs_the_wall_load() {
 }
 
 #[test]
+fn 分割壁は単独の接続柱へ全量を渡し複数辺の場合は負担率を検証する() {
+    use sepika_core::model::{WallAlignment, WallLayout};
+    let mut model = bay();
+    model.materials[0].density = 24e-6 / sepika_core::units::GRAVITY_MM_S2;
+    add_plate(&mut model, 0, [0, 1, 2, 3], [1., 0., 0., 0.]);
+    let mut row = WallLayout::new(WallPlateId(0));
+    row.alignment = WallAlignment::Offset(-125.);
+    row.rectangles_mm = vec![[0., 500., 1000., 2500.], [3000., 2000., 4000., 3000.]];
+    model.put_wall_layout(row);
+    assert!(dl_ratios(&model, &model.wall_plates[0])
+        .unwrap_err()
+        .contains("矛盾"));
+    model.wall_plates[0].self_weight_shares = vec![0., 0.25, 0.75, 0.];
+    let loads = distribute_enclosed_wall_plates(&model).unwrap();
+    assert_eq!(loads.primary.len(), 3);
+    for (id, weight_n, lo, hi) in [
+        (0, 7200., 1. / 6., 5. / 6.),
+        (1, 900., 2. / 3., 1.),
+        (3, 2700., 0.75, 1.),
+    ] {
+        let beam = loads.primary.iter().find(|l| l.elem == ElemId(id)).unwrap();
+        assert_eq!(beam.wall_arm_mm, [0., -125., 0.]);
+        assert!((beam.cmq.q_i + beam.cmq.q_j - weight_n).abs() < 0.01);
+        let LoadTarget::Span { t, .. } = beam.target else {
+            panic!()
+        };
+        assert!((t[0] - lo).abs() < 1e-6 && (t[1] - hi).abs() < 1e-6);
+    }
+    let weight = model.wall_weight(&model.wall_plates[0]).unwrap();
+    assert_eq!(weight.totals.matrix_n, 0.);
+    assert!((weight.totals.design_n - 10800.).abs() < 0.01);
+    let band = weight.story_band(-1., 3001.).unwrap();
+    assert!((band.center_xy_mm[0] - 1500.).abs() < 1e-3);
+    assert!((band.center_xy_mm[1] + 125.).abs() < 1e-6);
+}
+
+#[test]
 fn 領域を覆う壁版も明示dl支持へ一度だけ分配する() {
     let mut m = bay();
     add_plate(&mut m, 0, [0, 1, 2, 3], [1.0, 0.0, 0.0, 0.0]);

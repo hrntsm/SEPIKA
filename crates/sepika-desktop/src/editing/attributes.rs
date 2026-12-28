@@ -4,6 +4,7 @@ use super::*;
 pub enum Property {
     Support(usize),
     Zone,
+    SlitFactors,
     Transfer,
     Opening,
     Slit,
@@ -21,6 +22,7 @@ impl Property {
             Self::Support(0) => "i 端支点",
             Self::Support(_) => "j 端支点",
             Self::Zone => "剛域",
+            Self::SlitFactors => "壁倍率",
             Self::Transfer => "伝達方向",
             Self::Opening => "壁開口",
             Self::Slit => "外周スリット",
@@ -39,6 +41,9 @@ impl Property {
             }
             Self::Zone => {
                 "局所 y の i,j 端、局所 z の i,j 端の順で剛域長を mm で入力。自動に戻すと両端を再算定します。"
+            }
+            Self::SlitFactors => {
+                "取付方向を選択し、EI,GA の順で正の倍率を入力。例 1.5,1.2。空欄で指定を解除。分割壁は取付区間のみ有効です。"
             }
             Self::Transfer => "床板の荷重伝達方向を選択してください。",
             Self::Opening => {
@@ -75,6 +80,48 @@ impl Property {
                 f.checked = std::array::from_fn(|j| node.restraint.0 & (1 << j) != 0);
                 f.input = node.support_spring.map_or_else(String::new, values);
                 f.caption = format!("節点 #{}　選択した方向を固定", node.id.0);
+            }
+            Self::SlitFactors => {
+                let id = primary(model, m)?.id;
+                let spans = s
+                    .project
+                    .topology
+                    .segments
+                    .get(&id)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                f.labels = ["y", "z"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(k, axis)| {
+                        if spans.iter().any(|v| v.wall_planes[k]) {
+                            format!("局所 {axis}・取付")
+                        } else {
+                            format!("局所 {axis}")
+                        }
+                    })
+                    .collect();
+                let ranges = spans
+                    .iter()
+                    .filter(|v| v.wall_planes[index])
+                    .map(|v| {
+                        let [a, b] = v.range_mm;
+                        format!("{a:.1}～{b:.1}")
+                    })
+                    .collect::<Vec<_>>();
+                f.mode = index;
+                f.input = model.slit_factors(id)[index]
+                    .map(values)
+                    .unwrap_or_default();
+                f.caption = format!(
+                    "部材 #{}　EI・GA倍率　{}",
+                    id.0,
+                    model.stress_cfg.rc_frame_stiffness.slit.label()
+                );
+                if !ranges.is_empty() {
+                    f.caption
+                        .push_str(&format!("　取付区間 i 端から {} mm", ranges.join("、")));
+                }
             }
             Self::Zone => {
                 let z = primary(model, m)?.rigid_zone;
@@ -194,6 +241,39 @@ pub fn edit(
                 "節点 #{}　{fixed}　ばね {}",
                 node.0,
                 if spring.is_some() { input } else { "なし" }
+            )
+        }
+        Property::SlitFactors => {
+            let el = primary(model, m)?;
+            ensure!(
+                el.kind == ElementKind::Beam && mode < 2,
+                "柱・大梁と方向を選択してください"
+            );
+            let mut planes = model.slit_factors(el.id);
+            let pair = if input.trim().is_empty() {
+                None
+            } else {
+                let v = numbers::<2>(input)?;
+                ensure!(
+                    v.iter().all(|x| x.is_finite() && *x > 0.),
+                    "EI・GA倍率は正の有限値で指定してください"
+                );
+                Some(v)
+            };
+            ensure!(planes[mode] != pair, "変更はありません");
+            planes[mode] = pair;
+            d.ops.push(Box::new(SetSlitFactors {
+                elem: el.id,
+                planes,
+            }));
+            format!(
+                "局所{}　{}",
+                ["y", "z"][mode],
+                if pair.is_some() {
+                    input
+                } else {
+                    "指定解除"
+                }
             )
         }
         Property::Zone => {

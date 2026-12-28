@@ -139,6 +139,10 @@ fn support_label(support: sepika_core::model::SupportMemberId) -> String {
 /// 先頭のモデル検証（[`Model::validate`]）が失敗したときは、その 1 件だけを返して
 /// 打ち切る。
 pub fn model_issues(model: &Model) -> Vec<ModelIssue> {
+    assembled_issues(model, model)
+}
+
+fn assembled_issues(model: &Model, building: &Model) -> Vec<ModelIssue> {
     if let Err(error) = model.validate_frame_node_counts() {
         return vec![ModelIssue::model("D00001", error.to_string())];
     }
@@ -215,7 +219,7 @@ pub fn model_issues(model: &Model) -> Vec<ModelIssue> {
         issues.push(ModelIssue::model("D03000", reason));
     }
     member_wall_issues(model, &mut issues);
-    remaining_model_issues(model, issues)
+    remaining_model_issues(model, building, issues)
 }
 
 /// 部材単位の弾性準備診断を公開解析と同じ順で返す。
@@ -468,7 +472,11 @@ fn member_wall_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
     }
 }
 
-fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<ModelIssue> {
+fn remaining_model_issues(
+    model: &Model,
+    building: &Model,
+    mut issues: Vec<ModelIssue>,
+) -> Vec<ModelIssue> {
     for e in &model.elements {
         if e.kind == sepika_core::model::ElementKind::Wall {
             if let Err(message) = sepika_element::wall::shear_section::wall_shear_rigidity(e, model)
@@ -750,6 +758,8 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
     }
 
     {
+        // 支持辺は分割前の材軸全長を参照するため、解析区間の先頭要素では壁外形を復元できない。
+        let model = building;
         let skipped_no_section = model
             .wall_plates
             .iter()
@@ -795,7 +805,8 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
             .wall_plates
             .iter()
             .filter(|p| {
-                p.has_quad_boundary(model)
+                !model.wall_divided(p.id)
+                    && p.has_quad_boundary(model)
                     && p.slit.both_beam_faces()
                     && !(p.slit.column_face[0] != p.slit.column_face[1]
                         && p.has_valid_self_weight_shares(model)
@@ -1073,7 +1084,14 @@ pub(in crate::statics) fn precheck_model(model: &Model) -> Result<(), SolveError
     model
         .check_frame_analysis()
         .map_err(SolveError::InvalidInput)?;
-    match model_issues(model)
+    precheck_assembled(model, model)
+}
+
+pub(in crate::statics) fn precheck_assembled(
+    model: &Model,
+    building: &Model,
+) -> Result<(), SolveError> {
+    match assembled_issues(model, building)
         .into_iter()
         .find(|i| i.severity == IssueSeverity::Error)
     {

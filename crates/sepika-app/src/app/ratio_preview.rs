@@ -232,6 +232,7 @@ impl App {
                     .values()
                     .any(|parts| parts.len() > 1);
             if split
+                || model.needs_wall_segments()
                 || !model.edge_slabs.is_empty()
                 || !model.resolve_girder_profiles()?.is_empty()
                 || (model.beams().next().is_some()
