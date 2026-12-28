@@ -87,6 +87,14 @@ jobs:
           if [ -d target ]; then du -sh target; fi
       - name: ${{ matrix.name }}
         run: ${{ matrix.command }}
+      - name: Linux で GUI の起動と支援技術との通信を確認
+        if: matrix.name == 'GUI・Parquet'
+        env:
+          GSETTINGS_BACKEND: memory
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends at-spi2-core dbus-daemon libxkbcommon-x11-0 mesa-vulkan-drivers python3-dbus xauth xvfb
+          timeout 60s xvfb-run -a dbus-run-session -- /usr/bin/python3 crates/sepika-gui/tests/support/atspi.py
       - name: ディスク使用量（ビルド後）
         if: always()
         run: |
@@ -181,9 +189,7 @@ jobs:
         run: |
           # quick-xml の DoS（推移的依存の wayland-scanner / zbus_xml が ^0.39 を要求）は
           # 上流の更新待ちのため無視する。
-          # zbus 5 系の例外は accesskit_unix・atspi の修正版対応時に解除。2027-01-31 までに再確認（#2227）。
           cargo audit \
-            --ignore RUSTSEC-2026-0724 \
             --ignore RUSTSEC-2026-0194 \
             --ignore RUSTSEC-2026-0195
 

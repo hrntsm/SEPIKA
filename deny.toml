@@ -15,8 +15,6 @@ ignore = [
     "RUSTSEC-2026-0370", # zvariant: unmaintained
     "RUSTSEC-2026-0371", # zbus_names: unmaintained
     "RUSTSEC-2026-0372", # zvariant_derive: unmaintained
-    # accesskit_unix・atspi が修正版を利用可能になり次第解除。2027-01-31 までに再確認（#2227）。
-    "RUSTSEC-2026-0724", # zbus 5 系で D-Bus の受信が停止するおそれ
     # quick-xml の DoS 脆弱性。
     # wayland-scanner / zbus_xml（eframe 経由の推移的依存）の最新版が
     # まだ quick-xml ^0.39 を要求しているため、上流の更新待ち。
