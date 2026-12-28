@@ -56,6 +56,7 @@ mod tests {
             },
             rigid: RigidZone::default(),
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
+            rotations: [[None; 3]; 2],
             column_base: None,
             post_restraints: None,
             torsion_release: [false, false],

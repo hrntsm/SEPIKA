@@ -3,6 +3,34 @@
 use super::*;
 use sepika_core::ids::*;
 
+pub struct SetElasticMembers(pub Vec<sepika_core::model::ElasticMember>);
+
+impl EditCommand for SetElasticMembers {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        Box::new(Self(std::mem::replace(
+            &mut model.elastic_members,
+            self.0.clone(),
+        )))
+    }
+    fn label(&self) -> &str {
+        "材端条件・部材剛性の変更"
+    }
+}
+
+pub struct SetPanelOverrides(pub Vec<(NodeId, sepika_core::model::PanelZoneMode)>);
+
+impl EditCommand for SetPanelOverrides {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        Box::new(Self(std::mem::replace(
+            &mut model.panel_overrides,
+            self.0.clone(),
+        )))
+    }
+    fn label(&self) -> &str {
+        "節点別の仕口パネル設定"
+    }
+}
+
 /// 梁要素の方向別剛域長と各端の出所を設定する。
 pub struct SetMemberRigidZone {
     pub elem: ElemId,
@@ -23,6 +51,7 @@ impl EditCommand for SetMemberRigidZone {
             length_i: self.zone.length_i,
             length_j: self.zone.length_j,
             local_z_mm: self.zone.local_z_mm,
+            local_z_source: self.zone.local_z_source,
             source_i: self.zone.source_i,
             source_j: self.zone.source_j,
             ..old

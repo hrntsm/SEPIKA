@@ -71,7 +71,7 @@ impl Property {
                 "接続する部材で共有する節点です。ばねは X,Y,Z,Rx,Ry,Rz の順で N/mm・N·mm/rad。空欄でばねを解除。"
             }
             Self::Zone => {
-                "局所 y の i,j 端、局所 z の i,j 端の順で剛域長を mm で入力。自動に戻すと両端を再算定します。"
+                "局所 y の i,j 端、局所 z の i,j 端の順で剛域長を mm で入力。自動の欄は auto。例 auto,150,0,auto。"
             }
             Self::SlitFactors => {
                 "取付方向を選択し、EI,GA の順で正の倍率を入力。例 1.5,1.2。空欄で指定を解除。分割壁は取付区間のみ有効です。"
@@ -238,16 +238,30 @@ impl Property {
             Self::Zone => {
                 let z = primary(model, m)?.rigid_zone;
                 let [a, b] = z.local_z_mm.unwrap_or([z.length_i, z.length_j]);
-                f.input = values([z.length_i, z.length_j, a, b]);
+                let [y, other] = z.sources();
+                f.input = [z.length_i, z.length_j, a, b]
+                    .into_iter()
+                    .zip([y, other].into_iter().flatten())
+                    .map(|(v, src)| {
+                        if src == ZoneSource::Manual {
+                            v.to_string()
+                        } else {
+                            "auto".into()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
                 let source = |v| match v {
                     ZoneSource::Auto => "自動",
                     ZoneSource::RequiresManual => "要入力",
                     ZoneSource::Manual => "指定",
                 };
                 f.caption = format!(
-                    "現在　i 端 {} ／ j 端 {}",
-                    source(z.source_i),
-                    source(z.source_j)
+                    "i / j　y {} / {}　z {} / {}",
+                    source(y[0]),
+                    source(y[1]),
+                    source(other[0]),
+                    source(other[1])
                 );
                 f.labels = vec!["長さ指定".into(), "両端自動".into()];
             }
@@ -548,26 +562,39 @@ pub fn edit(
             ensure!(el.kind == ElementKind::Beam, "柱・大梁を選択してください");
             let mut zone = el.rigid_zone;
             let text = if mode == 1 {
-                zone.source_i = ZoneSource::Auto;
-                zone.source_j = ZoneSource::Auto;
+                zone.set_sources([[ZoneSource::Auto; 2]; 2]);
                 zone.length_i = 0.;
                 zone.length_j = 0.;
                 zone.local_z_mm = None;
                 "両端自動".into()
             } else {
-                let v = numbers::<4>(input)?;
+                let parts: Vec<_> = input
+                    .split([',', '、', ' '])
+                    .filter(|v| !v.is_empty())
+                    .collect();
+                ensure!(
+                    parts.len() == 4,
+                    "y の i,j、z の i,j に auto または mm 値を入力してください"
+                );
+                let mut v = [0.; 4];
+                let mut sources = [[ZoneSource::Auto; 2]; 2];
+                for (k, part) in parts.into_iter().enumerate() {
+                    if !part.eq_ignore_ascii_case("auto") && part != "自動" {
+                        v[k] = numbers::<1>(part)?[0];
+                        sources[k / 2][k % 2] = ZoneSource::Manual;
+                    }
+                }
                 let [i, j, a, b] = v;
                 let len = dist(m.actual[0], m.actual[1]);
                 ensure!(
                     v.iter().all(|x| *x >= 0.) && i + j < len && a + b < len,
                     "各方向で剛域長を非負、両端の合計を材長未満としてください"
                 );
-                zone.source_i = ZoneSource::Manual;
-                zone.source_j = ZoneSource::Manual;
+                zone.set_sources(sources);
                 zone.length_i = i;
                 zone.length_j = j;
                 zone.local_z_mm = Some([a, b]);
-                format!("両端指定　{input} mm")
+                format!("y・z 指定　{input} mm")
             };
             d.ops
                 .push(Box::new(SetMemberRigidZone { elem: el.id, zone }));

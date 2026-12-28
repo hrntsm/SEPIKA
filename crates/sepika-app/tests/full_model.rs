@@ -366,6 +366,7 @@ fn declare_analysis_beam_placements(model: &mut sepika_core::model::Model) {
     model.girder_slabs = SLAB_GIRDERS
         .into_iter()
         .map(|id| GirderSlabSetting {
+            bending_factor: None,
             elem: sepika_core::ids::ElemId(id),
             sides: Some(match id {
                 48 | 49 | 56 | 57 | 91..=93 => SlabAttachment::BothSides,

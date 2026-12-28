@@ -338,6 +338,9 @@ pub fn edit(s: &State, f: &Form, input: &str) -> Result<Draft> {
                 zone.length_j = y;
                 zone.source_j = ZoneSource::Manual;
             }
+            if let Some(z) = &mut zone.local_z_source {
+                z[side] = ZoneSource::Manual;
+            }
             zone.local_z_mm = Some(lengths);
             ensure!(
                 zone.bending_arms_mm()

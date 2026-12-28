@@ -1,4 +1,5 @@
 mod api;
+pub mod frame_input;
 pub mod wall_input;
 pub use api::{analysis, catalog, design, edit, geometry, ids, model, units};
 pub mod app;

@@ -23,7 +23,9 @@ pub fn ideal_buckling_conditions(model: &Model, elem: &ElementData) -> Option<(f
     if model.column_base_springs(elem).is_some() {
         return None;
     }
-    let rigid_connections = elem.end_cond == [EndCondition::Fixed; 2];
+    let rigid_connections = (0..2).all(|side| {
+        (1..3).all(|axis| model.rotation_condition(elem, side, axis) == EndCondition::Fixed)
+    });
     if elem.end_offsets_mm != [[0.0; 3]; 2]
         || model.analysis_rigid_zone(elem).panel_offset_i != 0.0
         || model.analysis_rigid_zone(elem).panel_offset_j != 0.0
@@ -146,9 +148,12 @@ fn joint_restraint(
     let condition = model
         .column_base_springs(column)
         .filter(|(side, _)| *side == i)
-        .map_or(column.end_cond[i], |(_, k)| EndCondition::SemiRigid {
-            k_theta: k.bending_nmm_rad[bending_axis],
-        });
+        .map_or(
+            model.rotation_condition(column, i, bending_axis + 1),
+            |(_, k)| EndCondition::SemiRigid {
+                k_theta: k.bending_nmm_rad[bending_axis],
+            },
+        );
     let spring = match condition {
         EndCondition::Pinned => return Some(0.),
         EndCondition::Fixed => f64::INFINITY,
@@ -178,7 +183,21 @@ fn joint_restraint(
         }
         let (axes, l_mm) = geometry(model, e)?;
         let near = usize::from(e.nodes[1] == node.id);
-        if e.end_cond[near] == EndCondition::Pinned
+        let condition = |side| {
+            let y = model.rotation_condition(e, side, 1);
+            let z = model.rotation_condition(e, side, 2);
+            if y == z || dot(axes[1], normal).abs() > 1. - EPS {
+                Some(y)
+            } else if dot(axes[2], normal).abs() > 1. - EPS {
+                Some(z)
+            } else {
+                None
+            }
+        };
+        if dot(axes[0], normal).abs() > 1. - EPS {
+            continue;
+        }
+        if condition(near)? == EndCondition::Pinned
             && !model
                 .column_base_springs(e)
                 .is_some_and(|(side, _)| side == near)
@@ -190,10 +209,7 @@ fn joint_restraint(
             continue;
         }
         let parallel = dot(axes[0], normal).abs();
-        if parallel > 1. - EPS {
-            continue;
-        }
-        if axes[0][2].abs() > EPS || parallel > EPS || e.end_cond[near] != EndCondition::Fixed {
+        if axes[0][2].abs() > EPS || parallel > EPS || condition(near)? != EndCondition::Fixed {
             return None;
         }
         let far = model.node(e.nodes[1 - near])?;
@@ -208,7 +224,7 @@ fn joint_restraint(
         {
             continue;
         }
-        let factor = match e.end_cond[1 - near] {
+        let factor = match condition(1 - near)? {
             EndCondition::Pinned => 0.5,
             EndCondition::Fixed if fixed_rotation(far, normal) => 2. / 3.,
             EndCondition::Fixed => 1.,

@@ -26,6 +26,7 @@ fn make_test_beam() -> BeamElement {
         },
         rigid: RigidZone::default(),
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
+        rotations: [[None; 3]; 2],
         column_base: None,
         post_restraints: None,
         torsion_release: [false, false],
@@ -426,6 +427,56 @@ fn split_rc_slab_side(model: &mut Model, side: usize, cuts: &[f64], thicknesses:
 }
 
 #[test]
+fn rc大梁の床板候補は連続した両側と片側を区別し部分取付きと段差を除外する() {
+    use sepika_core::model::{PlateAssignment, SlabAttachment};
+    let (mut m, data) = rc_slab_fixture();
+    let candidate = |model: &Model| stiffness_factors::slab_attachment_candidate(model, data.id);
+    assert_eq!(candidate(&m), Ok(Some(SlabAttachment::BothSides)));
+    m.floor_assignment_regions.regions[1].assignment = PlateAssignment::NoPlate;
+    m.slabs.pop();
+    m.floor_regions.clear();
+    assert_eq!(candidate(&m), Ok(Some(SlabAttachment::OneSide)));
+    let mut stepped = m.clone();
+    for n in &mut stepped.nodes {
+        n.coord[2] += 100.;
+    }
+    assert!(candidate(&stepped).is_err());
+    split_rc_slab_side(&mut m, 0, &[0., 0.5, 1.], &[150., 150.]);
+    assert_eq!(candidate(&m), Ok(Some(SlabAttachment::OneSide)));
+    m.floor_assignment_regions.regions[1].assignment = PlateAssignment::NoPlate;
+    m.slabs.pop();
+    assert!(candidate(&m).is_err());
+    assert!(m.girder_slabs.is_empty());
+}
+
+#[test]
+fn rc大梁の取付き倍率は既定値を置換し断面と自重は変えない() {
+    use sepika_core::model::SlabAttachment;
+    let (mut m, e) = rc_slab_fixture();
+    let bare = BeamElement::try_new(&e, &m).unwrap();
+    let mut setting = m.girder_slab(e.id);
+    setting.sides = Some(SlabAttachment::BothSides);
+    assert_eq!(setting.factor(), 2.);
+    setting.bending_factor = Some(1.25);
+    m.girder_slabs.push(setting);
+    let b = BeamElement::try_new(&e, &m).unwrap();
+    assert!((b.iz - 6_750_000_000.).abs() < 1e-5);
+    assert_eq!(
+        [b.iy, b.a, b.j, b.as_y, b.as_z],
+        [bare.iy, bare.a, bare.j, bare.as_y, bare.as_z]
+    );
+    assert_eq!(b.mass_properties, bare.mass_properties);
+    for invalid in [0., -1., f64::NAN] {
+        m.girder_slabs[0].bending_factor = Some(invalid);
+        assert!(m
+            .validate_reference_ids()
+            .unwrap_err()
+            .to_string()
+            .contains("スラブ倍率"));
+    }
+}
+
+#[test]
 fn rc_slab_subdivision_does_not_automatically_increase_stiffness() {
     let (mut m, data) = rc_slab_fixture();
     split_rc_slab_side(&mut m, 1, &[0.0, 0.7, 1.0], &[140.0, 340.0]);
@@ -448,6 +499,7 @@ fn specified_rc_slab_and_eccentric_connection_keep_independent_stiffness_and_mas
     baseline
         .girder_slabs
         .push(sepika_core::model::GirderSlabSetting {
+            bending_factor: None,
             elem: data.id,
             sides: Some(sepika_core::model::SlabAttachment::BothSides),
             perimeter: Default::default(),
@@ -500,6 +552,7 @@ fn rc_slab_geometry_is_checked_separately_from_frame_stiffness() {
     model
         .girder_slabs
         .push(sepika_core::model::GirderSlabSetting {
+            bending_factor: None,
             elem: data.id,
             sides: Some(sepika_core::model::SlabAttachment::OneSide),
             perimeter: Default::default(),
@@ -520,6 +573,7 @@ fn rc_slab_unequal_thickness_public_geometry_and_unchanged_properties() {
     model
         .girder_slabs
         .push(sepika_core::model::GirderSlabSetting {
+            bending_factor: None,
             elem: beam_data.id,
             sides: Some(sepika_core::model::SlabAttachment::BothSides),
             perimeter: Default::default(),

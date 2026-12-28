@@ -3,7 +3,9 @@ use crate::editing::attributes::{self, Fields, Property};
 use crate::editing::{self, Draft, RegionId, Snap, Tool};
 use crate::editing::{connections, foundation, loads, weights};
 mod column_base_panel;
+mod frame_panel;
 mod levels_panel;
+use crate::editing::frame as frame_edit;
 mod materials_panel;
 use crate::editing::column_base;
 use crate::editing::levels;
@@ -26,6 +28,7 @@ pub(super) enum Command {
     Foundation(foundation::Pick),
     ColumnBase(column_base::Pick),
     Levels(levels::Pick),
+    FramePick(frame_edit::Pick),
     Materials(materials::Pick),
     SharedResize,
     ProfileEnd(usize),
@@ -68,6 +71,7 @@ pub(super) struct Editor {
     foundation: foundation::Form,
     column_base: column_base::Form,
     levels: levels::Form,
+    frame: frame_edit::Form,
     materials: materials::Form,
     pub guard: Option<Guard>,
     section: Option<SectionId>,
@@ -143,6 +147,9 @@ impl Editor {
         self.draft = Draft::default();
     }
     pub(super) fn input_changed(&mut self) {
+        if self.frame.choice == Some(frame_edit::Pick::Reset) {
+            self.frame.choice = None;
+        }
         self.loads.delete = false;
         self.repairs.clear();
         if !self.draft.ops.is_empty() {
@@ -645,6 +652,11 @@ impl Shell {
                 self.editor.mode = 0;
                 return Ok("共有先すべての寸法を変更します。対象を確認してください".into());
             }
+            FramePick(pick) => {
+                self.editor.reset_draft();
+                self.command = self.editor.frame.pick(&self.state, pick)?;
+                self.editor.tool = Some(Tool::Frame(self.editor.frame.page));
+            }
             Materials(pick) => {
                 self.editor.reset_draft();
                 self.command.clear();
@@ -741,6 +753,10 @@ impl Shell {
                             editor.targets[1] = *buckling_restraint;
                         }
                     }
+                }
+                if let Tool::Frame(page) = t {
+                    s.stage = 2;
+                    (editor.frame, self.command) = frame_edit::Form::begin(s, page);
                 }
                 if t == Tool::Materials {
                     editor.materials = materials::Form::begin(s);
@@ -939,6 +955,8 @@ impl Shell {
                 connections::crossing(&self.state, e.targets[0], e.targets[1], e.mode == 1)?
             } else if let Tool::Attachment(index) = t {
                 connections::change_attachment(&self.state, index, &self.command, e.mode == 1)?
+            } else if matches!(t, Tool::Frame(_)) {
+                frame_edit::edit(&self.state, &e.frame, &self.command)?
             } else if t == Tool::Materials {
                 materials::edit(&self.state, &e.materials, &self.command)?
             } else if t == Tool::Levels {
@@ -1041,7 +1059,16 @@ impl Shell {
         self.editor.reset_draft();
         let result = self.state.project.commit(draft.ops, t.name());
         result?;
-        if t == Tool::Materials {
+        if let Tool::Frame(page) = t {
+            let selected = self
+                .state
+                .selected
+                .map(|i| self.state.project.members[i].key.clone());
+            self.refresh_after_edit(selected.as_slice());
+            let side = self.editor.frame.side;
+            (self.editor.frame, self.command) = frame_edit::Form::begin(&self.state, page);
+            self.editor.frame.side = side;
+        } else if t == Tool::Materials {
             let selected = self
                 .state
                 .selected
@@ -1054,7 +1081,7 @@ impl Shell {
         } else {
             self.refresh_after_edit(&draft.select);
         }
-        if t != Tool::Materials && !proceed {
+        if !matches!(t, Tool::Materials | Tool::Frame(_)) && !proceed {
             self.editor = Editor::default()
         } else if matches!(t, Tool::Girder | Tool::Brace)
             && let Some(end) = last
@@ -1387,6 +1414,7 @@ impl Controls<'_, '_> {
             Tool::Attachment(_) => {
                 "i2400、j900、1/3、mid（中央）、X2、@補助レベル名、fix（座標保持）のいずれかを入力。解除時は節点を残します。"
             }
+            Tool::Frame(_) => "1項目ずつ変更します。Enter で確認し、もう一度 Enter で確定します。",
             Tool::Materials => {
                 "材料を物件に登録し、標準または断面に指定します。Enter で変更内容を確認します。"
             }
@@ -1454,6 +1482,9 @@ impl Controls<'_, '_> {
         }
         if t == Tool::Levels {
             box_ = box_.child(self.level_fields());
+        }
+        if matches!(t, Tool::Frame(_)) {
+            box_ = box_.child(self.frame_fields(input));
         }
         if t == Tool::Materials {
             box_ = box_.child(self.material_fields());

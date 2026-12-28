@@ -34,8 +34,8 @@
 use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Model, PanelZoneMode,
-    SecondaryMemberKind, SupportMemberId,
+    ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Model, SecondaryMemberKind,
+    SupportMemberId,
 };
 use sepika_core::panel_zone::{
     is_horizontal_or_vertical_member, member_orientation, panel_connection_offset,
@@ -195,6 +195,9 @@ fn panel_at(
     adjacency: &NodeAdjacency,
     node: NodeId,
 ) -> Result<Option<(GeneratedPanel, Vec<NodeId>)>, String> {
+    if !model.panel_mode(node).is_enabled() {
+        return Ok(None);
+    }
     let joint = match resolve_panel_analysis_joint(model, node, adjacency.elements_at(model, node))
     {
         Ok(joint) => joint,
@@ -285,12 +288,12 @@ pub fn clear_generated_panels(model: &mut Model) -> Result<(), String> {
 
 /// モデルの仕口パネル要素を再生成する（冪等）。
 ///
-/// `Model::panel_zone` が [`PanelZoneMode::None`] のときは既存のパネルを取り除く
-/// だけで、新しいパネルは生成しない。
+/// 節点別指定を建物共通の生成条件より優先する。
 ///
 /// 戻り値は生成したパネルの諸元（節点 index の昇順）。参照の検査に失敗した場合はモデルを変更しない。
 pub fn apply_auto_panel_zones(model: &mut Model) -> Result<Vec<GeneratedPanel>, String> {
-    if model.panel_zone != PanelZoneMode::Model {
+    model.validate_panel_overrides()?;
+    if !model.panels_enabled() {
         clear_generated_panels(model)?;
         return Ok(Vec::new());
     }
@@ -342,8 +345,8 @@ mod tests {
     use super::*;
     use sepika_core::dof::Dof6Mask;
     use sepika_core::ids::{MaterialId, SectionId};
-    use sepika_core::model::MaterialCategory;
     use sepika_core::model::{FrameSectionUse, Material, Node, Section};
+    use sepika_core::model::{MaterialCategory, PanelZoneMode};
     use sepika_core::panel_zone::resolve_panel_joint;
 
     use sepika_core::section_shape::SectionShape;
@@ -656,6 +659,28 @@ mod tests {
 
         let panels = apply_auto_panel_zones(&mut model).unwrap();
         assert!(panels.is_empty(), "RC 梁が 1 本でも混じれば対象外");
+    }
+
+    #[test]
+    fn 仕口の個別指定は共通条件より優先し解除後に偏心も戻る() {
+        let mut m = l_frame(SectionShape::SteelBox {
+            height: 400.,
+            width: 200.,
+            thick: 12.,
+            horizontal_thick: 12.,
+            corner_r: Some(0.),
+        });
+        let node = m.elements[0].nodes[0];
+        m.panel_overrides.push((node, PanelZoneMode::None));
+        assert!(apply_auto_panel_zones(&mut m).unwrap().is_empty());
+        assert_eq!(m.elements[0].rigid_zone.panel_offset_i, 0.);
+        m.panel_zone = PanelZoneMode::None;
+        m.panel_overrides[0].1 = PanelZoneMode::Model;
+        assert_eq!(apply_auto_panel_zones(&mut m).unwrap()[0].node, node);
+        assert!(m.elements[0].rigid_zone.panel_offset_i > 0.);
+        m.panel_overrides.clear();
+        assert!(apply_auto_panel_zones(&mut m).unwrap().is_empty());
+        assert_eq!(m.elements[0].rigid_zone.panel_offset_i, 0.);
     }
 
     #[test]

@@ -97,29 +97,18 @@ impl BeamElement {
     }
 
     pub(crate) fn checked_stiffness_flex_raw(&self) -> Result<LocalMat, String> {
-        if [self.rigid.source_i, self.rigid.source_j]
-            .contains(&sepika_core::model::ZoneSource::RequiresManual)
+        if self
+            .rigid
+            .sources()
+            .iter()
+            .any(|pair| pair.contains(&sepika_core::model::ZoneSource::RequiresManual))
         {
             return Err(format!(
                 "部材 ID {} は直交材の局所 y・z 方向への投影が等しいため剛域長の手動指定が必要です",
                 self.id.0
             ));
         }
-        if let Some(z) = self.rigid.local_z_mm {
-            let y = [self.rigid.length_i, self.rigid.length_j];
-            if y.into_iter().chain(z).any(|x| !x.is_finite() || x < 0.)
-                || self
-                    .rigid
-                    .bending_arms_mm()
-                    .iter()
-                    .any(|[i, j]| self.length - i - j <= 1e-9 * self.length)
-            {
-                return Err(format!(
-                    "部材 ID {} の方向別剛域長は非負の有限値で、各方向に可撓部が必要です",
-                    self.id.0
-                ));
-            }
-        }
+        self.rigid.validate_bending_arms(self.length, self.id)?;
         let raw = self.local_stiffness_flex_raw();
         if let Some((index, value)) = raw.data.iter().enumerate().find(|(_, v)| !v.is_finite()) {
             let operation = match (index / 12, index % 12) {
@@ -171,6 +160,19 @@ impl BeamElement {
             .into_iter()
             .map(|r| (r.dof, r.spring))
             .collect();
+        for (side, end) in self.rotations.iter().enumerate() {
+            for (axis, &condition) in end.iter().enumerate() {
+                let Some(condition) = condition else { continue };
+                let dof = side * 6 + 3 + axis;
+                releases.retain(|(d, _)| *d != dof);
+                if axis == 0 && !(self.j > 0. && self.g > 0.) {
+                    continue;
+                }
+                if let Some(k) = crate::frame::rotation_spring(condition, false) {
+                    releases.push((dof, k));
+                }
+            }
+        }
         if let Some((side, k)) = self.column_base {
             let start = side * 6;
             releases.retain(|(dof, _)| *dof != start + 4 && *dof != start + 5);

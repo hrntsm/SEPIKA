@@ -73,8 +73,14 @@ impl BeamElement {
             Some(_) if self.post_restraints.is_some() => {
                 return Err("間柱の個別拘束と壁側柱の解放は併用できません".into())
             }
+            Some(_) if self.rotations != [[None; 3]; 2] => {
+                return Err("壁側柱の解放と個別回転条件は併用できません".into())
+            }
             Some(connection) => connection,
-            None if self.post_restraints.is_some() || self.column_base.is_some() => {
+            None if self.rotations != [[None; 3]; 2]
+                || self.post_restraints.is_some()
+                || self.column_base.is_some() =>
+            {
                 ReleaseConnection::free_components(&self.end_releases())
             }
             None => ReleaseConnection::from_end_conditions(

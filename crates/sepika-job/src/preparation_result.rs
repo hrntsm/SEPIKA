@@ -550,7 +550,7 @@ pub fn build_preparation_result(
                 k_panel: p.k_panel,
             })
             .collect(),
-        panel_modeling_enabled: model.panel_zone.is_enabled(),
+        panel_modeling_enabled: model.panels_enabled(),
         load_cases: build_prep_load_cases(model),
         diag_errors,
         diag_warnings,
@@ -700,7 +700,10 @@ fn build_prep_rigid_zones(model: &Model) -> (Vec<PrepRigidZoneRow>, usize) {
         if rz.length_i <= 0.0
             && rz.length_j <= 0.0
             && rz.local_z_lengths_mm().iter().all(|&length| length <= 0.)
-            && ![rz.source_i, rz.source_j].contains(&ZoneSource::RequiresManual)
+            && !rz
+                .sources()
+                .iter()
+                .any(|p| p.contains(&ZoneSource::RequiresManual))
             && rz.panel_offset_i <= 0.
             && rz.panel_offset_j <= 0.
             && rz.face_i_or_zero() <= 0.0
@@ -733,8 +736,8 @@ fn build_prep_rigid_zones(model: &Model) -> (Vec<PrepRigidZoneRow>, usize) {
                 length,
                 zone_i,
                 zone_j,
-                source_i: rz.source_i,
-                source_j: rz.source_j,
+                source_i: rz.sources()[usize::from(direction == 'z')][0],
+                source_j: rz.sources()[usize::from(direction == 'z')][1],
                 face_i: rz.face_i_or_zero(),
                 face_j: rz.face_j_or_zero(),
                 panel_offset_i: rz.panel_offset_i,
@@ -761,6 +764,9 @@ fn build_prep_torsion_skipped(model: &Model) -> Vec<PrepTorsionSkipRow> {
     use sepika_element::frame::beam::TorsionReleaseSkip;
     let mut rows = Vec::new();
     for e in &model.elements {
+        if model.elastic_member(e.id).rotations[0][0].is_some() {
+            continue;
+        }
         let Some(TorsionReleaseSkip::UnrestrainedRotation { node }) =
             sepika_element::frame::beam::i_end_torsion_release_skip(e, model)
         else {

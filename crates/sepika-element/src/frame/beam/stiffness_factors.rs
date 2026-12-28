@@ -257,6 +257,25 @@ fn average_slab_side(mut strips: Vec<RcBeamSlabStrip>) -> Result<Option<SlabSide
     }))
 }
 
+/// 左右とも全長の取付き状態を確認できる RC 大梁だけを一括採用候補にする。
+pub fn slab_attachment_candidate(
+    model: &Model,
+    id: sepika_core::ids::ElemId,
+) -> Result<Option<sepika_core::model::SlabAttachment>, String> {
+    use sepika_core::model::SlabAttachment;
+    if !model.is_rc_rect_girder(id) {
+        return Err("RC矩形大梁を選択してください".into());
+    }
+    let e = &model.elements[id.index()];
+    let sec = model.element_section(e).ok_or("大梁の断面がありません")?;
+    let [left, right] = rc_beam_slab_strips(model, e, sec.width, sec.depth)?;
+    match (average_slab_side(left)?, average_slab_side(right)?) {
+        (Some(_), Some(_)) => Ok(Some(SlabAttachment::BothSides)),
+        (None, None) => Ok(None),
+        _ => Ok(Some(SlabAttachment::OneSide)),
+    }
+}
+
 /// 梁の左右別に、確認した床板の取付区間と幅・実厚 [mm] を返す。
 /// 区間は梁実材軸全長比。対向大梁が特定できない帯の内法幅は剛性算定用の仮定値。
 pub fn rc_beam_slab_strips(
@@ -555,7 +574,7 @@ pub(super) fn breakdown_with(
     sec: &sepika_core::model::Section,
     geom: EndGeometry,
 ) -> Result<StiffnessBreakdown, BeamPropertyError> {
-    let slab = model.slab_attachment(data.id).map_or(1.0, |s| s.factor());
+    let slab = model.girder_slab(data.id).factor();
     let mut walls = matching_walls(model, geom.nodes)
         .filter(|_| data.kind == ElementKind::Beam)
         .peekable();

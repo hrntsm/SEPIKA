@@ -382,6 +382,7 @@ impl EditCommand for SetSlabAttachment {
         let elem = self.setting.elem;
         let setting = model.girder_slab(elem);
         if self.setting == setting
+            || !self.setting.valid_factor()
             || !model.is_girder(elem)
             || self.setting.sides.is_some() && !model.is_rc_rect_girder(elem)
         {

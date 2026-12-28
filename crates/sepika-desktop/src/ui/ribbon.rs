@@ -305,6 +305,9 @@ impl Controls<'_, '_> {
         for &(name, ico) in tools[s.stage] {
             let a = match name {
                 "選択" => Action::Pick,
+                "解析条件" => Action::Build(Build::Begin(Tool::Frame(
+                    crate::editing::frame::Page::Common,
+                ))),
                 "材料" => Action::Build(Build::Begin(Tool::Materials)),
                 "階・剛床" => Action::Build(Build::Begin(Tool::Levels)),
                 "柱脚" => Action::Build(Build::Begin(Tool::ColumnBase)),

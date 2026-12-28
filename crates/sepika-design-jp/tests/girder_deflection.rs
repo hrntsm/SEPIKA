@@ -223,14 +223,17 @@ fn beam_deflection(report: &MemberDesignCheckReport) -> Option<&sepika_design_jp
 fn 解析で片側取付きを指定した単純梁の長期たわみも実断面で評価する() {
     use sepika_core::model::{GirderSlabSetting, SlabAttachment};
     let mut model = floor_girder(girder(false, false, 0., 0.));
-    model.girder_slabs.push(GirderSlabSetting {
-        elem: ElemId(0),
-        sides: Some(SlabAttachment::OneSide),
-        perimeter: Default::default(),
-    });
-    let report = analyze_long_combination(&model);
-    let deflection = beam_deflection(&report).unwrap_or_else(|| panic!("{report:?}"));
-    assert_abs_diff_eq!(deflection.ratio, 1.416219310653579 / 3., epsilon = 1e-10);
+    for bending_factor in [None, Some(1.25)] {
+        model.girder_slabs = vec![GirderSlabSetting {
+            bending_factor,
+            elem: ElemId(0),
+            sides: Some(SlabAttachment::OneSide),
+            perimeter: Default::default(),
+        }];
+        let report = analyze_long_combination(&model);
+        let deflection = beam_deflection(&report).unwrap_or_else(|| panic!("{report:?}"));
+        assert_abs_diff_eq!(deflection.ratio, 1.416219310653579 / 3., epsilon = 1e-10);
+    }
 }
 
 #[test]

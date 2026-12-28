@@ -106,5 +106,8 @@ pub fn i_end_torsion_release_skip(data: &ElementData, model: &Model) -> Option<T
 
 /// 部材 `data` の i 端ねじれを解放してよいか。
 pub fn i_end_torsion_release(data: &ElementData, model: &Model) -> bool {
-    i_end_torsion_release_skip(data, model).is_none()
+    match model.elastic_member(data.id).rotations[0][0] {
+        Some(c) => c == sepika_core::model::EndCondition::Pinned,
+        None => i_end_torsion_release_skip(data, model).is_none(),
+    }
 }

@@ -398,6 +398,7 @@ fn input_loads(m: &mut Model, s: bool) {
             m.load_cases[0].member.push(load);
         };
         let mut setting = GirderSlabSetting {
+            bending_factor: None,
             elem: e.id,
             sides: None,
             perimeter: PerimeterMode::Auto,

@@ -22,7 +22,9 @@ pub use rigid_zone::{
     apply_auto_rigid_zones, auto_rigid_zones, recompute_auto_zones, RigidZoneRule,
 };
 pub use stiffness_factors::rc_girder_gross_inertia;
-pub use stiffness_factors::{continuous_slab_width_mm, rc_beam_slab_strips_at, RcBeamSlabStrip};
+pub use stiffness_factors::{
+    continuous_slab_width_mm, rc_beam_slab_strips_at, slab_attachment_candidate, RcBeamSlabStrip,
+};
 pub use stiffness_factors::{
     is_elastic_wall_girder, stiffness_breakdown, StiffnessBreakdown, WALL_GIRDER_STIFF_FACTOR,
 };

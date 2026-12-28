@@ -3,6 +3,8 @@ use crate::ids::*;
 use smallvec::SmallVec;
 
 mod aggregate;
+mod elastic_member;
+pub use elastic_member::*;
 mod column_base;
 pub use column_base::*;
 mod foundation;

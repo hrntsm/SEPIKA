@@ -313,6 +313,7 @@ impl Shell {
                     | Tool::Edge
                     | Tool::Repair
                     | Tool::Loads(_)
+                    | Tool::Frame(_)
                     | Tool::Materials
                     | Tool::Levels
                     | Tool::ColumnBase
@@ -881,6 +882,7 @@ impl Shell {
                         Tool::Loads(_)
                             | Tool::Weight(_)
                             | Tool::Foundation
+                            | Tool::Frame(_)
                             | Tool::Materials
                             | Tool::Levels
                             | Tool::ColumnBase
@@ -1008,6 +1010,22 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "girder" => Action::Build(Build::Begin(Tool::Girder)),
         "brace" => Action::Build(Build::Begin(Tool::Brace)),
         "beam" | "joist" => Action::Build(Build::Begin(Tool::Beam)),
+        "解析条件" | "frame" => Action::Build(Build::Begin(Tool::Frame(
+            crate::editing::frame::Page::Common,
+        ))),
+        "剛域" => Action::Build(Build::Begin(Tool::Frame(crate::editing::frame::Page::Zone))),
+        "材端条件" => {
+            Action::Build(Build::Begin(Tool::Frame(crate::editing::frame::Page::Ends)))
+        }
+        "部材剛性" => Action::Build(Build::Begin(Tool::Frame(
+            crate::editing::frame::Page::Factors,
+        ))),
+        "スラブ取付き" => {
+            Action::Build(Build::Begin(Tool::Frame(crate::editing::frame::Page::Slab)))
+        }
+        "仕口パネル" => Action::Build(Build::Begin(Tool::Frame(
+            crate::editing::frame::Page::Panels,
+        ))),
         "材料" | "材料管理" | "materials" => Action::Build(Build::Begin(Tool::Materials)),
         "階" | "剛床" | "階・剛床" | "levels" | "story" => {
             Action::Build(Build::Begin(Tool::Levels))
