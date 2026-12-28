@@ -815,7 +815,7 @@ impl EditCommand for DeleteMember {
         let removed = model.elements.remove(idx);
         model.frame_connections.retain(|c| {
             !matches!(
-                c,FrameConnection::Crossing{members,..} if members.contains(&self.id)
+                c,FrameConnection::Crossing{members,..} | FrameConnection::BracePair{members,..} if members.contains(&self.id)
             )
         });
         let mut restore: Vec<Box<dyn EditCommand>> = Vec::new();

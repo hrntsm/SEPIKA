@@ -3,7 +3,7 @@
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
 | [0324](../0324-new-ui-rendering.md) | 新UIのWindows向け描画構成とアプリケーションAPIの境界 | — |
-| [0325](../0325-frame-topology.md) | 建物の入力材から解析用の節点と区間を再生成する | [0326](../0326-linear-frame-segments.md) |
+| [0325](../0325-frame-topology.md) | 建物の入力材から解析用の節点と区間を再生成する | [0326](../0326-linear-frame-segments.md)、[0335](../0335-brace-pairs.md) |
 | [0326](../0326-linear-frame-segments.md) | 元材での準備計算と区間ごとの線形静的応答 | [0327](../0327-segment-combinations.md) |
 | [0327](../0327-segment-combinations.md) | 解析区間のケース別応答から長期・短期の応力図を表示する | [0328](../0328-girder-attachments.md) |
 | [0328](../0328-girder-attachments.md) | 取付点で分割した大梁を元の一本として断面検定する | [0329](../0329-girder-moment-transfer.md) |

@@ -51,6 +51,7 @@ pub(super) struct Editor {
     section: Option<SectionId>,
     first: Option<Snap>,
     binding: Option<connections::Binding>,
+    second_start: Option<editing::brace::End>,
     first_brace: Option<sepika_app::ids::ElemId>,
     end: Option<Snap>,
     pub hover: Option<Snap>,
@@ -111,6 +112,7 @@ impl Editor {
         self.profile_preview = None;
         self.first = None;
         self.binding = None;
+        self.second_start = None;
         self.end = None;
         self.hover = None;
         self.source = None;
@@ -170,7 +172,13 @@ impl Editor {
                 .iter()
                 .filter(|sec| sec.frame_use == Some(usage))
                 .filter(|sec| sec.floor.as_deref().is_none_or(|name| name == floor))
-                .min_by_key(|sec| sec.floor.is_none())
+                .min_by_key(|sec| {
+                    (
+                        sec.floor.is_none(),
+                        self.tool == Some(Tool::Brace)
+                            && sec.name.starts_with("HBR") != (s.view == View::Plan),
+                    )
+                })
                 .map(|s| s.id)
         }
     }
@@ -202,6 +210,14 @@ impl Editor {
             }
             if let Some(a) = self.first {
                 sheet.marker(a.mm, 10., ORANGE);
+                if let Some((q, _)) = &self.second_start {
+                    sheet.marker(q.mm, 10., ORANGE);
+                    if let Some(b) = self.hover
+                        && self.end.is_none()
+                    {
+                        sheet.trace(&[q.mm, b.mm], 0x3381ca, 2.);
+                    }
+                }
                 if let Some(b) = self.hover
                     && self.end.is_none()
                 {
@@ -511,8 +527,7 @@ impl Shell {
                     target: if s.level == 0 { 1 } else { s.level - 1 },
                     ..Default::default()
                 };
-                if matches!(t, Tool::Wall | Tool::Post | Tool::Brace) && s.layout != Layout::Triple
-                {
+                if matches!(t, Tool::Wall | Tool::Post) && s.layout != Layout::Triple {
                     s.view = View::Elevation
                 }
                 if matches!(t, Tool::Slab | Tool::Beam | Tool::Edge) && s.layout != Layout::Triple {
@@ -614,6 +629,7 @@ impl Shell {
                 }
                 if let Some(Tool::Attribute(
                     a @ (Property::Opening
+                    | Property::BraceJoint
                     | Property::Cuts
                     | Property::Bars
                     | Property::SlitFactors),
@@ -837,9 +853,32 @@ impl Shell {
             e.first = Some(q);
             e.binding = binding;
             e.source = Some(view);
-            return Ok("始点を指定しました。終点を選択してください".into());
+            return Ok(if t == Tool::Brace && (2..=5).contains(&e.mode) {
+                "もう一方の始点を指定してください"
+            } else {
+                "始点を指定しました。終点を選択してください"
+            }
+            .into());
         };
-        let mut draft = if t == Tool::Girder && e.mode == 1 {
+        let mut draft = if t == Tool::Brace && e.mode == 1 {
+            editing::brace::cross(
+                &self.state.project,
+                [(a, e.binding.clone()), (b, binding)],
+                e.section,
+                e.targets,
+            )?
+        } else if t == Tool::Brace && (2..=5).contains(&e.mode) {
+            let Some(second) = e.second_start.clone() else {
+                e.second_start = Some((q, binding));
+                return Ok("2本が集まる柱・大梁の取付位置を指定してください".into());
+            };
+            editing::brace::converging(
+                &self.state.project,
+                [(a, e.binding.clone()), second, (b, binding)],
+                e.section,
+                editing::brace::SHAPES[e.mode - 2],
+            )?
+        } else if t == Tool::Girder && e.mode == 1 {
             editing::girder_row(&self.state.project, a, b, e.section)?
         } else {
             editing::line_at(
@@ -852,10 +891,13 @@ impl Shell {
             )?
         };
         if t == Tool::Brace
-            && e.mode == 1
+            && e.mode == 6
             && let Some(first) = e.first_brace
         {
             connections::pair_new_brace(self.state.project.model(), &mut draft, first, e.targets)?;
+            e.continuous = false;
+        }
+        if t == Tool::Brace && e.mode != 0 {
             e.continuous = false;
         }
         e.draft = draft;
@@ -1050,9 +1092,13 @@ impl Controls<'_, '_> {
             }
             Tool::Column => "伏図で上端を指定。軸組図・立体図は上下の2点を指定。",
             Tool::Girder => "節点または格子点を始点、終点の順に指定。",
-            Tool::Brace => {
-                "既存節点・柱梁途中を指定。X形は1本目を選んでから作図、または2本を選んで交差部を設定。"
-            }
+            Tool::Brace => match e.mode {
+                1 => "矩形の対角2点を指定。伏図はX・Y方向、鉛直構面は高さ方向で展開します。",
+                2..=5 => {
+                    "両側の始点を順に選び、最後に共通の取付点を指定。2本とも取付側が j 端です。"
+                }
+                _ => "既存節点・柱梁途中を指定。配置後のX形は2本を選んで交差部を設定。",
+            },
             Tool::Beam => "伏図で閉じた四辺の床領域を選択。選んだ方向に等分配置します。",
             Tool::Post => "軸組図で上下の支持梁に囲まれた四辺の領域を選択。",
             Tool::Slab => "伏図で床領域を選択。再クリックで除外。版なしと未設定を区別します。",
@@ -1287,6 +1333,7 @@ impl Controls<'_, '_> {
             if matches!(
                 a,
                 Property::Opening
+                    | Property::BraceJoint
                     | Property::Support(_)
                     | Property::SlitFactors
                     | Property::Bars
@@ -1333,15 +1380,24 @@ impl Controls<'_, '_> {
                 );
             }
         }
-        if t == Tool::Brace
-            && let Some(first) = e.first_brace
-        {
-            box_ = box_.child(choices(&["単独", &format!("#{} とX形", first.0)]));
+        if t == Tool::Brace {
+            box_ = box_.child(choices(&["単独", "X形", "V形", "逆V形"]));
+            box_ =
+                box_.child(
+                    row().children(editing::brace::SHAPES[2..].iter().enumerate().map(
+                        |(k, shape)| btn(shape.label(), Choice(4 + k), e.mode == 4 + k).flex_1(),
+                    )),
+                );
+            if let Some(first) = e.first_brace {
+                box_ = box_.child(
+                    btn(&format!("#{} とX形を組む", first.0), Choice(6), e.mode == 6).w_full(),
+                );
+            }
         }
         if t == Tool::Crossing {
             box_ = box_.child(choices(&["組を設定", "組を解除"]))
         }
-        if (t == Tool::Crossing && e.mode == 0) || (t == Tool::Brace && e.mode == 1) {
+        if (t == Tool::Crossing && e.mode == 0) || (t == Tool::Brace && matches!(e.mode, 1 | 6)) {
             box_ = box_.child(
                 btn(
                     if e.targets[0] {
@@ -1368,6 +1424,20 @@ impl Controls<'_, '_> {
                     )
                     .w_full(),
                 );
+            }
+        }
+        if (t == Tool::Brace && matches!(e.mode, 1 | 6))
+            || (t == Tool::Crossing
+                && e.mode == 0
+                && s.selection.iter().all(|&i| p.members[i].kind == "ブレース"))
+        {
+            if e.targets[0] {
+                box_=box_.child(tip("交点は面内の力だけを伝達。水平構面の自重など、面外荷重が残ると解析を停止します。"));
+            }
+            if e.targets[1] {
+                box_ = box_.child(tip(
+                    "座屈拘束は線形剛性に影響しません。拘束ありの一括検定は未対応です。",
+                ));
             }
         }
         if matches!(t, Tool::Attachment(_)) {
@@ -1555,7 +1625,18 @@ impl Controls<'_, '_> {
                     .text_size(px(12.))
                     .child("座標 X,Y,Z　相対 @X,Y,Z　節点 #番号"),
             );
-            for (name, q) in [("始点", e.first), ("終点", e.end.or(e.hover))] {
+            for (name, q) in [
+                ("始点", e.first),
+                ("始点②", e.second_start.as_ref().map(|q| q.0)),
+                (
+                    if e.second_start.is_some() {
+                        "取付点"
+                    } else {
+                        "終点"
+                    },
+                    e.end.or(e.hover),
+                ),
+            ] {
                 if let Some(q) = q {
                     let [x, y, z] = q.mm;
                     box_ = box_
@@ -1569,7 +1650,9 @@ impl Controls<'_, '_> {
                     .my(px(6.))
                     .child(btn("入力を解除", Clear, false))
                     .child(spacer())
-                    .child(btn("連続", Continuous, e.continuous)),
+                    .when(t != Tool::Brace || e.mode == 0, |d| {
+                        d.child(btn("連続", Continuous, e.continuous))
+                    }),
             );
         }
         if !e.draft.text.is_empty() {

@@ -211,10 +211,37 @@ fn internal_ends(data: &mut ElementData, [i, j]: [bool; 2]) {
 struct Mesh {
     model: Model,
     parts: BTreeMap<ElemId, Vec<Part>>,
+    brace_normals: BTreeMap<NodeId, [f64; 3]>,
     parents: HashMap<ElemId, Arc<BeamElement>>,
 }
 
 impl Mesh {
+    fn recover_crossings(&self, result: &mut StaticOnce) -> Result<(), SolveError> {
+        use sepika_core::geom::vec3::{dot, scale, sub};
+        if self.brace_normals.is_empty() {
+            return Ok(());
+        }
+        let support = result
+            .support_reactions
+            .take()
+            .ok_or_else(|| SolveError::InvalidInput("交差節点の釣合いを確認できません".into()))?;
+        let mut external = Vec::new();
+        for (node, residual) in support.nodes {
+            if let Some(&normal) = self.brace_normals.get(&node) {
+                if residual.iter().any(|f| f.abs() > 1e-6) {
+                    return Err(SolveError::InvalidInput(format!("X形ブレースの交差節点 #{} に軸力で負担できない面外荷重またはモーメントがあります",node.0)));
+                }
+                let d = &mut result.disp[node.index()];
+                let u = [d[0], d[1], d[2]];
+                d[..3].copy_from_slice(&sub(u, scale(normal, dot(normal, u))));
+            } else {
+                external.push((node, residual));
+            }
+        }
+        result.support_reactions = SupportReactions::from_nodes(external);
+        Ok(())
+    }
+
     fn build(input: &Model) -> Result<Self, String> {
         let topology = input.linear_frame_topology()?;
         input.validate().map_err(|e| e.to_string())?;
@@ -236,6 +263,18 @@ impl Mesh {
                 mass: None,
                 support_spring: None,
             });
+        }
+        for (&node, normal) in &topology.brace_normals {
+            use sepika_core::dof::{Dof, Dof6Mask};
+            // 軸力だけの交差節点は回転と面外並進が不定。面内への射影が一対一になる2自由度で解く。
+            let drop = (0..3)
+                .max_by(|&i, &j| normal[i].abs().total_cmp(&normal[j].abs()))
+                .unwrap();
+            let mut mask = Dof6Mask::FIXED;
+            for (k, dof) in [Dof::Ux, Dof::Uy, Dof::Uz].into_iter().enumerate() {
+                mask.set(dof, k == drop);
+            }
+            model.nodes[node.index()].restraint = mask;
         }
         let mut parents = HashMap::new();
         let mut parts = BTreeMap::new();
@@ -344,6 +383,7 @@ impl Mesh {
         Ok(Self {
             model,
             parts,
+            brace_normals: topology.brace_normals,
             parents,
         })
     }
@@ -428,7 +468,7 @@ impl SegmentSolver {
                 )?);
             }
             let mut sections = HashMap::new();
-            let result = solve_static_case(
+            let mut result = solve_static_case(
                 model,
                 dofmap,
                 reducer,
@@ -436,6 +476,7 @@ impl SegmentSolver {
                 fixed.as_ref(),
                 self.cases.is_empty().then_some(&mut sections),
             )?;
+            self.mesh.recover_crossings(&mut result)?;
             self.frames.extend(
                 sections
                     .into_iter()

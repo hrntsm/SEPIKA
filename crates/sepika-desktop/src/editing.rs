@@ -11,6 +11,7 @@ use sepika_app::{
 };
 
 pub mod attributes;
+pub mod brace;
 pub mod connections;
 pub mod edge;
 pub mod profile;
@@ -275,7 +276,19 @@ pub fn line_at(
         return Ok(d);
     }
     validate_span(p, tool, a, b)?;
-    let (ids, connections) = connections::prepare_ends(model, tool, [a, b], bindings, &mut d)?;
+    append_line(model, tool, [a, b], section, bindings, &mut d)?;
+    Ok(d)
+}
+
+fn append_line(
+    model: &Model,
+    tool: Tool,
+    [a, b]: [Snap; 2],
+    section: Option<SectionId>,
+    bindings: [Option<connections::Binding>; 2],
+    d: &mut Draft,
+) -> Result<()> {
+    let (ids, connections) = connections::prepare_ends(model, tool, [a, b], bindings, d)?;
     let id = ElemId(model.elements.len() as u32);
     if tool == Tool::Brace {
         d.ops.push(horizontal_member(
@@ -298,7 +311,7 @@ pub fn line_at(
         d.ops.push(Box::new(SetFrameConnections(connections)));
     }
     d.select.push(format!("#{}", id.0));
-    Ok(d)
+    Ok(())
 }
 
 fn horizontal_member(
@@ -889,7 +902,36 @@ pub fn selected(
         });
     }
     let mut d = Draft::default();
-    for &i in s.selection.iter().rev() {
+    let mut selection = s.selection.clone();
+    if tool == Tool::Delete {
+        let chosen: std::collections::HashSet<_> = s
+            .selection
+            .iter()
+            .filter_map(|&i| p.members[i].element)
+            .collect();
+        let mut partners = std::collections::HashSet::new();
+        for c in &model.frame_connections {
+            let members = match c {
+                FrameConnection::BracePair { members, .. } => members,
+                FrameConnection::Crossing { members, .. }
+                    if connections::is_brace_pair(model, *members) =>
+                {
+                    members
+                }
+                _ => continue,
+            };
+            if members.iter().any(|m| chosen.contains(&m.index())) {
+                partners.extend(members.iter().map(|m| m.index()));
+            }
+        }
+        selection.extend(
+            p.members
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| partners.contains(&m.element?).then_some(i)),
+        );
+    }
+    for &i in selection.iter().rev() {
         let m = &p.members[i];
         if matches!(tool, Tool::Assign | Tool::Ends)
             && let Some(id) = section
@@ -2249,8 +2291,155 @@ mod tests {
     }
 
     #[test]
+    fn ブレース一組の取付節点を柱大梁と共有して解き移動と削除を取り消す() {
+        use crate::state::Selection;
+        let lo = [0., 0., 0.];
+        let hi = [9000., 0., 3500.];
+        for (shape, points) in [
+            (
+                BraceShape::InvertedV,
+                [lo, [9000., 0., 0.], [3000., 0., 3500.]],
+            ),
+            (BraceShape::KLeft, [[9000., 0., 0.], hi, [0., 0., 1500.]]),
+            (
+                BraceShape::KRight,
+                [lo, [0., 0., 3500.], [9000., 0., 1500.]],
+            ),
+            (BraceShape::V, [[0., 0., 3500.], hi, [4500., 0., 0.]]),
+        ] {
+            let mut s = bay();
+            omit_plates(&mut s);
+            let model = s.project.model();
+            let count = model.nodes.len();
+            let first = model.elements.len();
+            let ends = points.map(|q| (point_at(model, q).unwrap(), None));
+            let d = brace::converging(&s.project, ends, Some(SectionId(4)), shape).unwrap();
+            assert_eq!(d.select.len(), 2);
+            s.project.commit(d.ops, "組").unwrap();
+            let model = s.project.model();
+            assert_eq!(model.nodes.len(), count + 1);
+            let FrameConnection::Attachment { node, host, .. } = model.frame_connections[0] else {
+                panic!()
+            };
+            assert_eq!(model.nodes[node.index()].coord, points[2]);
+            let result = s.project.session.linear_preview_task("DL".into())().unwrap();
+            let rows = &result.single.response.members;
+            assert_eq!(rows[&host].len(), 2);
+            assert_eq!(rows[&host][0].segment.nodes[1], node);
+            assert_eq!(rows[&host][1].segment.nodes[0], node);
+            for id in [first, first + 1] {
+                let part = &rows[&ElemId(id as u32)][0];
+                assert_eq!(part.segment.nodes[1], node);
+                assert!(part.forces.iter().any(|(_, f)| f[0].abs() > 1e-5));
+            }
+            let d = connections::change_attachment(&s, 0, "i1200", false).unwrap();
+            s.project.commit(d.ops, "取付").unwrap();
+            assert!((s.project.topology.segments[&host][0].range_mm[1] - 1200.).abs() < 1e-6);
+            s.project.history(false).unwrap();
+            s.select([first], Selection::Replace);
+            let d = selected(&s, Tool::Delete, None, 0, "").unwrap();
+            s.project.commit(d.ops, "組削除").unwrap();
+            assert_eq!(s.project.model().nodes.len(), count);
+            assert_eq!(s.project.model().elements.len(), first);
+            assert!(s.project.model().frame_connections.is_empty());
+            s.project.history(false).unwrap();
+            assert_eq!(s.project.model().nodes[node.index()].coord, points[2]);
+            assert_eq!(s.project.model().frame_connections.len(), 2);
+        }
+    }
+
+    #[test]
+    fn ブレースの接合部を保存し交差節点を支点に含めない() {
+        let mut s = bay();
+        omit_plates(&mut s);
+        let model = s.project.model();
+        let count = model.nodes.len();
+        let first = model.elements.len();
+        let ends = [[0., 0., 0.], [9000., 0., 3500.]].map(|q| (point_at(model, q).unwrap(), None));
+        let d = brace::cross(
+            &s.project,
+            ends,
+            Some(SectionId(4)),
+            [true, false, false, false],
+        )
+        .unwrap();
+        s.project.commit(d.ops, "X形").unwrap();
+        s.select([first], crate::state::Selection::Replace);
+        for (mode, name) in ["標準", "下部", "上部", "中央"].into_iter().enumerate() {
+            let d = attributes::edit(&s, Property::BraceJoint, mode, [false; 8], name).unwrap();
+            s.project.commit(d.ops, "接合部").unwrap();
+        }
+        let path = std::env::temp_dir().join(format!("sepika-brace-{}.ovika", std::process::id()));
+        s.project.save(path.clone()).unwrap();
+        let saved = Project::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let model = saved.model();
+        assert_eq!(model.splice_specification(SectionId(4)), Some("標準"));
+        assert_eq!(
+            model.brace_joints[0].overrides,
+            ["下部", "上部", "中央"].map(|n| Some(n.to_owned()))
+        );
+        let run = saved.session.linear_preview_task("DL".into())().unwrap();
+        let response = &run.single.response;
+        let crossing = response.members[&ElemId(first as u32)][0].segment.nodes[1];
+        assert!(crossing.index() >= count);
+        assert_eq!(
+            response.members[&ElemId(first as u32 + 1)][1].segment.nodes[0],
+            crossing
+        );
+        assert_eq!(response.disp[crossing.index()][1], 0.);
+        assert!(
+            response
+                .support_reactions
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .all(|(id, _)| *id != crossing)
+        );
+    }
+
+    #[test]
+    fn 水平ブレースの交差部で面外自重を架空の支点に逃がさない() {
+        let mut s = bay();
+        omit_plates(&mut s);
+        let model = s.project.model();
+        let ends =
+            [[0., 0., 3500.], [9000., 6000., 3500.]].map(|q| (point_at(model, q).unwrap(), None));
+        let sec = model
+            .sections
+            .iter()
+            .find(|sec| sec.name == "HBR1")
+            .unwrap()
+            .id;
+        let d = brace::cross(&s.project, ends, Some(sec), [true, false, false, false]).unwrap();
+        s.project.commit(d.ops, "水平X形").unwrap();
+        let reason = s.project.session.linear_preview_task("DL".into())().unwrap_err();
+        assert!(reason.contains("面外荷重"), "{reason}");
+        let ids = s
+            .project
+            .members
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| (m.kind == "ブレース").then_some(i))
+            .collect::<Vec<_>>();
+        s.select(ids, crate::state::Selection::Replace);
+        let d = connections::crossing(&s, false, false, false).unwrap();
+        s.project.commit(d.ops, "非接続").unwrap();
+        let run = s.project.session.linear_preview_task("DL".into())().unwrap();
+        assert!(
+            run.single
+                .response
+                .members
+                .values()
+                .all(|rows| rows.len() == 1)
+        );
+    }
+
+    #[test]
     fn ブレース交差の接続と座屈拘束を独立させる() {
         let mut s = bay();
+        omit_plates(&mut s);
         let mut ids = vec![];
         for (a, b) in [
             ([0., 0., 0.], [9000., 0., 3500.]),
@@ -2285,7 +2474,18 @@ mod tests {
                     graph.segments[&pair[1]][1].nodes[0]
                 );
             }
-            assert_eq!(s.project.analysis_stop.is_some(), restraint);
+            assert!(s.project.analysis_stop.is_none());
+            assert_eq!(
+                s.project.model().check_brace_restraint().is_err(),
+                restraint
+            );
+            {
+                let run = s.project.session.linear_preview_task("DL".into())().unwrap();
+                assert_eq!(
+                    run.single.response.members[&pair[0]].len(),
+                    if transfer { 2 } else { 1 }
+                );
+            }
         }
     }
     #[test]
@@ -2430,6 +2630,29 @@ mod tests {
                 .is_err()
         );
     }
+    #[test]
+    fn 隣接構面の組ブレースで耐震壁周辺柱が分割されると両材を示して停止する() {
+        let mut s = bay();
+        let r = regions(&s, View::Elevation).remove(0);
+        let op = plate(s.project.model(), &r, Some(SectionId(6)), 0).unwrap();
+        s.project.commit(vec![op], "壁").unwrap();
+        let m = s.project.model();
+        let start = m.elements.len();
+        let ends = [[0., 6000., 0.], [0., 6000., 3500.], [0., 0., 1500.]]
+            .map(|p| (point_at(m, p).unwrap(), None));
+        let d = brace::converging(&s.project, ends, Some(SectionId(4)), BraceShape::KLeft).unwrap();
+        s.project.commit(d.ops, "K型").unwrap();
+        let reason = s.project.session.linear_preview_task("DL".into())().unwrap_err();
+        for item in [
+            "耐震壁 W0",
+            "1500.0 mm",
+            &format!("#{start}"),
+            &format!("#{}", start + 1),
+        ] {
+            assert!(reason.contains(item), "{reason}");
+        }
+    }
+
     #[test]
     fn 周辺の梁に中間節点がある場合の停止理由は耐震壁とスリット壁で異なる() {
         let mut s = bay();

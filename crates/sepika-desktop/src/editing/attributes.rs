@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Property {
+    BraceJoint,
     Support(usize),
     Zone,
     SlitFactors,
@@ -21,6 +22,7 @@ impl Property {
         match self {
             Self::Support(0) => "i 端支点",
             Self::Support(_) => "j 端支点",
+            Self::BraceJoint => "接合部",
             Self::Zone => "剛域",
             Self::SlitFactors => "壁倍率",
             Self::Transfer => "伝達方向",
@@ -36,6 +38,9 @@ impl Property {
     }
     pub fn help(self) -> &'static str {
         match self {
+            Self::BraceJoint => {
+                "断面標準は同じ断面を使う全材に反映。個別指定は空欄で標準に戻ります。力の伝達・座屈拘束は交差部で設定します。"
+            }
             Self::Support(_) => {
                 "接続する部材で共有する節点です。ばねは X,Y,Z,Rx,Ry,Rz の順で N/mm・N·mm/rad。空欄でばねを解除。"
             }
@@ -74,6 +79,31 @@ impl Property {
         let (model, m) = target(s)?;
         let mut f = Fields::default();
         match self {
+            Self::BraceJoint => {
+                let (id, section) = brace_section(m)?;
+                let standard = model.splice_specification(section);
+                f.labels = ["断面標準", "i 端", "j 端"].map(String::from).to_vec();
+                if model.frame_connections.iter().any(|c| matches!(c,FrameConnection::Crossing{members,..} if members.contains(&id) && connections::is_brace_pair(model,*members))){
+                    f.labels.push("交差部".into());
+                }
+                ensure!(index < f.labels.len(), "X形を選択してください");
+                f.mode = index;
+                f.input = if index == 0 {
+                    standard.unwrap_or_default().to_string()
+                } else {
+                    model
+                        .brace_joints
+                        .iter()
+                        .find(|row| row.elem == id)
+                        .and_then(|row| row.overrides[index - 1].clone())
+                        .unwrap_or_default()
+                };
+                f.caption = format!(
+                    "{}　断面標準　{}",
+                    s.project.mark(m),
+                    standard.unwrap_or("未指定")
+                );
+            }
             Self::Support(side) => {
                 let node = &model.nodes[end_node(model, m, side)?.index()];
                 f.labels = ["X", "Y", "Z", "Rx", "Ry", "Rz"].map(String::from).to_vec();
@@ -190,6 +220,14 @@ fn wall<'a>(model: &'a Model, m: &Member) -> Result<&'a WallPlate> {
         .ok_or_else(|| anyhow!("壁版を選択してください"))
 }
 
+fn brace_section(m: &Member) -> Result<(ElemId, SectionId)> {
+    ensure!(m.kind == "ブレース", "ブレースを選択してください");
+    Ok((
+        ElemId(m.element.unwrap() as u32),
+        m.sections[1].ok_or_else(|| anyhow!("断面を指定してください"))?,
+    ))
+}
+
 pub fn edit(
     s: &State,
     property: Property,
@@ -204,6 +242,45 @@ pub fn edit(
         ..Default::default()
     };
     let detail = match property {
+        Property::BraceJoint => {
+            let (elem, section) = brace_section(m)?;
+            let fields = property.fields(s, mode)?;
+            let spec = input.trim();
+            ensure!(fields.input != spec, "変更はありません");
+            if mode == 0 {
+                let mut rows = model.section_splices.clone();
+                rows.retain(|r| r.section != section);
+                if !spec.is_empty() {
+                    rows.push(SectionSplice {
+                        section,
+                        specification: spec.into(),
+                    });
+                }
+                d.ops.push(Box::new(SetSectionSplices(rows)));
+            } else {
+                let mut rows = model.brace_joints.clone();
+                let mut overrides = rows
+                    .iter()
+                    .find(|r| r.elem == elem)
+                    .map(|r| r.overrides.clone())
+                    .unwrap_or_default();
+                rows.retain(|r| r.elem != elem);
+                overrides[mode - 1] = (!spec.is_empty()).then(|| spec.to_owned());
+                if overrides.iter().any(Option::is_some) {
+                    rows.push(BraceJoints { elem, overrides });
+                }
+                d.ops.push(Box::new(SetBraceJoints(rows)));
+            }
+            format!(
+                "{}　{}",
+                fields.labels[mode],
+                if spec.is_empty() {
+                    "指定解除"
+                } else {
+                    spec
+                }
+            )
+        }
         Property::Support(side) => {
             let n = &model.nodes[end_node(model, m, side)?.index()];
             let node = n.id;

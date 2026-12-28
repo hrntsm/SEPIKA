@@ -804,6 +804,64 @@ mod tests {
     }
 
     #[test]
+    fn 傾いた構面のブレース交点で直交材に荷重を伝え面外の反力を作らない() {
+        use sepika_core::model::{ElementKind, FrameSectionUse};
+        let mut m = cantilever();
+        let mut other = m.elements[0].clone();
+        other.id = ElemId(1);
+        other.nodes = [NodeId(2), NodeId(3)].into_iter().collect();
+        m.elements.push(other);
+        for e in &mut m.elements {
+            e.kind = ElementKind::Brace;
+            m.sections[e.section.unwrap().index()].frame_use = Some(FrameSectionUse::Brace);
+        }
+        let base = m.nodes[0].clone();
+        m.nodes = [
+            [-3000., 0., 0.],
+            [3000., 0., 0.],
+            [0., -1800., -2400.],
+            [0., 1800., 2400.],
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, coord)| {
+            let mut n = base.clone();
+            n.id = NodeId(i as u32);
+            n.coord = coord;
+            n
+        })
+        .collect();
+        m.frame_connections.push(FrameConnection::Crossing {
+            members: [HOST, ElemId(1)],
+            transfer: true,
+            buckling_restraint: false,
+        });
+        m.load_cases[0].member.push(MemberLoad::manual(
+            HOST,
+            [0., 0.6, 0.8],
+            MemberLoadKind::Point { a: 3000., p: 1000. },
+        ));
+        let response = run(&m, "P");
+        let reactions = response.support_reactions.unwrap().nodes;
+        assert_eq!(reactions.len(), 4);
+        for (node, r) in reactions {
+            let expected = if node.0 < 2 {
+                [0.; 6]
+            } else {
+                [0., -300., -400., 0., 0., 0.]
+            };
+            six(r, expected, 1e-6);
+        }
+        let [x, y, z, ..] = response.disp[4];
+        assert!(y > 0.);
+        close(x, 0., 1e-10);
+        close(z / y, 4. / 3., 1e-9);
+        for row in &response.members[&ElemId(1)] {
+            close(row.forces[0].1[0].abs(), 500., 1e-6);
+        }
+    }
+
+    #[test]
     fn 交差点は接続指定時だけ二本に共有し荷重を直交材にも伝える() {
         let mut m = cantilever();
         for (i, y) in [(2, -3000.), (3, 3000.)] {

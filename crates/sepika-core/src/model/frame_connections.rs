@@ -16,8 +16,32 @@ pub enum AttachmentPosition {
     Fixed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum BraceShape {
+    V,
+    InvertedV,
+    KLeft,
+    KRight,
+}
+
+impl BraceShape {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::V => "V形",
+            Self::InvertedV => "逆V形",
+            Self::KLeft => "K型＜",
+            Self::KRight => "K型＞",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FrameConnection {
+    /// 2 本の j 端を同じ取付節点とする。
+    BracePair {
+        members: [ElemId; 2],
+        shape: BraceShape,
+    },
     Attachment {
         host: ElemId,
         node: NodeId,
@@ -47,6 +71,8 @@ pub struct FrameSegment {
 pub struct FrameTopology {
     pub nodes_mm: Vec<[f64; 3]>,
     pub segments: BTreeMap<ElemId, Vec<FrameSegment>>,
+    /// 接続するX形の交差節点と構面の単位法線。
+    pub brace_normals: BTreeMap<NodeId, [f64; 3]>,
     /// 全幅にわたって梁だけに取り付く矩形の腰壁・垂れ壁の軸基準高さ [mm]。
     pub full_strips_mm: BTreeMap<ElemId, [f64; 2]>,
 }
@@ -203,6 +229,20 @@ impl Model {
         let mut attached = BTreeSet::new();
         for c in &self.frame_connections {
             match c {
+                FrameConnection::BracePair { members, .. } => {
+                    for &m in members {
+                        self.input_line(m, ElementKind::Brace)?;
+                        if !paired.insert(m) {
+                            return Err(format!("ブレース #{} の組が重複しています", m.0));
+                        }
+                    }
+                    let [a, b] = members.map(|m| &self.elements[m.index()].nodes);
+                    if a[1] != b[1] || a[0] == b[0] {
+                        return Err(
+                            "V形・逆V形・K型は異なる始点から同じ取付節点に接続してください".into(),
+                        );
+                    }
+                }
                 FrameConnection::Attachment {
                     host,
                     node,
@@ -233,10 +273,11 @@ impl Model {
                     if !pairs.insert(pair) {
                         return Err("同じ組の交差部指定が重複しています".into());
                     }
-                    if members.iter().all(|&m| {
+                    let braces = members.iter().all(|&m| {
                         self.element(m)
                             .is_some_and(|e| e.kind == ElementKind::Brace)
-                    }) {
+                    });
+                    if braces {
                         for &m in members {
                             if !paired.insert(m) {
                                 return Err(format!("ブレース #{} の組が重複しています", m.0));
@@ -248,6 +289,19 @@ impl Model {
                     if *transfer {
                         let id = NodeId(result.nodes_mm.len() as u32);
                         result.nodes_mm.push(q);
+                        if braces {
+                            let [u, v] = members.map(|m| {
+                                let e = &self.elements[m.index()];
+                                sub(
+                                    self.nodes[e.nodes[1].index()].coord,
+                                    self.nodes[e.nodes[0].index()].coord,
+                                )
+                            });
+                            let n = cross(u, v);
+                            result
+                                .brace_normals
+                                .insert(id, scale(n, 1. / dot(n, n).sqrt()));
+                        }
                         for &m in members {
                             cuts.entry(m).or_default().push(id)
                         }
@@ -418,6 +472,7 @@ impl Model {
         if self.frame_connections.is_empty() {
             return Ok(());
         }
+        self.check_brace_restraint()?;
         let topology = self.linear_frame_topology()?;
         if topology.segments.values().any(|parts| parts.len() > 1) {
             return Err("中間節点を含むモデルは一本単位の検定・非線形応答が未検証です。区間対応の線形応力解析を使用してください".into());
@@ -425,7 +480,23 @@ impl Model {
         Ok(())
     }
 
-    /// 線形解析で共有する節点と区間。耐震壁周辺材の分割・交差部の座屈拘束は扱わない。
+    /// 交差部の座屈拘束を評価できない検定・従来解析で使用する。
+    pub fn check_brace_restraint(&self) -> Result<(), String> {
+        if self.frame_connections.iter().any(|c| {
+            matches!(
+                c,
+                FrameConnection::Crossing {
+                    buckling_restraint: true,
+                    ..
+                }
+            )
+        }) {
+            return Err("ブレース交差部の座屈拘束を含む検定は未対応です".into());
+        }
+        Ok(())
+    }
+
+    /// 線形解析で共有する節点と区間。座屈拘束の指定は弾性剛性を変更しない。
     pub fn linear_frame_topology(&self) -> Result<FrameTopology, String> {
         self.check_wall_layout_analysis()?;
         self.resolve_girder_profiles()?;
@@ -509,17 +580,6 @@ impl Model {
                     return Err(format!("耐震壁 W{} の周辺部材 #{} に中間節点 #{}（i端から {:.1} mm、取付材 {}）があり、四隅の壁エレメントに接続できません",w.id.0,host.0,node.0,parts[0].range_mm[1],sources));
                 }
             }
-        }
-        if self.frame_connections.iter().any(|c| {
-            matches!(
-                c,
-                FrameConnection::Crossing {
-                    buckling_restraint: true,
-                    ..
-                }
-            )
-        }) {
-            return Err("ブレース交差部の座屈拘束を含む解析は未検証です".into());
         }
         Ok(topology)
     }

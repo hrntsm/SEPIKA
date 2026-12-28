@@ -11,6 +11,7 @@ const RC_BEAM_LONG_SHEAR_CRACKING_LABEL: &str = "RC梁の長期せん断ひび�
 const MEMBER_HYSTERESIS_ATTR_LABEL: &str = "部材の履歴則指定";
 const GIRDER_SLAB_LABEL: &str = "大梁のスラブ取付き";
 const MEMBER_END_SECTION_LABEL: &str = "部材の端部断面";
+const BRACE_JOINT_LABEL: &str = "ブレースの接合部";
 const SPLICE_LABEL: &str = "鉄骨部材の継手位置";
 const RC_MEMBER_CUTOFF_LABEL: &str = "RC部材の打切り長さ";
 const SLIT_FACTORS_LABEL: &str = "完全スリット付き部材の剛性倍率";
@@ -29,6 +30,7 @@ macro_rules! for_each_elem_attr_collection {
         $visit!(girder_slabs, elem, GIRDER_SLAB_LABEL);
         $visit!(member_end_sections, elem, MEMBER_END_SECTION_LABEL);
         $visit!(member_splices, elem, SPLICE_LABEL);
+        $visit!(brace_joints, elem, BRACE_JOINT_LABEL);
         $visit!(rc_member_cutoffs, elem, RC_MEMBER_CUTOFF_LABEL);
         $visit!(slit_factors, elem, SLIT_FACTORS_LABEL);
         $visit!(damper_attrs, elem, DAMPER_ATTR_LABEL);
@@ -94,6 +96,7 @@ pub struct ElemAttrs {
     /// 元の配列位置と両端の断面指定。
     pub end_sections: Vec<(usize, MemberEndSections)>,
     pub splices: Vec<(usize, MemberSplices)>,
+    pub brace_joints: Vec<(usize, BraceJoints)>,
     pub rc_member_cutoffs: Vec<(usize, RcMemberCutoff)>,
     pub slit_factors: Vec<(usize, SlitFactors)>,
     /// 元の配列位置と制振ダンパー属性。
@@ -195,6 +198,8 @@ pub struct Model {
     pub section_splices: Vec<SectionSplice>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub member_splices: Vec<MemberSplices>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub brace_joints: Vec<BraceJoints>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edge_slabs: Vec<EdgeSlab>,
     /// RC柱・大梁の主筋打切り長さの明示指定 [mm]。
@@ -1218,6 +1223,7 @@ impl Model {
         model.vibration_cases.clear();
         model.section_splices.clear();
         model.member_splices.clear();
+        model.brace_joints.clear();
         for rule in &mut model.girder_profiles {
             rule.splice = None;
         }
@@ -1265,6 +1271,8 @@ impl Model {
             && self.member_end_sections == other.member_end_sections
             && self.girder_profiles == other.girder_profiles
             && self.member_splices == other.member_splices
+            && self.brace_joints == other.brace_joints
+            && self.frame_connections == other.frame_connections
             && self.edge_slabs == other.edge_slabs
             && self.section_splices == other.section_splices
             && self.rc_member_cutoffs == other.rc_member_cutoffs
@@ -1528,7 +1536,8 @@ impl Model {
         for c in &mut self.frame_connections {
             match c {
                 FrameConnection::Attachment { host, .. } => f(host),
-                FrameConnection::Crossing { members, .. } => members.iter_mut().for_each(&mut f),
+                FrameConnection::Crossing { members, .. }
+                | FrameConnection::BracePair { members, .. } => members.iter_mut().for_each(&mut f),
             }
         }
         for element in self.stress_cfg.irregularity.reference_columns_mut() {
@@ -1801,6 +1810,9 @@ impl Model {
             end_sections: take_ordered(&mut self.member_end_sections, |attr| {
                 (attr.elem == elem).then_some(*attr)
             }),
+            brace_joints: take_ordered(&mut self.brace_joints, |attr| {
+                (attr.elem == elem).then(|| attr.clone())
+            }),
             splices: take_ordered(&mut self.member_splices, |attr| {
                 (attr.elem == elem).then(|| attr.clone())
             }),
@@ -1851,6 +1863,11 @@ impl Model {
             attr.elem = elem;
             let entries = &mut self.member_end_sections;
             entries.insert(index.min(entries.len()), attr);
+        }
+        for (index, mut attr) in attrs.brace_joints {
+            attr.elem = elem;
+            self.brace_joints
+                .insert(index.min(self.brace_joints.len()), attr);
         }
         for (index, mut attr) in attrs.splices {
             attr.elem = elem;

@@ -34,6 +34,14 @@ pub struct MemberSplices {
     pub positions: Vec<SplicePosition>,
 }
 
+/// i 端・j 端・X形交差部の順。未指定箇所は断面の標準仕様を参照する。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BraceJoints {
+    pub elem: ElemId,
+    pub overrides: [Option<String>; 3],
+}
+
 impl Model {
     pub fn splice_specification(&self, id: SectionId) -> Option<&str> {
         self.section_splices
@@ -61,6 +69,21 @@ impl Model {
                 !valid(s) || r.shape.as_ref().is_none_or(|shape| !shape.is_steel())
             }) {
                 return Err(format!("{} の端部の継手仕様を確認してください", r.symbol));
+            }
+        }
+        let mut braces = HashSet::new();
+        for row in &self.brace_joints {
+            if self
+                .element(row.elem)
+                .is_none_or(|e| e.kind != ElementKind::Brace)
+                || !braces.insert(row.elem)
+                || row.overrides.iter().all(Option::is_none)
+                || row.overrides.iter().flatten().any(|s| !valid(s))
+            {
+                return Err(format!(
+                    "ブレース #{} の接合部が不正または重複しています",
+                    row.elem.0
+                ));
             }
         }
         let mut members = HashSet::new();

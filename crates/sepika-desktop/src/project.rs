@@ -238,6 +238,10 @@ impl Project {
             section.frame_use = Some(usage);
             model.sections.push(section);
         }
+        let mut horizontal = model.sections[4].clone();
+        horizontal.id = SectionId(model.sections.len() as u32);
+        horizontal.name = "HBR1".into();
+        model.sections.push(horizontal);
         for e in &mut model.elements {
             let z = |i: usize| model.nodes[e.nodes[i].index()].coord[2];
             e.section = Some(SectionId(u32::from(z(0) != z(1))));

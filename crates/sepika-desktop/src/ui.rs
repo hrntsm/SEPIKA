@@ -646,7 +646,8 @@ impl Shell {
                             FrameConnection::Attachment { node, host, .. } => {
                                 e.id == *host || e.nodes.contains(node)
                             }
-                            FrameConnection::Crossing { members, .. } => members.contains(&e.id),
+                            FrameConnection::Crossing { members, .. }
+                            | FrameConnection::BracePair { members, .. } => members.contains(&e.id),
                         };
                         hit.then_some(i)
                     })

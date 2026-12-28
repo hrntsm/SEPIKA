@@ -53,6 +53,7 @@ pub struct GirderCut {
 pub fn check_girders(input: &Model, settings: &AnalysisSettings) -> Result<GirderChecks, String> {
     use crate::static_analysis::{combination_terms, compose_response};
     use sepika_solver::statics::linear::segments::SegmentSolver;
+    input.check_brace_restraint()?;
     let (mut work, report) =
         crate::segment_analysis::prepare_segments(input, settings).map_err(|e| e.to_string())?;
     let (_, _, support_errors) = check_floor(&work)?;

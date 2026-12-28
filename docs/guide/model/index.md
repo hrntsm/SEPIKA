@@ -33,6 +33,23 @@
 
 Windows 用の新画面では、柱・大梁の途中に別の大梁やブレースを取り付けても、元の部材は一本のまま残ります。解析モデルの図で中間節点と区間を確認できます。図は計算前の接続関係を表します。ブレースの交差部は、力の伝達と座屈拘束を別々に指定します。投影上の交差だけでは接続されません。
 
+### ブレースの配置と取付位置
+
+「ブレース」または `brace` で引張・圧縮を扱う一般ブレースを入力します。新規物件の標準符号は鉛直用の BR1、水平用の HBR1 です。作図前に断面を確認してください。
+
+| 配置 | 指定する順序 |
+| --- | --- |
+| 単独 | i 端、j 端 |
+| X形 | 鉛直の矩形または伏図の X・Y 方向の矩形で対角の2点。既存の1本を選び、相手材だけを描くこともできます |
+| V形・逆V形 | 2本の始点、最後に大梁上の共通の取付点。V形は下側、逆V形は上側に集めます |
+| K型（＜・＞） | 同じ柱側の上下の始点、最後に反対側の柱の途中。＜は左、＞は右に集めます |
+
+例えば大梁 #12 の i 端から 2,400 mm に取り付けるときは `#12:i2400`、全長の 1/3 なら `#12:1/3`、X2 通りなら `#12:X2` と入力します。既存節点は `#節点番号` で指定できます。「解析モデル」で取付節点と区間を確認してください。部材情報から取付位置を変更すると、その節点を共有する両材が追従します。一組の片方を削除対象にすると両材が対象になります。確認後に Enter で確定します。
+
+「接合部」で同じ登録断面に共通の仕様を設定します。i 端・j 端・X形交差部の個別指定を消すと断面標準に戻ります。仕様は作図用で、耐力照査や剛性変更は行いません。
+
+X形は既定で非接続・座屈拘束なしです。2本を選択して「X形交差部」で変更できます。接続時は交差節点の変位を構面内で求めます。面外変位は軸力だけでは決まらないため、変形図にも面内成分のみを示します。水平X形の自重などで交差節点に面外荷重が残ると Error で停止します。単独ケースごとに交点の計算上の拘束に生じる残差を調べ、力は各成分 10⁻⁶ N、モーメントは各成分 10⁻⁶ N·mm を超えると停止します。非接続にすると荷重の伝達経路が変わるため、実際の納まりと照合してください。座屈拘束は弾性剛性に影響しません。分割柱・分割ブレースや交差部の座屈拘束を含む一括検定は対象外です。
+
 ### 解析区間ごとの線形応力解析
 
 1. 床・壁の割当と支点条件を確認します。版を設けない領域は「版なし」を指定します。未設定のままでは自重算定などに必要な入力が不足することがあります。
@@ -41,7 +58,7 @@ Windows 用の新画面では、柱・大梁の途中に別の大梁やブレー
 
 元の一本に対して自重、剛域、端部条件とねじれ解放を決めます。内部端は連続とし、分布荷重は各区間との重なりに応じて両端の強度を線形補間します。分割点の集中荷重は i 端側の区間の終端に一度だけ載せます。節点荷重は元の節点に保持します。
 
-この操作では、壁版・壁要素、交差部の座屈拘束は扱いません。分割材に端部偏心がある場合、端部別断面だけを割り当てて長さを指定していない場合、分割点が剛域内または剛域端の場合、剛域と大梁の節点間全長による荷重換算を併用する場合も停止します。耐震壁周辺の中間節点が壁エレメントと接続できない場合は対象の壁と周辺材を確認してください。
+この操作では、交差部の座屈拘束による座屈長さの評価は行いません。分割材に端部偏心がある場合、端部別断面だけを割り当てて長さを指定していない場合、分割点が剛域内または剛域端の場合、剛域と大梁の節点間全長による荷重換算を併用する場合も停止します。耐震壁周辺の中間節点が壁エレメントと接続できない場合は対象の壁と周辺材を確認してください。
 
 この画面の結果は編集や再計算で消えます。物件への保存、検定への引渡しは行いません。分割を必要とする物件の従来の解析・検定は引き続き停止します。
 
@@ -158,6 +175,6 @@ Windows 用の新画面では、柱・大梁の途中に別の大梁やブレー
 
 <div class="impl-ref">
 
-**実装参照**　`crates/sepika-app/src/app/mod.rs`、`crates/sepika-core/src/model/frame_connections.rs`、`crates/sepika-job/src/prepare.rs`、`crates/sepika-job/src/segment_analysis.rs`、`crates/sepika-solver/src/statics/linear/segments.rs`、`crates/sepika-element/src/frame/member_load/section_extrema.rs`、`crates/sepika-app/src/diagram_view.rs`、`crates/sepika-app/src/envelope.rs`、`crates/sepika-app/src/app/ratio_preview.rs`、`crates/sepika-design-jp/src/design_batch.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/deformation.rs`、`crates/sepika-desktop/src/scene/results.rs`、`crates/sepika-desktop/src/ui/sidebars.rs`、`crates/sepika-desktop/src/ui/detail.rs`、`crates/sepika-desktop/src/ui/sources.rs`、`crates/sepika-job/src/static_analysis.rs`、`crates/sepika-design-jp/src/design_load/combination.rs`、`crates/sepika-solver/src/statics/linear/mod.rs`、`crates/sepika-element/src/frame/member_load/strong_bending.rs`。
+**実装参照**　`crates/sepika-app/src/app/mod.rs`、`crates/sepika-core/src/model/frame_connections.rs`、`crates/sepika-desktop/src/editing/brace.rs`、`crates/sepika-desktop/src/editing/connections.rs`、`crates/sepika-desktop/src/editing/attributes.rs`、`crates/sepika-job/src/prepare.rs`、`crates/sepika-job/src/segment_analysis.rs`、`crates/sepika-solver/src/statics/linear/segments.rs`、`crates/sepika-element/src/frame/member_load/section_extrema.rs`、`crates/sepika-app/src/diagram_view.rs`、`crates/sepika-app/src/envelope.rs`、`crates/sepika-app/src/app/ratio_preview.rs`、`crates/sepika-design-jp/src/design_batch.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/deformation.rs`、`crates/sepika-desktop/src/scene/results.rs`、`crates/sepika-desktop/src/ui/sidebars.rs`、`crates/sepika-desktop/src/ui/detail.rs`、`crates/sepika-desktop/src/ui/sources.rs`、`crates/sepika-job/src/static_analysis.rs`、`crates/sepika-design-jp/src/design_load/combination.rs`、`crates/sepika-solver/src/statics/linear/mod.rs`、`crates/sepika-element/src/frame/member_load/strong_bending.rs`。
 
 </div>

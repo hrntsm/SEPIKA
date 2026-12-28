@@ -279,6 +279,15 @@ pub fn pair_new_brace(
         }
     }
     let members = [first, ElemId(model.elements.len() as u32)];
+    register_x(trial, draft, members, flags)
+}
+
+pub(super) fn register_x(
+    mut trial: Model,
+    draft: &mut Draft,
+    members: [ElemId; 2],
+    flags: [bool; 4],
+) -> Result<()> {
     let q = trial
         .member_intersection(members)
         .map_err(anyhow::Error::msg)?;

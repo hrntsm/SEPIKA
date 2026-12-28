@@ -24,6 +24,7 @@ impl EditCommand for SetEdgeSlabs {
     }
 }
 
+pub struct SetBraceJoints(pub Vec<sepika_core::model::BraceJoints>);
 pub struct SetMemberSplices(pub Vec<sepika_core::model::MemberSplices>);
 pub struct SetSectionSplices(pub Vec<sepika_core::model::SectionSplice>);
 
@@ -47,6 +48,7 @@ macro_rules! splice_command {
         }
     };
 }
+splice_command!(SetBraceJoints, brace_joints, "ブレースの接合部");
 splice_command!(SetMemberSplices, member_splices, "鉄骨部材の継手位置");
 splice_command!(SetSectionSplices, section_splices, "鉄骨断面の継手仕様");
 

@@ -91,6 +91,10 @@ impl Controls<'_, '_> {
                             ),
                             Some(Tool::Attachment(idx)),
                         ),
+                        FrameConnection::BracePair { members, shape } => (
+                            format!("{}　#{}・#{}", shape.label(), members[0].0, members[1].0),
+                            None,
+                        ),
                         FrameConnection::Crossing {
                             members, transfer, ..
                         } => (

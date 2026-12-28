@@ -176,7 +176,10 @@ impl Controls<'_, '_> {
                         }),
                 ),
             );
-        if s.selection.len() == 2 && s.selection.iter().all(|&j| p.members[j].element.is_some()) {
+        if s.selection.len() == 2
+            && s.selection.iter().all(|&j| p.members[j].element.is_some())
+            && crate::editing::connections::selected_pair(s).is_ok()
+        {
             box_ = box_.child(
                 self.button(
                     if s.selection.iter().all(|&j| p.members[j].kind == "ブレース") {
@@ -363,6 +366,24 @@ impl Controls<'_, '_> {
                             .w_full(),
                         );
                     }
+                    FrameConnection::BracePair { members, shape }
+                        if members.iter().any(|id| id.index() == el) =>
+                    {
+                        box_ = box_.child(
+                            self.button(
+                                format!(
+                                    "{}　#{}・#{} を選択",
+                                    shape.label(),
+                                    members[0].0,
+                                    members[1].0
+                                ),
+                                Action::Connection(idx),
+                                false,
+                            )
+                            .w_full()
+                            .bg(rgb(c.mint)),
+                        );
+                    }
                     FrameConnection::Crossing {
                         members,
                         transfer,
@@ -377,17 +398,26 @@ impl Controls<'_, '_> {
                             ));
                             continue;
                         }
-                        box_ = box_.child(div().text_size(px(12.)).child(format!(
-                            "X形 #{}・#{}　{}　座屈拘束{}",
-                            members[0].0,
-                            members[1].0,
-                            if *transfer { "接続" } else { "非接続" },
-                            if *buckling_restraint {
-                                "あり"
-                            } else {
-                                "なし"
-                            }
-                        )));
+                        box_ = box_.child(
+                            self.button(
+                                format!(
+                                    "X形 #{}・#{}　{}　座屈拘束{}",
+                                    members[0].0,
+                                    members[1].0,
+                                    if *transfer { "接続" } else { "非接続" },
+                                    if *buckling_restraint {
+                                        "あり"
+                                    } else {
+                                        "なし"
+                                    }
+                                ),
+                                Action::Connection(idx),
+                                false,
+                            )
+                            .w_full()
+                            .bg(rgb(c.mint))
+                            .text_size(px(12.)),
+                        );
                     }
                     _ => {}
                 }
@@ -458,6 +488,25 @@ impl Controls<'_, '_> {
             }
             use crate::editing::attributes::Property::*;
             let mut attrs = vec![];
+            if m.kind == "ブレース" && m.sections[1].is_some() {
+                attrs.push(BraceJoint);
+                if let Ok(f) = BraceJoint.fields(s, 0) {
+                    for i in 1..f.labels.len() {
+                        if let Ok(joint) = BraceJoint.fields(s, i) {
+                            let spec = if joint.input.is_empty() {
+                                f.input.as_str()
+                            } else {
+                                joint.input.as_str()
+                            };
+                            box_ = box_.child(div().text_size(px(12.)).child(format!(
+                                "{}　{}",
+                                f.labels[i],
+                                if spec.is_empty() { "未指定" } else { spec }
+                            )));
+                        }
+                    }
+                }
+            }
             if let Some(id) = m.wall {
                 use crate::editing::wall::{connected, ratio_text};
                 let report = &p.walls[id.index()];

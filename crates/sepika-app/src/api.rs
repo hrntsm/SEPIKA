@@ -28,19 +28,19 @@ pub mod model {
     pub use sepika_core::model::{
         default_story_name, perimeter_slabs, section_key_taken, standard_seismic_case_axis,
         AdditionalWall, AnalysisKind, AreaLoad, AttachmentPosition, AxisGroupKind, AxisSource,
-        BeamSupport, BoxShearArea, ColumnEndSupports, Constraint, DamperDef, DamperKind,
-        DamperProps, DamperSpec, DistributionMethod, EdgeContinuity, EdgePlan, EdgeShape, EdgeSlab,
-        EdgeSupport, EdgeTip, ElementData, ElementKind, EndCondition, EndSupport, FireproofKind,
-        ForceRegime, FrameConnection, FrameSectionUse, FrameSegment, FrameTopology,
-        GirderTorsionMode, GravityCenter, HighStrengthBolt, HysteresisModel, IrregularitySettings,
-        KBraceWeightRule, LoadCase, LoadCaseKind, LoadCfg, LoadPurpose, LocalAxis,
-        LumpedSkeletonInterval, LumpedVibrationDim, LumpedVibrationDir, MassMethod, Material,
-        MaterialCategory, MemberLoad, MemberLoadExtent, MemberLoadKind, MemberPosition,
-        MiscWallBending, Model, MultiOpeningMode, NodalLoad, OneWayDir, OpeningBar, OpeningLayout,
-        OpeningReinforcement, PanelZoneMode, PerimeterMode, PerimeterSlab, PlateAssignment,
-        PostDesignInput, PostLateralLoad, PropertyBasis, RcBeamReference, RcBrittleMember,
-        RcBrittleSelection, RcColumnRankMethod, RcColumnShearMethod, RcCutoffLengths,
-        RcFrameShearArea, RcFrameStiffness, RcWallShearMethod, RcWingShearMethod,
+        BeamSupport, BoxShearArea, BraceJoints, BraceShape, ColumnEndSupports, Constraint,
+        DamperDef, DamperKind, DamperProps, DamperSpec, DistributionMethod, EdgeContinuity,
+        EdgePlan, EdgeShape, EdgeSlab, EdgeSupport, EdgeTip, ElementData, ElementKind,
+        EndCondition, EndSupport, FireproofKind, ForceRegime, FrameConnection, FrameSectionUse,
+        FrameSegment, FrameTopology, GirderTorsionMode, GravityCenter, HighStrengthBolt,
+        HysteresisModel, IrregularitySettings, KBraceWeightRule, LoadCase, LoadCaseKind, LoadCfg,
+        LoadPurpose, LocalAxis, LumpedSkeletonInterval, LumpedVibrationDim, LumpedVibrationDir,
+        MassMethod, Material, MaterialCategory, MemberLoad, MemberLoadExtent, MemberLoadKind,
+        MemberPosition, MiscWallBending, Model, MultiOpeningMode, NodalLoad, OneWayDir, OpeningBar,
+        OpeningLayout, OpeningReinforcement, PanelZoneMode, PerimeterMode, PerimeterSlab,
+        PlateAssignment, PostDesignInput, PostLateralLoad, PropertyBasis, RcBeamReference,
+        RcBrittleMember, RcBrittleSelection, RcColumnRankMethod, RcColumnShearMethod,
+        RcCutoffLengths, RcFrameShearArea, RcFrameStiffness, RcWallShearMethod, RcWingShearMethod,
         SecondaryBeamBoltConnection, SecondaryLineWeight, SecondaryMember, SecondaryMemberAnchor,
         SecondaryMemberEnds, SecondaryMemberKind, SecondaryParent, Section, Slab, SlabAttachment,
         SlabPlate, SlabStraightBar, SlabTopReinforcement, SlabUsage, SlitStiffness,
@@ -145,7 +145,7 @@ pub mod edit {
         SetWallPlateAttrs, SetWallPlateRegionNoPlate, SetWallPlateSection, SetWallShearAreaMethod,
         StorySectionEdit, UnsetFloorPlateRegion, UnsetWallPlateRegion, UpdateDamperDef,
     };
-    pub use sepika_edit::{SetGirderProfiles, SetMemberSplices, SetSectionSplices};
+    pub use sepika_edit::{SetBraceJoints, SetGirderProfiles, SetMemberSplices, SetSectionSplices};
 }
 pub mod analysis {
     pub use crate::envelope::LinearPreview;
