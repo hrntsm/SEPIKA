@@ -11,6 +11,7 @@ use sepika_app::{
 };
 
 pub mod attributes;
+pub mod batch;
 pub mod brace;
 pub mod column_base;
 pub mod connections;
@@ -58,6 +59,7 @@ pub enum Tool {
     New,
     Move,
     Copy,
+    Grid,
 }
 impl Tool {
     pub fn name(self) -> &'static str {
@@ -98,6 +100,7 @@ impl Tool {
             Self::New => "架構作成",
             Self::Move => "節点移動",
             Self::Copy => "階複製",
+            Self::Grid => "表入力",
         }
     }
     pub fn usage(self) -> Option<FrameSectionUse> {

@@ -459,12 +459,15 @@ impl State {
             View::Elevation => &self.elevation,
             View::Orbit => return true,
         };
+        self.visible_in(m, view, frame, self.level)
+    }
+    pub fn visible_in(&self, m: &Member, view: View, frame: &Option<Slice>, level: usize) -> bool {
         let Some(f) = frame else { return true };
         if let Some(i) = m.element {
             return f.elem_on[i];
         }
         if view == View::Plan {
-            return m.story == Some(self.project.model().stories[self.level].id);
+            return m.story == Some(self.project.model().stories[level].id);
         }
         m.reference
             .iter()

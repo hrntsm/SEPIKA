@@ -20,6 +20,11 @@ impl Controls<'_, '_> {
             tabs = tabs.child(self.button(n, Action::Dock(d), s.dock == d));
         }
         tabs = tabs
+            .child(self.button(
+                "表入力",
+                Action::Build(Build::Begin(Tool::Grid)),
+                shell.editor.tool == Some(Tool::Grid),
+            ))
             .child(spacer())
             .when(
                 matches!(s.dock, Dock::Members | Dock::Sections) && !shell.detached,
@@ -43,6 +48,13 @@ impl Controls<'_, '_> {
             .w_full()
             .h(px(h - f.bottom - DOCK_TAB - FOOT));
         match s.dock {
+            Dock::Command
+                if shell.editor.tool == Some(Tool::Grid)
+                    || shell.editor.tool == Some(Tool::Copy)
+                        && !shell.editor.transfer.details.is_empty() =>
+            {
+                area = area.child(self.input_rows(shell, h - f.bottom - DOCK_TAB - FOOT));
+            }
             Dock::Command => {
                 area = area.children(shell.history.iter().map(|msg| {
                     let (label, body) = msg

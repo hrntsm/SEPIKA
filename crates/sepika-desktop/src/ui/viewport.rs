@@ -5,6 +5,8 @@ impl Controls<'_, '_> {
         let c = self.c;
         let s = self.s;
         let r = sheet.rect;
+        let compare =
+            self.editor.tool == Some(Tool::Copy) && self.editor.transfer.comparison().is_some();
         let mut bar = row()
             .absolute()
             .top(px(0.))
@@ -16,6 +18,15 @@ impl Controls<'_, '_> {
             .bg(rgb(WHITE))
             .child(
                 bold(match view {
+                    View::Plan if compare => format!(
+                        "{}　{} 伏図",
+                        if sheet.key.level == self.editor.transfer.from {
+                            "複製元"
+                        } else {
+                            "複製先"
+                        },
+                        s.project.level(sheet.key.level)
+                    ),
                     View::Plan => format!("{}　伏図", s.project.level(s.level)),
                     View::Orbit => "立体図".into(),
                     View::Elevation => format!("{}　軸組図", s.project.axis(s.axis)),
@@ -23,6 +34,7 @@ impl Controls<'_, '_> {
                 .text_color(rgb(c.bar)),
             );
         let steps = match view {
+            View::Plan if compare => None,
             View::Plan => Some((
                 s.level,
                 s.project.model().stories.len(),
@@ -49,7 +61,7 @@ impl Controls<'_, '_> {
                         .bg(rgb(c.rail)),
                 );
         }
-        if r.w > 720. {
+        if r.w > 720. && !compare {
             for item in View::ALL {
                 bar = bar.child(self.button(item.title(), Action::View(item), view == item));
             }
@@ -65,7 +77,14 @@ impl Controls<'_, '_> {
         }
         let center = r.center();
         let mut canvas = at(0., SHEET_HEADER, r.w, r.h)
-            .id(("sheet", view as usize))
+            .id((
+                "sheet",
+                if compare {
+                    sheet.key.level + 3
+                } else {
+                    view as usize
+                },
+            ))
             .overflow_hidden()
             .bg(rgb(c.paper))
             .on_scroll(self.cx.listener(move |shell, e: &ScrollEvent, _, cx| {
@@ -186,7 +205,7 @@ impl Controls<'_, '_> {
                     .child(legend),
             );
         }
-        if let Some(d) = drag.filter(|d| d.view == view && d.moved()) {
+        if let Some(d) = drag.filter(|d| d.view == view && r.contains(d.start) && d.moved()) {
             let box_ = pick::region(d.start, d.end);
             let cross = d.end[0] < d.start[0];
             let color = if cross { 0x187451 } else { 0x3471ab };

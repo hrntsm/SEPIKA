@@ -59,7 +59,7 @@ pub struct Key {
     view: View,
     rect: Rect,
     camera: Camera,
-    level: usize,
+    pub level: usize,
     axis: usize,
     plot: Option<(Plot, i8, bool)>,
     source: Option<Option<usize>>,
@@ -248,6 +248,17 @@ impl Sheet {
             }
         }
 
+        let other_plan;
+        let frame = match view {
+            View::Plan if sheet.key.level != s.level => {
+                other_plan = s.project.plan(sheet.key.level);
+                &other_plan
+            }
+            View::Plan => &s.plan,
+            View::Elevation => &s.elevation,
+            View::Orbit => &None,
+        };
+        let level = sheet.key.level;
         if view != View::Orbit {
             sheet.guides(s, view, &proj)
         }
@@ -256,7 +267,7 @@ impl Sheet {
             .members
             .iter()
             .enumerate()
-            .filter(|(_, m)| s.visible(m, view))
+            .filter(|(_, m)| s.visible_in(m, view, frame, level))
         {
             let coords = if s.layer == 1 {
                 &m.reference
@@ -520,11 +531,6 @@ impl Sheet {
             sheet.draw_ratios(s, &shapes);
         }
         sheet.shapes = shapes;
-        let frame = match view {
-            View::Plan => &s.plan,
-            View::Elevation => &s.elevation,
-            View::Orbit => &None,
-        };
         let model = s.project.model();
         let mut dedicated = std::collections::HashSet::new();
         for f in &model.foundations.sites {
@@ -599,7 +605,7 @@ impl Sheet {
                     s.project
                         .model()
                         .stories
-                        .get(s.level)
+                        .get(level)
                         .and_then(|l| l.sl_mm())
                         .is_some_and(|z| (z - q[2]).abs() < 1.)
                 } else {

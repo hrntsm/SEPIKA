@@ -614,6 +614,10 @@ impl Shell {
             }
             Action::Level(i) => {
                 s.set_level(i);
+                if self.editor.tool == Some(Tool::Copy) {
+                    self.editor.transfer.from = i;
+                    self.editor.transfer.to.remove(&i);
+                }
                 self.editor.set_section_for_story(s);
                 if !s.dual || s.view == View::Elevation {
                     s.view = View::Plan
@@ -874,6 +878,12 @@ impl Shell {
     }
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        if self.editor.tool == Some(Tool::Grid)
+            && self.editor.guard.is_none()
+            && self.grid_key(e, cx)
+        {
+            return;
+        }
         if k.modifiers.control {
             if k.key == "v"
                 && matches!(
@@ -985,6 +995,8 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "fit" | "ze" | "全体表示" => Action::Fit,
         "split" => Action::Split,
         "table" => Action::Dock(Dock::Members),
+        "grid" | "表入力" | "一括編集" => Action::Build(Build::Begin(Tool::Grid)),
+        "copystory" | "階複製" => Action::Build(Build::Begin(Tool::Copy)),
         "sections" | "断面リスト" => Action::Dock(Dock::Sections),
         "drawing" | "断面図" => Action::SectionView(true),
         "haunch" | "ハンチ" => Action::Build(Build::Begin(Tool::Profile)),
@@ -1097,6 +1109,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         }
     })
 }
+mod batch;
 mod build;
 mod detail;
 mod dock;
@@ -1150,7 +1163,15 @@ impl Render for Shell {
         let w = f32::from(size.width);
         let h = f32::from(size.height);
         let scale = window.scale_factor();
-        let f = self.state.frame(w, h);
+        let mut f = self.state.frame(w, h);
+        let comparison = if self.editor.tool == Some(Tool::Copy) {
+            self.editor.transfer.comparison()
+        } else {
+            None
+        };
+        let table = self.state.dock == Dock::Command
+            && (self.editor.tool == Some(Tool::Grid) || !self.editor.transfer.details.is_empty());
+        batch::layout(&mut f, w, h, table, comparison.is_some());
         let c = Colors::new(&self.state);
         if !self.started {
             self.started = true;
@@ -1161,8 +1182,12 @@ impl Render for Shell {
             self.sheets = f
                 .panes
                 .iter()
-                .map(|&(view, r)| {
-                    let key = Key::new(&self.state, view, r, c.beam);
+                .enumerate()
+                .map(|(i, &(view, r))| {
+                    let mut key = Key::new(&self.state, view, r, c.beam);
+                    if let Some(levels) = comparison {
+                        key.level = levels[i];
+                    }
                     let mut sheet = if let Some(i) = old.iter().position(|sh| sh.key == key) {
                         old.swap_remove(i)
                     } else {
