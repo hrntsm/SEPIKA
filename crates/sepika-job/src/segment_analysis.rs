@@ -229,6 +229,17 @@ pub fn analyze_segments(
     })
 }
 
+/// 区間対応の準備と解析前検査を実行する。変位・応力の求解は行わない。
+pub fn check_segments(
+    input: &Model,
+    settings: &AnalysisSettings,
+) -> JobResult<(usize, usize, Vec<Diagnostic>)> {
+    let (work, report) = prepare_segments(input, settings)?;
+    let solver = SegmentSolver::new(&work).map_err(crate::compute::dynamic_solve_error)?;
+    let (nodes, segments) = solver.mesh_counts();
+    Ok((nodes, segments, report.notices))
+}
+
 pub(crate) fn prepare_segments(
     input: &Model,
     settings: &AnalysisSettings,

@@ -57,6 +57,7 @@ pub struct Project {
     pub edges: Vec<sepika_app::model::EdgeShape>,
     pub walls: Vec<sepika_app::wall_input::WallPreview>,
     pub splice_mm: std::collections::BTreeMap<sepika_app::ids::ElemId, Result<Vec<f64>, String>>,
+    pub review: Option<sepika_app::app::frame_review::FrameReview>,
     pub topology: sepika_app::model::FrameTopology,
     pub profiles: std::collections::BTreeMap<
         sepika_app::ids::ElemId,
@@ -315,6 +316,7 @@ impl Project {
             members: vec![],
             axes: vec![],
             warnings: vec![],
+            review: None,
             topology: Default::default(),
             profiles: Default::default(),
             edges: vec![],
@@ -351,6 +353,7 @@ impl Project {
     }
     pub fn refresh(&mut self) {
         self.linear = None;
+        self.review = None;
         self.ratios = None;
         let model = self.model();
         let mut members = vec![];

@@ -100,7 +100,7 @@ pub(super) struct Editor {
     pub(super) profile_preview: Option<editing::profile::Preview>,
     profile_field: Option<(usize, bool)>,
     edge_row: Option<usize>,
-    repairs: Vec<connections::Repair>,
+    pub(super) repairs: Vec<connections::Repair>,
     fields: Fields,
 }
 impl Editor {
@@ -1127,6 +1127,44 @@ impl Shell {
             && let Some(end) = last
         {
             self.editor.first = Some(editing::point_at(self.state.project.model(), end.mm)?);
+        }
+        if let Some(reason) = &self.state.project.analysis_stop {
+            return Ok(format!("Error　解析停止　{reason}　確定　{}", draft.text));
+        }
+        if matches!(
+            t,
+            Tool::Move
+                | Tool::Girder
+                | Tool::Column
+                | Tool::Brace
+                | Tool::Repair
+                | Tool::Crossing
+                | Tool::Attachment(_)
+        ) {
+            let s = &self.state;
+            let p = &s.project;
+            let scope = s
+                .selection
+                .iter()
+                .filter_map(|&i| p.members[i].element.map(|j| p.model().elements[j].id))
+                .collect::<std::collections::BTreeSet<_>>();
+            if !scope.is_empty() {
+                match p.model().review_connections(&p.topology, Some(&scope), 1.) {
+                    Ok(r) => {
+                        let count = r.ends.len() + r.duplicates.len() + r.intersections.len();
+                        if count > 0 {
+                            return Ok(format!(
+                                "Warn　局所確認　未接続端 {}・交差 {}・重複 {}　診断の「選択材」で確認　確定　{}",
+                                r.ends.len(),
+                                r.intersections.len(),
+                                r.duplicates.len(),
+                                draft.text
+                            ));
+                        }
+                    }
+                    Err(e) => return Ok(format!("Error　局所確認　{e}　確定　{}", draft.text)),
+                }
+            }
         }
         Ok(format!("確定　{}", draft.text))
     }

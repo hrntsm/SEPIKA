@@ -79,6 +79,7 @@ fn offset(p: [f32; 2], origin: [f32; 2]) -> [f32; 2] {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
+    Review(review::Cmd),
     Layout(Layout),
     Dock(Dock),
     SectionView(bool),
@@ -153,6 +154,7 @@ pub struct Shell {
     before_pick: Option<SavedSelection>,
     loading: bool,
     editor: Editor,
+    review: review::Panel,
     table_scroll: gpui::UniformListScrollHandle,
     focus: FocusHandle,
     renderer: Result<Renderer, String>,
@@ -194,6 +196,7 @@ impl Shell {
             before_pick: None,
             loading: false,
             editor: Editor::default(),
+            review: Default::default(),
             table_scroll: Default::default(),
             focus,
             renderer: Renderer::new(window).map_err(|e| format!("{e:#}")),
@@ -786,6 +789,10 @@ impl Shell {
                 s.expanded = false;
                 "全体表示".into()
             }
+            Action::Review(cmd) => {
+                self.review_action(cmd, cx);
+                return;
+            }
             Action::Tool("応力解析") => {
                 self.solve("DL".into(), cx);
                 return;
@@ -988,6 +995,9 @@ fn solve_case(raw: &str) -> Option<&str> {
 }
 
 fn parse(raw: &str, project: &Project) -> Option<Action> {
+    if let Some(cmd) = review::parse_command(raw) {
+        return Some(Action::Review(cmd));
+    }
     Some(match raw.trim().to_lowercase().as_str() {
         "plan" | "top" | "伏図" => Action::View(View::Plan),
         "3d" | "perspective" | "立体図" => Action::View(View::Orbit),
@@ -1114,6 +1124,7 @@ mod build;
 mod detail;
 mod dock;
 mod ratios;
+mod review;
 mod ribbon;
 mod schedule;
 mod sidebars;
@@ -1194,6 +1205,11 @@ impl Render for Shell {
                         Sheet::new(&self.state, key, c.beam)
                     };
                     sheet.highlight(&self.state);
+                    if self.state.dock == Dock::Review
+                        && let Some(point) = self.review.marker(&self.state, view)
+                    {
+                        sheet.marker(point, 9., ORANGE);
+                    }
                     self.editor.overlay(&self.state, view, &mut sheet);
                     sheet
                 })

@@ -223,6 +223,8 @@ impl UndoStack {
         if inverse.is_noop() {
             return Ok(None);
         }
+        let inverse = node_member::prune_unused_attachments(model, &mut candidate, inverse)
+            .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
         candidate
             .validate_assignment_region_identity()
             .map_err(|reason| format!("{identity_prefix}{reason}"))?;

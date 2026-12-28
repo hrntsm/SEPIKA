@@ -1011,6 +1011,11 @@ fn node_reference_issues(model: &Model) -> Vec<ModelIssue> {
                 mark(*n);
             }
         }
+        for link in &model.frame_connections {
+            if let sepika_core::model::FrameConnection::Attachment { node, .. } = link {
+                mark(*node);
+            }
+        }
         for c in &model.constraints {
             use sepika_core::model::Constraint;
             match c {

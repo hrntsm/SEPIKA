@@ -479,6 +479,13 @@ impl std::fmt::Debug for SegmentSolver {
 }
 
 impl SegmentSolver {
+    /// 壁・仕口などを含む解析節点数と、柱・梁・ブレースの解析区間数。
+    pub fn mesh_counts(&self) -> (usize, usize) {
+        (
+            self.mesh.model.nodes.len(),
+            self.mesh.parts.values().map(Vec::len).sum(),
+        )
+    }
     pub fn new(input: &Model) -> Result<Self, SolveError> {
         input
             .validate_load_case_ids()

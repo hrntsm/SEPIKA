@@ -21,6 +21,8 @@ mod constraint;
 mod edge_slab;
 mod element;
 pub use edge_slab::*;
+mod connection_review;
+pub use connection_review::*;
 mod frame_connections;
 pub use frame_connections::*;
 mod girder_profile;

@@ -160,6 +160,7 @@ impl Controls<'_, '_> {
                 ("付加重量", "stack"),
             ],
             &[
+                ("全体チェック", "solver"),
                 ("準備計算", "solver"),
                 ("応力解析", "flow"),
                 ("解析条件", "edit"),
@@ -304,6 +305,8 @@ impl Controls<'_, '_> {
         }
         for &(name, ico) in tools[s.stage] {
             let a = match name {
+                "全体チェック" => Action::Review(review::Cmd::All(1.)),
+                "準備計算" => Action::Review(review::Cmd::Prepare(1.)),
                 "選択" => Action::Pick,
                 "解析条件" => Action::Build(Build::Begin(Tool::Frame(
                     crate::editing::frame::Page::Common,

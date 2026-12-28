@@ -458,12 +458,14 @@ impl App {
     }
 
     pub(super) fn input_diagnostics(&self) -> Vec<Diagnostic> {
+        Self::diagnose_input(&self.core.model)
+    }
+    pub(super) fn diagnose_input(model: &sepika_core::model::Model) -> Vec<Diagnostic> {
         let mut diags = Vec::new();
 
         // 診断と解析前チェックの検査を分けると、一方だけに検査項目が追加されて判定が食い違う。
         // 入力モデルには壁解析要素がないため、そのままでは耐震壁と周辺架構の種別不整合を診断できない。
         // 壁展開で追加される番号が、実在しない部材への属性の参照先と一致することがある。
-        let model = &self.core.model;
         let expanded;
         let diagnostic_model = if model.validate_damper_attr_refs().is_err()
             || model.validate_wall_attr_refs().is_err()
@@ -478,7 +480,7 @@ impl App {
         }
 
         // 空の水平力ケースを見逃すと、組合せの水平力項が黙ってゼロになる。
-        for combo in &self.core.model.combinations {
+        for combo in &model.combinations {
             if let Some(name) = empty_lateral_case_in_combo(model, combo) {
                 diags.push(Diagnostic {
                     position: None,
@@ -495,7 +497,7 @@ impl App {
             }
         }
 
-        for lc in &self.core.model.load_cases {
+        for lc in &model.load_cases {
             if lc.nodal.is_empty() && lc.member.is_empty() {
                 diags.push(Diagnostic {
                     position: None,

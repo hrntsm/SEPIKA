@@ -4,7 +4,7 @@ use crate::geom::vec3::{add, cross, dist, dot, scale, sub};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-const EPS_MM: f64 = 1e-6;
+pub(super) const EPS_MM: f64 = 1e-6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum AttachmentPosition {
@@ -258,6 +258,8 @@ impl Model {
         let mut paired = BTreeSet::new();
         let mut pairs = BTreeSet::new();
         let mut attached = BTreeSet::new();
+        let mut crossings = Vec::new();
+        let mut separate = Vec::new();
         for c in &self.frame_connections {
             match c {
                 FrameConnection::Post {
@@ -346,10 +348,14 @@ impl Model {
                     } else if *buckling_restraint {
                         return Err("交差部の座屈拘束はX形ブレースに指定してください".into());
                     }
-                    if *transfer {
+                    if !*transfer {
+                        separate.push(*members);
+                    } else if !braces {
+                        crossings.push((*members, q));
+                    } else {
                         let id = NodeId(result.nodes_mm.len() as u32);
                         result.nodes_mm.push(q);
-                        if braces {
+                        {
                             let [u, v] = members.map(|m| {
                                 let e = &self.elements[m.index()];
                                 sub(
@@ -366,6 +372,64 @@ impl Model {
                             cuts.entry(m).or_default().push(id)
                         }
                     }
+                }
+            }
+        }
+        // 同じ位置でも共通の入力材を持たない組は別節点。明示的な接続だけをたどる。
+        let mut points = BTreeMap::<ElemId, Vec<usize>>::new();
+        for (i, (members, _)) in crossings.iter().enumerate() {
+            for &m in members {
+                points.entry(m).or_default().push(i);
+            }
+        }
+        let mut visited = BTreeSet::new();
+        for (i, &(_, q)) in crossings.iter().enumerate() {
+            if !visited.insert(i) {
+                continue;
+            }
+            let mut members = BTreeSet::new();
+            let mut pending = vec![i];
+            while let Some(k) = pending.pop() {
+                for m in crossings[k].0 {
+                    if !members.insert(m) {
+                        continue;
+                    }
+                    for &j in &points[&m] {
+                        if dist(q, crossings[j].1) <= EPS_MM && visited.insert(j) {
+                            pending.push(j);
+                        }
+                    }
+                }
+            }
+            if separate
+                .iter()
+                .any(|pair| pair.iter().all(|m| members.contains(m)))
+            {
+                return Err("同じ交点に接続と非接続の矛盾があります".into());
+            }
+            let existing = members
+                .iter()
+                .filter_map(|m| cuts.get(m))
+                .flatten()
+                .copied()
+                .filter(|n| dist(result.nodes_mm[n.index()], q) <= EPS_MM)
+                .collect::<BTreeSet<_>>();
+            if existing.len() > 1
+                || existing
+                    .iter()
+                    .any(|id| result.brace_normals.contains_key(id))
+            {
+                return Err("交差位置に異なる取付節点またはX形ブレースの交差節点があります。接続条件を確認してください".into());
+            }
+            let node = existing.first().copied().unwrap_or_else(|| {
+                let id = NodeId(result.nodes_mm.len() as u32);
+                result.nodes_mm.push(q);
+                id
+            });
+            for m in members {
+                let ids = cuts.entry(m).or_default();
+                if !ids.contains(&node) {
+                    ids.push(node);
                 }
             }
         }
@@ -574,19 +638,32 @@ impl Model {
                 }
             }
         }
-        if !self.wall_layouts.iter().any(WallLayout::divided)
-            && self.frame_connections.iter().all(|c| {
-                matches!(
-                    c,
-                    FrameConnection::Crossing {
-                        transfer: false,
-                        buckling_restraint: false,
-                        ..
-                    }
-                )
-            })
+        if let Some(problem) = self.frame_wall_conflicts(&topology)?.first() {
+            return Err(problem.to_string());
+        }
+        Ok(topology)
+    }
+
+    /// 現在の入力から生成した区間について、耐震壁を要素化できない全ての取付位置を返す。
+    pub fn frame_wall_conflicts(
+        &self,
+        topology: &FrameTopology,
+    ) -> Result<Vec<FrameWallConflict>, String> {
+        let mut conflicts = Vec::new();
+        if self.wall_plates.is_empty()
+            || !self.wall_layouts.iter().any(WallLayout::divided)
+                && self.frame_connections.iter().all(|c| {
+                    matches!(
+                        c,
+                        FrameConnection::Crossing {
+                            transfer: false,
+                            buckling_restraint: false,
+                            ..
+                        }
+                    )
+                })
         {
-            return Ok(topology);
+            return Ok(conflicts);
         }
         // 入力直後は壁版の割当だけがあり、壁領域の所属は準備計算前のことがある。
         let mut work;
@@ -611,34 +688,75 @@ impl Model {
                 })
             })
             .collect::<BTreeSet<_>>();
+        let mut boundaries = BTreeMap::<[NodeId; 2], Vec<_>>::new();
+        for w in self.wall_plates.iter().filter(|w| seismic.contains(&w.id)) {
+            if let Some(ns) = w.boundary_nodes(self) {
+                for i in 0..ns.len() {
+                    let mut edge = [ns[i], ns[(i + 1) % ns.len()]];
+                    edge.sort();
+                    boundaries.entry(edge).or_default().push(w.id);
+                }
+            }
+        }
+        if boundaries.is_empty() {
+            return Ok(conflicts);
+        }
+        let mut connected = BTreeMap::<NodeId, BTreeSet<ElemId>>::new();
+        for (&id, spans) in &topology.segments {
+            for node in spans.iter().flat_map(|s| s.nodes) {
+                connected.entry(node).or_default().insert(id);
+            }
+        }
         for (&host, parts) in &topology.segments {
             if parts.len() < 2 {
                 continue;
             }
             let e = self.element(host).ok_or("取付先がありません")?;
-            for w in &self.wall_plates {
-                if !seismic.contains(&w.id) {
-                    continue;
-                }
-                if w.boundary_nodes(self).is_some_and(|ns| {
-                    (0..ns.len()).any(|i| {
-                        e.nodes.contains(&ns[i]) && e.nodes.contains(&ns[(i + 1) % ns.len()])
-                    })
-                }) {
-                    let node = parts[0].nodes[1];
-                    let sources = topology
-                        .segments
+            let mut edge = [e.nodes[0], e.nodes[1]];
+            edge.sort();
+            for &wall in boundaries.get(&edge).into_iter().flatten() {
+                for part in &parts[..parts.len() - 1] {
+                    let node = part.nodes[1];
+                    let sources = connected[&node]
                         .iter()
-                        .filter(|(id, spans)| {
-                            **id != host && spans.iter().any(|s| s.nodes.contains(&node))
-                        })
-                        .map(|(id, _)| format!("#{}", id.0))
-                        .collect::<Vec<_>>()
-                        .join("・");
-                    return Err(format!("耐震壁 W{} の周辺部材 #{} に中間節点 #{}（i端から {:.1} mm、取付材 {}）があり、四隅の壁エレメントに接続できません",w.id.0,host.0,node.0,parts[0].range_mm[1],sources));
+                        .copied()
+                        .filter(|&id| id != host)
+                        .collect();
+                    conflicts.push(FrameWallConflict {
+                        wall,
+                        host,
+                        node,
+                        at_mm: part.range_mm[1],
+                        sources,
+                    });
                 }
             }
         }
-        Ok(topology)
+        Ok(conflicts)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FrameWallConflict {
+    pub wall: crate::ids::WallPlateId,
+    pub host: ElemId,
+    pub node: NodeId,
+    pub at_mm: f64,
+    pub sources: Vec<ElemId>,
+}
+impl std::fmt::Display for FrameWallConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let sources = self
+            .sources
+            .iter()
+            .map(|id| format!("#{}", id.0))
+            .collect::<Vec<_>>()
+            .join("・");
+        let reason = if sources.is_empty() {
+            "取付条件を確認".to_owned()
+        } else {
+            format!("取付材 {sources}")
+        };
+        write!(f,"耐震壁 W{} の周辺部材 #{} に中間節点 #{}（i端から {:.1} mm、{}）があり、四隅の壁エレメントに接続できません",self.wall.0,self.host.0,self.node.0,self.at_mm,reason)
     }
 }

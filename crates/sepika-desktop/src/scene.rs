@@ -193,6 +193,37 @@ impl Projection {
         })
     }
 }
+pub fn focus_selection(s: &mut State, view: View, rect: Rect) {
+    let mut key = Key::new(s, view, rect, 0);
+    key.camera.pan = [0.; 2];
+    key.camera.zoom_log = 0.;
+    let projection = Projection::new(s, &key);
+    let mut min = [f32::INFINITY; 2];
+    let mut max = [f32::NEG_INFINITY; 2];
+    for &i in &s.selection {
+        let member = &s.project.members[i];
+        if !s.visible(member, view) {
+            continue;
+        }
+        for &p in member.reference.iter().chain(&member.actual) {
+            let xy = projection.map(p);
+            for k in 0..2 {
+                min[k] = min[k].min(xy[k]);
+                max[k] = max[k].max(xy[k]);
+            }
+        }
+    }
+    if !min[0].is_finite() {
+        return;
+    }
+    let scale = ((rect.w - 64.).max(20.) / (max[0] - min[0]).max(1.))
+        .min((rect.h - 64.).max(20.) / (max[1] - min[1]).max(1.));
+    let camera = &mut s.cameras[view as usize];
+    camera.zoom_log = scale.ln().clamp(-1.8, 2.8);
+    camera.pan =
+        std::array::from_fn(|k| (rect.center()[k] - (min[k] + max[k]) * 0.5) * camera.zoom());
+}
+
 impl Sheet {
     fn line(&mut self, a: Point, b: Point, w: f32, c: u32, alpha: f32) {
         if a != b {

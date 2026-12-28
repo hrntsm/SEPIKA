@@ -293,6 +293,13 @@ pub fn line_at(
                 .any(|n| n.id != node && dist(n.coord, b.mm) < 1.),
             "移動先に節点があります。節点の統合は行いません"
         );
+        d.select.extend(
+            model
+                .elements
+                .iter()
+                .filter(|e| e.nodes.contains(&node))
+                .map(|e| format!("#{}", e.id.0)),
+        );
         d.ops.push(Box::new(SetNodeCoord { node, coord: b.mm }));
         d.text = format!(
             "節点 #{}　接続 {} 件　移動 {len:.1} mm",
@@ -338,6 +345,31 @@ fn append_line(
         }
     }
     if connections != model.frame_connections {
+        let mut trial = model.clone();
+        trial.frame_connections.clone_from(&connections);
+        for (n, point) in ids.into_iter().zip([a, b]) {
+            if trial.node(n).is_none() {
+                AddNode {
+                    coord: point.mm,
+                    restraint: Dof6Mask::FREE,
+                }
+                .apply(&mut trial);
+            }
+        }
+        let topology = trial.frame_topology().map_err(anyhow::Error::msg)?;
+        for link in &connections[model.frame_connections.len()..] {
+            if let FrameConnection::Attachment { host, node, .. } = link {
+                let spans = &topology.segments[host];
+                if let Some(span) = spans.iter().find(|s| s.nodes[1] == *node) {
+                    d.text.push_str(&format!(
+                        "　#{} のi端から {:.1} mm・{} 区間",
+                        host.0,
+                        span.range_mm[1],
+                        spans.len()
+                    ));
+                }
+            }
+        }
         d.ops.push(Box::new(SetFrameConnections(connections)));
     }
     d.select.push(format!("#{}", id.0));
@@ -2738,6 +2770,18 @@ mod tests {
             let graph = &s.project.topology;
             assert_eq!(graph.nodes_mm.len(), count + usize::from(transfer));
             assert_eq!(graph.segments[&pair[0]].len(), if transfer { 2 } else { 1 });
+            let review = s.project.session.frame_review_task(None, 1., false)();
+            let row = review
+                .findings
+                .iter()
+                .find(|f| {
+                    f.correction == Some(sepika_app::app::frame_review::Correction::Crossing)
+                        && f.members.contains(&pair[0])
+                })
+                .unwrap();
+            assert_eq!(row.severity, DiagSeverity::Info);
+            assert_eq!(row.message.contains("非接続"), !transfer);
+            assert_eq!(row.message.contains("座屈拘束あり"), restraint);
             if transfer {
                 assert_eq!(graph.nodes_mm[count], [4500., 0., 1750.]);
                 assert_eq!(
@@ -2777,11 +2821,26 @@ mod tests {
         let i = s.project.members.len() - 1;
         s.select([i], crate::state::Selection::Replace);
         assert!(connections::candidates(&s, "2").is_err());
+        let review = s.project.session.frame_review_task(None, 4., false)();
+        assert_eq!(
+            review
+                .findings
+                .iter()
+                .filter(|r| matches!(
+                    r.correction,
+                    Some(sepika_app::app::frame_review::Correction::End(_))
+                ))
+                .count(),
+            2
+        );
+        assert!(review.prepared.is_none());
+        s.project.review = Some(review);
         let mut rows = connections::candidates(&s, "4").unwrap();
         assert_eq!(rows.len(), 2);
         rows[0].checked = true;
         let d = connections::repair(s.project.model(), &rows).unwrap();
         s.project.commit(d.ops, "修正").unwrap();
+        assert!(s.project.review.is_none());
         assert_eq!(
             s.project.members[i].reference,
             [[2400., 0., 3500.], [2400., 5997., 3500.]]
@@ -2920,6 +2979,19 @@ mod tests {
             .map(|p| (point_at(m, p).unwrap(), None));
         let d = brace::converging(&s.project, ends, Some(SectionId(4)), BraceShape::KLeft).unwrap();
         s.project.commit(d.ops, "K型").unwrap();
+        let report = s.project.session.frame_review_task(None, 1., true)();
+        let f = report
+            .findings
+            .iter()
+            .find(|f| f.wall == Some(WallPlateId(0)))
+            .unwrap();
+        assert_eq!(f.severity, DiagSeverity::Error);
+        assert!(
+            f.members.contains(&ElemId(start as u32))
+                && f.members.contains(&ElemId(start as u32 + 1))
+        );
+        assert!(f.node.is_some() && f.correction.is_some());
+        assert!(report.prepared.unwrap().is_err());
         let reason = s.project.session.linear_preview_task("DL".into())().unwrap_err();
         for item in [
             "耐震壁 W0",
@@ -2950,6 +3022,27 @@ mod tests {
         model.wall_plates[0].slit.column_face[1] = true;
         let msg = model.check_frame_analysis().unwrap_err();
         assert!(!msg.contains("耐震壁") && msg.contains("未検証"), "{msg}");
+        assert!(
+            model
+                .frame_wall_conflicts(&model.frame_topology().unwrap())
+                .unwrap()
+                .is_empty()
+        );
+        let a = point_at(s.project.model(), [6100., 0., 3500.]).unwrap();
+        let b = point_at(s.project.model(), [6100., 6000., 3500.]).unwrap();
+        let d = line(&s.project, Tool::Girder, a, b, Some(SectionId(0))).unwrap();
+        s.project.commit(d.ops, "二つ目の取付").unwrap();
+        let r = s.project.session.frame_review_task(None, 1., true)();
+        let conflicts = r
+            .findings
+            .iter()
+            .filter(|f| f.wall == Some(WallPlateId(0)))
+            .collect::<Vec<_>>();
+        assert_eq!(conflicts.len(), 2);
+        assert!(conflicts[0].message.contains("2400.0 mm"));
+        assert!(conflicts[1].message.contains("6100.0 mm"));
+        assert_ne!(conflicts[0].node, conflicts[1].node);
+        assert!(r.prepared.unwrap().is_err());
     }
 
     #[test]
@@ -2974,6 +3067,17 @@ mod tests {
         }
         s.select(ids, crate::state::Selection::Replace);
         let pair = connections::selected_pair(&s).unwrap();
+        let candidates = |s: &State| {
+            s.project
+                .model()
+                .review_connections(&s.project.topology, None, 1.)
+                .unwrap()
+                .intersections
+        };
+        assert_eq!(candidates(&s).len(), 1);
+        let d = connections::crossing(&s, false, false, false).unwrap();
+        s.project.commit(d.ops, "非接続").unwrap();
+        assert!(candidates(&s).is_empty());
         assert_eq!(s.project.topology.segments[&pair[0]].len(), 1);
         let d = connections::crossing(&s, true, false, false).unwrap();
         s.project.commit(d.ops, "接続").unwrap();
@@ -2983,8 +3087,118 @@ mod tests {
             g.segments[&pair[0]][0].nodes[1],
             g.segments[&pair[1]][1].nodes[0]
         );
+        assert!(candidates(&s).is_empty());
+        let m = s.project.model();
+        let d = line(
+            &s.project,
+            Tool::Girder,
+            point_at(m, [4500., 0., 3500.]).unwrap(),
+            point_at(m, [4500., 6000., 3500.]).unwrap(),
+            Some(SectionId(0)),
+        )
+        .unwrap();
+        let third = ElemId(m.elements.len() as u32);
+        s.project.commit(d.ops, "中央の梁").unwrap();
+        let mut m = s.project.model().clone();
+        m.frame_connections.push(FrameConnection::Crossing {
+            members: [pair[0], third],
+            transfer: true,
+            buckling_restraint: false,
+        });
+        for _ in 0..2 {
+            let g = m.frame_topology().unwrap();
+            assert!(
+                m.review_connections(&g, None, 1.)
+                    .unwrap()
+                    .intersections
+                    .is_empty()
+            );
+            let node = g.segments[&third][0].nodes[1];
+            for id in pair {
+                assert_eq!(g.segments[&id].len(), 2);
+                assert_eq!(g.segments[&id][0].nodes[1], node);
+            }
+            m.frame_connections.reverse();
+        }
+        m.frame_connections.push(FrameConnection::Crossing {
+            members: [pair[1], third],
+            transfer: false,
+            buckling_restraint: false,
+        });
+        assert!(m.frame_topology().is_err());
+        s.project.history(false).unwrap();
         s.project.history(false).unwrap();
         assert_eq!(s.project.topology.segments[&pair[0]].len(), 1);
+    }
+
+    #[test]
+    fn 準備計算で取付位置と実際の区間数を確認し入力と履歴を変えない() {
+        let (s, host, child, node) = branch_without_plates();
+        let rev = batch::revision(&s);
+        let p = &s.project;
+        let r = p.session.frame_review_task(None, 1., true)();
+        let (nodes, segments) = r.prepared.unwrap().unwrap();
+        assert_eq!(r.nodes, 10);
+        assert_eq!(nodes, 12); // 架構10節点と各階の代表節点。
+        assert_eq!(segments, p.model().elements.len() + 2);
+        let row = r
+            .findings
+            .iter()
+            .find(|f| {
+                f.node == Some(node) && f.members.contains(&host) && f.members.contains(&child)
+            })
+            .unwrap();
+        assert_eq!(row.severity, DiagSeverity::Info);
+        assert!(row.message.contains("2400.00 mm"));
+        assert_eq!(batch::revision(&s), rev);
+        assert!(p.linear.is_none());
+    }
+
+    #[test]
+    fn 最後の節点荷重を外すまで自動節点を保ち取消で参照を復元する() {
+        let (mut s, host, child, node) = branch_without_plates();
+        let p = &mut s.project;
+        let lc = p
+            .model()
+            .load_cases
+            .iter()
+            .find(|c| c.kind == LoadCaseKind::Live)
+            .unwrap()
+            .id;
+        let index = p.model().load_case(lc).unwrap().nodal.len();
+        p.commit(
+            vec![Box::new(EditManualLoad {
+                lc,
+                target: LoadEditTarget::New,
+                name: "取付点".into(),
+                input: ManualLoadInput::Nodal {
+                    node,
+                    values: [0., 0., -100., 0., 0., 0.],
+                },
+            })],
+            "節点荷重",
+        )
+        .unwrap();
+        p.commit(vec![Box::new(DeleteMember { id: child })], "取付材の削除")
+            .unwrap();
+        omit_plates(&mut s);
+        let p = &mut s.project;
+        let n = p.model().nodes.len();
+        assert_eq!(p.topology.segments[&host][0].nodes[1], node);
+        let r = p.session.frame_review_task(None, 1., true)();
+        assert!(r.prepared.unwrap().is_ok(), "{:?}", r.findings);
+        p.commit(
+            vec![Box::new(DeleteNodalLoad { lc, index })],
+            "節点荷重の削除",
+        )
+        .unwrap();
+        assert_eq!(p.topology.segments[&host].len(), 1);
+        assert_eq!(p.model().nodes.len(), n - 1);
+        p.history(false).unwrap();
+        assert_eq!(p.model().load_case(lc).unwrap().nodal[index].node, node);
+        assert_eq!(p.topology.segments[&host][0].nodes[1], node);
+        p.history(true).unwrap();
+        assert_eq!(p.model().nodes.len(), n - 1);
     }
     mod level_tests {
         use super::*;

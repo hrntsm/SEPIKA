@@ -61,6 +61,7 @@ pub enum Dock {
     Command,
     Members,
     Messages,
+    Review,
     Sections,
     Palette,
     Help,
@@ -289,6 +290,7 @@ impl State {
                     Dock::Members | Dock::Sections => 110.,
                     Dock::Help | Dock::Palette => 88.,
                     Dock::Messages => 66.,
+                    Dock::Review => 185.,
                 }
         };
         let mut panes = Vec::new();

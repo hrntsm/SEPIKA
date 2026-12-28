@@ -14,7 +14,8 @@ impl Controls<'_, '_> {
         for (d, n) in [
             (Dock::Command, "コマンド"),
             (Dock::Members, "部材表"),
-            (Dock::Messages, "診断"),
+            (Dock::Review, "診断"),
+            (Dock::Messages, "接続・結果"),
             (Dock::Sections, "断面リスト"),
         ] {
             tabs = tabs.child(self.button(n, Action::Dock(d), s.dock == d));
@@ -81,6 +82,9 @@ impl Controls<'_, '_> {
                     &shell.table_scroll,
                     shell.editor.profile_preview.as_ref(),
                 ));
+            }
+            Dock::Review => {
+                area = area.child(self.review_rows(shell, h - f.bottom - DOCK_TAB - FOOT));
             }
             Dock::Messages => {
                 if let Some(msg) = &s.project.analysis_stop {
@@ -265,8 +269,12 @@ impl Controls<'_, '_> {
                     } else if shell.command.is_empty() && shell.editor.tool.is_some() {
                         "Enter で確認・確定　／　Esc で取消".into()
                     } else if shell.command.is_empty() {
-                        "コマンドを入力　　open  /  plan  /  3d  /  front  /  fit  /  部材番号"
-                            .into()
+                        if s.dock == Dock::Review {
+                            shell.history.first().cloned().unwrap_or_default()
+                        } else {
+                            "コマンドを入力　　open  /  plan  /  3d  /  front  /  fit  /  部材番号"
+                                .into()
+                        }
                     } else {
                         format!("{}│", shell.command)
                     }),

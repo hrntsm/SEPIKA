@@ -328,76 +328,28 @@ pub fn candidates(s: &State, input: &str) -> Result<Vec<Repair>> {
     ensure!(limit_mm > 0., "探索距離を正の数で入力してください");
     let p = &s.project;
     let m = p.model();
-    let mut refs = vec![0usize; m.nodes.len()];
-    m.clone().visit_node_ids(|id| {
-        if let Some(n) = refs.get_mut(id.index()) {
-            *n += 1
-        }
-    });
-    let mut found = vec![];
-    for &i in &s.selection {
-        let Some(idx) = p.members[i].element else {
-            continue;
-        };
-        let source = &m.elements[idx];
-        if !matches!(source.kind, ElementKind::Beam | ElementKind::Brace) {
-            continue;
-        }
-        for &node in &source.nodes {
-            let n = &m.nodes[node.index()];
-            if refs[node.index()] != 2
-                || n.restraint != Dof6Mask::FREE
-                || n.support_spring.is_some()
-                || n.mass.is_some()
-            {
-                continue;
-            }
-            let mut options = vec![];
-            for host in &m.elements {
-                if host.kind != ElementKind::Beam
-                    || host.nodes.len() != 2
-                    || host.id == source.id
-                    || host.nodes.iter().any(|id| source.nodes.contains(id))
-                {
-                    continue;
-                }
-                let [a, b] = [
-                    m.nodes[host.nodes[0].index()].coord,
-                    m.nodes[host.nodes[1].index()].coord,
-                ];
-                let v = sepika_app::geometry::vec3::sub(b, a);
-                let offset = sepika_app::geometry::vec3::sub(n.coord, a);
-                let dot = sepika_app::geometry::vec3::dot;
-                let ratio = dot(offset, v) / dot(v, v);
-                if !(0.0..1.0).contains(&ratio) {
-                    continue;
-                }
-                let target = std::array::from_fn(|k| a[k] + ratio * v[k]);
-                if dist(n.coord, target) > limit_mm
-                    || m.interior_fraction(host.id, target).is_none()
-                {
-                    continue;
-                }
-                options.push(Repair {
-                    source: source.id,
-                    node,
-                    host: host.id,
-                    old_mm: n.coord,
-                    new_mm: target,
-                    ratio,
-                    checked: false,
-                });
-            }
-            if options.len() == 1
-                && !m
-                    .nodes
-                    .iter()
-                    .any(|other| other.id != node && dist(other.coord, options[0].new_mm) <= 1.)
-            {
-                found.push(options.pop().unwrap());
-            }
-        }
-    }
+    let selected = s
+        .selection
+        .iter()
+        .filter_map(|&i| p.members[i].element.map(|j| m.elements[j].id))
+        .collect();
+    let review = m
+        .review_connections(&p.topology, Some(&selected), limit_mm)
+        .map_err(anyhow::Error::msg)?;
+    let found = review
+        .ends
+        .iter()
+        .filter(|item| item.exclusion.is_none())
+        .map(|item| Repair {
+            source: item.source,
+            node: item.node,
+            host: item.host,
+            old_mm: item.old_mm,
+            new_mm: item.new_mm,
+            ratio: item.ratio,
+            checked: false,
+        })
+        .collect::<Vec<_>>();
     ensure!(
         !found.is_empty(),
         "一意に修正できる未接続端はありません。共有節点・ばね・支持・荷重・取付先の競合を除外しました"
@@ -433,6 +385,45 @@ pub fn repair(model: &Model, rows: &[Repair]) -> Result<Draft> {
         d.select.push(format!("#{}", row.source.0));
     }
     d.ops.push(Box::new(SetFrameConnections(links)));
+    let batch = CompositeCommand {
+        children: d.ops,
+        label: "未接続端の修正".into(),
+    };
+    let mut candidate = model.clone();
+    let undo = batch.apply_in_transaction(model, &mut candidate);
+    if let Some(reason) = undo.rejection() {
+        bail!("{reason}");
+    }
+    let loss = model.assignment_plate_loss(&candidate);
+    ensure!(
+        loss.is_empty(),
+        "版の割当を保持できません。{}",
+        loss.description()
+    );
+    let topology = candidate.frame_topology().map_err(anyhow::Error::msg)?;
     d.text = format!("未接続端 {} 件を接続", chosen.len());
+    for row in chosen {
+        let parts = &topology.segments[&row.host];
+        let pos = parts
+            .iter()
+            .find(|p| p.nodes[1] == row.node)
+            .ok_or_else(|| anyhow!("取付位置を確認してください"))?;
+        d.text.push_str(&format!(
+            "\n#{} → #{}　移動 {:.2} mm・i端から {:.1} mm・{} 区間",
+            row.source.0,
+            row.host.0,
+            dist(row.old_mm, row.new_mm),
+            pos.range_mm[1],
+            parts.len()
+        ));
+    }
+    for issue in candidate
+        .frame_wall_conflicts(&topology)
+        .map_err(anyhow::Error::msg)?
+    {
+        d.text
+            .push_str(&format!("\nError　準備計算を停止　{issue}"));
+    }
+    d.ops = batch.children;
     Ok(d)
 }
