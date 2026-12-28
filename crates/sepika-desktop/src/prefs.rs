@@ -1,10 +1,6 @@
 use crate::state::{Camera, Dock, Layout, State, View};
+use sepika_app::app::App;
 use serde::{Deserialize, Serialize};
-use std::{
-    fs,
-    hash::{DefaultHasher, Hash, Hasher},
-    path::PathBuf,
-};
 
 #[derive(Serialize, Deserialize)]
 struct Workspace {
@@ -17,30 +13,15 @@ struct Workspace {
     axis: String,
     cameras: [Camera; 3],
 }
-fn file(s: &State) -> Option<PathBuf> {
-    let path = s.project.path.as_ref()?;
-    let mut hash = DefaultHasher::new();
-    path.canonicalize()
-        .unwrap_or_else(|_| path.clone())
-        .hash(&mut hash);
-    Some(
-        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-            .join("SEPIKA")
-            .join("desktop")
-            .join(format!("{:016x}.json", hash.finish())),
-    )
-}
 pub fn save(s: &State) -> anyhow::Result<()> {
-    let Some(path) = file(s) else { return Ok(()) };
-    let workspace = Workspace::capture(s);
-    fs::create_dir_all(path.parent().unwrap())?;
-    fs::write(path, serde_json::to_vec(&workspace)?)?;
+    if let Some(path) = &s.project.path {
+        App::save_desktop_workspace(path, &Workspace::capture(s))?;
+    }
     Ok(())
 }
 pub fn restore(s: &mut State) {
-    if let Some(path) = file(s)
-        && let Ok(bytes) = fs::read(path)
-        && let Ok(workspace) = serde_json::from_slice::<Workspace>(&bytes)
+    if let Some(path) = &s.project.path
+        && let Some(workspace) = App::load_desktop_workspace::<Workspace>(path)
     {
         workspace.apply(s)
     }
@@ -84,40 +65,6 @@ impl Workspace {
             s.cameras = self.cameras;
         }
     }
-}
-fn library_path() -> anyhow::Result<PathBuf> {
-    Ok(PathBuf::from(
-        std::env::var_os("LOCALAPPDATA")
-            .ok_or_else(|| anyhow::anyhow!("ユーザー設定フォルダーが見つかりません"))?,
-    )
-    .join("SEPIKA")
-    .join("desktop")
-    .join("materials.json"))
-}
-
-pub fn user_materials() -> anyhow::Result<Vec<sepika_app::model::Material>> {
-    match fs::read(library_path()?) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(e) => Err(e.into()),
-    }
-}
-
-pub fn save_user_material(
-    v: &sepika_app::model::Material,
-) -> anyhow::Result<Vec<sepika_app::model::Material>> {
-    let path = library_path()?;
-    let mut values = user_materials()?;
-    anyhow::ensure!(
-        !values.iter().any(|u| u.name == v.name),
-        "同名のユーザー標準があります"
-    );
-    values.push(v.clone());
-    fs::create_dir_all(path.parent().unwrap())?;
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&tmp, serde_json::to_vec_pretty(&values)?)?;
-    fs::rename(tmp, path)?;
-    Ok(values)
 }
 
 #[cfg(test)]

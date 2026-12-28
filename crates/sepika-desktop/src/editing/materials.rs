@@ -99,7 +99,7 @@ impl Form {
                 self.page = page;
                 if page == Page::Library {
                     self.users.clear();
-                    self.library_error = match crate::prefs::user_materials() {
+                    self.library_error = match sepika_app::app::App::user_materials() {
                         Ok(v) => {
                             self.users = v;
                             None
@@ -151,7 +151,7 @@ impl Form {
                     .materials
                     .get(id.index())
                     .ok_or_else(|| anyhow!("物件材料がありません"))?;
-                self.users = crate::prefs::save_user_material(v)?;
+                self.users = sepika_app::app::App::save_user_material(v)?;
                 return Ok(format!("{} をユーザー標準に保存しました", v.name));
             }
         }
@@ -415,22 +415,25 @@ pub fn edit(s: &State, f: &Form, input: &str) -> Result<Draft> {
                 _ => bail!("物件に登録する材料を選んでください"),
             };
             let text = format!("物件に登録　{}", summary(&material));
-            let op = ImportMaterial(material);
-            op.validate(m).map_err(anyhow::Error::msg)?;
-            return Ok(Draft {
-                ops: vec![Box::new(op)],
+            let mut draft = Draft {
+                ops: vec![Box::new(ImportMaterial(material))],
                 text,
                 ..Default::default()
-            });
+            };
+            draft.preview(&s.project)?;
+            return Ok(draft);
         }
         Page::Rules => rule_edit(m, f)?,
         Page::Sections => section_edit(s, f)?,
     };
-    let mut preview = m.clone();
-    let inverse = op.apply(&mut preview);
-    if let Some(reason) = inverse.rejection() {
-        bail!("{reason}");
-    }
+    let sepika_app::app::EditPreview {
+        model: preview,
+        ops,
+    } = s
+        .project
+        .session
+        .preview_edits_preserving_assignments(vec![op])
+        .map_err(anyhow::Error::msg)?;
     ensure!(
         m.sections != preview.sections || m.material_plan != preview.material_plan,
         "材料・指定方法に変更がありません"
@@ -488,7 +491,7 @@ pub fn edit(s: &State, f: &Form, input: &str) -> Result<Draft> {
         .map(|m| m.actual.clone())
         .collect();
     Ok(Draft {
-        ops: vec![op],
+        ops,
         text,
         lines,
         ..Default::default()
