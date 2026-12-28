@@ -437,6 +437,8 @@ pub(super) struct MetricValues {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct HoldingDetails {
+    #[serde(default)]
+    pub unevaluated: Option<sepika_job::holding::HoldingHistory>,
     pub evaluation: Option<sepika_job::holding::HoldingEvidence>,
     pub noncollapsed: Vec<sepika_job::holding::NoncollapsedStoryDs>,
 }

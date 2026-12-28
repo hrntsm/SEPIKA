@@ -80,9 +80,7 @@ pub fn s_panel_zone_check(inp: &SPanelInput) -> Result<CheckResult, String> {
     if !n.is_finite() || inp.fy <= 0.0 || !ve.is_finite() || ve <= 0.0 {
         return Err("仕口パネルの軸力比・基準強度・実効体積が不正です".into());
     }
-    let reduction = if n >= 1.0 { 0.0 } else { (1.0 - n * n).sqrt() };
-
-    let p_my = ve / kappa * reduction * inp.fy / 3f64.sqrt();
+    let p_my = inp.geometry.steel_yield_moment_n_mm(inp.db, inp.fy, n);
     if !p_my.is_finite() || (n < 1.0 && p_my <= 0.0) {
         return Err("仕口パネルの降伏耐力を有限の正値として算定できません".into());
     }

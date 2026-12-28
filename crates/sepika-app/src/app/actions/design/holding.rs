@@ -231,6 +231,44 @@ impl App {
         });
     }
 
+    /// 現在のDs評価点で切断面の抵抗分を群判定に使う。個別耐力と併用しない。
+    pub fn use_holding_ds_resisting_forces(&mut self, wall_failure_group_d: bool) {
+        self.update_holding_point(EvaluationPurpose::Ds, |run, _, _| {
+            let Some(point) = run.ds_evaluation.as_mut() else {
+                return false;
+            };
+            if (point.use_resisting_forces && point.wall_failure_group_d == wall_failure_group_d)
+                || !point.member_capacities_n.is_empty()
+            {
+                return false;
+            }
+            point.use_resisting_forces = true;
+            point.wall_failure_group_d = wall_failure_group_d;
+            true
+        });
+    }
+
+    /// 現在のDs採用点で一段配筋の通し筋照査と非崩壊階の確認耐力比較を指定する。
+    pub fn set_holding_review_conditions(
+        &mut self,
+        through_bar_bond: bool,
+        verified_story_capacity: bool,
+    ) {
+        self.update_holding_point(EvaluationPurpose::Ds, |run, _, _| {
+            let Some(point) = run.ds_evaluation.as_mut() else {
+                return false;
+            };
+            if (point.through_bar_bond, point.verified_story_capacity)
+                == (through_bar_bond, verified_story_capacity)
+            {
+                return false;
+            }
+            point.through_bar_bond = through_bar_bond;
+            point.verified_story_capacity = verified_story_capacity;
+            true
+        });
+    }
+
     pub fn set_holding_ds_capacity_n(&mut self, elem: ElemId, capacity_n: f64) {
         let Some(HoldingInputs::Available(view)) = self.holding_inputs() else {
             return;
@@ -247,6 +285,8 @@ impl App {
             let Some(point) = run.ds_evaluation.as_mut() else {
                 return false;
             };
+            point.use_resisting_forces = false;
+            point.wall_failure_group_d = false;
             if let Some((_, value)) = point
                 .member_capacities_n
                 .iter_mut()
@@ -311,7 +351,7 @@ impl App {
         &mut self,
         mut edit: impl FnMut(usize, &SteelStoryScope, &mut SteelStoryCheck),
     ) {
-        if !self.core.design_rank_auto || !steel_ds::steel_frame(self.core.design_frame) {
+        if !self.core.design_rank_auto {
             return;
         }
         let Some(saved) = self
@@ -475,7 +515,6 @@ impl App {
         use sepika_solver::nonlinear::pushover::PushoverTermination;
         let dir = self.core.scoped.pushover_view_dir;
         let steel_report = self.core.design_rank_auto
-            && steel_ds::steel_frame(self.core.design_frame)
             && self.selected_holding_ds_adoption().is_some()
             && self.core.model.elements.iter().any(|e| {
                 sepika_core::structure_kind::member_structure_kind(&self.core.model, e)
@@ -538,7 +577,12 @@ impl App {
         for diagnostic in diagnostics {
             row.add(diagnostic);
         }
-        if review.calculation.is_err() {
+        if review.calculation.is_err()
+            && !evidence
+                .evaluation
+                .as_ref()
+                .is_some_and(|e| matches!(e.verified, Some(Ok(_))))
+        {
             row.status = Status::Failed;
         }
         self.record_holding_evidence(
@@ -570,9 +614,13 @@ impl App {
             preparation.and_then(|()| self.evaluate_holding(&mut report, record_history));
         let (mut calculation, collapse_details) = self.holding_verdict(candidate, &mut report);
         let mut diagnostics = report.output.noncollapsed_diagnostics();
+        diagnostics.append(&mut report.output.group_warnings);
         let shortfalls = report.output.shortfalls;
         let failure = calculation.as_mut().err().map(|reason| {
-            let issue = Diagnostic::new("D08012", DiagSeverity::Error, reason.as_str());
+            let issue = match report.output.evidence.as_ref().and_then(|e|e.verified.as_ref()){
+                Some(Ok(ok))=>Diagnostic::new("D08016",if *ok{DiagSeverity::Warning}else{DiagSeverity::Error},format!("全地上階の確認耐力・RC付着の判定は{}。建物全体の設計採用には崩壊形、部材の保証設計などの別途確認が必要です。",if *ok{"OK"}else{"NG"})),
+                _=>Diagnostic::new("D08012", DiagSeverity::Error, reason.as_str()),
+            };
             if !shortfalls.is_empty() {
                 *reason = shortfalls
                     .iter()
@@ -596,6 +644,39 @@ impl App {
             },
             diagnostics,
             crate::app::calculation_records::HoldingDetails {
+                unevaluated: if record_history && report.output.evidence.is_none() {
+                    self.current_latest_holding_run().ok().and_then(|run| {
+                        let dir = self.core.scoped.pushover_view_dir;
+                        let layers = self.core.model.layers();
+                        let mut history =
+                            sepika_job::holding::HoldingHistory::unevaluated(run, dir, &layers)?;
+                        if let Some(saved) = self
+                            .core
+                            .scoped
+                            .results
+                            .as_ref()?
+                            .holding_evaluations
+                            .iter()
+                            .find(|entry| {
+                                entry.point.direction == dir
+                                    && entry.point.purpose == EvaluationPurpose::HoldingCapacity
+                                    && holding_run_sign(&entry.run)
+                                        == self.core.analysis_cfg.push_sign
+                                    && entry.point.run_id != history.series[0].run_id
+                                    && self.holding_evaluation_is_current(entry)
+                            })
+                        {
+                            if let Some(qu) = sepika_job::holding::HoldingHistory::unevaluated(
+                                &saved.run, dir, &layers,
+                            ) {
+                                history.series.extend(qu.series);
+                            }
+                        }
+                        Some(history)
+                    })
+                } else {
+                    None
+                },
                 evaluation: report.output.evidence,
                 noncollapsed: report.output.noncollapsed,
             },
@@ -676,11 +757,7 @@ impl App {
             self.current_rc_wall_failure_run(),
             self.uses_first_collapse_ds(),
             self.selected_holding_ds_adoption()
-                .filter(|s| {
-                    self.core.design_rank_auto
-                        && steel_ds::steel_frame(self.core.design_frame)
-                        && self.holding_evaluation_is_current(s)
-                })
+                .filter(|s| self.core.design_rank_auto && self.holding_evaluation_is_current(s))
                 .map(|s| &s.steel_checks),
         );
         reasons.extend_from_slice(column_unavailable);
@@ -709,6 +786,22 @@ impl App {
         scoped.ds_wall_details = report.output.wall_details;
         scoped.ds_column_details = report.column_details;
         candidate
+    }
+
+    pub(crate) fn same_holding_loading(
+        &self,
+        dir: SeismicDir,
+        ds_generation: &[u8],
+        ds: AnalysisSettings,
+        qu: AnalysisSettings,
+    ) -> bool {
+        self.result_input_with_settings(
+            &ResultInputKey::Pushover(dir),
+            AnalysisSettings {
+                push_drift_denom: ds.push_drift_denom,
+                ..qu
+            },
+        ) == ds_generation
     }
 
     fn evaluate_holding(
@@ -788,8 +881,16 @@ impl App {
         let capacity_generation = (saved_ds.is_some() || saved_capacity.is_some())
             .then(|| self.result_input_with_settings(&key, capacity_conditions));
         let input = HoldingInput {
+            same_loading: saved_capacity.is_some()
+                && self.same_holding_loading(
+                    view_dir,
+                    &ds_generation,
+                    ds_conditions,
+                    capacity_conditions,
+                ),
             record_history,
             ds: HoldingRun {
+                saved: saved_ds.is_some(),
                 run: po,
                 point: saved_ds.map(|e| &e.point).or(po.ds_evaluation.as_ref()),
                 conditions: ds_conditions,
@@ -799,6 +900,7 @@ impl App {
                 .map(|e| &e.run)
                 .or(latest)
                 .map(|run| HoldingRun {
+                    saved: saved_capacity.is_some(),
                     run,
                     point: saved_capacity
                         .map(|e| &e.point)
@@ -2140,6 +2242,15 @@ mod tests {
         let result = app.compute_unconfirmed_holding_capacity().unwrap().0;
         assert_eq!(result.stories[0].re, expected_re);
         assert!(result.member_ranks.iter().any(|(id, _)| *id == wall_id));
+        for side in [ElemId(0), ElemId(1)] {
+            assert!(!result.member_ranks.iter().any(|(id, _)| *id == side));
+            assert!(app
+                .core
+                .scoped
+                .ds_wall_details
+                .iter()
+                .any(|s| s.contains(&format!("柱 ID {} は壁 ID {}", side.0, wall_id.0))));
+        }
         let detail = &app.core.scoped.ds_wall_details[0];
         assert!(detail.contains(&format!("Q_Ds={qw_n:.3}")), "{detail}");
         assert!(
@@ -2570,11 +2681,8 @@ mod tests {
         assert!(app.core.scoped.holding_capacity_source.is_none());
     }
 
-    #[test]
-    fn brittle_qu_needs_a_separate_collapse_for_ds_and_survives_save() {
+    fn short_column_brittle_app(selected: std::ops::Range<u32>) -> App {
         use sepika_core::model::RcBrittleMember;
-        use sepika_job::holding::points::OtherCollapseScope;
-        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;
         let mut model = crate::app::rc_wall_side_column_tests::fixture::expanded_model();
         model.elements.pop();
         crate::app::rc_wall_side_column_tests::add_parallel_columns(&mut model);
@@ -2595,7 +2703,7 @@ mod tests {
         model.stories[1].weight_override = Some(24_000_000.);
         let sel = &mut model.stress_cfg.rc_brittle[0];
         sel.coverage = "全柱の照査".into();
-        sel.members = (0..4)
+        sel.members = selected
             .map(|i| RcBrittleMember {
                 elem: ElemId(i),
                 layer: 0,
@@ -2620,6 +2728,33 @@ mod tests {
         crate::app::tests::select_holding_points(&mut app);
         let run = app.displayed_pushover().unwrap();
         assert!(run.has_brittle_break(), "{:?}", run.termination);
+        app
+    }
+
+    #[test]
+    fn 短柱のせん断終局が指定脆性破壊に先行すればその後の応答は採用できない() {
+        let mut app = short_column_brittle_app(2..4);
+        let run = app.displayed_pushover().unwrap();
+        assert!(run
+            .shear_yields
+            .iter()
+            .any(|e| e.elem.0 < 2 && e.step < run.steps.len() as u32 - 1));
+        assert!(app
+            .adopt_holding_evaluation(EvaluationPurpose::Ds)
+            .unwrap_err()
+            .contains("RC線材の終局せん断耐力Quに到達"));
+    }
+
+    #[test]
+    fn brittle_qu_needs_a_separate_collapse_for_ds_and_survives_save() {
+        use sepika_job::holding::points::OtherCollapseScope;
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;
+        let mut app = short_column_brittle_app(0..4);
+        let run = app.displayed_pushover().unwrap();
+        assert!(run
+            .shear_yields
+            .iter()
+            .all(|e| e.step >= run.steps.len() as u32 - 1));
         let step = run.steps.len() as u32 - 1;
         app.adopt_holding_evaluation(Ds).unwrap();
         assert!(app
@@ -2933,6 +3068,88 @@ mod tests {
     }
 
     #[test]
+    fn 壁破壊より先に達した層間変形角でのquを同じ載荷条件で保持する() {
+        let mut app = wall_shear_app(500.);
+        app.core.analysis_cfg.push_use_max_disp = false;
+        app.core.analysis_cfg.push_use_drift_angle = true;
+        // 同じ荷重経路の最初の水平加力点をQuの変形目標にする。
+        let first_drift_mm =
+            app.displayed_pushover().unwrap().capacity_curve[1].story_drift[0].abs();
+        let qu_denom = 5600. / first_drift_mm;
+        app.core.analysis_cfg.push_drift_denom = qu_denom;
+        app.run_pushover();
+        let run = app.current_latest_holding_run().unwrap();
+        let qu = run
+            .capacity_evaluation
+            .clone()
+            .unwrap_or_else(|| panic!("{:?}", run.termination));
+        app.adopt_holding_evaluation(EvaluationPurpose::HoldingCapacity)
+            .unwrap();
+        app.core.analysis_cfg.push_drift_denom = 50.;
+        app.run_pushover();
+        app.start_holding_point(EvaluationPurpose::Ds);
+        app.use_holding_ds_resisting_forces(true);
+        let ds = app
+            .current_latest_holding_run()
+            .unwrap()
+            .ds_evaluation
+            .as_ref()
+            .unwrap();
+        assert!(ds.use_resisting_forces && ds.wall_failure_group_d);
+        assert!(!ds.through_bar_bond && !ds.verified_story_capacity);
+        let failure = app
+            .current_latest_holding_run()
+            .unwrap()
+            .rc_wall_shear_break()
+            .unwrap()
+            .step;
+        app.confirm_test_rc_bonds();
+        app.compute_unconfirmed_holding_capacity().unwrap();
+        let source = app.core.scoped.holding_capacity_source.as_ref().unwrap();
+        assert_eq!(source.ds_point.step, failure);
+        assert_eq!(source.capacity_point.run_id, qu.run_id);
+        assert_eq!(source.capacity_point.step, qu.step);
+        assert_ne!(source.ds_point.run_id, qu.run_id);
+        app.run_holding_review();
+        let records = &app
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .unwrap()
+            .calculation_records
+            .holding;
+        let history = records
+            .last()
+            .unwrap()
+            .details
+            .evaluation
+            .as_ref()
+            .unwrap()
+            .history
+            .as_ref()
+            .unwrap();
+        let saved = history
+            .series
+            .iter()
+            .find(|run| run.run_id == qu.run_id)
+            .unwrap();
+        assert!(saved.missing_steps.is_empty());
+        assert_eq!(saved.steps.len(), qu.step as usize + 1);
+        let id = app.holding_settings_id(SeismicDir::X, PushoverSign::Positive);
+        app.core.analysis_cfg.push_drift_denom = qu_denom;
+        assert_eq!(
+            id,
+            app.holding_settings_id(SeismicDir::X, PushoverSign::Positive)
+        );
+        app.core.analysis_cfg.push_drift_denom = 100.;
+        assert_ne!(
+            id,
+            app.holding_settings_id(SeismicDir::X, PushoverSign::Positive)
+        );
+    }
+
+    #[test]
     fn wall_failure_in_one_purpose_cannot_mix_with_another_runs_earlier_response() {
         use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::{
             Ds, HoldingCapacity,
@@ -3212,21 +3429,10 @@ mod tests {
         assert_ne!(expected_detail, projected_detail);
         app.core.design_rank_auto = true;
         app.core.wall_structure = true;
-        let reason = app.compute_holding_capacity().err().unwrap();
-        assert!(
-            reason.contains("階1") && reason.contains("方向間連成"),
-            "{reason}"
-        );
-        // 局所せん断力の部材ランクだけを照合するため、層評価は成立済みの入力を与える。
-        for (key, response) in app.core.scoped.results.as_mut().unwrap().statics_mut() {
-            if matches!(key, crate::app::StaticCaseKey::Seismic(_)) {
-                let [(_, Ok(Some(mut rigidity)))] = response.story_rigidity.as_slice() else {
-                    panic!("剛床の層評価が記録されていません");
-                };
-                rigidity.translational_stiffness_n_per_mm[1] = 0.0;
-                response.story_rigidity = vec![(sepika_core::ids::StoryId(1), Ok(Some(rigidity)))];
-            }
-        }
+        let metric = crate::summary::seismic_story_metrics(&app).remove(0);
+        assert!(metric.re.is_ok(), "{:?}", metric.re);
+        assert!(metric.fes().is_ok());
+        assert!(metric.rigidity_cases.unwrap().coupling_warning.is_some());
         give_wall_candidate_fixture_independent_column_ranks(&mut app);
         let reason = app.compute_unconfirmed_holding_capacity().err().unwrap();
         assert!(reason.contains("柱梁群を持たない構造"), "{reason}");

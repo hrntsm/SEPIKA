@@ -966,6 +966,38 @@ fn qd1_direct_support_failure_does_not_discard_the_opposite_eccentric_material_e
 }
 
 #[test]
+fn 上下柱の幅が異なるときは両端の下柱の実柱面でqd1の内法を決める() {
+    use sepika_core::{adjacency::NodeAdjacency, face_distance::girder_column_faces};
+    let mut m = model();
+    add_columns_at_outer_nodes(&mut m, [0., 1., 0.]);
+    for node in &mut m.nodes[2..4] {
+        node.coord[2] = 3000.;
+    }
+    add_columns_at_outer_nodes(&mut m, [0., 1., 0.]);
+    m.elements[3].nodes.reverse();
+    for (upper, lower, span) in [(300., 600., 3900.), (600., 300., 4200.)] {
+        for (section, width) in m.sections[1..3].iter_mut().zip([upper, lower]) {
+            let Some(SectionShape::RcColumnRect { b, d, .. }) = &mut section.shape else {
+                unreachable!()
+            };
+            *b = width;
+            *d = width;
+            section.width = width;
+            section.depth = width;
+        }
+        let adj = NodeAdjacency::primary_frame(&m);
+        let beam = &m.elements[0];
+        let g = sepika_design_jp::rc::beam_qd1_geometry(&m, &adj, beam).unwrap();
+        assert_eq!(g.demand_clear_span_mm().unwrap(), span);
+        assert_eq!(g.uses_material_end, [false; 2]);
+        assert!(girder_column_faces(&m, beam, &adj)
+            .unwrap()
+            .iter()
+            .all(Result::is_err));
+    }
+}
+
+#[test]
 fn eccentric_end_cannot_bypass_unresolved_column_candidates_or_a_pinned_connection() {
     use sepika_core::adjacency::NodeAdjacency;
     let mut model = model();

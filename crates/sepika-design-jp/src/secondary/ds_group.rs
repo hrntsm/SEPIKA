@@ -22,7 +22,7 @@ pub(super) fn group_capacity_n(
 
 /// 部材群としての種別（告示「部材群としての種別」表）。
 ///
-/// 柱及びはりの部材群としての種別は A〜D、耐力壁・筋かいの部材群としての種別は A〜C。
+/// 構造と部材群ごとに適用する区分を選ぶ。
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -30,7 +30,7 @@ pub enum GroupType {
     A,
     B,
     C,
-    /// 柱梁群の種別D。
+    /// 局部崩壊のおそれがある壁群などを含む種別D。
     D,
 }
 
@@ -104,7 +104,17 @@ fn beta_band(beta_u: f64) -> BetaBand {
     }
 }
 
-/// 柱及びはりの部材群としての種別を列インデックス（A=0..D=3）へ変換する。
+pub(super) fn invariant_rc_ds(wall: GroupType, beta_u: f64) -> Option<f64> {
+    if !beta_u.is_finite() || beta_u <= 0.0 {
+        return None;
+    }
+    let ds = ds_rc(wall, beta_u, GroupType::A);
+    [GroupType::B, GroupType::C, GroupType::D]
+        .into_iter()
+        .all(|group| ds_rc(wall, beta_u, group) == ds)
+        .then_some(ds)
+}
+
 fn group_col(g: GroupType) -> usize {
     match g {
         GroupType::A => 0,

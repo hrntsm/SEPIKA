@@ -97,20 +97,15 @@ pub(super) fn evaluate_with_walls(
             independent_rigid_floor_eccentricity(model, story, rigidity, load_resultant_xy_mm)
                 .inspect(|e| rigid_floor = Some(centers(e.clone(), false)))
         }
-        Ok(method) => orthogonal_eccentricity(
-            model,
-            story,
-            ordinary,
-            load_resultant_xy_mm,
-            matches!(method, EccentricityMethod::OrthogonalFrame),
-            walls,
-        )
-        .map(|pair| {
-            let value = pair.added.eccentricity.clone();
-            cases = Some(pair);
-            value
-        })
-        .map_err(|reason| format!("階{}: {reason}", story.0)),
+        Ok(method) => {
+            directional_eccentricity(model, story, ordinary, load_resultant_xy_mm, method, walls)
+                .map(|pair| {
+                    let value = pair.added.eccentricity.clone();
+                    cases = Some(pair);
+                    value
+                })
+                .map_err(|reason| format!("階{}: {reason}", story.0))
+        }
     };
     StoryEccentricityEvaluation {
         design,
@@ -274,12 +269,12 @@ fn ordinary_forces(result: &StaticOnce, story: StoryId) -> Result<&LayerElementF
         .map_err(Clone::clone)
 }
 
-fn orthogonal_eccentricity(
+fn directional_eccentricity(
     model: &Model,
     story: StoryId,
     ordinary: [&StaticOnce; 2],
     load_resultant_xy_mm: [f64; 2],
-    orthogonal_frame: bool,
+    method: EccentricityMethod,
     walls: &[sepika_core::model::AdditionalWall],
 ) -> Result<RigidityCases, String> {
     let layer = story_layer(model, story).ok_or("対象層がありません")?;
@@ -312,6 +307,7 @@ fn orthogonal_eccentricity(
         return Err("EYの層切断面の部材水平力に重複があります".into());
     }
     let mut stiffnesses = Vec::new();
+    let mut transverse = false;
     for &(id, force_x) in forces_x {
         let force_y = forces_y_by_element
             .remove(&id)
@@ -335,7 +331,8 @@ fn orthogonal_eccentricity(
         {
             continue;
         }
-        if !orthogonal_frame && (force_x[1].abs() > force_tol_x || force_y[0].abs() > force_tol_y) {
+        transverse |= force_x[1].abs() > force_tol_x || force_y[0].abs() > force_tol_y;
+        if transverse && matches!(method, EccentricityMethod::IndependentDirections) {
             return Err(format!(
                 "部材{}に直交方向の水平力があり、方向別水平剛性を分離できません（EX時のY方向 {:.3e} N、EY時のX方向 {:.3e} N）",
                 id.0, force_x[1], force_y[0]
@@ -373,7 +370,19 @@ fn orthogonal_eccentricity(
     if !forces_y_by_element.is_empty() {
         return Err("EX・EYの層切断面の部材記録が一致しません".into());
     }
-    additional_walls::evaluate(&model, walls, story, load_resultant_xy_mm, &stiffnesses)
+    let warning = match method {
+        EccentricityMethod::Directional(Some(reason)) => Some(reason),
+        _ if transverse => Some("加力と直交する方向にも部材水平力が生じています".into()),
+        _ => None,
+    };
+    additional_walls::evaluate(
+        &model,
+        walls,
+        story,
+        load_resultant_xy_mm,
+        &stiffnesses,
+        warning,
+    )
 }
 
 fn resisting_element_position(
@@ -515,6 +524,63 @@ mod tests {
         assert!(evaluate(&x)
             .unwrap_err()
             .contains("専用解析結果がありません"));
+    }
+
+    #[test]
+    fn parallel_cuts_use_actual_positions_and_warn_without_registered_axes() {
+        use sepika_core::ids::{ElemId, NodeId};
+        use sepika_core::model::{Constraint, ElementKind};
+        use sepika_solver::statics::analysis::rigid_floor_response;
+        use sepika_solver::statics::linear::{ParallelSeismicResponse, StaticOnce};
+
+        let (mut model, story) = build_symmetric_frame(None);
+        model.axes.clear();
+        model.constraints.push(Constraint::rigid_diaphragm(
+            story,
+            NodeId(4),
+            vec![NodeId(5), NodeId(6), NodeId(7)],
+        ));
+        let mut brace = model.elements[0].clone();
+        brace.kind = ElementKind::Brace;
+        brace.id = ElemId(model.elements.len() as u32);
+        brace.nodes[0] = NodeId(7);
+        brace.nodes[1] = NodeId(0);
+        let id = brace.id;
+        model.elements.push(brace);
+        let [x, y] = [0, 1].map(|axis| {
+            let mut result = StaticOnce::zero_for_model(&model);
+            let mut force_n = [0.; 2];
+            force_n[axis] = 100.;
+            let mut forces: Vec<_> = (0..4).map(|i| (ElemId(i), force_n)).collect();
+            forces.push((id, [100.; 2]));
+            result.parallel_seismic = Some(Ok(ParallelSeismicResponse {
+                story_drifts: vec![(story, 1.)],
+                story_element_forces: vec![(story, Ok(forces))],
+            }));
+            result
+        });
+        let evaluate = |model: &super::Model| {
+            super::evaluate_story_eccentricity(
+                rigid_floor_response,
+                model,
+                story,
+                [&x, &y],
+                [3000.; 2],
+            )
+        };
+        // 下端の原点に各方向の剛性が1本分加わる。上下端を逆に入力しても同じ。
+        for _ in 0..2 {
+            let result = evaluate(&model);
+            let cases = result.cases.unwrap();
+            assert_eq!(cases.bare.center_mm, [2400.; 2]);
+            assert_eq!(cases.bare.eccentricity.kr, 8_640_000_000.);
+            assert!(cases.coupling_warning.unwrap().contains("X/Y"));
+            model.elements[id.index()].nodes.reverse();
+        }
+        model.elements[0].end_offsets_mm = [[100., 0., 0.]; 2];
+        let cases = evaluate(&model).cases.unwrap();
+        assert_eq!(cases.bare.center_mm, [2420., 2400.]);
+        assert!(cases.coupling_warning.unwrap().contains("端部偏心"));
     }
 
     #[test]

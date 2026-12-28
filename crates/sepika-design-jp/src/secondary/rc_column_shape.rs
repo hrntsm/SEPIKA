@@ -227,6 +227,18 @@ impl<'a> ColumnRankWalls<'a> {
         adjacency: &NodeAdjacency,
         axis: usize,
     ) -> Result<ColumnRankShape, String> {
+        self.independent_column(model, elem, adjacency, axis)?
+            .ok_or_else(|| "耐震壁の側柱（壁面内）".into())
+    }
+
+    /// 耐震壁と一体の面内方向だけは独立した柱種別を持たない。
+    pub(super) fn independent_column(
+        &self,
+        model: &Model,
+        elem: &ElementData,
+        adjacency: &NodeAdjacency,
+        axis: usize,
+    ) -> Result<Option<ColumnRankShape>, String> {
         let (body_depth_mm, body_width_mm, circular) =
             match model.element_section(elem).and_then(|s| s.shape.as_ref()) {
                 Some(SectionShape::RcColumnRect { b, d, .. }) => match axis {
@@ -308,7 +320,7 @@ impl<'a> ColumnRankWalls<'a> {
                 return Err("壁の拘束方向を確定できません".into());
             }
             if *wall.classification.as_ref().map_err(Clone::clone)? {
-                return Err("耐震壁の側柱（壁面内）".into());
+                return Ok(None);
             }
             let OpeningLimits {
                 outer,
@@ -373,7 +385,7 @@ impl<'a> ColumnRankWalls<'a> {
             envelope = restrict(envelope, outer);
             near = near.and_then(|range| closest.map(|opening| restrict(range, opening)));
         }
-        Ok(ColumnRankShape {
+        Ok(Some(ColumnRankShape {
             column_side_mm: near.and_then(height_mm),
             envelope_mm: height_mm(envelope)?,
             body_depth_mm,
@@ -382,7 +394,7 @@ impl<'a> ColumnRankWalls<'a> {
             wings: wings.map(Option::unwrap_or_default),
             wing_steel_mpa,
             method: model.stress_cfg.rc_column_rank_method,
-        })
+        }))
     }
 }
 

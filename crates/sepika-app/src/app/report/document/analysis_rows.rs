@@ -209,6 +209,9 @@ impl Report<'_> {
                         .link(&a.evidence_id)
                         .link(a.displacement_id(node.index()));
                 }
+                if matches!(a.key, ResultInputKey::Combo(_)) {
+                    a.pinned_columns(c, model, &reactions.nodes);
+                }
             }
             let t = c.table(
                 "節点変位・全体座標系",
@@ -273,6 +276,88 @@ fn face_values(v: &[f64; 6]) -> String {
 }
 
 impl Analysis<'_> {
+    fn pinned_columns(
+        &self,
+        c: &mut Chapter,
+        model: &Model,
+        reactions: &[(sepika_core::ids::NodeId, [f64; 6])],
+    ) {
+        use sepika_core::dof::Dof6Mask;
+        use sepika_core::geom::{is_vertical_axis, vec3::local_frame_axes};
+        let mut rows = Vec::new();
+        for (id, response) in self.members {
+            let Some(column) = model.element(*id) else {
+                continue;
+            };
+            if !model
+                .element_section(column)
+                .is_some_and(|s| s.frame_use == Some(sepika_core::model::FrameSectionUse::Column))
+                || column.end_offsets_mm != [[0.0; 3]; 2]
+            {
+                continue;
+            }
+            let [i, j] = column.nodes.as_slice() else {
+                continue;
+            };
+            let (Some(i), Some(j)) = (model.node(*i), model.node(*j)) else {
+                continue;
+            };
+            let (base, xi, sign) = if i.coord[2] < j.coord[2] {
+                (i, 0.0, 1.0)
+            } else {
+                (j, 1.0, -1.0)
+            };
+            if base.restraint != Dof6Mask::PINNED
+                || base.support_spring.is_some()
+                || !is_vertical_axis(i.coord, j.coord)
+            {
+                continue;
+            }
+            let Some((_, r)) = reactions.iter().find(|(n, _)| *n == base.id) else {
+                continue;
+            };
+            let Some((_, q)) = response.at.iter().find(|(x, _)| *x == xi) else {
+                continue;
+            };
+            let Ok([_, y, z]) = local_frame_axes(i.coord, j.coord, column.local_axis.ref_vector)
+            else {
+                continue;
+            };
+            let shear = |k: usize| display::force(sign * (q[1] * y[k] + q[2] * z[k]));
+            rows.push((
+                base.id,
+                *id,
+                cells![
+                    base.id.0,
+                    id.0,
+                    display::force(r[0]),
+                    shear(0),
+                    display::force(r[1]),
+                    shear(1)
+                ],
+            ));
+        }
+        if !rows.is_empty() {
+            c.note("同じ荷重組合せで、節点全体の水平反力と上柱1本に伝わるせん断力を全体座標系で比較します。反力には壁などの負担も含まれます。梁降伏時の接合部せん断力からは控除しません。");
+            let t = c.table(
+                "ピン支点の水平反力と上柱せん断力",
+                &[
+                    "節点",
+                    "上柱",
+                    "反力 X (kN)",
+                    "上柱 X (kN)",
+                    "反力 Y (kN)",
+                    "上柱 Y (kN)",
+                ],
+            );
+            for (node, member, cells) in rows {
+                t.row(cells)
+                    .link(self.reaction_id(node.index()))
+                    .link(self.member_id(member));
+            }
+        }
+    }
+
     fn list_tables(&self, c: &mut Chapter, model: &Model, dir: Option<SeismicDir>) {
         for (id, m) in self.members {
             let status = if m.at.is_empty() {

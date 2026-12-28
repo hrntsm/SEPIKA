@@ -217,9 +217,21 @@ pub(crate) fn track_hinges(
             }
             continue;
         }
-        if let Some(ends) = b.steel_end_plasticity() {
-            for (end_idx, state) in ends.iter().enumerate() {
-                if state.has_plastic_rotation {
+        let plastic = b
+            .steel_end_plasticity()
+            .map(|ends| ends.map(|e| e.has_plastic_rotation))
+            .or_else(|| {
+                let rotations = b.spring_plastic_rotations_rad()?;
+                model
+                    .element_material(elem)
+                    .filter(|mat| mat.category == MaterialCategory::Steel)?;
+                Some(rotations.map(|r| {
+                    r.abs() > sepika_element::behavior::SteelEndPlasticState::ROTATION_TOLERANCE_RAD
+                }))
+            });
+        if let Some(ends) = plastic {
+            for (end_idx, yielded) in ends.into_iter().enumerate() {
+                if yielded {
                     hinges.push(HingeEvent {
                         step,
                         elem: elem.id,

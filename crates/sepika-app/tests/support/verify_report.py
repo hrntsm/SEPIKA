@@ -263,8 +263,15 @@ def verify(archive):
                     target = line.rsplit("](../", 1)[1].removesuffix(")|")
                     assert (name, target) not in rows
                     rows[name, target] = [unescape_md(s) for s in line.split("|")[1:-2]]
+    # 増分解析の各ステップを取り出すたびに章全体を複製しない。
+    starts = {
+        name: {m[1]: m.end() for m in re.finditer(r' id="([^"]+)"', body)}
+        for name, body in files.items() if name.endswith(".html")
+    }
     for key, ref in refs["locations"].items():
-        row = files[ref["html"]].split(f' id="{key}"', 1)[1].split("</tr>", 1)[0]
+        chapter = files[ref["html"]]
+        start = starts[ref["html"]][key]
+        row = chapter[start:chapter.index("</tr>", start)]
         if pages:
             (loc,) = pages["locations"][key]
             n, link = location(loc)
@@ -295,7 +302,10 @@ def verify(archive):
     for index, fig in enumerate(ordered):
         key = fig["id"]
         chapter = fig["chapter"]
-        before, after = files[chapter].split(f'<details class="figure" id="{key}">', 1)
+        tag = f'<details class="figure" id="{key}"'
+        before, after = files[chapter].split(tag, 1)
+        attrs, after = after.split(">", 1)
+        assert attrs in ("", " open"), key
         if pages:
             n, link = location(pages["figures"][key])
             assert f'href="{link}"' in before.rsplit("<a ", 1)[1], key

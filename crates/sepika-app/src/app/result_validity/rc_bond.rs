@@ -103,6 +103,34 @@ impl App {
         )
     }
 
+    pub(crate) fn qu_before_wall_failure(
+        &self,
+        run: &sepika_solver::nonlinear::pushover::PushoverResult,
+        saved_ds: Option<&HoldingEvaluationInput>,
+        qu: &HoldingEvaluationInput,
+    ) -> bool {
+        let Some(wall) = run.rc_wall_shear_break() else {
+            return false;
+        };
+        let Some(ds) = saved_ds.map(|s| &s.point).or(run.ds_evaluation.as_ref()) else {
+            return false;
+        };
+        matches!(self.earlier_other_collapse_for_run(run), Ok(None))
+            && self.same_holding_loading(
+                ds.direction,
+                &ds.input_generation,
+                saved_ds.map_or(self.core.analysis_cfg, |s| s.conditions),
+                qu.conditions,
+            )
+            && sepika_job::holding::points::earlier_drift_target(
+                &self.core.model,
+                run,
+                &qu.run,
+                wall.step,
+            )
+            .unwrap_or(false)
+    }
+
     pub fn rc_bond_adoptions(&self, dir: SeismicDir, sign: PushoverSign) -> RcBondAdoptions<'_> {
         let bundle = self.core.scoped.results.as_ref();
         let latest = bundle
@@ -129,12 +157,16 @@ impl App {
         let ds_point = ds
             .map(|(_, point)| point)
             .or_else(|| latest?.ds_evaluation.as_ref());
+        let saved_qu = saved_for(EvaluationPurpose::HoldingCapacity);
         let shared = ds
             .map(|(saved, _)| &saved.run)
             .or(latest)
             .filter(|run| run.has_brittle_break() || run.rc_wall_shear_break().is_some())
+            .filter(|run| {
+                !saved_qu.is_some_and(|qu| self.qu_before_wall_failure(run, ds.map(|(s, _)| s), qu))
+            })
             .and(ds_point);
-        let qu = saved_for(EvaluationPurpose::HoldingCapacity)
+        let qu = saved_qu
             .filter(|saved| {
                 shared.is_none_or(|point| {
                     saved.point.run_id == point.run_id

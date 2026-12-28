@@ -76,6 +76,10 @@ fn single_axis_qu_needs_coverage_and_intact_history() {
     let mut run = solve(&m, 5);
     let qu = brittle_qu(&m, &run, SeismicDir::X).unwrap().unwrap();
     assert!(qu.restriction.unwrap().contains("先行破壊"));
+    let upper = &mut run.rc_wall_shear.as_mut().unwrap().upper;
+    let saved = upper.take().unwrap();
+    assert!(brittle_qu(&m, &run, SeismicDir::X).is_err());
+    run.rc_wall_shear.as_mut().unwrap().upper = Some(saved);
     assert!((qu.forces_n[0].1 - 680_778.32).abs() < 2.);
     assert!(brittle_qu(&m, &run, SeismicDir::Y).is_err());
     m.stress_cfg.rc_brittle[0].coverage = "事後の追記".into();
@@ -83,6 +87,28 @@ fn single_axis_qu_needs_coverage_and_intact_history() {
     m.stress_cfg.rc_brittle[0].coverage.clear();
     run.confirmed_history.as_mut().unwrap()[0].members[0].rc_ultimate_shear = None;
     assert!(brittle_qu(&m, &run, SeismicDir::X).is_err());
+}
+
+#[test]
+fn 破壊前に変形制限に達したときは超過側の試行を採用しない() {
+    use sepika_solver::nonlinear::pushover::PushoverTermination;
+    let m = input();
+    let run = compute_pushover(
+        m.clone(),
+        AnalysisSettings {
+            push_dir: SeismicDir::X,
+            push_steps: 1,
+            push_use_max_disp: true,
+            push_max_disp: 0.5,
+            push_use_drift_angle: false,
+            push_apply_long_term: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(run.termination, PushoverTermination::TargetReached);
+    assert!(brittle_qu(&m, &run, SeismicDir::X).unwrap().is_none());
+    assert!(run.rc_wall_shear.unwrap().upper.is_none());
 }
 
 #[test]

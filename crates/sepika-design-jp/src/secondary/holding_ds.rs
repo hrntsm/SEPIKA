@@ -60,6 +60,9 @@ pub struct DsGroupRecord {
     pub members: Vec<(ElemId, Option<ForceGroup>)>,
     pub frame: Option<GroupType>,
     pub wall_or_brace: Option<GroupType>,
+    /// 柱梁群の全列が同値となる場合の表値。代表種別・合否を補わない。
+    #[serde(default)]
+    pub invariant_ds: Option<f64>,
     pub candidate: Result<(MemberRank, f64), String>,
     pub state: DsCandidateState,
     pub noncollapsed: bool,
@@ -101,7 +104,7 @@ pub struct StoryDsDemand {
     pub qun_n: Result<f64, String>,
 }
 
-const NONCOLLAPSED_CAUTION: &str = "非崩壊階の設計用Dsは最初の崩壊時点の応力で算定。追加水平力による別途評価を省いているため、Ds・Qunを過小評価する場合があります。非崩壊階のQu・合否は別途確認してください。";
+const NONCOLLAPSED_CAUTION: &str = "非崩壊階の設計用Dsは最初の崩壊時点の応力で算定。追加水平力による別途評価を省いているため、Ds・Qunを過小評価する場合があります。非崩壊階自身の崩壊耐力は未確定です。";
 
 impl NoncollapsedStoryDs {
     /// Dsを算定した場合の注意。形状係数の不足によるQun未算定とは独立して扱う。
@@ -136,7 +139,65 @@ pub struct CapacityAssessment {
     pub result: Result<(HoldingCapacityResult, Vec<MemberRank>), String>,
 }
 
+/// 確認耐力を全地上階で比較する。未崩壊階自身の崩壊耐力は推定しない。
+pub fn verified_capacity(
+    layers: &[LayerComparison],
+    through_bars: &[super::rc_column_evaluation::ThroughBarCheck],
+    runs: [(&PushoverResult, u32); 2],
+    steel: Option<&SteelDsChecks>,
+    holds: bool,
+) -> Result<bool, String> {
+    use sepika_solver::nonlinear::pushover::HingeLevel;
+    let loss = runs.iter().any(|(run, step)| {
+        run.has_brittle_break()
+            || run
+                .hinges
+                .iter()
+                .any(|h| h.step <= *step && h.level == HingeLevel::Ultimate)
+    });
+    compare_verified(layers, through_bars, steel, holds, loss)
+}
+
+fn compare_verified(
+    layers: &[LayerComparison],
+    through_bars: &[super::rc_column_evaluation::ThroughBarCheck],
+    steel: Option<&SteelDsChecks>,
+    holds: bool,
+    loss: bool,
+) -> Result<bool, String> {
+    if through_bars
+        .iter()
+        .any(|c| c.ratio().is_some_and(|v| v > 1.))
+        || layers
+            .iter()
+            .any(|l| l.comparison.as_ref().is_ok_and(|(_, c)| !c.ok))
+        || steel.is_some_and(|checks| checks.values().any(|s| s.failed(true)))
+    {
+        return Ok(false);
+    }
+    if holds || through_bars.is_empty() || through_bars.iter().any(|c| c.result.is_err()) {
+        return Err("付着の適合又は脆性部材の抵抗を確認できません".into());
+    }
+    if layers.is_empty()
+        || layers
+            .iter()
+            .any(|l| !l.comparison.as_ref().is_ok_and(|(_, c)| c.qu_n > c.qun_n))
+    {
+        return Err(
+            "非崩壊階の確認耐力を採用するには全地上階でQuがQunを超えることが必要です".into(),
+        );
+    }
+    if loss {
+        return Err("先行する抵抗喪失の有無を確認してください".into());
+    }
+    Ok(true)
+}
+
 impl DsEvaluation {
+    pub fn bond_held(&self) -> bool {
+        !self.qu_holds.is_empty()
+    }
+
     /// Ds 評価での地上層の部材種別。鋼柱は部材群の補正後、採用保留時も候補を含む。
     pub fn member_ranks(&self) -> &[(ElemId, MemberRank)] {
         &self.member_ranks
@@ -232,10 +293,12 @@ impl DsEvaluation {
 
 #[derive(Default)]
 struct StoryMembers {
+    steel: Option<bool>,
     ids: Vec<(ElemId, Option<ForceGroup>)>,
     ranks: Vec<MemberRank>,
     steel_ids: Vec<ElemId>,
     steel_group: Option<GroupType>,
+    steel_pending: bool,
     rank_error: Option<String>,
     frame: Vec<(u8, f64)>,
     walls: Vec<(u8, f64)>,
@@ -509,10 +572,16 @@ impl DsInput<'_> {
             sec.shape,
             Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. })
         ) {
-            self.column_ranks
-                .get(&elem.id)
-                .copied()
-                .ok_or_else(|| rc_rank_hold(elem, sec, self.column_unavailable.join("\n")))?
+            self.column_ranks.get(&elem.id).copied().ok_or_else(|| {
+                let key = format!("柱 ID {}・", elem.id.0);
+                let reasons = self
+                    .column_unavailable
+                    .iter()
+                    .filter(|s| s.contains(&key) && s.starts_with("Ds部材種別"))
+                    .map(String::as_str)
+                    .collect::<Vec<_>>();
+                rc_rank_hold(elem, sec, reasons.join("\n"))
+            })?
         } else {
             return Ok(None);
         };
@@ -584,6 +653,22 @@ impl DsInput<'_> {
         }
         if self.manual_rank.is_none() {
             let model = evaluation_model;
+            for (member, layer) in holding_rank_members(model, layers) {
+                if !matches!(
+                    crate::MemberKind::try_of_element(member, model),
+                    Ok(crate::MemberKind::Column | crate::MemberKind::Girder)
+                ) {
+                    continue;
+                }
+                let steel = member_structure_kind(model, member).is_steel_like();
+                let story = &mut stories[layer];
+                if *story.steel.get_or_insert(steel) != steel {
+                    story.rank_error = Some(format!(
+                        "層{}でRC造とS造の柱梁が混在しています。適用するDsの表を確定できません",
+                        layer + 1
+                    ));
+                }
+            }
             let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(model);
             let resp_by_elem: std::collections::HashMap<_, _> =
                 ds_response.members.iter().map(|r| (r.elem, r)).collect();
@@ -596,10 +681,9 @@ impl DsInput<'_> {
                         .flat_map(|cut| &cut.forces)
                         .find(|force| force.elem == elem.id)
                         .map(|force| force.group);
-                    if steel_frame(self.frame)
-                        && (elem.kind == sepika_core::model::ElementKind::Brace
-                            || crate::MemberKind::try_of_element(elem, model)
-                                == Ok(crate::MemberKind::Brace))
+                    if elem.kind == sepika_core::model::ElementKind::Brace
+                        || crate::MemberKind::try_of_element(elem, model)
+                            == Ok(crate::MemberKind::Brace)
                     {
                         cut_group = Some(ForceGroup::Brace);
                     }
@@ -610,11 +694,62 @@ impl DsInput<'_> {
                     )
                 });
             let mut capacities_by_member = std::collections::HashMap::new();
+            if ds_point.use_resisting_forces {
+                if !ds_point.member_capacities_n.is_empty() {
+                    return Err("群判定用の個別耐力と切断面の抵抗分は併用できません".into());
+                }
+                for (cut, forces) in ds_response.cuts.iter().zip(layer_forces) {
+                    if let Err(reason) = forces {
+                        stories[cut.layer].rank_error = Some(reason.clone());
+                        continue;
+                    }
+                    for f in &cut.forces {
+                        let weight_n = (sign.factor() * f.force_n).max(0.);
+                        capacities_by_member
+                            .entry(f.elem)
+                            .and_modify(|v| *v = None)
+                            .or_insert(Some(weight_n));
+                    }
+                }
+            }
             for &(elem, q) in &ds_point.member_capacities_n {
                 capacities_by_member
                     .entry(elem)
                     .and_modify(|v| *v = None)
                     .or_insert_with(|| (q.is_finite() && q > 0.0).then_some(q));
+            }
+            let side_index = sepika_core::model::WallSideColumnIndex::build(model);
+            let mut side_walls = std::collections::BTreeMap::new();
+            for cut in &ds_response.cuts {
+                for force in &cut.forces {
+                    if force.group != ForceGroup::Wall
+                        || !model.element(force.elem).is_some_and(|e| {
+                            crate::MemberKind::try_of_element(e, model)
+                                == Ok(crate::MemberKind::Column)
+                        })
+                    {
+                        continue;
+                    }
+                    let bindings = side_index
+                        .replacement_bindings(force.elem)
+                        .unwrap_or_default();
+                    let walls: Vec<_> = bindings
+                        .iter()
+                        .filter(|b| {
+                            cut.forces
+                                .iter()
+                                .any(|f| f.elem == b.wall && f.group == ForceGroup::Wall)
+                        })
+                        .collect();
+                    let [binding] = walls.as_slice() else {
+                        stories[cut.layer].rank_error = Some(format!(
+                            "側柱 ID {} の負担を帰属させる面内壁を一意に特定できません",
+                            force.elem.0
+                        ));
+                        continue;
+                    };
+                    side_walls.insert(force.elem, binding.wall);
+                }
             }
             let mut computed = std::collections::HashSet::new();
             let mut raw = std::collections::HashMap::new();
@@ -624,7 +759,11 @@ impl DsInput<'_> {
                                 story: &mut StoryMembers|
              -> Result<(), String> {
                 story.ids.push((elem.id, group));
-                let steel_member = steel_frame(self.frame)
+                if side_walls.contains_key(&elem.id) {
+                    computed.insert(elem.id);
+                    return Ok(());
+                }
+                let steel_member = story.steel.unwrap_or_else(|| steel_frame(self.frame))
                     && group == Some(ForceGroup::Frame)
                     && member_structure_kind(model, elem).is_steel_like();
 
@@ -651,7 +790,7 @@ impl DsInput<'_> {
                     story.ranks.push(rank);
                 }
                 computed.insert(elem.id);
-                if above_ground_indices.contains(&idx) {
+                if above_ground_indices.contains(&idx) || ds_point.use_resisting_forces {
                     member_ranks.push((elem.id, rank));
                 }
 
@@ -661,7 +800,24 @@ impl DsInput<'_> {
                 let Some(group) = group else {
                     return Ok(());
                 };
-                let capacity_n = group_capacity_n(elem.id, &capacities_by_member)?;
+                if ds_point.use_resisting_forces
+                    && group == ForceGroup::Frame
+                    && crate::MemberKind::try_of_element(elem, model)
+                        == Ok(crate::MemberKind::Girder)
+                {
+                    return Ok(());
+                }
+                let mut capacity_n = group_capacity_n(elem.id, &capacities_by_member)?;
+                if group == ForceGroup::Wall {
+                    for (&column, &wall) in &side_walls {
+                        if wall == elem.id
+                            && (ds_point.use_resisting_forces
+                                || capacities_by_member.contains_key(&column))
+                        {
+                            capacity_n += group_capacity_n(column, &capacities_by_member)?;
+                        }
+                    }
+                }
                 let gi = rank_index_for_group(rank);
                 if matches!(group, ForceGroup::Wall | ForceGroup::Brace) {
                     story.walls.push((gi, capacity_n));
@@ -675,10 +831,53 @@ impl DsInput<'_> {
                     stories[idx].rank_error.get_or_insert(reason);
                 }
             }
+            for (column, wall) in side_walls {
+                wall_details.push(format!(
+                    "柱 ID {} は壁 ID {} の面内側柱として壁に含め、単独の柱種別を求めません",
+                    column.0, wall.0
+                ));
+            }
+            let rc_base = |id: ElemId| {
+                let step = ds_point.step;
+                let Some(member) = model.element(id) else {
+                    return false;
+                };
+                model
+                    .element_section(member)
+                    .and_then(|s| s.shape.as_ref())
+                    .and_then(crate::ultimate::rc_ultimate_kind)
+                    .is_some()
+                    && !bond_failures.contains(&id)
+                    && self.run.confirmed_history.as_ref().is_some_and(|history| {
+                        history.get(..=step as usize).is_some_and(|records| {
+                            records.iter().enumerate().all(|(i, r)| {
+                                r.step as usize == i
+                                    && r.run_id == ds_point.run_id
+                                    && r.members.iter().any(|m| m.elem == id)
+                            })
+                        })
+                    })
+                    && !self.run.hinges.iter().any(|h| {
+                        h.elem == id
+                            && h.step <= step
+                            && h.level >= sepika_solver::nonlinear::pushover::HingeLevel::Yield
+                    })
+                    && !self
+                        .run
+                        .shear_yields
+                        .iter()
+                        .any(|s| s.elem == id && s.step <= step)
+                    && !self
+                        .run
+                        .rc_wall_shear
+                        .as_ref()
+                        .is_some_and(|h| h.brittle_members.contains(&id))
+            };
             let joints = SteelJoints {
                 model,
                 adjacency: &adjacency,
                 ranks: &raw,
+                rc_base: Some(&rc_base),
             };
             let unspecified = Default::default();
             let mut corrected = std::collections::HashMap::new();
@@ -704,6 +903,7 @@ impl DsInput<'_> {
                 ) {
                     Ok(result) => {
                         steel_pending |= result.pending;
+                        story.steel_pending = result.pending;
                         story.steel_group = Some(result.group);
                         corrected.extend(result.columns);
                         story.ranks.extend(
@@ -756,16 +956,42 @@ impl DsInput<'_> {
                             (rank, ds)
                         })
                 });
+                let prescribed_wall = self.prescribed_wall_group(i, members);
+                let invariant_ds = if !noncollapsed
+                    && self.manual_rank.is_none()
+                    && self.frame == FrameType::RcWall
+                    && members.steel == Some(false)
+                    && !ds_response.cuts[i]
+                        .forces
+                        .iter()
+                        .any(|f| f.group == ForceGroup::Brace)
+                {
+                    prescribed_wall.and_then(|wall| {
+                        let force = layer_forces[i].as_ref().ok()?;
+                        super::ds_group::invariant_rc_ds(wall, force.beta_u)
+                    })
+                } else {
+                    None
+                };
                 groups.push(DsGroupRecord {
                     layer: i,
                     members: members.ids.clone(),
                     frame: kinds.map(|k| k.0),
-                    wall_or_brace: kinds.map(|k| k.1),
+                    wall_or_brace: kinds.map(|k| k.1).or(prescribed_wall),
+                    invariant_ds,
                     candidate: candidate.clone(),
-                    state: if candidate.is_err() {
+                    state: if candidate.is_err() && invariant_ds.is_some() {
+                        DsCandidateState::Held(vec![
+                            "壁群とβuからDsは確定。柱梁群・付着等の確認が残るため合否は保留".into(),
+                        ])
+                    } else if candidate.is_err() {
                         DsCandidateState::Unavailable
                     } else if bond_pending {
                         DsCandidateState::Held(members.bond_pending.clone())
+                    } else if members.steel_pending {
+                        DsCandidateState::Held(vec![
+                            "鉄骨の崩壊形・接合部・横補剛などの確認が未完了です".into(),
+                        ])
                     } else {
                         DsCandidateState::Candidate
                     },
@@ -788,6 +1014,15 @@ impl DsInput<'_> {
         })
     }
 
+    fn prescribed_wall_group(&self, layer: usize, members: &StoryMembers) -> Option<GroupType> {
+        (!members.steel.unwrap_or_else(|| steel_frame(self.frame))
+            && self.point.wall_failure_group_d
+            && self
+                .wall_break
+                .is_some_and(|w| w.step == self.point.step && w.layers.contains(&layer)))
+        .then_some(GroupType::D)
+    }
+
     fn story_ds(
         &self,
         cut: &StoryCut,
@@ -799,9 +1034,11 @@ impl DsInput<'_> {
         let i = cut.layer;
         let evaluation_model = self.model;
         let beta_u = force.beta_u;
+        let steel = members.steel.unwrap_or_else(|| steel_frame(self.frame));
         let pure_noncollapsed =
             noncollapsed && cut.forces.iter().all(|f| f.group == ForceGroup::Frame);
-        if matches!(self.frame, FrameType::RcWall | FrameType::SteelBrace)
+        if steel == steel_frame(self.frame)
+            && matches!(self.frame, FrameType::RcWall | FrameType::SteelBrace)
             && force.wall_n == 0.0
             && force.brace_n == 0.0
             && !pure_noncollapsed
@@ -849,6 +1086,8 @@ impl DsInput<'_> {
         };
         let wall_group = if beta_u == 0.0 {
             GroupType::A
+        } else if let Some(group) = self.prescribed_wall_group(i, members) {
+            group
         } else if self.manual_rank.is_none() {
             member_group(&members.walls)
                 .ok_or_else(|| format!("層{}: 壁・筋かい群の耐力入力が欠損しています", i + 1))?
@@ -861,7 +1100,7 @@ impl DsInput<'_> {
         } else {
             explicit_group(rep_rank)
         };
-        if matches!(self.frame, FrameType::RcFrame | FrameType::RcWall) {
+        if !steel {
             Ok((ds_rc(wall_group, beta_u, cb_group), cb_group, wall_group))
         } else {
             Ok((ds_steel(wall_group, beta_u, cb_group), cb_group, wall_group))
@@ -872,6 +1111,53 @@ impl DsInput<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 柱梁群を問わず同値となる壁群と負担率だけ表値を確定する() {
+        use super::super::ds_group::invariant_rc_ds;
+        assert_eq!(invariant_rc_ds(GroupType::D, 0.816), Some(0.55));
+        assert_eq!(invariant_rc_ds(GroupType::D, 0.7), None);
+        assert_eq!(invariant_rc_ds(GroupType::C, 0.9), None);
+        assert_eq!(invariant_rc_ds(GroupType::D, f64::NAN), None);
+    }
+
+    #[test]
+    fn 確認耐力は全層の超過と付着の適合と抵抗の維持を要する() {
+        let test = |qu_n, demand_mpa, held, loss| {
+            let layers = [31_000., qu_n]
+                .into_iter()
+                .enumerate()
+                .map(|(layer, qu)| LayerComparison {
+                    layer,
+                    comparison: LayerCapacity::compare(
+                        qu,
+                        100_000.,
+                        0.3,
+                        StoryShape::new(1., 0.).unwrap(),
+                    )
+                    .map(|c| (MemberRank::FA, c)),
+                })
+                .collect::<Vec<_>>();
+            let bars = [super::super::rc_column_evaluation::ThroughBarCheck {
+                member: ElemId(1),
+                side: "梁上端".into(),
+                result: Ok((
+                    3000.,
+                    crate::ultimate::RcUltimateBondStress {
+                        demand_mpa,
+                        capacity_mpa: 2.,
+                    },
+                )),
+            }];
+            compare_verified(&layers, &bars, None, held, loss)
+        };
+        assert_eq!(test(-30_001., 2., false, false), Ok(true));
+        assert!(test(30_000., 2., false, false).is_err());
+        assert!(test(31_000., 2., false, true).is_err());
+        assert!(test(31_000., 2., true, false).is_err());
+        assert_eq!(test(31_000., 2.01, true, false), Ok(false));
+        assert_eq!(test(29_999., 1., false, false), Ok(false));
+    }
 
     #[test]
     fn 算定不能層の上下にかかわらず比較できた層の不足を残す() {

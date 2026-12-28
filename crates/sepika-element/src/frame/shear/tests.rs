@@ -149,7 +149,7 @@ fn elastic_shear_reports_loaded_face_forces_for_each_restoring_law() {
 }
 
 #[test]
-fn thinner_end_web_yields_alone_with_half_the_center_shear_compliance_increment() {
+fn thinner_end_web_yields_alone_at_constant_force() {
     let mut model = member_model(h_shape(), ForceRegime::Fiber);
     model.sections[0].frame_use = Some(FrameSectionUse::Girder);
     for (id, web_mm) in [(1, 4.0), (2, 6.0)] {
@@ -163,7 +163,6 @@ fn thinner_end_web_yields_alone_with_half_the_center_shear_compliance_increment(
         section.frame_use = Some(FrameSectionUse::Girder);
         model.sections.push(section);
     }
-    let elastic = BeamElement::new(&model.elements[0], &model);
     let initial = build(&model, AnalysisKind::Incremental)
         .tangent_stiffness(&Ctx { model: &model })
         .get(7, 7);
@@ -195,9 +194,8 @@ fn thinner_end_web_yields_alone_with_half_the_center_shear_compliance_increment(
             assert_eq!(end.reached, reached[i]);
             assert!((end.limit_n - limits_n[i]).abs() < 1e-5);
         }
-        let compliance = 1.0 / behavior.tangent_stiffness(&ctx).get(7, 7) - 1.0 / initial;
-        let expected = 99.0 * elastic.length / (2.0 * elastic.g * elastic.as_y);
-        assert!((compliance / expected - 1.0).abs() < 2e-5);
+        assert!(behavior.tangent_stiffness(&ctx).get(7, 7).abs() < initial * 1e-6);
+        assert!((behavior.internal_force(&ctx).data[7].abs() - weak_n).abs() < 0.01);
     }
 }
 
@@ -234,11 +232,10 @@ fn stronger_steel_column_ends_do_not_hide_an_unloaded_span_reaching_the_center_l
 }
 
 #[test]
-fn uniform_web_shear_post_yield_adds_ninety_nine_times_its_elastic_compliance() {
+fn uniform_web_shear_plateau_has_zero_tangent_and_unloads_elastically() {
     for method in [ForceRegime::ConcentratedSpring, ForceRegime::Fiber] {
         let model = member_model(h_shape(), method);
         let ctx = Ctx { model: &model };
-        let elastic = BeamElement::new(&model.elements[0], &model);
         let mut behavior = build(&model, AnalysisKind::Incremental);
         let initial = behavior.tangent_stiffness(&ctx).get(7, 7);
         let qy = (300.0 - 2.0 * 16.0) * 8.0 * 235.0 / 3.0_f64.sqrt();
@@ -247,12 +244,7 @@ fn uniform_web_shear_post_yield_adds_ninety_nine_times_its_elastic_compliance() 
             .update_state(&transverse_mm(1.8 * yield_disp, 0.0), false, &ctx)
             .unwrap();
         let tangent = behavior.tangent_stiffness(&ctx).get(7, 7);
-        let compliance = 1.0 / tangent - 1.0 / initial;
-        let expected = 99.0 * elastic.length / (elastic.g * elastic.as_y);
-        assert!(
-            (compliance / expected - 1.0).abs() < 2e-5,
-            "{compliance} vs {expected}"
-        );
+        assert!(tangent.abs() < 1e-6 * initial, "{tangent}");
         let event = behavior.member_shear_status().unwrap().ends[0]
             .as_ref()
             .unwrap()
@@ -261,7 +253,7 @@ fn uniform_web_shear_post_yield_adds_ninety_nine_times_its_elastic_compliance() 
         assert!(event.reached);
         assert_eq!(event.governing_axis, Some(0));
         let force = behavior.internal_force(&ctx).data[7];
-        let expected_force = qy + tangent * 0.8 * yield_disp;
+        let expected_force = qy;
         assert!((force / expected_force - 1.0).abs() < 1e-6);
         let du = 1e-3 * yield_disp;
         behavior
@@ -269,7 +261,7 @@ fn uniform_web_shear_post_yield_adds_ninety_nine_times_its_elastic_compliance() 
             .unwrap();
         let difference_tangent = (behavior.internal_force(&ctx).data[7] - force) / du;
         assert!(
-            (difference_tangent / tangent - 1.0).abs() < 1e-5,
+            difference_tangent.abs() < 1e-6 * initial,
             "{method:?}: {difference_tangent} vs {tangent}"
         );
         let snapshot = behavior.snapshot_state();
@@ -359,10 +351,9 @@ fn point_loads_at_flexible_faces_use_the_inward_cut_and_remain_in_global_equilib
 }
 
 #[test]
-fn distributed_load_can_yield_one_face_with_half_the_member_plastic_compliance() {
+fn distributed_load_can_yield_one_face_at_constant_force() {
     let model = member_model(h_shape(), ForceRegime::Fiber);
     let ctx = Ctx { model: &model };
-    let elastic = BeamElement::new(&model.elements[0], &model);
     let mut behavior = build(&model, AnalysisKind::Incremental);
     let stiffness = behavior.tangent_stiffness(&ctx).get(7, 7);
     let qy = (300.0 - 2.0 * 16.0) * 8.0 * 235.0 / 3.0_f64.sqrt();
@@ -390,9 +381,10 @@ fn distributed_load_can_yield_one_face_with_half_the_member_plastic_compliance()
         .map(|end| end.as_ref().unwrap().as_ref().unwrap().reached);
     assert_eq!(yielded, [true, false]);
     let tangent = behavior.tangent_stiffness(&ctx).get(7, 7);
-    let compliance = 1.0 / tangent - 1.0 / stiffness;
-    let expected = 99.0 * elastic.length / (2.0 * elastic.g * elastic.as_y);
-    assert!((compliance / expected - 1.0).abs() < 2e-5);
+    assert!(tangent.abs() < 1e-6 * stiffness);
+    assert!(
+        (status.ends[0].as_ref().unwrap().as_ref().unwrap().shear_n[0].abs() - qy).abs() < 0.01
+    );
 }
 
 #[test]
@@ -408,7 +400,7 @@ fn concentrated_member_loads_between_flexible_ends_can_govern_with_zero_end_shea
         axis: beam.axis,
         length_mm: 400.0,
         rigid_mm: [[0.0; 2]; 2],
-        hardening: [100.0, 100.0],
+        projection_scale_n_mm: [100.0, 100.0],
         zero_axial_for_shear: false,
     };
     let q = (300.0 - 2.0 * 16.0) * 8.0 * 235.0 / 3.0_f64.sqrt();
@@ -577,7 +569,7 @@ fn rc_girder_checks_shear_on_each_side_of_the_clear_span_quarter() {
         axis: beam.axis,
         length_mm: 2000.0,
         rigid_mm: [[0.0; 2]; 2],
-        hardening: [100.0, 100.0],
+        projection_scale_n_mm: [100.0, 100.0],
         zero_axial_for_shear: false,
     };
     // せん断耐力は端部483.3 kN、中央451.6 kN。荷重区間の外は断面力ゼロ。
@@ -736,8 +728,16 @@ fn yielding_web_has_identical_shear_loops_in_both_analyses() {
             );
             if amplitude.abs() == 1.5 {
                 let q = a.internal_force(&ctx).data[7] * amplitude.signum();
-                assert!(q >= qy && q < 1.5 * qy, "Q={q}, Qy={qy}");
+                assert!((q - qy).abs() < 0.01, "Q={q}, Qy={qy}");
             }
         }
     }
+}
+#[test]
+fn 原点に近い降伏面の内積が相殺しても両端に共通の射影が得られる() {
+    let plane = [0.6, 0.8, 1e-10];
+    let [x, y] = super::nearest_feasible_point([4., 3.], &[plane, plane]).unwrap();
+    assert!((x - 1.12000000006).abs() < 1e-14);
+    assert!((y + 0.83999999992).abs() < 1e-14);
+    assert!(super::nearest_feasible_point([0.; 2], &[[1., 0., -1e-10], [-1., 0., 0.]]).is_none());
 }

@@ -1,6 +1,17 @@
 use sepika_core::dof::{DofMap, DOF_PER_NODE, PANEL_DOF_PER_NODE};
 use sepika_core::model::Model;
 pub use sepika_core::panel_zone::PanelColumnSection;
+
+/// 屋上の二軸仕口パネル。モーメントは柱の強軸・弱軸順。軸力は引張正。
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct RoofPanelResponse {
+    pub node: sepika_core::ids::NodeId,
+    pub axial_n: f64,
+    pub moment_n_mm: [f64; 2],
+    pub yield_n_mm: f64,
+    pub plastic_n_mm: f64,
+    pub plastic_loading: bool,
+}
 use smallvec::SmallVec;
 use std::any::Any;
 
@@ -130,6 +141,9 @@ pub struct MemberShearEnd {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MemberShearStatus {
     pub is_rc: bool,
+    /// RC柱の可撓端で負の軸応力度をせん断耐力に反映した場合に真。
+    #[serde(default)]
+    pub rc_column_tension: bool,
     pub ends: [Option<Result<MemberShearEnd, String>>; 2],
     /// 端部の一部の方向について、確認済みの降伏判定と併記する診断。
     pub end_issues: [Option<String>; 2],
@@ -168,9 +182,11 @@ impl SteelFiberEnd {
 }
 
 impl SteelEndPlasticState {
+    pub const ROTATION_TOLERANCE_RAD: f64 = 1e-12;
+
     /// 今回の回転増分の二軸合成値が 10⁻¹² [rad] を超えたかを返す。
     pub fn has_plastic_rotation_increment(&self) -> bool {
-        self.increment[1].hypot(self.increment[2]) > 1e-12
+        self.increment[1].hypot(self.increment[2]) > Self::ROTATION_TOLERANCE_RAD
     }
 }
 
@@ -574,6 +590,11 @@ pub trait ElementBehavior: Send + Sync {
         ))
     }
 
+    /// 次の試行でせん断塑性すべりを固定する。超過側の探索専用で、確定せずスナップショットを復元すること。
+    fn begin_shear_predictor(&mut self) -> bool {
+        false
+    }
+
     /// 同一試行状態の線材せん断応答。増分解析で復元力を評価する要素だけが返す。
     fn member_shear_status(&self) -> Option<&MemberShearStatus> {
         None
@@ -585,7 +606,11 @@ pub trait ElementBehavior: Send + Sync {
     }
 
     /// パネルの軸力試行に先行する柱の断面位置。
-    fn panel_column_sections(&self) -> Option<[PanelColumnSection; 2]> {
+    fn panel_column_sections(&self) -> Option<&[PanelColumnSection]> {
+        None
+    }
+
+    fn roof_panel_response(&self) -> Option<RoofPanelResponse> {
         None
     }
 
@@ -661,6 +686,10 @@ pub trait ElementBehavior: Send + Sync {
     /// 材端集中ばねの確定した端ばね変形 `[rad]`（[i端, j端]、局所 z まわり）。
     /// 端ばねを持たない要素は `None`。
     fn end_spring_rotations(&self) -> Option<[f64; 2]> {
+        None
+    }
+    /// 一軸集中ばねの符号付き塑性回転 [rad]。i端、j端の順。
+    fn spring_plastic_rotations_rad(&self) -> Option<[f64; 2]> {
         None
     }
     /// 鉄骨ファイバーの塑性化指標。両端の順に返す。
@@ -827,6 +856,11 @@ macro_rules! forward_element_behavior {
                 }
             );
             $crate::forward_element_behavior!(@opt $m_member_shear_status
+                fn begin_shear_predictor(&mut self) -> bool {
+                    self.$inner.begin_shear_predictor()
+                }
+            );
+            $crate::forward_element_behavior!(@opt $m_member_shear_status
                 fn member_shear_status(&self) -> Option<&$crate::behavior::MemberShearStatus> {
                     self.$inner.member_shear_status()
                 }
@@ -946,6 +980,9 @@ macro_rules! forward_element_behavior {
                     #[allow(unused_imports)]
                     use $crate::behavior::ElementBehavior as _;
                     self.$inner.end_spring_rotations()
+                }
+                fn spring_plastic_rotations_rad(&self) -> Option<[f64; 2]> {
+                    self.$inner.spring_plastic_rotations_rad()
                 }
             );
             $crate::forward_element_behavior!(@opt $m_steel_end_plasticity

@@ -1856,6 +1856,84 @@ fn rc_joint_hoop_recommendation_requires_beam_to_fit_the_column_width() {
 }
 
 #[test]
+fn ピン基礎の面内超過と力の伝達の警告を両方残す() {
+    let mut model = joint_design_model();
+    model.elements.retain(|e| e.id != ElemId(0));
+    model.nodes[0].restraint = Dof6Mask::PINNED;
+    let checks = frame_joint_results(&model);
+    let plane = checks
+        .iter()
+        .find(|j| {
+            matches!(
+                j.kind,
+                JointKind::RcShear {
+                    role: RcJointRole::Assessment,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let CheckOutcome::Checked(result) = &plane.outcome else {
+        panic!("{plane:?}")
+    };
+    assert_eq!(result.components.len(), 2);
+    // 上端6本と下端5本、径25 mm、SD345の降伏引張力の和。
+    for component in &result.components {
+        assert!(
+            component.detail.contains("QDj=1862866.3 N"),
+            "{}",
+            component.detail
+        );
+    }
+    assert_eq!(plane.assessment().verdict(), Some(false));
+    assert!(checks.iter().any(
+        |j| matches!(&j.outcome, CheckOutcome::Skipped {reason} if reason.contains("基礎反力"))
+    ));
+    model.nodes[0].restraint = Dof6Mask::FIXED;
+    assert!(frame_joint_results(&model)
+        .iter()
+        .any(|row| row.kind == JointKind::RcInput));
+}
+
+#[test]
+fn 上鉄骨柱と下rc柱の接合部は最上階相当で面内を検定する() {
+    let mut model = joint_design_model();
+    let mut steel = SectionShape::SteelBox {
+        height: 300.0,
+        width: 300.0,
+        thick: 12.0,
+        horizontal_thick: 12.0,
+        corner_r: Some(0.0),
+    }
+    .to_section(SectionId(2), "SC".into());
+    steel.material = Some(MaterialId(2));
+    steel.frame_use = Some(sepika_core::model::FrameSectionUse::Column);
+    model.sections.push(steel);
+    model.elements[1].section = Some(SectionId(2));
+    model.nodes[2].coord[2] = 7400.0;
+    let checks = joint_design_results(&model);
+    let result = primary_joint_result(&checks);
+    assert!(result.basis.contains("T形") && result.basis.contains("鉄骨柱脚"));
+    assert!(result.detail.contains("Hc=1500.00 mm"));
+    assert!(hoop_recommendation(&checks).is_some());
+    assert!(frame_joint_results(&model).iter().any(|row| matches!(
+        row.kind,
+        JointKind::RcShear {
+            role: RcJointRole::Assessment,
+            ..
+        }
+    )));
+    model.nodes[2].coord[0] = 300.0;
+    assert!(frame_joint_results(&model)
+        .iter()
+        .any(|row| row.kind == JointKind::RcInput));
+    model.nodes[2].coord = [0.0, 0.0, -3000.0];
+    assert!(frame_joint_results(&model)
+        .iter()
+        .any(|row| row.kind == JointKind::RcInput));
+}
+
+#[test]
 fn rc_joint_hoop_recommendation_survives_unavailable_shear_concrete() {
     let mut model = joint_design_model();
     let mut upper_concrete = model.materials[0].clone();
@@ -1917,7 +1995,7 @@ fn rc_joint_load_state_hold_preserves_hoop_recommendation_and_withholds_shear() 
 }
 
 #[test]
-fn rc_joint_ordinary_exterior_uses_column_centers_without_a_unique_far_face() {
+fn rc_joint_ordinary_exterior_uses_centers_while_qd1_uses_lower_far_face() {
     let mut model = joint_design_model();
     model.elements.retain(|elem| elem.id != ElemId(2));
     let mut far_section = model.sections[0].clone();
@@ -1944,12 +2022,13 @@ fn rc_joint_ordinary_exterior_uses_column_centers_without_a_unique_far_face() {
         .position(|elem| elem.id == ElemId(3))
         .unwrap();
     let right_beam = &model.elements[right_index];
-    assert!(crate::rc::beam_qd1_geometry(
-        &model,
-        &NodeAdjacency::primary_frame(&model),
-        right_beam
-    )
-    .is_err());
+    assert_eq!(
+        crate::rc::beam_qd1_geometry(&model, &NodeAdjacency::primary_frame(&model), right_beam)
+            .unwrap()
+            .demand_clear_span_mm()
+            .unwrap(),
+        5400.0
+    );
     let checks = joint_design_results(&model);
     let check = primary_joint_result(&checks);
     assert_eq!(check.components.len(), 1);
@@ -1963,7 +2042,7 @@ fn rc_joint_ordinary_exterior_uses_column_centers_without_a_unique_far_face() {
 
     model.elements[right_index].end_offsets_mm[1] = [-500.0, 0.0, 0.0];
     let checks = joint_design_results(&model);
-    assert!(checks.iter().any(|(_, label, outcome)| label == "接合部(RC)（参考）"
+    assert!(checks.iter().any(|(_, label, outcome)| label == "接合部(RC)（面内）"
         && matches!(outcome, CheckOutcome::Checked(result) if result.basis.contains("偏心の影響は別途照査"))));
     model.elements[right_index].end_offsets_mm[1] = [0.0; 3];
 
@@ -1996,7 +2075,7 @@ fn rc_joint_marks_a_vertical_offset_at_the_adjacent_story_in_the_same_plane() {
 
     let shifted = joint_design_results(&model);
     assert!((primary_joint_result(&shifted).ratio() - original).abs() < 1e-12);
-    assert!(shifted.iter().any(|(_, label, outcome)| label == "接合部(RC)（参考）"
+    assert!(shifted.iter().any(|(_, label, outcome)| label == "接合部(RC)（面内）"
         && matches!(outcome, CheckOutcome::Checked(result) if result.basis.contains("隣接層の梁芯に鉛直偏心"))));
 
     model.nodes[far.index()].coord = [0.0, 6000.0, 6000.0];
@@ -2007,7 +2086,7 @@ fn rc_joint_marks_a_vertical_offset_at_the_adjacent_story_in_the_same_plane() {
     model.nodes[far.index()].coord = [6000.0, 100.0, 6000.0];
     model.elements.last_mut().unwrap().end_offsets_mm = [[0.0, 0.0, 200.0], [0.0, -100.0, 0.0]];
     let inclined = joint_design_results(&model);
-    assert!(inclined.iter().any(|(_, label, outcome)| label == "接合部(RC)（参考）"
+    assert!(inclined.iter().any(|(_, label, outcome)| label == "接合部(RC)（面内）"
         && matches!(outcome, CheckOutcome::Checked(result) if result.basis.contains("隣接層の梁芯に鉛直偏心"))));
 }
 
@@ -2041,7 +2120,7 @@ fn rc_joint_retains_its_plane_with_reversed_members_and_orthogonal_girder() {
     let x_plane = two_planes
         .iter()
         .find_map(|(_, label, outcome)| match outcome {
-            CheckOutcome::Checked(result) if label.contains("柱局所y方向（参考）") => {
+            CheckOutcome::Checked(result) if label.contains("柱局所y方向（面内）") => {
                 Some(result)
             }
             _ => None,
@@ -2052,7 +2131,7 @@ fn rc_joint_retains_its_plane_with_reversed_members_and_orthogonal_girder() {
     let y_plane = two_planes
         .iter()
         .find_map(|(_, label, outcome)| match outcome {
-            CheckOutcome::Checked(result) if label.contains("柱局所z方向（参考）") => {
+            CheckOutcome::Checked(result) if label.contains("柱局所z方向（面内）") => {
                 Some(result)
             }
             _ => None,
@@ -2097,7 +2176,7 @@ fn rc_joint_assigns_nonoverlapping_beams_to_separate_half_columns() {
     let faces: Vec<_> = results
         .iter()
         .filter_map(|(_, label, outcome)| match outcome {
-            CheckOutcome::Checked(result) if label.ends_with("（参考）") => Some(result),
+            CheckOutcome::Checked(result) if label.ends_with("（面内）") => Some(result),
             _ => None,
         })
         .collect();

@@ -15,9 +15,6 @@ use sepika_math::dense_lu::CheckedDenseLu;
 use smallvec::SmallVec;
 use std::any::Any;
 
-const SLIP_COMPONENTS: [usize; 4] = [1, 2, 7, 8];
-const POST_YIELD_RATIO: f64 = 0.01;
-
 #[cfg(test)]
 mod tests;
 
@@ -44,12 +41,15 @@ pub(crate) fn connect(
     };
     let beam = BeamElement::new(data, model);
     let lengths_mm = beam.flex_lengths_mm();
-    let hardening = std::array::from_fn(|axis| {
+    let projection_scale_n_mm = std::array::from_fn(|axis| {
         let ga = beam.g * [beam.as_y, beam.as_z][axis];
-        2.0 * ga / lengths_mm[axis] * POST_YIELD_RATIO / (1.0 - POST_YIELD_RATIO)
+        ga / lengths_mm[axis]
     });
     let is_rc = capacity.center.is_rc();
-    if !hardening.iter().all(|h| h.is_finite() && *h > 0.0) {
+    if !projection_scale_n_mm
+        .iter()
+        .all(|h| h.is_finite() && *h > 0.0)
+    {
         return Box::new(ShearMember {
             inner,
             mechanics: Err("線材せん断ばねの初期剛性を確定できません".into()),
@@ -66,7 +66,7 @@ pub(crate) fn connect(
             axis: beam.axis,
             length_mm: beam.length,
             rigid_mm: beam.bending_arms_mm(),
-            hardening,
+            projection_scale_n_mm,
             zero_axial_for_shear,
         }),
         committed: state.clone(),
@@ -125,14 +125,16 @@ struct Mechanics {
     axis: LocalFrame,
     length_mm: f64,
     rigid_mm: [[f64; 2]; 2],
-    hardening: [f64; 2],
+    projection_scale_n_mm: [f64; 2],
     zero_axial_for_shear: bool,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct State {
     displacement: [f64; 12],
-    slip_mm: [f64; 4],
+    #[serde(skip)]
+    predictor: bool,
+    slip_mm: [f64; 2],
     loads: Vec<MemberLoad>,
     tangent: Option<Vec<f64>>,
     status: MemberShearStatus,
@@ -142,11 +144,13 @@ impl State {
     fn new(is_rc: bool) -> Self {
         Self {
             displacement: [0.0; 12],
-            slip_mm: [0.0; 4],
+            predictor: false,
+            slip_mm: [0.0; 2],
             loads: Vec::new(),
             tangent: None,
             status: MemberShearStatus {
                 is_rc,
+                rc_column_tension: false,
                 ends: [None, None],
                 end_issues: [None, None],
                 span_issue: None,
@@ -267,120 +271,136 @@ impl Mechanics {
         })
     }
 
+    fn convergence_error(&self, reason: &str) -> ElementUpdateError {
+        if self.capacity.center.is_rc() {
+            ElementUpdateError::Other(reason.into())
+        } else {
+            ElementUpdateError::SteelPlasticConvergence(reason.into())
+        }
+    }
+
+    // 両端が同時降伏すると個々のすべりは一意に定まらない。
+    // 同じ向きにそろえた両端せん断力に共通の補正を与え、相対すべりだけを解く。
     fn projected_slip(
         &self,
-        face: Face,
-        old_slip: [f64; 2],
+        faces: [Option<Face>; 2],
+        delta_mm: [f64; 2],
     ) -> Result<[f64; 2], ElementUpdateError> {
-        let sign = face.shear_sign();
-        let shear_n = face.shear_n();
-        let axial_n = face.axial_compression_n();
-        let moment = face.moments_nmm();
-        let capacity = self.capacity.end(face.1);
-        if old_slip == [0.0; 2]
-            && capacity.limit(shear_n, axial_n, moment)?.utilization <= 1.0 + 1e-12
-        {
-            return Ok(old_slip);
-        }
-        let scale = self.hardening.map(f64::sqrt);
-        let target = std::array::from_fn(|i| {
-            (shear_n[i] - sign * self.hardening[i] * old_slip[i]) / scale[i]
-        });
-        let projection_direction = if shear_n == [0.0; 2] {
-            std::array::from_fn(|i| target[i] * scale[i])
-        } else {
-            shear_n
-        };
-        let surface = capacity.prepare_projection(projection_direction, axial_n, moment)?;
-        let projection_error = |reason: &str| {
-            if capacity.is_rc() {
-                ElementUpdateError::Other(reason.into())
+        let scale = self.projection_scale_n_mm.map(f64::sqrt);
+        let target = std::array::from_fn(|i| delta_mm[i] * scale[i]);
+        let mut surfaces = SmallVec::<[_; 2]>::new();
+        for face in faces.into_iter().flatten() {
+            let q = face.shear_n();
+            let direction = if q == [0.; 2] {
+                std::array::from_fn(|i| target[i] * scale[i])
             } else {
-                ElementUpdateError::SteelPlasticConvergence(reason.into())
-            }
-        };
+                q
+            };
+            let surface = self.capacity.end(face.1).prepare_projection(
+                direction,
+                face.axial_compression_n(),
+                face.moments_nmm(),
+            )?;
+            surfaces.push((q, surface));
+        }
         let mut point = target;
         let mut planes = SmallVec::<[[f64; 3]; 8]>::new();
         for _ in 0..48 {
-            let q = std::array::from_fn(|i| point[i] * scale[i]);
-            let limit = surface.limit(q)?;
-            if limit.utilization <= 1.0 + 1e-12 {
-                return Ok(std::array::from_fn(|i| {
-                    old_slip[i] + sign * (target[i] - point[i]) / scale[i]
-                }));
+            let count = planes.len();
+            for (q, surface) in &surfaces {
+                let limit = surface.limit(std::array::from_fn(|i| q[i] + point[i] * scale[i]))?;
+                if limit.utilization <= 1. + 1e-12 {
+                    continue;
+                }
+                let g = limit.normal_per_n;
+                let normal = [g[0] * scale[0], g[1] * scale[1]];
+                let norm = normal[0].hypot(normal[1]);
+                if !norm.is_finite() || norm == 0. {
+                    return Err(
+                        self.convergence_error("線材せん断ばねの降伏面の法線を確定できません")
+                    );
+                }
+                planes.push([
+                    normal[0] / norm,
+                    normal[1] / norm,
+                    (1. - g[0] * q[0] - g[1] * q[1]) / norm,
+                ]);
             }
-            let normal = std::array::from_fn::<_, 2, _>(|i| limit.normal_per_n[i] * scale[i]);
-            let norm = normal[0].hypot(normal[1]);
-            if !norm.is_finite() || norm == 0.0 {
-                return Err("線材せん断ばねの降伏面の法線を確定できません".into());
+            if planes.len() == count {
+                return Ok(std::array::from_fn(|i| (target[i] - point[i]) / scale[i]));
             }
-            planes.push([normal[0] / norm, normal[1] / norm, 1.0 / norm]);
-            point = nearest_feasible_point(target, &planes)
-                .ok_or_else(|| projection_error("線材せん断ばねの降伏面に射影できません"))?;
+            point = nearest_feasible_point(target, &planes).ok_or_else(|| {
+                self.convergence_error("両端のせん断耐力を同時に満たす補正がありません")
+            })?;
         }
-        Err(projection_error(
-            "線材せん断ばねの降伏面への射影が収束しません",
-        ))
+        Err(self.convergence_error("線材せん断ばねの降伏面への射影が収束しません"))
     }
 
-    fn slip_increment(
+    fn slip_derivative(
         &self,
-        face: Face,
-        old_slip: [f64; 2],
-    ) -> Result<([f64; 2], [[f64; 6]; 2]), ElementUpdateError> {
-        let target = self.projected_slip(face, old_slip)?;
-        let mut derivative = [[0.0; 6]; 2];
-        if target == old_slip {
-            return Ok((target, derivative));
-        }
-        let force_scale_n = face.0[1].hypot(face.0[2]).max(1.0);
-        let capacity = self.capacity.end(face.1);
-        for i in [0, 1, 2, 4, 5] {
-            if (i == 0 && !capacity.uses_axial_force()) || (i >= 4 && !capacity.is_rc()) {
-                continue;
-            }
-            let scale = if i >= 4 {
-                force_scale_n * self.length_mm
-            } else {
-                force_scale_n
-            };
-            let delta = f64::EPSILON.cbrt() * face.0[i].abs().max(scale);
-            let mut plus = face;
-            let mut minus = face;
-            plus.0[i] += delta;
-            minus.0[i] -= delta;
-            let p = self.projected_slip(plus, old_slip);
-            let m = self.projected_slip(minus, old_slip);
-            // 非対称配筋では曲げの符号が変わると引張側が変わる。
-            let crosses_moment_sign = i >= 4 && face.0[i].abs() <= delta;
-            let use_positive_branch = if crosses_moment_sign && face.0[i] == 0.0 {
-                let distance =
-                    |value: &[f64; 2]| (value[0] - target[0]).hypot(value[1] - target[1]);
-                match (&p, &m) {
-                    (Ok(p), Ok(m)) => distance(p) <= distance(m),
-                    _ => p.is_ok(),
+        faces: [Option<Face>; 2],
+        delta_mm: [f64; 2],
+        target: [f64; 2],
+    ) -> Result<[[f64; 12]; 2], ElementUpdateError> {
+        let mut derivative = [[0.; 12]; 2];
+        for face in faces.into_iter().flatten() {
+            let end = face.1;
+            let force_scale_n = face.0[1].hypot(face.0[2]).max(1.0);
+            let capacity = self.capacity.end(face.1);
+            for i in [0, 1, 2, 4, 5] {
+                if (i == 0 && !capacity.uses_axial_force()) || (i >= 4 && !capacity.is_rc()) {
+                    continue;
                 }
-            } else {
-                face.0[i].is_sign_positive()
-            };
-            // 切替点を跨ぐ差分は弾性側を含むため、現在の塑性側の勾配を使う。
-            let (upper, lower, interval) = match (p, m) {
-                (Ok(p), Ok(_)) if crosses_moment_sign && use_positive_branch => (p, target, delta),
-                (Ok(_), Ok(m)) if crosses_moment_sign => (target, m, delta),
-                (Ok(p), Ok(m)) if m == old_slip && p != old_slip => (p, target, delta),
-                (Ok(p), Ok(m)) if p == old_slip && m != old_slip => (target, m, delta),
-                (Ok(p), Ok(m)) => (p, m, 2.0 * delta),
-                (Ok(p), Err(_)) => (p, target, delta),
-                (Err(_), Ok(m)) => (target, m, delta),
-                (Err(p), Err(m)) => {
-                    return Err(p.with_context(format!("線材せん断接線、反対側の評価も失敗（{m}）")))
+                let scale = if i >= 4 {
+                    force_scale_n * self.length_mm
+                } else {
+                    force_scale_n
+                };
+                let delta = f64::EPSILON.cbrt() * face.0[i].abs().max(scale);
+                let mut plus = face;
+                let mut minus = face;
+                plus.0[i] += delta;
+                minus.0[i] -= delta;
+                let mut perturbed = faces;
+                perturbed[end] = Some(plus);
+                let p = self.projected_slip(perturbed, delta_mm);
+                perturbed[end] = Some(minus);
+                let m = self.projected_slip(perturbed, delta_mm);
+                // 非対称配筋では曲げの符号が変わると引張側が変わる。
+                let crosses_moment_sign = i >= 4 && face.0[i].abs() <= delta;
+                let use_positive_branch = if crosses_moment_sign && face.0[i] == 0.0 {
+                    let distance =
+                        |value: &[f64; 2]| (value[0] - target[0]).hypot(value[1] - target[1]);
+                    match (&p, &m) {
+                        (Ok(p), Ok(m)) => distance(p) <= distance(m),
+                        _ => p.is_ok(),
+                    }
+                } else {
+                    face.0[i].is_sign_positive()
+                };
+                // 切替点を跨ぐ差分は弾性側を含むため、現在の塑性側の勾配を使う。
+                let (upper, lower, interval) = match (p, m) {
+                    (Ok(p), Ok(_)) if crosses_moment_sign && use_positive_branch => {
+                        (p, target, delta)
+                    }
+                    (Ok(_), Ok(m)) if crosses_moment_sign => (target, m, delta),
+                    (Ok(p), Ok(m)) if m == [0.; 2] && p != [0.; 2] => (p, target, delta),
+                    (Ok(p), Ok(m)) if p == [0.; 2] && m != [0.; 2] => (target, m, delta),
+                    (Ok(p), Ok(m)) => (p, m, 2.0 * delta),
+                    (Ok(p), Err(_)) => (p, target, delta),
+                    (Err(_), Ok(m)) => (target, m, delta),
+                    (Err(p), Err(m)) => {
+                        return Err(
+                            p.with_context(format!("線材せん断接線、反対側の評価も失敗（{m}）"))
+                        )
+                    }
+                };
+                for (j, row) in derivative.iter_mut().enumerate() {
+                    row[end * 6 + i] = (upper[j] - lower[j]) / interval;
                 }
-            };
-            for (j, row) in derivative.iter_mut().enumerate() {
-                row[i] = (upper[j] - lower[j]) / interval;
             }
         }
-        Ok((target, derivative))
+        Ok(derivative)
     }
 
     fn evaluate(
@@ -397,8 +417,10 @@ impl Mechanics {
         let mut previous_slip = slip;
         for _ in 0..64 {
             let mut local_slip = [0.0; 12];
-            for (j, &i) in SLIP_COMPONENTS.iter().enumerate() {
-                local_slip[i] = slip[j] - committed.slip_mm[j];
+            let delta_mm: [f64; 2] = std::array::from_fn(|i| slip[i] - committed.slip_mm[i]);
+            for i in 0..2 {
+                local_slip[i + 1] = 0.5 * delta_mm[i];
+                local_slip[i + 7] = -0.5 * delta_mm[i];
             }
             let slip_global = self.axis.rotate_to_global(&local_slip);
             let increment: [f64; 12] = std::array::from_fn(|i| external[i] - slip_global[i]);
@@ -415,8 +437,8 @@ impl Mechanics {
                 .state_frame_load_response()?
                 .ok_or("線材せん断ばねの部材荷重応答がありません")?;
             let cuts = response.section.flex_face_point_loads();
-            let mut residual = [0.0; 4];
-            let mut compliance = [[0.0; 12]; 4];
+            let mut faces = [None; 2];
+            trial.status.rc_column_tension = false;
             for (end, probe) in trial.status.ends.iter_mut().enumerate() {
                 let face = Face(
                     std::array::from_fn(|i| response.flex_face_force_local[end * 6 + i]),
@@ -435,22 +457,32 @@ impl Mechanics {
                     }
                     self.end_status(assessed)
                 });
-                let old_slip = [committed.slip_mm[2 * end], committed.slip_mm[2 * end + 1]];
-                let (target, derivative) = if status.is_ok() {
-                    self.slip_increment(assessed, old_slip)?
-                } else {
-                    (old_slip, [[0.0; 6]; 2])
-                };
+                if cut.is_ok()
+                    && assessed.axial_compression_n() < 0.0
+                    && self.capacity.end(end).uses_signed_column_stress()
+                {
+                    trial.status.rc_column_tension = true;
+                    status.as_ref().map_err(|reason| {
+                        ElementUpdateError::Other(format!(
+                            "引張軸力を受けるRC柱のせん断耐力を確認できません。{reason}"
+                        ))
+                    })?;
+                }
+                if status.is_ok() {
+                    faces[end] = Some(assessed);
+                }
                 *probe = if status.is_err() && !face.has_shear() && cut.is_ok() {
                     None
                 } else {
                     Some(status)
                 };
-                for (i, (target, derivative)) in target.into_iter().zip(derivative).enumerate() {
-                    residual[end * 2 + i] = target - slip[end * 2 + i];
-                    compliance[end * 2 + i][end * 6..end * 6 + 6].copy_from_slice(&derivative);
-                }
             }
+            let target = if trial.predictor {
+                [0.; 2]
+            } else {
+                self.projected_slip(faces, delta_mm)?
+            };
+            let residual: [f64; 2] = std::array::from_fn(|i| target[i] - delta_mm[i]);
             let converged = residual
                 .iter()
                 .zip(slip)
@@ -463,16 +495,23 @@ impl Mechanics {
                 continue;
             }
             if converged {
+                if target != [0.; 2] {
+                    // 完全塑性では降伏面に戻した力が丸めでわずかに内側になる。
+                    for end in trial.status.ends.iter_mut().flatten().flatten() {
+                        end.reached |= (end.utilization - 1.).abs() <= 1e-9;
+                    }
+                }
                 trial.status.span_issue = self.span_issue(&response, &trial.status);
             }
-            if converged && compliance.iter().flatten().all(|&v| v == 0.0) {
+            if converged && target == [0.; 2] {
                 trial.slip_mm = slip;
                 trial.tangent = None;
                 return Ok(());
             }
             let stiffness = self.axis.to_local(&inner.tangent_stiffness(ctx));
 
-            let mut mapped = [[0.0; 12]; 4];
+            let compliance = self.slip_derivative(faces, delta_mm, target)?;
+            let mut mapped = [[0.0; 12]; 2];
             for j in 0..12 {
                 let nodal = std::array::from_fn(|i| stiffness.get(i, j));
                 let flex = super::rigid_arm::to_flex_force_by_axis(&nodal, self.rigid_mm);
@@ -480,19 +519,35 @@ impl Mechanics {
                     row[j] = d.iter().zip(flex).map(|(d, f)| d * f).sum();
                 }
             }
-            let jacobian: [f64; 16] = std::array::from_fn(|ij| {
-                let (i, j) = (ij / 4, ij % 4);
-                mapped[i][SLIP_COMPONENTS[j]] + if i == j { 1.0 } else { 0.0 }
-            });
-            let lu = CheckedDenseLu::factorize(&jacobian, 4).map_err(|err| err.to_string())?;
+            let mut jacobian = [0.; 4];
+            for j in 0..2 {
+                let h = f64::EPSILON.cbrt() * delta_mm[j].abs().max(1e-4);
+                let mut probe = delta_mm;
+                probe[j] += h;
+                let plus = self.projected_slip(faces, probe)?;
+                probe[j] -= 2. * h;
+                let minus = self.projected_slip(faces, probe)?;
+                for i in 0..2 {
+                    let d = if target == [0.; 2] {
+                        0.
+                    } else {
+                        (plus[i] - minus[i]) / (2. * h)
+                    };
+                    jacobian[2 * i + j] = (if i == j { 1. } else { 0. }) - d
+                        + 0.5 * (mapped[i][1 + j] - mapped[i][7 + j]);
+                }
+            }
+            let lu = CheckedDenseLu::factorize(&jacobian, 2);
             if converged {
+                let lu = lu.map_err(|err| err.to_string())?;
                 let rhs: Vec<_> = mapped.into_iter().flatten().collect();
                 let gradient = lu.solve(&rhs, 12).map_err(|err| err.to_string())?;
                 let mut condensed = stiffness;
                 for i in 0..12 {
-                    let row = SLIP_COMPONENTS.map(|j| condensed.get(i, j));
+                    let row =
+                        [0, 1].map(|j| 0.5 * (condensed.get(i, 1 + j) - condensed.get(i, 7 + j)));
                     for j in 0..12 {
-                        let correction: f64 = (0..4).map(|k| row[k] * gradient[k * 12 + j]).sum();
+                        let correction: f64 = (0..2).map(|k| row[k] * gradient[k * 12 + j]).sum();
                         condensed.set(i, j, condensed.get(i, j) - correction);
                     }
                 }
@@ -500,14 +555,32 @@ impl Mechanics {
                 trial.tangent = Some(self.axis.to_global(&condensed).data);
                 return Ok(());
             }
-            let increment = lu.solve(&residual, 1).map_err(|err| err.to_string())?;
+            // 曲げが先に頭打ちになると局所接線から有限なすべり修正量が求まらない。
+            // 反復の探索幅だけを制限し、収束判定と確定接線には元の釣合い式を使う。
+            let width_mm = external
+                .as_chunks::<6>()
+                .0
+                .iter()
+                .flat_map(|v| {
+                    (0..6).map(move |i| v[i].abs() * if i < 3 { 1. } else { self.length_mm })
+                })
+                .chain(delta_mm.map(f64::abs))
+                .fold(residual_norm, f64::max);
+            let increment = lu
+                .ok()
+                .and_then(|lu| lu.solve(&residual, 1).ok())
+                .filter(|step| step.iter().all(|x| x.abs() <= width_mm))
+                .map_or_else(
+                    || residual.map(|r| r / residual_norm * width_mm),
+                    |step| [step[0], step[1]],
+                );
             previous_residual = residual_norm;
             previous_slip = slip;
             for (value, delta) in slip.iter_mut().zip(increment) {
                 *value += delta;
             }
         }
-        Err("線材せん断ばねの局所釣合いが収束しません".into())
+        Err(self.convergence_error("線材せん断ばねの局所釣合いが収束しません"))
     }
 
     fn span_issue(
@@ -623,8 +696,9 @@ fn nearest_feasible_point(target: [f64; 2], planes: &[[f64; 3]]) -> Option<[f64;
     let mut best: Option<([f64; 2], f64)> = None;
     let mut consider = |point: [f64; 2]| {
         if planes.iter().any(|&[x, y, c]| {
-            let value = x * point[0] + y * point[1];
-            value > c + 128.0 * f64::EPSILON * c.abs().max(value.abs())
+            // 降伏面が原点に近いと内積の正負の項が相殺し、和では丸め誤差を評価できない。
+            let (u, v) = (x * point[0], y * point[1]);
+            u + v > c + 128.0 * f64::EPSILON * c.abs().max(u.abs() + v.abs())
         }) {
             return;
         }
@@ -678,6 +752,13 @@ crate::behavior::forward_element_behavior!(ShearMember, inner, {
     steel_end_shear_bending: forward,
     set_time_step: forward,
 }, custom {
+    fn begin_shear_predictor(&mut self) -> bool {
+        if !self.trial.status.is_rc || self.mechanics.is_err() || self.committed.slip_mm != [0.; 2] {
+            return false;
+        }
+        self.trial.predictor = true;
+        true
+    }
     fn member_shear_status(&self) -> Option<&MemberShearStatus> {
         Some(&self.trial.status)
     }

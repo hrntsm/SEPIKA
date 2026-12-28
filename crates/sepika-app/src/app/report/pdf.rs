@@ -90,8 +90,7 @@ pub(super) fn print_document<'a>(
                             svg,
                             unplaced,
                             items: f
-                                .items
-                                .iter()
+                                .drawing_items()
                                 .map(|i| Item {
                                     label: &i.label,
                                     detail: &i.detail,

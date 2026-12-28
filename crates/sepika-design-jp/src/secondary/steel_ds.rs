@@ -110,6 +110,7 @@ pub(super) struct SteelJoints<'a> {
     pub model: &'a Model,
     pub adjacency: &'a NodeAdjacency,
     pub ranks: &'a HashMap<ElemId, MemberRank>,
+    pub rc_base: Option<&'a dyn Fn(ElemId) -> bool>,
 }
 
 impl SteelJoints<'_> {
@@ -145,6 +146,31 @@ impl SteelJoints<'_> {
         }
         let mut ends = Vec::new();
         for &node in &column.nodes {
+            let z = self.model.node(node).ok_or("柱端の節点がありません")?.coord[2];
+            let lower_end = column
+                .nodes
+                .iter()
+                .any(|&id| self.model.node(id).is_some_and(|n| n.coord[2] > z));
+            let mut rc_base = false;
+            if lower_end {
+                for member in self
+                    .at_node(node)
+                    .filter(|m| !member_structure_kind(self.model, m).is_steel_like())
+                {
+                    if member
+                        .nodes
+                        .iter()
+                        .any(|&id| self.model.node(id).is_none_or(|n| n.coord[2] > z))
+                        || !self.rc_base.is_some_and(|verified| verified(member.id))
+                    {
+                        return Err(format!("S柱脚の接続部材 ID {} はRC側の降伏・脆性破壊または記録不足のため、種別の個別確認が必要です", member.id.0));
+                    }
+                    rc_base = true;
+                }
+            }
+            if rc_base && !self.at_node(node).any(|m| is_steel_girder(self.model, m)) {
+                continue;
+            }
             if !self.at_node(node).any(|e| {
                 matches!(
                     MemberKind::try_of_element(e, self.model),
@@ -157,6 +183,9 @@ impl SteelJoints<'_> {
             let mut selected = Vec::new();
             let mut beams = Vec::new();
             for member in self.at_node(node) {
+                if rc_base && !member_structure_kind(self.model, member).is_steel_like() {
+                    continue;
+                }
                 let is_beam = is_steel_girder(self.model, member);
                 let active = check.hinges.get(&member.id);
                 if clear && active.is_none() {
@@ -358,6 +387,7 @@ mod tests {
             model: &model,
             adjacency: &NodeAdjacency::primary_frame(&model),
             ranks: &ids.into_iter().zip(ranks).collect(),
+            rc_base: None,
         };
         joints.evaluate(
             0,
@@ -445,6 +475,7 @@ mod tests {
             model: &model,
             adjacency: &NodeAdjacency::primary_frame(&model),
             ranks: &ranks,
+            rc_base: None,
         };
         let ids = [ElemId(0), ElemId(1), ElemId(2)];
         let values = HashMap::from([(ElemId(0), Some(50.)), (ElemId(1), Some(50.))]);

@@ -1630,7 +1630,7 @@ fn wall_committed_results_reach_csv_save_schema_and_reject_unrecorded_design_inp
 }
 
 #[test]
-fn diagonal_wall_response_is_preserved_when_directional_coupling_holds_required_capacity() {
+fn diagonal_wall_response_uses_directional_re_and_keeps_ds_checks() {
     check_diagonal_wall_response(0.9, true);
     check_diagonal_wall_response(1.0, false);
 }
@@ -1725,23 +1725,10 @@ fn check_diagonal_wall_response(target_mm: f64, reached: bool) {
     );
     app.core.design_rank_auto = true;
     app.core.wall_structure = true;
-    let reason = app.compute_holding_capacity().err().unwrap();
-    assert!(
-        reason.contains("階1") && reason.contains("方向間連成"),
-        "{reason}"
-    );
-    assert!(app.core.scoped.holding_capacity_source.is_none());
-
-    // Dsの適用条件を独立に照合するため、層評価は成立済みの入力を与える。
-    for (key, response) in app.core.scoped.results.as_mut().unwrap().statics_mut() {
-        if matches!(key, sepika_app::app::StaticCaseKey::Seismic(_)) {
-            let [(story, Ok(Some(mut rigidity)))] = response.story_rigidity.as_slice() else {
-                panic!("剛床の層評価が記録されていません");
-            };
-            rigidity.translational_stiffness_n_per_mm[1] = 0.0;
-            response.story_rigidity = vec![(*story, Ok(Some(rigidity)))];
-        }
-    }
+    let metric = sepika_app::summary::seismic_story_metrics(&app).remove(0);
+    assert!(metric.re.is_ok(), "{:?}", metric.re);
+    assert!(metric.fes().is_ok());
+    assert!(metric.rigidity_cases.unwrap().coupling_warning.is_some());
     give_wall_candidate_fixture_independent_column_ranks(&mut app);
     let reason = app.compute_holding_capacity().err().unwrap();
     assert!(reason.contains("Ds判定保留"), "{reason}");

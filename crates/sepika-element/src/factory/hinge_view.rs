@@ -758,7 +758,10 @@ mod tests {
         let (m_at_yield, k0) = si.probe(theta_y);
         assert!((k0 - backbone.k_rot).abs() < 1e-9 * backbone.k_rot);
         assert!((m_at_yield - yield_moment).abs() < 1e-6 * yield_moment);
-        let (m_end, _) = si.probe(points[2][0]);
+        let (m_end, tangent) = si.probe(points[2][0]);
+        assert_eq!(tangent, 0.0);
+        assert_eq!(points[2][1], yield_moment);
+        assert!((m_end - yield_moment).abs() < 1e-6 * yield_moment);
         assert!((m_end - points[2][1]).abs() < 1e-6 * yield_moment);
     }
 

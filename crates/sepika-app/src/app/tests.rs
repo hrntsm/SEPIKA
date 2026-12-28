@@ -1795,7 +1795,7 @@ fn test_holding_capacity_flow() {
 }
 
 #[test]
-fn coupled_story_holds_re_fes_and_required_holding_capacity_after_static_analysis() {
+fn coupled_story_uses_parallel_re_fes_and_warns_after_reopening() {
     let mut model = with_explicit_pushover_gravity(crate::sample::portal_frame());
     model.panel_zone = sepika_core::model::PanelZoneMode::None;
     model.elements[0].local_axis.ref_vector = [1.0, 1.0, 0.0];
@@ -1836,15 +1836,16 @@ fn coupled_story_holds_re_fes_and_required_holding_capacity_after_static_analysi
 
     let metric = crate::summary::seismic_story_metrics(&app).remove(0);
     assert_eq!(metric.rs, Ok(1.0));
-    let reference = metric.re_reference.expect("方向間連成層の参考値");
-    assert!(reference.is_finite() && reference >= 0.0);
-    let reason = metric.re.clone().unwrap_err();
-    assert!(
-        reason.contains("階1") && reason.contains("方向間連成"),
-        "{reason}"
-    );
-    assert_eq!(metric.re_ok, None);
-    assert_eq!(metric.fes(), Err(reason.clone()));
+    // X方向は全ての抵抗位置と荷重位置が同一の構面。
+    assert_eq!(metric.re, Ok(0.));
+    assert_eq!(metric.re_ok, Some(true));
+    assert_eq!(metric.fes(), Ok(1.));
+    assert!(metric
+        .rigidity_cases
+        .as_ref()
+        .unwrap()
+        .coupling_warning
+        .is_some());
 
     let path =
         std::env::temp_dir().join(format!("sepika-coupled-story-{}.ovika", std::process::id()));
@@ -1865,9 +1866,9 @@ fn coupled_story_holds_re_fes_and_required_holding_capacity_after_static_analysi
     assert_eq!(x, rigidity_of(&loaded, SeismicDir::X));
     assert_eq!(x, rigidity_of(&loaded, SeismicDir::Y));
     let restored = crate::summary::seismic_story_metrics(&loaded).remove(0);
-    assert_eq!(restored.re, Err(reason.clone()));
-    assert_eq!(restored.re_reference, Some(reference));
-    assert_eq!(restored.fes(), Err(reason.clone()));
+    assert_eq!(restored.re, metric.re);
+    assert_eq!(restored.rigidity_cases, metric.rigidity_cases);
+    assert_eq!(restored.fes(), metric.fes());
     loaded.core.analysis_cfg.c0 += 0.01;
     let stale = crate::summary::seismic_story_metrics(&loaded).remove(0);
     assert_eq!(stale.re_reference, None);
@@ -1880,21 +1881,13 @@ fn coupled_story_holds_re_fes_and_required_holding_capacity_after_static_analysi
         "{:?}",
         app.core.scoped.last_error
     );
-    assert_eq!(app.compute_holding_capacity().err(), Some(reason));
-    assert!(app.core.scoped.holding_capacity_source.is_none());
+    select_holding_points(&mut app);
+    let result = app.compute_unconfirmed_holding_capacity().unwrap().0;
+    assert_eq!(result.stories[0].fes, 1.);
+    assert!(result.stories[0].qun > 0.);
     let csv = crate::summary::build_report_csv(&app);
-    assert!(csv.contains("偏心率Re（参考・直交外力ゼロ）"));
-    assert!(csv.lines().any(|line| {
-        line.starts_with("\"1F\",地震静的,X,")
-            && line.contains(&format!(",判定なし,{reference:.3},算定不能:"))
-    }));
-    assert!(csv.lines().any(|line| {
-        line.starts_with("必要保有水平耐力・合否,算定不能,") && line.contains("方向間連成")
-    }));
-    assert!(csv
-        .lines()
-        .filter(|line| line.starts_with("必要保有水平耐力・合否,"))
-        .all(|line| line.starts_with("必要保有水平耐力・合否,算定不能,")));
+    assert!(csv.contains("Warn　偏心率 Re"));
+    assert!(csv.contains("方向別断面剛性"));
 }
 
 #[test]
@@ -2121,7 +2114,12 @@ fn steel_ds_門形架構は柱だけの耐力で判定し保存点の確認を�
     }
     let reasons = app.holding_reasons(&[]).join("");
     assert!(!reasons.contains("S非ヒンジ柱"));
-    assert!(reasons.contains("柱脚の有無"));
+    assert!(!reasons.contains("柱脚の有無"));
+    assert!(app.holding_report_rows().group_warnings.iter().any(|d| {
+        d.code == "D08014"
+            && d.severity == sepika_core::diagnostic::DiagSeverity::Warning
+            && d.message.contains("柱脚・アンカーボルト")
+    }));
     app.edit_steel_ds_checks(|_, _, check| check.frame_connections = Some(false));
     assert_eq!(ds(&mut app), 0.40);
     assert!(app.compute_holding_capacity().is_err());
@@ -9404,15 +9402,7 @@ fn ds871_public_entry_holds_both_rank_modes_and_clears_candidate_source() {
             assert!(candidate.0.stories[0].ds.is_finite());
             assert!(app.core.scoped.holding_capacity_source.is_some());
             let reason = app.compute_holding_capacity().err().unwrap();
-            for text in [
-                "Ds判定保留",
-                "S非ヒンジ柱種別",
-                "接合部 節点 ID",
-                "柱脚の有無・形式",
-                "伸び能力",
-                "保有耐力接合",
-                "群Dを0.05割増対象にしません",
-            ] {
+            for text in ["Ds判定保留", "S非ヒンジ柱種別", "接合部 節点 ID"] {
                 assert!(reason.contains(text), "auto={auto} rank={rank:?}: {reason}");
             }
             assert!(app.core.scoped.holding_capacity_source.is_none());
@@ -9588,7 +9578,7 @@ fn ds871_old_design_is_invalidated_but_analysis_remains_and_ds_stays_on_hold() {
         );
         assert!(reopened.core.scoped.holding_capacity_source.is_none());
         let csv = crate::summary::build_report_csv(&reopened);
-        assert!(csv.contains("柱脚の有無・形式"));
+        assert!(!csv.contains("柱脚の有無・形式"));
         assert!(csv.contains("連層壁脚拘束のDs/Qu対応は採用保留"));
         reopened.run_design_check();
         assert!(reopened.core.scoped.last_error.is_none());

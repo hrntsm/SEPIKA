@@ -20,6 +20,11 @@ pub struct AnalysisSettings {
     /// 増分解析（プッシュオーバー）: 方向・荷重係数1までの基準分割数・目標変位 `[mm]`
     pub push_dir: SeismicDir,
     pub push_steps: usize,
+    /// 変形目標があるときの荷重係数上限。1以上、既定は10。
+    #[serde(
+        default = "sepika_solver::nonlinear::pushover::PushoverTarget::default_load_factor_limit"
+    )]
+    pub push_load_factor_limit: u8,
     pub push_max_disp: f64,
     /// 増分解析: 目標変位`[mm]`による終了判定を使うか。
     pub push_use_max_disp: bool,
@@ -270,6 +275,8 @@ impl Default for AnalysisSettings {
             c0: seismic.c0,
             push_dir: SeismicDir::X,
             push_steps: 50,
+            push_load_factor_limit:
+                sepika_solver::nonlinear::pushover::PushoverTarget::default_load_factor_limit(),
             push_max_disp: 500.0,
             push_use_max_disp: false,
             push_use_drift_angle: true,

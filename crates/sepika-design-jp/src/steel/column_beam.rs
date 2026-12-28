@@ -32,6 +32,8 @@ pub enum ColumnBeamRoute {
     Route3,
 }
 
+pub const COLUMN_BEAM_ROUTE_NOTICE: &str = "柱梁耐力比の検定ルートが未指定です";
+
 impl ColumnBeamRoute {
     pub fn label(self) -> &'static str {
         match self {
@@ -197,7 +199,7 @@ pub struct ColumnBeamRatio {
 impl ColumnBeamRatio {
     fn assess(&mut self) {
         let reason = match (&self.result, self.route) {
-            (_, ColumnBeamRoute::Unspecified) => "柱梁耐力比の検定ルートが未指定です",
+            (_, ColumnBeamRoute::Unspecified) => COLUMN_BEAM_ROUTE_NOTICE,
             (_, ColumnBeamRoute::Route2) => return,
             (_, ColumnBeamRoute::Route3) if self.node.is_some() => return,
             (Err(reason), _) => reason.as_str(),

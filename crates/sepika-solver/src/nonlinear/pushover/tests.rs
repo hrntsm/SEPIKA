@@ -1513,6 +1513,9 @@ fn test_portal_frame_collapse_load() {
         model.elements[column].force_regime = ForceRegime::ConcentratedSpring;
     }
     model.materials[0].shear = Some(78_846.0);
+    // 完全塑性の機構形成後も荷重制御できるよう水平ばねを並列に置く。
+    let k_n_mm = 100.;
+    model.nodes[1].support_spring = Some([k_n_mm, 0., 0., 0., 0., 0.]);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let result = pushover_analysis::<crate::mechanics::Mechanics>(
@@ -1528,12 +1531,13 @@ fn test_portal_frame_collapse_load() {
     let point = column_sway_mechanism_point(&result);
     let mp_nmm = 50.0 * 100.0 * 100.0_f64.powi(2) / 4.0;
     let theory_n = 4.0 * mp_nmm / 3000.0;
-    let rel_err = (point.base_shear / theory_n - 1.0).abs();
+    let frame_n = point.base_shear - k_n_mm * point.roof_disp;
+    let rel_err = (frame_n / theory_n - 1.0).abs();
     assert!(
-        rel_err < 0.30,
+        rel_err < 0.02,
         "柱4材端が降伏したステップ {} のせん断力 {:.1} N が理論値 {theory_n:.1} N から {:.1}% 離れている",
         point.step,
-        point.base_shear,
+        frame_n,
         rel_err * 100.0,
     );
 }
@@ -2038,6 +2042,12 @@ fn steel_h_web_shear_limit_and_out_of_scope_weak_shear_are_both_recorded() {
         DuctilityMethod::default(),
     )
     .unwrap();
+    assert!(matches!(
+        &result.termination,
+        PushoverTermination::SteelPlasticNonConvergence { load_factor, reason }
+            if *load_factor == result.steps.last().unwrap().load_factor
+            && reason.contains("線材せん断ばねの局所釣合い")
+    ));
     let (event, detail) = result
         .shear_yields
         .iter()
@@ -2052,7 +2062,10 @@ fn steel_h_web_shear_limit_and_out_of_scope_weak_shear_are_both_recorded() {
     assert!(!detail.is_rc);
     assert_eq!(detail.governing_axis, Some(0));
     assert!((detail.limit_n - 448_929.094_113_239).abs() < 1e-6);
-    assert!(detail.shear_n[0].abs() >= detail.limit_n);
+    assert!(
+        (detail.shear_n[0].abs() - detail.limit_n).abs() < 1e-6,
+        "{detail:?}"
+    );
     assert_eq!(detail.shear_n[1], 0.0);
     assert!(result.shear_diagnostics.iter().any(|diagnostic| {
         diagnostic.elem == event.elem
@@ -2131,6 +2144,8 @@ fn rc_column_shear_limit_keeps_later_pushover_response_as_reference() {
     model.nodes[1].restraint = Dof6Mask(0b111110);
     model.stories[1].elevation = Some(1200.0);
     model.stories[1].seismic_weight = Some(4_000_000.0);
+    // せん断耐力到達後の荷重増分は並列の水平ばねが負担する。
+    model.nodes[1].support_spring = Some([50_000., 0., 0., 0., 0., 0.]);
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
     let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
@@ -3337,7 +3352,7 @@ fn pushover_retries_near_the_horizontal_force_limit_and_records_only_equilibrium
 }
 
 #[test]
-fn default_plastic_zone_stops_near_full_plastic_moment_before_the_target() {
+fn default_plastic_zone_reaches_the_target_near_full_plastic_moment() {
     let model = single_column_model(235.0, 80_000.0);
     let dofmap = DofMap::build(&model);
     let result = pushover_analysis_recording::<crate::mechanics::Mechanics>(
@@ -3351,12 +3366,9 @@ fn default_plastic_zone_stops_near_full_plastic_moment_before_the_target() {
         DuctilityMethod::default(),
     )
     .unwrap();
-    assert!(matches!(
-        result.termination,
-        PushoverTermination::NonConvergence { .. }
-    ));
+    assert_eq!(result.termination, PushoverTermination::TargetReached);
     let last = result.steps.last().unwrap();
-    assert!(last.top_disp < 200.);
+    assert!((199.98..=200.).contains(&last.top_disp));
     // 100 mm角の全塑性モーメント 58.75 kN·m、柱高 3 m。
     assert!(
         (19_500.0..=19_583.34).contains(&last.base_shear),
@@ -3735,7 +3747,9 @@ fn stiffness_stop_uses_confirmed_story_increments_without_certifying_collapse() 
 
 #[test]
 fn test_pushover_drift_angle_target_forms_hinge_with_stiffness_reduction() {
-    let model = portal_frame_spring_model(50.0, 30_000.0);
+    let mut model = portal_frame_spring_model(50.0, 30_000.0);
+    // 機構形成後にも目標層間変形角まで載荷するための並列ばね。
+    model.nodes[1].support_spring = Some([100., 0., 0., 0., 0., 0.]);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let target = PushoverTarget::default();
@@ -4130,6 +4144,31 @@ fn wall_pushover_reports_lambda_cap_without_claiming_drift_target() {
     assert_eq!(last.load_factor, 10.0);
     assert!(last.story_drifts[0].abs() < 20.0);
     assert!((last.base_shear - 200_000.0).abs() < 0.25);
+    let solve = |limit| {
+        super::pushover_with_brittle_check::<crate::mechanics::Mechanics>(
+            &model,
+            &dofmap,
+            &reducer,
+            SeismicDir::X,
+            super::PushoverSign::Positive,
+            20,
+            limit,
+            PushoverTarget::default(),
+            &model.combinations[0].terms,
+            false,
+            DuctilityMethod::default(),
+            None,
+        )
+    };
+    assert!(solve(0).is_err());
+    let extended = solve(12).unwrap();
+    assert_eq!(
+        extended.termination,
+        PushoverTermination::LambdaCap { lambda: 12.0 }
+    );
+    assert_eq!(extended.steps.len(), result.steps.len() + 40);
+    assert!((extended.steps.last().unwrap().base_shear - 240_000.).abs() < 0.3);
+    assert!((extended.steps[result.steps.len() - 1].load_factor - 10.0).abs() < 1e-10);
 }
 
 #[test]
@@ -4283,7 +4322,7 @@ fn perfectly_plastic_column_stops_with_equilibrated_steps_below_plastic_capacity
     assert!(
         matches!(
             result.termination,
-            PushoverTermination::NonConvergence { .. }
+            PushoverTermination::TargetResolutionLimit { .. }
         ),
         "{:?}",
         result.termination

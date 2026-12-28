@@ -131,6 +131,7 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
         .unwrap();
     let evaluate = |generation: &[u8], record_history| {
         let source = HoldingRun {
+            saved: false,
             run: &run,
             point: Some(&ds),
             conditions: cfg,
@@ -140,6 +141,7 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
             .demand(&cfg, dir)
             .unwrap()
             .evaluate(HoldingInput {
+                same_loading: true,
                 record_history,
                 ds: source,
                 capacity: Some(HoldingRun {

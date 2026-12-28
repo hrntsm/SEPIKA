@@ -48,6 +48,20 @@ pub(crate) struct JointShearDemand {
     pub coefficients: Vec<f64>,
 }
 
+pub(crate) fn pinned_base_demand(
+    ends: &[YieldingBeamEnd],
+) -> Result<JointShearDemand, &'static str> {
+    let shear_n = ends.iter().map(|e| e.tension_n).sum::<f64>();
+    if !shear_n.is_finite() || shear_n <= 0.0 {
+        return Err("基礎梁の降伏引張力の和が有限な正値になりません");
+    }
+    Ok(JointShearDemand {
+        shear_n,
+        formula: "基礎梁の降伏引張力の和（柱せん断力の控除なし）",
+        coefficients: vec![0.0; ends.len()],
+    })
+}
+
 pub(crate) fn joint_shear_demand(
     ends: &[YieldingBeamEnd],
     column_height_mm: f64,

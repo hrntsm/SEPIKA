@@ -220,13 +220,17 @@ impl ElementBehavior for PanelZone {
         let stiffness = self
             .nonlinear
             .as_ref()
-            .map_or(self.k_panel, |panel| panel.state.trial.tangent);
+            .map_or([[self.k_panel[0], 0.0], [0.0, self.k_panel[1]]], |panel| {
+                panel.state.trial.tangent
+            });
         let mut k = LocalMat::zeros(self.n_dof());
         for i in 0..2 {
             for j in 0..2 {
                 let mut v = 0.0;
                 for p in 0..2 {
-                    v += t[p][i] * stiffness[p] * t[p][j];
+                    for q in 0..2 {
+                        v += t[p][i] * stiffness[p][q] * t[q][j];
+                    }
                 }
                 k.set(i, j, v);
             }
@@ -284,8 +288,14 @@ impl ElementBehavior for PanelZone {
         Ok(())
     }
 
-    fn panel_column_sections(&self) -> Option<[PanelColumnSection; 2]> {
-        self.nonlinear.as_ref().map(|panel| panel.columns)
+    fn panel_column_sections(&self) -> Option<&[PanelColumnSection]> {
+        self.nonlinear
+            .as_ref()
+            .map(|panel| panel.columns.as_slice())
+    }
+
+    fn roof_panel_response(&self) -> Option<crate::behavior::RoofPanelResponse> {
+        self.nonlinear.as_ref()?.state.trial.roof
     }
 
     fn update_panel_state(
@@ -725,6 +735,64 @@ mod tests {
     }
 
     #[test]
+    fn 屋上二軸パネルの円形降伏面と除荷および連成接線() {
+        let (mut model, data) = square_steel_cross_joint_model();
+        model.elements.pop();
+        model.nodes[2].coord = [5000., 0., 3000.];
+        let basis = crate::factory::StrengthBasis::MaterialStrength;
+        let mut p = PanelZone::new_nonlinear(&data, &model, basis);
+        assert_eq!(p.resolution_error, None);
+        assert_eq!(p.panel_column_sections().unwrap().len(), 1);
+        let ctx = Ctx { model: &model };
+        let du = |x, y| LocalVec {
+            data: smallvec::smallvec![x, y],
+        };
+        let n = -0.8 * 324.5 * 23_700.;
+        let mp = 1_073_726_862.;
+        let k = 542_321_175_000.;
+        p.update_panel_state(&du(0.01, 0.), n, vec![]).unwrap();
+        assert!((p.panel_moments()[0] - mp).abs() < 1.);
+        assert_eq!(p.tangent_stiffness(&ctx).get(0, 0), 0.);
+        p.revert_state();
+        p.update_panel_state(&du(0.01, 0.01), n, vec![]).unwrap();
+        let response = p.roof_panel_response().unwrap();
+        assert!(response.plastic_loading);
+        assert!((response.yield_n_mm - 715_817_908.).abs() < 1.);
+        let m = p.panel_moments();
+        for v in m {
+            assert!((v - 759_239_545.2).abs() < 1.);
+        }
+        let t = p.tangent_stiffness(&ctx);
+        assert!(t.get(0, 1) < 0.);
+        assert!((t.get(0, 0) + t.get(0, 1)).abs() < 0.001);
+        p.commit_state();
+        let saved = p.serialize_checkpoint();
+        p.update_panel_state(&du(-0.0001, -0.0001), n, vec![])
+            .unwrap();
+        assert!(!p.roof_panel_response().unwrap().plastic_loading);
+        assert!((m[0] - p.panel_moments()[0] - k * 0.0001).abs() < 0.01);
+        p.revert_state();
+        assert_eq!(p.panel_moments(), m);
+        p.update_panel_state(&du(0., 0.001), n, vec![]).unwrap();
+        let turned = p.panel_moments();
+        assert!(turned[0] < m[0] && turned[1] > m[1]);
+        assert!((turned[0].hypot(turned[1]) - mp).abs() < 1.);
+        let t = p.tangent_stiffness(&ctx);
+        let mut other = PanelZone::new_nonlinear(&data, &model, basis);
+        other.deserialize_checkpoint(&saved).unwrap();
+        other
+            .update_panel_state(&du(1e-9, 0.001), n, vec![])
+            .unwrap();
+        for (i, v) in other.panel_moments().iter().enumerate() {
+            assert!(((v - turned[i]) / 1e-9 / t.get(i, 0) - 1.).abs() < 1e-5);
+        }
+        model.nodes[2].coord[1] = 500.;
+        assert!(PanelZone::new_nonlinear(&data, &model, basis)
+            .resolution_error
+            .is_some());
+    }
+
+    #[test]
     fn standard_panel_uses_full_plastic_moment_and_restores_coupled_history() {
         let (mut model, data) = square_steel_cross_joint_model();
         crate::springs::panel_gen::apply_auto_panel_zones(&mut model).unwrap();
@@ -732,7 +800,9 @@ mod tests {
         let ctx = Ctx { model: &model };
         let mut panel =
             PanelZone::new_nonlinear(&data, &model, crate::factory::StrengthBasis::Nominal);
-        let [lower, upper] = panel.panel_column_sections().unwrap();
+        let [lower, upper] = panel.panel_column_sections().unwrap() else {
+            panic!()
+        };
         assert_eq!((lower.element, upper.element), (ElemId(2), ElemId(3)));
         assert_eq!([lower.position_mm, upper.position_mm], [2708.5, 291.5]);
         let axes = panel.axes[0];
@@ -743,17 +813,16 @@ mod tests {
         let gradient = dof.active(0).unwrap() as usize;
         let axial_capacity = 295.0 * 23_700.0;
         let applied_axial = -0.8 * axial_capacity;
-        let k = 542_321_175_000.0;
         let expected_p_mp = 976_115_329.1;
         panel
             .update_panel_state(&increment(gamma), applied_axial, vec![(gradient, 1.0)])
             .unwrap();
         let node_moment = panel.panel_moments();
         let moment = axes[0] * node_moment[0] + axes[1] * node_moment[1];
-        let expected = expected_p_mp + 0.01 * (k * gamma - expected_p_mp);
+        let expected = expected_p_mp;
         assert!((moment - expected).abs() < 1.0, "{moment} vs {expected}");
         let principal = usize::from(axes[1].abs() > axes[0].abs());
-        assert!((panel.tangent_stiffness(&ctx).get(principal, principal) - 0.01 * k).abs() < 1e-5);
+        assert_eq!(panel.tangent_stiffness(&ctx).get(principal, principal), 0.);
         let tangent = panel.panel_coupled_tangent(&dof);
         assert_eq!(tangent.len(), 1);
         let mut perturbed =
@@ -851,9 +920,7 @@ mod tests {
         panel
             .update_panel_state(&increment, -0.25 * 295.0 * 23_700.0, vec![])
             .unwrap();
-        let first_branch_k = 465_112_500_000.0;
-        let plastic_moment = 1_380_430_736.949_147_5;
-        let expected = plastic_moment + 0.01 * (first_branch_k * strain - plastic_moment);
+        let expected = 1_380_430_736.949_147_5;
         let ms = panel.panel_moments();
         assert!((ms[0].hypot(ms[1]) - expected).abs() < 0.01);
     }

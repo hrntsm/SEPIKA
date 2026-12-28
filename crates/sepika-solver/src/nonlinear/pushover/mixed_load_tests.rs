@@ -170,7 +170,7 @@ fn 連成壁の正負繰返しで壁脚応力と終局耐力が各確定荷重�
                         continue;
                     }
                     assert!(
-                        matches!(outcome, LoadStepOutcome::Confirmed(_, None)),
+                        matches!(outcome, LoadStepOutcome::Equilibrium(_, None, _)),
                         "{horizontal_n}"
                     );
                     if target.0 == 0. {

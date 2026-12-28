@@ -31,6 +31,9 @@ pub struct RigidityCases {
     pub gravity_mm: [f64; 2],
     pub bare: RigidityCase,
     pub added: RigidityCase,
+    /// 方向別の偏心率を採用する際に確認が必要な連成の要因。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coupling_warning: Option<String>,
 }
 
 fn overlaps([a, b]: [[f64; 2]; 2], [c, d]: [[f64; 2]; 2], axis: usize) -> bool {
@@ -222,6 +225,7 @@ pub(super) fn evaluate(
     story: StoryId,
     gravity_mm: [f64; 2],
     columns: &[(ElemId, ColumnStiffness)],
+    coupling_warning: Option<String>,
 ) -> Result<RigidityCases, String> {
     let mut cols: Vec<_> = columns.iter().map(|(_, c)| *c).collect();
     let bare = RigidityCase::calculate(&cols, gravity_mm)?;
@@ -241,6 +245,7 @@ pub(super) fn evaluate(
         gravity_mm,
         bare,
         added,
+        coupling_warning,
     })
 }
 
@@ -282,6 +287,7 @@ mod tests {
             story,
             [3000.; 2],
             &cols,
+            None,
         )
         .unwrap();
         assert_eq!(pair.bare.center_mm, [3000.; 2]);

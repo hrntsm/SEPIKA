@@ -58,7 +58,8 @@ fn public_entry_and_csv_report_all_missing_adoption_conditions_for_both_rank_mod
             assert!(csv.contains(&expected), "{csv}");
             assert!(gui.contains(&expected), "{gui}");
         }
-        for expected in ["Ds判定保留", "柱脚の有無・形式"] {
+        assert!(!reason.contains("柱脚の有無・形式"));
+        for expected in ["Ds判定保留", "接合部 節点 ID"] {
             assert!(reason.contains(expected), "{reason}");
             assert!(csv.contains(expected), "{csv}");
             assert!(gui.contains(expected), "{gui}");

@@ -20,6 +20,18 @@
 
 </div>
 
+### 鋼材の一軸集中ばね
+
+標準のバイリニアばねでは、確定ステップごとに各端の塑性回転の絶対値が 10⁻¹² rad を超えたときに降伏を記録します。軸力に応じて降伏モーメントが低下するため、軸力ゼロでの曲げ耐力は参照値です。降伏点に接しただけで塑性回転が生じていない端は数えません。除荷で塑性回転が残る端も記録の対象です。
+
+[崩壊機構の分類](mechanism.md)は評価点までのヒンジ履歴を使います。軸力ゼロ時の耐力を基にした表示と比べて降伏の記録が早まり、Ds判定に使う崩壊形が変わる場合があります。荷重制御で釣合いを確定できなかった試行の回転は含めません。
+
+<div class="impl-ref">
+
+**実装参照**　`crates/sepika-material/src/uniaxial/bilinear.rs`、`crates/sepika-element/src/frame/concentrated/mod.rs`、`crates/sepika-solver/src/nonlinear/pushover/hinge.rs`。
+
+</div>
+
 ### モーメントの閾値による判定
 
 **算定式**：\\( m\_{\max} \ge M\_y \\) かつ \\( \mu \ge 4.0 \\) のとき終局、\\( M\_c \le m\_{\max} < M\_y \\) のときひび割れとします。

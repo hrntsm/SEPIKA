@@ -172,6 +172,29 @@ fn 同名組合せを区別して詳細選択を無視し編集後の検定を�
 }
 
 #[test]
+fn 計算概要では記録を文ごとに分けて部材の識別子は詳細リンクにだけ使う() {
+    let app = beam();
+    let mut report = Report::collect(&app).unwrap();
+    let p = &mut report.checks.positions[0];
+    p.ok = None;
+    p.reason = Some("曲げの記録がありません。参考値 0.0091。別途照査 <確認>");
+    let id = p.evidence_id.clone();
+    let files = report.files().unwrap();
+    let html = &files["html/00_計算概要.html"];
+    let findings = html
+        .split_once(r#"<table class="findings">"#)
+        .unwrap()
+        .1
+        .split_once("</table>")
+        .unwrap()
+        .0;
+    assert!(findings.contains("<span>判定なし</span><span>曲げの記録がありません。</span><span>参考値 0.0091。</span><span>別途照査 &lt;確認&gt;</span>"));
+    assert!(findings.contains(&format!(r#"href="../html/07_断面検定.html#{id}""#)));
+    assert!(findings.contains(">詳細を見る</a>"));
+    assert_eq!(findings.matches(&id).count(), 1);
+}
+
+#[test]
 fn 未実行でも一式が閉じて診断の文字列を表やリンクとして解釈しない() {
     let mut app = App::default();
     app.calculation_error(Scope::Design, "a|b\n<script>[x](file)".to_owned());
@@ -692,6 +715,7 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
     another.steps[3].stories[0].angle_rad = Some(-0.015625);
     another.steps[3].stories[0].shear_n = Some(-12345.);
     history.series.push(another);
+    let floor_count = history.layers.len();
     let mut report = Report::collect(app).unwrap();
     report.holding[0].record = Some(&saved);
     let files = report.files().unwrap();
@@ -743,6 +767,20 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
         .as_str()
         .unwrap()]
     .contains("-1.23"));
+    let all = find("各階の荷重変形関係");
+    let curves = all["plot"]["curves"].as_array().unwrap();
+    assert_eq!(curves.len(), floor_count * 2);
+    for curve in curves {
+        let start = curve["start"].as_u64().unwrap() as usize;
+        assert_eq!(all["plot"]["samples"][start]["join"], false);
+    }
+    let offset = curves[floor_count]["start"].as_u64().unwrap() as usize;
+    assert_eq!(all["plot"]["samples"][offset + 3]["join"], false);
+    assert_eq!(all["plot"]["samples"][offset + 3]["xy"][1], -12.345);
+    assert_eq!(curves[0]["ds_index"], 1);
+    assert_eq!(curves[floor_count]["qu_index"], 6);
+    let chart = &files[all["file"].as_str().unwrap()];
+    assert!(chart.contains("層間変位 (mm)") && chart.contains("9 6"));
     let trace = figures
         .iter()
         .find(|f| {
@@ -753,7 +791,21 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
     assert_eq!(samples[3]["xy"], serde_json::json!([-0.015625, -12.345]));
     assert!(files["markdown/12_保有水平耐力.md"].contains("-1/64 ／ -12.35"));
     assert!(files["markdown/12_保有水平耐力.md"].contains("代表節点の加力方向変位の差"));
-    assert!(files[trace["file"].as_str().unwrap()].contains("-1/64"));
+    let drift_svg = &files[trace["file"].as_str().unwrap()];
+    assert!(drift_svg.contains("1/64") && !drift_svg.contains("-1/64"));
+    assert!(!chart.contains("-12.35 kN"));
+    let qun = all["plot"]["absolute_response"]["qun"].as_array().unwrap();
+    let recorded = saved
+        .details
+        .evaluation
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .filter(|l| l.comparison.is_ok())
+        .count();
+    assert_eq!(qun.len(), recorded);
+    assert_eq!(chart.matches("必要保有水平耐力 Qun ").count(), recorded);
     assert_eq!(samples[3]["join"], false);
     assert_eq!(samples[1]["marked"], false);
     assert_eq!(samples[6]["marked"], true);
@@ -792,6 +844,9 @@ pub(in crate::app) fn assert_negative_history(app: &App, run: &str, step: u32) {
                 && f["title"].as_str().unwrap().contains("X方向 負加力")
         })
         .unwrap_or_else(|| panic!("{:?}", report.gaps));
+    let svg = &files[f["file"].as_str().unwrap()];
+    assert!(svg.contains("両軸は絶対値"));
+    assert!(svg.contains("M145 135V490M145 490H935"));
     assert_eq!(f["evaluations"][0]["run_id"], run);
     assert_eq!(f["evaluations"][1]["step"], step);
     assert!(f["plot"]["samples"]
@@ -839,6 +894,169 @@ pub(in crate::app) fn assert_held_shortfall(app: &App) {
     assert_eq!(
         data[0]["record"]["details"]["evaluation"]["layers"][1]["comparison"]["Ok"][1]["ok"],
         false
+    );
+}
+
+#[test]
+fn 接合部の推奨と二軸の別途照査は集約し同じ節点の算定不能を残す() {
+    use sepika_core::ids::NodeId;
+    use sepika_design_jp::joint_wiring::{JointCheck, RcJointRole, RC_JOINT_BIAXIAL_NOTE};
+    use sepika_design_jp::CheckOutcome;
+    let mut app = beam();
+    let b = app.core.scoped.results.as_mut().unwrap();
+    let note = "接合部帯筋 D10、間隔 150 mm 以下";
+    let other = "柱の材料が不明です";
+    let mut add = |n, kind, reason: &str| {
+        b.unassigned.joint_checks.push(JointCheck::new(
+            NodeId(n),
+            kind,
+            "接合部(RC)",
+            CheckOutcome::Skipped {
+                reason: reason.into(),
+            },
+        ))
+    };
+    for node in [0, 1] {
+        add(node, JointKind::RcHoopRecommendation, note);
+        add(node, JointKind::RcBiaxial, RC_JOINT_BIAXIAL_NOTE);
+    }
+    add(
+        1,
+        JointKind::RcShear {
+            axis: 0,
+            positive_side: None,
+            role: RcJointRole::SeparateReview,
+        },
+        &format!("{RC_JOINT_BIAXIAL_NOTE}。壁の応力伝達を確認"),
+    );
+    add(1, JointKind::RcInput, other);
+    app.record_design_assessments();
+    app.core.scoped.saved_diagnostics = app.recorded_diagnostics();
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    let summary = &files["html/00_計算概要.html"];
+    assert_eq!(summary.matches(note).count(), 1);
+    assert_eq!(summary.matches(RC_JOINT_BIAXIAL_NOTE).count(), 2);
+    assert_eq!(summary.matches("壁の応力伝達を確認").count(), 1);
+    for key in ["html/13_計算診断.html", "markdown/07_断面検定.md"] {
+        assert!(!files[key].contains(RC_JOINT_BIAXIAL_NOTE));
+        assert!(files[key].contains(other));
+    }
+    assert_eq!(
+        files["data/checks.json"]
+            .matches(RC_JOINT_BIAXIAL_NOTE)
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn 静的検定の接合部終局の共通案内だけを一度示し同じ種別の個別未検定は残す() {
+    use sepika_core::ids::NodeId;
+    use sepika_design_jp::{joint_wiring::JointCheck, CheckOutcome};
+
+    let mut app = beam();
+    let b = app.core.scoped.results.as_mut().unwrap();
+    let individual = "接合部の定着長さが未指定です";
+    for (node, reason) in [
+        (0, RC_JOINT_ULTIMATE_STATIC_NOTICE),
+        (1, RC_JOINT_ULTIMATE_STATIC_NOTICE),
+        (0, individual),
+    ] {
+        b.unassigned.joint_checks.push(JointCheck::new(
+            NodeId(node),
+            JointKind::RcUltimate,
+            "接合部終局(RC)",
+            CheckOutcome::Skipped {
+                reason: reason.into(),
+            },
+        ));
+    }
+    app.record_design_assessments();
+    app.core.scoped.saved_diagnostics = app.recorded_diagnostics();
+    let mut report = Report::collect(&app).unwrap();
+    let files = report.files().unwrap();
+    let summary = &files["html/00_計算概要.html"];
+    assert_eq!(summary.matches("増分解析が未実行のため未算定").count(), 1);
+    for key in [
+        "html/00_計算概要.html",
+        "markdown/07_断面検定.md",
+        "html/13_計算診断.html",
+        "data/figures.json",
+        "data/coverage.json",
+    ] {
+        assert!(
+            !files[key].contains(RC_JOINT_ULTIMATE_STATIC_NOTICE),
+            "{key}"
+        );
+        assert!(files[key].contains(individual), "{key}");
+    }
+    assert_eq!(
+        files["data/checks.json"]
+            .matches(RC_JOINT_ULTIMATE_STATIC_NOTICE)
+            .count(),
+        2
+    );
+    assert_eq!(
+        files["data/diagnostics.json"]
+            .matches(RC_JOINT_ULTIMATE_STATIC_NOTICE)
+            .count(),
+        4
+    );
+    let refs: Value = serde_json::from_str(&files["data/references.json"]).unwrap();
+    let last = report.checks.additional.last().unwrap();
+    assert_eq!(
+        refs["locations"][&last.record.evidence_id]["pointer"],
+        "/additional/2"
+    );
+
+    report
+        .diagnostics
+        .iter_mut()
+        .find(|s| s.stage == diagnostics::Stage::Pushover)
+        .unwrap()
+        .status = Status::Current;
+    let files = report.files().unwrap();
+    assert!(!files["html/00_計算概要.html"].contains("増分解析が未実行"));
+    assert!(files["html/00_計算概要.html"].contains("終局検定は静的検定の対象外"));
+}
+
+#[test]
+fn ルート3の壁の共通案内だけを集約し個別の未検定は残す() {
+    use sepika_design_jp::wall_check::{WallCheck, WallCheckKind, WALL_ROUTE3_NOTICE};
+    let mut app = portal();
+    let b = app.core.scoped.results.as_mut().unwrap();
+    for (id, reason) in [WALL_ROUTE3_NOTICE, WALL_ROUTE3_NOTICE, "壁筋が未指定です"]
+        .into_iter()
+        .enumerate()
+    {
+        b.unassigned.wall_checks.push(WallCheck {
+            plate: None,
+            elem: Some(ElemId(id as u32)),
+            node: None,
+            case: "短期".into(),
+            kind: WallCheckKind::SafetyShear,
+            shear_method: None,
+            seismic_target: true,
+            seismic_scope: None,
+            skip_kind: None,
+            reference_skeleton: None,
+            outcome: sepika_design_jp::CheckOutcome::Skipped {
+                reason: format!("耐震壁 ID {id}: {reason}"),
+            },
+        });
+    }
+    app.record_design_assessments();
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    let overview = &files["markdown/00_計算概要.md"];
+    assert_eq!(overview.matches(WALL_ROUTE3_NOTICE).count(), 1);
+    assert!(overview.contains("RC壁の短期安全性照査（2件・未検定）"));
+    assert!(overview.contains("壁筋が未指定です"));
+    assert!(!files["markdown/07_断面検定.md"].contains(WALL_ROUTE3_NOTICE));
+    assert_eq!(
+        files["data/checks.json"]
+            .matches(WALL_ROUTE3_NOTICE)
+            .count(),
+        2
     );
 }
 

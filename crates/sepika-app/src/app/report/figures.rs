@@ -41,6 +41,7 @@ pub(super) enum Ink {
     Reference,
     Excluded,
     FloorLoad(usize),
+    Story(usize),
 }
 
 #[derive(Serialize)]
@@ -81,6 +82,33 @@ pub(super) struct Plot {
     pub y: &'static str,
     pub samples: Vec<Sample>,
     pub levels: Vec<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub curves: Vec<StoryCurve>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub absolute_response: Option<AbsoluteResponse>,
+}
+
+#[derive(Serialize)]
+pub(super) struct AbsoluteResponse {
+    pub qun: Vec<RequiredShear>,
+}
+
+#[derive(Serialize)]
+pub(super) struct RequiredShear {
+    pub layer: usize,
+    pub name: String,
+    pub qun_kn: f64,
+}
+
+#[derive(Serialize)]
+pub(super) struct StoryCurve {
+    pub layer: usize,
+    pub name: String,
+    pub run_id: String,
+    pub start: usize,
+    pub count: usize,
+    pub ds_index: Option<usize>,
+    pub qu_index: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -153,12 +181,26 @@ impl Figure {
         }
     }
 
+    pub(super) fn drawing_items(&self) -> impl Iterator<Item = &Item> {
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| {
+                self.plot
+                    .as_ref()
+                    .is_none_or(|plot| plot.curves.is_empty() || plot.samples[*i].marked)
+            })
+            .map(|(_, item)| item)
+    }
+
     fn axes(&mut self, x: HorizontalAxis, y: &'static str) {
         self.plot = Some(Plot {
             x,
             y,
             samples: Vec::new(),
             levels: Vec::new(),
+            curves: Vec::new(),
+            absolute_response: None,
         });
     }
 
