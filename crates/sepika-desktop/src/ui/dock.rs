@@ -202,7 +202,7 @@ impl Controls<'_, '_> {
                     "drawing 断面図　haunch 大梁の端部断面長・ハンチ長　例 900 600 650,200,10,16,13",
                     "splice 鉄骨の継手　例 fi600 mid j900　複数階の柱は節の下端からの距離を入力",
                     "cantilever 片持ちスラブ・バルコニー・出隅　大梁を選択して張出し側と面荷重・先端荷重を入力",
-                    "prepare で準備計算 → mesh で準備後の軸材。Ctrl＋Shift＋クリックで要素と両端節点を確認。building で建物に戻る。",
+                    "prepare で準備計算 → mesh で準備後のモデル。Ctrl＋Shift＋クリックで要素と両端節点を確認。building で建物に戻る。",
                     "解析 → 応力解析 で DL を計算。解析結果の「荷重」で単独・長期・短期を切替。solve LL や solve DL + LL + EX も使用可能。",
                     "右ドラッグ　平面は移動、立体は回転　／　Shift＋右　移動　／　Ctrl＋右・ホイール　ズーム",
                     "左ドラッグ　右へ完全包含、左へ交差　／　Shift 追加・Ctrl 除外・Ctrl＋Shift 個別区間　／　貫通で奥も選択",

@@ -271,7 +271,7 @@ impl Controls<'_, '_> {
             .when(self.s.project.prepared().is_some(), |d| {
                 let on = self.s.prepared().is_some();
                 d.child(self.button(
-                    "準備後の軸材",
+                    "準備後のモデル",
                     Action::Layer(if on { Layer::Input } else { Layer::Prepared }),
                     on,
                 ))

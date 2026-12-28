@@ -110,6 +110,7 @@ enum Action {
     Build(Build),
     Through,
     Profiles,
+    Constraints,
     Tab(usize),
     Theme(usize),
     Paper(usize),
@@ -637,14 +638,14 @@ impl Shell {
                 if layer == Layer::Prepared && s.project.prepared().is_none() {
                     "「準備計算」または prepare を実行してください".into()
                 } else if layer == Layer::Prepared && self.editor.tool.is_some() {
-                    "編集中の操作を終了してから準備後の軸材を表示してください".into()
+                    "編集中の操作を終了してから準備後のモデルを表示してください".into()
                 } else {
                     s.layer = layer;
                     if layer == Layer::Prepared {
                         s.stage = 2;
                         s.expanded = false;
                         s.hover = None;
-                        "準備後の軸材　節点と解析要素を確認できます。編集対象は建物の元材です"
+                        "準備後のモデル　節点と解析要素を確認できます。編集対象は建物の元材です"
                             .into()
                     } else if layer != Layer::Building
                         && let Some(stop) = &s.project.analysis_stop
@@ -734,6 +735,15 @@ impl Shell {
                     "貫通選択"
                 } else {
                     "通常選択"
+                }
+                .into()
+            }
+            Action::Constraints => {
+                s.show_constraints = !s.show_constraints;
+                if s.show_constraints {
+                    "剛床・剛体連結の対応線を表示"
+                } else {
+                    "剛床・剛体連結の対応線を非表示"
                 }
                 .into()
             }
@@ -1011,7 +1021,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         return Some(Action::Review(cmd));
     }
     Some(match raw.trim().to_lowercase().as_str() {
-        "mesh" | "準備後の軸材" => Action::Layer(Layer::Prepared),
+        "mesh" | "準備後の軸材" | "準備後のモデル" => Action::Layer(Layer::Prepared),
         "building" | "建物" => Action::Layer(Layer::Building),
         "plan" | "top" | "伏図" => Action::View(View::Plan),
         "3d" | "perspective" | "立体図" => Action::View(View::Orbit),
@@ -1386,7 +1396,7 @@ mod tests {
     fn コマンドは実在する階と番号に限定する() {
         let p = Project::example();
         assert!(parse("mesh", &p) == Some(Action::Layer(Layer::Prepared)));
-        assert!(parse("準備後の軸材", &p) == Some(Action::Layer(Layer::Prepared)));
+        assert!(parse("準備後のモデル", &p) == Some(Action::Layer(Layer::Prepared)));
         assert!(parse("building", &p) == Some(Action::Layer(Layer::Building)));
         assert!(parse("sections", &p) == Some(Action::Dock(Dock::Sections)));
         assert!(parse("断面図", &p) == Some(Action::SectionView(true)));

@@ -162,7 +162,7 @@ impl Layer {
             Self::Building => "建物",
             Self::Input => "解析モデル",
             Self::Overlay => "重ね",
-            Self::Prepared => "準備後の軸材",
+            Self::Prepared => "準備後のモデル",
         }
     }
 }
@@ -176,6 +176,7 @@ pub struct State {
     pub hover: Option<usize>,
     pub through: bool,
     pub profiles: bool,
+    pub show_constraints: bool,
     pub segment: bool,
     pub part: usize,
     pub theme: usize,
@@ -221,6 +222,7 @@ impl Default for State {
             hover: None,
             through: false,
             profiles: false,
+            show_constraints: true,
             segment: false,
             part: 0,
             theme: 0,
@@ -506,7 +508,7 @@ impl State {
     pub fn displayed_segment(&self, m: &Member, i: usize) -> Option<[[f64; 3]; 2]> {
         if let Some(frame) = self.prepared() {
             let part = self.prepared_parts(m)?.get(i)?;
-            return Some(part.segment.nodes.map(|n| frame.nodes_mm[n.index()]));
+            return Some(frame.axis_mm(part));
         }
         self.project
             .segment_line(m, i, self.view_layer() != Layer::Input)
@@ -520,7 +522,10 @@ impl State {
         self.visible_in(m, view, frame, self.level)
     }
     pub fn visible_in(&self, m: &Member, view: View, frame: &Option<Slice>, level: usize) -> bool {
-        if self.prepared().is_some() && self.prepared_parts(m).is_none() {
+        if let Some(mesh) = self.prepared()
+            && self.prepared_parts(m).is_none()
+            && !m.wall.is_some_and(|id| mesh.walls.contains_key(&id))
+        {
             return false;
         }
         let Some(f) = frame else { return true };
@@ -554,6 +559,14 @@ impl State {
         }
         if self.selected.is_some_and(|i| !self.selection.contains(&i)) {
             self.selected = self.selection.last().copied()
+        }
+        if self.segment
+            && self.prepared().is_some()
+            && self
+                .selected
+                .is_some_and(|i| self.project.members[i].plate())
+        {
+            self.segment = false;
         }
         if self.show_detail() || self.stage == 4 && self.selected.is_some() {
             self.inspect = true;

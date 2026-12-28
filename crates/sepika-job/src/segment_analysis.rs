@@ -242,7 +242,12 @@ pub fn check_segments(
         .map_err(|e| JobError::InvalidInput(e.to_string()))?;
     let (work, report) = prepare_checked_segments(input, settings)?;
     let solver = SegmentSolver::new(&work).map_err(crate::compute::dynamic_solve_error)?;
-    Ok((solver.into_prepared_frame(), report.notices))
+    Ok((
+        solver
+            .into_prepared_frame()
+            .map_err(JobError::InvalidInput)?,
+        report.notices,
+    ))
 }
 
 pub(crate) fn prepare_segments(

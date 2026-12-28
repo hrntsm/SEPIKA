@@ -14,6 +14,38 @@ pub(super) fn values<const N: usize>(values: [f64; N], precision: usize) -> Stri
         .join(" / ")
 }
 
+fn constraint_rows(
+    frame: &sepika_app::app::frame_review::PreparedFrame,
+    nodes: &std::collections::BTreeSet<sepika_app::ids::NodeId>,
+) -> Vec<String> {
+    use sepika_app::model::{Dof, Dof6Mask};
+    let mut rows = Vec::new();
+    for d in &frame.diaphragms {
+        for n in nodes {
+            if d.slaves.binary_search(n).is_ok() {
+                rows.push(format!("節点 #{}　剛床代表 #{}", n.0, d.master.0));
+            }
+        }
+    }
+    for link in &frame.links {
+        if link.dofs == Dof6Mask::FREE {
+            continue;
+        }
+        for n in &link.slaves {
+            if nodes.contains(n) || nodes.contains(&link.master) {
+                let dofs = [Dof::Ux, Dof::Uy, Dof::Uz, Dof::Rx, Dof::Ry, Dof::Rz]
+                    .into_iter()
+                    .filter(|&d| link.dofs.is_fixed(d))
+                    .map(|d| format!("{d:?}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                rows.push(format!("剛体連結 #{} → #{}　{dofs}", link.master.0, n.0));
+            }
+        }
+    }
+    rows
+}
+
 impl Controls<'_, '_> {
     pub(super) fn nav(&self, f: &Frame) -> impl IntoElement + use<> {
         let c = self.c;
@@ -122,10 +154,23 @@ impl Controls<'_, '_> {
                     .bg(rgb(c.mint))
                     .p(px(5.))
                     .text_size(px(12.))
-                    .child(bold("準備後の軸材　未求解"))
+                    .child(bold("準備後のモデル　未求解"))
                     .child(div().child(format!("全体 {nodes} 節点 ／ 軸材 {segments} 区間")))
-                    .child(div().child(format!("剛床の代表節点 {} 点", frame.masters.len())))
-                    .child(div().child("壁・床と剛体接続の詳細は省略")),
+                    .child(div().child(format!(
+                        "壁要素 {} ／ 剛床 {} ／ 剛体連結 {}",
+                        frame.walls.len(),
+                        frame.diaphragms.len(),
+                        frame.links.len()
+                    )))
+                    .child(
+                        self.button(
+                            "剛床・剛体連結の対応線",
+                            Action::Constraints,
+                            s.show_constraints,
+                        )
+                        .w_full(),
+                    )
+                    .child(div().child("壁は四隅、床は剛床の拘束で表示")),
             );
         } else if s.stage == 4 {
             box_ = box_.child(
@@ -218,12 +263,29 @@ impl Controls<'_, '_> {
             );
         }
         let segments = p.segments(m);
-        if s.prepared().is_some() {
-            if let Some(parts) = s.prepared_parts(m) {
+        if let Some(frame) = s.prepared() {
+            let mut nodes = std::collections::BTreeSet::new();
+            if let Some(wall) = m.wall.and_then(|id| frame.walls.get(&id)) {
+                nodes.extend(wall.nodes);
+                box_ = box_
+                    .child(bold(format!("壁要素 #{}", wall.id.0)))
+                    .child(div().text_size(px(12.)).child(format!(
+                        "四隅　{}",
+                        wall.nodes.map(|n| format!("#{}", n.0)).join(" → ")
+                    )))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .child(format!("壁偏心 XYZ (mm)　{}", values(wall.arm_mm, 2))),
+                    );
+            } else if let Some(parts) = s.prepared_parts(m) {
                 box_ = box_.child(bold(format!("建物 1本 ／ 準備後 {} 区間", parts.len())));
                 for (j, part) in parts.iter().enumerate() {
                     let [a, b] = part.segment.range_mm;
                     let [u, v] = part.segment.nodes;
+                    if !s.segment || s.part == j {
+                        nodes.extend([u, v]);
+                    }
                     box_ = box_
                         .child(
                             self.button(
@@ -244,14 +306,30 @@ impl Controls<'_, '_> {
                                 .text_size(px(12.))
                                 .child(format!("i端から {a:.1} ～ {b:.1} mm")),
                         );
+                    for ((side, n), q) in [("i", u), ("j", v)].into_iter().zip(frame.axis_mm(part))
+                    {
+                        let arm = sepika_app::geometry::vec3::sub(q, frame.nodes_mm[n.index()]);
+                        if arm != [0.; 3] {
+                            box_ = box_.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .child(format!("{side}端偏心 XYZ (mm)　{}", values(arm, 2))),
+                            );
+                        }
+                    }
                 }
+            } else {
+                box_ = box_.child("この部材に対応する軸材・壁要素はありません");
+            }
+            if !nodes.is_empty() {
                 box_ = box_.child(
                     div()
                         .text_size(px(12.))
                         .child("要素番号は今回の準備計算内のみ有効"),
                 );
-            } else {
-                box_ = box_.child("準備後の軸材表示の対象外です");
+                for text in constraint_rows(frame, &nodes) {
+                    box_ = box_.child(div().text_size(px(12.)).child(text));
+                }
             }
         } else if segments.len() > 1 {
             box_ = box_.child(bold(format!("建物 1本 ／ 解析 {} 区間", segments.len())));

@@ -1,6 +1,10 @@
 use super::*;
-use sepika_app::app::frame_review::PreparedFrame;
+use sepika_app::{app::frame_review::PreparedFrame, geometry::vec3::add, model::Dof6Mask};
 use std::collections::BTreeMap;
+
+const FLOOR: u32 = 0x9061a8;
+const LINK: u32 = 0xb66925;
+const WALL: u32 = 0x357e76;
 
 impl Sheet {
     pub(super) fn draw_prepared(
@@ -12,41 +16,74 @@ impl Sheet {
         let view = self.key.view;
         let mut nodes = BTreeMap::new();
         for (id, m) in s.project.members.iter().enumerate() {
-            let Some(parts) = s.prepared_parts(m) else {
-                continue;
-            };
             if !s.visible_in(m, view, slice, self.key.level) {
                 continue;
             }
+            if let Some(wall) = m.wall.and_then(|id| frame.walls.get(&id)) {
+                let corners = wall.nodes.map(|n| {
+                    nodes.entry(n).or_insert(false);
+                    let p = frame.nodes_mm[n.index()];
+                    let q = add(p, wall.arm_mm);
+                    self.arm(p, q);
+                    q
+                });
+                self.shapes.push(Shape {
+                    id,
+                    points: corners.map(|p| self.map(p)).to_vec(),
+                    depth: corners
+                        .iter()
+                        .map(|&p| dot(p, self.projection.depth))
+                        .sum::<f64>()
+                        / 4.,
+                    width: 2.,
+                    contours: vec![],
+                    plate: true,
+                });
+                continue;
+            }
+            let Some(parts) = s.prepared_parts(m) else {
+                continue;
+            };
             let mut points = Vec::with_capacity(parts.len() + 1);
             let mut depth = 0.;
             for (j, part) in parts.iter().enumerate() {
+                let ends = frame.axis_mm(part);
                 for (k, node) in part.segment.nodes.into_iter().enumerate() {
                     let interior = !part.segment.original_ends[k];
                     *nodes.entry(node).or_insert(false) |= interior;
                     if j == 0 || k == 1 {
-                        let mm = frame.nodes_mm[node.index()];
+                        let mm = ends[k];
+                        self.arm(frame.nodes_mm[node.index()], mm);
                         depth += dot(mm, self.projection.depth);
                         points.push(self.map(mm));
                     }
                 }
             }
-            let shape = Shape {
+            self.shapes.push(Shape {
                 id,
                 depth: depth / points.len() as f64,
                 width: if view == View::Orbit { 2.4 } else { 3.2 },
                 points,
                 contours: vec![],
                 plate: false,
-            };
-            self.shapes.push(shape);
+            });
         }
         let mut shapes = std::mem::take(&mut self.shapes);
-        shapes.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+        shapes.sort_by(|a, b| {
+            b.plate
+                .cmp(&a.plate)
+                .then_with(|| a.depth.total_cmp(&b.depth))
+        });
         for shape in &shapes {
-            self.stroke(shape, 0x476985, 0.);
+            if shape.plate {
+                self.hatch(shape, WALL);
+                self.stroke(shape, WALL, 0.);
+            } else {
+                self.stroke(shape, 0x476985, 0.);
+            }
         }
         self.shapes = shapes;
+        self.draw_constraints(s, frame, slice);
         for (id, middle) in nodes {
             let p = frame.nodes_mm[id.index()];
             if middle {
@@ -55,20 +92,72 @@ impl Sheet {
                 self.marker(p, 5., 0x506fa3);
             }
         }
-        for &(story, master) in &frame.masters {
-            let mm = frame.nodes_mm[master.index()];
+        self.legend = "青緑 中間節点・壁　◇ 剛床　茶 剛体接続".into();
+    }
+
+    fn draw_constraints(
+        &mut self,
+        s: &State,
+        frame: &PreparedFrame,
+        slice: &Option<sepika_app::geometry::Frame>,
+    ) {
+        let view = self.key.view;
+        if self.key.constraints {
+            for link in &frame.links {
+                if link.dofs == Dof6Mask::FREE {
+                    continue;
+                }
+                let master = frame.nodes_mm[link.master.index()];
+                for &n in &link.slaves {
+                    let slave = frame.nodes_mm[n.index()];
+                    let visible = match view {
+                        View::Orbit => true,
+                        View::Plan => slice.as_ref().is_none_or(|f| {
+                            [link.master, n]
+                                .iter()
+                                .all(|id| f.node_on.get(id.index()) == Some(&true))
+                        }),
+                        View::Elevation => s
+                            .project
+                            .axes
+                            .get(s.axis)
+                            .is_none_or(|a| a.contains(master) && a.contains(slave)),
+                    };
+                    if visible {
+                        self.line(self.map(master), self.map(slave), 2.5, LINK, 1.);
+                        self.marker(master, 6., LINK);
+                        self.marker(slave, 6., LINK);
+                    }
+                }
+            }
+        }
+        for d in &frame.diaphragms {
+            let mm = frame.nodes_mm[d.master.index()];
+            let axis = s.project.axes.get(s.axis);
             let visible = match view {
                 View::Plan => s
                     .project
                     .model()
                     .stories
                     .get(self.key.level)
-                    .is_some_and(|l| l.id == story),
-                View::Elevation => s.project.axes.get(s.axis).is_none_or(|a| a.contains(mm)),
+                    .is_some_and(|l| l.id == d.story),
+                View::Elevation => axis.is_none_or(|a| a.contains(mm)),
                 View::Orbit => true,
             };
+            if !visible {
+                continue;
+            }
             let [x, y] = self.map(mm);
-            if !visible || !self.rect.contains([x, y]) {
+            if self.key.constraints {
+                for &slave in &d.slaves {
+                    let q = frame.nodes_mm[slave.index()];
+                    if view != View::Elevation || axis.is_none_or(|a| a.contains(q)) {
+                        self.line([x, y], self.map(q), 1.35, FLOOR, 0.55);
+                        self.marker(q, 7., FLOOR);
+                    }
+                }
+            }
+            if !self.rect.contains([x, y]) {
                 continue;
             }
             let ring = [
@@ -79,47 +168,64 @@ impl Sheet {
                 [x, y - 6.],
             ];
             for pair in ring.windows(2) {
-                self.line(pair[0], pair[1], 2., 0x9061a8, 1.);
+                self.line(pair[0], pair[1], 2., FLOOR, 1.);
             }
             if s.labels {
                 self.note(
                     [x + 24., y - 13.],
-                    format!("代表#{}", master.0),
+                    format!("代表#{}", d.master.0),
                     false,
                     None,
                 );
             }
         }
-        self.legend = "準備後の軸材　青緑は中間節点　◇ 剛床の代表節点".into();
+    }
+
+    fn arm(&mut self, from: Coord, to: Coord) {
+        if from != to {
+            self.line(self.map(from), self.map(to), 3., LINK, 1.);
+        }
     }
 
     pub(super) fn prepared_labels(&mut self, s: &State, frame: &PreparedFrame, m: &Member) {
-        let Some(parts) = s.prepared_parts(m) else {
-            return;
-        };
         let mut occupied: Vec<Point> = vec![];
-        for (j, part) in parts.iter().enumerate() {
-            if s.segment && s.part != j {
-                continue;
+        let rect = self.rect;
+        let proj = self.projection;
+        let mut label = |point: Point, text: String| {
+            if rect.contains(point)
+                && !occupied
+                    .iter()
+                    .any(|q| (q[0] - point[0]).abs() < 76. && (q[1] - point[1]).abs() < 20.)
+            {
+                self.note(point, text, false, s.selected);
+                occupied.push(point);
             }
-            let [i, end] = part.segment.nodes;
-            let [a, b] = [i, end].map(|n| self.map(frame.nodes_mm[n.index()]));
-            for (point, text) in [
-                ([a[0], a[1] - 15.], format!("#{}", i.0)),
-                ([b[0], b[1] - 15.], format!("#{}", end.0)),
-                (
+        };
+        if let Some(wall) = m.wall.and_then(|id| frame.walls.get(&id)) {
+            let mut center = [0.; 2];
+            for n in wall.nodes {
+                let p = frame.nodes_mm[n.index()];
+                let [x, y] = proj.map(p);
+                label([x, y - 15.], format!("#{}", n.0));
+                for (v, c) in center.iter_mut().zip(proj.map(add(p, wall.arm_mm))) {
+                    *v += c / 4.;
+                }
+            }
+            label(center, format!("壁要素#{}", wall.id.0));
+        } else if let Some(parts) = s.prepared_parts(m) {
+            for (j, part) in parts.iter().enumerate() {
+                if s.segment && s.part != j {
+                    continue;
+                }
+                for n in part.segment.nodes {
+                    let [x, y] = proj.map(frame.nodes_mm[n.index()]);
+                    label([x, y - 15.], format!("#{}", n.0));
+                }
+                let [a, b] = frame.axis_mm(part).map(|p| proj.map(p));
+                label(
                     [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2. + 15.],
                     format!("要素#{}", part.id.0),
-                ),
-            ] {
-                if self.rect.contains(point)
-                    && !occupied
-                        .iter()
-                        .any(|q| (q[0] - point[0]).abs() < 76. && (q[1] - point[1]).abs() < 20.)
-                {
-                    self.note(point, text, false, s.selected);
-                    occupied.push(point);
-                }
+                );
             }
         }
     }
