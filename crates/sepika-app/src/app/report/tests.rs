@@ -856,6 +856,40 @@ pub(in crate::app) fn assert_negative_history(app: &App, run: &str, step: u32) {
         .any(|p| p["marked"] == true && p["xy"][1].as_f64().is_some_and(|v| v < 0.)));
 }
 
+pub(in crate::app) fn assert_held_bond_failure(app: &mut App) {
+    let report = Report::collect(app).unwrap();
+    let evidence = report.holding[0]
+        .record
+        .unwrap()
+        .details
+        .evaluation
+        .as_ref()
+        .unwrap();
+    assert_eq!(evidence.verdict(), Some(false));
+    let review = evidence.capacity_review.as_ref().unwrap();
+    assert!(review
+        .failures
+        .iter()
+        .any(|s| s.contains("RC部材 ID 8") && s.contains("付着NG")));
+    assert!(review.holds.iter().any(|s| s.contains("抵抗喪失時点")));
+    let files = report.files().unwrap();
+    let md = &files["markdown/12_保有水平耐力.md"];
+    assert!(md.contains("保有水平耐力・RC付着の総合判定　NG"));
+    assert!(md.contains("保留理由") && md.contains("手動指定") && md.contains("RC部材 ID 8"));
+
+    let bundle = app.core.scoped.results.as_mut().unwrap();
+    bundle.calculation_records.holding[0].contract -= 1;
+    let stale = Report::collect(app).unwrap();
+    assert!(stale.holding[0].record.is_none());
+    assert!(stale.holding[0]
+        .missing
+        .as_deref()
+        .unwrap()
+        .contains("契約版"));
+    assert!(!stale.files().unwrap()["markdown/12_保有水平耐力.md"]
+        .contains("保有水平耐力・RC付着の総合判定　NG"));
+}
+
 pub(in crate::app) fn assert_held_shortfall(app: &App) {
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
     let report = Report::collect(app).unwrap();

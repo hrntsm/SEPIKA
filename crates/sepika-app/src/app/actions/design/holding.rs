@@ -581,7 +581,7 @@ impl App {
             && !evidence
                 .evaluation
                 .as_ref()
-                .is_some_and(|e| matches!(e.verified, Some(Ok(_))))
+                .is_some_and(|e| e.verdict().is_some())
         {
             row.status = Status::Failed;
         }
@@ -616,11 +616,39 @@ impl App {
         let mut diagnostics = report.output.noncollapsed_diagnostics();
         diagnostics.append(&mut report.output.group_warnings);
         let shortfalls = report.output.shortfalls;
-        let failure = calculation.as_mut().err().map(|reason| {
-            let issue = match report.output.evidence.as_ref().and_then(|e|e.verified.as_ref()){
-                Some(Ok(ok))=>Diagnostic::new("D08016",if *ok{DiagSeverity::Warning}else{DiagSeverity::Error},format!("全地上階の確認耐力・RC付着の判定は{}。建物全体の設計採用には崩壊形、部材の保証設計などの別途確認が必要です。",if *ok{"OK"}else{"NG"})),
-                _=>Diagnostic::new("D08012", DiagSeverity::Error, reason.as_str()),
+        let review = report
+            .output
+            .evidence
+            .as_ref()
+            .and_then(|e| e.capacity_review.as_ref());
+        if let Some(review) = review {
+            let status = match review.verdict() {
+                Some(true) => "OK",
+                Some(false) => "NG",
+                None => "判定保留",
             };
+            let severity = if review.verdict() == Some(true) {
+                DiagSeverity::Warning
+            } else {
+                DiagSeverity::Error
+            };
+            let mut message = format!("全地上階の確認耐力・RC付着の判定は{status}。建物全体の設計採用には崩壊形、部材の保証設計などの別途確認が必要です。");
+            for failure in &review.failures {
+                message.push_str(&format!("\nNG　{failure}"));
+            }
+            for hold in &review.holds {
+                message.push_str(&format!("\n保留理由　{hold}"));
+            }
+            diagnostics.push(Diagnostic::new("D08016", severity, message));
+        }
+        if let Err(reason) = &mut calculation {
+            if review.and_then(|r| r.verdict()).is_none() {
+                diagnostics.push(Diagnostic::new(
+                    "D08012",
+                    DiagSeverity::Error,
+                    reason.as_str(),
+                ));
+            }
             if !shortfalls.is_empty() {
                 *reason = shortfalls
                     .iter()
@@ -629,10 +657,8 @@ impl App {
                     .collect::<Vec<_>>()
                     .join("\n");
             }
-            issue
-        });
+        }
         diagnostics.extend(shortfalls);
-        diagnostics.extend(failure);
         (
             HoldingReview {
                 calculation,
@@ -1361,6 +1387,31 @@ mod tests {
         let rows = app.noncollapsed_story_design_ds().unwrap();
         assert_eq!(rows[0].design.as_ref().unwrap().ds, 0.45);
         assert_eq!(rows[1].design.as_ref().unwrap().ds, 0.30);
+    }
+
+    #[test]
+    fn 非崩壊階の既知の付着超過を方向別と四方向の判定に残し採用保留を併記する() {
+        let mut app = wall_shear_app_with_layers(500.0, true, 3);
+        app.core.design_rank_auto = false;
+        app.set_holding_review_conditions(true, true);
+        app.confirm_test_rc_bonds();
+        app.fail_test_rc_bond(ElemId(8));
+        app.run_holding_review();
+        let diagnostics = app.diagnostic_report();
+        let diagnostic = diagnostics
+            .iter()
+            .flat_map(|d| &d.rows)
+            .find(|r| r.diagnostic.code == "D08016")
+            .unwrap();
+        assert!(diagnostic.diagnostic.message.contains("判定はNG"));
+        assert!(diagnostic.diagnostic.message.contains("手動指定"));
+        let path = std::env::temp_dir().join(format!("{}.ovika", uuid::Uuid::new_v4()));
+        app.save_project_to(path.clone());
+        let mut restored = App::default();
+        restored.open_project_from(path.clone());
+        restored.save_project_to(path.clone());
+        std::fs::remove_file(path).unwrap();
+        crate::app::report::tests::assert_held_bond_failure(&mut restored);
     }
 
     #[test]

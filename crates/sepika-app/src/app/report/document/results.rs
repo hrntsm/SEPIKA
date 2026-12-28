@@ -1265,30 +1265,15 @@ impl Report<'_> {
         ) -> Option<&'a sepika_job::holding::HoldingEvidence> {
             h.record.and_then(|r| r.details.evaluation.as_ref())
         }
-        if !self
+        use sepika_design_jp::secondary::holding_ds::CapacityReview;
+        let reviews = self
             .holding
             .iter()
-            .filter_map(eval)
-            .any(|e| e.verified.is_some())
-        {
+            .map(|h| eval(h).and_then(|e| e.capacity_review.as_ref()));
+        if !reviews.clone().any(|r| r.is_some()) {
             return;
         }
-        let mut verdict = Some(true);
-        let mut seen = Vec::new();
-        for h in &self.holding {
-            if !seen.contains(&(h.direction, h.sign)) {
-                seen.push((h.direction, h.sign));
-            }
-            match eval(h).and_then(|e| e.verified.as_ref()) {
-                Some(Ok(false)) => verdict = Some(false),
-                Some(Ok(true)) => {}
-                _ if verdict != Some(false) => verdict = None,
-                _ => {}
-            }
-        }
-        if seen.len() != 4 && verdict != Some(false) {
-            verdict = None;
-        }
+        let verdict = CapacityReview::overall(reviews);
         c.note(format!(
             "保有水平耐力・RC付着の総合判定　{}　対象はX・Y正負の地上全階です。",
             match verdict {
@@ -1315,9 +1300,9 @@ impl Report<'_> {
         );
         for h in &self.holding {
             let Some(e) = eval(h) else { continue };
-            let status = match &e.verified {
-                Some(Ok(true)) => "OK",
-                Some(Ok(false)) => "NG",
+            let status = match e.verdict() {
+                Some(true) => "OK",
+                Some(false) => "NG",
                 _ => "保留",
             };
             for l in &e.layers {
@@ -1328,17 +1313,42 @@ impl Report<'_> {
                         v.ds,
                         display::force(v.qu_n),
                         display::force(v.qun_n),
-                        format!("{:.4}", v.qun_n / v.qu_n),
+                        v.required_ratio()
+                            .map_or_else(|| "—".into(), |r| format!("{r:.4}")),
                         if v.ok { "OK" } else { "NG" },
                         status
                     ])
                     .flag(!v.ok);
+                } else {
+                    t.row(cells![
+                        format!("{:?}{}", h.direction, h.sign.label()),
+                        l.layer + 1,
+                        "—",
+                        "—",
+                        "—",
+                        "—",
+                        "保留",
+                        status
+                    ]);
                 }
             }
         }
         for h in &self.holding {
-            if let Some(Err(reason)) = eval(h).and_then(|e| e.verified.as_ref()) {
-                c.note(format!("{:?}{}　{reason}", h.direction, h.sign.label()));
+            let label = format!("{:?}{}", h.direction, h.sign.label());
+            if let Some(review) = eval(h).and_then(|e| e.capacity_review.as_ref()) {
+                for reason in &review.failures {
+                    c.note(format!("{label}　NG　{reason}"));
+                }
+                for reason in &review.holds {
+                    c.note(format!("{label}　保留理由　{reason}"));
+                }
+            } else {
+                let reason = h
+                    .missing
+                    .as_deref()
+                    .or_else(|| h.record.and_then(|r| r.reason.as_deref()))
+                    .unwrap_or("確認耐力の判定が指定されていません");
+                c.note(format!("{label}　保留理由　{reason}"));
             }
         }
     }
@@ -1391,7 +1401,7 @@ impl Report<'_> {
             let t = c.table(&label, &["記録", "根拠ID"]);
             let status = r.reason.as_ref().map_or_else(
                 || "採用".to_owned(),
-                |reason| if r.details.evaluation.as_ref().is_some_and(|e|matches!(e.verified,Some(Ok(_)))){
+                |reason| if r.details.evaluation.as_ref().is_some_and(|e| e.verdict().is_some()){
                     format!("建物全体の設計採用は別途確認。崩壊形・保証設計などの確認事項 {} 件は holding.json の reason に収録。",reason.lines().count())
                 }else{format!("採用保留・算定不能　{reason}")},
             );
@@ -1407,7 +1417,7 @@ impl Report<'_> {
                 row.source(Some(id));
             }
             if let Some(e) = &r.details.evaluation {
-                if !e.through_bars.is_empty() {
+                if !e.through_bar_results.is_empty() {
                     c.note("RC規準2024年版16条　全長同一の一段配筋を全数通し筋・両端降伏として、主筋の強度上昇を考慮。梁はあばら筋2肢を算入。打切り筋がある場合や割裂面を横切る補強筋が少ない場合には再検討が必要です。");
                     let t = c.table(
                         format!("{label}　RC付着割裂の検定"),
@@ -1421,20 +1431,19 @@ impl Report<'_> {
                             "判定",
                         ],
                     );
-                    for check in &e.through_bars {
+                    for check in &e.through_bar_results {
                         match &check.result {
-                            Ok((span, stress)) => {
-                                let ratio = stress.demand_mpa / stress.capacity_mpa;
+                            Ok(result) => {
                                 t.row(cells![
                                     check.member.0,
                                     check.side,
-                                    span,
-                                    format!("{:.4}", stress.demand_mpa),
-                                    format!("{:.4}", stress.capacity_mpa),
-                                    format!("{ratio:.4}"),
-                                    if ratio > 1. { "NG" } else { "OK" }
+                                    result.span_mm,
+                                    format!("{:.4}", result.stress.demand_mpa),
+                                    format!("{:.4}", result.stress.capacity_mpa),
+                                    format!("{:.4}", result.ratio),
+                                    if result.ok { "OK" } else { "NG" }
                                 ])
-                                .flag(ratio > 1.);
+                                .flag(!result.ok);
                             }
                             Err(reason) => {
                                 t.row(cells![
