@@ -8819,3 +8819,41 @@ fn story_transfer_reversed_ends_across_two_stories_keep_factors_and_undo_togethe
     stack.undo(&mut m);
     assert_eq!(m.elastic_members, vec![source, target]);
 }
+
+#[test]
+fn story_transfer_ambiguous_node_never_replaces_or_removes_existing_loads() {
+    use crate::{CopyMode, CopyModes, StoryTransfer};
+    use sepika_core::frame_gen::{frame_model, FrameSpec};
+    use sepika_core::ids::StoryId;
+    use sepika_core::model::NodalLoad;
+    for duplicate in [1, 2] {
+        let mut m = frame_model(&FrameSpec::default()).unwrap();
+        assign_node_stories(&mut m);
+        let [a, b] = [1, 2].map(|i| m.stories[i].node_ids[0]);
+        let mut node = m.nodes[m.stories[duplicate].node_ids[0].index()].clone();
+        node.id = NodeId(m.nodes.len() as u32);
+        m.stories[duplicate].node_ids.push(node.id);
+        m.nodes.push(node);
+        let source = NodalLoad::manual(a, [0., 0., -100., 0., 0., 0.]);
+        let target = NodalLoad::manual(b, [0., 0., -250., 0., 0., 0.]);
+        let op = StoryTransfer::new(
+            StoryId(1),
+            vec![StoryId(2)],
+            CopyModes {
+                loads: CopyMode::Mirror,
+                ..Default::default()
+            },
+        );
+        m.load_cases[0].nodal = vec![source, target.clone()];
+        let preview = op.preview(&m);
+        assert!(
+            preview.rejection.is_none() && !preview.changed(),
+            "{preview:?}"
+        );
+        assert!(preview.details.iter().any(|r| r.reason.contains("重複")));
+        m.load_cases[0].nodal = vec![target.clone()];
+        assert!(!op.preview(&m).changed());
+        assert!(!UndoStack::new().run(&mut m, Box::new(op)));
+        assert_eq!(m.load_cases[0].nodal, vec![target]);
+    }
+}

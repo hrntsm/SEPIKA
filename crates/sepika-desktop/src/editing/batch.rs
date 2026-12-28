@@ -496,6 +496,7 @@ impl Sheet {
             .map(|a| (a.elem, *a))
             .collect::<BTreeMap<_, _>>();
         let mut materials = m.material_plan.clone();
+        let stories = std::cell::LazyCell::new(|| m.node_stories());
         let mut details = Vec::new();
         let mut cells = 0;
         for (r, values) in changes {
@@ -573,7 +574,7 @@ impl Sheet {
                             Ok(frame::label(a.rotations[k][c]))
                         }
                         Row::Member(id) => {
-                            let sid = section(m, id, v)?;
+                            let sid = section(m, id, &stories, v)?;
                             if c == 0 {
                                 d.ops.push(Box::new(SetElementSection {
                                     elem: id,
@@ -825,7 +826,12 @@ fn calc(old: f64, v: &str) -> Result<f64> {
     ensure!(next.is_finite(), "有限の数値を入力してください");
     Ok(next)
 }
-fn section(m: &Model, id: ElemId, v: &str) -> Result<Option<SectionId>> {
+fn section(
+    m: &Model,
+    id: ElemId,
+    stories: &[Option<StoryId>],
+    v: &str,
+) -> Result<Option<SectionId>> {
     if v == "-" {
         return Ok(None);
     }
@@ -835,7 +841,7 @@ fn section(m: &Model, id: ElemId, v: &str) -> Result<Option<SectionId>> {
         return Ok(Some(id));
     }
     let story = m
-        .member_story(&m.elements[id.index()])
+        .input_member_story(&m.elements[id.index()], stories)
         .and_then(|i| m.stories.get(i.index()));
     for floor in [story.map(|st| st.name.as_str()), None] {
         if let Some(sec) = m
@@ -1071,6 +1077,38 @@ mod tests {
         assert!(f.paste(&s, &target).is_err());
         assert_eq!(revision(&s), before);
         assert!(f.changes.is_empty());
+    }
+
+    #[test]
+    fn section_name_prefers_input_floor_before_preparation() {
+        let mut model = sepika_app::geometry::frame_model(&FrameSpec::default()).unwrap();
+        for n in &mut model.nodes {
+            n.story = None;
+        }
+        let floor = model.stories[1].name.clone();
+        let level = model.stories[1].sl_mm().unwrap();
+        let id = model
+            .elements
+            .iter()
+            .find(|e| {
+                e.nodes
+                    .iter()
+                    .all(|n| model.nodes[n.index()].coord[2] == level)
+            })
+            .unwrap()
+            .id;
+        let common = model.sections[0].id;
+        let mut local = model.sections[0].clone();
+        local.floor = Some(floor);
+        local.id = SectionId(model.sections.len() as u32);
+        let name = local.name.clone();
+        let target = local.id;
+        model.sections[0].floor = None;
+        model.sections.push(local);
+        let stories = model.node_stories();
+        assert_eq!(section(&model, id, &stories, &name).unwrap(), Some(target));
+        model.sections.pop();
+        assert_eq!(section(&model, id, &stories, &name).unwrap(), Some(common));
     }
 
     fn girders(s: &State) -> Vec<usize> {

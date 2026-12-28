@@ -298,7 +298,7 @@ struct CoordIndex {
     /// 節点ごとの正規化キー（`model.nodes` と同順）。
     keys: Vec<(usize, usize, usize)>,
     /// 正規化キー → 節点。
-    by_key: HashMap<(usize, usize, usize), NodeId>,
+    by_key: PlanIndex<(usize, usize, usize), NodeId>,
 }
 
 impl CoordIndex {
@@ -307,7 +307,6 @@ impl CoordIndex {
         let y = Axis1d::build(model.nodes.iter().map(|n| n.coord[1]));
         let z = Axis1d::build(model.nodes.iter().map(|n| n.coord[2]));
         let mut keys = Vec::with_capacity(model.nodes.len());
-        let mut by_key = HashMap::new();
         for n in &model.nodes {
             let k = (
                 x.find(n.coord[0]).unwrap_or(0),
@@ -315,8 +314,16 @@ impl CoordIndex {
                 z.find(n.coord[2]).unwrap_or(0),
             );
             keys.push(k);
-            by_key.entry(k).or_insert(n.id);
         }
+        let masters: HashSet<_> = model.generated_masters.iter().copied().collect();
+        let by_key = PlanIndex::build(
+            model
+                .nodes
+                .iter()
+                .zip(&keys)
+                .filter(|(n, _)| !masters.contains(&n.id))
+                .map(|(n, &key)| (key, n.id)),
+        );
         Self { z, keys, by_key }
     }
 
@@ -661,8 +668,11 @@ impl Ctx {
     /// 複製元の節点に対応する複製先の節点（同じ平面位置で標高差 `dz`）。
     fn mapped_node(&self, model: &Model, src: NodeId, dz: f64) -> Option<NodeId> {
         let plan = self.coords.plan(src)?;
-        let z = model.nodes.get(src.index())?.coord[2] + dz;
-        self.coords.at(plan, z)
+        let z = model.nodes.get(src.index())?.coord[2];
+        if self.coords.at(plan, z) != Some(src) {
+            return None;
+        }
+        self.coords.at(plan, z + dz)
     }
 
     /// 複製先の節点が、複製元の階にも対応する節点を持つか。
@@ -739,6 +749,12 @@ fn copy_ends(
     use sepika_core::model::{ElasticMember, ElementKind, EndCondition};
     let dst = members_by_plan(model, ctx, to);
     let src = members_by_plan(model, ctx, cmd.from);
+    let mut elastic = model
+        .elastic_members
+        .iter()
+        .map(|a| (a.elem, *a))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut modified = false;
     for e in &model.elements {
         if e.kind != ElementKind::Beam
             || !cmd.includes(e.id)
@@ -780,11 +796,18 @@ fn copy_ends(
             );
             continue;
         }
-        let mut source = model.elastic_member(e.id).rotations;
+        let mut source = elastic
+            .get(&e.id)
+            .copied()
+            .unwrap_or_else(|| ElasticMember::new(e.id))
+            .rotations;
         if ctx.point_key(model, cmd.from, e.nodes[0]) != ctx.point_key(model, to, target.nodes[0]) {
             source.reverse();
         }
-        let mut a = model.elastic_member(id);
+        let mut a = elastic
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| ElasticMember::new(id));
         let old = a.rotations;
         for (k, end) in source.into_iter().enumerate() {
             for (axis, value) in end.into_iter().enumerate() {
@@ -810,12 +833,17 @@ fn copy_ends(
                 rotation_text(a.rotations),
                 "実端で対応",
             );
-            model.elastic_members.retain(|v| v.elem != id);
+            modified = true;
             if a != ElasticMember::new(id) {
-                model.elastic_members.push(a);
+                elastic.insert(id, a);
+            } else {
+                elastic.remove(&id);
             }
             report.ends_changed += 1;
         }
+    }
+    if modified {
+        model.elastic_members = elastic.into_values().collect();
     }
 }
 
@@ -2052,7 +2080,12 @@ fn copy_case_loads(
         .collect();
     let node_map: HashMap<NodeId, NodeId> = src_nodes
         .into_iter()
-        .filter_map(|n| Some((n, ctx.mapped_node(model, n, dz)?)))
+        .filter_map(|n| {
+            let target = ctx.mapped_node(model, n, dz)?;
+            (ctx.stories.get(target.index()) == Some(&Some(to))
+                && ctx.mapped_node(model, target, -dz) == Some(n))
+            .then_some((n, target))
+        })
         .collect();
     let elem_map: HashMap<ElemId, (ElemId, f64)> = model
         .elements
@@ -2109,6 +2142,18 @@ fn copy_case_loads(
                     node: n,
                     ..nl.clone()
                 });
+            } else if cmd.members.is_none()
+                && ctx.stories.get(nl.node.index()) == Some(&Some(cmd.from))
+            {
+                report.skipped += 1;
+                report.detail(
+                    to,
+                    None,
+                    &format!("{} 節点 #{}", lc.name, nl.node.0),
+                    "節点荷重".into(),
+                    "保留".into(),
+                    "対応節点なし・重複",
+                );
             }
         }
         let mut add_member = Vec::new();
