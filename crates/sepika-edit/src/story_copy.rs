@@ -405,7 +405,7 @@ pub struct StoryTransfer {
 
 impl CopyStory {
     fn transfer(&self) -> StoryTransfer {
-        let mode = |on| {
+        let mode = |on: bool| {
             if !on {
                 CopyMode::Off
             } else if self.overwrite {
