@@ -374,6 +374,51 @@ fn unperforated_wall_bay_app() -> App {
 }
 
 #[test]
+fn wall_girder_explicit_rc_beam_reference_warns_once_without_stopping_pushover() {
+    use sepika_app::app::diagnostics::Stage;
+    use sepika_core::diagnostic::{DiagSeverity, DiagTarget};
+    use sepika_core::model::RcBeamReference;
+
+    let mut app = unperforated_wall_bay_app();
+    app.run_preparation();
+    select_frame_gravity(&mut app.core.model);
+    for id in [4, 8] {
+        app.core.model.elements[id].force_regime = ForceRegime::ByRole;
+    }
+    let reference = RcBeamReference::DirectionalHalfSpan {
+        slab_tension_area_mm2: [None; 2],
+    };
+    app.core
+        .model
+        .set_member_rc_beam_reference(ElemId(4), Some(reference));
+    app.run_pushover();
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    assert!(app.displayed_pushover().is_some());
+    let report = app.diagnostic_report();
+    let prep = report
+        .iter()
+        .find(|s| s.stage == Stage::Preparation)
+        .unwrap();
+    let mut rows = prep
+        .rows
+        .iter()
+        .filter(|r| matches!(r.diagnostic.code.as_str(), "D03006" | "D03011"));
+    let row = rows.next().unwrap();
+    assert!(rows.next().is_none());
+    assert_eq!(row.occurrences, 1);
+    assert_eq!(row.diagnostic.code, "D03011");
+    assert_eq!(row.diagnostic.severity, DiagSeverity::Warning);
+    assert_eq!(row.diagnostic.target, Some(DiagTarget::Member(ElemId(4))));
+    assert_eq!(row.diagnostic.position.as_deref(), Some("非線形解析"));
+    assert!(row.diagnostic.message.contains("壁上下の剛梁"));
+    assert!(row.diagnostic.message.contains("RC梁基準を適用しません"));
+}
+
+#[test]
 fn wall_shear_area_edit_updates_preparation_csv_and_undo_restores_default() {
     use sepika_core::model::WallShearAreaMethod;
     let mut app = unperforated_wall_bay_app();

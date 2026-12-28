@@ -3,7 +3,7 @@
 use crate::{CheckKind, CheckOutcome, DesignCtx, LoadTerm, MemberForcesAt, MemberKind};
 use sepika_core::load_combo::effective_combination_terms;
 use sepika_core::model::{BeamSupport, LoadCaseKind, LoadPurpose, Model, SecondaryMember};
-use sepika_load::floor::response::{beam_response, BeamResponse, Polynomial};
+use sepika_load::floor::response::{beam_response, BeamResponse, Polynomial, SectionForces};
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PostPositionResult {
@@ -21,6 +21,16 @@ pub struct PostSectionForces {
     pub mx: f64,
     pub my: f64,
     pub mz: f64,
+}
+
+/// 軸力が未算定の指定断面で確認できた局部横荷重による断面力。非有限の成分は None。
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PostLateralSection {
+    pub position_mm: f64,
+    pub mz_n_mm: Option<f64>,
+    pub my_n_mm: Option<f64>,
+    pub qy_n: Option<f64>,
+    pub qz_n: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -58,6 +68,36 @@ pub struct PostCombinationResult {
     /// 検定比の数値が未算定でも、たわみの限界超過を確定できたか。
     #[serde(default)]
     pub deflection_limit_exceeded_without_ratio: bool,
+    /// 組合せ断面力とは別に表示する横断面力。検定と最大断面力の集計には使わない。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lateral_sections: Vec<PostLateralSection>,
+}
+
+impl PostCombinationResult {
+    fn record_lateral_sections(
+        &mut self,
+        span_mm: f64,
+        [strong, weak]: [Option<[SectionForces; 4]>; 2],
+        first: usize,
+    ) {
+        let Some(sections) = strong.as_ref().or(weak.as_ref()) else {
+            return;
+        };
+        let finite = |v: f64| v.is_finite().then_some(v);
+        self.lateral_sections = sections
+            .iter()
+            .enumerate()
+            .skip(first)
+            .map(|(i, section)| PostLateralSection {
+                position_mm: section.t * span_mm,
+                mz_n_mm: strong.as_ref().and_then(|s| finite(s[i].moment)),
+                my_n_mm: weak.as_ref().and_then(|s| finite(s[i].moment)),
+                qy_n: strong.as_ref().and_then(|s| finite(s[i].shear)),
+                qz_n: weak.as_ref().and_then(|s| finite(s[i].shear)),
+            })
+            .collect();
+        self.lateral_sections.dedup();
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -263,6 +303,7 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
             name: combo.name.clone(),
             short_term: short,
             positions: Vec::new(),
+            lateral_sections: Vec::new(),
             gravity_reactions: None,
             bolts: None,
             lateral_reactions: None,
@@ -510,7 +551,15 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                 }
                 c.bolts = Some(joint);
             }
-            let (Some(y), Some(z)) = (y, z) else {
+            let (Some(y), Some(z)) = (&y, &z) else {
+                let sections =
+                    [y.as_ref(), z.as_ref()].map(|axis| axis.map(BeamResponse::design_sections));
+                c.record_lateral_sections(l, sections, 0);
+                if c.gravity_reactions.is_some() && !c.lateral_sections.is_empty() {
+                    c.reasons.push(
+                        "一方向の局部横荷重応答が未算定のため、軸力を算定していません".into(),
+                    );
+                }
                 return Ok(());
             };
             let mut lateral_reactions = [[0.0; 2]; 2];
@@ -538,11 +587,20 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                 c.reasons
                     .push("局部横荷重の固定端曲げの計算で非有限値が発生しました".into());
             }
-            let Some(gravity_reactions) = c.gravity_reactions else {
+            let lateral_sections = [y.design_sections(), z.design_sections()];
+            let gravity_response = c.gravity_reactions.and_then(|reactions| {
+                match beam_response(&gravity, l, 1.0, BeamSupport::Pinned) {
+                    Ok(response) => Some((reactions, response)),
+                    Err(reason) => {
+                        c.reasons.push(format!("鉛直荷重応答: {reason}"));
+                        None
+                    }
+                }
+            });
+            let Some((gravity_reactions, g)) = gravity_response else {
+                c.record_lateral_sections(l, lateral_sections.map(Some), 0);
                 return Ok(());
             };
-            let g = beam_response(&gravity, l, 1.0, BeamSupport::Pinned)
-                .map_err(|e| format!("鉛直荷重応答: {e}"))?;
             let ctx = DesignCtx {
                 box_shear_area: model.stress_cfg.box_shear_area,
                 steel_shear_combination: model.stress_cfg.steel_shear_combination,
@@ -581,16 +639,17 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
             } else {
                 Err("断面形式・座屈条件が未確定です".into())
             };
-            for ((gi, yi), zi) in g
-                .design_sections()
-                .into_iter()
-                .zip(y.design_sections())
-                .zip(z.design_sections())
-            {
+            for (index, gi) in g.design_sections().into_iter().enumerate() {
+                let [yi, zi] = lateral_sections.each_ref().map(|s| s[index]);
                 let t = gi.t;
+                let axial_n = (gi.cumulative_load - gravity_reactions[0]) * (b[2] - a[2]).signum();
+                if !axial_n.is_finite() {
+                    c.record_lateral_sections(l, lateral_sections.map(Some), index);
+                    return Err("間柱の軸力を有限値で算定できません".into());
+                }
                 let forces = PostSectionForces {
                     pos: t,
-                    n: (gi.cumulative_load - gravity_reactions[0]) * (b[2] - a[2]).signum(),
+                    n: axial_n,
                     mz: yi.moment,
                     mx: 0.0,
                     my: zi.moment,
@@ -775,6 +834,9 @@ mod tests {
         assert_eq!(r.verdict(), Some(true));
         let c = &r.combinations[0];
         assert!(c.reasons.is_empty());
+        assert!(c.lateral_sections.is_empty());
+        assert_eq!(c.positions[0].forces.qy, 3000.);
+        assert_eq!(c.positions[2].forces.qy, -3000.);
 
         let gravity = c.gravity_reactions.unwrap();
         assert!((gravity[0] - 1070.112).abs() < 1e-6);
@@ -994,6 +1056,17 @@ mod tests {
         assert_eq!(c.support_moments, expected.combinations[0].support_moments);
         assert_eq!(c.displacement, expected.combinations[0].displacement);
         assert!(c.positions.is_empty());
+        let [start, center, end] = c.lateral_sections.as_slice() else {
+            panic!("{c:?}");
+        };
+        assert_eq!(
+            [start.position_mm, center.position_mm, end.position_mm],
+            [0., 1500., 3000.]
+        );
+        assert_eq!([start.qy_n, end.qy_n], [Some(3000.), Some(-3000.)]);
+        assert_eq!(center.mz_n_mm, Some(2_250_000.));
+        assert_eq!(center.my_n_mm, Some(0.));
+        assert_eq!(center.qz_n, Some(0.));
         assert_eq!(
             c.deflection_ratio,
             expected.combinations[0].deflection_ratio
@@ -1001,6 +1074,82 @@ mod tests {
         assert!(!r.complete());
         assert_eq!(r.combinations[0], expected.combinations[0]);
         assert_eq!(r.ratio(), expected.ratio());
+
+        m.wall_regions[0].posts[0].gravity_end_shares = Some([0.5, 0.5]);
+        m.combinations.last_mut().unwrap().terms[0].1 = 2e305;
+        let overflow = run(&m);
+        let partial = &overflow.combinations[1];
+        assert!(partial.gravity_reactions.is_some());
+        assert!(partial
+            .reasons
+            .iter()
+            .any(|s| s.contains("軸力を有限値で算定できません")));
+        assert_eq!(partial.positions.len() + partial.lateral_sections.len(), 3);
+        assert_eq!(
+            partial.lateral_sections,
+            c.lateral_sections[partial.positions.len()..]
+        );
+    }
+
+    #[test]
+    fn one_lateral_response_keeps_its_sections_with_or_without_gravity_reactions() {
+        let mut m = fixture::steel_post_model();
+        let input = &mut m.post_design_inputs[0];
+        let mut oversized = input.lateral_loads[0].clone();
+        let lateral_case = m
+            .load_cases
+            .iter()
+            .find(|case| case.kind == LoadCaseKind::Seismic)
+            .unwrap()
+            .id;
+        m.combinations[0].terms = vec![(oversized.case, 1e307), (lateral_case, 1.)];
+        oversized.load = MemberLoadKind::Distributed {
+            a: 0.,
+            b: 3000.,
+            w1: 20.,
+            w2: 20.,
+        };
+        oversized.direction = [0., 1.];
+        input.lateral_loads[0].case = lateral_case;
+        input.lateral_loads.push(oversized);
+        for (axis, reason) in [
+            (0, "弱軸方向の局部横荷重応答"),
+            (1, "強軸方向の局部横荷重応答"),
+        ] {
+            let r = run(&m);
+            let c = &r.combinations[0];
+            assert!(c.reasons.iter().any(|r| r.contains(reason)));
+            assert!(c.gravity_reactions.is_none() && c.positions.is_empty());
+            let [start, center, end] = c.lateral_sections.as_slice() else {
+                panic!("{c:?}");
+            };
+            assert_eq!([start.qy_n, start.qz_n][axis], Some(3000.));
+            assert_eq!([end.qy_n, end.qz_n][axis], Some(-3000.));
+            assert_eq!([center.mz_n_mm, center.my_n_mm][axis], Some(2_250_000.));
+            assert_eq!([center.mz_n_mm, center.my_n_mm][1 - axis], None);
+            assert_eq!([start.qy_n, start.qz_n][1 - axis], None);
+            for load in &mut m.post_design_inputs[0].lateral_loads {
+                load.direction.swap(0, 1);
+            }
+        }
+
+        m.wall_regions[0].posts[0].gravity_end_shares = Some([0.5, 0.5]);
+        m.combinations[0].terms[0].1 = 2e305;
+        m.post_design_inputs[0].lateral_loads[1].load = MemberLoadKind::Distributed {
+            a: 0.,
+            b: 3000.,
+            w1: 1e3,
+            w2: 1e3,
+        };
+        let r = run(&m);
+        let c = &r.combinations[0];
+        assert!(c.gravity_reactions.is_some() && c.positions.is_empty());
+        assert!(c
+            .reasons
+            .iter()
+            .any(|s| s.contains("軸力を算定していません")));
+        assert_eq!(c.lateral_sections[1].mz_n_mm, Some(2_250_000.));
+        assert_eq!(c.lateral_sections[1].my_n_mm, None);
     }
 
     #[test]
@@ -1076,6 +1225,7 @@ mod tests {
         let c = &r.combinations[0];
         assert!(c.gravity_reactions.is_none());
         assert!(c.positions.is_empty());
+        assert_eq!(c.lateral_sections[1].mz_n_mm, Some(2_250_000.));
         assert!(c
             .reasons
             .iter()
@@ -1084,6 +1234,16 @@ mod tests {
             c.lateral_reactions,
             baseline.combinations[0].lateral_reactions
         );
+
+        let lateral = &mut m.post_design_inputs[0].lateral_loads[0];
+        lateral.direction = [0., 1.];
+        lateral.load = MemberLoadKind::Point { a: 1500., p: 6000. };
+        let point = run(&m);
+        let [_, left, right, _] = point.combinations[0].lateral_sections.as_slice() else {
+            panic!("{point:?}");
+        };
+        assert_eq!([left.qz_n, right.qz_n], [Some(3000.), Some(-3000.)]);
+        assert_eq!(left.my_n_mm, Some(4_500_000.));
     }
 
     #[test]
@@ -1140,6 +1300,10 @@ mod tests {
     fn invalid_weak_axis_stiffness_keeps_strong_axis_displacement() {
         let mut m = fixture::steel_post_model();
         m.sections[0].iz = 0.0;
+        m.post_design_inputs[0].web_bolts = Some(sepika_core::model::SecondaryBoltConnection {
+            count: 2,
+            ..Default::default()
+        });
         let r = run(&m);
         let c = &r.combinations[0];
         let displacement = c.displacement.as_ref().unwrap();
@@ -1149,11 +1313,17 @@ mod tests {
         assert!(c.lateral_reactions.is_none());
         assert!(c.support_moments.is_none());
         assert!(c.positions.is_empty());
+        assert!(c.bolts.as_ref().unwrap().complete());
+        assert_eq!(c.lateral_sections[0].qy_n, Some(3000.));
+        assert_eq!(c.lateral_sections[0].qz_n, None);
         assert!(c
             .reasons
             .iter()
             .any(|reason| reason.contains("弱軸方向の局部横荷重応答")));
         assert!(!r.complete());
+
+        m.sections[0].iy = 0.;
+        assert!(run(&m).combinations[0].lateral_sections.is_empty());
     }
 
     #[test]

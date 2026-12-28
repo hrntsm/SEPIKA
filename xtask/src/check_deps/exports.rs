@@ -156,6 +156,7 @@ fn allowed_export(module: &str, name: &str) -> bool {
         "sepika_design_jp::secondary::story_metrics" => name == "opening_piers",
         "sepika_design_jp::steel" => matches!(name, "is_steel_girder" | "is_symmetric_h_column"),
         "sepika_edit::grid_member" => name == "beam_command",
+        "sepika_element::frame::beam" => name == "is_elastic_wall_girder",
         "sepika_job::prepare::modeling" => matches!(
             name,
             "adopted_hysteresis"

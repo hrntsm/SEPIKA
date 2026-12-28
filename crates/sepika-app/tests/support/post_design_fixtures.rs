@@ -45,3 +45,19 @@ fn calculate_post_with_deflection_ratio_overflow(app: &mut App) {
     app.session_mut().core.scoped.staleness.mark_edited();
     app.run_design_check();
 }
+
+fn calculate_post_with_gravity_overflow(app: &mut App) {
+    let model = &mut app.session_mut().core.model;
+    model.post_design_inputs = fixture::steel_post_model().post_design_inputs;
+    let load = &mut model.post_design_inputs[0].lateral_loads[0];
+    let dead = load.case;
+    load.case = model
+        .load_cases
+        .iter()
+        .find(|case| case.kind == sepika_core::model::LoadCaseKind::Seismic)
+        .unwrap()
+        .id;
+    model.combinations[0].terms = vec![(dead, 1e307), (load.case, 1.)];
+    app.session_mut().core.scoped.staleness.mark_edited();
+    app.run_design_check();
+}
