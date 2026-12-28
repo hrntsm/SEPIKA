@@ -222,6 +222,24 @@ fn production_post_input_and_design_button_pointer_events() {
     pos(&out, "たわみ限界超過の組合せ");
     pos(&out, "たわみ検定比の乗算で非有限値が発生しました");
     pos(&out, "たわみ検定比 NG（限界超過、比は未算定）");
+
+    calculate_post_with_gravity_overflow(&mut app);
+    draw(&ctx, &mut app, false, vec![]);
+    let out = draw(&ctx, &mut app, false, vec![]);
+    pos(&out, "鉛直端部反力を有限値で算定できません");
+    pos(&out, "軸力と曲げの組合せ検定比は未算定");
+    pos(&out, "未検定（軸力未算定）");
+    for value in ["3.0000", "2.2500", "-3.0000"] {
+        pos(&out, value);
+    }
+
+    app.session.core.model.combinations[0].terms[0].1 = 1.;
+    app.session.core.scoped.staleness.mark_edited();
+    app.run_design_check();
+    draw(&ctx, &mut app, false, vec![]);
+    let out = draw(&ctx, &mut app, false, vec![]);
+    pos(&out, "-0.5351");
+    pos(&out, "2.2500");
 }
 
 #[test]

@@ -149,6 +149,51 @@ fn floor_load_checks_the_selected_small_beam_before_the_nominal_boundary() {
 }
 
 #[test]
+fn post_lateral_sections_roundtrip_without_axial_force_or_section_check() {
+    let mut app = calculated();
+    calculate_post_with_gravity_overflow(&mut app);
+    let path = std::env::temp_dir().join(format!("sepika-1628-{}.ovika", std::process::id()));
+    app.save_project_to(path.clone());
+    assert_eq!(app.core.scoped.last_error, None);
+    let mut loaded = App::default();
+    loaded.open_project_from(path.clone());
+    assert_eq!(
+        loaded.current_design_results().unwrap().beam_checks,
+        app.current_design_results().unwrap().beam_checks
+    );
+    loaded.save_project_to(path.clone());
+    assert_eq!(loaded.core.scoped.last_error, None);
+    let mut reopened = App::default();
+    reopened.open_project_from(path.clone());
+    std::fs::remove_file(path).unwrap();
+    let checks = &reopened.current_design_results().unwrap().beam_checks;
+    assert_eq!(*checks, app.current_design_results().unwrap().beam_checks);
+    let row = &checks[0].2;
+    assert!(row.unchecked && !row.forces_available());
+    let post = row.post.as_ref().unwrap();
+    assert_eq!(post.verdict(), None);
+    let c = &post.combinations[0];
+    assert!(c.gravity_reactions.is_none() && c.positions.is_empty());
+    assert!(c
+        .reasons
+        .iter()
+        .any(|r| r.contains("鉛直端部反力を有限値で算定できません")));
+    let [start, center, end] = c.lateral_sections.as_slice() else {
+        panic!("{c:?}");
+    };
+    assert_eq!(start.qy_n, Some(3000.));
+    assert_eq!(center.mz_n_mm, Some(2_250_000.));
+    assert_eq!(end.qy_n, Some(-3000.));
+
+    let mut old = c.clone();
+    old.lateral_sections.clear();
+    let saved = rmp_serde::to_vec_named(&old).unwrap();
+    let restored: sepika_design_jp::post::PostCombinationResult =
+        rmp_serde::from_slice(&saved).unwrap();
+    assert_eq!(restored, old);
+}
+
+#[test]
 fn post_deflection_overflow_failure_roundtrips_without_a_numeric_ratio() {
     let mut app = calculated();
     calculate_post_with_deflection_ratio_overflow(&mut app);
