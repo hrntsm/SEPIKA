@@ -18,6 +18,8 @@ use sepika_math::solver::{make_solver, LinearSolver, SolveError, SolverBackend};
 use sepika_math::sparse::assemble_csc;
 use std::collections::HashMap;
 
+pub mod segments;
+
 /// 長期軸力無効化（一貫構造計算プログラムの実務慣行）で断面積に乗じる縮小係数。
 const AXIAL_DISABLE_FACTOR: f64 = 1.0e-6;
 
@@ -73,11 +75,32 @@ impl StaticStiffness {
         reducer: &Reducer,
         apply_long_axial_settings: bool,
     ) -> Result<Self, SolveError> {
+        Self::build_with_segments(
+            model,
+            dofmap,
+            reducer,
+            apply_long_axial_settings,
+            &HashMap::new(),
+        )
+    }
+
+    fn build_with_segments(
+        model: &Model,
+        dofmap: &DofMap,
+        reducer: &Reducer,
+        apply_long_axial_settings: bool,
+        parents: &HashMap<ElemId, std::sync::Arc<sepika_element::frame::beam::BeamElement>>,
+    ) -> Result<Self, SolveError> {
         let mut behaviors = Vec::with_capacity(model.elements.len());
         let mut triplets = Vec::new();
         for elem in &model.elements {
             let factor = long_axial_factor(model, elem, apply_long_axial_settings);
-            let behavior = build_behavior_with_axial_factor(elem, model, factor);
+            let behavior = match parents.get(&elem.id) {
+                Some(parent) => {
+                    sepika_element::factory::build_elastic_segment(parent, elem, model, factor)
+                }
+                None => build_behavior_with_axial_factor(elem, model, factor),
+            };
             let gdofs = behavior.global_dofs(dofmap);
             triplets.extend(
                 behavior
@@ -145,6 +168,16 @@ pub struct SupportReactions {
 }
 
 impl SupportReactions {
+    /// 基礎支持位置まわりの反力 [N, N·mm]。柱芯支持では柱芯反力の作用点を移す。
+    pub fn at_foundation(&self, site: &sepika_core::model::Foundation) -> Option<[f64; 6]> {
+        let mut r = self.nodes.iter().find(|(id, _)| *id == site.support)?.1;
+        if !site.rigid() {
+            for (row, col, value) in crate::common::constraint::foundation_terms(site.offset_mm) {
+                r[col] += value * r[row];
+            }
+        }
+        r.iter().all(|v| v.is_finite()).then_some(r)
+    }
     fn from_nodes(nodes: Vec<(sepika_core::ids::NodeId, [f64; 6])>) -> Option<Self> {
         let mut total_n = [0.; 3];
         for (_, row) in &nodes {
@@ -678,6 +711,9 @@ pub fn linear_static_once(model: &Model, lc: LoadCaseId) -> Result<StaticOnce, S
         .validate_member_load_directions()
         .map_err(SolveError::InvalidInput)?;
     model
+        .check_frame_analysis()
+        .map_err(SolveError::InvalidInput)?;
+    model
         .validate_frame_node_counts()
         .map_err(|e| SolveError::InvalidInput(e.to_string()))?;
     model
@@ -707,7 +743,7 @@ pub fn linear_static_once(model: &Model, lc: LoadCaseId) -> Result<StaticOnce, S
     sepika_math::parallelism::apply_to_faer();
     let dofmap = DofMap::build(model);
     let reducer = Reducer::build(model, &dofmap);
-    solve_static_case(model, &dofmap, &reducer, load_case, None)
+    solve_static_case(model, &dofmap, &reducer, load_case, None, None)
 }
 
 pub(crate) fn solve_static_case(
@@ -716,6 +752,7 @@ pub(crate) fn solve_static_case(
     reducer: &Reducer,
     load_case: &LoadCase,
     fixed: Option<&StaticStiffness>,
+    sections: Option<&mut HashMap<ElemId, LoadedFrameSection>>,
 ) -> Result<StaticOnce, SolveError> {
     load_case
         .validate_standard_seismic_loads()
@@ -748,7 +785,7 @@ pub(crate) fn solve_static_case(
     } else {
         reducer.expand_u(&stiffness.solver.solve(&reducer.reduce_f(&rhs))?)
     };
-    recover_static(model, dofmap, &u_free, &physical, &entries).map(|(result, _)| result)
+    recover_static(model, dofmap, &u_free, &physical, &entries, sections).map(|(result, _)| result)
 }
 
 /// 荷重ベクトルの組み立て時に検証済みの要素と自由度対応を受け取る。
@@ -758,6 +795,7 @@ fn recover_static(
     u_free: &[f64],
     physical: &PhysicalLoadLedger<'_>,
     entries: &[(ElemId, &dyn ElementBehavior, &[usize])],
+    mut sections: Option<&mut HashMap<ElemId, LoadedFrameSection>>,
 ) -> Result<(StaticOnce, Vec<[f64; 6]>), SolveError> {
     let full = dofmap.including_restrained_node_dofs();
     let mut reactions: Vec<_> = physical
@@ -857,6 +895,9 @@ fn recover_static(
                 for d in 0..6 {
                     add_nodal(node.index(), d, response.nodal_residual.data[i * 6 + d]);
                 }
+            }
+            if let Some(out) = sections.as_deref_mut() {
+                out.insert(elem.id, response.section);
             }
         } else {
             if let Some(faces) = rc_column_faces {

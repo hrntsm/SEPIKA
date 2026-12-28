@@ -377,6 +377,7 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
                         ml.elem.0,
                         match ml.extent {
                             sepika_app::model::MemberLoadExtent::FullLengthUniform => "全長追従",
+                            sepika_app::model::MemberLoadExtent::Following { .. } => "位置追従",
                             sepika_app::model::MemberLoadExtent::FixedDistance => "固定距離",
                         },
                         member_load_kind_text(&ml.kind),

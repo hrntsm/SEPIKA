@@ -809,19 +809,7 @@ impl Model {
             .element_material(elem)
             .is_some_and(|material| material.fc.is_none())
         {
-            let raw = self
-                .load_cfg
-                .as_ref()
-                .map_or(1.0, |cfg| cfg.steel_weight_factor);
-            if raw.is_nan() {
-                return Err(format!(
-                    "要素 {} の鉄骨重量割増率が非有限（NaN）です",
-                    elem.id.0
-                ));
-            }
-            self.load_cfg
-                .as_ref()
-                .map_or(1.0, |cfg| cfg.effective_steel_factor())
+            self.member_steel_factor(super::SupportMemberId::Primary(elem.id))?
         } else {
             1.0
         };

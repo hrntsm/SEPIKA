@@ -153,6 +153,102 @@ fn gen_slaves(gen: &StoryGenResult, story: StoryId) -> Vec<NodeId> {
 }
 
 #[test]
+fn 剛床解除で壁の帰属や架構との接続が不明なら停止する() {
+    use sepika_core::model::{FloorGroup, StoryPlan};
+    let plan = StoryPlan {
+        story: StoryId(1),
+        levels: vec![],
+        groups: Some(vec![FloorGroup {
+            nodes: vec![NodeId(2)],
+            weight_n: None,
+        }]),
+    };
+    let mut wall = wall_model();
+    wall.story_plans.push(plan.clone());
+    let error = generate_stories_multi(&wall, &[]).unwrap_err();
+    assert!(error.contains("壁重量"), "{error}");
+
+    let mut m = two_story_model();
+    m.story_plans.push(plan);
+    let mut n = m.nodes[3].clone();
+    n.id = NodeId(6);
+    n.coord[0] = 9000.;
+    m.nodes.push(n);
+    m.load_cases[0]
+        .nodal
+        .push(NodalLoad::manual(NodeId(6), [0., 0., -20000., 0., 0., 0.]));
+    for groups in [m.story_plans[0].groups.clone(), Some(vec![])] {
+        m.story_plans[0].groups = groups;
+        let error = generate_stories_multi(&m, &[LoadCaseId(0)]).unwrap_err();
+        assert!(error.contains("N6") && error.contains("接続"), "{error}");
+    }
+}
+
+#[test]
+fn 剛床なしは手入力総量だけで均等分配しない() {
+    let mut m = two_story_model();
+    m.stories[1].weight_override = Some(100000.);
+    m.story_plans.push(sepika_core::model::StoryPlan {
+        story: StoryId(1),
+        levels: vec![],
+        groups: Some(vec![]),
+    });
+    let error = generate_stories_with_opts(&m, &[], false, MassMethod::LumpedOnly).unwrap_err();
+    assert!(error.contains("内訳"), "{error}");
+}
+
+#[test]
+fn 剛床の分割で所属節点ごとに重量を集計し指定値の過不足と二重所属を拒む() {
+    use sepika_core::model::{FloorGroup, MassMethod, StoryPlan};
+    let mut m = two_story_model();
+    m.load_cases[0]
+        .nodal
+        .push(NodalLoad::manual(NodeId(2), [0., 0., -10000., 0., 0., 0.]));
+    m.story_plans.push(StoryPlan {
+        story: StoryId(1),
+        levels: vec![],
+        groups: Some(vec![
+            FloorGroup {
+                nodes: vec![NodeId(2)],
+                weight_n: None,
+            },
+            FloorGroup {
+                nodes: vec![NodeId(3)],
+                weight_n: None,
+            },
+        ]),
+    });
+    let generate =
+        |m: &Model| generate_stories_with_opts(m, &[LoadCaseId(0)], false, MassMethod::LumpedOnly);
+    let weights = |s: &StoryGenResult| {
+        s.constraints
+            .iter()
+            .filter_map(|c| match c {
+                Constraint::RigidDiaphragm {
+                    story: StoryId(1),
+                    weight,
+                    ..
+                } => *weight,
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let auto = generate(&m).unwrap();
+    assert_eq!(auto.stories[1].node_ids, [NodeId(2), NodeId(3)]);
+    assert_eq!(weights(&auto), [40000., 30000.]);
+    m.stories[1].weight_override = Some(80000.);
+    assert!(generate(&m).unwrap_err().contains("剛床重量合計"));
+    m.story_plans[0].groups.as_mut().unwrap()[0].weight_n = Some(50000.);
+    let manual = generate(&m).unwrap();
+    assert_eq!(weights(&manual), [50000., 30000.]);
+    assert_eq!(manual.rep_nodes, auto.rep_nodes);
+    m.story_plans[0].groups.as_mut().unwrap()[0]
+        .nodes
+        .push(NodeId(3));
+    assert!(generate(&m).unwrap_err().contains("重複"));
+}
+
+#[test]
 fn test_regeneration_preserves_default_and_renamed_story_names() {
     let model = two_story_model();
     assert_eq!(model.stories.len(), 3);
@@ -1224,6 +1320,76 @@ fn test_line_finish_and_extra_weight_survive_corrected_lumped() {
         "付加重量が質点から消えた: {}",
         top[0]
     );
+}
+
+#[test]
+fn 個別割増と面換算と節点集中重量は密度集計と同期済み固定荷重で一致する() {
+    use sepika_core::model::{SupportMemberId, WeightAssignment, WeightScope, WeightValue};
+    let mut model = single_beam_model(
+        4000.,
+        7.85e-9,
+        90000.,
+        None,
+        RigidZone::default(),
+        Some(LoadCfg::default()),
+    );
+    let host = WeightScope::Member(SupportMemberId::Primary(ElemId(0)));
+    model.weight_settings.assignments = vec![
+        WeightAssignment {
+            scope: host.clone(),
+            name: String::new(),
+            value: WeightValue::SteelFactor(1.2),
+        },
+        WeightAssignment {
+            scope: host,
+            name: "設備".into(),
+            value: WeightValue::Area {
+                area_n_mm2: 0.0005,
+                width_mm: 2400.,
+            },
+        },
+        WeightAssignment {
+            scope: WeightScope::Node(NodeId(1)),
+            name: "機器".into(),
+            value: WeightValue::Point { weight_n: 2500. },
+        },
+    ];
+    let (corrected, lumped) = generate_and_check_mass_methods(&model);
+    let (nodal, member) =
+        crate::self_weight::self_weight_case_content(&model, model.load_cfg.as_ref().unwrap())
+            .unwrap();
+    model.load_cases = vec![LoadCase {
+        id: LoadCaseId(0),
+        name: "DL".into(),
+        kind: LoadCaseKind::Dead,
+        origin: Default::default(),
+        nodal,
+        member,
+    }];
+    for (method, density) in [
+        (MassMethod::CorrectedLumped, corrected),
+        (MassMethod::LumpedOnly, lumped),
+    ] {
+        let synced =
+            generate_stories_with_synced_self_weight(&model, &[LoadCaseId(0)], method).unwrap();
+        for g in [density, synced] {
+            // 上端で躯体 16,956 N（物理質量 1.6956 t）、線重量 2,400 N、集中重量 2,500 N。
+            let story = &g.stories[1];
+            assert!((story.seismic_weight.unwrap() - 21856.).abs() < 1e-6);
+            assert!(
+                (story.dynamic_mass.unwrap().mass_equiv_weight_n
+                    - (1.6956 * GRAVITY_MM_S2 + 4900.))
+                    .abs()
+                    < 1e-6
+            );
+            let expected = if method == MassMethod::CorrectedLumped {
+                4900.
+            } else {
+                1.6956 * GRAVITY_MM_S2 + 4900.
+            };
+            assert!((g.rep_nodes[1].mass.unwrap()[0] * GRAVITY_MM_S2 - expected).abs() < 1e-6);
+        }
+    }
 }
 
 #[test]
@@ -3074,6 +3240,121 @@ fn fireproof_model(shape: SectionShape, usage: sepika_core::model::FrameSectionU
         ..Default::default()
     });
     model
+}
+
+#[test]
+fn ハンチの鋼材と被覆と仕上げを個別に積算し割増は鋼材だけに適用する() {
+    use sepika_core::model::{
+        FireproofKind, GirderEnd, GirderEndProfile, ProfileAlignment, ProfileLength, StoryFireproof,
+    };
+    let shape = |height| SectionShape::SteelH {
+        height,
+        width: 200.,
+        web_thick: 10.,
+        flange_thick: 16.,
+        root_r: Some(0.),
+    };
+    let mut m = fireproof_model(shape(400.), FrameSectionUse::Girder);
+    m.nodes[0].coord = [0., 0., 3000.];
+    m.nodes[1].coord = [6000., 0., 3000.];
+    m.stories = explicit_stories(&[3000., 6000.]);
+    m.stories[0].fireproof = StoryFireproof {
+        steel_kind: FireproofKind::Board,
+        steel_beam_area_weight: 0.001,
+        steel_column_area_weight: 0.,
+    };
+    m.load_cfg.as_mut().unwrap().finish_area_weight = vec![(ElemId(0), 0.0001)];
+    m.girder_profiles.push(GirderEndProfile {
+        story: StoryId(0),
+        symbol: m.sections[0].name.clone(),
+        end: GirderEnd::I,
+        from_face: false,
+        shape: Some(shape(600.)),
+        splice: None,
+        constant: ProfileLength::Mm(1000.),
+        haunch: ProfileLength::Mm(1000.),
+        alignment: ProfileAlignment::Top,
+    });
+    let cfg = m.load_cfg.as_ref().unwrap();
+    let mut totals = [0.; 3];
+    for item in enumerate_self_weight(&m, cfg).unwrap() {
+        let SelfWeightItem::Girder {
+            design,
+            physical,
+            body,
+            ..
+        } = item
+        else {
+            panic!()
+        };
+        for (sum, load) in totals.iter_mut().zip([design, physical, body]) {
+            let (i, j) = static_reactions(&load, 6000.);
+            *sum += i + j;
+        }
+    }
+    // 鋼材 63,480,000 mm³。被覆 7,800 N、仕上げ 660 N、付加線重量 2,400 N。
+    for (value, expected) in totals
+        .into_iter()
+        .zip([20328.042, 20144.97740793, 9284.97740793])
+    {
+        assert!((value - expected).abs() < 1e-6, "{value} ≠ {expected}");
+    }
+    let mut unsupported = m.clone();
+    if let Some(SectionShape::SteelH { web_thick, .. }) = &mut unsupported.girder_profiles[0].shape
+    {
+        *web_thick = 12.;
+    }
+    assert!(enumerate_self_weight(&unsupported, cfg)
+        .err()
+        .unwrap()
+        .contains("板厚"));
+}
+
+#[test]
+fn 角形鋼管の幅とせいが変わるハンチと反対端の段差を自重に含める() {
+    use sepika_core::model::{GirderEnd, GirderEndProfile, ProfileAlignment, ProfileLength};
+    let shape = |height, width| SectionShape::SteelBox {
+        height,
+        width,
+        thick: 10.,
+        horizontal_thick: 10.,
+        corner_r: Some(30.),
+    };
+    let mut m = fireproof_model(shape(400., 200.), FrameSectionUse::Girder);
+    m.nodes[0].coord = [0., 0., 3000.];
+    m.nodes[1].coord = [6000., 0., 3000.];
+    m.stories = explicit_stories(&[3000., 6000.]);
+    let reactions = |model: &Model| {
+        let (nodes, loads) =
+            crate::self_weight::self_weight_case_content(model, model.load_cfg.as_ref().unwrap())
+                .unwrap();
+        assert!(nodes.is_empty());
+        loads.iter().fold((0., 0.), |(i, j), load| {
+            let (a, b) = static_reactions(&load.kind, 6000.);
+            (i + a, j + b)
+        })
+    };
+    let (i0, j0) = reactions(&m);
+    for (end, section, length_mm, haunch_mm) in [
+        (GirderEnd::I, shape(600., 300.), 1000., 1000.),
+        (GirderEnd::J, shape(500., 200.), 500., 0.),
+    ] {
+        m.girder_profiles.push(GirderEndProfile {
+            story: StoryId(0),
+            symbol: m.sections[0].name.clone(),
+            end,
+            from_face: false,
+            shape: Some(section),
+            splice: None,
+            constant: ProfileLength::Mm(length_mm),
+            haunch: ProfileLength::Mm(haunch_mm),
+            alignment: ProfileAlignment::Top,
+        });
+    }
+    let (i, j) = reactions(&m);
+    // 追加体積は順に 6、3、1 L。i 端まわりの体積一次モーメントは 12.75 L·m。
+    assert!((i + j - i0 - j0 - 1491.5).abs() < 1e-6);
+    assert!((j - j0 - 316.94375).abs() < 1e-6);
 }
 
 #[test]

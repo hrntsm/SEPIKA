@@ -1,0 +1,808 @@
+use super::*;
+use sepika_app::units::to_display::{force_kn, moment_kn_m};
+
+pub(super) fn values<const N: usize>(values: [f64; N], precision: usize) -> String {
+    values
+        .map(|value| {
+            let text = format!("{value:.precision$}");
+            if text.starts_with("-0.") && text[3..].bytes().all(|v| v == b'0') {
+                text[1..].to_owned()
+            } else {
+                text
+            }
+        })
+        .join(" / ")
+}
+
+impl Controls<'_, '_> {
+    pub(super) fn nav(&self, f: &Frame) -> impl IntoElement + use<> {
+        let c = self.c;
+        let s = self.s;
+        let title = |t: &'static str| bold(t).text_color(rgb(c.bar)).mb(px(5.)).mt(px(8.));
+        let mut tree = at(0., f.top, f.nav, f.bottom - f.top)
+            .id("tree")
+            .overflow_y_scroll()
+            .px(px(10.))
+            .py(px(5.))
+            .bg(rgb(c.rail))
+            .border_r_1()
+            .border_color(rgb(c.line))
+            .child(title("●　建物構成　FL"))
+            .child(
+                div()
+                    .px(px(7.))
+                    .mb(px(6.))
+                    .truncate()
+                    .child(s.project.title.clone()),
+            );
+        for i in (0..s.project.model().stories.len()).rev() {
+            tree = tree.child(
+                self.button("", Action::Level(i), false)
+                    .h(px(33.))
+                    .when(i == s.level, |d| {
+                        d.bg(rgb(c.mint)).border_1().border_color(rgb(c.line))
+                    })
+                    .child(icon("story", 17.).text_color(rgb(c.bar)))
+                    .child(bold(s.project.level(i)))
+                    .child(spacer())
+                    .child(
+                        s.project.model().stories[i]
+                            .fl_mm()
+                            .map(|z| format!("{z:+.0}"))
+                            .unwrap_or_else(|| "—".to_owned()),
+                    ),
+            );
+        }
+        tree = tree.child(
+            title("●　図面")
+                .border_t_1()
+                .border_color(rgb(c.line))
+                .pt(px(10.)),
+        );
+        for v in View::ALL {
+            tree = tree.child(
+                self.button("", Action::View(v), false)
+                    .h(px(32.))
+                    .justify_start()
+                    .when(s.view == v, |d| d.bg(rgb(c.mint)))
+                    .child(icon(["plan", "cube", "brace"][v as usize], 17.).text_color(rgb(c.bar)))
+                    .child(v.title()),
+            );
+        }
+
+        tree = tree.child(
+            title("●　通り芯")
+                .border_t_1()
+                .border_color(rgb(c.line))
+                .pt(px(8.)),
+        );
+        for (i, a) in s.project.axes.iter().enumerate() {
+            tree = tree.child(
+                self.button("", Action::Axis(i), false)
+                    .justify_start()
+                    .when(s.axis == i, |d| d.bg(rgb(c.mint)))
+                    .child(icon("brace", 16.))
+                    .child(a.name.clone()),
+            );
+        }
+        tree
+    }
+
+    pub(super) fn inspector(&self, f: &Frame, w: f32) -> impl IntoElement + use<> {
+        let c = self.c;
+        let s = self.s;
+        let mut box_ = at(w - f.inspector, f.top, f.inspector, f.bottom - f.top)
+            .id("props")
+            .overflow_y_scroll()
+            .bg(rgb(WHITE))
+            .px(px(10.))
+            .py(px(10.))
+            .border_l_1()
+            .border_color(rgb(c.line))
+            .child(
+                row()
+                    .child(bold("部材情報"))
+                    .child(spacer())
+                    .child(self.button("閉じる", Action::Inspector, false)),
+            );
+        if let Some(msg) = &s.project.analysis_stop {
+            box_ = box_.child(
+                div()
+                    .bg(rgb(PEACH))
+                    .text_color(rgb(HOT))
+                    .text_size(px(12.))
+                    .p(px(5.))
+                    .child(format!("Error　解析停止　{msg}")),
+            )
+        }
+        if s.stage == 4 {
+            box_ = box_.child(
+                self.button("部材詳細図", Action::Detail(true), false)
+                    .bg(rgb(c.mint))
+                    .w_full(),
+            );
+        } else if let Some(preview) = &s.project.linear {
+            let loads = &preview.single.response.loads;
+            box_ = box_.child(div().bg(rgb(c.mint)).p(px(5.)).text_size(px(12.)).child(
+                if s.show_envelope() {
+                    "短期 ± 包絡　部材詳細図で各断面の最大・最小を確認".to_owned()
+                } else {
+                    format!(
+                        "線形解析　{}　節点荷重 {}件・部材荷重 {}件",
+                        s.result_label(),
+                        loads.nodal.len(),
+                        loads.member.len()
+                    )
+                },
+            ));
+        }
+        let Some(i) = s.selected else {
+            return box_
+                .child(div().my(px(20.)).child("図または部材表で対象を選択"))
+                .child(div().text_size(px(12.)).child("Shift で追加、Ctrl で除外"))
+                .child(div().child("右へドラッグで完全包含"))
+                .child(div().child("左へドラッグで交差選択"));
+        };
+        let p = &s.project;
+        let m = &p.members[i];
+        box_ = box_
+            .child(
+                row()
+                    .my(px(8.))
+                    .child(bold(format!("{}　{}", p.mark(m), p.member_label(m))).text_size(px(17.)))
+                    .child(spacer())
+                    .child(m.key.clone()),
+            )
+            .child(
+                row()
+                    .my(px(5.))
+                    .p(px(6.))
+                    .rounded(px(8.))
+                    .bg(rgb(PEACH))
+                    .text_color(rgb(HOT))
+                    .child(bold(format!("{} 件選択", s.selection.len())))
+                    .child(spacer())
+                    .child(if s.segment { "個別区間" } else { "全体" }),
+            )
+            .child(
+                row().mb(px(6.)).children(
+                    ["属性", "断面", "検定範囲"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, t)| {
+                            self.button(t, Action::Tab(i), i == s.tab)
+                                .px(px(2.))
+                                .flex_1()
+                        }),
+                ),
+            );
+        if s.selection.len() == 2
+            && s.selection.iter().all(|&j| p.members[j].element.is_some())
+            && crate::editing::connections::selected_pair(s).is_ok()
+        {
+            box_ = box_.child(
+                self.button(
+                    if s.selection.iter().all(|&j| p.members[j].kind == "ブレース") {
+                        "X形交差部"
+                    } else {
+                        "交差部の接続"
+                    },
+                    Action::Build(Build::Begin(Tool::Crossing)),
+                    false,
+                )
+                .bg(rgb(c.mint))
+                .w_full(),
+            )
+        }
+        if m.element.is_some() {
+            box_ = box_.child(
+                self.button(
+                    "未接続端を確認",
+                    Action::Build(Build::Begin(Tool::Repair)),
+                    false,
+                )
+                .w_full()
+                .bg(rgb(c.rail)),
+            );
+        }
+        let segments = p.segments(m);
+        if segments.len() > 1 {
+            box_ = box_.child(bold(format!("建物 1本 ／ 解析 {} 区間", segments.len())));
+            for (j, part) in segments.iter().enumerate() {
+                let [a, b] = part.range_mm;
+                box_ = box_.child(
+                    self.button(
+                        format!("区間 {}　{a:.1} ～ {b:.1} mm", j + 1),
+                        Action::Part(i, j),
+                        s.segment && s.part == j,
+                    )
+                    .text_size(px(12.))
+                    .w_full()
+                    .justify_start(),
+                );
+            }
+            box_ = box_.child(
+                div()
+                    .text_size(px(12.))
+                    .child("i端基準・編集は元の一本に反映"),
+            );
+        }
+        if s.stage != 4
+            && let (Some(preview), Some(el)) = (&p.linear, m.element)
+            && let Some(rows) = preview
+                .single
+                .response
+                .members
+                .get(&p.model().elements[el].id)
+        {
+            if s.active_plot().is_some() {
+                box_ = box_.child(
+                    self.button("部材詳細図", Action::Detail(true), false)
+                        .bg(rgb(c.mint))
+                        .w_full(),
+                );
+            }
+            if !s.show_envelope() {
+                let nodes_only =
+                    matches!(s.active_plot(), Some(Plot::Reaction(_) | Plot::Deformation));
+                if !nodes_only {
+                    for (j, pair) in rows.windows(2).enumerate() {
+                        if s.segment && s.part != j && s.part != j + 1 {
+                            continue;
+                        }
+                        let Some((_, left)) = pair[0].samples.last() else {
+                            continue;
+                        };
+                        let Some((_, right)) = pair[1].samples.first() else {
+                            continue;
+                        };
+                        let x = pair[0].segment.range_mm[1];
+                        let mut cut = div()
+                            .text_size(px(12.))
+                            .bg(rgb(PEACH))
+                            .rounded(px(7.))
+                            .my(px(4.))
+                            .p(px(6.))
+                            .child(bold(format!(
+                                "分割点　{x:.1} mm　#{}",
+                                pair[0].segment.nodes[1].0
+                            )))
+                            .child("元材の i 端側 ／ j 端側");
+                        let components = match s.active_plot() {
+                            Some(Plot::Force(c)) => vec![c],
+                            _ => ForceComponent::ALL.to_vec(),
+                        };
+                        for c in components {
+                            let k = c.force_index();
+                            let (l, r) =
+                                (left[k] * c.display_scale(), right[k] * c.display_scale());
+                            cut = cut
+                                .child(div().child(format!("{} ({})", c.label(), c.unit())))
+                                .child(bold(values([l, r], 3)));
+                        }
+                        box_ = box_.child(cut);
+                    }
+                }
+                let mut results = div()
+                    .text_size(px(12.))
+                    .bg(rgb(c.mint))
+                    .p(px(6.))
+                    .my(px(6.))
+                    .when(!nodes_only, |d| {
+                        d.child(bold("局所断面力　kN・kN·m"))
+                            .child("N / Qy / Qz　・　Mx / My / Mz")
+                    });
+                for (j, part) in rows.iter().enumerate() {
+                    if s.segment && j != s.part {
+                        continue;
+                    }
+                    let [lo, hi] = part.segment.range_mm;
+                    results = results
+                        .child(bold(format!("区間 {}　{lo:.1}～{hi:.1} mm", j + 1)).mt(px(6.)));
+                    if !nodes_only {
+                        for &(x, [n, vy, vz, mx, my, mz]) in &part.forces {
+                            results = results
+                                .child(div().mt(px(4.)).child(format!("{x:.1} mm")))
+                                .child(div().child(values([n, vy, vz].map(force_kn), 3)))
+                                .child(div().child(values([mx, my, mz].map(moment_kn_m), 3)));
+                        }
+                    }
+                    for node in part.segment.nodes {
+                        let [x, y, z, ..] = preview.single.response.disp[node.index()];
+                        results = results
+                            .child(
+                                div()
+                                    .mt(px(4.))
+                                    .child(format!("節点 #{}　変位 XYZ (mm)", node.0)),
+                            )
+                            .child(div().child(values([x, y, z], 4)));
+                        if let Some((_, force)) = preview
+                            .single
+                            .response
+                            .support_reactions
+                            .as_ref()
+                            .and_then(|r| r.nodes.iter().find(|(id, _)| *id == node))
+                        {
+                            results =
+                                results
+                                    .child(div().child("反力 XYZ (kN・kN·m)"))
+                                    .child(div().child(values(
+                                        [force[0], force[1], force[2]].map(force_kn),
+                                        3,
+                                    )))
+                                    .child(div().child(values(
+                                        [force[3], force[4], force[5]].map(moment_kn_m),
+                                        3,
+                                    )));
+                        }
+                    }
+                }
+                box_ = box_.child(results);
+            }
+        }
+        if s.selection.len() == 1
+            && let Some(el) = m.element
+        {
+            use sepika_app::model::FrameConnection;
+            for (idx, link) in p.model().frame_connections.iter().enumerate() {
+                match link {
+                    FrameConnection::Attachment {
+                        host,
+                        node,
+                        position,
+                        ..
+                    } if host.index() == el || p.model().elements[el].nodes.contains(node) => {
+                        box_ = box_.child(
+                            self.button(
+                                format!(
+                                    "節点 #{}　{}",
+                                    node.0,
+                                    crate::editing::connections::position_name(position)
+                                ),
+                                Action::Build(Build::Begin(Tool::Attachment(idx))),
+                                false,
+                            )
+                            .bg(rgb(c.mint))
+                            .w_full(),
+                        );
+                    }
+                    FrameConnection::BracePair { members, shape }
+                        if members.iter().any(|id| id.index() == el) =>
+                    {
+                        box_ = box_.child(
+                            self.button(
+                                format!(
+                                    "{}　#{}・#{} を選択",
+                                    shape.label(),
+                                    members[0].0,
+                                    members[1].0
+                                ),
+                                Action::Connection(idx),
+                                false,
+                            )
+                            .w_full()
+                            .bg(rgb(c.mint)),
+                        );
+                    }
+                    FrameConnection::Post { member, .. } if member.index() == el => {
+                        box_ = box_.child(bold("間柱　柱として解析"));
+                        for k in 0..2 {
+                            let a = crate::editing::attributes::Property::PostEnd(k);
+                            if let Ok(f) = a.fields(s, 0) {
+                                box_ = box_.child(
+                                    self.button(
+                                        format!("{}　{}", a.name(), f.caption),
+                                        Action::Build(Build::Begin(Tool::Attribute(a))),
+                                        false,
+                                    )
+                                    .w_full()
+                                    .bg(rgb(c.mint)),
+                                );
+                            }
+                        }
+                    }
+                    FrameConnection::Crossing {
+                        members,
+                        transfer,
+                        buckling_restraint,
+                    } if members.iter().any(|id| id.index() == el) => {
+                        if !crate::editing::connections::is_brace_pair(p.model(), *members) {
+                            box_ = box_.child(format!(
+                                "交差 #{}・#{}　{}",
+                                members[0].0,
+                                members[1].0,
+                                if *transfer { "接続" } else { "非接続" }
+                            ));
+                            continue;
+                        }
+                        box_ = box_.child(
+                            self.button(
+                                format!(
+                                    "X形 #{}・#{}　{}　座屈拘束{}",
+                                    members[0].0,
+                                    members[1].0,
+                                    if *transfer { "接続" } else { "非接続" },
+                                    if *buckling_restraint {
+                                        "あり"
+                                    } else {
+                                        "なし"
+                                    }
+                                ),
+                                Action::Connection(idx),
+                                false,
+                            )
+                            .w_full()
+                            .bg(rgb(c.mint))
+                            .text_size(px(12.)),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        box_ = box_.child(
+            row().mb(px(6.)).children(
+                if m.edge.is_some() {
+                    vec![("張出し床板を編集", Tool::Edge), ("削除", Tool::Delete)]
+                } else if m.plate() {
+                    vec![("割当", Tool::Assign), ("削除", Tool::Delete)]
+                } else {
+                    vec![
+                        ("割当", Tool::Assign),
+                        ("端部", Tool::Ends),
+                        ("偏心", Tool::Offset),
+                        ("削除", Tool::Delete),
+                    ]
+                }
+                .into_iter()
+                .map(|(label, t)| {
+                    self.button(label, Action::Build(Build::Begin(t)), false)
+                        .px(px(2.))
+                        .bg(rgb(c.rail))
+                        .flex_1()
+                }),
+            ),
+        );
+        if m.kind == "大梁" {
+            box_ = box_.child(
+                self.button(
+                    "片持ちスラブ・バルコニー・出隅",
+                    Action::Build(Build::Begin(Tool::Edge)),
+                    false,
+                )
+                .w_full()
+                .bg(rgb(c.rail)),
+            );
+        }
+        if m.kind == "柱"
+            && let Some(e) = m.element.and_then(|i| p.model().elements.get(i))
+            && p.model().column_foot(e).is_some()
+        {
+            let name = p
+                .model()
+                .column_base(e)
+                .map_or("未指定", |a| a.mark.as_str());
+            box_ = box_.child(
+                self.button(
+                    format!("柱脚　{name}"),
+                    Action::Build(Build::Begin(Tool::ColumnBase)),
+                    false,
+                )
+                .w_full()
+                .bg(rgb(c.rail)),
+            );
+        }
+        if (s.selection.len() == 1 || m.kind == "柱")
+            && crate::editing::splice::primary(&s.project, m).is_ok()
+        {
+            box_ = box_.child(
+                self.button(
+                    if s.selection.len() > 1 {
+                        "柱の節・継手位置"
+                    } else {
+                        "継手位置・仕様"
+                    },
+                    Action::Build(Build::Begin(Tool::Splice)),
+                    false,
+                )
+                .w_full()
+                .bg(rgb(c.rail)),
+            );
+        }
+        if s.selection.len() == 1 {
+            if m.kind == "大梁" {
+                box_ = box_.child(
+                    self.button(
+                        "端部断面長・ハンチ",
+                        Action::Build(Build::Begin(Tool::Profile)),
+                        false,
+                    )
+                    .w_full()
+                    .bg(rgb(c.mint)),
+                );
+            }
+            use crate::editing::attributes::Property::*;
+            let mut attrs = vec![];
+            if matches!(m.kind, "ブレース" | "柱")
+                && p.section(m, 1)
+                    .and_then(|sec| sec.shape.as_ref())
+                    .is_some_and(|shape| shape.is_steel())
+                && let Ok(field) = Buckling.fields(s, 0)
+            {
+                box_ = box_
+                    .child(
+                        self.button(
+                            "座屈長さ",
+                            Action::Build(Build::Begin(Tool::Attribute(Buckling))),
+                            false,
+                        )
+                        .bg(rgb(c.mint))
+                        .w_full(),
+                    )
+                    .child(div().text_size(px(12.)).child(field.caption));
+            }
+            if m.kind == "間柱" {
+                box_ = box_.child(bold("荷重のみ伝達"));
+                if let Ok(f) = PostShare.fields(s, 0) {
+                    box_ = box_.child(f.caption);
+                    attrs.push(PostShare);
+                }
+            }
+            if m.kind == "ブレース" && m.sections[1].is_some() {
+                attrs.push(BraceJoint);
+                if let Ok(f) = BraceJoint.fields(s, 0) {
+                    for i in 1..f.labels.len() {
+                        if let Ok(joint) = BraceJoint.fields(s, i) {
+                            let spec = if joint.input.is_empty() {
+                                f.input.as_str()
+                            } else {
+                                joint.input.as_str()
+                            };
+                            box_ = box_.child(div().text_size(px(12.)).child(format!(
+                                "{}　{}",
+                                f.labels[i],
+                                if spec.is_empty() { "未指定" } else { spec }
+                            )));
+                        }
+                    }
+                }
+            }
+            if let Some(id) = m.wall {
+                use crate::editing::wall::{connected, ratio_text};
+                let report = &p.walls[id.index()];
+                let label = |v| match v {
+                    Some(true) => "耐震壁",
+                    Some(false) => "雑壁等",
+                    None => "未判定",
+                };
+                box_ = box_.child(bold(format!(
+                    "想定 {}　自動 {}",
+                    label(report.intended),
+                    label(report.seismic)
+                )));
+                if report.mismatch() {
+                    box_ = box_.child(
+                        div()
+                            .text_color(rgb(HOT))
+                            .child("Warn　符号と自動判定が異なります"),
+                    );
+                }
+                if let Some(issue) = &report.issue {
+                    box_ = box_.child(div().text_color(rgb(HOT)).child(format!("Error　{issue}")));
+                }
+                if let Some(g) = &report.diagram {
+                    box_ = box_.child(div().child(format!(
+                        "壁偏心 {:.1} mm　完全スリット {} 本",
+                        g.offset_mm,
+                        g.slits.len()
+                    )));
+                    if let Ok(ratios) = &report.support {
+                        box_ =
+                            box_.child(div().child(format!("自重支持　{}", ratio_text(g, ratios))));
+                    } else if let Err(reason) = &report.support {
+                        box_ = box_
+                            .child(div().text_color(rgb(HOT)).child(format!("Error　{reason}")));
+                    }
+                    if g.parts.len() > 1 || g.parts.first().is_some_and(|v| v.name != "壁版") {
+                        box_ = box_.child(bold("分割部分・軸基準面積・接続先"));
+                        for part in &g.parts {
+                            box_ = box_.child(div().child(format!(
+                                "{} {}　{:.2} m²　{}",
+                                p.mark(m),
+                                part.name,
+                                part.area_mm2 / 1e6,
+                                connected(part.connected)
+                            )));
+                            for (side, label) in crate::editing::wall::SIDES.iter().enumerate() {
+                                for [a, b] in g.contacts_mm(part, side) {
+                                    box_ = box_.child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .child(format!("{label}　{a:.0} ～ {b:.0} mm")),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                for pair in [[Opening, Bars], [Slit, Cuts], [Weight, Alignment]] {
+                    box_ = box_.child(row().my(px(3.)).children(pair.map(|a| {
+                        self.button(
+                            a.name(),
+                            Action::Build(Build::Begin(Tool::Attribute(a))),
+                            false,
+                        )
+                        .flex_1()
+                        .bg(rgb(c.mint))
+                    })));
+                }
+                attrs.push(WallLoads);
+                if report.intended == Some(false)
+                    || p.model()
+                        .wall_layout(id)
+                        .is_some_and(|l| !l.rectangles_mm.is_empty())
+                {
+                    box_ = box_.child(row().children([Strip, Rectangles].map(|a| {
+                        self.button(
+                            a.name(),
+                            Action::Build(Build::Begin(Tool::Attribute(a))),
+                            false,
+                        )
+                        .flex_1()
+                        .bg(rgb(c.mint))
+                    })));
+                    box_ = box_.child(
+                        div()
+                            .text_size(px(12.))
+                            .child("腰壁・垂れ壁・方立壁　直接配置は層加算の自動認識外"),
+                    );
+                }
+                if let Ok(f) = Pier.fields(s, 0) {
+                    let widths = report
+                        .pier_widths_mm
+                        .iter()
+                        .map(|v| format!("{v:.0}"))
+                        .collect::<Vec<_>>();
+                    if !widths.is_empty() || f.mode != 0 || report.intended == Some(false) {
+                        box_ = box_.child(div().text_size(px(12.)).child(format!(
+                            "開口間の方立壁 {} 区間　{}　{}",
+                            widths.len(),
+                            if widths.is_empty() {
+                                String::new()
+                            } else {
+                                format!("幅 {} mm", widths.join("・"))
+                            },
+                            f.labels[f.mode]
+                        )));
+                        box_ = box_.child(
+                            self.button(
+                                "方立壁の層加算",
+                                Action::Build(Build::Begin(Tool::Attribute(Pier))),
+                                false,
+                            )
+                            .w_full()
+                            .bg(rgb(c.mint)),
+                        );
+                    }
+                }
+            }
+            if m.slab.is_some() {
+                attrs.push(Transfer)
+            }
+            if m.element.is_some() && m.reference.len() == 2 {
+                attrs.extend([Support(0), Support(1)]);
+                if matches!(m.kind, "柱" | "大梁") {
+                    attrs.extend([Zone, SlitFactors])
+                }
+            }
+            if !attrs.is_empty() {
+                box_ = box_.child(row().mb(px(6.)).children(attrs.into_iter().map(|a| {
+                    self.button(
+                        a.name(),
+                        Action::Build(Build::Begin(Tool::Attribute(a))),
+                        false,
+                    )
+                    .bg(rgb(c.rail))
+                    .flex_1()
+                    .px(px(2.))
+                })))
+            }
+            box_ = box_.child(
+                row()
+                    .mb(px(6.))
+                    .child(
+                        self.button("寸法変更", Action::Build(Build::Begin(Tool::Resize)), false)
+                            .bg(rgb(c.mint))
+                            .flex_1()
+                            .px(px(3.)),
+                    )
+                    .when(m.element.is_some() && m.sections[1].is_some(), |d| {
+                        d.child(
+                            self.button(
+                                "符号を分ける",
+                                Action::Build(Build::Begin(Tool::Duplicate)),
+                                false,
+                            )
+                            .bg(rgb(c.rail))
+                            .flex_1()
+                            .px(px(3.)),
+                        )
+                    }),
+            );
+        }
+        let grid = p.grid(m);
+        let mut fields = match s.tab {
+            0 => vec![
+                ("種別", p.member_label(m).to_owned()),
+                ("符号", p.mark(m).to_owned()),
+                ("階", p.story(m).to_owned()),
+                ("通り", if grid.is_empty() { "—".into() } else { grid }),
+                ("長さ mm", m.length()),
+                ("材料", p.material(m).into()),
+                ("断面 mm", p.size(m, 1)),
+            ],
+            1 => {
+                let mut rows = vec![("材料", p.material(m).to_owned())];
+                for (pos, label) in ["i 端", "中央", "j 端"].into_iter().enumerate() {
+                    if m.plate() && pos != 1 {
+                        continue;
+                    }
+                    let mark = p
+                        .section(m, pos)
+                        .map_or_else(|| "—".to_string(), |s| s.display_name());
+                    rows.push((
+                        if m.plate() { "板厚" } else { label },
+                        format!("{}　{}", mark, p.size(m, pos)),
+                    ));
+                }
+                rows
+            }
+            _ => vec![
+                ("入力 ID", m.key.clone()),
+                (
+                    "検定範囲",
+                    if segments.len() > 1 {
+                        "元の一本（未検定）"
+                    } else {
+                        "未検定"
+                    }
+                    .into(),
+                ),
+            ],
+        };
+        if s.tab == 0
+            && let [a, b] = m.actual[..]
+        {
+            for (label, pt) in [("i 端", a), ("j 端", b)] {
+                fields.push((label, format!("{:.0}, {:.0}, {:.0}", pt[0], pt[1], pt[2])));
+            }
+        }
+        for (k, v) in fields {
+            box_ = box_.child(
+                row()
+                    .h(px(28.))
+                    .border_b_1()
+                    .border_color(rgb(c.line))
+                    .child(div().w(px(64.)).p(px(4.)).bg(rgb(c.rail)).child(k))
+                    .child(spacer())
+                    .child(bold(v).truncate()),
+            );
+        }
+        if s.selection.len() > 1 {
+            box_ = box_.child(div().mt(px(8.)).child("選択中の部材"));
+            for &j in s.selection.iter().take(30) {
+                box_ = box_.child(
+                    self.button(s.describe(j), Action::Select(j), j == i)
+                        .justify_start(),
+                );
+            }
+        }
+        box_.child(
+            self.button("断面リストを開く", Action::Dock(Dock::Sections), false)
+                .mt(px(9.))
+                .h(px(32.))
+                .bg(rgb(c.mint))
+                .shadow_sm(),
+        )
+    }
+}

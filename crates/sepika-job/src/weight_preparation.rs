@@ -120,6 +120,10 @@ pub fn weight_output_key(model: &Model) -> Vec<u8> {
         nodes,
         &model.constraints,
         &model.generated_masters,
+        model
+            .seismic_weight_generation
+            .as_ref()
+            .map(|r| &r.released_nodes),
         model.mass_method,
         &model.damper_mass_generation,
         model.wall_weight_generation,
@@ -220,6 +224,7 @@ pub fn apply_generated_weights(
         input_key: Vec::new(),
         output_key: Vec::new(),
         calculated_weights,
+        released_nodes: generated.released_nodes,
         automatic_node_stories,
         automatic_diaphragms,
         automatic_master_restraints,

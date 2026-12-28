@@ -26,7 +26,7 @@ pub(super) fn check(
     section_issue: Option<&str>,
     outcomes: &mut Vec<(ElemId, f64, CheckOutcome)>,
 ) -> bool {
-    let (positions, position_issue) =
+    let (mut positions, position_issue) =
         crate::design_position::nominal_design_positions(elem, ctx.length, false);
     if positions.is_empty() {
         outcomes.push((
@@ -37,6 +37,11 @@ pub(super) fn check(
             },
         ));
         return true;
+    }
+    if let Ok(loads) = loads {
+        positions.extend_from_slice(loads.attachment_positions(elem.id));
+        positions.sort_by(f64::total_cmp);
+        positions.dedup();
     }
     let duplicate = forces.at.windows(2).any(|pair| pair[0].0 == pair[1].0);
     if !duplicate

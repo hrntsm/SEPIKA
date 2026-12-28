@@ -110,6 +110,9 @@ fn validate_mass_inputs(
     model
         .validate_wall_weight_generation()
         .map_err(sepika_math::solver::SolveError::InvalidInput)?;
+    model
+        .check_frame_analysis()
+        .map_err(sepika_math::solver::SolveError::InvalidInput)?;
     if uses_element_frames {
         model
             .validate_local_frames()
@@ -275,6 +278,36 @@ pub(crate) fn assemble_validated_mass(
         }
     }
 
+    if let Some(record) = &model.seismic_weight_generation {
+        let mut seen = std::collections::HashSet::new();
+        for entry in &record.released_nodes {
+            let mass_t = entry.lumped_mass_t;
+            if !mass_t.is_finite()
+                || mass_t < 0.
+                || model.node(entry.node).is_none()
+                || !seen.insert(entry.node)
+            {
+                return Err(SolveError::InvalidInput(format!(
+                    "解除節点 N{} の水平質量または所属が不正です",
+                    entry.node.0
+                )));
+            }
+            if mass_t == 0. {
+                continue;
+            }
+            for dof in [Dof::Ux, Dof::Uy] {
+                if let Some(active) =
+                    dofmap.active(entry.node.index() * DOF_PER_NODE + dof as usize)
+                {
+                    all_triplets.push(Triplet {
+                        row: active as usize,
+                        col: active as usize,
+                        val: mass_t,
+                    });
+                }
+            }
+        }
+    }
     Ok(assemble_csc(dofmap.n_active(), all_triplets))
 }
 

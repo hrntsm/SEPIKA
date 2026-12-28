@@ -153,14 +153,32 @@ impl BeamElement {
     }
 
     pub(crate) fn end_releases(&self) -> SmallVec<[(usize, f64); 6]> {
-        crate::frame::prismatic::resolve_end_releases(
-            &self.end_cond,
-            self.torsion_release,
-            self.j > 0. && self.g > 0.,
-        )
-        .into_iter()
-        .map(|r| (r.dof, r.spring))
-        .collect()
+        if let Some(ends) = self.post_restraints {
+            return ends
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter(|&(k, fixed)| !fixed && (k % 6 != 3 || self.j > 0. && self.g > 0.))
+                .map(|(k, _)| (k, 0.))
+                .collect();
+        }
+        let mut releases: SmallVec<[(usize, f64); 6]> =
+            crate::frame::prismatic::resolve_end_releases(
+                &self.end_cond,
+                self.torsion_release,
+                self.j > 0. && self.g > 0.,
+            )
+            .into_iter()
+            .map(|r| (r.dof, r.spring))
+            .collect();
+        if let Some((side, k)) = self.column_base {
+            let start = side * 6;
+            releases.retain(|(dof, _)| *dof != start + 4 && *dof != start + 5);
+            for (i, v) in k.bending_nmm_rad.into_iter().enumerate() {
+                releases.push((start + 4 + i, v));
+            }
+        }
+        releases
     }
 
     /// 剛域長を可撓長が正に残る範囲へ解決した値 (λi, λj)。

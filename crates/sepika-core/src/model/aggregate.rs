@@ -11,6 +11,9 @@ const RC_BEAM_LONG_SHEAR_CRACKING_LABEL: &str = "RC梁の長期せん断ひび�
 const MEMBER_HYSTERESIS_ATTR_LABEL: &str = "部材の履歴則指定";
 const GIRDER_SLAB_LABEL: &str = "大梁のスラブ取付き";
 const MEMBER_END_SECTION_LABEL: &str = "部材の端部断面";
+const BRACE_JOINT_LABEL: &str = "ブレースの接合部";
+const COLUMN_BASE_LABEL: &str = "柱下端の柱脚";
+const SPLICE_LABEL: &str = "鉄骨部材の継手位置";
 const RC_MEMBER_CUTOFF_LABEL: &str = "RC部材の打切り長さ";
 const SLIT_FACTORS_LABEL: &str = "完全スリット付き部材の剛性倍率";
 const DAMPER_ATTR_LABEL: &str = "制振ダンパー属性";
@@ -27,6 +30,9 @@ macro_rules! for_each_elem_attr_collection {
         $visit!(member_hysteresis_attrs, elem, MEMBER_HYSTERESIS_ATTR_LABEL);
         $visit!(girder_slabs, elem, GIRDER_SLAB_LABEL);
         $visit!(member_end_sections, elem, MEMBER_END_SECTION_LABEL);
+        $visit!(member_bases, elem, COLUMN_BASE_LABEL);
+        $visit!(member_splices, elem, SPLICE_LABEL);
+        $visit!(brace_joints, elem, BRACE_JOINT_LABEL);
         $visit!(rc_member_cutoffs, elem, RC_MEMBER_CUTOFF_LABEL);
         $visit!(slit_factors, elem, SLIT_FACTORS_LABEL);
         $visit!(damper_attrs, elem, DAMPER_ATTR_LABEL);
@@ -91,12 +97,16 @@ pub struct ElemAttrs {
     pub girder_slabs: Vec<(usize, GirderSlabSetting)>,
     /// 元の配列位置と両端の断面指定。
     pub end_sections: Vec<(usize, MemberEndSections)>,
+    pub column_bases: Vec<(usize, MemberBase)>,
+    pub splices: Vec<(usize, MemberSplices)>,
+    pub brace_joints: Vec<(usize, BraceJoints)>,
     pub rc_member_cutoffs: Vec<(usize, RcMemberCutoff)>,
     pub slit_factors: Vec<(usize, SlitFactors)>,
     /// 元の配列位置と制振ダンパー属性。
     pub damper: Vec<(usize, DamperAttr)>,
     /// 削除前の配列位置と付加線重量 [N/mm]。
     pub extra_line_weight: Vec<(usize, f64)>,
+    pub weight_assignments: Vec<(usize, WeightAssignment)>,
     /// 削除前の配列位置と仕上げ面重量 [N/mm²]。
     pub finish_area_weight: Vec<(usize, f64)>,
     /// 削除前の配列位置とダンパー総重量 \[N\]。
@@ -106,6 +116,9 @@ pub struct ElemAttrs {
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
+    /// 建物部材の取付条件。解析用の区間と交差節点は保存しない。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_connections: Vec<FrameConnection>,
     /// 断面符号ごとの小梁端部接合条件。未登録の符号は接合部未検定。
     #[serde(default)]
     pub secondary_beam_bolts: std::collections::BTreeMap<String, SecondaryBeamBoltConnection>,
@@ -117,11 +130,17 @@ pub struct Model {
     /// 小梁に直接載る壁・手すり等の付加固定荷重。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secondary_line_weights: Vec<SecondaryLineWeight>,
+    #[serde(default, skip_serializing_if = "WeightSettings::is_empty")]
+    pub weight_settings: WeightSettings,
+    #[serde(default, skip_serializing_if = "Foundations::is_empty")]
+    pub foundations: Foundations,
     pub nodes: Vec<Node>,
     pub elements: Vec<ElementData>,
     pub sections: Vec<Section>,
     pub materials: Vec<Material>,
     pub stories: Vec<Story>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub story_plans: Vec<StoryPlan>,
     /// 通り芯（各通りを識別するための呼称。[`AxisGroup`]）。**構造計算には
     /// 用いない**表示・識別専用のデータで、解析結果・設計結果には影響しない。
     #[serde(default)]
@@ -129,6 +148,8 @@ pub struct Model {
     pub floor_regions: Vec<FloorRegion>,
     pub constraints: Vec<Constraint>,
     pub load_cases: Vec<LoadCase>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub floor_load_sets: std::collections::BTreeMap<String, FloorLoadSet>,
     pub combinations: Vec<LoadCombination>,
     /// 終局需要と増分初期重力に用いる保存長期組合せの添字。未指定は未検定。
     pub ultimate_gravity_combination: Option<usize>,
@@ -182,6 +203,23 @@ pub struct Model {
     /// 柱・大梁の i 端・j 端断面。未指定端は中央断面を使う。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub member_end_sections: Vec<MemberEndSections>,
+    /// 階・大梁符号ごとの端部等断面とハンチの作図条件。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub girder_profiles: Vec<GirderEndProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub column_bases: Vec<ColumnBaseSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub section_bases: Vec<SectionBase>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_bases: Vec<MemberBase>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub section_splices: Vec<SectionSplice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_splices: Vec<MemberSplices>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub brace_joints: Vec<BraceJoints>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edge_slabs: Vec<EdgeSlab>,
     /// RC柱・大梁の主筋打切り長さの明示指定 [mm]。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rc_member_cutoffs: Vec<RcMemberCutoff>,
@@ -219,6 +257,8 @@ pub struct Model {
     /// 壁版割当領域へ割り当てる版。フィールド無しは空。
     #[serde(default)]
     pub wall_plates: Vec<WallPlate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wall_layouts: Vec<WallLayout>,
     /// 床板割当領域。床領域を大梁・小梁で分割した閉領域で、床板 ID を参照する。
     /// フィールド無しは空として補完。
     #[serde(default)]
@@ -357,8 +397,32 @@ impl Model {
     /// 壁属性の参照先は壁要素に限る。二次部材 ID と荷重ケース番号は一意性だけを要求する。
     /// 未割当 `None`・断面用途・幾何・入力完成度は検査しない。
     pub fn validate_reference_ids(&self) -> Result<(), crate::error::CoreError> {
+        for row in &self.wall_layouts {
+            if self
+                .wall_plates
+                .get(row.id.index())
+                .is_none_or(|p| p.id != row.id)
+            {
+                return Err(crate::error::CoreError::DanglingRef(format!(
+                    "壁詳細 → 壁版 #{}",
+                    row.id.0
+                )));
+            }
+        }
         use crate::error::CoreError;
 
+        for slab in &self.edge_slabs {
+            if self.section(slab.section).is_none()
+                || slab.supports().any(|id| self.element(id).is_none())
+            {
+                return Err(CoreError::DanglingRef(format!(
+                    "張出し床板 #{} の支持梁または床断面",
+                    slab.beam.0
+                )));
+            }
+        }
+        self.validate_splice_refs()
+            .map_err(CoreError::InvalidInput)?;
         self.validate_load_case_ids()
             .map_err(CoreError::DuplicateId)?;
         check_id_consistency(&self.nodes, "nodes", "NodeId", |n| n.id.index(), |n| n.id.0)?;
@@ -520,6 +584,9 @@ impl Model {
                     &format!("SeismicWeightGeneration.automatic_diaphragms[{index}]"),
                     constraint,
                 )?;
+            }
+            for entry in &record.released_nodes {
+                check_node("剛床解除の節点", entry.node)?;
             }
             for &(node, story) in &record.automatic_node_stories {
                 check_node("自動所属の節点", node)?;
@@ -719,6 +786,13 @@ impl Model {
         use crate::error::CoreError;
 
         self.validate_reference_ids()?;
+        self.validate_story_plans()
+            .map_err(CoreError::InvalidInput)?;
+        self.validate_column_bases()
+            .map_err(CoreError::InvalidInput)?;
+        self.foundations
+            .validate(self)
+            .map_err(CoreError::InvalidInput)?;
         self.validate_wall_primary_materials()
             .map_err(CoreError::InvalidInput)?;
         self.validate_frame_node_counts()?;
@@ -1109,13 +1183,29 @@ impl Model {
             || self.node_referenced_by_regions_or_plates(id)
     }
 
-    /// 節点 `id` が床領域・床板・壁領域・壁版・二次部材・拘束・節点荷重の
+    /// 節点 `id` が床領域・床板・壁領域・壁版・二次部材・拘束・節点荷重・部材荷重位置の
     /// いずれかから参照されているか。
     /// 要素・階・節点自身の支点や質量は判定対象に含めない。
     pub fn node_referenced_by_regions_or_plates(&self, id: NodeId) -> bool {
-        self.load_cases
-            .iter()
-            .any(|lc| lc.nodal.iter().any(|nl| nl.node == id))
+        self.foundations.at(id).is_some()
+            || self
+                .story_plans
+                .iter()
+                .flat_map(|p| p.groups.iter().flatten())
+                .any(|g| g.nodes.contains(&id))
+            || self
+                .weight_settings
+                .assignments
+                .iter()
+                .any(|a| matches!(a.scope,WeightScope::Node(n) if n==id))
+            || self.load_cases.iter().any(|lc| {
+                lc.nodal.iter().any(|nl| nl.node == id)
+                    || lc
+                        .member
+                        .iter()
+                        .flat_map(|l| l.extent.positions())
+                        .any(|p| matches!(p,LoadPosition::Node(n) if *n==id))
+            })
             || self.floor_regions.iter().any(|r| r.boundary.contains(&id))
             || self
                 .slabs
@@ -1164,11 +1254,23 @@ impl Model {
             };
             sm.display_local_axis = None;
         }
-        model.axes.clear();
+        if !model
+            .girder_profiles
+            .iter()
+            .any(|p| matches!(p.end, GirderEnd::Axis(_)))
+        {
+            model.axes.clear();
+        }
         for slab in &mut model.slabs {
             slab.plate.top_reinforcement = None;
         }
         model.vibration_cases.clear();
+        model.section_splices.clear();
+        model.member_splices.clear();
+        model.brace_joints.clear();
+        for rule in &mut model.girder_profiles {
+            rule.splice = None;
+        }
         model.lumped_vibration_cases.clear();
         model
     }
@@ -1177,15 +1279,19 @@ impl Model {
         self.lumped_skeleton_intervals == other.lumped_skeleton_intervals
             && self.post_design_inputs == other.post_design_inputs
             && self.secondary_line_weights == other.secondary_line_weights
+            && self.weight_settings == other.weight_settings
+            && self.foundations == other.foundations
             && self.secondary_beam_bolts == other.secondary_beam_bolts
             && self.nodes == other.nodes
             && self.elements == other.elements
             && self.sections == other.sections
             && self.materials == other.materials
             && self.stories == other.stories
+            && self.story_plans == other.story_plans
             && self.floor_regions == other.floor_regions
             && self.slabs == other.slabs
             && self.constraints == other.constraints
+            && self.floor_load_sets == other.floor_load_sets
             && self.load_cases == other.load_cases
             && self.combinations == other.combinations
             && self.ultimate_gravity_combination == other.ultimate_gravity_combination
@@ -1201,6 +1307,7 @@ impl Model {
             && self.multi_opening_mode == other.multi_opening_mode
             && self.wall_attrs == other.wall_attrs
             && self.wall_plates == other.wall_plates
+            && self.wall_layouts == other.wall_layouts
             && self.stress_cfg == other.stress_cfg
             && self.steel_design_attrs == other.steel_design_attrs
             && self.girder_slabs == other.girder_slabs
@@ -1210,6 +1317,15 @@ impl Model {
             && self.axes == other.axes
             && self.member_hysteresis_attrs == other.member_hysteresis_attrs
             && self.member_end_sections == other.member_end_sections
+            && self.girder_profiles == other.girder_profiles
+            && self.column_bases == other.column_bases
+            && self.section_bases == other.section_bases
+            && self.member_bases == other.member_bases
+            && self.member_splices == other.member_splices
+            && self.brace_joints == other.brace_joints
+            && self.frame_connections == other.frame_connections
+            && self.edge_slabs == other.edge_slabs
+            && self.section_splices == other.section_splices
             && self.rc_member_cutoffs == other.rc_member_cutoffs
             && self.slit_factors == other.slit_factors
             && self.damper_attrs == other.damper_attrs
@@ -1251,6 +1367,27 @@ impl Model {
     /// **`NodeId` を持つフィールドを `Model` へ追加したら必ずここへ追随すること**
     /// （`validate`・`eq_ignoring_dofmap` と同様）。
     pub fn visit_node_ids(&mut self, mut f: impl FnMut(&mut NodeId)) {
+        for plan in &mut self.story_plans {
+            for group in plan.groups.iter_mut().flatten() {
+                for id in &mut group.nodes {
+                    f(id)
+                }
+            }
+        }
+        for site in &mut self.foundations.sites {
+            f(&mut site.center);
+            f(&mut site.support);
+        }
+        for a in &mut self.weight_settings.assignments {
+            if let WeightScope::Node(id) = &mut a.scope {
+                f(id);
+            }
+        }
+        for c in &mut self.frame_connections {
+            if let FrameConnection::Attachment { node, .. } = c {
+                f(node);
+            }
+        }
         for node in &mut self.nodes {
             f(&mut node.id);
         }
@@ -1306,6 +1443,9 @@ impl Model {
             }
         }
         if let Some(record) = &mut self.seismic_weight_generation {
+            for entry in &mut record.released_nodes {
+                f(&mut entry.node);
+            }
             for (node, _) in &mut record.automatic_node_stories {
                 f(node);
             }
@@ -1314,6 +1454,11 @@ impl Model {
             }
         }
         for lc in &mut self.load_cases {
+            for pos in lc.member.iter_mut().flat_map(|l| l.extent.positions_mut()) {
+                if let LoadPosition::Node(id) = pos {
+                    f(id);
+                }
+            }
             for nl in &mut lc.nodal {
                 f(&mut nl.node);
             }
@@ -1326,6 +1471,17 @@ impl Model {
     /// 階の追加・削除では「ID＝配列位置」の不変条件を保つために ID の繰り上げが
     /// 必要になる。参照箇所を呼び出し側へ散らさないよう、走査はここに集約する。
     pub fn visit_story_ids(&mut self, mut f: impl FnMut(&mut StoryId)) {
+        for plan in &mut self.story_plans {
+            f(&mut plan.story);
+        }
+        for a in &mut self.weight_settings.assignments {
+            if let WeightScope::Story(story, _) = &mut a.scope {
+                f(story);
+            }
+        }
+        for rule in &mut self.girder_profiles {
+            f(&mut rule.story);
+        }
         let settings = &mut self.stress_cfg.irregularity;
         for wall in &mut settings.walls {
             f(&mut wall.story);
@@ -1377,6 +1533,20 @@ impl Model {
     /// モデル内の全ての `SectionId` 参照（断面自身の ID を含む）へ `f` を適用する
     /// （[`Model::visit_node_ids`] と同じ規約）。
     pub fn visit_section_ids(&mut self, mut f: impl FnMut(&mut crate::ids::SectionId)) {
+        for set in self.floor_load_sets.values_mut() {
+            if let Some(id) = &mut set.section {
+                f(id);
+            }
+        }
+        for slab in &mut self.edge_slabs {
+            f(&mut slab.section);
+        }
+        for row in &mut self.section_bases {
+            f(&mut row.section);
+        }
+        for row in &mut self.section_splices {
+            f(&mut row.section);
+        }
         for sec in &mut self.sections {
             f(&mut sec.id);
         }
@@ -1448,6 +1618,20 @@ impl Model {
     /// モデル内の全ての `ElemId` 参照（要素自身の ID・部材荷重・部材別重量・側テーブル属性・
     /// 二次部材の主架構アンカー）へ `f` を適用する（[`Model::visit_node_ids`] と同じ規約）。
     pub fn visit_elem_ids(&mut self, mut f: impl FnMut(&mut ElemId)) {
+        for slab in &mut self.edge_slabs {
+            f(&mut slab.beam);
+            if let EdgePlan::Corner { other, .. } = &mut slab.plan {
+                f(other);
+            }
+        }
+        for c in &mut self.frame_connections {
+            match c {
+                FrameConnection::Post { member: host, .. }
+                | FrameConnection::Attachment { host, .. } => f(host),
+                FrameConnection::Crossing { members, .. }
+                | FrameConnection::BracePair { members, .. } => members.iter_mut().for_each(&mut f),
+            }
+        }
         for element in self.stress_cfg.irregularity.reference_columns_mut() {
             f(element);
         }
@@ -1457,6 +1641,11 @@ impl Model {
         for lc in &mut self.load_cases {
             for ml in &mut lc.member {
                 f(&mut ml.elem);
+                for pos in ml.extent.positions_mut() {
+                    if let LoadPosition::Member(id) = pos {
+                        f(id);
+                    }
+                }
             }
         }
         self.visit_primary_support_elem_ids(&mut f);
@@ -1627,6 +1816,13 @@ impl Model {
         &self,
         mut matches: impl FnMut(ElemId) -> bool,
     ) -> Option<(ElemId, &'static str)> {
+        for a in &self.weight_settings.assignments {
+            if let Some(SupportMemberId::Primary(id)) = a.scope.target() {
+                if matches(id) {
+                    return Some((id, "個別重量条件"));
+                }
+            }
+        }
         macro_rules! find {
             (load_cfg) => {
                 if let Some(reference) = self.load_cfg.as_ref().and_then(|cfg| cfg.find_member_weight_ref(&mut matches)) {
@@ -1647,6 +1843,11 @@ impl Model {
     /// 要素の追加・削除に伴う ID 繰上げ／繰下げで、参照整合を保つために用いる
     /// （要素自身の ID・部材荷重も含めた全参照は [`Model::visit_elem_ids`]）。
     pub fn shift_elem_attr_refs(&mut self, mut f: impl FnMut(&mut ElemId)) {
+        for a in &mut self.weight_settings.assignments {
+            if let WeightScope::Member(SupportMemberId::Primary(id)) = &mut a.scope {
+                f(id);
+            }
+        }
         macro_rules! shift {
             (load_cfg) => {
                 if let Some(cfg) = &mut self.load_cfg {
@@ -1718,6 +1919,15 @@ impl Model {
             end_sections: take_ordered(&mut self.member_end_sections, |attr| {
                 (attr.elem == elem).then_some(*attr)
             }),
+            brace_joints: take_ordered(&mut self.brace_joints, |attr| {
+                (attr.elem == elem).then(|| attr.clone())
+            }),
+            column_bases: take_ordered(&mut self.member_bases, |a| {
+                (a.elem == elem).then(|| a.clone())
+            }),
+            splices: take_ordered(&mut self.member_splices, |attr| {
+                (attr.elem == elem).then(|| attr.clone())
+            }),
             rc_member_cutoffs: take_ordered(&mut self.rc_member_cutoffs, |attr| {
                 (attr.elem == elem).then_some(*attr)
             }),
@@ -1726,6 +1936,9 @@ impl Model {
             }),
             damper: take_ordered(&mut self.damper_attrs, |attr| {
                 (attr.elem == elem).then_some(*attr)
+            }),
+            weight_assignments: take_ordered(&mut self.weight_settings.assignments, |a| {
+                (a.scope.target() == Some(SupportMemberId::Primary(elem))).then(|| a.clone())
             }),
             extra_line_weight,
             finish_area_weight,
@@ -1736,6 +1949,13 @@ impl Model {
     /// 取り外した側テーブル属性を、指定要素 ID へ紐づけ直して復元する
     /// （要素削除の undo 用）。各属性の `elem` は `elem` へ上書きする。
     pub fn restore_elem_attrs(&mut self, elem: ElemId, attrs: ElemAttrs) {
+        for (index, mut a) in attrs.weight_assignments {
+            if let WeightScope::Member(id) = &mut a.scope {
+                *id = SupportMemberId::Primary(elem);
+            }
+            let entries = &mut self.weight_settings.assignments;
+            entries.insert(index.min(entries.len()), a);
+        }
         for (index, mut attr) in attrs.wall {
             attr.elem = elem;
             self.wall_attrs
@@ -1765,6 +1985,21 @@ impl Model {
             attr.elem = elem;
             let entries = &mut self.member_end_sections;
             entries.insert(index.min(entries.len()), attr);
+        }
+        for (index, mut attr) in attrs.brace_joints {
+            attr.elem = elem;
+            self.brace_joints
+                .insert(index.min(self.brace_joints.len()), attr);
+        }
+        for (index, mut attr) in attrs.column_bases {
+            attr.elem = elem;
+            self.member_bases
+                .insert(index.min(self.member_bases.len()), attr);
+        }
+        for (index, mut attr) in attrs.splices {
+            attr.elem = elem;
+            self.member_splices
+                .insert(index.min(self.member_splices.len()), attr);
         }
         for (index, mut attr) in attrs.rc_member_cutoffs {
             attr.elem = elem;
@@ -2257,6 +2492,9 @@ impl Model {
     ///
     /// **`WallPlateId` を持つフィールドを `Model` へ追加したら必ずここへ追随すること**。
     pub fn visit_wall_plate_ids(&mut self, mut f: impl FnMut(&mut WallPlateId)) {
+        for row in &mut self.wall_layouts {
+            f(&mut row.id);
+        }
         for plate in &mut self.wall_plates {
             f(&mut plate.id);
         }
@@ -2344,6 +2582,14 @@ impl Model {
         }
 
         let mut i = 0usize;
+        self.wall_layouts.retain_mut(|row| {
+            if let Some(id) = remap.get(row.id.index()).copied().flatten() {
+                row.id = id;
+                true
+            } else {
+                false
+            }
+        });
         self.wall_plates.retain(|_| {
             let k = remap[i].is_some();
             i += 1;
@@ -2383,6 +2629,8 @@ pub struct SeismicWeightGeneration {
     /// 階 ID と自動算定重量 `[N]`。採用重量の手入力とは別に保持する。
     pub calculated_weights: Vec<(StoryId, f64)>,
     #[serde(default)]
+    pub released_nodes: Vec<ReleasedNodeWeight>,
+    #[serde(default)]
     pub automatic_diaphragms: Vec<Constraint>,
     /// 自動所属の反映記録。変更された明示所属と区別する。
     pub automatic_node_stories: Vec<(NodeId, StoryId)>,
@@ -2393,6 +2641,7 @@ pub struct SeismicWeightGeneration {
 impl SeismicWeightGeneration {
     /// 削除された節点を含む生成由来を除外し、再採番後の別節点との誤照合を防ぐ。
     pub fn retain_node_references(&mut self, mut keep: impl FnMut(NodeId) -> bool) {
+        self.released_nodes.retain(|e| keep(e.node));
         self.automatic_node_stories.retain(|(node, _)| keep(*node));
         self.automatic_diaphragms
             .retain(|constraint| match constraint {

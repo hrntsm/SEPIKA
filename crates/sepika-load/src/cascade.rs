@@ -230,6 +230,7 @@ impl SecondaryTransfer {
                     continue;
                 }
                 member.push(BeamLoad {
+                    wall_arm_mm: [0.; 3],
                     elem,
                     target: LoadTarget::Span {
                         nodes: [e.nodes[0], e.nodes[1]],

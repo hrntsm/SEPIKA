@@ -227,6 +227,26 @@ impl UndoStack {
             .validate_assignment_region_identity()
             .map_err(|reason| format!("{identity_prefix}{reason}"))?;
         candidate
+            .validate_story_plans()
+            .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
+        candidate
+            .validate_column_bases()
+            .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
+        candidate
+            .foundations
+            .validate(&candidate)
+            .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
+        candidate
+            .weight_settings
+            .validate(&candidate)
+            .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
+        candidate
+            .refresh_load_positions()
+            .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
+        candidate
+            .validate_frame_connections()
+            .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
+        candidate
             .validate_wall_primary_materials()
             .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
         candidate
@@ -280,6 +300,10 @@ impl UndoStack {
             let redo_cmd = cmd.apply(&mut candidate);
             if let Some(reason) = redo_cmd.rejection() {
                 self.last_error = Some(format!("モデル・履歴は未更新: {reason}"));
+                return;
+            }
+            if let Err(reason) = candidate.refresh_load_positions() {
+                self.last_error = Some(reason);
                 return;
             }
             self.affects_calculation = cmd.affects_calculation(model);
@@ -448,10 +472,16 @@ mod node_member;
 mod refs;
 mod secondary;
 pub use beam_placement::*;
+mod column_base;
+pub use column_base::*;
+mod foundation;
+mod levels;
 mod section_material;
 mod steel_design;
+pub use levels::*;
 mod story;
 mod story_copy;
+pub use foundation::*;
 mod wall_misc;
 
 pub use axis::*;

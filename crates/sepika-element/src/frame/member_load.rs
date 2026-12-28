@@ -15,9 +15,11 @@ mod strong_bending;
 pub(super) use shear_span::ShearSpan;
 pub use strong_bending::{
     frame_static_strong_bending, frame_strong_bending_intervals, frame_strong_bending_span,
-    frame_strong_bending_span_mm, quadratic_roots, verified_frame_strong_section_response,
-    verify_frame_bending_stations_mm, FrameStaticBendingError, FrameStaticBendingSection,
-    FrameStaticStrongBending, FrameStrongBendingPeak, FrameStrongBendingSpan,
+    frame_strong_bending_span_mm, girder_bending_intervals, quadratic_roots,
+    verified_frame_section_response, verified_frame_strong_section_response,
+    verified_girder_section_response, verify_frame_bending_stations_mm, FrameStaticBendingError,
+    FrameStaticBendingSection, FrameStaticStrongBending, FrameStrongBendingPeak,
+    FrameStrongBendingSpan,
 };
 
 /// 材軸長 [mm] と実効部材荷重から、記録と検定位置の全候補が同じ切断側（荷重点では左極限）かを確認する。
@@ -104,8 +106,20 @@ pub fn member_load_direction_in_frame(direction: [f64; 3], frame: &LocalFrame) -
     })
 }
 
+fn wall_couples(load: &MemberLoad, frame: &LocalFrame) -> [Option<Comp>; 3] {
+    let arm = frame.rot.map(|axis| vec3::dot(axis, load.wall_arm_mm));
+    resolve_components(
+        load,
+        vec3::cross(arm, member_load_direction_in_frame(load.dir, frame)),
+    )
+}
+
 fn resolve(load: &MemberLoad, frame: &LocalFrame) -> [Option<Comp>; 3] {
-    member_load_direction_in_frame(load.dir, frame).map(|component| {
+    resolve_components(load, member_load_direction_in_frame(load.dir, frame))
+}
+
+fn resolve_components(load: &MemberLoad, direction: [f64; 3]) -> [Option<Comp>; 3] {
+    direction.map(|component| {
         if component == 0.0 {
             return None;
         }
@@ -257,6 +271,17 @@ impl FrameDeadLoadMap {
                     load.elem
                 ));
             }
+            if load.wall_arm_mm != [0.; 3] {
+                add_wall_couples(
+                    &mut map.flex_load,
+                    &mut map.rigid_node_load,
+                    load,
+                    frame,
+                    length_mm,
+                    arms_mm,
+                    phi,
+                );
+            }
             for (axis, comp) in resolve(load, frame).into_iter().enumerate() {
                 let Some(comp) = comp else { continue };
                 let [li_mm, lj_mm] = match axis {
@@ -366,11 +391,19 @@ impl FrameDeadLoadMap {
     }
 }
 
+/// 元材 i 端からの取付位置と、局所断面力の j 端側から i 端側を引いた差。順に Mx・My・Mz。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MomentJump {
+    pub x_mm: f64,
+    pub delta_nmm: [f64; 3],
+}
+
 /// 全長座標の実荷重と元節点端力から断面力 [N, Nmm] を回復する。
 #[derive(Clone, Debug)]
 pub struct LoadedFrameSection {
     map: FrameDeadLoadMap,
     node_force_local: [f64; 12],
+    moment_jumps: Vec<MomentJump>,
 }
 
 /// 強軸せん断を評価する内法区間に模擬支点を置けない理由。
@@ -403,12 +436,13 @@ impl LoadedFrameSection {
         Self {
             map,
             node_force_local,
+            moment_jumps: Vec::new(),
         }
     }
 
     /// 部材荷重を持たないとき true。
     pub fn is_unloaded(&self) -> bool {
-        self.map.loads.is_empty()
+        self.map.loads.is_empty() && self.moment_jumps.is_empty()
     }
 
     /// 実材軸に沿う両節点端力の最大圧縮成分 [N]。引張のみは0、非有限なら `None`。
@@ -543,7 +577,20 @@ impl LoadedFrameSection {
         let loads = strong_span_loads(&self.map.loads, self.frame(), [lo, hi])?;
         let map = FrameDeadLoadMap::new(&loads, self.frame(), hi - lo, 0.0, 0.0)
             .map_err(StrongSpanIssue::Unconfirmed)?;
-        let simple = LoadedFrameSection::new(map, [0.0; 12])
+        let mut simple = LoadedFrameSection::new(map, [0.0; 12]);
+        for jump in &self.moment_jumps {
+            if jump.delta_nmm[2] == 0.0 {
+                continue;
+            }
+            if !(lo < jump.x_mm && jump.x_mm < hi) {
+                return Err(StrongSpanIssue::ExteriorLoadTransfer);
+            }
+            simple.moment_jumps.push(MomentJump {
+                x_mm: jump.x_mm - lo,
+                delta_nmm: [0., 0., jump.delta_nmm[2]],
+            });
+        }
+        let simple = simple
             .with_strong_end_moments([0.0; 2])
             .map_err(StrongSpanIssue::Unconfirmed)?;
         let i = simple.forces_at_mm(0.0, true)[1];
@@ -586,12 +633,15 @@ impl LoadedFrameSection {
         )
     }
 
-    /// 実材軸i端からの距離 [mm] に非零の集中部材荷重があるか。近傍は含まない。
+    /// 実材軸i端からの距離 [mm] に非零の集中荷重または伝達モーメントがあるか。近傍は含まない。
     pub fn has_point_load_at(&self, position_mm: f64) -> bool {
-        self.map.loads.iter().any(|load| {
-            matches!(load.kind, MemberLoadKind::Point { a, p }
+        self.moment_jumps
+            .iter()
+            .any(|j| j.x_mm == position_mm && j.delta_nmm != [0.; 3])
+            || self.map.loads.iter().any(|load| {
+                matches!(load.kind, MemberLoadKind::Point { a, p }
                 if p != 0.0 && a == position_mm)
-        })
+            })
     }
 
     /// 実材軸i端からの距離 `[mm]` を指定して `[N,Qy,Qz,Mx,My,Mz]` を返す。
@@ -687,7 +737,15 @@ impl LoadedFrameSection {
     fn forces_at_mm(&self, x: f64, right: bool) -> [f64; 6] {
         let mut force = [0.0; 3];
         let mut moment = [0.0; 3];
+        let mut couples = [0.; 3];
         for load in &self.map.loads {
+            if load.wall_arm_mm != [0.; 3] {
+                for (sum, comp) in couples.iter_mut().zip(wall_couples(load, &self.map.frame)) {
+                    if let Some(c) = comp {
+                        *sum += comp_resultant(&c, 0., x);
+                    }
+                }
+            }
             for (axis, comp) in resolve(load, &self.map.frame).into_iter().enumerate() {
                 match comp {
                     Some(Comp::Point { a, p }) if a < x || right && a == x => {
@@ -703,14 +761,22 @@ impl LoadedFrameSection {
             }
         }
         let g = &self.node_force_local;
-        [
+        let mut result = [
             -g[0] - force[0],
             g[1] + force[1],
             g[2] + force[2],
-            -g[3],
-            -g[4] - g[2] * x - moment[2],
-            -g[5] + g[1] * x + moment[1],
-        ]
+            -g[3] - couples[0],
+            -g[4] - g[2] * x - moment[2] - couples[1],
+            -g[5] + g[1] * x + moment[1] - couples[2],
+        ];
+        for jump in &self.moment_jumps {
+            if jump.x_mm < x || (right && jump.x_mm == x) {
+                for (m, delta) in result[3..].iter_mut().zip(jump.delta_nmm) {
+                    *m += delta;
+                }
+            }
+        }
+        result
     }
 
     /// 指定された全長比の順で荷重込み断面力を返す。
@@ -816,6 +882,54 @@ fn strong_span_loads(
     Ok(translated)
 }
 
+fn add_wall_couples(
+    q: &mut [f64; 12],
+    rigid: &mut [f64; 12],
+    load: &MemberLoad,
+    frame: &LocalFrame,
+    length_mm: f64,
+    arms_mm: [[f64; 2]; 2],
+    phi: [f64; 2],
+) {
+    for (axis, c) in wall_couples(load, frame).into_iter().enumerate() {
+        let Some(c) = c else { continue };
+        if axis == 0 {
+            let mut ends = [0.; 12];
+            add_axial_consistent(&mut ends, &c, length_mm);
+            q[3] += ends[0];
+            q[9] += ends[6];
+            continue;
+        }
+        let (plane, dofs, sign) = if axis == 2 {
+            (0, [1, 5, 7, 11], 1.)
+        } else {
+            (1, [2, 4, 8, 10], -1.)
+        };
+        let [i, j] = arms_mm[plane];
+        let end = length_mm - j;
+        let flex_mm = end - i;
+        let Comp::Dist { a, b, w1, w2 } = c else {
+            continue;
+        };
+        rigid[3 + axis] += comp_resultant(&c, 0., i);
+        rigid[9 + axis] += comp_resultant(&c, end, length_mm);
+        if let Some([a, b, w1, w2]) = clip_distributed(a, b, w1, w2, i, end) {
+            for (k, dof) in dofs.into_iter().enumerate() {
+                let factor = if k % 2 == 0 { sign } else { 1. };
+                q[dof] += factor
+                    * gauss_dist(a, b, w1, w2, |x| {
+                        super::prismatic::timoshenko_shape_functions(
+                            (x - i) / flex_mm,
+                            flex_mm,
+                            phi[plane],
+                        )
+                        .1[k]
+                    });
+            }
+        }
+    }
+}
+
 fn add_flex_load(q: &mut [f64; 12], axis: usize, comp: &Comp, length: f64, phi: [f64; 2]) {
     if axis == 0 {
         add_axial_consistent(q, comp, length);
@@ -858,6 +972,9 @@ pub fn consistent_load_local(
     let l = length.max(1e-9);
     let mut q = [0.0; 12];
     for load in loads {
+        if load.wall_arm_mm != [0.; 3] {
+            add_wall_couples(&mut q, &mut [0.; 12], load, frame, l, [[0.; 2]; 2], [0.; 2]);
+        }
         let comps = resolve(load, frame);
         for (axis, comp) in comps.iter().enumerate() {
             let Some(comp) = comp else { continue };
@@ -952,7 +1069,8 @@ fn comp_resultant(comp: &Comp, lo: f64, hi: f64) -> f64 {
     }
 }
 
-fn clip_distributed(a: f64, b: f64, w1: f64, w2: f64, lo: f64, hi: f64) -> Option<[f64; 4]> {
+/// 分布荷重と区間の共通部分の両端位置 [mm] と強度 [N/mm]。幅がなければ None。
+pub fn clip_distributed(a: f64, b: f64, w1: f64, w2: f64, lo: f64, hi: f64) -> Option<[f64; 4]> {
     let start = lo.max(a);
     let end = hi.min(b);
     (start < end).then(|| {
@@ -1151,6 +1269,59 @@ mod tests {
             100.0,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn 偏心自重は等価節点トルクと任意位置のねじりの両方に効く() {
+        let mut load = MemberLoad::auto(
+            ElemId(0),
+            [0., 0., -1.],
+            MemberLoadKind::Distributed {
+                a: 0.,
+                b: 1000.,
+                w1: 2.,
+                w2: 2.,
+            },
+        );
+        load.wall_arm_mm = [0., 100., 0.];
+        let map = FrameDeadLoadMap::new(&[load], &canonical_frame(), 1000., 0., 0.).unwrap();
+        let q = *map.flex_load();
+        for k in [3, 9] {
+            assert!((q[k] + 100000.).abs() < 1e-7);
+        }
+        let section = LoadedFrameSection::new(map, q.map(|v| -v));
+        for (x, t) in [
+            (0., -100000.),
+            (250., -50000.),
+            (500., 0.),
+            (1000., 100000.),
+        ] {
+            assert!((section.at_mm(x).unwrap()[3] - t).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn 柱の偏心自重の分布曲げは剛域と可撓部を合わせて全区間でつり合う() {
+        let mut load = MemberLoad::auto(
+            ElemId(0),
+            [-1., 0., 0.],
+            MemberLoadKind::Distributed {
+                a: 0.,
+                b: 1000.,
+                w1: 2.,
+                w2: 2.,
+            },
+        );
+        load.wall_arm_mm = [0., 100., 0.];
+        let map = FrameDeadLoadMap::new(&[load], &canonical_frame(), 1000., 200., 100.).unwrap();
+        let q = map.flex_load();
+        let r = map.rigid_node_load();
+        assert!((r[5] - 40000.).abs() < 1e-6);
+        assert!((r[11] - 20000.).abs() < 1e-6);
+        assert!((q[1] + q[7]).abs() < 1e-6);
+        assert!((q[5] + q[11] + 700. * q[7] - 140000.).abs() < 1e-6);
+        let section = LoadedFrameSection::new(map, [0.; 12]);
+        assert!((section.at_mm(350.).unwrap()[5] + 70000.).abs() < 1e-6);
     }
 
     #[test]

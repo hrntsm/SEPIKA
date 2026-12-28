@@ -462,6 +462,8 @@ impl BeamElement {
             full_span_girder_loads: model.stress_cfg.full_span_girder_loads
                 && model.is_girder(data.id),
             end_cond: data.end_cond,
+            column_base: model.column_base_springs(data),
+            post_restraints: model.post_restraints(data.id),
             torsion_release: [super::torsion::i_end_torsion_release(data, model), false],
             eval_sections,
             section: data.section,

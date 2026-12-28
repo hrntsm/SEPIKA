@@ -104,11 +104,18 @@ impl MemberLoadKind {
     }
 }
 
+mod position;
+pub use position::*;
+
 /// 部材荷重の区間指定。既定は i 端からの固定距離 `[mm]`。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MemberLoadExtent {
     #[default]
     FixedDistance,
+    Following {
+        start: LoadPosition,
+        end: Option<LoadPosition>,
+    },
     /// 利用者入力の全長等分布。強度 [N/mm] を保持して現在材長へ追従する。
     FullLengthUniform,
 }
@@ -118,6 +125,9 @@ pub enum MemberLoadExtent {
 /// 計算には有限成分と、有限かつ 1e-12 以上の平方和平方根ノルムが必要。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MemberLoad {
+    /// 支持材軸から壁自重の作用線までの全体座標差 [mm]。
+    #[serde(default)]
+    pub wall_arm_mm: [f64; 3],
     pub elem: ElemId,
     pub dir: [f64; 3],
     pub kind: MemberLoadKind,
@@ -134,6 +144,13 @@ impl MemberLoad {
     /// 全体座標の方向成分が有限で、平方和平方根のノルムが有限かつ 1e-12 以上か検証する。
     /// 強度によらず検査し、方向は書き換えない。
     pub fn validate_direction(&self) -> Result<(), String> {
+        if !self.wall_arm_mm.iter().all(|v| v.is_finite())
+            || (self.wall_arm_mm != [0.; 3]
+                && (!self.source.is_auto()
+                    || !matches!(self.kind, MemberLoadKind::Distributed { .. })))
+        {
+            return Err("壁自重の作用位置が不正です".into());
+        }
         if !self.dir.iter().all(|component| component.is_finite()) {
             return Err("部材荷重の作用方向に非有限成分があります".into());
         }
@@ -153,6 +170,7 @@ impl MemberLoad {
             elem,
             dir,
             kind,
+            wall_arm_mm: [0.; 3],
             extent: MemberLoadExtent::FixedDistance,
             name: String::new(),
             source: LoadSource::Manual,
@@ -179,7 +197,10 @@ impl MemberLoad {
     /// 材長・位置 `[mm]` と作用区分を検証する。固定距離は支間内、分布は a < b が必要。
     /// 材長は有限かつ 1e-9 mm より大きく、全長追従は利用者入力の全長等分布に限る。
     pub fn validate_extent(&self, length_mm: f64) -> Result<(), String> {
-        if self.extent == MemberLoadExtent::FixedDistance {
+        if matches!(self.extent, MemberLoadExtent::Following { .. }) && self.source.is_auto() {
+            return Err("位置追従は手入力荷重に限ります".into());
+        }
+        if self.extent != MemberLoadExtent::FullLengthUniform {
             if !length_mm.is_finite() || length_mm <= 1e-9 {
                 return Err(format!("材長 L={length_mm} mm が非有限または 1e-9 mm 以下のため荷重区間を保持できません"));
             }
@@ -218,6 +239,7 @@ impl MemberLoad {
             elem,
             dir,
             kind,
+            wall_arm_mm: [0.; 3],
             extent: MemberLoadExtent::FixedDistance,
             name: String::new(),
             source: LoadSource::Auto,
@@ -672,7 +694,9 @@ impl Model {
         if let Some(cfg) = &self.load_cfg {
             cfg.validate_member_weight_refs(self)?;
         }
-        Ok(())
+        self.weight_settings
+            .validate(self)
+            .map_err(crate::error::CoreError::InvalidInput)
     }
 
     /// 全荷重ケースの部材荷重方向を計算用に検証する。失敗はケース・荷重・部材を付けて返す。
@@ -698,6 +722,14 @@ impl Model {
                 let length_mm = self
                     .element(load.elem)
                     .map_or(0.0, |e| self.member_length(e));
+                if matches!(load.extent, MemberLoadExtent::Following { .. })
+                    && self.resolved_load_kind(load.elem, &load.extent, &load.kind)? != load.kind
+                {
+                    return Err(format!(
+                        "{} 部材 #{} 荷重位置が参照先と一致しません",
+                        case.name, load.elem.0
+                    ));
+                }
                 load.validate_extent(length_mm).map_err(|reason| {
                     format!(
                         "荷重ケース {} ({}) member[{}] 部材 {}: {}",

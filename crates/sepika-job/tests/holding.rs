@@ -200,3 +200,33 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
     assert!(output.source.is_none());
     assert!(output.evidence.is_none());
 }
+
+#[test]
+fn 鉄骨柱脚は未入力だけで採用を保留せず割当後に未確認項目と符号を示す() {
+    use sepika_core::ids::SectionId;
+    use sepika_core::model::{ColumnBaseKind, ColumnBaseSpec, Model, SectionBase};
+    use sepika_design_jp::secondary::adoption::adoption_reasons;
+
+    let reasons = |m: &Model| adoption_reasons(m, m, SeismicDir::X, None, false, None).join("");
+    let mut model = fixture::steel_panel_model();
+    assert!(!reasons(&model).contains("柱脚"));
+    model.column_bases.push(ColumnBaseSpec {
+        mark: "B1".into(),
+        kind: ColumnBaseKind::Exposed,
+        product: None,
+        plate_mm: None,
+        anchors: None,
+        detail_mm: None,
+        springs: None,
+    });
+    for section in [SectionId(0), SectionId(1)] {
+        model.section_bases.push(SectionBase {
+            section,
+            mark: "B1".into(),
+        });
+    }
+    let result = reasons(&model);
+    assert!(result.contains("S柱 ID 0: 柱脚 B1"), "{result}");
+    assert!(result.contains("耐力・接合部の性能・認定条件等は未確認"));
+    assert!(!result.contains("S柱 ID 1: 柱脚 B1"));
+}

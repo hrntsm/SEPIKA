@@ -29,11 +29,11 @@ pub use rigid_floor::rigid_floor_response;
 pub use config::{AiMode, SeismicCfg, SeismicDir};
 pub use seismic::{
     approximate_period_s, base_elevation, build_seismic_load_case_from_model,
-    build_standard_seismic_cases, building_height_mm, ground_elevation,
-    seismic_distribution_and_layers, seismic_distribution_for_model, seismic_layer_resultants,
-    standard_seismic_cases, steel_height_ratio, validate_basement_ground,
-    validate_standard_seismic_diaphragms, SeismicDistribution, SeismicForceResultant,
-    SeismicLayerResultant,
+    build_standard_seismic_cases, building_height_mm, ground_elevation, is_empty_lateral_case,
+    missing_seismic_horizontal_load, seismic_distribution_and_layers,
+    seismic_distribution_for_model, seismic_layer_resultants, standard_seismic_cases,
+    steel_height_ratio, validate_basement_ground, validate_standard_seismic_diaphragms,
+    SeismicDistribution, SeismicForceResultant, SeismicLayerResultant,
 };
 
 /// 解析が実際に解いた荷重ケースまたは組合せ。
@@ -132,7 +132,14 @@ impl<'m> Analysis<'m> {
         } else {
             Some(&self.reference_stiffness)
         };
-        solve_static_case(self.model, &self.dofmap, &self.reducer, load_case, fixed)
+        solve_static_case(
+            self.model,
+            &self.dofmap,
+            &self.reducer,
+            load_case,
+            fixed,
+            None,
+        )
     }
 
     /// 標準 EX/EY を解き、壁負担割合の代わりに各層下端を横切る要素の水平力を返す。

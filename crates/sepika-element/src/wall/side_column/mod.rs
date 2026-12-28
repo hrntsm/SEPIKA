@@ -56,6 +56,8 @@ mod tests {
             },
             rigid: RigidZone::default(),
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
+            column_base: None,
+            post_restraints: None,
             torsion_release: [false, false],
             full_span_girder_loads: false,
             eval_sections: vec![0.0, 0.5, 1.0],

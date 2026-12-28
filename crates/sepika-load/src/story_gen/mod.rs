@@ -66,7 +66,7 @@ pub use generate::{
     generate_stories, generate_stories_multi, generate_stories_with_opts,
     generate_stories_with_synced_self_weight, StoryGenResult,
 };
-pub(crate) use self_weight_calc::{enumerate_self_weight, SelfWeightItem};
+pub(crate) use self_weight_calc::{enumerate_self_weight, finish_perimeter, SelfWeightItem};
 
 #[cfg(test)]
 use crate::simple_beam::static_reactions;

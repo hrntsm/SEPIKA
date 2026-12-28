@@ -1,0 +1,2234 @@
+use super::*;
+use crate::editing::attributes::{self, Fields, Property};
+use crate::editing::{self, Draft, RegionId, Snap, Tool};
+use crate::editing::{connections, foundation, loads, weights};
+mod column_base_panel;
+mod levels_panel;
+use crate::editing::column_base;
+use crate::editing::levels;
+mod foundation_panel;
+mod weights_panel;
+use anyhow::{Result, anyhow, bail, ensure};
+use sepika_app::model::FrameConnection;
+use sepika_app::{
+    edit::{CopyStory, CopyTargets, SnapPoint},
+    ids::{NodeId, SectionId},
+    model::FrameSectionUse,
+};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Command {
+    Begin(Tool),
+    Load(loads::Pick),
+    Weight(weights::Pick),
+    Foundation(foundation::Pick),
+    ColumnBase(column_base::Pick),
+    Levels(levels::Pick),
+    SharedResize,
+    ProfileEnd(usize),
+    SpliceSpec(usize),
+    EdgeRow(usize),
+    NewEdge(usize),
+    OpeningMark(usize, usize),
+    SpliceOrigin(&'static str),
+    ProfileField(usize),
+    RemoveSetting,
+    Save(bool),
+    History(bool),
+    Section(Option<SectionId>),
+    Choice(usize),
+    Direction(bool),
+    PostMode(bool),
+    PostPreset([bool; 6]),
+    Continuous,
+    Target(usize),
+    Apply,
+    Cancel,
+    Proceed,
+    Clear,
+    Toggle(usize),
+    Check(usize),
+    RepairRow(usize),
+}
+pub(super) enum Guard {
+    Close,
+    Open,
+    New(Box<Project>),
+    Overwrite(PathBuf),
+}
+
+#[derive(Default)]
+pub(super) struct Editor {
+    pub tool: Option<Tool>,
+    loads: loads::Form,
+    weights: weights::Form,
+    foundation: foundation::Form,
+    column_base: column_base::Form,
+    levels: levels::Form,
+    pub guard: Option<Guard>,
+    section: Option<SectionId>,
+    first: Option<Snap>,
+    binding: Option<connections::Binding>,
+    second_start: Option<editing::brace::End>,
+    first_brace: Option<sepika_app::ids::ElemId>,
+    end: Option<Snap>,
+    pub hover: Option<Snap>,
+    source: Option<View>,
+    areas: Vec<RegionId>,
+    mode: usize,
+    continuous: bool,
+    y_direction: bool,
+    frame_post: bool,
+    targets: [bool; 4],
+    target: usize,
+    draft: Draft,
+    pub(super) profile_preview: Option<editing::profile::Preview>,
+    profile_field: Option<(usize, bool)>,
+    edge_row: Option<usize>,
+    repairs: Vec<connections::Repair>,
+    fields: Fields,
+}
+impl Editor {
+    fn edge_fields(&mut self, form: editing::edge::Form) -> String {
+        self.edge_row = form.row;
+        self.mode = form.mode;
+        self.target = form.continuity;
+        self.targets[0] = form.replace;
+        self.y_direction = form.left;
+        self.section = form.section;
+        form.input
+    }
+    pub(super) fn edit_field(&mut self, command: &mut String, key: &str) -> bool {
+        let Some((index, replace)) = self.profile_field else {
+            return false;
+        };
+        let last = if self.target == 3 { 3 } else { 2 };
+        if key.trim().is_empty() && !key.is_empty() {
+            self.profile_field = Some(((index + 1) % (last + 1), true));
+            return true;
+        }
+        let mut values: Vec<_> = command.split_whitespace().map(str::to_owned).collect();
+        if values.len() <= index {
+            values.resize(index + 1, "…".into())
+        }
+        let field = &mut values[index];
+        if replace || field == "…" {
+            field.clear()
+        }
+        if key.is_empty() {
+            field.pop();
+        } else {
+            field.push_str(key)
+        }
+        if field.is_empty() && index != last {
+            field.push('…')
+        }
+        *command = values.join(" ").trim_end().to_owned();
+        self.profile_field = Some((index, false));
+        true
+    }
+    pub(super) fn reset_draft(&mut self) {
+        self.profile_preview = None;
+        self.first = None;
+        self.binding = None;
+        self.second_start = None;
+        self.end = None;
+        self.hover = None;
+        self.source = None;
+        self.areas.clear();
+        self.draft = Draft::default();
+    }
+    pub(super) fn input_changed(&mut self) {
+        self.loads.delete = false;
+        self.repairs.clear();
+        if !self.draft.ops.is_empty() {
+            self.reset_draft()
+        }
+    }
+    fn load_profile(&mut self, s: &State, mode: usize) -> Result<String> {
+        let (input, face, alignment) = editing::profile::fields(s, mode)?;
+        self.profile_field = None;
+        self.mode = mode;
+        self.targets[0] = face;
+        self.target = alignment;
+        Ok(input)
+    }
+    pub(super) fn in_progress(&self) -> bool {
+        self.first.is_some() || !self.draft.ops.is_empty()
+    }
+    pub(super) fn selection_changed(&mut self, s: &State) {
+        if matches!(
+            self.tool,
+            Some(
+                Tool::Assign
+                    | Tool::Ends
+                    | Tool::Offset
+                    | Tool::Delete
+                    | Tool::Resize
+                    | Tool::Duplicate
+            )
+        ) {
+            self.reset_draft();
+            if self.tool == Some(Tool::Resize) {
+                self.mode = usize::from(editing::story_resize_member(s).is_some());
+            }
+            self.section = if self.tool == Some(Tool::Assign) {
+                s.selected.and_then(|i| s.project.members[i].sections[1])
+            } else {
+                None
+            };
+        }
+    }
+    pub(super) fn set_section_for_story(&mut self, s: &State) {
+        if !self.drawing() {
+            return;
+        }
+        if let Some(usage) = self.usage(s) {
+            let floor = s.project.level(s.level);
+            self.section = s
+                .project
+                .model()
+                .sections
+                .iter()
+                .filter(|sec| sec.frame_use == Some(usage))
+                .filter(|sec| sec.floor.as_deref().is_none_or(|name| name == floor))
+                .min_by_key(|sec| {
+                    (
+                        sec.floor.is_none(),
+                        self.tool == Some(Tool::Brace)
+                            && sec.name.starts_with("HBR") != (s.view == View::Plan),
+                    )
+                })
+                .map(|s| s.id)
+        }
+    }
+    fn usage(&self, s: &State) -> Option<FrameSectionUse> {
+        let t = self.tool?;
+        if t == Tool::Post && self.frame_post {
+            return Some(FrameSectionUse::Column);
+        }
+        if matches!(t, Tool::Assign | Tool::Ends) {
+            editing::member_usage(&s.project, &s.project.members[s.selected?])
+        } else {
+            t.usage()
+        }
+    }
+    pub(super) fn drawing(&self) -> bool {
+        self.tool.is_some_and(|t| {
+            t.line()
+                || t.area()
+                || t == Tool::Loads(loads::Kind::Nodal)
+                || t == Tool::Levels && self.levels.field.picking()
+                || t == Tool::Foundation && self.foundation.picking()
+                || matches!(t, Tool::Weight(_)) && self.weights.picking()
+        })
+    }
+    pub(super) fn overlay(&self, s: &State, view: View, sheet: &mut Sheet) {
+        let Some(t) = self.tool else { return };
+        if t == Tool::Loads(loads::Kind::Member)
+            && let Ok(e) = loads::primary(s)
+            && let Ok([a, b]) = s.project.model().member_load_ends_mm(e.id)
+        {
+            for (pt, name) in [(a, "i"), (b, "j")] {
+                sheet.note(sheet.map(pt), name, false, None);
+            }
+            let length_mm = sepika_app::geometry::vec3::dist(a, b);
+            if length_mm > 0. {
+                let at = |x: f64| std::array::from_fn(|j| a[j] + (b[j] - a[j]) * x / length_mm);
+                let c = &s.project.model().load_cases[self.loads.case];
+                for (index, l) in c.manual_member().filter(|(_, l)| l.elem == e.id) {
+                    let color = if Some(index) == self.loads.row {
+                        ORANGE
+                    } else {
+                        0x207594
+                    };
+                    match l.kind {
+                        sepika_app::model::MemberLoadKind::Point { a, .. } => {
+                            sheet.marker(at(a), 11., color)
+                        }
+                        sepika_app::model::MemberLoadKind::Distributed { a, b, .. } => {
+                            sheet.trace(&[at(a), at(b)], color, 3.);
+                            sheet.marker(at(a), 7., color);
+                            sheet.marker(at(b), 7., color);
+                        }
+                    }
+                }
+            }
+        }
+        if t == Tool::Levels
+            && self.levels.field.picking()
+            && let Some(story) = s.project.model().stories.get(self.levels.index)
+        {
+            let model = s.project.model();
+            let groups = levels::groups(model, story.id);
+            let mut owners: std::collections::HashMap<_, _> = model
+                .floor_nodes(story.id)
+                .into_iter()
+                .map(|n| (n, None))
+                .collect();
+            for (i, g) in groups.iter().enumerate() {
+                for n in &g.nodes {
+                    if let Some(owner) = owners.get_mut(n) {
+                        *owner = Some(i);
+                    }
+                }
+            }
+            for i in 0..sheet.sites.len() {
+                let a = sheet.sites[i];
+                let SnapPoint::Node(n) = a.point else {
+                    continue;
+                };
+                let Some(owner) = owners.get(&n) else {
+                    continue;
+                };
+                let selected = self.levels.nodes.contains(&n);
+                let color = match owner {
+                    _ if selected => ORANGE,
+                    None => 0x949a9d,
+                    Some(k) if *k == self.levels.group => 0x238e87,
+                    _ => 0x6685b5,
+                };
+                sheet.marker(a.mm, if selected { 14. } else { 8. }, color);
+                if owners.len() <= 32 || selected {
+                    let [x, y] = sheet.map(a.mm);
+                    let group = owner.map_or_else(|| "解除".into(), |k| format!("D{}", k + 1));
+                    sheet.note([x + 9., y - 12.], format!("{group} N{}", n.0), false, None);
+                }
+            }
+        }
+        if t == Tool::Loads(loads::Kind::Nodal)
+            || t == Tool::Foundation && self.foundation.picking()
+            || matches!(t, Tool::Weight(_)) && self.weights.picking()
+        {
+            let chosen = if matches!(t, Tool::Weight(_)) {
+                self.weights.node
+            } else {
+                self.loads.node
+            };
+            for i in 0..sheet.sites.len() {
+                let a = sheet.sites[i];
+                if let SnapPoint::Node(n) = a.point {
+                    let selected = if t == Tool::Foundation {
+                        self.foundation.nodes.contains(&n)
+                    } else {
+                        chosen == Some(n)
+                    };
+                    if selected {
+                        sheet.marker(a.mm, 14., ORANGE)
+                    } else {
+                        sheet.marker(a.mm, 6., 0x5393ad)
+                    }
+                }
+            }
+        }
+        if t.line() {
+            for i in 0..sheet.sites.len() {
+                let a = sheet.sites[i];
+                sheet.marker(
+                    a.mm,
+                    if matches!(a.point, SnapPoint::Node(_)) {
+                        6.
+                    } else {
+                        3.
+                    },
+                    0x5393ad,
+                );
+            }
+            if let Some(a) = self.first {
+                sheet.marker(a.mm, 10., ORANGE);
+                if let Some((q, _)) = &self.second_start {
+                    sheet.marker(q.mm, 10., ORANGE);
+                    if let Some(b) = self.hover
+                        && self.end.is_none()
+                    {
+                        sheet.trace(&[q.mm, b.mm], 0x3381ca, 2.);
+                    }
+                }
+                if let Some(b) = self.hover
+                    && self.end.is_none()
+                {
+                    sheet.trace(&[a.mm, b.mm], 0x3381ca, 2.)
+                }
+            }
+            if let Some(a) = self.hover {
+                sheet.marker(a.mm, 9., 0x178bdd)
+            }
+        }
+        if t.area()
+            && ((matches!(t, Tool::Beam | Tool::Slab) && view == View::Plan)
+                || (matches!(t, Tool::Wall | Tool::Post) && view == View::Elevation))
+        {
+            for r in editing::regions(s, view) {
+                sheet.trace(
+                    &r.points,
+                    if r.state == "版なし" {
+                        0xba8049
+                    } else {
+                        0x5ba898
+                    },
+                    1.5,
+                );
+                if !r.points.is_empty() {
+                    let mid = std::array::from_fn(|k| {
+                        r.points.iter().map(|q| q[k]).sum::<f64>() / r.points.len() as f64
+                    });
+                    let [x, y] = sheet.map(mid);
+                    let polygon = r.points.iter().map(|&q| sheet.map(q)).collect::<Vec<_>>();
+                    if matches!(t, Tool::Slab | Tool::Wall)
+                        && let Some(pos) =
+                            [[x, y], [x, y - 24.], [x, y + 24.]]
+                                .into_iter()
+                                .find(|&pos| {
+                                    sheet.rect.contains(pos)
+                                        && crate::pick::polygon_contains(&polygon, pos)
+                                        && !sheet.notes.iter().any(|n| {
+                                            (pos[0] - n.point[0]).abs() < 42.
+                                                && (pos[1] - n.point[1]).abs() < 20.
+                                        })
+                                })
+                    {
+                        let name = if self.areas.contains(&r.id) {
+                            "選択中"
+                        } else {
+                            r.state
+                        };
+                        sheet.note(pos, name, false, None);
+                    } else {
+                        sheet.marker(
+                            mid,
+                            6.,
+                            if r.state == "割当済" {
+                                0x265d50
+                            } else {
+                                0x5e8acf
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        if t == Tool::Repair {
+            for r in &self.repairs {
+                if view == View::Orbit
+                    || s.project
+                        .members
+                        .iter()
+                        .any(|m| m.element == Some(r.source.index()) && s.visible(m, view))
+                {
+                    sheet.marker(r.new_mm, 10., if r.checked { ORANGE } else { 0x207594 });
+                }
+            }
+        }
+        if self.source.is_none_or(|v| v == view) || view == View::Orbit {
+            for l in &self.draft.lines {
+                if let [pt] = l[..] {
+                    sheet.marker(pt, 14., ORANGE)
+                } else {
+                    sheet.trace(l, 0xe0641e, 4.5);
+                }
+            }
+        }
+    }
+}
+
+impl Shell {
+    pub(super) fn note_build(&mut self, result: Result<String>, cx: &mut Context<Self>) {
+        let msg = match result {
+            Ok(v) => v,
+            Err(e) => {
+                self.state.dock = Dock::Command;
+                format!("Error　{e}")
+            }
+        };
+        if !msg.is_empty() {
+            self.log(msg)
+        }
+        self.dirty = true;
+        cx.notify()
+    }
+    pub(super) fn ask(&mut self, guard: Guard, cx: &mut Context<Self>) {
+        self.editor.guard = Some(guard);
+        self.state.expanded = false;
+        self.state.inspect = true;
+        self.dirty = true;
+        cx.notify();
+    }
+    fn persist(&mut self, path: PathBuf) -> Result<String> {
+        self.state.project.save(path)?;
+        crate::prefs::save(&self.state)?;
+        Ok(format!("保存しました　{}", self.state.project.title))
+    }
+    fn request_save(&mut self, as_new: bool, cx: &mut Context<Self>) -> Result<String> {
+        let path = self.state.project.path.clone();
+        if !as_new && let Some(p) = path {
+            self.ask(Guard::Overwrite(p), cx);
+            return Ok(String::new());
+        }
+        let dir = path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        let prompt = cx.prompt_for_new_path(&dir, Some("建物.ovika"));
+        self.loading = true;
+        cx.spawn(async move |this, cx| {
+            let result = prompt.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.loading = false;
+                let msg = match result {
+                    Ok(Ok(Some(mut path))) => {
+                        if !path
+                            .extension()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("ovika"))
+                        {
+                            path.as_mut_os_string().push(".ovika")
+                        }
+                        if path.exists() {
+                            shell.ask(Guard::Overwrite(path), cx);
+                            Ok(String::new())
+                        } else {
+                            shell.persist(path)
+                        }
+                    }
+                    Ok(Ok(None)) => Ok("保存を取り消しました".into()),
+                    _ => Err(anyhow!("保存先を選択できません")),
+                };
+                shell.note_build(msg, cx)
+            });
+        })
+        .detach();
+        Ok(String::new())
+    }
+    fn install_new(&mut self, p: Project) {
+        let _ = crate::prefs::save(&self.state);
+        self.state.load(p);
+        self.state.stage = 0;
+        self.editor = Editor::default();
+        self.command.clear();
+        self.previous.clear();
+        self.before_pick = None;
+        self.table_scroll = Default::default();
+        self.sheets.clear();
+        self.drag = None;
+        self.picking = None;
+    }
+    pub(super) fn refresh_after_edit(&mut self, keys: &[String]) {
+        let s = &mut self.state;
+        s.set_level(
+            s.level
+                .min(s.project.model().stories.len().saturating_sub(1)),
+        );
+        s.set_axis(s.axis);
+        let ids = s
+            .project
+            .members
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| keys.contains(&m.key).then_some(i))
+            .collect::<Vec<_>>();
+        s.select(ids, Selection::Replace);
+        s.hover = None;
+        if let Some(i) = s.selected {
+            self.table_scroll
+                .scroll_to_item(i, gpui::ScrollStrategy::Center)
+        }
+        self.before_pick = None;
+        self.sheets.clear();
+        self.command.clear();
+        self.picking = None;
+    }
+    pub(super) fn build_action(
+        &mut self,
+        action: Command,
+        cx: &mut Context<Self>,
+    ) -> Result<String> {
+        use Command::*;
+        ensure!(!self.loading, "ファイル操作中です");
+        match action {
+            Proceed => match self.editor.guard.take() {
+                Some(Guard::Open) => {
+                    self.choose_file(cx);
+                    return Ok(String::new());
+                }
+                Some(Guard::New(p)) => {
+                    self.install_new(*p);
+                    return Ok("新規物件を作成しました".into());
+                }
+                Some(Guard::Overwrite(p)) => return self.persist(p),
+                _ => return Ok(String::new()),
+            },
+            Cancel => {
+                if self.editor.guard.take().is_none() {
+                    self.editor = Editor::default();
+                    self.command.clear();
+                }
+                return Ok("取消".into());
+            }
+            _ if self.editor.guard.is_some() => bail!("確認中の操作を完了してください"),
+            Save(as_new) => {
+                ensure!(
+                    !self.editor.in_progress(),
+                    "プレビューを確定または取消してから保存してください"
+                );
+                return self.request_save(as_new, cx);
+            }
+            History(redo) => {
+                self.state.project.history(redo)?;
+                self.editor = Editor::default();
+                self.refresh_after_edit(&[]);
+                return Ok(if redo {
+                    "やり直しました"
+                } else {
+                    "元に戻しました"
+                }
+                .into());
+            }
+            ProfileEnd(mode) => {
+                if self
+                    .state
+                    .selected
+                    .is_some_and(|i| self.state.project.members[i].kind == "大梁")
+                {
+                    self.build_action(Begin(Tool::Profile), cx)?;
+                    self.command = self.editor.load_profile(&self.state, mode)?;
+                    return Ok("端部断面長とハンチ長を入力してください".into());
+                }
+                self.build_action(Begin(Tool::Ends), cx)?;
+                self.editor.mode = mode;
+                return Ok("割当断面を選んでください".into());
+            }
+            SpliceOrigin(prefix) => {
+                if self.command == "clear" {
+                    self.command.clear();
+                }
+                if !self.command.is_empty() && !self.command.ends_with(' ') {
+                    self.command.push(' ');
+                }
+                self.command.push_str(prefix);
+            }
+            SpliceSpec(pos) => {
+                self.build_action(Begin(Tool::Splice), cx)?;
+                self.build_action(Choice(pos + 1), cx)?;
+                return Ok("継手仕様を入力してください".into());
+            }
+            OpeningMark(row, index) => {
+                let mark = &self.state.project.model().wall_layouts[row].openings[index].mark;
+                self.command = format!("{mark} ");
+            }
+            NewEdge(mode) => {
+                self.build_action(Begin(Tool::Edge), cx)?;
+                if self.editor.edge_row.is_none() {
+                    self.editor.mode = mode;
+                }
+            }
+            EdgeRow(i) => {
+                self.command = self
+                    .editor
+                    .edge_fields(editing::edge::fields(&self.state, Some(i))?);
+            }
+            ProfileField(index) => {
+                if self.command == "clear" {
+                    self.command.clear()
+                }
+                self.editor.profile_field = Some((index, true));
+            }
+            RemoveSetting => {
+                self.editor.profile_field = None;
+                self.command = "clear".into();
+            }
+            SharedResize => {
+                self.build_action(Begin(Tool::Resize), cx)?;
+                self.editor.mode = 0;
+                return Ok("共有先すべての寸法を変更します。対象を確認してください".into());
+            }
+            Levels(pick) => {
+                if let Some(input) = self.editor.levels.pick(self.state.project.model(), pick)? {
+                    self.command = input
+                }
+                if let levels::Pick::Story(i) = pick {
+                    self.state.set_level(i);
+                    self.sheets.clear();
+                }
+            }
+            ColumnBase(pick) => {
+                self.command = self.editor.column_base.pick(
+                    self.state.project.model(),
+                    pick,
+                    &self.command,
+                )?;
+            }
+            Foundation(pick) => {
+                if let Some(input) = self.editor.foundation.pick(&self.state, pick)? {
+                    self.command = input;
+                }
+            }
+            Weight(pick) => {
+                if let Some(input) = self.editor.weights.pick(&self.state, pick)? {
+                    self.command = input;
+                }
+            }
+            Load(pick) => {
+                let Some(Tool::Loads(k)) = self.editor.tool else {
+                    bail!("荷重を選んでください")
+                };
+                if let Some(input) = self.editor.loads.pick(&self.state, k, pick)? {
+                    self.command = input;
+                }
+            }
+            Begin(t) => {
+                self.state.stage = usize::from(matches!(t, Tool::Loads(_) | Tool::Weight(_)));
+                self.state.inspect = true;
+                self.state.expanded = false;
+                self.state.dock = Dock::Command;
+                self.command.clear();
+                self.before_pick = None;
+                self.state.hover = None;
+                let s = &mut self.state;
+                let mut editor = Editor {
+                    tool: Some(t),
+                    targets: [true, false, false, false],
+                    target: if s.level == 0 { 1 } else { s.level - 1 },
+                    ..Default::default()
+                };
+                if matches!(t, Tool::Wall | Tool::Post) && s.layout != Layout::Triple {
+                    s.view = View::Elevation
+                }
+                if matches!(t, Tool::Slab | Tool::Beam | Tool::Edge) && s.layout != Layout::Triple {
+                    s.view = View::Plan
+                }
+                editor.set_section_for_story(s);
+                if t == Tool::Edge {
+                    self.command = editor.edge_fields(editing::edge::fields(s, None)?);
+                }
+                if matches!(t, Tool::Beam | Tool::Post) {
+                    editor.mode = 2
+                }
+                if t == Tool::Offset {
+                    editor.mode = 2
+                }
+                if t == Tool::Brace {
+                    editor.targets = [false; 4];
+                    if s.selection.len() == 1
+                        && let Some(i) = s.selected
+                        && s.project.members[i].kind == "ブレース"
+                    {
+                        editor.first_brace = s.project.members[i]
+                            .element
+                            .map(|j| sepika_app::ids::ElemId(j as u32));
+                    }
+                }
+                if t == Tool::Crossing {
+                    let ids = connections::selected_pair(s)?;
+                    editor.targets = [false; 4];
+                    for c in &s.project.model().frame_connections {
+                        if let FrameConnection::Crossing {
+                            members,
+                            transfer,
+                            buckling_restraint,
+                        } = c
+                            && ids.iter().all(|m| members.contains(m))
+                        {
+                            editor.targets[0] = *transfer;
+                            editor.targets[1] = *buckling_restraint;
+                        }
+                    }
+                }
+                if t == Tool::Levels {
+                    editor.levels = levels::Form::begin(s.level);
+                }
+                if t == Tool::ColumnBase {
+                    editor.column_base = column_base::Form::begin(s);
+                }
+                if t == Tool::Foundation {
+                    (editor.foundation, self.command) = foundation::Form::begin(s);
+                }
+                if let Tool::Weight(extra) = t {
+                    (editor.weights, self.command) = weights::Form::begin(s, extra);
+                }
+                if let Tool::Loads(k) = t {
+                    (editor.loads, self.command) = loads::Form::begin(s, k)?;
+                }
+                if let Tool::Attribute(Property::Support(side)) = t
+                    && let Ok(e) = loads::primary(s)
+                    && s.project.model().foundations.at(e.nodes[side]).is_some()
+                {
+                    editor.tool = Some(Tool::Foundation);
+                    self.command = editor
+                        .foundation
+                        .pick(s, foundation::Pick::Ends(side))?
+                        .unwrap_or_default();
+                    self.editor = editor;
+                    return Ok("基礎に割当済みです。支点条件を選んで再割当できます".into());
+                }
+                if let Tool::Attribute(a) = t {
+                    editor.fields = a.fields(s, 0)?;
+                    editor.mode = editor.fields.mode;
+                    self.command = std::mem::take(&mut editor.fields.input);
+                }
+                if t == Tool::Resize {
+                    editor.mode = usize::from(editing::story_resize_member(s).is_some());
+                    self.command = editing::dimensions(s)?.2
+                }
+                if t == Tool::Splice {
+                    editor.mode = if s.selection.len() > 1 {
+                        editing::splice::GROUP
+                    } else {
+                        0
+                    };
+                    self.command = editing::splice::fields(s, editor.mode)?;
+                }
+                if t == Tool::Profile {
+                    self.command = editor.load_profile(s, 0)?;
+                    if !self.detached {
+                        s.dock = Dock::Sections;
+                    }
+                    s.section_drawing = true;
+                }
+                if editor.drawing() {
+                    s.select([], Selection::Replace)
+                }
+                if t == Tool::Ends {
+                    editor.section = None
+                }
+                if t == Tool::Assign {
+                    editor.section = s.selected.and_then(|i| s.project.members[i].sections[1])
+                }
+                if t == Tool::New {
+                    self.command = "6000,9000,6000 / 6000,6000 / 3600,3600,3600".into()
+                }
+                self.editor = editor;
+                return Ok(format!("{}　設定を確認して入力してください", t.name()));
+            }
+            RepairRow(i) => {
+                self.editor.repairs[i].checked = !self.editor.repairs[i].checked;
+            }
+            Clear => {
+                self.editor.profile_field = None;
+                self.editor.repairs.clear();
+                self.editor.reset_draft();
+                self.command.clear();
+                return Ok("入力点を解除しました".into());
+            }
+            Section(id) => self.editor.section = id,
+            Choice(i) => {
+                if self.editor.tool == Some(Tool::Splice) {
+                    self.command = editing::splice::fields(&self.state, i)?;
+                }
+                if self.editor.tool == Some(Tool::Profile) {
+                    self.command = self.editor.load_profile(&self.state, i)?;
+                }
+                if let Some(Tool::Attribute(
+                    a @ (Property::Opening
+                    | Property::BraceJoint
+                    | Property::Cuts
+                    | Property::Bars
+                    | Property::SlitFactors),
+                )) = self.editor.tool
+                {
+                    self.editor.fields = a.fields(&self.state, i)?;
+                    self.command = std::mem::take(&mut self.editor.fields.input);
+                }
+                self.editor.mode = i;
+            }
+            Check(i) => self.editor.fields.checked[i] = !self.editor.fields.checked[i],
+            Target(i) => {
+                if self.editor.tool == Some(Tool::Profile) && (i == 3) != (self.editor.target == 3)
+                {
+                    self.editor.profile_field = None;
+                    let mut values: Vec<_> = self.command.split_whitespace().collect();
+                    if values.len() >= 3 {
+                        if i == 3 {
+                            values.insert(2, "0")
+                        } else {
+                            values.remove(2);
+                        }
+                        self.command = values.join(" ");
+                    }
+                }
+                self.editor.target = i;
+            }
+            Toggle(i) => self.editor.targets[i] = !self.editor.targets[i],
+            Direction(y) => self.editor.y_direction = y,
+            PostMode(frame) => {
+                self.editor.frame_post = frame;
+                self.editor.set_section_for_story(&self.state);
+            }
+            PostPreset(fixed) => self.editor.fields.checked[..6].copy_from_slice(&fixed),
+            Continuous => {
+                self.editor.continuous = !self.editor.continuous;
+                return Ok("連続配置を切り替えました".into());
+            }
+            Apply => return self.submit_build(cx),
+        }
+        self.editor.reset_draft();
+        Ok("設定を変更しました".into())
+    }
+    fn submit_build(&mut self, cx: &mut Context<Self>) -> Result<String> {
+        let t = self
+            .editor
+            .tool
+            .ok_or_else(|| anyhow!("作業を選択してください"))?;
+        if t == Tool::New {
+            let p = editing::frame(&self.command, self.editor.mode)?;
+            if self.state.project.unsaved() {
+                self.ask(Guard::New(Box::new(p)), cx);
+                return Ok("未保存の変更があります".into());
+            }
+            self.install_new(p);
+            return Ok("新規物件を作成しました".into());
+        }
+        if t.line() && !self.command.is_empty() {
+            let model = self.state.project.model();
+            let raw = self.command.trim();
+            if raw.contains(':') && matches!(t, Tool::Girder | Tool::Brace) {
+                let (q, binding) = connections::reference(model, raw)?;
+                self.command.clear();
+                return self.draw_point(q, self.state.view, Some(binding));
+            }
+            let q = if let Some(id) = raw.strip_prefix('#') {
+                let id = NodeId(id.parse()?);
+                let n = model
+                    .node(id)
+                    .ok_or_else(|| anyhow!("節点番号を確認してください"))?;
+                Snap {
+                    mm: n.coord,
+                    point: SnapPoint::Node(id),
+                }
+            } else {
+                let relative = raw.starts_with('@');
+                let mut mm = editing::numbers::<3>(raw.trim_start_matches('@'))?;
+                if relative {
+                    let a = self
+                        .editor
+                        .first
+                        .ok_or_else(|| anyhow!("先に始点を指定してください"))?;
+                    for (x, y) in mm.iter_mut().zip(a.mm) {
+                        *x += y
+                    }
+                }
+                editing::point_at(model, mm)?
+            };
+            self.command.clear();
+            return self.draw_point(q, self.state.view, None);
+        }
+        if self.editor.draft.ops.is_empty() {
+            if t == Tool::Repair && self.editor.repairs.is_empty() {
+                self.editor.repairs = connections::candidates(&self.state, &self.command)?;
+                return Ok(format!(
+                    "修正候補 {} 件　修正する行を選択してください",
+                    self.editor.repairs.len()
+                ));
+            }
+            let e = &self.editor;
+            ensure!(!t.line() && !t.area(), "図面で配置位置を指定してください");
+            let draft = if t == Tool::Repair {
+                connections::repair(self.state.project.model(), &e.repairs)?
+            } else if t == Tool::Crossing {
+                connections::crossing(&self.state, e.targets[0], e.targets[1], e.mode == 1)?
+            } else if let Tool::Attachment(index) = t {
+                connections::change_attachment(&self.state, index, &self.command, e.mode == 1)?
+            } else if t == Tool::Levels {
+                levels::edit(&self.state, &e.levels, &self.command)?
+            } else if t == Tool::ColumnBase {
+                column_base::edit(&self.state, &e.column_base, &self.command)?
+            } else if t == Tool::Foundation {
+                foundation::edit(&self.state, &e.foundation, &self.command)?
+            } else if let Tool::Weight(_) = t {
+                weights::edit(&self.state, &e.weights, &self.command)?
+            } else if let Tool::Loads(k) = t {
+                loads::edit(&self.state, k, &e.loads, &self.command)?
+            } else if let Tool::Attribute(a) = t {
+                attributes::edit(&self.state, a, e.mode, e.fields.checked, &self.command)?
+            } else if t == Tool::Edge {
+                editing::edge::edit(
+                    &self.state,
+                    &editing::edge::Form {
+                        row: e.edge_row,
+                        mode: e.mode,
+                        continuity: e.target,
+                        replace: e.targets[0],
+                        left: e.y_direction,
+                        section: e.section,
+                        input: self.command.clone(),
+                    },
+                )?
+            } else if t == Tool::Splice {
+                editing::splice::edit(&self.state, e.mode, &self.command)?
+            } else if t == Tool::Profile {
+                let (d, preview) = editing::profile::edit(
+                    &self.state,
+                    e.mode,
+                    e.targets[0],
+                    e.target,
+                    &self.command,
+                )?;
+                self.editor.profile_preview = Some(preview);
+                if !self.detached {
+                    self.state.dock = Dock::Sections;
+                }
+                d
+            } else if t == Tool::Resize {
+                editing::resize(&self.state, &self.command, e.mode == 1)?
+            } else if t == Tool::Copy {
+                let m = self.state.project.model();
+                let [sections, loads, slabs, secondary] = e.targets;
+                let a = m
+                    .stories
+                    .get(self.state.level)
+                    .ok_or_else(|| anyhow!("複製元がありません"))?;
+                let b = m
+                    .stories
+                    .get(e.target)
+                    .ok_or_else(|| anyhow!("複製先を指定してください"))?;
+                ensure!(a.id != b.id, "異なる階を指定してください");
+                let op = CopyStory {
+                    from: a.id,
+                    to: vec![b.id],
+                    targets: CopyTargets {
+                        sections,
+                        loads,
+                        slabs,
+                        secondary,
+                    },
+                    overwrite: false,
+                };
+                let report = op.preview(m);
+                if let Some(reason) = report.rejection {
+                    bail!("{reason}")
+                }
+                ensure!(
+                    report.changed(),
+                    "複製できる対象がありません。既存の入力は保持します"
+                );
+                Draft {
+                    ops: vec![Box::new(op)],
+                    text: format!(
+                        "{} → {}　断面 {}　荷重 {}　床 {}　二次部材 {}　除外 {}",
+                        a.name,
+                        b.name,
+                        report.sections_assigned,
+                        report.loads_copied,
+                        report.slabs_created,
+                        report.secondary_created,
+                        report.skipped
+                    ),
+                    ..Default::default()
+                }
+            } else {
+                editing::selected(&self.state, t, e.section, e.mode, &self.command)?
+            };
+            let msg = format!("{}　確認後に Enter で確定", draft.text);
+            self.editor.draft = draft;
+            return Ok(msg);
+        }
+        let draft = std::mem::take(&mut self.editor.draft);
+        let proceed = self.editor.continuous;
+        let last = self.editor.end;
+        self.editor.reset_draft();
+        let result = self.state.project.commit(draft.ops, t.name());
+        result?;
+        self.refresh_after_edit(&draft.select);
+        if !proceed {
+            self.editor = Editor::default()
+        } else if matches!(t, Tool::Girder | Tool::Brace)
+            && let Some(end) = last
+        {
+            self.editor.first = Some(editing::point_at(self.state.project.model(), end.mm)?);
+        }
+        Ok(format!("確定　{}", draft.text))
+    }
+
+    pub(super) fn draw_point(
+        &mut self,
+        q: Snap,
+        view: View,
+        binding: Option<connections::Binding>,
+    ) -> Result<String> {
+        let e = &mut self.editor;
+        let t = e.tool.unwrap();
+        ensure!(
+            e.draft.ops.is_empty(),
+            "Enter で確定するか、入力点を解除してください"
+        );
+        let (a, b) = if t == Tool::Column && view == View::Plan {
+            (editing::below(&self.state, q)?, q)
+        } else if let Some(a) = e.first {
+            (a, q)
+        } else {
+            e.first = Some(q);
+            e.binding = binding;
+            e.source = Some(view);
+            return Ok(if t == Tool::Brace && (2..=5).contains(&e.mode) {
+                "もう一方の始点を指定してください"
+            } else {
+                "始点を指定しました。終点を選択してください"
+            }
+            .into());
+        };
+        let mut draft = if t == Tool::Brace && e.mode == 1 {
+            editing::brace::cross(
+                &self.state.project,
+                [(a, e.binding.clone()), (b, binding)],
+                e.section,
+                e.targets,
+            )?
+        } else if t == Tool::Brace && (2..=5).contains(&e.mode) {
+            let Some(second) = e.second_start.clone() else {
+                e.second_start = Some((q, binding));
+                return Ok("2本が集まる柱・大梁の取付位置を指定してください".into());
+            };
+            editing::brace::converging(
+                &self.state.project,
+                [(a, e.binding.clone()), second, (b, binding)],
+                e.section,
+                editing::brace::SHAPES[e.mode - 2],
+            )?
+        } else if t == Tool::Girder && e.mode == 1 {
+            editing::girder_row(&self.state.project, a, b, e.section)?
+        } else {
+            editing::line_at(
+                &self.state.project,
+                t,
+                a,
+                b,
+                e.section,
+                [e.binding.clone(), binding],
+            )?
+        };
+        if t == Tool::Brace
+            && e.mode == 6
+            && let Some(first) = e.first_brace
+        {
+            connections::pair_new_brace(self.state.project.model(), &mut draft, first, e.targets)?;
+            e.continuous = false;
+        }
+        if t == Tool::Brace && e.mode != 0 {
+            e.continuous = false;
+        }
+        e.draft = draft;
+        e.first = Some(a);
+        e.end = Some(b);
+        e.source = Some(view);
+        Ok(format!("{}　Enter で確定", e.draft.text))
+    }
+    pub(super) fn draw_click(&mut self, view: View, pos: [f32; 2]) -> Result<String> {
+        let sheet = self
+            .sheets
+            .iter()
+            .find(|sh| sh.rect.contains(pos))
+            .ok_or_else(|| anyhow!("図面上を指定してください"))?;
+        let t = self.editor.tool.unwrap();
+        if t == Tool::Levels && self.editor.levels.field.picking() {
+            let m = self.state.project.model();
+            let id = m
+                .stories
+                .get(self.editor.levels.index)
+                .ok_or_else(|| anyhow!("階を指定してください"))?
+                .id;
+            let candidates: std::collections::HashSet<_> = m.floor_nodes(id).into_iter().collect();
+            let n = sheet
+                .snap_where(
+                    pos,
+                    |s| matches!(s.point,SnapPoint::Node(n) if candidates.contains(&n)),
+                )
+                .ok_or_else(|| anyhow!("節点を指定してください"))?
+                .node_id()?;
+            self.editor
+                .levels
+                .pick(self.state.project.model(), levels::Pick::Node(n))?;
+            self.command.clear();
+            self.editor.reset_draft();
+            return Ok(format!(
+                "剛床の対象節点 {} 点",
+                self.editor.levels.nodes.len()
+            ));
+        }
+        if t == Tool::Foundation && self.editor.foundation.picking() {
+            let n = sheet
+                .snap(pos)
+                .ok_or_else(|| anyhow!("節点を指定してください"))?
+                .node_id()?;
+            if let Some(input) = self
+                .editor
+                .foundation
+                .pick(&self.state, foundation::Pick::Node(n))?
+            {
+                self.command = input;
+            }
+            self.editor.reset_draft();
+            return Ok(format!("節点 N{} を選択しました", n.0));
+        }
+        if matches!(t, Tool::Weight(_)) && self.editor.weights.picking() {
+            let n = sheet
+                .snap(pos)
+                .ok_or_else(|| anyhow!("節点を指定してください"))?
+                .node_id()?;
+            self.editor
+                .weights
+                .pick(&self.state, weights::Pick::Node(n))?;
+            self.editor.reset_draft();
+            return Ok(format!("節点 N{} を選択しました", n.0));
+        }
+        if t == Tool::Loads(loads::Kind::Nodal) {
+            let n = sheet
+                .snap(pos)
+                .ok_or_else(|| anyhow!("節点を指定してください"))?
+                .node_id()?;
+            self.editor
+                .loads
+                .pick(&self.state, loads::Kind::Nodal, loads::Pick::Node(n))?;
+            self.command.clear();
+            self.editor.reset_draft();
+            return Ok(format!("節点 N{} を選択しました", n.0));
+        }
+        if t.line() {
+            let snap = sheet
+                .snap(pos)
+                .or_else(|| sheet.member_snap(&self.state, pos, t))
+                .ok_or_else(|| anyhow!("節点・格子点を指定するか座標を入力してください"))?;
+            return self.draw_point(snap, view, None);
+        }
+        let floor = matches!(t, Tool::Beam | Tool::Slab);
+        ensure!(
+            view == if floor { View::Plan } else { View::Elevation },
+            "{}の領域を指定してください",
+            if floor { "伏図" } else { "軸組図" }
+        );
+        let rs = editing::regions(&self.state, view);
+        let matches = rs
+            .iter()
+            .filter(|r| {
+                crate::pick::polygon_contains(
+                    &r.points.iter().map(|&q| sheet.map(q)).collect::<Vec<_>>(),
+                    pos,
+                )
+            })
+            .collect::<Vec<_>>();
+        ensure!(
+            matches.len() == 1,
+            "閉じた領域を一つ特定できる位置を指定してください"
+        );
+        let r = matches[0];
+        let e = &mut self.editor;
+        let m = self.state.project.model();
+        if matches!(t, Tool::Beam | Tool::Post) {
+            e.draft = if t == Tool::Post {
+                let distance = (!self.command.trim().is_empty())
+                    .then(|| self.command.trim().parse::<f64>())
+                    .transpose()?;
+                editing::divide_members(m, r, e.section, e.mode, false, e.frame_post, distance)?
+            } else {
+                editing::divide(m, r, e.section, e.mode, !e.y_direction)?
+            };
+        } else {
+            let mut areas = e.areas.clone();
+            if let Some(i) = areas.iter().position(|&a| a == r.id) {
+                areas.remove(i);
+            } else {
+                areas.push(r.id)
+            }
+            let mut draft = Draft::default();
+            let mut assigned = 0;
+            for a in &areas {
+                let region = rs
+                    .iter()
+                    .find(|r| r.id == *a)
+                    .ok_or_else(|| anyhow!("表示領域が変わりました。選び直してください"))?;
+                draft
+                    .ops
+                    .push(editing::plate(m, region, e.section, e.mode)?);
+                assigned += usize::from(region.state == "割当済");
+                draft.lines.push(region.points.clone());
+            }
+            draft.text = format!(
+                "{}　{} 領域（割当済 {}）→ {}",
+                t.name(),
+                areas.len(),
+                assigned,
+                ["割当", "版なし", "未設定"][e.mode]
+            );
+            e.draft = draft;
+            e.areas = areas;
+            if e.areas.is_empty() {
+                e.reset_draft();
+                return Ok("領域の選択を解除しました".into());
+            }
+        }
+        e.source = Some(view);
+        Ok(format!("{}　Enter で確定", e.draft.text))
+    }
+}
+
+impl Controls<'_, '_> {
+    pub(super) fn build_panel(&self, f: &Frame, w: f32, input: &str) -> impl IntoElement + use<> {
+        use Command::*;
+        let s = self.s;
+        let e = self.editor;
+        let p = &s.project;
+        let c = self.c;
+        let btn = |label: &str, cmd, on| {
+            self.button(label, Action::Build(cmd), on)
+                .px(px(5.))
+                .min_h(px(27.))
+        };
+        let tip = |text: &str| {
+            div()
+                .my(px(5.))
+                .p(px(7.))
+                .rounded(px(8.))
+                .bg(rgb(c.rail))
+                .child(text.to_owned())
+        };
+        let mut box_ = at(w - f.inspector, f.top, f.inspector, f.bottom - f.top)
+            .id("build-panel")
+            .overflow_y_scroll()
+            .bg(rgb(WHITE))
+            .border_l_1()
+            .border_color(rgb(c.line))
+            .px(px(10.))
+            .py(px(8.));
+        if let Some(guard) = &e.guard {
+            let (title, desc, ok) = match guard {
+                Guard::Close => (
+                    "未保存の変更",
+                    "変更を保存する場合は、戻って保存してください。".into(),
+                    "破棄して閉じる",
+                ),
+                Guard::New(_) => (
+                    "未保存の変更",
+                    "現在の物件を閉じて、新規物件を作成しますか？".into(),
+                    "破棄して作成",
+                ),
+                Guard::Open => (
+                    "未保存の変更",
+                    "次の物件を開くと、現在の未保存の変更を破棄します。".into(),
+                    "開く",
+                ),
+                Guard::Overwrite(path) => (
+                    "上書き保存",
+                    format!(
+                        "{} を更新します。編集で古くなった解析結果は保存されません。",
+                        path.display()
+                    ),
+                    "上書きする",
+                ),
+            };
+            box_ = box_
+                .child(bold(title))
+                .child(tip(&desc))
+                .child(btn("戻る", Cancel, true).w_full().mb(px(8.)));
+            return if matches!(guard, Guard::Close) {
+                box_.child(
+                    row()
+                        .justify_center()
+                        .h(px(32.))
+                        .cursor_pointer()
+                        .bg(rgb(PEACH))
+                        .text_color(rgb(HOT))
+                        .rounded(px(8.))
+                        .child(ok)
+                        .on_mouse_down(MouseButton::Left, |_, w, _| w.remove_window()),
+                )
+            } else {
+                box_.child(
+                    btn(ok, Proceed, false)
+                        .w_full()
+                        .bg(rgb(PEACH))
+                        .text_color(rgb(HOT)),
+                )
+            };
+        }
+        let t = e.tool.unwrap();
+        let help = match t {
+            Tool::Edge => {
+                "平面形状、仕上げ、積載（大梁用・地震用）、先端を順に入力します。床板の自重は選択断面から自動計算します。"
+            }
+            Tool::Splice if e.mode == editing::splice::GROUP => {
+                "柱の節の下端から材軸に沿った距離を mm で入力。選択した柱の継手位置を一括更新します。例 900 8100"
+            }
+            Tool::Splice if e.mode == 0 => {
+                "位置をまとめて入力（mm）。材端 i900 j900、柱フェース fi600 fj600、中央 mid、中央から j 側 mid+300。空白で区切ります。"
+            }
+            Tool::Splice => {
+                "断面を共有する部材に継手仕様を登録します。例 SP1 M22 2x4。部材ごとの位置は「位置」で入力します。"
+            }
+            Tool::Repair => {
+                "探索距離（mm）を入力。選択材の単独端から、柱・梁途中の候補が一つだけのものを示します。"
+            }
+            Tool::Crossing => {
+                "投影の重なりを除き、空間内の交点に設定します。X形の力の伝達と座屈拘束は独立です。"
+            }
+            Tool::Attachment(_) => {
+                "i2400、j900、1/3、mid（中央）、X2、@補助レベル名、fix（座標保持）のいずれかを入力。解除時は節点を残します。"
+            }
+            Tool::Levels => "階を選び、変更内容を確認して確定します。高さは mm です。",
+            Tool::ColumnBase => "鉄骨柱の下端に割当。柱脚詳細は任意です。",
+            Tool::Foundation => "支点符号を登録し、図上の節点または選択材の端に割り当てます。",
+            Tool::Weight(_) => "荷重ケースの手入力分は別途加算されます。重複に注意してください。",
+            Tool::Loads(k) => k.help(),
+            Tool::Attribute(a) => a.help(),
+            Tool::New => {
+                "下のコマンド欄に Xスパン / Yスパン / 階高 を mm で入力。複数はカンマ区切り。Ctrl＋A で入力を消去。"
+            }
+            Tool::Column => "伏図で上端を指定。軸組図・立体図は上下の2点を指定。",
+            Tool::Girder => "節点または格子点を始点、終点の順に指定。",
+            Tool::Brace => match e.mode {
+                1 => "矩形の対角2点を指定。伏図はX・Y方向、鉛直構面は高さ方向で展開します。",
+                2..=5 => {
+                    "両側の始点を順に選び、最後に共通の取付点を指定。2本とも取付側が j 端です。"
+                }
+                _ => "既存節点・柱梁途中を指定。配置後のX形は2本を選んで交差部を設定。",
+            },
+            Tool::Beam => "伏図で閉じた四辺の床領域を選択。選んだ方向に等分配置します。",
+            Tool::Post => "軸組図で上下の支持梁に囲まれた四辺の領域を選択。",
+            Tool::Slab => "伏図で床領域を選択。再クリックで除外。版なしと未設定を区別します。",
+            Tool::Wall => {
+                "軸組図で壁領域を選択。EW は耐震壁、W は雑壁等の想定です。配置後は壁を選択して自重支持・開口・スリットを設定します。"
+            }
+            Tool::Resize => {
+                "符号を保って寸法を変更します。Ctrl＋A で寸法を消去し、下のコマンド欄に mm で入力。"
+            }
+            Tool::Duplicate => {
+                "選択した1部材の中央断面を別符号に複製します。他の部材の断面は維持されます。"
+            }
+            Tool::Assign => "選択した部材に登録済みの符号を割り当てます。",
+            Tool::Ends => "i・j は部材の入力順です。指定を解除すると中央断面を使います。",
+            Tool::Profile => {
+                "同じ階・符号の大梁に適用します。通り側の指定を優先します。線形解析は実形状の自重と中央断面の弾性剛性を使います。"
+            }
+            Tool::Offset => "コマンド欄に X,Y,Z 偏心量を mm で入力。現在値を置き換えます。",
+            Tool::Delete => "対象と支持関係を確認してください。削除は一度の Undo で戻せます。",
+            Tool::Move => "既存節点と移動先を指定。接続する部材も移動します。",
+            Tool::Copy => "表示階を複製元にして、複製先の空欄にだけ反映します。",
+        };
+        box_ = box_
+            .child(
+                row()
+                    .child(bold(t.name()).text_size(px(16.)).text_color(rgb(c.bar)))
+                    .child(spacer())
+                    .child(btn("終了", Cancel, false)),
+            )
+            .child(tip(help));
+        let choices = |items: &[&str]| {
+            row().my(px(4.)).children(
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| btn(n, Choice(i), i == e.mode).flex_1()),
+            )
+        };
+        if matches!(t, Tool::Weight(_)) {
+            box_ = box_.child(self.weight_fields(input));
+        }
+        if t == Tool::Foundation {
+            box_ = box_.child(self.foundation_fields(input));
+        }
+        if t == Tool::Levels {
+            box_ = box_.child(self.level_fields());
+        }
+        if t == Tool::ColumnBase {
+            box_ = box_.child(self.column_base_fields(input));
+        }
+        if let Tool::Loads(k) = t {
+            use loads::{FloorMode as F, Kind, Pick as P, Shape};
+            let form = &e.loads;
+            let model = p.model();
+            let button = |text: &str, pick, on| btn(text, Load(pick), on);
+            if k == Kind::Floor {
+                let mut tabs = row().flex_wrap();
+                for (name, mode) in [
+                    ("仕上げ", F::Finish),
+                    ("個別追加", F::Extra),
+                    ("積載", F::Usage),
+                    ("符号登録", F::Save),
+                ] {
+                    tabs = tabs.child(button(name, P::Floor(mode), form.floor == mode));
+                }
+                box_ = box_
+                    .child(bold(format!("床板 {} 枚", s.selection.len())))
+                    .child(tabs);
+                if let Some(slab) = s
+                    .selection
+                    .first()
+                    .and_then(|&i| p.members[i].slab)
+                    .and_then(|id| model.slab(id))
+                {
+                    box_ = box_.child(tip(&format!(
+                        "先頭の床板　{}　{}\n{}\n{}",
+                        model
+                            .stories
+                            .iter()
+                            .find(|v| Some(v.id) == slab.reference_story)
+                            .map_or("基準階未入力", |v| v.name.as_str()),
+                        slab.vertical_eccentricity_mm
+                            .map_or_else(|| "床上面未入力".into(), |mm| format!("FL {mm:+} mm")),
+                        loads::usage_label(slab.plate.usage),
+                        slab.plate
+                            .loads
+                            .iter()
+                            .map(|l| format!("{} {} kN/m²", l.kind, l.value * 1e3))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    )));
+                }
+                let mut stories = row().flex_wrap();
+                for story in &model.stories {
+                    let level = F::Level(story.id);
+                    stories =
+                        stories.child(button(&story.name, P::Floor(level), form.floor == level));
+                }
+                box_ = box_.child(bold("床上面の基準階")).child(stories);
+                match form.floor{
+                    F::Level(_)=>box_=box_.child(tip("床上面の FL からの鉛直偏心（mm）を入力。上向き正、FL と一致する場合は 0。")),
+                    F::Usage=>{
+                        let mut tabs=row().flex_wrap().child(button("なし",P::Usage(None),form.usage.is_none()));
+                        for &(label,u) in loads::USES{
+                            tabs=tabs.child(button(label,P::Usage(Some(u)),form.usage==Some(u)));
+                        }
+                        box_=box_.child(bold("床,小梁,架構,地震用")).child(tabs).child(tip("4値を直接変更すると任意入力になります。"));
+                    }
+                    F::Finish|F::Extra=>box_=box_.child(tip("内訳一覧を置換します。例　床材=0.45 天井=0.2　解除は clear")),
+                    F::Save=>box_=box_.child(tip("床断面・仕上げ・積載を登録。符号を入力してください。個別追加は各床に保持します。")),
+                    _=>{}
+                }
+                box_ = box_.child(bold("登録済みの床荷重"));
+                for (i, (key, set)) in model.floor_load_sets.iter().enumerate() {
+                    let section = set
+                        .section
+                        .and_then(|id| model.section(id))
+                        .map_or_else(|| "断面なし".into(), |s| s.display_name());
+                    box_ = box_.child(tip(&format!(
+                        "{key}　{section}\n{}\n{}",
+                        loads::usage_label(set.usage),
+                        set.loads
+                            .iter()
+                            .map(|l| format!("{} {}", l.kind, l.value * 1e3))
+                            .collect::<Vec<_>>()
+                            .join("　")
+                    )));
+                    let mut options = row().flex_wrap();
+                    for (label, mode) in [
+                        ("仕上げのみ", F::FinishOnly(i)),
+                        ("一式", F::Apply(i)),
+                        ("登録削除", F::Remove(i)),
+                    ] {
+                        options = options.child(button(label, P::Floor(mode), form.floor == mode));
+                    }
+                    box_ = box_.child(options);
+                }
+            } else {
+                let mut tabs = row().flex_wrap();
+                for (i, c) in model
+                    .load_cases
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| loads::available(c))
+                {
+                    tabs = tabs.child(button(&c.name, P::Case(i), i == form.case));
+                }
+                box_ = box_.child(bold("荷重ケース")).child(tabs);
+                let c = &model.load_cases[form.case];
+                let mut list = vec![];
+                if k == Kind::Nodal {
+                    if let Ok(el) = loads::primary(s) {
+                        let mut ends = row().flex_wrap();
+                        for (name, &n) in ["i", "j"].iter().zip(&el.nodes) {
+                            ends = ends.child(button(
+                                &format!("{name}端 N{}", n.0),
+                                P::Node(n),
+                                form.node == Some(n),
+                            ));
+                        }
+                        box_ = box_.child(ends);
+                    }
+                    if let Some(n) = form.node {
+                        box_ = box_.child(bold(format!("節点 N{}", n.0)));
+                        for (i, l) in c.manual_nodal().filter(|(_, l)| l.node == n) {
+                            list.push((i, loads::node_text(l)));
+                        }
+                    }
+                    box_ = box_.child(tip("例　0,0,-12,0,3,0 設備"));
+                } else if let Ok(el) = loads::primary(s) {
+                    box_ = box_.child(bold(format!(
+                        "部材 #{}　L = {:.1} mm",
+                        el.id.0,
+                        model.member_length(el)
+                    )));
+                    for (i, l) in c.manual_member().filter(|(_, l)| l.elem == el.id) {
+                        list.push((i, loads::member_text(l).1));
+                    }
+                    let mut tabs = row().flex_wrap();
+                    for (label, shape) in [
+                        ("集中", Shape::Point),
+                        ("全長等分布", Shape::Uniform),
+                        ("区間分布", Shape::Distributed),
+                    ] {
+                        tabs = tabs.child(button(label, P::Shape(shape), form.shape == shape));
+                    }
+                    box_ = box_.child(tabs);
+                    if el.kind == sepika_app::model::ElementKind::Brace {
+                        box_ = box_.child(tip("ブレースは材軸方向（i → j）"));
+                    } else {
+                        let mut dirs = row().flex_wrap();
+                        for (i, (label, _)) in loads::DIRECTIONS.iter().enumerate() {
+                            dirs = dirs.child(button(label, P::Direction(i), form.direction == i));
+                        }
+                        if let Some(l) = form.row.and_then(|i| c.member.get(i)) {
+                            let i = loads::DIRECTIONS.len();
+                            dirs = dirs.child(button(
+                                &format!("元の方向 {:?}", l.dir),
+                                P::Direction(i),
+                                form.direction == i,
+                            ));
+                        }
+                        box_ = box_.child(dirs);
+                    }
+                    box_ = box_.child(tip(match form.shape {
+                        Shape::Point => "位置,集中荷重（kN）　例　1/2,10 設備",
+                        Shape::Distributed => {
+                            "始点,終点,始端強度,終端強度（kN/m）　例　i500,j500,2,4"
+                        }
+                        Shape::Uniform => "強度（kN/m）　例　2.4 間仕切",
+                    }));
+                }
+                box_ = box_
+                    .child(bold("手入力荷重"))
+                    .child(button("＋ 新規", P::Row(None), form.row.is_none()).w_full());
+                for (i, text) in list {
+                    box_ = box_.child(button(&text, P::Row(Some(i)), form.row == Some(i)).w_full());
+                }
+                if form.row.is_some() {
+                    box_ = box_.child(button("選んだ荷重を削除", P::Delete, form.delete));
+                }
+            }
+            box_ = box_.child(tip(input));
+        }
+        if t == Tool::Edge {
+            if e.edge_row.is_none() {
+                for (i, r) in p.model().edge_slabs.iter().enumerate() {
+                    if r.supports().any(|id| {
+                        s.selection
+                            .iter()
+                            .any(|&k| p.members[k].element == Some(id.index()))
+                    }) {
+                        box_ = box_.child(
+                            btn(
+                                &format!("CS{} {}を編集", i + 1, r.name()),
+                                EdgeRow(i),
+                                false,
+                            )
+                            .w_full(),
+                        );
+                    }
+                }
+            }
+            box_ = box_
+                .child(bold(e.edge_row.map_or_else(
+                    || "新規配置".into(),
+                    |i| format!("CS{} を編集", i + 1),
+                )))
+                .child(choices(&["片持ち", "バルコニー", "出隅"]));
+            if e.mode == 2 {
+                let ids = if let Some(row) = e.edge_row {
+                    p.model().edge_slabs[row]
+                        .supports()
+                        .map(|id| id.0.to_string())
+                        .collect::<Vec<_>>()
+                } else {
+                    s.selection
+                        .iter()
+                        .filter_map(|&k| p.members[k].element.map(|id| id.to_string()))
+                        .collect()
+                };
+                box_ = box_.child(tip(&format!(
+                    "共有節点からの支持長 mm　#{} の順　例 3000,2000",
+                    ids.join(" → #")
+                )));
+            } else {
+                box_ = box_
+                    .child(bold("i 端から j 端を見た張出し側"))
+                    .child(
+                        row()
+                            .child(btn("左", Direction(true), e.y_direction).flex_1())
+                            .child(btn("右", Direction(false), !e.y_direction).flex_1()),
+                    )
+                    .child(tip(
+                        "出 mm または i端からの距離:出　例 0:1500,3000:1900,6000:1500",
+                    ));
+            }
+            let continuity = ["自動", "連続", "非連続"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, text)| btn(text, Target(i), e.target == i).flex_1());
+            let example = if e.mode == 2 { "3000,2000" } else { "1800" };
+            box_ = box_
+                .child(tip("仕上げ・大梁用積載・地震用積載は kN/m²。先端は kN/m または立上り幅×高さ mm（床と同材）"))
+                .child(tip(&format!("例 {example} 0.6 1.8 0.6 120x900")))
+                .child(tip(input))
+                .child(btn("入力を消去", Clear, false))
+                .child(bold("内側床板の連続"))
+                .child(row().children(continuity))
+                .child(btn("重複区間の外周スラブを置換", Toggle(0), e.targets[0]).w_full());
+            if e.edge_row.is_some() {
+                box_ = box_.child(btn("この床板を解除", RemoveSetting, input == "clear"));
+            }
+        }
+        if t == Tool::Splice {
+            if e.mode != editing::splice::GROUP {
+                box_ = box_.child(choices(&["位置", "i 端", "中央", "j 端"]));
+                if let Some(i) = s.selected {
+                    let m = &s.project.members[i];
+                    if e.mode == 0 {
+                        box_ = box_.child(
+                            row()
+                                .child(btn("i 端から", SpliceOrigin("i"), false).flex_1())
+                                .child(btn("中央", SpliceOrigin("mid"), false).flex_1())
+                                .child(btn("j 端から", SpliceOrigin("j"), false).flex_1()),
+                        );
+                        if m.kind == "大梁" {
+                            box_ = box_.child(
+                                row()
+                                    .child(btn("i 柱面から", SpliceOrigin("fi"), false).flex_1())
+                                    .child(btn("j 柱面から", SpliceOrigin("fj"), false).flex_1()),
+                            );
+                        }
+                    }
+                    if e.mode > 0 {
+                        box_ = box_.child(bold(format!(
+                            "{}　{}　継手仕様",
+                            s.project.mark(m),
+                            s.project.size(m, e.mode - 1)
+                        )));
+                    } else if let Ok(id) = editing::splice::primary(&s.project, m)
+                        && let Some(row) = s.project.splice_mm.get(&id)
+                    {
+                        match row {
+                            Ok(values) => {
+                                for &x in values {
+                                    box_ = box_.child(tip(&format!(
+                                        "i + {x:.1} mm　{}",
+                                        editing::splice::description(&s.project, m, x)
+                                    )));
+                                }
+                            }
+                            Err(message) => box_ = box_.child(tip(message)),
+                        }
+                    }
+                }
+            }
+            box_ = box_
+                .child(tip(input))
+                .child(row().child(btn("入力を消去", Clear, false)).child(btn(
+                    "登録を解除",
+                    RemoveSetting,
+                    input == "clear",
+                )))
+                .child(tip(
+                    "作図用です。継手耐力・異断面間の仕様選定は未検定です。",
+                ));
+        }
+        if let Tool::Attribute(a) = t {
+            box_ = box_.child(tip(&e.fields.caption));
+            if a == Property::Cuts {
+                box_ = box_.child(
+                    row().flex_wrap().children(
+                        e.fields
+                            .labels
+                            .iter()
+                            .enumerate()
+                            .map(|(i, label)| btn(label, Choice(i), i == e.mode)),
+                    ),
+                );
+                for (j, pair) in editing::wall::CUTS.chunks(2).enumerate() {
+                    box_ = box_.child(row().my(px(2.)).children(pair.iter().enumerate().map(
+                        |(k, name)| {
+                            let i = j * 2 + k;
+                            btn(name, Check(i), e.fields.checked[i]).flex_1()
+                        },
+                    )));
+                }
+            } else if matches!(
+                a,
+                Property::Slit | Property::Support(_) | Property::PostEnd(_)
+            ) {
+                if matches!(a, Property::PostEnd(_)) {
+                    box_ = box_.child(
+                        row().children(
+                            [
+                                ("剛接", [true; 6]),
+                                ("ピン", [true, true, true, false, false, false]),
+                                ("鉛直滑り", [false, true, true, false, false, false]),
+                            ]
+                            .map(|(label, mask)| {
+                                btn(label, PostPreset(mask), e.fields.checked[..6] == mask).flex_1()
+                            }),
+                        ),
+                    );
+                }
+                for (j, chunk) in e.fields.labels.chunks(2).enumerate() {
+                    box_ = box_.child(row().my(px(2.)).children(chunk.iter().enumerate().map(
+                        |(k, label)| {
+                            let i = 2 * j + k;
+                            let checked = e.fields.checked[i];
+                            btn(
+                                &format!("{} {label}", if checked { "✓" } else { "　" }),
+                                Check(i),
+                                checked,
+                            )
+                            .flex_1()
+                        },
+                    )))
+                }
+            } else {
+                for (j, chunk) in e.fields.labels.chunks(2).enumerate() {
+                    box_ = box_.child(row().my(px(2.)).children(chunk.iter().enumerate().map(
+                        |(k, label)| {
+                            let i = 2 * j + k;
+                            btn(label, Choice(i), i == e.mode).flex_1()
+                        },
+                    )))
+                }
+            }
+            if a == Property::Opening {
+                let mut seen = std::collections::BTreeSet::new();
+                for (i, layout) in p.model().wall_layouts.iter().enumerate() {
+                    for (j, attr) in layout.openings.iter().enumerate() {
+                        if attr.mark.is_empty() || !seen.insert(&attr.mark) {
+                            continue;
+                        }
+                        if let Some(o) = p
+                            .model()
+                            .wall_plate(layout.id)
+                            .and_then(|w| w.openings.get(j))
+                        {
+                            box_ = box_.child(
+                                btn(
+                                    &format!("{}　{} × {} mm を使用", attr.mark, o.width, o.height),
+                                    OpeningMark(i, j),
+                                    false,
+                                )
+                                .w_full(),
+                            );
+                        }
+                    }
+                }
+            }
+            if matches!(
+                a,
+                Property::Opening
+                    | Property::Buckling
+                    | Property::BraceJoint
+                    | Property::Support(_)
+                    | Property::SlitFactors
+                    | Property::Bars
+                    | Property::Strip
+                    | Property::PostShare
+                    | Property::Rectangles
+                    | Property::WallLoads
+            ) || (a == Property::Pier && e.mode != 0)
+                || (a == Property::Weight && e.mode == 4)
+                || (a == Property::Alignment && e.mode == 1)
+                || (a == Property::Zone && e.mode == 0)
+            {
+                box_ = box_
+                    .child(tip(input))
+                    .child(btn("入力を消去", Clear, false));
+            }
+            if (a == Property::Opening && e.mode != 0)
+                || matches!(a, Property::Bars | Property::Rectangles)
+            {
+                box_ = box_.child(btn(
+                    match a {
+                        Property::Opening => "この開口と付属する補強筋・スリットを削除",
+                        Property::Bars => "補強筋を未指定に戻す",
+                        _ => "直接配置を解除",
+                    },
+                    RemoveSetting,
+                    input == "clear",
+                ));
+            }
+        }
+        if t == Tool::Repair {
+            for (i, r) in e.repairs.iter().enumerate() {
+                box_ = box_.child(
+                    btn(
+                        &format!(
+                            "#{} 節点{} → #{}　{:.2} mm",
+                            r.source.0,
+                            r.node.0,
+                            r.host.0,
+                            sepika_app::geometry::vec3::dist(r.old_mm, r.new_mm)
+                        ),
+                        RepairRow(i),
+                        r.checked,
+                    )
+                    .w_full()
+                    .text_size(px(12.)),
+                );
+            }
+        }
+        if t == Tool::Brace {
+            box_ = box_.child(choices(&["単独", "X形", "V形", "逆V形"]));
+            box_ =
+                box_.child(
+                    row().children(editing::brace::SHAPES[2..].iter().enumerate().map(
+                        |(k, shape)| btn(shape.label(), Choice(4 + k), e.mode == 4 + k).flex_1(),
+                    )),
+                );
+            if let Some(first) = e.first_brace {
+                box_ = box_.child(
+                    btn(&format!("#{} とX形を組む", first.0), Choice(6), e.mode == 6).w_full(),
+                );
+            }
+        }
+        if t == Tool::Crossing {
+            box_ = box_.child(choices(&["組を設定", "組を解除"]))
+        }
+        if (t == Tool::Crossing && e.mode == 0) || (t == Tool::Brace && matches!(e.mode, 1 | 6)) {
+            box_ = box_.child(
+                btn(
+                    if e.targets[0] {
+                        "力の伝達　接続"
+                    } else {
+                        "力の伝達　非接続"
+                    },
+                    Toggle(0),
+                    e.targets[0],
+                )
+                .w_full(),
+            );
+            if t == Tool::Brace || s.selection.iter().all(|&i| p.members[i].kind == "ブレース")
+            {
+                box_ = box_.child(
+                    btn(
+                        if e.targets[1] {
+                            "座屈拘束　あり"
+                        } else {
+                            "座屈拘束　なし"
+                        },
+                        Toggle(1),
+                        e.targets[1],
+                    )
+                    .w_full(),
+                );
+            }
+        }
+        if (t == Tool::Brace && matches!(e.mode, 1 | 6))
+            || (t == Tool::Crossing
+                && e.mode == 0
+                && s.selection.iter().all(|&i| p.members[i].kind == "ブレース"))
+        {
+            if e.targets[0] {
+                box_=box_.child(tip("交点は面内の力だけを伝達。水平構面の自重など、面外荷重が残ると解析を停止します。"));
+            }
+            box_=box_.child(tip("交点では自動短縮しません。各材の「座屈長さ」で指定した値は交差条件を変えても残ります。"));
+        }
+        if matches!(t, Tool::Attachment(_)) {
+            box_ = box_.child(choices(&["位置を変更", "接続を解除"]))
+        }
+        if matches!(t, Tool::Girder | Tool::Brace) {
+            box_ = box_.child(tip("材内は比率を保持。例 #12:i2400 ／ #12:1/3 ／ #12:X2"));
+        }
+        if t == Tool::Girder {
+            box_ = box_.child(choices(&["単独", "通り一括"]));
+            if e.mode == 1 {
+                box_ = box_.child(tip(
+                    "同じ高さの既存節点を2点指定。間にある各節点で区切り、別々の梁を作ります。",
+                ))
+            }
+        }
+        if t == Tool::New {
+            box_ = box_
+              .child(choices(&["柱＋梁", "柱のみ", "格子"]))
+              .child(bold("スパン・階高（mm）"))
+              .child(tip(input))
+              .child(btn("入力を消去",Clear,false))
+              .child(tip("各階 ΔSL 0 mm、最下階 FL 0 mm、最下階支点ピン。床・壁は未配置です。"))
+              .child(tip("見本断面は鋼材、S1（Fc21・150 mm）、EW1（Fc21・180 mm、縦横 SD295 D10@200 単筋）です。"));
+        }
+        if matches!(t, Tool::Slab | Tool::Wall) {
+            box_ = box_.child(choices(&["割当", "版なし", "未設定"]))
+        }
+        if matches!(t, Tool::Ends | Tool::Offset | Tool::Profile) {
+            box_ = box_.child(choices(&["i 端", "j 端", "両端"]));
+            if let Some(i) = s.selected
+                && let [a, b] = p.members[i].reference[..]
+            {
+                for (j, ax) in p.axes.iter().enumerate() {
+                    if ax.contains(a) != ax.contains(b) {
+                        box_ = box_.child(
+                            btn(&format!("{}端", ax.name), Choice(3 + j), e.mode == 3 + j).w_full(),
+                        )
+                    }
+                }
+            }
+        }
+        if t == Tool::Profile {
+            let mut labels = vec!["端部断面長", "ハンチ長"];
+            if e.target == 3 {
+                labels.push("偏心量")
+            }
+            labels.push("端部寸法");
+            for (index, label) in labels.into_iter().enumerate() {
+                let value = if input == "clear" {
+                    None
+                } else {
+                    input.split_whitespace().nth(index)
+                };
+                let active = e.profile_field.is_some_and(|(at, _)| at == index);
+                box_ = box_.child(
+                    btn(
+                        &format!("{label}　{}", value.unwrap_or("…")),
+                        ProfileField(index),
+                        active,
+                    )
+                    .w_full()
+                    .my(px(1.))
+                    .text_size(px(12.)),
+                );
+            }
+            let face = e.targets[0];
+            box_ = box_
+                .child(bold("長さの起点"))
+                .child(
+                    btn(
+                        if face {
+                            "柱フェース"
+                        } else {
+                            "柱芯・材端"
+                        },
+                        Toggle(0),
+                        face,
+                    )
+                    .w_full(),
+                )
+                .child(bold("端部の揃え"))
+                .child(
+                    row().children(
+                        ["上端", "中心", "下端", "偏心"]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(n, label)| btn(label, Target(n), n == e.target).flex_1()),
+                    ),
+                )
+                .child(tip(if e.target == 3 {
+                    "端部断面長　ハンチ長　偏心量（上向き正 mm）　寸法"
+                } else {
+                    "端部断面長　ハンチ長　寸法（省略で割当断面）"
+                }))
+                .child(tip(
+                    "各欄をクリックして入力。Tab で次の欄へ。長さは mm・1/6・15% など。比率は全長基準。",
+                ))
+                .child(tip(if e.target == 3 {
+                    "例　900 600 -75"
+                } else {
+                    "例　900 600"
+                }));
+            if let Ok((_, labels, dims)) = editing::dimensions(s) {
+                box_ = box_.child(tip(&format!("寸法 mm　{labels}　中央 {dims}")));
+            }
+            box_ = box_.child(row().child(btn("入力を消去", Clear, false)).child(btn(
+                "条件解除",
+                RemoveSetting,
+                input == "clear",
+            )));
+        }
+        if t == Tool::Resize
+            && let Ok((sec, labels, _)) = editing::dimensions(s)
+        {
+            if editing::story_resize_member(s).is_some() {
+                box_ = box_.child(choices(&["共有先すべて", "選択階のみ"]));
+            }
+            let scope = if e.mode == 1 {
+                format!(
+                    "{} の {} が対象です。別断面を指定した端部は維持します。",
+                    p.story(&p.members[s.selected.unwrap()]),
+                    sec.name
+                )
+            } else {
+                "階を問わず、この断面を使う部材と端部を変更します。".into()
+            };
+            box_ = box_
+                .child(bold(sec.display_name()))
+                .child(tip(&scope))
+                .child(tip(labels))
+                .child(tip(input))
+                .child(btn("寸法を消去", Clear, false));
+        }
+        if matches!(t, Tool::Beam | Tool::Post) {
+            if t == Tool::Post {
+                box_=box_.child(row().children([("荷重のみ伝達",false),("柱として解析",true)].map(|(label,on)|btn(label,PostMode(on),e.frame_post==on).flex_1())))
+                .child(tip(if e.frame_post{"上下の梁に節点を設け、柱断面で解析。初期は両端剛接。配置後に各端の接続を変更できます。"}else{"壁面内の荷重と自重を伝達。配置後に下端負担率を指定してください。"}))
+                .child(tip("1本だけ置くときは X（同じなら Y）の小さい側からの距離 mm を入力し、領域を選択。空欄で等分。"))
+                .child(tip(input)).child(btn("距離を消去",Clear,false));
+            }
+            box_ = box_.child(bold("等分数")).child(row().children(
+                (2..=5).map(|n| btn(&format!("1/{n}"), Choice(n), e.mode == n).flex_1()),
+            ));
+            if t == Tool::Beam {
+                box_ = box_.child(tip(
+                    "配置後の高力ボルト入力　bolts 符号 種類 径 摩擦面数 片端本数",
+                ));
+                box_ = box_.child(
+                    row()
+                        .my(px(6.))
+                        .child("架ける方向")
+                        .child(spacer())
+                        .child(
+                            btn("X", Direction(false), !e.y_direction)
+                                .when(!e.y_direction, |d| d.opacity(0.9)),
+                        )
+                        .child(btn("Y", Direction(true), e.y_direction)),
+                )
+            }
+        }
+        if t == Tool::Copy {
+            box_ = box_.child(bold(format!("{} から複製", p.level(s.level))));
+            for (i, label) in ["断面", "入力荷重", "床板", "小梁・間柱"]
+                .iter()
+                .enumerate()
+            {
+                box_ = box_.child(btn(label, Toggle(i), e.targets[i]).w_full().my(px(2.)))
+            }
+            box_ = box_.child(bold("複製先").mt(px(6.)));
+            for (i, story) in p.model().stories.iter().enumerate() {
+                if i != s.level {
+                    box_ = box_.child(btn(&story.name, Target(i), e.target == i).w_full())
+                }
+            }
+        }
+        if matches!(
+            t,
+            Tool::Assign
+                | Tool::Ends
+                | Tool::Offset
+                | Tool::Delete
+                | Tool::Resize
+                | Tool::Duplicate
+        ) {
+            box_ = box_.child(tip(&s.summary()))
+        }
+        if t.line() {
+            box_ = box_.child(
+                div()
+                    .text_size(px(12.))
+                    .child("座標 X,Y,Z　相対 @X,Y,Z　節点 #番号"),
+            );
+            for (name, q) in [
+                ("始点", e.first),
+                ("始点②", e.second_start.as_ref().map(|q| q.0)),
+                (
+                    if e.second_start.is_some() {
+                        "取付点"
+                    } else {
+                        "終点"
+                    },
+                    e.end.or(e.hover),
+                ),
+            ] {
+                if let Some(q) = q {
+                    let [x, y, z] = q.mm;
+                    box_ = box_
+                        .child(bold(format!("{name}　{x:.1}, {y:.1}, {z:.1}")).text_size(px(12.)));
+                }
+            }
+        }
+        if t.line() || t.area() {
+            box_ = box_.child(
+                row()
+                    .my(px(6.))
+                    .child(btn("入力を解除", Clear, false))
+                    .child(spacer())
+                    .when(t != Tool::Brace || e.mode == 0, |d| {
+                        d.child(btn("連続", Continuous, e.continuous))
+                    }),
+            );
+        }
+        if !e.draft.text.is_empty() {
+            box_ = box_.child(tip(&e.draft.text).bg(rgb(PEACH)).text_color(rgb(HOT)))
+        }
+        let caption = if t == Tool::Repair && e.repairs.is_empty() {
+            "候補を検索"
+        } else if t == Tool::New {
+            "作成"
+        } else if e.draft.ops.is_empty() {
+            "プレビュー"
+        } else {
+            "確定　Enter"
+        };
+        box_ = box_.child(btn(caption, Apply, true).w_full().h(px(32.)).my(px(5.)));
+        if let Some(u) = e.usage(s)
+            && !(matches!(t, Tool::Slab | Tool::Wall) && e.mode != 0)
+        {
+            box_ = box_.child(bold("断面・符号").mt(px(7.)).mb(px(5.)));
+            if !(matches!(t, Tool::Slab | Tool::Wall | Tool::Edge)
+                || t == Tool::Post && e.frame_post)
+            {
+                box_ = box_.child(
+                    btn(
+                        if t == Tool::Ends {
+                            "中央に従う"
+                        } else {
+                            "未割当"
+                        },
+                        Section(None),
+                        e.section.is_none(),
+                    )
+                    .w_full(),
+                )
+            }
+            for sec in p
+                .model()
+                .sections
+                .iter()
+                .filter(|sec| sec.frame_use == Some(u))
+            {
+                let mark = sec.display_name();
+                let intent = if t == Tool::Wall && sec.name.starts_with("EW") {
+                    "耐震壁　"
+                } else if t == Tool::Wall && sec.name.starts_with('W') {
+                    "雑壁等　"
+                } else {
+                    ""
+                };
+                let size = sec
+                    .shape
+                    .as_ref()
+                    .map(|shape| shape.dimension_label())
+                    .unwrap_or_else(|| format!("{}×{}", sec.depth, sec.width));
+                box_ = box_.child(
+                    btn(
+                        &format!("{intent}{mark}　{size}"),
+                        Section(Some(sec.id)),
+                        e.section == Some(sec.id),
+                    )
+                    .w_full()
+                    .text_size(px(12.))
+                    .my(px(2.)),
+                )
+            }
+        }
+        box_
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ハンチ長だけを再入力しても端部断面長と断面寸法を維持する() {
+        let mut editor = Editor {
+            tool: Some(Tool::Profile),
+            profile_field: Some((1, true)),
+            ..Default::default()
+        };
+        let mut command = "1/6 600 650,200,10,16,13".to_owned();
+        for key in ["7", "5", "0", "0", ""] {
+            assert!(editor.edit_field(&mut command, key));
+        }
+        assert_eq!(command, "1/6 750 650,200,10,16,13");
+        editor.edit_field(&mut command, " ");
+        editor.edit_field(&mut command, "");
+        assert_eq!(command, "1/6 750");
+    }
+}

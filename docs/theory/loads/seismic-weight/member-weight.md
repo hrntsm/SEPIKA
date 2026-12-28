@@ -2,6 +2,14 @@
 
 [地震用重量・層データの生成](../05_地震用重量_層データの生成.md)の項目一覧
 
+### 自重条件の適用
+
+[新UIの重量条件](../../../guide/model/loads/member-weight.md)では入力材ごとに鋼材の倍率を決め、設計重量と物理質量に同じ倍率を使います。質量行列では断面の回転慣性にも適用します。変断面大梁では端部・中央の面積と周長を各断面で評価し、同じ入力材の倍率を使います。[物理質量と補正質量](dynamic-mass.md)の区別を保ちます。
+
+面から換算する付加重量は面重量 [kN/m²] と負担幅 [mm] の積を 1000 で割って線重量 [kN/m] とします。仕上げは[RC 柱](column-finish.md)を除き、鉛直材で四周、梁で三面の周長を用います。付加線重量・被覆・仕上げには鉄骨の倍率を掛けません。小梁は自重作用区間に加えて支持部へ伝達します。集中重量は指定節点の固定荷重・地震用重量・物理質量相当重量に含め、要素の分布質量には含めません。
+
+実装参照　[重量条件](../../../../crates/sepika-core/src/model/weight_input.rs)・[自重列挙](../../../../crates/sepika-load/src/story_gen/self_weight_calc.rs)・[階別集計](../../../../crates/sepika-load/src/story_gen/generate.rs)・[小梁](../../../../crates/sepika-load/src/floor/beam_design.rs)・[質量](../../../../crates/sepika-core/src/model/mass.rs)
+
 ### 設計重量の算定
 
 柱・大梁の重量は断面・用途・配置が同じなら、非線形解析方式によらず同じです。

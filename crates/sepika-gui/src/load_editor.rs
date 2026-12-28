@@ -619,6 +619,12 @@ impl App {
     /// 対象が消えている・編集対象の内容が開いた時点と変わっている場合はエラーを返す
     /// （ピック待ちの間にモデルが編集され、添字が別の荷重を指している可能性がある）。
     fn commit_load_editor(&mut self, editor: &LoadEditor) -> Result<(), String> {
+        if matches!(&editor.target,LoadEditTarget::ExistingMember{snapshot,..} if matches!(snapshot.extent,sepika_app::model::MemberLoadExtent::Following{..}))
+        {
+            return Err(
+                "位置追従の基準を保持するため、新UIの「部材荷重」で編集してください".into(),
+            );
+        }
         let (name, input, unchanged) = match &editor.draft {
             LoadDraft::Nodal(d) => {
                 let node = d.node.ok_or("対象の節点が選ばれていません")?;

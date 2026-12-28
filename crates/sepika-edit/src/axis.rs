@@ -3,8 +3,7 @@
 //! - [`ReplaceAxes`] — 通り芯の全置換（自動生成の適用・グループ単位の操作）
 //! - [`RenameAxis`] — 通り名の変更（変更した通りは [`AxisSource::Manual`] へ移る）
 //!
-//! 通り芯は構造計算に用いないため、これらの操作は解析結果・設計結果を陳腐化させない
-//! （呼び出し側は `Staleness::mark_edited` ではなく、未保存フラグだけを立てる経路を使う）。
+//! 荷重の位置を通りで指定した場合は通りの再配置で解析結果を更新する。
 
 use sepika_core::model::{AxisGroup, AxisSource, Model};
 
@@ -21,8 +20,13 @@ pub struct ReplaceAxes {
 }
 
 impl EditCommand for ReplaceAxes {
-    fn affects_calculation(&self, _model: &sepika_core::model::Model) -> bool {
-        false
+    fn affects_calculation(&self, model: &Model) -> bool {
+        model
+            .load_cases
+            .iter()
+            .flat_map(|case| &case.member)
+            .flat_map(|l| l.extent.positions())
+            .any(|p| matches!(p, sepika_core::model::LoadPosition::Axis(_)))
     }
 
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
@@ -40,6 +44,21 @@ impl EditCommand for ReplaceAxes {
 
     fn label(&self) -> &str {
         "通り芯の更新"
+    }
+}
+
+fn rename_load_axis(model: &mut Model, old: &str, new: &str) {
+    for pos in model
+        .load_cases
+        .iter_mut()
+        .flat_map(|c| &mut c.member)
+        .flat_map(|l| l.extent.positions_mut())
+    {
+        if let sepika_core::model::LoadPosition::Axis(key) = pos {
+            if key == old {
+                *key = new.to_owned();
+            }
+        }
     }
 }
 
@@ -70,6 +89,7 @@ impl EditCommand for RenameAxis {
         };
         let name = std::mem::replace(&mut axis.name, self.name.clone());
         let source = std::mem::replace(&mut axis.source, AxisSource::Manual);
+        rename_load_axis(model, &name, &self.name);
         Box::new(RestoreAxisName {
             group: self.group,
             axis: self.axis,
@@ -106,6 +126,7 @@ impl EditCommand for RestoreAxisName {
         };
         let name = std::mem::replace(&mut axis.name, self.name.clone());
         let source = std::mem::replace(&mut axis.source, self.source);
+        rename_load_axis(model, &name, &self.name);
         Box::new(RestoreAxisName {
             group: self.group,
             axis: self.axis,

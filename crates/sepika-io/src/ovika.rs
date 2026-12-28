@@ -165,6 +165,9 @@ pub fn save_ovika_with_records(
     model
         .validate_wall_primary_materials()
         .map_err(IoError::Decode)?;
+    model
+        .validate_frame_connections()
+        .map_err(IoError::Decode)?;
     validate_wall_inputs(model)?;
     model
         .validate_frame_node_counts()
@@ -320,6 +323,9 @@ pub fn load_ovika(path: &Path) -> Result<OvikaContents, IoError> {
         .map_err(IoError::Decode)?;
     model
         .validate_wall_primary_materials()
+        .map_err(IoError::Decode)?;
+    model
+        .validate_frame_connections()
         .map_err(IoError::Decode)?;
     validate_wall_inputs(&model)?;
     model

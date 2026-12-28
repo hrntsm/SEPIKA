@@ -230,6 +230,8 @@ fn make_test_beam_element(as_val: f64) -> crate::frame::beam::BeamElement {
         },
         rigid: sepika_core::model::RigidZone::default(),
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
+        column_base: None,
+        post_restraints: None,
         torsion_release: [false, false],
         full_span_girder_loads: false,
         eval_sections: vec![],

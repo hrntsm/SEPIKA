@@ -210,6 +210,11 @@ fn ds_conditions(
             reasons.push(format!("S柱を含む架構のRC基礎梁候補: RC梁 ID {}（層外を含む）。基礎梁用途・塑性ヒンジ・限定換算の適用条件・RCのFD回避が未確認です。地域限定のRC→S種別換算を一般適用しません。", member.id.0));
         }
     }
+    for column in steel_columns {
+        if let Some(base) = model.column_base(column) {
+            reasons.push(format!("S柱 ID {}: 柱脚 {} は入力済みですが、耐力・接合部の性能・認定条件等は未確認です。柱脚条件によるDsの採否は別途確認してください。", column.id.0, base.mark));
+        }
+    }
     for (node, connected_members) in by_node {
         if connected_members
             .iter()

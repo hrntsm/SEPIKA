@@ -79,7 +79,10 @@ impl Model {
                     .and_then(Story::sl_mm)
                     .is_some_and(|sl| z_mm <= sl),
             };
-            let needs_lower_column = first_story || node.has_support(crate::dof::Dof::Uz);
+            let needs_lower_column = first_story
+                || self
+                    .support_node(id)
+                    .is_some_and(|s| s.has_support(crate::dof::Dof::Uz));
             self.connected_column_other_nodes(id)
                 .any(|other| !needs_lower_column || other.coord[2] < z_mm - DIAPHRAGM_LEVEL_TOL_MM)
         })

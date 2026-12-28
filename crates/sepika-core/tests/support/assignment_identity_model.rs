@@ -134,6 +134,7 @@ pub fn with_plate_metadata(wall: bool) -> Model {
     model.seismic_weight_generation = Some(SeismicWeightGeneration {
         input_key: vec![5, 0, 6],
         output_key: vec![24],
+        released_nodes: Vec::new(),
         calculated_weights: vec![],
         automatic_node_stories: Vec::new(),
         automatic_diaphragms: vec![],

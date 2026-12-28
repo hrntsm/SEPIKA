@@ -152,6 +152,47 @@ impl<'a> CheckPositions<'a> {
     }
 }
 
+/// 柱・大梁・ブレースの内部接続点と、小梁の横補剛採否によらない取付断面。元材の i 端からの全長比。
+pub fn girder_attachments(
+    model: &Model,
+) -> Result<std::collections::HashMap<ElemId, Vec<f64>>, String> {
+    use sepika_core::model::{SecondaryMemberKind, SupportMemberId};
+    let mut by_id = std::collections::HashMap::<_, Vec<f64>>::new();
+    for (id, parts) in model.linear_frame_topology()?.segments {
+        if parts.len() <= 1 {
+            continue;
+        }
+        let elem = model.element(id).ok_or("分割元の部材がありません")?;
+        MemberKind::try_of_element(elem, model)?;
+        let length_mm = model.member_length(elem);
+        by_id
+            .entry(id)
+            .or_default()
+            .extend(parts.iter().skip(1).map(|p| p.range_mm[0] / length_mm));
+    }
+    for beam in model
+        .beams()
+        .filter(|b| b.kind == SecondaryMemberKind::Beam)
+    {
+        for anchor in beam.ends.anchors() {
+            if let SupportMemberId::Primary(id) = anchor.support {
+                let elem = model.element(id).ok_or("小梁の支持部材がありません")?;
+                if MemberKind::try_of_element(elem, model)? == MemberKind::Girder
+                    && anchor.position > 0.
+                    && anchor.position < 1.
+                {
+                    by_id.entry(id).or_default().push(anchor.position);
+                }
+            }
+        }
+    }
+    for points in by_id.values_mut() {
+        points.sort_by(f64::total_cmp);
+        points.dedup();
+    }
+    Ok(by_id)
+}
+
 /// 公称フェースに基づく危険断面位置を正規化座標 \[0,1\] で返す。
 /// 通常RC柱検定の実材端面や、RC梁QD1の専用検定位置は含まない。
 ///

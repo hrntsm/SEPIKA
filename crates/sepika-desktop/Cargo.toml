@@ -1,0 +1,20 @@
+[package]
+name = "sepika-desktop"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+sepika-app = { path = "../sepika-app" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = "=0.3.0"
+pollster = "0.4"
+raw-window-handle = "0.6"
+wgpu = { version = "=29.0.3", default-features = false, features = ["std", "dx12", "wgsl"] }
+windows = { version = "0.62.2", features = ["Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }

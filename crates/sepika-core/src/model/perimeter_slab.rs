@@ -286,7 +286,7 @@ fn exterior_intervals(
     }
     Ok(exterior)
 }
-fn perimeter_slabs_matching(
+pub(super) fn perimeter_slabs_matching(
     model: &Model,
     includes: impl Fn(&StandardFloorLoad) -> bool,
 ) -> Result<Vec<PerimeterSlab>, PerimeterSlabError> {

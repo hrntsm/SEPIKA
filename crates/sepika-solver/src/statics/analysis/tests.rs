@@ -1462,7 +1462,7 @@ fn make_diaphragm_model(diaphragms: Vec<(NodeId, Option<f64>, Option<f64>)>) -> 
 fn test_distribute_pi_over_diaphragms() {
     let model = make_diaphragm_model(vec![(NodeId(10), None, None)]);
     assert_eq!(
-        distribute_seismic_forces(&model, &model.stories[0], 40.0),
+        distribute_seismic_forces(&model, &model.stories[0], 40.0).unwrap(),
         vec![(NodeId(10), 40.0)]
     );
 
@@ -1471,7 +1471,7 @@ fn test_distribute_pi_over_diaphragms() {
         (NodeId(11), Some(100.0), None),
     ]);
     let pi = 40.0;
-    let shares = distribute_seismic_forces(&model, &model.stories[0], pi);
+    let shares = distribute_seismic_forces(&model, &model.stories[0], pi).unwrap();
     let s10 = shares.iter().find(|(n, _)| *n == NodeId(10)).unwrap().1;
     let s11 = shares.iter().find(|(n, _)| *n == NodeId(11)).unwrap().1;
     assert!((s10 - 30.0).abs() < 1e-9, "s10={s10}");
@@ -1480,7 +1480,7 @@ fn test_distribute_pi_over_diaphragms() {
     assert!((total - pi).abs() < 1e-9, "total={total}");
 
     let model = make_diaphragm_model(vec![(NodeId(10), None, None), (NodeId(11), None, None)]);
-    let shares = distribute_seismic_forces(&model, &model.stories[0], pi);
+    let shares = distribute_seismic_forces(&model, &model.stories[0], pi).unwrap();
     for (_, v) in &shares {
         assert!((*v - 20.0).abs() < 1e-9, "share={v}");
     }
@@ -1512,7 +1512,7 @@ fn test_distribute_pi_without_diaphragm_uses_story_nodes() {
     model.stories[0].node_ids = vec![NodeId(0), NodeId(1)];
 
     let pi = 40.0;
-    let shares = distribute_seismic_forces(&model, &model.stories[0], pi);
+    let shares = distribute_seismic_forces(&model, &model.stories[0], pi).unwrap();
     let s0 = shares.iter().find(|(n, _)| *n == NodeId(0)).unwrap().1;
     let s1 = shares.iter().find(|(n, _)| *n == NodeId(1)).unwrap().1;
     assert!((s0 - 30.0).abs() < 1e-9, "s0={s0}");
@@ -1526,7 +1526,7 @@ fn test_distribute_pi_without_diaphragm_uses_story_nodes() {
     for n in &mut model.nodes {
         n.mass = None;
     }
-    let shares = distribute_seismic_forces(&model, &model.stories[0], pi);
+    let shares = distribute_seismic_forces(&model, &model.stories[0], pi).unwrap();
     for (_, v) in &shares {
         assert!((*v - 20.0).abs() < 1e-9, "share={v}");
     }
@@ -1543,7 +1543,7 @@ fn test_ci_override_separates_main_system_weight_and_force() {
     assert!((w - 300.0).abs() < 1e-9, "main_system_weight={}", w);
 
     let pi = 60.0;
-    let shares = distribute_seismic_forces(&model, &model.stories[0], pi);
+    let shares = distribute_seismic_forces(&model, &model.stories[0], pi).unwrap();
     let s10 = shares.iter().find(|(n, _)| *n == NodeId(10)).unwrap().1;
     let s11 = shares.iter().find(|(n, _)| *n == NodeId(11)).unwrap().1;
     assert!((s10 - 60.0).abs() < 1e-9, "s10={}", s10);
@@ -1554,7 +1554,7 @@ fn test_ci_override_separates_main_system_weight_and_force() {
         (NodeId(11), Some(100.0), None),
     ]);
     assert_eq!(
-        distribute_seismic_forces(&model, &model.stories[0], 40.0),
+        distribute_seismic_forces(&model, &model.stories[0], 40.0).unwrap(),
         vec![(NodeId(10), 30.0), (NodeId(11), 10.0)]
     );
 }
