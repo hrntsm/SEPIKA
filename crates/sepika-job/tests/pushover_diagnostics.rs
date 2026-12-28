@@ -117,7 +117,12 @@ fn 水平荷重で確定ステップを得られない場合は公開解析ジ�
         ..Default::default()
     };
 
-    // 基準水平力200 kNを4回半減した12.5 kNも、ダンパーの水平負担上限10 kNを上回る。
+    let run = compute_pushover(model.clone(), cfg).unwrap();
+    assert_eq!(run.steps[0].load_factor, 1.0 / 32.0);
+    assert!((run.steps[0].base_shear - 6250.0).abs() < 1e-6);
+
+    // 基準水平力204,800 kNを14回半減しても12.5 kNで、水平負担上限10 kNを上回る。
+    model.stories[1].seismic_weight = Some(1_024_000_000.0);
     let error = compute_pushover(model, cfg).unwrap_err();
     assert!(
         matches!(&error, JobError::Convergence(reason) if reason.contains("水平荷重の増分で確定ステップが得られません")),
