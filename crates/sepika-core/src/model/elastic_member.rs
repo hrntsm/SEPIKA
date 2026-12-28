@@ -33,6 +33,11 @@ impl Model {
         self.elastic_member(e.id).rotations[side][axis].unwrap_or(e.end_cond[side])
     }
 
+    pub fn validate_member_settings(&self) -> Result<(), String> {
+        self.validate_elastic_members()?;
+        self.validate_panel_overrides()
+    }
+
     pub fn validate_elastic_members(&self) -> Result<(), String> {
         let mut seen = std::collections::HashSet::new();
         for a in &self.elastic_members {

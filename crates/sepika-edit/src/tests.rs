@@ -8857,3 +8857,127 @@ fn story_transfer_ambiguous_node_never_replaces_or_removes_existing_loads() {
         assert_eq!(m.load_cases[0].nodal, vec![target]);
     }
 }
+
+mod member_edit_boundary {
+    use super::*;
+    use sepika_core::frame_gen::{frame_model, FrameSpec};
+    use sepika_core::model::{
+        BaseSpringSource, BaseSprings, ColumnBaseKind, ColumnBaseSpec, ElasticMember,
+        FrameSectionUse, MemberBase, PanelZoneMode,
+    };
+    use sepika_core::section_shape::SectionShape;
+
+    fn column() -> (Model, ElasticMember, SetColumnBases) {
+        let mut m = frame_model(&FrameSpec {
+            with_slabs: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let shape = SectionShape::SteelBox {
+            height: 400.,
+            width: 400.,
+            thick: 16.,
+            horizontal_thick: 16.,
+            corner_r: Some(40.),
+        };
+        let mut sec = shape.input_section(SectionId(0), "C1".into()).unwrap();
+        sec.frame_use = Some(FrameSectionUse::Column);
+        m.sections.push(sec);
+        m.elements[0].section = Some(SectionId(0));
+        let e = &m.elements[0];
+        let (side, _) = m.column_foot(e).unwrap();
+        let mut a = ElasticMember::new(e.id);
+        a.rotations[side][1] = Some(EndCondition::Pinned);
+        let mut base = SetColumnBases::from(&m);
+        base.specs.push(ColumnBaseSpec {
+            mark: "CB1".into(),
+            kind: ColumnBaseKind::Exposed,
+            product: None,
+            plate_mm: None,
+            anchors: None,
+            detail_mm: None,
+            springs: Some(BaseSprings {
+                source: BaseSpringSource::Direct,
+                bending_nmm_rad: [1e9; 2],
+            }),
+        });
+        base.members.push(MemberBase {
+            elem: e.id,
+            mark: Some("CB1".into()),
+            apply_springs: true,
+        });
+        m.validate_reference_ids().unwrap();
+        (m, a, base)
+    }
+
+    #[test]
+    fn 柱脚ばねと下端の個別回転は入力順によらず予告と確定で同じ理由で拒否する() {
+        for spring_first in [true, false] {
+            let (mut m, a, base) = column();
+            let mut ops: [Box<dyn EditCommand>; 2] =
+                [Box::new(SetElasticMembers(vec![a])), Box::new(base)];
+            if spring_first {
+                ops.swap(0, 1);
+            }
+            let [first, second] = ops;
+            let mut h = UndoStack::new();
+            assert!(h.run(&mut m, first));
+            let revision = h.revision();
+            let reason = preview_preserving_plate_assignments(&m, &*second)
+                .err()
+                .unwrap();
+            assert!(reason.contains("柱脚ばねと重複"));
+            assert!(!h.run_preserving_plate_assignments(&mut m, second));
+            assert_eq!(h.last_error(), Some(reason.as_str()));
+            assert_eq!(h.revision(), revision);
+            assert_eq!(m.column_bases.is_empty(), !spring_first);
+            assert_eq!(m.elastic_members.is_empty(), spring_first);
+            m.validate_reference_ids().unwrap();
+            h.undo(&mut m);
+            assert!(m.column_bases.is_empty() && m.elastic_members.is_empty());
+        }
+    }
+
+    #[test]
+    fn 複合編集は最終状態で柱脚ばねとの重複を判定し一度に取り消せる() {
+        let (mut m, a, base) = column();
+        let mut h = UndoStack::new();
+        assert!(h.run(&mut m, Box::new(SetElasticMembers(vec![a]))));
+        let op = CompositeCommand {
+            label: "柱脚ばねへ変更".into(),
+            children: vec![Box::new(base), Box::new(SetElasticMembers(vec![]))],
+        };
+        let candidate = preview_preserving_plate_assignments(&m, &op).unwrap();
+        assert!(candidate.has_column_base_springs() && candidate.elastic_members.is_empty());
+        assert!(!m.has_column_base_springs());
+        assert!(h.run(&mut m, Box::new(op)));
+        h.undo(&mut m);
+        assert_eq!(m.elastic_members, vec![a]);
+        assert!(!m.has_column_base_springs());
+        h.redo(&mut m);
+        assert!(m.has_column_base_springs() && m.elastic_members.is_empty());
+    }
+
+    #[test]
+    fn 無効な倍率や仕口パネルを直接渡しても確定せず再実行を保持する() {
+        let (mut m, mut a, _) = column();
+        let mut h = UndoStack::new();
+        assert!(h.run(&mut m, Box::new(SetElasticMembers(vec![a]))));
+        h.undo(&mut m);
+        let revision = h.revision();
+        a.factors[0] = 0.;
+        assert!(!h.run(&mut m, Box::new(SetElasticMembers(vec![a]))));
+        assert!(h.last_error().unwrap().contains("剛性倍率"));
+        assert!(!h.run(
+            &mut m,
+            Box::new(SetPanelOverrides(vec![(
+                NodeId(99999),
+                PanelZoneMode::default()
+            )]))
+        ));
+        assert!(h.last_error().unwrap().contains("仕口パネル"));
+        assert!(m.elastic_members.is_empty() && m.panel_overrides.is_empty());
+        assert!(h.can_redo() && !h.can_undo());
+        assert_eq!(h.revision(), revision);
+    }
+}

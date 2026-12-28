@@ -420,9 +420,7 @@ impl Model {
     /// 壁属性の参照先は壁要素に限る。二次部材 ID と荷重ケース番号は一意性だけを要求する。
     /// 未割当 `None`・断面用途・幾何・入力完成度は検査しない。
     pub fn validate_reference_ids(&self) -> Result<(), crate::error::CoreError> {
-        self.validate_elastic_members()
-            .map_err(crate::error::CoreError::InvalidInput)?;
-        self.validate_panel_overrides()
+        self.validate_member_settings()
             .map_err(crate::error::CoreError::InvalidInput)?;
         for row in &self.wall_layouts {
             if self
