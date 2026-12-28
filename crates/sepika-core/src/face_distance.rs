@@ -59,7 +59,7 @@ pub fn vertical_panel_girder_faces(
             elem,
             adjacency,
             ColumnFaceReference::VerticalPanel,
-            None,
+            FaceSelection::All,
         )?,
     )
 }
@@ -176,7 +176,7 @@ pub fn girder_column_face_candidates(
         elem,
         adjacency,
         ColumnFaceReference::Actual(elem),
-        None,
+        FaceSelection::All,
     )
 }
 
@@ -204,6 +204,24 @@ pub fn is_lower_column_at(model: &Model, column: &ElementData, node: crate::ids:
             })
 }
 
+/// 内法用に各端の下柱を優先した実柱面位置 [mm]。側面の延長は行わない。
+pub fn girder_support_column_faces(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+) -> Option<[Result<GirderColumnFace, String>; 2]> {
+    checked_girder_faces(
+        elem,
+        girder_face_candidates(
+            model,
+            elem,
+            adjacency,
+            ColumnFaceReference::Actual(elem),
+            FaceSelection::Supporting,
+        )?,
+    )
+}
+
 /// 内法用の各端の柱面位置 [mm]。下柱があれば下柱だけを使い、交差しない端のみ鉛直柱の側面を延長する。
 /// i/j順で、延長の有無を併記する。応力の評価位置には使用しない。
 pub fn girder_clear_span_faces(
@@ -217,7 +235,7 @@ pub fn girder_clear_span_faces(
         elem,
         adjacency,
         ColumnFaceReference::Actual(elem),
-        Some(&mut extended),
+        FaceSelection::SupportingOrExtended(&mut extended),
     )?;
     let [i, j] = checked_girder_faces(elem, faces)?;
     Some([
@@ -237,12 +255,18 @@ pub struct GirderSpanFace {
     pub extended: bool,
 }
 
+enum FaceSelection<'a> {
+    All,
+    Supporting,
+    SupportingOrExtended(&'a mut [bool; 2]),
+}
+
 fn girder_face_candidates(
     model: &Model,
     elem: &ElementData,
     adjacency: &NodeAdjacency,
     reference: ColumnFaceReference<'_>,
-    mut clear_span_extension: Option<&mut [bool; 2]>,
+    mut selection: FaceSelection<'_>,
 ) -> Option<[Result<GirderColumnFace, String>; 2]> {
     if !elem.kind.is_primary_frame_support()
         || !model
@@ -280,7 +304,8 @@ fn girder_face_candidates(
             }
             let is_lower =
                 |column: &ElementData| is_lower_column_at(model, column, elem.nodes[side]);
-            let use_lower = clear_span_extension.is_some() && connected.clone().any(is_lower);
+            let use_lower = matches!(selection, FaceSelection::SupportingOrExtended(_))
+                && connected.clone().any(is_lower);
             let lower = if matches!(reference, ColumnFaceReference::VerticalPanel) {
                 let columns = connected.by_ref().collect::<Vec<_>>();
                 if columns.len() != 2 {
@@ -297,25 +322,33 @@ fn girder_face_candidates(
                 .into_iter()
                 .chain(connected)
                 .filter(|col| !use_lower || is_lower(col));
-            let resolve_columns = |reference| {
-                columns.clone().filter_map(move |col| {
-                    model
-                        .girder_exit_at_column_face_mm(
-                            reference,
-                            col,
-                            elem.nodes[side],
-                            ends[side],
-                            direction,
-                            length_mm,
-                        )
-                        .map(|distance_mm| distance_mm.map(|distance_mm| (col.id, distance_mm)))
-                        .transpose()
-                })
+            let resolve_columns = |reference, lower_only: bool| {
+                columns
+                    .clone()
+                    .filter(move |col| !lower_only || is_lower(col))
+                    .filter_map(move |col| {
+                        model
+                            .girder_exit_at_column_face_mm(
+                                reference,
+                                col,
+                                elem.nodes[side],
+                                ends[side],
+                                direction,
+                                length_mm,
+                            )
+                            .map(|distance_mm| distance_mm.map(|distance_mm| (col.id, distance_mm)))
+                            .transpose()
+                    })
             };
-            let mut candidates = resolve_columns(reference).peekable();
-            if let Some(extended) = clear_span_extension.as_deref_mut() {
+            let prefer_lower = matches!(selection, FaceSelection::Supporting);
+            let mut candidates = resolve_columns(reference, prefer_lower).peekable();
+            if prefer_lower && candidates.peek().is_none() {
+                candidates = resolve_columns(reference, false).peekable();
+            }
+            if let FaceSelection::SupportingOrExtended(extended) = &mut selection {
                 if candidates.peek().is_none() {
-                    candidates = resolve_columns(ColumnFaceReference::ExtendedVertical).peekable();
+                    candidates =
+                        resolve_columns(ColumnFaceReference::ExtendedVertical, false).peekable();
                     extended[side] = true;
                 }
             }

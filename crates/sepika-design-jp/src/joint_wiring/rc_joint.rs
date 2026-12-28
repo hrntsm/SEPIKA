@@ -408,7 +408,10 @@ fn in_plane_result(
     design: &InPlaneDesign<'_>,
 ) -> Result<CheckResult, String> {
     let column = &context.columns[0];
-    let column_height_mm = context.height_mm;
+    let height = match context.height_mm {
+        Some(mm) => format!("Hc={mm:.2} mm"),
+        None => "ピン支点の基礎接合部（Hc不使用）".into(),
+    };
     let axis = beams[0].axis;
     let depth_mm = column.sizes_mm[axis];
     let mut demands = Vec::with_capacity(beams.len());
@@ -425,7 +428,7 @@ fn in_plane_result(
                 context.model,
                 context.adjacency,
                 beam,
-                design.both_loading_directions,
+                design.both_loading_directions && context.height_mm.is_some(),
             )
             .map_err(|reason| format!("大梁 ID {id}: {reason}"))?,
         );
@@ -452,9 +455,10 @@ fn in_plane_result(
             let ends = demands.iter().map(|demand| {
                 demand.end_yield(positive_loading != demand.beam.positive_side)
             }).collect::<Result<Vec<_>, _>>()?;
-            let demand = joint_shear_demand(
-                &ends, column_height_mm, depth_mm, design.individual_coefficients,
-            )?;
+            let demand = match context.height_mm {
+                Some(mm) => joint_shear_demand(&ends, mm, depth_mm, design.individual_coefficients),
+                None => crate::rc::joint::pinned_base_demand(&ends),
+            }?;
             let loading = if positive_loading { "正" } else { "負" };
             let contributions = beams
                 .iter()
@@ -503,7 +507,7 @@ fn in_plane_result(
             design.shape.label(), design.shape.factor()
         ),
         detail: format!(
-            "式（15.10）fs={fs_n_mm2:.4} N/mm², bj={bj_mm:.2} mm, D={depth_mm:.2} mm, Hc={column_height_mm:.2} mm, QAj={qaj_n:.1} N。{details}"
+            "式（15.10）fs={fs_n_mm2:.4} N/mm², bj={bj_mm:.2} mm, D={depth_mm:.2} mm, {height}, QAj={qaj_n:.1} N。{details}"
         ),
         components,
     })
@@ -613,7 +617,7 @@ fn connected_wall_or_brace(model: &Model, nid: NodeId) -> bool {
     })
 }
 
-fn emit_reference(
+fn emit_plane(
     out: &mut Vec<JointCheck>,
     nid: NodeId,
     axis: usize,
@@ -629,16 +633,16 @@ fn emit_reference(
     };
     match result {
         Ok(mut result) => {
-            let (name, role) = if separate_review.is_empty() {
-                (label.to_string(), RcJointRole::Assessment)
+            let name = if separate_review.is_empty() {
+                label.to_string()
             } else {
                 result.basis.push('。');
                 result.basis.push_str(&separate_review.join("。"));
-                (format!("{label}（参考）"), RcJointRole::Reference)
+                format!("{label}（面内）")
             };
             out.push(JointCheck::new(
                 nid,
-                kind(role),
+                kind(RcJointRole::Assessment),
                 name,
                 CheckOutcome::Checked(result),
             ));
@@ -701,13 +705,14 @@ fn check_plane(
     if stepped {
         separate_review.push("段違い梁の応力伝達と配筋範囲は別途照査");
     }
-    if beams
-        .iter()
-        .any(|beam| beam.elem.end_offsets_mm[beam.end][2] != 0.0)
+    if context.height_mm.is_some()
+        && beams
+            .iter()
+            .any(|beam| beam.elem.end_offsets_mm[beam.end][2] != 0.0)
     {
         separate_review
             .push("梁の取付きに鉛直偏心があり、Hcは節点間の参考値。梁芯間の柱高さは別途照査");
-    } else if neighboring_level_is_eccentric(context, axis) {
+    } else if context.height_mm.is_some() && neighboring_level_is_eccentric(context, axis) {
         separate_review
             .push("隣接層の梁芯に鉛直偏心があり、Hcは節点間の参考値。梁芯間の柱高さは別途照査");
     }
@@ -769,7 +774,7 @@ fn check_plane(
                 both_loading_directions: true,
                 notes: notes.clone(),
             };
-            emit_reference(
+            emit_plane(
                 out,
                 nid,
                 axis,
@@ -784,10 +789,10 @@ fn check_plane(
             shape,
             column_edges_mm: [-half_width_mm, half_width_mm],
             individual_coefficients: beams.len() == 2 && !through,
-            both_loading_directions: beams.len() == 2,
+            both_loading_directions: beams.len() == 2 || context.height_mm.is_none(),
             notes,
         };
-        emit_reference(
+        emit_plane(
             out,
             nid,
             axis,
@@ -805,7 +810,7 @@ struct PlaneContext<'a> {
     nid: NodeId,
     columns: &'a [Column<'a>],
     concrete: JointConcrete,
-    height_mm: f64,
+    height_mm: Option<f64>,
     general_reviews: &'a [&'a str],
 }
 
@@ -838,6 +843,24 @@ fn joint_members<'a>(
     Some((cols, girders))
 }
 
+fn upper_steel_column(model: &Model, elem: &ElementData, nid: NodeId) -> bool {
+    let Ok((end, ends)) = frame_geometry(model, elem, nid) else {
+        return false;
+    };
+    let member = model.member_at_position(elem, sepika_core::model::MemberPosition::end(end));
+    elem.end_offsets_mm == [[0.0; 3]; 2]
+        && ends[1 - end][2] > ends[end][2]
+        && local_frame_axes(ends[0], ends[1], elem.local_axis.ref_vector)
+            .is_ok_and(|[axis, ..]| parallel(axis, VERTICAL))
+        && model
+            .member_section_at_node(elem, nid)
+            .and_then(|section| section.shape.as_ref())
+            .is_some_and(SectionShape::is_steel)
+        && model
+            .element_material(&member)
+            .is_some_and(|m| m.category == MaterialCategory::Steel)
+}
+
 /// RC柱梁接合部の一次設計結果を追加する。
 pub(super) fn check_rc_joint(
     model: &Model,
@@ -846,9 +869,17 @@ pub(super) fn check_rc_joint(
     nid: NodeId,
     out: &mut Vec<JointCheck>,
 ) {
-    let Some((cols, mut girders)) = joint_members(model, adjacency, nid) else {
+    let Some((mut cols, mut girders)) = joint_members(model, adjacency, nid) else {
         return;
     };
+    let mixed = cols.len() == 2
+        && cols.iter().any(|elem| upper_steel_column(model, elem, nid))
+        && cols
+            .iter()
+            .any(|elem| resolve_column(model, elem, nid).is_ok_and(|c| !c.above));
+    if mixed {
+        cols.retain(|elem| !upper_steel_column(model, elem, nid));
+    }
     let columns = cols
         .iter()
         .map(|elem| {
@@ -904,9 +935,16 @@ pub(super) fn check_rc_joint(
         ),
         Err(reason) => push_issue(out, nid, JointKind::RcHoop, "接合部帯筋(RC)", reason),
     }
+    let pinned_base = matches!(columns.as_slice(), [upper] if upper.above)
+        && model.node(nid).is_some_and(|node| {
+            node.restraint == sepika_core::dof::Dof6Mask::PINNED && node.support_spring.is_none()
+        });
     let shear_inputs = joint_concrete(model, &columns).and_then(|concrete| {
+        if pinned_base {
+            return Ok((concrete, None));
+        }
         joint_height(&columns)
-            .map(|height_mm| (concrete, height_mm))
+            .map(|height_mm| (concrete, Some(height_mm)))
             .map_err(String::from)
     });
     let (concrete, height_mm) = match shear_inputs {
@@ -917,8 +955,7 @@ pub(super) fn check_rc_joint(
         }
     };
     let biaxial = planes.iter().all(|beams| !beams.is_empty());
-    const BIAXIAL_NOTE: &str =
-        "同一の設計加力状態における二方向の需要が確定できないため、解15.38の二軸相関は別途照査";
+    use super::RC_JOINT_BIAXIAL_NOTE as BIAXIAL_NOTE;
     if biaxial {
         push_issue(
             out,
@@ -929,6 +966,12 @@ pub(super) fn check_rc_joint(
         );
     }
     let mut general_reviews = Vec::new();
+    if pinned_base {
+        general_reviews.push("ピン支点の基礎接合部にT形・L形の許容せん断力を準用。柱せん断力の控除なし。基礎反力の伝達と定着は別途照査");
+    }
+    if mixed {
+        general_reviews.push("下RC柱の最上階相当として準用（Hcは下柱高さの半分）。鉄骨柱脚の応力伝達と定着は別途照査");
+    }
     if let Some(reason) = column_axial_issue(&columns, member_forces) {
         general_reviews.push(reason);
     }
@@ -995,8 +1038,13 @@ pub(super) fn check_rc_joint_ultimate(
         }
     }
     if has_column && has_beam {
-        out.push(JointCheck::new(nid, JointKind::RcUltimate,"接合部終局(RC)", CheckOutcome::Skipped {
-            reason: "静的検定では接合部終局を判定しません。Ds算定時の保証設計は保有水平耐力の検討で確認してください。静的応力だけでは検討目的・設計状態、検討方向別の梁降伏型、上下柱せん断力と材料・配筋・定着の成立を確認できません。".to_string(),
-        }));
+        out.push(JointCheck::new(
+            nid,
+            JointKind::RcUltimate,
+            "接合部終局(RC)",
+            CheckOutcome::Skipped {
+                reason: super::RC_JOINT_ULTIMATE_STATIC_NOTICE.into(),
+            },
+        ));
     }
 }

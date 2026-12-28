@@ -73,18 +73,19 @@ pub struct WallSafetySettings {
     pub factor: Option<f64>,
 }
 
+pub const WALL_ROUTE_NOTICE: &str = "RC壁の短期安全性照査に適用するルートが未指定です";
+pub const WALL_ROUTE3_NOTICE: &str =
+    "ルート3の一次照査はRC規準19条3(3)の安全性照査と条件が異なります。設計者が別途照査してください";
+
 impl WallSafetySettings {
     /// 適用ルートと割増係数、または未算定の区分と理由を返す。
     pub fn confirmed(self) -> Result<(WallSafetyRoute, f64), (WallSkipKind, &'static str)> {
-        let route = self.route.ok_or((
-            WallSkipKind::MissingInput,
-            "RC壁の短期安全性照査に適用するルートが未指定です",
-        ))?;
-        let minimum = route.minimum_factor()
-            .ok_or((
-WallSkipKind::NotApplicable,
-"ルート3の一次照査はRC規準19条3(3)の安全性照査と条件が異なります。設計者が別途照査してください",
-))?;
+        let route = self
+            .route
+            .ok_or((WallSkipKind::MissingInput, WALL_ROUTE_NOTICE))?;
+        let minimum = route
+            .minimum_factor()
+            .ok_or((WallSkipKind::NotApplicable, WALL_ROUTE3_NOTICE))?;
         let factor = self.factor.unwrap_or(minimum);
         if factor.is_finite() && factor >= minimum {
             Ok((route, factor))

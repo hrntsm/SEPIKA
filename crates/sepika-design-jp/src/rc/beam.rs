@@ -19,7 +19,9 @@ use crate::{
 use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::diagnostic::Diagnostic;
 use sepika_core::dof::Dof;
-use sepika_core::face_distance::{girder_column_face_misses_due_to_offset, girder_column_faces};
+use sepika_core::face_distance::{
+    girder_column_face_misses_due_to_offset, girder_support_column_faces,
+};
 use sepika_core::geom::vec3::{cross, dist, dot, local_frame_axes, unit, unit_from};
 use sepika_core::ids::ElemId;
 use sepika_core::model::{
@@ -123,6 +125,9 @@ fn bending_component(
                     ", T形断面: 左右の有効幅の和={:.1} mm, スラブ厚={:.1} mm",
                     flange.extra_width_mm, flange.thickness_mm,
                 ));
+                if flange.steel_boundary {
+                    detail.push_str(", 鉄骨小梁は上フランジ側面までの内法にのみ使用");
+                }
             }
             if let Some(note) = note {
                 detail.push_str(", ");
@@ -332,7 +337,7 @@ fn beam_qd1_end_geometry<'a>(
             .is_some_and(|section| section.frame_use == Some(FrameSectionUse::Column))
     });
     let distance_mm = if column_connected {
-        let column_faces = girder_column_faces(model, elem, adjacency);
+        let column_faces = girder_support_column_faces(model, elem, adjacency);
         let physical_face = column_faces
             .as_ref()
             .ok_or_else(|| format!("QD1用の内法長さ: {end}の実柱面を確認できません"))?[index]

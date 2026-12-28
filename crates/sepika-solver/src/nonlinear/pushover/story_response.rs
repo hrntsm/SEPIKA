@@ -22,6 +22,18 @@ pub struct EvaluationPoint {
     pub selection_reason: String,
     /// 部材群判定用の耐力 `[N]`。同時点の負担力とは別の設計入力。
     pub member_capacities_n: Vec<(ElemId, f64)>,
+    /// Ds用の層切断面で加力方向に抵抗する分を群判定に用いる指定。既定は個別耐力入力。
+    #[serde(default)]
+    pub use_resisting_forces: bool,
+    /// WD除去後の局部崩壊を否定できないため、壁破壊階の壁群をDとする設計指定。
+    #[serde(default)]
+    pub wall_failure_group_d: bool,
+    /// 一段配筋の矩形RC柱・梁を全数通し筋、両端降伏、梁のあばら筋2肢有効として照査する。
+    #[serde(default)]
+    pub through_bar_bond: bool,
+    /// 壁破壊時までの確認耐力を非崩壊階を含む全地上階で比較する設計指定。
+    #[serde(default)]
+    pub verified_story_capacity: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -104,6 +116,11 @@ pub struct ConfirmedStepResponse {
     /// 鋼ファイバーの材端指標（部材ID昇順、i・j端順）。回転増分は前確定点からの差。
     #[serde(default)]
     pub steel_fibers: Vec<(ElemId, [sepika_element::behavior::SteelFiberEnd; 2])>,
+    #[serde(default)]
+    pub roof_panels: Vec<sepika_element::behavior::RoofPanelResponse>,
+    /// せん断ばねが引張軸力を使用したRC柱の部材ID。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rc_tension_columns: Vec<ElemId>,
     /// 同じ確定ステップにおける実梁面間の RC 柱断面力。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rc_column_force_profiles: Vec<(
@@ -427,6 +444,10 @@ impl PushoverResult {
             step,
             selection_reason: reason,
             member_capacities_n: vec![],
+            use_resisting_forces: false,
+            wall_failure_group_d: false,
+            through_bar_bond: false,
+            verified_story_capacity: false,
         };
         self.reference_response(direction, step)?;
         Ok(point)
@@ -975,6 +996,8 @@ mod tests {
                     step: step as u32,
                     members: vec![],
                     steel_fibers: vec![],
+                    roof_panels: vec![],
+                    rc_tension_columns: vec![],
                     rc_column_force_profiles: vec![],
                     rc_wall_faces: None,
                     cuts,

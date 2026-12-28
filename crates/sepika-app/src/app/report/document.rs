@@ -1,6 +1,11 @@
 //! 表示形式を決める前に、収録する章・表と各行の参照先を固定する。
 use super::*;
 
+fn has_static_ultimate_notice(s: &DiagnosticSection) -> bool {
+    s.stage == diagnostics::Stage::Design
+        && s.rows.iter().any(|g| notices::static_notice(&g.diagnostic))
+}
+
 pub(super) struct ReportLoad<'a> {
     pub case: &'a sepika_core::model::LoadCase,
     pub basis: Option<&'a LoadBasis>,
@@ -27,6 +32,7 @@ pub(super) struct Table {
     pub title: String,
     pub columns: &'static [&'static str],
     pub rows: Vec<Row>,
+    pub is_findings: bool,
 }
 
 #[derive(Default)]
@@ -56,6 +62,7 @@ impl Chapter {
             title: title.into(),
             columns,
             rows: Vec::new(),
+            is_findings: false,
         }));
         let Some(Block::Table(table)) = self.blocks.last_mut() else {
             unreachable!()
@@ -127,6 +134,7 @@ macro_rules! cells {
 
 mod analysis_rows;
 pub(super) mod inputs;
+mod notices;
 pub(super) mod results;
 
 pub(super) fn duration_peak_label(peak: calculation_records::DurationPeak) -> &'static str {

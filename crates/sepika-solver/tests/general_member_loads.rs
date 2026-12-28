@@ -823,7 +823,8 @@ fn plastic_end_springs_public_time_history_with_tangent_damping_remains_finite()
         .flatten()
         .flatten()
         .all(|x| x.is_finite()));
-    assert!(record.member_forces[0][0].as_ref().unwrap().at[0].1[5].abs() > 1e7);
+    let moment_nmm = record.member_forces[0][0].as_ref().unwrap().at[0].1[5].abs();
+    assert!((moment_nmm - 10_000_000.).abs() < 0.01, "{moment_nmm}");
 }
 
 #[test]
@@ -852,11 +853,16 @@ fn initial_stiffness_damping_public_time_history_keeps_unloaded_basis_after_plas
             source: LoadSource::Manual,
         },
     ];
+    // 完全塑性の梁だけでは降伏モーメントを超える初期載荷と釣り合わない。
+    let support_nmm_per_rad = 1.0e9;
+    for node in &mut model.nodes {
+        node.support_spring = Some([0., 0., 0., 0., 0., support_nmm_per_rad]);
+    }
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
     // 両端逆向きの純曲げモードは 2EI/L。節点回転慣性は各1。
-    let k_initial = 41_000_000_000.0 / 3.0;
-    let c_initial = 164_000_000.0 / 3.0;
+    let k_initial = 44_000_000_000.0 / 3.0;
+    let c_initial = 176_000_000.0 / 3.0;
     let dt = 1e-6;
     let v0 = -0.001;
     for apply_long_term in [false, true] {
@@ -902,7 +908,12 @@ fn initial_stiffness_damping_public_time_history_keeps_unloaded_basis_after_plas
             assert_eq!(record.frame_time.len(), 6);
             let theta0 = record.node_disp[0][0][5];
             let moment0 = record.member_forces[0][0].as_ref().unwrap().at[0].1[5].abs();
-            assert!(moment0 > 10_000_000.);
+            assert!((moment0 - 10_000_000.).abs() < 0.01, "{moment0}");
+            assert!(
+                (theta0 - if apply_long_term { 0.0009 } else { 0.002 }).abs() < 1e-9,
+                "{theta0}"
+            );
+            let moment0 = moment0 + support_nmm_per_rad * theta0;
             let torque = if apply_long_term { 10_900_000. } else { 0. };
             let mut velocity = v0;
             let mut acceleration = torque - moment0 - c_initial * velocity;

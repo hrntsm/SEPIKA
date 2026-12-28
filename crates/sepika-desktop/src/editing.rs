@@ -4029,7 +4029,7 @@ mod tests {
         s.project.commit(draft.ops, "バルコニー").unwrap();
         let reaction = |p: &Project| {
             let run = p.session.linear_preview_task("DL".into())().unwrap();
-            assert!(run.single.notices.iter().any(|n| n.code == "D08013"
+            assert!(run.single.notices.iter().any(|n| n.code == "D08017"
                 && n.severity == sepika_app::model::DiagSeverity::Warning
                 && n.message.contains("ねじり")));
             run.single.response.support_reactions.unwrap().total_n[2]

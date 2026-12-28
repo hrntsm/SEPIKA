@@ -77,7 +77,16 @@ pub(super) fn evaluate_columns_for_direction(
             .is_ok_and(|failure| failure.is_some())
     });
     [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity].map(|purpose| {
-        let source = wall_failure.or_else(|| source_for(purpose));
+        let failure_source = wall_failure.filter(|(run, _, saved)| {
+            if purpose != EvaluationPurpose::HoldingCapacity {
+                return true;
+            }
+            let Some((_, _, Some(qu))) = source_for(purpose) else {
+                return true;
+            };
+            !app.qu_before_wall_failure(run, *saved, qu)
+        });
+        let source = failure_source.or_else(|| source_for(purpose));
         source
             .and_then(|(run, selected, saved)| {
                 let earlier = app.earlier_other_collapse_for_run(run).ok()?;
@@ -90,8 +99,11 @@ pub(super) fn evaluate_columns_for_direction(
                 if point.purpose != purpose {
                     point.to_mut().purpose = purpose;
                 }
+                if source_for(EvaluationPurpose::Ds).is_some_and(|(_, p, _)| p.through_bar_bond) {
+                    point.to_mut().through_bar_bond = true;
+                }
                 let adopted =
-                    if purpose == EvaluationPurpose::HoldingCapacity && wall_failure.is_some() {
+                    if purpose == EvaluationPurpose::HoldingCapacity && failure_source.is_some() {
                         source_for(purpose)
                             .and_then(|(_, _, input)| input)
                             .filter(|input| same_column_point(&input.point, &point))

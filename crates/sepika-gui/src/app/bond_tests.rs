@@ -419,13 +419,17 @@ fn slab_frame_preserves_directional_bond_rank_and_capacity_holds_after_reopening
             let point = po
                 .evaluation_point(purpose, X, step, "確定ステップ".into())
                 .unwrap();
-            let reason = sepika_design_jp::secondary::holding_capacity::confirmed_response(
+            let error = sepika_design_jp::secondary::holding_capacity::confirmed_response(
                 po, &point, purpose,
             )
-            .unwrap_err()
-            .reason;
-            assert!(reason.contains("スラブ付きRC梁の非線形せん断"), "{reason}");
+            .unwrap_err();
+            assert_eq!(error.member, Some(BEAM));
+            assert!(error.reason.contains("RC梁に軸力が作用"), "{error:?}");
         }
+        assert!(po
+            .analysis_diagnostics(&app.core.model)
+            .iter()
+            .any(|d| d.code == "D06065"));
         assert!(app.session.compute_holding_capacity().is_err());
     };
     let round_trip = |mut app: App, expected: &str| {

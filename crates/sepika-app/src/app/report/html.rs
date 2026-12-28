@@ -124,7 +124,13 @@ fn table(out: &mut String, t: &Table, index: &Index<'_>, pages: Option<&super::p
         out.push_str("<p>記録なし</p></section>\n");
         return;
     }
-    out.push_str("<div class=\"scroll\" tabindex=\"0\"><table><thead><tr>");
+    out.push_str("<div class=\"scroll\" tabindex=\"0\">");
+    out.push_str(if t.is_findings {
+        "<table class=\"findings\">"
+    } else {
+        "<table>"
+    });
+    out.push_str("<thead><tr>");
     for col in t.columns {
         write!(out, "<th scope=\"col\">{}</th>", escape(col)).unwrap();
     }
@@ -149,6 +155,16 @@ fn table(out: &mut String, t: &Table, index: &Index<'_>, pages: Option<&super::p
                     escape(cell)
                 )
                 .unwrap();
+            } else if t.is_findings && i == 1 {
+                out.push_str("<td>");
+                for part in cell
+                    .split_inclusive(['。', '\n'])
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                {
+                    write!(out, "<span>{}</span>", escape(part)).unwrap();
+                }
+                out.push_str("</td>");
             } else if !cell.is_empty()
                 && cell
                     .bytes()
@@ -163,7 +179,16 @@ fn table(out: &mut String, t: &Table, index: &Index<'_>, pages: Option<&super::p
         if let (Some(pages), Some(target)) = (pages, &row.target) {
             pdf_link(out, pages, &pages.locations[target.id.as_str()][0]);
         }
-        if row.target.is_some() {
+        if let (true, [id]) = (t.is_findings, row.links.as_slice()) {
+            let dest = &index.locations[id.as_str()];
+            write!(
+                out,
+                r#"<a href="../{}#{id}" aria-label="{}の詳細を見る">詳細を見る</a>"#,
+                dest.html,
+                escape(dest.label)
+            )
+            .unwrap();
+        } else if row.target.is_some() {
             out.push_str("<details><summary>根拠・逆引き</summary>");
             row_links(out, row, index);
             out.push_str("</details>");

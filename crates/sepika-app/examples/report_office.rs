@@ -1,6 +1,7 @@
 //! 使い方ガイドの混構造2階建て事務所と電子計算書を生成する。
 use sepika_app::{
-    app::{App, LoadBasis, ReportInfo, ReportOptions},
+    app::{App, LoadBasis, ReportInfo, ReportOptions, ReportRoute},
+    design::{ColumnBeamRoute, WallSafetyRoute},
     geometry::{frame_model, BaseSupport, FrameSpec},
 };
 use sepika_core::{
@@ -22,6 +23,10 @@ use sepika_core::{
     wall_region_rebuild::rebuild_wall_regions,
 };
 use sepika_edit::{DeleteMember, DeleteNode, EditCommand};
+use sepika_solver::{
+    nonlinear::pushover::{story_response::EvaluationPurpose, PushoverSign, PushoverTermination},
+    statics::analysis::SeismicDir,
+};
 use std::{error::Error, fs, path::PathBuf};
 
 const SECOND_FL_MM: f64 = 3500.;
@@ -80,6 +85,13 @@ fn office() -> Result<Model, String> {
         slab_thickness: SLAB_MM,
         ..Default::default()
     })?;
+    model.ultimate_gravity_combination = Some(
+        model
+            .combinations
+            .iter()
+            .position(|c| c.name == "DL + LL")
+            .ok_or("例題の長期架構用組合せがありません")?,
+    );
     let slab_template = model.slabs[0].clone();
     model.slabs.clear();
     model.floor_regions.clear();
@@ -433,7 +445,7 @@ fn report_info(model: &Model) -> ReportInfo {
     let mut info = ReportInfo {
         project: "青葉事務所　電子計算書の閲覧例".into(),
         building: "青葉事務所（架空）".into(),
-        scope: "1階RC造・2階S造の混構造。入力・静的解析・断面検定の記録を読むための例。".into(),
+        scope: "1階RC造・2階S造の混構造。X・Y両方向のルート3で静的解析・断面検定・増分解析の記録を読むための例。".into(),
         outline: [
             ("usage", "1階・2階は事務室。2階の前面にテラス、屋上は非歩行用。"),
             (
@@ -447,7 +459,7 @@ fn report_info(model: &Model) -> ReportInfo {
             ("floor_area", "437.4"),
             (
                 "policy",
-                "固定荷重・積載荷重とX・Y方向の地震力による静的解析と断面検定。2FのRC大梁の長期たわみは、梁を下から支えるRC柱C1の側面間を内法とする。",
+                "静的解析と断面検定の後、X・Y各方向の正負で同じAi分布の増分解析を行う。Qu用の層間変形角は1/150、Ds用は1/50を探索上限とし、壁のせん断終局が先行するときはその確定点を共用する。2FのRC大梁の長期たわみは下のRC柱C1の側面間を内法とする。",
             ),
             (
                 "assumptions",
@@ -459,7 +471,7 @@ fn report_info(model: &Model) -> ReportInfo {
             ),
             (
                 "limits",
-                "閲覧用に設定した架空の建物。RC造とS造の接合部・鉄骨小梁のRC大梁への定着の詳細設計、敷地条件・外装・設備・基礎の検討は含まない。",
+                "閲覧用に設定した架空の建物。増分解析の応答を示し、崩壊形とDsの設計採用は保留する。RC造とS造の接合部・鉄骨小梁のRC大梁への定着の詳細設計、敷地条件・外装・設備・基礎の検討は含まない。",
             ),
         ]
         .into_iter()
@@ -494,6 +506,85 @@ fn check(app: &App) -> Result<(), String> {
     }
 }
 
+fn run_route3(app: &mut App) -> Result<(), String> {
+    for dir in [SeismicDir::Y, SeismicDir::X] {
+        for sign in [PushoverSign::Negative, PushoverSign::Positive] {
+            app.core.analysis_cfg.push_dir = dir;
+            app.core.analysis_cfg.push_sign = sign;
+            for (purpose, denominator) in [
+                (EvaluationPurpose::HoldingCapacity, 150.),
+                (EvaluationPurpose::Ds, 50.),
+            ] {
+                app.core.analysis_cfg.push_drift_denom = denominator;
+                app.run_pushover();
+                check(app).map_err(|reason| format!("{dir:?}{sign:?} {reason}"))?;
+                let run = app.current_latest_holding_run()?;
+                if !run.steps.iter().any(|s| s.load_factor.abs() > 0.)
+                    || run
+                        .confirmed_history
+                        .iter()
+                        .flatten()
+                        .any(|s| s.roof_panels.len() != 14)
+                {
+                    return Err(format!(
+                    "{dir:?}{sign:?} 水平加力と屋上14か所の仕口パネルの確定履歴を確認できません"
+                ));
+                }
+                eprintln!(
+                    "{dir:?}{sign:?} {purpose:?} 1/{denominator} {}ステップ、{}",
+                    run.steps.len(),
+                    run.termination.describe(),
+                );
+                if let Some(step) = run.rc_wall_shear_break().map(|failure| failure.step) {
+                    for selection in [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity] {
+                        if purpose == EvaluationPurpose::Ds
+                            && selection == EvaluationPurpose::HoldingCapacity
+                        {
+                            continue;
+                        }
+                        app.start_holding_point(selection);
+                        app.set_holding_point(
+                            selection,
+                            step,
+                            "RC耐力壁のせん断終局に初めて達した確定点".into(),
+                        );
+                    }
+                    app.use_holding_ds_resisting_forces(true);
+                    app.set_holding_review_conditions(true, true);
+                    break;
+                }
+                if run.termination != PushoverTermination::TargetReached
+                    || purpose == EvaluationPurpose::Ds
+                {
+                    break;
+                }
+                app.adopt_holding_evaluation(purpose)?;
+            }
+            if let Err(reason) = app.run_holding_review().calculation {
+                eprintln!(
+                    "{dir:?}{sign:?} {}",
+                    reason.lines().next().unwrap_or_default()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn prepare_office(app: &mut App) -> Result<(), String> {
+    app.load_model(office()?);
+    check(app)?;
+    app.core.analysis_cfg.column_beam.routes = [ColumnBeamRoute::Route3; 2];
+    app.core.design_rank_auto = true;
+    app.core.design_frame = sepika_design_jp::secondary::holding_capacity::FrameType::RcWall;
+    app.core.analysis_cfg.rc_wall_safety.route = Some(WallSafetyRoute::Route3);
+    app.core.analysis_cfg.push_load_factor_limit = 20;
+    app.run_preparation();
+    check(app)?;
+    app.run_static_all();
+    check(app)
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let dir = PathBuf::from(
         std::env::args_os()
@@ -501,12 +592,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             .ok_or("出力先を指定してください")?,
     );
     let mut app = App::default();
-    app.load_model(office()?);
-    check(&app)?;
-    app.run_preparation();
-    check(&app)?;
-    app.run_static_all();
-    check(&app)?;
+    prepare_office(&mut app)?;
+    run_route3(&mut app)?;
     app.set_calculation_report_info(report_info(&app.state().model))?;
     fs::create_dir_all(&dir)?;
     let project = dir.join("office.ovika");
@@ -526,7 +613,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     app.save_calculation_report_with_options(
         &zip,
         ReportOptions {
-            holding: false,
+            route_x: ReportRoute::Route3,
+            route_y: ReportRoute::Route3,
+            holding: true,
             ..Default::default()
         },
     )?;
@@ -537,12 +626,54 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[test]
 fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を大梁へ伝える() {
     let mut app = App::default();
-    assert!(app.load_model(office().unwrap()));
-    app.run_preparation();
-    check(&app).unwrap();
-    app.run_static_all();
-    check(&app).unwrap();
+    prepare_office(&mut app).unwrap();
     let model = &app.state().model;
+    let cfg = &app.state().analysis_cfg;
+    assert_eq!(cfg.column_beam.routes, [ColumnBeamRoute::Route3; 2]);
+    assert_eq!(cfg.rc_wall_safety.route, Some(WallSafetyRoute::Route3));
+    assert_eq!(cfg.push_load_factor_limit, 20);
+    let gravity = &model.combinations[model.ultimate_gravity_combination.unwrap()];
+    assert_eq!(
+        gravity
+            .terms
+            .iter()
+            .map(|(id, factor)| (model.load_cases[id.index()].kind, *factor))
+            .collect::<Vec<_>>(),
+        [(LoadCaseKind::Dead, 1.), (LoadCaseKind::Live, 1.)]
+    );
+    // 各構面の並進時せん断力を通りごとに別集計した値。
+    for (dir, expected) in [
+        (
+            SeismicDir::X,
+            [(0.131687263, 1.), (0.022062740, 1.079606486)],
+        ),
+        (
+            SeismicDir::Y,
+            [(0.033716350, 1.), (0.026303825, 1.483542113)],
+        ),
+    ] {
+        let metrics = sepika_app::summary::seismic_story_metrics_for_dir(&app, dir);
+        assert_eq!(metrics.len(), 2);
+        for (m, (re, fes)) in metrics.iter().zip(expected) {
+            assert!((m.re.as_ref().unwrap() - re).abs() < 1e-7);
+            assert_eq!(m.re_ok, Some(true));
+            assert!((m.fes().unwrap() - fes).abs() < 1e-7);
+            assert!(m
+                .rigidity_cases
+                .as_ref()
+                .unwrap()
+                .coupling_warning
+                .as_deref()
+                .unwrap()
+                .contains("鉛直変位"));
+        }
+    }
+    assert_eq!(
+        sepika_app::summary::build_report_csv(&app)
+            .matches("Warn　偏心率 Re")
+            .count(),
+        1
+    );
     for (story, (fl_mm, sl_mm)) in
         model
             .stories

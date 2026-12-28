@@ -205,60 +205,49 @@ fn actual_axial_load_on_rc_beam_keeps_the_shear_adoption_restriction() {
 }
 
 #[test]
-fn brittle_beam_does_not_adopt_failure_under_initial_gravity() {
-    let mut input = model(false);
-    input.nodes[1].restraint.set_fixed(Dof::Ux);
-    input.stress_cfg.rc_brittle[2]
-        .members
-        .push(sepika_core::model::RcBrittleMember {
-            elem: ElemId(1),
-            layer: 0,
-            basis: "梁のせん断先行".into(),
-        });
-    input.load_cases[0].member = [100., 3900.]
-        .map(|a| {
-            MemberLoad::manual(
-                ElemId(1),
-                [0., 0., -1.],
-                MemberLoadKind::Point { a, p: 800_000. },
-            )
-        })
-        .to_vec();
-    let mut app = solve_beam_model(input);
-    app.generate_stories_action();
-    app.run_seismic(SeismicDir::Y);
-    app.core.analysis_cfg.push_dir = SeismicDir::Y;
-    app.run_pushover();
-    let error = app.core.scoped.last_error.as_deref().unwrap();
-    assert!(error.contains("初期重力"), "{error}");
-}
-
-#[test]
-fn shear_capacity_reached_by_an_axially_free_rc_beam_prevents_adoption() {
-    let mut input = model(false);
-    input.load_cases[0].member = [100.0, 3_900.0]
-        .map(|a| {
-            MemberLoad::manual(
-                ElemId(1),
-                [0.0, 0.0, -1.0],
-                MemberLoadKind::Point { a, p: 800_000.0 },
-            )
-        })
-        .to_vec();
-    let mut app = pushed(input);
-    let run = stored_run(&mut app);
-    let event = run
-        .shear_yields
-        .iter()
-        .find(|event| event.elem == ElemId(1))
-        .unwrap();
-    let detail = event.detail.unwrap();
-    assert!(detail.is_rc);
-    close(detail.shear_n[0].abs(), 800e3);
-    let reason =
-        sepika_design_jp::secondary::holding_capacity::design_unavailable_at(run, event.step + 1)
-            .unwrap();
-    assert!(reason.contains("終局せん断耐力Quに到達"), "{reason}");
+fn 初期重力が両端のせん断耐力を超える梁は脆性指定の有無によらず確定しない() {
+    for brittle in [false, true] {
+        let mut input = model(false);
+        input.nodes[1].restraint.set_fixed(Dof::Ux);
+        if brittle {
+            input.stress_cfg.rc_brittle[2]
+                .members
+                .push(sepika_core::model::RcBrittleMember {
+                    elem: ElemId(1),
+                    layer: 0,
+                    basis: "梁のせん断先行".into(),
+                });
+        }
+        // 左右反力は各800 kN。完全塑性では両端の耐力内で鉛直荷重と釣り合えない。
+        input.load_cases[0].member = [100., 3900.]
+            .map(|a| {
+                MemberLoad::manual(
+                    ElemId(1),
+                    [0., 0., -1.],
+                    MemberLoadKind::Point { a, p: 800_000. },
+                )
+            })
+            .to_vec();
+        let mut app = solve_beam_model(input);
+        app.generate_stories_action();
+        app.run_seismic(SeismicDir::Y);
+        app.core.analysis_cfg.push_dir = SeismicDir::Y;
+        app.run_pushover();
+        let error = app.core.scoped.last_error.as_deref().unwrap();
+        assert!(error.contains("長期荷重の初期載荷"), "{error}");
+        assert!(
+            error.contains("両端のせん断耐力を同時に満たす補正がありません"),
+            "{error}"
+        );
+        assert!(app
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .unwrap()
+            .pushover_y
+            .is_none());
+    }
 }
 
 fn reference_checks(app: &mut App) -> Vec<UltimateCheck> {

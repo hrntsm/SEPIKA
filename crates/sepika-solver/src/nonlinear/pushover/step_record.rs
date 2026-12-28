@@ -372,12 +372,15 @@ impl<'a> StepRecorder<'a> {
             &mut self.shear_yields,
         )?;
         let axial_tolerance_n = axial_residual_tolerance_n(force_scale);
+        let mut rc_tension_columns = Vec::new();
         for (elem, behavior) in model.elements.iter().zip(behaviors) {
-            if self.zero_axial_shear_beams.contains(&elem.id)
-                && behavior
-                    .member_shear_status()
-                    .is_some_and(|status| status.is_rc)
-            {
+            let Some(status) = behavior.member_shear_status() else {
+                continue;
+            };
+            if status.rc_column_tension {
+                rc_tension_columns.push(elem.id);
+            }
+            if self.zero_axial_shear_beams.contains(&elem.id) && status.is_rc {
                 let response = responses.get(elem.id.index()).and_then(Option::as_ref);
                 if let Some(reason) = zero_axial_residual_issue(response, axial_tolerance_n) {
                     record_shear_diagnostic(
@@ -455,6 +458,11 @@ impl<'a> StepRecorder<'a> {
                 step,
                 members,
                 steel_fibers,
+                roof_panels: behaviors
+                    .iter()
+                    .filter_map(|b| b.roof_panel_response())
+                    .collect(),
+                rc_tension_columns,
                 rc_column_force_profiles,
                 rc_wall_faces: None,
                 cuts,

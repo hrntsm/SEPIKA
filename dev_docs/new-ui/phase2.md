@@ -1,6 +1,6 @@
 # Phase 2　既存物件の読込と図面・表の連動
 
-[設計記録に戻る](README.md) · [操作の合意](building.md) · [描画構成](../adr/0324-new-ui-rendering.md)
+[設計記録に戻る](README.md) · [操作の合意](building.md) · [描画構成](../adr/0343-new-ui-rendering.md)
 
 以下は Phase 2 完了時の記録。現在の建物入力と保存は [Phase 3](phase3.md) を参照する。
 

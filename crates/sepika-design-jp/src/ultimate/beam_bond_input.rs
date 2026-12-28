@@ -53,6 +53,76 @@ pub struct BeamSection {
     pub cutoff_mm: [Option<f64>; 2],
 }
 
+/// 全長同一の一段配筋を両端曲げ降伏として、実応力の符号によらず指定側で照査する。
+pub(crate) fn through_bar_stress(
+    model: &Model,
+    id: ElemId,
+    top: bool,
+) -> Result<(f64, super::RcUltimateBondStress), &'static str> {
+    use sepika_core::material_grade::{
+        material_strength_factor_main_rebar, rc_standard_deformed_rebar_fy,
+    };
+    let elem = model.element(id).ok_or("梁を確認できません")?;
+    let Some(SectionShape::RcBeamRect { b, d, rebar }) =
+        model.element_section(elem).and_then(|s| s.shape.as_ref())
+    else {
+        return Err("矩形RC梁が必要です");
+    };
+    if rebar.stirrup.legs != 2 || rebar.top.len() != 1 || rebar.bottom.len() != 1 {
+        return Err("上下各一段・あばら筋2肢が必要です");
+    }
+    let count = if top { rebar.top[0] } else { rebar.bottom[0] };
+    if count < 2 {
+        return Err("割裂面の主筋が2本未満です");
+    }
+    let main = model
+        .element_rebar_material(elem)
+        .ok_or("主筋材料が未設定です")?;
+    let fy_mpa = rc_standard_deformed_rebar_fy(main, rebar.main_dia)
+        .ok_or("規格主筋ではありません")?
+        * material_strength_factor_main_rebar(main);
+    let sepika_core::section_shape::RebarSize::Standard(size) = rebar.main_dia else {
+        return Err("規格主筋ではありません");
+    };
+    let bars = rebar
+        .bar_positions(*b, *d)
+        .map_err(|_| "主筋位置を確認できません")?;
+    let row = bars
+        .chunk_by(|a, b| a.y == b.y)
+        .find(|row| (row[0].y > 0.) == top)
+        .ok_or("主筋列がありません")?;
+    let clear_mm = row
+        .windows(2)
+        .map(|p| (p[1].x - p[0].x).abs() - size.nominal_diameter_mm())
+        .fold(f64::INFINITY, f64::min);
+    let input = BeamInput {
+        through: true,
+        both_ends: Some(true),
+        top: Some(top),
+        fy_mpa,
+        representative: true,
+        layers: [
+            Layer {
+                plane: Plane::Reinforced,
+                count,
+                clear_mm,
+                cover_mm: rebar.cover,
+                area_mm2: rebar.aw_mm2(),
+                spacing_mm: rebar.stirrup.pitch,
+            },
+            Layer::default(),
+        ],
+        ..Default::default()
+    };
+    let demand = input.demand(model, id)?;
+    let span_mm = demand.clear_span_mm;
+    let check = demand.check_reinforcement(model, elem, Some(span_mm), None, None)?;
+    if let Some(reason) = check.unchecked_reason {
+        return Err(reason);
+    }
+    Ok((span_mm, check.layers[0].stress?))
+}
+
 impl BeamSection {
     pub fn stations(model: &Model, id: ElemId) -> Result<[[Self; 2]; 3], &'static str> {
         let elem = model.element(id).ok_or("梁を確認できません")?;

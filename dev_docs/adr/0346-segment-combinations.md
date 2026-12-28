@@ -1,8 +1,8 @@
 # 解析区間のケース別応答から長期・短期の応力図を表示する
 
-Status: partially superseded by [ADR 0328](0328-girder-attachments.md)（新UIでの大梁の一括検定）
+Status: partially superseded by [ADR 0347](0347-girder-attachments.md)（新UIでの大梁の一括検定）
 
-[ADR 0326](0326-linear-frame-segments.md) の表示用線形応答を、準備済みの静的地震力と物件に登録した荷重組合せにも適用する。壁版、非線形解析、検定、解析結果の永続化に関する制限は継続する。
+[ADR 0345](0345-linear-frame-segments.md) の表示用線形応答を、準備済みの静的地震力と物件に登録した荷重組合せにも適用する。壁版、非線形解析、検定、解析結果の永続化に関する制限は継続する。
 
 長期の軸剛性設定が有効なとき、固定荷重と地震荷重は剛性条件が異なり得る。[ADR 0258](0258-static-case-design.md) に従い、同じ準備計算で展開した区間を使って単独ケースごとに解き、実効係数で応答を合成する。モデル変更時は準備結果ごと破棄する。組合せを識別する際は [ADR 0261](0261-design-execution.md) の荷重組合せ ID を使う。
 

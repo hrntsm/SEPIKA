@@ -250,10 +250,16 @@ impl<'a> Report<'a> {
                     }
                     _ => None,
                 };
-                if let Some(reason) = missing
-                    .as_ref()
-                    .or_else(|| record.and_then(|r| r.reason.as_ref()))
-                {
+                if let Some(reason) = missing.as_ref().or_else(|| {
+                    record
+                        .filter(|r| {
+                            !r.details
+                                .evaluation
+                                .as_ref()
+                                .is_some_and(|e| e.verdict().is_some())
+                        })
+                        .and_then(|r| r.reason.as_ref())
+                }) {
                     self.gaps.push(format!(
                         "保有水平耐力 {direction:?}{}　{reason}",
                         sign.label()

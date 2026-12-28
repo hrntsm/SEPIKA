@@ -5,6 +5,7 @@ pub use history::{HoldingHistory, ResponseSeries, ResponseStep, StoryResponse};
 pub mod confirmation;
 pub mod points;
 pub mod rc_column;
+pub const CONNECTION_ASSUMPTION:&str="SEPIKAの仮定：詳細未入力の柱梁接合部・筋かい端部は必要な応力を伝達できるものとします。RC規準2024年版17条1項(1)に従い、異形鉄筋の仕口への定着は「必要定着長さ ℓab 以上の定着長さ ℓa を確保する」と仮定し、通し配筋定着は同項(4)によります。実際の定着、溶接・継手、横補剛は別途確認してください。先行破断するとQuを過大評価します。";
 
 use crate::AnalysisSettings;
 use points::{
@@ -18,7 +19,7 @@ use sepika_core::{
 use sepika_design_jp::secondary::holding_capacity::{
     self as design, FrameType, HoldingCapacityResult, MemberRank,
 };
-use sepika_design_jp::secondary::holding_ds::{CapacityLayer, DsInput};
+use sepika_design_jp::secondary::holding_ds::{CapacityLayer, CapacityReview, DsInput};
 use sepika_design_jp::ultimate::RcBondAdoption;
 
 use crate::compute_story_metrics;
@@ -102,6 +103,12 @@ impl PointRecord {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct HoldingEvidence {
+    /// 全地上階の確認耐力と付着を対象とする方向別判定。未指定ならNone。
+    #[serde(default)]
+    pub capacity_review: Option<CapacityReview>,
+    #[serde(default)]
+    pub through_bar_results:
+        Vec<sepika_design_jp::secondary::rc_column_evaluation::ThroughBarCheck>,
     #[serde(default)]
     pub groups: Vec<sepika_design_jp::secondary::holding_ds::DsGroupRecord>,
     #[serde(default)]
@@ -116,12 +123,19 @@ pub struct HoldingEvidence {
     pub layers: Vec<sepika_design_jp::secondary::holding_ds::LayerComparison>,
 }
 
+impl HoldingEvidence {
+    pub fn verdict(&self) -> Option<bool> {
+        self.capacity_review.as_ref()?.verdict()
+    }
+}
+
 #[derive(Default)]
 pub struct HoldingOutput {
     pub evidence: Option<HoldingEvidence>,
     pub needs_analysis: bool,
     pub source: Option<HoldingCapacitySource>,
     pub shortfalls: Vec<sepika_core::diagnostic::Diagnostic>,
+    pub group_warnings: Vec<sepika_core::diagnostic::Diagnostic>,
     pub noncollapsed: Vec<NoncollapsedStoryDs>,
     /// 付着照査又は鋼部材群の未確認による採用保留。保存済み評価点の採用条件と併せて報告する。
     pub adoption_held: bool,
@@ -152,14 +166,18 @@ impl HoldingOutput {
 /// 評価に使う増分解析。生成入力は現在のモデルに当該解析条件を適用したもの。
 #[derive(Clone, Copy)]
 pub struct HoldingRun<'a> {
+    /// 採用点の保存時に部材詳細を間引いた解析。荷重変形履歴は全点を保持する。
+    pub saved: bool,
     pub run: &'a PushoverResult,
     pub point: Option<&'a EvaluationPoint>,
     pub conditions: AnalysisSettings,
     pub expected_generation: &'a [u8],
 }
 
-/// Ds と Qu は別々の確定点を指定できる。せん断破壊時は同じ崩壊点を使う。
+/// 壁のせん断破壊に先行する変形目標がある場合は、同じ載荷条件のQu評価点を保持する。
 pub struct HoldingInput<'a> {
+    /// 層間変形角の終了目標だけを揃えて生成入力を照合した結果。
+    pub same_loading: bool,
     /// 判定の記録時だけ、評価に使った解析の全ステップの応答を保持する。
     pub record_history: bool,
     pub ds: HoldingRun<'a>,
@@ -283,6 +301,14 @@ impl HoldingDemand<'_> {
         let evaluation_model = holding.expanded();
         let layers = holding.original.layers();
         let n_stories = layers.len();
+        if evaluation_model.elements.iter().any(|e| {
+            member_structure_kind(evaluation_model, e).is_steel_like()
+                && sepika_design_jp::MemberKind::try_of_element(e, evaluation_model)
+                    == Ok(sepika_design_jp::MemberKind::Column)
+        }) {
+            output.group_warnings.push(sepika_core::diagnostic::Diagnostic::warning(
+                "D08014","鉄骨柱脚の耐力・定着は未照査です。詳細未入力時は柱脚が必要な応力を下部構造に伝達できると仮定します。柱脚・アンカーボルトの耐力と定着は別途確認してください。"));
+        }
         let ds = input.ds;
         let po = ds.run;
         let capacity = input.capacity;
@@ -374,6 +400,10 @@ impl HoldingDemand<'_> {
         let ds_selection = if let Some(other) = earlier_other_collapse {
             design::confirmed_response(po, selected_ds_point, EvaluationPurpose::Ds)?;
             let mut point = other.point.clone();
+            point.use_resisting_forces = selected_ds_point.use_resisting_forces;
+            point.wall_failure_group_d = selected_ds_point.wall_failure_group_d;
+            point.through_bar_bond = selected_ds_point.through_bar_bond;
+            point.verified_story_capacity = selected_ds_point.verified_story_capacity;
             point
                 .member_capacities_n
                 .clone_from(&selected_ds_point.member_capacities_n);
@@ -387,10 +417,20 @@ impl HoldingDemand<'_> {
             )?
         };
         let ds_point = ds_selection.as_ref();
-        let (capacity, capacity_selection) = if failure_step.is_some() {
+        let earlier_target = match (capacity, rc_wall_failure) {
+            (Some(qu), Some(wall)) if input.same_loading && earlier_other_collapse.is_none() => {
+                points::earlier_drift_target(evaluation_model, po, qu.run, wall.step)?
+            }
+            _ => false,
+        };
+        let (capacity, capacity_selection) = if failure_step.is_some() && !earlier_target {
             let mut point = ds_point.clone();
             point.purpose = EvaluationPurpose::HoldingCapacity;
             point.member_capacities_n.clear();
+            point.use_resisting_forces = false;
+            point.wall_failure_group_d = false;
+            point.through_bar_bond = false;
+            point.verified_story_capacity = false;
             (ds, Cow::Owned(point))
         } else {
             let capacity = capacity.ok_or_else(|| {
@@ -477,7 +517,59 @@ impl HoldingDemand<'_> {
             .map_err(|e| e.reason)?;
         let mechanism = po.mechanism_for_record(ds_record, evaluation_model)?;
         let ds_step = ds_point.step;
+        if ds_point.use_resisting_forces && input.manual_rank.is_none() {
+            for cut in &ds_record.cuts {
+                if !is_above_ground(&layers[cut.layer]) || layer_forces[cut.layer].is_err() {
+                    continue;
+                }
+                let reverse = cut
+                    .forces
+                    .iter()
+                    .filter(|f| f.force_n * sign.factor() < 0.)
+                    .map(|f| format!("#{} ({:.3} kN)", f.elem.0, f.force_n / 1000.))
+                    .collect::<Vec<_>>();
+                let mut message = format!("第{}層 Ds用step {ds_step}。群種別の耐力割合に層切断面の加力方向抵抗分を使用。S造・非崩壊階への準用では崩壊時の分担が変わり、Dsが過小になる可能性があります。βuは符号付きで評価。",cut.layer+1);
+                if cut.forces.iter().any(|f| {
+                    evaluation_model
+                        .element(f.elem)
+                        .is_some_and(|e| member_structure_kind(evaluation_model, e).is_steel_like())
+                }) {
+                    message.push_str(" S柱脚で接続RC部材が未降伏の場合は鉄骨架構の種別で判定。載荷継続時のRC側の塑性化、柱脚形式、異種接合部の耐力と定着を別途確認してください。");
+                }
+                if ds_point.wall_failure_group_d
+                    && rc_wall_failure
+                        .is_some_and(|w| w.step == ds_step && w.layers.contains(&cut.layer))
+                {
+                    message.push_str(" WDの壁を除いた架構の局部崩壊を否定できないため、設計指定により壁群D。βuには破壊時の当該壁の負担を含みます。");
+                }
+                if !reverse.is_empty() {
+                    message.push_str(&format!(
+                        " 群の重みから除いた逆向きの力　{}",
+                        reverse.join("、")
+                    ));
+                }
+                output
+                    .group_warnings
+                    .push(sepika_core::diagnostic::Diagnostic::warning(
+                        "D08013", message,
+                    ));
+            }
+        }
 
+        use sepika_design_jp::secondary::rc_column_evaluation::through_bar_checks;
+        let through_bars = if ds_point.through_bar_bond {
+            through_bar_checks(evaluation_model, &layers, [ds_record, capacity_record])
+        } else {
+            Vec::new()
+        };
+        if ds_point.verified_story_capacity || ds_point.through_bar_bond {
+            output
+                .group_warnings
+                .push(sepika_core::diagnostic::Diagnostic::warning(
+                    "D08015",
+                    CONNECTION_ASSUMPTION,
+                ));
+        }
         let mut evaluated = DsInput {
             model: evaluation_model,
             wall_index: holding.wall_index.as_ref(),
@@ -485,6 +577,7 @@ impl HoldingDemand<'_> {
             point: ds_point,
             failure_step,
             wall_break,
+            other_collapse: earlier_other_collapse.is_some(),
             frame: input.frame,
             manual_rank: input.manual_rank,
             steel_checks: input
@@ -493,6 +586,7 @@ impl HoldingDemand<'_> {
             wall_structure: input.wall_structure,
             column_unavailable: input.column_unavailable,
             column_ranks: input.column_ranks,
+            through_bars: &through_bars,
             bond_for: input.bond_for,
         }
         .evaluate(&layers, &above_ground_indices, &layer_forces)?;
@@ -525,22 +619,25 @@ impl HoldingDemand<'_> {
             }
         }
 
-        let forces_at_selected_layers = |forces: &[Result<StoryForceEvaluation, String>]| {
-            above_ground_indices
-                .iter()
-                .map(|&i| {
-                    forces
-                        .get(i)
-                        .ok_or("評価点の層数が現在モデルと一致しません")?
-                        .clone()
-                })
-                .collect::<Result<Vec<_>, String>>()
-        };
+        let forces_at_selected_layers =
+            |above_ground_indices: &[usize], forces: &[Result<StoryForceEvaluation, String>]| {
+                above_ground_indices
+                    .iter()
+                    .map(|&i| {
+                        forces
+                            .get(i)
+                            .ok_or("評価点の層数が現在モデルと一致しません")?
+                            .clone()
+                    })
+                    .collect::<Result<Vec<_>, String>>()
+            };
+        let comparison_indices = std::mem::take(&mut evaluated.comparison_indices);
+        let review = evaluated.review.take();
         let groups = std::mem::take(&mut evaluated.groups);
         let member_ranks = evaluated.member_ranks().to_vec();
         let assessment = evaluated.compare_layers(
-            above_ground.iter().map(|layer| {
-                let i = layer.index;
+            comparison_indices.iter().map(|&i| {
+                let layer = &layers[i];
                 CapacityLayer {
                     index: i,
                     shape: metrics[i].shape.clone(),
@@ -558,13 +655,23 @@ impl HoldingDemand<'_> {
             capacity_po.termination
                 == sepika_solver::nonlinear::pushover::PushoverTermination::TargetReached,
         );
+        let capacity_review = review.map(|r| {
+            r.finish(
+                &assessment.layers,
+                &through_bars,
+                [(po, ds_step), (capacity_po, capacity_point.step)],
+                input.steel_checks,
+            )
+        });
         let evidence = output.evidence.insert(HoldingEvidence {
+            capacity_review,
+            through_bar_results: through_bars,
             groups,
             history: input.record_history.then(|| {
                 HoldingHistory::collect(
                     evaluation_model,
                     &layers,
-                    [(po, ds_point), (capacity_po, capacity_point)],
+                    [(ds, ds_point), (capacity, capacity_point)],
                 )
             }),
             ds: PointRecord::selected(ds, ds_point, ds_record, layer_forces),
@@ -581,14 +688,15 @@ impl HoldingDemand<'_> {
         });
         output.shortfalls = assessment.shortfalls;
         let (mut result, story_ranks) = assessment.result?;
-        let ds_forces = forces_at_selected_layers(&evidence.ds.forces)?;
-        let capacity_forces = forces_at_selected_layers(&evidence.capacity.forces)?;
-        for (story, layer) in result.stories.iter_mut().zip(&above_ground) {
-            story.story = layer.top;
+        let ds_forces = forces_at_selected_layers(&comparison_indices, &evidence.ds.forces)?;
+        let capacity_forces =
+            forces_at_selected_layers(&comparison_indices, &evidence.capacity.forces)?;
+        for (story, &i) in result.stories.iter_mut().zip(&comparison_indices) {
+            story.story = layers[i].top;
         }
         output.source = Some(HoldingCapacitySource {
             direction: view_dir,
-            qu_steps: vec![Some(capacity_point.step); above_ground.len()],
+            qu_steps: vec![Some(capacity_point.step); comparison_indices.len()],
             response_step: Some(ds_step),
             ds_point: ds_point.clone(),
             capacity_point: capacity_point.clone(),

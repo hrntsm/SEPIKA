@@ -144,6 +144,19 @@ pub fn wall_opening_reduction_stiffness(r0: f64) -> f64 {
 /// せん断スパン比が負値または非有限ならエラー。
 /// Fc・te・D・主筋面積・有効せいが非正の場合は `Ok(0)`。他の適用条件は呼出側で検査する。
 pub fn wall_shear_ultimate(inp: &RcWallShearInput) -> Result<f64, String> {
+    wall_shear_ultimate_at_stress(inp, inp.sigma_0.max(0.0))
+}
+
+/// 増分解析の壁脚用終局せん断耐力 [N]。引張は負のまま用い、圧縮上限超過の試行は上限値で評価する。
+pub fn wall_shear_ultimate_pushover(inp: &RcWallShearInput) -> Result<f64, String> {
+    wall_shear_ultimate_at_stress(inp, inp.sigma_0)
+}
+
+fn wall_shear_ultimate_at_stress(inp: &RcWallShearInput, sigma_0: f64) -> Result<f64, String> {
+    if !inp.sigma_0.is_finite() || !inp.fc.is_finite() {
+        return Err("壁脚の平均軸方向応力度またはFcが非有限です".into());
+    }
+    let sigma_0 = sigma_0.min(*wall_compression_range_mpa(inp.fc).end());
     if !inp.dc_compression.is_finite() || inp.dc_compression <= 0.0 {
         return Err("両側柱付きRC壁の耐力には有限正値の圧縮側柱せいが必要です".into());
     }
@@ -175,8 +188,6 @@ pub fn wall_shear_ultimate(inp: &RcWallShearInput) -> Result<f64, String> {
     };
     let concrete_term = k * pte.powf(0.23) * (inp.fc + 18.0) / denom;
     let hoop_term = 0.85 * (pwh * inp.sigma_wh).max(0.0).sqrt();
-    let range = wall_compression_range_mpa(inp.fc);
-    let sigma_0 = inp.sigma_0.clamp(*range.start(), *range.end());
     let axial_term = 0.1 * sigma_0;
     let r = wall_opening_reduction_strength(inp.opening);
     Ok((concrete_term + hoop_term + axial_term) * inp.te * j * r)
@@ -380,6 +391,24 @@ mod tests {
             qu1,
             qu0 * r
         );
+    }
+
+    #[test]
+    fn pushover_tension_reduces_both_wall_strengths_without_changing_initial_capacity() {
+        for method in [
+            RcWallShearMethod::ArakawaMin,
+            RcWallShearMethod::ArakawaMean,
+        ] {
+            let mut inp = sample();
+            inp.method = method;
+            let zero = wall_shear_ultimate(&inp).unwrap();
+            inp.sigma_0 = -2.0;
+            assert_eq!(wall_shear_ultimate(&inp).unwrap(), zero);
+            // 等価せん断面積647,500 mm²に対する0.2 N/mm²の低下。
+            assert!((wall_shear_ultimate_pushover(&inp).unwrap() - zero + 129_500.0).abs() < 1e-7);
+            inp.sigma_0 = f64::NAN;
+            assert!(wall_shear_ultimate_pushover(&inp).is_err());
+        }
     }
 
     #[test]

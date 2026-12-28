@@ -2,12 +2,12 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
-| [0324](../0324-new-ui-rendering.md) | 新UIのWindows向け描画構成とアプリケーションAPIの境界 | — |
-| [0325](../0325-frame-topology.md) | 建物の入力材から解析用の節点と区間を再生成する | [0326](../0326-linear-frame-segments.md)、[0335](../0335-brace-pairs.md) |
-| [0326](../0326-linear-frame-segments.md) | 元材での準備計算と区間ごとの線形静的応答 | [0327](../0327-segment-combinations.md) |
-| [0327](../0327-segment-combinations.md) | 解析区間のケース別応答から長期・短期の応力図を表示する | [0328](../0328-girder-attachments.md) |
-| [0328](../0328-girder-attachments.md) | 取付点で分割した大梁を元の一本として断面検定する | [0329](../0329-girder-moment-transfer.md) |
-| [0329](../0329-girder-moment-transfer.md) | 大梁の取付点で局所三軸のモーメントを伝達する | — |
+| [0343](../0343-new-ui-rendering.md) | 新UIのWindows向け描画構成とアプリケーションAPIの境界 | — |
+| [0344](../0344-frame-topology.md) | 建物の入力材から解析用の節点と区間を再生成する | [0345](../0345-linear-frame-segments.md)、[0335](../0335-brace-pairs.md) |
+| [0345](../0345-linear-frame-segments.md) | 元材での準備計算と区間ごとの線形静的応答 | [0346](../0346-segment-combinations.md) |
+| [0346](../0346-segment-combinations.md) | 解析区間のケース別応答から長期・短期の応力図を表示する | [0347](../0347-girder-attachments.md) |
+| [0347](../0347-girder-attachments.md) | 取付点で分割した大梁を元の一本として断面検定する | [0348](../0348-girder-moment-transfer.md) |
+| [0348](../0348-girder-moment-transfer.md) | 大梁の取付点で局所三軸のモーメントを伝達する | — |
 | [0330](../0330-girder-profiles.md) | 階・符号ごとに保持する大梁の端部断面長・ハンチ長 | [0331](../0331-girder-profile-analysis.md) |
 | [0331](../0331-girder-profile-analysis.md) | 変断面大梁の区間別自重・中央断面剛性・一本の検定 | — |
 | [0307](../0307-calculation-report.md) | 電子計算書の根拠・記載事項・章構成の分離、版の固定と PDF 組版 | — |

@@ -430,6 +430,15 @@ pub struct LayerCapacity {
 }
 
 impl LayerCapacity {
+    /// 必要耐力と確認耐力の比 Qun / Qu。Qu がゼロなら定義しない。
+    pub fn required_ratio(&self) -> Option<f64> {
+        if self.qu_n > 0. {
+            Some(self.qun_n / self.qu_n)
+        } else {
+            None
+        }
+    }
+
     pub fn compare(qu_n: f64, qud_n: f64, ds: f64, shape: StoryShape) -> Result<Self, String> {
         let qun_n = required_capacity_n(ds, shape.fes(), qud_n)?;
         if !qu_n.is_finite() {

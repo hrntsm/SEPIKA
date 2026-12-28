@@ -5,7 +5,8 @@ use sepika_core::units::to_display::{self, force_kn, length_m};
 #[cfg(test)]
 use sepika_design_jp::secondary::stiffness_ratio::DriftTarget;
 use sepika_design_jp::secondary::story_metrics::{
-    drift_target_text, is_above_ground, seismic_principal_axis, StoryMetric, StoryMetricsCtx,
+    drift_target_text, is_above_ground, seismic_principal_axis, RigidityCases, StoryMetric,
+    StoryMetricsCtx,
 };
 use sepika_job::compute_story_metrics;
 use sepika_job::holding::NoncollapsedStoryDs;
@@ -13,6 +14,29 @@ use sepika_solver::statics::analysis::SeismicDir;
 use sepika_solver::statics::linear::StaticOnce;
 
 use crate::app::{App, ResultsBundle, StaticCaseKey, StaticKey};
+
+/// 同じ連成要因の階をまとめ、両方向に共通の注意を一度だけ示す。
+pub fn eccentricity_warning<'a>(
+    rows: impl Iterator<Item = (&'a str, Option<&'a RigidityCases>)>,
+) -> Option<String> {
+    let mut groups = std::collections::BTreeMap::new();
+    for (name, pair) in rows {
+        if let Some(reason) = pair.and_then(|p| p.coupling_warning.as_deref()) {
+            let names = groups.entry(reason).or_insert_with(Vec::new);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    if groups.is_empty() {
+        return None;
+    }
+    let causes = groups
+        .into_iter()
+        .map(|(reason, names)| format!("{}で{reason}。", names.join("・")))
+        .collect::<String>();
+    Some(format!("Warn　偏心率 Re　{causes}立体解析のうち、EX時のX方向力とEY時のY方向力を使って算定しました。直交方向力によるねじりの影響でRe・Fesや必要保有水平耐力を過小評価するおそれがあります。"))
+}
 
 pub(crate) fn noncollapsed_description(story: &NoncollapsedStoryDs) -> String {
     let value = match &story.design {
@@ -438,6 +462,13 @@ pub fn build_report_csv(app: &App) -> String {
             }
             let direction = app.core.analysis_cfg.seismic_dir;
             let cfg = &app.core.model.stress_cfg.irregularity;
+            if let Some(warning) = eccentricity_warning(
+                metrics
+                    .iter()
+                    .map(|m| (m.name.as_str(), m.rigidity_cases.as_ref())),
+            ) {
+                out.push_str(&format!("\n[偏心率の警告]\n{}\n", csv_cell(&warning)));
+            }
             out.push_str(&format!(
                 "\n[剛心と雑壁の比較]\n偏心率の解析,{},重心,{},剛性率の変位,{},採用,{}\n",
                 if cfg.ordinary_eccentricity {
@@ -2148,8 +2179,9 @@ pub fn rc_wall_shear_failure_rows(
 }
 
 pub fn pushover_conditions_text(cfg: &sepika_job::AnalysisSettings) -> String {
-    format!("Ai={:?}, Z={}, C0={}, 地盤={:?}, 加力符号={:?}, 基準分割数={}, 目標変位={:?} mm, 目標層間角={:?}, 増分剛性比による停止={:?}, 長期載荷={}, 柱・梁の長期曲げ省略={}, 塑性率={:?}",
+    format!("Ai={:?}, Z={}, C0={}, 地盤={:?}, 加力符号={:?}, 基準分割数={}, 荷重係数上限={}, 目標変位={:?} mm, 目標層間角={:?}, 増分剛性比による停止={:?}, 長期載荷={}, 柱・梁の長期曲げ省略={}, 塑性率={:?}",
         cfg.ai_mode, cfg.z, cfg.c0, cfg.soil, cfg.push_sign, cfg.push_steps,
+        if cfg.push_use_max_disp || cfg.push_use_drift_angle { cfg.push_load_factor_limit } else { 1 },
         cfg.push_use_max_disp.then_some(cfg.push_max_disp),
         cfg.push_use_drift_angle.then_some(1.0/cfg.push_drift_denom), cfg.push_min_stiffness_ratio, cfg.push_apply_long_term, cfg.push_omit_gravity_bending, cfg.ductility_method)
 }

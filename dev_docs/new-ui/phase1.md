@@ -2,7 +2,7 @@
 
 以下は Phase 1 完了時の記録。読込・表示・選択は [Phase 2](phase2.md)、建物入力と保存は [Phase 3](phase3.md) を参照する。
 
-[設計記録に戻る](README.md) · [採用した構成](../adr/0324-new-ui-rendering.md) · [建物入力の合意](building.md)
+[設計記録に戻る](README.md) · [採用した構成](../adr/0343-new-ui-rendering.md) · [建物入力の合意](building.md)
 
 ## 起動
 

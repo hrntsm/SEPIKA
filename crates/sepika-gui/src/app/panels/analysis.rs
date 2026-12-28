@@ -350,6 +350,16 @@ impl App {
                 "荷重係数 λ=1 までの基準分割数です。収束しない刻みは半減して再試行します。",
             );
             ui.add(egui::DragValue::new(&mut cfg.push_steps).range(1..=100));
+            if cfg.push_use_drift_angle || cfg.push_use_max_disp {
+                ui.label("荷重係数上限").on_hover_text(
+                    "変形目標に達する前の打切り条件です。基準分割数と上限の積まで水平加力します。",
+                );
+                ui.add(egui::DragValue::new(&mut cfg.push_load_factor_limit).range(1..=u8::MAX));
+                ui.label(format!(
+                    "最大{}ステップ",
+                    cfg.push_steps.clamp(1, 100) * usize::from(cfg.push_load_factor_limit)
+                ));
+            }
         });
         self.brittle_selection_ui(ui, cfg.push_dir, cfg.push_sign, running);
         ui.horizontal_wrapped(|ui| {

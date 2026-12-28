@@ -274,7 +274,7 @@ impl Report<'_> {
                 component.list(c, dir, &target);
             }
         }
-        for a in &self.checks.additional {
+        for (_, a) in self.checks.individual_additional() {
             let r = a.record;
             let dir = r.load.as_ref().and_then(|k| self.load_direction(k));
             let label = format!(
@@ -294,7 +294,14 @@ impl Report<'_> {
                     } else {
                         "未収録"
                     },
-                    format!("{}　{}", v.basis, v.detail),
+                    if a.joint_plane() {
+                        format!(
+                            "{}　面内せん断の算定根拠は第7章、別途照査の有無は第0章を参照",
+                            v.basis.split('。').next().unwrap_or_default()
+                        )
+                    } else {
+                        format!("{}　{}", v.basis, v.detail)
+                    },
                 ),
             };
             let d = c.listing("C31", dir, label, "接合部・耐力壁の検定比", status, reason);
@@ -421,7 +428,7 @@ impl Report<'_> {
                         ));
                     }
                 }
-                for a in &self.checks.additional {
+                for (_, a) in self.checks.individual_additional() {
                     if a.record
                         .load
                         .as_ref()

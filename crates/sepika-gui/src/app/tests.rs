@@ -2592,7 +2592,7 @@ fn ds871_gui_renders_hold_reason_without_capacity_verdict() {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("Ds判定保留"), "{text}");
-        assert!(text.contains("柱脚の有無・形式"), "{text}");
+        assert!(!text.contains("柱脚の有無・形式"), "{text}");
         assert!(!text.contains("Qun[kN]"), "{text}");
         assert!(app.session.core.scoped.holding_capacity_source.is_none());
     }

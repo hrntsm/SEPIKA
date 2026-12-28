@@ -100,6 +100,13 @@ fn story_metrics_section(ui: &mut egui::Ui, app: &mut App) {
         );
     } else {
         let metrics = crate::summary::seismic_story_metrics(app);
+        if let Some(warning) = crate::summary::eccentricity_warning(
+            metrics
+                .iter()
+                .map(|m| (m.name.as_str(), m.rigidity_cases.as_ref())),
+        ) {
+            ui.colored_label(crate::theme::WARN_TEXT, warning);
+        }
         ui.label(format!(
             "層間変形角の対象ケース: 地震静的 {:?}",
             cfg.seismic_dir
@@ -2308,11 +2315,10 @@ mod tests {
         coupled.run_seismic(SeismicDir::X);
         coupled.run_seismic(SeismicDir::Y);
         let metric = crate::summary::seismic_story_metrics(&coupled).remove(0);
-        let reference = metric.re_reference.expect("方向間連成層の参考値");
-        assert!(metric.re.is_err() && metric.fes().is_err());
+        assert_eq!(metric.re, Ok(0.));
+        assert_eq!(metric.fes(), Ok(1.));
         let text = render(&mut coupled);
-        assert!(text.contains("偏心率Re（参考）"));
-        assert!(text.contains(&format!("{reference:.3}")));
-        assert!(text.contains("必要保有水平耐力・合否は算定不能"));
+        assert!(text.contains("Warn　偏心率 Re"));
+        assert!(text.contains("方向別断面剛性"));
     }
 }

@@ -219,6 +219,10 @@ pub fn holding_point_at_wall_failure<'a>(
             step,
             "指定RC梁・柱の初回せん断破壊".into(),
         )?;
+        effective.use_resisting_forces = point.use_resisting_forces;
+        effective.wall_failure_group_d = point.wall_failure_group_d;
+        effective.through_bar_bond = point.through_bar_bond;
+        effective.verified_story_capacity = point.verified_story_capacity;
         effective
             .member_capacities_n
             .clone_from(&point.member_capacities_n);
@@ -228,6 +232,10 @@ pub fn holding_point_at_wall_failure<'a>(
         if effective.direction != point.direction {
             return Err("壁のせん断破壊時点と目的別評価点の方向が不整合です".into());
         }
+        effective.use_resisting_forces = point.use_resisting_forces;
+        effective.wall_failure_group_d = point.wall_failure_group_d;
+        effective.through_bar_bond = point.through_bar_bond;
+        effective.verified_story_capacity = point.verified_story_capacity;
         effective
             .member_capacities_n
             .clone_from(&point.member_capacities_n);
@@ -278,6 +286,36 @@ pub fn rc_wall_failure_evaluation_point(
         failure.step,
         "RC耐力壁の最初のせん断破壊".into(),
     )
+}
+
+/// 層間変形角の終了目標だけが異なる場合に、先行するQu用の確定点を検証する。
+pub fn earlier_drift_target(
+    model: &Model,
+    ds: &PushoverResult,
+    qu: &PushoverResult,
+    wall_step: u32,
+) -> Result<bool, String> {
+    let drift_only = |run: &PushoverResult| {
+        let target = run.target?;
+        target
+            .max_disp
+            .is_none()
+            .then_some(target.max_drift_angle)?
+    };
+    let Some((qu_angle, ds_angle)) = drift_only(qu).zip(drift_only(ds)) else {
+        return Ok(false);
+    };
+    if qu_angle >= ds_angle || !ds_angle.is_finite() {
+        return Ok(false);
+    }
+    let Some(step) = qu.target_qu_step(model)? else {
+        return Ok(false);
+    };
+    let failure = ds
+        .steps
+        .get(wall_step as usize)
+        .ok_or("壁破壊時の荷重係数がありません")?;
+    Ok(qu.steps[step as usize].load_factor < failure.load_factor)
 }
 
 pub(super) fn validate_story_records(

@@ -12,7 +12,7 @@ use crate::secondary::rc_column_ds::{
 use crate::secondary::rc_column_ds_bond::{
     check_rc_column_ds_bond, RcColumnDsBondResult, RcColumnDsBondSection, RcColumnDsBondStatus,
 };
-use crate::secondary::rc_column_shape::ColumnShearSection;
+use crate::secondary::rc_column_shape::{ColumnRankWalls, ColumnShearSection};
 use crate::ultimate::{RcBondAdoption, RcUltimateBondAxis};
 use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::ids::ElemId;
@@ -26,9 +26,150 @@ use sepika_element::frame::member_load::FrameForceProfile;
 use sepika_solver::nonlinear::pushover::story_response::{
     ConfirmedStepResponse, EvaluationPoint, EvaluationPurpose,
 };
-use sepika_solver::nonlinear::pushover::RcColumnForceIssue;
+use sepika_solver::nonlinear::pushover::{PushoverMemberResponse, RcColumnForceIssue};
 
 use std::collections::HashMap;
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ThroughBarCheck {
+    pub member: ElemId,
+    pub side: String,
+    pub result: Result<ThroughBarResult, String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ThroughBarResult {
+    pub span_mm: f64,
+    pub stress: crate::ultimate::RcUltimateBondStress,
+    pub ratio: f64,
+    pub ok: bool,
+}
+
+impl ThroughBarResult {
+    pub(super) fn new((span_mm, stress): (f64, crate::ultimate::RcUltimateBondStress)) -> Self {
+        let ratio = stress.ratio();
+        Self {
+            span_mm,
+            stress,
+            ratio,
+            ok: ratio <= 1.,
+        }
+    }
+}
+
+fn column_through_bars<'a>(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+    walls: &ColumnRankWalls<'_>,
+    layout: &Result<Option<RcColumnCutoffLayout>, String>,
+    mut responses: impl Iterator<Item = Option<&'a PushoverMemberResponse>>,
+) -> [ThroughBarCheck; 2] {
+    let member = elem.id;
+    let height = responses.try_fold(f64::INFINITY, |h, response| {
+        let r = response?;
+        let span = r
+            .rc_column_actions
+            .map(|a| a.face_positions_mm[1] - a.face_positions_mm[0])
+            .or_else(|| rc_rank_clear_span(model, elem, model.element_section(elem)?).ok())?;
+        (span.is_finite() && span > 0.).then_some(h.min(span))
+    });
+    std::array::from_fn(|axis| {
+        let result = (|| {
+            if !uniform_rect(model, elem) || !matches!(layout, Ok(None)) {
+                return Err("全長同一の外周一段配筋を確認できません".into());
+            }
+            let span_mm = match walls.independent_column(model, elem, adjacency, axis)? {
+                Some(rank) => column_bond_span(height, Some(&rank), layout),
+                None => height,
+            }
+            .ok_or("評価点の柱内法を確認できません")?;
+            let check =
+                rectangular_detailed_bond(model, elem, layout, axis == 0, Some(span_mm), None)
+                    .ok_or("柱付着条件を確認できません")?;
+            let layer = check
+                .controlling_layer
+                .ok_or(check.reason.unwrap_or("付着応力度を確認できません"))?;
+            Ok((span_mm, layer.stress))
+        })();
+        ThroughBarCheck {
+            member,
+            side: ["柱 局所Y", "柱 局所Z"][axis].into(),
+            result: result.map(ThroughBarResult::new),
+        }
+    })
+}
+
+/// 両端降伏を仮定し、Ds・Qu両点で確認できる短い方の内法 [mm] を使う。
+pub fn through_bar_checks(
+    model: &Model,
+    layers: &[sepika_core::model::Layer],
+    records: [&ConfirmedStepResponse; 2],
+) -> Vec<ThroughBarCheck> {
+    let adjacency = NodeAdjacency::primary_frame(model);
+    let walls = crate::secondary::rc_column_shape::ColumnRankWalls::new(model);
+    let mut checks = Vec::new();
+    for (elem, _) in holding_rank_members(model, layers) {
+        let Some(section) = model.element_section(elem) else {
+            continue;
+        };
+        let member = elem.id;
+        match section.shape.as_ref() {
+            Some(SectionShape::RcBeamRect { .. }) => {
+                for top in [true, false] {
+                    let result =
+                        crate::ultimate::beam_bond_input::through_bar_stress(model, member, top)
+                            .map_err(String::from);
+                    checks.push(ThroughBarCheck {
+                        member,
+                        side: if top { "梁上端" } else { "梁下端" }.into(),
+                        result: result.map(ThroughBarResult::new),
+                    });
+                }
+            }
+            Some(SectionShape::RcColumnRect { .. }) => {
+                let layout = rc_column_cutoff_layout(model, elem, &adjacency);
+                checks.extend(column_through_bars(
+                    model,
+                    elem,
+                    &adjacency,
+                    &walls,
+                    &layout,
+                    records
+                        .iter()
+                        .map(|r| r.members.iter().find(|r| r.elem == member)),
+                ));
+            }
+            _ => {}
+        }
+    }
+    checks
+}
+
+pub(super) fn through_bar_adoption(
+    checks: &[ThroughBarCheck],
+    member: ElemId,
+    prior: RcBondAdoption,
+) -> RcBondAdoption {
+    if matches!(prior, RcBondAdoption::Failed(_)) {
+        return prior;
+    }
+    let mut passed = 0;
+    for check in checks.iter().filter(|c| c.member == member) {
+        if let Ok(result) = &check.result {
+            if !result.ok {
+                let ratio = result.ratio;
+                return RcBondAdoption::Failed(format!("{} 付着検定比 {ratio:.4}", check.side));
+            }
+            passed += 1;
+        }
+    }
+    if passed == 2 {
+        RcBondAdoption::Confirmed
+    } else {
+        prior
+    }
+}
 
 #[derive(Default)]
 pub struct ColumnChecks {
@@ -152,12 +293,11 @@ pub fn evaluate_columns(
         EvaluationPurpose::HoldingCapacity => "保有水平耐力の保証設計",
     };
     for (member, _) in holding_rank_members(model, &model.layers()) {
-        if !matches!(
-            model.element_section(member).and_then(|s| s.shape.as_ref()),
-            Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. })
-        ) {
-            continue;
-        }
+        let rectangular = match model.element_section(member).and_then(|s| s.shape.as_ref()) {
+            Some(SectionShape::RcColumnRect { .. }) => true,
+            Some(SectionShape::RcColumnCircle { .. }) => false,
+            _ => continue,
+        };
         let layout = rc_column_cutoff_layout(model, member, &adjacency);
         match &layout {
             Err(reason) => checks.details.push(format!(
@@ -172,7 +312,18 @@ pub fn evaluate_columns(
         }
         let mut ranks = ColumnRanks::default();
         let mut unavailable = Vec::new();
-        let bond = bond_for(member.id);
+        let mut bond = bond_for(member.id);
+        if point.through_bar_bond && rectangular {
+            let bars = column_through_bars(
+                model,
+                member,
+                &adjacency,
+                &walls,
+                &layout,
+                std::iter::once(by_member.get(&member.id).copied()),
+            );
+            bond = through_bar_adoption(&bars, member.id, bond);
+        }
         let mut detailed_bonds = [None; 2];
         let uniform = matches!(&layout, Ok(None)) && uniform_rect(model, member);
         let positions = crate::secondary::rc_column_shape::rank_positions(model, member);
@@ -435,7 +586,20 @@ pub fn evaluate_columns(
                 let detailed_bond_basis =
                     confirmation.and_then(|input| input.detailed_bond_basis());
                 let compression_basis = confirmation.and_then(|input| input.compression_basis());
-                let shape_check = walls.evaluate(model, elem, &adjacency, axis);
+                let shape_check = if point.purpose == EvaluationPurpose::Ds {
+                    match walls.independent_column(model, elem, &adjacency, axis) {
+                        Ok(None) => {
+                            checks.details.push(format!(
+                                "{prefix} 耐震壁の面内側柱は壁に含め、柱単独の種別判定を行いません"
+                            ));
+                            continue;
+                        }
+                        Ok(Some(shape)) => Ok(shape),
+                        Err(reason) => Err(reason),
+                    }
+                } else {
+                    walls.evaluate(model, elem, &adjacency, axis)
+                };
                 let ratio = shape_check
                     .as_ref()
                     .map_err(String::as_str)
@@ -997,9 +1161,9 @@ fn rectangular_detailed_bond(
         .flatten()
         .max_by(|a, b| {
             let ratio = |result: &RcColumnDsBondResult| {
-                result.controlling_layer.map_or(0., |layer| {
-                    layer.stress.demand_mpa / layer.stress.capacity_mpa
-                })
+                result
+                    .controlling_layer
+                    .map_or(0., |layer| layer.stress.ratio())
             };
             ratio(a).total_cmp(&ratio(b))
         })
@@ -1174,6 +1338,34 @@ fn polynomial_at([constant, linear, quadratic]: [f64; 3], t: f64) -> f64 {
 mod tests {
     use super::*;
     use sepika_element::frame::member_load::FrameForceInterval;
+
+    #[test]
+    fn 通し筋両側が許容値以内でも別途確認済みの付着超過を残す() {
+        let bars = ["梁上端", "梁下端"].map(|side| ThroughBarCheck {
+            member: ElemId(1),
+            side: side.into(),
+            result: Ok(ThroughBarResult::new((
+                3000.,
+                crate::ultimate::RcUltimateBondStress {
+                    demand_mpa: 2.,
+                    capacity_mpa: 2.,
+                },
+            ))),
+        });
+        let pending = || RcBondAdoption::Pending("未確認".into());
+        assert!(matches!(
+            through_bar_adoption(&bars[..1], ElemId(1), pending()),
+            RcBondAdoption::Pending(_)
+        ));
+        assert!(matches!(
+            through_bar_adoption(&bars, ElemId(1), pending()),
+            RcBondAdoption::Confirmed
+        ));
+        let failed = RcBondAdoption::Failed("別途照査で超過".into());
+        assert!(
+            matches!(through_bar_adoption(&bars, ElemId(1), failed), RcBondAdoption::Failed(reason) if reason == "別途照査で超過")
+        );
+    }
 
     #[test]
     fn rc_column_pairs_gravity_and_adopted_forces_at_each_side_of_both_runs_breaks() {

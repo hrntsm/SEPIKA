@@ -138,6 +138,17 @@ fn verdict(ok: Option<bool>) -> &'static str {
 }
 
 impl Report<'_> {
+    fn eccentricity_warning(&self, c: &mut Chapter) {
+        if let Some(warning) = crate::summary::eccentricity_warning(
+            self.metrics
+                .rows
+                .iter()
+                .map(|r| (r.metric.name.as_str(), r.metric.rigidity_cases.as_ref())),
+        ) {
+            c.note(warning);
+        }
+    }
+
     pub(super) fn overview(&self, c: &mut Chapter) {
         c.note(format!(
             "計算書ID {}　改訂 {}　SEPIKA {}　プロジェクト {}　編集世代 {}",
@@ -162,16 +173,44 @@ impl Report<'_> {
                 c.note(format!("抜粋対象外　{label}"));
             }
         }
-        let t = c.table("工程別の記録", &["工程", "範囲", "状態", "診断件数"]);
+        let grouped = notices::Grouped::new(&self.checks);
+        let t = c.table("工程別の記録", &["工程", "範囲", "状態", "個別診断件数"]);
         for s in &self.diagnostics {
             t.row(cells![
                 s.stage.label(),
                 s.label,
                 s.status.label(),
-                s.rows.len()
+                grouped.individual(s).count()
             ]);
         }
+        if self
+            .checks
+            .additional
+            .iter()
+            .any(Additional::is_static_ultimate_notice)
+            || self.diagnostics.iter().any(has_static_ultimate_notice)
+        {
+            let mut runs = self
+                .diagnostics
+                .iter()
+                .filter(|s| s.stage == diagnostics::Stage::Pushover)
+                .peekable();
+            let status = if runs.peek().is_some() && runs.all(|s| s.status == Status::NotRun) {
+                "増分解析が未実行のため未算定です"
+            } else {
+                "静的検定の対象外です"
+            };
+            c.note(format!("RC柱梁接合部の終局検定は{status}。Ds算定時の保証設計は保有水平耐力の検討で確認してください。"));
+        } else if self
+            .saved_diagnostics
+            .iter()
+            .any(has_static_ultimate_notice)
+        {
+            c.note("保存時の静的検定ではRC柱梁接合部の終局検定は対象外です。");
+        }
+        grouped.routes(c);
         let t = c.table("記録の不足と既知の超過・参考値", &["対象", "記録"]);
+        t.is_findings = true;
         for gap in &self.gaps {
             t.row(cells!["記録不足", gap]).flag(true);
         }
@@ -200,26 +239,38 @@ impl Report<'_> {
             if p.reason.is_some() || p.ok == Some(false) {
                 t.row(cells![
                     position_label(p),
-                    format!(
-                        "{} {}　{}",
-                        verdict(p.ok),
-                        p.reason.unwrap_or(""),
-                        p.evidence_id
+                    p.reason.map_or_else(
+                        || verdict(p.ok).to_owned(),
+                        |reason| format!("{}\n{reason}", verdict(p.ok))
                     )
                 ])
                 .link(&p.evidence_id)
                 .flag(true);
             }
         }
-        for a in &self.checks.additional {
+        for (_, a) in self.checks.individual_additional() {
             let r = a.record;
-            if r.ok != Some(true) {
-                t.row(cells![
-                    r.label,
-                    format!("{}　{}", assessment(r.assessment), criterion(r.ok))
-                ])
-                .link(&r.evidence_id)
-                .flag(r.ok == Some(false));
+            if r.ok != Some(true) && !grouped.shows_plane(a) {
+                let status = format!("{}　{}", assessment(r.assessment), criterion(r.ok));
+                let (target, mut record) = match &r.target {
+                    crate::app::references::DesignCheckKey::Joint(node, _) => {
+                        let load = r.load.as_ref().map_or_else(String::new, inputs::load_label);
+                        (
+                            format!("節点 #{} {load}", node.0),
+                            format!("{}　{status}", r.label),
+                        )
+                    }
+                    _ => (r.label.clone(), status),
+                };
+                if let sepika_design_jp::CheckOutcome::Skipped { reason } = a.outcome {
+                    write!(record, "\n{reason}").unwrap();
+                }
+                if let Some(ratio) = r.ratio {
+                    write!(record, "\n検定比 {}", display::ratio(ratio)).unwrap();
+                }
+                t.row(cells![target, record])
+                    .link(&r.evidence_id)
+                    .flag(r.ok == Some(false));
             }
         }
         for r in &self.metrics.rows {
@@ -253,6 +304,8 @@ impl Report<'_> {
                 }
             }
         }
+        grouped.joints(c);
+        self.eccentricity_warning(c);
         c.note(
             "第13章に各工程の状態と発生箇所を示します。記載がない場合も全体の適合を意味しません。",
         );
@@ -293,7 +346,14 @@ impl Report<'_> {
                 &crate::check_view::COLUMN_BEAM_HEADINGS,
             );
             for (j, row) in load.column_beam_ratios.iter().enumerate() {
-                t.row(crate::check_view::column_beam_cells(row).into())
+                let mut cells = crate::check_view::column_beam_cells(row);
+                if notices::missing_route(row) {
+                    cells[8] = "概要参照".into();
+                    if row.result.is_ok() {
+                        cells[11].clone_from(&row.detail);
+                    }
+                }
+                t.row(cells.into())
                     .at(
                         format!("column-beam-{i}-{j}"),
                         &load.name,
@@ -553,10 +613,13 @@ impl Report<'_> {
             "接合部・耐力壁",
             &["荷重", "対象", "検定比", "判定", "根拠・理由", "根拠ID"],
         );
-        for (i, item) in self.checks.additional.iter().enumerate() {
+        for (i, item) in self.checks.individual_additional() {
             let r = item.record;
             let detail = match item.outcome {
                 sepika_design_jp::CheckOutcome::Skipped { reason } => reason.clone(),
+                sepika_design_jp::CheckOutcome::Checked(v) if item.joint_plane() => {
+                    notices::plane_detail(v)
+                }
                 sepika_design_jp::CheckOutcome::Checked(v) => format!("{}　{}", v.basis, v.detail),
             };
 
@@ -565,8 +628,8 @@ impl Report<'_> {
                 .as_ref()
                 .map_or_else(|| "荷重指定なし".into(), inputs::load_label);
             t.row(cells![
-                load,
-                r.label,
+                &load,
+                notices::target_label(r),
                 value(r.ratio.map(display::ratio)),
                 format!("{} {}", assessment(r.assessment), criterion(r.ok)),
                 format!(
@@ -575,7 +638,11 @@ impl Report<'_> {
                 ),
                 r.evidence_id
             ])
-            .at(&r.evidence_id, &r.label, format!("/additional/{i}"))
+            .at(
+                &r.evidence_id,
+                format!("{load}　{}", r.label),
+                format!("/additional/{i}"),
+            )
             .link(format!("method-{}", item.method_id))
             .source(self.checks.source_id.as_ref())
             .source(r.load.as_ref().and_then(|l| self.load_source(l)))
@@ -1016,6 +1083,7 @@ impl Report<'_> {
                 .unwrap_or_default(),
         );
         c.note("Rs・Re の判定は計算時の比較結果です。参考値は判定に使いません。");
+        self.eccentricity_warning(c);
         let t = c.table(
             "層指標",
             &[
@@ -1191,7 +1259,102 @@ impl Report<'_> {
         }
     }
 
+    fn verified_summary(&self, c: &mut Chapter) {
+        fn eval<'a>(
+            h: &super::super::Holding<'a>,
+        ) -> Option<&'a sepika_job::holding::HoldingEvidence> {
+            h.record.and_then(|r| r.details.evaluation.as_ref())
+        }
+        use sepika_design_jp::secondary::holding_ds::CapacityReview;
+        let reviews = self
+            .holding
+            .iter()
+            .map(|h| eval(h).and_then(|e| e.capacity_review.as_ref()));
+        if !reviews.clone().any(|r| r.is_some()) {
+            return;
+        }
+        let verdict = CapacityReview::overall(reviews);
+        c.note(format!(
+            "保有水平耐力・RC付着の総合判定　{}　対象はX・Y正負の地上全階です。",
+            match verdict {
+                Some(true) => "OK",
+                Some(false) => "NG",
+                None => "判定保留",
+            }
+        ));
+        c.note("非崩壊階のQuは先行破壊まで又は変形制限までに確認した層せん断力の絶対値です。全階でQu＞Qunが必要です。非崩壊階のDsは初回崩壊時の分担から求めており、追加載荷で必要耐力が増えるおそれがあります。");
+        c.note(sepika_job::holding::CONNECTION_ASSUMPTION);
+        c.note("鉄骨柱脚の詳細未入力時は必要な応力を伝達できると仮定します。柱脚の耐力・定着、接合詳細、崩壊形・保証設計を含む建物全体の採否は別途確認してください。");
+        let t = c.table(
+            "地上各階の確認耐力と必要耐力",
+            &[
+                "加力",
+                "層",
+                "Ds",
+                "Qu (kN)",
+                "Qun (kN)",
+                "Qun / Qu",
+                "耐力比較",
+                "方向別総合",
+            ],
+        );
+        for h in &self.holding {
+            let Some(e) = eval(h) else { continue };
+            let status = match e.verdict() {
+                Some(true) => "OK",
+                Some(false) => "NG",
+                _ => "保留",
+            };
+            for l in &e.layers {
+                if let Ok((_, v)) = &l.comparison {
+                    t.row(cells![
+                        format!("{:?}{}", h.direction, h.sign.label()),
+                        l.layer + 1,
+                        v.ds,
+                        display::force(v.qu_n),
+                        display::force(v.qun_n),
+                        v.required_ratio()
+                            .map_or_else(|| "—".into(), |r| format!("{r:.4}")),
+                        if v.ok { "OK" } else { "NG" },
+                        status
+                    ])
+                    .flag(!v.ok);
+                } else {
+                    t.row(cells![
+                        format!("{:?}{}", h.direction, h.sign.label()),
+                        l.layer + 1,
+                        "—",
+                        "—",
+                        "—",
+                        "—",
+                        "保留",
+                        status
+                    ]);
+                }
+            }
+        }
+        for h in &self.holding {
+            let label = format!("{:?}{}", h.direction, h.sign.label());
+            if let Some(review) = eval(h).and_then(|e| e.capacity_review.as_ref()) {
+                for reason in &review.failures {
+                    c.note(format!("{label}　NG　{reason}"));
+                }
+                for reason in &review.holds {
+                    c.note(format!("{label}　保留理由　{reason}"));
+                }
+            } else {
+                let reason = h
+                    .missing
+                    .as_deref()
+                    .or_else(|| h.record.and_then(|r| r.reason.as_deref()))
+                    .unwrap_or("確認耐力の判定が指定されていません");
+                c.note(format!("{label}　保留理由　{reason}"));
+            }
+        }
+    }
+
     pub(super) fn capacity(&self, c: &mut Chapter) {
+        self.verified_summary(c);
         c.note(
             self.methods["methods"]["holding"]["drift"]
                 .as_str()
@@ -1200,6 +1363,9 @@ impl Report<'_> {
         c.note("層番号は下から1始まり（JSONの layer は0始まり）。評価点の比較結果と設計採用を分けて示します。");
         c.note("上層外力は切断面より上の合計です。各階の載荷値とは区別してください。ヒンジ図は当該ステップの事象です。同じ材端が複数の確定ステップで閾値を超える場合があります。過去の発生履歴から評価点の塑性状態を推定しません。");
         let mut number = 0;
+        for record in self.holding.iter().filter_map(|h| h.record) {
+            record.story_curves(c, &mut number);
+        }
         for (i, h) in self.holding.iter().enumerate() {
             let label = format!("{:?}方向 {}", h.direction, h.sign.label());
             if h.record
@@ -1212,6 +1378,9 @@ impl Report<'_> {
                     ("U12", "保有耐力比較用の部材応力図・ヒンジ図"),
                     ("U13", "層せん断力－層間変形角"),
                 ] {
+                    if id == "U13" && h.record.is_some_and(|r| r.details.unevaluated.is_some()) {
+                        continue;
+                    }
                     c.listing(
                         id,
                         Some(h.direction),
@@ -1232,7 +1401,9 @@ impl Report<'_> {
             let t = c.table(&label, &["記録", "根拠ID"]);
             let status = r.reason.as_ref().map_or_else(
                 || "採用".to_owned(),
-                |reason| format!("採用保留・算定不能　{reason}"),
+                |reason| if r.details.evaluation.as_ref().is_some_and(|e| e.verdict().is_some()){
+                    format!("建物全体の設計採用は別途確認。崩壊形・保証設計などの確認事項 {} 件は holding.json の reason に収録。",reason.lines().count())
+                }else{format!("採用保留・算定不能　{reason}")},
             );
             let row = t.row(cells![status, r.evidence_id]);
             row.at(
@@ -1246,6 +1417,87 @@ impl Report<'_> {
                 row.source(Some(id));
             }
             if let Some(e) = &r.details.evaluation {
+                if !e.through_bar_results.is_empty() {
+                    c.note("RC規準2024年版16条　全長同一の一段配筋を全数通し筋・両端降伏として、主筋の強度上昇を考慮。梁はあばら筋2肢を算入。打切り筋がある場合や割裂面を横切る補強筋が少ない場合には再検討が必要です。");
+                    let t = c.table(
+                        format!("{label}　RC付着割裂の検定"),
+                        &[
+                            "部材",
+                            "対象",
+                            "内法 (mm)",
+                            "付着応力度 (N/mm²)",
+                            "付着強度 (N/mm²)",
+                            "検定比",
+                            "判定",
+                        ],
+                    );
+                    for check in &e.through_bar_results {
+                        match &check.result {
+                            Ok(result) => {
+                                t.row(cells![
+                                    check.member.0,
+                                    check.side,
+                                    result.span_mm,
+                                    format!("{:.4}", result.stress.demand_mpa),
+                                    format!("{:.4}", result.stress.capacity_mpa),
+                                    format!("{:.4}", result.ratio),
+                                    if result.ok { "OK" } else { "NG" }
+                                ])
+                                .flag(!result.ok);
+                            }
+                            Err(reason) => {
+                                t.row(cells![
+                                    check.member.0,
+                                    check.side,
+                                    "—",
+                                    "—",
+                                    "—",
+                                    "—",
+                                    reason
+                                ])
+                                .flag(true);
+                            }
+                        }
+                    }
+                }
+                let t = c.table(
+                    format!("{label}　DsとQuの評価点別の応答"),
+                    &[
+                        "層",
+                        "Ds用 step",
+                        "層せん断力 (kN)",
+                        "βu",
+                        "Ds候補",
+                        "Qu用 step",
+                        "Qu用層せん断力 (kN)",
+                    ],
+                );
+                for g in &e.groups {
+                    let ds_force = e.ds.forces.get(g.layer).and_then(|f| f.as_ref().ok());
+                    let qu_force = e.capacity.forces.get(g.layer).and_then(|f| f.as_ref().ok());
+                    t.row(cells![
+                        g.layer + 1,
+                        e.ds.step,
+                        value(ds_force.map(|f| display::force(f.qu_n))),
+                        value(ds_force.map(|f| display::fixed(f.beta_u, 4))),
+                        value(
+                            g.candidate
+                                .as_ref()
+                                .ok()
+                                .map(|(_, ds)| display::fixed(*ds, 2))
+                                .or_else(|| g
+                                    .invariant_ds
+                                    .map(|ds| format!("{}（全列同値）", display::fixed(ds, 2))))
+                        ),
+                        e.capacity.step,
+                        value(qu_force.map(|f| display::force(f.qu_n))),
+                    ])
+                    .link(&r.evidence_id);
+                }
+                c.note("各層の力は加力方向の符号を含みます。非崩壊階にも同時点の応答を示します。設計用の採否は層別の比較と確認事項を参照してください。");
+                if let Some(ds) = e.groups.iter().find_map(|g| g.invariant_ds) {
+                    c.note(format!("RC造の壁群Dでβuが0.7を超える場合は、柱梁群A～Dの全列でDs＝{}です。壁面内の側柱は壁の一部として扱い、直交方向では柱として判定します。",display::fixed(ds,2)));
+                }
                 let t = c.table(
                     "評価点",
                     &[
@@ -1466,6 +1718,10 @@ impl Report<'_> {
                         .join("、");
                     let candidate = match &g.candidate {
                         Ok((rank, ds)) => format!("{rank:?}　{ds}"),
+                        Err(_) if g.invariant_ds.is_some() => format!(
+                            "Ds＝{}（柱梁群A～Dの全列が同値）",
+                            display::fixed(g.invariant_ds.unwrap(), 2)
+                        ),
                         Err(reason) => format!("算定不能　{reason}"),
                     };
                     use sepika_design_jp::secondary::holding_ds::DsCandidateState;
@@ -1632,56 +1888,149 @@ impl Report<'_> {
                     });
                     d.verdict = l.comparison.as_ref().ok().map(|(_, v)| v.ok);
                 }
-                if let Some(history) = &e.history {
-                    for (run, series) in history.series.iter().enumerate() {
+            }
+            let evaluation = r.details.evaluation.as_ref();
+            let (history, field) = if let Some(e) = evaluation {
+                (e.history.as_ref(), "evaluation/history")
+            } else {
+                (r.details.unevaluated.as_ref(), "unevaluated")
+            };
+            if let Some(history) = history {
+                for (run, series) in history.series.iter().enumerate() {
+                    if !series.termination.is_empty() {
+                        c.note(format!(
+                            "{label}　増分解析の終了理由　{}",
+                            series.termination
+                        ));
+                    }
+                    if !series.end_forces.is_empty() && evaluation.is_none() {
+                        c.note("最終確定点の層せん断力と負担率です。部材群種別・崩壊形などの採用条件は別途確認してください。");
                         let t = c.table(
-                            format!("確定応答　{label}　実行 {}", series.run_id),
+                            format!("{label}　最終確定点の層せん断力と負担率"),
                             &[
-                                "ステップ",
-                                "屋上変位 (mm)",
-                                "ベースシア (kN)",
-                                "下層からの層間変形角 (rad) ／ 層せん断力 (kN)",
+                                "層",
+                                "層せん断力 (kN)",
+                                "柱 (kN)",
+                                "耐力壁 (kN)",
+                                "筋かい (kN)",
+                                "βu",
+                                "確認結果",
                             ],
                         );
-                        for (k, p) in series.steps.iter().enumerate() {
-                            let stories = p
-                                .stories
-                                .iter()
-                                .map(|s| {
-                                    format!(
-                                        "{} ／ {}",
-                                        value(s.angle_rad.map(display::drift)),
-                                        value(s.shear_n.map(display::force))
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                                .join("、");
-                            let row = t.row(cells![
-                                p.step,
-                                display::fixed(p.roof_mm, 3),
-                                display::force(p.base_n),
-                                stories
-                            ]);
-                            row.at(
-                                format!("trace-{}-{run}-{k}", r.evidence_id),
-                                format!("{label} 実行 {} step {}", series.run_id, p.step),
-                                format!(
-                                    "/{i}/record/details/evaluation/history/series/{run}/steps/{k}"
-                                ),
-                            )
-                            .link(&r.evidence_id);
-                            for (field, point) in [("ds", &e.ds), ("capacity", &e.capacity)] {
-                                if point.run_id == series.run_id && point.step == p.step {
-                                    row.link(format!("{field}-{}", r.evidence_id));
+                        for (i, forces) in series.end_forces.iter().enumerate() {
+                            match forces {
+                                Ok(f) => t.row(cells![
+                                    i + 1,
+                                    display::force(f.qu_n),
+                                    display::force(f.frame_n),
+                                    display::force(f.wall_n),
+                                    display::force(f.brace_n),
+                                    display::fixed(f.beta_u, 4),
+                                    "釣合い確認"
+                                ]),
+                                Err(reason) => {
+                                    t.row(cells![i + 1, "—", "—", "—", "—", "—", reason.clone()])
                                 }
+                            }
+                            .link(&r.evidence_id);
+                        }
+                    }
+                    let peaks = series
+                        .steps
+                        .iter()
+                        .flat_map(|s| s.roof_panels.iter().map(move |p| (s.step, p)))
+                        .fold(std::collections::BTreeMap::new(), |mut peaks, (step, p)| {
+                            let m = p.moment_n_mm[0].hypot(p.moment_n_mm[1]);
+                            let ratio = m / p.yield_n_mm;
+                            let (peak, plastic) =
+                                peaks.entry(p.node.0).or_insert(((ratio, step, p), None));
+                            if ratio > peak.0 {
+                                *peak = (ratio, step, p);
+                            }
+                            if p.plastic_loading {
+                                plastic.get_or_insert(step);
+                            }
+                            peaks
+                        });
+                    if !peaks.is_empty() {
+                        c.note("屋上の二軸仕口パネルは下柱の軸力全量を用い、主軸の全塑性耐力を半径とする円形降伏面、二次勾配ゼロとしました。初降伏比は増分解析の材料強度による同一ステップの二軸モーメントの大きさを初降伏耐力で除した値です。全塑性の欄は塑性変形が進んだ最初のステップです。");
+                        let t = c.table(
+                            format!("{label}　屋上仕口パネルの最大初降伏比と全塑性"),
+                            &[
+                                "節点",
+                                "最大時 step",
+                                "下柱軸力 (kN)",
+                                "強軸 (kN·m)",
+                                "弱軸 (kN·m)",
+                                "初降伏耐力 (kN·m)",
+                                "最大初降伏比",
+                                "全塑性耐力 (kN·m)",
+                                "全塑性",
+                            ],
+                        );
+                        for (node, ((ratio, step, p), plastic)) in peaks {
+                            t.row(cells![
+                                node,
+                                step,
+                                display::force(p.axial_n),
+                                display::moment(p.moment_n_mm[0]),
+                                display::moment(p.moment_n_mm[1]),
+                                display::moment(p.yield_n_mm),
+                                display::fixed(ratio, 4),
+                                display::moment(p.plastic_n_mm),
+                                plastic.map_or_else(|| "未到達".into(), |v| format!("step {v}"))
+                            ])
+                            .link(&r.evidence_id);
+                        }
+                    }
+                    let t = c.table(
+                        format!("確定応答　{label}　実行 {}", series.run_id),
+                        &[
+                            "ステップ",
+                            "屋上変位 (mm)",
+                            "ベースシア (kN)",
+                            "下層からの層間変形角 (rad) ／ 層せん断力 (kN)",
+                        ],
+                    );
+                    for (k, p) in series.steps.iter().enumerate() {
+                        let stories = p
+                            .stories
+                            .iter()
+                            .map(|s| {
+                                format!(
+                                    "{} ／ {}",
+                                    value(s.angle_rad.map(display::drift)),
+                                    value(s.shear_n.map(display::force))
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("、");
+                        let row = t.row(cells![
+                            p.step,
+                            display::fixed(p.roof_mm, 3),
+                            display::force(p.base_n),
+                            stories
+                        ]);
+                        row.at(
+                            format!("trace-{}-{run}-{k}", r.evidence_id),
+                            format!("{label} 実行 {} step {}", series.run_id, p.step),
+                            format!("/{i}/record/details/{field}/series/{run}/steps/{k}"),
+                        )
+                        .link(&r.evidence_id);
+                        for (field, point) in evaluation
+                            .into_iter()
+                            .flat_map(|e| [("ds", &e.ds), ("capacity", &e.capacity)])
+                        {
+                            if point.run_id == series.run_id && point.step == p.step {
+                                row.link(format!("{field}-{}", r.evidence_id));
                             }
                         }
                     }
-                } else {
-                    c.note("応答履歴と評価時の部材座標が未記録です。");
                 }
-                r.holding_drawings(c, e, &mut number);
+            } else {
+                c.note("応答履歴と評価時の部材座標が未記録です。");
             }
+            r.holding_drawings(c, evaluation, &mut number);
             for note in &r.notes {
                 c.note(note);
             }

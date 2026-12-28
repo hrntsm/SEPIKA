@@ -84,6 +84,13 @@ fn paint(ink: Ink) -> (&'static str, &'static str, f64, &'static str) {
         Fail => ("#aa251d", "none", 3., "none"),
         Unknown => ("#915100", "none", 2., "5 3"),
         Reference | Excluded => ("#505f69", "none", 1.5, "2 3"),
+        Story(group) => {
+            let colors = [
+                "#006c73", "#bc4b12", "#6042a4", "#2465aa", "#a22b62", "#42701b", "#8e5c00",
+                "#314353",
+            ];
+            (colors[group % colors.len()], "none", 3., "none")
+        }
         FloorLoad(group) => {
             let colors = [
                 ("#00675d", "#bce8de"),
@@ -211,7 +218,7 @@ pub(super) fn render(f: &Figure, index: &Index<'_>, base: &str) -> String {
     let (top, _) = graphic(&mut body, f, Some((index, base)));
     writeln!(body,r##"<rect x="32" y="{top}" width="976" height="38" rx="4" fill="#e4f1ef"/><text x="48" y="{}" fill="#14564e">{}</text>"##,top+24,escape(f.legend)).unwrap();
     let mut y = top + 65;
-    for item in &f.items {
+    for item in f.drawing_items() {
         if matches!(item.ink, Ink::FloorLoad(_)) && item.point_mm.is_some() {
             continue;
         }
@@ -269,7 +276,7 @@ fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> 
     let mut top = 80;
     if let Some(plot) = &f.plot {
         plot::draw(body, plot, &f.items, links);
-        top = 565;
+        top = 565 + plot::story_legend(body, plot);
     }
     if !f.shapes.is_empty() {
         for s in &f.shapes {

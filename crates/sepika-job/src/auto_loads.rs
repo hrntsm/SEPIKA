@@ -332,7 +332,7 @@ fn compute_gravity_auto_load_cases_impl(model: &Model) -> Result<AutoLoadCompute
     for support in edges.iter().flat_map(|s| &s.supports) {
         for message in support.warnings() {
             notices.push(
-                sepika_core::diagnostic::Diagnostic::warning("D08013", message)
+                sepika_core::diagnostic::Diagnostic::warning("D08017", message)
                     .member(support.beam),
             );
         }

@@ -784,6 +784,16 @@ impl PanelGeometry {
         }
     }
 
+    /// 標準形式の初降伏耐力 [N·mm]。断面・強度の適用条件は呼出側で確認する。
+    pub fn steel_yield_moment_n_mm(&self, db_mm: f64, fy_mpa: f64, n: f64) -> f64 {
+        let reduction = if n.abs() >= 1.0 {
+            0.0
+        } else {
+            (1.0 - n * n).sqrt()
+        };
+        self.effective_volume(db_mm) / self.kappa() * reduction * fy_mpa / 3f64.sqrt()
+    }
+
     /// 標準形式の全塑性耐力 [N·mm] と、無次元の非負軸力比に対するその勾配を返す。
     /// 適用範囲外では `None`、軸耐力到達点では耐力0・勾配なし。
     pub fn steel_plastic_moment(

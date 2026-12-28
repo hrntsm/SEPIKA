@@ -252,6 +252,11 @@ fn update_coupled_panels(
         };
         let panel_id = model.elements[index].id.0;
         let mut axial_n = [0.0; 2];
+        let weight = match columns.len() {
+            1 => 1.0,
+            2 => 0.5,
+            _ => return Err(format!("仕口パネル ID {panel_id} の柱断面数が不正です")),
+        };
         let mut gradient = Vec::new();
         for (axial, column) in axial_n.iter_mut().zip(columns) {
             let invalid = |reason: &str| {
@@ -284,7 +289,7 @@ fn update_coupled_panels(
                 }
                 // 同一の絶対部材荷重では断面力の荷重切片に変位微分はない。
                 // 内部軸力は i 端節点抵抗の材軸成分と逆向きになる。
-                let slope = -0.5
+                let slope = -weight
                     * column
                         .axis
                         .iter()
@@ -299,7 +304,11 @@ fn update_coupled_panels(
                 }
             }
         }
-        let mean = axial_n[0].midpoint(axial_n[1]);
+        let mean = if columns.len() == 1 {
+            axial_n[0]
+        } else {
+            axial_n[0].midpoint(axial_n[1])
+        };
         if mean == 0.0 && axial_n[0] != -axial_n[1] {
             return Err(format!(
                 "仕口パネル ID {panel_id}: 上下柱の軸力平均の非零値を表現できません"

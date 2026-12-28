@@ -81,10 +81,79 @@ pub fn run(output: Option<PathBuf>, with_api: bool) -> anyhow::Result<()> {
         .status()
         .context("計算書の例題を起動できません")?;
     anyhow::ensure!(status.success(), "計算書の例題を生成できません");
+    prepare_web_report(&example)?;
     collect_files(&example, "html", &mut product_pages)?;
     let anchors = crate::check_docs::check_html_anchors(&output, &product_pages)?;
     println!("HTML のアンカー {anchors} 件を確認しました");
     Ok(())
+}
+
+// Pages の容量上限に収めるため、根拠索引と Markdown は ZIP 内だけに置く。
+fn prepare_web_report(example: &std::path::Path) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        example.join("office.zip").is_file(),
+        "計算書一式がありません"
+    );
+    let report = example.join("report");
+    for (i, direction) in [
+        "X方向 正加力",
+        "X方向 負加力",
+        "Y方向 正加力",
+        "Y方向 負加力",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let figure = report.join(format!("figures/holding/holding-{:03}.svg", i + 1));
+        anyhow::ensure!(
+            fs::read_to_string(figure)?
+                .contains(&format!("<title>各階の荷重変形関係　{direction}")),
+            "例題の荷重変形図を確認してください（{direction}）"
+        );
+    }
+    let mut pages = vec![report.join("index.html")];
+    collect_files(&report.join("html"), "html", &mut pages)?;
+    for page in pages {
+        let mut html = fs::read_to_string(&page)?;
+        let header = html
+            .split_once("</header>")
+            .context("計算書のヘッダーがありません")?
+            .0;
+        let actions = header
+            .rfind(r#"<div class="actions">"#)
+            .context("計算書のリンクがありません")?;
+        let links = web_report_links(&header[actions..])
+            .with_context(|| format!("{} のリンクを確認してください", page.display()))?;
+        html.replace_range(actions..header.len(), &links);
+        fs::write(page, html)?;
+    }
+    for name in [
+        "data/references.json",
+        "README.md",
+        "manifest.json",
+        "report.schema.json",
+    ] {
+        fs::remove_file(report.join(name))?;
+    }
+    let mut markdown = Vec::new();
+    collect_files(&report.join("markdown"), "md", &mut markdown)?;
+    for page in markdown {
+        fs::remove_file(page)?;
+    }
+    Ok(())
+}
+
+fn web_report_links(actions: &str) -> Option<String> {
+    let (prefix, data) = if actions.contains(r#"href="manifest.json""#) {
+        ("..", "")
+    } else {
+        let (_, links) = actions.split_once(">Markdown</a>")?;
+        let (json, _) = links.split_once(r#"<a href="../data/references.json">"#)?;
+        ("../..", json)
+    };
+    Some(format!(
+        r#"<div class="actions">{data}<a href="{prefix}/office.zip" download>計算書一式（根拠索引・Markdown・版情報を含む ZIP）</a></div>"#
+    ))
 }
 
 fn social_preview(logo: &RgbaImage) -> RgbaImage {
@@ -151,6 +220,19 @@ fn social_metadata(head: &str, path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_report_keeps_chapter_data_and_links_to_the_complete_archive() {
+        let index = super::web_report_links(
+            r#"<div class="actions"><a href="manifest.json">版情報</a></div>"#,
+        )
+        .unwrap();
+        assert!(index.contains(r#"href="../office.zip""#));
+        let chapter = super::web_report_links(r#"<div class="actions"><a href="../markdown/12.md">Markdown</a><a href="../data/holding.json">JSON</a><a href="../data/references.json">根拠索引</a></div>"#).unwrap();
+        assert!(chapter.contains(r#"href="../../office.zip""#));
+        assert!(chapter.contains(r#"href="../data/holding.json""#));
+        assert!(!chapter.contains("12.md") && !chapter.contains("references.json"));
+    }
 
     #[test]
     fn preview_centers_readme_logo_on_its_background() {
