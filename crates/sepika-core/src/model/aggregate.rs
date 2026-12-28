@@ -585,6 +585,9 @@ impl Model {
                     constraint,
                 )?;
             }
+            for entry in &record.released_nodes {
+                check_node("剛床解除の節点", entry.node)?;
+            }
             for &(node, story) in &record.automatic_node_stories {
                 check_node("自動所属の節点", node)?;
                 check_story("自動所属の階", story)?;
@@ -1440,6 +1443,9 @@ impl Model {
             }
         }
         if let Some(record) = &mut self.seismic_weight_generation {
+            for entry in &mut record.released_nodes {
+                f(&mut entry.node);
+            }
             for (node, _) in &mut record.automatic_node_stories {
                 f(node);
             }
@@ -2623,6 +2629,8 @@ pub struct SeismicWeightGeneration {
     /// 階 ID と自動算定重量 `[N]`。採用重量の手入力とは別に保持する。
     pub calculated_weights: Vec<(StoryId, f64)>,
     #[serde(default)]
+    pub released_nodes: Vec<ReleasedNodeWeight>,
+    #[serde(default)]
     pub automatic_diaphragms: Vec<Constraint>,
     /// 自動所属の反映記録。変更された明示所属と区別する。
     pub automatic_node_stories: Vec<(NodeId, StoryId)>,
@@ -2633,6 +2641,7 @@ pub struct SeismicWeightGeneration {
 impl SeismicWeightGeneration {
     /// 削除された節点を含む生成由来を除外し、再採番後の別節点との誤照合を防ぐ。
     pub fn retain_node_references(&mut self, mut keep: impl FnMut(NodeId) -> bool) {
+        self.released_nodes.retain(|e| keep(e.node));
         self.automatic_node_stories.retain(|(node, _)| keep(*node));
         self.automatic_diaphragms
             .retain(|constraint| match constraint {

@@ -153,6 +153,51 @@ fn gen_slaves(gen: &StoryGenResult, story: StoryId) -> Vec<NodeId> {
 }
 
 #[test]
+fn 剛床解除で壁の帰属や架構との接続が不明なら停止する() {
+    use sepika_core::model::{FloorGroup, StoryPlan};
+    let plan = StoryPlan {
+        story: StoryId(1),
+        levels: vec![],
+        groups: Some(vec![FloorGroup {
+            nodes: vec![NodeId(2)],
+            weight_n: None,
+        }]),
+    };
+    let mut wall = wall_model();
+    wall.story_plans.push(plan.clone());
+    let error = generate_stories_multi(&wall, &[]).unwrap_err();
+    assert!(error.contains("壁重量"), "{error}");
+
+    let mut m = two_story_model();
+    m.story_plans.push(plan);
+    let mut n = m.nodes[3].clone();
+    n.id = NodeId(6);
+    n.coord[0] = 9000.;
+    m.nodes.push(n);
+    m.load_cases[0]
+        .nodal
+        .push(NodalLoad::manual(NodeId(6), [0., 0., -20000., 0., 0., 0.]));
+    for groups in [m.story_plans[0].groups.clone(), Some(vec![])] {
+        m.story_plans[0].groups = groups;
+        let error = generate_stories_multi(&m, &[LoadCaseId(0)]).unwrap_err();
+        assert!(error.contains("N6") && error.contains("接続"), "{error}");
+    }
+}
+
+#[test]
+fn 剛床なしは手入力総量だけで均等分配しない() {
+    let mut m = two_story_model();
+    m.stories[1].weight_override = Some(100000.);
+    m.story_plans.push(sepika_core::model::StoryPlan {
+        story: StoryId(1),
+        levels: vec![],
+        groups: Some(vec![]),
+    });
+    let error = generate_stories_with_opts(&m, &[], false, MassMethod::LumpedOnly).unwrap_err();
+    assert!(error.contains("内訳"), "{error}");
+}
+
+#[test]
 fn 剛床の分割で所属節点ごとに重量を集計し指定値の過不足と二重所属を拒む() {
     use sepika_core::model::{FloorGroup, MassMethod, StoryPlan};
     let mut m = two_story_model();

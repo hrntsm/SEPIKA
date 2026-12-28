@@ -3133,7 +3133,7 @@ mod tests {
             assert_eq!(p.model().auxiliary_level_mm("M1"), Some(4750.));
         }
         #[test]
-        fn 剛床を外すとき重量の帰属と節点質量を確認し階所属を保持する() {
+        fn 部分解除と剛床なしでも階所属を保持して静的地震力を解く() {
             let mut s = two();
             let mut f = Form::begin(1);
             let nodes = s.project.model().floor_nodes(StoryId(1));
@@ -3145,16 +3145,16 @@ mod tests {
                 levels::groups(s.project.model(), StoryId(1))[0].nodes.len(),
                 3
             );
-            let error = s.project.session.linear_preview_task("EX".into())().unwrap_err();
-            assert!(error.contains("帰属"), "{error}");
+            s.project.session.linear_preview_task("EX".into())().unwrap();
+            s.project.session.linear_preview_task("EY".into())().unwrap();
             f.field = Field::Assign;
             apply(&mut s, &f, "");
             s.project.session.linear_preview_task("EX".into())().unwrap();
             f.field = Field::Free;
             apply(&mut s, &f, "");
             assert_eq!(s.project.model().floor_nodes(StoryId(1)), nodes);
-            let error = s.project.session.linear_preview_task("EX".into())().unwrap_err();
-            assert!(error.contains("節点質量"), "{error}");
+            s.project.session.linear_preview_task("EX".into())().unwrap();
+            s.project.session.linear_preview_task("EY".into())().unwrap();
         }
         #[test]
         fn 剛床の図上分割と統合と重量不一致を準備計算で確認() {

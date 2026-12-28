@@ -753,6 +753,7 @@ fn invalidate_generated_weights(model: &mut Model) {
         sepika_core::model::SeismicWeightGeneration {
             input_key: Vec::new(),
             output_key: Vec::new(),
+            released_nodes: Vec::new(),
             calculated_weights: Vec::new(),
             automatic_node_stories: Vec::new(),
             automatic_diaphragms: Vec::new(),
@@ -762,6 +763,7 @@ fn invalidate_generated_weights(model: &mut Model) {
     record.input_key.clear();
     record.output_key.clear();
     record.calculated_weights.clear();
+    record.released_nodes.clear();
 }
 
 /// 失敗した準備で旧自動地震力を使用させない。手入力荷重は保持する。
@@ -1166,6 +1168,7 @@ mod tests {
                     Some(sepika_core::model::SeismicWeightGeneration {
                         input_key: vec![1, 2],
                         output_key: vec![3, 4],
+                        released_nodes: Vec::new(),
                         calculated_weights: vec![(sepika_core::ids::StoryId(0), 1234.0)],
                         automatic_node_stories: Vec::new(),
                         automatic_diaphragms: vec![],

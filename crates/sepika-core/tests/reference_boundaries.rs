@@ -25,6 +25,7 @@ fn record(m: &mut Model) -> &mut SeismicWeightGeneration {
         .get_or_insert(SeismicWeightGeneration {
             input_key: vec![],
             output_key: vec![],
+            released_nodes: Vec::new(),
             calculated_weights: vec![],
             automatic_node_stories: Vec::new(),
             automatic_diaphragms: vec![],
@@ -34,6 +35,11 @@ fn record(m: &mut Model) -> &mut SeismicWeightGeneration {
 fn attach(m: &mut Model, target: &str, n: NodeId) {
     match target {
         "node.story" => m.nodes[0].story = Some(StoryId(n.0)),
+        "record.released_node" => record(m).released_nodes.push(ReleasedNodeWeight {
+            node: n,
+            weight_n: 100.,
+            lumped_mass_t: 0.01,
+        }),
         "record.calculated_story" => record(m).calculated_weights.push((StoryId(n.0), 1.)),
         "record.diaphragm.story" => {
             record(m)
@@ -116,6 +122,7 @@ fn attach(m: &mut Model, target: &str, n: NodeId) {
 const TARGETS: &[&str] = &[
     "node.story",
     "record.calculated_story",
+    "record.released_node",
     "record.diaphragm.story",
     "story.nodes",
     "diaphragm.master",

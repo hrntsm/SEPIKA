@@ -75,8 +75,8 @@ impl Field {
             Split => "分ける節点を図上で選択、または N4,N5 のように入力",
             Combine => "選択した剛床に統合する相手の番号を入力",
             Assign => "選択した剛床に追加する節点を図上で選択、または節点番号を入力",
-            Release => "節点を選択。解除先の重量・質量の帰属が不明な場合は Error",
-            Free => "剛床を解除。階所属と床板は保持し、水平力は節点質量比を確認",
+            Release => "節点を選択。剛床が1面残るときは解除節点にも重量比で載荷",
+            Free => "階所属と床板は保持。水平力は節点質量比、未入力時は地震用重量比",
             Automatic => "SL 面の所属節点から一つの剛床を自動生成",
             Weight => "選択剛床の地震用重量 [kN]。空欄は自動集計。物理質量は変えません",
         }
@@ -399,9 +399,15 @@ pub fn edit(s: &State, f: &Form, input: &str) -> Result<Draft> {
                             .map_or(n, |groups| groups.iter().map(|g| g.nodes.len()).sum());
                         d.text.push_str(&format!("　剛床 {count} 面　拘束 {assigned}/{n} 節点。水平力と重量の帰属を再確認"));
                         if field == Free {
-                            d.text.push_str("　水平力は節点質量比。帰属不明時は Error");
+                            d.text.push_str(
+                                "　水平力は節点質量比、未入力時は地震用重量比。帰属不明時は Error",
+                            );
                         }
-                        if field == Release {
+                        if field == Release && count == 1 {
+                            d.text.push_str(
+                                "　残る剛床と解除節点に地震用重量比で載荷。帰属不明時は Error",
+                            );
+                        } else if field == Release {
                             d.text
                                 .push_str("　解除節点に帰属先のない重量がある場合は Error");
                         }

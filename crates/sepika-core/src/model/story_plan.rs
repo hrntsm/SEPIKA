@@ -24,6 +24,16 @@ pub struct StoryPlan {
     pub groups: Option<Vec<FloorGroup>>,
 }
 
+/// 剛床解除後も元の節点に残す階生成結果。手入力の節点質量を含まない。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReleasedNodeWeight {
+    pub node: NodeId,
+    /// 静的地震力の配分用 [N]。
+    pub weight_n: f64,
+    /// 部分解除した節点に残す水平質量 [t]。要素質量との重複分を除く。
+    pub lumped_mass_t: f64,
+}
+
 impl Story {
     pub fn check_diaphragm_weights(
         name: &str,
@@ -36,13 +46,38 @@ impl Story {
                 format!("{name} の複数剛床には各剛床の有限の正の重量が必要です。")
             })?;
         }
+        Self::check_weight_sum(name, weight_n, total_n, "剛床重量合計")
+    }
+
+    /// 解除節点と残る剛床の合計 [N]。手入力の階重量との差は再配分しない。
+    pub fn check_released_weights(
+        name: &str,
+        weight_n: f64,
+        weights_n: impl Iterator<Item = f64>,
+    ) -> Result<(), String> {
+        let mut total_n = 0.;
+        for value_n in weights_n {
+            if !value_n.is_finite() || value_n < 0. {
+                return Err(format!(
+                    "{name} の解除節点と剛床には有限の非負の重量が必要です。"
+                ));
+            }
+            total_n += value_n;
+        }
+        Self::check_weight_sum(name, weight_n, total_n, "解除節点と剛床の重量合計")
+    }
+
+    fn check_weight_sum(
+        name: &str,
+        weight_n: f64,
+        total_n: f64,
+        label: &str,
+    ) -> Result<(), String> {
         if !weight_n.is_finite()
             || !total_n.is_finite()
             || (total_n - weight_n).abs() > 1e-9 * weight_n.abs().max(1.0)
         {
-            return Err(format!(
-                "{name} の剛床重量合計と採用した階重量が一致しません。"
-            ));
+            return Err(format!("{name} の{label}と採用した階重量が一致しません。"));
         }
         Ok(())
     }
