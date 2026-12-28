@@ -226,9 +226,9 @@ fn seismic_column_design_shear(
 
 fn shear_input_issue(q_index: usize) -> &'static str {
     if q_index == 1 {
-        "RC柱: Qy方向のせん断検定に必要な需要または許容せん断力を有限な値で算定できません"
+        "RC柱: Qy方向の有限な設計用せん断力または正で有限な許容せん断力を確認できません"
     } else {
-        "RC柱: Qz方向のせん断検定に必要な需要または許容せん断力を有限な値で算定できません"
+        "RC柱: Qz方向の有限な設計用せん断力または正で有限な許容せん断力を確認できません"
     }
 }
 
@@ -414,14 +414,20 @@ fn axial_bending(
             if !limit.is_finite() || limit <= 0.0 {
                 return Err("RC柱の許容軸力を確認できません".into());
             }
+            let ratio = compression_n.abs() / limit;
+            let detail = if ratio.is_infinite() {
+                format!("{label}={limit:e} N、N={compression_n:e} N（圧縮正）")
+            } else {
+                format!("{label}={limit:.1} N、N={compression_n:.1} N（圧縮正）")
+            };
             return Ok((
-                compression_n.abs() / limit,
+                ratio,
                 crate::SectionComparison::RcAxial {
                     compression_n,
                     allowable_n: limit,
                     factor: 1.0,
                 },
-                format!("{label}={limit:.1} N、N={compression_n:.1} N（圧縮正）"),
+                detail,
             ));
         }
         let n = allow
@@ -628,22 +634,21 @@ pub(super) fn column_check(
             }
         }
     }
+    let valid_capacity = |qa_n: &f64| qa_n.is_finite() && *qa_n > 0.0;
     let shear_capacity = |props: &AxisProps,
                           axis: usize,
-                          demand: Option<f64>,
+                          design_shear_n: Option<f64>,
                           incomplete: &mut Option<String>| {
         if let Some(ends) = long_shear_ends {
             let allowable = |alpha| {
                 super::shear_capacity(props, &allow, Some(alpha), LoadTerm::Long, false, true)
-                    .filter(|qa| qa.is_finite() && *qa > 0.0)
+                    .filter(valid_capacity)
             };
             let unavailable = (None, "未算定".into(), false);
-            let Some(q) = demand else { return unavailable };
+            let Some(q) = design_shear_n else {
+                return unavailable;
+            };
             let Some(base) = allowable(1.0).filter(|_| q.is_finite()) else {
-                *incomplete = combine_incomplete_reasons(
-                    incomplete.take(),
-                    Some(shear_input_issue(axis + 1)),
-                );
                 return unavailable;
             };
             if q <= base {
@@ -677,11 +682,6 @@ pub(super) fn column_check(
         let alpha = spans[axis]
             .filter(|_| long_term || alpha_available[axis])
             .map(|(m, q)| shear_alpha(m, q, props.d, MAX_SHEAR_ALPHA));
-        if long_term && alpha.is_none() && demand.is_some() {
-            *incomplete =
-                combine_incomplete_reasons(incomplete.take(), Some(shear_input_issue(axis + 1)));
-            return (None, "未算定".into(), false);
-        }
         let capacity =
             super::shear_capacity(props, &allow, alpha, ctx.term, ctx.rc_damage_control, true);
         (
@@ -741,42 +741,38 @@ pub(super) fn column_check(
         }
         super::shear_demand_without_main_rebar(ctx, forces.pos, q, index)
     };
-    let shear_ratio = |demands: [Option<f64>; 2],
-                       capacities: [(Option<f64>, bool); 2],
+    let shear_ratio = |demands_n: [Option<f64>; 2],
+                       capacities_n: [Option<f64>; 2],
+                       capacity_bounds: [bool; 2],
                        boundary_shear_only,
                        incomplete: &mut Option<String>| {
-        demands
+        let capacities_n = capacities_n.map(|qa| qa.filter(valid_capacity));
+        demands_n
             .into_iter()
-            .zip(capacities)
+            .zip(capacities_n)
             .enumerate()
-            .filter_map(|(axis, (demand, (capacity, capacity_bound)))| {
-                let q = demand?;
-                let qa = capacity?;
-                let ratio = if qa > 0.0 { q / qa } else { 0.0 };
-                let overflow_bound = (short_partial || long_shear_ends.is_some())
-                    && ratio == f64::INFINITY
-                    && q > qa;
-                if (boundary_shear_only || short_partial)
-                    && (!q.is_finite()
-                        || !qa.is_finite()
-                        || qa <= 0.0
-                        || !ratio.is_finite() && !overflow_bound
-                        || (long_term && long_shear_ends.is_none()
-                            || ctx.rc_damage_control && !long_term)
-                            && spans[axis].is_none())
-                {
+            .filter_map(|(axis, (demand_n, capacity_n))| {
+                let q_n = demand_n?;
+                let missing_span = (boundary_shear_only || short_partial)
+                    && (long_term && long_shear_ends.is_none() || short_damage_control)
+                    && spans[axis].is_none();
+                let Some(qa_n) = capacity_n.filter(|_| q_n.is_finite() && !missing_span) else {
                     *incomplete = combine_incomplete_reasons(
                         incomplete.take(),
                         Some(shear_input_issue(axis + 1)),
                     );
                     return None;
+                };
+                let exceeded = q_n > qa_n;
+                let ratio = q_n / qa_n;
+                if exceeded && ratio.is_infinite() {
+                    Some((f64::MAX, true))
+                } else {
+                    Some((ratio, capacity_bounds[axis]))
                 }
-                Some((
-                    if overflow_bound { f64::MAX } else { ratio },
-                    capacity_bound || overflow_bound,
-                ))
             })
             .reduce(|(a, a_bound), (b, b_bound)| (a.max(b), a_bound || b_bound))
+            .map(|(ratio, bound)| (ratio, bound, capacities_n))
     };
     let shear_ratio_note = |lower_bound| {
         if lower_bound {
@@ -785,7 +781,11 @@ pub(super) fn column_check(
             ""
         }
     };
-    let capacity = |qa: Option<f64>| qa.map_or_else(|| "未算定".into(), |qa| format!("{qa:.1} N"));
+    let capacity = |qa_n: Option<f64>| match qa_n {
+        Some(qa_n) if qa_n < 1.0 => format!("{qa_n:e} N"),
+        Some(qa_n) => format!("{qa_n:.1} N"),
+        None => "未算定".into(),
+    };
     let mut finish_section = |basis,
                               mut detail: String,
                               mut components: Vec<CheckComponent>,
@@ -903,9 +903,10 @@ pub(super) fn column_check(
             detail.push_str(&reference_detail);
         }
 
-        if let Some((ratio, lower_bound)) = shear_ratio(
+        if let Some((ratio, lower_bound, [qay, qaz])) = shear_ratio(
             [q_design_y, q_design_z],
-            [(qay, bound_y), (qaz, bound_z)],
+            [qay, qaz],
+            [bound_y, bound_z],
             confirmed_shear_only,
             incomplete,
         ) {
@@ -913,7 +914,7 @@ pub(super) fn column_check(
                 section: crate::SectionCheck::rc_shear(
                     forces,
                     ctx.seismic_qd.as_ref().filter(|_| !short_damage_control),
-                    [q_design_y, q_design_z],
+                    [q_design_y, q_design_z].map(|q| q.filter(|v| v.is_finite())),
                     [qay, qaz],
                     methods,
                 ),
@@ -1025,9 +1026,10 @@ pub(super) fn column_check(
         }
         .to_string();
 
-        if let Some((ratio, lower_bound)) = shear_ratio(
+        if let Some((ratio, lower_bound, [qay, qaz])) = shear_ratio(
             [q_design_y, q_design_z],
-            [(qay, bound_y), (qaz, bound_z)],
+            [qay, qaz],
+            [bound_y, bound_z],
             confirmed_shear_only,
             incomplete,
         ) {
@@ -1035,7 +1037,7 @@ pub(super) fn column_check(
                 section: crate::SectionCheck::rc_shear(
                     forces,
                     ctx.seismic_qd.as_ref().filter(|_| !short_damage_control),
-                    [q_design_y, q_design_z],
+                    [q_design_y, q_design_z].map(|q| q.filter(|v| v.is_finite())),
                     [qay, qaz],
                     methods,
                 ),

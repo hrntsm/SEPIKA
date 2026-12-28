@@ -884,6 +884,150 @@ fn short_term_keeps_axial_failure_at_the_numeric_limit_when_only_damage_control_
     }
 }
 
+fn column_base(model: &Model, term: LoadTerm, forces: [f64; 6]) -> Vec<CheckOutcome> {
+    model.validate().unwrap();
+    check_column(
+        model,
+        vec![(0.0, forces), (0.5, forces), (1.0, forces)],
+        MemberDesignCheckOptions {
+            term,
+            rc_damage_control: false,
+            ..Default::default()
+        },
+    )
+    .into_iter()
+    .filter_map(|(_, xi, outcome)| (xi == 0.0).then_some(outcome))
+    .collect()
+}
+
+#[test]
+fn 純引張は有限な比と表現範囲を超えた比の下限を区別して許容値超過を残す() {
+    for circle in [false, true] {
+        let mut model = input::column_model(circle, 0.0);
+        let dia = RebarSize::DiameterMm(0.01);
+        match model.sections[0].shape.as_mut().unwrap() {
+            SectionShape::RcColumnRect { rebar, .. } => rebar.main_dia = dia,
+            SectionShape::RcColumnCircle { rebar, .. } => rebar.main_dia = dia,
+            shape => panic!("{shape:?}"),
+        }
+        for (n, expected) in [(1.0, 7.402555492646293), (f64::MAX, f64::MAX)] {
+            let rows = column_base(&model, LoadTerm::Long, [n, 0., 0., 0., 0., 0.]);
+            let [CheckOutcome::Checked(result)] = rows.as_slice() else {
+                panic!("{rows:?}")
+            };
+            let axial = result
+                .components
+                .iter()
+                .find(|c| c.kind == CheckKind::AxialBending)
+                .unwrap();
+            assert!((axial.ratio - expected).abs() < 1e-12);
+            assert_eq!(axial.detail.contains("検定比の下限"), n == f64::MAX);
+            assert_eq!(
+                sepika_design_jp::evaluate_check(result).known_ng,
+                Some(axial.ratio)
+            );
+            let sepika_design_jp::SectionComparison::RcAxial {
+                compression_n,
+                allowable_n,
+                ..
+            } = axial.section.as_ref().unwrap().comparison
+            else {
+                panic!("{axial:?}")
+            };
+            assert_eq!(compression_n, -n);
+            assert!((allowable_n - 0.13508848).abs() < 1e-8);
+            if n == f64::MAX {
+                assert!(axial.detail.contains(&format!("NT={allowable_n:e} N")));
+                assert!(axial.detail.contains(&format!("N={compression_n:e} N")));
+            }
+        }
+    }
+}
+
+#[test]
+fn 通常短期せん断は比だけが表現範囲を超えたときに下限で許容値超過を残す() {
+    for (circle, qa_n) in [(false, 207_146.6), (true, 240_590.0)] {
+        let mut model = input::column_model(circle, 0.0);
+        match model.sections[0].shape.as_mut().unwrap() {
+            SectionShape::RcColumnRect { rebar, .. } => rebar.hoop.pitch = 250.0,
+            SectionShape::RcColumnCircle { rebar, .. } => rebar.hoop.pitch = 250.0,
+            shape => panic!("{shape:?}"),
+        }
+        for fc in [24.0, 1e-5, f64::from_bits(1), f64::MAX] {
+            model.materials[0].fc = Some(fc);
+            let rows = column_base(&model, LoadTerm::Short, [0., f64::MAX, 0., 0., 0., 0.]);
+            if fc == f64::from_bits(1) || fc == f64::MAX {
+                assert!(
+                    matches!(rows.as_slice(), [CheckOutcome::Skipped { reason }]
+                    if reason.contains("Qy方向") && reason.contains("Qz方向")
+                        && reason.contains("正で有限な許容せん断力")),
+                    "{rows:?}"
+                );
+                continue;
+            }
+            let [CheckOutcome::Checked(result)] = rows.as_slice() else {
+                panic!("{rows:?}")
+            };
+            let shear = result
+                .components
+                .iter()
+                .find(|c| c.kind == CheckKind::Shear)
+                .unwrap();
+            let sepika_design_jp::SectionComparison::RcShear {
+                demand_n,
+                allowable_n,
+                ..
+            } = shear.section.as_ref().unwrap().comparison
+            else {
+                panic!("{shear:?}")
+            };
+            assert_eq!(demand_n[0], Some(f64::MAX));
+            assert_eq!(
+                sepika_design_jp::evaluate_check(result).known_ng,
+                Some(shear.ratio)
+            );
+            assert_eq!(shear.detail.contains("検定比の下限"), fc == 1e-5);
+            let qa = allowable_n[0].unwrap();
+            if fc == 24.0 {
+                assert!((qa - qa_n).abs() < 0.05);
+                assert!(shear.ratio > 1.0 && shear.ratio < f64::MAX);
+            } else {
+                assert!(qa > 0.0 && qa < 1.0);
+                assert!(shear.detail.contains(&format!("QAy={qa:e} N")));
+                assert_eq!(shear.ratio, f64::MAX);
+            }
+        }
+    }
+}
+
+#[test]
+fn 一方向の許容せん断力がゼロでも他方向の超過を保持する() {
+    let mut model = input::column_model(false, 0.0);
+    model.materials[0].fc = Some(f64::from_bits(1));
+    let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut model.sections[0].shape else {
+        unreachable!()
+    };
+    rebar.hoop.legs_y = 0;
+    let rows = column_base(&model, LoadTerm::Short, [0., 1e6, 1., 0., 0., 0.]);
+    let [CheckOutcome::Checked(result), CheckOutcome::Skipped { reason }] = rows.as_slice() else {
+        panic!("{rows:?}")
+    };
+    assert!(reason.contains("Qz方向"), "{reason}");
+    let [shear] = result.components.as_slice() else {
+        panic!("{result:?}")
+    };
+    assert_eq!(shear.kind, CheckKind::Shear);
+    assert!(shear.ratio.is_finite() && shear.ratio > 1.0);
+    assert!(shear.detail.contains("QAz=未算定"));
+    assert!(matches!(
+        shear.section.as_ref().unwrap().comparison,
+        sepika_design_jp::SectionComparison::RcShear {
+            allowable_n: [Some(_), None],
+            ..
+        }
+    ));
+}
+
 #[test]
 fn short_term_keeps_proven_shear_failure_when_the_ratio_overflows() {
     for circle in [false, true] {
