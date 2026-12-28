@@ -19,6 +19,158 @@ impl From<&PointRecord> for Evaluation {
 }
 
 impl HoldingRecord {
+    fn required_shear(&self, layer: usize, name: &str) -> Option<RequiredShear> {
+        let e = self.details.evaluation.as_ref()?;
+        let qun_n = match e.layers.iter().find(|l| l.layer == layer) {
+            Some(l) => l.comparison.as_ref().ok()?.1.qun_n,
+            None => {
+                let story = self.details.noncollapsed.iter().find(|s| {
+                    s.layer == layer
+                        && s.direction == self.direction
+                        && s.sign == self.sign
+                        && s.run_id == e.ds.run_id
+                        && s.step == e.ds.step
+                })?;
+                *story.design.as_ref().ok()?.qun_n.as_ref().ok()?
+            }
+        };
+        (qun_n.is_finite() && qun_n > 0.).then(|| RequiredShear {
+            layer,
+            name: name.into(),
+            qun_kn: sepika_core::units::to_display::force_kn(qun_n),
+        })
+    }
+
+    pub(in crate::app::report) fn story_curves(&self, c: &mut Chapter, number: &mut usize) {
+        let evaluation = self.details.evaluation.as_ref();
+        let Some(history) = evaluation
+            .and_then(|e| e.history.as_ref())
+            .or(self.details.unevaluated.as_ref())
+        else {
+            return;
+        };
+        if history.layers.is_empty() || history.series.is_empty() {
+            return;
+        }
+        *number += 1;
+        let mut f = Figure::new(
+            "holding",
+            *number,
+            c,
+            format!(
+                "各階の荷重変形関係　{:?}方向 {}　{}",
+                self.direction,
+                self.sign.label(),
+                if evaluation.is_some() {
+                    "確定応答"
+                } else {
+                    "評価点未選定"
+                }
+            ),
+            &self.settings_id,
+            if evaluation.is_none() {
+                "両軸は絶対値　評価点未選定　欠測区間は接続しません"
+            } else if history.series.len() > 1 {
+                "両軸は絶対値　実線・丸はDs用、破線・四角はQu用。欠測区間は接続しません"
+            } else {
+                "両軸は絶対値　丸はDs用、四角はQu用の評価点。同一ステップでは重ねて表示"
+            },
+        );
+        f.sources.clone_from(&self.sources);
+        f.axes(
+            HorizontalAxis::Number("代表節点の層間変位 (mm)"),
+            "層せん断力 (kN)",
+        );
+        f.plot.as_mut().unwrap().absolute_response = Some(AbsoluteResponse {
+            qun: history
+                .layers
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (name, _))| self.required_shear(i, name))
+                .collect(),
+        });
+        let points = evaluation
+            .into_iter()
+            .flat_map(|e| [("Ds", &e.ds), ("Qu", &e.capacity)])
+            .collect::<Vec<_>>();
+        f.evaluations = points.iter().map(|(_, p)| Evaluation::from(*p)).collect();
+        for (i, run) in history.series.iter().enumerate() {
+            if !run.missing_steps.is_empty() {
+                f.gaps.push(format!(
+                    "実行 {}　欠測 step {:?}",
+                    run.run_id, run.missing_steps
+                ));
+            }
+            let selected = points
+                .iter()
+                .filter(|(_, p)| p.run_id == run.run_id)
+                .collect::<Vec<_>>();
+            for (purpose, p) in &selected {
+                if !run.steps.iter().any(|s| s.step == p.step) {
+                    f.gaps
+                        .push(format!("{purpose} step {} の応答は未記録", p.step));
+                }
+            }
+            let index = |label: &str| {
+                selected
+                    .iter()
+                    .find(|(purpose, _)| *purpose == label)
+                    .and_then(|(_, p)| run.steps.iter().position(|s| s.step == p.step))
+            };
+            for (layer, (name, [bottom, top])) in history.layers.iter().enumerate() {
+                let height_mm = top - bottom;
+                let mut previous = None;
+                f.plot.as_mut().unwrap().curves.push(StoryCurve {
+                    layer,
+                    name: name.clone(),
+                    run_id: run.run_id.clone(),
+                    start: f.items.len(),
+                    count: run.steps.len(),
+                    ds_index: index("Ds"),
+                    qu_index: index("Qu"),
+                });
+                for (k, s) in run.steps.iter().enumerate() {
+                    let xy = s
+                        .stories
+                        .get(layer)
+                        .and_then(|v| {
+                            Some([
+                                v.angle_rad? * height_mm,
+                                sepika_core::units::to_display::force_kn(v.shear_n?),
+                            ])
+                        })
+                        .filter(|p| height_mm > 0. && p.iter().all(|v| v.is_finite()));
+                    let marks = selected
+                        .iter()
+                        .filter(|(_, p)| p.step == s.step)
+                        .map(|(label, _)| *label)
+                        .collect::<Vec<_>>()
+                        .join("・");
+                    let detail = xy.map_or_else(
+                        || "層の応答が未記録".to_owned(),
+                        |[x, y]| {
+                            format!(
+                                "{} mm　{} kN　{marks}",
+                                display::fixed(x.abs(), 3),
+                                display::fixed(y.abs(), 2)
+                            )
+                        },
+                    );
+                    f.sample(
+                        xy,
+                        xy.is_some() && previous == Some(s.step),
+                        !marks.is_empty(),
+                        Ink::Story(layer),
+                        (format!("{name} step {}", s.step), detail),
+                        &format!("trace-{}-{i}-{k}", self.evidence_id),
+                    );
+                    previous = xy.and_then(|_| s.step.checked_add(1));
+                }
+            }
+        }
+        c.add_figure(f);
+    }
+
     fn response_drawings(
         &self,
         c: &mut Chapter,
@@ -58,12 +210,29 @@ impl HoldingRecord {
                     c,
                     format!("{title}　{scope}"),
                     if points.is_empty() {
-                        "確定ステップ順　記録のない区間は接続しない"
+                        "両軸は絶対値　記録のない区間は接続しない"
                     } else {
-                        "確定ステップ順　◎ 評価点（Ds判定用・Qu比較用）　記録のない区間は接続しない"
+                        "両軸は絶対値　◎ 評価点（Ds判定用・Qu比較用）　記録のない区間は接続しない"
                     },
                 );
                 f.axes(x, y);
+                // ベースシアと最下層の層力が異なるモデルでは、屋上変位図に層のQunを転記しない。
+                let reference_layer = layer.or_else(|| {
+                    run.steps
+                        .iter()
+                        .all(|s| {
+                            s.stories
+                                .first()
+                                .and_then(|v| v.shear_n)
+                                .is_some_and(|q| (q - s.base_n).abs() <= 1e-8 * q.abs().max(1.))
+                        })
+                        .then_some(0)
+                });
+                let qun =
+                    reference_layer.and_then(|j| self.required_shear(j, &history.layers.get(j)?.0));
+                f.plot.as_mut().unwrap().absolute_response = Some(AbsoluteResponse {
+                    qun: qun.into_iter().collect(),
+                });
                 f.evaluations = points
                     .iter()
                     .filter(|(_, p)| p.run_id == run.run_id)
@@ -95,8 +264,8 @@ impl HoldingRecord {
                             format!(
                                 "{} {}　{y} {}",
                                 x.label(),
-                                x.format(u, |v| display::fixed(v, 3)),
-                                display::fixed(v, 2)
+                                x.format(u.abs(), |v| display::fixed(v, 3)),
+                                display::fixed(v.abs(), 2)
                             )
                         },
                     );

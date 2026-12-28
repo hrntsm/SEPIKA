@@ -155,6 +155,21 @@ impl RcUltimateBeamThroughBond {
         mechanism: Option<StaticBeamHingeMechanism>,
         layout: Option<&RcSecondLayerCutoff>,
     ) -> Result<RcUltimateBeamThroughBondCheck, &'static str> {
+        let top = self.tension_side == RcUltimateBeamBondTensionSide::Top;
+        if !self.mz_nmm.is_finite() || self.mz_nmm == 0.0 || (self.mz_nmm < 0.0) != top {
+            return Err("付着検定断面の強軸曲げと引張側の一致を確認できません");
+        }
+        self.check_reinforcement(model, elem, clear_span, mechanism, layout)
+    }
+
+    pub(super) fn check_reinforcement(
+        self,
+        model: &Model,
+        elem: &ElementData,
+        clear_span: Option<f64>,
+        mechanism: Option<StaticBeamHingeMechanism>,
+        layout: Option<&RcSecondLayerCutoff>,
+    ) -> Result<RcUltimateBeamThroughBondCheck, &'static str> {
         // 終局強度の検定用に断面を差し替えた部材では、中央や未指定端の配筋を復元できない。
         let elem = model
             .element(elem.id)
@@ -180,9 +195,6 @@ impl RcUltimateBeamThroughBond {
             return Err("段別付着照査は上下各一段または二段に限ります");
         }
         let top = self.tension_side == RcUltimateBeamBondTensionSide::Top;
-        if !self.mz_nmm.is_finite() || self.mz_nmm == 0.0 || (self.mz_nmm < 0.0) != top {
-            return Err("付着検定断面の強軸曲げと引張側の一致を確認できません");
-        }
         if let Some(mechanism) = mechanism {
             if matches!(
                 self.yielding,

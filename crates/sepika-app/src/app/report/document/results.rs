@@ -1259,7 +1259,92 @@ impl Report<'_> {
         }
     }
 
+    fn verified_summary(&self, c: &mut Chapter) {
+        fn eval<'a>(
+            h: &super::super::Holding<'a>,
+        ) -> Option<&'a sepika_job::holding::HoldingEvidence> {
+            h.record.and_then(|r| r.details.evaluation.as_ref())
+        }
+        if !self
+            .holding
+            .iter()
+            .filter_map(eval)
+            .any(|e| e.verified.is_some())
+        {
+            return;
+        }
+        let mut verdict = Some(true);
+        let mut seen = Vec::new();
+        for h in &self.holding {
+            if !seen.contains(&(h.direction, h.sign)) {
+                seen.push((h.direction, h.sign));
+            }
+            match eval(h).and_then(|e| e.verified.as_ref()) {
+                Some(Ok(false)) => verdict = Some(false),
+                Some(Ok(true)) => {}
+                _ if verdict != Some(false) => verdict = None,
+                _ => {}
+            }
+        }
+        if seen.len() != 4 && verdict != Some(false) {
+            verdict = None;
+        }
+        c.note(format!(
+            "保有水平耐力・RC付着の総合判定　{}　対象はX・Y正負の地上全階です。",
+            match verdict {
+                Some(true) => "OK",
+                Some(false) => "NG",
+                None => "判定保留",
+            }
+        ));
+        c.note("非崩壊階のQuは先行破壊まで又は変形制限までに確認した層せん断力の絶対値です。全階でQu＞Qunが必要です。非崩壊階のDsは初回崩壊時の分担から求めており、追加載荷で必要耐力が増えるおそれがあります。");
+        c.note(sepika_job::holding::CONNECTION_ASSUMPTION);
+        c.note("鉄骨柱脚の詳細未入力時は必要な応力を伝達できると仮定します。柱脚の耐力・定着、接合詳細、崩壊形・保証設計を含む建物全体の採否は別途確認してください。");
+        let t = c.table(
+            "地上各階の確認耐力と必要耐力",
+            &[
+                "加力",
+                "層",
+                "Ds",
+                "Qu (kN)",
+                "Qun (kN)",
+                "Qun / Qu",
+                "耐力比較",
+                "方向別総合",
+            ],
+        );
+        for h in &self.holding {
+            let Some(e) = eval(h) else { continue };
+            let status = match &e.verified {
+                Some(Ok(true)) => "OK",
+                Some(Ok(false)) => "NG",
+                _ => "保留",
+            };
+            for l in &e.layers {
+                if let Ok((_, v)) = &l.comparison {
+                    t.row(cells![
+                        format!("{:?}{}", h.direction, h.sign.label()),
+                        l.layer + 1,
+                        v.ds,
+                        display::force(v.qu_n),
+                        display::force(v.qun_n),
+                        format!("{:.4}", v.qun_n / v.qu_n),
+                        if v.ok { "OK" } else { "NG" },
+                        status
+                    ])
+                    .flag(!v.ok);
+                }
+            }
+        }
+        for h in &self.holding {
+            if let Some(Err(reason)) = eval(h).and_then(|e| e.verified.as_ref()) {
+                c.note(format!("{:?}{}　{reason}", h.direction, h.sign.label()));
+            }
+        }
+    }
+
     pub(super) fn capacity(&self, c: &mut Chapter) {
+        self.verified_summary(c);
         c.note(
             self.methods["methods"]["holding"]["drift"]
                 .as_str()
@@ -1268,6 +1353,9 @@ impl Report<'_> {
         c.note("層番号は下から1始まり（JSONの layer は0始まり）。評価点の比較結果と設計採用を分けて示します。");
         c.note("上層外力は切断面より上の合計です。各階の載荷値とは区別してください。ヒンジ図は当該ステップの事象です。同じ材端が複数の確定ステップで閾値を超える場合があります。過去の発生履歴から評価点の塑性状態を推定しません。");
         let mut number = 0;
+        for record in self.holding.iter().filter_map(|h| h.record) {
+            record.story_curves(c, &mut number);
+        }
         for (i, h) in self.holding.iter().enumerate() {
             let label = format!("{:?}方向 {}", h.direction, h.sign.label());
             if h.record
@@ -1303,7 +1391,9 @@ impl Report<'_> {
             let t = c.table(&label, &["記録", "根拠ID"]);
             let status = r.reason.as_ref().map_or_else(
                 || "採用".to_owned(),
-                |reason| format!("採用保留・算定不能　{reason}"),
+                |reason| if r.details.evaluation.as_ref().is_some_and(|e|matches!(e.verified,Some(Ok(_)))){
+                    format!("建物全体の設計採用は別途確認。崩壊形・保証設計などの確認事項 {} 件は holding.json の reason に収録。",reason.lines().count())
+                }else{format!("採用保留・算定不能　{reason}")},
             );
             let row = t.row(cells![status, r.evidence_id]);
             row.at(
@@ -1317,6 +1407,88 @@ impl Report<'_> {
                 row.source(Some(id));
             }
             if let Some(e) = &r.details.evaluation {
+                if !e.through_bars.is_empty() {
+                    c.note("RC規準2024年版16条　全長同一の一段配筋を全数通し筋・両端降伏として、主筋の強度上昇を考慮。梁はあばら筋2肢を算入。打切り筋がある場合や割裂面を横切る補強筋が少ない場合には再検討が必要です。");
+                    let t = c.table(
+                        format!("{label}　RC付着割裂の検定"),
+                        &[
+                            "部材",
+                            "対象",
+                            "内法 (mm)",
+                            "付着応力度 (N/mm²)",
+                            "付着強度 (N/mm²)",
+                            "検定比",
+                            "判定",
+                        ],
+                    );
+                    for check in &e.through_bars {
+                        match &check.result {
+                            Ok((span, stress)) => {
+                                let ratio = stress.demand_mpa / stress.capacity_mpa;
+                                t.row(cells![
+                                    check.member.0,
+                                    check.side,
+                                    span,
+                                    format!("{:.4}", stress.demand_mpa),
+                                    format!("{:.4}", stress.capacity_mpa),
+                                    format!("{ratio:.4}"),
+                                    if ratio > 1. { "NG" } else { "OK" }
+                                ])
+                                .flag(ratio > 1.);
+                            }
+                            Err(reason) => {
+                                t.row(cells![
+                                    check.member.0,
+                                    check.side,
+                                    "—",
+                                    "—",
+                                    "—",
+                                    "—",
+                                    reason
+                                ])
+                                .flag(true);
+                            }
+                        }
+                    }
+                }
+                let t = c.table(
+                    format!("{label}　DsとQuの評価点別の応答"),
+                    &[
+                        "層",
+                        "Ds用 step",
+                        "層せん断力 (kN)",
+                        "βu",
+                        "Ds候補",
+                        "Qu用 step",
+                        "Qu用層せん断力 (kN)",
+                    ],
+                );
+                for g in &e.groups {
+                    let ds_force = e.ds.forces.get(g.layer).and_then(|f| f.as_ref().ok());
+                    let qu_force = e.capacity.forces.get(g.layer).and_then(|f| f.as_ref().ok());
+                    t.row(cells![
+                        g.layer + 1,
+                        e.ds.step,
+                        value(ds_force.map(|f| display::force(f.qu_n))),
+                        value(ds_force.map(|f| display::fixed(f.beta_u, 4))),
+                        value(
+                            g.candidate
+                                .as_ref()
+                                .ok()
+                                .map(|(_, ds)| display::fixed(*ds, 2))
+                                .or_else(|| g
+                                    .invariant_ds
+                                    .map(|ds| format!("{}（全列同値）", display::fixed(ds, 2))))
+                        ),
+                        e.capacity.step,
+                        value(qu_force.map(|f| display::force(f.qu_n))),
+                    ])
+                    .link(&r.evidence_id);
+                }
+                c.note("各層の力は加力方向の符号を含みます。非崩壊階にも同時点の応答を示します。設計用の採否は層別の比較と確認事項を参照してください。");
+                if let Some(ds) = e.groups.iter().find_map(|g| g.invariant_ds) {
+                    c.note(format!("RC造の壁群Dでβuが0.7を超える場合は、柱梁群A～Dの全列でDs＝{}です。壁面内の側柱は壁の一部として扱い、直交方向では柱として判定します。",display::fixed(ds,2)));
+                }
                 let t = c.table(
                     "評価点",
                     &[
@@ -1537,6 +1709,10 @@ impl Report<'_> {
                         .join("、");
                     let candidate = match &g.candidate {
                         Ok((rank, ds)) => format!("{rank:?}　{ds}"),
+                        Err(_) if g.invariant_ds.is_some() => format!(
+                            "Ds＝{}（柱梁群A～Dの全列が同値）",
+                            display::fixed(g.invariant_ds.unwrap(), 2)
+                        ),
                         Err(reason) => format!("算定不能　{reason}"),
                     };
                     use sepika_design_jp::secondary::holding_ds::DsCandidateState;
@@ -1717,6 +1893,38 @@ impl Report<'_> {
                             "{label}　増分解析の終了理由　{}",
                             series.termination
                         ));
+                    }
+                    if !series.end_forces.is_empty() && evaluation.is_none() {
+                        c.note("最終確定点の層せん断力と負担率です。部材群種別・崩壊形などの採用条件は別途確認してください。");
+                        let t = c.table(
+                            format!("{label}　最終確定点の層せん断力と負担率"),
+                            &[
+                                "層",
+                                "層せん断力 (kN)",
+                                "柱 (kN)",
+                                "耐力壁 (kN)",
+                                "筋かい (kN)",
+                                "βu",
+                                "確認結果",
+                            ],
+                        );
+                        for (i, forces) in series.end_forces.iter().enumerate() {
+                            match forces {
+                                Ok(f) => t.row(cells![
+                                    i + 1,
+                                    display::force(f.qu_n),
+                                    display::force(f.frame_n),
+                                    display::force(f.wall_n),
+                                    display::force(f.brace_n),
+                                    display::fixed(f.beta_u, 4),
+                                    "釣合い確認"
+                                ]),
+                                Err(reason) => {
+                                    t.row(cells![i + 1, "—", "—", "—", "—", "—", reason.clone()])
+                                }
+                            }
+                            .link(&r.evidence_id);
+                        }
                     }
                     let peaks = series
                         .steps

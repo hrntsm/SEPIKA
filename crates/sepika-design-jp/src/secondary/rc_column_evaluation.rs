@@ -30,6 +30,119 @@ use sepika_solver::nonlinear::pushover::RcColumnForceIssue;
 
 use std::collections::HashMap;
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ThroughBarCheck {
+    pub member: ElemId,
+    pub side: String,
+    pub result: Result<(f64, crate::ultimate::RcUltimateBondStress), String>,
+}
+
+impl ThroughBarCheck {
+    pub fn ratio(&self) -> Option<f64> {
+        let (_, stress) = self.result.as_ref().ok()?;
+        Some(stress.demand_mpa / stress.capacity_mpa)
+    }
+}
+
+/// 両端降伏を仮定し、Ds・Qu両点で確認できる短い方の内法 [mm] を使う。
+pub fn through_bar_checks(
+    model: &Model,
+    layers: &[sepika_core::model::Layer],
+    records: [&ConfirmedStepResponse; 2],
+) -> Vec<ThroughBarCheck> {
+    let adjacency = NodeAdjacency::primary_frame(model);
+    let walls = crate::secondary::rc_column_shape::ColumnRankWalls::new(model);
+    let mut checks = Vec::new();
+    for (elem, _) in holding_rank_members(model, layers) {
+        let Some(section) = model.element_section(elem) else {
+            continue;
+        };
+        let member = elem.id;
+        match section.shape.as_ref() {
+            Some(SectionShape::RcBeamRect { .. }) => {
+                for top in [true, false] {
+                    let result =
+                        crate::ultimate::beam_bond_input::through_bar_stress(model, member, top)
+                            .map_err(String::from);
+                    checks.push(ThroughBarCheck {
+                        member,
+                        side: if top { "梁上端" } else { "梁下端" }.into(),
+                        result,
+                    });
+                }
+            }
+            Some(SectionShape::RcColumnRect { .. }) => {
+                let layout = rc_column_cutoff_layout(model, elem, &adjacency);
+                let height = records.iter().try_fold(f64::INFINITY, |h, record| {
+                    let r = record.members.iter().find(|r| r.elem == member)?;
+                    let span = r
+                        .rc_column_actions
+                        .map(|a| a.face_positions_mm[1] - a.face_positions_mm[0])
+                        .or_else(|| rc_rank_clear_span(model, elem, section).ok())?;
+                    (span.is_finite() && span > 0.).then_some(h.min(span))
+                });
+                for (axis, side) in ["柱 局所Y", "柱 局所Z"].into_iter().enumerate() {
+                    let result = (|| {
+                        if !uniform_rect(model, elem) || !matches!(layout, Ok(None)) {
+                            return Err("全長同一の外周一段配筋を確認できません".into());
+                        }
+                        let span_mm =
+                            match walls.independent_column(model, elem, &adjacency, axis)? {
+                                Some(rank) => column_bond_span(height, Some(&rank), &layout),
+                                None => height,
+                            }
+                            .ok_or("両評価点の柱内法を確認できません")?;
+                        let check = rectangular_detailed_bond(
+                            model,
+                            elem,
+                            &layout,
+                            axis == 0,
+                            Some(span_mm),
+                            None,
+                        )
+                        .ok_or("柱付着条件を確認できません")?;
+                        let layer = check
+                            .controlling_layer
+                            .ok_or(check.reason.unwrap_or("付着応力度を確認できません"))?;
+                        Ok((span_mm, layer.stress))
+                    })();
+                    checks.push(ThroughBarCheck {
+                        member,
+                        side: side.into(),
+                        result,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    checks
+}
+
+pub fn through_bar_adoption(
+    checks: &[ThroughBarCheck],
+    member: ElemId,
+    prior: RcBondAdoption,
+) -> RcBondAdoption {
+    if matches!(prior, RcBondAdoption::Failed(_)) {
+        return prior;
+    }
+    let mut passed = 0;
+    for check in checks.iter().filter(|c| c.member == member) {
+        if let Some(ratio) = check.ratio() {
+            if ratio > 1. {
+                return RcBondAdoption::Failed(format!("{} 付着検定比 {ratio:.4}", check.side));
+            }
+            passed += 1;
+        }
+    }
+    if passed == 2 {
+        RcBondAdoption::Confirmed
+    } else {
+        prior
+    }
+}
+
 #[derive(Default)]
 pub struct ColumnChecks {
     pub candidates: HashMap<ElemId, MemberRank>,
@@ -144,6 +257,11 @@ pub fn evaluate_columns(
         .flat_map(|record| &record.rc_column_force_profiles)
         .map(|(id, profile)| (*id, profile))
         .collect();
+    let bars = if point.through_bar_bond {
+        through_bar_checks(model, &model.layers(), [record, record])
+    } else {
+        Vec::new()
+    };
     let mut checks = ColumnChecks::default();
     let adjacency = NodeAdjacency::primary_frame(model);
     let walls = crate::secondary::rc_column_shape::ColumnRankWalls::new(model);
@@ -172,7 +290,7 @@ pub fn evaluate_columns(
         }
         let mut ranks = ColumnRanks::default();
         let mut unavailable = Vec::new();
-        let bond = bond_for(member.id);
+        let bond = through_bar_adoption(&bars, member.id, bond_for(member.id));
         let mut detailed_bonds = [None; 2];
         let uniform = matches!(&layout, Ok(None)) && uniform_rect(model, member);
         let positions = crate::secondary::rc_column_shape::rank_positions(model, member);
@@ -435,7 +553,20 @@ pub fn evaluate_columns(
                 let detailed_bond_basis =
                     confirmation.and_then(|input| input.detailed_bond_basis());
                 let compression_basis = confirmation.and_then(|input| input.compression_basis());
-                let shape_check = walls.evaluate(model, elem, &adjacency, axis);
+                let shape_check = if point.purpose == EvaluationPurpose::Ds {
+                    match walls.independent_column(model, elem, &adjacency, axis) {
+                        Ok(None) => {
+                            checks.details.push(format!(
+                                "{prefix} 耐震壁の面内側柱は壁に含め、柱単独の種別判定を行いません"
+                            ));
+                            continue;
+                        }
+                        Ok(Some(shape)) => Ok(shape),
+                        Err(reason) => Err(reason),
+                    }
+                } else {
+                    walls.evaluate(model, elem, &adjacency, axis)
+                };
                 let ratio = shape_check
                     .as_ref()
                     .map_err(String::as_str)

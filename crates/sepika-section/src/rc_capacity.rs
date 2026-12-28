@@ -305,7 +305,7 @@ pub fn rc_qsu_simple(inp: &RcCapacityInput) -> f64 {
 /// 終局せん断耐力 `[N]`。正の幾何・配筋と強度および非負のせん断スパン比を要する。
 /// スパン比、せん断補強筋比、圧縮応力度の上限を適用する。
 pub fn rc_qsu_arakawa_mean(inp: &RcCapacityInput, shear_span_ratio: f64) -> f64 {
-    let [concrete_n, other_n] = arakawa_mean_coefficients(inp);
+    let [concrete_n, other_n] = arakawa_mean_coefficients(inp, inp.sigma_0.max(0.0));
     arakawa_strength_n(concrete_n, other_n, shear_span_ratio)
 }
 
@@ -322,12 +322,12 @@ fn arakawa_strength_n(concrete_n: f64, other_n: f64, span_ratio: f64) -> f64 {
     concrete_n / (arakawa_mean_span_ratio(span_ratio) + SPAN_OFFSET) + other_n
 }
 
-fn arakawa_mean_coefficients(inp: &RcCapacityInput) -> [f64; 2] {
+fn arakawa_mean_coefficients(inp: &RcCapacityInput, sigma_0: f64) -> [f64; 2] {
     let pt_shear_percent = 100.0 * inp.at / (inp.b * inp.d_eff);
     let pw_ratio = inp.pw.clamp(0.0, 0.012);
     let concrete_term = 0.068 * pt_shear_percent.powf(0.23) * (inp.fc + 18.0);
     let hoop_term = 0.85 * (pw_ratio * inp.sigma_wy).max(0.0).sqrt();
-    let sigma_0 = inp.sigma_0.clamp(0.0, 0.4 * inp.fc);
+    let sigma_0 = sigma_0.min(0.4 * inp.fc);
     let axial_term = 0.1 * sigma_0;
     let b_j_mm2 = inp.b * (7.0 * inp.d_eff / 8.0);
     [concrete_term * b_j_mm2, (hoop_term + axial_term) * b_j_mm2]
@@ -341,11 +341,13 @@ pub struct ArakawaDemand {
 }
 
 impl ArakawaDemand {
-    /// 断面と曲げモーメント [N·mm] から作る。耐力係数が不正な場合はエラー。
+    /// 断面と曲げモーメント [N·mm] から作る。引張軸応力度は負。補強筋と軸力の合計項が負ならエラー。
     pub fn new(input: &RcCapacityInput, moment_nmm: f64) -> Result<Self, String> {
-        let [concrete_n, reinforcement_and_axial_n] = arakawa_mean_coefficients(input);
+        let [concrete_n, reinforcement_and_axial_n] =
+            arakawa_mean_coefficients(input, input.sigma_0);
         let moment_over_depth_n = moment_nmm.abs() / input.d_eff;
-        if !concrete_n.is_finite()
+        if !input.sigma_0.is_finite()
+            || !concrete_n.is_finite()
             || concrete_n <= 0.0
             || !reinforcement_and_axial_n.is_finite()
             || reinforcement_and_axial_n < 0.0

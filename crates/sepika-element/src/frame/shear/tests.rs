@@ -733,3 +733,11 @@ fn yielding_web_has_identical_shear_loops_in_both_analyses() {
         }
     }
 }
+#[test]
+fn 原点に近い降伏面の内積が相殺しても両端に共通の射影が得られる() {
+    let plane = [0.6, 0.8, 1e-10];
+    let [x, y] = super::nearest_feasible_point([4., 3.], &[plane, plane]).unwrap();
+    assert!((x - 1.12000000006).abs() < 1e-14);
+    assert!((y + 0.83999999992).abs() < 1e-14);
+    assert!(super::nearest_feasible_point([0.; 2], &[[1., 0., -1e-10], [-1., 0., 0.]]).is_none());
+}

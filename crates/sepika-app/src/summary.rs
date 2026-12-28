@@ -2179,8 +2179,9 @@ pub fn rc_wall_shear_failure_rows(
 }
 
 pub fn pushover_conditions_text(cfg: &sepika_job::AnalysisSettings) -> String {
-    format!("Ai={:?}, Z={}, C0={}, 地盤={:?}, 加力符号={:?}, 基準分割数={}, 目標変位={:?} mm, 目標層間角={:?}, 増分剛性比による停止={:?}, 長期載荷={}, 柱・梁の長期曲げ省略={}, 塑性率={:?}",
+    format!("Ai={:?}, Z={}, C0={}, 地盤={:?}, 加力符号={:?}, 基準分割数={}, 荷重係数上限={}, 目標変位={:?} mm, 目標層間角={:?}, 増分剛性比による停止={:?}, 長期載荷={}, 柱・梁の長期曲げ省略={}, 塑性率={:?}",
         cfg.ai_mode, cfg.z, cfg.c0, cfg.soil, cfg.push_sign, cfg.push_steps,
+        if cfg.push_use_max_disp || cfg.push_use_drift_angle { cfg.push_load_factor_limit } else { 1 },
         cfg.push_use_max_disp.then_some(cfg.push_max_disp),
         cfg.push_use_drift_angle.then_some(1.0/cfg.push_drift_denom), cfg.push_min_stiffness_ratio, cfg.push_apply_long_term, cfg.push_omit_gravity_bending, cfg.ductility_method)
 }

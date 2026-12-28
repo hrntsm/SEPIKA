@@ -964,6 +964,7 @@ impl App {
             relevant.push_dir = *dir;
             relevant.push_sign = cfg.push_sign;
             relevant.push_steps = cfg.push_steps;
+            relevant.push_load_factor_limit = cfg.push_load_factor_limit;
             relevant.push_max_disp = cfg.push_max_disp;
             relevant.push_use_max_disp = cfg.push_use_max_disp;
             relevant.push_use_drift_angle = cfg.push_use_drift_angle;
@@ -1632,6 +1633,7 @@ mod tests {
             |a| a.core.model.stories[0].seismic_weight = Some(1.0),
             |a| a.core.analysis_cfg.z = 0.8,
             |a| a.core.analysis_cfg.push_steps += 1,
+            |a| a.core.analysis_cfg.push_load_factor_limit += 1,
             |a| a.core.analysis_cfg.push_omit_gravity_bending = true,
             |a| {
                 a.core

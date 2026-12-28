@@ -246,6 +246,7 @@ pub fn compute_pushover_signed(
         cfg.push_dir,
         sign,
         cfg.push_steps,
+        cfg.push_load_factor_limit,
         target,
         &gravity_terms,
         cfg.push_omit_gravity_bending,

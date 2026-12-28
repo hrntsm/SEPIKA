@@ -10,7 +10,7 @@ use sepika_element::behavior::{Ctx, ElementBehavior, ElementUpdateError};
 use sepika_element::factory::StrengthBasis;
 use sepika_element::wall::static_face::{StaticWallFace, WallFaceForces};
 use sepika_element::wall::wall_element::{RcWallShearParameters, WallElement};
-use sepika_section::rc_wall_capacity::wall_shear_ultimate;
+use sepika_section::rc_wall_capacity::wall_shear_ultimate_pushover;
 
 /// 同じ壁脚共通faceの確定応力と耐力。力は [N]、曲げは [Nmm]。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -407,6 +407,10 @@ impl PushoverResult {
             step,
             selection_reason: "RC耐力壁のせん断照査".into(),
             member_capacities_n: Vec::new(),
+            use_resisting_forces: false,
+            wall_failure_group_d: false,
+            through_bar_bond: false,
+            verified_story_capacity: false,
         };
         let confirmed = self.reference_response(point.direction, point.step)?;
         if rows.next().is_some()
@@ -671,16 +675,15 @@ impl WallCheckInput {
         input.shear_span_ratio = forces
             .shear_span_ratio()
             .ok_or("壁脚のせん断スパン比を求められません")?;
-        // 試行中の適用外は軸力クランプで釣合いを探索し、その状態を確定しない。
-        let ultimate_n = wall_shear_ultimate(&input)?;
-        let issue = if !sepika_section::rc_wall_capacity::wall_compression_range_mpa(input.fc)
-            .contains(&input.sigma_0)
+        let ultimate_n = wall_shear_ultimate_pushover(&input)?;
+        let issue = if input.sigma_0
+            > *sepika_section::rc_wall_capacity::wall_compression_range_mpa(input.fc).end()
         {
             Some(format!(
                 "壁脚の平均圧縮応力度 {} N/mm² が耐力算定の適用範囲外です",
                 input.sigma_0
             ))
-        } else if ultimate_n <= self.parameters.crack_n {
+        } else if !ultimate_n.is_finite() || ultimate_n <= self.parameters.crack_n {
             Some("試行せん断終局耐力がひび割れ強度を上回りません".into())
         } else {
             None
@@ -1028,6 +1031,10 @@ pub(super) mod tests {
     }
 
     fn run(model: &Model, sign: PushoverSign) -> PushoverResult {
+        run_to(model, sign, 500.0)
+    }
+
+    fn run_to(model: &Model, sign: PushoverSign, disp_mm: f64) -> PushoverResult {
         let dofmap = DofMap::build(model);
         let reducer = Reducer::build(model, &dofmap);
         let mut result = pushover_analysis_recording_signed::<crate::mechanics::Mechanics>(
@@ -1037,7 +1044,7 @@ pub(super) mod tests {
             SeismicDir::X,
             sign,
             5,
-            PushoverTarget::from_max_disp(500.0),
+            PushoverTarget::from_max_disp(disp_mm),
             &model.combinations[0].terms,
             DuctilityMethod::default(),
         )
@@ -1263,7 +1270,32 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn refuses_to_continue_past_a_wall_axial_limit_found_in_a_trial() {
+    fn wall_stops_when_the_backbone_or_compression_limit_is_exceeded() {
+        let model = cantilever_model();
+        let input = WallCheckInput::new(&model, &model.elements[4]).unwrap();
+        let issue = |stress_mpa| {
+            input
+                .evaluate(
+                    WallFaceForces {
+                        compression_n: stress_mpa * 1_332_000.0,
+                        shear_n: 100_000.0,
+                        moment_nmm: 530_000_000.0,
+                        physical_area_mm2: 1_332_000.0,
+                        depth_mm: 4600.0,
+                    },
+                    0.,
+                )
+                .unwrap()
+                .unwrap()
+                .issue
+        };
+        assert!(issue(-30.0).unwrap().contains("ひび割れ強度"));
+        assert!(issue(9.61).unwrap().contains("平均圧縮応力度"));
+        assert!(issue(-0.2).is_none());
+    }
+
+    #[test]
+    fn wall_tension_reduces_strength_and_warns_once_for_confirmed_steps() {
         let mut model = cantilever_model();
         for gravity in &mut model.load_cases[0].nodal {
             gravity.values[2] = -60_000.0;
@@ -1271,21 +1303,16 @@ pub(super) mod tests {
         let spring = &mut model.elements[5];
         spring.nodes[1] = NodeId(3);
         spring.spring = Some([500_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-        let result = run(&model, PushoverSign::Negative);
-        let PushoverTermination::RcWallShearLimit {
-            load_factor,
-            reason,
-        } = &result.termination
-        else {
-            panic!("{}", result.termination.describe());
-        };
-        assert!(reason.contains("平均圧縮応力度"), "{reason}");
-        assert!(result.rc_wall_shear_break().is_none());
-        assert!(*load_factor < 0.2, "{load_factor}");
-        assert!(result
-            .steps
-            .windows(2)
-            .any(|steps| { steps[1].load_factor - steps[0].load_factor < 0.2 / 32.0 }));
+        let result = run_to(&model, PushoverSign::Negative, 3.0);
+        assert!(
+            result.steps.last().unwrap().load_factor >= 0.2,
+            "{:?}",
+            result.termination
+        );
+        let warnings = result.analysis_diagnostics(&model);
+        let mut tension = warnings.iter().filter(|row| row.code == "D06064");
+        assert!(tension.next().unwrap().message.contains("壁 #4"));
+        assert!(tension.next().is_none());
         let last = result
             .validated_rc_wall_shear_at(&model, ElemId(4), result.steps.len() as u32 - 1)
             .unwrap()
@@ -1303,7 +1330,12 @@ pub(super) mod tests {
             .find(|force| force.elem == ElemId(5))
             .unwrap();
         let compression_n = 120_000.0 + diagonal.force_n * (5600.0 / 4000.0);
-        assert!(compression_n >= 0.0);
+        assert!(compression_n < 0.0);
+        let span_mm = (last.moment_nmm / last.shear_n).abs();
+        assert!(
+            (last.ultimate_n - cantilever_capacity_n(compression_n, span_mm)).abs() < 20.0,
+            "{last:?}"
+        );
         assert!((last.compression_n - compression_n).abs() < 2.0, "{last:?}");
     }
 }

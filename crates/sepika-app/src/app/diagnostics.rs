@@ -240,7 +240,7 @@ impl DiagnosticSection {
             self.rows.push(row);
         }
     }
-    fn pushover(&mut self, po: &PushoverResult) {
+    fn pushover(&mut self, po: &PushoverResult, model: &sepika_core::model::Model) {
         use std::collections::HashMap;
         let mut indexes = HashMap::new();
         let mut add = |mut d: Diagnostic, step: u32, ratio: Option<f64>| {
@@ -284,7 +284,7 @@ impl DiagnosticSection {
                 None,
             );
         }
-        for d in po.analysis_diagnostics() {
+        for d in po.analysis_diagnostics(model) {
             self.add(d);
         }
         if let Some(reason) = &po.steel_design_issue {
@@ -309,6 +309,41 @@ impl App {
         match *scope {
             DiagnosticScope::Holding(dir, sign) => {
                 cfg.push_sign = sign;
+                if let Some(entry) = self
+                    .core
+                    .scoped
+                    .results
+                    .as_ref()
+                    .and_then(|b| {
+                        b.calculation_records
+                            .holding
+                            .iter()
+                            .find(|h| h.direction == dir && h.sign == sign)
+                    })
+                    .and_then(|h| h.details.evaluation.as_ref())
+                    .filter(|e| {
+                        e.ds.run_id != e.capacity.run_id
+                            && cfg.push_drift_denom == e.capacity.conditions.push_drift_denom
+                            && e.ds.conditions.push_sign == sign
+                            && e.capacity.conditions.push_sign == sign
+                            && e.ds.conditions.push_dir == dir
+                            && e.capacity.conditions.push_dir == dir
+                            && cfg.push_use_drift_angle
+                            && e.ds.conditions.push_use_drift_angle
+                            && e.capacity.conditions.push_use_drift_angle
+                            && self.same_holding_loading(
+                                dir,
+                                &self.result_input_with_settings(
+                                    &ResultInputKey::Pushover(dir),
+                                    e.ds.conditions,
+                                ),
+                                e.ds.conditions,
+                                e.capacity.conditions,
+                            )
+                    })
+                {
+                    cfg.push_drift_denom = entry.ds.conditions.push_drift_denom;
+                }
                 let bond = self
                     .has_bond_records(dir, sign)
                     .then(|| self.bond_settings());
@@ -609,7 +644,7 @@ impl App {
                     },
                 );
                 if valid {
-                    row.pushover(run);
+                    row.pushover(run, &self.core.model);
                     if let Err(reason) = run.target_qu_evaluation(&self.core.model, dir) {
                         row.add(Diagnostic::warning("D06051", reason));
                     }
@@ -642,7 +677,7 @@ impl App {
                 held.point.purpose, held.point.step
             ));
             if current {
-                row.pushover(&held.run);
+                row.pushover(&held.run, &self.core.model);
                 if let Err(reason) = held.run.target_qu_evaluation(&self.core.model, dir) {
                     row.add(Diagnostic::warning("D06051", reason));
                 }

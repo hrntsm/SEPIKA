@@ -9397,15 +9397,7 @@ fn ds871_public_entry_holds_both_rank_modes_and_clears_candidate_source() {
             assert!(candidate.0.stories[0].ds.is_finite());
             assert!(app.core.scoped.holding_capacity_source.is_some());
             let reason = app.compute_holding_capacity().err().unwrap();
-            for text in [
-                "Ds判定保留",
-                "S非ヒンジ柱種別",
-                "接合部 節点 ID",
-                "柱脚の有無・形式",
-                "伸び能力",
-                "保有耐力接合",
-                "群Dを0.05割増対象にしません",
-            ] {
+            for text in ["Ds判定保留", "S非ヒンジ柱種別", "接合部 節点 ID"] {
                 assert!(reason.contains(text), "auto={auto} rank={rank:?}: {reason}");
             }
             assert!(app.core.scoped.holding_capacity_source.is_none());
@@ -9581,7 +9573,7 @@ fn ds871_old_design_is_invalidated_but_analysis_remains_and_ds_stays_on_hold() {
         );
         assert!(reopened.core.scoped.holding_capacity_source.is_none());
         let csv = crate::summary::build_report_csv(&reopened);
-        assert!(csv.contains("柱脚の有無・形式"));
+        assert!(!csv.contains("柱脚の有無・形式"));
         assert!(csv.contains("連層壁脚拘束のDs/Qu対応は採用保留"));
         reopened.run_design_check();
         assert!(reopened.core.scoped.last_error.is_none());

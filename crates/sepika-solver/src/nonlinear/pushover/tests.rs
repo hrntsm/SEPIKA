@@ -4130,6 +4130,31 @@ fn wall_pushover_reports_lambda_cap_without_claiming_drift_target() {
     assert_eq!(last.load_factor, 10.0);
     assert!(last.story_drifts[0].abs() < 20.0);
     assert!((last.base_shear - 200_000.0).abs() < 0.25);
+    let solve = |limit| {
+        super::pushover_with_brittle_check::<crate::mechanics::Mechanics>(
+            &model,
+            &dofmap,
+            &reducer,
+            SeismicDir::X,
+            super::PushoverSign::Positive,
+            20,
+            limit,
+            PushoverTarget::default(),
+            &model.combinations[0].terms,
+            false,
+            DuctilityMethod::default(),
+            None,
+        )
+    };
+    assert!(solve(0).is_err());
+    let extended = solve(12).unwrap();
+    assert_eq!(
+        extended.termination,
+        PushoverTermination::LambdaCap { lambda: 12.0 }
+    );
+    assert_eq!(extended.steps.len(), result.steps.len() + 40);
+    assert!((extended.steps.last().unwrap().base_shear - 240_000.).abs() < 0.3);
+    assert!((extended.steps[result.steps.len() - 1].load_factor - 10.0).abs() < 1e-10);
 }
 
 #[test]

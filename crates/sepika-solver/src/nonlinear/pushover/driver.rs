@@ -169,6 +169,7 @@ pub fn pushover_analysis_recording_signed<S: SteelEvaluation>(
         dir,
         sign,
         max_steps,
+        PushoverTarget::default_load_factor_limit(),
         target,
         gravity_terms,
         false,
@@ -198,6 +199,7 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
     dir: SeismicDir,
     sign: PushoverSign,
     max_steps: usize,
+    load_factor_limit: u8,
     target: PushoverTarget,
     gravity_terms: &[(sepika_core::ids::LoadCaseId, f64)],
     omit_gravity_bending: bool,
@@ -422,10 +424,24 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
     let n_steps = max_steps.clamp(1, 100);
     let dlambda = 1.0 / n_steps as f64;
     let mut lambda = 0.0;
-    let lambda_cap = if target.is_enabled() { 10.0 } else { 1.0 };
-    let max_load_steps = n_steps * 10;
+    if target.is_enabled() && load_factor_limit == 0 {
+        return Err(PushoverError::InvalidInput(
+            "荷重係数上限は1以上にしてください".into(),
+        ));
+    }
+    let lambda_cap = if target.is_enabled() {
+        f64::from(load_factor_limit)
+    } else {
+        1.0
+    };
+    let max_load_steps = n_steps
+        * usize::from(if target.is_enabled() {
+            load_factor_limit
+        } else {
+            PushoverTarget::default_load_factor_limit()
+        });
     let steel_limit_tolerance = dlambda * 1e-4;
-    let steel_limit_refinements = 14;
+    let load_refinements = 14;
     let wall_limit_refinements = 40;
     let mut termination = None;
     let steel_limits = S::new(model);
@@ -467,10 +483,8 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
     let mut target_refinements = 0;
     const MAX_TARGET_REFINEMENTS: usize = 48;
     let mut wall_refinements = 0;
-    for step in 0..max_load_steps
-        + steel_limit_refinements
-        + wall_limit_refinements
-        + MAX_TARGET_REFINEMENTS
+    for step in
+        0..max_load_steps + load_refinements + wall_limit_refinements + MAX_TARGET_REFINEMENTS
     {
         if target_upper.is_some() && target_refinements >= MAX_TARGET_REFINEMENTS {
             termination = Some(PushoverTermination::TargetResolutionLimit {
@@ -534,16 +548,7 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
                 if target_refinements > MAX_TARGET_REFINEMENTS {
                     break;
                 }
-            } else if attempt > steel_limit_refinements {
-                break;
-            }
-            if attempt >= 5
-                && target_upper.is_none()
-                && steel_convergence.is_none()
-                && steel_upper.is_none()
-                && wall_upper.is_none()
-                && range_upper.is_none()
-            {
+            } else if attempt > load_refinements {
                 break;
             }
             let f_ext: Vec<f64> = f0

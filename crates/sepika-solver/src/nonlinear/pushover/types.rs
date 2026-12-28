@@ -35,6 +35,10 @@ impl Default for PushoverTarget {
 }
 
 impl PushoverTarget {
+    pub const fn default_load_factor_limit() -> u8 {
+        10
+    }
+
     /// 目標変位のみを指定する（0 以下は判定なし）。
     pub fn from_max_disp(max_disp: f64) -> Self {
         Self {
@@ -690,7 +694,7 @@ pub enum PushoverSign {
 }
 
 impl PushoverSign {
-    pub(super) fn factor(self) -> f64 {
+    pub fn factor(self) -> f64 {
         match self {
             Self::Positive => 1.0,
             Self::Negative => -1.0,
@@ -706,7 +710,10 @@ impl PushoverSign {
 
 impl PushoverResult {
     /// 当該解析でのモデル化の前提と崩壊機構に関する注意。
-    pub fn analysis_diagnostics(&self) -> Vec<sepika_core::diagnostic::Diagnostic> {
+    pub fn analysis_diagnostics(
+        &self,
+        model: &sepika_core::model::Model,
+    ) -> Vec<sepika_core::diagnostic::Diagnostic> {
         use sepika_core::diagnostic::{DiagSeverity, Diagnostic};
         let mut rows = Vec::new();
         rows.push(Diagnostic::warning("D06061", "P–Δによる二次効果は適用範囲外です。圧縮軸力による変形・応力の増大や安定性の低下を過小評価するおそれがあります。"));
@@ -717,6 +724,63 @@ impl PushoverResult {
             .any(|step| !step.roof_panels.is_empty())
         {
             rows.push(Diagnostic::warning("D06063", "屋上の二軸仕口パネルは下柱軸力全量を使い、主軸の全塑性耐力を半径とする円形降伏面・二次勾配ゼロを仮定しました。方向別の耐力や剛性を過大評価し、崩壊順序が変わるおそれがあります。柱頭の補剛・ブレース接合部は別途照査してください。"));
+        }
+        let mut columns = std::collections::BTreeSet::new();
+        let mut beams = 0;
+        for elem in &model.elements {
+            if model.is_rc_rect_girder(elem.id)
+                && model.beam_has_slab(elem)
+                && !sepika_element::frame::beam::is_elastic_wall_girder(model, elem)
+            {
+                beams += 1;
+            }
+            if model.is_rc_column(elem) {
+                columns.insert(elem.id.0);
+            }
+        }
+        if beams > 0 {
+            rows.push(Diagnostic::warning("D06065", format!("スラブ付きRC大梁{beams}本の強軸せん断は梁本体の幅・主筋・あばら筋を用いる設定です。スラブ筋による曲げ耐力の増大でせん断力を過小評価するおそれがあります。")));
+        }
+        let tension_columns = self
+            .confirmed_history
+            .iter()
+            .flatten()
+            .flat_map(|step| &step.members)
+            .filter(|member| {
+                columns.contains(&member.elem.0)
+                    && member
+                        .rc_column_actions
+                        .map_or(member.axial, |a| a.axial_range_n[0])
+                        < 0.
+            })
+            .map(|m| m.elem.0)
+            .collect::<std::collections::BTreeSet<_>>();
+        if !tension_columns.is_empty() {
+            rows.push(Diagnostic::warning("D06066", format!("RC柱 ID {tension_columns:?} に引張軸力があります。せん断耐力に負の軸応力度を反映しました。引張域の適用性は未確認で、ひび割れや付着劣化により耐力を過大評価するおそれがあります。")));
+        }
+        if let Some(history) = &self.rc_wall_shear {
+            let mut tension = std::collections::BTreeMap::new();
+            for state in &history.checks {
+                for check in &state.checks {
+                    if check.compression_n < 0.0 {
+                        let first = tension.entry(check.wall.0).or_insert((state.step, 0.0_f64));
+                        first.1 = first.1.min(check.compression_n);
+                    }
+                }
+            }
+            if !tension.is_empty() {
+                let walls = tension
+                    .into_iter()
+                    .map(|(id, (step, n))| {
+                        format!(
+                            "壁 #{id}（初回ステップ{step}、最小軸力{:.3} kN）",
+                            n / 1000.0
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("、");
+                rows.push(Diagnostic::warning("D06064", format!("{walls}。壁脚全断面の引張軸力を負のまま終局せん断耐力に反映しました。引張域の適用性は未確認で、ひび割れや付着劣化により耐力を過大評価するおそれがあります。")));
+            }
         }
         if self
             .wall_run

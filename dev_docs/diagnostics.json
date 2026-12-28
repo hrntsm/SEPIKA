@@ -673,6 +673,30 @@
       "retired": false
     },
     {
+      "code": "D06064",
+      "owner_only": true,
+      "key": "増分解析でのRC耐力壁の引張軸力によるせん断終局耐力の低減",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06065",
+      "owner_only": true,
+      "key": "増分解析でスラブ付きRC大梁の強軸せん断を梁本体で評価",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
+      "code": "D06066",
+      "owner_only": true,
+      "key": "増分解析で引張軸力を受けるRC柱のせん断耐力の低減",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
       "code": "D07000",
       "key": "加算指定階に方立て壁なし",
       "issued_by": "design-jp",
@@ -1063,6 +1087,34 @@
     {
       "code": "D08012",
       "key": "保有水平耐力の算定または採用条件不成立",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
+      "code": "D08013",
+      "key": "Ds判定用の部材群耐力割合への層切断面抵抗分の準用",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
+      "code": "D08014",
+      "key": "鉄骨柱脚の詳細未入力による柱脚単体の別途照査",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
+      "code": "D08015",
+      "key": "詳細未入力の接合部の応力伝達と仕口定着の仮定",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
+      "code": "D08016",
+      "key": "確認耐力とRC付着の方向別判定と設計採用の別途確認",
       "issued_by": "job",
       "owner": "job",
       "retired": false

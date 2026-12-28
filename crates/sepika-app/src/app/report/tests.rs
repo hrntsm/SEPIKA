@@ -715,6 +715,7 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
     another.steps[3].stories[0].angle_rad = Some(-0.015625);
     another.steps[3].stories[0].shear_n = Some(-12345.);
     history.series.push(another);
+    let floor_count = history.layers.len();
     let mut report = Report::collect(app).unwrap();
     report.holding[0].record = Some(&saved);
     let files = report.files().unwrap();
@@ -766,6 +767,20 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
         .as_str()
         .unwrap()]
     .contains("-1.23"));
+    let all = find("各階の荷重変形関係");
+    let curves = all["plot"]["curves"].as_array().unwrap();
+    assert_eq!(curves.len(), floor_count * 2);
+    for curve in curves {
+        let start = curve["start"].as_u64().unwrap() as usize;
+        assert_eq!(all["plot"]["samples"][start]["join"], false);
+    }
+    let offset = curves[floor_count]["start"].as_u64().unwrap() as usize;
+    assert_eq!(all["plot"]["samples"][offset + 3]["join"], false);
+    assert_eq!(all["plot"]["samples"][offset + 3]["xy"][1], -12.345);
+    assert_eq!(curves[0]["ds_index"], 1);
+    assert_eq!(curves[floor_count]["qu_index"], 6);
+    let chart = &files[all["file"].as_str().unwrap()];
+    assert!(chart.contains("層間変位 (mm)") && chart.contains("9 6"));
     let trace = figures
         .iter()
         .find(|f| {
@@ -776,7 +791,21 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
     assert_eq!(samples[3]["xy"], serde_json::json!([-0.015625, -12.345]));
     assert!(files["markdown/12_保有水平耐力.md"].contains("-1/64 ／ -12.35"));
     assert!(files["markdown/12_保有水平耐力.md"].contains("代表節点の加力方向変位の差"));
-    assert!(files[trace["file"].as_str().unwrap()].contains("-1/64"));
+    let drift_svg = &files[trace["file"].as_str().unwrap()];
+    assert!(drift_svg.contains("1/64") && !drift_svg.contains("-1/64"));
+    assert!(!chart.contains("-12.35 kN"));
+    let qun = all["plot"]["absolute_response"]["qun"].as_array().unwrap();
+    let recorded = saved
+        .details
+        .evaluation
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .filter(|l| l.comparison.is_ok())
+        .count();
+    assert_eq!(qun.len(), recorded);
+    assert_eq!(chart.matches("必要保有水平耐力 Qun ").count(), recorded);
     assert_eq!(samples[3]["join"], false);
     assert_eq!(samples[1]["marked"], false);
     assert_eq!(samples[6]["marked"], true);
@@ -815,6 +844,9 @@ pub(in crate::app) fn assert_negative_history(app: &App, run: &str, step: u32) {
                 && f["title"].as_str().unwrap().contains("X方向 負加力")
         })
         .unwrap_or_else(|| panic!("{:?}", report.gaps));
+    let svg = &files[f["file"].as_str().unwrap()];
+    assert!(svg.contains("両軸は絶対値"));
+    assert!(svg.contains("M145 135V490M145 490H935"));
     assert_eq!(f["evaluations"][0]["run_id"], run);
     assert_eq!(f["evaluations"][1]["step"], step);
     assert!(f["plot"]["samples"]

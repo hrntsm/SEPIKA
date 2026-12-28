@@ -23,7 +23,10 @@ use sepika_core::{
     wall_region_rebuild::rebuild_wall_regions,
 };
 use sepika_edit::{DeleteMember, DeleteNode, EditCommand};
-use sepika_solver::{nonlinear::pushover::PushoverSign, statics::analysis::SeismicDir};
+use sepika_solver::{
+    nonlinear::pushover::{story_response::EvaluationPurpose, PushoverSign, PushoverTermination},
+    statics::analysis::SeismicDir,
+};
 use std::{error::Error, fs, path::PathBuf};
 
 const SECOND_FL_MM: f64 = 3500.;
@@ -456,7 +459,7 @@ fn report_info(model: &Model) -> ReportInfo {
             ("floor_area", "437.4"),
             (
                 "policy",
-                "固定荷重・積載荷重とX・Y方向の地震力による静的解析と断面検定を行い、X・Y各方向の正負で増分解析を行う。2FのRC大梁の長期たわみは、梁を下から支えるRC柱C1の側面間を内法とする。",
+                "静的解析と断面検定の後、X・Y各方向の正負で同じAi分布の増分解析を行う。Qu用の層間変形角は1/150、Ds用は1/50を探索上限とし、壁のせん断終局が先行するときはその確定点を共用する。2FのRC大梁の長期たわみは下のRC柱C1の側面間を内法とする。",
             ),
             (
                 "assumptions",
@@ -508,29 +511,60 @@ fn run_route3(app: &mut App) -> Result<(), String> {
         for sign in [PushoverSign::Negative, PushoverSign::Positive] {
             app.core.analysis_cfg.push_dir = dir;
             app.core.analysis_cfg.push_sign = sign;
-            app.run_pushover();
-            check(app).map_err(|reason| format!("{dir:?}{sign:?} {reason}"))?;
-            let run = app.current_latest_holding_run()?;
-            if !run.steps.iter().any(|s| s.load_factor.abs() > 0.)
-                || run
-                    .confirmed_history
-                    .iter()
-                    .flatten()
-                    .any(|s| s.roof_panels.len() != 14)
-            {
-                return Err(format!(
+            for (purpose, denominator) in [
+                (EvaluationPurpose::HoldingCapacity, 150.),
+                (EvaluationPurpose::Ds, 50.),
+            ] {
+                app.core.analysis_cfg.push_drift_denom = denominator;
+                app.run_pushover();
+                check(app).map_err(|reason| format!("{dir:?}{sign:?} {reason}"))?;
+                let run = app.current_latest_holding_run()?;
+                if !run.steps.iter().any(|s| s.load_factor.abs() > 0.)
+                    || run
+                        .confirmed_history
+                        .iter()
+                        .flatten()
+                        .any(|s| s.roof_panels.len() != 14)
+                {
+                    return Err(format!(
                     "{dir:?}{sign:?} 水平加力と屋上14か所の仕口パネルの確定履歴を確認できません"
                 ));
+                }
+                eprintln!(
+                    "{dir:?}{sign:?} {purpose:?} 1/{denominator} {}ステップ、{}",
+                    run.steps.len(),
+                    run.termination.describe(),
+                );
+                if let Some(step) = run.rc_wall_shear_break().map(|failure| failure.step) {
+                    for selection in [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity] {
+                        if purpose == EvaluationPurpose::Ds
+                            && selection == EvaluationPurpose::HoldingCapacity
+                        {
+                            continue;
+                        }
+                        app.start_holding_point(selection);
+                        app.set_holding_point(
+                            selection,
+                            step,
+                            "RC耐力壁のせん断終局に初めて達した確定点".into(),
+                        );
+                    }
+                    app.use_holding_ds_resisting_forces(true);
+                    app.set_holding_review_conditions(true, true);
+                    break;
+                }
+                if run.termination != PushoverTermination::TargetReached
+                    || purpose == EvaluationPurpose::Ds
+                {
+                    break;
+                }
+                app.adopt_holding_evaluation(purpose)?;
             }
-            eprintln!(
-                "{dir:?}{sign:?} {}ステップ、{}、Ds {:?}、Qu {:?}",
-                run.steps.len(),
-                run.termination.describe(),
-                run.ds_evaluation.as_ref().map(|p| p.step),
-                run.capacity_evaluation.as_ref().map(|p| p.step)
-            );
             if let Err(reason) = app.run_holding_review().calculation {
-                eprintln!("{dir:?}{sign:?} {reason}");
+                eprintln!(
+                    "{dir:?}{sign:?} {}",
+                    reason.lines().next().unwrap_or_default()
+                );
             }
         }
     }
@@ -541,7 +575,10 @@ fn prepare_office(app: &mut App) -> Result<(), String> {
     app.load_model(office()?);
     check(app)?;
     app.core.analysis_cfg.column_beam.routes = [ColumnBeamRoute::Route3; 2];
+    app.core.design_rank_auto = true;
+    app.core.design_frame = sepika_design_jp::secondary::holding_capacity::FrameType::RcWall;
     app.core.analysis_cfg.rc_wall_safety.route = Some(WallSafetyRoute::Route3);
+    app.core.analysis_cfg.push_load_factor_limit = 20;
     app.run_preparation();
     check(app)?;
     app.run_static_all();
@@ -594,6 +631,7 @@ fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を�
     let cfg = &app.state().analysis_cfg;
     assert_eq!(cfg.column_beam.routes, [ColumnBeamRoute::Route3; 2]);
     assert_eq!(cfg.rc_wall_safety.route, Some(WallSafetyRoute::Route3));
+    assert_eq!(cfg.push_load_factor_limit, 20);
     let gravity = &model.combinations[model.ultimate_gravity_combination.unwrap()];
     assert_eq!(
         gravity

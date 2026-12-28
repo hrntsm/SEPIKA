@@ -448,6 +448,16 @@ impl Mechanics {
                     }
                     self.end_status(assessed)
                 });
+                if cut.is_ok()
+                    && assessed.axial_compression_n() < 0.0
+                    && self.capacity.end(end).uses_signed_column_stress()
+                {
+                    status.as_ref().map_err(|reason| {
+                        ElementUpdateError::Other(format!(
+                            "引張軸力を受けるRC柱のせん断耐力を確認できません。{reason}"
+                        ))
+                    })?;
+                }
                 if status.is_ok() {
                     faces[end] = Some(assessed);
                 }
@@ -672,8 +682,9 @@ fn nearest_feasible_point(target: [f64; 2], planes: &[[f64; 3]]) -> Option<[f64;
     let mut best: Option<([f64; 2], f64)> = None;
     let mut consider = |point: [f64; 2]| {
         if planes.iter().any(|&[x, y, c]| {
-            let value = x * point[0] + y * point[1];
-            value > c + 128.0 * f64::EPSILON * c.abs().max(value.abs())
+            // 降伏面が原点に近いと内積の正負の項が相殺し、和では丸め誤差を評価できない。
+            let (u, v) = (x * point[0], y * point[1]);
+            u + v > c + 128.0 * f64::EPSILON * c.abs().max(u.abs() + v.abs())
         }) {
             return;
         }
