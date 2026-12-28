@@ -557,7 +557,8 @@ impl Project {
                 }
             }
         }
-        let mut stop = model.linear_frame_topology().err();
+        let inspection = model.inspect_frame();
+        let mut stop = inspection.linear_input().err();
         let edges = model.resolve_edge_slabs().unwrap_or_else(|reason| {
             stop = Some(reason);
             vec![]
@@ -594,17 +595,14 @@ impl Project {
                 });
             }
         }
-        let topology = model.frame_topology().unwrap_or_else(|reason| {
-            stop.get_or_insert(reason);
-            Default::default()
-        });
+        let topology = inspection.topology.unwrap_or_default();
         let splice_mm = model.splice_distances_mm(&model.member_splices);
         for (id, result) in &splice_mm {
             if let Err(message) = result {
                 warnings.push(format!("継手 #{}　{message}", id.0));
             }
         }
-        self.profiles = model.resolve_girder_profiles().unwrap_or_default();
+        self.profiles = inspection.profiles;
         self.splice_mm = splice_mm;
         self.edges = edges;
         self.walls = walls;

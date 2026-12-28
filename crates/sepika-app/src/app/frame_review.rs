@@ -3,7 +3,7 @@ use super::App;
 use sepika_core::{
     diagnostic::{DiagSeverity, DiagTarget, Diagnostic},
     ids::{ElemId, NodeId, WallPlateId},
-    model::{FrameConnection, Model},
+    model::{FrameConnection, FrameInspection, Model},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -69,9 +69,14 @@ impl FrameReview {
         ]
         .map(|v| self.findings.iter().filter(|r| r.severity == v).count())
     }
-    fn connections(&mut self, m: &Model, scope: Option<&BTreeSet<ElemId>>) -> Result<(), String> {
+    fn connections(
+        &mut self,
+        m: &Model,
+        inspection: &FrameInspection<'_>,
+        scope: Option<&BTreeSet<ElemId>>,
+    ) -> Result<(), String> {
         use DiagSeverity::*;
-        let parts = m.frame_topology()?;
+        let parts = inspection.topology.as_ref().map_err(Clone::clone)?;
         self.nodes = parts.nodes_mm.len();
         self.segments = parts.segments.values().map(Vec::len).sum();
         let selected = |ids: &[ElemId]| scope.is_none_or(|s| ids.iter().any(|id| s.contains(id)));
@@ -113,8 +118,8 @@ impl FrameReview {
                 self.findings.push(row);
             }
         }
-        let conflicts = m.frame_wall_conflicts(&parts)?;
-        for conflict in &conflicts {
+        let conflicts = &inspection.conflicts;
+        for conflict in conflicts {
             let mut row = Finding::new(Stage::Connection, Error, conflict.to_string());
             row.members.push(conflict.host);
             row.members.extend(&conflict.sources);
@@ -129,12 +134,12 @@ impl FrameReview {
             }
         }
         if scope.is_none() && conflicts.is_empty() {
-            if let Err(reason) = m.linear_frame_topology() {
+            if let Err(reason) = inspection.linear_input() {
                 self.findings
                     .push(Finding::new(Stage::Connection, Error, reason));
             }
         }
-        let review = m.review_connections(&parts, scope, self.search_mm)?;
+        let review = m.review_connections(parts, scope, self.search_mm)?;
         for pair in review.duplicates {
             let mut row = Finding::new(
                 Stage::Connection,
@@ -264,7 +269,8 @@ impl App {
                         .map(|d| Finding::diagnostic(Stage::Input, d, &m)),
                 );
             }
-            if let Err(message) = result.connections(&m, scope.as_ref()) {
+            let inspection = m.inspect_frame();
+            if let Err(message) = result.connections(&m, &inspection, scope.as_ref()) {
                 result.findings.push(Finding::new(
                     Stage::Connection,
                     DiagSeverity::Error,
@@ -273,7 +279,7 @@ impl App {
             }
             if scope.is_none() && prepare {
                 result.prepared = Some(
-                    match sepika_job::segment_analysis::check_segments(&m, &cfg) {
+                    match sepika_job::segment_analysis::check_segments(&inspection, &cfg) {
                         Ok((nodes, segments, notices)) => {
                             result.findings.extend(
                                 notices

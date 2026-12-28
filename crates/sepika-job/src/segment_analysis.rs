@@ -3,7 +3,7 @@ use crate::{AnalysisSettings, JobError, JobResult};
 use sepika_core::{
     diagnostic::Diagnostic,
     ids::LoadCaseId,
-    model::{LoadCaseKind, Model, LL_FRAME_CASE_NAME},
+    model::{FrameInspection, LoadCaseKind, Model, LL_FRAME_CASE_NAME},
 };
 pub use sepika_solver::statics::linear::segments::{SegmentAnalysis, SegmentResponse};
 
@@ -231,10 +231,14 @@ pub fn analyze_segments(
 
 /// 区間対応の準備と解析前検査を実行する。変位・応力の求解は行わない。
 pub fn check_segments(
-    input: &Model,
+    inspection: &FrameInspection<'_>,
     settings: &AnalysisSettings,
 ) -> JobResult<(usize, usize, Vec<Diagnostic>)> {
-    let (work, report) = prepare_segments(input, settings)?;
+    let input = inspection.linear_input().map_err(JobError::InvalidInput)?;
+    input
+        .validate_reference_ids()
+        .map_err(|e| JobError::InvalidInput(e.to_string()))?;
+    let (work, report) = prepare_checked_segments(input, settings)?;
     let solver = SegmentSolver::new(&work).map_err(crate::compute::dynamic_solve_error)?;
     let (nodes, segments) = solver.mesh_counts();
     Ok((nodes, segments, report.notices))
@@ -250,6 +254,13 @@ pub(crate) fn prepare_segments(
     input
         .linear_frame_topology()
         .map_err(JobError::InvalidInput)?;
+    prepare_checked_segments(input, settings)
+}
+
+fn prepare_checked_segments(
+    input: &Model,
+    settings: &AnalysisSettings,
+) -> JobResult<(Model, crate::PrepareReport)> {
     let mut work = input.clone();
     work.frame_connections
         .retain(|c| matches!(c, sepika_core::model::FrameConnection::Post { .. }));
@@ -324,6 +335,23 @@ mod tests {
             generated: true,
         });
         node
+    }
+
+    #[test]
+    fn 接続確認した元材の区間を準備し不正な取付位置では停止する() {
+        let mut m = cantilever();
+        let settings = AnalysisSettings::default();
+        cut(&mut m, 1000.);
+        let inspection = m.inspect_frame();
+        let (nodes, segments, _) = check_segments(&inspection, &settings).unwrap();
+        assert_eq!((nodes, segments), (3, 2));
+        assert_eq!(m.elements.len(), 1);
+        m.nodes[2].coord[0] += 100.;
+        let invalid = m.inspect_frame();
+        let reason = invalid.topology.as_ref().unwrap_err();
+        assert!(
+            matches!(check_segments(&invalid, &settings), Err(JobError::InvalidInput(msg)) if msg == *reason)
+        );
     }
 
     fn run(m: &Model, name: &str) -> SegmentAnalysis {

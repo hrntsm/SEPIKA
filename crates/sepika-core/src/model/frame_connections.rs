@@ -83,6 +83,22 @@ pub struct FrameTopology {
     pub full_strips_mm: BTreeMap<ElemId, [f64; 2]>,
 }
 
+/// 同じ入力の表示・接続確認・準備計算で共有する解析区間と線形解析の可否。
+pub struct FrameInspection<'a> {
+    input: &'a Model,
+    pub topology: Result<FrameTopology, String>,
+    pub conflicts: Vec<FrameWallConflict>,
+    pub profiles: BTreeMap<ElemId, [Option<ResolvedGirderEnd>; 2]>,
+    linear_status: Result<(), String>,
+}
+
+impl<'a> FrameInspection<'a> {
+    /// 線形解析の条件を満たした場合だけ、検査した元の入力を返す。
+    pub fn linear_input(&self) -> Result<&'a Model, String> {
+        self.linear_status.clone().map(|()| self.input)
+    }
+}
+
 fn fraction(a: [f64; 3], b: [f64; 3], q: [f64; 3]) -> Option<f64> {
     let v = sub(b, a);
     let t = dot(sub(q, a), v) / dot(v, v);
@@ -620,9 +636,38 @@ impl Model {
 
     /// 線形解析で共有する節点と区間。座屈拘束の指定は弾性剛性を変更しない。
     pub fn linear_frame_topology(&self) -> Result<FrameTopology, String> {
-        self.check_wall_layout_analysis()?;
-        self.resolve_girder_profiles()?;
-        let topology = self.frame_topology()?;
+        let inspection = self.inspect_frame();
+        inspection.linear_status?;
+        inspection.topology
+    }
+
+    /// 解析できない場合も、生成できた区間と競合する全ての壁を確認できる。
+    pub fn inspect_frame(&self) -> FrameInspection<'_> {
+        let layout = self.check_wall_layout_analysis();
+        let profiles = self.resolve_girder_profiles();
+        let topology = self.frame_topology();
+        let conflicts = match &topology {
+            Ok(parts) => self.frame_wall_conflicts(parts),
+            Err(_) => Ok(Vec::new()),
+        };
+        let linear_status = layout.and_then(|()| {
+            profiles.as_ref().map_err(Clone::clone)?;
+            self.check_strip_factors(topology.as_ref().map_err(Clone::clone)?)?;
+            if let Some(problem) = conflicts.as_ref().map_err(Clone::clone)?.first() {
+                return Err(problem.to_string());
+            }
+            Ok(())
+        });
+        FrameInspection {
+            input: self,
+            topology,
+            conflicts: conflicts.unwrap_or_default(),
+            profiles: profiles.unwrap_or_default(),
+            linear_status,
+        }
+    }
+
+    fn check_strip_factors(&self, topology: &FrameTopology) -> Result<(), String> {
         if self.stress_cfg.rc_frame_stiffness.slit != SlitStiffness::WeightOnly {
             for (&id, segments) in &topology.segments {
                 for (plane, axis) in ["y", "z"].into_iter().enumerate() {
@@ -638,10 +683,7 @@ impl Model {
                 }
             }
         }
-        if let Some(problem) = self.frame_wall_conflicts(&topology)?.first() {
-            return Err(problem.to_string());
-        }
-        Ok(topology)
+        Ok(())
     }
 
     /// 現在の入力から生成した区間について、耐震壁を要素化できない全ての取付位置を返す。
