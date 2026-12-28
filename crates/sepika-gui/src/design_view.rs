@@ -1675,20 +1675,40 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
                         display_mm(displacement.resultant_mm),
                     ));
                 }
-                if c.positions.is_empty() {
+                let count = c.positions.len() + c.lateral_sections.len();
+                if count == 0 {
                     continue;
                 }
-                crate::table_util::standard_table(ui,&format!("post_positions_{}_{}",member.0,ci),&[Col::wide_num("位置[mm]"),Col::num("N[kN] 引張+"),Col::num("Mz[kN·m]"),Col::num("My[kN·m]"),Col::num("Qy[kN]"),Col::num("Qz[kN]"),Col::wide_num("項目別比・判定・許容値")],c.positions.len(),|row|{
-                    let p=&c.positions[row.index()];
-                    let side = if c.positions.get(row.index() + 1).is_some_and(|next| next.forces.pos == p.forces.pos) {
+                if !c.lateral_sections.is_empty() {
+                    ui.label("軸力が未算定の断面では、軸力と曲げの組合せ検定比は未算定です。その断面の横曲げ・横せん断力は組合せ別にのみ表示します。");
+                }
+                crate::table_util::standard_table(ui,&format!("post_positions_{}_{}",member.0,ci),&[Col::wide_num("位置[mm]"),Col::num("N[kN] 引張+"),Col::num("Mz[kN·m]"),Col::num("My[kN·m]"),Col::num("Qy[kN]"),Col::num("Qz[kN]"),Col::wide_num("項目別比・判定・許容値")],count,|row|{
+                    let i = row.index();
+                    let position = |i: usize| c.positions.get(i).map(|p| p.position)
+                        .unwrap_or_else(|| c.lateral_sections[i - c.positions.len()].position_mm);
+                    let position_mm = position(i);
+                    let side = if i + 1 < count && position(i + 1) == position_mm {
                         " 始端側"
-                    } else if row.index().checked_sub(1).is_some_and(|prev| c.positions[prev].forces.pos == p.forces.pos) {
+                    } else if i > 0 && position(i - 1) == position_mm {
                         " 終端側"
                     } else {
                         ""
                     };
-                    row.col(|ui| { ui.label(format!("{:.4}{side}", p.position)); });
-                    for v in [force_kn(p.forces.n),moment_kn_m(p.forces.mz),moment_kn_m(p.forces.my),force_kn(p.forces.qy),force_kn(p.forces.qz)]{row.col(|ui|{ui.label(format!("{v:.4}"));});}
+                    row.col(|ui| { ui.label(format!("{position_mm:.4}{side}")); });
+                    let values = if let Some(p) = c.positions.get(i) {
+                        let f = &p.forces;
+                        [force_kn(f.n), moment_kn_m(f.mz), moment_kn_m(f.my), force_kn(f.qy), force_kn(f.qz)].map(Some)
+                    } else {
+                        let f = &c.lateral_sections[i - c.positions.len()];
+                        [None, f.mz_n_mm.map(moment_kn_m), f.my_n_mm.map(moment_kn_m), f.qy_n.map(force_kn), f.qz_n.map(force_kn)]
+                    };
+                    for v in values {
+                        row.col(|ui| { ui.label(v.map_or_else(|| "未算定".into(), |v| format!("{v:.4}"))); });
+                    }
+                    let Some(p) = c.positions.get(i) else {
+                        row.col(|ui| { ui.label("未検定（軸力未算定）"); });
+                        return;
+                    };
                     row.col(|ui|{match &p.check{
                         sepika_app::design::CheckOutcome::Skipped{reason}=>{ui.label(format!("未検定: {reason}"));}
                         sepika_app::design::CheckOutcome::Checked(r)=>{let summary=r.components.iter().map(|component|{
