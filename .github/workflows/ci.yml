@@ -93,7 +93,7 @@ jobs:
           GSETTINGS_BACKEND: memory
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends at-spi2-core dbus-daemon mesa-vulkan-drivers python3-dbus xauth xvfb
+          sudo apt-get install -y --no-install-recommends at-spi2-core dbus-daemon libxkbcommon-x11-0 mesa-vulkan-drivers python3-dbus xauth xvfb
           timeout 60s xvfb-run -a dbus-run-session -- /usr/bin/python3 crates/sepika-gui/tests/support/atspi.py
       - name: ディスク使用量（ビルド後）
         if: always()
