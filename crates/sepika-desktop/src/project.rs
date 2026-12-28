@@ -68,6 +68,18 @@ pub struct Project {
 }
 
 impl Project {
+    pub fn member_label(&self, m: &Member) -> &'static str {
+        if m.kind == "大梁"
+            && m.element
+                .and_then(|i| self.model().elements.get(i))
+                .is_some_and(|e| self.model().is_foundation_girder(e))
+        {
+            "基礎梁"
+        } else {
+            m.kind
+        }
+    }
+
     pub fn example() -> Self {
         let mut model = Self::frame_input(
             FrameSpec {

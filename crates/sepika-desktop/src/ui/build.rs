@@ -1,7 +1,8 @@
 use super::*;
 use crate::editing::attributes::{self, Fields, Property};
 use crate::editing::{self, Draft, RegionId, Snap, Tool};
-use crate::editing::{connections, loads, weights};
+use crate::editing::{connections, foundation, loads, weights};
+mod foundation_panel;
 mod weights_panel;
 use anyhow::{Result, anyhow, bail, ensure};
 use sepika_app::model::FrameConnection;
@@ -16,6 +17,7 @@ pub(super) enum Command {
     Begin(Tool),
     Load(loads::Pick),
     Weight(weights::Pick),
+    Foundation(foundation::Pick),
     SharedResize,
     ProfileEnd(usize),
     SpliceSpec(usize),
@@ -54,6 +56,7 @@ pub(super) struct Editor {
     pub tool: Option<Tool>,
     loads: loads::Form,
     weights: weights::Form,
+    foundation: foundation::Form,
     pub guard: Option<Guard>,
     section: Option<SectionId>,
     first: Option<Snap>,
@@ -207,6 +210,7 @@ impl Editor {
             t.line()
                 || t.area()
                 || t == Tool::Loads(loads::Kind::Nodal)
+                || t == Tool::Foundation && self.foundation.picking()
                 || matches!(t, Tool::Weight(_)) && self.weights.picking()
         })
     }
@@ -243,6 +247,7 @@ impl Editor {
             }
         }
         if t == Tool::Loads(loads::Kind::Nodal)
+            || t == Tool::Foundation && self.foundation.picking()
             || matches!(t, Tool::Weight(_)) && self.weights.picking()
         {
             let chosen = if matches!(t, Tool::Weight(_)) {
@@ -253,7 +258,12 @@ impl Editor {
             for i in 0..sheet.sites.len() {
                 let a = sheet.sites[i];
                 if let SnapPoint::Node(n) = a.point {
-                    if chosen == Some(n) {
+                    let selected = if t == Tool::Foundation {
+                        self.foundation.nodes.contains(&n)
+                    } else {
+                        chosen == Some(n)
+                    };
+                    if selected {
                         sheet.marker(a.mm, 14., ORANGE)
                     } else {
                         sheet.marker(a.mm, 6., 0x5393ad)
@@ -578,6 +588,11 @@ impl Shell {
                 self.editor.mode = 0;
                 return Ok("共有先すべての寸法を変更します。対象を確認してください".into());
             }
+            Foundation(pick) => {
+                if let Some(input) = self.editor.foundation.pick(&self.state, pick)? {
+                    self.command = input;
+                }
+            }
             Weight(pick) => {
                 if let Some(input) = self.editor.weights.pick(&self.state, pick)? {
                     self.command = input;
@@ -649,11 +664,26 @@ impl Shell {
                         }
                     }
                 }
+                if t == Tool::Foundation {
+                    (editor.foundation, self.command) = foundation::Form::begin(s);
+                }
                 if let Tool::Weight(extra) = t {
                     (editor.weights, self.command) = weights::Form::begin(s, extra);
                 }
                 if let Tool::Loads(k) = t {
                     (editor.loads, self.command) = loads::Form::begin(s, k)?;
+                }
+                if let Tool::Attribute(Property::Support(side)) = t
+                    && let Ok(e) = loads::primary(s)
+                    && s.project.model().foundations.at(e.nodes[side]).is_some()
+                {
+                    editor.tool = Some(Tool::Foundation);
+                    self.command = editor
+                        .foundation
+                        .pick(s, foundation::Pick::Ends(side))?
+                        .unwrap_or_default();
+                    self.editor = editor;
+                    return Ok("基礎に割当済みです。支点条件を選んで再割当できます".into());
                 }
                 if let Tool::Attribute(a) = t {
                     editor.fields = a.fields(s, 0)?;
@@ -822,6 +852,8 @@ impl Shell {
                 connections::crossing(&self.state, e.targets[0], e.targets[1], e.mode == 1)?
             } else if let Tool::Attachment(index) = t {
                 connections::change_attachment(&self.state, index, &self.command, e.mode == 1)?
+            } else if t == Tool::Foundation {
+                foundation::edit(&self.state, &e.foundation, &self.command)?
             } else if let Tool::Weight(_) = t {
                 weights::edit(&self.state, &e.weights, &self.command)?
             } else if let Tool::Loads(k) = t {
@@ -1007,6 +1039,21 @@ impl Shell {
             .find(|sh| sh.rect.contains(pos))
             .ok_or_else(|| anyhow!("図面上を指定してください"))?;
         let t = self.editor.tool.unwrap();
+        if t == Tool::Foundation && self.editor.foundation.picking() {
+            let n = sheet
+                .snap(pos)
+                .ok_or_else(|| anyhow!("節点を指定してください"))?
+                .node_id()?;
+            if let Some(input) = self
+                .editor
+                .foundation
+                .pick(&self.state, foundation::Pick::Node(n))?
+            {
+                self.command = input;
+            }
+            self.editor.reset_draft();
+            return Ok(format!("節点 N{} を選択しました", n.0));
+        }
         if matches!(t, Tool::Weight(_)) && self.editor.weights.picking() {
             let n = sheet
                 .snap(pos)
@@ -1210,6 +1257,7 @@ impl Controls<'_, '_> {
             Tool::Attachment(_) => {
                 "i2400、j900、1/3、mid（中央）、X2、fix（座標保持）のいずれかを入力。解除時は節点を残します。"
             }
+            Tool::Foundation => "支点符号を登録し、図上の節点または選択材の端に割り当てます。",
             Tool::Weight(_) => "荷重ケースの手入力分は別途加算されます。重複に注意してください。",
             Tool::Loads(k) => k.help(),
             Tool::Attribute(a) => a.help(),
@@ -1265,6 +1313,9 @@ impl Controls<'_, '_> {
         };
         if matches!(t, Tool::Weight(_)) {
             box_ = box_.child(self.weight_fields(input));
+        }
+        if t == Tool::Foundation {
+            box_ = box_.child(self.foundation_fields(input));
         }
         if let Tool::Loads(k) = t {
             use loads::{FloorMode as F, Kind, Pick as P, Shape};

@@ -313,6 +313,7 @@ impl Shell {
                     | Tool::Edge
                     | Tool::Repair
                     | Tool::Loads(_)
+                    | Tool::Foundation
                     | Tool::Weight(_)
                     | Tool::Attribute(_)
                     | Tool::Crossing
@@ -870,7 +871,12 @@ impl Shell {
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         if k.modifiers.control {
-            if k.key == "v" && matches!(self.editor.tool, Some(Tool::Loads(_) | Tool::Weight(_))) {
+            if k.key == "v"
+                && matches!(
+                    self.editor.tool,
+                    Some(Tool::Loads(_) | Tool::Weight(_) | Tool::Foundation)
+                )
+            {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     self.editor.input_changed();
                     self.command
@@ -992,6 +998,8 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "girder" => Action::Build(Build::Begin(Tool::Girder)),
         "brace" => Action::Build(Build::Begin(Tool::Brace)),
         "beam" | "joist" => Action::Build(Build::Begin(Tool::Beam)),
+        "基礎" | "支点条件" | "foundation" => Action::Build(Build::Begin(Tool::Foundation)),
+        "基礎梁" => Action::Build(Build::Begin(Tool::Girder)),
         "自重" | "自重算定条件" | "selfweight" => {
             Action::Build(Build::Begin(Tool::Weight(false)))
         }

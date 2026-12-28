@@ -168,6 +168,16 @@ pub struct SupportReactions {
 }
 
 impl SupportReactions {
+    /// 基礎支持位置まわりの反力 [N, N·mm]。柱芯支持では柱芯反力の作用点を移す。
+    pub fn at_foundation(&self, site: &sepika_core::model::Foundation) -> Option<[f64; 6]> {
+        let mut r = self.nodes.iter().find(|(id, _)| *id == site.support)?.1;
+        if !site.rigid() {
+            for (row, col, value) in crate::common::constraint::foundation_terms(site.offset_mm) {
+                r[col] += value * r[row];
+            }
+        }
+        r.iter().all(|v| v.is_finite()).then_some(r)
+    }
     fn from_nodes(nodes: Vec<(sepika_core::ids::NodeId, [f64; 6])>) -> Option<Self> {
         let mut total_n = [0.; 3];
         for (_, row) in &nodes {

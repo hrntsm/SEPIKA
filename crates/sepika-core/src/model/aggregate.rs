@@ -129,6 +129,8 @@ pub struct Model {
     pub secondary_line_weights: Vec<SecondaryLineWeight>,
     #[serde(default, skip_serializing_if = "WeightSettings::is_empty")]
     pub weight_settings: WeightSettings,
+    #[serde(default, skip_serializing_if = "Foundations::is_empty")]
+    pub foundations: Foundations,
     pub nodes: Vec<Node>,
     pub elements: Vec<ElementData>,
     pub sections: Vec<Section>,
@@ -770,6 +772,9 @@ impl Model {
         use crate::error::CoreError;
 
         self.validate_reference_ids()?;
+        self.foundations
+            .validate(self)
+            .map_err(CoreError::InvalidInput)?;
         self.validate_wall_primary_materials()
             .map_err(CoreError::InvalidInput)?;
         self.validate_frame_node_counts()?;
@@ -1164,10 +1169,12 @@ impl Model {
     /// いずれかから参照されているか。
     /// 要素・階・節点自身の支点や質量は判定対象に含めない。
     pub fn node_referenced_by_regions_or_plates(&self, id: NodeId) -> bool {
-        self.weight_settings
-            .assignments
-            .iter()
-            .any(|a| matches!(a.scope,WeightScope::Node(n) if n==id))
+        self.foundations.at(id).is_some()
+            || self
+                .weight_settings
+                .assignments
+                .iter()
+                .any(|a| matches!(a.scope,WeightScope::Node(n) if n==id))
             || self.load_cases.iter().any(|lc| {
                 lc.nodal.iter().any(|nl| nl.node == id)
                     || lc
@@ -1250,6 +1257,7 @@ impl Model {
             && self.post_design_inputs == other.post_design_inputs
             && self.secondary_line_weights == other.secondary_line_weights
             && self.weight_settings == other.weight_settings
+            && self.foundations == other.foundations
             && self.secondary_beam_bolts == other.secondary_beam_bolts
             && self.nodes == other.nodes
             && self.elements == other.elements
@@ -1332,6 +1340,10 @@ impl Model {
     /// **`NodeId` を持つフィールドを `Model` へ追加したら必ずここへ追随すること**
     /// （`validate`・`eq_ignoring_dofmap` と同様）。
     pub fn visit_node_ids(&mut self, mut f: impl FnMut(&mut NodeId)) {
+        for site in &mut self.foundations.sites {
+            f(&mut site.center);
+            f(&mut site.support);
+        }
         for a in &mut self.weight_settings.assignments {
             if let WeightScope::Node(id) = &mut a.scope {
                 f(id);

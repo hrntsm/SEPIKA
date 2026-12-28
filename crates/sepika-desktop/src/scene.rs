@@ -520,14 +520,71 @@ impl Sheet {
             sheet.draw_ratios(s, &shapes);
         }
         sheet.shapes = shapes;
-        sheet.base = sheet.lines.len();
-        sheet.base_notes = sheet.notes.len();
         let frame = match view {
             View::Plan => &s.plan,
             View::Elevation => &s.elevation,
             View::Orbit => &None,
         };
+        let model = s.project.model();
+        let mut dedicated = std::collections::HashSet::new();
+        for f in &model.foundations.sites {
+            if f.rigid() {
+                dedicated.insert(f.support);
+            }
+            let Some(n) = model.node(f.center) else {
+                continue;
+            };
+            if frame.as_ref().is_some_and(|frame| {
+                !frame
+                    .node_on
+                    .get(f.center.index())
+                    .copied()
+                    .unwrap_or(false)
+            }) {
+                continue;
+            }
+            let a = proj.map(n.coord);
+            let b = proj.map(f.position_mm(n.coord));
+            if !rect.contains(b) {
+                continue;
+            }
+            let ink = if f.rigid() { 0x406fba } else { 0x218278 };
+            if a != b {
+                sheet.line(a, b, 1.7, ink, 1.);
+            }
+            let [x, y] = b;
+            let shape = match f.kind {
+                sepika_app::model::FoundationKind::Pile => vec![
+                    [x, y - 8.],
+                    [x + 8., y],
+                    [x, y + 8.],
+                    [x - 8., y],
+                    [x, y - 8.],
+                ],
+                sepika_app::model::FoundationKind::Spread => vec![
+                    [x - 7., y - 7.],
+                    [x + 7., y - 7.],
+                    [x + 7., y + 7.],
+                    [x - 7., y + 7.],
+                    [x - 7., y - 7.],
+                ],
+                sepika_app::model::FoundationKind::Support => {
+                    vec![[x, y - 5.], [x + 7., y + 6.], [x - 7., y + 6.], [x, y - 5.]]
+                }
+            };
+            for pair in shape.windows(2) {
+                sheet.line(pair[0], pair[1], 1.7, ink, 1.)
+            }
+            if s.labels {
+                sheet.note([x + 13., y - 13.], f.mark.clone(), false, None);
+            }
+        }
+        sheet.base = sheet.lines.len();
+        sheet.base_notes = sheet.notes.len();
         for (i, n) in s.project.model().nodes.iter().enumerate() {
+            if dedicated.contains(&n.id) {
+                continue;
+            }
             if frame.as_ref().is_none_or(|f| f.node_on[i]) && rect.contains(proj.map(n.coord)) {
                 sheet.sites.push(crate::editing::Snap {
                     point: sepika_app::edit::SnapPoint::Node(n.id),

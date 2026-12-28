@@ -206,7 +206,13 @@ impl Sheet {
             vector[axis % 3] = 1.;
             let projected = self.vector(vector);
             for &(id, r) in &supports.nodes {
-                if frame.is_some_and(|f| !f.node_on.get(id.index()).copied().unwrap_or(false)) {
+                let center = s
+                    .project
+                    .model()
+                    .foundations
+                    .at(id)
+                    .map_or(id, |site| site.center);
+                if frame.is_some_and(|f| !f.node_on.get(center.index()).copied().unwrap_or(false)) {
                     continue;
                 }
                 let Some(n) = s.project.model().node(id) else {

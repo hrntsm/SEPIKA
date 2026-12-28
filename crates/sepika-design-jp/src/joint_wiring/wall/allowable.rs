@@ -717,8 +717,9 @@ fn height_reduction(
         })?;
     use sepika_core::dof::Dof;
     let has_support = |id, dof: Dof| {
-        let node = model.node(id).expect("解決済みの壁下端");
-        node.has_support(dof)
+        model
+            .support_node(id)
+            .is_some_and(|node| node.has_support(dof))
     };
     let vertical_support = g.bottom.map(|id| has_support(id, Dof::Uz));
     let horizontal_support = g.bottom.map(|id| {

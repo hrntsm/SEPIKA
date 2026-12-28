@@ -149,7 +149,7 @@ impl Controls<'_, '_> {
             .child(
                 row()
                     .my(px(8.))
-                    .child(bold(format!("{}　{}", p.mark(m), m.kind)).text_size(px(17.)))
+                    .child(bold(format!("{}　{}", p.mark(m), p.member_label(m))).text_size(px(17.)))
                     .child(spacer())
                     .child(m.key.clone()),
             )
@@ -715,7 +715,7 @@ impl Controls<'_, '_> {
         let grid = p.grid(m);
         let mut fields = match s.tab {
             0 => vec![
-                ("種別", m.kind.to_owned()),
+                ("種別", p.member_label(m).to_owned()),
                 ("符号", p.mark(m).to_owned()),
                 ("階", p.story(m).to_owned()),
                 ("通り", if grid.is_empty() { "—".into() } else { grid }),

@@ -440,7 +440,9 @@ pub(super) fn check_s_panel(
                     0.0
                 } else {
                     let (value, note) = panel_axial_n(
-                        model.node(nid).ok_or("接合節点がありません")?,
+                        model
+                            .support_node(nid)
+                            .ok_or("接合部の支持節点がありません")?,
                         cuts.ok_or("柱の断面が未解決です")?,
                         cols,
                         faces,

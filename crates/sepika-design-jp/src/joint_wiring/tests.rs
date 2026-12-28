@@ -4147,7 +4147,16 @@ fn 片側柱は軸力全量を使い下柱に代わる鉛直支点があれば�
         let reactions = SupportReactions {
             nodes: rz
                 .iter()
-                .map(|z| (NodeId(0), [0., 0., *z, 0., 0., 0.]))
+                .map(|z| {
+                    (
+                        model
+                            .foundations
+                            .sites
+                            .first()
+                            .map_or(NodeId(0), |f| f.support),
+                        [0., 0., *z, 0., 0., 0.],
+                    )
+                })
                 .collect(),
             total_n: [0.; 3],
         };
@@ -4194,6 +4203,32 @@ fn 片側柱は軸力全量を使い下柱に代わる鉛直支点があれば�
     model.nodes[0].support_spring = Some([0., 0., 5000., 0., 0., 0.]);
     model.elements[0].nodes.reverse();
     assert!((ratio(&model, &[1_155_072.]) - 0.380818206).abs() < 1e-8);
+    use sepika_core::model::{Foundation, FoundationKind, SupportSpec};
+    let mut support = model.nodes[0].clone();
+    support.id = NodeId(model.nodes.len() as u32);
+    support.coord[0] += 200.;
+    let site = Foundation {
+        center: NodeId(0),
+        support: support.id,
+        kind: FoundationKind::Spread,
+        mark: "S1".into(),
+        offset_mm: [200., 0.],
+    };
+    model.nodes[0].support_spring = None;
+    model.foundations.specs.insert(
+        "S1".into(),
+        SupportSpec {
+            restraint: support.restraint,
+            spring: support.support_spring,
+        },
+    );
+    model.nodes.push(support);
+    model.constraints.push(site.link());
+    model.foundations.sites.push(site);
+    assert!((ratio(&model, &[1_155_072.]) - 0.380818206).abs() < 1e-8);
+    assert!(
+        matches!(check(&model,&[],false),CheckOutcome::Skipped{reason} if reason.contains("支点反力"))
+    );
 }
 
 #[test]

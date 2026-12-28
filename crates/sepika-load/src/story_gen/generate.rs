@@ -118,6 +118,7 @@ fn master_restraint(
     let free_slave = |dof: Dof| {
         slaves.iter().any(|n| {
             structural.get(n.index()).copied().unwrap_or(false)
+                && !model.foundations.rigid_center(*n)
                 && model
                     .nodes
                     .get(n.index())

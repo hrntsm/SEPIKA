@@ -662,6 +662,90 @@ fn make_axial_cantilever() -> Model {
 }
 
 #[test]
+fn 偏心基礎の柱芯換算と実支点反力が一致し回転ばねでは柱芯が沈む() {
+    use sepika_core::model::{Foundation, FoundationKind, SupportSpec};
+    for rigid in [false, true] {
+        for spring in [false, true] {
+            let mut m = make_axial_cantilever();
+            m.load_cases[0].nodal =
+                vec![NodalLoad::manual(NodeId(0), [0., 0., -10000., 0., 0., 0.])];
+            let spec = SupportSpec {
+                restraint: if spring {
+                    Dof6Mask::PINNED
+                } else {
+                    Dof6Mask::FIXED
+                },
+                spring: spring.then_some([0., 0., 0., 1e9, 1e9, 1e9]),
+            };
+            let site = Foundation {
+                center: NodeId(0),
+                support: if rigid { NodeId(2) } else { NodeId(0) },
+                offset_mm: [200., -100.],
+                mark: "S".into(),
+                kind: FoundationKind::Pile,
+            };
+            if rigid {
+                m.nodes[0].restraint = Dof6Mask::FREE;
+                m.nodes.push(Node {
+                    id: site.support,
+                    coord: [200., -100., 0.],
+                    restraint: spec.restraint,
+                    mass: None,
+                    story: None,
+                    support_spring: spec.spring,
+                });
+                m.constraints.push(site.link());
+            } else {
+                m.nodes[0].restraint = spec.restraint;
+                m.nodes[0].support_spring = spec.spring;
+            }
+            m.foundations.specs.insert("S".into(), spec);
+            m.foundations.sites.push(site.clone());
+            let response = linear_static_once(&m, LoadCaseId(1)).unwrap();
+            let r = response.support_reactions.unwrap();
+            assert_eq!(r.nodes.len(), 1);
+            let actual = r.at_foundation(&site).unwrap();
+            for (v, x) in actual.into_iter().zip([0., 0., 10000., 1e6, 2e6, 0.]) {
+                assert!((v - x).abs() < 1e-4, "{v} != {x}");
+            }
+            let dz = if rigid && spring { -0.5 } else { 0. };
+            assert!(
+                (response.disp[0][2] - dz).abs() < 1e-8,
+                "{:?}",
+                response.disp
+            );
+            if !rigid {
+                assert_eq!(r.nodes[0].1[4], 0.);
+            }
+            // 支持位置から柱芯へ (-200,100) mm。柱芯への +X 10 kN で支点に +1 kN·m。
+            m.load_cases[0].nodal[0].values = [10000., 0., 0., 0., 0., 0.];
+            let result = linear_static_once(&m, LoadCaseId(1)).unwrap();
+            let reaction = result
+                .support_reactions
+                .unwrap()
+                .at_foundation(&site)
+                .unwrap();
+            assert!((reaction[5] - 1e6).abs() < 1e-5);
+            let ux_mm = if rigid && spring { 0.1 } else { 0. };
+            assert!((result.disp[0][0] - ux_mm).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+fn 全方向を支点ばねだけで支持する場合も剛体移動と部材伸びを分けて解く() {
+    let mut m = make_axial_cantilever();
+    m.nodes[0].restraint = Dof6Mask::FREE;
+    m.nodes[0].support_spring = Some([500., 500., 500., 1e8, 1e8, 1e8]);
+    let r = segments::solve_segments(&m, LoadCaseId(1)).unwrap();
+    assert!((r.disp[0][0] - 2.).abs() < 1e-8);
+    assert!((r.disp[1][0] - 12.).abs() < 1e-8);
+    assert!((r.support_reactions.unwrap().total_n[0] + 1000.).abs() < 1e-6);
+    m.nodes[0].support_spring = Some([0.; 6]);
+    assert!(segments::solve_segments(&m, LoadCaseId(1)).is_err());
+}
+
+#[test]
 fn test_linear_static_axial_cantilever() {
     let model = make_axial_cantilever();
     let result = linear_static_once(&model, LoadCaseId(1)).unwrap();

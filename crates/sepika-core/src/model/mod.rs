@@ -3,6 +3,8 @@ use crate::ids::*;
 use smallvec::SmallVec;
 
 mod aggregate;
+mod foundation;
+pub use foundation::*;
 mod weight_input;
 pub use weight_input::*;
 mod assignment_region;

@@ -14,6 +14,7 @@ pub mod attributes;
 pub mod brace;
 pub mod connections;
 pub mod edge;
+pub mod foundation;
 pub mod loads;
 pub mod profile;
 pub mod splice;
@@ -25,6 +26,7 @@ use attributes::Property;
 pub enum Tool {
     Loads(loads::Kind),
     Weight(bool),
+    Foundation,
     Repair,
     Crossing,
     Attachment(usize),
@@ -53,6 +55,7 @@ impl Tool {
     pub fn name(self) -> &'static str {
         match self {
             Self::Loads(k) => k.name(),
+            Self::Foundation => "基礎・支点",
             Self::Weight(extra) => {
                 if extra {
                     "付加重量"
@@ -2967,6 +2970,120 @@ mod tests {
         );
         s.project.history(false).unwrap();
         assert_eq!(s.project.topology.segments[&pair[0]].len(), 1);
+    }
+    mod foundations {
+        use super::*;
+        use crate::state::Selection;
+        use foundation::{Form, Mode, Pick};
+        fn apply(s: &mut State, f: &Form, text: &str) {
+            let d = foundation::edit(s, f, text).unwrap();
+            s.project.commit(d.ops, "基礎").unwrap()
+        }
+        fn base() -> State {
+            let mut s = bay();
+            omit_plates(&mut s);
+            let ids = s
+                .project
+                .members
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| (m.kind == "柱").then_some(i))
+                .collect::<Vec<_>>();
+            s.select(ids, Selection::Replace);
+            s
+        }
+        #[test]
+        fn 基礎梁を識別し支点条件を複製して複数の柱下端に割当てる() {
+            let mut s = base();
+            assert_eq!(
+                s.project
+                    .members
+                    .iter()
+                    .filter(|m| s.project.member_label(m) == "基礎梁")
+                    .count(),
+                4
+            );
+            let (mut f, _) = Form::begin(&s);
+            assert_eq!(f.nodes.len(), 4);
+            assert!(foundation::edit(&s, &f, "P 0,0,1,0,0,0").is_err());
+            apply(&mut s, &f, "P 0,0,0,0,0,0");
+            f.pick(&s, Pick::Mark(0)).unwrap();
+            assert_eq!(
+                f.pick(&s, Pick::Mode(Mode::Duplicate)).unwrap().unwrap(),
+                "P_2 0,0,0,0,0,0"
+            );
+            f.pick(&s, Pick::Toggle(2)).unwrap();
+            apply(&mut s, &f, "P2 0,0,50000,0,0,0");
+            f.pick(&s, Pick::Mark(1)).unwrap();
+            apply(&mut s, &f, "200,-100");
+            let m = s.project.model();
+            assert_eq!(m.foundations.sites.len(), 4);
+            assert_eq!(m.foundations.specs["P"].restraint, Dof6Mask::PINNED);
+            for site in &m.foundations.sites {
+                assert_eq!(site.center, site.support);
+                assert_eq!(
+                    m.node(site.support).unwrap().support_spring.unwrap()[2],
+                    50000.
+                );
+            }
+            f.pick(&s, Pick::Mode(Mode::Delete)).unwrap();
+            assert!(foundation::edit(&s, &f, "").is_err());
+            s.project.history(false).unwrap();
+            assert!(s.project.model().foundations.sites.is_empty());
+            s.project.history(true).unwrap();
+            assert_eq!(s.project.model().foundations.sites.len(), 4);
+        }
+        #[test]
+        fn 杭基礎の実支点に自重が伝達され保存と再割当と取消で重複しない() {
+            let mut s = base();
+            let reactions = |p: &Project| {
+                p.session.linear_preview_task("DL".into())()
+                    .unwrap()
+                    .single
+                    .response
+                    .support_reactions
+                    .unwrap()
+            };
+            let before = reactions(&s.project);
+            let n = s.project.model().nodes.len();
+            let (mut f, _) = Form::begin(&s);
+            let center = f.nodes[0];
+            f.pick(&s, Pick::Fixed(63)).unwrap();
+            apply(&mut s, &f, "P1 0,0,0,0,0,0");
+            f.pick(&s, Pick::Mark(0)).unwrap();
+            f.pick(&s, Pick::Node(center)).unwrap();
+            f.pick(&s, Pick::Kind(FoundationKind::Pile)).unwrap();
+            f.pick(&s, Pick::Rigid(true)).unwrap();
+            apply(&mut s, &f, "200,-100");
+            let m = s.project.model();
+            let stored = m.foundations.clone();
+            assert_eq!(m.nodes.len(), n + 1);
+            assert_eq!(m.node(center).unwrap().restraint, Dof6Mask::FREE);
+            let r = reactions(&s.project);
+            assert!((r.total_n[2] - before.total_n[2]).abs() < 1e-4);
+            assert!(!r.nodes.iter().any(|(id, _)| *id == center));
+            assert!(r.nodes.iter().any(|(id, v)| id.index() == n && v[2] > 0.));
+            let path = std::env::temp_dir()
+                .join(format!("sepika-foundation-{}.ovika", std::process::id()));
+            s.project.save(path.clone()).unwrap();
+            let p = Project::open(path.clone()).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(p.model().foundations, stored);
+            assert!((reactions(&p).total_n[2] - before.total_n[2]).abs() < 1e-4);
+            f.rigid = false;
+            apply(&mut s, &f, "200,-100");
+            assert_eq!(s.project.model().nodes.len(), n);
+            s.project.history(false).unwrap();
+            assert_eq!(s.project.model().foundations, stored);
+            assert_eq!(s.project.model().nodes.len(), n + 1);
+            f.mode = Mode::Release;
+            apply(&mut s, &f, "");
+            assert_eq!(s.project.model().nodes.len(), n);
+            assert_eq!(
+                s.project.model().node(center).unwrap().restraint,
+                Dof6Mask::FREE
+            );
+        }
     }
     mod load_input {
         use super::*;

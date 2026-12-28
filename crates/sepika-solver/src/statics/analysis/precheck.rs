@@ -205,10 +205,15 @@ fn assembled_issues(model: &Model, building: &Model) -> Vec<ModelIssue> {
             "部材がありません。部材を追加してください。",
         ));
     }
-    if !model.nodes.iter().any(|n| n.restraint.0 != 0) {
+    use sepika_core::dof::Dof;
+    if !model.nodes.iter().any(|n| {
+        [Dof::Ux, Dof::Uy, Dof::Uz, Dof::Rx, Dof::Ry, Dof::Rz]
+            .into_iter()
+            .any(|d| n.has_support(d))
+    }) {
         issues.push(ModelIssue::model(
             "D06002",
-            "拘束(支点)が 1 つもありません。境界条件に支点を設定してください\
+            "拘束(支点)または有効な支点ばねが 1 つもありません。境界条件に支点を設定してください\
              (拘束がないと構造全体が剛体移動し、剛性行列が特異になります)。",
         ));
     }
