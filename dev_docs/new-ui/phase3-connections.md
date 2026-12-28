@@ -119,6 +119,13 @@ X形の交差部では力の伝達が有効な場合に面内変位を解く。�
 - [拘束縮約](../../crates/sepika-solver/src/common/constraint.rs)で対象成分に最後に割り当てた条件を記録する。[変位関係の抽出](../../crates/sepika-solver/src/common/constraint/mpc.rs)では同じ縮約結果から最終的な参照節点・成分・係数を取得する。一般の多点拘束がなければ表示用の縮約は実行しない。
 - [部材情報](../../crates/sepika-desktop/src/ui/mpc.rs)では指定と縮約後の関係を併記する。選択中の一成分だけを三図で強調する。再計算、部材選択の変更、物件の読込で以前の成分番号を持ち越さない。拘束を編集する機能は含めない。
 
+## 剛域と材端条件の確認
+
+[準備後のモデルで区間の採用条件を確認する](../../docs/guide/preparation/details/diagnostics.md#剛域と材端条件を区間ごとに確認する)。三図では選択した区間の実材軸に沿って局所 y・z 方向変位用の剛体アームを描く。重なりを避けるため線を画面上で左右にずらし、長さは投影倍率に合わせる。仕口パネルの記号は接合部節点に置く。いずれも選択やスナップの対象に含めない。
+
+- [弾性区間の構築](../../crates/sepika-element/src/factory/mod.rs)と[端部解放](../../crates/sepika-element/src/frame/beam/stiffness.rs)を線形解析と共用する。元材の手動指定と自動算定、建物共通の考慮条件を反映した採用アーム、検定フェースを分ける。入力中の[元材プレビュー](../../crates/sepika-app/src/frame_input.rs)も同じ剛体アームと可撓長の処理を使う。
+- [区間モデル](../../crates/sepika-solver/src/statics/linear/segments.rs)から準備後の表示を作るときだけ各区間の採用条件を記録する。仕口パネルの生成は接合部節点と解析要素番号で照合する。[部材情報](../../crates/sepika-desktop/src/ui/sidebars/beam.rs)は局所変位方向と回転軸を区別し、外端のばねと内部の連続を示す。
+
 ## 実装参照
 
 - [接続候補の検出](../../crates/sepika-core/src/model/connection_review.rs)・[診断と準備計算](../../crates/sepika-app/src/app/frame_review.rs)・[一覧と修正操作](../../crates/sepika-desktop/src/ui/review.rs)

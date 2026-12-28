@@ -469,6 +469,110 @@ fn 準備後の梁の偏心は接続節点を移動せず実材軸を選択で�
     assert!(!hit(3500.));
 }
 #[test]
+fn 分割梁は外端だけに方向別剛域とばねを残し選択区間のアームを三図に描く() {
+    use sepika_app::model::{ElasticMember, EndCondition::*, PanelZoneMode, ZoneSource};
+    let (mut s, host, _, _) = branch_without_plates();
+    let mut model = s.project.model().clone();
+    model.panel_zone = PanelZoneMode::None;
+    model.stress_cfg.consider_rigid_zones = true;
+    let zone = &mut model.elements[host.index()].rigid_zone;
+    zone.length_i = 150.;
+    zone.length_j = 120.;
+    zone.local_z_mm = Some([210., 180.]);
+    zone.set_sources([[ZoneSource::Manual; 2]; 2]);
+    let mut elastic = ElasticMember::new(host);
+    elastic.rotations[0][1] = Some(SemiRigid { k_theta: 1.2e9 });
+    elastic.rotations[1][2] = Some(Pinned);
+    model.elastic_members.push(elastic);
+    assert!(s.project.session.load_model(model));
+    s.project.refresh();
+    prepare(&mut s);
+    s.set_level(1);
+    s.set_axis(s.axis);
+    let member = s
+        .project
+        .members
+        .iter()
+        .position(|m| m.element == Some(host.index()))
+        .unwrap();
+    s.select([member], Selection::Segment(1));
+    let frame = s.prepared().unwrap();
+    assert!(frame.panels.is_empty());
+    let parts = frame.segments(host).unwrap();
+    let first = parts[0].beam.as_ref().unwrap();
+    let last = parts[1].beam.as_ref().unwrap();
+    assert_eq!(first.arms_mm, [[150., 0.], [210., 0.]]);
+    assert_eq!(first.flexible_mm, [2250., 2190.]);
+    assert_eq!(last.arms_mm, [[0., 120.], [0., 180.]]);
+    assert_eq!(last.flexible_mm, [6480., 6420.]);
+    assert!(first.automatic_torsion_release);
+    assert_eq!(first.rotations[0][0], Some(Pinned));
+    assert!(!last.automatic_torsion_release);
+    assert_eq!(first.rotations[0][1], Some(SemiRigid { k_theta: 1.2e9 }));
+    assert_eq!(last.rotations[1][2], Some(Pinned));
+    assert_eq!(first.rotations[1], [Some(Fixed); 3]);
+    assert_eq!(last.rotations[0], [Some(Fixed); 3]);
+    for view in View::ALL {
+        let mut sheet = Sheet::new(&s, Key::new(&s, view, RECT, 0), 0);
+        let count = sheet.lines.len();
+        sheet.highlight(&s);
+        let [x, y] = sheet.map([9000., 0., 3500.]);
+        let arms: Vec<_> = sheet.lines[count..]
+            .iter()
+            .map(|l| l.vertices([RECT.w, RECT.h]))
+            .filter(|v| v[6] == 3.)
+            .collect();
+        assert_eq!(arms.len(), 2);
+        for (line, tip) in arms.iter().zip([8880., 8820.]) {
+            let [u, v] = sheet.map([tip, 0., 3500.]);
+            assert!(((line[0] - x).hypot(line[1] - y) - 4.).abs() < 0.001);
+            assert!((line[2] - line[0] - (u - x)).abs() < 0.001);
+            assert!((line[3] - line[1] - (v - y)).abs() < 0.001);
+        }
+        assert!(sheet.sites.is_empty());
+    }
+}
+
+#[test]
+fn 仕口パネルの生成を節点別に区別し剛域なしでも仕口偏心を残す() {
+    use sepika_app::model::PanelZoneMode;
+    let mut s = bay();
+    omit_plates(&mut s);
+    let mut model = s.project.model().clone();
+    let girder = s
+        .project
+        .members
+        .iter()
+        .find(|m| m.reference == [[0., 0., 3500.], [9000., 0., 3500.]])
+        .unwrap();
+    let e = &model.elements[girder.element.unwrap()];
+    let (host, i, j) = (e.id, e.nodes[0], e.nodes[1]);
+    model.panel_zone = PanelZoneMode::Model;
+    model.panel_overrides = vec![(i, PanelZoneMode::None)];
+    model.stress_cfg.consider_rigid_zones = false;
+    assert!(s.project.session.load_model(model));
+    s.project.refresh();
+    prepare(&mut s);
+    let frame = s.prepared().unwrap();
+    assert!(!frame.panels.contains_key(&i));
+    assert!(frame.panels.contains_key(&j));
+    assert!(!frame.consider_rigid_zones);
+    let beam = frame.segments(host).unwrap()[0].beam.as_ref().unwrap();
+    assert_eq!(beam.arms_mm, [[0., 200.]; 2]);
+    assert_eq!(beam.flexible_mm, [8800.; 2]);
+    let sheet = Sheet::new(&s, Key::new(&s, View::Elevation, RECT, 0), 0);
+    let square = |point| {
+        let [x, y] = sheet.map(point);
+        sheet
+            .lines
+            .iter()
+            .any(|line| line.vertices([RECT.w, RECT.h])[..4] == [x - 6., y - 6., x + 6., y - 6.])
+    };
+    assert!(!square([0., 0., 3500.]));
+    assert!(square([9000., 0., 3500.]));
+}
+
+#[test]
 fn 準備後の軸材は三図で取付区間を元材に対応させ取消後は入力表示に戻る() {
     let (mut s, host, child, node) = branch_without_plates();
     s.stage = 2;
@@ -552,6 +656,13 @@ fn 準備後の交差ブレースは剛床の代表節点と異なる解析節�
     let input_node = s.project.topology.segments[&id][0].nodes[1];
     prepare(&mut s);
     let frame = s.prepared().unwrap();
+    assert!(
+        frame
+            .segments(id)
+            .unwrap()
+            .iter()
+            .all(|part| part.beam.is_none())
+    );
     let crossing = frame.segments(id).unwrap()[0].segment.nodes[1];
     assert_ne!(input_node, crossing);
     assert!(!frame.supports.contains_key(&crossing));

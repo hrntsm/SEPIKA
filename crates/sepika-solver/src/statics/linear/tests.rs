@@ -1028,6 +1028,23 @@ fn 柱脚の方向別ばねは材の向きと途中節点によらず実下端�
             m.elements[0].end_cond[usize::from(reversed)] =
                 EndCondition::SemiRigid { k_theta: 3e9 };
             let semi = run(&m);
+            let frame = segments::SegmentSolver::new(&m)
+                .unwrap()
+                .into_prepared_frame()
+                .unwrap();
+            for part in frame.segments(ElemId(0)).unwrap() {
+                let beam = part.beam.as_ref().unwrap();
+                let base = part.segment.nodes.iter().position(|n| *n == NodeId(0));
+                assert_eq!(beam.column_base_end, base);
+                for (side, rotations) in beam.rotations.iter().enumerate() {
+                    let expected = if Some(side) == base {
+                        [3e9, 1e9, 2e9].map(|k_theta| Some(EndCondition::SemiRigid { k_theta }))
+                    } else {
+                        [Some(EndCondition::Fixed); 3]
+                    };
+                    assert_eq!(*rotations, expected);
+                }
+            }
             assert!((semi.disp[1][5] - reference.disp[1][5] - 0.001).abs() < 1e-9);
             for i in 0..5 {
                 assert!((semi.disp[1][i] - result.disp[1][i]).abs() < 1e-6);

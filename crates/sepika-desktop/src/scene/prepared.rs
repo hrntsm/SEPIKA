@@ -86,6 +86,18 @@ impl Sheet {
         self.draw_constraints(s, frame, slice);
         for (id, middle) in nodes {
             let p = frame.nodes_mm[id.index()];
+            if frame.panels.contains_key(&id) {
+                let [x, y] = self.map(p);
+                let corners = [
+                    [x - 6., y - 6.],
+                    [x + 6., y - 6.],
+                    [x + 6., y + 6.],
+                    [x - 6., y + 6.],
+                ];
+                for i in 0..4 {
+                    self.line(corners[i], corners[(i + 1) % 4], 1.8, 0x654787, 1.);
+                }
+            }
             if middle {
                 self.marker(p, 9., 0x087f88);
             } else {
@@ -93,6 +105,9 @@ impl Sheet {
             }
         }
         self.legend = "青緑 中間節点・壁　◇ 剛床　茶 剛体接続".into();
+        if !frame.panels.is_empty() {
+            self.legend.push_str("　□ 仕口パネル");
+        }
         if self.key.supports {
             self.legend.push_str("　△ 支点");
             self.draw_supports(s, frame, slice.as_ref());
@@ -314,7 +329,38 @@ impl Sheet {
         }
     }
 
+    fn rigid_arms(&mut self, ends: [Point; 2], length_mm: f64, arms_mm: [[f64; 2]; 2]) {
+        let dx = ends[1][0] - ends[0][0];
+        let dy = ends[1][1] - ends[0][1];
+        let span = dx.hypot(dy);
+        if span < 1. {
+            return;
+        }
+        for ((offset, color), arms) in [(-4., 0x1460b0), (4., 0xb13472)].into_iter().zip(arms_mm) {
+            let shift = [-dy * offset / span, dx * offset / span];
+            for (end, arm_mm) in arms.into_iter().enumerate() {
+                if arm_mm > 0. {
+                    let t = (arm_mm / length_mm) as f32;
+                    let start: Point = std::array::from_fn(|k| ends[end][k] + shift[k]);
+                    let tip =
+                        std::array::from_fn(|k| start[k] + (ends[1 - end][k] - ends[end][k]) * t);
+                    self.line(start, tip, 3., color, 1.);
+                }
+            }
+        }
+    }
+
     pub(super) fn prepared_labels(&mut self, s: &State, frame: &PreparedFrame, m: &Member) {
+        if let Some(parts) = s.prepared_parts(m) {
+            for (j, part) in parts.iter().enumerate() {
+                if (!s.segment || s.part == j)
+                    && let Some(beam) = &part.beam
+                {
+                    let ends = frame.axis_mm(part).map(|p| self.map(p));
+                    self.rigid_arms(ends, beam.length_mm, beam.arms_mm);
+                }
+            }
+        }
         let mut occupied: Vec<Point> = vec![];
         let rect = self.rect;
         let proj = self.projection;

@@ -1,3 +1,4 @@
+mod beam;
 use super::*;
 use sepika_app::units::to_display::{force_kn, moment_kn_m};
 
@@ -64,6 +65,14 @@ fn support_rows(
     rows
 }
 
+fn stiffness(k: f64) -> String {
+    if (0.0001..1e6).contains(&k.abs()) {
+        k.to_string()
+    } else {
+        format!("{k:e}")
+    }
+}
+
 fn spring_rows(spring: [f64; 6]) -> Vec<String> {
     let mut lines = Vec::new();
     for (i, (axis, k)) in ["Ux", "Uy", "Uz", "Rx", "Ry", "Rz"]
@@ -75,11 +84,7 @@ fn spring_rows(spring: [f64; 6]) -> Vec<String> {
             continue;
         }
         let unit = if i < 3 { "N/mm" } else { "N·mm/rad" };
-        let value = if (0.0001..1e6).contains(&k.abs()) {
-            k.to_string()
-        } else {
-            format!("{k:e}")
-        };
+        let value = stiffness(k);
         lines.push(format!("ばね {axis}　{value} {unit}"));
     }
     lines
@@ -385,6 +390,23 @@ impl Controls<'_, '_> {
                             );
                         }
                     }
+                }
+                for (j, part) in parts.iter().enumerate() {
+                    if s.segment && s.part != j {
+                        continue;
+                    }
+                    let rows = beam::details(frame, part, p.model());
+                    box_ = box_.child(
+                        div()
+                            .mt(px(5.))
+                            .px(px(5.))
+                            .py(px(4.))
+                            .bg(rgb(c.rail))
+                            .rounded(px(5.))
+                            .text_size(px(12.))
+                            .child(bold(format!("区間 {}　採用条件", j + 1)))
+                            .children(rows.into_iter().map(|text| div().child(text))),
+                    );
                 }
             } else {
                 box_ = box_.child("この部材に対応する軸材・壁要素はありません");

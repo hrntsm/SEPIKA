@@ -147,6 +147,16 @@ pub fn build_elastic_segment(
     model: &Model,
     axial_factor: f64,
 ) -> Box<dyn ElementBehavior> {
+    let beam = elastic_segment_beam(parent, data, model);
+    connect_elastic_beam(beam, data, model, axial_factor, None)
+}
+
+/// 元材の外端だけに材端条件を引き継いだ弾性区間。長期軸剛性倍率の適用前。
+pub fn elastic_segment_beam(
+    parent: &crate::frame::beam::BeamElement,
+    data: &ElementData,
+    model: &Model,
+) -> crate::frame::beam::BeamElement {
     let length = model.member_length(data);
     let start_mm = sepika_core::geom::vec3::dist(
         model.nodes[parent.nodes[0].index()].coord,
@@ -162,7 +172,7 @@ pub fn build_elastic_segment(
     );
     eval_sections.sort_by(f64::total_cmp);
     eval_sections.dedup();
-    let beam = crate::frame::beam::BeamElement {
+    crate::frame::beam::BeamElement {
         id: data.id,
         nodes: [data.nodes[0], data.nodes[1]],
         length,
@@ -194,8 +204,7 @@ pub fn build_elastic_segment(
         eval_sections,
         local_stiffness_cache: Default::default(),
         ..parent.clone()
-    };
-    connect_elastic_beam(beam, data, model, axial_factor, None)
+    }
 }
 
 fn connect_elastic_beam(

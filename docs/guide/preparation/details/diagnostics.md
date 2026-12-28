@@ -26,6 +26,8 @@
 
 | 図の記号 | 確認できること |
 | --- | --- |
+| 青と桃色の短い線 | 選択した柱・梁の採用アームです。青は局所 y 方向変位、桃色は局所 z 方向変位に対応します。 |
+| 紫の四角 | 仕口パネル要素がある接合部節点です。 |
 | 青緑の点 | 軸材の中間節点です。 |
 | 青緑の壁面 | 壁版から生成した壁エレメントの四隅を結んだ面です。選ぶと元の壁版、要素番号、四隅の節点番号と壁偏心を確認できます。開口の形状やスリットは「建物」で確認します。 |
 | 紫のひし形と線 | ひし形は剛床の代表節点です。線はその剛床の拘束が採用された節点までを結びます。伏図は表示階の剛床、軸組図は代表節点と所属節点の両方が表示通りにある場合の線を示します。床板の外周や荷重の分配範囲は示しません。 |
@@ -43,6 +45,15 @@
 - 「解析モデル」で入力から生成した基準線と節点に、「建物」または `building` で実配置に戻ります。代表節点などの追加により、入力時と準備後で同じ交差位置の節点番号が異なる場合があります。準備後の番号を建物入力の指定に使わないでください。
 - 壁エレメントの有無だけで耐震壁の判定や自重・剛性の寄与は判断できません。周辺部材に寄与する分割壁は独立した壁面として表示されない場合があります。「全体」は表示範囲外も含む解析節点数で、区間数は軸材だけの合計です。
 - 編集と取消・再実行、再読込、別の接続チェックで準備後の表示を破棄します。再表示するには「準備計算」を実行してください。
+
+### 剛域と材端条件を区間ごとに確認する
+
+「準備後のモデル」で柱・大梁を選び、「部材情報」の「採用条件」を確認します。元材を選ぶと全区間を i 端から順に表示します。区間行を選ぶと、その区間だけの採用条件と図上のアームを確認できます。材軸を正面から見ると短い線は見えないため、別の図か数値で確認してください。
+
+- [剛域](../04_剛域.md)は局所 y・z の**変位方向**ごとに、自動算定値または手動指定値、採用アーム、可撓長を mm で示します。「剛域を考慮しない」ときも仕口偏心は有効です。検定フェースは元材端からの距離です。
+- 材端条件は局所 x・y・z の**回転軸**ごとに示します。例えば y 方向変位に対応する曲げは z 軸回りです。回転ばねの単位は N·mm/rad です。柱脚ばね、i 端ねじりの自動解放、壁側柱の面内両端ピンは該当する場合に表示します。間柱に並進解放があれば局所方向も確認できます。
+- 自動分割点の「連続」は、隣り合う解析区間がその節点でつながることを示します。元材端の剛域やばねを分割点に繰り返し設けることはありません。軸力だけを伝えるブレースには曲げの条件を表示しません。
+- [仕口パネル](../06_仕口パネル.md)は接合部ごとの生成指定と、実際に生成した要素番号を並べます。「生成指定 → なし」は、生成を指定してもその節点に要素が設けられなかった場合です。柱梁接合部の検定結果は別に確認してください。
 
 ### 支点位置と支点ばねを確認する
 
@@ -204,6 +215,9 @@ RC柱の内法高さを確認できない場合も準備計算を停止し、解
 - `sepika_app::app::frame_review::FrameReview::related_constraints`（`crates/sepika-app/src/app/frame_review.rs`）
 - `sepika_solver::common::assemble::support_spring_terms`（`crates/sepika-solver/src/common/assemble.rs`）
 - `sepika_solver::common::constraint::Reducer::prepared_constraints`（`crates/sepika-solver/src/common/constraint/mpc.rs`）
+- `sepika_element::factory::elastic_segment_beam`（`crates/sepika-element/src/factory/mod.rs`）
+- `sepika_element::frame::beam::BeamElement::effective_rotations`（`crates/sepika-element/src/frame/beam/stiffness.rs`）
+- `sepika_desktop::ui::sidebars::beam::details`（`crates/sepika-desktop/src/ui/sidebars/beam.rs`）
 - `sepika_solver::statics::linear::segments::SegmentSolver::into_prepared_frame`（`crates/sepika-solver/src/statics/linear/segments.rs`）
 - `sepika_app::app::App::diagnostic_report`（`crates/sepika-app/src/app/diagnostics.rs`）
 - `sepika_solver::statics::analysis::precheck::model_issues`（`crates/sepika-solver/src/statics/analysis/precheck.rs`）

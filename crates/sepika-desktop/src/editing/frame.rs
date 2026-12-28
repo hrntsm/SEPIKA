@@ -70,7 +70,7 @@ fn detail(m: &Model, id: ElemId, page: Page) -> Result<String, String> {
     let p = preview(m, id)?;
     let z = p.zone;
     let pair = |[a, b]: [f64; 2]| format!("{a:.1} / {b:.1}");
-    let arms = |[a, b]: [f64; 2]| format!("{}　可撓 {:.1}", pair([a, b]), p.length_mm - a - b);
+    let arms = |axis: usize| format!("{}　可撓 {:.1}", pair(p.arms_mm[axis]), p.flexible_mm[axis]);
     let panel = |on| if on { "生成" } else { "なし" };
     let reason = p.torsion_note;
     Ok(match page {
@@ -79,12 +79,12 @@ fn detail(m: &Model, id: ElemId, page: Page) -> Result<String, String> {
             pair([z.length_i, z.length_j]),
             pair(z.local_z_lengths_mm()),
             pair([z.panel_offset_i, z.panel_offset_j]),
-            arms(p.arms_mm[0]),
-            arms(p.arms_mm[1]),
+            arms(0),
+            arms(1),
             pair([z.face_i_or_zero(), z.face_j_or_zero()])
         ),
         Page::Panels => format!(
-            "パネル要素　i {}　j {}\n仕口偏心 {} mm",
+            "仕口パネル要素　i {}　j {}\n仕口偏心 {} mm",
             panel(p.panels[0]),
             panel(p.panels[1]),
             pair([z.panel_offset_i, z.panel_offset_j])

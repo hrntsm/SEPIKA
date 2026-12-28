@@ -141,6 +141,27 @@ impl BeamElement {
         Ok(())
     }
 
+    /// 両端の局所 x, y, z 軸回りの接続。ねじり剛性がない軸は None。壁側柱の面内解放は別途適用。
+    pub fn effective_rotations(&self) -> [[Option<sepika_core::model::EndCondition>; 3]; 2] {
+        use sepika_core::model::EndCondition;
+        let mut rotations = [[Some(EndCondition::Fixed); 3]; 2];
+        for (dof, k_theta) in self.end_releases() {
+            if dof % 6 >= 3 {
+                rotations[dof / 6][dof % 6 - 3] = Some(if k_theta == 0. {
+                    EndCondition::Pinned
+                } else {
+                    EndCondition::SemiRigid { k_theta }
+                });
+            }
+        }
+        if !(self.j > 0. && self.g > 0.) {
+            for end in &mut rotations {
+                end[0] = None;
+            }
+        }
+        rotations
+    }
+
     pub(crate) fn end_releases(&self) -> SmallVec<[(usize, f64); 6]> {
         if let Some(ends) = self.post_restraints {
             return ends
@@ -199,7 +220,8 @@ impl BeamElement {
         self.condense_end_springs(&k_raw)
     }
 
-    pub(crate) fn bending_arms_mm(&self) -> [[f64; 2]; 2] {
+    /// 局所 y, z 変位ごとの剛体アーム長 [mm]。各組は i, j 端順。
+    pub fn bending_arms_mm(&self) -> [[f64; 2]; 2] {
         crate::frame::rigid_arm::resolved_arms_mm(&self.rigid, self.length)
     }
 
@@ -207,7 +229,8 @@ impl BeamElement {
         crate::frame::rigid_arm::transform_by_axis(k, self.bending_arms_mm())
     }
 
-    pub(crate) fn flex_lengths_mm(&self) -> [f64; 2] {
+    /// 局所 y, z 変位ごとの可撓長 [mm]。
+    pub fn flex_lengths_mm(&self) -> [f64; 2] {
         crate::frame::rigid_arm::flexible_lengths_mm(&self.rigid, self.length)
     }
 

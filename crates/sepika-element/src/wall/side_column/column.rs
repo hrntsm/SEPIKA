@@ -21,6 +21,17 @@ pub enum ReleaseAxis {
     LocalDirection([f64; 2]),
 }
 
+impl ReleaseAxis {
+    /// 解放回転軸の局所 y, z 成分。
+    pub fn local_yz(self) -> [f64; 2] {
+        match self {
+            Self::LocalY => [1.0, 0.0],
+            Self::LocalZ => [0.0, 1.0],
+            Self::LocalDirection(n) => n,
+        }
+    }
+}
+
 /// 壁面内曲げに対応する両端回転を静縮約した側柱。
 pub struct InPlaneReleasedColumn {
     pub(super) inner: BeamElement,
@@ -42,13 +53,8 @@ impl InPlaneReleasedColumn {
         inner: &BeamElement,
         axis: ReleaseAxis,
     ) -> Result<ReleaseConnection, String> {
-        let normal = match axis {
-            ReleaseAxis::LocalY => [1.0, 0.0],
-            ReleaseAxis::LocalZ => [0.0, 1.0],
-            ReleaseAxis::LocalDirection(n) => n,
-        };
         let mut connection = ReleaseConnection::new(
-            normal,
+            axis.local_yz(),
             inner.end_cond,
             inner.torsion_release,
             inner.j > 0.0 && inner.g > 0.0,
