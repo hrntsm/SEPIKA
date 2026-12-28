@@ -5,7 +5,14 @@ pub use history::{HoldingHistory, ResponseSeries, ResponseStep, StoryResponse};
 pub mod confirmation;
 pub mod points;
 pub mod rc_column;
-pub const CONNECTION_ASSUMPTION:&str="SEPIKAの仮定：詳細未入力の柱梁接合部・筋かい端部は必要な応力を伝達できるものとします。RC規準2024年版17条1項(1)に従い、異形鉄筋の仕口への定着は「必要定着長さ ℓab 以上の定着長さ ℓa を確保する」と仮定し、通し配筋定着は同項(4)によります。実際の定着、溶接・継手、横補剛は別途確認してください。先行破断するとQuを過大評価します。";
+
+pub const CONNECTION_ASSUMPTION: &str = concat!(
+    "詳細未入力の鉄骨の柱梁仕口・継手と筋かいの端部・接合部は、保有耐力接合の条件を満たすと仮定します。",
+    "この仮定で柱梁群・Dsの設計採用は確定しません。入力済みの不適合はそのまま判定に反映します。",
+    "RC造の柱梁接合部は詳細未入力の場合に必要な応力を伝達できると仮定します。",
+    "RC規準2024年版17条1項(1)に従い、異形鉄筋の仕口への定着は「必要定着長さ ℓab 以上の定着長さ ℓa を確保する」と仮定し、通し配筋定着は同項(4)によります。",
+    "実際の定着、溶接・継手、横補剛は別途確認してください。先行破断するとQuを過大評価します。",
+);
 
 use crate::AnalysisSettings;
 use points::{

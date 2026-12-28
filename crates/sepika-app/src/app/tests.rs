@@ -2105,6 +2105,16 @@ fn steel_ds_門形架構は柱だけの耐力で判定し保存点の確認を�
         .unwrap()
         .member_capacities_n
         .retain(|(id, _)| *id != ElemId(2));
+    app.set_holding_review_conditions(false, true);
+    app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+    assert!(app.holding_report_rows().group_warnings.iter().any(|d| {
+        d.code == "D08015"
+            && d.severity == sepika_core::diagnostic::DiagSeverity::Warning
+            && d.message.contains("柱梁仕口・継手")
+            && d.message.contains("筋かいの端部・接合部")
+            && d.message.contains("保有耐力接合の条件を満たすと仮定")
+    }));
+    app.set_holding_review_conditions(false, false);
     app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
     let ds = |app: &mut App| {
         app.compute_unconfirmed_holding_capacity()
