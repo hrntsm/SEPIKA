@@ -489,10 +489,58 @@ pub struct PreparedWall {
     pub arm_mm: [f64; 3],
 }
 
+/// 解析節点に直接設定された固定と、全体剛性行列に加える支点ばね。
+#[derive(Debug, Default)]
+pub struct PreparedSupport {
+    pub fixed: sepika_core::dof::Dof6Mask,
+    /// 全体軸順。並進 N/mm、回転 N·mm/rad。固定方向を含め加算しない成分は 0。
+    pub spring: [f64; 6],
+    pub foundation: Option<sepika_core::model::Foundation>,
+}
+
+impl Mesh {
+    fn prepared_supports(&self, map: &DofMap) -> BTreeMap<NodeId, PreparedSupport> {
+        use sepika_core::dof::{structural_nodes, Dof6Mask, DOF_PER_NODE};
+        let model = &self.model;
+        let structural = structural_nodes(model);
+        let mut supports = BTreeMap::new();
+        for node in &model.nodes {
+            if node.restraint == Dof6Mask::FREE
+                || !structural[node.id.index()]
+                || self.brace_normals.contains_key(&node.id)
+                || model.is_automatic_seismic_master_restraint(node.id)
+            {
+                continue;
+            }
+            supports.insert(
+                node.id,
+                PreparedSupport {
+                    fixed: node.restraint,
+                    ..Default::default()
+                },
+            );
+        }
+        for (active, k) in crate::common::assemble::support_spring_terms(model, map) {
+            let global = map.global(active as u32);
+            let node = NodeId((global / DOF_PER_NODE) as u32);
+            let support = supports.entry(node).or_default();
+            support.spring[global % DOF_PER_NODE] = k;
+        }
+        for site in &model.foundations.sites {
+            if let Some(support) = supports.get_mut(&site.support) {
+                support.foundation = Some(site.clone());
+            }
+        }
+        supports
+    }
+}
+
 /// 準備後の全節点座標（mm）、剛床と剛体連結、壁エレメント、元材ごとに i 端から並べた解析区間。
 #[derive(Debug)]
 pub struct PreparedFrame {
     pub nodes_mm: Vec<[f64; 3]>,
+    /// 支持する節点別。剛床代表の自動拘束と交差ブレースの面内化に使う固定は含まない。
+    pub supports: BTreeMap<NodeId, PreparedSupport>,
     pub diaphragms: Vec<PreparedDiaphragm>,
     pub links: Vec<PreparedLink>,
     pub mpcs: Vec<PreparedMpc>,
@@ -526,6 +574,8 @@ impl SegmentSolver {
     /// 求解前の区間モデルから軸材・壁と剛床・剛体連結を取り出す。
     /// 壁の境界節点または偏心位置を解決できなければ理由を返す。
     pub fn into_prepared_frame(self) -> Result<PreparedFrame, String> {
+        let map = DofMap::build(&self.mesh.model);
+        let supports = self.mesh.prepared_supports(&map);
         let model = self.mesh.model;
         let mut walls = BTreeMap::new();
         let mut eccentric_ends_mm = HashMap::new();
@@ -551,9 +601,10 @@ impl SegmentSolver {
                 eccentric_ends_mm.insert(e.id, ends);
             }
         }
-        let constraints = Reducer::prepared_constraints(&model);
+        let constraints = Reducer::prepared_constraints(&model, &map);
         Ok(PreparedFrame {
             nodes_mm: model.nodes.into_iter().map(|node| node.coord).collect(),
+            supports,
             diaphragms: constraints.diaphragms,
             links: constraints.links,
             mpcs: constraints.mpcs,

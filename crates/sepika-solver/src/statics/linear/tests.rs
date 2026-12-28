@@ -701,6 +701,15 @@ fn 偏心基礎の柱芯換算と実支点反力が一致し回転ばねでは�
             }
             m.foundations.specs.insert("S".into(), spec);
             m.foundations.sites.push(site.clone());
+            let frame = segments::SegmentSolver::new(&m)
+                .unwrap()
+                .into_prepared_frame()
+                .unwrap();
+            assert_eq!(frame.supports.len(), 1);
+            let support = &frame.supports[&site.support];
+            assert_eq!(support.fixed, spec.restraint);
+            assert_eq!(support.spring, spec.spring.unwrap_or_default());
+            assert_eq!(support.foundation.as_ref(), Some(&site));
             let response = linear_static_once(&m, LoadCaseId(1)).unwrap();
             let r = response.support_reactions.unwrap();
             assert_eq!(r.nodes.len(), 1);
@@ -730,6 +739,25 @@ fn 偏心基礎の柱芯換算と実支点反力が一致し回転ばねでは�
             assert!((result.disp[0][0] - ux_mm).abs() < 1e-8);
         }
     }
+}
+
+#[test]
+fn 準備後の支点ばねは固定成分を除き並進と回転の単位を保つ() {
+    let mut m = make_axial_cantilever();
+    m.nodes[0].restraint = Dof6Mask::PINNED;
+    m.nodes[0].support_spring = Some([50., 0., 0., 0., 2e8, 0.]);
+    m.nodes[1].support_spring = Some([0., 12.5, 0., 0., 0., 0.]);
+    let frame = segments::SegmentSolver::new(&m)
+        .unwrap()
+        .into_prepared_frame()
+        .unwrap();
+    assert_eq!(frame.supports.len(), 2);
+    let a = &frame.supports[&NodeId(0)];
+    assert_eq!(a.fixed, Dof6Mask::PINNED);
+    assert_eq!(a.spring, [0., 0., 0., 0., 2e8, 0.]);
+    let b = &frame.supports[&NodeId(1)];
+    assert_eq!(b.fixed, Dof6Mask::FREE);
+    assert_eq!(b.spring, [0., 12.5, 0., 0., 0., 0.]);
 }
 
 #[test]

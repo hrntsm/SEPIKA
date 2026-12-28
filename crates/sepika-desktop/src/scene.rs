@@ -66,6 +66,7 @@ pub struct Key {
     source: Option<Option<usize>>,
     checks: Option<(bool, bool)>,
     constraints: bool,
+    supports: bool,
     style: (usize, Layer, bool, bool, bool, u32),
 }
 impl Key {
@@ -87,6 +88,7 @@ impl Key {
                     .map(|p| p.envelope.is_none().then_some(p.single.active))
             }),
             constraints: s.prepared().is_some() && s.show_constraints,
+            supports: s.prepared().is_some() && s.show_supports,
             style: (
                 s.grid,
                 s.view_layer(),

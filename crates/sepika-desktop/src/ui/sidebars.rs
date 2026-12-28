@@ -27,6 +27,64 @@ fn components(mask: sepika_app::model::Dof6Mask) -> String {
         .join(" ")
 }
 
+fn support_rows(
+    frame: &sepika_app::app::frame_review::PreparedFrame,
+    id: sepika_app::ids::NodeId,
+) -> Div {
+    use sepika_app::model::FoundationKind;
+    let support = &frame.supports[&id];
+    let mut rows = div()
+        .text_size(px(12.))
+        .mt(px(5.))
+        .child(bold(format!("支点 #{}", id.0)))
+        .child(div().child("解析位置 XYZ (mm)"))
+        .child(div().child(values(frame.nodes_mm[id.index()], 2)));
+    if let Some(site) = &support.foundation {
+        let kind = match site.kind {
+            FoundationKind::Pile => "杭基礎",
+            FoundationKind::Spread => "直接基礎",
+            FoundationKind::Support => "支点のみ",
+        };
+        rows = rows.child(div().child(format!("{kind}　{}", site.mark)));
+        if site.kind != FoundationKind::Support {
+            let mode = if site.rigid() {
+                "実支点へ剛体接続"
+            } else {
+                "柱芯支持"
+            };
+            rows = rows
+                .child(div().child(format!("{mode}　柱芯 #{}", site.center.0)))
+                .child(div().child(format!("偏心 XY (mm)　{}", values(site.offset_mm, 2))));
+        }
+    }
+    rows = rows.child(div().child(format!("固定　{}", components(support.fixed))));
+    for line in spring_rows(support.spring) {
+        rows = rows.child(div().child(line));
+    }
+    rows
+}
+
+fn spring_rows(spring: [f64; 6]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (i, (axis, k)) in ["Ux", "Uy", "Uz", "Rx", "Ry", "Rz"]
+        .into_iter()
+        .zip(spring)
+        .enumerate()
+    {
+        if k == 0. {
+            continue;
+        }
+        let unit = if i < 3 { "N/mm" } else { "N·mm/rad" };
+        let value = if (0.0001..1e6).contains(&k.abs()) {
+            k.to_string()
+        } else {
+            format!("{k:e}")
+        };
+        lines.push(format!("ばね {axis}　{value} {unit}"));
+    }
+    lines
+}
+
 fn constraint_row(
     label: String,
     specified: sepika_app::model::Dof6Mask,
@@ -160,6 +218,14 @@ impl Controls<'_, '_> {
                             "剛床・剛体連結の対応線",
                             Action::Constraints,
                             s.show_constraints,
+                        )
+                        .w_full(),
+                    )
+                    .child(
+                        self.button(
+                            format!("支点記号　全体 {} 箇所", frame.supports.len()),
+                            Action::Supports,
+                            s.show_supports,
                         )
                         .w_full(),
                     )
@@ -331,6 +397,7 @@ impl Controls<'_, '_> {
                 );
                 for constraint in review.related_constraints(target) {
                     box_ = match constraint {
+                        RelatedConstraint::Support(node) => box_.child(support_rows(frame, node)),
                         RelatedConstraint::Mpc(index) => {
                             let mpc = &frame.mpcs[index];
                             box_.child(
@@ -969,5 +1036,20 @@ impl Controls<'_, '_> {
                 .bg(rgb(c.mint))
                 .shadow_sm(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn 支点ばねの方向と単位を区別し微小値をゼロに丸めない() {
+        assert_eq!(
+            super::spring_rows([0., 1e-6, 50000., 0., 2e8, 0.]),
+            [
+                "ばね Uy　1e-6 N/mm",
+                "ばね Uz　50000 N/mm",
+                "ばね Ry　2e8 N·mm/rad"
+            ]
+        );
     }
 }

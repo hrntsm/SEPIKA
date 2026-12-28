@@ -578,7 +578,7 @@ mod tests {
                 ],
             },
         ];
-        let rows = Reducer::prepared_constraints(&m).mpcs;
+        let rows = Reducer::prepared_constraints(&m, &DofMap::build(&m)).mpcs;
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1].target, NodeId(2));
         assert_eq!(rows[1].dof, Dof::Uz);
@@ -603,7 +603,7 @@ mod tests {
                 terms: vec![(NodeId(0), Dof::Ux, 0.5)],
             },
         ];
-        let rows = Reducer::prepared_constraints(&m).mpcs;
+        let rows = Reducer::prepared_constraints(&m, &DofMap::build(&m)).mpcs;
         assert_eq!(rows[0].source, MpcSource::Inactive);
         assert_eq!(rows[1].source, MpcSource::Specified);
         assert!(rows[1].reduced.is_empty());
@@ -618,7 +618,7 @@ mod tests {
         };
         m.constraints = vec![mpc.clone(), mpc];
         assert_eq!(
-            Reducer::prepared_constraints(&m).mpcs[0].source,
+            Reducer::prepared_constraints(&m, &DofMap::build(&m)).mpcs[0].source,
             MpcSource::OtherMpc
         );
         m.constraints.push(Constraint::RigidLink {
@@ -626,7 +626,7 @@ mod tests {
             slaves: vec![NodeId(2)],
             dofs: Dof6Mask::PINNED,
         });
-        let rows = Reducer::prepared_constraints(&m).mpcs;
+        let rows = Reducer::prepared_constraints(&m, &DofMap::build(&m)).mpcs;
         assert_eq!(rows[1].source, MpcSource::RigidLink);
         assert_eq!(rows[1].reduced, [(NodeId(1), Dof::Uy, 1.)]);
         m.constraints.push(Constraint::rigid_diaphragm(
@@ -634,7 +634,7 @@ mod tests {
             NodeId(1),
             vec![NodeId(2)],
         ));
-        let result = Reducer::prepared_constraints(&m);
+        let result = Reducer::prepared_constraints(&m, &DofMap::build(&m));
         assert_eq!(result.links[0].slaves[0].adopted, Dof6Mask(0b000100));
         let rows = result.mpcs;
         assert_eq!(rows[0].source, MpcSource::Diaphragm);
@@ -656,7 +656,7 @@ mod tests {
                 dofs: Dof6Mask::PINNED,
             },
         ];
-        let result = Reducer::prepared_constraints(&m);
+        let result = Reducer::prepared_constraints(&m, &DofMap::build(&m));
         let link = &result.links[0];
         assert_eq!(link.dofs, Dof6Mask::PINNED);
         assert_eq!(link.slaves[0].adopted, Dof6Mask(0b000101));
@@ -667,7 +667,7 @@ mod tests {
             slaves: vec![NodeId(2)],
             dofs: Dof6Mask::PINNED,
         });
-        let result = Reducer::prepared_constraints(&m);
+        let result = Reducer::prepared_constraints(&m, &DofMap::build(&m));
         assert_eq!(result.links[0].slaves[1].adopted, Dof6Mask::FREE);
         assert_eq!(result.links[1].slaves[0].adopted, Dof6Mask(0b000100));
     }

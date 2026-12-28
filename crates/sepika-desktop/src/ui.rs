@@ -111,6 +111,7 @@ enum Action {
     Through,
     Profiles,
     Constraints,
+    Supports,
     Mpc(Option<usize>),
     Tab(usize),
     Theme(usize),
@@ -744,6 +745,15 @@ impl Shell {
             Action::Mpc(None) => {
                 s.mpc = None;
                 "多点拘束の強調を解除しました".into()
+            }
+            Action::Supports => {
+                s.show_supports = !s.show_supports;
+                if s.show_supports {
+                    "支点記号を表示"
+                } else {
+                    "支点記号を非表示"
+                }
+                .into()
             }
             Action::Constraints => {
                 s.show_constraints = !s.show_constraints;

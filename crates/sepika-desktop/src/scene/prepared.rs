@@ -93,6 +93,47 @@ impl Sheet {
             }
         }
         self.legend = "青緑 中間節点・壁　◇ 剛床　茶 剛体接続".into();
+        if self.key.supports {
+            self.legend.push_str("　△ 支点");
+            self.draw_supports(s, frame, slice.as_ref());
+        }
+    }
+
+    fn draw_supports(
+        &mut self,
+        s: &State,
+        frame: &PreparedFrame,
+        slice: Option<&sepika_app::geometry::Frame>,
+    ) {
+        for (&id, support) in &frame.supports {
+            let center = support.foundation.as_ref().map_or(id, |f| f.center);
+            if slice.is_some_and(|f| f.node_on.get(center.index()) != Some(&true)) {
+                continue;
+            }
+            let [x, y] = self.map(frame.nodes_mm[id.index()]);
+            if !self.rect.contains([x, y]) {
+                continue;
+            }
+            let ink = 0x107164;
+            let triangle = [[x, y], [x - 8., y + 11.], [x + 8., y + 11.], [x, y]];
+            for edge in triangle.windows(2) {
+                self.line(edge[0], edge[1], 1.8, ink, 1.);
+            }
+            if support.spring != [0.; 6] {
+                let spring = [
+                    [x, y + 11.],
+                    [x - 4., y + 14.],
+                    [x + 4., y + 17.],
+                    [x, y + 20.],
+                ];
+                for edge in spring.windows(2) {
+                    self.line(edge[0], edge[1], 1.6, ink, 1.);
+                }
+            }
+            if s.labels {
+                self.note([x + 15., y + 11.], format!("支点#{}", id.0), false, None);
+            }
+        }
     }
 
     fn draw_constraints(
@@ -111,18 +152,28 @@ impl Sheet {
                     }
                     let n = target.node;
                     let slave = frame.nodes_mm[n.index()];
-                    let visible = match view {
-                        View::Orbit => true,
-                        View::Plan => slice.as_ref().is_none_or(|f| {
-                            [link.master, n]
-                                .iter()
-                                .all(|id| f.node_on.get(id.index()) == Some(&true))
-                        }),
-                        View::Elevation => s
-                            .project
-                            .axes
-                            .get(s.axis)
-                            .is_none_or(|a| a.contains(master) && a.contains(slave)),
+                    let site = frame
+                        .supports
+                        .get(&link.master)
+                        .and_then(|support| support.foundation.as_ref());
+                    let visible = if site.is_some_and(|f| f.rigid() && f.center == n) {
+                        slice
+                            .as_ref()
+                            .is_none_or(|f| f.node_on.get(n.index()) == Some(&true))
+                    } else {
+                        match view {
+                            View::Orbit => true,
+                            View::Plan => slice.as_ref().is_none_or(|f| {
+                                [link.master, n]
+                                    .iter()
+                                    .all(|id| f.node_on.get(id.index()) == Some(&true))
+                            }),
+                            View::Elevation => s
+                                .project
+                                .axes
+                                .get(s.axis)
+                                .is_none_or(|a| a.contains(master) && a.contains(slave)),
+                        }
                     };
                     if visible {
                         self.line(self.map(master), self.map(slave), 2.5, LINK, 1.);
