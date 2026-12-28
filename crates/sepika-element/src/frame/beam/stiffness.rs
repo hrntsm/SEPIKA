@@ -7,6 +7,23 @@ use crate::frame::prismatic::bending_shear_factor;
 use smallvec::SmallVec;
 
 impl BeamElement {
+    /// 局所 Iz, Iy [mm⁴]、Asy, Asz, A [mm²]、J [mm⁴] の順。
+    pub fn section_properties(&self) -> [f64; 6] {
+        [self.iz, self.iy, self.as_y, self.as_z, self.a, self.j]
+    }
+
+    /// 可撓部に用いる EIz, EIy [N·mm²]、GAy, GAz, EA [N]、GJ [N·mm²] の順。
+    pub fn rigidities(&self) -> [f64; 6] {
+        [
+            self.e * self.iz,
+            self.e * self.iy,
+            self.g * self.as_y,
+            self.g * self.as_z,
+            self.e * self.a,
+            if self.j == 0. { 0. } else { self.g * self.j },
+        ]
+    }
+
     pub fn local_stiffness_raw(&self) -> LocalMat {
         let l = self.length;
         if l < 1e-12 {
@@ -17,9 +34,10 @@ impl BeamElement {
     }
 
     pub(super) fn bending_shear_factors(&self, l: f64) -> [f64; 2] {
+        let [eiz, eiy, gay, gaz, ..] = self.rigidities();
         [
-            bending_shear_factor(self.e * self.iz, self.g * self.as_y, l),
-            bending_shear_factor(self.e * self.iy, self.g * self.as_z, l),
+            bending_shear_factor(eiz, gay, l),
+            bending_shear_factor(eiy, gaz, l),
         ]
     }
 
@@ -52,13 +70,14 @@ impl BeamElement {
         phiy: f64,
         [ly, lz]: [f64; 2],
     ) -> LocalMat {
+        let [eiz, eiy, _, _, ea, gj] = self.rigidities();
         crate::frame::prismatic::elastic_stiffness(
             self.length,
             [ly, lz],
             [phiz, phiy],
-            self.e * self.a,
-            [self.e * self.iz, self.e * self.iy],
-            if self.j == 0. { 0. } else { self.g * self.j },
+            ea,
+            [eiz, eiy],
+            gj,
         )
     }
 
@@ -236,9 +255,10 @@ impl BeamElement {
 
     pub(crate) fn flex_shear_factors(&self) -> [f64; 2] {
         let [ly, lz] = self.flex_lengths_mm();
+        let [eiz, eiy, gay, gaz, ..] = self.rigidities();
         [
-            bending_shear_factor(self.e * self.iz, self.g * self.as_y, ly),
-            bending_shear_factor(self.e * self.iy, self.g * self.as_z, lz),
+            bending_shear_factor(eiz, gay, ly),
+            bending_shear_factor(eiy, gaz, lz),
         ]
     }
 

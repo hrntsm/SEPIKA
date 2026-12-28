@@ -96,13 +96,15 @@ impl SlitPlane {
 
 impl super::BeamElement {
     /// 分割壁が取り付く区間だけの局所 y・z 方向の曲げ・せん断剛性を更新する。
+    /// 戻り値は今回適用した EI, GA 倍率。局所 y, z 変位順で、元材で反映済みの方向は None。
     pub fn apply_wall_strips(
         &mut self,
         model: &Model,
         data: &ElementData,
         planes: [bool; 2],
         full_mm: Option<[f64; 2]>,
-    ) -> Result<(), String> {
+    ) -> Result<[Option<[f64; 2]>; 2], String> {
+        let mut applied = [None; 2];
         let sec = model
             .element_section(data)
             .ok_or("分割壁の支持断面がありません")?;
@@ -158,6 +160,7 @@ impl super::BeamElement {
                         Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. })
                     ),
             )? {
+                applied[plane] = Some([ei, ga]);
                 *inertia *= ei;
                 *shear *= ga;
                 if !inertia.is_finite() || !shear.is_finite() {
@@ -166,7 +169,7 @@ impl super::BeamElement {
             }
         }
         self.local_stiffness_cache.take();
-        Ok(())
+        Ok(applied)
     }
 }
 

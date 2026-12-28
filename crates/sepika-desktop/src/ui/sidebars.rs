@@ -1,4 +1,5 @@
 mod beam;
+mod rigidity;
 use super::*;
 use sepika_app::units::to_display::{force_kn, moment_kn_m};
 
@@ -356,6 +357,26 @@ impl Controls<'_, '_> {
                     PreparedTarget::Member(id)
                 });
                 box_ = box_.child(bold(format!("建物 1本 ／ 準備後 {} 区間", parts.len())));
+                box_ = box_.child(
+                    row()
+                        .my(px(5.))
+                        .child(
+                            self.button("採用条件", Action::Rigidity(None), s.rigidity.is_none())
+                                .flex_1(),
+                        )
+                        .child(
+                            self.button(
+                                "部材剛性",
+                                Action::Rigidity(Some(s.rigidity.unwrap_or(0))),
+                                s.rigidity.is_some(),
+                            )
+                            .flex_1(),
+                        ),
+                );
+                let comparison = s.rigidity.and_then(|k| rigidity::Comparison::new(parts, k));
+                if let Some(chart) = &comparison {
+                    box_ = box_.child(div().text_size(px(12.)).child(chart.caption()));
+                }
                 for (j, part) in parts.iter().enumerate() {
                     let [a, b] = part.segment.range_mm;
                     let [u, v] = part.segment.nodes;
@@ -379,6 +400,9 @@ impl Controls<'_, '_> {
                                 .text_size(px(12.))
                                 .child(format!("i端から {a:.1} ～ {b:.1} mm")),
                         );
+                    if let Some(chart) = &comparison {
+                        box_ = box_.child(chart.bar(part, f.inspector - 22., c));
+                    }
                     for ((side, n), q) in [("i", u), ("j", v)].into_iter().zip(frame.axis_mm(part))
                     {
                         let arm = sepika_app::geometry::vec3::sub(q, frame.nodes_mm[n.index()]);
@@ -393,6 +417,10 @@ impl Controls<'_, '_> {
                 }
                 for (j, part) in parts.iter().enumerate() {
                     if s.segment && s.part != j {
+                        continue;
+                    }
+                    if let Some(component) = s.rigidity {
+                        box_ = box_.child(self.rigidity(part, j, component));
                         continue;
                     }
                     let rows = beam::details(frame, part, p.model());

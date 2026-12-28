@@ -1365,12 +1365,11 @@ mod tests {
             "1000,0,3000,900 1000,2900,3000,600",
         );
         let topology = s.project.model().frame_topology().unwrap();
-        let mut hosts = 0;
+        let mut hosts = Vec::new();
         for (id, spans) in topology.segments {
             if spans.len() == 1 {
                 continue;
             }
-            hosts += 1;
             assert_eq!(spans.len(), 3);
             assert_eq!(spans[0].wall_planes, [false; 2]);
             assert_eq!(spans[2].wall_planes, [false; 2]);
@@ -1387,10 +1386,27 @@ mod tests {
             assert!(attributes::edit(&s, Property::SlitFactors, k, [false; 8], "1,0").is_err());
             wall_edit(&mut s, Property::SlitFactors, k, &[], "2,1.2");
             assert_eq!(s.project.model().slit_factors(id)[k], Some([2., 1.2]));
+            hosts.push((id, k));
         }
-        assert_eq!(hosts, 2);
+        assert_eq!(hosts.len(), 2);
         let checked = s.project.session.frame_review_task(None, 1., true)();
-        assert!(checked.prepared.unwrap().unwrap().walls.is_empty());
+        let frame = checked.prepared.unwrap().unwrap();
+        assert!(frame.walls.is_empty());
+        for (id, plane) in hosts {
+            let parts = frame.segments(id).unwrap();
+            let [left, middle, right] = [0, 1, 2].map(|k| parts[k].beam.as_ref().unwrap());
+            assert_eq!(left.steps.strips, [None; 2]);
+            assert_eq!(right.steps.strips, [None; 2]);
+            assert_eq!(middle.steps.strips[plane], Some([2., 1.2]));
+            assert_eq!(middle.steps.strips[1 - plane], None);
+            assert_eq!(left.rigidities, right.rigidities);
+            assert_eq!(middle.rigidities[plane] / left.rigidities[plane], 2.);
+            assert!(
+                (middle.rigidities[plane + 2] / left.rigidities[plane + 2] - 1.2).abs() < 1e-12
+            );
+            assert_eq!(middle.rigidities[1 - plane], left.rigidities[1 - plane]);
+            assert_eq!(middle.rigidities[4..], left.rigidities[4..]);
+        }
         let run = s.project.session.linear_preview_task("DL".into())().unwrap();
         let response = run.single.response;
         assert!(

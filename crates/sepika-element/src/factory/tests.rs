@@ -333,7 +333,10 @@ fn wall_girder_composite_bending_uses_one_or_both_half_height_strips() {
     assert!((bottom.iz - 144_824_877_450.980_4).abs() < 1e-3);
     assert_eq!(bottom.iz, roof.iz);
     add_upper_wall(&mut model, 6000.0, SectionId(2));
-    let intermediate = BeamElement::try_new(&model.elements[1], &model).unwrap();
+    let (intermediate, basis) =
+        BeamElement::try_new_with_basis(&model.elements[1], &model).unwrap();
+    assert_eq!(basis.factors.wall_girder, 100.);
+    assert!((basis.wall_girder[0] - 455_716_666_666.666_7).abs() < 1e-3);
     assert!((intermediate.iz - 455_716_666_666.666_7).abs() < 1e-3);
     let factors: StiffnessBreakdown =
         crate::frame::beam::stiffness_breakdown(&model, &model.elements[1]).unwrap();

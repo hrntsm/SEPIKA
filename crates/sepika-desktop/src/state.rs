@@ -190,6 +190,7 @@ pub struct State {
     pub profiles: bool,
     pub show_constraints: bool,
     pub show_supports: bool,
+    pub rigidity: Option<usize>,
     pub mpc: Option<usize>,
     pub segment: bool,
     pub part: usize,
@@ -239,6 +240,7 @@ impl Default for State {
             profiles: false,
             show_constraints: true,
             show_supports: true,
+            rigidity: None,
             mpc: None,
             segment: false,
             part: 0,
@@ -449,6 +451,7 @@ impl State {
         self.stage = 0;
         self.plot_step = 0;
         self.project = p;
+        self.rigidity = None;
         self.layer = Layer::Building;
         self.cameras = Default::default();
         self.hover = None;

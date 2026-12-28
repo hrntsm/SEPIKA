@@ -112,6 +112,7 @@ enum Action {
     Profiles,
     Constraints,
     Supports,
+    Rigidity(Option<usize>),
     Mpc(Option<usize>),
     Tab(usize),
     Theme(usize),
@@ -745,6 +746,15 @@ impl Shell {
             Action::Mpc(None) => {
                 s.mpc = None;
                 "多点拘束の強調を解除しました".into()
+            }
+            Action::Rigidity(component) => {
+                s.rigidity = component;
+                if component.is_some() {
+                    "部材剛性の算定過程を表示"
+                } else {
+                    "材端の採用条件を表示"
+                }
+                .into()
             }
             Action::Supports => {
                 s.show_supports = !s.show_supports;

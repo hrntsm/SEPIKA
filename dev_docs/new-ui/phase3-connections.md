@@ -126,6 +126,14 @@ X形の交差部では力の伝達が有効な場合に面内変位を解く。�
 - [弾性区間の構築](../../crates/sepika-element/src/factory/mod.rs)と[端部解放](../../crates/sepika-element/src/frame/beam/stiffness.rs)を線形解析と共用する。元材の手動指定と自動算定、建物共通の考慮条件を反映した採用アーム、検定フェースを分ける。入力中の[元材プレビュー](../../crates/sepika-app/src/frame_input.rs)も同じ剛体アームと可撓長の処理を使う。
 - [区間モデル](../../crates/sepika-solver/src/statics/linear/segments.rs)から準備後の表示を作るときだけ各区間の採用条件を記録する。仕口パネルの生成は接合部節点と解析要素番号で照合する。[部材情報](../../crates/sepika-desktop/src/ui/sidebars/beam.rs)は局所変位方向と回転軸を区別し、外端のばねと内部の連続を示す。
 
+## 部材剛性の算定過程と採用値
+
+[準備後の部材剛性](../../docs/guide/preparation/09_部材剛性.md#新画面で解析区間の剛性を確認する)は元材・解析区間の選択を「採用条件」と共有する。選んだ成分は他の区間にも適用し、物件を切り替えたら「採用条件」に戻す。
+
+- [要素の構築](../../crates/sepika-element/src/frame/beam/construct.rs)で断面性能を局所軸に対応させ、床板・壁上下梁・雑壁・完全スリットの処理中に採用値と方式を記録する。[可撓部剛性](../../crates/sepika-element/src/frame/beam/stiffness.rs)の6成分は剛性行列と表示で共有する。
+- [元材と区間の対応](../../crates/sepika-solver/src/statics/linear/segments/stiffness.rs)では元材の補正結果を保ち、取付区間に追加した分割壁の倍率と個別倍率を区別する。[線形解析](../../crates/sepika-solver/src/statics/linear/mod.rs)と同じ対象判定で、通常と長期の EA を区別する。
+- [部材情報](../../crates/sepika-desktop/src/ui/sidebars/rigidity.rs)は元材内の相対比較と単位・数値の表示を担当する。壁エレメント自体の剛性や非線形の接線剛性は含まない。[検証](../v_and_v/解析区間の線形応答.md#準備後の部材剛性)
+
 ## 実装参照
 
 - [接続候補の検出](../../crates/sepika-core/src/model/connection_review.rs)・[診断と準備計算](../../crates/sepika-app/src/app/frame_review.rs)・[一覧と修正操作](../../crates/sepika-desktop/src/ui/review.rs)

@@ -21,7 +21,10 @@ use std::sync::Arc;
 
 pub use crate::common::constraint::{MpcSource, PreparedDiaphragm, PreparedLink, PreparedMpc};
 mod girder;
+mod stiffness;
 pub use girder::GirderCase;
+pub(super) use stiffness::ParentBeam;
+pub use stiffness::{PreparedAxial, StiffnessSteps};
 
 #[derive(Debug)]
 pub struct SegmentResponse {
@@ -129,6 +132,13 @@ impl SegmentAnalysis {
 /// 線形解析の柱・梁区間。方向別の長さは局所 y, z 変位順、材端条件は i, j 端順。
 #[derive(Debug)]
 pub struct PreparedBeam {
+    pub steps: StiffnessSteps,
+    pub axial: PreparedAxial,
+    pub shear_n_mm2: f64,
+    /// 個別倍率を適用した断面性能。順序は StiffnessSteps と共通。
+    pub effective: [f64; 6],
+    /// EIz, EIy [N·mm²]、GAy, GAz, EA [N]、GJ [N·mm²]。長期軸力無効化の適用前。
+    pub rigidities: [f64; 6],
     /// 建物共通の剛域考慮を適用する前の算定値と出所。
     pub zone: sepika_core::model::RigidZone,
     pub length_mm: f64,
@@ -149,6 +159,7 @@ pub struct PreparedSegment {
     pub segment: FrameSegment,
     /// 準備後の表示用。軸力だけを伝えるブレースでは None。
     pub beam: Option<Box<PreparedBeam>>,
+    pub brace: Option<Box<PreparedAxial>>,
     length_mm: f64,
 }
 
@@ -240,7 +251,7 @@ struct Mesh {
     model: Model,
     parts: BTreeMap<ElemId, Vec<PreparedSegment>>,
     brace_normals: BTreeMap<NodeId, [f64; 3]>,
-    parents: HashMap<ElemId, Arc<BeamElement>>,
+    parents: HashMap<ElemId, Arc<ParentBeam>>,
 }
 
 impl Mesh {
@@ -354,7 +365,8 @@ impl Mesh {
                 || input.column_base_springs(original).is_some())
                 && original.kind == ElementKind::Beam
             {
-                let beam = BeamElement::try_new(original, input)?;
+                let parent = ParentBeam::new(original, input)?;
+                let beam = &parent.beam;
                 if split
                     && beam.full_span_girder_loads
                     && beam.rigid.bending_arms_mm() != [[0.; 2]; 2]
@@ -364,7 +376,7 @@ impl Mesh {
                         member.0
                     ));
                 }
-                Some(Arc::new(beam))
+                Some(Arc::new(parent))
             } else {
                 None
             };
@@ -372,23 +384,20 @@ impl Mesh {
             for mut segment in spans {
                 let mut parent = parent.clone();
                 if reinforced && segment.wall_planes.contains(&true) {
-                    let beam = Arc::make_mut(parent.as_mut().ok_or("分割壁の取付部材が不正です")?);
-                    beam.apply_wall_strips(
+                    let resolved =
+                        Arc::make_mut(parent.as_mut().ok_or("分割壁の取付部材が不正です")?);
+                    resolved.steps.strips = resolved.beam.apply_wall_strips(
                         input,
                         original,
                         segment.wall_planes,
                         topology.full_strips_mm.get(&member).copied(),
                     )?;
+                    resolved.steps.before_individual = resolved.beam.section_properties();
                 }
                 if let Some(a) = custom {
-                    let beam = Arc::make_mut(parent.as_mut().ok_or("剛性倍率の対象が不正です")?);
-                    let [iz, iy, ay, az, axial, torsion] = a.factors;
-                    beam.iz *= iz;
-                    beam.iy *= iy;
-                    beam.as_y *= ay;
-                    beam.as_z *= az;
-                    beam.a *= axial;
-                    beam.j *= torsion;
+                    let resolved =
+                        Arc::make_mut(parent.as_mut().ok_or("剛性倍率の対象が不正です")?);
+                    resolved.apply_individual(a.factors);
                 }
                 if !split {
                     if let Some(beam) = parent {
@@ -398,6 +407,7 @@ impl Mesh {
                     segment.range_mm = [0., length_mm];
                     rows.push(PreparedSegment {
                         beam: None,
+                        brace: None,
                         id: member,
                         segment,
                         length_mm,
@@ -429,6 +439,7 @@ impl Mesh {
                 }
                 rows.push(PreparedSegment {
                     beam: None,
+                    brace: None,
                     id,
                     segment,
                     length_mm,
@@ -529,21 +540,36 @@ impl Mesh {
         let sides = sepika_element::wall::side_column::SideColumnEdges::build(model);
         for part in parts.values_mut().flatten() {
             let data = &model.elements[part.id.index()];
+            if data.kind == ElementKind::Brace {
+                let brace = sepika_element::frame::truss::TrussElement::try_new(data, model)?;
+                part.brace = Some(Box::new(PreparedAxial::new(model, data, brace.e, brace.a)));
+                continue;
+            }
             if data.kind != ElementKind::Beam {
                 continue;
             }
-            let (beam, wall_release_yz) = match parents.get(&part.id) {
+            let (beam, steps, wall_release_yz) = match parents.get(&part.id) {
                 Some(parent) => (
-                    sepika_element::factory::elastic_segment_beam(parent, data, model),
+                    sepika_element::factory::elastic_segment_beam(&parent.beam, data, model),
+                    parent.steps,
                     None,
                 ),
-                None => (
-                    BeamElement::try_new(data, model)?,
-                    sides.release_axis(data, model).map(|axis| axis.local_yz()),
-                ),
+                None => {
+                    let ParentBeam { beam, steps } = ParentBeam::new(data, model)?;
+                    (
+                        beam,
+                        steps,
+                        sides.release_axis(data, model).map(|axis| axis.local_yz()),
+                    )
+                }
             };
             let rotations = beam.effective_rotations();
             part.beam = Some(Box::new(PreparedBeam {
+                steps,
+                axial: PreparedAxial::new(model, data, beam.e, beam.a),
+                shear_n_mm2: beam.g,
+                effective: beam.section_properties(),
+                rigidities: beam.rigidities(),
                 zone: data.rigid_zone,
                 length_mm: beam.length,
                 arms_mm: beam.bending_arms_mm(),

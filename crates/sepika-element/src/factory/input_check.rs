@@ -1073,7 +1073,7 @@ pub fn elastic_stiffness_input_issue(data: &ElementData, model: &Model) -> Optio
     model.element_section(data)?;
     let material = model.element_material(data)?;
     match crate::frame::beam::BeamElement::resolve_properties(data, model) {
-        Ok(beam) => elastic_young_issue(data, beam.e).or_else(|| {
+        Ok((beam, _)) => elastic_young_issue(data, beam.e).or_else(|| {
             matches!(data.kind, ElementKind::Beam)
                 .then(|| beam.validate_stiffness().err())
                 .flatten()

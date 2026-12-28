@@ -774,6 +774,38 @@ fn 全方向を支点ばねだけで支持する場合も剛体移動と部材�
 }
 
 #[test]
+fn 準備後の六成分は断面表から局所軸へ対応させ個別倍率を一度だけ反映する() {
+    let mut m = make_axial_cantilever();
+    m.materials[0].shear = Some(400.);
+    let sec = &mut m.sections[0];
+    sec.iz = 300.;
+    sec.as_y = 60.;
+    sec.as_z = 80.;
+    let mut custom = sepika_core::model::ElasticMember::new(ElemId(0));
+    custom.factors = [2., 3., 4., 5., 6., 7.];
+    m.elastic_members.push(custom);
+    let frame = segments::SegmentSolver::new(&m)
+        .unwrap()
+        .into_prepared_frame()
+        .unwrap();
+    let b = frame.segments(ElemId(0)).unwrap()[0].beam.as_ref().unwrap();
+    assert_eq!(b.steps.basis.section, [1000., 300., 80., 60., 100., 100.]);
+    assert_eq!(b.steps.before_individual, b.steps.basis.section);
+    assert_eq!(b.effective, [2000., 900., 320., 300., 600., 700.]);
+    assert_eq!(
+        b.rigidities,
+        [2e6, 900000., 128000., 120000., 600000., 280000.]
+    );
+    assert_eq!(b.axial.long_ea_n, 600000.);
+    let result = segments::solve_segments(&m, LoadCaseId(1)).unwrap();
+    assert!((result.disp[1][0] - 5. / 3.).abs() < 1e-10);
+
+    m.sections[0].as_z = 0.;
+    let error = segments::SegmentSolver::new(&m).unwrap_err();
+    assert!(error.to_string().contains("有効せん断断面積 As が 0"));
+}
+
+#[test]
 fn test_linear_static_axial_cantilever() {
     let model = make_axial_cantilever();
     let result = linear_static_once(&model, LoadCaseId(1)).unwrap();
@@ -1379,6 +1411,29 @@ fn axial_force(res: &StaticOnce, elem: ElemId) -> f64 {
         .find(|(id, _)| *id == elem)
         .unwrap_or_else(|| panic!("member forces for elem {:?} not found", elem));
     mf.at[0].1[0]
+}
+
+#[test]
+fn 長期の軸力無効化は柱とブレースを分け通常時の軸剛性を保つ() {
+    for kind in [ElementKind::Beam, ElementKind::Brace] {
+        for enabled in [false, true] {
+            let mut m = scalar_axial_model(kind, kind == ElementKind::Beam);
+            m.stress_cfg.no_long_axial_column = enabled == (kind == ElementKind::Beam);
+            m.stress_cfg.no_long_axial_brace = !m.stress_cfg.no_long_axial_column;
+            let frame = segments::SegmentSolver::new(&m)
+                .unwrap()
+                .into_prepared_frame()
+                .unwrap();
+            let part = &frame.segments(ElemId(0)).unwrap()[0];
+            let axial = if kind == ElementKind::Beam {
+                &part.beam.as_ref().unwrap().axial
+            } else {
+                part.brace.as_deref().unwrap()
+            };
+            assert_eq!(axial.ea_n, 2e8);
+            assert_eq!(axial.long_ea_n, if enabled { 200. } else { 2e8 });
+        }
+    }
 }
 
 #[test]
