@@ -18,6 +18,7 @@ pub mod edge;
 pub mod foundation;
 pub mod levels;
 pub mod loads;
+pub mod materials;
 pub mod profile;
 pub mod splice;
 pub mod wall;
@@ -31,6 +32,7 @@ pub enum Tool {
     Foundation,
     ColumnBase,
     Levels,
+    Materials,
     Repair,
     Crossing,
     Attachment(usize),
@@ -60,6 +62,7 @@ impl Tool {
         match self {
             Self::Loads(k) => k.name(),
             Self::ColumnBase => "柱脚リスト",
+            Self::Materials => "材料",
             Self::Levels => "階・剛床",
             Self::Foundation => "基礎・支点",
             Self::Weight(extra) => {

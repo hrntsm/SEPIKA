@@ -29,6 +29,8 @@ mod hysteresis;
 mod load;
 mod mass;
 mod material;
+mod material_plan;
+pub use material_plan::*;
 mod member_section;
 mod node;
 mod perimeter_slab;

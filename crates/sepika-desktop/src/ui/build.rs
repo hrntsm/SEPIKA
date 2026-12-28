@@ -4,8 +4,10 @@ use crate::editing::{self, Draft, RegionId, Snap, Tool};
 use crate::editing::{connections, foundation, loads, weights};
 mod column_base_panel;
 mod levels_panel;
+mod materials_panel;
 use crate::editing::column_base;
 use crate::editing::levels;
+use crate::editing::materials;
 mod foundation_panel;
 mod weights_panel;
 use anyhow::{Result, anyhow, bail, ensure};
@@ -24,6 +26,7 @@ pub(super) enum Command {
     Foundation(foundation::Pick),
     ColumnBase(column_base::Pick),
     Levels(levels::Pick),
+    Materials(materials::Pick),
     SharedResize,
     ProfileEnd(usize),
     SpliceSpec(usize),
@@ -65,6 +68,7 @@ pub(super) struct Editor {
     foundation: foundation::Form,
     column_base: column_base::Form,
     levels: levels::Form,
+    materials: materials::Form,
     pub guard: Option<Guard>,
     section: Option<SectionId>,
     first: Option<Snap>,
@@ -641,6 +645,11 @@ impl Shell {
                 self.editor.mode = 0;
                 return Ok("共有先すべての寸法を変更します。対象を確認してください".into());
             }
+            Materials(pick) => {
+                self.editor.reset_draft();
+                self.command.clear();
+                return self.editor.materials.pick(self.state.project.model(), pick);
+            }
             Levels(pick) => {
                 if let Some(input) = self.editor.levels.pick(self.state.project.model(), pick)? {
                     self.command = input
@@ -732,6 +741,9 @@ impl Shell {
                             editor.targets[1] = *buckling_restraint;
                         }
                     }
+                }
+                if t == Tool::Materials {
+                    editor.materials = materials::Form::begin(s);
                 }
                 if t == Tool::Levels {
                     editor.levels = levels::Form::begin(s.level);
@@ -927,6 +939,8 @@ impl Shell {
                 connections::crossing(&self.state, e.targets[0], e.targets[1], e.mode == 1)?
             } else if let Tool::Attachment(index) = t {
                 connections::change_attachment(&self.state, index, &self.command, e.mode == 1)?
+            } else if t == Tool::Materials {
+                materials::edit(&self.state, &e.materials, &self.command)?
             } else if t == Tool::Levels {
                 levels::edit(&self.state, &e.levels, &self.command)?
             } else if t == Tool::ColumnBase {
@@ -1027,8 +1041,20 @@ impl Shell {
         self.editor.reset_draft();
         let result = self.state.project.commit(draft.ops, t.name());
         result?;
-        self.refresh_after_edit(&draft.select);
-        if !proceed {
+        if t == Tool::Materials {
+            let selected = self
+                .state
+                .selected
+                .map(|i| self.state.project.members[i].key.clone());
+            self.refresh_after_edit(selected.as_slice());
+            if self.editor.materials.choice == materials::Choice::Separate {
+                self.editor.materials = materials::Form::begin(&self.state);
+            }
+            self.editor.materials.choice = materials::Choice::None;
+        } else {
+            self.refresh_after_edit(&draft.select);
+        }
+        if t != Tool::Materials && !proceed {
             self.editor = Editor::default()
         } else if matches!(t, Tool::Girder | Tool::Brace)
             && let Some(end) = last
@@ -1361,6 +1387,9 @@ impl Controls<'_, '_> {
             Tool::Attachment(_) => {
                 "i2400、j900、1/3、mid（中央）、X2、@補助レベル名、fix（座標保持）のいずれかを入力。解除時は節点を残します。"
             }
+            Tool::Materials => {
+                "材料を物件に登録し、標準または断面に指定します。Enter で変更内容を確認します。"
+            }
             Tool::Levels => "階を選び、変更内容を確認して確定します。高さは mm です。",
             Tool::ColumnBase => "鉄骨柱の下端に割当。柱脚詳細は任意です。",
             Tool::Foundation => "支点符号を登録し、図上の節点または選択材の端に割り当てます。",
@@ -1425,6 +1454,9 @@ impl Controls<'_, '_> {
         }
         if t == Tool::Levels {
             box_ = box_.child(self.level_fields());
+        }
+        if t == Tool::Materials {
+            box_ = box_.child(self.material_fields());
         }
         if t == Tool::ColumnBase {
             box_ = box_.child(self.column_base_fields(input));

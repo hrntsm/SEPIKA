@@ -138,6 +138,8 @@ pub struct Model {
     pub elements: Vec<ElementData>,
     pub sections: Vec<Section>,
     pub materials: Vec<Material>,
+    #[serde(default, skip_serializing_if = "MaterialPlan::is_empty")]
+    pub material_plan: MaterialPlan,
     pub stories: Vec<Story>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub story_plans: Vec<StoryPlan>,
@@ -786,6 +788,9 @@ impl Model {
         use crate::error::CoreError;
 
         self.validate_reference_ids()?;
+        self.material_plan
+            .validate(self)
+            .map_err(CoreError::InvalidInput)?;
         self.validate_story_plans()
             .map_err(CoreError::InvalidInput)?;
         self.validate_column_bases()
@@ -1265,6 +1270,7 @@ impl Model {
             slab.plate.top_reinforcement = None;
         }
         model.vibration_cases.clear();
+        model.material_plan = MaterialPlan::default();
         model.section_splices.clear();
         model.member_splices.clear();
         model.brace_joints.clear();
@@ -1286,6 +1292,7 @@ impl Model {
             && self.elements == other.elements
             && self.sections == other.sections
             && self.materials == other.materials
+            && self.material_plan == other.material_plan
             && self.stories == other.stories
             && self.story_plans == other.story_plans
             && self.floor_regions == other.floor_regions
@@ -1541,6 +1548,9 @@ impl Model {
         for slab in &mut self.edge_slabs {
             f(&mut slab.section);
         }
+        for link in &mut self.material_plan.links {
+            f(&mut link.section);
+        }
         for row in &mut self.section_bases {
             f(&mut row.section);
         }
@@ -1598,6 +1608,9 @@ impl Model {
     /// モデル内の全ての `MaterialId` 参照（材料自身の ID を含む）へ `f` を適用する
     /// （[`Model::visit_node_ids`] と同じ規約）。
     pub fn visit_material_ids(&mut self, mut f: impl FnMut(&mut crate::ids::MaterialId)) {
+        for rule in &mut self.material_plan.rules {
+            f(&mut rule.material);
+        }
         for mat in &mut self.materials {
             f(&mut mat.id);
         }

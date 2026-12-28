@@ -110,7 +110,7 @@ impl Project {
     fn frame_input(spec: FrameSpec, grid_only: bool) -> Result<Model> {
         use sepika_app::{
             ids::MaterialId,
-            model::{FrameSectionUse, Material, SectionShape, material_presets},
+            model::{FrameSectionUse, SectionShape, material_presets},
         };
 
         use sepika_app::model::{StandardRebar, WallBar, WallBars};
@@ -223,19 +223,9 @@ impl Project {
                     .iter()
                     .find(|p| p.name == grade)
                     .ok_or_else(|| anyhow::anyhow!("標準材料 {grade} が見つかりません"))?;
-                model.materials.push(Material {
-                    id,
-                    name: grade.into(),
-                    category: preset.category,
-                    young: preset.young,
-                    poisson: preset.poisson,
-                    density: preset.density,
-                    shear: None,
-                    fc: preset.fc,
-                    fy: preset.fy,
-                    concrete_class: Default::default(),
-                    strength_factor: None,
-                });
+                model
+                    .materials
+                    .push(crate::editing::materials::standard(preset, id));
                 Ok(id)
             };
             let mut section = shape

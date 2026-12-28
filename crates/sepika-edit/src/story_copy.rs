@@ -13,7 +13,7 @@
 //!
 //! # 何を対象にするか
 //!
-//! 階に属するかどうかは [`Model::member_story`]（材端節点のうちもっとも高い節点の
+//! 階に属するかどうかは [`Model::input_member_story`]（材端節点のうちもっとも高い節点の
 //! 所属階）で判定する。判定の情報源を 1 つに保つため、複製だけ別の規則は持たない。
 //! 床基準の階では、階 `2F` に属するのは 1FL→2FL の柱と 2FL の大梁・床になる。
 //!
@@ -363,6 +363,9 @@ impl CopyStory {
         model.validate_section_uses().map_err(|e| e.to_string())?;
         let mut probe = model.clone();
         let report = copy_into(&mut probe, self);
+        if let Some(reason) = report.rejection {
+            return Err(reason);
+        }
         if let Some(reason) = copied_secondary_overlap(model, &probe) {
             return Err(reason);
         }
@@ -474,6 +477,7 @@ impl<K: Eq + std::hash::Hash, T> PlanIndex<K, T> {
 
 /// 複製 1 回のあいだ使い回す文脈（座標の索引と階の区間）。
 struct Ctx {
+    stories: Vec<Option<StoryId>>,
     coords: CoordIndex,
     /// 階ごとの帰属区間 `(下端, 上端)`（`model.stories` と同順）。
     spans: Vec<(f64, f64)>,
@@ -482,6 +486,7 @@ struct Ctx {
 impl Ctx {
     fn build(model: &Model) -> Self {
         Self {
+            stories: model.node_stories(),
             coords: CoordIndex::build(model),
             spans: model.story_spans(),
         }
@@ -573,7 +578,7 @@ fn copy_one(
 /// 階に属する部材を、対応付けキーで引ける索引にする。
 fn members_by_plan(model: &Model, ctx: &Ctx, story: StoryId) -> PlanIndex<PlanKey, ElemId> {
     PlanIndex::build(model.elements.iter().filter_map(|e| {
-        (model.member_story(e) == Some(story))
+        (model.input_member_story(e, &ctx.stories) == Some(story))
             .then(|| Some((ctx.key(model, story, &e.nodes)?, e.id)))
             .flatten()
     }))
@@ -582,7 +587,7 @@ fn members_by_plan(model: &Model, ctx: &Ctx, story: StoryId) -> PlanIndex<PlanKe
 /// 階の床板を、対応付けキーで引ける索引にする。
 fn slabs_by_plan(model: &Model, ctx: &Ctx, story: StoryId) -> PlanIndex<PlanKey, SlabId> {
     PlanIndex::build(model.slabs.iter().filter_map(|sl| {
-        if slab_story(model, sl) != Some(story) {
+        if slab_story(model, ctx, sl) != Some(story) {
             return None;
         }
         let boundary = sl.boundary_nodes(model)?;
@@ -677,7 +682,7 @@ fn secondary_by_plan(
 ) -> PlanIndex<SecondaryPlanKey, SecondarySlot> {
     PlanIndex::build(all_secondary_slots(model).into_iter().filter_map(|slot| {
         let sm = secondary_at(model, slot)?;
-        if secondary_story(model, sm) != Some(story) {
+        if secondary_story(model, ctx, sm) != Some(story) {
             return None;
         }
         let key = ctx.key(model, story, &secondary_nodes(model, sm)?)?;
@@ -689,7 +694,7 @@ fn secondary_by_plan(
 ///
 /// ここで `None` を返すと複製の対象からも見送り件数からも外れ、利用者からは
 /// 「複製したのに床が足りない」理由が見えなくなる。
-fn slab_story(model: &Model, slab: &Slab) -> Option<StoryId> {
+fn slab_story(model: &Model, ctx: &Ctx, slab: &Slab) -> Option<StoryId> {
     let refs: Vec<sepika_core::ids::NodeId> = match slab.boundary_nodes(model) {
         Some(b) => b,
         None => slab.reference_node(model).into_iter().collect(),
@@ -697,7 +702,7 @@ fn slab_story(model: &Model, slab: &Slab) -> Option<StoryId> {
     refs.iter()
         .filter_map(|nid| model.nodes.get(nid.index()))
         .max_by(|a, b| a.coord[2].total_cmp(&b.coord[2]))
-        .and_then(|n| n.story)
+        .and_then(|n| ctx.stories.get(n.id.index()).copied().flatten())
 }
 
 /// 二次部材の所属階（材端節点のうちもっとも高い節点の所属階）。
@@ -705,13 +710,13 @@ fn slab_story(model: &Model, slab: &Slab) -> Option<StoryId> {
 /// 大梁の材軸中間へアンカーした部材は端に一致する節点を持たないため、材端と同じ
 /// レベル（[`sepika_core::geom::LEVEL_TOL_MM`] 以内）の節点から階を引く。ここで
 /// `None` を返すと複製の対象からも見送り件数からも外れ、利用者に理由が見えなくなる。
-fn secondary_story(model: &Model, sm: &SecondaryMember) -> Option<StoryId> {
+fn secondary_story(model: &Model, ctx: &Ctx, sm: &SecondaryMember) -> Option<StoryId> {
     if let Some(nodes) = secondary_nodes(model, sm) {
         return nodes
             .iter()
             .filter_map(|nid| model.nodes.get(nid.index()))
             .max_by(|a, b| a.coord[2].total_cmp(&b.coord[2]))
-            .and_then(|n| n.story);
+            .and_then(|n| ctx.stories.get(n.id.index()).copied().flatten());
     }
     let (a, b) = model.secondary_member_end_points(sm)?;
     let z = a[2].max(b[2]);
@@ -719,7 +724,7 @@ fn secondary_story(model: &Model, sm: &SecondaryMember) -> Option<StoryId> {
         .nodes
         .iter()
         .filter(|n| (n.coord[2] - z).abs() <= sepika_core::geom::LEVEL_TOL_MM)
-        .filter_map(|n| n.story)
+        .filter_map(|n| ctx.stories.get(n.id.index()).copied().flatten())
         .next()
 }
 
@@ -752,7 +757,7 @@ fn copy_sections(
     let src: Vec<_> = model
         .elements
         .iter()
-        .filter(|e| model.member_story(e) == Some(cmd.from))
+        .filter(|e| model.input_member_story(e, &ctx.stories) == Some(cmd.from))
         .filter_map(|e| {
             Some((
                 ctx.key(model, cmd.from, &e.nodes)?,
@@ -840,7 +845,7 @@ fn copy_sections(
     let src: Vec<(PlanKey, Option<SectionId>)> = model
         .slabs
         .iter()
-        .filter(|sl| slab_story(model, sl) == Some(cmd.from))
+        .filter(|sl| slab_story(model, ctx, sl) == Some(cmd.from))
         .filter_map(|sl| {
             let boundary = sl.boundary_nodes(model)?;
             Some((ctx.key(model, cmd.from, &boundary)?, sl.section()))
@@ -889,7 +894,7 @@ fn copy_sections(
         .into_iter()
         .filter_map(|slot| {
             let sm = secondary_at(model, slot)?;
-            if secondary_story(model, sm) != Some(cmd.from) {
+            if secondary_story(model, ctx, sm) != Some(cmd.from) {
                 return None;
             }
             let key = ctx.key(model, cmd.from, &secondary_nodes(model, sm)?)?;
@@ -1008,11 +1013,17 @@ fn section_for_story(
         return Ok(found.id);
     }
     let id = SectionId(model.sections.len() as u32);
-    let created = Section {
+    let mut created = Section {
         id,
         floor: Some(dst_story_name.to_string()),
         ..src_sec
     };
+    let mut plan = model.material_plan.clone();
+    plan.copy_links(src, id);
+    plan.refresh(&mut created).inspect_err(|reason| {
+        report.rejection.get_or_insert_with(|| reason.clone());
+    })?;
+    model.material_plan = plan;
     report.created_sections.push(created.display_name());
     model.sections.push(created);
     report.sections_created += 1;
@@ -1057,7 +1068,7 @@ fn copy_slabs(
         let src_keys: HashSet<PlanKey> = model
             .slabs
             .iter()
-            .filter(|sl| slab_story(model, sl) == Some(cmd.from))
+            .filter(|sl| slab_story(model, ctx, sl) == Some(cmd.from))
             .filter_map(|sl| {
                 let boundary = sl.boundary_nodes(model)?;
                 ctx.key(model, cmd.from, &boundary)
@@ -1066,7 +1077,7 @@ fn copy_slabs(
         let doomed: Vec<SlabId> = model
             .slabs
             .iter()
-            .filter(|sl| slab_story(model, sl) == Some(to))
+            .filter(|sl| slab_story(model, ctx, sl) == Some(to))
             .filter(|sl| {
                 let Some(boundary) = sl.boundary_nodes(model) else {
                     return false;
@@ -1089,7 +1100,7 @@ fn copy_slabs(
     let src: Vec<Slab> = model
         .slabs
         .iter()
-        .filter(|sl| slab_story(model, sl) == Some(cmd.from))
+        .filter(|sl| slab_story(model, ctx, sl) == Some(cmd.from))
         .cloned()
         .collect();
     let mut mapped: HashMap<SectionId, SectionId> = HashMap::new();
@@ -1162,7 +1173,7 @@ fn copy_slab_loads(
     )> = model
         .slabs
         .iter()
-        .filter(|sl| slab_story(model, sl) == Some(cmd.from))
+        .filter(|sl| slab_story(model, ctx, sl) == Some(cmd.from))
         .filter_map(|sl| {
             let boundary = sl.boundary_nodes(model)?;
             Some((
@@ -1202,7 +1213,7 @@ fn should_delete_copied_secondary(
     sm: &SecondaryMember,
     src_keys: &HashSet<SecondaryPlanKey>,
 ) -> bool {
-    if secondary_story(model, sm) != Some(to) {
+    if secondary_story(model, ctx, sm) != Some(to) {
         return false;
     }
     let Some(nodes) = secondary_nodes(model, sm) else {
@@ -1230,7 +1241,7 @@ fn copy_secondary(
             .into_iter()
             .filter_map(|slot| {
                 let sm = secondary_at(model, slot)?;
-                if secondary_story(model, sm) != Some(cmd.from) {
+                if secondary_story(model, ctx, sm) != Some(cmd.from) {
                     return None;
                 }
                 ctx.key(model, cmd.from, &secondary_nodes(model, sm)?)
@@ -1305,7 +1316,7 @@ fn copy_secondary(
     let src: Vec<SecondaryMember> = all_secondary_slots(model)
         .into_iter()
         .filter_map(|slot| secondary_at(model, slot))
-        .filter(|sm| secondary_story(model, sm) == Some(cmd.from))
+        .filter(|sm| secondary_story(model, ctx, sm) == Some(cmd.from))
         .cloned()
         .collect();
     let mut mapped: HashMap<SectionId, SectionId> = HashMap::new();
@@ -1408,7 +1419,7 @@ fn copy_case_loads(
     let src_nodes: Vec<NodeId> = model
         .nodes
         .iter()
-        .filter(|n| n.story == Some(cmd.from))
+        .filter(|n| ctx.stories.get(n.id.index()) == Some(&Some(cmd.from)))
         .map(|n| n.id)
         .collect();
     let node_map: HashMap<NodeId, NodeId> = src_nodes
@@ -1418,7 +1429,7 @@ fn copy_case_loads(
     let elem_map: HashMap<ElemId, (ElemId, f64)> = model
         .elements
         .iter()
-        .filter(|e| model.member_story(e) == Some(cmd.from))
+        .filter(|e| model.input_member_story(e, &ctx.stories) == Some(cmd.from))
         .filter_map(|e| {
             let k = ctx.key(model, cmd.from, &e.nodes)?;
             let &dst = dst_members.get(&k)?;

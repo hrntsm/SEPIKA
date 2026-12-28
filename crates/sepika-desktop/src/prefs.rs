@@ -85,6 +85,41 @@ impl Workspace {
         }
     }
 }
+fn library_path() -> anyhow::Result<PathBuf> {
+    Ok(PathBuf::from(
+        std::env::var_os("LOCALAPPDATA")
+            .ok_or_else(|| anyhow::anyhow!("ユーザー設定フォルダーが見つかりません"))?,
+    )
+    .join("SEPIKA")
+    .join("desktop")
+    .join("materials.json"))
+}
+
+pub fn user_materials() -> anyhow::Result<Vec<sepika_app::model::Material>> {
+    match fs::read(library_path()?) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn save_user_material(
+    v: &sepika_app::model::Material,
+) -> anyhow::Result<Vec<sepika_app::model::Material>> {
+    let path = library_path()?;
+    let mut values = user_materials()?;
+    anyhow::ensure!(
+        !values.iter().any(|u| u.name == v.name),
+        "同名のユーザー標準があります"
+    );
+    values.push(v.clone());
+    fs::create_dir_all(path.parent().unwrap())?;
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&tmp, serde_json::to_vec_pretty(&values)?)?;
+    fs::rename(tmp, path)?;
+    Ok(values)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

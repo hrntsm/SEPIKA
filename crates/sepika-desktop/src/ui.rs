@@ -313,6 +313,7 @@ impl Shell {
                     | Tool::Edge
                     | Tool::Repair
                     | Tool::Loads(_)
+                    | Tool::Materials
                     | Tool::Levels
                     | Tool::ColumnBase
                     | Tool::Foundation
@@ -880,6 +881,7 @@ impl Shell {
                         Tool::Loads(_)
                             | Tool::Weight(_)
                             | Tool::Foundation
+                            | Tool::Materials
                             | Tool::Levels
                             | Tool::ColumnBase
                     )
@@ -1006,6 +1008,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "girder" => Action::Build(Build::Begin(Tool::Girder)),
         "brace" => Action::Build(Build::Begin(Tool::Brace)),
         "beam" | "joist" => Action::Build(Build::Begin(Tool::Beam)),
+        "材料" | "材料管理" | "materials" => Action::Build(Build::Begin(Tool::Materials)),
         "階" | "剛床" | "階・剛床" | "levels" | "story" => {
             Action::Build(Build::Begin(Tool::Levels))
         }

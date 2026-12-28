@@ -99,13 +99,19 @@ impl EditCommand for SetSectionName {
         ) {
             return Box::new(Noop);
         }
-        let old_name = std::mem::replace(&mut model.sections[idx].name, self.name.clone());
-        let old_floor = std::mem::replace(&mut model.sections[idx].floor, self.floor.clone());
-        Box::new(SetSectionName {
-            id: self.id,
-            name: old_name,
-            floor: old_floor,
-        })
+        let mut candidate = model.sections[idx].clone();
+        candidate.name = self.name.clone();
+        candidate.floor = self.floor.clone();
+        if let Err(e) = model
+            .material_plan
+            .refresh(&mut candidate)
+            .and_then(|_| super::plan::validate_material_change(model, &candidate))
+            .and_then(|_| model.validate_section_update(&candidate))
+        {
+            return Box::new(RejectedEdit(e));
+        }
+        let old = std::mem::replace(&mut model.sections[idx], candidate);
+        Box::new(RestoreSection { old })
     }
 
     fn label(&self) -> &str {
@@ -233,12 +239,17 @@ impl EditCommand for EditSectionShape {
         if idx >= model.sections.len() || model.sections[idx].id != self.section {
             return Box::new(Noop);
         }
-        let candidate = sepika_core::model::Section {
+        let mut candidate = sepika_core::model::Section {
             shape: Some(self.new_shape.clone()),
             frame_use: self.frame_use,
             ..model.sections[idx].clone()
         };
-        if let Err(reason) = model.validate_section_update(&candidate) {
+        if let Err(reason) = model
+            .material_plan
+            .refresh(&mut candidate)
+            .and_then(|_| super::plan::validate_material_change(model, &candidate))
+            .and_then(|_| model.validate_section_update(&candidate))
+        {
             return Box::new(crate::RejectedEdit(reason));
         }
         let old = model.sections[idx].clone();
@@ -265,6 +276,9 @@ impl EditCommand for EditSectionShape {
                 return Box::new(Noop);
             };
             updated.frame_use = self.frame_use;
+            updated.material = candidate.material;
+            updated.rebar_material = candidate.rebar_material;
+            updated.shear_rebar_material = candidate.shear_rebar_material;
             model.sections[idx] = updated;
             return Box::new(RestoreSection { old });
         }
@@ -279,17 +293,9 @@ impl EditCommand for EditSectionShape {
         };
         new_sec.floor = old.floor.clone();
         new_sec.frame_use = self.frame_use;
-        new_sec.material = old.material;
-        new_sec.rebar_material = old.rebar_material;
-        new_sec.shear_rebar_material = old.shear_rebar_material;
-        if let Err(reason) = self.new_shape.validate_rebar_size_materials(
-            old.rebar_material
-                .and_then(|id| model.materials.get(id.index())),
-            old.shear_rebar_material
-                .and_then(|id| model.materials.get(id.index())),
-        ) {
-            return Box::new(crate::RejectedEdit(reason));
-        }
+        new_sec.material = candidate.material;
+        new_sec.rebar_material = candidate.rebar_material;
+        new_sec.shear_rebar_material = candidate.shear_rebar_material;
         model.sections[idx] = if old.frame_use == self.frame_use
             && old
                 .shape
@@ -430,6 +436,7 @@ impl EditCommand for DuplicateSectionForMember {
         let mut new_sec = orig.clone();
         new_sec.id = new_id;
         new_sec.name = unique_duplicate_name(&model.sections, &orig.name, orig.floor.as_deref());
+        model.material_plan.copy_links(sid, new_id);
         model.sections.push(new_sec);
         model.elements[elem_idx].section = Some(new_id);
         with_id_changes(
@@ -464,6 +471,10 @@ impl EditCommand for RestoreElementSectionAndDeleteSection {
             return Box::new(Noop);
         }
         model.elements[elem_idx].section = self.old_section;
+        model
+            .material_plan
+            .links
+            .retain(|l| l.section != self.new_section);
         model.sections.remove(new_idx);
         let removed_id = self.new_section;
         shift_section_ids(model, |sid| {
@@ -534,6 +545,14 @@ impl DeleteSection {
         }
         if model.edge_slabs.iter().any(|slab| slab.section == self.id) {
             return Some("張出し床板が参照しています");
+        }
+        if model
+            .material_plan
+            .links
+            .iter()
+            .any(|l| l.section == self.id)
+        {
+            return Some("材料の標準参照を解除してください");
         }
         if model.section_bases.iter().any(|b| b.section == self.id) {
             return Some("標準柱脚を解除してください");

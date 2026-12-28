@@ -12,6 +12,8 @@ mod damper_def;
 mod element_assign;
 mod loads;
 mod material;
+mod plan;
+pub use plan::*;
 mod section;
 mod story_section;
 
