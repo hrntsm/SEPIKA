@@ -281,10 +281,8 @@ pub fn check_rc_column_ds_bond(
                 if stress.demand_mpa > stress.capacity_mpa {
                     failure_reason.get_or_insert("付着応力度が付着割裂強度を超えています");
                 }
-                if controlling_layer.is_none_or(|previous| {
-                    stress.demand_mpa / stress.capacity_mpa
-                        > previous.stress.demand_mpa / previous.stress.capacity_mpa
-                }) {
+                if controlling_layer.is_none_or(|previous| stress.ratio() > previous.stress.ratio())
+                {
                     controlling_layer = Some(RcColumnDsBondLayerResult {
                         edge,
                         layer_index,

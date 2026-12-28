@@ -256,7 +256,7 @@ impl<'a> Report<'a> {
                             !r.details
                                 .evaluation
                                 .as_ref()
-                                .is_some_and(|e| matches!(e.verified, Some(Ok(_))))
+                                .is_some_and(|e| e.verdict().is_some())
                         })
                         .and_then(|r| r.reason.as_ref())
                 }) {

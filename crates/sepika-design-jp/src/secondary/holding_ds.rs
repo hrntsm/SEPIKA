@@ -37,12 +37,14 @@ pub struct DsInput<'a> {
     pub point: &'a EvaluationPoint,
     pub failure_step: Option<u32>,
     pub wall_break: Option<&'a RcWallShearBreak>,
+    pub other_collapse: bool,
     pub frame: FrameType,
     pub manual_rank: Option<MemberRank>,
     pub steel_checks: Option<&'a SteelDsChecks>,
     pub wall_structure: bool,
     pub column_unavailable: &'a [String],
     pub column_ranks: &'a std::collections::HashMap<ElemId, MemberRank>,
+    pub through_bars: &'a [super::rc_column_evaluation::ThroughBarCheck],
     pub bond_for: &'a dyn Fn(ElemId) -> RcBondAdoption,
 }
 
@@ -69,6 +71,8 @@ pub struct DsGroupRecord {
 }
 
 pub struct DsEvaluation {
+    pub comparison_indices: Vec<usize>,
+    pub review: Option<CapacityReview>,
     pub groups: Vec<DsGroupRecord>,
     stories: Vec<StoryDs>,
     member_ranks: Vec<(ElemId, MemberRank)>,
@@ -139,65 +143,113 @@ pub struct CapacityAssessment {
     pub result: Result<(HoldingCapacityResult, Vec<MemberRank>), String>,
 }
 
-/// 確認耐力を全地上階で比較する。未崩壊階自身の崩壊耐力は推定しない。
-pub fn verified_capacity(
-    layers: &[LayerComparison],
-    through_bars: &[super::rc_column_evaluation::ThroughBarCheck],
-    runs: [(&PushoverResult, u32); 2],
-    steel: Option<&SteelDsChecks>,
-    holds: bool,
-) -> Result<bool, String> {
-    use sepika_solver::nonlinear::pushover::HingeLevel;
-    let loss = runs.iter().any(|(run, step)| {
-        run.has_brittle_break()
-            || run
-                .hinges
-                .iter()
-                .any(|h| h.step <= *step && h.level == HingeLevel::Ultimate)
-    });
-    compare_verified(layers, through_bars, steel, holds, loss)
+/// 確認耐力とRC付着の方向別判定。超過と採用保留は同時に記録する。
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct CapacityReview {
+    pub failures: Vec<String>,
+    pub holds: Vec<String>,
 }
 
-fn compare_verified(
-    layers: &[LayerComparison],
-    through_bars: &[super::rc_column_evaluation::ThroughBarCheck],
-    steel: Option<&SteelDsChecks>,
-    holds: bool,
-    loss: bool,
-) -> Result<bool, String> {
-    if through_bars
-        .iter()
-        .any(|c| c.ratio().is_some_and(|v| v > 1.))
-        || layers
-            .iter()
-            .any(|l| l.comparison.as_ref().is_ok_and(|(_, c)| !c.ok))
-        || steel.is_some_and(|checks| checks.values().any(|s| s.failed(true)))
-    {
-        return Ok(false);
+impl CapacityReview {
+    /// 既知のNGを優先する。超過がなく、確認事項が残る場合だけ保留する。
+    pub fn verdict(&self) -> Option<bool> {
+        if self.failures.is_empty() {
+            self.holds.is_empty().then_some(true)
+        } else {
+            Some(false)
+        }
     }
-    if holds || through_bars.is_empty() || through_bars.iter().any(|c| c.result.is_err()) {
-        return Err("付着の適合又は脆性部材の抵抗を確認できません".into());
+
+    /// X正負・Y正負の各方向を一度ずつ渡す。記録がない方向は None。
+    pub fn overall<'a>(reviews: impl Iterator<Item = Option<&'a Self>>) -> Option<bool> {
+        let mut complete = true;
+        let mut count = 0;
+        for review in reviews {
+            count += 1;
+            match review.and_then(Self::verdict) {
+                Some(false) => return Some(false),
+                Some(true) => {}
+                None => complete = false,
+            }
+        }
+        (complete && count == 4).then_some(true)
     }
-    if layers.is_empty()
-        || layers
-            .iter()
-            .any(|l| !l.comparison.as_ref().is_ok_and(|(_, c)| c.qu_n > c.qun_n))
-    {
-        return Err(
-            "非崩壊階の確認耐力を採用するには全地上階でQuがQunを超えることが必要です".into(),
-        );
+
+    fn record_layers(&mut self, layers: &[LayerComparison]) {
+        if layers.is_empty() {
+            self.holds.push("確認耐力の比較対象階がありません".into());
+        }
+        for layer in layers {
+            let story = layer.layer + 1;
+            match &layer.comparison {
+                Err(reason) => self.holds.push(format!("第{story}層　{reason}")),
+                Ok((_, c)) if !c.ok => self.failures.push(format!("第{story}層　QuがQunを下回ります")),
+                Ok((_, c)) if c.qu_n == c.qun_n => self.holds.push(format!(
+                    "第{story}層　QuとQunが同値です。非崩壊階の確認耐力の採用には全地上階でQu＞Qunが必要です"
+                )),
+                _ => {}
+            }
+        }
     }
-    if loss {
-        return Err("先行する抵抗喪失の有無を確認してください".into());
+
+    pub fn finish(
+        mut self,
+        layers: &[LayerComparison],
+        bars: &[super::rc_column_evaluation::ThroughBarCheck],
+        runs: [(&PushoverResult, u32); 2],
+        steel: Option<&SteelDsChecks>,
+    ) -> Self {
+        use sepika_solver::nonlinear::pushover::HingeLevel;
+        let loss = runs.iter().any(|(run, step)| {
+            run.has_brittle_break()
+                || run
+                    .hinges
+                    .iter()
+                    .any(|h| h.step <= *step && h.level == HingeLevel::Ultimate)
+        });
+        self.record_layers(layers);
+        self.record_checks(bars, steel, loss);
+        self
     }
-    Ok(true)
+
+    fn record_checks(
+        &mut self,
+        bars: &[super::rc_column_evaluation::ThroughBarCheck],
+        steel: Option<&SteelDsChecks>,
+        loss: bool,
+    ) {
+        for check in bars {
+            if let Ok(result) = &check.result {
+                if !result.ok {
+                    self.failures.push(format!(
+                        "部材 ID {} {} 付着検定比 {:.4}",
+                        check.member.0, check.side, result.ratio
+                    ));
+                }
+            }
+        }
+        if bars.is_empty() {
+            self.holds.push("通し筋の付着照査の記録がありません".into());
+        } else if bars.iter().any(|c| c.result.is_err()) {
+            self.holds
+                .push("通し筋の付着照査に未算定の部材があります".into());
+        }
+        for (&layer, check) in steel.into_iter().flatten() {
+            if check.failed(true) {
+                self.failures.push(format!(
+                    "第{}層　鉄骨接合部・横補剛などの確認にNGがあります",
+                    layer + 1
+                ));
+            }
+        }
+        if loss {
+            self.holds
+                .push("先行する抵抗喪失の有無を確認してください".into());
+        }
+    }
 }
 
 impl DsEvaluation {
-    pub fn bond_held(&self) -> bool {
-        !self.qu_holds.is_empty()
-    }
-
     /// Ds 評価での地上層の部材種別。鋼柱は部材群の補正後、採用保留時も候補を含む。
     pub fn member_ranks(&self) -> &[(ElemId, MemberRank)] {
         &self.member_ranks
@@ -611,6 +663,47 @@ impl DsInput<'_> {
         let view_dir = ds_point.direction;
         let sign = ds_response.sign;
 
+        let mut review = ds_point
+            .verified_story_capacity
+            .then(CapacityReview::default);
+        let mut comparison_indices = above_ground_indices.to_vec();
+        if let Some(review) = &mut review {
+            if !include_noncollapsed
+                || self.other_collapse
+                || self.wall_break.is_none_or(|w| w.step != ds_point.step)
+            {
+                review
+                    .holds
+                    .push("壁のせん断破壊時のDs評価点を確認してください".into());
+            }
+            if self.manual_rank.is_some() {
+                review
+                    .holds
+                    .push("部材種別が手動指定のため、全地上階の確認耐力の採用を保留します".into());
+            }
+            if !ds_point.use_resisting_forces {
+                review
+                    .holds
+                    .push("加力方向の負担せん断力による部材群の評価が必要です".into());
+            }
+            if review.holds.is_empty() {
+                comparison_indices = layers
+                    .iter()
+                    .filter(|l| super::story_metrics::is_above_ground(l))
+                    .map(|l| l.index)
+                    .collect();
+            }
+            let index = sepika_solver::nonlinear::pushover::brittle_index(view_dir, sign);
+            if !evaluation_model.stress_cfg.rc_brittle[index]
+                .members
+                .is_empty()
+            {
+                review
+                    .holds
+                    .push("指定した脆性部材の抵抗を確認してください".into());
+            }
+        }
+
         let mut wall_details = Vec::new();
         let mut steel_details = Vec::new();
         let mut steel_pending = false;
@@ -633,11 +726,22 @@ impl DsInput<'_> {
                 elem.id.0,
                 sign.label()
             );
-            let reason = match (self.bond_for)(elem.id) {
+            let prior = (self.bond_for)(elem.id);
+            if let (Some(review), RcBondAdoption::Failed(reason)) = (&mut review, &prior) {
+                review.failures.push(format!("{label} 付着NG（{reason}）"));
+            }
+            let reason = match super::rc_column_evaluation::through_bar_adoption(
+                self.through_bars,
+                elem.id,
+                prior,
+            ) {
                 RcBondAdoption::Confirmed => continue,
                 RcBondAdoption::Pending(reason) => {
                     let hold =
                         format!("{label} 付着未確認のため部材種別・Ds・Qunの採用保留（{reason}）");
+                    if let Some(review) = &mut review {
+                        review.holds.push(hold.clone());
+                    }
                     stories[idx].bond_pending.push(hold.clone());
                     hold
                 }
@@ -647,9 +751,14 @@ impl DsInput<'_> {
                     format!("{label} 付着不適合・設計上FD（{reason}）。抵抗喪失時点は未確認")
                 }
             };
-            if above_ground_indices.contains(&idx) {
+            if comparison_indices.contains(&idx) {
                 qu_holds.push(format!("{reason}。Quの採用保留"));
             }
+        }
+        if let Some(review) = review.as_mut().filter(|_| !bond_failures.is_empty()) {
+            review
+                .holds
+                .push("付着NGの部材の抵抗喪失時点が未確認のためQuの採用を保留します".into());
         }
         if self.manual_rank.is_none() {
             let model = evaluation_model;
@@ -1004,6 +1113,8 @@ impl DsInput<'_> {
             })
             .collect();
         Ok(DsEvaluation {
+            comparison_indices,
+            review,
             groups,
             stories,
             member_ranks,
@@ -1138,31 +1249,68 @@ mod tests {
                     .map(|c| (MemberRank::FA, c)),
                 })
                 .collect::<Vec<_>>();
+            let mut review = CapacityReview::default();
+            if held {
+                review.holds.push("確認資料なし".into());
+            }
             let bars = [super::super::rc_column_evaluation::ThroughBarCheck {
                 member: ElemId(1),
                 side: "梁上端".into(),
-                result: Ok((
+                result: Ok(super::super::rc_column_evaluation::ThroughBarResult::new((
                     3000.,
                     crate::ultimate::RcUltimateBondStress {
                         demand_mpa,
                         capacity_mpa: 2.,
                     },
-                )),
+                ))),
             }];
-            compare_verified(&layers, &bars, None, held, loss)
+            review.record_layers(&layers);
+            review.record_checks(&bars, None, loss);
+            review
         };
-        assert_eq!(test(-30_001., 2., false, false), Ok(true));
-        assert!(test(30_000., 2., false, false).is_err());
-        assert!(test(31_000., 2., false, true).is_err());
-        assert!(test(31_000., 2., true, false).is_err());
-        assert_eq!(test(31_000., 2.01, true, false), Ok(false));
-        assert_eq!(test(29_999., 1., false, false), Ok(false));
+        assert_eq!(test(-30_001., 2., false, false).verdict(), Some(true));
+        assert_eq!(test(30_000., 2., false, false).verdict(), None);
+        assert_eq!(test(31_000., 2., false, true).verdict(), None);
+        assert_eq!(test(31_000., 2., true, false).verdict(), None);
+        let failed = test(31_000., 2.01, true, true);
+        assert_eq!(failed.verdict(), Some(false));
+        assert_eq!(failed.holds.len(), 2);
+        assert_eq!(test(29_999., 1., false, false).verdict(), Some(false));
+    }
+
+    #[test]
+    fn 四方向は既知の超過を優先し欠落を合格としない() {
+        let ok = CapacityReview::default();
+        let held = CapacityReview {
+            holds: vec!["未確認".into()],
+            ..Default::default()
+        };
+        let ng = CapacityReview {
+            failures: vec!["付着超過".into()],
+            ..held.clone()
+        };
+        let pass = Some(&ok);
+        assert_eq!(CapacityReview::overall([pass; 4].into_iter()), Some(true));
+        assert_eq!(
+            CapacityReview::overall([pass, None, pass, pass].into_iter()),
+            None
+        );
+        assert_eq!(
+            CapacityReview::overall([pass, Some(&held), pass, pass].into_iter()),
+            None
+        );
+        assert_eq!(
+            CapacityReview::overall([None, Some(&held), pass, Some(&ng)].into_iter()),
+            Some(false)
+        );
     }
 
     #[test]
     fn 算定不能層の上下にかかわらず比較できた層の不足を残す() {
         for missing in [0, 1] {
             let evaluated = DsEvaluation {
+                comparison_indices: vec![0, 1],
+                review: None,
                 groups: vec![],
                 stories: (0..2)
                     .map(|i| StoryDs {

@@ -19,7 +19,7 @@ use sepika_core::{
 use sepika_design_jp::secondary::holding_capacity::{
     self as design, FrameType, HoldingCapacityResult, MemberRank,
 };
-use sepika_design_jp::secondary::holding_ds::{CapacityLayer, DsInput};
+use sepika_design_jp::secondary::holding_ds::{CapacityLayer, CapacityReview, DsInput};
 use sepika_design_jp::ultimate::RcBondAdoption;
 
 use crate::compute_story_metrics;
@@ -105,9 +105,10 @@ impl PointRecord {
 pub struct HoldingEvidence {
     /// 全地上階の確認耐力と付着を対象とする方向別判定。未指定ならNone。
     #[serde(default)]
-    pub verified: Option<Result<bool, String>>,
+    pub capacity_review: Option<CapacityReview>,
     #[serde(default)]
-    pub through_bars: Vec<sepika_design_jp::secondary::rc_column_evaluation::ThroughBarCheck>,
+    pub through_bar_results:
+        Vec<sepika_design_jp::secondary::rc_column_evaluation::ThroughBarCheck>,
     #[serde(default)]
     pub groups: Vec<sepika_design_jp::secondary::holding_ds::DsGroupRecord>,
     #[serde(default)]
@@ -120,6 +121,12 @@ pub struct HoldingEvidence {
     #[serde(default)]
     pub manual_rank: Option<MemberRank>,
     pub layers: Vec<sepika_design_jp::secondary::holding_ds::LayerComparison>,
+}
+
+impl HoldingEvidence {
+    pub fn verdict(&self) -> Option<bool> {
+        self.capacity_review.as_ref()?.verdict()
+    }
 }
 
 #[derive(Default)]
@@ -549,9 +556,7 @@ impl HoldingDemand<'_> {
             }
         }
 
-        use sepika_design_jp::secondary::rc_column_evaluation::{
-            through_bar_adoption, through_bar_checks,
-        };
+        use sepika_design_jp::secondary::rc_column_evaluation::through_bar_checks;
         let through_bars = if ds_point.through_bar_bond {
             through_bar_checks(evaluation_model, &layers, [ds_record, capacity_record])
         } else {
@@ -572,6 +577,7 @@ impl HoldingDemand<'_> {
             point: ds_point,
             failure_step,
             wall_break,
+            other_collapse: earlier_other_collapse.is_some(),
             frame: input.frame,
             manual_rank: input.manual_rank,
             steel_checks: input
@@ -580,7 +586,8 @@ impl HoldingDemand<'_> {
             wall_structure: input.wall_structure,
             column_unavailable: input.column_unavailable,
             column_ranks: input.column_ranks,
-            bond_for: &|id| through_bar_adoption(&through_bars, id, (input.bond_for)(id)),
+            through_bars: &through_bars,
+            bond_for: input.bond_for,
         }
         .evaluate(&layers, &above_ground_indices, &layer_forces)?;
         output.wall_details = std::mem::take(&mut evaluated.wall_details);
@@ -624,64 +631,41 @@ impl HoldingDemand<'_> {
                     })
                     .collect::<Result<Vec<_>, String>>()
             };
-        let verify = ds_point.verified_story_capacity
-            && include_noncollapsed
-            && rc_wall_failure.is_some_and(|w| w.step == ds_step)
-            && earlier_other_collapse.is_none()
-            && input.manual_rank.is_none()
-            && ds_point.use_resisting_forces;
-        let bond_held = evaluated.bond_held();
+        let comparison_indices = std::mem::take(&mut evaluated.comparison_indices);
+        let review = evaluated.review.take();
         let groups = std::mem::take(&mut evaluated.groups);
         let member_ranks = evaluated.member_ranks().to_vec();
         let assessment = evaluated.compare_layers(
-            layers
-                .iter()
-                .filter(|l| {
-                    if verify {
-                        is_above_ground(l)
-                    } else {
-                        above_ground_indices.contains(&l.index)
-                    }
-                })
-                .map(|layer| {
-                    let i = layer.index;
-                    CapacityLayer {
-                        index: i,
-                        shape: metrics[i].shape.clone(),
-                        qu_n: capacity_layer_forces
-                            .get(i)
-                            .ok_or_else(|| "評価点の層数が現在モデルと一致しません".to_string())
-                            .and_then(|force| force.as_ref().map(|f| f.qu_n).map_err(Clone::clone)),
-                        qud_n: qud[i],
-                        drift_mm: capacity_curve.story_drift[i],
-                        height_mm: layer.height,
-                    }
-                }),
+            comparison_indices.iter().map(|&i| {
+                let layer = &layers[i];
+                CapacityLayer {
+                    index: i,
+                    shape: metrics[i].shape.clone(),
+                    qu_n: capacity_layer_forces
+                        .get(i)
+                        .ok_or_else(|| "評価点の層数が現在モデルと一致しません".to_string())
+                        .and_then(|force| force.as_ref().map(|f| f.qu_n).map_err(Clone::clone)),
+                    qud_n: qud[i],
+                    drift_mm: capacity_curve.story_drift[i],
+                    height_mm: layer.height,
+                }
+            }),
             capacity_point.step,
             &format!("{view_dir:?}{}", sign.label()),
             capacity_po.termination
                 == sepika_solver::nonlinear::pushover::PushoverTermination::TargetReached,
         );
-        let verified = ds_point.verified_story_capacity.then(|| {
-            if !verify
-                || !evaluation_model.stress_cfg.rc_brittle
-                    [sepika_solver::nonlinear::pushover::brittle_index(view_dir, sign)]
-                .members
-                .is_empty()
-            {
-                return Err("壁破壊時の評価点または脆性部材の取扱いを確認してください".to_string());
-            }
-            sepika_design_jp::secondary::holding_ds::verified_capacity(
+        let capacity_review = review.map(|r| {
+            r.finish(
                 &assessment.layers,
                 &through_bars,
                 [(po, ds_step), (capacity_po, capacity_point.step)],
                 input.steel_checks,
-                bond_held,
             )
         });
         let evidence = output.evidence.insert(HoldingEvidence {
-            verified,
-            through_bars,
+            capacity_review,
+            through_bar_results: through_bars,
             groups,
             history: input.record_history.then(|| {
                 HoldingHistory::collect(
@@ -704,21 +688,15 @@ impl HoldingDemand<'_> {
         });
         output.shortfalls = assessment.shortfalls;
         let (mut result, story_ranks) = assessment.result?;
-        let above_ground = if verify {
-            layers.iter().filter(|l| is_above_ground(l)).collect()
-        } else {
-            above_ground
-        };
-        let above_ground_indices: Vec<_> = above_ground.iter().map(|layer| layer.index).collect();
-        let ds_forces = forces_at_selected_layers(&above_ground_indices, &evidence.ds.forces)?;
+        let ds_forces = forces_at_selected_layers(&comparison_indices, &evidence.ds.forces)?;
         let capacity_forces =
-            forces_at_selected_layers(&above_ground_indices, &evidence.capacity.forces)?;
-        for (story, layer) in result.stories.iter_mut().zip(&above_ground) {
-            story.story = layer.top;
+            forces_at_selected_layers(&comparison_indices, &evidence.capacity.forces)?;
+        for (story, &i) in result.stories.iter_mut().zip(&comparison_indices) {
+            story.story = layers[i].top;
         }
         output.source = Some(HoldingCapacitySource {
             direction: view_dir,
-            qu_steps: vec![Some(capacity_point.step); above_ground.len()],
+            qu_steps: vec![Some(capacity_point.step); comparison_indices.len()],
             response_step: Some(ds_step),
             ds_point: ds_point.clone(),
             capacity_point: capacity_point.clone(),

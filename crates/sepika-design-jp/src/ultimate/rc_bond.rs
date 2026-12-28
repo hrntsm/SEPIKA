@@ -714,6 +714,11 @@ pub struct RcUltimateBondStress {
 }
 
 impl RcUltimateBondStress {
+    /// 付着検定比。付着強度は正の値を前提とする。
+    pub fn ratio(self) -> f64 {
+        self.demand_mpa / self.capacity_mpa
+    }
+
     /// 付着余裕度。需要が0の場合は正の無限大。
     pub fn margin(self) -> f64 {
         if self.demand_mpa == 0.0 {
