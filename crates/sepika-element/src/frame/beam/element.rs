@@ -38,6 +38,8 @@ pub struct BeamElement {
     ///
     /// 解放端のねじりモーメントは 0 になる。
     pub torsion_release: [bool; 2],
+    /// 間柱の元材端ごとの局所並進・回転の接続指定。内部端は全成分を接続する。
+    pub post_restraints: Option<[[bool; 6]; 2]>,
     /// 線形応答とCMQ図でのみ、大梁の部材荷重を節点間全長で換算する。
     pub full_span_girder_loads: bool,
     pub eval_sections: Vec<f64>,

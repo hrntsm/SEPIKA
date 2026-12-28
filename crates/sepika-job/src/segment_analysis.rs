@@ -240,7 +240,8 @@ pub(crate) fn prepare_segments(
         .linear_frame_topology()
         .map_err(JobError::InvalidInput)?;
     let mut work = input.clone();
-    let connections = std::mem::take(&mut work.frame_connections);
+    work.frame_connections
+        .retain(|c| matches!(c, sepika_core::model::FrameConnection::Post { .. }));
     let report = crate::prepare::prepare_linear_members(&mut work, settings)?;
     if report.nodes_renumbered
         || input.nodes.len() > work.nodes.len()
@@ -262,7 +263,7 @@ pub(crate) fn prepare_segments(
             "準備計算で節点・部材の対応が変わったため区間を特定できません".into(),
         ));
     }
-    work.frame_connections = connections;
+    work.frame_connections.clone_from(&input.frame_connections);
     Ok((work, report))
 }
 

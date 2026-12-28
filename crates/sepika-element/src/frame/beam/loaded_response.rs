@@ -67,7 +67,13 @@ impl BeamElement {
         };
         let tangent = std::array::from_fn(|i| std::array::from_fn(|j| raw.get(i, j)));
         let mut connection = match connection {
+            Some(_) if self.post_restraints.is_some() => {
+                return Err("間柱の個別拘束と壁側柱の解放は併用できません".into())
+            }
             Some(connection) => connection,
+            None if self.post_restraints.is_some() => {
+                ReleaseConnection::free_components(&self.end_releases())
+            }
             None => ReleaseConnection::from_end_conditions(
                 self.end_cond,
                 self.torsion_release,

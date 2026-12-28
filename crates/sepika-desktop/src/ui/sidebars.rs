@@ -384,6 +384,23 @@ impl Controls<'_, '_> {
                             .bg(rgb(c.mint)),
                         );
                     }
+                    FrameConnection::Post { member, .. } if member.index() == el => {
+                        box_ = box_.child(bold("間柱　柱として解析"));
+                        for k in 0..2 {
+                            let a = crate::editing::attributes::Property::PostEnd(k);
+                            if let Ok(f) = a.fields(s, 0) {
+                                box_ = box_.child(
+                                    self.button(
+                                        format!("{}　{}", a.name(), f.caption),
+                                        Action::Build(Build::Begin(Tool::Attribute(a))),
+                                        false,
+                                    )
+                                    .w_full()
+                                    .bg(rgb(c.mint)),
+                                );
+                            }
+                        }
+                    }
                     FrameConnection::Crossing {
                         members,
                         transfer,
@@ -506,6 +523,13 @@ impl Controls<'_, '_> {
                     )
                     .child(div().text_size(px(12.)).child(field.caption));
             }
+            if m.kind == "間柱" {
+                box_ = box_.child(bold("荷重のみ伝達"));
+                if let Ok(f) = PostShare.fields(s, 0) {
+                    box_ = box_.child(f.caption);
+                    attrs.push(PostShare);
+                }
+            }
             if m.kind == "ブレース" && m.sections[1].is_some() {
                 attrs.push(BraceJoint);
                 if let Ok(f) = BraceJoint.fields(s, 0) {
@@ -571,6 +595,15 @@ impl Controls<'_, '_> {
                                 part.area_mm2 / 1e6,
                                 connected(part.connected)
                             )));
+                            for (side, label) in crate::editing::wall::SIDES.iter().enumerate() {
+                                for [a, b] in g.contacts_mm(part, side) {
+                                    box_ = box_.child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .child(format!("{label}　{a:.0} ～ {b:.0} mm")),
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -591,7 +624,48 @@ impl Controls<'_, '_> {
                         .wall_layout(id)
                         .is_some_and(|l| !l.rectangles_mm.is_empty())
                 {
-                    attrs.push(Rectangles);
+                    box_ = box_.child(row().children([Strip, Rectangles].map(|a| {
+                        self.button(
+                            a.name(),
+                            Action::Build(Build::Begin(Tool::Attribute(a))),
+                            false,
+                        )
+                        .flex_1()
+                        .bg(rgb(c.mint))
+                    })));
+                    box_ = box_.child(
+                        div()
+                            .text_size(px(12.))
+                            .child("腰壁・垂れ壁・方立壁　直接配置は層加算の自動認識外"),
+                    );
+                }
+                if let Ok(f) = Pier.fields(s, 0) {
+                    let widths = report
+                        .pier_widths_mm
+                        .iter()
+                        .map(|v| format!("{v:.0}"))
+                        .collect::<Vec<_>>();
+                    if !widths.is_empty() || f.mode != 0 || report.intended == Some(false) {
+                        box_ = box_.child(div().text_size(px(12.)).child(format!(
+                            "開口間の方立壁 {} 区間　{}　{}",
+                            widths.len(),
+                            if widths.is_empty() {
+                                String::new()
+                            } else {
+                                format!("幅 {} mm", widths.join("・"))
+                            },
+                            f.labels[f.mode]
+                        )));
+                        box_ = box_.child(
+                            self.button(
+                                "方立壁の層加算",
+                                Action::Build(Build::Begin(Tool::Attribute(Pier))),
+                                false,
+                            )
+                            .w_full()
+                            .bg(rgb(c.mint)),
+                        );
+                    }
                 }
             }
             if m.slab.is_some() {

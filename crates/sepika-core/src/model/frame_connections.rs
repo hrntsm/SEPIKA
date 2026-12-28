@@ -37,6 +37,11 @@ impl BraceShape {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FrameConnection {
+    /// 柱として解く間柱。i・j 端の局所 x,y,z 並進と同順の回転。true は接続。
+    Post {
+        member: ElemId,
+        restrained: [[bool; 6]; 2],
+    },
     /// 2 本の j 端を同じ取付節点とする。
     BracePair {
         members: [ElemId; 2],
@@ -217,6 +222,13 @@ impl Model {
         Ok(changed)
     }
 
+    pub fn post_restraints(&self, id: ElemId) -> Option<[[bool; 6]; 2]> {
+        self.frame_connections.iter().find_map(|c| match c {
+            FrameConnection::Post { member, restrained } if *member == id => Some(*restrained),
+            _ => None,
+        })
+    }
+
     /// 建物を変更せずに、入力節点と交差節点を共有する線材の接続関係を返す。
     pub fn frame_topology(&self) -> Result<FrameTopology, String> {
         let mut result = FrameTopology {
@@ -224,11 +236,41 @@ impl Model {
             ..Default::default()
         };
         let mut cuts: BTreeMap<ElemId, Vec<NodeId>> = BTreeMap::new();
+        let mut posts = BTreeSet::new();
         let mut paired = BTreeSet::new();
         let mut pairs = BTreeSet::new();
         let mut attached = BTreeSet::new();
         for c in &self.frame_connections {
             match c {
+                FrameConnection::Post {
+                    member,
+                    restrained: [i, j],
+                } => {
+                    let [a, b] = self.input_line(*member, ElementKind::Beam)?;
+                    let e = &self.elements[member.index()];
+                    if !posts.insert(*member)
+                        || (a[0] - b[0]).hypot(a[1] - b[1]) > EPS_MM
+                        || a[2] >= b[2]
+                        || e.end_offsets_mm != [[0.; 3]; 2]
+                        || e.end_cond != [EndCondition::Fixed; 2]
+                        || self
+                            .element_section(e)
+                            .is_some_and(|s| s.frame_use != Some(FrameSectionUse::Column))
+                    {
+                        return Err(format!("間柱 #{} は下端から上端へ向かう偏心のない柱とし、材端条件は間柱の接続で指定してください",member.0));
+                    }
+                    // 曲げの各面で剛体の並進と回転をともに拘束する。両端自由ねじりは独立に処理する。
+                    if !(i[0] || j[0])
+                        || [(1, 5), (2, 4)]
+                            .into_iter()
+                            .any(|(v, r)| !(i[v] || j[v]) || !(i[v] && j[v] || i[r] || j[r]))
+                    {
+                        return Err(format!(
+                            "間柱 #{} の端部拘束では剛体移動が残ります",
+                            member.0
+                        ));
+                    }
+                }
                 FrameConnection::BracePair { members, .. } => {
                     for &m in members {
                         self.input_line(m, ElementKind::Brace)?;
@@ -473,6 +515,13 @@ impl Model {
             return Ok(());
         }
         let topology = self.linear_frame_topology()?;
+        if self
+            .frame_connections
+            .iter()
+            .any(|c| matches!(c, FrameConnection::Post { .. }))
+        {
+            return Err("間柱の材端拘束には区間対応の線形応力解析を使用してください".into());
+        }
         if topology.segments.values().any(|parts| parts.len() > 1) {
             return Err("中間節点を含むモデルは一本単位の検定・非線形応答が未検証です。区間対応の線形応力解析を使用してください".into());
         }

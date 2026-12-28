@@ -77,7 +77,24 @@ pub fn opening_piers(model: &Model) -> Vec<OpeningPier> {
             continue;
         }
         let xy = |s: f64| [a[0] + g.ex_bottom[0] * s, a[1] + g.ex_bottom[1] * s];
+        let split = if model.wall_layout(p.id).is_some_and(|l| l.divided()) {
+            let Ok(diagram) = model.wall_diagram(p) else {
+                continue;
+            };
+            Some(diagram)
+        } else {
+            None
+        };
         for [lo, hi] in opening_pier_ranges_mm(&rects) {
+            // 水平スリットは開口または外周まで続くので、横切る開口間は上下に連続しない。
+            if split.as_ref().is_some_and(|d| {
+                d.slits.iter().any(|&[u, v]| {
+                    let x = |q: [f64; 3]| (q[0] - d.corners[0][0]).hypot(q[1] - d.corners[0][1]);
+                    u[2] == v[2] && x(u).min(x(v)) < hi - 1e-6 && x(u).max(x(v)) > lo + 1e-6
+                })
+            }) {
+                continue;
+            }
             result.push(OpeningPier {
                 plate: p.id,
                 story: layer.top,

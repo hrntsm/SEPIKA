@@ -88,7 +88,11 @@ pub fn self_weight_case_content(
                 let [ci, cj] = model
                     .primary_frame_axis_ends(elem)?
                     .unwrap_or([model.nodes[ni].coord, model.nodes[nj].coord]);
+                // 鉛直滑り端の節点に自重を直接渡さず、軸方向の分布荷重を間柱で受ける。
                 let lumped_column = is_column
+                    && model
+                        .post_restraints(elem.id)
+                        .is_none_or(|ends| ends.iter().all(|v| v[0]))
                     && (elem.end_offsets_mm == [[0.0; 3]; 2] || (ci[0] == cj[0] && ci[1] == cj[1]));
                 if lumped_column {
                     let bottom = if ci[2] <= cj[2] { ni } else { nj };

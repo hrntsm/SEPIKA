@@ -293,7 +293,9 @@ impl Mesh {
             let reinforced = input.stress_cfg.rc_frame_stiffness.slit
                 != sepika_core::model::SlitStiffness::WeightOnly
                 && spans.iter().any(|s| s.wall_planes.contains(&true));
-            let parent = if (split || reinforced) && original.kind == ElementKind::Beam {
+            let parent = if (split || reinforced || input.post_restraints(member).is_some())
+                && original.kind == ElementKind::Beam
+            {
                 let beam = BeamElement::try_new(original, input)?;
                 if split
                     && beam.full_span_girder_loads

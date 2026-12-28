@@ -16,6 +16,10 @@ pub enum Property {
     Alignment,
     Bars,
     Rectangles,
+    Strip,
+    Pier,
+    PostShare,
+    PostEnd(usize),
 }
 
 impl Property {
@@ -35,11 +39,28 @@ impl Property {
             Self::WallLoads => "開口重量・仕上げ",
             Self::Alignment => "壁位置",
             Self::Bars => "開口補強筋",
-            Self::Rectangles => "雑壁を直接配置",
+            Self::Rectangles => "矩形一覧",
+            Self::Strip => "雑壁を追加",
+            Self::Pier => "方立壁の層加算",
+            Self::PostShare => "下端負担率",
+            Self::PostEnd(0) => "下端接続",
+            Self::PostEnd(_) => "上端接続",
         }
     }
     pub fn help(self) -> &'static str {
         match self {
+            Self::Strip => {
+                "腰壁は下梁、垂れ壁は上梁からの高さ。始端からの距離,幅,高さ（mm）。全高の方立壁は距離,幅。初回は壁全面を指定部分に置換。修正・削除は矩形一覧で行います。"
+            }
+            Self::Pier => {
+                "同じ層の自動認識した方立壁すべてに適用。単位面積当たりの水平剛性（N/mm³）または基準柱の部材番号,倍率（1以上）。偏心率・剛性率だけに加算します。"
+            }
+            Self::PostEnd(_) => {
+                "チェックした局所成分は梁の節点に接続、外すと解放。x は鉛直上向き。鋼柱で個別に解放した場合は座屈長さを直接指定してください。"
+            }
+            Self::PostShare => {
+                "間柱が受ける鉛直荷重の下端負担率（0～100％）。残りは上端へ渡します。空欄で未指定。"
+            }
             Self::Buckling => {
                 "強軸,弱軸 の順で座屈長さを mm で入力。例 -,3500。- は既定、空欄で両軸を既定に戻します。交差部の設定では自動短縮しません。"
             }
@@ -84,6 +105,45 @@ impl Property {
         let (model, m) = target(s)?;
         let mut f = Fields::default();
         match self {
+            Self::PostEnd(k) => {
+                let id = primary(model, m)?.id;
+                let mask = model
+                    .post_restraints(id)
+                    .ok_or_else(|| anyhow!("柱として解析する間柱を選択してください"))?[k];
+                f.labels = ["並進 x", "並進 y", "並進 z", "回転 x", "回転 y", "回転 z"]
+                    .map(String::from)
+                    .to_vec();
+                f.checked[..6].copy_from_slice(&mask);
+                f.caption = if mask == [true; 6] {
+                    "剛接".into()
+                } else {
+                    format!(
+                        "解放 {}",
+                        f.labels
+                            .iter()
+                            .zip(mask)
+                            .filter_map(|(n, on)| (!on).then_some(n.as_str()))
+                            .collect::<Vec<_>>()
+                            .join("・")
+                    )
+                };
+            }
+            Self::PostShare => {
+                let post = post(model, m)?;
+                let lower = post
+                    .vertical_post_lower_end(model)
+                    .ok_or_else(|| anyhow!("両端支持の鉛直間柱を選択してください"))?;
+                f.caption = if let Some(shares) = post.gravity_end_shares {
+                    f.input = (100. * shares[lower]).to_string();
+                    format!(
+                        "下端 {:.2}％　上端 {:.2}％",
+                        100. * shares[lower],
+                        100. * shares[1 - lower]
+                    )
+                } else {
+                    "下端負担率 未指定".into()
+                };
+            }
             Self::Buckling => {
                 let elem = primary(model, m)?;
                 let attr = model.steel_design_attrs.iter().find(|a| a.elem == elem.id);
@@ -236,6 +296,15 @@ fn primary<'a>(model: &'a Model, m: &Member) -> Result<&'a ElementData> {
 fn end_node(model: &Model, m: &Member, side: usize) -> Result<NodeId> {
     Ok(primary(model, m)?.nodes[side])
 }
+fn post<'a>(model: &'a Model, m: &Member) -> Result<&'a SecondaryMember> {
+    let Some(SupportMemberId::Secondary(id)) = m.support else {
+        bail!("二次部材の間柱を選択してください")
+    };
+    model
+        .secondary_member(id)
+        .filter(|p| p.kind == SecondaryMemberKind::Post)
+        .ok_or_else(|| anyhow!("間柱がありません"))
+}
 fn wall<'a>(model: &'a Model, m: &Member) -> Result<&'a WallPlate> {
     m.wall
         .and_then(|id| model.wall_plate(id))
@@ -264,6 +333,54 @@ pub fn edit(
         ..Default::default()
     };
     let detail = match property {
+        Property::PostEnd(k) => {
+            let id = primary(model, m)?.id;
+            let mut links = model.frame_connections.clone();
+            let ends = links
+                .iter_mut()
+                .find_map(|c| match c {
+                    FrameConnection::Post { member, restrained } if *member == id => {
+                        Some(restrained)
+                    }
+                    _ => None,
+                })
+                .ok_or_else(|| anyhow!("間柱の接続先を確認してください"))?;
+            ensure!(ends[k] != flags[..6], "変更はありません");
+            ends[k].copy_from_slice(&flags[..6]);
+            let description = ["x", "y", "z", "θx", "θy", "θz"]
+                .into_iter()
+                .zip(ends[k])
+                .filter_map(|(label, on)| on.then_some(label))
+                .collect::<Vec<_>>()
+                .join("・");
+            let cmd = SetFrameConnections(links);
+            if let Some(reason) = cmd.apply_candidate(&mut model.clone()).rejection() {
+                bail!("{reason}")
+            }
+            d.ops.push(Box::new(cmd));
+            format!("接続 {description}")
+        }
+        Property::PostShare => {
+            let post = post(model, m)?;
+            let cmd = if input.trim().is_empty() {
+                SetPostGravityEndShares {
+                    member: post.id,
+                    shares: None,
+                }
+            } else {
+                let [v] = numbers(input)?;
+                ensure!((0.0..=100.0).contains(&v), "下端負担率は0～100％です");
+                SetPostGravityEndShares::from_lower_share(model, post, v / 100.)
+                    .ok_or_else(|| anyhow!("鉛直間柱を指定してください"))?
+            };
+            ensure!(post.gravity_end_shares != cmd.shares, "変更はありません");
+            d.ops.push(Box::new(cmd));
+            if input.trim().is_empty() {
+                "未指定".into()
+            } else {
+                format!("下端 {input}％")
+            }
+        }
         Property::Buckling => {
             let elem = primary(model, m)?.id;
             ensure!(

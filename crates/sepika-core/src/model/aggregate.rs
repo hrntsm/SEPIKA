@@ -1535,7 +1535,8 @@ impl Model {
         }
         for c in &mut self.frame_connections {
             match c {
-                FrameConnection::Attachment { host, .. } => f(host),
+                FrameConnection::Post { member: host, .. }
+                | FrameConnection::Attachment { host, .. } => f(host),
                 FrameConnection::Crossing { members, .. }
                 | FrameConnection::BracePair { members, .. } => members.iter_mut().for_each(&mut f),
             }

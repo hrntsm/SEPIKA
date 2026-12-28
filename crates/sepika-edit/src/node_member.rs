@@ -814,7 +814,7 @@ impl EditCommand for DeleteMember {
         }
         let removed = model.elements.remove(idx);
         model.frame_connections.retain(|c| {
-            !matches!(
+            !matches!(c,FrameConnection::Post{member,..} if *member==self.id) && !matches!(
                 c,FrameConnection::Crossing{members,..} | FrameConnection::BracePair{members,..} if members.contains(&self.id)
             )
         });

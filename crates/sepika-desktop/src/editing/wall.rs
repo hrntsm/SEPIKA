@@ -14,6 +14,19 @@ pub const CUTS: [&str; 8] = [
     "右上から右",
 ];
 
+fn pier_layer(model: &Model, w: &WallPlate) -> Result<(StoryId, String)> {
+    let g = model.wall_diagram(w).map_err(anyhow::Error::msg)?;
+    model
+        .layers()
+        .into_iter()
+        .find(|l| {
+            model.on_diaphragm_level(l.bottom, g.corners[0][2])
+                && model.on_diaphragm_level(l.top, g.corners[2][2])
+        })
+        .map(|l| (l.top, l.name))
+        .ok_or_else(|| anyhow!("階高に一致する壁を選択してください"))
+}
+
 pub fn fields(model: &Model, w: &WallPlate, p: Property, index: usize) -> Result<Fields> {
     let mut f = Fields::default();
     let [a, b] = w
@@ -23,6 +36,31 @@ pub fn fields(model: &Model, w: &WallPlate, p: Property, index: usize) -> Result
     let layout = model.wall_layout(w.id).unwrap_or(&empty);
     f.caption = format!("始端 #{} → #{}　開口 {} か所", a.0, b.0, w.openings.len());
     match p {
+        Strip => {
+            f.labels = ["腰壁", "垂れ壁", "方立壁（全高）"]
+                .map(String::from)
+                .to_vec();
+            f.caption
+                .push_str(&format!("　直接配置 {} 枚", layout.rectangles_mm.len()));
+        }
+        Pier => {
+            let (story, name) = pier_layer(model, w)?;
+            f.caption = format!("{name}層全体　開口間の方立壁");
+            f.labels = ["認識のみ", "単位面積剛性", "基準柱と倍率"]
+                .map(String::from)
+                .to_vec();
+            match model.stress_cfg.irregularity.opening_piers.get(&story) {
+                Some(WallStiffnessBasis::UnitArea { n_per_mm3 }) => {
+                    f.mode = 1;
+                    f.input = n_per_mm3.to_string();
+                }
+                Some(WallStiffnessBasis::Column { element, factor }) => {
+                    f.mode = 2;
+                    f.input = format!("{},{}", element.0, factor);
+                }
+                None => {}
+            }
+        }
         Slit => {
             f.labels = vec![
                 format!("柱際 #{}", a.0),
@@ -283,6 +321,90 @@ pub fn edit(
     let mut layout = before.clone();
     let input = input.trim();
     match p {
+        Pier => {
+            let (story, name) = pier_layer(model, &w)?;
+            let mut settings = model.stress_cfg.irregularity.clone();
+            let description = match mode {
+                0 => {
+                    settings.opening_piers.remove(&story);
+                    "認識のみ".to_owned()
+                }
+                1 => {
+                    let [n_per_mm3] = numbers(input)?;
+                    ensure!(n_per_mm3 > 0., "正の水平剛性を入力してください");
+                    settings
+                        .opening_piers
+                        .insert(story, WallStiffnessBasis::UnitArea { n_per_mm3 });
+                    format!("{n_per_mm3} N/mm³")
+                }
+                2 => {
+                    let (id, v) = input
+                        .split_once([',', '、'])
+                        .ok_or_else(|| anyhow!("柱番号,倍率 を入力してください"))?;
+                    let element = ElemId(id.trim().trim_start_matches('#').parse()?);
+                    let [factor] = numbers(v)?;
+                    ensure!(
+                        factor >= 1.
+                            && model
+                                .element(element)
+                                .and_then(|e| model.element_section(e))
+                                .is_some_and(|s| s.frame_use == Some(FrameSectionUse::Column)),
+                        "基準柱と1以上の倍率を確認してください"
+                    );
+                    settings
+                        .opening_piers
+                        .insert(story, WallStiffnessBasis::Column { element, factor });
+                    format!("柱 #{} × {factor}", element.0)
+                }
+                _ => bail!("層加算の方法を選択してください"),
+            };
+            let count = sepika_app::wall_input::check_pier_settings(model, story, &settings)
+                .map_err(anyhow::Error::msg)?;
+            ensure!(
+                mode == 0 || count > 0,
+                "この層に上下梁まで連続する開口間の方立壁がありません"
+            );
+            ensure!(
+                settings != model.stress_cfg.irregularity,
+                "変更はありません"
+            );
+            return Ok(Draft {
+                ops: vec![Box::new(SetIrregularity(settings))],
+                select: vec![m.key.clone()],
+                text: format!(
+                    "{name}層全体　方立壁 {count} 区間　{description}　偏心率・剛性率のみ"
+                ),
+                ..Default::default()
+            });
+        }
+        Strip => {
+            let g = model.wall_diagram(wall).map_err(anyhow::Error::msg)?;
+            let h = g.height_mm;
+            let rect = match mode {
+                0 | 1 => {
+                    let [x, width, height] = numbers(input)?;
+                    ensure!(
+                        height > 0. && height < h,
+                        "高さは壁の全高未満の正値としてください"
+                    );
+                    if mode == 0 {
+                        [x, 0., x + width, height]
+                    } else {
+                        [x, h - height, x + width, h]
+                    }
+                }
+                2 => {
+                    let [x, width] = numbers(input)?;
+                    ensure!(
+                        x > 0. && x + width < g.width_mm,
+                        "方立壁は両側の柱から離してください"
+                    );
+                    [x, 0., x + width, h]
+                }
+                _ => bail!("壁の種類を選択してください"),
+            };
+            layout.rectangles_mm.push(rect);
+        }
         Opening => opening(model, &mut w, &mut layout, mode, input)?,
         Slit => {
             w.slit = WallSlit {

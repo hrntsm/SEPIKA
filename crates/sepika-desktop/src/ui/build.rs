@@ -27,6 +27,8 @@ pub(super) enum Command {
     Section(Option<SectionId>),
     Choice(usize),
     Direction(bool),
+    PostMode(bool),
+    PostPreset([bool; 6]),
     Continuous,
     Target(usize),
     Apply,
@@ -60,6 +62,7 @@ pub(super) struct Editor {
     mode: usize,
     continuous: bool,
     y_direction: bool,
+    frame_post: bool,
     targets: [bool; 4],
     target: usize,
     draft: Draft,
@@ -184,6 +187,9 @@ impl Editor {
     }
     fn usage(&self, s: &State) -> Option<FrameSectionUse> {
         let t = self.tool?;
+        if t == Tool::Post && self.frame_post {
+            return Some(FrameSectionUse::Column);
+        }
         if matches!(t, Tool::Assign | Tool::Ends) {
             editing::member_usage(&s.project, &s.project.members[s.selected?])
         } else {
@@ -659,6 +665,11 @@ impl Shell {
             }
             Toggle(i) => self.editor.targets[i] = !self.editor.targets[i],
             Direction(y) => self.editor.y_direction = y,
+            PostMode(frame) => {
+                self.editor.frame_post = frame;
+                self.editor.set_section_for_story(&self.state);
+            }
+            PostPreset(fixed) => self.editor.fields.checked[..6].copy_from_slice(&fixed),
             Continuous => {
                 self.editor.continuous = !self.editor.continuous;
                 return Ok("連続配置を切り替えました".into());
@@ -944,7 +955,14 @@ impl Shell {
         let e = &mut self.editor;
         let m = self.state.project.model();
         if matches!(t, Tool::Beam | Tool::Post) {
-            e.draft = editing::divide(m, r, e.section, e.mode, !e.y_direction)?;
+            e.draft = if t == Tool::Post {
+                let distance = (!self.command.trim().is_empty())
+                    .then(|| self.command.trim().parse::<f64>())
+                    .transpose()?;
+                editing::divide_members(m, r, e.section, e.mode, false, e.frame_post, distance)?
+            } else {
+                editing::divide(m, r, e.section, e.mode, !e.y_direction)?
+            };
         } else {
             let mut areas = e.areas.clone();
             if let Some(i) = areas.iter().position(|&a| a == r.id) {
@@ -1281,7 +1299,24 @@ impl Controls<'_, '_> {
                         },
                     )));
                 }
-            } else if matches!(a, Property::Slit | Property::Support(_)) {
+            } else if matches!(
+                a,
+                Property::Slit | Property::Support(_) | Property::PostEnd(_)
+            ) {
+                if matches!(a, Property::PostEnd(_)) {
+                    box_ = box_.child(
+                        row().children(
+                            [
+                                ("剛接", [true; 6]),
+                                ("ピン", [true, true, true, false, false, false]),
+                                ("鉛直滑り", [false, true, true, false, false, false]),
+                            ]
+                            .map(|(label, mask)| {
+                                btn(label, PostPreset(mask), e.fields.checked[..6] == mask).flex_1()
+                            }),
+                        ),
+                    );
+                }
                 for (j, chunk) in e.fields.labels.chunks(2).enumerate() {
                     box_ = box_.child(row().my(px(2.)).children(chunk.iter().enumerate().map(
                         |(k, label)| {
@@ -1338,9 +1373,12 @@ impl Controls<'_, '_> {
                     | Property::Support(_)
                     | Property::SlitFactors
                     | Property::Bars
+                    | Property::Strip
+                    | Property::PostShare
                     | Property::Rectangles
                     | Property::WallLoads
-            ) || (a == Property::Weight && e.mode == 4)
+            ) || (a == Property::Pier && e.mode != 0)
+                || (a == Property::Weight && e.mode == 4)
                 || (a == Property::Alignment && e.mode == 1)
                 || (a == Property::Zone && e.mode == 0)
             {
@@ -1570,6 +1608,12 @@ impl Controls<'_, '_> {
                 .child(btn("寸法を消去", Clear, false));
         }
         if matches!(t, Tool::Beam | Tool::Post) {
+            if t == Tool::Post {
+                box_=box_.child(row().children([("荷重のみ伝達",false),("柱として解析",true)].map(|(label,on)|btn(label,PostMode(on),e.frame_post==on).flex_1())))
+                .child(tip(if e.frame_post{"上下の梁に節点を設け、柱断面で解析。初期は両端剛接。配置後に各端の接続を変更できます。"}else{"壁面内の荷重と自重を伝達。配置後に下端負担率を指定してください。"}))
+                .child(tip("1本だけ置くときは X（同じなら Y）の小さい側からの距離 mm を入力し、領域を選択。空欄で等分。"))
+                .child(tip(input)).child(btn("距離を消去",Clear,false));
+            }
             box_ = box_.child(bold("等分数")).child(row().children(
                 (2..=5).map(|n| btn(&format!("1/{n}"), Choice(n), e.mode == n).flex_1()),
             ));
@@ -1669,7 +1713,9 @@ impl Controls<'_, '_> {
             && !(matches!(t, Tool::Slab | Tool::Wall) && e.mode != 0)
         {
             box_ = box_.child(bold("断面・符号").mt(px(7.)).mb(px(5.)));
-            if !matches!(t, Tool::Slab | Tool::Wall | Tool::Edge) {
+            if !(matches!(t, Tool::Slab | Tool::Wall | Tool::Edge)
+                || t == Tool::Post && e.frame_post)
+            {
                 box_ = box_.child(
                     btn(
                         if t == Tool::Ends {

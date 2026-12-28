@@ -85,6 +85,12 @@ X形の交差部では力の伝達が有効な場合に面内変位を解く。�
 
 [集約](../../crates/sepika-app/src/app/ratio_preview.rs)・[表示](../../crates/sepika-desktop/src/ui/ratios.rs)・[検証](../v_and_v/解析区間の線形応答.md)
 
+## 間柱と雑壁
+
+- 既定の「荷重のみ伝達」は小梁と同じ二次部材。鉛直間柱の下端負担率を入力する。「柱として解析」は上下の梁に節点を設け、柱として解析・検定する。両端の局所6成分を個別に指定できる。
+- 腰壁・垂れ壁は下梁・上梁からの高さ、方立壁は全高で直接配置できる。開口から分割する場合と同じ支持判定と取付区間の評価を使う。開口間の方立壁の層加算は層全体への指定。水平スリットを横切る区間を除外する。
+- [間柱の操作](../../docs/guide/model/wall-input/post.md)・[雑壁の操作](../../docs/guide/model/13_壁版の入力.md)・[ADR 0337](../adr/0337-post-wall-input.md)
+
 ## 実装参照
 
 - [準備と数値試験](../../crates/sepika-job/src/segment_analysis.rs)・[区間への配分と応答](../../crates/sepika-solver/src/statics/linear/segments.rs)・[従来の準備計算と検定への引渡しを止める試験](../../crates/sepika-job/src/prepare.rs)

@@ -26,6 +26,7 @@ fn make_test_beam() -> BeamElement {
         },
         rigid: RigidZone::default(),
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
+        post_restraints: None,
         torsion_release: [false, false],
         full_span_girder_loads: false,
         eval_sections: vec![0.0, 0.5, 1.0],
@@ -36,6 +37,79 @@ fn make_test_beam() -> BeamElement {
         committed_member_loads: Vec::new(),
         trial_member_loads: Vec::new(),
         local_stiffness_cache: std::sync::OnceLock::new(),
+    }
+}
+
+#[test]
+fn 間柱の鉛直滑りと両端ピンで軸荷重と直交荷重を別々の端に伝える() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
+    let mut beam = make_test_beam();
+    beam.j = 123456789.;
+    beam.post_restraints = Some([
+        [true, true, true, false, false, false],
+        [false, true, true, false, false, false],
+    ]);
+    beam.validate_stiffness().unwrap();
+    let loads = [
+        MemberLoad::manual(
+            beam.id,
+            [-1., 0., 0.],
+            MemberLoadKind::Distributed {
+                a: 0.,
+                b: 3000.,
+                w1: 2.,
+                w2: 2.,
+            },
+        ),
+        MemberLoad::manual(
+            beam.id,
+            [0., -1., 0.],
+            MemberLoadKind::Point { a: 750., p: 4000. },
+        ),
+    ];
+    let mut u = [0.; 12];
+    u[6] = 3.;
+    let result = beam.linear_load_response(&u, &loads).unwrap();
+    let f = result.physical_frame_end_force_global;
+    for (actual, expected) in f
+        .into_iter()
+        .zip([6000., 3000., 0., 0., 0., 0., 0., 1000., 0., 0., 0., 0.])
+    {
+        assert!((actual - expected).abs() < 1e-5, "{f:?}");
+    }
+    let k = beam.local_stiffness();
+    for i in 0..12 {
+        for j in 0..12 {
+            assert!(k.get(i, j).abs() < 1e-5);
+        }
+    }
+}
+
+#[test]
+fn 間柱の片側の一方向だけを解放し他方の曲げ拘束を保つ() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
+    let mut beam = make_test_beam();
+    let mut mask = [[true; 6]; 2];
+    mask[1][1] = false;
+    mask[1][5] = false;
+    beam.post_restraints = Some(mask);
+    let loads = [[0., -1., 0.], [0., 0., -1.]]
+        .map(|dir| MemberLoad::manual(beam.id, dir, MemberLoadKind::Point { a: 1500., p: 2000. }));
+    let f = beam
+        .linear_load_response(&[0.; 12], &loads)
+        .unwrap()
+        .physical_frame_end_force_global;
+    for (i, expected) in [
+        (1, 2000.),
+        (2, 1000.),
+        (4, 750000.),
+        (5, 3000000.),
+        (7, 0.),
+        (8, 1000.),
+        (10, 750000.),
+        (11, 0.),
+    ] {
+        assert!((f[i].abs() - expected).abs() < 1e-5, "{f:?}");
     }
 }
 

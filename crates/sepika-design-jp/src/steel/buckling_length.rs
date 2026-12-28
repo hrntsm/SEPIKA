@@ -7,6 +7,12 @@ use sepika_core::{
 
 /// 理想支持条件が確定する場合の座屈長さ係数と両端横補剛の有無。
 pub fn ideal_buckling_conditions(model: &Model, elem: &ElementData) -> Option<(f64, bool)> {
+    if model
+        .post_restraints(elem.id)
+        .is_some_and(|ends| ends != [[true; 6]; 2])
+    {
+        return None;
+    }
     let [i_id, j_id] = *elem.nodes.as_slice() else {
         return None;
     };
@@ -66,6 +72,12 @@ pub fn column_buckling_lengths_mm(
     std::array::from_fn(|axis| {
         if let Some(mm) = direct[axis] {
             return (mm.is_finite() && mm > 0.).then_some(mm);
+        }
+        if model
+            .post_restraints(elem.id)
+            .is_some_and(|ends| ends != [[true; 6]; 2])
+        {
+            return None;
         }
         let (axes, l_mm) = geometry(model, elem)?;
         if let Some((k, _)) = ideal {

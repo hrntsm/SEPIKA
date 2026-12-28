@@ -643,6 +643,7 @@ impl Shell {
                         let id = m.element?;
                         let e = &p.model().elements[id];
                         let hit = match connection {
+                            FrameConnection::Post { member, .. } => *member == e.id,
                             FrameConnection::Attachment { node, host, .. } => {
                                 e.id == *host || e.nodes.contains(node)
                             }

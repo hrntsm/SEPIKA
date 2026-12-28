@@ -91,6 +91,9 @@ impl Controls<'_, '_> {
                             ),
                             Some(Tool::Attachment(idx)),
                         ),
+                        FrameConnection::Post { member, .. } => {
+                            (format!("間柱 #{}　柱として解析", member.0), None)
+                        }
                         FrameConnection::BracePair { members, shape } => (
                             format!("{}　#{}・#{}", shape.label(), members[0].0, members[1].0),
                             None,

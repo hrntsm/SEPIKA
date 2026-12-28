@@ -168,6 +168,15 @@ pub fn build_elastic_segment(
         length,
         end_cond: data.end_cond,
         rigid: model.analysis_rigid_zone(data),
+        post_restraints: parent.post_restraints.map(|ends| {
+            std::array::from_fn(|k| {
+                if data.nodes[k] == parent.nodes[k] {
+                    ends[k]
+                } else {
+                    [true; 6]
+                }
+            })
+        }),
         torsion_release: [
             parent.torsion_release[0] && data.nodes[0] == parent.nodes[0],
             false,

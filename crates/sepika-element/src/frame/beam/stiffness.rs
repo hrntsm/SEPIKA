@@ -153,6 +153,15 @@ impl BeamElement {
     }
 
     pub(crate) fn end_releases(&self) -> SmallVec<[(usize, f64); 6]> {
+        if let Some(ends) = self.post_restraints {
+            return ends
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter(|&(k, fixed)| !fixed && (k % 6 != 3 || self.j > 0. && self.g > 0.))
+                .map(|(k, _)| (k, 0.))
+                .collect();
+        }
         crate::frame::prismatic::resolve_end_releases(
             &self.end_cond,
             self.torsion_release,

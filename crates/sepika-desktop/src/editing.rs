@@ -592,6 +592,18 @@ pub fn divide(
     divisions: usize,
     x_direction: bool,
 ) -> Result<Draft> {
+    divide_members(m, r, section, divisions, x_direction, false, None)
+}
+
+pub fn divide_members(
+    m: &Model,
+    r: &Region,
+    section: Option<SectionId>,
+    divisions: usize,
+    x_direction: bool,
+    frame_post: bool,
+    distance_mm: Option<f64>,
+) -> Result<Draft> {
     ensure!((2..=12).contains(&divisions), "等分数を確認してください");
     ensure!(
         r.points.len() == 4 && r.edges.len() == 4,
@@ -636,8 +648,22 @@ pub fn divide(
         }
     };
     let mut d = Draft::default();
-    for n in 1..divisions {
-        let t = n as f64 / divisions as f64;
+    let mut trial = frame_post.then(|| m.clone());
+    let mut fractions = (1..divisions)
+        .map(|n| n as f64 / divisions as f64)
+        .collect::<Vec<_>>();
+    if let Some(offset_mm) = distance_mm {
+        ensure!(post, "距離指定は間柱用です");
+        let [a, b] = [r.points[i], r.points[(i + 1) % 4]];
+        let width_mm = dist(a, b);
+        ensure!(
+            offset_mm > 0. && offset_mm < width_mm,
+            "間柱の位置は領域の内側を指定してください"
+        );
+        let u = offset_mm / width_mm;
+        fractions = vec![if a < b { u } else { 1. - u }];
+    }
+    for t in fractions {
         let mut anchors = [anchor(i, t), anchor(j, 1. - t)];
         let mut pts = vec![];
         for a in anchors {
@@ -649,6 +675,59 @@ pub fn divide(
         if post && pts[0][2] > pts[1][2] {
             anchors.reverse();
             pts.reverse()
+        }
+        if let Some(work) = &mut trial {
+            ensure!(
+                post && section
+                    .and_then(|id| m.section(id))
+                    .is_some_and(|s| s.frame_use == Some(FrameSectionUse::Column)),
+                "柱断面を指定してください"
+            );
+            let binding = |a: SecondaryMemberAnchor| -> Result<_> {
+                let SupportMemberId::Primary(id) = a.support else {
+                    bail!("上下の支持先を大梁としてください")
+                };
+                ensure!(m.is_girder(id), "上下の支持先を大梁としてください");
+                Ok(Some((id, AttachmentPosition::Ratio(a.position))))
+            };
+            let ends = [point_at(work, pts[0])?, point_at(work, pts[1])?];
+            ensure!(
+                ends.iter().zip(&pts).all(|(q, p)| dist(q.mm, *p) < 1e-6),
+                "間柱の取付先近くに別の節点があります"
+            );
+            ensure!(
+                !work.elements.iter().any(|e| e.nodes.len() == 2
+                    && ends
+                        .iter()
+                        .all(|q| q.node_id().is_ok_and(|id| e.nodes.contains(&id)))),
+                "同じ位置に部材があります"
+            );
+            let first = d.ops.len();
+            let member = ElemId(work.elements.len() as u32);
+            append_line(
+                work,
+                Tool::Column,
+                ends,
+                section,
+                [binding(anchors[0])?, binding(anchors[1])?],
+                &mut d,
+            )?;
+            for op in &d.ops[first..] {
+                if let Some(reason) = op.apply_candidate(work).rejection() {
+                    bail!("{reason}")
+                }
+            }
+            work.frame_connections.push(FrameConnection::Post {
+                member,
+                restrained: [[true; 6]; 2],
+            });
+            work.validate_frame_connections()
+                .map_err(anyhow::Error::msg)?;
+            d.ops.push(Box::new(SetFrameConnections(
+                work.frame_connections.clone(),
+            )));
+            d.lines.push(pts);
+            continue;
         }
         d.lines.push(pts);
         d.ops.push(Box::new(PlaceSecondaryMember {
@@ -667,13 +746,26 @@ pub fn divide(
         SupportMemberId::Primary(id) => format!("#{}", id.0),
         SupportMemberId::Secondary(id) => format!("{}{}", if post { "P" } else { "B" }, id.0),
     };
-    let length = dist(r.points[i], r.points[(i + 1) % 4]);
+    let role = if frame_post {
+        "柱として解析・両端剛接　"
+    } else if post {
+        "荷重のみ伝達　"
+    } else {
+        ""
+    };
+    let positions = distance_mm
+        .map(|v| format!("始端から {v:.1} mm"))
+        .unwrap_or_else(|| {
+            format!(
+                "1/{divisions} 等分　間隔 {:.1} mm",
+                dist(r.points[i], r.points[(i + 1) % 4]) / divisions as f64
+            )
+        });
     d.text = format!(
-        "1/{divisions} 等分　{} 本　支持 {}・{}　片側の間隔 {:.1} mm",
-        divisions - 1,
+        "{role}{positions}　{} 本　支持 {}・{}",
+        d.lines.len(),
         support(r.edges[i].0),
-        support(r.edges[j].0),
-        length / divisions as f64
+        support(r.edges[j].0)
     );
     Ok(d)
 }
@@ -2978,6 +3070,212 @@ mod tests {
             2
         );
     }
+    #[test]
+    fn 間柱の上下で梁を分割し柱検定と鉛直滑りを反映する() {
+        use crate::state::Selection;
+        let mut s = bay();
+        let m = s.project.model();
+        let id = ElemId(m.elements.len() as u32);
+        let nodes = m.nodes.len();
+        let r = regions(&s, View::Elevation).remove(0);
+        let d = divide_members(m, &r, Some(SectionId(1)), 2, false, true, Some(2800.)).unwrap();
+        s.project.commit(d.ops, "柱として解析").unwrap();
+        let m = s.project.model();
+        assert_eq!(m.nodes.len(), nodes + 2);
+        assert_eq!(m.posts().count(), 0);
+        assert_eq!(m.post_restraints(id), Some([[true; 6]; 2]));
+        let e = m.element(id).unwrap();
+        for (k, n) in e.nodes.iter().enumerate() {
+            assert_eq!(m.node(*n).unwrap().coord, [2800., 0., 3500. * k as f64]);
+            let parts = s
+                .project
+                .topology
+                .segments
+                .values()
+                .find(|v| v.len() == 2 && v[0].nodes[1] == *n)
+                .unwrap();
+            assert_eq!(parts[1].nodes[0], *n);
+        }
+        omit_plates(&mut s);
+        let run = s.project.session.linear_preview_task("DL".into())().unwrap();
+        let fixed = &run.single.response.members[&id][0];
+        assert!(fixed.forces[0].1[0].abs() > 1.);
+        let ratios = s.project.session.ratio_preview_task()().unwrap();
+        assert!(
+            ratios.long.members.contains_key(&id),
+            "{:?}",
+            ratios.long.failures
+        );
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.element == Some(id.index()))
+            .unwrap();
+        s.select([i], Selection::Replace);
+        let end = |s: &State, k, flags| attributes::edit(s, Property::PostEnd(k), 0, flags, "");
+        let pin = [true, true, true, false, false, false, false, false];
+        let slide = [false, true, true, false, false, false, false, false];
+        let draft = end(&s, 0, pin).unwrap();
+        s.project.commit(draft.ops, "下端ピン").unwrap();
+        let draft = end(&s, 1, slide).unwrap();
+        s.project.commit(draft.ops, "上端滑り").unwrap();
+        assert!(end(&s, 0, slide).is_err());
+        let run2 = s.project.session.linear_preview_task("DL".into())().unwrap();
+        let f = &run2.single.response.members[&id][0].forces;
+        assert!(
+            f[0].1[0] < -1. && f.last().unwrap().1[0].abs() < 1e-5,
+            "{f:?}"
+        );
+        for row in [&f[0], f.last().unwrap()] {
+            assert!(row.1[3..].iter().all(|v| v.abs() < 1e-4), "{row:?}");
+        }
+        assert!(
+            (run.single.response.support_reactions.unwrap().total_n[2]
+                - run2.single.response.support_reactions.unwrap().total_n[2])
+                .abs()
+                < 1e-5
+        );
+        let draft = attributes::edit(&s, Property::Buckling, 0, [false; 8], "3500,3500").unwrap();
+        s.project.commit(draft.ops, "間柱の座屈長さ").unwrap();
+        let checked = s.project.session.ratio_preview_task()().unwrap();
+        for period in [&checked.long, &checked.short] {
+            let member = &period.members[&id];
+            assert!(member.peak.ratio.is_some(), "{member:?}");
+        }
+        let path = std::env::temp_dir().join(format!("sepika-post-{}.ovika", std::process::id()));
+        s.project.save(path.clone()).unwrap();
+        let saved = Project::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            saved.model().post_restraints(id),
+            s.project.model().post_restraints(id)
+        );
+        let d = selected(&s, Tool::Delete, None, 0, "").unwrap();
+        s.project.commit(d.ops, "間柱を削除").unwrap();
+        assert!(s.project.model().frame_connections.is_empty());
+        s.project.history(false).unwrap();
+        assert_eq!(
+            saved.model().post_restraints(id),
+            s.project.model().post_restraints(id)
+        );
+    }
+
+    #[test]
+    fn 柱として三等分配置した間柱は上下に四節点を追加して取付梁を各三区間にする() {
+        let mut s = bay();
+        let m = s.project.model();
+        let n = m.nodes.len();
+        let r = regions(&s, View::Elevation).remove(0);
+        let d = divide_members(m, &r, Some(SectionId(1)), 3, false, true, None).unwrap();
+        s.project.commit(d.ops, "三等分").unwrap();
+        let m = s.project.model();
+        assert_eq!(m.nodes.len(), n + 4);
+        assert_eq!(
+            m.frame_connections
+                .iter()
+                .filter(|c| matches!(c, FrameConnection::Post { .. }))
+                .count(),
+            2
+        );
+        assert_eq!(
+            s.project
+                .topology
+                .segments
+                .values()
+                .filter(|parts| parts.len() == 3)
+                .count(),
+            2
+        );
+        for x in [3000., 6000.] {
+            for z in [0., 3500.] {
+                assert!(point_at(m, [x, 0., z]).unwrap().node_id().is_ok());
+            }
+        }
+        s.project.history(false).unwrap();
+        assert_eq!(s.project.model().nodes.len(), n);
+        assert!(s.project.model().frame_connections.is_empty());
+    }
+
+    #[test]
+    fn 間柱の荷重伝達は節点を増やさず下端負担率を設定できる() {
+        let mut s = bay();
+        let m = s.project.model();
+        let nodes = m.nodes.len();
+        let r = regions(&s, View::Elevation).remove(0);
+        let d = divide_members(m, &r, Some(SectionId(3)), 2, false, false, Some(2800.)).unwrap();
+        s.project.commit(d.ops, "荷重のみ").unwrap();
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.kind == "間柱")
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        let edit = |s: &State, v| attributes::edit(s, Property::PostShare, 0, [false; 8], v);
+        assert!(edit(&s, "110").is_err());
+        let d = edit(&s, "75").unwrap();
+        s.project.commit(d.ops, "負担率").unwrap();
+        let m = s.project.model();
+        assert_eq!(m.nodes.len(), nodes);
+        assert!(m.frame_connections.is_empty());
+        let p = m.posts().next().unwrap();
+        assert_eq!(p.gravity_end_shares, Some([0.75, 0.25]));
+        assert_eq!(Property::PostShare.fields(&s, 0).unwrap().input, "75");
+        let d = edit(&s, "").unwrap();
+        s.project.commit(d.ops, "未指定").unwrap();
+        assert_eq!(
+            s.project.model().posts().next().unwrap().gravity_end_shares,
+            None
+        );
+    }
+
+    #[test]
+    fn 腰壁と垂れ壁は梁からの高さで入力し全高の方立壁は開口間の自動加算に含めない() {
+        let mut s = wall_bay(7);
+        wall_edit(&mut s, Property::Strip, 0, &[], "1000,3000,900");
+        wall_edit(&mut s, Property::Strip, 1, &[], "1000,3000,600");
+        wall_edit(&mut s, Property::Strip, 2, &[], "5000,1000");
+        let w = &s.project.walls[0];
+        let g = w.diagram.as_ref().unwrap();
+        assert_eq!(
+            g.parts.iter().map(|v| v.name).collect::<Vec<_>>(),
+            ["腰壁", "垂れ壁", "方立壁"]
+        );
+        assert_eq!(g.contacts_mm(&g.parts[0], 2), [[1000., 4000.]]);
+        assert_eq!(g.contacts_mm(&g.parts[1], 3), [[1000., 4000.]]);
+        assert_eq!(g.contacts_mm(&g.parts[2], 2), [[5000., 6000.]]);
+        assert_eq!(g.contacts_mm(&g.parts[2], 3), [[5000., 6000.]]);
+        assert!(w.pier_widths_mm.is_empty());
+        assert!(attributes::edit(&s, Property::Strip, 2, [false; 8], "1500,500").is_err());
+        assert!(attributes::edit(&s, Property::Pier, 1, [false; 8], "0.01").is_err());
+    }
+
+    #[test]
+    fn 方立壁は開口間だけを層ごとに認識し水平スリットを横切らない() {
+        let mut s = wall_bay(7);
+        wall_edit(&mut s, Property::Opening, 0, &[], "1000,900,2000,1500");
+        wall_edit(&mut s, Property::Opening, 0, &[], "4500,900,2000,1500");
+        wall_edit(&mut s, Property::Slit, 0, &[0], "");
+        assert_eq!(s.project.walls[0].pier_widths_mm, [1500.]);
+        let count = s.project.model().elements.len();
+        wall_edit(&mut s, Property::Pier, 1, &[], "0.01");
+        assert_eq!(s.project.model().elements.len(), count);
+        let f = Property::Pier.fields(&s, 0).unwrap();
+        assert_eq!((f.mode, f.input.as_str()), (1, "0.01"));
+        wall_edit(&mut s, Property::Cuts, 0, &[6], "");
+        assert!(s.project.walls[0].pier_widths_mm.is_empty());
+        wall_edit(&mut s, Property::Pier, 0, &[], "");
+        assert!(
+            s.project
+                .model()
+                .stress_cfg
+                .irregularity
+                .opening_piers
+                .is_empty()
+        );
+    }
+
     #[test]
     fn 軸組の壁と間柱の分割を別々に確認する() {
         let mut s = bay();
