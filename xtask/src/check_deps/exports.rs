@@ -129,6 +129,7 @@ fn allowed_export(module: &str, name: &str) -> bool {
                 | "percent"
                 | "rotation_mrad"
                 | "stiffness_kn_per_mm"
+                | "unit_weight_kn_per_m3"
                 | "viscous_c0_kn"
                 | "volume_m3"
         ),

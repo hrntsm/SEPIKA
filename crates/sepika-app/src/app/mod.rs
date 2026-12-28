@@ -531,6 +531,21 @@ pub struct App {
 }
 
 impl App {
+    /// 床板一枚の伝達先と線形応答を作業コピーで求める。保存結果は更新しない。
+    pub fn floor_preview_task(
+        &self,
+        slab: sepika_core::ids::SlabId,
+        action: crate::analysis::FloorAction,
+    ) -> impl FnOnce() -> Result<crate::analysis::LinearPreview, String> + Send + 'static {
+        let model = self.core.model.clone();
+        let settings = self.core.analysis_cfg;
+        move || {
+            sepika_job::segment_analysis::analyze_floor(&model, &settings, slab, action)
+                .map(crate::analysis::LinearPreview::new)
+                .map_err(|error| error.to_string())
+        }
+    }
+
     /// 現在の建物と解析設定を複製し、指定ケース・組合せの区間応答を別スレッドで求める。
     pub fn linear_preview_task(
         &self,

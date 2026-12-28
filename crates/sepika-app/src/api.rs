@@ -79,7 +79,7 @@ pub mod units {
         pub use sepika_core::units::to_display::{
             area_cm2, area_load_kn_per_m2, area_load_n_per_m2, area_m2, force_kn, inertia_cm4,
             length_m, mass_density_t_per_m3, moment_kn_m, moment_kn_m_per_m, percent,
-            rotation_mrad, stiffness_kn_per_mm, viscous_c0_kn, volume_m3,
+            rotation_mrad, stiffness_kn_per_mm, unit_weight_kn_per_m3, viscous_c0_kn, volume_m3,
         };
     }
     pub mod to_internal {
@@ -171,6 +171,7 @@ pub mod analysis {
         AdoptedHysteresis, ModelClass,
     };
     pub use sepika_job::prepare::{PreparedFrameAnalysis, PreparedFrameIssue, PreparedFrameMethod};
+    pub use sepika_job::segment_analysis::{FloorAction, FloorTrace, TransferTarget};
     pub use sepika_job::settings::{AnalysisSettings, SoilClass, ThDampingModel, ThDir};
     pub use sepika_section::mn_surface::{MThetaCurves, MnSurface, StrengthParams, YieldModelKind};
     pub use sepika_solver::dynamic::damping::StiffnessKind;

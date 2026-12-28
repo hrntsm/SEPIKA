@@ -1,4 +1,5 @@
 mod beam;
+mod gravity;
 mod rigidity;
 use super::*;
 use sepika_app::units::to_display::{force_kn, moment_kn_m};
@@ -259,6 +260,28 @@ impl Controls<'_, '_> {
                 },
             ));
         }
+        let trace = s.floor_trace();
+        if let Some(path) = trace {
+            box_ = box_.child(self.floor_route(path));
+        } else if s.stage == 3
+            && !s.show_envelope()
+            && let Some(p) = &s.project.linear
+        {
+            let v = &p.single.vertical;
+            box_ = box_.child(
+                div()
+                    .text_size(px(12.))
+                    .p(px(5.))
+                    .bg(rgb(c.rail))
+                    .child(bold("鉛直荷重　全体・下向き正 (kN)"))
+                    .child(div().child(format!(
+                        "自動 {:.3}　手入力 {:.3}",
+                        force_kn(v.automatic_n),
+                        force_kn(v.manual_n)
+                    )))
+                    .child(div().child(format!("計 {:.3}", force_kn(v.automatic_n + v.manual_n)))),
+            );
+        }
         let Some(i) = s.selected else {
             return box_
                 .child(div().my(px(20.)).child("図または部材表で対象を選択"))
@@ -299,6 +322,42 @@ impl Controls<'_, '_> {
                         }),
                 ),
             );
+        if s.tab == 0
+            && s.selection.len() == 1
+            && s.stage <= 3
+            && s.prepared().is_none()
+            && let Some(id) = m.slab
+            && trace.is_none_or(|path| path.slab != id)
+            && let Some(slab) = p.model().slab(id)
+        {
+            box_ = box_.child(self.floor_basis(slab, None));
+        }
+        if s.stage == 3
+            && !s.show_envelope()
+            && s.selection.len() == 1
+            && let Some(sepika_app::model::SupportMemberId::Primary(id)) = m.support
+            && let Some(weight) = p.linear.as_ref().and_then(|v| v.single.member_weight(id))
+        {
+            let [i, j] = weight.ends_n.map(force_kn);
+            box_ = box_.child(
+                div()
+                    .text_size(px(12.))
+                    .p(px(6.))
+                    .bg(rgb(c.rail))
+                    .child(bold("DL　元材一本の設計自重 (kN)"))
+                    .child(div().child("仕上げ・付加線重量を含む"))
+                    .child(div().child(format!(
+                        "材上 {:.3}　嵩上げ {:.3}",
+                        force_kn(weight.line_n),
+                        force_kn(weight.upstand_n)
+                    )))
+                    .child(div().child(format!("i 端 {i:.3}　j 端 {j:.3}")))
+                    .child(bold(format!(
+                        "計 {:.3}",
+                        force_kn(weight.line_n + weight.upstand_n) + i + j
+                    ))),
+            );
+        }
         if s.selection.len() == 2
             && s.selection.iter().all(|&j| p.members[j].element.is_some())
             && crate::editing::connections::selected_pair(s).is_ok()

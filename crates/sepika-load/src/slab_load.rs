@@ -1,5 +1,8 @@
 //! 床面荷重の支持部材への分配と、重力荷重ケース内容への変換。
 
+mod trace;
+pub use trace::{trace_slab, FloorAction, FloorTrace, TransferEnd, TransferTarget};
+
 use crate::floor::{self, BeamLoad, LoadShape, LoadTarget};
 use crate::secondary::{
     beam_span_candidates, best_span_position, resolve_nodal_to_primary, BeamSpanCandidate,

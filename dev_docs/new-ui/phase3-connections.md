@@ -134,6 +134,14 @@ X形の交差部では力の伝達が有効な場合に面内変位を解く。�
 - [元材と区間の対応](../../crates/sepika-solver/src/statics/linear/segments/stiffness.rs)では元材の補正結果を保ち、取付区間に追加した分割壁の倍率と個別倍率を区別する。[線形解析](../../crates/sepika-solver/src/statics/linear/mod.rs)と同じ対象判定で、通常と長期の EA を区別する。
 - [部材情報](../../crates/sepika-desktop/src/ui/sidebars/rigidity.rs)は元材内の相対比較と単位・数値の表示を担当する。壁エレメント自体の剛性や非線形の接線剛性は含まない。[検証](../v_and_v/解析区間の線形応答.md#準備後の部材剛性)
 
+## 設計自重と床板の荷重伝達
+
+[操作と算定範囲](../../docs/guide/model/loads/generated-loads.md#新画面で床板から支点までの荷重を追う)・[検証](../v_and_v/解析区間の線形応答.md#床板一枚の寄与と元材の設計自重)
+
+- [床荷重](../../crates/sepika-load/src/slab_load/trace.rs)は対象床板と成分を指定して既存の逐次伝達を通す。代表床板だけから小梁の負担元を決めると、両側に床板がある場合に混同する。主架構に渡った荷重は元の部材・節点で集計する。
+- [設計自重](../../crates/sepika-load/src/self_weight.rs)は節点に集約する前の値を記録する。壁を除いた比較用の荷重生成では記録を上書きしない。
+- [線形応答](../../crates/sepika-job/src/segment_analysis.rs)は作業コピーに表示用の単独ケースを1件だけ追加する。通常の組合せは追加前に確定する。切替・包絡・編集後の表示は[応答管理](../../crates/sepika-app/src/envelope.rs)と[部材情報](../../crates/sepika-desktop/src/ui/sidebars/gravity.rs)で区別する。
+
 ## 実装参照
 
 - [接続候補の検出](../../crates/sepika-core/src/model/connection_review.rs)・[診断と準備計算](../../crates/sepika-app/src/app/frame_review.rs)・[一覧と修正操作](../../crates/sepika-desktop/src/ui/review.rs)

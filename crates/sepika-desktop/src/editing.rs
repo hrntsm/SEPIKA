@@ -4250,6 +4250,175 @@ mod tests {
             assert_eq!(xs, [9000., 13500., 13500.]);
         }
 
+        fn place_slabs(s: &mut State, count: usize) -> sepika_app::ids::SlabId {
+            omit_plates(s);
+            for r in regions(s, View::Plan) {
+                let op = plate(s.project.model(), &r, Some(SectionId(5)), 0).unwrap();
+                s.project.commit(vec![op], "床板").unwrap();
+            }
+            let slabs: Vec<_> = s
+                .project
+                .members
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| m.slab.map(|_| i))
+                .collect();
+            assert_eq!(slabs.len(), count);
+            let idx = slabs[0];
+            s.select(slabs, Selection::Replace);
+            let level = s
+                .project
+                .model()
+                .stories
+                .iter()
+                .find(|v| v.elevation == Some(3500.))
+                .unwrap()
+                .id;
+            apply(
+                s,
+                Kind::Floor,
+                &Form {
+                    floor: FloorMode::Level(level),
+                    ..Default::default()
+                },
+                "0",
+            );
+            s.select([idx], Selection::Replace);
+            s.project.members[idx].slab.unwrap()
+        }
+
+        #[test]
+        fn 対称な床板の架構用積載荷重だけでは四隅の柱の圧縮と支点反力が等しい() {
+            let mut s = bay();
+            let id = place_slabs(&mut s, 1);
+            let f = Form {
+                floor: FloorMode::Usage,
+                ..Default::default()
+            };
+            apply(&mut s, Kind::Floor, &f, "3,2,1,0.4");
+            let solve = s
+                .project
+                .session
+                .floor_preview_task(id, sepika_app::analysis::FloorAction::Live);
+            let p = solve().unwrap();
+            assert!(p.floor_trace().unwrap().ends.is_empty());
+            let r = &p.single.response;
+            let columns: Vec<_> = s
+                .project
+                .members
+                .iter()
+                .filter(|m| m.kind == "柱")
+                .collect();
+            assert_eq!(columns.len(), 4);
+            let reactions = r.support_reactions.as_ref().unwrap();
+            close(reactions.total_n[2], 54000.);
+            for m in columns {
+                let model = s.project.model();
+                let elem = &model.elements[m.element.unwrap()];
+                close(r.members[&elem.id][0].forces[0].1[0], -13500.);
+                let base = elem
+                    .nodes
+                    .iter()
+                    .find(|n| model.node(**n).unwrap().coord[2] == 0.)
+                    .unwrap();
+                let (_, forces) = reactions.nodes.iter().find(|(n, _)| n == base).unwrap();
+                close(forces[2], 13500.);
+            }
+        }
+
+        #[test]
+        fn 一枚の仕上げだけを小梁端と大梁と支点まで追い全体荷重と切り替える() {
+            use sepika_app::analysis::{FloorAction, TransferTarget};
+            let mut s = bay();
+            let r = regions(&s, View::Plan);
+            let d = divide(s.project.model(), &r[0], Some(SectionId(2)), 2, false).unwrap();
+            s.project.commit(d.ops, "小梁").unwrap();
+            s.project.beam_bolts("bolts B1 F10T M20 1 3").unwrap();
+            let id = place_slabs(&mut s, 2);
+            let error = s
+                .project
+                .session
+                .floor_preview_task(id, FloorAction::Finish)()
+            .unwrap_err();
+            assert!(error.contains("0 です"), "{error}");
+            let mut f = Form::begin(&s, Kind::Floor).unwrap().0;
+            apply(&mut s, Kind::Floor, &f, "仕上げ=0.4 天井=0.1");
+            f.floor = FloorMode::Usage;
+            apply(&mut s, Kind::Floor, &f, "3,2,1,0.4");
+            let cases = s.project.model().load_cases.clone();
+            let solve = |action| s.project.session.floor_preview_task(id, action)().unwrap();
+            let p = solve(FloorAction::Finish);
+            let path = p.floor_trace().unwrap();
+            close(path.area_mm2, 27e6);
+            close(path.total_n, 13500.);
+            close(
+                p.single
+                    .response
+                    .support_reactions
+                    .as_ref()
+                    .unwrap()
+                    .total_n[2],
+                13500.,
+            );
+            assert_eq!(path.ends.len(), 2);
+            for e in &path.ends {
+                close(e.down_n, 2109.375);
+                let TransferTarget::Member(SupportMemberId::Primary(id), x) = e.target else {
+                    panic!()
+                };
+                close(x, 4500.);
+                close(path.members_n[&id], 4640.625);
+            }
+            assert_eq!(path.members_n.len(), 3);
+            assert!(path.nodes_n.is_empty());
+            let index = p
+                .single
+                .sources
+                .iter()
+                .position(|c| c.name == "DL")
+                .unwrap();
+            let (p, status) = sepika_app::app::App::linear_selection_task(p, Some(index))();
+            status.unwrap();
+            assert!(p.floor_trace().is_none());
+            close(
+                p.single.response.support_reactions.unwrap().total_n[2],
+                reaction(&s.project, "DL")[2],
+            );
+            let vertical = |action| {
+                solve(action)
+                    .single
+                    .response
+                    .support_reactions
+                    .unwrap()
+                    .total_n[2]
+            };
+            close(vertical(FloorAction::Live), 27000.);
+            close(
+                vertical(FloorAction::Dead) - vertical(FloorAction::SelfWeight),
+                13500.,
+            );
+            assert_eq!(s.project.model().load_cases, cases);
+            s.project.linear = Some(solve(FloorAction::Dead));
+            s.stage = 3;
+            let rect = crate::state::Rect {
+                x: 0.,
+                y: 0.,
+                w: 1100.,
+                h: 700.,
+            };
+            let mut sheet =
+                crate::scene::Sheet::new(&s, crate::scene::Key::new(&s, View::Orbit, rect, 0), 0);
+            sheet.highlight(&s);
+            let count = sheet.lines.len();
+            sheet.highlight(&s);
+            assert_eq!(count, sheet.lines.len());
+            s.stage = 1;
+            sheet.highlight(&s);
+            assert!(sheet.lines.len() < count);
+            s.project.history(false).unwrap();
+            assert!(s.project.linear.is_none());
+        }
+
         #[test]
         fn 床荷重は床板全面に載せ登録一式を再適用しても個別追加を一度だけ含める() {
             let mut s = bay();

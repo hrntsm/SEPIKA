@@ -12,8 +12,8 @@ use sepika_element::springs::panel_gen::{
 
 use crate::auto_loads::{
     apply_auto_load_cases, auto_load_case_index, clear_failed_seismic_cases,
-    compute_gravity_auto_load_cases, compute_seismic_auto_load_cases,
-    standard_seismic_case_indices, sync_gravity_loads,
+    compute_seismic_auto_load_cases, gravity_with_weights, standard_seismic_case_indices,
+    sync_gravity_loads,
 };
 use crate::error::JobError;
 use crate::settings::AnalysisSettings;
@@ -220,6 +220,7 @@ fn prepared_frame_analysis(
 
 /// 解析前処理（剛域・仕口パネル・荷重自動同期）の報告。
 pub struct PrepareReport {
+    pub(crate) member_weights: sepika_load::self_weight::MemberWeights,
     /// 生成した仕口パネル（GUI の準備計算表が表示する）。
     pub panels: Vec<sepika_element::springs::panel_gen::GeneratedPanel>,
     /// 荷重同期で発生した注意事項（SemiPrecise で固有周期未算定など）。
@@ -509,6 +510,7 @@ fn prepare_model_for_load_sync(
     assigned: Option<Model>,
     scope: ValidationScope,
 ) -> (Result<PrepareReport, JobError>, Vec<(LoadCaseId, String)>) {
+    let record_weights = matches!(scope, ValidationScope::Segments);
     if let Err(error) = validate_inputs(model, scope).map_err(JobError::InvalidInput) {
         return (Err(error), Vec::new());
     }
@@ -524,7 +526,13 @@ fn prepare_model_for_load_sync(
             Ok(work) => work,
             Err(error) => return (Err(JobError::InvalidInput(error)), Vec::new()),
         };
-        match prepare_work_model(&mut work, settings, design_period, initialize_stories) {
+        match prepare_work_model(
+            &mut work,
+            settings,
+            design_period,
+            initialize_stories,
+            record_weights,
+        ) {
             Ok(report) => {
                 *model = work;
                 return (Ok(report), Vec::new());
@@ -548,6 +556,7 @@ fn prepare_work_model(
     settings: &AnalysisSettings,
     design_period: Option<f64>,
     initialize_stories: bool,
+    record_weights: bool,
 ) -> Result<PrepareReport, JobError> {
     if let Some(reason) = model
         .elements
@@ -600,7 +609,8 @@ fn prepare_work_model(
     let panels = apply_rigid_zones_and_panels(model).map_err(JobError::InvalidInput)?;
     let column_notices = sepika_design_jp::rc::check_rc_column_clear_heights(model)
         .map_err(JobError::InvalidInput)?;
-    let gravity = compute_gravity_auto_load_cases(model)?;
+    let mut member_weights = Default::default();
+    let gravity = gravity_with_weights(model, record_weights.then_some(&mut member_weights))?;
     apply_auto_load_cases(model, &gravity.cases);
     let mut notices = gravity.notices;
     notices.extend(panel_notices);
@@ -738,6 +748,7 @@ fn prepare_work_model(
             .map_err(JobError::InvalidInput)?,
     );
     Ok(PrepareReport {
+        member_weights,
         panels,
         notices,
         frame_preparation: FramePreparation {

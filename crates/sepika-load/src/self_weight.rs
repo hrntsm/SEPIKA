@@ -42,6 +42,28 @@ pub fn self_weight_case_content(
     model: &Model,
     load_cfg: &LoadCfg,
 ) -> Result<(Vec<NodalLoad>, Vec<MemberLoad>), String> {
+    self_weight_case_with_details(model, load_cfg, None)
+}
+
+/// 付加分を含む主架構線材の設計自重 [N、下向き正]。節点は元材の端番号順。
+#[derive(Default, Debug)]
+pub struct MemberWeight {
+    pub ends_n: [f64; 2],
+    pub line_n: f64,
+    pub upstand_n: f64,
+}
+
+pub type MemberWeights = std::collections::BTreeMap<sepika_core::ids::ElemId, MemberWeight>;
+
+/// 自重の節点集約前に元材の負担分を記録する。算定失敗時は記録を破棄すること。
+pub fn self_weight_case_with_details(
+    model: &Model,
+    load_cfg: &LoadCfg,
+    mut weights: Option<&mut MemberWeights>,
+) -> Result<(Vec<NodalLoad>, Vec<MemberLoad>), String> {
+    if let Some(map) = weights.as_deref_mut() {
+        map.clear();
+    }
     model.validate_wall_primary_materials()?;
     model
         .validate_wall_attr_refs()
@@ -51,6 +73,10 @@ pub fn self_weight_case_content(
     let mut member: Vec<MemberLoad> = Vec::new();
 
     for item in enumerate_self_weight(model, load_cfg)? {
+        let first = member.len();
+        let mut ends_n = [0.; 2];
+        let mut upstand = false;
+        let mut source = None;
         match item {
             SelfWeightItem::Node { node, weight_n } => node_force[node] += weight_n,
             SelfWeightItem::Girder {
@@ -63,6 +89,7 @@ pub fn self_weight_case_content(
                 ));
             }
             SelfWeightItem::Upstand { elem_idx, segments } => {
+                upstand = true;
                 member.extend(
                     segments
                         .into_iter()
@@ -84,6 +111,7 @@ pub fn self_weight_case_content(
                 ..
             } => {
                 let elem = &model.elements[elem_idx];
+                source = Some(elem.id);
                 let ni = elem.nodes[0].index();
                 let nj = elem.nodes[1].index();
                 let [ci, cj] = model
@@ -104,6 +132,7 @@ pub fn self_weight_case_content(
                             } else {
                                 0.0
                             };
+                        ends_n[side] = weight;
                         node_force[node] += weight;
                         let moment = sepika_core::geom::vec3::cross(
                             elem.end_offsets_mm[side],
@@ -128,6 +157,7 @@ pub fn self_weight_case_content(
                             },
                         ));
                     } else {
+                        ends_n = [load / 2.; 2];
                         node_force[ni] += load / 2.0;
                         node_force[nj] += load / 2.0;
                     }
@@ -135,6 +165,7 @@ pub fn self_weight_case_content(
                 if is_column && !lumped_column && extra_bottom_load > 0.0 {
                     let side = usize::from(ci[2] > cj[2]);
                     let node = [ni, nj][side];
+                    ends_n[side] += extra_bottom_load;
                     node_force[node] += extra_bottom_load;
                     let moment = sepika_core::geom::vec3::cross(
                         elem.end_offsets_mm[side],
@@ -148,6 +179,20 @@ pub fn self_weight_case_content(
             SelfWeightItem::Damper { ni, nj, load, .. } => {
                 node_force[ni] += load / 2.0;
                 node_force[nj] += load / 2.0;
+            }
+        }
+        if let Some(map) = weights.as_deref_mut() {
+            if let Some(id) = source {
+                map.entry(id).or_default().ends_n = ends_n;
+            }
+            for load in &member[first..] {
+                let entry = map.entry(load.elem).or_default();
+                let down_n = -crate::resultant::member_force_n(load)[2];
+                if upstand {
+                    entry.upstand_n += down_n;
+                } else {
+                    entry.line_n += down_n;
+                }
             }
         }
     }
@@ -692,7 +737,15 @@ mod tests {
     #[test]
     fn rc柱の最下端から一番低い基礎梁下面までを加算する() {
         let model = base_column_with_base_beams(true, &[600.0, 800.0]);
-        let (nodal, member) = self_weight_case_content(&model, &LoadCfg::default()).unwrap();
+        let mut details = MemberWeights::new();
+        let (nodal, member) =
+            self_weight_case_with_details(&model, &LoadCfg::default(), Some(&mut details)).unwrap();
+        let column = &details[&model.elements[0].id];
+        assert_eq!(column.line_n, 0.);
+        assert_eq!(
+            column.ends_n,
+            [node_force(&nodal, 0), node_force(&nodal, 1)]
+        );
         assert!(member.is_empty(), "梁は area=0 なので部材荷重は出ない");
         let per_mm = 2.4e-9 * 90000.0 * GRAVITY_MM_S2;
         let w_col = per_mm * 3000.0;

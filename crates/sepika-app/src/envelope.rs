@@ -31,6 +31,13 @@ impl LinearPreview {
         Ok(())
     }
 
+    pub fn floor_trace(&self) -> Option<&crate::analysis::FloorTrace> {
+        if self.envelope.is_some() {
+            return None;
+        }
+        self.single.sources[self.single.active].floor.as_deref()
+    }
+
     /// 区間内の材軸比と局所断面力 [N, N·mm]。包絡時は最大、最小の順。
     pub fn traces(&self, member: ElemId, part: usize) -> &[Samples] {
         match &self.envelope {

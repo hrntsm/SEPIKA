@@ -143,6 +143,13 @@ pub fn wall_support_ratios(
 
 /// 重力系（DL・LL(架構用)・LL(地震用)）の自動生成内容を計算する。
 pub fn compute_gravity_auto_load_cases(model: &Model) -> Result<AutoLoadComputeResult, JobError> {
+    gravity_with_weights(model, None)
+}
+
+pub(crate) fn gravity_with_weights(
+    model: &Model,
+    weights: Option<&mut sepika_load::self_weight::MemberWeights>,
+) -> Result<AutoLoadComputeResult, JobError> {
     model
         .validate_wall_primary_materials()
         .map_err(crate::error::JobError::InvalidInput)?;
@@ -161,7 +168,7 @@ pub fn compute_gravity_auto_load_cases(model: &Model) -> Result<AutoLoadComputeR
             .map_err(crate::error::JobError::InvalidInput)?;
         wall_support_ratios(model, plate)?;
     }
-    let mut full = compute_gravity_auto_load_cases_impl(model)?;
+    let mut full = compute_gravity_auto_load_cases_impl(model, weights)?;
     if model.wall_plates.is_empty()
         && !model
             .secondary_line_weights
@@ -172,7 +179,7 @@ pub fn compute_gravity_auto_load_cases(model: &Model) -> Result<AutoLoadComputeR
     }
     let mut without = model.clone();
     without.clear_story_weight_walls();
-    let baseline = compute_gravity_auto_load_cases_impl(&without)?;
+    let baseline = compute_gravity_auto_load_cases_impl(&without, None)?;
     let dead = full
         .cases
         .iter_mut()
@@ -263,7 +270,10 @@ pub fn compute_gravity_auto_load_cases(model: &Model) -> Result<AutoLoadComputeR
     Ok(full)
 }
 
-fn compute_gravity_auto_load_cases_impl(model: &Model) -> Result<AutoLoadComputeResult, JobError> {
+fn compute_gravity_auto_load_cases_impl(
+    model: &Model,
+    weights: Option<&mut sepika_load::self_weight::MemberWeights>,
+) -> Result<AutoLoadComputeResult, JobError> {
     sepika_load::floor::validate_one_way_directions(model)
         .map_err(|e| crate::error::JobError::InvalidInput(e.to_string()))?;
     model
@@ -311,9 +321,12 @@ fn compute_gravity_auto_load_cases_impl(model: &Model) -> Result<AutoLoadCompute
     transfer
         .validate_resolved_reactions()
         .map_err(crate::error::JobError::InvalidInput)?;
-    let (sw_nodal, sw_member) =
-        sepika_load::self_weight::self_weight_case_content(self_weight_model, &load_cfg)
-            .map_err(crate::error::JobError::InvalidInput)?;
+    let (sw_nodal, sw_member) = sepika_load::self_weight::self_weight_case_with_details(
+        self_weight_model,
+        &load_cfg,
+        weights,
+    )
+    .map_err(crate::error::JobError::InvalidInput)?;
     dl_nodal.extend(sw_nodal);
     dl_member.extend(sw_member);
     let (dl_nodal, extra_member) = resolve_nodal_to_primary(model, dl_nodal, SPAN_TOL_MM);

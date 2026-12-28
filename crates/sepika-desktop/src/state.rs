@@ -416,6 +416,13 @@ impl State {
         let elem = self.project.members[index].element?;
         period.members.get(&self.project.model().elements[elem].id)
     }
+    pub fn floor_trace(&self) -> Option<&sepika_app::analysis::FloorTrace> {
+        self.project
+            .linear
+            .as_ref()
+            .filter(|_| self.stage == 3)?
+            .floor_trace()
+    }
     pub fn show_envelope(&self) -> bool {
         self.project
             .linear

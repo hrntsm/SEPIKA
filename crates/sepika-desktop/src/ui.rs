@@ -99,6 +99,8 @@ enum Action {
     Station(f64),
     Sources,
     Source(Option<usize>),
+    Trace(sepika_app::ids::SlabId, sepika_app::analysis::FloorAction),
+    Receiver(sepika_app::model::SupportMemberId),
     Level(usize),
     View(View),
     Layer(Layer),
@@ -379,6 +381,15 @@ impl Shell {
         self.history.truncate(30);
     }
     fn solve(&mut self, name: String, cx: &mut Context<Self>) {
+        let task = self.state.project.session.linear_preview_task(name.clone());
+        self.start_solve(name, task, cx);
+    }
+    fn start_solve(
+        &mut self,
+        name: String,
+        solve: impl FnOnce() -> Result<sepika_app::analysis::LinearPreview, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.state.sources_open = false;
         self.state.dock = Dock::Command;
         self.state.inspect = true;
@@ -389,7 +400,6 @@ impl Shell {
         self.dirty = true;
         self.loading = true;
         self.log(format!("線形応力解析　{name}　準備計算中"));
-        let solve = self.state.project.session.linear_preview_task(name);
         let task = cx.background_executor().spawn(async move { solve() });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -415,6 +425,10 @@ impl Shell {
                             "線形応力解析　{}　{count} 区間　{reaction}　部材を選択して確認",
                             r.loads.name
                         ));
+                        if preview.floor_trace().is_some() {
+                            shell.state.plot = Plot::Force(ForceComponent::N);
+                            shell.state.plot_values = true;
+                        }
                         shell.state.project.linear = Some(preview);
                         shell.state.stage = 3;
                         shell.sheets.clear();
@@ -474,6 +488,22 @@ impl Shell {
                 s.sources_open = !s.sources_open;
                 cx.notify();
                 return;
+            }
+            Action::Trace(slab, action) => {
+                let task = s.project.session.floor_preview_task(slab, action);
+                self.start_solve(
+                    format!("床板 S{} のみ・{}", slab.0, action.label()),
+                    task,
+                    cx,
+                );
+                return;
+            }
+            Action::Receiver(id) => {
+                if let Some(i) = s.project.members.iter().position(|m| m.support == Some(id)) {
+                    self.choose(i, Selection::Replace, cx);
+                    return;
+                }
+                "伝達先の部材を図に表示できません".into()
             }
             Action::Source(index) => {
                 self.switch_source(index, cx);
