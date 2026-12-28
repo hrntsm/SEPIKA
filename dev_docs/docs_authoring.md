@@ -114,7 +114,7 @@ GUI から見えない処理順序・データ構造、実装上の回避策、�
 - 冊ごとの出力設定は [使い方](../docs/guide/book.toml)・[解析理論](../docs/theory/book.toml)・[設計](../docs/design/book.toml)の `book.toml` を参照する。共通ナビゲーションと免責表示は [site.js](../docs/theme/site.js) と [footer.css](../docs/theme/footer.css)、実装参照の表示は [impl-ref.css](../docs/theme/impl-ref.css) で管理する。
 - 公開・API リファレンス生成の処理は [docs workflow](../.github/workflows/docs.yml) を正とする。
 - [build-docs](../xtask/src/build_docs.rs) は [README のロゴ](../crates/sepika-gui/assets/squid.png) から共有用画像 `book/social-preview.png` とファビコン `book/favicon.png`（48×48 ピクセル）を生成し、トップと3冊の各ページに OGP とファビコンを設定する。公開時は `--with-api` で生成済みの `book/api/` にも設定する。
-- `build-docs` は [青葉事務所の例題](../crates/sepika-app/examples/report_office.rs) を実行し、`book/guide/examples/office/` に OVIKA ファイルと電子計算書の ZIP、展開済みの `report/index.html`、トップページ用の架構パース `frame.svg` を生成する。初回は sepika-app のビルドも行う。計算書は保存したプロジェクトを再読込して出力する。生成物はリポジトリに登録しない。
+- `build-docs` は [青葉事務所の例題](../crates/sepika-app/examples/report_office.rs) を実行し、`book/guide/examples/office/` に OVIKA ファイルと電子計算書の ZIP、展開済みの `report/index.html`、トップページ用の架構パース `frame.svg` を生成する。初回は sepika-app のビルドも行う。計算書は保存したプロジェクトを再読込して出力する。Pages の容量上限を考慮し、根拠索引・Markdown・版情報・スキーマは ZIP にのみ収録する。公開用 HTML には各章の JSON と一式の ZIP へのリンクを残す。生成物はリポジトリに登録しない。
 - GitHub リポジトリの共有用画像は別途管理する。ロゴを変更したときは再ビルドし、リポジトリの Settings → Social preview → Edit から `book/social-preview.png` をアップロードする。
 
 ## ローカルでの確認
