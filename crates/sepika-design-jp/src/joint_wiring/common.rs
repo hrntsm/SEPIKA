@@ -2,7 +2,7 @@
 
 use crate::MemberKind;
 use sepika_core::ids::NodeId;
-use sepika_core::model::{ElementData, Section};
+use sepika_core::model::ElementData;
 
 /// 1 部材分の内力（評価位置と `[N,Qy,Qz,Mx,My,Mz]`）。
 pub type ForcesAt<'a> = &'a [(f64, [f64; 6])];
@@ -10,7 +10,6 @@ pub type ForcesAt<'a> = &'a [(f64, [f64; 6])];
 /// 収集済みの部材情報。
 pub(super) struct MemberInfo<'a> {
     pub(super) elem: &'a ElementData,
-    pub(super) sec: &'a Section,
     pub(super) forces: ForcesAt<'a>,
     pub(super) member_kind: MemberKind,
 }

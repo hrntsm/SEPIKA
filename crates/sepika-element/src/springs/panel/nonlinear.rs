@@ -56,12 +56,15 @@ impl NonlinearPanel {
             .element(joint.column)
             .ok_or_else(|| invalid("採用柱がありません"))?;
         let adopted = model
-            .element_section(column)
+            .member_section_at_node(column, node)
             .ok_or_else(|| invalid("採用柱断面がありません"))?;
-        let design_material = model.element_material(column).filter(|material| {
-            basis == crate::factory::StrengthBasis::MaterialStrength
-                && sepika_core::material_grade::steel_grade_base(&material.name).is_some()
-        });
+        let design_material = adopted
+            .material
+            .and_then(|id| model.materials.get(id.index()))
+            .filter(|material| {
+                basis == crate::factory::StrengthBasis::MaterialStrength
+                    && sepika_core::material_grade::steel_grade_base(&material.name).is_some()
+            });
         let base_fy_mpa = joint.panels[0].fy;
         if let Some(material) = design_material {
             for panel in &mut joint.panels {
@@ -190,6 +193,13 @@ impl NonlinearPanel {
                 strength_basis,
             )
             .map_err(|reason| invalid(&reason))?;
+        }
+        if column.section != Some(adopted.id) {
+            model
+                .element_section(column)
+                .ok_or_else(|| invalid("採用柱の中央断面がありません"))?
+                .resolved_area()
+                .map_err(|reason| invalid(&reason))?;
         }
         let area_mm2 = adopted.resolved_area().map_err(|reason| invalid(&reason))?;
         let direction = joint.panels[0];
