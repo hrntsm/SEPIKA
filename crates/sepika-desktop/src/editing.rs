@@ -1389,6 +1389,8 @@ mod tests {
             assert_eq!(s.project.model().slit_factors(id)[k], Some([2., 1.2]));
         }
         assert_eq!(hosts, 2);
+        let checked = s.project.session.frame_review_task(None, 1., true)();
+        assert!(checked.prepared.unwrap().unwrap().walls.is_empty());
         let run = s.project.session.linear_preview_task("DL".into())().unwrap();
         let response = run.single.response;
         assert!(
@@ -2290,7 +2292,7 @@ mod tests {
         s.cursor_mm = Some(2400.);
         s.detail = false;
         assert!(detail_width > s.frame(960., 600.).inspector);
-        s.select([host_index], crate::state::Selection::Segment);
+        s.select([host_index], crate::state::Selection::Segment(0));
         assert!(s.show_detail());
         assert_eq!(s.cursor_mm, None);
         s.stage = 0;
@@ -3006,7 +3008,9 @@ mod tests {
                 && f.members.contains(&ElemId(start as u32 + 1))
         );
         assert!(f.node.is_some() && f.correction.is_some());
-        assert!(report.prepared.unwrap().is_err());
+        assert!(report.prepared.as_ref().unwrap().is_err());
+        s.project.review = Some(report);
+        assert!(s.project.prepared().is_none());
         let reason = s.project.session.linear_preview_task("DL".into())().unwrap_err();
         for item in [
             "耐震壁 W0",
@@ -3152,7 +3156,7 @@ mod tests {
         let rev = batch::revision(&s);
         let p = &s.project;
         let r = p.session.frame_review_task(None, 1., true)();
-        let (nodes, segments) = r.prepared.unwrap().unwrap();
+        let (nodes, segments) = r.prepared.as_ref().unwrap().as_ref().unwrap().mesh_counts();
         assert_eq!(r.nodes, 10);
         assert_eq!(nodes, 12); // 架構10節点と各階の代表節点。
         assert_eq!(segments, p.model().elements.len() + 2);
@@ -3168,6 +3172,8 @@ mod tests {
         assert_eq!(batch::revision(&s), rev);
         assert!(p.linear.is_none());
     }
+
+    mod prepared;
 
     #[test]
     fn 最後の節点荷重を外すまで自動節点を保ち取消で参照を復元する() {
@@ -3772,6 +3778,15 @@ mod tests {
             let stored = m.foundations.clone();
             assert_eq!(m.nodes.len(), n + 1);
             assert_eq!(m.node(center).unwrap().restraint, Dof6Mask::FREE);
+            let checked = s.project.session.frame_review_task(None, 1., true)();
+            let mesh = checked.prepared.unwrap().unwrap();
+            assert_eq!(mesh.links.len(), 1);
+            let link = &mesh.links[0];
+            assert_eq!(link.master.index(), n);
+            assert_eq!(link.slaves.len(), 1);
+            assert_eq!(link.slaves[0].node, center);
+            assert_eq!(link.slaves[0].adopted, Dof6Mask::FIXED);
+            assert_eq!(link.dofs, Dof6Mask::FIXED);
             let r = reactions(&s.project);
             assert!((r.total_n[2] - before.total_n[2]).abs() < 1e-4);
             assert!(!r.nodes.iter().any(|(id, _)| *id == center));

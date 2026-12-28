@@ -44,6 +44,7 @@ fn project_point([x, y]: Point, [a, b]: Point, [c, d]: Point) -> Option<(f32, f3
     Some(((x - a - t * u).hypot(y - b - t * v), t))
 }
 
+mod prepared;
 pub(crate) mod results;
 
 pub struct Note {
@@ -64,7 +65,8 @@ pub struct Key {
     plot: Option<(Plot, i8, bool)>,
     source: Option<Option<usize>>,
     checks: Option<(bool, bool)>,
-    style: (usize, usize, bool, bool, bool, u32),
+    constraints: bool,
+    style: (usize, Layer, bool, bool, bool, u32),
 }
 impl Key {
     pub fn new(s: &State, view: View, rect: Rect, beam: u32) -> Self {
@@ -84,7 +86,15 @@ impl Key {
                     .as_ref()
                     .map(|p| p.envelope.is_none().then_some(p.single.active))
             }),
-            style: (s.grid, s.layer, s.labels, s.dimensions, s.profiles, beam),
+            constraints: s.prepared().is_some() && s.show_constraints,
+            style: (
+                s.grid,
+                s.view_layer(),
+                s.labels,
+                s.dimensions,
+                s.profiles,
+                beam,
+            ),
         }
     }
 }
@@ -166,7 +176,7 @@ impl Projection {
         } else {
             128.
         };
-        let header = if key.plot.is_some() || key.checks.is_some() {
+        let header = if key.plot.is_some() || key.checks.is_some() || s.prepared().is_some() {
             44.
         } else {
             10.
@@ -293,6 +303,12 @@ impl Sheet {
         if view != View::Orbit {
             sheet.guides(s, view, &proj)
         }
+        if let Some(prepared) = s.prepared() {
+            sheet.draw_prepared(s, prepared, frame);
+            sheet.base = sheet.lines.len();
+            sheet.base_notes = sheet.notes.len();
+            return sheet;
+        }
         for (id, m) in s
             .project
             .members
@@ -300,7 +316,7 @@ impl Sheet {
             .enumerate()
             .filter(|(_, m)| s.visible_in(m, view, frame, level))
         {
-            let coords = if s.layer == 1 {
+            let coords = if s.view_layer() == Layer::Input {
                 &m.reference
             } else {
                 &m.actual
@@ -313,7 +329,7 @@ impl Sheet {
                 let model = s.project.model();
                 let rectangle = |r| {
                     g.rectangle(r)
-                        .map(|pt| proj.map(wall_layer(g, pt, s.layer == 1)))
+                        .map(|pt| proj.map(wall_layer(g, pt, s.view_layer() == Layer::Input)))
                 };
                 if let Some(layout) = model.wall_layout(id)
                     && let Some((first, rest)) = layout.rectangles_mm.split_first()
@@ -360,7 +376,7 @@ impl Sheet {
             let m = &s.project.members[shape.id];
             let color = if m.plate() {
                 0x75a29e
-            } else if s.layer == 1 {
+            } else if s.view_layer() == Layer::Input {
                 0x506fa3
             } else if m.kind == "柱" {
                 0x325466
@@ -422,7 +438,7 @@ impl Sheet {
             if let Some(id) = m.wall
                 && let Some(g) = &s.project.walls[id.index()].diagram
             {
-                let at = |pt| wall_layer(g, pt, s.layer == 1);
+                let at = |pt| wall_layer(g, pt, s.view_layer() == Layer::Input);
                 for slit in &g.slits {
                     sheet.trace(&slit.map(at), ORANGE, 4.);
                 }
@@ -460,10 +476,10 @@ impl Sheet {
                     }
                 }
             }
-            if s.profiles && s.layer != 1 {
+            if s.profiles && s.view_layer() != Layer::Input {
                 sheet.profile(s, m, &proj, color)
             }
-            if s.layer != 1
+            if s.view_layer() != Layer::Input
                 && let Some(sepika_app::model::SupportMemberId::Primary(id)) = m.support
                 && let Some(Ok(xs)) = s.project.splice_mm.get(&id)
                 && let [a, b] = m.actual[..]
@@ -510,7 +526,7 @@ impl Sheet {
                     }
                 }
             }
-            if s.layer == 2 {
+            if s.view_layer() == Layer::Overlay {
                 for pair in m.reference.windows(2) {
                     sheet.line(proj.map(pair[0]), proj.map(pair[1]), 1.4, 0x5a83db, 1.)
                 }
@@ -730,9 +746,9 @@ impl Sheet {
     }
     pub fn nearest_part(&self, s: &State, index: usize, p: Point) -> usize {
         let m = &s.project.members[index];
-        (0..s.project.segments(m).len())
+        (0..s.segment_count(m))
             .filter_map(|i| {
-                let [a, b] = s.project.segment_line(m, i, s.layer != 1)?;
+                let [a, b] = s.displayed_segment(m, i)?;
                 let (distance, _) = project_point(p, self.map(a), self.map(b))?;
                 Some((distance, i))
             })
@@ -797,27 +813,32 @@ impl Sheet {
             if s.selection.contains(&sh.id) {
                 if s.segment
                     && s.selection.len() == 1
-                    && parts.len() > 1
-                    && let Some(line) = s.project.segment_line(m, s.part, s.layer != 1)
+                    && s.segment_count(m) > 1
+                    && let Some(line) = s.displayed_segment(m, s.part)
                 {
                     self.trace(&line, ORANGE, sh.width + 3.);
                 } else {
                     self.stroke(sh, ORANGE, 3.)
                 }
             }
-            if parts.len() > 1 {
+            if s.prepared().is_none() && parts.len() > 1 {
                 for part in &parts[1..] {
                     let n = part.nodes[0];
                     self.marker(s.project.topology.nodes_mm[n.index()], 9., 0x0b6bba);
                 }
             }
-            if s.layer != 0
+            if matches!(s.view_layer(), Layer::Input | Layer::Overlay)
                 && !parts.is_empty()
                 && let [a, b] = m.reference[..]
             {
                 for q in [a, b] {
                     self.marker(q, 5., 0x506fa3)
                 }
+            }
+            if s.selected == Some(sh.id)
+                && let Some(frame) = s.prepared()
+            {
+                self.prepared_labels(s, frame, m);
             }
             if s.hover == Some(sh.id) {
                 self.stroke(sh, 0xe7aa27, 1.5)
@@ -829,6 +850,11 @@ impl Sheet {
             }
         }
         self.shapes = shapes;
+        if let (Some(frame), Some(index)) = (s.prepared(), s.mpc)
+            && let Some(row) = frame.mpcs.get(index)
+        {
+            self.highlight_mpc(s, frame, row);
+        }
     }
     fn profile(&mut self, s: &State, m: &Member, proj: &Projection, color: u32) {
         let model = s.project.model();

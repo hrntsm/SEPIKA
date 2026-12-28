@@ -101,7 +101,7 @@ enum Action {
     Source(Option<usize>),
     Level(usize),
     View(View),
-    Layer(usize),
+    Layer(Layer),
     Select(usize),
     Part(usize, usize),
     Connection(usize),
@@ -110,6 +110,8 @@ enum Action {
     Build(Build),
     Through,
     Profiles,
+    Constraints,
+    Mpc(Option<usize>),
     Tab(usize),
     Theme(usize),
     Paper(usize),
@@ -132,11 +134,6 @@ struct Drag {
     moved: bool,
 }
 
-struct SavedSelection {
-    ids: std::collections::BTreeSet<usize>,
-    current: Option<usize>,
-    segment: bool,
-}
 struct WindowPick {
     view: View,
     start: [f32; 2],
@@ -151,7 +148,6 @@ impl WindowPick {
 }
 pub struct Shell {
     picking: Option<WindowPick>,
-    before_pick: Option<SavedSelection>,
     loading: bool,
     editor: Editor,
     review: review::Panel,
@@ -193,7 +189,6 @@ impl Shell {
         });
         let mut shell = Self {
             picking: None,
-            before_pick: None,
             loading: false,
             editor: Editor::default(),
             review: Default::default(),
@@ -270,7 +265,6 @@ impl Shell {
                         }
                         shell.drag = None;
                         shell.picking = None;
-                        shell.before_pick = None;
                         shell.command.clear();
                         shell.previous.clear();
                         if let Err(e) = crate::prefs::save(&shell.state) {
@@ -359,14 +353,20 @@ impl Shell {
         } else {
             pick::point(&sheet.shapes, drag.start, self.state.through)
         };
-        self.state.select(ids, drag.mode);
+        let mode = if matches!(drag.mode, Selection::Segment(_))
+            && !drag.moved()
+            && ids.len() == 1
+            && let Some(&i) = ids.first()
+        {
+            Selection::Segment(sheet.nearest_part(&self.state, i, drag.start))
+        } else {
+            drag.mode
+        };
+        self.state.select(ids, mode);
         if self.state.selection.len() == 1
-            && matches!(drag.mode, Selection::Replace | Selection::Segment)
+            && matches!(mode, Selection::Replace | Selection::Segment(_))
             && let Some(i) = self.state.selected
         {
-            if drag.mode == Selection::Segment && !drag.moved() {
-                self.state.part = sheet.nearest_part(&self.state, i, drag.start);
-            }
             self.state.locate(i);
         }
         self.state.hover = None;
@@ -633,14 +633,27 @@ impl Shell {
                 s.expanded = false;
                 v.title().into()
             }
-            Action::Layer(i) => {
-                s.layer = i;
-                if i != 0
-                    && let Some(stop) = &s.project.analysis_stop
-                {
-                    format!("Error　{stop}")
+            Action::Layer(layer) => {
+                if layer == Layer::Prepared && s.project.prepared().is_none() {
+                    "「準備計算」または prepare を実行してください".into()
+                } else if layer == Layer::Prepared && self.editor.tool.is_some() {
+                    "編集中の操作を終了してから準備後のモデルを表示してください".into()
                 } else {
-                    ["建物", "解析モデル", "重ね表示"][i].to_string()
+                    s.mpc = None;
+                    s.layer = layer;
+                    if layer == Layer::Prepared {
+                        s.stage = 2;
+                        s.expanded = false;
+                        s.hover = None;
+                        "準備後のモデル　節点と解析要素を確認できます。編集対象は建物の元材です"
+                            .into()
+                    } else if layer != Layer::Building
+                        && let Some(stop) = &s.project.analysis_stop
+                    {
+                        format!("Error　{stop}")
+                    } else {
+                        layer.label().into()
+                    }
                 }
             }
             Action::Connection(index) => {
@@ -682,11 +695,10 @@ impl Shell {
                 let Some(m) = s.project.members.get(i) else {
                     return;
                 };
-                if part >= s.project.segments(m).len() {
+                if part >= s.segment_count(m) {
                     return;
                 }
-                s.select([i], Selection::Segment);
-                s.part = part;
+                s.select([i], Selection::Segment(part));
                 s.locate(i);
                 self.changed(cx);
                 return;
@@ -722,6 +734,23 @@ impl Shell {
                     "貫通選択"
                 } else {
                     "通常選択"
+                }
+                .into()
+            }
+            Action::Mpc(Some(_)) if self.editor.tool.is_some() => {
+                "編集中の操作を終了してから多点拘束を表示してください".into()
+            }
+            Action::Mpc(Some(index)) => s.show_mpc(index),
+            Action::Mpc(None) => {
+                s.mpc = None;
+                "多点拘束の強調を解除しました".into()
+            }
+            Action::Constraints => {
+                s.show_constraints = !s.show_constraints;
+                if s.show_constraints {
+                    "剛床・剛体連結の対応線を表示"
+                } else {
+                    "剛床・剛体連結の対応線を非表示"
                 }
                 .into()
             }
@@ -805,11 +834,7 @@ impl Shell {
                 format!("{t}　閲覧中です。モデル編集は未接続です")
             }
             Action::Pick => {
-                self.before_pick.get_or_insert_with(|| SavedSelection {
-                    ids: s.selection.clone(),
-                    current: s.selected,
-                    segment: s.segment,
-                });
+                s.begin_pick();
                 s.expanded = false;
                 s.dock = Dock::Command;
                 self.command.clear();
@@ -820,14 +845,13 @@ impl Shell {
                     && self.drag.take().is_none()
                     && self.command.is_empty()
                 {
-                    if let Some(old) = self.before_pick.take() {
-                        s.selection = old.ids;
-                        if let Some(i) = old.current {
+                    if s.cancel_pick() {
+                        if let Some(i) = s.selected {
                             self.table_scroll
                                 .scroll_to_item(i, gpui::ScrollStrategy::Center)
                         }
-                        s.selected = old.current;
-                        s.segment = old.segment;
+                    } else if s.prepared().is_some() && s.mpc.is_some() {
+                        s.mpc = None;
                     } else if s.expanded {
                         s.expanded = false;
                     } else if s.dock != Dock::Command {
@@ -839,8 +863,8 @@ impl Shell {
                 self.command.clear();
                 "取消".into()
             }
-            Action::Submit if self.command.is_empty() && self.before_pick.is_some() => {
-                self.before_pick = None;
+            Action::Submit if self.command.is_empty() && s.pick_active() => {
+                s.commit_pick();
                 format!("確定　{}", s.summary())
             }
             Action::Submit => {
@@ -995,10 +1019,15 @@ fn solve_case(raw: &str) -> Option<&str> {
 }
 
 fn parse(raw: &str, project: &Project) -> Option<Action> {
+    if let Some(action) = mpc::parse_command(raw) {
+        return Some(action);
+    }
     if let Some(cmd) = review::parse_command(raw) {
         return Some(Action::Review(cmd));
     }
     Some(match raw.trim().to_lowercase().as_str() {
+        "mesh" | "準備後の軸材" | "準備後のモデル" => Action::Layer(Layer::Prepared),
+        "building" | "建物" => Action::Layer(Layer::Building),
         "plan" | "top" | "伏図" => Action::View(View::Plan),
         "3d" | "perspective" | "立体図" => Action::View(View::Orbit),
         "front" | "軸組図" => Action::View(View::Elevation),
@@ -1123,6 +1152,7 @@ mod batch;
 mod build;
 mod detail;
 mod dock;
+mod mpc;
 mod ratios;
 mod review;
 mod ribbon;
@@ -1371,6 +1401,9 @@ mod tests {
     #[test]
     fn コマンドは実在する階と番号に限定する() {
         let p = Project::example();
+        assert!(parse("mesh", &p) == Some(Action::Layer(Layer::Prepared)));
+        assert!(parse("準備後のモデル", &p) == Some(Action::Layer(Layer::Prepared)));
+        assert!(parse("building", &p) == Some(Action::Layer(Layer::Building)));
         assert!(parse("sections", &p) == Some(Action::Dock(Dock::Sections)));
         assert!(parse("断面図", &p) == Some(Action::SectionView(true)));
         assert!(parse("haunch", &p) == Some(Action::Build(Build::Begin(Tool::Profile))));

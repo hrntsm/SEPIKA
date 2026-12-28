@@ -303,7 +303,8 @@ impl Sheet {
                 continue;
             };
             for (j, row) in rows.iter().enumerate() {
-                let Some(ends) = s.project.segment_line(m, j, s.layer != 1) else {
+                let Some(ends) = s.project.segment_line(m, j, s.view_layer() != Layer::Input)
+                else {
                     continue;
                 };
                 let [a, b] = ends.map(|q| self.map(q));
@@ -414,7 +415,7 @@ impl Sheet {
                 } else {
                     let mut part = elem.clone();
                     part.nodes = row.segment.nodes.into_iter().collect();
-                    if s.layer == 1 {
+                    if s.view_layer() == Layer::Input {
                         part.end_offsets_mm = [[0.; 3]; 2];
                     }
                     let Some(curve) = beam_display_curve(&part, ends, &response.disp) else {

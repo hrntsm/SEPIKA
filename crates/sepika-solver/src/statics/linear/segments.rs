@@ -3,7 +3,7 @@ use super::{
     solve_static_case, superpose_static, DofMap, Reducer, StaticOnce, StaticStiffness,
     SupportReactions,
 };
-use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
+use sepika_core::ids::{ElemId, LoadCaseId, NodeId, WallPlateId};
 use sepika_core::model::NodalLoad;
 use sepika_core::model::{
     ElementData, ElementKind, EndCondition, FrameSegment, LoadCase, MemberLoad, MemberLoadKind,
@@ -19,6 +19,7 @@ use sepika_math::solver::SolveError;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+pub use crate::common::constraint::{MpcSource, PreparedDiaphragm, PreparedLink, PreparedMpc};
 mod girder;
 pub use girder::GirderCase;
 
@@ -125,13 +126,15 @@ impl SegmentAnalysis {
     }
 }
 
-struct Part {
-    id: ElemId,
-    segment: FrameSegment,
+/// 元材の一つの解析区間。id は当該準備計算内だけで有効な解析要素番号。
+#[derive(Debug)]
+pub struct PreparedSegment {
+    pub id: ElemId,
+    pub segment: FrameSegment,
     length_mm: f64,
 }
 
-impl Part {
+impl PreparedSegment {
     fn local_mm(&self, x_mm: f64) -> f64 {
         let [lo, hi] = self.segment.range_mm;
         if x_mm == hi {
@@ -217,7 +220,7 @@ fn internal_ends(data: &mut ElementData, [i, j]: [bool; 2]) {
 
 struct Mesh {
     model: Model,
-    parts: BTreeMap<ElemId, Vec<Part>>,
+    parts: BTreeMap<ElemId, Vec<PreparedSegment>>,
     brace_normals: BTreeMap<NodeId, [f64; 3]>,
     parents: HashMap<ElemId, Arc<BeamElement>>,
 }
@@ -375,7 +378,7 @@ impl Mesh {
                     }
                     let length_mm = input.member_length(original);
                     segment.range_mm = [0., length_mm];
-                    rows.push(Part {
+                    rows.push(PreparedSegment {
                         id: member,
                         segment,
                         length_mm,
@@ -405,7 +408,7 @@ impl Mesh {
                 } else {
                     model.elements.push(data);
                 }
-                rows.push(Part {
+                rows.push(PreparedSegment {
                     id,
                     segment,
                     length_mm,
@@ -478,13 +481,87 @@ impl std::fmt::Debug for SegmentSolver {
     }
 }
 
-impl SegmentSolver {
+/// 壁版から生成した要素の境界順の節点と、節点から壁面への剛体接続の腕（mm）。
+#[derive(Debug)]
+pub struct PreparedWall {
+    pub id: ElemId,
+    pub nodes: [NodeId; 4],
+    pub arm_mm: [f64; 3],
+}
+
+/// 準備後の全節点座標（mm）、剛床と剛体連結、壁エレメント、元材ごとに i 端から並べた解析区間。
+#[derive(Debug)]
+pub struct PreparedFrame {
+    pub nodes_mm: Vec<[f64; 3]>,
+    pub diaphragms: Vec<PreparedDiaphragm>,
+    pub links: Vec<PreparedLink>,
+    pub mpcs: Vec<PreparedMpc>,
+    pub walls: BTreeMap<WallPlateId, PreparedWall>,
+    eccentric_ends_mm: HashMap<ElemId, [[f64; 3]; 2]>,
+    parts: BTreeMap<ElemId, Vec<PreparedSegment>>,
+    segment_count: usize,
+}
+
+impl PreparedFrame {
+    /// 元材の解析区間。軸材の対象外なら None。
+    pub fn segments(&self, member: ElemId) -> Option<&[PreparedSegment]> {
+        self.parts.get(&member).map(Vec::as_slice)
+    }
+
+    /// 解析区間の実材軸端（mm）。偏心のない区間は両端節点と一致する。
+    pub fn axis_mm(&self, part: &PreparedSegment) -> [[f64; 3]; 2] {
+        self.eccentric_ends_mm
+            .get(&part.id)
+            .copied()
+            .unwrap_or_else(|| part.segment.nodes.map(|n| self.nodes_mm[n.index()]))
+    }
+
     /// 壁・仕口などを含む解析節点数と、柱・梁・ブレースの解析区間数。
     pub fn mesh_counts(&self) -> (usize, usize) {
-        (
-            self.mesh.model.nodes.len(),
-            self.mesh.parts.values().map(Vec::len).sum(),
-        )
+        (self.nodes_mm.len(), self.segment_count)
+    }
+}
+
+impl SegmentSolver {
+    /// 求解前の区間モデルから軸材・壁と剛床・剛体連結を取り出す。
+    /// 壁の境界節点または偏心位置を解決できなければ理由を返す。
+    pub fn into_prepared_frame(self) -> Result<PreparedFrame, String> {
+        let model = self.mesh.model;
+        let mut walls = BTreeMap::new();
+        let mut eccentric_ends_mm = HashMap::new();
+        for e in &model.elements {
+            if let Some(&plate) = model.generated_wall_origins.get(&e.id) {
+                let nodes = e
+                    .nodes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| format!("壁要素 #{} の境界が4節点ではありません", e.id.0))?;
+                walls.insert(
+                    plate,
+                    PreparedWall {
+                        id: e.id,
+                        nodes,
+                        arm_mm: model.wall_arm_mm(plate)?,
+                    },
+                );
+            } else if e.end_offsets_mm != [[0.; 3]; 2] {
+                let ends = model
+                    .primary_frame_axis_end_positions(e)?
+                    .ok_or_else(|| format!("要素 #{} の偏心後の材軸端がありません", e.id.0))?;
+                eccentric_ends_mm.insert(e.id, ends);
+            }
+        }
+        let constraints = Reducer::prepared_constraints(&model);
+        Ok(PreparedFrame {
+            nodes_mm: model.nodes.into_iter().map(|node| node.coord).collect(),
+            diaphragms: constraints.diaphragms,
+            links: constraints.links,
+            mpcs: constraints.mpcs,
+            walls,
+            eccentric_ends_mm,
+            segment_count: self.mesh.parts.values().map(Vec::len).sum(),
+            parts: self.mesh.parts,
+        })
     }
     pub fn new(input: &Model) -> Result<Self, SolveError> {
         input

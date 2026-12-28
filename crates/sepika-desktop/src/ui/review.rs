@@ -118,7 +118,10 @@ impl Shell {
                     let label = if selected { "選択材" } else { "全体" };
                     let [e, w, i] = report.counts();
                     let prep = match &report.prepared {
-                        Some(Ok((n, k))) => format!("準備完了　{n} 節点・{k} 区間（未求解）"),
+                        Some(Ok(frame)) => {
+                            let (n, k) = frame.mesh_counts();
+                            format!("準備完了　{n} 節点・{k} 区間（未求解）")
+                        }
                         Some(Err(_)) => "準備計算停止".into(),
                         None => format!(
                             "生成 {} 節点・{} 区間（準備計算未実行）",
@@ -133,7 +136,10 @@ impl Shell {
                         ..Default::default()
                     };
                     shell.review.filter(&report);
+                    shell.state.commit_pick();
+                    shell.state.mpc = None;
                     shell.state.project.review = Some(report);
+                    shell.sheets.clear();
                 }
                 shell.dirty = true;
                 cx.notify();
@@ -150,7 +156,7 @@ impl Shell {
         }
         self.editor = Editor::default();
         self.command.clear();
-        self.before_pick = None;
+        self.state.commit_pick();
         self.dirty = true;
         cx.notify();
         if let Cmd::All(mm) | Cmd::Selected(mm) | Cmd::Prepare(mm) = cmd {
@@ -197,7 +203,7 @@ impl Shell {
             if let Some(i) = s.selected {
                 s.locate(i);
                 s.inspect = true;
-                s.layer = 2;
+                s.layer = Layer::Overlay;
                 s.expanded = false;
                 if let Some(([w, h], _)) = self.last {
                     for (view, rect) in s.frame(w, h).panes {
@@ -264,6 +270,14 @@ impl Controls<'_, '_> {
             .child(button("全体チェック", Cmd::All(mm), false))
             .child(button("選択材", Cmd::Selected(mm), false))
             .child(button("準備計算", Cmd::Prepare(mm), false))
+            .when(self.s.project.prepared().is_some(), |d| {
+                let on = self.s.prepared().is_some();
+                d.child(self.button(
+                    "準備後のモデル",
+                    Action::Layer(if on { Layer::Input } else { Layer::Prepared }),
+                    on,
+                ))
+            })
             .child(div().flex_1().truncate().text_color(rgb(self.c.bar)).child(
                 if report.is_some() {
                     panel.summary.clone()

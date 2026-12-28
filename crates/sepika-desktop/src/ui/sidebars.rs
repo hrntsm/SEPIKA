@@ -14,6 +14,31 @@ pub(super) fn values<const N: usize>(values: [f64; N], precision: usize) -> Stri
         .join(" / ")
 }
 
+fn components(mask: sepika_app::model::Dof6Mask) -> String {
+    use sepika_app::model::{Dof, Dof6Mask};
+    if mask == Dof6Mask::FREE {
+        return "なし".into();
+    }
+    [Dof::Ux, Dof::Uy, Dof::Uz, Dof::Rx, Dof::Ry, Dof::Rz]
+        .into_iter()
+        .filter(|&d| mask.is_fixed(d))
+        .map(|d| format!("{d:?}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn constraint_row(
+    label: String,
+    specified: sepika_app::model::Dof6Mask,
+    adopted: sepika_app::model::Dof6Mask,
+) -> Div {
+    div()
+        .text_size(px(12.))
+        .child(label)
+        .child(div().child(format!("指定　{}", components(specified))))
+        .child(div().child(format!("採用　{}", components(adopted))))
+}
+
 impl Controls<'_, '_> {
     pub(super) fn nav(&self, f: &Frame) -> impl IntoElement + use<> {
         let c = self.c;
@@ -115,7 +140,33 @@ impl Controls<'_, '_> {
                     .child(format!("Error　解析停止　{msg}")),
             )
         }
-        if s.stage == 4 {
+        if let Some(frame) = s.prepared() {
+            let (nodes, segments) = frame.mesh_counts();
+            box_ = box_.child(
+                div()
+                    .bg(rgb(c.mint))
+                    .p(px(5.))
+                    .text_size(px(12.))
+                    .child(bold("準備後のモデル　未求解"))
+                    .child(div().child(format!("全体 {nodes} 節点 ／ 軸材 {segments} 区間")))
+                    .child(div().child(format!(
+                        "壁要素 {} ／ 剛床 {} ／ 剛体連結 {}",
+                        frame.walls.len(),
+                        frame.diaphragms.len(),
+                        frame.links.len()
+                    )))
+                    .child(
+                        self.button(
+                            "剛床・剛体連結の対応線",
+                            Action::Constraints,
+                            s.show_constraints,
+                        )
+                        .w_full(),
+                    )
+                    .child(div().child("壁は四隅、床は剛床の拘束で表示"))
+                    .children(self.mpc_details(frame)),
+            );
+        } else if s.stage == 4 {
             box_ = box_.child(
                 self.button("部材詳細図", Action::Detail(true), false)
                     .bg(rgb(c.mint))
@@ -206,7 +257,120 @@ impl Controls<'_, '_> {
             );
         }
         let segments = p.segments(m);
-        if segments.len() > 1 {
+        if let Some(frame) = s.prepared() {
+            use sepika_app::app::frame_review::{PreparedTarget, RelatedConstraint};
+            let mut target = None;
+            if let Some(id) = m.wall
+                && let Some(wall) = frame.walls.get(&id)
+            {
+                target = Some(PreparedTarget::Wall(id));
+                box_ = box_
+                    .child(bold(format!("壁要素 #{}", wall.id.0)))
+                    .child(div().text_size(px(12.)).child(format!(
+                        "四隅　{}",
+                        wall.nodes.map(|n| format!("#{}", n.0)).join(" → ")
+                    )))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .child(format!("壁偏心 XYZ (mm)　{}", values(wall.arm_mm, 2))),
+                    );
+            } else if let Some(parts) = s.prepared_parts(m)
+                && let Some(first) = parts.first()
+            {
+                let id = first.segment.member;
+                target = Some(if s.segment {
+                    PreparedTarget::Segment(id, s.part)
+                } else {
+                    PreparedTarget::Member(id)
+                });
+                box_ = box_.child(bold(format!("建物 1本 ／ 準備後 {} 区間", parts.len())));
+                for (j, part) in parts.iter().enumerate() {
+                    let [a, b] = part.segment.range_mm;
+                    let [u, v] = part.segment.nodes;
+                    box_ = box_
+                        .child(
+                            self.button(
+                                format!("区間 {}　要素 #{}", j + 1, part.id.0),
+                                Action::Part(i, j),
+                                s.segment && s.part == j,
+                            )
+                            .w_full()
+                            .justify_start(),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .child(format!("節点 #{} → #{}", u.0, v.0)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .child(format!("i端から {a:.1} ～ {b:.1} mm")),
+                        );
+                    for ((side, n), q) in [("i", u), ("j", v)].into_iter().zip(frame.axis_mm(part))
+                    {
+                        let arm = sepika_app::geometry::vec3::sub(q, frame.nodes_mm[n.index()]);
+                        if arm != [0.; 3] {
+                            box_ = box_.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .child(format!("{side}端偏心 XYZ (mm)　{}", values(arm, 2))),
+                            );
+                        }
+                    }
+                }
+            } else {
+                box_ = box_.child("この部材に対応する軸材・壁要素はありません");
+            }
+            if let (Some(target), Some(review)) = (target, &p.review) {
+                box_ = box_.child(
+                    div()
+                        .text_size(px(12.))
+                        .child("要素番号は今回の準備計算内のみ有効"),
+                );
+                for constraint in review.related_constraints(target) {
+                    box_ = match constraint {
+                        RelatedConstraint::Mpc(index) => {
+                            let mpc = &frame.mpcs[index];
+                            box_.child(
+                                self.button(
+                                    format!(
+                                        "多点拘束 {}　#{} {:?}",
+                                        index + 1,
+                                        mpc.target.0,
+                                        mpc.dof
+                                    ),
+                                    Action::Mpc(Some(index)),
+                                    s.mpc == Some(index),
+                                )
+                                .w_full(),
+                            )
+                        }
+                        RelatedConstraint::Diaphragm {
+                            master,
+                            node,
+                            specified,
+                            adopted,
+                        } => box_.child(constraint_row(
+                            format!("節点 #{}　剛床代表 #{}", node.0, master.0),
+                            specified,
+                            adopted,
+                        )),
+                        RelatedConstraint::Link {
+                            master,
+                            node,
+                            specified,
+                            adopted,
+                        } => box_.child(constraint_row(
+                            format!("剛体連結 #{} → #{}", master.0, node.0),
+                            specified,
+                            adopted,
+                        )),
+                    };
+                }
+            }
+        } else if segments.len() > 1 {
             box_ = box_.child(bold(format!("建物 1本 ／ 解析 {} 区間", segments.len())));
             for (j, part) in segments.iter().enumerate() {
                 let [a, b] = part.range_mm;
@@ -228,6 +392,7 @@ impl Controls<'_, '_> {
             );
         }
         if s.stage != 4
+            && s.prepared().is_none()
             && let (Some(preview), Some(el)) = (&p.linear, m.element)
             && let Some(rows) = preview
                 .single

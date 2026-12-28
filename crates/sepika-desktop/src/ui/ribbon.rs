@@ -348,6 +348,15 @@ impl Controls<'_, '_> {
                 _ => false,
             };
             strip = strip.child(tile(name, ico, a, active));
+            if name == "準備計算" && s.project.prepared().is_some() {
+                let on = s.prepared().is_some();
+                strip = strip.child(tile(
+                    "準備後のモデル",
+                    "node",
+                    Action::Layer(if on { Layer::Input } else { Layer::Prepared }),
+                    on,
+                ));
+            }
         }
         strip = strip
             .child(

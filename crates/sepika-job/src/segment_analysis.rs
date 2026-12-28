@@ -5,7 +5,9 @@ use sepika_core::{
     ids::LoadCaseId,
     model::{FrameInspection, LoadCaseKind, Model, LL_FRAME_CASE_NAME},
 };
-pub use sepika_solver::statics::linear::segments::{SegmentAnalysis, SegmentResponse};
+pub use sepika_solver::statics::linear::segments::{
+    MpcSource, PreparedFrame, PreparedMpc, PreparedSegment, SegmentAnalysis, SegmentResponse,
+};
 
 use crate::static_analysis::{combination_terms, is_empty_lateral_case};
 use sepika_design_jp::design_load::{case_design_state, effective_design_state, LoadDuration};
@@ -233,15 +235,19 @@ pub fn analyze_segments(
 pub fn check_segments(
     inspection: &FrameInspection<'_>,
     settings: &AnalysisSettings,
-) -> JobResult<(usize, usize, Vec<Diagnostic>)> {
+) -> JobResult<(PreparedFrame, Vec<Diagnostic>)> {
     let input = inspection.linear_input().map_err(JobError::InvalidInput)?;
     input
         .validate_reference_ids()
         .map_err(|e| JobError::InvalidInput(e.to_string()))?;
     let (work, report) = prepare_checked_segments(input, settings)?;
     let solver = SegmentSolver::new(&work).map_err(crate::compute::dynamic_solve_error)?;
-    let (nodes, segments) = solver.mesh_counts();
-    Ok((nodes, segments, report.notices))
+    Ok((
+        solver
+            .into_prepared_frame()
+            .map_err(JobError::InvalidInput)?,
+        report.notices,
+    ))
 }
 
 pub(crate) fn prepare_segments(
@@ -343,8 +349,15 @@ mod tests {
         let settings = AnalysisSettings::default();
         cut(&mut m, 1000.);
         let inspection = m.inspect_frame();
-        let (nodes, segments, _) = check_segments(&inspection, &settings).unwrap();
-        assert_eq!((nodes, segments), (3, 2));
+        let (frame, _) = check_segments(&inspection, &settings).unwrap();
+        assert_eq!(frame.mesh_counts(), (3, 2));
+        let parts = frame.segments(HOST).unwrap();
+        assert_eq!(parts[0].segment.nodes, [NodeId(0), NodeId(2)]);
+        assert_eq!(parts[1].segment.nodes, [NodeId(2), NodeId(1)]);
+        assert_eq!(parts[0].segment.range_mm, [0., 1000.]);
+        assert_eq!(parts[1].segment.range_mm[0], 1000.);
+        assert_eq!(frame.nodes_mm[2][0], 1000.);
+        assert_ne!(parts[0].id, parts[1].id);
         assert_eq!(m.elements.len(), 1);
         m.nodes[2].coord[0] += 100.;
         let invalid = m.inspect_frame();

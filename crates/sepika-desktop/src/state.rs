@@ -104,12 +104,12 @@ pub enum Selection {
     Replace,
     Add,
     Remove,
-    Segment,
+    Segment(usize),
 }
 impl Selection {
     pub fn modifiers(shift: bool, ctrl: bool) -> Self {
         match (shift, ctrl) {
-            (true, true) => Self::Segment,
+            (true, true) => Self::Segment(0),
             (true, false) => Self::Add,
             (false, true) => Self::Remove,
             _ => Self::Replace,
@@ -149,7 +149,37 @@ impl Plot {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Building,
+    Input,
+    Overlay,
+    Prepared,
+}
+impl Layer {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Building => "建物",
+            Self::Input => "解析モデル",
+            Self::Overlay => "重ね",
+            Self::Prepared => "準備後のモデル",
+        }
+    }
+}
+
+pub(crate) struct SavedSelection {
+    ids: BTreeSet<usize>,
+    current: Option<usize>,
+    segment: bool,
+    part: usize,
+    mpc: Option<usize>,
+    cursor_mm: Option<f64>,
+    ratio_xi: Option<f64>,
+    detail: bool,
+}
+
 pub struct State {
+    pub(crate) before_pick: Option<SavedSelection>,
     pub project: Project,
     pub axis: usize,
     pub plan: Option<Slice>,
@@ -158,6 +188,8 @@ pub struct State {
     pub hover: Option<usize>,
     pub through: bool,
     pub profiles: bool,
+    pub show_constraints: bool,
+    pub mpc: Option<usize>,
     pub segment: bool,
     pub part: usize,
     pub theme: usize,
@@ -183,7 +215,7 @@ pub struct State {
     pub cursor_mm: Option<f64>,
     pub weak_axis: bool,
     pub level: usize,
-    pub layer: usize,
+    pub layer: Layer,
     pub cameras: [Camera; 3],
     pub selected: Option<usize>,
     pub tab: usize,
@@ -199,10 +231,13 @@ impl Default for State {
             elevation: project.elevation(6),
             axis: 6,
             project,
+            before_pick: None,
             selection: Default::default(),
             hover: None,
             through: false,
             profiles: false,
+            show_constraints: true,
+            mpc: None,
             segment: false,
             part: 0,
             theme: 0,
@@ -228,7 +263,7 @@ impl Default for State {
             cursor_mm: None,
             weak_axis: false,
             level: 2,
-            layer: 0,
+            layer: Layer::Building,
             cameras: [Camera::default(); 3],
             selected: None,
             tab: 0,
@@ -407,10 +442,12 @@ impl State {
             })
     }
     pub fn load(&mut self, p: Project) {
+        self.commit_pick();
         self.sources_open = false;
         self.stage = 0;
         self.plot_step = 0;
         self.project = p;
+        self.layer = Layer::Building;
         self.cameras = Default::default();
         self.hover = None;
         self.select([], Selection::Replace);
@@ -455,15 +492,82 @@ impl State {
         self.axis = i;
         self.elevation = self.project.elevation(i);
     }
+    pub fn prepared(&self) -> Option<&sepika_app::app::frame_review::PreparedFrame> {
+        if self.layer == Layer::Prepared && self.stage == 2 {
+            self.project.prepared()
+        } else {
+            None
+        }
+    }
+    pub fn show_mpc(&mut self, index: usize) -> String {
+        let Some(frame) = self.project.prepared() else {
+            return "先に準備計算を実行してください".into();
+        };
+        let Some(row) = frame.mpcs.get(index) else {
+            return format!(
+                "多点拘束は {} 成分です。表示する番号を確認してください",
+                frame.mpcs.len()
+            );
+        };
+        let message = format!(
+            "多点拘束 {}　対象節点 #{} {:?}　青線は縮約後の参照先",
+            index + 1,
+            row.target.0,
+            row.dof
+        );
+        self.layer = Layer::Prepared;
+        self.stage = 2;
+        self.expanded = false;
+        self.inspect = true;
+        self.mpc = Some(index);
+        message
+    }
+
+    pub fn view_layer(&self) -> Layer {
+        if self.layer == Layer::Prepared && self.prepared().is_none() {
+            Layer::Input
+        } else {
+            self.layer
+        }
+    }
+    pub fn prepared_parts(
+        &self,
+        m: &Member,
+    ) -> Option<&[sepika_app::app::frame_review::PreparedSegment]> {
+        let frame = self.prepared()?;
+        let id = self.project.model().elements.get(m.element?)?.id;
+        frame.segments(id)
+    }
+    pub fn segment_count(&self, m: &Member) -> usize {
+        if self.prepared().is_some() {
+            self.prepared_parts(m).map_or(0, |parts| parts.len())
+        } else {
+            self.project.segments(m).len()
+        }
+    }
+    pub fn displayed_segment(&self, m: &Member, i: usize) -> Option<[[f64; 3]; 2]> {
+        if let Some(frame) = self.prepared() {
+            let part = self.prepared_parts(m)?.get(i)?;
+            return Some(frame.axis_mm(part));
+        }
+        self.project
+            .segment_line(m, i, self.view_layer() != Layer::Input)
+    }
     pub fn visible(&self, m: &Member, view: View) -> bool {
         let frame = match view {
             View::Plan => &self.plan,
             View::Elevation => &self.elevation,
-            View::Orbit => return true,
+            View::Orbit => &None,
         };
         self.visible_in(m, view, frame, self.level)
     }
     pub fn visible_in(&self, m: &Member, view: View, frame: &Option<Slice>, level: usize) -> bool {
+        if let Some(mesh) = self.prepared()
+            && self.prepared_parts(m).is_none()
+            && !m.wall.is_some_and(|id| mesh.walls.contains_key(&id))
+        {
+            return false;
+        }
         let Some(f) = frame else { return true };
         if let Some(i) = m.element {
             return f.elem_on[i];
@@ -475,13 +579,49 @@ impl State {
             .iter()
             .all(|&p| self.project.axes[self.axis].contains(p))
     }
+    pub fn pick_active(&self) -> bool {
+        self.before_pick.is_some()
+    }
+    pub fn begin_pick(&mut self) {
+        self.before_pick.get_or_insert_with(|| SavedSelection {
+            ids: self.selection.clone(),
+            current: self.selected,
+            segment: self.segment,
+            part: self.part,
+            mpc: self.mpc,
+            cursor_mm: self.cursor_mm,
+            ratio_xi: self.ratio_xi,
+            detail: self.detail,
+        });
+    }
+    pub fn commit_pick(&mut self) {
+        self.before_pick = None;
+    }
+    pub fn cancel_pick(&mut self) -> bool {
+        let Some(saved) = self.before_pick.take() else {
+            return false;
+        };
+        self.selection = saved.ids;
+        self.selected = saved.current;
+        self.segment = saved.segment;
+        self.part = saved.part;
+        self.mpc = saved.mpc.filter(|_| self.prepared().is_some());
+        self.cursor_mm = saved.cursor_mm;
+        self.ratio_xi = saved.ratio_xi;
+        self.detail = saved.detail;
+        true
+    }
     pub fn select(&mut self, ids: impl IntoIterator<Item = usize>, mode: Selection) {
         self.cursor_mm = None;
         self.ratio_xi = None;
         self.detail = true;
-        self.segment = mode == Selection::Segment;
-        self.part = 0;
-        if matches!(mode, Selection::Replace | Selection::Segment) {
+        self.mpc = None;
+        self.segment = matches!(mode, Selection::Segment(_));
+        self.part = match mode {
+            Selection::Segment(part) => part,
+            _ => 0,
+        };
+        if matches!(mode, Selection::Replace | Selection::Segment(_)) {
             self.selection.clear();
             self.selected = None
         }
@@ -495,6 +635,14 @@ impl State {
         }
         if self.selected.is_some_and(|i| !self.selection.contains(&i)) {
             self.selected = self.selection.last().copied()
+        }
+        if self.segment
+            && self.prepared().is_some()
+            && self
+                .selected
+                .is_some_and(|i| self.project.members[i].plate())
+        {
+            self.segment = false;
         }
         if self.show_detail() || self.stage == 4 && self.selected.is_some() {
             self.inspect = true;
@@ -563,6 +711,27 @@ fn duration_label(duration: Option<sepika_app::design::LoadDuration>) -> &'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn 選択の再開でも当初の区間を復元し確定した選択は戻さない() {
+        let mut s = State::default();
+        s.select([1], Selection::Segment(2));
+        s.cursor_mm = Some(1520.);
+        s.begin_pick();
+        s.select([2], Selection::Replace);
+        s.begin_pick();
+        s.select([3], Selection::Add);
+        assert!(s.cancel_pick());
+        assert_eq!(s.selection, [1].into());
+        assert_eq!(s.selected, Some(1));
+        assert!(s.segment);
+        assert_eq!(s.part, 2);
+        assert_eq!(s.cursor_mm, Some(1520.));
+        s.begin_pick();
+        s.select([2], Selection::Replace);
+        s.commit_pick();
+        assert!(!s.cancel_pick());
+        assert_eq!(s.selected, Some(2));
+    }
     #[test]
     fn 選択の追加と除外は最後の有効な対象を残す() {
         let mut s = State::default();

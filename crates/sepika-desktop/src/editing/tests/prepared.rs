@@ -1,0 +1,467 @@
+use super::*;
+use crate::{
+    scene::{Key, Sheet},
+    state::{Layer, Rect, Selection},
+};
+use sepika_app::app::frame_review::{PreparedTarget, RelatedConstraint};
+
+const RECT: Rect = Rect {
+    x: 0.,
+    y: 0.,
+    w: 1100.,
+    h: 700.,
+};
+
+fn prepare(s: &mut State) {
+    let report = s.project.session.frame_review_task(None, 1., true)();
+    assert!(
+        report.prepared.as_ref().is_some_and(Result::is_ok),
+        "{:?}",
+        report.findings
+    );
+    s.project.review = Some(report);
+    s.stage = 2;
+    s.layer = Layer::Prepared;
+}
+
+#[test]
+fn 準備後の壁は四隅の節点を保ち偏心した壁面から元の壁版を選べる() {
+    let mut s = bay();
+    omit_plates(&mut s);
+    use sepika_app::model::{
+        BeamStirrup, RcBeamRebar, RcRectColumnRebar, RebarSize, RectColumnHoop,
+    };
+    let mut model = s.project.model().clone();
+    let main_dia = RebarSize::DiameterMm(22.);
+    let dia = RebarSize::DiameterMm(10.);
+    for (i, shape) in [
+        SectionShape::RcBeamRect {
+            b: 350.,
+            d: 600.,
+            rebar: RcBeamRebar {
+                main_dia,
+                top: vec![4],
+                bottom: vec![4],
+                cover: 40.,
+                stirrup: BeamStirrup {
+                    dia,
+                    pitch: 150.,
+                    legs: 2,
+                },
+            },
+        },
+        SectionShape::RcColumnRect {
+            b: 600.,
+            d: 600.,
+            rebar: RcRectColumnRebar {
+                main_dia,
+                x: vec![4],
+                y: vec![4],
+                cover: 40.,
+                hoop: RectColumnHoop {
+                    dia,
+                    pitch: 100.,
+                    legs_x: 2,
+                    legs_y: 2,
+                },
+            },
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let old = &model.sections[i];
+        let mut rc = shape.input_section(old.id, old.name.clone()).unwrap();
+        rc.frame_use = old.frame_use;
+        rc.material = model.sections[7].material;
+        rc.rebar_material = model.sections[7].rebar_material;
+        rc.shear_rebar_material = model.sections[7].shear_rebar_material;
+        model.sections[i] = rc;
+    }
+    assert!(s.project.session.load_model(model));
+    s.project.refresh();
+    let region = regions(&s, View::Elevation).remove(0);
+    let op = plate(s.project.model(), &region, Some(SectionId(7)), 0).unwrap();
+    s.project.commit(vec![op], "壁").unwrap();
+    let i = s
+        .project
+        .members
+        .iter()
+        .position(|m| m.wall.is_some())
+        .unwrap();
+    s.select([i], Selection::Replace);
+    wall_edit(&mut s, Property::Weight, 1, &[], "");
+    wall_edit(&mut s, Property::Alignment, 1, &[], "125");
+    prepare(&mut s);
+    s.select([i], Selection::Segment(0));
+    assert!(!s.segment);
+    s.locate(i);
+    let frame = s.prepared().unwrap();
+    assert_eq!(frame.walls.len(), 1);
+    let w = &frame.walls[&WallPlateId(0)];
+    assert_eq!(w.id.index(), s.project.model().elements.len());
+    assert_eq!(w.arm_mm, [0., 125., 0.]);
+    let wall_rows = s
+        .project
+        .review
+        .as_ref()
+        .unwrap()
+        .related_constraints(PreparedTarget::Wall(WallPlateId(0)));
+    for point in [[0., 0., 3500.], [9000., 0., 3500.]] {
+        assert!(wall_rows.iter().any(|row| matches!(row,
+            RelatedConstraint::Diaphragm { node, .. } if frame.nodes_mm[node.index()] == point)));
+    }
+    for p in [
+        [0., 0., 0.],
+        [9000., 0., 0.],
+        [0., 0., 3500.],
+        [9000., 0., 3500.],
+    ] {
+        assert!(w.nodes.iter().any(|n| frame.nodes_mm[n.index()] == p));
+    }
+    for view in View::ALL {
+        let mut sheet = Sheet::new(&s, Key::new(&s, view, RECT, 0), 0);
+        sheet.highlight(&s);
+        let wall = sheet.shapes.iter().find(|sh| sh.id == i).unwrap();
+        assert!(wall.plate);
+        assert_eq!(wall.edges().count(), 4);
+        assert!(wall.points.contains(&sheet.map([9000., 125., 3500.])));
+        let center = sheet.map([4500., 125., 1750.]);
+        assert!(crate::pick::point(&sheet.shapes, center, true).contains(&i));
+        if view == View::Elevation {
+            assert_eq!(crate::pick::point(&sheet.shapes, center, false), [i].into());
+            assert!(
+                sheet
+                    .notes
+                    .iter()
+                    .any(|n| n.name == format!("壁要素#{}", w.id.0))
+            );
+        }
+        assert!(sheet.sites.is_empty());
+    }
+}
+
+#[test]
+fn 多点拘束は縮約後の参照先だけを描き部材選択と図の切替で強調を残さない() {
+    use sepika_app::app::frame_review::MpcSource;
+    use sepika_app::model::{Constraint, Dof};
+    let mut s = bay();
+    omit_plates(&mut s);
+    let mut model = s.project.model().clone();
+    let [a, b, c] = [[0., 0., 3500.], [9000., 0., 3500.], [9000., 6000., 3500.]]
+        .map(|p| point_at(&model, p).unwrap().node_id().unwrap());
+    model.constraints.extend([
+        Constraint::Mpc {
+            master: b,
+            terms: vec![(a, Dof::Uz, -0.5)],
+        },
+        Constraint::Mpc {
+            master: c,
+            terms: vec![(b, Dof::Uz, 3.), (b, Dof::Ux, 2.)],
+        },
+    ]);
+    assert!(s.project.session.load_model(model));
+    s.project.refresh();
+    assert!(s.show_mpc(0).contains("準備計算"));
+    prepare(&mut s);
+    s.set_level(1);
+    let rows = &s.prepared().unwrap().mpcs;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].source, MpcSource::Diaphragm);
+    assert_eq!(rows[2].specified, [(b, 3.)]);
+    assert_eq!(rows[2].reduced, [(a, Dof::Uz, -1.5)]);
+    let model = s.project.model();
+    let column = |n| {
+        model
+            .elements
+            .iter()
+            .find(|e| {
+                e.nodes.contains(&n)
+                    && e.nodes
+                        .iter()
+                        .any(|id| model.nodes[id.index()].coord[2] == 0.)
+            })
+            .unwrap()
+            .id
+    };
+    for node in [a, b, c] {
+        let rows = s
+            .project
+            .review
+            .as_ref()
+            .unwrap()
+            .related_constraints(PreparedTarget::Member(column(node)));
+        assert!(rows.contains(&RelatedConstraint::Mpc(2)));
+    }
+    s.layer = Layer::Building;
+    s.show_mpc(2);
+    assert_eq!(s.mpc, Some(2));
+    assert!(s.prepared().is_some());
+    s.begin_pick();
+    s.select([0], Selection::Replace);
+    assert!(s.mpc.is_none());
+    assert!(s.cancel_pick());
+    assert_eq!(s.mpc, Some(2));
+    assert!(s.show_mpc(3).contains("番号"));
+    assert_eq!(s.mpc, Some(2));
+    let mut plan = Sheet::new(&s, Key::new(&s, View::Plan, RECT, 0), 0);
+    let count = plan.lines.len();
+    plan.highlight(&s);
+    let note = |sheet: &Sheet, name: &str| sheet.notes.iter().any(|n| n.name == name);
+    assert!(note(&plan, &format!("参照#{}", a.0)));
+    assert!(!note(&plan, &format!("参照#{}", b.0)));
+    assert!(note(&plan, &format!("対象#{} Uz", c.0)));
+    assert!(crate::pick::point(&plan.shapes, plan.map([4500., 3000., 3500.]), true).is_empty());
+    for view in [View::Orbit, View::Elevation] {
+        let mut sheet = Sheet::new(&s, Key::new(&s, view, RECT, 0), 0);
+        sheet.highlight(&s);
+        assert_eq!(note(&sheet, &format!("参照#{}", a.0)), view == View::Orbit);
+    }
+    s.set_level(0);
+    let mut lower = Sheet::new(&s, Key::new(&s, View::Plan, RECT, 0), 0);
+    lower.highlight(&s);
+    assert!(!note(&lower, &format!("対象#{} Uz", c.0)));
+    s.set_level(1);
+    s.select([], Selection::Replace);
+    plan.highlight(&s);
+    assert!(s.mpc.is_none());
+    assert_eq!(plan.lines.len(), count);
+    assert!(!note(&plan, &format!("参照#{}", a.0)));
+}
+
+#[test]
+fn 剛床が全成分を上書きした剛体連結は指定を参照でき対応線を描かない() {
+    use sepika_app::model::{Constraint, Dof, Dof6Mask};
+    let mut s = bay();
+    omit_plates(&mut s);
+    let mut model = s.project.model().clone();
+    let [a, b] = [[0., 0., 3500.], [9000., 6000., 3500.]]
+        .map(|p| point_at(&model, p).unwrap().node_id().unwrap());
+    let member = model
+        .elements
+        .iter()
+        .find(|e| e.nodes.contains(&b))
+        .unwrap()
+        .id;
+    let mut ux = Dof6Mask::FREE;
+    ux.set_fixed(Dof::Ux);
+    model.constraints.push(Constraint::RigidLink {
+        master: a,
+        slaves: vec![b],
+        dofs: ux,
+    });
+    assert!(s.project.session.load_model(model));
+    s.project.refresh();
+    prepare(&mut s);
+    s.set_level(1);
+    let rows = s
+        .project
+        .review
+        .as_ref()
+        .unwrap()
+        .related_constraints(PreparedTarget::Member(member));
+    assert!(rows.contains(&RelatedConstraint::Link {
+        master: a,
+        node: b,
+        specified: ux,
+        adopted: Dof6Mask::FREE
+    }));
+    let sheet = Sheet::new(&s, Key::new(&s, View::Plan, RECT, 0), 0);
+    let [x, y] = sheet.map([0., 0., 3500.]);
+    let [u, v] = sheet.map([9000., 6000., 3500.]);
+    assert!(
+        !sheet
+            .lines
+            .iter()
+            .any(|line| line.vertices([RECT.w, RECT.h])[..4] == [x, y, u, v])
+    );
+}
+
+#[test]
+fn 準備後の剛床は表示階の所属節点だけを結び対応線は選択されない() {
+    let mut s = bay();
+    omit_plates(&mut s);
+    prepare(&mut s);
+    s.set_level(1);
+    let frame = s.prepared().unwrap();
+    let d = frame
+        .diaphragms
+        .iter()
+        .find(|d| d.story == s.project.model().stories[1].id)
+        .unwrap();
+    assert_eq!(d.slaves.len(), 4);
+    assert!(
+        d.slaves
+            .iter()
+            .all(|n| frame.nodes_mm[n.node.index()][2] == 3500.)
+    );
+    let key = Key::new(&s, View::Plan, RECT, 0);
+    let sheet = Sheet::new(&s, key, 0);
+    let master = frame.nodes_mm[d.master.index()];
+    let slave = frame.nodes_mm[d.slaves[0].node.index()];
+    let mid = sheet.map(sepika_app::geometry::vec3::midpoint(master, slave));
+    assert!(crate::pick::point(&sheet.shapes, mid, true).is_empty());
+    assert_eq!(
+        sheet
+            .notes
+            .iter()
+            .filter(|n| n.name.starts_with("代表#"))
+            .count(),
+        1
+    );
+    s.show_constraints = false;
+    let off = Sheet::new(&s, Key::new(&s, View::Plan, RECT, 0), 0);
+    assert!(sheet.key != off.key);
+    assert_eq!(sheet.shapes.len(), off.shapes.len());
+    let connected = |drawing: &Sheet, target| {
+        let [x, y] = drawing.map(master);
+        let [u, v] = drawing.map(target);
+        drawing
+            .lines
+            .iter()
+            .any(|line| line.vertices([RECT.w, RECT.h])[..4] == [x, y, u, v])
+    };
+    for target in [
+        [0., 0., 3500.],
+        [0., 6000., 3500.],
+        [9000., 0., 3500.],
+        [9000., 6000., 3500.],
+    ] {
+        assert!(connected(&sheet, target));
+        assert!(!connected(&off, target));
+    }
+}
+
+#[test]
+fn 準備後の梁の偏心は接続節点を移動せず実材軸を選択できる() {
+    let mut s = bay();
+    omit_plates(&mut s);
+    let i = s
+        .project
+        .members
+        .iter()
+        .position(|m| m.reference == [[0., 0., 3500.], [9000., 0., 3500.]])
+        .unwrap();
+    s.select([i], Selection::Replace);
+    let draft = selected(&s, Tool::Offset, None, 2, "0,0,-300").unwrap();
+    s.project.commit(draft.ops, "偏心").unwrap();
+    prepare(&mut s);
+    let m = &s.project.members[i];
+    let part = &s.prepared_parts(m).unwrap()[0];
+    let frame = s.prepared().unwrap();
+    assert_eq!(
+        part.segment.nodes.map(|n| frame.nodes_mm[n.index()]),
+        [[0., 0., 3500.], [9000., 0., 3500.]]
+    );
+    assert_eq!(
+        s.displayed_segment(m, 0),
+        Some([[0., 0., 3200.], [9000., 0., 3200.]])
+    );
+    let sheet = Sheet::new(&s, Key::new(&s, View::Elevation, RECT, 0), 0);
+    let hit = |z| crate::pick::point(&sheet.shapes, sheet.map([4500., 0., z]), true).contains(&i);
+    assert!(hit(3200.));
+    assert!(!hit(3500.));
+}
+#[test]
+fn 準備後の軸材は三図で取付区間を元材に対応させ取消後は入力表示に戻る() {
+    let (mut s, host, child, node) = branch_without_plates();
+    s.stage = 2;
+    s.layer = Layer::Prepared;
+    assert_eq!(s.view_layer(), Layer::Input);
+    prepare(&mut s);
+    let member = s
+        .project
+        .members
+        .iter()
+        .position(|m| m.element == Some(host.index()))
+        .unwrap();
+    s.set_level(1);
+    let axis = s
+        .project
+        .axes
+        .iter()
+        .position(|a| s.project.on_axis(&s.project.members[member], a))
+        .unwrap();
+    s.set_axis(axis);
+    s.select([member], Selection::Segment(1));
+    let frame = s.prepared().unwrap();
+    assert_eq!(frame.diaphragms.len(), 2);
+    assert_eq!(frame.segments(child).unwrap()[0].segment.nodes[0], node);
+    let part = &frame.segments(host).unwrap()[1];
+    assert_eq!(part.segment.nodes[0], node);
+    assert_eq!(part.segment.range_mm, [2400., 9000.]);
+    let review = s.project.review.as_ref().unwrap();
+    let end = part.segment.nodes[1];
+    let at_end = |target| {
+        review
+            .related_constraints(target)
+            .iter()
+            .any(|row| matches!(row, RelatedConstraint::Diaphragm {node, ..} if *node == end))
+    };
+    assert!(at_end(PreparedTarget::Member(host)));
+    assert!(!at_end(PreparedTarget::Segment(host, 0)));
+    assert!(at_end(PreparedTarget::Segment(host, 1)));
+    for view in View::ALL {
+        let mut sheet = Sheet::new(&s, Key::new(&s, view, RECT, 0), 0);
+        sheet.highlight(&s);
+        let shape = sheet.shapes.iter().find(|sh| sh.id == member).unwrap();
+        assert_eq!(shape.edges().count(), 2);
+        assert_eq!(shape.points[1], sheet.map([2400., 0., 3500.]));
+        let at = sheet.map([5700., 0., 3500.]);
+        assert!(crate::pick::point(&sheet.shapes, at, true).contains(&member));
+        assert_eq!(sheet.nearest_part(&s, member, at), 1);
+        assert!(
+            sheet
+                .notes
+                .iter()
+                .any(|n| n.name == format!("要素#{}", part.id.0))
+        );
+        assert!(sheet.sites.is_empty());
+    }
+    let key = Key::new(&s, View::Orbit, RECT, 0);
+    s.layer = Layer::Input;
+    assert!(key != Key::new(&s, View::Orbit, RECT, 0));
+    s.layer = Layer::Prepared;
+    s.project.history(false).unwrap();
+    assert!(s.project.prepared().is_none());
+    assert_eq!(s.view_layer(), Layer::Input);
+}
+
+#[test]
+fn 準備後の交差ブレースは剛床の代表節点と異なる解析節点を共有する() {
+    let mut s = bay();
+    omit_plates(&mut s);
+    let model = s.project.model();
+    let first = model.elements.len();
+    let ends = [[0., 0., 0.], [9000., 0., 3500.]].map(|q| (point_at(model, q).unwrap(), None));
+    let draft = brace::cross(
+        &s.project,
+        ends,
+        Some(SectionId(4)),
+        [true, false, false, false],
+    )
+    .unwrap();
+    s.project.commit(draft.ops, "X形").unwrap();
+    let id = ElemId(first as u32);
+    let input_node = s.project.topology.segments[&id][0].nodes[1];
+    prepare(&mut s);
+    let frame = s.prepared().unwrap();
+    let crossing = frame.segments(id).unwrap()[0].segment.nodes[1];
+    assert_ne!(input_node, crossing);
+    assert_eq!(
+        frame.segments(ElemId(id.0 + 1)).unwrap()[1].segment.nodes[0],
+        crossing
+    );
+    assert!(
+        frame
+            .diaphragms
+            .iter()
+            .all(|d| d.master != crossing && !d.slaves.iter().any(|s| s.node == crossing))
+    );
+    assert_eq!(frame.nodes_mm[crossing.index()], [4500., 0., 1750.]);
+    assert_eq!(
+        s.displayed_segment(&s.project.members[first], 0).unwrap()[1],
+        [4500., 0., 1750.]
+    );
+    assert!(s.project.linear.is_none());
+}
