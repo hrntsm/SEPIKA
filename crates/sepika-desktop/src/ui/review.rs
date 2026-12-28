@@ -136,6 +136,7 @@ impl Shell {
                         ..Default::default()
                     };
                     shell.review.filter(&report);
+                    shell.state.commit_pick();
                     shell.state.mpc = None;
                     shell.state.project.review = Some(report);
                     shell.sheets.clear();
@@ -155,7 +156,7 @@ impl Shell {
         }
         self.editor = Editor::default();
         self.command.clear();
-        self.before_pick = None;
+        self.state.commit_pick();
         self.dirty = true;
         cx.notify();
         if let Cmd::All(mm) | Cmd::Selected(mm) | Cmd::Prepare(mm) = cmd {

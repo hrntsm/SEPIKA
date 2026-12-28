@@ -2292,7 +2292,7 @@ mod tests {
         s.cursor_mm = Some(2400.);
         s.detail = false;
         assert!(detail_width > s.frame(960., 600.).inspector);
-        s.select([host_index], crate::state::Selection::Segment);
+        s.select([host_index], crate::state::Selection::Segment(0));
         assert!(s.show_detail());
         assert_eq!(s.cursor_mm, None);
         s.stage = 0;

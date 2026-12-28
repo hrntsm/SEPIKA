@@ -529,7 +529,6 @@ impl Shell {
         self.editor = Editor::default();
         self.command.clear();
         self.previous.clear();
-        self.before_pick = None;
         self.table_scroll = Default::default();
         self.sheets.clear();
         self.drag = None;
@@ -555,7 +554,7 @@ impl Shell {
             self.table_scroll
                 .scroll_to_item(i, gpui::ScrollStrategy::Center)
         }
-        self.before_pick = None;
+        s.commit_pick();
         self.sheets.clear();
         self.command.clear();
         self.picking = None;
@@ -743,7 +742,7 @@ impl Shell {
                 self.state.expanded = false;
                 self.state.dock = Dock::Command;
                 self.command.clear();
-                self.before_pick = None;
+                self.state.commit_pick();
                 self.state.hover = None;
                 let s = &mut self.state;
                 let mut editor = Editor {

@@ -104,12 +104,12 @@ pub enum Selection {
     Replace,
     Add,
     Remove,
-    Segment,
+    Segment(usize),
 }
 impl Selection {
     pub fn modifiers(shift: bool, ctrl: bool) -> Self {
         match (shift, ctrl) {
-            (true, true) => Self::Segment,
+            (true, true) => Self::Segment(0),
             (true, false) => Self::Add,
             (false, true) => Self::Remove,
             _ => Self::Replace,
@@ -167,7 +167,19 @@ impl Layer {
     }
 }
 
+pub(crate) struct SavedSelection {
+    ids: BTreeSet<usize>,
+    current: Option<usize>,
+    segment: bool,
+    part: usize,
+    mpc: Option<usize>,
+    cursor_mm: Option<f64>,
+    ratio_xi: Option<f64>,
+    detail: bool,
+}
+
 pub struct State {
+    pub(crate) before_pick: Option<SavedSelection>,
     pub project: Project,
     pub axis: usize,
     pub plan: Option<Slice>,
@@ -219,6 +231,7 @@ impl Default for State {
             elevation: project.elevation(6),
             axis: 6,
             project,
+            before_pick: None,
             selection: Default::default(),
             hover: None,
             through: false,
@@ -429,6 +442,7 @@ impl State {
             })
     }
     pub fn load(&mut self, p: Project) {
+        self.commit_pick();
         self.sources_open = false;
         self.stage = 0;
         self.plot_step = 0;
@@ -565,14 +579,49 @@ impl State {
             .iter()
             .all(|&p| self.project.axes[self.axis].contains(p))
     }
+    pub fn pick_active(&self) -> bool {
+        self.before_pick.is_some()
+    }
+    pub fn begin_pick(&mut self) {
+        self.before_pick.get_or_insert_with(|| SavedSelection {
+            ids: self.selection.clone(),
+            current: self.selected,
+            segment: self.segment,
+            part: self.part,
+            mpc: self.mpc,
+            cursor_mm: self.cursor_mm,
+            ratio_xi: self.ratio_xi,
+            detail: self.detail,
+        });
+    }
+    pub fn commit_pick(&mut self) {
+        self.before_pick = None;
+    }
+    pub fn cancel_pick(&mut self) -> bool {
+        let Some(saved) = self.before_pick.take() else {
+            return false;
+        };
+        self.selection = saved.ids;
+        self.selected = saved.current;
+        self.segment = saved.segment;
+        self.part = saved.part;
+        self.mpc = saved.mpc.filter(|_| self.prepared().is_some());
+        self.cursor_mm = saved.cursor_mm;
+        self.ratio_xi = saved.ratio_xi;
+        self.detail = saved.detail;
+        true
+    }
     pub fn select(&mut self, ids: impl IntoIterator<Item = usize>, mode: Selection) {
         self.cursor_mm = None;
         self.ratio_xi = None;
         self.detail = true;
         self.mpc = None;
-        self.segment = mode == Selection::Segment;
-        self.part = 0;
-        if matches!(mode, Selection::Replace | Selection::Segment) {
+        self.segment = matches!(mode, Selection::Segment(_));
+        self.part = match mode {
+            Selection::Segment(part) => part,
+            _ => 0,
+        };
+        if matches!(mode, Selection::Replace | Selection::Segment(_)) {
             self.selection.clear();
             self.selected = None
         }
@@ -662,6 +711,27 @@ fn duration_label(duration: Option<sepika_app::design::LoadDuration>) -> &'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn 選択の再開でも当初の区間を復元し確定した選択は戻さない() {
+        let mut s = State::default();
+        s.select([1], Selection::Segment(2));
+        s.cursor_mm = Some(1520.);
+        s.begin_pick();
+        s.select([2], Selection::Replace);
+        s.begin_pick();
+        s.select([3], Selection::Add);
+        assert!(s.cancel_pick());
+        assert_eq!(s.selection, [1].into());
+        assert_eq!(s.selected, Some(1));
+        assert!(s.segment);
+        assert_eq!(s.part, 2);
+        assert_eq!(s.cursor_mm, Some(1520.));
+        s.begin_pick();
+        s.select([2], Selection::Replace);
+        s.commit_pick();
+        assert!(!s.cancel_pick());
+        assert_eq!(s.selected, Some(2));
+    }
     #[test]
     fn 選択の追加と除外は最後の有効な対象を残す() {
         let mut s = State::default();

@@ -265,7 +265,7 @@ impl Controls<'_, '_> {
                     .max_w(px(w - 186.))
                     .truncate()
                     .text_color(rgb(c.bar))
-                    .child(if shell.command.is_empty() && shell.before_pick.is_some() {
+                    .child(if shell.command.is_empty() && s.pick_active() {
                         "選択中　　Enter・右クリックで確定　／　Esc で元の選択に戻す".into()
                     } else if shell.command.is_empty() && shell.editor.tool.is_some() {
                         "Enter で確認・確定　／　Esc で取消".into()

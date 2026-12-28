@@ -92,7 +92,7 @@ fn 準備後の壁は四隅の節点を保ち偏心した壁面から元の壁�
     wall_edit(&mut s, Property::Weight, 1, &[], "");
     wall_edit(&mut s, Property::Alignment, 1, &[], "125");
     prepare(&mut s);
-    s.select([i], Selection::Segment);
+    s.select([i], Selection::Segment(0));
     assert!(!s.segment);
     s.locate(i);
     let frame = s.prepared().unwrap();
@@ -163,6 +163,11 @@ fn 多点拘束は縮約後の参照先だけを描き部材選択と図の切�
     s.show_mpc(2);
     assert_eq!(s.mpc, Some(2));
     assert!(s.prepared().is_some());
+    s.begin_pick();
+    s.select([0], Selection::Replace);
+    assert!(s.mpc.is_none());
+    assert!(s.cancel_pick());
+    assert_eq!(s.mpc, Some(2));
     assert!(s.show_mpc(3).contains("番号"));
     assert_eq!(s.mpc, Some(2));
     let mut plan = Sheet::new(&s, Key::new(&s, View::Plan, RECT, 0), 0);
@@ -296,8 +301,7 @@ fn 準備後の軸材は三図で取付区間を元材に対応させ取消後�
         .position(|a| s.project.on_axis(&s.project.members[member], a))
         .unwrap();
     s.set_axis(axis);
-    s.select([member], Selection::Segment);
-    s.part = 1;
+    s.select([member], Selection::Segment(1));
     let frame = s.prepared().unwrap();
     assert_eq!(frame.diaphragms.len(), 2);
     assert_eq!(frame.segments(child).unwrap()[0].segment.nodes[0], node);

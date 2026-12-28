@@ -134,11 +134,6 @@ struct Drag {
     moved: bool,
 }
 
-struct SavedSelection {
-    ids: std::collections::BTreeSet<usize>,
-    current: Option<usize>,
-    segment: bool,
-}
 struct WindowPick {
     view: View,
     start: [f32; 2],
@@ -153,7 +148,6 @@ impl WindowPick {
 }
 pub struct Shell {
     picking: Option<WindowPick>,
-    before_pick: Option<SavedSelection>,
     loading: bool,
     editor: Editor,
     review: review::Panel,
@@ -195,7 +189,6 @@ impl Shell {
         });
         let mut shell = Self {
             picking: None,
-            before_pick: None,
             loading: false,
             editor: Editor::default(),
             review: Default::default(),
@@ -272,7 +265,6 @@ impl Shell {
                         }
                         shell.drag = None;
                         shell.picking = None;
-                        shell.before_pick = None;
                         shell.command.clear();
                         shell.previous.clear();
                         if let Err(e) = crate::prefs::save(&shell.state) {
@@ -361,14 +353,20 @@ impl Shell {
         } else {
             pick::point(&sheet.shapes, drag.start, self.state.through)
         };
-        self.state.select(ids, drag.mode);
+        let mode = if matches!(drag.mode, Selection::Segment(_))
+            && !drag.moved()
+            && ids.len() == 1
+            && let Some(&i) = ids.first()
+        {
+            Selection::Segment(sheet.nearest_part(&self.state, i, drag.start))
+        } else {
+            drag.mode
+        };
+        self.state.select(ids, mode);
         if self.state.selection.len() == 1
-            && matches!(drag.mode, Selection::Replace | Selection::Segment)
+            && matches!(mode, Selection::Replace | Selection::Segment(_))
             && let Some(i) = self.state.selected
         {
-            if drag.mode == Selection::Segment && !drag.moved() {
-                self.state.part = sheet.nearest_part(&self.state, i, drag.start);
-            }
             self.state.locate(i);
         }
         self.state.hover = None;
@@ -700,8 +698,7 @@ impl Shell {
                 if part >= s.segment_count(m) {
                     return;
                 }
-                s.select([i], Selection::Segment);
-                s.part = part;
+                s.select([i], Selection::Segment(part));
                 s.locate(i);
                 self.changed(cx);
                 return;
@@ -837,11 +834,7 @@ impl Shell {
                 format!("{t}　閲覧中です。モデル編集は未接続です")
             }
             Action::Pick => {
-                self.before_pick.get_or_insert_with(|| SavedSelection {
-                    ids: s.selection.clone(),
-                    current: s.selected,
-                    segment: s.segment,
-                });
+                s.begin_pick();
                 s.expanded = false;
                 s.dock = Dock::Command;
                 self.command.clear();
@@ -852,14 +845,11 @@ impl Shell {
                     && self.drag.take().is_none()
                     && self.command.is_empty()
                 {
-                    if let Some(old) = self.before_pick.take() {
-                        s.selection = old.ids;
-                        if let Some(i) = old.current {
+                    if s.cancel_pick() {
+                        if let Some(i) = s.selected {
                             self.table_scroll
                                 .scroll_to_item(i, gpui::ScrollStrategy::Center)
                         }
-                        s.selected = old.current;
-                        s.segment = old.segment;
                     } else if s.prepared().is_some() && s.mpc.is_some() {
                         s.mpc = None;
                     } else if s.expanded {
@@ -873,8 +863,8 @@ impl Shell {
                 self.command.clear();
                 "取消".into()
             }
-            Action::Submit if self.command.is_empty() && self.before_pick.is_some() => {
-                self.before_pick = None;
+            Action::Submit if self.command.is_empty() && s.pick_active() => {
+                s.commit_pick();
                 format!("確定　{}", s.summary())
             }
             Action::Submit => {
