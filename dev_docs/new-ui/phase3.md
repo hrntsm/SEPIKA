@@ -103,6 +103,12 @@ cargo run --locked -p sepika-desktop
 
 [操作方法](../../docs/guide/model/02_断面の符号と階.md#新uiで材料を指定する)・[ADR 0349](../adr/0349-material-plan.md)・[検証](../v_and_v/解析区間の線形応答.md#階別材料と断面の採用値)・[入力と再検定の試験](../../crates/sepika-desktop/src/editing/materials.rs)
 
+## 剛域・材端条件・部材剛性・仕口パネル
+
+「解析条件」で建物共通の剛域、壁の考慮、i 端ねじり、仕口パネルを設定する。柱・大梁を選択すると、方向別剛域、端別の回転条件、弾性剛性倍率、節点別パネルを入力できる。RC矩形大梁の全長取付き候補は採用前に確認し、未指定材だけを一括変更する。部分取付きや段差は一括採用しない。個別入力では片側1.5、両側2.0を初期値とし、強軸曲げ剛性倍率を直接指定できる。
+
+[入力](../../crates/sepika-desktop/src/editing/frame.rs)・[算定範囲](../../docs/guide/preparation/09_部材剛性.md#新画面での部材別入力)・[ADR 0350](../adr/0350-elastic-member.md)・[検証](../v_and_v/解析区間の線形応答.md#実材端の回転と弾性剛性)
+
 ## 実装と確認範囲
 
 [物件管理](../../crates/sepika-desktop/src/project.rs)は sepika-app のセッションを使い、[編集操作](../../crates/sepika-desktop/src/editing.rs)と[部材属性](../../crates/sepika-desktop/src/editing/attributes.rs)は既存の編集コマンドに変換する。[入力パネル](../../crates/sepika-desktop/src/ui/build.rs)の確定後に図・表と選択を更新する。`cargo test --locked -p sepika-desktop` で配置、属性変更、重複や不正入力の拒否、履歴を確認する。保存試験は新規物件と検証用物件の別名保存・再読込を含む。
