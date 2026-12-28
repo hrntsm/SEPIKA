@@ -7,8 +7,9 @@ use super::element::{BeamElement, MemberForces};
 /// `f_local` は `[Ni,Qyi,Qzi,Mxi,Myi,Mzi, Nj,Qyj,Qzj,Mxj,Myj,Mzj]` の並びである。
 /// 戻り値は部材全長で連続な断面内力（軸力は引張正）。
 ///
-/// i 端側（xi<0.5）は節点力 f0..f5 の符号を断面内力へ反転し、j 端側は f6..f11 を
-/// そのまま用いる。
+/// 端断面のせん断力（Qy・Qz）は端部節点力に対して i 端で同符号、j 端で逆符号となる。
+/// 端断面の軸力・ねじりモーメント・曲げモーメントは i 端で逆符号、j 端で同符号となる。
+/// 中間断面の曲げには、基準端（`xi < 0.5` なら i 端、それ以外は j 端）からの距離に応じたせん断力のモーメントを含む。
 pub(crate) fn member_forces_from_end_forces(
     f_local: &[f64; 12],
     length: f64,
