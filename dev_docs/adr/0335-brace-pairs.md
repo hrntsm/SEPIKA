@@ -1,6 +1,6 @@
 # ブレースの取付点を共有し、交差節点では面内の釣合いを解く
 
-Status: accepted
+Status: partially superseded by [ADR 0336](0336-column-brace-checks.md)（柱と一般ブレースの断面検定）
 
 [ADR 0325](0325-frame-topology.md) の停止条件を、一般ブレースの区間対応の線形応力解析について更新する。
 

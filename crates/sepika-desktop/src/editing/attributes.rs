@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Property {
     BraceJoint,
+    Buckling,
     Support(usize),
     Zone,
     SlitFactors,
@@ -23,6 +24,7 @@ impl Property {
             Self::Support(0) => "i 端支点",
             Self::Support(_) => "j 端支点",
             Self::BraceJoint => "接合部",
+            Self::Buckling => "座屈長さ",
             Self::Zone => "剛域",
             Self::SlitFactors => "壁倍率",
             Self::Transfer => "伝達方向",
@@ -38,6 +40,9 @@ impl Property {
     }
     pub fn help(self) -> &'static str {
         match self {
+            Self::Buckling => {
+                "強軸,弱軸 の順で座屈長さを mm で入力。例 -,3500。- は既定、空欄で両軸を既定に戻します。交差部の設定では自動短縮しません。"
+            }
             Self::BraceJoint => {
                 "断面標準は同じ断面を使う全材に反映。個別指定は空欄で標準に戻ります。力の伝達・座屈拘束は交差部で設定します。"
             }
@@ -79,6 +84,23 @@ impl Property {
         let (model, m) = target(s)?;
         let mut f = Fields::default();
         match self {
+            Self::Buckling => {
+                let elem = primary(model, m)?;
+                let attr = model.steel_design_attrs.iter().find(|a| a.elem == elem.id);
+                let lengths = [
+                    attr.and_then(|a| a.lk_y_direct),
+                    attr.and_then(|a| a.lk_z_direct),
+                ];
+                f.input = lengths
+                    .map(|l| l.map_or_else(|| "-".to_owned(), |v| v.to_string()))
+                    .join(",");
+                let default = if m.kind == "柱" {
+                    "接続架構から算定".to_owned()
+                } else {
+                    format!("節点間 {:.1} mm", dist(m.reference[0], m.reference[1]))
+                };
+                f.caption = format!("{}　既定 {}　強軸,弱軸　{}", m.key, default, f.input);
+            }
             Self::BraceJoint => {
                 let (id, section) = brace_section(m)?;
                 let standard = model.splice_specification(section);
@@ -242,6 +264,57 @@ pub fn edit(
         ..Default::default()
     };
     let detail = match property {
+        Property::Buckling => {
+            let elem = primary(model, m)?.id;
+            ensure!(
+                matches!(m.kind, "ブレース" | "柱"),
+                "鋼柱か鋼ブレースを選択してください"
+            );
+            let old = model.steel_design_attrs.iter().find(|a| a.elem == elem);
+            let mut attr = old.cloned().unwrap_or(SteelDesignAttr {
+                elem,
+                lb_direct: None,
+                lateral_brace_count: None,
+                lk_y_direct: None,
+                lk_z_direct: None,
+                shear_areas_mm2: [None; 2],
+                column_lateral_buckling_end_supports: None,
+            });
+            let parse = |raw: &str| -> Result<Option<f64>> {
+                if raw.trim() == "-" {
+                    return Ok(None);
+                }
+                let value = raw
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|_| anyhow!("座屈長さは正の数値か - を入力してください"))?;
+                ensure!(
+                    value.is_finite() && value > 0.,
+                    "座屈長さは有限な正値にしてください"
+                );
+                Ok(Some(value))
+            };
+            let raw = if input.trim().is_empty() {
+                "-,-"
+            } else {
+                input.trim()
+            };
+            let (y, z) = raw
+                .split_once([',', '、'])
+                .ok_or_else(|| anyhow!("強軸,弱軸 の順で入力してください"))?;
+            attr.lk_y_direct = parse(y)?;
+            attr.lk_z_direct = parse(z)?;
+            ensure!(
+                old != Some(&attr) && (old.is_some() || !attr.is_empty()),
+                "変更はありません"
+            );
+            if attr.is_empty() {
+                d.ops.push(Box::new(RemoveSteelDesignAttr { elem }));
+            } else {
+                d.ops.push(Box::new(SetSteelDesignAttr { attr }));
+            }
+            format!("強軸,弱軸　{raw} mm")
+        }
         Property::BraceJoint => {
             let (elem, section) = brace_section(m)?;
             let fields = property.fields(s, mode)?;

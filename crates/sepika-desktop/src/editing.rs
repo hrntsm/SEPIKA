@@ -2332,6 +2332,42 @@ mod tests {
                 assert_eq!(part.segment.nodes[1], node);
                 assert!(part.forces.iter().any(|(_, f)| f[0].abs() > 1e-5));
             }
+            let ratios = s.project.session.ratio_preview_task()().unwrap();
+            for period in [&ratios.long, &ratios.short] {
+                assert!(
+                    period.failures.is_empty(),
+                    "{shape:?} {:?}",
+                    period.failures
+                );
+                let checks = &period.members[&host];
+                let xi = rows[&host][0].segment.range_mm[1]
+                    / model.member_length(&model.elements[host.index()]);
+                let station = checks
+                    .stations
+                    .iter()
+                    .find(|st| (st.xi - xi).abs() < 1e-10)
+                    .unwrap_or_else(|| panic!("{shape:?} {checks:?}"));
+                assert!(station.peak.ratio.is_some(), "{shape:?} {station:?}");
+                if matches!(shape, BraceShape::KLeft | BraceShape::KRight) {
+                    assert_eq!(station.cases.len(), period.combinations.len());
+                    for case in &station.cases {
+                        let linear = s
+                            .project
+                            .session
+                            .linear_preview_task(case.combination.clone())(
+                        )
+                        .unwrap();
+                        let sides = case.force_sides_n.unwrap();
+                        let parts = &linear.single.response.members[&host];
+                        let expected = [parts[0].forces.last().unwrap().1, parts[1].forces[0].1];
+                        for (force, actual) in expected.into_iter().zip(sides) {
+                            for k in 0..3 {
+                                assert!((force[k] - actual[k]).abs() < 1e-4, "{case:?}");
+                            }
+                        }
+                    }
+                }
+            }
             let d = connections::change_attachment(&s, 0, "i1200", false).unwrap();
             s.project.commit(d.ops, "取付").unwrap();
             assert!((s.project.topology.segments[&host][0].range_mm[1] - 1200.).abs() < 1e-6);
@@ -2380,6 +2416,22 @@ mod tests {
             ["下部", "上部", "中央"].map(|n| Some(n.to_owned()))
         );
         let run = saved.session.linear_preview_task("DL".into())().unwrap();
+        let ratios = saved.session.ratio_preview_task()().unwrap();
+        for period in [&ratios.long, &ratios.short] {
+            assert!(period.failures.is_empty(), "{:?}", period.failures);
+            for id in [first, first + 1] {
+                let checks = &period.members[&ElemId(id as u32)];
+                assert_eq!(
+                    checks.stations.iter().map(|st| st.xi).collect::<Vec<_>>(),
+                    [0., 0.5, 1.],
+                    "{checks:?}"
+                );
+                assert!(
+                    checks.stations.iter().all(|st| st.peak.ratio.is_some()),
+                    "{checks:?}"
+                );
+            }
+        }
         let response = &run.single.response;
         let crossing = response.members[&ElemId(first as u32)][0].segment.nodes[1];
         assert!(crossing.index() >= count);
@@ -2397,6 +2449,102 @@ mod tests {
                 .iter()
                 .all(|(id, _)| *id != crossing)
         );
+    }
+
+    #[test]
+    fn 交差ブレースの座屈長さは元材を既定とし軸別指定で圧縮検定のみ変える() {
+        use crate::state::Selection;
+        let mut s = bay();
+        omit_plates(&mut s);
+        let m = s.project.model();
+        let first = m.elements.len();
+        let ends = [[0., 0., 0.], [9000., 0., 3500.]].map(|q| (point_at(m, q).unwrap(), None));
+        let d = brace::cross(
+            &s.project,
+            ends,
+            Some(SectionId(4)),
+            [true, false, false, false],
+        )
+        .unwrap();
+        s.project.commit(d.ops, "組").unwrap();
+        let id = ElemId(first as u32);
+        let baseline = s.project.session.ratio_preview_task()().unwrap();
+        let base = &baseline.short.members[&id];
+        s.select([first, first + 1], Selection::Replace);
+        let d = connections::crossing(&s, true, true, false).unwrap();
+        s.project.commit(d.ops, "拘束あり").unwrap();
+        let before = s.project.session.ratio_preview_task()().unwrap();
+        assert_eq!(base.peak.ratio, before.short.members[&id].peak.ratio);
+        s.select([first], Selection::Replace);
+        let edit =
+            |s: &State, text: &str| attributes::edit(s, Property::Buckling, 0, [false; 8], text);
+        for bad in ["0,1200", "3600,NaN", "-,-1", "1000"] {
+            assert!(edit(&s, bad).is_err());
+        }
+        let length = 9000_f64.hypot(3500.);
+        let d = edit(&s, &format!("{length},{length}")).unwrap();
+        s.project.commit(d.ops, "元の節点間距離").unwrap();
+        let explicit = s.project.session.ratio_preview_task()().unwrap();
+        for (a, b) in before.short.members[&id]
+            .stations
+            .iter()
+            .zip(&explicit.short.members[&id].stations)
+        {
+            assert_eq!(a.peak.ratio, b.peak.ratio);
+        }
+        let d = edit(&s, "-,4200").unwrap();
+        s.project.commit(d.ops, "弱軸").unwrap();
+        let attr = &s.project.model().steel_design_attrs[0];
+        assert_eq!(
+            (attr.elem, attr.lk_y_direct, attr.lk_z_direct),
+            (id, None, Some(4200.))
+        );
+        let after = s.project.session.ratio_preview_task()().unwrap();
+        let other = ElemId(first as u32 + 1);
+        assert_eq!(
+            after.short.members[&other].peak.ratio,
+            before.short.members[&other].peak.ratio
+        );
+        let cut = &after.short.members[&id].stations[1];
+        assert!(cut.label.contains("交差"));
+        let mut changed = false;
+        let mut tension = false;
+        for case in &cut.cases {
+            let prior = before.short.members[&id].stations[1]
+                .cases
+                .iter()
+                .find(|c| c.combination == case.combination)
+                .unwrap();
+            assert_eq!(prior.force_sides_n, case.force_sides_n);
+            let sides = case.force_sides_n.unwrap();
+            if sides.iter().all(|f| f[0] < 0.) && case.ratio.unwrap() < prior.ratio.unwrap() {
+                changed = true;
+            }
+            if sides.iter().all(|f| f[0] > 0.) {
+                tension = true;
+                assert_eq!(case.ratio, prior.ratio);
+            }
+        }
+        assert!(changed && tension, "{cut:?}");
+        let path =
+            std::env::temp_dir().join(format!("sepika-buckling-{}.ovika", std::process::id()));
+        s.project.save(path.clone()).unwrap();
+        let saved = Project::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            saved.model().steel_design_attrs,
+            s.project.model().steel_design_attrs
+        );
+        let restored = saved.session.ratio_preview_task()().unwrap();
+        assert_eq!(
+            restored.short.members[&id].peak.ratio,
+            after.short.members[&id].peak.ratio
+        );
+        let d = edit(&s, "").unwrap();
+        s.project.commit(d.ops, "既定").unwrap();
+        assert!(s.project.model().steel_design_attrs.is_empty());
+        s.project.history(false).unwrap();
+        assert_eq!(Property::Buckling.fields(&s, 0).unwrap().input, "-,4200");
     }
 
     #[test]
@@ -2460,6 +2608,7 @@ mod tests {
         s.select(ids, crate::state::Selection::Replace);
         let pair = connections::selected_pair(&s).unwrap();
         let count = s.project.model().nodes.len();
+        let mut non_connected = None;
         for (transfer, restraint) in [(false, true), (true, false), (false, false)] {
             let d = connections::crossing(&s, transfer, restraint, false).unwrap();
             s.project.commit(d.ops, "交差").unwrap();
@@ -2475,10 +2624,17 @@ mod tests {
                 );
             }
             assert!(s.project.analysis_stop.is_none());
-            assert_eq!(
-                s.project.model().check_brace_restraint().is_err(),
-                restraint
-            );
+            assert!(s.project.model().frame_connections.iter().any(|c|matches!(c,FrameConnection::Crossing{buckling_restraint,..} if *buckling_restraint==restraint)));
+            if !transfer {
+                let check = s.project.session.ratio_preview_task()().unwrap();
+                assert!(
+                    check.short.failures.is_empty(),
+                    "{:?}",
+                    check.short.failures
+                );
+                let ratio = check.short.members[&pair[0]].peak.ratio.unwrap();
+                assert_eq!(*non_connected.get_or_insert(ratio), ratio);
+            }
             {
                 let run = s.project.session.linear_preview_task("DL".into())().unwrap();
                 assert_eq!(

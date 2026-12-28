@@ -804,6 +804,44 @@ mod tests {
     }
 
     #[test]
+    fn 途中に水平力と圧縮力を受ける片持柱の柱脚と柱頭を元の一本で回収する() {
+        let mut m = cantilever();
+        let node = cut(&mut m, 2000.);
+        m.nodes[0].coord = [0.; 3];
+        m.nodes[node.index()].coord = [0., 0., 2000.];
+        m.nodes[1].coord = [0., 0., 6000.];
+        let col = &mut m.elements[0];
+        col.local_axis.ref_vector = [1., 0., 0.];
+        m.sections[col.section.unwrap().index()].frame_use =
+            Some(sepika_core::model::FrameSectionUse::Column);
+        m.load_cases[0]
+            .nodal
+            .push(NodalLoad::manual(node, [1000., 0., -500., 0., 0., 0.]));
+        m.load_cases[0]
+            .nodal
+            .push(NodalLoad::manual(NodeId(1), [200., 0., -100., 0., 0., 0.]));
+        let stations = sepika_design_jp::design_position::girder_attachments(&m).unwrap();
+        let mut cases = SegmentSolver::girder_cases(&m, &stations).unwrap();
+        let run = cases.remove(0).1.unwrap().response;
+        assert_eq!(run.member_forces.len(), 1);
+        let at = &run.member_forces[0].1.at;
+        let foot = at[0].1;
+        close(foot[0], -600., 1e-6);
+        close(foot[4].hypot(foot[5]), 3.2e6, 1e-4);
+        let force = |xi| at.iter().find(|p| p.0 == xi).unwrap().1;
+        close(force(1. / 3.)[0], -600., 1e-6);
+        close(force(0.5)[0], -100., 1e-6);
+        assert_eq!(run.column_end_axial_forces.len(), 1);
+        assert_eq!(run.column_end_horizontal_forces.len(), 1);
+        let axial = run.column_end_axial_forces[0].1.as_ref().unwrap();
+        let shear = run.column_end_horizontal_forces[0].1.as_ref().unwrap();
+        close(axial[0], 600., 1e-6);
+        close(axial[1], 100., 1e-6);
+        close(shear[0][0], -1200., 1e-6);
+        close(shear[1][0], 200., 1e-6);
+    }
+
+    #[test]
     fn 傾いた構面のブレース交点で直交材に荷重を伝え面外の反力を作らない() {
         use sepika_core::model::{ElementKind, FrameSectionUse};
         let mut m = cantilever();
@@ -859,6 +897,40 @@ mod tests {
         for row in &response.members[&ElemId(1)] {
             close(row.forces[0].1[0].abs(), 500., 1e-6);
         }
+        // 交点を直交材の1/3に移す。両端固定で軸剛性比が2対1のため、左が引張、右が圧縮。
+        m.nodes[2].coord = [0., -1200., -1600.];
+        m.nodes[3].coord = [0., 2400., 3200.];
+        let id = ElemId(1);
+        let stations = sepika_design_jp::design_position::girder_attachments(&m).unwrap();
+        assert_eq!(stations[&id], [1. / 3.]);
+        let mut cases = SegmentSolver::girder_cases(&m, &stations).unwrap();
+        let case = cases.remove(0).1.unwrap();
+        assert_eq!(case.response.member_forces.len(), 2);
+        let at = &case
+            .response
+            .member_forces
+            .iter()
+            .find(|(member, _)| *member == id)
+            .unwrap()
+            .1
+            .at;
+        assert_eq!(
+            at.iter().map(|p| p.0).collect::<Vec<_>>(),
+            [0., 1. / 3., 0.5, 1.]
+        );
+        close(at[1].1[0], 2000. / 3., 1e-6);
+        close(at[2].1[0], -1000. / 3., 1e-6);
+        m.load_cases[0].member.extend(case.transfers);
+        let terms = [(LoadCaseId(0), 1.)];
+        let loads =
+            sepika_solver::common::member_response::StaticMemberLoads::from_terms(&m, Some(&terms))
+                .unwrap()
+                .with_attachment_cuts(&stations);
+        let right = loads
+            .point_load_right_forces(&m.elements[1], at[1].0, at[1].1.map(Some))
+            .unwrap()
+            .unwrap();
+        close(right[0].unwrap(), -1000. / 3., 1e-6);
     }
 
     #[test]

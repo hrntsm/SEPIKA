@@ -472,26 +472,9 @@ impl Model {
         if self.frame_connections.is_empty() {
             return Ok(());
         }
-        self.check_brace_restraint()?;
         let topology = self.linear_frame_topology()?;
         if topology.segments.values().any(|parts| parts.len() > 1) {
             return Err("中間節点を含むモデルは一本単位の検定・非線形応答が未検証です。区間対応の線形応力解析を使用してください".into());
-        }
-        Ok(())
-    }
-
-    /// 交差部の座屈拘束を評価できない検定・従来解析で使用する。
-    pub fn check_brace_restraint(&self) -> Result<(), String> {
-        if self.frame_connections.iter().any(|c| {
-            matches!(
-                c,
-                FrameConnection::Crossing {
-                    buckling_restraint: true,
-                    ..
-                }
-            )
-        }) {
-            return Err("ブレース交差部の座屈拘束を含む検定は未対応です".into());
         }
         Ok(())
     }

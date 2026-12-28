@@ -8,7 +8,7 @@ pub use sepika_design_jp::design_load::{DesignLoad, MemberDesignLoad};
 use sepika_design_jp::steel_route_two::{
     apply_steel_route_two, document_ordinary_seismic_scope, ScopedReport,
 };
-use sepika_solver::common::member_response::GirderMoments;
+use sepika_solver::common::member_response::{GirderMoments, StaticMemberLoads};
 use sepika_solver::statics::linear::StaticOnce;
 
 use sepika_core::ids::ElemId;
@@ -42,9 +42,10 @@ pub struct GirderChecks {
 
 pub type GirderCuts = HashMap<LoadCombinationId, HashMap<ElemId, Vec<GirderCut>>>;
 
-/// 同じ荷重組合せ・元材の取付点の局所 Mx・My・Mz [N·mm]。
+/// 同じ荷重組合せ・元材の取付点の局所 N・Qy・Qz [N] と Mx・My・Mz [N·mm]。
 pub struct GirderCut {
     pub xi: f64,
+    pub force_sides_n: [[f64; 3]; 2],
     pub i_nmm: [f64; 3],
     pub j_nmm: [f64; 3],
 }
@@ -53,7 +54,6 @@ pub struct GirderCut {
 pub fn check_girders(input: &Model, settings: &AnalysisSettings) -> Result<GirderChecks, String> {
     use crate::static_analysis::{combination_terms, compose_response};
     use sepika_solver::statics::linear::segments::SegmentSolver;
-    input.check_brace_restraint()?;
     let (mut work, report) =
         crate::segment_analysis::prepare_segments(input, settings).map_err(|e| e.to_string())?;
     let (_, _, support_errors) = check_floor(&work)?;
@@ -99,12 +99,14 @@ pub fn check_girders(input: &Model, settings: &AnalysisSettings) -> Result<Girde
             }
             let selected =
                 compose_response(terms, &cases, || Err("構成ケースがありません".into()))?;
-            let jumps = moments.combine(terms)?;
+            let loads = StaticMemberLoads::for_girders(&work, Some(terms), &moments, |_, _| 1.)?
+                .with_attachment_cuts(&stations);
             let mut members = HashMap::new();
             for (member, mf) in &selected.member_forces {
-                let Some(points) = jumps.get(member) else {
+                let points = loads.moment_jumps(*member);
+                if points.is_empty() {
                     continue;
-                };
+                }
                 let length_mm = work.member_length(&work.elements[member.index()]);
                 let mut pairs = Vec::new();
                 for point in points {
@@ -113,12 +115,25 @@ pub fn check_girders(input: &Model, settings: &AnalysisSettings) -> Result<Girde
                         .iter()
                         .find(|(xi, _)| xi * length_mm == point.x_mm)
                         .ok_or("取付点の断面力がありません")?;
-                    let i_nmm = [left[3], left[4], left[5]];
-                    let j_nmm = std::array::from_fn(|k| i_nmm[k] + point.delta_nmm[k]);
-                    if j_nmm.iter().any(|m| !m.is_finite()) {
-                        return Err("取付点の断面力が非有限です".into());
-                    }
-                    pairs.push(GirderCut { xi, i_nmm, j_nmm });
+                    let left = left.map(Some);
+                    let right = loads
+                        .point_load_right_forces(&work.elements[member.index()], xi, left)?
+                        .unwrap_or(left);
+                    let components = |values: [Option<f64>; 6]| -> Result<[f64; 6], String> {
+                        let values = values.map(|v| v.unwrap_or(f64::NAN));
+                        if !values.iter().all(|f| f.is_finite()) {
+                            return Err("取付点の断面力が未確定です".into());
+                        }
+                        Ok(values)
+                    };
+                    let [ni, qyi, qzi, mi_x, mi_y, mi_z] = components(left)?;
+                    let [nj, qyj, qzj, mj_x, mj_y, mj_z] = components(right)?;
+                    pairs.push(GirderCut {
+                        xi,
+                        force_sides_n: [[ni, qyi, qzi], [nj, qyj, qzj]],
+                        i_nmm: [mi_x, mi_y, mi_z],
+                        j_nmm: [mj_x, mj_y, mj_z],
+                    });
                 }
                 members.insert(*member, pairs);
             }

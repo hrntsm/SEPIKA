@@ -2397,7 +2397,8 @@ fn run_member_design_checks_impl(
                         .partition_point(|interval| interval.bounds_mm[1] <= span.bounds_mm[1]);
                     intervals.get(index)
                 });
-            let can_select = normal_frame
+            let can_select = (normal_frame
+                || kind == MemberKind::Brace && prepared.attachments.contains_key(elem_id))
                 && !j_boundary
                 && cut_side.is_none()
                 && !saved_column_face

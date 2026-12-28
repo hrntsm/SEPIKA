@@ -231,6 +231,13 @@ impl<'a> StaticMemberLoads<'a> {
         Ok(loads)
     }
 
+    /// 元材の i 端からの全長比。接続条件のない部材は空。
+    pub fn attachment_positions(&self, id: ElemId) -> &[f64] {
+        self.attachment_cuts
+            .and_then(|by_id| by_id.get(&id))
+            .map_or(&[], Vec::as_slice)
+    }
+
     pub fn moment_jumps(&self, id: ElemId) -> &[MomentJump] {
         self.moments.get(&id).map_or(&[], Vec::as_slice)
     }
@@ -338,6 +345,13 @@ impl<'a> StaticMemberLoads<'a> {
             .map_err(|_| "部材の実材軸を確認できません")?;
         let forces =
             frame_point_load_right_forces(&frame, position_mm, loads.iter().copied(), left)?;
+        if elem.kind == sepika_core::model::ElementKind::Brace {
+            return Ok(forces.filter(|r| r[0] != left[0]).map(|r| {
+                let mut axial = left;
+                axial[0] = r[0];
+                axial
+            }));
+        }
         let Some(jump) = moment else {
             return Ok(forces);
         };

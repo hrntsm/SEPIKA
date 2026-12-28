@@ -488,6 +488,24 @@ impl Controls<'_, '_> {
             }
             use crate::editing::attributes::Property::*;
             let mut attrs = vec![];
+            if matches!(m.kind, "ブレース" | "柱")
+                && p.section(m, 1)
+                    .and_then(|sec| sec.shape.as_ref())
+                    .is_some_and(|shape| shape.is_steel())
+                && let Ok(field) = Buckling.fields(s, 0)
+            {
+                box_ = box_
+                    .child(
+                        self.button(
+                            "座屈長さ",
+                            Action::Build(Build::Begin(Tool::Attribute(Buckling))),
+                            false,
+                        )
+                        .bg(rgb(c.mint))
+                        .w_full(),
+                    )
+                    .child(div().text_size(px(12.)).child(field.caption));
+            }
             if m.kind == "ブレース" && m.sections[1].is_some() {
                 attrs.push(BraceJoint);
                 if let Ok(f) = BraceJoint.fields(s, 0) {

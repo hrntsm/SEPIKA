@@ -73,6 +73,6 @@ cargo run --locked -p sepika-desktop
 
 [物件管理](../../crates/sepika-desktop/src/project.rs)は sepika-app のセッションを使い、[編集操作](../../crates/sepika-desktop/src/editing.rs)と[部材属性](../../crates/sepika-desktop/src/editing/attributes.rs)は既存の編集コマンドに変換する。[入力パネル](../../crates/sepika-desktop/src/ui/build.rs)の確定後に図・表と選択を更新する。`cargo test --locked -p sepika-desktop` で配置、属性変更、重複や不正入力の拒否、履歴を確認する。保存試験は新規物件と検証用物件の別名保存・再読込を含む。
 
-- 取付点で分割する区間解析と大梁の一本単位の検定に対応。分割柱・分割ブレースと交差部の座屈拘束を含む一括検定は未対応。
+- 取付点で分割する区間解析と大梁・柱・一般ブレースの一本単位の検定に対応。[X形の座屈長さ](phase3-connections.md#柱とブレースの検定)は自動短縮しない。
 - 変断面の非線形・動的解析、継手の耐力比較・照査、張出し床板自体の断面算定、分割壁・偏心壁の非線形・動的解析は未実装。符号だけでは解析上の扱いは決まらない。
 - 階別材料・荷重・基礎・柱脚等の専用編集、幾何拘束、表の直接編集、項目ごとの上書き方式を含む階複製は後続。準備計算・解析・検定の実行や算定方法の変更は含まない。

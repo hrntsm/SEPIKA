@@ -152,7 +152,7 @@ impl<'a> CheckPositions<'a> {
     }
 }
 
-/// 大梁の内部接続点と、小梁の横補剛採否によらない取付断面。元材の i 端からの全長比。
+/// 柱・大梁・ブレースの内部接続点と、小梁の横補剛採否によらない取付断面。元材の i 端からの全長比。
 pub fn girder_attachments(
     model: &Model,
 ) -> Result<std::collections::HashMap<ElemId, Vec<f64>>, String> {
@@ -163,12 +163,7 @@ pub fn girder_attachments(
             continue;
         }
         let elem = model.element(id).ok_or("分割元の部材がありません")?;
-        if MemberKind::try_of_element(elem, model)? != MemberKind::Girder {
-            return Err(format!(
-                "部材 #{} は大梁以外の分割に該当するため一括検定できません",
-                id.0
-            ));
-        }
+        MemberKind::try_of_element(elem, model)?;
         let length_mm = model.member_length(elem);
         by_id
             .entry(id)

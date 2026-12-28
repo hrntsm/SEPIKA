@@ -50,6 +50,8 @@ pub struct Reading {
     pub xi: Option<f64>,
     /// 取付点の組合せ別の局所 [Mx, My, Mz] [N·mm]。i 端側、j 端側の順。
     pub moment_sides_nmm: Option<[[f64; 3]; 2]>,
+    /// 取付点の組合せ別の局所 [N,Qy,Qz] [N]。i 端側、j 端側の順。
+    pub force_sides_n: Option<[[f64; 3]; 2]>,
 }
 
 impl Reading {
@@ -65,6 +67,7 @@ impl Reading {
             detail: String::new(),
             xi: None,
             moment_sides_nmm: None,
+            force_sides_n: None,
         };
         if let Some(g) = best {
             result.combination = g.index.map_or_else(String::new, |i| names[i].clone());
@@ -148,11 +151,12 @@ impl PeriodChecks {
                     if let Some(&peak) = positions.get(&station.xi.to_bits()) {
                         let mut reading = Reading::from_maximum(peak, names);
                         reading.combination.clone_from(name);
-                        reading.moment_sides_nmm = cuts
+                        let cut = cuts
                             .get(&id)
                             .and_then(|members| members.get(&elem))
-                            .and_then(|points| points.iter().find(|p| p.xi == station.xi))
-                            .map(|p| [p.i_nmm, p.j_nmm]);
+                            .and_then(|points| points.iter().find(|p| p.xi == station.xi));
+                        reading.moment_sides_nmm = cut.map(|p| [p.i_nmm, p.j_nmm]);
+                        reading.force_sides_n = cut.map(|p| p.force_sides_n);
                         station.cases.push(reading);
                     }
                 }
@@ -270,7 +274,11 @@ impl App {
                             .member_length(&run.prepared.elements[id.index()]);
                         for station in &mut member.stations {
                             if points.contains(&station.xi) {
-                                station.label = if station.xi == 0.5 {
+                                station.label = if run.prepared.elements[id.index()].kind
+                                    == sepika_core::model::ElementKind::Brace
+                                {
+                                    format!("交差 {:.0} mm", station.xi * length_mm)
+                                } else if station.xi == 0.5 {
                                     "中央・取付".into()
                                 } else {
                                     format!("取付 {:.0} mm", station.xi * length_mm)

@@ -1333,6 +1333,7 @@ impl Controls<'_, '_> {
             if matches!(
                 a,
                 Property::Opening
+                    | Property::Buckling
                     | Property::BraceJoint
                     | Property::Support(_)
                     | Property::SlitFactors
@@ -1434,11 +1435,7 @@ impl Controls<'_, '_> {
             if e.targets[0] {
                 box_=box_.child(tip("交点は面内の力だけを伝達。水平構面の自重など、面外荷重が残ると解析を停止します。"));
             }
-            if e.targets[1] {
-                box_ = box_.child(tip(
-                    "座屈拘束は線形剛性に影響しません。拘束ありの一括検定は未対応です。",
-                ));
-            }
+            box_=box_.child(tip("交点では自動短縮しません。各材の「座屈長さ」で指定した値は交差条件を変えても残ります。"));
         }
         if matches!(t, Tool::Attachment(_)) {
             box_ = box_.child(choices(&["位置を変更", "接続を解除"]))
