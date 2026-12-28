@@ -211,6 +211,10 @@ fn ds_conditions(
         }
     }
     for column in steel_columns {
+        if let Some(base) = model.column_base(column) {
+            reasons.push(format!("S柱 ID {}: 柱脚 {} は入力済みですが、耐力・接合部の性能・認定条件等は未確認です。柱脚条件によるDsの採否は別途確認してください。",column.id.0,base.mark));
+            continue;
+        }
         reasons.push(format!("S柱 ID {}: 柱脚の有無・形式、露出柱脚アンカーボルトの伸び能力・保有耐力接合・認定条件が未確認です。伸び能力あり非保有耐力接合の1階Ds割増等、保有耐力接合の柱ヒンジ仮定と上部構造Ds、伸び能力なし非保有耐力接合の群Dを選択できません。群Dを0.05割増対象にしません。", column.id.0));
     }
     for (node, connected_members) in by_node {

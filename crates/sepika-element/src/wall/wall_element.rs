@@ -376,6 +376,7 @@ impl WallElement {
                 sepika_core::model::EndCondition::Fixed,
                 sepika_core::model::EndCondition::Fixed,
             ],
+            column_base: None,
             post_restraints: None,
             torsion_release: [false, false],
             full_span_girder_loads: false,

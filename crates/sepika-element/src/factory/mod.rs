@@ -168,6 +168,9 @@ pub fn build_elastic_segment(
         length,
         end_cond: data.end_cond,
         rigid: model.analysis_rigid_zone(data),
+        column_base: parent
+            .column_base
+            .filter(|(side, _)| data.nodes[*side] == parent.nodes[*side]),
         post_restraints: parent.post_restraints.map(|ends| {
             std::array::from_fn(|k| {
                 if data.nodes[k] == parent.nodes[k] {

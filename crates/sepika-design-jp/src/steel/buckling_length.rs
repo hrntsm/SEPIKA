@@ -20,6 +20,9 @@ pub fn ideal_buckling_conditions(model: &Model, elem: &ElementData) -> Option<(f
     let j = model.node(j_id)?;
     let fixed_translations = |mask: Dof6Mask| mask.0 & Dof6Mask::PINNED.0 == Dof6Mask::PINNED.0;
     let restrained = [i, j].map(|node| fixed_translations(node.restraint));
+    if model.column_base_springs(elem).is_some() {
+        return None;
+    }
     let rigid_connections = elem.end_cond == [EndCondition::Fixed; 2];
     if elem.end_offsets_mm != [[0.0; 3]; 2]
         || model.analysis_rigid_zone(elem).panel_offset_i != 0.0
@@ -88,7 +91,7 @@ pub fn column_buckling_lengths_mm(
         }
         let normal = axes[2 - axis];
         let ei_l = rigidity(model, elem, axes, normal, l_mm)?;
-        let end = |i: usize| joint_restraint(model, elem, i, normal, ei_l);
+        let end = |i: usize| joint_restraint(model, elem, i, normal, ei_l, 1 - axis);
         let k = sway_factor(end(0)?, end(1)?)?;
         (k * l_mm).is_finite().then_some(k * l_mm)
     })
@@ -137,9 +140,16 @@ fn joint_restraint(
     i: usize,
     normal: [f64; 3],
     ei_l: f64,
+    bending_axis: usize,
 ) -> Option<f64> {
     let node = model.node(column.nodes[i])?;
-    let spring = match column.end_cond[i] {
+    let condition = model
+        .column_base_springs(column)
+        .filter(|(side, _)| *side == i)
+        .map_or(column.end_cond[i], |(_, k)| EndCondition::SemiRigid {
+            k_theta: k.bending_nmm_rad[bending_axis],
+        });
+    let spring = match condition {
         EndCondition::Pinned => return Some(0.),
         EndCondition::Fixed => f64::INFINITY,
         EndCondition::SemiRigid { k_theta } if k_theta.is_finite() && k_theta > 0. => {
@@ -168,7 +178,11 @@ fn joint_restraint(
         }
         let (axes, l_mm) = geometry(model, e)?;
         let near = usize::from(e.nodes[1] == node.id);
-        if e.end_cond[near] == EndCondition::Pinned {
+        if e.end_cond[near] == EndCondition::Pinned
+            && !model
+                .column_base_springs(e)
+                .is_some_and(|(side, _)| side == near)
+        {
             continue;
         }
         if axes[0][2].abs() > 1. - EPS {

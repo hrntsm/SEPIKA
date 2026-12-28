@@ -474,6 +474,24 @@ impl Controls<'_, '_> {
                 .bg(rgb(c.rail)),
             );
         }
+        if m.kind == "柱"
+            && let Some(e) = m.element.and_then(|i| p.model().elements.get(i))
+            && p.model().column_foot(e).is_some()
+        {
+            let name = p
+                .model()
+                .column_base(e)
+                .map_or("未指定", |a| a.mark.as_str());
+            box_ = box_.child(
+                self.button(
+                    format!("柱脚　{name}"),
+                    Action::Build(Build::Begin(Tool::ColumnBase)),
+                    false,
+                )
+                .w_full()
+                .bg(rgb(c.rail)),
+            );
+        }
         if (s.selection.len() == 1 || m.kind == "柱")
             && crate::editing::splice::primary(&s.project, m).is_ok()
         {

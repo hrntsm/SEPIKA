@@ -231,6 +231,18 @@ pub(super) fn drawing(
                     .child("自重は実形状・弾性剛性は中央断面"),
             )
         })
+        .when(m.kind == "柱" && show_splices, |b| {
+            let key = m
+                .element
+                .and_then(|i| p.model().elements.get(i))
+                .and_then(|e| p.model().column_foot(e))
+                .and_then(|(_, sid)| p.model().standard_base(sid))
+                .unwrap_or("—");
+            b.child(button(
+                &format!("標準柱脚 {key}"),
+                Action::Build(Build::Begin(Tool::ColumnBase)),
+            ))
+        })
         .when(girder, |b| {
             b.child(button("両端", Action::Build(Build::ProfileEnd(2))))
         });

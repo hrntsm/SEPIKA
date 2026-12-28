@@ -200,6 +200,7 @@ fn equivalent_beam(
             ..Default::default()
         },
         end_cond: [condition; 2],
+        column_base: None,
         post_restraints: None,
         torsion_release: [false; 2],
         full_span_girder_loads: false,

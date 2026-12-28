@@ -313,6 +313,7 @@ impl Shell {
                     | Tool::Edge
                     | Tool::Repair
                     | Tool::Loads(_)
+                    | Tool::ColumnBase
                     | Tool::Foundation
                     | Tool::Weight(_)
                     | Tool::Attribute(_)
@@ -874,7 +875,7 @@ impl Shell {
             if k.key == "v"
                 && matches!(
                     self.editor.tool,
-                    Some(Tool::Loads(_) | Tool::Weight(_) | Tool::Foundation)
+                    Some(Tool::Loads(_) | Tool::Weight(_) | Tool::Foundation | Tool::ColumnBase)
                 )
             {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -998,6 +999,9 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "girder" => Action::Build(Build::Begin(Tool::Girder)),
         "brace" => Action::Build(Build::Begin(Tool::Brace)),
         "beam" | "joist" => Action::Build(Build::Begin(Tool::Beam)),
+        "柱脚" | "柱脚リスト" | "columnbase" => {
+            Action::Build(Build::Begin(Tool::ColumnBase))
+        }
         "基礎" | "支点条件" | "foundation" => Action::Build(Build::Begin(Tool::Foundation)),
         "基礎梁" => Action::Build(Build::Begin(Tool::Girder)),
         "自重" | "自重算定条件" | "selfweight" => {

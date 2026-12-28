@@ -12,6 +12,7 @@ use sepika_app::{
 
 pub mod attributes;
 pub mod brace;
+pub mod column_base;
 pub mod connections;
 pub mod edge;
 pub mod foundation;
@@ -27,6 +28,7 @@ pub enum Tool {
     Loads(loads::Kind),
     Weight(bool),
     Foundation,
+    ColumnBase,
     Repair,
     Crossing,
     Attachment(usize),
@@ -55,6 +57,7 @@ impl Tool {
     pub fn name(self) -> &'static str {
         match self {
             Self::Loads(k) => k.name(),
+            Self::ColumnBase => "柱脚リスト",
             Self::Foundation => "基礎・支点",
             Self::Weight(extra) => {
                 if extra {
@@ -2970,6 +2973,223 @@ mod tests {
         );
         s.project.history(false).unwrap();
         assert_eq!(s.project.topology.segments[&pair[0]].len(), 1);
+    }
+    mod column_base_tests {
+        use super::*;
+        use crate::state::Selection;
+        use column_base::{Field, Form, Mode, Pick};
+        fn base() -> State {
+            let mut s = bay();
+            omit_plates(&mut s);
+            let ids = s
+                .project
+                .members
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| (m.kind == "柱").then_some(i))
+                .collect::<Vec<_>>();
+            s.select(ids, Selection::Replace);
+            s
+        }
+        fn apply(s: &mut State, f: &Form, input: &str) {
+            let d = column_base::edit(s, f, input).unwrap();
+            s.project.commit(d.ops, "柱脚").unwrap()
+        }
+        #[test]
+        fn 柱脚省略でも解析と検定ができ標準と個別指定を保存して支点を保つ() {
+            let mut s = base();
+            let m = s.project.model();
+            let nodes = m.nodes.clone();
+            let id = m
+                .elements
+                .iter()
+                .find(|e| m.column_foot(e).is_some())
+                .unwrap()
+                .id;
+            s.project.session.linear_preview_task("DL".into())().unwrap();
+            assert_eq!(
+                s.project.session.ratio_preview_task()()
+                    .unwrap()
+                    .long
+                    .combinations
+                    .len(),
+                1
+            );
+            let mut f = Form::begin(&s);
+            f.pick(m, Pick::Field(Field::Product), "CB1").unwrap();
+            f.pick(m, Pick::Field(Field::Plate), "メーカー 型式")
+                .unwrap();
+            f.pick(m, Pick::Field(Field::Anchors), "500,500,32")
+                .unwrap();
+            f.pick(
+                m,
+                Pick::Source(BaseSpringSource::Manufacturer),
+                "8,24,ABR400",
+            )
+            .unwrap();
+            for bad in ["1", "1,-2", "0,1", "NaN,1"] {
+                assert!(column_base::edit(&s, &f, bad).is_err());
+            }
+            apply(&mut s, &f, "1e9,2e9");
+            let m = s.project.model();
+            assert!(!m.has_column_base_springs());
+            f.pick(m, Pick::Row(0), "").unwrap();
+            f.mode = Mode::Standard;
+            apply(&mut s, &f, "");
+            let m = s.project.model();
+            assert_eq!(m.nodes, nodes);
+            let e = &m.elements[id.index()];
+            assert_eq!(
+                m.column_base_springs(e).unwrap().1.bending_nmm_rad,
+                [1e9, 2e9]
+            );
+            assert_eq!(m.column_base(e).unwrap().anchors.as_ref().unwrap().count, 8);
+            assert!(m.check_frame_analysis().is_err());
+            s.project.session.linear_preview_task("DL".into())().unwrap();
+            assert_eq!(
+                s.project.session.ratio_preview_task()()
+                    .unwrap()
+                    .short
+                    .combinations
+                    .len(),
+                4
+            );
+            let mut rename = Form::begin(&s);
+            rename.pick(s.project.model(), Pick::Row(0), "").unwrap();
+            rename
+                .pick(s.project.model(), Pick::Mode(Mode::Delete), "")
+                .unwrap();
+            assert!(column_base::edit(&s, &rename, "").is_err());
+            rename
+                .pick(s.project.model(), Pick::Mode(Mode::Change), "")
+                .unwrap();
+            apply(&mut s, &rename, "CB3");
+            assert_eq!(s.project.model().section_bases[0].mark, "CB3");
+            f.mode = Mode::Assign;
+            apply(&mut s, &f, "");
+            assert!(!s.project.model().has_column_base_springs());
+            f.mode = Mode::Spring;
+            apply(&mut s, &f, "");
+            assert!(s.project.model().has_column_base_springs());
+            f.mode = Mode::Omit;
+            apply(&mut s, &f, "");
+            let path =
+                std::env::temp_dir().join(format!("sepika-base-{}.ovika", std::process::id()));
+            s.project.save(path.clone()).unwrap();
+            let mut p = Project::open(path.clone()).unwrap();
+            p.save(path.clone()).unwrap();
+            let p = Project::open(path.clone()).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(p.model().member_bases, s.project.model().member_bases);
+            assert!(
+                p.model()
+                    .column_base(&p.model().elements[id.index()])
+                    .is_none()
+            );
+            assert_eq!(p.model().column_bases, s.project.model().column_bases);
+            assert_eq!(p.model().section_bases, s.project.model().section_bases);
+            f.mode = Mode::Follow;
+            apply(&mut s, &f, "");
+            assert!(s.project.model().has_column_base_springs());
+            s.project.history(false).unwrap();
+            assert!(!s.project.model().has_column_base_springs());
+            s.project.history(true).unwrap();
+            assert!(s.project.model().has_column_base_springs());
+        }
+        #[test]
+        fn 同断面でも直下に鉄骨柱があると標準を適用せず下階が鉄筋コンクリートなら適用() {
+            let p = frame("9000 / 6000 / 3500,3500", 0).unwrap();
+            let mut m = p.model().clone();
+            let lower = m
+                .elements
+                .iter()
+                .find(|e| {
+                    m.column_foot(e)
+                        .is_some_and(|(i, _)| m.nodes[e.nodes[i].index()].coord[2] == 0.)
+                })
+                .unwrap();
+            let (side, section) = m.column_foot(lower).unwrap();
+            let top = lower.nodes[1 - side];
+            let lo = lower.id.index();
+            let hi = m
+                .elements
+                .iter()
+                .find(|e| m.column_foot(e).is_some_and(|(i, _)| e.nodes[i] == top))
+                .unwrap()
+                .id
+                .index();
+            m.elements[hi].section = Some(section);
+            m.elements[hi].nodes.reverse();
+            m.elements[lo].nodes.reverse();
+            m.column_bases.push(ColumnBaseSpec {
+                mark: "CB".into(),
+                kind: ColumnBaseKind::Wrapped,
+                product: None,
+                plate_mm: None,
+                anchors: None,
+                detail_mm: None,
+                springs: None,
+            });
+            m.section_bases.push(SectionBase {
+                section,
+                mark: "CB".into(),
+            });
+            assert!(m.column_base(&m.elements[lo]).is_some());
+            assert!(m.column_base(&m.elements[hi]).is_none());
+            let mut rc = m.sections[section.index()].clone();
+            rc.id = SectionId(m.sections.len() as u32);
+            rc.shape = Some(SectionShape::RcColumnCircle {
+                d: 600.,
+                rebar: RcCircleColumnRebar {
+                    main_dia: RebarSize::DiameterMm(25.),
+                    count: 12,
+                    cover: 40.,
+                    hoop: CircleColumnHoop {
+                        dia: RebarSize::DiameterMm(13.),
+                        pitch: 100.,
+                        kind: Default::default(),
+                    },
+                },
+            });
+            m.elements[lo].section = Some(rc.id);
+            m.sections.push(rc);
+            assert!(m.column_base(&m.elements[lo]).is_none());
+            assert!(m.column_base(&m.elements[hi]).is_some());
+        }
+        #[test]
+        fn 根巻き高さと埋込み深さは剛域に換算せず下端剛域は独立指定() {
+            for k in [ColumnBaseKind::Wrapped, ColumnBaseKind::Embedded] {
+                let mut s = base();
+                let mut f = Form::begin(&s);
+                let m = s.project.model();
+                let e = m
+                    .elements
+                    .iter()
+                    .find(|e| m.column_foot(e).is_some())
+                    .unwrap();
+                let i = e.id.index();
+                let side = m.column_foot(e).unwrap().0;
+                let before = e.rigid_zone;
+                f.pick(m, Pick::Kind(k), "CB2").unwrap();
+                f.pick(m, Pick::Field(Field::Height), "CB2").unwrap();
+                apply(&mut s, &f, "900");
+                f.pick(s.project.model(), Pick::Row(0), "").unwrap();
+                apply(&mut s, &f, "");
+                let m = s.project.model();
+                assert_eq!(m.elements[i].rigid_zone, before);
+                assert_eq!(m.column_base(&m.elements[i]).unwrap().detail_mm, Some(900.));
+                f.mode = Mode::Zone;
+                assert!(column_base::edit(&s, &f, "3500,0").is_err());
+                apply(&mut s, &f, "450,500");
+                let m = s.project.model();
+                let a = m.elements[i].rigid_zone.bending_arms_mm();
+                assert_eq!([a[0][side], a[1][side]], [450., 500.]);
+                for (new, old) in a.into_iter().zip(before.bending_arms_mm()) {
+                    assert_eq!(new[1 - side], old[1 - side]);
+                }
+                s.project.session.linear_preview_task("DL".into())().unwrap();
+            }
+        }
     }
     mod foundations {
         use super::*;

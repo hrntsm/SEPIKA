@@ -227,6 +227,9 @@ impl UndoStack {
             .validate_assignment_region_identity()
             .map_err(|reason| format!("{identity_prefix}{reason}"))?;
         candidate
+            .validate_column_bases()
+            .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
+        candidate
             .foundations
             .validate(&candidate)
             .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
@@ -466,6 +469,8 @@ mod node_member;
 mod refs;
 mod secondary;
 pub use beam_placement::*;
+mod column_base;
+pub use column_base::*;
 mod foundation;
 mod section_material;
 mod steel_design;

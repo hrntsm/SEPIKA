@@ -144,6 +144,7 @@ impl Controls<'_, '_> {
                 ("張出し", "plane"),
                 ("壁", "plane"),
                 ("基礎・支点", "stack"),
+                ("柱脚", "joint"),
                 ("継手", "joint"),
                 ("移動", "node"),
                 ("複製", "stack"),
@@ -302,6 +303,7 @@ impl Controls<'_, '_> {
         for &(name, ico) in tools[s.stage] {
             let a = match name {
                 "選択" => Action::Pick,
+                "柱脚" => Action::Build(Build::Begin(Tool::ColumnBase)),
                 "基礎・支点" => Action::Build(Build::Begin(Tool::Foundation)),
                 "自重条件" => Action::Build(Build::Begin(Tool::Weight(false))),
                 "付加重量" => Action::Build(Build::Begin(Tool::Weight(true))),

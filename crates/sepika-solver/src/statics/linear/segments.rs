@@ -251,6 +251,20 @@ impl Mesh {
         let expanded = sepika_core::wall_expand::with_wall_elements(input);
         let input = expanded.as_ref();
         let mut model = input.clone();
+        if input.has_column_base_springs() {
+            let walls = sepika_core::model::WallSideColumnIndex::build(input);
+            if walls.bindings().iter().any(|link| {
+                input
+                    .element(link.column)
+                    .is_some_and(|e| input.column_base_springs(e).is_some())
+            }) {
+                return Err("壁側柱の回転解放と柱脚ばねは併用できません".into());
+            }
+        }
+        // 区間化後は、元材で解決した柱脚ばねを実際の下端を含む区間にのみ渡す。
+        model.member_bases.clear();
+        model.section_bases.clear();
+        model.column_bases.clear();
         let profiles = model.prepare_girder_profiles()?;
         model.girder_profiles.clear();
         model.edge_slabs.clear();
@@ -294,7 +308,10 @@ impl Mesh {
             let reinforced = input.stress_cfg.rc_frame_stiffness.slit
                 != sepika_core::model::SlitStiffness::WeightOnly
                 && spans.iter().any(|s| s.wall_planes.contains(&true));
-            let parent = if (split || reinforced || input.post_restraints(member).is_some())
+            let parent = if (split
+                || reinforced
+                || input.post_restraints(member).is_some()
+                || input.column_base_springs(original).is_some())
                 && original.kind == ElementKind::Beam
             {
                 let beam = BeamElement::try_new(original, input)?;

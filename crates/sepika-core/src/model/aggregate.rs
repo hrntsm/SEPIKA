@@ -12,6 +12,7 @@ const MEMBER_HYSTERESIS_ATTR_LABEL: &str = "部材の履歴則指定";
 const GIRDER_SLAB_LABEL: &str = "大梁のスラブ取付き";
 const MEMBER_END_SECTION_LABEL: &str = "部材の端部断面";
 const BRACE_JOINT_LABEL: &str = "ブレースの接合部";
+const COLUMN_BASE_LABEL: &str = "柱下端の柱脚";
 const SPLICE_LABEL: &str = "鉄骨部材の継手位置";
 const RC_MEMBER_CUTOFF_LABEL: &str = "RC部材の打切り長さ";
 const SLIT_FACTORS_LABEL: &str = "完全スリット付き部材の剛性倍率";
@@ -29,6 +30,7 @@ macro_rules! for_each_elem_attr_collection {
         $visit!(member_hysteresis_attrs, elem, MEMBER_HYSTERESIS_ATTR_LABEL);
         $visit!(girder_slabs, elem, GIRDER_SLAB_LABEL);
         $visit!(member_end_sections, elem, MEMBER_END_SECTION_LABEL);
+        $visit!(member_bases, elem, COLUMN_BASE_LABEL);
         $visit!(member_splices, elem, SPLICE_LABEL);
         $visit!(brace_joints, elem, BRACE_JOINT_LABEL);
         $visit!(rc_member_cutoffs, elem, RC_MEMBER_CUTOFF_LABEL);
@@ -95,6 +97,7 @@ pub struct ElemAttrs {
     pub girder_slabs: Vec<(usize, GirderSlabSetting)>,
     /// 元の配列位置と両端の断面指定。
     pub end_sections: Vec<(usize, MemberEndSections)>,
+    pub column_bases: Vec<(usize, MemberBase)>,
     pub splices: Vec<(usize, MemberSplices)>,
     pub brace_joints: Vec<(usize, BraceJoints)>,
     pub rc_member_cutoffs: Vec<(usize, RcMemberCutoff)>,
@@ -201,6 +204,12 @@ pub struct Model {
     /// 階・大梁符号ごとの端部等断面とハンチの作図条件。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub girder_profiles: Vec<GirderEndProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub column_bases: Vec<ColumnBaseSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub section_bases: Vec<SectionBase>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_bases: Vec<MemberBase>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub section_splices: Vec<SectionSplice>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -772,6 +781,8 @@ impl Model {
         use crate::error::CoreError;
 
         self.validate_reference_ids()?;
+        self.validate_column_bases()
+            .map_err(CoreError::InvalidInput)?;
         self.foundations
             .validate(self)
             .map_err(CoreError::InvalidInput)?;
@@ -1294,6 +1305,9 @@ impl Model {
             && self.member_hysteresis_attrs == other.member_hysteresis_attrs
             && self.member_end_sections == other.member_end_sections
             && self.girder_profiles == other.girder_profiles
+            && self.column_bases == other.column_bases
+            && self.section_bases == other.section_bases
+            && self.member_bases == other.member_bases
             && self.member_splices == other.member_splices
             && self.brace_joints == other.brace_joints
             && self.frame_connections == other.frame_connections
@@ -1500,6 +1514,9 @@ impl Model {
         }
         for slab in &mut self.edge_slabs {
             f(&mut slab.section);
+        }
+        for row in &mut self.section_bases {
+            f(&mut row.section);
         }
         for row in &mut self.section_splices {
             f(&mut row.section);
@@ -1879,6 +1896,9 @@ impl Model {
             brace_joints: take_ordered(&mut self.brace_joints, |attr| {
                 (attr.elem == elem).then(|| attr.clone())
             }),
+            column_bases: take_ordered(&mut self.member_bases, |a| {
+                (a.elem == elem).then(|| a.clone())
+            }),
             splices: take_ordered(&mut self.member_splices, |attr| {
                 (attr.elem == elem).then(|| attr.clone())
             }),
@@ -1944,6 +1964,11 @@ impl Model {
             attr.elem = elem;
             self.brace_joints
                 .insert(index.min(self.brace_joints.len()), attr);
+        }
+        for (index, mut attr) in attrs.column_bases {
+            attr.elem = elem;
+            self.member_bases
+                .insert(index.min(self.member_bases.len()), attr);
         }
         for (index, mut attr) in attrs.splices {
             attr.elem = elem;

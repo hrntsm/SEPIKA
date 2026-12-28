@@ -535,6 +535,9 @@ impl DeleteSection {
         if model.edge_slabs.iter().any(|slab| slab.section == self.id) {
             return Some("張出し床板が参照しています");
         }
+        if model.section_bases.iter().any(|b| b.section == self.id) {
+            return Some("標準柱脚を解除してください");
+        }
         if model
             .section_splices
             .iter()

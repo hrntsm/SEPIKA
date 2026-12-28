@@ -3,6 +3,8 @@ use crate::ids::*;
 use smallvec::SmallVec;
 
 mod aggregate;
+mod column_base;
+pub use column_base::*;
 mod foundation;
 pub use foundation::*;
 mod weight_input;

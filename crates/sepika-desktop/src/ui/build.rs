@@ -2,6 +2,8 @@ use super::*;
 use crate::editing::attributes::{self, Fields, Property};
 use crate::editing::{self, Draft, RegionId, Snap, Tool};
 use crate::editing::{connections, foundation, loads, weights};
+mod column_base_panel;
+use crate::editing::column_base;
 mod foundation_panel;
 mod weights_panel;
 use anyhow::{Result, anyhow, bail, ensure};
@@ -18,6 +20,7 @@ pub(super) enum Command {
     Load(loads::Pick),
     Weight(weights::Pick),
     Foundation(foundation::Pick),
+    ColumnBase(column_base::Pick),
     SharedResize,
     ProfileEnd(usize),
     SpliceSpec(usize),
@@ -57,6 +60,7 @@ pub(super) struct Editor {
     loads: loads::Form,
     weights: weights::Form,
     foundation: foundation::Form,
+    column_base: column_base::Form,
     pub guard: Option<Guard>,
     section: Option<SectionId>,
     first: Option<Snap>,
@@ -588,6 +592,13 @@ impl Shell {
                 self.editor.mode = 0;
                 return Ok("共有先すべての寸法を変更します。対象を確認してください".into());
             }
+            ColumnBase(pick) => {
+                self.command = self.editor.column_base.pick(
+                    self.state.project.model(),
+                    pick,
+                    &self.command,
+                )?;
+            }
             Foundation(pick) => {
                 if let Some(input) = self.editor.foundation.pick(&self.state, pick)? {
                     self.command = input;
@@ -663,6 +674,9 @@ impl Shell {
                             editor.targets[1] = *buckling_restraint;
                         }
                     }
+                }
+                if t == Tool::ColumnBase {
+                    editor.column_base = column_base::Form::begin(s);
                 }
                 if t == Tool::Foundation {
                     (editor.foundation, self.command) = foundation::Form::begin(s);
@@ -852,6 +866,8 @@ impl Shell {
                 connections::crossing(&self.state, e.targets[0], e.targets[1], e.mode == 1)?
             } else if let Tool::Attachment(index) = t {
                 connections::change_attachment(&self.state, index, &self.command, e.mode == 1)?
+            } else if t == Tool::ColumnBase {
+                column_base::edit(&self.state, &e.column_base, &self.command)?
             } else if t == Tool::Foundation {
                 foundation::edit(&self.state, &e.foundation, &self.command)?
             } else if let Tool::Weight(_) = t {
@@ -1257,6 +1273,7 @@ impl Controls<'_, '_> {
             Tool::Attachment(_) => {
                 "i2400、j900、1/3、mid（中央）、X2、fix（座標保持）のいずれかを入力。解除時は節点を残します。"
             }
+            Tool::ColumnBase => "鉄骨柱の下端に割当。柱脚詳細は任意です。",
             Tool::Foundation => "支点符号を登録し、図上の節点または選択材の端に割り当てます。",
             Tool::Weight(_) => "荷重ケースの手入力分は別途加算されます。重複に注意してください。",
             Tool::Loads(k) => k.help(),
@@ -1316,6 +1333,9 @@ impl Controls<'_, '_> {
         }
         if t == Tool::Foundation {
             box_ = box_.child(self.foundation_fields(input));
+        }
+        if t == Tool::ColumnBase {
+            box_ = box_.child(self.column_base_fields(input));
         }
         if let Tool::Loads(k) = t {
             use loads::{FloorMode as F, Kind, Pick as P, Shape};

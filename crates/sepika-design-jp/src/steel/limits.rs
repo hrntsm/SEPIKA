@@ -779,6 +779,44 @@ mod tests {
     };
 
     #[test]
+    fn 柱脚の局所回転ばねを強軸と弱軸に対応させ座屈長さの直接指定を優先する() {
+        use crate::steel::buckling_length::column_buckling_lengths_mm;
+        use sepika_core::model::{
+            BaseSpringSource, BaseSprings, ColumnBaseKind, ColumnBaseSpec, SectionBase,
+        };
+        let mut model = single_column_model(235., 80000.);
+        model.sections[0].shape = Some(sepika_core::section_shape::SectionShape::SteelPipe {
+            outer_dia: 220.,
+            thick: 5.,
+        });
+        model.sections[0].iy = 1.5e7;
+        model.sections[0].iz = 1.5e7;
+        model.materials[0].young = 200000.;
+        model.column_bases.push(ColumnBaseSpec {
+            mark: "CB".into(),
+            kind: ColumnBaseKind::Exposed,
+            product: None,
+            plate_mm: None,
+            anchors: None,
+            detail_mm: None,
+            springs: Some(BaseSprings {
+                source: BaseSpringSource::Direct,
+                bending_nmm_rad: [std::f64::consts::FRAC_PI_4 * 1e9, 6e9],
+            }),
+        });
+        model.section_bases.push(SectionBase {
+            section: SectionId(0),
+            mark: "CB".into(),
+        });
+        let lengths = |values| column_buckling_lengths_mm(&model, &model.elements[0], values);
+        let [strong, weak] = lengths([None; 2]);
+        // 柱頭自由、柱脚の無次元回転拘束 6 と π/4。後者の座屈モードの位相は π/4。
+        assert!((strong.unwrap() - 6983.63027748).abs() < 1e-5);
+        assert!((weak.unwrap() - 12000.).abs() < 1e-5);
+        assert_eq!(lengths([Some(7000.), None]), [Some(7000.), weak]);
+    }
+
+    #[test]
     fn ordinary_steel_pushover_does_not_use_elastic_areas_as_shear_yield_strengths() {
         let mut model = single_column_model(235.0, 80_000.0);
         model.sections[0].as_y = 50.0;
