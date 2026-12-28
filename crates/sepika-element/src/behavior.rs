@@ -179,9 +179,11 @@ impl SteelFiberEnd {
 }
 
 impl SteelEndPlasticState {
+    pub const ROTATION_TOLERANCE_RAD: f64 = 1e-12;
+
     /// 今回の回転増分の二軸合成値が 10⁻¹² [rad] を超えたかを返す。
     pub fn has_plastic_rotation_increment(&self) -> bool {
-        self.increment[1].hypot(self.increment[2]) > 1e-12
+        self.increment[1].hypot(self.increment[2]) > Self::ROTATION_TOLERANCE_RAD
     }
 }
 
@@ -678,6 +680,10 @@ pub trait ElementBehavior: Send + Sync {
     fn end_spring_rotations(&self) -> Option<[f64; 2]> {
         None
     }
+    /// 一軸集中ばねの符号付き塑性回転 [rad]。i端、j端の順。
+    fn spring_plastic_rotations_rad(&self) -> Option<[f64; 2]> {
+        None
+    }
     /// 鉄骨ファイバーの塑性化指標。両端の順に返す。
     fn steel_fiber_ends(&self) -> Option<[SteelFiberEnd; 2]> {
         None
@@ -961,6 +967,9 @@ macro_rules! forward_element_behavior {
                     #[allow(unused_imports)]
                     use $crate::behavior::ElementBehavior as _;
                     self.$inner.end_spring_rotations()
+                }
+                fn spring_plastic_rotations_rad(&self) -> Option<[f64; 2]> {
+                    self.$inner.spring_plastic_rotations_rad()
                 }
             );
             $crate::forward_element_behavior!(@opt $m_steel_end_plasticity

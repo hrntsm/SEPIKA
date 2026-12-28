@@ -365,6 +365,13 @@ impl ElementBehavior for ConcentratedSpringBeam {
             .ok()
     }
 
+    fn spring_plastic_rotations_rad(&self) -> Option<[f64; 2]> {
+        Some([
+            self.spring_i.plastic_strain()?,
+            self.spring_j.plastic_strain()?,
+        ])
+    }
+
     fn end_spring_rotations(&self) -> Option<[f64; 2]> {
         if let Some(s) = self.total_rotation_reference {
             return Some([

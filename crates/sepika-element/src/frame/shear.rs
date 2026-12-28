@@ -267,6 +267,14 @@ impl Mechanics {
         })
     }
 
+    fn convergence_error(&self, reason: &str) -> ElementUpdateError {
+        if self.capacity.center.is_rc() {
+            ElementUpdateError::Other(reason.into())
+        } else {
+            ElementUpdateError::SteelPlasticConvergence(reason.into())
+        }
+    }
+
     // 両端が同時降伏すると個々のすべりは一意に定まらない。
     // 同じ向きにそろえた両端せん断力に共通の補正を与え、相対すべりだけを解く。
     fn projected_slip(
@@ -291,13 +299,6 @@ impl Mechanics {
             )?;
             surfaces.push((q, surface));
         }
-        let error = |reason: &str| {
-            if self.capacity.center.is_rc() {
-                ElementUpdateError::Other(reason.into())
-            } else {
-                ElementUpdateError::SteelPlasticConvergence(reason.into())
-            }
-        };
         let mut point = target;
         let mut planes = SmallVec::<[[f64; 3]; 8]>::new();
         for _ in 0..48 {
@@ -311,7 +312,9 @@ impl Mechanics {
                 let normal = [g[0] * scale[0], g[1] * scale[1]];
                 let norm = normal[0].hypot(normal[1]);
                 if !norm.is_finite() || norm == 0. {
-                    return Err(error("線材せん断ばねの降伏面の法線を確定できません"));
+                    return Err(
+                        self.convergence_error("線材せん断ばねの降伏面の法線を確定できません")
+                    );
                 }
                 planes.push([
                     normal[0] / norm,
@@ -322,10 +325,11 @@ impl Mechanics {
             if planes.len() == count {
                 return Ok(std::array::from_fn(|i| (target[i] - point[i]) / scale[i]));
             }
-            point = nearest_feasible_point(target, &planes)
-                .ok_or_else(|| error("両端のせん断耐力を同時に満たす補正がありません"))?;
+            point = nearest_feasible_point(target, &planes).ok_or_else(|| {
+                self.convergence_error("両端のせん断耐力を同時に満たす補正がありません")
+            })?;
         }
-        Err(error("線材せん断ばねの降伏面への射影が収束しません"))
+        Err(self.convergence_error("線材せん断ばねの降伏面への射影が収束しません"))
     }
 
     fn slip_derivative(
@@ -566,7 +570,7 @@ impl Mechanics {
                 *value += delta;
             }
         }
-        Err("線材せん断ばねの局所釣合いが収束しません".into())
+        Err(self.convergence_error("線材せん断ばねの局所釣合いが収束しません"))
     }
 
     fn span_issue(

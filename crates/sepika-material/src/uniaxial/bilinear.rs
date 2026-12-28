@@ -93,6 +93,10 @@ impl UniaxialMaterial for Bilinear {
         self.fy = fy.max(1e-9);
     }
 
+    fn plastic_strain(&self) -> Option<f64> {
+        Some(self.trial.plastic_strain)
+    }
+
     fn reference_stress(&self) -> f64 {
         if self.fy >= ELASTIC_DUMMY_FY {
             0.0
@@ -136,6 +140,23 @@ impl UniaxialMaterial for Bilinear {
 mod tests {
     use super::*;
     use approx::assert_relative_eq;
+
+    #[test]
+    fn 完全塑性ばねの塑性回転は除荷と試行破棄で維持される() {
+        let mut spring = Bilinear::new(1024., 16., 0.);
+        spring.set_yield(8.);
+        spring.trial(1. / 128.);
+        assert_eq!(spring.plastic_strain(), Some(0.));
+        spring.trial(1. / 64.);
+        assert_eq!(spring.plastic_strain(), Some(1. / 128.));
+        spring.commit();
+        spring.trial(1. / 128.);
+        assert_eq!(spring.plastic_strain(), Some(1. / 128.));
+        spring.trial(-1. / 64.);
+        assert_eq!(spring.plastic_strain(), Some(-1. / 128.));
+        spring.revert();
+        assert_eq!(spring.plastic_strain(), Some(1. / 128.));
+    }
 
     #[test]
     fn test_bilinear_elastic_yield_and_unloading_response() {
