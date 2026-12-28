@@ -1027,6 +1027,7 @@ enum SecondaryAction {
 /// 割当領域の再構築と孤児版の除去で変化するモデル部分（undo 用）。
 #[derive(Clone)]
 struct SecondarySnapshot {
+    weight_assignments: Vec<sepika_core::model::WeightAssignment>,
     secondary_line_weights: Vec<sepika_core::model::SecondaryLineWeight>,
     post_design_inputs: Vec<sepika_core::model::PostDesignInput>,
     floor_regions: Vec<sepika_core::model::FloorRegion>,
@@ -1042,6 +1043,7 @@ struct SecondarySnapshot {
 
 fn snapshot_secondary(model: &Model) -> SecondarySnapshot {
     SecondarySnapshot {
+        weight_assignments: model.weight_settings.assignments.clone(),
         secondary_line_weights: model.secondary_line_weights.clone(),
         post_design_inputs: model.post_design_inputs.clone(),
         floor_regions: model.floor_regions.clone(),
@@ -1057,6 +1059,7 @@ fn snapshot_secondary(model: &Model) -> SecondarySnapshot {
 }
 
 fn restore_secondary(model: &mut Model, snapshot: SecondarySnapshot) {
+    model.weight_settings.assignments = snapshot.weight_assignments;
     model.secondary_line_weights = snapshot.secondary_line_weights;
     model.post_design_inputs = snapshot.post_design_inputs;
     model.floor_regions = snapshot.floor_regions;
@@ -1071,6 +1074,10 @@ fn restore_secondary(model: &mut Model, snapshot: SecondarySnapshot) {
 }
 
 fn remove_secondary(model: &mut Model, id: SecondaryMemberId) -> bool {
+    model
+        .weight_settings
+        .assignments
+        .retain(|a| a.scope.target() != Some(sepika_core::model::SupportMemberId::Secondary(id)));
     model.secondary_line_weights.retain(|i| i.member != id);
     model.post_design_inputs.retain(|i| i.member != id);
     if let Some(pos) = model.unassigned_beams.iter().position(|sm| sm.id == id) {

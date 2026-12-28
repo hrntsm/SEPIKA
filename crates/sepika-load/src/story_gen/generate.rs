@@ -367,6 +367,11 @@ fn generate_stories_impl(
     }
 
     let distribute = |target: &mut Vec<f64>, item: &SelfWeightItem, basis: Basis| match item {
+        SelfWeightItem::Node { node, weight_n } => {
+            if basis != Basis::Matrix {
+                target[*node] += weight_n;
+            }
+        }
         SelfWeightItem::Girder {
             elem_idx,
             design,

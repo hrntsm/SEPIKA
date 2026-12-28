@@ -52,6 +52,7 @@ pub fn self_weight_case_content(
 
     for item in enumerate_self_weight(model, load_cfg)? {
         match item {
+            SelfWeightItem::Node { node, weight_n } => node_force[node] += weight_n,
             SelfWeightItem::Girder {
                 elem_idx, design, ..
             } => {
@@ -551,6 +552,7 @@ mod tests {
                     extra_bottom_load,
                     ..
                 } => *load + *extra_bottom_load,
+                SelfWeightItem::Node { weight_n, .. } => *weight_n,
                 crate::story_gen::SelfWeightItem::Damper { load, .. } => *load,
             })
             .sum();

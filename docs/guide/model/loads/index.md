@@ -50,6 +50,6 @@
 - [準備計算が生成する荷重との区別](generated-loads.md)
 - [荷重の名称](names.md)
 - [振動荷重ケースとの違い](vibration-cases.md)
-- [部材別重量と部材の削除](member-weight.md)
+- [自重条件・付加重量と部材の削除](member-weight.md)
 - [ダンパー総重量を入力する](damper-weight.md)
 - [柱の積載荷重低減の参考表示](live-load-reduction.md)

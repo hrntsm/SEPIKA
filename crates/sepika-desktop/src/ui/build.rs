@@ -1,7 +1,8 @@
 use super::*;
 use crate::editing::attributes::{self, Fields, Property};
 use crate::editing::{self, Draft, RegionId, Snap, Tool};
-use crate::editing::{connections, loads};
+use crate::editing::{connections, loads, weights};
+mod weights_panel;
 use anyhow::{Result, anyhow, bail, ensure};
 use sepika_app::model::FrameConnection;
 use sepika_app::{
@@ -14,6 +15,7 @@ use sepika_app::{
 pub(super) enum Command {
     Begin(Tool),
     Load(loads::Pick),
+    Weight(weights::Pick),
     SharedResize,
     ProfileEnd(usize),
     SpliceSpec(usize),
@@ -51,6 +53,7 @@ pub(super) enum Guard {
 pub(super) struct Editor {
     pub tool: Option<Tool>,
     loads: loads::Form,
+    weights: weights::Form,
     pub guard: Option<Guard>,
     section: Option<SectionId>,
     first: Option<Snap>,
@@ -200,8 +203,12 @@ impl Editor {
         }
     }
     pub(super) fn drawing(&self) -> bool {
-        self.tool
-            .is_some_and(|t| t.line() || t.area() || t == Tool::Loads(loads::Kind::Nodal))
+        self.tool.is_some_and(|t| {
+            t.line()
+                || t.area()
+                || t == Tool::Loads(loads::Kind::Nodal)
+                || matches!(t, Tool::Weight(_)) && self.weights.picking()
+        })
     }
     pub(super) fn overlay(&self, s: &State, view: View, sheet: &mut Sheet) {
         let Some(t) = self.tool else { return };
@@ -235,11 +242,18 @@ impl Editor {
                 }
             }
         }
-        if t == Tool::Loads(loads::Kind::Nodal) {
+        if t == Tool::Loads(loads::Kind::Nodal)
+            || matches!(t, Tool::Weight(_)) && self.weights.picking()
+        {
+            let chosen = if matches!(t, Tool::Weight(_)) {
+                self.weights.node
+            } else {
+                self.loads.node
+            };
             for i in 0..sheet.sites.len() {
                 let a = sheet.sites[i];
                 if let SnapPoint::Node(n) = a.point {
-                    if self.loads.node == Some(n) {
+                    if chosen == Some(n) {
                         sheet.marker(a.mm, 14., ORANGE)
                     } else {
                         sheet.marker(a.mm, 6., 0x5393ad)
@@ -564,6 +578,11 @@ impl Shell {
                 self.editor.mode = 0;
                 return Ok("共有先すべての寸法を変更します。対象を確認してください".into());
             }
+            Weight(pick) => {
+                if let Some(input) = self.editor.weights.pick(&self.state, pick)? {
+                    self.command = input;
+                }
+            }
             Load(pick) => {
                 let Some(Tool::Loads(k)) = self.editor.tool else {
                     bail!("荷重を選んでください")
@@ -573,7 +592,7 @@ impl Shell {
                 }
             }
             Begin(t) => {
-                self.state.stage = usize::from(matches!(t, Tool::Loads(_)));
+                self.state.stage = usize::from(matches!(t, Tool::Loads(_) | Tool::Weight(_)));
                 self.state.inspect = true;
                 self.state.expanded = false;
                 self.state.dock = Dock::Command;
@@ -629,6 +648,9 @@ impl Shell {
                             editor.targets[1] = *buckling_restraint;
                         }
                     }
+                }
+                if let Tool::Weight(extra) = t {
+                    (editor.weights, self.command) = weights::Form::begin(s, extra);
                 }
                 if let Tool::Loads(k) = t {
                     (editor.loads, self.command) = loads::Form::begin(s, k)?;
@@ -800,6 +822,8 @@ impl Shell {
                 connections::crossing(&self.state, e.targets[0], e.targets[1], e.mode == 1)?
             } else if let Tool::Attachment(index) = t {
                 connections::change_attachment(&self.state, index, &self.command, e.mode == 1)?
+            } else if let Tool::Weight(_) = t {
+                weights::edit(&self.state, &e.weights, &self.command)?
             } else if let Tool::Loads(k) = t {
                 loads::edit(&self.state, k, &e.loads, &self.command)?
             } else if let Tool::Attribute(a) = t {
@@ -983,6 +1007,17 @@ impl Shell {
             .find(|sh| sh.rect.contains(pos))
             .ok_or_else(|| anyhow!("図面上を指定してください"))?;
         let t = self.editor.tool.unwrap();
+        if matches!(t, Tool::Weight(_)) && self.editor.weights.picking() {
+            let n = sheet
+                .snap(pos)
+                .ok_or_else(|| anyhow!("節点を指定してください"))?
+                .node_id()?;
+            self.editor
+                .weights
+                .pick(&self.state, weights::Pick::Node(n))?;
+            self.editor.reset_draft();
+            return Ok(format!("節点 N{} を選択しました", n.0));
+        }
         if t == Tool::Loads(loads::Kind::Nodal) {
             let n = sheet
                 .snap(pos)
@@ -1175,6 +1210,7 @@ impl Controls<'_, '_> {
             Tool::Attachment(_) => {
                 "i2400、j900、1/3、mid（中央）、X2、fix（座標保持）のいずれかを入力。解除時は節点を残します。"
             }
+            Tool::Weight(_) => "荷重ケースの手入力分は別途加算されます。重複に注意してください。",
             Tool::Loads(k) => k.help(),
             Tool::Attribute(a) => a.help(),
             Tool::New => {
@@ -1227,6 +1263,9 @@ impl Controls<'_, '_> {
                     .map(|(i, n)| btn(n, Choice(i), i == e.mode).flex_1()),
             )
         };
+        if matches!(t, Tool::Weight(_)) {
+            box_ = box_.child(self.weight_fields(input));
+        }
         if let Tool::Loads(k) = t {
             use loads::{FloorMode as F, Kind, Pick as P, Shape};
             let form = &e.loads;

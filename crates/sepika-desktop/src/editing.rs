@@ -18,11 +18,13 @@ pub mod loads;
 pub mod profile;
 pub mod splice;
 pub mod wall;
+pub mod weights;
 use attributes::Property;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tool {
     Loads(loads::Kind),
+    Weight(bool),
     Repair,
     Crossing,
     Attachment(usize),
@@ -51,6 +53,13 @@ impl Tool {
     pub fn name(self) -> &'static str {
         match self {
             Self::Loads(k) => k.name(),
+            Self::Weight(extra) => {
+                if extra {
+                    "付加重量"
+                } else {
+                    "自重算定条件"
+                }
+            }
             Self::Attribute(p) => p.name(),
             Self::Crossing => "交差部の接続",
             Self::Attachment(_) => "取付位置",
@@ -2993,6 +3002,213 @@ mod tests {
         fn close(v: f64, x: f64) {
             assert!((v - x).abs() < 1e-4, "{v} ≠ {x}");
         }
+        #[test]
+        fn 小梁の付加重量は支持大梁のフェース間だけを伝達し削除と取消で割当を復元する() {
+            let mut s = bay();
+            let r = regions(&s, View::Plan);
+            let d = divide(s.project.model(), &r[0], Some(SectionId(2)), 2, false).unwrap();
+            s.project.commit(d.ops, "小梁").unwrap();
+            s.project.beam_bolts("bolts B1 F10T M20 1 3").unwrap();
+            omit_plates(&mut s);
+            let i = s
+                .project
+                .members
+                .iter()
+                .position(|m| m.kind == "小梁")
+                .unwrap();
+            s.select([i], Selection::Replace);
+            let base = reaction(&s.project, "DL")[2];
+            let f = weights::Form::begin(&s, true).0;
+            put_weight(&mut s, &f, "2 設備");
+            // 6 mの両端で幅200 mmの大梁の半幅ずつを控除する。
+            close(reaction(&s.project, "DL")[2] - base, 11600.);
+            let old = s.project.model().weight_settings.clone();
+            let d = selected(&s, Tool::Delete, None, 0, "").unwrap();
+            s.project.commit(d.ops, "小梁削除").unwrap();
+            assert!(s.project.model().weight_settings.assignments.is_empty());
+            s.project.history(false).unwrap();
+            assert_eq!(s.project.model().weight_settings, old);
+            close(reaction(&s.project, "DL")[2] - base, 11600.);
+        }
+
+        #[test]
+        fn 主架構削除時は自重条件の参照を繰り上げ取消で元の対象へ戻す() {
+            let mut s = girder();
+            let id = loads::primary(&s).unwrap().id;
+            assert!(id.0 > 0);
+            let f = weights::Form::begin(&s, true).0;
+            put_weight(&mut s, &f, "0.6");
+            let old = s.project.model().weight_settings.clone();
+            s.project
+                .commit(
+                    vec![Box::new(DeleteMember { id: ElemId(0) })],
+                    "別部材を削除",
+                )
+                .unwrap();
+            assert_eq!(
+                s.project.model().weight_settings.assignments[0].scope,
+                WeightScope::Member(SupportMemberId::Primary(ElemId(id.0 - 1)))
+            );
+            s.project.history(false).unwrap();
+            assert_eq!(s.project.model().weight_settings, old);
+            s.project
+                .commit(vec![Box::new(DeleteMember { id })], "対象を削除")
+                .unwrap();
+            assert!(s.project.model().weight_settings.assignments.is_empty());
+            s.project.history(false).unwrap();
+            assert_eq!(s.project.model().weight_settings, old);
+        }
+
+        fn put_weight(s: &mut State, f: &weights::Form, input: &str) {
+            let d = weights::edit(s, f, input).unwrap();
+            s.project.commit(d.ops, "重量の変更").unwrap();
+        }
+
+        #[test]
+        fn 付加重量を個別に換算して集中重量と共に自動反映し再読込と取消でも重複しない() {
+            use weights::{Form as WeightForm, Mode, Operation, Pick as W};
+            let mut s = girder();
+            let base = reaction(&s.project, "DL")[2];
+            let node = loads::primary(&s).unwrap().nodes[0];
+            let mut f = WeightForm::begin(&s, true).0;
+            f.pick(&s, W::Mode(Mode::Area)).unwrap();
+            f.pick(&s, W::Operation(Operation::Save)).unwrap();
+            put_weight(&mut s, &f, "P1 0.5,2400");
+            close(reaction(&s.project, "DL")[2], base);
+            f.pick(&s, W::Spec(0)).unwrap();
+            put_weight(&mut s, &f, "");
+            close(reaction(&s.project, "DL")[2] - base, 10800.);
+            f.pick(&s, W::Mode(Mode::Line)).unwrap();
+            put_weight(&mut s, &f, "0.4 設備");
+            put_weight(&mut s, &f, "0.6 設備");
+            close(reaction(&s.project, "DL")[2] - base, 16200.);
+            f.pick(&s, W::Mode(Mode::Point)).unwrap();
+            f.pick(&s, W::Node(node)).unwrap();
+            put_weight(&mut s, &f, "2.5 機器");
+            assert!(weights::edit(&s, &f, "-0.1 機器").is_err());
+            close(reaction(&s.project, "DL")[2] - base, 18700.);
+            let path =
+                std::env::temp_dir().join(format!("sepika-extra-{}.ovika", std::process::id()));
+            s.project.save(path.clone()).unwrap();
+            let p = Project::open(path.clone()).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(p.model().weight_settings.assignments.len(), 3);
+            assert_eq!(p.model().weight_settings, s.project.model().weight_settings);
+            close(reaction(&p, "DL")[2] - base, 18700.);
+            f.pick(&s, W::Operation(Operation::Remove(0))).unwrap();
+            put_weight(&mut s, &f, "");
+            close(reaction(&s.project, "DL")[2] - base, 7900.);
+            s.project.history(false).unwrap();
+            close(reaction(&s.project, "DL")[2] - base, 18700.);
+            s.project.history(true).unwrap();
+            close(reaction(&s.project, "DL")[2] - base, 7900.);
+        }
+
+        #[test]
+        fn 鉄骨の割増率は部材別に躯体のみに効き被覆と仕上げには掛からない() {
+            use weights::{Form as WeightForm, Mode, Pick as W, Range};
+            let mut s = girder();
+            let e = loads::primary(&s).unwrap();
+            let id = SupportMemberId::Primary(e.id);
+            let before = s
+                .project
+                .model()
+                .analysis_element_mass_properties(e)
+                .unwrap();
+            let base = reaction(&s.project, "DL")[2];
+            let mut f = WeightForm::begin(&s, false).0;
+            f.pick(&s, W::Range(Range::Member)).unwrap();
+            assert!(weights::edit(&s, &f, "0").is_err());
+            put_weight(&mut s, &f, "1.2");
+            let scaled = s
+                .project
+                .model()
+                .analysis_element_mass_properties(loads::primary(&s).unwrap())
+                .unwrap();
+            close(scaled.mass_per_length / before.mass_per_length, 1.2);
+            close(
+                scaled.rotary_inertia_y_per_length / before.rotary_inertia_y_per_length,
+                1.2,
+            );
+            close(
+                scaled.rotary_inertia_z_per_length / before.rotary_inertia_z_per_length,
+                1.2,
+            );
+            let body = reaction(&s.project, "DL")[2];
+            assert!(body > base);
+            f.pick(&s, W::Mode(Mode::Coating)).unwrap();
+            f.pick(&s, W::Coating(FireproofKind::Board)).unwrap();
+            put_weight(&mut s, &f, "0.3 FP1");
+            f.pick(&s, W::Mode(Mode::Finish)).unwrap();
+            put_weight(&mut s, &f, "0.2 F1");
+            // H-500×200 の成形版は周長1.4 m、三面仕上げは1.2 m。対象は9 mの1本。
+            close(reaction(&s.project, "DL")[2] - body, 5940.);
+            assert_eq!(s.project.model().member_steel_factor(id).unwrap(), 1.2);
+            f.pick(&s, W::Mode(Mode::Factor)).unwrap();
+            put_weight(&mut s, &f, "1.1");
+            assert_eq!(s.project.model().member_steel_factor(id).unwrap(), 1.2);
+        }
+
+        #[test]
+        fn 同じ部材に競合する指定があるときは割当順で倍率や表面重量を選ばない() {
+            use weights::{Form as WeightForm, Mode, Pick as W, Range};
+            let mut s = girder();
+            let id = SupportMemberId::Primary(loads::primary(&s).unwrap().id);
+            let mut f = WeightForm::begin(&s, false).0;
+            f.pick(&s, W::Range(Range::Member)).unwrap();
+            put_weight(&mut s, &f, "1.2");
+            f.pick(&s, W::Mode(Mode::Finish)).unwrap();
+            put_weight(&mut s, &f, "0.2 仕上");
+            f.pick(&s, W::Mode(Mode::Coating)).unwrap();
+            f.pick(&s, W::Coating(FireproofKind::Board)).unwrap();
+            put_weight(&mut s, &f, "0.3 被覆");
+            let mut m = s.project.model().clone();
+            let mut by_mark = m.weight_settings.assignments.clone();
+            for a in &mut by_mark {
+                a.scope = WeightScope::Mark(
+                    FrameSectionUse::Girder,
+                    m.weight_section(id).unwrap().name.clone(),
+                );
+            }
+            m.weight_settings.assignments.extend(by_mark);
+            for _ in 0..2 {
+                assert!(m.member_steel_factor(id).is_err());
+                assert!(m.member_finish_n_mm2(id, None).is_err());
+                assert!(m.weight_assignment(id, WeightComponent::Coating).is_err());
+                m.weight_settings.assignments.reverse();
+            }
+        }
+
+        #[test]
+        fn 階別と部材種別と符号別の鉄骨重量割増率は該当する入力材にだけ適用する() {
+            use weights::{Form as WeightForm, Range};
+            for range in [Range::Story, Range::Kind, Range::Mark] {
+                let mut s = girder();
+                let id = SupportMemberId::Primary(loads::primary(&s).unwrap().id);
+                let f = WeightForm {
+                    range,
+                    story: s.project.model().weight_story(id),
+                    usage: Some(FrameSectionUse::Girder),
+                    ..Default::default()
+                };
+                put_weight(&mut s, &f, "1.15");
+                let m = s.project.model();
+                assert_eq!(m.member_steel_factor(id).unwrap(), 1.15);
+                let col = m
+                    .elements
+                    .iter()
+                    .find(|e| {
+                        m.element_section(e).unwrap().frame_use == Some(FrameSectionUse::Column)
+                    })
+                    .unwrap();
+                assert_eq!(
+                    m.member_steel_factor(SupportMemberId::Primary(col.id))
+                        .unwrap(),
+                    if range == Range::Story { 1.15 } else { 1. }
+                );
+            }
+        }
+
         #[test]
         fn 部材荷重と節点荷重を編集しても自重と重複せず保存後も反力が一致する() {
             let mut s = girder();

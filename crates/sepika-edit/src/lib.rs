@@ -227,6 +227,10 @@ impl UndoStack {
             .validate_assignment_region_identity()
             .map_err(|reason| format!("{identity_prefix}{reason}"))?;
         candidate
+            .weight_settings
+            .validate(&candidate)
+            .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
+        candidate
             .refresh_load_positions()
             .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
         candidate

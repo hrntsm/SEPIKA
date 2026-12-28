@@ -1227,6 +1227,76 @@ fn test_line_finish_and_extra_weight_survive_corrected_lumped() {
 }
 
 #[test]
+fn 個別割増と面換算と節点集中重量は密度集計と同期済み固定荷重で一致する() {
+    use sepika_core::model::{SupportMemberId, WeightAssignment, WeightScope, WeightValue};
+    let mut model = single_beam_model(
+        4000.,
+        7.85e-9,
+        90000.,
+        None,
+        RigidZone::default(),
+        Some(LoadCfg::default()),
+    );
+    let host = WeightScope::Member(SupportMemberId::Primary(ElemId(0)));
+    model.weight_settings.assignments = vec![
+        WeightAssignment {
+            scope: host.clone(),
+            name: String::new(),
+            value: WeightValue::SteelFactor(1.2),
+        },
+        WeightAssignment {
+            scope: host,
+            name: "設備".into(),
+            value: WeightValue::Area {
+                area_n_mm2: 0.0005,
+                width_mm: 2400.,
+            },
+        },
+        WeightAssignment {
+            scope: WeightScope::Node(NodeId(1)),
+            name: "機器".into(),
+            value: WeightValue::Point { weight_n: 2500. },
+        },
+    ];
+    let (corrected, lumped) = generate_and_check_mass_methods(&model);
+    let (nodal, member) =
+        crate::self_weight::self_weight_case_content(&model, model.load_cfg.as_ref().unwrap())
+            .unwrap();
+    model.load_cases = vec![LoadCase {
+        id: LoadCaseId(0),
+        name: "DL".into(),
+        kind: LoadCaseKind::Dead,
+        origin: Default::default(),
+        nodal,
+        member,
+    }];
+    for (method, density) in [
+        (MassMethod::CorrectedLumped, corrected),
+        (MassMethod::LumpedOnly, lumped),
+    ] {
+        let synced =
+            generate_stories_with_synced_self_weight(&model, &[LoadCaseId(0)], method).unwrap();
+        for g in [density, synced] {
+            // 上端で躯体 16,956 N（物理質量 1.6956 t）、線重量 2,400 N、集中重量 2,500 N。
+            let story = &g.stories[1];
+            assert!((story.seismic_weight.unwrap() - 21856.).abs() < 1e-6);
+            assert!(
+                (story.dynamic_mass.unwrap().mass_equiv_weight_n
+                    - (1.6956 * GRAVITY_MM_S2 + 4900.))
+                    .abs()
+                    < 1e-6
+            );
+            let expected = if method == MassMethod::CorrectedLumped {
+                4900.
+            } else {
+                1.6956 * GRAVITY_MM_S2 + 4900.
+            };
+            assert!((g.rep_nodes[1].mass.unwrap()[0] * GRAVITY_MM_S2 - expected).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
 fn test_steel_weight_factor_scales_matrix_mass_and_stays_consistent() {
     let (len, area) = (4000.0, 90000.0);
     let cfg = LoadCfg {

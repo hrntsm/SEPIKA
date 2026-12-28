@@ -372,6 +372,31 @@ impl Mesh {
             }
             parts.insert(member, rows);
         }
+        // 追加区間の部材番号や中間節点の階で、元材の重量条件を引き直さない。
+        if parts.values().any(|rows| rows.len() > 1)
+            && input
+                .weight_settings
+                .assignments
+                .iter()
+                .any(|a| matches!(a.value, sepika_core::model::WeightValue::SteelFactor(_)))
+        {
+            use sepika_core::model::{SupportMemberId::Primary, WeightComponent, WeightScope};
+            model.weight_settings.assignments.clear();
+            for (&member, rows) in &parts {
+                if !input.weight_is_steel(Primary(member)) {
+                    continue;
+                }
+                if let Some(a) =
+                    input.weight_assignment(Primary(member), WeightComponent::Factor)?
+                {
+                    for part in rows {
+                        let mut applied = a.clone();
+                        applied.scope = WeightScope::Member(Primary(part.id));
+                        model.weight_settings.assignments.push(applied);
+                    }
+                }
+            }
+        }
         for case in &mut model.load_cases {
             for load in std::mem::take(&mut case.member) {
                 match parts.get(&load.elem) {

@@ -494,6 +494,22 @@ impl EditCommand for RestoreLoadCaseContent {
     }
 }
 
+pub struct SetWeightSettings(pub sepika_core::model::WeightSettings);
+impl EditCommand for SetWeightSettings {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        if let Err(reason) = self.0.validate(model) {
+            return Box::new(RejectedEdit(reason));
+        }
+        Box::new(Self(std::mem::replace(
+            &mut model.weight_settings,
+            self.0.clone(),
+        )))
+    }
+    fn label(&self) -> &str {
+        "自重条件と付加重量"
+    }
+}
+
 /// 荷重計算条件（`LoadCfg`）を全置換する。`None` は「既定値扱い」を意味する
 /// （`Model.load_cfg` の規約どおり）。逆操作は置換前の値への復元。
 pub struct SetLoadCfg {

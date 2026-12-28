@@ -3,6 +3,8 @@ use crate::ids::*;
 use smallvec::SmallVec;
 
 mod aggregate;
+mod weight_input;
+pub use weight_input::*;
 mod assignment_region;
 mod axis;
 mod beam_bolt;

@@ -103,6 +103,7 @@ pub struct ElemAttrs {
     pub damper: Vec<(usize, DamperAttr)>,
     /// 削除前の配列位置と付加線重量 [N/mm]。
     pub extra_line_weight: Vec<(usize, f64)>,
+    pub weight_assignments: Vec<(usize, WeightAssignment)>,
     /// 削除前の配列位置と仕上げ面重量 [N/mm²]。
     pub finish_area_weight: Vec<(usize, f64)>,
     /// 削除前の配列位置とダンパー総重量 \[N\]。
@@ -126,6 +127,8 @@ pub struct Model {
     /// 小梁に直接載る壁・手すり等の付加固定荷重。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secondary_line_weights: Vec<SecondaryLineWeight>,
+    #[serde(default, skip_serializing_if = "WeightSettings::is_empty")]
+    pub weight_settings: WeightSettings,
     pub nodes: Vec<Node>,
     pub elements: Vec<ElementData>,
     pub sections: Vec<Section>,
@@ -1161,14 +1164,19 @@ impl Model {
     /// いずれかから参照されているか。
     /// 要素・階・節点自身の支点や質量は判定対象に含めない。
     pub fn node_referenced_by_regions_or_plates(&self, id: NodeId) -> bool {
-        self.load_cases.iter().any(|lc| {
-            lc.nodal.iter().any(|nl| nl.node == id)
-                || lc
-                    .member
-                    .iter()
-                    .flat_map(|l| l.extent.positions())
-                    .any(|p| matches!(p,LoadPosition::Node(n) if *n==id))
-        }) || self.floor_regions.iter().any(|r| r.boundary.contains(&id))
+        self.weight_settings
+            .assignments
+            .iter()
+            .any(|a| matches!(a.scope,WeightScope::Node(n) if n==id))
+            || self.load_cases.iter().any(|lc| {
+                lc.nodal.iter().any(|nl| nl.node == id)
+                    || lc
+                        .member
+                        .iter()
+                        .flat_map(|l| l.extent.positions())
+                        .any(|p| matches!(p,LoadPosition::Node(n) if *n==id))
+            })
+            || self.floor_regions.iter().any(|r| r.boundary.contains(&id))
             || self
                 .slabs
                 .iter()
@@ -1241,6 +1249,7 @@ impl Model {
         self.lumped_skeleton_intervals == other.lumped_skeleton_intervals
             && self.post_design_inputs == other.post_design_inputs
             && self.secondary_line_weights == other.secondary_line_weights
+            && self.weight_settings == other.weight_settings
             && self.secondary_beam_bolts == other.secondary_beam_bolts
             && self.nodes == other.nodes
             && self.elements == other.elements
@@ -1323,6 +1332,11 @@ impl Model {
     /// **`NodeId` を持つフィールドを `Model` へ追加したら必ずここへ追随すること**
     /// （`validate`・`eq_ignoring_dofmap` と同様）。
     pub fn visit_node_ids(&mut self, mut f: impl FnMut(&mut NodeId)) {
+        for a in &mut self.weight_settings.assignments {
+            if let WeightScope::Node(id) = &mut a.scope {
+                f(id);
+            }
+        }
         for c in &mut self.frame_connections {
             if let FrameConnection::Attachment { node, .. } = c {
                 f(node);
@@ -1408,6 +1422,11 @@ impl Model {
     /// 階の追加・削除では「ID＝配列位置」の不変条件を保つために ID の繰り上げが
     /// 必要になる。参照箇所を呼び出し側へ散らさないよう、走査はここに集約する。
     pub fn visit_story_ids(&mut self, mut f: impl FnMut(&mut StoryId)) {
+        for a in &mut self.weight_settings.assignments {
+            if let WeightScope::Story(story, _) = &mut a.scope {
+                f(story);
+            }
+        }
         for rule in &mut self.girder_profiles {
             f(&mut rule.story);
         }
@@ -1742,6 +1761,13 @@ impl Model {
         &self,
         mut matches: impl FnMut(ElemId) -> bool,
     ) -> Option<(ElemId, &'static str)> {
+        for a in &self.weight_settings.assignments {
+            if let Some(SupportMemberId::Primary(id)) = a.scope.target() {
+                if matches(id) {
+                    return Some((id, "個別重量条件"));
+                }
+            }
+        }
         macro_rules! find {
             (load_cfg) => {
                 if let Some(reference) = self.load_cfg.as_ref().and_then(|cfg| cfg.find_member_weight_ref(&mut matches)) {
@@ -1762,6 +1788,11 @@ impl Model {
     /// 要素の追加・削除に伴う ID 繰上げ／繰下げで、参照整合を保つために用いる
     /// （要素自身の ID・部材荷重も含めた全参照は [`Model::visit_elem_ids`]）。
     pub fn shift_elem_attr_refs(&mut self, mut f: impl FnMut(&mut ElemId)) {
+        for a in &mut self.weight_settings.assignments {
+            if let WeightScope::Member(SupportMemberId::Primary(id)) = &mut a.scope {
+                f(id);
+            }
+        }
         macro_rules! shift {
             (load_cfg) => {
                 if let Some(cfg) = &mut self.load_cfg {
@@ -1848,6 +1879,9 @@ impl Model {
             damper: take_ordered(&mut self.damper_attrs, |attr| {
                 (attr.elem == elem).then_some(*attr)
             }),
+            weight_assignments: take_ordered(&mut self.weight_settings.assignments, |a| {
+                (a.scope.target() == Some(SupportMemberId::Primary(elem))).then(|| a.clone())
+            }),
             extra_line_weight,
             finish_area_weight,
             damper_weight,
@@ -1857,6 +1891,13 @@ impl Model {
     /// 取り外した側テーブル属性を、指定要素 ID へ紐づけ直して復元する
     /// （要素削除の undo 用）。各属性の `elem` は `elem` へ上書きする。
     pub fn restore_elem_attrs(&mut self, elem: ElemId, attrs: ElemAttrs) {
+        for (index, mut a) in attrs.weight_assignments {
+            if let WeightScope::Member(id) = &mut a.scope {
+                *id = SupportMemberId::Primary(elem);
+            }
+            let entries = &mut self.weight_settings.assignments;
+            entries.insert(index.min(entries.len()), a);
+        }
         for (index, mut attr) in attrs.wall {
             attr.elem = elem;
             self.wall_attrs

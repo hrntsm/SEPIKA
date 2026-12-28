@@ -694,7 +694,9 @@ impl Model {
         if let Some(cfg) = &self.load_cfg {
             cfg.validate_member_weight_refs(self)?;
         }
-        Ok(())
+        self.weight_settings
+            .validate(self)
+            .map_err(crate::error::CoreError::InvalidInput)
     }
 
     /// 全荷重ケースの部材荷重方向を計算用に検証する。失敗はケース・荷重・部材を付けて返す。

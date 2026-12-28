@@ -152,6 +152,7 @@ impl Controls<'_, '_> {
                 ("床荷重", "plane"),
                 ("部材荷重", "load"),
                 ("節点荷重", "load"),
+                ("自重条件", "edit"),
                 ("付加重量", "stack"),
             ],
             &[
@@ -300,6 +301,8 @@ impl Controls<'_, '_> {
         for &(name, ico) in tools[s.stage] {
             let a = match name {
                 "選択" => Action::Pick,
+                "自重条件" => Action::Build(Build::Begin(Tool::Weight(false))),
+                "付加重量" => Action::Build(Build::Begin(Tool::Weight(true))),
                 "床荷重" => Action::Build(Build::Begin(Tool::Loads(
                     crate::editing::loads::Kind::Floor,
                 ))),

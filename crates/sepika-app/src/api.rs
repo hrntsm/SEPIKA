@@ -48,7 +48,8 @@ pub mod model {
         SteelShearCombination, Story, StoryLevelKind, StoryStructure, SupportMemberId,
         VibrationThDir, WallAlignment, WallDiagram, WallDlSupport, WallLayout, WallOpening,
         WallPlate, WallShearAreaMethod, WallSideColumnIndex, WallSlit, WallStiffnessBasis,
-        ZoneSource, EX_CASE_NAME, EY_CASE_NAME, RC_COLUMN_SPRING_LABEL, STEEL_NM_END_SPRING_LABEL,
+        WeightAssignment, WeightComponent, WeightScope, WeightSettings, WeightValue, ZoneSource,
+        EX_CASE_NAME, EY_CASE_NAME, RC_COLUMN_SPRING_LABEL, STEEL_NM_END_SPRING_LABEL,
     };
     pub use sepika_core::model::{
         GirderEnd, GirderEndProfile, MemberSplices, ProfileAlignment, ProfileLength,
@@ -143,7 +144,8 @@ pub mod edit {
         SetSteelDesignAttr, SetSteelShearCombination, SetStoryFireproof, SetStoryLevel,
         SetStoryLevelKind, SetStoryWeight, SetUltimateGravityCombination, SetWallInput,
         SetWallPlateAttrs, SetWallPlateRegionNoPlate, SetWallPlateSection, SetWallShearAreaMethod,
-        StorySectionEdit, UnsetFloorPlateRegion, UnsetWallPlateRegion, UpdateDamperDef,
+        SetWeightSettings, StorySectionEdit, UnsetFloorPlateRegion, UnsetWallPlateRegion,
+        UpdateDamperDef,
     };
     pub use sepika_edit::{SetBraceJoints, SetGirderProfiles, SetMemberSplices, SetSectionSplices};
 }

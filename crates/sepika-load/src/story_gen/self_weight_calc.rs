@@ -41,7 +41,7 @@ fn analysis_mass_per_length(model: &Model, elem: &ElementData) -> Result<f64, St
 /// 仕上げ周長 φ（柱梁自重の仕上げ荷重）。
 /// 鉛直材（柱）は四周仕上げ `2(b+D)`、それ以外（梁）は三面仕上げ `b+2D`。
 /// 断面の `width`/`depth` のいずれかが 0 以下の場合は 0（換算対象外）とする。
-fn finish_perimeter(width: f64, depth: f64, is_vertical: bool) -> f64 {
+pub(crate) fn finish_perimeter(width: f64, depth: f64, is_vertical: bool) -> f64 {
     if width <= 0.0 || depth <= 0.0 {
         return 0.0;
     }
@@ -59,6 +59,10 @@ fn finish_perimeter(width: f64, depth: f64, is_vertical: bool) -> f64 {
 /// 中間表現。重量の算定規則（自重算定長・スラブ厚控除・仕上げ・ダンパー置換等）は
 /// [`enumerate_self_weight`] に一元化する。
 pub(crate) enum SelfWeightItem {
+    Node {
+        node: usize,
+        weight_n: f64,
+    },
     Girder {
         elem_idx: usize,
         design: MemberLoadKind,
@@ -143,6 +147,16 @@ pub(crate) fn enumerate_self_weight(
     let profiles = expanded.prepare_girder_profiles()?;
     let model = &expanded;
     let mut items = Vec::new();
+    model.weight_settings.validate(model)?;
+    for a in &model.weight_settings.assignments {
+        use sepika_core::model::{WeightScope, WeightValue};
+        if let (WeightScope::Node(id), WeightValue::Point { weight_n }) = (&a.scope, a.value) {
+            items.push(SelfWeightItem::Node {
+                node: id.index(),
+                weight_n,
+            });
+        }
+    }
     let node_adj = node_adjacency(model);
     let story_spans = model.story_spans();
     for (elem_idx, elem) in model.elements.iter().enumerate() {
@@ -305,7 +319,10 @@ pub(crate) fn enumerate_self_weight(
                         .ok_or_else(|| {
                             format!("RC柱 {} の最上端節点の所属階を解決できません", elem.id.0)
                         })?;
-                    let wf = story.column_finish_area_weight;
+                    let wf = model.member_finish_n_mm2(
+                        sepika_core::model::SupportMemberId::Primary(elem.id),
+                        Some(story.column_finish_area_weight),
+                    )?;
                     if !wf.is_finite() || wf < 0.0 {
                         return Err(format!("階 {} の柱仕上げ面重量が不正です", story.name));
                     }
@@ -334,7 +351,7 @@ pub(crate) fn enumerate_self_weight(
                     }
                     extras_per_length += wf * phi;
                 }
-                let center = intensity(model, elem, load_cfg, area_mm2, extras_per_length)?;
+                let center = intensity(model, elem, area_mm2, extras_per_length)?;
                 let design_per_length = center.design_n_mm;
                 if let Some(ends) = profiles.get(&elem.id).filter(|_| !is_concrete) {
                     girder_weights(model, elem_idx, *ends, load_cfg, center, &mut items)?;
@@ -397,10 +414,28 @@ fn surface_weights(
     let sec = model
         .element_section(elem)
         .ok_or("線材の断面が未設定です")?;
-    let mut extras = coating_n_mm + lookup(&cfg.extra_line_weight);
+    let target = sepika_core::model::SupportMemberId::Primary(elem.id);
+    let mut extras = coating_n_mm
+        + lookup(&cfg.extra_line_weight)
+        + model.weight_settings.extra_line_n_mm(target)?;
     if !model.is_rc_column(elem) {
-        extras +=
-            lookup(&cfg.finish_area_weight) * finish_perimeter(sec.width, sec.depth, vertical);
+        let finish = model.member_finish_n_mm2(
+            target,
+            cfg.finish_area_weight
+                .iter()
+                .find(|(id, _)| *id == elem.id)
+                .map(|(_, v)| *v),
+        )?;
+        let perimeter_mm = finish_perimeter(sec.width, sec.depth, vertical);
+        if finish > 0.
+            && perimeter_mm <= 0.
+            && model
+                .weight_assignment(target, sepika_core::model::WeightComponent::Finish)?
+                .is_some()
+        {
+            return Err(format!("部材 #{} の仕上げ周長を算定できません", elem.id.0));
+        }
+        extras += finish * perimeter_mm;
     }
     Ok(extras)
 }
@@ -408,7 +443,6 @@ fn surface_weights(
 fn intensity(
     model: &Model,
     elem: &ElementData,
-    cfg: &LoadCfg,
     area_mm2: f64,
     extras_n_mm: f64,
 ) -> Result<Intensity, String> {
@@ -417,7 +451,7 @@ fn intensity(
         .ok_or("線材の材料が未設定です")?;
     mat.validate_design_self_weight(&format!("要素 {}", elem.id.0), "主架構のDL・地震用重量")?;
     let factor = if mat.fc.is_none() {
-        cfg.effective_steel_factor()
+        model.member_steel_factor(sepika_core::model::SupportMemberId::Primary(elem.id))?
     } else {
         1.
     };
@@ -450,7 +484,7 @@ fn girder_weights(
             .resolved_area()?;
         let coating = crate::fireproof::primary_line_weight(model, &at)?;
         let extras = surface_weights(model, &at, cfg, false, coating)?;
-        intensity(model, &at, cfg, area_mm2, extras)
+        intensity(model, &at, area_mm2, extras)
     };
     let mut push = |a: f64, b: f64, i: Intensity, j: Intensity| {
         if b <= a {

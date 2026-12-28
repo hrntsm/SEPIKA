@@ -75,6 +75,7 @@ pub struct SetStoryLevel {
 ///
 /// `model.stories` を丸ごと差し替え、`StoryId` の参照も復元前の対応へ戻す。
 pub struct RestoreStoryDefs {
+    weight_assignments: Vec<sepika_core::model::WeightAssignment>,
     pub lumped_skeleton_intervals: Vec<sepika_core::model::LumpedSkeletonInterval>,
     irregularity: sepika_core::model::IrregularitySettings,
     pub seismic_weight_generation: Option<sepika_core::model::SeismicWeightGeneration>,
@@ -90,6 +91,7 @@ pub struct RestoreStoryDefs {
 /// 現在の階定義・階参照のスナップショットを撮る。
 pub(crate) fn snapshot(model: &Model) -> RestoreStoryDefs {
     RestoreStoryDefs {
+        weight_assignments: model.weight_settings.assignments.clone(),
         lumped_skeleton_intervals: model.lumped_skeleton_intervals.clone(),
         irregularity: model.stress_cfg.irregularity.clone(),
         seismic_weight_generation: model.seismic_weight_generation.clone(),
@@ -249,6 +251,13 @@ pub struct DeleteStory {
 
 impl EditCommand for DeleteStory {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        if model.weight_settings.assignments.iter().any(
+            |a| matches!(a.scope,sepika_core::model::WeightScope::Story(id,_) if id==self.story),
+        ) {
+            return Box::new(crate::RejectedEdit(
+                "階別の重量条件を先に解除してください".into(),
+            ));
+        }
         if model
             .girder_profiles
             .iter()
@@ -344,6 +353,10 @@ impl RestoreStoryDefs {
         model.lumped_skeleton_intervals = self.lumped_skeleton_intervals.clone();
         model.stress_cfg.irregularity = self.irregularity.clone();
         model.seismic_weight_generation = self.seismic_weight_generation.clone();
+        model
+            .weight_settings
+            .assignments
+            .clone_from(&self.weight_assignments);
         model.stories = self.stories.clone();
         for (node, story) in model.nodes.iter_mut().zip(self.node_story.iter()) {
             node.story = *story;
