@@ -624,6 +624,9 @@ fn prepare_work_model(
             ),
             Err(error) => {
                 let reason = format!("地震用重量を再生成できません: {error}");
+                if model.story_plans.iter().any(|p| p.groups.is_some()) {
+                    return Err(JobError::InvalidInput(reason));
+                }
                 invalidate_generated_weights(model);
                 for name in [
                     sepika_core::model::EX_CASE_NAME,

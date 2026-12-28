@@ -139,6 +139,8 @@ pub struct Model {
     pub sections: Vec<Section>,
     pub materials: Vec<Material>,
     pub stories: Vec<Story>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub story_plans: Vec<StoryPlan>,
     /// 通り芯（各通りを識別するための呼称。[`AxisGroup`]）。**構造計算には
     /// 用いない**表示・識別専用のデータで、解析結果・設計結果には影響しない。
     #[serde(default)]
@@ -781,6 +783,8 @@ impl Model {
         use crate::error::CoreError;
 
         self.validate_reference_ids()?;
+        self.validate_story_plans()
+            .map_err(CoreError::InvalidInput)?;
         self.validate_column_bases()
             .map_err(CoreError::InvalidInput)?;
         self.foundations
@@ -1182,6 +1186,11 @@ impl Model {
     pub fn node_referenced_by_regions_or_plates(&self, id: NodeId) -> bool {
         self.foundations.at(id).is_some()
             || self
+                .story_plans
+                .iter()
+                .flat_map(|p| p.groups.iter().flatten())
+                .any(|g| g.nodes.contains(&id))
+            || self
                 .weight_settings
                 .assignments
                 .iter()
@@ -1275,6 +1284,7 @@ impl Model {
             && self.sections == other.sections
             && self.materials == other.materials
             && self.stories == other.stories
+            && self.story_plans == other.story_plans
             && self.floor_regions == other.floor_regions
             && self.slabs == other.slabs
             && self.constraints == other.constraints
@@ -1354,6 +1364,13 @@ impl Model {
     /// **`NodeId` を持つフィールドを `Model` へ追加したら必ずここへ追随すること**
     /// （`validate`・`eq_ignoring_dofmap` と同様）。
     pub fn visit_node_ids(&mut self, mut f: impl FnMut(&mut NodeId)) {
+        for plan in &mut self.story_plans {
+            for group in plan.groups.iter_mut().flatten() {
+                for id in &mut group.nodes {
+                    f(id)
+                }
+            }
+        }
         for site in &mut self.foundations.sites {
             f(&mut site.center);
             f(&mut site.support);
@@ -1448,6 +1465,9 @@ impl Model {
     /// 階の追加・削除では「ID＝配列位置」の不変条件を保つために ID の繰り上げが
     /// 必要になる。参照箇所を呼び出し側へ散らさないよう、走査はここに集約する。
     pub fn visit_story_ids(&mut self, mut f: impl FnMut(&mut StoryId)) {
+        for plan in &mut self.story_plans {
+            f(&mut plan.story);
+        }
         for a in &mut self.weight_settings.assignments {
             if let WeightScope::Story(story, _) = &mut a.scope {
                 f(story);

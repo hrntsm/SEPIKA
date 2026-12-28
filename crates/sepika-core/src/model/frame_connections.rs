@@ -12,6 +12,7 @@ pub enum AttachmentPosition {
     FromI(f64),
     FromJ(f64),
     Axis(String),
+    Level(String),
     /// 既存節点または直接指定した座標を動かさない。
     Fixed,
 }
@@ -157,6 +158,13 @@ impl Model {
                 return fraction(a, b, fixed_mm)
                     .map(|_| fixed_mm)
                     .ok_or_else(invalid)
+            }
+            AttachmentPosition::Level(name) => {
+                (self
+                    .auxiliary_level_mm(name)
+                    .ok_or_else(|| format!("補助レベル {name} の高さが未設定です"))?
+                    - a[2])
+                    / (b[2] - a[2])
             }
             AttachmentPosition::Axis(name) => self.axis_fraction(host, name, a, b)?,
         };

@@ -147,6 +147,37 @@ pub(crate) fn validate_coordinate_loads(before: &Model, after: &Model) -> Result
     Ok(())
 }
 
+pub(crate) fn refresh_full_length_loads(
+    model: &mut Model,
+    changed: impl Fn(NodeId) -> bool,
+) -> Vec<(usize, usize, sepika_core::model::MemberLoad)> {
+    use sepika_core::model::{LoadSource, MemberLoadExtent, MemberLoadKind};
+    let lengths: std::collections::HashMap<_, _> = model
+        .elements
+        .iter()
+        .filter(|e| e.nodes.iter().copied().any(&changed))
+        .map(|e| (e.id, model.member_length(e)))
+        .collect();
+    let mut loads = Vec::new();
+    for (case, lc) in model.load_cases.iter_mut().enumerate() {
+        for (index, load) in lc.member.iter_mut().enumerate() {
+            if load.source == LoadSource::Manual
+                && load.extent == MemberLoadExtent::FullLengthUniform
+            {
+                if let Some(&length_mm) = lengths.get(&load.elem) {
+                    loads.push((case, index, load.clone()));
+                    if let MemberLoadKind::Distributed { a, b, .. } = &mut load.kind {
+                        *a = 0.0;
+                        *b = length_mm;
+                    }
+                }
+            }
+        }
+    }
+
+    loads
+}
+
 struct RestoreNodeCoord {
     following: Vec<(NodeId, [f64; 3])>,
     node: NodeId,
@@ -226,7 +257,6 @@ impl EditCommand for SetNodeCoord {
         if let Err(reason) = model.validate_assignment_region_identity() {
             return Box::new(RejectedEdit(reason));
         }
-        use sepika_core::model::{LoadSource, MemberLoadExtent, MemberLoadKind};
         let idx = self.node.index();
         if idx >= model.nodes.len() || model.nodes[idx].id != self.node {
             return Box::new(Noop);
@@ -250,30 +280,9 @@ impl EditCommand for SetNodeCoord {
         if let Err(reason) = model.validate_frame_connections() {
             return Box::new(RejectedEdit(reason));
         }
-        let lengths: std::collections::HashMap<_, _> = model
-            .elements
-            .iter()
-            .filter(|e| {
-                e.nodes.contains(&self.node) || following.iter().any(|(n, _)| e.nodes.contains(n))
-            })
-            .map(|e| (e.id, model.member_length(e)))
-            .collect();
-        let mut loads = Vec::new();
-        for (case, lc) in model.load_cases.iter_mut().enumerate() {
-            for (index, load) in lc.member.iter_mut().enumerate() {
-                if load.source == LoadSource::Manual
-                    && load.extent == MemberLoadExtent::FullLengthUniform
-                {
-                    if let Some(&length_mm) = lengths.get(&load.elem) {
-                        loads.push((case, index, load.clone()));
-                        if let MemberLoadKind::Distributed { a, b, .. } = &mut load.kind {
-                            *a = 0.0;
-                            *b = length_mm;
-                        }
-                    }
-                }
-            }
-        }
+        let loads = refresh_full_length_loads(model, |n| {
+            n == self.node || following.iter().any(|(id, _)| *id == n)
+        });
         Box::new(RestoreNodeCoord {
             following,
             node: self.node,

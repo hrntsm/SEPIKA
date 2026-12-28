@@ -701,25 +701,8 @@ pub fn seismic_distribution_and_layers(
         let story = &model.stories[l.top.index()];
         let diaphragms: Vec<_> = model.diaphragms_of(story.id).collect();
         if diaphragms.len() > 1 {
-            let mut total = 0.0;
-            for diaphragm in &diaphragms {
-                let diaphragm_weight = diaphragm
-                    .weight
-                    .filter(|w| w.is_finite() && *w > 0.0)
-                    .ok_or_else(|| {
-                        SolveError::InvalidInput(format!(
-                            "{} の複数剛床には各剛床の有限の正の重量が必要です。",
-                            l.name
-                        ))
-                    })?;
-                total += diaphragm_weight;
-            }
-            if !total.is_finite() || (total - weight).abs() > 1e-9 * weight.abs().max(1.0) {
-                return Err(SolveError::InvalidInput(format!(
-                    "{} の剛床重量合計と採用した階重量が一致しません。",
-                    l.name
-                )));
-            }
+            Story::check_diaphragm_weights(&l.name, weight, diaphragms.iter().map(|d| d.weight))
+                .map_err(SolveError::InvalidInput)?;
         }
         let mut override_weight = 0.0;
         for d in diaphragms {

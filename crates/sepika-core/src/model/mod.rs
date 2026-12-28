@@ -39,6 +39,8 @@ mod section;
 mod slab;
 mod slab_placement;
 pub use slab_placement::*;
+mod story_plan;
+pub use story_plan::*;
 mod story;
 mod stress_cfg;
 mod vibration;

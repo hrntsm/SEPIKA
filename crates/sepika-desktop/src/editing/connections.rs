@@ -22,7 +22,9 @@ pub fn reference(model: &Model, raw: &str) -> Result<(Snap, Binding)> {
 fn parse_position(value: &str) -> Result<AttachmentPosition> {
     use AttachmentPosition::*;
     let value = value.trim();
-    Ok(if let Some(mm) = value.strip_prefix(['i', 'I']) {
+    Ok(if let Some(name) = value.strip_prefix('@') {
+        Level(name.to_owned())
+    } else if let Some(mm) = value.strip_prefix(['i', 'I']) {
         FromI(mm.parse()?)
     } else if let Some(mm) = value.strip_prefix(['j', 'J']) {
         FromJ(mm.parse()?)
@@ -41,6 +43,7 @@ pub fn position_name(pos: &AttachmentPosition) -> String {
         AttachmentPosition::Ratio(t) => format!("比率 {:.4}", t),
         AttachmentPosition::FromI(mm) => format!("i端から {mm} mm"),
         AttachmentPosition::FromJ(mm) => format!("j端から {mm} mm"),
+        AttachmentPosition::Level(s) => format!("補助レベル {s}"),
         AttachmentPosition::Axis(s) => s.clone(),
         AttachmentPosition::Fixed => "節点位置を保持".into(),
     }

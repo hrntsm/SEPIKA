@@ -313,6 +313,7 @@ impl Shell {
                     | Tool::Edge
                     | Tool::Repair
                     | Tool::Loads(_)
+                    | Tool::Levels
                     | Tool::ColumnBase
                     | Tool::Foundation
                     | Tool::Weight(_)
@@ -875,7 +876,13 @@ impl Shell {
             if k.key == "v"
                 && matches!(
                     self.editor.tool,
-                    Some(Tool::Loads(_) | Tool::Weight(_) | Tool::Foundation | Tool::ColumnBase)
+                    Some(
+                        Tool::Loads(_)
+                            | Tool::Weight(_)
+                            | Tool::Foundation
+                            | Tool::Levels
+                            | Tool::ColumnBase
+                    )
                 )
             {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -999,6 +1006,9 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "girder" => Action::Build(Build::Begin(Tool::Girder)),
         "brace" => Action::Build(Build::Begin(Tool::Brace)),
         "beam" | "joist" => Action::Build(Build::Begin(Tool::Beam)),
+        "階" | "剛床" | "階・剛床" | "levels" | "story" => {
+            Action::Build(Build::Begin(Tool::Levels))
+        }
         "柱脚" | "柱脚リスト" | "columnbase" => {
             Action::Build(Build::Begin(Tool::ColumnBase))
         }

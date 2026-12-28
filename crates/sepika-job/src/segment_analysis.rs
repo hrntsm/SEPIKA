@@ -245,11 +245,9 @@ pub(crate) fn prepare_segments(
     let report = crate::prepare::prepare_linear_members(&mut work, settings)?;
     if report.nodes_renumbered
         || input.nodes.len() > work.nodes.len()
-        || input
-            .nodes
-            .iter()
-            .zip(&work.nodes)
-            .any(|(a, b)| a.id != b.id || a.coord != b.coord)
+        || input.nodes.iter().zip(&work.nodes).any(|(a, b)| {
+            a.id != b.id || (a.coord != b.coord && !input.generated_masters.contains(&a.id))
+        })
         || input
             .elements
             .iter()

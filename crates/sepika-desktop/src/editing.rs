@@ -16,6 +16,7 @@ pub mod column_base;
 pub mod connections;
 pub mod edge;
 pub mod foundation;
+pub mod levels;
 pub mod loads;
 pub mod profile;
 pub mod splice;
@@ -29,6 +30,7 @@ pub enum Tool {
     Weight(bool),
     Foundation,
     ColumnBase,
+    Levels,
     Repair,
     Crossing,
     Attachment(usize),
@@ -58,6 +60,7 @@ impl Tool {
         match self {
             Self::Loads(k) => k.name(),
             Self::ColumnBase => "柱脚リスト",
+            Self::Levels => "階・剛床",
             Self::Foundation => "基礎・支点",
             Self::Weight(extra) => {
                 if extra {
@@ -2973,6 +2976,217 @@ mod tests {
         );
         s.project.history(false).unwrap();
         assert_eq!(s.project.topology.segments[&pair[0]].len(), 1);
+    }
+    mod level_tests {
+        use super::*;
+        use levels::{Field, Form, Pick};
+        fn apply(s: &mut State, f: &Form, input: &str) {
+            let d = levels::edit(s, f, input).unwrap();
+            s.project.commit(d.ops, "階・剛床").unwrap()
+        }
+        fn two() -> State {
+            let mut s = State::default();
+            s.load(frame("9000 / 6000 / 3500,3500", 0).unwrap());
+            omit_plates(&mut s);
+            s
+        }
+        #[test]
+        fn 階高変更は上階全体と一階だけと階定義だけを分けて元へ戻せる() {
+            let mut s = two();
+            let original = s.project.model().nodes.clone();
+            let mut f = Form::begin(1);
+            apply(&mut s, &f, "4100");
+            let m = s.project.model();
+            assert_eq!(m.stories[2].fl_mm(), Some(7600.));
+            assert_eq!(m.layers()[0].height, 4100.);
+            for (a, b) in original.iter().zip(&m.nodes) {
+                assert_eq!(
+                    b.coord[2],
+                    if a.coord[2] == 0. {
+                        0.
+                    } else {
+                        a.coord[2] + 600.
+                    }
+                );
+            }
+            s.project.session.linear_preview_task("DL".into())().unwrap();
+            s.project.history(false).unwrap();
+            assert_eq!(s.project.model().nodes, original);
+            f.pick(s.project.model(), Pick::Field(Field::Sl)).unwrap();
+            apply(&mut s, &f, "3250");
+            let m = s.project.model();
+            assert_eq!(m.stories[1].sl_offset_mm, Some(-250.));
+            assert_eq!(m.layers()[1].height, 3500.);
+            assert_eq!(m.layers()[1].structural_height_mm, 3750.);
+            assert!(m.nodes.iter().any(|n| n.coord[2] == 3250.));
+            let saved = m.nodes.clone();
+            assert!(levels::edit(&s, &f, "7100").is_err());
+            f.scope = LevelScope::Definition;
+            apply(&mut s, &f, "");
+            assert_eq!(s.project.model().stories[1].sl_mm(), None);
+            assert_eq!(s.project.model().nodes, saved);
+            assert!(s.project.session.linear_preview_task("DL".into())().is_err());
+            f.field = Field::Offset;
+            apply(&mut s, &f, "0");
+            assert_eq!(s.project.model().stories[1].sl_mm(), Some(3500.));
+            assert_eq!(s.project.model().nodes, saved);
+        }
+        #[test]
+        fn 階高変更で補助レベルと比率と端からの固定寸法を区別し材外になると拒否() {
+            let mut s = two();
+            let mut f = Form::begin(1);
+            f.field = Field::Aux;
+            apply(&mut s, &f, "中段,1250");
+            let mut m = s.project.model().clone();
+            let host = m
+                .elements
+                .iter()
+                .find(|e| {
+                    m.column_foot(e)
+                        .is_some_and(|(i, _)| m.nodes[e.nodes[i].index()].coord[2] == 3500.)
+                })
+                .unwrap();
+            let side = m.column_foot(host).unwrap().0;
+            let host = host.id;
+            let first = m.nodes.len();
+            for position in [
+                AttachmentPosition::Level("中段".into()),
+                AttachmentPosition::Ratio(0.5),
+                if side == 0 {
+                    AttachmentPosition::FromI(1000.)
+                } else {
+                    AttachmentPosition::FromJ(1000.)
+                },
+            ] {
+                let mut n = m.nodes[0].clone();
+                n.id = NodeId(m.nodes.len() as u32);
+                n.coord = m.attachment_point(host, &position, [0.; 3]).unwrap();
+                n.story = None;
+                n.restraint = Dof6Mask::FREE;
+                m.frame_connections.push(FrameConnection::Attachment {
+                    host,
+                    node: n.id,
+                    position,
+                    generated: false,
+                });
+                m.nodes.push(n);
+            }
+            let op = EditLevels {
+                story: StoryId(1),
+                scope: LevelScope::Only,
+                value: LevelValue::HeightMm(4000.),
+            };
+            let inverse = op.apply(&mut m);
+            assert_eq!(inverse.rejection(), None);
+            let heights = |m: &Model| {
+                m.nodes[first..]
+                    .iter()
+                    .map(|n| n.coord[2])
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(heights(&m), [5250., 5500., 5000.]);
+            let bad = EditLevels {
+                value: LevelValue::HeightMm(6000.),
+                ..op
+            };
+            assert!(bad.apply(&mut m).rejection().is_some());
+            assert_eq!(heights(&m), [5250., 5500., 5000.]);
+            inverse.apply(&mut m);
+            assert_eq!(heights(&m), [4750., 5250., 4500.]);
+        }
+        #[test]
+        fn 補助レベルと独立階で層数と取付標高を区別し追加と削除と保存で基準階を保つ() {
+            let mut s = two();
+            let mut f = Form::begin(1);
+            f.field = Field::Aux;
+            apply(&mut s, &f, "M1,1250");
+            let m = s.project.model();
+            assert_eq!(m.layers().len(), 2);
+            let host = m
+                .elements
+                .iter()
+                .find(|e| {
+                    m.column_foot(e)
+                        .is_some_and(|(i, _)| m.nodes[e.nodes[i].index()].coord[2] == 3500.)
+                })
+                .unwrap();
+            let (at, _) = connections::reference(m, &format!("#{}:@M1", host.id.0)).unwrap();
+            assert_eq!(at.mm[2], 4750.);
+            f.field = Field::Add;
+            apply(&mut s, &f, "中間階,2000,-100");
+            let m = s.project.model();
+            assert_eq!(m.layers().len(), 3);
+            assert_eq!(m.story_plans[0].story, StoryId(2));
+            assert_eq!(m.auxiliary_level_mm("M1"), Some(4750.));
+            f.field = Field::Remove;
+            apply(&mut s, &f, "");
+            assert_eq!(s.project.model().story_plans[0].story, StoryId(1));
+            s.project.history(false).unwrap();
+            assert_eq!(s.project.model().story_plans[0].story, StoryId(2));
+            let path =
+                std::env::temp_dir().join(format!("sepika-level-{}.ovika", std::process::id()));
+            s.project.save(path.clone()).unwrap();
+            let mut p = Project::open(path.clone()).unwrap();
+            p.save(path.clone()).unwrap();
+            let p = Project::open(path.clone()).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(p.model().auxiliary_level_mm("M1"), Some(4750.));
+        }
+        #[test]
+        fn 剛床を外すとき重量の帰属と節点質量を確認し階所属を保持する() {
+            let mut s = two();
+            let mut f = Form::begin(1);
+            let nodes = s.project.model().floor_nodes(StoryId(1));
+            f.field = Field::Release;
+            f.nodes.push(nodes[0]);
+            apply(&mut s, &f, "");
+            assert_eq!(s.project.model().floor_nodes(StoryId(1)), nodes);
+            assert_eq!(
+                levels::groups(s.project.model(), StoryId(1))[0].nodes.len(),
+                3
+            );
+            let error = s.project.session.linear_preview_task("EX".into())().unwrap_err();
+            assert!(error.contains("帰属"), "{error}");
+            f.field = Field::Assign;
+            apply(&mut s, &f, "");
+            s.project.session.linear_preview_task("EX".into())().unwrap();
+            f.field = Field::Free;
+            apply(&mut s, &f, "");
+            assert_eq!(s.project.model().floor_nodes(StoryId(1)), nodes);
+            let error = s.project.session.linear_preview_task("EX".into())().unwrap_err();
+            assert!(error.contains("節点質量"), "{error}");
+        }
+        #[test]
+        fn 剛床の図上分割と統合と重量不一致を準備計算で確認() {
+            let mut s = two();
+            let mut f = Form::begin(1);
+            f.field = Field::Split;
+            let nodes = s.project.model().floor_nodes(StoryId(1));
+            assert_eq!(nodes.len(), 4);
+            for n in &nodes[..2] {
+                f.pick(s.project.model(), Pick::Node(*n)).unwrap();
+            }
+            apply(&mut s, &f, "");
+            let m = s.project.model();
+            let g = levels::groups(m, StoryId(1));
+            assert_eq!(g.len(), 2);
+            assert_eq!(g[1].nodes, nodes[..2]);
+            s.project.session.linear_preview_task("EX".into())().unwrap();
+            f.field = Field::Weight;
+            apply(&mut s, &f, "2000");
+            let msg = s.project.session.linear_preview_task("EX".into())().unwrap_err();
+            assert!(msg.contains("剛床重量合計"), "{msg}");
+            f.field = Field::Combine;
+            apply(&mut s, &f, "2");
+            assert_eq!(
+                levels::groups(s.project.model(), StoryId(1))[0].nodes.len(),
+                4
+            );
+            f.field = Field::Automatic;
+            apply(&mut s, &f, "");
+            assert!(s.project.model().story_plans.is_empty());
+            s.project.session.linear_preview_task("EX".into())().unwrap();
+        }
     }
     mod column_base_tests {
         use super::*;

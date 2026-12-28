@@ -153,6 +153,57 @@ fn gen_slaves(gen: &StoryGenResult, story: StoryId) -> Vec<NodeId> {
 }
 
 #[test]
+fn 剛床の分割で所属節点ごとに重量を集計し指定値の過不足と二重所属を拒む() {
+    use sepika_core::model::{FloorGroup, MassMethod, StoryPlan};
+    let mut m = two_story_model();
+    m.load_cases[0]
+        .nodal
+        .push(NodalLoad::manual(NodeId(2), [0., 0., -10000., 0., 0., 0.]));
+    m.story_plans.push(StoryPlan {
+        story: StoryId(1),
+        levels: vec![],
+        groups: Some(vec![
+            FloorGroup {
+                nodes: vec![NodeId(2)],
+                weight_n: None,
+            },
+            FloorGroup {
+                nodes: vec![NodeId(3)],
+                weight_n: None,
+            },
+        ]),
+    });
+    let generate =
+        |m: &Model| generate_stories_with_opts(m, &[LoadCaseId(0)], false, MassMethod::LumpedOnly);
+    let weights = |s: &StoryGenResult| {
+        s.constraints
+            .iter()
+            .filter_map(|c| match c {
+                Constraint::RigidDiaphragm {
+                    story: StoryId(1),
+                    weight,
+                    ..
+                } => *weight,
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let auto = generate(&m).unwrap();
+    assert_eq!(auto.stories[1].node_ids, [NodeId(2), NodeId(3)]);
+    assert_eq!(weights(&auto), [40000., 30000.]);
+    m.stories[1].weight_override = Some(80000.);
+    assert!(generate(&m).unwrap_err().contains("剛床重量合計"));
+    m.story_plans[0].groups.as_mut().unwrap()[0].weight_n = Some(50000.);
+    let manual = generate(&m).unwrap();
+    assert_eq!(weights(&manual), [50000., 30000.]);
+    assert_eq!(manual.rep_nodes, auto.rep_nodes);
+    m.story_plans[0].groups.as_mut().unwrap()[0]
+        .nodes
+        .push(NodeId(3));
+    assert!(generate(&m).unwrap_err().contains("重複"));
+}
+
+#[test]
 fn test_regeneration_preserves_default_and_renamed_story_names() {
     let model = two_story_model();
     assert_eq!(model.stories.len(), 3);

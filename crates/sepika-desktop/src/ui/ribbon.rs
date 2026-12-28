@@ -135,6 +135,7 @@ impl Controls<'_, '_> {
         let tools: [&[(&str, &str)]; 6] = [
             &[
                 ("選択", "pick"),
+                ("階・剛床", "stack"),
                 ("柱", "column"),
                 ("大梁", "girder"),
                 ("小梁", "girder"),
@@ -303,6 +304,7 @@ impl Controls<'_, '_> {
         for &(name, ico) in tools[s.stage] {
             let a = match name {
                 "選択" => Action::Pick,
+                "階・剛床" => Action::Build(Build::Begin(Tool::Levels)),
                 "柱脚" => Action::Build(Build::Begin(Tool::ColumnBase)),
                 "基礎・支点" => Action::Build(Build::Begin(Tool::Foundation)),
                 "自重条件" => Action::Build(Build::Begin(Tool::Weight(false))),

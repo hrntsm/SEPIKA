@@ -3,7 +3,9 @@ use crate::editing::attributes::{self, Fields, Property};
 use crate::editing::{self, Draft, RegionId, Snap, Tool};
 use crate::editing::{connections, foundation, loads, weights};
 mod column_base_panel;
+mod levels_panel;
 use crate::editing::column_base;
+use crate::editing::levels;
 mod foundation_panel;
 mod weights_panel;
 use anyhow::{Result, anyhow, bail, ensure};
@@ -21,6 +23,7 @@ pub(super) enum Command {
     Weight(weights::Pick),
     Foundation(foundation::Pick),
     ColumnBase(column_base::Pick),
+    Levels(levels::Pick),
     SharedResize,
     ProfileEnd(usize),
     SpliceSpec(usize),
@@ -61,6 +64,7 @@ pub(super) struct Editor {
     weights: weights::Form,
     foundation: foundation::Form,
     column_base: column_base::Form,
+    levels: levels::Form,
     pub guard: Option<Guard>,
     section: Option<SectionId>,
     first: Option<Snap>,
@@ -214,6 +218,7 @@ impl Editor {
             t.line()
                 || t.area()
                 || t == Tool::Loads(loads::Kind::Nodal)
+                || t == Tool::Levels && self.levels.field.picking()
                 || t == Tool::Foundation && self.foundation.picking()
                 || matches!(t, Tool::Weight(_)) && self.weights.picking()
         })
@@ -247,6 +252,47 @@ impl Editor {
                             sheet.marker(at(b), 7., color);
                         }
                     }
+                }
+            }
+        }
+        if t == Tool::Levels
+            && self.levels.field.picking()
+            && let Some(story) = s.project.model().stories.get(self.levels.index)
+        {
+            let model = s.project.model();
+            let groups = levels::groups(model, story.id);
+            let mut owners: std::collections::HashMap<_, _> = model
+                .floor_nodes(story.id)
+                .into_iter()
+                .map(|n| (n, None))
+                .collect();
+            for (i, g) in groups.iter().enumerate() {
+                for n in &g.nodes {
+                    if let Some(owner) = owners.get_mut(n) {
+                        *owner = Some(i);
+                    }
+                }
+            }
+            for i in 0..sheet.sites.len() {
+                let a = sheet.sites[i];
+                let SnapPoint::Node(n) = a.point else {
+                    continue;
+                };
+                let Some(owner) = owners.get(&n) else {
+                    continue;
+                };
+                let selected = self.levels.nodes.contains(&n);
+                let color = match owner {
+                    _ if selected => ORANGE,
+                    None => 0x949a9d,
+                    Some(k) if *k == self.levels.group => 0x238e87,
+                    _ => 0x6685b5,
+                };
+                sheet.marker(a.mm, if selected { 14. } else { 8. }, color);
+                if owners.len() <= 32 || selected {
+                    let [x, y] = sheet.map(a.mm);
+                    let group = owner.map_or_else(|| "解除".into(), |k| format!("D{}", k + 1));
+                    sheet.note([x + 9., y - 12.], format!("{group} N{}", n.0), false, None);
                 }
             }
         }
@@ -468,7 +514,10 @@ impl Shell {
     }
     pub(super) fn refresh_after_edit(&mut self, keys: &[String]) {
         let s = &mut self.state;
-        s.set_level(s.level);
+        s.set_level(
+            s.level
+                .min(s.project.model().stories.len().saturating_sub(1)),
+        );
         s.set_axis(s.axis);
         let ids = s
             .project
@@ -592,6 +641,15 @@ impl Shell {
                 self.editor.mode = 0;
                 return Ok("共有先すべての寸法を変更します。対象を確認してください".into());
             }
+            Levels(pick) => {
+                if let Some(input) = self.editor.levels.pick(self.state.project.model(), pick)? {
+                    self.command = input
+                }
+                if let levels::Pick::Story(i) = pick {
+                    self.state.set_level(i);
+                    self.sheets.clear();
+                }
+            }
             ColumnBase(pick) => {
                 self.command = self.editor.column_base.pick(
                     self.state.project.model(),
@@ -674,6 +732,9 @@ impl Shell {
                             editor.targets[1] = *buckling_restraint;
                         }
                     }
+                }
+                if t == Tool::Levels {
+                    editor.levels = levels::Form::begin(s.level);
                 }
                 if t == Tool::ColumnBase {
                     editor.column_base = column_base::Form::begin(s);
@@ -866,6 +927,8 @@ impl Shell {
                 connections::crossing(&self.state, e.targets[0], e.targets[1], e.mode == 1)?
             } else if let Tool::Attachment(index) = t {
                 connections::change_attachment(&self.state, index, &self.command, e.mode == 1)?
+            } else if t == Tool::Levels {
+                levels::edit(&self.state, &e.levels, &self.command)?
             } else if t == Tool::ColumnBase {
                 column_base::edit(&self.state, &e.column_base, &self.command)?
             } else if t == Tool::Foundation {
@@ -1055,6 +1118,31 @@ impl Shell {
             .find(|sh| sh.rect.contains(pos))
             .ok_or_else(|| anyhow!("図面上を指定してください"))?;
         let t = self.editor.tool.unwrap();
+        if t == Tool::Levels && self.editor.levels.field.picking() {
+            let m = self.state.project.model();
+            let id = m
+                .stories
+                .get(self.editor.levels.index)
+                .ok_or_else(|| anyhow!("階を指定してください"))?
+                .id;
+            let candidates: std::collections::HashSet<_> = m.floor_nodes(id).into_iter().collect();
+            let n = sheet
+                .snap_where(
+                    pos,
+                    |s| matches!(s.point,SnapPoint::Node(n) if candidates.contains(&n)),
+                )
+                .ok_or_else(|| anyhow!("節点を指定してください"))?
+                .node_id()?;
+            self.editor
+                .levels
+                .pick(self.state.project.model(), levels::Pick::Node(n))?;
+            self.command.clear();
+            self.editor.reset_draft();
+            return Ok(format!(
+                "剛床の対象節点 {} 点",
+                self.editor.levels.nodes.len()
+            ));
+        }
         if t == Tool::Foundation && self.editor.foundation.picking() {
             let n = sheet
                 .snap(pos)
@@ -1271,8 +1359,9 @@ impl Controls<'_, '_> {
                 "投影の重なりを除き、空間内の交点に設定します。X形の力の伝達と座屈拘束は独立です。"
             }
             Tool::Attachment(_) => {
-                "i2400、j900、1/3、mid（中央）、X2、fix（座標保持）のいずれかを入力。解除時は節点を残します。"
+                "i2400、j900、1/3、mid（中央）、X2、@補助レベル名、fix（座標保持）のいずれかを入力。解除時は節点を残します。"
             }
+            Tool::Levels => "階を選び、変更内容を確認して確定します。高さは mm です。",
             Tool::ColumnBase => "鉄骨柱の下端に割当。柱脚詳細は任意です。",
             Tool::Foundation => "支点符号を登録し、図上の節点または選択材の端に割り当てます。",
             Tool::Weight(_) => "荷重ケースの手入力分は別途加算されます。重複に注意してください。",
@@ -1333,6 +1422,9 @@ impl Controls<'_, '_> {
         }
         if t == Tool::Foundation {
             box_ = box_.child(self.foundation_fields(input));
+        }
+        if t == Tool::Levels {
+            box_ = box_.child(self.level_fields());
         }
         if t == Tool::ColumnBase {
             box_ = box_.child(self.column_base_fields(input));

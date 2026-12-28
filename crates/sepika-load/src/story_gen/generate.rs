@@ -236,6 +236,7 @@ fn generate_stories_impl(
 
     let structural = sepika_core::dof::structural_nodes(model);
 
+    model.validate_story_plans()?;
     model.validate_story_structure_inputs()?;
     let level_errors = model.story_level_diagnostics();
     if !level_errors.is_empty() {
@@ -794,7 +795,8 @@ fn generate_stories_impl(
             node_story[n.index()] = Some(story_id);
         }
 
-        if slaves.is_empty() {
+        let planned = model.story_plan(prev.id).and_then(|p| p.groups.as_deref());
+        if slaves.is_empty() || planned.is_some_and(|g| g.is_empty()) {
             if let Some(w) = wall.iter().find(|w| match mass_method {
                 MassMethod::CorrectedLumped => w.band.physical_n - w.band.matrix_n > 0.0,
                 MassMethod::LumpedOnly => w.band.physical_n > 0.0,
@@ -815,7 +817,19 @@ fn generate_stories_impl(
         }
 
         let existing: Vec<_> = model.diaphragms_of(prev.id).collect();
-        let groups: Vec<_> = if existing.is_empty() {
+        let all_generated = existing.len() > 1
+            && existing.iter().all(|d| {
+                model.constraints.iter().any(|c| {
+                    matches!(c,Constraint::RigidDiaphragm{master,..} if *master==d.master)
+                        && model.is_automatic_seismic_diaphragm(c)
+                })
+            });
+        let groups: Vec<_> = if let Some(plan) = planned {
+            plan.iter()
+                .enumerate()
+                .map(|(i, g)| (existing.get(i).copied(), g.nodes.clone(), true))
+                .collect()
+        } else if existing.is_empty() {
             if slaves.is_empty() {
                 Vec::new()
             } else {
@@ -824,12 +838,13 @@ fn generate_stories_impl(
         } else {
             existing
                 .iter()
-                .filter_map(|diaphragm| {
+                .enumerate()
+                .filter_map(|(index,diaphragm)| {
                     let automatic = model.constraints.iter().any(|constraint| {
                         matches!(constraint, Constraint::RigidDiaphragm { master, .. } if *master == diaphragm.master)
                             && model.is_automatic_seismic_diaphragm(constraint)
                     });
-                    if automatic && slaves.is_empty() { return None; }
+                    if automatic && (slaves.is_empty() || (all_generated && index>0)) { return None; }
                     Some((
                         Some(*diaphragm),
                         if automatic {
@@ -842,6 +857,28 @@ fn generate_stories_impl(
                 })
                 .collect()
         };
+        if let Some(plan) = planned {
+            if plan.is_empty() && si > 0 && weight_override.unwrap_or(weight) > 0. {
+                let total: f64 = node_ids
+                    .iter()
+                    .filter_map(|id| model.nodes[id.index()].mass.map(|m| m[0]))
+                    .sum();
+                if !total.is_finite() || total <= 0. {
+                    return Err(format!("階 {name} は剛床なしで水平力の分配先を判定できません。節点質量を確認してください"));
+                }
+            }
+            if let [only] = plan {
+                let members: HashSet<_> = only.nodes.iter().copied().collect();
+                if let Some(n) = slaves.iter().find(|id| {
+                    !members.contains(*id)
+                        && (node_weight[id.index()] != 0.
+                            || node_mass_equiv[id.index()] != 0.
+                            || !wall.is_empty())
+                }) {
+                    return Err(format!("階 {name} の剛床から外れた節点 N{} の重量・物理質量の帰属を確認してください",n.0));
+                }
+            }
+        }
         for (_, group_slaves, _) in &groups {
             if group_slaves.is_empty() || group_slaves.iter().any(|id| !slaves.contains(id)) {
                 return Err(format!("階 {name} の利用者剛床に床面上の所属節点が不足しています。剛床設定を修正してください。"));
@@ -863,7 +900,8 @@ fn generate_stories_impl(
         {
             return Err(format!("階 {name} の複数剛床へ重量・物理質量を一意に帰属できません。所属節点の重複・不足を修正してください。"));
         }
-        for (existing, group_slaves, automatic) in &groups {
+        let group_start = constraints.len();
+        for (index, (existing, group_slaves, automatic)) in groups.iter().enumerate() {
             let group_nodes: Vec<_> = if groups.len() == 1 {
                 node_ids.clone()
             } else {
@@ -1019,7 +1057,13 @@ fn generate_stories_impl(
                 story: story_id,
                 master,
                 slaves: group_slaves.clone(),
-                weight: if *automatic {
+                weight: if let Some(plan) = planned {
+                    Some(plan[index].weight_n.unwrap_or(if groups.len() == 1 {
+                        weight_override.unwrap_or(weight)
+                    } else {
+                        group_weight
+                    }))
+                } else if *automatic {
                     Some(group_weight)
                 } else {
                     existing.and_then(|d| d.weight)
@@ -1028,6 +1072,18 @@ fn generate_stories_impl(
             });
         }
 
+        if planned.is_some()
+            && (groups.len() > 1 || planned.is_some_and(|v| v.iter().any(|g| g.weight_n.is_some())))
+        {
+            Story::check_diaphragm_weights(
+                &name,
+                weight_override.unwrap_or(weight),
+                constraints[group_start..].iter().map(|c| match c {
+                    Constraint::RigidDiaphragm { weight, .. } => *weight,
+                    _ => None,
+                }),
+            )?;
+        }
         stories.push(Story {
             wall_weights: std::mem::take(&mut wall_bands[si]),
             id: story_id,

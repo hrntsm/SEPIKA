@@ -703,8 +703,16 @@ impl Sheet {
             .map_or(0, |(_, i)| i)
     }
     pub fn snap(&self, p: Point) -> Option<crate::editing::Snap> {
+        self.snap_where(p, |_| true)
+    }
+    pub fn snap_where(
+        &self,
+        p: Point,
+        accept: impl Fn(&crate::editing::Snap) -> bool,
+    ) -> Option<crate::editing::Snap> {
         self.sites
             .iter()
+            .filter(|s| accept(s))
             .filter_map(|&s| {
                 let [x, y] = self.map(s.mm);
                 let len = (x - p[0]).hypot(y - p[1]);
