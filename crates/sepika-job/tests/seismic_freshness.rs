@@ -206,10 +206,14 @@ fn multiple_diaphragms_with_ambiguous_ownership_reject_both_directions() {
     }
     model.constraints.push(duplicate);
     let report = prepare_model(&mut model, &settings, None, false).unwrap();
-    assert!(report
-        .notices
-        .iter()
-        .any(|notice| notice.contains("一意に帰属できません")));
+    assert!(
+        report
+            .notices
+            .iter()
+            .any(|notice| notice.contains("一意に帰属できません")),
+        "{:?}",
+        report.notices
+    );
     let error = sepika_job::compute::compute_eigen(model.clone(), 1).unwrap_err();
     assert!(error
         .to_string()
@@ -552,5 +556,145 @@ fn added_and_inserted_storeys_reserve_existing_masters_and_keep_independent_resu
         let record = model.seismic_weight_generation.clone();
         prepare_model(&mut model, &settings, None, false).unwrap();
         assert_eq!(model.seismic_weight_generation, record);
+    }
+}
+use sepika_core::ids::{NodeId, StoryId};
+use sepika_solver::statics::analysis::seismic_layer_resultants;
+
+fn 解除検証架構(右端重量_n: f64, 部分解除: bool) -> Model {
+    let mut m = fixture::two_storeys_with_manual_floor_weight();
+    m.stories.truncate(2);
+    m.nodes.truncate(4);
+    m.elements.truncate(2);
+    m.load_cases[0].nodal.truncate(2);
+    // RC柱 300×300×12500 mm の柱頭側自重は各 13,238.9775 N。
+    m.load_cases[0].nodal[0].values[2] = -(500000. - 右端重量_n - 13238.9775);
+    m.load_cases[0].nodal[1].values[2] = -(右端重量_n - 13238.9775);
+    m.story_plans.push(StoryPlan {
+        story: StoryId(1),
+        levels: vec![],
+        groups: Some(if 部分解除 {
+            vec![FloorGroup {
+                nodes: vec![NodeId(2)],
+                weight_n: None,
+            }]
+        } else {
+            vec![]
+        }),
+    });
+    m
+}
+
+fn 配分確認(m: &Model, left: NodeId, forces_n: [f64; 2], x_m: f64, moment_kn_m: f64) {
+    assert_eq!(m.stories[1].node_ids, [NodeId(2), NodeId(3)]);
+    for (name, axis) in [(EX_CASE_NAME, 0), (EY_CASE_NAME, 1)] {
+        let case = m.load_cases.iter().find(|case| case.name == name).unwrap();
+        assert_eq!(case.nodal.len(), 2, "{case:?}");
+        for (id, want) in [left, NodeId(3)].into_iter().zip(forces_n) {
+            let actual = case
+                .nodal
+                .iter()
+                .find(|load| load.node == id)
+                .unwrap()
+                .values[axis];
+            assert!((actual - want).abs() < 1e-6, "{name} {id:?} {actual}");
+        }
+        let r = seismic_layer_resultants(m, case)[0]
+            .resultant
+            .clone()
+            .unwrap();
+        assert!((r.total_force_kn - 100.).abs() < 1e-8);
+        assert!((r.transverse_coordinate_m - if axis == 1 { x_m } else { 0. }).abs() < 1e-8);
+        assert!((r.signed_moment_kn_m - if axis == 1 { moment_kn_m } else { 0. }).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn 部分解除で代表節点と解除節点に八対二で載荷し質量を重複させない() {
+    use sepika_core::dof::{Dof, DofMap};
+    use sepika_element::behavior::MassOption;
+    use sepika_solver::common::assemble::assemble_global_m;
+    for mass_method in [MassMethod::LumpedOnly, MassMethod::CorrectedLumped] {
+        let mut m = 解除検証架構(100000., true);
+        let settings = AnalysisSettings {
+            mass_method,
+            ..Default::default()
+        };
+        prepare_model(&mut m, &settings, None, true).unwrap();
+        let d = m.diaphragms_of(StoryId(1)).next().unwrap();
+        let master = d.master;
+        assert_eq!(m.nodes[master.index()].coord, [0., 0., 12500.]);
+        assert!((d.weight.unwrap() - 400000.).abs() < 1e-6);
+        配分確認(&m, master, [80000., 20000.], 1.2, 120.);
+        let map = DofMap::build(&m);
+        let matrix = assemble_global_m(&m, &map, MassOption::Consistent)
+            .unwrap()
+            .to_dense();
+        let (left_n, right_n) = match mass_method {
+            // Fc24 の物理質量は RC 24 kN/m³。柱頭分は各 13,500 N 相当。
+            MassMethod::LumpedOnly => (400261.0225, 100261.0225),
+            MassMethod::CorrectedLumped => (386761.0225, 86761.0225),
+        };
+        for dof in [Dof::Ux, Dof::Uy] {
+            let i = map.active(master.index() * 6 + dof as usize).unwrap() as usize;
+            let j = map.active(3 * 6 + dof as usize).unwrap() as usize;
+            assert!(
+                (matrix[(i, i)] * 9806.65 - left_n).abs() < 1e-6,
+                "{mass_method:?} {} {:?} {:?}",
+                matrix[(i, i)] * 9806.65,
+                m.nodes[master.index()].mass,
+                m.seismic_weight_generation.as_ref().unwrap().released_nodes
+            );
+            let mut reference = m.clone();
+            reference
+                .seismic_weight_generation
+                .as_mut()
+                .unwrap()
+                .released_nodes
+                .clear();
+            assert!(!weights_are_current(&reference, mass_method));
+            let base = assemble_global_m(&reference, &map, MassOption::Consistent)
+                .unwrap()
+                .to_dense();
+            assert!(((matrix[(j, j)] - base[(j, j)]) * 9806.65 - right_n).abs() < 1e-6);
+        }
+        assert!(m.nodes[3].mass.is_none());
+        let output = weight_output_key(&m);
+        prepare_model(&mut m, &settings, None, false).unwrap();
+        assert_eq!(output, weight_output_key(&m));
+        m.story_plans.clear();
+        prepare_model(&mut m, &settings, None, false).unwrap();
+        assert!(m
+            .seismic_weight_generation
+            .as_ref()
+            .unwrap()
+            .released_nodes
+            .is_empty());
+        assert!((m.nodes[master.index()].coord[0] - 1200.).abs() < 1e-7);
+    }
+}
+
+#[test]
+fn 剛床なしは水平質量未入力時のみ地震用重量で配分する() {
+    let mut m = 解除検証架構(125000., false);
+    let settings = AnalysisSettings::default();
+    prepare_model(&mut m, &settings, None, true).unwrap();
+    配分確認(&m, NodeId(2), [75000., 25000.], 1.5, 150.);
+    assert!(m.nodes[2..4].iter().all(|n| n.mass.is_none()));
+    m.nodes[2].mass = Some([1., 1., 0., 0., 0., 0.]);
+    m.nodes[3].mass = Some([4., 4., 0., 0., 0., 0.]);
+    prepare_model(&mut m, &settings, None, false).unwrap();
+    配分確認(&m, NodeId(2), [20000., 80000.], 4.8, 480.);
+}
+
+#[test]
+fn 解除した階の手入力総重量に内訳が足りなければ停止する() {
+    for partial in [false, true] {
+        let mut m = 解除検証架構(100000., partial);
+        m.stories[1].weight_override = Some(600000.);
+        let error = prepare_model(&mut m, &AnalysisSettings::default(), None, true)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("一致しません"), "{error}");
     }
 }

@@ -16,6 +16,25 @@ use super::config::{AiMode, SeismicCfg, SeismicDir};
 use super::Analysis;
 use crate::statics::linear::StaticOnce;
 
+/// 標準 EX/EY に再生成済みの正の水平力が欠けているか。
+pub fn missing_seismic_horizontal_load(case: &LoadCase) -> bool {
+    let Some(axis) = standard_seismic_case_axis(&case.name) else {
+        return false;
+    };
+    !case
+        .nodal
+        .iter()
+        .any(|load| load.source.is_seismic_auto() && load.values[axis] > 0.0)
+}
+
+/// 地震・風で荷重が空、または標準 EX/EY の自動水平力が欠けているか。
+pub fn is_empty_lateral_case(case: &LoadCase) -> bool {
+    (matches!(case.kind, LoadCaseKind::Seismic | LoadCaseKind::Wind)
+        && case.nodal.is_empty()
+        && case.member.is_empty())
+        || missing_seismic_horizontal_load(case)
+}
+
 /// 建物高さと鋼造高さ比から求める地震力用の略算周期 [s]。
 pub fn approximate_period_s(model: &Model) -> f64 {
     sepika_load::ai::approx_t(
@@ -180,7 +199,7 @@ fn seismic_floor_force_and_moment(
     axis: usize,
     moment_sign: f64,
 ) -> Result<(f64, f64), String> {
-    let mut destinations: HashMap<_, _> = distribute_seismic_forces(model, story, 1.0)
+    let mut destinations: HashMap<_, _> = distribute_seismic_forces(model, story, 1.0)?
         .into_iter()
         .collect();
     if loads.is_empty() {
@@ -427,6 +446,7 @@ pub(super) fn main_system_weight(model: &Model, story: &Story) -> f64 {
     (total - ci_override_weight).max(0.0)
 }
 
+/// 部分解除では残った剛床と解除節点に、全面解除で水平質量がない場合は節点に重量比で載荷する。
 /// 階の水平力 Pi を剛床へ分配する（地震荷重版。副剛床の Ci 直接入力に対応）。
 ///
 /// - `ci_override` を持たない剛床（主系統）: Pi を重量比で分配する
@@ -440,13 +460,71 @@ pub(crate) fn distribute_seismic_forces(
     model: &Model,
     story: &Story,
     pi: f64,
-) -> Vec<(NodeId, f64)> {
+) -> Result<Vec<(NodeId, f64)>, String> {
     let diaphragms: Vec<DiaphragmRef<'_>> = model.diaphragms_of(story.id).collect();
+    if let Some(plan) = model.story_plan(story.id).and_then(|p| p.groups.as_deref()) {
+        if plan.len() != diaphragms.len()
+            || plan
+                .iter()
+                .zip(&diaphragms)
+                .any(|(g, d)| g.nodes != d.slaves || d.ci_override.is_some())
+        {
+            return Err(format!(
+                "{} の剛床の設定が変わりました。準備計算を再実行してください。",
+                story.name
+            ));
+        }
+        let partial = matches!(plan, [group] if group.nodes.len() < story.node_ids.iter().filter(|id|
+            model.node(**id).is_some_and(|n| model.on_diaphragm_level(story.id,n.coord[2]))).count());
+        if partial
+            || (plan.is_empty()
+                && !story.node_ids.iter().any(|id| {
+                    model
+                        .node(*id)
+                        .and_then(|n| n.mass)
+                        .is_some_and(|m| m[0] > 0.)
+                }))
+        {
+            let record = model
+                .seismic_weight_generation
+                .as_ref()
+                .ok_or_else(|| format!("{} の剛床解除後の重量が未生成です。", story.name))?;
+            let mut remaining: HashSet<_> = story.node_ids.iter().copied().collect();
+            let mut weights = Vec::new();
+            if let [d] = diaphragms.as_slice() {
+                for id in d.slaves {
+                    remaining.remove(id);
+                }
+                let residual_n = d
+                    .weight
+                    .ok_or_else(|| format!("{} の残る剛床の重量が未生成です。", story.name))?;
+                weights.push((d.master, residual_n));
+            }
+            for entry in &record.released_nodes {
+                if model.node(entry.node).and_then(|n| n.story) != Some(story.id) {
+                    continue;
+                }
+                if !remaining.remove(&entry.node) {
+                    return Err(format!(
+                        "{} の解除節点 N{} の所属・地震用重量が不正です。",
+                        story.name, entry.node.0
+                    ));
+                }
+                weights.push((entry.node, entry.weight_n));
+            }
+            let total_n = story.seismic_weight.unwrap_or_default();
+            Story::check_released_weights(&story.name, total_n, weights.iter().map(|(_, w)| *w))?;
+            return Ok(weights
+                .into_iter()
+                .map(|(id, w)| (id, pi * (w / total_n)))
+                .collect());
+        }
+    }
     if diaphragms.is_empty() {
-        return distribute_pi_over_story_nodes(model, story, pi);
+        return Ok(distribute_pi_over_story_nodes(model, story, pi));
     }
     if diaphragms.iter().all(|d| d.ci_override.is_none()) {
-        return distribute_pi_over_slice(&diaphragms, pi);
+        return Ok(distribute_pi_over_slice(&diaphragms, pi));
     }
     let main_diaphragms: Vec<DiaphragmRef<'_>> = diaphragms
         .iter()
@@ -459,7 +537,7 @@ pub(crate) fn distribute_seismic_forces(
             result.push((d.master, ci * d.weight.unwrap_or(0.0)));
         }
     }
-    result
+    Ok(result)
 }
 
 impl Analysis<'_> {
@@ -682,25 +760,8 @@ pub fn seismic_distribution_and_layers(
         let story = &model.stories[l.top.index()];
         let diaphragms: Vec<_> = model.diaphragms_of(story.id).collect();
         if diaphragms.len() > 1 {
-            let mut total = 0.0;
-            for diaphragm in &diaphragms {
-                let diaphragm_weight = diaphragm
-                    .weight
-                    .filter(|w| w.is_finite() && *w > 0.0)
-                    .ok_or_else(|| {
-                        SolveError::InvalidInput(format!(
-                            "{} の複数剛床には各剛床の有限の正の重量が必要です。",
-                            l.name
-                        ))
-                    })?;
-                total += diaphragm_weight;
-            }
-            if !total.is_finite() || (total - weight).abs() > 1e-9 * weight.abs().max(1.0) {
-                return Err(SolveError::InvalidInput(format!(
-                    "{} の剛床重量合計と採用した階重量が一致しません。",
-                    l.name
-                )));
-            }
+            Story::check_diaphragm_weights(&l.name, weight, diaphragms.iter().map(|d| d.weight))
+                .map_err(SolveError::InvalidInput)?;
         }
         let mut override_weight = 0.0;
         for d in diaphragms {
@@ -835,7 +896,8 @@ pub fn build_seismic_load_case_from_model(
                 story.name
             )));
         }
-        let forces = distribute_seismic_forces(model, story, pi);
+        let forces =
+            distribute_seismic_forces(model, story, pi).map_err(SolveError::InvalidInput)?;
         let expected = pi
             + model
                 .diaphragms_of(story.id)

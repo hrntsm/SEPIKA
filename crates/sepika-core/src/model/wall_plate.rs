@@ -175,6 +175,7 @@ impl WallPlate {
 impl Model {
     /// 不正な開口寸法・位置があれば壁版 ID と開口番号を含むエラーを返す。
     pub fn validate_wall_plate_openings(&self) -> Result<(), String> {
+        self.validate_wall_layouts()?;
         for plate in &self.wall_plates {
             for (i, opening) in plate.openings.iter().enumerate() {
                 opening.validate().map_err(|reason| {
@@ -314,7 +315,8 @@ impl Model {
     /// 3D ビューの壁版描画（要素として描かれる壁版を除くため）・
     /// モデルタブ「壁版」の「解析要素」列が同じ答えを見る。
     pub fn wall_plate_becomes_element(&self, plate: &WallPlate) -> bool {
-        self.wall_plate_covers_region(plate)
+        !self.wall_divided(plate.id)
+            && self.wall_plate_covers_region(plate)
             && plate.section.is_some()
             && !self.wall_plate_uses_steel(plate)
     }

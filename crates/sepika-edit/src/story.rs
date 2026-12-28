@@ -75,6 +75,8 @@ pub struct SetStoryLevel {
 ///
 /// `model.stories` を丸ごと差し替え、`StoryId` の参照も復元前の対応へ戻す。
 pub struct RestoreStoryDefs {
+    plans: Vec<sepika_core::model::StoryPlan>,
+    weight_assignments: Vec<sepika_core::model::WeightAssignment>,
     pub lumped_skeleton_intervals: Vec<sepika_core::model::LumpedSkeletonInterval>,
     irregularity: sepika_core::model::IrregularitySettings,
     pub seismic_weight_generation: Option<sepika_core::model::SeismicWeightGeneration>,
@@ -90,6 +92,8 @@ pub struct RestoreStoryDefs {
 /// 現在の階定義・階参照のスナップショットを撮る。
 pub(crate) fn snapshot(model: &Model) -> RestoreStoryDefs {
     RestoreStoryDefs {
+        plans: model.story_plans.clone(),
+        weight_assignments: model.weight_settings.assignments.clone(),
         lumped_skeleton_intervals: model.lumped_skeleton_intervals.clone(),
         irregularity: model.stress_cfg.irregularity.clone(),
         seismic_weight_generation: model.seismic_weight_generation.clone(),
@@ -249,6 +253,22 @@ pub struct DeleteStory {
 
 impl EditCommand for DeleteStory {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        if model.weight_settings.assignments.iter().any(
+            |a| matches!(a.scope,sepika_core::model::WeightScope::Story(id,_) if id==self.story),
+        ) {
+            return Box::new(crate::RejectedEdit(
+                "階別の重量条件を先に解除してください".into(),
+            ));
+        }
+        if model
+            .girder_profiles
+            .iter()
+            .any(|rule| rule.story == self.story)
+        {
+            return Box::new(crate::RejectedEdit(
+                "大梁の端部断面長・ハンチ長を指定した階は先に条件を解除してください".into(),
+            ));
+        }
         let idx = self.story.index();
         if idx >= model.stories.len() || model.stories[idx].id != self.story {
             return Box::new(crate::Noop);
@@ -257,6 +277,11 @@ impl EditCommand for DeleteStory {
             return Box::new(crate::Noop);
         }
         let before = snapshot(model);
+        if model.story_plan(self.story).is_some() {
+            return Box::new(crate::RejectedEdit(
+                "補助レベルと個別の剛床設定を先に解除してください".into(),
+            ));
+        }
         model.stories.remove(idx);
         model
             .stress_cfg
@@ -332,9 +357,14 @@ impl EditCommand for DeleteStory {
 
 impl RestoreStoryDefs {
     fn restore(&self, model: &mut Model) {
+        model.story_plans.clone_from(&self.plans);
         model.lumped_skeleton_intervals = self.lumped_skeleton_intervals.clone();
         model.stress_cfg.irregularity = self.irregularity.clone();
         model.seismic_weight_generation = self.seismic_weight_generation.clone();
+        model
+            .weight_settings
+            .assignments
+            .clone_from(&self.weight_assignments);
         model.stories = self.stories.clone();
         for (node, story) in model.nodes.iter_mut().zip(self.node_story.iter()) {
             node.story = *story;

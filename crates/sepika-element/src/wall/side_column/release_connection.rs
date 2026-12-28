@@ -33,6 +33,20 @@ pub enum ReleaseConnectionError {
 }
 
 impl ReleaseConnection {
+    pub(crate) fn free_components(releases: &[(usize, f64)]) -> Self {
+        let mut result =
+            Self::from_end_conditions([EndCondition::Fixed; 2], [false; 2], true).expect("剛接");
+        for &(k, spring) in releases {
+            let mut v = [0.; 12];
+            v[k] = 1.;
+            result.a[k][k] = 0.;
+            result.b.push(v);
+            result.c.push(v);
+            result.spring_diag.push(spring);
+        }
+        result
+    }
+
     /// 法線は局所y/z成分を正規化して用いる。内部回転は端ごとにx・法線・接線の順。
     /// `k_theta` は `[Nmm/rad]`。0はピンと同値、負値・非有限値は拒否する。
     /// `has_torsion=false` はx内部回転を作らず、ねじり追加解放指定は半剛端のねじりばねにも優先する。

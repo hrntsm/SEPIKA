@@ -157,6 +157,17 @@ impl PhysicalStep {
                 }
             }
         }
+        // 柱芯の残差を剛体変位変換の転置で実支点へ集約する。固定自由度の反力も含む。
+        for f in model.foundations.sites.iter().filter(|f| f.rigid()) {
+            let r = std::mem::take(&mut residual[f.center.index()]);
+            let s = &mut residual[f.support.index()];
+            for i in 0..6 {
+                s[i] += r[i];
+            }
+            for (row, col, v) in crate::common::constraint::foundation_terms(f.offset_mm) {
+                s[col] += v * r[row];
+            }
+        }
         let mut support = vec![[0.; 6]; model.nodes.len()];
         for (ni, values) in support.iter_mut().enumerate() {
             for (d, value) in values.iter_mut().enumerate() {
@@ -197,8 +208,10 @@ impl PhysicalStep {
             .enumerate()
             .filter_map(|(i, n)| {
                 let spring = n.support_spring.is_some_and(|k| k.iter().any(|v| *v != 0.));
-                (structural[i] && (self.fixed_dofs[i].contains(&true) || spring))
-                    .then_some((n.id, self.support[i]))
+                (structural[i]
+                    && (self.fixed_dofs[i].contains(&true) || spring)
+                    && !model.foundations.rigid_center(n.id))
+                .then_some((n.id, self.support[i]))
             })
             .collect()
     }

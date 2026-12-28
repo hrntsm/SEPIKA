@@ -1,9 +1,11 @@
 mod api;
+pub mod wall_input;
 pub use api::{analysis, catalog, design, edit, geometry, ids, model, units};
 pub mod app;
 pub mod check_view;
 pub mod deformation;
 pub mod diagram_view;
+pub mod envelope;
 pub mod sample;
 pub mod section_view;
 pub mod story_response;

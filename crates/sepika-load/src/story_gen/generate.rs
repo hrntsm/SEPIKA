@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::simple_beam::static_reactions;
-use sepika_core::model::{MemberLoadKind, WallWeightTotals};
+use sepika_core::model::{MemberLoadKind, ReleasedNodeWeight, WallWeightTotals};
 use std::collections::HashSet;
 use std::ops::Add;
 
@@ -78,6 +78,7 @@ fn add_secondary_wall_mass(
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoryGenResult {
     pub wall_weight_generation: sepika_core::model::WallWeightGenerationMode,
+    pub released_nodes: Vec<ReleasedNodeWeight>,
     /// 階 ID と自動算定重量 `[N]`。手入力採用値とは独立。
     pub calculated_weights: Vec<(StoryId, f64)>,
     /// 入力と同順・同じ ID の階。
@@ -118,6 +119,7 @@ fn master_restraint(
     let free_slave = |dof: Dof| {
         slaves.iter().any(|n| {
             structural.get(n.index()).copied().unwrap_or(false)
+                && !model.foundations.rigid_center(*n)
                 && model
                     .nodes
                     .get(n.index())
@@ -235,6 +237,7 @@ fn generate_stories_impl(
 
     let structural = sepika_core::dof::structural_nodes(model);
 
+    model.validate_story_plans()?;
     model.validate_story_structure_inputs()?;
     let level_errors = model.story_level_diagnostics();
     if !level_errors.is_empty() {
@@ -367,6 +370,27 @@ fn generate_stories_impl(
     }
 
     let distribute = |target: &mut Vec<f64>, item: &SelfWeightItem, basis: Basis| match item {
+        SelfWeightItem::Node { node, weight_n } => {
+            if basis != Basis::Matrix {
+                target[*node] += weight_n;
+            }
+        }
+        SelfWeightItem::Girder {
+            elem_idx,
+            design,
+            physical,
+            body,
+        } => {
+            let elem = &model.elements[*elem_idx];
+            let load = match basis {
+                Basis::Load => design,
+                Basis::MassEquiv => physical,
+                Basis::Matrix => body,
+            };
+            let (i, j) = static_reactions(load, model.member_length(elem));
+            target[elem.nodes[0].index()] += i;
+            target[elem.nodes[1].index()] += j;
+        }
         SelfWeightItem::Upstand { elem_idx, segments } => {
             if basis != Basis::Matrix {
                 let elem = &model.elements[*elem_idx];
@@ -638,6 +662,7 @@ fn generate_stories_impl(
 
     let mut stories = Vec::new();
     let mut node_story = vec![None; model.nodes.len()];
+    let mut released_nodes = Vec::new();
     let mut calculated_weights = Vec::new();
     let mut constraints = Vec::new();
     let mut rep_nodes: Vec<Node> = Vec::new();
@@ -772,7 +797,8 @@ fn generate_stories_impl(
             node_story[n.index()] = Some(story_id);
         }
 
-        if slaves.is_empty() {
+        let planned = model.story_plan(prev.id).and_then(|p| p.groups.as_deref());
+        if slaves.is_empty() || planned.is_some_and(|g| g.is_empty()) {
             if let Some(w) = wall.iter().find(|w| match mass_method {
                 MassMethod::CorrectedLumped => w.band.physical_n - w.band.matrix_n > 0.0,
                 MassMethod::LumpedOnly => w.band.physical_n > 0.0,
@@ -793,7 +819,25 @@ fn generate_stories_impl(
         }
 
         let existing: Vec<_> = model.diaphragms_of(prev.id).collect();
-        let groups: Vec<_> = if existing.is_empty() {
+        let mut seen = HashSet::new();
+        if existing.iter().any(|d| !seen.insert(d.master)) {
+            return Err(format!(
+                "階 {name} の剛床代表節点が重複し、重量・物理質量を一意に帰属できません。"
+            ));
+        }
+        let all_generated = existing.len() > 1
+            && existing.iter().all(|d| {
+                model.constraints.iter().any(|c| {
+                    matches!(c,Constraint::RigidDiaphragm{master,..} if *master==d.master)
+                        && model.is_automatic_seismic_diaphragm(c)
+                })
+            });
+        let groups: Vec<_> = if let Some(plan) = planned {
+            plan.iter()
+                .enumerate()
+                .map(|(i, g)| (existing.get(i).copied(), g.nodes.clone(), true))
+                .collect()
+        } else if existing.is_empty() {
             if slaves.is_empty() {
                 Vec::new()
             } else {
@@ -802,12 +846,13 @@ fn generate_stories_impl(
         } else {
             existing
                 .iter()
-                .filter_map(|diaphragm| {
+                .enumerate()
+                .filter_map(|(index,diaphragm)| {
                     let automatic = model.constraints.iter().any(|constraint| {
                         matches!(constraint, Constraint::RigidDiaphragm { master, .. } if *master == diaphragm.master)
                             && model.is_automatic_seismic_diaphragm(constraint)
                     });
-                    if automatic && slaves.is_empty() { return None; }
+                    if automatic && (slaves.is_empty() || (all_generated && index>0)) { return None; }
                     Some((
                         Some(*diaphragm),
                         if automatic {
@@ -820,6 +865,92 @@ fn generate_stories_impl(
                 })
                 .collect()
         };
+        let net_i = |idx: usize| node_correction.as_ref().unwrap_or(&node_mass_equiv)[idx];
+        let partial = matches!(planned, Some([only]) if only.nodes.len() < slaves.len());
+        let free = planned == Some(&[]);
+        let released_start = released_nodes.len();
+        if partial || (free && si > 0 && weight_override.unwrap_or(weight) > 0.) {
+            let members: HashSet<_> = groups
+                .iter()
+                .flat_map(|(_, ids, _)| ids.iter().copied())
+                .collect();
+            if partial
+                && damper_inputs.iter().any(|d| {
+                    d.weight_n > 0.
+                        && d.nodes.iter().any(|id| {
+                            node_story[id.index()] == Some(story_id) && !members.contains(id)
+                        })
+                })
+            {
+                return Err(format!(
+                    "階 {name} のダンパー総重量を解除後の床面代表質点に配置できません"
+                ));
+            }
+            let mut total_t = 0.;
+            for id in &node_ids {
+                let mass_t = model.nodes[id.index()].mass.map_or(0., |m| m[0]);
+                if !mass_t.is_finite()
+                    || mass_t < 0.
+                    || (free && mass_t > 0. && !structural[id.index()])
+                {
+                    return Err(format!(
+                        "階 {name} の節点 N{} の水平質量または架構への接続が不正です",
+                        id.0
+                    ));
+                }
+                total_t += mass_t;
+            }
+            if !total_t.is_finite() {
+                return Err(format!("階 {name} の水平質量合計が非有限です"));
+            }
+            if partial || total_t == 0. {
+                if !wall.is_empty() {
+                    return Err(format!(
+                        "階 {name} の壁重量・物理質量の帰属を剛床解除後に確定できません"
+                    ));
+                }
+                for &id in &node_ids {
+                    if members.contains(&id) {
+                        continue;
+                    }
+                    let idx = id.index();
+                    let weight_n = node_weight[idx];
+                    let lumped_mass_t = if partial {
+                        sepika_core::units::to_internal::weight_n_to_mass(net_i(idx))
+                    } else {
+                        0.
+                    };
+                    if !weight_n.is_finite()
+                        || weight_n < 0.
+                        || !lumped_mass_t.is_finite()
+                        || lumped_mass_t < 0.
+                    {
+                        return Err(format!(
+                            "階 {name} の解除節点 N{} の重量・物理質量には有限の非負値が必要です",
+                            id.0
+                        ));
+                    }
+                    if weight_n == 0. && lumped_mass_t == 0. {
+                        continue;
+                    }
+                    if !structural[idx]
+                        || (partial
+                            && !model.on_diaphragm_level(story_id, model.nodes[idx].coord[2]))
+                    {
+                        return Err(format!("階 {name} の節点 N{} の重量・物理質量の帰属または架構への接続を確認してください", id.0));
+                    }
+                    released_nodes.push(ReleasedNodeWeight {
+                        node: id,
+                        weight_n,
+                        lumped_mass_t,
+                    });
+                }
+                if free && released_nodes.len() == released_start {
+                    return Err(format!("階 {name} は剛床なしで節点質量・地震用重量の内訳がなく、水平力を分配できません"));
+                }
+            }
+        }
+        let direct = &released_nodes[released_start..];
         for (_, group_slaves, _) in &groups {
             if group_slaves.is_empty() || group_slaves.iter().any(|id| !slaves.contains(id)) {
                 return Err(format!("階 {name} の利用者剛床に床面上の所属節点が不足しています。剛床設定を修正してください。"));
@@ -841,8 +972,9 @@ fn generate_stories_impl(
         {
             return Err(format!("階 {name} の複数剛床へ重量・物理質量を一意に帰属できません。所属節点の重複・不足を修正してください。"));
         }
-        for (existing, group_slaves, automatic) in &groups {
-            let group_nodes: Vec<_> = if groups.len() == 1 {
+        let group_start = constraints.len();
+        for (index, (existing, group_slaves, automatic)) in groups.iter().enumerate() {
+            let group_nodes: Vec<_> = if groups.len() == 1 && !partial {
                 node_ids.clone()
             } else {
                 group_slaves.clone()
@@ -899,14 +1031,6 @@ fn generate_stories_impl(
                     "階 {name} の剛床代表節点 {} が存在しません。",
                     master.0
                 ));
-            };
-            let net_i = |idx: usize| -> f64 {
-                match mass_method {
-                    MassMethod::CorrectedLumped => node_correction
-                        .as_ref()
-                        .expect("補正質点方式では節点ごとの補正質量を算定済み")[idx],
-                    MassMethod::LumpedOnly => node_mass_equiv[idx],
-                }
             };
             let wall_net: f64 = wall
                 .iter()
@@ -997,7 +1121,17 @@ fn generate_stories_impl(
                 story: story_id,
                 master,
                 slaves: group_slaves.clone(),
-                weight: if *automatic {
+                weight: if let Some(plan) = planned {
+                    Some(
+                        plan[index]
+                            .weight_n
+                            .unwrap_or(if groups.len() == 1 && !partial {
+                                weight_override.unwrap_or(weight)
+                            } else {
+                                group_weight
+                            }),
+                    )
+                } else if *automatic {
                     Some(group_weight)
                 } else {
                     existing.and_then(|d| d.weight)
@@ -1006,6 +1140,28 @@ fn generate_stories_impl(
             });
         }
 
+        if partial || !direct.is_empty() {
+            let residual_n = constraints[group_start..].iter().filter_map(|c| match c {
+                Constraint::RigidDiaphragm { weight, .. } => *weight,
+                _ => None,
+            });
+            Story::check_released_weights(
+                &name,
+                weight_override.unwrap_or(weight),
+                residual_n.chain(direct.iter().map(|e| e.weight_n)),
+            )?;
+        } else if planned.is_some()
+            && (groups.len() > 1 || planned.is_some_and(|v| v.iter().any(|g| g.weight_n.is_some())))
+        {
+            Story::check_diaphragm_weights(
+                &name,
+                weight_override.unwrap_or(weight),
+                constraints[group_start..].iter().map(|c| match c {
+                    Constraint::RigidDiaphragm { weight, .. } => *weight,
+                    _ => None,
+                }),
+            )?;
+        }
         stories.push(Story {
             wall_weights: std::mem::take(&mut wall_bands[si]),
             id: story_id,
@@ -1054,6 +1210,7 @@ fn generate_stories_impl(
             sepika_core::model::WallWeightGenerationMode::Geometry
         },
         calculated_weights,
+        released_nodes,
         stories,
         node_story,
         constraints,

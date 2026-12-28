@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use sepika_core::model::{MemberLoadKind, MemberPosition, ResolvedGirderEnd};
 use sepika_core::section_shape::SectionShape;
 
 use super::geom::{dist3, is_vertical_pair};
@@ -40,7 +41,7 @@ fn analysis_mass_per_length(model: &Model, elem: &ElementData) -> Result<f64, St
 /// 仕上げ周長 φ（柱梁自重の仕上げ荷重）。
 /// 鉛直材（柱）は四周仕上げ `2(b+D)`、それ以外（梁）は三面仕上げ `b+2D`。
 /// 断面の `width`/`depth` のいずれかが 0 以下の場合は 0（換算対象外）とする。
-fn finish_perimeter(width: f64, depth: f64, is_vertical: bool) -> f64 {
+pub(crate) fn finish_perimeter(width: f64, depth: f64, is_vertical: bool) -> f64 {
     if width <= 0.0 || depth <= 0.0 {
         return 0.0;
     }
@@ -58,6 +59,16 @@ fn finish_perimeter(width: f64, depth: f64, is_vertical: bool) -> f64 {
 /// 中間表現。重量の算定規則（自重算定長・スラブ厚控除・仕上げ・ダンパー置換等）は
 /// [`enumerate_self_weight`] に一元化する。
 pub(crate) enum SelfWeightItem {
+    Node {
+        node: usize,
+        weight_n: f64,
+    },
+    Girder {
+        elem_idx: usize,
+        design: MemberLoadKind,
+        physical: MemberLoadKind,
+        body: MemberLoadKind,
+    },
     Upstand {
         elem_idx: usize,
         segments: Vec<crate::self_weight::BeamUpstandSegment>,
@@ -133,8 +144,19 @@ pub(crate) fn enumerate_self_weight(
     }
     let mut expanded = sepika_core::wall_expand::with_wall_elements(model).into_owned();
     expanded.load_cfg = Some(load_cfg.clone());
+    let profiles = expanded.prepare_girder_profiles()?;
     let model = &expanded;
     let mut items = Vec::new();
+    model.weight_settings.validate(model)?;
+    for a in &model.weight_settings.assignments {
+        use sepika_core::model::{WeightScope, WeightValue};
+        if let (WeightScope::Node(id), WeightValue::Point { weight_n }) = (&a.scope, a.value) {
+            items.push(SelfWeightItem::Node {
+                node: id.index(),
+                weight_n,
+            });
+        }
+    }
     let node_adj = node_adjacency(model);
     let story_spans = model.story_spans();
     for (elem_idx, elem) in model.elements.iter().enumerate() {
@@ -183,6 +205,12 @@ pub(crate) fn enumerate_self_weight(
                     && sec.frame_use == Some(sepika_core::model::FrameSectionUse::Column)
                     && is_vertical;
                 let is_concrete = mat.fc.is_some();
+                if is_vertical && profiles.contains_key(&elem.id) {
+                    return Err(format!(
+                        "大梁 #{} の変断面は鉛直材に指定できません",
+                        elem.id.0
+                    ));
+                }
                 let eff_len = if is_concrete
                     && mat.category == sepika_core::model::MaterialCategory::Concrete
                     && sec.frame_use == Some(sepika_core::model::FrameSectionUse::Girder)
@@ -281,19 +309,8 @@ pub(crate) fn enumerate_self_weight(
                     }
                 }
 
-                let factor = if !is_concrete {
-                    load_cfg.effective_steel_factor()
-                } else {
-                    1.0
-                };
-                let mut extras_per_length = coating_per_length;
-                if let Some(&(_, lw)) = load_cfg
-                    .extra_line_weight
-                    .iter()
-                    .find(|(id, _)| *id == elem.id)
-                {
-                    extras_per_length += lw;
-                }
+                let mut extras_per_length =
+                    surface_weights(model, elem, load_cfg, is_vertical, coating_per_length)?;
                 if model.is_rc_column(elem) {
                     let top_z = ci[2].max(cj[2]);
                     let story = model
@@ -302,7 +319,10 @@ pub(crate) fn enumerate_self_weight(
                         .ok_or_else(|| {
                             format!("RC柱 {} の最上端節点の所属階を解決できません", elem.id.0)
                         })?;
-                    let wf = story.column_finish_area_weight;
+                    let wf = model.member_finish_n_mm2(
+                        sepika_core::model::SupportMemberId::Primary(elem.id),
+                        Some(story.column_finish_area_weight),
+                    )?;
                     if !wf.is_finite() || wf < 0.0 {
                         return Err(format!("階 {} の柱仕上げ面重量が不正です", story.name));
                     }
@@ -330,45 +350,34 @@ pub(crate) fn enumerate_self_weight(
                         return Err(format!("RC柱 {} の仕上げ周長が不正です", elem.id.0));
                     }
                     extras_per_length += wf * phi;
-                } else if let Some(&(_, wf)) = load_cfg
-                    .finish_area_weight
-                    .iter()
-                    .find(|(id, _)| *id == elem.id)
-                {
-                    let phi = finish_perimeter(sec.width, sec.depth, is_vertical);
-                    extras_per_length += wf * phi;
                 }
-                mat.validate_design_self_weight(
-                    &format!("要素 {}", elem.id.0),
-                    "主架構のDL・地震用重量",
-                )?;
-                let design_per_length =
-                    mat.design_unit_weight_n_per_mm3() * area_mm2 * factor + extras_per_length;
-                let load = if let Some(weight) = girder_weight {
-                    weight.body_weight_n - weight.slab_overlap_weight_n
-                        + extras_per_length * eff_len
+                let center = intensity(model, elem, area_mm2, extras_per_length)?;
+                let design_per_length = center.design_n_mm;
+                if let Some(ends) = profiles.get(&elem.id).filter(|_| !is_concrete) {
+                    girder_weights(model, elem_idx, *ends, load_cfg, center, &mut items)?;
                 } else {
-                    design_per_length * design_length_mm
-                };
-                let matrix_mass_per_length = analysis_mass_per_length(model, elem)?;
-                let matrix_mass_equiv =
-                    sepika_core::units::to_internal::mass_to_weight_n(matrix_mass_per_length * len);
-                let mass_equiv = matrix_mass_equiv + extras_per_length * eff_len;
-                let physical_per_length =
-                    sepika_core::units::to_internal::mass_to_weight_n(matrix_mass_per_length)
-                        + extras_per_length;
-
-                let extra_bottom_load = design_per_length * base_extension_mm;
-                let extra_bottom_mass_equiv = physical_per_length * max_depth_mm;
-                items.push(SelfWeightItem::Line {
-                    elem_idx,
-                    load,
-                    mass_equiv,
-                    matrix_mass_equiv,
-                    extra_bottom_load,
-                    extra_bottom_mass_equiv,
-                    is_column,
-                });
+                    let load = if let Some(weight) = girder_weight {
+                        weight.body_weight_n - weight.slab_overlap_weight_n
+                            + extras_per_length * eff_len
+                    } else {
+                        design_per_length * design_length_mm
+                    };
+                    let matrix_mass_equiv =
+                        sepika_core::units::to_internal::mass_to_weight_n(center.mass_t_mm * len);
+                    let mass_equiv = matrix_mass_equiv + extras_per_length * eff_len;
+                    let physical_per_length = center.physical_n_mm;
+                    let extra_bottom_load = design_per_length * base_extension_mm;
+                    let extra_bottom_mass_equiv = physical_per_length * max_depth_mm;
+                    items.push(SelfWeightItem::Line {
+                        elem_idx,
+                        load,
+                        mass_equiv,
+                        matrix_mass_equiv,
+                        extra_bottom_load,
+                        extra_bottom_mass_equiv,
+                        is_column,
+                    });
+                }
                 let segments = crate::self_weight::beam_upstand_segments(
                     model,
                     sepika_core::model::SupportMemberId::Primary(elem.id),
@@ -382,4 +391,130 @@ pub(crate) fn enumerate_self_weight(
     }
 
     Ok(items)
+}
+
+#[derive(Clone, Copy)]
+struct Intensity {
+    mass_t_mm: f64,
+    design_n_mm: f64,
+    physical_n_mm: f64,
+    body_n_mm: f64,
+}
+
+fn surface_weights(
+    model: &Model,
+    elem: &ElementData,
+    cfg: &LoadCfg,
+    vertical: bool,
+    coating_n_mm: f64,
+) -> Result<f64, String> {
+    let lookup = |values: &[(sepika_core::ids::ElemId, f64)]| {
+        values.iter().find(|p| p.0 == elem.id).map_or(0., |p| p.1)
+    };
+    let sec = model
+        .element_section(elem)
+        .ok_or("線材の断面が未設定です")?;
+    let target = sepika_core::model::SupportMemberId::Primary(elem.id);
+    let mut extras = coating_n_mm
+        + lookup(&cfg.extra_line_weight)
+        + model.weight_settings.extra_line_n_mm(target)?;
+    if !model.is_rc_column(elem) {
+        let finish = model.member_finish_n_mm2(
+            target,
+            cfg.finish_area_weight
+                .iter()
+                .find(|(id, _)| *id == elem.id)
+                .map(|(_, v)| *v),
+        )?;
+        let perimeter_mm = finish_perimeter(sec.width, sec.depth, vertical);
+        if finish > 0.
+            && perimeter_mm <= 0.
+            && model
+                .weight_assignment(target, sepika_core::model::WeightComponent::Finish)?
+                .is_some()
+        {
+            return Err(format!("部材 #{} の仕上げ周長を算定できません", elem.id.0));
+        }
+        extras += finish * perimeter_mm;
+    }
+    Ok(extras)
+}
+
+fn intensity(
+    model: &Model,
+    elem: &ElementData,
+    area_mm2: f64,
+    extras_n_mm: f64,
+) -> Result<Intensity, String> {
+    let mat = model
+        .element_material(elem)
+        .ok_or("線材の材料が未設定です")?;
+    mat.validate_design_self_weight(&format!("要素 {}", elem.id.0), "主架構のDL・地震用重量")?;
+    let factor = if mat.fc.is_none() {
+        model.member_steel_factor(sepika_core::model::SupportMemberId::Primary(elem.id))?
+    } else {
+        1.
+    };
+    let mass_t_mm = analysis_mass_per_length(model, elem)?;
+    let body_n_mm = sepika_core::units::to_internal::mass_to_weight_n(mass_t_mm);
+    let design_n_mm = mat.design_unit_weight_n_per_mm3() * area_mm2 * factor + extras_n_mm;
+    Ok(Intensity {
+        design_n_mm,
+        physical_n_mm: body_n_mm + extras_n_mm,
+        body_n_mm,
+        mass_t_mm,
+    })
+}
+
+fn girder_weights(
+    model: &Model,
+    elem_idx: usize,
+    ends: [Option<ResolvedGirderEnd>; 2],
+    cfg: &LoadCfg,
+    center: Intensity,
+    items: &mut Vec<SelfWeightItem>,
+) -> Result<(), String> {
+    let elem = &model.elements[elem_idx];
+    let length_mm = model.member_length(elem);
+    let end_intensity = |position| -> Result<Intensity, String> {
+        let at = model.member_at_position(elem, position);
+        let area_mm2 = model
+            .element_section(&at)
+            .ok_or("端部断面がありません")?
+            .resolved_area()?;
+        let coating = crate::fireproof::primary_line_weight(model, &at)?;
+        let extras = surface_weights(model, &at, cfg, false, coating)?;
+        intensity(model, &at, area_mm2, extras)
+    };
+    let mut push = |a: f64, b: f64, i: Intensity, j: Intensity| {
+        if b <= a {
+            return;
+        }
+        let line = |w1, w2| MemberLoadKind::Distributed { a, b, w1, w2 };
+        items.push(SelfWeightItem::Girder {
+            elem_idx,
+            design: line(i.design_n_mm, j.design_n_mm),
+            physical: line(i.physical_n_mm, j.physical_n_mm),
+            body: line(i.body_n_mm, j.body_n_mm),
+        });
+    };
+    let mut lo = 0.;
+    if let Some(e) = ends[0] {
+        let i = end_intensity(MemberPosition::I)?;
+        let knee = e.origin_mm + e.constant_mm;
+        lo = e.extent_mm();
+        push(0., knee, i, i);
+        push(knee, lo, i, center);
+    }
+    if let Some(e) = ends[1] {
+        let j = end_intensity(MemberPosition::J)?;
+        let hi = length_mm - e.extent_mm();
+        let knee = length_mm - (e.origin_mm + e.constant_mm);
+        push(lo, hi, center, center);
+        push(hi, knee, center, j);
+        push(knee, length_mm, j, j);
+    } else {
+        push(lo, length_mm, center, center);
+    }
+    Ok(())
 }

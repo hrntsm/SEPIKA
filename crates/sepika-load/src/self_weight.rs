@@ -52,6 +52,16 @@ pub fn self_weight_case_content(
 
     for item in enumerate_self_weight(model, load_cfg)? {
         match item {
+            SelfWeightItem::Node { node, weight_n } => node_force[node] += weight_n,
+            SelfWeightItem::Girder {
+                elem_idx, design, ..
+            } => {
+                member.push(MemberLoad::auto(
+                    model.elements[elem_idx].id,
+                    DIR_DOWN,
+                    design,
+                ));
+            }
             SelfWeightItem::Upstand { elem_idx, segments } => {
                 member.extend(
                     segments
@@ -79,7 +89,11 @@ pub fn self_weight_case_content(
                 let [ci, cj] = model
                     .primary_frame_axis_ends(elem)?
                     .unwrap_or([model.nodes[ni].coord, model.nodes[nj].coord]);
+                // 鉛直滑り端の節点に自重を直接渡さず、軸方向の分布荷重を間柱で受ける。
                 let lumped_column = is_column
+                    && model
+                        .post_restraints(elem.id)
+                        .is_none_or(|ends| ends.iter().all(|v| v[0]))
                     && (elem.end_offsets_mm == [[0.0; 3]; 2] || (ci[0] == cj[0] && ci[1] == cj[1]));
                 if lumped_column {
                     let bottom = if ci[2] <= cj[2] { ni } else { nj };
@@ -142,28 +156,16 @@ pub fn self_weight_case_content(
         model.wall_weight(plate)?;
         crate::wall_plate_load::dl_ratios(model, plate)?;
     }
-    for load in crate::wall_plate_load::distribute_enclosed_wall_plates(model)?.primary {
-        let Some(elem) = model.element(load.elem) else {
-            continue;
-        };
-        let len = model.member_length(elem);
-        if let (crate::floor::LoadTarget::Span { t, .. }, crate::floor::LoadShape::Uniform { w }) =
-            (load.target, load.shape)
-        {
-            let mut wall_load = MemberLoad::auto(
-                elem.id,
-                DIR_DOWN,
-                MemberLoadKind::Distributed {
-                    a: t[0].min(t[1]) * len,
-                    b: t[0].max(t[1]) * len,
-                    w1: w,
-                    w2: w,
-                },
-            );
-            wall_load.source = sepika_core::model::LoadSource::WallSelfWeight;
-            member.push(wall_load);
-        }
+    let wall = crate::wall_plate_load::distribute_enclosed_wall_plates(model)?;
+    let (nodal_wall, mut members_wall) =
+        crate::slab_load::slab_load_case_content(model, &wall.primary);
+    if !nodal_wall.is_empty() || members_wall.len() != wall.primary.len() {
+        return Err("壁自重を支持部材の分布荷重へ変換できません".into());
     }
+    for load in &mut members_wall {
+        load.source = sepika_core::model::LoadSource::WallSelfWeight;
+    }
+    member.extend(members_wall);
 
     let nodal: Vec<NodalLoad> = node_force
         .iter()
@@ -533,6 +535,15 @@ mod tests {
             .unwrap()
             .iter()
             .map(|item| match item {
+                SelfWeightItem::Girder {
+                    design, elem_idx, ..
+                } => {
+                    let (i, j) = crate::simple_beam::static_reactions(
+                        design,
+                        model.member_length(&model.elements[*elem_idx]),
+                    );
+                    i + j
+                }
                 SelfWeightItem::Upstand { segments, .. } => {
                     segments.iter().map(|s| s.design_weight_n).sum()
                 }
@@ -541,6 +552,7 @@ mod tests {
                     extra_bottom_load,
                     ..
                 } => *load + *extra_bottom_load,
+                SelfWeightItem::Node { weight_n, .. } => *weight_n,
                 crate::story_gen::SelfWeightItem::Damper { load, .. } => *load,
             })
             .sum();

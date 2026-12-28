@@ -1,18 +1,12 @@
 //! 準備計算済みモデルの荷重組合せと一括解析。
 
-use crate::compute::{expand_walls, missing_seismic_horizontal_load};
+use crate::compute::expand_walls;
 use sepika_core::ids::{LoadCaseId, LoadCombinationId};
-use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination, Model};
+use sepika_core::model::{LoadCombination, Model};
 use sepika_solver::statics::analysis::{Analysis, SeismicDir};
 use sepika_solver::statics::linear::StaticOnce;
 
-/// 地震・風で荷重が空、または標準 EX/EY の自動水平力が欠けているか。
-pub fn is_empty_lateral_case(case: &LoadCase) -> bool {
-    (matches!(case.kind, LoadCaseKind::Seismic | LoadCaseKind::Wind)
-        && case.nodal.is_empty()
-        && case.member.is_empty())
-        || missing_seismic_horizontal_load(case)
-}
+pub use sepika_solver::statics::analysis::is_empty_lateral_case;
 
 /// 組合せの項順で、最初に水平力が欠けているケース名を返す。
 pub fn empty_lateral_case_in_combo<'a>(
@@ -88,6 +82,21 @@ pub fn available_combination_terms(
     id: LoadCombinationId,
     has_response: impl Fn(LoadCaseId) -> bool,
 ) -> Result<Vec<(LoadCaseId, f64)>, String> {
+    let terms = combination_terms(model, id)?;
+    if let Some((case_id, _)) = terms.iter().find(|(id, _)| !has_response(*id)) {
+        let combo = sepika_core::load_combo::combination(model, id)?;
+        return Err(format!(
+            "[{}] 荷重ケース {} の解析結果がありません",
+            combo.name, case_id.0
+        ));
+    }
+    Ok(terms)
+}
+
+pub(crate) fn combination_terms(
+    model: &Model,
+    id: LoadCombinationId,
+) -> Result<Vec<(LoadCaseId, f64)>, String> {
     let combo = sepika_core::load_combo::combination(model, id)?;
     if let Some(name) = empty_lateral_case_in_combo(model, combo) {
         return Err(format!(
@@ -95,15 +104,8 @@ pub fn available_combination_terms(
             combo.name
         ));
     }
-    let terms = sepika_core::load_combo::effective_combination_terms(combo, &model.load_cases)
-        .map_err(|reason| format!("[{}] {reason}", combo.name))?;
-    if let Some((id, _)) = terms.iter().find(|(id, _)| !has_response(*id)) {
-        return Err(format!(
-            "[{}] 荷重ケース {} の解析結果がありません",
-            combo.name, id.0
-        ));
-    }
-    Ok(terms)
+    sepika_core::load_combo::effective_combination_terms(combo, &model.load_cases)
+        .map_err(|reason| format!("[{}] {reason}", combo.name))
 }
 
 fn compute_static(model: Model, selected: Option<usize>) -> Result<StaticAllComputed, String> {

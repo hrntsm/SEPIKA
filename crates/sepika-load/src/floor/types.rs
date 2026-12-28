@@ -64,6 +64,7 @@ pub enum LoadTarget {
 
 #[derive(Clone, Copy, Debug)]
 pub struct BeamLoad {
+    pub wall_arm_mm: [f64; 3],
     pub elem: ElemId,
     pub target: LoadTarget,
     pub shape: LoadShape,
@@ -72,6 +73,7 @@ pub struct BeamLoad {
 
 pub(crate) fn push_edge(loads: &mut Vec<BeamLoad>, i: usize, shape: LoadShape, cmq: Cmq) {
     loads.push(BeamLoad {
+        wall_arm_mm: [0.; 3],
         elem: ElemId(i as u32),
         target: LoadTarget::Edge(i),
         shape,

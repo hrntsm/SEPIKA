@@ -307,7 +307,7 @@ impl HoldingDemand<'_> {
                     == Ok(sepika_design_jp::MemberKind::Column)
         }) {
             output.group_warnings.push(sepika_core::diagnostic::Diagnostic::warning(
-                "D08014","鉄骨柱脚の詳細は未入力です。SEPIKAでは柱脚が必要な応力を下部構造に伝達できると仮定します。柱脚・アンカーボルトの耐力と定着は別途確認してください。"));
+                "D08014","鉄骨柱脚の耐力・定着は未照査です。詳細未入力時は柱脚が必要な応力を下部構造に伝達できると仮定します。柱脚・アンカーボルトの耐力と定着は別途確認してください。"));
         }
         let ds = input.ds;
         let po = ds.run;

@@ -1,6 +1,6 @@
 use sepika_core::model::{
     ElementData, FireproofKind, FrameSectionUse, Model, SecondaryMember, SecondaryMemberKind,
-    Section,
+    Section, SupportMemberId, WeightComponent, WeightValue,
 };
 use sepika_core::structure_kind::{structure_kind_of, StructureKind};
 
@@ -17,13 +17,24 @@ fn condition(story: &sepika_core::model::Story, column: bool) -> (FireproofKind,
 }
 
 fn enabled(model: &Model, column: bool) -> bool {
-    model.stories.iter().any(|story| {
-        let (kind, q) = condition(story, column);
-        kind != FireproofKind::None && q != 0.0
-    })
+    model
+        .weight_settings
+        .assignments
+        .iter()
+        .any(|a| matches!(a.value, WeightValue::Coating { .. }))
+        || model.stories.iter().any(|story| {
+            let (kind, q) = condition(story, column);
+            kind != FireproofKind::None && q != 0.0
+        })
 }
 
-fn line_weight(model: &Model, section: &Section, column: bool, z: f64) -> Result<f64, String> {
+fn line_weight(
+    model: &Model,
+    section: &Section,
+    column: bool,
+    z: f64,
+    id: SupportMemberId,
+) -> Result<f64, String> {
     if !enabled(model, column) {
         return Ok(0.0);
     }
@@ -37,7 +48,19 @@ fn line_weight(model: &Model, section: &Section, column: bool, z: f64) -> Result
                 section.name
             )
         })?;
-    let (coating, q) = condition(story, column);
+    let (mut coating, mut q) = condition(story, column);
+    if let Some(assignment) = model.weight_assignment(id, WeightComponent::Coating)? {
+        if let WeightValue::Coating { kind, area_n_mm2 } = assignment.value {
+            if coating != FireproofKind::None && q != 0. {
+                return Err(format!(
+                    "階 {}・断面 {} の耐火被覆が重複しています",
+                    story.name, section.name
+                ));
+            }
+            coating = kind;
+            q = area_n_mm2;
+        }
+    }
     if coating == FireproofKind::None {
         return Ok(0.0);
     }
@@ -128,7 +151,13 @@ pub(crate) fn primary_line_weight(model: &Model, element: &ElementData) -> Resul
         .ok_or_else(|| format!("部材 {} の耐火被覆算定節点を解決できません", element.id.0))?
         .into_iter()
         .fold(f64::NEG_INFINITY, f64::max);
-    let w = line_weight(model, section, column, z)?;
+    let w = line_weight(
+        model,
+        section,
+        column,
+        z,
+        SupportMemberId::Primary(element.id),
+    )?;
     if w > 0.0 && material.is_none() {
         return Err(format!("部材 {} の自重材料を解決できません", element.id.0));
     }
@@ -159,7 +188,13 @@ pub(crate) fn secondary_line_weight(
     let (a, b, _) = model
         .secondary_member_axis(member)
         .ok_or_else(|| format!("小梁 {} の耐火被覆算定材軸を解決できません", member.id.0))?;
-    let w = line_weight(model, section, false, a[2].max(b[2]))?;
+    let w = line_weight(
+        model,
+        section,
+        false,
+        a[2].max(b[2]),
+        SupportMemberId::Secondary(member.id),
+    )?;
     if w > 0.0 && material.is_none() {
         return Err(format!("小梁 {} の自重材料を解決できません", member.id.0));
     }

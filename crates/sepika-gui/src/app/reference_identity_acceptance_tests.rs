@@ -359,6 +359,7 @@ impl InternalReference {
         let mut record = SeismicWeightGeneration {
             input_key: vec![],
             output_key: vec![],
+            released_nodes: Vec::new(),
             calculated_weights: vec![],
             automatic_node_stories: Vec::new(),
             automatic_diaphragms: vec![],

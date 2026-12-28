@@ -348,6 +348,7 @@ fn linear_rhs_rejects_inconsistent_element_entries() {
         &reducer,
         &model.load_cases[0],
         Some(&stiffness),
+        None,
     )
     .is_err());
 }
@@ -368,7 +369,7 @@ fn wall_normal_release_retains_loaded_support_balance_without_end_moments() {
     assert!(assemble_linear_rhs(&model, &map, &ledger, &entries)
         .unwrap()
         .is_empty());
-    let (result, reactions) = recover_static(&model, &map, &[], &ledger, &entries).unwrap();
+    let (result, reactions) = recover_static(&model, &map, &[], &ledger, &entries, None).unwrap();
     for reaction in &reactions {
         assert!((reaction[1] + 1000.0).abs() < 1e-8);
         assert!(reaction[5].abs() < 1e-7);
@@ -408,7 +409,7 @@ fn ordinary_fixed_udl_reactions_balance_original_force_and_moment() {
         .map(|(id, b, g)| (*id, b.as_ref(), g.as_slice()))
         .collect();
     let ledger = PhysicalLoadLedger::new(&model, &model.load_cases[0]).unwrap();
-    let (response, reactions) = recover_static(&model, &map, &[], &ledger, &entries).unwrap();
+    let (response, reactions) = recover_static(&model, &map, &[], &ledger, &entries, None).unwrap();
     let supports = response.support_reactions.unwrap();
     assert_eq!(supports.nodes.len(), 2);
     assert!((supports.nodes[0].1[5] + 3e6).abs() < 1e-7);
@@ -474,6 +475,7 @@ fn wall_physical_balance_preserves_normalized_node_order() {
             &u,
             &ledger,
             &[(ElemId(0), &behavior, gdofs.as_slice())],
+            None,
         )
         .unwrap();
         if let Some(expected) = &expected {
@@ -660,6 +662,90 @@ fn make_axial_cantilever() -> Model {
 }
 
 #[test]
+fn 偏心基礎の柱芯換算と実支点反力が一致し回転ばねでは柱芯が沈む() {
+    use sepika_core::model::{Foundation, FoundationKind, SupportSpec};
+    for rigid in [false, true] {
+        for spring in [false, true] {
+            let mut m = make_axial_cantilever();
+            m.load_cases[0].nodal =
+                vec![NodalLoad::manual(NodeId(0), [0., 0., -10000., 0., 0., 0.])];
+            let spec = SupportSpec {
+                restraint: if spring {
+                    Dof6Mask::PINNED
+                } else {
+                    Dof6Mask::FIXED
+                },
+                spring: spring.then_some([0., 0., 0., 1e9, 1e9, 1e9]),
+            };
+            let site = Foundation {
+                center: NodeId(0),
+                support: if rigid { NodeId(2) } else { NodeId(0) },
+                offset_mm: [200., -100.],
+                mark: "S".into(),
+                kind: FoundationKind::Pile,
+            };
+            if rigid {
+                m.nodes[0].restraint = Dof6Mask::FREE;
+                m.nodes.push(Node {
+                    id: site.support,
+                    coord: [200., -100., 0.],
+                    restraint: spec.restraint,
+                    mass: None,
+                    story: None,
+                    support_spring: spec.spring,
+                });
+                m.constraints.push(site.link());
+            } else {
+                m.nodes[0].restraint = spec.restraint;
+                m.nodes[0].support_spring = spec.spring;
+            }
+            m.foundations.specs.insert("S".into(), spec);
+            m.foundations.sites.push(site.clone());
+            let response = linear_static_once(&m, LoadCaseId(1)).unwrap();
+            let r = response.support_reactions.unwrap();
+            assert_eq!(r.nodes.len(), 1);
+            let actual = r.at_foundation(&site).unwrap();
+            for (v, x) in actual.into_iter().zip([0., 0., 10000., 1e6, 2e6, 0.]) {
+                assert!((v - x).abs() < 1e-4, "{v} != {x}");
+            }
+            let dz = if rigid && spring { -0.5 } else { 0. };
+            assert!(
+                (response.disp[0][2] - dz).abs() < 1e-8,
+                "{:?}",
+                response.disp
+            );
+            if !rigid {
+                assert_eq!(r.nodes[0].1[4], 0.);
+            }
+            // 支持位置から柱芯へ (-200,100) mm。柱芯への +X 10 kN で支点に +1 kN·m。
+            m.load_cases[0].nodal[0].values = [10000., 0., 0., 0., 0., 0.];
+            let result = linear_static_once(&m, LoadCaseId(1)).unwrap();
+            let reaction = result
+                .support_reactions
+                .unwrap()
+                .at_foundation(&site)
+                .unwrap();
+            assert!((reaction[5] - 1e6).abs() < 1e-5);
+            let ux_mm = if rigid && spring { 0.1 } else { 0. };
+            assert!((result.disp[0][0] - ux_mm).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+fn 全方向を支点ばねだけで支持する場合も剛体移動と部材伸びを分けて解く() {
+    let mut m = make_axial_cantilever();
+    m.nodes[0].restraint = Dof6Mask::FREE;
+    m.nodes[0].support_spring = Some([500., 500., 500., 1e8, 1e8, 1e8]);
+    let r = segments::solve_segments(&m, LoadCaseId(1)).unwrap();
+    assert!((r.disp[0][0] - 2.).abs() < 1e-8);
+    assert!((r.disp[1][0] - 12.).abs() < 1e-8);
+    assert!((r.support_reactions.unwrap().total_n[0] + 1000.).abs() < 1e-6);
+    m.nodes[0].support_spring = Some([0.; 6]);
+    assert!(segments::solve_segments(&m, LoadCaseId(1)).is_err());
+}
+
+#[test]
 fn test_linear_static_axial_cantilever() {
     let model = make_axial_cantilever();
     let result = linear_static_once(&model, LoadCaseId(1)).unwrap();
@@ -840,6 +926,107 @@ fn test_rigid_zone_affects_analysis() {
         uz0,
         uz1
     );
+}
+
+#[test]
+fn 柱脚の方向別ばねは材の向きと途中節点によらず実下端に一度だけ効く() {
+    use sepika_core::model::{
+        AttachmentPosition, BaseSpringSource, BaseSprings, ColumnBaseKind, ColumnBaseSpec,
+        FrameConnection, MemberBase,
+    };
+    use sepika_core::section_shape::SectionShape;
+    for reversed in [false, true] {
+        for split in [false, true] {
+            let mut m = make_axial_cantilever();
+            m.nodes[1].coord = [0., 0., 1000.];
+            m.materials[0].young = 205000.;
+            m.sections[0].frame_use = Some(FrameSectionUse::Column);
+            m.sections[0].shape = Some(SectionShape::SteelPipe {
+                outer_dia: 100.,
+                thick: 5.,
+            });
+            m.elements[0].local_axis.ref_vector = [1., 0., 0.];
+            m.load_cases[0].nodal[0].values = [1000., 2000., 0., 0., 0., 3000000.];
+            if reversed {
+                m.elements[0].nodes.reverse();
+            }
+            if split {
+                let mut n = m.nodes[1].clone();
+                n.id = NodeId(2);
+                n.coord[2] = 500.;
+                m.nodes.push(n);
+                m.frame_connections.push(FrameConnection::Attachment {
+                    host: ElemId(0),
+                    node: NodeId(2),
+                    position: AttachmentPosition::Ratio(0.5),
+                    generated: false,
+                });
+            }
+            let run = |m: &Model| segments::solve_segments(m, LoadCaseId(1)).unwrap();
+            let reference = run(&m);
+            m.column_bases.push(ColumnBaseSpec {
+                mark: "B".into(),
+                kind: ColumnBaseKind::Exposed,
+                product: None,
+                anchors: None,
+                detail_mm: None,
+                plate_mm: None,
+                springs: Some(BaseSprings {
+                    source: BaseSpringSource::Direct,
+                    bending_nmm_rad: [1e9, 2e9],
+                }),
+            });
+            m.member_bases.push(MemberBase {
+                elem: ElemId(0),
+                mark: Some("B".into()),
+                apply_springs: false,
+            });
+            assert_eq!(run(&m).disp, reference.disp);
+            m.member_bases[0].apply_springs = true;
+            assert!(m.check_frame_analysis().is_err());
+            let result = run(&m);
+            // 高さ1 m。水平力からの柱脚曲げは X 軸まわり −2 kN·m、Y 軸まわり +1 kN·m。
+            for (i, delta) in [(0, 0.5), (1, 2.), (3, -0.002), (4, 0.0005), (5, 0.)] {
+                let diff = result.disp[1][i] - reference.disp[1][i];
+                assert!(
+                    (diff - delta).abs() < 1e-6,
+                    "{reversed} {split} {i}: {diff}"
+                );
+            }
+            let r = result.support_reactions.unwrap().nodes[0].1;
+            for (v, x) in r.into_iter().zip([-1000., -2000., 0., 2e6, -1e6, -3e6]) {
+                assert!((v - x).abs() < 1e-3, "{v} != {x}");
+            }
+            m.elements[0].end_cond[usize::from(reversed)] =
+                EndCondition::SemiRigid { k_theta: 3e9 };
+            let semi = run(&m);
+            assert!((semi.disp[1][5] - reference.disp[1][5] - 0.001).abs() < 1e-9);
+            for i in 0..5 {
+                assert!((semi.disp[1][i] - result.disp[1][i]).abs() < 1e-6);
+            }
+
+            m.elements[0].end_cond = [EndCondition::Fixed; 2];
+            m.load_cases[0].nodal.clear();
+            m.load_cases[0].member = vec![MemberLoad::manual(
+                ElemId(0),
+                [1., 0., 0.],
+                MemberLoadKind::Distributed {
+                    a: 0.,
+                    b: 1000.,
+                    w1: 2.,
+                    w2: 2.,
+                },
+            )];
+            let distributed = run(&m);
+            let r = distributed.support_reactions.unwrap().nodes[0].1;
+            assert!((r[0] + 2000.).abs() < 1e-3);
+            assert!((r[4] + 1e6).abs() < 1e-3);
+            m.member_bases[0].apply_springs = false;
+            let fixed = run(&m);
+            assert!((distributed.disp[1][0] - fixed.disp[1][0] - 0.5).abs() < 1e-6);
+            assert!((distributed.disp[1][4] - fixed.disp[1][4] - 0.0005).abs() < 1e-9);
+        }
+    }
 }
 
 #[test]
@@ -1908,7 +2095,7 @@ fn eccentric_member_load_reactions_keep_transfer_moment_after_end_releases_and_r
                             .collect();
                         let ledger = PhysicalLoadLedger::new(&model, &model.load_cases[0]).unwrap();
                         let (result, reactions) =
-                            recover_static(&model, &map, &[], &ledger, &entries).unwrap();
+                            recover_static(&model, &map, &[], &ledger, &entries, None).unwrap();
                         for reaction in reactions {
                             assert!((reaction[0] + 1000.0).abs() < 1e-7, "{reaction:?}");
                             assert!((reaction[4] + 1000.0 * e).abs() < 1e-7, "{reaction:?}");
@@ -2327,7 +2514,9 @@ fn timoshenko_point_load_matches_split_beam_reactions_and_support_rotations() {
                                 }
                             }
                         }
-                        recover_static(m, &map, &u, &ledger, &entries).unwrap().1
+                        recover_static(m, &map, &u, &ledger, &entries, None)
+                            .unwrap()
+                            .1
                     };
                     let actual_reactions = reactions(&one, &actual);
                     let expected = reactions(&split, &reference);

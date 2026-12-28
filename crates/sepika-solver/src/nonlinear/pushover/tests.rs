@@ -2520,6 +2520,7 @@ fn shear_recording_matches_each_column_end_with_its_own_force_and_hoops() {
                 a: a_mm,
                 p: 330_000.0,
             },
+            wall_arm_mm: [0.; 3],
             extent: Default::default(),
             name: String::new(),
             source: Default::default(),

@@ -320,7 +320,33 @@ pub fn prepare_model(
     design_period: Option<f64>,
     initialize_stories: bool,
 ) -> Result<PrepareReport, JobError> {
-    prepare_model_for_load_sync(model, settings, design_period, initialize_stories, None).0
+    prepare_model_for_load_sync(
+        model,
+        settings,
+        design_period,
+        initialize_stories,
+        None,
+        ValidationScope::Analysis,
+    )
+    .0
+}
+
+pub(crate) fn prepare_linear_members(
+    model: &mut Model,
+    settings: &AnalysisSettings,
+) -> Result<PrepareReport, JobError> {
+    model
+        .prepare_girder_profiles()
+        .map_err(JobError::InvalidInput)?;
+    prepare_model_for_load_sync(
+        model,
+        settings,
+        None,
+        false,
+        None,
+        ValidationScope::Segments,
+    )
+    .0
 }
 
 /// 荷重同期で割当領域の再構築前に必要な入力を検証する。キャッシュ利用時も必要。
@@ -331,18 +357,24 @@ pub fn validate_load_sync_inputs(model: &Model) -> Result<(), String> {
 enum ValidationScope {
     LoadSync,
     Analysis,
+    Segments,
 }
 
 fn validate_inputs(model: &Model, scope: ValidationScope) -> Result<(), String> {
+    if matches!(scope, ValidationScope::Segments) {
+        model.linear_frame_topology()?;
+    } else {
+        model.check_frame_analysis()?;
+    }
     sepika_design_jp::floor_bolt::validate_beam_bolt_inputs(model)?;
-    if matches!(scope, ValidationScope::Analysis) {
+    if !matches!(scope, ValidationScope::LoadSync) {
         model.validate_wall_plate_openings()?;
         model.validate_load_case_ids()?;
         model.validate_standard_seismic_cases()?;
         model.validate_wall_primary_materials()?;
     }
     validate_panel_generation_references(model)?;
-    if matches!(scope, ValidationScope::Analysis) {
+    if !matches!(scope, ValidationScope::LoadSync) {
         model.validate_member_load_directions()?;
         model
             .validate_frame_node_counts()
@@ -350,7 +382,7 @@ fn validate_inputs(model: &Model, scope: ValidationScope) -> Result<(), String> 
         model.validate_section_uses().map_err(|e| e.to_string())?;
     }
     model.validate_local_frames()?;
-    if matches!(scope, ValidationScope::Analysis) {
+    if !matches!(scope, ValidationScope::LoadSync) {
         model
             .validate_section_properties()
             .map_err(|e| e.to_string())?;
@@ -435,6 +467,7 @@ impl<'a> LoadSync<'a> {
             design_period,
             initialize_stories,
             Some(self.assigned),
+            ValidationScope::Analysis,
         );
         LoadSyncResult {
             model,
@@ -463,10 +496,9 @@ fn prepare_model_for_load_sync(
     design_period: Option<f64>,
     initialize_stories: bool,
     assigned: Option<Model>,
+    scope: ValidationScope,
 ) -> (Result<PrepareReport, JobError>, Vec<(LoadCaseId, String)>) {
-    if let Err(error) =
-        validate_inputs(model, ValidationScope::Analysis).map_err(JobError::InvalidInput)
-    {
+    if let Err(error) = validate_inputs(model, scope).map_err(JobError::InvalidInput) {
         return (Err(error), Vec::new());
     }
     let story_inputs = if initialize_stories || !model.stories.is_empty() {
@@ -592,6 +624,9 @@ fn prepare_work_model(
             ),
             Err(error) => {
                 let reason = format!("地震用重量を再生成できません: {error}");
+                if model.story_plans.iter().any(|p| p.groups.is_some()) {
+                    return Err(JobError::InvalidInput(reason));
+                }
                 invalidate_generated_weights(model);
                 for name in [
                     sepika_core::model::EX_CASE_NAME,
@@ -718,6 +753,7 @@ fn invalidate_generated_weights(model: &mut Model) {
         sepika_core::model::SeismicWeightGeneration {
             input_key: Vec::new(),
             output_key: Vec::new(),
+            released_nodes: Vec::new(),
             calculated_weights: Vec::new(),
             automatic_node_stories: Vec::new(),
             automatic_diaphragms: Vec::new(),
@@ -727,6 +763,7 @@ fn invalidate_generated_weights(model: &mut Model) {
     record.input_key.clear();
     record.output_key.clear();
     record.calculated_weights.clear();
+    record.released_nodes.clear();
 }
 
 /// 失敗した準備で旧自動地震力を使用させない。手入力荷重は保持する。
@@ -741,7 +778,7 @@ pub fn clear_standard_seismic_auto(model: &mut Model) {
 
 #[cfg(test)]
 #[path = "../tests/fixtures/steel_panel_model.rs"]
-mod steel_panel_fixture;
+pub(crate) mod steel_panel_fixture;
 
 #[cfg(test)]
 mod tests {
@@ -754,6 +791,35 @@ mod tests {
     use sepika_core::section_shape::SectionShape;
 
     use super::steel_panel_fixture::steel_panel_model;
+
+    #[test]
+    fn 中間節点を含む大梁を未分割のまま準備計算や検定に渡さない() {
+        use sepika_core::model::{AttachmentPosition, FrameConnection};
+        let mut model = steel_panel_model();
+        let mut point = model.nodes[0].clone();
+        point.coord = [2400., 0., 3000.];
+        point.id = NodeId(4);
+        model.nodes.push(point);
+        model.frame_connections.push(FrameConnection::Attachment {
+            host: ElemId(2),
+            node: NodeId(4),
+            position: AttachmentPosition::FromI(2400.),
+            generated: true,
+        });
+        let reason = validate_load_sync_inputs(&model).unwrap_err();
+        assert!(reason.contains("未検証"));
+        assert_eq!(
+            crate::member_design::prepare_design(&mut model, true).unwrap_err(),
+            reason
+        );
+        let err = prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None);
+        assert!(matches!(err,Err(JobError::InvalidInput(s)) if s==reason));
+        assert_eq!((model.elements.len(), model.nodes.len()), (3, 5));
+        assert_eq!(
+            model.frame_topology().unwrap().segments[&ElemId(2)][1].range_mm,
+            [2400., 6000.]
+        );
+    }
 
     #[test]
     fn load_sync_tracks_manual_and_generated_loads_and_only_uses_the_precise_period() {
@@ -1102,6 +1168,7 @@ mod tests {
                     Some(sepika_core::model::SeismicWeightGeneration {
                         input_key: vec![1, 2],
                         output_key: vec![3, 4],
+                        released_nodes: Vec::new(),
                         calculated_weights: vec![(sepika_core::ids::StoryId(0), 1234.0)],
                         automatic_node_stories: Vec::new(),
                         automatic_diaphragms: vec![],

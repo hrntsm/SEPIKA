@@ -16,6 +16,9 @@ struct ElasticLoadCheckpoint {
     state: ElasticLoadState,
     end_cond: [EndCondition; 2],
     torsion_release: [bool; 2],
+    #[serde(default)]
+    column_base: Option<(usize, sepika_core::model::BaseSprings)>,
+    post_restraints: Option<[[bool; 6]; 2]>,
     wall_connection: Option<ReleaseConnection>,
 }
 
@@ -73,6 +76,8 @@ impl BeamElement {
         let checkpoint: ElasticLoadCheckpoint = bincode::deserialize(data)
             .map_err(|error| CheckpointError::Decode(error.to_string()))?;
         if checkpoint.end_cond != self.end_cond
+            || checkpoint.column_base != self.column_base
+            || checkpoint.post_restraints != self.post_restraints
             || checkpoint.torsion_release != self.torsion_release
             || checkpoint.wall_connection != connection
         {
@@ -102,6 +107,8 @@ impl BeamElement {
             state: self.elastic_load_state(),
             end_cond: self.end_cond,
             torsion_release: self.torsion_release,
+            column_base: self.column_base,
+            post_restraints: self.post_restraints,
             wall_connection: connection,
         })
         .expect("serialize checkpoint")

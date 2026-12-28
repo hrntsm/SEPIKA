@@ -1,0 +1,235 @@
+use super::*;
+
+impl Controls<'_, '_> {
+    pub(super) fn plane(&self, view: View, sheet: &Sheet, drag: Option<&WindowPick>) -> Div {
+        let c = self.c;
+        let s = self.s;
+        let r = sheet.rect;
+        let mut bar = row()
+            .absolute()
+            .top(px(0.))
+            .w_full()
+            .px(px(7.))
+            .h(px(SHEET_HEADER))
+            .border_b_1()
+            .border_color(rgb(c.line))
+            .bg(rgb(WHITE))
+            .child(
+                bold(match view {
+                    View::Plan => format!("{}　伏図", s.project.level(s.level)),
+                    View::Orbit => "立体図".into(),
+                    View::Elevation => format!("{}　軸組図", s.project.axis(s.axis)),
+                })
+                .text_color(rgb(c.bar)),
+            );
+        let steps = match view {
+            View::Plan => Some((
+                s.level,
+                s.project.model().stories.len(),
+                Action::Level as fn(usize) -> Action,
+            )),
+            View::Elevation => Some((
+                s.axis,
+                s.project.axes.len(),
+                Action::Axis as fn(usize) -> Action,
+            )),
+            _ => None,
+        };
+        if let Some((n, len, change)) = steps
+            && len > 1
+            && r.w > 170.
+        {
+            bar = bar
+                .child(
+                    self.button("−", change(n.saturating_sub(1)), false)
+                        .bg(rgb(c.rail)),
+                )
+                .child(
+                    self.button("＋", change((n + 1).min(len - 1)), false)
+                        .bg(rgb(c.rail)),
+                );
+        }
+        if r.w > 720. {
+            for item in View::ALL {
+                bar = bar.child(self.button(item.title(), Action::View(item), view == item));
+            }
+        }
+        bar = bar.child(spacer());
+        if r.w > 255. && s.active_plot().is_none() && s.stage != 4 {
+            bar = bar.child(self.button("実断面", Action::Profiles, s.profiles))
+        }
+        if r.w > 430. {
+            for (i, name) in ["建物", "解析モデル", "重ね"].into_iter().enumerate() {
+                bar = bar.child(self.button(name, Action::Layer(i), s.layer == i));
+            }
+        }
+        let center = r.center();
+        let mut canvas = at(0., SHEET_HEADER, r.w, r.h)
+            .id(("sheet", view as usize))
+            .overflow_hidden()
+            .bg(rgb(c.paper))
+            .on_scroll(self.cx.listener(move |shell, e: &ScrollEvent, _, cx| {
+                if shell.picking.is_some() {
+                    return;
+                }
+                let delta = match e.delta {
+                    ScrollDelta::Lines(d) => d.y,
+                    ScrollDelta::Pixels(d) => f32::from(d.y) / 28.,
+                };
+                shell.state.cameras[view as usize].scale_at(
+                    offset(xy(e.position), center),
+                    delta.clamp(-10., 10.) * 0.12,
+                );
+                shell.dirty = true;
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                self.cx.listener(move |shell, e: &MouseDownEvent, _, _| {
+                    let start = xy(e.position);
+                    shell.drag = Some(Drag {
+                        view,
+                        start,
+                        last: start,
+                        center,
+                        moved: false,
+                    });
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                self.cx.listener(move |shell, e: &MouseDownEvent, _, cx| {
+                    let start = xy(e.position);
+                    if shell.loading || shell.editor.guard.is_some() {
+                        return;
+                    }
+                    if shell.editor.drawing() {
+                        let result = shell.draw_click(view, start);
+                        shell.note_build(result, cx);
+                        return;
+                    }
+                    shell.picking = Some(WindowPick {
+                        view,
+                        start,
+                        end: start,
+                        mode: Selection::modifiers(e.modifiers.shift, e.modifiers.control),
+                    });
+                    cx.notify();
+                }),
+            );
+        for note in &sheet.notes {
+            let selected = note.member.is_some_and(|id| s.selection.contains(&id));
+            let w = if note.axis {
+                (note.name.chars().count() as f32 * 8. + 7.).max(24.)
+            } else if note.splice {
+                (note.name.chars().count() as f32 * 11. + 8.).clamp(60., 130.)
+            } else if selected {
+                42.
+            } else {
+                40.
+            };
+            let h = if note.axis { 24. } else { 18. };
+            canvas = canvas.child(
+                at(
+                    note.point[0] - r.x - w / 2.,
+                    note.point[1] - r.y - h / 2.,
+                    w,
+                    h,
+                )
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.5))
+                .when(note.splice, |d| {
+                    d.rounded(px(5.)).bg(rgb(c.paper)).text_color(rgb(0xb65c2e))
+                })
+                .when(selected, |d| {
+                    d.rounded(px(5.)).bg(rgb(ORANGE)).text_color(rgb(WHITE))
+                })
+                .when(note.axis, |d| {
+                    d.rounded(px(12.))
+                        .border_1()
+                        .border_color(rgb(c.accent))
+                        .bg(rgb(WHITE))
+                })
+                .truncate()
+                .child(note.name.clone()),
+            );
+        }
+        for (point, text, ink) in &sheet.values {
+            canvas = canvas.child(
+                at(point[0] - r.x - 29., point[1] - r.y - 9., 58., 18.)
+                    .text_size(px(11.))
+                    .text_center()
+                    .rounded(px(5.))
+                    .bg(rgb(WHITE))
+                    .text_color(rgb(*ink))
+                    .child(text.clone()),
+            );
+        }
+        if matches!(s.stage, 3 | 4) {
+            let legend = if s.stage == 4 && s.ratios().is_none() {
+                "検定比図　結果なし".to_owned()
+            } else if s.stage == 3 && s.project.linear.is_none() {
+                "未計算　DLを計算 または solve ケース名".to_owned()
+            } else {
+                sheet.legend.clone()
+            };
+            canvas = canvas.child(
+                at(8., 6., (r.w - 16.).clamp(1., 360.), 21.)
+                    .bg(rgb(c.mint))
+                    .text_color(rgb(c.bar))
+                    .text_size(px(11.5))
+                    .px(px(6.))
+                    .rounded(px(6.))
+                    .truncate()
+                    .child(legend),
+            );
+        }
+        if let Some(d) = drag.filter(|d| d.view == view && d.moved()) {
+            let box_ = pick::region(d.start, d.end);
+            let cross = d.end[0] < d.start[0];
+            let color = if cross { 0x187451 } else { 0x3471ab };
+            canvas = canvas
+                .child(
+                    at(box_.x - r.x, box_.y - r.y, box_.w, box_.h)
+                        .border_1()
+                        .border_color(rgb(color))
+                        .bg(gpui::rgba((color << 8) | 27)),
+                )
+                .child(
+                    at(8., 8., 120., 23.)
+                        .px(px(6.))
+                        .rounded(px(7.))
+                        .bg(rgb(color))
+                        .text_color(rgb(WHITE))
+                        .child(format!(
+                            "{}{}",
+                            if s.through { "貫通・" } else { "" },
+                            if cross {
+                                "交差選択"
+                            } else {
+                                "完全包含"
+                            }
+                        )),
+                );
+        }
+        if sheet.shapes.is_empty() && !self.editor.drawing() {
+            canvas = canvas.child(
+                at(8., r.h / 2. - 12., r.w - 16., 24.)
+                    .text_center()
+                    .child("表示対象がありません"),
+            );
+        }
+        canvas = canvas.child(at(10., r.h - 21., 165., 20.).text_size(px(11.)).child(
+            if s.through {
+                "貫通選択"
+            } else {
+                "通常選択"
+            },
+        ));
+        at(r.x, HEADER, r.w, r.h + SHEET_HEADER)
+            .child(bar)
+            .child(canvas)
+    }
+}

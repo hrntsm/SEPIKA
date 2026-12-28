@@ -56,7 +56,7 @@ pub(crate) fn check_brace(
                 kind: CheckKind::Axial,
                 ratio,
                 detail: format!(
-                    "σc={:.4} N/mm², fc={:.4} N/mm², λ={:.3}",
+                    "σc={:.4} N/mm², fc={:.4} N/mm², λ={:.3}　座屈長さ 強軸 {lk_y_resolved:.1} mm・弱軸 {lk_z_resolved:.1} mm",
                     sigma_c, fc_val, lambda
                 ),
             }],

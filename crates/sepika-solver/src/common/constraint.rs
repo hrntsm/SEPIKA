@@ -15,6 +15,11 @@ pub struct Reducer {
     indep_free: Vec<usize>,
 }
 
+/// 実支持位置から柱芯への剛体変位変換の並進・回転連成項（行、列、mm）。
+pub(crate) fn foundation_terms([x, y]: [f64; 2]) -> [(usize, usize, f64); 4] {
+    [(0, 5, y), (1, 5, -x), (2, 3, -y), (2, 4, x)]
+}
+
 impl Reducer {
     /// 自由度が 1 つもないモデル向けの空の縮約（全長 0）。
     pub fn empty() -> Self {
@@ -165,10 +170,24 @@ impl Reducer {
                             let mg = mi * DOF_PER_NODE + d;
                             if let Some(sa) = dofmap.active(sg) {
                                 let s_idx = sa as usize;
-                                let row = match dofmap.active(mg) {
+                                let mut row = match dofmap.active(mg) {
                                     Some(ma) => vec![(ma as usize, 1.0)],
                                     None => Vec::new(),
                                 };
+                                if let Some(site) = model
+                                    .foundations
+                                    .at(*master)
+                                    .filter(|f| f.rigid() && f.center == slave)
+                                {
+                                    for (r, col, v) in foundation_terms(site.offset_mm) {
+                                        if r == d && v != 0. {
+                                            if let Some(j) = dofmap.active(mi * DOF_PER_NODE + col)
+                                            {
+                                                row.push((j as usize, v));
+                                            }
+                                        }
+                                    }
+                                }
                                 t_rows[s_idx] = row;
                                 row_assigned(s_idx, Some(&t_rows[s_idx]));
                             }
@@ -188,6 +207,10 @@ impl Reducer {
                 let master_rz = dofmap.active(mi * DOF_PER_NODE + Dof::Rz as usize);
                 for &slave in slaves {
                     let si = slave.index();
+                    // 柱芯の変位は同じ剛床に属する実支点を介して決まる。柱芯の変換行は上書きしない。
+                    if model.foundations.rigid_center(slave) {
+                        continue;
+                    }
                     let Some(slave) = model.nodes.get(si) else {
                         continue;
                     };

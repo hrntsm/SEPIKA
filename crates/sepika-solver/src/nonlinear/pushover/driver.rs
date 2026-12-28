@@ -233,6 +233,9 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
         .validate_member_load_directions()
         .map_err(PushoverError::InvalidInput)?;
     model
+        .check_frame_analysis()
+        .map_err(PushoverError::InvalidInput)?;
+    model
         .validate_local_frames()
         .map_err(PushoverError::InvalidInput)?;
     model

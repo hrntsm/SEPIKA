@@ -1,6 +1,8 @@
 # 床板・壁版は割当領域へ割り当てる形式に限る
 
-Status: accepted
+Status: partially superseded by ADR-0332（大梁が支持する張出し床板）
+
+新デスクトップ版で大梁が支持する張出し床板は [ADR 0332](0332-edge-slabs.md) により対象を限定して追加した。
 
 Related: [#2061](https://github.com/hrntsm/SEPIKA/issues/2061)、[#2062](https://github.com/hrntsm/SEPIKA/issues/2062)、[#2063](https://github.com/hrntsm/SEPIKA/issues/2063)
 

@@ -2,6 +2,26 @@
 
 use super::*;
 use sepika_core::ids::*;
+use sepika_core::model::FrameConnection;
+
+pub struct SetFrameConnections(pub Vec<FrameConnection>);
+
+impl EditCommand for SetFrameConnections {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        if self.0 == model.frame_connections {
+            return Box::new(Noop);
+        }
+        let old = std::mem::replace(&mut model.frame_connections, self.0.clone());
+        if let Err(reason) = model.validate_frame_connections() {
+            model.frame_connections = old;
+            return Box::new(RejectedEdit(reason));
+        }
+        Box::new(Self(old))
+    }
+    fn label(&self) -> &str {
+        "部材の接続条件変更"
+    }
+}
 use sepika_core::model::{
     FloorPlateAssignmentRegions, FloorRegion, SecondaryMember, SecondaryMemberEnds, Slab,
     SupportMemberId, WallPlate, WallPlateAssignmentRegions, WallRegion,
@@ -12,6 +32,7 @@ use sepika_core::model::{
 /// 再構築が変更しうる派生データ（床領域・壁領域・割当領域・版）を退避する。
 #[derive(Clone)]
 struct AssignmentTopology {
+    connections: Vec<FrameConnection>,
     irregularity: sepika_core::model::IrregularitySettings,
     floor_regions: Vec<FloorRegion>,
     wall_regions: Vec<WallRegion>,
@@ -26,6 +47,7 @@ struct AssignmentTopology {
 impl AssignmentTopology {
     fn capture(model: &Model) -> Self {
         Self {
+            connections: model.frame_connections.clone(),
             floor_regions: model.floor_regions.clone(),
             irregularity: model.stress_cfg.irregularity.clone(),
             wall_regions: model.wall_regions.clone(),
@@ -39,6 +61,7 @@ impl AssignmentTopology {
     }
 
     fn restore(self, model: &mut Model) {
+        model.frame_connections = self.connections;
         model.floor_regions = self.floor_regions;
         model.stress_cfg.irregularity = self.irregularity;
         model.wall_regions = self.wall_regions;
@@ -106,6 +129,12 @@ pub(crate) fn validate_coordinate_loads(before: &Model, after: &Model) -> Result
             }) {
                 continue;
             }
+            if matches!(
+                load.extent,
+                sepika_core::model::MemberLoadExtent::Following { .. }
+            ) {
+                continue;
+            }
             let length_mm = after.member_length(elem);
             if let Err(reason) = load.validate_extent(length_mm) {
                 return Err(format!(
@@ -118,7 +147,39 @@ pub(crate) fn validate_coordinate_loads(before: &Model, after: &Model) -> Result
     Ok(())
 }
 
+pub(crate) fn refresh_full_length_loads(
+    model: &mut Model,
+    changed: impl Fn(NodeId) -> bool,
+) -> Vec<(usize, usize, sepika_core::model::MemberLoad)> {
+    use sepika_core::model::{LoadSource, MemberLoadExtent, MemberLoadKind};
+    let lengths: std::collections::HashMap<_, _> = model
+        .elements
+        .iter()
+        .filter(|e| e.nodes.iter().copied().any(&changed))
+        .map(|e| (e.id, model.member_length(e)))
+        .collect();
+    let mut loads = Vec::new();
+    for (case, lc) in model.load_cases.iter_mut().enumerate() {
+        for (index, load) in lc.member.iter_mut().enumerate() {
+            if load.source == LoadSource::Manual
+                && load.extent == MemberLoadExtent::FullLengthUniform
+            {
+                if let Some(&length_mm) = lengths.get(&load.elem) {
+                    loads.push((case, index, load.clone()));
+                    if let MemberLoadKind::Distributed { a, b, .. } = &mut load.kind {
+                        *a = 0.0;
+                        *b = length_mm;
+                    }
+                }
+            }
+        }
+    }
+
+    loads
+}
+
 struct RestoreNodeCoord {
+    following: Vec<(NodeId, [f64; 3])>,
     node: NodeId,
     coord: [f64; 3],
     loads: Vec<(usize, usize, sepika_core::model::MemberLoad)>,
@@ -128,6 +189,11 @@ struct RestoreNodeCoord {
 impl EditCommand for RestoreNodeCoord {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         let redo = RestoreNodeCoord {
+            following: self
+                .following
+                .iter()
+                .map(|(n, _)| (*n, model.nodes[n.index()].coord))
+                .collect(),
             node: self.node,
             coord: model.nodes[self.node.index()].coord,
             loads: self
@@ -144,6 +210,9 @@ impl EditCommand for RestoreNodeCoord {
             topology: AssignmentTopology::capture(model),
         };
         model.nodes[self.node.index()].coord = self.coord;
+        for &(n, coord) in &self.following {
+            model.nodes[n.index()].coord = coord
+        }
         for (case, index, load) in &self.loads {
             model.load_cases[*case].member[*index] = load.clone();
         }
@@ -188,37 +257,34 @@ impl EditCommand for SetNodeCoord {
         if let Err(reason) = model.validate_assignment_region_identity() {
             return Box::new(RejectedEdit(reason));
         }
-        use sepika_core::model::{LoadSource, MemberLoadExtent, MemberLoadKind};
         let idx = self.node.index();
         if idx >= model.nodes.len() || model.nodes[idx].id != self.node {
             return Box::new(Noop);
         }
         let old_coord = model.nodes[idx].coord;
+        if model
+            .frame_connections
+            .iter()
+            .any(|c| matches!(c,FrameConnection::Attachment{node,..} if *node==self.node))
+        {
+            return Box::new(RejectedEdit(
+                "取付節点は基準位置を変更するか、接続を解除してから移動してください".into(),
+            ));
+        }
         let topology = AssignmentTopology::capture(model);
         model.nodes[idx].coord = self.coord;
-        let lengths: std::collections::HashMap<_, _> = model
-            .elements
-            .iter()
-            .filter(|e| e.nodes.contains(&self.node))
-            .map(|e| (e.id, model.member_length(e)))
-            .collect();
-        let mut loads = Vec::new();
-        for (case, lc) in model.load_cases.iter_mut().enumerate() {
-            for (index, load) in lc.member.iter_mut().enumerate() {
-                if load.source == LoadSource::Manual
-                    && load.extent == MemberLoadExtent::FullLengthUniform
-                {
-                    if let Some(&length_mm) = lengths.get(&load.elem) {
-                        loads.push((case, index, load.clone()));
-                        if let MemberLoadKind::Distributed { a, b, .. } = &mut load.kind {
-                            *a = 0.0;
-                            *b = length_mm;
-                        }
-                    }
-                }
-            }
+        let following = match model.follow_attachments() {
+            Ok(v) => v,
+            Err(reason) => return Box::new(RejectedEdit(reason)),
+        };
+        if let Err(reason) = model.validate_frame_connections() {
+            return Box::new(RejectedEdit(reason));
         }
+        let loads = refresh_full_length_loads(model, |n| {
+            n == self.node || following.iter().any(|(id, _)| *id == n)
+        });
         Box::new(RestoreNodeCoord {
+            following,
             node: self.node,
             coord: old_coord,
             loads,
@@ -336,6 +402,10 @@ impl EditCommand for DeleteNode {
             return Box::new(Noop);
         }
         if model.elements.iter().any(|e| e.nodes.contains(&self.id))
+            || model
+                .frame_connections
+                .iter()
+                .any(|c| matches!(c,FrameConnection::Attachment{node,..} if *node==self.id))
             || model.node_referenced_by_regions_or_plates(self.id)
         {
             return Box::new(Noop);
@@ -633,6 +703,36 @@ fn detached_secondary_ends(
         .collect()
 }
 
+struct RestoreMemberAndNodes {
+    member: ElemId,
+    children: CompositeCommand,
+}
+
+impl EditCommand for RestoreMemberAndNodes {
+    fn label(&self) -> &str {
+        "取付材と節点を復元"
+    }
+    fn changes_assignment_boundaries(&self) -> bool {
+        true
+    }
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let mut candidate = model.clone();
+        let inverse = self.apply_candidate(&mut candidate);
+        if inverse.rejection().is_none() {
+            *model = candidate
+        }
+        inverse
+    }
+    fn apply_candidate(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let inverse = self.children.apply_candidate(model);
+        if inverse.rejection().is_some() {
+            return inverse;
+        }
+        // 再削除時は復元後の参照関係を基に自動節点の要否を判定する。
+        Box::new(DeleteMember { id: self.member })
+    }
+}
+
 impl EditCommand for DeleteMember {
     fn changes_assignment_boundaries(&self) -> bool {
         true
@@ -663,6 +763,15 @@ impl EditCommand for DeleteMember {
             return Box::new(RejectedEdit(reason));
         }
         let idx = self.id.index();
+        if model
+            .load_cases
+            .iter()
+            .flat_map(|lc| &lc.member)
+            .flat_map(|l| l.extent.positions())
+            .any(|p| matches!(p,sepika_core::model::LoadPosition::Member(id) if *id==self.id))
+        {
+            return Box::new(RejectedEdit("部材荷重の位置指定を解除してください".into()));
+        }
         if idx >= model.elements.len() || model.elements[idx].id != self.id {
             return Box::new(Noop);
         }
@@ -671,6 +780,15 @@ impl EditCommand for DeleteMember {
         }
         if let Err(error) = model.validate_damper_attr_refs() {
             return Box::new(RejectedEdit(error.to_string()));
+        }
+        if model
+            .edge_slabs
+            .iter()
+            .any(|slab| slab.supports().any(|id| id == self.id))
+        {
+            return Box::new(RejectedEdit(
+                "支持梁を削除する前に張出し床板を解除してください".into(),
+            ));
         }
         let detached = match detached_secondary_ends(model, self.id) {
             Ok(detached) => detached,
@@ -709,7 +827,65 @@ impl EditCommand for DeleteMember {
                 .iter()
                 .any(|edge| lost_supports.contains(&edge.support))
         });
+        if model
+            .frame_connections
+            .iter()
+            .any(|c| matches!(c,FrameConnection::Attachment{host,..} if *host==self.id))
+        {
+            return Box::new(RejectedEdit(
+                "取付先を削除する前に、取付材の接続を解除してください".into(),
+            ));
+        }
         let removed = model.elements.remove(idx);
+        model.frame_connections.retain(|c| {
+            !matches!(c,FrameConnection::Post{member,..} if *member==self.id) && !matches!(
+                c,FrameConnection::Crossing{members,..} | FrameConnection::BracePair{members,..} if members.contains(&self.id)
+            )
+        });
+        let mut restore: Vec<Box<dyn EditCommand>> = Vec::new();
+        let mut nodes = removed.nodes.to_vec();
+        nodes.sort_unstable();
+        nodes.dedup();
+        for node in nodes.into_iter().rev() {
+            let Some(index) = model
+                .frame_connections
+                .iter()
+                .position(|c| matches!(c,FrameConnection::Attachment{node:n,..} if *n==node))
+            else {
+                continue;
+            };
+            let generated = matches!(
+                model.frame_connections[index],
+                FrameConnection::Attachment {
+                    generated: true,
+                    ..
+                }
+            );
+            if model.elements.iter().any(|e| e.nodes.contains(&node)) {
+                continue;
+            }
+            let n = &model.nodes[node.index()];
+            if n.restraint != sepika_core::dof::Dof6Mask::FREE
+                || n.mass.is_some()
+                || n.support_spring.is_some()
+            {
+                continue;
+            }
+            // 自身の ID と取付条件以外に節点荷重・拘束などの参照があれば維持する。
+            let mut refs = 0;
+            model.visit_node_ids(|id| refs += usize::from(*id == node));
+            if refs != 2 {
+                continue;
+            }
+            model.frame_connections.remove(index);
+            if generated {
+                let undo = DeleteNode { id: node }.apply(model);
+                if undo.is_noop() || undo.rejection().is_some() {
+                    return Box::new(RejectedEdit("自動節点の参照を解消できません".into()));
+                }
+                restore.push(undo)
+            }
+        }
         for id in model.stress_cfg.irregularity.reference_columns_mut() {
             if *id == self.id {
                 *id = ElemId(u32::MAX);
@@ -720,14 +896,26 @@ impl EditCommand for DeleteMember {
                 id.0 -= 1;
             }
         });
+        restore.reverse();
+        restore.push(Box::new(InsertMember {
+            index: idx,
+            elem: removed,
+            member_loads: removed_loads,
+            elem_attrs: removed_attrs,
+        }));
         Box::new(RestoreAssignmentTopology {
             snapshot,
-            inverse: Box::new(InsertMember {
-                index: idx,
-                elem: removed,
-                member_loads: removed_loads,
-                elem_attrs: removed_attrs,
-            }),
+            inverse: if restore.len() == 1 {
+                restore.pop().unwrap()
+            } else {
+                Box::new(RestoreMemberAndNodes {
+                    member: self.id,
+                    children: CompositeCommand {
+                        label: "部材と取付節点の復元".into(),
+                        children: restore,
+                    },
+                })
+            },
         })
     }
 

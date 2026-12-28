@@ -108,10 +108,11 @@ fn condense_expanded(
 
     let nb = releases.len();
     let n = NA + nb;
-    debug_assert!(
-        n <= 18,
-        "condense_end_releases: 解放自由度は両端の回転 6 まで"
-    );
+    // 安定した線材で独立な解放は最大6。両端ねじり自由の共通回転を除去する前は7。
+    const MAX: usize = 19;
+    if n > MAX {
+        return None;
+    }
     debug_assert!(
         releases.iter().all(|&(r, _)| r < NA),
         "condense_end_releases: 解放自由度が要素自由度の範囲外"
@@ -133,7 +134,7 @@ fn condense_expanded(
     tr[7][11] = -lj;
     tr[8][10] = zj;
 
-    let mut e = [[0.0_f64; 18]; 12];
+    let mut e = [[0.0_f64; MAX]; 12];
     for row in 0..NA {
         if let Some((idx, _)) = releases.iter().enumerate().find(|(_, &(r, _))| r == row) {
             e[row][NA + idx] = 1.0;
@@ -144,8 +145,8 @@ fn condense_expanded(
         }
     }
 
-    let mut k = [0.0_f64; 324];
-    let mut m = [0.0_f64; 324];
+    let mut k = [0.0_f64; MAX * MAX];
+    let mut m = [0.0_f64; MAX * MAX];
     for i in 0..n {
         for j in 0..n {
             for a in 0..NA {
@@ -220,7 +221,7 @@ fn condense_expanded(
         }
     }
     let mstar = m_elem.map(|_| {
-        let mut r = [[0.0_f64; NA]; 18];
+        let mut r = [[0.0_f64; NA]; MAX];
         for i in 0..NA {
             r[i][i] = 1.0;
         }

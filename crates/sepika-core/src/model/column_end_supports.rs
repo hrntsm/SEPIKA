@@ -27,6 +27,8 @@ struct EndSupportMember {
     nodes: Vec<EndSupportNode>,
     end_offsets_mm: [[f64; 3]; 2],
     end_cond: [EndCondition; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    column_base: Option<(usize, BaseSprings)>,
     local_axis: LocalAxis,
     center: EndSupportSection,
     connected_ends: [Option<Box<EndSupportSection>>; 2],
@@ -154,6 +156,7 @@ impl EndSupportMember {
             nodes,
             end_offsets_mm: elem.end_offsets_mm,
             end_cond: elem.end_cond,
+            column_base: model.column_base_springs(elem),
             local_axis: elem.local_axis,
             center: EndSupportSection::of(model, elem),
             connected_ends,

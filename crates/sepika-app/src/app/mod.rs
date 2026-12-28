@@ -1,6 +1,7 @@
 mod check_positions;
 mod combination;
 pub mod design_batch;
+pub mod ratio_preview;
 pub use design_batch::{CheckScope, CheckStatus, DesignCheck, FrameChecks};
 mod input_records;
 pub use check_positions::CheckPositionLabels;
@@ -529,6 +530,32 @@ pub struct App {
 }
 
 impl App {
+    /// 現在の建物と解析設定を複製し、指定ケース・組合せの区間応答を別スレッドで求める。
+    pub fn linear_preview_task(
+        &self,
+        case_name: String,
+    ) -> impl FnOnce() -> Result<crate::analysis::LinearPreview, String> + Send + 'static {
+        let model = self.core.model.clone();
+        let settings = self.core.analysis_cfg;
+        move || {
+            sepika_job::segment_analysis::analyze_segments(&model, &settings, &case_name)
+                .map(crate::analysis::LinearPreview::new)
+                .map_err(|error| error.to_string())
+        }
+    }
+
+    /// 候補番号の応答、または None で短期正負の包絡図を選択する。失敗時は元の表示を保つ。
+    pub fn linear_selection_task(
+        mut preview: crate::analysis::LinearPreview,
+        index: Option<usize>,
+    ) -> impl FnOnce() -> (crate::analysis::LinearPreview, Result<(), String>) + Send + 'static
+    {
+        move || {
+            let status = preview.select(index);
+            (preview, status)
+        }
+    }
+
     pub fn state(&self) -> &AppCore {
         &self.core
     }

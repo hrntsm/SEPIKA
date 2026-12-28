@@ -94,6 +94,82 @@ impl SlitPlane {
     }
 }
 
+impl super::BeamElement {
+    /// 分割壁が取り付く区間だけの局所 y・z 方向の曲げ・せん断剛性を更新する。
+    pub fn apply_wall_strips(
+        &mut self,
+        model: &Model,
+        data: &ElementData,
+        planes: [bool; 2],
+        full_mm: Option<[f64; 2]>,
+    ) -> Result<(), String> {
+        let sec = model
+            .element_section(data)
+            .ok_or("分割壁の支持断面がありません")?;
+        let existing = if model.element_material(data).is_some_and(|m| m.fc.is_some()) {
+            super::construct::attached_strips(model, data, [sec.depth, sec.width])?
+        } else {
+            Vec::new()
+        };
+        let factors = super::stiffness_factors::stiffness_breakdown(model, data)?;
+        for (plane, (inertia, shear)) in [
+            (&mut self.iz, &mut self.as_y),
+            (&mut self.iy, &mut self.as_z),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if !planes[plane] {
+                continue;
+            }
+            let mut slit = SlitPlane {
+                manual: true,
+                ..Default::default()
+            };
+            if let Some(full) = full_mm.filter(|_| plane == 0) {
+                slit.manual = false;
+                slit.heights_mm = full.map(|h| (h - sec.depth / 2.).max(0.));
+                if slit.heights_mm == [0.; 2] {
+                    return Err("分割壁の高さが梁面に達しません".into());
+                }
+            }
+            let attached =
+                |s: &super::construct::AttachedStrip| s.plane == plane && s.length_mm > 0.;
+            // 元材の完全スリットで同じ部材別倍率を適用済みなら二重に掛けない。
+            if existing.iter().any(|s| attached(s) && s.detached) {
+                if model.slit_factors(data.id)[plane].is_some() {
+                    continue;
+                }
+                return Err(format!(
+                    "部材 #{} に完全スリットと分割壁が重なります。EI・GA倍率を指定してください",
+                    data.id.0
+                ));
+            }
+            if let Some([ei, ga]) = slit.factors(
+                model,
+                data,
+                plane,
+                sec.depth,
+                !existing.iter().any(attached)
+                    && factors.wall_composite.is_none()
+                    && factors.wall_girder == 1.
+                    && matches!(
+                        sec.shape,
+                        Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. })
+                    ),
+            )? {
+                *inertia *= ei;
+                *shear *= ga;
+                if !inertia.is_finite() || !shear.is_finite() {
+                    return Err("分割壁の剛性が非有限です".into());
+                }
+            }
+        }
+        self.local_stiffness_cache.take();
+        Ok(())
+    }
+}
+
 fn jsca(span_mm: f64, depth_mm: f64, heights_mm: [f64; 2]) -> Option<f64> {
     let l_m = span_mm / 1000.;
     let d_m = depth_mm / 1000.;

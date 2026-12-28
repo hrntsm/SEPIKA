@@ -345,11 +345,7 @@ fn beam_line_weight(
     let factor = if mat.fc.is_some() {
         1.0
     } else {
-        model
-            .load_cfg
-            .as_ref()
-            .map(|c| c.effective_steel_factor())
-            .unwrap_or(1.0)
+        model.member_steel_factor(sepika_core::model::SupportMemberId::Secondary(sm.id))?
     };
     let bare_n_per_mm = match basis {
         SelfWeightBasis::Design => {
@@ -370,7 +366,20 @@ fn beam_line_weight(
                 * factor,
         ),
     };
-    let w = bare_n_per_mm + coating;
+    let id = sepika_core::model::SupportMemberId::Secondary(sm.id);
+    let q = model.member_finish_n_mm2(id, None)?;
+    let perimeter_mm = crate::story_gen::finish_perimeter(
+        sec.width,
+        sec.depth,
+        sm.kind == sepika_core::model::SecondaryMemberKind::Post,
+    );
+    if q > 0. && perimeter_mm <= 0. {
+        return Err(format!(
+            "二次部材 #{} の仕上げ周長を算定できません",
+            sm.id.0
+        ));
+    }
+    let w = bare_n_per_mm + coating + model.weight_settings.extra_line_n_mm(id)? + q * perimeter_mm;
     Ok((w > 0.0).then_some(w))
 }
 

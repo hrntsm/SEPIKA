@@ -376,6 +376,8 @@ impl WallElement {
                 sepika_core::model::EndCondition::Fixed,
                 sepika_core::model::EndCondition::Fixed,
             ],
+            column_base: None,
+            post_restraints: None,
             torsion_release: [false, false],
             full_span_girder_loads: false,
             eval_sections: vec![0.0, 0.5, 1.0],
@@ -419,6 +421,15 @@ impl WallElement {
         };
         fill_end(0, ids_b0, ids_b1, ex_bot, geom.lw_bottom);
         fill_end(6, ids_ta, ids_tb, ex_top, geom.lw_top);
+        if let Some(&id) = model.generated_wall_origins.get(&data.id) {
+            let arm_mm = model.wall_arm_mm(id).ok()?;
+            for block in a_mat.as_chunks_mut::<6>().0 {
+                let moment = sepika_core::geom::vec3::cross(arm_mm, [block[0], block[1], block[2]]);
+                for k in 0..3 {
+                    block[k + 3] += moment[k];
+                }
+            }
+        }
 
         let mut shear_mode = [0.0; 24];
         for slot in [2usize, 3usize] {
@@ -1953,6 +1964,38 @@ mod tests {
         }
     }
 
+    fn frame_sections(model: &mut Model, boundary_mm: f64) -> [SectionId; 2] {
+        let column_id = SectionId(model.sections.len() as u32);
+        let mut section = SectionShape::RcColumnRect {
+            b: boundary_mm,
+            d: boundary_mm,
+            rebar: sepika_core::section_shape::RcRectColumnRebar {
+                main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
+                x: vec![8],
+                y: vec![8],
+                cover: 50.0,
+                hoop: sepika_core::section_shape::RectColumnHoop {
+                    dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
+                    pitch: 100.0,
+                    legs_x: 2,
+                    legs_y: 2,
+                },
+            },
+        }
+        .to_section(column_id, "C600".into());
+        section.frame_use = Some(sepika_core::model::FrameSectionUse::Column);
+        section.material = Some(MaterialId(0));
+        model.sections.push(section);
+        let girder_id = SectionId(model.sections.len() as u32);
+        let mut girder = sepika_core::model::Section::zero(girder_id, "G600".into());
+        girder.depth = boundary_mm;
+        girder.width = boundary_mm;
+        girder.material = Some(MaterialId(0));
+        girder.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
+        model.sections.push(girder);
+        [column_id, girder_id]
+    }
+
     #[test]
     fn test_wall_mass_uses_clear_area_between_surrounding_members() {
         for (boundary_mm, thickness_mm, expected_mass) in [
@@ -1963,34 +2006,7 @@ mod tests {
             if let Some(SectionShape::RcWall { thickness, .. }) = &mut model.sections[0].shape {
                 *thickness = thickness_mm;
             }
-            let column_id = SectionId(model.sections.len() as u32);
-            let mut section = SectionShape::RcColumnRect {
-                b: boundary_mm,
-                d: boundary_mm,
-                rebar: sepika_core::section_shape::RcRectColumnRebar {
-                    main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                    x: vec![8],
-                    y: vec![8],
-                    cover: 50.0,
-                    hoop: sepika_core::section_shape::RectColumnHoop {
-                        dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                        pitch: 100.0,
-                        legs_x: 2,
-                        legs_y: 2,
-                    },
-                },
-            }
-            .to_section(column_id, "C600".into());
-            section.frame_use = Some(sepika_core::model::FrameSectionUse::Column);
-            section.material = Some(MaterialId(0));
-            model.sections.push(section);
-            let girder_id = SectionId(model.sections.len() as u32);
-            let mut girder = sepika_core::model::Section::zero(girder_id, "G600".into());
-            girder.depth = boundary_mm;
-            girder.width = boundary_mm;
-            girder.material = Some(MaterialId(0));
-            girder.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
-            model.sections.push(girder);
+            let [column_id, girder_id] = frame_sections(&mut model, boundary_mm);
             model.elements.clear();
             for i in 0..4 {
                 let mut beam = data.clone();
@@ -2116,6 +2132,80 @@ mod tests {
         assert!(WallElement::try_new(&data, &model).is_none());
         model.materials[0].density = -1.0;
         assert!(WallElement::try_new(&data, &model).is_none());
+    }
+
+    #[test]
+    fn 壁の偏心は上端回転を並進に変換し四隅の反力に腕長を掛けて返す() {
+        use sepika_core::model::{WallAlignment, WallLayout, WallPlate};
+        let (mut model, data) = make_wall_model();
+        let [column, girder] = frame_sections(&mut model, 600.);
+        use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RebarSize};
+        model.sections[girder.index()].shape = Some(SectionShape::RcBeamRect {
+            b: 600.,
+            d: 600.,
+            rebar: RcBeamRebar {
+                main_dia: RebarSize::DiameterMm(22.),
+                top: vec![4],
+                bottom: vec![4],
+                cover: 40.,
+                stirrup: BeamStirrup {
+                    dia: RebarSize::DiameterMm(10.),
+                    pitch: 100.,
+                    legs: 2,
+                },
+            },
+        });
+        for e in &mut model.elements[1..] {
+            e.section = Some(girder);
+        }
+        for [a, b] in [[0, 3], [1, 2]] {
+            let mut e = model.elements[1].clone();
+            e.id = ElemId(model.elements.len() as u32);
+            e.section = Some(column);
+            e.nodes = smallvec::smallvec![NodeId(a), NodeId(b)];
+            e.local_axis.ref_vector = [1., 0., 0.];
+            model.elements.push(e);
+        }
+        let id = model.add_enclosed_wall_plate_from_nodes(
+            &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
+            WallPlate {
+                id: sepika_core::ids::WallPlateId(0),
+                section: Some(SectionId(0)),
+                opening_height_uses_beam_tops: false,
+                dl_support: None,
+                self_weight_shares: vec![],
+                opening_weight: 0.,
+                openings: vec![],
+                loads: vec![],
+                slit: Default::default(),
+            },
+        );
+        model.generated_wall_origins.insert(data.id, id);
+        model.wall_weight(&model.wall_plates[0]).unwrap();
+        let matrix = |model: &Model| {
+            WallElement::try_new(&data, model)
+                .unwrap()
+                .stiffness_24(&Ctx { model })
+        };
+        let k = matrix(&model);
+        for offset_mm in [-125., 125.] {
+            let mut row = WallLayout::new(id);
+            row.alignment = WallAlignment::Offset(offset_mm);
+            model.put_wall_layout(row);
+            let eccentric = matrix(&model);
+            for i in 0usize..4 {
+                let f = |j: usize| k.get(6 * i + j, 12) + k.get(6 * i + j, 18);
+                let actual = |j: usize| {
+                    (eccentric.get(6 * i + j, 17) + eccentric.get(6 * i + j, 23)) / (-offset_mm)
+                };
+                assert!(f(0).abs() > 1.);
+                for j in 0..3 {
+                    assert!((actual(j) - f(j)).abs() < 1e-5);
+                }
+                assert!((actual(5) + offset_mm * f(0)).abs() < 1e-4);
+                assert!((actual(3) - offset_mm * f(2)).abs() < 1e-4);
+            }
+        }
     }
 
     #[test]

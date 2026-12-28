@@ -1,0 +1,1324 @@
+use crate::editing::{Tool, attributes::Property};
+use crate::{
+    gpu::Renderer,
+    icons::icon,
+    scene::{Key, ORANGE, Sheet},
+    state::*,
+};
+use crate::{pick, project::Project};
+use build::{Command as Build, Editor, Guard};
+use gpui::{
+    Context, Div, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Render, ScrollDelta, ScrollEvent, Window, div, prelude::*, px, rgb, svg,
+};
+use sepika_app::model::DiagSeverity;
+use std::path::PathBuf;
+
+fn diagnostic_text(level: DiagSeverity, message: &str) -> String {
+    let label = match level {
+        DiagSeverity::Info => "Info",
+        DiagSeverity::Warning => "Warn",
+        DiagSeverity::Error => "Error",
+    };
+    format!("{label}　{message}")
+}
+
+#[derive(Clone, Copy)]
+struct Colors {
+    bar: u32,
+    accent: u32,
+    ink: u32,
+    mint: u32,
+    rail: u32,
+    line: u32,
+    paper: u32,
+    beam: u32,
+}
+impl Colors {
+    fn new(s: &State) -> Self {
+        let (bar, accent, ink, mint, rail, line) = [
+            (0x1f594f, 0x146c55, 0x203e37, 0xdceee3, 0xf1f5ee, 0xcdded3),
+            (0x234c69, 0x27688c, 0x20394d, 0xddebf6, 0xf0f5fa, 0xcadbe6),
+            (0x754c36, 0x8a5536, 0x513c2e, 0xf4e5d5, 0xf9f4ec, 0xe1d4c6),
+        ][s.theme];
+        Self {
+            bar,
+            accent,
+            ink,
+            mint,
+            rail,
+            line,
+            paper: [0xfefffc, 0xfffbef, 0xf2f6fa][s.paper],
+            beam: [accent, 0x416585, 0x705b51][s.ink],
+        }
+    }
+}
+const WHITE: u32 = 0xffffff;
+const PEACH: u32 = 0xffecd0;
+const HOT: u32 = 0xb94712;
+fn at(x: f32, y: f32, w: f32, h: f32) -> Div {
+    div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
+}
+fn row() -> Div {
+    div().flex().items_center().gap(px(4.))
+}
+fn spacer() -> Div {
+    div().flex_1()
+}
+fn bold(t: impl Into<String>) -> Div {
+    div()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(t.into())
+}
+fn xy(p: gpui::Point<gpui::Pixels>) -> [f32; 2] {
+    [p.x.into(), p.y.into()]
+}
+fn offset(p: [f32; 2], origin: [f32; 2]) -> [f32; 2] {
+    [p[0] - origin[0], p[1] - origin[1]]
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Layout(Layout),
+    Dock(Dock),
+    SectionView(bool),
+    Expand,
+    Detach,
+    Nav,
+    Inspector,
+    Stage(usize),
+    Check,
+    Period(bool),
+    CheckPosition(f64),
+    Plot(Plot),
+    PlotScale(i8),
+    PlotValues,
+    Detail(bool),
+    DetailAxis(bool),
+    Station(f64),
+    Sources,
+    Source(Option<usize>),
+    Level(usize),
+    View(View),
+    Layer(usize),
+    Select(usize),
+    Part(usize, usize),
+    Connection(usize),
+    Axis(usize),
+    Open,
+    Build(Build),
+    Through,
+    Profiles,
+    Tab(usize),
+    Theme(usize),
+    Paper(usize),
+    Grid(usize),
+    Ink(usize),
+    Fit,
+    Split,
+    Labels,
+    Dimensions,
+    Tool(&'static str),
+    Submit,
+    Cancel,
+    Pick,
+}
+struct Drag {
+    view: View,
+    start: [f32; 2],
+    last: [f32; 2],
+    center: [f32; 2],
+    moved: bool,
+}
+
+struct SavedSelection {
+    ids: std::collections::BTreeSet<usize>,
+    current: Option<usize>,
+    segment: bool,
+}
+struct WindowPick {
+    view: View,
+    start: [f32; 2],
+    end: [f32; 2],
+    mode: Selection,
+}
+impl WindowPick {
+    fn moved(&self) -> bool {
+        let d = offset(self.end, self.start);
+        d[0].hypot(d[1]) > 3.
+    }
+}
+pub struct Shell {
+    picking: Option<WindowPick>,
+    before_pick: Option<SavedSelection>,
+    loading: bool,
+    editor: Editor,
+    table_scroll: gpui::UniformListScrollHandle,
+    focus: FocusHandle,
+    renderer: Result<Renderer, String>,
+    state: State,
+    sheets: Vec<Sheet>,
+    drag: Option<Drag>,
+    command: String,
+    previous: String,
+    history: Vec<String>,
+    started: bool,
+    dirty: bool,
+    detached: bool,
+    last: Option<([f32; 2], f32)>,
+}
+
+impl Shell {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        cx.on_release(|shell, _| {
+            let _ = crate::prefs::save(&shell.state);
+        })
+        .detach();
+        let owner = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            owner
+                .update(cx, |shell, cx| {
+                    if shell.state.project.unsaved() {
+                        shell.ask(Guard::Close, cx);
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .unwrap_or(true)
+        });
+        let mut shell = Self {
+            picking: None,
+            before_pick: None,
+            loading: false,
+            editor: Editor::default(),
+            table_scroll: Default::default(),
+            focus,
+            renderer: Renderer::new(window).map_err(|e| format!("{e:#}")),
+            state: State::default(),
+            sheets: vec![],
+            drag: None,
+            command: String::new(),
+            previous: String::new(),
+            history: vec!["表示例　Ctrl＋O で SEPIKA の物件（.ovika）を開けます".into()],
+            started: false,
+            dirty: true,
+            detached: false,
+            last: None,
+        };
+        if let Some(path) = std::env::args_os().nth(1) {
+            shell.open(path.into(), cx)
+        }
+        shell
+    }
+    fn choose_file(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("SEPIKA 物件（.ovika）を開く".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = paths.await;
+            let _ = this.update(cx, |shell, cx| match result {
+                Ok(Ok(Some(mut paths))) => {
+                    if let Some(path) = paths.pop() {
+                        shell.open(path, cx)
+                    }
+                }
+                Ok(Ok(None)) => {}
+                _ => {
+                    shell.log("Error　ファイル選択に失敗しました".into());
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
+    }
+    fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.log(format!("読込中　{}", path.display()));
+        let task = cx
+            .background_executor()
+            .spawn(async move { Project::open(path) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.loading = false;
+                match result {
+                    Ok(p) => {
+                        shell.log(format!(
+                            "{}　{} 件を読み込みました",
+                            p.title,
+                            p.members.len()
+                        ));
+                        for warning in &p.warnings {
+                            shell.log(format!("Warn　{warning}"))
+                        }
+                        shell.drag = None;
+                        shell.picking = None;
+                        shell.before_pick = None;
+                        shell.command.clear();
+                        shell.previous.clear();
+                        if let Err(e) = crate::prefs::save(&shell.state) {
+                            shell.log(format!("Warn　配置の保存に失敗しました　{e}"))
+                        }
+                        shell.editor = Editor::default();
+                        shell.state.load(p);
+                        crate::prefs::restore(&mut shell.state);
+                        shell.table_scroll = Default::default();
+                        shell.sheets.clear();
+                        shell.dirty = true;
+                    }
+                    Err(e) => {
+                        shell.state.dock = Dock::Command;
+                        shell.dirty = true;
+                        shell.log(format!("Error　{name}　{e}"))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn choose(&mut self, i: usize, mode: Selection, cx: &mut Context<Self>) {
+        if self.loading || self.editor.guard.is_some() || i >= self.state.project.members.len() {
+            return;
+        }
+        self.state.hover = None;
+        self.editor.reset_draft();
+        self.state.select([i], mode);
+        if mode != Selection::Remove {
+            self.state.locate(i);
+        }
+        self.changed(cx);
+    }
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.editor.tool,
+            Some(
+                Tool::Profile
+                    | Tool::Splice
+                    | Tool::Edge
+                    | Tool::Repair
+                    | Tool::Loads(_)
+                    | Tool::Levels
+                    | Tool::ColumnBase
+                    | Tool::Foundation
+                    | Tool::Weight(_)
+                    | Tool::Attribute(_)
+                    | Tool::Crossing
+                    | Tool::Attachment(_)
+            )
+        ) {
+            self.editor = Editor::default();
+            self.command.clear()
+        }
+        self.editor.selection_changed(&self.state);
+        if self.editor.tool == Some(Tool::Resize) {
+            self.command = crate::editing::dimensions(&self.state)
+                .map(|d| d.2)
+                .unwrap_or_default()
+        }
+        if let Some(i) = self.state.selected {
+            self.table_scroll
+                .scroll_to_item(i, gpui::ScrollStrategy::Center)
+        }
+        self.log(self.state.summary());
+        self.dirty = true;
+        cx.notify();
+    }
+    fn finish_pick(&mut self, p: [f32; 2], cx: &mut Context<Self>) {
+        let Some(mut drag) = self.picking.take() else {
+            return;
+        };
+        let Some(sheet) = self.sheets.iter().find(|sh| sh.rect.contains(drag.start)) else {
+            return;
+        };
+        drag.end = p;
+        let r = sheet.rect;
+        let b = [p[0].clamp(r.x, r.x + r.w), p[1].clamp(r.y, r.y + r.h)];
+        let ids = if drag.moved() {
+            pick::rectangle(&sheet.shapes, drag.start, b, self.state.through)
+        } else {
+            pick::point(&sheet.shapes, drag.start, self.state.through)
+        };
+        self.state.select(ids, drag.mode);
+        if self.state.selection.len() == 1
+            && matches!(drag.mode, Selection::Replace | Selection::Segment)
+            && let Some(i) = self.state.selected
+        {
+            if drag.mode == Selection::Segment && !drag.moved() {
+                self.state.part = sheet.nearest_part(&self.state, i, drag.start);
+            }
+            self.state.locate(i);
+        }
+        self.state.hover = None;
+        self.changed(cx);
+    }
+    fn log(&mut self, msg: String) {
+        self.history.insert(0, msg);
+        self.history.truncate(30);
+    }
+    fn solve(&mut self, name: String, cx: &mut Context<Self>) {
+        self.state.sources_open = false;
+        self.state.dock = Dock::Command;
+        self.state.inspect = true;
+        self.state.project.linear = None;
+        self.state.cursor_mm = None;
+        self.state.detail = true;
+        self.sheets.clear();
+        self.dirty = true;
+        self.loading = true;
+        self.log(format!("線形応力解析　{name}　準備計算中"));
+        let solve = self.state.project.session.linear_preview_task(name);
+        let task = cx.background_executor().spawn(async move { solve() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.loading = false;
+                match result {
+                    Err(e) => shell.log(format!("Error　{e}")),
+                    Ok(preview) => {
+                        for notice in &preview.single.notices {
+                            shell.log(diagnostic_text(notice.severity, &notice.message));
+                        }
+                        let r = &preview.single.response;
+                        let count = r.members.values().map(Vec::len).sum::<usize>();
+                        let reaction = r.support_reactions.as_ref().map_or_else(
+                            || "反力未記録".to_owned(),
+                            |support| {
+                                let xyz =
+                                    support.total_n.map(sepika_app::units::to_display::force_kn);
+                                format!("反力計 XYZ　{} kN", sidebars::values(xyz, 3))
+                            },
+                        );
+                        shell.log(format!(
+                            "線形応力解析　{}　{count} 区間　{reaction}　部材を選択して確認",
+                            r.loads.name
+                        ));
+                        shell.state.project.linear = Some(preview);
+                        shell.state.stage = 3;
+                        shell.sheets.clear();
+                        shell.dirty = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn run(&mut self, a: Action, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        if self.editor.guard.is_some()
+            && !matches!(
+                a,
+                Action::Build(Build::Proceed | Build::Cancel) | Action::Cancel
+            )
+        {
+            return;
+        }
+        if matches!(a, Action::Cancel)
+            && (self.editor.guard.is_some() || self.editor.tool.is_some())
+        {
+            let cmd = if self.editor.guard.is_none() && self.editor.in_progress() {
+                Build::Clear
+            } else {
+                Build::Cancel
+            };
+            self.run(Action::Build(cmd), cx);
+            return;
+        }
+        if a == Action::Submit && self.editor.tool.is_some() {
+            self.run(Action::Build(Build::Apply), cx);
+            return;
+        }
+        if matches!(
+            a,
+            Action::Level(_) | Action::Axis(_) | Action::View(_) | Action::Layout(_)
+        ) {
+            self.editor.reset_draft()
+        }
+        if matches!(a, Action::Pick | Action::Stage(_) | Action::Tab(_)) {
+            self.editor = Editor::default();
+            self.command.clear();
+        }
+        let s = &mut self.state;
+        if a != Action::Sources && std::mem::take(&mut s.sources_open) && a == Action::Cancel {
+            cx.notify();
+            return;
+        }
+        let msg = match a {
+            Action::Sources => {
+                s.sources_open = !s.sources_open;
+                cx.notify();
+                return;
+            }
+            Action::Source(index) => {
+                self.switch_source(index, cx);
+                return;
+            }
+            Action::Layout(l) => {
+                s.set_layout(l);
+                format!(
+                    "画面配置　{}",
+                    ["標準", "立体図", "二図＋表", "三図"][l as usize]
+                )
+            }
+            Action::SectionView(drawing) => {
+                s.section_drawing = drawing;
+                if drawing
+                    && s.selected.is_none()
+                    && let Some(i) = s.project.members.iter().position(|m| m.kind == "大梁")
+                {
+                    s.select([i], Selection::Replace);
+                }
+                if !self.detached {
+                    s.dock = Dock::Sections;
+                }
+                "断面リストの表示を変更しました".into()
+            }
+            Action::Dock(d) => {
+                s.dock = if s.dock == d && matches!(d, Dock::Help | Dock::Palette) {
+                    Dock::Command
+                } else {
+                    d
+                };
+                s.expanded = false;
+                "表示を切り替えました".into()
+            }
+            Action::Detach => {
+                if self.detached {
+                    return;
+                }
+                self.detached = true;
+                let dock = s.dock;
+                s.dock = Dock::Command;
+                s.expanded = false;
+                table::open(cx, dock);
+                "表を別ウィンドウで開きました".into()
+            }
+            Action::Expand => {
+                s.expanded = !s.expanded;
+                "下部の表示領域を変更しました".into()
+            }
+            Action::Check => {
+                self.check_members(cx);
+                return;
+            }
+            Action::Period(short) => {
+                s.short_checks = short;
+                s.stage = 4;
+                if s.project.ratios.is_none() {
+                    self.check_members(cx);
+                    return;
+                }
+                format!("{}　検定比図", s.check_period())
+            }
+            Action::CheckPosition(xi) => {
+                s.ratio_xi = Some(xi);
+                cx.notify();
+                return;
+            }
+            Action::Stage(i) => {
+                s.stage = i;
+                if i == 4 {
+                    s.detail = true;
+                    s.inspect = true;
+                    if s.project.ratios.is_none() {
+                        self.check_members(cx);
+                        return;
+                    }
+                }
+                if i == 3 && s.project.linear.is_none() {
+                    "「DLを計算」または solve ケース名 で線形応力解析を実行してください".into()
+                } else {
+                    STAGES[i].into()
+                }
+            }
+            Action::Plot(plot) => {
+                if !matches!(plot, Plot::Force(_)) && s.show_envelope() {
+                    self.log(
+                        "包絡図は断面力のみです。「荷重」で単独ケースか組合せを選んでください"
+                            .into(),
+                    );
+                    cx.notify();
+                    return;
+                }
+                use ForceComponent::{My, Mz, Qy, Qz};
+                match plot {
+                    Plot::Force(My | Qz) => s.weak_axis = true,
+                    Plot::Force(Mz | Qy) => s.weak_axis = false,
+                    _ => {}
+                }
+                s.plot = plot;
+                s.stage = 3;
+                s.expanded = false;
+                if s.project.linear.is_none() {
+                    "解析結果がありません。DLを計算 または solve ケース名 を実行してください".into()
+                } else {
+                    format!("解析結果　{}　{}", plot.label(), plot.unit())
+                }
+            }
+            Action::Detail(show) => {
+                s.detail = show;
+                if show {
+                    "部材詳細図"
+                } else {
+                    "部材情報"
+                }
+                .into()
+            }
+            Action::DetailAxis(weak) => {
+                use ForceComponent::{My, Mz, Qy, Qz};
+                s.weak_axis = weak;
+                s.plot = match s.plot {
+                    Plot::Force(My | Mz) => Plot::Force(if weak { My } else { Mz }),
+                    Plot::Force(Qy | Qz) => Plot::Force(if weak { Qz } else { Qy }),
+                    p => p,
+                };
+                if weak { "My・Qz" } else { "Mz・Qy" }.into()
+            }
+            Action::Station(x_mm) => {
+                s.cursor_mm = Some(x_mm);
+                cx.notify();
+                return;
+            }
+            Action::PlotScale(change) => {
+                s.plot_step = if change == 0 {
+                    0
+                } else {
+                    (s.plot_step + change).clamp(-3, 3)
+                };
+                format!("図の倍率　自動 × {}", 2_f64.powi(s.plot_step.into()))
+            }
+            Action::PlotValues => {
+                s.plot_values = !s.plot_values;
+                "図上の数値表示を切り替えました".into()
+            }
+            Action::Level(i) => {
+                s.set_level(i);
+                self.editor.set_section_for_story(s);
+                if !s.dual || s.view == View::Elevation {
+                    s.view = View::Plan
+                }
+                s.expanded = false;
+                format!("{} に移動", s.project.level(i))
+            }
+            Action::View(v) => {
+                s.view = v;
+                s.expanded = false;
+                v.title().into()
+            }
+            Action::Layer(i) => {
+                s.layer = i;
+                if i != 0
+                    && let Some(stop) = &s.project.analysis_stop
+                {
+                    format!("Error　{stop}")
+                } else {
+                    ["建物", "解析モデル", "重ね表示"][i].to_string()
+                }
+            }
+            Action::Connection(index) => {
+                use sepika_app::model::FrameConnection;
+                let p = &s.project;
+                let Some(connection) = p.model().frame_connections.get(index) else {
+                    return;
+                };
+                let ids = p
+                    .members
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, m)| {
+                        let id = m.element?;
+                        let e = &p.model().elements[id];
+                        let hit = match connection {
+                            FrameConnection::Post { member, .. } => *member == e.id,
+                            FrameConnection::Attachment { node, host, .. } => {
+                                e.id == *host || e.nodes.contains(node)
+                            }
+                            FrameConnection::Crossing { members, .. }
+                            | FrameConnection::BracePair { members, .. } => members.contains(&e.id),
+                        };
+                        hit.then_some(i)
+                    })
+                    .collect::<Vec<_>>();
+                if let Some(&i) = ids.first() {
+                    s.select(ids, Selection::Replace);
+                    s.locate(i);
+                    s.expanded = false;
+                    s.inspect = true;
+                    self.editor = Editor::default();
+                    self.command.clear();
+                    self.changed(cx);
+                }
+                return;
+            }
+            Action::Part(i, part) => {
+                let Some(m) = s.project.members.get(i) else {
+                    return;
+                };
+                if part >= s.project.segments(m).len() {
+                    return;
+                }
+                s.select([i], Selection::Segment);
+                s.part = part;
+                s.locate(i);
+                self.changed(cx);
+                return;
+            }
+            Action::Select(i) => {
+                self.choose(i, Selection::Replace, cx);
+                return;
+            }
+            Action::Open => {
+                if s.project.unsaved() {
+                    self.ask(Guard::Open, cx)
+                } else {
+                    self.choose_file(cx)
+                }
+                return;
+            }
+            Action::Build(cmd) => {
+                let result = self.build_action(cmd, cx);
+                self.note_build(result, cx);
+                return;
+            }
+            Action::Axis(i) => {
+                s.set_axis(i);
+                if s.layout != Layout::Triple {
+                    s.view = View::Elevation
+                }
+                s.expanded = false;
+                format!("{} 通り", s.project.axis(i))
+            }
+            Action::Through => {
+                s.through = !s.through;
+                if s.through {
+                    "貫通選択"
+                } else {
+                    "通常選択"
+                }
+                .into()
+            }
+            Action::Profiles => {
+                s.profiles = !s.profiles;
+                if s.profiles {
+                    "実断面の輪郭"
+                } else {
+                    "軸線表示"
+                }
+                .into()
+            }
+            Action::Tab(i) => {
+                s.inspect = true;
+                if s.stage == 4 {
+                    s.detail = false;
+                }
+                s.tab = i;
+                ["属性", "断面", "検定範囲"][i].into()
+            }
+            Action::Theme(i) => {
+                s.theme = i;
+                format!("テーマ　{}", THEMES[i])
+            }
+            Action::Grid(i) => {
+                s.grid = i;
+                "グリッドを変更しました".into()
+            }
+            Action::Ink(i) => {
+                s.ink = i;
+                "部材色を変更しました".into()
+            }
+            Action::Paper(i) => {
+                s.paper = i;
+                "図面の背景色を変更しました".into()
+            }
+            Action::Split => {
+                s.dual = !s.dual;
+                s.layout = if s.dual {
+                    Layout::Pair
+                } else {
+                    Layout::Standard
+                };
+                s.expanded = false;
+                "図の分割を切り替えました".into()
+            }
+            Action::Nav => {
+                s.nav = !s.nav;
+                "建物構成の表示を変更しました".into()
+            }
+            Action::Inspector => {
+                s.inspect = !s.inspect;
+                "部材情報の表示を変更しました".into()
+            }
+            Action::Labels => {
+                s.labels = !s.labels;
+                "符号の表示を変更しました".into()
+            }
+            Action::Dimensions => {
+                s.dimensions = !s.dimensions;
+                "寸法の表示を変更しました".into()
+            }
+            Action::Fit => {
+                s.cameras = Default::default();
+                s.expanded = false;
+                "全体表示".into()
+            }
+            Action::Tool("応力解析") => {
+                self.solve("DL".into(), cx);
+                return;
+            }
+            Action::Tool(t) => {
+                s.dock = Dock::Command;
+                s.expanded = false;
+                s.inspect = true;
+                s.tab = if t == "断面" { 1 } else { 0 };
+                format!("{t}　閲覧中です。モデル編集は未接続です")
+            }
+            Action::Pick => {
+                self.before_pick.get_or_insert_with(|| SavedSelection {
+                    ids: s.selection.clone(),
+                    current: s.selected,
+                    segment: s.segment,
+                });
+                s.expanded = false;
+                s.dock = Dock::Command;
+                self.command.clear();
+                "部材を選択　Shift で追加、Ctrl で除外、Ctrl＋Shift で個別区間".into()
+            }
+            Action::Cancel => {
+                if self.picking.take().is_none()
+                    && self.drag.take().is_none()
+                    && self.command.is_empty()
+                {
+                    if let Some(old) = self.before_pick.take() {
+                        s.selection = old.ids;
+                        if let Some(i) = old.current {
+                            self.table_scroll
+                                .scroll_to_item(i, gpui::ScrollStrategy::Center)
+                        }
+                        s.selected = old.current;
+                        s.segment = old.segment;
+                    } else if s.expanded {
+                        s.expanded = false;
+                    } else if s.dock != Dock::Command {
+                        s.dock = Dock::Command;
+                    } else {
+                        s.select([], Selection::Replace);
+                    }
+                }
+                self.command.clear();
+                "取消".into()
+            }
+            Action::Submit if self.command.is_empty() && self.before_pick.is_some() => {
+                self.before_pick = None;
+                format!("確定　{}", s.summary())
+            }
+            Action::Submit => {
+                let cmd = if self.command.is_empty() {
+                    self.previous.clone()
+                } else {
+                    std::mem::take(&mut self.command)
+                };
+                if cmd.is_empty() {
+                    return;
+                }
+                if cmd
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|w| w.eq_ignore_ascii_case("bolts"))
+                {
+                    let result = s.project.beam_bolts(&cmd);
+                    if result.is_ok() {
+                        self.refresh_after_edit(&[]);
+                    }
+                    self.note_build(result, cx);
+                    return;
+                }
+                if let Some(name) = solve_case(&cmd) {
+                    self.previous = cmd.clone();
+                    self.solve(name.to_owned(), cx);
+                    return;
+                }
+                if let Some(a) = parse(&cmd, &s.project) {
+                    self.previous = cmd;
+                    self.run(a, cx);
+                    return;
+                }
+                s.dock = Dock::Command;
+                format!("コマンドを確認してください　{cmd}　F1 で操作ガイド")
+            }
+        };
+        self.state.hover = None;
+        self.log(msg);
+        self.dirty = true;
+        cx.notify();
+    }
+    fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        if k.modifiers.control {
+            if k.key == "v"
+                && matches!(
+                    self.editor.tool,
+                    Some(
+                        Tool::Loads(_)
+                            | Tool::Weight(_)
+                            | Tool::Foundation
+                            | Tool::Levels
+                            | Tool::ColumnBase
+                    )
+                )
+            {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.editor.input_changed();
+                    self.command
+                        .extend(text.trim().chars().filter(|c| !c.is_control()).take(2048));
+                    self.dirty = true;
+                    cx.notify();
+                }
+                return;
+            }
+            let action = match k.key.as_str() {
+                "s" => Some(Build::Save(k.modifiers.shift)),
+                "n" => Some(Build::Begin(Tool::New)),
+                "z" => Some(Build::History(k.modifiers.shift)),
+                "y" => Some(Build::History(true)),
+                "a" if self.editor.tool.is_some() => Some(Build::Clear),
+                _ => None,
+            };
+            if let Some(cmd) = action {
+                self.run(Action::Build(cmd), cx);
+                return;
+            }
+        }
+        if k.key == "delete" && self.editor.tool.is_none() {
+            self.run(Action::Build(Build::Begin(Tool::Delete)), cx);
+            return;
+        }
+        if k.modifiers.control && k.key == "o" {
+            self.run(Action::Open, cx);
+            return;
+        }
+        if k.modifiers.control || k.modifiers.alt {
+            return;
+        }
+        match k.key.as_str() {
+            "enter" => self.run(Action::Submit, cx),
+            "escape" => self.run(Action::Cancel, cx),
+            "f1" => self.run(Action::Dock(Dock::Help), cx),
+            "backspace" => {
+                self.editor.input_changed();
+                self.dirty = true;
+                if !self.editor.edit_field(&mut self.command, "") {
+                    self.command.pop();
+                }
+            }
+            "tab" if self.editor.tool == Some(Tool::Profile) => {
+                if !self.editor.edit_field(&mut self.command, " ") {
+                    self.run(Action::Build(Build::ProfileField(0)), cx);
+                }
+            }
+            "up" => {
+                self.editor.input_changed();
+                self.dirty = true;
+                self.command = self.previous.clone();
+            }
+            _ => {
+                if let Some(t) = k
+                    .key_char
+                    .as_ref()
+                    .or_else(|| (k.key.len() == 1).then_some(&k.key))
+                    && self.command.len() < 2048
+                    && !t.chars().any(char::is_control)
+                {
+                    self.editor.input_changed();
+                    self.dirty = true;
+                    if !self.editor.edit_field(&mut self.command, t) {
+                        self.command.push_str(t);
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+}
+
+fn solve_case(raw: &str) -> Option<&str> {
+    let (verb, name) = raw
+        .trim()
+        .split_once(char::is_whitespace)
+        .unwrap_or((raw.trim(), ""));
+    verb.eq_ignore_ascii_case("solve").then(|| {
+        if name.trim().is_empty() {
+            "DL"
+        } else {
+            name.trim()
+        }
+    })
+}
+
+fn parse(raw: &str, project: &Project) -> Option<Action> {
+    Some(match raw.trim().to_lowercase().as_str() {
+        "plan" | "top" | "伏図" => Action::View(View::Plan),
+        "3d" | "perspective" | "立体図" => Action::View(View::Orbit),
+        "front" | "軸組図" => Action::View(View::Elevation),
+        "fit" | "ze" | "全体表示" => Action::Fit,
+        "split" => Action::Split,
+        "table" => Action::Dock(Dock::Members),
+        "sections" | "断面リスト" => Action::Dock(Dock::Sections),
+        "drawing" | "断面図" => Action::SectionView(true),
+        "haunch" | "ハンチ" => Action::Build(Build::Begin(Tool::Profile)),
+        "splice" | "継手" => Action::Build(Build::Begin(Tool::Splice)),
+        "cantilever" | "張出し床板" | "片持ちスラブ" => {
+            Action::Build(Build::Begin(Tool::Edge))
+        }
+        "balcony" | "バルコニー" => Action::Build(Build::NewEdge(1)),
+        "corner" | "出隅" => Action::Build(Build::NewEdge(2)),
+        "size" | "断面寸法" => Action::Build(Build::Begin(Tool::Resize)),
+        "sizeall" | "共有寸法" => Action::Build(Build::SharedResize),
+        "help" | "?" => Action::Dock(Dock::Help),
+        "theme" => Action::Dock(Dock::Palette),
+        "check" | "断面算定" | "一括検定" => Action::Check,
+        "triple" => Action::Layout(Layout::Triple),
+        "open" => Action::Open,
+        "save" => Action::Build(Build::Save(false)),
+        "saveas" => Action::Build(Build::Save(true)),
+        "undo" => Action::Build(Build::History(false)),
+        "redo" => Action::Build(Build::History(true)),
+        "new" => Action::Build(Build::Begin(Tool::New)),
+        "column" => Action::Build(Build::Begin(Tool::Column)),
+        "girder" => Action::Build(Build::Begin(Tool::Girder)),
+        "brace" => Action::Build(Build::Begin(Tool::Brace)),
+        "beam" | "joist" => Action::Build(Build::Begin(Tool::Beam)),
+        "階" | "剛床" | "階・剛床" | "levels" | "story" => {
+            Action::Build(Build::Begin(Tool::Levels))
+        }
+        "柱脚" | "柱脚リスト" | "columnbase" => {
+            Action::Build(Build::Begin(Tool::ColumnBase))
+        }
+        "基礎" | "支点条件" | "foundation" => Action::Build(Build::Begin(Tool::Foundation)),
+        "基礎梁" => Action::Build(Build::Begin(Tool::Girder)),
+        "自重" | "自重算定条件" | "selfweight" => {
+            Action::Build(Build::Begin(Tool::Weight(false)))
+        }
+        "付加重量" | "weight" => Action::Build(Build::Begin(Tool::Weight(true))),
+        "床荷重" | "floorload" => Action::Build(Build::Begin(Tool::Loads(
+            crate::editing::loads::Kind::Floor,
+        ))),
+        "部材荷重" | "memberload" => Action::Build(Build::Begin(Tool::Loads(
+            crate::editing::loads::Kind::Member,
+        ))),
+        "節点荷重" | "nodalload" => Action::Build(Build::Begin(Tool::Loads(
+            crate::editing::loads::Kind::Nodal,
+        ))),
+        "post" => Action::Build(Build::Begin(Tool::Post)),
+        "slab" => Action::Build(Build::Begin(Tool::Slab)),
+        "wall" | "壁" => Action::Build(Build::Begin(Tool::Wall)),
+        "opening" | "壁開口" => Action::Build(Build::Begin(Tool::Attribute(Property::Opening))),
+        "slit" | "外周スリット" => {
+            Action::Build(Build::Begin(Tool::Attribute(Property::Slit)))
+        }
+        "cut" | "開口際スリット" => {
+            Action::Build(Build::Begin(Tool::Attribute(Property::Cuts)))
+        }
+        "walldl" | "壁自重" => Action::Build(Build::Begin(Tool::Attribute(Property::Weight))),
+        "walloffset" | "壁位置" => {
+            Action::Build(Build::Begin(Tool::Attribute(Property::Alignment)))
+        }
+        "move" => Action::Build(Build::Begin(Tool::Move)),
+        "delete" => Action::Build(Build::Begin(Tool::Delete)),
+        "copy" => Action::Build(Build::Begin(Tool::Copy)),
+        "through" => Action::Through,
+        "profile" => Action::Profiles,
+        "select" => Action::Pick,
+        id => {
+            if let Some(i) = project
+                .model()
+                .stories
+                .iter()
+                .position(|s| s.name.eq_ignore_ascii_case(id))
+            {
+                Action::Level(i)
+            } else if let Some(i) = id
+                .strip_suffix('f')
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|n| n.checked_sub(1))
+                .filter(|&i| i < project.model().stories.len())
+            {
+                Action::Level(i)
+            } else if let Some(i) = project
+                .axes
+                .iter()
+                .position(|a| a.name.eq_ignore_ascii_case(id))
+            {
+                Action::Axis(i)
+            } else {
+                Action::Select(project.members.iter().position(|m| {
+                    m.key.eq_ignore_ascii_case(id) || m.key.strip_prefix('#') == Some(id)
+                })?)
+            }
+        }
+    })
+}
+mod build;
+mod detail;
+mod dock;
+mod ratios;
+mod ribbon;
+mod schedule;
+mod sidebars;
+mod sources;
+mod table;
+mod viewport;
+struct Controls<'a, 'b> {
+    c: Colors,
+    s: &'a State,
+    editor: &'a Editor,
+    cx: &'a Context<'b, Shell>,
+}
+
+impl Controls<'_, '_> {
+    fn button(&self, label: impl Into<String>, a: Action, on: bool) -> Div {
+        let c = self.c;
+        let warm = matches!(a, Action::Select(_) | Action::Part(..));
+        let fg = if on {
+            if warm { HOT } else { WHITE }
+        } else {
+            c.ink
+        };
+        let bg = if warm { PEACH } else { c.accent };
+        row()
+            .justify_center()
+            .px(px(8.))
+            .h(px(26.))
+            .rounded(px(9.))
+            .cursor_pointer()
+            .text_color(rgb(fg))
+            .when(on, |d| {
+                d.bg(rgb(bg)).font_weight(gpui::FontWeight::SEMIBOLD)
+            })
+            .when(!on, |d| d.hover(move |d| d.bg(rgb(c.mint))))
+            .on_mouse_down(
+                MouseButton::Left,
+                self.cx
+                    .listener(move |s, _: &MouseDownEvent, _, cx| s.run(a, cx)),
+            )
+            .children(Some(label.into()).filter(|s| !s.is_empty()))
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = window.viewport_size();
+        let w = f32::from(size.width);
+        let h = f32::from(size.height);
+        let scale = window.scale_factor();
+        let f = self.state.frame(w, h);
+        let c = Colors::new(&self.state);
+        if !self.started {
+            self.started = true;
+            window.request_animation_frame();
+        } else if self.dirty || self.last != Some(([w, h], scale)) {
+            self.last = Some(([w, h], scale));
+            let mut old = std::mem::take(&mut self.sheets);
+            self.sheets = f
+                .panes
+                .iter()
+                .map(|&(view, r)| {
+                    let key = Key::new(&self.state, view, r, c.beam);
+                    let mut sheet = if let Some(i) = old.iter().position(|sh| sh.key == key) {
+                        old.swap_remove(i)
+                    } else {
+                        Sheet::new(&self.state, key, c.beam)
+                    };
+                    sheet.highlight(&self.state);
+                    self.editor.overlay(&self.state, view, &mut sheet);
+                    sheet
+                })
+                .collect();
+            if let Ok(gpu) = &mut self.renderer {
+                match gpu.draw(&self.sheets, [w, h], scale) {
+                    Ok(true) => self.dirty = false,
+                    Ok(false) => window.request_animation_frame(),
+                    Err(e) => self.renderer = Err(format!("{e:#}")),
+                }
+            }
+        }
+        let mut root = div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(rgb(c.line))
+            .font_family("Yu Gothic UI")
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .text_color(rgb(c.ink))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(|shell, e: &MouseMoveEvent, _, cx| {
+                if shell.state.sources_open || shell.loading {
+                    return;
+                }
+                let p = xy(e.position);
+                if let Some(pick) = &mut shell.picking {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        pick.end = p
+                    } else {
+                        shell.picking = None
+                    }
+                    cx.notify();
+                    return;
+                }
+                if shell.drag.is_none() && shell.editor.drawing() {
+                    let snap = shell
+                        .sheets
+                        .iter()
+                        .find(|sh| sh.rect.contains(p))
+                        .and_then(|sh| {
+                            sh.snap(p)
+                                .or_else(|| sh.member_snap(&shell.state, p, shell.editor.tool?))
+                        });
+                    if shell.editor.hover.map(|a| a.mm) != snap.map(|a| a.mm) {
+                        shell.editor.hover = snap;
+                        shell.dirty = true;
+                        cx.notify()
+                    }
+                    return;
+                }
+                if shell.drag.is_none() {
+                    let id = shell
+                        .sheets
+                        .iter()
+                        .find(|sh| sh.rect.contains(p))
+                        .and_then(|sh| pick::point(&sh.shapes, p, false).first().copied());
+                    if shell.state.hover != id {
+                        shell.state.hover = id;
+                        shell.dirty = true;
+                        cx.notify()
+                    }
+                }
+                if let Some(d) = shell.drag.as_mut() {
+                    if e.pressed_button != Some(MouseButton::Right) {
+                        shell.drag = None;
+                        return;
+                    }
+                    let p = xy(e.position);
+                    let v = offset(p, d.start);
+                    if d.moved || v[0].hypot(v[1]) > 3. {
+                        d.moved = true;
+                        shell.state.cameras[d.view as usize].drag(
+                            d.view,
+                            offset(p, d.last),
+                            e.modifiers.shift,
+                            e.modifiers.control,
+                            offset(d.start, d.center),
+                        );
+                        d.last = p;
+                        shell.dirty = true;
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|shell, e: &MouseUpEvent, _, cx| shell.finish_pick(xy(e.position), cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|shell, _: &MouseUpEvent, _, cx| {
+                    if let Some(d) = shell.drag.take()
+                        && !d.moved
+                    {
+                        shell.run(Action::Submit, cx)
+                    }
+                }),
+            );
+        let controls = Controls {
+            c,
+            s: &self.state,
+            editor: &self.editor,
+            cx,
+        };
+        root = root
+            .child(controls.header(w))
+            .child(controls.dock(self, &f, w, h));
+        if !self.state.expanded {
+            if f.nav > 0. {
+                root = root.child(controls.nav(&f));
+            }
+            if f.inspector > 0. {
+                root = if self.editor.tool.is_some() || self.editor.guard.is_some() {
+                    root.child(controls.build_panel(&f, w, &self.command))
+                } else {
+                    root.child(controls.detail(&f, w))
+                };
+            }
+            for ((v, _), sheet) in f.panes.iter().zip(&self.sheets) {
+                root = root.child(controls.plane(*v, sheet, self.picking.as_ref()));
+            }
+            if let Err(e) = &self.renderer {
+                root = root.child(
+                    at(
+                        f.nav + 12.,
+                        HEADER + 60.,
+                        w - f.nav - f.inspector - 24.,
+                        96.,
+                    )
+                    .p(px(10.))
+                    .bg(rgb(PEACH))
+                    .text_color(rgb(HOT))
+                    .child(format!("Error　図面を表示できません　{e}")),
+                );
+            }
+        }
+        if self.state.sources_open
+            && self.state.stage == 3
+            && let Some(menu) = controls.sources(w, h)
+        {
+            root = root.child(menu);
+        }
+        root
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn 線形解析は省略時に固定荷重を選び明示したケース名を保持する() {
+        assert_eq!(solve_case("SOLVE"), Some("DL"));
+        assert_eq!(solve_case(" solve  P 2 "), Some("P 2"));
+        assert_eq!(solve_case("solver"), None);
+    }
+
+    #[test]
+    fn コマンドは実在する階と番号に限定する() {
+        let p = Project::example();
+        assert!(parse("sections", &p) == Some(Action::Dock(Dock::Sections)));
+        assert!(parse("断面図", &p) == Some(Action::SectionView(true)));
+        assert!(parse("haunch", &p) == Some(Action::Build(Build::Begin(Tool::Profile))));
+        assert!(parse("SIZE", &p) == Some(Action::Build(Build::Begin(Tool::Resize))));
+        assert!(parse("共有寸法", &p) == Some(Action::Build(Build::SharedResize)));
+        assert!(parse(" #0 ", &p) == Some(Action::Select(0)));
+        assert!(parse("#9000", &p).is_none());
+        assert!(parse("5f", &p).is_none());
+        assert!(parse("2F", &p) == Some(Action::Level(1)));
+        assert!(parse("y1", &p) == Some(Action::Axis(4)));
+        assert!(parse("FRONT", &p) == Some(Action::View(View::Elevation)));
+    }
+}
