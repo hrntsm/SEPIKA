@@ -83,6 +83,18 @@ pub struct StorySectionEdit {
 impl StorySectionEdit {
     /// 同じ階・符号で異なる断面が競合する場合や、変更が対象外に及ぶ場合は拒否する。
     pub fn plan(model: &Model, member: ElemId, new_shape: SectionShape) -> Result<Self, String> {
+        Self::plan_inner(model, member, Some(new_shape))
+    }
+
+    pub fn separate(model: &Model, member: ElemId) -> Result<Self, String> {
+        Self::plan_inner(model, member, None)
+    }
+
+    fn plan_inner(
+        model: &Model,
+        member: ElemId,
+        new_shape: Option<SectionShape>,
+    ) -> Result<Self, String> {
         let elem = model.element(member).ok_or("部材がありません")?;
         let source = model
             .element_section(elem)
@@ -91,7 +103,7 @@ impl StorySectionEdit {
             source.frame_use,
             Some(FrameSectionUse::Girder | FrameSectionUse::Column | FrameSectionUse::Brace)
         ) {
-            return Err("階別の寸法変更は柱・大梁・ブレースが対象です".into());
+            return Err("階別断面の作成・変更は柱・大梁・ブレースが対象です".into());
         }
         let nodes = model.node_stories();
         let story = model
@@ -129,6 +141,11 @@ impl StorySectionEdit {
                 index: id.index(),
                 old: section,
             }));
+            let mut plan = model.material_plan.clone();
+            plan.copy_links(source.id, id);
+            if plan != model.material_plan {
+                children.push(Box::new(super::SetMaterialPlan(plan)));
+            }
             id
         } else {
             source.id
@@ -185,18 +202,20 @@ impl StorySectionEdit {
                 }));
             }
         }
-        new_shape.validate_surface_radius()?;
-        children.push(Box::new(EditSectionShape {
-            section: target,
-            new_shape,
-            frame_use: source.frame_use,
-        }));
+        if let Some(new_shape) = new_shape {
+            new_shape.validate_surface_radius()?;
+            children.push(Box::new(EditSectionShape {
+                section: target,
+                new_shape,
+                frame_use: source.frame_use,
+            }));
+        }
         Ok(Self {
             floor: floor.clone(),
             members,
             created,
             command: CompositeCommand {
-                label: "階別断面寸法変更".into(),
+                label: "階別断面の変更".into(),
                 children,
             },
         })

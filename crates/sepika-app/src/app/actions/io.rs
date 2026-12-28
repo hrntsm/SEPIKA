@@ -14,6 +14,35 @@ pub(crate) fn needs_recording_confirm(results_bytes: usize, has_recording: bool)
 }
 
 impl App {
+    pub fn load_desktop_workspace<T: serde::de::DeserializeOwned>(
+        project: &std::path::Path,
+    ) -> Option<T> {
+        sepika_io::preferences::load_desktop(project)
+    }
+    pub fn save_desktop_workspace<T: serde::Serialize>(
+        project: &std::path::Path,
+        workspace: &T,
+    ) -> std::io::Result<()> {
+        sepika_io::preferences::save_desktop(project, workspace)
+    }
+    pub fn user_materials() -> std::io::Result<Vec<sepika_core::model::Material>> {
+        sepika_io::preferences::user_materials()
+    }
+    pub fn save_user_material(
+        value: &sepika_core::model::Material,
+    ) -> std::io::Result<Vec<sepika_core::model::Material>> {
+        sepika_io::preferences::update_user_materials(|values| {
+            if values.iter().any(|v| v.name == value.name) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "同名のユーザー標準があります",
+                ));
+            }
+            values.push(value.clone());
+            Ok(())
+        })
+    }
+
     /// 利用者の配置設定を読み込む。形式が不正なら通知して既定の配置を維持する。
     pub fn load_workspace_preferences<T: serde::de::DeserializeOwned>(&mut self) -> Option<T> {
         match sepika_io::preferences::load() {

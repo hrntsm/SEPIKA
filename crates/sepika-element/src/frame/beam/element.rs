@@ -34,6 +34,7 @@ pub struct BeamElement {
     pub axis: LocalFrame,
     pub rigid: RigidZone,
     pub end_cond: [EndCondition; 2],
+    pub rotations: [[Option<EndCondition>; 3]; 2],
     /// 材端のねじれ（材軸まわり回転）を解放するか（i 端, j 端）。
     ///
     /// 解放端のねじりモーメントは 0 になる。

@@ -352,25 +352,29 @@ pub fn auto_rigid_zones(
 }
 
 pub fn recompute_auto_zones(zone: &mut RigidZone, recomputed: &RigidZone) {
+    let mut y = [zone.length_i, zone.length_j];
     let mut z = zone.local_z_lengths_mm();
     let new_z = recomputed.local_z_lengths_mm();
-    if zone.source_i != ZoneSource::Manual {
-        zone.length_i = recomputed.length_i;
-        zone.source_i = recomputed.source_i;
-        z[0] = new_z[0];
+    let mut sources = zone.sources();
+    for end in 0..2 {
+        if sources[0][end] != ZoneSource::Manual {
+            y[end] = [recomputed.length_i, recomputed.length_j][end];
+            sources[0][end] = recomputed.sources()[0][end];
+        }
+        if sources[1][end] != ZoneSource::Manual {
+            z[end] = new_z[end];
+            sources[1][end] = recomputed.sources()[1][end];
+        }
     }
-    if zone.source_j != ZoneSource::Manual {
-        zone.length_j = recomputed.length_j;
-        zone.source_j = recomputed.source_j;
-        z[1] = new_z[1];
-    }
+    [zone.length_i, zone.length_j] = y;
+    zone.set_sources(sources);
     zone.local_z_mm = (z != [zone.length_i, zone.length_j]).then_some(z);
     zone.face_i = recomputed.face_i;
     zone.face_j = recomputed.face_j;
 }
 
 /// モデル全要素の剛域を自動算定し、`ElementData::rigid_zone` を更新する。
-/// `source` が `Auto` の端のみ更新し、`Manual` 端は保護する。
+/// 端と局所変位方向ごとに手動欄を保持する。
 pub fn apply_auto_rigid_zones(model: &mut Model, rule: &RigidZoneRule) {
     let adjacency = NodeAdjacency::build(model);
     let walls = ZoneWalls::collect(model, rule);

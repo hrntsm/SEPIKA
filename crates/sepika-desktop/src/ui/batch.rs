@@ -1,0 +1,474 @@
+use super::*;
+use crate::editing::batch::{self as edit, End, Page, Pick as P};
+use anyhow::{Result, ensure};
+use gpui::{ClipboardItem, uniform_list};
+use sepika_app::grid::CellRef;
+
+impl Shell {
+    pub(super) fn grid_pick(&mut self, pick: P) -> Result<String> {
+        self.editor.reset_draft();
+        self.command.clear();
+        self.state.dock = Dock::Command;
+        let f = &mut self.editor.sheet;
+        f.editing = false;
+        if f.revision != edit::revision(&self.state) {
+            f.reset(&self.state, f.page, f.filtered);
+            return Ok("モデルが変わったため表示を更新しました".into());
+        }
+        match pick {
+            P::Page(page) => {
+                f.reset(&self.state, page, f.filtered);
+                self.table_scroll = Default::default();
+            }
+            P::Filter => {
+                f.reset(&self.state, f.page, !f.filtered);
+                self.table_scroll = Default::default();
+            }
+            P::End(end) => f.end = end,
+            P::Cell(row, col, extend) => f.grid.click(CellRef { row, col }, extend),
+            P::All => f.grid.select_all(),
+            P::Column(i) => f.grid.select_col(i, false),
+            P::Row(i, shift, ctrl) => {
+                let ids = f.linked(&self.state.project, i);
+                let first = ids.first().copied();
+                self.state.select(ids, Selection::modifiers(shift, ctrl));
+                if let Some(j) = first {
+                    self.state.locate(j);
+                }
+                self.sheets.clear();
+            }
+            P::Reference => {
+                ensure!(!f.rows.is_empty(), "表示行がありません");
+                f.reference = Some(f.grid.anchor.row);
+                return Ok("参照行を記録しました。反映先のセル範囲を選択してください".into());
+            }
+            P::Fill => {
+                let r = f
+                    .reference
+                    .ok_or_else(|| anyhow::anyhow!("参照行を選んでください"))?;
+                let rect = f.grid.rect();
+                let text = (rect.c0..=rect.c1)
+                    .map(|c| f.value(&self.state.project, r, c))
+                    .collect::<Vec<_>>()
+                    .join("\t");
+                self.editor.draft = f.paste(&self.state, &text)?;
+                return Ok(self.editor.draft.text.clone());
+            }
+        }
+        Ok(String::new())
+    }
+
+    pub(super) fn grid_key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if self.loading {
+            return true;
+        }
+        let k = &e.keystroke;
+        let key = k.key.as_str();
+        let ctrl = k.modifiers.control;
+        let f = &self.editor.sheet;
+        if f.revision != edit::revision(&self.state) {
+            self.run(Action::Build(Build::Grid(P::Page(f.page))), cx);
+            return true;
+        }
+        if ctrl {
+            match key {
+                "c" => match f.tsv(&self.state.project) {
+                    Ok(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                    Err(e) => self.log(format!("Error　{e}")),
+                },
+                "v" => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|v| v.text()) {
+                        self.editor.reset_draft();
+                        self.command.clear();
+                        match self.editor.sheet.paste(&self.state, &text) {
+                            Ok(d) => {
+                                self.log(format!("Info　{}　Enter で確定", d.text));
+                                self.editor.draft = d;
+                            }
+                            Err(e) => self.log(format!("Error　{e}")),
+                        }
+                    }
+                }
+                "a" if self.command.is_empty() => self.run(Action::Build(Build::Grid(P::All)), cx),
+                _ => return false,
+            }
+        } else {
+            match key {
+                "f2" if !f.rows.is_empty() => {
+                    let cell = f.grid.anchor;
+                    self.command = f.value(&self.state.project, cell.row, cell.col);
+                    self.editor.reset_draft();
+                    self.editor.sheet.editing = true;
+                }
+                "escape" if !self.command.is_empty() || self.editor.in_progress() => {
+                    self.editor.reset_draft();
+                    self.editor.sheet.editing = false;
+                    self.command.clear();
+                }
+                "enter"
+                    if self.command.is_empty()
+                        && !self.editor.in_progress()
+                        && !f.rows.is_empty() =>
+                {
+                    let cell = f.grid.anchor;
+                    self.command = f.value(&self.state.project, cell.row, cell.col);
+                    self.editor.sheet.editing = true;
+                }
+                "tab" if !self.command.is_empty() || self.editor.in_progress() => {
+                    self.run(Action::Submit, cx);
+                }
+                "left" | "right" | "up" | "down" | "tab" => {
+                    let (dr, dc) = match key {
+                        "left" => (0, -1),
+                        "up" => (-1, 0),
+                        "down" => (1, 0),
+                        "tab" if k.modifiers.shift => (0, -1),
+                        _ => (0, 1),
+                    };
+                    self.command.clear();
+                    self.editor.reset_draft();
+                    let f = &mut self.editor.sheet;
+                    f.editing = false;
+                    f.grid.active = true;
+                    f.grid
+                        .move_cursor(dr, dc, key != "tab" && k.modifiers.shift);
+                    self.table_scroll
+                        .scroll_to_item(f.grid.cursor.row, gpui::ScrollStrategy::Center);
+                }
+                _ => {
+                    if self.editor.sheet.editing && (key == "backspace" || k.key_char.is_some()) {
+                        self.editor.sheet.editing = false;
+                        self.command.clear();
+                    }
+                    return false;
+                }
+            }
+        }
+        self.dirty = true;
+        cx.notify();
+        true
+    }
+}
+impl Controls<'_, '_> {
+    pub(super) fn transfer_fields(&self) -> Div {
+        let f = &self.editor.transfer;
+        let btn = |name: &str, action, on| {
+            self.button(name, Action::Build(action), on)
+                .px(px(5.))
+                .my(px(2.))
+        };
+        let mut p = div()
+            .child(bold(format!("{} から複製", self.s.project.level(f.from))))
+            .child(
+                row()
+                    .child(btn("階全体", Build::CopyScoped(false), !f.scoped))
+                    .child(btn("選択した主架構", Build::CopyScoped(true), f.scoped)),
+            )
+            .child(bold("複製先（複数可）"));
+        let mut levels = row().flex_wrap();
+        for (i, story) in self.s.project.model().stories.iter().enumerate() {
+            if i != f.from {
+                levels = levels.child(btn(&story.name, Build::CopyTo(i), f.to.contains(&i)));
+            }
+        }
+        p = p
+            .child(levels)
+            .child("柱・大梁の配置と断面定義は維持します。");
+        for (k, label) in edit::ITEMS.iter().enumerate() {
+            p = p.child(bold(*label).mt(px(6.))).child(
+                row().flex_wrap().children(
+                    ["対象外", "空きだけ", "値を更新", "元に揃える"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, name)| {
+                            btn(name, Build::CopyMode(k, i), f.modes[k] == edit::MODES[i])
+                        }),
+                ),
+            );
+        }
+        p.child("選択範囲では主架構の断面・回転・部材荷重が対象。床板は領域の対応が必要です。")
+    }
+    pub(super) fn grid_fields(&self) -> Div {
+        let f = &self.editor.sheet;
+        let btn = |name: &str, pick, on| {
+            self.button(name, Action::Build(Build::Grid(pick)), on)
+                .my(px(2.))
+        };
+        let mut p =
+            div()
+                .child(row().flex_wrap().children(
+                    Page::ALL.map(|page| btn(page.name(), P::Page(page), page == f.page)),
+                ))
+                .child(
+                    row()
+                        .child(btn(
+                            if f.filtered {
+                                "全行を表示"
+                            } else {
+                                "図の選択で絞る"
+                            },
+                            P::Filter,
+                            f.filtered,
+                        ))
+                        .child(format!("　{} 行", f.rows.len())),
+                );
+        if f.page == Page::Ends {
+            let mut ends = row()
+                .flex_wrap()
+                .child(btn("i 端", P::End(End::I), f.end == End::I))
+                .child(btn("j 端", P::End(End::J), f.end == End::J));
+            for (i, axis) in self
+                .s
+                .project
+                .axes
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.line.is_some())
+            {
+                ends = ends.child(btn(
+                    &format!("{}端", axis.name),
+                    P::End(End::Axis(i)),
+                    f.end == End::Axis(i),
+                ));
+            }
+            p = p.child(ends);
+        }
+        let help = match f.page {
+            Page::Nodes => {
+                "局所的な移動量は +=100 などで指定。単位 mm。自動生成した取付節点は対象外です。"
+            }
+            Page::Sections => {
+                "断面番号 #12 または符号。符号は所属階を優先。- で解除、端部は中央に追従します。"
+            }
+            Page::Ends => "fix（剛接）、pin（ピン）、正の回転ばね値 N·mm/rad、auto（継承）。",
+            Page::Factors => "曲げ・せん断・軸・ねじりの順。正の倍率、- で 1 に戻す。",
+            Page::Materials => {
+                "物件内の材料名。auto で標準に戻す。- で解除。共有断面の全使用箇所に反映します。"
+            }
+            Page::Rules => {
+                "建物・階ごとの主材料の標準。物件内の材料名、- で解除。用途別指定は維持します。"
+            }
+            Page::Point => "手入力の集中荷重の大きさ N。方向と載荷位置は保持します。",
+            Page::Distributed => {
+                "手入力の分布強度 N/mm。全長等分布は両列に同じ値を入力してください。"
+            }
+            Page::Nodal => "登録済みの手入力荷重のみ。力は N、モーメントは N·mm。",
+        };
+        p = p.child(div().my(px(5.)).child(help));
+        if !f.rows.is_empty() {
+            let r = f.grid.rect();
+            let value = f.value(&self.s.project, r.r0, r.c0);
+            let mixed = (r.r0..=r.r1)
+                .any(|i| (r.c0..=r.c1).any(|j| f.value(&self.s.project, i, j) != value));
+            p = p.child(bold(format!(
+                "{}行 × {}列　{}",
+                r.r1 - r.r0 + 1,
+                r.c1 - r.c0 + 1,
+                if mixed { "混在" } else { &value }
+            )));
+        }
+        p = p.child(
+            row()
+                .child(btn("参照行にする", P::Reference, false))
+                .child(btn("選択欄に複写", P::Fill, false)),
+        );
+        if let Some(i) = f.reference {
+            p = p.child(format!("参照元　{}", f.title(&self.s.project, i)));
+        }
+        p.child("Ctrl+C / V で TSV。空欄は維持。数値欄の +=、-=、*=、/= は現在値に適用します。")
+    }
+
+    pub(super) fn input_rows(&self, shell: &Shell, height: f32) -> Div {
+        let c = self.c;
+        let owner = self.cx.entity();
+        let sheet = &shell.editor.sheet;
+        let copy = shell.editor.tool == Some(Tool::Copy);
+        let preview = !sheet.changes.is_empty();
+        let count = if copy {
+            shell.editor.transfer.details.len()
+        } else if preview {
+            sheet.changes.len()
+        } else {
+            sheet.rows.len()
+        };
+        let header = if copy {
+            row().children(
+                ["階", "通り", "部材", "項目", "変更前", "変更後", "理由"]
+                    .map(|v| bold(v).flex_1()),
+            )
+        } else if preview {
+            row().child(bold("変更前 → 変更後　Enter で一括確定 ／ Esc で戻る"))
+        } else {
+            row()
+                .child(
+                    self.button("対象", Action::Build(Build::Grid(P::All)), false)
+                        .w(px(155.)),
+                )
+                .children(sheet.page.headers().iter().enumerate().map(|(i, n)| {
+                    self.button(*n, Action::Build(Build::Grid(P::Column(i))), false)
+                        .flex_1()
+                }))
+        };
+        let mut out = div().child(header.h(px(27.)).bg(rgb(c.rail)));
+        let error = shell.history.first().filter(|v| v.starts_with("Error"));
+        if let Some(msg) = error {
+            out = out.child(div().text_color(rgb(HOT)).child(msg.clone()));
+        }
+        out.child(
+            uniform_list("batch-rows", count, move |range, _, cx| {
+                let sh = owner.read(cx);
+                let p = &sh.state.project;
+                let f = &sh.editor.sheet;
+                range
+                    .filter_map(|r| {
+                        let mut line = row()
+                            .h(px(26.))
+                            .w_full()
+                            .border_b_1()
+                            .border_color(rgb(c.line));
+                        if copy {
+                            let v = sh.editor.transfer.details.get(r)?;
+                            let m = v.elem.and_then(|id| {
+                                p.members.iter().find(|m| m.element == Some(id.index()))
+                            });
+                            let cols = [
+                                p.level(v.story.index()).to_owned(),
+                                m.map(|m| p.grid(m)).unwrap_or_default(),
+                                m.map(|m| m.key.clone()).unwrap_or_default(),
+                                v.item.clone(),
+                                v.before.clone(),
+                                v.after.clone(),
+                                v.reason.clone(),
+                            ];
+                            let o = owner.clone();
+                            return Some(
+                                line.children(cols.map(|v| div().flex_1().truncate().child(v)))
+                                    .when(
+                                        v.reason.contains("削除") || v.reason.contains("解除"),
+                                        |l| l.bg(rgb(PEACH)),
+                                    )
+                                    .cursor_pointer()
+                                    .hover(move |d| d.bg(rgb(c.mint)))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        o.update(cx, |s, cx| {
+                                            s.run(Action::Build(Build::LocateCopy(r)), cx)
+                                        })
+                                    }),
+                            );
+                        }
+                        if preview {
+                            return Some(line.child(f.changes.get(r)?.clone()));
+                        }
+                        f.rows.get(r)?;
+                        let o = owner.clone();
+                        line = line.child(
+                            div()
+                                .w(px(155.))
+                                .truncate()
+                                .cursor_pointer()
+                                .bg(rgb(c.rail))
+                                .child(f.title(p, r))
+                                .on_mouse_down(MouseButton::Left, move |e, _, cx| {
+                                    o.update(cx, |s, cx| {
+                                        s.run(
+                                            Action::Build(Build::Grid(P::Row(
+                                                r,
+                                                e.modifiers.shift,
+                                                e.modifiers.control,
+                                            ))),
+                                            cx,
+                                        )
+                                    })
+                                }),
+                        );
+                        for col in 0..f.grid.cols {
+                            let o = owner.clone();
+                            line = line.child(
+                                div()
+                                    .flex_1()
+                                    .h_full()
+                                    .truncate()
+                                    .cursor_pointer()
+                                    .px(px(6.))
+                                    .border_l_1()
+                                    .border_color(rgb(c.line))
+                                    .when(f.grid.rect().contains(r, col), |d| {
+                                        d.bg(rgb(PEACH)).text_color(rgb(HOT))
+                                    })
+                                    .hover(move |d| d.bg(rgb(c.mint)))
+                                    .child(f.value(p, r, col))
+                                    .on_mouse_down(MouseButton::Left, move |e, _, cx| {
+                                        o.update(cx, |s, cx| {
+                                            s.run(
+                                                Action::Build(Build::Grid(P::Cell(
+                                                    r,
+                                                    col,
+                                                    e.modifiers.shift,
+                                                ))),
+                                                cx,
+                                            )
+                                        })
+                                    }),
+                            );
+                        }
+                        Some(line)
+                    })
+                    .collect()
+            })
+            .h(px(
+                (height - if error.is_some() { 54. } else { 28. }).max(28.)
+            ))
+            .track_scroll(&shell.table_scroll),
+        )
+    }
+}
+
+pub(super) fn layout(f: &mut Frame, w: f32, h: f32, table: bool, compare: bool) {
+    if f.panes.is_empty() {
+        return;
+    }
+    if table {
+        let height = (h * 0.24)
+            .clamp(130., 280.)
+            .min((h - FOOT - DOCK_TAB - HEADER - SHEET_HEADER - 145.).max(32.));
+        f.bottom = h - FOOT - DOCK_TAB - height;
+        for (_, r) in &mut f.panes {
+            r.h = f.bottom - r.y;
+        }
+    }
+    if compare {
+        let width = (w - f.nav - f.inspector) * 0.5;
+        let rect = crate::state::Rect {
+            w: width - 2.,
+            ..f.panes[0].1
+        };
+        f.panes = vec![
+            (View::Plan, rect),
+            (
+                View::Plan,
+                crate::state::Rect {
+                    x: rect.x + width,
+                    ..rect
+                },
+            ),
+        ];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn comparison_and_table_share_minimum_window() {
+        let s = State::default();
+        let mut f = s.frame(960., 640.);
+        layout(&mut f, 960., 640., true, true);
+        let [(View::Plan, left), (View::Plan, right)] = f.panes[..] else {
+            panic!()
+        };
+        assert_eq!(left.w, right.w);
+        assert!(left.x + left.w < right.x);
+        assert_eq!(left.y + left.h, f.bottom);
+        assert!(640. - f.bottom - DOCK_TAB - FOOT >= 130.);
+    }
+}

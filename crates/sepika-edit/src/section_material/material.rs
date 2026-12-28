@@ -80,10 +80,11 @@ fn shift_material_ids(model: &mut Model, f: impl FnMut(&mut MaterialId)) {
 
 /// 指定材料を参照している断面が存在するか（削除ガード用）。
 fn material_in_use(model: &Model, id: MaterialId) -> bool {
-    model
-        .sections
-        .iter()
-        .any(|s| [s.material, s.rebar_material, s.shear_rebar_material].contains(&Some(id)))
+    model.material_plan.rules.iter().any(|r| r.material == id)
+        || model
+            .sections
+            .iter()
+            .any(|s| [s.material, s.rebar_material, s.shear_rebar_material].contains(&Some(id)))
 }
 
 /// 編集対象の材料プロパティ。
@@ -235,6 +236,16 @@ impl EditCommand for SetMaterialCategory {
         let idx = self.id.index();
         if idx >= model.materials.len() || model.materials[idx].id != self.id {
             return Box::new(Noop);
+        }
+        if model
+            .material_plan
+            .rules
+            .iter()
+            .any(|r| r.material == self.id && r.scope.category != self.category)
+        {
+            return Box::new(RejectedEdit(
+                "標準で使用中の材料区分は変更できません".into(),
+            ));
         }
         let old = std::mem::replace(&mut model.materials[idx].category, self.category);
         Box::new(SetMaterialCategory {

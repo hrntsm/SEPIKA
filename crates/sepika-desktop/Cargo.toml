@@ -9,6 +9,7 @@ publish = false
 sepika-app = { path = "../sepika-app" }
 anyhow.workspace = true
 serde.workspace = true
+[dev-dependencies]
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]

@@ -141,7 +141,7 @@ impl<'a> RcDeflectionLoads<'a> {
         }
         let inertia_mm4 = rc_girder_gross_inertia(model, member, b, d).map_err(Calculation)?;
         let analysis_inertia_mm4 = sepika_core::section_shape::rectangle_inertia_mm4(b, d)
-            * model.slab_attachment(member.id).map_or(1., |s| s.factor());
+            * model.girder_slab(member.id).factor();
         if !beam.iz.is_finite() || (beam.iz / analysis_inertia_mm4 - 1.0).abs() > 1e-12 {
             return Err(Calculation(
                 "解析の強軸曲げ剛性が梁単体とスラブ取付きの指定から求めた値と一致しません".into(),
@@ -247,7 +247,7 @@ fn span(
             if !support.restraint.is_fixed(Dof::Uz)
                 || (needs_rx && !support.restraint.is_fixed(Dof::Rx))
                 || (needs_ry && !support.restraint.is_fixed(Dof::Ry))
-                || beam.end_cond[fixed] != EndCondition::Fixed
+                || model.rotation_condition(member, fixed, 2) != EndCondition::Fixed
                 || [Dof::Rx, Dof::Ry]
                     .into_iter()
                     .zip([needs_rx, needs_ry])

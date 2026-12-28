@@ -3,7 +3,7 @@ use crate::{AnalysisSettings, JobError, JobResult};
 use sepika_core::{
     diagnostic::Diagnostic,
     ids::LoadCaseId,
-    model::{LoadCaseKind, Model, LL_FRAME_CASE_NAME},
+    model::{FrameInspection, LoadCaseKind, Model, LL_FRAME_CASE_NAME},
 };
 pub use sepika_solver::statics::linear::segments::{SegmentAnalysis, SegmentResponse};
 
@@ -229,6 +229,21 @@ pub fn analyze_segments(
     })
 }
 
+/// 区間対応の準備と解析前検査を実行する。変位・応力の求解は行わない。
+pub fn check_segments(
+    inspection: &FrameInspection<'_>,
+    settings: &AnalysisSettings,
+) -> JobResult<(usize, usize, Vec<Diagnostic>)> {
+    let input = inspection.linear_input().map_err(JobError::InvalidInput)?;
+    input
+        .validate_reference_ids()
+        .map_err(|e| JobError::InvalidInput(e.to_string()))?;
+    let (work, report) = prepare_checked_segments(input, settings)?;
+    let solver = SegmentSolver::new(&work).map_err(crate::compute::dynamic_solve_error)?;
+    let (nodes, segments) = solver.mesh_counts();
+    Ok((nodes, segments, report.notices))
+}
+
 pub(crate) fn prepare_segments(
     input: &Model,
     settings: &AnalysisSettings,
@@ -239,6 +254,13 @@ pub(crate) fn prepare_segments(
     input
         .linear_frame_topology()
         .map_err(JobError::InvalidInput)?;
+    prepare_checked_segments(input, settings)
+}
+
+fn prepare_checked_segments(
+    input: &Model,
+    settings: &AnalysisSettings,
+) -> JobResult<(Model, crate::PrepareReport)> {
     let mut work = input.clone();
     work.frame_connections
         .retain(|c| matches!(c, sepika_core::model::FrameConnection::Post { .. }));
@@ -313,6 +335,23 @@ mod tests {
             generated: true,
         });
         node
+    }
+
+    #[test]
+    fn 接続確認した元材の区間を準備し不正な取付位置では停止する() {
+        let mut m = cantilever();
+        let settings = AnalysisSettings::default();
+        cut(&mut m, 1000.);
+        let inspection = m.inspect_frame();
+        let (nodes, segments, _) = check_segments(&inspection, &settings).unwrap();
+        assert_eq!((nodes, segments), (3, 2));
+        assert_eq!(m.elements.len(), 1);
+        m.nodes[2].coord[0] += 100.;
+        let invalid = m.inspect_frame();
+        let reason = invalid.topology.as_ref().unwrap_err();
+        assert!(
+            matches!(check_segments(&invalid, &settings), Err(JobError::InvalidInput(msg)) if msg == *reason)
+        );
     }
 
     fn run(m: &Model, name: &str) -> SegmentAnalysis {
@@ -667,6 +706,87 @@ mod tests {
         let reference = run(&m, "P");
         assert!(reference.disp[1][2] < 0.);
         six(actual.disp[1], reference.disp[1], 1e-11);
+    }
+
+    #[test]
+    fn 剛性倍率は自重と反力を保ち分割前後とも曲げせん断変位を半減する() {
+        let mut m = cantilever();
+        m.load_cases = sepika_core::model::default_load_cases();
+        let base = run(&m, "DL");
+        let mut a = sepika_core::model::ElasticMember::new(HOST);
+        a.factors = [2., 1., 2., 1., 3., 4.];
+        m.elastic_members.push(a);
+        assert!(m.check_frame_analysis().is_err());
+        let before = run(&m, "DL");
+        assert!(base.disp[1][2] < 0.);
+        close(before.disp[1][2], base.disp[1][2] / 2., 1e-10);
+        cut(&mut m, 2400.);
+        compare(&before, &run(&m, "DL"), 10104.834, -30314502.);
+    }
+
+    #[test]
+    fn 強軸半剛接の回転による付加変位は元材の実端だけに生じる() {
+        use sepika_core::model::{ElasticMember, EndCondition};
+        let mut m = cantilever();
+        m.load_cases[0]
+            .nodal
+            .push(NodalLoad::manual(NodeId(1), [0., 0., -10000., 0., 0., 0.]));
+        let fixed = run(&m, "P");
+        let mut a = ElasticMember::new(HOST);
+        a.rotations[0][2] = Some(EndCondition::SemiRigid { k_theta: 6e10 });
+        m.elastic_members.push(a);
+        let before = run(&m, "P");
+        // 60 kN·m で 0.001 rad 回転し、6 m 先の変位が 6 mm 増える。
+        close(before.disp[1][2] - fixed.disp[1][2], -6., 1e-9);
+        cut(&mut m, 2400.);
+        compare(&before, &run(&m, "P"), 10000., -6e7);
+    }
+
+    #[test]
+    fn j端の強軸解放でも弱軸は固定を維持し分割前後の等分布荷重応答が一致する() {
+        use sepika_core::model::{ElasticMember, EndCondition};
+        let mut m = cantilever();
+        m.nodes[1].restraint = sepika_core::dof::Dof6Mask::FIXED;
+        let mut a = ElasticMember::new(HOST);
+        a.rotations[1][2] = Some(EndCondition::Pinned);
+        m.elastic_members.push(a);
+        for dir in [DOWN, [0., 1., 0.]] {
+            m.load_cases[0]
+                .member
+                .push(MemberLoad::full_length_uniform(HOST, dir, 6000., 3.));
+        }
+        let before = run(&m, "P");
+        let end = before.support_reactions.as_ref().unwrap().nodes[1].1;
+        close(end[4], 0., 1e-6);
+        close(end[5].abs(), 9e6, 1e-5);
+        cut(&mut m, 2400.);
+        let after = run(&m, "P");
+        for i in 0..2 {
+            six(
+                before.support_reactions.as_ref().unwrap().nodes[i].1,
+                after.support_reactions.as_ref().unwrap().nodes[i].1,
+                1e-5,
+            );
+        }
+    }
+
+    #[test]
+    fn 軸剛性とねじり剛性の倍率は独立し明示したねじりばねは分割後も一度だけ作用する() {
+        use sepika_core::model::{ElasticMember, EndCondition};
+        let mut m = cantilever();
+        m.load_cases[0]
+            .nodal
+            .push(NodalLoad::manual(NodeId(1), [1200., 0., 0., 1e6, 0., 0.]));
+        let base = run(&m, "P");
+        assert!(base.disp[1][0] > 0. && base.disp[1][3] > 0.);
+        let mut a = ElasticMember::new(HOST);
+        a.rotations[0][0] = Some(EndCondition::SemiRigid { k_theta: 1e9 });
+        a.factors = [1., 1., 1., 1., 2., 4.];
+        m.elastic_members.push(a);
+        cut(&mut m, 2400.);
+        let after = run(&m, "P");
+        close(after.disp[1][0], base.disp[1][0] / 2., 1e-12);
+        close(after.disp[1][3], base.disp[1][3] / 4. + 0.001, 1e-12);
     }
 
     #[test]

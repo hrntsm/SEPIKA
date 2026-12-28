@@ -861,20 +861,7 @@ impl EditCommand for DeleteMember {
                     ..
                 }
             );
-            if model.elements.iter().any(|e| e.nodes.contains(&node)) {
-                continue;
-            }
-            let n = &model.nodes[node.index()];
-            if n.restraint != sepika_core::dof::Dof6Mask::FREE
-                || n.mass.is_some()
-                || n.support_spring.is_some()
-            {
-                continue;
-            }
-            // 自身の ID と取付条件以外に節点荷重・拘束などの参照があれば維持する。
-            let mut refs = 0;
-            model.visit_node_ids(|id| refs += usize::from(*id == node));
-            if refs != 2 {
+            if !unused_attachment(model, node) {
                 continue;
             }
             model.frame_connections.remove(index);
@@ -995,4 +982,80 @@ impl EditCommand for Noop {
     fn is_noop(&self) -> bool {
         true
     }
+}
+
+fn unused_attachment(model: &mut Model, node: NodeId) -> bool {
+    let Some(n) = model.node(node) else {
+        return false;
+    };
+    if n.restraint != sepika_core::dof::Dof6Mask::FREE
+        || n.mass.is_some()
+        || n.support_spring.is_some()
+    {
+        return false;
+    }
+    // 節点自身の ID と取付条件も参照として数える。
+    let mut refs = 0;
+    model.visit_node_ids(|id| refs += usize::from(*id == node));
+    refs == 2
+}
+
+// 最後の参照が外れるのは部材削除時とは限らない。複合編集の途中では新しい参照がまだ無い。
+pub(super) fn prune_unused_attachments(
+    before: &Model,
+    model: &mut Model,
+    inverse: Box<dyn EditCommand>,
+) -> Result<Box<dyn EditCommand>, String> {
+    let mut pending = model
+        .frame_connections
+        .iter()
+        .filter_map(|c| match c {
+            FrameConnection::Attachment {
+                node,
+                generated: true,
+                ..
+            } => Some(*node),
+            _ => None,
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    if pending.is_empty() {
+        return Ok(inverse);
+    }
+    for e in &model.elements {
+        for id in &e.nodes {
+            pending.remove(id);
+        }
+    }
+    pending.retain(|&id| unused_attachment(model, id));
+    if pending.is_empty() {
+        return Ok(inverse);
+    }
+    let mut old = before.clone();
+    pending.retain(|&id| {
+        before
+            .frame_connections
+            .iter()
+            .any(|c| matches!(c,FrameConnection::Attachment{node,generated:true,..} if *node==id))
+            && !unused_attachment(&mut old, id)
+    });
+    if pending.is_empty() {
+        return Ok(inverse);
+    }
+    let original = model.frame_connections.clone();
+    model
+        .frame_connections
+        .retain(|c| !matches!(c,FrameConnection::Attachment{node,..} if pending.contains(node)));
+    let mut children = Vec::new();
+    for id in pending.into_iter().rev() {
+        let restore = DeleteNode { id }.apply(model);
+        if restore.is_noop() || restore.rejection().is_some() {
+            return Err(format!("自動生成した節点 #{} を解消できません", id.0));
+        }
+        children.push(restore);
+    }
+    children.reverse();
+    children.push(Box::new(SetFrameConnections(original)));
+    let label = inverse.label().to_owned();
+    children.push(inverse);
+    Ok(Box::new(CompositeCommand { label, children }))
 }

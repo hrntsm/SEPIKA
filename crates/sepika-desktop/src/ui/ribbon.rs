@@ -136,6 +136,7 @@ impl Controls<'_, '_> {
             &[
                 ("選択", "pick"),
                 ("階・剛床", "stack"),
+                ("材料", "edit"),
                 ("柱", "column"),
                 ("大梁", "girder"),
                 ("小梁", "girder"),
@@ -159,6 +160,7 @@ impl Controls<'_, '_> {
                 ("付加重量", "stack"),
             ],
             &[
+                ("全体チェック", "solver"),
                 ("準備計算", "solver"),
                 ("応力解析", "flow"),
                 ("解析条件", "edit"),
@@ -303,7 +305,13 @@ impl Controls<'_, '_> {
         }
         for &(name, ico) in tools[s.stage] {
             let a = match name {
+                "全体チェック" => Action::Review(review::Cmd::All(1.)),
+                "準備計算" => Action::Review(review::Cmd::Prepare(1.)),
                 "選択" => Action::Pick,
+                "解析条件" => Action::Build(Build::Begin(Tool::Frame(
+                    crate::editing::frame::Page::Common,
+                ))),
+                "材料" => Action::Build(Build::Begin(Tool::Materials)),
                 "階・剛床" => Action::Build(Build::Begin(Tool::Levels)),
                 "柱脚" => Action::Build(Build::Begin(Tool::ColumnBase)),
                 "基礎・支点" => Action::Build(Build::Begin(Tool::Foundation)),

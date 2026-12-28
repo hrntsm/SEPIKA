@@ -57,6 +57,7 @@ pub struct Project {
     pub edges: Vec<sepika_app::model::EdgeShape>,
     pub walls: Vec<sepika_app::wall_input::WallPreview>,
     pub splice_mm: std::collections::BTreeMap<sepika_app::ids::ElemId, Result<Vec<f64>, String>>,
+    pub review: Option<sepika_app::app::frame_review::FrameReview>,
     pub topology: sepika_app::model::FrameTopology,
     pub profiles: std::collections::BTreeMap<
         sepika_app::ids::ElemId,
@@ -110,7 +111,7 @@ impl Project {
     fn frame_input(spec: FrameSpec, grid_only: bool) -> Result<Model> {
         use sepika_app::{
             ids::MaterialId,
-            model::{FrameSectionUse, Material, SectionShape, material_presets},
+            model::{FrameSectionUse, SectionShape, material_presets},
         };
 
         use sepika_app::model::{StandardRebar, WallBar, WallBars};
@@ -223,19 +224,9 @@ impl Project {
                     .iter()
                     .find(|p| p.name == grade)
                     .ok_or_else(|| anyhow::anyhow!("標準材料 {grade} が見つかりません"))?;
-                model.materials.push(Material {
-                    id,
-                    name: grade.into(),
-                    category: preset.category,
-                    young: preset.young,
-                    poisson: preset.poisson,
-                    density: preset.density,
-                    shear: None,
-                    fc: preset.fc,
-                    fy: preset.fy,
-                    concrete_class: Default::default(),
-                    strength_factor: None,
-                });
+                model
+                    .materials
+                    .push(crate::editing::materials::standard(preset, id));
                 Ok(id)
             };
             let mut section = shape
@@ -325,6 +316,7 @@ impl Project {
             members: vec![],
             axes: vec![],
             warnings: vec![],
+            review: None,
             topology: Default::default(),
             profiles: Default::default(),
             edges: vec![],
@@ -361,6 +353,7 @@ impl Project {
     }
     pub fn refresh(&mut self) {
         self.linear = None;
+        self.review = None;
         self.ratios = None;
         let model = self.model();
         let mut members = vec![];
@@ -564,7 +557,8 @@ impl Project {
                 }
             }
         }
-        let mut stop = model.linear_frame_topology().err();
+        let inspection = model.inspect_frame();
+        let mut stop = inspection.linear_input().err();
         let edges = model.resolve_edge_slabs().unwrap_or_else(|reason| {
             stop = Some(reason);
             vec![]
@@ -601,17 +595,14 @@ impl Project {
                 });
             }
         }
-        let topology = model.frame_topology().unwrap_or_else(|reason| {
-            stop.get_or_insert(reason);
-            Default::default()
-        });
+        let topology = inspection.topology.unwrap_or_default();
         let splice_mm = model.splice_distances_mm(&model.member_splices);
         for (id, result) in &splice_mm {
             if let Err(message) = result {
                 warnings.push(format!("継手 #{}　{message}", id.0));
             }
         }
-        self.profiles = model.resolve_girder_profiles().unwrap_or_default();
+        self.profiles = inspection.profiles;
         self.splice_mm = splice_mm;
         self.edges = edges;
         self.walls = walls;

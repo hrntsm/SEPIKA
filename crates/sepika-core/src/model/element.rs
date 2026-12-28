@@ -265,6 +265,9 @@ pub enum ZoneSource {
 pub struct RigidZone {
     /// 局所 z 方向変位の剛域長 [mm]（i, j）。未指定なら局所 y 方向と共通。
     pub local_z_mm: Option<[f64; 2]>,
+    /// 局所 z 変位の出所。省略時は y と共通。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_z_source: Option<[ZoneSource; 2]>,
     pub length_i: f64,
     pub length_j: f64,
     pub source_i: ZoneSource,
@@ -301,6 +304,7 @@ impl Default for RigidZone {
     fn default() -> Self {
         Self {
             local_z_mm: None,
+            local_z_source: None,
             length_i: 0.0,
             length_j: 0.0,
             source_i: ZoneSource::Auto,
@@ -314,6 +318,14 @@ impl Default for RigidZone {
 }
 
 impl RigidZone {
+    pub fn sources(&self) -> [[ZoneSource; 2]; 2] {
+        let y = [self.source_i, self.source_j];
+        [y, self.local_z_source.unwrap_or(y)]
+    }
+    pub fn set_sources(&mut self, [y, z]: [[ZoneSource; 2]; 2]) {
+        [self.source_i, self.source_j] = y;
+        self.local_z_source = (y != z).then_some(z);
+    }
     pub fn local_z_lengths_mm(&self) -> [f64; 2] {
         self.local_z_mm.unwrap_or([self.length_i, self.length_j])
     }
@@ -325,6 +337,34 @@ impl RigidZone {
             [i.max(self.panel_offset_i), j.max(self.panel_offset_j)]
         });
         [y, z]
+    }
+
+    /// 方向別または手動の剛域で、各方向の可撓長が正に残ることを確認する。
+    pub fn validate_bending_arms(&self, length_mm: f64, id: ElemId) -> Result<(), String> {
+        if self.local_z_mm.is_none()
+            && !self
+                .sources()
+                .iter()
+                .flatten()
+                .any(|s| *s == ZoneSource::Manual)
+        {
+            return Ok(());
+        }
+        if [self.length_i, self.length_j]
+            .into_iter()
+            .chain(self.local_z_lengths_mm())
+            .any(|x| !x.is_finite() || x < 0.)
+            || self
+                .bending_arms_mm()
+                .iter()
+                .any(|[i, j]| length_mm - i - j <= 1e-9 * length_mm)
+        {
+            return Err(format!(
+                "部材 ID {} の方向別剛域長は非負の有限値で、各方向に可撓部が必要です",
+                id.0
+            ));
+        }
+        Ok(())
     }
 
     pub fn has_distinct_arms(&self) -> bool {

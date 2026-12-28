@@ -602,6 +602,7 @@ fn slab_fixture() -> Model {
     model
         .girder_slabs
         .push(sepika_core::model::GirderSlabSetting {
+            bending_factor: None,
             elem: model.elements[0].id,
             sides: Some(sepika_core::model::SlabAttachment::OneSide),
             perimeter: Default::default(),

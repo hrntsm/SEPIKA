@@ -960,7 +960,12 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                         Some(OneSide) => "片側（1.5倍）",
                         Some(BothSides) => "両側（2.0倍）",
                     };
-                    table_util::cell_combo(ui, format!("elem_slab_{i}"), label(current), |ui| {
+                    let name = match (current, model.girder_slab(elem.id).bending_factor) {
+                        (Some(OneSide), Some(v)) => format!("片側（{v}倍）"),
+                        (Some(BothSides), Some(v)) => format!("両側（{v}倍）"),
+                        _ => label(current).to_owned(),
+                    };
+                    table_util::cell_combo(ui, format!("elem_slab_{i}"), name, |ui| {
                         for option in [None, Some(OneSide), Some(BothSides)] {
                             if ui
                                 .selectable_label(current == option, label(option))
@@ -969,6 +974,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                             {
                                 let mut setting = model.girder_slab(elem.id);
                                 setting.sides = option;
+                                setting.bending_factor = None;
                                 pending_attachment =
                                     Some(sepika_app::edit::SetSlabAttachment::new(setting));
                             }

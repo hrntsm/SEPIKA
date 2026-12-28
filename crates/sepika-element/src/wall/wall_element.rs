@@ -376,6 +376,7 @@ impl WallElement {
                 sepika_core::model::EndCondition::Fixed,
                 sepika_core::model::EndCondition::Fixed,
             ],
+            rotations: [[None; 3]; 2],
             column_base: None,
             post_restraints: None,
             torsion_release: [false, false],

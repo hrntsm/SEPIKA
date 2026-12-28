@@ -15,6 +15,7 @@ const BRACE_JOINT_LABEL: &str = "ブレースの接合部";
 const COLUMN_BASE_LABEL: &str = "柱下端の柱脚";
 const SPLICE_LABEL: &str = "鉄骨部材の継手位置";
 const RC_MEMBER_CUTOFF_LABEL: &str = "RC部材の打切り長さ";
+const ELASTIC_MEMBER_LABEL: &str = "部材の弾性解析条件";
 const SLIT_FACTORS_LABEL: &str = "完全スリット付き部材の剛性倍率";
 const DAMPER_ATTR_LABEL: &str = "制振ダンパー属性";
 
@@ -34,6 +35,7 @@ macro_rules! for_each_elem_attr_collection {
         $visit!(member_splices, elem, SPLICE_LABEL);
         $visit!(brace_joints, elem, BRACE_JOINT_LABEL);
         $visit!(rc_member_cutoffs, elem, RC_MEMBER_CUTOFF_LABEL);
+        $visit!(elastic_members, elem, ELASTIC_MEMBER_LABEL);
         $visit!(slit_factors, elem, SLIT_FACTORS_LABEL);
         $visit!(damper_attrs, elem, DAMPER_ATTR_LABEL);
         $visit!(load_cfg);
@@ -56,12 +58,26 @@ impl SlabAttachment {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GirderSlabSetting {
     pub elem: ElemId,
     pub sides: Option<SlabAttachment>,
+    /// 取付きによる強軸曲げ剛性の直接倍率。省略時は取付き側数の既定値。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bending_factor: Option<f64>,
     pub perimeter: PerimeterMode,
+}
+
+impl GirderSlabSetting {
+    pub fn factor(self) -> f64 {
+        self.bending_factor
+            .unwrap_or_else(|| self.sides.map_or(1., SlabAttachment::factor))
+    }
+    pub fn valid_factor(self) -> bool {
+        self.bending_factor
+            .is_none_or(|v| self.sides.is_some() && v.is_finite() && v > 0.)
+    }
 }
 
 /// 外周スラブの出。左右は平面図で大梁の i 端から j 端を見る向き。
@@ -101,6 +117,7 @@ pub struct ElemAttrs {
     pub splices: Vec<(usize, MemberSplices)>,
     pub brace_joints: Vec<(usize, BraceJoints)>,
     pub rc_member_cutoffs: Vec<(usize, RcMemberCutoff)>,
+    pub elastic_members: Vec<(usize, ElasticMember)>,
     pub slit_factors: Vec<(usize, SlitFactors)>,
     /// 元の配列位置と制振ダンパー属性。
     pub damper: Vec<(usize, DamperAttr)>,
@@ -138,6 +155,8 @@ pub struct Model {
     pub elements: Vec<ElementData>,
     pub sections: Vec<Section>,
     pub materials: Vec<Material>,
+    #[serde(default, skip_serializing_if = "MaterialPlan::is_empty")]
+    pub material_plan: MaterialPlan,
     pub stories: Vec<Story>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub story_plans: Vec<StoryPlan>,
@@ -224,6 +243,8 @@ pub struct Model {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rc_member_cutoffs: Vec<RcMemberCutoff>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elastic_members: Vec<ElasticMember>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slit_factors: Vec<SlitFactors>,
     /// 制振ダンパー要素（`ElementKind::Damper`）の特性（各制振部材の力学モデル）。
     #[serde(default)]
@@ -248,6 +269,8 @@ pub struct Model {
     /// フィールド無しは既定＝`Model` で補完される。
     #[serde(default)]
     pub panel_zone: PanelZoneMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panel_overrides: Vec<(NodeId, PanelZoneMode)>,
     /// 壁領域（壁版と付属間柱のグループ）。フィールド無しは空として補完。
     #[serde(default)]
     pub wall_regions: Vec<WallRegion>,
@@ -397,6 +420,8 @@ impl Model {
     /// 壁属性の参照先は壁要素に限る。二次部材 ID と荷重ケース番号は一意性だけを要求する。
     /// 未割当 `None`・断面用途・幾何・入力完成度は検査しない。
     pub fn validate_reference_ids(&self) -> Result<(), crate::error::CoreError> {
+        self.validate_member_settings()
+            .map_err(crate::error::CoreError::InvalidInput)?;
         for row in &self.wall_layouts {
             if self
                 .wall_plates
@@ -457,6 +482,12 @@ impl Model {
         self.validate_steel_design_attr_refs()?;
         let mut seen_slabs = std::collections::HashSet::new();
         for attr in &self.girder_slabs {
+            if !attr.valid_factor() {
+                return Err(crate::error::CoreError::InvalidInput(format!(
+                    "大梁 #{} のスラブ倍率は取付きの指定と正の有限値が必要です",
+                    attr.elem.0
+                )));
+            }
             if !self.is_girder(attr.elem)
                 || (attr.sides.is_some() && !self.is_rc_rect_girder(attr.elem))
             {
@@ -786,6 +817,9 @@ impl Model {
         use crate::error::CoreError;
 
         self.validate_reference_ids()?;
+        self.material_plan
+            .validate(self)
+            .map_err(CoreError::InvalidInput)?;
         self.validate_story_plans()
             .map_err(CoreError::InvalidInput)?;
         self.validate_column_bases()
@@ -1187,7 +1221,8 @@ impl Model {
     /// いずれかから参照されているか。
     /// 要素・階・節点自身の支点や質量は判定対象に含めない。
     pub fn node_referenced_by_regions_or_plates(&self, id: NodeId) -> bool {
-        self.foundations.at(id).is_some()
+        self.panel_overrides.iter().any(|(n, _)| *n == id)
+            || self.foundations.at(id).is_some()
             || self
                 .story_plans
                 .iter()
@@ -1265,6 +1300,7 @@ impl Model {
             slab.plate.top_reinforcement = None;
         }
         model.vibration_cases.clear();
+        model.material_plan = MaterialPlan::default();
         model.section_splices.clear();
         model.member_splices.clear();
         model.brace_joints.clear();
@@ -1286,6 +1322,7 @@ impl Model {
             && self.elements == other.elements
             && self.sections == other.sections
             && self.materials == other.materials
+            && self.material_plan == other.material_plan
             && self.stories == other.stories
             && self.story_plans == other.story_plans
             && self.floor_regions == other.floor_regions
@@ -1327,11 +1364,13 @@ impl Model {
             && self.edge_slabs == other.edge_slabs
             && self.section_splices == other.section_splices
             && self.rc_member_cutoffs == other.rc_member_cutoffs
+            && self.elastic_members == other.elastic_members
             && self.slit_factors == other.slit_factors
             && self.damper_attrs == other.damper_attrs
             && self.damper_defs == other.damper_defs
             && self.girder_torsion == other.girder_torsion
             && self.panel_zone == other.panel_zone
+            && self.panel_overrides == other.panel_overrides
             && self.wall_regions == other.wall_regions
             && self.floor_assignment_regions == other.floor_assignment_regions
             && self.wall_assignment_regions == other.wall_assignment_regions
@@ -1373,6 +1412,9 @@ impl Model {
                     f(id)
                 }
             }
+        }
+        for (node, _) in &mut self.panel_overrides {
+            f(node);
         }
         for site in &mut self.foundations.sites {
             f(&mut site.center);
@@ -1541,6 +1583,9 @@ impl Model {
         for slab in &mut self.edge_slabs {
             f(&mut slab.section);
         }
+        for link in &mut self.material_plan.links {
+            f(&mut link.section);
+        }
         for row in &mut self.section_bases {
             f(&mut row.section);
         }
@@ -1598,6 +1643,9 @@ impl Model {
     /// モデル内の全ての `MaterialId` 参照（材料自身の ID を含む）へ `f` を適用する
     /// （[`Model::visit_node_ids`] と同じ規約）。
     pub fn visit_material_ids(&mut self, mut f: impl FnMut(&mut crate::ids::MaterialId)) {
+        for rule in &mut self.material_plan.rules {
+            f(&mut rule.material);
+        }
         for mat in &mut self.materials {
             f(&mut mat.id);
         }
@@ -1730,6 +1778,7 @@ impl Model {
             .unwrap_or(GirderSlabSetting {
                 elem,
                 sides: None,
+                bending_factor: None,
                 perimeter: PerimeterMode::Auto,
             })
     }
@@ -1931,6 +1980,9 @@ impl Model {
             rc_member_cutoffs: take_ordered(&mut self.rc_member_cutoffs, |attr| {
                 (attr.elem == elem).then_some(*attr)
             }),
+            elastic_members: take_ordered(&mut self.elastic_members, |attr| {
+                (attr.elem == elem).then_some(*attr)
+            }),
             slit_factors: take_ordered(&mut self.slit_factors, |attr| {
                 (attr.elem == elem).then_some(*attr)
             }),
@@ -2005,6 +2057,11 @@ impl Model {
             attr.elem = elem;
             let entries = &mut self.rc_member_cutoffs;
             entries.insert(index.min(entries.len()), attr);
+        }
+        for (index, mut attr) in attrs.elastic_members {
+            attr.elem = elem;
+            self.elastic_members
+                .insert(index.min(self.elastic_members.len()), attr);
         }
         for (index, mut attr) in attrs.slit_factors {
             attr.elem = elem;
@@ -2717,11 +2774,38 @@ impl Model {
 }
 
 impl Model {
+    pub fn panel_mode(&self, node: NodeId) -> PanelZoneMode {
+        self.panel_overrides
+            .iter()
+            .find(|(n, _)| *n == node)
+            .map_or(self.panel_zone, |v| v.1)
+    }
+    pub fn panels_enabled(&self) -> bool {
+        self.panel_zone.is_enabled()
+            || self
+                .panel_overrides
+                .iter()
+                .any(|(_, mode)| mode.is_enabled())
+    }
+    pub fn validate_panel_overrides(&self) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for &(id, _) in &self.panel_overrides {
+            if !seen.insert(id) || self.node(id).is_none() || self.generated_masters.contains(&id) {
+                return Err(format!(
+                    "節点 N{} の仕口パネル個別指定が重複または不正です",
+                    id.0
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// 解析用の剛域。全体OFFでは剛域長だけを抑止し、入力値・フェース・仕口偏心を保持する。
     pub fn analysis_rigid_zone(&self, element: &ElementData) -> RigidZone {
         let mut zone = element.rigid_zone;
         if !self.stress_cfg.consider_rigid_zones {
             zone.local_z_mm = None;
+            zone.local_z_source = None;
             zone.source_i = ZoneSource::Auto;
             zone.source_j = ZoneSource::Auto;
             zone.length_i = 0.0;

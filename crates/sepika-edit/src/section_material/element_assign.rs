@@ -120,29 +120,7 @@ pub struct SetSectionMaterial {
     pub material: Option<sepika_core::ids::MaterialId>,
 }
 
-/// 断面が持つ材料の役割。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SectionMaterialRole {
-    /// 主材料（弾性剛性 E・ν と自重の密度を決める）。
-    Main,
-    /// 主筋。
-    Rebar,
-    /// せん断補強筋。
-    ShearRebar,
-}
-
-impl SectionMaterialRole {
-    fn slot(
-        self,
-        sec: &mut sepika_core::model::Section,
-    ) -> &mut Option<sepika_core::ids::MaterialId> {
-        match self {
-            SectionMaterialRole::Main => &mut sec.material,
-            SectionMaterialRole::Rebar => &mut sec.rebar_material,
-            SectionMaterialRole::ShearRebar => &mut sec.shear_rebar_material,
-        }
-    }
-}
+pub use sepika_core::model::SectionMaterialRole;
 
 impl EditCommand for SetSectionMaterial {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
@@ -177,6 +155,12 @@ impl EditCommand for SetSectionMaterial {
         }
         if let Err(reason) = model.validate_section_update(&candidate) {
             return Box::new(RejectedEdit(reason));
+        }
+        if model.material_plan.link(self.section, self.role).is_some() {
+            let mut plan = model.material_plan.clone();
+            plan.links
+                .retain(|l| l.section != self.section || l.role != self.role);
+            return super::plan::swap_plan(model, plan, vec![candidate]);
         }
         let slot = self.role.slot(&mut model.sections[idx]);
         let old = std::mem::replace(slot, self.material);
@@ -398,6 +382,7 @@ impl EditCommand for SetSlabAttachment {
         let elem = self.setting.elem;
         let setting = model.girder_slab(elem);
         if self.setting == setting
+            || !self.setting.valid_factor()
             || !model.is_girder(elem)
             || self.setting.sides.is_some() && !model.is_rc_rect_girder(elem)
         {

@@ -190,6 +190,9 @@ fn internal_ends(data: &mut ElementData, [i, j]: [bool; 2]) {
     if !i {
         data.end_cond[0] = EndCondition::Fixed;
         zone.source_i = ZoneSource::Manual;
+        if let Some(z) = &mut zone.local_z_source {
+            z[0] = ZoneSource::Manual;
+        }
         zone.length_i = 0.;
         zone.panel_offset_i = 0.;
         zone.face_i = Some(0.);
@@ -200,6 +203,9 @@ fn internal_ends(data: &mut ElementData, [i, j]: [bool; 2]) {
     if !j {
         data.end_cond[1] = EndCondition::Fixed;
         zone.source_j = ZoneSource::Manual;
+        if let Some(z) = &mut zone.local_z_source {
+            z[1] = ZoneSource::Manual;
+        }
         zone.length_j = 0.;
         zone.panel_offset_j = 0.;
         zone.face_j = Some(0.);
@@ -251,6 +257,16 @@ impl Mesh {
         let expanded = sepika_core::wall_expand::with_wall_elements(input);
         let input = expanded.as_ref();
         let mut model = input.clone();
+        if !input.elastic_members.is_empty() {
+            let walls = sepika_core::model::WallSideColumnIndex::build(input);
+            if walls
+                .bindings()
+                .iter()
+                .any(|link| input.elastic_members.iter().any(|a| a.elem == link.column))
+            {
+                return Err("壁側柱の回転解放と個別の材端条件・剛性倍率は併用できません".into());
+            }
+        }
         if input.has_column_base_springs() {
             let walls = sepika_core::model::WallSideColumnIndex::build(input);
             if walls.bindings().iter().any(|link| {
@@ -265,6 +281,7 @@ impl Mesh {
         model.member_bases.clear();
         model.section_bases.clear();
         model.column_bases.clear();
+        model.elastic_members.clear();
         let profiles = model.prepare_girder_profiles()?;
         model.girder_profiles.clear();
         model.edge_slabs.clear();
@@ -308,7 +325,9 @@ impl Mesh {
             let reinforced = input.stress_cfg.rc_frame_stiffness.slit
                 != sepika_core::model::SlitStiffness::WeightOnly
                 && spans.iter().any(|s| s.wall_planes.contains(&true));
+            let custom = input.elastic_members.iter().find(|a| a.elem == member);
             let parent = if (split
+                || custom.is_some()
                 || reinforced
                 || input.post_restraints(member).is_some()
                 || input.column_base_springs(original).is_some())
@@ -339,6 +358,16 @@ impl Mesh {
                         segment.wall_planes,
                         topology.full_strips_mm.get(&member).copied(),
                     )?;
+                }
+                if let Some(a) = custom {
+                    let beam = Arc::make_mut(parent.as_mut().ok_or("剛性倍率の対象が不正です")?);
+                    let [iz, iy, ay, az, axial, torsion] = a.factors;
+                    beam.iz *= iz;
+                    beam.iy *= iy;
+                    beam.as_y *= ay;
+                    beam.as_z *= az;
+                    beam.a *= axial;
+                    beam.j *= torsion;
                 }
                 if !split {
                     if let Some(beam) = parent {
@@ -450,6 +479,13 @@ impl std::fmt::Debug for SegmentSolver {
 }
 
 impl SegmentSolver {
+    /// 壁・仕口などを含む解析節点数と、柱・梁・ブレースの解析区間数。
+    pub fn mesh_counts(&self) -> (usize, usize) {
+        (
+            self.mesh.model.nodes.len(),
+            self.mesh.parts.values().map(Vec::len).sum(),
+        )
+    }
     pub fn new(input: &Model) -> Result<Self, SolveError> {
         input
             .validate_load_case_ids()

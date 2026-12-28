@@ -27,6 +27,7 @@ fn make_test_beam() -> crate::frame::beam::BeamElement {
             sepika_core::model::EndCondition::Fixed,
             sepika_core::model::EndCondition::Fixed,
         ],
+        rotations: [[None; 3]; 2],
         column_base: None,
         post_restraints: None,
         torsion_release: [false, false],

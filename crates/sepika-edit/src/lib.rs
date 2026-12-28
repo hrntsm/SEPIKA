@@ -129,6 +129,16 @@ pub fn preview_plate_assignment_loss(
     Ok(model.assignment_plate_loss(&candidate))
 }
 
+/// 版の割当を保持する編集の確定候補。履歴も確定通知も変更しない。
+pub fn preview_preserving_plate_assignments(
+    model: &Model,
+    command: &dyn EditCommand,
+) -> Result<Model, String> {
+    UndoStack::prepare_edit(model, command, EditRequest::New, true)?
+        .map(|(candidate, _)| candidate)
+        .ok_or_else(|| "変更はありません。配置位置・支持先を確認してください".to_owned())
+}
+
 pub struct UndoStack {
     done: Vec<Box<dyn EditCommand>>,
     undone: Vec<Box<dyn EditCommand>>,
@@ -177,17 +187,23 @@ impl UndoStack {
 
     /// モデルを変更した場合にtrueを返す。適用に失敗した場合はundo・redoの履歴を保つ。
     pub fn run(&mut self, model: &mut Model, cmd: Box<dyn EditCommand>) -> bool {
+        self.run_edit(model, cmd, false)
+    }
+
+    fn run_edit(&mut self, model: &mut Model, cmd: Box<dyn EditCommand>, preserve: bool) -> bool {
         self.last_error = None;
         self.id_changes.clear();
-        let edit = match Self::apply_if_valid(model, cmd.as_ref(), EditRequest::New) {
-            Ok(Some(edit)) => edit,
-            Ok(None) => return false,
-            Err(reason) => {
-                self.last_error = Some(reason);
-                return false;
-            }
-        };
+        let (candidate, edit) =
+            match Self::prepare_edit(model, cmd.as_ref(), EditRequest::New, preserve) {
+                Ok(Some(edit)) => edit,
+                Ok(None) => return false,
+                Err(reason) => {
+                    self.last_error = Some(reason);
+                    return false;
+                }
+            };
 
+        *model = candidate;
         self.affects_calculation = edit.affects_calculation;
         self.combinations_changed = edit.combinations_changed;
         self.id_changes = edit.inverse.inverse_id_changes();
@@ -201,11 +217,12 @@ impl UndoStack {
         true
     }
 
-    fn apply_if_valid(
-        model: &mut Model,
+    fn prepare_edit(
+        model: &Model,
         command: &dyn EditCommand,
         request: EditRequest,
-    ) -> Result<Option<AppliedEdit>, String> {
+        preserve: bool,
+    ) -> Result<Option<(Model, AppliedEdit)>, String> {
         let (identity_prefix, rejection_prefix) = match request {
             EditRequest::New => ("モデルは未更新: ", ""),
             EditRequest::Redo => ("モデル・履歴は未更新: ", "モデル・履歴は未更新: "),
@@ -223,14 +240,25 @@ impl UndoStack {
         if inverse.is_noop() {
             return Ok(None);
         }
+        let inverse = node_member::prune_unused_attachments(model, &mut candidate, inverse)
+            .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
         candidate
             .validate_assignment_region_identity()
             .map_err(|reason| format!("{identity_prefix}{reason}"))?;
+        if preserve && command.changes_assignment_boundaries() {
+            let loss = model.assignment_plate_loss(&candidate);
+            if !loss.is_empty() {
+                return Err(format!("モデル・履歴は未更新。{}\n旧版の除去には確認が必要です。この入口では確認できないため編集を拒否します。確認可能な入口で適用した場合は、1 Undo で全 ID・割当・版・入力荷重を復元できます。",loss.description()));
+            }
+        }
         candidate
             .validate_story_plans()
             .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
         candidate
             .validate_column_bases()
+            .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
+        candidate
+            .validate_member_settings()
             .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
         candidate
             .foundations
@@ -254,12 +282,14 @@ impl UndoStack {
             .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
 
         let combinations_changed = model.combinations != candidate.combinations;
-        *model = candidate;
-        Ok(Some(AppliedEdit {
-            combinations_changed,
-            inverse,
-            affects_calculation,
-        }))
+        Ok(Some((
+            candidate,
+            AppliedEdit {
+                combinations_changed,
+                inverse,
+                affects_calculation,
+            },
+        )))
     }
 
     /// 確認を行えない入口では、版・入力荷重が失われる編集を確定せず拒否する。
@@ -268,18 +298,7 @@ impl UndoStack {
         model: &mut Model,
         cmd: Box<dyn EditCommand>,
     ) -> bool {
-        match preview_plate_assignment_loss(model, cmd.as_ref()) {
-            Err(reason) => self.last_error = Some(reason),
-            Ok(loss) if !loss.is_empty() => {
-                self.last_error = Some(format!(
-                    "モデル・履歴は未更新。{}\n旧版の除去には確認が必要です。この入口では確認できないため編集を拒否します。確認可能な入口で適用した場合は、1 Undo で全 ID・割当・版・入力荷重を復元できます。",
-                    loss.description()
-                ));
-            }
-            Ok(_) => return self.run(model, cmd),
-        }
-        self.id_changes.clear();
-        false
+        self.run_edit(model, cmd, true)
     }
 
     /// 直前の編集が拒否された理由。成功または通常の Noop では `None`。
@@ -302,7 +321,10 @@ impl UndoStack {
                 self.last_error = Some(format!("モデル・履歴は未更新: {reason}"));
                 return;
             }
-            if let Err(reason) = candidate.refresh_load_positions() {
+            if let Err(reason) = candidate
+                .refresh_load_positions()
+                .and_then(|_| candidate.validate_member_settings())
+            {
                 self.last_error = Some(reason);
                 return;
             }
@@ -323,15 +345,17 @@ impl UndoStack {
         let Some(cmd) = self.undone.last() else {
             return;
         };
-        let edit = match Self::apply_if_valid(model, cmd.as_ref(), EditRequest::Redo) {
-            Ok(Some(edit)) => edit,
-            Ok(None) => return,
-            Err(reason) => {
-                self.last_error = Some(reason);
-                return;
-            }
-        };
+        let (candidate, edit) =
+            match Self::prepare_edit(model, cmd.as_ref(), EditRequest::Redo, false) {
+                Ok(Some(edit)) => edit,
+                Ok(None) => return,
+                Err(reason) => {
+                    self.last_error = Some(reason);
+                    return;
+                }
+            };
 
+        *model = candidate;
         self.affects_calculation = edit.affects_calculation;
         self.combinations_changed = edit.combinations_changed;
         let command = self.undone.pop().expect("Redo対象");

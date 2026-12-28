@@ -3,15 +3,19 @@ use crate::editing::attributes::{self, Fields, Property};
 use crate::editing::{self, Draft, RegionId, Snap, Tool};
 use crate::editing::{connections, foundation, loads, weights};
 mod column_base_panel;
+mod frame_panel;
 mod levels_panel;
+use crate::editing::frame as frame_edit;
+mod materials_panel;
 use crate::editing::column_base;
 use crate::editing::levels;
+use crate::editing::materials;
 mod foundation_panel;
 mod weights_panel;
 use anyhow::{Result, anyhow, bail, ensure};
 use sepika_app::model::FrameConnection;
 use sepika_app::{
-    edit::{CopyStory, CopyTargets, SnapPoint},
+    edit::SnapPoint,
     ids::{NodeId, SectionId},
     model::FrameSectionUse,
 };
@@ -19,11 +23,18 @@ use sepika_app::{
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Command {
     Begin(Tool),
+    CopyMode(usize, usize),
+    CopyTo(usize),
+    CopyScoped(bool),
+    LocateCopy(usize),
+    Grid(editing::batch::Pick),
     Load(loads::Pick),
     Weight(weights::Pick),
     Foundation(foundation::Pick),
     ColumnBase(column_base::Pick),
     Levels(levels::Pick),
+    FramePick(frame_edit::Pick),
+    Materials(materials::Pick),
     SharedResize,
     ProfileEnd(usize),
     SpliceSpec(usize),
@@ -65,6 +76,8 @@ pub(super) struct Editor {
     foundation: foundation::Form,
     column_base: column_base::Form,
     levels: levels::Form,
+    frame: frame_edit::Form,
+    materials: materials::Form,
     pub guard: Option<Guard>,
     section: Option<SectionId>,
     first: Option<Snap>,
@@ -81,11 +94,13 @@ pub(super) struct Editor {
     frame_post: bool,
     targets: [bool; 4],
     target: usize,
-    draft: Draft,
+    pub(super) draft: Draft,
+    pub(super) transfer: editing::batch::Transfer,
+    pub(super) sheet: editing::batch::Sheet,
     pub(super) profile_preview: Option<editing::profile::Preview>,
     profile_field: Option<(usize, bool)>,
     edge_row: Option<usize>,
-    repairs: Vec<connections::Repair>,
+    pub(super) repairs: Vec<connections::Repair>,
     fields: Fields,
 }
 impl Editor {
@@ -128,6 +143,8 @@ impl Editor {
         true
     }
     pub(super) fn reset_draft(&mut self) {
+        self.transfer.details.clear();
+        self.sheet.changes.clear();
         self.profile_preview = None;
         self.first = None;
         self.binding = None;
@@ -139,6 +156,9 @@ impl Editor {
         self.draft = Draft::default();
     }
     pub(super) fn input_changed(&mut self) {
+        if self.frame.choice == Some(frame_edit::Pick::Reset) {
+            self.frame.choice = None;
+        }
         self.loads.delete = false;
         self.repairs.clear();
         if !self.draft.ops.is_empty() {
@@ -157,6 +177,9 @@ impl Editor {
         self.first.is_some() || !self.draft.ops.is_empty()
     }
     pub(super) fn selection_changed(&mut self, s: &State) {
+        if self.tool == Some(Tool::Copy) && self.transfer.scoped {
+            self.reset_draft();
+        }
         if matches!(
             self.tool,
             Some(
@@ -413,9 +436,9 @@ impl Editor {
                     || s.project
                         .members
                         .iter()
-                        .any(|m| m.element == Some(r.source.index()) && s.visible(m, view))
+                        .any(|m| m.element == Some(r.end.source.index()) && s.visible(m, view))
                 {
-                    sheet.marker(r.new_mm, 10., if r.checked { ORANGE } else { 0x207594 });
+                    sheet.marker(r.end.new_mm, 10., if r.checked { ORANGE } else { 0x207594 });
                 }
             }
         }
@@ -641,6 +664,16 @@ impl Shell {
                 self.editor.mode = 0;
                 return Ok("共有先すべての寸法を変更します。対象を確認してください".into());
             }
+            FramePick(pick) => {
+                self.editor.reset_draft();
+                self.command = self.editor.frame.pick(&self.state, pick)?;
+                self.editor.tool = Some(Tool::Frame(self.editor.frame.page));
+            }
+            Materials(pick) => {
+                self.editor.reset_draft();
+                self.command.clear();
+                return self.editor.materials.pick(self.state.project.model(), pick);
+            }
             Levels(pick) => {
                 if let Some(input) = self.editor.levels.pick(self.state.project.model(), pick)? {
                     self.command = input
@@ -675,6 +708,32 @@ impl Shell {
                     self.command = input;
                 }
             }
+            Grid(pick) => return self.grid_pick(pick),
+            CopyMode(k, i) => self.editor.transfer.modes[k] = editing::batch::MODES[i],
+            CopyTo(i) => {
+                self.editor.transfer.focus = i;
+                if !self.editor.transfer.to.insert(i) {
+                    self.editor.transfer.to.remove(&i);
+                }
+            }
+            CopyScoped(scoped) => self.editor.transfer.scoped = scoped,
+            LocateCopy(i) => {
+                let detail = &self.editor.transfer.details[i];
+                self.editor.transfer.focus = detail.story.index();
+                if let Some(id) = detail.elem
+                    && let Some(j) = self
+                        .state
+                        .project
+                        .members
+                        .iter()
+                        .position(|m| m.element == Some(id.index()))
+                {
+                    self.state.select([j], Selection::Replace);
+                    self.state.locate(j);
+                }
+                self.sheets.clear();
+                return Ok("複製先を表示しました".into());
+            }
             Begin(t) => {
                 self.state.stage = usize::from(matches!(t, Tool::Loads(_) | Tool::Weight(_)));
                 self.state.inspect = true;
@@ -702,6 +761,20 @@ impl Shell {
                 }
                 if matches!(t, Tool::Beam | Tool::Post) {
                     editor.mode = 2
+                }
+                if t == Tool::Copy {
+                    editor.transfer.from = s.level;
+                    self.table_scroll = Default::default();
+                }
+                if t == Tool::Grid {
+                    let selected = !s.selection.is_empty();
+                    let page = if selected {
+                        editing::batch::Page::Sections
+                    } else {
+                        editing::batch::Page::Nodes
+                    };
+                    editor.sheet.reset(s, page, selected);
+                    self.table_scroll = Default::default();
                 }
                 if t == Tool::Offset {
                     editor.mode = 2
@@ -732,6 +805,13 @@ impl Shell {
                             editor.targets[1] = *buckling_restraint;
                         }
                     }
+                }
+                if let Tool::Frame(page) = t {
+                    s.stage = 2;
+                    (editor.frame, self.command) = frame_edit::Form::begin(s, page);
+                }
+                if t == Tool::Materials {
+                    editor.materials = materials::Form::begin(s);
                 }
                 if t == Tool::Levels {
                     editor.levels = levels::Form::begin(s.level);
@@ -922,11 +1002,15 @@ impl Shell {
             let e = &self.editor;
             ensure!(!t.line() && !t.area(), "図面で配置位置を指定してください");
             let draft = if t == Tool::Repair {
-                connections::repair(self.state.project.model(), &e.repairs)?
+                connections::repair(&self.state.project, &e.repairs)?
             } else if t == Tool::Crossing {
                 connections::crossing(&self.state, e.targets[0], e.targets[1], e.mode == 1)?
             } else if let Tool::Attachment(index) = t {
                 connections::change_attachment(&self.state, index, &self.command, e.mode == 1)?
+            } else if matches!(t, Tool::Frame(_)) {
+                frame_edit::edit(&self.state, &e.frame, &self.command)?
+            } else if t == Tool::Materials {
+                materials::edit(&self.state, &e.materials, &self.command)?
             } else if t == Tool::Levels {
                 levels::edit(&self.state, &e.levels, &self.command)?
             } else if t == Tool::ColumnBase {
@@ -970,50 +1054,10 @@ impl Shell {
             } else if t == Tool::Resize {
                 editing::resize(&self.state, &self.command, e.mode == 1)?
             } else if t == Tool::Copy {
-                let m = self.state.project.model();
-                let [sections, loads, slabs, secondary] = e.targets;
-                let a = m
-                    .stories
-                    .get(self.state.level)
-                    .ok_or_else(|| anyhow!("複製元がありません"))?;
-                let b = m
-                    .stories
-                    .get(e.target)
-                    .ok_or_else(|| anyhow!("複製先を指定してください"))?;
-                ensure!(a.id != b.id, "異なる階を指定してください");
-                let op = CopyStory {
-                    from: a.id,
-                    to: vec![b.id],
-                    targets: CopyTargets {
-                        sections,
-                        loads,
-                        slabs,
-                        secondary,
-                    },
-                    overwrite: false,
-                };
-                let report = op.preview(m);
-                if let Some(reason) = report.rejection {
-                    bail!("{reason}")
-                }
-                ensure!(
-                    report.changed(),
-                    "複製できる対象がありません。既存の入力は保持します"
-                );
-                Draft {
-                    ops: vec![Box::new(op)],
-                    text: format!(
-                        "{} → {}　断面 {}　荷重 {}　床 {}　二次部材 {}　除外 {}",
-                        a.name,
-                        b.name,
-                        report.sections_assigned,
-                        report.loads_copied,
-                        report.slabs_created,
-                        report.secondary_created,
-                        report.skipped
-                    ),
-                    ..Default::default()
-                }
+                self.state.dock = Dock::Command;
+                self.editor.transfer.prepare(&self.state)?
+            } else if t == Tool::Grid {
+                self.editor.sheet.paste(&self.state, &self.command)?
             } else {
                 editing::selected(&self.state, t, e.section, e.mode, &self.command)?
             };
@@ -1021,19 +1065,106 @@ impl Shell {
             self.editor.draft = draft;
             return Ok(msg);
         }
+        if t == Tool::Copy || t == Tool::Grid {
+            let rev = if t == Tool::Copy {
+                self.editor.transfer.revision
+            } else {
+                self.editor.sheet.revision
+            };
+            if rev != editing::batch::revision(&self.state) {
+                self.editor.reset_draft();
+                bail!("モデルが変わりました。入力を開き直してください");
+            }
+        }
         let draft = std::mem::take(&mut self.editor.draft);
         let proceed = self.editor.continuous;
         let last = self.editor.end;
         self.editor.reset_draft();
         let result = self.state.project.commit(draft.ops, t.name());
         result?;
-        self.refresh_after_edit(&draft.select);
-        if !proceed {
+        if t == Tool::Grid {
+            let sheet = &self.editor.sheet;
+            let (page, filtered, end, pos) =
+                (sheet.page, sheet.filtered, sheet.end, sheet.grid.anchor);
+            let keys = self
+                .state
+                .selection
+                .iter()
+                .map(|&i| self.state.project.members[i].key.clone())
+                .collect::<Vec<_>>();
+            self.refresh_after_edit(&keys);
+            let sheet = &mut self.editor.sheet;
+            sheet.reset(&self.state, page, filtered);
+            sheet.end = end;
+            sheet.grid.click(pos, false);
+            self.table_scroll
+                .scroll_to_item(sheet.grid.anchor.row, gpui::ScrollStrategy::Center);
+        } else if let Tool::Frame(page) = t {
+            let selected = self
+                .state
+                .selected
+                .map(|i| self.state.project.members[i].key.clone());
+            self.refresh_after_edit(selected.as_slice());
+            let side = self.editor.frame.side;
+            (self.editor.frame, self.command) = frame_edit::Form::begin(&self.state, page);
+            self.editor.frame.side = side;
+        } else if t == Tool::Materials {
+            let selected = self
+                .state
+                .selected
+                .map(|i| self.state.project.members[i].key.clone());
+            self.refresh_after_edit(selected.as_slice());
+            if self.editor.materials.choice == materials::Choice::Separate {
+                self.editor.materials = materials::Form::begin(&self.state);
+            }
+            self.editor.materials.choice = materials::Choice::None;
+        } else {
+            self.refresh_after_edit(&draft.select);
+        }
+        if !matches!(t, Tool::Grid | Tool::Materials | Tool::Frame(_)) && !proceed {
             self.editor = Editor::default()
         } else if matches!(t, Tool::Girder | Tool::Brace)
             && let Some(end) = last
         {
             self.editor.first = Some(editing::point_at(self.state.project.model(), end.mm)?);
+        }
+        if let Some(reason) = &self.state.project.analysis_stop {
+            return Ok(format!("Error　解析停止　{reason}　確定　{}", draft.text));
+        }
+        if matches!(
+            t,
+            Tool::Move
+                | Tool::Girder
+                | Tool::Column
+                | Tool::Brace
+                | Tool::Repair
+                | Tool::Crossing
+                | Tool::Attachment(_)
+        ) {
+            let s = &self.state;
+            let p = &s.project;
+            let scope = s
+                .selection
+                .iter()
+                .filter_map(|&i| p.members[i].element.map(|j| p.model().elements[j].id))
+                .collect::<std::collections::BTreeSet<_>>();
+            if !scope.is_empty() {
+                match p.model().review_connections(&p.topology, Some(&scope), 1.) {
+                    Ok(r) => {
+                        let count = r.ends.len() + r.duplicates.len() + r.intersections.len();
+                        if count > 0 {
+                            return Ok(format!(
+                                "Warn　局所確認　未接続端 {}・交差 {}・重複 {}　診断の「選択材」で確認　確定　{}",
+                                r.ends.len(),
+                                r.intersections.len(),
+                                r.duplicates.len(),
+                                draft.text
+                            ));
+                        }
+                    }
+                    Err(e) => return Ok(format!("Error　局所確認　{e}　確定　{}", draft.text)),
+                }
+            }
         }
         Ok(format!("確定　{}", draft.text))
     }
@@ -1361,6 +1492,10 @@ impl Controls<'_, '_> {
             Tool::Attachment(_) => {
                 "i2400、j900、1/3、mid（中央）、X2、@補助レベル名、fix（座標保持）のいずれかを入力。解除時は節点を残します。"
             }
+            Tool::Frame(_) => "1項目ずつ変更します。Enter で確認し、もう一度 Enter で確定します。",
+            Tool::Materials => {
+                "材料を物件に登録し、標準または断面に指定します。Enter で変更内容を確認します。"
+            }
             Tool::Levels => "階を選び、変更内容を確認して確定します。高さは mm です。",
             Tool::ColumnBase => "鉄骨柱の下端に割当。柱脚詳細は任意です。",
             Tool::Foundation => "支点符号を登録し、図上の節点または選択材の端に割り当てます。",
@@ -1399,7 +1534,8 @@ impl Controls<'_, '_> {
             Tool::Offset => "コマンド欄に X,Y,Z 偏心量を mm で入力。現在値を置き換えます。",
             Tool::Delete => "対象と支持関係を確認してください。削除は一度の Undo で戻せます。",
             Tool::Move => "既存節点と移動先を指定。接続する部材も移動します。",
-            Tool::Copy => "表示階を複製元にして、複製先の空欄にだけ反映します。",
+            Tool::Copy => "複製先と項目ごとの方式を選びます。元に揃えると解除・削除も行います。",
+            Tool::Grid => "セルを選択し、F2 または直接入力。Shift で範囲選択。Enter で確認・確定。",
         };
         box_ = box_
             .child(
@@ -1425,6 +1561,12 @@ impl Controls<'_, '_> {
         }
         if t == Tool::Levels {
             box_ = box_.child(self.level_fields());
+        }
+        if matches!(t, Tool::Frame(_)) {
+            box_ = box_.child(self.frame_fields(input));
+        }
+        if t == Tool::Materials {
+            box_ = box_.child(self.material_fields());
         }
         if t == Tool::ColumnBase {
             box_ = box_.child(self.column_base_fields(input));
@@ -1854,10 +1996,10 @@ impl Controls<'_, '_> {
                     btn(
                         &format!(
                             "#{} 節点{} → #{}　{:.2} mm",
-                            r.source.0,
-                            r.node.0,
-                            r.host.0,
-                            sepika_app::geometry::vec3::dist(r.old_mm, r.new_mm)
+                            r.end.source.0,
+                            r.end.node.0,
+                            r.end.host.0,
+                            sepika_app::geometry::vec3::dist(r.end.old_mm, r.end.new_mm)
                         ),
                         RepairRow(i),
                         r.checked,
@@ -2083,19 +2225,10 @@ impl Controls<'_, '_> {
             }
         }
         if t == Tool::Copy {
-            box_ = box_.child(bold(format!("{} から複製", p.level(s.level))));
-            for (i, label) in ["断面", "入力荷重", "床板", "小梁・間柱"]
-                .iter()
-                .enumerate()
-            {
-                box_ = box_.child(btn(label, Toggle(i), e.targets[i]).w_full().my(px(2.)))
-            }
-            box_ = box_.child(bold("複製先").mt(px(6.)));
-            for (i, story) in p.model().stories.iter().enumerate() {
-                if i != s.level {
-                    box_ = box_.child(btn(&story.name, Target(i), e.target == i).w_full())
-                }
-            }
+            box_ = box_.child(self.transfer_fields());
+        }
+        if t == Tool::Grid {
+            box_ = box_.child(self.grid_fields());
         }
         if matches!(
             t,

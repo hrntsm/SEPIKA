@@ -1,6 +1,7 @@
 mod check_positions;
 mod combination;
 pub mod design_batch;
+pub mod frame_review;
 pub mod ratio_preview;
 pub use design_batch::{CheckScope, CheckStatus, DesignCheck, FrameChecks};
 mod input_records;
@@ -914,6 +915,7 @@ pub mod diagnostics;
 pub use actions::design::{
     ColumnConfirmationView, HoldingInputs, HoldingPointDraft, HoldingReview,
 };
+pub use actions::EditPreview;
 use diagnostics::DiagnosticScope;
 mod preparation;
 

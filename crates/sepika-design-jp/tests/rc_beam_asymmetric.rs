@@ -1013,6 +1013,7 @@ fn an_opposing_beam_separated_from_the_slab_cannot_define_t_section_width() {
     model
         .girder_slabs
         .push(sepika_core::model::GirderSlabSetting {
+            bending_factor: None,
             elem: ElemId(0),
             sides: Some(sepika_core::model::SlabAttachment::OneSide),
             perimeter: Default::default(),

@@ -79,6 +79,7 @@ fn offset(p: [f32; 2], origin: [f32; 2]) -> [f32; 2] {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
+    Review(review::Cmd),
     Layout(Layout),
     Dock(Dock),
     SectionView(bool),
@@ -153,6 +154,7 @@ pub struct Shell {
     before_pick: Option<SavedSelection>,
     loading: bool,
     editor: Editor,
+    review: review::Panel,
     table_scroll: gpui::UniformListScrollHandle,
     focus: FocusHandle,
     renderer: Result<Renderer, String>,
@@ -194,6 +196,7 @@ impl Shell {
             before_pick: None,
             loading: false,
             editor: Editor::default(),
+            review: Default::default(),
             table_scroll: Default::default(),
             focus,
             renderer: Renderer::new(window).map_err(|e| format!("{e:#}")),
@@ -313,6 +316,8 @@ impl Shell {
                     | Tool::Edge
                     | Tool::Repair
                     | Tool::Loads(_)
+                    | Tool::Frame(_)
+                    | Tool::Materials
                     | Tool::Levels
                     | Tool::ColumnBase
                     | Tool::Foundation
@@ -612,6 +617,10 @@ impl Shell {
             }
             Action::Level(i) => {
                 s.set_level(i);
+                if self.editor.tool == Some(Tool::Copy) {
+                    self.editor.transfer.from = i;
+                    self.editor.transfer.to.remove(&i);
+                }
                 self.editor.set_section_for_story(s);
                 if !s.dual || s.view == View::Elevation {
                     s.view = View::Plan
@@ -780,6 +789,10 @@ impl Shell {
                 s.expanded = false;
                 "全体表示".into()
             }
+            Action::Review(cmd) => {
+                self.review_action(cmd, cx);
+                return;
+            }
             Action::Tool("応力解析") => {
                 self.solve("DL".into(), cx);
                 return;
@@ -872,6 +885,12 @@ impl Shell {
     }
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        if self.editor.tool == Some(Tool::Grid)
+            && self.editor.guard.is_none()
+            && self.grid_key(e, cx)
+        {
+            return;
+        }
         if k.modifiers.control {
             if k.key == "v"
                 && matches!(
@@ -880,6 +899,8 @@ impl Shell {
                         Tool::Loads(_)
                             | Tool::Weight(_)
                             | Tool::Foundation
+                            | Tool::Frame(_)
+                            | Tool::Materials
                             | Tool::Levels
                             | Tool::ColumnBase
                     )
@@ -974,6 +995,9 @@ fn solve_case(raw: &str) -> Option<&str> {
 }
 
 fn parse(raw: &str, project: &Project) -> Option<Action> {
+    if let Some(cmd) = review::parse_command(raw) {
+        return Some(Action::Review(cmd));
+    }
     Some(match raw.trim().to_lowercase().as_str() {
         "plan" | "top" | "伏図" => Action::View(View::Plan),
         "3d" | "perspective" | "立体図" => Action::View(View::Orbit),
@@ -981,6 +1005,8 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "fit" | "ze" | "全体表示" => Action::Fit,
         "split" => Action::Split,
         "table" => Action::Dock(Dock::Members),
+        "grid" | "表入力" | "一括編集" => Action::Build(Build::Begin(Tool::Grid)),
+        "copystory" | "階複製" => Action::Build(Build::Begin(Tool::Copy)),
         "sections" | "断面リスト" => Action::Dock(Dock::Sections),
         "drawing" | "断面図" => Action::SectionView(true),
         "haunch" | "ハンチ" => Action::Build(Build::Begin(Tool::Profile)),
@@ -1006,6 +1032,23 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "girder" => Action::Build(Build::Begin(Tool::Girder)),
         "brace" => Action::Build(Build::Begin(Tool::Brace)),
         "beam" | "joist" => Action::Build(Build::Begin(Tool::Beam)),
+        "解析条件" | "frame" => Action::Build(Build::Begin(Tool::Frame(
+            crate::editing::frame::Page::Common,
+        ))),
+        "剛域" => Action::Build(Build::Begin(Tool::Frame(crate::editing::frame::Page::Zone))),
+        "材端条件" => {
+            Action::Build(Build::Begin(Tool::Frame(crate::editing::frame::Page::Ends)))
+        }
+        "部材剛性" => Action::Build(Build::Begin(Tool::Frame(
+            crate::editing::frame::Page::Factors,
+        ))),
+        "スラブ取付き" => {
+            Action::Build(Build::Begin(Tool::Frame(crate::editing::frame::Page::Slab)))
+        }
+        "仕口パネル" => Action::Build(Build::Begin(Tool::Frame(
+            crate::editing::frame::Page::Panels,
+        ))),
+        "材料" | "材料管理" | "materials" => Action::Build(Build::Begin(Tool::Materials)),
         "階" | "剛床" | "階・剛床" | "levels" | "story" => {
             Action::Build(Build::Begin(Tool::Levels))
         }
@@ -1076,10 +1119,12 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         }
     })
 }
+mod batch;
 mod build;
 mod detail;
 mod dock;
 mod ratios;
+mod review;
 mod ribbon;
 mod schedule;
 mod sidebars;
@@ -1129,7 +1174,15 @@ impl Render for Shell {
         let w = f32::from(size.width);
         let h = f32::from(size.height);
         let scale = window.scale_factor();
-        let f = self.state.frame(w, h);
+        let mut f = self.state.frame(w, h);
+        let comparison = if self.editor.tool == Some(Tool::Copy) {
+            self.editor.transfer.comparison()
+        } else {
+            None
+        };
+        let table = self.state.dock == Dock::Command
+            && (self.editor.tool == Some(Tool::Grid) || !self.editor.transfer.details.is_empty());
+        batch::layout(&mut f, w, h, table, comparison.is_some());
         let c = Colors::new(&self.state);
         if !self.started {
             self.started = true;
@@ -1140,14 +1193,23 @@ impl Render for Shell {
             self.sheets = f
                 .panes
                 .iter()
-                .map(|&(view, r)| {
-                    let key = Key::new(&self.state, view, r, c.beam);
+                .enumerate()
+                .map(|(i, &(view, r))| {
+                    let mut key = Key::new(&self.state, view, r, c.beam);
+                    if let Some(levels) = comparison {
+                        key.level = levels[i];
+                    }
                     let mut sheet = if let Some(i) = old.iter().position(|sh| sh.key == key) {
                         old.swap_remove(i)
                     } else {
                         Sheet::new(&self.state, key, c.beam)
                     };
                     sheet.highlight(&self.state);
+                    if self.state.dock == Dock::Review
+                        && let Some(point) = self.review.marker(&self.state, view)
+                    {
+                        sheet.marker(point, 9., ORANGE);
+                    }
                     self.editor.overlay(&self.state, view, &mut sheet);
                     sheet
                 })

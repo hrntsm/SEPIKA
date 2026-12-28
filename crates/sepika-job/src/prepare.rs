@@ -291,14 +291,25 @@ pub fn apply_rigid_zones_and_panels(
     if model.stress_cfg.consider_rigid_zones {
         for e in &model.elements {
             let rz = e.rigid_zone;
-            for (end, source) in [("i", rz.source_i), ("j", rz.source_j)] {
-                if source == sepika_core::model::ZoneSource::RequiresManual {
+            for (idx, end) in ["i", "j"].into_iter().enumerate() {
+                if rz
+                    .sources()
+                    .iter()
+                    .any(|pair| pair[idx] == sepika_core::model::ZoneSource::RequiresManual)
+                {
                     return Err(format!("要素 {} の {end} 端で剛域の方向を決定できません。局所 y・z の剛域長を明示してください。",e.id.0));
                 }
             }
         }
     }
-    apply_auto_panel_zones(model)
+    let panels = apply_auto_panel_zones(model)?;
+    for e in &model.elements {
+        let rz = model.analysis_rigid_zone(e);
+        if e.kind == sepika_core::model::ElementKind::Beam {
+            rz.validate_bending_arms(model.member_length(e), e.id)?;
+        }
+    }
+    Ok(panels)
 }
 
 /// 解析前処理を一括で行う（剛域・仕口パネル・荷重ケースの自動同期）。
@@ -557,7 +568,7 @@ fn prepare_work_model(
     {
         let adjacency = sepika_core::adjacency::NodeAdjacency::build(model);
         for node in &model.nodes {
-            if !model.panel_zone.is_enabled()
+            if !model.panel_mode(node.id).is_enabled()
                 && !model.elements.iter().any(|e| {
                     e.kind == sepika_core::model::ElementKind::PanelZone
                         && e.nodes.first() == Some(&node.id)

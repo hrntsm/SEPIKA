@@ -28,6 +28,8 @@ struct EndSupportMember {
     end_offsets_mm: [[f64; 3]; 2],
     end_cond: [EndCondition; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    elastic: Option<ElasticMember>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     column_base: Option<(usize, BaseSprings)>,
     local_axis: LocalAxis,
     center: EndSupportSection,
@@ -156,13 +158,20 @@ impl EndSupportMember {
             nodes,
             end_offsets_mm: elem.end_offsets_mm,
             end_cond: elem.end_cond,
+            elastic: model
+                .elastic_members
+                .iter()
+                .find(|a| a.elem == elem.id)
+                .copied(),
             column_base: model.column_base_springs(elem),
             local_axis: elem.local_axis,
             center: EndSupportSection::of(model, elem),
             connected_ends,
             local_z_mm: [
-                (zone.source_i == ZoneSource::Manual).then_some(zone.local_z_lengths_mm()[0]),
-                (zone.source_j == ZoneSource::Manual).then_some(zone.local_z_lengths_mm()[1]),
+                (zone.sources()[1][0] == ZoneSource::Manual)
+                    .then_some(zone.local_z_lengths_mm()[0]),
+                (zone.sources()[1][1] == ZoneSource::Manual)
+                    .then_some(zone.local_z_lengths_mm()[1]),
             ],
             manual_rigid_lengths_mm: [
                 (zone.source_i == ZoneSource::Manual).then_some(zone.length_i),
