@@ -45,6 +45,33 @@ fn finite_direct_moment_uses_box_panel_capacity_even_with_unused_nonfinite_end_f
 }
 
 #[test]
+fn 初降伏耐力の分子だけが桁あふれしても有限の耐力と検定比を返す() {
+    let result = s_panel_zone_check(&SPanelInput {
+        fy: 4e301,
+        ..box_panel()
+    })
+    .unwrap();
+    let ratio = result.ratio();
+    let capacity_n_mm = DESIGN_MOMENT_NMM / ratio;
+    assert!((capacity_n_mm / 1.261_240_908_053_710_5e308 - 1.0).abs() < 1e-14);
+    assert!((ratio / 5.883_094_936_597_169e-300 - 1.0).abs() < 1e-14);
+    assert!(result.ok());
+}
+
+#[test]
+fn 初降伏耐力が表現範囲を超えたら理由付きで未算定とする() {
+    let reason = s_panel_zone_check(&SPanelInput {
+        fy: 1e303,
+        ..box_panel()
+    })
+    .unwrap_err();
+    assert!(
+        reason.contains("降伏耐力") && reason.contains("有限の正値"),
+        "{reason}"
+    );
+}
+
+#[test]
 fn zero_design_moment_passes_with_zero_ratio() {
     let result = s_panel_zone_check(&SPanelInput {
         design_moment: Some(0.0),

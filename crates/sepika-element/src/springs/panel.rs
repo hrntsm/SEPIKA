@@ -735,6 +735,32 @@ mod tests {
     }
 
     #[test]
+    fn 屋上二軸仕口パネルは初降伏耐力の分子だけが桁あふれしても初降伏比を求める() {
+        let (mut model, data) = square_steel_cross_joint_model();
+        model.elements.pop();
+        model.nodes[2].coord = [5000., 0., 3000.];
+        model.materials[0].name = "試験用鋼材".into();
+        model.materials[0].fy = Some(4e301);
+        let basis = crate::factory::StrengthBasis::MaterialStrength;
+        let mut panel = PanelZone::new_nonlinear(&data, &model, basis);
+        assert_eq!(panel.resolution_error, None);
+        let du = LocalVec {
+            data: smallvec::smallvec![0.0006, 0.0008],
+        };
+        panel.update_panel_state(&du, 0., vec![]).unwrap();
+        let response = panel.roof_panel_response().unwrap();
+        let [mx_n_mm, my_n_mm] = response.moment_n_mm;
+        let ratio = mx_n_mm.hypot(my_n_mm) / response.yield_n_mm;
+        assert!((ratio / 3.687_737_188_272_306e-300 - 1.).abs() < 1e-14);
+        assert!((response.plastic_n_mm / 1.654_432_761_139_454_7e308 - 1.).abs() < 1e-14);
+        assert!(!response.plastic_loading);
+
+        model.materials[0].fy = Some(1e303);
+        let reason = PanelZone::nonlinear_issue(&data, &model, basis).unwrap();
+        assert!(reason.contains("基準降伏耐力は有限"), "{reason}");
+    }
+
+    #[test]
     fn 屋上二軸仕口パネルは柱頭の面積と材料を使い中央と柱頭の形状算定値を照合する() {
         let (mut model, data) = square_steel_cross_joint_model();
         model.elements.pop();
