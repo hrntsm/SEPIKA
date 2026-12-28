@@ -118,6 +118,9 @@ pub struct ConfirmedStepResponse {
     pub steel_fibers: Vec<(ElemId, [sepika_element::behavior::SteelFiberEnd; 2])>,
     #[serde(default)]
     pub roof_panels: Vec<sepika_element::behavior::RoofPanelResponse>,
+    /// せん断ばねが引張軸力を使用したRC柱の部材ID。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rc_tension_columns: Vec<ElemId>,
     /// 同じ確定ステップにおける実梁面間の RC 柱断面力。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rc_column_force_profiles: Vec<(
@@ -994,6 +997,7 @@ mod tests {
                     members: vec![],
                     steel_fibers: vec![],
                     roof_panels: vec![],
+                    rc_tension_columns: vec![],
                     rc_column_force_profiles: vec![],
                     rc_wall_faces: None,
                     cuts,

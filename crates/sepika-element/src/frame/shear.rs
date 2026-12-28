@@ -147,6 +147,7 @@ impl State {
             tangent: None,
             status: MemberShearStatus {
                 is_rc,
+                rc_column_tension: false,
                 ends: [None, None],
                 end_issues: [None, None],
                 span_issue: None,
@@ -434,6 +435,7 @@ impl Mechanics {
                 .ok_or("線材せん断ばねの部材荷重応答がありません")?;
             let cuts = response.section.flex_face_point_loads();
             let mut faces = [None; 2];
+            trial.status.rc_column_tension = false;
             for (end, probe) in trial.status.ends.iter_mut().enumerate() {
                 let face = Face(
                     std::array::from_fn(|i| response.flex_face_force_local[end * 6 + i]),
@@ -456,6 +458,7 @@ impl Mechanics {
                     && assessed.axial_compression_n() < 0.0
                     && self.capacity.end(end).uses_signed_column_stress()
                 {
+                    trial.status.rc_column_tension = true;
                     status.as_ref().map_err(|reason| {
                         ElementUpdateError::Other(format!(
                             "引張軸力を受けるRC柱のせん断耐力を確認できません。{reason}"

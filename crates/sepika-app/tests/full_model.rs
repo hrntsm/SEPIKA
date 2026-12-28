@@ -4468,10 +4468,13 @@ fn gui_basement_depth_edit_rejects_conflicting_ground_in_all_standard_results() 
         .as_ref()
         .unwrap();
     let last_step = push.capacity_curve.last().unwrap().step;
-    let reason =
-        sepika_design_jp::secondary::holding_capacity::design_unavailable_at(push, last_step)
-            .unwrap();
-    assert!(reason.contains("RC線材せん断適用範囲外"), "{reason}");
+    assert_eq!(
+        sepika_design_jp::secondary::holding_capacity::design_unavailable_at(push, last_step),
+        None
+    );
+    assert!(push.analysis_diagnostics(&app.core.model).iter().any(|d| {
+        d.code == "D06066" && d.severity == sepika_core::diagnostic::DiagSeverity::Warning
+    }));
 
     assert!(app.core.scoped.undo.run(
         &mut app.core.model,

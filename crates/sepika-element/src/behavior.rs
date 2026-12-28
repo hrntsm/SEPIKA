@@ -141,6 +141,9 @@ pub struct MemberShearEnd {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MemberShearStatus {
     pub is_rc: bool,
+    /// RC柱の可撓端で負の軸応力度をせん断耐力に反映した場合に真。
+    #[serde(default)]
+    pub rc_column_tension: bool,
     pub ends: [Option<Result<MemberShearEnd, String>>; 2],
     /// 端部の一部の方向について、確認済みの降伏判定と併記する診断。
     pub end_issues: [Option<String>; 2],

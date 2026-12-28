@@ -745,15 +745,15 @@ impl PushoverResult {
             .confirmed_history
             .iter()
             .flatten()
-            .flat_map(|step| &step.members)
-            .filter(|member| {
-                columns.contains(&member.elem.0)
-                    && member
-                        .rc_column_actions
-                        .map_or(member.axial, |a| a.axial_range_n[0])
-                        < 0.
+            .flat_map(|step| {
+                step.rc_tension_columns
+                    .iter()
+                    .map(|id| id.0)
+                    .chain(step.members.iter().filter_map(|m| {
+                        (columns.contains(&m.elem.0) && m.rc_column_actions?.axial_range_n[0] < 0.)
+                            .then_some(m.elem.0)
+                    }))
             })
-            .map(|m| m.elem.0)
             .collect::<std::collections::BTreeSet<_>>();
         if !tension_columns.is_empty() {
             rows.push(Diagnostic::warning("D06066", format!("RC柱 ID {tension_columns:?} に引張軸力があります。せん断耐力に負の軸応力度を反映しました。引張域の適用性は未確認で、ひび割れや付着劣化により耐力を過大評価するおそれがあります。")));
