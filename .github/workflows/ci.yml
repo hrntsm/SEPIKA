@@ -181,7 +181,9 @@ jobs:
         run: |
           # quick-xml の DoS（推移的依存の wayland-scanner / zbus_xml が ^0.39 を要求）は
           # 上流の更新待ちのため無視する。
+          # zbus 5 系の例外は accesskit_unix・atspi の修正版対応時に解除。2027-01-31 までに再確認（#2227）。
           cargo audit \
+            --ignore RUSTSEC-2026-0724 \
             --ignore RUSTSEC-2026-0194 \
             --ignore RUSTSEC-2026-0195
 
