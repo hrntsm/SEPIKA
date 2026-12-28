@@ -329,6 +329,9 @@ impl Project {
         p.refresh();
         p
     }
+    pub fn prepared(&self) -> Option<&sepika_app::app::frame_review::PreparedFrame> {
+        self.review.as_ref()?.prepared.as_ref()?.as_ref().ok()
+    }
     pub fn segments(&self, m: &Member) -> &[sepika_app::model::FrameSegment] {
         m.element
             .and_then(|i| {

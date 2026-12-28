@@ -115,7 +115,19 @@ impl Controls<'_, '_> {
                     .child(format!("Error　解析停止　{msg}")),
             )
         }
-        if s.stage == 4 {
+        if let Some(frame) = s.prepared() {
+            let (nodes, segments) = frame.mesh_counts();
+            box_ = box_.child(
+                div()
+                    .bg(rgb(c.mint))
+                    .p(px(5.))
+                    .text_size(px(12.))
+                    .child(bold("準備後の軸材　未求解"))
+                    .child(div().child(format!("全体 {nodes} 節点 ／ 軸材 {segments} 区間")))
+                    .child(div().child(format!("剛床の代表節点 {} 点", frame.masters.len())))
+                    .child(div().child("壁・床と剛体接続の詳細は省略")),
+            );
+        } else if s.stage == 4 {
             box_ = box_.child(
                 self.button("部材詳細図", Action::Detail(true), false)
                     .bg(rgb(c.mint))
@@ -206,7 +218,42 @@ impl Controls<'_, '_> {
             );
         }
         let segments = p.segments(m);
-        if segments.len() > 1 {
+        if s.prepared().is_some() {
+            if let Some(parts) = s.prepared_parts(m) {
+                box_ = box_.child(bold(format!("建物 1本 ／ 準備後 {} 区間", parts.len())));
+                for (j, part) in parts.iter().enumerate() {
+                    let [a, b] = part.segment.range_mm;
+                    let [u, v] = part.segment.nodes;
+                    box_ = box_
+                        .child(
+                            self.button(
+                                format!("区間 {}　要素 #{}", j + 1, part.id.0),
+                                Action::Part(i, j),
+                                s.segment && s.part == j,
+                            )
+                            .w_full()
+                            .justify_start(),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .child(format!("節点 #{} → #{}", u.0, v.0)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .child(format!("i端から {a:.1} ～ {b:.1} mm")),
+                        );
+                }
+                box_ = box_.child(
+                    div()
+                        .text_size(px(12.))
+                        .child("要素番号は今回の準備計算内のみ有効"),
+                );
+            } else {
+                box_ = box_.child("準備後の軸材表示の対象外です");
+            }
+        } else if segments.len() > 1 {
             box_ = box_.child(bold(format!("建物 1本 ／ 解析 {} 区間", segments.len())));
             for (j, part) in segments.iter().enumerate() {
                 let [a, b] = part.range_mm;
@@ -228,6 +275,7 @@ impl Controls<'_, '_> {
             );
         }
         if s.stage != 4
+            && s.prepared().is_none()
             && let (Some(preview), Some(el)) = (&p.linear, m.element)
             && let Some(rows) = preview
                 .single

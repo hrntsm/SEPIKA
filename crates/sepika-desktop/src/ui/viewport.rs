@@ -67,12 +67,16 @@ impl Controls<'_, '_> {
             }
         }
         bar = bar.child(spacer());
-        if r.w > 255. && s.active_plot().is_none() && s.stage != 4 {
+        if r.w > 255. && s.prepared().is_none() && s.active_plot().is_none() && s.stage != 4 {
             bar = bar.child(self.button("実断面", Action::Profiles, s.profiles))
         }
         if r.w > 430. {
-            for (i, name) in ["建物", "解析モデル", "重ね"].into_iter().enumerate() {
-                bar = bar.child(self.button(name, Action::Layer(i), s.layer == i));
+            for layer in [Layer::Building, Layer::Input, Layer::Overlay] {
+                bar = bar.child(self.button(
+                    layer.label(),
+                    Action::Layer(layer),
+                    s.view_layer() == layer,
+                ));
             }
         }
         let center = r.center();
@@ -142,6 +146,8 @@ impl Controls<'_, '_> {
                 (note.name.chars().count() as f32 * 8. + 7.).max(24.)
             } else if note.splice {
                 (note.name.chars().count() as f32 * 11. + 8.).clamp(60., 130.)
+            } else if s.prepared().is_some() {
+                (note.name.chars().count() as f32 * 8. + 14.).max(42.)
             } else if selected {
                 42.
             } else {
@@ -186,8 +192,11 @@ impl Controls<'_, '_> {
                     .child(text.clone()),
             );
         }
-        if matches!(s.stage, 3 | 4) {
-            let legend = if s.stage == 4 && s.ratios().is_none() {
+        let input_axes = s.stage == 2 && s.view_layer() == Layer::Input;
+        if matches!(s.stage, 3 | 4) || s.prepared().is_some() || input_axes {
+            let legend = if input_axes {
+                "入力時の接続　基準線と節点".to_owned()
+            } else if s.stage == 4 && s.ratios().is_none() {
                 "検定比図　結果なし".to_owned()
             } else if s.stage == 3 && s.project.linear.is_none() {
                 "未計算　DLを計算 または solve ケース名".to_owned()

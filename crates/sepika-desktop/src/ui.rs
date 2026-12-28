@@ -101,7 +101,7 @@ enum Action {
     Source(Option<usize>),
     Level(usize),
     View(View),
-    Layer(usize),
+    Layer(Layer),
     Select(usize),
     Part(usize, usize),
     Connection(usize),
@@ -633,14 +633,26 @@ impl Shell {
                 s.expanded = false;
                 v.title().into()
             }
-            Action::Layer(i) => {
-                s.layer = i;
-                if i != 0
-                    && let Some(stop) = &s.project.analysis_stop
-                {
-                    format!("Error　{stop}")
+            Action::Layer(layer) => {
+                if layer == Layer::Prepared && s.project.prepared().is_none() {
+                    "「準備計算」または prepare を実行してください".into()
+                } else if layer == Layer::Prepared && self.editor.tool.is_some() {
+                    "編集中の操作を終了してから準備後の軸材を表示してください".into()
                 } else {
-                    ["建物", "解析モデル", "重ね表示"][i].to_string()
+                    s.layer = layer;
+                    if layer == Layer::Prepared {
+                        s.stage = 2;
+                        s.expanded = false;
+                        s.hover = None;
+                        "準備後の軸材　節点と解析要素を確認できます。編集対象は建物の元材です"
+                            .into()
+                    } else if layer != Layer::Building
+                        && let Some(stop) = &s.project.analysis_stop
+                    {
+                        format!("Error　{stop}")
+                    } else {
+                        layer.label().into()
+                    }
                 }
             }
             Action::Connection(index) => {
@@ -682,7 +694,7 @@ impl Shell {
                 let Some(m) = s.project.members.get(i) else {
                     return;
                 };
-                if part >= s.project.segments(m).len() {
+                if part >= s.segment_count(m) {
                     return;
                 }
                 s.select([i], Selection::Segment);
@@ -999,6 +1011,8 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         return Some(Action::Review(cmd));
     }
     Some(match raw.trim().to_lowercase().as_str() {
+        "mesh" | "準備後の軸材" => Action::Layer(Layer::Prepared),
+        "building" | "建物" => Action::Layer(Layer::Building),
         "plan" | "top" | "伏図" => Action::View(View::Plan),
         "3d" | "perspective" | "立体図" => Action::View(View::Orbit),
         "front" | "軸組図" => Action::View(View::Elevation),
@@ -1371,6 +1385,9 @@ mod tests {
     #[test]
     fn コマンドは実在する階と番号に限定する() {
         let p = Project::example();
+        assert!(parse("mesh", &p) == Some(Action::Layer(Layer::Prepared)));
+        assert!(parse("準備後の軸材", &p) == Some(Action::Layer(Layer::Prepared)));
+        assert!(parse("building", &p) == Some(Action::Layer(Layer::Building)));
         assert!(parse("sections", &p) == Some(Action::Dock(Dock::Sections)));
         assert!(parse("断面図", &p) == Some(Action::SectionView(true)));
         assert!(parse("haunch", &p) == Some(Action::Build(Build::Begin(Tool::Profile))));

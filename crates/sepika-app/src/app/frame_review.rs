@@ -5,6 +5,7 @@ use sepika_core::{
     ids::{ElemId, NodeId, WallPlateId},
     model::{FrameConnection, FrameInspection, Model},
 };
+pub use sepika_job::segment_analysis::{PreparedFrame, PreparedSegment};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +59,7 @@ pub struct FrameReview {
     pub search_mm: f64,
     pub nodes: usize,
     pub segments: usize,
-    pub prepared: Option<Result<(usize, usize), String>>,
+    pub prepared: Option<Result<PreparedFrame, String>>,
 }
 impl FrameReview {
     pub fn counts(&self) -> [usize; 3] {
@@ -280,13 +281,13 @@ impl App {
             if scope.is_none() && prepare {
                 result.prepared = Some(
                     match sepika_job::segment_analysis::check_segments(&inspection, &cfg) {
-                        Ok((nodes, segments, notices)) => {
+                        Ok((frame, notices)) => {
                             result.findings.extend(
                                 notices
                                     .into_iter()
                                     .map(|d| Finding::diagnostic(Stage::Preparation, d, &m)),
                             );
-                            Ok((nodes, segments))
+                            Ok(frame)
                         }
                         Err(e) => {
                             let message = e.to_string();

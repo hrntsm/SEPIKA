@@ -3006,7 +3006,9 @@ mod tests {
                 && f.members.contains(&ElemId(start as u32 + 1))
         );
         assert!(f.node.is_some() && f.correction.is_some());
-        assert!(report.prepared.unwrap().is_err());
+        assert!(report.prepared.as_ref().unwrap().is_err());
+        s.project.review = Some(report);
+        assert!(s.project.prepared().is_none());
         let reason = s.project.session.linear_preview_task("DL".into())().unwrap_err();
         for item in [
             "耐震壁 W0",
@@ -3152,7 +3154,7 @@ mod tests {
         let rev = batch::revision(&s);
         let p = &s.project;
         let r = p.session.frame_review_task(None, 1., true)();
-        let (nodes, segments) = r.prepared.unwrap().unwrap();
+        let (nodes, segments) = r.prepared.as_ref().unwrap().as_ref().unwrap().mesh_counts();
         assert_eq!(r.nodes, 10);
         assert_eq!(nodes, 12); // 架構10節点と各階の代表節点。
         assert_eq!(segments, p.model().elements.len() + 2);
@@ -3167,6 +3169,109 @@ mod tests {
         assert!(row.message.contains("2400.00 mm"));
         assert_eq!(batch::revision(&s), rev);
         assert!(p.linear.is_none());
+    }
+
+    #[test]
+    fn 準備後の軸材は三図で取付区間を元材に対応させ取消後は入力表示に戻る() {
+        use crate::{
+            scene::{Key, Sheet},
+            state::{Layer, Rect, Selection},
+        };
+        let (mut s, host, child, node) = branch_without_plates();
+        s.stage = 2;
+        s.layer = Layer::Prepared;
+        assert_eq!(s.view_layer(), Layer::Input);
+        let report = s.project.session.frame_review_task(None, 1., true)();
+        s.project.review = Some(report);
+        let member = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.element == Some(host.index()))
+            .unwrap();
+        s.set_level(1);
+        let axis = s
+            .project
+            .axes
+            .iter()
+            .position(|a| s.project.on_axis(&s.project.members[member], a))
+            .unwrap();
+        s.set_axis(axis);
+        s.select([member], Selection::Segment);
+        s.part = 1;
+        let frame = s.prepared().unwrap();
+        assert_eq!(frame.masters.len(), 2);
+        assert_eq!(frame.segments(child).unwrap()[0].segment.nodes[0], node);
+        let part = &frame.segments(host).unwrap()[1];
+        assert_eq!(part.segment.nodes[0], node);
+        assert_eq!(part.segment.range_mm, [2400., 9000.]);
+        let rect = Rect {
+            x: 0.,
+            y: 0.,
+            w: 1100.,
+            h: 700.,
+        };
+        for view in View::ALL {
+            let mut sheet = Sheet::new(&s, Key::new(&s, view, rect, 0), 0);
+            sheet.highlight(&s);
+            let shape = sheet.shapes.iter().find(|sh| sh.id == member).unwrap();
+            assert_eq!(shape.edges().count(), 2);
+            assert_eq!(shape.points[1], sheet.map([2400., 0., 3500.]));
+            let at = sheet.map([5700., 0., 3500.]);
+            assert!(crate::pick::point(&sheet.shapes, at, true).contains(&member));
+            assert_eq!(sheet.nearest_part(&s, member, at), 1);
+            assert!(
+                sheet
+                    .notes
+                    .iter()
+                    .any(|n| n.name == format!("要素#{}", part.id.0))
+            );
+            assert!(sheet.sites.is_empty());
+        }
+        let key = Key::new(&s, View::Orbit, rect, 0);
+        s.layer = Layer::Input;
+        assert!(key != Key::new(&s, View::Orbit, rect, 0));
+        s.layer = Layer::Prepared;
+        s.project.history(false).unwrap();
+        assert!(s.project.prepared().is_none());
+        assert_eq!(s.view_layer(), Layer::Input);
+    }
+
+    #[test]
+    fn 準備後の交差ブレースは剛床の代表節点と異なる解析節点を共有する() {
+        use crate::state::Layer;
+        let mut s = bay();
+        omit_plates(&mut s);
+        let model = s.project.model();
+        let first = model.elements.len();
+        let ends = [[0., 0., 0.], [9000., 0., 3500.]].map(|q| (point_at(model, q).unwrap(), None));
+        let draft = brace::cross(
+            &s.project,
+            ends,
+            Some(SectionId(4)),
+            [true, false, false, false],
+        )
+        .unwrap();
+        s.project.commit(draft.ops, "X形").unwrap();
+        let id = ElemId(first as u32);
+        let input_node = s.project.topology.segments[&id][0].nodes[1];
+        s.project.review = Some(s.project.session.frame_review_task(None, 1., true)());
+        s.stage = 2;
+        s.layer = Layer::Prepared;
+        let frame = s.prepared().unwrap();
+        let crossing = frame.segments(id).unwrap()[0].segment.nodes[1];
+        assert_ne!(input_node, crossing);
+        assert_eq!(
+            frame.segments(ElemId(id.0 + 1)).unwrap()[1].segment.nodes[0],
+            crossing
+        );
+        assert!(frame.masters.iter().all(|&(_, n)| n != crossing));
+        assert_eq!(frame.nodes_mm[crossing.index()], [4500., 0., 1750.]);
+        assert_eq!(
+            s.displayed_segment(&s.project.members[first], 0).unwrap()[1],
+            [4500., 0., 1750.]
+        );
+        assert!(s.project.linear.is_none());
     }
 
     #[test]

@@ -125,13 +125,15 @@ impl SegmentAnalysis {
     }
 }
 
-struct Part {
-    id: ElemId,
-    segment: FrameSegment,
+/// 元材の一つの解析区間。id は当該準備計算内だけで有効な解析要素番号。
+#[derive(Debug)]
+pub struct PreparedSegment {
+    pub id: ElemId,
+    pub segment: FrameSegment,
     length_mm: f64,
 }
 
-impl Part {
+impl PreparedSegment {
     fn local_mm(&self, x_mm: f64) -> f64 {
         let [lo, hi] = self.segment.range_mm;
         if x_mm == hi {
@@ -217,7 +219,7 @@ fn internal_ends(data: &mut ElementData, [i, j]: [bool; 2]) {
 
 struct Mesh {
     model: Model,
-    parts: BTreeMap<ElemId, Vec<Part>>,
+    parts: BTreeMap<ElemId, Vec<PreparedSegment>>,
     brace_normals: BTreeMap<NodeId, [f64; 3]>,
     parents: HashMap<ElemId, Arc<BeamElement>>,
 }
@@ -375,7 +377,7 @@ impl Mesh {
                     }
                     let length_mm = input.member_length(original);
                     segment.range_mm = [0., length_mm];
-                    rows.push(Part {
+                    rows.push(PreparedSegment {
                         id: member,
                         segment,
                         length_mm,
@@ -405,7 +407,7 @@ impl Mesh {
                 } else {
                     model.elements.push(data);
                 }
-                rows.push(Part {
+                rows.push(PreparedSegment {
                     id,
                     segment,
                     length_mm,
@@ -478,13 +480,43 @@ impl std::fmt::Debug for SegmentSolver {
     }
 }
 
-impl SegmentSolver {
+/// 準備後の全節点座標（mm）、剛床の代表節点、元材ごとに i 端から並べた解析区間。
+#[derive(Debug)]
+pub struct PreparedFrame {
+    pub nodes_mm: Vec<[f64; 3]>,
+    pub masters: Vec<(sepika_core::ids::StoryId, NodeId)>,
+    parts: BTreeMap<ElemId, Vec<PreparedSegment>>,
+    segment_count: usize,
+}
+
+impl PreparedFrame {
+    /// 元材の解析区間。軸材の対象外なら None。
+    pub fn segments(&self, member: ElemId) -> Option<&[PreparedSegment]> {
+        self.parts.get(&member).map(Vec::as_slice)
+    }
+
     /// 壁・仕口などを含む解析節点数と、柱・梁・ブレースの解析区間数。
     pub fn mesh_counts(&self) -> (usize, usize) {
-        (
-            self.mesh.model.nodes.len(),
-            self.mesh.parts.values().map(Vec::len).sum(),
-        )
+        (self.nodes_mm.len(), self.segment_count)
+    }
+}
+
+impl SegmentSolver {
+    /// 求解せずに、区間展開まで完了した軸材の接続を取り出す。
+    pub fn into_prepared_frame(self) -> PreparedFrame {
+        let model = self.mesh.model;
+        let masters = model
+            .stories
+            .iter()
+            .flat_map(|story| model.diaphragms_of(story.id))
+            .map(|d| (d.story, d.master))
+            .collect();
+        PreparedFrame {
+            nodes_mm: model.nodes.into_iter().map(|node| node.coord).collect(),
+            masters,
+            segment_count: self.mesh.parts.values().map(Vec::len).sum(),
+            parts: self.mesh.parts,
+        }
     }
     pub fn new(input: &Model) -> Result<Self, SolveError> {
         input

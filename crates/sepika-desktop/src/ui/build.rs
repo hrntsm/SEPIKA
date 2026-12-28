@@ -735,6 +735,9 @@ impl Shell {
                 return Ok("複製先を表示しました".into());
             }
             Begin(t) => {
+                if self.state.layer == Layer::Prepared {
+                    self.state.layer = Layer::Input;
+                }
                 self.state.stage = usize::from(matches!(t, Tool::Loads(_) | Tool::Weight(_)));
                 self.state.inspect = true;
                 self.state.expanded = false;

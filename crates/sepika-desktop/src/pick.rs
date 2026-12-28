@@ -24,10 +24,10 @@ impl Shape {
             .iter()
             .copied()
             .zip(self.points.iter().copied().cycle().skip(1))
-            .take(if self.points.len() == 2 {
-                1
-            } else {
+            .take(if self.plate {
                 self.points.len()
+            } else {
+                self.points.len().saturating_sub(1)
             })
             .chain(
                 self.contours
@@ -172,6 +172,16 @@ mod tests {
             plate: false,
         }
     }
+    #[test]
+    fn 軸材の区間列は始点と終点を結ぶ架空の辺を選択しない() {
+        let mut shape = line(3);
+        shape.points = vec![[10., 10.], [10., 60.], [60., 60.]];
+        let shapes = [shape];
+        assert!(point(&shapes, [35., 35.], true).is_empty());
+        assert!(rectangle(&shapes, [40., 30.], [30., 40.], true).is_empty());
+        assert!(point(&shapes, [10., 35.], true).contains(&3));
+    }
+
     #[test]
     fn 開口内部だけのクリックと交差窓は奥の部材を隠さない() {
         let shapes = [Shape {

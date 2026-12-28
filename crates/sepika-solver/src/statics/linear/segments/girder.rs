@@ -204,7 +204,7 @@ impl SegmentSolver {
 
 fn restore_column_ends<T: Copy>(
     rows: &mut Vec<(ElemId, Result<[T; 2], String>)>,
-    parts: &BTreeMap<ElemId, Vec<Part>>,
+    parts: &BTreeMap<ElemId, Vec<PreparedSegment>>,
 ) -> Result<(), String> {
     // 全長照合用の分布は i 端から積分するため、j 端の節点力は最終区間の実応答から取る。
     let mut ends: HashMap<_, _> = std::mem::take(rows).into_iter().collect();

@@ -149,6 +149,24 @@ impl Plot {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Building,
+    Input,
+    Overlay,
+    Prepared,
+}
+impl Layer {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Building => "建物",
+            Self::Input => "解析モデル",
+            Self::Overlay => "重ね",
+            Self::Prepared => "準備後の軸材",
+        }
+    }
+}
+
 pub struct State {
     pub project: Project,
     pub axis: usize,
@@ -183,7 +201,7 @@ pub struct State {
     pub cursor_mm: Option<f64>,
     pub weak_axis: bool,
     pub level: usize,
-    pub layer: usize,
+    pub layer: Layer,
     pub cameras: [Camera; 3],
     pub selected: Option<usize>,
     pub tab: usize,
@@ -228,7 +246,7 @@ impl Default for State {
             cursor_mm: None,
             weak_axis: false,
             level: 2,
-            layer: 0,
+            layer: Layer::Building,
             cameras: [Camera::default(); 3],
             selected: None,
             tab: 0,
@@ -411,6 +429,7 @@ impl State {
         self.stage = 0;
         self.plot_step = 0;
         self.project = p;
+        self.layer = Layer::Building;
         self.cameras = Default::default();
         self.hover = None;
         self.select([], Selection::Replace);
@@ -455,15 +474,55 @@ impl State {
         self.axis = i;
         self.elevation = self.project.elevation(i);
     }
+    pub fn prepared(&self) -> Option<&sepika_app::app::frame_review::PreparedFrame> {
+        if self.layer == Layer::Prepared && self.stage == 2 {
+            self.project.prepared()
+        } else {
+            None
+        }
+    }
+    pub fn view_layer(&self) -> Layer {
+        if self.layer == Layer::Prepared && self.prepared().is_none() {
+            Layer::Input
+        } else {
+            self.layer
+        }
+    }
+    pub fn prepared_parts(
+        &self,
+        m: &Member,
+    ) -> Option<&[sepika_app::app::frame_review::PreparedSegment]> {
+        let frame = self.prepared()?;
+        let id = self.project.model().elements.get(m.element?)?.id;
+        frame.segments(id)
+    }
+    pub fn segment_count(&self, m: &Member) -> usize {
+        if self.prepared().is_some() {
+            self.prepared_parts(m).map_or(0, |parts| parts.len())
+        } else {
+            self.project.segments(m).len()
+        }
+    }
+    pub fn displayed_segment(&self, m: &Member, i: usize) -> Option<[[f64; 3]; 2]> {
+        if let Some(frame) = self.prepared() {
+            let part = self.prepared_parts(m)?.get(i)?;
+            return Some(part.segment.nodes.map(|n| frame.nodes_mm[n.index()]));
+        }
+        self.project
+            .segment_line(m, i, self.view_layer() != Layer::Input)
+    }
     pub fn visible(&self, m: &Member, view: View) -> bool {
         let frame = match view {
             View::Plan => &self.plan,
             View::Elevation => &self.elevation,
-            View::Orbit => return true,
+            View::Orbit => &None,
         };
         self.visible_in(m, view, frame, self.level)
     }
     pub fn visible_in(&self, m: &Member, view: View, frame: &Option<Slice>, level: usize) -> bool {
+        if self.prepared().is_some() && self.prepared_parts(m).is_none() {
+            return false;
+        }
         let Some(f) = frame else { return true };
         if let Some(i) = m.element {
             return f.elem_on[i];
