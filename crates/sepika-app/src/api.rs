@@ -162,7 +162,7 @@ pub mod analysis {
         FiberSectionState, FiberStateSample, FiberYieldState, RcBeamEndState,
     };
     pub use sepika_element::factory::{AnalysisHingeModel, FrameAnalysisMethod, HingeView};
-    pub use sepika_element::frame::beam::MemberForces;
+    pub use sepika_element::frame::beam::{is_elastic_wall_girder, MemberForces};
     pub use sepika_element::springs::damper::DamperCharacteristic;
     pub use sepika_element::transform::LocalFrame;
     pub use sepika_job::preparation_result::PreparationResult;

@@ -49,10 +49,27 @@ pub fn beam_reference_diagnostics(
     elem: &ElementData,
     model: &Model,
 ) -> (Option<Diagnostic>, Vec<super::BeamReferenceRatios>) {
+    let Some(reference) = model.resolved_rc_beam_reference(elem.id) else {
+        return (None, Vec::new());
+    };
+    if crate::frame::beam::is_elastic_wall_girder(model, elem) {
+        let warning = model.member_rc_beam_reference(elem.id).map(|_| {
+            Diagnostic::warning(
+                "D03011",
+                format!(
+                    "部材 ID {} は壁上下の剛梁として弾性で扱うため、材端集中ばね専用のRC梁基準を適用しません。",
+                    elem.id.0
+                ),
+            )
+            .member(elem.id)
+            .at("非線形解析")
+        });
+        return (warning, Vec::new());
+    }
     let sections = super::rc_beam_reference_ratios(elem, model);
     let directional = matches!(
-        model.resolved_rc_beam_reference(elem.id),
-        Some(sepika_core::model::RcBeamReference::DirectionalHalfSpan { .. })
+        reference,
+        sepika_core::model::RcBeamReference::DirectionalHalfSpan { .. }
     );
     let assumption = (!sections.is_empty() && directional).then(|| {
             Diagnostic::warning("D03006", "各端の半スパンを基準に、曲げ骨格に軸力を加算しません。反曲点位置・軸力・材途中の先行降伏により変形や局所応力を過小評価するおそれがあります。").member(elem.id)

@@ -178,14 +178,24 @@ fn wall_girder_role_keeps_elastic_stiffness_force_mass_and_hinge_contract() {
     let mut bare_model = model.clone();
     bare_model.elements.retain(|e| e.kind != ElementKind::Wall);
     let bare = BeamElement::new(&model.elements[0], &bare_model);
-    for regime in [ForceRegime::Fiber, ForceRegime::ConcentratedSpring] {
+    let explicit =
+        Some(sepika_core::model::RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce);
+    for (regime, reference) in [
+        (ForceRegime::ByRole, None),
+        (ForceRegime::ConcentratedSpring, None),
+        (ForceRegime::Fiber, explicit),
+        (ForceRegime::ConcentratedSpring, explicit),
+    ] {
         model.elements[0].force_regime = regime;
-        model.set_member_rc_beam_reference(
-            ElemId(0),
-            Some(sepika_core::model::RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce),
-        );
+        model.set_member_rc_beam_reference(ElemId(0), reference);
         let data = &model.elements[0];
         assert!(is_elastic_wall_girder(&model, data));
+        let (warning, ratios) = beam_reference_diagnostics(data, &model);
+        assert_eq!(
+            warning.as_ref().map(|w| w.code.as_str()),
+            reference.map(|_| "D03011")
+        );
+        assert!(ratios.is_empty());
         assert!(member_strength_issue(data, &model).is_none());
         assert!(rc_beam_reference_input_issue(
             data,
