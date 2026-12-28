@@ -791,7 +791,13 @@ impl PanelGeometry {
         } else {
             (1.0 - n * n).sqrt()
         };
-        self.effective_volume(db_mm) / self.kappa() * reduction * fy_mpa / 3f64.sqrt()
+        let reduced_volume_mm3 = self.effective_volume(db_mm) / self.kappa() * reduction;
+        let product_n_mm = reduced_volume_mm3 * fy_mpa;
+        if product_n_mm.is_infinite() {
+            reduced_volume_mm3 * (fy_mpa / 3f64.sqrt())
+        } else {
+            product_n_mm / 3f64.sqrt()
+        }
     }
 
     /// 標準形式の全塑性耐力 [N·mm] と、無次元の非負軸力比に対するその勾配を返す。
@@ -1382,7 +1388,7 @@ fn panel_analysis_joint(
             PanelStrengthBasis::Nominal,
         )
         .map_err(|reason| invalid(format!("{label}: {reason}")))?;
-        let reference_yield_n_mm = ve / kappa * fy / 3.0_f64.sqrt();
+        let reference_yield_n_mm = geometry.steel_yield_moment_n_mm(joint.db, fy, 0.0);
         if !reference_yield_n_mm.is_finite() || reference_yield_n_mm < 1e-9 {
             return Err(invalid(format!(
                 "{label}の基準降伏耐力は有限かつ 1×10⁻⁹ N·mm 以上が必要です"

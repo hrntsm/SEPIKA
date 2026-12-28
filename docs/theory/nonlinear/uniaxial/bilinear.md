@@ -6,24 +6,24 @@
 
 **算定式**
 
-硬化率の適用範囲は0以上1未満です。1以上、負値、非有限値は受け付けません。
+硬化率 \\( b \\) の適用範囲は0以上1未満です。1以上、負値、非有限値は受け付けません。
 
-塑性係数（降伏後接線が \\( d\sigma/d\varepsilon = \text{hardening} \cdot E \\) となるよう定義します）:
+初期弾性係数 \\( E \\) と硬化率から、塑性係数 \\( H_p \\) を次式で定めます。
 
-\\[ H\_p = \text{hardening} \cdot E/(1 - \text{hardening}) \\]
+\\[ H_p = \frac{bE}{1-b} \\]
 
 確定済みの塑性ひずみを \\( \varepsilon_{p,n} \\)、次の評価ひずみを \\( \varepsilon_{n+1} \\) とします。弾性予測、背応力、降伏関数は次式です。
 
 \\[ \sigma_{tr} = E(\varepsilon_{n+1}-\varepsilon_{p,n}) \\]
 
-\\[ \alpha_n = H_p\varepsilon_{p,n} \\]
+\\[ \alpha_n = H_p\varepsilon_{p,n} = \frac{bE\varepsilon_{p,n}}{1-b} \\]
 
 \\[ f = |\sigma_{tr}-\alpha_n|-f_y \\]
 
 \\( f\le0 \\) なら弾性で、塑性ひずみは更新せず \\( \sigma_{n+1}=\sigma_{tr} \\)、接線は E です。
 \\( f>0 \\) なら、非負の塑性乗数 \\( \Delta\lambda \\) と符号付き塑性ひずみ増分を分けて戻し写像を行います。
 
-\\[ \Delta\lambda=\frac{f}{E+H_p}\ge0 \\]
+\\[ \Delta\lambda=\frac{f}{E+H_p}=\frac{f}{E}(1-b)\ge0 \\]
 
 \\[ q=\operatorname{sgn}(\sigma_{tr}-\alpha_n),\qquad \Delta\varepsilon_p=q\Delta\lambda \\]
 
@@ -34,7 +34,14 @@
 更新後に \\( \sigma_{n+1}-\alpha_{n+1}=qf_y \\) を満たす条件から、上の塑性乗数が得られます。
 反転後の q は全ひずみの符号ではなく、背応力を差し引いた試行応力の符号で決まります。
 
-更新後の接線は \\( E \cdot H\_p/(E + H\_p) \\) です。
+降伏後の接線は \\( bE \\) です。硬化率0の完全弾塑性ばねでは降伏後の接線は0となり、弾性除荷時には初期剛性に戻ります。
+降伏関数が有限値にならない場合、応力と接線は算定できません。
+
+<div class="impl-ref">
+
+**実装参照**：`sepika_material::Bilinear::eval_state`（`crates/sepika-material/src/uniaxial/bilinear.rs`）が応力と接線を算定します。
+
+</div>
 
 **1ステップの計算例**
 

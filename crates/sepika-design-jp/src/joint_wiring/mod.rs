@@ -319,11 +319,9 @@ fn member_infos<'a>(
         if elem.nodes.len() < 2 {
             continue;
         }
-        let sec = model.element_section(elem);
-        let mat = model.element_material(elem);
-        let (Some(sec), Some(_)) = (sec, mat) else {
+        if model.element_section(elem).is_none() || model.element_material(elem).is_none() {
             continue;
-        };
+        }
         let length = model.member_length(elem);
         if length < 1e-9 {
             continue;
@@ -333,7 +331,6 @@ fn member_infos<'a>(
         };
         members.push(MemberInfo {
             elem,
-            sec,
             forces,
             member_kind,
         });

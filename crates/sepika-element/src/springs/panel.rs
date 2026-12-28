@@ -735,6 +735,84 @@ mod tests {
     }
 
     #[test]
+    fn 屋上二軸仕口パネルは初降伏耐力の分子だけが桁あふれしても初降伏比を求める() {
+        let (mut model, data) = square_steel_cross_joint_model();
+        model.elements.pop();
+        model.nodes[2].coord = [5000., 0., 3000.];
+        model.materials[0].name = "試験用鋼材".into();
+        model.materials[0].fy = Some(4e301);
+        let basis = crate::factory::StrengthBasis::MaterialStrength;
+        let mut panel = PanelZone::new_nonlinear(&data, &model, basis);
+        assert_eq!(panel.resolution_error, None);
+        let du = LocalVec {
+            data: smallvec::smallvec![0.0006, 0.0008],
+        };
+        panel.update_panel_state(&du, 0., vec![]).unwrap();
+        let response = panel.roof_panel_response().unwrap();
+        let [mx_n_mm, my_n_mm] = response.moment_n_mm;
+        let ratio = mx_n_mm.hypot(my_n_mm) / response.yield_n_mm;
+        assert!((ratio / 3.687_737_188_272_306e-300 - 1.).abs() < 1e-14);
+        assert!((response.plastic_n_mm / 1.654_432_761_139_454_7e308 - 1.).abs() < 1e-14);
+        assert!(!response.plastic_loading);
+
+        model.materials[0].fy = Some(1e303);
+        let reason = PanelZone::nonlinear_issue(&data, &model, basis).unwrap();
+        assert!(reason.contains("基準降伏耐力は有限"), "{reason}");
+    }
+
+    #[test]
+    fn 屋上二軸仕口パネルは柱頭の面積と材料を使い中央と柱頭の形状算定値を照合する() {
+        let (mut model, data) = square_steel_cross_joint_model();
+        model.elements.pop();
+        model.nodes[2].coord = [5000., 0., 3000.];
+        let mut material = model.materials[0].clone();
+        material.id = MaterialId(1);
+        material.name = "STKR400".into();
+        model.materials.push(material);
+        let mut end = model.sections[1].clone();
+        end.id = SectionId(2);
+        end.material = Some(MaterialId(1));
+        end.property_basis.area = PropertyBasis::Shape;
+        model
+            .sections
+            .push(end.with_surface_radius(Some(40.)).unwrap());
+        model.set_member_end_sections(ElemId(2), [None, Some(SectionId(2))]);
+        let build = |model: &Model| {
+            PanelZone::new_nonlinear(
+                &data,
+                model,
+                crate::factory::StrengthBasis::MaterialStrength,
+            )
+        };
+        let check = |model: &Model, expected_yield_n_mm: f64| {
+            let mut panel = build(model);
+            assert_eq!(panel.resolution_error, None);
+            let du = LocalVec {
+                data: smallvec::smallvec![0.01, 0.],
+            };
+            panel.update_panel_state(&du, -5e6, vec![]).unwrap();
+            let response = panel.roof_panel_response().unwrap();
+            assert!((response.yield_n_mm - expected_yield_n_mm).abs() < 1.);
+        };
+        // 柱頭の材料強度258.5 N/mm²、軸力5,000 kN、外角R40 mm。
+        check(&model, 549_050_756.5);
+        model.sections[2].area = 24_576.;
+        let reason = build(&model).resolution_error.unwrap();
+        assert!(
+            reason.contains("接合部 ID 0")
+                && reason.contains("断面 2")
+                && reason.contains("一致しません")
+        );
+
+        model.sections[2].property_basis.area = PropertyBasis::Supplied;
+        check(&model, 586_287_919.2);
+        model.sections[1] = model.sections[1].with_surface_radius(Some(40.)).unwrap();
+        model.sections[1].property_basis.area = PropertyBasis::Shape;
+        let reason = build(&model).resolution_error.unwrap();
+        assert!(reason.contains("断面 1") && reason.contains("一致しません"));
+    }
+
+    #[test]
     fn 屋上二軸パネルの円形降伏面と除荷および連成接線() {
         let (mut model, data) = square_steel_cross_joint_model();
         model.elements.pop();

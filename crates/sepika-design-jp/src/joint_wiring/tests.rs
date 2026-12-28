@@ -4282,6 +4282,21 @@ fn 片側柱は軸力全量を使い下柱に代わる鉛直支点があれば�
     model.nodes[0].support_spring = Some([0., 0., 5000., 0., 0., 0.]);
     model.elements[0].nodes.reverse();
     assert!((ratio(&model, &[1_155_072.]) - 0.380818206).abs() < 1e-8);
+
+    let mut mismatched = model.clone();
+    mismatched.sections[0] = model.sections[0].with_surface_radius(Some(40.)).unwrap();
+    mismatched.sections[0].property_basis.area = sepika_core::model::PropertyBasis::Shape;
+    for has_support in [true, false] {
+        if !has_support {
+            mismatched.nodes[0].support_spring = None;
+        }
+        let rz = if has_support { &[1_155_072.][..] } else { &[] };
+        assert!(
+            matches!(check(&mismatched, rz, false), CheckOutcome::Skipped { reason }
+            if reason.contains("形状算定") && reason.contains("一致しません"))
+        );
+    }
+
     use sepika_core::model::{Foundation, FoundationKind, SupportSpec};
     let mut support = model.nodes[0].clone();
     support.id = NodeId(model.nodes.len() as u32);
@@ -4800,6 +4815,56 @@ fn panel_892_checks(model: &Model, compression_n: f64, direct: bool) -> Vec<Chec
     forces[1][0] = -compression_n;
     forces[2][5] = -1e8;
     panel_758_checks(model, &forces, direct.then_some([0.0, 1e8]))
+}
+
+#[test]
+fn 仕口パネルは接続側の柱断面積を形状算定のときだけ照合する() {
+    use sepika_core::model::PropertyBasis;
+
+    let mut model = panel_892_model(24_576.0);
+    let mut end = model.sections[0].clone();
+    end.id = SectionId(2);
+    end.name = "C2".into();
+    end.property_basis.area = PropertyBasis::Shape;
+    model
+        .sections
+        .push(end.with_surface_radius(Some(40.0)).unwrap());
+    model.sections[0].shape = Some(SectionShape::SteelBox {
+        height: 400.0,
+        width: 400.0,
+        thick: 12.0,
+        horizontal_thick: 12.0,
+        corner_r: Some(0.0),
+    });
+    model.sections[0].area = 18_624.0;
+    model.set_member_end_sections(ElemId(0), [None, Some(SectionId(2))]);
+    model.set_member_end_sections(ElemId(1), [Some(SectionId(2)), None]);
+    let mut forces = [[0.0; 6]; 4];
+    forces[0][0] = -1e6;
+    forces[1][0] = -1e6;
+    forces[2][5] = -846e6;
+    for moment in [None, Some([0.0, 846e6])] {
+        let mut model = model.clone();
+        let check = |model: &Model| panel_758_checks(model, &forces, moment);
+        let result = check(&model).remove(0).unwrap_checked();
+        assert!((result.ratio() - 1.0005).abs() < 0.00005);
+        assert!(result.components[0].detail.contains("n=0.1796"));
+        assert!(result.detail.contains("pMp=966977638.7"));
+
+        model.sections[2].area = 24_576.0;
+        let checks = check(&model);
+        assert_eq!(checks.len(), 2);
+        for outcome in checks {
+            assert!(matches!(outcome, CheckOutcome::Skipped { reason }
+                if reason.contains("接合部 ID 0") && reason.contains("断面 2")
+                    && reason.contains("形状算定") && reason.contains("一致しません")));
+        }
+
+        model.sections[2].property_basis.area = PropertyBasis::Supplied;
+        let result = check(&model).remove(0).unwrap_checked();
+        assert!((result.ratio() - 0.9993).abs() < 0.00005);
+        assert!(result.components[0].detail.contains("n=0.1731"));
+    }
 }
 
 #[test]

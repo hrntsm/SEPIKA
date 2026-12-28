@@ -200,9 +200,8 @@ pub(super) fn check_s_panel(
     let Some(column) = model.element(seed.column) else {
         return;
     };
-    let geometry = model
-        .member_section_at_node(column, nid)
-        .and_then(PanelGeometry::from_column_axes);
+    let column_section = model.member_section_at_node(column, nid);
+    let geometry = column_section.and_then(PanelGeometry::from_column_axes);
     let upper = attached.iter().copied().find(|e| {
         e.id != column.id && member_orientation(model, e) == Some(MemberOrientation::Column)
     });
@@ -351,7 +350,6 @@ pub(super) fn check_s_panel(
             }
             let flange = flange.ok_or("梁フランジ位置が未解決です")?;
             let db = flange.db();
-            let col = cols.iter().find(|c| c.elem.id == seed.column);
             let cuts = if !unsupported_axis || face_adjacency.is_some() {
                 Some(steel_panel_face_sections(
                     model,
@@ -463,9 +461,12 @@ pub(super) fn check_s_panel(
                 }
                 return Ok(None);
             }
-            let col = col.ok_or("採用柱の検定用応力が未取得")?;
+            if !cols.iter().any(|c| c.elem.id == seed.column) {
+                return Err("採用柱の検定用応力が未取得".into());
+            }
+            let section = column_section.ok_or("採用柱断面がありません")?;
             let geometry = geometry.ok_or("柱2主軸のパネル諸元が未解決")?[index];
-            let thickness = panel_plate_thicknesses_mm(col.sec)?[index];
+            let thickness = panel_plate_thicknesses_mm(section)?[index];
             if [
                 geometry.dc,
                 geometry.tp,
@@ -478,8 +479,8 @@ pub(super) fn check_s_panel(
             {
                 return Err("パネル寸法・実板厚・実効体積・形状係数は有限の正値が必要です".into());
             }
-            let area_mm2 = col.sec.area;
-            if !area_mm2.is_finite() || area_mm2 <= 0.0 {
+            let area_mm2 = section.resolved_area()?;
+            if area_mm2 <= 0.0 {
                 return Err("採用柱の断面積Aは有限の正値 [mm²] が必要です".into());
             }
             let axial_capacity_n = fy * area_mm2;

@@ -7,6 +7,7 @@ const ELASTIC_DUMMY_FY: f64 = 1e18;
 
 /// バイリニア鋼材（弾性＋線形硬化）。
 /// 降伏点 fy [N/mm²]、ヤング率 e [N/mm²]、降伏後接線 = hardening·e。
+/// 降伏関数が非有限なら trial/probe は応力・接線に NaN を返す。
 /// 降伏面上の同一点再評価は、確定時または次の載荷方向の接線を保証しない。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Bilinear {
@@ -29,7 +30,7 @@ impl Bilinear {
     /// 確定状態からの試行予測応力の載荷方向。耐力変化に対する塑性接線の算定に用いる。
     pub fn trial_loading_sign(&self, strain: f64) -> f64 {
         let ep = self.committed.plastic_strain;
-        (self.e * (strain - ep) - self.hp() * ep).signum()
+        (self.e * (strain - ep) - self.back_stress(self.hp(), ep)).signum()
     }
 
     /// 硬化率は0以上1未満。範囲外（非有限値を含む）では panic する。
@@ -61,12 +62,27 @@ impl Bilinear {
         self.hardening * self.e / (1.0 - self.hardening)
     }
 
+    fn back_stress(&self, hp: f64, ep: f64) -> f64 {
+        if hp.is_finite() {
+            hp * ep
+        } else {
+            self.hardening * self.e * ep / (1.0 - self.hardening)
+        }
+    }
+
     /// 塑性ひずみ ep と strain から状態を評価する。
     fn eval_state(&self, ep: f64, strain: f64) -> BilinearState {
         let hp = self.hp();
         let sigma_tr = self.e * (strain - ep);
-        let alpha = hp * ep;
+        let alpha = self.back_stress(hp, ep);
         let f_tr = (sigma_tr - alpha).abs() - self.fy;
+        if !f_tr.is_finite() {
+            return BilinearState {
+                stress: f64::NAN,
+                tangent: f64::NAN,
+                plastic_strain: f64::NAN,
+            };
+        }
         if f_tr <= 0.0 {
             BilinearState {
                 stress: sigma_tr,
@@ -75,10 +91,15 @@ impl Bilinear {
             }
         } else {
             let sgn = (sigma_tr - alpha).signum();
-            let dep = f_tr / (self.e + hp);
+            let modulus = self.e + hp;
+            let dep = if modulus.is_finite() {
+                f_tr / modulus
+            } else {
+                f_tr / self.e * (1.0 - self.hardening)
+            };
             let ep_new = ep + sgn * dep;
             let stress = self.e * (strain - ep_new);
-            let tangent = self.e * hp / (self.e + hp);
+            let tangent = self.e * self.hardening;
             BilinearState {
                 stress,
                 tangent,
@@ -90,7 +111,7 @@ impl Bilinear {
 
 impl UniaxialMaterial for Bilinear {
     fn set_yield(&mut self, fy: f64) {
-        self.fy = fy.max(1e-9);
+        self.fy = if fy.is_finite() { fy.max(1e-9) } else { fy };
     }
 
     fn plastic_strain(&self) -> Option<f64> {

@@ -1095,6 +1095,55 @@ fn ルート3の壁の共通案内だけを集約し個別の未検定は残す(
 }
 
 #[test]
+fn 柱の検定比の下限と許容値超過を再読込後も検定表と計算書に残す() {
+    use sepika_core::section_shape::{RebarSize, SectionShape};
+    let mut model = crate::app::rc_column_boundary_tests::input::column_model(false, 0.);
+    let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut model.sections[0].shape else {
+        unreachable!()
+    };
+    rebar.main_dia = RebarSize::DiameterMm(0.01);
+    model.materials[0].fc = Some(1e-5);
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    app.run_preparation();
+    app.run_linear_static(LoadCaseId(0));
+    let bundle = app.core.scoped.results.as_mut().unwrap();
+    for (_, forces) in &mut bundle.statics_mut()[0].1.member_forces[0].1.at {
+        *forces = [f64::MAX, f64::MAX, 0., 0., 0., 0.];
+    }
+    app.run_design_check();
+    let path = std::env::temp_dir().join(format!("{}.ovika", uuid::Uuid::new_v4()));
+    app.save_project_to(path.clone());
+    let mut restored = App::default();
+    restored.open_project_from(path.clone());
+    std::fs::remove_file(path).unwrap();
+
+    let checks = &restored.current_design_results().unwrap().member_checks;
+    let (rows, counts) = crate::check_view::member_rows(checks);
+    assert_eq!(counts.ng, 3);
+    let report = Report::collect(&restored).unwrap();
+    for kind in [
+        sepika_design_jp::CheckKind::AxialBending,
+        sepika_design_jp::CheckKind::Shear,
+    ] {
+        assert!(rows.iter().any(|r| r.assessment.verdict() == Some(false)
+            && r.components.iter().any(|c| c.kind == kind
+                && c.ratio == f64::MAX
+                && c.detail.contains("検定比の下限"))));
+        assert!(report
+            .checks
+            .positions
+            .iter()
+            .flat_map(|p| &p.components)
+            .any(|c| c.kind == kind && c.ok == Some(false) && c.ratio == Some(f64::MAX)));
+    }
+    let files = report.files().unwrap();
+    for file in ["data/checks.json", "markdown/07_断面検定.md"] {
+        assert!(files[file].contains("検定比の下限"));
+    }
+}
+
+#[test]
 fn 柱の数値根拠と接合部の未検定と耐力壁の対象外を区別する() {
     use sepika_design_jp::{
         joint_wiring::{JointCheck, JointKind},
